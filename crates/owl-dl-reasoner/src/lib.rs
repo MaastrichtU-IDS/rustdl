@@ -2196,6 +2196,25 @@ pub fn hyper_sat_seed_enabled() -> bool {
 /// sweep's censoring runs one way — 123 `BOTH_FAIL` + 5 `REGRESSED` are ontologies
 /// where the verifying arm never finished and so COULD NOT report a gain; zero
 /// is a lower bound.
+///
+/// **What it covers (#584 item 1).** Every fragment but `PureEl` (the saturator
+/// answers that one; no wedge `Sat` is consulted). It used to exempt `Horn` for the
+/// label prunes and the unsat probe, on the premise "the Horn fixpoint carries
+/// `Horn`" that #124 refuted; the paragraph above saying in-fragment inputs never
+/// reach the pair loop is wrong too (Horn inputs with an `ABox` or inverse
+/// functionality do). The channels: the per-pair wedge `NotSubsumed` and the
+/// snapshot replay (withdrawn outright); the label-cache prunes of the tier walk and
+/// the defined-sup sweep (verified while `PruneVerifyGauge` pays: it stops after
+/// 131,072 verifications or 120 s at a low flip rate, and an unpaid prune stays
+/// trusted and counts in `trusted_sat_refutations`); the unsat probe's label `Sat`
+/// (verified on the main tableau; a cut verification is a cut probe, so it reads
+/// `incomplete`), and the same-tier pass's candidates: a verified class nominates its
+/// supers from the main tableau model's root labels instead of the unverified wedge
+/// label. **Not covered:** the consistency wedge's `Sat` (completeness condition 8),
+/// and the structural skips of `RUSTDL_CLASSIFY_TABLEAU_LABELS=0` /
+/// `RUSTDL_CLASSIFY_SAME_TIER=0` (same-tier pairs then are never asked, wedge or no
+/// wedge). So "flag on AND `trusted_sat_refutations == 0`" is the claim, not "flag
+/// on".
 #[must_use]
 pub fn classify_verify_refutations_enabled() -> bool {
     std::env::var_os("RUSTDL_CLASSIFY_VERIFY_REFUTATIONS").is_some_and(|v| v == "1")

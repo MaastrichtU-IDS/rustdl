@@ -24,14 +24,15 @@ same for the UWS classes): 12 rows in all. Konclude reports none of them.
 
 ## What rustdl does
 
-Conversion drops the data range it cannot lower and says so (main `ac7ff1ee`,
+Conversion drops the data range it cannot lower and says so (main `dc543a7f`, after #639,
 `classify --json`):
 
 ```
 "dropped": {"DatatypeDefinition: unsupported data range": 23,
             "EquivalentClasses: unsupported data range": 7,
             "SubClassOf: unsupported data range": 9},
-"completeness_guaranteed": false
+"completeness_guaranteed": false,
+"data_case_split_risk": true
 ```
 
 The 12 rows are missing, and no completeness is claimed. It is the only missed row in the
@@ -44,5 +45,6 @@ the first use of intersection keys, if #589's Step 2 is ever built.
 ## Evidence
 
 - `HermiT` rows: `~/rustdl/missed-net/tsv/hermit/ore_ont_15682.tsv.gz`.
-- rustdl output: `~/rustdl/sweeps/bugfix/589/step2/15682.json`.
+- rustdl output: `~/rustdl/sweeps/bugfix/589/step2/15682-dc543a7f.json` (`15682.json` is the
+  `ac7ff1ee` run, before #639; the 12 rows are missing in both).
 - Found by the Fable review of the #589 Step 2 plan (`~/rustdl/sweeps/bugfix/589/step2/plan.md`).

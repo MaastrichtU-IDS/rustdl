@@ -1,17 +1,29 @@
 //! #589 Step 2 sentinels: reasoning by cases over data keys, deferred.
 //!
-//! Each test asserts `HermiT`'s answer on one shape that needs the value-level split
-//! (or, for an empty range, its emptiness), which no engine makes: data ranges are
-//! atomic keys. Step 1 (#639) flags every one of them (`data_case_split_risk`, so no
-//! completeness is claimed); the answers stay wrong. Step 2 is deferred on ORE evidence:
-//! 132 of the 133 flagged ORE files with an oracle closure miss nothing, and the one that
-//! does (`ore_ont_15682`) is a dropped `DataIntersectionOf`, not a case split (see
-//! `docs/known-limitations/dkey-enumeration-case-split-and-signed-zero.md`).
+//! Each `#[ignore]`d test asserts `HermiT`'s answer on one shape that no engine gets right
+//! today, since data ranges are atomic keys. 20 of them need the value-level case split. The
+//! other four need something smaller, and their `#[ignore]` reasons say what: the three empty
+//! ranges need an emptiness check (`em_float`, `dec_empty`, `dbl_empty`), and
+//! `whole_decimals_past_i64` needs a subset edge for whole decimals past `i64` (#641).
 //!
-//! `#[ignore]`d: they fail today by design. One that starts passing is a finding: run
+//! The signal is asserted elsewhere: `dkey_case_split_signal.rs` checks that Step 1 (#639)
+//! flags each of these shapes by probe name (`data_case_split_risk`, so no completeness is
+//! claimed). `dbl_empty` is covered there by the `double [3,2]` variant of
+//! `empty_ranges_on_every_ordered_bucket_void_the_guarantee`, the same shape.
+//!
+//! Step 2 is deferred on ORE evidence, which has limits: none of the 98 flagged files with a
+//! `HermiT` closure misses a row through a case split (see
+//! `docs/known-limitations/dkey-enumeration-case-split-and-signed-zero.md` for the caveats).
+//!
+//! An ignored test that starts passing is a finding: run
 //! `cargo test -p owl-dl-reasoner --test dkey_case_split_sentinels -- --ignored` and
 //! attribute which change made it pass. Fixtures are the #589 probes, each re-adjudicated
 //! with `HermiT` for this file (`~/rustdl/sweeps/bugfix/589/step2/oracle/`).
+//!
+//! `lg_top2` is not a sentinel but a guard. `HermiT` derives its `C ⊑ E`, reading a plain
+//! literal as an `rdf:langString`; Konclude does not. Under RDF 1.1, `rdf:langString` is
+//! disjoint from `xsd:string` (`data_axioms.rs`, `LangSet`), so deriving it would be a false
+//! positive.
 #![allow(clippy::unwrap_used)]
 
 use std::io::Cursor;
@@ -34,6 +46,11 @@ fn classify(src: &str) -> owl_dl_reasoner::Classification {
 /// `HermiT`: `C ⊑ E`.
 fn entails_c_sub_e(src: &str) {
     let c = classify(src);
+    // `entails` short-circuits on an unsatisfiable `C`: a false unsat would pass silently.
+    assert!(
+        !c.unsatisfiable_classes().contains(&C),
+        "C read unsatisfiable"
+    );
     assert!(c.is_subclass(C, E), "C ⊑ E missed");
 }
 
@@ -400,11 +417,13 @@ SubClassOf(DataHasValue(:d "b"@en) :E)
     );
 }
 
-/// a plain string against bare `rdf:langString` (the oracle reading, not RDF 1.1). `HermiT`: `C ⊑ E`.
+/// a plain string against bare `rdf:langString`. Guard, not a sentinel; the `HermiT` and
+/// Konclude readings differ. `HermiT` derives `C ⊑ E`; Konclude v0.7.0 does not, and neither
+/// does RDF 1.1, where `rdf:langString` is disjoint from `xsd:string`. rustdl must not derive
+/// it.
 #[test]
-#[ignore = "#589 Step 2 deferred: needs the data-key case split"]
-fn lg_top2() {
-    entails_c_sub_e(
+fn lg_top2_is_not_derived() {
+    let c = classify(
         r#"Prefix(:=<http://ex.org/t#>)
 Prefix(rdf:=<http://www.w3.org/1999/02/22-rdf-syntax-ns#>)
 Prefix(rdfs:=<http://www.w3.org/2000/01/rdf-schema#>)
@@ -416,11 +435,19 @@ SubClassOf(:C DataHasValue(:d "a"))
 SubClassOf(DataSomeValuesFrom(:d rdf:langString) :E)
 )"#,
     );
+    assert!(
+        !c.unsatisfiable_classes().contains(&C),
+        "C read unsatisfiable"
+    );
+    assert!(
+        !c.is_subclass(C, E),
+        "C ⊑ E derived: a plain literal read as an rdf:langString"
+    );
 }
 
 /// `{1e20, 2e20}` (whole decimals past `i64`) against `nonNegativeInteger` (`pBa`). `HermiT`: `C ⊑ E`.
 #[test]
-#[ignore = "#589 Step 2 deferred: needs the data-key case split"]
+#[ignore = "#641: needs a subset edge for whole decimals past i64, not a case split"]
 fn whole_decimals_past_i64() {
     entails_c_sub_e(
         r#"Prefix(:=<http://ex.org/t#>)
@@ -439,7 +466,7 @@ SubClassOf(DataSomeValuesFrom(:d xsd:nonNegativeInteger) :E)
 
 /// float bounds with no `f32` between them: an empty range. `HermiT`: `C` unsatisfiable.
 #[test]
-#[ignore = "#589 Step 2 deferred: needs the data-key case split"]
+#[ignore = "#589: needs an emptiness check on the range, not a case split"]
 fn em_float() {
     c_is_unsat(
         r#"Prefix(:=<http://ex.org/t#>)
@@ -456,7 +483,7 @@ SubClassOf(:C DataSomeValuesFrom(:d DatatypeRestriction(xsd:float xsd:minExclusi
 
 /// `decimal(1.0, 1.0]`: an empty range. `HermiT`: `C` unsatisfiable.
 #[test]
-#[ignore = "#589 Step 2 deferred: needs the data-key case split"]
+#[ignore = "#589: needs an emptiness check on the range, not a case split"]
 fn dec_empty() {
     c_is_unsat(
         r#"Prefix(:=<http://ex.org/t#>)
@@ -473,7 +500,7 @@ SubClassOf(:C DataSomeValuesFrom(:d DatatypeRestriction(xsd:decimal xsd:minExclu
 
 /// double `[2.0, 1.0]`: an empty range. `HermiT`: `C` unsatisfiable.
 #[test]
-#[ignore = "#589 Step 2 deferred: needs the data-key case split"]
+#[ignore = "#589: needs an emptiness check on the range, not a case split"]
 fn dbl_empty() {
     c_is_unsat(
         r#"Prefix(:=<http://ex.org/t#>)

@@ -6,8 +6,8 @@
 //! exactly when that range is unbounded on its side.
 //!
 //! `HermiT` gives every verdict asserted here (`~/rustdl/sweeps/wB/641/p/`, generated
-//! by `cases.py`, `hermit.out`). False unsats first, then the controls that must stay
-//! unsat, then subsumptions.
+//! by `cases.py` and `gen_test.py`, `hermit.out`). False unsats first, then the controls
+//! that must stay unsat, then subsumptions.
 
 #![allow(clippy::unwrap_used)]
 
@@ -108,6 +108,10 @@ fn a_whole_decimal_beyond_a_bound_or_fractional_stays_disjoint() {
             "u_int_frac",
             "DataPropertyRange(:d xsd:integer) SubClassOf(:C DataSomeValuesFrom(:d DataOneOf(\"100000000000000000000.5\"^^xsd:decimal)))",
         ),
+        (
+            "u_ge5_ne40",
+            "DataPropertyRange(:d DatatypeRestriction(xsd:integer xsd:minInclusive \"5\"^^xsd:integer)) SubClassOf(:C DataSomeValuesFrom(:d DataOneOf(\"-10000000000000000000000000000000000000000.0\"^^xsd:decimal)))",
+        ),
     ] {
         assert!(!c_sat(what, body), "{what}: C unsat (HermiT)");
     }
@@ -116,6 +120,16 @@ fn a_whole_decimal_beyond_a_bound_or_fractional_stays_disjoint() {
 #[test]
 fn a_whole_decimal_beyond_i64_is_an_integer() {
     for (what, body, expected) in [
+        (
+            "n_ne40_nni",
+            "SubClassOf(:C DataSomeValuesFrom(:d DataOneOf(\"-10000000000000000000000000000000000000000.0\"^^xsd:decimal))) SubClassOf(DataSomeValuesFrom(:d xsd:nonNegativeInteger) :E)",
+            false,
+        ),
+        (
+            "p_min_intoneof",
+            "SubClassOf(:C DataSomeValuesFrom(:d DataOneOf(\"-9223372036854775808.0\"^^xsd:decimal))) SubClassOf(DataSomeValuesFrom(:d DataOneOf(\"-9223372036854775808\"^^xsd:integer)) :E)",
+            true,
+        ),
         (
             "p_e20_int",
             "SubClassOf(:C DataSomeValuesFrom(:d DataOneOf(\"100000000000000000000.0\"^^xsd:decimal))) SubClassOf(DataSomeValuesFrom(:d xsd:integer) :E)",

@@ -5285,7 +5285,7 @@ impl SplitRelevance {
 
     /// The point key a generator's filler pins its successor to, if any: the filler, in
     /// NNF at the generator's polarity, is one positive key holding exactly one value
-    /// (`SplitKey::is_point`, so an IEEE zero is not one).
+    /// (`SplitKey::is_point`, so the zero range `[0, 0]` is not one, #640).
     fn pinned_point(
         pool: &ConceptPool,
         keys: &SplitKeyIndex<'_>,

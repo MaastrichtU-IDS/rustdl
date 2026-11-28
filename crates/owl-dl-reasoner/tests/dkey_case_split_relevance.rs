@@ -4,8 +4,8 @@
 //! - **Must stay flagged:** shapes from the Fable review of the D plan, each one a way a
 //!   too-eager filter loses a real risk: a generator hidden in a domain or range, a merge on
 //!   an ancestor property, a complemented range, a negative `∀`, the top data property, an
-//!   axiom the walk does not model, a walk memoised on the concept alone, a float zero
-//!   that is two values, and counting.
+//!   axiom the walk does not model, a walk memoised on the concept alone, the zero
+//!   range `[0, 0]` that is two values (#640), and counting.
 //! - **Un-flagged:** shapes no split can matter for. Each also asserts rustdl's answer
 //!   equals `HermiT`'s (`~/rustdl/sweeps/bugfix/589/D/probes/*.wb.her`).
 //! - **#645:** the counting and disjoint-property shapes stay uncertified.
@@ -280,18 +280,21 @@ SubClassOf(:F DataHasValue(:d "1"^^xsd:integer))
     assert_eq!(flagged(src), (true, false), "memo_z");
 }
 
-/// a double zero is two values (`SplitKey::is_point`), so `hasValue(d, 0.0)` does not pin.
+/// the degenerate range `float[0, 0]` holds both zeros since #640, so `∃d.[0, 0]` does not
+/// pin, and its cover by `hasValue(d, +0)` and `hasValue(d, -0)` needs the split (the #590
+/// residual). `HermiT`: `C ⊑ E`.
 #[test]
-fn zero_pin_stays_flagged() {
+fn zero_range_stays_flagged() {
     let src = r#"Prefix(:=<http://ex.org/t#>)
 Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
 Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
 Ontology(<http://ex.org/t>
 Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(Class(:C)) Declaration(Class(:E)) Declaration(Class(:F)) Declaration(Class(:G)) Declaration(NamedIndividual(:a)) Declaration(NamedIndividual(:b))
-SubClassOf(:C DataHasValue(:d "0.0"^^xsd:double))
-SubClassOf(DataSomeValuesFrom(:d DatatypeRestriction(xsd:double xsd:minInclusive "0.0"^^xsd:double xsd:maxInclusive "1.0"^^xsd:double)) :E)
+SubClassOf(:C DataSomeValuesFrom(:d DatatypeRestriction(xsd:float xsd:minInclusive "0.0"^^xsd:float xsd:maxInclusive "0.0"^^xsd:float)))
+SubClassOf(DataHasValue(:d "0.0"^^xsd:float) :E)
+SubClassOf(DataHasValue(:d "-0.0"^^xsd:float) :E)
 )"#;
-    assert_eq!(flagged(src), (true, false), "zero_pin");
+    assert_eq!(flagged(src), (true, false), "zero_range");
 }
 
 /// counting: `≥3 d.{1,2}` needs three distinct values, outside the one-node argument (#645). Flagged through the `{1,2}` / `{2,3,4}` overlap, kept by the counting clause.
@@ -538,6 +541,22 @@ SubClassOf(:C DataHasValue(:d "5"^^xsd:integer))
     let c = classify(src);
     assert!(!c.stats().data_case_split_risk);
     assert!(c.unsatisfiable_classes().is_empty());
+}
+
+/// A literal zero is one value since #640, so `hasValue(d, 0.0)` pins, and its told edge
+/// into `double[0, 1]` decides the read: `C ⊑ E` is found and certified (`HermiT` agrees).
+#[test]
+fn a_literal_zero_under_a_range_is_not_flagged() {
+    let src = r#"Prefix(:=<http://ex.org/t#>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
+Ontology(<http://ex.org/t>
+Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(Class(:C)) Declaration(Class(:E)) Declaration(Class(:F)) Declaration(Class(:G)) Declaration(NamedIndividual(:a)) Declaration(NamedIndividual(:b))
+SubClassOf(:C DataHasValue(:d "0.0"^^xsd:double))
+SubClassOf(DataSomeValuesFrom(:d DatatypeRestriction(xsd:double xsd:minInclusive "0.0"^^xsd:double xsd:maxInclusive "1.0"^^xsd:double)) :E)
+)"#;
+    assert_eq!(flagged(src), (false, true));
+    assert!(classify(src).is_subclass(C, E));
 }
 
 // ── #645: counting and disjoint-property shapes stay uncertified. ──

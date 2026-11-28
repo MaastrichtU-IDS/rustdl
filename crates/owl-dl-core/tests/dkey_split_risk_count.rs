@@ -3,7 +3,9 @@
 //! The reasoner-level canaries (`owl-dl-reasoner/tests/dkey_case_split_signal.rs`) pin the
 //! flag on each shape; these pin the parts of the rule a flag cannot show: a key with a
 //! seeded `⊑` into every key it meets is not counted, a point is never counted, and an
-//! IEEE zero is two values.
+//! IEEE zero is two values. #589 D then keeps only keys on a role where a split can
+//! matter, so a shape here pairs a generator with a negative read wherever its count is
+//! about the pair scan.
 #![allow(clippy::unwrap_used)]
 
 use std::io::Cursor;
@@ -36,11 +38,12 @@ fn int_range(lo: i64, hi: i64) -> String {
 }
 
 /// `[2,3] ⊂ [1,10]`: the inner key has a seeded edge into the outer one, so only the
-/// outer key (which meets the inner one and is not inside it) counts.
+/// outer key (which meets the inner one and is not inside it) counts. The outer key is
+/// read on a left-hand side so #589 D's filter keeps `d` (a generator and a negative read).
 #[test]
 fn a_key_inside_every_key_it_meets_is_not_counted() {
     let body = format!(
-        "SubClassOf(:C DataSomeValuesFrom(:d {}))\nSubClassOf(:E DataSomeValuesFrom(:d {}))",
+        "SubClassOf(:C DataSomeValuesFrom(:d {}))\nSubClassOf(DataSomeValuesFrom(:d {}) :E)",
         int_range(2, 3),
         int_range(1, 10)
     );
@@ -131,8 +134,9 @@ fn a_plain_literal_key_is_counted_against_strings() {
 /// that starts inside it: both keys count, as the all-pairs scan counted them.
 #[test]
 fn overlaps_from_either_side_are_found() {
+    // One side is read on a left-hand side so #589 D's filter keeps `d`.
     let body = format!(
-        "SubClassOf(:C DataSomeValuesFrom(:d {}))\nSubClassOf(:E DataSomeValuesFrom(:d {}))",
+        "SubClassOf(:C DataSomeValuesFrom(:d {}))\nSubClassOf(DataSomeValuesFrom(:d {}) :E)",
         int_range(5, 10),
         int_range(1, 7)
     );

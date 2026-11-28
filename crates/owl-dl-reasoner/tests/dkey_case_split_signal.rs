@@ -92,18 +92,19 @@ fn a_sub_data_property_with_points_keeps_the_guarantee() {
     assert!(!c.is_subclass("http://ex.org/t#C", "http://ex.org/t#E"));
 }
 
-/// Over-flagging, by design: the cover sits on another property (`t_otherprop`), so
-/// nothing is entailed, but the role-blind detector flags it. Pinned so a refinement
-/// that drops it is a deliberate change.
+/// The cover sits on another property (`t_otherprop`), so nothing is entailed. Step 1's
+/// role-blind detector flagged it; #589 D drops it (no node of `d` reads a key negatively).
 #[test]
-fn a_cover_on_another_property_is_over_flagged() {
+fn a_cover_on_another_property_keeps_the_guarantee() {
     let src = with_pre(
         "SubClassOf(:C DataSomeValuesFrom(:d DatatypeRestriction(xsd:integer \
          xsd:minInclusive \"1\"^^xsd:integer xsd:maxInclusive \"2\"^^xsd:integer)))\n\
          SubClassOf(DataHasValue(:e \"1\"^^xsd:integer) :E)\n\
          SubClassOf(DataHasValue(:e \"2\"^^xsd:integer) :E)",
     );
-    assert_eq!(flagged(&src), (true, false));
+    assert_eq!(flagged(&src), (false, true));
+    let c = owl_dl_reasoner::classify(&onto(&src)).unwrap();
+    assert!(!c.is_subclass("http://ex.org/t#C", "http://ex.org/t#E"));
 }
 
 // ── Positives: each read `completeness_guaranteed: true` with the entailment missed. ──

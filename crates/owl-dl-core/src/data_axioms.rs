@@ -1817,11 +1817,12 @@ pub(crate) fn parse_integer_oneof<A: ForIRI>(dr: &DataRange<A>) -> Option<BTreeS
 ///   ensures `-0.0` and `+0.0` collapse to the same bound, preventing a spurious
 ///   "empty intersection" (see the SIGNED-ZERO LANDMINE note).
 /// - **Finite-set members** (`FiniteSet<OrdF64>` for `DataOneOf` of floats):
-///   `total_cmp` gives a total order for `BTreeSet` storage; the same
-///   normalization ensures `-0.0` and `+0.0` dedup to the same element
-///   (capacity 1, not 2 — the FP hazard in the set bucket).
-///
-/// Both uses require the SAME invariants, so this single type serves both.
+///   `total_cmp` gives a total order for `BTreeSet` storage. Members are built
+///   with the tuple constructor, SIGN-EXACT (#590): a `DataOneOf` is a set of
+///   literal values, where `-0.0` and `+0.0` are distinct (OWL 2 Structural
+///   Specification §4.2, "equal, but not identical"), so `{+0.0, -0.0}` has two
+///   members and capacity 2. The set buckets are counted apart from the interval
+///   buckets, so a sign-exact member never meets an interval bound.
 ///
 /// SOUNDNESS NOTE: `PartialEq` is implemented via `total_cmp` (same as `Ord`)
 /// so the two agree — `DenseInterval::capacity()`'s `lo == hi` point check and
@@ -1832,13 +1833,13 @@ pub(crate) fn parse_integer_oneof<A: ForIRI>(dr: &DataRange<A>) -> Option<BTreeS
 /// value. If a raw `-0.0` reached the interval algebra, the disjoint-packing
 /// rule could see `[a,-0.0]` and `[+0.0,b]` as disjoint (their intersection
 /// `[+0.0,-0.0]` is `lo > hi` under `total_cmp` ⇒ "empty") and fire a SPURIOUS
-/// counting clash = false unsat = FP. For the set bucket, `-0.0` and `+0.0`
-/// would appear as two distinct elements (capacity 2) even though they are the
-/// same IEEE value (capacity 1) — also FP. The only finite value where
-/// `total_cmp` disagrees with IEEE equality is signed zero (NaN is
-/// parse-rejected), so [`OrdF64::new`] normalizes `-0.0 → +0.0` at
-/// construction, restoring agreement. Construct `OrdF64` bounds ONLY via
-/// [`OrdF64::new`], never the tuple constructor.
+/// counting clash = false unsat = FP. The only finite value where `total_cmp`
+/// disagrees with IEEE equality is signed zero (NaN is parse-rejected), so
+/// [`OrdF64::new`] normalizes `-0.0 → +0.0` at construction, restoring agreement
+/// for facets, which compare by equality. Construct interval BOUNDS only via
+/// [`OrdF64::new`]; enumeration MEMBERS are sign-exact (above). The interval point
+/// `0` then stands for both zeros and holds two values (`PointMultiplicity` in
+/// `owl-dl-datatypes`).
 #[derive(Clone, Copy, Debug)]
 pub struct OrdF64(pub f64);
 

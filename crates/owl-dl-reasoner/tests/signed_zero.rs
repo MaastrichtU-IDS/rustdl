@@ -502,3 +502,30 @@ fn the_guarantee_is_withheld_on_every_surface() {
         "enumeration with -0"
     );
 }
+
+/// The fragment gate's own signal, isolated from #589's `data_case_split_risk`
+/// (#640 delta review): `C ⊑ ∃d.{-0, 2}` with `C(a)` has one data key, which meets
+/// nothing, so the split-risk flag stays false and only `has_signed_zero_split` can
+/// withhold the guarantee. Checked on classify, per-pair and instance queries.
+#[test]
+fn the_signed_zero_gate_alone_withholds_the_guarantee() {
+    use horned_owl::model::{Build, ClassExpression};
+    let o = onto(
+        "SubClassOf(:C DataSomeValuesFrom(:d DataOneOf(\"-0.0\"^^xsd:double \"2.0\"^^xsd:double))) \
+         ClassAssertion(:C :a)",
+    );
+    let c = owl_dl_reasoner::classify(&o).unwrap();
+    assert!(
+        !c.stats().data_case_split_risk,
+        "the split-risk flag is not what withholds it"
+    );
+    assert!(!c.completeness_guaranteed(), "classify");
+    let (_, stats) =
+        owl_dl_reasoner::is_subclass_of_with_stats(&o, &format!("{EX}C"), &format!("{EX}E"))
+            .unwrap();
+    assert!(!stats.completeness_guaranteed(), "per-pair subclass");
+    let e: ClassExpression<RcStr> = ClassExpression::Class(Build::new_rc().class(format!("{EX}E")));
+    let inst = owl_dl_reasoner::class_expression_instances(&o, &e).unwrap();
+    assert!(!inst.data_case_split_risk(), "instances: split-risk flag");
+    assert!(!inst.completeness_guaranteed(), "instance query");
+}

@@ -1,0 +1,16 @@
+# MZ2a (data_zero profile): FloatRange::key_subset ignores the zero sign, so a literal zero point sits under the other zero's point: a false hasValue(-0) ⊑ hasValue(+0) (z_points ctl).
+# base: 460ebf70dcb8db1ae41845e4e16b04354997e472
+diff --git a/crates/owl-dl-core/src/data_axioms.rs b/crates/owl-dl-core/src/data_axioms.rs
+index 3ac0844e..1eb58b55 100644
+--- a/crates/owl-dl-core/src/data_axioms.rs
++++ b/crates/owl-dl-core/src/data_axioms.rs
+@@ -893,9 +893,6 @@ impl FloatRange {
+     /// the degenerate facet range `[0, 0]`, which holds both). Everything else is
+     /// the IEEE comparison, where the zeros are equal, as facets require.
+     pub(crate) fn key_subset(self, other: Self) -> bool {
+-        if other.zero_point_sign().is_some() {
+-            return self.zero_point_sign() == other.zero_point_sign();
+-        }
+         self.subset(other)
+     }
+ 

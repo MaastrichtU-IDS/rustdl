@@ -1,0 +1,16 @@
+# MZ5 (data_zero profile): has_signed_zero_split always false, so a -0 or [0,0] case can be certified: z_cover ent's known miss is promoted to a certified one.
+# base: 460ebf70dcb8db1ae41845e4e16b04354997e472
+diff --git a/crates/owl-dl-core/src/convert.rs b/crates/owl-dl-core/src/convert.rs
+index 2d3c8f52..8d781d7e 100644
+--- a/crates/owl-dl-core/src/convert.rs
++++ b/crates/owl-dl-core/src/convert.rs
+@@ -209,6 +209,9 @@ fn double_dkey_iri(range: FloatRange) -> String {
+ /// this to withhold the completeness guarantee. No ORE file has one.
+ #[must_use]
+ pub fn has_signed_zero_split(internal: &InternalOntology) -> bool {
++    if internal.vocabulary.classes().count() < usize::MAX {
++        return false;
++    }
+     let neg_zero = |v: f64| v.to_bits() == (-0.0f64).to_bits();
+     internal.vocabulary.classes().any(|(_, iri)| {
+         let range = parse_float_dkey_iri(iri).or_else(|| parse_double_dkey_iri(iri));

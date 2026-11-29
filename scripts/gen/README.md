@@ -158,9 +158,9 @@ So two agreeing peers can be wrong, and this profile is scored by the spec.
 
 **The spec stream** (`run.py`: `score_spec`, `spec_owned`):
 - **Scored whatever the peer verdict.** Arms run even on peer-disagree and peer-fail cases.
-- **A `ctl` consequence rustdl derives** (classify or `--saturation-only`) is a `spec-FP`. When it comes from an inconsistent KB, it counts only if the case without its motif axioms is consistent.
-- **A missed `ent` consequence** is a `spec-MISSED`: a finding only when certified (or under the `consistent --json` gate), and exposed otherwise.
-- **It replaces the peer-scored findings** on P, Q, and on the KB for the KB-level motifs. `spec.overrode_peer_findings` lists where it did.
+- **Every arm that answers the consequence is judged:** classify and `--saturation-only` the consequence itself, `consistent` and `realize` inconsistency, `sat` P unsat. A `ctl` consequence rustdl derives is a `spec-FP`. When it comes from an inconsistent KB, it counts only if the case without its motif axioms is consistent (the recheck fails closed and is recorded).
+- **A missed `ent` consequence** is a `spec-MISSED`: a finding only when certified (or under the `consistent --json` gate), and exposed otherwise. `--saturation-only` misses are not scored.
+- **It replaces a peer-scored finding only on the same arm and the exact spec witness** (`P|Q`, `P` or `KB`), and only when both peers call the KB consistent. The KB is replaced only for an `ent` KB-level motif. `spec.overrode_peer_findings` lists where it did.
 - **The inverse of #640's gate:** a case with a `-0` **value** or a `[0, 0]` facet that is certified is listed in `zero_certificate_conflicts`. A `-0` facet *bound* does not count, since facets compare by equality.
 
 **Mutants** (`mutants/MZ*.patch`, base 460ebf70):

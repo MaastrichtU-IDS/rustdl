@@ -4095,8 +4095,11 @@ fn classify_wedge_consistency(
 /// (#344), less its "the wedge route is built" conjunct, which holds wherever this
 /// is asked.
 fn wedge_model_skips_data_counting(internal: &InternalOntology) -> bool {
-    consistency_data_counting_verify_enabled()
-        && pool_has_dkey_counting(&internal.concepts, &build_dkey_range_map(internal))
+    consistency_data_counting_verify_enabled() && {
+        let dkey_ranges = build_dkey_range_map(internal);
+        let roles = DataCountRoles::of(internal, &dkey_ranges);
+        pool_has_dkey_counting(&internal.concepts, &dkey_ranges, &roles)
+    }
 }
 
 /// Whether classify derives individual equalities for the classify wedge (#354,
@@ -6814,20 +6817,201 @@ pub fn consistency_data_counting_verify_ms() -> u64 {
         .unwrap_or(1000)
 }
 
+/// #645: the roles on which the main tableau counts data values beyond a
+/// `DKey`-qualified `≥n`/`≤n`.
+/// - `counting`: roles that carry a `DKey` (a filler of some `∃/∀/≥n/≤n`, or an
+///   `ObjectPropertyRange`), closed under sub-roles. An UNQUALIFIED `≥n r` on such a
+///   role is counted against `r`'s data filters (`Range(d, xsd:boolean)`, `≥3 d`).
+/// - `disjoint`: the `counting` roles of a `DisjointObjectProperties` axiom with at
+///   least two of them, closed under sub-roles. Two demands of one single value on
+///   such a pair clash (`DisjointDataProperties(d e)`, `hasValue(d,1) ⊓ hasValue(e,1)`).
+///
+/// Neither is visible to the wedge, so the gates below treat both as data counting.
+struct DataCountRoles {
+    counting: std::collections::HashSet<owl_dl_core::ir::RoleId>,
+    disjoint: std::collections::HashSet<owl_dl_core::ir::RoleId>,
+}
+
+impl DataCountRoles {
+    fn of(
+        internal: &InternalOntology,
+        dkey_ranges: &std::collections::HashMap<
+            owl_dl_core::ir::ClassId,
+            owl_dl_datatypes::CardRange,
+        >,
+    ) -> Self {
+        use owl_dl_core::ir::RoleId;
+        let mut counting: std::collections::HashSet<RoleId> = std::collections::HashSet::new();
+        let mut disjoint: std::collections::HashSet<RoleId> = std::collections::HashSet::new();
+        if dkey_ranges.is_empty() {
+            return Self { counting, disjoint };
+        }
+        let pool = &internal.concepts;
+        let is_dkey = |f: ConceptId| matches!(pool.get(f), ConceptExpr::Atomic(id) if dkey_ranges.contains_key(id));
+        for e in pool.iter_exprs() {
+            if let ConceptExpr::Some(Role::Named(r), f)
+            | ConceptExpr::All(Role::Named(r), f)
+            | ConceptExpr::Min(_, Role::Named(r), f)
+            | ConceptExpr::Max(_, Role::Named(r), f) = e
+                && is_dkey(*f)
+            {
+                counting.insert(*r);
+            }
+        }
+        for ax in &internal.axioms {
+            if let Axiom::ObjectPropertyRange {
+                role: Role::Named(r),
+                range,
+            } = ax
+                && is_dkey(*range)
+            {
+                counting.insert(*r);
+            }
+        }
+        let close_down = |set: &mut std::collections::HashSet<RoleId>| loop {
+            let before = set.len();
+            for ax in &internal.axioms {
+                match ax {
+                    Axiom::SubObjectPropertyOf {
+                        sub: SubRolePath::Role(Role::Named(q)),
+                        sup: Role::Named(p),
+                    } if set.contains(p) => {
+                        set.insert(*q);
+                    }
+                    Axiom::EquivalentObjectProperties(rs)
+                        if rs
+                            .iter()
+                            .any(|r| matches!(r, Role::Named(x) if set.contains(x))) =>
+                    {
+                        for r in rs {
+                            if let Role::Named(x) = r {
+                                set.insert(*x);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if set.len() == before {
+                break;
+            }
+        };
+        // A role is a DATA role of a disjointness when it or a sub-role carries a
+        // `DKey`: `d1 ⊑ d`, `Disjoint(d e)`, `d1(a, 1)`, `e(a, 1)` puts the value on
+        // `d` through `d1`. So close the carriers UP before reading the axioms.
+        let mut data_up = counting.clone();
+        loop {
+            let before = data_up.len();
+            for ax in &internal.axioms {
+                match ax {
+                    Axiom::SubObjectPropertyOf {
+                        sub: SubRolePath::Role(Role::Named(q)),
+                        sup: Role::Named(p),
+                    } if data_up.contains(q) => {
+                        data_up.insert(*p);
+                    }
+                    Axiom::EquivalentObjectProperties(rs)
+                        if rs
+                            .iter()
+                            .any(|r| matches!(r, Role::Named(x) if data_up.contains(x))) =>
+                    {
+                        for r in rs {
+                            if let Role::Named(x) = r {
+                                data_up.insert(*x);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if data_up.len() == before {
+                break;
+            }
+        }
+        close_down(&mut counting);
+        for ax in &internal.axioms {
+            if let Axiom::DisjointObjectProperties(rs) = ax {
+                let data: Vec<RoleId> = rs
+                    .iter()
+                    .filter_map(|r| match r {
+                        Role::Named(x) if data_up.contains(x) => Some(*x),
+                        _ => None,
+                    })
+                    .collect();
+                if data.len() >= 2 {
+                    disjoint.extend(data);
+                }
+            }
+        }
+        close_down(&mut disjoint);
+        Self { counting, disjoint }
+    }
+
+    /// `c` is an expression the main tableau counts through these roles:
+    /// an unqualified `≥n r` on a counting role, or a demand on a disjoint data role.
+    fn counts(
+        &self,
+        pool: &ConceptPool,
+        c: &ConceptExpr,
+        dkey_ranges: &std::collections::HashMap<
+            owl_dl_core::ir::ClassId,
+            owl_dl_datatypes::CardRange,
+        >,
+    ) -> bool {
+        let top_or_dkey = |f: ConceptId| match pool.get(f) {
+            ConceptExpr::Top => true,
+            ConceptExpr::Atomic(id) => dkey_ranges.contains_key(id),
+            _ => false,
+        };
+        match c {
+            // `≥1` over ⊤ clashes only against an empty filter (#589 signals that) or
+            // across a disjoint pair (the arm below).
+            ConceptExpr::Min(n, Role::Named(r), f)
+                if *n >= 2
+                    && self.counting.contains(r)
+                    && matches!(pool.get(*f), ConceptExpr::Top) =>
+            {
+                true
+            }
+            ConceptExpr::Some(Role::Named(r), f) | ConceptExpr::Min(_, Role::Named(r), f) => {
+                self.disjoint.contains(r) && top_or_dkey(*f)
+            }
+            // `¬≤k r` is `≥k+1 r` (NNF runs later): the same demand.
+            ConceptExpr::Not(inner) => match pool.get(*inner) {
+                ConceptExpr::Max(k, Role::Named(r), f)
+                    if matches!(pool.get(*f), ConceptExpr::Top) =>
+                {
+                    (*k >= 1 && self.counting.contains(r)) || self.disjoint.contains(r)
+                }
+                ConceptExpr::Max(_, Role::Named(r), f) => {
+                    self.disjoint.contains(r) && top_or_dkey(*f)
+                }
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+}
+
 /// Whether some `≥n`/`≤n` anywhere in `pool` counts values of a `DKey` range
 /// (#344). Position-independent, so a constraint on a complex `ClassAssertion`, a
 /// domain filler or a complex-LHS GCI counts too; a superset of where one can apply.
+/// #645: also an unqualified `≥n r` on a data-filtered role, and a demand on a
+/// disjoint data role pair ([`DataCountRoles`]): the main tableau counts those too.
 fn pool_has_dkey_counting(
     pool: &ConceptPool,
     dkey_ranges: &std::collections::HashMap<owl_dl_core::ir::ClassId, owl_dl_datatypes::CardRange>,
+    roles: &DataCountRoles,
 ) -> bool {
-    !dkey_ranges.is_empty()
-        && pool.iter_exprs().any(|c| match c {
-            ConceptExpr::Min(_, _, f) | ConceptExpr::Max(_, _, f) => {
-                matches!(pool.get(*f), ConceptExpr::Atomic(id) if dkey_ranges.contains_key(id))
+    !dkey_ranges.is_empty() && pool.iter_exprs().any(|c| {
+        roles.counts(pool, c, dkey_ranges)
+            || match c {
+                ConceptExpr::Min(_, _, f) | ConceptExpr::Max(_, _, f) => {
+                    matches!(pool.get(*f), ConceptExpr::Atomic(id) if dkey_ranges.contains_key(id))
+                }
+                _ => false,
             }
-            _ => false,
-        })
+    })
 }
 
 /// Lever A (2026-07-20): when the ontology uses NO nominals, the `ABox` is
@@ -11993,7 +12177,13 @@ fn concept_has_dkey_counting(
     pool: &ConceptPool,
     c: ConceptId,
     dkey_ranges: &std::collections::HashMap<owl_dl_core::ir::ClassId, owl_dl_datatypes::CardRange>,
+    roles: &DataCountRoles,
 ) -> bool {
+    // #645: an unqualified `≥n r` on a data-filtered role, or a demand on a disjoint
+    // data role pair, is counted by the main tableau as well.
+    if roles.counts(pool, pool.get(c), dkey_ranges) {
+        return true;
+    }
     match pool.get(c) {
         ConceptExpr::Min(_, _, inner) | ConceptExpr::Max(_, _, inner) => {
             // The filler is usually atomic (`Min`/`Max` over a DKey class).
@@ -12007,15 +12197,15 @@ fn concept_has_dkey_counting(
             ) {
                 return true;
             }
-            concept_has_dkey_counting(pool, *inner, dkey_ranges)
+            concept_has_dkey_counting(pool, *inner, dkey_ranges, roles)
         }
-        ConceptExpr::Not(inner) => concept_has_dkey_counting(pool, *inner, dkey_ranges),
+        ConceptExpr::Not(inner) => concept_has_dkey_counting(pool, *inner, dkey_ranges, roles),
         ConceptExpr::Some(_, inner) | ConceptExpr::All(_, inner) => {
-            concept_has_dkey_counting(pool, *inner, dkey_ranges)
+            concept_has_dkey_counting(pool, *inner, dkey_ranges, roles)
         }
         ConceptExpr::And(ops) | ConceptExpr::Or(ops) => ops
             .iter()
-            .any(|&o| concept_has_dkey_counting(pool, o, dkey_ranges)),
+            .any(|&o| concept_has_dkey_counting(pool, o, dkey_ranges, roles)),
         _ => false,
     }
 }
@@ -12288,19 +12478,69 @@ fn build_data_counting_classes(
         return set;
     }
     let pool = &internal.concepts;
+    let roles = DataCountRoles::of(internal, dkey_ranges);
+    // An unqualified `≤k r` on a counting role, `k ≥ 1`: under a negation (or as the
+    // other member of a conjunction below `⊥`) it is the demand `≥k+1 r`.
+    fn negated_count(pool: &ConceptPool, m: ConceptId, roles: &DataCountRoles) -> bool {
+        matches!(pool.get(m), ConceptExpr::Max(k, Role::Named(r), f)
+            if *k >= 1 && roles.counting.contains(r) && matches!(pool.get(*f), ConceptExpr::Top))
+    }
+    // Atoms that hold an unqualified `≤k r` on a counting role (`A ≡ ≤k r`, `≤k r ⊑ A`).
+    let neg_atoms: std::collections::HashSet<owl_dl_core::ir::ClassId> = internal
+        .axioms
+        .iter()
+        .flat_map(|ax| -> Vec<owl_dl_core::ir::ClassId> {
+            match ax {
+                Axiom::EquivalentClasses(ms)
+                    if ms.iter().any(|&m| negated_count(pool, m, &roles)) =>
+                {
+                    ms.iter()
+                        .filter_map(|&m| match pool.get(m) {
+                            ConceptExpr::Atomic(a) => Some(*a),
+                            _ => None,
+                        })
+                        .collect()
+                }
+                Axiom::SubClassOf { sub, sup } if negated_count(pool, *sub, &roles) => {
+                    match pool.get(*sup) {
+                        ConceptExpr::Atomic(a) => vec![*a],
+                        _ => Vec::new(),
+                    }
+                }
+                _ => Vec::new(),
+            }
+        })
+        .collect();
     for ax in &internal.axioms {
         match ax {
-            Axiom::SubClassOf { sub, sup } => {
+            Axiom::SubClassOf { sub, sup } if !matches!(pool.get(*sup), ConceptExpr::Bot) => {
                 if let ConceptExpr::Atomic(c) = pool.get(*sub)
-                    && concept_has_dkey_counting(pool, *sup, dkey_ranges)
+                    && concept_has_dkey_counting(pool, *sup, dkey_ranges, &roles)
                 {
                     set.insert(*c);
+                }
+            }
+            // #645: conversion turns `C ⊑ ¬(≤k d)` into `C ⊓ ≤k d ⊑ ⊥` before this
+            // scan, so the demand `≥k+1 d` sits in a conjunction under `⊥`: its
+            // atomic members are counting classes when another member is an
+            // unqualified `≤k r` (k ≥ 1) on a counting role, or an atom defined as one
+            // (`A ≡ ≤k r`, `C ⊑ ¬A`).
+            Axiom::SubClassOf { sub, sup } if matches!(pool.get(*sup), ConceptExpr::Bot) => {
+                if let ConceptExpr::And(items) = pool.get(*sub) && items.iter().any(|&m| {
+                    negated_count(pool, m, &roles)
+                        || matches!(pool.get(m), ConceptExpr::Atomic(a) if neg_atoms.contains(a))
+                }) {
+                    for &m in items {
+                        if let ConceptExpr::Atomic(c) = pool.get(m) {
+                            set.insert(*c);
+                        }
+                    }
                 }
             }
             Axiom::EquivalentClasses(members)
                 if members
                     .iter()
-                    .any(|&m| concept_has_dkey_counting(pool, m, dkey_ranges)) =>
+                    .any(|&m| concept_has_dkey_counting(pool, m, dkey_ranges, &roles)) =>
             {
                 for &m in members {
                     if let ConceptExpr::Atomic(c) = pool.get(m) {
@@ -12447,7 +12687,11 @@ impl PreparedOntology {
                 .then(|| ConsistencyCache::build(&internal));
         let wedge_sat_skips_data_counting = consistency.is_some()
             && consistency_data_counting_verify_enabled()
-            && pool_has_dkey_counting(&internal.concepts, &dkey_ranges);
+            && pool_has_dkey_counting(
+                &internal.concepts,
+                &dkey_ranges,
+                &DataCountRoles::of(&internal, &dkey_ranges),
+            );
         // Phase 1b: build the snapshot cache from the same un-mutated
         // ontology, iff `RUSTDL_SNAPSHOT_CAPTURE` is ON. The cache's
         // `clausify_with_stats` + `BackPropRisk::classify_ontology`

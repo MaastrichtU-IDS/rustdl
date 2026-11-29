@@ -446,8 +446,9 @@ SubClassOf(DataSomeValuesFrom(:d rdf:langString) :E)
 }
 
 /// `{1e20, 2e20}` (whole decimals past `i64`) against `nonNegativeInteger` (`pBa`). `HermiT`: `C ⊑ E`.
+/// Derived since #641 (#644: whole decimals past `i64` get their subset edge); it was an
+/// `#[ignore]`d sentinel until then.
 #[test]
-#[ignore = "#641: needs a subset edge for whole decimals past i64, not a case split"]
 fn whole_decimals_past_i64() {
     entails_c_sub_e(
         r#"Prefix(:=<http://ex.org/t#>)

@@ -308,6 +308,13 @@ pub struct TableauContext<'pool, 'tbox, 'hier> {
     /// so `concrete_domain_clash` never scans the full rule list.
     dkey_unguarded_rules: HashMap<RoleId, Vec<ConceptId>>,
     dkey_guarded_rules: HashMap<ClassId, Vec<(RoleId, ConceptId)>>,
+    /// #645: the named roles with a told data `∀` (a role rule: a data range or an
+    /// absorbed `G ⊑ ∀p.D`). An unqualified `≥n r` / `∃r.⊤` meets a data filter at a
+    /// node only through such a rule on `r` or a super-role, or through a data `∀`
+    /// label on the node itself, which the pre-filter checks separately. Built by
+    /// [`Self::set_dkey_ranges`] from the rule loop it already runs (it is called per
+    /// tableau, so no pool scan); the pre-filter reads it in O(1).
+    dkey_roles: HashSet<RoleId>,
     /// Anywhere (pairwise) blocking toggle. When `true`, [`Self::is_blocked`]
     /// scopes the pair-blocking candidate `x'` to ANY earlier-created
     /// non-excluded node instead of only tree-ancestors of `y`. Cached once at
@@ -475,6 +482,7 @@ impl<'pool> TableauContext<'pool, 'static, 'static> {
             dkey_ranges: HashMap::new(),
             dkey_unguarded_rules: HashMap::new(),
             dkey_guarded_rules: HashMap::new(),
+            dkey_roles: HashSet::new(),
             anywhere_blocking: anywhere_blocking_enabled(),
             nominal_block_guard: nominal_block_guard_enabled(),
             nn_cascade: nn_cascade_enabled(),
@@ -537,6 +545,7 @@ impl<'pool, 'tbox> TableauContext<'pool, 'tbox, 'static> {
             dkey_ranges: HashMap::new(),
             dkey_unguarded_rules: HashMap::new(),
             dkey_guarded_rules: HashMap::new(),
+            dkey_roles: HashSet::new(),
             anywhere_blocking: anywhere_blocking_enabled(),
             nominal_block_guard: nominal_block_guard_enabled(),
             nn_cascade: nn_cascade_enabled(),
@@ -604,6 +613,7 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
             dkey_ranges: HashMap::new(),
             dkey_unguarded_rules: HashMap::new(),
             dkey_guarded_rules: HashMap::new(),
+            dkey_roles: HashSet::new(),
             anywhere_blocking: anywhere_blocking_enabled(),
             nominal_block_guard: nominal_block_guard_enabled(),
             nn_cascade: nn_cascade_enabled(),
@@ -633,6 +643,7 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
         self.invalidate_nn_memo();
         self.dkey_unguarded_rules.clear();
         self.dkey_guarded_rules.clear();
+        self.dkey_roles.clear();
         if let Some(tbox) = self.tbox {
             for rule in &tbox.role_rules {
                 let Role::Named(rid) = rule.role else {
@@ -641,6 +652,7 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
                 if self.dkey_range_of(rule.target_label).is_none() {
                     continue;
                 }
+                self.dkey_roles.insert(rid);
                 match rule.guard {
                     None => self
                         .dkey_unguarded_rules
@@ -3174,17 +3186,72 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
     /// Whether `node` carries a data demand: an `∃r.F` or `≥k r.F` label (any `k`)
     /// with `r` named and `F` a registered data range. The pre-filter of
     /// [`Self::concrete_domain_clash`] (#490 lever B1).
+    ///
+    /// #645: an unqualified `≥n r` or `∃r.⊤` is one too when `r`, or a super-role,
+    /// has a told data `∀` ([`Self::dkey_roles`]), or when the node has a data
+    /// `∀` label: its successors are then counted against the role's filters.
     fn has_data_demand(&self, node: NodeId) -> bool {
-        self.graph
-            .node(node)
-            .labels()
-            .iter()
-            .any(|&c| match self.pool.get(c) {
-                ConceptExpr::Some(Role::Named(_), f) | ConceptExpr::Min(_, Role::Named(_), f) => {
-                    self.dkey_range_of(*f).is_some()
+        let labels = self.graph.node(node).labels();
+        // One pass as before (#490 B1); it only NOTES an unqualified `∃r.⊤` / `≥n r`
+        // on a role without a `DKey`, so the common node pays nothing extra.
+        let mut unqualified = false;
+        for &c in labels {
+            if let ConceptExpr::Some(Role::Named(r), f) | ConceptExpr::Min(_, Role::Named(r), f) =
+                self.pool.get(c)
+            {
+                match self.pool.get(*f) {
+                    ConceptExpr::Atomic(id) if self.dkey_ranges.contains_key(id) => return true,
+                    ConceptExpr::Top => {
+                        let n = match self.pool.get(c) {
+                            ConceptExpr::Min(k, _, _) => *k,
+                            _ => 1,
+                        };
+                        if n >= 2 || self.in_disjoint_pair(*r) {
+                            if self.is_dkey_role(*r) {
+                                return true;
+                            }
+                            unqualified = true;
+                        }
+                    }
+                    _ => {}
                 }
-                _ => false,
+            }
+        }
+        // Rare: an unqualified demand on a role that carries no `DKey` anywhere still
+        // counts if this node has a data `∀` label on it.
+        unqualified
+            && labels.iter().any(|&c| {
+                matches!(self.pool.get(c), ConceptExpr::All(Role::Named(_), f)
+                    if self.dkey_range_of(*f).is_some())
             })
+    }
+
+    /// #645: `r`, or one of its super-roles, is a member of a declared disjoint role
+    /// pair. Only reached for an unqualified `∃r.⊤` / `≥1 r`, and the pairs are few.
+    fn in_disjoint_pair(&self, r: RoleId) -> bool {
+        if self.disjoint_role_pairs.is_empty() {
+            return false;
+        }
+        let member = |x: RoleId| {
+            self.disjoint_role_pairs
+                .iter()
+                .any(|&(a, b)| a == Role::Named(x) || b == Role::Named(x))
+        };
+        member(r)
+            || self
+                .hierarchy
+                .filter(|_| crate::data_counting_role_hierarchy_enabled())
+                .is_some_and(|h| h.super_roles(r).iter().any(|&p| member(p)))
+    }
+
+    /// #645: `r` or one of its super-roles carries a `DKey` ([`Self::dkey_roles`]).
+    fn is_dkey_role(&self, r: RoleId) -> bool {
+        if self.dkey_roles.contains(&r) {
+            return true;
+        }
+        self.hierarchy
+            .filter(|_| crate::data_counting_role_hierarchy_enabled())
+            .is_some_and(|h| h.super_roles(r).iter().any(|p| self.dkey_roles.contains(p)))
     }
 
     /// The full concrete-domain collection and check behind
@@ -3420,7 +3487,7 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
                 }
             }
         }
-        for (role, filler, kind, count, dep_label) in items {
+        for &(role, filler, kind, count, dep_label) in &items {
             // Data-property roles are never inverse; skip inverse roles.
             let rid = match role {
                 Role::Named(rid) => rid,
@@ -3478,6 +3545,80 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
                 None => {}
             }
         }
+        // #645 (A): an unqualified `≥n r` (`Min(n, r, ⊤)`, also `≥n r.rdfs:Literal`
+        // and the NNF of `¬≤k r`) or `∃r.⊤` names no data range of its own, so the
+        // loop above skipped it. Every `r`-successor still satisfies every data `∀`
+        // on `r` and its super-roles, so in each bucket where such a filter exists the
+        // demand is `n` values of that bucket: `Card(universe, n)` on `r`, which
+        // `card_sat` narrows by the filter. Inserted on `r` itself before the lifting
+        // below, which carries it to a filtered super-role. A role with no data
+        // filter gets nothing (an object role never has one; a punned role is outside
+        // OWL 2 DL, and HermiT counts it the same way).
+        let unqualified: Vec<(RoleId, u32, &crate::graph::DepSet)> = items
+            .iter()
+            .filter_map(|&(role, filler, kind, count, deps)| match role {
+                Role::Named(rid)
+                    if (kind == 0 || kind == 2)
+                        && matches!(self.pool.get(filler), ConceptExpr::Top) =>
+                {
+                    Some((rid, if kind == 0 { 1 } else { count }, deps))
+                }
+                _ => None,
+            })
+            // `≥1` (and `∃r.⊤`) can clash only against an empty filter (an empty key,
+            // which #589 signals) or across a disjoint pair (part B below), so it is
+            // counted only on a role of a disjoint pair. This keeps the change off the
+            // many `≥1 d` / `∃d.rdfs:Literal` restrictions of ordinary ontologies.
+            .filter(|&(rid, n, _)| n >= 2 || (n == 1 && self.in_disjoint_pair(rid)))
+            .collect();
+        if !unqualified.is_empty() {
+            fn add_unqualified<R: ValueRange>(
+                by_role: &mut HashMap<RoleId, SetAcc<R>>,
+                rid: RoleId,
+                n: u32,
+                deps: &crate::graph::DepSet,
+                h: Option<&RoleHierarchy>,
+            ) {
+                let filtered = |r: RoleId, by_role: &HashMap<RoleId, SetAcc<R>>| {
+                    by_role.get(&r).is_some_and(|a| a.universal.is_some())
+                };
+                let any = filtered(rid, by_role)
+                    || h.is_some_and(|h| {
+                        h.super_roles(rid)
+                            .iter()
+                            .any(|&p| p != rid && filtered(p, by_role))
+                    });
+                if !any {
+                    return;
+                }
+                let entry = by_role.entry(rid).or_insert_with(|| SetAcc {
+                    mins: Vec::new(),
+                    maxs: Vec::new(),
+                    universal: None,
+                    deps: crate::graph::DepSet::new(),
+                });
+                entry.mins.push(Card::new(R::universe(), n));
+                entry.deps = crate::deps::union(&entry.deps, deps);
+            }
+            for &(rid, k, deps) in &unqualified {
+                add_unqualified(&mut int_by_role, rid, k, deps, hierarchy);
+                add_unqualified(&mut str_by_role, rid, k, deps, hierarchy);
+                add_unqualified(&mut float_by_role, rid, k, deps, hierarchy);
+                add_unqualified(&mut decimal_by_role, rid, k, deps, hierarchy);
+                add_unqualified(&mut date_by_role, rid, k, deps, hierarchy);
+                add_unqualified(&mut datetime_by_role, rid, k, deps, hierarchy);
+                add_unqualified(&mut int_set_by_role, rid, k, deps, hierarchy);
+                add_unqualified(&mut float_set_by_role, rid, k, deps, hierarchy);
+                add_unqualified(&mut decimal_set_by_role, rid, k, deps, hierarchy);
+                add_unqualified(&mut date_set_by_role, rid, k, deps, hierarchy);
+                add_unqualified(&mut datetime_set_by_role, rid, k, deps, hierarchy);
+                add_unqualified(&mut bool_by_role, rid, k, deps, hierarchy);
+                add_unqualified(&mut int_union_by_role, rid, k, deps, hierarchy);
+                add_unqualified(&mut uri_by_role, rid, k, deps, hierarchy);
+                add_unqualified(&mut double_by_role, rid, k, deps, hierarchy);
+                add_unqualified(&mut double_set_by_role, rid, k, deps, hierarchy);
+            }
+        }
         // #349: fold the data-property hierarchy into every non-integer bucket; the
         // integer buckets are folded together, over `IntUnion`, in the combined
         // check at the end, so a filter in one integer bucket narrows a demand in
@@ -3496,6 +3637,100 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
             lift_through_hierarchy(&mut uri_by_role, h);
             lift_through_hierarchy(&mut double_by_role, h);
             lift_through_hierarchy(&mut double_set_by_role, h);
+        }
+        // #645 (B): `DisjointDataProperties(d e)` forbids one value on both roles. A
+        // demand on `d` (or a sub-role) whose range, narrowed by its role's filter, is
+        // a SINGLE value, and one on `e` with that same single value, name two
+        // successors that are both that value: a clash. Data successors are separate
+        // nodes, so the role-disjointness rule never sees them. Only capacity-1 ranges
+        // fire (the IEEE zero point holds two values, #590); wider overlaps need search
+        // and stay a miss. The integer family compares across its point and set
+        // buckets (`hasValue` gives an `Int` point, `DataOneOf` an `IntSet`).
+        if !self.disjoint_role_pairs.is_empty() {
+            fn singles<R: ValueRange>(
+                by_role: &HashMap<RoleId, SetAcc<R>>,
+                top: RoleId,
+                h: Option<&RoleHierarchy>,
+            ) -> Vec<(R, crate::graph::DepSet)> {
+                let mut out = Vec::new();
+                for (&q, a) in by_role {
+                    let below = q == top || h.is_some_and(|h| h.super_roles(q).contains(&top));
+                    if !below {
+                        continue;
+                    }
+                    for c in a.mins.iter().filter(|c| c.n >= 1) {
+                        let r = match &a.universal {
+                            Some(u) => c.range.intersect(u),
+                            None => c.range.clone(),
+                        };
+                        if r.capacity() == Some(1) {
+                            out.push((r, a.deps.clone()));
+                        }
+                    }
+                }
+                out
+            }
+            fn shared<R: ValueRange>(
+                by_role: &HashMap<RoleId, SetAcc<R>>,
+                d: RoleId,
+                e: RoleId,
+                h: Option<&RoleHierarchy>,
+            ) -> Option<crate::graph::DepSet> {
+                let ds = singles(by_role, d, h);
+                if ds.is_empty() {
+                    return None;
+                }
+                for (b, db) in singles(by_role, e, h) {
+                    for (a, da) in &ds {
+                        if a.subset_of(&b) && b.subset_of(a) {
+                            return Some(crate::deps::union(da, &db));
+                        }
+                    }
+                }
+                None
+            }
+            let int_values = |top: RoleId| -> Vec<(i64, crate::graph::DepSet)> {
+                let mut v: Vec<(i64, crate::graph::DepSet)> = singles(&int_by_role, top, hierarchy)
+                    .into_iter()
+                    .filter_map(|(r, d)| r.min.map(|x| (x, d)))
+                    .collect();
+                v.extend(
+                    singles(&int_set_by_role, top, hierarchy)
+                        .into_iter()
+                        .filter_map(|(r, d)| match r {
+                            FiniteSet::Set(s) => s.iter().next().map(|&x| (x, d)),
+                            FiniteSet::Top => None,
+                        }),
+                );
+                v
+            };
+            for &(r1, r2) in &self.disjoint_role_pairs {
+                let (Role::Named(d), Role::Named(e)) = (r1, r2) else {
+                    continue;
+                };
+                let (di, ei) = (int_values(d), int_values(e));
+                for (a, da) in &di {
+                    if let Some((_, db)) = ei.iter().find(|(b, _)| b == a) {
+                        return Some(crate::deps::union(da, db));
+                    }
+                }
+                let found = shared(&str_by_role, d, e, hierarchy)
+                    .or_else(|| shared(&float_by_role, d, e, hierarchy))
+                    .or_else(|| shared(&decimal_by_role, d, e, hierarchy))
+                    .or_else(|| shared(&date_by_role, d, e, hierarchy))
+                    .or_else(|| shared(&datetime_by_role, d, e, hierarchy))
+                    .or_else(|| shared(&float_set_by_role, d, e, hierarchy))
+                    .or_else(|| shared(&decimal_set_by_role, d, e, hierarchy))
+                    .or_else(|| shared(&date_set_by_role, d, e, hierarchy))
+                    .or_else(|| shared(&datetime_set_by_role, d, e, hierarchy))
+                    .or_else(|| shared(&bool_by_role, d, e, hierarchy))
+                    .or_else(|| shared(&uri_by_role, d, e, hierarchy))
+                    .or_else(|| shared(&double_by_role, d, e, hierarchy))
+                    .or_else(|| shared(&double_set_by_role, d, e, hierarchy));
+                if found.is_some() {
+                    return found;
+                }
+            }
         }
         // Check integer bucket first (keeps the fast path byte-identical).
         for acc in int_by_role.values() {

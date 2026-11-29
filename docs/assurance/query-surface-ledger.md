@@ -858,6 +858,84 @@ Measured 2026-11-28 with seed 20261129, N = 1000, generator `e7934fea8a08` and p
 
 The other profiles' 6000 bodies (every seeds.txt row) regenerate byte-identically.
 
+### A signed-zero profile: `data_zero` (after #590)
+
+#590 (#640) made rustdl follow OWL 2 (Structural Specification §4.2): literal values by **identity** (`-0.0 ≠ 0.0`), facets by **equality** (`[0, 0]` holds both). The `data_zero` profile (`ZeroCase`; see `scripts/gen/README.md`) puts one zero motif in every case, on fresh `m`, `P` and `Q`, and adds both zeros to the float and double pools in half the cases.
+
+**The peers depart from the spec**, measured on 64 probe files (one per motif, variant, datatype and zero sign) on pin `rustdl-control-460ebf70` (main 460ebf70, sha256 b7de7bd615ea32a5).
+- **rustdl** matches the spec on 60 of 64. The 4 exceptions are `z_cover/ent`, #640's documented `[0, 0]` case-split residual, which is never certified.
+- **HermiT** departs on `xsd:double`: it counts `{0.0, -0.0}` as one value, reads `Functional` with both zeros as consistent, and misses the cover. It follows the spec on float.
+- **Konclude** collapses the zeros: it derives `hasValue(-0) ⊑ hasValue(+0)` and the `ctl` cover, and misses counting, `Functional` and the disjoint-property clash.
+
+**Declared before the run: a spec stream.** `score_spec` scores each motif's planted consequence against rustdl on every arm that answers it, whatever the peer verdict:
+- classify and `--saturation-only` answer the consequence;
+- `consistent` and `realize` answer inconsistency;
+- `sat` answers P unsat or inconsistency.
+
+How it scores:
+- **`spec-FP`:** a `ctl` consequence rustdl derives. When it comes from an inconsistent KB, it counts unless the case without its motif axioms is explicitly `consistent: false`; a failed, timed-out or malformed recheck, or an absent field, counts it (fail closed), and the result is recorded. Only an explicit `consistent: false` reads as inconsistent anywhere in the stream.
+- **`spec-MISSED`:** a missed `ent` consequence. It is a finding only when certified, and `--saturation-only` misses are not scored.
+- **What it replaces:** a peer-scored finding only on the same arm and the exact spec witness (`P|Q`, `P` or `KB`), and only when both peers call the KB consistent. The KB is replaced only for an `ent` KB-level motif.
+- **The inverse of #640's gate:** no case with a `-0` value or a `[0, 0]` facet may be certified.
+- **Residual** (the manager's Fable review of #646): "whatever the peer verdict" has one residual: on a `ctl` case where the peers disagree or fail, an inconsistency rustdl reports from the random part is judged only by rustdl's own motif-free recheck. If that recheck is wrong the same way, a false inconsistency there stays peer-disagree with no finding. Where the peers agree, the peer-scored consistency FP still catches it, since a `ctl` case's KB is never owned by the spec stream.
+
+Measured 2026-11-29 with seed 20261130, N = 500, generator `5e0ed46070a5`, on that pin. The arms were `classify`, `classify --saturation-only`, `consistent`, `realize` and `sat`, on cores 33–34.
+
+**Calibration** (each mutant within 500 cases; MZ5's criterion was fixed after its probe and before its run):
+
+| mutant | fault | detected | first | tier |
+|---|---|---:|---|---|
+| MZ1 | `PointMultiplicity` counts the zero point once | 28 | case 3 | spec-FP (false unsat under counting) |
+| MZ2a | `FloatRange::key_subset` sign-blind | 85 | case 15 | spec-FP (`hasValue(-0) ⊑ hasValue(+0)`) |
+| MZ2b | `FloatRange::key_disjoint` sign-blind | 18 | case 11 | exposed only: the missed `Functional` clash always has a `-0`, so the guarantee is withheld |
+| MZ3 | the `DisjointDataProperties` literal keys collapse the sign | 10 | case 42 | spec-FP plus the peer-scored consistency FP (a false clash for opposite zeros) |
+| MZ5 | `has_signed_zero_split` always false | 23 | – | new certificates on `-0` / `[0, 0]` cases (`z_points`, `z_facet`, `z_oneof_facet`); every answer it certifies is right, so it shows only there |
+
+On its `z_cover/ent` probe, MZ5 is masked by #589's `data_case_split_risk`, which withholds the guarantee as well.
+
+**Control, N = 500: 0 findings.**
+
+| bucket | cases |
+|---|---:|
+| clean | 277 |
+| exposed | 39 |
+| peer-disagree | 179 (attributed below) |
+| peer-fail | 5: Konclude timed out on 4 and failed on 1; HermiT was ok on all |
+| finding | **0** |
+
+- **The spec stream has 0 findings** and 55 exposed `spec-MISSED`:
+  - 52 are `z_cover/ent`, the declared residual (one of them, case 184, also cut by the deadline);
+  - 3 are deadline cuts (cases 156, 270, 399). Rechecked serially three times each, each derives P unsat with no cut.
+- **`zero_certificate_conflicts`: none.** Certified per shape: `z_points` 9 of 86, `z_facet` 5 of 98, `z_oneof_facet` 1 of 98, and every other shape 0. The certified tier is thin by design (#640).
+- **The spec overrode peer-scored findings in 36 cases:**
+  - **9 × `z_func/ent/double`** (cases 11, 49, 94, 120, 198, 269, 315, 465, 471), where both peers are wrong. They agree the KB is consistent; §4.2's own `Functional` example says inconsistent, and so does rustdl, on every arm. The peer-scored check would have called these consistency FPs.
+  - **27 × `z_cover/ent/float`**, where the peers are right. rustdl's declared `z_cover` miss is recorded as a `spec-MISSED` instead of a `pair-MISSED`.
+
+**Peer disagreements (179, all attributed).**
+- **142 concern only the motif's P, Q or KB.** The spec stream decides these, and rustdl is spec-correct on every one except the declared `z_cover` misses.
+- **37 involve the random part as well.** In 23, rustdl derives nothing beyond both peers, so at worst it has an uncertified miss. In 14 it derives something a peer lacks, and every one is right:
+  - 7 are the motif's own consequence (P unsat by counting, which Konclude misses);
+  - 7 were adjudicated by hand:
+    - 21, 71 and 85: counting in a set too small;
+    - 175: `≤2` of a one-value set is ⊤;
+    - 448: xsd:boolean is {false, true};
+    - 127 and 278, decided by the spec: −0 ≠ +0 by identity, so a Range of {−0} has no value in {0.0, …}, and `Functional` with both zeros is a clash.
+
+  In all 14, rustdl matches HermiT and goes beyond Konclude only. The PR review recomputed this split.
+
+**Instrument fixes found here** (the control was rescored with cached peers after each):
+- **`ZERO_SPLIT`** first matched a `-0` facet *bound* as well, and listed 3 correctly certified cases as conflicts. Facets compare by equality, and #640 writes bounds as +0.
+- **The first ownership rule matched any witness containing P or Q,** and owned the KB on any KB-level motif. That could hide a real rustdl FP: a random-part inconsistency on a `ctl` case, or an FP on an arm the spec stream did not read. It did not do so in the stored runs, but it misled my first draft of this section. Cases 31 and 91, which I reported as "both peers wrong, rustdl right", are the reverse. Their random part is inconsistent: in case 31, `Functional(d0)` and `d0(a0, 1.5)` meet `C2 ⊑ ∃d0.¬(…)` with `C2(a0)`. The peers say so, and rustdl misses it with an axiom dropped. Both are declared rustdl consistency misses, not overrules. Ownership is now exact (see above), with self-tests and two sabotages.
+- **The ownership rewrite at first read `realize`'s JSON wrongly.** It carries no `consistent` field unless the KB is refused, and the rewrite read the absent field as an inconsistency. It also scored `--saturation-only` misses. A smoke run on the 64 probes, which now reproduces the probe table exactly, caught both before the final rescore.
+
+**Not covered.** NaN and INF are not drawn. Nor are zeros in integer or decimal (they have no signed zero), dateTime, or more than one motif per case.
+
+**Cost:** about 2.5 core-h of the 3 granted, from the per-case records and the build logs:
+- 6 release builds, 1.34 core-h;
+- the control, 0.45 with peers, plus three rescoring reruns with cached peers, 0.1;
+- five 500-case mutant runs in three rounds, 0.55;
+- probes, the probe smoke run and rechecks, about 0.1.
+
 ## In-repo pure-EL guard (#440, and layer 2)
 
 The `el_guaranteed` net needs Konclude and HermiT, so it never ran in CI, and #435/#436 reached

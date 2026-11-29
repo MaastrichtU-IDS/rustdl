@@ -1,0 +1,24 @@
+# MZ3 (data_zero profile): the DisjointDataProperties literal keys collapse the zero sign (OrdF64::new): a false clash for opposite zeros (z_disjprop ctl).
+# base: 460ebf70dcb8db1ae41845e4e16b04354997e472
+diff --git a/crates/owl-dl-core/src/data_axioms.rs b/crates/owl-dl-core/src/data_axioms.rs
+index 3ac0844e..68e5544f 100644
+--- a/crates/owl-dl-core/src/data_axioms.rs
++++ b/crates/owl-dl-core/src/data_axioms.rs
+@@ -3769,7 +3769,7 @@ fn literal_to_dj_key<A: ForIRI>(l: &Literal<A>) -> Option<DjLiteralKey> {
+             let v: f32 = literal.parse().ok().filter(|v: &f32| v.is_finite())?;
+             // #590: by identity, so `+0` and `-0` are different values (no clash
+             // between disjoint properties carrying one each).
+-            Some(DjLiteralKey::Float(OrdF64(f64::from(v))))
++            Some(DjLiteralKey::Float(OrdF64::new(f64::from(v))))
+         }
+         // ── Double bucket: xsd:double at f64 precision. Reject NaN and ±∞.
+         Literal::Datatype {
+@@ -3777,7 +3777,7 @@ fn literal_to_dj_key<A: ForIRI>(l: &Literal<A>) -> Option<DjLiteralKey> {
+             datatype_iri,
+         } if datatype_iri.as_ref() == "http://www.w3.org/2001/XMLSchema#double" => {
+             let v: f64 = literal.parse().ok().filter(|v: &f64| v.is_finite())?;
+-            Some(DjLiteralKey::Double(OrdF64(v)))
++            Some(DjLiteralKey::Double(OrdF64::new(v)))
+         }
+         // ── Date bucket (timezone-bearing dropped at parse — see parse_date).
+         Literal::Datatype {

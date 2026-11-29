@@ -949,10 +949,10 @@ The `data_count` profile (`CountCase`; see `scripts/gen/README.md`) puts one mot
 - Known tags are scoped by (shape, form, arm), so a tag cannot mask a regression of what #647 fixed. Only misses are tagged, and the tier is kept.
 - The profile never owns a peer-scored FP.
 
-Measured 2026-11-29 with seed 20261201, N = 700, generator `897b4cbd2d2d` (602 bodies first made by `f6762f8ab647`, byte-identical), pin `rustdl-control-0c57c710` (main 0c57c710, sha256 47aa12aefd939c34). The arms were `classify`, `classify --saturation-only`, `consistent`, `realize` and `sat`, on cores 33–34.
+Measured 2026-11-29 with seed 20261201, N = 700, generator `b8a3f5bbcaeb` (bodies first made by `f6762f8ab647` and `897b4cbd2d2d`, byte-identical; see seeds.txt), pin `rustdl-control-0c57c710` (main 0c57c710, sha256 47aa12aefd939c34). The arms were `classify`, `classify --saturation-only`, `consistent`, `realize` and `sat`, on cores 33–34.
 
 **Probes.** One motif-only file per shape, form and variant: 125 files.
-- **HermiT** agrees with every label.
+- **HermiT** agrees with every label: 119 in `probe-table.txt`, and the 6 ABox forms added later, checked separately.
 - **Konclude** misses nearly all counting.
 - **rustdl** behaves as the docs and issues say:
   - the `c_unq_*` and `c_disj_*` shapes are decided;
@@ -989,19 +989,21 @@ It shows only in case 201 (`c_r_lang/abox/ent`). There the random part takes the
 | bucket | cases |
 |---|---:|
 | clean | 301 |
-| known | 107 (only known residuals) |
-| exposed | 32 |
+| known | 103 (only known residuals) |
+| exposed | 36 |
 | peer-disagree | 240 (attributed below) |
 | peer-fail | 20 (Konclude: 17 timeouts, 3 fails; the motifs are still spec-scored, and none has a finding) |
 | finding | **0** |
 
 **Known residuals per tag.** These counts are what the fixes must drive to zero:
 
-| tag | cases | certified | certifiable cases | arms (tier) |
+| tag | `ent` cases | certified | certifiable `ent` cases | arms (tier) |
 |---|---:|---:|---:|---|
-| #645 | 134 | 0 | 0 | classify 132, sat 142, realize 41, consistent 33 (all exposed) |
-| #650 | 94 | **19** | 41 | classify 19 finding + 74 exposed, sat 105, consistent 2, realize 2 |
-| #651 | 18 | **1** | 0 | `consistent` 1 case determined "consistent" (q1), the rest exposed |
+| #645 | 128 | 0 | 0 | classify 128 exposed + 1 pre-check, sat 124, realize 38, consistent 32 |
+| #650 | 93 | **19** | 19 | classify 19 finding + 74 exposed + 1 pre-check, sat 101, consistent 2, realize 2 |
+| #651 | 18 | **1** | 0 | `consistent` 1 case determined "consistent" (q1), classify 12 + 4 pre-check, sat 59, realize 8 |
+
+**The bucket does not show a promotion inside a known tag.** A known miss that becomes certified stays in bucket `known`, so a later run must compare `known.<tag>.certified_cases` (and `detect`), not the bucket. **#650's 19 certified misses are every certifiable `ent` case of it (19 of 19).**
 
 - **#650's 19 certified** misses are its D10 shape: c_xdt f1 5, f2 4, f3 3, f4 5, f5 2.
 - **#651's one determined** miss is the q1 ABox form on `consistent`.
@@ -1012,15 +1014,26 @@ It shows only in case 201 (`c_r_lang/abox/ent`). There the random part takes the
 
 **Peer disagreements (240, all attributed).**
 - 204 concern only the motif and are decided by the spec stream. In 93 of them rustdl derives the planted consequence that Konclude misses.
-- 36 involve the random part. In 33, rustdl derives nothing beyond a peer. In 3 it does, and all 3 are right:
+- 36 involve the random part. In 27, rustdl derives nothing beyond a peer. In 9 it does: 6 of those are motif consequences (P, Q, A, B), and the other 3 are on random classes. All 3 are right:
   - case 80: `int[1,2] ⊆ {0,1,2}`, so `∃d0.int[1,2] ⊑ C0`;
   - case 96: `≥2 d1` against a one-value range is unsat, so `C0 ⊑ C4`;
   - case 182: `≥3 d0.{1,3}` is unsat.
 
 **Instrument fixes found here** (each before the final scoring, which reran the control and every mutant with cached peers):
-- the per-class misses of an inconsistency motif are tagged with its known issue;
+- **known tags apply only to `ent` motifs, and for TBox motifs only to motif-class witnesses** (the PR review). The first rule also tagged random-part misses in 7 `ctl` cases and in `ent` cases with an inconsistent random part. Nothing certified was hidden, but the counts were inflated: #645 was 134, #650 94, `known` 107. `retag` recomputes tags from stored records;
+- **`c_xdt/f3/ent` now compares one value across datatypes** (double 1.5 against decimal {1.5}). It had changed the value too, so a numeric-comparing fix would still have read it unsat. Its 19 cases were regenerated and rerun;
+- the per-class misses of an `ent` inconsistency motif are tagged with its known issue;
 - `label_conflict` skips peer-inconsistent KBs;
 - ABox forms of the disjoint-pair residuals were added to give MC4 a chance (98 cases regenerated and rerun).
+
+**Regression control for #650 and #651** (on 421eeebe, which contains both fixes; pin `rustdl-fix-421eeebe`, sha256 648580577c6d19ec). All 235 `c_xdt` / `c_qdisj` cases, `ent` and `ctl`, were rerun with cached peers:
+- **#650:** 93 of 93 `ent` cases clear, so its 19 certified misses drop to 0.
+- **#651:** 17 of 18 clear, so the one determined "consistent" drops to 0.
+  - Case 22 (q3 on `sat`) read as a miss in that run but clears in 2 of 2 serial runs: a timing cut.
+  - Case 65 (q1 ABox) is still missed on classify and realize. It is signalled (`relies_on_trusted_consistency`), the same trusted-wedge ABox pattern as #647; `consistent` now says inconsistent.
+- **No new finding on any of the 235**, `ctl` included, so there is no over-correction.
+
+The cost was about 0.3 core-h of its own 0.6: an incremental release build, 0.25, and the run.
 
 **Not covered.**
 - The `sat` arm's case-split note (it is not captured).
@@ -1028,7 +1041,7 @@ It shows only in case 201 (`c_r_lang/abox/ent`). There the random part takes the
 - Data-property chains.
 - More than one motif per case.
 
-**Cost:** about 3.4 core-h of the 3.5 granted:
+**Cost:** about 3.45 core-h of the 3.5 granted, including the review fixes' 19-case reruns:
 - release builds 1.68 (control 0.46, 9 mutants 1.23);
 - runs and rescoring 1.65;
 - probes 0.1.

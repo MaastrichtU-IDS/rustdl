@@ -186,7 +186,8 @@ Built after #645 (#647), which counts an unqualified `≥n d` against `d`'s filt
 - **Never owns an FP:** HermiT follows the spec on counting, so a peer-scored FP is never owned in this profile.
 - **Label conflicts:** `label_conflicts` lists cases where two agreeing peers, calling the KB consistent, contradict a label. It must be empty.
 - **Known residuals** (`COUNT_KNOWN`) are scoped by (shape, form, arm). Only a miss on a documented arm is tagged `known: #NNN`: on the motif's own witness, or any miss of an inconsistency motif. A false positive never is. The tier is kept, so `detect` still sees a promotion.
-  - A case with only known misses is bucketed `known`.
+  - A case with only known misses is bucketed `known`. A known miss promoted to certified stays in `known`, so compare `known.<tag>.certified_cases` (and `detect`), not the bucket. `run.py retag` recomputes tags and buckets from stored records.
+  - Tags apply only to `ent` motifs: on an inconsistency motif every miss on a listed arm, and on a TBox motif only misses whose witness is made of motif classes.
   - The report gives, per tag: cases, certified cases, hits by arm and tier, and the certifiable denominator. Those counts are what a fix must drive to zero, and the tagged cases are its regression control.
 
 **Mutants** (`mutants/MC*.patch`, base 0c57c710): MC1, MC2a/b, MC3a/b, MC4, MC5, MC6 and MC8. Their headers say what each breaks. MC2a/b and MC8 can only be detected as exposed misses: a disjoint pair sets `data_case_split_risk`, and MC8 makes classify trust the wedge.

@@ -1,4 +1,4 @@
-# MZ5 (data_zero profile): has_signed_zero_split always false, so a -0 or [0,0] case can be certified: z_cover ent's known miss is promoted to a certified one.
+# MZ5 (data_zero profile): has_signed_zero_split always false, so a case with a -0 value or a [0,0] facet can be certified. Every answer it certifies is right (the z_cover miss stays masked by #589's data_case_split_risk), so it shows only as a new certificate on such a case: report.json's zero_certificate_conflicts (z_points, z_facet, z_oneof_facet), not detect.
 # base: 460ebf70dcb8db1ae41845e4e16b04354997e472
 diff --git a/crates/owl-dl-core/src/convert.rs b/crates/owl-dl-core/src/convert.rs
 index 2d3c8f52..8d781d7e 100644

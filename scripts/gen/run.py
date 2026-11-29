@@ -397,47 +397,85 @@ def spec_derived(spec, j, classes):
 def score_spec(motif, arms, classes, recheck):
     """The data_zero spec stream (#363 after #590): the planted consequence, judged by OWL 2
     §4.2 (values by identity, facets by equality), not by the peers, who depart from it.
-    `ent` carries it, `ctl` does not (P, Q and m are fresh). A `ctl` consequence rustdl
-    derives is a spec-FP; when it comes from an inconsistent KB, `recheck()` (the case
-    without the motif axioms) must be consistent for it to count. An `ent` consequence it
-    misses is a spec-MISSED: a finding only if certified (`completeness_guaranteed`, or
-    the `consistent --json` gate for inconsistency), else exposed."""
+    `ent` carries it, `ctl` does not (P, Q and m are fresh). Every arm that answers it is
+    judged: classify and --saturation-only (the consequence itself), consistent and
+    realize (inconsistency only), sat (P unsat, or inconsistency).
+
+    A `ctl` consequence rustdl derives is a spec-FP; when it comes from an inconsistent
+    KB, `recheck()` (the case without its motif axioms) must be consistent for it to count
+    (`recheck` fails closed: an unanswered recheck counts it). An `ent` consequence it
+    misses is a spec-MISSED: a finding only if certified (classify's
+    `completeness_guaranteed`, or the `consistent --json` gate), else exposed.
+
+    Returns (findings, judged): `judged` is the set of (arm, witness) the stream decided,
+    witness in the normal scorer's form (`P|Q` IRIs, the P IRI, or `KB`)."""
     shape, var, spec = zero_motif(motif)
-    out = []
-    cj = (arms.get("classify") or {}).get("json")
-    sj = (arms.get("satonly") or {}).get("json")
-    kj = (arms.get("consistent") or {}).get("json")
-    witness = {"P ⊑ Q": "P|Q", "P unsat": "P", "inconsistent": "KB"}[spec]
-    if var == "ctl":
-        for arm, j in (("classify", cj), ("satonly", sj)):
-            if spec_derived(spec, j, classes):
-                if j.get("consistent") or recheck():
-                    out.append({"kind": "spec-FP", "tier": "finding", "witness": witness,
-                                "arm": arm, "motif": motif})
-        if kj is not None and spec == "inconsistent" and not kj.get("consistent") \
-                and recheck():
-            out.append({"kind": "spec-FP", "tier": "finding", "witness": "KB",
-                        "arm": "consistent", "motif": motif})
-    else:
-        d = spec_derived(spec, cj, classes)
-        if d is False:
-            if spec == "inconsistent":
-                tier = "finding" if kj is not None and kj.get("consistent") is True and not (
+    P, Q = NS_GEN + "P", NS_GEN + "Q"
+    witness = {"P ⊑ Q": f"{P}|{Q}", "P unsat": P, "inconsistent": "KB"}[spec]
+    out, judged = [], set()
+
+    def j_of(arm):
+        a = arms.get(arm) or {}
+        return a.get("json") if a.get("status") == "ok" else None
+
+    def derived(arm):
+        j = j_of(arm)
+        if j is None:
+            return None, None
+        if arm in ("classify", "satonly"):
+            return spec_derived(spec, j, classes), j.get("consistent")
+        if arm in ("consistent", "realize"):
+            if spec != "inconsistent" and j.get("consistent"):
+                return None, True   # these arms answer only consistency
+            return not j.get("consistent"), j.get("consistent")
+        if arm == SAT_ARM:
+            ans = j.get("answers") or {}
+            if any(x == "inconsistent" for x in ans.values()):
+                return True, False
+            if spec == "P unsat" and P in ans and ans[P] in ("sat", "unsat"):
+                return ans[P] == "unsat", True
+            if spec == "inconsistent" and ans:
+                return False, True
+            return None, True
+        return None, None
+
+    for arm in ("classify", "satonly", "consistent", "realize", SAT_ARM):
+        d, consistent = derived(arm)
+        if d is None:
+            continue
+        w = "KB" if (consistent is False and spec != "inconsistent" and arm not in
+                     ("classify", "satonly", SAT_ARM)) else witness
+        judged.add((arm, witness))
+        if var == "ctl":
+            if d and (consistent or recheck()):
+                out.append({"kind": "spec-FP", "tier": "finding", "witness": w, "arm": arm,
+                            "motif": motif})
+        elif d is False:
+            tier = "exposed"
+            if arm == "classify" and spec != "inconsistent":
+                tier = "finding" if j_of(arm).get("completeness_guaranteed") else "exposed"
+            if arm == "consistent" and spec == "inconsistent":
+                kj = j_of(arm)
+                tier = "finding" if not (
                     kj.get("incomplete") or kj.get("relies_on_trusted_consistency")
                     or kj.get("dropped") or kj.get("data_case_split_risk")) else "exposed"
-            else:
-                tier = "finding" if cj.get("completeness_guaranteed") else "exposed"
-            out.append({"kind": "spec-MISSED", "tier": tier, "witness": witness,
-                        "arm": "classify", "motif": motif})
-    return out
+            out.append({"kind": "spec-MISSED", "tier": tier, "witness": witness, "arm": arm,
+                        "motif": motif})
+    return out, judged
 
 
-def spec_owned(f, spec):
-    """A normal finding the spec stream replaces: on P or Q, or on the KB for the
-    KB-level motifs (two agreeing peers can be wrong there)."""
-    w = f["witness"]
-    return (NS_GEN + "P" in w or NS_GEN + "Q" in w
-            or (spec == "inconsistent" and w == "KB"))
+def spec_owned(f, judged, motif, peers_consistent):
+    """A normal finding the spec stream replaces (#646 review: exactly, not by substring):
+    its (arm, witness) is one the stream judged, and both peers call the KB consistent,
+    so an inconsistent random part is never masked. The KB is owned only for an `ent`
+    KB-level motif (the peers' agreed `consistent` on double `Functional` with both
+    zeros, which §4.2 contradicts); a `ctl` case's KB stays with the peers."""
+    if not peers_consistent or (f["arm"], f["witness"]) not in judged:
+        return False
+    if f["witness"] == "KB":
+        _shape, var, spec = zero_motif(motif)
+        return var == "ent" and spec == "inconsistent"
+    return True
 
 
 def bucket(rec):
@@ -521,6 +559,8 @@ def one_case(path, binary, env, cache, out_dir, realize=False, sat=False):
                 sa["status"] = "fail"
                 sa["failed_classes"] = bad[:5]
     if zm and rec["arms"]:
+        recheck_log = {}
+
         @functools.lru_cache(maxsize=1)
         def recheck():
             """rustdl `consistent` on the case without its motif axioms: True if
@@ -532,10 +572,20 @@ def one_case(path, binary, env, cache, out_dir, realize=False, sat=False):
             tmp.parent.mkdir(parents=True, exist_ok=True)
             tmp.write_text(stripped + "\n")
             a2 = run_arm(binary, "consistent", tmp, env)
-            return bool((a2.get("json") or {}).get("consistent"))
-        rec["spec_findings"] = score_spec(motif, rec["arms"], classes, recheck)
-        rec["spec_overridden"] = [f for f in rec["findings"] if spec_owned(f, zm[2])]
-        rec["findings"] = [f for f in rec["findings"] if not spec_owned(f, zm[2])]
+            ok_ = a2.get("status") == "ok" and a2.get("json") is not None
+            cons = bool(a2["json"].get("consistent")) if ok_ else None
+            recheck_log.update({"status": a2.get("status"), "consistent": cons})
+            # Fail closed: an unanswered recheck lets the spec-FP count (#646 review).
+            return True if cons is None else cons
+        rec["spec_findings"], judged = score_spec(motif, rec["arms"], classes, recheck)
+        rec["recheck"] = recheck_log
+        k_, h_ = ora.get("konclude") or {}, ora.get("hermit") or {}
+        peers_consistent = (k_.get("status") == "ok" and h_.get("status") == "ok"
+                            and k_.get("consistent") is True and h_.get("consistent") is True)
+        rec["spec_overridden"] = [f for f in rec["findings"]
+                                  if spec_owned(f, judged, motif, peers_consistent)]
+        rec["findings"] = [f for f in rec["findings"]
+                           if not spec_owned(f, judged, motif, peers_consistent)]
         rec["findings"] += rec["spec_findings"]
     if zm:
         # #640 withholds the guarantee whenever a -0 or a [0, 0] facet occurs.
@@ -1195,39 +1245,69 @@ def self_test():
         j.update(kw)
         return {"status": "ok", "json": j}
     sk = lambda fs: sorted((f["kind"], f["tier"], f["arm"]) for f in fs)
+    S = lambda *a: score_spec(*a)[0]
     ok("spec: a ctl P ⊑ Q rustdl derives is a spec-FP",
-       sk(score_spec("z_points/ctl/double/0.0", {"classify": zj(direct_subsumptions=[[P, Q]])},
-                     zcls, lambda: True)), [("spec-FP", "finding", "classify")])
+       sk(S("z_points/ctl/double/0.0", {"classify": zj(direct_subsumptions=[[P, Q]])},
+            zcls, lambda: True)), [("spec-FP", "finding", "classify")])
     ok("spec: a ctl P ⊑ Q rustdl does not derive is clean",
-       score_spec("z_points/ctl/double/0.0", {"classify": zj()}, zcls, lambda: True), [])
+       S("z_points/ctl/double/0.0", {"classify": zj()}, zcls, lambda: True), [])
     ok("spec: a ctl consequence from an inconsistent random part is not a spec-FP",
-       score_spec("z_points/ctl/double/0.0", {"classify": zj(consistent=False)}, zcls,
-                  lambda: False), [])
+       S("z_points/ctl/double/0.0", {"classify": zj(consistent=False)}, zcls,
+         lambda: False), [])
     ok("spec: a ctl inconsistency the motif causes is a spec-FP",
-       sk(score_spec("z_func/ctl/double/0.0", {"classify": zj(consistent=False)}, zcls,
-                     lambda: True)), [("spec-FP", "finding", "classify")])
+       sk(S("z_func/ctl/double/0.0", {"classify": zj(consistent=False)}, zcls,
+            lambda: True)), [("spec-FP", "finding", "classify")])
     ok("spec: an uncertified ent miss is exposed",
-       sk(score_spec("z_facet/ent/float/-0.0", {"classify": zj()}, zcls, lambda: True)),
+       sk(S("z_facet/ent/float/-0.0", {"classify": zj()}, zcls, lambda: True)),
        [("spec-MISSED", "exposed", "classify")])
     ok("spec: a certified ent miss is a finding",
-       sk(score_spec("z_facet/ent/float/0.0", {"classify": zj(completeness_guaranteed=True)},
-                     zcls, lambda: True)), [("spec-MISSED", "finding", "classify")])
+       sk(S("z_facet/ent/float/0.0", {"classify": zj(completeness_guaranteed=True)},
+            zcls, lambda: True)), [("spec-MISSED", "finding", "classify")])
     ok("spec: an ent consequence derived is clean",
-       score_spec("z_count/ent/double/0.0", {"classify": zj(unsatisfiable=[P])}, zcls,
-                  lambda: True), [])
+       S("z_count/ent/double/0.0", {"classify": zj(unsatisfiable=[P])}, zcls,
+         lambda: True), [])
     _kg = {"status": "ok", "json": {"consistent": True, "incomplete": False,
                                     "relies_on_trusted_consistency": False, "dropped": {}}}
     ok("spec: an ent inconsistency missed under the consistent gate is a finding",
-       sk(score_spec("z_func/ent/double/0.0", {"classify": zj(), "consistent": _kg}, zcls,
-                     lambda: True)), [("spec-MISSED", "finding", "classify")])
+       sk(S("z_func/ent/double/0.0", {"consistent": _kg}, zcls, lambda: True)),
+       [("spec-MISSED", "finding", "consistent")])
     _kr = {"status": "ok", "json": dict(_kg["json"], data_case_split_risk=True)}
     ok("spec: ... and exposed under data_case_split_risk",
-       sk(score_spec("z_func/ent/double/0.0", {"classify": zj(), "consistent": _kr}, zcls,
-                     lambda: True)), [("spec-MISSED", "exposed", "classify")])
-    ok("spec owns P/Q witnesses and, for KB-level motifs, the KB",
-       [spec_owned({"witness": f"{P}|{NS_GEN}C1"}, "P ⊑ Q"),
-        spec_owned({"witness": "KB"}, "inconsistent"), spec_owned({"witness": "KB"}, "P ⊑ Q"),
-        spec_owned({"witness": NS_GEN + "C1"}, "P unsat")], [True, True, False, False])
+       sk(S("z_func/ent/double/0.0", {"consistent": _kr}, zcls, lambda: True)),
+       [("spec-MISSED", "exposed", "consistent")])
+    _sat = {"status": "ok", "json": {"answers": {P: "unsat", Q: "sat"}}}
+    ok("spec: the sat arm is judged (a ctl P unsat there is a spec-FP)",
+       sk(S("z_count/ctl/double/0.0", {SAT_ARM: _sat}, zcls, lambda: True)),
+       [("spec-FP", "finding", SAT_ARM)])
+    _rz = {"status": "ok", "json": {"consistent": False}}
+    ok("spec: a realize-only inconsistency on a ctl KB motif is a spec-FP",
+       sk(S("z_disjprop/ctl/float/0.0", {"realize": _rz}, zcls, lambda: True)),
+       [("spec-FP", "finding", "realize")])
+    ok("spec: an arm that failed is not judged",
+       score_spec("z_points/ctl/double/0.0",
+                  {"classify": {"status": "fail", "json": {"consistent": False}}}, zcls,
+                  lambda: True), ([], set()))
+    # Ownership (#646 review): exact (arm, witness), peers consistent, KB only on ent.
+    _, jd = score_spec("z_points/ctl/double/0.0", {"classify": zj()}, zcls, lambda: True)
+    own = lambda f, motif="z_points/ctl/double/0.0", jdg=jd, pc=True: spec_owned(
+        f, jdg, motif, pc)
+    ok("own: the exact spec witness on a judged arm",
+       own({"arm": "classify", "witness": f"{P}|{Q}"}), True)
+    ok("own: not a P witness that is not the consequence (pair-FP C1|P, unsat Q)",
+       [own({"arm": "classify", "witness": f"{NS_GEN}C1|{P}"}),
+        own({"arm": "classify", "witness": Q})], [False, False])
+    ok("own: not an arm the spec did not judge",
+       own({"arm": "realize", "witness": f"{P}|{Q}"}), False)
+    ok("own: nothing when the peers call the KB inconsistent (case 31)",
+       own({"arm": "classify", "witness": f"{P}|{Q}"}, pc=False), False)
+    _, jk = score_spec("z_func/ctl/double/0.0", {"classify": zj(consistent=False)}, zcls,
+                       lambda: False)
+    ok("own: a ctl case's KB stays with the peers (a random-part inconsistency FP kept)",
+       own({"arm": "classify", "witness": "KB"}, "z_func/ctl/double/0.0", jk), False)
+    _, je = score_spec("z_func/ent/double/0.0", {"classify": zj(consistent=False)}, zcls,
+                       lambda: True)
+    ok("own: an ent KB motif's KB, peers consistent (double Functional with both zeros)",
+       own({"arm": "classify", "witness": "KB"}, "z_func/ent/double/0.0", je), True)
     _sf = {"kind": "spec-FP", "tier": "finding", "witness": "P|Q", "arm": "classify"}
     ok("a peer-disagree case with a spec finding is a finding",
        bucket({"oracle": {"verdict": "peer-disagree"}, "arms": {}, "findings": [_sf],

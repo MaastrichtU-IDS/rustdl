@@ -12486,13 +12486,21 @@ fn build_data_counting_classes(
             if *k >= 1 && roles.counting.contains(r) && matches!(pool.get(*f), ConceptExpr::Top))
     }
     // Atoms that hold an unqualified `≤k r` on a counting role (`A ≡ ≤k r`, `≤k r ⊑ A`).
+    // #651: a qualified `≤k r.K` over a data range; under `⊥` (or a negation) it is the
+    // demand `≥k+1 r.K`, counted by the main tableau.
+    let qualified_max = |pool: &ConceptPool, m: ConceptId| {
+        matches!(pool.get(m), ConceptExpr::Max(_, _, f)
+            if matches!(pool.get(*f), ConceptExpr::Atomic(id) if dkey_ranges.contains_key(id)))
+    };
     let neg_atoms: std::collections::HashSet<owl_dl_core::ir::ClassId> = internal
         .axioms
         .iter()
         .flat_map(|ax| -> Vec<owl_dl_core::ir::ClassId> {
             match ax {
                 Axiom::EquivalentClasses(ms)
-                    if ms.iter().any(|&m| negated_count(pool, m, &roles)) =>
+                    if ms
+                        .iter()
+                        .any(|&m| negated_count(pool, m, &roles) || qualified_max(pool, m)) =>
                 {
                     ms.iter()
                         .filter_map(|&m| match pool.get(m) {
@@ -12501,7 +12509,9 @@ fn build_data_counting_classes(
                         })
                         .collect()
                 }
-                Axiom::SubClassOf { sub, sup } if negated_count(pool, *sub, &roles) => {
+                Axiom::SubClassOf { sub, sup }
+                    if negated_count(pool, *sub, &roles) || qualified_max(pool, *sub) =>
+                {
                     match pool.get(*sup) {
                         ConceptExpr::Atomic(a) => vec![*a],
                         _ => Vec::new(),
@@ -12528,9 +12538,8 @@ fn build_data_counting_classes(
             Axiom::SubClassOf { sub, sup } if matches!(pool.get(*sup), ConceptExpr::Bot) => {
                 if let ConceptExpr::And(items) = pool.get(*sub) && items.iter().any(|&m| {
                     // #651: a qualified `≤k r.K` below `⊥` is the demand `≥k+1 r.K`.
-                    matches!(pool.get(m), ConceptExpr::Max(_, _, f)
-                        if matches!(pool.get(*f), ConceptExpr::Atomic(id) if dkey_ranges.contains_key(id)))
-                    || negated_count(pool, m, &roles)
+                    qualified_max(pool, m)
+                        || negated_count(pool, m, &roles)
                         || matches!(pool.get(m), ConceptExpr::Atomic(a) if neg_atoms.contains(a))
                 }) {
                     for &m in items {

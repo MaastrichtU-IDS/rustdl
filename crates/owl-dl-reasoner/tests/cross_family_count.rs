@@ -468,6 +468,12 @@ DataPropertyRange(:d xsd:boolean) SubClassOf(:C ObjectComplementOf(DataMaxCardin
 DataPropertyRange(:d xsd:boolean) SubClassOf(:C ObjectComplementOf(DataAllValuesFrom(:d DataComplementOf(DataOneOf("1"^^xsd:integer "2"^^xsd:integer "3"^^xsd:integer)))))"#,
     ),
     (
+        "new3/h22",
+        "C",
+        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:p)) Declaration(DataProperty(:d1)) Declaration(DataProperty(:e1)) Declaration(ObjectProperty(:r)) Declaration(Class(:C)) Declaration(Class(:A)) Declaration(Class(:B)) Declaration(Class(:D)) Declaration(NamedIndividual(:a))
+DataPropertyRange(:d xsd:boolean) EquivalentClasses(:A DataMaxCardinality(0 :d DataOneOf("1"^^xsd:integer "2"^^xsd:integer "3"^^xsd:integer))) SubClassOf(:C ObjectComplementOf(:A))"#,
+    ),
+    (
         "new3/h23",
         "C",
         r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:p)) Declaration(DataProperty(:d1)) Declaration(DataProperty(:e1)) Declaration(ObjectProperty(:r)) Declaration(Class(:C)) Declaration(Class(:A)) Declaration(Class(:B)) Declaration(Class(:D)) Declaration(NamedIndividual(:a))
@@ -493,22 +499,14 @@ DataPropertyRange(:d xsd:boolean) SubClassOf(ObjectIntersectionOf(:C :B) DataMin
     ),
 ];
 
-/// `HermiT`: unsat; `sat` says unsat, classify still trusts the wedge (a range-borne count,
-/// `f18d`, and `h22`), with `completeness_guaranteed` false.
-const CLASSIFY_RESIDUAL: &[(&str, &str, &str)] = &[
-    (
-        "f18d",
-        "D",
-        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(ObjectProperty(:r)) Declaration(Class(:C)) Declaration(Class(:D)) Declaration(Class(:G)) Declaration(NamedIndividual(:a))
+/// `HermiT`: unsat; `sat` says unsat, classify still trusts the wedge (a count carried by a
+/// property range, `f18d`), with `completeness_guaranteed` false.
+const CLASSIFY_RESIDUAL: &[(&str, &str, &str)] = &[(
+    "f18d",
+    "D",
+    r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(ObjectProperty(:r)) Declaration(Class(:C)) Declaration(Class(:D)) Declaration(Class(:G)) Declaration(NamedIndividual(:a))
 DataPropertyRange(:d xsd:boolean) ObjectPropertyRange(:r DataMinCardinality(2 :d DataOneOf("1"^^xsd:integer "2"^^xsd:integer))) SubClassOf(:D ObjectSomeValuesFrom(:r owl:Thing))"#,
-    ),
-    (
-        "new3/h22",
-        "C",
-        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:p)) Declaration(DataProperty(:d1)) Declaration(DataProperty(:e1)) Declaration(ObjectProperty(:r)) Declaration(Class(:C)) Declaration(Class(:A)) Declaration(Class(:B)) Declaration(Class(:D)) Declaration(NamedIndividual(:a))
-DataPropertyRange(:d xsd:boolean) EquivalentClasses(:A DataMaxCardinality(0 :d DataOneOf("1"^^xsd:integer "2"^^xsd:integer "3"^^xsd:integer))) SubClassOf(:C ObjectComplementOf(:A))"#,
-    ),
-];
+)];
 
 #[test]
 fn negatives_stay_consistent() {

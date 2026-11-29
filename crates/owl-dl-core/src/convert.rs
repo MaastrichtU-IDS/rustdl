@@ -4988,8 +4988,10 @@ fn index_may_meet(keys: &SplitKeyIndex<'_>, a: ClassId, b: ClassId) -> bool {
     }
 }
 
-/// #589 D: what the polarity walk learns about one role.
+/// #589 D: what the polarity walk learns about one role. The flags are independent facts
+/// the relevance test combines, not a state, so they stay plain booleans.
 #[derive(Default, Clone)]
+#[allow(clippy::struct_excessive_bools)]
 struct SplitRoleFacts {
     /// A data successor whose value is not one fixed literal: `∃`/`≥n` in positive NNF
     /// polarity with anything but a single point key as its filler.

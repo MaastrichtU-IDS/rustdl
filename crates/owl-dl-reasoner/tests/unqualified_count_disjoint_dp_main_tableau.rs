@@ -77,6 +77,16 @@ Declaration(DataProperty(:d1)) SubDataPropertyOf(:d1 :d) DisjointDataProperties(
         r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(Class(:C)) Declaration(Class(:E)) Declaration(Class(:F)) Declaration(NamedIndividual(:a))
 ClassAssertion(DataMinCardinality(3 :d DataOneOf("a" "b")) :a)"#,
     ),
+    (
+        "u61a",
+        r"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:p)) Declaration(DataProperty(:d1)) Declaration(Class(:C)) Declaration(Class(:A)) Declaration(Class(:B)) Declaration(NamedIndividual(:a))
+DataPropertyRange(:d xsd:boolean) ClassAssertion(ObjectComplementOf(DataMaxCardinality(2 :d)) :a)",
+    ),
+    (
+        "new/f26",
+        r"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:p)) Declaration(DataProperty(:d1)) Declaration(DataProperty(:e1)) Declaration(ObjectProperty(:r)) Declaration(Class(:C)) Declaration(Class(:A)) Declaration(Class(:B)) Declaration(Class(:D)) Declaration(NamedIndividual(:a))
+DataPropertyRange(:d xsd:boolean) SubClassOf(:C ObjectComplementOf(DataMaxCardinality(2 :d))) ClassAssertion(:C :a)",
+    ),
 ];
 
 const RISK_ABOX: &[(&str, &str)] = &[

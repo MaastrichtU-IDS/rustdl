@@ -77,6 +77,16 @@ Declaration(DataProperty(:d1)) SubDataPropertyOf(:d1 :d) DisjointDataProperties(
         r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(Class(:C)) Declaration(Class(:E)) Declaration(Class(:F)) Declaration(NamedIndividual(:a))
 ClassAssertion(DataMinCardinality(3 :d DataOneOf("a" "b")) :a)"#,
     ),
+    (
+        "u61a",
+        r"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:p)) Declaration(DataProperty(:d1)) Declaration(Class(:C)) Declaration(Class(:A)) Declaration(Class(:B)) Declaration(NamedIndividual(:a))
+DataPropertyRange(:d xsd:boolean) ClassAssertion(ObjectComplementOf(DataMaxCardinality(2 :d)) :a)",
+    ),
+    (
+        "new/f26",
+        r"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:p)) Declaration(DataProperty(:d1)) Declaration(DataProperty(:e1)) Declaration(ObjectProperty(:r)) Declaration(Class(:C)) Declaration(Class(:A)) Declaration(Class(:B)) Declaration(Class(:D)) Declaration(NamedIndividual(:a))
+DataPropertyRange(:d xsd:boolean) SubClassOf(:C ObjectComplementOf(DataMaxCardinality(2 :d))) ClassAssertion(:C :a)",
+    ),
 ];
 
 const CONSISTENT: &[(&str, &str)] = &[
@@ -229,6 +239,31 @@ DataPropertyRange(:d xsd:boolean) SubClassOf(:C ObjectComplementOf(DataMaxCardin
         "u62c",
         r"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:p)) Declaration(DataProperty(:d1)) Declaration(Class(:C)) Declaration(Class(:A)) Declaration(Class(:B)) Declaration(NamedIndividual(:a))
 DataPropertyRange(:d xsd:boolean) EquivalentClasses(:A DataMaxCardinality(2 :d)) SubClassOf(:C ObjectComplementOf(:A))",
+    ),
+    (
+        "new/f05",
+        r"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:p)) Declaration(DataProperty(:d1)) Declaration(DataProperty(:e1)) Declaration(ObjectProperty(:r)) Declaration(Class(:C)) Declaration(Class(:A)) Declaration(Class(:B)) Declaration(Class(:D)) Declaration(NamedIndividual(:a))
+DataPropertyRange(:d xsd:boolean) SubClassOf(:C ObjectSomeValuesFrom(:r ObjectComplementOf(DataMaxCardinality(2 :d))))",
+    ),
+    (
+        "new/f06b",
+        r"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:p)) Declaration(DataProperty(:d1)) Declaration(DataProperty(:e1)) Declaration(ObjectProperty(:r)) Declaration(Class(:C)) Declaration(Class(:A)) Declaration(Class(:B)) Declaration(Class(:D)) Declaration(NamedIndividual(:a))
+DataPropertyRange(:d xsd:boolean) SubClassOf(:C ObjectUnionOf(ObjectComplementOf(DataMaxCardinality(2 :d)) :B)) SubClassOf(:C ObjectComplementOf(:B))",
+    ),
+    (
+        "new/f10",
+        r"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:p)) Declaration(DataProperty(:d1)) Declaration(DataProperty(:e1)) Declaration(ObjectProperty(:r)) Declaration(Class(:C)) Declaration(Class(:A)) Declaration(Class(:B)) Declaration(Class(:D)) Declaration(NamedIndividual(:a))
+DataPropertyRange(:d xsd:boolean) EquivalentClasses(:C ObjectComplementOf(DataMaxCardinality(2 :d))) EquivalentClasses(:D DataMaxCardinality(2 :d))",
+    ),
+    (
+        "new/f31",
+        r"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:p)) Declaration(DataProperty(:d1)) Declaration(DataProperty(:e1)) Declaration(ObjectProperty(:r)) Declaration(Class(:C)) Declaration(Class(:A)) Declaration(Class(:B)) Declaration(Class(:D)) Declaration(NamedIndividual(:a))
+DataPropertyRange(:d xsd:boolean) EquivalentClasses(:A ObjectComplementOf(DataMaxCardinality(2 :d))) SubClassOf(:C :A)",
+    ),
+    (
+        "new2/g04",
+        r"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:p)) Declaration(DataProperty(:d1)) Declaration(DataProperty(:e1)) Declaration(ObjectProperty(:r)) Declaration(Class(:C)) Declaration(Class(:A)) Declaration(Class(:B)) Declaration(Class(:D)) Declaration(NamedIndividual(:a))
+DataPropertyRange(:d xsd:boolean) EquivalentClasses(:C ObjectIntersectionOf(:B ObjectComplementOf(DataMaxCardinality(2 :d))))",
     ),
 ];
 

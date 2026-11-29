@@ -60,11 +60,22 @@ plan review (probes in `~/rustdl/sweeps/wB/589/fable/`):
 - a plain string against bare `rdf:langString`, which `HermiT` and Konclude read as holding it
   (no `str ⊑ lang` edge is seeded).
 
-The detector is coarse (role- and polarity-blind), so it also flags shapes that entail nothing,
-such as a cover on another property (`t_otherprop`). On the 1,920-file ORE pool (2026-11-28, through `unlowered`; 25 files cut at
-90 s, 8 rejected) it flags 424 files, but only 2 of the 944 the classify fast-path gate admits
-(`ore_ont_11949`, `ore_ont_15635`) and 1 of the 911 realize admits, so the certificates it
-costs are few.
+Step 1's pair scan is role- and polarity-blind, so on its own it also flags shapes that entail
+nothing, such as a cover on another property (`t_otherprop`). On the 1,920-file ORE pool
+(2026-11-28, through `unlowered`; 25 files cut at 90 s, 8 rejected) it flagged 424 files, but only
+2 of the 944 the classify fast-path gate admits (`ore_ont_11949`, `ore_ont_15635`) and 1 of the
+911 realize admits, so the certificates it cost were few.
+
+**Refinement (#589 D).** A flagged key now counts only on a property group where a split can
+matter (`SplitRelevance` in `convert.rs`): a value not fixed to a literal, together with a
+negative read, a positive broadcast, a merge or counting; or a literal whose membership in a read
+key no told edge decides; or an axiom the walk does not model. A key the walk never sees counts
+(fail closed). Groups are an undirected union over the property hierarchy. On the pool
+(2026-11-29; 18 files over the 90 s cap and 8 rejected are excluded) this takes the flag from 421
+files (1,461 keys) to 108 (450 keys). It returns the classify certificate of `ore_ont_11949`
+(whose closure matches `HermiT`, 132 rows) and the static admission of `ore_ont_15635`, and the
+realize certificate of `ore_ont_11949`. The shapes it must keep, and the ones it clears, are
+pinned in `crates/owl-dl-reasoner/tests/dkey_case_split_relevance.rs`.
 
 ## Step 2 deferred on ORE evidence (2026-11-28)
 

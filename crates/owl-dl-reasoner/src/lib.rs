@@ -6896,13 +6896,45 @@ impl DataCountRoles {
                 break;
             }
         };
+        // A role is a DATA role of a disjointness when it or a sub-role carries a
+        // `DKey`: `d1 ⊑ d`, `Disjoint(d e)`, `d1(a, 1)`, `e(a, 1)` puts the value on
+        // `d` through `d1`. So close the carriers UP before reading the axioms.
+        let mut data_up = counting.clone();
+        loop {
+            let before = data_up.len();
+            for ax in &internal.axioms {
+                match ax {
+                    Axiom::SubObjectPropertyOf {
+                        sub: SubRolePath::Role(Role::Named(q)),
+                        sup: Role::Named(p),
+                    } if data_up.contains(q) => {
+                        data_up.insert(*p);
+                    }
+                    Axiom::EquivalentObjectProperties(rs)
+                        if rs
+                            .iter()
+                            .any(|r| matches!(r, Role::Named(x) if data_up.contains(x))) =>
+                    {
+                        for r in rs {
+                            if let Role::Named(x) = r {
+                                data_up.insert(*x);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if data_up.len() == before {
+                break;
+            }
+        }
         close_down(&mut counting);
         for ax in &internal.axioms {
             if let Axiom::DisjointObjectProperties(rs) = ax {
                 let data: Vec<RoleId> = rs
                     .iter()
                     .filter_map(|r| match r {
-                        Role::Named(x) if counting.contains(x) => Some(*x),
+                        Role::Named(x) if data_up.contains(x) => Some(*x),
                         _ => None,
                     })
                     .collect();

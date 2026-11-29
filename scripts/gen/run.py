@@ -525,9 +525,13 @@ def tag_known(rec, motif):
     if kn is None:
         return
     issue, arms = kn
+    # An inconsistency motif makes every class unsat, so on its listed arms every miss
+    # (per-class sat/unsat misses included) follows from the one known KB miss.
+    kb_level = zero_motif(motif)[2] == "inconsistent"
     for f in rec["findings"]:
         if (f["kind"].endswith("MISSED") and f["arm"] in arms
-                and (f["witness"] == "KB" or any(w in f["witness"] for w in MOTIF_WITNESSES))):
+                and (kb_level or f["witness"] == "KB"
+                     or any(w in f["witness"] for w in MOTIF_WITNESSES))):
             f["known"] = issue
 
 
@@ -1463,6 +1467,15 @@ def self_test():
     _r3 = {"findings": []}
     tag_known(_r3, "c_unq_range/bool/ent")
     ok("known: an untagged shape tags nothing", _r3["findings"], [])
+    _r4 = {"findings": [_m("sat-MISSED", "sat", NS_GEN + "C0"),
+                        _m("sat-FP", "sat", NS_GEN + "C1", "finding")]}
+    tag_known(_r4, "c_xdt/abox/ent")
+    ok("known: an inconsistency motif's per-class misses follow from it; its FPs do not",
+       [f.get("known") for f in _r4["findings"]], ["#650", None])
+    _r5 = {"findings": [_m("sat-MISSED", "sat", NS_GEN + "C0")]}
+    tag_known(_r5, "c_pigeon/-/ent")
+    ok("known: a TBox motif does not tag another class's miss",
+       [f.get("known") for f in _r5["findings"]], [None])
     _kf = dict(_m("spec-MISSED", "classify", f"{P}|{Q}", "finding"), known="#650")
     ok("bucket: a known-only case is `known`, never `finding`",
        bucket({"oracle": {"verdict": "agree"}, "arms": {}, "findings": [_kf]}), "known")

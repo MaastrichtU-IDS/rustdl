@@ -4603,7 +4603,9 @@ pub fn data_case_split_risk(out: &InternalOntology) -> bool {
 /// that also carries a qualified count (`≥n r.K` with `n ≥ 1`, or `¬≤k r.K`).
 /// `Range(d, rdf:PlainLiteral)` with `≥2 d.{1, 2}` is inconsistent (`HermiT`), and
 /// nothing refutes it: the count creates no successor and the filter is no bucket.
-/// A role is filtered when it or a super-role carries the filter.
+/// The reverse counts too: a count over an uncounted key (`≥2 d.{"a"@en, "b"@en}`) on a
+/// role with any data filter. A role is filtered when it or a super-role carries the
+/// filter.
 fn uncounted_filter_risk(out: &InternalOntology) -> bool {
     use crate::ir::RoleId;
     use std::collections::HashSet;
@@ -4635,9 +4637,6 @@ fn uncounted_filter_risk(out: &InternalOntology) -> bool {
             filtered.insert(*r);
         }
     }
-    if filtered.is_empty() {
-        return false;
-    }
     loop {
         let before = filtered.len();
         for ax in &out.axioms {
@@ -4655,10 +4654,23 @@ fn uncounted_filter_risk(out: &InternalOntology) -> bool {
         }
     }
     let is_key = |f: ConceptId| key_iri(f).is_some_and(is_dkey_iri);
+    let counted = |r: &RoleId, f: &ConceptId| filtered.contains(r) && is_key(*f);
+    // The reverse: a count over an uncounted key (`≥2 d.{"a"@en, "b"@en}`) on a role
+    // with any data filter (`Range(d, xsd:string)`); the count is no bucket either.
+    let any_filtered = |r: &RoleId| {
+        filtered.contains(r)
+            || out.concepts.iter_exprs().any(|e| {
+                matches!(e, ConceptExpr::All(Role::Named(x), f) if x == r && is_key(*f))
+            })
+            || out.axioms.iter().any(|ax| {
+                matches!(ax, Axiom::ObjectPropertyRange { role: Role::Named(x), range } if x == r && is_key(*range))
+            })
+    };
+    let demand = |r: &RoleId, f: &ConceptId| counted(r, f) || (uncounted(*f) && any_filtered(r));
     out.concepts.iter_exprs().any(|e| match e {
-        ConceptExpr::Min(n, Role::Named(r), f) => *n >= 1 && filtered.contains(r) && is_key(*f),
+        ConceptExpr::Min(n, Role::Named(r), f) => *n >= 1 && demand(r, f),
         ConceptExpr::Not(inner) => matches!(out.concepts.get(*inner),
-            ConceptExpr::Max(_, Role::Named(r), f) if filtered.contains(r) && is_key(*f)),
+            ConceptExpr::Max(_, Role::Named(r), f) if demand(r, f)),
         _ => false,
     })
 }

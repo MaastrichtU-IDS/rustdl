@@ -936,6 +936,103 @@ On its `z_cover/ent` probe, MZ5 is masked by #589's `data_case_split_risk`, whic
 - five 500-case mutant runs in three rounds, 0.55;
 - probes, the probe smoke run and rechecks, about 0.1.
 
+### A data-counting profile: `data_count` (after #645 / #647)
+
+#647 counts an unqualified `≥n d` against `d`'s filters and treats one value demanded on both members of a `DisjointDataProperties` pair as a clash. Its residuals are documented in `docs/known-limitations/disjoint-data-values-and-unqualified-counts.md`. Two more data-counting misses were filed during the review of #648: #650 (a numeric `DataOneOf` is not disjoint from the other numeric datatypes, a certified miss) and #651 (a qualified count whose filler misses the range).
+
+The `data_count` profile (`CountCase`; see `scripts/gen/README.md`) puts one motif in every case:
+- unqualified counts, disjoint properties with shared values, and pigeonhole;
+- each #647 residual (known-#645), the #650 shapes (known-#650) and the #651 shapes (known-#651).
+
+**Declared before the run:**
+- The spec stream scores every motif.
+- Known tags are scoped by (shape, form, arm), so a tag cannot mask a regression of what #647 fixed. Only misses are tagged, and the tier is kept.
+- The profile never owns a peer-scored FP.
+
+Measured 2026-11-29 with seed 20261201, N = 700, generator `897b4cbd2d2d` (602 bodies first made by `f6762f8ab647`, byte-identical), pin `rustdl-control-0c57c710` (main 0c57c710, sha256 47aa12aefd939c34). The arms were `classify`, `classify --saturation-only`, `consistent`, `realize` and `sat`, on cores 33–34.
+
+**Probes.** One motif-only file per shape, form and variant: 125 files.
+- **HermiT** agrees with every label.
+- **Konclude** misses nearly all counting.
+- **rustdl** behaves as the docs and issues say:
+  - the `c_unq_*` and `c_disj_*` shapes are decided;
+  - every #647 residual misses on its documented arms;
+  - `c_r_indirect` misses on classify only;
+  - #651 misses on the arms the issue lists;
+  - #650's five TBox forms are **certified** misses.
+- **One untagged shape:** the float facet `[1.0, 1.0000001]` holds exactly two floats, but rustdl reads it as dense. Its `≥3` is a miss, uncertified (declared), and in none of #645/#650/#651.
+
+**Calibration** (each mutant within 500 cases; base 0c57c710):
+
+| mutant | fault | detected | first | tier |
+|---|---|---:|---|---|
+| MC1 | `add_unqualified` a no-op | 25 | 29 | 1 finding, 24 exposed |
+| MC2a | shared-value integer path never matches | 13 | 30 | exposed only (a disjoint pair sets the flag) |
+| MC2b | `shared` never matches | 16 | 50 | exposed only |
+| MC3a | integer path matches any two values | 4 | 151 | finding (on `sat` / `consistent`; classify trusts a wedge `Sat` on that control) |
+| MC3b | `shared` matches any two values | 35 | 0 | finding |
+| MC4 | `disjoint_data_value_risk` always false | **1** | 201 | finding: a known #645 ABox miss promoted to determined |
+| MC5 | `add_unqualified` demands n+1 | 48 | 3 | finding |
+| MC6 | single-value check takes any finite demand | 23 | 45 | finding (`c_disj_multi` control) |
+| MC8 | `DataCountRoles::counts` always false | 32 | 30 | exposed only (classify trusts the wedge) |
+
+Run to run, MC1, MC2a and MC8 move by a few cases: the 5 ms pair budget cuts different cases, and cut cases do not count.
+
+**MC4 is barely calibrated, and I first called it undetectable.** On every probe its effect is masked:
+- on pigeonhole, by #589's enumeration-overlap detector;
+- on the lang and super ABox forms, by `relies_on_trusted_consistency`.
+
+It shows only in case 201 (`c_r_lang/abox/ent`). There the random part takes the consistency check off the trusted wedge, so the case-split caveat is the only guard; MC4 removes it and the miss becomes a determined "consistent". This reproduced in 3 of 3 serial runs.
+
+**Control, N = 700: 0 findings.**
+
+| bucket | cases |
+|---|---:|
+| clean | 301 |
+| known | 107 (only known residuals) |
+| exposed | 32 |
+| peer-disagree | 240 (attributed below) |
+| peer-fail | 20 (Konclude: 17 timeouts, 3 fails; the motifs are still spec-scored, and none has a finding) |
+| finding | **0** |
+
+**Known residuals per tag.** These counts are what the fixes must drive to zero:
+
+| tag | cases | certified | certifiable cases | arms (tier) |
+|---|---:|---:|---:|---|
+| #645 | 134 | 0 | 0 | classify 132, sat 142, realize 41, consistent 33 (all exposed) |
+| #650 | 94 | **19** | 41 | classify 19 finding + 74 exposed, sat 105, consistent 2, realize 2 |
+| #651 | 18 | **1** | 0 | `consistent` 1 case determined "consistent" (q1), the rest exposed |
+
+- **#650's 19 certified** misses are its D10 shape: c_xdt f1 5, f2 4, f3 3, f4 5, f5 2.
+- **#651's one determined** miss is the q1 ABox form on `consistent`.
+
+**Other misses:**
+- The untagged spec-misses are the dense float facet (3 cases, declared) and 9 deadline cuts. Serially, all 9 derive their consequence.
+- `label_conflicts` is empty. Its first cut listed 15 `ctl` cases whose random part made the KB inconsistent. An inconsistent KB entails every consequence, so a label cannot be judged there; the check now skips those cases.
+
+**Peer disagreements (240, all attributed).**
+- 204 concern only the motif and are decided by the spec stream. In 93 of them rustdl derives the planted consequence that Konclude misses.
+- 36 involve the random part. In 33, rustdl derives nothing beyond a peer. In 3 it does, and all 3 are right:
+  - case 80: `int[1,2] ⊆ {0,1,2}`, so `∃d0.int[1,2] ⊑ C0`;
+  - case 96: `≥2 d1` against a one-value range is unsat, so `C0 ⊑ C4`;
+  - case 182: `≥3 d0.{1,3}` is unsat.
+
+**Instrument fixes found here** (each before the final scoring, which reran the control and every mutant with cached peers):
+- the per-class misses of an inconsistency motif are tagged with its known issue;
+- `label_conflict` skips peer-inconsistent KBs;
+- ABox forms of the disjoint-pair residuals were added to give MC4 a chance (98 cases regenerated and rerun).
+
+**Not covered.**
+- The `sat` arm's case-split note (it is not captured).
+- Sub-role disjoint pairs (`singles`' `below`).
+- Data-property chains.
+- More than one motif per case.
+
+**Cost:** about 3.4 core-h of the 3.5 granted:
+- release builds 1.68 (control 0.46, 9 mutants 1.23);
+- runs and rescoring 1.65;
+- probes 0.1.
+
 ## In-repo pure-EL guard (#440, and layer 2)
 
 The `el_guaranteed` net needs Konclude and HermiT, so it never ran in CI, and #435/#436 reached

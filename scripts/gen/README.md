@@ -170,6 +170,27 @@ So two agreeing peers can be wrong, and this profile is scored by the spec.
 - MZ3: the `DisjointDataProperties` literal keys collapse the sign.
 - MZ5: `has_signed_zero_split` is always false. Declared criterion: a new `zero_certificate_conflicts` case, since every answer it certifies is right.
 
+## Data-counting fuzz (profile `data_count`, `run.py run --realize --sat`)
+
+Built after #645 (#647), which counts an unqualified `≥n d` against `d`'s filters and treats one value demanded on both members of a `DisjointDataProperties` pair as a clash. One motif per case (`gen.py`, `CountCase`, its own RNG stream), on fresh `P`, `Q`, `A`, `B` and `m`, `m1`, `m2`, `p`, none of which a random axiom mentions. The header is `# motif: <shape>/<form>/<ent|ctl>`:
+- **Unqualified counts:** `c_unq_range`, `c_unq_neg` and `c_unq_abox` (`≥n m`, `¬≤k m`, `a : ≥n m` against a boolean, integer, string or float range).
+- **Disjoint data properties:** `c_disj_shared`, `c_disj_range`, `c_disj_abox` and `c_disj_multi` (shared values; `{1,2}` on both members is the control).
+- **Pigeonhole:** `c_pigeon` and `c_pigeon_exact`.
+- **#647's documented residuals:** `c_r_intdec`, `c_r_ptenum`, `c_r_zero`, `c_r_lang`, `c_r_super` and `c_r_indirect`, with ABox forms of pigeon, lang and super.
+- **Cross-datatype enumerations** (#650): `c_xdt`, five TBox forms plus an ABox form.
+- **Qualified counts whose filler misses the range** (#651): `c_qdisj`, forms q1–q3.
+
+`ent` carries `count_spec(shape, form)`, either P unsat or an inconsistent KB; `ctl` does not. Every label was checked on 125 probes, and HermiT agrees with all of them.
+
+**Scoring** uses the spec stream from `data_zero`, generalised through `zero_motif`:
+- **Never owns an FP:** HermiT follows the spec on counting, so a peer-scored FP is never owned in this profile.
+- **Label conflicts:** `label_conflicts` lists cases where two agreeing peers, calling the KB consistent, contradict a label. It must be empty.
+- **Known residuals** (`COUNT_KNOWN`) are scoped by (shape, form, arm). Only a miss on a documented arm is tagged `known: #NNN`: on the motif's own witness, or any miss of an inconsistency motif. A false positive never is. The tier is kept, so `detect` still sees a promotion.
+  - A case with only known misses is bucketed `known`.
+  - The report gives, per tag: cases, certified cases, hits by arm and tier, and the certifiable denominator. Those counts are what a fix must drive to zero, and the tagged cases are its regression control.
+
+**Mutants** (`mutants/MC*.patch`, base 0c57c710): MC1, MC2a/b, MC3a/b, MC4, MC5, MC6 and MC8. Their headers say what each breaks. MC2a/b and MC8 can only be detected as exposed misses: a disjoint pair sets `data_case_split_risk`, and MC8 makes classify trust the wedge.
+
 ## Stop rule
 
 A finding on unmutated main stops at a minimised reproducer that both peers adjudicate. It then goes to the manager as an issue draft. Nothing is fixed inside this package.

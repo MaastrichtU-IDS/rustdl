@@ -10066,6 +10066,22 @@ mod split_relevance_fails_closed {
         ));
     }
 
+    /// A flagged key reached outside any restriction, range or domain (unanchored) counts
+    /// even when every component it occurs on is irrelevant. No data lowering produces one
+    /// today, so it is pinned here (Fable review of #648).
+    #[test]
+    fn an_unanchored_key_counts_on_an_irrelevant_component() {
+        let k = ClassId::new(9);
+        let mut keys: SplitKeyIndex<'_> = std::collections::HashMap::new();
+        keys.insert(k, (SP_TEXT, Some(SplitKey::Plain)));
+        let relevance = SplitRelevance {
+            occurs: std::iter::once((k, vec![0])).collect(),
+            unanchored: std::iter::once(k).collect(),
+            relevant: std::collections::HashSet::new(),
+        };
+        assert!(relevance.counts(k, &keys));
+    }
+
     /// Clause (a)'s `broadcast` flag: a range or positive `∀` whose filler names no positive
     /// key (a nominal collapses successors without naming one; `dkey_components`,
     /// 2026-07-30). Every data broadcast with a positive key also lands in `broadcast_keys`,

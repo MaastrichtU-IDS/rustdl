@@ -42,6 +42,23 @@ fn flagged(src: &str) -> (bool, bool) {
     (c.stats().data_case_split_risk, c.completeness_guaranteed())
 }
 
+/// A body under the header of the Fable #648 canaries (`d`, `e` data properties; `C`, `E`,
+/// `F` classes; individual `a`).
+fn flagged_body(body: &str) -> bool {
+    let src = format!(
+        "Prefix(:=<http://ex.org/t#>)\nPrefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)\n\
+         Prefix(rdf:=<http://www.w3.org/1999/02/22-rdf-syntax-ns#>)\n\
+         Ontology(<http://ex.org/t>\nDeclaration(DataProperty(:d)) Declaration(DataProperty(:e)) \
+         Declaration(Class(:C)) Declaration(Class(:E)) Declaration(Class(:F)) \
+         Declaration(NamedIndividual(:a))\n{body}\n)"
+    );
+    classify(&src).stats().data_case_split_risk
+}
+
+const K12: &str = r#"DataOneOf("1"^^xsd:integer "2"^^xsd:integer)"#;
+const ONE: &str = r#""1"^^xsd:integer"#;
+const TWO: &str = r#""2"^^xsd:integer"#;
+
 // ── Must stay flagged. ──
 
 /// a data domain hides the generator `∃d.{1,2}` (Fable review of the D plan). `HermiT`: `C ⊑ E`.
@@ -526,6 +543,81 @@ SubClassOf(ObjectSomeValuesFrom(:r :E) :E)
 SubClassOf(DataSomeValuesFrom(:d DataOneOf("1"^^xsd:integer "2"^^xsd:integer)) :F)
 )"#;
     assert_eq!(flagged(src), (true, false), "rng_seen");
+}
+
+// ── Fable review of #648: each pins one walk path that a clearing sabotage left uncovered. ──
+
+/// The only generator is an `ABox` `ClassAssertion` of `∃d.{1,2}`, and the key is also seen
+/// on `e`: the walk must read class assertions.
+#[test]
+fn a_class_assertion_generator_stays_flagged() {
+    assert!(flagged_body(&format!(
+        "ClassAssertion(DataSomeValuesFrom(:d {K12}) :a)\n\
+         SubClassOf(DataHasValue(:d {ONE}) :E)\nSubClassOf(DataHasValue(:d {TWO}) :E)\n\
+         SubClassOf(:F DataSomeValuesFrom(:e {K12}))"
+    )));
+}
+
+/// `¬(≤2 d.{1,2})` is `≥3 d.{1,2}`: counting, which the counting clause must see through
+/// the negation.
+#[test]
+fn a_negated_max_counts_and_stays_flagged() {
+    assert!(flagged_body(&format!(
+        "SubClassOf(:C ObjectComplementOf(DataMaxCardinality(2 :d {K12})))\n\
+         SubClassOf(:F DataHasValue(:d {ONE}))"
+    )));
+}
+
+/// The same `∃d.{1,2}`/`hasValue` concepts are read on `d` and on `e`, with the generator on
+/// either one: a walk memoised without the role keeps only the first role's reads.
+#[test]
+fn reads_on_two_properties_stay_flagged_whichever_carries_the_generator() {
+    for (gen_on, other) in [(":d", ":e"), (":e", ":d")] {
+        assert!(
+            flagged_body(&format!(
+                "SubClassOf(DataHasValue({other} {ONE}) :F)\nSubClassOf(DataHasValue({other} {TWO}) :F)\n\
+             SubClassOf(:C DataSomeValuesFrom({gen_on} {K12}))\n\
+             SubClassOf(DataHasValue({gen_on} {ONE}) :E)\nSubClassOf(DataHasValue({gen_on} {TWO}) :E)"
+            )),
+            "generator on {gen_on}"
+        );
+    }
+}
+
+/// `DisjointUnion` members are read at both polarities (`E ≡ m₁ ⊔ m₂`), so the `hasValue`
+/// members are negative reads against `∃d.{1,2}`.
+#[test]
+fn disjoint_union_members_are_read_negatively() {
+    assert!(flagged_body(&format!(
+        "DisjointUnion(:E DataHasValue(:d {ONE}) DataHasValue(:d {TWO}))\n\
+         SubClassOf(:C DataSomeValuesFrom(:d {K12}))"
+    )));
+}
+
+/// A three-member `EquivalentDataProperties` joins all three properties, whatever the
+/// operand order (a union of the first pair only would split the generator from the reads).
+#[test]
+fn three_equivalent_properties_join_in_any_order() {
+    for order in [":d :e :g", ":g :e :d", ":e :g :d"] {
+        assert!(
+            flagged_body(&format!(
+                "Declaration(DataProperty(:g))\nEquivalentDataProperties({order})\n\
+             SubClassOf(:C DataSomeValuesFrom(:g {K12}))\n\
+             SubClassOf(DataHasValue(:d {ONE}) :E)\nSubClassOf(DataHasValue(:d {TWO}) :E)"
+            )),
+            "{order}"
+        );
+    }
+}
+
+/// A range key is a broadcast key: a pinned plain literal against `Range(d, rdf:langString)`
+/// (no told edge between them, as `lg_top2`) reaches clause (b) only through it. Pins the
+/// walk, not a miss.
+#[test]
+fn a_range_key_meets_a_pinned_literal_and_stays_flagged() {
+    assert!(flagged_body(
+        "DataPropertyRange(:d rdf:langString)\nSubClassOf(:C DataHasValue(:d \"a\"))"
+    ));
 }
 
 // ── Un-flagged: no split can matter, and the answer matches `HermiT`. ──

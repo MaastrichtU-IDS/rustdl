@@ -4714,13 +4714,13 @@ impl SplitKey<'_> {
                 p.iter().any(|v| a.contains(*v))
             }
             (K::Int(a), K::Dec(d)) | (K::Dec(d), K::Int(a)) => int_hull_meets(a, d),
-            // A fractional decimal is no integer. A whole one past `i64` is undecided
-            // (`decimal_as_int` gives `None`), so it counts as meeting, like every other
-            // undecided arm: `{1e20, 2e20}` against `nonNegativeInteger` needs the split
-            // (Fable review of #639, `pBa`).
-            (K::Int(a), K::DecPts(p)) | (K::DecPts(p), K::Int(a)) => p
-                .iter()
-                .any(|v| v.frac.is_empty() && decimal_as_int(v).is_none_or(|i| a.contains(i))),
+            // Exact since #641: a fractional decimal is no integer, a whole one is compared
+            // as an `i128`, and one past `i128` lies beyond every `i64` bound
+            // (`int_set_holds_decimal`). Before, a whole decimal past `i64` counted as
+            // meeting every integer key (Fable review of #639, `pBa`).
+            (K::Int(a), K::DecPts(p)) | (K::DecPts(p), K::Int(a)) => {
+                p.iter().any(|v| int_set_holds_decimal(a, v))
+            }
             (K::IntPts(a), K::IntPts(b)) => !a.is_disjoint(b),
             (K::IntPts(a), K::Dec(d)) | (K::Dec(d), K::IntPts(a)) => a
                 .iter()
@@ -5475,11 +5475,10 @@ type Hull<T> = (Option<T>, Option<T>);
 /// so 20,000 disjoint integer ranges no longer cost 20,000² comparisons (Fable review of
 /// #639).
 ///
-/// It flags every key the all-pairs scan flags, except in two corners where the skipped
-/// partner shares no value with the key: an empty partner (not indexed, and flagged
-/// itself), and an integer key against whole decimals past `i64` (`integer[0,5]` against
-/// `{1e20, 2e20}`), which `may_meet` calls undecided while the hulls are disjoint. It
-/// never flags a key the all-pairs scan does not. Pinned on seeded random spaces against
+/// It flags every key the all-pairs scan flags, except against an empty partner (not
+/// indexed, and flagged itself), which shares no value with the key. (A second corner,
+/// an integer key against whole decimals past `i64`, closed when that arm became exact
+/// with #641.) It never flags a key the all-pairs scan does not. Pinned on seeded random spaces against
 /// a reference all-pairs scan (`split_scan_differential`).
 fn scan_ordered<T: Ord + Clone>(
     space: SplitSpace<'_, '_>,
@@ -9990,10 +9989,9 @@ mod split_scan_differential {
     }
 
     /// Index ⊆ all-pairs, and every key all-pairs flags but the index does not has only
-    /// partners whose hulls do not overlap its own: the two documented corners (an empty
-    /// partner, which is not indexed but is flagged itself, and a whole decimal past
-    /// `i64` that the integer arm calls undecided while the hulls are disjoint). Neither
-    /// shares a value with the key.
+    /// empty partners: the one documented corner (an empty partner is not indexed but is
+    /// flagged itself). Since #641 the integer arm is exact, so a whole decimal past `i64`
+    /// is no longer a second corner, and the check says so.
     fn check_ordered<T: Ord + Clone>(
         space: SplitSpace<'_, '_>,
         hull: fn(&SplitKey<'_>) -> Option<Hull<T>>,
@@ -10016,6 +10014,10 @@ mod split_scan_differential {
                         assert!(
                             hj.as_ref().is_none_or(|hj| !overlap(&hi, hj)),
                             "{what}: key {i} skipped with an overlapping partner {j}"
+                        );
+                        assert!(
+                            space[j].1.is_empty(),
+                            "{what}: key {i} skipped with a non-empty partner {j}"
                         );
                     }
                 }

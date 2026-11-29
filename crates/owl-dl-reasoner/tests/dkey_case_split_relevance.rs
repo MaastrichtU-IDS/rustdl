@@ -29,6 +29,13 @@ fn classify(src: &str) -> owl_dl_reasoner::Classification {
     owl_dl_reasoner::classify(&o).unwrap()
 }
 
+fn consistent(src: &str) -> bool {
+    let o: SetOntology<RcStr> = read_ofn(&mut Cursor::new(src), ParserConfiguration::default())
+        .unwrap()
+        .0;
+    owl_dl_reasoner::is_consistent(&o).unwrap()
+}
+
 /// `(data_case_split_risk, completeness_guaranteed)`.
 fn flagged(src: &str) -> (bool, bool) {
     let c = classify(src);
@@ -174,36 +181,6 @@ SubClassOf(:C ObjectIntersectionOf(DataSomeValuesFrom(:d DatatypeRestriction(xsd
 SubClassOf(DataHasValue(:d "2"^^xsd:integer) :E)
 )"#;
     assert_eq!(flagged(src), (true, false), "supfun");
-}
-
-/// a literal past `i64` against a range: membership undecided, no told edge.
-#[test]
-fn pin_rng_stays_flagged() {
-    let src = r#"Prefix(:=<http://ex.org/t#>)
-Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
-Prefix(rdfs:=<http://www.w3.org/2000/01/rdf-schema#>)
-Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
-Ontology(<http://ex.org/t>
-Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(Class(:C)) Declaration(Class(:E)) Declaration(Class(:F)) Declaration(NamedIndividual(:a))
-DataPropertyRange(:d xsd:nonNegativeInteger)
-DataPropertyAssertion(:d :a "100000000000000000000.0"^^xsd:decimal)
-)"#;
-    assert_eq!(flagged(src), (true, false), "pin_rng");
-}
-
-/// a range under `DataComplementOf`: the key is read negatively through the range.
-#[test]
-fn pin_rngcomp_stays_flagged() {
-    let src = r#"Prefix(:=<http://ex.org/t#>)
-Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
-Prefix(rdfs:=<http://www.w3.org/2000/01/rdf-schema#>)
-Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
-Ontology(<http://ex.org/t>
-Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(Class(:C)) Declaration(Class(:E)) Declaration(Class(:F)) Declaration(NamedIndividual(:a))
-DataPropertyRange(:d DataComplementOf(xsd:nonNegativeInteger))
-DataPropertyAssertion(:d :a "100000000000000000000.0"^^xsd:decimal)
-)"#;
-    assert_eq!(flagged(src), (true, false), "pin_rngcomp");
 }
 
 /// a complemented range narrows `∃d.{1,2}` to `{2}`.
@@ -574,6 +551,57 @@ Ontology(<http://ex.org/t>
 Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(Class(:C)) Declaration(Class(:E)) Declaration(Class(:F)) Declaration(Class(:G)) Declaration(NamedIndividual(:a)) Declaration(NamedIndividual(:b))
 SubClassOf(:C DataHasValue(:d "0.0"^^xsd:double))
 SubClassOf(DataSomeValuesFrom(:d DatatypeRestriction(xsd:double xsd:minInclusive "0.0"^^xsd:double xsd:maxInclusive "1.0"^^xsd:double)) :E)
+)"#;
+    assert_eq!(flagged(src), (false, true));
+    assert!(classify(src).is_subclass(C, E));
+}
+
+/// A literal past `i64` under the range `nonNegativeInteger`: since #641 the literal has a
+/// told edge into the range, so its membership is decided. `HermiT`: consistent.
+#[test]
+fn a_whole_decimal_past_i64_under_its_range_is_not_flagged() {
+    let src = r#"Prefix(:=<http://ex.org/t#>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Prefix(rdfs:=<http://www.w3.org/2000/01/rdf-schema#>)
+Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
+Ontology(<http://ex.org/t>
+Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(Class(:C)) Declaration(Class(:E)) Declaration(Class(:F)) Declaration(NamedIndividual(:a))
+DataPropertyRange(:d xsd:nonNegativeInteger)
+DataPropertyAssertion(:d :a "100000000000000000000.0"^^xsd:decimal)
+)"#;
+    assert!(!classify(src).stats().data_case_split_risk);
+    assert!(consistent(src));
+}
+
+/// The same literal under a complemented range: the told edge makes it clash with the
+/// range, and rustdl finds the inconsistency since #641. `HermiT`: inconsistent.
+#[test]
+fn a_whole_decimal_past_i64_under_a_complemented_range_is_not_flagged() {
+    let src = r#"Prefix(:=<http://ex.org/t#>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Prefix(rdfs:=<http://www.w3.org/2000/01/rdf-schema#>)
+Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
+Ontology(<http://ex.org/t>
+Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(Class(:C)) Declaration(Class(:E)) Declaration(Class(:F)) Declaration(NamedIndividual(:a))
+DataPropertyRange(:d DataComplementOf(xsd:nonNegativeInteger))
+DataPropertyAssertion(:d :a "100000000000000000000.0"^^xsd:decimal)
+)"#;
+    assert!(!classify(src).stats().data_case_split_risk);
+    assert!(!consistent(src));
+}
+
+/// A plain literal against a read of `rdf:PlainLiteral`: the told edge decides it, and
+/// `C ⊑ E` is found and certified (`HermiT` agrees).
+#[test]
+fn a_plain_literal_under_plain_literal_is_not_flagged() {
+    let src = r#"Prefix(:=<http://ex.org/t#>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Prefix(rdf:=<http://www.w3.org/1999/02/22-rdf-syntax-ns#>)
+Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
+Ontology(<http://ex.org/t>
+Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(Class(:C)) Declaration(Class(:E)) Declaration(Class(:F)) Declaration(NamedIndividual(:a))
+SubClassOf(:C DataHasValue(:d "a"))
+SubClassOf(DataSomeValuesFrom(:d rdf:PlainLiteral) :E)
 )"#;
     assert_eq!(flagged(src), (false, true));
     assert!(classify(src).is_subclass(C, E));

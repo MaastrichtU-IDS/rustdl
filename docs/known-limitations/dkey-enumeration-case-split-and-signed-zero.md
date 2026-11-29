@@ -92,10 +92,11 @@ Caveats on that evidence:
 - The net predates #632, #635 and #636.
 
 The shapes are pinned as `#[ignore]`d sentinels asserting `HermiT`'s answers
-(`crates/owl-dl-reasoner/tests/dkey_case_split_sentinels.rs`: 24 tests, all failing today by
-design, plus one guard). One that starts passing is a finding. Four of the 24 need less than a
-split: the three empty ranges need an emptiness check, and `whole_decimals_past_i64` needs a
-subset edge past `i64` (#641). The guard, `lg_top2_is_not_derived`, pins the RDF 1.1 answer
+(`crates/owl-dl-reasoner/tests/dkey_case_split_sentinels.rs`: 23 `#[ignore]`d tests, all
+failing today by design, plus one guard and one regression test). One that starts passing is a
+finding. Three of the 23 need less than a split: the empty ranges need an emptiness check.
+`whole_decimals_past_i64` needed only a subset edge past `i64`; it passes since #641 and runs
+unignored. The guard, `lg_top2_is_not_derived`, pins the RDF 1.1 answer
 where `HermiT` and Konclude differ. The signal assertions are in `dkey_case_split_signal.rs`. Plan and review:
 `~/rustdl/sweeps/bugfix/589/step2/plan.md`.
 

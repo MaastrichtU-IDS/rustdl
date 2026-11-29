@@ -20,6 +20,10 @@ mod cases;
 /// unsat class or inconsistency is a false positive, a missing one the #650 miss.
 fn check(case: &cases::Case) {
     let (name, src, incons, unsat) = *case;
+    check_src(name, src, incons, unsat);
+}
+
+fn check_src(name: &str, src: &str, incons: bool, unsat: &[&str]) {
     let o: SetOntology<RcStr> = read_ofn(&mut Cursor::new(src), ParserConfiguration::default())
         .unwrap()
         .0;
@@ -43,6 +47,19 @@ fn check(case: &cases::Case) {
 
 fn case(name: &str) {
     check(cases::CASES.iter().find(|c| c.0 == name).unwrap());
+}
+
+/// Every family pair (string, language-tagged, `rdf:PlainLiteral`, boolean, dateTime,
+/// anyURI, integer, float, double, decimal), as a value and as an enumeration, against a
+/// one-value enumeration range of every other family: unsatisfiable unless the value spaces
+/// overlap.
+#[test]
+fn every_family_pair_matches_hermit() {
+    let cases = cases::family_cases();
+    assert_eq!(cases.len(), 220);
+    for (name, src, unsat) in &cases {
+        check_src(name, src, false, unsat);
+    }
 }
 
 /// Every case in the table has its own test below.

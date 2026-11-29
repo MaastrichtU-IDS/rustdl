@@ -16,6 +16,10 @@ mod cases;
 /// unsat class or inconsistency is a false positive, a missing one the #650 miss.
 fn check(case: &cases::Case) {
     let (name, src, incons, unsat) = *case;
+    check_src(name, src, incons, unsat);
+}
+
+fn check_src(name: &str, src: &str, incons: bool, unsat: &[&str]) {
     let o: SetOntology<RcStr> = read_ofn(&mut Cursor::new(src), ParserConfiguration::default())
         .unwrap()
         .0;
@@ -46,5 +50,8 @@ fn every_case_matches_hermit_with_bounded_off() {
     }
     for case in cases::CASES {
         check(case);
+    }
+    for (name, src, unsat) in &cases::family_cases() {
+        check_src(name, src, false, unsat);
     }
 }

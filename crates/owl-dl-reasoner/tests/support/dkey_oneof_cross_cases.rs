@@ -5,9 +5,9 @@
 //! and `f_g6`, `f_g18`-`f_g20` pin the other families.
 
 /// One probe: name, functional-syntax source, `HermiT` inconsistent, `HermiT` unsat classes.
-pub type Case = (&'static str, &'static str, bool, &'static [&'static str]);
+pub(crate) type Case = (&'static str, &'static str, bool, &'static [&'static str]);
 
-pub const CASES: &[Case] = &[
+pub(crate) const CASES: &[Case] = &[
     (
         "p1",
         r#"Prefix(:=<http://ex.org/t#>)
@@ -612,7 +612,7 @@ DataPropertyRange(:d DataOneOf("1.0"^^xsd:float "2.0"^^xsd:float)) DataPropertyD
     ),
     (
         "f_x5c",
-        r#"Prefix(:=<http://ex.org/t#>)
+        r"Prefix(:=<http://ex.org/t#>)
 Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
 Prefix(rdf:=<http://www.w3.org/1999/02/22-rdf-syntax-ns#>)
 Prefix(rdfs:=<http://www.w3.org/2000/01/rdf-schema#>)
@@ -620,7 +620,7 @@ Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
 Ontology(<http://ex.org/t>
 Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(Class(:C)) Declaration(Class(:D)) Declaration(NamedIndividual(:a))
 DataPropertyRange(:d xsd:float) DataPropertyDomain(:e :C) SubDataPropertyOf(:e :d) DataPropertyRange(:e xsd:double) SubClassOf(:D DataSomeValuesFrom(:e rdfs:Literal))
-)"#,
+)",
         false,
         &["http://ex.org/t#D"],
     ),
@@ -640,7 +640,7 @@ DataPropertyRange(:d DataOneOf("1.0"^^xsd:float "2.0"^^xsd:float)) DataPropertyR
     ),
     (
         "f_x6c",
-        r#"Prefix(:=<http://ex.org/t#>)
+        r"Prefix(:=<http://ex.org/t#>)
 Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
 Prefix(rdf:=<http://www.w3.org/1999/02/22-rdf-syntax-ns#>)
 Prefix(rdfs:=<http://www.w3.org/2000/01/rdf-schema#>)
@@ -648,7 +648,7 @@ Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
 Ontology(<http://ex.org/t>
 Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(Class(:C)) Declaration(Class(:D)) Declaration(NamedIndividual(:a))
 DataPropertyRange(:d xsd:float) DataPropertyRange(:d xsd:double) SubClassOf(:D DataMinCardinality(1 :d))
-)"#,
+)",
         false,
         &["http://ex.org/t#D"],
     ),
@@ -933,3 +933,61 @@ DataPropertyRange(:d DataOneOf("1.0"^^xsd:float "2.0"^^xsd:float)) DisjointClass
         &[],
     ),
 ];
+
+/// #650 (manager's family check): one literal of each kind, used as a one-value range
+/// enumeration against a value (`hasValue`) or a one-value enumeration (`∃`) of every
+/// other kind, 220 probes. `HermiT` reads `C` unsatisfiable in all but the pairs whose
+/// value spaces overlap (`family_values_overlap`), checked on all 220
+/// (`~/rustdl/sweeps/bugfix/650/families/`). On main the 20 numeric cross pairs were
+/// certified misses, and with `RUSTDL_DKEY_ONEOF_SEED=0` 126 pairs were.
+pub(crate) const FAMILY_VALUES: &[(&str, &str)] = &[
+    ("str", "\"1\"^^xsd:string"),
+    ("lang", "\"1\"@en"),
+    ("plain", "\"1@\"^^rdf:PlainLiteral"),
+    ("plainlang", "\"1@en\"^^rdf:PlainLiteral"),
+    ("bool", "\"true\"^^xsd:boolean"),
+    ("dt", "\"2020-01-01T00:00:00\"^^xsd:dateTime"),
+    ("uri", "\"http://x.org/1\"^^xsd:anyURI"),
+    ("int", "\"1\"^^xsd:integer"),
+    ("float", "\"1.0\"^^xsd:float"),
+    ("double", "\"1.0\"^^xsd:double"),
+    ("dec", "\"1.0\"^^xsd:decimal"),
+];
+
+/// The pairs that share the value: `1` is a decimal, `"1"` is the plain literal `"1@"`,
+/// and `"1"@en` is `"1@en"`.
+pub(crate) fn family_values_overlap(x: &str, y: &str) -> bool {
+    let pair = |a: &str, b: &str| (x == a && y == b) || (x == b && y == a);
+    pair("int", "dec") || pair("str", "plain") || pair("lang", "plainlang")
+}
+
+/// The 220 probes: (name, source, `HermiT`'s unsatisfiable classes).
+pub(crate) fn family_cases() -> Vec<(String, String, Vec<&'static str>)> {
+    let head = "Prefix(:=<http://ex.org/t#>)\nPrefix(owl:=<http://www.w3.org/2002/07/owl#>)\n\
+                Prefix(rdf:=<http://www.w3.org/1999/02/22-rdf-syntax-ns#>)\n\
+                Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)\nOntology(<http://ex.org/t>\n\
+                Declaration(DataProperty(:d)) Declaration(Class(:C)) Declaration(Class(:E))\n";
+    let mut out = Vec::new();
+    for (x, vx) in FAMILY_VALUES {
+        for (y, vy) in FAMILY_VALUES {
+            if x == y {
+                continue;
+            }
+            let unsat = if family_values_overlap(x, y) {
+                vec![]
+            } else {
+                vec!["http://ex.org/t#C"]
+            };
+            for (kind, filler) in [
+                ("e", format!("DataHasValue(:d {vy})")),
+                ("ee", format!("DataSomeValuesFrom(:d DataOneOf({vy}))")),
+            ] {
+                let src = format!(
+                    "{head}DataPropertyRange(:d DataOneOf({vx}))\nSubClassOf(:C {filler})\n)\n"
+                );
+                out.push((format!("{kind}_{x}__{y}"), src, unsat.clone()));
+            }
+        }
+    }
+    out
+}

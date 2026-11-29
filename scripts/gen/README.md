@@ -134,6 +134,42 @@ Built after #589 Step 1 (#639), which made every surface report `data_case_split
 - MD3: `IntInterval::capacity` one too small (false unsat under counting);
 - MD4: `decimal_as_int` always `None` (a whole decimal never equals an integer).
 
+## Signed-zero fuzz (profile `data_zero`, `run.py run --realize --sat`)
+
+Built after #590 (#640), which made rustdl follow OWL 2 (Structural Specification §4.2): a literal value is read by **identity**, where `-0.0` and `0.0` are distinct, and a facet by **equality**, where `[0, 0]` holds both. **The peers depart from it**, and measured on one probe per motif (`ZERO_MOTIFS` × ent/ctl × float/double × zero sign; 64 files):
+- HermiT reads `xsd:double` against the spec: a `{0.0, -0.0}` enumeration counts as one value, `Functional` with both zeros is consistent, and the `[0, 0]` cover is missed. On `xsd:float` it follows the spec.
+- Konclude collapses the zeros: it derives `hasValue(-0) ⊑ hasValue(+0)`, and misses counting, `Functional` and the disjoint-property clash.
+
+So two agreeing peers can be wrong, and this profile is scored by the spec.
+
+**The profile** (`gen.py`, `ZeroCase`, its own RNG stream; `data_range` is byte-identical):
+- **Pools:** double and float pools carry `-1.0, -0.0, 0.0, 1.0, 1.5`. In about half the cases (`# zero-noise: no`) the random part uses the plain pools, so the motif is the only zero source.
+- **One zero motif per case** (`# motif: <shape>/<ent|ctl>/<float|double>/<zero>`) on a fresh property `m` (and `m2`) and fresh classes `P`, `Q`, which no random axiom mentions:
+  - `z_points`: distinct points;
+  - `z_facet`: a point against a facet with a zero bound;
+  - `z_oneof_facet`: a one-member enumeration against a facet with a zero bound;
+  - `z_cover`: the two points cover `[0, 0]`;
+  - `z_func`: Functional with both zeros;
+  - `z_count`: counting `{0, -0}` or `[0, 0]`;
+  - `z_count_mixed`: `≥n d.[-1, 0] ⊓ ∀d.[0, 1]`;
+  - `z_disjprop`: disjoint properties carrying one zero each.
+
+  `ent` carries the spec consequence in `ZERO_SPEC`, and `ctl` does not. Facet bounds are drawn with either zero sign.
+
+**The spec stream** (`run.py`: `score_spec`, `spec_owned`):
+- **Scored whatever the peer verdict.** Arms run even on peer-disagree and peer-fail cases.
+- **A `ctl` consequence rustdl derives** (classify or `--saturation-only`) is a `spec-FP`. When it comes from an inconsistent KB, it counts only if the case without its motif axioms is consistent.
+- **A missed `ent` consequence** is a `spec-MISSED`: a finding only when certified (or under the `consistent --json` gate), and exposed otherwise.
+- **It replaces the peer-scored findings** on P, Q, and on the KB for the KB-level motifs. `spec.overrode_peer_findings` lists where it did.
+- **The inverse of #640's gate:** a case with a `-0` **value** or a `[0, 0]` facet that is certified is listed in `zero_certificate_conflicts`. A `-0` facet *bound* does not count, since facets compare by equality.
+
+**Mutants** (`mutants/MZ*.patch`, base 460ebf70):
+- MZ1: `PointMultiplicity` counts the zero point once.
+- MZ2a: `key_subset` is sign-blind.
+- MZ2b: `key_disjoint` is sign-blind. Its detections can only be exposed: every case it touches has a `-0`, so #640 withholds the guarantee.
+- MZ3: the `DisjointDataProperties` literal keys collapse the sign.
+- MZ5: `has_signed_zero_split` is always false. Declared criterion: a new `zero_certificate_conflicts` case, since every answer it certifies is right.
+
 ## Stop rule
 
 A finding on unmutated main stops at a minimised reproducer that both peers adjudicate. It then goes to the manager as an issue draft. Nothing is fixed inside this package.

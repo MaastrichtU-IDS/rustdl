@@ -858,6 +858,74 @@ Measured 2026-11-28 with seed 20261129, N = 1000, generator `e7934fea8a08` and p
 
 The other profiles' 6000 bodies (every seeds.txt row) regenerate byte-identically.
 
+### A signed-zero profile: `data_zero` (after #590)
+
+#590 (#640) made rustdl follow OWL 2 (Structural Specification §4.2): literal values by **identity** (`-0.0 ≠ 0.0`), facets by **equality** (`[0, 0]` holds both). The `data_zero` profile (`ZeroCase`; see `scripts/gen/README.md`) puts one zero motif in every case, on fresh `m`, `P` and `Q`, and adds both zeros to the float and double pools in half the cases.
+
+**The peers depart from the spec**, measured on 64 probe files (one per motif, variant, datatype and zero sign) on pin `rustdl-control-460ebf70` (main 460ebf70, sha256 b7de7bd615ea32a5).
+- **rustdl** matches the spec on 60 of 64. The 4 exceptions are `z_cover/ent`, #640's documented residual (the `[0, 0]` case split), which is never certified.
+- **HermiT** departs on `xsd:double`: it counts `{0.0, -0.0}` as one value, reads `Functional` with both zeros as consistent, and misses the cover. It follows the spec on float.
+- **Konclude** collapses the zeros: it derives `hasValue(-0) ⊑ hasValue(+0)` and the `ctl` cover, and misses counting, `Functional` and the disjoint-property clash.
+
+**Declared before the run:** a spec stream (`score_spec`) scores each motif's planted consequence against rustdl whatever the peer verdict.
+- A `ctl` consequence rustdl derives is a `spec-FP`. When it comes from an inconsistent KB, it counts only if the case without its motif axioms is consistent.
+- A missed `ent` consequence is a `spec-MISSED`, a finding only when certified.
+- It replaces the peer-scored findings on P, Q, and the KB for KB-level motifs.
+- The inverse of #640's gate is checked as well: no case with a `-0` value or a `[0, 0]` facet may be certified.
+
+Measured 2026-11-29 with seed 20261130, N = 500, generator `5e0ed46070a5`, on that pin. The arms were `classify`, `classify --saturation-only`, `consistent`, `realize` and `sat`, on cores 33–34.
+
+**Calibration** (each mutant within 500 cases; MZ5's criterion was fixed after its probe and before its run):
+
+| mutant | fault | detected | first | tier |
+|---|---|---:|---|---|
+| MZ1 | `PointMultiplicity` counts the zero point once | 25 | case 20 | spec-FP (false unsat under counting) |
+| MZ2a | `FloatRange::key_subset` sign-blind | 84 | case 15 | spec-FP (`hasValue(-0) ⊑ hasValue(+0)`) |
+| MZ2b | `FloatRange::key_disjoint` sign-blind | 17 | case 11 | exposed only: the missed `Functional` clash always has a `-0`, so the guarantee is withheld |
+| MZ3 | the `DisjointDataProperties` literal keys collapse the sign | 10 | case 42 | spec-FP (a false clash for opposite zeros) |
+| MZ5 | `has_signed_zero_split` always false | 23 | – | new certificates on `-0` / `[0, 0]` cases; every answer it certifies is right, so it shows only there |
+
+On its `z_cover/ent` probe, MZ5 is masked by #589's `data_case_split_risk`, which withholds the guarantee as well. It shows on a `-0` case the split detector does not flag.
+
+**Control, N = 500: 0 findings.**
+
+| bucket | cases |
+|---|---:|
+| clean | 277 |
+| exposed | 39 |
+| peer-disagree | 179: decided by the spec stream where they concern the motif; the rest below |
+| peer-fail | 5: Konclude timed out on 4 and failed on 1; HermiT was ok on all |
+| finding | **0** |
+
+- **The spec stream has 0 findings.** It has 55 exposed `spec-MISSED`:
+  - 52 are `z_cover/ent`, the declared residual;
+  - 3 are deadline cuts (cases 47, 286, 296). Rechecked serially three times each, each derives its consequence with no cut.
+- **`zero_certificate_conflicts`: none.**
+  - The first cut of the pattern also matched a `-0.0` facet *bound* and listed 3 correctly certified cases.
+  - Facets compare by equality and #640 writes bounds as +0, so those are not splits. The pattern now matches values and `[0, 0]` only, with a self-test for the bound.
+  - Certified per shape: `z_points` 9 of 86, `z_facet` 5 of 98, `z_oneof_facet` 1 of 98, and every other shape 0. The certified tier is thin by design (#640).
+- **The agreed oracle was overruled by the spec in 10 cases. Both peers were wrong, and rustdl is right:**
+  - **9 × `z_func/ent/double`** (cases 11, 49, 94, 120, 198, 269, 315, 465, 471): both peers say consistent. §4.2's own `Functional` example says inconsistent, and so does rustdl. The peer-scored check would have called this a consistency FP.
+  - **1 × `z_count_mixed/ctl/float`** (case 31, facet bounds written `-0.0`): both peers say P is unsat. `[-1, -0] ∩ [-0, 1]` holds both zeros by equality, so `≥2` is satisfiable, as rustdl says.
+
+**Peer disagreements (179, all attributed).**
+- **142 concern only the motif's P, Q or KB.** The spec stream decides these, and rustdl is spec-correct on every one except the declared `z_cover` misses.
+- **37 involve the random part as well.** In 23, rustdl derives nothing beyond both peers, so at worst it has an uncertified miss. In 14 it derives something a peer lacks, and every one is right:
+  - 7 are the motif's own consequence (P unsat by counting, which Konclude misses);
+  - 7 were adjudicated by hand:
+    - 21, 71 and 85: counting in a set too small;
+    - 175: `≤2` of a one-value set is ⊤;
+    - 448: xsd:boolean is {false, true};
+    - 127 and 278, decided by the spec: −0 ≠ +0 by identity, so a Range of {−0} has no value in {0.0, …}, and Functional with both zeros is a clash.
+
+**Not covered.** NaN and INF are not drawn. Nor are zeros in integer or decimal (they have no signed zero), dateTime, or more than one motif per case.
+
+**Cost:** about 2.1 core-h of the 3 granted:
+- 6 release builds, about 1.33 core-h;
+- the control, 0.45 with peers, plus a rescoring rerun with cached peers, 0.03;
+- five 500-case mutant runs, about 0.2;
+- probes and rechecks, about 0.1.
+
 ## In-repo pure-EL guard (#440, and layer 2)
 
 The `el_guaranteed` net needs Konclude and HermiT, so it never ran in CI, and #435/#436 reached

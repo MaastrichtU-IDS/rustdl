@@ -54,6 +54,26 @@ SubClassOf(DataHasValue(:d "2"^^xsd:integer) :E)
     assert_eq!(flagged(src), (true, false), "dom");
 }
 
+/// `dom` with `{1,2}` also read on `d`, so the key is seen without the domain: only walking
+/// the domain filler finds the generator (otherwise the fail-closed backstop would keep an
+/// unseen key). `HermiT`: `C ⊑ E` and `C ⊑ F`.
+#[test]
+fn dom_seen_stays_flagged() {
+    let src = r#"Prefix(:=<http://ex.org/t#>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Prefix(rdfs:=<http://www.w3.org/2000/01/rdf-schema#>)
+Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
+Ontology(<http://ex.org/t>
+Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(Class(:C)) Declaration(Class(:E)) Declaration(Class(:F)) Declaration(NamedIndividual(:a))
+DataPropertyDomain(:e DataSomeValuesFrom(:d DataOneOf("1"^^xsd:integer "2"^^xsd:integer)))
+SubClassOf(:C DataHasValue(:e "x"))
+SubClassOf(DataHasValue(:d "1"^^xsd:integer) :E)
+SubClassOf(DataHasValue(:d "2"^^xsd:integer) :E)
+SubClassOf(DataSomeValuesFrom(:d DataOneOf("1"^^xsd:integer "2"^^xsd:integer)) :F)
+)"#;
+    assert_eq!(flagged(src), (true, false), "dom_seen");
+}
+
 /// an object-property domain hides the generator. Same reading as `dom`.
 #[test]
 fn dom2_stays_flagged() {

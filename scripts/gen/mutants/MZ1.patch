@@ -1,0 +1,16 @@
+# MZ1 (data_zero profile): PointMultiplicity for OrdF64 counts the IEEE zero point as one value, so [0,0] holds one: false unsat / inconsistency under counting (z_count, z_count_mixed ctl).
+# base: 460ebf70dcb8db1ae41845e4e16b04354997e472
+diff --git a/crates/owl-dl-datatypes/src/lib.rs b/crates/owl-dl-datatypes/src/lib.rs
+index 2eb4d1a3..9530305b 100644
+--- a/crates/owl-dl-datatypes/src/lib.rs
++++ b/crates/owl-dl-datatypes/src/lib.rs
+@@ -679,7 +679,8 @@ pub trait PointMultiplicity {
+ 
+ impl PointMultiplicity for OrdF64 {
+     fn point_multiplicity(&self) -> u128 {
+-        if self.0 == 0.0 { 2 } else { 1 }
++        let _ = self.0;
++        1
+     }
+ }
+ impl PointMultiplicity for Decimal {}

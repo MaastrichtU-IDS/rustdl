@@ -64,6 +64,8 @@ PROFILES = {
     "universal": {},
     # Data ranges (#363 after #589): DataCase below, its own RNG stream.
     "data_range": {},
+    # Signed zero (#363 after #590): ZeroCase below, its own RNG stream.
+    "data_zero": {},
 }
 
 
@@ -1141,6 +1143,8 @@ class DataCase(Case):
     """
 
     profile = "data_range"
+    pool = POOL           # value pools and space weights: ZeroCase widens them
+    space_w = SPACE_W
     motif_p = 0.5
     big_p = 0.06
     dtdef_p = 0.05
@@ -1158,7 +1162,7 @@ class DataCase(Case):
         self.role_axioms, self.axioms = [], []
         self.simple = set(self.roles)
         # Each property keeps to one value space, sometimes two (cross-type collisions).
-        self.space = {d: r.choices(list(SPACE_W), list(SPACE_W.values()))[0]
+        self.space = {d: r.choices(list(self.space_w), list(self.space_w.values()))[0]
                       for d in self.dprops}
         if self.stratum == "disj":
             self._disj_plan()
@@ -1198,13 +1202,13 @@ class DataCase(Case):
                        '"b@en"^^rdf:PlainLiteral']
             else:
                 keys = []
-                pts = [lit(sp, v) for v in POOL[sp][:2]]
+                pts = [lit(sp, v) for v in self.pool[sp][:2]]
             self.disj_keys[d] = (keys, pts)
 
     def key(self, d=None, point=False):
         """A data range on `d`'s space, allowed by the stratum."""
         r = self.rng
-        sp = self.space[d] if d else r.choice(list(POOL))
+        sp = self.space[d] if d else r.choice(list(self.pool))
         if self.stratum == "disj":
             keys, pts = self.disj_keys[d]
             if keys and not point and r.random() < 0.4:
@@ -1221,7 +1225,7 @@ class DataCase(Case):
         if k == "point":
             return f"DataOneOf({self.value(sp)})"
         if k == "enum":
-            vals = r.sample(POOL[sp], min(len(POOL[sp]), r.randint(2, 3)))
+            vals = r.sample(self.pool[sp], min(len(self.pool[sp]), r.randint(2, 3)))
             # A whole decimal among integers: rustdl drops a mixed-datatype DataOneOf
             # (measured), so only `full`, where FPs are what is scored anyway.
             if sp == "int" and self.stratum == "full" and r.random() < 0.2:
@@ -1247,11 +1251,11 @@ class DataCase(Case):
         r = self.rng
         if sp == "int" and r.random() < self.big_p:
             return f'"{r.choice(BIG)}"^^xsd:decimal'
-        return lit(sp, r.choice(POOL[sp]))
+        return lit(sp, r.choice(self.pool[sp]))
 
     def facet(self, sp, lo=None, hi=None, lo_ex=None, hi_ex=None):
         r = self.rng
-        vals = POOL[sp]
+        vals = self.pool[sp]
         if lo is None:
             i, j = sorted(r.sample(range(len(vals)), 2)) if r.random() < 0.85 else \
                 sorted(r.sample(range(len(vals)), 2), reverse=True)  # sometimes empty
@@ -1506,14 +1510,159 @@ class DataCase(Case):
                 f"# data-stratum: {self.stratum}\n# motif: {self.motif}\n"
                 f"# data: {' '.join(self.kinds()) or 'none'}")
 
+    # ZeroCase adds its noise flag after the census (run.py reads the first three lines).
+
     def ofn(self, axioms=None):
         axioms = self.axioms if axioms is None else axioms
-        text = render(self.header(), self.classes, self.roles,
-                      self.dprops + getattr(self, "motif_dprops", []), self.inds, axioms)
+        text = render(self.header(), self.classes + getattr(self, "motif_classes", []),
+                      self.roles, self.dprops + getattr(self, "motif_dprops", []), self.inds,
+                      axioms)
         decl = "".join(f"Declaration(Datatype(:DT{i}))\n" for i in range(1, getattr(self, "dt_n", 0) + 1))
         text = text.replace("Prefix(xsd:=", "Prefix(rdf:=<http://www.w3.org/1999/02/22-rdf-syntax-ns#>)\nPrefix(xsd:=", 1)
         return text.replace("Ontology(<http://gen.rustdl/o>\n", "Ontology(<http://gen.rustdl/o>\n" + decl, 1)
 
+
+
+# ---------------------------------------------------------------- signed zero (#363, #590)
+ZERO_POOL = {**POOL,
+             "dbl": ["-1.0", "-0.0", "0.0", "1.0", "1.5"],   # ascending: facets draw lo ≤ hi
+             "flt": ["-1.0", "-0.0", "0.0", "1.0", "1.5"]}
+ZERO_SPACE_W = {"int": 1, "dec": 1, "dbl": 4, "flt": 4, "bool": 1, "str": 1, "lang": 0, "dt": 0}
+ZERO_EL_MOTIFS = ("z_points", "z_facet", "z_oneof_facet", "z_cover")
+ZERO_MOTIFS = ZERO_EL_MOTIFS + ("z_func", "z_count", "z_count_mixed", "z_disjprop")
+# The spec's (OWL 2 §4.2) consequence of each motif's `ent` variant; `ctl` lacks it.
+ZERO_SPEC = {"z_points": "P ⊑ Q", "z_facet": "P ⊑ Q", "z_oneof_facet": "P ⊑ Q",
+             "z_cover": "P ⊑ Q", "z_func": "inconsistent", "z_count": "P unsat",
+             "z_count_mixed": "P unsat", "z_disjprop": "inconsistent"}
+
+
+class ZeroCase(DataCase):
+    """`data_zero` (#363 after #590): `data_range` with IEEE signed zero. OWL 2 (Structural
+    Specification §4.2) reads a literal value by **identity** (`-0.0` and `0.0` are distinct
+    values) and a facet by **equality** (`[0, 0]` holds both). #640 implements that.
+
+    The peers depart from it: HermiT reads `xsd:double` enumerations and `Functional(d)` with
+    `0.0` / `-0.0` against the spec (it does for `xsd:float`), and Konclude collapses the
+    two zeros. So two agreeing peers can be wrong here: every finding and every disagreement
+    on a zero motif is adjudicated by the spec, and the cases where the spec overrules an
+    agreed oracle are listed apart.
+
+    Its own RNG stream; double and float carry both zeros in their pools (`ZERO_POOL`), so
+    random axioms meet them too, and every case gets one of the `ZERO_MOTIFS` on a fresh
+    property (`# motif: <shape>/<ent|ctl>/<float|double>/<zero sign>`). `ent` carries the
+    spec consequence in `ZERO_SPEC`, `ctl` does not. Strata `el` and `full` only (the `disj`
+    stratum's guarantee is withheld anyway: any `-0` or `[0, 0]` withholds it, #640).
+    """
+
+    profile = "data_zero"
+    pool = ZERO_POOL
+    space_w = ZERO_SPACE_W
+    motif_p = 1.0
+
+    def __init__(self, seed, index, profile=None):
+        self.rng = random.Random(f"{seed}:{index}:{self.profile}")
+        r = self.rng
+        # Draw the stratum here (el or full), then let DataCase draw the rest from the same
+        # stream: DataCase.__init__ reseeds, so replicate it with the stratum fixed.
+        self.seed, self.index = seed, index
+        self.stratum = r.choice(["el", "full"])
+        self.classes = [f"C{i}" for i in range(r.randint(3, 6))]
+        self.roles = ["r0"] if r.random() < 0.3 else []
+        self.dprops = [f"d{i}" for i in range(r.randint(1, 2))]
+        full = self.stratum == "full"
+        self.inds = [f"a{i}" for i in range(r.randint(1, 2))] if full and r.random() < 0.5 else []
+        self.role_axioms, self.axioms = [], []
+        self.simple = set(self.roles)
+        self.space = {d: r.choices(list(self.space_w), list(self.space_w.values()))[0]
+                      for d in self.dprops}
+        # Half the cases keep the zeros to the motif (plain pools): fewer disagreements to
+        # adjudicate, and the motif is the only zero source (#640 review of the plan).
+        self.zero_noise = r.random() < 0.5
+        self.pool = ZERO_POOL if self.zero_noise else POOL
+        self.motif = "none"
+        self._plant()
+        self.n_target = len(self.axioms) + r.randint(2, 7)
+        tries = 0
+        while len(self.axioms) < self.n_target and tries < 200:
+            tries += 1
+            ax = self.ax_any()
+            if ax and ax not in self.axioms:
+                self.axioms.append(ax)
+
+    def _plant(self):
+        r = self.rng
+        pool = ZERO_EL_MOTIFS if self.stratum == "el" else ZERO_MOTIFS
+        shape = r.choice(pool)
+        var = r.choice(["ent", "ctl"])
+        ent = var == "ent"
+        sp = r.choice(["dbl", "flt"])
+        zero = r.choice(["0.0", "-0.0"])
+        other = "-0.0" if zero == "0.0" else "0.0"
+        L = lambda v: lit(sp, v)
+        T = DT_NAME[sp]
+        # Fresh P, Q and m, never drawn by the random axioms (declared apart): the spec
+        # label is then exact for the whole case, short of an inconsistent random part.
+        self.motif_classes = ["P", "Q"]
+        self.motif_dprops = ["m"]
+        A = self.axioms.append
+        hv = lambda v: f"DataHasValue(:m {v})"
+        zb = lambda: r.choice(["0.0", "-0.0"])   # a facet bound at zero, either sign
+        some = lambda k: f"DataSomeValuesFrom(:m {k})"
+        fac = lambda lo, hi, lo_ex=False, hi_ex=False: (
+            f"DatatypeRestriction({T} xsd:min{'Exclusive' if lo_ex else 'Inclusive'} {L(lo)} "
+            f"xsd:max{'Exclusive' if hi_ex else 'Inclusive'} {L(hi)})")
+        if self.inds == [] and shape in ("z_func", "z_disjprop"):
+            self.inds = ["a0"]
+        a = ":" + (self.inds[0] if self.inds else "a0")
+        if shape == "z_points":
+            # Distinct by identity: hasValue(m, 0.0) and hasValue(m, -0.0) are different.
+            A(f"SubClassOf({hv(L(zero))} :Q)")
+            A(f"SubClassOf(:P {hv(L(zero if ent else other))})")
+        elif shape == "z_facet":
+            # A facet compares by equality: both zeros are in [0, 1], neither in (0, 1].
+            bound = r.choice(["0.0", "-0.0"])
+            A(f"SubClassOf(:P {hv(L(zero))})")
+            A(f"SubClassOf({some(fac(bound, '1.0', lo_ex=not ent))} :Q)")
+        elif shape == "z_oneof_facet":
+            bound = r.choice(["0.0", "-0.0"])
+            A(f"SubClassOf(:P {some(f'DataOneOf({L(zero)})')})")
+            A(f"SubClassOf({some(fac('-1.0', bound, hi_ex=not ent))} :Q)")
+        elif shape == "z_cover":
+            # [0, 0] holds both zeros, so the two points cover it (the spec; #640 misses it,
+            # declared by withholding the guarantee).
+            A(f"SubClassOf(:P {some(fac(zb(), zb()))})")
+            A(f"SubClassOf({hv(L('0.0'))} :Q)")
+            A(f"SubClassOf({hv(L('-0.0') if ent else L('1.0'))} :Q)")
+        elif shape == "z_func":
+            # Functional with both zeros: two distinct values, inconsistent (§4.2's own
+            # example). ctl: one zero written two ways, one value.
+            A("FunctionalDataProperty(:m)")
+            A(f"DataPropertyAssertion(:m {a} {L(zero)})")
+            A(f"DataPropertyAssertion(:m {a} {L(other if ent else zero + '0')})")
+        elif shape == "z_count":
+            key = r.choice([f"DataOneOf({L('0.0')} {L('-0.0')})", fac(zb(), zb())])
+            A(f"SubClassOf(:P DataMinCardinality({3 if ent else 2} :m {key}))")
+        elif shape == "z_count_mixed":
+            A(f"SubClassOf(:P ObjectIntersectionOf(DataMinCardinality({3 if ent else 2} :m "
+              f"{fac('-1.0', zb())}) DataAllValuesFrom(:m {fac(zb(), '1.0')})))")
+        elif shape == "z_disjprop":
+            # Disjoint properties clash only on one value: the same zero (ent), not two.
+            self.motif_dprops = ["m", "m2"]
+            self.space["m2"] = sp
+            A("DisjointDataProperties(:m :m2)")
+            A(f"DataPropertyAssertion(:m {a} {L(zero)})")
+            A(f"DataPropertyAssertion(:m2 {a} {L(zero if ent else other)})")
+        else:
+            raise AssertionError(shape)
+        self.space["m"] = sp
+        self.motif = f"{shape}/{var}/{'double' if sp == 'dbl' else 'float'}/{zero}"
+        self._motif_axioms = list(self.axioms)
+
+    def motif_axioms(self):
+        return self._motif_axioms
+
+    def header(self):
+        return super().header() + f"\n# zero-noise: {'yes' if self.zero_noise else 'no'}"
 
 
 def make_case(seed, index, profile="default"):
@@ -1527,6 +1676,8 @@ def make_case(seed, index, profile="default"):
         return UniversalCase(seed, index)
     if profile == "data_range":
         return DataCase(seed, index)
+    if profile == "data_zero":
+        return ZeroCase(seed, index)
     return Case(seed, index, profile)
 
 
@@ -1988,6 +2139,25 @@ def self_test():
     ok("the repeated-operand check fires (negative control)",
        repeated_operand(["DisjointDataProperties(:d1 :d1)", "DisjointClasses(:C2 :C2)"]),
        ["DisjointDataProperties(:d1 :d1)", "DisjointClasses(:C2 :C2)"])
+    # data_zero (#363 after #590)
+    zcs = [ZeroCase(20261130, i) for i in range(400)]
+    ok("data_zero cases pass the legality checker", [c.index for c in zcs if check(c)], [])
+    ok("data_zero is deterministic", ZeroCase(3, 9).ofn() == ZeroCase(3, 9).ofn(), True)
+    zp = {(c.stratum, *c.motif.split("/")[:3]) for c in zcs}
+    ok("every zero motif, variant and datatype is planted (el motifs in el, all in full)",
+       sorted({(s, m, v, d) for s, ms in (("el", ZERO_EL_MOTIFS), ("full", ZERO_MOTIFS))
+               for m in ms for v in ("ent", "ctl") for d in ("double", "float")} - zp), [])
+    ok("P, Q and m are fresh: no random axiom mentions them",
+       [c.index for c in zcs if any(re.search(r":(?:P|Q|m|m2)\b", a)
+                                    for a in c.axioms[c.axioms.index(c.axioms[0]):]
+                                    if a not in c.motif_axioms())], [])
+    ok("about half the cases keep the zeros to the motif",
+       0.35 < sum(not c.zero_noise for c in zcs) / len(zcs) < 0.65, True)
+    ok("no zero outside the motif when zero-noise is off",
+       [c.index for c in zcs if not c.zero_noise and any(
+           re.search(r'"-?0\.0"\^\^xsd:(?:double|float)', a)
+           for a in c.axioms if a not in c.motif_axioms())], [])
+    ok("ZERO_SPEC covers every zero motif", sorted(ZERO_SPEC) == sorted(ZERO_MOTIFS), True)
     ok("the motif property is never drawn at random",
        [c.index for c in dcs if c.motif == "none" and ":m " in c.ofn()], [])
     print(f"gen self-test: {'all ok' if not fails else f'{fails} FAILED'}")

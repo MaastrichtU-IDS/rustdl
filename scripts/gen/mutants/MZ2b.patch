@@ -1,0 +1,18 @@
+# MZ2b (data_zero profile): FloatRange::key_disjoint ignores the zero sign, so the two zero points are no longer disjoint: Functional with both zeros is missed (z_func ent, a spec-MISSED, exposed since -0 withholds the guarantee).
+# base: 460ebf70dcb8db1ae41845e4e16b04354997e472
+diff --git a/crates/owl-dl-core/src/data_axioms.rs b/crates/owl-dl-core/src/data_axioms.rs
+index 3ac0844e..83894f64 100644
+--- a/crates/owl-dl-core/src/data_axioms.rs
++++ b/crates/owl-dl-core/src/data_axioms.rs
+@@ -902,11 +902,6 @@ impl FloatRange {
+     /// #590: [`Self::disjoint`] for told disjointness: the two literal zero points
+     /// are distinct values, hence disjoint; everything else as IEEE.
+     pub(crate) fn key_disjoint(self, other: Self) -> bool {
+-        if let (Some(a), Some(b)) = (self.zero_point_sign(), other.zero_point_sign())
+-            && a != b
+-        {
+-            return true;
+-        }
+         self.disjoint(other)
+     }
+ 

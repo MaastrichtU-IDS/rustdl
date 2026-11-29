@@ -4053,10 +4053,9 @@ fn seed_dkey_subsumptions(out: &mut InternalOntology) {
     // Bucket DKeys BY DATATYPE so edges are seeded WITHIN a bucket. The one
     // cross-bucket edge is integer range ⊑ decimal range
     // (`seed_int_within_decimal`, #180): the integer value space IS a subset
-    // of the decimal one. Every other pair of buckets stays unrelated, which
-    // is either exact (float/double vs decimal/integer are disjoint value
-    // spaces) or a deliberate under-approximation (e.g. integer/decimal
-    // enumerations, a whole-number decimal inside an integer range).
+    // of the decimal one. No other `⊑` edge crosses buckets; float/double vs
+    // decimal/integer are disjoint value spaces, and that disjointness is seeded
+    // below (#86) for range and enumeration keys alike (#650).
     // The decoders are pairwise mutually exclusive on IRIs (the
     // `parser_matrix_*` canaries pin this), so a given `DKey` IRI lands in
     // exactly one bucket.
@@ -4238,8 +4237,9 @@ fn seed_dkey_subsumptions(out: &mut InternalOntology) {
     // property MERGE clash (`∃p.DKey(v1) ⊓ ∃p.DKey(v2)` at one node, v1≠v2).
     // `disjoint` is conservative (true only when no value is shared), so a
     // wrong "disjoint" — which would spuriously make a class ⊥ = FP — cannot
-    // arise from overlapping ranges. Same datatype bucketing: int / float /
-    // double / decimal / date / dateTime / string never cross-seed.
+    // arise from overlapping ranges. These are within-bucket; the cross-bucket
+    // disjointness (float / double / the `owl:real` family, range and enumeration
+    // keys) is seeded below by #86 / #650, and the datatype families after it.
     //
     // BOUNDED (2026-07-20, `RUSTDL_BOUNDED_DKEY_DISJOINT`, default ON): the
     // unconditional all-pairs seeding is O(k²) in the number of distinct data
@@ -6541,7 +6541,9 @@ fn dkey_components(out: &InternalOntology) -> DkeyComponents {
 /// bounded set is a subset of the sound all-pairs set by construction).
 /// Cross-bucket sibling of [`seed_disjoint_bucket`] (#86). Every `a × b` pair is
 /// disjoint UNCONDITIONALLY — the two buckets' datatypes have disjoint value
-/// spaces, so no per-pair range test applies and none is taken.
+/// spaces, so no per-pair range test applies and none is taken. Each side holds a
+/// datatype's range keys AND its enumeration keys (#650: an enumeration key had no
+/// cross-datatype disjointness, a certified miss).
 ///
 /// Uses the same merge-aware component gating: a `DisjointClasses` is only ever
 /// CONSUMED when both `DKey`s can land in one node label, which needs their data

@@ -8,6 +8,12 @@ pre-check. The classify residual this page recorded is CLOSED — re-verified, b
 classes from `classify --json`, agreeing with `rustdl consistent`, Konclude and KM.
 A DIFFERENT residual remains open — `xsd:integer` vs a non-integral `xsd:decimal`, below.
 
+**2026-11-29 (#650): the fix covered range keys only.** A numeric `DataOneOf` key got no
+cross-datatype disjointness, so `DataPropertyRange(d, DataOneOf("1.0"^^xsd:float))` with
+`hasValue(d, "1.0"^^xsd:double)` read satisfiable with the guarantee set (`HermiT`:
+unsatisfiable). Enumeration keys now join the same pairs, and the families, also under
+`RUSTDL_DKEY_ONEOF_SEED=0`. Pinned in `crates/owl-dl-reasoner/tests/dkey_oneof_cross_datatype.rs`.
+
 Was: live on v0.4.24, sound (a MISS, never an FP), root-caused to a 2-axiom reproducer
 adjudicated by Konclude AND HermiT with a discriminating control.
 

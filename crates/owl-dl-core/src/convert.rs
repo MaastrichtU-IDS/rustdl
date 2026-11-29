@@ -4287,8 +4287,11 @@ fn seed_dkey_subsumptions(out: &mut InternalOntology) {
     // and turn this MISS into a false UNSAT, in the one subsystem that has
     // already shipped an FP for months. Guarded by
     // `integer_value_in_decimal_range_is_consistent`.
-    // #650: the enumeration keys, for every disjointness pass below (the numeric cross
-    // pairs, the families, `rdf:PlainLiteral`). Collected even when
+    // #650: the enumeration keys, for the cross-datatype disjointness passes below (the
+    // numeric cross pairs, the families, `rdf:PlainLiteral`). The within-space passes
+    // (`seed_disjoint_bucket`, `seed_range_oneof_disjoint`, the #247 integer/decimal pairs)
+    // still read the seeding buckets, which that flag leaves empty: a known limitation
+    // (`docs/known-limitations/dkey-numeric-buckets-are-not-disjoint.md`). Collected even when
     // `RUSTDL_DKEY_ONEOF_SEED=0` leaves the seeding buckets empty: that flag turns off the
     // enumeration `⊑` seeding, not these clashes, which the value spaces force. Without
     // them a `DataOneOf("1.0"^^xsd:float)` range against `hasValue(d, "1.0"^^xsd:double)`

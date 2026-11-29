@@ -14,6 +14,19 @@ cross-datatype disjointness, so `DataPropertyRange(d, DataOneOf("1.0"^^xsd:float
 unsatisfiable). Enumeration keys now join the same pairs, and the families, also under
 `RUSTDL_DKEY_ONEOF_SEED=0`. Pinned in `crates/owl-dl-reasoner/tests/dkey_oneof_cross_datatype.rs`.
 
+**Open, non-default only: within one value space under `RUSTDL_DKEY_ONEOF_SEED=0`** (Fable
+review of #652). That flag leaves the enumeration seeding buckets empty, and the within-space
+disjointness passes read only them: `seed_disjoint_bucket`, `seed_range_oneof_disjoint`, and
+the #247 integer/decimal pairs (`seed_int_decimal_cross_disjoint`). #650 collects the keys for
+the cross-datatype passes only. So an enumeration clash inside one value space still reads
+satisfiable with the guarantee set, where `HermiT` says unsatisfiable:
+- `DataPropertyRange(d, DataOneOf("1"^^xsd:integer))` with `C ⊑ ∃d.{"1.5"^^xsd:decimal}`;
+- `DataPropertyRange(d, DataOneOf("1.0"^^xsd:float))` with `C ⊑ ∃d.{"2.0"^^xsd:float}`.
+
+The default (`=1`) seeds both. The fix, if the flag is kept, is to feed the collected keys to
+those passes too, or to withhold the guarantee while the flag is off. Probes:
+`~/rustdl/sweeps/bugfix/650/fable652/`.
+
 Was: live on v0.4.24, sound (a MISS, never an FP), root-caused to a 2-axiom reproducer
 adjudicated by Konclude AND HermiT with a discriminating control.
 

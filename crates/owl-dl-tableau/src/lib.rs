@@ -3206,28 +3206,32 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
     /// `∀` label: its successors are then counted against the role's filters.
     fn has_data_demand(&self, node: NodeId) -> bool {
         let labels = self.graph.node(node).labels();
+        // One pass as before (#490 B1); it only NOTES an unqualified `∃r.⊤` / `≥n r`
+        // on a role without a `DKey`, so the common node pays nothing extra.
         let mut unqualified = false;
-        let mut data_all = false;
         for &c in labels {
-            match self.pool.get(c) {
-                ConceptExpr::Some(Role::Named(r), f) | ConceptExpr::Min(_, Role::Named(r), f) => {
-                    if self.dkey_range_of(*f).is_some() {
-                        return true;
-                    }
-                    if matches!(self.pool.get(*f), ConceptExpr::Top) {
+            if let ConceptExpr::Some(Role::Named(r), f) | ConceptExpr::Min(_, Role::Named(r), f) =
+                self.pool.get(c)
+            {
+                match self.pool.get(*f) {
+                    ConceptExpr::Atomic(id) if self.dkey_ranges.contains_key(id) => return true,
+                    ConceptExpr::Top => {
                         if self.is_dkey_role(*r) {
                             return true;
                         }
                         unqualified = true;
                     }
+                    _ => {}
                 }
-                ConceptExpr::All(Role::Named(_), f) if self.dkey_range_of(*f).is_some() => {
-                    data_all = true;
-                }
-                _ => {}
             }
         }
-        unqualified && data_all
+        // Rare: an unqualified demand on a role that carries no `DKey` anywhere still
+        // counts if this node has a data `∀` label on it.
+        unqualified
+            && labels.iter().any(|&c| {
+                matches!(self.pool.get(c), ConceptExpr::All(Role::Named(_), f)
+                    if self.dkey_range_of(*f).is_some())
+            })
     }
 
     /// #645: `r` or one of its super-roles carries a `DKey` ([`Self::dkey_roles`]).

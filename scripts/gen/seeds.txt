@@ -9,6 +9,7 @@
 20261115    polarity     0-999    57c988e466c5   role polarity (#526-#528 follow-up): control, K1/K2/M13/M14 on 0-499 (--realize [--sat])
 20261128    universal    0-999    7ae4404de302   universal role (#624 folds) with the licensed-fold motif: control, MU3 on 0-499 (--realize --sat); 8efe7762dc2b (no motif): control, MU1/MU2
 20261129    data_range   0-999    e7934fea8a08   data ranges (#363 after #589): control, MD1-MD4 on 0-499 (--realize --sat)
+20261130    data_zero    0-499    5e0ed46070a5   signed zero (#363 after #590): control, MZ1/MZ2a/MZ2b/MZ3/MZ5 on 0-499 (--realize --sat); spec-scored
 #
 # 0199786c97ac differs from bd63a61a6921 only in ax_domrange: a non-atomic domain/range head
 # now draws only from the profile's enabled families, so el_only stays EL. On the default
@@ -45,3 +46,7 @@
 # (886), 1c3ea009b73b and 855b815baeb7 (37 each, the two stream-preserving #538 fixes: no
 # repeated DisjointClasses operand, no self-paired data property), e7934fea8a08 (40, the
 # disj decimal key bounded to (5.1, 5.9) so it meets no integer key).
+#
+# 20261130 data_zero 500: the signed-zero profile (ZeroCase, its own RNG stream). DataCase
+# now reads its pools through class attributes; every earlier row (7000 bodies, data_range
+# included) regenerates byte-identically (checked 2026-11-29).

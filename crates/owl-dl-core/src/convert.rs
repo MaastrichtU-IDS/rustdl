@@ -4626,7 +4626,84 @@ fn seed_dkey_subsumptions(out: &mut InternalOntology) {
 /// whose membership no told edge decides.
 #[must_use]
 pub fn data_case_split_risk(out: &InternalOntology) -> bool {
-    out.dkey_split_risk_keys > 0 || disjoint_data_value_risk(out)
+    out.dkey_split_risk_keys > 0 || disjoint_data_value_risk(out) || uncounted_filter_risk(out)
+}
+
+/// #651: a data filter the main tableau cannot count against (a `plain:` or `lang:`
+/// key, which have no counting range, or the complement of a data range) on a role
+/// that also carries a qualified count (`≥n r.K` with `n ≥ 1`, or `¬≤k r.K`).
+/// `Range(d, rdf:PlainLiteral)` with `≥2 d.{1, 2}` is inconsistent (`HermiT`), and
+/// nothing refutes it: the count creates no successor and the filter is no bucket.
+/// The reverse counts too: a count over an uncounted key (`≥2 d.{"a"@en, "b"@en}`) on a
+/// role with any data filter. A role is filtered when it or a super-role carries the
+/// filter.
+fn uncounted_filter_risk(out: &InternalOntology) -> bool {
+    use crate::ir::RoleId;
+    use std::collections::HashSet;
+    let key_iri = |c: ConceptId| match out.concepts.get(c) {
+        ConceptExpr::Atomic(id) => Some(out.vocabulary.class_iri(*id)),
+        _ => None,
+    };
+    let uncounted = |f: ConceptId| match out.concepts.get(f) {
+        ConceptExpr::Not(inner) => key_iri(*inner).is_some_and(is_dkey_iri),
+        ConceptExpr::Atomic(_) => key_iri(f)
+            .is_some_and(|iri| iri == plain_dkey_iri() || parse_lang_dkey_iri(iri).is_some()),
+        _ => false,
+    };
+    let mut filtered: HashSet<RoleId> = HashSet::new();
+    for e in out.concepts.iter_exprs() {
+        if let ConceptExpr::All(Role::Named(r), f) = e
+            && uncounted(*f)
+        {
+            filtered.insert(*r);
+        }
+    }
+    for ax in &out.axioms {
+        if let Axiom::ObjectPropertyRange {
+            role: Role::Named(r),
+            range,
+        } = ax
+            && uncounted(*range)
+        {
+            filtered.insert(*r);
+        }
+    }
+    loop {
+        let before = filtered.len();
+        for ax in &out.axioms {
+            if let Axiom::SubObjectPropertyOf {
+                sub: SubRolePath::Role(Role::Named(q)),
+                sup: Role::Named(p),
+            } = ax
+                && filtered.contains(p)
+            {
+                filtered.insert(*q);
+            }
+        }
+        if filtered.len() == before {
+            break;
+        }
+    }
+    let is_key = |f: ConceptId| key_iri(f).is_some_and(is_dkey_iri);
+    let counted = |r: &RoleId, f: &ConceptId| filtered.contains(r) && is_key(*f);
+    // The reverse: a count over an uncounted key (`≥2 d.{"a"@en, "b"@en}`) on a role
+    // with any data filter (`Range(d, xsd:string)`); the count is no bucket either.
+    let any_filtered = |r: &RoleId| {
+        filtered.contains(r)
+            || out.concepts.iter_exprs().any(|e| {
+                matches!(e, ConceptExpr::All(Role::Named(x), f) if x == r && is_key(*f))
+            })
+            || out.axioms.iter().any(|ax| {
+                matches!(ax, Axiom::ObjectPropertyRange { role: Role::Named(x), range } if x == r && is_key(*range))
+            })
+    };
+    let demand = |r: &RoleId, f: &ConceptId| counted(r, f) || (uncounted(*f) && any_filtered(r));
+    out.concepts.iter_exprs().any(|e| match e {
+        ConceptExpr::Min(n, Role::Named(r), f) => *n >= 1 && demand(r, f),
+        ConceptExpr::Not(inner) => matches!(out.concepts.get(*inner),
+            ConceptExpr::Max(_, Role::Named(r), f) if demand(r, f)),
+        _ => false,
+    })
 }
 
 /// #645: a `DisjointDataProperties` (lowered to `DisjointObjectProperties`) over data

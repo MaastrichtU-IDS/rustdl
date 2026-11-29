@@ -99,11 +99,17 @@ fn an_integer_range_clashes_with_a_datetime_value() {
     );
 }
 
+/// The control ("without the rule it is missed") no longer holds here: since #651 the
+/// tableau's cross-family rule refutes a string demand under an integer `∀` on the same
+/// node, with or without the family seeding.
 #[test]
 fn a_universal_clashes_like_a_range() {
-    unsat_only_by_the_rule(
-        "    SubClassOf(:C DataAllValuesFrom(:p xsd:integer))
-    SubClassOf(:C DataSomeValuesFrom(:p xsd:string))",
+    let axioms = "    SubClassOf(:C DataAllValuesFrom(:p xsd:integer))
+    SubClassOf(:C DataSomeValuesFrom(:p xsd:string))";
+    assert!(!c_sat(axioms, "1"), "C must be unsatisfiable: {axioms}");
+    assert!(
+        !c_sat(axioms, "0"),
+        "#651: the tableau's cross-family rule refutes it without the seeding too"
     );
 }
 

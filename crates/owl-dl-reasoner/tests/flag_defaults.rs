@@ -30,8 +30,10 @@
 //! commit. That is the point — the table makes a default change a reviewable edit
 //! instead of a silent one.
 //!
-//! Coverage is the 61 public `fn() -> bool` accessors across `owl-dl-core`,
-//! `owl-dl-saturation`, `owl-dl-tableau` and `owl-dl-reasoner`. Numeric knobs
+//! Coverage is the public `fn() -> bool` accessors listed in `expected()` below, across
+//! `owl-dl-core`, `owl-dl-saturation`, `owl-dl-tableau` and `owl-dl-reasoner`; a new
+//! public flag adds its row there (`pub(crate)` ones go in `internal_flag_defaults` in
+//! `owl-dl-reasoner/src/lib.rs`). No count is kept here: the old "61" went stale. Numeric knobs
 //! (`RUSTDL_*_MS`, `RUSTDL_MAX_NODES`, …) are out of scope here; they are pinned by
 //! their own tests where they are load-bearing (e.g.
 //! `adaptive_inconsistency_budget.rs`, `pair_timeout_default.rs`).
@@ -119,6 +121,11 @@ fn expected() -> Vec<FlagRow> {
         (
             "RUSTDL_NOMINAL_EXISTS_ABSORPTION",
             owl_dl_core::absorb::nominal_exists_absorption_enabled as fn() -> bool,
+            true,
+        ),
+        (
+            "RUSTDL_CLASSIFY_INCONSISTENCY",
+            owl_dl_reasoner::classify_inconsistency_enabled as fn() -> bool,
             true,
         ),
         (

@@ -1,0 +1,16 @@
+# MC8 (data_count profile): DataCountRoles::counts always false, so classify no longer routes data-count classes to the main tableau and trusts the wedge: classify-only misses (trusted_sat_refutations).
+# base: 0c57c710 (#647 merged)
+diff --git a/crates/owl-dl-reasoner/src/lib.rs b/crates/owl-dl-reasoner/src/lib.rs
+index 5e55dbb6..be760470 100644
+--- a/crates/owl-dl-reasoner/src/lib.rs
++++ b/crates/owl-dl-reasoner/src/lib.rs
+@@ -6958,6 +6958,9 @@ impl DataCountRoles {
+             owl_dl_datatypes::CardRange,
+         >,
+     ) -> bool {
++        if self.counting.is_empty() || !self.counting.is_empty() {
++            return false;
++        }
+         let top_or_dkey = |f: ConceptId| match pool.get(f) {
+             ConceptExpr::Top => true,
+             ConceptExpr::Atomic(id) => dkey_ranges.contains_key(id),

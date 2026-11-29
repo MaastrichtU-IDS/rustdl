@@ -1671,7 +1671,8 @@ class ZeroCase(DataCase):
 # Spec consequence of a data_count motif's `ent` variant (its `ctl` lacks it), by shape and
 # form: P unsat, or an inconsistent KB for the ABox forms.
 COUNT_ABOX_FORMS = {("c_unq_abox", None), ("c_disj_abox", None), ("c_xdt", "abox"),
-                    ("c_qdisj", "q1")}
+                    ("c_qdisj", "q1"), ("c_pigeon", "abox"), ("c_r_lang", "abox"),
+                    ("c_r_super", "abox")}
 COUNT_EL_MOTIFS = ("c_xdt",)
 COUNT_MOTIFS = ("c_unq_range", "c_unq_neg", "c_unq_abox", "c_disj_shared", "c_disj_range",
                 "c_disj_abox", "c_disj_multi", "c_pigeon", "c_pigeon_exact", "c_r_intdec",
@@ -1684,6 +1685,12 @@ _ARMS_T = ("classify", "sat")                           # a TBox P-unsat residua
 _ARMS_KB = ("classify", "consistent", "realize", "sat")  # an inconsistency residual
 COUNT_KNOWN = {
     ("c_pigeon", None): ("#645", _ARMS_T),
+    # The ABox forms of the disjoint-pair residuals (#647 doc: a/r1a, a/u37a, a/u66a):
+    # `consistent` says "consistent" with the case-split caveat, so they are residual on
+    # every KB arm. They also carry MC4: without the caveat the miss becomes a finding.
+    ("c_pigeon", "abox"): ("#645", _ARMS_KB),
+    ("c_r_lang", "abox"): ("#645", _ARMS_KB),
+    ("c_r_super", "abox"): ("#645", _ARMS_KB),
     ("c_pigeon_exact", None): ("#645", _ARMS_T),
     ("c_r_intdec", None): ("#645", _ARMS_T),
     ("c_r_ptenum", None): ("#645", _ARMS_T),
@@ -1777,7 +1784,8 @@ class CountCase(DataCase):
         some = lambda p, k: f"DataSomeValuesFrom(:{p} {k})"
         AND = lambda *xs: "ObjectIntersectionOf(" + " ".join(xs) + ")"
         a = ":a0"
-        if not self.inds and shape in ("c_unq_abox", "c_disj_abox", "c_xdt", "c_qdisj"):
+        if not self.inds and shape in ("c_unq_abox", "c_disj_abox", "c_xdt", "c_qdisj",
+                                       "c_pigeon", "c_r_lang", "c_r_super"):
             self.inds = ["a0"]   # declared only where an ABox form may assert on it
         # Ranges with a known number of values (name, OFN range, size).
         RANGES = [("bool", "xsd:boolean", 2),
@@ -1836,7 +1844,12 @@ class CountCase(DataCase):
         elif shape == "c_pigeon":
             A("DisjointDataProperties(:m :m2)")
             k = oneof(I(1), I(2)) if ent else oneof(I(1), I(2), I(3))
-            A(f"SubClassOf(:P {AND(f'DataMinCardinality(2 :m {k})', hv('m2', I(1)))})")
+            form = r.choice(["-", "abox"])
+            if form == "abox":
+                A(f"ClassAssertion(DataMinCardinality(2 :m {k}) {a})")
+                A(f"DataPropertyAssertion(:m2 {a} {I(1)})")
+            else:
+                A(f"SubClassOf(:P {AND(f'DataMinCardinality(2 :m {k})', hv('m2', I(1)))})")
         elif shape == "c_pigeon_exact":
             A("DisjointDataProperties(:m :m2)")
             form = r.choice(["int", "bool"])
@@ -1862,13 +1875,24 @@ class CountCase(DataCase):
         elif shape == "c_r_lang":
             A("DisjointDataProperties(:m :m2)")
             other = r.choice(['"b"@en', '"a"'])
-            A(f"SubClassOf(:P {AND(hv('m', chr(34) + 'a' + chr(34) + '@en'), hv('m2', '\"a\"@en' if ent else other))})")
+            form = r.choice(["-", "abox"])
+            v2 = '"a"@en' if ent else other
+            if form == "abox":
+                A(f'DataPropertyAssertion(:m {a} "a"@en)')
+                A(f"DataPropertyAssertion(:m2 {a} {v2})")
+            else:
+                A(f"SubClassOf(:P {AND(hv('m', chr(34) + 'a' + chr(34) + '@en'), hv('m2', v2))})")
         elif shape == "c_r_super":
             A("SubDataPropertyOf(:m1 :m)")
             A("SubDataPropertyOf(:m1 :p)")
             A(f"DataPropertyRange(:p {oneof(I(1))})")
             A("DisjointDataProperties(:m :m2)")
-            A(f"SubClassOf(:P {AND('DataMinCardinality(1 :m1)', hv('m2', I(1 if ent else 2)))})")
+            form = r.choice(["-", "abox"])
+            if form == "abox":
+                A(f"ClassAssertion(DataMinCardinality(1 :m1) {a})")
+                A(f"DataPropertyAssertion(:m2 {a} {I(1 if ent else 2)})")
+            else:
+                A(f"SubClassOf(:P {AND('DataMinCardinality(1 :m1)', hv('m2', I(1 if ent else 2)))})")
         elif shape == "c_r_indirect":
             rng = "xsd:boolean" if ent else ("DatatypeRestriction(xsd:integer xsd:minInclusive "
                                             f"{I(1)} xsd:maxInclusive {I(3)})")

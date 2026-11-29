@@ -568,8 +568,9 @@ fn a_negated_max_counts_and_stays_flagged() {
     )));
 }
 
-/// The same `∃d.{1,2}`/`hasValue` concepts are read on `d` and on `e`, with the generator on
-/// either one: a walk memoised without the role keeps only the first role's reads.
+/// `{1}` and `{2}` are read on `d` and on `e`, with the generator on either one (Fable's
+/// canary for the role in the memo key). Which test a memo key without the role breaks
+/// depends on axiom order: in the sabotage run it was `a_class_assertion_generator_stays_flagged`.
 #[test]
 fn reads_on_two_properties_stay_flagged_whichever_carries_the_generator() {
     for (gen_on, other) in [(":d", ":e"), (":e", ":d")] {

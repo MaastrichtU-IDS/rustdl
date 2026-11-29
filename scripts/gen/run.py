@@ -425,9 +425,14 @@ def score_spec(motif, arms, classes, recheck):
         if arm in ("classify", "satonly"):
             return spec_derived(spec, j, classes), j.get("consistent")
         if arm in ("consistent", "realize"):
-            if spec != "inconsistent" and j.get("consistent"):
+            # realize's JSON carries `consistent` only when run_arm synthesises a refusal
+            # (absent means consistent, as score_types reads it).
+            c = j.get("consistent", True) if arm == "realize" else j.get("consistent")
+            if c is None:
+                return None, None
+            if spec != "inconsistent" and c:
                 return None, True   # these arms answer only consistency
-            return not j.get("consistent"), j.get("consistent")
+            return not c, c
         if arm == SAT_ARM:
             ans = j.get("answers") or {}
             if any(x == "inconsistent" for x in ans.values()):
@@ -450,7 +455,9 @@ def score_spec(motif, arms, classes, recheck):
             if d and (consistent or recheck()):
                 out.append({"kind": "spec-FP", "tier": "finding", "witness": w, "arm": arm,
                             "motif": motif})
-        elif d is False:
+        elif d is False and arm != "satonly":
+            # --saturation-only is a documented under-approximation: its misses are not
+            # scored (as in `score`).
             tier = "exposed"
             if arm == "classify" and spec != "inconsistent":
                 tier = "finding" if j_of(arm).get("completeness_guaranteed") else "exposed"
@@ -1283,6 +1290,11 @@ def self_test():
     ok("spec: a realize-only inconsistency on a ctl KB motif is a spec-FP",
        sk(S("z_disjprop/ctl/float/0.0", {"realize": _rz}, zcls, lambda: True)),
        [("spec-FP", "finding", "realize")])
+    ok("spec: a realize JSON without `consistent` reads as consistent (no spec-FP)",
+       S("z_points/ctl/double/0.0", {"realize": {"status": "ok", "json": {"individuals": []}}},
+         zcls, lambda: True), [])
+    ok("spec: a --saturation-only miss is not scored",
+       S("z_facet/ent/float/0.0", {"satonly": zj()}, zcls, lambda: True), [])
     ok("spec: an arm that failed is not judged",
        score_spec("z_points/ctl/double/0.0",
                   {"classify": {"status": "fail", "json": {"consistent": False}}}, zcls,

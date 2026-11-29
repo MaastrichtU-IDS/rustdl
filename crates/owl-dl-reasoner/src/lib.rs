@@ -6976,6 +6976,18 @@ impl DataCountRoles {
             ConceptExpr::Some(Role::Named(r), f) | ConceptExpr::Min(_, Role::Named(r), f) => {
                 self.disjoint.contains(r) && top_or_dkey(*f)
             }
+            // `¬≤k r` is `≥k+1 r` (NNF runs later): the same demand.
+            ConceptExpr::Not(inner) => match pool.get(*inner) {
+                ConceptExpr::Max(k, Role::Named(r), f)
+                    if matches!(pool.get(*f), ConceptExpr::Top) =>
+                {
+                    (*k >= 1 && self.counting.contains(r)) || self.disjoint.contains(r)
+                }
+                ConceptExpr::Max(_, Role::Named(r), f) => {
+                    self.disjoint.contains(r) && top_or_dkey(*f)
+                }
+                _ => false,
+            },
             _ => false,
         }
     }
@@ -12467,13 +12479,62 @@ fn build_data_counting_classes(
     }
     let pool = &internal.concepts;
     let roles = DataCountRoles::of(internal, dkey_ranges);
+    // An unqualified `≤k r` on a counting role, `k ≥ 1`: under a negation (or as the
+    // other member of a conjunction below `⊥`) it is the demand `≥k+1 r`.
+    fn negated_count(pool: &ConceptPool, m: ConceptId, roles: &DataCountRoles) -> bool {
+        matches!(pool.get(m), ConceptExpr::Max(k, Role::Named(r), f)
+            if *k >= 1 && roles.counting.contains(r) && matches!(pool.get(*f), ConceptExpr::Top))
+    }
+    // Atoms that hold an unqualified `≤k r` on a counting role (`A ≡ ≤k r`, `≤k r ⊑ A`).
+    let neg_atoms: std::collections::HashSet<owl_dl_core::ir::ClassId> = internal
+        .axioms
+        .iter()
+        .flat_map(|ax| -> Vec<owl_dl_core::ir::ClassId> {
+            match ax {
+                Axiom::EquivalentClasses(ms)
+                    if ms.iter().any(|&m| negated_count(pool, m, &roles)) =>
+                {
+                    ms.iter()
+                        .filter_map(|&m| match pool.get(m) {
+                            ConceptExpr::Atomic(a) => Some(*a),
+                            _ => None,
+                        })
+                        .collect()
+                }
+                Axiom::SubClassOf { sub, sup } if negated_count(pool, *sub, &roles) => {
+                    match pool.get(*sup) {
+                        ConceptExpr::Atomic(a) => vec![*a],
+                        _ => Vec::new(),
+                    }
+                }
+                _ => Vec::new(),
+            }
+        })
+        .collect();
     for ax in &internal.axioms {
         match ax {
-            Axiom::SubClassOf { sub, sup } => {
+            Axiom::SubClassOf { sub, sup } if !matches!(pool.get(*sup), ConceptExpr::Bot) => {
                 if let ConceptExpr::Atomic(c) = pool.get(*sub)
                     && concept_has_dkey_counting(pool, *sup, dkey_ranges, &roles)
                 {
                     set.insert(*c);
+                }
+            }
+            // #645: conversion turns `C ⊑ ¬(≤k d)` into `C ⊓ ≤k d ⊑ ⊥` before this
+            // scan, so the demand `≥k+1 d` sits in a conjunction under `⊥`: its
+            // atomic members are counting classes when another member is an
+            // unqualified `≤k r` (k ≥ 1) on a counting role, or an atom defined as one
+            // (`A ≡ ≤k r`, `C ⊑ ¬A`).
+            Axiom::SubClassOf { sub, sup } if matches!(pool.get(*sup), ConceptExpr::Bot) => {
+                if let ConceptExpr::And(items) = pool.get(*sub) && items.iter().any(|&m| {
+                    negated_count(pool, m, &roles)
+                        || matches!(pool.get(m), ConceptExpr::Atomic(a) if neg_atoms.contains(a))
+                }) {
+                    for &m in items {
+                        if let ConceptExpr::Atomic(c) = pool.get(m) {
+                            set.insert(*c);
+                        }
+                    }
                 }
             }
             Axiom::EquivalentClasses(members)

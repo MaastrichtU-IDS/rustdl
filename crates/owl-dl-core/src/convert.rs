@@ -4599,19 +4599,18 @@ pub fn data_case_split_risk(out: &InternalOntology) -> bool {
 }
 
 /// #645: a `DisjointDataProperties` (lowered to `DisjointObjectProperties`) over data
-/// roles whose values the main tableau's shared-value check cannot compare exactly.
-/// That check fires when one single value is demanded on both roles; it compares
-/// within one bucket, and across the integer point and enumeration buckets. It does not
-/// compare an IEEE, decimal, date or dateTime point with an enumeration of the same
-/// type, an integer with a decimal (`1` and `1.0` are one value), or an interval
-/// union; it does not count a range against the other role's values (pigeonhole); and
-/// an IEEE zero point holds two values (#590), so `+0` on both roles is not caught.
-/// Such a pair therefore sets the case-split signal: a negative answer about it may be
-/// wrong. Integer points and enumerations, strings, booleans, URIs and
-/// language-tagged strings compare exactly and do not set it.
+/// roles. The main tableau decides a shared SINGLE value of one bucket on such a pair,
+/// but not a pigeonhole (`≥2 d.{1,2}` or `≥2 d` over booleans beside `∃e`), a value
+/// compared across buckets (integer `1` vs decimal `1.0`, an IEEE point vs an
+/// enumeration), a language-tagged value (no counting range), the IEEE zero point
+/// (two values since #590), or a filter that reaches a member through another
+/// super-property. Any such pair therefore sets the case-split signal: a negative
+/// answer about it ("satisfiable", "consistent") may be wrong. A role counts as a data
+/// role when the property hierarchy connects it, up or down, to a role carrying a
+/// `DKey`, so `d1 ⊑ d`, `d1 ⊑ p`, `Range(p, {1})` makes `d` one.
 fn disjoint_data_value_risk(out: &InternalOntology) -> bool {
     use crate::ir::RoleId;
-    use std::collections::{HashMap, HashSet};
+    use std::collections::HashSet;
     let groups: Vec<&Vec<Role>> = out
         .axioms
         .iter()
@@ -4623,18 +4622,19 @@ fn disjoint_data_value_risk(out: &InternalOntology) -> bool {
     if groups.is_empty() {
         return false;
     }
-    // The DKey classes each named role is restricted to (fillers and ranges).
-    let mut keys: HashMap<RoleId, HashSet<ClassId>> = HashMap::new();
-    let is_key = |c: ClassId| is_dkey_iri(out.vocabulary.class_iri(c));
+    let is_key = |c: ConceptId| {
+        matches!(out.concepts.get(c), ConceptExpr::Atomic(id)
+            if is_dkey_iri(out.vocabulary.class_iri(*id)))
+    };
+    let mut data: HashSet<RoleId> = HashSet::new();
     for e in out.concepts.iter_exprs() {
         if let ConceptExpr::Some(Role::Named(r), f)
         | ConceptExpr::All(Role::Named(r), f)
         | ConceptExpr::Min(_, Role::Named(r), f)
         | ConceptExpr::Max(_, Role::Named(r), f) = e
-            && let ConceptExpr::Atomic(c) = out.concepts.get(*f)
-            && is_key(*c)
+            && is_key(*f)
         {
-            keys.entry(*r).or_default().insert(*c);
+            data.insert(*r);
         }
     }
     for ax in &out.axioms {
@@ -4642,61 +4642,49 @@ fn disjoint_data_value_risk(out: &InternalOntology) -> bool {
             role: Role::Named(r),
             range,
         } = ax
-            && let ConceptExpr::Atomic(c) = out.concepts.get(*range)
-            && is_key(*c)
+            && is_key(*range)
         {
-            keys.entry(*r).or_default().insert(*c);
+            data.insert(*r);
         }
     }
-    if keys.is_empty() {
+    if data.is_empty() {
         return false;
     }
-    let exact = |c: ClassId| {
-        let iri = out.vocabulary.class_iri(c);
-        parse_dkey_iri(iri).is_some()
-            || parse_int_oneof_iri(iri).is_some()
-            || parse_string_dkey_iri(iri).is_some()
-            || parse_bool_dkey_iri(iri).is_some()
-            || parse_anyuri_dkey_iri(iri).is_some()
-            || parse_lang_dkey_iri(iri).is_some()
-    };
-    // Sub-roles carry their values to the disjoint super-roles.
-    let below = |top: RoleId| -> HashSet<RoleId> {
-        let mut set: HashSet<RoleId> = std::iter::once(top).collect();
-        loop {
-            let before = set.len();
-            for ax in &out.axioms {
-                if let Axiom::SubObjectPropertyOf {
+    // Close over the property hierarchy in both directions.
+    loop {
+        let before = data.len();
+        for ax in &out.axioms {
+            match ax {
+                Axiom::SubObjectPropertyOf {
                     sub: SubRolePath::Role(Role::Named(q)),
                     sup: Role::Named(p),
-                } = ax
-                    && set.contains(p)
-                {
-                    set.insert(*q);
+                } if data.contains(q) || data.contains(p) => {
+                    data.insert(*q);
+                    data.insert(*p);
                 }
-            }
-            if set.len() == before {
-                return set;
+                Axiom::EquivalentObjectProperties(rs)
+                    if rs
+                        .iter()
+                        .any(|r| matches!(r, Role::Named(x) if data.contains(x))) =>
+                {
+                    for r in rs {
+                        if let Role::Named(x) = r {
+                            data.insert(*x);
+                        }
+                    }
+                }
+                _ => {}
             }
         }
-    };
+        if data.len() == before {
+            break;
+        }
+    }
     groups.iter().any(|rs| {
-        let members: Vec<HashSet<ClassId>> = rs
-            .iter()
-            .filter_map(|r| match r {
-                Role::Named(x) => Some(
-                    below(*x)
-                        .iter()
-                        .filter_map(|q| keys.get(q))
-                        .flatten()
-                        .copied()
-                        .collect::<HashSet<ClassId>>(),
-                ),
-                Role::Inverse(_) => None,
-            })
-            .filter(|ks| !ks.is_empty())
-            .collect();
-        members.len() >= 2 && members.iter().flatten().any(|&c| !exact(c))
+        rs.iter()
+            .filter(|r| matches!(r, Role::Named(x) if data.contains(x)))
+            .count()
+            >= 2
     })
 }
 

@@ -220,6 +220,16 @@ SubClassOf(:C DataMinCardinality(3 :d))"#,
 DisjointDataProperties(:d :e)
 SubClassOf(:C ObjectIntersectionOf(DataHasValue(:d "1"^^xsd:integer) DataHasValue(:e "1"^^xsd:integer)))"#,
     ),
+    (
+        "u61",
+        r"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:p)) Declaration(DataProperty(:d1)) Declaration(Class(:C)) Declaration(Class(:A)) Declaration(Class(:B)) Declaration(NamedIndividual(:a))
+DataPropertyRange(:d xsd:boolean) SubClassOf(:C ObjectComplementOf(DataMaxCardinality(2 :d)))",
+    ),
+    (
+        "u62c",
+        r"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:p)) Declaration(DataProperty(:d1)) Declaration(Class(:C)) Declaration(Class(:A)) Declaration(Class(:B)) Declaration(NamedIndividual(:a))
+DataPropertyRange(:d xsd:boolean) EquivalentClasses(:A DataMaxCardinality(2 :d)) SubClassOf(:C ObjectComplementOf(:A))",
+    ),
 ];
 
 const SAT: &[(&str, &str)] = &[
@@ -330,6 +340,31 @@ SubClassOf(:C ObjectIntersectionOf(DataSomeValuesFrom(:d DataOneOf("1"^^xsd:inte
 SubClassOf(:Ctl DataMinCardinality(3 :f DataOneOf("1"^^xsd:integer "2"^^xsd:integer)))
 DisjointDataProperties(:d :e) SubClassOf(:C ObjectIntersectionOf(DataSomeValuesFrom(:d DataOneOf("1"^^xsd:integer "2"^^xsd:integer)) DataHasValue(:e "1"^^xsd:integer)))"#,
     ),
+    (
+        "n04",
+        r"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:p)) Declaration(DataProperty(:d1)) Declaration(Class(:C)) Declaration(Class(:A)) Declaration(Class(:B)) Declaration(NamedIndividual(:a))
+SubDataPropertyOf(:e :d) DataPropertyRange(:e xsd:boolean) SubClassOf(:C ObjectIntersectionOf(owl:Thing DataMinCardinality(3 :d)))",
+    ),
+    (
+        "n05",
+        r"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:p)) Declaration(DataProperty(:d1)) Declaration(Class(:C)) Declaration(Class(:A)) Declaration(Class(:B)) Declaration(NamedIndividual(:a))
+SubDataPropertyOf(:e :d) DataPropertyRange(:e xsd:boolean) SubClassOf(:C ObjectIntersectionOf(owl:Thing DataMinCardinality(3 :d) DataSomeValuesFrom(:e rdfs:Literal)))",
+    ),
+    (
+        "n12",
+        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:p)) Declaration(DataProperty(:d1)) Declaration(Class(:C)) Declaration(Class(:A)) Declaration(Class(:B)) Declaration(NamedIndividual(:a))
+DisjointDataProperties(:d :e) SubDataPropertyOf(:d :p) SubDataPropertyOf(:e :p) SubClassOf(:C ObjectIntersectionOf(owl:Thing DataHasValue(:p "1"^^xsd:integer) DataHasValue(:e "1"^^xsd:integer)))"#,
+    ),
+    (
+        "n13",
+        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:p)) Declaration(DataProperty(:d1)) Declaration(Class(:C)) Declaration(Class(:A)) Declaration(Class(:B)) Declaration(NamedIndividual(:a))
+DisjointDataProperties(:d :e) SubDataPropertyOf(:d :p) SubClassOf(:C ObjectIntersectionOf(owl:Thing DataHasValue(:p "1"^^xsd:integer) DataHasValue(:e "1"^^xsd:integer)))"#,
+    ),
+    (
+        "n22",
+        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:p)) Declaration(DataProperty(:d1)) Declaration(Class(:C)) Declaration(Class(:A)) Declaration(Class(:B)) Declaration(NamedIndividual(:a))
+DisjointDataProperties(:d1 :e) EquivalentDataProperties(:d :p) SubClassOf(:C ObjectIntersectionOf(owl:Thing DataHasValue(:p "1"^^xsd:integer) DataHasValue(:e "1"^^xsd:integer) DataHasValue(:d "1"^^xsd:integer)))"#,
+    ),
 ];
 
 /// Residuals: `HermiT` reads `C` unsat, rustdl does not, and no surface may certify
@@ -362,6 +397,59 @@ DisjointDataProperties(:d :e) SubClassOf(:C ObjectIntersectionOf(DataHasValue(:d
         r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:f)) Declaration(Class(:C)) Declaration(Class(:Ctl)) Declaration(NamedIndividual(:a))
 SubClassOf(:Ctl DataMinCardinality(3 :f DataOneOf("1"^^xsd:integer "2"^^xsd:integer)))
 DisjointDataProperties(:d :e) SubClassOf(:C ObjectIntersectionOf(DataHasValue(:d "1.5"^^xsd:float) DataSomeValuesFrom(:e DataOneOf("1.5"^^xsd:float))))"#,
+    ),
+    (
+        "b/r1",
+        r"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:p)) Declaration(DataProperty(:d1)) Declaration(Class(:C)) Declaration(Class(:A)) Declaration(Class(:B)) Declaration(NamedIndividual(:a))
+DisjointDataProperties(:d :e) DataPropertyRange(:d xsd:boolean) DataPropertyRange(:e xsd:boolean) SubClassOf(:C ObjectIntersectionOf(owl:Thing DataMinCardinality(2 :d) DataSomeValuesFrom(:e rdfs:Literal)))",
+    ),
+    (
+        "b/r2",
+        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:p)) Declaration(DataProperty(:d1)) Declaration(Class(:C)) Declaration(Class(:A)) Declaration(Class(:B)) Declaration(NamedIndividual(:a))
+DisjointDataProperties(:d :e) SubClassOf(:C ObjectIntersectionOf(owl:Thing DataMinCardinality(2 :d DatatypeRestriction(xsd:integer xsd:minInclusive "1"^^xsd:integer xsd:maxInclusive "2"^^xsd:integer)) DataSomeValuesFrom(:e DatatypeRestriction(xsd:integer xsd:minInclusive "1"^^xsd:integer xsd:maxInclusive "2"^^xsd:integer))))"#,
+    ),
+    (
+        "b/r7",
+        r"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:p)) Declaration(DataProperty(:d1)) Declaration(Class(:C)) Declaration(Class(:A)) Declaration(Class(:B)) Declaration(NamedIndividual(:a))
+DisjointDataProperties(:d :e) DataPropertyRange(:d xsd:boolean) DataPropertyRange(:e xsd:boolean) SubClassOf(:C ObjectIntersectionOf(owl:Thing DataMinCardinality(2 :d) DataMinCardinality(1 :e)))",
+    ),
+    (
+        "u37",
+        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:p)) Declaration(DataProperty(:d1)) Declaration(Class(:C)) Declaration(Class(:A)) Declaration(Class(:B)) Declaration(NamedIndividual(:a))
+DisjointDataProperties(:d :e) SubClassOf(:C ObjectIntersectionOf(owl:Thing DataHasValue(:d "a"@en) DataHasValue(:e "a"@en)))"#,
+    ),
+    (
+        "u37b",
+        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:p)) Declaration(DataProperty(:d1)) Declaration(Class(:C)) Declaration(Class(:A)) Declaration(Class(:B)) Declaration(NamedIndividual(:a))
+DisjointDataProperties(:d :e) SubClassOf(:C ObjectIntersectionOf(owl:Thing DataHasValue(:d "a"@en) DataHasValue(:e "a"@EN)))"#,
+    ),
+    (
+        "u66",
+        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:p)) Declaration(DataProperty(:d1)) Declaration(Class(:C)) Declaration(Class(:A)) Declaration(Class(:B)) Declaration(NamedIndividual(:a))
+DisjointDataProperties(:d :e) SubDataPropertyOf(:d1 :p) SubDataPropertyOf(:d1 :d) DataPropertyRange(:p DataOneOf("1"^^xsd:integer)) SubClassOf(:C ObjectIntersectionOf(owl:Thing DataSomeValuesFrom(:d1 rdfs:Literal) DataHasValue(:e "1"^^xsd:integer)))"#,
+    ),
+];
+
+/// `ABox` forms the main tableau cannot decide (a pigeonhole on a disjoint pair, a
+/// language-tagged shared value, a filter through another super-property): `HermiT`
+/// reads each inconsistent. rustdl must say inconsistent, or carry the case-split
+/// caveat; never a determined "consistent" (#647 review: `a/r1a` read consistent with
+/// `relies_on_trusted_consistency: false` once the gate sent it to the main tableau).
+const RISK_ABOX: &[(&str, &str)] = &[
+    (
+        "a/r1a",
+        r"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:p)) Declaration(DataProperty(:d1)) Declaration(Class(:C)) Declaration(Class(:A)) Declaration(Class(:B)) Declaration(NamedIndividual(:a))
+DisjointDataProperties(:d :e) DataPropertyRange(:d xsd:boolean) DataPropertyRange(:e xsd:boolean) ClassAssertion(DataMinCardinality(2 :d) :a) ClassAssertion(DataSomeValuesFrom(:e rdfs:Literal) :a)",
+    ),
+    (
+        "a/u37a",
+        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:p)) Declaration(DataProperty(:d1)) Declaration(Class(:C)) Declaration(Class(:A)) Declaration(Class(:B)) Declaration(NamedIndividual(:a))
+DisjointDataProperties(:d :e) DataPropertyAssertion(:d :a "a"@en) DataPropertyAssertion(:e :a "a"@en)"#,
+    ),
+    (
+        "a/u66a",
+        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:p)) Declaration(DataProperty(:d1)) Declaration(Class(:C)) Declaration(Class(:A)) Declaration(Class(:B)) Declaration(NamedIndividual(:a))
+DisjointDataProperties(:d :e) SubDataPropertyOf(:d1 :p) SubDataPropertyOf(:d1 :d) DataPropertyRange(:p DataOneOf("1"^^xsd:integer)) ClassAssertion(DataSomeValuesFrom(:d1 rdfs:Literal) :a) DataPropertyAssertion(:e :a "1"^^xsd:integer)"#,
     ),
 ];
 
@@ -442,17 +530,29 @@ fn residuals_are_not_certified() {
     }
 }
 
-/// The caveat is not set where the shared-value check is exact: two integer values on
-/// a disjoint pair (`disj2`).
+/// Undecided `ABox` forms are never a determined "consistent".
 #[test]
-fn exact_disjoint_values_set_no_caveat() {
+fn undecided_abox_forms_are_never_determined_consistent() {
+    for (what, body) in RISK_ABOX {
+        let (consistent, stats) = owl_dl_reasoner::is_consistent_with_stats(&onto(body)).unwrap();
+        assert!(
+            !consistent || stats.data_case_split_risk,
+            "{what}: consistent without the case-split caveat (HermiT: inconsistent)"
+        );
+    }
+}
+
+/// The caveat comes from a disjoint data pair (or #589's detector), not from a counted
+/// unqualified demand: `cnt_bool_unq` (no disjoint pair) carries none.
+#[test]
+fn an_unqualified_count_alone_sets_no_caveat() {
     let (_, stats) = owl_dl_reasoner::is_class_satisfiable_with_stats(
-        &onto(UNSAT.iter().find(|(w, _)| *w == "disj2").unwrap().1),
+        &onto(UNSAT.iter().find(|(w, _)| *w == "cnt_bool_unq").unwrap().1),
         &format!("{EX}C"),
     )
     .unwrap();
     assert!(
         !stats.data_case_split_risk,
-        "disj2: integers compare exactly"
+        "cnt_bool_unq: no disjoint pair"
     );
 }

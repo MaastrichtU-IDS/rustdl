@@ -79,9 +79,28 @@ ClassAssertion(DataMinCardinality(3 :d DataOneOf("a" "b")) :a)"#,
     ),
 ];
 
+const RISK_ABOX: &[(&str, &str)] = &[
+    (
+        "a/r1a",
+        r"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:p)) Declaration(DataProperty(:d1)) Declaration(Class(:C)) Declaration(Class(:A)) Declaration(Class(:B)) Declaration(NamedIndividual(:a))
+DisjointDataProperties(:d :e) DataPropertyRange(:d xsd:boolean) DataPropertyRange(:e xsd:boolean) ClassAssertion(DataMinCardinality(2 :d) :a) ClassAssertion(DataSomeValuesFrom(:e rdfs:Literal) :a)",
+    ),
+    (
+        "a/u37a",
+        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:p)) Declaration(DataProperty(:d1)) Declaration(Class(:C)) Declaration(Class(:A)) Declaration(Class(:B)) Declaration(NamedIndividual(:a))
+DisjointDataProperties(:d :e) DataPropertyAssertion(:d :a "a"@en) DataPropertyAssertion(:e :a "a"@en)"#,
+    ),
+    (
+        "a/u66a",
+        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:p)) Declaration(DataProperty(:d1)) Declaration(Class(:C)) Declaration(Class(:A)) Declaration(Class(:B)) Declaration(NamedIndividual(:a))
+DisjointDataProperties(:d :e) SubDataPropertyOf(:d1 :p) SubDataPropertyOf(:d1 :d) DataPropertyRange(:p DataOneOf("1"^^xsd:integer)) ClassAssertion(DataSomeValuesFrom(:d1 rdfs:Literal) :a) DataPropertyAssertion(:e :a "1"^^xsd:integer)"#,
+    ),
+];
+
 /// The main-tableau consistency path (`RUSTDL_WEDGE_CONSISTENCY=0`): its "consistent"
-/// is a determined verdict, so the `ABox` forms must read inconsistent here too. Its own
-/// test binary, since it sets the process environment.
+/// is a determined verdict, so the `ABox` forms must read inconsistent here too, and the
+/// undecided ones must carry the case-split caveat. Its own test binary, since it sets
+/// the process environment.
 #[test]
 fn the_abox_forms_are_inconsistent_on_the_main_tableau() {
     // SAFETY: the only test in this binary; nothing reads the environment concurrently.
@@ -90,6 +109,13 @@ fn the_abox_forms_are_inconsistent_on_the_main_tableau() {
         assert!(
             !owl_dl_reasoner::is_consistent(&onto(body)).unwrap(),
             "{what}: inconsistent (HermiT)"
+        );
+    }
+    for (what, body) in RISK_ABOX {
+        let (consistent, stats) = owl_dl_reasoner::is_consistent_with_stats(&onto(body)).unwrap();
+        assert!(
+            !consistent || stats.data_case_split_risk,
+            "{what}: a determined consistent (HermiT: inconsistent)"
         );
     }
 }

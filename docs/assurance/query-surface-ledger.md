@@ -873,10 +873,11 @@ The other profiles' 6000 bodies (every seeds.txt row) regenerate byte-identicall
 - `sat` answers P unsat or inconsistency.
 
 How it scores:
-- **`spec-FP`:** a `ctl` consequence rustdl derives. When it comes from an inconsistent KB, it counts only if the case without its motif axioms is consistent; that recheck fails closed and is recorded.
+- **`spec-FP`:** a `ctl` consequence rustdl derives. When it comes from an inconsistent KB, it counts unless the case without its motif axioms is explicitly `consistent: false`; a failed, timed-out or malformed recheck, or an absent field, counts it (fail closed), and the result is recorded. Only an explicit `consistent: false` reads as inconsistent anywhere in the stream.
 - **`spec-MISSED`:** a missed `ent` consequence. It is a finding only when certified, and `--saturation-only` misses are not scored.
 - **What it replaces:** a peer-scored finding only on the same arm and the exact spec witness (`P|Q`, `P` or `KB`), and only when both peers call the KB consistent. The KB is replaced only for an `ent` KB-level motif.
 - **The inverse of #640's gate:** no case with a `-0` value or a `[0, 0]` facet may be certified.
+- **Residual** (the manager's Fable review of #646): "whatever the peer verdict" has one residual: on a `ctl` case where the peers disagree or fail, an inconsistency rustdl reports from the random part is judged only by rustdl's own motif-free recheck. If that recheck is wrong the same way, a false inconsistency there stays peer-disagree with no finding. Where the peers agree, the peer-scored consistency FP still catches it, since a `ctl` case's KB is never owned by the spec stream.
 
 Measured 2026-11-29 with seed 20261130, N = 500, generator `5e0ed46070a5`, on that pin. The arms were `classify`, `classify --saturation-only`, `consistent`, `realize` and `sat`, on cores 33–34.
 

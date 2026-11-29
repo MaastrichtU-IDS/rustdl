@@ -383,7 +383,9 @@ def spec_derived(spec, j, classes):
     answer.) An inconsistent KB entails everything."""
     if j is None:
         return None
-    if not j.get("consistent"):
+    # Only an explicit `consistent: false` is an inconsistency: an absent or null field
+    # is not (fail closed, as `recheck_counts`; #646 manager review).
+    if j.get("consistent") is False:
         return True
     if spec == "inconsistent":
         return False
@@ -392,6 +394,15 @@ def spec_derived(spec, j, classes):
     if spec == "P unsat":
         return P in r_unsat
     return P in r_unsat or (P, Q) in r_clo
+
+
+def recheck_counts(arm_result):
+    """The motif-free recheck's verdict for a `ctl` spec-FP that comes from an inconsistent
+    KB: the spec-FP counts unless the recheck explicitly says `consistent: false` (the
+    random part alone is inconsistent). A failed, timed-out or malformed recheck, or an
+    absent or null field, counts it (fail closed; #646 reviews)."""
+    j = arm_result.get("json") if arm_result.get("status") == "ok" else None
+    return not (j is not None and j.get("consistent") is False)
 
 
 def score_spec(motif, arms, classes, recheck):
@@ -488,7 +499,8 @@ def spec_owned(f, judged, motif, peers_consistent):
 def bucket(rec):
     v = rec["oracle"]["verdict"]
     if v != "agree":
-        # data_zero: the spec stream is scored whatever the peers say.
+        # data_zero: the spec stream is scored whatever the peers say (residual: a
+        # ctl case's random-part inconsistency is then judged by rustdl's own recheck).
         if any(f["tier"] == "finding" for f in rec.get("spec_findings", [])):
             return "finding"
         return v
@@ -579,11 +591,9 @@ def one_case(path, binary, env, cache, out_dir, realize=False, sat=False):
             tmp.parent.mkdir(parents=True, exist_ok=True)
             tmp.write_text(stripped + "\n")
             a2 = run_arm(binary, "consistent", tmp, env)
-            ok_ = a2.get("status") == "ok" and a2.get("json") is not None
-            cons = bool(a2["json"].get("consistent")) if ok_ else None
-            recheck_log.update({"status": a2.get("status"), "consistent": cons})
-            # Fail closed: an unanswered recheck lets the spec-FP count (#646 review).
-            return True if cons is None else cons
+            recheck_log.update({"status": a2.get("status"),
+                                "consistent": (a2.get("json") or {}).get("consistent")})
+            return recheck_counts(a2)
         rec["spec_findings"], judged = score_spec(motif, rec["arms"], classes, recheck)
         rec["recheck"] = recheck_log
         k_, h_ = ora.get("konclude") or {}, ora.get("hermit") or {}
@@ -907,7 +917,8 @@ def differential(control, mutant):
         if c is None:
             continue
         if m["oracle"]["verdict"] != "agree":
-            # data_zero: the spec stream is scored whatever the peers say.
+            # data_zero: the spec stream is scored whatever the peers say (residual: a
+        # ctl case's random-part inconsistency is then judged by rustdl's own recheck).
             if "spec_findings" not in m:
                 continue
             m = {"findings": m["spec_findings"]}
@@ -1295,6 +1306,19 @@ def self_test():
          zcls, lambda: True), [])
     ok("spec: a --saturation-only miss is not scored",
        S("z_facet/ent/float/0.0", {"satonly": zj()}, zcls, lambda: True), [])
+    ok("recheck: only an explicit consistent:false suppresses the spec-FP",
+       [recheck_counts(a) for a in (
+           {"status": "ok", "json": {"consistent": False}},
+           {"status": "ok", "json": {"consistent": True}},
+           {"status": "ok", "json": {}},
+           {"status": "ok", "json": {"consistent": None}},
+           {"status": "timeout"}, {"status": "fail", "json": {"consistent": False}})],
+       [False, True, True, True, True, True])
+    ok("spec: a classify JSON without `consistent` is not read as inconsistent",
+       spec_derived("P ⊑ Q", {"unsatisfiable": [], "direct_subsumptions": [],
+                              "equivalent_groups": []}, zcls), False)
+    ok("spec: an explicit consistent:false still entails everything",
+       spec_derived("P ⊑ Q", {"consistent": False}, zcls), True)
     ok("spec: an arm that failed is not judged",
        score_spec("z_points/ctl/double/0.0",
                   {"classify": {"status": "fail", "json": {"consistent": False}}}, zcls,

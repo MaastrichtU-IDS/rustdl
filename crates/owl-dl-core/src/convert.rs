@@ -4592,7 +4592,10 @@ fn seed_dkey_subsumptions(out: &mut InternalOntology) {
 /// The engines treat data keys as atoms, so an entailment that needs the value-level
 /// split (`∃d.{1,2}`, `hasValue(d,1) ⊑ E`, `hasValue(d,2) ⊑ E` ⟹ `∃d.{1,2} ⊑ E`) is
 /// missed, while the pure-EL gate would certify the closure complete. Every surface
-/// that reports `dropped` voids its completeness claim on it.
+/// that reports `dropped` voids its completeness claim on it. Since #589 D a key counts
+/// only on a property group where a split can matter (see `SplitRelevance`): a value not
+/// fixed to a literal with a negative read, a broadcast, a merge or counting, or a literal
+/// whose membership no told edge decides.
 #[must_use]
 pub fn data_case_split_risk(out: &InternalOntology) -> bool {
     out.dkey_split_risk_keys > 0
@@ -5251,14 +5254,22 @@ impl SplitRelevance {
         }
     }
 
-    /// (a) an unpinned successor with a negative read, a broadcast, a merge or a two-key
-    /// filler; (b) a pinned literal meeting a negatively read or broadcast key with no
+    /// (a) an unpinned successor with a negative read, a broadcast (a positive broadcast key,
+    /// or any range or positive `∀`), a merge or a two-key filler; (b) a pinned literal meeting a negatively read or broadcast key with no
     /// told edge into it; (c) an axiom the walk does not model, or counting.
     fn component_relevant(f: &SplitRoleFacts, keys: &SplitKeyIndex<'_>, told: &ToldEdges) -> bool {
         if f.unmodelled || f.counting {
             return true;
         }
-        if f.unpinned_generator && (!f.negative.is_empty() || f.broadcast || f.merge || f.multi_key)
+        // A positive key broadcast to every successor counts whatever produced it: a range,
+        // a positive `∀`, or `¬∃d.¬K` (a negative `∃` over a complement, which `broadcast`
+        // leaves unset because its filler is pure keys; Fable review of D, `notsome`).
+        if f.unpinned_generator
+            && (!f.negative.is_empty()
+                || !f.broadcast_keys.is_empty()
+                || f.broadcast
+                || f.merge
+                || f.multi_key)
         {
             return true;
         }
@@ -9890,12 +9901,9 @@ mod tests {
     }
 }
 
-/// #589 (Fable delta review of #639): the indexed scans against a reference all-pairs
-/// scan, on seeded random value spaces, compared as flagged KEY sets (a file-level
-/// differential cannot show a key the index skipped while another key kept the file
-/// flagged).
 #[cfg(test)]
 mod split_relevance_fails_closed {
+    #![allow(clippy::unwrap_used)]
     use super::{
         ClassId, SP_TEXT, SplitKey, SplitKeyIndex, SplitRelevance, SplitRoleFacts, ToldEdges,
     };
@@ -9919,6 +9927,64 @@ mod split_relevance_fails_closed {
         assert!(SplitRelevance::component_relevant(&facts, &keys, &told));
         told.insert((p, k));
         assert!(!SplitRelevance::component_relevant(&facts, &keys, &told));
+        // The same through a broadcast key (a range) instead of a negative read.
+        let broadcast = SplitRoleFacts {
+            pinned: vec![p],
+            broadcast_keys: vec![k],
+            ..SplitRoleFacts::default()
+        };
+        told.clear();
+        assert!(SplitRelevance::component_relevant(&broadcast, &keys, &told));
+        told.insert((p, k));
+        assert!(!SplitRelevance::component_relevant(
+            &broadcast, &keys, &told
+        ));
+    }
+
+    /// Clause (a)'s two-key filler: no lowering produces one today (`DataIntersectionOf`
+    /// fillers are dropped), so it is pinned here. An unpinned successor alone is not
+    /// relevant; with a two-key filler it is.
+    #[test]
+    fn a_two_key_filler_makes_an_unpinned_successor_relevant() {
+        let keys: SplitKeyIndex<'_> = std::collections::HashMap::new();
+        let told: ToldEdges = std::collections::HashSet::new();
+        let alone = SplitRoleFacts {
+            unpinned_generator: true,
+            ..SplitRoleFacts::default()
+        };
+        assert!(!SplitRelevance::component_relevant(&alone, &keys, &told));
+        let multi = SplitRoleFacts {
+            multi_key: true,
+            ..alone
+        };
+        assert!(SplitRelevance::component_relevant(&multi, &keys, &told));
+    }
+
+    /// Past `SPLIT_PIN_PAIR_CAP` pinned-literal pairs the check reads as relevant without
+    /// looking. The pairs here share no value space, so below the cap they decide nothing.
+    #[test]
+    fn the_pin_pair_cap_reads_as_relevant() {
+        use super::{SP_NUM, SPLIT_PIN_PAIR_CAP};
+        let mut keys: SplitKeyIndex<'_> = std::collections::HashMap::new();
+        let side = 1 + SPLIT_PIN_PAIR_CAP.isqrt();
+        let id = |i: usize| ClassId::new(u32::try_from(i).unwrap());
+        for i in 0..side {
+            keys.insert(id(i), (SP_NUM, Some(SplitKey::Plain)));
+            keys.insert(id(side + i), (SP_TEXT, Some(SplitKey::Plain)));
+        }
+        let told: ToldEdges = std::collections::HashSet::new();
+        let small = SplitRoleFacts {
+            pinned: vec![id(0)],
+            negative: vec![id(side)],
+            ..SplitRoleFacts::default()
+        };
+        assert!(!SplitRelevance::component_relevant(&small, &keys, &told));
+        let big = SplitRoleFacts {
+            pinned: (0..side).map(id).collect(),
+            negative: (side..2 * side).map(id).collect(),
+            ..SplitRoleFacts::default()
+        };
+        assert!(SplitRelevance::component_relevant(&big, &keys, &told));
     }
 
     /// A flagged key the walk never saw counts; one seen only on an irrelevant component
@@ -9947,6 +10013,10 @@ mod split_relevance_fails_closed {
     }
 }
 
+/// #589 (Fable delta review of #639): the indexed scans against a reference all-pairs
+/// scan, on seeded random value spaces, compared as flagged KEY sets (a file-level
+/// differential cannot show a key the index skipped while another key kept the file
+/// flagged).
 #[cfg(test)]
 mod split_scan_differential {
     #![allow(clippy::unwrap_used)]

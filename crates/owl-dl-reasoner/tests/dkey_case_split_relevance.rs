@@ -456,6 +456,78 @@ EquivalentClasses(:G ObjectIntersectionOf(:C :F))
     assert_eq!(flagged(src), (true, false), "disj_read");
 }
 
+/// `¬∃d.¬{3,5}` and `¬∃d.¬{1,5}` on a left-hand side broadcast the positive keys `{3,5}` and `{1,5}` (double negation) against `∃d.{1,3}`: jointly empty. Clause (a) must read positive broadcast keys, not only `broadcast` (Fable review of D). `HermiT`: `C` unsatisfiable.
+#[test]
+fn notsome_stays_flagged() {
+    let src = r#"Prefix(:=<http://ex.org/>)
+Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Prefix(rdfs:=<http://www.w3.org/2000/01/rdf-schema#>)
+Ontology(<http://ex.org/o>
+Declaration(Class(:C)) Declaration(Class(:E)) Declaration(Class(:F)) Declaration(Class(:G))
+Declaration(DataProperty(:d)) Declaration(DataProperty(:e))
+SubClassOf(:C DataSomeValuesFrom(:d DataOneOf("1"^^xsd:integer "3"^^xsd:integer)))
+SubClassOf(DataSomeValuesFrom(:d DataComplementOf(DataOneOf("3"^^xsd:integer "5"^^xsd:integer))) owl:Nothing)
+SubClassOf(DataSomeValuesFrom(:d DataComplementOf(DataOneOf("1"^^xsd:integer "5"^^xsd:integer))) owl:Nothing)
+)"#;
+    assert_eq!(flagged(src), (true, false), "notsome");
+}
+
+/// `notsome` with the two broadcasts as `C ⊑ ¬∃d.¬K`. `HermiT`: `C` unsatisfiable.
+#[test]
+fn notsome2_stays_flagged() {
+    let src = r#"Prefix(:=<http://ex.org/>)
+Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Prefix(rdfs:=<http://www.w3.org/2000/01/rdf-schema#>)
+Ontology(<http://ex.org/o>
+Declaration(Class(:C)) Declaration(Class(:E)) Declaration(Class(:F)) Declaration(Class(:G))
+Declaration(DataProperty(:d)) Declaration(DataProperty(:e))
+SubClassOf(:C DataSomeValuesFrom(:d DataOneOf("1"^^xsd:integer "3"^^xsd:integer)))
+SubClassOf(:C ObjectComplementOf(DataSomeValuesFrom(:d DataComplementOf(DataOneOf("3"^^xsd:integer "5"^^xsd:integer)))))
+SubClassOf(:C ObjectComplementOf(DataSomeValuesFrom(:d DataComplementOf(DataOneOf("1"^^xsd:integer "5"^^xsd:integer)))))
+)"#;
+    assert_eq!(flagged(src), (true, false), "notsome2");
+}
+
+/// the generator on `d`, the reads on `e`, with `EquivalentDataProperties(d, e)`: the union over equivalent properties is what joins them. Inside the certified fragment. `HermiT`: `C ⊑ E`.
+#[test]
+fn eqprop_stays_flagged() {
+    let src = r#"Prefix(:=<http://ex.org/>)
+Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Prefix(rdf:=<http://www.w3.org/1999/02/22-rdf-syntax-ns#>)
+Prefix(rdfs:=<http://www.w3.org/2000/01/rdf-schema#>)
+Ontology(<http://ex.org/o>
+Declaration(Class(:C)) Declaration(Class(:E)) Declaration(Class(:F)) Declaration(Class(:G))
+Declaration(DataProperty(:d)) Declaration(DataProperty(:e))
+EquivalentDataProperties(:d :e)
+SubClassOf(:C DataSomeValuesFrom(:d DataOneOf("1"^^xsd:integer "2"^^xsd:integer)))
+SubClassOf(DataHasValue(:e "1"^^xsd:integer) :E)
+SubClassOf(DataHasValue(:e "2"^^xsd:integer) :E)
+)"#;
+    assert_eq!(flagged(src), (true, false), "eqprop");
+}
+
+/// `rng_obj` with `{1,2}` also read on `d`, so the key is seen without the range: only walking the object-property range filler finds the generator. `HermiT`: `C ⊑ E`.
+#[test]
+fn rng_seen_stays_flagged() {
+    let src = r#"Prefix(:=<http://ex.org/t#>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Prefix(rdfs:=<http://www.w3.org/2000/01/rdf-schema#>)
+Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
+Ontology(<http://ex.org/t>
+Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(Class(:C)) Declaration(Class(:E)) Declaration(Class(:F)) Declaration(NamedIndividual(:a))
+Declaration(ObjectProperty(:r)) ObjectPropertyRange(:r DataSomeValuesFrom(:d DataOneOf("1"^^xsd:integer "2"^^xsd:integer)))
+SubClassOf(:C ObjectSomeValuesFrom(:r :F))
+SubClassOf(DataHasValue(:d "1"^^xsd:integer) :E)
+SubClassOf(DataHasValue(:d "2"^^xsd:integer) :E)
+SubClassOf(ObjectSomeValuesFrom(:r :E) :E)
+SubClassOf(DataSomeValuesFrom(:d DataOneOf("1"^^xsd:integer "2"^^xsd:integer)) :F)
+)"#;
+    assert_eq!(flagged(src), (true, false), "rng_seen");
+}
+
 // ── Un-flagged: no split can matter, and the answer matches `HermiT`. ──
 
 /// A cover on another property (`t_otherprop`): nothing is entailed.
@@ -610,7 +682,10 @@ SubClassOf(DataSomeValuesFrom(:d rdf:PlainLiteral) :E)
 // ── #645: counting and disjoint-property shapes stay uncertified. ──
 
 /// Each #645 shape alone, and next to a cover on another property that D un-flags: the
-/// classify certificate stays off (`HermiT`: `C` unsatisfiable in each).
+/// classify certificate stays off (`HermiT`: `C` unsatisfiable in each). This holds
+/// through the pure-EL gate (`≥n` and disjoint data properties leave the fragment), not
+/// through D's flag, so it guards against a gate change certifying #645's misses, not
+/// against D; `cnt_enum_stays_flagged` pins D's counting clause.
 #[test]
 fn issue_645_shapes_stay_uncertified() {
     let other = "SubClassOf(:F DataSomeValuesFrom(:e DatatypeRestriction(xsd:integer \
@@ -619,7 +694,7 @@ fn issue_645_shapes_stay_uncertified() {
     for (what, s) in [
         (
             "cnt_bool_unq",
-            r#"Prefix(:=<http://ex.org/t#>)
+            r"Prefix(:=<http://ex.org/t#>)
 Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
 Prefix(rdfs:=<http://www.w3.org/2000/01/rdf-schema#>)
 Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
@@ -627,7 +702,7 @@ Ontology(<http://ex.org/t>
 Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(Class(:C)) Declaration(Class(:E)) Declaration(Class(:F)) Declaration(NamedIndividual(:a))
 DataPropertyRange(:d xsd:boolean)
 SubClassOf(:C DataMinCardinality(3 :d))
-)"#,
+)",
         ),
         (
             "cnt_range_unq",

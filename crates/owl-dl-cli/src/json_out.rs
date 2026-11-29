@@ -344,8 +344,9 @@ pub(crate) struct ClassifyJson {
     pub(crate) universal_role_ordinary: bool,
     /// #589: some data range may need reasoning by cases that rustdl does not do (a
     /// range that is not a single value meets another of the same value space without
-    /// a seeded `⊑` into it), so a missing entailment or a negative answer may be wrong
-    /// even where the fragment is certified. Voids `completeness_guaranteed` where the
+    /// a seeded `⊑` into it, on a property group where a split can matter: #589 D), so a
+    /// missing entailment or a negative answer may be wrong even where the fragment is
+    /// certified. Voids `completeness_guaranteed` where the
     /// surface has one. See `owl_dl_core::convert::data_case_split_risk`.
     pub(crate) data_case_split_risk: bool,
 }
@@ -416,8 +417,9 @@ pub(crate) struct ConsistentJson {
     pub(crate) universal_role_ordinary: bool,
     /// #589: some data range may need reasoning by cases that rustdl does not do (a
     /// range that is not a single value meets another of the same value space without
-    /// a seeded `⊑` into it), so a missing entailment or a negative answer may be wrong
-    /// even where the fragment is certified. Voids `completeness_guaranteed` where the
+    /// a seeded `⊑` into it, on a property group where a split can matter: #589 D), so a
+    /// missing entailment or a negative answer may be wrong even where the fragment is
+    /// certified. Voids `completeness_guaranteed` where the
     /// surface has one. See `owl_dl_core::convert::data_case_split_risk`.
     pub(crate) data_case_split_risk: bool,
 }
@@ -455,8 +457,9 @@ pub(crate) struct VerifyElJson {
     pub(crate) universal_role_ordinary: bool,
     /// #589: some data range may need reasoning by cases that rustdl does not do (a
     /// range that is not a single value meets another of the same value space without
-    /// a seeded `⊑` into it), so a missing entailment or a negative answer may be wrong
-    /// even where the fragment is certified. Voids `completeness_guaranteed` where the
+    /// a seeded `⊑` into it, on a property group where a split can matter: #589 D), so a
+    /// missing entailment or a negative answer may be wrong even where the fragment is
+    /// certified. Voids `completeness_guaranteed` where the
     /// surface has one. See `owl_dl_core::convert::data_case_split_risk`.
     pub(crate) data_case_split_risk: bool,
 }
@@ -544,8 +547,9 @@ pub(crate) struct RealizeJson {
     pub(crate) universal_role_ordinary: bool,
     /// #589: some data range may need reasoning by cases that rustdl does not do (a
     /// range that is not a single value meets another of the same value space without
-    /// a seeded `⊑` into it), so a missing entailment or a negative answer may be wrong
-    /// even where the fragment is certified. Voids `completeness_guaranteed` where the
+    /// a seeded `⊑` into it, on a property group where a split can matter: #589 D), so a
+    /// missing entailment or a negative answer may be wrong even where the fragment is
+    /// certified. Voids `completeness_guaranteed` where the
     /// surface has one. See `owl_dl_core::convert::data_case_split_risk`.
     pub(crate) data_case_split_risk: bool,
 }
@@ -593,8 +597,9 @@ pub(crate) struct DisjointJson {
     pub(crate) universal_role_ordinary: bool,
     /// #589: some data range may need reasoning by cases that rustdl does not do (a
     /// range that is not a single value meets another of the same value space without
-    /// a seeded `⊑` into it), so a missing entailment or a negative answer may be wrong
-    /// even where the fragment is certified. Voids `completeness_guaranteed` where the
+    /// a seeded `⊑` into it, on a property group where a split can matter: #589 D), so a
+    /// missing entailment or a negative answer may be wrong even where the fragment is
+    /// certified. Voids `completeness_guaranteed` where the
     /// surface has one. See `owl_dl_core::convert::data_case_split_risk`.
     pub(crate) data_case_split_risk: bool,
 }
@@ -651,8 +656,9 @@ pub(crate) struct SatExprJson {
     pub(crate) universal_role_ordinary: bool,
     /// #589: some data range may need reasoning by cases that rustdl does not do (a
     /// range that is not a single value meets another of the same value space without
-    /// a seeded `⊑` into it), so a missing entailment or a negative answer may be wrong
-    /// even where the fragment is certified. Voids `completeness_guaranteed` where the
+    /// a seeded `⊑` into it, on a property group where a split can matter: #589 D), so a
+    /// missing entailment or a negative answer may be wrong even where the fragment is
+    /// certified. Voids `completeness_guaranteed` where the
     /// surface has one. See `owl_dl_core::convert::data_case_split_risk`.
     pub(crate) data_case_split_risk: bool,
 }
@@ -709,8 +715,9 @@ pub(crate) struct SubclassExprJson {
     pub(crate) universal_role_ordinary: bool,
     /// #589: some data range may need reasoning by cases that rustdl does not do (a
     /// range that is not a single value meets another of the same value space without
-    /// a seeded `⊑` into it), so a missing entailment or a negative answer may be wrong
-    /// even where the fragment is certified. Voids `completeness_guaranteed` where the
+    /// a seeded `⊑` into it, on a property group where a split can matter: #589 D), so a
+    /// missing entailment or a negative answer may be wrong even where the fragment is
+    /// certified. Voids `completeness_guaranteed` where the
     /// surface has one. See `owl_dl_core::convert::data_case_split_risk`.
     pub(crate) data_case_split_risk: bool,
 }
@@ -757,8 +764,9 @@ pub(crate) struct InstancesExprJson {
     pub(crate) universal_role_ordinary: bool,
     /// #589: some data range may need reasoning by cases that rustdl does not do (a
     /// range that is not a single value meets another of the same value space without
-    /// a seeded `⊑` into it), so a missing entailment or a negative answer may be wrong
-    /// even where the fragment is certified. Voids `completeness_guaranteed` where the
+    /// a seeded `⊑` into it, on a property group where a split can matter: #589 D), so a
+    /// missing entailment or a negative answer may be wrong even where the fragment is
+    /// certified. Voids `completeness_guaranteed` where the
     /// surface has one. See `owl_dl_core::convert::data_case_split_risk`.
     pub(crate) data_case_split_risk: bool,
 }
@@ -1107,8 +1115,9 @@ pub(crate) struct PropHierJson {
     pub(crate) universal_role_ordinary: bool,
     /// #589: some data range may need reasoning by cases that rustdl does not do (a
     /// range that is not a single value meets another of the same value space without
-    /// a seeded `⊑` into it), so a missing entailment or a negative answer may be wrong
-    /// even where the fragment is certified. Voids `completeness_guaranteed` where the
+    /// a seeded `⊑` into it, on a property group where a split can matter: #589 D), so a
+    /// missing entailment or a negative answer may be wrong even where the fragment is
+    /// certified. Voids `completeness_guaranteed` where the
     /// surface has one. See `owl_dl_core::convert::data_case_split_risk`.
     pub(crate) data_case_split_risk: bool,
 }
@@ -1224,8 +1233,9 @@ pub(crate) struct IndividualsJson {
     pub(crate) universal_role_ordinary: bool,
     /// #589: some data range may need reasoning by cases that rustdl does not do (a
     /// range that is not a single value meets another of the same value space without
-    /// a seeded `⊑` into it), so a missing entailment or a negative answer may be wrong
-    /// even where the fragment is certified. Voids `completeness_guaranteed` where the
+    /// a seeded `⊑` into it, on a property group where a split can matter: #589 D), so a
+    /// missing entailment or a negative answer may be wrong even where the fragment is
+    /// certified. Voids `completeness_guaranteed` where the
     /// surface has one. See `owl_dl_core::convert::data_case_split_risk`.
     pub(crate) data_case_split_risk: bool,
 }
@@ -1318,8 +1328,9 @@ pub(crate) struct PropertyValuesJson {
     pub(crate) universal_role_ordinary: bool,
     /// #589: some data range may need reasoning by cases that rustdl does not do (a
     /// range that is not a single value meets another of the same value space without
-    /// a seeded `⊑` into it), so a missing entailment or a negative answer may be wrong
-    /// even where the fragment is certified. Voids `completeness_guaranteed` where the
+    /// a seeded `⊑` into it, on a property group where a split can matter: #589 D), so a
+    /// missing entailment or a negative answer may be wrong even where the fragment is
+    /// certified. Voids `completeness_guaranteed` where the
     /// surface has one. See `owl_dl_core::convert::data_case_split_risk`.
     pub(crate) data_case_split_risk: bool,
 }
@@ -1408,8 +1419,9 @@ pub(crate) struct JustifyJson {
     pub(crate) universal_role_ordinary: bool,
     /// #589: some data range may need reasoning by cases that rustdl does not do (a
     /// range that is not a single value meets another of the same value space without
-    /// a seeded `⊑` into it), so a missing entailment or a negative answer may be wrong
-    /// even where the fragment is certified. Voids `completeness_guaranteed` where the
+    /// a seeded `⊑` into it, on a property group where a split can matter: #589 D), so a
+    /// missing entailment or a negative answer may be wrong even where the fragment is
+    /// certified. Voids `completeness_guaranteed` where the
     /// surface has one. See `owl_dl_core::convert::data_case_split_risk`.
     pub(crate) data_case_split_risk: bool,
     /// #619: axioms conversion could not represent and dropped (kind → count), as on the
@@ -1563,8 +1575,9 @@ pub(crate) struct ProveJson {
     pub(crate) universal_role_ordinary: bool,
     /// #589: some data range may need reasoning by cases that rustdl does not do (a
     /// range that is not a single value meets another of the same value space without
-    /// a seeded `⊑` into it), so a missing entailment or a negative answer may be wrong
-    /// even where the fragment is certified. Voids `completeness_guaranteed` where the
+    /// a seeded `⊑` into it, on a property group where a split can matter: #589 D), so a
+    /// missing entailment or a negative answer may be wrong even where the fragment is
+    /// certified. Voids `completeness_guaranteed` where the
     /// surface has one. See `owl_dl_core::convert::data_case_split_risk`.
     pub(crate) data_case_split_risk: bool,
     /// #619: axioms conversion could not represent and dropped (kind → count), as on the

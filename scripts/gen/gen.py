@@ -1917,8 +1917,10 @@ class CountCase(DataCase):
                 A(f"DataPropertyRange(:m {oneof(I(1))})")
                 A(f"SubClassOf(:P {hv('m', Dd('1.0') if ent else Dc('1.0'))})")
             elif form == "f3":
+                # Same value, other datatype (#654 review: 1.0 against 1.5 differed in
+                # value too, so a numeric-comparing fix would still read it unsat).
                 A(f"DataPropertyRange(:m {oneof(Dc('1.5'))})")
-                A(f"SubClassOf(:P {hv('m', Dd('1.0') if ent else Dc('1.5'))})")
+                A(f"SubClassOf(:P {hv('m', Dd('1.5') if ent else Dc('1.5'))})")
             elif form == "f4":
                 A(f"DataPropertyRange(:m {oneof(F('1.0'))})")
                 A(f"SubClassOf(:P {some('m', 'xsd:double' if ent else 'xsd:float')})")

@@ -525,13 +525,21 @@ def tag_known(rec, motif):
     if kn is None:
         return
     issue, arms = kn
-    # An inconsistency motif makes every class unsat, so on its listed arms every miss
-    # (per-class sat/unsat misses included) follows from the one known KB miss.
-    kb_level = zero_motif(motif)[2] == "inconsistent"
+    _shape, var, spec = zero_motif(motif)
+    if var != "ent":
+        return   # a `ctl` motif carries no residual: its misses are the random part's
+    # An `ent` inconsistency motif makes every class unsat, so on its listed arms every
+    # miss (per-class sat/unsat misses included) follows from the one known KB miss. A
+    # TBox motif's residual is a miss on motif classes only: a witness made of P, Q, A,
+    # B (pairs between them, or one of them), never the KB and never a random class
+    # (#654 review: the old rule tagged random-part misses too).
+    kb_level = spec == "inconsistent"
+
+    def motif_only(w):
+        return w != "KB" and all(x in MOTIF_WITNESSES for x in w.split("|"))
     for f in rec["findings"]:
         if (f["kind"].endswith("MISSED") and f["arm"] in arms
-                and (kb_level or f["witness"] == "KB"
-                     or any(w in f["witness"] for w in MOTIF_WITNESSES))):
+                and (kb_level or motif_only(f["witness"]))):
             f["known"] = issue
 
 
@@ -961,6 +969,7 @@ def cmd_report(a):
                 "certifiable_cases": sum(
                     1 for r in recs.values()
                     if (r.get("motif") or "").startswith("c_")
+                    and r["motif"].split("/")[2] == "ent"
                     and (gen.count_known(r["motif"].split("/")[0], count_form(r["motif"]))
                          or ("",))[0] == tag
                     and summ(r).get("completeness_guaranteed")),
@@ -1033,6 +1042,26 @@ def hermit_differential(control, mutant):
         if new:
             out[case] = new
     return out
+
+
+def cmd_retag(a):
+    """Recompute data_count known tags and buckets from stored records (the tags depend
+    only on a record's findings and motif), with no rustdl or peer run."""
+    d = Path(a.out, a.tag, "cases")
+    n = 0
+    for f in sorted(d.glob("*.json")):
+        rec = json.loads(f.read_text())
+        motif = rec.get("motif") or ""
+        if not motif.startswith("c_"):
+            continue
+        for x in rec["findings"]:
+            x.pop("known", None)
+        tag_known(rec, motif)
+        rec["bucket"] = bucket(rec)
+        f.write_text(json.dumps(rec))
+        n += 1
+    print(f"retagged {n} records")
+    return 0
 
 
 def cmd_resides(a):
@@ -1478,6 +1507,16 @@ def self_test():
     tag_known(_r5, "c_pigeon/-/ent")
     ok("known: a TBox motif does not tag another class's miss",
        [f.get("known") for f in _r5["findings"]], [None])
+    _r6 = {"findings": [_m("sat-MISSED", "sat", NS_GEN + "C0"), _m("spec-MISSED", "consistent", "KB")]}
+    tag_known(_r6, "c_xdt/abox/ctl")
+    ok("known: a ctl motif tags nothing, even an inconsistency shape's",
+       [f.get("known") for f in _r6["findings"]], [None, None])
+    _r7 = {"findings": [_m("consistency-MISSED", "classify", "KB"),
+                        _m("pair-MISSED", "classify", f"{P}|{NS_GEN}C3"),
+                        _m("unsat-MISSED", "classify", NS_GEN + "A")]}
+    tag_known(_r7, "c_r_indirect/neg/ent")
+    ok("known: a TBox motif tags motif-class witnesses only (not the KB, not P|C3)",
+       [f.get("known") for f in _r7["findings"]], [None, None, "#645"])
     _kf = dict(_m("spec-MISSED", "classify", f"{P}|{Q}", "finding"), known="#650")
     ok("bucket: a known-only case is `known`, never `finding`",
        bucket({"oracle": {"verdict": "agree"}, "arms": {}, "findings": [_kf]}), "known")
@@ -1532,6 +1571,9 @@ def main():
     p.add_argument("--out", required=True)
     p.add_argument("--tag", required=True)
     p.add_argument("--first", type=int)
+    p = sub.add_parser("retag")
+    p.add_argument("--out", required=True)
+    p.add_argument("--tag", required=True)
     p = sub.add_parser("resides")
     p.add_argument("--out", required=True)
     p.add_argument("--tag", required=True)
@@ -1543,7 +1585,7 @@ def main():
     p.add_argument("--first", type=int)
     a = ap.parse_args()
     return {"gen": cmd_gen, "run": cmd_run, "report": cmd_report, "detect": cmd_detect,
-            "resides": cmd_resides}[a.cmd](a)
+            "resides": cmd_resides, "retag": cmd_retag}[a.cmd](a)
 
 
 if __name__ == "__main__":

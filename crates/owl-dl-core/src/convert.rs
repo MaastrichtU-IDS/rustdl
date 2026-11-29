@@ -4595,7 +4595,109 @@ fn seed_dkey_subsumptions(out: &mut InternalOntology) {
 /// that reports `dropped` voids its completeness claim on it.
 #[must_use]
 pub fn data_case_split_risk(out: &InternalOntology) -> bool {
-    out.dkey_split_risk_keys > 0
+    out.dkey_split_risk_keys > 0 || disjoint_data_value_risk(out)
+}
+
+/// #645: a `DisjointDataProperties` (lowered to `DisjointObjectProperties`) over data
+/// roles whose values the main tableau's shared-value check cannot compare exactly.
+/// That check fires when one single value is demanded on both roles; it compares
+/// within one bucket, and across the integer point and enumeration buckets. It does not
+/// compare an IEEE, decimal, date or dateTime point with an enumeration of the same
+/// type, an integer with a decimal (`1` and `1.0` are one value), or an interval
+/// union; it does not count a range against the other role's values (pigeonhole); and
+/// an IEEE zero point holds two values (#590), so `+0` on both roles is not caught.
+/// Such a pair therefore sets the case-split signal: a negative answer about it may be
+/// wrong. Integer points and enumerations, strings, booleans, URIs and
+/// language-tagged strings compare exactly and do not set it.
+fn disjoint_data_value_risk(out: &InternalOntology) -> bool {
+    use crate::ir::RoleId;
+    use std::collections::{HashMap, HashSet};
+    let groups: Vec<&Vec<Role>> = out
+        .axioms
+        .iter()
+        .filter_map(|ax| match ax {
+            Axiom::DisjointObjectProperties(rs) => Some(rs),
+            _ => None,
+        })
+        .collect();
+    if groups.is_empty() {
+        return false;
+    }
+    // The DKey classes each named role is restricted to (fillers and ranges).
+    let mut keys: HashMap<RoleId, HashSet<ClassId>> = HashMap::new();
+    let is_key = |c: ClassId| is_dkey_iri(out.vocabulary.class_iri(c));
+    for e in out.concepts.iter_exprs() {
+        if let ConceptExpr::Some(Role::Named(r), f)
+        | ConceptExpr::All(Role::Named(r), f)
+        | ConceptExpr::Min(_, Role::Named(r), f)
+        | ConceptExpr::Max(_, Role::Named(r), f) = e
+            && let ConceptExpr::Atomic(c) = out.concepts.get(*f)
+            && is_key(*c)
+        {
+            keys.entry(*r).or_default().insert(*c);
+        }
+    }
+    for ax in &out.axioms {
+        if let Axiom::ObjectPropertyRange {
+            role: Role::Named(r),
+            range,
+        } = ax
+            && let ConceptExpr::Atomic(c) = out.concepts.get(*range)
+            && is_key(*c)
+        {
+            keys.entry(*r).or_default().insert(*c);
+        }
+    }
+    if keys.is_empty() {
+        return false;
+    }
+    let exact = |c: ClassId| {
+        let iri = out.vocabulary.class_iri(c);
+        parse_dkey_iri(iri).is_some()
+            || parse_int_oneof_iri(iri).is_some()
+            || parse_string_dkey_iri(iri).is_some()
+            || parse_bool_dkey_iri(iri).is_some()
+            || parse_anyuri_dkey_iri(iri).is_some()
+            || parse_lang_dkey_iri(iri).is_some()
+    };
+    // Sub-roles carry their values to the disjoint super-roles.
+    let below = |top: RoleId| -> HashSet<RoleId> {
+        let mut set: HashSet<RoleId> = std::iter::once(top).collect();
+        loop {
+            let before = set.len();
+            for ax in &out.axioms {
+                if let Axiom::SubObjectPropertyOf {
+                    sub: SubRolePath::Role(Role::Named(q)),
+                    sup: Role::Named(p),
+                } = ax
+                    && set.contains(p)
+                {
+                    set.insert(*q);
+                }
+            }
+            if set.len() == before {
+                return set;
+            }
+        }
+    };
+    groups.iter().any(|rs| {
+        let members: Vec<HashSet<ClassId>> = rs
+            .iter()
+            .filter_map(|r| match r {
+                Role::Named(x) => Some(
+                    below(*x)
+                        .iter()
+                        .filter_map(|q| keys.get(q))
+                        .flatten()
+                        .copied()
+                        .collect::<HashSet<ClassId>>(),
+                ),
+                Role::Inverse(_) => None,
+            })
+            .filter(|ks| !ks.is_empty())
+            .collect();
+        members.len() >= 2 && members.iter().flatten().any(|&c| !exact(c))
+    })
 }
 
 /// #589: the typed `DKey` buckets of one ontology, as `seed_dkey_subsumptions` built them.

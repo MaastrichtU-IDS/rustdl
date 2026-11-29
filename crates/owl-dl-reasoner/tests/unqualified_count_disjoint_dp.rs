@@ -332,10 +332,12 @@ DisjointDataProperties(:d :e) SubClassOf(:C ObjectIntersectionOf(DataSomeValuesF
     ),
 ];
 
-/// Residuals: `HermiT` reads `C` unsat, rustdl does not, and the per-query surface
-/// must not certify it. Integer `1` against decimal `1.0` on two disjoint
-/// properties (cross-bucket), the pigeonhole `≥2 d.{1,2}` with `hasValue(e, 1)`, and
-/// the IEEE zero point on both (capacity 2 since #590).
+/// Residuals: `HermiT` reads `C` unsat, rustdl does not, and no surface may certify
+/// it. Integer `1` against decimal `1.0` on two disjoint properties (cross-bucket), the
+/// pigeonhole `≥2 d.{1,2}` with `hasValue(e, 1)`, the IEEE zero point on both
+/// (capacity 2 since #590), and a float point against a float enumeration (point and
+/// set buckets). Each sets `data_case_split_risk`, so `sat`, `explain` and classify
+/// print the case-split caveat and withhold the guarantee.
 const RESIDUAL: &[(&str, &str)] = &[
     (
         "b_intdec",
@@ -354,6 +356,12 @@ DisjointDataProperties(:d :e) SubClassOf(:C ObjectIntersectionOf(DataMinCardinal
         r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:f)) Declaration(Class(:C)) Declaration(Class(:Ctl)) Declaration(NamedIndividual(:a))
 SubClassOf(:Ctl DataMinCardinality(3 :f DataOneOf("1"^^xsd:integer "2"^^xsd:integer)))
 DisjointDataProperties(:d :e) SubClassOf(:C ObjectIntersectionOf(DataHasValue(:d "0.0"^^xsd:float) DataHasValue(:e "0.0"^^xsd:float)))"#,
+    ),
+    (
+        "wb_fpset",
+        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:f)) Declaration(Class(:C)) Declaration(Class(:Ctl)) Declaration(NamedIndividual(:a))
+SubClassOf(:Ctl DataMinCardinality(3 :f DataOneOf("1"^^xsd:integer "2"^^xsd:integer)))
+DisjointDataProperties(:d :e) SubClassOf(:C ObjectIntersectionOf(DataHasValue(:d "1.5"^^xsd:float) DataSomeValuesFrom(:e DataOneOf("1.5"^^xsd:float))))"#,
     ),
 ];
 
@@ -418,10 +426,33 @@ fn residuals_are_not_certified() {
             !stats.completeness_guaranteed(),
             "{what}: the verdict is not certified"
         );
+        assert!(
+            stats.data_case_split_risk,
+            "{what}: the per-query caveat is set"
+        );
         let c = owl_dl_reasoner::classify(&onto(body)).unwrap();
         assert!(
             !c.completeness_guaranteed(),
             "{what}: classify is not certified"
         );
+        assert!(
+            c.stats().data_case_split_risk,
+            "{what}: classify's caveat is set"
+        );
     }
+}
+
+/// The caveat is not set where the shared-value check is exact: two integer values on
+/// a disjoint pair (`disj2`).
+#[test]
+fn exact_disjoint_values_set_no_caveat() {
+    let (_, stats) = owl_dl_reasoner::is_class_satisfiable_with_stats(
+        &onto(UNSAT.iter().find(|(w, _)| *w == "disj2").unwrap().1),
+        &format!("{EX}C"),
+    )
+    .unwrap();
+    assert!(
+        !stats.data_case_split_risk,
+        "disj2: integers compare exactly"
+    );
 }

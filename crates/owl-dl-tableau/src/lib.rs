@@ -3866,6 +3866,20 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
                 }
                 None
             }
+            // IEEE members keep their sign (#590) while interval bounds are canonical
+            // (`OrdF64::new`), and a facet compares by equality (`-0 = +0`, OWL 2 §4.2):
+            // test each member by its canonical value. Each member still counts once,
+            // so `{-0, +0}` inside `[0, 0]` is two values.
+            fn count_in_ieee(set: &FiniteSet<OrdF64>, iv: &DenseInterval<OrdF64>) -> Option<u128> {
+                match set {
+                    FiniteSet::Set(s) => Some(
+                        s.iter()
+                            .filter(|v| DenseInterval::point(OrdF64::new(v.0)).subset_of(iv))
+                            .count() as u128,
+                    ),
+                    FiniteSet::Top => None,
+                }
+            }
             fn int_as_decimal(v: i64) -> Decimal {
                 Decimal {
                     negative: v < 0,
@@ -3900,8 +3914,15 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
                 iv.min.is_none_or(|lo| v >= i128::from(lo))
                     && iv.max.is_none_or(|hi| v <= i128::from(hi))
             }
-            let found = cross(&float_set_by_role, &float_by_role, hierarchy, count_in)
-                .or_else(|| cross(&double_set_by_role, &double_by_role, hierarchy, count_in))
+            let found = cross(&float_set_by_role, &float_by_role, hierarchy, count_in_ieee)
+                .or_else(|| {
+                    cross(
+                        &double_set_by_role,
+                        &double_by_role,
+                        hierarchy,
+                        count_in_ieee,
+                    )
+                })
                 .or_else(|| cross(&decimal_set_by_role, &decimal_by_role, hierarchy, count_in))
                 .or_else(|| {
                     cross(

@@ -161,6 +161,90 @@ SubClassOf(:C ObjectIntersectionOf(DataAllValuesFrom(:d DataUnionOf(xsd:boolean 
         r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(ObjectProperty(:r)) Declaration(Class(:C)) Declaration(Class(:D)) Declaration(Class(:G)) Declaration(NamedIndividual(:a)) Declaration(Class(:C))
 DataPropertyRange(:d DataOneOf("true"^^xsd:boolean "1"^^xsd:integer)) ClassAssertion(DataMinCardinality(1 :d DataOneOf("1"^^xsd:integer)) :a)"#,
     ),
+    (
+        "p653/zf1_a",
+        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:p)) Declaration(ObjectProperty(:r)) Declaration(Class(:C)) Declaration(Class(:D)) Declaration(Class(:G)) Declaration(NamedIndividual(:a))
+
+DataPropertyRange(:d DatatypeRestriction(xsd:float xsd:minInclusive "0.0"^^xsd:float))
+ClassAssertion(DataMinCardinality(1 :d DataOneOf("-0.0"^^xsd:float)) :a)"#,
+    ),
+    (
+        "p653/zf3_a",
+        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:p)) Declaration(ObjectProperty(:r)) Declaration(Class(:C)) Declaration(Class(:D)) Declaration(Class(:G)) Declaration(NamedIndividual(:a))
+
+DataPropertyRange(:d DatatypeRestriction(xsd:float xsd:minInclusive "0.0"^^xsd:float xsd:maxInclusive "0.0"^^xsd:float))
+ClassAssertion(DataMinCardinality(2 :d DataOneOf("-0.0"^^xsd:float "0.0"^^xsd:float)) :a)"#,
+    ),
+    (
+        "p653/zf4_a",
+        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:p)) Declaration(ObjectProperty(:r)) Declaration(Class(:C)) Declaration(Class(:D)) Declaration(Class(:G)) Declaration(NamedIndividual(:a))
+
+DataPropertyRange(:d DataOneOf("-0.0"^^xsd:float "3"^^xsd:float))
+ClassAssertion(DataMinCardinality(1 :d DatatypeRestriction(xsd:float xsd:minInclusive "0"^^xsd:float xsd:maxInclusive "1"^^xsd:float)) :a)"#,
+    ),
+    (
+        "p653/zf8_a",
+        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:p)) Declaration(ObjectProperty(:r)) Declaration(Class(:C)) Declaration(Class(:D)) Declaration(Class(:G)) Declaration(NamedIndividual(:a))
+
+DataPropertyRange(:d DatatypeRestriction(xsd:float xsd:minInclusive "-0.0"^^xsd:float xsd:maxInclusive "-0.0"^^xsd:float))
+ClassAssertion(DataMinCardinality(1 :d DataOneOf("-0.0"^^xsd:float)) :a)"#,
+    ),
+    (
+        "p653/zf9_a",
+        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:p)) Declaration(ObjectProperty(:r)) Declaration(Class(:C)) Declaration(Class(:D)) Declaration(Class(:G)) Declaration(NamedIndividual(:a))
+SubDataPropertyOf(:d :p) DataPropertyRange(:p DatatypeRestriction(xsd:float xsd:minInclusive "0"^^xsd:float))
+DataPropertyRange(:d rdfs:Literal)
+ClassAssertion(DataMinCardinality(1 :d DataOneOf("-0.0"^^xsd:float)) :a)"#,
+    ),
+    (
+        "p653/c08_a",
+        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:p)) Declaration(ObjectProperty(:r)) Declaration(Class(:C)) Declaration(Class(:D)) Declaration(Class(:G)) Declaration(NamedIndividual(:a))
+
+DataPropertyRange(:d DatatypeRestriction(xsd:float xsd:minInclusive "0"^^xsd:float xsd:maxInclusive "0"^^xsd:float))
+ClassAssertion(DataMinCardinality(2 :d DataOneOf("-0.0"^^xsd:float "0.0"^^xsd:float)) :a)"#,
+    ),
+    (
+        "p653/c13_a",
+        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:p)) Declaration(ObjectProperty(:r)) Declaration(Class(:C)) Declaration(Class(:D)) Declaration(Class(:G)) Declaration(NamedIndividual(:a))
+
+DataPropertyRange(:d DatatypeRestriction(xsd:float xsd:minInclusive "0.0"^^xsd:float))
+ClassAssertion(DataMinCardinality(1 :d DataOneOf("-0.0"^^xsd:float)) :a)"#,
+    ),
+    (
+        "p653/zg1_a",
+        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:p)) Declaration(ObjectProperty(:r)) Declaration(Class(:C)) Declaration(Class(:D)) Declaration(Class(:G)) Declaration(NamedIndividual(:a))
+
+DataPropertyRange(:d DatatypeRestriction(xsd:double xsd:minInclusive "0.0"^^xsd:double))
+ClassAssertion(DataMinCardinality(1 :d DataOneOf("-0.0"^^xsd:double)) :a)"#,
+    ),
+    (
+        "p653/zg2_a",
+        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:p)) Declaration(ObjectProperty(:r)) Declaration(Class(:C)) Declaration(Class(:D)) Declaration(Class(:G)) Declaration(NamedIndividual(:a))
+
+DataPropertyRange(:d DatatypeRestriction(xsd:double xsd:minInclusive "0.0"^^xsd:double xsd:maxInclusive "5"^^xsd:double))
+ClassAssertion(DataMinCardinality(2 :d DataOneOf("-0.0"^^xsd:double "1"^^xsd:double)) :a)"#,
+    ),
+    (
+        "p653/zg4_a",
+        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:p)) Declaration(ObjectProperty(:r)) Declaration(Class(:C)) Declaration(Class(:D)) Declaration(Class(:G)) Declaration(NamedIndividual(:a))
+
+DataPropertyRange(:d DataOneOf("-0.0"^^xsd:double "3"^^xsd:double))
+ClassAssertion(DataMinCardinality(1 :d DatatypeRestriction(xsd:double xsd:minInclusive "0"^^xsd:double xsd:maxInclusive "1"^^xsd:double)) :a)"#,
+    ),
+    (
+        "p653/zg8_a",
+        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:p)) Declaration(ObjectProperty(:r)) Declaration(Class(:C)) Declaration(Class(:D)) Declaration(Class(:G)) Declaration(NamedIndividual(:a))
+
+DataPropertyRange(:d DatatypeRestriction(xsd:double xsd:minInclusive "-0.0"^^xsd:double xsd:maxInclusive "-0.0"^^xsd:double))
+ClassAssertion(DataMinCardinality(1 :d DataOneOf("-0.0"^^xsd:double)) :a)"#,
+    ),
+    (
+        "p653/zg9_a",
+        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:p)) Declaration(ObjectProperty(:r)) Declaration(Class(:C)) Declaration(Class(:D)) Declaration(Class(:G)) Declaration(NamedIndividual(:a))
+SubDataPropertyOf(:d :p) DataPropertyRange(:p DatatypeRestriction(xsd:double xsd:minInclusive "0"^^xsd:double))
+DataPropertyRange(:d rdfs:Literal)
+ClassAssertion(DataMinCardinality(1 :d DataOneOf("-0.0"^^xsd:double)) :a)"#,
+    ),
 ];
 
 /// `xsd:date` against `xsd:dateTime` or the integers: no oracle adjudicates these
@@ -181,6 +265,85 @@ DataPropertyRange(:d xsd:dateTime) ClassAssertion(DataMinCardinality(1 :d DataOn
         "f09c",
         r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(ObjectProperty(:r)) Declaration(Class(:C)) Declaration(Class(:D)) Declaration(Class(:G)) Declaration(NamedIndividual(:a))
 DataPropertyRange(:d xsd:date) ClassAssertion(DataMinCardinality(2 :d DataOneOf("1"^^xsd:integer "2"^^xsd:integer)) :a)"#,
+    ),
+];
+
+/// Signed zero against a zero-bounded interval (#653 review): a facet compares by
+/// equality, so `-0.0` lies in `float[0.0, …]`, and `(0, 0)` holds two values in
+/// `float[0, 0]`. `HermiT`: `C` satisfiable; it read unsat while members were compared
+/// with the interval in total order.
+const ZERO_SAT: &[(&str, &str)] = &[
+    (
+        "p653/zf1_b",
+        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:p)) Declaration(ObjectProperty(:r)) Declaration(Class(:C)) Declaration(Class(:D)) Declaration(Class(:G)) Declaration(NamedIndividual(:a))
+
+SubClassOf(:C ObjectIntersectionOf(DataAllValuesFrom(:d DatatypeRestriction(xsd:float xsd:minInclusive "0.0"^^xsd:float)) ObjectComplementOf(DataMaxCardinality(0 :d DataOneOf("-0.0"^^xsd:float)))))"#,
+    ),
+    (
+        "p653/zf3_b",
+        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:p)) Declaration(ObjectProperty(:r)) Declaration(Class(:C)) Declaration(Class(:D)) Declaration(Class(:G)) Declaration(NamedIndividual(:a))
+
+SubClassOf(:C ObjectIntersectionOf(DataAllValuesFrom(:d DatatypeRestriction(xsd:float xsd:minInclusive "0.0"^^xsd:float xsd:maxInclusive "0.0"^^xsd:float)) ObjectComplementOf(DataMaxCardinality(1 :d DataOneOf("-0.0"^^xsd:float "0.0"^^xsd:float)))))"#,
+    ),
+    (
+        "p653/zf4_b",
+        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:p)) Declaration(ObjectProperty(:r)) Declaration(Class(:C)) Declaration(Class(:D)) Declaration(Class(:G)) Declaration(NamedIndividual(:a))
+
+SubClassOf(:C ObjectIntersectionOf(DataAllValuesFrom(:d DataOneOf("-0.0"^^xsd:float "3"^^xsd:float)) ObjectComplementOf(DataMaxCardinality(0 :d DatatypeRestriction(xsd:float xsd:minInclusive "0"^^xsd:float xsd:maxInclusive "1"^^xsd:float)))))"#,
+    ),
+    (
+        "p653/zf8_b",
+        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:p)) Declaration(ObjectProperty(:r)) Declaration(Class(:C)) Declaration(Class(:D)) Declaration(Class(:G)) Declaration(NamedIndividual(:a))
+
+SubClassOf(:C ObjectIntersectionOf(DataAllValuesFrom(:d DatatypeRestriction(xsd:float xsd:minInclusive "-0.0"^^xsd:float xsd:maxInclusive "-0.0"^^xsd:float)) ObjectComplementOf(DataMaxCardinality(0 :d DataOneOf("-0.0"^^xsd:float)))))"#,
+    ),
+    (
+        "p653/zf9_b",
+        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:p)) Declaration(ObjectProperty(:r)) Declaration(Class(:C)) Declaration(Class(:D)) Declaration(Class(:G)) Declaration(NamedIndividual(:a))
+SubDataPropertyOf(:d :p) DataPropertyRange(:p DatatypeRestriction(xsd:float xsd:minInclusive "0"^^xsd:float))
+SubClassOf(:C ObjectIntersectionOf(DataAllValuesFrom(:d rdfs:Literal) ObjectComplementOf(DataMaxCardinality(0 :d DataOneOf("-0.0"^^xsd:float)))))"#,
+    ),
+    (
+        "p653/c08_b",
+        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:p)) Declaration(ObjectProperty(:r)) Declaration(Class(:C)) Declaration(Class(:D)) Declaration(Class(:G)) Declaration(NamedIndividual(:a))
+
+SubClassOf(:C ObjectIntersectionOf(DataAllValuesFrom(:d DatatypeRestriction(xsd:float xsd:minInclusive "0"^^xsd:float xsd:maxInclusive "0"^^xsd:float)) ObjectComplementOf(DataMaxCardinality(1 :d DataOneOf("-0.0"^^xsd:float "0.0"^^xsd:float)))))"#,
+    ),
+    (
+        "p653/c13_b",
+        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:p)) Declaration(ObjectProperty(:r)) Declaration(Class(:C)) Declaration(Class(:D)) Declaration(Class(:G)) Declaration(NamedIndividual(:a))
+
+SubClassOf(:C ObjectIntersectionOf(DataAllValuesFrom(:d DatatypeRestriction(xsd:float xsd:minInclusive "0.0"^^xsd:float)) ObjectComplementOf(DataMaxCardinality(0 :d DataOneOf("-0.0"^^xsd:float)))))"#,
+    ),
+    (
+        "p653/zg1_b",
+        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:p)) Declaration(ObjectProperty(:r)) Declaration(Class(:C)) Declaration(Class(:D)) Declaration(Class(:G)) Declaration(NamedIndividual(:a))
+
+SubClassOf(:C ObjectIntersectionOf(DataAllValuesFrom(:d DatatypeRestriction(xsd:double xsd:minInclusive "0.0"^^xsd:double)) ObjectComplementOf(DataMaxCardinality(0 :d DataOneOf("-0.0"^^xsd:double)))))"#,
+    ),
+    (
+        "p653/zg2_b",
+        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:p)) Declaration(ObjectProperty(:r)) Declaration(Class(:C)) Declaration(Class(:D)) Declaration(Class(:G)) Declaration(NamedIndividual(:a))
+
+SubClassOf(:C ObjectIntersectionOf(DataAllValuesFrom(:d DatatypeRestriction(xsd:double xsd:minInclusive "0.0"^^xsd:double xsd:maxInclusive "5"^^xsd:double)) ObjectComplementOf(DataMaxCardinality(1 :d DataOneOf("-0.0"^^xsd:double "1"^^xsd:double)))))"#,
+    ),
+    (
+        "p653/zg4_b",
+        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:p)) Declaration(ObjectProperty(:r)) Declaration(Class(:C)) Declaration(Class(:D)) Declaration(Class(:G)) Declaration(NamedIndividual(:a))
+
+SubClassOf(:C ObjectIntersectionOf(DataAllValuesFrom(:d DataOneOf("-0.0"^^xsd:double "3"^^xsd:double)) ObjectComplementOf(DataMaxCardinality(0 :d DatatypeRestriction(xsd:double xsd:minInclusive "0"^^xsd:double xsd:maxInclusive "1"^^xsd:double)))))"#,
+    ),
+    (
+        "p653/zg8_b",
+        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:p)) Declaration(ObjectProperty(:r)) Declaration(Class(:C)) Declaration(Class(:D)) Declaration(Class(:G)) Declaration(NamedIndividual(:a))
+
+SubClassOf(:C ObjectIntersectionOf(DataAllValuesFrom(:d DatatypeRestriction(xsd:double xsd:minInclusive "-0.0"^^xsd:double xsd:maxInclusive "-0.0"^^xsd:double)) ObjectComplementOf(DataMaxCardinality(0 :d DataOneOf("-0.0"^^xsd:double)))))"#,
+    ),
+    (
+        "p653/zg9_b",
+        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:p)) Declaration(ObjectProperty(:r)) Declaration(Class(:C)) Declaration(Class(:D)) Declaration(Class(:G)) Declaration(NamedIndividual(:a))
+SubDataPropertyOf(:d :p) DataPropertyRange(:p DatatypeRestriction(xsd:double xsd:minInclusive "0"^^xsd:double))
+SubClassOf(:C ObjectIntersectionOf(DataAllValuesFrom(:d rdfs:Literal) ObjectComplementOf(DataMaxCardinality(0 :d DataOneOf("-0.0"^^xsd:double)))))"#,
     ),
 ];
 
@@ -330,6 +493,20 @@ DataPropertyRange(:d xsd:boolean) ClassAssertion(DataMinCardinality(2 :d xsd:int
         "new3/h18",
         r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:p)) Declaration(DataProperty(:d1)) Declaration(DataProperty(:e1)) Declaration(ObjectProperty(:r)) Declaration(Class(:C)) Declaration(Class(:A)) Declaration(Class(:B)) Declaration(Class(:D)) Declaration(NamedIndividual(:a))
 DataPropertyRange(:d xsd:boolean) ClassAssertion(DataSomeValuesFrom(:d DataOneOf("1"^^xsd:integer "2"^^xsd:integer)) :a)"#,
+    ),
+    (
+        "p653/zf5_a",
+        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:p)) Declaration(ObjectProperty(:r)) Declaration(Class(:C)) Declaration(Class(:D)) Declaration(Class(:G)) Declaration(NamedIndividual(:a))
+
+DataPropertyRange(:d DatatypeRestriction(xsd:float xsd:maxExclusive "0.0"^^xsd:float))
+ClassAssertion(DataMinCardinality(1 :d DataOneOf("-0.0"^^xsd:float)) :a)"#,
+    ),
+    (
+        "p653/zg5_a",
+        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:p)) Declaration(ObjectProperty(:r)) Declaration(Class(:C)) Declaration(Class(:D)) Declaration(Class(:G)) Declaration(NamedIndividual(:a))
+
+DataPropertyRange(:d DatatypeRestriction(xsd:double xsd:maxExclusive "0.0"^^xsd:double))
+ClassAssertion(DataMinCardinality(1 :d DataOneOf("-0.0"^^xsd:double)) :a)"#,
     ),
 ];
 
@@ -497,6 +674,20 @@ DataPropertyRange(:d xsd:boolean) SubClassOf(:C ObjectUnionOf(:B DataMinCardinal
         r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:p)) Declaration(DataProperty(:d1)) Declaration(DataProperty(:e1)) Declaration(ObjectProperty(:r)) Declaration(Class(:C)) Declaration(Class(:A)) Declaration(Class(:B)) Declaration(Class(:D)) Declaration(NamedIndividual(:a))
 DataPropertyRange(:d xsd:boolean) SubClassOf(ObjectIntersectionOf(:C :B) DataMinCardinality(1 :d DataOneOf("1"^^xsd:integer "2"^^xsd:integer "3"^^xsd:integer))) SubClassOf(:C :B)"#,
     ),
+    (
+        "p653/zf5_b",
+        "C",
+        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:p)) Declaration(ObjectProperty(:r)) Declaration(Class(:C)) Declaration(Class(:D)) Declaration(Class(:G)) Declaration(NamedIndividual(:a))
+
+SubClassOf(:C ObjectIntersectionOf(DataAllValuesFrom(:d DatatypeRestriction(xsd:float xsd:maxExclusive "0.0"^^xsd:float)) ObjectComplementOf(DataMaxCardinality(0 :d DataOneOf("-0.0"^^xsd:float)))))"#,
+    ),
+    (
+        "p653/zg5_b",
+        "C",
+        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:p)) Declaration(ObjectProperty(:r)) Declaration(Class(:C)) Declaration(Class(:D)) Declaration(Class(:G)) Declaration(NamedIndividual(:a))
+
+SubClassOf(:C ObjectIntersectionOf(DataAllValuesFrom(:d DatatypeRestriction(xsd:double xsd:maxExclusive "0.0"^^xsd:double)) ObjectComplementOf(DataMaxCardinality(0 :d DataOneOf("-0.0"^^xsd:double)))))"#,
+    ),
 ];
 
 /// `HermiT`: unsat; `sat` says unsat, classify still trusts the wedge (a count carried by a
@@ -512,6 +703,25 @@ DataPropertyRange(:d xsd:boolean) ObjectPropertyRange(:r DataMinCardinality(2 :d
 fn negatives_stay_consistent() {
     for (what, body) in CONSISTENT.iter().chain(DATE_UNADJUDICATED) {
         assert!(consistent(body), "{what}: consistent");
+    }
+}
+
+#[test]
+fn signed_zero_members_compare_by_equality() {
+    for (what, body) in ZERO_SAT {
+        let o = onto(body);
+        let iri = format!("{EX}C");
+        assert!(
+            owl_dl_reasoner::is_class_satisfiable(&o, &iri).unwrap(),
+            "{what}: C satisfiable (HermiT)"
+        );
+        assert!(
+            !owl_dl_reasoner::classify(&o)
+                .unwrap()
+                .unsatisfiable_classes()
+                .contains(&iri.as_str()),
+            "{what}: classify"
+        );
     }
 }
 

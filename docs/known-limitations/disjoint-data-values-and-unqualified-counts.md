@@ -24,6 +24,20 @@ Any `DisjointDataProperties` pair of data roles sets `data_case_split_risk` (`di
 - every surface's `completeness_guaranteed` is `false`;
 - `consistent` on an undecided `ABox` form says "consistent" with the caveat, never as a determined verdict. This holds on the main tableau too (`RUSTDL_WEDGE_CONSISTENCY=0`).
 
+## Classify on unqualified counts that reach the class indirectly
+
+Classify routes a class to the main tableau when its axioms carry the count: `C ⊑ ≥n d`, `C ⊑ ¬(≤k d)` (converted to `C ⊓ ≤k d ⊑ ⊥`), `C ⊓ A ⊑ ⊥` with `A ≡ ≤k d`, and a demand on a disjoint data role.
+
+Where the count reaches `C` some other way, classify still trusts the wedge's `Sat`, and reads `C` satisfiable where `sat` says unsat. With `Range(d, boolean)` throughout (probes in `~/rustdl/sweeps/wB/645/fable-delta-647/`):
+- `DisjointClasses(C, ≤2 d)` (`f19`, `g05`);
+- `B ≡ ¬A`, `A ≡ ≤2 d` (`f18`);
+- `C ⊑ ¬(≤2 d ⊔ B)` (`f15d`);
+- `C ⊑ ∃r.¬A` (`f25`);
+- `f29`;
+- a `DisjointUnion` (`g06`);
+- a domain or range of `¬≤2 d` (`g07`, `g08`);
+- a chain `≤2 d ⊑ A ⊑ B`, `C ⊑ ¬B` (`g09`). It reports this through `trusted_sat_refutations`, the same as main, and `completeness_guaranteed` is `false`.
+
 ## Classify and realize on the `ABox` count (issue shape 3)
 
 `consistent` reads `Range(d, xsd:boolean)`, `a : ≥3 d` inconsistent (`ab_bool`, `u63`). `classify` and `realize` still read it consistent, with `relies_on_trusted_consistency: true`, so the caveat is shown. Their consistency check trusts the wedge on this pool. This is why #647 says Refs #645, not Fixes.

@@ -930,6 +930,8 @@ On its `z_cover/ent` probe, MZ5 is masked by #589's `data_case_split_risk`, whic
 
 **Not covered.** NaN and INF are not drawn. Nor are zeros in integer or decimal (they have no signed zero), dateTime, or more than one motif per case.
 
+**Uncovered shape** (noted 2026-11-29, after #653 fixed it): the profile has no motif for a −0.0 `DataOneOf` member demanded in an ABox qualified count against a zero-bounded float/double facet used as the property's **Range** (#653's `zf1` / `zf5` / `zf8`, e.g. `Range(d, float[≥0.0])`, `a : ≥1 d.{-0.0}`). Its `z_facet` / `z_oneof_facet` motifs put the zero-bounded facet in a class expression instead (`∃m.[…] ⊑ Q`, a subsumption). A grep of the 500 control cases found the ABox form 0 times. A TBox variant occurred once, by chance in the random part: case 80, `C4 ≡ ∃d1.{-0.0}` with `Range(d1, float(0.0, 1.0])`. Both peers agree that `C4` is unsat, and the case is clean.
+
 **Cost:** about 2.5 core-h of the 3 granted, from the per-case records and the build logs:
 - 6 release builds, 1.34 core-h;
 - the control, 0.45 with peers, plus three rescoring reruns with cached peers, 0.1;

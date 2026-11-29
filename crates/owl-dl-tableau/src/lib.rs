@@ -308,10 +308,12 @@ pub struct TableauContext<'pool, 'tbox, 'hier> {
     /// so `concrete_domain_clash` never scans the full rule list.
     dkey_unguarded_rules: HashMap<RoleId, Vec<ConceptId>>,
     dkey_guarded_rules: HashMap<ClassId, Vec<(RoleId, ConceptId)>>,
-    /// #645: the named roles that carry a `DKey` anywhere: a told data `∀` (role
-    /// rule) or a `DKey` filler in some `∃/∀/≥n/≤n` of the pool. An unqualified
-    /// `≥n r` / `∃r.⊤` is a data demand only on such a role (or a sub-role of one).
-    /// Built by [`Self::set_dkey_ranges`]; the pre-filter reads it in O(1).
+    /// #645: the named roles with a told data `∀` (a role rule: a data range or an
+    /// absorbed `G ⊑ ∀p.D`). An unqualified `≥n r` / `∃r.⊤` meets a data filter at a
+    /// node only through such a rule on `r` or a super-role, or through a data `∀`
+    /// label on the node itself, which the pre-filter checks separately. Built by
+    /// [`Self::set_dkey_ranges`] from the rule loop it already runs (it is called per
+    /// tableau, so no pool scan); the pre-filter reads it in O(1).
     dkey_roles: HashSet<RoleId>,
     /// Anywhere (pairwise) blocking toggle. When `true`, [`Self::is_blocked`]
     /// scopes the pair-blocking candidate `x'` to ANY earlier-created
@@ -642,22 +644,6 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
         self.dkey_unguarded_rules.clear();
         self.dkey_guarded_rules.clear();
         self.dkey_roles.clear();
-        if !self.dkey_ranges.is_empty() {
-            let dkey_roles: HashSet<RoleId> = self
-                .pool
-                .iter_exprs()
-                .filter_map(|e| match e {
-                    ConceptExpr::Some(Role::Named(r), f)
-                    | ConceptExpr::All(Role::Named(r), f)
-                    | ConceptExpr::Min(_, Role::Named(r), f)
-                    | ConceptExpr::Max(_, Role::Named(r), f) => {
-                        self.dkey_range_of(*f).is_some().then_some(*r)
-                    }
-                    _ => None,
-                })
-                .collect();
-            self.dkey_roles = dkey_roles;
-        }
         if let Some(tbox) = self.tbox {
             for rule in &tbox.role_rules {
                 let Role::Named(rid) = rule.role else {
@@ -3202,7 +3188,7 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
     /// [`Self::concrete_domain_clash`] (#490 lever B1).
     ///
     /// #645: an unqualified `≥n r` or `∃r.⊤` is one too when `r`, or a super-role,
-    /// carries a `DKey` somewhere ([`Self::dkey_roles`]), or when the node has a data
+    /// has a told data `∀` ([`Self::dkey_roles`]), or when the node has a data
     /// `∀` label: its successors are then counted against the role's filters.
     fn has_data_demand(&self, node: NodeId) -> bool {
         let labels = self.graph.node(node).labels();

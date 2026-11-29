@@ -349,9 +349,25 @@ def score(oracle_ans, classes, arms):
 
 NS_GEN = "http://gen.rustdl/o#"
 MOTIF_TOKEN = re.compile(r":(?:P|Q|m|m2)\b")
-ZERO_SPLIT = re.compile(
-    r'"-0(?:\.0*)?"\^\^xsd:(?:double|float)'
-    r'|xsd:min\w+ "-?0(?:\.0*)?"\^\^xsd:(?:double|float) xsd:max\w+ "-?0(?:\.0*)?"\^\^')
+_ZERO_FACET = re.compile(
+    r'xsd:minInclusive "-?0(?:\.0*)?"\^\^xsd:(?:double|float) '
+    r'xsd:maxInclusive "-?0(?:\.0*)?"\^\^xsd:(?:double|float)')
+_BOUND = re.compile(r'xsd:(?:min|max)\w+ "[^"]*"\^\^xsd:\w+')
+_NEG_ZERO = re.compile(r'"-0(?:\.0*)?"\^\^xsd:(?:double|float)')
+
+
+class _ZeroSplit:
+    """#640's gate condition: a `-0` VALUE (hasValue, an enumeration, an assertion) or the
+    degenerate facet `[0, 0]`. A `-0` facet BOUND is not one: facets compare by
+    equality, and #640 writes their bounds as +0 (the first cut of this pattern matched
+    bounds too and read three correctly certified cases as conflicts)."""
+
+    @staticmethod
+    def search(text):
+        return bool(_ZERO_FACET.search(text) or _NEG_ZERO.search(_BOUND.sub("", text)))
+
+
+ZERO_SPLIT = _ZeroSplit()
 
 
 def zero_motif(motif):
@@ -1224,12 +1240,14 @@ def self_test():
                                   "spec_findings": []}},
                            {"x": {"oracle": {"verdict": "peer-disagree"}, "findings": [_sf],
                                   "spec_findings": [_sf]}})), ["x"])
-    ok("ZERO_SPLIT: a -0 literal and a [0, 0] facet, not a +0 point or [0, 1]",
+    ok("ZERO_SPLIT: a -0 value and a [0, 0] facet; not a +0 point, [0, 1] or a -0 bound",
        [bool(ZERO_SPLIT.search(s)) for s in (
            '"-0.0"^^xsd:double', 'xsd:minInclusive "0.0"^^xsd:float xsd:maxInclusive '
            '"-0.0"^^xsd:float', '"0.0"^^xsd:double',
-           'xsd:minInclusive "0.0"^^xsd:float xsd:maxInclusive "1.0"^^xsd:float')],
-       [True, True, False, False])
+           'xsd:minInclusive "0.0"^^xsd:float xsd:maxInclusive "1.0"^^xsd:float',
+           'xsd:minExclusive "-0.0"^^xsd:double xsd:maxInclusive "1.0"^^xsd:double',
+           'DataOneOf("-0.00"^^xsd:double)')],
+       [True, True, False, False, False, True])
     print(f"run self-test: {'all ok' if not fails else f'{fails} FAILED'}")
     return 1 if fails else 0
 

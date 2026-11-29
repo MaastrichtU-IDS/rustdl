@@ -4287,11 +4287,36 @@ fn seed_dkey_subsumptions(out: &mut InternalOntology) {
     // and turn this MISS into a false UNSAT, in the one subsystem that has
     // already shipped an FP for months. Guarded by
     // `integer_value_in_decimal_range_is_consistent`.
+    // #650: the enumeration keys, for every disjointness pass below (the numeric cross
+    // pairs, the families, `rdf:PlainLiteral`). Collected even when
+    // `RUSTDL_DKEY_ONEOF_SEED=0` leaves the seeding buckets empty: that flag turns off the
+    // enumeration `⊑` seeding, not these clashes, which the value spaces force. Without
+    // them a `DataOneOf("1.0"^^xsd:float)` range against `hasValue(d, "1.0"^^xsd:double)`
+    // (`HermiT`: unsatisfiable) read satisfiable and certified.
+    let (int_o, float_o, double_o, dec_o, dt_o) = if oneof_seed {
+        (
+            key_ids(&int_oneof_dkeys),
+            key_ids(&float_oneof_dkeys),
+            key_ids(&double_oneof_dkeys),
+            key_ids(&dec_oneof_dkeys),
+            key_ids(&dt_oneof_dkeys),
+        )
+    } else {
+        (
+            key_ids(&collect_oneof_dkeys(out, true, parse_int_oneof_iri)),
+            key_ids(&collect_oneof_dkeys(out, true, parse_float_oneof_iri)),
+            key_ids(&collect_oneof_dkeys(out, true, parse_double_oneof_iri)),
+            key_ids(&collect_oneof_dkeys(out, true, parse_decimal_oneof_iri)),
+            key_ids(&collect_oneof_dkeys(out, true, parse_datetime_oneof_iri)),
+        )
+    };
     if dkey_cross_bucket_disjoint_enabled() {
-        let ints: Vec<ClassId> = int_dkeys.iter().map(|(c, _)| *c).collect();
-        let floats: Vec<ClassId> = float_dkeys.iter().map(|(c, _)| *c).collect();
-        let doubles: Vec<ClassId> = double_dkeys.iter().map(|(c, _)| *c).collect();
-        let decs: Vec<ClassId> = dec_dkeys.iter().map(|(c, _)| *c).collect();
+        // #650: range and enumeration keys of each numeric datatype alike.
+        let with = |range: &[ClassId], oneof: Vec<ClassId>| [range.to_vec(), oneof].concat();
+        let ints = with(&key_ids(&int_dkeys), int_o.clone());
+        let floats = with(&key_ids(&float_dkeys), float_o.clone());
+        let doubles = with(&key_ids(&double_dkeys), double_o.clone());
+        let decs = with(&key_ids(&dec_dkeys), dec_o.clone());
         // IEEE floats are disjoint from each other and from the exact numerics.
         seed_cross_bucket_disjoint(out, &floats, &doubles, comp);
         seed_cross_bucket_disjoint(out, &floats, &decs, comp);
@@ -4333,10 +4358,10 @@ fn seed_dkey_subsumptions(out: &mut InternalOntology) {
         numeric.extend(float_dkeys.iter().map(|(c, _)| *c));
         numeric.extend(double_dkeys.iter().map(|(c, _)| *c));
         numeric.extend(dec_dkeys.iter().map(|(c, _)| *c));
-        numeric.extend(int_oneof_dkeys.iter().map(|(c, _)| *c));
-        numeric.extend(float_oneof_dkeys.iter().map(|(c, _)| *c));
-        numeric.extend(double_oneof_dkeys.iter().map(|(c, _)| *c));
-        numeric.extend(dec_oneof_dkeys.iter().map(|(c, _)| *c));
+        numeric.extend(&int_o);
+        numeric.extend(&float_o);
+        numeric.extend(&double_o);
+        numeric.extend(&dec_o);
         let string: Vec<ClassId> = str_dkeys.iter().map(|(c, _)| *c).collect();
         // Language-tagged VALUES only. A bare `rdf:langString` range (the `Top` key) is
         // left out: HermiT and Konclude both read it OWL-2-style as containing plain
@@ -4349,7 +4374,7 @@ fn seed_dkey_subsumptions(out: &mut InternalOntology) {
             .map(|(c, _)| *c)
             .collect();
         let mut datetime: Vec<ClassId> = dt_dkeys.iter().map(|(c, _)| *c).collect();
-        datetime.extend(dt_oneof_dkeys.iter().map(|(c, _)| *c));
+        datetime.extend(&dt_o);
         // #314: `xsd:boolean` and `xsd:anyURI` reuse the `StrSet` encoding but are
         // their own families. Unlike bare `rdf:langString`, a bare `xsd:anyURI`
         // range is disjoint from plain strings for `HermiT` too, so no key is left out.
@@ -5310,6 +5335,11 @@ fn ord_range_point<T: Clone + PartialEq>(r: &OrdRange<T>, _cap: usize) -> Option
         (Some(lo), Some(hi)) if lo == hi && r.min_incl && r.max_incl => Some(vec![lo.clone()]),
         _ => None,
     }
+}
+
+/// The `DKey` classes of one bucket, without their decoded ranges or sets.
+fn key_ids<T>(bucket: &[(ClassId, T)]) -> Vec<ClassId> {
+    bucket.iter().map(|(c, _)| *c).collect()
 }
 
 /// One numeric-`DataOneOf` bucket: the `DKey` classes of that datatype paired

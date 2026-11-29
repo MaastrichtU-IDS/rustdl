@@ -217,36 +217,37 @@ fn top_unsat_is_inconsistent() {
     );
 }
 
-// ── Documented residual ────────────────────────────────────────────────────
+// ── The wedge-tier clash, reached from classify (#97) ───────────────────────
 
-/// KNOWN RESIDUAL, recorded rather than hidden. `docs/family-mech4-ddmin-core.ofn`
-/// is inconsistent, but the clash is derived by the **wedge consistency route**
-/// (`consistency: wedge Unsat`), not by either pre-check `classify` can afford —
-/// a bounded global `decide(Top)` probe on the classify path is a measured
-/// dead-end (it hangs on consistent `alehif`/`pizza`; see the
-/// `inconsistency-detection-gap` record).
+/// `docs/family-mech4-ddmin-core.ofn` is inconsistent (Konclude, `HermiT`), and the clash
+/// is derived only by the **wedge consistency route** (`consistency: wedge Unsat`), not by
+/// the saturator or `abox_saturation` (whose `family_core_detected_by_saturation` sentinel
+/// still fails). This test was an `#[ignore]`d record of that residual ("classify's
+/// pre-checks do not reach this wedge-tier clash").
 ///
-/// So `classify` remains a sound UNDER-approximation of inconsistency: it can
-/// still MISS a tableau-only inconsistency and report `consistent: true`. What
-/// this change guarantees is that the two surfaces cannot disagree at the
-/// *pre-check* tier, which is now literally shared code
-/// (`abox_saturation_inconsistent`).
+/// 21d815da (#97, 2026-09-03) made classify's inconsistency pre-check consult the wedge
+/// consistency route (`RUSTDL_CLASSIFY_WEDGE_INCONSISTENCY`, default on), which closed it;
+/// the test kept passing under `#[ignore]` unobserved until 2026-11-29. With `RUSTDL_TRACE`
+/// classify now prints `classify: KB inconsistent (wedge Unsat)`. The flag-off contrast
+/// (`=0` brings the miss back) is in the CLI suite, `wedge_tier_inconsistency_cli.rs`, as a
+/// subprocess: this binary does not set the variable.
 #[test]
-#[ignore = "documents a known residual: wedge-tier inconsistency is not reachable from classify"]
-fn ddmin_core_residual_divergence() {
+fn ddmin_core_wedge_tier_inconsistency_found_by_classify() {
     let path = Path::new("../../docs/family-mech4-ddmin-core.ofn");
     let src = std::fs::read_to_string(path).expect("committed fixture");
     let onto = parse(&src);
     assert!(!is_consistent(&onto).expect("is_consistent succeeds"));
 
+    // No variable is set: both RUSTDL_CLASSIFY_INCONSISTENCY and
+    // RUSTDL_CLASSIFY_WEDGE_INCONSISTENCY are on by default (`flag_defaults.rs`). The lock
+    // keeps this file's env-setting tests from changing them underneath.
     let _lock = ENV_MUTEX
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let _flag = SetEnvGuard::set("RUSTDL_CLASSIFY_INCONSISTENCY", "1");
     let classification = classify(&onto).expect("classify succeeds");
     assert!(
         !classify_says_consistent(&classification),
-        "residual: classify's pre-checks do not reach this wedge-tier clash"
+        "classify's pre-check consults the wedge consistency route (#97), which finds this clash"
     );
 }
 

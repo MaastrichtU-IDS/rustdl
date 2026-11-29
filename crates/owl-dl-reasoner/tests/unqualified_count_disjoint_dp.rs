@@ -1,7 +1,7 @@
 //! #645: on the per-query surfaces (`sat`, `explain`, main-tableau `consistent`), an
 //! unqualified `≥n d` against a finite data range (`Range(d, xsd:boolean)`, `≥3 d`), and
 //! two `DisjointDataProperties` sharing one value (`hasValue(d, 1) ⊓ hasValue(e, 1)`),
-//! read satisfiable or consistent. The default consistency path read the ABox form
+//! read satisfiable or consistent. The default consistency path read the `ABox` form
 //! consistent with `relies_on_trusted_consistency: false` when the pool held any other
 //! qualified data count (`ab_bool_ctl`): a determined wrong answer.
 //!
@@ -36,8 +36,8 @@ fn onto(body: &str) -> SetOntology<RcStr> {
 const INCONSISTENT: &[(&str, &str)] = &[
     (
         "ab_bool",
-        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(Class(:C)) Declaration(Class(:E)) Declaration(Class(:F)) Declaration(NamedIndividual(:a))
-DataPropertyRange(:d xsd:boolean) ClassAssertion(DataMinCardinality(3 :d) :a)"#,
+        r"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(Class(:C)) Declaration(Class(:E)) Declaration(Class(:F)) Declaration(NamedIndividual(:a))
+DataPropertyRange(:d xsd:boolean) ClassAssertion(DataMinCardinality(3 :d) :a)",
     ),
     (
         "ab_int",
@@ -204,9 +204,9 @@ Declaration(DataProperty(:d1)) SubDataPropertyOf(:d1 :d) DisjointDataProperties(
     ),
     (
         "cnt_bool_unq",
-        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(Class(:C)) Declaration(Class(:E)) Declaration(Class(:F)) Declaration(NamedIndividual(:a))
+        r"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(Class(:C)) Declaration(Class(:E)) Declaration(Class(:F)) Declaration(NamedIndividual(:a))
 DataPropertyRange(:d xsd:boolean)
-SubClassOf(:C DataMinCardinality(3 :d))"#,
+SubClassOf(:C DataMinCardinality(3 :d))",
     ),
     (
         "cnt_range_unq",

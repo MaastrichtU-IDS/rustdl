@@ -22,6 +22,16 @@ So this is a second instance of the residual CLAUDE.md already records for
 `family-mech4-ddmin-core.ofn`: an inconsistency reachable only by the global consistency
 route, which neither classify pre-check reaches.
 
+> **Update 2026-11-29.** The `family-mech4-ddmin-core.ofn` residual named here is closed.
+> 21d815da (#97, 2026-09-03) made classify's inconsistency pre-check consult the wedge
+> consistency route (`RUSTDL_CLASSIFY_WEDGE_INCONSISTENCY`, default on), and on that
+> fixture the wedge decides it (`classify: KB inconsistent (wedge Unsat)` under
+> `RUSTDL_TRACE`). Its `#[ignore]`d record, `ddmin_core_residual_divergence`, had been
+> passing since then unobserved; it is now the positive test
+> `ddmin_core_wedge_tier_inconsistency_found_by_classify`, with the flag-off contrast in
+> `crates/owl-dl-cli/tests/wedge_tier_inconsistency_cli.rs`. That route is the wedge
+> consistency check, not the global tableau this note discusses for `ore_ont_16372`.
+
 ## The recorded dead-end is about a DIFFERENT mechanism than the promising one
 
 CLAUDE.md says: *"a bounded global `decide(Top)` probe on the classify path is a measured

@@ -447,7 +447,8 @@ SubClassOf(DataSomeValuesFrom(:d rdf:langString) :E)
 }
 
 /// `{1e20, 2e20}` (whole decimals past `i64`) against `nonNegativeInteger` (`pBa`). `HermiT`: `C ⊑ E`.
-/// Passes since #641 (#644 seeds the subset edge past `i64`), so it runs as a regression test.
+/// Derived since #641 (#644: whole decimals past `i64` get their subset edge); it was an
+/// `#[ignore]`d sentinel until then.
 #[test]
 fn whole_decimals_past_i64() {
     entails_c_sub_e(

@@ -150,7 +150,11 @@ says so.
 Claims still true. Mostly report-style probes that assert nothing runnable
 (`bjgap_histogram`, `find_hard_pairs`, `ore_10019_backjump_precision_report`) plus genuine
 documented residuals (`ddmin_core_residual_divergence`,
-`nested_existential_poisoned_role_via_chain`). One informative pair:
+`nested_existential_poisoned_role_via_chain`). *(Update 2026-11-29: `ddmin_core_residual_divergence` did not
+stay failing. 21d815da (#97, 2026-09-03), sixteen days after this sweep, made classify
+consult the wedge consistency route, and the test passed from then on with nobody
+looking, the very shape this note describes. It was found on 2026-11-29 and is now the
+positive test `ddmin_core_wedge_tier_inconsistency_found_by_classify`.)* One informative pair:
 `family_core_detected_by_saturation` **fails** while `full_family_detected_by_saturation`
 **passes** — consistent with the ddmin core being inconsistent via the *wedge* route, which
 `abox_saturation` does not reach.

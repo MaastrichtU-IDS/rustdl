@@ -20236,6 +20236,11 @@ mod internal_flag_defaults {
             // #182: on a consistency give-up, re-check the ABox in batches of
             // connected components; sound for the inconsistency direction.
             (
+                "RUSTDL_CLASSIFY_WEDGE_INCONSISTENCY",
+                super::classify_wedge_inconsistency_enabled,
+                true,
+            ),
+            (
                 "RUSTDL_CONSISTENCY_COMPONENTS",
                 super::consistency_components_enabled,
                 true,

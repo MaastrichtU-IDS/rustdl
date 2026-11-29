@@ -12,15 +12,21 @@ HermiT reads `C` unsat in each of these; rustdl reads it satisfiable. Probes are
 - **An IEEE, decimal, date or dateTime point against an enumeration of the same type** (`wb_fpset`): `hasValue(d, 1.5f) ⊓ ∃e.{1.5f}`. Points and enumerations are separate buckets for these types.
 - **Pigeonhole** (`b_pigeon`): `≥2 d.{1, 2} ⊓ hasValue(e, 1)`. The range is not a single value, so `d`'s two values must include 1; seeing that needs counting across the pair.
 - **The IEEE zero point on both members** (`b_zero_same`): `hasValue(d, 0.0f) ⊓ hasValue(e, 0.0f)`. Since #590 a zero point counts as two values, so it is not a single value.
+- **Pigeonhole over exactly compared keys** (`b/r1`, `b/r2`, `b/r7`, and the `ABox` form `a/r1a`). For example, `≥2 d.int[1,2] ⊓ ∃e.int[1,2]`, or boolean ranges on both with `≥2 d ⊓ ∃e`.
+- **Language-tagged values** (`u37`, `u37b`, `a/u37a`): `lang:` keys have no counting range, so nothing compares them.
+- **A filter that reaches a member through another super-property** (`u66`, `a/u66a`): `d1 ⊑ d`, `d1 ⊑ p`, `Range(p, {1})`, `∃d1.⊤ ⊓ hasValue(e, 1)`.
 - **Interval unions** (`iset:` keys) are not read by the shared-value check.
 
 ## Signal
 
-A disjoint pair of data roles carrying any key outside the exactly compared families (integer points, ranges and enumerations, strings, booleans, URIs, language-tagged strings) sets `data_case_split_risk` (`disjoint_data_value_risk` in `convert.rs`). So:
-- `sat` and `explain` print the case-split note;
-- every surface's `completeness_guaranteed` is `false`.
+Any `DisjointDataProperties` pair of data roles sets `data_case_split_risk` (`disjoint_data_value_risk` in `convert.rs`). A role counts as a data role when the property hierarchy connects it, up or down, to one carrying a `DKey`. So:
+- `sat` and `explain` print the case-split note, also where the shared-value check decides the answer;
+- every surface's `completeness_guaranteed` is `false`;
+- `consistent` on an undecided `ABox` form says "consistent" with the caveat, never as a determined verdict. This holds on the main tableau too (`RUSTDL_WEDGE_CONSISTENCY=0`).
 
-The `consistent` verdicts on these ontologies are right: `C` is a TBox class, and the ontologies are consistent (HermiT agrees).
+## Classify and realize on the `ABox` count (issue shape 3)
+
+`consistent` reads `Range(d, xsd:boolean)`, `a : ≥3 d` inconsistent (`ab_bool`, `u63`). `classify` and `realize` still read it consistent, with `relies_on_trusted_consistency: true`, so the caveat is shown. Their consistency check trusts the wedge on this pool. This is why #647 says Refs #645, not Fixes.
 
 Literals that conversion drops (`xsd:token`, `rdf:PlainLiteral` mixed into a range) are reported in `dropped` (`a_plain`, `b_str_tok`, `a_intdec`).
 

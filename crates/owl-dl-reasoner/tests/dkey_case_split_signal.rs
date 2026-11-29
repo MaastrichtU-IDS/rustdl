@@ -479,7 +479,9 @@ SubClassOf(:C DataSomeValuesFrom(:d DatatypeRestriction(xsd:decimal xsd:minExclu
     assert_eq!(flagged(src), (true, false), "dec_empty");
 }
 
-/// a plain string against bare `rdf:langString`, which the oracles read as holding it (`lg_top2.ofn`, Fable review of #589; `HermiT` derives the entailment).
+/// a plain string against bare `rdf:langString` (`lg_top2.ofn`, Fable review of #589).
+/// `HermiT` reads it as holding the literal; Konclude and RDF 1.1 do not (see the guard
+/// `lg_top2_is_not_derived` in `dkey_case_split_sentinels.rs`). The flag over-approximates.
 #[test]
 fn lg_top2_voids_the_guarantee() {
     let src = r#"Prefix(:=<http://ex.org/t#>)

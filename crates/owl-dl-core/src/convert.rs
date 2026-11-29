@@ -9896,7 +9896,30 @@ mod tests {
 /// flagged).
 #[cfg(test)]
 mod split_relevance_fails_closed {
-    use super::{ClassId, SP_TEXT, SplitKey, SplitKeyIndex, SplitRelevance};
+    use super::{
+        ClassId, SP_TEXT, SplitKey, SplitKeyIndex, SplitRelevance, SplitRoleFacts, ToldEdges,
+    };
+
+    /// Clause (b) on its own, independent of what seeding tells: a pinned literal meeting a
+    /// negatively read key makes the component relevant unless a told `p ⊑ K` decides it.
+    /// (Seeding decides every ORE-shaped literal today, so only `lg_top2` reaches (b)
+    /// end to end.)
+    #[test]
+    fn a_pinned_literal_needs_a_told_edge_into_a_read_key() {
+        let (p, k) = (ClassId::new(1), ClassId::new(2));
+        let mut keys: SplitKeyIndex<'_> = std::collections::HashMap::new();
+        keys.insert(p, (SP_TEXT, Some(SplitKey::Plain)));
+        keys.insert(k, (SP_TEXT, Some(SplitKey::Plain)));
+        let facts = SplitRoleFacts {
+            pinned: vec![p],
+            negative: vec![k],
+            ..SplitRoleFacts::default()
+        };
+        let mut told: ToldEdges = std::collections::HashSet::new();
+        assert!(SplitRelevance::component_relevant(&facts, &keys, &told));
+        told.insert((p, k));
+        assert!(!SplitRelevance::component_relevant(&facts, &keys, &told));
+    }
 
     /// A flagged key the walk never saw counts; one seen only on an irrelevant component
     /// does not. The first is the D plan's fail-closed backstop.

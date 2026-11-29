@@ -9941,6 +9941,22 @@ mod split_relevance_fails_closed {
         ));
     }
 
+    /// Clause (a)'s `broadcast` flag: a range or positive `∀` whose filler names no positive
+    /// key (a nominal collapses successors without naming one; `dkey_components`,
+    /// 2026-07-30). Every data broadcast with a positive key also lands in `broadcast_keys`,
+    /// so only this flag covers the keyless one.
+    #[test]
+    fn a_keyless_broadcast_makes_an_unpinned_successor_relevant() {
+        let keys: SplitKeyIndex<'_> = std::collections::HashMap::new();
+        let told: ToldEdges = std::collections::HashSet::new();
+        let facts = SplitRoleFacts {
+            unpinned_generator: true,
+            broadcast: true,
+            ..SplitRoleFacts::default()
+        };
+        assert!(SplitRelevance::component_relevant(&facts, &keys, &told));
+    }
+
     /// Clause (a)'s two-key filler: no lowering produces one today (`DataIntersectionOf`
     /// fillers are dropped), so it is pinned here. An unpinned successor alone is not
     /// relevant; with a two-key filler it is.

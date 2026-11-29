@@ -540,8 +540,10 @@ def label_conflict(motif, answer):
     counting, so a conflict means a wrong label; it must be empty on the control.)"""
     _shape, var, spec = zero_motif(motif)
     if not answer.get("consistent"):
-        holds = True
-    elif spec == "inconsistent":
+        # An inconsistent KB entails everything, but the random part may be the cause, so
+        # the label cannot be judged from the peers here (the probes judge it alone).
+        return False
+    if spec == "inconsistent":
         holds = False
     else:
         holds = NS_GEN + "P" in (answer.get("unsat") or [])
@@ -1494,8 +1496,10 @@ def self_test():
        [label_conflict("c_unq_range/bool/ent", {"consistent": True, "unsat": []}),
         label_conflict("c_unq_range/bool/ent", {"consistent": True, "unsat": [P]}),
         label_conflict("c_qdisj/q1/ctl", {"consistent": True}),
-        label_conflict("c_qdisj/q1/ctl", {"consistent": False})],
-       [True, False, False, True])
+        label_conflict("c_qdisj/q1/ent", {"consistent": True}),
+        label_conflict("c_qdisj/q1/ctl", {"consistent": False}),
+        label_conflict("c_pigeon/-/ctl", {"consistent": False})],
+       [True, False, False, True, False, False])
     print(f"run self-test: {'all ok' if not fails else f'{fails} FAILED'}")
     return 1 if fails else 0
 

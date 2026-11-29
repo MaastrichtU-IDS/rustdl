@@ -239,7 +239,8 @@ fn ddmin_core_wedge_tier_inconsistency_found_by_classify() {
     assert!(!is_consistent(&onto).expect("is_consistent succeeds"));
 
     // No variable is set: both RUSTDL_CLASSIFY_INCONSISTENCY and
-    // RUSTDL_CLASSIFY_WEDGE_INCONSISTENCY are on by default (`flag_defaults.rs`). The lock
+    // RUSTDL_CLASSIFY_WEDGE_INCONSISTENCY are on by default (pinned in `tests/flag_defaults.rs`
+    // and `internal_flag_defaults` in `src/lib.rs`). The lock
     // keeps this file's env-setting tests from changing them underneath.
     let _lock = ENV_MUTEX
         .lock()

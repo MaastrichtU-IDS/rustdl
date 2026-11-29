@@ -11,7 +11,9 @@ use std::path::PathBuf;
 use std::process::Command;
 
 /// `classify --json` on the ddmin core with no inherited `RUSTDL_*` setting, plus `env`.
-/// Unbounded pair and global budgets, so a slow debug build cannot cut a probe.
+/// Unbounded pair, global and inconsistency pre-check budgets
+/// (`RUSTDL_CLASSIFY_INCONSISTENCY_MS=0` is unbounded for that budget), so a slow debug
+/// build cannot cut a probe.
 fn classify_core(env: &[(&str, &str)]) -> serde_json::Value {
     let path: PathBuf = [
         env!("CARGO_MANIFEST_DIR"),
@@ -29,6 +31,7 @@ fn classify_core(env: &[(&str, &str)]) -> serde_json::Value {
         }
     }
     let out = cmd
+        .env("RUSTDL_CLASSIFY_INCONSISTENCY_MS", "0")
         .envs(env.iter().copied())
         .args([
             "classify",

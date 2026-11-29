@@ -122,6 +122,11 @@ fn expected() -> Vec<FlagRow> {
             true,
         ),
         (
+            "RUSTDL_CLASSIFY_INCONSISTENCY",
+            owl_dl_reasoner::classify_inconsistency_enabled as fn() -> bool,
+            true,
+        ),
+        (
             "RUSTDL_CLASSIFY_VERIFY_REFUTATIONS",
             owl_dl_reasoner::classify_verify_refutations_enabled as fn() -> bool,
             false,

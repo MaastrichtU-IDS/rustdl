@@ -36,46 +36,46 @@ fn onto(body: &str) -> SetOntology<RcStr> {
 const INCONSISTENT: &[(&str, &str)] = &[
     (
         "ab_bool",
-        r###"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(Class(:C)) Declaration(Class(:E)) Declaration(Class(:F)) Declaration(NamedIndividual(:a))
-DataPropertyRange(:d xsd:boolean) ClassAssertion(DataMinCardinality(3 :d) :a)"###,
+        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(Class(:C)) Declaration(Class(:E)) Declaration(Class(:F)) Declaration(NamedIndividual(:a))
+DataPropertyRange(:d xsd:boolean) ClassAssertion(DataMinCardinality(3 :d) :a)"#,
     ),
     (
         "ab_int",
-        r###"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(Class(:C)) Declaration(Class(:E)) Declaration(Class(:F)) Declaration(NamedIndividual(:a))
-ClassAssertion(DataMinCardinality(3 :d DataOneOf("1"^^xsd:integer "2"^^xsd:integer)) :a)"###,
+        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(Class(:C)) Declaration(Class(:E)) Declaration(Class(:F)) Declaration(NamedIndividual(:a))
+ClassAssertion(DataMinCardinality(3 :d DataOneOf("1"^^xsd:integer "2"^^xsd:integer)) :a)"#,
     ),
     (
         "ab_bool_ctl",
-        r###"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:f)) Declaration(Class(:C)) Declaration(Class(:Ctl)) Declaration(NamedIndividual(:a))
+        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:f)) Declaration(Class(:C)) Declaration(Class(:Ctl)) Declaration(NamedIndividual(:a))
 SubClassOf(:Ctl DataMinCardinality(3 :f DataOneOf("1"^^xsd:integer "2"^^xsd:integer)))
-DataPropertyRange(:d xsd:boolean) ClassAssertion(DataMinCardinality(3 :d) :a)"###,
+DataPropertyRange(:d xsd:boolean) ClassAssertion(DataMinCardinality(3 :d) :a)"#,
     ),
     (
         "b_mixed_abox",
-        r###"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:f)) Declaration(Class(:C)) Declaration(Class(:Ctl)) Declaration(NamedIndividual(:a))
+        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:f)) Declaration(Class(:C)) Declaration(Class(:Ctl)) Declaration(NamedIndividual(:a))
 SubClassOf(:Ctl DataMinCardinality(3 :f DataOneOf("1"^^xsd:integer "2"^^xsd:integer)))
-DisjointDataProperties(:d :e) ClassAssertion(DataHasValue(:d "1"^^xsd:integer) :a) DataPropertyAssertion(:e :a "1"^^xsd:integer)"###,
+DisjointDataProperties(:d :e) ClassAssertion(DataHasValue(:d "1"^^xsd:integer) :a) DataPropertyAssertion(:e :a "1"^^xsd:integer)"#,
     ),
     (
         "b_mixed_abox_noctl",
-        r###"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:f)) Declaration(Class(:C)) Declaration(Class(:Ctl)) Declaration(NamedIndividual(:a))
-DisjointDataProperties(:d :e) ClassAssertion(DataHasValue(:d "1"^^xsd:integer) :a) DataPropertyAssertion(:e :a "1"^^xsd:integer)"###,
+        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:f)) Declaration(Class(:C)) Declaration(Class(:Ctl)) Declaration(NamedIndividual(:a))
+DisjointDataProperties(:d :e) ClassAssertion(DataHasValue(:d "1"^^xsd:integer) :a) DataPropertyAssertion(:e :a "1"^^xsd:integer)"#,
     ),
     (
         "b_sub_abox",
-        r###"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:f)) Declaration(Class(:C)) Declaration(Class(:Ctl)) Declaration(NamedIndividual(:a))
+        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:f)) Declaration(Class(:C)) Declaration(Class(:Ctl)) Declaration(NamedIndividual(:a))
 SubClassOf(:Ctl DataMinCardinality(3 :f DataOneOf("1"^^xsd:integer "2"^^xsd:integer)))
-Declaration(DataProperty(:d1)) SubDataPropertyOf(:d1 :d) DisjointDataProperties(:d :e) DataPropertyAssertion(:d1 :a "1"^^xsd:integer) DataPropertyAssertion(:e :a "1"^^xsd:integer)"###,
+Declaration(DataProperty(:d1)) SubDataPropertyOf(:d1 :d) DisjointDataProperties(:d :e) DataPropertyAssertion(:d1 :a "1"^^xsd:integer) DataPropertyAssertion(:e :a "1"^^xsd:integer)"#,
     ),
     (
         "b_sub_abox_noctl",
-        r###"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:f)) Declaration(Class(:C)) Declaration(Class(:Ctl)) Declaration(NamedIndividual(:a))
-Declaration(DataProperty(:d1)) SubDataPropertyOf(:d1 :d) DisjointDataProperties(:d :e) DataPropertyAssertion(:d1 :a "1"^^xsd:integer) DataPropertyAssertion(:e :a "1"^^xsd:integer)"###,
+        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:f)) Declaration(Class(:C)) Declaration(Class(:Ctl)) Declaration(NamedIndividual(:a))
+Declaration(DataProperty(:d1)) SubDataPropertyOf(:d1 :d) DisjointDataProperties(:d :e) DataPropertyAssertion(:d1 :a "1"^^xsd:integer) DataPropertyAssertion(:e :a "1"^^xsd:integer)"#,
     ),
     (
         "cnt_str_abox",
-        r###"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(Class(:C)) Declaration(Class(:E)) Declaration(Class(:F)) Declaration(NamedIndividual(:a))
-ClassAssertion(DataMinCardinality(3 :d DataOneOf("a" "b")) :a)"###,
+        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(Class(:C)) Declaration(Class(:E)) Declaration(Class(:F)) Declaration(NamedIndividual(:a))
+ClassAssertion(DataMinCardinality(3 :d DataOneOf("a" "b")) :a)"#,
     ),
 ];
 

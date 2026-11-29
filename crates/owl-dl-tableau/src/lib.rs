@@ -3216,10 +3216,16 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
                 match self.pool.get(*f) {
                     ConceptExpr::Atomic(id) if self.dkey_ranges.contains_key(id) => return true,
                     ConceptExpr::Top => {
-                        if self.is_dkey_role(*r) {
-                            return true;
+                        let n = match self.pool.get(c) {
+                            ConceptExpr::Min(k, _, _) => *k,
+                            _ => 1,
+                        };
+                        if n >= 2 || self.in_disjoint_pair(*r) {
+                            if self.is_dkey_role(*r) {
+                                return true;
+                            }
+                            unqualified = true;
                         }
-                        unqualified = true;
                     }
                     _ => {}
                 }
@@ -3232,6 +3238,24 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
                 matches!(self.pool.get(c), ConceptExpr::All(Role::Named(_), f)
                     if self.dkey_range_of(*f).is_some())
             })
+    }
+
+    /// #645: `r`, or one of its super-roles, is a member of a declared disjoint role
+    /// pair. Only reached for an unqualified `∃r.⊤` / `≥1 r`, and the pairs are few.
+    fn in_disjoint_pair(&self, r: RoleId) -> bool {
+        if self.disjoint_role_pairs.is_empty() {
+            return false;
+        }
+        let member = |x: RoleId| {
+            self.disjoint_role_pairs
+                .iter()
+                .any(|&(a, b)| a == Role::Named(x) || b == Role::Named(x))
+        };
+        member(r)
+            || self
+                .hierarchy
+                .filter(|_| crate::data_counting_role_hierarchy_enabled())
+                .is_some_and(|h| h.super_roles(r).iter().any(|&p| member(p)))
     }
 
     /// #645: `r` or one of its super-roles carries a `DKey` ([`Self::dkey_roles`]).
@@ -3555,7 +3579,11 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
                 }
                 _ => None,
             })
-            .filter(|&(_, n, _)| n >= 1)
+            // `≥1` (and `∃r.⊤`) can clash only against an empty filter (an empty key,
+            // which #589 signals) or across a disjoint pair (part B below), so it is
+            // counted only on a role of a disjoint pair. This keeps the change off the
+            // many `≥1 d` / `∃d.rdfs:Literal` restrictions of ordinary ontologies.
+            .filter(|&(rid, n, _)| n >= 2 || (n == 1 && self.in_disjoint_pair(rid)))
             .collect();
         if !unqualified.is_empty() {
             fn add_unqualified<R: ValueRange>(

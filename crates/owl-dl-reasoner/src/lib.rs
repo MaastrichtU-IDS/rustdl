@@ -6964,8 +6964,12 @@ impl DataCountRoles {
             _ => false,
         };
         match c {
-            ConceptExpr::Min(_, Role::Named(r), f)
-                if self.counting.contains(r) && matches!(pool.get(*f), ConceptExpr::Top) =>
+            // `≥1` over ⊤ clashes only against an empty filter (#589 signals that) or
+            // across a disjoint pair (the arm below).
+            ConceptExpr::Min(n, Role::Named(r), f)
+                if *n >= 2
+                    && self.counting.contains(r)
+                    && matches!(pool.get(*f), ConceptExpr::Top) =>
             {
                 true
             }

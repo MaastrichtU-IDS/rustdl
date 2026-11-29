@@ -36,299 +36,299 @@ fn onto(body: &str) -> SetOntology<RcStr> {
 const INCONSISTENT: &[(&str, &str)] = &[
     (
         "ab_bool",
-        r###"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(Class(:C)) Declaration(Class(:E)) Declaration(Class(:F)) Declaration(NamedIndividual(:a))
-DataPropertyRange(:d xsd:boolean) ClassAssertion(DataMinCardinality(3 :d) :a)"###,
+        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(Class(:C)) Declaration(Class(:E)) Declaration(Class(:F)) Declaration(NamedIndividual(:a))
+DataPropertyRange(:d xsd:boolean) ClassAssertion(DataMinCardinality(3 :d) :a)"#,
     ),
     (
         "ab_int",
-        r###"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(Class(:C)) Declaration(Class(:E)) Declaration(Class(:F)) Declaration(NamedIndividual(:a))
-ClassAssertion(DataMinCardinality(3 :d DataOneOf("1"^^xsd:integer "2"^^xsd:integer)) :a)"###,
+        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(Class(:C)) Declaration(Class(:E)) Declaration(Class(:F)) Declaration(NamedIndividual(:a))
+ClassAssertion(DataMinCardinality(3 :d DataOneOf("1"^^xsd:integer "2"^^xsd:integer)) :a)"#,
     ),
     (
         "ab_bool_ctl",
-        r###"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:f)) Declaration(Class(:C)) Declaration(Class(:Ctl)) Declaration(NamedIndividual(:a))
+        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:f)) Declaration(Class(:C)) Declaration(Class(:Ctl)) Declaration(NamedIndividual(:a))
 SubClassOf(:Ctl DataMinCardinality(3 :f DataOneOf("1"^^xsd:integer "2"^^xsd:integer)))
-DataPropertyRange(:d xsd:boolean) ClassAssertion(DataMinCardinality(3 :d) :a)"###,
+DataPropertyRange(:d xsd:boolean) ClassAssertion(DataMinCardinality(3 :d) :a)"#,
     ),
     (
         "b_mixed_abox",
-        r###"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:f)) Declaration(Class(:C)) Declaration(Class(:Ctl)) Declaration(NamedIndividual(:a))
+        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:f)) Declaration(Class(:C)) Declaration(Class(:Ctl)) Declaration(NamedIndividual(:a))
 SubClassOf(:Ctl DataMinCardinality(3 :f DataOneOf("1"^^xsd:integer "2"^^xsd:integer)))
-DisjointDataProperties(:d :e) ClassAssertion(DataHasValue(:d "1"^^xsd:integer) :a) DataPropertyAssertion(:e :a "1"^^xsd:integer)"###,
+DisjointDataProperties(:d :e) ClassAssertion(DataHasValue(:d "1"^^xsd:integer) :a) DataPropertyAssertion(:e :a "1"^^xsd:integer)"#,
     ),
     (
         "b_mixed_abox_noctl",
-        r###"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:f)) Declaration(Class(:C)) Declaration(Class(:Ctl)) Declaration(NamedIndividual(:a))
-DisjointDataProperties(:d :e) ClassAssertion(DataHasValue(:d "1"^^xsd:integer) :a) DataPropertyAssertion(:e :a "1"^^xsd:integer)"###,
+        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:f)) Declaration(Class(:C)) Declaration(Class(:Ctl)) Declaration(NamedIndividual(:a))
+DisjointDataProperties(:d :e) ClassAssertion(DataHasValue(:d "1"^^xsd:integer) :a) DataPropertyAssertion(:e :a "1"^^xsd:integer)"#,
     ),
     (
         "b_sub_abox",
-        r###"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:f)) Declaration(Class(:C)) Declaration(Class(:Ctl)) Declaration(NamedIndividual(:a))
+        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:f)) Declaration(Class(:C)) Declaration(Class(:Ctl)) Declaration(NamedIndividual(:a))
 SubClassOf(:Ctl DataMinCardinality(3 :f DataOneOf("1"^^xsd:integer "2"^^xsd:integer)))
-Declaration(DataProperty(:d1)) SubDataPropertyOf(:d1 :d) DisjointDataProperties(:d :e) DataPropertyAssertion(:d1 :a "1"^^xsd:integer) DataPropertyAssertion(:e :a "1"^^xsd:integer)"###,
+Declaration(DataProperty(:d1)) SubDataPropertyOf(:d1 :d) DisjointDataProperties(:d :e) DataPropertyAssertion(:d1 :a "1"^^xsd:integer) DataPropertyAssertion(:e :a "1"^^xsd:integer)"#,
     ),
     (
         "b_sub_abox_noctl",
-        r###"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:f)) Declaration(Class(:C)) Declaration(Class(:Ctl)) Declaration(NamedIndividual(:a))
-Declaration(DataProperty(:d1)) SubDataPropertyOf(:d1 :d) DisjointDataProperties(:d :e) DataPropertyAssertion(:d1 :a "1"^^xsd:integer) DataPropertyAssertion(:e :a "1"^^xsd:integer)"###,
+        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:f)) Declaration(Class(:C)) Declaration(Class(:Ctl)) Declaration(NamedIndividual(:a))
+Declaration(DataProperty(:d1)) SubDataPropertyOf(:d1 :d) DisjointDataProperties(:d :e) DataPropertyAssertion(:d1 :a "1"^^xsd:integer) DataPropertyAssertion(:e :a "1"^^xsd:integer)"#,
     ),
     (
         "cnt_str_abox",
-        r###"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(Class(:C)) Declaration(Class(:E)) Declaration(Class(:F)) Declaration(NamedIndividual(:a))
-ClassAssertion(DataMinCardinality(3 :d DataOneOf("a" "b")) :a)"###,
+        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(Class(:C)) Declaration(Class(:E)) Declaration(Class(:F)) Declaration(NamedIndividual(:a))
+ClassAssertion(DataMinCardinality(3 :d DataOneOf("a" "b")) :a)"#,
     ),
 ];
 
 const CONSISTENT: &[(&str, &str)] = &[
     (
         "b_zero_abox",
-        r###"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:f)) Declaration(Class(:C)) Declaration(Class(:Ctl)) Declaration(NamedIndividual(:a))
+        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:f)) Declaration(Class(:C)) Declaration(Class(:Ctl)) Declaration(NamedIndividual(:a))
 SubClassOf(:Ctl DataMinCardinality(3 :f DataOneOf("1"^^xsd:integer "2"^^xsd:integer)))
-DisjointDataProperties(:d :e) DataPropertyAssertion(:d :a "0.0"^^xsd:float) DataPropertyAssertion(:e :a "-0.0"^^xsd:float)"###,
+DisjointDataProperties(:d :e) DataPropertyAssertion(:d :a "0.0"^^xsd:float) DataPropertyAssertion(:e :a "-0.0"^^xsd:float)"#,
     ),
     (
         "ab_ctl",
-        r###"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(Class(:C)) Declaration(Class(:E)) Declaration(Class(:F)) Declaration(NamedIndividual(:a))
-ClassAssertion(DataMinCardinality(2 :d DataOneOf("a" "b")) :a)"###,
+        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(Class(:C)) Declaration(Class(:E)) Declaration(Class(:F)) Declaration(NamedIndividual(:a))
+ClassAssertion(DataMinCardinality(2 :d DataOneOf("a" "b")) :a)"#,
     ),
 ];
 
 const UNSAT: &[(&str, &str)] = &[
     (
         "a_exact",
-        r###"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:f)) Declaration(Class(:C)) Declaration(Class(:Ctl)) Declaration(NamedIndividual(:a))
+        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:f)) Declaration(Class(:C)) Declaration(Class(:Ctl)) Declaration(NamedIndividual(:a))
 SubClassOf(:Ctl DataMinCardinality(3 :f DataOneOf("1"^^xsd:integer "2"^^xsd:integer)))
-DataPropertyRange(:d xsd:boolean) SubClassOf(:C DataExactCardinality(3 :d))"###,
+DataPropertyRange(:d xsd:boolean) SubClassOf(:C DataExactCardinality(3 :d))"#,
     ),
     (
         "a_guard",
-        r###"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:f)) Declaration(Class(:C)) Declaration(Class(:Ctl)) Declaration(NamedIndividual(:a))
+        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:f)) Declaration(Class(:C)) Declaration(Class(:Ctl)) Declaration(NamedIndividual(:a))
 SubClassOf(:Ctl DataMinCardinality(3 :f DataOneOf("1"^^xsd:integer "2"^^xsd:integer)))
-Declaration(Class(:G)) SubClassOf(:G DataAllValuesFrom(:d xsd:boolean)) SubClassOf(:C ObjectIntersectionOf(:G DataMinCardinality(3 :d)))"###,
+Declaration(Class(:G)) SubClassOf(:G DataAllValuesFrom(:d xsd:boolean)) SubClassOf(:C ObjectIntersectionOf(:G DataMinCardinality(3 :d)))"#,
     ),
     (
         "a_label_all",
-        r###"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:f)) Declaration(Class(:C)) Declaration(Class(:Ctl)) Declaration(NamedIndividual(:a))
+        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:f)) Declaration(Class(:C)) Declaration(Class(:Ctl)) Declaration(NamedIndividual(:a))
 SubClassOf(:Ctl DataMinCardinality(3 :f DataOneOf("1"^^xsd:integer "2"^^xsd:integer)))
-SubClassOf(:C ObjectIntersectionOf(DataMinCardinality(3 :d) DataAllValuesFrom(:d xsd:boolean)))"###,
+SubClassOf(:C ObjectIntersectionOf(DataMinCardinality(3 :d) DataAllValuesFrom(:d xsd:boolean)))"#,
     ),
     (
         "a_nested",
-        r###"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:f)) Declaration(Class(:C)) Declaration(Class(:Ctl)) Declaration(NamedIndividual(:a))
+        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:f)) Declaration(Class(:C)) Declaration(Class(:Ctl)) Declaration(NamedIndividual(:a))
 SubClassOf(:Ctl DataMinCardinality(3 :f DataOneOf("1"^^xsd:integer "2"^^xsd:integer)))
-Declaration(ObjectProperty(:r)) SubClassOf(:C ObjectSomeValuesFrom(:r ObjectIntersectionOf(DataMinCardinality(3 :d) DataAllValuesFrom(:d xsd:boolean))))"###,
+Declaration(ObjectProperty(:r)) SubClassOf(:C ObjectSomeValuesFrom(:r ObjectIntersectionOf(DataMinCardinality(3 :d) DataAllValuesFrom(:d xsd:boolean))))"#,
     ),
     (
         "a_some_lit",
-        r###"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:f)) Declaration(Class(:C)) Declaration(Class(:Ctl)) Declaration(NamedIndividual(:a))
+        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:f)) Declaration(Class(:C)) Declaration(Class(:Ctl)) Declaration(NamedIndividual(:a))
 SubClassOf(:Ctl DataMinCardinality(3 :f DataOneOf("1"^^xsd:integer "2"^^xsd:integer)))
-DataPropertyRange(:d DataOneOf("1"^^xsd:integer)) DataPropertyRange(:e DataOneOf("1"^^xsd:integer)) DisjointDataProperties(:d :e) SubClassOf(:C ObjectIntersectionOf(DataSomeValuesFrom(:d rdfs:Literal) DataSomeValuesFrom(:e rdfs:Literal)))"###,
+DataPropertyRange(:d DataOneOf("1"^^xsd:integer)) DataPropertyRange(:e DataOneOf("1"^^xsd:integer)) DisjointDataProperties(:d :e) SubClassOf(:C ObjectIntersectionOf(DataSomeValuesFrom(:d rdfs:Literal) DataSomeValuesFrom(:e rdfs:Literal)))"#,
     ),
     (
         "a_sub",
-        r###"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:f)) Declaration(Class(:C)) Declaration(Class(:Ctl)) Declaration(NamedIndividual(:a))
+        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:f)) Declaration(Class(:C)) Declaration(Class(:Ctl)) Declaration(NamedIndividual(:a))
 SubClassOf(:Ctl DataMinCardinality(3 :f DataOneOf("1"^^xsd:integer "2"^^xsd:integer)))
-SubDataPropertyOf(:e :d) DataPropertyRange(:d xsd:boolean) SubClassOf(:C DataMinCardinality(3 :e))"###,
+SubDataPropertyOf(:e :d) DataPropertyRange(:d xsd:boolean) SubClassOf(:C DataMinCardinality(3 :e))"#,
     ),
     (
         "a_two_filters",
-        r###"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:f)) Declaration(Class(:C)) Declaration(Class(:Ctl)) Declaration(NamedIndividual(:a))
+        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:f)) Declaration(Class(:C)) Declaration(Class(:Ctl)) Declaration(NamedIndividual(:a))
 SubClassOf(:Ctl DataMinCardinality(3 :f DataOneOf("1"^^xsd:integer "2"^^xsd:integer)))
-DataPropertyRange(:d DataOneOf("1"^^xsd:integer "2"^^xsd:integer "7"^^xsd:integer)) SubClassOf(:C ObjectIntersectionOf(DataMinCardinality(3 :d) DataAllValuesFrom(:d DatatypeRestriction(xsd:integer xsd:minInclusive "0"^^xsd:integer xsd:maxInclusive "5"^^xsd:integer))))"###,
+DataPropertyRange(:d DataOneOf("1"^^xsd:integer "2"^^xsd:integer "7"^^xsd:integer)) SubClassOf(:C ObjectIntersectionOf(DataMinCardinality(3 :d) DataAllValuesFrom(:d DatatypeRestriction(xsd:integer xsd:minInclusive "0"^^xsd:integer xsd:maxInclusive "5"^^xsd:integer))))"#,
     ),
     (
         "a_zero_float3",
-        r###"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:f)) Declaration(Class(:C)) Declaration(Class(:Ctl)) Declaration(NamedIndividual(:a))
+        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:f)) Declaration(Class(:C)) Declaration(Class(:Ctl)) Declaration(NamedIndividual(:a))
 SubClassOf(:Ctl DataMinCardinality(3 :f DataOneOf("1"^^xsd:integer "2"^^xsd:integer)))
-DataPropertyRange(:d DatatypeRestriction(xsd:float xsd:minInclusive "0.0"^^xsd:float xsd:maxInclusive "0.0"^^xsd:float)) SubClassOf(:C DataMinCardinality(3 :d))"###,
+DataPropertyRange(:d DatatypeRestriction(xsd:float xsd:minInclusive "0.0"^^xsd:float xsd:maxInclusive "0.0"^^xsd:float)) SubClassOf(:C DataMinCardinality(3 :d))"#,
     ),
     (
         "a_unqmax",
-        r###"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:f)) Declaration(Class(:C)) Declaration(Class(:Ctl)) Declaration(NamedIndividual(:a))
+        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:f)) Declaration(Class(:C)) Declaration(Class(:Ctl)) Declaration(NamedIndividual(:a))
 SubClassOf(:Ctl DataMinCardinality(3 :f DataOneOf("1"^^xsd:integer "2"^^xsd:integer)))
-SubClassOf(:C ObjectIntersectionOf(DataMaxCardinality(2 :d) DataMinCardinality(3 :d DataOneOf("1"^^xsd:integer "2"^^xsd:integer "3"^^xsd:integer))))"###,
+SubClassOf(:C ObjectIntersectionOf(DataMaxCardinality(2 :d) DataMinCardinality(3 :d DataOneOf("1"^^xsd:integer "2"^^xsd:integer "3"^^xsd:integer))))"#,
     ),
     (
         "a_unqmax_hv",
-        r###"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:f)) Declaration(Class(:C)) Declaration(Class(:Ctl)) Declaration(NamedIndividual(:a))
+        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:f)) Declaration(Class(:C)) Declaration(Class(:Ctl)) Declaration(NamedIndividual(:a))
 SubClassOf(:Ctl DataMinCardinality(3 :f DataOneOf("1"^^xsd:integer "2"^^xsd:integer)))
-SubClassOf(:C ObjectIntersectionOf(DataMaxCardinality(1 :d) DataHasValue(:d "1"^^xsd:integer) DataHasValue(:d "2"^^xsd:integer)))"###,
+SubClassOf(:C ObjectIntersectionOf(DataMaxCardinality(1 :d) DataHasValue(:d "1"^^xsd:integer) DataHasValue(:d "2"^^xsd:integer)))"#,
     ),
     (
         "a_empty",
-        r###"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:f)) Declaration(Class(:C)) Declaration(Class(:Ctl)) Declaration(NamedIndividual(:a))
+        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:f)) Declaration(Class(:C)) Declaration(Class(:Ctl)) Declaration(NamedIndividual(:a))
 SubClassOf(:Ctl DataMinCardinality(3 :f DataOneOf("1"^^xsd:integer "2"^^xsd:integer)))
-DataPropertyRange(:d DatatypeRestriction(xsd:integer xsd:minInclusive "5"^^xsd:integer xsd:maxInclusive "3"^^xsd:integer)) SubClassOf(:C DataMinCardinality(1 :d))"###,
+DataPropertyRange(:d DatatypeRestriction(xsd:integer xsd:minInclusive "5"^^xsd:integer xsd:maxInclusive "3"^^xsd:integer)) SubClassOf(:C DataMinCardinality(1 :d))"#,
     ),
     (
         "b_bool",
-        r###"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:f)) Declaration(Class(:C)) Declaration(Class(:Ctl)) Declaration(NamedIndividual(:a))
+        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:f)) Declaration(Class(:C)) Declaration(Class(:Ctl)) Declaration(NamedIndividual(:a))
 SubClassOf(:Ctl DataMinCardinality(3 :f DataOneOf("1"^^xsd:integer "2"^^xsd:integer)))
-DisjointDataProperties(:d :e) SubClassOf(:C ObjectIntersectionOf(DataHasValue(:d "true"^^xsd:boolean) DataHasValue(:e "1"^^xsd:boolean)))"###,
+DisjointDataProperties(:d :e) SubClassOf(:C ObjectIntersectionOf(DataHasValue(:d "true"^^xsd:boolean) DataHasValue(:e "1"^^xsd:boolean)))"#,
     ),
     (
         "b_hv_oneof",
-        r###"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:f)) Declaration(Class(:C)) Declaration(Class(:Ctl)) Declaration(NamedIndividual(:a))
+        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:f)) Declaration(Class(:C)) Declaration(Class(:Ctl)) Declaration(NamedIndividual(:a))
 SubClassOf(:Ctl DataMinCardinality(3 :f DataOneOf("1"^^xsd:integer "2"^^xsd:integer)))
-DisjointDataProperties(:d :e) SubClassOf(:C ObjectIntersectionOf(DataHasValue(:d "1"^^xsd:integer) DataSomeValuesFrom(:e DataOneOf("1"^^xsd:integer))))"###,
+DisjointDataProperties(:d :e) SubClassOf(:C ObjectIntersectionOf(DataHasValue(:d "1"^^xsd:integer) DataSomeValuesFrom(:e DataOneOf("1"^^xsd:integer))))"#,
     ),
     (
         "b_int_types",
-        r###"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:f)) Declaration(Class(:C)) Declaration(Class(:Ctl)) Declaration(NamedIndividual(:a))
+        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:f)) Declaration(Class(:C)) Declaration(Class(:Ctl)) Declaration(NamedIndividual(:a))
 SubClassOf(:Ctl DataMinCardinality(3 :f DataOneOf("1"^^xsd:integer "2"^^xsd:integer)))
-DisjointDataProperties(:d :e) SubClassOf(:C ObjectIntersectionOf(DataHasValue(:d "1"^^xsd:integer) DataHasValue(:e "1"^^xsd:byte)))"###,
+DisjointDataProperties(:d :e) SubClassOf(:C ObjectIntersectionOf(DataHasValue(:d "1"^^xsd:integer) DataHasValue(:e "1"^^xsd:byte)))"#,
     ),
     (
         "b_nary",
-        r###"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:f)) Declaration(Class(:C)) Declaration(Class(:Ctl)) Declaration(NamedIndividual(:a))
+        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:f)) Declaration(Class(:C)) Declaration(Class(:Ctl)) Declaration(NamedIndividual(:a))
 SubClassOf(:Ctl DataMinCardinality(3 :f DataOneOf("1"^^xsd:integer "2"^^xsd:integer)))
-DisjointDataProperties(:d :f :e) SubClassOf(:C ObjectIntersectionOf(DataHasValue(:d "1"^^xsd:integer) DataHasValue(:e "1"^^xsd:integer)))"###,
+DisjointDataProperties(:d :f :e) SubClassOf(:C ObjectIntersectionOf(DataHasValue(:d "1"^^xsd:integer) DataHasValue(:e "1"^^xsd:integer)))"#,
     ),
     (
         "b_range_narrow",
-        r###"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:f)) Declaration(Class(:C)) Declaration(Class(:Ctl)) Declaration(NamedIndividual(:a))
+        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:f)) Declaration(Class(:C)) Declaration(Class(:Ctl)) Declaration(NamedIndividual(:a))
 SubClassOf(:Ctl DataMinCardinality(3 :f DataOneOf("1"^^xsd:integer "2"^^xsd:integer)))
-DisjointDataProperties(:d :e) DataPropertyRange(:d DataOneOf("1"^^xsd:integer "5"^^xsd:integer)) SubClassOf(:C ObjectIntersectionOf(DataSomeValuesFrom(:d DataOneOf("1"^^xsd:integer "2"^^xsd:integer)) DataHasValue(:e "1"^^xsd:integer)))"###,
+DisjointDataProperties(:d :e) DataPropertyRange(:d DataOneOf("1"^^xsd:integer "5"^^xsd:integer)) SubClassOf(:C ObjectIntersectionOf(DataSomeValuesFrom(:d DataOneOf("1"^^xsd:integer "2"^^xsd:integer)) DataHasValue(:e "1"^^xsd:integer)))"#,
     ),
     (
         "b_self",
-        r###"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:f)) Declaration(Class(:C)) Declaration(Class(:Ctl)) Declaration(NamedIndividual(:a))
+        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:f)) Declaration(Class(:C)) Declaration(Class(:Ctl)) Declaration(NamedIndividual(:a))
 SubClassOf(:Ctl DataMinCardinality(3 :f DataOneOf("1"^^xsd:integer "2"^^xsd:integer)))
-DisjointDataProperties(:d :e) SubDataPropertyOf(:f :d) SubDataPropertyOf(:f :e) SubClassOf(:C DataHasValue(:f "1"^^xsd:integer))"###,
+DisjointDataProperties(:d :e) SubDataPropertyOf(:f :d) SubDataPropertyOf(:f :e) SubClassOf(:C DataHasValue(:f "1"^^xsd:integer))"#,
     ),
     (
         "b_sub",
-        r###"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:f)) Declaration(Class(:C)) Declaration(Class(:Ctl)) Declaration(NamedIndividual(:a))
+        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:f)) Declaration(Class(:C)) Declaration(Class(:Ctl)) Declaration(NamedIndividual(:a))
 SubClassOf(:Ctl DataMinCardinality(3 :f DataOneOf("1"^^xsd:integer "2"^^xsd:integer)))
-Declaration(DataProperty(:d1)) SubDataPropertyOf(:d1 :d) DisjointDataProperties(:d :e) SubClassOf(:C ObjectIntersectionOf(DataHasValue(:d1 "1"^^xsd:integer) DataHasValue(:e "1"^^xsd:integer)))"###,
+Declaration(DataProperty(:d1)) SubDataPropertyOf(:d1 :d) DisjointDataProperties(:d :e) SubClassOf(:C ObjectIntersectionOf(DataHasValue(:d1 "1"^^xsd:integer) DataHasValue(:e "1"^^xsd:integer)))"#,
     ),
     (
         "cnt_bool_unq",
-        r###"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(Class(:C)) Declaration(Class(:E)) Declaration(Class(:F)) Declaration(NamedIndividual(:a))
+        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(Class(:C)) Declaration(Class(:E)) Declaration(Class(:F)) Declaration(NamedIndividual(:a))
 DataPropertyRange(:d xsd:boolean)
-SubClassOf(:C DataMinCardinality(3 :d))"###,
+SubClassOf(:C DataMinCardinality(3 :d))"#,
     ),
     (
         "cnt_range_unq",
-        r###"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(Class(:C)) Declaration(Class(:E)) Declaration(Class(:F)) Declaration(NamedIndividual(:a))
+        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(Class(:C)) Declaration(Class(:E)) Declaration(Class(:F)) Declaration(NamedIndividual(:a))
 DataPropertyRange(:d DataOneOf("1"^^xsd:integer "2"^^xsd:integer))
-SubClassOf(:C DataMinCardinality(3 :d))"###,
+SubClassOf(:C DataMinCardinality(3 :d))"#,
     ),
     (
         "disj2",
-        r###"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(Class(:C)) Declaration(Class(:E)) Declaration(Class(:F)) Declaration(NamedIndividual(:a))
+        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(Class(:C)) Declaration(Class(:E)) Declaration(Class(:F)) Declaration(NamedIndividual(:a))
 DisjointDataProperties(:d :e)
-SubClassOf(:C ObjectIntersectionOf(DataHasValue(:d "1"^^xsd:integer) DataHasValue(:e "1"^^xsd:integer)))"###,
+SubClassOf(:C ObjectIntersectionOf(DataHasValue(:d "1"^^xsd:integer) DataHasValue(:e "1"^^xsd:integer)))"#,
     ),
 ];
 
 const SAT: &[(&str, &str)] = &[
     (
         "a_comp",
-        r###"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:f)) Declaration(Class(:C)) Declaration(Class(:Ctl)) Declaration(NamedIndividual(:a))
+        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:f)) Declaration(Class(:C)) Declaration(Class(:Ctl)) Declaration(NamedIndividual(:a))
 SubClassOf(:Ctl DataMinCardinality(3 :f DataOneOf("1"^^xsd:integer "2"^^xsd:integer)))
-DataPropertyRange(:d DataComplementOf(xsd:boolean)) SubClassOf(:C DataMinCardinality(3 :d))"###,
+DataPropertyRange(:d DataComplementOf(xsd:boolean)) SubClassOf(:C DataMinCardinality(3 :d))"#,
     ),
     (
         "a_mixed_oneof",
-        r###"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:f)) Declaration(Class(:C)) Declaration(Class(:Ctl)) Declaration(NamedIndividual(:a))
+        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:f)) Declaration(Class(:C)) Declaration(Class(:Ctl)) Declaration(NamedIndividual(:a))
 SubClassOf(:Ctl DataMinCardinality(3 :f DataOneOf("1"^^xsd:integer "2"^^xsd:integer)))
-DataPropertyRange(:d DataOneOf("1"^^xsd:integer "a" "true"^^xsd:boolean)) SubClassOf(:C DataMinCardinality(3 :d))"###,
+DataPropertyRange(:d DataOneOf("1"^^xsd:integer "a" "true"^^xsd:boolean)) SubClassOf(:C DataMinCardinality(3 :d))"#,
     ),
     (
         "a_mixed_union",
-        r###"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:f)) Declaration(Class(:C)) Declaration(Class(:Ctl)) Declaration(NamedIndividual(:a))
+        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:f)) Declaration(Class(:C)) Declaration(Class(:Ctl)) Declaration(NamedIndividual(:a))
 SubClassOf(:Ctl DataMinCardinality(3 :f DataOneOf("1"^^xsd:integer "2"^^xsd:integer)))
-DataPropertyRange(:d DataUnionOf(xsd:boolean DataOneOf("1"^^xsd:integer))) SubClassOf(:C DataMinCardinality(3 :d))"###,
+DataPropertyRange(:d DataUnionOf(xsd:boolean DataOneOf("1"^^xsd:integer))) SubClassOf(:C DataMinCardinality(3 :d))"#,
     ),
     (
         "a_obj_ctl",
-        r###"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:f)) Declaration(Class(:C)) Declaration(Class(:Ctl)) Declaration(NamedIndividual(:a))
+        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:f)) Declaration(Class(:C)) Declaration(Class(:Ctl)) Declaration(NamedIndividual(:a))
 SubClassOf(:Ctl DataMinCardinality(3 :f DataOneOf("1"^^xsd:integer "2"^^xsd:integer)))
-Declaration(ObjectProperty(:r)) DataPropertyRange(:d xsd:boolean) SubClassOf(:C ObjectIntersectionOf(ObjectMinCardinality(3 :r) DataMinCardinality(2 :d)))"###,
+Declaration(ObjectProperty(:r)) DataPropertyRange(:d xsd:boolean) SubClassOf(:C ObjectIntersectionOf(ObjectMinCardinality(3 :r) DataMinCardinality(2 :d)))"#,
     ),
     (
         "a_str_lang",
-        r###"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:f)) Declaration(Class(:C)) Declaration(Class(:Ctl)) Declaration(NamedIndividual(:a))
+        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:f)) Declaration(Class(:C)) Declaration(Class(:Ctl)) Declaration(NamedIndividual(:a))
 SubClassOf(:Ctl DataMinCardinality(3 :f DataOneOf("1"^^xsd:integer "2"^^xsd:integer)))
-DataPropertyRange(:d DataOneOf("a" "a"@en)) SubClassOf(:C DataMinCardinality(2 :d))"###,
+DataPropertyRange(:d DataOneOf("a" "a"@en)) SubClassOf(:C DataMinCardinality(2 :d))"#,
     ),
     (
         "a_two_filters_neg",
-        r###"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:f)) Declaration(Class(:C)) Declaration(Class(:Ctl)) Declaration(NamedIndividual(:a))
+        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:f)) Declaration(Class(:C)) Declaration(Class(:Ctl)) Declaration(NamedIndividual(:a))
 SubClassOf(:Ctl DataMinCardinality(3 :f DataOneOf("1"^^xsd:integer "2"^^xsd:integer)))
-DataPropertyRange(:d DataOneOf("1"^^xsd:integer "2"^^xsd:integer "7"^^xsd:integer)) SubClassOf(:C ObjectIntersectionOf(DataMinCardinality(2 :d) DataAllValuesFrom(:d DatatypeRestriction(xsd:integer xsd:minInclusive "0"^^xsd:integer xsd:maxInclusive "5"^^xsd:integer))))"###,
+DataPropertyRange(:d DataOneOf("1"^^xsd:integer "2"^^xsd:integer "7"^^xsd:integer)) SubClassOf(:C ObjectIntersectionOf(DataMinCardinality(2 :d) DataAllValuesFrom(:d DatatypeRestriction(xsd:integer xsd:minInclusive "0"^^xsd:integer xsd:maxInclusive "5"^^xsd:integer))))"#,
     ),
     (
         "a_zero_float",
-        r###"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:f)) Declaration(Class(:C)) Declaration(Class(:Ctl)) Declaration(NamedIndividual(:a))
+        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:f)) Declaration(Class(:C)) Declaration(Class(:Ctl)) Declaration(NamedIndividual(:a))
 SubClassOf(:Ctl DataMinCardinality(3 :f DataOneOf("1"^^xsd:integer "2"^^xsd:integer)))
-DataPropertyRange(:d DatatypeRestriction(xsd:float xsd:minInclusive "0.0"^^xsd:float xsd:maxInclusive "0.0"^^xsd:float)) SubClassOf(:C DataMinCardinality(2 :d))"###,
+DataPropertyRange(:d DatatypeRestriction(xsd:float xsd:minInclusive "0.0"^^xsd:float xsd:maxInclusive "0.0"^^xsd:float)) SubClassOf(:C DataMinCardinality(2 :d))"#,
     ),
     (
         "b_diff_ind",
-        r###"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:f)) Declaration(Class(:C)) Declaration(Class(:Ctl)) Declaration(NamedIndividual(:a))
+        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:f)) Declaration(Class(:C)) Declaration(Class(:Ctl)) Declaration(NamedIndividual(:a))
 SubClassOf(:Ctl DataMinCardinality(3 :f DataOneOf("1"^^xsd:integer "2"^^xsd:integer)))
-Declaration(NamedIndividual(:b)) DisjointDataProperties(:d :e) ClassAssertion(DataHasValue(:d "1"^^xsd:integer) :a) ClassAssertion(DataHasValue(:e "1"^^xsd:integer) :b)"###,
+Declaration(NamedIndividual(:b)) DisjointDataProperties(:d :e) ClassAssertion(DataHasValue(:d "1"^^xsd:integer) :a) ClassAssertion(DataHasValue(:e "1"^^xsd:integer) :b)"#,
     ),
     (
         "b_dt_frac",
-        r###"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:f)) Declaration(Class(:C)) Declaration(Class(:Ctl)) Declaration(NamedIndividual(:a))
+        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:f)) Declaration(Class(:C)) Declaration(Class(:Ctl)) Declaration(NamedIndividual(:a))
 SubClassOf(:Ctl DataMinCardinality(3 :f DataOneOf("1"^^xsd:integer "2"^^xsd:integer)))
-DisjointDataProperties(:d :e) SubClassOf(:C ObjectIntersectionOf(DataHasValue(:d "2020-01-01T00:00:00"^^xsd:dateTime) DataHasValue(:e "2020-01-01T00:00:00.5"^^xsd:dateTime)))"###,
+DisjointDataProperties(:d :e) SubClassOf(:C ObjectIntersectionOf(DataHasValue(:d "2020-01-01T00:00:00"^^xsd:dateTime) DataHasValue(:e "2020-01-01T00:00:00.5"^^xsd:dateTime)))"#,
     ),
     (
         "b_dt_tz",
-        r###"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:f)) Declaration(Class(:C)) Declaration(Class(:Ctl)) Declaration(NamedIndividual(:a))
+        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:f)) Declaration(Class(:C)) Declaration(Class(:Ctl)) Declaration(NamedIndividual(:a))
 SubClassOf(:Ctl DataMinCardinality(3 :f DataOneOf("1"^^xsd:integer "2"^^xsd:integer)))
-DisjointDataProperties(:d :e) SubClassOf(:C ObjectIntersectionOf(DataHasValue(:d "2020-01-01T00:00:00"^^xsd:dateTime) DataHasValue(:e "2020-01-01T00:00:00Z"^^xsd:dateTime)))"###,
+DisjointDataProperties(:d :e) SubClassOf(:C ObjectIntersectionOf(DataHasValue(:d "2020-01-01T00:00:00"^^xsd:dateTime) DataHasValue(:e "2020-01-01T00:00:00Z"^^xsd:dateTime)))"#,
     ),
     (
         "b_fltdbl",
-        r###"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:f)) Declaration(Class(:C)) Declaration(Class(:Ctl)) Declaration(NamedIndividual(:a))
+        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:f)) Declaration(Class(:C)) Declaration(Class(:Ctl)) Declaration(NamedIndividual(:a))
 SubClassOf(:Ctl DataMinCardinality(3 :f DataOneOf("1"^^xsd:integer "2"^^xsd:integer)))
-DisjointDataProperties(:d :e) SubClassOf(:C ObjectIntersectionOf(DataHasValue(:d "1.5"^^xsd:float) DataHasValue(:e "1.5"^^xsd:double)))"###,
+DisjointDataProperties(:d :e) SubClassOf(:C ObjectIntersectionOf(DataHasValue(:d "1.5"^^xsd:float) DataHasValue(:e "1.5"^^xsd:double)))"#,
     ),
     (
         "b_lang",
-        r###"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:f)) Declaration(Class(:C)) Declaration(Class(:Ctl)) Declaration(NamedIndividual(:a))
+        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:f)) Declaration(Class(:C)) Declaration(Class(:Ctl)) Declaration(NamedIndividual(:a))
 SubClassOf(:Ctl DataMinCardinality(3 :f DataOneOf("1"^^xsd:integer "2"^^xsd:integer)))
-DisjointDataProperties(:d :e) SubClassOf(:C ObjectIntersectionOf(DataHasValue(:d "a") DataHasValue(:e "a"@en)))"###,
+DisjointDataProperties(:d :e) SubClassOf(:C ObjectIntersectionOf(DataHasValue(:d "a") DataHasValue(:e "a"@en)))"#,
     ),
     (
         "b_min0",
-        r###"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:f)) Declaration(Class(:C)) Declaration(Class(:Ctl)) Declaration(NamedIndividual(:a))
+        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:f)) Declaration(Class(:C)) Declaration(Class(:Ctl)) Declaration(NamedIndividual(:a))
 SubClassOf(:Ctl DataMinCardinality(3 :f DataOneOf("1"^^xsd:integer "2"^^xsd:integer)))
-DisjointDataProperties(:d :e) SubClassOf(:C ObjectIntersectionOf(DataMinCardinality(0 :d DataOneOf("1"^^xsd:integer)) DataHasValue(:e "1"^^xsd:integer)))"###,
+DisjointDataProperties(:d :e) SubClassOf(:C ObjectIntersectionOf(DataMinCardinality(0 :d DataOneOf("1"^^xsd:integer)) DataHasValue(:e "1"^^xsd:integer)))"#,
     ),
     (
         "b_str_uri",
-        r###"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:f)) Declaration(Class(:C)) Declaration(Class(:Ctl)) Declaration(NamedIndividual(:a))
+        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:f)) Declaration(Class(:C)) Declaration(Class(:Ctl)) Declaration(NamedIndividual(:a))
 SubClassOf(:Ctl DataMinCardinality(3 :f DataOneOf("1"^^xsd:integer "2"^^xsd:integer)))
-DisjointDataProperties(:d :e) SubClassOf(:C ObjectIntersectionOf(DataHasValue(:d "a") DataHasValue(:e "a"^^xsd:anyURI)))"###,
+DisjointDataProperties(:d :e) SubClassOf(:C ObjectIntersectionOf(DataHasValue(:d "a") DataHasValue(:e "a"^^xsd:anyURI)))"#,
     ),
     (
         "b_zero_hv",
-        r###"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:f)) Declaration(Class(:C)) Declaration(Class(:Ctl)) Declaration(NamedIndividual(:a))
+        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:f)) Declaration(Class(:C)) Declaration(Class(:Ctl)) Declaration(NamedIndividual(:a))
 SubClassOf(:Ctl DataMinCardinality(3 :f DataOneOf("1"^^xsd:integer "2"^^xsd:integer)))
-DisjointDataProperties(:d :e) SubClassOf(:C ObjectIntersectionOf(DataHasValue(:d "0.0"^^xsd:float) DataHasValue(:e "-0.0"^^xsd:float)))"###,
+DisjointDataProperties(:d :e) SubClassOf(:C ObjectIntersectionOf(DataHasValue(:d "0.0"^^xsd:float) DataHasValue(:e "-0.0"^^xsd:float)))"#,
     ),
     (
         "b_zero_oneof",
-        r###"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:f)) Declaration(Class(:C)) Declaration(Class(:Ctl)) Declaration(NamedIndividual(:a))
+        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:f)) Declaration(Class(:C)) Declaration(Class(:Ctl)) Declaration(NamedIndividual(:a))
 SubClassOf(:Ctl DataMinCardinality(3 :f DataOneOf("1"^^xsd:integer "2"^^xsd:integer)))
-DisjointDataProperties(:d :e) SubClassOf(:C ObjectIntersectionOf(DataSomeValuesFrom(:d DataOneOf("0.0"^^xsd:float)) DataSomeValuesFrom(:e DataOneOf("-0.0"^^xsd:float))))"###,
+DisjointDataProperties(:d :e) SubClassOf(:C ObjectIntersectionOf(DataSomeValuesFrom(:d DataOneOf("0.0"^^xsd:float)) DataSomeValuesFrom(:e DataOneOf("-0.0"^^xsd:float))))"#,
     ),
     (
         "cnt_two",
-        r###"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(Class(:C)) Declaration(Class(:E)) Declaration(Class(:F)) Declaration(NamedIndividual(:a))
-SubClassOf(:C ObjectIntersectionOf(DataSomeValuesFrom(:d DataOneOf("1"^^xsd:integer "2"^^xsd:integer)) DataSomeValuesFrom(:e DataOneOf("2"^^xsd:integer "3"^^xsd:integer))))"###,
+        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(Class(:C)) Declaration(Class(:E)) Declaration(Class(:F)) Declaration(NamedIndividual(:a))
+SubClassOf(:C ObjectIntersectionOf(DataSomeValuesFrom(:d DataOneOf("1"^^xsd:integer "2"^^xsd:integer)) DataSomeValuesFrom(:e DataOneOf("2"^^xsd:integer "3"^^xsd:integer))))"#,
     ),
     (
         "wb_overlap",
-        r###"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:f)) Declaration(Class(:C)) Declaration(Class(:Ctl)) Declaration(NamedIndividual(:a))
+        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:f)) Declaration(Class(:C)) Declaration(Class(:Ctl)) Declaration(NamedIndividual(:a))
 SubClassOf(:Ctl DataMinCardinality(3 :f DataOneOf("1"^^xsd:integer "2"^^xsd:integer)))
-DisjointDataProperties(:d :e) SubClassOf(:C ObjectIntersectionOf(DataSomeValuesFrom(:d DataOneOf("1"^^xsd:integer "2"^^xsd:integer)) DataHasValue(:e "1"^^xsd:integer)))"###,
+DisjointDataProperties(:d :e) SubClassOf(:C ObjectIntersectionOf(DataSomeValuesFrom(:d DataOneOf("1"^^xsd:integer "2"^^xsd:integer)) DataHasValue(:e "1"^^xsd:integer)))"#,
     ),
 ];
 
@@ -339,21 +339,21 @@ DisjointDataProperties(:d :e) SubClassOf(:C ObjectIntersectionOf(DataSomeValuesF
 const RESIDUAL: &[(&str, &str)] = &[
     (
         "b_intdec",
-        r###"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:f)) Declaration(Class(:C)) Declaration(Class(:Ctl)) Declaration(NamedIndividual(:a))
+        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:f)) Declaration(Class(:C)) Declaration(Class(:Ctl)) Declaration(NamedIndividual(:a))
 SubClassOf(:Ctl DataMinCardinality(3 :f DataOneOf("1"^^xsd:integer "2"^^xsd:integer)))
-DisjointDataProperties(:d :e) SubClassOf(:C ObjectIntersectionOf(DataHasValue(:d "1"^^xsd:integer) DataHasValue(:e "1.0"^^xsd:decimal)))"###,
+DisjointDataProperties(:d :e) SubClassOf(:C ObjectIntersectionOf(DataHasValue(:d "1"^^xsd:integer) DataHasValue(:e "1.0"^^xsd:decimal)))"#,
     ),
     (
         "b_pigeon",
-        r###"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:f)) Declaration(Class(:C)) Declaration(Class(:Ctl)) Declaration(NamedIndividual(:a))
+        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:f)) Declaration(Class(:C)) Declaration(Class(:Ctl)) Declaration(NamedIndividual(:a))
 SubClassOf(:Ctl DataMinCardinality(3 :f DataOneOf("1"^^xsd:integer "2"^^xsd:integer)))
-DisjointDataProperties(:d :e) SubClassOf(:C ObjectIntersectionOf(DataMinCardinality(2 :d DataOneOf("1"^^xsd:integer "2"^^xsd:integer)) DataHasValue(:e "1"^^xsd:integer)))"###,
+DisjointDataProperties(:d :e) SubClassOf(:C ObjectIntersectionOf(DataMinCardinality(2 :d DataOneOf("1"^^xsd:integer "2"^^xsd:integer)) DataHasValue(:e "1"^^xsd:integer)))"#,
     ),
     (
         "b_zero_same",
-        r###"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:f)) Declaration(Class(:C)) Declaration(Class(:Ctl)) Declaration(NamedIndividual(:a))
+        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:f)) Declaration(Class(:C)) Declaration(Class(:Ctl)) Declaration(NamedIndividual(:a))
 SubClassOf(:Ctl DataMinCardinality(3 :f DataOneOf("1"^^xsd:integer "2"^^xsd:integer)))
-DisjointDataProperties(:d :e) SubClassOf(:C ObjectIntersectionOf(DataHasValue(:d "0.0"^^xsd:float) DataHasValue(:e "0.0"^^xsd:float)))"###,
+DisjointDataProperties(:d :e) SubClassOf(:C ObjectIntersectionOf(DataHasValue(:d "0.0"^^xsd:float) DataHasValue(:e "0.0"^^xsd:float)))"#,
     ),
 ];
 

@@ -3732,6 +3732,211 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
                 }
             }
         }
+        // #651: a filter (a data `∀` on the role or a super-role, from a label or a
+        // range rule) confines EVERY value of the role to its bucket's value space. A
+        // demand (`n ≥ 1`) in a bucket of another value space can then never be met;
+        // the per-bucket `card_sat` below never sees the two together, and a qualified
+        // `≥n` over a data range creates no successor where the told cross-bucket
+        // disjointness would clash. Families as in `seed_cross_bucket_disjoint`: the
+        // integers and decimals are one (the integers are decimals); float, double,
+        // string, boolean, anyURI and dateTime are each their own. `xsd:date` is left
+        // out: no oracle backs date vs dateTime (Konclude: consistent; HermiT rejects
+        // `xsd:date`). Only atomic `DKey` fillers are filters, so a complement or a
+        // union across families never is (those are signalled at conversion).
+        {
+            #[derive(Clone, Copy, PartialEq, Eq)]
+            enum Fam {
+                Num,
+                Float,
+                Double,
+                Str,
+                Bool,
+                Uri,
+                DateTime,
+            }
+            type Marks = Vec<(RoleId, Fam, crate::graph::DepSet)>;
+            fn mark<R>(
+                by_role: &HashMap<RoleId, SetAcc<R>>,
+                fam: Fam,
+                filters: &mut Marks,
+                demands: &mut Marks,
+            ) {
+                for (&q, a) in by_role {
+                    if a.universal.is_some() {
+                        filters.push((q, fam, a.deps.clone()));
+                    }
+                    if a.mins.iter().any(|c| c.n >= 1) {
+                        demands.push((q, fam, a.deps.clone()));
+                    }
+                }
+            }
+            let (mut filters, mut demands): (Marks, Marks) = (Vec::new(), Vec::new());
+            mark(&int_by_role, Fam::Num, &mut filters, &mut demands);
+            mark(&int_set_by_role, Fam::Num, &mut filters, &mut demands);
+            mark(&int_union_by_role, Fam::Num, &mut filters, &mut demands);
+            mark(&decimal_by_role, Fam::Num, &mut filters, &mut demands);
+            mark(&decimal_set_by_role, Fam::Num, &mut filters, &mut demands);
+            mark(&float_by_role, Fam::Float, &mut filters, &mut demands);
+            mark(&float_set_by_role, Fam::Float, &mut filters, &mut demands);
+            mark(&double_by_role, Fam::Double, &mut filters, &mut demands);
+            mark(&double_set_by_role, Fam::Double, &mut filters, &mut demands);
+            mark(&str_by_role, Fam::Str, &mut filters, &mut demands);
+            mark(&bool_by_role, Fam::Bool, &mut filters, &mut demands);
+            mark(&uri_by_role, Fam::Uri, &mut filters, &mut demands);
+            mark(&datetime_by_role, Fam::DateTime, &mut filters, &mut demands);
+            mark(
+                &datetime_set_by_role,
+                Fam::DateTime,
+                &mut filters,
+                &mut demands,
+            );
+            if !filters.is_empty() {
+                let mut found: Option<crate::graph::DepSet> = None;
+                'cross: for (q, fy, dy) in &demands {
+                    for (p, fx, dx) in &filters {
+                        let above =
+                            p == q || hierarchy.is_some_and(|h| h.super_roles(*q).contains(p));
+                        if above && fx != fy {
+                            found = Some(crate::deps::union(dy, dx));
+                            break 'cross;
+                        }
+                    }
+                }
+                if found.is_some() {
+                    return found;
+                }
+            }
+        }
+        // #651: one value space, two buckets. A set demand and an interval filter (or
+        // the reverse) of the same family are counted apart above, so `Range(d,
+        // float[0,1])` with `≥2 d.{5f, 6f}` passed both. The values that can serve
+        // are the set members inside the interval; fewer than the demand is a clash.
+        {
+            fn count_in<T: Ord + Clone + owl_dl_datatypes::PointMultiplicity>(
+                set: &FiniteSet<T>,
+                iv: &DenseInterval<T>,
+            ) -> Option<u128> {
+                match set {
+                    FiniteSet::Set(s) => Some(
+                        s.iter()
+                            .filter(|v| DenseInterval::point((*v).clone()).subset_of(iv))
+                            .count() as u128,
+                    ),
+                    FiniteSet::Top => None,
+                }
+            }
+            fn cross<S, I>(
+                sets: &HashMap<RoleId, SetAcc<S>>,
+                ivs: &HashMap<RoleId, SetAcc<I>>,
+                h: Option<&RoleHierarchy>,
+                fits: impl Fn(&S, &I) -> Option<u128>,
+            ) -> Option<crate::graph::DepSet> {
+                let above = |q: RoleId, p: RoleId| {
+                    p == q || h.is_some_and(|h| h.super_roles(q).contains(&p))
+                };
+                // A set demand against an interval filter, and an interval demand
+                // against a set filter.
+                for (&q, sa) in sets {
+                    for (&p, ia) in ivs {
+                        if !above(q, p) {
+                            continue;
+                        }
+                        if let Some(iv) = &ia.universal {
+                            for c in sa.mins.iter().filter(|c| c.n >= 1) {
+                                if fits(&c.range, iv).is_some_and(|k| k < u128::from(c.n)) {
+                                    return Some(crate::deps::union(&sa.deps, &ia.deps));
+                                }
+                            }
+                        }
+                    }
+                }
+                for (&q, ia) in ivs {
+                    for (&p, sa) in sets {
+                        if !above(q, p) {
+                            continue;
+                        }
+                        if let Some(set) = &sa.universal {
+                            for c in ia.mins.iter().filter(|c| c.n >= 1) {
+                                if fits(set, &c.range).is_some_and(|k| k < u128::from(c.n)) {
+                                    return Some(crate::deps::union(&sa.deps, &ia.deps));
+                                }
+                            }
+                        }
+                    }
+                }
+                None
+            }
+            fn int_as_decimal(v: i64) -> Decimal {
+                Decimal {
+                    negative: v < 0,
+                    int: if v == 0 {
+                        String::new()
+                    } else {
+                        v.unsigned_abs().to_string()
+                    },
+                    frac: String::new(),
+                }
+            }
+            fn decimal_in_int(d: &Decimal, iv: &IntInterval) -> bool {
+                if !d.frac.is_empty() {
+                    return false;
+                }
+                let mag: i128 = if d.int.is_empty() {
+                    0
+                } else {
+                    match d.int.parse() {
+                        Ok(m) => m,
+                        // Past `i128`: inside exactly when the interval is open there.
+                        Err(_) => {
+                            return if d.negative {
+                                iv.min.is_none()
+                            } else {
+                                iv.max.is_none()
+                            };
+                        }
+                    }
+                };
+                let v = if d.negative { -mag } else { mag };
+                iv.min.is_none_or(|lo| v >= i128::from(lo))
+                    && iv.max.is_none_or(|hi| v <= i128::from(hi))
+            }
+            let found = cross(&float_set_by_role, &float_by_role, hierarchy, count_in)
+                .or_else(|| cross(&double_set_by_role, &double_by_role, hierarchy, count_in))
+                .or_else(|| cross(&decimal_set_by_role, &decimal_by_role, hierarchy, count_in))
+                .or_else(|| {
+                    cross(
+                        &int_set_by_role,
+                        &decimal_by_role,
+                        hierarchy,
+                        |s, iv| match s {
+                            FiniteSet::Set(s) => Some(
+                                s.iter()
+                                    .filter(|&&v| {
+                                        DenseInterval::point(int_as_decimal(v)).subset_of(iv)
+                                    })
+                                    .count() as u128,
+                            ),
+                            FiniteSet::Top => None,
+                        },
+                    )
+                })
+                .or_else(|| {
+                    cross(
+                        &decimal_set_by_role,
+                        &int_by_role,
+                        hierarchy,
+                        |s, iv| match s {
+                            FiniteSet::Set(s) => {
+                                Some(s.iter().filter(|d| decimal_in_int(d, iv)).count() as u128)
+                            }
+                            FiniteSet::Top => None,
+                        },
+                    )
+                });
+            if found.is_some() {
+                return found;
+            }
+        }
         // Check integer bucket first (keeps the fast path byte-identical).
         for acc in int_by_role.values() {
             if integer_sat(acc.universal, &acc.mins, &acc.maxs) == CardSat::Unsat {

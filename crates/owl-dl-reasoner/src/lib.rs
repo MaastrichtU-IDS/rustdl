@@ -12527,7 +12527,10 @@ fn build_data_counting_classes(
             // (`A ≡ ≤k r`, `C ⊑ ¬A`).
             Axiom::SubClassOf { sub, sup } if matches!(pool.get(*sup), ConceptExpr::Bot) => {
                 if let ConceptExpr::And(items) = pool.get(*sub) && items.iter().any(|&m| {
-                    negated_count(pool, m, &roles)
+                    // #651: a qualified `≤k r.K` below `⊥` is the demand `≥k+1 r.K`.
+                    matches!(pool.get(m), ConceptExpr::Max(_, _, f)
+                        if matches!(pool.get(*f), ConceptExpr::Atomic(id) if dkey_ranges.contains_key(id)))
+                    || negated_count(pool, m, &roles)
                         || matches!(pool.get(m), ConceptExpr::Atomic(a) if neg_atoms.contains(a))
                 }) {
                     for &m in items {

@@ -16,7 +16,7 @@ merge was retried in a loop. Each retry that had in fact landed produced another
 the second and third had nothing left to change.
 
 **Decision (2026-11-30, maintainer).** They stay. Removing them would mean rewriting and
-force-pushing every commit after them (49 at the time), which would orphan the commit hashes
+force-pushing every commit after them (48 at the time), which would orphan the commit hashes
 cited in merged PRs, issue comments and the `refs/archive/heads/*` branch archive, and force a
 rebase of every open branch and checkout. They change no file, so they affect no build, test or
 `git blame` line.

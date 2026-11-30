@@ -225,3 +225,24 @@ fn same_tier_case(f: &Fixture) {
     assert!(has_row(&v, "D", "E"), "the flag verifies D's model: {v}");
     assert_eq!(v["trusted_sat_refutations"], 0, "nothing left trusted: {v}");
 }
+
+/// The node-cap fix is not tied to the flag: the deadline-free tier-walk probe is the
+/// same with it off. Here `RUSTDL_HYPERTABLEAU_TRUST_SAT=0` makes the tableau probe run
+/// (the wedge's `Sat` is not trusted); main lost `X ⊑ Y` with `incomplete: false` under
+/// the cap, with `RUSTDL_CLASSIFY_VERIFY_REFUTATIONS` unset.
+#[test]
+fn the_node_cap_fix_holds_with_the_flag_off() {
+    let f = Fixture::new(NODE_CAP, "node-cap-flag-off");
+    let env = [
+        NO_IF_BOUND,
+        ("RUSTDL_HYPERTABLEAU_TRUST_SAT", "0"),
+        ("RUSTDL_CLASSIFY_SAME_TIER", "0"),
+    ];
+    let v = classify(&f, &env);
+    assert!(has_row(&v, "X", "Y"), "uncapped, it is found: {v}");
+    let mut capped = env.to_vec();
+    capped.push(("RUSTDL_MAX_NODES", "5"));
+    let v = classify_any(&f, &capped);
+    assert!(!has_row(&v, "X", "Y"), "precondition: the cap cuts it: {v}");
+    assert_eq!(v["incomplete"], true, "the cut is recorded, flag off: {v}");
+}

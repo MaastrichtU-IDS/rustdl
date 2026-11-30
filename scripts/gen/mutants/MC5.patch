@@ -1,0 +1,15 @@
+# MC5 (data_count profile): add_unqualified demands n+1, so ≥n over exactly n values reads unsat: c_unq_* ctl spec-FPs (and c_disj_range ctl).
+# base: 0c57c710 (#647 merged)
+diff --git a/crates/owl-dl-tableau/src/lib.rs b/crates/owl-dl-tableau/src/lib.rs
+index ba422e5a..fcc6cec8 100644
+--- a/crates/owl-dl-tableau/src/lib.rs
++++ b/crates/owl-dl-tableau/src/lib.rs
+@@ -3597,7 +3597,7 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
+                     universal: None,
+                     deps: crate::graph::DepSet::new(),
+                 });
+-                entry.mins.push(Card::new(R::universe(), n));
++                entry.mins.push(Card::new(R::universe(), n + 1));
+                 entry.deps = crate::deps::union(&entry.deps, deps);
+             }
+             for &(rid, k, deps) in &unqualified {

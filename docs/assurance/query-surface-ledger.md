@@ -930,11 +930,123 @@ On its `z_cover/ent` probe, MZ5 is masked by #589's `data_case_split_risk`, whic
 
 **Not covered.** NaN and INF are not drawn. Nor are zeros in integer or decimal (they have no signed zero), dateTime, or more than one motif per case.
 
+**Uncovered shape** (noted 2026-11-29, after #653 fixed it): the profile has no motif for a −0.0 `DataOneOf` member demanded in an ABox qualified count against a zero-bounded float/double facet used as the property's **Range** (#653's `zf1` / `zf5` / `zf8`, e.g. `Range(d, float[≥0.0])`, `a : ≥1 d.{-0.0}`). Its `z_facet` / `z_oneof_facet` motifs put the zero-bounded facet in a class expression instead (`∃m.[…] ⊑ Q`, a subsumption). A grep of the 500 control cases found the ABox form 0 times. A TBox variant occurred once, by chance in the random part: case 80, `C4 ≡ ∃d1.{-0.0}` with `Range(d1, float(0.0, 1.0])`. Both peers agree that `C4` is unsat, and the case is clean.
+
 **Cost:** about 2.5 core-h of the 3 granted, from the per-case records and the build logs:
 - 6 release builds, 1.34 core-h;
 - the control, 0.45 with peers, plus three rescoring reruns with cached peers, 0.1;
 - five 500-case mutant runs in three rounds, 0.55;
 - probes, the probe smoke run and rechecks, about 0.1.
+
+### A data-counting profile: `data_count` (after #645 / #647)
+
+#647 counts an unqualified `≥n d` against `d`'s filters and treats one value demanded on both members of a `DisjointDataProperties` pair as a clash. Its residuals are documented in `docs/known-limitations/disjoint-data-values-and-unqualified-counts.md`. Two more data-counting misses were filed during the review of #648: #650 (a numeric `DataOneOf` is not disjoint from the other numeric datatypes, a certified miss) and #651 (a qualified count whose filler misses the range).
+
+The `data_count` profile (`CountCase`; see `scripts/gen/README.md`) puts one motif in every case:
+- unqualified counts, disjoint properties with shared values, and pigeonhole;
+- each #647 residual (known-#645), the #650 shapes (known-#650) and the #651 shapes (known-#651).
+
+**Declared before the run:**
+- The spec stream scores every motif.
+- Known tags are scoped by (shape, form, arm), so a tag cannot mask a regression of what #647 fixed. Only misses are tagged, and the tier is kept.
+- The profile never owns a peer-scored FP.
+
+Measured 2026-11-29 with seed 20261201, N = 700, generator `b8a3f5bbcaeb` (bodies first made by `f6762f8ab647` and `897b4cbd2d2d`, byte-identical; see seeds.txt), pin `rustdl-control-0c57c710` (main 0c57c710, sha256 47aa12aefd939c34). The arms were `classify`, `classify --saturation-only`, `consistent`, `realize` and `sat`, on cores 33–34.
+
+**Probes.** One motif-only file per shape, form and variant: 125 files.
+- **HermiT** agrees with every label: 119 in `probe-table.txt`, and the 6 ABox forms added later, checked separately.
+- **Konclude** misses nearly all counting.
+- **rustdl** behaves as the docs and issues say:
+  - the `c_unq_*` and `c_disj_*` shapes are decided;
+  - every #647 residual misses on its documented arms;
+  - `c_r_indirect` misses on classify only;
+  - #651 misses on the arms the issue lists;
+  - #650's five TBox forms are **certified** misses.
+- **One untagged shape:** the float facet `[1.0, 1.0000001]` holds exactly two floats, but rustdl reads it as dense. Its `≥3` is a miss, uncertified (declared), and in none of #645/#650/#651.
+
+**Calibration** (each mutant within 500 cases; base 0c57c710):
+
+| mutant | fault | detected | first | tier |
+|---|---|---:|---|---|
+| MC1 | `add_unqualified` a no-op | 25 | 29 | 1 finding, 24 exposed |
+| MC2a | shared-value integer path never matches | 13 | 30 | exposed only (a disjoint pair sets the flag) |
+| MC2b | `shared` never matches | 16 | 50 | exposed only |
+| MC3a | integer path matches any two values | 4 | 151 | finding (on `sat` / `consistent`; classify trusts a wedge `Sat` on that control) |
+| MC3b | `shared` matches any two values | 35 | 0 | finding |
+| MC4 | `disjoint_data_value_risk` always false | **1** | 201 | finding: a known #645 ABox miss promoted to determined |
+| MC5 | `add_unqualified` demands n+1 | 48 | 3 | finding |
+| MC6 | single-value check takes any finite demand | 23 | 45 | finding (`c_disj_multi` control) |
+| MC8 | `DataCountRoles::counts` always false | 32 | 30 | exposed only (classify trusts the wedge) |
+
+Run to run, MC1, MC2a and MC8 move by a few cases: the 5 ms pair budget cuts different cases, and cut cases do not count.
+
+**MC4 is barely calibrated, and I first called it undetectable.** On every probe its effect is masked:
+- on pigeonhole, by #589's enumeration-overlap detector;
+- on the lang and super ABox forms, by `relies_on_trusted_consistency`.
+
+It shows only in case 201 (`c_r_lang/abox/ent`). There the random part takes the consistency check off the trusted wedge, so the case-split caveat is the only guard; MC4 removes it and the miss becomes a determined "consistent". This reproduced in 3 of 3 serial runs.
+
+**Control, N = 700: 0 findings.**
+
+| bucket | cases |
+|---|---:|
+| clean | 301 |
+| known | 103 (only known residuals) |
+| exposed | 36 |
+| peer-disagree | 240 (attributed below) |
+| peer-fail | 20 (Konclude: 17 timeouts, 3 fails; the motifs are still spec-scored, and none has a finding) |
+| finding | **0** |
+
+**Known residuals per tag.** These counts are what the fixes must drive to zero:
+
+| tag | `ent` cases | certified | certifiable `ent` cases | arms (tier) |
+|---|---:|---:|---:|---|
+| #645 | 128 | 0 | 0 | classify 128 exposed + 1 pre-check, sat 124, realize 38, consistent 32 |
+| #650 | 93 | **19** | 19 | classify 19 finding + 74 exposed + 1 pre-check, sat 101, consistent 2, realize 2 |
+| #651 | 18 | **1** | 0 | `consistent` 1 case determined "consistent" (q1), classify 12 + 4 pre-check, sat 59, realize 8 |
+
+**The bucket does not show a promotion inside a known tag.** A known miss that becomes certified stays in bucket `known`, so a later run must compare `known.<tag>.certified_cases` (and `detect`), not the bucket. **#650's 19 certified misses are every certifiable `ent` case of it (19 of 19).**
+
+- **#650's 19 certified** misses are its D10 shape: c_xdt f1 5, f2 4, f3 3, f4 5, f5 2.
+- **#651's one determined** miss is the q1 ABox form on `consistent`.
+
+**Other misses:**
+- The untagged spec-misses are the dense float facet (3 cases, declared) and 9 deadline cuts. Serially, all 9 derive their consequence.
+- `label_conflicts` is empty. Its first cut listed 15 `ctl` cases whose random part made the KB inconsistent. An inconsistent KB entails every consequence, so a label cannot be judged there; the check now skips those cases.
+
+**Peer disagreements (240, all attributed).**
+- 204 concern only the motif and are decided by the spec stream. In 93 of them rustdl derives the planted consequence that Konclude misses.
+- 36 involve the random part. In 27, rustdl derives nothing beyond a peer. In 9 it does: 6 of those are motif consequences (P, Q, A, B), and the other 3 are on random classes. All 3 are right:
+  - case 80: `int[1,2] ⊆ {0,1,2}`, so `∃d0.int[1,2] ⊑ C0`;
+  - case 96: `≥2 d1` against a one-value range is unsat, so `C0 ⊑ C4`;
+  - case 182: `≥3 d0.{1,3}` is unsat.
+
+**Instrument fixes found here** (each before the final scoring, which reran the control and every mutant with cached peers):
+- **known tags apply only to `ent` motifs, and for TBox motifs only to motif-class witnesses** (the PR review). The first rule also tagged random-part misses in 7 `ctl` cases and in `ent` cases with an inconsistent random part. Nothing certified was hidden, but the counts were inflated: #645 was 134, #650 94, `known` 107. `retag` recomputes tags from stored records;
+- **`c_xdt/f3/ent` now compares one value across datatypes** (double 1.5 against decimal {1.5}). It had changed the value too, so a numeric-comparing fix would still have read it unsat. Its 19 cases were regenerated and rerun;
+- the per-class misses of an `ent` inconsistency motif are tagged with its known issue;
+- `label_conflict` skips peer-inconsistent KBs;
+- ABox forms of the disjoint-pair residuals were added to give MC4 a chance (98 cases regenerated and rerun).
+
+**Regression control for #650 and #651** (on 421eeebe, which contains both fixes; pin `rustdl-fix-421eeebe`, sha256 648580577c6d19ec). All 235 `c_xdt` / `c_qdisj` cases, `ent` and `ctl`, were rerun with cached peers:
+- **#650:** 93 of 93 `ent` cases clear, so its 19 certified misses drop to 0.
+- **#651:** 17 of 18 clear, so the one determined "consistent" drops to 0.
+  - Case 22 (q3 on `sat`) read as a miss in that run but clears in 2 of 2 serial runs: a timing cut.
+  - Case 65 (q1 ABox) is still missed on classify and realize. It is signalled (`relies_on_trusted_consistency`), the same trusted-wedge ABox pattern as #647; `consistent` now says inconsistent.
+- **No new finding on any of the 235**, `ctl` included, so there is no over-correction.
+
+The cost was about 0.3 core-h of its own 0.6: an incremental release build, 0.25, and the run.
+
+**Not covered.**
+- The `sat` arm's case-split note (it is not captured).
+- Sub-role disjoint pairs (`singles`' `below`).
+- Data-property chains.
+- More than one motif per case.
+
+**Cost:** about 3.45 core-h of the 3.5 granted, including the review fixes' 19-case reruns:
+- release builds 1.68 (control 0.46, 9 mutants 1.23);
+- runs and rescoring 1.65;
+- probes 0.1.
 
 ## In-repo pure-EL guard (#440, and layer 2)
 

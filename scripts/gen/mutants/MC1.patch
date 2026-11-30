@@ -1,0 +1,15 @@
+# MC1 (data_count profile): add_unqualified is a no-op, so an unqualified ≥n data demand is never counted against the role's filter: c_unq_* ent misses.
+# base: 0c57c710 (#647 merged)
+diff --git a/crates/owl-dl-tableau/src/lib.rs b/crates/owl-dl-tableau/src/lib.rs
+index ba422e5a..db4bf0ed 100644
+--- a/crates/owl-dl-tableau/src/lib.rs
++++ b/crates/owl-dl-tableau/src/lib.rs
+@@ -3588,7 +3588,7 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
+                             .iter()
+                             .any(|&p| p != rid && filtered(p, by_role))
+                     });
+-                if !any {
++                if !any || by_role.len() < usize::MAX {
+                     return;
+                 }
+                 let entry = by_role.entry(rid).or_insert_with(|| SetAcc {

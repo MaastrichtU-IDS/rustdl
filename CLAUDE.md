@@ -108,8 +108,7 @@ observable.
   node cap, the decision-depth limit, a `NoVerdict` or a bound-the-tail skip; #574). Every other
   cause has its own field (`trusted_sat_refutations`, `consistency_undetermined`,
   `completeness_guaranteed`, `wedge_hierarchy_blind`, realize's `witness_prune_active`). Read the
-  field docs in
-  `crates/owl-dl-cli/src/json_out.rs` before touching it. When you add a sound
+  field docs in `crates/owl-dl-cli/src/json_out.rs` before touching it. When you add a sound
   under-approximation, add a signal so a caller can tell.
 - **`trust_sat`** (`RUSTDL_HYPERTABLEAU_TRUST_SAT`, default ON) means the default classifier is
   sound but not guaranteed complete. `RUSTDL_SNAPSHOT_CAPTURE` stays OFF: it is FP-unsound on

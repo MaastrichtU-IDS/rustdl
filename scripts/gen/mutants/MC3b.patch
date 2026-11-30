@@ -1,0 +1,15 @@
+# MC3b (data_count profile): shared matches any two single values of a bucket: c_disj_* ctl spec-FPs on non-integers.
+# base: 0c57c710 (#647 merged)
+diff --git a/crates/owl-dl-tableau/src/lib.rs b/crates/owl-dl-tableau/src/lib.rs
+index ba422e5a..235c4f23 100644
+--- a/crates/owl-dl-tableau/src/lib.rs
++++ b/crates/owl-dl-tableau/src/lib.rs
+@@ -3682,7 +3682,7 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
+                 }
+                 for (b, db) in singles(by_role, e, h) {
+                     for (a, da) in &ds {
+-                        if a.subset_of(&b) && b.subset_of(a) {
++                        if a.subset_of(&b) || !b.subset_of(a) || true {
+                             return Some(crate::deps::union(da, &db));
+                         }
+                     }

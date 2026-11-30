@@ -1,0 +1,15 @@
+# MC6 (data_count profile): the shared-value check takes any finite demand, not only a single value: c_disj_multi ctl ({1,2} on both members) spec-FP.
+# base: 0c57c710 (#647 merged)
+diff --git a/crates/owl-dl-tableau/src/lib.rs b/crates/owl-dl-tableau/src/lib.rs
+index ba422e5a..838df2be 100644
+--- a/crates/owl-dl-tableau/src/lib.rs
++++ b/crates/owl-dl-tableau/src/lib.rs
+@@ -3663,7 +3663,7 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
+                             Some(u) => c.range.intersect(u),
+                             None => c.range.clone(),
+                         };
+-                        if r.capacity() == Some(1) {
++                        if r.capacity().is_some_and(|c| c >= 1) {
+                             out.push((r, a.deps.clone()));
+                         }
+                     }

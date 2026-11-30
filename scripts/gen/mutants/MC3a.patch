@@ -1,0 +1,15 @@
+# MC3a (data_count profile): the shared-value integer path matches any two single values: c_disj_* ctl spec-FPs on integers.
+# base: 0c57c710 (#647 merged)
+diff --git a/crates/owl-dl-tableau/src/lib.rs b/crates/owl-dl-tableau/src/lib.rs
+index ba422e5a..36ffe78b 100644
+--- a/crates/owl-dl-tableau/src/lib.rs
++++ b/crates/owl-dl-tableau/src/lib.rs
+@@ -3710,7 +3710,7 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
+                 };
+                 let (di, ei) = (int_values(d), int_values(e));
+                 for (a, da) in &di {
+-                    if let Some((_, db)) = ei.iter().find(|(b, _)| b == a) {
++                    if let Some((_, db)) = ei.iter().find(|(b, _)| b == a || b != a) {
+                         return Some(crate::deps::union(da, db));
+                     }
+                 }

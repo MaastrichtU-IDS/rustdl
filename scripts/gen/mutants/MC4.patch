@@ -1,0 +1,16 @@
+# MC4 (data_count profile): disjoint_data_value_risk always false, so a disjoint pair no longer withholds the guarantee. Declared criterion: a known-tagged miss promoted to certified, or a new certified spec-MISSED.
+# base: 0c57c710 (#647 merged)
+diff --git a/crates/owl-dl-core/src/convert.rs b/crates/owl-dl-core/src/convert.rs
+index 8d27ed03..41ada7ed 100644
+--- a/crates/owl-dl-core/src/convert.rs
++++ b/crates/owl-dl-core/src/convert.rs
+@@ -4609,6 +4609,9 @@ pub fn data_case_split_risk(out: &InternalOntology) -> bool {
+ /// role when the property hierarchy connects it, up or down, to a role carrying a
+ /// `DKey`, so `d1 ⊑ d`, `d1 ⊑ p`, `Range(p, {1})` makes `d` one.
+ fn disjoint_data_value_risk(out: &InternalOntology) -> bool {
++    if out.axioms.len() < usize::MAX {
++        return false;
++    }
+     use crate::ir::RoleId;
+     use std::collections::HashSet;
+     let groups: Vec<&Vec<Role>> = out

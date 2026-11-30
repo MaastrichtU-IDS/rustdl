@@ -5170,13 +5170,31 @@ fn classify_top_down_internal_impl(
     crate::rss_probe::probe("after_label_cache");
 
     let t_unsat_probe = Instant::now();
+    // #584 item 1: `RUSTDL_CLASSIFY_VERIFY_REFUTATIONS` verifies the trusted wedge
+    // `Sat` verdicts on every fragment the wedge serves, i.e. everything but
+    // `PureEl` (answered by the saturator, no wedge). It used to exempt `Horn` on the
+    // premise "the Horn fixpoint carries Horn", which #124 refuted, and it never
+    // covered this unsat probe's label `Sat`, so #564's miss
+    // (`RUSTDL_CLASSIFY_WEDGE_IF_BOUND=0`) survived the flag. Computed ONCE here from
+    // the real `stats.fragment` (the per-worker stats in the tier walk are fresh
+    // `default()`s) and used by the probe below and by `verify_prunes`.
+    let verify_trusted_sat = crate::classify_verify_refutations_enabled()
+        && !matches!(stats.fragment, FragmentClassification::PureEl);
     let cut_probes = std::sync::Mutex::new(Vec::new());
     // #192: with no wedge label for a class, keep the main tableau's model
     // labels as same-tier sweep candidates.
     let tableau_labels_on =
         crate::classify_tableau_labels_enabled() && crate::classify_same_tier_enabled();
+    // #584 item 1: under `RUSTDL_CLASSIFY_VERIFY_REFUTATIONS` the unsat probe
+    // verifies a wedge label `Sat` on the main tableau, and that model's labels must
+    // replace the wedge label as the class's same-tier candidates: the same-tier pass
+    // nominates only `sup ∈ labels(cand)`, so an unverified wedge label that lacks an
+    // entailed same-tier (or later-tier) super never gets the pair asked, with nothing
+    // counted (`p1.ofn` under `RUSTDL_CLASSIFY_WEDGE_IF_BOUND=0`).
     let want_labels = |i: usize| {
-        tableau_labels_on && !matches!(label_cache.get(i), Some(crate::LabelOracle::Sat { .. }))
+        tableau_labels_on
+            && (verify_trusted_sat
+                || !matches!(label_cache.get(i), Some(crate::LabelOracle::Sat { .. })))
     };
     let tableau_labels: std::sync::Mutex<Vec<(usize, Vec<owl_dl_core::ir::ClassId>)>> =
         std::sync::Mutex::new(Vec::new());
@@ -5220,7 +5238,11 @@ fn classify_top_down_internal_impl(
                         // — fall through to the main tableau (which runs
                         // `concrete_domain_clash`). Sound: only swaps a wedge
                         // `Sat` for the complete path. Empty set ⇒ no overhead.
-                        let needs_verify = (!prepared.data_counting_classes.is_empty()
+                        // #584: under `RUSTDL_CLASSIFY_VERIFY_REFUTATIONS`, every label
+                        // `Sat` is verified (a cut verification is recorded as a cut
+                        // probe, so it reads `incomplete`, never a silent "sat").
+                        let needs_verify = verify_trusted_sat
+                            || (!prepared.data_counting_classes.is_empty()
                             && (prepared.data_counting_classes.contains(&class_id)
                                 || closure
                                     .subsumers_of(class_id)
@@ -5487,12 +5509,14 @@ fn classify_top_down_internal_impl(
     let mut rss_pair_counter: u64 = 0;
     // THE fix for the mis-attribution: `tier_walk_wall_ms` is now this interval,
     // not `total − (label_cache + snapshot_build + snapshot_replay)`.
-    // #160: verify label-heuristic prunes rather than trusting them, but only
-    // where the prune is actually unsound — out of fragment. Computed HERE from
-    // the real `stats.fragment`; the per-worker `local_stats` below is a fresh
-    // `default()` whose fragment is `OutOfFragment` regardless of the ontology.
-    let verify_prunes = crate::classify_verify_refutations_enabled()
-        && matches!(stats.fragment, FragmentClassification::OutOfFragment);
+    // #160: verify label-heuristic prunes rather than trusting them wherever the
+    // prune rests on a trusted wedge `Sat`: every fragment but `PureEl` (#584 item 1;
+    // it used to exempt `Horn`). `verify_trusted_sat` is computed from the real
+    // `stats.fragment`; the per-worker `local_stats` below is a fresh `default()`
+    // whose fragment is `OutOfFragment` regardless of the ontology. Verification is
+    // budgeted (`PruneVerifyGauge`): a prune the gauge stops paying for stays
+    // trusted and is counted in `trusted_sat_refutations`.
+    let verify_prunes = verify_trusted_sat;
     let t_tier_walk = Instant::now();
     for tier in &tiers {
         // Each tier member walks the snapshot of `direct_children`
@@ -5864,19 +5888,23 @@ fn classify_top_down_internal_impl(
                     }
                 }
             };
+        // #192: classes with no wedge label contribute the main tableau's model
+        // labels instead (collected by the per-class unsat probe). #584: under
+        // `RUSTDL_CLASSIFY_VERIFY_REFUTATIONS` a class whose wedge `Sat` was verified
+        // has both; its tableau labels supersede the unverified wedge label.
+        let tableau_labels = tableau_labels
+            .into_inner()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let has_tableau_labels: std::collections::HashSet<usize> =
+            tableau_labels.iter().map(|(cand, _)| *cand).collect();
         for cand in 0..n {
-            if unsatisfiable_idxs.contains(&cand) {
+            if unsatisfiable_idxs.contains(&cand) || has_tableau_labels.contains(&cand) {
                 continue;
             }
             if let Some(crate::LabelOracle::Sat { labels, .. }) = label_cache.get(cand) {
                 add_candidates(cand, &mut labels.iter().copied());
             }
         }
-        // #192: classes with no wedge label contribute the main tableau's model
-        // labels instead (collected by the per-class unsat probe).
-        let tableau_labels = tableau_labels
-            .into_inner()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         for (cand, labels) in &tableau_labels {
             if !unsatisfiable_idxs.contains(cand) {
                 add_candidates(*cand, &mut labels.iter().copied());
@@ -6503,22 +6531,18 @@ fn subsumes_via_tableau(
     // fragment where the wedge's `Sat` verdict is complete BY CONSTRUCTION,
     // trusting it can silently drop a real subsumption — `classify` omitted
     // `Cap ⊑ VE` while `rustdl subclass` on the SAME binary proved it. When the
-    // flag is on, withdraw the trust exactly there and let the pair fall
-    // through to the tableau.
+    // flag is on, withdraw the trust and let the pair fall through to the tableau.
     //
-    // Gated on the FRAGMENT, not applied blanket, so `PureEl`/`Horn` inputs keep
-    // the fast path. For `Horn` the premise is stale: it read "the Horn fixpoint
-    // carries `Horn`", which #124 refuted (a Horn ontology exists where `classify`
-    // misses an oracle-confirmed subsumption), so under this flag a Horn input's
-    // trusted `Sat` is still not verified. Changing the gate changes answers under
-    // the flag, so it is tracked apart from #568, which only counts these verdicts
-    // (`trusted_sat_refutations` no longer exempts `Horn`).
-    //
-    // `stats.fragment` is stamped before the pair loop, so reading it here is
-    // one gate covering every call site rather than four threaded parameters.
+    // #584 item 1: on every fragment but `PureEl`. This used to read "only
+    // `OutOfFragment`", with `Horn` exempt on the premise "the Horn fixpoint carries
+    // `Horn`", which #124 refuted. Every caller passes a fresh `default()` stats whose
+    // fragment is `OutOfFragment`, and `PureEl` returns on the saturation fast path
+    // before any caller runs, so both forms of this gate behave the same: `Horn` was
+    // already verified here, and the `PureEl` arm is a guard no input takes (Fable
+    // review of #584; no sabotage can tell the two apart).
     let trust_sat = trust_sat
-        && !(crate::classify_verify_refutations_enabled()
-            && matches!(stats.fragment, FragmentClassification::OutOfFragment));
+        && (!crate::classify_verify_refutations_enabled()
+            || matches!(stats.fragment, FragmentClassification::PureEl));
 
     // Phase 1b snapshot-replay shortcut. When RUSTDL_SNAPSHOT_CAPTURE
     // is ON AND the ontology is BackPropRisk::Safe, consult the per-class
@@ -6727,7 +6751,26 @@ fn subsumes_via_tableau(
     // tableau probe even when per_pair_timeout is None (global-only mode).
     match effective_deadline(global_deadline, per_pair_timeout) {
         None => {
-            let sat = match prepared.decide_classify(build) {
+            let sat = match prepared.decide_classify_raw(build) {
+                Ok(Some(sat)) => sat,
+                // #584 (Fable review): a deadline-free probe cut by the node cap
+                // (`RUSTDL_MAX_NODES`) is undecided, the sound "not subsumed", and is
+                // RECORDED like the budgeted arm's cut. `decide_classify` folded it
+                // into "satisfiable" with nothing counted, a silent miss that broke
+                // `RUSTDL_CLASSIFY_VERIFY_REFUTATIONS`'s "flag on and
+                // `trusted_sat_refutations == 0`" claim under `--pair-timeout-ms 0`.
+                Ok(None) => {
+                    stats.timed_out_pairs += 1;
+                    push_undecided_pair(stats, reported, sub, sup);
+                    record_fallthrough_outcome(
+                        stats,
+                        &prepared.stall_gauge,
+                        stall_fallthrough,
+                        stall_diverged,
+                        None,
+                    );
+                    return Ok(None);
+                }
                 // #462: a deadline-free `NoVerdict`: the pair is undecided (the sound
                 // "not subsumed"), counted apart from the depth-cap cut. It used to
                 // abort classify.
@@ -6744,7 +6787,7 @@ fn subsumes_via_tableau(
                     );
                     return Ok(None);
                 }
-                r => r?,
+                Err(e) => return Err(e),
             };
             stats.tableau_subsumption_calls += 1;
             let subsumed = !sat;

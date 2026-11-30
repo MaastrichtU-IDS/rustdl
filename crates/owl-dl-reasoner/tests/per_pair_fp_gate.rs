@@ -22,9 +22,9 @@
 //! therefore audits the per-pair path with the existing net's machinery, rather
 //! than reimplementing closure diffing (which `oracle_diff` owns).
 //!
-//! The flag is gated on `OutOfFragment`, so it is INERT on `PureEl`/`Horn`
-//! inputs — `bibtex` is Horn and is deliberately not a case here, because a
-//! fixture where the flag cannot engage would pad the gate without testing it.
+//! Since #584 item 1 the flag acts on every fragment but `PureEl`, `Horn` included.
+//! The fixtures here are still out of fragment; `bibtex` (Horn) is not a case. The
+//! Horn channels are pinned in `crates/owl-dl-cli/tests/verify_refutations_horn.rs`.
 //!
 //! ## Sabotage: none on these fixtures; the live control is a separate file
 //!

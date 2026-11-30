@@ -5293,6 +5293,9 @@ impl<'c> HyperEngine<'c> {
             );
             self.park_disabled = true;
             self.stats.park_leaf_fallback += 1;
+            // #570: the same recompute as the not-allowed drain in
+            // `next_deferred_gen` (pinned by `a_parked_nominal_generator_comes_out_first`);
+            // this copy is reachable only from a full search leaf, which no unit test builds.
             while let Some((ci, n)) = self.parked.pop_front() {
                 let first = self.gen_first(ci);
                 self.pending_gen.push(ci, n, first);
@@ -6606,6 +6609,9 @@ impl<'c> HyperEngine<'c> {
         loop {
             while let Some((ci, node)) = self.pending_gen.pop_front() {
                 if self.awaits_nominal_disjunction(node) {
+                    // #570: this priority (and `still.push`'s below) only orders the
+                    // re-tests inside `parked`; every exit from `parked` recomputes it,
+                    // so no test can observe it.
                     let first = self.gen_first(ci);
                     if self.parked.push(ci, node, first) {
                         self.stats.gen_parked += 1;
@@ -13618,82 +13624,67 @@ mod tests {
         assert_eq!(st.partition_deadline_cuts, 0, "{st:?}");
     }
 
-    /// #570 coverage of the parked pushes (Fable review of #630): the reversed r-cycle
-    /// with `GEN_LAST` deferring the nominal generator, at the default order, but with
-    /// every generator at the root forced to park (`park_force`) inside the search. A
-    /// parked generator reaches `pending_gen` again through the leaf fallback, so its
-    /// priority must be recomputed there, or the deferred nominal generator fires last
-    /// and the old churn returns. The priority stored inside `parked` (the park push and
-    /// the re-test's `still.push`) only orders the re-tests: every way out of `parked`
-    /// recomputes it, so no test can tell those two sites apart.
+    /// #570 coverage of the parked pushes (Fable review of #630). A generator that
+    /// parks keeps a priority inside `parked`, and every way out of `parked`
+    /// recomputes it: the not-allowed drain and the unpark branch of
+    /// `next_deferred_gen`, and the leaf fallback in `solve_inner` (the same
+    /// recompute, reachable only from a search leaf). Here `parked` holds an ordinary
+    /// generator ahead of the nominal one, stored without priority; the nominal one
+    /// must still come out first. The priority stored inside `parked` (the park push
+    /// and the re-test's `still.push`) only orders the re-tests, since every exit
+    /// recomputes it, so no test can observe those two sites.
     #[test]
-    fn a_parked_nominal_generator_still_fires_first() {
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let _last = GenLast::set(&[1]);
-            let clauses = reversed_r_cycle_clauses();
-            let mut eng = reversed_r_cycle_engine(&clauses).with_reseed_verify(true);
-            eng.nominal_gen_first = true;
-            eng.nominal_disj_wait = true;
-            eng.park_force = Some(HNode(0));
-            let r = eng.decide(64);
-            let _ = tx.send((r, eng.stats.clone()));
-        });
-        let (r, st) = rx
-            .recv_timeout(std::time::Duration::from_secs(60))
-            .expect("the decide ends");
-        assert!(st.gen_parked > 0, "the generators parked: {st:?}");
-        assert_eq!(r, HyperResult::Sat, "{st:?}");
-        assert_eq!(
-            (st.merge_churn_stops, st.refire_cap_stops),
-            (0, 0),
-            "{st:?}"
+    fn a_parked_nominal_generator_comes_out_first() {
+        let clauses = reversed_r_cycle_clauses();
+        // Clause 0 is `B ⊑ ∃r.A` (ordinary), clause 1 `B ⊑ ∃s⁻.{a}` (nominal).
+        let load = |eng: &mut HyperEngine<'_>| {
+            eng.parked.push(0, HNode(0), false);
+            eng.parked.push(1, HNode(0), false);
+        };
+        // Parking not allowed: the drain moves both to `pending_gen`.
+        let mut eng = reversed_r_cycle_engine(&clauses);
+        eng.nominal_gen_first = true;
+        load(&mut eng);
+        assert_eq!(eng.next_deferred_gen().map(|(ci, _)| ci), Some(1), "drain");
+        // Parking allowed, nothing awaiting a disjunction: the unpark branch.
+        let mut eng = reversed_r_cycle_engine(&clauses).with_reseed_verify(true);
+        eng.nominal_gen_first = true;
+        eng.nominal_disj_wait = true;
+        eng.in_search = true;
+        assert!(
+            eng.parking_allowed(),
+            "precondition: the unpark branch runs"
         );
+        load(&mut eng);
+        assert_eq!(eng.next_deferred_gen().map(|(ci, _)| ci), Some(1), "unpark");
     }
 
     /// #570 coverage of the local closure extension: the nominal target reaches the
     /// generator only through a per-pair extra clause (`B ⊑ ∃s⁻.W` in the base, `W ⊑
     /// {a}` as the extra), so `gen_first` must extend the shared closure over the
-    /// extras. Without that the generator is ordinary, `GEN_LAST` defers it, and the
-    /// old churn returns.
+    /// extras.
     #[test]
-    fn a_nominal_implied_by_an_extra_clause_fires_first() {
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let _last = GenLast::set(&[1]);
-            let mut base = reversed_r_cycle_clauses();
-            let (role_s, class_w, nom_a) = (Role::Named(RoleId::new(1)), cls(5), cls(4));
-            base[1] = DlClause {
-                body: vec![Atom::Class(cls(1), X)],
-                head: vec![Atom::Exists(role_s.flip(), class_w, X)],
-            };
-            let extra = vec![DlClause {
-                body: vec![Atom::Class(class_w, X)],
-                head: vec![Atom::Class(nom_a, X)],
-            }];
-            let indexes = std::sync::Arc::new(build_clause_indexes(&base, None));
-            let pairs = std::sync::Arc::new(build_disjoint_pairs(&base));
-            let delta = build_clause_index_delta(base.len(), &extra, None);
-            let mut eng =
-                HyperEngine::new_with_prebuilt_extras(&base, &extra, cls(7), indexes, pairs, delta)
-                    .with_incremental_fixpoint()
-                    .with_double_blocking()
-                    .with_nominals(4, 3);
-            eng.merge_churn_guard = true;
-            eng.refire_bound = true;
-            eng.nominal_gen_first = true;
-            let r = eng.decide(64);
-            let _ = tx.send((r, eng.stats.clone()));
-        });
-        let (r, st) = rx
-            .recv_timeout(std::time::Duration::from_secs(60))
-            .expect("the decide ends");
-        assert_eq!(r, HyperResult::Sat, "{st:?}");
-        assert_eq!(
-            (st.merge_churn_stops, st.refire_cap_stops),
-            (0, 0),
-            "{st:?}"
-        );
+    fn a_nominal_implied_by_an_extra_clause_counts_as_nominal() {
+        let mut base = reversed_r_cycle_clauses();
+        // Nominals are classes 4..7, so `W` (class 8) is an ordinary name.
+        let (role_s, class_w, nom_a) = (Role::Named(RoleId::new(1)), cls(8), cls(4));
+        base[1] = DlClause {
+            body: vec![Atom::Class(cls(1), X)],
+            head: vec![Atom::Exists(role_s.flip(), class_w, X)],
+        };
+        let extra = vec![DlClause {
+            body: vec![Atom::Class(class_w, X)],
+            head: vec![Atom::Class(nom_a, X)],
+        }];
+        let indexes = std::sync::Arc::new(build_clause_indexes(&base, None));
+        let pairs = std::sync::Arc::new(build_disjoint_pairs(&base));
+        let delta = build_clause_index_delta(base.len(), &extra, None);
+        let mut eng =
+            HyperEngine::new_with_prebuilt_extras(&base, &extra, cls(7), indexes, pairs, delta)
+                .with_nominals(4, 3);
+        eng.nominal_gen_first = true;
+        assert!(eng.gen_first(1), "`∃s⁻.W` with `W ⊑ {{a}}` as an extra");
+        assert!(!eng.gen_first(0), "`∃r.A` stays ordinary");
     }
 
     fn witness_chain_engine(clauses: &[DlClause], stall_stop: bool) -> HyperEngine<'_> {

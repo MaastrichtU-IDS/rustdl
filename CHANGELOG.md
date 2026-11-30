@@ -210,6 +210,16 @@ All notable changes to rustdl are documented here. Format is based on
     - in Python (#623's `conversion_notes` used the older two-case formula).
 
     Python's role-level functions now take that flag too: the property-value, property-hierarchy, property-disjointness and same/different-individual functions and the property materializers. Before, only `object_property_values` and `materialize_inferred_property_assertions` did.
+- **The wedge fires nominal-target generators first (#570): `RUSTDL_WEDGE_NOMINAL_GEN_FIRST`, default ON, `=0` reverts.**
+  - **What changed.** A deferred generating clause whose target is a nominal, or a class that implies one through the told clauses (including per-pair extras), fires before ordinary generators. The node it builds then merges into the nominal's node first, so the other generators find the nominal's successors as witnesses instead of building nodes that merge away later.
+  - **Effect.** Under the old FIFO order, the r-cycle `ABox` form churned: three nodes built and merged per fixpoint. That is the shape #564 and #620 bound.
+  - **Scope.** Only the order of deferred clauses changes: every one still fires, and the verdicts do not depend on the order.
+  - **s570b two-arm sweep** (1,920 ORE files, main against the PR):
+    - 1,754 files are identical, with no `consistent`, unsat or equivalence change;
+    - CPU on the files both arms finished: −0.30%;
+    - MISSED net: FP 0, MISSED 0;
+    - the outcome flips and `ore_ont_12698` were rechecked serially and are timing noise.
+  - **Termination** under the new default rests on that classify sweep (no ok → DNF). `realize` and the per-pair entry points were not swept.
 - **A wedge decide with no deadline no longer loops in the #376 re-fire pass (#620):
   `RUSTDL_WEDGE_REFIRE_BOUND`, default ON, `=0` reverts.** The #564 merge-churn guard
   reads one Horn fixpoint at a time. Under a generation order that fires ordinary

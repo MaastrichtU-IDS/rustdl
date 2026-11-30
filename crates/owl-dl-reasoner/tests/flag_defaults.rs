@@ -303,6 +303,12 @@ fn expected() -> Vec<FlagRow> {
             owl_dl_tableau::wedge_merge_churn_guard_enabled,
             true,
         ),
+        // #570: deferred generators whose target is a nominal fire first. `=0` reverts.
+        (
+            "RUSTDL_WEDGE_NOMINAL_GEN_FIRST",
+            owl_dl_tableau::wedge_nominal_gen_first_enabled,
+            true,
+        ),
         // #620: in a deadline-free wedge decide, the #376 re-fire loop stops with
         // `Stalled` on churn across its passes or after 1,024 passes. `=0` reverts.
         (

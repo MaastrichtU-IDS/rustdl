@@ -182,25 +182,40 @@ pub struct HNode(u32);
 /// a node with N such edges was queued N times (one per `Event::Edge`), and each
 /// drain re-enumerated all N bindings with an O(N) witness scan: N³ where the
 /// eager order was N² (Fable review of #483).
+///
+/// #570: entries pushed with `first` (a generator whose target is a nominal, see
+/// [`HyperEngine::gen_first`]) wait in a queue of their own that drains before the
+/// others, so a node merges into its nominal's node before it builds its other
+/// successors.
 #[derive(Debug, Clone, Default)]
 struct PendingGen {
+    first: std::collections::VecDeque<(usize, HNode)>,
     queue: std::collections::VecDeque<(usize, HNode)>,
     queued: std::collections::HashSet<(usize, HNode)>,
 }
 
 impl PendingGen {
     /// Queues `(ci, node)` unless it is already waiting; `false` if it was.
-    fn push(&mut self, ci: usize, node: HNode) -> bool {
+    fn push(&mut self, ci: usize, node: HNode, first: bool) -> bool {
         let fresh = self.queued.insert((ci, node));
         if fresh {
-            self.queue.push_back((ci, node));
+            if first {
+                self.first.push_back((ci, node));
+            } else {
+                self.queue.push_back((ci, node));
+            }
         }
         fresh
     }
 
-    /// The oldest entry. It may be queued again from here on: a trigger that
-    /// arrives after this point is not covered by the coming re-match.
+    /// The oldest `first` entry, else the oldest other one. It may be queued again
+    /// from here on: a trigger that arrives after this point is not covered by the
+    /// coming re-match.
     fn pop_front(&mut self) -> Option<(usize, HNode)> {
+        if let Some(e) = self.first.pop_front() {
+            self.queued.remove(&e);
+            return Some(e);
+        }
         #[cfg(test)]
         {
             let at = GEN_LAST.with(|last| {
@@ -222,12 +237,17 @@ impl PendingGen {
     }
 
     fn clear(&mut self) {
+        self.first.clear();
         self.queue.clear();
         self.queued.clear();
     }
 
     fn is_empty(&self) -> bool {
-        self.queue.is_empty()
+        self.first.is_empty() && self.queue.is_empty()
+    }
+
+    fn iter(&self) -> impl Iterator<Item = &(usize, HNode)> {
+        self.first.iter().chain(self.queue.iter())
     }
 }
 
@@ -1119,6 +1139,14 @@ pub struct HyperEngine<'c> {
     /// nominal label is merged before the node builds successors. See
     /// [`Self::fire_deferred_gen`].
     generate_last: bool,
+    /// `RUSTDL_WEDGE_NOMINAL_GEN_FIRST` (#570): among deferred generating clauses,
+    /// those whose target is a nominal fire first. See [`Self::gen_first`].
+    nominal_gen_first: bool,
+    /// #570: this engine's part of [`NominalImplying`]: the classes its own
+    /// clauses (past the shared `built_len`, and the extras) add to the shared
+    /// set, or the whole set when the shared one does not apply (`.1` false).
+    /// Built on first use; `None` until then.
+    nominal_implying: Option<(std::collections::HashSet<ClassId>, bool)>,
     /// #564 `RUSTDL_WEDGE_MERGE_CHURN_GUARD`: see [`Self::merge_churn`].
     merge_churn_guard: bool,
     /// #564: successful node merges over the engine's life (never restored; only
@@ -1495,6 +1523,9 @@ pub struct ClauseIndexes {
     /// Classify builds an engine per class and per pair, so scanning every
     /// clause per engine was quadratic on large ontologies.
     nominal_scan: std::sync::OnceLock<NominalScan>,
+    /// #570: [`NominalImplying`] over the `built_len` indexed clauses, for the
+    /// nominal range in the key. Computed once and shared like `nominal_scan`.
+    nominal_implying: std::sync::OnceLock<NominalImplying>,
     /// #480: the `nonhorn` entries below `built_len` whose head has a nominal
     /// disjunct on `X`, for the nominal range in the key. Computed once and shared
     /// like `nominal_scan`; see [`HyperEngine::awaits_nominal_disjunction`].
@@ -1515,6 +1546,73 @@ struct NominalDisj {
     range: (u32, u32),
     /// As in `nonhorn`.
     list: Vec<NonHornEntry>,
+}
+
+/// #570: the classes Horn clauses alone force into a nominal: a chain of
+/// single-class clauses `C(x) → D(x)` ending at a nominal in `start..start+count`.
+/// `implied_by` keeps the reverse edges so an engine can extend the closure with
+/// its own extra clauses without rescanning the shared ones.
+#[derive(Debug, Clone, Default)]
+struct NominalImplying {
+    start: u32,
+    count: u32,
+    implied_by: std::collections::HashMap<ClassId, Vec<ClassId>>,
+    set: std::collections::HashSet<ClassId>,
+}
+
+impl NominalImplying {
+    fn is_nominal(start: u32, count: u32, c: ClassId) -> bool {
+        c.index() >= start && c.index() < start.saturating_add(count)
+    }
+
+    /// Extend `set` (classes not already in `base`) with what `clauses` add, walking
+    /// reverse edges through both `base` and `clauses`.
+    fn extend<'a>(
+        start: u32,
+        count: u32,
+        base: Option<&NominalImplying>,
+        clauses: impl Iterator<Item = &'a DlClause>,
+        implied_by: &mut std::collections::HashMap<ClassId, Vec<ClassId>>,
+        set: &mut std::collections::HashSet<ClassId>,
+    ) {
+        let in_base = |c: &ClassId| base.is_some_and(|b| b.set.contains(c));
+        let mut stack = Vec::new();
+        for c in clauses {
+            if let ([Atom::Class(b, X)], [Atom::Class(h, X)]) = (&c.body[..], &c.head[..]) {
+                implied_by.entry(*h).or_default().push(*b);
+                if (Self::is_nominal(start, count, *h) || in_base(h) || set.contains(h))
+                    && !in_base(b)
+                    && set.insert(*b)
+                {
+                    stack.push(*b);
+                }
+                if Self::is_nominal(start, count, *h) && !in_base(h) && set.insert(*h) {
+                    stack.push(*h);
+                }
+            }
+        }
+        while let Some(x) = stack.pop() {
+            let from_base = base
+                .and_then(|b| b.implied_by.get(&x))
+                .map_or(&[][..], Vec::as_slice);
+            let from_here = implied_by.get(&x).cloned().unwrap_or_default();
+            for &p in from_base.iter().chain(from_here.iter()) {
+                if !in_base(&p) && set.insert(p) {
+                    stack.push(p);
+                }
+            }
+        }
+    }
+
+    fn build<'a>(start: u32, count: u32, clauses: impl Iterator<Item = &'a DlClause>) -> Self {
+        let mut n = Self {
+            start,
+            count,
+            ..Self::default()
+        };
+        Self::extend(start, count, None, clauses, &mut n.implied_by, &mut n.set);
+        n
+    }
 }
 
 /// The clause half of [`HyperEngine::compute_visible_nominals`] for one nominal
@@ -2202,6 +2300,8 @@ impl<'c> HyperEngine<'c> {
             nominal_guard: crate::wedge_nominal_block_guard_enabled(),
             nn_guard: crate::wedge_nn_guard_enabled(),
             generate_last: crate::wedge_generate_last_enabled(),
+            nominal_gen_first: crate::wedge_nominal_gen_first_enabled(),
+            nominal_implying: None,
             merge_churn_guard: crate::wedge_merge_churn_guard_enabled(),
             merges_done: 0,
             refire_bound: crate::wedge_refire_bound_enabled(),
@@ -2306,6 +2406,8 @@ impl<'c> HyperEngine<'c> {
             nominal_guard: crate::wedge_nominal_block_guard_enabled(),
             nn_guard: crate::wedge_nn_guard_enabled(),
             generate_last: crate::wedge_generate_last_enabled(),
+            nominal_gen_first: crate::wedge_nominal_gen_first_enabled(),
+            nominal_implying: None,
             merge_churn_guard: crate::wedge_merge_churn_guard_enabled(),
             merges_done: 0,
             refire_bound: crate::wedge_refire_bound_enabled(),
@@ -4560,6 +4662,8 @@ impl<'c> HyperEngine<'c> {
             nominal_guard: crate::wedge_nominal_block_guard_enabled(),
             nn_guard: crate::wedge_nn_guard_enabled(),
             generate_last: crate::wedge_generate_last_enabled(),
+            nominal_gen_first: crate::wedge_nominal_gen_first_enabled(),
+            nominal_implying: None,
             merge_churn_guard: crate::wedge_merge_churn_guard_enabled(),
             merges_done: 0,
             refire_bound: crate::wedge_refire_bound_enabled(),
@@ -5189,8 +5293,12 @@ impl<'c> HyperEngine<'c> {
             );
             self.park_disabled = true;
             self.stats.park_leaf_fallback += 1;
+            // #570: the same recompute as the not-allowed drain in
+            // `next_deferred_gen` (pinned by `a_parked_nominal_generator_comes_out_first`);
+            // this copy is reachable only from a full search leaf, which no unit test builds.
             while let Some((ci, n)) = self.parked.pop_front() {
-                self.pending_gen.push(ci, n);
+                let first = self.gen_first(ci);
+                self.pending_gen.push(ci, n, first);
             }
             return self.solve(depth);
         }
@@ -5301,7 +5409,6 @@ impl<'c> HyperEngine<'c> {
         // the restored graph.
         debug_assert!(
             self.parked
-                .queue
                 .iter()
                 .all(|&(_, n)| n.index() < self.nodes.len()),
             "#480: a parked clause names a node the restored graph does not have"
@@ -6376,6 +6483,63 @@ impl<'c> HyperEngine<'c> {
             )
     }
 
+    /// #570: whether deferred generating clause `ci` jumps the queue: its head is
+    /// `∃R.C` or `≥n R.C` with `C` a nominal, or a class that Horn clauses alone
+    /// force into one (`∃R.(D ⊓ {a})` clausifies to `∃R.Q`, `Q → {a}`). Firing it
+    /// first merges the node into the nominal's node before its other generators
+    /// build successors there, so they find the nominal's successors as witnesses.
+    /// Only the order of deferred clauses changes: every one still fires.
+    fn gen_first(&mut self, ci: usize) -> bool {
+        if !self.nominal_gen_first {
+            return false;
+        }
+        let Some((start, count)) = self.nominals else {
+            return false;
+        };
+        let target = match self.clause(ci).head.first() {
+            Some(Atom::Exists(_, c, _) | Atom::AtLeast(_, Some(c), _, _)) => *c,
+            _ => return false,
+        };
+        let is_nominal = |c: ClassId| c.index() >= start && c.index() < start.saturating_add(count);
+        if is_nominal(target) {
+            return true;
+        }
+        // The shared closure over the indexed clauses, built once per index (as
+        // `compute_visible_nominals` shares its scan); this engine scans only its
+        // own clauses past `built_len` and its extras.
+        let indexes = std::sync::Arc::clone(&self.indexes);
+        let built = indexes.built_len;
+        let shared = (built <= self.clauses.len())
+            .then(|| {
+                indexes.nominal_implying.get_or_init(|| {
+                    NominalImplying::build(start, count, self.clauses[..built].iter())
+                })
+            })
+            .filter(|n| (n.start, n.count) == (start, count));
+        if self.nominal_implying.is_none() {
+            let mut implied_by = std::collections::HashMap::new();
+            let mut set = std::collections::HashSet::new();
+            let rest = match shared {
+                Some(_) => &self.clauses[built..],
+                None => self.clauses,
+            };
+            NominalImplying::extend(
+                start,
+                count,
+                shared,
+                rest.iter().chain(self.extra_clauses.iter()),
+                &mut implied_by,
+                &mut set,
+            );
+            self.nominal_implying = Some((set, shared.is_some()));
+        }
+        let local = self
+            .nominal_implying
+            .as_ref()
+            .is_some_and(|(s, _)| s.contains(&target));
+        local || shared.is_some_and(|n| n.set.contains(&target))
+    }
+
     /// #465 B: fire a deferred generating clause.
     ///
     /// It re-matches the body at `node`'s representative, on the graph as it
@@ -6437,14 +6601,19 @@ impl<'c> HyperEngine<'c> {
     fn next_deferred_gen(&mut self) -> Option<(usize, HNode)> {
         if !self.parking_allowed() {
             while let Some((ci, n)) = self.parked.pop_front() {
-                self.pending_gen.push(ci, n);
+                let first = self.gen_first(ci);
+                self.pending_gen.push(ci, n, first);
             }
             return self.pending_gen.pop_front();
         }
         loop {
             while let Some((ci, node)) = self.pending_gen.pop_front() {
                 if self.awaits_nominal_disjunction(node) {
-                    if self.parked.push(ci, node) {
+                    // #570: this priority (and `still.push`'s below) only orders the
+                    // re-tests inside `parked`; every exit from `parked` recomputes it,
+                    // so no test can observe it.
+                    let first = self.gen_first(ci);
+                    if self.parked.push(ci, node, first) {
                         self.stats.gen_parked += 1;
                     }
                     continue;
@@ -6458,11 +6627,12 @@ impl<'c> HyperEngine<'c> {
             let mut moved = false;
             while let Some((ci, node)) = self.parked.pop_front() {
                 self.stats.park_retests += 1;
+                let first = self.gen_first(ci);
                 if self.awaits_nominal_disjunction(node) {
-                    still.push(ci, node);
+                    still.push(ci, node, first);
                 } else {
                     self.stats.gen_unparked += 1;
-                    self.pending_gen.push(ci, node);
+                    self.pending_gen.push(ci, node, first);
                     moved = true;
                 }
             }
@@ -6585,7 +6755,8 @@ impl<'c> HyperEngine<'c> {
             return FireOutcome::NoChange;
         }
         if self.defers_generation(ci) {
-            if self.pending_gen.push(ci, node) {
+            let first = self.gen_first(ci);
+            if self.pending_gen.push(ci, node, first) {
                 self.stats.gen_deferred += 1;
             }
             return FireOutcome::NoChange;
@@ -9029,7 +9200,10 @@ mod tests {
                 .with_double_blocking()
                 .with_nominals(10, 1)
         };
+        // #570's nominal-first order removes this churn at its root, so the guard is
+        // pinned on the old order.
         let mut on = engine();
+        on.nominal_gen_first = false;
         on.merge_churn_guard = true;
         // A long deadline only so that a broken guard fails here instead of hanging.
         let far = Instant::now() + std::time::Duration::from_secs(60);
@@ -9044,6 +9218,7 @@ mod tests {
         );
 
         let mut off = engine();
+        off.nominal_gen_first = false;
         off.merge_churn_guard = false;
         let deadline = Instant::now() + std::time::Duration::from_millis(300);
         assert_eq!(
@@ -9063,6 +9238,110 @@ mod tests {
             "precondition: it churned ({} built, {live} live)",
             off.nodes.len()
         );
+    }
+
+    /// #570: the r-cycle (and its variants) with the merge-churn guard OFF, as the
+    /// classify wedge builds it. Returns `(verdict, nodes built, live nodes,
+    /// merges)`.
+    fn r_cycle_run(clauses: &[DlClause], nominal_first: bool) -> (HyperResult, usize, usize, u64) {
+        let mut e = HyperEngine::new(clauses, cls(0))
+            .with_incremental_fixpoint()
+            .with_double_blocking()
+            .with_nominals(10, 1);
+        e.merge_churn_guard = false;
+        e.nominal_gen_first = nominal_first;
+        let deadline = Instant::now() + std::time::Duration::from_millis(500);
+        let r = e.decide_with_deadline(64, Some(deadline));
+        let live = (0..e.nodes.len())
+            .filter(|&i| {
+                let n = HNode(u32::try_from(i).expect("fits u32"));
+                e.resolve(n) == n
+            })
+            .count();
+        (r, e.nodes.len(), live, e.merges_done)
+    }
+
+    /// #570: with nominal generators first, each new `B` merges into `a`'s `s`-
+    /// successor before `∃r.A` fires, which then finds that node's `r`-successor as
+    /// its witness. The fixpoint ends `Sat` on a handful of nodes, with no guard.
+    /// On the old order the same run is still churning at the deadline.
+    #[test]
+    fn nominal_generators_first_end_the_r_cycle_without_churn() {
+        let clauses = r_cycle_clauses();
+        let (r, built, live, merges) = r_cycle_run(&clauses, true);
+        assert_eq!(
+            r,
+            HyperResult::Sat,
+            "built {built}, live {live}, merges {merges}"
+        );
+        assert!(
+            built <= 10,
+            "a handful of nodes, not churn: built {built}, live {live}"
+        );
+        assert!(merges > 0, "the nominal merge happened");
+        let (r, built, live, _) = r_cycle_run(&clauses, false);
+        assert_eq!(r, HyperResult::Stalled, "old order: churns to the deadline");
+        assert!(
+            built > 64 && live * 16 < built,
+            "old order churned: built {built}, live {live}"
+        );
+    }
+
+    /// #570 control: with `∃s⁻.{a}` listed before `∃r.A`, the old FIFO order
+    /// already fires the nominal generator first, and the fixpoint converges with
+    /// the flag off too. The positive above depends on the clause order, which is
+    /// what the flag removes.
+    #[test]
+    fn r_cycle_with_the_nominal_generator_listed_first_converges_either_way() {
+        let mut clauses = r_cycle_clauses();
+        clauses.swap(1, 2);
+        for flag in [true, false] {
+            let (r, built, live, _) = r_cycle_run(&clauses, flag);
+            assert_eq!(
+                r,
+                HyperResult::Sat,
+                "flag {flag}: built {built}, live {live}"
+            );
+            assert!(built <= 10, "flag {flag}: built {built}");
+        }
+    }
+
+    /// #570: a nominal behind a name. `∃s⁻.N` with `N → {a}` (as `∃s⁻.(D ⊓ {a})`
+    /// clausifies, or a told `N ⊑ {a}`) is a nominal generator too.
+    #[test]
+    fn a_nominal_behind_a_name_is_fired_first() {
+        let mut clauses = r_cycle_clauses();
+        let named = cls(5);
+        if let Atom::Exists(role, _, v) = clauses[2].head[0] {
+            clauses[2].head[0] = Atom::Exists(role, named, v);
+        } else {
+            panic!("fixture: clause 2 is `B → ∃s⁻.{{a}}`");
+        }
+        clauses.push(DlClause {
+            body: vec![Atom::Class(named, X)],
+            head: vec![Atom::Class(cls(10), X)],
+        });
+        let (r, built, live, _) = r_cycle_run(&clauses, true);
+        assert_eq!(r, HyperResult::Sat, "built {built}, live {live}");
+        assert!(built <= 12, "built {built}, live {live}");
+        let (r, ..) = r_cycle_run(&clauses, false);
+        assert_eq!(r, HyperResult::Stalled, "old order churns here too");
+    }
+
+    /// #570: `≥1 s⁻.{a}` (`ObjectMinCardinality(1 s⁻ {a})`) is a nominal generator.
+    #[test]
+    fn an_at_least_with_a_nominal_qualifier_is_fired_first() {
+        let mut clauses = r_cycle_clauses();
+        if let Atom::Exists(role, nom, v) = clauses[2].head[0] {
+            clauses[2].head[0] = Atom::AtLeast(role, Some(nom), 1, v);
+        } else {
+            panic!("fixture: clause 2 is `B → ∃s⁻.{{a}}`");
+        }
+        let (r, built, live, _) = r_cycle_run(&clauses, true);
+        assert_eq!(r, HyperResult::Sat, "built {built}, live {live}");
+        assert!(built <= 12, "built {built}, live {live}");
+        let (r, ..) = r_cycle_run(&clauses, false);
+        assert_eq!(r, HyperResult::Stalled, "old order churns here too");
     }
 
     /// #620: sets the [`GEN_LAST`] seam and clears it on drop, so a panicking test
@@ -9135,6 +9414,12 @@ mod tests {
             .with_nominals(4, 3);
         e.merge_churn_guard = true;
         e.refire_bound = true;
+        // #570 fires nominal-target generators first, which removes the churn this
+        // fixture exists to produce: `GEN_LAST` defers the nominal generator
+        // (`B → ∃s⁻.{a}`, clause 1) to reproduce #620's looping order, and #570's
+        // `first` queue would fire it before the hook is consulted. The #620 bounds
+        // are pinned on the order that needs them, so the fixture runs without #570.
+        e.nominal_gen_first = false;
         e
     }
 
@@ -9243,8 +9528,9 @@ mod tests {
         );
     }
 
-    /// The shipped (FIFO) order on the same probe needs no re-fire bound: it churns
-    /// within one fixpoint, and the #564 per-fixpoint guard stops it.
+    /// The FIFO order (the shipped order before #570, which now fires nominal-target
+    /// generators first) on the same probe needs no re-fire bound: it churns within
+    /// one fixpoint, and the #564 per-fixpoint guard stops it.
     #[test]
     fn the_fifo_order_needs_no_refire_bound() {
         let (tx, rx) = std::sync::mpsc::channel();
@@ -13255,12 +13541,162 @@ mod tests {
         ]
     }
 
+    /// #570 at the default order (`nominal_gen_first`), deadline-free, on the
+    /// fixtures that pin the #620/#580 bounds under the old order: firing the
+    /// nominal-target generator first removes the churn and the stall outright. The
+    /// reversed r-cycle, even with `GEN_LAST` deferring the nominal generator, ends
+    /// `Sat` in a few passes with no stop of either kind, bound on or off; the
+    /// witness chain ends `Sat` with no stall stop although `a` collects its
+    /// witnesses. On worker threads under a timeout, so a regression to the old
+    /// churn fails here instead of hanging.
+    #[test]
+    fn nominal_first_removes_the_churn_and_the_stall() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut out = Vec::new();
+            for bound in [true, false] {
+                let _last = GenLast::set(&[1]);
+                let clauses = reversed_r_cycle_clauses();
+                let mut eng = reversed_r_cycle_engine(&clauses);
+                eng.nominal_gen_first = true;
+                eng.refire_bound = bound;
+                let r = eng.decide(64);
+                out.push((r, eng.stats.clone(), eng.nodes.len()));
+            }
+            let clauses = nominal_witness_chain_clauses(10);
+            let mut eng = witness_chain_engine(&clauses, true);
+            eng.nominal_gen_first = true;
+            let r = eng.decide(64);
+            out.push((r, eng.stats.clone(), eng.nodes.len()));
+            let _ = tx.send(out);
+        });
+        let out = rx
+            .recv_timeout(std::time::Duration::from_secs(60))
+            .expect("the default order ends on its own");
+        for (r, st, _) in &out[..2] {
+            assert_eq!(*r, HyperResult::Sat, "{st:?}");
+            assert_eq!(
+                (st.merge_churn_stops, st.refire_cap_stops),
+                (0, 0),
+                "{st:?}"
+            );
+            assert!(st.fixpoint_passes <= 5, "no re-fire loop: {st:?}");
+        }
+        let (r, st, nodes) = &out[2];
+        assert_eq!(*r, HyperResult::Sat, "{st:?}");
+        assert_eq!(
+            (st.partition_stall_stops, st.partition_deadline_cuts),
+            (0, 0),
+            "{st:?}"
+        );
+        assert!(*nodes <= 3 * 11, "the chain stays bounded: {nodes} nodes");
+    }
+
+    /// The witness chain with its nominal reaching the successor through a range
+    /// clause (`X ⊑ ∃s.W`, `s(x, y) → {a}(y)`), which #570's syntactic check on the
+    /// generator does not see: under the default order the ≤3 partition search
+    /// still stalls, and the #580 stop ends it. With the stop off it runs on (the
+    /// sabotage), so the stop stays pinned under `nominal_gen_first`.
+    #[test]
+    fn the_stall_stop_bounds_a_range_borne_nominal_under_the_default() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut clauses = nominal_witness_chain_clauses(3);
+            let (role_s, class_w, nom) = (Role::Named(RoleId::new(1)), cls(5), cls(10));
+            clauses[1] = DlClause {
+                body: vec![Atom::Class(cls(0), X)],
+                head: vec![Atom::Exists(role_s, class_w, X)],
+            };
+            clauses.push(DlClause {
+                body: vec![Atom::Role(role_s, X, 1)],
+                head: vec![Atom::Class(nom, 1)],
+            });
+            let mut eng = witness_chain_engine(&clauses, true);
+            eng.nominal_gen_first = true;
+            let r = eng.decide(64);
+            let _ = tx.send((r, eng.stats.clone()));
+        });
+        let (r, st) = rx
+            .recv_timeout(std::time::Duration::from_secs(60))
+            .expect("the stall stop ends the decide");
+        assert_eq!(r, HyperResult::Stalled, "{st:?}");
+        assert!(st.partition_stall_stops > 0, "{st:?}");
+        assert_eq!(st.partition_deadline_cuts, 0, "{st:?}");
+    }
+
+    /// #570 coverage of the parked pushes (Fable review of #630). A generator that
+    /// parks keeps a priority inside `parked`, and every way out of `parked`
+    /// recomputes it: the not-allowed drain and the unpark branch of
+    /// `next_deferred_gen`, and the leaf fallback in `solve_inner` (the same
+    /// recompute, reachable only from a search leaf). Here `parked` holds an ordinary
+    /// generator ahead of the nominal one, stored without priority; the nominal one
+    /// must still come out first. The priority stored inside `parked` (the park push
+    /// and the re-test's `still.push`) only orders the re-tests, since every exit
+    /// recomputes it, so no test can observe those two sites.
+    #[test]
+    fn a_parked_nominal_generator_comes_out_first() {
+        let clauses = reversed_r_cycle_clauses();
+        // Clause 0 is `B ⊑ ∃r.A` (ordinary), clause 1 `B ⊑ ∃s⁻.{a}` (nominal).
+        let load = |eng: &mut HyperEngine<'_>| {
+            eng.parked.push(0, HNode(0), false);
+            eng.parked.push(1, HNode(0), false);
+        };
+        // Parking not allowed: the drain moves both to `pending_gen`.
+        let mut eng = reversed_r_cycle_engine(&clauses);
+        eng.nominal_gen_first = true;
+        load(&mut eng);
+        assert_eq!(eng.next_deferred_gen().map(|(ci, _)| ci), Some(1), "drain");
+        // Parking allowed, nothing awaiting a disjunction: the unpark branch.
+        let mut eng = reversed_r_cycle_engine(&clauses).with_reseed_verify(true);
+        eng.nominal_gen_first = true;
+        eng.nominal_disj_wait = true;
+        eng.in_search = true;
+        assert!(
+            eng.parking_allowed(),
+            "precondition: the unpark branch runs"
+        );
+        load(&mut eng);
+        assert_eq!(eng.next_deferred_gen().map(|(ci, _)| ci), Some(1), "unpark");
+    }
+
+    /// #570 coverage of the local closure extension: the nominal target reaches the
+    /// generator only through a per-pair extra clause (`B ⊑ ∃s⁻.W` in the base, `W ⊑
+    /// {a}` as the extra), so `gen_first` must extend the shared closure over the
+    /// extras.
+    #[test]
+    fn a_nominal_implied_by_an_extra_clause_counts_as_nominal() {
+        let mut base = reversed_r_cycle_clauses();
+        // Nominals are classes 4..7, so `W` (class 8) is an ordinary name.
+        let (role_s, class_w, nom_a) = (Role::Named(RoleId::new(1)), cls(8), cls(4));
+        base[1] = DlClause {
+            body: vec![Atom::Class(cls(1), X)],
+            head: vec![Atom::Exists(role_s.flip(), class_w, X)],
+        };
+        let extra = vec![DlClause {
+            body: vec![Atom::Class(class_w, X)],
+            head: vec![Atom::Class(nom_a, X)],
+        }];
+        let indexes = std::sync::Arc::new(build_clause_indexes(&base, None));
+        let pairs = std::sync::Arc::new(build_disjoint_pairs(&base));
+        let delta = build_clause_index_delta(base.len(), &extra, None);
+        let mut eng =
+            HyperEngine::new_with_prebuilt_extras(&base, &extra, cls(7), indexes, pairs, delta)
+                .with_nominals(4, 3);
+        eng.nominal_gen_first = true;
+        assert!(eng.gen_first(1), "`∃s⁻.W` with `W ⊑ {{a}}` as an extra");
+        assert!(!eng.gen_first(0), "`∃r.A` stays ordinary");
+    }
+
     fn witness_chain_engine(clauses: &[DlClause], stall_stop: bool) -> HyperEngine<'_> {
         let mut eng = HyperEngine::new(clauses, cls(0))
             .with_incremental_fixpoint()
             .with_double_blocking()
             .with_nominals(10, 1);
         eng.partition_stall_stop = stall_stop;
+        // #570 fires the nominal-target generator (`X → ∃s.{a}`) first, which changes
+        // how the witness chain grows; the #580 stall stop is pinned on the order it
+        // was written for, so the fixture runs without #570.
+        eng.nominal_gen_first = false;
         eng
     }
 

@@ -104,8 +104,9 @@ observable.
 - **D10 shape**: a gate certifies a fragment complete while the engine drops an axiom, giving a
   wrong answer with `incomplete: false` and `dropped: {}`. When changing a gate or a lowering,
   check that the engine actually processes everything the gate admits.
-- **`incomplete` in `classify --json` means ONLY "a pair or probe was cut"** (a deadline, the
-  node cap, the decision-depth limit, a `NoVerdict` or a bound-the-tail skip; #574). Every other
+- **`incomplete` in `classify --json` means ONLY "something was cut"**: a pair or probe (a
+  deadline, the node cap, the decision-depth limit, a `NoVerdict` or a bound-the-tail skip; #574),
+  or a preparation, conversion or parse deadline that left a partial closure. Every other
   cause has its own field (`trusted_sat_refutations`, `consistency_undetermined`,
   `completeness_guaranteed`, `wedge_hierarchy_blind`, realize's `witness_prune_active`). Read the
   field docs in `crates/owl-dl-cli/src/json_out.rs` before touching it. When you add a sound

@@ -111,10 +111,12 @@ pub(crate) fn conversion_block_for_roles(
 /// What it IS good for: a consumer that needs exactness (the issue-#66 reporter
 /// was diffing two `classify` hierarchies) can see that the hierarchy rests on
 /// unverified `Sat` verdicts, and re-run with one of:
-/// - `RUSTDL_CLASSIFY_VERIFY_REFUTATIONS=1`: budgeted verification of these
-///   channels on the main tableau. The prune verification stops paying past a
-///   budget, and a prune it does not verify stays trusted and is counted here, so
-///   the claim is "flag on AND this reads 0", not "flag on". It does not cover the
+/// - `RUSTDL_CLASSIFY_VERIFY_REFUTATIONS=1`: verification of these channels on the
+///   main tableau. The unsat probe's verification runs at the pair budget (with none,
+///   it may not finish); the prune verification is adaptive and, below its flip-rate
+///   floor, verifies only on a decaying cadence, and a prune it does not verify stays
+///   trusted and is counted here. So the claim is "flag on AND this reads 0", not
+///   "flag on". It does not cover the
 ///   consistency wedge's `Sat` (`relies_on_trusted_consistency`) (#584).
 /// - `RUSTDL_LABEL_HEURISTIC=0` with `RUSTDL_HYPERTABLEAU_TRUST_SAT=0`: no label
 ///   trust at all, unbudgeted and much slower.

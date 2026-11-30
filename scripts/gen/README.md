@@ -34,10 +34,10 @@ A case goes into the first bucket that applies:
 
 1. **invalid**: HermiT rejects the input as illegal (non-simple role or irregular hierarchy), or the input declares no classes. This is a generator defect, and the case is never scored.
 2. **peer-fail**: a peer timed out (60 s cap) or failed.
-3. **peer-disagree**: both peers finished but disagree on consistency, unsat classes, Thing-equivalent classes or pairs. The case is kept, never scored. The report says which peer rustdl sides with.
+3. **peer-disagree**: both peers finished but disagree on consistency, unsat classes, Thing-equivalent classes or pairs. The case is kept, never scored. The report says which peer rustdl sides with. Where HermiT's answer strictly contains Konclude's, the case is also scored against HermiT in the separate `hermit_superset` tier (declared for `data_range`; see below).
 4. **rustdl-fail**: a rustdl arm crashed or hit its 30 s cap.
 5. **finding**: an FP of any kind (never budget-exempt), a pair or unsat MISSED with `completeness_guaranteed: true`, or a gated `consistent --json` miss.
-6. **exposed**: only misses that rustdl itself declares possible (`completeness_guaranteed: false`, trusted Sat, refused clauses, a deadline).
+6. **exposed**: only misses that rustdl itself declares possible (`completeness_guaranteed: false`, trusted Sat, refused clauses, a deadline, and on `consistent --json` `universal_role_ordinary` (#543) or `data_case_split_risk` (#589)), or a miss under `collapsed_operands` (#538: a set reading where the peers read a list).
 
    A consistency miss on classify's `consistent` field is the pre-check tier: it is reported, but it does not change the bucket (a case with only that is **clean**).
 7. **clean**: none of the above.
@@ -70,6 +70,127 @@ Built after #526–#528, three role-polarity bugs (an inverse role `r⁻` read a
 - M14: the wedge's predecessor count drops `flip()`.
 
 Each header gives its base. Build one with `git apply`, then `cargo build --release -p owl-dl-cli`, then revert; run it as a `detect` arm against a control built from the same base.
+
+## Universal-role fuzz (profile `universal`)
+
+Built after #624 (#543 part 2), which states the Direct-Semantics meaning of each foldable use of `owl:topObjectProperty` as built-in axioms: `∃u.X` / `≥1 u.X` with X non-empty → ⊤; `∀u.⊥`, `∀u.¬X`, `≤0 u.X` → ⊥; `Domain/Range(u, C)` → `⊤ ⊑ C`. Those are new positive derivations, and no other profile emits a top property.
+
+**The profile** (`gen.py`, `UniversalCase`, its own RNG stream):
+- **Top in every OWL 2 DL position:** `∃top`, `∀top`, `≤0 top`, `≥1 top`, `hasValue(top, a)`, Domain and Range of top, `Reflexive/Symmetric/Transitive(top)`, `r ⊑ top`, `top ⊑ r`, positive and negative top assertions, `∃top.C(a)`, and `d ⊑ topDataProperty`. `R()` returns top 30% of the time.
+- **Legality as HermiT checks it** (measured one file per form): HermiT treats top as non-simple. So top never appears where a simple role is required, and `top ⊑ r` is drawn first, then `r` and every role above it leave the simple positions too.
+- **Not covered:**
+  - #624's folds of `Self(u)`, `Irreflexive/Asymmetric(u)`, `Disjoint(u, s)`, `≤1`/`=1` on top, and `topDataProperty` in a class expression. HermiT rejects all of these, so the peers never adjudicate them.
+  - Legal but not drawn: top as a chain leg, `ObjectInverseOf(top)`, and `EquivalentObjectProperties` / `InverseObjectProperties` with top.
+- **Licences:** half the cases have 2–4 individuals. In about half of those (#638 review), a **licensed-fold motif** is planted on a filler `X`, in one of the four conditional forms: `∃u.X ⊑ B`, `≥1 u.X ⊑ B`, `B ⊑ ∀u.¬X`, `B ⊑ ≤0 u.X`.
+  - Variant `lic` asserts a told instance of `X`, either directly or through a told subclass (the licence path).
+  - Variant `unlic` asserts an instance of an unrelated class only.
+  - The `# licensed: <form>/<variant>/<path>` header line records which.
+- **A floor and a census:** every case uses a top property; `# universal:` lists the kinds present.
+
+**Scoring note:** `consistent --json`'s gate now also requires `universal_role_ordinary: false`. With it set, rustdl declares that a negative answer may be wrong, so a "consistent" on an inconsistent KB is exposed, not a finding. The first calibration batch flagged such a case (a non-folded `≤0 top.C`) as a finding before this change.
+
+**Mutants** (`mutants/MU1.patch`, `MU2.patch`, `MU3.patch`), faults planted in `top_bottom_roles.rs`'s `FoldCtx`:
+- MU1: every atomic class counts as non-empty, so the licence check is gone and `∃u.C` folds to ⊤ for any `C`;
+- MU2: `∀u.X` folds to ⊥ for any filler, not only `⊥` or `¬X` with X non-empty;
+- MU3: a class with no told instance is licensed by any other class's told instance, the licence taken from an unrelated class. The `unlic` motifs are what this one trips: 42 of its 49 detections in cases 0–499.
+
+## Data-range fuzz (profile `data_range`, `run.py run --realize --sat`)
+
+Built after #589 Step 1 (#639), which made every surface report `data_case_split_risk`: a data key that is not a single value meets another key of its space with no seeded `⊑` edge, so an answer may need reasoning by cases over values. The older profiles draw almost no data (integer `hasValue` 0–9 and integer ranges). Two goals:
+- **False positives** in DKey seeding, range/enumeration containment, data counting and cross-type equality, scored at every tier.
+- **The D10 shape**, declared before the run: a miss with `completeness_guaranteed: true`, `data_case_split_risk: false`, nothing dropped and not `incomplete` is a finding. The report's `certificate_conflicts` lists any certificate issued alongside the flag, a drop or a deadline. It should be empty.
+
+**The profile** (`gen.py`, `DataCase`, its own RNG stream):
+- **Value spaces:** integer (and `nonNegativeInteger`), decimal (including whole decimals past i64, #641's shape), double, float (with the adjacent pair 1.0 / 1.0000001), boolean, string, language-tagged and `rdf:PlainLiteral` literals, and timezone-free dateTime.
+  - Values are drawn from a small colliding pool, so keys meet.
+  - **Not drawn:** signed zero, NaN and INF (#640/#590); bare `rdf:langString`; `owl:real` / `owl:rational`; `xsd:date`; `HasKey`.
+- **Legality as HermiT checks it, and certification as rustdl does,** were both measured one file per form on main d8229918:
+  - HermiT rejects `xsd:date` and any `owl:real` literal.
+  - rustdl drops (and so never certifies) a timezoned dateTime, a mixed-datatype `DataOneOf`, `DataIntersectionOf` of a type and an enumeration, `owl:real` / `owl:rational`, string facets and `DatatypeDefinition`.
+- **Three strata** (`# data-stratum:`), so each tier is reachable:
+  - **`el`:** forms rustdl certifies: ∃d.K for a bare type, a facet range or a one-datatype enumeration, `hasValue`, Domain, Range, sub/equivalent data properties.
+  - **`disj`:** pairwise-disjoint keys and single points with lexical variants (`1` / `01` / `"1.0"^^decimal`, `"a"` / `"a@"^^rdf:PlainLiteral`), so the flag stays clear. This is where the certified, flag-clear tier lives.
+  - **`full`:** adds ∀, data cardinalities, Functional, disjoint properties, unions, complements, `DatatypeDefinition`, class negation and union, and the ABox.
+- **Motifs** (`# motif: <shape>/<ent|ctl>`, about half the cases) are planted on a fresh property `m` and fresh classes `P`, `Q`:
+  - the #589 family: covers by points, subranges, integer sign and boolean values; Range narrowing a filler; an empty key;
+  - integer against whole decimal, including past i64;
+  - inclusive against exclusive bounds;
+  - negative assertions on every member;
+  - counting.
+
+  `ctl` moves one piece. Both variants are scored by the oracle, never by the label. A dateTime `range_cover/ent` is **not** an entailment (the XSD 1.1 partial order; see the docstring).
+- **No repeated operand** in an n-ary axiom. rustdl reads operands as a set (#538, `collapsed_operands`), the peers as a list. The scorer also exposes, rather than scores, a miss under `collapsed_operands`. The demotion is **case-wide and conservative**: it covers every certified miss in the case, including ones unrelated to the repeated axiom, and in every profile. It shows in `classify_exposed_miss_reasons` (first among the reasons), so it is never silent.
+
+**Scoring additions** (`run.py`):
+- **The `hermit_superset` tier**, declared before the control: Konclude under-reports data entailments (covers, counting, empty ranges). Where HermiT's answer strictly contains Konclude's, rustdl is also scored against HermiT.
+  - These cases stay `peer-disagree` and are reported separately.
+  - Every finding there is adjudicated by hand before it counts.
+- **Report columns:** `tiers_by_stratum` (scored, certified, certified without split risk), `classify_exposed_miss_reasons`, `certificate_conflicts` and `hermit_superset`.
+- **`detect` counts a promotion**: a miss the control exposes but the mutant certifies (MD1). Before, it compared (kind, witness) only and missed this. It also lists every detecting case, not only the 20-case sample.
+
+**Mutants** (`mutants/MD1.patch` … `MD4.patch`, base d8229918):
+- MD1: `data_case_split_risk` always false (certifies the #589 misses);
+- MD2: `OrdRange::subset` and `FloatRange::subset` ignore bound openness (false DKey edges);
+- MD3: `IntInterval::capacity` one too small (false unsat under counting);
+- MD4: `decimal_as_int` always `None` (a whole decimal never equals an integer).
+
+## Signed-zero fuzz (profile `data_zero`, `run.py run --realize --sat`)
+
+Built after #590 (#640), which made rustdl follow OWL 2 (Structural Specification §4.2): a literal value is read by **identity**, where `-0.0` and `0.0` are distinct, and a facet by **equality**, where `[0, 0]` holds both. **The peers depart from it**, and measured on one probe per motif (`ZERO_MOTIFS` × ent/ctl × float/double × zero sign; 64 files):
+- HermiT reads `xsd:double` against the spec: a `{0.0, -0.0}` enumeration counts as one value, `Functional` with both zeros is consistent, and the `[0, 0]` cover is missed. On `xsd:float` it follows the spec.
+- Konclude collapses the zeros: it derives `hasValue(-0) ⊑ hasValue(+0)`, and misses counting, `Functional` and the disjoint-property clash.
+
+So two agreeing peers can be wrong, and this profile is scored by the spec.
+
+**The profile** (`gen.py`, `ZeroCase`, its own RNG stream; `data_range` is byte-identical):
+- **Pools:** double and float pools carry `-1.0, -0.0, 0.0, 1.0, 1.5`. In about half the cases (`# zero-noise: no`) the random part uses the plain pools, so the motif is the only zero source.
+- **One zero motif per case** (`# motif: <shape>/<ent|ctl>/<float|double>/<zero>`) on a fresh property `m` (and `m2`) and fresh classes `P`, `Q`, which no random axiom mentions:
+  - `z_points`: distinct points;
+  - `z_facet`: a point against a facet with a zero bound;
+  - `z_oneof_facet`: a one-member enumeration against a facet with a zero bound;
+  - `z_cover`: the two points cover `[0, 0]`;
+  - `z_func`: Functional with both zeros;
+  - `z_count`: counting `{0, -0}` or `[0, 0]`;
+  - `z_count_mixed`: `≥n d.[-1, 0] ⊓ ∀d.[0, 1]`;
+  - `z_disjprop`: disjoint properties carrying one zero each.
+
+  `ent` carries the spec consequence in `ZERO_SPEC`, and `ctl` does not. Facet bounds are drawn with either zero sign.
+
+**The spec stream** (`run.py`: `score_spec`, `spec_owned`):
+- **Scored whatever the peer verdict**, with one residual: on a `ctl` case where the peers disagree or fail, an inconsistency rustdl reports from the random part is judged only by rustdl's own motif-free recheck. If that recheck is wrong the same way, a false inconsistency there stays peer-disagree with no finding. Where the peers agree, the peer-scored consistency FP still catches it, since a `ctl` case's KB is never owned by the spec stream. Arms run even on peer-disagree and peer-fail cases.
+- **Every arm that answers the consequence is judged:** classify and `--saturation-only` the consequence itself, `consistent` and `realize` inconsistency, `sat` P unsat. A `ctl` consequence rustdl derives is a `spec-FP`. When it comes from an inconsistent KB, it counts unless the case without its motif axioms is explicitly consistent: false (the recheck fails closed: a failed, timed-out or malformed recheck, or an absent field, counts the spec-FP; it is recorded).
+- **A missed `ent` consequence** is a `spec-MISSED`: a finding only when certified (or under the `consistent --json` gate), and exposed otherwise. `--saturation-only` misses are not scored.
+- **It replaces a peer-scored finding only on the same arm and the exact spec witness** (`P|Q`, `P` or `KB`), and only when both peers call the KB consistent. The KB is replaced only for an `ent` KB-level motif. `spec.overrode_peer_findings` lists where it did.
+- **The inverse of #640's gate:** a case with a `-0` **value** or a `[0, 0]` facet that is certified is listed in `zero_certificate_conflicts`. A `-0` facet *bound* does not count, since facets compare by equality.
+
+**Mutants** (`mutants/MZ*.patch`, base 460ebf70):
+- MZ1: `PointMultiplicity` counts the zero point once.
+- MZ2a: `key_subset` is sign-blind.
+- MZ2b: `key_disjoint` is sign-blind. Its detections can only be exposed: every case it touches has a `-0`, so #640 withholds the guarantee.
+- MZ3: the `DisjointDataProperties` literal keys collapse the sign.
+- MZ5: `has_signed_zero_split` is always false. Declared criterion: a new `zero_certificate_conflicts` case, since every answer it certifies is right.
+
+## Data-counting fuzz (profile `data_count`, `run.py run --realize --sat`)
+
+Built after #645 (#647), which counts an unqualified `≥n d` against `d`'s filters and treats one value demanded on both members of a `DisjointDataProperties` pair as a clash. One motif per case (`gen.py`, `CountCase`, its own RNG stream), on fresh `P`, `Q`, `A`, `B` and `m`, `m1`, `m2`, `p`, none of which a random axiom mentions. The header is `# motif: <shape>/<form>/<ent|ctl>`:
+- **Unqualified counts:** `c_unq_range`, `c_unq_neg` and `c_unq_abox` (`≥n m`, `¬≤k m`, `a : ≥n m` against a boolean, integer, string or float range).
+- **Disjoint data properties:** `c_disj_shared`, `c_disj_range`, `c_disj_abox` and `c_disj_multi` (shared values; `{1,2}` on both members is the control).
+- **Pigeonhole:** `c_pigeon` and `c_pigeon_exact`.
+- **#647's documented residuals:** `c_r_intdec`, `c_r_ptenum`, `c_r_zero`, `c_r_lang`, `c_r_super` and `c_r_indirect`, with ABox forms of pigeon, lang and super.
+- **Cross-datatype enumerations** (#650): `c_xdt`, five TBox forms plus an ABox form.
+- **Qualified counts whose filler misses the range** (#651): `c_qdisj`, forms q1–q3.
+
+`ent` carries `count_spec(shape, form)`, either P unsat or an inconsistent KB; `ctl` does not. Every label was checked on 125 probes, and HermiT agrees with all of them.
+
+**Scoring** uses the spec stream from `data_zero`, generalised through `zero_motif`:
+- **Never owns an FP:** HermiT follows the spec on counting, so a peer-scored FP is never owned in this profile.
+- **Label conflicts:** `label_conflicts` lists cases where two agreeing peers, calling the KB consistent, contradict a label. It must be empty.
+- **Known residuals** (`COUNT_KNOWN`) are scoped by (shape, form, arm). Only a miss on a documented arm is tagged `known: #NNN`: on the motif's own witness, or any miss of an inconsistency motif. A false positive never is. The tier is kept, so `detect` still sees a promotion.
+  - A case with only known misses is bucketed `known`. A known miss promoted to certified stays in `known`, so compare `known.<tag>.certified_cases` (and `detect`), not the bucket. `run.py retag` recomputes tags and buckets from stored records.
+  - Tags apply only to `ent` motifs: on an inconsistency motif every miss on a listed arm, and on a TBox motif only misses whose witness is made of motif classes.
+  - The report gives, per tag: cases, certified cases, hits by arm and tier, and the certifiable denominator. Those counts are what a fix must drive to zero, and the tagged cases are its regression control.
+
+**Mutants** (`mutants/MC*.patch`, base 0c57c710): MC1, MC2a/b, MC3a/b, MC4, MC5, MC6 and MC8. Their headers say what each breaks. MC2a/b and MC8 can only be detected as exposed misses: a disjoint pair sets `data_case_split_risk`, and MC8 makes classify trust the wedge.
 
 ## Stop rule
 

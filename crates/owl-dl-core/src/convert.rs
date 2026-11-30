@@ -187,13 +187,38 @@ fn tagged_float_dkey_iri(tag: &str, range: FloatRange) -> String {
 /// Bounds are f64 representations of f32 values (exact by construction
 /// since every f32 is an exact f64); same-f32 lexicals map to the same
 /// bit pattern.
+///
+/// Only ever called with a FACET range (a datatype restriction or the
+/// `DataIntersectionOf` fold), so it writes [`FloatRange::facet_key`] (#590); a
+/// literal point goes through [`lower_float_data_to_some`] with its exact bits.
 fn float_dkey_iri(range: FloatRange) -> String {
-    tagged_float_dkey_iri(DKEY_FLOAT_TAG, range)
+    tagged_float_dkey_iri(DKEY_FLOAT_TAG, range.facet_key())
 }
 
 /// Build the deterministic `xsd:double` (`db:`) `DKey` IRI.
+/// A facet range only, as [`float_dkey_iri`].
 fn double_dkey_iri(range: FloatRange) -> String {
-    tagged_float_dkey_iri(DKEY_DOUBLE_TAG, range)
+    tagged_float_dkey_iri(DKEY_DOUBLE_TAG, range.facet_key())
+}
+
+/// #590: whether the ontology's `DKey` vocabulary tells the two zeros apart: a
+/// `-0` float/double value (a literal point or an enumeration member) or the
+/// degenerate facet range `[0, 0]`, which holds both. Reasoning with these is sound
+/// but not complete: `C ⊑ ∃d.[0, 0]` with `hasValue(+0) ⊑ E` and `hasValue(-0) ⊑ E`
+/// entails `C ⊑ E` by a case split no engine path performs. The fragment gate reads
+/// this to withhold the completeness guarantee. No ORE file has one.
+#[must_use]
+pub fn has_signed_zero_split(internal: &InternalOntology) -> bool {
+    let neg_zero = |v: f64| v.to_bits() == (-0.0f64).to_bits();
+    internal.vocabulary.classes().any(|(_, iri)| {
+        let range = parse_float_dkey_iri(iri).or_else(|| parse_double_dkey_iri(iri));
+        if let Some(r) = range {
+            return r.min.is_some_and(neg_zero) || r.max.is_some_and(neg_zero);
+        }
+        parse_float_oneof_iri(iri)
+            .or_else(|| parse_double_oneof_iri(iri))
+            .is_some_and(|set| set.iter().any(|v| neg_zero(v.0)))
+    })
 }
 
 /// Whether `iri` is a synthetic `DKey` class IRI (any datatype bucket).
@@ -831,11 +856,15 @@ fn parse_float_oneof_iri(
         if !v.is_finite() {
             return None;
         }
-        Some(crate::data_axioms::OrdF64::new(v))
+        // #590: sign-exact (identity), as `parse_xsd_float_oneof` built it.
+        Some(crate::data_axioms::OrdF64(v))
     })
 }
 
-/// Public decoder for a FLOAT-ONEOF `DKey` IRI.
+/// Public decoder for a FLOAT-ONEOF `DKey` IRI. Members are sign-exact (#590): the
+/// concrete-domain bridge counts enumeration values by identity, so `{+0, -0}` holds
+/// two values, as OWL 2 §4.2 requires. The enumeration buckets are counted apart
+/// from the interval buckets, so the `total_cmp` order never meets an interval bound.
 #[must_use]
 pub fn decode_float_oneof_dkey(
     iri: &str,
@@ -862,11 +891,12 @@ fn parse_double_oneof_iri(
         if !v.is_finite() {
             return None;
         }
-        Some(crate::data_axioms::OrdF64::new(v))
+        Some(crate::data_axioms::OrdF64(v))
     })
 }
 
-/// Public decoder for a DOUBLE-ONEOF `DKey` IRI.
+/// Public decoder for a DOUBLE-ONEOF `DKey` IRI; sign-exact, as
+/// [`decode_float_oneof_dkey`].
 #[must_use]
 pub fn decode_double_oneof_dkey(
     iri: &str,
@@ -1069,6 +1099,16 @@ fn data_range_dkey<A: ForIRI>(
         let role = Role::named(vocab.intern_role(dp_iri));
         let plain = vocab.intern_class(&plain_dkey_iri());
         return Some((role, pool.atomic(plain)));
+    }
+    // #635 review: crossing integer facets (`[≥ 2.5, ≤ 2.7]` is `[3, 2]`, or
+    // `[≥ 3, ≤ 2]`) describe NO value. `∃d.⊥` says exactly that, so a class
+    // demanding such a value is unsat; a `DKey` for the empty range had no edges and
+    // missed it with the guarantee set.
+    if let Some(r) = crate::data_axioms::parse_integer_range(dr)
+        && r.is_empty()
+    {
+        let role = Role::named(vocab.intern_role(dp_iri));
+        return Some((role, pool.bot()));
     }
     let iri = if let Some(r) = crate::data_axioms::parse_integer_range(dr) {
         dkey_iri(r)
@@ -4008,13 +4048,14 @@ fn decompose_long_chains(out: &mut InternalOntology) {
 /// the number of distinct integer ranges (small in practice — bounded
 /// by the count of distinct facet/value combinations in the ontology).
 fn seed_dkey_subsumptions(out: &mut InternalOntology) {
+    // #589: the edges this pass seeds start here; the split-risk count reads only those.
+    let seeded_from = out.axioms.len();
     // Bucket DKeys BY DATATYPE so edges are seeded WITHIN a bucket. The one
     // cross-bucket edge is integer range ⊑ decimal range
     // (`seed_int_within_decimal`, #180): the integer value space IS a subset
-    // of the decimal one. Every other pair of buckets stays unrelated, which
-    // is either exact (float/double vs decimal/integer are disjoint value
-    // spaces) or a deliberate under-approximation (e.g. integer/decimal
-    // enumerations, a whole-number decimal inside an integer range).
+    // of the decimal one. No other `⊑` edge crosses buckets; float/double vs
+    // decimal/integer are disjoint value spaces, and that disjointness is seeded
+    // below (#86) for range and enumeration keys alike (#650).
     // The decoders are pairwise mutually exclusive on IRIs (the
     // `parser_matrix_*` canaries pin this), so a given `DKey` IRI lands in
     // exactly one bucket.
@@ -4123,8 +4164,9 @@ fn seed_dkey_subsumptions(out: &mut InternalOntology) {
     // since equal ranges share one ClassId). Integer/float ranges are
     // `Copy`; the ordered ranges compare by reference.
     seed_bucket(out, &int_dkeys, IntSet::subset);
-    seed_bucket(out, &float_dkeys, |a, b| a.subset(*b));
-    seed_bucket(out, &double_dkeys, |a, b| a.subset(*b));
+    // #590: signed-zero identity for the literal zero points.
+    seed_bucket(out, &float_dkeys, |a, b| a.key_subset(*b));
+    seed_bucket(out, &double_dkeys, |a, b| a.key_subset(*b));
     seed_bucket(out, &dec_dkeys, OrdRange::subset);
     seed_bucket(out, &date_dkeys, OrdRange::subset);
     seed_bucket(out, &dt_dkeys, OrdRange::subset);
@@ -4195,8 +4237,9 @@ fn seed_dkey_subsumptions(out: &mut InternalOntology) {
     // property MERGE clash (`∃p.DKey(v1) ⊓ ∃p.DKey(v2)` at one node, v1≠v2).
     // `disjoint` is conservative (true only when no value is shared), so a
     // wrong "disjoint" — which would spuriously make a class ⊥ = FP — cannot
-    // arise from overlapping ranges. Same datatype bucketing: int / float /
-    // double / decimal / date / dateTime / string never cross-seed.
+    // arise from overlapping ranges. These are within-bucket; the cross-bucket
+    // disjointness (float / double / the `owl:real` family, range and enumeration
+    // keys) is seeded below by #86 / #650, and the datatype families after it.
     //
     // BOUNDED (2026-07-20, `RUSTDL_BOUNDED_DKEY_DISJOINT`, default ON): the
     // unconditional all-pairs seeding is O(k²) in the number of distinct data
@@ -4218,8 +4261,8 @@ fn seed_dkey_subsumptions(out: &mut InternalOntology) {
     // Spec: docs/superpowers/specs/2026-07-20-dkey-disjointness-bounded-seeding-spec.md
     let comp = bounded_components.as_ref();
     seed_disjoint_bucket(out, &int_dkeys, IntSet::disjoint, comp);
-    seed_disjoint_bucket(out, &float_dkeys, |a, b| a.disjoint(*b), comp);
-    seed_disjoint_bucket(out, &double_dkeys, |a, b| a.disjoint(*b), comp);
+    seed_disjoint_bucket(out, &float_dkeys, |a, b| a.key_disjoint(*b), comp);
+    seed_disjoint_bucket(out, &double_dkeys, |a, b| a.key_disjoint(*b), comp);
     seed_disjoint_bucket(out, &dec_dkeys, OrdRange::disjoint, comp);
     seed_disjoint_bucket(out, &date_dkeys, OrdRange::disjoint, comp);
     seed_disjoint_bucket(out, &dt_dkeys, OrdRange::disjoint, comp);
@@ -4244,11 +4287,39 @@ fn seed_dkey_subsumptions(out: &mut InternalOntology) {
     // and turn this MISS into a false UNSAT, in the one subsystem that has
     // already shipped an FP for months. Guarded by
     // `integer_value_in_decimal_range_is_consistent`.
+    // #650: the enumeration keys, for the cross-datatype disjointness passes below (the
+    // numeric cross pairs, the families, `rdf:PlainLiteral`). The within-space passes
+    // (`seed_disjoint_bucket`, `seed_range_oneof_disjoint`, the #247 integer/decimal pairs)
+    // still read the seeding buckets, which that flag leaves empty: a known limitation
+    // (`docs/known-limitations/dkey-numeric-buckets-are-not-disjoint.md`). Collected even when
+    // `RUSTDL_DKEY_ONEOF_SEED=0` leaves the seeding buckets empty: that flag turns off the
+    // enumeration `⊑` seeding, not these clashes, which the value spaces force. Without
+    // them a `DataOneOf("1.0"^^xsd:float)` range against `hasValue(d, "1.0"^^xsd:double)`
+    // (`HermiT`: unsatisfiable) read satisfiable and certified.
+    let (int_o, float_o, double_o, dec_o, dt_o) = if oneof_seed {
+        (
+            key_ids(&int_oneof_dkeys),
+            key_ids(&float_oneof_dkeys),
+            key_ids(&double_oneof_dkeys),
+            key_ids(&dec_oneof_dkeys),
+            key_ids(&dt_oneof_dkeys),
+        )
+    } else {
+        (
+            key_ids(&collect_oneof_dkeys(out, true, parse_int_oneof_iri)),
+            key_ids(&collect_oneof_dkeys(out, true, parse_float_oneof_iri)),
+            key_ids(&collect_oneof_dkeys(out, true, parse_double_oneof_iri)),
+            key_ids(&collect_oneof_dkeys(out, true, parse_decimal_oneof_iri)),
+            key_ids(&collect_oneof_dkeys(out, true, parse_datetime_oneof_iri)),
+        )
+    };
     if dkey_cross_bucket_disjoint_enabled() {
-        let ints: Vec<ClassId> = int_dkeys.iter().map(|(c, _)| *c).collect();
-        let floats: Vec<ClassId> = float_dkeys.iter().map(|(c, _)| *c).collect();
-        let doubles: Vec<ClassId> = double_dkeys.iter().map(|(c, _)| *c).collect();
-        let decs: Vec<ClassId> = dec_dkeys.iter().map(|(c, _)| *c).collect();
+        // #650: range and enumeration keys of each numeric datatype alike.
+        let with = |range: &[ClassId], oneof: Vec<ClassId>| [range.to_vec(), oneof].concat();
+        let ints = with(&key_ids(&int_dkeys), int_o.clone());
+        let floats = with(&key_ids(&float_dkeys), float_o.clone());
+        let doubles = with(&key_ids(&double_dkeys), double_o.clone());
+        let decs = with(&key_ids(&dec_dkeys), dec_o.clone());
         // IEEE floats are disjoint from each other and from the exact numerics.
         seed_cross_bucket_disjoint(out, &floats, &doubles, comp);
         seed_cross_bucket_disjoint(out, &floats, &decs, comp);
@@ -4290,10 +4361,10 @@ fn seed_dkey_subsumptions(out: &mut InternalOntology) {
         numeric.extend(float_dkeys.iter().map(|(c, _)| *c));
         numeric.extend(double_dkeys.iter().map(|(c, _)| *c));
         numeric.extend(dec_dkeys.iter().map(|(c, _)| *c));
-        numeric.extend(int_oneof_dkeys.iter().map(|(c, _)| *c));
-        numeric.extend(float_oneof_dkeys.iter().map(|(c, _)| *c));
-        numeric.extend(double_oneof_dkeys.iter().map(|(c, _)| *c));
-        numeric.extend(dec_oneof_dkeys.iter().map(|(c, _)| *c));
+        numeric.extend(&int_o);
+        numeric.extend(&float_o);
+        numeric.extend(&double_o);
+        numeric.extend(&dec_o);
         let string: Vec<ClassId> = str_dkeys.iter().map(|(c, _)| *c).collect();
         // Language-tagged VALUES only. A bare `rdf:langString` range (the `Top` key) is
         // left out: HermiT and Konclude both read it OWL-2-style as containing plain
@@ -4306,7 +4377,7 @@ fn seed_dkey_subsumptions(out: &mut InternalOntology) {
             .map(|(c, _)| *c)
             .collect();
         let mut datetime: Vec<ClassId> = dt_dkeys.iter().map(|(c, _)| *c).collect();
-        datetime.extend(dt_oneof_dkeys.iter().map(|(c, _)| *c));
+        datetime.extend(&dt_o);
         // #314: `xsd:boolean` and `xsd:anyURI` reuse the `StrSet` encoding but are
         // their own families. Unlike bare `rdf:langString`, a bare `xsd:anyURI`
         // range is disjoint from plain strings for `HermiT` too, so no key is left out.
@@ -4413,14 +4484,14 @@ fn seed_dkey_subsumptions(out: &mut InternalOntology) {
         out,
         &float_dkeys,
         &float_oneof_dkeys,
-        |r: &FloatRange, v: &crate::data_axioms::OrdF64| r.contains(v.0),
+        float_range_holds_member,
         comp,
     );
     seed_range_oneof_disjoint(
         out,
         &double_dkeys,
         &double_oneof_dkeys,
-        |r: &FloatRange, v: &crate::data_axioms::OrdF64| r.contains(v.0),
+        float_range_holds_member,
         comp,
     );
     seed_range_oneof_disjoint(out, &dec_dkeys, &dec_oneof_dkeys, OrdRange::contains, comp);
@@ -4432,6 +4503,53 @@ fn seed_dkey_subsumptions(out: &mut InternalOntology) {
         comp,
     );
     seed_range_oneof_disjoint(out, &dt_dkeys, &dt_oneof_dkeys, OrdRange::contains, comp);
+    // #556 — the SUBSUMPTION half of #42 item 2. Only disjointness was seeded across
+    // the range and enumeration buckets of one datatype, so `∃d.{1}` (the `io:`
+    // bucket) never met `¬∃d.[1,1]` (a `NegativeDataPropertyAssertion`, which lands
+    // in the range bucket): `a : ∃d.{1}`, `¬d(a, 1)` read consistent on every path.
+    // HermiT and Konclude both say inconsistent.
+    seed_range_oneof_subsumptions(
+        out,
+        &int_dkeys,
+        &int_oneof_dkeys,
+        |r: &IntSet, v: &i64| r.contains(*v),
+        |r: &IntSet, cap| enumerate_int_set(r, cap),
+    );
+    seed_range_oneof_subsumptions(
+        out,
+        &float_dkeys,
+        &float_oneof_dkeys,
+        float_range_holds_member,
+        float_range_point_value,
+    );
+    seed_range_oneof_subsumptions(
+        out,
+        &double_dkeys,
+        &double_oneof_dkeys,
+        float_range_holds_member,
+        float_range_point_value,
+    );
+    seed_range_oneof_subsumptions(
+        out,
+        &dec_dkeys,
+        &dec_oneof_dkeys,
+        OrdRange::contains,
+        ord_range_point,
+    );
+    seed_range_oneof_subsumptions(
+        out,
+        &date_dkeys,
+        &date_oneof_dkeys,
+        OrdRange::contains,
+        ord_range_point,
+    );
+    seed_range_oneof_subsumptions(
+        out,
+        &dt_dkeys,
+        &dt_oneof_dkeys,
+        OrdRange::contains,
+        ord_range_point,
+    );
     // #247: integer/decimal disjointness, per pair of values. Never blanket: the
     // integer value space is INSIDE the decimal one (see the #86 note above).
     if int_dec_cross {
@@ -4443,6 +4561,1323 @@ fn seed_dkey_subsumptions(out: &mut InternalOntology) {
             &dec_oneof_dkeys,
             comp,
         );
+    }
+    // #589: after every `⊑` edge is seeded, count the keys that may need a case split.
+    // The enumeration keys are collected for it even when `RUSTDL_DKEY_ONEOF_SEED=0`
+    // left the seeding buckets empty: with no edges at all, they need the flag most.
+    let plain = plain_key.into_iter().collect::<Vec<_>>();
+    let all_oneofs = (!oneof_seed).then(|| {
+        (
+            collect_oneof_dkeys(out, true, parse_int_oneof_iri),
+            collect_oneof_dkeys(out, true, parse_float_oneof_iri),
+            collect_oneof_dkeys(out, true, parse_double_oneof_iri),
+            collect_oneof_dkeys(out, true, parse_decimal_oneof_iri),
+            collect_oneof_dkeys(out, true, parse_date_oneof_iri),
+            collect_oneof_dkeys(out, true, parse_datetime_oneof_iri),
+        )
+    });
+    let (int_o, float_o, double_o, dec_o, date_o, dt_o) = match &all_oneofs {
+        Some((io, fo, dbo, deo, dao, dto)) => {
+            (&io[..], &fo[..], &dbo[..], &deo[..], &dao[..], &dto[..])
+        }
+        None => (
+            &int_oneof_dkeys[..],
+            &float_oneof_dkeys[..],
+            &double_oneof_dkeys[..],
+            &dec_oneof_dkeys[..],
+            &date_oneof_dkeys[..],
+            &dt_oneof_dkeys[..],
+        ),
+    };
+    out.dkey_split_risk_keys = count_dkey_split_risks(
+        out,
+        seeded_from,
+        &SplitBuckets {
+            int: &int_dkeys,
+            int_oneof: int_o,
+            dec: &dec_dkeys,
+            dec_oneof: dec_o,
+            float: &float_dkeys,
+            float_oneof: float_o,
+            double: &double_dkeys,
+            double_oneof: double_o,
+            date: &date_dkeys,
+            date_oneof: date_o,
+            dt: &dt_dkeys,
+            dt_oneof: dt_o,
+            str: &str_dkeys,
+            lang: &lang_dkeys,
+            bool: &bool_dkeys,
+            uri: &uri_dkeys,
+            plain: &plain,
+        },
+    );
+}
+
+/// #589: whether some data key of `out` may need reasoning by cases that no engine
+/// does (`InternalOntology::dkey_split_risk_keys` is non-zero): a key that is not a
+/// single value meets another key of its value space without a seeded `⊑` edge into it.
+/// The engines treat data keys as atoms, so an entailment that needs the value-level
+/// split (`∃d.{1,2}`, `hasValue(d,1) ⊑ E`, `hasValue(d,2) ⊑ E` ⟹ `∃d.{1,2} ⊑ E`) is
+/// missed, while the pure-EL gate would certify the closure complete. Every surface
+/// that reports `dropped` voids its completeness claim on it. Since #589 D a key counts
+/// only on a property group where a split can matter (see `SplitRelevance`): a value not
+/// fixed to a literal with a negative read, a broadcast, a merge or counting, or a literal
+/// whose membership no told edge decides.
+#[must_use]
+pub fn data_case_split_risk(out: &InternalOntology) -> bool {
+    out.dkey_split_risk_keys > 0 || disjoint_data_value_risk(out) || uncounted_filter_risk(out)
+}
+
+/// #651: a data filter the main tableau cannot count against (a `plain:` or `lang:`
+/// key, which have no counting range, or the complement of a data range) on a role
+/// that also carries a qualified count (`≥n r.K` with `n ≥ 1`, or `¬≤k r.K`).
+/// `Range(d, rdf:PlainLiteral)` with `≥2 d.{1, 2}` is inconsistent (`HermiT`), and
+/// nothing refutes it: the count creates no successor and the filter is no bucket.
+/// The reverse counts too: a count over an uncounted key (`≥2 d.{"a"@en, "b"@en}`) on a
+/// role with any data filter. A role is filtered when it or a super-role carries the
+/// filter.
+fn uncounted_filter_risk(out: &InternalOntology) -> bool {
+    use crate::ir::RoleId;
+    use std::collections::HashSet;
+    let key_iri = |c: ConceptId| match out.concepts.get(c) {
+        ConceptExpr::Atomic(id) => Some(out.vocabulary.class_iri(*id)),
+        _ => None,
+    };
+    let uncounted = |f: ConceptId| match out.concepts.get(f) {
+        ConceptExpr::Not(inner) => key_iri(*inner).is_some_and(is_dkey_iri),
+        ConceptExpr::Atomic(_) => key_iri(f)
+            .is_some_and(|iri| iri == plain_dkey_iri() || parse_lang_dkey_iri(iri).is_some()),
+        _ => false,
+    };
+    let mut filtered: HashSet<RoleId> = HashSet::new();
+    for e in out.concepts.iter_exprs() {
+        if let ConceptExpr::All(Role::Named(r), f) = e
+            && uncounted(*f)
+        {
+            filtered.insert(*r);
+        }
+    }
+    for ax in &out.axioms {
+        if let Axiom::ObjectPropertyRange {
+            role: Role::Named(r),
+            range,
+        } = ax
+            && uncounted(*range)
+        {
+            filtered.insert(*r);
+        }
+    }
+    loop {
+        let before = filtered.len();
+        for ax in &out.axioms {
+            if let Axiom::SubObjectPropertyOf {
+                sub: SubRolePath::Role(Role::Named(q)),
+                sup: Role::Named(p),
+            } = ax
+                && filtered.contains(p)
+            {
+                filtered.insert(*q);
+            }
+        }
+        if filtered.len() == before {
+            break;
+        }
+    }
+    let is_key = |f: ConceptId| key_iri(f).is_some_and(is_dkey_iri);
+    let counted = |r: &RoleId, f: &ConceptId| filtered.contains(r) && is_key(*f);
+    // The reverse: a count over an uncounted key (`≥2 d.{"a"@en, "b"@en}`) on a role
+    // with any data filter (`Range(d, xsd:string)`); the count is no bucket either.
+    let any_filtered = |r: &RoleId| {
+        filtered.contains(r)
+            || out.concepts.iter_exprs().any(|e| {
+                matches!(e, ConceptExpr::All(Role::Named(x), f) if x == r && is_key(*f))
+            })
+            || out.axioms.iter().any(|ax| {
+                matches!(ax, Axiom::ObjectPropertyRange { role: Role::Named(x), range } if x == r && is_key(*range))
+            })
+    };
+    let demand = |r: &RoleId, f: &ConceptId| counted(r, f) || (uncounted(*f) && any_filtered(r));
+    out.concepts.iter_exprs().any(|e| match e {
+        ConceptExpr::Min(n, Role::Named(r), f) => *n >= 1 && demand(r, f),
+        ConceptExpr::Not(inner) => matches!(out.concepts.get(*inner),
+            ConceptExpr::Max(_, Role::Named(r), f) if demand(r, f)),
+        _ => false,
+    })
+}
+
+/// #645: a `DisjointDataProperties` (lowered to `DisjointObjectProperties`) over data
+/// roles. The main tableau decides a shared SINGLE value of one bucket on such a pair,
+/// but not a pigeonhole (`≥2 d.{1,2}` or `≥2 d` over booleans beside `∃e`), a value
+/// compared across buckets (integer `1` vs decimal `1.0`, an IEEE point vs an
+/// enumeration), a language-tagged value (no counting range), the IEEE zero point
+/// (two values since #590), or a filter that reaches a member through another
+/// super-property. Any such pair therefore sets the case-split signal: a negative
+/// answer about it ("satisfiable", "consistent") may be wrong. A role counts as a data
+/// role when the property hierarchy connects it, up or down, to a role carrying a
+/// `DKey`, so `d1 ⊑ d`, `d1 ⊑ p`, `Range(p, {1})` makes `d` one.
+fn disjoint_data_value_risk(out: &InternalOntology) -> bool {
+    use crate::ir::RoleId;
+    use std::collections::HashSet;
+    let groups: Vec<&Vec<Role>> = out
+        .axioms
+        .iter()
+        .filter_map(|ax| match ax {
+            Axiom::DisjointObjectProperties(rs) => Some(rs),
+            _ => None,
+        })
+        .collect();
+    if groups.is_empty() {
+        return false;
+    }
+    let is_key = |c: ConceptId| {
+        matches!(out.concepts.get(c), ConceptExpr::Atomic(id)
+            if is_dkey_iri(out.vocabulary.class_iri(*id)))
+    };
+    let mut data: HashSet<RoleId> = HashSet::new();
+    for e in out.concepts.iter_exprs() {
+        if let ConceptExpr::Some(Role::Named(r), f)
+        | ConceptExpr::All(Role::Named(r), f)
+        | ConceptExpr::Min(_, Role::Named(r), f)
+        | ConceptExpr::Max(_, Role::Named(r), f) = e
+            && is_key(*f)
+        {
+            data.insert(*r);
+        }
+    }
+    for ax in &out.axioms {
+        if let Axiom::ObjectPropertyRange {
+            role: Role::Named(r),
+            range,
+        } = ax
+            && is_key(*range)
+        {
+            data.insert(*r);
+        }
+    }
+    if data.is_empty() {
+        return false;
+    }
+    // Close over the property hierarchy in both directions.
+    loop {
+        let before = data.len();
+        for ax in &out.axioms {
+            match ax {
+                Axiom::SubObjectPropertyOf {
+                    sub: SubRolePath::Role(Role::Named(q)),
+                    sup: Role::Named(p),
+                } if data.contains(q) || data.contains(p) => {
+                    data.insert(*q);
+                    data.insert(*p);
+                }
+                Axiom::EquivalentObjectProperties(rs)
+                    if rs
+                        .iter()
+                        .any(|r| matches!(r, Role::Named(x) if data.contains(x))) =>
+                {
+                    for r in rs {
+                        if let Role::Named(x) = r {
+                            data.insert(*x);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        if data.len() == before {
+            break;
+        }
+    }
+    groups.iter().any(|rs| {
+        rs.iter()
+            .filter(|r| matches!(r, Role::Named(x) if data.contains(x)))
+            .count()
+            >= 2
+    })
+}
+
+/// #589: the typed `DKey` buckets of one ontology, as `seed_dkey_subsumptions` built them.
+struct SplitBuckets<'a> {
+    int: &'a [(ClassId, IntSet)],
+    int_oneof: &'a [(ClassId, std::collections::BTreeSet<i64>)],
+    dec: &'a [(ClassId, OrdRange<Decimal>)],
+    dec_oneof: &'a [(ClassId, std::collections::BTreeSet<Decimal>)],
+    float: &'a [(ClassId, FloatRange)],
+    float_oneof: &'a [(
+        ClassId,
+        std::collections::BTreeSet<crate::data_axioms::OrdF64>,
+    )],
+    double: &'a [(ClassId, FloatRange)],
+    double_oneof: &'a [(
+        ClassId,
+        std::collections::BTreeSet<crate::data_axioms::OrdF64>,
+    )],
+    date: &'a [(ClassId, OrdRange<DateKey>)],
+    date_oneof: &'a [(ClassId, std::collections::BTreeSet<DateKey>)],
+    dt: &'a [(ClassId, OrdRange<DateTimeKey>)],
+    dt_oneof: &'a [(ClassId, std::collections::BTreeSet<DateTimeKey>)],
+    str: &'a [(ClassId, StrSet)],
+    lang: &'a [(ClassId, LangSet)],
+    bool: &'a [(ClassId, StrSet)],
+    uri: &'a [(ClassId, StrSet)],
+    plain: &'a [ClassId],
+}
+
+/// #589: one key of a value space, as the split-risk detector sees it.
+enum SplitKey<'a> {
+    Int(&'a IntSet),
+    IntPts(&'a std::collections::BTreeSet<i64>),
+    Dec(&'a OrdRange<Decimal>),
+    DecPts(&'a std::collections::BTreeSet<Decimal>),
+    /// The range, and whether it is `xsd:float` (single precision) rather than double.
+    Float(FloatRange, bool),
+    FloatPts(&'a std::collections::BTreeSet<crate::data_axioms::OrdF64>),
+    Date(&'a OrdRange<DateKey>),
+    DatePts(&'a std::collections::BTreeSet<DateKey>),
+    Dt(&'a OrdRange<DateTimeKey>),
+    DtPts(&'a std::collections::BTreeSet<DateTimeKey>),
+    Str(&'a StrSet),
+    Lang(&'a LangSet),
+    /// `rdf:PlainLiteral`: every string and every language-tagged string.
+    Plain,
+}
+
+impl SplitKey<'_> {
+    /// One value exactly. Signed zero by the OWL 2 rules (#590): a literal zero point
+    /// and a sign-exact enumeration member are one value each, while the degenerate
+    /// facet range `[0, 0]` (written `[-0, +0]`) holds both zeros, so it is not a point
+    /// and a key meeting it can be flagged.
+    fn is_point(&self) -> bool {
+        match self {
+            SplitKey::Int(s) => enumerate_int_set(s, 1).is_some_and(|v| v.len() == 1),
+            SplitKey::IntPts(s) => s.len() == 1,
+            SplitKey::Dec(r) => decimal_point(r).is_some(),
+            SplitKey::DecPts(s) => s.len() == 1,
+            SplitKey::Float(r, _) => float_range_point_value(r, 1).is_some(),
+            SplitKey::FloatPts(s) => s.len() == 1,
+            SplitKey::Date(r) => ord_range_point(r, 1).is_some(),
+            SplitKey::DatePts(s) => s.len() == 1,
+            SplitKey::Dt(r) => ord_range_point(r, 1).is_some(),
+            SplitKey::DtPts(s) => s.len() == 1,
+            SplitKey::Str(StrSet::Set(s)) => s.len() == 1,
+            SplitKey::Lang(LangSet::Set(s)) => s.len() == 1,
+            SplitKey::Str(StrSet::Top) | SplitKey::Lang(LangSet::Top) | SplitKey::Plain => false,
+        }
+    }
+
+    /// No value at all: `int[5,1]`, an exclusive `(1,2)`, `decimal(1.0, 1.0]`, or float
+    /// bounds with no representable value strictly between them. Such a key needs no
+    /// split, but the engines treat it as an atom like any other, so `C ⊑ ∃d.int[5,1]`
+    /// leaves `C` satisfiable where it is not: the same certified miss, so it counts.
+    fn is_empty(&self) -> bool {
+        match self {
+            SplitKey::Int(s) => s
+                .ranges()
+                .iter()
+                .all(|r| matches!((r.min, r.max), (Some(lo), Some(hi)) if lo > hi)),
+            SplitKey::IntPts(s) => s.is_empty(),
+            SplitKey::Dec(r) => r.is_empty(),
+            SplitKey::DecPts(s) => s.is_empty(),
+            SplitKey::Float(r, single) => float_range_holds_nothing(*r, *single),
+            SplitKey::FloatPts(s) => s.is_empty(),
+            SplitKey::Date(r) => r.is_empty(),
+            SplitKey::DatePts(s) => s.is_empty(),
+            SplitKey::Dt(r) => r.is_empty(),
+            SplitKey::DtPts(s) => s.is_empty(),
+            SplitKey::Str(StrSet::Set(s)) => s.is_empty(),
+            SplitKey::Lang(LangSet::Set(s)) => s.is_empty(),
+            SplitKey::Str(StrSet::Top) | SplitKey::Lang(LangSet::Top) | SplitKey::Plain => false,
+        }
+    }
+
+    /// Whether the two keys may share a value. `true` wherever it is not decided
+    /// exactly: a wrong `true` only flags one key too many.
+    fn may_meet(&self, other: &Self) -> bool {
+        use SplitKey as K;
+        let int_hull_meets = |s: &IntSet, d: &OrdRange<Decimal>| {
+            s.ranges().iter().any(|r| {
+                let hull = OrdRange {
+                    min: r.min.and_then(int_as_decimal),
+                    min_incl: true,
+                    max: r.max.and_then(int_as_decimal),
+                    max_incl: true,
+                };
+                // An unparseable bound reads as unbounded: wider, so "meets" errs safe.
+                !hull.disjoint(d)
+            })
+        };
+        match (self, other) {
+            (K::Int(a), K::Int(b)) => !a.disjoint(b),
+            (K::Int(a), K::IntPts(p)) | (K::IntPts(p), K::Int(a)) => {
+                p.iter().any(|v| a.contains(*v))
+            }
+            (K::Int(a), K::Dec(d)) | (K::Dec(d), K::Int(a)) => int_hull_meets(a, d),
+            // Exact since #641: a fractional decimal is no integer, a whole one is compared
+            // as an `i128`, and one past `i128` lies beyond every `i64` bound
+            // (`int_set_holds_decimal`). Before, a whole decimal past `i64` counted as
+            // meeting every integer key (Fable review of #639, `pBa`).
+            (K::Int(a), K::DecPts(p)) | (K::DecPts(p), K::Int(a)) => {
+                p.iter().any(|v| int_set_holds_decimal(a, v))
+            }
+            (K::IntPts(a), K::IntPts(b)) => !a.is_disjoint(b),
+            (K::IntPts(a), K::Dec(d)) | (K::Dec(d), K::IntPts(a)) => a
+                .iter()
+                .any(|v| int_as_decimal(*v).is_none_or(|x| d.contains(&x))),
+            (K::IntPts(a), K::DecPts(p)) | (K::DecPts(p), K::IntPts(a)) => a
+                .iter()
+                .any(|v| int_as_decimal(*v).is_none_or(|x| p.contains(&x))),
+            (K::Dec(a), K::Dec(b)) => !a.disjoint(b),
+            (K::Dec(a), K::DecPts(p)) | (K::DecPts(p), K::Dec(a)) => {
+                p.iter().any(|v| a.contains(v))
+            }
+            (K::DecPts(a), K::DecPts(b)) => !a.is_disjoint(b),
+            (K::Float(a, _), K::Float(b, _)) => !a.disjoint(*b),
+            (K::Float(a, _), K::FloatPts(p)) | (K::FloatPts(p), K::Float(a, _)) => {
+                p.iter().any(|v| a.contains(v.0))
+            }
+            (K::FloatPts(a), K::FloatPts(b)) => !a.is_disjoint(b),
+            (K::Date(a), K::Date(b)) => !a.disjoint(b),
+            (K::Date(a), K::DatePts(p)) | (K::DatePts(p), K::Date(a)) => {
+                p.iter().any(|v| a.contains(v))
+            }
+            (K::DatePts(a), K::DatePts(b)) => !a.is_disjoint(b),
+            (K::Dt(a), K::Dt(b)) => !a.disjoint(b),
+            (K::Dt(a), K::DtPts(p)) | (K::DtPts(p), K::Dt(a)) => p.iter().any(|v| a.contains(v)),
+            (K::DtPts(a), K::DtPts(b)) => !a.is_disjoint(b),
+            (K::Str(a), K::Str(b)) => !a.disjoint(b),
+            (K::Lang(a), K::Lang(b)) => !a.disjoint(b),
+            // Undecided pairs (only the plain key here): assume they meet.
+            _ => true,
+        }
+    }
+}
+
+/// #589: an IEEE range with no representable value: crossed bounds, or exclusive bounds
+/// with nothing between them in the type's precision (`float(1.0, 1.0000001)` holds no
+/// `f32`). The bounds of an `xsd:float` range are `f32` values widened to `f64`.
+fn float_range_holds_nothing(r: FloatRange, single: bool) -> bool {
+    if r.is_empty() {
+        return true;
+    }
+    let (Some(lo), Some(hi)) = (r.min, r.max) else {
+        return false;
+    };
+    #[allow(clippy::cast_possible_truncation)]
+    let (lo, hi) = if single {
+        let (l, h) = (lo as f32, hi as f32);
+        (
+            f64::from(if r.min_incl { l } else { l.next_up() }),
+            f64::from(if r.max_incl { h } else { h.next_down() }),
+        )
+    } else {
+        (
+            if r.min_incl { lo } else { lo.next_up() },
+            if r.max_incl { hi } else { hi.next_down() },
+        )
+    };
+    lo > hi
+}
+
+/// #589: count the `DKey` classes that may need reasoning by cases. A key `K` is
+/// counted when it is not a single value and some other key `K'` of the same value
+/// space may meet it while no `K ⊑ K'` edge was seeded. "Seeded", not semantic
+/// inclusion: a true inclusion `seed_dkey_subsumptions` leaves out (#588's zero at an
+/// IEEE bound, ordered ranges finite only as points) is the same gap and must count.
+///
+/// Every miss of #589 and its plan review needs such a pair: a key covered by others
+/// (`∃d.{1,2}`, `hasValue(d,1)`, `hasValue(d,2)`), a range narrowing a filler
+/// (`Range(d, ≥0)`, `∃d.(≤1)`), a boolean or string set against its points, float
+/// neighbours. The pair scans are role-blind and polarity-blind; [`SplitRelevance`]
+/// then keeps only the keys on a role component where a split can matter (#589 D), so a
+/// cover on another property, or ranges against asserted literals, no longer count. It
+/// still over-flags, and it never changes an answer, only the certificate.
+fn count_dkey_split_risks(
+    out: &InternalOntology,
+    seeded_from: usize,
+    b: &SplitBuckets<'_>,
+) -> usize {
+    use SplitKey as K;
+    let ids: std::collections::HashSet<ClassId> = [
+        b.int.iter().map(|(c, _)| *c).collect::<Vec<_>>(),
+        b.int_oneof.iter().map(|(c, _)| *c).collect(),
+        b.dec.iter().map(|(c, _)| *c).collect(),
+        b.dec_oneof.iter().map(|(c, _)| *c).collect(),
+        b.float.iter().map(|(c, _)| *c).collect(),
+        b.float_oneof.iter().map(|(c, _)| *c).collect(),
+        b.double.iter().map(|(c, _)| *c).collect(),
+        b.double_oneof.iter().map(|(c, _)| *c).collect(),
+        b.date.iter().map(|(c, _)| *c).collect(),
+        b.date_oneof.iter().map(|(c, _)| *c).collect(),
+        b.dt.iter().map(|(c, _)| *c).collect(),
+        b.dt_oneof.iter().map(|(c, _)| *c).collect(),
+        b.str.iter().map(|(c, _)| *c).collect(),
+        b.lang.iter().map(|(c, _)| *c).collect(),
+        b.bool.iter().map(|(c, _)| *c).collect(),
+        b.uri.iter().map(|(c, _)| *c).collect(),
+        b.plain.to_vec(),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    // The `DKey ⊑ DKey` edges `seed_dkey_subsumptions` emitted: only its own axioms are
+    // read (an ontology can hold millions of others; `ore_ont_5368` has 18.6 M). A
+    // hand-written edge between synthetic `DKey` IRIs is not a seeded one, so ignoring
+    // it only flags more.
+    let mut told: std::collections::HashSet<(ClassId, ClassId)> = std::collections::HashSet::new();
+    for ax in &out.axioms[seeded_from.min(out.axioms.len())..] {
+        if let Axiom::SubClassOf { sub, sup } = ax
+            && let (ConceptExpr::Atomic(a), ConceptExpr::Atomic(c)) =
+                (out.concepts.get(*sub), out.concepts.get(*sup))
+            && ids.contains(a)
+            && ids.contains(c)
+        {
+            told.insert((*a, *c));
+        }
+    }
+    let mut flagged: std::collections::HashSet<ClassId> = std::collections::HashSet::new();
+    let mut numeric: Vec<(ClassId, K<'_>)> = Vec::new();
+    numeric.extend(b.int.iter().map(|(c, r)| (*c, K::Int(r))));
+    numeric.extend(b.int_oneof.iter().map(|(c, s)| (*c, K::IntPts(s))));
+    numeric.extend(b.dec.iter().map(|(c, r)| (*c, K::Dec(r))));
+    numeric.extend(b.dec_oneof.iter().map(|(c, s)| (*c, K::DecPts(s))));
+    scan_ordered(&numeric, numeric_hull, &told, &mut flagged);
+    for (ranges, oneofs, single) in [
+        (b.float, b.float_oneof, true),
+        (b.double, b.double_oneof, false),
+    ] {
+        let mut space: Vec<(ClassId, K<'_>)> = ranges
+            .iter()
+            .map(|(c, r)| (*c, K::Float(*r, single)))
+            .collect();
+        space.extend(oneofs.iter().map(|(c, s)| (*c, K::FloatPts(s))));
+        scan_ordered(&space, float_hull, &told, &mut flagged);
+    }
+    let mut date: Vec<(ClassId, K<'_>)> = b.date.iter().map(|(c, r)| (*c, K::Date(r))).collect();
+    date.extend(b.date_oneof.iter().map(|(c, s)| (*c, K::DatePts(s))));
+    scan_ordered(&date, date_hull, &told, &mut flagged);
+    let mut dt: Vec<(ClassId, K<'_>)> = b.dt.iter().map(|(c, r)| (*c, K::Dt(r))).collect();
+    dt.extend(b.dt_oneof.iter().map(|(c, s)| (*c, K::DtPts(s))));
+    scan_ordered(&dt, datetime_hull, &told, &mut flagged);
+    // Strings and language-tagged strings, with `rdf:PlainLiteral` over both. A bare
+    // `rdf:langString` (`LangSet::Top`) joins the string space too: `HermiT` and Konclude
+    // read it as holding plain strings (see the family-disjointness note above), and
+    // no `str ⊑ lang` edge is seeded, so `hasValue(d,"a")` against `∃d.rdf:langString`
+    // is a miss relative to them. Undecided `Str`/`Lang` pairs count as meeting.
+    let mut text: Vec<(ClassId, K<'_>)> = b.str.iter().map(|(c, s)| (*c, K::Str(s))).collect();
+    text.extend(b.plain.iter().map(|c| (*c, K::Plain)));
+    text.extend(
+        b.lang
+            .iter()
+            .filter(|(_, s)| matches!(s, LangSet::Top))
+            .map(|(c, s)| (*c, K::Lang(s))),
+    );
+    scan_text(&text, &told, &mut flagged);
+    let mut lang: Vec<(ClassId, K<'_>)> = b.lang.iter().map(|(c, s)| (*c, K::Lang(s))).collect();
+    lang.extend(b.plain.iter().map(|c| (*c, K::Plain)));
+    scan_text(&lang, &told, &mut flagged);
+    for bucket in [b.bool, b.uri] {
+        let space: Vec<(ClassId, K<'_>)> = bucket.iter().map(|(c, s)| (*c, K::Str(s))).collect();
+        scan_text(&space, &told, &mut flagged);
+    }
+    if flagged.is_empty() {
+        return 0;
+    }
+    // D: keep only the flagged keys a split can matter for (`SplitRelevance`). A filter
+    // on the set above, so it never counts a key the scans did not.
+    let keys = split_key_index(b);
+    let relevance = SplitRelevance::build(out, seeded_from, &keys, &told);
+    flagged
+        .iter()
+        .filter(|k| relevance.counts(**k, &keys))
+        .count()
+}
+
+/// #589 D: the value spaces a key's values may lie in, one bit each. Two keys whose sets
+/// share no bit share no value.
+const SP_NUM: u16 = 1;
+const SP_FLOAT: u16 = 1 << 1;
+const SP_DOUBLE: u16 = 1 << 2;
+const SP_DATE: u16 = 1 << 3;
+const SP_DT: u16 = 1 << 4;
+const SP_TEXT: u16 = 1 << 5;
+const SP_LANG: u16 = 1 << 6;
+const SP_BOOL: u16 = 1 << 7;
+const SP_URI: u16 = 1 << 8;
+
+/// #589 D: every bucketed key, with its value spaces and its [`SplitKey`]. A key found in
+/// two buckets (not expected) gets every space and no `SplitKey`, so it reads as meeting
+/// everything, never as a point and never as empty: the safe reading on each use.
+type SplitKeyIndex<'a> = std::collections::HashMap<ClassId, (u16, Option<SplitKey<'a>>)>;
+
+fn split_key_index<'a>(b: &SplitBuckets<'a>) -> SplitKeyIndex<'a> {
+    use SplitKey as K;
+    let mut index: SplitKeyIndex<'a> = std::collections::HashMap::new();
+    let mut put = |c: ClassId, space: u16, key: K<'a>| {
+        index
+            .entry(c)
+            .and_modify(|e| *e = (u16::MAX, None))
+            .or_insert((space, Some(key)));
+    };
+    for (c, r) in b.int {
+        put(*c, SP_NUM, K::Int(r));
+    }
+    for (c, s) in b.int_oneof {
+        put(*c, SP_NUM, K::IntPts(s));
+    }
+    for (c, r) in b.dec {
+        put(*c, SP_NUM, K::Dec(r));
+    }
+    for (c, s) in b.dec_oneof {
+        put(*c, SP_NUM, K::DecPts(s));
+    }
+    for (c, r) in b.float {
+        put(*c, SP_FLOAT, K::Float(*r, true));
+    }
+    for (c, s) in b.float_oneof {
+        put(*c, SP_FLOAT, K::FloatPts(s));
+    }
+    for (c, r) in b.double {
+        put(*c, SP_DOUBLE, K::Float(*r, false));
+    }
+    for (c, s) in b.double_oneof {
+        put(*c, SP_DOUBLE, K::FloatPts(s));
+    }
+    for (c, r) in b.date {
+        put(*c, SP_DATE, K::Date(r));
+    }
+    for (c, s) in b.date_oneof {
+        put(*c, SP_DATE, K::DatePts(s));
+    }
+    for (c, r) in b.dt {
+        put(*c, SP_DT, K::Dt(r));
+    }
+    for (c, s) in b.dt_oneof {
+        put(*c, SP_DT, K::DtPts(s));
+    }
+    for (c, s) in b.str {
+        put(*c, SP_TEXT, K::Str(s));
+    }
+    // A bare `rdf:langString` joins the string space, as in the Step 1 text scan.
+    for (c, s) in b.lang {
+        let space = if matches!(s, LangSet::Top) {
+            SP_LANG | SP_TEXT
+        } else {
+            SP_LANG
+        };
+        put(*c, space, K::Lang(s));
+    }
+    for c in b.plain {
+        put(*c, SP_TEXT | SP_LANG, K::Plain);
+    }
+    for (c, s) in b.bool {
+        put(*c, SP_BOOL, K::Str(s));
+    }
+    for (c, s) in b.uri {
+        put(*c, SP_URI, K::Str(s));
+    }
+    index
+}
+
+/// #589 D: whether keys `a` and `b` may share a value. Unknown keys meet everything.
+fn index_may_meet(keys: &SplitKeyIndex<'_>, a: ClassId, b: ClassId) -> bool {
+    match (keys.get(&a), keys.get(&b)) {
+        (Some((sa, Some(ka))), Some((sb, Some(kb)))) => sa & sb != 0 && ka.may_meet(kb),
+        _ => true,
+    }
+}
+
+/// #589 D: what the polarity walk learns about one role. The flags are independent facts
+/// the relevance test combines, not a state, so they stay plain booleans.
+#[derive(Default, Clone)]
+#[allow(clippy::struct_excessive_bools)]
+struct SplitRoleFacts {
+    /// A data successor whose value is not one fixed literal: `∃`/`≥n` in positive NNF
+    /// polarity with anything but a single point key as its filler.
+    unpinned_generator: bool,
+    /// The point keys of successors pinned to one literal (`hasValue`, a data assertion).
+    pinned: Vec<ClassId>,
+    /// Keys read in negative NNF polarity: these can land in a label as `¬K`, and making
+    /// them true can break a model.
+    negative: Vec<ClassId>,
+    /// Keys a broadcast puts in every successor's label (a range, a positive `∀`, the
+    /// choice of a `≤n`).
+    broadcast_keys: Vec<ClassId>,
+    /// A range or positive-NNF `∀`, whatever its filler: a nominal filler collapses
+    /// successors without naming a key (`dkey_components`, 2026-07-30).
+    broadcast: bool,
+    /// Successors may be merged: functional, inverse-functional or a `≤n` in NNF.
+    merge: bool,
+    /// A generator whose filler names two keys or more.
+    multi_key: bool,
+    /// A generator of two successors or more (`≥n`, n ≥ 2): they need distinct values,
+    /// which the one-node argument above does not cover (#645). Read as relevant.
+    counting: bool,
+    /// The role occurs in an axiom the walk does not model (disjoint, transitive,
+    /// reflexive, `Self`, a role assertion): read as relevant.
+    unmodelled: bool,
+}
+
+impl SplitRoleFacts {
+    fn absorb(&mut self, o: &Self) {
+        self.unpinned_generator |= o.unpinned_generator;
+        self.pinned.extend_from_slice(&o.pinned);
+        self.negative.extend_from_slice(&o.negative);
+        self.broadcast_keys.extend_from_slice(&o.broadcast_keys);
+        self.broadcast |= o.broadcast;
+        self.merge |= o.merge;
+        self.multi_key |= o.multi_key;
+        self.counting |= o.counting;
+        self.unmodelled |= o.unmodelled;
+    }
+}
+
+/// #589 D: one step of the polarity walk. The walk is memoised on the whole visit, not
+/// on the concept alone: interning makes one `∃d.{1}` both a generator (positive) and a
+/// read (negative), and skipping the second visit would hide one of them.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct SplitVisit {
+    cid: ConceptId,
+    /// Negative NNF polarity.
+    neg: bool,
+    /// The role of the innermost restriction, range or `≤n` around this position.
+    role: Option<crate::ir::RoleId>,
+    /// A broadcast position on `role` (a range, a positive `∀`, a `≤n` filler).
+    broadcast: bool,
+}
+
+/// #589 D: which Step 1 keys a value-level split can matter for.
+///
+/// A data node's label is a set S of keys asserted and a set N refuted. The engines treat
+/// keys as atoms, so an answer is wrong only when an atom-level model holds a node with
+/// no value in `⋂S ∖ ⋃N` (or one that forces a key whose truth breaks the model). Three
+/// shapes, and what each needs on the node's role component:
+///
+/// - **cover** (`s_resid`): `⋂S ⊆ ⋃N`. Needs a key read in negative NNF polarity; a key
+///   read only positively is monotone, so making it true never breaks a model.
+/// - **joint emptiness** (`r_range_inter`, `{1,3}`/`{3,5}`/`{1,5}`): needs two positive
+///   keys on one node, through a broadcast, a merge or a two-key filler.
+/// - **single emptiness** (`em_*`): an empty key, counted wherever it is.
+///
+/// Counting (`≥3 d.{1,2}`: successors needing distinct values) is outside this argument,
+/// so a component with a `≥n` generator, n ≥ 2, is relevant whatever else it holds.
+///
+/// A node exists only through a generator. A node pinned to a literal `p` is safe when
+/// every key it meets has a told `p ⊑ K`; otherwise it counts. Components are an
+/// undirected union over the role hierarchy, never directed: a merge on an ancestor
+/// joins siblings' successors (Fable review of the D plan, `subread`, `supfun`).
+///
+/// A flagged key counts when it is empty, unanchored (reached outside any restriction,
+/// range or `≤n`), never seen by the walk at all (fail closed), or seen on a relevant
+/// component.
+struct SplitRelevance {
+    /// Per key, the role components (union-find roots) it occurs on.
+    occurs: std::collections::HashMap<ClassId, Vec<usize>>,
+    unanchored: std::collections::HashSet<ClassId>,
+    relevant: std::collections::HashSet<usize>,
+}
+
+/// #589 D: a pinned-point check larger than this many pairs reads as relevant.
+const SPLIT_PIN_PAIR_CAP: usize = 1 << 20;
+
+impl SplitRelevance {
+    fn counts(&self, k: ClassId, keys: &SplitKeyIndex<'_>) -> bool {
+        let empty = keys
+            .get(&k)
+            .is_none_or(|(_, s)| s.as_ref().is_none_or(SplitKey::is_empty));
+        empty
+            || self.unanchored.contains(&k)
+            || self
+                .occurs
+                .get(&k)
+                .is_none_or(|cs| cs.iter().any(|c| self.relevant.contains(c)))
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn build(
+        out: &InternalOntology,
+        seeded_from: usize,
+        keys: &SplitKeyIndex<'_>,
+        told: &ToldEdges,
+    ) -> Self {
+        use std::collections::{HashMap, HashSet};
+
+        use crate::locality::UnionFind;
+
+        let pool = &out.concepts;
+        let num_roles = out.vocabulary.num_roles();
+        let dkeys: HashSet<ClassId> = out
+            .vocabulary
+            .classes()
+            .filter(|(_, iri)| is_dkey_iri(iri))
+            .map(|(c, _)| c)
+            .collect();
+        let mut facts = vec![SplitRoleFacts::default(); num_roles];
+        let mut occurs_role: HashMap<ClassId, Vec<usize>> = HashMap::new();
+        let mut unanchored: HashSet<ClassId> = HashSet::new();
+        let mut uf = UnionFind::new(num_roles.max(1));
+        let ri = |r: Role| r.role_id().index() as usize;
+        let mut seen: HashSet<SplitVisit> = HashSet::new();
+        let mut stack: Vec<SplitVisit> = Vec::new();
+        let top = |cid: ConceptId, neg: bool| SplitVisit {
+            cid,
+            neg,
+            role: None,
+            broadcast: false,
+        };
+        let axioms = &out.axioms[..seeded_from.min(out.axioms.len())];
+        for ax in axioms {
+            match ax {
+                Axiom::SubClassOf { sub, sup } => {
+                    stack.push(top(*sub, true));
+                    stack.push(top(*sup, false));
+                }
+                Axiom::EquivalentClasses(cs) | Axiom::DisjointUnion { members: cs, .. } => {
+                    for &c in cs {
+                        stack.push(top(c, true));
+                        stack.push(top(c, false));
+                    }
+                }
+                Axiom::DisjointClasses(cs) => {
+                    for &c in cs {
+                        stack.push(top(c, true));
+                    }
+                }
+                Axiom::ClassAssertion { class, .. } => stack.push(top(*class, false)),
+                // `∃r.⊤ ⊑ F`: F applies to the subject, at positive polarity. A data
+                // domain can hide a generator (`DataPropertyDomain(:e ∃d.{1,2})`).
+                Axiom::ObjectPropertyDomain { domain, .. } => stack.push(top(*domain, false)),
+                Axiom::ObjectPropertyRange { role, range } => {
+                    facts[ri(*role)].broadcast = true;
+                    stack.push(SplitVisit {
+                        cid: *range,
+                        neg: false,
+                        role: Some(role.role_id()),
+                        broadcast: true,
+                    });
+                }
+                Axiom::SubObjectPropertyOf { sub, sup } => match sub {
+                    SubRolePath::Role(r) => uf.union(ri(*r), ri(*sup)),
+                    SubRolePath::Chain(parts) => {
+                        for p in parts {
+                            uf.union(ri(*p), ri(*sup));
+                        }
+                    }
+                },
+                Axiom::EquivalentObjectProperties(rs) => {
+                    for w in rs.windows(2) {
+                        uf.union(ri(w[0]), ri(w[1]));
+                    }
+                }
+                Axiom::InverseObjectProperties(p, q) => uf.union(ri(*p), ri(*q)),
+                Axiom::FunctionalRole(r) | Axiom::InverseFunctionalRole(r) => {
+                    facts[ri(*r)].merge = true;
+                }
+                Axiom::DisjointObjectProperties(rs) => {
+                    for r in rs {
+                        facts[ri(*r)].unmodelled = true;
+                    }
+                }
+                Axiom::TransitiveRole(r)
+                | Axiom::SymmetricRole(r)
+                | Axiom::AsymmetricRole(r)
+                | Axiom::ReflexiveRole(r)
+                | Axiom::IrreflexiveRole(r)
+                | Axiom::ObjectPropertyAssertion { role: r, .. }
+                | Axiom::NegativeObjectPropertyAssertion { role: r, .. } => {
+                    facts[ri(*r)].unmodelled = true;
+                }
+                Axiom::SameIndividual(_)
+                | Axiom::DifferentIndividuals(_)
+                | Axiom::DeclareClass(_)
+                | Axiom::DeclareObjectProperty(_)
+                | Axiom::DeclareNamedIndividual(_) => {}
+            }
+            if let Axiom::DisjointUnion { class, .. } = ax
+                && dkeys.contains(class)
+            {
+                unanchored.insert(*class);
+            }
+            while let Some(v) = stack.pop() {
+                if !seen.insert(v) {
+                    continue;
+                }
+                Self::step(
+                    pool,
+                    keys,
+                    &dkeys,
+                    v,
+                    &mut facts,
+                    &mut occurs_role,
+                    &mut unanchored,
+                    &mut stack,
+                );
+            }
+        }
+        // `owl:topDataProperty` is a super-property of every data property without a
+        // told edge: wherever it occurs, every role joins one component.
+        if let Some(t) = out
+            .vocabulary
+            .role_id(crate::top_bottom_roles::OWL_TOP_DATA_PROPERTY)
+        {
+            let t = t.index() as usize;
+            for r in 0..num_roles {
+                uf.union(r, t);
+            }
+        }
+        let mut comps: HashMap<usize, SplitRoleFacts> = HashMap::new();
+        for (r, f) in facts.iter().enumerate() {
+            comps.entry(uf.find(r)).or_default().absorb(f);
+        }
+        let relevant: HashSet<usize> = comps
+            .iter()
+            .filter(|(_, f)| Self::component_relevant(f, keys, told))
+            .map(|(c, _)| *c)
+            .collect();
+        let occurs = occurs_role
+            .into_iter()
+            .map(|(k, rs)| {
+                let mut cs: Vec<usize> = rs.into_iter().map(|r| uf.find(r)).collect();
+                cs.sort_unstable();
+                cs.dedup();
+                (k, cs)
+            })
+            .collect();
+        Self {
+            occurs,
+            unanchored,
+            relevant,
+        }
+    }
+
+    /// (a) an unpinned successor with a negative read, a broadcast (a positive broadcast key,
+    /// or any range or positive `∀`), a merge or a two-key filler; (b) a pinned literal meeting a negatively read or broadcast key with no
+    /// told edge into it; (c) an axiom the walk does not model, or counting.
+    fn component_relevant(f: &SplitRoleFacts, keys: &SplitKeyIndex<'_>, told: &ToldEdges) -> bool {
+        if f.unmodelled || f.counting {
+            return true;
+        }
+        // A positive key broadcast to every successor counts whatever produced it: a range,
+        // a positive `∀`, or `¬∃d.¬K` (a negative `∃` over a complement, which `broadcast`
+        // leaves unset because its filler is pure keys; Fable review of D, `notsome`).
+        if f.unpinned_generator
+            && (!f.negative.is_empty()
+                || !f.broadcast_keys.is_empty()
+                || f.broadcast
+                || f.merge
+                || f.multi_key)
+        {
+            return true;
+        }
+        if f.pinned.is_empty() {
+            return false;
+        }
+        let mut pins = f.pinned.clone();
+        pins.sort_unstable();
+        pins.dedup();
+        let mut read: Vec<ClassId> = f
+            .negative
+            .iter()
+            .chain(&f.broadcast_keys)
+            .copied()
+            .collect();
+        read.sort_unstable();
+        read.dedup();
+        if pins.len().saturating_mul(read.len()) > SPLIT_PIN_PAIR_CAP {
+            return true;
+        }
+        pins.iter().any(|&p| {
+            read.iter()
+                .any(|&k| p != k && index_may_meet(keys, p, k) && !told.contains(&(p, k)))
+        })
+    }
+
+    /// The point key a generator's filler pins its successor to, if any: the filler, in
+    /// NNF at the generator's polarity, is one positive key holding exactly one value
+    /// (`SplitKey::is_point`, so the zero range `[0, 0]` is not one, #640).
+    fn pinned_point(
+        pool: &ConceptPool,
+        keys: &SplitKeyIndex<'_>,
+        filler: ConceptId,
+        filler_neg: bool,
+    ) -> Option<ClassId> {
+        let atom = match (pool.get(filler), filler_neg) {
+            (ConceptExpr::Atomic(c), false) => *c,
+            (ConceptExpr::Not(i), true) => match pool.get(*i) {
+                ConceptExpr::Atomic(c) => *c,
+                _ => return None,
+            },
+            _ => return None,
+        };
+        matches!(keys.get(&atom), Some((_, Some(k))) if k.is_point()).then_some(atom)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn generator(
+        pool: &ConceptPool,
+        keys: &SplitKeyIndex<'_>,
+        dkeys: &std::collections::HashSet<ClassId>,
+        facts: &mut SplitRoleFacts,
+        filler: ConceptId,
+        filler_neg: bool,
+        one: bool,
+    ) {
+        match Self::pinned_point(pool, keys, filler, filler_neg) {
+            Some(p) if one => facts.pinned.push(p),
+            _ => facts.unpinned_generator = true,
+        }
+        let mut named = std::collections::HashSet::new();
+        collect_direct_dkeys(pool, filler, dkeys, &mut |c| {
+            named.insert(c);
+        });
+        if named.len() >= 2 {
+            facts.multi_key = true;
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn step(
+        pool: &ConceptPool,
+        keys: &SplitKeyIndex<'_>,
+        dkeys: &std::collections::HashSet<ClassId>,
+        v: SplitVisit,
+        facts: &mut [SplitRoleFacts],
+        occurs_role: &mut std::collections::HashMap<ClassId, Vec<usize>>,
+        unanchored: &mut std::collections::HashSet<ClassId>,
+        stack: &mut Vec<SplitVisit>,
+    ) {
+        let at = |cid: ConceptId, neg: bool, r: Role, broadcast: bool| SplitVisit {
+            cid,
+            neg,
+            role: Some(r.role_id()),
+            broadcast,
+        };
+        let ri = |r: Role| r.role_id().index() as usize;
+        match pool.get(v.cid) {
+            ConceptExpr::Atomic(c) if dkeys.contains(c) => match v.role {
+                None => {
+                    unanchored.insert(*c);
+                }
+                Some(r) => {
+                    let r = r.index() as usize;
+                    occurs_role.entry(*c).or_default().push(r);
+                    if v.neg {
+                        facts[r].negative.push(*c);
+                    } else if v.broadcast {
+                        facts[r].broadcast_keys.push(*c);
+                    }
+                }
+            },
+            ConceptExpr::Not(i) => stack.push(SplitVisit {
+                cid: *i,
+                neg: !v.neg,
+                ..v
+            }),
+            ConceptExpr::And(items) | ConceptExpr::Or(items) => {
+                for &i in items {
+                    stack.push(SplitVisit { cid: i, ..v });
+                }
+            }
+            // Positive: a generator. Negative: NNF `∀r.¬f`, which puts `¬f` on every
+            // successor: its keys are negative reads, recorded below. It counts as a
+            // broadcast only when `f` is something other than `⊤` or keys (which no data
+            // lowering produces), so the polarity check is not shadowed by it.
+            ConceptExpr::Some(r, f) => {
+                if v.neg {
+                    if !matches!(pool.get(*f), ConceptExpr::Top)
+                        && !filler_is_pure_dkey(pool, *f, dkeys)
+                    {
+                        facts[ri(*r)].broadcast = true;
+                    }
+                    stack.push(at(*f, true, *r, true));
+                } else {
+                    Self::generator(pool, keys, dkeys, &mut facts[ri(*r)], *f, false, true);
+                    stack.push(at(*f, false, *r, false));
+                }
+            }
+            // Positive: a broadcast. Negative: NNF `∃r.¬f`, a generator.
+            ConceptExpr::All(r, f) => {
+                if v.neg {
+                    Self::generator(pool, keys, dkeys, &mut facts[ri(*r)], *f, true, true);
+                    stack.push(at(*f, true, *r, false));
+                } else {
+                    facts[ri(*r)].broadcast = true;
+                    stack.push(at(*f, false, *r, true));
+                }
+            }
+            // Positive: `≥n`, a generator (pinned only for n ≤ 1). Negative: NNF
+            // `≤(n-1) r.f`, a merge whose choice puts `f` or `¬f` on every successor.
+            ConceptExpr::Min(n, r, f) => {
+                if v.neg {
+                    facts[ri(*r)].merge = true;
+                    stack.push(at(*f, true, *r, true));
+                    stack.push(at(*f, false, *r, true));
+                } else {
+                    facts[ri(*r)].counting |= *n >= 2;
+                    Self::generator(pool, keys, dkeys, &mut facts[ri(*r)], *f, false, *n <= 1);
+                    stack.push(at(*f, false, *r, false));
+                }
+            }
+            // Positive: `≤n`, a merge with the choice. Negative: NNF `≥(n+1) r.f`, a
+            // generator of at least one successor, never pinned.
+            ConceptExpr::Max(n, r, f) => {
+                if v.neg {
+                    facts[ri(*r)].counting |= *n >= 1;
+                    Self::generator(pool, keys, dkeys, &mut facts[ri(*r)], *f, false, false);
+                    stack.push(at(*f, false, *r, false));
+                } else {
+                    facts[ri(*r)].merge = true;
+                    stack.push(at(*f, true, *r, true));
+                    stack.push(at(*f, false, *r, true));
+                }
+            }
+            ConceptExpr::SelfRestriction(r) => facts[ri(*r)].unmodelled = true,
+            ConceptExpr::Atomic(_)
+            | ConceptExpr::Top
+            | ConceptExpr::Bot
+            | ConceptExpr::Nominal(_) => {}
+        }
+    }
+}
+
+/// #589: the keys of one value space and the seeded edges, as both scans read them.
+type SplitSpace<'a, 'k> = &'a [(ClassId, SplitKey<'k>)];
+type ToldEdges = std::collections::HashSet<(ClassId, ClassId)>;
+
+/// #589: whether `space[i]` meets `space[j]` with no seeded edge from it: the counting
+/// rule, decided exactly once a scan has proposed the pair.
+fn splits_against(space: SplitSpace<'_, '_>, told: &ToldEdges, i: usize, j: usize) -> bool {
+    let ((ki, a), (kj, c)) = (&space[i], &space[j]);
+    i != j && ki != kj && a.may_meet(c) && !told.contains(&(*ki, *kj))
+}
+
+/// #589: the keys `space` counts before any pair is looked at: an empty key always, a
+/// point never. Returns the indices left to test against their partners.
+fn split_candidates(
+    space: SplitSpace<'_, '_>,
+    flagged: &mut std::collections::HashSet<ClassId>,
+) -> Vec<usize> {
+    let mut out = Vec::new();
+    for (i, (k, a)) in space.iter().enumerate() {
+        if flagged.contains(k) {
+            continue;
+        }
+        if a.is_empty() {
+            flagged.insert(*k);
+        } else if !a.is_point() {
+            out.push(i);
+        }
+    }
+    out
+}
+
+/// A closed hull `(lo, hi)` of a key's values; `None` is unbounded on that side.
+type Hull<T> = (Option<T>, Option<T>);
+
+/// #589: the counting rule over an ordered value space, indexed. Every pair that may meet
+/// has overlapping hulls, so a candidate is tested only against the keys whose hull
+/// overlaps its own, found by binary search over the keys sorted by lower bound (those
+/// starting inside the candidate's hull) and a walk back while the prefix maximum of the
+/// upper bounds still reaches it (those starting before). The exact test then decides,
+/// so 20,000 disjoint integer ranges no longer cost 20,000² comparisons (Fable review of
+/// #639).
+///
+/// It flags every key the all-pairs scan flags, except against an empty partner (not
+/// indexed, and flagged itself), which shares no value with the key. (A second corner,
+/// an integer key against whole decimals past `i64`, closed when that arm became exact
+/// with #641.) It never flags a key the all-pairs scan does not. Pinned on seeded random spaces against
+/// a reference all-pairs scan (`split_scan_differential`).
+fn scan_ordered<T: Ord + Clone>(
+    space: SplitSpace<'_, '_>,
+    hull: fn(&SplitKey<'_>) -> Option<Hull<T>>,
+    told: &ToldEdges,
+    flagged: &mut std::collections::HashSet<ClassId>,
+) {
+    let candidates = split_candidates(space, flagged);
+    if candidates.is_empty() {
+        return;
+    }
+    let hulls: Vec<Option<Hull<T>>> = space.iter().map(|(_, k)| hull(k)).collect();
+    // A missing lower bound is -∞, a missing upper bound +∞; `x` is always finite here.
+    let lo_lt = |lo: &Option<T>, x: &T| lo.as_ref().is_none_or(|v| v < x);
+    let lo_le = |lo: &Option<T>, x: &T| lo.as_ref().is_none_or(|v| v <= x);
+    let reaches = |hi: &Option<T>, x: &T| hi.as_ref().is_none_or(|v| v >= x);
+    let mut order: Vec<usize> = (0..space.len()).filter(|&j| hulls[j].is_some()).collect();
+    let lo_of = |j: usize| &hulls[j].as_ref().expect("indexed keys have a hull").0;
+    let hi_of = |j: usize| &hulls[j].as_ref().expect("indexed keys have a hull").1;
+    order.sort_by(|&x, &y| match (lo_of(x), lo_of(y)) {
+        (None, None) => std::cmp::Ordering::Equal,
+        (None, Some(_)) => std::cmp::Ordering::Less,
+        (Some(_), None) => std::cmp::Ordering::Greater,
+        (Some(a), Some(b)) => a.cmp(b),
+    });
+    // prefix_hi[k]: the largest upper bound among order[..=k] (`None` = +∞).
+    let mut prefix_hi: Vec<Option<T>> = Vec::with_capacity(order.len());
+    for &j in &order {
+        let next = match (prefix_hi.last(), hi_of(j)) {
+            (None, h) => h.clone(),
+            (Some(None), _) | (_, None) => None,
+            (Some(Some(a)), Some(b)) => Some(if b > a { b.clone() } else { a.clone() }),
+        };
+        prefix_hi.push(next);
+    }
+    for i in candidates {
+        let Some((lo, hi)) = &hulls[i] else {
+            // No hull to index by (cannot happen for a non-empty key): test every key.
+            if (0..space.len()).any(|j| splits_against(space, told, i, j)) {
+                flagged.insert(space[i].0);
+            }
+            continue;
+        };
+        let start = lo
+            .as_ref()
+            .map_or(0, |l| order.partition_point(|&j| lo_lt(lo_of(j), l)));
+        let end = hi.as_ref().map_or(order.len(), |h| {
+            order.partition_point(|&j| lo_le(lo_of(j), h))
+        });
+        let mut hit = order[start..end.max(start)]
+            .iter()
+            .any(|&j| splits_against(space, told, i, j));
+        if !hit && let Some(l) = lo {
+            for k in (0..start).rev() {
+                if !reaches(&prefix_hi[k], l) {
+                    break;
+                }
+                let j = order[k];
+                if reaches(hi_of(j), l) && splits_against(space, told, i, j) {
+                    hit = true;
+                    break;
+                }
+            }
+        }
+        if hit {
+            flagged.insert(space[i].0);
+        }
+    }
+}
+
+/// #589: the counting rule over a string-like value space, indexed by value: a candidate
+/// set is tested against the keys that share one of its values and against the keys that
+/// hold every value (`xsd:string`, `rdf:PlainLiteral`, bare `rdf:langString`). Main's
+/// string seeding is size-indexed for the same reason (Fable review of #639: 20,000
+/// two-string enumerations cost 8.6× without it). Its flagged keys are exactly the
+/// all-pairs scan's (`split_scan_differential`).
+fn scan_text(
+    space: SplitSpace<'_, '_>,
+    told: &ToldEdges,
+    flagged: &mut std::collections::HashSet<ClassId>,
+) {
+    let candidates = split_candidates(space, flagged);
+    if candidates.is_empty() {
+        return;
+    }
+    let values = |k: &SplitKey<'_>| -> Option<Vec<String>> {
+        match k {
+            SplitKey::Str(StrSet::Set(s)) => Some(s.iter().cloned().collect()),
+            SplitKey::Lang(LangSet::Set(s)) => {
+                Some(s.iter().map(|(lex, tag)| format!("{lex}@{tag}")).collect())
+            }
+            _ => None,
+        }
+    };
+    let mut by_value: std::collections::HashMap<String, Vec<usize>> =
+        std::collections::HashMap::new();
+    let mut universal: Vec<usize> = Vec::new();
+    for (j, (_, k)) in space.iter().enumerate() {
+        match values(k) {
+            Some(vs) => {
+                for v in vs {
+                    by_value.entry(v).or_default().push(j);
+                }
+            }
+            None => universal.push(j),
+        }
+    }
+    for i in candidates {
+        let hit = match values(&space[i].1) {
+            None => (0..space.len()).any(|j| splits_against(space, told, i, j)),
+            Some(vs) => {
+                universal.iter().any(|&j| splits_against(space, told, i, j))
+                    || vs.iter().any(|v| {
+                        by_value
+                            .get(v)
+                            .is_some_and(|js| js.iter().any(|&j| splits_against(space, told, i, j)))
+                    })
+            }
+        };
+        if hit {
+            flagged.insert(space[i].0);
+        }
+    }
+}
+
+/// #589: hulls of the integer/decimal space, in decimals (an integer bound that does not
+/// convert reads as unbounded, which only widens the hull).
+fn numeric_hull(k: &SplitKey<'_>) -> Option<Hull<Decimal>> {
+    match k {
+        SplitKey::Int(s) => {
+            let comps: Vec<_> = s
+                .ranges()
+                .iter()
+                .filter(|r| !matches!((r.min, r.max), (Some(lo), Some(hi)) if lo > hi))
+                .collect();
+            if comps.is_empty() {
+                return None;
+            }
+            let lo = if comps.iter().any(|r| r.min.is_none()) {
+                None
+            } else {
+                comps
+                    .iter()
+                    .filter_map(|r| r.min)
+                    .min()
+                    .and_then(int_as_decimal)
+            };
+            let hi = if comps.iter().any(|r| r.max.is_none()) {
+                None
+            } else {
+                comps
+                    .iter()
+                    .filter_map(|r| r.max)
+                    .max()
+                    .and_then(int_as_decimal)
+            };
+            Some((lo, hi))
+        }
+        SplitKey::IntPts(p) => Some((
+            p.first().and_then(|v| int_as_decimal(*v)),
+            p.last().and_then(|v| int_as_decimal(*v)),
+        )),
+        SplitKey::Dec(r) => Some((r.min.clone(), r.max.clone())),
+        SplitKey::DecPts(p) => Some((p.first().cloned(), p.last().cloned())),
+        _ => Some((None, None)),
+    }
+}
+
+/// #589: hulls of an IEEE space (float or double).
+fn float_hull(k: &SplitKey<'_>) -> Option<Hull<crate::data_axioms::OrdF64>> {
+    use crate::data_axioms::OrdF64;
+    match k {
+        SplitKey::Float(r, _) => Some((r.min.map(OrdF64::new), r.max.map(OrdF64::new))),
+        SplitKey::FloatPts(p) => Some((p.first().copied(), p.last().copied())),
+        _ => Some((None, None)),
+    }
+}
+
+/// #589: hulls of the `xsd:date` space.
+fn date_hull(k: &SplitKey<'_>) -> Option<Hull<DateKey>> {
+    match k {
+        SplitKey::Date(r) => Some((r.min, r.max)),
+        SplitKey::DatePts(p) => Some((p.first().copied(), p.last().copied())),
+        _ => Some((None, None)),
+    }
+}
+
+/// #589: hulls of the `xsd:dateTime` space.
+fn datetime_hull(k: &SplitKey<'_>) -> Option<Hull<DateTimeKey>> {
+    match k {
+        SplitKey::Dt(r) => Some((r.min, r.max)),
+        SplitKey::DtPts(p) => Some((p.first().copied(), p.last().copied())),
+        _ => Some((None, None)),
     }
 }
 
@@ -4533,6 +5968,109 @@ fn seed_range_oneof_disjoint<R, V>(
             }
         }
     }
+}
+
+/// #556: told `DKey ⊑ DKey` edges between a RANGE bucket and an ENUMERATION bucket
+/// of the SAME datatype, the subsumption half of [`seed_range_oneof_disjoint`].
+///
+/// - `oneof ⊑ range` when every member of the enumeration lies in the range.
+/// - `range ⊑ oneof` when the range is finite (`values` lists it, capped at the
+///   enumeration's size, since a larger range cannot fit) and every value in it is
+///   a member.
+///
+/// Both are exact set inclusions over the bucket's exact key type, so an edge is
+/// never claimed for sets that are not nested. A key with no listed value (empty)
+/// gets no edge. Only a POINT range counts as finite for the IEEE and ordered
+/// buckets (a sound miss otherwise). `O(ranges × enumerations)`; 7 of the 1,920 ORE
+/// files carry a numeric enumeration (1 to 12 edges each, #556), and
+/// `RUSTDL_DKEY_ONEOF_SEED=0` empties the enumeration buckets, which makes this a
+/// no-op.
+fn seed_range_oneof_subsumptions<R, V: Ord>(
+    out: &mut InternalOntology,
+    ranges: &[(ClassId, R)],
+    oneofs: &[(ClassId, std::collections::BTreeSet<V>)],
+    contains: impl Fn(&R, &V) -> bool,
+    values: impl Fn(&R, usize) -> Option<Vec<V>>,
+) {
+    let push = |out: &mut InternalOntology, a: ClassId, b: ClassId| {
+        let sub = out.concepts.atomic(a);
+        let sup = out.concepts.atomic(b);
+        out.axioms.push(Axiom::SubClassOf { sub, sup });
+    };
+    for (o_cid, set) in oneofs {
+        if set.is_empty() {
+            continue;
+        }
+        for (r_cid, r) in ranges {
+            if set.iter().all(|v| contains(r, v)) {
+                push(out, *o_cid, *r_cid);
+            }
+            if let Some(vals) = values(r, set.len())
+                && !vals.is_empty()
+                && vals.iter().all(|v| set.contains(v))
+            {
+                push(out, *r_cid, *o_cid);
+            }
+        }
+    }
+}
+
+/// `v ∈ r` for the IEEE buckets, with signed zero by the OWL 2 rules (#590). A literal
+/// zero point ([`FloatRange::zero_point_sign`]) holds one zero, by identity; every
+/// other key is a facet range, which holds both zeros whenever it holds 0 (facets
+/// compare by equality). Enumeration members are sign-exact (`parse_*_oneof_iri`).
+#[allow(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "matches the `Fn(&R, &V)` shape every bucket's `contains` takes"
+)]
+#[allow(
+    clippy::float_cmp,
+    reason = "`== 0.0` is the intended test for either zero"
+)]
+fn float_range_holds_member(r: &FloatRange, v: &crate::data_axioms::OrdF64) -> bool {
+    match r.zero_point_sign() {
+        Some(negative) => v.0 == 0.0 && v.0.is_sign_negative() == negative,
+        None => r.contains(v.0),
+    }
+}
+
+/// The single value of a point IEEE range (`[p, p]`, both ends inclusive), with its
+/// sign for a literal zero point. The degenerate facet range `[0, 0]` holds both
+/// zeros; it lists nothing, so `[0, 0] ⊑ {+0, -0}` is not claimed (a sound miss that
+/// `HermiT` shares). NaN never parses.
+fn float_range_point_value(r: &FloatRange, _cap: usize) -> Option<Vec<crate::data_axioms::OrdF64>> {
+    if let Some(negative) = r.zero_point_sign() {
+        return Some(vec![crate::data_axioms::OrdF64(if negative {
+            -0.0
+        } else {
+            0.0
+        })]);
+    }
+    match (r.min, r.max) {
+        (Some(lo), Some(hi))
+            if lo.total_cmp(&hi).is_eq()
+                && r.min_incl
+                && r.max_incl
+                && lo.total_cmp(&0.0).is_ne()
+                && lo.total_cmp(&-0.0).is_ne() =>
+        {
+            Some(vec![crate::data_axioms::OrdF64::new(lo)])
+        }
+        _ => None,
+    }
+}
+
+/// The single value of a point ordered range (`[p, p]`, both ends inclusive).
+fn ord_range_point<T: Clone + PartialEq>(r: &OrdRange<T>, _cap: usize) -> Option<Vec<T>> {
+    match (&r.min, &r.max) {
+        (Some(lo), Some(hi)) if lo == hi && r.min_incl && r.max_incl => Some(vec![lo.clone()]),
+        _ => None,
+    }
+}
+
+/// The `DKey` classes of one bucket, without their decoded ranges or sets.
+fn key_ids<T>(bucket: &[(ClassId, T)]) -> Vec<ClassId> {
+    bucket.iter().map(|(c, _)| *c).collect()
 }
 
 /// One numeric-`DataOneOf` bucket: the `DKey` classes of that datatype paired
@@ -4713,17 +6251,57 @@ fn int_as_decimal(v: i64) -> Option<Decimal> {
 }
 
 /// The integer value of a whole decimal (`12.0` IS the integer `12`), or `None`
-/// for a fractional decimal or one outside `i64`.
+/// for a fractional decimal or one outside `i64`. Read through `i128`, so `i64::MIN`
+/// (whose magnitude is not an `i64`) is still an `i64`.
 fn decimal_as_int(d: &Decimal) -> Option<i64> {
-    if !d.frac.is_empty() {
-        return None;
+    match whole_decimal(d) {
+        WholeDecimal::Whole(v) => i64::try_from(v).ok(),
+        WholeDecimal::Fractional | WholeDecimal::Huge { .. } => None,
     }
-    let mag: i64 = if d.int.is_empty() {
-        0
-    } else {
-        d.int.parse().ok()?
+}
+
+/// A decimal read as an integer, exactly (#641).
+enum WholeDecimal {
+    /// Not an integer: no integer key holds it.
+    Fractional,
+    /// A whole value within `i128`.
+    Whole(i128),
+    /// A whole value beyond `i128` (more than 38 digits), with its sign. It is beyond
+    /// every `i64` bound, so the sign alone decides membership in an integer range.
+    Huge { negative: bool },
+}
+
+fn whole_decimal(d: &Decimal) -> WholeDecimal {
+    if !d.frac.is_empty() {
+        return WholeDecimal::Fractional;
+    }
+    if d.int.is_empty() {
+        return WholeDecimal::Whole(0);
+    }
+    match d.int.parse::<i128>() {
+        Ok(mag) => WholeDecimal::Whole(if d.negative { -mag } else { mag }),
+        Err(_) => WholeDecimal::Huge {
+            negative: d.negative,
+        },
+    }
+}
+
+/// #641: does the integer key `i` hold the decimal `d`? Exact for every decimal: a
+/// fractional one is in no integer key, a whole one is compared as an `i128`, and one
+/// beyond `i128` lies past every `i64` bound, so it is in a range exactly when that
+/// range is unbounded on its side. `decimal_as_int` returns `None` for a whole value
+/// beyond `i64`, and reading that `None` as "not a member" made
+/// `integer ⊓ {1E20, 2E20}` disjoint, a false unsat with the guarantee set.
+fn int_set_holds_decimal(i: &IntSet, d: &Decimal) -> bool {
+    let in_range = |r: &IntegerRange| match whole_decimal(d) {
+        WholeDecimal::Fractional => false,
+        WholeDecimal::Whole(v) => {
+            r.min.is_none_or(|lo| v >= i128::from(lo)) && r.max.is_none_or(|hi| v <= i128::from(hi))
+        }
+        WholeDecimal::Huge { negative: true } => r.min.is_none(),
+        WholeDecimal::Huge { negative: false } => r.max.is_none(),
     };
-    Some(if d.negative { -mag } else { mag })
+    i.ranges().iter().any(in_range)
 }
 
 /// The single value of a decimal range that is a point `[v, v]`, else `None`.
@@ -4824,6 +6402,13 @@ fn seed_int_decimal_cross_subsumptions(
         )
         .collect();
     for (dc, vals) in &dec_values {
+        // #641: a whole value beyond `i64` is still in an unbounded integer range.
+        for (ic, set) in int_ranges {
+            if vals.iter().all(|d| int_set_holds_decimal(set, d)) {
+                push(out, *dc, *ic);
+            }
+        }
+        // An `i64` enumeration holds only `i64` values.
         let Some(ints) = vals
             .iter()
             .map(|d| decimal_as_int(d))
@@ -4831,11 +6416,6 @@ fn seed_int_decimal_cross_subsumptions(
         else {
             continue;
         };
-        for (ic, set) in int_ranges {
-            if ints.iter().all(|&v| set.contains(v)) {
-                push(out, *dc, *ic);
-            }
-        }
         for (ic, set) in int_oneofs {
             if ints.iter().all(|v| set.contains(v)) {
                 push(out, *dc, *ic);
@@ -4894,7 +6474,7 @@ fn seed_int_decimal_cross_disjoint(
                 .iter()
                 .all(|r| as_dec_interval(r).is_some_and(|c| c.disjoint(d)))
     };
-    let int_in = |i: &IntSet, d: &Decimal| decimal_as_int(d).is_some_and(|v| i.contains(v));
+    let int_in = int_set_holds_decimal;
     let range_x_oneof = |i: &IntSet, t: &std::collections::BTreeSet<Decimal>| {
         !t.is_empty()
             && i.ranges()
@@ -5692,7 +7272,9 @@ fn dkey_components(out: &InternalOntology) -> DkeyComponents {
 /// bounded set is a subset of the sound all-pairs set by construction).
 /// Cross-bucket sibling of [`seed_disjoint_bucket`] (#86). Every `a × b` pair is
 /// disjoint UNCONDITIONALLY — the two buckets' datatypes have disjoint value
-/// spaces, so no per-pair range test applies and none is taken.
+/// spaces, so no per-pair range test applies and none is taken. Each side holds a
+/// datatype's range keys AND its enumeration keys (#650: an enumeration key had no
+/// cross-datatype disjointness, a certified miss).
 ///
 /// Uses the same merge-aware component gating: a `DisjointClasses` is only ever
 /// CONSUMED when both `DKey`s can land in one node label, which needs their data
@@ -8518,5 +10100,462 @@ mod tests {
             3,
             "a functional data property is merge-inducing: all 3 pairs must be seeded"
         );
+    }
+}
+
+#[cfg(test)]
+mod split_relevance_fails_closed {
+    #![allow(clippy::unwrap_used)]
+    use super::{
+        ClassId, SP_TEXT, SplitKey, SplitKeyIndex, SplitRelevance, SplitRoleFacts, ToldEdges,
+    };
+
+    /// Clause (b) on its own, independent of what seeding tells: a pinned literal meeting a
+    /// negatively read key makes the component relevant unless a told `p ⊑ K` decides it.
+    /// (Seeding decides every ORE-shaped literal today, so only `lg_top2` reaches (b)
+    /// end to end.)
+    #[test]
+    fn a_pinned_literal_needs_a_told_edge_into_a_read_key() {
+        let (p, k) = (ClassId::new(1), ClassId::new(2));
+        let mut keys: SplitKeyIndex<'_> = std::collections::HashMap::new();
+        keys.insert(p, (SP_TEXT, Some(SplitKey::Plain)));
+        keys.insert(k, (SP_TEXT, Some(SplitKey::Plain)));
+        let facts = SplitRoleFacts {
+            pinned: vec![p],
+            negative: vec![k],
+            ..SplitRoleFacts::default()
+        };
+        let mut told: ToldEdges = std::collections::HashSet::new();
+        assert!(SplitRelevance::component_relevant(&facts, &keys, &told));
+        told.insert((p, k));
+        assert!(!SplitRelevance::component_relevant(&facts, &keys, &told));
+        // The same through a broadcast key (a range) instead of a negative read.
+        let broadcast = SplitRoleFacts {
+            pinned: vec![p],
+            broadcast_keys: vec![k],
+            ..SplitRoleFacts::default()
+        };
+        told.clear();
+        assert!(SplitRelevance::component_relevant(&broadcast, &keys, &told));
+        told.insert((p, k));
+        assert!(!SplitRelevance::component_relevant(
+            &broadcast, &keys, &told
+        ));
+    }
+
+    /// A flagged key reached outside any restriction, range or domain (unanchored) counts
+    /// even when every component it occurs on is irrelevant. No data lowering produces one
+    /// today, so it is pinned here (Fable review of #648).
+    #[test]
+    fn an_unanchored_key_counts_on_an_irrelevant_component() {
+        let k = ClassId::new(9);
+        let mut keys: SplitKeyIndex<'_> = std::collections::HashMap::new();
+        keys.insert(k, (SP_TEXT, Some(SplitKey::Plain)));
+        let relevance = SplitRelevance {
+            occurs: std::iter::once((k, vec![0])).collect(),
+            unanchored: std::iter::once(k).collect(),
+            relevant: std::collections::HashSet::new(),
+        };
+        assert!(relevance.counts(k, &keys));
+    }
+
+    /// Clause (a)'s `broadcast` flag: a range or positive `∀` whose filler names no positive
+    /// key (a nominal collapses successors without naming one; `dkey_components`,
+    /// 2026-07-30). Every data broadcast with a positive key also lands in `broadcast_keys`,
+    /// so only this flag covers the keyless one.
+    #[test]
+    fn a_keyless_broadcast_makes_an_unpinned_successor_relevant() {
+        let keys: SplitKeyIndex<'_> = std::collections::HashMap::new();
+        let told: ToldEdges = std::collections::HashSet::new();
+        let facts = SplitRoleFacts {
+            unpinned_generator: true,
+            broadcast: true,
+            ..SplitRoleFacts::default()
+        };
+        assert!(SplitRelevance::component_relevant(&facts, &keys, &told));
+    }
+
+    /// Clause (a)'s two-key filler: no lowering produces one today (`DataIntersectionOf`
+    /// fillers are dropped), so it is pinned here. An unpinned successor alone is not
+    /// relevant; with a two-key filler it is.
+    #[test]
+    fn a_two_key_filler_makes_an_unpinned_successor_relevant() {
+        let keys: SplitKeyIndex<'_> = std::collections::HashMap::new();
+        let told: ToldEdges = std::collections::HashSet::new();
+        let alone = SplitRoleFacts {
+            unpinned_generator: true,
+            ..SplitRoleFacts::default()
+        };
+        assert!(!SplitRelevance::component_relevant(&alone, &keys, &told));
+        let multi = SplitRoleFacts {
+            multi_key: true,
+            ..alone
+        };
+        assert!(SplitRelevance::component_relevant(&multi, &keys, &told));
+    }
+
+    /// Past `SPLIT_PIN_PAIR_CAP` pinned-literal pairs the check reads as relevant without
+    /// looking. The pairs here share no value space, so below the cap they decide nothing.
+    #[test]
+    fn the_pin_pair_cap_reads_as_relevant() {
+        use super::{SP_NUM, SPLIT_PIN_PAIR_CAP};
+        let mut keys: SplitKeyIndex<'_> = std::collections::HashMap::new();
+        let side = 1 + SPLIT_PIN_PAIR_CAP.isqrt();
+        let id = |i: usize| ClassId::new(u32::try_from(i).unwrap());
+        for i in 0..side {
+            keys.insert(id(i), (SP_NUM, Some(SplitKey::Plain)));
+            keys.insert(id(side + i), (SP_TEXT, Some(SplitKey::Plain)));
+        }
+        let told: ToldEdges = std::collections::HashSet::new();
+        let small = SplitRoleFacts {
+            pinned: vec![id(0)],
+            negative: vec![id(side)],
+            ..SplitRoleFacts::default()
+        };
+        assert!(!SplitRelevance::component_relevant(&small, &keys, &told));
+        let big = SplitRoleFacts {
+            pinned: (0..side).map(id).collect(),
+            negative: (side..2 * side).map(id).collect(),
+            ..SplitRoleFacts::default()
+        };
+        assert!(SplitRelevance::component_relevant(&big, &keys, &told));
+    }
+
+    /// A flagged key the walk never saw counts; one seen only on an irrelevant component
+    /// does not. The first is the D plan's fail-closed backstop.
+    #[test]
+    fn an_unseen_key_counts_and_an_irrelevant_one_does_not() {
+        let k = ClassId::new(7);
+        let mut keys: SplitKeyIndex<'_> = std::collections::HashMap::new();
+        keys.insert(k, (SP_TEXT, Some(SplitKey::Plain)));
+        let unseen = SplitRelevance {
+            occurs: std::collections::HashMap::new(),
+            unanchored: std::collections::HashSet::new(),
+            relevant: std::collections::HashSet::new(),
+        };
+        assert!(unseen.counts(k, &keys));
+        let irrelevant = SplitRelevance {
+            occurs: std::iter::once((k, vec![0])).collect(),
+            ..unseen
+        };
+        assert!(!irrelevant.counts(k, &keys));
+        let relevant = SplitRelevance {
+            relevant: std::iter::once(0).collect(),
+            ..irrelevant
+        };
+        assert!(relevant.counts(k, &keys));
+    }
+}
+
+/// #589 (Fable delta review of #639): the indexed scans against a reference all-pairs
+/// scan, on seeded random value spaces, compared as flagged KEY sets (a file-level
+/// differential cannot show a key the index skipped while another key kept the file
+/// flagged).
+#[cfg(test)]
+mod split_scan_differential {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+    use crate::data_axioms::OrdF64;
+    use std::collections::{BTreeSet, HashSet};
+
+    /// xorshift64*: deterministic, no dependency.
+    struct Rng(u64);
+
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 >> 12;
+            self.0 ^= self.0 << 25;
+            self.0 ^= self.0 >> 27;
+            self.0.wrapping_mul(0x2545_F491_4F6C_DD1D)
+        }
+        fn below(&mut self, n: u64) -> u64 {
+            self.next() % n
+        }
+        fn int(&mut self, lo: i64, hi: i64) -> i64 {
+            lo + i64::try_from(self.below(u64::try_from(hi - lo + 1).unwrap())).unwrap()
+        }
+        fn chance(&mut self, pct: u64) -> bool {
+            self.below(100) < pct
+        }
+    }
+
+    /// The scan #639 replaced: every candidate against every key.
+    fn all_pairs(space: SplitSpace<'_, '_>, told: &ToldEdges) -> HashSet<ClassId> {
+        let mut flagged = HashSet::new();
+        for i in split_candidates(space, &mut flagged) {
+            if (0..space.len()).any(|j| splits_against(space, told, i, j)) {
+                flagged.insert(space[i].0);
+            }
+        }
+        flagged
+    }
+
+    fn random_told(rng: &mut Rng, n: usize) -> ToldEdges {
+        let mut told = HashSet::new();
+        for i in 0..n {
+            for j in 0..n {
+                if i != j && rng.chance(15) {
+                    told.insert((cid(i), cid(j)));
+                }
+            }
+        }
+        told
+    }
+
+    fn cid(i: usize) -> ClassId {
+        ClassId::new(u32::try_from(i).unwrap())
+    }
+
+    fn overlap<T: Ord>(a: &Hull<T>, b: &Hull<T>) -> bool {
+        let le = |lo: &Option<T>, hi: &Option<T>| match (lo, hi) {
+            (Some(l), Some(h)) => l <= h,
+            _ => true,
+        };
+        le(&a.0, &b.1) && le(&b.0, &a.1)
+    }
+
+    /// Index ⊆ all-pairs, and every key all-pairs flags but the index does not has only
+    /// empty partners: the one documented corner (an empty partner is not indexed but is
+    /// flagged itself). Since #641 the integer arm is exact, so a whole decimal past `i64`
+    /// is no longer a second corner, and the check says so.
+    fn check_ordered<T: Ord + Clone>(
+        space: SplitSpace<'_, '_>,
+        hull: fn(&SplitKey<'_>) -> Option<Hull<T>>,
+        told: &ToldEdges,
+        what: &str,
+    ) {
+        let reference = all_pairs(space, told);
+        let mut indexed = HashSet::new();
+        scan_ordered(space, hull, told, &mut indexed);
+        assert!(
+            indexed.is_subset(&reference),
+            "{what}: the index flagged extra keys"
+        );
+        for (i, (k, a)) in space.iter().enumerate() {
+            if reference.contains(k) && !indexed.contains(k) {
+                let hi = hull(a).unwrap();
+                for j in 0..space.len() {
+                    if splits_against(space, told, i, j) {
+                        let hj = hull(&space[j].1);
+                        assert!(
+                            hj.as_ref().is_none_or(|hj| !overlap(&hi, hj)),
+                            "{what}: key {i} skipped with an overlapping partner {j}"
+                        );
+                        assert!(
+                            space[j].1.is_empty(),
+                            "{what}: key {i} skipped with a non-empty partner {j}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    fn check_text(space: SplitSpace<'_, '_>, told: &ToldEdges, what: &str) {
+        let reference = all_pairs(space, told);
+        let mut indexed = HashSet::new();
+        scan_text(space, told, &mut indexed);
+        assert_eq!(indexed, reference, "{what}");
+    }
+
+    fn decimal(rng: &mut Rng) -> Decimal {
+        let s = match rng.below(4) {
+            0 => format!("{}", rng.int(-12, 12)),
+            1 => format!("{}.5", rng.int(-12, 12)),
+            2 => format!("{}00000000000000000000", rng.int(1, 3)),
+            _ => format!("-{}00000000000000000000", rng.int(1, 3)),
+        };
+        parse_decimal(&s).unwrap()
+    }
+
+    fn bound<T>(rng: &mut Rng, v: T) -> Option<T> {
+        (!rng.chance(10)).then_some(v)
+    }
+
+    #[test]
+    fn the_numeric_index_misses_no_overlapping_pair() {
+        let mut rng = Rng(0x589_639);
+        for round in 0..3000 {
+            let n = usize::try_from(rng.int(2, 10)).unwrap();
+            let mut ints = Vec::new();
+            let mut int_pts = Vec::new();
+            let mut decs = Vec::new();
+            let mut dec_pts = Vec::new();
+            for _ in 0..n {
+                match rng.below(4) {
+                    0 => {
+                        let lo = rng.int(-12, 12);
+                        let hi = lo + rng.int(-2, 8);
+                        let (min, max) = (bound(&mut rng, lo), bound(&mut rng, hi));
+                        ints.push(IntSet::single(IntegerRange { min, max }));
+                    }
+                    1 => int_pts.push((0..rng.int(1, 3)).map(|_| rng.int(-12, 12)).collect()),
+                    2 => {
+                        let (a, b) = (decimal(&mut rng), decimal(&mut rng));
+                        let (lo, hi) = if a <= b || rng.chance(10) {
+                            (a, b)
+                        } else {
+                            (b, a)
+                        };
+                        decs.push(OrdRange {
+                            min: bound(&mut rng, lo),
+                            min_incl: rng.chance(50),
+                            max: bound(&mut rng, hi),
+                            max_incl: rng.chance(50),
+                        });
+                    }
+                    _ => {
+                        let set: BTreeSet<Decimal> =
+                            (0..rng.int(1, 3)).map(|_| decimal(&mut rng)).collect();
+                        dec_pts.push(set);
+                    }
+                }
+            }
+            let mut space: Vec<(ClassId, SplitKey<'_>)> = Vec::new();
+            space.extend(
+                ints.iter()
+                    .enumerate()
+                    .map(|(k, s)| (cid(k), SplitKey::Int(s))),
+            );
+            let base = space.len();
+            space.extend(
+                int_pts
+                    .iter()
+                    .enumerate()
+                    .map(|(k, s)| (cid(base + k), SplitKey::IntPts(s))),
+            );
+            let base = space.len();
+            space.extend(
+                decs.iter()
+                    .enumerate()
+                    .map(|(k, r)| (cid(base + k), SplitKey::Dec(r))),
+            );
+            let base = space.len();
+            space.extend(
+                dec_pts
+                    .iter()
+                    .enumerate()
+                    .map(|(k, s)| (cid(base + k), SplitKey::DecPts(s))),
+            );
+            let told = random_told(&mut rng, space.len());
+            check_ordered(
+                &space,
+                numeric_hull,
+                &told,
+                &format!("numeric round {round}"),
+            );
+        }
+    }
+
+    #[test]
+    fn the_float_index_misses_no_overlapping_pair() {
+        let mut rng = Rng(0x589_640);
+        let pool = [-2.0, -1.0, -0.0, 0.0, 0.5, 1.0, 1.000_000_1, 2.0, 3.5];
+        let pick = |rng: &mut Rng| pool[usize::try_from(rng.below(pool.len() as u64)).unwrap()];
+        for round in 0..3000 {
+            let n = usize::try_from(rng.int(2, 10)).unwrap();
+            let single = rng.chance(50);
+            let mut ranges = Vec::new();
+            let mut pts: Vec<BTreeSet<OrdF64>> = Vec::new();
+            for _ in 0..n {
+                if rng.chance(60) {
+                    let (a, b) = (pick(&mut rng), pick(&mut rng));
+                    let (lo, hi) = if a <= b || rng.chance(10) {
+                        (a, b)
+                    } else {
+                        (b, a)
+                    };
+                    ranges.push(FloatRange {
+                        min: bound(&mut rng, lo),
+                        min_incl: rng.chance(50),
+                        max: bound(&mut rng, hi),
+                        max_incl: rng.chance(50),
+                    });
+                } else {
+                    pts.push(
+                        (0..rng.int(1, 3))
+                            .map(|_| OrdF64::new(pick(&mut rng)))
+                            .collect(),
+                    );
+                }
+            }
+            let mut space: Vec<(ClassId, SplitKey<'_>)> = ranges
+                .iter()
+                .enumerate()
+                .map(|(k, r)| (cid(k), SplitKey::Float(*r, single)))
+                .collect();
+            let base = space.len();
+            space.extend(
+                pts.iter()
+                    .enumerate()
+                    .map(|(k, s)| (cid(base + k), SplitKey::FloatPts(s))),
+            );
+            let told = random_told(&mut rng, space.len());
+            check_ordered(&space, float_hull, &told, &format!("float round {round}"));
+        }
+    }
+
+    #[test]
+    fn the_text_index_misses_no_pair() {
+        let mut rng = Rng(0x589_641);
+        let words = ["a", "b", "c", "d"];
+        for round in 0..3000 {
+            let n = usize::try_from(rng.int(2, 10)).unwrap();
+            let mut strs: Vec<StrSet> = Vec::new();
+            let mut langs: Vec<LangSet> = Vec::new();
+            let mut plain = 0usize;
+            for _ in 0..n {
+                match rng.below(6) {
+                    0 => strs.push(StrSet::Top),
+                    1 => langs.push(LangSet::Top),
+                    2 => plain += 1,
+                    3 => langs.push(LangSet::Set(
+                        (0..rng.int(0, 2))
+                            .map(|_| {
+                                let w = words[usize::try_from(rng.below(4)).unwrap()];
+                                (
+                                    w.to_owned(),
+                                    if rng.chance(50) { "en" } else { "fr" }.to_owned(),
+                                )
+                            })
+                            .collect(),
+                    )),
+                    _ => strs.push(StrSet::Set(
+                        (0..rng.int(0, 3))
+                            .map(|_| words[usize::try_from(rng.below(4)).unwrap()].to_owned())
+                            .collect(),
+                    )),
+                }
+            }
+            // The string space as the detector builds it (bare `langString` joins it), and
+            // the language-tagged one.
+            let mut text: Vec<(ClassId, SplitKey<'_>)> = strs
+                .iter()
+                .enumerate()
+                .map(|(k, s)| (cid(k), SplitKey::Str(s)))
+                .collect();
+            let base = text.len();
+            text.extend((0..plain).map(|k| (cid(base + k), SplitKey::Plain)));
+            let base = text.len();
+            text.extend(
+                langs
+                    .iter()
+                    .filter(|s| matches!(s, LangSet::Top))
+                    .enumerate()
+                    .map(|(k, s)| (cid(base + k), SplitKey::Lang(s))),
+            );
+            let told = random_told(&mut rng, text.len());
+            check_text(&text, &told, &format!("text round {round}"));
+            let mut lang: Vec<(ClassId, SplitKey<'_>)> = langs
+                .iter()
+                .enumerate()
+                .map(|(k, s)| (cid(k), SplitKey::Lang(s)))
+                .collect();
+            let base = lang.len();
+            lang.extend((0..plain).map(|k| (cid(base + k), SplitKey::Plain)));
+            let told = random_told(&mut rng, lang.len());
+            check_text(&lang, &told, &format!("lang round {round}"));
+        }
     }
 }

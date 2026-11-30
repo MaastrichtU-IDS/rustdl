@@ -60,6 +60,14 @@ PROFILES = {
     "el_top": {},
     # Role polarity (#526–#528 follow-up): PolarityCase below, its own RNG stream.
     "polarity": {},
+    # The universal role (#543 part 2, #624's folds): UniversalCase below, own RNG stream.
+    "universal": {},
+    # Data ranges (#363 after #589): DataCase below, its own RNG stream.
+    "data_range": {},
+    # Signed zero (#363 after #590): ZeroCase below, its own RNG stream.
+    "data_zero": {},
+    # Data counting (#363 after #645/#647): CountCase below, its own RNG stream.
+    "data_count": {},
 }
 
 
@@ -873,6 +881,1078 @@ class PolarityCase(Case):
                 f"# motif: {self.motif}\n# polarity: {kinds}")
 
 
+TOP = "owl:topObjectProperty"
+TOP_DATA = "owl:topDataProperty"
+UNIVERSAL_WEIGHTS = {"el": 3, "neg_or": 2, "forall": 2, "card": 2, "roles": 2,
+                     "domrange": 2, "nominal": 1, "bot": 1, "abox": 3, "universal": 6}
+
+
+class UniversalCase(Case):
+    """`universal` (#543 part 2, #624): the universal role in every OWL 2 DL position, so a
+    wrong fold of #624's is a scored false positive.
+
+    #624 states, as built-ins, the Direct-Semantics meaning of each foldable use of
+    `owl:topObjectProperty` (and properties above it): `∃u.X` / `≥1 u.X` with X ⊤, a nominal
+    or a class with a told instance → ⊤; `∀u.⊥`, `∀u.¬X`, `≤0 u.X` → ⊥; `Domain/Range(u, C)`
+    → `⊤ ⊑ C`. No other profile emits a top property.
+
+    **Legal positions only, as HermiT checks them** (measured on 2026-11-28, one file per
+    form): HermiT treats top as non-simple, so it rejects top in `≤1` / `=1` / `≥2`,
+    `Self`, `Functional`, `InverseFunctional`, `Irreflexive`, `Asymmetric` and
+    `DisjointObjectProperties`, and `topDataProperty` in a class expression. Those folds
+    of #624 (`Self(u)`, `Irreflexive/Asymmetric(u)`, `Disjoint(u, s)`) act on non-DL input,
+    which the peers do not adjudicate: **not covered here**. Allowed and drawn: `∃top`,
+    `∀top`, `≤0 top`, `≥1 top`, `hasValue(top, a)`, Domain and Range of top,
+    `Reflexive/Symmetric/Transitive(top)`, `r ⊑ top`, `top ⊑ r` (which makes `r`, and every
+    role above it, non-simple: pre-drawn, then excluded from the simple positions),
+    positive and negative top assertions, `∃top.C(a)`, and `d ⊑ topDataProperty`.
+    `R()` returns top 30% of the time, but never where a simple role is required. Half the
+    cases have individuals; in half of those a licensed-fold motif is planted
+    (`_plant_licensed`, `# licensed: <form>/<lic|unlic>/<path>`). Not drawn, though legal:
+    top as a chain leg, `ObjectInverseOf(top)`, and `EquivalentObjectProperties` /
+    `InverseObjectProperties` with top. The floor: a case with no top use gets one appended. The `# universal:` line lists the kinds
+    present. Own RNG stream; other profiles untouched.
+    """
+
+    profile = "universal"
+    top_p = 0.3
+    licence_p = 0.5
+
+    def __init__(self, seed, index, profile=None):
+        self.seed, self.index = seed, index
+        self.rng = random.Random(f"{seed}:{index}:{self.profile}")
+        r = self.rng
+        self.classes = [f"C{i}" for i in range(r.randint(4, 9))]
+        self.roles = [f"r{i}" for i in range(r.randint(2, 4))]
+        self.dprops = [f"d{i}" for i in range(r.randint(0, 1))]
+        self.inds = [f"a{i}" for i in range(r.randint(2, 4))] if r.random() < 0.5 else []
+        self.weights = dict(UNIVERSAL_WEIGHTS)
+        if not self.inds:
+            self.weights.pop("abox", None)
+            self.weights.pop("nominal", None)
+        self.role_axioms, self.axioms = [], []
+        self.n_target = r.randint(3, 14)
+        self._draw_roles()
+        # `top ⊑ r` first: `r` (and every role above it) then has a non-simple sub-role.
+        top_subs = [x for x in self.roles if r.random() < 0.12]
+        for x in top_subs:
+            self.axioms.append(f"SubObjectPropertyOf({TOP} :{x})")
+        self.simple = simple_roles(
+            self.roles + ["__top__"],
+            self.role_axioms + [("transitive", "__top__")]
+            + [("sub", "__top__", x) for x in top_subs],
+        ) - {"__top__"}
+        self.licence = "none"
+        if self.inds and r.random() < self.licence_p:
+            self._plant_licensed()
+        self._draw_rest()
+        self._floor()
+
+    def _plant_licensed(self):
+        """#638 review: #624's conditional folds rest on a told instance of the filler
+        (`NonEmpty::Given`, `told_instances`), which random draws almost never give. Plant
+        one of the four forms on a filler `X`: `∃u.X ⊑ B`, `≥1 u.X ⊑ B` (fold: `⊤ ⊑ B`),
+        `B ⊑ ∀u.¬X`, `B ⊑ ≤0 u.X` (fold: `B ⊑ ⊥`). Variant `lic` asserts a told instance of
+        `X` (directly, or of a told subclass `Y ⊑ X`, the licence path); `unlic` asserts an
+        instance of an unrelated class `Z` only, so a licence taken from the wrong class
+        (MU3) folds where nothing licenses it."""
+        r = self.rng
+        form = r.choice(["some", "min1", "all_not", "max0"])
+        var = r.choice(["lic", "unlic"])
+        x, b, z, y = r.sample(self.classes, 4)
+        a = self.I()
+        if var == "lic":
+            if r.random() < 0.5:
+                self.axioms.append(f"ClassAssertion(:{x} {a})")
+                path = "direct"
+            else:
+                self.axioms += [f"SubClassOf(:{y} :{x})", f"ClassAssertion(:{y} {a})"]
+                path = "subclass"
+        else:
+            self.axioms.append(f"ClassAssertion(:{z} {a})")
+            path = "other"
+        self.axioms.append({
+            "some": f"SubClassOf(ObjectSomeValuesFrom({TOP} :{x}) :{b})",
+            "min1": f"SubClassOf(ObjectMinCardinality(1 {TOP} :{x}) :{b})",
+            "all_not": f"SubClassOf(:{b} ObjectAllValuesFrom({TOP} ObjectComplementOf(:{x})))",
+            "max0": f"SubClassOf(:{b} ObjectMaxCardinality(0 {TOP} :{x}))",
+        }[form])
+        self.licence = f"{form}/{var}/{path}"
+
+    def R(self, simple=False):
+        if not simple and self.rng.random() < self.top_p:
+            return TOP
+        return super().R(simple)
+
+    def ax_universal(self):
+        r = self.rng
+        k = r.choice(["domain", "range", "char", "sub_top", "some", "some", "all", "card",
+                      "gci", "abox", "data"])
+        if k == "domain":
+            return f"ObjectPropertyDomain({TOP} {self.ce(1)})"
+        if k == "range":
+            return f"ObjectPropertyRange({TOP} {self.ce(1)})"
+        if k == "char":
+            c = r.choice(["ReflexiveObjectProperty", "SymmetricObjectProperty",
+                          "TransitiveObjectProperty"])
+            return f"{c}({TOP})"
+        if k == "sub_top":
+            return f"SubObjectPropertyOf(:{r.choice(self.roles)} {TOP})"
+        if k == "some":
+            filler = r.choice(["owl:Thing", self.C(), self.ce(1)])
+            if self.inds and r.random() < 0.25:
+                return f"SubClassOf({self.C()} ObjectHasValue({TOP} {self.I()}))"
+            return f"SubClassOf({self.C()} ObjectSomeValuesFrom({TOP} {filler}))"
+        if k == "all":
+            filler = r.choice(["owl:Nothing", f"ObjectComplementOf({self.C()})", self.C()])
+            ce = f"ObjectAllValuesFrom({TOP} {filler})"
+            return f"SubClassOf({self.C()} {ce})" if r.random() < 0.5 else f"SubClassOf({ce} {self.C()})"
+        if k == "card":
+            op, n = r.choice([("ObjectMaxCardinality", 0), ("ObjectMinCardinality", 1)])
+            ce = f"{op}({n} {TOP} {self.C()})"
+            return f"SubClassOf({self.C()} {ce})" if r.random() < 0.6 else f"SubClassOf({ce} {self.C()})"
+        if k == "gci":
+            return f"SubClassOf(ObjectSomeValuesFrom({TOP} {self.C()}) {self.C()})"
+        if k == "abox":
+            if not self.inds:
+                return None
+            a, b = self.I(), self.I()
+            kk = r.choice(["pos", "neg", "some", "some"])
+            if kk == "pos":
+                return f"ObjectPropertyAssertion({TOP} {a} {b})"
+            if kk == "neg":
+                return f"NegativeObjectPropertyAssertion({TOP} {a} {b})"
+            return f"ClassAssertion(ObjectSomeValuesFrom({TOP} {self.C()}) {a})"
+        if not self.dprops:
+            return None
+        return f"SubDataPropertyOf(:{r.choice(self.dprops)} {TOP_DATA})"
+
+    def _floor(self):
+        if not any(TOP in a or TOP_DATA in a for a in self.axioms):
+            for _ in range(20):
+                ax = self.ax_universal()
+                if ax:
+                    self.axioms.append(ax)
+                    break
+
+    def kinds(self):
+        pats = {"domain": f"ObjectPropertyDomain({TOP}", "range": f"ObjectPropertyRange({TOP}",
+                "char": f"ObjectProperty({TOP})", "sub_top": f" {TOP})",
+                "top_sub": f"SubObjectPropertyOf({TOP}",
+                "some": f"ObjectSomeValuesFrom({TOP}", "all": f"ObjectAllValuesFrom({TOP}",
+                "max0": f"ObjectMaxCardinality(0 {TOP}", "min1": f"ObjectMinCardinality(1 {TOP}",
+                "has_value": f"ObjectHasValue({TOP}",
+                "neg_assert": f"NegativeObjectPropertyAssertion({TOP}",
+                "pos_assert": f"ObjectPropertyAssertion({TOP}", "data_top": TOP_DATA}
+        # An assertion kind matches at the axiom's start: `ObjectPropertyAssertion(top` is
+        # a substring of `NegativeObjectPropertyAssertion(top`.
+        starts = {"neg_assert", "pos_assert"}
+        return sorted(k for k, p in pats.items()
+                      if any(a.startswith(p) if k in starts else p in a for a in self.axioms))
+
+    def header(self):
+        return (f"# gen {gen_hash()} seed {self.seed} case {self.index} profile {self.profile}\n"
+                f"# universal: {' '.join(self.kinds()) or 'none'}\n# licensed: {self.licence}")
+
+
+# ---------------------------------------------------------------- data ranges (#363, #589)
+RDF_PL = "rdf:PlainLiteral"
+BIG = ("100000000000000000000.0", "200000000000000000000.0")  # whole decimals past i64 (#641)
+# Timezone-free: rustdl drops a timezoned dateTime literal as unsupported (measured
+# 2026-11-28); HermiT accepts both.
+DT_PTS = ("2020-01-01T00:00:00", "2020-06-01T00:00:00", "2021-01-01T00:00:00")
+
+
+def lit(space, v):
+    """One literal of a value space."""
+    if space == "int":
+        return f'"{v}"^^xsd:integer'
+    if space == "dec":
+        return f'"{v}"^^xsd:decimal'
+    if space == "dbl":
+        return f'"{v}"^^xsd:double'
+    if space == "flt":
+        return f'"{v}"^^xsd:float'
+    if space == "bool":
+        return f'"{v}"^^xsd:boolean'
+    if space == "str":
+        return f'"{v}"^^xsd:string'
+    if space == "lang":
+        return f'"{v}"@en'
+    if space == "dt":
+        return f'"{v}"^^xsd:dateTime'
+    raise AssertionError(space)
+
+
+DT_NAME = {"int": "xsd:integer", "dec": "xsd:decimal", "dbl": "xsd:double", "flt": "xsd:float",
+           "bool": "xsd:boolean", "str": "xsd:string", "dt": "xsd:dateTime"}
+POOL = {"int": ["-2", "-1", "0", "1", "2", "3"],
+        "dec": ["-1.5", "0.5", "1.0", "1.5", "2.0", "2.5"],
+        "dbl": ["1.0", "1.5", "2.0", "2.5"],
+        "flt": ["1.0", "1.0000001", "1.5", "2.0"],     # 1.0000001 is the float after 1.0
+        "bool": ["true", "false"],
+        "str": ["a", "b", "c"],
+        "lang": ["a", "b"],
+        "dt": list(DT_PTS)}
+ORDERED = ("int", "dec", "dbl", "flt", "dt")
+SPACE_W = {"int": 5, "dec": 4, "dbl": 2, "flt": 2, "bool": 1, "str": 2, "lang": 1, "dt": 1}
+DATA_STRATA = {"el": 4, "disj": 2, "full": 4}
+DATA_MOTIFS = ("enum_cover", "range_cover", "int_sign_cover", "bool_cover", "range_narrow",
+               "empty_key", "cross_type", "dec_oneof_int", "big_dec_int", "ex_in", "abox_cover",
+               "card_count")
+EL_MOTIFS = ("enum_cover", "range_cover", "int_sign_cover", "bool_cover", "range_narrow",
+             "empty_key", "cross_type", "dec_oneof_int", "big_dec_int", "ex_in")
+DISJ_MOTIFS = ("cross_type", "lexical")
+
+
+class DataCase(Case):
+    """`data_range` (#363 after #589): data ranges over every OWL 2 datatype HermiT accepts,
+    so a wrong DKey edge, containment, count or cross-type equality is a scored false positive,
+    and a data miss rustdl certifies is a finding (the D10 shape).
+
+    **Legality as HermiT checks it** (measured 2026-11-28, 70 files, one per form): HermiT
+    rejects `xsd:date` and any `owl:real` literal; it accepts integer, nonNegativeInteger,
+    decimal (incl. whole values past i64), double, float, boolean, string, language-tagged
+    and `rdf:PlainLiteral` literals, dateTime points and facets, facets in/exclusive, mixed
+    `DataOneOf`, `DataIntersectionOf` / `DataUnionOf` / `DataComplementOf`,
+    `DatatypeDefinition`, qualified and unqualified data cardinalities, and every data
+    property axiom and assertion. Not drawn: signed zero, NaN, INF (#640/#590, a known
+    HermiT/Konclude dispute), bare `rdf:langString` (outside the datatype map), owl:real /
+    owl:rational, `HasKey`.
+
+    **Three strata** (`# data-stratum:`), so each scoring tier is reachable:
+    - `el`: forms rustdl certifies (measured on main d8229918, one file per form): ∃d.K for
+      a bare datatype, a facet range or a single-datatype `DataOneOf`; `DataHasValue`;
+      Domain with an atomic class; Range; sub/equivalent data properties; plus atomic
+      ⊑ / ⊓ / ∃ structure. rustdl drops (so never certifies) a mixed-datatype `DataOneOf`,
+      `DataIntersectionOf` of a type and an enumeration, `owl:real` / `owl:rational`, a
+      timezoned dateTime and a string facet: those appear in `full` only.
+    - `disj`: points and pairwise-disjoint ranges only, with lexical variants of one value,
+      so `data_case_split_risk` stays false: the flag-clear D10 tier.
+    - `full`: everything above plus ∀, cardinalities, functional and disjoint properties,
+      unions, complements, `DatatypeDefinition` (rustdl drops it: capped), class negation
+      and union, and the ABox.
+
+    **Motifs** (`# motif: <shape>/<ent|ctl>`), on a fresh property `m` and fresh classes
+    `P`, `Q`: the #589 family (an enumeration, a range, `xsd:integer`, a boolean covered by
+    pieces; a range narrowing a filler; an empty key), integer against whole decimal
+    (incl. past i64, #641), inclusive against exclusive bounds, negative assertions on every
+    member, and data counting. `ent` entails a consequence; `ctl` drops or moves one piece so
+    it does not. Both are scored by the oracle, never by the label. One label is wrong: a
+    `range_cover/ent` on `xsd:dateTime` does not entail its consequence. Timezone-free bounds
+    leave a gap under XSD 1.1's partial order: a timezoned instant within 14 h of the split
+    point is in the range but neither ≤ nor > that point. HermiT agrees; Konclude does not.
+    """
+
+    profile = "data_range"
+    pool = POOL           # value pools and space weights: ZeroCase widens them
+    space_w = SPACE_W
+    motif_p = 0.5
+    big_p = 0.06
+    dtdef_p = 0.05
+
+    def __init__(self, seed, index, profile=None):
+        self.seed, self.index = seed, index
+        self.rng = random.Random(f"{seed}:{index}:{self.profile}")
+        r = self.rng
+        self.stratum = r.choices(list(DATA_STRATA), list(DATA_STRATA.values()))[0]
+        self.classes = [f"C{i}" for i in range(r.randint(3, 7))]
+        self.roles = ["r0"] if r.random() < 0.5 else []
+        self.dprops = [f"d{i}" for i in range(r.randint(1, 3))]
+        full = self.stratum == "full"
+        self.inds = [f"a{i}" for i in range(r.randint(1, 3))] if full and r.random() < 0.5 else []
+        self.role_axioms, self.axioms = [], []
+        self.simple = set(self.roles)
+        # Each property keeps to one value space, sometimes two (cross-type collisions).
+        self.space = {d: r.choices(list(self.space_w), list(self.space_w.values()))[0]
+                      for d in self.dprops}
+        if self.stratum == "disj":
+            self._disj_plan()
+        self.motif = "none"
+        if r.random() < self.motif_p:
+            self._plant()
+        self.n_target = len(self.axioms) + r.randint(3, 10)
+        tries = 0
+        while len(self.axioms) < self.n_target and tries < 200:
+            tries += 1
+            ax = self.ax_any()
+            if ax and ax not in self.axioms:
+                self.axioms.append(ax)
+
+    # ------------------------------------------------------------ keys
+    def _disj_plan(self):
+        """`disj`: per property, a fixed set of pairwise-disjoint keys (points, and ranges
+        with no point inside), so no non-point key meets another key of its space."""
+        r = self.rng
+        self.disj_keys = {}
+        for d, sp in self.space.items():
+            if sp == "int":
+                keys = ["DatatypeRestriction(xsd:integer xsd:maxInclusive \"-3\"^^xsd:integer)",
+                        "DatatypeRestriction(xsd:integer xsd:minInclusive \"10\"^^xsd:integer)"]
+                pts = [lit("int", v) for v in ("1", "2")] + ['"1.0"^^xsd:decimal',
+                                                             '"01"^^xsd:integer']
+            elif sp == "dec":
+                # Bounded with no integer inside, so it meets no integer key either: the
+                # #589 detector is role-blind, and `< -5.0` met `≤ -3` across properties
+                # (case 849, #643 review).
+                keys = ["DatatypeRestriction(xsd:decimal xsd:minExclusive \"5.1\"^^xsd:decimal "
+                        "xsd:maxExclusive \"5.9\"^^xsd:decimal)"]
+                pts = ['"1.5"^^xsd:decimal', '"1.50"^^xsd:decimal', '"2.5"^^xsd:decimal']
+            elif sp in ("str", "lang"):
+                keys = []
+                pts = ['"a"^^xsd:string', '"a"', '"a@"^^rdf:PlainLiteral', '"b"@en',
+                       '"b@en"^^rdf:PlainLiteral']
+            else:
+                keys = []
+                pts = [lit(sp, v) for v in self.pool[sp][:2]]
+            self.disj_keys[d] = (keys, pts)
+
+    def key(self, d=None, point=False):
+        """A data range on `d`'s space, allowed by the stratum."""
+        r = self.rng
+        sp = self.space[d] if d else r.choice(list(self.pool))
+        if self.stratum == "disj":
+            keys, pts = self.disj_keys[d]
+            if keys and not point and r.random() < 0.4:
+                return r.choice(keys)
+            return f"DataOneOf({r.choice(pts)})"
+        opts = ["point", "enum", "type"]
+        if sp in ORDERED:
+            opts += ["facet", "facet"]
+        if self.stratum == "full" and not point:
+            opts += ["union", "compl", "inter"]
+        if point:
+            opts = ["point"]
+        k = r.choice(opts)
+        if k == "point":
+            return f"DataOneOf({self.value(sp)})"
+        if k == "enum":
+            vals = r.sample(self.pool[sp], min(len(self.pool[sp]), r.randint(2, 3)))
+            # A whole decimal among integers: rustdl drops a mixed-datatype DataOneOf
+            # (measured), so only `full`, where FPs are what is scored anyway.
+            if sp == "int" and self.stratum == "full" and r.random() < 0.2:
+                vals.append("1.0")      # a whole decimal among integers
+                return "DataOneOf(" + " ".join(lit("int", v) if v != "1.0" else
+                                               '"1.0"^^xsd:decimal' for v in vals) + ")"
+            return "DataOneOf(" + " ".join(lit(sp, v) for v in vals) + ")"
+        if k == "type":
+            if sp == "int" and r.random() < 0.3:
+                return "xsd:nonNegativeInteger"
+            if sp == "lang":
+                return RDF_PL
+            return DT_NAME[sp]
+        if k == "facet":
+            return self.facet(sp)
+        if k == "inter":
+            return f"DataIntersectionOf({self.key(d)} {self.key(d)})"
+        if k == "union":
+            return f"DataUnionOf({self.key(d)} {self.key(d)})"
+        return f"DataComplementOf({self.key(d)})"
+
+    def value(self, sp):
+        r = self.rng
+        if sp == "int" and r.random() < self.big_p:
+            return f'"{r.choice(BIG)}"^^xsd:decimal'
+        return lit(sp, r.choice(self.pool[sp]))
+
+    def facet(self, sp, lo=None, hi=None, lo_ex=None, hi_ex=None):
+        r = self.rng
+        vals = self.pool[sp]
+        if lo is None:
+            i, j = sorted(r.sample(range(len(vals)), 2)) if r.random() < 0.85 else \
+                sorted(r.sample(range(len(vals)), 2), reverse=True)  # sometimes empty
+            lo, hi = vals[i], vals[j]
+        parts = []
+        if r.random() < 0.85 or lo_ex is not None:
+            ex = r.random() < 0.4 if lo_ex is None else lo_ex
+            parts.append(f"xsd:min{'Exclusive' if ex else 'Inclusive'} {lit(sp, lo)}")
+        if r.random() < 0.85 or hi_ex is not None or not parts:
+            ex = r.random() < 0.4 if hi_ex is None else hi_ex
+            parts.append(f"xsd:max{'Exclusive' if ex else 'Inclusive'} {lit(sp, hi)}")
+        return f"DatatypeRestriction({DT_NAME[sp]} {' '.join(parts)})"
+
+    # ------------------------------------------------------------ axioms
+    def D(self):
+        return self.rng.choice(self.dprops)
+
+    def dce(self):
+        """A data class expression allowed by the stratum."""
+        r = self.rng
+        d = self.D()
+        opts = ["some", "some", "value"]
+        if self.stratum == "full":
+            opts += ["all", "card", "card"]
+        k = r.choice(opts)
+        if k == "some":
+            return f"DataSomeValuesFrom(:{d} {self.key(d)})"
+        if k == "value":
+            k2 = self.key(d, point=True)
+            return f"DataHasValue(:{d} {k2[len('DataOneOf('):-1]})"
+        if k == "all":
+            return f"DataAllValuesFrom(:{d} {self.key(d)})"
+        op = r.choice(["DataMinCardinality", "DataMaxCardinality", "DataExactCardinality"])
+        n = r.randint(1 if op == "DataMinCardinality" else 0, 3)
+        q = f" {self.key(d)}" if r.random() < 0.7 else ""
+        return f"{op}({n} :{d}{q})"
+
+    def cls(self):
+        """A class expression: atomic, a data restriction, or (full) a Boolean of them."""
+        r = self.rng
+        opts = ["atom", "atom", "data", "data"]
+        if self.roles:
+            opts.append("some_r")
+        if self.stratum == "full":
+            opts += ["not", "or"]
+        k = r.choice(opts)
+        if k == "atom":
+            return self.C()
+        if k == "data":
+            return self.dce()
+        if k == "some_r":
+            return f"ObjectSomeValuesFrom(:r0 {r.choice([self.C(), self.dce()])})"
+        if k == "not":
+            return f"ObjectComplementOf({self.C()})"
+        return f"ObjectUnionOf({self.C()} {self.dce()})"
+
+    def ax_any(self):
+        r = self.rng
+        kinds = ["sub", "sub", "sup", "sup", "equiv", "and", "domain", "range", "subprop"]
+        if self.stratum == "full":
+            kinds += ["func", "disjprop", "eqprop", "disjcls", "abox", "abox", "dtdef"]
+        elif self.stratum == "el":
+            kinds += ["eqprop"]
+        k = r.choice(kinds)
+        if k == "sub":
+            return f"SubClassOf({self.C()} {self.cls()})"
+        if k == "sup":
+            return f"SubClassOf({self.cls()} {self.C()})"
+        if k == "equiv":
+            return f"EquivalentClasses({self.C()} {self.dce()})"
+        if k == "and":
+            return f"SubClassOf(ObjectIntersectionOf({self.C()} {self.dce()}) {self.C()})"
+        if k == "domain":
+            return f"DataPropertyDomain(:{self.D()} {self.C()})"
+        if k == "range":
+            d = self.D()
+            return f"DataPropertyRange(:{d} {self.key(d)})"
+        if k in ("subprop", "eqprop", "disjprop"):
+            same = [p for p in self.dprops if p != (d := self.D()) and
+                    self.space[p] == self.space[d]]
+            if not same:
+                return None
+            op = {"subprop": "SubDataPropertyOf", "eqprop": "EquivalentDataProperties",
+                  "disjprop": "DisjointDataProperties"}[k]
+            # `d` is redrawn per element above (a walrus in the comprehension), so the
+            # same-space filter compares against different draws and can pair properties
+            # of different spaces (legal, just less targeted), and the pick can equal `d`:
+            # refuse that repeat (#538: a set for rustdl, a list for the peers). Kept as
+            # drawn so every other case keeps its stream.
+            x = r.choice(same)
+            return None if x == d else f"{op}(:{d} :{x})"
+        if k == "func":
+            return f"FunctionalDataProperty(:{self.D()})"
+        if k == "disjcls":
+            # Distinct operands: rustdl reads a repeat as a set, the peers as a list (#538).
+            # Drawn as before and refused on a repeat, so other cases keep their stream.
+            x, y = self.C(), self.C()
+            return None if x == y else f"DisjointClasses({x} {y})"
+        if k == "dtdef":
+            if r.random() > self.dtdef_p * 7:   # rustdl drops it: keep it rare
+                return None
+            d = self.D()
+            self.dt_n = getattr(self, "dt_n", 0) + 1
+            name = f":DT{self.dt_n}"
+            return (f"DatatypeDefinition({name} {self.key(d)})\n"
+                    f"SubClassOf({self.C()} DataSomeValuesFrom(:{d} {name}))")
+        if not self.inds:
+            return None
+        a = ":" + r.choice(self.inds)
+        d = self.D()
+        k2 = r.choice(["pos", "neg", "cls", "dcls"])
+        v = self.key(d, point=True)[len("DataOneOf("):-1]
+        if k2 == "pos":
+            return f"DataPropertyAssertion(:{d} {a} {v})"
+        if k2 == "neg":
+            return f"NegativeDataPropertyAssertion(:{d} {a} {v})"
+        if k2 == "cls":
+            return f"ClassAssertion({self.C()} {a})"
+        return f"ClassAssertion({self.dce()} {a})"
+
+    # ------------------------------------------------------------ motifs
+    def _plant(self):
+        """One motif on a fresh property `m` and fresh classes `P` (premise) and `Q`
+        (consequence). `ent` entails `P ⊑ Q` (or `P` unsat, or inconsistency, or `P`
+        satisfiable for the false-unsat shapes); `ctl` moves one piece so it does not."""
+        r = self.rng
+        pool = {"el": EL_MOTIFS, "disj": DISJ_MOTIFS, "full": DATA_MOTIFS}[self.stratum]
+        shape = r.choice(pool)
+        var = r.choice(["ent", "ctl"])
+        ent = var == "ent"
+        self.classes += ["P", "Q"]
+        self.motif_dprops = ["m"]   # declared, never drawn by ax_any
+        A = self.axioms.append
+        hv = lambda v: f"DataHasValue(:m {v})"
+        some = lambda k: f"DataSomeValuesFrom(:m {k})"
+        if shape == "enum_cover":
+            sp = r.choice(["int", "dec", "str", "bool", "dt", "dbl"])
+            v1, v2, v3 = (r.sample(POOL[sp], 3) if len(POOL[sp]) >= 3
+                          else [*POOL[sp], POOL[sp][0]])
+            self.space["m"] = sp
+            A(f"SubClassOf(:P {some(f'DataOneOf({lit(sp, v1)} {lit(sp, v2)})')})")
+            A(f"SubClassOf({hv(lit(sp, v1))} :Q)")
+            A(f"SubClassOf({some(f'DataOneOf({lit(sp, v2 if ent else v3)})')} :Q)")
+        elif shape == "range_cover":
+            sp = r.choice(["int", "dec", "dt"])
+            self.space["m"] = sp
+            v = POOL[sp]
+            lo, mid, hi = v[0], v[len(v) // 2], v[-1]
+            A(f"SubClassOf(:P {some(self.facet(sp, lo, hi, False, False))})")
+            A(f"SubClassOf({some(self.facet(sp, lo, mid, False, False))} :Q)")
+            # ent: the second piece starts at mid (exclusive for dense spaces, mid+1 for int);
+            # ctl: it starts one step later, leaving a gap.
+            if sp == "int":
+                nxt = v[len(v) // 2 + (1 if ent else 2)]
+                A(f"SubClassOf({some(self.facet(sp, nxt, hi, False, False))} :Q)")
+            else:
+                A(f"SubClassOf({some(self.facet(sp, mid if ent else v[len(v)//2+1], hi, True, False))} :Q)")
+        elif shape == "int_sign_cover":
+            sp = "int" if ent else "dec"     # ≤0 / ≥1 cover the integers, not the decimals
+            self.space["m"] = sp
+            t = DT_NAME[sp]
+            A(f"SubClassOf(:P {some(t)})")
+            A(f"SubClassOf({some(f'DatatypeRestriction({t} xsd:maxInclusive {lit(sp, 0 if sp == 'int' else '0.0')})')} :Q)")
+            A(f"SubClassOf({some(f'DatatypeRestriction({t} xsd:minInclusive {lit(sp, 1 if sp == 'int' else '1.0')})')} :Q)")
+        elif shape == "bool_cover":
+            self.space["m"] = "bool"
+            A(f"SubClassOf(:P {some('xsd:boolean')})")
+            A(f"SubClassOf({hv(lit('bool', 'true'))} :Q)")
+            A(f"SubClassOf({hv(lit('bool', 'false') if ent else lit('str', 'false'))} :Q)")
+        elif shape == "range_narrow":
+            self.space["m"] = "int"
+            A(f"DataPropertyRange(:m {self.facet('int', '1', '3', False, False)})")
+            A(f"SubClassOf(:P {some(self.facet('int', '-2', '1', False, False))})")
+            # ent: range ∩ filler = {1}; ctl: the consequence wants 2.
+            A(f"SubClassOf({hv(lit('int', '1' if ent else '2'))} :Q)")
+        elif shape == "empty_key":
+            sp = r.choice(["int", "dec", "dbl", "dt"])
+            self.space["m"] = sp
+            v = POOL[sp]
+            lo, hi = (v[2], v[1]) if ent else (v[1], v[2])
+            A(f"SubClassOf(:P {some(self.facet(sp, lo, hi, False, False))})")
+            A("SubClassOf(:P :Q)")
+        elif shape == "cross_type":
+            self.space["m"] = "int"
+            i, d = r.choice([("1", "1.0"), ("2", "2.0"), ("0", "0.0")])
+            A(f"SubClassOf({hv(lit('int', i))} :Q)")
+            A(f"SubClassOf(:P {hv(lit('dec', d if ent else d.replace('.0', '.5')))})")
+        elif shape == "lexical":
+            sp = r.choice(["int", "dec", "str"])
+            self.space["m"] = sp
+            a, b = {"int": ('"1"^^xsd:integer', '"01"^^xsd:integer'),
+                    "dec": ('"1.5"^^xsd:decimal', '"1.50"^^xsd:decimal'),
+                    "str": ('"a"^^xsd:string', '"a@"^^rdf:PlainLiteral')}[sp]
+            c = {"int": '"2"^^xsd:integer', "dec": '"2.5"^^xsd:decimal',
+                 "str": '"a@en"^^rdf:PlainLiteral'}[sp]
+            A(f"SubClassOf({hv(a)} :Q)")
+            A(f"SubClassOf(:P {hv(b if ent else c)})")
+        elif shape in ("dec_oneof_int", "big_dec_int"):
+            # Range integer with a decimal enumeration: whole values are integers (P sat),
+            # 1.5 is not (P unsat). big: the whole values are past i64 (#641's shape).
+            self.space["m"] = "int"
+            A("DataPropertyRange(:m xsd:integer)")
+            vals = (BIG if shape == "big_dec_int" else ("1.0", "2.0")) if ent else ("1.5",)
+            A(f"SubClassOf(:P {some('DataOneOf(' + ' '.join(lit('dec', x) for x in vals) + ')')})")
+        elif shape == "ex_in":
+            sp = r.choice(["dec", "dbl", "flt", "dt"])
+            self.space["m"] = sp
+            v = POOL[sp]
+            lo, hi = v[0], v[2]
+            inner = self.facet(sp, lo, hi, True, True)
+            outer = self.facet(sp, lo, hi, False, False)
+            # (lo,hi) ⊑ [lo,hi] holds; [lo,hi] ⊑ (lo,hi) does not.
+            sub_, sup_ = (inner, outer) if ent else (outer, inner)
+            A(f"SubClassOf(:P {some(sub_)})")
+            A(f"SubClassOf({some(sup_)} :Q)")
+        elif shape == "abox_cover":
+            sp = r.choice(["int", "str", "bool"])
+            self.space["m"] = sp
+            v1, v2 = r.sample(POOL[sp], 2)
+            if not self.inds:
+                self.inds = ["a0"]
+            a = ":" + self.inds[0]
+            A(f"ClassAssertion({some(f'DataOneOf({lit(sp, v1)} {lit(sp, v2)})')} {a})")
+            A(f"NegativeDataPropertyAssertion(:m {a} {lit(sp, v1)})")
+            other = v2 if ent else [x for x in POOL[sp] if x not in (v1, v2)][:1] or [v1]
+            other = other if isinstance(other, str) else other[0]
+            if not ent and sp == "bool":
+                A(f"NegativeDataPropertyAssertion(:m {a} {lit('str', v2)})")
+            else:
+                A(f"NegativeDataPropertyAssertion(:m {a} {lit(sp, other)})")
+        elif shape == "card_count":
+            self.space["m"] = "int"
+            n = 3 if ent else 2   # int[0,1] holds two values: ≥3 is unsat, ≥2 is not
+            A(f"SubClassOf(:P DataMinCardinality({n} :m {self.facet('int', '0', '1', False, False)}))")
+        else:
+            raise AssertionError(shape)
+        self.motif = f"{shape}/{var}"
+
+    def kinds(self):
+        pats = {"oneof": "DataOneOf(", "facet": "DatatypeRestriction(", "inter": "DataIntersectionOf(",
+                "union": "DataUnionOf(", "compl": "DataComplementOf(", "dtdef": "DatatypeDefinition(",
+                "all": "DataAllValuesFrom(", "card": "Cardinality(", "func": "FunctionalDataProperty(",
+                "range": "DataPropertyRange(", "domain": "DataPropertyDomain(",
+                "neg_assert": "NegativeDataPropertyAssertion(", "pos_assert": "DataPropertyAssertion(",
+                "big": BIG[0][:8], "dt": "xsd:dateTime", "plain": RDF_PL, "lang": '"@en'}
+        starts = {"pos_assert"}
+        return sorted(k for k, p in pats.items()
+                      if any(a.startswith(p) if k in starts else p in a for a in self.axioms))
+
+    def header(self):
+        return (f"# gen {gen_hash()} seed {self.seed} case {self.index} profile {self.profile}\n"
+                f"# data-stratum: {self.stratum}\n# motif: {self.motif}\n"
+                f"# data: {' '.join(self.kinds()) or 'none'}")
+
+    # ZeroCase adds its noise flag after the census (run.py reads the first three lines).
+
+    def ofn(self, axioms=None):
+        axioms = self.axioms if axioms is None else axioms
+        text = render(self.header(), self.classes + getattr(self, "motif_classes", []),
+                      self.roles, self.dprops + getattr(self, "motif_dprops", []), self.inds,
+                      axioms)
+        decl = "".join(f"Declaration(Datatype(:DT{i}))\n" for i in range(1, getattr(self, "dt_n", 0) + 1))
+        text = text.replace("Prefix(xsd:=", "Prefix(rdf:=<http://www.w3.org/1999/02/22-rdf-syntax-ns#>)\nPrefix(xsd:=", 1)
+        return text.replace("Ontology(<http://gen.rustdl/o>\n", "Ontology(<http://gen.rustdl/o>\n" + decl, 1)
+
+
+
+# ---------------------------------------------------------------- signed zero (#363, #590)
+ZERO_POOL = {**POOL,
+             "dbl": ["-1.0", "-0.0", "0.0", "1.0", "1.5"],   # ascending: facets draw lo ≤ hi
+             "flt": ["-1.0", "-0.0", "0.0", "1.0", "1.5"]}
+ZERO_SPACE_W = {"int": 1, "dec": 1, "dbl": 4, "flt": 4, "bool": 1, "str": 1, "lang": 0, "dt": 0}
+ZERO_EL_MOTIFS = ("z_points", "z_facet", "z_oneof_facet", "z_cover")
+ZERO_MOTIFS = ZERO_EL_MOTIFS + ("z_func", "z_count", "z_count_mixed", "z_disjprop")
+# The spec's (OWL 2 §4.2) consequence of each motif's `ent` variant; `ctl` lacks it.
+ZERO_SPEC = {"z_points": "P ⊑ Q", "z_facet": "P ⊑ Q", "z_oneof_facet": "P ⊑ Q",
+             "z_cover": "P ⊑ Q", "z_func": "inconsistent", "z_count": "P unsat",
+             "z_count_mixed": "P unsat", "z_disjprop": "inconsistent"}
+
+
+class ZeroCase(DataCase):
+    """`data_zero` (#363 after #590): `data_range` with IEEE signed zero. OWL 2 (Structural
+    Specification §4.2) reads a literal value by **identity** (`-0.0` and `0.0` are distinct
+    values) and a facet by **equality** (`[0, 0]` holds both). #640 implements that.
+
+    The peers depart from it: HermiT reads `xsd:double` enumerations and `Functional(d)` with
+    `0.0` / `-0.0` against the spec (it does for `xsd:float`), and Konclude collapses the
+    two zeros. So two agreeing peers can be wrong here: every finding and every disagreement
+    on a zero motif is adjudicated by the spec, and the cases where the spec overrules an
+    agreed oracle are listed apart.
+
+    Its own RNG stream; double and float carry both zeros in their pools (`ZERO_POOL`), so
+    random axioms meet them too, and every case gets one of the `ZERO_MOTIFS` on a fresh
+    property (`# motif: <shape>/<ent|ctl>/<float|double>/<zero sign>`). `ent` carries the
+    spec consequence in `ZERO_SPEC`, `ctl` does not. Strata `el` and `full` only (the `disj`
+    stratum's guarantee is withheld anyway: any `-0` or `[0, 0]` withholds it, #640).
+    """
+
+    profile = "data_zero"
+    pool = ZERO_POOL
+    space_w = ZERO_SPACE_W
+    motif_p = 1.0
+
+    def __init__(self, seed, index, profile=None):
+        self.rng = random.Random(f"{seed}:{index}:{self.profile}")
+        r = self.rng
+        # Draw the stratum here (el or full), then let DataCase draw the rest from the same
+        # stream: DataCase.__init__ reseeds, so replicate it with the stratum fixed.
+        self.seed, self.index = seed, index
+        self.stratum = r.choice(["el", "full"])
+        self.classes = [f"C{i}" for i in range(r.randint(3, 6))]
+        self.roles = ["r0"] if r.random() < 0.3 else []
+        self.dprops = [f"d{i}" for i in range(r.randint(1, 2))]
+        full = self.stratum == "full"
+        self.inds = [f"a{i}" for i in range(r.randint(1, 2))] if full and r.random() < 0.5 else []
+        self.role_axioms, self.axioms = [], []
+        self.simple = set(self.roles)
+        self.space = {d: r.choices(list(self.space_w), list(self.space_w.values()))[0]
+                      for d in self.dprops}
+        # Half the cases keep the zeros to the motif (plain pools): fewer disagreements to
+        # adjudicate, and the motif is the only zero source (#640 review of the plan).
+        self.zero_noise = r.random() < 0.5
+        self.pool = ZERO_POOL if self.zero_noise else POOL
+        self.motif = "none"
+        self._plant()
+        self.n_target = len(self.axioms) + r.randint(2, 7)
+        tries = 0
+        while len(self.axioms) < self.n_target and tries < 200:
+            tries += 1
+            ax = self.ax_any()
+            if ax and ax not in self.axioms:
+                self.axioms.append(ax)
+
+    def _plant(self):
+        r = self.rng
+        pool = ZERO_EL_MOTIFS if self.stratum == "el" else ZERO_MOTIFS
+        shape = r.choice(pool)
+        var = r.choice(["ent", "ctl"])
+        ent = var == "ent"
+        sp = r.choice(["dbl", "flt"])
+        zero = r.choice(["0.0", "-0.0"])
+        other = "-0.0" if zero == "0.0" else "0.0"
+        L = lambda v: lit(sp, v)
+        T = DT_NAME[sp]
+        # Fresh P, Q and m, never drawn by the random axioms (declared apart): the spec
+        # label is then exact for the whole case, short of an inconsistent random part.
+        self.motif_classes = ["P", "Q"]
+        self.motif_dprops = ["m"]
+        A = self.axioms.append
+        hv = lambda v: f"DataHasValue(:m {v})"
+        zb = lambda: r.choice(["0.0", "-0.0"])   # a facet bound at zero, either sign
+        some = lambda k: f"DataSomeValuesFrom(:m {k})"
+        fac = lambda lo, hi, lo_ex=False, hi_ex=False: (
+            f"DatatypeRestriction({T} xsd:min{'Exclusive' if lo_ex else 'Inclusive'} {L(lo)} "
+            f"xsd:max{'Exclusive' if hi_ex else 'Inclusive'} {L(hi)})")
+        if self.inds == [] and shape in ("z_func", "z_disjprop"):
+            self.inds = ["a0"]
+        a = ":" + (self.inds[0] if self.inds else "a0")
+        if shape == "z_points":
+            # Distinct by identity: hasValue(m, 0.0) and hasValue(m, -0.0) are different.
+            A(f"SubClassOf({hv(L(zero))} :Q)")
+            A(f"SubClassOf(:P {hv(L(zero if ent else other))})")
+        elif shape == "z_facet":
+            # A facet compares by equality: both zeros are in [0, 1], neither in (0, 1].
+            bound = r.choice(["0.0", "-0.0"])
+            A(f"SubClassOf(:P {hv(L(zero))})")
+            A(f"SubClassOf({some(fac(bound, '1.0', lo_ex=not ent))} :Q)")
+        elif shape == "z_oneof_facet":
+            bound = r.choice(["0.0", "-0.0"])
+            A(f"SubClassOf(:P {some(f'DataOneOf({L(zero)})')})")
+            A(f"SubClassOf({some(fac('-1.0', bound, hi_ex=not ent))} :Q)")
+        elif shape == "z_cover":
+            # [0, 0] holds both zeros, so the two points cover it (the spec; #640 misses it,
+            # declared by withholding the guarantee).
+            A(f"SubClassOf(:P {some(fac(zb(), zb()))})")
+            A(f"SubClassOf({hv(L('0.0'))} :Q)")
+            A(f"SubClassOf({hv(L('-0.0') if ent else L('1.0'))} :Q)")
+        elif shape == "z_func":
+            # Functional with both zeros: two distinct values, inconsistent (§4.2's own
+            # example). ctl: one zero written two ways, one value.
+            A("FunctionalDataProperty(:m)")
+            A(f"DataPropertyAssertion(:m {a} {L(zero)})")
+            A(f"DataPropertyAssertion(:m {a} {L(other if ent else zero + '0')})")
+        elif shape == "z_count":
+            key = r.choice([f"DataOneOf({L('0.0')} {L('-0.0')})", fac(zb(), zb())])
+            A(f"SubClassOf(:P DataMinCardinality({3 if ent else 2} :m {key}))")
+        elif shape == "z_count_mixed":
+            A(f"SubClassOf(:P ObjectIntersectionOf(DataMinCardinality({3 if ent else 2} :m "
+              f"{fac('-1.0', zb())}) DataAllValuesFrom(:m {fac(zb(), '1.0')})))")
+        elif shape == "z_disjprop":
+            # Disjoint properties clash only on one value: the same zero (ent), not two.
+            self.motif_dprops = ["m", "m2"]
+            self.space["m2"] = sp
+            A("DisjointDataProperties(:m :m2)")
+            A(f"DataPropertyAssertion(:m {a} {L(zero)})")
+            A(f"DataPropertyAssertion(:m2 {a} {L(zero if ent else other)})")
+        else:
+            raise AssertionError(shape)
+        self.space["m"] = sp
+        self.motif = f"{shape}/{var}/{'double' if sp == 'dbl' else 'float'}/{zero}"
+        self._motif_axioms = list(self.axioms)
+
+    def motif_axioms(self):
+        return self._motif_axioms
+
+    def header(self):
+        return super().header() + f"\n# zero-noise: {'yes' if self.zero_noise else 'no'}"
+
+
+# ---------------------------------------------------------------- data counting (#363, #645/#647)
+# Spec consequence of a data_count motif's `ent` variant (its `ctl` lacks it), by shape and
+# form: P unsat, or an inconsistent KB for the ABox forms.
+COUNT_ABOX_FORMS = {("c_unq_abox", None), ("c_disj_abox", None), ("c_xdt", "abox"),
+                    ("c_qdisj", "q1"), ("c_pigeon", "abox"), ("c_r_lang", "abox"),
+                    ("c_r_super", "abox")}
+COUNT_EL_MOTIFS = ("c_xdt",)
+COUNT_MOTIFS = ("c_unq_range", "c_unq_neg", "c_unq_abox", "c_disj_shared", "c_disj_range",
+                "c_disj_abox", "c_disj_multi", "c_pigeon", "c_pigeon_exact", "c_r_intdec",
+                "c_r_ptenum", "c_r_zero", "c_r_lang", "c_r_super", "c_r_indirect", "c_xdt",
+                "c_qdisj")
+# Known residuals, scoped by (shape, form) and the arms on which the miss is documented
+# (#647 doc, #650, #651). Only a MISS on the motif's own witness, on a listed arm, is tagged;
+# a false positive never is. Form None: every form of the shape.
+_ARMS_T = ("classify", "sat")                           # a TBox P-unsat residual
+_ARMS_KB = ("classify", "consistent", "realize", "sat")  # an inconsistency residual
+COUNT_KNOWN = {
+    ("c_pigeon", None): ("#645", _ARMS_T),
+    # The ABox forms of the disjoint-pair residuals (#647 doc: a/r1a, a/u37a, a/u66a):
+    # `consistent` says "consistent" with the case-split caveat, so they are residual on
+    # every KB arm. They also carry MC4: without the caveat the miss becomes a finding.
+    ("c_pigeon", "abox"): ("#645", _ARMS_KB),
+    ("c_r_lang", "abox"): ("#645", _ARMS_KB),
+    ("c_r_super", "abox"): ("#645", _ARMS_KB),
+    ("c_pigeon_exact", None): ("#645", _ARMS_T),
+    ("c_r_intdec", None): ("#645", _ARMS_T),
+    ("c_r_ptenum", None): ("#645", _ARMS_T),
+    ("c_r_zero", None): ("#645", _ARMS_T),
+    ("c_r_lang", None): ("#645", _ARMS_T),
+    ("c_r_super", None): ("#645", _ARMS_T),
+    ("c_r_indirect", None): ("#645", ("classify",)),     # `sat` reads it unsat (#647 doc)
+    ("c_unq_abox", None): ("#645", ("classify", "realize")),  # `consistent` decides it
+    ("c_xdt", "f1"): ("#650", _ARMS_T), ("c_xdt", "f2"): ("#650", _ARMS_T),
+    ("c_xdt", "f3"): ("#650", _ARMS_T), ("c_xdt", "f4"): ("#650", _ARMS_T),
+    ("c_xdt", "f5"): ("#650", _ARMS_T), ("c_xdt", "abox"): ("#650", _ARMS_KB),
+    ("c_qdisj", "q1"): ("#651", _ARMS_KB),
+    ("c_qdisj", "q2"): ("#651", _ARMS_T),
+    ("c_qdisj", "q3"): ("#651", ("sat",)),               # classify reads it unsat (h24)
+}
+
+
+def count_spec(shape, form):
+    abox = (shape, None) in COUNT_ABOX_FORMS or (shape, form) in COUNT_ABOX_FORMS
+    return "inconsistent" if abox else "P unsat"
+
+
+def count_known(shape, form):
+    """(issue, arms) for a data_count motif, or None."""
+    return COUNT_KNOWN.get((shape, form)) or COUNT_KNOWN.get((shape, None))
+
+
+class CountCase(DataCase):
+    """`data_count` (#363 after #645/#647): data counting. Unqualified `≥n` against a
+    ranged property, `DisjointDataProperties` with shared values, pigeonhole, #647's
+    documented residuals (known-#645), cross-datatype enumerations (known-#650) and
+    qualified counts whose filler misses the range (known-#651).
+
+    One motif per case on fresh `P`, `Q`, `A`, `B` and `m`, `m1`, `m2`, `p` (never drawn at
+    random): `# motif: <shape>/<form>/<ent|ctl>`. `ent` carries `count_spec(shape, form)`
+    (P unsat, or an inconsistent KB), `ctl` does not. `COUNT_KNOWN` scopes each known
+    residual to its documented arms. Strata `el` (the #650 shapes rustdl can certify) and
+    `full`. Own RNG stream; other profiles untouched.
+
+    Note, not tagged: `float[1.0, 1.0000001]` holds exactly two floats, but rustdl reads a
+    float interval as dense, so `c_unq_range/fltfacet/ent` may be an untagged miss.
+    """
+
+    profile = "data_count"
+    motif_p = 1.0
+
+    def __init__(self, seed, index, profile=None):
+        self.seed, self.index = seed, index
+        self.rng = random.Random(f"{seed}:{index}:{self.profile}")
+        r = self.rng
+        self.stratum = "el" if r.random() < 0.25 else "full"
+        self.classes = [f"C{i}" for i in range(r.randint(3, 6))]
+        self.roles = ["r0"] if r.random() < 0.3 else []
+        self.dprops = [f"d{i}" for i in range(r.randint(1, 2))]
+        full = self.stratum == "full"
+        self.inds = [f"a{i}" for i in range(r.randint(1, 2))] if full and r.random() < 0.5 else []
+        self.role_axioms, self.axioms = [], []
+        self.simple = set(self.roles)
+        self.space = {d: r.choices(list(self.space_w), list(self.space_w.values()))[0]
+                      for d in self.dprops}
+        self.motif = "none"
+        self._plant()
+        self._motif_axioms = list(self.axioms)
+        self.n_target = len(self.axioms) + r.randint(2, 7)
+        tries = 0
+        while len(self.axioms) < self.n_target and tries < 200:
+            tries += 1
+            ax = self.ax_any()
+            if ax and ax not in self.axioms:
+                self.axioms.append(ax)
+
+    def motif_axioms(self):
+        return self._motif_axioms
+
+    def _plant(self):
+        r = self.rng
+        shape = r.choice(COUNT_EL_MOTIFS if self.stratum == "el" else COUNT_MOTIFS)
+        var = r.choice(["ent", "ctl"])
+        ent = var == "ent"
+        self.motif_classes = ["P", "Q", "A", "B"]
+        self.motif_dprops = ["m", "m2", "m1", "p"]
+        A = self.axioms.append
+        I = lambda v: f'"{v}"^^xsd:integer'
+        F = lambda v: f'"{v}"^^xsd:float'
+        Dd = lambda v: f'"{v}"^^xsd:double'
+        Dc = lambda v: f'"{v}"^^xsd:decimal'
+        S = lambda v: f'"{v}"^^xsd:string'
+        B = lambda v: f'"{v}"^^xsd:boolean'
+        oneof = lambda *vs: "DataOneOf(" + " ".join(vs) + ")"
+        hv = lambda p, v: f"DataHasValue(:{p} {v})"
+        some = lambda p, k: f"DataSomeValuesFrom(:{p} {k})"
+        AND = lambda *xs: "ObjectIntersectionOf(" + " ".join(xs) + ")"
+        a = ":a0"
+        if not self.inds and shape in ("c_unq_abox", "c_disj_abox", "c_xdt", "c_qdisj",
+                                       "c_pigeon", "c_r_lang", "c_r_super"):
+            self.inds = ["a0"]   # declared only where an ABox form may assert on it
+        # Ranges with a known number of values (name, OFN range, size).
+        RANGES = [("bool", "xsd:boolean", 2),
+                  ("int2", "DatatypeRestriction(xsd:integer xsd:minInclusive "
+                           f"{I(1)} xsd:maxInclusive {I(2)})", 2),
+                  ("int3", "DatatypeRestriction(xsd:integer xsd:minInclusive "
+                           f"{I(1)} xsd:maxInclusive {I(3)})", 3),
+                  ("str2", oneof(S("a"), S("b")), 2),
+                  ("fltenum", oneof(F("1.0"), F("1.0000001")), 2),
+                  ("fltfacet", "DatatypeRestriction(xsd:float xsd:minInclusive "
+                               f"{F('1.0')} xsd:maxInclusive {F('1.0000001')})", 2)]
+        form = "-"
+        if shape == "c_unq_range":
+            if r.random() < 0.15:
+                form = "dec"   # dense: no n is too many, so always a ctl
+                var, ent = "ctl", False
+                A("DataPropertyRange(:m DatatypeRestriction(xsd:decimal xsd:minInclusive "
+                  f"{Dc('1.0')} xsd:maxInclusive {Dc('2.0')}))")
+                A(f"SubClassOf(:P DataMinCardinality({r.randint(2, 4)} :m))")
+            else:
+                form, rng, k = r.choice(RANGES)
+                A(f"DataPropertyRange(:m {rng})")
+                A(f"SubClassOf(:P DataMinCardinality({k + 1 if ent else k} :m))")
+        elif shape == "c_unq_neg":
+            form, rng, k = r.choice(RANGES[:4])
+            A(f"DataPropertyRange(:m {rng})")
+            A(f"SubClassOf(:P ObjectComplementOf(DataMaxCardinality({k if ent else k - 1} :m)))")
+        elif shape == "c_unq_abox":
+            form, rng, k = r.choice(RANGES[:4])
+            A(f"DataPropertyRange(:m {rng})")
+            A(f"ClassAssertion(DataMinCardinality({k + 1 if ent else k} :m) {a})")
+        elif shape in ("c_disj_shared", "c_disj_abox", "c_disj_range"):
+            # No IEEE zero: a zero point holds two values (#590), the c_r_zero residual.
+            form, v, w = r.choice([("int", I(1), I(2)), ("str", S("a"), S("b")),
+                                   ("bool", B("true"), B("false")),
+                                   ("flt", F("1.5"), F("2.5")), ("dbl", Dd("1.5"), Dd("2.5")),
+                                   ("dec", Dc("1.5"), Dc("2.5")),
+                                   ("dt", '"2020-01-01T00:00:00"^^xsd:dateTime',
+                                    '"2021-01-01T00:00:00"^^xsd:dateTime')])
+            A("DisjointDataProperties(:m :m2)")
+            u = v if ent else w
+            if shape == "c_disj_shared":
+                A(f"SubClassOf(:P {AND(hv('m', v), hv('m2', u))})")
+            elif shape == "c_disj_abox":
+                A(f"DataPropertyAssertion(:m {a} {v})")
+                A(f"DataPropertyAssertion(:m2 {a} {u})")
+            else:
+                A(f"DataPropertyRange(:m {oneof(v)})")
+                A(f"DataPropertyRange(:m2 {oneof(u)})")
+                A(f"SubClassOf(:P {AND('DataMinCardinality(1 :m)', 'DataMinCardinality(1 :m2)')})")
+        elif shape == "c_disj_multi":
+            # Guards the single-value condition: {1,2} on both is satisfiable (1 and 2).
+            A("DisjointDataProperties(:m :m2)")
+            k = oneof(I(1)) if ent else oneof(I(1), I(2))
+            A(f"SubClassOf(:P {AND(some('m', k), some('m2', k))})")
+        elif shape == "c_pigeon":
+            A("DisjointDataProperties(:m :m2)")
+            k = oneof(I(1), I(2)) if ent else oneof(I(1), I(2), I(3))
+            form = r.choice(["-", "abox"])
+            if form == "abox":
+                A(f"ClassAssertion(DataMinCardinality(2 :m {k}) {a})")
+                A(f"DataPropertyAssertion(:m2 {a} {I(1)})")
+            else:
+                A(f"SubClassOf(:P {AND(f'DataMinCardinality(2 :m {k})', hv('m2', I(1)))})")
+        elif shape == "c_pigeon_exact":
+            A("DisjointDataProperties(:m :m2)")
+            form = r.choice(["int", "bool"])
+            if form == "int":
+                rng = lambda hi: ("DatatypeRestriction(xsd:integer xsd:minInclusive "
+                                  f"{I(1)} xsd:maxInclusive {I(hi)})")
+                A(f"SubClassOf(:P {AND(f'DataMinCardinality(2 :m {rng(2 if ent else 3)})', some('m2', rng(2)))})")
+            else:
+                n = 2 if ent else 1
+                A(f"SubClassOf(:P {AND(f'DataMinCardinality({n} :m xsd:boolean)', some('m2', 'xsd:boolean'))})")
+        elif shape == "c_r_intdec":
+            A("DisjointDataProperties(:m :m2)")
+            A(f"SubClassOf(:P {AND(hv('m', I(1)), hv('m2', Dc('1.0' if ent else '2.0')))})")
+        elif shape == "c_r_ptenum":
+            A("DisjointDataProperties(:m :m2)")
+            form, L = r.choice([("flt", F), ("dbl", Dd), ("dec", Dc)])
+            A(f"SubClassOf(:P {AND(hv('m', L('1.5')), some('m2', oneof(L('1.5' if ent else '2.5'))))})")
+        elif shape == "c_r_zero":
+            A("DisjointDataProperties(:m :m2)")
+            form, L = r.choice([("flt", F), ("dbl", Dd)])
+            # ctl uncontested (1.0, not -0.0: the -0.0 form rests on #590's identity alone).
+            A(f"SubClassOf(:P {AND(hv('m', L('0.0')), hv('m2', L('0.0' if ent else '1.0')))})")
+        elif shape == "c_r_lang":
+            A("DisjointDataProperties(:m :m2)")
+            other = r.choice(['"b"@en', '"a"'])
+            form = r.choice(["-", "abox"])
+            v2 = '"a"@en' if ent else other
+            if form == "abox":
+                A(f'DataPropertyAssertion(:m {a} "a"@en)')
+                A(f"DataPropertyAssertion(:m2 {a} {v2})")
+            else:
+                A(f"SubClassOf(:P {AND(hv('m', chr(34) + 'a' + chr(34) + '@en'), hv('m2', v2))})")
+        elif shape == "c_r_super":
+            A("SubDataPropertyOf(:m1 :m)")
+            A("SubDataPropertyOf(:m1 :p)")
+            A(f"DataPropertyRange(:p {oneof(I(1))})")
+            A("DisjointDataProperties(:m :m2)")
+            form = r.choice(["-", "abox"])
+            if form == "abox":
+                A(f"ClassAssertion(DataMinCardinality(1 :m1) {a})")
+                A(f"DataPropertyAssertion(:m2 {a} {I(1 if ent else 2)})")
+            else:
+                A(f"SubClassOf(:P {AND('DataMinCardinality(1 :m1)', hv('m2', I(1 if ent else 2)))})")
+        elif shape == "c_r_indirect":
+            rng = "xsd:boolean" if ent else ("DatatypeRestriction(xsd:integer xsd:minInclusive "
+                                            f"{I(1)} xsd:maxInclusive {I(3)})")
+            A(f"DataPropertyRange(:m {rng})")
+            form = r.choice(["dc", "neg", "chain"])
+            if form == "dc":
+                A("DisjointClasses(:P DataMaxCardinality(2 :m))")
+            elif form == "neg":
+                A("EquivalentClasses(:A DataMaxCardinality(2 :m))")
+                A("EquivalentClasses(:B ObjectComplementOf(:A))")
+                A("SubClassOf(:P :B)")
+            else:
+                A("SubClassOf(DataMaxCardinality(2 :m) :A)")
+                A("SubClassOf(:A :B)")
+                A("SubClassOf(:P ObjectComplementOf(:B))")
+        elif shape == "c_xdt":
+            form = r.choice(["f1", "f2", "f3", "f4", "f5"] + ([] if self.stratum == "el" else ["abox"]))
+            if form == "f1":
+                A(f"DataPropertyRange(:m {oneof(F('1.0'))})")
+                A(f"SubClassOf(:P {hv('m', Dd('1.0') if ent else F('1.0'))})")
+            elif form == "f2":
+                A(f"DataPropertyRange(:m {oneof(I(1))})")
+                A(f"SubClassOf(:P {hv('m', Dd('1.0') if ent else Dc('1.0'))})")
+            elif form == "f3":
+                # Same value, other datatype (#654 review: 1.0 against 1.5 differed in
+                # value too, so a numeric-comparing fix would still read it unsat).
+                A(f"DataPropertyRange(:m {oneof(Dc('1.5'))})")
+                A(f"SubClassOf(:P {hv('m', Dd('1.5') if ent else Dc('1.5'))})")
+            elif form == "f4":
+                A(f"DataPropertyRange(:m {oneof(F('1.0'))})")
+                A(f"SubClassOf(:P {some('m', 'xsd:double' if ent else 'xsd:float')})")
+            elif form == "f5":
+                A("DataPropertyRange(:m xsd:float)")
+                A(f"SubClassOf(:P {some('m', oneof(Dd('0.0') if ent else F('0.0')))})")
+            else:
+                A(f"DataPropertyRange(:m {oneof(F('1.0'))})")
+                A(f"DataPropertyAssertion(:m {a} {Dd('1.0') if ent else F('1.0')})")
+        elif shape == "c_qdisj":
+            form = r.choice(["q1", "q2", "q3"])
+            if form == "q1":
+                A("DataPropertyRange(:m xsd:boolean)")
+                k = oneof(I(1), I(2)) if ent else oneof(B("true"), B("false"))
+                A(f"ClassAssertion(DataMinCardinality(2 :m {k}) {a})")
+            elif form == "q2":
+                A("DataPropertyRange(:m xsd:boolean)")
+                k = oneof(I(1)) if ent else oneof(B("true"))
+                A(f"SubClassOf(:P ObjectComplementOf(DataMaxCardinality(0 :m {k})))")
+            else:   # h24: no Range, the ∀ filter instead
+                k = oneof(I(1), I(2), I(3)) if ent else oneof(B("true"))
+                A(f"SubClassOf(:P {AND(f'DataMinCardinality(1 :m {k})', 'DataAllValuesFrom(:m xsd:boolean)')})")
+        else:
+            raise AssertionError(shape)
+        self.motif = f"{shape}/{form}/{var}"
+
+    def header(self):
+        return (f"# gen {gen_hash()} seed {self.seed} case {self.index} profile {self.profile}\n"
+                f"# data-stratum: {self.stratum}\n# motif: {self.motif}\n"
+                f"# data: {' '.join(self.kinds()) or 'none'}")
+
+
 def make_case(seed, index, profile="default"):
     if profile == "el_guaranteed":
         return ElCase(seed, index)
@@ -880,6 +1960,14 @@ def make_case(seed, index, profile="default"):
         return ElTopCase(seed, index)
     if profile == "polarity":
         return PolarityCase(seed, index)
+    if profile == "universal":
+        return UniversalCase(seed, index)
+    if profile == "data_range":
+        return DataCase(seed, index)
+    if profile == "data_zero":
+        return ZeroCase(seed, index)
+    if profile == "data_count":
+        return CountCase(seed, index)
     return Case(seed, index, profile)
 
 
@@ -1205,6 +2293,181 @@ def self_test():
     ok("the header carries the motif and the census",
        PolarityCase(13, 1).ofn().splitlines()[1:3][0].startswith("# motif: ")
        and PolarityCase(13, 1).ofn().splitlines()[2].startswith("# polarity: "), True)
+    unis = [UniversalCase(5, i) for i in range(500)]
+    ok("500 universal cases pass the checker", sum(bool(check(c)) for c in unis), 0)
+    ok("every universal case uses a top property",
+       sum(not any(TOP in a or TOP_DATA in a for a in c.axioms) for c in unis), 0)
+    ok("universal is deterministic", UniversalCase(5, 7).ofn() == UniversalCase(5, 7).ofn(), True)
+    drawn = {k for c in unis for k in c.kinds()}
+    ok("every fold kind is drawn",
+       sorted({"domain", "range", "char", "sub_top", "top_sub", "some", "all", "max0", "min1",
+               "has_value", "neg_assert", "pos_assert", "data_top"} - drawn), [])
+    ok("top never in a position HermiT rejects",
+       [a for c in unis for a in c.axioms
+        if (TOP in a and (any(f"{op}{TOP}" in a for op in (
+            "ObjectHasSelf(", "FunctionalObjectProperty(", "IrreflexiveObjectProperty(",
+            "AsymmetricObjectProperty(", "DisjointObjectProperties("))
+            or any(f"{m}{TOP}" in a for m in ("ObjectMaxCardinality(1 ", "ObjectExactCardinality(",
+                                               "ObjectMinCardinality(2 ", "ObjectMinCardinality(3 ",
+                                               "ObjectMaxCardinality(2 ", "ObjectMaxCardinality(3 "))))
+        or f"DataSomeValuesFrom({TOP_DATA}" in a], [])
+    ok("the header carries the census", "# universal: " in UniversalCase(5, 7).ofn(), True)
+    # `top ⊑ r` makes `r`, its super-roles and its inverse partners non-simple (HermiT,
+    # probed 2026-11-28). Recomputed from the emitted lines, not from the case's own set.
+    simple_pos = re.compile(r"(?:Cardinality\(\d+ |ObjectHasSelf\(|FunctionalObjectProperty\(|"
+                            r"IrreflexiveObjectProperty\(|AsymmetricObjectProperty\(|"
+                            r"DisjointObjectProperties\()(?:ObjectInverseOf\()?:(r\d+)")
+    def leaked(c):
+        tops = [a.split(":")[-1].rstrip(")") for a in c.axioms
+                if a.startswith(f"SubObjectPropertyOf({TOP} :")]
+        ok_simple = simple_roles(c.roles + ["__top__"],
+                                 c.role_axioms + [("transitive", "__top__")]
+                                 + [("sub", "__top__", x) for x in tops]) - {"__top__"}
+        used = {m.group(1) for a in c.axioms for m in simple_pos.finditer(a)}
+        # Every operand of a property disjointness, not only the first.
+        used |= {x for a in c.axioms if a.startswith("DisjointObjectProperties(")
+                 for x in re.findall(r":(r\d+)", a)}
+        return sorted(used - ok_simple)
+
+    leaks = [(c.index, x) for c in unis if (x := leaked(c))]
+    ok("no role below top (or above such a role) in a simple position", leaks, [])
+
+    class _Leak:  # negative control: a role below top as the second disjoint operand
+        roles = ["r0", "r1"]
+        role_axioms = []
+        axioms = [f"SubObjectPropertyOf({TOP} :r1)", "DisjointObjectProperties(:r0 :r1)"]
+    ok("the closure pin sees a role below top in the second disjoint position",
+       leaked(_Leak()), ["r1"])
+    lics = [c.licence for c in unis if c.licence != "none"]
+    with_inds = sum(bool(c.inds) for c in unis)
+    ok("about half the cases with individuals carry a licensed-fold motif",
+       0.4 * with_inds <= len(lics) <= 0.75 * with_inds, True)
+    ok("every form and variant is planted, ≤0 licensed included",
+       sorted({f"{f}/{v}" for f in ("some", "min1", "all_not", "max0") for v in ("lic", "unlic")}
+              - {"/".join(l.split("/")[:2]) for l in lics}), [])
+    ok("both licence paths are planted",
+       {"direct", "subclass"} <= {l.split("/")[2] for l in lics if "/lic/" in l}, True)
+    ok("some cases put a role below top", sum(any(a.startswith(f"SubObjectPropertyOf({TOP} :")
+                                                  for a in c.axioms) for c in unis) > 50, True)
+    # data_range (#363 after #589)
+    dcs = [DataCase(20261129, i) for i in range(600)]
+    ok("data_range cases pass the legality checker", [c.index for c in dcs if check(c)], [])
+    ok("data_range is deterministic", DataCase(3, 9).ofn() == DataCase(3, 9).ofn(), True)
+    st = {s: sum(c.stratum == s for c in dcs) for s in DATA_STRATA}
+    ok("every stratum is drawn, el and full the largest",
+       min(st.values()) > 60 and st["disj"] < min(st["el"], st["full"]), True)
+    planted = {(c.stratum, c.motif) for c in dcs}
+    ok("every el motif and variant is planted in el",
+       sorted({("el", f"{m}/{v}") for m in EL_MOTIFS for v in ("ent", "ctl")} - planted), [])
+    ok("every motif and variant is planted in full",
+       sorted({("full", f"{m}/{v}") for m in DATA_MOTIFS for v in ("ent", "ctl")} - planted), [])
+    ok("every disj motif and variant is planted in disj",
+       sorted({("disj", f"{m}/{v}") for m in DISJ_MOTIFS for v in ("ent", "ctl")} - planted), [])
+    el_bad = ("DataUnionOf", "DataComplementOf", "DataAllValuesFrom", "Cardinality",
+              "FunctionalDataProperty", "DisjointDataProperties", "Assertion(",
+              "DatatypeDefinition", "ObjectUnionOf", "ObjectComplementOf", "DisjointClasses",
+              "DataIntersectionOf")
+    ok("el and disj cases draw only the forms the pure-EL gate admits",
+       [c.index for c in dcs if c.stratum != "full" and any(b in a for a in c.axioms
+                                                             for b in el_bad)], [])
+    def disj_stray(c):
+        """Ranges in a disj case that are not one of its planned pairwise-disjoint keys,
+        and enumerations of more than one literal."""
+        planned = {k for ks, _ in c.disj_keys.values() for k in ks}
+        rs = {m for a in c.axioms for m in re.findall(r"DatatypeRestriction\([^)]*\)", a)}
+        multi = [a for a in c.axioms if re.search(r"DataOneOf\([^)]* [^)]*\)", a)]
+        return sorted(rs - planned) + multi
+    ok("disj cases use only their planned disjoint keys and single-literal enumerations",
+       [c.index for c in dcs if c.stratum == "disj" and disj_stray(c)], [])
+    def numeric_overlaps(keys):
+        """Pairs of numeric facet keys (integer/decimal: one value space for #589) whose
+        intervals meet. Bounds are read from the facets; a missing bound is infinite."""
+        iv = []
+        for k in keys:
+            lo, hi, lo_in, hi_in = float("-inf"), float("inf"), False, False
+            for f, v in re.findall(r"xsd:(m\w+) \"([^\"]+)\"", k):
+                if f.startswith("min"):
+                    lo, lo_in = float(v), f == "minInclusive"
+                else:
+                    hi, hi_in = float(v), f == "maxInclusive"
+            iv.append((k, lo, hi, lo_in, hi_in))
+        out = []
+        for i, (a, alo, ahi, ali, ahi_in) in enumerate(iv):
+            for b, blo, bhi, bli, bhi_in in iv[i + 1:]:
+                lo, lo_in = max((alo, ali), (blo, bli))
+                hi, hi_in = min((ahi, ahi_in), (bhi, bhi_in))
+                if lo < hi or (lo == hi and lo_in and hi_in):
+                    out.append((a, b))
+        return out
+    ok("disj numeric keys are pairwise disjoint across properties (the flag is role-blind)",
+       [c.index for c in dcs if c.stratum == "disj" and numeric_overlaps(
+           sorted({k for ks, _ in c.disj_keys.values() for k in ks}))], [])
+    # (distinct keys: one key planned on two properties is one DKey, which meets nothing)
+    ok("the overlap check sees the old decimal key against the integer key (negative control)",
+       bool(numeric_overlaps(['DatatypeRestriction(xsd:integer xsd:maxInclusive "-3"^^xsd:integer)',
+                              'DatatypeRestriction(xsd:decimal xsd:maxExclusive "-5.0"^^xsd:decimal)'])),
+       True)
+    _d = DataCase(20261129, next(c.index for c in dcs if c.stratum == "disj"))
+    _d.axioms.append("SubClassOf(:C0 DataSomeValuesFrom(:d0 DataOneOf(\"1\"^^xsd:integer "
+                     "\"2\"^^xsd:integer)))")
+    ok("the disj check sees a stray enumeration (negative control)", bool(disj_stray(_d)), True)
+    ok("no rejected or dropped literal form: xsd:date, owl:real, timezoned dateTime",
+       [c.index for c in dcs if re.search(r"xsd:date\b|owl:real|owl:rational|:00Z\"",
+                                          c.ofn())], [])
+    ok("whole decimals past i64 appear (the #641 control)",
+       sum(BIG[0] in c.ofn() for c in dcs) > 10, True)
+    ok("a mixed integer/decimal enumeration only in full",
+       [c.index for c in dcs if c.stratum != "full" and re.search(
+           r"DataOneOf\([^)]*xsd:integer[^)]*xsd:decimal", c.ofn())], [])
+    def repeated_operand(axioms):
+        """n-ary axioms (and sub-property) naming one operand twice: #538's set/list split."""
+        return [a for a in axioms if re.match(
+            r"(DisjointClasses|DisjointDataProperties|EquivalentDataProperties|"
+            r"SubDataPropertyOf)\((\S+) \2\)", a)]
+    ok("no repeated operand in an n-ary axiom (#538)",
+       [c.index for c in dcs if repeated_operand(c.axioms)], [])
+    ok("the repeated-operand check fires (negative control)",
+       repeated_operand(["DisjointDataProperties(:d1 :d1)", "DisjointClasses(:C2 :C2)"]),
+       ["DisjointDataProperties(:d1 :d1)", "DisjointClasses(:C2 :C2)"])
+    # data_zero (#363 after #590)
+    zcs = [ZeroCase(20261130, i) for i in range(400)]
+    ok("data_zero cases pass the legality checker", [c.index for c in zcs if check(c)], [])
+    ok("data_zero is deterministic", ZeroCase(3, 9).ofn() == ZeroCase(3, 9).ofn(), True)
+    zp = {(c.stratum, *c.motif.split("/")[:3]) for c in zcs}
+    ok("every zero motif, variant and datatype is planted (el motifs in el, all in full)",
+       sorted({(s, m, v, d) for s, ms in (("el", ZERO_EL_MOTIFS), ("full", ZERO_MOTIFS))
+               for m in ms for v in ("ent", "ctl") for d in ("double", "float")} - zp), [])
+    ok("P, Q and m are fresh: no random axiom mentions them",
+       [c.index for c in zcs if any(re.search(r":(?:P|Q|m|m2)\b", a)
+                                    for a in c.axioms[c.axioms.index(c.axioms[0]):]
+                                    if a not in c.motif_axioms())], [])
+    ok("about half the cases keep the zeros to the motif",
+       0.35 < sum(not c.zero_noise for c in zcs) / len(zcs) < 0.65, True)
+    ok("no zero outside the motif when zero-noise is off",
+       [c.index for c in zcs if not c.zero_noise and any(
+           re.search(r'"-?0\.0"\^\^xsd:(?:double|float)', a)
+           for a in c.axioms if a not in c.motif_axioms())], [])
+    ok("ZERO_SPEC covers every zero motif", sorted(ZERO_SPEC) == sorted(ZERO_MOTIFS), True)
+    # data_count (#363 after #645/#647)
+    ccs = [CountCase(20261201, i) for i in range(500)]
+    ok("data_count cases pass the legality checker", [c.index for c in ccs if check(c)], [])
+    ok("data_count is deterministic", CountCase(3, 9).ofn() == CountCase(3, 9).ofn(), True)
+    cshapes = {c.motif.split("/")[0] for c in ccs}
+    ok("every data_count motif is drawn", sorted(set(COUNT_MOTIFS) - cshapes), [])
+    ok("both variants of every data_count motif are drawn (c_unq_range has a dec ctl only)",
+       sorted({(s, v) for s in COUNT_MOTIFS for v in ("ent", "ctl")}
+              - {(c.motif.split("/")[0], c.motif.split("/")[2]) for c in ccs}), [])
+    ok("data_count motif names are fresh: no random axiom mentions them",
+       [c.index for c in ccs if any(re.search(r":(?:P|Q|A|B|m|m1|m2|p)\b", a)
+                                    for a in c.axioms if a not in c.motif_axioms())], [])
+    ok("c_disj_* never draws an IEEE zero (the c_r_zero residual)",
+       [c.index for c in ccs if c.motif.startswith("c_disj")
+        and any(re.search(r'"-?0\.0"\^\^xsd:(?:float|double)', a) for a in c.motif_axioms())],
+       [])
+    ok("every known tag names a drawn shape",
+       sorted({s for s, _f in COUNT_KNOWN} - set(COUNT_MOTIFS)), [])
+    ok("the motif property is never drawn at random",
+       [c.index for c in dcs if c.motif == "none" and ":m " in c.ofn()], [])
     print(f"gen self-test: {'all ok' if not fails else f'{fails} FAILED'}")
     return 1 if fails else 0
 

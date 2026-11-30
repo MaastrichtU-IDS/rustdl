@@ -305,8 +305,10 @@ fn classify_clears_the_trust_when_the_main_tableau_finds_a_model() {
 /// KNOWN MISSES, sound: the main tableau does not count these either. `HermiT` says
 /// inconsistent on each. FLIP when handled.
 /// - a decimal, double or dateTime enumeration limit against asserted values (only
-///   the integer range and enumeration buckets are counted together, #334);
-/// - an unqualified `≥n` against a range enumeration (no data range to count).
+///   the integer range and enumeration buckets are counted together, #334).
+///
+/// The unqualified `≥n` against a range enumeration was the fourth, and is handled
+/// since #645 (see `an_unqualified_count_against_a_range_enumeration_is_inconsistent`).
 #[test]
 fn shapes_the_tableau_does_not_count_are_known_misses() {
     let _g = lock();
@@ -322,13 +324,22 @@ fn shapes_the_tableau_does_not_count_are_known_misses() {
         enumeration("decimal", "1.5", "2.5"),
         enumeration("double", "1.5", "2.5"),
         enumeration("dateTime", "2020-01-01T00:00:00", "2021-01-01T00:00:00"),
-        "SubClassOf(:P DataMinCardinality(3 :p))\n\
-         DataPropertyRange(:p DataOneOf(\"1\"^^xsd:integer \"2\"^^xsd:integer))\n\
-         ClassAssertion(:P :a)"
-            .to_string(),
     ] {
         assert!(consistent(&body), "{body}");
     }
+}
+
+/// #645: an unqualified `≥3 p` against the range `{1, 2}` is inconsistent (`HermiT`).
+/// The main tableau counts the unqualified demand against the range filter. This was
+/// the fourth case of `shapes_the_tableau_does_not_count_are_known_misses`.
+#[test]
+fn an_unqualified_count_against_a_range_enumeration_is_inconsistent() {
+    let _g = lock();
+    assert!(!consistent(
+        "SubClassOf(:P DataMinCardinality(3 :p))\n\
+         DataPropertyRange(:p DataOneOf(\"1\"^^xsd:integer \"2\"^^xsd:integer))\n\
+         ClassAssertion(:P :a)"
+    ));
 }
 
 /// The tableau can bail out at its search-depth limit before the verification

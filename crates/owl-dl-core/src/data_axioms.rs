@@ -50,8 +50,8 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
 use horned_owl::model::{
-    ClassExpression, Component, DataProperty, DataRange, FacetRestriction, ForIRI, Individual,
-    Literal,
+    AnnotatedComponent, ClassExpression, Component, DataProperty, DataRange, FacetRestriction,
+    ForIRI, Individual, Literal,
 };
 use horned_owl::ontology::set::SetOntology;
 use horned_owl::vocab::Facet;
@@ -95,6 +95,102 @@ pub fn derive_data_axioms<A: ForIRI>(
     emit_data_cardinality_violations_typed(src, top_id, bot_id, &mut out);
     emit_disjoint_dp_same_value_clash(&facts, top_id, bot_id, &mut out);
     out
+}
+
+/// #603: the source components behind Pattern 3 / Pattern 4's derived `C ⊑ D`
+/// (`class_iri` ⊑ `d_iri`), for a proof that cites it: a component asserting
+/// `C ⊑ DataSome(dp, _)` (or a `≥n` / `=n` / `hasValue` restriction on `dp`), the
+/// `SubDataPropertyOf` chain from `dp` up to a property `g` (reflexive), and either
+/// `DataPropertyDomain(g, D)` or `SubClassOf(DataSome(g, _), D)` in the unrestricted
+/// form #632 narrowed it to. Each component is scanned on its own with the pass's own
+/// scanner, so every fact is traced to the component that gave it and no premises are
+/// found for an inference the pass does not make; the premises entail `C ⊑ D` by the
+/// pattern's own reasoning. `None` when no such set is found (e.g. a `class_some` fact
+/// `propagate_intersection_bounds` lifted through a definition): the edge then stays
+/// derived, a miss, never a wrong citation. Built once per source (one scan); the
+/// components are in their `Ord` order, so the citation does not depend on the set's
+/// iteration order.
+pub struct DomainReplay<'a, A: ForIRI> {
+    comps: Vec<&'a AnnotatedComponent<A>>,
+    facts: Vec<Facts>,
+    /// `sub → [(sup, component)]` over the data-property hierarchy.
+    up: BTreeMap<String, Vec<(String, usize)>>,
+}
+
+impl<'a, A: ForIRI> DomainReplay<'a, A> {
+    /// One scan of `src`, component by component.
+    #[must_use]
+    pub fn build(src: &'a SetOntology<A>) -> Self {
+        let mut comps: Vec<&'a AnnotatedComponent<A>> = src.iter().collect();
+        comps.sort();
+        let facts: Vec<Facts> = comps
+            .iter()
+            .map(|ac| {
+                let mut f = Facts::default();
+                scan_component(&ac.component, &mut f);
+                f
+            })
+            .collect();
+        let mut up: BTreeMap<String, Vec<(String, usize)>> = BTreeMap::new();
+        for (i, f) in facts.iter().enumerate() {
+            for (sub, sup) in &f.sub_data_property {
+                up.entry(sub.clone()).or_default().push((sup.clone(), i));
+            }
+        }
+        Self { comps, facts, up }
+    }
+
+    /// The premises of `class_iri ⊑ d_iri`, or `None` (see the type's docs).
+    #[must_use]
+    pub fn premises(&self, class_iri: &str, d_iri: &str) -> Option<Vec<&'a AnnotatedComponent<A>>> {
+        let concludes = |g: &str| -> Option<usize> {
+            self.facts.iter().position(|f| {
+                f.domains.iter().any(|(dp, d)| dp == g && d == d_iri)
+                    || f.some_super.get(g).is_some_and(|ds| ds.contains(d_iri))
+            })
+        };
+        for (si, f) in self.facts.iter().enumerate() {
+            for (c, dp) in &f.class_some {
+                if c != class_iri {
+                    continue;
+                }
+                // BFS up the hierarchy from `dp` (reflexive), the parent edge of each.
+                let mut parent: BTreeMap<&str, Option<(&str, usize)>> = BTreeMap::new();
+                parent.insert(dp.as_str(), None);
+                let mut queue = std::collections::VecDeque::from([dp.as_str()]);
+                while let Some(g) = queue.pop_front() {
+                    if let Some(j) = concludes(g) {
+                        let mut out = vec![si, j];
+                        let mut at = g;
+                        while let Some(Some((p, i))) = parent.get(at) {
+                            out.push(*i);
+                            at = p;
+                        }
+                        out.sort_unstable();
+                        out.dedup();
+                        return Some(out.into_iter().map(|i| self.comps[i]).collect());
+                    }
+                    for (sup, i) in self.up.get(g).into_iter().flatten() {
+                        if !parent.contains_key(sup.as_str()) {
+                            parent.insert(sup.as_str(), Some((g, *i)));
+                            queue.push_back(sup.as_str());
+                        }
+                    }
+                }
+            }
+        }
+        None
+    }
+}
+
+/// [`DomainReplay`] for one query: one scan of `src`.
+#[must_use]
+pub fn domain_inference_premises<'a, A: ForIRI>(
+    src: &'a SetOntology<A>,
+    class_iri: &str,
+    d_iri: &str,
+) -> Option<Vec<&'a AnnotatedComponent<A>>> {
+    DomainReplay::build(src).premises(class_iri, d_iri)
 }
 
 /// DP-2: a data-CARDINALITY violation ⇒ global inconsistency.
@@ -540,7 +636,7 @@ impl IntegerRange {
         };
         Self { min, max }
     }
-    fn is_empty(self) -> bool {
+    pub(crate) fn is_empty(self) -> bool {
         matches!((self.min, self.max), (Some(a), Some(b)) if a > b)
     }
 
@@ -745,6 +841,75 @@ pub(crate) struct FloatRange {
 }
 
 impl FloatRange {
+    /// #590: the sign of a literal ZERO POINT `[±0, ±0]` (both bounds the same zero,
+    /// both inclusive), `true` for `-0`. A literal's value is one zero by identity
+    /// (OWL 2 Structural Specification §4.2), so the two zero points are distinct
+    /// values. A facet range never has this shape: [`Self::facet_key`] writes facet
+    /// bounds with `+0` and the degenerate facet range `[0, 0]` as `[-0, +0]`.
+    #[allow(
+        clippy::float_cmp,
+        reason = "`== 0.0` is the intended test for either zero"
+    )]
+    pub(crate) fn zero_point_sign(&self) -> Option<bool> {
+        match (self.min, self.max) {
+            (Some(a), Some(b))
+                if a == 0.0
+                    && b == 0.0
+                    && self.min_incl
+                    && self.max_incl
+                    && a.is_sign_negative() == b.is_sign_negative() =>
+            {
+                Some(a.is_sign_negative())
+            }
+            _ => None,
+        }
+    }
+
+    /// #590: the key of a FACET range. Facets compare by equality, where `-0 = +0`,
+    /// so a facet bound is written with `+0`, and the degenerate range `[0, 0]` (both
+    /// inclusive), which holds both zeros, is written `[-0, +0]`. Its IRI then differs
+    /// from both literal zero points, while every IEEE comparison still reads it as
+    /// `[0, 0]`.
+    #[allow(
+        clippy::float_cmp,
+        reason = "`== 0.0` is the intended test for either zero"
+    )]
+    #[must_use]
+    pub(crate) fn facet_key(self) -> Self {
+        // `x + 0.0` turns `-0.0` into `+0.0` and leaves every other value alone.
+        let mut r = Self {
+            min: self.min.map(|v| v + 0.0),
+            max: self.max.map(|v| v + 0.0),
+            ..self
+        };
+        if r.min == Some(0.0) && r.max == Some(0.0) && r.min_incl && r.max_incl {
+            r.min = Some(-0.0);
+        }
+        r
+    }
+
+    /// #590: [`Self::subset`] for told `DKey ⊑ DKey` edges. A literal zero point
+    /// holds one zero, so no other key is below it (not the other zero's point, not
+    /// the degenerate facet range `[0, 0]`, which holds both). Everything else is
+    /// the IEEE comparison, where the zeros are equal, as facets require.
+    pub(crate) fn key_subset(self, other: Self) -> bool {
+        if other.zero_point_sign().is_some() {
+            return self.zero_point_sign() == other.zero_point_sign();
+        }
+        self.subset(other)
+    }
+
+    /// #590: [`Self::disjoint`] for told disjointness: the two literal zero points
+    /// are distinct values, hence disjoint; everything else as IEEE.
+    pub(crate) fn key_disjoint(self, other: Self) -> bool {
+        if let (Some(a), Some(b)) = (self.zero_point_sign(), other.zero_point_sign())
+            && a != b
+        {
+            return true;
+        }
+        self.disjoint(other)
+    }
+
     /// Does `v` lie in this range? Honours the explicit inclusivity flags — the
     /// `±1` normalization that makes [`IntegerRange`] simple is INVALID for reals,
     /// so an exclusive bound is compared strictly.
@@ -1192,16 +1357,47 @@ pub(crate) fn parse_datetime(s: &str) -> Option<DateTimeKey> {
     Some((y, mo, d, h, mi, sec))
 }
 
+/// `xsd:integer` or a type derived from it (#323): its values are integers, hence
+/// decimals. `xsd:unsignedLong` included: it is an integer type even though
+/// [`xsd_integer_derived_range`] cannot bound it.
+fn is_integer_family_datatype(iri: &str) -> bool {
+    iri.strip_prefix("http://www.w3.org/2001/XMLSchema#")
+        .is_some_and(|local| local == "unsignedLong" || xsd_integer_derived_range(local).is_some())
+}
+
+/// The facet literal's datatype IRI, or `None` for a plain or language-tagged
+/// literal (`xsd:string` / `rdf:langString`, never a numeric or temporal type).
+fn facet_literal_datatype<A: ForIRI>(l: &Literal<A>) -> Option<&str> {
+    match l {
+        Literal::Datatype { datatype_iri, .. } => Some(datatype_iri.as_ref()),
+        _ => None,
+    }
+}
+
+/// #556 review (draft B): a facet bound is read in the restricted datatype only when
+/// its literal is of that datatype (or, for `xsd:decimal`, of an integer type, whose
+/// values are decimals). `xsd:float maxInclusive "0.1"^^xsd:double` used to be read
+/// as the float `0.1`, which is a different number, and gave false subsumptions.
+/// Such a restriction is outside OWL 2 DL (`HermiT` rejects it); the caller drops the
+/// whole range, which conversion records in `dropped`.
+fn facet_literal_is<A: ForIRI>(l: &Literal<A>, accepts: &impl Fn(&str) -> bool) -> bool {
+    facet_literal_datatype(l).is_some_and(accepts)
+}
+
 /// Generic facet folder for the [`OrdRange`] datatypes: intersect all
 /// Min/Max Inclusive/Exclusive facets into one range. Any unrecognized
 /// facet or any value `parse_val` rejects ⟹ `None` (drops the whole range,
 /// which drops the whole axiom — the load-bearing conservatism).
 fn parse_ord_facets<A: ForIRI, T: Ord + Clone>(
     facets: &[FacetRestriction<A>],
+    literal_dt: impl Fn(&str) -> bool,
     parse_val: impl Fn(&str) -> Option<T>,
 ) -> Option<OrdRange<T>> {
     let mut range = OrdRange::unbounded();
     for fr in facets {
+        if !facet_literal_is(&fr.l, &literal_dt) {
+            return None;
+        }
         let v = parse_val(fr.l.literal())?;
         match fr.f {
             Facet::MinInclusive => range.tighten_min(v, true),
@@ -1220,12 +1416,13 @@ fn parse_ord_facets<A: ForIRI, T: Ord + Clone>(
 fn parse_ord_range<A: ForIRI, T: Ord + Clone>(
     dr: &DataRange<A>,
     matches_dt: impl Fn(&str) -> bool,
+    literal_dt: impl Fn(&str) -> bool,
     parse_val: impl Fn(&str) -> Option<T>,
 ) -> Option<OrdRange<T>> {
     match dr {
         DataRange::Datatype(dt) if matches_dt(dt.0.as_ref()) => Some(OrdRange::unbounded()),
         DataRange::DatatypeRestriction(dt, facets) if matches_dt(dt.0.as_ref()) => {
-            parse_ord_facets(facets, parse_val)
+            parse_ord_facets(facets, literal_dt, parse_val)
         }
         _ => None,
     }
@@ -1237,17 +1434,27 @@ const XSD_DATETIME: &str = "http://www.w3.org/2001/XMLSchema#dateTime";
 
 /// Phase D8: parse an `xsd:decimal` `DataRange` into an exact range.
 pub(crate) fn parse_decimal_range<A: ForIRI>(dr: &DataRange<A>) -> Option<OrdRange<Decimal>> {
-    parse_ord_range(dr, |iri| iri == XSD_DECIMAL, parse_decimal)
+    parse_ord_range(
+        dr,
+        |iri| iri == XSD_DECIMAL,
+        |iri| iri == XSD_DECIMAL || is_integer_family_datatype(iri),
+        parse_decimal,
+    )
 }
 
 /// Phase D8: parse an `xsd:date` `DataRange` into a component-tuple range.
 pub(crate) fn parse_date_range<A: ForIRI>(dr: &DataRange<A>) -> Option<OrdRange<DateKey>> {
-    parse_ord_range(dr, |iri| iri == XSD_DATE, parse_date)
+    parse_ord_range(dr, |iri| iri == XSD_DATE, |iri| iri == XSD_DATE, parse_date)
 }
 
 /// Phase D8: parse an `xsd:dateTime` `DataRange` into a component-tuple range.
 pub(crate) fn parse_datetime_range<A: ForIRI>(dr: &DataRange<A>) -> Option<OrdRange<DateTimeKey>> {
-    parse_ord_range(dr, |iri| iri == XSD_DATETIME, parse_datetime)
+    parse_ord_range(
+        dr,
+        |iri| iri == XSD_DATETIME,
+        |iri| iri == XSD_DATETIME,
+        parse_datetime,
+    )
 }
 
 const XSD_STRING: &str = "http://www.w3.org/2001/XMLSchema#string";
@@ -1610,11 +1817,12 @@ pub(crate) fn parse_integer_oneof<A: ForIRI>(dr: &DataRange<A>) -> Option<BTreeS
 ///   ensures `-0.0` and `+0.0` collapse to the same bound, preventing a spurious
 ///   "empty intersection" (see the SIGNED-ZERO LANDMINE note).
 /// - **Finite-set members** (`FiniteSet<OrdF64>` for `DataOneOf` of floats):
-///   `total_cmp` gives a total order for `BTreeSet` storage; the same
-///   normalization ensures `-0.0` and `+0.0` dedup to the same element
-///   (capacity 1, not 2 — the FP hazard in the set bucket).
-///
-/// Both uses require the SAME invariants, so this single type serves both.
+///   `total_cmp` gives a total order for `BTreeSet` storage. Members are built
+///   with the tuple constructor, SIGN-EXACT (#590): a `DataOneOf` is a set of
+///   literal values, where `-0.0` and `+0.0` are distinct (OWL 2 Structural
+///   Specification §4.2, "equal, but not identical"), so `{+0.0, -0.0}` has two
+///   members and capacity 2. The set buckets are counted apart from the interval
+///   buckets, so a sign-exact member never meets an interval bound.
 ///
 /// SOUNDNESS NOTE: `PartialEq` is implemented via `total_cmp` (same as `Ord`)
 /// so the two agree — `DenseInterval::capacity()`'s `lo == hi` point check and
@@ -1625,13 +1833,13 @@ pub(crate) fn parse_integer_oneof<A: ForIRI>(dr: &DataRange<A>) -> Option<BTreeS
 /// value. If a raw `-0.0` reached the interval algebra, the disjoint-packing
 /// rule could see `[a,-0.0]` and `[+0.0,b]` as disjoint (their intersection
 /// `[+0.0,-0.0]` is `lo > hi` under `total_cmp` ⇒ "empty") and fire a SPURIOUS
-/// counting clash = false unsat = FP. For the set bucket, `-0.0` and `+0.0`
-/// would appear as two distinct elements (capacity 2) even though they are the
-/// same IEEE value (capacity 1) — also FP. The only finite value where
-/// `total_cmp` disagrees with IEEE equality is signed zero (NaN is
-/// parse-rejected), so [`OrdF64::new`] normalizes `-0.0 → +0.0` at
-/// construction, restoring agreement. Construct `OrdF64` bounds ONLY via
-/// [`OrdF64::new`], never the tuple constructor.
+/// counting clash = false unsat = FP. The only finite value where `total_cmp`
+/// disagrees with IEEE equality is signed zero (NaN is parse-rejected), so
+/// [`OrdF64::new`] normalizes `-0.0 → +0.0` at construction, restoring agreement
+/// for facets, which compare by equality. Construct interval BOUNDS only via
+/// [`OrdF64::new`]; enumeration MEMBERS are sign-exact (above). The interval point
+/// `0` then stands for both zeros and holds two values (`PointMultiplicity` in
+/// `owl-dl-datatypes`).
 #[derive(Clone, Copy, Debug)]
 pub struct OrdF64(pub f64);
 
@@ -1691,7 +1899,12 @@ fn parse_typed_float_oneof<A: ForIRI>(
                     } if datatype_iri.as_ref() == want_dt => to_value(literal)?,
                     _ => return None,
                 };
-                set.insert(OrdF64::new(v));
+                // #590: a member keeps its sign. `DataOneOf` is a set of literal
+                // VALUES, where `-0` and `+0` are distinct (OWL 2 §4.2), so `{-0}`
+                // and `{+0}` are different keys; `OrdF64`'s `total_cmp` order keeps
+                // both, and so does the concrete-domain bridge, which counts the
+                // enumeration by identity.
+                set.insert(OrdF64(v));
             }
             Some(set)
         }
@@ -1853,8 +2066,10 @@ struct Facts {
     /// `SubClassOf(C, DataSome(dp, _))` — class C exists with data
     /// property dp. The range is opaque (we don't track it).
     class_some: BTreeSet<(String, String)>,
-    /// `SubClassOf(DataSome(dp, _), D)` — class D is a superset of
-    /// "anything with data property dp". Range opaque.
+    /// `SubClassOf(DataSome(dp, rdfs:Literal), D)` or
+    /// `SubClassOf(DataMinCardinality(1, dp), D)`: class D is a superset of
+    /// "anything with some dp-value". Only these unrestricted forms are recorded
+    /// (#626); see `data_some_any_value_property`.
     some_super: BTreeMap<String, BTreeSet<String>>,
     /// Phase D5 (Tier C): per-(class, dp) integer-range constraints
     /// derived from `SubClassOf(C, DataSome(dp, DatatypeRestriction(xsd:integer, ...)))`
@@ -2054,8 +2269,15 @@ fn scan_subclass_axiom<A: ForIRI>(
         scan_class_for_bounds(&sub_iri, sup, f);
         scan_class_for_existentials(&sub_iri, sup, f);
     }
-    // SubClassOf(DataSome(dp, _), D) — sub is a DataSome; D is the super.
-    if let (Some(dp), Some(sup_iri)) = (data_some_property(sub), class_iri(sup)) {
+    // SubClassOf(X, D) where X says only "has some dp-value": `∃dp.rdfs:Literal` or
+    // `≥1 dp`. #626: ONLY these. Pattern 4 reads `C ⊑ ∃specific.Z` against it, and
+    // `∃specific.Z ⊑ X` holds for every Z only when X asks for one value of any kind.
+    // With a restricted range (`hasValue(e, 1)`) it derived `C ⊑ D` from
+    // `C ⊑ hasValue(d, 7)`. A count above one (`≥2 e`) or an exact count (`=1 e`,
+    // which also bounds the number from above) failed the same way. HermiT and
+    // Konclude reject all of these. Those forms are left to the lowering (the role
+    // hierarchy over `DKey` fillers and the cardinality rules), which compares them.
+    if let (Some(dp), Some(sup_iri)) = (data_some_any_value_property(sub), class_iri(sup)) {
         f.some_super.entry(dp).or_default().insert(sup_iri);
     }
 }
@@ -2250,32 +2472,75 @@ pub(crate) fn parse_integer_range<A: ForIRI>(dr: &DataRange<A>) -> Option<Intege
     }
 }
 
+/// The value of a facet literal on an integer datatype, as its `(floor, ceil)` in the
+/// integers (equal for a whole value). #591: an `xsd:decimal` literal is read as the
+/// decimal it denotes, since the integer value space is part of the decimal one
+/// (OWL 2 Structural Specification §4.1, XML Schema 1.1 Part 2 §3.3.13): `"2.0"` is
+/// the integer 2, and `"2.5"` lies between 2 and 3. A literal of an integer type is
+/// read as that integer. Any other literal refuses the range (the caller drops it and
+/// records it in `dropped`): `"2"^^xsd:string` or `"2.0"^^xsd:double` is not a value
+/// of the integers' value space, so the restriction is outside OWL 2 DL (`HermiT`
+/// rejects it), and reading its lexical form as an integer gave false subsumptions
+/// (#635 review, the integer counterpart of #588's facet-literal check). A value
+/// outside `i64` also refuses the range.
+fn integer_facet_bounds<A: ForIRI>(l: &Literal<A>) -> Option<(i64, i64)> {
+    const XSD_DECIMAL: &str = "http://www.w3.org/2001/XMLSchema#decimal";
+    if let Literal::Datatype {
+        literal,
+        datatype_iri,
+    } = l
+        && datatype_iri.as_ref() == XSD_DECIMAL
+    {
+        let d = parse_decimal(literal)?;
+        // In `i128` so that `i64::MIN`, whose magnitude is not an `i64`, still reads;
+        // a bound outside `i64` refuses the range, as before.
+        let mag: i128 = if d.int.is_empty() {
+            0
+        } else {
+            d.int.parse().ok()?
+        };
+        let trunc = if d.negative { -mag } else { mag };
+        // Truncation is toward zero: below it for a negative value, above it for a
+        // positive one.
+        let (floor, ceil) = match (d.frac.is_empty(), d.negative) {
+            (true, _) => (trunc, trunc),
+            (false, true) => (trunc - 1, trunc),
+            (false, false) => (trunc, trunc + 1),
+        };
+        return Some((i64::try_from(floor).ok()?, i64::try_from(ceil).ok()?));
+    }
+    if !facet_literal_is(l, &is_integer_family_datatype) {
+        return None;
+    }
+    let v: i64 = l.literal().parse().ok()?;
+    Some((v, v))
+}
+
 fn parse_integer_facets<A: ForIRI>(facets: &[FacetRestriction<A>]) -> Option<IntegerRange> {
     let mut range = IntegerRange::unbounded();
     for fr in facets {
-        let val: i64 = fr.l.literal().parse().ok()?;
+        let (floor, ceil) = integer_facet_bounds(&fr.l)?;
+        let whole = floor == ceil;
+        let tighten_min = |range: &mut IntegerRange, v: i64| {
+            range.min = Some(range.min.map_or(v, |existing| existing.max(v)));
+        };
+        let tighten_max = |range: &mut IntegerRange, v: i64| {
+            range.max = Some(range.max.map_or(v, |existing| existing.min(v)));
+        };
         match fr.f {
-            Facet::MinInclusive => {
-                range.min = Some(range.min.map_or(val, |existing| existing.max(val)));
-            }
+            // `x ≥ v` over the integers is `x ≥ ⌈v⌉`.
+            Facet::MinInclusive => tighten_min(&mut range, ceil),
+            // `x > v` is `x ≥ v + 1` for a whole v, `x ≥ ⌈v⌉` otherwise.
             Facet::MinExclusive => {
-                // xsd:integer-semantics: exclusive ≥ val + 1
-                let inclusive = val.checked_add(1)?;
-                range.min = Some(
-                    range
-                        .min
-                        .map_or(inclusive, |existing| existing.max(inclusive)),
-                );
+                tighten_min(&mut range, if whole { ceil.checked_add(1)? } else { ceil });
             }
-            Facet::MaxInclusive => {
-                range.max = Some(range.max.map_or(val, |existing| existing.min(val)));
-            }
+            // `x ≤ v` is `x ≤ ⌊v⌋`.
+            Facet::MaxInclusive => tighten_max(&mut range, floor),
+            // `x < v` is `x ≤ v - 1` for a whole v, `x ≤ ⌊v⌋` otherwise.
             Facet::MaxExclusive => {
-                let inclusive = val.checked_sub(1)?;
-                range.max = Some(
-                    range
-                        .max
-                        .map_or(inclusive, |existing| existing.min(inclusive)),
+                tighten_max(
+                    &mut range,
+                    if whole { floor.checked_sub(1)? } else { floor },
                 );
             }
             _ => return None,
@@ -2367,15 +2632,21 @@ pub(crate) fn parse_xsd_double_range<A: ForIRI>(dr: &DataRange<A>) -> Option<Flo
     match dr {
         DataRange::Datatype(dt) if dt.0.as_ref() == XSD_DOUBLE => Some(FloatRange::unbounded()),
         DataRange::DatatypeRestriction(dt, facets) if dt.0.as_ref() == XSD_DOUBLE => {
-            parse_float_facets(facets)
+            parse_float_facets(facets, XSD_DOUBLE)
         }
         _ => None,
     }
 }
 
-fn parse_float_facets<A: ForIRI>(facets: &[FacetRestriction<A>]) -> Option<FloatRange> {
+fn parse_float_facets<A: ForIRI>(
+    facets: &[FacetRestriction<A>],
+    literal_dt: &str,
+) -> Option<FloatRange> {
     let mut range = FloatRange::unbounded();
     for fr in facets {
+        if !facet_literal_is(&fr.l, &|iri: &str| iri == literal_dt) {
+            return None;
+        }
         // Reject NaN and ±∞ outright: a non-finite bound would poison the
         // `==`/`>`/`<` comparisons in `subset` (NaN compares false to
         // everything, which could spuriously hit the equal-endpoint
@@ -2401,8 +2672,12 @@ fn parse_float_facets<A: ForIRI>(facets: &[FacetRestriction<A>]) -> Option<Float
 /// `"0.1000000015"` both round to f32 `0x3DCCCCCD`) produce the SAME bound,
 /// ensuring the DKey encoding is sound for the `xsd:float` value space.
 fn parse_float32_facets<A: ForIRI>(facets: &[FacetRestriction<A>]) -> Option<FloatRange> {
+    const XSD_FLOAT: &str = "http://www.w3.org/2001/XMLSchema#float";
     let mut range = FloatRange::unbounded();
     for fr in facets {
+        if !facet_literal_is(&fr.l, &|iri: &str| iri == XSD_FLOAT) {
+            return None;
+        }
         // Parse as f32; NaN/±∞ in the f32 domain are also rejected by
         // `is_finite()` on the widened f64 (they widen to NaN/±∞ as well).
         let val: f64 =
@@ -2833,8 +3108,9 @@ fn emit_subdataprop_transitivity(
     atomic_id: &impl Fn(ClassId) -> ConceptId,
     out: &mut Vec<Axiom>,
 ) {
-    // Pattern 4: SubDataPropertyOf(specific, general) chain +
-    // C ⊑ DataSome(specific) + DataSome(general) ⊑ D ⇒ C ⊑ D.
+    // Pattern 4: SubDataPropertyOf(specific, general) chain (reflexive) +
+    // C ⊑ DataSome(specific, _) + (∃general.rdfs:Literal or ≥1 general) ⊑ D ⇒ C ⊑ D.
+    // The super side is only ever the unrestricted form (#626, `some_super`).
     let closure = closure_sub_dp(&f.sub_data_property);
     for (class_iri, specific_dp) in &f.class_some {
         let Some(supers) = closure.get(specific_dp) else {
@@ -3084,12 +3360,17 @@ fn dpe_iri<A: ForIRI>(d: &DataProperty<A>) -> String {
     d.0.to_string()
 }
 
-fn data_some_property<A: ForIRI>(ce: &ClassExpression<A>) -> Option<String> {
+/// #626: the data property of `ce` when `ce` says only that ONE value EXISTS, with no
+/// constraint on it: `DataSomeValuesFrom(dp, rdfs:Literal)` or
+/// `DataMinCardinality(1, dp, rdfs:Literal)`. A `DataHasValue` or narrower range
+/// constrains the value; `≥n` with n ≥ 2 asks for more values; `DataExactCardinality`
+/// also caps the count. None of those is implied by "has some dp-value".
+fn data_some_any_value_property<A: ForIRI>(ce: &ClassExpression<A>) -> Option<String> {
     match ce {
-        ClassExpression::DataSomeValuesFrom { dp, .. }
-        | ClassExpression::DataHasValue { dp, .. } => Some(dpe_iri(dp)),
-        ClassExpression::DataMinCardinality { dp, n, .. } if *n >= 1 => Some(dpe_iri(dp)),
-        ClassExpression::DataExactCardinality { dp, n, .. } if *n >= 1 => Some(dpe_iri(dp)),
+        ClassExpression::DataSomeValuesFrom { dp, dr } if is_rdfs_literal(dr) => Some(dpe_iri(dp)),
+        ClassExpression::DataMinCardinality { dp, n: 1, dr } if is_rdfs_literal(dr) => {
+            Some(dpe_iri(dp))
+        }
         _ => None,
     }
 }
@@ -3219,7 +3500,7 @@ fn parse_double_range<A: ForIRI>(range: &DataRange<A>) -> Option<FloatRange> {
     match range {
         DataRange::Datatype(dt) if dt.0.as_ref() == XSD_DOUBLE => Some(FloatRange::unbounded()),
         DataRange::DatatypeRestriction(dt, facets) if dt.0.as_ref() == XSD_DOUBLE => {
-            parse_float_facets(facets)
+            parse_float_facets(facets, XSD_DOUBLE)
         }
         _ => None,
     }
@@ -3486,7 +3767,9 @@ fn literal_to_dj_key<A: ForIRI>(l: &Literal<A>) -> Option<DjLiteralKey> {
             datatype_iri,
         } if datatype_iri.as_ref() == "http://www.w3.org/2001/XMLSchema#float" => {
             let v: f32 = literal.parse().ok().filter(|v: &f32| v.is_finite())?;
-            Some(DjLiteralKey::Float(OrdF64::new(f64::from(v))))
+            // #590: by identity, so `+0` and `-0` are different values (no clash
+            // between disjoint properties carrying one each).
+            Some(DjLiteralKey::Float(OrdF64(f64::from(v))))
         }
         // ── Double bucket: xsd:double at f64 precision. Reject NaN and ±∞.
         Literal::Datatype {
@@ -3494,7 +3777,7 @@ fn literal_to_dj_key<A: ForIRI>(l: &Literal<A>) -> Option<DjLiteralKey> {
             datatype_iri,
         } if datatype_iri.as_ref() == "http://www.w3.org/2001/XMLSchema#double" => {
             let v: f64 = literal.parse().ok().filter(|v: &f64| v.is_finite())?;
-            Some(DjLiteralKey::Double(OrdF64::new(v)))
+            Some(DjLiteralKey::Double(OrdF64(v)))
         }
         // ── Date bucket (timezone-bearing dropped at parse — see parse_date).
         Literal::Datatype {
@@ -4211,6 +4494,8 @@ mod tests {
         assert!(fc(36.0, 101.0).subset(fc(36.0, 101.0)), "R ⊆ R (closed)");
     }
 
+    const FLOAT: &str = "http://www.w3.org/2001/XMLSchema#float";
+
     fn float_facet(facet: Facet, lit: &str) -> FacetRestriction<RcStr> {
         use horned_owl::model::{Build, Literal};
         let b: Build<RcStr> = Build::new_rc();
@@ -4228,22 +4513,22 @@ mod tests {
         // A NaN or ±∞ facet literal must drop the WHOLE range (None),
         // never yield a spurious subset.
         assert_eq!(
-            parse_float_facets(&[float_facet(Facet::MinInclusive, "NaN")]),
+            parse_float_facets(&[float_facet(Facet::MinInclusive, "NaN")], FLOAT),
             None,
             "NaN facet → drop"
         );
         assert_eq!(
-            parse_float_facets(&[float_facet(Facet::MaxExclusive, "INF")]),
+            parse_float_facets(&[float_facet(Facet::MaxExclusive, "INF")], FLOAT),
             None,
             "INF facet → drop"
         );
         assert_eq!(
-            parse_float_facets(&[float_facet(Facet::MaxExclusive, "-INF")]),
+            parse_float_facets(&[float_facet(Facet::MaxExclusive, "-INF")], FLOAT),
             None,
             "-INF facet → drop"
         );
         // A finite facet still parses.
-        assert!(parse_float_facets(&[float_facet(Facet::MaxExclusive, "0.01")]).is_some());
+        assert!(parse_float_facets(&[float_facet(Facet::MaxExclusive, "0.01")], FLOAT).is_some());
     }
 
     #[test]
@@ -4252,7 +4537,7 @@ mod tests {
         // be shifted. (36,..) must keep min=36.0 min_incl=false so that
         // [36,..) is correctly NOT a subset of (36,..).
         let parsed =
-            parse_float_facets(&[float_facet(Facet::MinExclusive, "36.0")]).expect("parses");
+            parse_float_facets(&[float_facet(Facet::MinExclusive, "36.0")], FLOAT).expect("parses");
         assert_eq!(parsed.min, Some(36.0), "min value unchanged (no ±1 shift)");
         assert!(!parsed.min_incl, "min is exclusive");
     }

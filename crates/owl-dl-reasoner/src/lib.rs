@@ -4095,8 +4095,11 @@ fn classify_wedge_consistency(
 /// (#344), less its "the wedge route is built" conjunct, which holds wherever this
 /// is asked.
 fn wedge_model_skips_data_counting(internal: &InternalOntology) -> bool {
-    consistency_data_counting_verify_enabled()
-        && pool_has_dkey_counting(&internal.concepts, &build_dkey_range_map(internal))
+    consistency_data_counting_verify_enabled() && {
+        let dkey_ranges = build_dkey_range_map(internal);
+        let roles = DataCountRoles::of(internal, &dkey_ranges);
+        pool_has_dkey_counting(&internal.concepts, &dkey_ranges, &roles)
+    }
 }
 
 /// Whether classify derives individual equalities for the classify wedge (#354,
@@ -4662,6 +4665,24 @@ impl ProvedDistinctClasses<'_> {
         let ty = self.told_types.get(&y).unwrap_or(&empty_t);
         tx.iter()
             .any(|&c| ty.iter().any(|&d| self.told.are_told_disjoint(c, d)))
+    }
+}
+
+/// The sub-ontology of `internal` on the axioms at `idx` (the component batches of
+/// `abox_components_inconsistent`), with every conversion report carried over. Only the
+/// verdict of a batch is read today, so a report field left at its default would not
+/// show; the unit test `sub_ontology_carries_every_report` pins the copy (#589 review).
+fn sub_ontology(internal: &InternalOntology, idx: &[usize]) -> InternalOntology {
+    InternalOntology {
+        vocabulary: internal.vocabulary.clone(),
+        concepts: internal.concepts.clone(),
+        axioms: idx.iter().map(|&i| internal.axioms[i].clone()).collect(),
+        dropped: internal.dropped.clone(),
+        builtin: internal.builtin.clone(),
+        builtin_licenses: internal.builtin_licenses.clone(),
+        universal_role_folds: internal.universal_role_folds,
+        dkey_split_risk_keys: internal.dkey_split_risk_keys,
+        collapsed_operands: internal.collapsed_operands,
     }
 }
 
@@ -6796,20 +6817,201 @@ pub fn consistency_data_counting_verify_ms() -> u64 {
         .unwrap_or(1000)
 }
 
+/// #645: the roles on which the main tableau counts data values beyond a
+/// `DKey`-qualified `≥n`/`≤n`.
+/// - `counting`: roles that carry a `DKey` (a filler of some `∃/∀/≥n/≤n`, or an
+///   `ObjectPropertyRange`), closed under sub-roles. An UNQUALIFIED `≥n r` on such a
+///   role is counted against `r`'s data filters (`Range(d, xsd:boolean)`, `≥3 d`).
+/// - `disjoint`: the `counting` roles of a `DisjointObjectProperties` axiom with at
+///   least two of them, closed under sub-roles. Two demands of one single value on
+///   such a pair clash (`DisjointDataProperties(d e)`, `hasValue(d,1) ⊓ hasValue(e,1)`).
+///
+/// Neither is visible to the wedge, so the gates below treat both as data counting.
+struct DataCountRoles {
+    counting: std::collections::HashSet<owl_dl_core::ir::RoleId>,
+    disjoint: std::collections::HashSet<owl_dl_core::ir::RoleId>,
+}
+
+impl DataCountRoles {
+    fn of(
+        internal: &InternalOntology,
+        dkey_ranges: &std::collections::HashMap<
+            owl_dl_core::ir::ClassId,
+            owl_dl_datatypes::CardRange,
+        >,
+    ) -> Self {
+        use owl_dl_core::ir::RoleId;
+        let mut counting: std::collections::HashSet<RoleId> = std::collections::HashSet::new();
+        let mut disjoint: std::collections::HashSet<RoleId> = std::collections::HashSet::new();
+        if dkey_ranges.is_empty() {
+            return Self { counting, disjoint };
+        }
+        let pool = &internal.concepts;
+        let is_dkey = |f: ConceptId| matches!(pool.get(f), ConceptExpr::Atomic(id) if dkey_ranges.contains_key(id));
+        for e in pool.iter_exprs() {
+            if let ConceptExpr::Some(Role::Named(r), f)
+            | ConceptExpr::All(Role::Named(r), f)
+            | ConceptExpr::Min(_, Role::Named(r), f)
+            | ConceptExpr::Max(_, Role::Named(r), f) = e
+                && is_dkey(*f)
+            {
+                counting.insert(*r);
+            }
+        }
+        for ax in &internal.axioms {
+            if let Axiom::ObjectPropertyRange {
+                role: Role::Named(r),
+                range,
+            } = ax
+                && is_dkey(*range)
+            {
+                counting.insert(*r);
+            }
+        }
+        let close_down = |set: &mut std::collections::HashSet<RoleId>| loop {
+            let before = set.len();
+            for ax in &internal.axioms {
+                match ax {
+                    Axiom::SubObjectPropertyOf {
+                        sub: SubRolePath::Role(Role::Named(q)),
+                        sup: Role::Named(p),
+                    } if set.contains(p) => {
+                        set.insert(*q);
+                    }
+                    Axiom::EquivalentObjectProperties(rs)
+                        if rs
+                            .iter()
+                            .any(|r| matches!(r, Role::Named(x) if set.contains(x))) =>
+                    {
+                        for r in rs {
+                            if let Role::Named(x) = r {
+                                set.insert(*x);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if set.len() == before {
+                break;
+            }
+        };
+        // A role is a DATA role of a disjointness when it or a sub-role carries a
+        // `DKey`: `d1 ⊑ d`, `Disjoint(d e)`, `d1(a, 1)`, `e(a, 1)` puts the value on
+        // `d` through `d1`. So close the carriers UP before reading the axioms.
+        let mut data_up = counting.clone();
+        loop {
+            let before = data_up.len();
+            for ax in &internal.axioms {
+                match ax {
+                    Axiom::SubObjectPropertyOf {
+                        sub: SubRolePath::Role(Role::Named(q)),
+                        sup: Role::Named(p),
+                    } if data_up.contains(q) => {
+                        data_up.insert(*p);
+                    }
+                    Axiom::EquivalentObjectProperties(rs)
+                        if rs
+                            .iter()
+                            .any(|r| matches!(r, Role::Named(x) if data_up.contains(x))) =>
+                    {
+                        for r in rs {
+                            if let Role::Named(x) = r {
+                                data_up.insert(*x);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if data_up.len() == before {
+                break;
+            }
+        }
+        close_down(&mut counting);
+        for ax in &internal.axioms {
+            if let Axiom::DisjointObjectProperties(rs) = ax {
+                let data: Vec<RoleId> = rs
+                    .iter()
+                    .filter_map(|r| match r {
+                        Role::Named(x) if data_up.contains(x) => Some(*x),
+                        _ => None,
+                    })
+                    .collect();
+                if data.len() >= 2 {
+                    disjoint.extend(data);
+                }
+            }
+        }
+        close_down(&mut disjoint);
+        Self { counting, disjoint }
+    }
+
+    /// `c` is an expression the main tableau counts through these roles:
+    /// an unqualified `≥n r` on a counting role, or a demand on a disjoint data role.
+    fn counts(
+        &self,
+        pool: &ConceptPool,
+        c: &ConceptExpr,
+        dkey_ranges: &std::collections::HashMap<
+            owl_dl_core::ir::ClassId,
+            owl_dl_datatypes::CardRange,
+        >,
+    ) -> bool {
+        let top_or_dkey = |f: ConceptId| match pool.get(f) {
+            ConceptExpr::Top => true,
+            ConceptExpr::Atomic(id) => dkey_ranges.contains_key(id),
+            _ => false,
+        };
+        match c {
+            // `≥1` over ⊤ clashes only against an empty filter (#589 signals that) or
+            // across a disjoint pair (the arm below).
+            ConceptExpr::Min(n, Role::Named(r), f)
+                if *n >= 2
+                    && self.counting.contains(r)
+                    && matches!(pool.get(*f), ConceptExpr::Top) =>
+            {
+                true
+            }
+            ConceptExpr::Some(Role::Named(r), f) | ConceptExpr::Min(_, Role::Named(r), f) => {
+                self.disjoint.contains(r) && top_or_dkey(*f)
+            }
+            // `¬≤k r` is `≥k+1 r` (NNF runs later): the same demand.
+            ConceptExpr::Not(inner) => match pool.get(*inner) {
+                ConceptExpr::Max(k, Role::Named(r), f)
+                    if matches!(pool.get(*f), ConceptExpr::Top) =>
+                {
+                    (*k >= 1 && self.counting.contains(r)) || self.disjoint.contains(r)
+                }
+                ConceptExpr::Max(_, Role::Named(r), f) => {
+                    self.disjoint.contains(r) && top_or_dkey(*f)
+                }
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+}
+
 /// Whether some `≥n`/`≤n` anywhere in `pool` counts values of a `DKey` range
 /// (#344). Position-independent, so a constraint on a complex `ClassAssertion`, a
 /// domain filler or a complex-LHS GCI counts too; a superset of where one can apply.
+/// #645: also an unqualified `≥n r` on a data-filtered role, and a demand on a
+/// disjoint data role pair ([`DataCountRoles`]): the main tableau counts those too.
 fn pool_has_dkey_counting(
     pool: &ConceptPool,
     dkey_ranges: &std::collections::HashMap<owl_dl_core::ir::ClassId, owl_dl_datatypes::CardRange>,
+    roles: &DataCountRoles,
 ) -> bool {
-    !dkey_ranges.is_empty()
-        && pool.iter_exprs().any(|c| match c {
-            ConceptExpr::Min(_, _, f) | ConceptExpr::Max(_, _, f) => {
-                matches!(pool.get(*f), ConceptExpr::Atomic(id) if dkey_ranges.contains_key(id))
+    !dkey_ranges.is_empty() && pool.iter_exprs().any(|c| {
+        roles.counts(pool, c, dkey_ranges)
+            || match c {
+                ConceptExpr::Min(_, _, f) | ConceptExpr::Max(_, _, f) => {
+                    matches!(pool.get(*f), ConceptExpr::Atomic(id) if dkey_ranges.contains_key(id))
+                }
+                _ => false,
             }
-            _ => false,
-        })
+    })
 }
 
 /// Lever A (2026-07-20): when the ontology uses NO nominals, the `ABox` is
@@ -7987,9 +8189,44 @@ pub fn conversion_notes<A: horned_owl::model::ForIRI>(
 ) -> Result<(DroppedAxioms, bool, bool), ReasonError> {
     let internal = owl_dl_core::convert::convert_ontology(ontology)?;
     let uro = owl_dl_core::top_bottom_roles::universal_role_ordinary(&internal);
-    let for_roles =
-        uro || !owl_dl_core::top_bottom_roles::universal_super_roles(&internal).is_empty();
+    // #619: core's role-level predicate, which since #624 also counts a property
+    // disjointness with a universal member (a hand copy of the older two cases missed it).
+    let for_roles = owl_dl_core::top_bottom_roles::universal_role_ordinary_for_roles(&internal);
     Ok((internal.dropped, uro, for_roles))
+}
+
+/// #589: everything the conversion reports about what reasoning will under-approximate,
+/// from one conversion: [`conversion_notes`]' three, plus whether some data key may need
+/// reasoning by cases that no engine does
+/// ([`owl_dl_core::convert::data_case_split_risk`]).
+#[derive(Debug, Clone, Default)]
+pub struct ConversionFlags {
+    /// The axioms conversion dropped (#43).
+    pub dropped: DroppedAxioms,
+    /// #543: a universal role is used where its semantics could change an entailment.
+    pub universal_role_ordinary: bool,
+    /// #543 / #619: the role-level form of `universal_role_ordinary`.
+    pub universal_role_ordinary_for_roles: bool,
+    /// #589: a data key may need reasoning by cases.
+    pub data_case_split_risk: bool,
+}
+
+/// #589: [`ConversionFlags`] of `ontology`, from one conversion.
+///
+/// # Errors
+///
+/// As [`dropped_axioms`].
+pub fn conversion_flags<A: horned_owl::model::ForIRI>(
+    ontology: &horned_owl::ontology::set::SetOntology<A>,
+) -> Result<ConversionFlags, ReasonError> {
+    let internal = owl_dl_core::convert::convert_ontology(ontology)?;
+    Ok(ConversionFlags {
+        universal_role_ordinary: owl_dl_core::top_bottom_roles::universal_role_ordinary(&internal),
+        universal_role_ordinary_for_roles:
+            owl_dl_core::top_bottom_roles::universal_role_ordinary_for_roles(&internal),
+        data_case_split_risk: owl_dl_core::convert::data_case_split_risk(&internal),
+        dropped: internal.dropped,
+    })
 }
 
 /// #543, for the ROLE-level surfaces (`property-values`, materialized property
@@ -8827,6 +9064,11 @@ pub struct QueryStats {
     /// rustdl reads it as an ordinary property, so a negative verdict may be wrong.
     /// Voids [`Self::completeness_guaranteed`], as `dropped_axioms` does. Stamped with it.
     pub universal_role_ordinary: bool,
+    /// #589: the query's conversion has a data key that may need reasoning by cases
+    /// ([`owl_dl_core::convert::data_case_split_risk`]), which no engine does, so a
+    /// negative verdict may be wrong. Voids [`Self::completeness_guaranteed`]. Stamped
+    /// with `dropped_axioms`.
+    pub data_case_split_risk: bool,
 }
 
 impl QueryStats {
@@ -8848,6 +9090,7 @@ impl QueryStats {
             && !self.incomplete
             && self.dropped_axioms == 0
             && !self.universal_role_ordinary
+            && !self.data_case_split_risk
             && !self.consistency_undetermined
             && !self.relies_on_trusted_consistency
     }
@@ -9289,10 +9532,12 @@ pub(crate) fn is_class_satisfiable_keeping(
     // #552: stamped once here, so no early return can leave it at 0.
     let dropped = internal.dropped.total();
     let uro = owl_dl_core::top_bottom_roles::universal_role_ordinary(&internal);
+    let dcs = owl_dl_core::convert::data_case_split_risk(&internal);
     let (holds, mut stats, left) =
         is_class_satisfiable_keeping_inner(internal, class_iri, closure)?;
     stats.dropped_axioms = dropped;
     stats.universal_role_ordinary = uro;
+    stats.data_case_split_risk = dcs;
     Ok((holds, stats, left))
 }
 
@@ -9344,6 +9589,7 @@ fn is_class_satisfiable_keeping_inner(
                 no_verdict: false,
                 dropped_axioms: 0,
                 universal_role_ordinary: false,
+                data_case_split_risk: false,
             },
             QueryOntology::Unprepared(Box::new(internal)),
         ));
@@ -9362,6 +9608,7 @@ fn is_class_satisfiable_keeping_inner(
                 no_verdict: false,
                 dropped_axioms: 0,
                 universal_role_ordinary: false,
+                data_case_split_risk: false,
             },
             QueryOntology::Unprepared(Box::new(internal)),
         ));
@@ -9387,6 +9634,7 @@ fn is_class_satisfiable_keeping_inner(
             no_verdict: false,
             dropped_axioms: 0,
             universal_role_ordinary: false,
+            data_case_split_risk: false,
         },
         QueryOntology::Prepared(Box::new(prepared)),
     ))
@@ -9791,9 +10039,11 @@ fn is_consistent_internal_full(
     // #552: stamped once here, so no early return can leave it at 0.
     let dropped = internal.dropped.total();
     let uro = owl_dl_core::top_bottom_roles::universal_role_ordinary(&internal);
+    let dcs = owl_dl_core::convert::data_case_split_risk(&internal);
     let (consistent, mut stats) = is_consistent_internal_full_inner(internal)?;
     stats.dropped_axioms = dropped;
     stats.universal_role_ordinary = uro;
+    stats.data_case_split_risk = dcs;
     Ok((consistent, stats))
 }
 
@@ -9822,6 +10072,7 @@ fn is_consistent_internal_full_inner(
                 no_verdict: false,
                 dropped_axioms: 0,
                 universal_role_ordinary: false,
+                data_case_split_risk: false,
             },
         ));
     }
@@ -9844,6 +10095,7 @@ fn is_consistent_internal_full_inner(
                 no_verdict: false,
                 dropped_axioms: 0,
                 universal_role_ordinary: false,
+                data_case_split_risk: false,
             },
         ));
     }
@@ -9882,6 +10134,7 @@ fn is_consistent_internal_full_inner(
                 no_verdict: false,
                 dropped_axioms: 0,
                 universal_role_ordinary: false,
+                data_case_split_risk: false,
             },
         ));
     }
@@ -9903,6 +10156,7 @@ fn is_consistent_internal_full_inner(
                 no_verdict: false,
                 dropped_axioms: 0,
                 universal_role_ordinary: false,
+                data_case_split_risk: false,
             },
         ));
     }
@@ -9935,6 +10189,7 @@ fn is_consistent_internal_full_inner(
                     no_verdict: false,
                     dropped_axioms: 0,
                     universal_role_ordinary: false,
+                    data_case_split_risk: false,
                 },
             ));
         }
@@ -9962,6 +10217,7 @@ fn is_consistent_internal_full_inner(
                     no_verdict: false,
                     dropped_axioms: 0,
                     universal_role_ordinary: false,
+                    data_case_split_risk: false,
                 },
             ));
         }
@@ -9985,6 +10241,7 @@ fn is_consistent_internal_full_inner(
                     no_verdict: false,
                     dropped_axioms: 0,
                     universal_role_ordinary: false,
+                    data_case_split_risk: false,
                 },
             ));
         }
@@ -10091,6 +10348,7 @@ fn is_consistent_internal_full_inner(
             no_verdict: false,
             dropped_axioms: 0,
             universal_role_ordinary: false,
+            data_case_split_risk: false,
         },
     ))
 }
@@ -10262,16 +10520,7 @@ fn abox_components_inconsistent(
         }
         let mut idx: Vec<usize> = tbox.iter().copied().chain(batch.iter().copied()).collect();
         idx.sort_unstable();
-        let sub = InternalOntology {
-            vocabulary: internal.vocabulary.clone(),
-            concepts: internal.concepts.clone(),
-            axioms: idx.iter().map(|&i| internal.axioms[i].clone()).collect(),
-            dropped: internal.dropped.clone(),
-            builtin: internal.builtin.clone(),
-            builtin_licenses: internal.builtin_licenses.clone(),
-            universal_role_folds: internal.universal_role_folds,
-            collapsed_operands: internal.collapsed_operands,
-        };
+        let sub = sub_ontology(internal, &idx);
         let started = std::time::Instant::now();
         let verdict = {
             let _guard = consistency_full_effort_enabled().then(EarlyAbandonSuppression::new);
@@ -10295,7 +10544,7 @@ fn abox_components_inconsistent(
 
 #[cfg(test)]
 mod abox_component_batch_tests {
-    use super::abox_component_batches;
+    use super::{abox_component_batches, sub_ontology};
     use horned_owl::io::ParserConfiguration;
     use horned_owl::io::ofn::reader::read as read_ofn;
     use horned_owl::model::RcStr;
@@ -10303,6 +10552,18 @@ mod abox_component_batch_tests {
     use owl_dl_core::convert::convert_ontology;
     use owl_dl_core::ontology::InternalOntology;
     use std::fmt::Write as _;
+
+    /// #589 review: a batch carries the input's conversion reports, not defaults (only the
+    /// verdict is read today, so no behaviour would show a dropped copy).
+    #[test]
+    fn sub_ontology_carries_every_report() {
+        let mut o = internal("Declaration(Class(<http://e/A>))");
+        o.dkey_split_risk_keys = 3;
+        o.universal_role_folds = 2;
+        let sub = sub_ontology(&o, &[]);
+        assert_eq!(sub.dkey_split_risk_keys, 3);
+        assert_eq!(sub.universal_role_folds, 2);
+    }
 
     fn internal(body: &str) -> InternalOntology {
         let text = format!("Prefix(:=<http://e/>)\nOntology(<http://e/o>\n{body}\n)");
@@ -10552,10 +10813,12 @@ pub(crate) fn is_subclass_of_keeping(
     // #552: stamped once here, so no early return can leave it at 0.
     let dropped = internal.dropped.total();
     let uro = owl_dl_core::top_bottom_roles::universal_role_ordinary(&internal);
+    let dcs = owl_dl_core::convert::data_case_split_risk(&internal);
     let (holds, mut stats, left) =
         is_subclass_of_keeping_inner(internal, sub_iri, super_iri, closure)?;
     stats.dropped_axioms = dropped;
     stats.universal_role_ordinary = uro;
+    stats.data_case_split_risk = dcs;
     Ok((holds, stats, left))
 }
 
@@ -10610,6 +10873,7 @@ fn is_subclass_of_keeping_inner(
         no_verdict: false,
         dropped_axioms: 0,
         universal_role_ordinary: false,
+        data_case_split_risk: false,
     };
     // Reflexive shortcut.
     if sub_id == super_id {
@@ -10669,6 +10933,7 @@ fn is_subclass_of_keeping_inner(
                 no_verdict: false,
                 dropped_axioms: 0,
                 universal_role_ordinary: false,
+                data_case_split_risk: false,
             },
             QueryOntology::Unprepared(Box::new(internal)),
         ));
@@ -10701,6 +10966,7 @@ fn is_subclass_of_keeping_inner(
             no_verdict: false,
             dropped_axioms: 0,
             universal_role_ordinary: false,
+            data_case_split_risk: false,
         },
         QueryOntology::Prepared(Box::new(prepared)),
     ))
@@ -11853,8 +12119,8 @@ fn build_dkey_range_map(
                 owl_dl_datatypes::CardRange::IntSet(owl_dl_datatypes::FiniteSet::Set(set)),
             );
         } else if let Some(set) = owl_dl_core::decode_float_oneof_dkey(iri) {
-            // Float-oneof: OrdF64 is already normalized (signed zero).
-            // Bridge to FiniteSet<OrdF64> used by the tableau's FloatSet bucket.
+            // Float-oneof: members are sign-exact (#590), so `{+0, -0}` holds two
+            // values, counted by identity in the tableau's FloatSet bucket.
             map.insert(
                 class_id,
                 owl_dl_datatypes::CardRange::FloatSet(owl_dl_datatypes::FiniteSet::Set(set)),
@@ -11911,7 +12177,13 @@ fn concept_has_dkey_counting(
     pool: &ConceptPool,
     c: ConceptId,
     dkey_ranges: &std::collections::HashMap<owl_dl_core::ir::ClassId, owl_dl_datatypes::CardRange>,
+    roles: &DataCountRoles,
 ) -> bool {
+    // #645: an unqualified `≥n r` on a data-filtered role, or a demand on a disjoint
+    // data role pair, is counted by the main tableau as well.
+    if roles.counts(pool, pool.get(c), dkey_ranges) {
+        return true;
+    }
     match pool.get(c) {
         ConceptExpr::Min(_, _, inner) | ConceptExpr::Max(_, _, inner) => {
             // The filler is usually atomic (`Min`/`Max` over a DKey class).
@@ -11925,15 +12197,15 @@ fn concept_has_dkey_counting(
             ) {
                 return true;
             }
-            concept_has_dkey_counting(pool, *inner, dkey_ranges)
+            concept_has_dkey_counting(pool, *inner, dkey_ranges, roles)
         }
-        ConceptExpr::Not(inner) => concept_has_dkey_counting(pool, *inner, dkey_ranges),
+        ConceptExpr::Not(inner) => concept_has_dkey_counting(pool, *inner, dkey_ranges, roles),
         ConceptExpr::Some(_, inner) | ConceptExpr::All(_, inner) => {
-            concept_has_dkey_counting(pool, *inner, dkey_ranges)
+            concept_has_dkey_counting(pool, *inner, dkey_ranges, roles)
         }
         ConceptExpr::And(ops) | ConceptExpr::Or(ops) => ops
             .iter()
-            .any(|&o| concept_has_dkey_counting(pool, o, dkey_ranges)),
+            .any(|&o| concept_has_dkey_counting(pool, o, dkey_ranges, roles)),
         _ => false,
     }
 }
@@ -12206,19 +12478,81 @@ fn build_data_counting_classes(
         return set;
     }
     let pool = &internal.concepts;
+    let roles = DataCountRoles::of(internal, dkey_ranges);
+    // An unqualified `≤k r` on a counting role, `k ≥ 1`: under a negation (or as the
+    // other member of a conjunction below `⊥`) it is the demand `≥k+1 r`.
+    fn negated_count(pool: &ConceptPool, m: ConceptId, roles: &DataCountRoles) -> bool {
+        matches!(pool.get(m), ConceptExpr::Max(k, Role::Named(r), f)
+            if *k >= 1 && roles.counting.contains(r) && matches!(pool.get(*f), ConceptExpr::Top))
+    }
+    // Atoms that hold an unqualified `≤k r` on a counting role (`A ≡ ≤k r`, `≤k r ⊑ A`).
+    // #651: a qualified `≤k r.K` over a data range; under `⊥` (or a negation) it is the
+    // demand `≥k+1 r.K`, counted by the main tableau.
+    let qualified_max = |pool: &ConceptPool, m: ConceptId| {
+        matches!(pool.get(m), ConceptExpr::Max(_, _, f)
+            if matches!(pool.get(*f), ConceptExpr::Atomic(id) if dkey_ranges.contains_key(id)))
+    };
+    let neg_atoms: std::collections::HashSet<owl_dl_core::ir::ClassId> = internal
+        .axioms
+        .iter()
+        .flat_map(|ax| -> Vec<owl_dl_core::ir::ClassId> {
+            match ax {
+                Axiom::EquivalentClasses(ms)
+                    if ms
+                        .iter()
+                        .any(|&m| negated_count(pool, m, &roles) || qualified_max(pool, m)) =>
+                {
+                    ms.iter()
+                        .filter_map(|&m| match pool.get(m) {
+                            ConceptExpr::Atomic(a) => Some(*a),
+                            _ => None,
+                        })
+                        .collect()
+                }
+                Axiom::SubClassOf { sub, sup }
+                    if negated_count(pool, *sub, &roles) || qualified_max(pool, *sub) =>
+                {
+                    match pool.get(*sup) {
+                        ConceptExpr::Atomic(a) => vec![*a],
+                        _ => Vec::new(),
+                    }
+                }
+                _ => Vec::new(),
+            }
+        })
+        .collect();
     for ax in &internal.axioms {
         match ax {
-            Axiom::SubClassOf { sub, sup } => {
+            Axiom::SubClassOf { sub, sup } if !matches!(pool.get(*sup), ConceptExpr::Bot) => {
                 if let ConceptExpr::Atomic(c) = pool.get(*sub)
-                    && concept_has_dkey_counting(pool, *sup, dkey_ranges)
+                    && concept_has_dkey_counting(pool, *sup, dkey_ranges, &roles)
                 {
                     set.insert(*c);
+                }
+            }
+            // #645: conversion turns `C ⊑ ¬(≤k d)` into `C ⊓ ≤k d ⊑ ⊥` before this
+            // scan, so the demand `≥k+1 d` sits in a conjunction under `⊥`: its
+            // atomic members are counting classes when another member is an
+            // unqualified `≤k r` (k ≥ 1) on a counting role, or an atom defined as one
+            // (`A ≡ ≤k r`, `C ⊑ ¬A`).
+            Axiom::SubClassOf { sub, sup } if matches!(pool.get(*sup), ConceptExpr::Bot) => {
+                if let ConceptExpr::And(items) = pool.get(*sub) && items.iter().any(|&m| {
+                    // #651: a qualified `≤k r.K` below `⊥` is the demand `≥k+1 r.K`.
+                    qualified_max(pool, m)
+                        || negated_count(pool, m, &roles)
+                        || matches!(pool.get(m), ConceptExpr::Atomic(a) if neg_atoms.contains(a))
+                }) {
+                    for &m in items {
+                        if let ConceptExpr::Atomic(c) = pool.get(m) {
+                            set.insert(*c);
+                        }
+                    }
                 }
             }
             Axiom::EquivalentClasses(members)
                 if members
                     .iter()
-                    .any(|&m| concept_has_dkey_counting(pool, m, dkey_ranges)) =>
+                    .any(|&m| concept_has_dkey_counting(pool, m, dkey_ranges, &roles)) =>
             {
                 for &m in members {
                     if let ConceptExpr::Atomic(c) = pool.get(m) {
@@ -12365,7 +12699,11 @@ impl PreparedOntology {
                 .then(|| ConsistencyCache::build(&internal));
         let wedge_sat_skips_data_counting = consistency.is_some()
             && consistency_data_counting_verify_enabled()
-            && pool_has_dkey_counting(&internal.concepts, &dkey_ranges);
+            && pool_has_dkey_counting(
+                &internal.concepts,
+                &dkey_ranges,
+                &DataCountRoles::of(&internal, &dkey_ranges),
+            );
         // Phase 1b: build the snapshot cache from the same un-mutated
         // ontology, iff `RUSTDL_SNAPSHOT_CAPTURE` is ON. The cache's
         // `clausify_with_stats` + `BackPropRisk::classify_ontology`
@@ -20153,6 +20491,11 @@ mod internal_flag_defaults {
             ),
             // #182: on a consistency give-up, re-check the ABox in batches of
             // connected components; sound for the inconsistency direction.
+            (
+                "RUSTDL_CLASSIFY_WEDGE_INCONSISTENCY",
+                super::classify_wedge_inconsistency_enabled,
+                true,
+            ),
             (
                 "RUSTDL_CONSISTENCY_COMPONENTS",
                 super::consistency_components_enabled,

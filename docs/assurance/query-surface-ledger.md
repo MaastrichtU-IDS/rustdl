@@ -63,7 +63,8 @@ cannot carry the signal. Their docs say so and point to the reporting form.
 | `realize` direct types (#388) | the check of two most-specific types the hierarchy left undecided: per-probe deadline, node cap, depth bail-out (or the check is off, `RUSTDL_REALIZE_VERIFY_DIRECT=0`). Not a missing type: a listed type may be a superclass of another. Never set on the saturation fast path | `Realization::direct_types_unverified()` | stderr warning | `direct_types_unverified` | `realize` warns `DirectTypesUnverifiedWarning` | `realize_direct_types.rs`, `realize_direct_types_cap.rs`; `test_direct_types_unverified_warning` |
 | `realize` pseudo-model prune (#387) | not a give-up: the prune answered "not a type" from one witness model (no probe), and that witness has a known reason to lack an entailed type: its search chose a disjunct or merge (`branched`), axioms were deferred or refused, or the #137 re-seed net is off (`RUSTDL_RESEED_VERIFY=0` or `RUSTDL_HYPER_INCREMENTAL_FIXPOINT=0`), or `RUSTDL_INVERSE_FUNC_MAX=0`. `false` means no known reason for loss, not a guarantee (the 2026-11-02 bake-off found no loss in either bucket, so it has no positive control). `witness_prune_active` alone says only that the prune ran. Both are `false` by construction on the realize saturation fast path, on `RUSTDL_PSEUDO_MODEL=0`, and on `instance` / `instances`, which build no witness | `Realization::witness_prune_may_drop()`, `witness_prune_reasons()` | stderr warning naming the reasons | `witness_prune_may_drop`, `witness_prune_reasons` | `realize` warns `WitnessPruneWarning` | `witness_prune_reasons.rs` (CLI), `materialize_realize_flags.rs`; `test_materialize_flags.py` |
 | `--saturation-only` (`classify`, `realize`, `subclass`, `instance`, `instances`; #539) | not a give-up: a declared sound under-approximation. No tableau probe runs, so a "no", a missing type, member or subsumption, and an inconsistency the closure does not derive are not signalled by `incomplete`. `classify` is complete on the pure-EL fragment (`completeness_guaranteed`); off it, `consistency_undetermined` is set unless the closure proved the KB inconsistent | `classify_saturation_only` → `ClassificationStats::consistency_undetermined`, `completeness_guaranteed()`; the `*_saturation_only` query functions return no flag (the caller chose the mode) | one stderr note: `realize` and `instances` always, `subclass` / `instance` on a "no", `classify` when `completeness_guaranteed` is false | `realize --json` `saturation_only`; `classify --json` `completeness_guaranteed`, `consistency_undetermined` | `classify(saturation_only=True)`: `consistency_undetermined`, `completeness_guaranteed` | `saturation_only_cli.rs` |
-| universal role read as ordinary (#543) | not a give-up (since part 2, only for the uses conversion cannot fold: `∃top.D` with D possibly empty, other `∀`, cardinalities, `Functional(top)`, chain legs, the data top; folded uses state their meaning as built-ins and answer right): the ontology uses `owl:topObjectProperty` (or a property above it, or `owl:topDataProperty` outside the super-property position) where its universal-role semantics could change the answer. rustdl reads it as an ordinary property: positive answers are sound, but a negative answer or a missing entailment may be wrong. Answers, routes and exit codes are unchanged, except `verify-el` (`Verified` becomes `Unresolved`, exit 3, as for a dropped axiom). A proved inconsistency masks the flag on `classify` and `consistent` (and Python `classify` / `is_consistent`) only; the other surfaces error on an inconsistent KB or report the flag as converted. `unlowered`'s `classify_certified` / `realize_certified` stay gate admissions, reported beside the flag. The role-level surfaces (`property-values`, `realize --properties`, Python `object_property_values` and `materialize_inferred_property_assertions`) also flag a property above top, because it relates every pair and they do not list it | `ClassificationStats::universal_role_ordinary` (condition 9 of `completeness_guaranteed`), `CeVerdict` / `CeInstances::universal_role_ordinary`, `owl_dl_reasoner::conversion_report`, `universal_role_ordinary_for_roles` | one stderr note on every command that warns about dropped axioms, plus `justify`, `repair`, `prove`, `diagnose` and `report`; `explain` drops its completeness claim; `verify-el` is unresolved (`UniversalRoleReadAsOrdinary`) | `universal_role_ordinary` on `classify`, `consistent`, `realize`, `disjoint`, `individuals`, `property-values`, `property-hierarchy`, `sat-expr`, `subclass-expr`, `instances-expr`, `justify`, `prove` and `verify-el`; `unlowered` too | `UniversalRoleWarning` from every path-taking function, `classify` via `Classification.universal_role_ordinary`; `rustdl.universal_role_ordinary(path, role_level=False)` | `universal_role_cli.rs`; `top_bottom_roles.rs` (core); `completeness_contract.rs` |
+| universal role read as ordinary (#543) | not a give-up (since part 2, only for the uses conversion cannot fold: `∃top.D` with D possibly empty, other `∀`, cardinalities, `Functional(top)`, chain legs, the data top; folded uses state their meaning as built-ins and answer right): the ontology uses `owl:topObjectProperty` (or a property above it, or `owl:topDataProperty` outside the super-property position) where its universal-role semantics could change the answer. rustdl reads it as an ordinary property: positive answers are sound, but a negative answer or a missing entailment may be wrong. Answers, routes and exit codes are unchanged, except `verify-el` (`Verified` becomes `Unresolved`, exit 3, as for a dropped axiom). A proved inconsistency masks the flag on `classify` and `consistent` (and Python `classify` / `is_consistent`) only; the other surfaces error on an inconsistent KB or report the flag as converted. `unlowered`'s `classify_certified` / `realize_certified` stay gate admissions, reported beside the flag. The role-level surfaces (`property-values`, `realize --properties`, Python `object_property_values` and `materialize_inferred_property_assertions`) also flag a property above top, because it relates every pair and they do not list it | `ClassificationStats::universal_role_ordinary` (condition 9 of `completeness_guaranteed`), `CeVerdict` / `CeInstances::universal_role_ordinary`, `owl_dl_reasoner::conversion_report`, `universal_role_ordinary_for_roles` | one stderr note on every command that warns about dropped axioms, plus `justify`, `repair`, `prove`, `diagnose` and `report` (which since #619 also warn about dropped axioms; the `report` HTML shows a banner, unmasked on an inconsistent KB). Since #619 no surface byte-prefilters the file for the flag: a prefix that cuts inside the name hid it (`explain_dropped_cli.rs`). The role-level surfaces include `property-hierarchy`, `disjoint` and `individuals` (#624), and Python's property, hierarchy, property-disjointness and individuals functions (#619); `explain` drops its completeness claim; `verify-el` is unresolved (`UniversalRoleReadAsOrdinary`) | `universal_role_ordinary` on `classify`, `consistent`, `realize`, `disjoint`, `individuals`, `property-values`, `property-hierarchy`, `sat-expr`, `subclass-expr`, `instances-expr`, `justify`, `prove` and `verify-el`; `unlowered` too | `UniversalRoleWarning` from every path-taking function, `classify` via `Classification.universal_role_ordinary`; `rustdl.universal_role_ordinary(path, role_level=False)` | `universal_role_cli.rs`; `top_bottom_roles.rs` (core); `completeness_contract.rs` |
+| data range may need a case split (#589) | not a give-up: some data range that is not a single value meets another of its value space without a seeded `⊑` into it (`owl_dl_core::convert::data_case_split_risk`), and no engine reasons by cases over data keys, so a negative answer or a missing entailment may be wrong. Answers, routes and exit codes are unchanged, except `verify-el` (`Verified` becomes `Unresolved`, exit 3, `DataKeyNeedsCaseSplit`). A proved inconsistency masks the flag on `classify` and `consistent` (and Python `classify` / `is_consistent`) only. `unlowered`'s `classify_certified` / `realize_certified` stay gate admissions, reported beside the flag. The key-overlap detector keeps only keys on a data property where a split can matter (#589 D, #648); it is also set for `DisjointDataProperties` over data roles (#645) and an uncounted filter beside a qualified count (#651). It still over-flags | `ClassificationStats::data_case_split_risk` (condition 12), `QueryStats::data_case_split_risk`, `CeVerdict` / `CeInstances::data_case_split_risk`, `owl_dl_reasoner::conversion_flags` | one stderr note beside every universal-role note (every command that warns about dropped axioms, plus `justify`, `repair`, `prove`, `diagnose` and `report`, whose HTML shows a banner); `explain` drops its completeness claim; `verify-el` is unresolved | `data_case_split_risk` beside `universal_role_ordinary` in every JSON result, and in `unlowered` | `DataCaseSplitWarning` beside every `UniversalRoleWarning`, `classify` via `Classification.data_case_split_risk`; `rustdl.data_case_split_risk(path)` (public since #657) | `data_case_split_cli.rs`; `dkey_case_split_signal.rs`; `completeness_contract.rs`; `test_data_case_split.py` |
 | `materialize_existential_successors` (#391) | as `realize`; the rows join on ENTAILED types, so `direct_types_unverified` does not apply | `materialize_existential_successors_reporting` → `ExistentialSuccessorFlags::{incomplete, witness_prune_active, witness_prune_may_drop}` | no CLI surface | — | warns `IncompleteQueryWarning` and `WitnessPruneWarning` | `materialize_realize_flags.rs`, `materialize_realize_flags_cap.rs`; `test_materialize_flags.py` |
 | Python `materialize_inferred_class_assertions` (#391) | as `realize` (most-specific types) | — (Python only, over `realize`) | no CLI surface | — | warns `IncompleteQueryWarning`, `DirectTypesUnverifiedWarning` and `WitnessPruneWarning` | `test_materialize_flags.py` |
 | Python `materialize_inferred_subclass_axioms` (#391) | as `classify` | — (Python only, over `classify`) | no CLI surface | — | the same `IncompleteClassificationWarning`s as `classify` | `test_materialize_flags.py` |
@@ -74,11 +75,11 @@ cannot carry the signal. Their docs say so and point to the reporting form.
 | `sat-expr`, `subclass-expr`, `materialize_*` (object/data assertions, sub-property axioms), `property-values`, property disjointness: consistency (#369 follow-up) | not a give-up: a POSITIVE answer ("unsatisfiable", "subsumed", or non-empty) on a KB whose consistency the lazy check left undetermined: the wedge stalled or ran past `RUSTDL_QUERY_LAZY_CONSISTENCY_MS` (default 2000; #419's surfaces keep `RUSTDL_CONSISTENCY_FALLBACK_MS`, 10 000). These hold no prepared ontology, so the check runs the wedge straight from the converted ontology (no saturation or full prepare); a tableau-answered expression and `property-values` reuse the one they built. A witnessed inconsistency is `Err(Inconsistent)`, exit 1. No individual: no wedge seed. Since #457 (`RUSTDL_QUERY_NO_SEED_TAIL`, default on) a tableau-answered expression runs the bounded main-tableau tail (`RUSTDL_CONSISTENCY_FALLBACK_MS`, once per prepared ontology): `Err(Inconsistent)` on a proof, flagged when cut. The light route is not checked and not flagged (`docs/known-limitations/tbox-only-inconsistency-light-route.md`) | `CeVerdict::consistency_undetermined()`; `ObjectPropertyValues` / `DataPropertyValues` `consistency_undetermined()`; `materialize_*_reporting` and `disjoint_*_properties_reporting` return `(rows, consistency_undetermined)` | answer unchanged, exit 0, one stderr warning | `consistency_undetermined` (`sat-expr`, `subclass-expr`, `property-values`, `disjoint` for its property half) | `ConsistencyUndeterminedWarning` | `lazy_query_consistency_followup.rs`, `lazy_query_consistency_cli.rs`, `test_lazy_query_consistency.py` |
 | `sat`, `subclass`, `explain`, `prove`: consistency (#428) | not a give-up. First the #313 guard, shared with `sat-expr` / `subclass-expr`: the `ABox` saturation (bounded at 3 s in classify's high-work class, unbounded in the low-work class; `RUSTDL_QUERY_GUARD_ABOX_MS` overrides, `0` = unbounded; a cut is no verdict), the EL saturator's `⊤ ⊑ ⊥`, `abox_check` and the reflexive empty clause. A proved inconsistency is `Err(Inconsistent)`, exit 1, "ontology is inconsistent" (on main: the vacuous unsat / yes, or no answer on `family.ofn`). Then, after a POSITIVE answer that is not a tautology ("unsatisfiable" other than `owl:Nothing`; "subsumed" other than `C ⊑ C`, `C ⊑ ⊤`, `⊥ ⊑ C`), the #369 lazy check; an undetermined verdict keeps the answer and flags it. With no individual (#457 residual 2), an answer the main tableau found (the prepared route) runs the bounded main-tableau tail and errors or flags as above (`prove`: `kb_inconsistent`); a told, saturation or H4-query-wedge answer (the light route) is not checked, a documented gap (`docs/known-limitations/tbox-only-inconsistency-light-route.md`). `sat owl:Thing` and `owl:Thing ⊑ owl:Nothing` are the consistency check (#427) and run neither. A lent consistent verdict (justify's subsets) skips the guard. `prove` runs the guard before its step proof and the lazy check after one, and reports an inconsistent KB as entailed, with the inconsistency core as the justification (#456: the minimal inconsistent subset `justify <file> inconsistent` returns, not a minimal set entailing the subsumption); `false` claims nothing. `RUSTDL_CLASS_QUERY_GUARD=0` reverts | `QueryStats::consistency_undetermined`; `ProveFlags::kb_inconsistent` | `sat`/`subclass`/`explain`: answer unchanged, exit 0, one stderr warning; `prove`: a stderr note pointing at `justify <file> inconsistent` | no `--json` (`sat`/`subclass`/`explain`); `prove --json` `kb_inconsistent` | `is_class_satisfiable` / `is_subclass_of` warn `ConsistencyUndeterminedWarning` | `class_query_guard.rs`, `class_query_guard_cli.rs`, `no_seed_tail_457.rs` |
 | `property-values` (object) | per-pair deadline, node cap; fragment whitelist; (#579) a dropped axiom | `incomplete` | yes | `incomplete`; `dropped` (#579) | warns (also on a drop) | property-values tests; `dropped_axiom_gates.rs`, `dropped_axiom_signals_cli.rs`, `test_dropped_signals.py` |
-| `justify` (incl. `--all`, `--laconic`) | any probe under it: node cap (`RUSTDL_MAX_NODES`), a cut instance probe, the consistency fallback deadline. Top-level probe → no verdict; a QuickXplain subset probe → non-minimal; an enumeration branch probe → a justification may be missing (#396) | `JustifyOutcome { status: Verdict, incomplete }` from the `*_reporting` finders; `minimal_guaranteed` cleared on a QuickXplain give-up | top level: `unknown`, exit 3; otherwise stderr warning | `status: "unknown"` (exit 3), `incomplete`; `enumeration_complete: false` under `--all` | `justify`, `justify_all`, `PreparedOntology.justify*` warn | `justify_give_up.rs` (CLI, reasoner); `test_justify_give_up.py` |
-| `repair` | as `justify`, plus each candidate's verification probe | `Repairs::incomplete`; `complete` cleared; a candidate whose verification gave up is dropped and counted in `unverified_gave_up` | top level: `unknown`, exit 3; otherwise stderr warning and a note | no `--json` | `repair` warns | same |
-| `diagnose` | classify's unsat probes (node cap: a class reported satisfiable without a verdict); the consistency check on an all-classes-unsatisfiable ontology; the justifications under it as `justify` | `Diagnosis::{incomplete, unsat_probes_cut, consistency_gave_up}` | stderr warning per cause; `consistent (NOT witnessed …)`; `coherent: no unsatisfiable class found (N check(s) gave up)`; per-entailment `unknown` lines | no `--json` | `diagnose`, `debug` warn | same |
-| `report` | everything under it (diagnose, per-root justify and repair) | — (CLI only) | HTML banner, stderr warning | — | — | `report.rs` unit test |
-| `prove` | the subsumption check (node cap); the justification fallback, as `justify` | `prove_entailment_rcstr_reporting` → `(ProveEntailmentResult, ProveFlags)`; `ProveEntailmentResult::Unknown` | `unknown`, exit 3; fallback give-up: stderr warning | `entailed: false`, `status: "unknown"`, `incomplete`, exit 3 | no binding | `prove_give_up.rs` |
+| `justify` (incl. `--all`, `--laconic`) | any probe under it: node cap (`RUSTDL_MAX_NODES`), a cut instance probe, the consistency fallback deadline. Top-level probe → no verdict; a QuickXplain subset probe → non-minimal; an enumeration branch probe → a justification may be missing (#396) | `JustifyOutcome { status: Verdict, incomplete }` from the `*_reporting` finders; `minimal_guaranteed` cleared on a QuickXplain give-up | top level: `unknown`, exit 3; otherwise stderr warning | `status: "unknown"` (exit 3), `incomplete`; `enumeration_complete: false` under `--all`. #619: a dropped axiom gives a stderr warning (a justification may be missing, "not entailed" may be wrong), `dropped`, and `enumeration_complete: false` with or without `--all` (`explain_dropped_cli.rs`) | `justify`, `justify_all`, `PreparedOntology.justify*` warn | `justify_give_up.rs` (CLI, reasoner); `test_justify_give_up.py` |
+| `repair` | as `justify`, plus each candidate's verification probe | `Repairs::incomplete`; `complete` cleared; a candidate whose verification gave up is dropped and counted in `unverified_gave_up` | top level: `unknown`, exit 3; otherwise stderr warning and a note. #619: with a dropped axiom, a stderr warning (a repair may not break the entailment in the full ontology, or be minimal) and the text claims completeness only "w.r.t. the converted ontology" | no `--json` | `repair` warns | same |
+| `diagnose` | classify's unsat probes (node cap: a class reported satisfiable without a verdict); the consistency check on an all-classes-unsatisfiable ontology; the justifications under it as `justify` | `Diagnosis::{incomplete, unsat_probes_cut, consistency_gave_up}` | stderr warning per cause; #619: a dropped axiom gives a stderr warning, and "consistent" / "coherent" say they hold over the converted ontology; `consistent (NOT witnessed …)`; `coherent: no unsatisfiable class found (N check(s) gave up)`; per-entailment `unknown` lines | no `--json` | `diagnose`, `debug` warn | same |
+| `report` | everything under it (diagnose, per-root justify and repair) | — (CLI only) | HTML banner, stderr warning; #619: a dropped-axioms and a universal-role banner, and the footer claims repair completeness only w.r.t. the converted ontology | — | — | `report.rs` unit test |
+| `prove` | the subsumption check (node cap); the justification fallback, as `justify` | `prove_entailment_rcstr_reporting` → `(ProveEntailmentResult, ProveFlags)`; `ProveEntailmentResult::Unknown` | `unknown`, exit 3; fallback give-up: stderr warning; #619: a dropped axiom gives a stderr warning (a proof may be missing, "not entailed" may be wrong) | `entailed: false`, `status: "unknown"`, `incomplete`, exit 3; #619: `dropped` | no binding | `prove_give_up.rs`, `explain_dropped_cli.rs` |
 
 `completeness_guaranteed: true` on the expression queries is only as strong as the
 fast-path gate behind it (`is_pure_el`, or for `instances-expr`
@@ -689,6 +690,363 @@ So `apply_max` on `r⁻` is reached on the per-query `sat` surface, and hardly a
 **Not covered:** data properties (weight 0), `subclass` / `explain` per pair (the `sat` arm only), and ontologies above 10 classes and 16 axioms.
 
 **Cost:** about 1.9 core-h in all. That covers the oracle on 1,000 augmented cases (2.3 CPU-s per case, mostly HermiT's JVM start), the rustdl arms, two mutant builds, rechecks and 26 shrinks. The first 100 control cases are counted at their wall × cores bound. A `time` around `run.py` undercounts: the pool's forkserver workers are never reaped into it. `run.py` therefore records each case's CPU from inside the worker.
+
+### A universal-role profile: `universal` (after #624)
+
+#624 (#543 part 2) states the Direct-Semantics meaning of each foldable use of `owl:topObjectProperty` as built-in axioms, which are new positive derivations. No other profile emitted a top property.
+
+The `universal` profile (`UniversalCase`, its own RNG stream; see `scripts/gen/README.md`) puts top in these positions, all of which HermiT accepts as OWL 2 DL: `∃`, `∀`, `≤0`, `≥1`, `hasValue`, Domain and Range, `Reflexive/Symmetric/Transitive`, `r ⊑ top`, `top ⊑ r`, positive and negative assertions, and `d ⊑ topDataProperty`. Half the cases have individuals with told types. In about half of those, a **licensed-fold motif** is planted for the conditional folds:
+- the four forms are `∃u.X ⊑ B`, `≥1 u.X ⊑ B`, `B ⊑ ∀u.¬X` and `B ⊑ ≤0 u.X`;
+- variant `lic` gives `X` a told instance, directly or through a told subclass;
+- variant `unlic` gives a told instance to an unrelated class only.
+
+Measured 2026-11-28 with seed 20261128, N = 1000, generator `7ae4404de302` and pin `rustdl-control-ac7ff1ee` (main ac7ff1ee).
+- **Arms:** `classify`, `classify --saturation-only`, `consistent`, `realize` and `sat`.
+- **Setup:** cores 33–34; peers capped at 60 s, rustdl at 30 s.
+- **The earlier run:** before the motif, generator `8efe7762dc2b` (N = 1000) also gave 0 findings. Its MU1/MU2 calibrations are below.
+
+**Calibration, with the criteria declared before any run:** each mutant must be detected within B = 500.
+
+| mutant | fault | bodies | detected | first | tier |
+|---|---|---|---:|---|---|
+| MU1 | the licence check is gone: every atomic class counts as non-empty | `8efe7762dc2b` | 131 of 500 | case 0 | all finding (pair, unsat, consistency, type FPs) |
+| MU2 | `∀u.X` folds to ⊥ for any filler | `8efe7762dc2b` | 65 of 500 | case 1 | all finding (unsat, consistency, pair FPs) |
+| MU3 | an unrelated class's told instance licenses the fold, so the licence comes from the wrong class | `7ae4404de302` | 49 of 500 | case 3 | all finding (2 of them under a budget cut); 6 more cases differ only in exposed misses, 3 of them budget-cut |
+
+**Control, N = 1000: 0 findings.**
+
+| bucket | cases |
+|---|---:|
+| clean | 757 |
+| exposed | 202: misses rustdl declares possible (`completeness_guaranteed: false`, or a `consistent --json` gate) |
+| peer-fail | 33: Konclude crashed on 31 (rc = −11, 22 of them with `top ⊑ r`) and timed out on 2; HermiT was ok on all |
+| peer-disagree | 8 (below) |
+| finding | **0** |
+
+**The scored fraction is 959 of 1000.** "0 findings" means two things:
+- no false positive on the 959 scored cases;
+- no miss on the 30 cases with `completeness_guaranteed: true`.
+
+The guaranteed tier is thin: it is 30 of the 824 scored cases rustdl calls consistent. `completeness_guaranteed` requires the pure-EL gate, and of the 794 non-guaranteed cases, 744 also have trusted-Sat refutations and 569 set `universal_role_ordinary`. So **this profile mostly tests for false positives**, which are scored at every tier. Six cases (8, 201, 338, 706, 733, 759) are inconsistent KBs that rustdl calls consistent. Each one sets `universal_role_ordinary` in `classify` and in `consistent`, so each is exposed, not a finding.
+
+**Licensed motifs: does the control exercise the fold?** Scored cases by form and variant, over all 1000; MU3 detections are over cases 0–499 (6 `lic`, 42 `unlic`, 1 without the motif):
+
+| form | `lic` scored | `unlic` scored | consistent `lic` with the consequence derived | MU3 detections, `lic` / `unlic` |
+|---|---:|---:|---:|---:|
+| `∃u.X ⊑ B` | 20 | 33 | 17 of 17 | 1 / 9 |
+| `≥1 u.X ⊑ B` | 29 | 30 | 23 of 23 | 1 / 10 |
+| `B ⊑ ∀u.¬X` | 28 | 29 | 20 of 20 | 1 / 12 |
+| `B ⊑ ≤0 u.X` | 28 | 29 | 19 of 19 | 3 / 11 |
+
+- **How "derived" is read:** I reran classify on every scored motif case. For `∃` and `≥1`, "derived" means every satisfiable named class reaches `B`, since rustdl reports `B ≡ ⊤` as rows, not as an equivalence group with `owl:Thing`. For `∀` and `≤0`, it means `B` is unsatisfiable. The remaining `lic` cases (26 in total) are inconsistent KBs.
+- **The check says both yes and no:** on the `unlic` controls it reads "not derived" on 94 of the 106 consistent cases. Of the other 12, 10 still derive the consequence with the motif axiom deleted (`B` is ⊤ or unsatisfiable for reasons unrelated to `X`). In the remaining 2 (cases 132 and 967), the oracle infers instances of `X`, so the fold is licensed after all. None of the 12 is a finding.
+- **My first check was wrong:** it looked for `owl:Thing` in an equivalence group, so it read 0 on `∃` and `≥1`. Inspecting case 23 showed the row form.
+
+**Peer disagreements (8, not scored), all adjudicated by hand.** HermiT misses universal-role entailments through a role above top. Konclude misses some, and in one case reports an inconsistency that has a model. Neither peer is an oracle here, and the "both agree" rule kept every case out of scoring.
+- **Konclude right, HermiT and rustdl miss (4: cases 397, 690, 762, 780).** Each has `top ⊑ r`, and rustdl declares each case `universal_role_ordinary`.
+  - **397:** `top ⊑ r0` makes `r0` universal, so `∃r0.C3 ⊑ C0` gives `C3 ⊑ C0`.
+  - **690:** `top ⊑ r0` and `r3 = r0⁻` make `C2 ≡ ∃u.C1`, giving `C1 ⊑ C2`. `C6 ⊑ ∃u.(C0 ⊓ C2)` makes `C1` non-empty, giving `C6 ⊑ C2`.
+  - **762:** `top ⊑ r1 ⊑ r2`, and `C3 ⊑ ∃r2.∀r1.C0` gives `C3 ⊑ C0`.
+  - **780:** `top ⊑ r0`, so `∃r0.C2 ⊑ C8` gives `C2 ⊑ C8`.
+- **HermiT right, Konclude and rustdl miss (2: cases 46, 219).** rustdl declares both under `universal_role_ordinary`.
+  - **46:** `C0` has nominal members, so `C8 ≡ ⊤`. `C8 ⊑ ∀r0.(C4 ⊔ ¬C5)` with reflexive `r0` then gives `C5 ⊑ C4`. rustdl also misses `C8 ≡ ⊤`.
+  - **219:** reflexive `r1` makes `C3 ≡ ⊤`, and `C3 ⊑ ∃u.∀u.(C2 ⊔ ¬C1)` then gives `C1 ⊑ C2`. Konclude found this pair on the byte-identical body in the `8efe7762dc2b` run, where the case scored as an exposed rustdl miss. **Konclude is nondeterministic here.**
+- **Consistency: rustdl and HermiT right, Konclude wrong (2).**
+  - **673:** `EquivalentClasses(C0 ObjectComplementOf(C0))` is inconsistent. rustdl says so with no flag.
+  - **704:** Konclude says inconsistent. It has a model: `{a1, a2, c}` with `a1 ∈ C1`, `c ∈ C3`, `C2 = Δ`, and `C0`, `C4`, `C5`, `r2`, `r3` empty.
+
+**A scorer fix found here.** `consistent --json`'s gate predated #543 and did not read `universal_role_ordinary`. The first calibration batch therefore flagged a declared miss (a non-folded `≤0 top.C`) as a finding. The gate now requires the flag to be false.
+
+**A generator fix found here.** HermiT treats top as non-simple, so the first batch, which put top in simple positions, was 48% invalid. The profile now draws only the forms HermiT accepts, measured one file per form. Invalid: 0 of 1000.
+
+**Not covered.**
+- **#624 folds the peers can't adjudicate:** `Self(u)`, `Irreflexive/Asymmetric(u)`, `Disjoint(u, s)`, `≤1`/`=1` on top, and `topDataProperty` in a class expression. HermiT rejects these as non-DL.
+- **Legal positions not drawn:** top as a property-chain leg, `ObjectInverseOf(top)`, and `EquivalentObjectProperties` / `InverseObjectProperties` with top.
+- **Data ranges:** one data property at most, with top-data only as a super-property.
+- **Size:** ontologies above 9 classes and 14 axioms.
+
+**An oracle limitation, not coverage.** Konclude crashes on 22 of the 314 cases with `top ⊑ r`. Those are peer-fail and never scored, so **a rustdl error on a role above top is under-sampled**: only the `top ⊑ r` cases Konclude survived were scored.
+
+**Cost:** about 4 core-h for the `8efe7762dc2b` run (three release builds, two 500-case calibrations, the 1000-case control). The `7ae4404de302` round added about 1.45 core-h (of the 1.5 granted): the MU3 build, its 500-case calibration, the control rerun and the derivation check. The other profiles' 5300 cases regenerate byte-identically.
+
+### A data-range profile: `data_range` (after #589)
+
+#589 Step 1 (#639) made every surface report `data_case_split_risk`: a data key that is not a single value meets another key of its value space with no seeded `⊑` edge, so an answer may need reasoning by cases. The older profiles drew almost no data. The `data_range` profile (`DataCase`; see `scripts/gen/README.md`) draws:
+- **value spaces:** integer, decimal (including whole values past i64), double, float, boolean, string, tagged and `rdf:PlainLiteral` literals, and timezone-free dateTime;
+- **forms:** every data-range and data-axiom form HermiT accepts;
+- **three strata:** `el` (forms rustdl certifies), `disj` (pairwise-disjoint keys, so the flag stays clear) and `full`;
+- **motifs** in half the cases: the #589 family and its controls.
+
+**Declared before the run:**
+- **D10 criterion:** a miss with `completeness_guaranteed: true`, `data_case_split_risk: false`, nothing dropped and not `incomplete` is a finding.
+- **#641 tag:** a finding of #641's shape (a `DataOneOf` of whole decimals past i64 against an integer Range: a false unsat) counts as known-#641.
+- **`hermit_superset` tier:** where HermiT's answer strictly contains Konclude's, rustdl is also scored against HermiT in a separate tier, adjudicated by hand.
+
+Measured 2026-11-28 with seed 20261129, N = 1000, generator `e7934fea8a08` and pin `rustdl-control-d8229918` (main d8229918, sha256 1502a0d3d257805c). The arms were `classify`, `classify --saturation-only`, `consistent`, `realize` and `sat`, on cores 33–34, with peers capped at 60 s and rustdl at 30 s.
+- **Bodies:** all 1000 are byte-identical under `e7934fea8a08`. The header hashes record when each body was regenerated: `8fcd893291fd` for 886; `1c3ea009b73b` and `855b815baeb7` for 37 each (the two stream-preserving operand fixes below); and `e7934fea8a08` for 40 (the `disj` decimal key, below). Every regenerated case was rerun on every arm and mutant.
+
+**Legality and certification, measured one file per form before drawing.**
+- **HermiT** rejects `xsd:date` and any `owl:real` literal, and accepts everything else probed.
+- **rustdl** drops a timezoned dateTime literal or facet ("unsupported data range"; a timezone-free one is certified), a mixed-datatype `DataOneOf`, `DataIntersectionOf(type, enumeration)`, `owl:real` / `owl:rational`, string facets and `DatatypeDefinition`. These are declared drops (`dropped`), so the profile puts them in `full` only.
+
+**Calibration, with the criterion declared before any run:** each mutant must be detected within B = 500.
+
+| mutant | fault | detected | first | tier |
+|---|---|---:|---|---|
+| MD1 | `data_case_split_risk` always false | 20 of 500 | case 43 | all finding: misses promoted from exposed to certified (15 pair, 13 unsat, 1 consistency), plus 16 in the `hermit_superset` tier |
+| MD2 | `OrdRange::subset` / `FloatRange::subset` ignore bound openness | 6 of 500 | case 15 | all finding (pair FPs) |
+| MD3 | `IntInterval::capacity` one too small | 15 of 500 | case 25 | all finding (sat, unsat, consistency, type FPs), plus 2 in the `hermit_superset` tier |
+| MD4 | `decimal_as_int` always `None` | 19 of 500 | case 2 | 14 finding (17 certified pair misses, 5 unsat FPs), 5 exposed; plus 1 in the `hermit_superset` tier |
+
+**`detect` was blind to promotions.** It compared (kind, witness) only, so a miss the control exposes and the mutant certifies did not count. MD1 first read 0 of 500. Inspecting case 43 (exposed in the control, a finding under MD1) showed the cause. `detect` now counts a promotion to the finding tier and not a demotion, in both the main and the `hermit_superset` differential (the PR review found the second still comparing (kind, witness) only), with self-tests both ways. The earlier profiles' mutants were FP-detected, so none of their figures changes.
+
+**Control, N = 1000: 14 findings, all known-#641, and no other finding.**
+
+| bucket | cases |
+|---|---:|
+| clean | 790 |
+| exposed | 112: declared misses: `dropped` 46, `data_case_split_risk` 45, trusted-Sat refutations 2, `incomplete` 1 (classify) |
+| finding | **14, all known-#641** |
+| peer-disagree | 72 (below) |
+| peer-fail | 12: Konclude timed out on 9 and failed on 3; HermiT was ok on all |
+
+- **Known-#641, 14 cases:** each is the `big_dec_int/ent` motif, and rustdl calls P (and whatever P makes unsat) unsatisfiable in `classify`, `--saturation-only` and `sat`.
+  - Each reproduces on a serial recheck.
+  - Each finding disappears when the two values become `1.0` / `2.0` (#641's own control).
+  - Case 848's four pair FPs go with it.
+  - **This is the positive control:** the instrument finds a known false unsat.
+- **Certified tiers.** Of the 896 scored cases rustdl calls consistent, 276 are certified with no split risk:
+  - `disj`: 210 of 210 (209 before the PR review: its decimal key `< -5.0` met the integer key `≤ -3` across properties, since the #589 detector is role-blind; it is now `(5.1, 5.9)`, and a self-test checks the planned keys pairwise);
+  - `el`: 55 of 370, because the flag hits 315 of them;
+  - `full`: 11 of 316.
+
+  `certificate_conflicts` is empty: no certificate was issued alongside the flag, a drop or a deadline. **No D10 finding.** Since no certified miss occurred, there is no classify vs `--saturation-only` difference to report on one.
+- **A divergence found here, not a finding.** Case 917 (`DisjointClasses(:C2 :C2)`) was a certified unsat miss. rustdl reads n-ary operands as a set (#538, `collapsed_operands`, by design), while both peers read a list.
+  - The generator no longer repeats an operand. A self-pairing bug, `DisjointDataProperties(:d1 :d1)`, was found and fixed the same way.
+  - The scorer exposes a miss under `collapsed_operands`.
+  - Both fixes preserve the RNG stream. The 74 changed cases (38 and 37, with case 784 in both) were regenerated and rerun on every arm and mutant.
+
+**The `hermit_superset` tier (69 cases): no findings.** Every rustdl miss there is declared: 63 pair, 19 unsat and 20 sat misses, and one inconsistent KB (case 657, counted at both the pre-check and the exposed tier). MD1, MD3 and MD4 are detected in it as well (above).
+- **"Strictly contains" is checked on every Konclude entailment.** After the PR review, a Konclude pair counts as contained only if HermiT lists it, makes its subject unsat or its object ⊤; Konclude's ⊤-equivalences must be HermiT's; identical answers are not a superset. Recomputed over the 72 disagreements, it selects the same 69 cases.
+
+**Peer disagreements (72, all attributed).** Konclude misses data entailments that HermiT finds; the reverse happens only for dateTime covers.
+- **HermiT right, Konclude misses (69):**
+  - 32 are the planted `ent` consequence: covers by points, subranges, integer sign or boolean values, Range narrowing, and counting.
+  - 12 are explained by it: adding the planted consequence as an axiom makes Konclude agree with HermiT.
+  - 25 were adjudicated by hand, and every one is HermiT-right:
+    - counting in a finite set: `≤n` over n values is ⊤; `=3` or `≥3` over two values, or over one under a Range, is ⊥;
+    - an empty `DatatypeDefinition` or complement;
+    - Range narrowing;
+    - a functional clash.
+
+  rustdl misses most of these too, each under a declared reason.
+- **Konclude wrong, HermiT and rustdl right (3: cases 225, 247, 720).** These are dateTime `range_cover/ent` cases: `[2020-01-01, 2021-01-01]` split at 2020-06-01 into an inclusive and an exclusive piece.
+  - OWL 2 orders dateTimes by XSD 1.1's partial order. A timezoned instant within 14 h of the timezone-free split point is in P's range but neither ≤ nor > that point, so the cover does not hold.
+  - The generator's `ent` label is wrong for dateTime, and the docstring says so. Scoring never reads labels.
+
+**Not covered.**
+- **Signed zero, NaN and INF:** a later add-on once #640 (#590) lands.
+- **Not drawn:** `owl:real` / `owl:rational` literals (HermiT rejects them), `xsd:date`, bare `rdf:langString`, `HasKey`, and more than 3 data properties plus the motif property.
+- **Thin certified tier in `el`:** 55 of 370, because the #589 detector is coarse (role-blind). A miss in `el` is mostly exposed, and MD1 shows what it hides.
+- **Dropped forms** are scored for FPs only.
+
+**Cost:** about 2.7 core-h, including the PR review's 40-case rerun:
+- 5 release builds, about 1.1 core-h;
+- legality probes, the smoke batch and adjudication peer runs, about 0.4;
+- the 1000-case control, 0.94;
+- four 500-case calibrations with cached peers, about 0.1.
+
+The other profiles' 6000 bodies (every seeds.txt row) regenerate byte-identically.
+
+### A signed-zero profile: `data_zero` (after #590)
+
+#590 (#640) made rustdl follow OWL 2 (Structural Specification §4.2): literal values by **identity** (`-0.0 ≠ 0.0`), facets by **equality** (`[0, 0]` holds both). The `data_zero` profile (`ZeroCase`; see `scripts/gen/README.md`) puts one zero motif in every case, on fresh `m`, `P` and `Q`, and adds both zeros to the float and double pools in half the cases.
+
+**The peers depart from the spec**, measured on 64 probe files (one per motif, variant, datatype and zero sign) on pin `rustdl-control-460ebf70` (main 460ebf70, sha256 b7de7bd615ea32a5).
+- **rustdl** matches the spec on 60 of 64. The 4 exceptions are `z_cover/ent`, #640's documented `[0, 0]` case-split residual, which is never certified.
+- **HermiT** departs on `xsd:double`: it counts `{0.0, -0.0}` as one value, reads `Functional` with both zeros as consistent, and misses the cover. It follows the spec on float.
+- **Konclude** collapses the zeros: it derives `hasValue(-0) ⊑ hasValue(+0)` and the `ctl` cover, and misses counting, `Functional` and the disjoint-property clash.
+
+**Declared before the run: a spec stream.** `score_spec` scores each motif's planted consequence against rustdl on every arm that answers it, whatever the peer verdict:
+- classify and `--saturation-only` answer the consequence;
+- `consistent` and `realize` answer inconsistency;
+- `sat` answers P unsat or inconsistency.
+
+How it scores:
+- **`spec-FP`:** a `ctl` consequence rustdl derives. When it comes from an inconsistent KB, it counts unless the case without its motif axioms is explicitly `consistent: false`; a failed, timed-out or malformed recheck, or an absent field, counts it (fail closed), and the result is recorded. Only an explicit `consistent: false` reads as inconsistent anywhere in the stream.
+- **`spec-MISSED`:** a missed `ent` consequence. It is a finding only when certified, and `--saturation-only` misses are not scored.
+- **What it replaces:** a peer-scored finding only on the same arm and the exact spec witness (`P|Q`, `P` or `KB`), and only when both peers call the KB consistent. The KB is replaced only for an `ent` KB-level motif.
+- **The inverse of #640's gate:** no case with a `-0` value or a `[0, 0]` facet may be certified.
+- **Residual** (the manager's Fable review of #646): "whatever the peer verdict" has one residual: on a `ctl` case where the peers disagree or fail, an inconsistency rustdl reports from the random part is judged only by rustdl's own motif-free recheck. If that recheck is wrong the same way, a false inconsistency there stays peer-disagree with no finding. Where the peers agree, the peer-scored consistency FP still catches it, since a `ctl` case's KB is never owned by the spec stream.
+
+Measured 2026-11-29 with seed 20261130, N = 500, generator `5e0ed46070a5`, on that pin. The arms were `classify`, `classify --saturation-only`, `consistent`, `realize` and `sat`, on cores 33–34.
+
+**Calibration** (each mutant within 500 cases; MZ5's criterion was fixed after its probe and before its run):
+
+| mutant | fault | detected | first | tier |
+|---|---|---:|---|---|
+| MZ1 | `PointMultiplicity` counts the zero point once | 28 | case 3 | spec-FP (false unsat under counting) |
+| MZ2a | `FloatRange::key_subset` sign-blind | 85 | case 15 | spec-FP (`hasValue(-0) ⊑ hasValue(+0)`) |
+| MZ2b | `FloatRange::key_disjoint` sign-blind | 18 | case 11 | exposed only: the missed `Functional` clash always has a `-0`, so the guarantee is withheld |
+| MZ3 | the `DisjointDataProperties` literal keys collapse the sign | 10 | case 42 | spec-FP plus the peer-scored consistency FP (a false clash for opposite zeros) |
+| MZ5 | `has_signed_zero_split` always false | 23 | – | new certificates on `-0` / `[0, 0]` cases (`z_points`, `z_facet`, `z_oneof_facet`); every answer it certifies is right, so it shows only there |
+
+On its `z_cover/ent` probe, MZ5 is masked by #589's `data_case_split_risk`, which withholds the guarantee as well.
+
+**Control, N = 500: 0 findings.**
+
+| bucket | cases |
+|---|---:|
+| clean | 277 |
+| exposed | 39 |
+| peer-disagree | 179 (attributed below) |
+| peer-fail | 5: Konclude timed out on 4 and failed on 1; HermiT was ok on all |
+| finding | **0** |
+
+- **The spec stream has 0 findings** and 55 exposed `spec-MISSED`:
+  - 52 are `z_cover/ent`, the declared residual (one of them, case 184, also cut by the deadline);
+  - 3 are deadline cuts (cases 156, 270, 399). Rechecked serially three times each, each derives P unsat with no cut.
+- **`zero_certificate_conflicts`: none.** Certified per shape: `z_points` 9 of 86, `z_facet` 5 of 98, `z_oneof_facet` 1 of 98, and every other shape 0. The certified tier is thin by design (#640).
+- **The spec overrode peer-scored findings in 36 cases:**
+  - **9 × `z_func/ent/double`** (cases 11, 49, 94, 120, 198, 269, 315, 465, 471), where both peers are wrong. They agree the KB is consistent; §4.2's own `Functional` example says inconsistent, and so does rustdl, on every arm. The peer-scored check would have called these consistency FPs.
+  - **27 × `z_cover/ent/float`**, where the peers are right. rustdl's declared `z_cover` miss is recorded as a `spec-MISSED` instead of a `pair-MISSED`.
+
+**Peer disagreements (179, all attributed).**
+- **142 concern only the motif's P, Q or KB.** The spec stream decides these, and rustdl is spec-correct on every one except the declared `z_cover` misses.
+- **37 involve the random part as well.** In 23, rustdl derives nothing beyond both peers, so at worst it has an uncertified miss. In 14 it derives something a peer lacks, and every one is right:
+  - 7 are the motif's own consequence (P unsat by counting, which Konclude misses);
+  - 7 were adjudicated by hand:
+    - 21, 71 and 85: counting in a set too small;
+    - 175: `≤2` of a one-value set is ⊤;
+    - 448: xsd:boolean is {false, true};
+    - 127 and 278, decided by the spec: −0 ≠ +0 by identity, so a Range of {−0} has no value in {0.0, …}, and `Functional` with both zeros is a clash.
+
+  In all 14, rustdl matches HermiT and goes beyond Konclude only. The PR review recomputed this split.
+
+**Instrument fixes found here** (the control was rescored with cached peers after each):
+- **`ZERO_SPLIT`** first matched a `-0` facet *bound* as well, and listed 3 correctly certified cases as conflicts. Facets compare by equality, and #640 writes bounds as +0.
+- **The first ownership rule matched any witness containing P or Q,** and owned the KB on any KB-level motif. That could hide a real rustdl FP: a random-part inconsistency on a `ctl` case, or an FP on an arm the spec stream did not read. It did not do so in the stored runs, but it misled my first draft of this section. Cases 31 and 91, which I reported as "both peers wrong, rustdl right", are the reverse. Their random part is inconsistent: in case 31, `Functional(d0)` and `d0(a0, 1.5)` meet `C2 ⊑ ∃d0.¬(…)` with `C2(a0)`. The peers say so, and rustdl misses it with an axiom dropped. Both are declared rustdl consistency misses, not overrules. Ownership is now exact (see above), with self-tests and two sabotages.
+- **The ownership rewrite at first read `realize`'s JSON wrongly.** It carries no `consistent` field unless the KB is refused, and the rewrite read the absent field as an inconsistency. It also scored `--saturation-only` misses. A smoke run on the 64 probes, which now reproduces the probe table exactly, caught both before the final rescore.
+
+**Not covered.** NaN and INF are not drawn. Nor are zeros in integer or decimal (they have no signed zero), dateTime, or more than one motif per case.
+
+**Uncovered shape** (noted 2026-11-29, after #653 fixed it): the profile has no motif for a −0.0 `DataOneOf` member demanded in an ABox qualified count against a zero-bounded float/double facet used as the property's **Range** (#653's `zf1` / `zf5` / `zf8`, e.g. `Range(d, float[≥0.0])`, `a : ≥1 d.{-0.0}`). Its `z_facet` / `z_oneof_facet` motifs put the zero-bounded facet in a class expression instead (`∃m.[…] ⊑ Q`, a subsumption). A grep of the 500 control cases found the ABox form 0 times. A TBox variant occurred once, by chance in the random part: case 80, `C4 ≡ ∃d1.{-0.0}` with `Range(d1, float(0.0, 1.0])`. Both peers agree that `C4` is unsat, and the case is clean.
+
+**Cost:** about 2.5 core-h of the 3 granted, from the per-case records and the build logs:
+- 6 release builds, 1.34 core-h;
+- the control, 0.45 with peers, plus three rescoring reruns with cached peers, 0.1;
+- five 500-case mutant runs in three rounds, 0.55;
+- probes, the probe smoke run and rechecks, about 0.1.
+
+### A data-counting profile: `data_count` (after #645 / #647)
+
+#647 counts an unqualified `≥n d` against `d`'s filters and treats one value demanded on both members of a `DisjointDataProperties` pair as a clash. Its residuals are documented in `docs/known-limitations/disjoint-data-values-and-unqualified-counts.md`. Two more data-counting misses were filed during the review of #648: #650 (a numeric `DataOneOf` is not disjoint from the other numeric datatypes, a certified miss) and #651 (a qualified count whose filler misses the range).
+
+The `data_count` profile (`CountCase`; see `scripts/gen/README.md`) puts one motif in every case:
+- unqualified counts, disjoint properties with shared values, and pigeonhole;
+- each #647 residual (known-#645), the #650 shapes (known-#650) and the #651 shapes (known-#651).
+
+**Declared before the run:**
+- The spec stream scores every motif.
+- Known tags are scoped by (shape, form, arm), so a tag cannot mask a regression of what #647 fixed. Only misses are tagged, and the tier is kept.
+- The profile never owns a peer-scored FP.
+
+Measured 2026-11-29 with seed 20261201, N = 700, generator `b8a3f5bbcaeb` (bodies first made by `f6762f8ab647` and `897b4cbd2d2d`, byte-identical; see seeds.txt), pin `rustdl-control-0c57c710` (main 0c57c710, sha256 47aa12aefd939c34). The arms were `classify`, `classify --saturation-only`, `consistent`, `realize` and `sat`, on cores 33–34.
+
+**Probes.** One motif-only file per shape, form and variant: 125 files.
+- **HermiT** agrees with every label: 119 in `probe-table.txt`, and the 6 ABox forms added later, checked separately.
+- **Konclude** misses nearly all counting.
+- **rustdl** behaves as the docs and issues say:
+  - the `c_unq_*` and `c_disj_*` shapes are decided;
+  - every #647 residual misses on its documented arms;
+  - `c_r_indirect` misses on classify only;
+  - #651 misses on the arms the issue lists;
+  - #650's five TBox forms are **certified** misses.
+- **One untagged shape:** the float facet `[1.0, 1.0000001]` holds exactly two floats, but rustdl reads it as dense. Its `≥3` is a miss, uncertified (declared), and in none of #645/#650/#651.
+
+**Calibration** (each mutant within 500 cases; base 0c57c710):
+
+| mutant | fault | detected | first | tier |
+|---|---|---:|---|---|
+| MC1 | `add_unqualified` a no-op | 25 | 29 | 1 finding, 24 exposed |
+| MC2a | shared-value integer path never matches | 13 | 30 | exposed only (a disjoint pair sets the flag) |
+| MC2b | `shared` never matches | 16 | 50 | exposed only |
+| MC3a | integer path matches any two values | 4 | 151 | finding (on `sat` / `consistent`; classify trusts a wedge `Sat` on that control) |
+| MC3b | `shared` matches any two values | 35 | 0 | finding |
+| MC4 | `disjoint_data_value_risk` always false | **1** | 201 | finding: a known #645 ABox miss promoted to determined |
+| MC5 | `add_unqualified` demands n+1 | 48 | 3 | finding |
+| MC6 | single-value check takes any finite demand | 23 | 45 | finding (`c_disj_multi` control) |
+| MC8 | `DataCountRoles::counts` always false | 32 | 30 | exposed only (classify trusts the wedge) |
+
+Run to run, MC1, MC2a and MC8 move by a few cases: the 5 ms pair budget cuts different cases, and cut cases do not count.
+
+**MC4 is barely calibrated, and I first called it undetectable.** On every probe its effect is masked:
+- on pigeonhole, by #589's enumeration-overlap detector;
+- on the lang and super ABox forms, by `relies_on_trusted_consistency`.
+
+It shows only in case 201 (`c_r_lang/abox/ent`). There the random part takes the consistency check off the trusted wedge, so the case-split caveat is the only guard; MC4 removes it and the miss becomes a determined "consistent". This reproduced in 3 of 3 serial runs.
+
+**Control, N = 700: 0 findings.**
+
+| bucket | cases |
+|---|---:|
+| clean | 301 |
+| known | 103 (only known residuals) |
+| exposed | 36 |
+| peer-disagree | 240 (attributed below) |
+| peer-fail | 20 (Konclude: 17 timeouts, 3 fails; the motifs are still spec-scored, and none has a finding) |
+| finding | **0** |
+
+**Known residuals per tag.** These counts are what the fixes must drive to zero:
+
+| tag | `ent` cases | certified | certifiable `ent` cases | arms (tier) |
+|---|---:|---:|---:|---|
+| #645 | 128 | 0 | 0 | classify 128 exposed + 1 pre-check, sat 124, realize 38, consistent 32 |
+| #650 | 93 | **19** | 19 | classify 19 finding + 74 exposed + 1 pre-check, sat 101, consistent 2, realize 2 |
+| #651 | 18 | **1** | 0 | `consistent` 1 case determined "consistent" (q1), classify 12 + 4 pre-check, sat 59, realize 8 |
+
+**The bucket does not show a promotion inside a known tag.** A known miss that becomes certified stays in bucket `known`, so a later run must compare `known.<tag>.certified_cases` (and `detect`), not the bucket. **#650's 19 certified misses are every certifiable `ent` case of it (19 of 19).**
+
+- **#650's 19 certified** misses are its D10 shape: c_xdt f1 5, f2 4, f3 3, f4 5, f5 2.
+- **#651's one determined** miss is the q1 ABox form on `consistent`.
+
+**Other misses:**
+- The untagged spec-misses are the dense float facet (3 cases, declared) and 9 deadline cuts. Serially, all 9 derive their consequence.
+- `label_conflicts` is empty. Its first cut listed 15 `ctl` cases whose random part made the KB inconsistent. An inconsistent KB entails every consequence, so a label cannot be judged there; the check now skips those cases.
+
+**Peer disagreements (240, all attributed).**
+- 204 concern only the motif and are decided by the spec stream. In 93 of them rustdl derives the planted consequence that Konclude misses.
+- 36 involve the random part. In 27, rustdl derives nothing beyond a peer. In 9 it does: 6 of those are motif consequences (P, Q, A, B), and the other 3 are on random classes. All 3 are right:
+  - case 80: `int[1,2] ⊆ {0,1,2}`, so `∃d0.int[1,2] ⊑ C0`;
+  - case 96: `≥2 d1` against a one-value range is unsat, so `C0 ⊑ C4`;
+  - case 182: `≥3 d0.{1,3}` is unsat.
+
+**Instrument fixes found here** (each before the final scoring, which reran the control and every mutant with cached peers):
+- **known tags apply only to `ent` motifs, and for TBox motifs only to motif-class witnesses** (the PR review). The first rule also tagged random-part misses in 7 `ctl` cases and in `ent` cases with an inconsistent random part. Nothing certified was hidden, but the counts were inflated: #645 was 134, #650 94, `known` 107. `retag` recomputes tags from stored records;
+- **`c_xdt/f3/ent` now compares one value across datatypes** (double 1.5 against decimal {1.5}). It had changed the value too, so a numeric-comparing fix would still have read it unsat. Its 19 cases were regenerated and rerun;
+- the per-class misses of an `ent` inconsistency motif are tagged with its known issue;
+- `label_conflict` skips peer-inconsistent KBs;
+- ABox forms of the disjoint-pair residuals were added to give MC4 a chance (98 cases regenerated and rerun).
+
+**Regression control for #650 and #651** (on 421eeebe, which contains both fixes; pin `rustdl-fix-421eeebe`, sha256 648580577c6d19ec). All 235 `c_xdt` / `c_qdisj` cases, `ent` and `ctl`, were rerun with cached peers:
+- **#650:** 93 of 93 `ent` cases clear, so its 19 certified misses drop to 0.
+- **#651:** 17 of 18 clear, so the one determined "consistent" drops to 0.
+  - Case 22 (q3 on `sat`) read as a miss in that run but clears in 2 of 2 serial runs: a timing cut.
+  - Case 65 (q1 ABox) is still missed on classify and realize. It is signalled (`relies_on_trusted_consistency`), the same trusted-wedge ABox pattern as #647; `consistent` now says inconsistent.
+- **No new finding on any of the 235**, `ctl` included, so there is no over-correction.
+
+The cost was about 0.3 core-h of its own 0.6: an incremental release build, 0.25, and the run.
+
+**Not covered.**
+- The `sat` arm's case-split note (it is not captured).
+- Sub-role disjoint pairs (`singles`' `below`).
+- Data-property chains.
+- More than one motif per case.
+
+**Cost:** about 3.45 core-h of the 3.5 granted, including the review fixes' 19-case reruns:
+- release builds 1.68 (control 0.46, 9 mutants 1.23);
+- runs and rescoring 1.65;
+- probes 0.1.
 
 ## In-repo pure-EL guard (#440, and layer 2)
 

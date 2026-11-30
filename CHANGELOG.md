@@ -7,6 +7,35 @@ All notable changes to rustdl are documented here. Format is based on
 ## [Unreleased]
 
 ### Added
+- **Python: `rustdl.data_case_split_risk(path)` is public (#589).** It reports whether some data range may need reasoning by cases, the same flag every path-taking query warns on with `DataCaseSplitWarning`. It is exported like `universal_role_ordinary`; the private `rustdl._data_case_split_risk` it replaces is gone.
+- **Every surface says when a data range may need reasoning by cases (#589):
+  `data_case_split_risk`.** Data ranges lower to atomic keys and no engine splits a key
+  into its values, so `C ⊑ ∃d.{1,2}`, `hasValue(d,1) ⊑ E`, `hasValue(d,2) ⊑ E` missed
+  `C ⊑ E` (HermiT and Konclude derive it) with `completeness_guaranteed: true` and nothing
+  dropped. The same held for a range covered by others (`int[1,10]` by `[1,5]` and
+  `[6,10]`, integer by decimal ranges, `xsd:boolean` by its values, adjacent floats) and a
+  range narrowing a filler (`Range(d, nonNegativeInteger)` with `∃d.(≤1)`).
+  - The conversion now counts the data keys that may need a split: a key that is not a
+    single value meets another key of its value space with no seeded `⊑` into it (integer
+    with decimal and a range with its enumeration as one space; an IEEE zero point is two
+    values), and every empty key (`int[5,1]`, `decimal(1.0, 1.0]`, float bounds with no
+    `f32` between them), which the engines also treat as an atom, so `C ⊑ ∃d.int[5,1]`
+    left `C` satisfiable, certified. A bare `rdf:langString` counts as meeting every string
+    key, as HermiT and Konclude read it. The rule is coarse, role- and polarity-blind, so it can flag where nothing is
+    missed.
+  - The flag voids `completeness_guaranteed` (condition 12; a proved inconsistency masks
+    it) on `classify`, the single queries (`QueryStats`), `sat-expr`, `subclass-expr` and
+    `instances-expr`. It sits beside `universal_role_ordinary` in every JSON result and in
+    `unlowered`, prints one stderr note beside every universal-role note, adds a banner to
+    the `report` HTML, drops `explain`'s completeness claim and makes `verify-el`
+    `Unresolved` (`DataKeyNeedsCaseSplit`, exit 3). Python reads it as
+    `Classification.data_case_split_risk`, the expression results' field and
+    `DataCaseSplitWarning`; the Protégé plugin warns on it.
+  - Answers are unchanged: stating the split as a disjunction (Step 2 of the plan) is
+    deferred. Measured through `unlowered` on the 1,920-file ORE pool (25 cut at 90 s, 8
+    rejected): the detector flags 424 files, but of the 944 the classify fast-path gate admits
+    only 2 lose the certificate (`ore_ont_11949`, `ore_ont_15635`), and 1 of the 911 realize
+    admits.
 - **Opt-in: the wedges can see complex `DisjointClasses` / `DisjointUnion` members (#600; `RUSTDL_CLAUSIFY_COMPLEX_DISJOINT=1`, default OFF).** The wedge clausifier defers a member it cannot encode as a body (`∀`, `≤n`, `≥n`, …) and a `DisjointUnion` covering with any complex member, and skips (uncounted) the pairwise half for such a member. Both wedges trust their `Sat`, so `consistent` and `classify` miss what those axioms entail while `sat` / `subclass` (the main tableau) find it: `DisjointUnion(:C :A ∃r.B)` with `C(c)`, `¬A(c)`, `∀r.¬B(c)` reads consistent; `DisjointClasses(:A ∀r.B)` with `D ⊑ A, ∀r.B` leaves `D` satisfiable; `DisjointUnion(:C :A ∀r.B)` with `D ⊑ ∀r.B` misses `D ⊑ C` (HermiT and Konclude agree on all). **These misses remain at the default.** With the flag on they go through the GCI path (`a ⊓ b ⊑ ⊥`, `member ⊑ class`, `class ⊑ ⊔members`) where the body encoding fails, and at most 2 trigger-less fallbacks (`TRIGGERLESS_FALLBACK_CAP`) are emitted per clausification. It is opt-in because the fallback's `⊤`-bodied clauses have unbounded cost on growing ontologies: one trigger-less axiom beside a 200-class chain took 24.8 s and was cut (main 0.07 s, complete), and soft-trigger fallbacks with range axioms blow up too (64 axioms: 21.7 s, cut); a cut loses answers. A default flip waits for a cost guard (see the follow-up issue; the `#[ignore]`d sentinel `a_long_chain_with_one_trigger_less_axiom_stays_complete` gates it).
 - **`classify --json` reports `wedge_clauses_deferred` (#600):** the classify wedge's own deferral events (complex disjointness members at the default, the antecedent DNF cap, the reflexive-derived cap), so the miss above is visible. A non-zero count prints a `NOT GUARANTEED COMPLETE` stderr warning and a `# wedge clauses deferred` line, as `wedge_clauses_refused` does, and Python's `Classification.wedge_clauses_deferred` carries it with an `IncompleteClassificationWarning`. The Protégé plugin does not read it yet.
 - **`classify` can seed the individuals named in `TBox` nominals, and says when it did not
@@ -77,18 +106,125 @@ All notable changes to rustdl are documented here. Format is based on
 - **`--json` names a decision-depth cut (#574).** `instances-expr`, `realize` and `justify` carry `depth_capped`, and `classify` carries `depth_capped_pairs`. Each says that a cut hit the tableau's decision-depth limit, where a larger `RUSTDL_REALIZE_PAIR_TIMEOUT_MS` / `--pair-timeout-ms` or node cap does not help and the deadline-free probe (`=0`) may. Each implies `incomplete`. Additive in schema v1. `instances-expr --json` and `realize --json` now also print the cut warning on stderr, as `justify --json` already did; stdout is still one JSON object.
 
 ### Changed
+- **Python `justify*` and the HTML report claim minimality only when it is guaranteed (#625).**
+  - **New result functions:** `justify_result` / `justify_all_result` and their `PreparedOntology` forms return a `Justifications` result: per-justification `minimal` (`minimal_guaranteed`), `enumeration_complete`, `saturation_oracle`, `in_fragment` and the existing flags.
+  - **New warning:** `justify`, `justify_all`, the `PreparedOntology` forms and `debug` (once; `Root` / `Inconsistency` gain `minimal`) emit `MinimalityNotGuaranteedWarning` when a returned justification is not guaranteed minimal, because the ontology is outside EL/Horn or the saturation-only oracle ran (#584). For `justify_all`, a justification may also be missing. A give-up stays `IncompleteQueryWarning`'s.
+  - **Behaviour change:** these functions now warn where they used to be silent, on most answers over an ontology outside EL/Horn, as the CLI's "minimality NOT guaranteed" note does. **Under `-W error` they raise**; `warnings.filterwarnings("ignore", category=rustdl.MinimalityNotGuaranteedWarning)` restores silence.
+  - **Docstrings:** they no longer say "minimal" unconditionally.
+  - **Report headings:** "(minimal justification)" only when guaranteed; else "(a justification; minimality not guaranteed)". #584's saturation-oracle inconsistency hit this case.
+  - **`justify --all --json` `enumeration_complete`** is now also `false` when a returned justification is not guaranteed minimal: a search that is out of fragment or on the saturation-only oracle may have pruned a branch, as `repair`'s `complete` already reads it. Python's `justify_all_result` reads exactly `max` found as not known to be complete (it does not run the CLI's `max + 1` probe, whose extra search could set `incomplete` or the trust flag for a justification it then discards).
 - **The Python class-expression queries now warn on dropped axioms (#552).** `class_expression_satisfiable`, `class_expression_entailed_subclass` and `class_expression_instances` emit `DroppedAxiomsWarning` when conversion dropped axioms from the ontology or the query expression, where they used to be silent. Under `-W error` (or `simplefilter("error")`) they now raise on such input. Since #597 the other Python queries warn too (next entry).
 - **Every Python query now warns on dropped axioms (#597).** `classify` / `classify_bytes` (the kinds are in the new `Classification.dropped`), `PreparedOntology.justify` / `justify_all` (new `PreparedOntology.dropped`) and every other path-taking query (`is_consistent`, `is_subclass_of`, `realize`, `instances_of`, the `materialize_*`, hierarchy, disjointness, individual and property-value queries, `justify`, `justify_all`, `diagnose`, `repair` and `debug`, which warns once) emit `DroppedAxiomsWarning`, where they used to be silent. **Under `-W error` (or `simplefilter("error")`) they now raise on an ontology with dropped axioms**; `warnings.filterwarnings("ignore", category=rustdl.DroppedAxiomsWarning)` restores the old behaviour. As on the CLI, a proved inconsistency does not silence it. The path-taking queries take the drops from their own parse: the native converts the already-parsed ontology once more (`is_consistent`, `is_class_satisfiable` and `is_subclass_of` only when something was dropped) and never parses the file twice. This replaces #543's universal-role check, which parsed a file naming a top property a second time on every call. Cost, measured on go-basic (core-pinned, 3 interleaved reps, CPU-s): parsing is about 13.3 and conversion about 1.4, so the extra conversion adds nothing measurable to `is_subclass_of` (16.30 → 16.16) and +1.35 CPU-s (+8%) to `object_property_hierarchy` (17.23 → 18.58), the worst case: a query whose own reasoning is cheap. Peak memory is unchanged. The warning text no longer calls the answer a sound under-approximation, which an inconsistency verdict or a repair is not; it says an entailment may be missing.
 
 ### Fixed
+- **A qualified data count outside the property's value space is refuted (#651).** `Range(d, xsd:boolean)` with `a : ≥2 d.{1, 2}` read consistent, and `C ⊑ ¬≤0 d.{1}` read satisfiable, as determined verdicts with no caveat. HermiT reads them inconsistent or unsat.
+  - **Cause.** The tableau counts each datatype in its own bucket, so a boolean filter never met an integer demand. A qualified `≥n` over a data range creates no successor where the cross-datatype disjointness would clash.
+  - **Fix, cross-family demands.** A data filter now confines every value to its value space, so a demand in another family clashes. The families are the integers with the decimals, float, double, string, boolean, anyURI and dateTime. `xsd:date` is left out, since no oracle adjudicates it.
+  - **Fix, same family.** A set against an interval of one family is counted.
+  - **Fix, classify.** Classify routes `C ⊓ ≤k d.K ⊑ ⊥` (from `C ⊑ ¬≤k d.K`) to the main tableau.
+  - **Residuals.** Language-tagged, `plain:` and complement filters or counts set `data_case_split_risk`. A range-borne count is signalled through `trusted_sat_refutations`. See `docs/known-limitations/cross-family-data-counts.md`.
+- **An unqualified `≥n` against a finite data range, and `DisjointDataProperties` sharing a value, are refuted (#645).** `Range(d, xsd:boolean)` with `C ⊑ ≥3 d` read `C` satisfiable. So did `Range(d, {1, 2})` with `≥3 d`, and `DisjointDataProperties(d e)` with `C ⊑ hasValue(d, 1) ⊓ hasValue(e, 1)`. The ABox form `a : ≥3 d` read consistent. HermiT reads them unsat or inconsistent.
+  - **The worst case was a determined wrong answer.** The default consistency path read the ABox form consistent with `relies_on_trusted_consistency: false` whenever the pool held some other qualified data count. Its verification ran on a main tableau that was blind to the shape.
+  - **Fix, unqualified counts.** The main tableau counts an unqualified `≥n d` (n ≥ 2, or `≥1` / `∃d.rdfs:Literal` on a disjoint data role) as `n` values of each bucket where `d`, or a super-property, has a data filter.
+  - **Fix, disjoint data properties.** One single value demanded on both members of a disjoint pair, including through sub-properties, is a clash.
+  - **Gates.** The consistency verification, the classify counting classes and the clash pre-filter all see both shapes when the class's own axioms carry them, including `C ⊑ ¬(≤k d)`. Where the count reaches the class indirectly (a definition two steps away, a `DisjointClasses` partner, a nested `∃`), classify still trusts the wedge, and `trusted_sat_refutations` signals it.
+  - **Residuals.** Every disjoint data pair sets `data_case_split_risk`, so a negative answer about it carries the caveat. The cases the tableau does not decide are integer vs decimal, a point vs an enumeration of a non-integer type, pigeonhole, language tags, `+0` on both, and a filter through another super-property. `classify` and `realize` read the `ABox` count consistent, with the trust signalled. See `docs/known-limitations/disjoint-data-values-and-unqualified-counts.md`.
+  - **ORE:** the new counting reaches 2 of the 584 data-bearing pool files. Both classify identically to main; on one, "consistent" is now verified on the main tableau rather than trusted from the wedge.
+- **A numeric `DataOneOf` is disjoint from the other numeric datatypes (#650).** `DataPropertyRange(d, DataOneOf("1.0"^^xsd:float))` with `C ⊑ hasValue(d, "1.0"^^xsd:double)` read `C` satisfiable with `completeness_guaranteed: true`. HermiT reads it unsatisfiable: `xsd:float`, `xsd:double` and the `owl:real` family have disjoint value spaces. #86 seeded that disjointness for range keys only, so an enumeration key never clashed with a key of another numeric datatype.
+  - Enumeration keys now join the #86 pairs (float and double against each other and against decimal and integer), both against range keys and against other enumerations. Integer against decimal stays per pair (#247), since every integer is a decimal.
+  - With `RUSTDL_DKEY_ONEOF_SEED=0` the enumeration keys are still collected for the cross-datatype passes: the numeric pairs, the datatype families and `rdf:PlainLiteral`. Before, that flag also left a string, boolean or dateTime enumeration against a float one satisfiable and certified. The within-space passes still get nothing under that flag, which is a known limitation (`docs/known-limitations/dkey-numeric-buckets-are-not-disjoint.md`).
+  - **ORE:** 62 of the 1,920 pool files have a `DataOneOf`, 7 a numeric one. One file gains new pairs (`ore_ont_10109`, 6), and its classify is unchanged (consistent, no unsat class, 481 closure rows; HermiT agrees). Conversion is byte-identical on 182 of 186 files dumped, and the one difference is that file.
+- **A whole decimal beyond `i64` no longer reads as disjoint from the integers (#641).** `DataPropertyRange(d, xsd:integer)` with `C ⊑ ∃d.{1E20, 2E20}` (written as `xsd:decimal`) made `C` unsat, with `completeness_guaranteed: true`. The integer–decimal disjointness seeding read "not an `i64`" as "not a member". HermiT reads `C` satisfiable: `1E20` is an integer.
+  - Membership of a decimal in an integer key is now exact. A whole value is compared as an `i128`. A value beyond `i128` lies past every `i64` bound, so it is in a range exactly when that range is unbounded on its side. Fractional values stay outside.
+  - The matching subsumption edge (`{1E20} ⊑ xsd:integer`) is now derived too.
+  - **Audit:** no other `i64` conversion on the `DKey` paths reads `None` as disjoint. The other callers either never return `None` or treat it as "may meet", drop the range, or under-count a clash.
+  - **ORE:** none. 29 pool files mention `xsd:decimal`; the converted axioms are unchanged on the 27 that parse. On the issue's repro, `tbox-stats` differs and main says unsat where the fix says satisfiable.
+- **Signed zero follows OWL 2: values by identity, facets by equality (#590).** `xsd:float` and `xsd:double` have two zeros. A literal value is read by identity, so `-0` and `+0` are distinct, while a facet is read by equality, so the range `[0, 0]` holds both (OWL 2 Structural Specification §4.2). rustdl merged the zeros everywhere, which gave five wrong answers. HermiT and the specification reject each of them, and all reported `completeness_guaranteed: true` where they were subsumptions:
+  - `hasValue(d, -0.0) ⊑ hasValue(d, 0.0)`, in both directions and in the enumeration form `{-0} ⊑ {+0}`;
+  - `∃d.double[0, 0] ⊑ hasValue(d, 0.0)`, since the facet range shared the `+0` point's key;
+  - `≥2 d.double[0, 0]` read unsat, and so did the same set reached by intersection (`≥2 d.[-1, 0] ⊓ ∀d.[0, 1]`, or `Range(d, [-1, 0])` with `a : ≥2 d.[0, 1]`, read inconsistent);
+  - `≥2 d.{+0, -0}`, `≥3 d.{+0, -0, 1}` and `≥2 d.({+0} ⊔ {-0})` read unsat;
+  - `hasValue(d, -0.0) ⊓ ¬hasValue(d, 0.0)` read unsat, and `d(a, -0.0)` with `¬d(a, 0.0)` read inconsistent;
+  - `DisjointDataProperties(d e)` with `d(a, 0.0)` and `e(a, -0.0)` read inconsistent.
+
+  The fix:
+  - A literal zero point keeps its own key, and the two zero points are disjoint. `DataOneOf` members keep their sign, as does the `DisjointDataProperties` value check.
+  - The facet range `[0, 0]` gets its own key, written `[-0, +0]`, and facet bounds are written with `+0`. A facet range containing 0 sits above both zero points.
+  - **Counting.** The concrete-domain bridge counts the IEEE zero point as two values, however the range is reached, and counts enumeration members by identity. HermiT agrees except on the `xsd:double` enumeration forms; the specification decides.
+  - Newly derived: `{+0} ⊑ hasValue(+0)` (the #556 residual, now un-ignored), `hasValue(-0) ⊓ ∀d.{+0, 1}` unsat, and `Functional(d)` with `d(a, 0.0)`, `d(a, -0.0)` inconsistent (the specification's own example).
+  - One residual stays, recorded in `docs/known-limitations/dkey-enumeration-case-split-and-signed-zero.md`: the case split over `[0, 0]` is missed. Whenever a `-0` value or the `[0, 0]` range occurs, every surface that trusts the saturator (classify, subclass, instance queries, realize) withholds its completeness guarantee.
+  - **ORE:** no pool file has a `-0` value or a `[0, 0]` range (checked with a conversion counter). Of the 156 pool files with a `+0` value or a zero facet bound, 151 classify identically to main (rows, unsat, equivalence groups, `consistent`), and 5 time out in both builds.
+- **An integer facet with an `xsd:decimal` literal is no longer dropped (#591).** `xsd:integer[minInclusive "2.0"^^xsd:decimal]` did not parse, so the whole range was dropped and `{2} ⊑ xsd:integer[≥ 2.0]` was missed. The integer value space is part of the decimal one, so the literal is now read as the decimal it denotes. A whole value bounds the integers at that value, with the usual ±1 for an exclusive facet. A fractional value bounds them at its ceiling (min) or floor (max), so `[≥ 2.5]` is `[≥ 3]`. HermiT and Konclude agree on all 14 canaries, including the fractional and negative ones.
+  - **Crossing facets are empty.** `[≥ 2.5, ≤ 2.7]` is `[3, 2]` after rounding, and `[≥ 3, ≤ 2]` is empty as written. Either now lowers to `∃d.⊥`, so a class demanding such a value is unsat (HermiT agrees). Before, an empty range read satisfiable with the guarantee set.
+  - **A facet literal must be an integer or a decimal.** `xsd:integer[minInclusive "2"^^xsd:string]` (or `"2.0"^^xsd:double`) had its lexical form read as the integer 2 and gave a false subsumption. Such a restriction is outside OWL 2 DL, and HermiT rejects it. The range is now dropped and counted in `dropped`, as #588 did for the other numeric types.
+  - **ORE:** none. 27 pool files carry a numeric facet, and the converted axioms are unchanged on all of them. The instrument does detect the change: on the issue probe, `tbox-stats` differs and main says no where the fix says yes.
+- **`SubDataPropertyOf` no longer gives a false subsumption by ignoring data ranges (#626).** With `SubDataPropertyOf(:d :e)`, `C ⊑ hasValue(d, 7)` and `hasValue(e, 1) ⊑ E`, the data-axiom preprocessing derived `C ⊑ E` (with `completeness_guaranteed: true`). It read `∃e.Y ⊑ E` regardless of Y. HermiT and Konclude reject the subsumption, since 7 is not 1.
+  - A cardinality on the super side failed the same way: `≥2 e`, `=1 e`, `=2 e` and `≥3 e` were each read as "has some e-value", so `C ⊑ hasValue(d, 7)` gave `C ⊑ E` from `DataExactCardinality(1 e) ⊑ E`. This happened even with no real sub-property, since the hierarchy is closed reflexively.
+  - **Fix:** the shortcut now fires only when Y is `DataSomeValuesFrom(e rdfs:Literal)` or `DataMinCardinality(1 e)`. Every other form is compared by the lowering. Same values, contained ranges, the same datatype, an enumeration within its datatype, and `≥2 d` against `≥2 e` are still derived.
+  - **ORE:** 197 pool files use `SubDataPropertyOf`, and 191 of them parse (6 fail on IRI syntax). On those 191, the converted axioms are unchanged, and the remaining shortcut adds nothing that a build without it lacks.
+- **A wedge decide with no deadline no longer enumerates every `≤n` partition after a
+  stalled one (#580): `RUSTDL_WEDGE_PARTITION_STALL_STOP`, default ON, `=0` reverts.**
+  #569 made the partition search stop at a deadline; without one, a leaf that returned
+  `Stalled` (depth bound, step cap, a churn stop) let the enumeration go on through every
+  remaining partition. Each leaf can open a nested enumeration one depth level down, so
+  the #569 graph (`{a} ⊑ ≤100 s⁻` over a growing witness chain) never returned. Now, in a
+  decide with no deadline, the first `Stalled` leaf restores and ends its enumeration
+  with `Stalled` (never `Sat`), and every enclosing level stops on its stalled child:
+  one leaf per depth level instead of all of them (`≤3` at depth 3: 3 leaves against
+  2,954). A stalled child already rules out `Unsat`, so only a later `Sat` is given up.
+  The classify pair wedge and label oracle fall through to the main tableau on it. Query
+  consistency (`RUSTDL_QUERY_LAZY_CONSISTENCY_MS=0`) and classify's consistency fallback
+  report it as undetermined instead. A decide with a deadline is not touched. The stop
+  was not reached on any real ontology measured: at the CLI's defaults, 566 ORE files
+  (the #620 samples, 57 cut at 32 s) and 9 curated ontologies ran 39 partition
+  enumerations, 9 of them on ORE, with no leaf stalling before its deadline; on the 8
+  files that enumerate, deadline-free runs never had a stalled leaf either. What remains
+  on the #569 graph is the engine's own regrowth of the witness chain at every level,
+  quadratic in depth: 43 CPU-s at depth 16, 160 at 32, 633 at 64 (see
+  `docs/known-limitations/wedge-deadline-free-witness-regrowth.md`).
+- **A `DataOneOf` value now meets the same datatype's ranges and points (#556).** `a : ∃d.{1}` with `¬d(a, 1)` read consistent on every path, and HermiT and Konclude both say it is inconsistent. The cause: `DataOneOf` lowers to an enumeration `DKey` bucket, while a `NegativeDataPropertyAssertion`, a `DataPropertyAssertion`, `DataHasValue` and facet restrictions lower to the range bucket of the same datatype. Only disjointness was seeded across the two (#42 item 2), never subsumption, so `C ⊑ ∃d.{3}` did not give `C ⊑ ∃d.[3,3]` either.
+  - Conversion now seeds `enumeration ⊑ range` when every member lies in the range, and `range ⊑ enumeration` when the range is finite and every value in it is a member. This covers integer, decimal, float, double, date and dateTime.
+  - Zero is left out of the IEEE edges, because the buckets merge `-0` and `+0` and HermiT keeps them apart.
+  - **Facet literals must be of the restricted datatype.** `xsd:float maxInclusive "0.1"^^xsd:double` was read as the float 0.1, which is a different number. That gave false subsumptions for `DataHasValue` on main, and the new edges would have extended them to `DataOneOf`. Such a restriction is outside OWL 2 DL (HermiT rejects it). It is now dropped and reported in `dropped`. `xsd:decimal` still accepts integer-family literals. No ORE file has one (text census over the 1,920 pool files, 19 of which have any `DatatypeRestriction`).
+  - A residual stays: excluding *every* member of a multi-member enumeration needs case reasoning (`{1,2} ⊑ {1} ⊔ {2}`), which an edge between two keys cannot express (pinned `#[ignore]`d).
+  - ORE: 7 of the 1,920 files carry a numeric `DataOneOf` and gain 1–12 told edges each. On the six that finish, `classify --pair-timeout-ms 1000` is content-identical across arms (2 runs per arm).
 - **An unresolved `Import` is counted as dropped, and the property and individual surfaces read `dropped` (#579).**
   - Nothing resolves imports, yet an `Import(<…>)` was skipped as metadata: a pure-EL file importing anything read `completeness_guaranteed: true` with `dropped: {}` and no warning. Each `Import` is now recorded as `Import: unsupported axiom (unresolved import)`, so every claim that reads `dropped` turns false, the CLI warns, and **`verify-el` now exits 3 (`Unresolved`) on such a file, where it said `verified` (exit 0)**. Python's `class_expression_*` functions now emit `DroppedAxiomsWarning` (and raise under `-W error`) on a file with an `Import`. Merge the import closure first and remove the declarations (`docs/known-limitations/imports-are-not-resolved.md`). No ORE pool file has an `Import`.
   - `property-values`: the object half's `incomplete` (documented as a guarantee when `false`) now also reads `dropped`. On `A(?x), B(?y) -> r(?x,?y)` with `A(a)`, `B(b)` it read `false` while missing `r(a,b)` (HermiT entails it). The data half, and the structural `property-hierarchy` and property half of `disjoint`, report a drop as the structural gap `data-dropped-axioms` / `object-dropped-axioms` (and Python's `StructuralGapWarning`).
   - `individuals`: `same_individuals`' `incomplete` reads `dropped` (its seed is complete only for converted axioms: `-> sameAs(c, e)` was missed with `incomplete: false`); `different_individuals`' stays a cut flag.
   - `individuals --json`, `property-values --json`, `disjoint --json` and `property-hierarchy --json` gain a `dropped` block, as `classify --json` has (no `schema_version` bump).
   - Visible follow-on changes. On a file with an `Import` (other drops already did this): `disjoint`'s class-half `incomplete` turns `true`, since it follows `completeness_guaranteed`, so Python `disjoint_classes` warns; `classify --saturation-only` prints its under-approximation note. On a file with any dropped axiom: Python `same_individuals` and `object_property_values` emit `IncompleteQueryWarning`. The `incomplete` warnings of `individuals`, `property-values` and `disjoint`, and Python's `IncompleteQueryWarning` text, now name dropped axioms as a cause.
-  - `justify`, `prove`, `repair`, `diagnose` and `report` still print no dropped-axiom warning (follow-up).
+  - `justify`, `prove`, `repair`, `diagnose` and `report` warn too since #619 (below).
   - Answers do not change.
+- **`justify`, `prove`, `repair`, `diagnose` and `report` warn about dropped axioms (#619).** Every other reasoning command warned when conversion dropped content (an unresolved `Import`, a SWRL rule, `HasKey`, …); these explanation surfaces did not, so a justification, proof, repair or unsatisfiable class that needed a dropped axiom went missing without a hint.
+  - Each now prints a stderr warning naming what the drop can cost there. For a repair, it may not break the entailment in the full ontology, or may not be minimal. "Sound under-approximation" is false for those.
+  - `justify --json` and `prove --json` carry a `dropped` block (additive in schema v1). With a drop, `enumeration_complete` is `false`.
+  - The text `repair` and the `report` footer claim completeness only "w.r.t. the converted ontology".
+  - The `report` HTML shows a dropped-axioms banner and a universal-role banner. The universal-role banner is not masked on an inconsistent KB, whose repairs rest on negative answers.
+  - `diagnose` says its "consistent" and "coherent" lines hold over the converted ontology when axioms were dropped.
+  - **No byte prefilter for the universal-role flag any more:** the five commands, the role-level commands (`property-values`, `property-hierarchy`, `disjoint`, `individuals`, `realize --properties`), Python's `universal_role_ordinary(path)` and `PreparedOntology` now take it from a conversion. A prefix that cuts inside `topObjectProperty` (`Prefix(t:=<…owl#top>)` with `t:ObjectProperty`) hid it before.
+  - **The role-level flag counts a property disjointness with a universal member again**, as #624 defined it:
+    - in the CLI's role-level commands, which now take drops and both flags from one conversion;
+    - in Python (#623's `conversion_notes` used the older two-case formula).
+
+    Python's role-level functions now take that flag too: the property-value, property-hierarchy, property-disjointness and same/different-individual functions and the property materializers. Before, only `object_property_values` and `materialize_inferred_property_assertions` did.
+- **A wedge decide with no deadline no longer loops in the #376 re-fire pass (#620):
+  `RUSTDL_WEDGE_REFIRE_BOUND`, default ON, `=0` reverts.** The #564 merge-churn guard
+  reads one Horn fixpoint at a time. Under a generation order that fires ordinary
+  generators before the nominal-target one (a #570 sabotage), the r-cycle `ABox` form
+  instead ran the re-fire loop in `run_reseed_net` as thousands of short fixpoints, each
+  building three nodes and merging them away, and an unbounded `classify` ran 13 h on
+  one core. In a decide with no deadline, that loop now keeps its own churn baseline
+  and stops with `Stalled` (never `Sat`) when it churns as #564 means across its
+  passes (after 44 passes there; counted in `wedge_merge_churn_stops`), or after 1,024
+  passes. Over the 448 ORE ontologies with a nominal at the CLI's defaults, every one of
+  the 46,267 such loops ran a single pass. This loop had no bound on its iterations. One more same-depth recursion,
+  the search's unit-force step, is not bounded by this change; a review probe did not
+  make it loop. The search itself can still be exponential. A decide with a deadline is not touched, so
+  budgeted runs, the CLI's default among them, are unchanged. On a 150-file ORE sample
+  at the CLI's defaults no wedge decide ran without a deadline. 138 finished, and 12
+  were cut at 32 s, so those 12 were observed only until the cut. The same instrument
+  reported 4 on a run with no deadline. The shipped (FIFO) order did not hit the loop.
 - **The universal role's meaning is stated where it needs no new symbol (#543, part 2: "S+F").** Part 1 flagged every semantic use of `owl:topObjectProperty`. Now conversion adds an axiom, recorded as built-in, that states the universal-role meaning of each use below. Every added axiom holds in every model under the Direct Semantics (`top` is `Δ × Δ`). These uses now answer right and are no longer flagged:
   - `∃top.⊤`, `∃top.{a}`, and `∃top.D` / `≥1 top.D` where D has a told instance (a `ClassAssertion`, also through told sub-classes), which are `⊤`;
   - `∀top.⊥`, and `∀top.¬D` / `≤0 top.D` with D as above, which are `⊥`;

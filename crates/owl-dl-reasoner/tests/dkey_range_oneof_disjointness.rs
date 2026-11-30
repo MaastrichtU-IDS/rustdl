@@ -252,15 +252,13 @@ fn string_control_was_never_broken_and_must_stay_working() {
 }
 
 #[test]
-fn a_cross_datatype_pair_is_not_seeded_and_stays_a_sound_miss() {
+fn a_cross_datatype_pair_is_seeded_since_650() {
     // `∃p.{5}^^integer ⊓ ∀p.{1.0,2.0}^^double` IS unsatisfiable (both HermiT and
-    // Konclude say so) because the two value spaces are disjoint. rustdl misses
-    // it: the range×enumeration seeding is same-datatype only, and #86's
-    // cross-datatype seeding covers range×range only.
-    //
-    // Pinned so the MISS is deliberate rather than forgotten. A future fix should
-    // FLIP this assertion — never delete it.
-    assert_sat(
+    // Konclude say so) because the two value spaces are disjoint. This pinned the miss
+    // (the range×enumeration seeding is same-datatype only, and #86's cross-datatype
+    // seeding covered range×range only). #650 adds the enumeration keys to the #86
+    // pairs, so it is flipped, as its note asked.
+    assert_unsat(
         "integer range vs double enumeration",
         "DataHasValue(:p \"5\"^^xsd:integer)",
         "\"1.0\"^^xsd:double \"2.0\"^^xsd:double",

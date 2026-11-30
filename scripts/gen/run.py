@@ -28,13 +28,15 @@ MISSED kinds are split by rustdl's own guarantee:
   MISSED-exposed (otherwise): a declared limitation, reported, not a finding.
 Consistency MISSED: on classify's `consistent` field it is a pre-check tier,
 informational only; on `consistent --json` it is a finding only when `incomplete`,
-`relies_on_trusted_consistency` are false, `wedge_clauses_refused` is 0 and nothing was
+`relies_on_trusted_consistency`, `universal_role_ordinary` (#543) and `data_case_split_risk`
+(#589), each a declared reason a negative answer may be wrong, are false, `wedge_clauses_refused` is 0 and nothing was
 dropped. If the oracle says inconsistent, only consistency is scored.
 
 Case buckets, exclusive, in this order: invalid, peer-fail, peer-disagree,
 rustdl-fail, finding, exposed, clean.
 """
 import argparse
+import functools
 import json
 import os
 import re
@@ -300,8 +302,13 @@ def score(oracle_ans, classes, arms):
         if cj is not None and cj.get("consistent"):
             add("consistency-MISSED", "pre-check", "KB", "classify")
         if kj is not None and kj.get("consistent"):
+            # #543 / #589: `universal_role_ordinary` and `data_case_split_risk` declare
+            # that a negative answer (here "consistent") may be wrong, so a miss under
+            # either is exposed, not a finding.
             gated = (not kj.get("incomplete") and not kj.get("relies_on_trusted_consistency")
-                     and not kj.get("wedge_clauses_refused") and not kj.get("dropped"))
+                     and not kj.get("wedge_clauses_refused") and not kj.get("dropped")
+                     and not kj.get("universal_role_ordinary")
+                     and not kj.get("data_case_split_risk") and not collapsed(kj))
             add("consistency-MISSED", "finding" if gated else "exposed", "KB", "consistent")
         return out
 
@@ -329,7 +336,10 @@ def score(oracle_ans, classes, arms):
             add(fp_kind or "pair-FP", "finding", f"{s}|{t}", arm)
         if arm != "classify":
             continue  # saturation-only is a documented under-approximation: no MISSED
-        tier = "finding" if j.get("completeness_guaranteed") else "exposed"
+        # #538: rustdl reads n-ary operands as a set (`collapsed_operands`), the peers as a
+        # list, so `DisjointClasses(:C :C)` makes C unsat for them only: declared, exposed.
+        tier = ("finding" if j.get("completeness_guaranteed") and not collapsed(j)
+                else "exposed")
         for c in sorted(o_unsat - r_unsat):
             add("unsat-MISSED", tier, c, arm)
         for s, t in sorted(o_cmp - r_cmp):
@@ -337,18 +347,235 @@ def score(oracle_ans, classes, arms):
     return out
 
 
+NS_GEN = "http://gen.rustdl/o#"
+MOTIF_TOKEN = re.compile(r":(?:P|Q|A|B|m|m1|m2|p)\b")
+MOTIF_WITNESSES = tuple(NS_GEN + x for x in ("P", "Q", "A", "B"))
+_ZERO_FACET = re.compile(
+    r'xsd:minInclusive "-?0(?:\.0*)?"\^\^xsd:(?:double|float) '
+    r'xsd:maxInclusive "-?0(?:\.0*)?"\^\^xsd:(?:double|float)')
+_BOUND = re.compile(r'xsd:(?:min|max)\w+ "[^"]*"\^\^xsd:\w+')
+_NEG_ZERO = re.compile(r'"-0(?:\.0*)?"\^\^xsd:(?:double|float)')
+
+
+class _ZeroSplit:
+    """#640's gate condition: a `-0` VALUE (hasValue, an enumeration, an assertion) or the
+    degenerate facet `[0, 0]`. A `-0` facet BOUND is not one: facets compare by
+    equality, and #640 writes their bounds as +0 (the first cut of this pattern matched
+    bounds too and read three correctly certified cases as conflicts)."""
+
+    @staticmethod
+    def search(text):
+        return bool(_ZERO_FACET.search(text) or _NEG_ZERO.search(_BOUND.sub("", text)))
+
+
+ZERO_SPLIT = _ZeroSplit()
+
+
+def zero_motif(motif):
+    """(shape, variant, spec consequence) of a spec-scored motif header, else None:
+    data_zero's `z_<shape>/<var>/...` (ZERO_SPEC) and data_count's
+    `c_<shape>/<form>/<var>` (`gen.count_spec`)."""
+    if not motif:
+        return None
+    if motif.startswith("z_"):
+        shape, var = motif.split("/")[:2]
+        return shape, var, gen.ZERO_SPEC[shape]
+    if motif.startswith("c_"):
+        shape, form, var = motif.split("/")[:3]
+        return shape, var, gen.count_spec(shape, None if form == "-" else form)
+    return None
+
+
+def count_form(motif):
+    """data_count's form field (None for `-`), else None."""
+    if not motif or not motif.startswith("c_"):
+        return None
+    form = motif.split("/")[1]
+    return None if form == "-" else form
+
+
+def spec_derived(spec, j, classes):
+    """Does a classify / --saturation-only JSON derive the spec consequence? (None: no
+    answer.) An inconsistent KB entails everything."""
+    if j is None:
+        return None
+    # Only an explicit `consistent: false` is an inconsistency: an absent or null field
+    # is not (fail closed, as `recheck_counts`; #646 manager review).
+    if j.get("consistent") is False:
+        return True
+    if spec == "inconsistent":
+        return False
+    P, Q = NS_GEN + "P", NS_GEN + "Q"
+    r_unsat, _r_te, r_clo = hierarchy_of(j, classes | {P, Q})
+    if spec == "P unsat":
+        return P in r_unsat
+    return P in r_unsat or (P, Q) in r_clo
+
+
+def recheck_counts(arm_result):
+    """The motif-free recheck's verdict for a `ctl` spec-FP that comes from an inconsistent
+    KB: the spec-FP counts unless the recheck explicitly says `consistent: false` (the
+    random part alone is inconsistent). A failed, timed-out or malformed recheck, or an
+    absent or null field, counts it (fail closed; #646 reviews)."""
+    j = arm_result.get("json") if arm_result.get("status") == "ok" else None
+    return not (j is not None and j.get("consistent") is False)
+
+
+def score_spec(motif, arms, classes, recheck):
+    """The data_zero spec stream (#363 after #590): the planted consequence, judged by OWL 2
+    §4.2 (values by identity, facets by equality), not by the peers, who depart from it.
+    `ent` carries it, `ctl` does not (P, Q and m are fresh). Every arm that answers it is
+    judged: classify and --saturation-only (the consequence itself), consistent and
+    realize (inconsistency only), sat (P unsat, or inconsistency).
+
+    A `ctl` consequence rustdl derives is a spec-FP; when it comes from an inconsistent
+    KB, `recheck()` (the case without its motif axioms) must be consistent for it to count
+    (`recheck` fails closed: an unanswered recheck counts it). An `ent` consequence it
+    misses is a spec-MISSED: a finding only if certified (classify's
+    `completeness_guaranteed`, or the `consistent --json` gate), else exposed.
+
+    Returns (findings, judged): `judged` is the set of (arm, witness) the stream decided,
+    witness in the normal scorer's form (`P|Q` IRIs, the P IRI, or `KB`)."""
+    shape, var, spec = zero_motif(motif)
+    P, Q = NS_GEN + "P", NS_GEN + "Q"
+    witness = {"P ⊑ Q": f"{P}|{Q}", "P unsat": P, "inconsistent": "KB"}[spec]
+    out, judged = [], set()
+
+    def j_of(arm):
+        a = arms.get(arm) or {}
+        return a.get("json") if a.get("status") == "ok" else None
+
+    def derived(arm):
+        j = j_of(arm)
+        if j is None:
+            return None, None
+        if arm in ("classify", "satonly"):
+            return spec_derived(spec, j, classes), j.get("consistent")
+        if arm in ("consistent", "realize"):
+            # realize's JSON carries `consistent` only when run_arm synthesises a refusal
+            # (absent means consistent, as score_types reads it).
+            c = j.get("consistent", True) if arm == "realize" else j.get("consistent")
+            if c is None:
+                return None, None
+            if spec != "inconsistent" and c:
+                return None, True   # these arms answer only consistency
+            return not c, c
+        if arm == SAT_ARM:
+            ans = j.get("answers") or {}
+            if any(x == "inconsistent" for x in ans.values()):
+                return True, False
+            if spec == "P unsat" and P in ans and ans[P] in ("sat", "unsat"):
+                return ans[P] == "unsat", True
+            if spec == "inconsistent" and ans:
+                return False, True
+            return None, True
+        return None, None
+
+    for arm in ("classify", "satonly", "consistent", "realize", SAT_ARM):
+        d, consistent = derived(arm)
+        if d is None:
+            continue
+        w = "KB" if (consistent is False and spec != "inconsistent" and arm not in
+                     ("classify", "satonly", SAT_ARM)) else witness
+        judged.add((arm, witness))
+        if var == "ctl":
+            if d and (consistent or recheck()):
+                out.append({"kind": "spec-FP", "tier": "finding", "witness": w, "arm": arm,
+                            "motif": motif})
+        elif d is False and arm != "satonly":
+            # --saturation-only is a documented under-approximation: its misses are not
+            # scored (as in `score`).
+            tier = "exposed"
+            if arm == "classify" and spec != "inconsistent":
+                tier = "finding" if j_of(arm).get("completeness_guaranteed") else "exposed"
+            if arm == "consistent" and spec == "inconsistent":
+                kj = j_of(arm)
+                tier = "finding" if not (
+                    kj.get("incomplete") or kj.get("relies_on_trusted_consistency")
+                    or kj.get("dropped") or kj.get("data_case_split_risk")) else "exposed"
+            out.append({"kind": "spec-MISSED", "tier": tier, "witness": witness, "arm": arm,
+                        "motif": motif})
+    return out, judged
+
+
+def spec_owned(f, judged, motif, peers_consistent):
+    """A normal finding the spec stream replaces (#646 review: exactly, not by substring):
+    its (arm, witness) is one the stream judged, and both peers call the KB consistent,
+    so an inconsistent random part is never masked. The KB is owned only for an `ent`
+    KB-level motif (the peers' agreed `consistent` on double `Functional` with both
+    zeros, which §4.2 contradicts); a `ctl` case's KB stays with the peers."""
+    if not peers_consistent or (f["arm"], f["witness"]) not in judged:
+        return False
+    # data_count: HermiT follows the spec on counting, so a peer-scored FP is never
+    # owned (a wrong label must not hide a real rustdl FP; #363 plan review).
+    if motif.startswith("c_") and "FP" in f["kind"]:
+        return False
+    if f["witness"] == "KB":
+        _shape, var, spec = zero_motif(motif)
+        return var == "ent" and spec == "inconsistent"
+    return True
+
+
+def tag_known(rec, motif):
+    """data_count: a MISS on the motif's own witness (P, Q, A, B or the KB), on an arm
+    where `gen.count_known` documents the residual, gets `known: #NNN`. The tier is kept,
+    so a promotion stays visible to `detect`; a false positive is never tagged."""
+    shape = motif.split("/")[0]
+    kn = gen.count_known(shape, count_form(motif))
+    if kn is None:
+        return
+    issue, arms = kn
+    _shape, var, spec = zero_motif(motif)
+    if var != "ent":
+        return   # a `ctl` motif carries no residual: its misses are the random part's
+    # An `ent` inconsistency motif makes every class unsat, so on its listed arms every
+    # miss (per-class sat/unsat misses included) follows from the one known KB miss. A
+    # TBox motif's residual is a miss on motif classes only: a witness made of P, Q, A,
+    # B (pairs between them, or one of them), never the KB and never a random class
+    # (#654 review: the old rule tagged random-part misses too).
+    kb_level = spec == "inconsistent"
+
+    def motif_only(w):
+        return w != "KB" and all(x in MOTIF_WITNESSES for x in w.split("|"))
+    for f in rec["findings"]:
+        if (f["kind"].endswith("MISSED") and f["arm"] in arms
+                and (kb_level or motif_only(f["witness"]))):
+            f["known"] = issue
+
+
+def label_conflict(motif, answer):
+    """Do two agreeing peers contradict a data_count label? (HermiT follows the spec on
+    counting, so a conflict means a wrong label; it must be empty on the control.)"""
+    _shape, var, spec = zero_motif(motif)
+    if not answer.get("consistent"):
+        # An inconsistent KB entails everything, but the random part may be the cause, so
+        # the label cannot be judged from the peers here (the probes judge it alone).
+        return False
+    if spec == "inconsistent":
+        holds = False
+    else:
+        holds = NS_GEN + "P" in (answer.get("unsat") or [])
+    return holds != (var == "ent")
+
+
 def bucket(rec):
     v = rec["oracle"]["verdict"]
     if v != "agree":
+        # data_zero: the spec stream is scored whatever the peers say (residual: a
+        # ctl case's random-part inconsistency is then judged by rustdl's own recheck).
+        if any(f["tier"] == "finding" and not f.get("known")
+               for f in rec.get("spec_findings", [])):
+            return "finding"
         return v
     if any(a.get("status") != "ok" for a in rec["arms"].values()):
         return "rustdl-fail"
-    tiers = {f["tier"] for f in rec["findings"]}
+    tiers = {f["tier"] for f in rec["findings"] if not f.get("known")}
     if "finding" in tiers:
         return "finding"
     if "exposed" in tiers:
         return "exposed"
-    return "clean"
+    # data_count: only known residuals (counted apart, never filed).
+    return "known" if any(f.get("known") for f in rec["findings"]) else "clean"
 
 
 # ------------------------------------------------------------------ one case
@@ -379,15 +606,19 @@ def one_case(path, binary, env, cache, out_dir, realize=False, sat=False):
     ora = oracle_for(path, text, cache, realize, Path(out_dir).parent / "augmented")
     head = text.splitlines()[:3]
     motif = next((l.split(":", 1)[1].strip() for l in head if l.startswith("# motif:")), None)
+    stratum = next((l.split(":", 1)[1].strip() for l in head
+                    if l.startswith("# data-stratum:")), None)
     polarity = next((l.split(":", 1)[1].strip() for l in head if l.startswith("# polarity:")),
                     None)
     rec = {"case": Path(path).stem, "header": text.splitlines()[0], "motif": motif,
+           "stratum": stratum,
            "polarity": polarity, "sha256": ora["sha256"],
            "oracle": {"verdict": ora["verdict"], "kinds": ora["kinds"]}, "arms": {},
            "findings": []}
     if realize:
         rec["oracle_types"] = ora["types"]
-    if ora["verdict"] in ("agree", "peer-disagree"):
+    zm = zero_motif(motif)
+    if ora["verdict"] in ("agree", "peer-disagree") or (zm and ora["verdict"] == "peer-fail"):
         for arm in arms_for(realize, sat):
             rec["arms"][arm] = run_arm(binary, arm, path, env)
     if ora["verdict"] == "agree":
@@ -410,8 +641,52 @@ def one_case(path, binary, env, cache, out_dir, realize=False, sat=False):
                 # A crash or a cap on a KB the peers call consistent is a failure, not clean.
                 sa["status"] = "fail"
                 sa["failed_classes"] = bad[:5]
-    elif ora["verdict"] == "peer-disagree":
+    if zm and rec["arms"]:
+        recheck_log = {}
+
+        @functools.lru_cache(maxsize=1)
+        def recheck():
+            """rustdl `consistent` on the case without its motif axioms: True if
+            consistent (so an inconsistency rustdl reports comes from the motif)."""
+            stripped = "\n".join(line for line in text.splitlines()
+                                  if line.startswith(("Declaration", "Prefix", "#", "Ontology",
+                                                      ")")) or not MOTIF_TOKEN.search(line))
+            tmp = Path(out_dir) / "recheck" / (Path(path).stem + ".ofn")
+            tmp.parent.mkdir(parents=True, exist_ok=True)
+            tmp.write_text(stripped + "\n")
+            a2 = run_arm(binary, "consistent", tmp, env)
+            recheck_log.update({"status": a2.get("status"),
+                                "consistent": (a2.get("json") or {}).get("consistent")})
+            return recheck_counts(a2)
+        rec["spec_findings"], judged = score_spec(motif, rec["arms"], classes, recheck)
+        rec["recheck"] = recheck_log
+        k_, h_ = ora.get("konclude") or {}, ora.get("hermit") or {}
+        peers_consistent = (k_.get("status") == "ok" and h_.get("status") == "ok"
+                            and k_.get("consistent") is True and h_.get("consistent") is True)
+        rec["spec_overridden"] = [f for f in rec["findings"]
+                                  if spec_owned(f, judged, motif, peers_consistent)]
+        rec["findings"] = [f for f in rec["findings"]
+                           if not spec_owned(f, judged, motif, peers_consistent)]
+        rec["findings"] += rec["spec_findings"]
+        if motif.startswith("c_"):
+            tag_known(rec, motif)
+            if ora["verdict"] == "agree" and ora.get("answer") is not None:
+                rec["label_conflict"] = label_conflict(motif, ora["answer"])
+    if zm and motif.startswith("z_"):
+        # #640 withholds the guarantee whenever a -0 or a [0, 0] facet occurs.
+        rec["zero_split"] = bool(ZERO_SPLIT.search(text))
+    if ora["verdict"] == "peer-disagree":
         rec["sides"] = sides(ora, classes, rec["arms"])
+        hans = hermit_superset(ora)
+        if hans is not None:
+            # Declared before the data_range control (#363): Konclude under-reports data
+            # entailments (case splits, counting), so where HermiT's answer strictly
+            # contains Konclude's, rustdl is also scored against HermiT, in a separate tier.
+            # The case stays peer-disagree; every finding here is adjudicated by hand.
+            rec["hermit_superset"] = True
+            rec["hermit_findings"] = score(hans, classes, rec["arms"])
+            if sat and SAT_ARM in rec["arms"] and rec["arms"][SAT_ARM].get("json"):
+                rec["hermit_findings"] += score_sat(hans, rec["arms"][SAT_ARM])
     rec["bucket"] = bucket(rec)
     # keep the per-case record small: drop the raw JSON of clean arms
     for name, a in rec["arms"].items():
@@ -426,13 +701,52 @@ def one_case(path, binary, env, cache, out_dir, realize=False, sat=False):
                 "consistent", "incomplete", "completeness_guaranteed",
                 "relies_on_trusted_consistency", "wedge_clauses_refused",
                 "trusted_sat_refutations", "wedge_hierarchy_blind", "dropped",
-                "consistency_undetermined")}
+                "consistency_undetermined", "universal_role_ordinary",
+                "data_case_split_risk", "collapsed_operands")}
     rec["cpu_s"] = round(_cpu() - cpu0, 3)
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.with_suffix(".part")
     tmp.write_text(json.dumps(rec))
     tmp.replace(dest)
     return rec
+
+
+def collapsed(j):
+    """#538: an n-ary axiom repeated an operand, read as a set by rustdl, as a list by the
+    peers (`docs/json-schema.md`, `collapsed_operands`)."""
+    return bool((j.get("collapsed_operands") or {}).get("axioms"))
+
+
+def hermit_superset(ora):
+    """HermiT's answer when it strictly contains Konclude's (every Konclude entailment is
+    HermiT's, and HermiT has more); else None. Inconsistency contains everything."""
+    k, h = ora.get("konclude") or {}, ora.get("hermit") or {}
+    if k.get("status") != "ok" or h.get("status") != "ok":
+        return None
+    if not h["consistent"]:
+        return {"consistent": False} if k["consistent"] else None
+    if not k["consistent"]:
+        return None
+    hu, hte = set(h["unsat"]), set(h["thing_equiv"])
+    ku, kte = set(k["unsat"]), set(k["thing_equiv"])
+    if not ku <= hu or not kte <= hte:
+        return None
+
+    def h_entails(s, t2):
+        """HermiT entails s ⊑ t2: listed, s unsat, or t2 ≡ ⊤."""
+        return (s, t2) in hpairs or s in hu or t2 in hte
+
+    hpairs = {tuple(x) for x in h["pairs"]}
+    # Every Konclude pair, none excluded: a Konclude-only X ⊑ D with D HermiT-unsat (and X
+    # not) is an entailment HermiT lacks, so the case is not a superset (#643 review).
+    if not all(h_entails(s, t2) for s, t2 in (tuple(x) for x in k["pairs"])):
+        return None
+    excl = hu | hte
+    kp, hp = orc.pairs_excluding(k, excl), orc.pairs_excluding(h, excl)
+    if ku == hu and kte == hte and kp == hp:
+        return None   # not strict: the peers agree on everything this compares
+    return {"consistent": True, "unsat": h["unsat"], "thing_equiv": h["thing_equiv"],
+            "pairs": sorted([s, t2] for s, t2 in hp)}
 
 
 def sides(ora, classes, arms):
@@ -570,8 +884,101 @@ def cmd_report(a):
                 # individuals the realize arm actually reported and that were compared
                 "individuals_compared": sum(r.get("types_compared", 0) for r in rs),
                 "finding_cases": sum(r["bucket"] == "finding" for r in rs)}
+    def summ(r, arm="classify"):
+        return (r["arms"].get(arm) or {}).get("summary") or {}
+
+    def tiers(rs):
+        """The data_range tiers: agreed consistent classify cases, those certified
+        (`completeness_guaranteed`), and those certified with no #589 split risk."""
+        rs = [r for r in rs if r["oracle"]["verdict"] == "agree" and summ(r).get("consistent")]
+        g = [r for r in rs if summ(r).get("completeness_guaranteed")]
+        return {"scored": len(rs), "guaranteed": len(g),
+                "guaranteed_no_split_risk": sum(not summ(r).get("data_case_split_risk")
+                                                for r in g),
+                "split_risk": sum(bool(summ(r).get("data_case_split_risk")) for r in rs)}
+
+    by_stratum = {}
+    for r in recs.values():
+        if r.get("stratum"):
+            by_stratum.setdefault(r["stratum"], []).append(r)
+
+    def miss_reason(r):
+        """Why an exposed classify miss is not a finding: the first declared reason."""
+        s = summ(r)
+        if collapsed(s):
+            return "collapsed_operands"
+        for k in ("incomplete", "dropped", "data_case_split_risk", "universal_role_ordinary",
+                  "relies_on_trusted_consistency", "wedge_hierarchy_blind"):
+            if s.get(k):
+                return k
+        if (s.get("trusted_sat_refutations") or 0) > 0:
+            return "trusted_sat_refutations"
+        return "not_guaranteed_other"
+
+    miss_reasons = Counter(miss_reason(r) for r in recs.values()
+                           if any(f["tier"] == "exposed" and f["kind"].endswith("MISSED")
+                                  and f["arm"] == "classify" for f in r["findings"]))
+    # #589 / D10: a certificate must never coexist with a declared reason to doubt it.
+    cert_conflicts = sorted(
+        c for c, r in recs.items() if summ(r).get("completeness_guaranteed")
+        and (summ(r).get("data_case_split_risk") or summ(r).get("dropped")
+             or summ(r).get("incomplete")))
     rep = {
         "tag": a.tag, "n": len(recs), "buckets": dict(buckets),
+        "tiers_by_stratum": {s: tiers(rs) for s, rs in sorted(by_stratum.items())},
+        "classify_exposed_miss_reasons": dict(miss_reasons),
+        "hermit_superset": {
+            "cases": sum(bool(r.get("hermit_superset")) for r in recs.values()),
+            "finding_cases": sorted(c for c, r in recs.items() if any(
+                f["tier"] == "finding" for f in r.get("hermit_findings", []))),
+            "findings_by_kind_tier": dict(Counter(
+                f"{f['kind']}/{f['tier']}" for r in recs.values()
+                for f in r.get("hermit_findings", [])))},
+        "certificate_conflicts": cert_conflicts,
+        # data_zero (#363 after #590): the spec stream, and the inverse of #640's gate.
+        "spec": {
+            "cases": sum("spec_findings" in r for r in recs.values()),
+            "findings_by_kind_tier": dict(Counter(
+                f"{f['kind']}/{f['tier']}" for r in recs.values()
+                for f in r.get("spec_findings", []))),
+            "finding_cases": sorted(c for c, r in recs.items() if any(
+                f["tier"] == "finding" for f in r.get("spec_findings", []))),
+            "overrode_peer_findings": sorted(c for c, r in recs.items()
+                                             if r.get("spec_overridden")),
+            "certified_by_shape": {
+                s: {"cases": sum(1 for r in recs.values() if (r.get("motif") or "")
+                                 .startswith(s + "/")),
+                    "certified": sum(1 for r in recs.values() if (r.get("motif") or "")
+                                     .startswith(s + "/")
+                                     and summ(r).get("completeness_guaranteed"))}
+                for s in gen.ZERO_SPEC}},
+        # data_count (#363 after #647): known residuals per tag, certified (finding
+        # tier: completeness_guaranteed or the consistent gate) vs signalled (exposed),
+        # and per arm; the certifiable denominator (cases of a tagged shape whose
+        # classify was certified at all); and label-vs-agreed-peer conflicts (must be
+        # empty: HermiT follows the spec on counting).
+        "known": {
+            tag: {
+                "cases": sum(1 for r in recs.values() if any(
+                    f.get("known") == tag for f in r["findings"])),
+                "certified_cases": sum(1 for r in recs.values() if any(
+                    f.get("known") == tag and f["tier"] == "finding" for f in r["findings"])),
+                "by_arm_tier": dict(Counter(
+                    f"{f['arm']}/{f['tier']}" for r in recs.values() for f in r["findings"]
+                    if f.get("known") == tag)),
+                "certifiable_cases": sum(
+                    1 for r in recs.values()
+                    if (r.get("motif") or "").startswith("c_")
+                    and r["motif"].split("/")[2] == "ent"
+                    and (gen.count_known(r["motif"].split("/")[0], count_form(r["motif"]))
+                         or ("",))[0] == tag
+                    and summ(r).get("completeness_guaranteed")),
+            } for tag in ("#645", "#650", "#651")},
+        "label_conflicts": sorted(c for c, r in recs.items() if r.get("label_conflict")),
+        "zero_certificate_conflicts": sorted(
+            c for c, r in recs.items() if r.get("zero_split")
+            and any(summ(r, arm).get("completeness_guaranteed")
+                    for arm in ("classify", "satonly"))),
         "guaranteed": guaranteed(recs.values()),
         "guaranteed_by_motif": {m: guaranteed(rs) for m, rs in sorted(by_motif.items())},
         "denominators_by_motif": {m: denominators(rs) for m, rs in sorted(by_motif.items())},
@@ -598,13 +1005,63 @@ def differential(control, mutant):
     out = {}
     for case, m in mutant.items():
         c = control.get(case)
-        if c is None or m["oracle"]["verdict"] != "agree":
+        if c is None:
             continue
+        if m["oracle"]["verdict"] != "agree":
+            # data_zero: the spec stream is scored whatever the peers say (residual: a
+        # ctl case's random-part inconsistency is then judged by rustdl's own recheck).
+            if "spec_findings" not in m:
+                continue
+            m = {"findings": m["spec_findings"]}
+            c = {"findings": c.get("spec_findings", [])}
         base = {(f["kind"], f["witness"]) for f in c["findings"]}
-        new = [f for f in m["findings"] if (f["kind"], f["witness"]) not in base]
+        base_finding = {(f["kind"], f["witness"]) for f in c["findings"]
+                        if f["tier"] == "finding"}
+        # New, or promoted to the finding tier: a miss the control declares (exposed) that
+        # the mutant certifies is a detection (MD1, #589's signal removed). A demotion is not.
+        new = [f for f in m["findings"] if (f["kind"], f["witness"]) not in base
+               or (f["tier"] == "finding" and (f["kind"], f["witness"]) not in base_finding)]
         if new:
             out[case] = new
     return out
+
+
+def hermit_differential(control, mutant):
+    """`differential` for the `hermit_superset` tier: findings new at the finding tier or
+    promoted to it (#643 review: it compared (kind, witness) only, so MD1's promotions
+    in 16 such cases read as none)."""
+    out = {}
+    for case, m in mutant.items():
+        c = control.get(case)
+        if c is None or not m.get("hermit_superset"):
+            continue
+        base_finding = {(f["kind"], f["witness"]) for f in c.get("hermit_findings", [])
+                        if f["tier"] == "finding"}
+        new = [f for f in m.get("hermit_findings", [])
+               if f["tier"] == "finding" and (f["kind"], f["witness"]) not in base_finding]
+        if new:
+            out[case] = new
+    return out
+
+
+def cmd_retag(a):
+    """Recompute data_count known tags and buckets from stored records (the tags depend
+    only on a record's findings and motif), with no rustdl or peer run."""
+    d = Path(a.out, a.tag, "cases")
+    n = 0
+    for f in sorted(d.glob("*.json")):
+        rec = json.loads(f.read_text())
+        motif = rec.get("motif") or ""
+        if not motif.startswith("c_"):
+            continue
+        for x in rec["findings"]:
+            x.pop("known", None)
+        tag_known(rec, motif)
+        rec["bucket"] = bucket(rec)
+        f.write_text(json.dumps(rec))
+        n += 1
+    print(f"retagged {n} records")
+    return 0
 
 
 def cmd_resides(a):
@@ -652,6 +1109,7 @@ def cmd_detect(a):
     control = load(a.out, a.control, a.first)
     mutant = load(a.out, a.mutant, a.first)
     diff = differential(control, mutant)
+    hdiff = hermit_differential(control, mutant)
     split = split_detections(mutant, diff)
     counted = sorted(set(split["finding"]) | set(split["exposed"]))
     first = {}
@@ -664,11 +1122,14 @@ def cmd_detect(a):
         "detecting_cases_by_split": {k: len(v) for k, v in split.items()},
         "first_detecting_case": counted[0] if counted else None,
         "differing_cases": len(diff),
+        "hermit_superset_detecting_cases": sorted(hdiff),
         "by_kind": dict(Counter(f["kind"] for fs in diff.values() for f in fs)),
         "by_kind_tier": dict(Counter(f"{f['kind']}/{f['tier']}" for fs in diff.values()
                                      for f in fs)),
         "first_case_by_kind": first,
         "cases": {c: fs[:5] for c, fs in sorted(diff.items())[:20]},
+        # every detecting case (the 20-case `cases` sample above truncates: #638 review)
+        "all_detecting_cases": counted,
     }
     Path(a.out, a.mutant, f"detect-vs-{a.control}.json").write_text(json.dumps(rep, indent=1))
     print(json.dumps(rep, indent=1))
@@ -740,6 +1201,15 @@ def self_test():
     ok("oracle inconsistent: gated consistent miss is exposed",
        kinds(inc, consistent=kj(relies_on_trusted_consistency=True)),
        [("consistency-MISSED", "exposed", "KB"), ("consistency-MISSED", "pre-check", "KB")])
+    ok("oracle inconsistent: a declared universal role exposes it",
+       kinds(inc, consistent=kj(universal_role_ordinary=True)),
+       [("consistency-MISSED", "exposed", "KB"), ("consistency-MISSED", "pre-check", "KB")])
+    ok("oracle inconsistent: a declared data case split exposes it",
+       kinds(inc, consistent=kj(data_case_split_risk=True)),
+       [("consistency-MISSED", "exposed", "KB"), ("consistency-MISSED", "pre-check", "KB")])
+    ok("a consistency-FP stays a finding under a declared universal role",
+       kinds(cons, consistent=kj(consistent=False, universal_role_ordinary=True)),
+       [("consistency-FP", "finding", "KB")])
     ok("oracle inconsistent: refused clauses expose it",
        kinds(inc, consistent=kj(wedge_clauses_refused=2)),
        [("consistency-MISSED", "exposed", "KB"), ("consistency-MISSED", "pre-check", "KB")])
@@ -849,6 +1319,226 @@ def self_test():
        sk(cons, {A: "inconsistent", B: "inconsistent", C: "inconsistent"}),
        [("consistency-FP", "finding", "KB")])
     ok("sat refusing an inconsistent KB is clean", sk(inc, {A: "inconsistent"}), [])
+    _ctl = {"x": {"oracle": {"verdict": "agree"}, "findings": [
+        {"kind": "unsat-MISSED", "tier": "exposed", "witness": C, "arm": "classify"}]}}
+    _mut = {"x": {"oracle": {"verdict": "agree"}, "findings": [
+        {"kind": "unsat-MISSED", "tier": "finding", "witness": C, "arm": "classify"}]}}
+    ok("detect counts a miss promoted from exposed to finding (MD1)",
+       sorted(differential(_ctl, _mut)), ["x"])
+    ok("detect does not count a demotion from finding to exposed",
+       sorted(differential(_mut, _ctl)), [])
+    _hc = {"x": {"hermit_superset": True, "hermit_findings": _ctl["x"]["findings"]}}
+    _hm = {"x": {"hermit_superset": True, "hermit_findings": _mut["x"]["findings"]}}
+    ok("the hermit tier counts a promotion too", sorted(hermit_differential(_hc, _hm)), ["x"])
+    ok("the hermit tier does not count a demotion", sorted(hermit_differential(_hm, _hc)), [])
+    ok("a certified miss under collapsed operands (#538) is exposed",
+       kinds(dict(cons, unsat=[C]), classify=cj(collapsed_operands={"axioms": 1, "vacuous": 1}))
+       [:1], [("unsat-MISSED", "exposed", C)])
+    ok("a certified miss with no collapsed operands stays a finding",
+       kinds(dict(cons, unsat=[C]), classify=cj(collapsed_operands={"axioms": 0, "vacuous": 0}))
+       [:1], [("unsat-MISSED", "finding", C)])
+    # hermit_superset: HermiT strictly containing Konclude is scored; anything else is not.
+    def peers(kp, hp, ku=(), hu=(), kc=True, hc=True):
+        mk = lambda c, ps, u: {"status": "ok", "consistent": c, "unsat": list(u),
+                               "thing_equiv": [], "pairs": [list(x) for x in ps]}
+        return {"konclude": mk(kc, kp, ku), "hermit": mk(hc, hp, hu)}
+    ok("HermiT ⊋ Konclude pairs is scored against HermiT",
+       hermit_superset(peers([], [(A, B)]))["pairs"], [[A, B]])
+    ok("Konclude has a pair HermiT lacks: not scored",
+       hermit_superset(peers([(A, C)], [(A, B)])), None)
+    ok("HermiT inconsistent, Konclude consistent: scored as inconsistent",
+       hermit_superset(peers([], [], hc=False)), {"consistent": False})
+    ok("Konclude inconsistent, HermiT consistent: not scored",
+       hermit_superset(peers([], [], kc=False)), None)
+    ok("Konclude unsat HermiT lacks: not scored",
+       hermit_superset(peers([], [], ku=[C])), None)
+    ok("Konclude X ⊑ D with D HermiT-unsat and X not: not scored",
+       hermit_superset(peers([(A, C)], [], hu=[C])), None)
+    ok("Konclude ⊑ pair implied by HermiT's unsat subject: scored",
+       hermit_superset(peers([(C, A)], [(A, B)], hu=[C])) is not None, True)
+    ok("identical answers are not a strict superset", hermit_superset(peers([(A, B)], [(A, B)])),
+       None)
+    _kte = peers([], [], hu=[C]); _kte["konclude"]["thing_equiv"] = [C]
+    ok("Konclude ⊤ where HermiT says unsat: not scored", hermit_superset(_kte), None)
+    ok("a miss against the HermiT answer is scored like an agreed one",
+       [x["kind"] for x in score(hermit_superset(peers([], [(A, B), (A, C)])), classes,
+                                 {"classify": cj(direct_subsumptions=[[A, B]])})],
+       ["pair-MISSED"])
+    # data_zero spec stream (#363 after #590)
+    P, Q = NS_GEN + "P", NS_GEN + "Q"
+    zcls = {P, Q}
+
+    def zj(**kw):
+        j = {"consistent": True, "incomplete": False, "completeness_guaranteed": False,
+             "unsatisfiable": [], "equivalent_groups": [], "direct_subsumptions": []}
+        j.update(kw)
+        return {"status": "ok", "json": j}
+    sk = lambda fs: sorted((f["kind"], f["tier"], f["arm"]) for f in fs)
+    S = lambda *a: score_spec(*a)[0]
+    ok("spec: a ctl P ⊑ Q rustdl derives is a spec-FP",
+       sk(S("z_points/ctl/double/0.0", {"classify": zj(direct_subsumptions=[[P, Q]])},
+            zcls, lambda: True)), [("spec-FP", "finding", "classify")])
+    ok("spec: a ctl P ⊑ Q rustdl does not derive is clean",
+       S("z_points/ctl/double/0.0", {"classify": zj()}, zcls, lambda: True), [])
+    ok("spec: a ctl consequence from an inconsistent random part is not a spec-FP",
+       S("z_points/ctl/double/0.0", {"classify": zj(consistent=False)}, zcls,
+         lambda: False), [])
+    ok("spec: a ctl inconsistency the motif causes is a spec-FP",
+       sk(S("z_func/ctl/double/0.0", {"classify": zj(consistent=False)}, zcls,
+            lambda: True)), [("spec-FP", "finding", "classify")])
+    ok("spec: an uncertified ent miss is exposed",
+       sk(S("z_facet/ent/float/-0.0", {"classify": zj()}, zcls, lambda: True)),
+       [("spec-MISSED", "exposed", "classify")])
+    ok("spec: a certified ent miss is a finding",
+       sk(S("z_facet/ent/float/0.0", {"classify": zj(completeness_guaranteed=True)},
+            zcls, lambda: True)), [("spec-MISSED", "finding", "classify")])
+    ok("spec: an ent consequence derived is clean",
+       S("z_count/ent/double/0.0", {"classify": zj(unsatisfiable=[P])}, zcls,
+         lambda: True), [])
+    _kg = {"status": "ok", "json": {"consistent": True, "incomplete": False,
+                                    "relies_on_trusted_consistency": False, "dropped": {}}}
+    ok("spec: an ent inconsistency missed under the consistent gate is a finding",
+       sk(S("z_func/ent/double/0.0", {"consistent": _kg}, zcls, lambda: True)),
+       [("spec-MISSED", "finding", "consistent")])
+    _kr = {"status": "ok", "json": dict(_kg["json"], data_case_split_risk=True)}
+    ok("spec: ... and exposed under data_case_split_risk",
+       sk(S("z_func/ent/double/0.0", {"consistent": _kr}, zcls, lambda: True)),
+       [("spec-MISSED", "exposed", "consistent")])
+    _sat = {"status": "ok", "json": {"answers": {P: "unsat", Q: "sat"}}}
+    ok("spec: the sat arm is judged (a ctl P unsat there is a spec-FP)",
+       sk(S("z_count/ctl/double/0.0", {SAT_ARM: _sat}, zcls, lambda: True)),
+       [("spec-FP", "finding", SAT_ARM)])
+    _rz = {"status": "ok", "json": {"consistent": False}}
+    ok("spec: a realize-only inconsistency on a ctl KB motif is a spec-FP",
+       sk(S("z_disjprop/ctl/float/0.0", {"realize": _rz}, zcls, lambda: True)),
+       [("spec-FP", "finding", "realize")])
+    ok("spec: a realize JSON without `consistent` reads as consistent (no spec-FP)",
+       S("z_points/ctl/double/0.0", {"realize": {"status": "ok", "json": {"individuals": []}}},
+         zcls, lambda: True), [])
+    ok("spec: a --saturation-only miss is not scored",
+       S("z_facet/ent/float/0.0", {"satonly": zj()}, zcls, lambda: True), [])
+    ok("recheck: only an explicit consistent:false suppresses the spec-FP",
+       [recheck_counts(a) for a in (
+           {"status": "ok", "json": {"consistent": False}},
+           {"status": "ok", "json": {"consistent": True}},
+           {"status": "ok", "json": {}},
+           {"status": "ok", "json": {"consistent": None}},
+           {"status": "timeout"}, {"status": "fail", "json": {"consistent": False}})],
+       [False, True, True, True, True, True])
+    ok("spec: a classify JSON without `consistent` is not read as inconsistent",
+       spec_derived("P ⊑ Q", {"unsatisfiable": [], "direct_subsumptions": [],
+                              "equivalent_groups": []}, zcls), False)
+    ok("spec: an explicit consistent:false still entails everything",
+       spec_derived("P ⊑ Q", {"consistent": False}, zcls), True)
+    ok("spec: an arm that failed is not judged",
+       score_spec("z_points/ctl/double/0.0",
+                  {"classify": {"status": "fail", "json": {"consistent": False}}}, zcls,
+                  lambda: True), ([], set()))
+    # Ownership (#646 review): exact (arm, witness), peers consistent, KB only on ent.
+    _, jd = score_spec("z_points/ctl/double/0.0", {"classify": zj()}, zcls, lambda: True)
+    own = lambda f, motif="z_points/ctl/double/0.0", jdg=jd, pc=True: spec_owned(
+        f, jdg, motif, pc)
+    ok("own: the exact spec witness on a judged arm",
+       own({"arm": "classify", "witness": f"{P}|{Q}"}), True)
+    ok("own: not a P witness that is not the consequence (pair-FP C1|P, unsat Q)",
+       [own({"arm": "classify", "witness": f"{NS_GEN}C1|{P}"}),
+        own({"arm": "classify", "witness": Q})], [False, False])
+    ok("own: not an arm the spec did not judge",
+       own({"arm": "realize", "witness": f"{P}|{Q}"}), False)
+    ok("own: nothing when the peers call the KB inconsistent (case 31)",
+       own({"arm": "classify", "witness": f"{P}|{Q}"}, pc=False), False)
+    _, jk = score_spec("z_func/ctl/double/0.0", {"classify": zj(consistent=False)}, zcls,
+                       lambda: False)
+    ok("own: a ctl case's KB stays with the peers (a random-part inconsistency FP kept)",
+       own({"arm": "classify", "witness": "KB"}, "z_func/ctl/double/0.0", jk), False)
+    _, je = score_spec("z_func/ent/double/0.0", {"classify": zj(consistent=False)}, zcls,
+                       lambda: True)
+    ok("own: an ent KB motif's KB, peers consistent (double Functional with both zeros)",
+       own({"arm": "classify", "witness": "KB"}, "z_func/ent/double/0.0", je), True)
+    _sf = {"kind": "spec-FP", "tier": "finding", "witness": "P|Q", "arm": "classify"}
+    ok("a peer-disagree case with a spec finding is a finding",
+       bucket({"oracle": {"verdict": "peer-disagree"}, "arms": {}, "findings": [_sf],
+               "spec_findings": [_sf]}), "finding")
+    ok("a peer-disagree case without one keeps its verdict",
+       bucket({"oracle": {"verdict": "peer-disagree"}, "arms": {}, "findings": [],
+               "spec_findings": []}), "peer-disagree")
+    ok("detect sees a spec finding in a peer-disagree case",
+       sorted(differential({"x": {"oracle": {"verdict": "peer-disagree"}, "findings": [],
+                                  "spec_findings": []}},
+                           {"x": {"oracle": {"verdict": "peer-disagree"}, "findings": [_sf],
+                                  "spec_findings": [_sf]}})), ["x"])
+    ok("ZERO_SPLIT: a -0 value and a [0, 0] facet; not a +0 point, [0, 1] or a -0 bound",
+       [bool(ZERO_SPLIT.search(s)) for s in (
+           '"-0.0"^^xsd:double', 'xsd:minInclusive "0.0"^^xsd:float xsd:maxInclusive '
+           '"-0.0"^^xsd:float', '"0.0"^^xsd:double',
+           'xsd:minInclusive "0.0"^^xsd:float xsd:maxInclusive "1.0"^^xsd:float',
+           'xsd:minExclusive "-0.0"^^xsd:double xsd:maxInclusive "1.0"^^xsd:double',
+           'DataOneOf("-0.00"^^xsd:double)')],
+       [True, True, False, False, False, True])
+    # data_count (#363 after #647)
+    ok("c_ motif parsing: shape, variant, spec by form",
+       [zero_motif("c_unq_range/bool/ent"), zero_motif("c_xdt/abox/ctl"),
+        zero_motif("c_qdisj/q3/ent"), count_form("c_pigeon/-/ent")],
+       [("c_unq_range", "ent", "P unsat"), ("c_xdt", "ctl", "inconsistent"),
+        ("c_qdisj", "ent", "P unsat"), None])
+    _m = lambda kind, arm, w, tier="exposed": {"kind": kind, "tier": tier, "witness": w,
+                                               "arm": arm}
+    _r = {"findings": [_m("spec-MISSED", "classify", f"{P}|{Q}"),
+                       _m("spec-MISSED", "consistent", "KB"),
+                       _m("pair-MISSED", "classify", f"{NS_GEN}C1|{NS_GEN}C2"),
+                       _m("spec-FP", "classify", f"{P}|{Q}", "finding")]}
+    tag_known(_r, "c_pigeon/-/ent")
+    ok("known: a miss on the motif witness, on a listed arm, is tagged; an unlisted arm, "
+       "another witness and an FP are not",
+       [f.get("known") for f in _r["findings"]], ["#645", None, None, None])
+    _r2 = {"findings": [_m("spec-MISSED", "consistent", "KB"), _m("spec-MISSED", "classify", "KB")]}
+    tag_known(_r2, "c_unq_abox/bool/ent")
+    ok("known: c_unq_abox is residual on classify, not on consistent (#647 decides it)",
+       [f.get("known") for f in _r2["findings"]], [None, "#645"])
+    _r3 = {"findings": []}
+    tag_known(_r3, "c_unq_range/bool/ent")
+    ok("known: an untagged shape tags nothing", _r3["findings"], [])
+    _r4 = {"findings": [_m("sat-MISSED", "sat", NS_GEN + "C0"),
+                        _m("sat-FP", "sat", NS_GEN + "C1", "finding")]}
+    tag_known(_r4, "c_xdt/abox/ent")
+    ok("known: an inconsistency motif's per-class misses follow from it; its FPs do not",
+       [f.get("known") for f in _r4["findings"]], ["#650", None])
+    _r5 = {"findings": [_m("sat-MISSED", "sat", NS_GEN + "C0")]}
+    tag_known(_r5, "c_pigeon/-/ent")
+    ok("known: a TBox motif does not tag another class's miss",
+       [f.get("known") for f in _r5["findings"]], [None])
+    _r6 = {"findings": [_m("sat-MISSED", "sat", NS_GEN + "C0"), _m("spec-MISSED", "consistent", "KB")]}
+    tag_known(_r6, "c_xdt/abox/ctl")
+    ok("known: a ctl motif tags nothing, even an inconsistency shape's",
+       [f.get("known") for f in _r6["findings"]], [None, None])
+    _r7 = {"findings": [_m("consistency-MISSED", "classify", "KB"),
+                        _m("pair-MISSED", "classify", f"{P}|{NS_GEN}C3"),
+                        _m("unsat-MISSED", "classify", NS_GEN + "A")]}
+    tag_known(_r7, "c_r_indirect/neg/ent")
+    ok("known: a TBox motif tags motif-class witnesses only (not the KB, not P|C3)",
+       [f.get("known") for f in _r7["findings"]], [None, None, "#645"])
+    _kf = dict(_m("spec-MISSED", "classify", f"{P}|{Q}", "finding"), known="#650")
+    ok("bucket: a known-only case is `known`, never `finding`",
+       bucket({"oracle": {"verdict": "agree"}, "arms": {}, "findings": [_kf]}), "known")
+    ok("bucket: a real finding beside a known one stays a finding",
+       bucket({"oracle": {"verdict": "agree"}, "arms": {},
+               "findings": [_kf, _m("unsat-FP", "classify", NS_GEN + "C1", "finding")]}),
+       "finding")
+    ok("bucket: a peer-disagree case with only a known spec finding keeps its verdict",
+       bucket({"oracle": {"verdict": "peer-disagree"}, "arms": {}, "findings": [_kf],
+               "spec_findings": [_kf]}), "peer-disagree")
+    _, jc = score_spec("c_unq_range/bool/ctl", {"classify": zj()}, zcls, lambda: True)
+    ok("data_count never owns a peer-scored FP",
+       spec_owned({"kind": "unsat-FP", "arm": "classify", "witness": P}, jc,
+                  "c_unq_range/bool/ctl", True), False)
+    ok("label conflict: agreed peers contradicting the label (ent, P not unsat)",
+       [label_conflict("c_unq_range/bool/ent", {"consistent": True, "unsat": []}),
+        label_conflict("c_unq_range/bool/ent", {"consistent": True, "unsat": [P]}),
+        label_conflict("c_qdisj/q1/ctl", {"consistent": True}),
+        label_conflict("c_qdisj/q1/ent", {"consistent": True}),
+        label_conflict("c_qdisj/q1/ctl", {"consistent": False}),
+        label_conflict("c_pigeon/-/ctl", {"consistent": False})],
+       [True, False, False, True, False, False])
     print(f"run self-test: {'all ok' if not fails else f'{fails} FAILED'}")
     return 1 if fails else 0
 
@@ -881,6 +1571,9 @@ def main():
     p.add_argument("--out", required=True)
     p.add_argument("--tag", required=True)
     p.add_argument("--first", type=int)
+    p = sub.add_parser("retag")
+    p.add_argument("--out", required=True)
+    p.add_argument("--tag", required=True)
     p = sub.add_parser("resides")
     p.add_argument("--out", required=True)
     p.add_argument("--tag", required=True)
@@ -892,7 +1585,7 @@ def main():
     p.add_argument("--first", type=int)
     a = ap.parse_args()
     return {"gen": cmd_gen, "run": cmd_run, "report": cmd_report, "detect": cmd_detect,
-            "resides": cmd_resides}[a.cmd](a)
+            "resides": cmd_resides, "retag": cmd_retag}[a.cmd](a)
 
 
 if __name__ == "__main__":

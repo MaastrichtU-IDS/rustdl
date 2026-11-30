@@ -413,10 +413,12 @@ pub(crate) fn universal_role_ordinary(path: &str, role_level: bool) -> PyResult<
 
 /// #589: may the ontology at `path` need reasoning by cases over data values, which
 /// rustdl does not do? Set when some data range that is not a single value meets
-/// another range of its datatype without a seeded `⊑` into it (`C ⊑ ∃d.{1,2}` with
-/// `hasValue(d,1) ⊑ E` and `hasValue(d,2) ⊑ E` entails `C ⊑ E`, which is missed).
-/// Positive answers are sound; a negative answer or a missing entailment may be
-/// wrong. Parsed and converted, as `universal_role_ordinary`.
+/// another range of its datatype without a seeded `⊑` into it, on a data property
+/// where a split can matter (#589 D: a value not fixed to a literal with a negative
+/// read, a broadcast, a merge or counting; or a literal no told edge decides).
+/// `C ⊑ ∃d.{1,2}` with `hasValue(d,1) ⊑ E` and `hasValue(d,2) ⊑ E` entails `C ⊑ E`,
+/// which is missed. Positive answers are sound; a negative answer or a missing
+/// entailment may be wrong. Parsed and converted, as `universal_role_ordinary`.
 #[pyfunction]
 pub(crate) fn data_case_split_risk(path: &str) -> PyResult<bool> {
     let o = load::load_path(path)?;

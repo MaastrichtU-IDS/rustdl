@@ -2,7 +2,7 @@
 does not do (a data range is an atom to every engine), Python says so:
 `DataCaseSplitWarning`, `Classification.data_case_split_risk` (which voids
 `completeness_guaranteed`), the expression results' `data_case_split_risk`, and
-`rustdl._data_case_split_risk(path)`. The positive fixture entails `C ⊑ E`
+`rustdl.data_case_split_risk(path)` (public, like `universal_role_ordinary`). The positive fixture entails `C ⊑ E`
 (`C ⊑ ∃d.{1,2}`, `hasValue(d,1) ⊑ E`, `hasValue(d,2) ⊑ E`); the pure-EL gate would
 otherwise certify its closure complete. The control has only single values, so no
 split is needed."""
@@ -46,7 +46,7 @@ def _split_warnings(fn, *args, **kwargs):
 
 def test_a_split_risk_warns_and_voids_the_guarantee(tmp_path):
     path = _write(tmp_path, "pos.ofn", POSITIVE)
-    assert rustdl._data_case_split_risk(path) is True
+    assert rustdl.data_case_split_risk(path) is True
     c, ws = _split_warnings(rustdl.classify, path)
     assert len(ws) == 1, [str(w.message) for w in ws]
     assert str(ws[0].message).startswith("classify:")
@@ -69,7 +69,7 @@ def test_a_split_risk_warns_and_voids_the_guarantee(tmp_path):
 
 def test_single_values_are_silent(tmp_path):
     path = _write(tmp_path, "points.ofn", POINTS)
-    assert rustdl._data_case_split_risk(path) is False
+    assert rustdl.data_case_split_risk(path) is False
     c, ws = _split_warnings(rustdl.classify, path)
     assert not ws, [str(w.message) for w in ws]
     assert c.data_case_split_risk is False
@@ -125,3 +125,12 @@ def test_conversion_notes_carry_the_flag(tmp_path):
     dropped, uro, uro_for_roles, dcs = rustdl._conversion_notes(path)
     assert dropped == () and uro is False and uro_for_roles is False
     assert dcs is True
+
+
+def test_the_flag_is_public_like_universal_role_ordinary(tmp_path):
+    """`data_case_split_risk(path)` is exported (in `__all__`), on a flagged and an
+    unflagged fixture; the old private name is gone."""
+    assert "data_case_split_risk" in rustdl.__all__
+    assert not hasattr(rustdl, "_data_case_split_risk")
+    assert rustdl.data_case_split_risk(_write(tmp_path, "pos.ofn", POSITIVE)) is True
+    assert rustdl.data_case_split_risk(_write(tmp_path, "points.ofn", POINTS)) is False

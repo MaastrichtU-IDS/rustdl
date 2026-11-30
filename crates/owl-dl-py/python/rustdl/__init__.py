@@ -35,7 +35,7 @@ from rustdl._native import (
     class_expression_instances as _class_expression_instances_native,
     dropped_axioms as dropped_axioms,
     universal_role_ordinary as universal_role_ordinary,
-    data_case_split_risk as _data_case_split_risk,
+    data_case_split_risk as data_case_split_risk,
     conversion_notes as _conversion_notes_native,
     _take_conversion_notes as _take_conversion_notes,
     RustdlError as RustdlError,
@@ -1594,7 +1594,7 @@ class DataCaseSplitWarning(UserWarning):
     `C ⊑ E`, give no `C ⊑ E`. Positive answers are sound, but a negative answer
     ("satisfiable", "not subsumed", "not an instance", "consistent") or a missing
     entailment may be wrong. Not an `IncompleteQueryWarning`: nothing was cut.
-    `rustdl._data_case_split_risk(path)` reports the same fact (private for now), and
+    `rustdl.data_case_split_risk(path)` reports the same fact, and
     `Classification.data_case_split_risk` carries it for `classify` (voiding
     `completeness_guaranteed`). Emitted wherever `UniversalRoleWarning` is, with the
     same masking by a proved inconsistency."""
@@ -1740,6 +1740,7 @@ __all__ = [
     "DroppedAxiomsWarning",
     "dropped_axioms",
     "universal_role_ordinary",
+    "data_case_split_risk",
     "UniversalRoleWarning",
     "DataCaseSplitWarning",
     "RustdlError",

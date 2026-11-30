@@ -575,12 +575,12 @@ def universal_role_ordinary(path: str, role_level: bool = False) -> bool:
     functions warn on this flag."""
     ...
 
-def _data_case_split_risk(path: str) -> bool:
+def data_case_split_risk(path: str) -> bool:
     """True iff some data range in the ontology at `path` may need reasoning by
     cases over its values, which rustdl does not do (#589): a range that is not a
     single value meets another range of its datatype without a seeded subsumption
-    into it. Positive answers are sound; a negative answer or a missing entailment
-    may be wrong. Every path-taking query emits `DataCaseSplitWarning` when this
+    into it, on a data property where a split can matter. Positive answers are
+    sound; a negative answer or a missing entailment may be wrong. Every path-taking query emits `DataCaseSplitWarning` when this
     holds (the role-level functions too: the flag has no role-level form)."""
     ...
 

@@ -2215,6 +2215,15 @@ pub fn hyper_sat_seed_enabled() -> bool {
 /// `RUSTDL_CLASSIFY_SAME_TIER=0` (same-tier pairs then are never asked, wedge or no
 /// wedge). So "flag on AND `trusted_sat_refutations == 0`" is the claim, not "flag
 /// on".
+///
+/// **Cost with no budget.** The unsat probe's verification runs the main tableau, so an
+/// unbudgeted classify (the library's `classify`, or `--pair-timeout-ms 0
+/// --global-timeout-ms 0`) may not finish where the main tableau cannot decide what the
+/// wedge did. On galen it was still in one search at 600 s (depth near the 1,000,000
+/// cap, about 14,000 branch points a minute), where main without this change trusts the
+/// wedge and finishes in 11.5 s. Any budget bounds it: galen takes 146 s at the CLI
+/// default (5 ms per pair) and 30.3 s at a 30 s global deadline, both reading
+/// `incomplete`.
 #[must_use]
 pub fn classify_verify_refutations_enabled() -> bool {
     std::env::var_os("RUSTDL_CLASSIFY_VERIFY_REFUTATIONS").is_some_and(|v| v == "1")

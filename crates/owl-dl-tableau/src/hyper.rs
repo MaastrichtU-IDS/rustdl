@@ -13618,6 +13618,84 @@ mod tests {
         assert_eq!(st.partition_deadline_cuts, 0, "{st:?}");
     }
 
+    /// #570 coverage of the parked pushes (Fable review of #630): the reversed r-cycle
+    /// with `GEN_LAST` deferring the nominal generator, at the default order, but with
+    /// every generator at the root forced to park (`park_force`) inside the search. A
+    /// parked generator reaches `pending_gen` again through the leaf fallback, so its
+    /// priority must be recomputed there, or the deferred nominal generator fires last
+    /// and the old churn returns. The priority stored inside `parked` (the park push and
+    /// the re-test's `still.push`) only orders the re-tests: every way out of `parked`
+    /// recomputes it, so no test can tell those two sites apart.
+    #[test]
+    fn a_parked_nominal_generator_still_fires_first() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _last = GenLast::set(&[1]);
+            let clauses = reversed_r_cycle_clauses();
+            let mut eng = reversed_r_cycle_engine(&clauses).with_reseed_verify(true);
+            eng.nominal_gen_first = true;
+            eng.nominal_disj_wait = true;
+            eng.park_force = Some(HNode(0));
+            let r = eng.decide(64);
+            let _ = tx.send((r, eng.stats.clone()));
+        });
+        let (r, st) = rx
+            .recv_timeout(std::time::Duration::from_secs(60))
+            .expect("the decide ends");
+        assert!(st.gen_parked > 0, "the generators parked: {st:?}");
+        assert_eq!(r, HyperResult::Sat, "{st:?}");
+        assert_eq!(
+            (st.merge_churn_stops, st.refire_cap_stops),
+            (0, 0),
+            "{st:?}"
+        );
+    }
+
+    /// #570 coverage of the local closure extension: the nominal target reaches the
+    /// generator only through a per-pair extra clause (`B ⊑ ∃s⁻.W` in the base, `W ⊑
+    /// {a}` as the extra), so `gen_first` must extend the shared closure over the
+    /// extras. Without that the generator is ordinary, `GEN_LAST` defers it, and the
+    /// old churn returns.
+    #[test]
+    fn a_nominal_implied_by_an_extra_clause_fires_first() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _last = GenLast::set(&[1]);
+            let mut base = reversed_r_cycle_clauses();
+            let (role_s, class_w, nom_a) = (Role::Named(RoleId::new(1)), cls(5), cls(4));
+            base[1] = DlClause {
+                body: vec![Atom::Class(cls(1), X)],
+                head: vec![Atom::Exists(role_s.flip(), class_w, X)],
+            };
+            let extra = vec![DlClause {
+                body: vec![Atom::Class(class_w, X)],
+                head: vec![Atom::Class(nom_a, X)],
+            }];
+            let indexes = std::sync::Arc::new(build_clause_indexes(&base, None));
+            let pairs = std::sync::Arc::new(build_disjoint_pairs(&base));
+            let delta = build_clause_index_delta(base.len(), &extra, None);
+            let mut eng =
+                HyperEngine::new_with_prebuilt_extras(&base, &extra, cls(7), indexes, pairs, delta)
+                    .with_incremental_fixpoint()
+                    .with_double_blocking()
+                    .with_nominals(4, 3);
+            eng.merge_churn_guard = true;
+            eng.refire_bound = true;
+            eng.nominal_gen_first = true;
+            let r = eng.decide(64);
+            let _ = tx.send((r, eng.stats.clone()));
+        });
+        let (r, st) = rx
+            .recv_timeout(std::time::Duration::from_secs(60))
+            .expect("the decide ends");
+        assert_eq!(r, HyperResult::Sat, "{st:?}");
+        assert_eq!(
+            (st.merge_churn_stops, st.refire_cap_stops),
+            (0, 0),
+            "{st:?}"
+        );
+    }
+
     fn witness_chain_engine(clauses: &[DlClause], stall_stop: bool) -> HyperEngine<'_> {
         let mut eng = HyperEngine::new(clauses, cls(0))
             .with_incremental_fixpoint()

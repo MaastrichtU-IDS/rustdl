@@ -9522,8 +9522,9 @@ mod tests {
         );
     }
 
-    /// The shipped (FIFO) order on the same probe needs no re-fire bound: it churns
-    /// within one fixpoint, and the #564 per-fixpoint guard stops it.
+    /// The FIFO order (the shipped order before #570, which now fires nominal-target
+    /// generators first) on the same probe needs no re-fire bound: it churns within
+    /// one fixpoint, and the #564 per-fixpoint guard stops it.
     #[test]
     fn the_fifo_order_needs_no_refire_bound() {
         let (tx, rx) = std::sync::mpsc::channel();
@@ -13532,6 +13533,89 @@ mod tests {
                 head: vec![Atom::AtMost(role_s.flip(), None, n, X)],
             },
         ]
+    }
+
+    /// #570 at the default order (`nominal_gen_first`), deadline-free, on the
+    /// fixtures that pin the #620/#580 bounds under the old order: firing the
+    /// nominal-target generator first removes the churn and the stall outright. The
+    /// reversed r-cycle, even with `GEN_LAST` deferring the nominal generator, ends
+    /// `Sat` in a few passes with no stop of either kind, bound on or off; the
+    /// witness chain ends `Sat` with no stall stop although `a` collects its
+    /// witnesses. On worker threads under a timeout, so a regression to the old
+    /// churn fails here instead of hanging.
+    #[test]
+    fn nominal_first_removes_the_churn_and_the_stall() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut out = Vec::new();
+            for bound in [true, false] {
+                let _last = GenLast::set(&[1]);
+                let clauses = reversed_r_cycle_clauses();
+                let mut eng = reversed_r_cycle_engine(&clauses);
+                eng.nominal_gen_first = true;
+                eng.refire_bound = bound;
+                let r = eng.decide(64);
+                out.push((r, eng.stats.clone(), eng.nodes.len()));
+            }
+            let clauses = nominal_witness_chain_clauses(10);
+            let mut eng = witness_chain_engine(&clauses, true);
+            eng.nominal_gen_first = true;
+            let r = eng.decide(64);
+            out.push((r, eng.stats.clone(), eng.nodes.len()));
+            let _ = tx.send(out);
+        });
+        let out = rx
+            .recv_timeout(std::time::Duration::from_secs(60))
+            .expect("the default order ends on its own");
+        for (r, st, _) in &out[..2] {
+            assert_eq!(*r, HyperResult::Sat, "{st:?}");
+            assert_eq!(
+                (st.merge_churn_stops, st.refire_cap_stops),
+                (0, 0),
+                "{st:?}"
+            );
+            assert!(st.fixpoint_passes <= 5, "no re-fire loop: {st:?}");
+        }
+        let (r, st, nodes) = &out[2];
+        assert_eq!(*r, HyperResult::Sat, "{st:?}");
+        assert_eq!(
+            (st.partition_stall_stops, st.partition_deadline_cuts),
+            (0, 0),
+            "{st:?}"
+        );
+        assert!(*nodes <= 3 * 11, "the chain stays bounded: {nodes} nodes");
+    }
+
+    /// The witness chain with its nominal reaching the successor through a range
+    /// clause (`X ⊑ ∃s.W`, `s(x, y) → {a}(y)`), which #570's syntactic check on the
+    /// generator does not see: under the default order the ≤3 partition search
+    /// still stalls, and the #580 stop ends it. With the stop off it runs on (the
+    /// sabotage), so the stop stays pinned under `nominal_gen_first`.
+    #[test]
+    fn the_stall_stop_bounds_a_range_borne_nominal_under_the_default() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut clauses = nominal_witness_chain_clauses(3);
+            let (role_s, class_w, nom) = (Role::Named(RoleId::new(1)), cls(5), cls(10));
+            clauses[1] = DlClause {
+                body: vec![Atom::Class(cls(0), X)],
+                head: vec![Atom::Exists(role_s, class_w, X)],
+            };
+            clauses.push(DlClause {
+                body: vec![Atom::Role(role_s, X, 1)],
+                head: vec![Atom::Class(nom, 1)],
+            });
+            let mut eng = witness_chain_engine(&clauses, true);
+            eng.nominal_gen_first = true;
+            let r = eng.decide(64);
+            let _ = tx.send((r, eng.stats.clone()));
+        });
+        let (r, st) = rx
+            .recv_timeout(std::time::Duration::from_secs(60))
+            .expect("the stall stop ends the decide");
+        assert_eq!(r, HyperResult::Stalled, "{st:?}");
+        assert!(st.partition_stall_stops > 0, "{st:?}");
+        assert_eq!(st.partition_deadline_cuts, 0, "{st:?}");
     }
 
     fn witness_chain_engine(clauses: &[DlClause], stall_stop: bool) -> HyperEngine<'_> {

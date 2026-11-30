@@ -2158,15 +2158,18 @@ pub fn hyper_sat_seed_enabled() -> bool {
 
 /// `RUSTDL_CLASSIFY_VERIFY_REFUTATIONS` — **default OFF**, `=1` opts in.
 ///
-/// When ON, `classify` stops trusting the wedge's `Sat` verdict on ontologies
-/// OUTSIDE the fragment where that verdict is complete by construction, and
-/// falls through to the tableau instead. This closes issue #66, where
+/// When ON, `classify` stops trusting the wedge's `Sat` verdict on every fragment the
+/// wedge serves (everything but `PureEl`; `Horn` too since #584 item 1, see "What it
+/// covers" below), and falls through to the tableau instead. This closes issue #66, where
 /// `classify` omitted `Cap ⊑ VE` while `rustdl subclass` on the SAME binary
 /// proved it — the wedge is incomplete on that ALC pattern (`∀p.(A ⊔ ¬R)`
 /// with `A ⊑ V`, `V ⊑ R`, `Disjoint(Pizza, R)`) and `trust_sat` believed it.
 /// `incomplete` stayed `false` throughout, so a consumer could not tell; a
 /// migration tool diffing two hierarchies read the absences as real and
 /// reported ~46% spurious "lost" subsumptions.
+///
+/// The next two paragraphs record measurements from before #584, when the flag acted
+/// out of fragment only.
 ///
 /// **Not cheaper than `RUSTDL_HYPERTABLEAU_TRUST_SAT=0` in practice — measured,
 /// after an earlier draft of this comment claimed it was.** The gate is keyed on
@@ -2204,25 +2207,33 @@ pub fn hyper_sat_seed_enabled() -> bool {
 /// reach the pair loop is wrong too (Horn inputs with an `ABox` or inverse
 /// functionality do). The channels: the per-pair wedge `NotSubsumed` and the
 /// snapshot replay (withdrawn outright); the label-cache prunes of the tier walk and
-/// the defined-sup sweep (verified while `PruneVerifyGauge` pays: it stops after
-/// 131,072 verifications or 120 s at a low flip rate, and an unpaid prune stays
-/// trusted and counts in `trusted_sat_refutations`); the unsat probe's label `Sat`
+/// the defined-sup sweep (verified while `PruneVerifyGauge` pays: below its flip-rate
+/// floor, or past its verification and time budget, it verifies only on a decaying
+/// probe cadence, and an unpaid prune stays trusted and counts in
+/// `trusted_sat_refutations`); the unsat probe's label `Sat`
 /// (verified on the main tableau; a cut verification is a cut probe, so it reads
 /// `incomplete`), and the same-tier pass's candidates: a verified class nominates its
 /// supers from the main tableau model's root labels instead of the unverified wedge
-/// label. **Not covered:** the consistency wedge's `Sat` (completeness condition 8),
-/// and the structural skips of `RUSTDL_CLASSIFY_TABLEAU_LABELS=0` /
-/// `RUSTDL_CLASSIFY_SAME_TIER=0` (same-tier pairs then are never asked, wedge or no
-/// wedge). So "flag on AND `trusted_sat_refutations == 0`" is the claim, not "flag
-/// on".
+/// label. `PureEl` never reaches these paths (it returns on the saturation fast path),
+/// so its exemption is a guard, not a measured case. A deadline-free probe the node cap
+/// (`RUSTDL_MAX_NODES`) cuts reads `incomplete` (Fable review of #584: it was folded
+/// into "satisfiable" with nothing counted). **Not covered:** the consistency wedge's
+/// `Sat` (completeness condition 8); `RUSTDL_CLASSIFY_SAME_TIER=0` (same-tier pairs are
+/// then never asked, wedge or no wedge); `RUSTDL_CLASSIFY_TABLEAU_LABELS=0` (the
+/// same-tier pass then nominates from the wedge label, unverified and uncounted);
+/// `RUSTDL_UNSAT_PROBE_CUT_INCOMPLETE=0` (a node-cap cut of the unsat probe is then not
+/// marked); and a same-tier or sweep probe that errors, which reads "not subsumed"
+/// uncounted. So "flag on AND `trusted_sat_refutations == 0`", at default settings
+/// otherwise, is the claim, not "flag on".
 ///
 /// **Cost with no budget.** The unsat probe's verification runs the main tableau, so an
 /// unbudgeted classify (the library's `classify`, or `--pair-timeout-ms 0
 /// --global-timeout-ms 0`) may not finish where the main tableau cannot decide what the
-/// wedge did. On galen it was still in one search at 600 s (depth near the 1,000,000
-/// cap, about 14,000 branch points a minute), where main without this change trusts the
-/// wedge and finishes in 11.5 s. Any budget bounds it: galen takes 146 s at the CLI
-/// default (5 ms per pair) and 30.3 s at a 30 s global deadline, both reading
+/// wedge did (the same-tier and sweep passes keep their own 200 ms budget). On
+/// `ontologies/external/galen.ofn` it was still in one search at 600 s (depth near the
+/// 1,000,000 cap, about 14,000 branch points a minute), where main without this change
+/// trusts the wedge and finishes in 11.5 s. Any budget bounds it: that file takes 146 s
+/// at the CLI default (5 ms per pair) and 30.3 s at a 30 s global deadline, both reading
 /// `incomplete`.
 #[must_use]
 pub fn classify_verify_refutations_enabled() -> bool {

@@ -6533,12 +6533,13 @@ fn subsumes_via_tableau(
     // `Cap ⊑ VE` while `rustdl subclass` on the SAME binary proved it. When the
     // flag is on, withdraw the trust and let the pair fall through to the tableau.
     //
-    // #584 item 1: on every fragment but `PureEl` (which the saturator answers, so
-    // no wedge `Sat` reaches here). This used to read "only `OutOfFragment`", with
-    // `Horn` exempt on the premise "the Horn fixpoint carries `Horn`", which #124
-    // refuted; in practice the top-down callers pass a fresh `default()` stats whose
-    // fragment is `OutOfFragment`, so `Horn` was already verified here, and this
-    // states it.
+    // #584 item 1: on every fragment but `PureEl`. This used to read "only
+    // `OutOfFragment`", with `Horn` exempt on the premise "the Horn fixpoint carries
+    // `Horn`", which #124 refuted. Every caller passes a fresh `default()` stats whose
+    // fragment is `OutOfFragment`, and `PureEl` returns on the saturation fast path
+    // before any caller runs, so both forms of this gate behave the same: `Horn` was
+    // already verified here, and the `PureEl` arm is a guard no input takes (Fable
+    // review of #584; no sabotage can tell the two apart).
     let trust_sat = trust_sat
         && (!crate::classify_verify_refutations_enabled()
             || matches!(stats.fragment, FragmentClassification::PureEl));
@@ -6750,7 +6751,26 @@ fn subsumes_via_tableau(
     // tableau probe even when per_pair_timeout is None (global-only mode).
     match effective_deadline(global_deadline, per_pair_timeout) {
         None => {
-            let sat = match prepared.decide_classify(build) {
+            let sat = match prepared.decide_classify_raw(build) {
+                Ok(Some(sat)) => sat,
+                // #584 (Fable review): a deadline-free probe cut by the node cap
+                // (`RUSTDL_MAX_NODES`) is undecided, the sound "not subsumed", and is
+                // RECORDED like the budgeted arm's cut. `decide_classify` folded it
+                // into "satisfiable" with nothing counted, a silent miss that broke
+                // `RUSTDL_CLASSIFY_VERIFY_REFUTATIONS`'s "flag on and
+                // `trusted_sat_refutations == 0`" claim under `--pair-timeout-ms 0`.
+                Ok(None) => {
+                    stats.timed_out_pairs += 1;
+                    push_undecided_pair(stats, reported, sub, sup);
+                    record_fallthrough_outcome(
+                        stats,
+                        &prepared.stall_gauge,
+                        stall_fallthrough,
+                        stall_diverged,
+                        None,
+                    );
+                    return Ok(None);
+                }
                 // #462: a deadline-free `NoVerdict`: the pair is undecided (the sound
                 // "not subsumed"), counted apart from the depth-cap cut. It used to
                 // abort classify.
@@ -6767,7 +6787,7 @@ fn subsumes_via_tableau(
                     );
                     return Ok(None);
                 }
-                r => r?,
+                Err(e) => return Err(e),
             };
             stats.tableau_subsumption_calls += 1;
             let subsumed = !sat;

@@ -15,7 +15,14 @@
 //! - `PRUNE_WALK`: as `PRUNE` with `D ⊑ T`, so `E` is in an earlier tier and the tier
 //!   walk asks `(D, E)`: a label prune, which `verify_prunes` now verifies on `Horn`.
 //!
-//! Each runs deadline-free (`--pair-timeout-ms 0`), so no budget can cut it.
+//! - `NODE_CAP`: Fable's `cap4` (review of this change): `X ⊑ Y` through a deep `∀r` chain
+//!   over the `PRUNE` shape. Under `RUSTDL_MAX_NODES=5` the deadline-free tier-walk probe
+//!   is cut by the node cap, and the cut must read `incomplete` (it was folded into
+//!   "satisfiable" with nothing counted).
+//!
+//! Each runs with no per-pair budget (`--pair-timeout-ms 0`). The same-tier pass still
+//! asks its pairs at its own 200 ms budget; a cut there would read `incomplete` and fail
+//! the `classify` helper loudly, never pass silently.
 #![allow(clippy::unwrap_used)]
 #![allow(clippy::doc_markdown)]
 
@@ -45,6 +52,14 @@ const PRUNE_WALK: &str = "SubClassOf(:D ObjectIntersectionOf(ObjectSomeValuesFro
     ObjectSomeValuesFrom(:S :B)))\n\
     SubClassOf(ObjectSomeValuesFrom(:S ObjectIntersectionOf(:A :B)) :E)\n\
     Declaration(Class(:T)) SubClassOf(:D :T)\n";
+
+const NODE_CAP: &str = "Declaration(ObjectProperty(:r)) Declaration(Class(:T))\n\
+    Declaration(Class(:X)) Declaration(Class(:Y))\n\
+    DisjointClasses(:A :B)\nSubClassOf(:X :T)\n\
+    SubClassOf(ObjectIntersectionOf(:X ObjectAllValuesFrom(:r ObjectAllValuesFrom(:r \
+    ObjectAllValuesFrom(:r ObjectAllValuesFrom(:r ObjectAllValuesFrom(:r ObjectAllValuesFrom(:r \
+    ObjectUnionOf(ObjectAllValuesFrom(:S ObjectComplementOf(:A)) \
+    ObjectAllValuesFrom(:S ObjectComplementOf(:B)))))))))) :Y)\n";
 
 const NO_IF_BOUND: (&str, &str) = ("RUSTDL_CLASSIFY_WEDGE_IF_BOUND", "0");
 const VERIFY: (&str, &str) = ("RUSTDL_CLASSIFY_VERIFY_REFUTATIONS", "1");
@@ -81,13 +96,17 @@ fn run(args: &[&str], env: &[(&str, &str)]) -> std::process::Output {
     cmd.output().unwrap()
 }
 
-fn classify(f: &Fixture, env: &[(&str, &str)]) -> serde_json::Value {
+fn classify_any(f: &Fixture, env: &[(&str, &str)]) -> serde_json::Value {
     let out = run(
         &["classify", "--json", "--pair-timeout-ms", "0", f.path()],
         env,
     );
     assert!(out.status.success(), "{env:?}: {out:?}");
-    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
+fn classify(f: &Fixture, env: &[(&str, &str)]) -> serde_json::Value {
+    let v = classify_any(f, env);
     assert_eq!(v["incomplete"], false, "{env:?}: {v}");
     v
 }
@@ -133,6 +152,50 @@ fn the_flag_verifies_the_unsat_probe_on_horn() {
     );
     let v = classify(&f, &[NO_IF_BOUND, VERIFY]);
     assert!(unsat(&v, "C"), "the flag verifies the label Sat: {v}");
+    assert_eq!(v["trusted_sat_refutations"], 0, "nothing left trusted: {v}");
+}
+
+/// A verification the node cap cuts is a cut probe: the run reads `incomplete`,
+/// never a silent "satisfiable".
+#[test]
+fn a_cut_verification_reads_incomplete() {
+    let f = Fixture::new(UNSAT, "unsat-cut");
+    let v = classify_any(&f, &[NO_IF_BOUND, VERIFY, ("RUSTDL_MAX_NODES", "2")]);
+    assert_eq!(v["incomplete"], true, "{v}");
+}
+
+/// Prune verification is budgeted (`PruneVerifyGauge`). With no budget the prunes stay
+/// trusted, and are counted in `trusted_sat_refutations`, so the claim "flag on and
+/// nothing trusted" is not made; the pair is still found by the verified same-tier pass.
+#[test]
+fn unpaid_prunes_are_counted() {
+    let f = Fixture::new(PRUNE_WALK, "prune-unpaid");
+    let v = classify(
+        &f,
+        &[NO_IF_BOUND, VERIFY, ("RUSTDL_PRUNE_VERIFY_BUDGET_MS", "0")],
+    );
+    assert!(has_row(&v, "D", "E"), "{v}");
+    assert!(
+        v["trusted_sat_refutations"].as_u64().unwrap() > 0,
+        "an unpaid prune is counted: {v}"
+    );
+}
+
+/// A deadline-free tier-walk probe cut by the node cap reads `incomplete` (Fable's
+/// `cap4`; same-tier off, so only the tier walk asks `X ⊑ Y`). Before, the cut was
+/// folded into "satisfiable" with nothing counted: `X ⊑ Y` lost, `incomplete: false`,
+/// `trusted_sat_refutations: 0`.
+#[test]
+fn a_node_cap_cut_of_a_deadline_free_probe_reads_incomplete() {
+    let f = Fixture::new(NODE_CAP, "node-cap");
+    let env = [NO_IF_BOUND, VERIFY, ("RUSTDL_CLASSIFY_SAME_TIER", "0")];
+    let v = classify(&f, &env);
+    assert!(has_row(&v, "X", "Y"), "uncapped, it is found: {v}");
+    let mut capped = env.to_vec();
+    capped.push(("RUSTDL_MAX_NODES", "5"));
+    let v = classify_any(&f, &capped);
+    assert!(!has_row(&v, "X", "Y"), "precondition: the cap cuts it: {v}");
+    assert_eq!(v["incomplete"], true, "the cut is recorded: {v}");
 }
 
 #[test]

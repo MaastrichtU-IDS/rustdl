@@ -2,10 +2,10 @@
 does not do (a data range is an atom to every engine), Python says so:
 `DataCaseSplitWarning`, `Classification.data_case_split_risk` (which voids
 `completeness_guaranteed`), the expression results' `data_case_split_risk`, and
-`rustdl.data_case_split_risk(path)` (public, like `universal_role_ordinary`). The positive fixture entails `C ⊑ E`
-(`C ⊑ ∃d.{1,2}`, `hasValue(d,1) ⊑ E`, `hasValue(d,2) ⊑ E`); the pure-EL gate would
-otherwise certify its closure complete. The control has only single values, so no
-split is needed."""
+`rustdl.data_case_split_risk(path)` (public, like `universal_role_ordinary`). The
+positive fixture entails `C ⊑ E` (`C ⊑ ∃d.{1,2}`, `hasValue(d,1) ⊑ E`,
+`hasValue(d,2) ⊑ E`); the pure-EL gate would otherwise certify its closure complete.
+The control has only single values, so no split is needed."""
 import warnings
 
 import rustdl

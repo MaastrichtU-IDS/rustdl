@@ -575,13 +575,15 @@ def universal_role_ordinary(path: str, role_level: bool = False) -> bool:
     functions warn on this flag."""
     ...
 
-def _data_case_split_risk(path: str) -> bool:
-    """True iff some data range in the ontology at `path` may need reasoning by
-    cases over its values, which rustdl does not do (#589): a range that is not a
-    single value meets another range of its datatype without a seeded subsumption
-    into it. Positive answers are sound; a negative answer or a missing entailment
-    may be wrong. Every path-taking query emits `DataCaseSplitWarning` when this
-    holds (the role-level functions too: the flag has no role-level form)."""
+def data_case_split_risk(path: str) -> bool:
+    """True iff some data range in the ontology at `path` may need reasoning rustdl does
+    not do, so a negative answer or a missing entailment may be wrong; positive answers
+    are sound. For example (#589): a range that is not a single value meets another
+    range of its datatype without a seeded subsumption into it, on a data property where
+    a split can matter. It is also set for `DisjointDataProperties` over data roles
+    (#645) and for a plain, language-tagged or complement filter beside a qualified
+    count on one property (#651). Every path-taking query emits `DataCaseSplitWarning`
+    when this holds (the role-level functions too: the flag has no role-level form)."""
     ...
 
 def dropped_axioms(path: str) -> dict[str, int]:

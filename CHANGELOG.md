@@ -7,6 +7,7 @@ All notable changes to rustdl are documented here. Format is based on
 ## [Unreleased]
 
 ### Added
+- **Python: `rustdl.data_case_split_risk(path)` is public (#589).** It reports whether some data range may need reasoning by cases, the same flag every path-taking query warns on with `DataCaseSplitWarning`. It is exported like `universal_role_ordinary`; the private `rustdl._data_case_split_risk` it replaces is gone.
 - **Every surface says when a data range may need reasoning by cases (#589):
   `data_case_split_risk`.** Data ranges lower to atomic keys and no engine splits a key
   into its values, so `C ⊑ ∃d.{1,2}`, `hasValue(d,1) ⊑ E`, `hasValue(d,2) ⊑ E` missed

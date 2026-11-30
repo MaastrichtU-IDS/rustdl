@@ -188,7 +188,12 @@ _SELF_REPORTING = {
     "class_expression_instances_result",
 }
 # Path-taking functions that report, rather than answer a query.
-_REPORTS = {"dropped_axioms", "universal_role_ordinary", "render_manchester"}
+_REPORTS = {
+    "dropped_axioms",
+    "universal_role_ordinary",
+    "data_case_split_risk",
+    "render_manchester",
+}
 
 
 def test_every_path_taking_query_is_covered():

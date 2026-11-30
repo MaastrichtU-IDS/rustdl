@@ -4620,7 +4620,10 @@ fn seed_dkey_subsumptions(out: &mut InternalOntology) {
 /// The engines treat data keys as atoms, so an entailment that needs the value-level
 /// split (`∃d.{1,2}`, `hasValue(d,1) ⊑ E`, `hasValue(d,2) ⊑ E` ⟹ `∃d.{1,2} ⊑ E`) is
 /// missed, while the pure-EL gate would certify the closure complete. Every surface
-/// that reports `dropped` voids its completeness claim on it.
+/// that reports `dropped` voids its completeness claim on it. Since #589 D a key counts
+/// only on a property group where a split can matter (see `SplitRelevance`): a value not
+/// fixed to a literal with a negative read, a broadcast, a merge or counting, or a literal
+/// whose membership no told edge decides.
 #[must_use]
 pub fn data_case_split_risk(out: &InternalOntology) -> bool {
     out.dkey_split_risk_keys > 0 || disjoint_data_value_risk(out) || uncounted_filter_risk(out)
@@ -4909,13 +4912,13 @@ impl SplitKey<'_> {
                 p.iter().any(|v| a.contains(*v))
             }
             (K::Int(a), K::Dec(d)) | (K::Dec(d), K::Int(a)) => int_hull_meets(a, d),
-            // A fractional decimal is no integer. A whole one past `i64` is undecided
-            // (`decimal_as_int` gives `None`), so it counts as meeting, like every other
-            // undecided arm: `{1e20, 2e20}` against `nonNegativeInteger` needs the split
-            // (Fable review of #639, `pBa`).
-            (K::Int(a), K::DecPts(p)) | (K::DecPts(p), K::Int(a)) => p
-                .iter()
-                .any(|v| v.frac.is_empty() && decimal_as_int(v).is_none_or(|i| a.contains(i))),
+            // Exact since #641: a fractional decimal is no integer, a whole one is compared
+            // as an `i128`, and one past `i128` lies beyond every `i64` bound
+            // (`int_set_holds_decimal`). Before, a whole decimal past `i64` counted as
+            // meeting every integer key (Fable review of #639, `pBa`).
+            (K::Int(a), K::DecPts(p)) | (K::DecPts(p), K::Int(a)) => {
+                p.iter().any(|v| int_set_holds_decimal(a, v))
+            }
             (K::IntPts(a), K::IntPts(b)) => !a.is_disjoint(b),
             (K::IntPts(a), K::Dec(d)) | (K::Dec(d), K::IntPts(a)) => a
                 .iter()
@@ -4984,8 +4987,10 @@ fn float_range_holds_nothing(r: FloatRange, single: bool) -> bool {
 /// Every miss of #589 and its plan review needs such a pair: a key covered by others
 /// (`∃d.{1,2}`, `hasValue(d,1)`, `hasValue(d,2)`), a range narrowing a filler
 /// (`Range(d, ≥0)`, `∃d.(≤1)`), a boolean or string set against its points, float
-/// neighbours. Role-blind (two keys on unrelated properties count) and polarity-blind,
-/// so it over-flags; it never changes an answer, only the certificate.
+/// neighbours. The pair scans are role-blind and polarity-blind; [`SplitRelevance`]
+/// then keeps only the keys on a role component where a split can matter (#589 D), so a
+/// cover on another property, or ranges against asserted literals, no longer count. It
+/// still over-flags, and it never changes an answer, only the certificate.
 fn count_dkey_split_risks(
     out: &InternalOntology,
     seeded_from: usize,
@@ -5074,7 +5079,564 @@ fn count_dkey_split_risks(
         let space: Vec<(ClassId, K<'_>)> = bucket.iter().map(|(c, s)| (*c, K::Str(s))).collect();
         scan_text(&space, &told, &mut flagged);
     }
-    flagged.len()
+    if flagged.is_empty() {
+        return 0;
+    }
+    // D: keep only the flagged keys a split can matter for (`SplitRelevance`). A filter
+    // on the set above, so it never counts a key the scans did not.
+    let keys = split_key_index(b);
+    let relevance = SplitRelevance::build(out, seeded_from, &keys, &told);
+    flagged
+        .iter()
+        .filter(|k| relevance.counts(**k, &keys))
+        .count()
+}
+
+/// #589 D: the value spaces a key's values may lie in, one bit each. Two keys whose sets
+/// share no bit share no value.
+const SP_NUM: u16 = 1;
+const SP_FLOAT: u16 = 1 << 1;
+const SP_DOUBLE: u16 = 1 << 2;
+const SP_DATE: u16 = 1 << 3;
+const SP_DT: u16 = 1 << 4;
+const SP_TEXT: u16 = 1 << 5;
+const SP_LANG: u16 = 1 << 6;
+const SP_BOOL: u16 = 1 << 7;
+const SP_URI: u16 = 1 << 8;
+
+/// #589 D: every bucketed key, with its value spaces and its [`SplitKey`]. A key found in
+/// two buckets (not expected) gets every space and no `SplitKey`, so it reads as meeting
+/// everything, never as a point and never as empty: the safe reading on each use.
+type SplitKeyIndex<'a> = std::collections::HashMap<ClassId, (u16, Option<SplitKey<'a>>)>;
+
+fn split_key_index<'a>(b: &SplitBuckets<'a>) -> SplitKeyIndex<'a> {
+    use SplitKey as K;
+    let mut index: SplitKeyIndex<'a> = std::collections::HashMap::new();
+    let mut put = |c: ClassId, space: u16, key: K<'a>| {
+        index
+            .entry(c)
+            .and_modify(|e| *e = (u16::MAX, None))
+            .or_insert((space, Some(key)));
+    };
+    for (c, r) in b.int {
+        put(*c, SP_NUM, K::Int(r));
+    }
+    for (c, s) in b.int_oneof {
+        put(*c, SP_NUM, K::IntPts(s));
+    }
+    for (c, r) in b.dec {
+        put(*c, SP_NUM, K::Dec(r));
+    }
+    for (c, s) in b.dec_oneof {
+        put(*c, SP_NUM, K::DecPts(s));
+    }
+    for (c, r) in b.float {
+        put(*c, SP_FLOAT, K::Float(*r, true));
+    }
+    for (c, s) in b.float_oneof {
+        put(*c, SP_FLOAT, K::FloatPts(s));
+    }
+    for (c, r) in b.double {
+        put(*c, SP_DOUBLE, K::Float(*r, false));
+    }
+    for (c, s) in b.double_oneof {
+        put(*c, SP_DOUBLE, K::FloatPts(s));
+    }
+    for (c, r) in b.date {
+        put(*c, SP_DATE, K::Date(r));
+    }
+    for (c, s) in b.date_oneof {
+        put(*c, SP_DATE, K::DatePts(s));
+    }
+    for (c, r) in b.dt {
+        put(*c, SP_DT, K::Dt(r));
+    }
+    for (c, s) in b.dt_oneof {
+        put(*c, SP_DT, K::DtPts(s));
+    }
+    for (c, s) in b.str {
+        put(*c, SP_TEXT, K::Str(s));
+    }
+    // A bare `rdf:langString` joins the string space, as in the Step 1 text scan.
+    for (c, s) in b.lang {
+        let space = if matches!(s, LangSet::Top) {
+            SP_LANG | SP_TEXT
+        } else {
+            SP_LANG
+        };
+        put(*c, space, K::Lang(s));
+    }
+    for c in b.plain {
+        put(*c, SP_TEXT | SP_LANG, K::Plain);
+    }
+    for (c, s) in b.bool {
+        put(*c, SP_BOOL, K::Str(s));
+    }
+    for (c, s) in b.uri {
+        put(*c, SP_URI, K::Str(s));
+    }
+    index
+}
+
+/// #589 D: whether keys `a` and `b` may share a value. Unknown keys meet everything.
+fn index_may_meet(keys: &SplitKeyIndex<'_>, a: ClassId, b: ClassId) -> bool {
+    match (keys.get(&a), keys.get(&b)) {
+        (Some((sa, Some(ka))), Some((sb, Some(kb)))) => sa & sb != 0 && ka.may_meet(kb),
+        _ => true,
+    }
+}
+
+/// #589 D: what the polarity walk learns about one role. The flags are independent facts
+/// the relevance test combines, not a state, so they stay plain booleans.
+#[derive(Default, Clone)]
+#[allow(clippy::struct_excessive_bools)]
+struct SplitRoleFacts {
+    /// A data successor whose value is not one fixed literal: `∃`/`≥n` in positive NNF
+    /// polarity with anything but a single point key as its filler.
+    unpinned_generator: bool,
+    /// The point keys of successors pinned to one literal (`hasValue`, a data assertion).
+    pinned: Vec<ClassId>,
+    /// Keys read in negative NNF polarity: these can land in a label as `¬K`, and making
+    /// them true can break a model.
+    negative: Vec<ClassId>,
+    /// Keys a broadcast puts in every successor's label (a range, a positive `∀`, the
+    /// choice of a `≤n`).
+    broadcast_keys: Vec<ClassId>,
+    /// A range or positive-NNF `∀`, whatever its filler: a nominal filler collapses
+    /// successors without naming a key (`dkey_components`, 2026-07-30).
+    broadcast: bool,
+    /// Successors may be merged: functional, inverse-functional or a `≤n` in NNF.
+    merge: bool,
+    /// A generator whose filler names two keys or more.
+    multi_key: bool,
+    /// A generator of two successors or more (`≥n`, n ≥ 2): they need distinct values,
+    /// which the one-node argument above does not cover (#645). Read as relevant.
+    counting: bool,
+    /// The role occurs in an axiom the walk does not model (disjoint, transitive,
+    /// reflexive, `Self`, a role assertion): read as relevant.
+    unmodelled: bool,
+}
+
+impl SplitRoleFacts {
+    fn absorb(&mut self, o: &Self) {
+        self.unpinned_generator |= o.unpinned_generator;
+        self.pinned.extend_from_slice(&o.pinned);
+        self.negative.extend_from_slice(&o.negative);
+        self.broadcast_keys.extend_from_slice(&o.broadcast_keys);
+        self.broadcast |= o.broadcast;
+        self.merge |= o.merge;
+        self.multi_key |= o.multi_key;
+        self.counting |= o.counting;
+        self.unmodelled |= o.unmodelled;
+    }
+}
+
+/// #589 D: one step of the polarity walk. The walk is memoised on the whole visit, not
+/// on the concept alone: interning makes one `∃d.{1}` both a generator (positive) and a
+/// read (negative), and skipping the second visit would hide one of them.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct SplitVisit {
+    cid: ConceptId,
+    /// Negative NNF polarity.
+    neg: bool,
+    /// The role of the innermost restriction, range or `≤n` around this position.
+    role: Option<crate::ir::RoleId>,
+    /// A broadcast position on `role` (a range, a positive `∀`, a `≤n` filler).
+    broadcast: bool,
+}
+
+/// #589 D: which Step 1 keys a value-level split can matter for.
+///
+/// A data node's label is a set S of keys asserted and a set N refuted. The engines treat
+/// keys as atoms, so an answer is wrong only when an atom-level model holds a node with
+/// no value in `⋂S ∖ ⋃N` (or one that forces a key whose truth breaks the model). Three
+/// shapes, and what each needs on the node's role component:
+///
+/// - **cover** (`s_resid`): `⋂S ⊆ ⋃N`. Needs a key read in negative NNF polarity; a key
+///   read only positively is monotone, so making it true never breaks a model.
+/// - **joint emptiness** (`r_range_inter`, `{1,3}`/`{3,5}`/`{1,5}`): needs two positive
+///   keys on one node, through a broadcast, a merge or a two-key filler.
+/// - **single emptiness** (`em_*`): an empty key, counted wherever it is.
+///
+/// Counting (`≥3 d.{1,2}`: successors needing distinct values) is outside this argument,
+/// so a component with a `≥n` generator, n ≥ 2, is relevant whatever else it holds.
+///
+/// A node exists only through a generator. A node pinned to a literal `p` is safe when
+/// every key it meets has a told `p ⊑ K`; otherwise it counts. Components are an
+/// undirected union over the role hierarchy, never directed: a merge on an ancestor
+/// joins siblings' successors (Fable review of the D plan, `subread`, `supfun`).
+///
+/// A flagged key counts when it is empty, unanchored (reached outside any restriction,
+/// range or `≤n`), never seen by the walk at all (fail closed), or seen on a relevant
+/// component.
+struct SplitRelevance {
+    /// Per key, the role components (union-find roots) it occurs on.
+    occurs: std::collections::HashMap<ClassId, Vec<usize>>,
+    unanchored: std::collections::HashSet<ClassId>,
+    relevant: std::collections::HashSet<usize>,
+}
+
+/// #589 D: a pinned-point check larger than this many pairs reads as relevant.
+const SPLIT_PIN_PAIR_CAP: usize = 1 << 20;
+
+impl SplitRelevance {
+    fn counts(&self, k: ClassId, keys: &SplitKeyIndex<'_>) -> bool {
+        let empty = keys
+            .get(&k)
+            .is_none_or(|(_, s)| s.as_ref().is_none_or(SplitKey::is_empty));
+        empty
+            || self.unanchored.contains(&k)
+            || self
+                .occurs
+                .get(&k)
+                .is_none_or(|cs| cs.iter().any(|c| self.relevant.contains(c)))
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn build(
+        out: &InternalOntology,
+        seeded_from: usize,
+        keys: &SplitKeyIndex<'_>,
+        told: &ToldEdges,
+    ) -> Self {
+        use std::collections::{HashMap, HashSet};
+
+        use crate::locality::UnionFind;
+
+        let pool = &out.concepts;
+        let num_roles = out.vocabulary.num_roles();
+        let dkeys: HashSet<ClassId> = out
+            .vocabulary
+            .classes()
+            .filter(|(_, iri)| is_dkey_iri(iri))
+            .map(|(c, _)| c)
+            .collect();
+        let mut facts = vec![SplitRoleFacts::default(); num_roles];
+        let mut occurs_role: HashMap<ClassId, Vec<usize>> = HashMap::new();
+        let mut unanchored: HashSet<ClassId> = HashSet::new();
+        let mut uf = UnionFind::new(num_roles.max(1));
+        let ri = |r: Role| r.role_id().index() as usize;
+        let mut seen: HashSet<SplitVisit> = HashSet::new();
+        let mut stack: Vec<SplitVisit> = Vec::new();
+        let top = |cid: ConceptId, neg: bool| SplitVisit {
+            cid,
+            neg,
+            role: None,
+            broadcast: false,
+        };
+        let axioms = &out.axioms[..seeded_from.min(out.axioms.len())];
+        for ax in axioms {
+            match ax {
+                Axiom::SubClassOf { sub, sup } => {
+                    stack.push(top(*sub, true));
+                    stack.push(top(*sup, false));
+                }
+                Axiom::EquivalentClasses(cs) | Axiom::DisjointUnion { members: cs, .. } => {
+                    for &c in cs {
+                        stack.push(top(c, true));
+                        stack.push(top(c, false));
+                    }
+                }
+                Axiom::DisjointClasses(cs) => {
+                    for &c in cs {
+                        stack.push(top(c, true));
+                    }
+                }
+                Axiom::ClassAssertion { class, .. } => stack.push(top(*class, false)),
+                // `∃r.⊤ ⊑ F`: F applies to the subject, at positive polarity. A data
+                // domain can hide a generator (`DataPropertyDomain(:e ∃d.{1,2})`).
+                Axiom::ObjectPropertyDomain { domain, .. } => stack.push(top(*domain, false)),
+                Axiom::ObjectPropertyRange { role, range } => {
+                    facts[ri(*role)].broadcast = true;
+                    stack.push(SplitVisit {
+                        cid: *range,
+                        neg: false,
+                        role: Some(role.role_id()),
+                        broadcast: true,
+                    });
+                }
+                Axiom::SubObjectPropertyOf { sub, sup } => match sub {
+                    SubRolePath::Role(r) => uf.union(ri(*r), ri(*sup)),
+                    SubRolePath::Chain(parts) => {
+                        for p in parts {
+                            uf.union(ri(*p), ri(*sup));
+                        }
+                    }
+                },
+                Axiom::EquivalentObjectProperties(rs) => {
+                    for w in rs.windows(2) {
+                        uf.union(ri(w[0]), ri(w[1]));
+                    }
+                }
+                Axiom::InverseObjectProperties(p, q) => uf.union(ri(*p), ri(*q)),
+                Axiom::FunctionalRole(r) | Axiom::InverseFunctionalRole(r) => {
+                    facts[ri(*r)].merge = true;
+                }
+                Axiom::DisjointObjectProperties(rs) => {
+                    for r in rs {
+                        facts[ri(*r)].unmodelled = true;
+                    }
+                }
+                Axiom::TransitiveRole(r)
+                | Axiom::SymmetricRole(r)
+                | Axiom::AsymmetricRole(r)
+                | Axiom::ReflexiveRole(r)
+                | Axiom::IrreflexiveRole(r)
+                | Axiom::ObjectPropertyAssertion { role: r, .. }
+                | Axiom::NegativeObjectPropertyAssertion { role: r, .. } => {
+                    facts[ri(*r)].unmodelled = true;
+                }
+                Axiom::SameIndividual(_)
+                | Axiom::DifferentIndividuals(_)
+                | Axiom::DeclareClass(_)
+                | Axiom::DeclareObjectProperty(_)
+                | Axiom::DeclareNamedIndividual(_) => {}
+            }
+            if let Axiom::DisjointUnion { class, .. } = ax
+                && dkeys.contains(class)
+            {
+                unanchored.insert(*class);
+            }
+            while let Some(v) = stack.pop() {
+                if !seen.insert(v) {
+                    continue;
+                }
+                Self::step(
+                    pool,
+                    keys,
+                    &dkeys,
+                    v,
+                    &mut facts,
+                    &mut occurs_role,
+                    &mut unanchored,
+                    &mut stack,
+                );
+            }
+        }
+        // `owl:topDataProperty` is a super-property of every data property without a
+        // told edge: wherever it occurs, every role joins one component.
+        if let Some(t) = out
+            .vocabulary
+            .role_id(crate::top_bottom_roles::OWL_TOP_DATA_PROPERTY)
+        {
+            let t = t.index() as usize;
+            for r in 0..num_roles {
+                uf.union(r, t);
+            }
+        }
+        let mut comps: HashMap<usize, SplitRoleFacts> = HashMap::new();
+        for (r, f) in facts.iter().enumerate() {
+            comps.entry(uf.find(r)).or_default().absorb(f);
+        }
+        let relevant: HashSet<usize> = comps
+            .iter()
+            .filter(|(_, f)| Self::component_relevant(f, keys, told))
+            .map(|(c, _)| *c)
+            .collect();
+        let occurs = occurs_role
+            .into_iter()
+            .map(|(k, rs)| {
+                let mut cs: Vec<usize> = rs.into_iter().map(|r| uf.find(r)).collect();
+                cs.sort_unstable();
+                cs.dedup();
+                (k, cs)
+            })
+            .collect();
+        Self {
+            occurs,
+            unanchored,
+            relevant,
+        }
+    }
+
+    /// (a) an unpinned successor with a negative read, a broadcast (a positive broadcast key,
+    /// or any range or positive `∀`), a merge or a two-key filler; (b) a pinned literal meeting a negatively read or broadcast key with no
+    /// told edge into it; (c) an axiom the walk does not model, or counting.
+    fn component_relevant(f: &SplitRoleFacts, keys: &SplitKeyIndex<'_>, told: &ToldEdges) -> bool {
+        if f.unmodelled || f.counting {
+            return true;
+        }
+        // A positive key broadcast to every successor counts whatever produced it: a range,
+        // a positive `∀`, or `¬∃d.¬K` (a negative `∃` over a complement, which `broadcast`
+        // leaves unset because its filler is pure keys; Fable review of D, `notsome`).
+        if f.unpinned_generator
+            && (!f.negative.is_empty()
+                || !f.broadcast_keys.is_empty()
+                || f.broadcast
+                || f.merge
+                || f.multi_key)
+        {
+            return true;
+        }
+        if f.pinned.is_empty() {
+            return false;
+        }
+        let mut pins = f.pinned.clone();
+        pins.sort_unstable();
+        pins.dedup();
+        let mut read: Vec<ClassId> = f
+            .negative
+            .iter()
+            .chain(&f.broadcast_keys)
+            .copied()
+            .collect();
+        read.sort_unstable();
+        read.dedup();
+        if pins.len().saturating_mul(read.len()) > SPLIT_PIN_PAIR_CAP {
+            return true;
+        }
+        pins.iter().any(|&p| {
+            read.iter()
+                .any(|&k| p != k && index_may_meet(keys, p, k) && !told.contains(&(p, k)))
+        })
+    }
+
+    /// The point key a generator's filler pins its successor to, if any: the filler, in
+    /// NNF at the generator's polarity, is one positive key holding exactly one value
+    /// (`SplitKey::is_point`, so the zero range `[0, 0]` is not one, #640).
+    fn pinned_point(
+        pool: &ConceptPool,
+        keys: &SplitKeyIndex<'_>,
+        filler: ConceptId,
+        filler_neg: bool,
+    ) -> Option<ClassId> {
+        let atom = match (pool.get(filler), filler_neg) {
+            (ConceptExpr::Atomic(c), false) => *c,
+            (ConceptExpr::Not(i), true) => match pool.get(*i) {
+                ConceptExpr::Atomic(c) => *c,
+                _ => return None,
+            },
+            _ => return None,
+        };
+        matches!(keys.get(&atom), Some((_, Some(k))) if k.is_point()).then_some(atom)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn generator(
+        pool: &ConceptPool,
+        keys: &SplitKeyIndex<'_>,
+        dkeys: &std::collections::HashSet<ClassId>,
+        facts: &mut SplitRoleFacts,
+        filler: ConceptId,
+        filler_neg: bool,
+        one: bool,
+    ) {
+        match Self::pinned_point(pool, keys, filler, filler_neg) {
+            Some(p) if one => facts.pinned.push(p),
+            _ => facts.unpinned_generator = true,
+        }
+        let mut named = std::collections::HashSet::new();
+        collect_direct_dkeys(pool, filler, dkeys, &mut |c| {
+            named.insert(c);
+        });
+        if named.len() >= 2 {
+            facts.multi_key = true;
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn step(
+        pool: &ConceptPool,
+        keys: &SplitKeyIndex<'_>,
+        dkeys: &std::collections::HashSet<ClassId>,
+        v: SplitVisit,
+        facts: &mut [SplitRoleFacts],
+        occurs_role: &mut std::collections::HashMap<ClassId, Vec<usize>>,
+        unanchored: &mut std::collections::HashSet<ClassId>,
+        stack: &mut Vec<SplitVisit>,
+    ) {
+        let at = |cid: ConceptId, neg: bool, r: Role, broadcast: bool| SplitVisit {
+            cid,
+            neg,
+            role: Some(r.role_id()),
+            broadcast,
+        };
+        let ri = |r: Role| r.role_id().index() as usize;
+        match pool.get(v.cid) {
+            ConceptExpr::Atomic(c) if dkeys.contains(c) => match v.role {
+                None => {
+                    unanchored.insert(*c);
+                }
+                Some(r) => {
+                    let r = r.index() as usize;
+                    occurs_role.entry(*c).or_default().push(r);
+                    if v.neg {
+                        facts[r].negative.push(*c);
+                    } else if v.broadcast {
+                        facts[r].broadcast_keys.push(*c);
+                    }
+                }
+            },
+            ConceptExpr::Not(i) => stack.push(SplitVisit {
+                cid: *i,
+                neg: !v.neg,
+                ..v
+            }),
+            ConceptExpr::And(items) | ConceptExpr::Or(items) => {
+                for &i in items {
+                    stack.push(SplitVisit { cid: i, ..v });
+                }
+            }
+            // Positive: a generator. Negative: NNF `∀r.¬f`, which puts `¬f` on every
+            // successor: its keys are negative reads, recorded below. It counts as a
+            // broadcast only when `f` is something other than `⊤` or keys (which no data
+            // lowering produces), so the polarity check is not shadowed by it.
+            ConceptExpr::Some(r, f) => {
+                if v.neg {
+                    if !matches!(pool.get(*f), ConceptExpr::Top)
+                        && !filler_is_pure_dkey(pool, *f, dkeys)
+                    {
+                        facts[ri(*r)].broadcast = true;
+                    }
+                    stack.push(at(*f, true, *r, true));
+                } else {
+                    Self::generator(pool, keys, dkeys, &mut facts[ri(*r)], *f, false, true);
+                    stack.push(at(*f, false, *r, false));
+                }
+            }
+            // Positive: a broadcast. Negative: NNF `∃r.¬f`, a generator.
+            ConceptExpr::All(r, f) => {
+                if v.neg {
+                    Self::generator(pool, keys, dkeys, &mut facts[ri(*r)], *f, true, true);
+                    stack.push(at(*f, true, *r, false));
+                } else {
+                    facts[ri(*r)].broadcast = true;
+                    stack.push(at(*f, false, *r, true));
+                }
+            }
+            // Positive: `≥n`, a generator (pinned only for n ≤ 1). Negative: NNF
+            // `≤(n-1) r.f`, a merge whose choice puts `f` or `¬f` on every successor.
+            ConceptExpr::Min(n, r, f) => {
+                if v.neg {
+                    facts[ri(*r)].merge = true;
+                    stack.push(at(*f, true, *r, true));
+                    stack.push(at(*f, false, *r, true));
+                } else {
+                    facts[ri(*r)].counting |= *n >= 2;
+                    Self::generator(pool, keys, dkeys, &mut facts[ri(*r)], *f, false, *n <= 1);
+                    stack.push(at(*f, false, *r, false));
+                }
+            }
+            // Positive: `≤n`, a merge with the choice. Negative: NNF `≥(n+1) r.f`, a
+            // generator of at least one successor, never pinned.
+            ConceptExpr::Max(n, r, f) => {
+                if v.neg {
+                    facts[ri(*r)].counting |= *n >= 1;
+                    Self::generator(pool, keys, dkeys, &mut facts[ri(*r)], *f, false, false);
+                    stack.push(at(*f, false, *r, false));
+                } else {
+                    facts[ri(*r)].merge = true;
+                    stack.push(at(*f, true, *r, true));
+                    stack.push(at(*f, false, *r, true));
+                }
+            }
+            ConceptExpr::SelfRestriction(r) => facts[ri(*r)].unmodelled = true,
+            ConceptExpr::Atomic(_)
+            | ConceptExpr::Top
+            | ConceptExpr::Bot
+            | ConceptExpr::Nominal(_) => {}
+        }
+    }
 }
 
 /// #589: the keys of one value space and the seeded edges, as both scans read them.
@@ -5119,11 +5681,10 @@ type Hull<T> = (Option<T>, Option<T>);
 /// so 20,000 disjoint integer ranges no longer cost 20,000² comparisons (Fable review of
 /// #639).
 ///
-/// It flags every key the all-pairs scan flags, except in two corners where the skipped
-/// partner shares no value with the key: an empty partner (not indexed, and flagged
-/// itself), and an integer key against whole decimals past `i64` (`integer[0,5]` against
-/// `{1e20, 2e20}`), which `may_meet` calls undecided while the hulls are disjoint. It
-/// never flags a key the all-pairs scan does not. Pinned on seeded random spaces against
+/// It flags every key the all-pairs scan flags, except against an empty partner (not
+/// indexed, and flagged itself), which shares no value with the key. (A second corner,
+/// an integer key against whole decimals past `i64`, closed when that arm became exact
+/// with #641.) It never flags a key the all-pairs scan does not. Pinned on seeded random spaces against
 /// a reference all-pairs scan (`split_scan_differential`).
 fn scan_ordered<T: Ord + Clone>(
     space: SplitSpace<'_, '_>,
@@ -9542,6 +10103,150 @@ mod tests {
     }
 }
 
+#[cfg(test)]
+mod split_relevance_fails_closed {
+    #![allow(clippy::unwrap_used)]
+    use super::{
+        ClassId, SP_TEXT, SplitKey, SplitKeyIndex, SplitRelevance, SplitRoleFacts, ToldEdges,
+    };
+
+    /// Clause (b) on its own, independent of what seeding tells: a pinned literal meeting a
+    /// negatively read key makes the component relevant unless a told `p ⊑ K` decides it.
+    /// (Seeding decides every ORE-shaped literal today, so only `lg_top2` reaches (b)
+    /// end to end.)
+    #[test]
+    fn a_pinned_literal_needs_a_told_edge_into_a_read_key() {
+        let (p, k) = (ClassId::new(1), ClassId::new(2));
+        let mut keys: SplitKeyIndex<'_> = std::collections::HashMap::new();
+        keys.insert(p, (SP_TEXT, Some(SplitKey::Plain)));
+        keys.insert(k, (SP_TEXT, Some(SplitKey::Plain)));
+        let facts = SplitRoleFacts {
+            pinned: vec![p],
+            negative: vec![k],
+            ..SplitRoleFacts::default()
+        };
+        let mut told: ToldEdges = std::collections::HashSet::new();
+        assert!(SplitRelevance::component_relevant(&facts, &keys, &told));
+        told.insert((p, k));
+        assert!(!SplitRelevance::component_relevant(&facts, &keys, &told));
+        // The same through a broadcast key (a range) instead of a negative read.
+        let broadcast = SplitRoleFacts {
+            pinned: vec![p],
+            broadcast_keys: vec![k],
+            ..SplitRoleFacts::default()
+        };
+        told.clear();
+        assert!(SplitRelevance::component_relevant(&broadcast, &keys, &told));
+        told.insert((p, k));
+        assert!(!SplitRelevance::component_relevant(
+            &broadcast, &keys, &told
+        ));
+    }
+
+    /// A flagged key reached outside any restriction, range or domain (unanchored) counts
+    /// even when every component it occurs on is irrelevant. No data lowering produces one
+    /// today, so it is pinned here (Fable review of #648).
+    #[test]
+    fn an_unanchored_key_counts_on_an_irrelevant_component() {
+        let k = ClassId::new(9);
+        let mut keys: SplitKeyIndex<'_> = std::collections::HashMap::new();
+        keys.insert(k, (SP_TEXT, Some(SplitKey::Plain)));
+        let relevance = SplitRelevance {
+            occurs: std::iter::once((k, vec![0])).collect(),
+            unanchored: std::iter::once(k).collect(),
+            relevant: std::collections::HashSet::new(),
+        };
+        assert!(relevance.counts(k, &keys));
+    }
+
+    /// Clause (a)'s `broadcast` flag: a range or positive `∀` whose filler names no positive
+    /// key (a nominal collapses successors without naming one; `dkey_components`,
+    /// 2026-07-30). Every data broadcast with a positive key also lands in `broadcast_keys`,
+    /// so only this flag covers the keyless one.
+    #[test]
+    fn a_keyless_broadcast_makes_an_unpinned_successor_relevant() {
+        let keys: SplitKeyIndex<'_> = std::collections::HashMap::new();
+        let told: ToldEdges = std::collections::HashSet::new();
+        let facts = SplitRoleFacts {
+            unpinned_generator: true,
+            broadcast: true,
+            ..SplitRoleFacts::default()
+        };
+        assert!(SplitRelevance::component_relevant(&facts, &keys, &told));
+    }
+
+    /// Clause (a)'s two-key filler: no lowering produces one today (`DataIntersectionOf`
+    /// fillers are dropped), so it is pinned here. An unpinned successor alone is not
+    /// relevant; with a two-key filler it is.
+    #[test]
+    fn a_two_key_filler_makes_an_unpinned_successor_relevant() {
+        let keys: SplitKeyIndex<'_> = std::collections::HashMap::new();
+        let told: ToldEdges = std::collections::HashSet::new();
+        let alone = SplitRoleFacts {
+            unpinned_generator: true,
+            ..SplitRoleFacts::default()
+        };
+        assert!(!SplitRelevance::component_relevant(&alone, &keys, &told));
+        let multi = SplitRoleFacts {
+            multi_key: true,
+            ..alone
+        };
+        assert!(SplitRelevance::component_relevant(&multi, &keys, &told));
+    }
+
+    /// Past `SPLIT_PIN_PAIR_CAP` pinned-literal pairs the check reads as relevant without
+    /// looking. The pairs here share no value space, so below the cap they decide nothing.
+    #[test]
+    fn the_pin_pair_cap_reads_as_relevant() {
+        use super::{SP_NUM, SPLIT_PIN_PAIR_CAP};
+        let mut keys: SplitKeyIndex<'_> = std::collections::HashMap::new();
+        let side = 1 + SPLIT_PIN_PAIR_CAP.isqrt();
+        let id = |i: usize| ClassId::new(u32::try_from(i).unwrap());
+        for i in 0..side {
+            keys.insert(id(i), (SP_NUM, Some(SplitKey::Plain)));
+            keys.insert(id(side + i), (SP_TEXT, Some(SplitKey::Plain)));
+        }
+        let told: ToldEdges = std::collections::HashSet::new();
+        let small = SplitRoleFacts {
+            pinned: vec![id(0)],
+            negative: vec![id(side)],
+            ..SplitRoleFacts::default()
+        };
+        assert!(!SplitRelevance::component_relevant(&small, &keys, &told));
+        let big = SplitRoleFacts {
+            pinned: (0..side).map(id).collect(),
+            negative: (side..2 * side).map(id).collect(),
+            ..SplitRoleFacts::default()
+        };
+        assert!(SplitRelevance::component_relevant(&big, &keys, &told));
+    }
+
+    /// A flagged key the walk never saw counts; one seen only on an irrelevant component
+    /// does not. The first is the D plan's fail-closed backstop.
+    #[test]
+    fn an_unseen_key_counts_and_an_irrelevant_one_does_not() {
+        let k = ClassId::new(7);
+        let mut keys: SplitKeyIndex<'_> = std::collections::HashMap::new();
+        keys.insert(k, (SP_TEXT, Some(SplitKey::Plain)));
+        let unseen = SplitRelevance {
+            occurs: std::collections::HashMap::new(),
+            unanchored: std::collections::HashSet::new(),
+            relevant: std::collections::HashSet::new(),
+        };
+        assert!(unseen.counts(k, &keys));
+        let irrelevant = SplitRelevance {
+            occurs: std::iter::once((k, vec![0])).collect(),
+            ..unseen
+        };
+        assert!(!irrelevant.counts(k, &keys));
+        let relevant = SplitRelevance {
+            relevant: std::iter::once(0).collect(),
+            ..irrelevant
+        };
+        assert!(relevant.counts(k, &keys));
+    }
+}
+
 /// #589 (Fable delta review of #639): the indexed scans against a reference all-pairs
 /// scan, on seeded random value spaces, compared as flagged KEY sets (a file-level
 /// differential cannot show a key the index skipped while another key kept the file
@@ -9611,10 +10316,9 @@ mod split_scan_differential {
     }
 
     /// Index ⊆ all-pairs, and every key all-pairs flags but the index does not has only
-    /// partners whose hulls do not overlap its own: the two documented corners (an empty
-    /// partner, which is not indexed but is flagged itself, and a whole decimal past
-    /// `i64` that the integer arm calls undecided while the hulls are disjoint). Neither
-    /// shares a value with the key.
+    /// empty partners: the one documented corner (an empty partner is not indexed but is
+    /// flagged itself). Since #641 the integer arm is exact, so a whole decimal past `i64`
+    /// is no longer a second corner, and the check says so.
     fn check_ordered<T: Ord + Clone>(
         space: SplitSpace<'_, '_>,
         hull: fn(&SplitKey<'_>) -> Option<Hull<T>>,
@@ -9637,6 +10341,10 @@ mod split_scan_differential {
                         assert!(
                             hj.as_ref().is_none_or(|hj| !overlap(&hi, hj)),
                             "{what}: key {i} skipped with an overlapping partner {j}"
+                        );
+                        assert!(
+                            space[j].1.is_empty(),
+                            "{what}: key {i} skipped with a non-empty partner {j}"
                         );
                     }
                 }

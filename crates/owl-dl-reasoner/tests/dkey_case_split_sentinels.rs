@@ -2,9 +2,10 @@
 //!
 //! Each `#[ignore]`d test asserts `HermiT`'s answer on one shape that no engine gets right
 //! today, since data ranges are atomic keys. 20 of them need the value-level case split. The
-//! other four need something smaller, and their `#[ignore]` reasons say what: the three empty
-//! ranges need an emptiness check (`em_float`, `dec_empty`, `dbl_empty`), and
-//! `whole_decimals_past_i64` needs a subset edge for whole decimals past `i64` (#641).
+//! other three need something smaller, and their `#[ignore]` reasons say what: the empty
+//! ranges need an emptiness check (`em_float`, `dec_empty`, `dbl_empty`).
+//! `whole_decimals_past_i64` needed only a subset edge for whole decimals past `i64`; #641
+//! seeds it, so that test now runs as a regression test.
 //!
 //! The signal is asserted elsewhere: `dkey_case_split_signal.rs` checks that Step 1 (#639)
 //! flags each of these shapes by probe name (`data_case_split_risk`, so no completeness is

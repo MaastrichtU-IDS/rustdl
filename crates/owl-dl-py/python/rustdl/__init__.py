@@ -606,8 +606,9 @@ def diagnose(path):
     the consistency check of an all-classes-unsatisfiable ontology
     (`consistent` is not witnessed). Emits `TrustedConsistencyWarning` (#429)
     when `consistent` rests on the consistency wedge's model alone."""
-    consistent, roots, derived, incomplete, trusted = _diagnose_native(path)
+    consistent, roots, derived, incomplete, trusted, cd_unverified = _diagnose_native(path)
     _warn_if_trusted_wedge_consistency("diagnose", trusted)
+    _warn_if_complex_disjoint_unverified("diagnose", cd_unverified)
     if incomplete:
         _warnings.warn(
             "diagnose: a reasoner check gave up (node cap, RUSTDL_MAX_NODES): "

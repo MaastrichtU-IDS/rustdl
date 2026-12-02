@@ -9669,11 +9669,12 @@ fn is_class_satisfiable_keeping_inner(
     }
     let ((sat, cut, trusted, refused), prepared) =
         run_satisfiability_keeping(internal, move |pool| pool.atomic(class_id))?;
-    // #558: only when the `ABox` was dropped on the consistency wedge's `Sat`.
-    let deferred = if trusted {
-        prepared.consistency_wedge_gaps().1
+    // #558: only when the `ABox` was dropped on the consistency wedge's `Sat`
+    // (#613: the weaker tier's, counted, when the full tier was cut).
+    let (deferred, cd_unverified) = if trusted {
+        prepared.query_wedge_deferred_and_unverified()
     } else {
-        0
+        (0, 0)
     };
     Ok((
         sat,
@@ -9683,7 +9684,7 @@ fn is_class_satisfiable_keeping_inner(
             incomplete: cut,
             wedge_clauses_refused: refused,
             wedge_clauses_deferred: deferred,
-            complex_disjoint_unverified: 0,
+            complex_disjoint_unverified: cd_unverified,
             relies_on_trusted_consistency: trusted,
             consistency_undetermined: false,
             no_verdict: false,
@@ -9834,8 +9835,8 @@ pub(crate) fn is_consistent_internal_opt_deadline(
     let Some(f_deadline) = complex_disjoint::full_run_deadline(deadline) else {
         return Ok(w);
     };
-    match is_consistent_internal_with(full, Some(f_deadline), MainConsistencyRoute::default())? {
-        Some(false) => Ok(Some(false)),
+    match is_consistent_internal_with(full, Some(f_deadline), MainConsistencyRoute::default()) {
+        Ok(Some(false)) => Ok(Some(false)),
         _ => Ok(w),
     }
 }
@@ -10140,7 +10141,8 @@ fn consistent_two_tier(
         return Ok((consistent, stats));
     };
     let gaps = ConsistencyCache::build(&full).weaker_kb_gaps();
-    match is_consistent_internal_opt_deadline(full, Some(deadline))? {
+    // A full tier that fails (an internal limit) keeps the weaker answer, counted.
+    match is_consistent_internal_opt_deadline(full, Some(deadline)).unwrap_or(None) {
         Some(false) => Ok((
             false,
             QueryStats {
@@ -11076,11 +11078,11 @@ fn is_subclass_of_keeping_inner(
             let not_super = pool.not(super_concept);
             pool.and(vec![sub_concept, not_super])
         })?;
-    // #558: as in `is_class_satisfiable_keeping`.
-    let deferred = if trusted {
-        prepared.consistency_wedge_gaps().1
+    // #558, #613: as in `is_class_satisfiable_keeping`.
+    let (deferred, cd_unverified) = if trusted {
+        prepared.query_wedge_deferred_and_unverified()
     } else {
-        0
+        (0, 0)
     };
     Ok((
         !sat,
@@ -11090,7 +11092,7 @@ fn is_subclass_of_keeping_inner(
             incomplete: cut,
             wedge_clauses_refused: refused,
             wedge_clauses_deferred: deferred,
-            complex_disjoint_unverified: 0,
+            complex_disjoint_unverified: cd_unverified,
             relies_on_trusted_consistency: trusted,
             consistency_undetermined: false,
             no_verdict: false,
@@ -12131,6 +12133,14 @@ pub(crate) struct PreparedOntology {
     /// `None` otherwise (individual-free inputs pay nothing, classify
     /// byte-identical). Consumed by [`is_consistent_internal_full`].
     consistency: Option<ConsistencyCache>,
+    /// #613: the consistency wedge over the clause set WITHOUT #600's
+    /// complex-disjointness fallback, for the single queries' two-tier consistency
+    /// step ([`Self::query_consistency`]). `Some` iff `consistency` is, the mode was not
+    /// fixed by the caller, the flag is on and the ontology has a fallback site.
+    weak_consistency: Option<ConsistencyCache>,
+    /// #613: the single queries' consistency verdict is the weaker tier's wedge `Sat`
+    /// because the full tier was cut ([`Self::query_complex_disjoint_unverified`]).
+    query_cd_unverified: std::sync::atomic::AtomicBool,
     /// Per-classify accumulator for the main tableau's iterative-deepening
     /// adaptive shallow shutoff (`RUSTDL_TABLEAU_ITERATIVE_DEEPENING`, default
     /// OFF). Lives here rather than on [`HyperCache`] so it is scoped to one
@@ -12827,6 +12837,10 @@ impl PreparedOntology {
         let consistency =
             (wedges && wedge_consistency_enabled() && internal_has_individuals(&internal))
                 .then(|| ConsistencyCache::build(&internal));
+        let weak_consistency = consistency
+            .as_ref()
+            .and_then(|_| complex_disjoint::tiers(&internal))
+            .map(|(weak, _)| ConsistencyCache::build(&weak));
         let wedge_sat_skips_data_counting = consistency.is_some()
             && consistency_data_counting_verify_enabled()
             && pool_has_dkey_counting(
@@ -12926,6 +12940,8 @@ impl PreparedOntology {
             complex_qualifier_counting_classes,
             wedge_sat_skips_data_counting,
             consistency,
+            weak_consistency,
+            query_cd_unverified: std::sync::atomic::AtomicBool::new(false),
             tableau_id: TableauIdBudget::default(),
         }))
     }
@@ -13310,6 +13326,39 @@ impl PreparedOntology {
         deadline: Option<std::time::Instant>,
     ) -> Result<QueryConsistency, ReasonError> {
         use owl_dl_tableau::hyper::HyperResult;
+        if let Some(weak) = self.weak_consistency.as_ref()
+            && !self
+                .closure
+                .as_ref()
+                .is_some_and(saturation_says_inconsistent)
+            && !matches!(
+                self.abox_verdict(),
+                abox_check::AboxVerdict::Inconsistent { .. }
+            )
+        {
+            // #613: two tiers. The weaker clause set with the caller's budget gives
+            // main's verdict; its `Unsat` and its stall stand. Its `Sat` is
+            // re-decided on the full clause set under the full tier's own budget:
+            // `Unsat` there stands, `Sat` verifies it, and a cut keeps the weaker
+            // `Sat`, counted.
+            return Ok(match weak.decide(deadline) {
+                HyperResult::Unsat => QueryConsistency::Inconsistent,
+                HyperResult::Stalled => QueryConsistency::Undetermined,
+                HyperResult::Sat => {
+                    let full = complex_disjoint::full_run_deadline(None)
+                        .and_then(|d| self.consistency_wedge(Some(d)));
+                    match full {
+                        Some(HyperResult::Unsat) => QueryConsistency::Inconsistent,
+                        Some(HyperResult::Sat) => self.query_consistency_after_sat()?,
+                        _ => {
+                            self.query_cd_unverified
+                                .store(true, std::sync::atomic::Ordering::Relaxed);
+                            self.query_consistency_after_sat()?
+                        }
+                    }
+                }
+            });
+        }
         Ok(
             if self
                 .closure
@@ -13324,19 +13373,43 @@ impl PreparedOntology {
             } else {
                 match self.consistency_wedge(deadline) {
                     Some(HyperResult::Unsat) => QueryConsistency::Inconsistent,
-                    Some(HyperResult::Sat) if self.wedge_sat_skips_data_counting => {
-                        match self.verify_wedge_sat(None)? {
-                            (false, _) => QueryConsistency::Inconsistent,
-                            // The main tableau confirmed the wedge's model.
-                            (true, false) => QueryConsistency::Consistent { trusted: false },
-                            (true, true) => QueryConsistency::Undetermined,
-                        }
-                    }
-                    Some(HyperResult::Sat) => QueryConsistency::Consistent { trusted: true },
+                    Some(HyperResult::Sat) => self.query_consistency_after_sat()?,
                     Some(HyperResult::Stalled) | None => QueryConsistency::Undetermined,
                 }
             },
         )
+    }
+
+    /// The single queries' verdict after a consistency-wedge `Sat`: the #344
+    /// data-counting verification where it applies, else a trusted `consistent`.
+    fn query_consistency_after_sat(&self) -> Result<QueryConsistency, ReasonError> {
+        if !self.wedge_sat_skips_data_counting {
+            return Ok(QueryConsistency::Consistent { trusted: true });
+        }
+        Ok(match self.verify_wedge_sat(None)? {
+            (false, _) => QueryConsistency::Inconsistent,
+            // The main tableau confirmed the wedge's model.
+            (true, false) => QueryConsistency::Consistent { trusted: false },
+            (true, true) => QueryConsistency::Undetermined,
+        })
+    }
+
+    /// #613: when the single queries dropped the `ABox` on a trusted consistency-wedge
+    /// `Sat`, that wedge's deferral count and whether the `Sat` is the weaker tier's
+    /// (the full tier was cut): `(wedge_clauses_deferred, complex_disjoint_unverified)`.
+    pub(crate) fn query_wedge_deferred_and_unverified(&self) -> (usize, usize) {
+        if self
+            .query_cd_unverified
+            .load(std::sync::atomic::Ordering::Relaxed)
+        {
+            let weak = self
+                .weak_consistency
+                .as_ref()
+                .map_or(0, |c| c.weaker_kb_gaps().1);
+            (weak, 1)
+        } else {
+            (self.consistency_wedge_gaps().1, 0)
+        }
     }
 
     /// #369: the lazy consistency check of the query surfaces. Call it only after

@@ -230,7 +230,7 @@ caller's budgets) and then the full one under `RUSTDL_COMPLEX_DISJOINT_VERIFY_MS
 weaker run's verdict and is counted here (at least 1 when the full run did not finish). A miss, never
 a false positive; separate from `incomplete`, since no pair took a default beyond what the weaker run
 reports. 0 when the full run decided everything, the ontology has no fallback site, or the flag is
-off.
+off. 0 does not mean every complex member was verified: past `TRIGGERLESS_FALLBACK_CAP` (2 trigger-less fallbacks per clausification) the full tier defers the rest too, and `wedge_clauses_deferred` counts them.
 
 `consistency_wedge_clauses_refused` and `consistency_wedge_clauses_deferred` (#558, without a
 `schema_version` bump) = when `relies_on_trusted_consistency`, the consistency wedge's refused clauses

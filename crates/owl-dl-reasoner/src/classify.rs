@@ -833,7 +833,9 @@ pub struct ClassificationStats {
     /// or was skipped (budget 0). 0 when the ontology has no fallback site, the full
     /// run finished, or the flag is off (`RUSTDL_CLAUSIFY_COMPLEX_DISJOINT=0`, where
     /// `wedge_clauses_deferred` carries the signal). It does NOT set `incomplete`: no
-    /// pair took a default beyond what the weaker run reports.
+    /// pair took a default beyond what the weaker run reports. 0 does not mean every
+    /// complex member was verified: past `TRIGGERLESS_FALLBACK_CAP` the full tier
+    /// defers the rest too, and `wedge_clauses_deferred` counts them.
     pub complex_disjoint_unverified: usize,
     /// #354: individual equalities the KB forces that classify found and gave the
     /// classify wedge (`RUSTDL_CLASSIFY_DERIVED_SAME`).
@@ -4629,8 +4631,16 @@ pub(crate) fn classify_top_down_internal(
         w.stats.complex_disjoint_unverified = 1;
         return Ok(w);
     };
-    let f = classify_top_down_internal_capturing(&full, per_pair_timeout, Some(f_deadline), None)?;
-    Ok(merge_complex_disjoint_tiers(w, f))
+    // A full tier that fails (an internal limit) must not discard the weaker
+    // tier's answer: keep it, counted.
+    match classify_top_down_internal_capturing(&full, per_pair_timeout, Some(f_deadline), None) {
+        Ok(f) => Ok(merge_complex_disjoint_tiers(w, f)),
+        Err(_) => {
+            let mut w = w;
+            w.stats.complex_disjoint_unverified = w.stats.complex_disjoint_unverified.max(1);
+            Ok(w)
+        }
+    }
 }
 
 /// #613: whether a run left any verdict undecided (a cut pair or probe, a cut

@@ -267,6 +267,8 @@ pub(crate) struct ClassifyJson {
     /// missing (a miss, never a false positive). A SEPARATE field from `incomplete`: no
     /// pair took a default beyond what the weaker run reports. 0 on an ontology with no
     /// fallback site or when the full run decided. Added without a `schema_version` bump.
+    /// 0 does not mean every complex member was verified: past `TRIGGERLESS_FALLBACK_CAP`
+    /// the full tier defers the rest too, and `wedge_clauses_deferred` counts them.
     pub(crate) complex_disjoint_unverified: usize,
     /// #558: when `relies_on_trusted_consistency`, the clauses the CONSISTENCY
     /// wedge refuses and the deferral events of its clausifier (encodings it skipped;

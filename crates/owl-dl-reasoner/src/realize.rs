@@ -2097,33 +2097,36 @@ fn has_top_subclass_bot(internal: &InternalOntology) -> bool {
 /// See [`ReasonError`].
 pub fn realize_internal(internal: &InternalOntology) -> Result<Realization, ReasonError> {
     let Some((weak, full)) = crate::complex_disjoint::tiers(internal) else {
-        return realize_internal_one_tier(internal);
+        return realize_internal_one_tier(internal, None);
     };
     // #613: the weaker clause set first (main's realization). Its `Inconsistent` is a
     // witnessed clash, so it stands.
-    let w = realize_internal_one_tier(&weak)?;
-    if crate::complex_disjoint::full_run_deadline(None).is_none() {
-        return Ok(Realization {
-            complex_disjoint_unverified: 1,
-            ..w
-        });
-    }
-    // Then the full one. Its `Inconsistent` stands too; an uncut realization of it
-    // is the answer (its types include every type the weaker KB entails); a cut one
+    let w = realize_internal_one_tier(&weak, None)?;
+    let unverified = Realization {
+        complex_disjoint_unverified: 1,
+        ..w.clone()
+    };
+    let Some(deadline) = crate::complex_disjoint::full_run_deadline(None) else {
+        return Ok(unverified);
+    };
+    // Then the full one, under the full tier's budget as a whole-run deadline. Its
+    // `Inconsistent` stands too; an uncut realization of it is the answer (its types
+    // include every type the weaker KB entails); a cut one, or any other error,
     // keeps the weaker realization, counted.
-    let f = realize_internal_one_tier(&full)?;
-    if f.incomplete {
-        return Ok(Realization {
-            complex_disjoint_unverified: 1,
-            ..w
-        });
+    match realize_internal_one_tier(&full, Some(deadline)) {
+        Err(ReasonError::Inconsistent) => Err(ReasonError::Inconsistent),
+        Ok(f) if !f.incomplete => Ok(f),
+        Ok(_) | Err(_) => Ok(unverified),
     }
-    Ok(f)
 }
 
 /// [`realize_internal`] on one clause set (#613: one tier, or the only run when the
-/// ontology has no complex-disjointness fallback site).
-fn realize_internal_one_tier(internal: &InternalOntology) -> Result<Realization, ReasonError> {
+/// ontology has no complex-disjointness fallback site). `deadline` bounds the whole
+/// run (the full tier's budget); a run it cuts is `incomplete`.
+fn realize_internal_one_tier(
+    internal: &InternalOntology,
+    deadline: Option<std::time::Instant>,
+) -> Result<Realization, ReasonError> {
     // Inconsistency short-circuit. On an inconsistent ontology every individual
     // is vacuously an instance of every class, so the per-(individual, class)
     // `{a} ⊓ ¬C` probe loop below is both wrong to report as a meaningful
@@ -2155,7 +2158,7 @@ fn realize_internal_one_tier(internal: &InternalOntology) -> Result<Realization,
     if realize_saturation_eligible(internal) {
         return realize_via_saturation_internal(internal);
     }
-    realize_tableau_internal(internal)
+    realize_tableau_internal_until(internal, deadline)
 }
 
 /// #430: where realize's pseudo-model witness came from.
@@ -2221,9 +2224,30 @@ fn choose_witness(
 /// # Errors
 ///
 /// See [`ReasonError`].
+#[cfg(test)]
 pub(crate) fn realize_tableau_internal(
     internal: &InternalOntology,
 ) -> Result<Realization, ReasonError> {
+    realize_tableau_internal_until(internal, None)
+}
+
+/// #613: a realization the whole-run `deadline` cut: `incomplete`, and discarded by
+/// [`realize_internal`] for the weaker tier's.
+fn realize_cut() -> Realization {
+    Realization {
+        incomplete: true,
+        ..Realization::default()
+    }
+}
+
+/// [`realize_tableau_internal`] with a whole-run `deadline` (#613's full tier): the
+/// classification and every probe are bounded by it, and once it passes the run
+/// returns [`realize_cut`].
+fn realize_tableau_internal_until(
+    internal: &InternalOntology,
+    deadline: Option<std::time::Instant>,
+) -> Result<Realization, ReasonError> {
+    let expired = || deadline.is_some_and(|d| std::time::Instant::now() >= d);
     let pair_deadline_ms: Option<u64> = realize_pair_timeout_ms_from_env();
 
     // Use the top-down classifier — the same default as the public
@@ -2246,10 +2270,13 @@ pub(crate) fn realize_tableau_internal(
     let hierarchy = classify_top_down_internal_capturing(
         internal,
         pair_deadline_ms.map(std::time::Duration::from_millis),
-        None,
+        deadline,
         (pseudo_model_enabled() && crate::realize_witness_from_precheck_enabled())
             .then_some(&mut precheck_witness),
     )?;
+    if expired() {
+        return Ok(realize_cut());
+    }
     // #310: classify's inconsistency pre-check (saturator signal, `ABox` saturation,
     // the `ABox`-seeded wedge) proved the KB inconsistent; it then marks every class
     // unsat, so the probe loop below would realize nothing and report it complete.
@@ -2359,9 +2386,17 @@ pub(crate) fn realize_tableau_internal(
             // Any cut probe for this individual makes its type set possibly short.
             let mut cuts = RowCuts::default();
             for (class_idx, class_iri) in &satisfiable {
+                if expired() {
+                    cuts.cut = true;
+                    break;
+                }
                 let class_id = ClassId::new(u32::try_from(*class_idx).expect("class fits in u32"));
                 let pair_deadline = pair_deadline_ms
                     .map(|ms| std::time::Instant::now() + std::time::Duration::from_millis(ms));
+                let pair_deadline = match (pair_deadline, deadline) {
+                    (Some(p), Some(d)) => Some(p.min(d)),
+                    (p, d) => p.or(d),
+                };
                 let probe = instance_check_reporting(
                     &closure,
                     &prepared,
@@ -2395,6 +2430,9 @@ pub(crate) fn realize_tableau_internal(
         })
         .collect();
     let per_individual = per_individual?;
+    if expired() {
+        return Ok(realize_cut());
+    }
     // #388: the hierarchy can cut a pair or trust a wedge `Sat`, so a most-specific
     // set can list a superclass of another listed type. Check those pairs.
     let verdicts = if crate::realize_verify_direct_enabled() {

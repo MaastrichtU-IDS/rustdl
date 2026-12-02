@@ -3871,6 +3871,7 @@ fn run() -> Result<()> {
                 println!("# consistency: consistent{}", over_converted(&dropped));
             }
             note_trusted_wedge_consistency("diagnose", d.relies_on_trusted_consistency);
+            warn_if_complex_disjoint_unverified(d.complex_disjoint_unverified, "diagnose");
             if d.all_unsat.is_empty() {
                 if d.unsat_probes_cut > 0 {
                     println!(

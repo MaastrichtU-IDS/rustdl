@@ -75,7 +75,7 @@ weaker clause set first with the caller's budgets (main's answers and cost), the
 full one under `RUSTDL_COMPLEX_DISJOINT_VERIFY_MS` (default 30 000; `0` skips it).
 Positives from either tier are sound and stand; a negative (a trusted `Sat`) is
 taken from the full tier, and where that tier was cut the weaker verdict stands and is
-counted in `complex_disjoint_unverified`:
+counted in `complex_disjoint_unverified`. 0 does not mean every complex member was verified: past `TRIGGERLESS_FALLBACK_CAP` (2 trigger-less fallbacks per clausification) the full tier defers the rest too, and `wedge_clauses_deferred` counts them.
 - `classify`: per cut pair or probe of the full tier (at least 1 when it did not
   finish); the stats of the full tier are reported when it finished uncut, else the
   weaker tier's (so `wedge_clauses_deferred` then carries the deferrals);

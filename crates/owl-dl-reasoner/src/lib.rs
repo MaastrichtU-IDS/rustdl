@@ -11261,6 +11261,11 @@ fn lazy_light_oversized(internal: &InternalOntology) -> bool {
 pub(crate) struct LazyCheck {
     pub(crate) undetermined: bool,
     pub(crate) no_verdict: bool,
+    /// #613: the check took the KB as consistent on the weaker tier's wedge `Sat`
+    /// (the clause set without #600's complex-disjointness fallback) because the
+    /// full tier was cut or skipped. `undetermined` is set too: the full KB's
+    /// consistency was not decided, so a positive answer may be the vacuous one.
+    pub(crate) complex_disjoint_unverified: bool,
 }
 
 impl LazyCheck {
@@ -11370,13 +11375,30 @@ pub(crate) fn lazy_inconsistency_check_light(
     // `None`: the wedge turned off (`RUSTDL_WEDGE_CONSISTENCY=0`), or not built
     // because the ontology is over [`lazy_light_max_axioms`]: undetermined.
     let oversized = lazy_light_oversized(internal);
+    let mut cd_unverified = false;
     let (verdict, build_us) = if wedge_consistency_enabled() && !oversized {
-        let cache = ConsistencyCache::build(internal);
+        let tiers = complex_disjoint::tiers(internal);
+        let cache = ConsistencyCache::build(tiers.as_ref().map_or(internal, |(weak, _)| weak));
         let build_us = started.elapsed().as_micros();
         let ms = lazy_query_consistency_ms();
         let deadline =
             (ms > 0).then(|| std::time::Instant::now() + std::time::Duration::from_millis(ms));
-        (Some(cache.decide(deadline)), build_us)
+        let mut verdict = cache.decide(deadline);
+        // #613: two tiers, as in `settle_query_consistency`: the weaker tier's `Sat`
+        // is re-decided on the full clause set within the same budget; a cut keeps
+        // it, flagged.
+        if let Some((_, full)) = tiers
+            && verdict == HyperResult::Sat
+        {
+            let full_verdict = complex_disjoint::full_run_deadline(deadline)
+                .map(|d| ConsistencyCache::build(&full).decide(Some(d)));
+            match full_verdict {
+                Some(HyperResult::Unsat) => verdict = HyperResult::Unsat,
+                Some(HyperResult::Sat) => {}
+                _ => cd_unverified = true,
+            }
+        }
+        (Some(verdict), build_us)
     } else {
         (None, 0)
     };
@@ -11405,7 +11427,7 @@ pub(crate) fn lazy_inconsistency_check_light(
     let tail_verdict = tail.map(|t| t.verdict);
     let no_verdict = tail.is_some_and(|t| t.no_verdict);
     let inconsistent = verdict == Some(HyperResult::Unsat) || tail_verdict == Some(Some(false));
-    let undetermined = (stalled && tail_verdict != Some(Some(true))) || no_verdict;
+    let undetermined = (stalled && tail_verdict != Some(Some(true))) || no_verdict || cd_unverified;
     if report {
         eprintln!(
             "lazy consistency (#369): surface={surface} verdict={verdict:?} tail={tail_verdict:?} \
@@ -11422,6 +11444,7 @@ pub(crate) fn lazy_inconsistency_check_light(
     Ok(LazyCheck {
         undetermined,
         no_verdict,
+        complex_disjoint_unverified: cd_unverified,
     })
 }
 
@@ -13345,7 +13368,8 @@ impl PreparedOntology {
                 HyperResult::Unsat => QueryConsistency::Inconsistent,
                 HyperResult::Stalled => QueryConsistency::Undetermined,
                 HyperResult::Sat => {
-                    let full = complex_disjoint::full_run_deadline(None)
+                    // The full tier's budget, capped by the caller's (#613 review).
+                    let full = complex_disjoint::full_run_deadline(deadline)
                         .and_then(|d| self.consistency_wedge(Some(d)));
                     match full {
                         Some(HyperResult::Unsat) => QueryConsistency::Inconsistent,
@@ -13546,10 +13570,18 @@ impl PreparedOntology {
         // defensive in production (a verify stall needs the seeded wedge, so `no_seed`
         // is false; a tail stall leaves `tail.is_some()`), but load-bearing for the
         // seeded no-seed arms of `the_lazy_check_caches_keep_the_no_verdict_flag`.
+        // #613: a `consistent` that is the weaker tier's wedge `Sat` (the full tier
+        // was cut) leaves the full KB's consistency undetermined.
+        let cd_unverified = !inherited
+            && matches!(verdict, QueryConsistency::Consistent { .. })
+            && self
+                .query_cd_unverified
+                .load(std::sync::atomic::Ordering::Relaxed);
         let undetermined = (verdict == QueryConsistency::Undetermined
             && (!no_seed || tail.is_some())
             && tail_verdict != Some(Some(true)))
-            || no_verdict;
+            || no_verdict
+            || cd_unverified;
         if mode == LazyConsistencyMode::Report || std::env::var_os("RUSTDL_TRACE").is_some() {
             eprintln!(
                 "lazy consistency (#369): surface={surface} verdict={verdict:?} tail={tail_verdict:?} \
@@ -13569,6 +13601,7 @@ impl PreparedOntology {
         Ok(LazyCheck {
             undetermined,
             no_verdict,
+            complex_disjoint_unverified: cd_unverified,
         })
     }
 

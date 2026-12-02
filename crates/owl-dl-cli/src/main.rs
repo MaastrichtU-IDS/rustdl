@@ -2913,6 +2913,10 @@ fn run() -> Result<()> {
                     );
                 }
                 undetermined = flags.consistency_undetermined;
+                warn_if_complex_disjoint_unverified(
+                    usize::from(flags.complex_disjoint_unverified),
+                    "instance",
+                );
                 instance_no_verdict = flags.no_verdict;
                 verdict
             };
@@ -2959,6 +2963,10 @@ fn run() -> Result<()> {
                 );
             }
             warn_consistency_undetermined("instances", flags.consistency_undetermined);
+            warn_if_complex_disjoint_unverified(
+                usize::from(flags.complex_disjoint_unverified),
+                "instances",
+            );
             exit_if_no_verdict(flags.no_verdict);
         }
         Command::SatExpr { file, ce, json } => {
@@ -3007,6 +3015,7 @@ fn run() -> Result<()> {
             );
             note_trusted_consistency_flag(v.relies_on_trusted_consistency());
             warn_consistency_undetermined("sat-expr", v.consistency_undetermined());
+            warn_if_complex_disjoint_unverified(v.complex_disjoint_unverified(), "sat-expr");
             // #493: the lazy check's own probe stalled; the answer stands.
             exit_if_no_verdict(v.no_verdict());
         }
@@ -3053,6 +3062,7 @@ fn run() -> Result<()> {
             println!("{}", if v.holds() { "yes" } else { "no" });
             note_trusted_consistency_flag(v.relies_on_trusted_consistency());
             warn_consistency_undetermined("subclass-expr", v.consistency_undetermined());
+            warn_if_complex_disjoint_unverified(v.complex_disjoint_unverified(), "subclass-expr");
             // #493: as in `sat-expr`.
             exit_if_no_verdict(v.no_verdict());
         }
@@ -3103,6 +3113,10 @@ fn run() -> Result<()> {
                 );
             }
             warn_consistency_undetermined("instances-expr", r.consistency_undetermined());
+            warn_if_complex_disjoint_unverified(
+                usize::from(r.complex_disjoint_unverified()),
+                "instances-expr",
+            );
             exit_if_no_verdict(r.no_verdict());
         }
         Command::Realize {

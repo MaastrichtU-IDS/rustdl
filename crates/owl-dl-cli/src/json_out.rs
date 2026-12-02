@@ -653,6 +653,11 @@ pub(crate) struct SatExprJson {
     /// wrong `Sat` there could only make the answer a miss, never a false
     /// positive. Separate from `incomplete`; not a give-up.
     pub(crate) relies_on_trusted_consistency: bool,
+    /// #613: the answer rests on the clause set without #600's complex-disjointness
+    /// fallback, because the run with it was cut or skipped (the `ABox` was dropped
+    /// on the weaker tier's consistency `Sat`, or the lazy consistency check took
+    /// it). A miss signal, not a give-up. Added without a `schema_version` bump.
+    pub(crate) complex_disjoint_unverified: usize,
     /// #369: a positive answer whose KB consistency stayed undetermined (the
     /// consistency wedge stalled or ran past `RUSTDL_QUERY_LAZY_CONSISTENCY_MS`;
     /// on a KB with no individual, #457's bounded main-tableau check ran past
@@ -712,6 +717,11 @@ pub(crate) struct SubclassExprJson {
     /// wrong `Sat` there could only make the answer a miss, never a false
     /// positive. Separate from `incomplete`; not a give-up.
     pub(crate) relies_on_trusted_consistency: bool,
+    /// #613: the answer rests on the clause set without #600's complex-disjointness
+    /// fallback, because the run with it was cut or skipped (the `ABox` was dropped
+    /// on the weaker tier's consistency `Sat`, or the lazy consistency check took
+    /// it). A miss signal, not a give-up. Added without a `schema_version` bump.
+    pub(crate) complex_disjoint_unverified: usize,
     /// #369: a positive answer whose KB consistency stayed undetermined (the
     /// consistency wedge stalled or ran past `RUSTDL_QUERY_LAZY_CONSISTENCY_MS`;
     /// on a KB with no individual, #457's bounded main-tableau check ran past
@@ -757,6 +767,11 @@ pub(crate) struct InstancesExprJson {
     /// (Before package 2 this was also `true` whenever the ontology was not pure
     /// EL.)
     pub(crate) incomplete: bool,
+    /// #613: the answer rests on the clause set without #600's complex-disjointness
+    /// fallback, because the run with it was cut or skipped (the `ABox` was dropped
+    /// on the weaker tier's consistency `Sat`, or the lazy consistency check took
+    /// it). A miss signal, not a give-up. Added without a `schema_version` bump.
+    pub(crate) complex_disjoint_unverified: bool,
     /// #574: at least one cut instance probe hit the tableau's decision-depth limit
     /// (`CeInstances::depth_capped`), where a larger `RUSTDL_REALIZE_PAIR_TIMEOUT_MS` or
     /// node cap does not help and the deadline-free probe (`=0`) may. Implies
@@ -805,6 +820,7 @@ pub(crate) fn build_sat_expr_json(v: &owl_dl_reasoner::CeVerdict) -> SatExprJson
         incomplete: v.incomplete(),
         completeness_guaranteed: v.completeness_guaranteed(),
         relies_on_trusted_consistency: v.relies_on_trusted_consistency(),
+        complex_disjoint_unverified: v.complex_disjoint_unverified(),
         consistency_undetermined: v.consistency_undetermined(),
         no_verdict: v.no_verdict(),
         satisfiable: v.holds(),
@@ -820,6 +836,7 @@ pub(crate) fn build_subclass_expr_json(v: &owl_dl_reasoner::CeVerdict) -> Subcla
         incomplete: v.incomplete(),
         completeness_guaranteed: v.completeness_guaranteed(),
         relies_on_trusted_consistency: v.relies_on_trusted_consistency(),
+        complex_disjoint_unverified: v.complex_disjoint_unverified(),
         consistency_undetermined: v.consistency_undetermined(),
         no_verdict: v.no_verdict(),
         entailed: v.holds(),
@@ -835,6 +852,7 @@ pub(crate) fn build_instances_expr_json(r: &owl_dl_reasoner::CeInstances) -> Ins
         universal_role_ordinary: r.universal_role_ordinary(),
         data_case_split_risk: r.data_case_split_risk(),
         incomplete: r.incomplete(),
+        complex_disjoint_unverified: r.complex_disjoint_unverified(),
         depth_capped: r.depth_capped(),
         completeness_guaranteed: r.completeness_guaranteed(),
         consistency_undetermined: r.consistency_undetermined(),

@@ -31,9 +31,20 @@ pub struct CeVerdict {
     dropped: DroppedAxioms,
     universal_role_ordinary: bool,
     data_case_split_risk: bool,
+    complex_disjoint_unverified: usize,
 }
 
 impl CeVerdict {
+    /// #613: the answer rests on the clause set without #600's complex-disjointness
+    /// fallback, because the run with it was cut or skipped: the `ABox` was dropped
+    /// on the weaker tier's consistency `Sat`, or the lazy consistency check took
+    /// that `Sat` (then [`Self::consistency_undetermined`] is set too). See
+    /// [`QueryStats::complex_disjoint_unverified`].
+    #[must_use]
+    pub fn complex_disjoint_unverified(&self) -> usize {
+        self.complex_disjoint_unverified
+    }
+
     /// #462: the deadline-free probe ended in `NoVerdict`, an internal limit (likely a
     /// reasoner bug, #449). [`Self::holds`] is then the sound direction ("satisfiable" /
     /// "not entailed") and [`Self::incomplete`] is set too.
@@ -53,6 +64,7 @@ impl CeVerdict {
             dropped,
             universal_role_ordinary,
             data_case_split_risk,
+            complex_disjoint_unverified: 0,
         }
     }
 
@@ -150,9 +162,16 @@ pub struct CeInstances {
     dropped: DroppedAxioms,
     universal_role_ordinary: bool,
     data_case_split_risk: bool,
+    complex_disjoint_unverified: bool,
 }
 
 impl CeInstances {
+    /// #613: see [`crate::InstanceFlags::complex_disjoint_unverified`].
+    #[must_use]
+    pub fn complex_disjoint_unverified(&self) -> bool {
+        self.complex_disjoint_unverified
+    }
+
     /// The individuals provably in the queried class expression.
     #[must_use]
     pub fn individuals(&self) -> &[String] {
@@ -402,6 +421,8 @@ pub fn class_expression_satisfiable<A: ForIRI>(
         dropped,
         universal_role_ordinary: stats.universal_role_ordinary,
         data_case_split_risk: stats.data_case_split_risk,
+        complex_disjoint_unverified: stats.complex_disjoint_unverified
+            + usize::from(lazy.complex_disjoint_unverified),
     })
 }
 
@@ -457,6 +478,8 @@ pub fn class_expression_entailed_subclass<A: ForIRI>(
         dropped,
         universal_role_ordinary: stats.universal_role_ordinary,
         data_case_split_risk: stats.data_case_split_risk,
+        complex_disjoint_unverified: stats.complex_disjoint_unverified
+            + usize::from(lazy.complex_disjoint_unverified),
     })
 }
 
@@ -505,6 +528,7 @@ pub fn class_expression_instances<A: ForIRI>(
         dropped: internal.dropped.clone(),
         universal_role_ordinary: uro,
         data_case_split_risk: dcs,
+        complex_disjoint_unverified: flags.complex_disjoint_unverified,
     })
 }
 

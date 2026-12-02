@@ -254,6 +254,10 @@ pub struct InstanceFlags {
     /// in the answer was cut. A KB found inconsistent is
     /// `Err(ReasonError::Inconsistent)` instead.
     pub consistency_undetermined: bool,
+    /// #613: with `consistency_undetermined`, the lazy check took the KB as consistent
+    /// on the weaker tier's wedge `Sat` (the clause set without #600's
+    /// complex-disjointness fallback) because the full tier was cut or skipped.
+    pub complex_disjoint_unverified: bool,
     /// #493: a probe ended in `NoVerdict` as an internal limit, likely a reasoner bug
     /// (#449): a probe with no deadline (`RUSTDL_REALIZE_PAIR_TIMEOUT_MS=0`), or one
     /// whose saturation stalled (#475). The probe took the sound default ("not an
@@ -524,6 +528,7 @@ fn instance_reporting(
         InstanceFlags {
             incomplete: probe.cut,
             consistency_undetermined: lazy.undetermined,
+            complex_disjoint_unverified: lazy.complex_disjoint_unverified,
             // #493: the probe's likely-bug cut (a "no"), or the lazy check's own
             // stall after a "yes".
             no_verdict: probe.no_verdict || lazy.no_verdict,
@@ -1130,6 +1135,7 @@ pub fn instances_of_reporting_internal(
         InstanceFlags {
             incomplete,
             consistency_undetermined: lazy.undetermined,
+            complex_disjoint_unverified: lazy.complex_disjoint_unverified,
             no_verdict: no_verdict || lazy.no_verdict,
             depth_capped,
             depth_cap_hit,

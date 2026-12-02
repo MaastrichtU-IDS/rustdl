@@ -519,11 +519,16 @@ fn q4_a_negative_assertion_contradicts_the_class() {
 /// the clausifier defers (#600's `DisjointUnion` with a `∀` member). The wedge cannot
 /// tell which axiom a deferral came from, so with facts pushed it counts as unfed and
 /// the nominal-touching models are reported. Over-reporting by design: only the
-/// signal is pinned, not a miss.
+/// signal is pinned, not a miss. #613: #600's fix encodes that member by default, so
+/// the deferral is reproduced with it off.
 #[test]
 fn a_deferred_clause_counts_as_unfed() {
     let body = format!("{C474} DisjointUnion(:C8 ObjectAllValuesFrom(:r1 :C0) :C1)");
-    let c = run(C_DECLS, &body, &[(OPA, "1")]);
+    let c = run(
+        C_DECLS,
+        &body,
+        &[(OPA, "1"), ("RUSTDL_CLAUSIFY_COMPLEX_DISJOINT", "0")],
+    );
     let s = c.stats();
     assert!(s.wedge_abox_blind && s.wedge_abox_blind_models > 0, "{s:?}");
 }
@@ -537,7 +542,11 @@ fn a_deferral_without_abox_facts_raises_nothing() {
          EquivalentClasses(:C3 ObjectOneOf(:a0)) \
          SubClassOf(ObjectSomeValuesFrom(ObjectInverseOf(:r0) ObjectOneOf(:a2 :a0)) :C3) \
          DisjointUnion(:C8 ObjectAllValuesFrom(:r1 :C0) :C1)";
-    let c = run(C_DECLS, body, &[(OPA, "1")]);
+    let c = run(
+        C_DECLS,
+        body,
+        &[(OPA, "1"), ("RUSTDL_CLAUSIFY_COMPLEX_DISJOINT", "0")],
+    );
     let s = c.stats();
     assert!(
         !s.wedge_abox_blind && s.wedge_abox_blind_models == 0,

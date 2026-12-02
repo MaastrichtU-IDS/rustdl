@@ -14202,6 +14202,53 @@ mod block_cache_parity_tests {
         );
     }
 
+    /// B3 across a restore: "not blocked" in a branch does not survive going back
+    /// to a state where the node has fewer labels (fewer labels block more easily).
+    /// `n` (labels `{B}`) is blocked by its older sibling `m` (`{B}`, same parent and
+    /// role); the branch adds `C` to `n`, which unblocks it and memoises "not
+    /// blocked"; the restore must answer "blocked" again.
+    #[test]
+    fn a_restore_drops_the_not_blocked_memo() {
+        let clauses: Vec<DlClause> = Vec::new();
+        let r = Role::Named(RoleId::new(0));
+        let (b, c) = (ClassId::new(1), ClassId::new(2));
+        let mut e = HyperEngine::new(&clauses, ClassId::new(0)).with_double_blocking();
+        assert!(
+            e.block_witness_on && e.block_memo_on,
+            "precondition: the caches are on"
+        );
+        let root = HNode(0);
+        let mut child = |e: &mut HyperEngine<'_>| {
+            let n = e.new_node();
+            e.nodes[n.index()].parent = Some(root);
+            e.nodes[n.index()].parent_role = Some(r);
+            if let Some(ix) = e.block_index.as_mut() {
+                ix.entry(r).or_default().push(n);
+            }
+            e.add_label(n, b, DepSet::EMPTY);
+            n
+        };
+        let _m = child(&mut e);
+        let n = child(&mut e);
+        assert!(
+            e.is_blocked(n),
+            "precondition: `n` is blocked by its sibling"
+        );
+        let saved = e.save();
+        e.add_label(n, c, DepSet::EMPTY);
+        assert!(!e.is_blocked(n), "with `C`, `n` is not blocked");
+        assert!(!e.is_blocked(n), "and the memo answers that");
+        assert!(
+            e.stats.block_memo_hits > 0,
+            "precondition: the memo answered"
+        );
+        e.restore(saved);
+        assert!(
+            e.is_blocked(n),
+            "after the restore `n` has `{{B}}` again and is blocked"
+        );
+    }
+
     /// The caches stay out where the scan is not label-pure: with a nominal guard
     /// or a `≤` on a nominal in play they never answer, so the merge-churn guard's
     /// refusal counts are the scan's. #570's reversed r-cycle (nominals, merges, the

@@ -543,7 +543,7 @@ fn a_skipped_full_run_is_counted_on_every_surface() {
 /// `Sat`), and diagnose.
 #[test]
 fn a_cut_full_run_keeps_mains_answers_on_every_surface() {
-    let f = chain_with("ClassAssertion(:N5 :a)", "cut-surfaces");
+    let f = chain_with("ClassAssertion(:N199 :a)", "cut-surfaces");
     let cut = [("RUSTDL_COMPLEX_DISJOINT_VERIFY_MS", "300")];
     let v = json(&["consistent", "--json", f.path()], &cut);
     assert_eq!(v["consistent"], true, "{v}");
@@ -579,8 +579,10 @@ fn a_cut_full_run_keeps_mains_answers_on_every_surface() {
 /// #613 review: a full tier cut by its pair timeouts still contributes what it did
 /// decide. `D ⊑ A`, `D ⊑ ∀rx.Bx` with `A` disjoint from `∀rx.Bx` makes `D`
 /// unsatisfiable (found only with the fallback), beside the chain whose deep probes
-/// the full tier cuts.
+/// the full tier cuts. The merge itself is pinned by `classify.rs`'s
+/// `complex_disjoint_merge_tests`; this end-to-end form takes ~4 min in a debug build.
 #[test]
+#[ignore = "slow (~4 min in a debug build); the merge is pinned by unit tests"]
 fn a_cut_full_run_keeps_its_positives() {
     let f = chain_with(
         "Declaration(Class(:Bx)) Declaration(ObjectProperty(:rx))\n\

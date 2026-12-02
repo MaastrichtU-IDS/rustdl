@@ -1258,6 +1258,9 @@ impl ClassificationStats {
     ///     unless the KB is proved inconsistent: data ranges are atoms to every engine,
     ///     so `∃d.{1,2} ⊑ E` from `hasValue(d,1) ⊑ E` and `hasValue(d,2) ⊑ E` is
     ///     missed while the pure-EL gate admits all three axioms.
+    /// 13. no verdict rests on the clause set without #600's complex-disjointness
+    ///     fallback because the run with it was cut (#613,
+    ///     `complex_disjoint_unverified`).
     ///
     /// `docs/assurance/completeness-guarantee-ledger.md` records each condition
     /// with its source issue, the CLI/Python field that reports it and the test

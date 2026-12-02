@@ -50,7 +50,7 @@ A decision-depth cut in that check is plain `consistency_undetermined`.
   "consistency_undetermined": bool,
   "matrix_closure_added_pairs": int, "no_verdict_pairs": int,
   "depth_capped_pairs": int,
-  "wedge_clauses_deferred": int,
+  "wedge_clauses_deferred": int, "complex_disjoint_unverified": int,
   "consistency_wedge_clauses_refused": int, "consistency_wedge_clauses_deferred": int,
   "unsatisfiable": [iri], "equivalent_groups": [[iri, ...]],
   "direct_subsumptions": [[sub_iri, sup_iri], ...],
@@ -216,11 +216,21 @@ after their saturation stalled; see the
 
 `wedge_clauses_deferred` (#600, without a `schema_version` bump) = the classify wedge clausifier's
 deferral events: encodings of the input's axioms it skipped, so its trusted `Sat` can miss what they
-entail (one axiom can count more than once; 0 is not proof the wedge saw the whole KB). At the
-default it counts complex `DisjointClasses` / `DisjointUnion` members (#600); the opt-in
-`RUSTDL_CLAUSIFY_COMPLEX_DISJOINT=1` encodes them, except trigger-less ones past a cap of 2 per
-clausification, which it defers and counts. Besides those, what we observed deferred on the ORE pool is the antecedent DNF cap; the
-reflexive-derived cap can also defer.
+entail (one axiom can count more than once; 0 is not proof the wedge saw the whole KB). On the
+full clause set (#600's fix, on by default since #613) the complex `DisjointClasses` /
+`DisjointUnion` members are encoded, except trigger-less ones past a cap of 2 per clausification,
+which it defers and counts; with `RUSTDL_CLAUSIFY_COMPLEX_DISJOINT=0`, or when the full tier was
+cut (the weaker tier's stats are then reported), it counts every such member. Besides those, what we
+observed deferred on the ORE pool is the antecedent DNF cap; the reflexive-derived cap can also defer.
+
+`complex_disjoint_unverified` (#613, without a `schema_version` bump) = on an ontology with a #600
+fallback site, classify runs the clause set without the fallback first (main's answers, with the
+caller's budgets) and then the full one under `RUSTDL_COMPLEX_DISJOINT_VERIFY_MS` (default 30 000;
+`0` skips it). Positives from either run stand; a pair or probe the full run did not decide keeps the
+weaker run's verdict and is counted here (at least 1 when the full run did not finish). A miss, never
+a false positive; separate from `incomplete`, since no pair took a default beyond what the weaker run
+reports. 0 when the full run decided everything, the ontology has no fallback site, or the flag is
+off.
 
 `consistency_wedge_clauses_refused` and `consistency_wedge_clauses_deferred` (#558, without a
 `schema_version` bump) = when `relies_on_trusted_consistency`, the consistency wedge's refused clauses
@@ -248,6 +258,7 @@ classes are reported in `unsatisfiable` (they are all mutually equivalent to
   "relies_on_trusted_consistency": bool,
   "wedge_clauses_refused": int,
   "wedge_clauses_deferred": int,
+  "complex_disjoint_unverified": int,
   "no_verdict": bool,
   "dropped": { "<axiom kind>": int },
   "collapsed_operands": { "axioms": int, "vacuous": int },
@@ -272,7 +283,11 @@ skipped, so the wedge never sees them (one axiom can count more than once, e.g. 
 `DisjointUnion` with two complex members reads 3). It has the same consequence.
 Unlike `wedge_clauses_refused` it is not silenced by
 `RUSTDL_REPORT_WEDGE_CLAUSES_REFUSED=0`, which exists for the refused count's
-over-report (#357). Neither 0 proves the wedge saw the whole KB: some drops are not
+over-report (#357). `complex_disjoint_unverified` (#613, without a `schema_version` bump) is 1
+when `consistent: true` rests on the consistency wedge's `Sat` over the clause set without #600's
+fallback because the re-decision on the full clause set was cut or skipped
+(`RUSTDL_COMPLEX_DISJOINT_VERIFY_MS`); a re-decided `consistent` reports the full clause set's
+refused and deferred counts. Neither 0 proves the wedge saw the whole KB: some drops are not
 counted (the axiom kinds the clausifier ignores; and, unless the opt-in
 `RUSTDL_CLAUSIFY_COMPLEX_DISJOINT` is on, the pairwise-disjointness half of a
 `DisjointUnion` whose members do not encode, which that flag clausifies or counts). `dropped` counts the axioms
@@ -296,7 +311,7 @@ depth cap), #497.
 { "schema_version": 1, "incomplete": bool, "witness_prune_active": bool,
   "witness_prune_may_drop": bool, "witness_prune_reasons": [string],
   "direct_types_unverified": bool, "direct_types_depth_capped": bool,
-  "relies_on_trusted_consistency": bool,
+  "relies_on_trusted_consistency": bool, "complex_disjoint_unverified": int,
   "no_verdict": bool, "depth_capped": bool, "saturation_only": bool,
   "universal_role_ordinary": bool, "data_case_split_risk": bool,
   "individuals": [ { "iri": iri, "types": [iri], "direct_types": [iri] } ],
@@ -314,6 +329,12 @@ another:
   help; the deadline-free probe (`=0`) may. It covers the instance probes only: a depth cut in
   realize's own classification step sets neither field. Under `--json` the cut warning is also
   printed on stderr since #574.
+- `complex_disjoint_unverified` (#613, without a `schema_version` bump) = 1 when these
+  types come from the realization on the clause set without #600's fallback, because the
+  realization on the full clause set was cut (`incomplete` there) or skipped
+  (`RUSTDL_COMPLEX_DISJOINT_VERIFY_MS=0`): a type, or the inconsistency, that only those
+  axioms entail can be missing. Realize has no global deadline, so the full run is bounded
+  only by the per-probe budgets.
 - `witness_prune_active` = the pseudo-model witness prune was applied, so some
   non-memberships were skipped rather than refuted. It is true on almost every
   off-fragment ontology with individuals.

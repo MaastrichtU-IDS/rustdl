@@ -1,0 +1,17 @@
+# MN1 (wedge_nominal profile): PendingGen drains the ordinary queue before first (priority reversed). Under CLI deadlines and #620's re-fire bound this stalls rather than hangs; criterion is telemetry only.
+# base: 49f7a703
+diff --git a/crates/owl-dl-tableau/src/hyper.rs b/crates/owl-dl-tableau/src/hyper.rs
+index 923406ce..3044765a 100644
+--- a/crates/owl-dl-tableau/src/hyper.rs
++++ b/crates/owl-dl-tableau/src/hyper.rs
+@@ -212,6 +212,10 @@ impl PendingGen {
+     /// from here on: a trigger that arrives after this point is not covered by the
+     /// coming re-match.
+     fn pop_front(&mut self) -> Option<(usize, HNode)> {
++        if let Some(e) = self.queue.pop_front() {
++            self.queued.remove(&e);
++            return Some(e);
++        }
+         if let Some(e) = self.first.pop_front() {
+             self.queued.remove(&e);
+             return Some(e);

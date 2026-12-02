@@ -1,0 +1,24 @@
+# MN4 (wedge_nominal profile): nn_possible forced false at both blocking sites, so the NN guard never refuses a blocker (unsound Sat on the #555 cascade shapes).
+# base: 49f7a703
+diff --git a/crates/owl-dl-tableau/src/hyper.rs b/crates/owl-dl-tableau/src/hyper.rs
+index 923406ce..1368e9fe 100644
+--- a/crates/owl-dl-tableau/src/hyper.rs
++++ b/crates/owl-dl-tableau/src/hyper.rs
+@@ -3429,7 +3429,7 @@ impl<'c> HyperEngine<'c> {
+             // to the old clone-then-scan.
+             let mut compares: u64 = 0;
+             let (mut nn_checks, mut nn_refusals) = (0u64, 0u64);
+-            let nn_possible = self.nn_guard && self.nn_possible_now();
++            let nn_possible = false && self.nn_possible_now();
+             let mut blocked = false;
+             if let Some(bucket) = self.block_index.as_ref().and_then(|ix| ix.get(&nr)) {
+                 // Candidates are filtered on their contiguous headers; only a
+@@ -3510,7 +3510,7 @@ impl<'c> HyperEngine<'c> {
+             // Snapshot the node count and iterate by index to keep
+             // mutating `stats` clean of borrow conflicts.
+             let guard = self.nominal_guard && self.resolve(n) == n;
+-            let nn_possible = self.nn_guard && self.nn_possible_now();
++            let nn_possible = false && self.nn_possible_now();
+             let n_nodes = self.nodes.len();
+             for i in 0..n_nodes {
+                 let m_order = self.nodes.hdr(i).order;

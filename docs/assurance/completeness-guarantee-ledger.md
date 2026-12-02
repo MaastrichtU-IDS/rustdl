@@ -29,7 +29,7 @@ A result can have `complete == True` and `completeness_guaranteed == False`.
 
 ## Conditions in the guarantee
 
-All twelve must hold.
+All thirteen must hold.
 
 | # | Condition | Why it voids the guarantee when it fails | Source | Rust stats field | CLI `classify --json` | Python | Pinned by |
 |---|---|---|---|---|---|---|---|
@@ -45,6 +45,7 @@ All twelve must hold.
 | 10 | `!wedge_abox_blind` | Classify's wedge is given the `ABox` facts of the nominal reach only (no object-property assertion unless `RUSTDL_CLASSIFY_NOMINAL_OPA=1`), so its models are models of a weaker KB; a fact it is given applies only on a node carrying that individual. A trusted model that touches a nominal while some fact did not apply in it (not given, or given for an individual the model does not instantiate) can then hide a subsumption or an unsatisfiable class. The no-nominal argument: a completion with no nominal-labelled node shares no element with the named individuals, so it can be united disjointly with any model of the full KB, and unseen facts cannot invalidate it; only models that touch a nominal count. **This cannot fail beside condition 1 today:** PureEl admits no nominal. The condition is kept so the invariant holds if PureEl ever admits one. `RUSTDL_CLASSIFY_WEDGE_ABOX_DEMOTE=1` (default off) demotes such models instead (`wedge_abox_demoted`). | #533 | `wedge_abox_blind` (count: `wedge_abox_blind_models`) | `wedge_abox_blind` | `wedge_abox_blind` | table test; `wedge_abox_blind.rs` |
 | 11 | `!tbox_individuals_unseeded` | Every named individual exists in every model, including one named in a `TBox` nominal (`{b}`, `ObjectHasValue(S b)`) with no `ABox` fact. What the `TBox` says about it (`{b} ⊑ ∃S.{a}`) then constrains every class whose model reaches `{a}`. The main tableau's probes seed only the `ABox` individuals, so they leave out one with no `ABox` axiom at all. The wedge instantiates no individual on its own, so it also leaves out one the `ABox` names only in `DifferentIndividuals`, which gives it no `{b}` fact and is not counted by condition 10. A `{b}`-antecedent rule then never fires, and a subsumption or an unsatisfiable class can be missed; `subclass`, seeded since #356, finds it. `RUSTDL_CLASSIFY_TBOX_INDIVIDUALS=1` (default off) seeds those individuals in both probes, and this is then false unless the wedge's nominal semantics are off (`RUSTDL_CLASSIFY_WEDGE_NOMINALS=0`). With no nominal in any clause head the wedge needs no seed (the disjoint-union argument of condition 10). **This cannot fail beside condition 1 today:** PureEl admits no nominal. The condition is kept so the invariant holds if PureEl ever admits one. | #608 | `tbox_individuals_unseeded` (count: `tbox_individuals_unseeded_count`) | `tbox_individuals_unseeded` | `tbox_individuals_unseeded` | table test; `classify_tbox_individuals.rs`; `json_output.rs` `classify_reports_unseeded_tbox_individuals_in_their_own_field` |
 | 12 | `!(data_case_split_risk && !inconsistent)` | Data ranges lower to atomic data keys (`DKey` classes), related only by the told `⊑` and disjointness edges `seed_dkey_subsumptions` seeds between keys of one value space. No engine reasons by cases over a key, so an entailment that needs the value-level split is missed while the pure-EL gate admits every axiom: `C ⊑ ∃d.{1,2}`, `hasValue(d,1) ⊑ E`, `hasValue(d,2) ⊑ E` entail `C ⊑ E`, and on main it read no with this guarantee set. The same holds for a range covered by others (`int[1,10]` by `[1,5]` and `[6,10]`, integer by decimal ranges, `xsd:boolean` by its two values, adjacent float points), and for a range narrowing a filler (`Range(d, nonNegativeInteger)` with `∃d.(≤1)` and the points 0 and 1). The detector is coarse: a key that is not a single value is flagged when it may meet another key of its value space with no seeded `⊑` into it (integer with decimal and a range with its enumeration counted as one space; the zero range `[0, 0]` is two values and a literal zero one, #640; "meets" assumed where undecided). Every empty key counts too (`int[5,1]`, `decimal(1.0, 1.0]`, float bounds with no `f32` between them): it is an atom to the engines, so `C ⊑ ∃d.int[5,1]` left `C` satisfiable. A bare `rdf:langString` counts as meeting every string key, as `HermiT` and Konclude read it. Enumeration keys are counted even under `RUSTDL_DKEY_ONEOF_SEED=0`. That pair scan is role- and polarity-blind; since #589 D a flagged key counts only on a property group where a split can matter: a value not fixed to a literal with a negative read, a positive broadcast, a merge or counting there, or a literal whose membership no told edge decides (`SplitRelevance`; a key never seen by the walk counts, fail closed). A cover on another property (`t_otherprop`) no longer counts. It still over-flags. Detection: `owl_dl_core::convert::data_case_split_risk` (count `InternalOntology::dkey_split_risk_keys`). A proved inconsistency masks it. Shapes outside the certified fragment (`∀` fillers, complements, cardinalities, functional merges) already read `completeness_guaranteed: false`. | #589 | `data_case_split_risk` | `data_case_split_risk` (masked by `inconsistent`), plus a stderr note | `data_case_split_risk`, plus `DataCaseSplitWarning` | table test; `completeness_contract.rs` `a_proved_inconsistency_masks_the_data_case_split_condition`; `dkey_case_split_signal.rs`; `dkey_case_split_relevance.rs`; `data_case_split_cli.rs` |
+| 13 | `complex_disjoint_unverified == 0` | #613: on an ontology with a #600 fallback site (a `DisjointClasses` / `DisjointUnion` member the body encoder rejects), classify runs the weaker clause set (without the fallback, main's answers) and then the full one under its own budget (`RUSTDL_COMPLEX_DISJOINT_VERIFY_MS`, default 30 s). A verdict the full run did not reach keeps the weaker run's trusted `Sat`, which can miss what the fallback's axioms entail. **This cannot fail beside condition 1 today:** a fallback site needs a member outside EL. Kept so the invariant holds if PureEl ever admits one. | #613 | `complex_disjoint_unverified` | `complex_disjoint_unverified`, plus a stderr warning | `complex_disjoint_unverified`, plus `IncompleteClassificationWarning` | table test; `complex_disjoint_cli.rs` `a_skipped_full_run_is_counted_on_every_surface`, `a_long_chain_with_one_trigger_less_axiom_keeps_mains_answers`; `test_classify.py` `test_complex_disjoint_unverified_is_its_own_signal` |
 
 The table test is `each_condition_alone_voids_the_guarantee` in
 `crates/owl-dl-reasoner/tests/completeness_contract.rs`. It starts from the one
@@ -64,19 +65,34 @@ saw the whole KB: the axiom kinds the clausifier ignores drop clauses uncounted,
 so, unless the opt-in `RUSTDL_CLAUSIFY_COMPLEX_DISJOINT` is on, does the pairwise-disjointness half
 of a `DisjointUnion` whose members do not encode (that flag clausifies or counts it).
 
-#600 adds an **opt-in** fix (`RUSTDL_CLAUSIFY_COMPLEX_DISJOINT=1`, default OFF) that
-encodes complex `DisjointClasses` / `DisjointUnion` members and the `DisjointUnion`
-covering, the deferrals behind the live misses #558 found. At the default those
-misses remain, and `wedge_clauses_deferred` (classify) and the consistency counts
-report them. Opt-in because its cost is unbounded on growing ontologies: one
-trigger-less fallback beside a 200-class chain took 24.8 s and was cut (main 0.07 s,
-complete), and soft-trigger fallbacks with range axioms blow up too (64 axioms:
-21.7 s, cut); a cut loses answers main finds. A default flip waits for a cost guard
-(follow-up issue). With the flag on, a fallback with no soft trigger
-(no body-encodable conjunct: `∀r.B`, `≤1 s.C`, `∀r.B ⊓ ∀s.C`, …) is a `⊤`-bodied
-disjunctive clause whose cost grows exponentially with their number, so at most
-`TRIGGERLESS_FALLBACK_CAP` (2) are emitted per clausification; the rest are deferred
-under their pre-#600 kinds and counted (a trigger-less `DisjointUnion` pair as
+#600 adds a fix (`RUSTDL_CLAUSIFY_COMPLEX_DISJOINT`, **default ON since #613**,
+`=0` reverts) that encodes complex `DisjointClasses` / `DisjointUnion` members and the
+`DisjointUnion` covering, the deferrals behind the live misses #558 found. The
+fallback's `⊤`-bodied clauses can be costly (one trigger-less axiom beside a 200-class
+chain: 24.4 CPU-s and cut, against 0.06 s without), so #613 runs in two tiers on an
+ontology with a fallback site (`owl_dl_core::clause::complex_disjoint_sites`): the
+weaker clause set first with the caller's budgets (main's answers and cost), then the
+full one under `RUSTDL_COMPLEX_DISJOINT_VERIFY_MS` (default 30 000; `0` skips it).
+Positives from either tier are sound and stand; a negative (a trusted `Sat`) is
+taken from the full tier, and where that tier was cut the weaker verdict stands and is
+counted in `complex_disjoint_unverified`. 0 does not mean every complex member was verified: past `TRIGGERLESS_FALLBACK_CAP` (2 trigger-less fallbacks per clausification) the full tier defers the rest too, and `wedge_clauses_deferred` counts them.
+- `classify`: per cut pair or probe of the full tier (at least 1 when it did not
+  finish); the stats of the full tier are reported when it finished uncut, else the
+  weaker tier's (so `wedge_clauses_deferred` then carries the deferrals);
+- `consistent` (and a `⊤` query): 1 when a trusted wedge `consistent` was not
+  re-decided; a re-decided one reports the full tier's refused/deferred gaps;
+- `realize`: 1 when the full tier's realization was cut (`incomplete` there), in
+  which case the weaker realization is returned; realize has no global deadline, so
+  its full tier is bounded only by the per-probe budgets;
+- the other single queries (`subclass`, `sat`, `explain`) and the expression queries
+  run the full clause set in one tier: a cut there is an ordinary give-up
+  (`incomplete`), and their `QueryStats::complex_disjoint_unverified` stays 0.
+The bounded `is_consistent_with_timeout` has no stats channel: a cut full tier keeps
+the weaker `Some(true)` unreported (a known gap). With the flag on, a fallback with no
+soft trigger (no body-encodable conjunct: `∀r.B`, `≤1 s.C`, `∀r.B ⊓ ∀s.C`, …) is a
+`⊤`-bodied disjunctive clause whose cost grows exponentially with their number, so at
+most `TRIGGERLESS_FALLBACK_CAP` (2) are emitted per clausification; the rest are
+deferred under their pre-#600 kinds and counted (a trigger-less `DisjointUnion` pair as
 `disjoint-union-pair`). Besides those, what we observed deferred on the ORE pool is the
 antecedent DNF cap (one file, `ore_ont_8142`, two deferrals); the reflexive-derived cap
 can also defer. `classify --json` also reports the classify

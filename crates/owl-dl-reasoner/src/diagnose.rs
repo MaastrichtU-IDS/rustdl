@@ -59,6 +59,13 @@ pub struct Diagnosis {
     /// classification (also counted in `unsat_probes_cut`) or the consistency check
     /// (also `consistency_gave_up`). `incomplete` is set too.
     pub no_verdict: bool,
+    /// #613: verdicts of the classification (or of the all-classes-unsatisfiable
+    /// gate's consistency check) that rest on the clause set without #600's
+    /// complex-disjointness fallback, because the run with it was cut or skipped: an
+    /// unsatisfiable class or an inconsistency only those axioms cause can be
+    /// missing. Separate from `incomplete`. See
+    /// `ClassificationStats::complex_disjoint_unverified`.
+    pub complex_disjoint_unverified: usize,
 }
 
 /// An empty `Diagnosis` for an ontology found inconsistent (caller justifies the
@@ -75,6 +82,7 @@ fn inconsistent_diagnosis() -> Diagnosis {
         unsat_probes_cut: 0,
         relies_on_trusted_consistency: false,
         no_verdict: false,
+        complex_disjoint_unverified: 0,
     }
 }
 
@@ -138,6 +146,7 @@ pub fn diagnose<A: ForIRI>(onto: &SetOntology<A>) -> Result<Diagnosis, ReasonErr
     let mut consistency_gave_up = false;
     let mut trusted = classification.stats().relies_on_trusted_consistency;
     let mut no_verdict = classification.stats().no_verdict_pairs > 0;
+    let mut cd_unverified = classification.stats().complex_disjoint_unverified;
     if n_declared > 0 && unsat.len() == n_declared {
         // #462: a `NoVerdict` here is a give-up in the sound direction ("consistent").
         let (consistent, stats) = match crate::is_consistent_with_stats(onto) {
@@ -157,6 +166,7 @@ pub fn diagnose<A: ForIRI>(onto: &SetOntology<A>) -> Result<Diagnosis, ReasonErr
             return Ok(inconsistent_diagnosis());
         }
         consistency_gave_up = stats.incomplete;
+        cd_unverified += stats.complex_disjoint_unverified;
         // #429: this check is the authority here. Unless it gave up, what it rests
         // on replaces what the classification rested on (a verified model clears it).
         if stats.incomplete {
@@ -174,6 +184,7 @@ pub fn diagnose<A: ForIRI>(onto: &SetOntology<A>) -> Result<Diagnosis, ReasonErr
         unsat_probes_cut,
         relies_on_trusted_consistency: trusted,
         no_verdict,
+        complex_disjoint_unverified: cd_unverified,
         ..inconsistent_diagnosis()
     };
 
@@ -196,6 +207,7 @@ pub fn diagnose<A: ForIRI>(onto: &SetOntology<A>) -> Result<Diagnosis, ReasonErr
         unsat_probes_cut,
         relies_on_trusted_consistency: trusted,
         no_verdict,
+        complex_disjoint_unverified: cd_unverified,
         ..partition(&unsat, &edges)
     })
 }
@@ -374,6 +386,7 @@ fn partition(unsat: &BTreeSet<String>, edges: &BTreeMap<String, BTreeSet<String>
         unsat_probes_cut: 0,
         relies_on_trusted_consistency: false,
         no_verdict: false,
+        complex_disjoint_unverified: 0,
     }
 }
 

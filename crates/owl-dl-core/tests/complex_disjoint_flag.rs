@@ -1,6 +1,8 @@
-//! #600: `RUSTDL_CLAUSIFY_COMPLEX_DISJOINT` is opt-in. With it on, complex members
-//! clausify with nothing deferred, up to the trigger-less cap; off (the default),
-//! the old deferrals stay; on atomic members the flag changes nothing.
+//! #600: `RUSTDL_CLAUSIFY_COMPLEX_DISJOINT`, on by default since #613. On, complex
+//! members clausify with nothing deferred, up to the trigger-less cap; off (`=0`), the
+//! old deferrals stay; on atomic members the flag changes nothing. #613: the
+//! ontology's own `complex_disjoint` mode overrides the flag, and the fallback sites
+//! are counted in either mode.
 #![allow(clippy::unwrap_used)]
 #![allow(clippy::doc_markdown)]
 
@@ -52,7 +54,7 @@ fn with_flag<T>(value: Option<&str>, f: impl FnOnce() -> T) -> T {
 }
 
 #[test]
-fn the_default_and_flag_off_keep_the_deferrals() {
+fn flag_off_keeps_the_deferrals_and_the_default_encodes() {
     for (axiom, kinds) in [
         (
             "DisjointUnion(:C :A ObjectSomeValuesFrom(:r :B))",
@@ -68,17 +70,17 @@ fn the_default_and_flag_off_keep_the_deferrals() {
         ),
     ] {
         let o = internal(axiom);
-        for value in [None, Some("0")] {
-            let off: Vec<&str> = with_flag(value, || deferred_census(&o))
-                .into_iter()
-                .map(|(k, _)| k)
-                .collect();
-            assert_eq!(off, kinds, "{axiom}: flag {value:?} (the default is off)");
+        let off: Vec<&str> = with_flag(Some("0"), || deferred_census(&o))
+            .into_iter()
+            .map(|(k, _)| k)
+            .collect();
+        assert_eq!(off, kinds, "{axiom}: flag off");
+        for value in [None, Some("1")] {
+            assert!(
+                with_flag(value, || deferred_census(&o)).is_empty(),
+                "{axiom}: flag {value:?} (the default is on)"
+            );
         }
-        assert!(
-            with_flag(Some("1"), || deferred_census(&o)).is_empty(),
-            "{axiom}: flag on"
-        );
     }
 }
 
@@ -116,8 +118,8 @@ fn complex_disjoint_members_are_not_deferred_when_on() {
         let o = internal(axiom);
         let (_c, stats) = with_flag(Some("1"), || clausify_with_stats(&o));
         assert_eq!(stats.deferred, 0, "{axiom}: {stats:?}");
-        let (_c, stats) = with_flag(None, || clausify_with_stats(&o));
-        assert!(stats.deferred > 0, "{axiom}: the default defers: {stats:?}");
+        let (_c, stats) = with_flag(Some("0"), || clausify_with_stats(&o));
+        assert!(stats.deferred > 0, "{axiom}: flag off defers: {stats:?}");
     }
 }
 
@@ -171,5 +173,40 @@ fn trigger_less_fallbacks_are_capped() {
     assert_eq!(
         kinds,
         vec![("disjoint-union-member", 3), ("disjoint-union-pair", 1)]
+    );
+}
+
+/// #613: `InternalOntology::complex_disjoint` overrides the flag both ways, and
+/// `complex_disjoint_sites` counts the fallback sites whatever the mode (0 on atomic
+/// members, where both clause sets are the same).
+#[test]
+fn the_ontology_mode_overrides_the_flag_and_sites_are_mode_free() {
+    use owl_dl_core::clause::complex_disjoint_sites;
+    let mut o = internal("DisjointClasses(:A ObjectAllValuesFrom(:r :B))");
+    o.complex_disjoint = Some(false);
+    let (_c, weak) = with_flag(Some("1"), || clausify_with_stats(&o));
+    assert!(weak.deferred > 0, "Some(false) beats the flag: {weak:?}");
+    o.complex_disjoint = Some(true);
+    let (_c, full) = with_flag(Some("0"), || clausify_with_stats(&o));
+    assert_eq!(full.deferred, 0, "Some(true) beats the flag: {full:?}");
+    assert_eq!(weak.complex_disjoint_sites, 1);
+    assert_eq!(full.complex_disjoint_sites, 1);
+    o.complex_disjoint = None;
+    assert_eq!(with_flag(Some("0"), || complex_disjoint_sites(&o)), 1);
+    assert_eq!(
+        complex_disjoint_sites(&internal("DisjointClasses(:A :B :C)")),
+        0
+    );
+    // An encodable complex member (`∃r.B`) is no pair site, but a `DisjointUnion`
+    // covering with it is.
+    assert_eq!(
+        complex_disjoint_sites(&internal("DisjointClasses(:A ObjectSomeValuesFrom(:r :B))")),
+        0
+    );
+    assert_eq!(
+        complex_disjoint_sites(&internal(
+            "DisjointUnion(:C :A ObjectSomeValuesFrom(:r :B))"
+        )),
+        1
     );
 }

@@ -2,9 +2,9 @@
 //!
 //! A `DisjointUnion` with a complex member made the clausifier defer its covering
 //! half (`disjoint-union-covering`), so the consistency wedge's KB was weaker by one
-//! deferral. #600's opt-in fix (`RUSTDL_CLAUSIFY_COMPLEX_DISJOINT=1`, default off) encodes
-//! it; these plumbing tests pin the deferral with the fix off. The fixtures here are consistent,
-//! except the labelled pin of the #600 miss.
+//! deferral. #600's fix (`RUSTDL_CLAUSIFY_COMPLEX_DISJOINT`, on by default since #613)
+//! encodes it; these plumbing tests pin the deferral with the fix off. The fixtures here are
+//! consistent, except the #600 case, which the default now finds inconsistent.
 #![allow(clippy::unwrap_used)]
 #![allow(clippy::doc_markdown)]
 
@@ -147,26 +147,27 @@ fn single_queries_report_the_deferral() {
 /// #600: this KB is inconsistent (HermiT, Konclude, and the main tableau with
 /// `RUSTDL_WEDGE_CONSISTENCY=0` agree). Before #600 the consistency wedge never saw
 /// the deferred covering `E ⊑ F ⊔ ∃r.G`, and its trusted `Sat` said consistent with
-/// one deferral as the only signal. **This pins the defect at the default**: the
-/// fix is opt-in (`RUSTDL_CLAUSIFY_COMPLEX_DISJOINT=1`) because its `⊤`-bodied
-/// fallback clauses have unbounded cost on growing ontologies (#600 review). With the
-/// fix on, the covering is clausified and the wedge finds the clash.
+/// one deferral as the only signal. This test pinned that defect at the default while
+/// the fix was opt-in; since #613 the fix is on by default (the weaker tier's trusted
+/// `Sat` is re-decided on the full clause set), so the default finds the clash and
+/// `=0` keeps the old miss.
 #[test]
-fn issue_600_the_deferred_covering_miss_at_the_default() {
+fn issue_600_the_deferred_covering_is_found_at_the_default() {
     let _l = lock();
     let o = onto(
         "ClassAssertion(ObjectComplementOf(:F) :b)\n\
          ClassAssertion(ObjectAllValuesFrom(:r ObjectComplementOf(:G)) :b)",
     );
     let (consistent, s) = owl_dl_reasoner::is_consistent_with_stats(&o).unwrap();
-    assert!(consistent, "the default: the trusted miss (WRONG; #600)");
-    assert!(s.relies_on_trusted_consistency);
-    assert_eq!(s.wedge_clauses_deferred, 1, "the default: its signal");
+    assert!(!consistent, "the default: the full tier sees the covering");
+    assert!(!s.relies_on_trusted_consistency, "a witnessed clash: {s:?}");
+    assert_eq!(s.complex_disjoint_unverified, 0);
     {
-        let _on = SetEnvGuard::set("RUSTDL_CLAUSIFY_COMPLEX_DISJOINT", "1");
+        let _off = SetEnvGuard::set("RUSTDL_CLAUSIFY_COMPLEX_DISJOINT", "0");
         let (consistent, s) = owl_dl_reasoner::is_consistent_with_stats(&o).unwrap();
-        assert!(!consistent, "fix on: the wedge sees the covering");
-        assert_eq!(s.wedge_clauses_deferred, 0, "fix on: nothing deferred");
+        assert!(consistent, "`=0`: the trusted miss (WRONG; #600)");
+        assert!(s.relies_on_trusted_consistency);
+        assert_eq!(s.wedge_clauses_deferred, 1, "`=0`: its signal");
     }
     let _w = SetEnvGuard::set("RUSTDL_WEDGE_CONSISTENCY", "0");
     let (consistent, _) = owl_dl_reasoner::is_consistent_with_stats(&o).unwrap();

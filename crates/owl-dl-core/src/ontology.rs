@@ -152,6 +152,11 @@ pub struct InternalOntology {
     /// reading, so completeness is unaffected; a caller reading the operands as a list
     /// can see which answers that reading would add.
     pub collapsed_operands: crate::CollapsedOperands,
+    /// #613: the wedge clausifier's complex-disjointness mode for THIS ontology,
+    /// overriding `RUSTDL_CLAUSIFY_COMPLEX_DISJOINT` when `Some`. The reasoner's
+    /// two-tier run (#613) clausifies one copy without the #600 fallback (`Some(false)`,
+    /// main's weaker clause set) and one with it (`Some(true)`); `None` reads the flag.
+    pub complex_disjoint: Option<bool>,
 }
 
 impl InternalOntology {

@@ -260,6 +260,16 @@ pub(crate) struct ClassifyJson {
     /// `Sat` can miss what they entail. A SEPARATE field, like `wedge_clauses_refused`.
     /// 0 when there is no wedge; 0 is not proof the wedge saw the whole KB.
     pub(crate) wedge_clauses_deferred: usize,
+    /// #613: class pairs and per-class probes whose verdict rests on the clause set WITHOUT #600's complex-disjointness
+    /// fallback, because the run with it was cut or skipped
+    /// (`RUSTDL_COMPLEX_DISJOINT_VERIFY_MS`). Such a verdict is main's: a subsumption,
+    /// unsatisfiable class or inconsistency that only those axioms entail can be
+    /// missing (a miss, never a false positive). A SEPARATE field from `incomplete`: no
+    /// pair took a default beyond what the weaker run reports. 0 on an ontology with no
+    /// fallback site or when the full run decided. Added without a `schema_version` bump.
+    /// 0 does not mean every complex member was verified: past `TRIGGERLESS_FALLBACK_CAP`
+    /// the full tier defers the rest too, and `wedge_clauses_deferred` counts them.
+    pub(crate) complex_disjoint_unverified: usize,
     /// #558: when `relies_on_trusted_consistency`, the clauses the CONSISTENCY
     /// wedge refuses and the deferral events of its clausifier (encodings it skipped;
     /// one axiom can count more than once): its `Sat` is a model of a KB weaker by
@@ -395,6 +405,12 @@ pub(crate) struct ConsistentJson {
     /// so a `consistent: true` from the wedge may miss a clash they cause. Counted
     /// whenever the wedge was consulted. 0 does not mean the wedge saw the whole KB: some drops are not counted (axiom kinds the clausifier ignores, its `_ => {}` arm; and, unless the opt-in `RUSTDL_CLAUSIFY_COMPLEX_DISJOINT` is on, the pairwise-disjointness half of a `DisjointUnion` whose members do not encode, which that flag clausifies or counts).
     pub(crate) wedge_clauses_deferred: usize,
+    /// #613: 1 when `consistent: true` rests on the clause set WITHOUT #600's
+    /// complex-disjointness fallback, because the run with it was cut or skipped
+    /// (`RUSTDL_COMPLEX_DISJOINT_VERIFY_MS`): a clash only those axioms cause can be
+    /// missed. Not a give-up, so separate from `incomplete`. Added without a
+    /// `schema_version` bump.
+    pub(crate) complex_disjoint_unverified: usize,
     /// #462/#475: a probe ended in `NoVerdict` as an internal limit, likely a reasoner
     /// bug (#449): a probe with NO deadline, or one whose deterministic saturation
     /// stalled, budgeted or not. The command also prints a "likely a reasoner bug" note
@@ -523,6 +539,13 @@ pub(crate) struct RealizeJson {
     /// `classify --json` field). Not a give-up. See
     /// `Realization::relies_on_trusted_consistency`.
     pub(crate) relies_on_trusted_consistency: bool,
+    /// #613: 1 when these types come from the run on the clause set WITHOUT #600's
+    /// complex-disjointness fallback, because the run with it was cut (`incomplete`
+    /// there) or skipped (`RUSTDL_COMPLEX_DISJOINT_VERIFY_MS=0`): a type, or the
+    /// inconsistency, that only those axioms entail can be missing. Separate from
+    /// `incomplete`, which describes the run reported. Added without a `schema_version`
+    /// bump. See `Realization::complex_disjoint_unverified`.
+    pub(crate) complex_disjoint_unverified: usize,
     /// #493: a probe ended in `NoVerdict` as an internal limit, likely a reasoner bug
     /// (#449): a probe with no deadline (`RUSTDL_REALIZE_PAIR_TIMEOUT_MS=0`), or one
     /// whose deterministic saturation stalled, budgeted or not (#475). The command also
@@ -630,6 +653,11 @@ pub(crate) struct SatExprJson {
     /// wrong `Sat` there could only make the answer a miss, never a false
     /// positive. Separate from `incomplete`; not a give-up.
     pub(crate) relies_on_trusted_consistency: bool,
+    /// #613: the answer rests on the clause set without #600's complex-disjointness
+    /// fallback, because the run with it was cut or skipped (the `ABox` was dropped
+    /// on the weaker tier's consistency `Sat`, or the lazy consistency check took
+    /// it). A miss signal, not a give-up. Added without a `schema_version` bump.
+    pub(crate) complex_disjoint_unverified: usize,
     /// #369: a positive answer whose KB consistency stayed undetermined (the
     /// consistency wedge stalled or ran past `RUSTDL_QUERY_LAZY_CONSISTENCY_MS`;
     /// on a KB with no individual, #457's bounded main-tableau check ran past
@@ -689,6 +717,11 @@ pub(crate) struct SubclassExprJson {
     /// wrong `Sat` there could only make the answer a miss, never a false
     /// positive. Separate from `incomplete`; not a give-up.
     pub(crate) relies_on_trusted_consistency: bool,
+    /// #613: the answer rests on the clause set without #600's complex-disjointness
+    /// fallback, because the run with it was cut or skipped (the `ABox` was dropped
+    /// on the weaker tier's consistency `Sat`, or the lazy consistency check took
+    /// it). A miss signal, not a give-up. Added without a `schema_version` bump.
+    pub(crate) complex_disjoint_unverified: usize,
     /// #369: a positive answer whose KB consistency stayed undetermined (the
     /// consistency wedge stalled or ran past `RUSTDL_QUERY_LAZY_CONSISTENCY_MS`;
     /// on a KB with no individual, #457's bounded main-tableau check ran past
@@ -734,6 +767,11 @@ pub(crate) struct InstancesExprJson {
     /// (Before package 2 this was also `true` whenever the ontology was not pure
     /// EL.)
     pub(crate) incomplete: bool,
+    /// #613: the answer rests on the clause set without #600's complex-disjointness
+    /// fallback, because the run with it was cut or skipped (the `ABox` was dropped
+    /// on the weaker tier's consistency `Sat`, or the lazy consistency check took
+    /// it). A miss signal, not a give-up. Added without a `schema_version` bump.
+    pub(crate) complex_disjoint_unverified: bool,
     /// #574: at least one cut instance probe hit the tableau's decision-depth limit
     /// (`CeInstances::depth_capped`), where a larger `RUSTDL_REALIZE_PAIR_TIMEOUT_MS` or
     /// node cap does not help and the deadline-free probe (`=0`) may. Implies
@@ -782,6 +820,7 @@ pub(crate) fn build_sat_expr_json(v: &owl_dl_reasoner::CeVerdict) -> SatExprJson
         incomplete: v.incomplete(),
         completeness_guaranteed: v.completeness_guaranteed(),
         relies_on_trusted_consistency: v.relies_on_trusted_consistency(),
+        complex_disjoint_unverified: v.complex_disjoint_unverified(),
         consistency_undetermined: v.consistency_undetermined(),
         no_verdict: v.no_verdict(),
         satisfiable: v.holds(),
@@ -797,6 +836,7 @@ pub(crate) fn build_subclass_expr_json(v: &owl_dl_reasoner::CeVerdict) -> Subcla
         incomplete: v.incomplete(),
         completeness_guaranteed: v.completeness_guaranteed(),
         relies_on_trusted_consistency: v.relies_on_trusted_consistency(),
+        complex_disjoint_unverified: v.complex_disjoint_unverified(),
         consistency_undetermined: v.consistency_undetermined(),
         no_verdict: v.no_verdict(),
         entailed: v.holds(),
@@ -812,6 +852,7 @@ pub(crate) fn build_instances_expr_json(r: &owl_dl_reasoner::CeInstances) -> Ins
         universal_role_ordinary: r.universal_role_ordinary(),
         data_case_split_risk: r.data_case_split_risk(),
         incomplete: r.incomplete(),
+        complex_disjoint_unverified: r.complex_disjoint_unverified(),
         depth_capped: r.depth_capped(),
         completeness_guaranteed: r.completeness_guaranteed(),
         consistency_undetermined: r.consistency_undetermined(),
@@ -900,6 +941,7 @@ pub(crate) fn build_classify_json(
         tbox_individuals_unseeded: stats.tbox_individuals_unseeded,
         wedge_clauses_refused: stats.wedge_clauses_refused,
         wedge_clauses_deferred: stats.wedge_clauses_deferred,
+        complex_disjoint_unverified: stats.complex_disjoint_unverified,
         consistency_wedge_clauses_refused: stats.consistency_wedge_clauses_refused,
         consistency_wedge_clauses_deferred: stats.consistency_wedge_clauses_deferred,
         derived_same_undecided: stats.derived_same_undecided,
@@ -945,6 +987,7 @@ pub(crate) fn parse_timed_out_classify_json() -> ClassifyJson {
         tbox_individuals_unseeded: false,
         wedge_clauses_refused: 0,
         wedge_clauses_deferred: 0,
+        complex_disjoint_unverified: 0,
         consistency_wedge_clauses_refused: 0,
         consistency_wedge_clauses_deferred: 0,
         derived_same_undecided: 0,
@@ -987,6 +1030,7 @@ pub(crate) fn build_consistent_json(
     relies_on_trusted_consistency: bool,
     wedge_clauses_refused: usize,
     wedge_clauses_deferred: usize,
+    complex_disjoint_unverified: usize,
     no_verdict: bool,
     dropped: BTreeMap<String, u64>,
     collapsed_operands: CollapsedOperandsJson,
@@ -1002,6 +1046,7 @@ pub(crate) fn build_consistent_json(
         relies_on_trusted_consistency,
         wedge_clauses_refused,
         wedge_clauses_deferred,
+        complex_disjoint_unverified,
         no_verdict,
         dropped,
         collapsed_operands,
@@ -1079,6 +1124,7 @@ pub(crate) fn build_realize_json(
         direct_types_unverified: r.direct_types_unverified(),
         direct_types_depth_capped: r.direct_types_depth_capped(),
         relies_on_trusted_consistency: r.relies_on_trusted_consistency(),
+        complex_disjoint_unverified: r.complex_disjoint_unverified(),
         no_verdict: r.no_verdict(),
         saturation_only,
         individuals,

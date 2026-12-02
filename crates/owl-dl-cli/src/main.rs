@@ -1278,6 +1278,8 @@ fn warn_if_incomplete(
 /// exit code is unchanged; this only says what it rests on.
 fn note_trusted_consistency(stats: &owl_dl_reasoner::QueryStats) {
     note_trusted_consistency_flag(stats.relies_on_trusted_consistency);
+    // #613: that consistency is the weaker tier's wedge `Sat` (the full tier was cut).
+    warn_if_complex_disjoint_unverified(stats.complex_disjoint_unverified, "the query");
 }
 
 fn note_trusted_consistency_flag(relies: bool) {

@@ -400,9 +400,16 @@ fn the_dnf_cap_deferral_is_reported_at_default_flags() {
 }
 
 fn chain_with_one_trigger_less_axiom() -> Fixture {
+    chain_with("", "cost-sentinel")
+}
+
+/// The sentinel's chain (one trigger-less axiom, a 200-class `∃t` chain) plus `extra`.
+fn chain_with(extra: &str, tag: &str) -> Fixture {
     use std::fmt::Write as _;
     let mut body =
         String::from("DisjointClasses(ObjectAllValuesFrom(:r :B) ObjectAllValuesFrom(:s :C))\n");
+    body.push_str(extra);
+    body.push('\n');
     for n in 1..200 {
         let _ = writeln!(
             body,
@@ -410,7 +417,7 @@ fn chain_with_one_trigger_less_axiom() -> Fixture {
             n - 1
         );
     }
-    Fixture::new(&body, "cost-sentinel")
+    Fixture::new(&body, tag)
 }
 
 /// #613: the cost case the guard exists for. One trigger-less axiom
@@ -527,4 +534,76 @@ fn a_skipped_full_run_is_counted_on_every_surface() {
         "{t}"
     );
     assert_eq!(u, 0);
+}
+
+/// #613 review: the cut arms with a non-zero budget. On the chain with one individual
+/// the full tier is cut (a 300 ms budget) while the weaker one decides at once; every
+/// surface keeps main's answer (`=0`) and counts the cut: consistent, realize, the
+/// single queries (whose consistency step drops the `ABox` on the weaker tier's
+/// `Sat`), and diagnose.
+#[test]
+fn a_cut_full_run_keeps_mains_answers_on_every_surface() {
+    let f = chain_with("ClassAssertion(:N5 :a)", "cut-surfaces");
+    let cut = [("RUSTDL_COMPLEX_DISJOINT_VERIFY_MS", "300")];
+    let v = json(&["consistent", "--json", f.path()], &cut);
+    assert_eq!(v["consistent"], true, "{v}");
+    assert_eq!(v["complex_disjoint_unverified"], 1, "{v}");
+
+    let realize = |env: &[(&str, &str)]| json(&["realize", "--json", f.path()], env);
+    let (on, off) = (realize(&cut), realize(&[OFF]));
+    assert_eq!(on["complex_disjoint_unverified"], 1, "{on}");
+    assert_eq!(on["individuals"], off["individuals"], "main's types");
+
+    let (sub, sup) = (format!("{NS}N9"), format!("{NS}N3"));
+    let q = |env: &[(&str, &str)]| run(&["subclass", f.path(), &sub, &sup], env);
+    let (on, off) = (q(&cut), q(&[OFF]));
+    assert_eq!(
+        String::from_utf8_lossy(&on.stdout),
+        String::from_utf8_lossy(&off.stdout),
+        "main's verdict"
+    );
+    assert!(
+        String::from_utf8_lossy(&on.stderr).contains("#613"),
+        "{}",
+        String::from_utf8_lossy(&on.stderr)
+    );
+
+    let out = run(&["diagnose", f.path()], &cut);
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("#613"),
+        "diagnose must report the cut: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// #613 review: a full tier cut by its pair timeouts still contributes what it did
+/// decide. `D ⊑ A`, `D ⊑ ∀rx.Bx` with `A` disjoint from `∀rx.Bx` makes `D`
+/// unsatisfiable (found only with the fallback), beside the chain whose deep probes
+/// the full tier cuts.
+#[test]
+fn a_cut_full_run_keeps_its_positives() {
+    let f = chain_with(
+        "Declaration(Class(:Bx)) Declaration(ObjectProperty(:rx))\n\
+         DisjointClasses(:A ObjectAllValuesFrom(:rx :Bx))\n\
+         SubClassOf(:D :A) SubClassOf(:D ObjectAllValuesFrom(:rx :Bx))",
+        "cut-positives",
+    );
+    let v = json(
+        &[
+            "classify",
+            "--json",
+            "--pair-timeout-ms",
+            "50",
+            "--global-timeout-ms",
+            "300000",
+            f.path(),
+        ],
+        &[("RUSTDL_COMPLEX_DISJOINT_VERIFY_MS", "240000")],
+    );
+    assert_eq!(v["incomplete"], false, "the weaker tier decided: {v}");
+    assert!(unsat(&v, "D"), "the full tier's unsat class is kept: {v}");
+    assert!(
+        v["complex_disjoint_unverified"].as_u64().unwrap() > 0,
+        "the full tier was cut: {v}"
+    );
 }

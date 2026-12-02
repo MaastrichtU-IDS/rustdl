@@ -9432,3 +9432,119 @@ SubClassOf(ObjectIntersectionOf(:B :C) owl:Nothing)\n)\n";
         );
     }
 }
+
+/// #613 review: `merge_complex_disjoint_tiers` on hand-built classifications, one
+/// branch each.
+#[cfg(test)]
+mod complex_disjoint_merge_tests {
+    use super::*;
+
+    /// `n` classes `C0..`, the given `i ⊑ j` rows (plus reflexive ones for the
+    /// satisfiable classes), the given unsatisfiable classes, and `cut` cut pairs.
+    fn cls(n: usize, rows: &[(usize, usize)], unsat: &[usize], cut: usize) -> Classification {
+        let classes: Vec<String> = (0..n).map(|i| format!("C{i}")).collect();
+        let index = classes
+            .iter()
+            .enumerate()
+            .map(|(i, c)| (c.clone(), i))
+            .collect();
+        let mut entailed = EntailmentMatrix::new(n);
+        let unsatisfiable_idxs: HashSet<usize> = unsat.iter().copied().collect();
+        for i in (0..n).filter(|i| !unsatisfiable_idxs.contains(i)) {
+            entailed.insert(i, i);
+        }
+        for &(i, j) in rows {
+            entailed.insert(i, j);
+        }
+        Classification {
+            classes,
+            index,
+            entailed,
+            unsatisfiable_idxs,
+            stats: ClassificationStats {
+                timed_out_pairs: cut,
+                ..ClassificationStats::default()
+            },
+            direct_index: std::sync::OnceLock::new(),
+        }
+    }
+
+    fn rows(c: &Classification) -> Vec<(usize, usize)> {
+        let n = c.classes.len();
+        (0..n)
+            .flat_map(|i| (0..n).map(move |j| (i, j)))
+            .filter(|&(i, j)| i != j && c.entails(i, j))
+            .collect()
+    }
+
+    /// The full tier was cut: the weaker tier's stats stand, the cut is counted, and
+    /// the full tier's positives (a subsumption, an unsatisfiable class) are kept.
+    #[test]
+    fn a_cut_full_tier_keeps_its_positives_and_is_counted() {
+        let w = cls(3, &[], &[], 0);
+        let f = cls(3, &[(0, 1)], &[2], 5);
+        let m = merge_complex_disjoint_tiers(w, f);
+        assert!(m.entails(0, 1), "the full tier's subsumption");
+        assert!(
+            m.unsatisfiable_idxs.contains(&2),
+            "the full tier's unsat class"
+        );
+        assert_eq!(m.stats.timed_out_pairs, 0, "the weaker tier's stats");
+        assert_eq!(m.stats.complex_disjoint_unverified, 5);
+    }
+
+    /// The full tier finished: its stats stand, nothing is counted, and the weaker
+    /// tier's positives are united in.
+    #[test]
+    fn a_finished_full_tier_unites_the_weaker_positives() {
+        let w = cls(3, &[(0, 1)], &[], 0);
+        let f = cls(3, &[(1, 2)], &[], 0);
+        let m = merge_complex_disjoint_tiers(w, f);
+        assert!(m.entails(0, 1), "the weaker tier's subsumption");
+        assert!(
+            m.entails(1, 2) && m.entails(0, 2),
+            "united and closed: {:?}",
+            rows(&m)
+        );
+        assert_eq!(m.stats.complex_disjoint_unverified, 0);
+    }
+
+    /// `i ⊑ j` from one tier and `j` unsatisfiable from the other make `i`
+    /// unsatisfiable, with its row elided.
+    #[test]
+    fn a_subsumption_into_an_unsat_class_propagates() {
+        let w = cls(2, &[(0, 1)], &[], 0);
+        let f = cls(2, &[], &[1], 0);
+        let m = merge_complex_disjoint_tiers(w, f);
+        assert!(
+            m.unsatisfiable_idxs.contains(&0),
+            "{:?}",
+            m.unsatisfiable_idxs
+        );
+        assert!(
+            m.entailed.row_ascending(0).is_empty(),
+            "unsat rows are elided"
+        );
+    }
+
+    /// Tiers that disagree on the class list are not merged: the weaker one, counted.
+    #[test]
+    fn mismatched_class_lists_keep_the_weaker_tier() {
+        let w = cls(2, &[(0, 1)], &[], 0);
+        let f = cls(3, &[(1, 2)], &[], 0);
+        let m = merge_complex_disjoint_tiers(w, f);
+        assert_eq!(m.classes.len(), 2);
+        assert!(m.entails(0, 1));
+        assert_eq!(m.stats.complex_disjoint_unverified, 1);
+    }
+
+    /// An inconsistency the full tier found stands, even when it was cut.
+    #[test]
+    fn an_inconsistent_full_tier_wins() {
+        let w = cls(2, &[], &[], 0);
+        let mut f = cls(2, &[], &[0, 1], 3);
+        f.stats.inconsistent = true;
+        let m = merge_complex_disjoint_tiers(w, f);
+        assert!(m.stats.inconsistent);
+    }
+}

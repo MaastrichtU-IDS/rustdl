@@ -156,6 +156,12 @@ class Classification:
         missing. One axiom can count more than once."""
         ...
     @property
+    def complex_disjoint_unverified(self) -> int:
+        """Class pairs and probes whose verdict rests on a run without the complex
+        DisjointClasses / DisjointUnion encodings, because the run with them was
+        cut (#613), so entailments they cause may be missing."""
+        ...
+    @property
     def derived_same_undecided(self) -> int:
         """How many candidate individual equalities classify did not decide,
         so entailments that need them may be missing (#354)."""

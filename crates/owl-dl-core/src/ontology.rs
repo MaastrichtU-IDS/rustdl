@@ -158,6 +158,11 @@ pub struct InternalOntology {
     /// entry keeps the axiom as converted and the axioms the fold relied on, so a
     /// surface that cites source axioms (`prove`) can cite them for the folded form.
     pub capacity_folds: Vec<CapacityFold>,
+    /// #613: the wedge clausifier's complex-disjointness mode for THIS ontology,
+    /// overriding `RUSTDL_CLAUSIFY_COMPLEX_DISJOINT` when `Some`. The reasoner's
+    /// two-tier run (#613) clausifies one copy without the #600 fallback (`Some(false)`,
+    /// main's weaker clause set) and one with it (`Some(true)`); `None` reads the flag.
+    pub complex_disjoint: Option<bool>,
 }
 
 /// #645: one axiom the data-capacity fold rewrote.

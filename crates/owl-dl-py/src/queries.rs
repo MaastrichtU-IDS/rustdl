@@ -9,14 +9,14 @@ use crate::errors::reason_error_to_py;
 use crate::load;
 
 /// `(consistent, incomplete, relies_on_trusted_consistency, wedge_clauses_refused,
-/// wedge_clauses_deferred)` for the ontology at `path`. `incomplete` is set when
+/// wedge_clauses_deferred, complex_disjoint_unverified)` for the ontology at `path`. `incomplete` is set when
 /// "consistent" is a give-up rather than a verdict (the `QueryStats` contract, #363
 /// A2); the third flag when it rests only on the consistency wedge's unverified
 /// `Sat` (#392); the two counts (#558) say how much weaker than the input that
 /// wedge's KB is. The Python wrapper (`__init__.py`) warns on each and returns the
 /// bool.
 #[pyfunction]
-pub(crate) fn is_consistent(path: &str) -> PyResult<(bool, bool, bool, usize, usize)> {
+pub(crate) fn is_consistent(path: &str) -> PyResult<(bool, bool, bool, usize, usize, usize)> {
     let ontology = load::load_path(path)?;
     let (verdict, stats) =
         owl_dl_reasoner::is_consistent_with_stats(&ontology).map_err(reason_error_to_py)?;
@@ -38,6 +38,7 @@ pub(crate) fn is_consistent(path: &str) -> PyResult<(bool, bool, bool, usize, us
         stats.relies_on_trusted_consistency,
         stats.wedge_clauses_refused,
         stats.wedge_clauses_deferred,
+        stats.complex_disjoint_unverified,
     ))
 }
 
@@ -195,6 +196,7 @@ pub(crate) fn realize(
     bool,
     bool,
     bool,
+    usize,
 )> {
     let ontology = load::load_path_noted(path)?;
     let rs_realization = owl_dl_reasoner::realize(&ontology).map_err(reason_error_to_py)?;
@@ -206,6 +208,7 @@ pub(crate) fn realize(
         rs_realization.relies_on_trusted_consistency(),
         rs_realization.no_verdict(),
         rs_realization.depth_capped(),
+        rs_realization.complex_disjoint_unverified(),
     ))
 }
 

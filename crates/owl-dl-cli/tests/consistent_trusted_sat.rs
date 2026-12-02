@@ -310,8 +310,8 @@ fn a_deferred_axiom_is_reported_on_both_surfaces() {
         "Declaration(Class(:E)) Declaration(Class(:F)) Declaration(Class(:G))\n\
          DisjointUnion(:E :F ObjectSomeValuesFrom(:r :G)) ClassAssertion(:E :b)",
     );
-    // #600's opt-in fix encodes this covering; the deferral is pinned with it off
-    // (also the default).
+    // #600's fix encodes this covering (on by default since #613); the deferral is
+    // pinned with it off.
     let off = [("RUSTDL_CLAUSIFY_COMPLEX_DISJOINT", "0")];
     let r = run(&["consistent", "--json", f.path()], &off);
     assert_eq!(r.code, 0, "{}", r.stderr);
@@ -329,14 +329,13 @@ fn a_deferred_axiom_is_reported_on_both_surfaces() {
         "classify's own wedge too: {}",
         r.stdout
     );
-    // #600: the default (the fix is opt-in) still defers; with the fix on nothing is.
-    let v = json(&run(&["consistent", "--json", f.path()], &[]));
-    assert_eq!(v["wedge_clauses_deferred"], 1, "{v}");
-    let v = json(&run(
-        &["consistent", "--json", f.path()],
-        &[("RUSTDL_CLAUSIFY_COMPLEX_DISJOINT", "1")],
-    ));
-    assert_eq!(v["wedge_clauses_deferred"], 0, "{v}");
+    // #613: at the default the weaker tier defers it, and the full tier verifies its
+    // `Sat` and reports its own (empty) gaps; the same with the flag set explicitly.
+    for env in [&[][..], &[("RUSTDL_CLAUSIFY_COMPLEX_DISJOINT", "1")][..]] {
+        let v = json(&run(&["consistent", "--json", f.path()], env));
+        assert_eq!(v["wedge_clauses_deferred"], 0, "{env:?}: {v}");
+        assert_eq!(v["complex_disjoint_unverified"], 0, "{env:?}: {v}");
+    }
     // Control: without the `DisjointUnion` nothing is deferred and nothing is warned.
     let c = Fixture::new("deferred-control", "");
     let r = run(&["consistent", "--json", c.path()], &[]);

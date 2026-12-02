@@ -446,3 +446,45 @@ def test_collapsed_operands_reads_repeats_as_a_set():
 def test_collapsed_operands_is_zero_without_repeats():
     r = _classify_unbounded(_EL)
     assert r.collapsed_operands == (0, 0)
+
+
+def test_complex_disjoint_unverified_is_its_own_signal(tmp_path, monkeypatch):
+    # #613: with no budget for the full (second-tier) run, the answer is the weaker
+    # run's (main's: `D` is not found unsatisfiable), and classify and is_consistent
+    # say so through `complex_disjoint_unverified` and a warning.
+    import warnings
+    body = (
+        "Prefix(:=<http://ex.org/>)\nOntology(<http://ex.org/o>\n"
+        "Declaration(Class(:A)) Declaration(Class(:B)) Declaration(Class(:D))\n"
+        "Declaration(ObjectProperty(:r)) Declaration(NamedIndividual(:a))\n"
+        "DisjointClasses(:A ObjectAllValuesFrom(:r :B))\n{extra}\n)\n"
+    )
+    tbox = tmp_path / "tbox.ofn"
+    tbox.write_text(
+        body.format(extra="SubClassOf(:D :A) SubClassOf(:D ObjectAllValuesFrom(:r :B))")
+    )
+    abox = tmp_path / "abox.ofn"
+    abox.write_text(
+        body.format(
+            extra="ClassAssertion(:A :a) ClassAssertion(ObjectAllValuesFrom(:r :B) :a)"
+        )
+    )
+    monkeypatch.setenv("RUSTDL_COMPLEX_DISJOINT_VERIFY_MS", "0")
+    with warnings.catch_warnings(record=True) as rec:
+        warnings.simplefilter("always")
+        r = rustdl.classify(str(tbox), per_pair_timeout_ms=0, global_timeout_ms=0)
+        assert rustdl.is_consistent(str(abox)) is True
+    assert r.complex_disjoint_unverified > 0
+    assert "http://ex.org/D" not in r.unsatisfiable
+    messages = [str(w.message) for w in rec]
+    assert any("complex_disjoint_unverified" in m for m in messages), messages
+    assert any("is_consistent" in m and "#613" in m for m in messages), messages
+
+    monkeypatch.delenv("RUSTDL_COMPLEX_DISJOINT_VERIFY_MS")
+    with warnings.catch_warnings(record=True) as rec:
+        warnings.simplefilter("always")
+        r = rustdl.classify(str(tbox), per_pair_timeout_ms=0, global_timeout_ms=0)
+        assert rustdl.is_consistent(str(abox)) is False
+    assert r.complex_disjoint_unverified == 0
+    assert "http://ex.org/D" in r.unsatisfiable
+    assert not any("#613" in str(w.message) for w in rec)

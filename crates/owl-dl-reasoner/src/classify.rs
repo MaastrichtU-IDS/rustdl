@@ -660,6 +660,13 @@ pub fn analyze_fragment(internal: &InternalOntology) -> FragmentClassification {
         return FragmentClassification::PureEl;
     }
     let (_clauses, stats) = owl_dl_core::clause::clausify_with_stats(internal);
+    // #613: an ontology with a complex-disjointness fallback site is Horn only on
+    // the full clause set, and a caller that did not fix the mode (justify's oracle,
+    // a two-tier classify's caller) may get answers from the weaker one, where those
+    // axioms are deferred. Only the full tier (`Some(true)`) may read Horn.
+    if stats.complex_disjoint_sites > 0 && internal.complex_disjoint != Some(true) {
+        return FragmentClassification::OutOfFragment;
+    }
     if stats.disjunctive == 0 && stats.deferred == 0 {
         return FragmentClassification::Horn;
     }
@@ -817,6 +824,19 @@ pub struct ClassificationStats {
     /// the guarantee needs `PureEl`, which answers from the saturator without a wedge.
     /// 0 when there is no wedge.
     pub wedge_clauses_deferred: usize,
+    /// #613: class pairs and per-class probes whose verdict rests on the clause set
+    /// WITHOUT #600's complex-disjointness fallback, because the run with it was cut
+    /// (its own budget, `RUSTDL_COMPLEX_DISJOINT_VERIFY_MS`, the global deadline, or a
+    /// per-pair cut). Those verdicts are main's (the weaker clause set's trusted
+    /// `Sat`), so a subsumption, an unsatisfiable class or an inconsistency that only
+    /// the fallback reveals can be missing. At least 1 when that run did not finish
+    /// or was skipped (budget 0). 0 when the ontology has no fallback site, the full
+    /// run finished, or the flag is off (`RUSTDL_CLAUSIFY_COMPLEX_DISJOINT=0`, where
+    /// `wedge_clauses_deferred` carries the signal). It does NOT set `incomplete`: no
+    /// pair took a default beyond what the weaker run reports. 0 does not mean every
+    /// complex member was verified: past `TRIGGERLESS_FALLBACK_CAP` the full tier
+    /// defers the rest too, and `wedge_clauses_deferred` counts them.
+    pub complex_disjoint_unverified: usize,
     /// #354: individual equalities the KB forces that classify found and gave the
     /// classify wedge (`RUSTDL_CLASSIFY_DERIVED_SAME`).
     pub derived_same: usize,
@@ -1240,6 +1260,9 @@ impl ClassificationStats {
     ///     unless the KB is proved inconsistent: data ranges are atoms to every engine,
     ///     so `∃d.{1,2} ⊑ E` from `hasValue(d,1) ⊑ E` and `hasValue(d,2) ⊑ E` is
     ///     missed while the pure-EL gate admits all three axioms.
+    /// 13. no verdict rests on the clause set without #600's complex-disjointness
+    ///     fallback because the run with it was cut (#613,
+    ///     `complex_disjoint_unverified`).
     ///
     /// `docs/assurance/completeness-guarantee-ledger.md` records each condition
     /// with its source issue, the CLI/Python field that reports it and the test
@@ -1279,6 +1302,7 @@ impl ClassificationStats {
             && !self.wedge_abox_blind
             && !self.tbox_individuals_unseeded
             && self.wedge_clauses_refused == 0
+            && self.complex_disjoint_unverified == 0
             && self.derived_same_undecided == 0
             && !self.consistency_undetermined
             && self.dropped.is_empty()
@@ -4588,7 +4612,107 @@ pub(crate) fn classify_top_down_internal(
     per_pair_timeout: Option<std::time::Duration>,
     global_deadline: Option<Instant>,
 ) -> Result<Classification, ReasonError> {
-    classify_top_down_internal_capturing(internal, per_pair_timeout, global_deadline, None)
+    let Some((weak, full)) = crate::complex_disjoint::tiers(internal) else {
+        return classify_top_down_internal_capturing(
+            internal,
+            per_pair_timeout,
+            global_deadline,
+            None,
+        );
+    };
+    // #613: the weaker clause set first, with the caller's budgets: main's answers.
+    let w = classify_top_down_internal_capturing(&weak, per_pair_timeout, global_deadline, None)?;
+    if w.stats.inconsistent {
+        return Ok(w);
+    }
+    // Then the full clause set under its own budget, inside the caller's deadline.
+    let Some(f_deadline) = crate::complex_disjoint::full_run_deadline(global_deadline) else {
+        let mut w = w;
+        w.stats.complex_disjoint_unverified = 1;
+        return Ok(w);
+    };
+    // A full tier that fails (an internal limit) must not discard the weaker
+    // tier's answer: keep it, counted.
+    if let Ok(f) =
+        classify_top_down_internal_capturing(&full, per_pair_timeout, Some(f_deadline), None)
+    {
+        return Ok(merge_complex_disjoint_tiers(w, f));
+    }
+    let mut w = w;
+    w.stats.complex_disjoint_unverified = w.stats.complex_disjoint_unverified.max(1);
+    Ok(w)
+}
+
+/// #613: whether a run left any verdict undecided (a cut pair or probe, a cut
+/// preparation, or an undetermined consistency check).
+fn classification_cut(stats: &ClassificationStats) -> bool {
+    stats.timed_out_pairs > 0 || stats.prep_timed_out || stats.consistency_undetermined
+}
+
+/// #613: combine the weaker run `w` (no complex-disjointness fallback) with the full
+/// run `f`. Both runs' positives are sound for the ontology: `f`'s because its clause
+/// set is the ontology's, `w`'s because its clause set is weaker (a subset of the
+/// constraints). So an inconsistency either run found stands, and the positives are
+/// united. A `Sat` (a refuted pair) is trusted from `f` only: when `f` was cut, `w`'s
+/// stats (its completeness signals) are kept and the cut is counted in
+/// `complex_disjoint_unverified`. Labels are never mixed: the union is over decided
+/// pairs, not over model labels.
+fn merge_complex_disjoint_tiers(w: Classification, f: Classification) -> Classification {
+    if f.stats.inconsistent {
+        return f;
+    }
+    if w.stats.inconsistent || w.classes != f.classes {
+        let mut w = w;
+        w.stats.complex_disjoint_unverified = w.stats.complex_disjoint_unverified.max(1);
+        return w;
+    }
+    let f_cut = classification_cut(&f.stats);
+    let unverified = if f_cut {
+        f.stats.timed_out_pairs.max(1)
+    } else {
+        0
+    };
+    let (mut base, other) = if f_cut { (w, f) } else { (f, w) };
+    let n = base.classes.len();
+    base.unsatisfiable_idxs
+        .extend(other.unsatisfiable_idxs.iter().copied());
+    for i in 0..n {
+        if base.unsatisfiable_idxs.contains(&i) {
+            continue;
+        }
+        if !other.unsatisfiable_idxs.contains(&i) {
+            for j in other.entailed.row_ascending(i) {
+                base.entailed.insert(i, j);
+            }
+        }
+    }
+    // `i ⊑ j` and `j` unsatisfiable make `i` unsatisfiable: close that, so a pair
+    // united from one run and an unsat class from the other agree.
+    loop {
+        let newly: Vec<usize> = (0..n)
+            .filter(|i| !base.unsatisfiable_idxs.contains(i))
+            .filter(|&i| {
+                base.entailed
+                    .row_ascending(i)
+                    .into_iter()
+                    .any(|j| j != i && base.unsatisfiable_idxs.contains(&j))
+            })
+            .collect();
+        if newly.is_empty() {
+            break;
+        }
+        base.unsatisfiable_idxs.extend(newly);
+    }
+    // Unsatisfiable rows are elided (the `entails` invariant).
+    for &i in &base.unsatisfiable_idxs.clone() {
+        for j in base.entailed.row_ascending(i) {
+            base.entailed.remove(i, j);
+        }
+    }
+    base.stats.complex_disjoint_unverified = unverified;
+    base.direct_index = std::sync::OnceLock::new();
+    base.close_matrix();
+    base
 }
 
 /// [`classify_top_down_internal`], also handing back the model of the inconsistency
@@ -9306,5 +9430,121 @@ SubClassOf(ObjectIntersectionOf(:B :C) owl:Nothing)\n)\n";
             "global deadline must bound label-cache build: {:?}",
             t0.elapsed()
         );
+    }
+}
+
+/// #613 review: `merge_complex_disjoint_tiers` on hand-built classifications, one
+/// branch each.
+#[cfg(test)]
+mod complex_disjoint_merge_tests {
+    use super::*;
+
+    /// `n` classes `C0..`, the given `i ⊑ j` rows (plus reflexive ones for the
+    /// satisfiable classes), the given unsatisfiable classes, and `cut` cut pairs.
+    fn cls(n: usize, rows: &[(usize, usize)], unsat: &[usize], cut: usize) -> Classification {
+        let classes: Vec<String> = (0..n).map(|i| format!("C{i}")).collect();
+        let index = classes
+            .iter()
+            .enumerate()
+            .map(|(i, c)| (c.clone(), i))
+            .collect();
+        let mut entailed = EntailmentMatrix::new(n);
+        let unsatisfiable_idxs: HashSet<usize> = unsat.iter().copied().collect();
+        for i in (0..n).filter(|i| !unsatisfiable_idxs.contains(i)) {
+            entailed.insert(i, i);
+        }
+        for &(i, j) in rows {
+            entailed.insert(i, j);
+        }
+        Classification {
+            classes,
+            index,
+            entailed,
+            unsatisfiable_idxs,
+            stats: ClassificationStats {
+                timed_out_pairs: cut,
+                ..ClassificationStats::default()
+            },
+            direct_index: std::sync::OnceLock::new(),
+        }
+    }
+
+    fn rows(c: &Classification) -> Vec<(usize, usize)> {
+        let n = c.classes.len();
+        (0..n)
+            .flat_map(|i| (0..n).map(move |j| (i, j)))
+            .filter(|&(i, j)| i != j && c.entails(i, j))
+            .collect()
+    }
+
+    /// The full tier was cut: the weaker tier's stats stand, the cut is counted, and
+    /// the full tier's positives (a subsumption, an unsatisfiable class) are kept.
+    #[test]
+    fn a_cut_full_tier_keeps_its_positives_and_is_counted() {
+        let w = cls(3, &[], &[], 0);
+        let f = cls(3, &[(0, 1)], &[2], 5);
+        let m = merge_complex_disjoint_tiers(w, f);
+        assert!(m.entails(0, 1), "the full tier's subsumption");
+        assert!(
+            m.unsatisfiable_idxs.contains(&2),
+            "the full tier's unsat class"
+        );
+        assert_eq!(m.stats.timed_out_pairs, 0, "the weaker tier's stats");
+        assert_eq!(m.stats.complex_disjoint_unverified, 5);
+    }
+
+    /// The full tier finished: its stats stand, nothing is counted, and the weaker
+    /// tier's positives are united in.
+    #[test]
+    fn a_finished_full_tier_unites_the_weaker_positives() {
+        let w = cls(3, &[(0, 1)], &[], 0);
+        let f = cls(3, &[(1, 2)], &[], 0);
+        let m = merge_complex_disjoint_tiers(w, f);
+        assert!(m.entails(0, 1), "the weaker tier's subsumption");
+        assert!(
+            m.entails(1, 2) && m.entails(0, 2),
+            "united and closed: {:?}",
+            rows(&m)
+        );
+        assert_eq!(m.stats.complex_disjoint_unverified, 0);
+    }
+
+    /// `i ⊑ j` from one tier and `j` unsatisfiable from the other make `i`
+    /// unsatisfiable, with its row elided.
+    #[test]
+    fn a_subsumption_into_an_unsat_class_propagates() {
+        let w = cls(2, &[(0, 1)], &[], 0);
+        let f = cls(2, &[], &[1], 0);
+        let m = merge_complex_disjoint_tiers(w, f);
+        assert!(
+            m.unsatisfiable_idxs.contains(&0),
+            "{:?}",
+            m.unsatisfiable_idxs
+        );
+        assert!(
+            m.entailed.row_ascending(0).is_empty(),
+            "unsat rows are elided"
+        );
+    }
+
+    /// Tiers that disagree on the class list are not merged: the weaker one, counted.
+    #[test]
+    fn mismatched_class_lists_keep_the_weaker_tier() {
+        let w = cls(2, &[(0, 1)], &[], 0);
+        let f = cls(3, &[(1, 2)], &[], 0);
+        let m = merge_complex_disjoint_tiers(w, f);
+        assert_eq!(m.classes.len(), 2);
+        assert!(m.entails(0, 1));
+        assert_eq!(m.stats.complex_disjoint_unverified, 1);
+    }
+
+    /// An inconsistency the full tier found stands, even when it was cut.
+    #[test]
+    fn an_inconsistent_full_tier_wins() {
+        let w = cls(2, &[], &[], 0);
+        let mut f = cls(2, &[], &[0, 1], 3);
+        f.stats.inconsistent = true;
+        let m = merge_complex_disjoint_tiers(w, f);
+        assert!(m.stats.inconsistent);
     }
 }

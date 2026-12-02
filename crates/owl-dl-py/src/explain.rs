@@ -157,7 +157,14 @@ pub(crate) fn justify_all<'py>(
 #[allow(clippy::type_complexity)]
 pub(crate) fn diagnose(
     path: &str,
-) -> PyResult<(bool, Vec<String>, Vec<(String, Vec<String>)>, bool, bool)> {
+) -> PyResult<(
+    bool,
+    Vec<String>,
+    Vec<(String, Vec<String>)>,
+    bool,
+    bool,
+    usize,
+)> {
     let onto = load::load_path_noted(path)?;
     let d = owl_dl_reasoner::diagnose(&onto).map_err(reason_error_to_py)?;
     let derived = d.derived.into_iter().map(|dc| (dc.iri, dc.roots)).collect();
@@ -167,6 +174,7 @@ pub(crate) fn diagnose(
         derived,
         d.incomplete,
         d.relies_on_trusted_consistency,
+        d.complex_disjoint_unverified,
     ))
 }
 

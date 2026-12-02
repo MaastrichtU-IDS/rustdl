@@ -820,13 +820,13 @@ fn expected() -> Vec<FlagRow> {
             owl_dl_core::clause::max_qualifier_fix_enabled,
             true,
         ),
-        // #600: opt-in. A complex `DisjointClasses` / `DisjointUnion` member, and a
+        // #600: a complex `DisjointClasses` / `DisjointUnion` member, and a
         // `DisjointUnion` covering with one, go through the GCI path instead of being
-        // deferred; OFF because the fallback's cost is unbounded on growing ontologies.
+        // deferred. ON since #613, whose two-tier run guards the fallback's cost.
         (
             "RUSTDL_CLAUSIFY_COMPLEX_DISJOINT",
             owl_dl_core::clause::complex_disjoint_clausify_enabled,
-            false,
+            true,
         ),
         (
             "RUSTDL_CONSISTENCY_DATA_COUNTING_VERIFY",

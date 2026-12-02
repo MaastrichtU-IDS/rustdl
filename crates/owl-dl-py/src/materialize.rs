@@ -63,12 +63,22 @@ pub(crate) fn materialize_inferred_subclass_axioms(
 /// prune may have dropped a type); the Python wrapper warns on them (#391).
 /// Then #429's `relies_on_trusted_consistency`; then #493's `no_verdict`
 /// (`Realization::no_verdict`, a likely-bug `NoVerdict`, #449); the last value is
-/// #510's `depth_capped` (`Realization::depth_capped`).
+/// #510's `depth_capped` (`Realization::depth_capped`), then #613's
+/// `complex_disjoint_unverified` (`Realization::complex_disjoint_unverified`).
 #[pyfunction]
 #[allow(clippy::type_complexity)]
 pub(crate) fn materialize_inferred_class_assertions(
     path: &str,
-) -> PyResult<(Vec<(String, String)>, bool, bool, bool, bool, bool, bool)> {
+) -> PyResult<(
+    Vec<(String, String)>,
+    bool,
+    bool,
+    bool,
+    bool,
+    bool,
+    bool,
+    usize,
+)> {
     let ontology = load::load_path_noted(path)?;
     let realization = owl_dl_reasoner::realize(&ontology).map_err(reason_error_to_py)?;
     let mut out = Vec::new();
@@ -85,6 +95,7 @@ pub(crate) fn materialize_inferred_class_assertions(
         realization.relies_on_trusted_consistency(),
         realization.no_verdict(),
         realization.depth_capped(),
+        realization.complex_disjoint_unverified(),
     ))
 }
 

@@ -69,6 +69,8 @@ pub(crate) struct Report {
     /// #589: a data range may need reasoning by cases rustdl does not do. Not masked,
     /// for the same reason as `universal_role_ordinary`. Rendered as a banner.
     pub(crate) data_case_split_risk: bool,
+    /// #613: the diagnosis's `complex_disjoint_unverified`. Rendered as a banner.
+    pub(crate) complex_disjoint_unverified: usize,
 }
 
 /// #625: the justification heading claims minimality only when it is guaranteed.
@@ -248,6 +250,16 @@ pub(crate) fn render_html(
              verified by one, may be wrong.</p>",
         );
     }
+    if report.complex_disjoint_unverified > 0 {
+        h.push_str(&format!(
+            "<p style=\"border:1px solid #b45309;padding:.6em\"><strong>Complex disjointness \
+             unverified:</strong> {} verdict(s) rest on a run without the complex \
+             DisjointClasses / DisjointUnion encodings, because the run with them was cut \
+             (#613). An unsatisfiable class or an inconsistency they cause may be missing; \
+             everything shown is sound.</p>",
+            report.complex_disjoint_unverified
+        ));
+    }
     if report.data_case_split_risk {
         h.push_str(
             "<p style=\"border:1px solid #b45309;padding:.6em\"><strong>Data ranges:</strong> \
@@ -408,6 +420,7 @@ pub(crate) fn build_report(
             dropped,
             universal_role_ordinary,
             data_case_split_risk,
+            complex_disjoint_unverified: diag.complex_disjoint_unverified,
         });
     }
 
@@ -474,6 +487,7 @@ pub(crate) fn build_report(
         dropped,
         universal_role_ordinary,
         data_case_split_risk,
+        complex_disjoint_unverified: diag.complex_disjoint_unverified,
     })
 }
 
@@ -528,6 +542,7 @@ mod render_tests {
             dropped: std::collections::BTreeMap::new(),
             universal_role_ordinary: false,
             data_case_split_risk: false,
+            complex_disjoint_unverified: 0,
         }
     }
 

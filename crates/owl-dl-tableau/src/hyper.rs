@@ -3441,22 +3441,20 @@ impl<'c> HyperEngine<'c> {
         let cacheable = (self.block_witness_on || self.block_memo_on)
             && guard_inert
             && !(self.nn_guard && self.nn_possible_now());
-        if cacheable {
-            if let Some(answer) = self.blocked_from_cache(n, ln_order) {
-                #[cfg(debug_assertions)]
-                {
-                    // Shadow: the full scan must agree. It runs without touching the
-                    // stats, so debug and release builds take the same decisions.
-                    let saved = self.stats.clone();
-                    let scanned = self.blocked_scan(n, ln_order).is_some();
-                    self.stats = saved;
-                    debug_assert_eq!(
-                        scanned, answer,
-                        "#613 part B: the blocking cache disagrees with the scan at {n:?}"
-                    );
-                }
-                return answer;
+        if cacheable && let Some(answer) = self.blocked_from_cache(n, ln_order) {
+            #[cfg(debug_assertions)]
+            {
+                // Shadow: the full scan must agree. It runs without touching the
+                // stats, so debug and release builds take the same decisions.
+                let saved = self.stats.clone();
+                let scanned = self.blocked_scan(n, ln_order).is_some();
+                self.stats = saved;
+                debug_assert_eq!(
+                    scanned, answer,
+                    "#613 part B: the blocking cache disagrees with the scan at {n:?}"
+                );
             }
+            return answer;
         }
         let blocker = self.blocked_scan(n, ln_order);
         if cacheable {
@@ -3561,7 +3559,7 @@ impl<'c> HyperEngine<'c> {
             // (O(bucket) vs O(n) for the full scan).
             let (np, nr) = {
                 let ln = &self.nodes[n.index()];
-                let Some(np) = ln.parent else { return None };
+                let np = ln.parent?;
                 let nr = ln.parent_role.expect("non-root has parent_role");
                 (np, nr)
             };
@@ -5640,13 +5638,12 @@ impl<'c> HyperEngine<'c> {
                             continue;
                         }
                         if lazy {
-                            let blocked = match node_blocked {
-                                Some(b) => b,
-                                None => {
-                                    let b = self.is_blocked(node);
-                                    node_blocked = Some(b);
-                                    b
-                                }
+                            let blocked = if let Some(b) = node_blocked {
+                                b
+                            } else {
+                                let b = self.is_blocked(node);
+                                node_blocked = Some(b);
+                                b
                             };
                             if blocked {
                                 continue 'node;
@@ -14064,6 +14061,7 @@ mod block_cache_parity_tests {
     /// A small deterministic generator (LCG) of EL-with-disjunction clause sets over
     /// `k` classes and 2 roles: `∃`, `⊔`, back-propagation `r(x,y) ∧ B(y) → C(x)`,
     /// `∀`-propagation `A(x) ∧ r(x,y) → B(y)` and binary clashes.
+    #[allow(clippy::many_single_char_names)]
     fn random_clauses(seed: u64, k: u32) -> Vec<DlClause> {
         let mut s = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
         let mut next = |m: u32| {
@@ -14208,6 +14206,7 @@ mod block_cache_parity_tests {
     /// role); the branch adds `C` to `n`, which unblocks it and memoises "not
     /// blocked"; the restore must answer "blocked" again.
     #[test]
+    #[allow(clippy::many_single_char_names)]
     fn a_restore_drops_the_not_blocked_memo() {
         let clauses: Vec<DlClause> = Vec::new();
         let r = Role::Named(RoleId::new(0));
@@ -14218,7 +14217,7 @@ mod block_cache_parity_tests {
             "precondition: the caches are on"
         );
         let root = HNode(0);
-        let mut child = |e: &mut HyperEngine<'_>| {
+        let child = |e: &mut HyperEngine<'_>| {
             let n = e.new_node();
             e.nodes[n.index()].parent = Some(root);
             e.nodes[n.index()].parent_role = Some(r);

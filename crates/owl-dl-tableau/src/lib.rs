@@ -3729,13 +3729,18 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
                         .map(|(_, db)| crate::deps::union(da, db))
                 })
             }
+            // Off (`RUSTDL_DISJOINT_VALUE_CROSS_BUCKET=0`): the integers alone, across their
+            // point and set buckets, as before (C).
+            let cross_bucket = crate::disjoint_value_cross_bucket_enabled();
             let numbers = |top: RoleId| -> Vec<(Decimal, crate::graph::DepSet)> {
                 let mut v = keyed(&int_by_role, top, hierarchy, |r| r.min.map(int_as_decimal));
                 v.extend(keyed(&int_set_by_role, top, hierarchy, |r| {
                     set_member(r).map(int_as_decimal)
                 }));
-                v.extend(keyed(&decimal_by_role, top, hierarchy, dense_point));
-                v.extend(keyed(&decimal_set_by_role, top, hierarchy, set_member));
+                if cross_bucket {
+                    v.extend(keyed(&decimal_by_role, top, hierarchy, dense_point));
+                    v.extend(keyed(&decimal_set_by_role, top, hierarchy, set_member));
+                }
                 v
             };
             let ieee = |dense: &HashMap<RoleId, SetAcc<DenseInterval<OrdF64>>>,
@@ -3764,21 +3769,24 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
                 let (Role::Named(d), Role::Named(e)) = (r1, r2) else {
                     continue;
                 };
-                let cross = clash(&numbers(d), &numbers(e))
-                    .or_else(|| {
-                        clash(
-                            &ieee(&float_by_role, &float_set_by_role, d),
-                            &ieee(&float_by_role, &float_set_by_role, e),
-                        )
-                    })
-                    .or_else(|| {
-                        clash(
-                            &ieee(&double_by_role, &double_set_by_role, d),
-                            &ieee(&double_by_role, &double_set_by_role, e),
-                        )
-                    })
-                    .or_else(|| clash(&dates(d), &dates(e)))
-                    .or_else(|| clash(&datetimes(d), &datetimes(e)));
+                let mut cross = clash(&numbers(d), &numbers(e));
+                if cross_bucket {
+                    cross = cross
+                        .or_else(|| {
+                            clash(
+                                &ieee(&float_by_role, &float_set_by_role, d),
+                                &ieee(&float_by_role, &float_set_by_role, e),
+                            )
+                        })
+                        .or_else(|| {
+                            clash(
+                                &ieee(&double_by_role, &double_set_by_role, d),
+                                &ieee(&double_by_role, &double_set_by_role, e),
+                            )
+                        })
+                        .or_else(|| clash(&dates(d), &dates(e)))
+                        .or_else(|| clash(&datetimes(d), &datetimes(e)));
+                }
                 if cross.is_some() {
                     return cross;
                 }
@@ -4256,6 +4264,17 @@ pub fn chain_middle_enabled() -> bool {
 #[must_use]
 pub fn data_counting_role_hierarchy_enabled() -> bool {
     std::env::var_os("RUSTDL_DATA_COUNTING_ROLE_HIERARCHY").is_none_or(|v| v != "0")
+}
+
+/// Whether the `DisjointDataProperties` shared-value check compares one value across
+/// buckets (#645 (C), `RUSTDL_DISJOINT_VALUE_CROSS_BUCKET`, **default ON**, `=0`
+/// reverts): integers and decimals as one exact decimal, an IEEE value (by bit identity,
+/// never a zero or NaN), a date or a dateTime against the one-member enumeration of the
+/// same value. Off, only the integer point and set buckets are compared across, as
+/// before.
+#[must_use]
+pub fn disjoint_value_cross_bucket_enabled() -> bool {
+    std::env::var_os("RUSTDL_DISJOINT_VALUE_CROSS_BUCKET").is_none_or(|v| v != "0")
 }
 
 /// Whether the search tries a `∀R` disjunct first at a node with few

@@ -414,6 +414,11 @@ fn expected() -> Vec<FlagRow> {
             true,
         ),
         (
+            "RUSTDL_DISJOINT_VALUE_CROSS_BUCKET",
+            owl_dl_tableau::disjoint_value_cross_bucket_enabled,
+            true,
+        ),
+        (
             "RUSTDL_FORALL_FIRST",
             owl_dl_tableau::forall_first_enabled,
             true,

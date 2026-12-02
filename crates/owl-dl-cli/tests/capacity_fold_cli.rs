@@ -4,14 +4,22 @@
 //! `enum_range`: `Range(d, {1, 2})` with `DisjointClasses(C, ≤2 d)`. `≤2 d` always holds,
 //! so `C` is unsat (`HermiT`); before the fold, classify trusted the wedge's `Sat`. `Y ⊑ ≥2
 //! d` stays satisfiable: the range has exactly two values.
+//!
+//! `shared_intdec`: `DisjointDataProperties(d, e)` with `hasValue(d, 1) ⊓ hasValue(e, 1.0)`
+//! (`C`, one value: unsat, `HermiT`) and `hasValue(e, 1.5)` (`Y`, satisfiable): the
+//! shared-value check across the integer and decimal buckets (#645 (C)).
 
 #![allow(clippy::unwrap_used)]
 
 use std::process::Command;
 
 fn unsat(env: &[(&str, &str)]) -> Vec<String> {
+    unsat_in("enum_range", env)
+}
+
+fn unsat_in(fixture: &str, env: &[(&str, &str)]) -> Vec<String> {
     let path = format!(
-        "{}/tests/fixtures/capacity_fold/enum_range.ofn",
+        "{}/tests/fixtures/capacity_fold/{fixture}.ofn",
         env!("CARGO_MANIFEST_DIR")
     );
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_rustdl"));
@@ -22,7 +30,9 @@ fn unsat(env: &[(&str, &str)]) -> Vec<String> {
     }
     let out = cmd
         .envs(env.iter().copied())
-        .args(["classify", "--json", &path])
+        // A generous pair budget: a cut (a slow debug binary under parallel tests) can
+        // only miss, and these tests assert what is found.
+        .args(["classify", "--pair-timeout-ms", "10000", "--json", &path])
         .output()
         .unwrap();
     assert!(
@@ -59,4 +69,22 @@ fn the_fold_decides_with_the_enumeration_seeding_off() {
 #[test]
 fn the_kill_switch_reverts() {
     assert!(unsat(&[("RUSTDL_DKEY_CAPACITY_FOLD", "0")]).is_empty());
+}
+
+#[test]
+fn a_value_shared_across_buckets_clashes() {
+    assert_eq!(unsat_in("shared_intdec", &[]), ["http://t/C"]);
+}
+
+/// The (C) switch reverts to the integer-only compare: `1` against `1.0` is a miss again
+/// (not an FP). Pinned on purpose as the switch's only observable.
+#[test]
+fn the_cross_bucket_switch_reverts() {
+    assert!(
+        unsat_in(
+            "shared_intdec",
+            &[("RUSTDL_DISJOINT_VALUE_CROSS_BUCKET", "0")]
+        )
+        .is_empty()
+    );
 }

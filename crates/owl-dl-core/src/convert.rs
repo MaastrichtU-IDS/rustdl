@@ -4705,8 +4705,11 @@ pub fn capacity_fold_dkey_count(iri: &str) -> Option<usize> {
 /// - `≤k` → `⊤` only where it occurs negatively (`≤k d ⊑ A`, a `DisjointClasses`
 ///   member, under `¬`). A positive `≤k` with `k ≥ m` says nothing new, but the
 ///   tableau's data pigeonhole reads it (`⊤ ⊑ ≤2 d1` over a disjoint pair under `d1`),
-///   so it stays. Where it occurs both ways (an equivalence, a `DisjointUnion`), the
-///   folded axiom is added and the original kept.
+///   so it stays. Where it occurs both ways (an equivalence, a `DisjointUnion`), it folds
+///   only when its whole member becomes `⊤` or `⊥` (`A ≡ ≤2 d`), and then the folded axiom
+///   is added and the original kept. Otherwise it stays: `A ≡ B ⊓ ≤2 d` keeps its `≤2 d`
+///   (a definition's twin cost `ore_ont_10109` 40% CPU for nothing), which leaves
+///   `B ⊑ A` a signalled miss, the same as with the fold off.
 ///
 /// **FP direction: `m` too small.** Only exact counts are used ([`SplitKey::value_count`],
 /// [`capacity_members`]), and an overestimate only folds less. Each folded axiom is

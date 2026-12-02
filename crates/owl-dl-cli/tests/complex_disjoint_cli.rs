@@ -539,8 +539,8 @@ fn a_skipped_full_run_is_counted_on_every_surface() {
 /// #613 review: the cut arms with a non-zero budget. On the chain with one individual
 /// the full tier is cut (a 300 ms budget) while the weaker one decides at once; every
 /// surface keeps main's answer (`=0`) and counts the cut: consistent, realize, the
-/// single queries (whose consistency step drops the `ABox` on the weaker tier's
-/// `Sat`), and diagnose.
+/// single queries' consistency step (through `instance` / `instances`, whose lazy
+/// check reaches it deterministically), and diagnose.
 #[test]
 fn a_cut_full_run_keeps_mains_answers_on_every_surface() {
     let f = chain_with("ClassAssertion(:N199 :a)", "cut-surfaces");
@@ -554,19 +554,27 @@ fn a_cut_full_run_keeps_mains_answers_on_every_surface() {
     assert_eq!(on["complex_disjoint_unverified"], 1, "{on}");
     assert_eq!(on["individuals"], off["individuals"], "main's types");
 
-    let (sub, sup) = (format!("{NS}N9"), format!("{NS}N3"));
-    let q = |env: &[(&str, &str)]| run(&["subclass", f.path(), &sub, &sup], env);
-    let (on, off) = (q(&cut), q(&[OFF]));
-    assert_eq!(
-        String::from_utf8_lossy(&on.stdout),
-        String::from_utf8_lossy(&off.stdout),
-        "main's verdict"
-    );
-    assert!(
-        String::from_utf8_lossy(&on.stderr).contains("#613"),
-        "{}",
-        String::from_utf8_lossy(&on.stderr)
-    );
+    // `a ∈ N199` is told, so `instance` answers yes and runs the lazy consistency
+    // check, which reaches the two-tier consistency step in every build profile (a
+    // `subclass` pair can be decided before it: the query wedge answers some in ms).
+    let (cls, ind) = (format!("{NS}N199"), format!("{NS}a"));
+    for cmd in ["instance", "instances"] {
+        let mut args = vec![cmd, f.path(), cls.as_str()];
+        if cmd == "instance" {
+            args.push(ind.as_str());
+        }
+        let (on, off) = (run(&args, &cut), run(&args, &[OFF]));
+        assert_eq!(
+            String::from_utf8_lossy(&on.stdout),
+            String::from_utf8_lossy(&off.stdout),
+            "{cmd}: main's answer"
+        );
+        assert!(
+            String::from_utf8_lossy(&on.stderr).contains("#613"),
+            "{cmd}: {}",
+            String::from_utf8_lossy(&on.stderr)
+        );
+    }
 
     let out = run(&["diagnose", f.path()], &cut);
     assert!(
@@ -607,5 +615,55 @@ fn a_cut_full_run_keeps_its_positives() {
     assert!(
         v["complex_disjoint_unverified"].as_u64().unwrap() > 0,
         "the full tier was cut: {v}"
+    );
+}
+
+/// #613 delta review: the single queries' full consistency tier is bounded by the
+/// caller's budget as well as its own. With `RUSTDL_CONSISTENCY_FALLBACK_MS=500` and a
+/// 10-minute full-tier budget, `instance` on softrange 64 64 plus an individual (whose
+/// full tier runs far past 500 ms) must return quickly with main's answer and the
+/// count. Without the cap it ran for the whole full-tier budget.
+#[test]
+fn the_single_query_full_tier_honours_the_callers_budget() {
+    use std::fmt::Write as _;
+    let mut body = String::from("Declaration(NamedIndividual(:a0))\n");
+    for i in 0..64 {
+        let _ = writeln!(body, "Declaration(Class(:N{i})) SubClassOf(:N{i} :T)");
+        if i > 0 {
+            let _ = writeln!(
+                body,
+                "SubClassOf(:N{i} ObjectSomeValuesFrom(:t :N{}))",
+                i - 1
+            );
+        }
+        let _ = writeln!(
+            body,
+            "ObjectPropertyRange(:r{i} :T) DisjointClasses(:T ObjectAllValuesFrom(:r{i} :B{i}))"
+        );
+    }
+    body.push_str("ClassAssertion(:N63 :a0)\n");
+    let f = Fixture::new(&body, "caller-budget");
+    let (cls, ind) = (format!("{NS}N63"), format!("{NS}a0"));
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_rustdl"));
+    cmd.args(["instance", f.path(), &cls, &ind])
+        .env("RUSTDL_CONSISTENCY_FALLBACK_MS", "500")
+        .env("RUSTDL_COMPLEX_DISJOINT_VERIFY_MS", "600000")
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let started = std::time::Instant::now();
+    let mut child = cmd.spawn().unwrap();
+    while child.try_wait().unwrap().is_none() {
+        if started.elapsed() > std::time::Duration::from_secs(120) {
+            let _ = child.kill();
+            panic!("the full tier ignored the caller's 500 ms budget");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "yes");
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("#613"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
     );
 }

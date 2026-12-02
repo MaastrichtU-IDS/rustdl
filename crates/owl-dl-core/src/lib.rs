@@ -52,7 +52,7 @@ pub use definitions::{Definitions, extract_definitions};
 pub use dropped::DroppedAxioms;
 pub use ir::{ClassId, ConceptExpr, ConceptId, ConceptPool, IndividualId, Role, RoleId};
 pub use normalize::{is_nnf, nnf_axioms, nnf_complement, to_nnf};
-pub use ontology::{Axiom, InternalOntology, SubRolePath};
+pub use ontology::{Axiom, CapacityFold, InternalOntology, SubRolePath};
 pub use role_hierarchy::{RoleHierarchy, RoleHierarchyBuilder};
 pub use set_operands::CollapsedOperands;
 pub use told::{ToldTables, build_told_tables};

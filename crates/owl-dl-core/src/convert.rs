@@ -4589,29 +4589,658 @@ fn seed_dkey_subsumptions(out: &mut InternalOntology) {
             &dt_oneof_dkeys[..],
         ),
     };
-    out.dkey_split_risk_keys = count_dkey_split_risks(
-        out,
-        seeded_from,
-        &SplitBuckets {
-            int: &int_dkeys,
-            int_oneof: int_o,
-            dec: &dec_dkeys,
-            dec_oneof: dec_o,
-            float: &float_dkeys,
-            float_oneof: float_o,
-            double: &double_dkeys,
-            double_oneof: double_o,
-            date: &date_dkeys,
-            date_oneof: date_o,
-            dt: &dt_dkeys,
-            dt_oneof: dt_o,
-            str: &str_dkeys,
-            lang: &lang_dkeys,
-            bool: &bool_dkeys,
-            uri: &uri_dkeys,
-            plain: &plain,
+    let buckets = SplitBuckets {
+        int: &int_dkeys,
+        int_oneof: int_o,
+        dec: &dec_dkeys,
+        dec_oneof: dec_o,
+        float: &float_dkeys,
+        float_oneof: float_o,
+        double: &double_dkeys,
+        double_oneof: double_o,
+        date: &date_dkeys,
+        date_oneof: date_o,
+        dt: &dt_dkeys,
+        dt_oneof: dt_o,
+        str: &str_dkeys,
+        lang: &lang_dkeys,
+        bool: &bool_dkeys,
+        uri: &uri_dkeys,
+        plain: &plain,
+    };
+    // #645: fold data counts the range cannot meet (or always meets) to `⊥` / `⊤`,
+    // before the split-risk walk reads the axioms.
+    // The folded twins it inserts sit before the seeded edges, so the edges start later.
+    let seeded_from = if dkey_capacity_fold_enabled() {
+        seeded_from + fold_data_capacity(out, seeded_from, &buckets)
+    } else {
+        seeded_from
+    };
+    out.dkey_split_risk_keys = count_dkey_split_risks(out, seeded_from, &buckets);
+}
+
+/// #645: `RUSTDL_DKEY_CAPACITY_FOLD` (default **ON**, `=0` reverts): fold a data count
+/// against the capacity of the property's range. See [`fold_data_capacity`].
+#[must_use]
+pub fn dkey_capacity_fold_enabled() -> bool {
+    std::env::var_os("RUSTDL_DKEY_CAPACITY_FOLD").is_none_or(|v| v != "0")
+}
+
+/// #645: the largest value count the capacity fold enumerates; a bigger key is not
+/// counted (no fold), which is the safe direction.
+const CAPACITY_FOLD_CAP: usize = 64;
+
+/// #645 (test hook): the capacity fold's value count of the `DKey` class `iri`, read
+/// through the same [`SplitKey::value_count`] the fold uses. The reasoner's tests pin it
+/// to be at least the tableau's audited `CardRange` capacity: a count below it would
+/// fold a satisfiable count to `⊥`.
+#[doc(hidden)]
+#[must_use]
+pub fn capacity_fold_dkey_count(iri: &str) -> Option<usize> {
+    let c = CAPACITY_FOLD_CAP;
+    if let Some(s) = parse_int_set_dkey_iri(iri) {
+        return SplitKey::Int(&s).value_count(c);
+    }
+    if let Some(s) = parse_int_oneof_iri(iri) {
+        return SplitKey::IntPts(&s).value_count(c);
+    }
+    if let Some(r) = parse_float_dkey_iri(iri) {
+        return SplitKey::Float(r, true).value_count(c);
+    }
+    if let Some(r) = parse_double_dkey_iri(iri) {
+        return SplitKey::Float(r, false).value_count(c);
+    }
+    if let Some(s) = parse_float_oneof_iri(iri).or_else(|| parse_double_oneof_iri(iri)) {
+        return SplitKey::FloatPts(&s).value_count(c);
+    }
+    if let Some(r) = parse_decimal_dkey_iri(iri) {
+        return SplitKey::Dec(&r).value_count(c);
+    }
+    if let Some(s) = parse_decimal_oneof_iri(iri) {
+        return SplitKey::DecPts(&s).value_count(c);
+    }
+    if let Some(r) = parse_date_dkey_iri(iri) {
+        return SplitKey::Date(&r).value_count(c);
+    }
+    if let Some(s) = parse_date_oneof_iri(iri) {
+        return SplitKey::DatePts(&s).value_count(c);
+    }
+    if let Some(r) = parse_datetime_dkey_iri(iri) {
+        return SplitKey::Dt(&r).value_count(c);
+    }
+    if let Some(s) = parse_datetime_oneof_iri(iri) {
+        return SplitKey::DtPts(&s).value_count(c);
+    }
+    if let Some(s) = parse_string_dkey_iri(iri)
+        .or_else(|| parse_bool_dkey_iri(iri))
+        .or_else(|| parse_anyuri_dkey_iri(iri))
+    {
+        return SplitKey::Str(&s).value_count(c);
+    }
+    if let Some(s) = parse_lang_dkey_iri(iri) {
+        return SplitKey::Lang(&s).value_count(c);
+    }
+    None
+}
+
+/// #645: fold data counts against the capacity of the property's range.
+///
+/// A data property `d` whose range key holds at most `m` values (a range on `d` or on
+/// any super-property: each bounds it alone) has at most `m` distinct values per
+/// individual. So `≥n d.F` is `⊥` when `n > m_F` and `≤k d.F` is `⊤` when `k ≥ m_F`,
+/// where `m_F` bounds how many of the range's values `F` admits: the count of the
+/// range's values inside `F` when the range can be listed, `0` when `F`'s value space
+/// shares nothing with the range's, `F`'s own count (which needs no range at all:
+/// `≥3 d.{1,2}` is `⊥`), else `m`. These are identities, so a fold is sound at either
+/// polarity and in the `ABox`: `a : ≥3 d` with a boolean range becomes `a : ⊥`.
+///
+/// Before (#645), only classify's counting routes saw such a count, and only where the
+/// class's own axioms carried it; a count reaching a class otherwise (`DisjointClasses(C,
+/// ≤2 d)`, `B ≡ ¬A` with `A ≡ ≤2 d`, a domain, a chain, a range filler, an `ABox`
+/// assertion under `classify`/`realize`) left a trusted wedge `Sat`.
+///
+/// What is folded where, so that no engine loses a constraint it uses:
+/// - `≥n` → `⊥` everywhere (where it occurs positively that is the gain; where it
+///   occurs negatively, `⊥ ⊑ X` loses nothing);
+/// - `≤k` → `⊤` only where it occurs negatively (`≤k d ⊑ A`, a `DisjointClasses`
+///   member, under `¬`). A positive `≤k` with `k ≥ m` says nothing new, but the
+///   tableau's data pigeonhole reads it (`⊤ ⊑ ≤2 d1` over a disjoint pair under `d1`),
+///   so it stays. Where it occurs both ways (an equivalence, a `DisjointUnion`), it folds
+///   only when its whole member becomes `⊤` or `⊥` (`A ≡ ≤2 d`), and then the folded axiom
+///   is added and the original kept. Otherwise it stays: `A ≡ B ⊓ ≤2 d` keeps its `≤2 d`
+///   (a definition's twin cost `ore_ont_10109` 40% CPU for nothing), which leaves
+///   `B ⊑ A` a signalled miss, the same as with the fold off.
+///
+/// **FP direction: `m` too small.** Only exact counts are used ([`SplitKey::value_count`],
+/// [`capacity_members`]), and an overestimate only folds less. Each folded axiom is
+/// recorded in `InternalOntology::capacity_folds` with the axioms it relied on. Returns
+/// how many axioms were inserted at `seeded_from` (the kept originals' folded twins).
+fn fold_data_capacity(
+    out: &mut InternalOntology,
+    seeded_from: usize,
+    b: &SplitBuckets<'_>,
+) -> usize {
+    use std::collections::{HashMap, HashSet, VecDeque};
+    type Bound = Option<(usize, u16, Option<Vec<(CapValue, usize)>>, Vec<usize>)>;
+    let keys = split_key_index(b);
+    let user = seeded_from.min(out.axioms.len());
+    // `owl:topDataProperty` relates everything to every value: never a bound, never folded.
+    let top_dp = out
+        .vocabulary
+        .role_id(crate::top_bottom_roles::OWL_TOP_DATA_PROPERTY);
+    // Per role: (count, value space, listed members, range axiom index) of each countable
+    // atomic range.
+    #[allow(clippy::type_complexity)]
+    let mut ranges: HashMap<
+        crate::ir::RoleId,
+        Vec<(usize, u16, Option<Vec<(CapValue, usize)>>, usize)>,
+    > = HashMap::new();
+    // Property inclusions upward: sub → [(sup, axiom index)].
+    let mut ups: HashMap<crate::ir::RoleId, Vec<(crate::ir::RoleId, usize)>> = HashMap::new();
+    for (i, ax) in out.axioms[..user].iter().enumerate() {
+        match ax {
+            Axiom::ObjectPropertyRange {
+                role: Role::Named(r),
+                range,
+            } if Some(*r) != top_dp => {
+                if let ConceptExpr::Atomic(k) = out.concepts.get(*range)
+                    && let Some((space, Some(key))) = keys.get(k)
+                    && let Some(m) = key.value_count(CAPACITY_FOLD_CAP)
+                {
+                    let members = capacity_members(key, *space, CAPACITY_FOLD_CAP);
+                    ranges.entry(*r).or_default().push((m, *space, members, i));
+                }
+            }
+            Axiom::SubObjectPropertyOf {
+                sub: SubRolePath::Role(Role::Named(sub)),
+                sup: Role::Named(sup),
+            } if Some(*sup) != top_dp => ups.entry(*sub).or_default().push((*sup, i)),
+            Axiom::EquivalentObjectProperties(rs) => {
+                let named: Vec<_> = rs
+                    .iter()
+                    .filter_map(|r| match r {
+                        Role::Named(id) => Some(*id),
+                        Role::Inverse(_) => None,
+                    })
+                    .collect();
+                for a in &named {
+                    for c in &named {
+                        if a != c && Some(*c) != top_dp {
+                            ups.entry(*a).or_default().push((*c, i));
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    // Every range bound reachable up the hierarchy, each with the inclusions that carry
+    // it (breadth-first, so the shortest path). Memoised per role.
+    let mut bound_memo: HashMap<crate::ir::RoleId, Vec<Bound>> = HashMap::new();
+    let mut bounds = |r: crate::ir::RoleId| -> Vec<Bound> {
+        if let Some(v) = bound_memo.get(&r) {
+            return v.clone();
+        }
+        let mut found: Vec<Bound> = Vec::new();
+        let mut seen: HashSet<crate::ir::RoleId> = HashSet::from([r]);
+        let mut queue: VecDeque<(crate::ir::RoleId, Vec<usize>)> = VecDeque::from([(r, vec![])]);
+        while let Some((q, path)) = queue.pop_front() {
+            for (m, space, members, ax) in ranges.get(&q).into_iter().flatten() {
+                let mut prem = path.clone();
+                prem.push(*ax);
+                found.push(Some((*m, *space, members.clone(), prem)));
+            }
+            for &(sup, ax) in ups.get(&q).into_iter().flatten() {
+                if seen.insert(sup) {
+                    let mut p = path.clone();
+                    p.push(ax);
+                    queue.push_back((sup, p));
+                }
+            }
+        }
+        bound_memo.insert(r, found.clone());
+        found
+    };
+    // The fold decision for `≥n r.f` (`is_min`) or `≤n r.f`: `Some(premise axiom
+    // indices)` when it folds. The smallest bound wins; each candidate is sound alone.
+    let mut decide = |pool: &ConceptPool, is_min: bool, n: u32, r: Role, f: ConceptId| {
+        let Role::Named(rid) = r else { return None };
+        if Some(rid) == top_dp {
+            return None;
+        }
+        let n = n as usize;
+        let filter = match pool.get(f) {
+            ConceptExpr::Atomic(k) => keys.get(k),
+            _ => None,
+        };
+        let mut candidates: Vec<(usize, Vec<usize>)> = Vec::new();
+        for (m, space, members, prem) in bounds(rid).into_iter().flatten() {
+            candidates.push((m, prem.clone()));
+            if let Some((fspace, fkey)) = filter {
+                if fspace & space == 0 {
+                    candidates.push((0, prem.clone()));
+                } else if let Some(members) = &members {
+                    let inside: usize = members
+                        .iter()
+                        .filter(|(v, _)| capacity_admits(fkey.as_ref(), *fspace, v))
+                        .map(|(_, mult)| mult)
+                        .sum();
+                    candidates.push((inside, prem));
+                }
+            }
+        }
+        if let Some((_, Some(key))) = filter
+            && let Some(c) = key.value_count(CAPACITY_FOLD_CAP)
+        {
+            candidates.push((c, Vec::new()));
+        }
+        let (m, prem) = candidates.into_iter().min_by_key(|c| c.0)?;
+        let folds = if is_min { n > m } else { n >= m };
+        folds.then_some(prem)
+    };
+    // Pre-scan: nothing to fold, nothing to rewrite (the conversion stays byte-identical).
+    let counts: Vec<(ConceptId, ConceptExpr)> = out
+        .concepts
+        .iter_with_ids()
+        .filter(|(_, e)| matches!(e, ConceptExpr::Min(..) | ConceptExpr::Max(..)))
+        .map(|(id, e)| (id, e.clone()))
+        .collect();
+    let mut folded_nodes: HashMap<ConceptId, (bool, Vec<usize>)> = HashMap::new();
+    for (id, e) in counts {
+        let (is_min, n, r, f) = match e {
+            ConceptExpr::Min(n, r, f) => (true, n, r, f),
+            ConceptExpr::Max(n, r, f) => (false, n, r, f),
+            _ => continue,
+        };
+        if let Some(prem) = decide(&out.concepts, is_min, n, r, f) {
+            folded_nodes.insert(id, (is_min, prem));
+        }
+    }
+    if folded_nodes.is_empty() {
+        return 0;
+    }
+    // Rewrite top-down with polarity, memoised: a fold below changes every concept above.
+    let mut memo: CapacityMemo = HashMap::new();
+    let mut folds = Vec::new();
+    let mut kept_twins = Vec::new();
+    // Rewrite against a copy of the pool, adopted only when an axiom folds: a rewrite
+    // that is then rejected (a `≤k` in a definition) interns concepts, and those would
+    // shift the ids every later pass mints, so a file nothing folds in would no longer
+    // convert byte-identically.
+    let mut scratch = out.concepts.clone();
+    for i in 0..user {
+        let original = out.axioms[i].clone();
+        let pool = &mut scratch;
+        let (mut new, mut acc) =
+            capacity_fold_axiom(pool, &original, true, &folded_nodes, &mut memo);
+        // A `≤k` that also occurs positively folds only where its whole member becomes
+        // a constant (`A ≡ ≤2 d` is `A ≡ ⊤`): that is the gain, and its twin is cheap. A
+        // definition `C ≡ B ⊓ =1 d.{x}` would only gain `B ⊓ ∃d.{x} ⊑ C` while its twin
+        // doubles the definition (ore_ont_10109: +40% CPU, no answer changed), so there
+        // only the `≥n` folds apply.
+        if acc.positive_max && !capacity_members_constant(pool, &original, &new) {
+            (new, acc) = capacity_fold_axiom(pool, &original, false, &folded_nodes, &mut memo);
+        }
+        if new == original {
+            continue;
+        }
+        acc.premises.sort_unstable();
+        acc.premises.dedup();
+        let premises = acc
+            .premises
+            .iter()
+            .map(|&p| out.axioms[p].clone())
+            .collect();
+        if acc.positive_max {
+            // A `≤k` that also occurs positively: add the folded twin, keep the original.
+            kept_twins.push(new.clone());
+        } else {
+            out.axioms[i] = new.clone();
+        }
+        folds.push(crate::ontology::CapacityFold {
+            folded: new,
+            original,
+            premises,
+        });
+    }
+    if folds.is_empty() {
+        return 0;
+    }
+    out.concepts = scratch;
+    let added = kept_twins.len();
+    out.axioms.splice(user..user, kept_twins);
+    out.capacity_folds = folds;
+    added
+}
+
+/// #645: `ax` with its foldable counts folded (see [`fold_data_capacity`]); a `≤k` at
+/// both polarities folds only when `both_max`.
+fn capacity_fold_axiom(
+    pool: &mut ConceptPool,
+    ax: &Axiom,
+    both_max: bool,
+    folded: &std::collections::HashMap<ConceptId, (bool, Vec<usize>)>,
+    memo: &mut CapacityMemo,
+) -> (Axiom, CapacityAcc) {
+    let mut acc = CapacityAcc::default();
+    let mut map = |c: ConceptId, pol: Polarity, pool: &mut ConceptPool, acc: &mut CapacityAcc| {
+        capacity_fold_concept(pool, c, pol, both_max, folded, memo, acc)
+    };
+    let new = match ax {
+        Axiom::SubClassOf { sub, sup } => Axiom::SubClassOf {
+            sub: map(*sub, Polarity::Neg, pool, &mut acc),
+            sup: map(*sup, Polarity::Pos, pool, &mut acc),
         },
-    );
+        Axiom::EquivalentClasses(cs) => Axiom::EquivalentClasses(
+            cs.iter()
+                .map(|c| map(*c, Polarity::Both, pool, &mut acc))
+                .collect(),
+        ),
+        Axiom::DisjointClasses(cs) => Axiom::DisjointClasses(
+            cs.iter()
+                .map(|c| map(*c, Polarity::Neg, pool, &mut acc))
+                .collect(),
+        ),
+        Axiom::DisjointUnion { class, members } => Axiom::DisjointUnion {
+            class: *class,
+            members: members
+                .iter()
+                .map(|c| map(*c, Polarity::Both, pool, &mut acc))
+                .collect(),
+        },
+        Axiom::ObjectPropertyDomain { role, domain } => Axiom::ObjectPropertyDomain {
+            role: *role,
+            domain: map(*domain, Polarity::Pos, pool, &mut acc),
+        },
+        Axiom::ObjectPropertyRange { role, range } => Axiom::ObjectPropertyRange {
+            role: *role,
+            range: map(*range, Polarity::Pos, pool, &mut acc),
+        },
+        Axiom::ClassAssertion { class, individual } => Axiom::ClassAssertion {
+            class: map(*class, Polarity::Pos, pool, &mut acc),
+            individual: *individual,
+        },
+        other => other.clone(),
+    };
+    (new, acc)
+}
+
+/// #645: every member of an equivalence or a `DisjointUnion` that the fold changed
+/// became `⊤` or `⊥`.
+fn capacity_members_constant(pool: &ConceptPool, original: &Axiom, new: &Axiom) -> bool {
+    let pairs: Vec<(ConceptId, ConceptId)> = match (original, new) {
+        (Axiom::EquivalentClasses(a), Axiom::EquivalentClasses(b))
+        | (Axiom::DisjointUnion { members: a, .. }, Axiom::DisjointUnion { members: b, .. }) => {
+            a.iter().copied().zip(b.iter().copied()).collect()
+        }
+        _ => return false,
+    };
+    pairs
+        .iter()
+        .filter(|(x, y)| x != y)
+        .all(|(_, y)| matches!(pool.get(*y), ConceptExpr::Top | ConceptExpr::Bot))
+}
+
+/// #645: where a concept occurs in an axiom: positively (`C ⊑ X`'s `X`), negatively
+/// (`X ⊑ C`'s `X`, a disjointness member) or both (an equivalence).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Polarity {
+    Pos,
+    Neg,
+    Both,
+}
+
+impl Polarity {
+    fn flip(self) -> Self {
+        match self {
+            Polarity::Pos => Polarity::Neg,
+            Polarity::Neg => Polarity::Pos,
+            Polarity::Both => Polarity::Both,
+        }
+    }
+}
+
+/// #645: what folding one axiom used: the premise axiom indices, and whether a `≤k` was
+/// folded where it also occurs positively (then the original axiom is kept).
+#[derive(Default, Clone)]
+struct CapacityAcc {
+    premises: Vec<usize>,
+    positive_max: bool,
+}
+
+type CapacityMemo =
+    std::collections::HashMap<(ConceptId, Polarity, bool), (ConceptId, CapacityAcc)>;
+
+/// #645: `c` at polarity `pol` with each foldable count below it replaced by its
+/// constant (see [`fold_data_capacity`] for which fold where), accumulating into `acc`.
+fn capacity_fold_concept(
+    pool: &mut ConceptPool,
+    c: ConceptId,
+    pol: Polarity,
+    both_max: bool,
+    folded: &std::collections::HashMap<ConceptId, (bool, Vec<usize>)>,
+    memo: &mut CapacityMemo,
+    acc: &mut CapacityAcc,
+) -> ConceptId {
+    let merge = |acc: &mut CapacityAcc, got: &CapacityAcc| {
+        acc.premises.extend(&got.premises);
+        acc.positive_max |= got.positive_max;
+    };
+    if let Some((v, got)) = memo.get(&(c, pol, both_max)) {
+        let v = *v;
+        let got = got.clone();
+        merge(acc, &got);
+        return v;
+    }
+    let mut mine = CapacityAcc::default();
+    let out = match folded.get(&c) {
+        Some((true, prem)) => {
+            mine.premises.extend(prem);
+            pool.bot()
+        }
+        Some((false, prem)) if pol == Polarity::Neg || (pol == Polarity::Both && both_max) => {
+            mine.premises.extend(prem);
+            mine.positive_max = pol == Polarity::Both;
+            pool.top()
+        }
+        _ => {
+            let mut sub =
+                |pool: &mut ConceptPool, x: ConceptId, p: Polarity, mine: &mut CapacityAcc| {
+                    capacity_fold_concept(pool, x, p, both_max, folded, memo, mine)
+                };
+            let expr = pool.get(c).clone();
+            match expr {
+                ConceptExpr::Not(inner) => {
+                    let next = sub(pool, inner, pol.flip(), &mut mine);
+                    match pool.get(next) {
+                        _ if next == inner => c,
+                        ConceptExpr::Top => pool.bot(),
+                        ConceptExpr::Bot => pool.top(),
+                        _ => pool.not(next),
+                    }
+                }
+                ConceptExpr::And(items) => {
+                    let ys: Vec<ConceptId> = items
+                        .iter()
+                        .map(|x| sub(pool, *x, pol, &mut mine))
+                        .collect();
+                    if ys.as_slice() == &*items {
+                        c
+                    } else {
+                        pool.and(ys)
+                    }
+                }
+                ConceptExpr::Or(items) => {
+                    let ys: Vec<ConceptId> = items
+                        .iter()
+                        .map(|x| sub(pool, *x, pol, &mut mine))
+                        .collect();
+                    if ys.as_slice() == &*items {
+                        c
+                    } else {
+                        pool.or(ys)
+                    }
+                }
+                ConceptExpr::Some(role, inner) => {
+                    let next = sub(pool, inner, pol, &mut mine);
+                    if next == inner {
+                        c
+                    } else {
+                        pool.some(role, next)
+                    }
+                }
+                ConceptExpr::All(role, inner) => {
+                    let next = sub(pool, inner, pol, &mut mine);
+                    if next == inner {
+                        c
+                    } else {
+                        pool.all(role, next)
+                    }
+                }
+                ConceptExpr::Min(bound, role, inner) => {
+                    let next = sub(pool, inner, pol, &mut mine);
+                    if next == inner {
+                        c
+                    } else {
+                        pool.min(bound, role, next)
+                    }
+                }
+                // `≤n r.F` = `¬(≥n+1 r.F)`: its filler occurs at the flipped polarity.
+                ConceptExpr::Max(bound, role, inner) => {
+                    let next = sub(pool, inner, pol.flip(), &mut mine);
+                    if next == inner {
+                        c
+                    } else {
+                        pool.max(bound, role, next)
+                    }
+                }
+                ConceptExpr::Top
+                | ConceptExpr::Bot
+                | ConceptExpr::Atomic(_)
+                | ConceptExpr::Nominal(_)
+                | ConceptExpr::SelfRestriction(_) => c,
+            }
+        }
+    };
+    merge(acc, &mine);
+    memo.insert((c, pol, both_max), (out, mine));
+    out
+}
+
+/// #645: one data value, canonical across the buckets that can hold it, for the
+/// capacity fold's `range ∩ filter` count. Integers and decimals are one `Num` (the
+/// integers are decimals). IEEE values compare by their canonical value (`-0 = +0`),
+/// which can only merge, so a count over them errs upward.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum CapValue {
+    Num(Decimal),
+    Ieee(u16, u64),
+    Text(u16, String),
+    Lang(String, String),
+    Date(DateKey),
+    Dt(DateTimeKey),
+}
+
+impl CapValue {
+    fn space(&self) -> u16 {
+        match self {
+            CapValue::Num(_) => SP_NUM,
+            CapValue::Ieee(s, _) | CapValue::Text(s, _) => *s,
+            CapValue::Lang(..) => SP_LANG,
+            CapValue::Date(_) => SP_DATE,
+            CapValue::Dt(_) => SP_DT,
+        }
+    }
+}
+
+/// An `xsd:integer` as the exact decimal it is, in [`Decimal`]'s normalised form.
+fn capacity_int(v: i64) -> Decimal {
+    Decimal {
+        negative: v < 0,
+        int: if v == 0 {
+            String::new()
+        } else {
+            v.unsigned_abs().to_string()
+        },
+        frac: String::new(),
+    }
+}
+
+/// #645: the values of `key` (in value space `space`), each with how many values it
+/// stands for (an IEEE zero member counts two, the safe side), when the key can be
+/// listed within `cap`; `None` otherwise.
+fn capacity_members(key: &SplitKey<'_>, space: u16, cap: usize) -> Option<Vec<(CapValue, usize)>> {
+    let ieee = |v: &crate::data_axioms::OrdF64| {
+        let c = crate::data_axioms::OrdF64::new(v.0);
+        (
+            CapValue::Ieee(space, c.0.to_bits()),
+            if v.0 == 0.0 { 2 } else { 1 },
+        )
+    };
+    let small = |n: usize| n <= cap;
+    let out: Vec<(CapValue, usize)> = match key {
+        SplitKey::Int(s) => enumerate_int_set(s, cap)?
+            .into_iter()
+            .map(|v| (CapValue::Num(capacity_int(v)), 1))
+            .collect(),
+        SplitKey::IntPts(s) if small(s.len()) => s
+            .iter()
+            .map(|v| (CapValue::Num(capacity_int(*v)), 1))
+            .collect(),
+        SplitKey::DecPts(s) if small(s.len()) => {
+            s.iter().map(|v| (CapValue::Num(v.clone()), 1)).collect()
+        }
+        SplitKey::FloatPts(s) if small(s.len()) => s.iter().map(ieee).collect(),
+        SplitKey::DatePts(s) if small(s.len()) => {
+            s.iter().map(|v| (CapValue::Date(*v), 1)).collect()
+        }
+        SplitKey::DtPts(s) if small(s.len()) => s.iter().map(|v| (CapValue::Dt(*v), 1)).collect(),
+        SplitKey::Str(StrSet::Set(s)) if small(s.len()) => s
+            .iter()
+            .map(|v| (CapValue::Text(space, v.clone()), 1))
+            .collect(),
+        SplitKey::Lang(LangSet::Set(s)) if small(s.len()) => s
+            .iter()
+            .map(|(v, t)| (CapValue::Lang(v.clone(), t.to_ascii_lowercase()), 1))
+            .collect(),
+        _ if key.is_empty() => Vec::new(),
+        SplitKey::Dec(r) => vec![(CapValue::Num(decimal_point(r)?.clone()), 1)],
+        SplitKey::Float(r, _) => float_range_point_value(r, 1)?.iter().map(ieee).collect(),
+        SplitKey::Date(r) => vec![(CapValue::Date(ord_range_point(r, 1)?.pop()?), 1)],
+        SplitKey::Dt(r) => vec![(CapValue::Dt(ord_range_point(r, 1)?.pop()?), 1)],
+        _ => return None,
+    };
+    Some(out)
+}
+
+/// #645: whether the filter key may admit value `v`. `false` only when it provably does
+/// not (the value spaces share nothing, the filter lists its values and `v` is not
+/// among them, or an integer filter's intervals miss `v`); anything unknown admits.
+fn capacity_admits(filter: Option<&SplitKey<'_>>, fspace: u16, v: &CapValue) -> bool {
+    if fspace & v.space() == 0 {
+        return false;
+    }
+    let Some(key) = filter else { return true };
+    if let Some(members) = capacity_members(key, fspace, CAPACITY_FOLD_CAP) {
+        return members.iter().any(|(m, _)| m == v);
+    }
+    if let (SplitKey::Int(s), CapValue::Num(d)) = (key, v) {
+        if !d.frac.is_empty() {
+            return false;
+        }
+        let Ok(mag) = (if d.int.is_empty() {
+            Ok(0)
+        } else {
+            d.int.parse::<i128>()
+        }) else {
+            return true;
+        };
+        let x = if d.negative { -mag } else { mag };
+        return s.ranges().iter().any(|r| {
+            r.min.is_none_or(|lo| x >= i128::from(lo)) && r.max.is_none_or(|hi| x <= i128::from(hi))
+        });
+    }
+    true
 }
 
 /// #589: whether some data key of `out` may need reasoning by cases that no engine
@@ -4862,6 +5491,33 @@ impl SplitKey<'_> {
             SplitKey::Str(StrSet::Set(s)) => s.len() == 1,
             SplitKey::Lang(LangSet::Set(s)) => s.len() == 1,
             SplitKey::Str(StrSet::Top) | SplitKey::Lang(LangSet::Top) | SplitKey::Plain => false,
+        }
+    }
+
+    /// #645: how many values the key holds, when that is exact and at most `cap`;
+    /// `None` otherwise. Errs only upward (an IEEE zero member counts as two), because
+    /// the capacity fold reads it as a bound and a count too small would fold a
+    /// satisfiable count to `⊥`. Nothing is counted for string, language-tagged or plain
+    /// `Top` keys, decimal or IEEE intervals (dense or huge), or ranged dates.
+    fn value_count(&self, cap: usize) -> Option<usize> {
+        let small = |n: usize| (n <= cap).then_some(n);
+        match self {
+            SplitKey::Int(s) => enumerate_int_set(s, cap).map(|v| v.len()),
+            SplitKey::IntPts(s) => small(s.len()),
+            SplitKey::DecPts(s) => small(s.len()),
+            SplitKey::DatePts(s) => small(s.len()),
+            SplitKey::DtPts(s) => small(s.len()),
+            SplitKey::FloatPts(s) => small(s.len() + s.iter().filter(|v| v.0 == 0.0).count()),
+            SplitKey::Str(StrSet::Set(s)) => small(s.len()),
+            SplitKey::Lang(LangSet::Set(s)) => small(s.len()),
+            _ if self.is_empty() => Some(0),
+            SplitKey::Dec(r) => decimal_point(r).map(|_| 1),
+            SplitKey::Float(r, _) => {
+                float_range_point_value(r, 1).map(|v| v.len() + usize::from(v[0].0 == 0.0))
+            }
+            SplitKey::Date(r) => ord_range_point(r, 1).map(|_| 1),
+            SplitKey::Dt(r) => ord_range_point(r, 1).map(|_| 1),
+            SplitKey::Str(StrSet::Top) | SplitKey::Lang(LangSet::Top) | SplitKey::Plain => None,
         }
     }
 
@@ -10557,5 +11213,181 @@ mod split_scan_differential {
             let told = random_told(&mut rng, lang.len());
             check_text(&lang, &told, &format!("lang round {round}"));
         }
+    }
+}
+
+#[cfg(test)]
+mod capacity_fold {
+    //! #645: the data-capacity fold at conversion. FP direction: a count folded to `⊥`
+    //! that the range can meet. The end-to-end `HermiT` canaries are in the reasoner's
+    //! `tests/data_capacity_fold.rs`; these pin what is folded, where, and with what.
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+    use horned_owl::io::ParserConfiguration;
+    use horned_owl::io::ofn::reader::read;
+    use horned_owl::model::RcStr;
+
+    fn conv(body: &str) -> InternalOntology {
+        let src = format!(
+            "Prefix(:=<http://t/>)\nPrefix(owl:=<http://www.w3.org/2002/07/owl#>)\n\
+             Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)\n\
+             Ontology(<http://t/o>\n\
+             Declaration(DataProperty(:d)) Declaration(DataProperty(:d1)) \
+             Declaration(Class(:C)) Declaration(Class(:A))\n{body}\n)\n"
+        );
+        let (o, _): (horned_owl::ontology::set::SetOntology<RcStr>, _) = read(
+            &mut std::io::Cursor::new(src),
+            ParserConfiguration::default(),
+        )
+        .unwrap();
+        convert_ontology(&o).unwrap()
+    }
+
+    fn folds(body: &str) -> usize {
+        conv(body).capacity_folds.len()
+    }
+
+    const BOOL: &str = "DataPropertyRange(:d xsd:boolean)";
+    const ONE_TWO: &str = r#"DataPropertyRange(:d DataOneOf("1"^^xsd:integer "2"^^xsd:integer))"#;
+
+    #[test]
+    fn a_count_over_the_range_folds_to_bottom_with_its_premises() {
+        let o = conv(&format!(
+            "{BOOL} SubDataPropertyOf(:d1 :d) SubClassOf(:C DataMinCardinality(3 :d1))"
+        ));
+        assert_eq!(o.capacity_folds.len(), 1);
+        let f = &o.capacity_folds[0];
+        let Axiom::SubClassOf { sup, .. } = &f.folded else {
+            panic!("{f:?}")
+        };
+        assert!(matches!(o.concepts.get(*sup), ConceptExpr::Bot), "{f:?}");
+        assert!(o.axioms.contains(&f.folded) && !o.axioms.contains(&f.original));
+        // The range on the super-property and the inclusion that carries it.
+        assert_eq!(f.premises.len(), 2, "{f:?}");
+        assert!(
+            f.premises
+                .iter()
+                .any(|a| matches!(a, Axiom::ObjectPropertyRange { .. }))
+        );
+        assert!(
+            f.premises
+                .iter()
+                .any(|a| matches!(a, Axiom::SubObjectPropertyOf { .. }))
+        );
+    }
+
+    /// Negatives first: what the range allows is never folded to `⊥`.
+    #[test]
+    fn a_count_the_range_can_meet_is_not_folded() {
+        for body in [
+            format!("{BOOL} SubClassOf(:C DataMinCardinality(2 :d))"),
+            format!("{BOOL} SubDataPropertyOf(:d1 :d) SubClassOf(:C DataMinCardinality(2 :d1))"),
+            format!("{ONE_TWO} SubClassOf(:C DataExactCardinality(2 :d))"),
+            // A sub-property's range never bounds the super-property.
+            "DataPropertyRange(:d1 xsd:boolean) SubDataPropertyOf(:d1 :d) \
+             SubClassOf(:C DataMinCardinality(3 :d))"
+                .to_string(),
+            // Unbounded or uncounted ranges.
+            "DataPropertyRange(:d xsd:string) SubClassOf(:C DataMinCardinality(3 :d))".to_string(),
+            r#"DataPropertyRange(:d DatatypeRestriction(xsd:decimal xsd:minInclusive "1"^^xsd:decimal xsd:maxInclusive "2"^^xsd:decimal)) SubClassOf(:C DataMinCardinality(3 :d))"#.to_string(),
+            // The facet range [0, 0] holds both zeros.
+            r#"DataPropertyRange(:d DatatypeRestriction(xsd:float xsd:minInclusive "0.0"^^xsd:float xsd:maxInclusive "0.0"^^xsd:float)) SubClassOf(:C DataMinCardinality(2 :d))"#.to_string(),
+            // Qualified: the range and the filter share a value (`1` = `1.0`).
+            format!(r#"{ONE_TWO} SubClassOf(:C DataMinCardinality(1 :d DataOneOf("1.0"^^xsd:decimal)))"#),
+            // Qualified: the filter is wider than the range.
+            format!(r#"{ONE_TWO} SubClassOf(:C DataMinCardinality(2 :d DataOneOf("1"^^xsd:integer "2"^^xsd:integer "3"^^xsd:integer)))"#),
+        ] {
+            assert_eq!(folds(&body), 0, "{body}");
+        }
+    }
+
+    #[test]
+    fn qualified_counts_use_what_the_range_admits() {
+        for body in [
+            // {1,2} ∩ {2,3} = {2}: two values cannot be met.
+            format!(r#"{ONE_TWO} SubClassOf(:C DataMinCardinality(2 :d DataOneOf("2"^^xsd:integer "3"^^xsd:integer)))"#),
+            // {1,2} ∩ {1.5} = ∅.
+            format!(r#"{ONE_TWO} SubClassOf(:C DataMinCardinality(1 :d DataOneOf("1.5"^^xsd:decimal)))"#),
+            // Disjoint value spaces.
+            format!("{ONE_TWO} SubClassOf(:C DataMinCardinality(1 :d xsd:string))"),
+            // An integer interval filter that misses the range.
+            format!(r#"{ONE_TWO} SubClassOf(:C DataMinCardinality(1 :d DatatypeRestriction(xsd:integer xsd:minInclusive "3"^^xsd:integer)))"#),
+            // No range: the filter's own count.
+            r#"SubClassOf(:C DataMinCardinality(3 :d DataOneOf("1"^^xsd:integer "2"^^xsd:integer)))"#.to_string(),
+        ] {
+            assert_eq!(folds(&body), 1, "{body}");
+        }
+    }
+
+    /// A positive `≤k` says nothing new but the tableau's pigeonhole reads it: kept. A
+    /// negative one folds in place; one that occurs both ways adds its folded twin.
+    #[test]
+    fn an_at_most_folds_only_where_it_occurs_negatively() {
+        assert_eq!(
+            folds(&format!("{BOOL} SubClassOf(:C DataMaxCardinality(2 :d))")),
+            0
+        );
+        assert_eq!(
+            folds(&format!(
+                "{BOOL} SubClassOf(owl:Thing DataMaxCardinality(2 :d))"
+            )),
+            0
+        );
+        let neg = format!("{BOOL} DisjointClasses(:C DataMaxCardinality(2 :d))");
+        let o = conv(&neg);
+        assert_eq!(o.capacity_folds.len(), 1);
+        assert!(
+            !o.axioms.contains(&o.capacity_folds[0].original),
+            "replaced in place"
+        );
+        // A definition whose member does not collapse keeps its `≤k` (ore_ont_10109's
+        // `C ≡ B ⊓ =1 d.{x}`): no fold, no twin.
+        let def = r#"EquivalentClasses(:A ObjectIntersectionOf(:C DataExactCardinality(1 :d DataOneOf("x"))))"#;
+        assert_eq!(folds(def), 0, "{def}");
+        let both = format!("{BOOL} EquivalentClasses(:A DataMaxCardinality(2 :d))");
+        let o = conv(&both);
+        assert_eq!(o.capacity_folds.len(), 1);
+        let f = &o.capacity_folds[0];
+        assert!(
+            o.axioms.contains(&f.original) && o.axioms.contains(&f.folded),
+            "{f:?}"
+        );
+    }
+
+    #[test]
+    fn the_enumeration_cap_is_exact() {
+        let vals = |n: usize| {
+            (0..n)
+                .map(|i| format!(r#""{i}"^^xsd:integer"#))
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        let r64 = format!("DataPropertyRange(:d DataOneOf({}))", vals(64));
+        assert_eq!(
+            folds(&format!("{r64} SubClassOf(:C DataMinCardinality(64 :d))")),
+            0
+        );
+        assert_eq!(
+            folds(&format!("{r64} SubClassOf(:C DataMinCardinality(65 :d))")),
+            1
+        );
+        let r65 = format!("DataPropertyRange(:d DataOneOf({}))", vals(65));
+        assert_eq!(
+            folds(&format!("{r65} SubClassOf(:C DataMinCardinality(66 :d))")),
+            0
+        );
+    }
+
+    #[test]
+    fn the_abox_count_folds() {
+        let o = conv(&format!(
+            "{BOOL} Declaration(NamedIndividual(:a)) ClassAssertion(DataMinCardinality(3 :d) :a)"
+        ));
+        assert_eq!(o.capacity_folds.len(), 1);
+        let Axiom::ClassAssertion { class, .. } = &o.capacity_folds[0].folded else {
+            panic!()
+        };
+        assert!(matches!(o.concepts.get(*class), ConceptExpr::Bot));
     }
 }

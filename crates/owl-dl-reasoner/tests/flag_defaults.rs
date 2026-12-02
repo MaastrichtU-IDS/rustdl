@@ -109,6 +109,11 @@ fn expected() -> Vec<FlagRow> {
             true,
         ),
         (
+            "RUSTDL_DKEY_CAPACITY_FOLD",
+            owl_dl_core::convert::dkey_capacity_fold_enabled as fn() -> bool,
+            true,
+        ),
+        (
             "RUSTDL_DKEY_INT_WITHIN_DECIMAL",
             owl_dl_core::convert::dkey_int_within_decimal_enabled as fn() -> bool,
             true,
@@ -406,6 +411,11 @@ fn expected() -> Vec<FlagRow> {
         (
             "RUSTDL_DATA_COUNTING_ROLE_HIERARCHY",
             owl_dl_tableau::data_counting_role_hierarchy_enabled,
+            true,
+        ),
+        (
+            "RUSTDL_DISJOINT_VALUE_CROSS_BUCKET",
+            owl_dl_tableau::disjoint_value_cross_bucket_enabled,
             true,
         ),
         (

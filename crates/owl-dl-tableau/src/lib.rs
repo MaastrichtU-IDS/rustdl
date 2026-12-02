@@ -3689,30 +3689,98 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
                 }
                 None
             }
-            let int_values = |top: RoleId| -> Vec<(i64, crate::graph::DepSet)> {
-                let mut v: Vec<(i64, crate::graph::DepSet)> = singles(&int_by_role, top, hierarchy)
+            // #645 (C): one value can sit in different buckets: the integer `1` is the
+            // decimal `1.0`, and an IEEE, decimal or date point is the one-member
+            // enumeration of that value. Each family's single values are compared on one
+            // canonical key: numbers as an exact `Decimal`; IEEE values by bit identity
+            // within one type (float and double are disjoint), never by `==`, and never
+            // a zero (`singles` already drops the zero point, which holds both zeros) or
+            // a NaN; dates and dateTimes by their key.
+            fn keyed<R: ValueRange, K>(
+                by_role: &HashMap<RoleId, SetAcc<R>>,
+                top: RoleId,
+                h: Option<&RoleHierarchy>,
+                key: impl Fn(&R) -> Option<K>,
+            ) -> Vec<(K, crate::graph::DepSet)> {
+                singles(by_role, top, h)
                     .into_iter()
-                    .filter_map(|(r, d)| r.min.map(|x| (x, d)))
-                    .collect();
-                v.extend(
-                    singles(&int_set_by_role, top, hierarchy)
-                        .into_iter()
-                        .filter_map(|(r, d)| match r {
-                            FiniteSet::Set(s) => s.iter().next().map(|&x| (x, d)),
-                            FiniteSet::Top => None,
-                        }),
-                );
+                    .filter_map(|(r, d)| key(&r).map(|k| (k, d)))
+                    .collect()
+            }
+            fn dense_point<T: Clone>(r: &DenseInterval<T>) -> Option<T> {
+                r.min.clone()
+            }
+            fn set_member<T: Clone + Ord>(r: &FiniteSet<T>) -> Option<T> {
+                match r {
+                    FiniteSet::Set(s) => s.iter().next().cloned(),
+                    FiniteSet::Top => None,
+                }
+            }
+            fn ieee_bits(v: OrdF64) -> Option<u64> {
+                (v.0 != 0.0 && !v.0.is_nan()).then(|| v.0.to_bits())
+            }
+            fn clash<K: PartialEq>(
+                a: &[(K, crate::graph::DepSet)],
+                b: &[(K, crate::graph::DepSet)],
+            ) -> Option<crate::graph::DepSet> {
+                a.iter().find_map(|(x, da)| {
+                    b.iter()
+                        .find(|(y, _)| y == x)
+                        .map(|(_, db)| crate::deps::union(da, db))
+                })
+            }
+            let numbers = |top: RoleId| -> Vec<(Decimal, crate::graph::DepSet)> {
+                let mut v = keyed(&int_by_role, top, hierarchy, |r| r.min.map(int_as_decimal));
+                v.extend(keyed(&int_set_by_role, top, hierarchy, |r| {
+                    set_member(r).map(int_as_decimal)
+                }));
+                v.extend(keyed(&decimal_by_role, top, hierarchy, dense_point));
+                v.extend(keyed(&decimal_set_by_role, top, hierarchy, set_member));
+                v
+            };
+            let ieee = |dense: &HashMap<RoleId, SetAcc<DenseInterval<OrdF64>>>,
+                        set: &HashMap<RoleId, SetAcc<FiniteSet<OrdF64>>>,
+                        top: RoleId|
+             -> Vec<(u64, crate::graph::DepSet)> {
+                let mut v = keyed(dense, top, hierarchy, |r| {
+                    dense_point(r).and_then(ieee_bits)
+                });
+                v.extend(keyed(set, top, hierarchy, |r| {
+                    set_member(r).and_then(ieee_bits)
+                }));
+                v
+            };
+            let dates = |top: RoleId| -> Vec<(DateKey, crate::graph::DepSet)> {
+                let mut v = keyed(&date_by_role, top, hierarchy, dense_point);
+                v.extend(keyed(&date_set_by_role, top, hierarchy, set_member));
+                v
+            };
+            let datetimes = |top: RoleId| -> Vec<(DateTimeKey, crate::graph::DepSet)> {
+                let mut v = keyed(&datetime_by_role, top, hierarchy, dense_point);
+                v.extend(keyed(&datetime_set_by_role, top, hierarchy, set_member));
                 v
             };
             for &(r1, r2) in &self.disjoint_role_pairs {
                 let (Role::Named(d), Role::Named(e)) = (r1, r2) else {
                     continue;
                 };
-                let (di, ei) = (int_values(d), int_values(e));
-                for (a, da) in &di {
-                    if let Some((_, db)) = ei.iter().find(|(b, _)| b == a) {
-                        return Some(crate::deps::union(da, db));
-                    }
+                let cross = clash(&numbers(d), &numbers(e))
+                    .or_else(|| {
+                        clash(
+                            &ieee(&float_by_role, &float_set_by_role, d),
+                            &ieee(&float_by_role, &float_set_by_role, e),
+                        )
+                    })
+                    .or_else(|| {
+                        clash(
+                            &ieee(&double_by_role, &double_set_by_role, d),
+                            &ieee(&double_by_role, &double_set_by_role, e),
+                        )
+                    })
+                    .or_else(|| clash(&dates(d), &dates(e)))
+                    .or_else(|| clash(&datetimes(d), &datetimes(e)));
+                if cross.is_some() {
+                    return cross;
                 }
                 let found = shared(&str_by_role, d, e, hierarchy)
                     .or_else(|| shared(&float_by_role, d, e, hierarchy))
@@ -3878,17 +3946,6 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
                             .count() as u128,
                     ),
                     FiniteSet::Top => None,
-                }
-            }
-            fn int_as_decimal(v: i64) -> Decimal {
-                Decimal {
-                    negative: v < 0,
-                    int: if v == 0 {
-                        String::new()
-                    } else {
-                        v.unsigned_abs().to_string()
-                    },
-                    frac: String::new(),
                 }
             }
             fn decimal_in_int(d: &Decimal, iv: &IntInterval) -> bool {
@@ -4598,6 +4655,20 @@ pub fn hyper_edge_pin_enabled() -> bool {
 #[must_use]
 pub fn inverse_func_merge_enabled() -> bool {
     std::env::var_os("RUSTDL_INVERSE_FUNC_MERGE").is_none_or(|v| v != "0")
+}
+
+/// An `xsd:integer` value as the exact `xsd:decimal` it also is (the integers are
+/// decimals), in [`owl_dl_datatypes::Decimal`]'s normalised form.
+fn int_as_decimal(v: i64) -> owl_dl_datatypes::Decimal {
+    owl_dl_datatypes::Decimal {
+        negative: v < 0,
+        int: if v == 0 {
+            String::new()
+        } else {
+            v.unsigned_abs().to_string()
+        },
+        frac: String::new(),
+    }
 }
 
 #[cfg(test)]

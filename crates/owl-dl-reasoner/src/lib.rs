@@ -4722,6 +4722,7 @@ fn sub_ontology(internal: &InternalOntology, idx: &[usize]) -> InternalOntology 
         universal_role_folds: internal.universal_role_folds,
         dkey_split_risk_keys: internal.dkey_split_risk_keys,
         collapsed_operands: internal.collapsed_operands,
+        capacity_folds: internal.capacity_folds.clone(),
     }
 }
 
@@ -10602,6 +10603,13 @@ mod abox_component_batch_tests {
         let sub = sub_ontology(&o, &[]);
         assert_eq!(sub.dkey_split_risk_keys, 3);
         assert_eq!(sub.universal_role_folds, 2);
+        // #645: the capacity folds carry over too.
+        let o = internal(
+            "DataPropertyRange(:d <http://www.w3.org/2001/XMLSchema#boolean>)\n\
+             SubClassOf(:A DataMinCardinality(3 :d))",
+        );
+        assert_eq!(o.capacity_folds.len(), 1);
+        assert_eq!(sub_ontology(&o, &[]).capacity_folds, o.capacity_folds);
     }
 
     fn internal(body: &str) -> InternalOntology {
@@ -16194,6 +16202,97 @@ Prefix(owl:=<http://www.w3.org/2002/07/owl#>)\n";
         assert!(captured.is_none());
     }
 
+    /// #645: the capacity fold (core) reads a data range's value count from its own
+    /// decoding, not from the tableau's audited [`owl_dl_datatypes::CardRange`]. A count
+    /// below the tableau's capacity would fold a satisfiable `≥m d` to `⊥` (the FP
+    /// direction), so for every `DKey` both decode, core's count is at least the
+    /// tableau's capacity. Core may count more (an IEEE zero member counts two) or
+    /// nothing.
+    #[test]
+    fn capacity_fold_count_is_at_least_the_tableau_capacity() {
+        use owl_dl_datatypes::{CardRange, ValueRange};
+        use std::fmt::Write as _;
+        fn capacity(r: &CardRange) -> Option<u128> {
+            match r {
+                CardRange::Int(x) => x.capacity(),
+                CardRange::Str(x) | CardRange::Uri(x) => x.capacity(),
+                CardRange::Float(x) | CardRange::Double(x) => x.capacity(),
+                CardRange::Decimal(x) => x.capacity(),
+                CardRange::Date(x) => x.capacity(),
+                CardRange::DateTime(x) => x.capacity(),
+                CardRange::IntSet(x) => x.capacity(),
+                CardRange::FloatSet(x) | CardRange::DoubleSet(x) => x.capacity(),
+                CardRange::DecimalSet(x) => x.capacity(),
+                CardRange::DateSet(x) => x.capacity(),
+                CardRange::DateTimeSet(x) => x.capacity(),
+                CardRange::Bool(x) => x.capacity(),
+                CardRange::IntUnion(x) => x.capacity(),
+            }
+        }
+        let ranges = [
+            "xsd:boolean",
+            r#"DataOneOf("true"^^xsd:boolean)"#,
+            r#"DataOneOf("1"^^xsd:boolean "true"^^xsd:boolean "0"^^xsd:boolean)"#,
+            r#"DataOneOf("1"^^xsd:integer "2"^^xsd:integer "3"^^xsd:integer)"#,
+            r#"DatatypeRestriction(xsd:integer xsd:minInclusive "1"^^xsd:integer xsd:maxInclusive "3"^^xsd:integer)"#,
+            r#"DatatypeRestriction(xsd:integer xsd:minInclusive "5"^^xsd:integer xsd:maxInclusive "5"^^xsd:integer)"#,
+            r#"DatatypeRestriction(xsd:integer xsd:minExclusive "1"^^xsd:integer xsd:maxExclusive "4"^^xsd:integer)"#,
+            r#"DatatypeRestriction(xsd:integer xsd:minInclusive "5"^^xsd:integer xsd:maxInclusive "1"^^xsd:integer)"#,
+            "xsd:byte",
+            "xsd:unsignedByte",
+            r#"DataUnionOf(DatatypeRestriction(xsd:integer xsd:minInclusive "1"^^xsd:integer xsd:maxInclusive "2"^^xsd:integer) DatatypeRestriction(xsd:integer xsd:minInclusive "7"^^xsd:integer xsd:maxInclusive "8"^^xsd:integer))"#,
+            r#"DatatypeRestriction(xsd:decimal xsd:minInclusive "1.5"^^xsd:decimal xsd:maxInclusive "1.5"^^xsd:decimal)"#,
+            r#"DataOneOf("1.0"^^xsd:decimal "2.5"^^xsd:decimal)"#,
+            r#"DatatypeRestriction(xsd:float xsd:minInclusive "1.5"^^xsd:float xsd:maxInclusive "1.5"^^xsd:float)"#,
+            r#"DatatypeRestriction(xsd:float xsd:minInclusive "0.0"^^xsd:float xsd:maxInclusive "0.0"^^xsd:float)"#,
+            r#"DatatypeRestriction(xsd:float xsd:minInclusive "-0.0"^^xsd:float xsd:maxInclusive "0.0"^^xsd:float)"#,
+            r#"DataOneOf("0.0"^^xsd:float "-0.0"^^xsd:float "1.5"^^xsd:float)"#,
+            r#"DataOneOf("0.0"^^xsd:double)"#,
+            r#"DataOneOf("2.0"^^xsd:double "3.0"^^xsd:double)"#,
+            r#"DataOneOf("2020-01-01"^^xsd:date "2020-01-02"^^xsd:date)"#,
+            r#"DataOneOf("2020-01-01T00:00:00Z"^^xsd:dateTime)"#,
+            r#"DatatypeRestriction(xsd:dateTime xsd:minInclusive "2020-01-01T00:00:00Z"^^xsd:dateTime xsd:maxInclusive "2020-01-01T00:00:00Z"^^xsd:dateTime)"#,
+            r#"DataOneOf("a" "b")"#,
+            r#"DataOneOf("http://a"^^xsd:anyURI "http://b"^^xsd:anyURI)"#,
+            r#"DataOneOf("a"@en "a"@fr)"#,
+        ];
+        let mut body = String::new();
+        for (i, r) in ranges.iter().enumerate() {
+            let _ = writeln!(
+                body,
+                "Declaration(DataProperty(:d{i})) DataPropertyRange(:d{i} {r})"
+            );
+        }
+        let src = format!(
+            "{HEADER}Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)\nOntology(\n{body})\n"
+        );
+        let internal = convert_ontology(&parse(&src)).expect("converts");
+        let map = build_dkey_range_map(&internal);
+        let mut compared = Vec::new();
+        for (cid, iri) in internal.vocabulary.classes() {
+            let Some(core) = owl_dl_core::convert::capacity_fold_dkey_count(iri) else {
+                continue;
+            };
+            let Some(card) = map.get(&cid) else { continue };
+            let tableau = capacity(card);
+            assert!(
+                tableau.is_some_and(|k| core as u128 >= k),
+                "{iri}: the fold counts {core}, the tableau {tableau:?}"
+            );
+            compared.push((iri.to_string(), core));
+        }
+        // Not vacuous: the boolean key is compared, at two values.
+        assert!(
+            compared.iter().any(|(i, c)| i.contains("bool") && *c == 2),
+            "the boolean range was not compared: {compared:?}"
+        );
+        assert!(
+            compared.len() >= 15,
+            "only {} keys compared: {compared:?}",
+            compared.len()
+        );
+    }
+
     /// P2 plumbing: `PreparedOntology` builds the `ClassId → CardRange` side-map
     /// by decoding the synthetic integer `DKey` filler classes. An ontology with
     /// an `xsd:integer`-facet `DataSomeValuesFrom` lowers to `∃p.DKey([37,100])`,
@@ -17722,8 +17821,10 @@ Ontology(<http://rustdl.test/test>\n\
         let src = "Prefix(:=<http://t/>)\n\
 Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)\n\
 Ontology(\nDeclaration(Class(:C))\nDeclaration(DataProperty(:p))\n\
-SubClassOf(:C DataMinCardinality(3 :p DatatypeRestriction(xsd:integer \
+SubClassOf(:C DataMinCardinality(2 :p DatatypeRestriction(xsd:integer \
 xsd:minInclusive \"0\"^^xsd:integer xsd:maxInclusive \"1\"^^xsd:integer)))\n)\n";
+        // `≥2` over the two-value range: a count the #645 capacity fold leaves in place
+        // (`≥3` would fold to `C ⊑ ⊥`, leaving no count to route).
         let (onto, _): (SetOntology<RcStr>, _) =
             read_ofn(&mut Cursor::new(src), ParserConfiguration::default()).expect("parse");
         let internal = convert_ontology(&onto).expect("convert");

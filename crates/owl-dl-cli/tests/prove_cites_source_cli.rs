@@ -215,3 +215,35 @@ fn a_derived_axiom_is_listed_apart_from_the_source_axioms() {
         bodies(&c.axioms)
     );
 }
+
+/// #645: conversion folds `≥3 d1` to `⊥` (`d1 ⊑ d`, `Range(d, xsd:boolean)`: two values at
+/// most). The folded `B ⊑ ⊥` is in no source component; the proof cites the original
+/// count with the range and the property inclusion it relied on, and nothing else.
+#[test]
+fn a_capacity_fold_cites_the_count_and_its_range_premises() {
+    let c = cited("capacity_fold", &format!("{T}X"), NOTHING);
+    let got = bodies(&c.axioms);
+    for want in [
+        "SubClassOf(:B DataMinCardinality(3 :d1))",
+        "SubDataPropertyOf(:d1 :d)",
+        "DataPropertyRange(:d xsd:boolean)",
+        "SubClassOf(:X :B)",
+    ] {
+        assert!(got.contains(&want.to_string()), "{want} not cited: {got:?}");
+    }
+    assert!(c.derived.is_empty(), "{:?}", c.derived);
+    // A complete step proof from source axioms only.
+    let out = Command::new(env!("CARGO_BIN_EXE_rustdl"))
+        .args([
+            "prove",
+            "--json",
+            &fixture("capacity_fold"),
+            &format!("{T}X"),
+            NOTHING,
+        ])
+        .output()
+        .unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["proof_complete"], true, "{v}");
+    assert_eq!(v["proof_uses_non_source_axioms"], false, "{v}");
+}

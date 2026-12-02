@@ -152,6 +152,25 @@ pub struct InternalOntology {
     /// reading, so completeness is unaffected; a caller reading the operands as a list
     /// can see which answers that reading would add.
     pub collapsed_operands: crate::CollapsedOperands,
+    /// #645: axioms the data-capacity fold rewrote (`seed_dkey_subsumptions`): a data count
+    /// that the property's range cannot meet (`≥n d` with more than the range's `m`
+    /// values) became `⊥`, and one it always meets (`≤k d` with `k ≥ m`) became `⊤`. Each
+    /// entry keeps the axiom as converted and the axioms the fold relied on, so a
+    /// surface that cites source axioms (`prove`) can cite them for the folded form.
+    pub capacity_folds: Vec<CapacityFold>,
+}
+
+/// #645: one axiom the data-capacity fold rewrote.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CapacityFold {
+    /// The axiom as stored after the fold (before the later in-place rewrites).
+    pub folded: Axiom,
+    /// The axiom as converted, before the fold.
+    pub original: Axiom,
+    /// The axioms the fold relied on: the range axiom that bounds the property, and the
+    /// property inclusions from the counted property up to the ranged one. Empty when
+    /// the count's own filter alone bounds it (`≥3 d.{1,2}`).
+    pub premises: Vec<Axiom>,
 }
 
 impl InternalOntology {

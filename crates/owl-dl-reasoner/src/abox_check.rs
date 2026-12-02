@@ -703,6 +703,7 @@ mod tests {
             universal_role_folds: 0,
             dkey_split_risk_keys: 0,
             collapsed_operands: owl_dl_core::CollapsedOperands::default(),
+            capacity_folds: Vec::new(),
         };
         let prepared =
             crate::PreparedOntology::from_internal(internal).expect("empty ontology prepares");

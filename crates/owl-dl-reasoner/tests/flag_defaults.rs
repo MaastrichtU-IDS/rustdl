@@ -109,6 +109,11 @@ fn expected() -> Vec<FlagRow> {
             true,
         ),
         (
+            "RUSTDL_DKEY_CAPACITY_FOLD",
+            owl_dl_core::convert::dkey_capacity_fold_enabled as fn() -> bool,
+            true,
+        ),
+        (
             "RUSTDL_DKEY_INT_WITHIN_DECIMAL",
             owl_dl_core::convert::dkey_int_within_decimal_enabled as fn() -> bool,
             true,

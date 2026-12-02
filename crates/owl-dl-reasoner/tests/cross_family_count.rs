@@ -690,9 +690,10 @@ SubClassOf(:C ObjectIntersectionOf(DataAllValuesFrom(:d DatatypeRestriction(xsd:
     ),
 ];
 
-/// `HermiT`: unsat; `sat` says unsat, classify still trusts the wedge (a count carried by a
-/// property range, `f18d`), with `completeness_guaranteed` false.
-const CLASSIFY_RESIDUAL: &[(&str, &str, &str)] = &[(
+/// `HermiT`: unsat. A count carried by a property range (`f18d`): classify used to trust
+/// the wedge here (a residual, not certified); since the #645 capacity fold, conversion
+/// folds `≥2 d.{1,2}` under `Range(d, xsd:boolean)` to `⊥` and classify decides it.
+const CLASSIFY_DECIDED_BY_THE_FOLD: &[(&str, &str, &str)] = &[(
     "f18d",
     "D",
     r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(ObjectProperty(:r)) Declaration(Class(:C)) Declaration(Class(:D)) Declaration(Class(:G)) Declaration(NamedIndividual(:a))
@@ -761,8 +762,8 @@ fn the_class_is_unsat_and_classify_agrees() {
 }
 
 #[test]
-fn classify_residuals_are_not_certified() {
-    for (what, class, body) in CLASSIFY_RESIDUAL {
+fn a_range_borne_count_is_decided_by_classify() {
+    for (what, class, body) in CLASSIFY_DECIDED_BY_THE_FOLD {
         let o = onto(body);
         let iri = format!("{EX}{class}");
         assert!(
@@ -770,10 +771,11 @@ fn classify_residuals_are_not_certified() {
             "{what}: sat"
         );
         assert!(
-            !owl_dl_reasoner::classify(&o)
+            owl_dl_reasoner::classify(&o)
                 .unwrap()
-                .completeness_guaranteed(),
-            "{what}: classify not certified"
+                .unsatisfiable_classes()
+                .contains(&iri.as_str()),
+            "{what}: classify"
         );
     }
 }

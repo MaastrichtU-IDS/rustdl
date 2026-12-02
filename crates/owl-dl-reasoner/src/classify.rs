@@ -4633,14 +4633,14 @@ pub(crate) fn classify_top_down_internal(
     };
     // A full tier that fails (an internal limit) must not discard the weaker
     // tier's answer: keep it, counted.
-    match classify_top_down_internal_capturing(&full, per_pair_timeout, Some(f_deadline), None) {
-        Ok(f) => Ok(merge_complex_disjoint_tiers(w, f)),
-        Err(_) => {
-            let mut w = w;
-            w.stats.complex_disjoint_unverified = w.stats.complex_disjoint_unverified.max(1);
-            Ok(w)
-        }
+    if let Ok(f) =
+        classify_top_down_internal_capturing(&full, per_pair_timeout, Some(f_deadline), None)
+    {
+        return Ok(merge_complex_disjoint_tiers(w, f));
     }
+    let mut w = w;
+    w.stats.complex_disjoint_unverified = w.stats.complex_disjoint_unverified.max(1);
+    Ok(w)
 }
 
 /// #613: whether a run left any verdict undecided (a cut pair or probe, a cut

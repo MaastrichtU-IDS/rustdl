@@ -566,6 +566,9 @@ struct Nodes {
     /// Indices written since the last [`Self::sync`]; `is_dirty` dedupes them.
     dirty: Vec<u32>,
     is_dirty: Vec<bool>,
+    /// #613 part B: the lowest node index written since it was last reset to `None`
+    /// (the blocking memo's validity check).
+    low_water: Option<usize>,
 }
 
 /// The fields of a [`HyperNode`] that `is_blocked` filters on, kept contiguous.
@@ -601,6 +604,8 @@ impl Nodes {
 
     fn clear(&mut self) {
         self.v.clear();
+        // Everything is rewritten from here: no memo survives.
+        self.low_water = Some(0);
         self.hdr.clear();
         self.dirty.clear();
         self.is_dirty.clear();
@@ -619,6 +624,9 @@ impl Nodes {
 
     #[inline]
     fn mark(&mut self, i: usize) {
+        if self.low_water.is_none_or(|w| i < w) {
+            self.low_water = Some(i);
+        }
         if !self.is_dirty[i] {
             self.is_dirty[i] = true;
             self.dirty
@@ -663,6 +671,7 @@ impl Nodes {
             hdr: self.hdr.clone(),
             dirty: Vec::new(),
             is_dirty: vec![false; self.is_dirty.len()],
+            low_water: None,
         }
     }
 }
@@ -938,6 +947,10 @@ pub struct SearchStats {
     /// never caps the completion — the model grows unbounded until a
     /// deadline/stall (the pizza/SIO convergence problem).
     pub blocks_fired: u64,
+    /// #613 part B (B2): `is_blocked` answered `true` from the witness cache.
+    pub block_witness_hits: u64,
+    /// #613 part B (B3): `is_blocked` answered `false` from the memo.
+    pub block_memo_hits: u64,
     /// #376: would-be blocks checked by the nominal-witness guard.
     pub nn_guard_checks: u64,
     /// #376: would-be blocks the nominal-witness guard refused.
@@ -1186,6 +1199,17 @@ pub struct HyperEngine<'c> {
     /// saved value. Recomputing it per `is_blocked` call walked every node, which
     /// made a blocking pass over a large `ABox` quadratic.
     nn_possible: Option<bool>,
+    /// #613 part B (B1): [`crate::wedge_lazy_block_check_enabled`].
+    block_lazy_check: bool,
+    /// #613 part B (B2): [`crate::wedge_block_witness_enabled`].
+    block_witness_on: bool,
+    /// #613 part B (B3): [`crate::wedge_block_memo_enabled`].
+    block_memo_on: bool,
+    /// B2: per node, the node that last blocked it (`u32::MAX`: none). A hint,
+    /// re-checked on every use, so it needs no undo.
+    block_witness: Vec<u32>,
+    /// B3: the last node found not blocked, with `merges_done` at the time.
+    block_memo: Option<(HNode, u64)>,
     /// #376: nodes whose generation (`∃`, `≥n`) was skipped because they were
     /// blocked. A block can stop holding as the graph grows (the witness guard
     /// refuses a blocker once it becomes an individual's witness), and nothing
@@ -2315,6 +2339,11 @@ impl<'c> HyperEngine<'c> {
             #[cfg(test)]
             park_force: None,
             nn_possible: None,
+            block_lazy_check: crate::wedge_lazy_block_check_enabled(),
+            block_witness_on: crate::wedge_block_witness_enabled(),
+            block_memo_on: crate::wedge_block_memo_enabled(),
+            block_witness: Vec::new(),
+            block_memo: None,
             blocked_gen: Vec::new(),
             blocked_gen_mark: Vec::new(),
             visible_nominals: None,
@@ -2421,6 +2450,11 @@ impl<'c> HyperEngine<'c> {
             #[cfg(test)]
             park_force: None,
             nn_possible: None,
+            block_lazy_check: crate::wedge_lazy_block_check_enabled(),
+            block_witness_on: crate::wedge_block_witness_enabled(),
+            block_memo_on: crate::wedge_block_memo_enabled(),
+            block_witness: Vec::new(),
+            block_memo: None,
             blocked_gen: Vec::new(),
             blocked_gen_mark: Vec::new(),
             visible_nominals: None,
@@ -3398,6 +3432,127 @@ impl<'c> HyperEngine<'c> {
         }
         self.nodes.sync();
         let ln_order = self.nodes.hdr(n.index()).order;
+        // #613 part B: the witness and the memo answer without a scan only where the
+        // scan is a pure function of the labels: no nominal guard and no `≤` on a
+        // nominal (`nn_possible`), whose refusals feed the merge-churn guard.
+        // The nominal guard is inert without nominal classes (`node_has_visible_nominal`
+        // is then false for every node).
+        let guard_inert = !self.nominal_guard || self.nominals.is_none_or(|(_, c)| c == 0);
+        let cacheable = (self.block_witness_on || self.block_memo_on)
+            && guard_inert
+            && !(self.nn_guard && self.nn_possible_now());
+        if cacheable {
+            if let Some(answer) = self.blocked_from_cache(n, ln_order) {
+                #[cfg(debug_assertions)]
+                {
+                    // Shadow: the full scan must agree. It runs without touching the
+                    // stats, so debug and release builds take the same decisions.
+                    let saved = self.stats.clone();
+                    let scanned = self.blocked_scan(n, ln_order).is_some();
+                    self.stats = saved;
+                    debug_assert_eq!(
+                        scanned, answer,
+                        "#613 part B: the blocking cache disagrees with the scan at {n:?}"
+                    );
+                }
+                return answer;
+            }
+        }
+        let blocker = self.blocked_scan(n, ln_order);
+        if cacheable {
+            match blocker {
+                Some(m) if self.block_witness_on => {
+                    let i = n.index();
+                    if self.block_witness.len() <= i {
+                        self.block_witness.resize(i + 1, u32::MAX);
+                    }
+                    self.block_witness[i] = m.0;
+                }
+                None if self.block_memo_on => {
+                    self.block_memo = Some((n, self.merges_done));
+                    self.nodes.low_water = None;
+                }
+                _ => {}
+            }
+        }
+        blocker.is_some()
+    }
+
+    /// #613 part B: a cached answer to [`Self::is_blocked`], or `None` to scan. Called
+    /// only where the scan is label-pure (see `is_blocked`), after `nodes.sync()`.
+    ///
+    /// * B3, the memo: `n` was found not blocked and since then no node ordered
+    ///   before it was written (`Nodes::low_water`), no merge happened and no branch
+    ///   was restored (which clears the memo). A blocker and its parent are both
+    ///   older than `n`, and `n`'s or its parent's labels growing can only make it
+    ///   harder to block, so the answer is still `false`.
+    /// * B2, the witness: the node that last blocked `n`, re-checked with the same
+    ///   predicate the scan applies to each candidate. If it still holds, the scan
+    ///   would also find a blocker, so the answer is `true`.
+    ///
+    /// The stats a scan would bump for the decision are bumped here too.
+    fn blocked_from_cache(&mut self, n: HNode, ln_order: u32) -> Option<bool> {
+        let pair_eligible = self.double_blocking && self.nodes.hdr(n.index()).parent.is_some();
+        if self.block_memo_on
+            && self.block_memo == Some((n, self.merges_done))
+            && self.nodes.low_water.is_none_or(|w| w >= n.index())
+        {
+            self.stats.block_memo_hits += 1;
+            if pair_eligible {
+                self.stats.block_eligible += 1;
+            }
+            return Some(false);
+        }
+        if !self.block_witness_on {
+            return None;
+        }
+        let m = *self.block_witness.get(n.index())?;
+        if m == u32::MAX {
+            return None;
+        }
+        let m = HNode(m);
+        if !self.witness_still_blocks(n, m, ln_order) {
+            return None;
+        }
+        self.stats.block_witness_hits += 1;
+        if pair_eligible {
+            self.stats.block_eligible += 1;
+        }
+        self.stats.blocks_fired += 1;
+        Some(true)
+    }
+
+    /// B2: whether `m` still blocks `n` under the scan's per-candidate predicate, with
+    /// the nominal guard and the nn guard off (the caller's gate).
+    fn witness_still_blocks(&self, n: HNode, m: HNode, ln_order: u32) -> bool {
+        if m.index() >= self.nodes.len() {
+            return false;
+        }
+        let hm = self.nodes.hdr(m.index());
+        if hm.order >= ln_order {
+            return false;
+        }
+        let (ln, lm) = (&self.nodes[n.index()], &self.nodes[m.index()]);
+        if !self.double_blocking {
+            return subset_sorted(&ln.labels, &lm.labels);
+        }
+        let (Some(np), Some(mp)) = (ln.parent, hm.parent) else {
+            return false;
+        };
+        // Bucket membership: the scan iterates `block_index[parent_role(n)]`, and a
+        // node with a parent is pushed into its own parent role's bucket when it is
+        // created; `restore` moves the buckets with the nodes.
+        ln.parent_role.is_some()
+            && lm.parent_role == ln.parent_role
+            && subset_sorted(&ln.labels, &lm.labels)
+            && subset_sorted(
+                &self.nodes[np.index()].labels,
+                &self.nodes[mp.index()].labels,
+            )
+    }
+
+    /// The blocking scan behind [`Self::is_blocked`]: the first blocker found, if any.
+    fn blocked_scan(&mut self, n: HNode, ln_order: u32) -> Option<HNode> {
         if self.double_blocking {
             // HF2 double-blocking (Motik et al. §3.4): require equal
             // labels + equal parent labels + equal incoming-edge role.
@@ -3406,7 +3561,7 @@ impl<'c> HyperEngine<'c> {
             // (O(bucket) vs O(n) for the full scan).
             let (np, nr) = {
                 let ln = &self.nodes[n.index()];
-                let Some(np) = ln.parent else { return false };
+                let Some(np) = ln.parent else { return None };
                 let nr = ln.parent_role.expect("non-root has parent_role");
                 (np, nr)
             };
@@ -3430,7 +3585,7 @@ impl<'c> HyperEngine<'c> {
             let mut compares: u64 = 0;
             let (mut nn_checks, mut nn_refusals) = (0u64, 0u64);
             let nn_possible = self.nn_guard && self.nn_possible_now();
-            let mut blocked = false;
+            let mut blocker: Option<HNode> = None;
             if let Some(bucket) = self.block_index.as_ref().and_then(|ix| ix.get(&nr)) {
                 // Candidates are filtered on their contiguous headers; only a
                 // survivor's labels are walked (see [`Nodes`]).
@@ -3493,7 +3648,7 @@ impl<'c> HyperEngine<'c> {
                                 continue;
                             }
                         }
-                        blocked = true;
+                        blocker = Some(m_hnode);
                         break;
                     }
                 }
@@ -3501,10 +3656,10 @@ impl<'c> HyperEngine<'c> {
             self.stats.block_compares += compares;
             self.stats.nn_guard_checks += nn_checks;
             self.stats.nn_guard_refusals += nn_refusals;
-            if blocked {
+            if blocker.is_some() {
                 self.stats.blocks_fired += 1;
             }
-            blocked
+            blocker
         } else {
             // Anywhere blocking (legacy; sound for SHIQ-no-inverse).
             // Snapshot the node count and iterate by index to keep
@@ -3532,10 +3687,10 @@ impl<'c> HyperEngine<'c> {
                         }
                     }
                     self.stats.blocks_fired += 1;
-                    return true;
+                    return Some(m);
                 }
             }
-            false
+            None
         }
     }
 
@@ -4677,6 +4832,11 @@ impl<'c> HyperEngine<'c> {
             #[cfg(test)]
             park_force: None,
             nn_possible: None,
+            block_lazy_check: crate::wedge_lazy_block_check_enabled(),
+            block_witness_on: crate::wedge_block_witness_enabled(),
+            block_memo_on: crate::wedge_block_memo_enabled(),
+            block_witness: Vec::new(),
+            block_memo: None,
             blocked_gen: Vec::new(),
             blocked_gen_mark: Vec::new(),
             visible_nominals: None,
@@ -5375,6 +5535,8 @@ impl<'c> HyperEngine<'c> {
 
     fn restore(&mut self, saved: Snapshot) {
         self.nodes = saved.nodes;
+        // #613 part B: the memo names a state this restore abandons.
+        self.block_memo = None;
         self.representative = saved.representative;
         self.neq = saved.neq;
         self.block_index = saved.block_index;
@@ -5437,14 +5599,21 @@ impl<'c> HyperEngine<'c> {
             // ((viable, live), candidate)
             type Ranked = ((usize, usize), (usize, HNode, Binding));
             let mut best: Option<Ranked> = None;
-            for idx in 0..self.nodes.len() {
+            // #613 part B (B1): with the lazy check, a node's blocking is asked only
+            // when it has an open candidate, just before the first one is ranked, so
+            // a blocked node still contributes nothing.
+            let lazy = self.block_lazy_check;
+            // Owned, so the lazy `is_blocked` (`&mut self`) can run inside the scan.
+            let extra_nonhorn = self.extra_indexes.nonhorn.clone();
+            'node: for idx in 0..self.nodes.len() {
                 if self.open_scan_deadline_passed(idx) {
                     return None;
                 }
                 let node = HNode(u32::try_from(idx).expect("fits u32"));
-                if self.is_blocked(node) {
+                if !lazy && self.is_blocked(node) {
                     continue;
                 }
+                let mut node_blocked: Option<bool> = None;
                 // Restricted scan: only the disjunctive clauses, skipping any
                 // whose X-anchor class is absent from this node's label (it would
                 // `match_body`-empty anyway — so no open ⊔ is missed; termination-
@@ -5454,11 +5623,7 @@ impl<'c> HyperEngine<'c> {
                 // ≥ base_len and ascending, so the combined scan order equals
                 // the full-rebuild scan order.
                 let nonhorn = std::sync::Arc::clone(&self.indexes);
-                for &(ci, anchor) in nonhorn
-                    .nonhorn
-                    .iter()
-                    .chain(self.extra_indexes.nonhorn.iter())
-                {
+                for &(ci, anchor) in nonhorn.nonhorn.iter().chain(extra_nonhorn.iter()) {
                     if let Some(a) = anchor
                         && !self.nodes[node.index()].has(a)
                     {
@@ -5473,6 +5638,19 @@ impl<'c> HyperEngine<'c> {
                     for binding in bindings {
                         if self.any_head_satisfied(ci, node, &binding) {
                             continue;
+                        }
+                        if lazy {
+                            let blocked = match node_blocked {
+                                Some(b) => b,
+                                None => {
+                                    let b = self.is_blocked(node);
+                                    node_blocked = Some(b);
+                                    b
+                                }
+                            };
+                            if blocked {
+                                continue 'node;
+                            }
                         }
                         // No head is satisfied, so every disjunct is live.
                         let live = self.clause(ci).head.len();
@@ -5542,7 +5720,7 @@ impl<'c> HyperEngine<'c> {
             }
             return best.map(|(_, cand)| cand);
         }
-        for idx in 0..self.nodes.len() {
+        'node: for idx in 0..self.nodes.len() {
             if self.open_scan_deadline_passed(idx) {
                 return None;
             }
@@ -5569,7 +5747,9 @@ impl<'c> HyperEngine<'c> {
             // (`apply_exists`/`generate_at_least`) in BOTH blocking modes, so
             // extending it to ⊔ is no more unsound than that existing gating;
             // the default double-blocking mode is the corpus-validated one.
-            if self.is_blocked(node) {
+            // #613 part B (B1): as in the MRV branch, asked lazily.
+            let lazy = self.block_lazy_check;
+            if !lazy && self.is_blocked(node) {
                 continue;
             }
             for ci in 0..self.num_clauses() {
@@ -5584,6 +5764,9 @@ impl<'c> HyperEngine<'c> {
                 };
                 for binding in bindings {
                     if !self.any_head_satisfied(ci, node, &binding) {
+                        if lazy && self.is_blocked(node) {
+                            continue 'node;
+                        }
                         return Some((ci, node, binding));
                     }
                 }
@@ -9366,6 +9549,16 @@ mod tests {
     /// hung). Classes `A` = 0, `B` = 1, `Q` = 3, nominals `{a}`, `{b}`, `{d}` = 4..7,
     /// the probe root's fresh class = 7; roles `r` = 0, `s` = 1, `t` = 2. Clause 1 is
     /// the nominal-target generator `B → ∃s⁻.{a}`.
+    /// #613 part B: the fixture for `block_cache_parity_tests`.
+    pub(super) fn reversed_r_cycle_clauses_for_parity() -> Vec<DlClause> {
+        reversed_r_cycle_clauses()
+    }
+
+    /// #613 part B: the engine for `block_cache_parity_tests`.
+    pub(super) fn reversed_r_cycle_engine_for_parity(clauses: &[DlClause]) -> HyperEngine<'_> {
+        reversed_r_cycle_engine(clauses)
+    }
+
     fn reversed_r_cycle_clauses() -> Vec<DlClause> {
         let (role_r, role_s, role_t) = (
             Role::Named(RoleId::new(0)),
@@ -13852,5 +14045,183 @@ mod tests {
             .expect("decide_with_deadline ran past its deadline (#569)");
         assert_eq!(r, HyperResult::Stalled, "after {elapsed:?}");
         assert_eq!(cuts, 1, "the deadline did not cut the partition search");
+    }
+}
+
+/// #613 part B: the blocking caches (B1 lazy check, B2 witness, B3 memo) are
+/// verdict-identical. Every cached answer is also re-scanned under a debug
+/// `debug_assert_eq!` inside `is_blocked`; these tests drive many engines through it
+/// and compare each run with the caches on against the same run with them off: the
+/// verdict, and the counters a decision reads (`nn_guard_refusals`,
+/// `merge_churn_stops`) or that show the same search (`branches_taken`,
+/// `blocks_fired`, the node count).
+#[cfg(test)]
+mod block_cache_parity_tests {
+    use super::*;
+    use owl_dl_core::clause::{Atom, DlClause, X};
+    use owl_dl_core::ir::{ClassId, Role, RoleId};
+
+    /// A small deterministic generator (LCG) of EL-with-disjunction clause sets over
+    /// `k` classes and 2 roles: `∃`, `⊔`, back-propagation `r(x,y) ∧ B(y) → C(x)`,
+    /// `∀`-propagation `A(x) ∧ r(x,y) → B(y)` and binary clashes.
+    fn random_clauses(seed: u64, k: u32) -> Vec<DlClause> {
+        let mut s = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        let mut next = |m: u32| {
+            s = s
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            u32::try_from((s >> 33) % u64::from(m)).expect("fits")
+        };
+        let c = ClassId::new;
+        let mut out = Vec::new();
+        for _ in 0..(3 * k) {
+            let r = Role::Named(RoleId::new(next(2)));
+            let (a, b, d) = (c(next(k)), c(next(k)), c(next(k)));
+            let clause = match next(6) {
+                0 | 1 => DlClause {
+                    body: vec![Atom::Class(a, X)],
+                    head: vec![Atom::Exists(r, b, X)],
+                },
+                2 => DlClause {
+                    body: vec![Atom::Class(a, X)],
+                    head: vec![Atom::Class(b, X), Atom::Class(d, X)],
+                },
+                3 => DlClause {
+                    body: vec![Atom::Role(r, X, 1), Atom::Class(b, 1)],
+                    head: vec![Atom::Class(a, X)],
+                },
+                4 => DlClause {
+                    body: vec![Atom::Class(a, X), Atom::Role(r, X, 1)],
+                    head: vec![Atom::Class(b, 1)],
+                },
+                _ => DlClause {
+                    body: vec![Atom::Class(a, X), Atom::Class(b, X)],
+                    head: vec![],
+                },
+            };
+            if clause
+                .body
+                .iter()
+                .any(|at| matches!(at, Atom::Class(x, _) if *x == a))
+                && clause
+                    .head
+                    .iter()
+                    .any(|at| matches!(at, Atom::Class(x, _) if *x == a))
+            {
+                continue;
+            }
+            out.push(clause);
+        }
+        out
+    }
+
+    #[derive(Debug, PartialEq, Eq)]
+    struct Run {
+        result: HyperResult,
+        nodes: usize,
+        branches: u64,
+        blocks_fired: u64,
+        nn_guard_refusals: u64,
+        merge_churn_stops: u64,
+    }
+
+    /// `lazy`: B1; `caches`: B2 and B3.
+    fn run(
+        clauses: &[DlClause],
+        root: ClassId,
+        double: bool,
+        mrv: bool,
+        (lazy, caches): (bool, bool),
+    ) -> (Run, SearchStats) {
+        let mut e = HyperEngine::new(clauses, root).with_incremental_fixpoint();
+        if double {
+            e = e.with_double_blocking();
+        }
+        if mrv {
+            e = e.with_mrv_ordering();
+        }
+        e.block_lazy_check = lazy;
+        e.block_witness_on = caches;
+        e.block_memo_on = caches;
+        let result = e.decide(64);
+        let st = e.stats();
+        (
+            Run {
+                result,
+                nodes: e.node_count(),
+                branches: st.branches_taken,
+                blocks_fired: st.blocks_fired,
+                nn_guard_refusals: st.nn_guard_refusals,
+                merge_churn_stops: st.merge_churn_stops,
+            },
+            st,
+        )
+    }
+
+    /// Caches on vs off over 120 generated clause sets × every root class, in both
+    /// blocking modes and both scan orders. Also proves the instruments fire: the
+    /// witness and the memo each answer at least once over the whole sweep.
+    ///
+    /// Two comparisons: with B2 and B3 alone, everything including `blocks_fired`
+    /// (they count what the scan would); with B1 too, everything but `blocks_fired`
+    /// (B1 asks fewer nodes, so fewer blocks are counted).
+    #[test]
+    fn the_caches_change_no_run() {
+        let (mut witness_hits, mut memo_hits, mut runs) = (0u64, 0u64, 0u64);
+        for seed in 0..120u64 {
+            let k = 6 + u32::try_from(seed % 5).expect("fits");
+            let clauses = random_clauses(seed, k);
+            for root in 0..k {
+                for (double, mrv) in [(true, true), (true, false), (false, true)] {
+                    let root = ClassId::new(root);
+                    let (off, _) = run(&clauses, root, double, mrv, (false, false));
+                    let (on, st) = run(&clauses, root, double, mrv, (true, true));
+                    let (caches_only, _) = run(&clauses, root, double, mrv, (false, true));
+                    let what = format!("seed {seed} root {root:?} double {double} mrv {mrv}");
+                    assert_eq!(caches_only, off, "B2+B3: {what}: {clauses:?}");
+                    assert_eq!(
+                        Run {
+                            blocks_fired: 0,
+                            ..on
+                        },
+                        Run {
+                            blocks_fired: 0,
+                            ..off
+                        },
+                        "B1+B2+B3: {what}: {clauses:?}"
+                    );
+                    witness_hits += st.block_witness_hits;
+                    memo_hits += st.block_memo_hits;
+                    runs += 1;
+                }
+            }
+        }
+        assert!(
+            witness_hits > 0 && memo_hits > 0,
+            "instruments did not fire over {runs} runs: witness {witness_hits}, memo {memo_hits}"
+        );
+    }
+
+    /// The caches stay out where the scan is not label-pure: with a nominal guard
+    /// or a `≤` on a nominal in play they never answer, so the merge-churn guard's
+    /// refusal counts are the scan's. #570's reversed r-cycle (nominals, merges, the
+    /// churn guard) with and without them.
+    #[test]
+    fn the_caches_stay_out_of_nominal_runs() {
+        let clauses = super::tests::reversed_r_cycle_clauses_for_parity();
+        let mk = |on: bool| {
+            let mut e = super::tests::reversed_r_cycle_engine_for_parity(&clauses);
+            e.block_lazy_check = on;
+            e.block_witness_on = on;
+            e.block_memo_on = on;
+            let r = e.decide(64);
+            (r, e.stats())
+        };
+        let ((r_off, off), (r_on, on)) = (mk(false), mk(true));
+        assert_eq!(r_on, r_off);
+        assert_eq!(on.nn_guard_refusals, off.nn_guard_refusals);
+        assert_eq!(on.merge_churn_stops, off.merge_churn_stops);
+        assert_eq!(on.branches_taken, off.branches_taken);
+        assert_eq!(on.block_witness_hits + on.block_memo_hits, 0, "{on:?}");
     }
 }

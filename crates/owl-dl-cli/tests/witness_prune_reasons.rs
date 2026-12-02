@@ -94,11 +94,13 @@ fn a_deferred_axiom_reads_deferred_clauses() {
     let v = realize_json("deferred.ofn", &[("RUSTDL_CLAUSIFY_COMPLEX_DISJOINT", "0")]);
     assert_eq!(v["witness_prune_may_drop"], true);
     assert_eq!(reasons(&v), ["deferred_clauses"]);
-    // #600: the default (the fix is opt-in) still defers; with the fix on nothing is.
-    let v = realize_json("deferred.ofn", &[]);
-    assert_eq!(reasons(&v), ["deferred_clauses"]);
-    let v = realize_json("deferred.ofn", &[("RUSTDL_CLAUSIFY_COMPLEX_DISJOINT", "1")]);
-    assert!(!reasons(&v).contains(&"deferred_clauses"), "{v}");
+    // #613: the fix is on by default; the full tier decided this realization, so
+    // nothing is deferred, as with the flag set explicitly.
+    for env in [&[][..], &[("RUSTDL_CLAUSIFY_COMPLEX_DISJOINT", "1")][..]] {
+        let v = realize_json("deferred.ofn", env);
+        assert!(!reasons(&v).contains(&"deferred_clauses"), "{env:?}: {v}");
+        assert_eq!(v["complex_disjoint_unverified"], 0, "{env:?}: {v}");
+    }
 }
 
 /// The 12-variable body of `max_body_vars/wide-body-12vars.ofn` plus an

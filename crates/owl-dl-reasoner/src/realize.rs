@@ -1369,9 +1369,24 @@ pub struct Realization {
     no_verdict: bool,
     /// #510: see [`Self::depth_capped`].
     depth_capped: bool,
+    /// #613: see [`Self::complex_disjoint_unverified`].
+    complex_disjoint_unverified: usize,
 }
 
 impl Realization {
+    /// #613: 1 when this realization is the run on the clause set WITHOUT #600's
+    /// complex-disjointness fallback, because the run with it was cut (an instance
+    /// probe or its classification) or skipped (`RUSTDL_COMPLEX_DISJOINT_VERIFY_MS=0`):
+    /// a type, or the inconsistency, that only the fallback's axioms entail can then be
+    /// missing (a miss, never a false positive). 0 when the ontology has no fallback
+    /// site, the full run finished uncut, or the flag is off. Realize has no global
+    /// deadline: the full run is bounded by the same per-probe budgets as the weaker
+    /// one. Separate from [`Self::incomplete`], which describes the run reported.
+    #[must_use]
+    pub fn complex_disjoint_unverified(&self) -> usize {
+        self.complex_disjoint_unverified
+    }
+
     /// #493: a probe ended in `NoVerdict` as an internal limit, likely a reasoner bug
     /// (#449): a probe with no deadline (`RUSTDL_REALIZE_PAIR_TIMEOUT_MS=0`), or one
     /// whose saturation stalled (#475). It covers the realize classification (its
@@ -1815,6 +1830,7 @@ pub fn realize_saturation_only_internal(
         no_verdict: false,
         // Nor a depth cut (#510).
         depth_capped: false,
+        complex_disjoint_unverified: 0,
     })
 }
 
@@ -2023,6 +2039,7 @@ pub(crate) fn realize_via_saturation_internal(
         no_verdict: false,
         // Nor a depth cut (#510).
         depth_capped: false,
+        complex_disjoint_unverified: 0,
     })
 }
 
@@ -2079,6 +2096,34 @@ fn has_top_subclass_bot(internal: &InternalOntology) -> bool {
 ///
 /// See [`ReasonError`].
 pub fn realize_internal(internal: &InternalOntology) -> Result<Realization, ReasonError> {
+    let Some((weak, full)) = crate::complex_disjoint::tiers(internal) else {
+        return realize_internal_one_tier(internal);
+    };
+    // #613: the weaker clause set first (main's realization). Its `Inconsistent` is a
+    // witnessed clash, so it stands.
+    let w = realize_internal_one_tier(&weak)?;
+    if crate::complex_disjoint::full_run_deadline(None).is_none() {
+        return Ok(Realization {
+            complex_disjoint_unverified: 1,
+            ..w
+        });
+    }
+    // Then the full one. Its `Inconsistent` stands too; an uncut realization of it
+    // is the answer (its types include every type the weaker KB entails); a cut one
+    // keeps the weaker realization, counted.
+    let f = realize_internal_one_tier(&full)?;
+    if f.incomplete {
+        return Ok(Realization {
+            complex_disjoint_unverified: 1,
+            ..w
+        });
+    }
+    Ok(f)
+}
+
+/// [`realize_internal`] on one clause set (#613: one tier, or the only run when the
+/// ontology has no complex-disjointness fallback site).
+fn realize_internal_one_tier(internal: &InternalOntology) -> Result<Realization, ReasonError> {
     // Inconsistency short-circuit. On an inconsistent ontology every individual
     // is vacuously an instance of every class, so the per-(individual, class)
     // `{a} ⊓ ¬C` probe loop below is both wrong to report as a meaningful
@@ -2412,6 +2457,7 @@ pub(crate) fn realize_tableau_internal(
         incomplete: cuts.cut || cuts.no_verdict || no_verdict,
         no_verdict: cuts.no_verdict || no_verdict,
         depth_capped: cuts.depth_capped,
+        complex_disjoint_unverified: 0,
     })
 }
 

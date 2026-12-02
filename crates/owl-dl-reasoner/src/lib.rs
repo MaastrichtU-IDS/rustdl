@@ -44,6 +44,7 @@ mod abox_check;
 pub mod abox_saturation;
 mod class_expr_query;
 mod classify;
+mod complex_disjoint;
 pub mod diagnose;
 mod disjointness;
 mod individuals;
@@ -72,6 +73,7 @@ pub use classify::{
     classify_top_down_with_timeout, classify_with_budget, classify_with_global_deadline,
     classify_with_timeout, closure_yields_something_for_test,
 };
+pub use complex_disjoint::complex_disjoint_verify_ms;
 pub use diagnose::{DerivedClass, Diagnosis, diagnose};
 pub use disjointness::{
     Disjointness, disjoint_classes, disjoint_data_properties, disjoint_data_properties_reporting,
@@ -4722,6 +4724,7 @@ fn sub_ontology(internal: &InternalOntology, idx: &[usize]) -> InternalOntology 
         universal_role_folds: internal.universal_role_folds,
         dkey_split_risk_keys: internal.dkey_split_risk_keys,
         collapsed_operands: internal.collapsed_operands,
+        complex_disjoint: internal.complex_disjoint,
     }
 }
 
@@ -9060,6 +9063,16 @@ pub struct QueryStats {
     /// Deliberately not silenced by `RUSTDL_REPORT_WEDGE_CLAUSES_REFUSED=0`: that flag
     /// exists for the refused count's over-report (#357), and a deferral is exact. 0 does not mean the wedge saw the whole KB: some drops are not counted (the axiom kinds the clausifier ignores, its `_ => {}` arm; and, unless the opt-in `RUSTDL_CLAUSIFY_COMPLEX_DISJOINT` is on, the pairwise-disjointness half of a `DisjointUnion` whose members do not encode, which that flag clausifies or counts).
     pub wedge_clauses_deferred: usize,
+    /// #613: the consistency verdict rests on the clause set WITHOUT #600's
+    /// complex-disjointness fallback, because the run with it was cut or skipped
+    /// (`RUSTDL_COMPLEX_DISJOINT_VERIFY_MS`): a `consistent` that the fallback's
+    /// axioms could contradict (a miss, never a false positive). 0 when the ontology has
+    /// no fallback site, the full run decided, the weaker run's `consistent` did not rest
+    /// on a wedge `Sat`, or the flag is off. Set by the consistency query (and a `⊤`
+    /// query, which is that query); the other single queries run the full clause set in
+    /// one tier, where a cut is an ordinary give-up (`incomplete`). Not a give-up
+    /// itself, so separate from `incomplete`.
+    pub complex_disjoint_unverified: usize,
     /// The verdict rests on the KB being consistent, and the only evidence for
     /// that is a consistency-wedge `Sat` that no main-tableau run verified (the
     /// wedge is not proven complete; it missed clashes in #290 and #376). Not a
@@ -9623,6 +9636,7 @@ fn is_class_satisfiable_keeping_inner(
                 incomplete: false,
                 wedge_clauses_refused: 0,
                 wedge_clauses_deferred: 0,
+                complex_disjoint_unverified: 0,
                 relies_on_trusted_consistency: false,
                 consistency_undetermined: false,
                 no_verdict: false,
@@ -9642,6 +9656,7 @@ fn is_class_satisfiable_keeping_inner(
                 incomplete: false,
                 wedge_clauses_refused: 0,
                 wedge_clauses_deferred: 0,
+                complex_disjoint_unverified: 0,
                 relies_on_trusted_consistency: false,
                 consistency_undetermined: false,
                 no_verdict: false,
@@ -9668,6 +9683,7 @@ fn is_class_satisfiable_keeping_inner(
             incomplete: cut,
             wedge_clauses_refused: refused,
             wedge_clauses_deferred: deferred,
+            complex_disjoint_unverified: 0,
             relies_on_trusted_consistency: trusted,
             consistency_undetermined: false,
             no_verdict: false,
@@ -9805,7 +9821,23 @@ pub(crate) fn is_consistent_internal_opt_deadline(
     internal: InternalOntology,
     deadline: Option<std::time::Instant>,
 ) -> Result<Option<bool>, ReasonError> {
-    is_consistent_internal_with(internal, deadline, MainConsistencyRoute::default())
+    let Some((weak, full)) = complex_disjoint::tiers(&internal) else {
+        return is_consistent_internal_with(internal, deadline, MainConsistencyRoute::default());
+    };
+    // #613: two tiers, as `consistent_two_tier`. This form has no stats, so a cut
+    // full run keeps the weaker `Some(true)` without a count; the stats-bearing
+    // `is_consistent_with_stats` reports it (`complex_disjoint_unverified`).
+    let w = is_consistent_internal_with(weak, deadline, MainConsistencyRoute::default())?;
+    if w != Some(true) {
+        return Ok(w);
+    }
+    let Some(f_deadline) = complex_disjoint::full_run_deadline(deadline) else {
+        return Ok(w);
+    };
+    match is_consistent_internal_with(full, Some(f_deadline), MainConsistencyRoute::default())? {
+        Some(false) => Ok(Some(false)),
+        _ => Ok(w),
+    }
 }
 
 /// What a caller of [`is_consistent_internal_with`] has already done (#571).
@@ -10079,11 +10111,59 @@ fn is_consistent_internal_full(
     let dropped = internal.dropped.total();
     let uro = owl_dl_core::top_bottom_roles::universal_role_ordinary(&internal);
     let dcs = owl_dl_core::convert::data_case_split_risk(&internal);
-    let (consistent, mut stats) = is_consistent_internal_full_inner(internal)?;
+    let (consistent, mut stats) = match complex_disjoint::tiers(&internal) {
+        None => is_consistent_internal_full_inner(internal)?,
+        Some((weak, full)) => consistent_two_tier(weak, full)?,
+    };
     stats.dropped_axioms = dropped;
     stats.universal_role_ordinary = uro;
     stats.data_case_split_risk = dcs;
     Ok((consistent, stats))
+}
+
+/// #613: the consistency query in two tiers (see [`complex_disjoint`]). The weaker
+/// run decides first; its `inconsistent` is a witnessed clash and stands, and so does
+/// a `consistent` that did not rest on a wedge `Sat` (the main tableau or the
+/// saturator decided it on the whole KB). A trusted wedge `consistent` is re-decided
+/// on the full clause set under its own budget: `inconsistent` there stands,
+/// `consistent` verifies it, and a cut keeps the weaker verdict, counted.
+fn consistent_two_tier(
+    weak: InternalOntology,
+    full: InternalOntology,
+) -> Result<(bool, QueryStats), ReasonError> {
+    let (consistent, mut stats) = is_consistent_internal_full_inner(weak)?;
+    if !consistent || !stats.relies_on_trusted_consistency {
+        return Ok((consistent, stats));
+    }
+    let Some(deadline) = complex_disjoint::full_run_deadline(None) else {
+        stats.complex_disjoint_unverified = 1;
+        return Ok((consistent, stats));
+    };
+    let gaps = ConsistencyCache::build(&full).weaker_kb_gaps();
+    match is_consistent_internal_opt_deadline(full, Some(deadline))? {
+        Some(false) => Ok((
+            false,
+            QueryStats {
+                relies_on_trusted_consistency: false,
+                ..stats
+            },
+        )),
+        Some(true) => {
+            // The full clause set's gaps replace the weaker one's: the fallback's
+            // deferrals are no longer gaps.
+            stats.wedge_clauses_refused = if report_wedge_clauses_refused_enabled() {
+                gaps.0
+            } else {
+                0
+            };
+            stats.wedge_clauses_deferred = gaps.1;
+            Ok((true, stats))
+        }
+        None => {
+            stats.complex_disjoint_unverified = 1;
+            Ok((true, stats))
+        }
+    }
 }
 
 fn is_consistent_internal_full_inner(
@@ -10106,6 +10186,7 @@ fn is_consistent_internal_full_inner(
                 incomplete: false,
                 wedge_clauses_refused: 0,
                 wedge_clauses_deferred: 0,
+                complex_disjoint_unverified: 0,
                 relies_on_trusted_consistency: false,
                 consistency_undetermined: false,
                 no_verdict: false,
@@ -10129,6 +10210,7 @@ fn is_consistent_internal_full_inner(
                 incomplete: false,
                 wedge_clauses_refused: 0,
                 wedge_clauses_deferred: 0,
+                complex_disjoint_unverified: 0,
                 relies_on_trusted_consistency: false,
                 consistency_undetermined: false,
                 no_verdict: false,
@@ -10168,6 +10250,7 @@ fn is_consistent_internal_full_inner(
                 incomplete: false,
                 wedge_clauses_refused: 0,
                 wedge_clauses_deferred: 0,
+                complex_disjoint_unverified: 0,
                 relies_on_trusted_consistency: false,
                 consistency_undetermined: false,
                 no_verdict: false,
@@ -10190,6 +10273,7 @@ fn is_consistent_internal_full_inner(
                 incomplete: false,
                 wedge_clauses_refused: 0,
                 wedge_clauses_deferred: 0,
+                complex_disjoint_unverified: 0,
                 relies_on_trusted_consistency: false,
                 consistency_undetermined: false,
                 no_verdict: false,
@@ -10223,6 +10307,7 @@ fn is_consistent_internal_full_inner(
                     incomplete: false,
                     wedge_clauses_refused: refused,
                     wedge_clauses_deferred: deferred,
+                    complex_disjoint_unverified: 0,
                     relies_on_trusted_consistency: false,
                     consistency_undetermined: false,
                     no_verdict: false,
@@ -10251,6 +10336,7 @@ fn is_consistent_internal_full_inner(
                     incomplete: gave_up,
                     wedge_clauses_refused: refused,
                     wedge_clauses_deferred: deferred,
+                    complex_disjoint_unverified: 0,
                     relies_on_trusted_consistency: false,
                     consistency_undetermined: false,
                     no_verdict: false,
@@ -10275,6 +10361,7 @@ fn is_consistent_internal_full_inner(
                     incomplete: false,
                     wedge_clauses_refused: refused,
                     wedge_clauses_deferred: deferred,
+                    complex_disjoint_unverified: 0,
                     relies_on_trusted_consistency: true,
                     consistency_undetermined: false,
                     no_verdict: false,
@@ -10382,6 +10469,7 @@ fn is_consistent_internal_full_inner(
             incomplete,
             wedge_clauses_refused: refused,
             wedge_clauses_deferred: deferred,
+            complex_disjoint_unverified: 0,
             relies_on_trusted_consistency: false,
             consistency_undetermined: false,
             no_verdict: false,
@@ -10907,6 +10995,7 @@ fn is_subclass_of_keeping_inner(
         incomplete: false,
         wedge_clauses_refused: 0,
         wedge_clauses_deferred: 0,
+        complex_disjoint_unverified: 0,
         relies_on_trusted_consistency: false,
         consistency_undetermined: false,
         no_verdict: false,
@@ -10967,6 +11056,7 @@ fn is_subclass_of_keeping_inner(
                 incomplete: false,
                 wedge_clauses_refused: 0,
                 wedge_clauses_deferred: 0,
+                complex_disjoint_unverified: 0,
                 relies_on_trusted_consistency: false,
                 consistency_undetermined: false,
                 no_verdict: false,
@@ -11000,6 +11090,7 @@ fn is_subclass_of_keeping_inner(
             incomplete: cut,
             wedge_clauses_refused: refused,
             wedge_clauses_deferred: deferred,
+            complex_disjoint_unverified: 0,
             relies_on_trusted_consistency: trusted,
             consistency_undetermined: false,
             no_verdict: false,

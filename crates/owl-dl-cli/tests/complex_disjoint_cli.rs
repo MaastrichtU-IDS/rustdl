@@ -2,12 +2,13 @@
 //! cannot encode as a body (`∀`, `≤n`, `≥n`, …) and a `DisjointUnion` covering with
 //! any complex member. Both wedges trust their `Sat`, so `consistent` and `classify`
 //! miss inconsistencies, unsatisfiable classes and subsumptions the main tableau
-//! (`sat`, `subclass`) finds. The fix, `RUSTDL_CLAUSIFY_COMPLEX_DISJOINT=1`, is
-//! opt-in (default OFF) until its cost is guarded. Every expected answer below was
-//! checked against HermiT (and Konclude for the issue's repros).
+//! (`sat`, `subclass`) finds. The fix, `RUSTDL_CLAUSIFY_COMPLEX_DISJOINT`, is on by
+//! default since #613, which runs the weaker clause set first and the full one under
+//! its own budget (`RUSTDL_COMPLEX_DISJOINT_VERIFY_MS`). Every expected answer below
+//! was checked against HermiT (and Konclude for the issue's repros).
 //!
-//! Negatives first: each case runs through the command that showed the miss, with
-//! the fix on, and at the default it must show the old miss.
+//! Negatives first: each case runs through the command that showed the miss, at the
+//! default, and with the flag off (`=0`) it must show the old miss.
 //! Then non-entailment controls (a covering with a disjunct missing would be an
 //! unsound positive), and justify's minimality, which the fix moves.
 #![allow(clippy::unwrap_used)]
@@ -17,10 +18,12 @@ use std::path::PathBuf;
 use std::process::Command;
 
 const NS: &str = "http://ex/#";
-/// #600's fix is opt-in (default OFF: its `⊤`-bodied fallback clauses have unbounded
-/// cost on growing ontologies). Every "fixed" arm sets it; every "old miss" arm runs at
-/// the default, so these tests also pin that the default still misses.
-const ON: (&str, &str) = ("RUSTDL_CLAUSIFY_COMPLEX_DISJOINT", "1");
+/// #600's fix, on by default since #613. Every "fixed" arm runs at the default; every
+/// "old miss" arm turns it off, so these tests also pin that `=0` still misses.
+const OFF: (&str, &str) = ("RUSTDL_CLAUSIFY_COMPLEX_DISJOINT", "0");
+/// #613: no budget for the full (second-tier) run, so every answer is the weaker
+/// run's and `complex_disjoint_unverified` must say so.
+const NO_FULL_RUN: (&str, &str) = ("RUSTDL_COMPLEX_DISJOINT_VERIFY_MS", "0");
 
 struct Fixture(PathBuf);
 
@@ -139,9 +142,9 @@ fn inconsistent_abox_forms_are_found() {
         ),
     ] {
         let f = Fixture::new(body, &format!("incons-{tag}"));
-        assert!(!consistent(&f, &[ON]), "{tag}: consistent");
-        assert_eq!(classify(&f, &[ON])["consistent"], false, "{tag}: classify");
-        assert!(consistent(&f, &[]), "{tag}: the default shows the old miss");
+        assert!(!consistent(&f, &[]), "{tag}: consistent");
+        assert_eq!(classify(&f, &[])["consistent"], false, "{tag}: classify");
+        assert!(consistent(&f, &[OFF]), "{tag}: `=0` shows the old miss");
     }
 }
 
@@ -183,12 +186,12 @@ fn unsatisfiable_classes_are_found() {
     ] {
         let f = Fixture::new(body, &format!("unsat-{tag}"));
         assert!(
-            unsat(&classify(&f, &[ON]), "D"),
+            unsat(&classify(&f, &[]), "D"),
             "{tag}: classify misses D ⊑ ⊥"
         );
         assert!(
-            !unsat(&classify(&f, &[]), "D"),
-            "{tag}: the default shows the old miss"
+            !unsat(&classify(&f, &[OFF]), "D"),
+            "{tag}: `=0` shows the old miss"
         );
         // Control through the main tableau: `sat` decides it either way.
         let out = run(&["sat", f.path(), &format!("{NS}D")], &[]);
@@ -209,12 +212,12 @@ fn a_complex_member_is_a_subclass_of_the_union() {
         "member",
     );
     assert!(
-        has_row(&classify(&f, &[ON]), "D", "C"),
+        has_row(&classify(&f, &[]), "D", "C"),
         "classify misses D ⊑ C"
     );
     assert!(
-        !has_row(&classify(&f, &[]), "D", "C"),
-        "the default: the old miss"
+        !has_row(&classify(&f, &[OFF]), "D", "C"),
+        "`=0`: the old miss"
     );
 }
 
@@ -224,7 +227,7 @@ fn a_complex_member_is_a_subclass_of_the_union() {
 #[test]
 fn nothing_is_entailed_beyond_the_axioms() {
     let f = Fixture::new("DisjointUnion(:C :A ObjectSomeValuesFrom(:r :B))", "fp-du");
-    let v = classify(&f, &[ON]);
+    let v = classify(&f, &[]);
     assert!(!has_row(&v, "C", "A"), "C ⋢ A: {v}");
     assert!(has_row(&v, "A", "C"), "A ⊑ C: {v}");
     assert!(!unsat(&v, "C"), "C satisfiable: {v}");
@@ -232,7 +235,7 @@ fn nothing_is_entailed_beyond_the_axioms() {
         "DisjointClasses(:A ObjectAllValuesFrom(:r :B)) SubClassOf(:D :A)",
         "fp-dc",
     );
-    let v = classify(&f, &[ON]);
+    let v = classify(&f, &[]);
     assert!(
         !unsat(&v, "A") && !unsat(&v, "D"),
         "A and D satisfiable: {v}"
@@ -244,17 +247,20 @@ fn nothing_is_entailed_beyond_the_axioms() {
              ClassAssertion(ObjectComplementOf(:B) :c)",
             "fp-dc-abox",
         ),
-        &[ON]
+        &[]
     ));
 }
 
-/// The clausification now leaves nothing deferred on `DisjointClasses(A, ∀r.B)`, so
-/// the classify wedge's clause shape is Horn (`A → ∃r.Q`), and `analyze_fragment`
-/// reads `Horn` instead of `OutOfFragment`. Horn is a clause-shape label, not a
-/// completeness claim (#124), but justify's `minimal_guaranteed` admits it: pinned so
-/// the shift is visible.
+/// The full clause set leaves nothing deferred on `DisjointClasses(A, ∀r.B)`, so the
+/// classify wedge's clause shape is Horn (`A → ∃r.Q`) and classify's full tier reads
+/// `Horn` (with `=0` it reads `OutOfFragment`). Horn is a clause-shape label, not a
+/// completeness claim (#124), but justify's `minimal_guaranteed` admits it. #613:
+/// justify's oracle can be answered by the weaker tier, where those axioms are
+/// deferred, so outside the full tier `analyze_fragment` reads `OutOfFragment` on an
+/// ontology with a fallback site, and the shift does NOT reach justify. Pinned so a
+/// change of either is visible.
 #[test]
-fn the_horn_shift_reaches_justify() {
+fn the_horn_shift_reaches_classify_but_not_justify() {
     let f = Fixture::new(
         "DisjointClasses(:A ObjectAllValuesFrom(:r :B)) SubClassOf(:D :A)",
         "horn",
@@ -262,8 +268,8 @@ fn the_horn_shift_reaches_justify() {
     let q = ["justify", "--json", f.path(), "subclass"];
     let (d, a) = (format!("{NS}D"), format!("{NS}A"));
     let args = [q[0], q[1], q[2], q[3], d.as_str(), a.as_str()];
-    assert_eq!(json(&args, &[ON])["minimal"], true);
     assert_eq!(json(&args, &[])["minimal"], false);
+    assert_eq!(json(&args, &[OFF])["minimal"], false);
     let fragment = |env: &[(&str, &str)]| {
         let out = run(&["classify", f.path()], env);
         let text = format!(
@@ -276,8 +282,12 @@ fn the_horn_shift_reaches_justify() {
             .map(str::to_owned)
             .unwrap_or_default()
     };
-    assert!(fragment(&[ON]).contains("Horn"), "{}", fragment(&[ON]));
-    assert!(fragment(&[]).contains("out-of-EL"), "{}", fragment(&[]));
+    assert!(fragment(&[]).contains("Horn"), "{}", fragment(&[]));
+    assert!(
+        fragment(&[OFF]).contains("out-of-EL"),
+        "{}",
+        fragment(&[OFF])
+    );
 }
 
 /// #600 review (cost canary): a trigger-less fallback (no body-encodable conjunct) is a
@@ -327,11 +337,13 @@ fn many_trigger_less_axioms_do_not_blow_up() {
             "120000",
             f.path(),
         ];
-        let on = json(&args, &[ON]);
+        let on = json(&args, &[]);
         assert_eq!(on["incomplete"], false, "{tag}: cut, a blow-up: {on}");
+        // The full tier decided (its stats are reported), with the capped ones deferred.
+        assert_eq!(on["complex_disjoint_unverified"], 0, "{tag}: {on}");
         assert_eq!(on["wedge_clauses_deferred"], K - cap, "{tag}: {on}");
-        let off = json(&args, &[]);
-        assert_eq!(off["incomplete"], false, "{tag}: default: {off}");
+        let off = json(&args, &[OFF]);
+        assert_eq!(off["incomplete"], false, "{tag}: `=0`: {off}");
         for key in ["direct_subsumptions", "unsatisfiable", "equivalent_groups"] {
             assert_eq!(on[key], off[key], "{tag}: {key} lost or changed");
         }
@@ -387,15 +399,7 @@ fn the_dnf_cap_deferral_is_reported_at_default_flags() {
     );
 }
 
-/// #600 review (Fable): **the cost sentinel that gates a default flip.** One
-/// trigger-less axiom (`DisjointClasses(∀r.B ∀s.C)`, a `⊤`-bodied clause, admitted under
-/// the cap) beside a 200-class `∃t` chain: with the fix on, classify took 24.8–27 s
-/// (release) and was cut, losing what main (0.07–0.11 s, complete) finds. A count cap
-/// does not bound that cost; the fix stays opt-in until a cost guard makes this pass.
-/// `#[ignore]`d because it fails today (with a 120 s global deadline, so it ends).
-#[test]
-#[ignore = "fails until the opt-in fallback is cost-guarded (#600); gates a default flip"]
-fn a_long_chain_with_one_trigger_less_axiom_stays_complete() {
+fn chain_with_one_trigger_less_axiom() -> Fixture {
     use std::fmt::Write as _;
     let mut body =
         String::from("DisjointClasses(ObjectAllValuesFrom(:r :B) ObjectAllValuesFrom(:s :C))\n");
@@ -406,19 +410,121 @@ fn a_long_chain_with_one_trigger_less_axiom_stays_complete() {
             n - 1
         );
     }
-    let f = Fixture::new(&body, "cost-sentinel");
-    let v = json(
-        &[
-            "classify",
-            "--json",
-            "--global-timeout-ms",
-            "120000",
-            f.path(),
-        ],
-        &[ON],
-    );
+    Fixture::new(&body, "cost-sentinel")
+}
+
+/// #613: the cost case the guard exists for. One trigger-less axiom
+/// (`DisjointClasses(∀r.B ∀s.C)`, a `⊤`-bodied clause) beside a 200-class `∃t` chain:
+/// clausified with the fallback, classify took 24.4 CPU-s and was cut (release), while
+/// main (the weaker clause set) is complete in 0.06 s. At the default the weaker run
+/// answers first, so classify stays complete with main's answers; the full run is cut
+/// here (a 2 s budget) and says so in `complex_disjoint_unverified`, not `incomplete`.
+#[test]
+fn a_long_chain_with_one_trigger_less_axiom_keeps_mains_answers() {
+    let f = chain_with_one_trigger_less_axiom();
+    let args = [
+        "classify",
+        "--json",
+        "--global-timeout-ms",
+        "120000",
+        f.path(),
+    ];
+    let v = json(&args, &[("RUSTDL_COMPLEX_DISJOINT_VERIFY_MS", "2000")]);
     assert_eq!(
         v["incomplete"], false,
         "the fallback's cost cut classify: {v}"
     );
+    assert!(
+        v["complex_disjoint_unverified"].as_u64().unwrap() > 0,
+        "a cut full run must be counted: {v}"
+    );
+    let off = json(&args, &[OFF]);
+    for key in ["direct_subsumptions", "unsatisfiable", "equivalent_groups"] {
+        assert_eq!(v[key], off[key], "{key}: main's answer lost or changed");
+    }
+}
+
+/// #600 review (Fable): **the strong form of the cost sentinel.** The chain above,
+/// with the full run deciding every pair (`complex_disjoint_unverified == 0`) within
+/// the default budget. Needs the wedge's blocking-check cost fixed (#613's part B: the
+/// full run spends its time in `find_open_disjunction` → `is_blocked`).
+/// `#[ignore]`d because it fails today (with a 120 s global deadline, so it ends).
+#[test]
+#[ignore = "fails until the wedge's blocking cost is fixed (#613 part B)"]
+fn a_long_chain_with_one_trigger_less_axiom_is_verified() {
+    let f = chain_with_one_trigger_less_axiom();
+    let args = [
+        "classify",
+        "--json",
+        "--global-timeout-ms",
+        "120000",
+        f.path(),
+    ];
+    let v = json(&args, &[]);
+    assert_eq!(v["incomplete"], false, "{v}");
+    assert_eq!(v["complex_disjoint_unverified"], 0, "{v}");
+    let off = json(&args, &[OFF]);
+    for key in ["direct_subsumptions", "unsatisfiable", "equivalent_groups"] {
+        assert_eq!(v[key], off[key], "{key}");
+    }
+}
+
+/// #613: with no budget for the full run, every answer is the weaker run's (main's,
+/// the old miss), and each surface counts it: classify, consistent, realize.
+#[test]
+fn a_skipped_full_run_is_counted_on_every_surface() {
+    let f = Fixture::new(
+        "DisjointClasses(:A ObjectAllValuesFrom(:r :B))\n\
+         SubClassOf(:D :A) SubClassOf(:D ObjectAllValuesFrom(:r :B))",
+        "skip-classify",
+    );
+    let v = classify(&f, &[NO_FULL_RUN]);
+    assert!(!unsat(&v, "D"), "the weaker run's answer: {v}");
+    assert!(
+        v["complex_disjoint_unverified"].as_u64().unwrap() > 0,
+        "{v}"
+    );
+    let v = classify(&f, &[]);
+    assert!(unsat(&v, "D"), "{v}");
+    assert_eq!(v["complex_disjoint_unverified"], 0, "{v}");
+
+    let f = Fixture::new(
+        "DisjointClasses(:A ObjectAllValuesFrom(:r :B))\n\
+         ClassAssertion(:A :a) ClassAssertion(ObjectAllValuesFrom(:r :B) :a)",
+        "skip-consistent",
+    );
+    let out = run(&["consistent", "--json", f.path()], &[NO_FULL_RUN]);
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["consistent"], true, "the weaker run's answer: {v}");
+    assert_eq!(v["complex_disjoint_unverified"], 1, "{v}");
+    assert!(!consistent(&f, &[]));
+
+    let f = Fixture::new(
+        "DisjointUnion(:C :A ObjectAllValuesFrom(:r :B))\n\
+         ClassAssertion(ObjectAllValuesFrom(:r :B) :a)",
+        "skip-realize",
+    );
+    let types = |env: &[(&str, &str)]| {
+        let v = json(&["realize", "--json", f.path()], env);
+        let a = v["individuals"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["iri"] == format!("{NS}a"))
+            .cloned()
+            .unwrap();
+        (a["types"].clone(), v["complex_disjoint_unverified"].clone())
+    };
+    let (t, u) = types(&[NO_FULL_RUN]);
+    assert!(
+        !t.as_array().unwrap().contains(&format!("{NS}C").into()),
+        "{t}"
+    );
+    assert_eq!(u, 1);
+    let (t, u) = types(&[]);
+    assert!(
+        t.as_array().unwrap().contains(&format!("{NS}C").into()),
+        "{t}"
+    );
+    assert_eq!(u, 0);
 }

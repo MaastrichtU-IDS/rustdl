@@ -244,6 +244,15 @@ impl PyClassification {
         self.inner.stats().wedge_clauses_deferred
     }
 
+    /// Class pairs and probes whose verdict rests on the clause set without the
+    /// complex `DisjointClasses` / `DisjointUnion` encodings, because the run with
+    /// them was cut (#613): entailments they cause may be missing. 0 when the run
+    /// with them decided, or the ontology has none.
+    #[getter]
+    fn complex_disjoint_unverified(&self) -> usize {
+        self.inner.stats().complex_disjoint_unverified
+    }
+
     /// How many candidate individual equalities classify did not decide (a probe
     /// was cut by its budget or the deadline, or the probe cap was reached; #354).
     /// Each may be an entailed equality the hierarchy does not use.

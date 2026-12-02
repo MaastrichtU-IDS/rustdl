@@ -212,6 +212,8 @@ struct Clausifier {
     /// #600: how many more trigger-less fallback GCIs this clausification may emit
     /// ([`TRIGGERLESS_FALLBACK_CAP`]); see [`Self::fallback_admitted`].
     triggerless_left: usize,
+    /// #613: [`ClauseStats::complex_disjoint_sites`].
+    complex_disjoint_sites: usize,
 }
 
 impl Clausifier {
@@ -221,6 +223,7 @@ impl Clausifier {
         nominal_base: u32,
         inverse_canon: HashMap<RoleId, Role>,
         dkey_classes: std::collections::HashSet<ClassId>,
+        complex_disjoint: bool,
     ) -> Self {
         Self {
             pool,
@@ -235,8 +238,9 @@ impl Clausifier {
             card_disjunct_atoms: std::env::var_os("RUSTDL_CARD_DISJUNCT_ATOMS")
                 .is_none_or(|v| v != "0" && !v.is_empty()),
             max_qualifier_cover: max_qualifier_fix_enabled(),
-            complex_disjoint: complex_disjoint_clausify_enabled(),
+            complex_disjoint,
             triggerless_left: TRIGGERLESS_FALLBACK_CAP,
+            complex_disjoint_sites: 0,
         }
     }
 
@@ -317,6 +321,7 @@ impl Clausifier {
                             self.encode_antecedent(ids[i], X),
                             self.encode_antecedent(ids[j], X),
                         ) else {
+                            self.complex_disjoint_sites += 1;
                             // #600: a member the body encoder rejects (`∀`, `≤n`, …)
                             // goes through the GCI path, `Ai ⊓ Aj ⊑ ⊥`, whose partial
                             // absorption handles hard antecedents. Only this fallback:
@@ -364,12 +369,15 @@ impl Clausifier {
                                     });
                                 }
                             }
-                        } else if self.complex_disjoint {
+                        } else {
+                            self.complex_disjoint_sites += 1;
                             // #600: as for `DisjointClasses`. Before, this pair was
                             // skipped silently (not even counted as deferred); past the
                             // trigger-less cap it is now deferred and counted. (Flag
                             // off, it is still skipped uncounted, byte-identical.)
-                            if !self.clausify_disjoint_pair(members[i], members[j]) {
+                            if self.complex_disjoint
+                                && !self.clausify_disjoint_pair(members[i], members[j])
+                            {
                                 self.defer("disjoint-union-pair");
                             }
                         }
@@ -385,12 +393,15 @@ impl Clausifier {
                                 head: vec![Atom::Class(*class, X)],
                             });
                         }
-                    } else if self.complex_disjoint && self.fallback_admitted(m) {
-                        // #600: `member ⊑ class` through the GCI path.
-                        let class_c = self.pool.atomic(*class);
-                        self.clausify_gci(m, class_c);
                     } else {
-                        self.defer("disjoint-union-member");
+                        self.complex_disjoint_sites += 1;
+                        if self.complex_disjoint && self.fallback_admitted(m) {
+                            // #600: `member ⊑ class` through the GCI path.
+                            let class_c = self.pool.atomic(*class);
+                            self.clausify_gci(m, class_c);
+                        } else {
+                            self.defer("disjoint-union-member");
+                        }
                     }
                 }
                 // class ⊑ ⊔members (the previously-deferred covering
@@ -419,16 +430,19 @@ impl Clausifier {
                         body: vec![Atom::Class(*class, X)],
                         head,
                     });
-                } else if self.complex_disjoint {
-                    // #600: `class ⊑ ⊔members` through the GCI path, whose
-                    // `emit_head` names each compound disjunct with `Q ⊑ D` (the
-                    // head direction). Never a head with a disjunct missing: that
-                    // would be a narrower union, an unsound positive.
-                    let class_c = self.pool.atomic(*class);
-                    let cover = self.pool.or(members.iter().copied());
-                    self.clausify_gci(class_c, cover);
                 } else {
-                    self.defer("disjoint-union-covering");
+                    self.complex_disjoint_sites += 1;
+                    if self.complex_disjoint {
+                        // #600: `class ⊑ ⊔members` through the GCI path, whose
+                        // `emit_head` names each compound disjunct with `Q ⊑ D` (the
+                        // head direction). Never a head with a disjunct missing: that
+                        // would be a narrower union, an unsound positive.
+                        let class_c = self.pool.atomic(*class);
+                        let cover = self.pool.or(members.iter().copied());
+                        self.clausify_gci(class_c, cover);
+                    } else {
+                        self.defer("disjoint-union-covering");
+                    }
                 }
             }
             Axiom::ObjectPropertyDomain { role, domain } => {
@@ -1206,23 +1220,54 @@ pub fn max_qualifier_fix_enabled() -> bool {
 /// the clausifier visits the normalized axioms in), not on which matter most.
 pub const TRIGGERLESS_FALLBACK_CAP: usize = 2;
 
-/// `RUSTDL_CLAUSIFY_COMPLEX_DISJOINT` (**default OFF**, opt-in with any value but
-/// `0`, #600): a
-/// `DisjointClasses` / `DisjointUnion` member that the body encoder rejects (`∀`,
+/// `RUSTDL_CLAUSIFY_COMPLEX_DISJOINT` (**default ON** since #613; `=0` reverts, #600):
+/// a `DisjointClasses` / `DisjointUnion` member that the body encoder rejects (`∀`,
 /// `≤n`, `¬`, …), and a `DisjointUnion` covering with a complex member, are
 /// clausified through the GCI path (`a ⊓ b ⊑ ⊥`, `member ⊑ class`,
-/// `class ⊑ ⊔members`) instead of being deferred. Off, the wedges never saw those
-/// axioms, and their trusted `Sat` misses inconsistencies, unsatisfiable classes and
-/// subsumptions the main tableau finds; `wedge_clauses_deferred` reports the
-/// deferrals. Opt-in because the fallback's `⊤`-bodied clauses have unbounded cost on
-/// growing ontologies: with one trigger-less axiom and a 200-class chain classify
-/// took 24.8 s and was cut (main 0.07 s, complete), and soft-trigger fallbacks with
-/// range axioms blow up too (64 axioms: 21.7 s, cut). A cut loses answers main
-/// finds. A default flip needs a cost guard first (the `#[ignore]`d sentinel
-/// `a_long_chain_with_one_trigger_less_axiom_stays_complete` gates it).
+/// `class ⊑ ⊔members`) instead of being deferred. Without it the wedges never see
+/// those axioms, and their trusted `Sat` misses inconsistencies, unsatisfiable classes
+/// and subsumptions the main tableau finds; `wedge_clauses_deferred` reports the
+/// deferrals.
+///
+/// The fallback's `⊤`-bodied clauses can be costly (one trigger-less axiom beside a
+/// 200-class chain: classify 24.4 CPU-s and cut, against 0.06 s without), so the
+/// reasoner does not simply clausify with it (#613). It runs the weaker clause set
+/// first (`InternalOntology::complex_disjoint = Some(false)`, main's answers at main's
+/// cost) and then, only on an ontology with a fallback site
+/// (`ClauseStats::complex_disjoint_sites`), the full one under its own budget
+/// (`RUSTDL_COMPLEX_DISJOINT_VERIFY_MS`). A verdict the full run did not reach keeps
+/// the weaker run's and is counted in `complex_disjoint_unverified`. The
+/// clausifier itself reads this flag only when `InternalOntology::complex_disjoint`
+/// is `None`.
 #[must_use]
 pub fn complex_disjoint_clausify_enabled() -> bool {
-    std::env::var_os("RUSTDL_CLAUSIFY_COMPLEX_DISJOINT").is_some_and(|v| v != "0")
+    std::env::var_os("RUSTDL_CLAUSIFY_COMPLEX_DISJOINT").is_none_or(|v| v != "0")
+}
+
+/// #613: [`ClauseStats::complex_disjoint_sites`] for `internal`, the number of places
+/// where #600's fallback applies (0: clausifying with or without it gives the same
+/// clauses). A syntactic pre-check skips the clausification when no `DisjointClasses` /
+/// `DisjointUnion` axiom has a member that is not a class name or a nominal, which is
+/// necessary for a site; only an ontology that passes it pays a clausification.
+#[must_use]
+pub fn complex_disjoint_sites(internal: &InternalOntology) -> usize {
+    let compound = |c: &ConceptId| {
+        !matches!(
+            internal.concepts.get(*c),
+            ConceptExpr::Atomic(_) | ConceptExpr::Nominal(_)
+        )
+    };
+    let candidate = internal.axioms.iter().any(|ax| match ax {
+        Axiom::DisjointClasses(ids) => ids.iter().any(compound),
+        Axiom::DisjointUnion { members, .. } => members.iter().any(compound),
+        _ => false,
+    });
+    if !candidate {
+        return 0;
+    }
+    let mut weak = internal.clone();
+    weak.complex_disjoint = Some(false);
+    clausify_with_stats(&weak).1.complex_disjoint_sites
 }
 
 /// Clausify an ontology into DL-clauses. Runs NNF then a
@@ -1288,12 +1333,16 @@ pub fn clausify_with_stats(internal: &InternalOntology) -> (Vec<DlClause>, Claus
         .filter(|(_, iri)| crate::is_dkey_iri(iri))
         .map(|(id, _)| id)
         .collect();
+    let complex_disjoint = internal
+        .complex_disjoint
+        .unwrap_or_else(complex_disjoint_clausify_enabled);
     let mut c = Clausifier::new(
         internal.concepts,
         first_fresh,
         nominal_base,
         inverse_canon,
         dkey_classes,
+        complex_disjoint,
     );
     for ax in &normalized {
         c.clausify_axiom(ax);
@@ -1312,6 +1361,7 @@ pub fn clausify_with_stats(internal: &InternalOntology) -> (Vec<DlClause>, Claus
     };
     let mut stats = ClauseStats::of(&c.clauses, c.deferred);
     stats.decomposed = decomposed;
+    stats.complex_disjoint_sites = c.complex_disjoint_sites;
     (c.clauses, stats)
 }
 
@@ -1796,12 +1846,16 @@ pub fn deferred_census(internal: &InternalOntology) -> Vec<(&'static str, usize)
     let inverse_canon = build_inverse_canon(&normalized);
     // Census is a coverage count, not a wedge run — `dkey_classes`
     // (cardinality-head suppression) is irrelevant here.
+    let complex_disjoint = internal
+        .complex_disjoint
+        .unwrap_or_else(complex_disjoint_clausify_enabled);
     let mut c = Clausifier::new(
         internal.concepts,
         first_fresh,
         num_classes,
         inverse_canon,
         std::collections::HashSet::new(),
+        complex_disjoint,
     );
     for ax in &normalized {
         c.clausify_axiom(ax);
@@ -1833,6 +1887,11 @@ pub struct ClauseStats {
     /// the shipped cap even under `RUSTDL_WIDE_BODY_VARS=1`, which lets the wedge
     /// accept up to 16 variables.
     pub refused: usize,
+    /// #613: `DisjointClasses` / `DisjointUnion` parts whose member the body encoder
+    /// rejects (a pair, a `member ⊑ class`, a covering): the places where #600's
+    /// fallback applies. Counted whatever the mode, so a run without the fallback can
+    /// tell whether a run with it would see a different clause set (0: identical).
+    pub complex_disjoint_sites: usize,
 }
 
 impl ClauseStats {

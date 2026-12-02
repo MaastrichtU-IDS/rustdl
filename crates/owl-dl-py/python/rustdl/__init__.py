@@ -272,6 +272,18 @@ def _warn_if_incomplete(result: "Classification") -> "Classification":
             IncompleteClassificationWarning,
             stacklevel=3,
         )
+    if result.complex_disjoint_unverified:
+        # #613: verdicts that rest on the run without the complex-disjointness
+        # encodings, because the run with them was cut.
+        _warnings.warn(
+            f"{result.complex_disjoint_unverified} verdict(s) rest on a run without "
+            "the complex DisjointClasses / DisjointUnion encodings, because the run "
+            "with them was cut (#613), so entailments they cause may be missing. It "
+            "is still sound (no false subsumptions); check "
+            "result.complex_disjoint_unverified.",
+            IncompleteClassificationWarning,
+            stacklevel=3,
+        )
     if result.derived_same_undecided:
         # #354: equalities the KB may force were not decided, so the hierarchy may
         # be missing what they entail, with no timeout on any class pair.
@@ -693,8 +705,11 @@ def is_consistent(path):
     refuses clauses or its clausifier skipped encodings of axioms (deferrals), the
     warning says how many: its
     model is then a model of a weaker KB (#558)."""
-    consistent, incomplete, trusted, refused, deferred = _is_consistent_native(path)
+    consistent, incomplete, trusted, refused, deferred, cd_unverified = (
+        _is_consistent_native(path)
+    )
     _warn_if_query_incomplete("is_consistent", incomplete)
+    _warn_if_complex_disjoint_unverified("is_consistent", cd_unverified)
     if trusted:
         gaps = ""
         if refused or deferred:
@@ -1047,14 +1062,36 @@ def realize(path):
     internal limit (likely a reasoner bug, #449) is reported by
     `IncompleteQueryWarning` with that text; the types are still returned (#493;
     it used to raise)."""
-    types, incomplete, unverified, may_drop, trusted, no_verdict, depth_capped = (
-        _realize_native(path)
-    )
+    (
+        types,
+        incomplete,
+        unverified,
+        may_drop,
+        trusted,
+        no_verdict,
+        depth_capped,
+        cd_unverified,
+    ) = _realize_native(path)
     _warn_if_list_incomplete("realize", incomplete, no_verdict, depth_capped)
+    _warn_if_complex_disjoint_unverified("realize", cd_unverified)
     _warn_if_trusted_wedge_consistency("realize", trusted)
     _warn_if_direct_types_unverified("realize", unverified)
     _warn_if_witness_prune_may_drop("realize", may_drop)
     return types
+
+
+def _warn_if_complex_disjoint_unverified(name: str, unverified: int) -> None:
+    # #613: the answer rests on the clause set without the complex
+    # DisjointClasses / DisjointUnion encodings, because the run with them was cut.
+    if unverified:
+        _warnings.warn(
+            f"{name}: {unverified} verdict(s) rest on a run without the complex "
+            "DisjointClasses / DisjointUnion encodings, because the run with them was "
+            "cut (#613), so an entailment they cause may be missing (never a false "
+            "one). A larger RUSTDL_COMPLEX_DISJOINT_VERIFY_MS may decide it.",
+            IncompleteQueryWarning,
+            stacklevel=3,
+        )
 
 
 def _warn_if_direct_types_unverified(name: str, unverified: bool) -> None:
@@ -1092,11 +1129,21 @@ def materialize_inferred_class_assertions(path):
     missing) and `DirectTypesUnverifiedWarning` when a listed type may be a
     superclass of another (#388, #391), and `WitnessPruneWarning` when the
     pseudo-model prune may have dropped a type (#387)."""
-    pairs, incomplete, unverified, may_drop, trusted, no_verdict, depth_capped = (
-        _materialize_inferred_class_assertions_native(path)
-    )
+    (
+        pairs,
+        incomplete,
+        unverified,
+        may_drop,
+        trusted,
+        no_verdict,
+        depth_capped,
+        cd_unverified,
+    ) = _materialize_inferred_class_assertions_native(path)
     _warn_if_list_incomplete(
         "materialize_inferred_class_assertions", incomplete, no_verdict, depth_capped
+    )
+    _warn_if_complex_disjoint_unverified(
+        "materialize_inferred_class_assertions", cd_unverified
     )
     _warn_if_trusted_wedge_consistency("materialize_inferred_class_assertions", trusted)
     _warn_if_direct_types_unverified("materialize_inferred_class_assertions", unverified)

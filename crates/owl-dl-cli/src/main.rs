@@ -870,6 +870,7 @@ fn run_classify(args: &ClassifyArgs, after_parse: impl FnOnce() -> bool) -> Resu
         warn_if_tbox_individuals_unseeded(h.stats().tbox_individuals_unseeded_count);
         warn_if_clauses_refused(h.stats().wedge_clauses_refused, "RUSTDL_HYPERTABLEAU=0");
         warn_if_clauses_deferred(h.stats().wedge_clauses_deferred);
+        warn_if_complex_disjoint_unverified(h.stats().complex_disjoint_unverified, "classify");
         note_trusted_wedge_consistency("classify", h.stats().relies_on_trusted_consistency);
         note_saturation_only("classify", *saturation_only && !h.completeness_guaranteed());
         note_universal_role(classify_universal_role(&h));
@@ -887,6 +888,7 @@ fn run_classify(args: &ClassifyArgs, after_parse: impl FnOnce() -> bool) -> Resu
     warn_if_tbox_individuals_unseeded(h.stats().tbox_individuals_unseeded_count);
     warn_if_clauses_refused(h.stats().wedge_clauses_refused, "RUSTDL_HYPERTABLEAU=0");
     warn_if_clauses_deferred(h.stats().wedge_clauses_deferred);
+    warn_if_complex_disjoint_unverified(h.stats().complex_disjoint_unverified, "classify");
     warn_if_dropped(&dropped);
     note_universal_role(classify_universal_role(&h));
     note_data_case_split(classify_data_case_split(&h));
@@ -1092,6 +1094,19 @@ fn warn_if_clauses_refused(refused: usize, off_flag: &str) {
 /// #600 review: the classify wedge's clausifier deferred clause encodings (a
 /// trigger-less disjointness fallback past its cap, the antecedent DNF cap, …), so
 /// its trusted `Sat` can miss what they entail, as with refused clauses.
+/// #613: verdicts resting on the clause set without #600's complex-disjointness
+/// fallback, because the run with it was cut or skipped.
+fn warn_if_complex_disjoint_unverified(unverified: usize, surface: &str) {
+    if unverified > 0 {
+        eprintln!(
+            "\n⚠  NOT GUARANTEED COMPLETE: {surface} answered {unverified} verdict(s) without \
+             the complex DisjointClasses / DisjointUnion encodings, because the run with \
+             them was cut (#613), so an entailment they cause may be missing (never a false \
+             one). A larger RUSTDL_COMPLEX_DISJOINT_VERIFY_MS (default 30000) may decide it."
+        );
+    }
+}
+
 fn warn_if_clauses_deferred(deferred: usize) {
     if deferred > 0 {
         eprintln!(
@@ -2213,6 +2228,13 @@ fn write_classification<W: Write>(out: &mut W, h: &Classification) -> std::io::R
             stats.wedge_clauses_deferred
         )?;
     }
+    if stats.complex_disjoint_unverified > 0 {
+        writeln!(
+            out,
+            "# complex-disjointness unverified: {} (#613): completeness not guaranteed",
+            stats.complex_disjoint_unverified
+        )?;
+    }
     if stats.derived_same_candidates > 0 {
         writeln!(
             out,
@@ -2440,6 +2462,7 @@ fn run() -> Result<()> {
                             false,
                             0,
                             0,
+                            0,
                             true,
                             dropped,
                             owl_dl_core::set_operands::count(&onto).into(),
@@ -2466,6 +2489,7 @@ fn run() -> Result<()> {
                         stats.relies_on_trusted_consistency,
                         stats.wedge_clauses_refused,
                         stats.wedge_clauses_deferred,
+                        stats.complex_disjoint_unverified,
                         false,
                         dropped,
                         owl_dl_core::set_operands::count(&onto).into(),
@@ -2475,6 +2499,7 @@ fn run() -> Result<()> {
                     ))?
                 );
                 note_trusted_wedge_sat(stats.relies_on_trusted_consistency);
+                warn_if_complex_disjoint_unverified(stats.complex_disjoint_unverified, "the query");
                 // A proved inconsistency is not an answer the universal role can hide.
                 note_universal_role(uro && verdict);
                 note_data_case_split(dcs && verdict);
@@ -2515,6 +2540,7 @@ fn run() -> Result<()> {
                 }
             );
             note_trusted_wedge_sat(stats.relies_on_trusted_consistency);
+            warn_if_complex_disjoint_unverified(stats.complex_disjoint_unverified, "the query");
             if verdict {
                 warn_if_clauses_refused(
                     stats.wedge_clauses_refused,
@@ -2750,6 +2776,7 @@ fn run() -> Result<()> {
             if class_iri == owl_dl_core::OWL_THING_IRI {
                 // #427: the verdict IS `consistent`'s, with its #392 note.
                 note_trusted_wedge_sat(stats.relies_on_trusted_consistency);
+                warn_if_complex_disjoint_unverified(stats.complex_disjoint_unverified, "the query");
             } else {
                 note_trusted_consistency(&stats);
             }
@@ -2790,6 +2817,10 @@ fn run() -> Result<()> {
                 if is_consistency_query {
                     // #427: `⊤ ⊑ ⊥` IS the consistency check, with its #392 note.
                     note_trusted_wedge_sat(stats.relies_on_trusted_consistency);
+                    warn_if_complex_disjoint_unverified(
+                        stats.complex_disjoint_unverified,
+                        "the query",
+                    );
                 } else {
                     note_trusted_consistency(&stats);
                 }
@@ -3106,6 +3137,7 @@ fn run() -> Result<()> {
                     ))?
                 );
                 note_trusted_wedge_consistency("realize", r.relies_on_trusted_consistency());
+                warn_if_complex_disjoint_unverified(r.complex_disjoint_unverified(), "realize");
                 note_universal_role(uro);
                 note_data_case_split(dcs);
                 // #574: the cut warning on stderr too (same guard as the text branch).
@@ -3119,6 +3151,7 @@ fn run() -> Result<()> {
             }
             print_realization(&r);
             note_trusted_wedge_consistency("realize", r.relies_on_trusted_consistency());
+            warn_if_complex_disjoint_unverified(r.complex_disjoint_unverified(), "realize");
             note_universal_role(uro);
             note_data_case_split(dcs);
             note_saturation_only("realize", saturation_only);
@@ -3259,6 +3292,7 @@ fn run() -> Result<()> {
             }
             if is_consistency_query {
                 note_trusted_wedge_sat(stats.relies_on_trusted_consistency);
+                warn_if_complex_disjoint_unverified(stats.complex_disjoint_unverified, "the query");
             } else {
                 note_trusted_consistency(&stats);
             }

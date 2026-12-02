@@ -9546,6 +9546,11 @@ mod tests {
     /// hung). Classes `A` = 0, `B` = 1, `Q` = 3, nominals `{a}`, `{b}`, `{d}` = 4..7,
     /// the probe root's fresh class = 7; roles `r` = 0, `s` = 1, `t` = 2. Clause 1 is
     /// the nominal-target generator `B → ∃s⁻.{a}`.
+    /// #613 part B: #564's r-cycle, for `block_cache_parity_tests`.
+    pub(super) fn r_cycle_clauses_for_parity() -> Vec<DlClause> {
+        r_cycle_clauses()
+    }
+
     /// #613 part B: the fixture for `block_cache_parity_tests`.
     pub(super) fn reversed_r_cycle_clauses_for_parity() -> Vec<DlClause> {
         reversed_r_cycle_clauses()
@@ -14075,7 +14080,7 @@ mod block_cache_parity_tests {
         for _ in 0..(3 * k) {
             let r = Role::Named(RoleId::new(next(2)));
             let (a, b, d) = (c(next(k)), c(next(k)), c(next(k)));
-            let clause = match next(6) {
+            let clause = match next(8) {
                 0 | 1 => DlClause {
                     body: vec![Atom::Class(a, X)],
                     head: vec![Atom::Exists(r, b, X)],
@@ -14091,6 +14096,15 @@ mod block_cache_parity_tests {
                 4 => DlClause {
                     body: vec![Atom::Class(a, X), Atom::Role(r, X, 1)],
                     head: vec![Atom::Class(b, 1)],
+                },
+                // Counting, so successors merge with the caches live.
+                5 => DlClause {
+                    body: vec![Atom::Class(a, X)],
+                    head: vec![Atom::AtMost(r, Some(b), 1, X)],
+                },
+                6 => DlClause {
+                    body: vec![Atom::Class(a, X)],
+                    head: vec![Atom::AtLeast(r, Some(b), 2, X)],
                 },
                 _ => DlClause {
                     body: vec![Atom::Class(a, X), Atom::Class(b, X)],
@@ -14113,14 +14127,30 @@ mod block_cache_parity_tests {
         out
     }
 
-    #[derive(Debug, PartialEq, Eq)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     struct Run {
         result: HyperResult,
         nodes: usize,
         branches: u64,
+        merges: u64,
         blocks_fired: u64,
+        block_eligible: u64,
+        is_blocked_calls: u64,
         nn_guard_refusals: u64,
         merge_churn_stops: u64,
+    }
+
+    impl Run {
+        /// The fields B1 may change: it asks `is_blocked` about fewer nodes, so it
+        /// counts fewer calls, eligible calls and blocks.
+        fn without_call_counts(self) -> Self {
+            Self {
+                blocks_fired: 0,
+                block_eligible: 0,
+                is_blocked_calls: 0,
+                ..self
+            }
+        }
     }
 
     /// `lazy`: B1; `caches`: B2 and B3.
@@ -14148,7 +14178,10 @@ mod block_cache_parity_tests {
                 result,
                 nodes: e.node_count(),
                 branches: st.branches_taken,
+                merges: e.merges_done,
                 blocks_fired: st.blocks_fired,
+                block_eligible: st.block_eligible,
+                is_blocked_calls: st.is_blocked_calls,
                 nn_guard_refusals: st.nn_guard_refusals,
                 merge_churn_stops: st.merge_churn_stops,
             },
@@ -14166,11 +14199,12 @@ mod block_cache_parity_tests {
     #[test]
     fn the_caches_change_no_run() {
         let (mut witness_hits, mut memo_hits, mut runs) = (0u64, 0u64, 0u64);
+        let mut merged_with_hits = 0u64;
         for seed in 0..120u64 {
             let k = 6 + u32::try_from(seed % 5).expect("fits");
             let clauses = random_clauses(seed, k);
             for root in 0..k {
-                for (double, mrv) in [(true, true), (true, false), (false, true)] {
+                for (double, mrv) in [(true, true), (true, false), (false, true), (false, false)] {
                     let root = ClassId::new(root);
                     let (off, _) = run(&clauses, root, double, mrv, (false, false));
                     let (on, st) = run(&clauses, root, double, mrv, (true, true));
@@ -14178,18 +14212,15 @@ mod block_cache_parity_tests {
                     let what = format!("seed {seed} root {root:?} double {double} mrv {mrv}");
                     assert_eq!(caches_only, off, "B2+B3: {what}: {clauses:?}");
                     assert_eq!(
-                        Run {
-                            blocks_fired: 0,
-                            ..on
-                        },
-                        Run {
-                            blocks_fired: 0,
-                            ..off
-                        },
+                        on.without_call_counts(),
+                        off.without_call_counts(),
                         "B1+B2+B3: {what}: {clauses:?}"
                     );
                     witness_hits += st.block_witness_hits;
                     memo_hits += st.block_memo_hits;
+                    if on.merges > 0 && st.block_witness_hits + st.block_memo_hits > 0 {
+                        merged_with_hits += 1;
+                    }
                     runs += 1;
                 }
             }
@@ -14197,6 +14228,10 @@ mod block_cache_parity_tests {
         assert!(
             witness_hits > 0 && memo_hits > 0,
             "instruments did not fire over {runs} runs: witness {witness_hits}, memo {memo_hits}"
+        );
+        assert!(
+            merged_with_hits > 0,
+            "no run merged nodes while a cache answered ({runs} runs)"
         );
     }
 
@@ -14245,6 +14280,68 @@ mod block_cache_parity_tests {
         assert!(
             e.is_blocked(n),
             "after the restore `n` has `{{B}}` again and is blocked"
+        );
+    }
+
+    /// #663 review: on a fixture where the nn guard refuses blockers and the
+    /// merge-churn guard fires (#564's r-cycle, as the classify wedge builds it), the
+    /// caches change nothing a decision reads. B2 and B3 stay out (nominals), so with
+    /// them alone every counter matches. B1 is not gated: it can ask fewer nodes, so
+    /// the refusal TOTAL may drop, but the churn windows (`horn_fixpoint`, which never
+    /// calls the disjunction scan) see the same counts: same verdict, same churn
+    /// stops, same nodes and merges.
+    #[test]
+    fn the_churn_guard_sees_the_same_counts() {
+        let clauses = super::tests::r_cycle_clauses_for_parity();
+        let mk = |(lazy, caches): (bool, bool)| {
+            let mut e = HyperEngine::new(&clauses, ClassId::new(0))
+                .with_incremental_fixpoint()
+                .with_double_blocking()
+                .with_nominals(10, 1);
+            e.nominal_gen_first = false;
+            e.merge_churn_guard = true;
+            e.block_lazy_check = lazy;
+            e.block_witness_on = caches;
+            e.block_memo_on = caches;
+            let far = std::time::Instant::now() + std::time::Duration::from_secs(60);
+            let r = e.decide_with_deadline(64, Some(far));
+            let st = e.stats();
+            (
+                Run {
+                    result: r,
+                    nodes: e.node_count(),
+                    branches: st.branches_taken,
+                    merges: e.merges_done,
+                    blocks_fired: st.blocks_fired,
+                    block_eligible: st.block_eligible,
+                    is_blocked_calls: st.is_blocked_calls,
+                    nn_guard_refusals: st.nn_guard_refusals,
+                    merge_churn_stops: st.merge_churn_stops,
+                },
+                st,
+            )
+        };
+        let (off, st) = mk((false, false));
+        assert!(
+            st.nn_guard_refusals > 0 && st.merge_churn_stops > 0,
+            "precondition: the guards fire ({} refusals, {} churn stops)",
+            st.nn_guard_refusals,
+            st.merge_churn_stops
+        );
+        let (caches_only, st) = mk((false, true));
+        assert_eq!(caches_only, off, "B2+B3");
+        assert_eq!(st.block_witness_hits + st.block_memo_hits, 0, "gated out");
+        let (on, _) = mk((true, true));
+        assert_eq!(
+            Run {
+                nn_guard_refusals: 0,
+                ..on.without_call_counts()
+            },
+            Run {
+                nn_guard_refusals: 0,
+                ..off.without_call_counts()
+            },
+            "B1+B2+B3"
         );
     }
 

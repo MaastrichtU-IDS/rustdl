@@ -265,6 +265,20 @@ DataPropertyRange(:d xsd:boolean) EquivalentClasses(:A ObjectComplementOf(DataMa
         r"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:p)) Declaration(DataProperty(:d1)) Declaration(DataProperty(:e1)) Declaration(ObjectProperty(:r)) Declaration(Class(:C)) Declaration(Class(:A)) Declaration(Class(:B)) Declaration(Class(:D)) Declaration(NamedIndividual(:a))
 DataPropertyRange(:d xsd:boolean) EquivalentClasses(:C ObjectIntersectionOf(:B ObjectComplementOf(DataMaxCardinality(2 :d))))",
     ),
+    // #645 (C): one value in two buckets (integer `1` = decimal `1.0`; a float point =
+    // the one-member float enumeration) on two disjoint properties.
+    (
+        "b_intdec",
+        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:f)) Declaration(Class(:C)) Declaration(Class(:Ctl)) Declaration(NamedIndividual(:a))
+SubClassOf(:Ctl DataMinCardinality(3 :f DataOneOf("1"^^xsd:integer "2"^^xsd:integer)))
+DisjointDataProperties(:d :e) SubClassOf(:C ObjectIntersectionOf(DataHasValue(:d "1"^^xsd:integer) DataHasValue(:e "1.0"^^xsd:decimal)))"#,
+    ),
+    (
+        "wb_fpset",
+        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:f)) Declaration(Class(:C)) Declaration(Class(:Ctl)) Declaration(NamedIndividual(:a))
+SubClassOf(:Ctl DataMinCardinality(3 :f DataOneOf("1"^^xsd:integer "2"^^xsd:integer)))
+DisjointDataProperties(:d :e) SubClassOf(:C ObjectIntersectionOf(DataHasValue(:d "1.5"^^xsd:float) DataSomeValuesFrom(:e DataOneOf("1.5"^^xsd:float))))"#,
+    ),
 ];
 
 const SAT: &[(&str, &str)] = &[
@@ -403,18 +417,12 @@ DisjointDataProperties(:d1 :e) EquivalentDataProperties(:d :p) SubClassOf(:C Obj
 ];
 
 /// Residuals: `HermiT` reads `C` unsat, rustdl does not, and no surface may certify
-/// it. Integer `1` against decimal `1.0` on two disjoint properties (cross-bucket), the
-/// pigeonhole `≥2 d.{1,2}` with `hasValue(e, 1)`, the IEEE zero point on both
-/// (capacity 2 since #590), and a float point against a float enumeration (point and
-/// set buckets). Each sets `data_case_split_risk`, so `sat`, `explain` and classify
-/// print the case-split caveat and withhold the guarantee.
+/// it. The pigeonhole `≥2 d.{1,2}` with `hasValue(e, 1)`, and the IEEE zero point on
+/// both (capacity 2 since #590). (`b_intdec` and `wb_fpset`, one value in two buckets,
+/// are decided since #645 (C) and moved to `UNSAT`.) Each sets `data_case_split_risk`,
+/// so `sat`, `explain` and classify print the case-split caveat and withhold the
+/// guarantee.
 const RESIDUAL: &[(&str, &str)] = &[
-    (
-        "b_intdec",
-        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:f)) Declaration(Class(:C)) Declaration(Class(:Ctl)) Declaration(NamedIndividual(:a))
-SubClassOf(:Ctl DataMinCardinality(3 :f DataOneOf("1"^^xsd:integer "2"^^xsd:integer)))
-DisjointDataProperties(:d :e) SubClassOf(:C ObjectIntersectionOf(DataHasValue(:d "1"^^xsd:integer) DataHasValue(:e "1.0"^^xsd:decimal)))"#,
-    ),
     (
         "b_pigeon",
         r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:f)) Declaration(Class(:C)) Declaration(Class(:Ctl)) Declaration(NamedIndividual(:a))
@@ -426,12 +434,6 @@ DisjointDataProperties(:d :e) SubClassOf(:C ObjectIntersectionOf(DataMinCardinal
         r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:f)) Declaration(Class(:C)) Declaration(Class(:Ctl)) Declaration(NamedIndividual(:a))
 SubClassOf(:Ctl DataMinCardinality(3 :f DataOneOf("1"^^xsd:integer "2"^^xsd:integer)))
 DisjointDataProperties(:d :e) SubClassOf(:C ObjectIntersectionOf(DataHasValue(:d "0.0"^^xsd:float) DataHasValue(:e "0.0"^^xsd:float)))"#,
-    ),
-    (
-        "wb_fpset",
-        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:f)) Declaration(Class(:C)) Declaration(Class(:Ctl)) Declaration(NamedIndividual(:a))
-SubClassOf(:Ctl DataMinCardinality(3 :f DataOneOf("1"^^xsd:integer "2"^^xsd:integer)))
-DisjointDataProperties(:d :e) SubClassOf(:C ObjectIntersectionOf(DataHasValue(:d "1.5"^^xsd:float) DataSomeValuesFrom(:e DataOneOf("1.5"^^xsd:float))))"#,
     ),
     (
         "b/r1",

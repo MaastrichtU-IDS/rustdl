@@ -1857,6 +1857,9 @@ pub(crate) struct Citations<'a> {
     /// #603: the data replay's answer per `(A, D)`, failures included: it is a pure
     /// function of the pair, so a `DKey` edge cited many times is looked up once.
     data_memo: std::cell::RefCell<DataMemo<'a>>,
+    /// #645: the stored forms of the axioms the data-capacity fold rewrote, built on first
+    /// use (only a proof citing a non-literal axiom needs it).
+    capacity_folds: std::cell::OnceCell<HashMap<owl_dl_core::ontology::Axiom, usize>>,
 }
 
 impl<'a> Citations<'a> {
@@ -1870,6 +1873,7 @@ impl<'a> Citations<'a> {
             src,
             data_replay: std::cell::OnceCell::new(),
             data_memo: std::cell::RefCell::new(HashMap::new()),
+            capacity_folds: std::cell::OnceCell::new(),
         }
     }
 
@@ -1902,6 +1906,9 @@ impl<'a> Citations<'a> {
         let ax = internal.axioms.get(idx)?;
         if let Some(c) = self.literal_of(ax, internal) {
             return Some(vec![c]);
+        }
+        if let Some(v) = self.capacity_fold_sources(ax, internal) {
+            return Some(v);
         }
         // Only the told-definition replay below is keyed to one ontology.
         debug_assert_eq!(
@@ -1954,6 +1961,31 @@ impl<'a> Citations<'a> {
             self.resolved.borrow_mut().insert(idx, v.clone());
         }
         out
+    }
+
+    /// #645: for a stored form of an axiom the data-capacity fold rewrote, the original
+    /// axiom's source component and its premises' (the range and the property inclusions
+    /// it relied on). All or nothing, like every citation here.
+    fn capacity_fold_sources(
+        &self,
+        ax: &owl_dl_core::ontology::Axiom,
+        internal: &InternalOntology,
+    ) -> Option<Vec<&'a Component<RcStr>>> {
+        if internal.capacity_folds.is_empty() {
+            return None;
+        }
+        let forms = self
+            .capacity_folds
+            .get_or_init(|| owl_dl_core::provenance::capacity_fold_forms(internal));
+        let fold = internal.capacity_folds.get(*forms.get(ax)?)?;
+        let mut out: Vec<&'a Component<RcStr>> = Vec::new();
+        for a in std::iter::once(&fold.original).chain(&fold.premises) {
+            let c = self.literal_of(a, internal)?;
+            if !out.contains(&c) {
+                out.push(c);
+            }
+        }
+        Some(out)
     }
 
     /// #603: `data_axioms`' domain inference (Pattern 3 / 4), replayed on the source:

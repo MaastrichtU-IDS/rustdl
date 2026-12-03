@@ -20,6 +20,7 @@ use horned_owl::ontology::set::SetOntology;
 
 const C: &str = "http://ex.org/t#C";
 const E: &str = "http://ex.org/t#E";
+const NOTHING: &str = "http://www.w3.org/2002/07/owl#Nothing";
 const F: &str = "http://ex.org/t#F";
 
 fn classify(src: &str) -> owl_dl_reasoner::Classification {
@@ -774,11 +775,13 @@ SubClassOf(DataSomeValuesFrom(:d rdf:PlainLiteral) :E)
 
 // ── #645: counting and disjoint-property shapes stay uncertified. ──
 
-/// Each #645 shape alone, and next to a cover on another property that D un-flags: the
-/// classify certificate stays off (`HermiT`: `C` unsatisfiable in each). This holds
-/// through the pure-EL gate (`≥n` and disjoint data properties leave the fragment), not
-/// through D's flag, so it guards against a gate change certifying #645's misses, not
-/// against D; `cnt_enum_stays_flagged` pins D's counting clause.
+/// Each #645 shape alone, and next to a cover on another property that D un-flags
+/// (`HermiT`: `C` unsatisfiable in each). The two counts are decided since the #645
+/// capacity fold (conversion folds `≥3 d` over a two-value range to `⊥`), so `C` must be
+/// unsat in classify, certified or not. The shared disjoint value (`disj2`) is decided by
+/// the tableau and stays uncertified: disjoint data properties leave the pure-EL
+/// fragment, so this guards against a gate change certifying it, not against D;
+/// `cnt_enum_stays_flagged` pins D's counting clause.
 #[test]
 fn issue_645_shapes_stay_uncertified() {
     let other = "SubClassOf(:F DataSomeValuesFrom(:e DatatypeRestriction(xsd:integer \
@@ -822,14 +825,20 @@ SubClassOf(:C ObjectIntersectionOf(DataHasValue(:d "1"^^xsd:integer) DataHasValu
 )"#,
         ),
     ] {
-        assert!(!classify(s).completeness_guaranteed(), "{what}");
         let with_other = format!(
             "{}\nDeclaration(Class(:G))\n{other}\n)",
             s.trim_end().strip_suffix(')').unwrap()
         );
-        assert!(
-            !classify(&with_other).completeness_guaranteed(),
-            "{what} + a cover on another property"
-        );
+        for (form, src) in [("alone", s.to_string()), ("+ a cover", with_other)] {
+            let c = classify(&src);
+            if what.starts_with("cnt_") {
+                assert!(
+                    c.is_subclass(C, NOTHING),
+                    "{what} {form}: C unsat (the fold)"
+                );
+            } else {
+                assert!(!c.completeness_guaranteed(), "{what} {form}: not certified");
+            }
+        }
     }
 }

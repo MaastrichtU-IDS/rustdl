@@ -111,6 +111,36 @@ fn stored_forms<A: ForIRI>(
     forms
 }
 
+/// #645: every IR form an axiom the data-capacity fold rewrote takes in `internal`
+/// (the folded axiom, then the union split and the negation rewrite of it, as in
+/// [`stored_forms`]), mapped to its index in `internal.capacity_folds`. A citation of such
+/// a form cites the fold's original axiom plus its premises (the range axiom and the
+/// property inclusions that carry it up): together they entail the folded axiom, and
+/// the folded axiom alone is not in the source.
+#[must_use]
+pub fn capacity_fold_forms(internal: &InternalOntology) -> HashMap<Axiom, usize> {
+    let mut map = HashMap::new();
+    if internal.capacity_folds.is_empty() {
+        return map;
+    }
+    let mut scratch = InternalOntology::new();
+    scratch.vocabulary = internal.vocabulary.clone();
+    scratch.concepts = internal.concepts.clone();
+    for (i, fold) in internal.capacity_folds.iter().enumerate() {
+        scratch.axioms.clear();
+        scratch.axioms.push(fold.folded.clone());
+        let mut forms = vec![fold.folded.clone()];
+        crate::disjunctive_antecedent::split_disjunctive_antecedents(&mut scratch);
+        forms.extend(scratch.axioms.iter().cloned());
+        let _ = crate::negation_gci::rewrite_negated_supers(&mut scratch);
+        forms.append(&mut scratch.axioms);
+        for f in forms {
+            map.entry(f).or_insert(i);
+        }
+    }
+    map
+}
+
 /// If `piece` is one of the axioms chain decomposition made from a chain longer than 2
 /// (`R₁∘R₂ ⊑ aux₁`, `aux₁∘R₃ ⊑ aux₂`, …, `auxₙ∘Rₙ₊₁ ⊑ S`), the original
 /// `R₁∘…∘Rₙ₊₁ ⊑ S`, rebuilt from the decomposition's pieces in `internal`. `None` when

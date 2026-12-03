@@ -1,0 +1,9 @@
+Prefix(:=<http://t/>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
+Ontology(<http://t/o>
+Declaration(Class(:C)) Declaration(Class(:Y)) Declaration(DataProperty(:d))
+DataPropertyRange(:d DataOneOf("1"^^xsd:integer "2"^^xsd:integer))
+DisjointClasses(:C DataMaxCardinality(2 :d))
+SubClassOf(:Y DataMinCardinality(2 :d))
+)

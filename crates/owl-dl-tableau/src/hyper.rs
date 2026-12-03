@@ -575,6 +575,46 @@ struct Nodes {
 /// anywhere blocking) for which the blocking scan uses the label index.
 const LABEL_INDEX_MIN: usize = 32;
 
+/// #661 prototype: process-wide counters for Sat-exit block validation.
+/// [exits, checked, invalid_a (np reads surplus), invalid_le (≤ at np),
+///  invalid_b (m relied on mp surplus), invalid_0 (blocker replaced), refire_rounds, skipped_nodes]
+pub static BV_COUNTERS: [std::sync::atomic::AtomicU64; 14] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 14];
+
+fn bv_bump(i: usize, by: u64) {
+    BV_COUNTERS[i].fetch_add(by, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// #661 prototype: Sat-exit block validation state.
+#[derive(Default)]
+struct BvState {
+    on: bool,
+    /// Per node: blocking made this node skip a rule (generation or a `⊔`).
+    skipped: Vec<bool>,
+    /// Per blocked node: refused blockers `(m, |L(n)|, |L(np)|)`; a refusal
+    /// holds while those lengths are unchanged.
+    refused: HashMap<u32, SmallVec<[(u32, u32, u32); 2]>>,
+    any_refused: bool,
+    depth: Option<usize>,
+    /// Option 2: edge-set and `≤` equality in the block predicate.
+    pred: bool,
+    node_refuse: bool,
+    rounds: usize,
+    max_rounds: Option<usize>,
+}
+
+impl BvState {
+    fn new() -> Self {
+        Self {
+            on: std::env::var_os("RUSTDL_HYPER_BLOCK_VALIDATE").is_none_or(|v| v != "0"),
+            pred: std::env::var_os("RUSTDL_BV_PRED").is_some_and(|v| v == "1"),
+            node_refuse: std::env::var_os("RUSTDL_BV_NODE_REFUSE").is_some_and(|v| v == "1"),
+            max_rounds: std::env::var("RUSTDL_BV_MAX_ROUNDS").ok().and_then(|v| v.parse().ok()),
+            ..Self::default()
+        }
+    }
+}
+
 /// The fields of a [`HyperNode`] that `is_blocked` filters on, kept contiguous.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct NodeHdr {
@@ -1238,6 +1278,8 @@ pub struct HyperEngine<'c> {
     /// Membership marks for `blocked_gen`, by node index, so noting a skip is
     /// O(1). Cleared with the entries they mark.
     blocked_gen_mark: Vec<bool>,
+    /// #661 prototype: Sat-exit block validation.
+    bv: BvState,
     /// #361: per nominal in the `HF4a` range, whether a refused blocker must carry
     /// it (see `node_has_visible_nominal`). Computed at the first blocking check,
     /// after any per-query clauses are appended.
@@ -1577,6 +1619,8 @@ pub struct ClauseIndexes {
     /// with [`index_extra_clause`] (the per-probe Q-clause) are not counted: an
     /// engine on this index may or may not carry that clause in its base slice.
     built_len: usize,
+    /// #661 prototype: see [`HyperEngine::bv_head_candidates`].
+    bv_head_nb: std::sync::OnceLock<HashMap<u32, Vec<usize>>>,
 }
 
 /// A `nonhorn` index entry: `(clause id, anchor)`.
@@ -2373,6 +2417,7 @@ impl<'c> HyperEngine<'c> {
             label_index_log: Vec::new(),
             blocked_gen: Vec::new(),
             blocked_gen_mark: Vec::new(),
+            bv: BvState::new(),
             visible_nominals: None,
             incremental_fixpoint: false,
             reseed_verify: crate::reseed_verify_enabled(),
@@ -2492,6 +2537,7 @@ impl<'c> HyperEngine<'c> {
             label_index_log: Vec::new(),
             blocked_gen: Vec::new(),
             blocked_gen_mark: Vec::new(),
+            bv: BvState::new(),
             visible_nominals: None,
             incremental_fixpoint: false,
             reseed_verify: crate::reseed_verify_enabled(),
@@ -3574,6 +3620,12 @@ impl<'c> HyperEngine<'c> {
         if hm.order >= ln_order {
             return false;
         }
+        if self.bv.any_refused && self.bv_refused(n, m) {
+            return false;
+        }
+        if !self.bv_pred_ok(n, m) {
+            return false;
+        }
         let (ln, lm) = (&self.nodes[n.index()], &self.nodes[m.index()]);
         if !self.double_blocking {
             return subset_sorted(&ln.labels, &lm.labels);
@@ -3780,6 +3832,13 @@ impl<'c> HyperEngine<'c> {
                         &self.nodes[mp.index()].labels,
                     ) && !(guard && self.node_has_visible_nominal(m_hnode))
                     {
+                        // #661 prototype: a pair refused at a Sat exit.
+                        if self.bv.any_refused && self.bv_refused(n, m_hnode) {
+                            continue;
+                        }
+                        if !self.bv_pred_ok(n, m_hnode) {
+                            continue;
+                        }
                         // #376: a would-be blocker that stands for an individual's
                         // `≤`-witness is refused (see `nn_counted`).
                         if nn_possible {
@@ -3836,6 +3895,9 @@ impl<'c> HyperEngine<'c> {
                 if subset_sorted(ln_labels, m_labels)
                     && !(guard && self.node_has_visible_nominal(m))
                 {
+                    if self.bv.any_refused && self.bv_refused(n, m) {
+                        continue;
+                    }
                     if nn_possible {
                         nn_checks += 1;
                         if self.nn_counted(m, NN_CASCADE_DEPTH, &mut SmallVec::new()) {
@@ -4077,6 +4139,449 @@ impl<'c> HyperEngine<'c> {
         self.reseed_net_ran = true;
         self.reseed_net_hit = changed || matches!(r, HyperResult::Unsat);
         (r, changed)
+    }
+
+    /// #661 prototype: record that blocking made `n` skip a rule.
+    fn bv_note_skip(&mut self, n: HNode) {
+        if !self.bv.on {
+            return;
+        }
+        let i = n.index();
+        if self.bv.skipped.len() <= i {
+            self.bv.skipped.resize(i + 1, false);
+        }
+        self.bv.skipped[i] = true;
+    }
+
+    /// #661 prototype: whether the pair `(n, m)` was refused at a Sat exit and
+    /// `n`'s and its parent's labels are unchanged since.
+    fn bv_refused(&self, n: HNode, m: HNode) -> bool {
+        let Some(list) = self.bv.refused.get(&n.0) else {
+            return false;
+        };
+        let (ln, lnp) = self.bv_lens(n);
+        list.iter().any(|&(rm, a, b)| {
+            a == ln
+                && b == lnp
+                && (rm == m.0 || (rm == u32::MAX && !self.bv_equal_block(n, m)))
+        })
+    }
+
+    /// Whether `m` blocks `n` by label equality on the node and the parent.
+    fn bv_equal_block(&self, n: HNode, m: HNode) -> bool {
+        let (ln, lm) = (&self.nodes[n.index()], &self.nodes[m.index()]);
+        ln.labels == lm.labels
+            && match (ln.parent, lm.parent) {
+                (Some(np), Some(mp)) => self.nodes[np.index()].labels == self.nodes[mp.index()].labels,
+                _ => false,
+            }
+    }
+
+    fn bv_lens(&self, n: HNode) -> (u32, u32) {
+        let node = &self.nodes[n.index()];
+        let ln = u32::try_from(node.labels.len()).unwrap_or(u32::MAX);
+        let lnp = node.parent.map_or(0, |p| {
+            u32::try_from(self.nodes[p.index()].labels.len()).unwrap_or(u32::MAX)
+        });
+        (ln, lnp)
+    }
+
+    /// #661 prototype: the class -> clause index of head atoms a parent can
+    /// satisfy (`Class(c, y)` with `y != X`, an `Exists`/`AtLeast` filler `c`),
+    /// over the shared base clauses.
+    fn bv_head_candidates(&self, c: ClassId, out: &mut Vec<usize>) {
+        let built = self.indexes.built_len;
+        let reads_parent = |cl: &DlClause| {
+            cl.head.iter().any(|a| match *a {
+                Atom::Class(h, v) => v != X && h == c,
+                Atom::Exists(_, h, _) | Atom::AtLeast(_, Some(h), _, _) => h == c,
+                _ => false,
+            })
+        };
+        if built <= self.clauses.len() {
+            let ix = self.indexes.bv_head_nb.get_or_init(|| {
+                let mut ix: HashMap<u32, Vec<usize>> = HashMap::new();
+                for (ci, cl) in self.clauses[..built].iter().enumerate() {
+                    for a in &cl.head {
+                        let key = match *a {
+                            Atom::Class(h, v) if v != X => h,
+                            Atom::Exists(_, h, _) | Atom::AtLeast(_, Some(h), _, _) => h,
+                            _ => continue,
+                        };
+                        let l = ix.entry(key.index()).or_default();
+                        if l.last() != Some(&ci) {
+                            l.push(ci);
+                        }
+                    }
+                }
+                ix
+            });
+            if let Some(l) = ix.get(&c.index()) {
+                out.extend_from_slice(l);
+            }
+            for ci in built..self.num_clauses() {
+                if reads_parent(self.clause(ci)) {
+                    out.push(ci);
+                }
+            }
+        } else {
+            for ci in 0..self.num_clauses() {
+                if reads_parent(self.clause(ci)) {
+                    out.push(ci);
+                }
+            }
+        }
+    }
+
+    /// #661 prototype: Sat-exit block validation. In the model a blocked node `n`
+    /// that skipped a rule is replaced by a copy of its blocker `m` (labels
+    /// `L(m)`, `m`'s successors, parent `np`). With subset pair blocking that copy
+    /// is a model only if (a) no clause instance centred at `np` that reads the
+    /// copy through a class of `S = L(m) \ L(n)` is violated, and no `≤` at `np`
+    /// qualified by a class of `S` overflows; and (b) no clause instance centred
+    /// at `m` whose head was satisfied through `P = L(mp) \ L(np)` on the parent
+    /// is violated once the parent carries only `L(np)`. Equality blocking has
+    /// `S = P = ∅`, so it is never checked. Returns the refused nodes.
+    fn bv_validate(&mut self) -> Vec<HNode> {
+        bv_bump(0, 1);
+        self.nodes.sync();
+        let len = self.nodes.len().min(self.bv.skipped.len().max(0));
+        let total = self.nodes.len();
+        let mut blocker: Vec<Option<HNode>> = vec![None; total];
+        let mut inside: Vec<bool> = vec![false; total];
+        let mut skipped_n = 0u64;
+        let prune = self.bv_prune_inside();
+        for i in 0..total {
+            let n = HNode(u32::try_from(i).expect("fits u32"));
+            let Some(p) = self.nodes[i].parent else {
+                continue;
+            };
+            if self.resolve(n) != n {
+                continue;
+            }
+            let rp = self.resolve(p).index();
+            if rp < total && (inside[rp] || blocker[rp].is_some()) {
+                inside[i] = true;
+                // A node under a replaced ancestor is not in the model itself, but
+                // it can sit in the subtree of a blocker that is copied, so it is
+                // still validated (`RUSTDL_BV_PRUNE_INSIDE=1` skips it).
+                if prune {
+                    continue;
+                }
+            }
+            if i >= len || !self.bv.skipped[i] {
+                continue;
+            }
+            skipped_n += 1;
+            let ln_order = self.nodes.hdr(i).order;
+            blocker[i] = self.blocked_scan(n, ln_order);
+        }
+        bv_bump(7, skipped_n);
+        let mut refire = Vec::new();
+        for i in 0..total {
+            let Some(m) = blocker[i] else {
+                continue;
+            };
+            if inside[i] && prune {
+                continue;
+            }
+            bv_bump(1, 1);
+            let n = HNode(u32::try_from(i).expect("fits u32"));
+            let mut bad = None;
+            // Check (0): a replaced blocker stands for its own blocker, which by
+            // transitivity of the pair conditions also blocks `n`. Follow the chain
+            // to the node that is copied and validate against it.
+            let scan_m = m;
+            let mut m = m;
+            let mut hops = 0;
+            while let Some(Some(m2)) = blocker.get(m.index()) {
+                m = *m2;
+                hops += 1;
+                if hops > 64 {
+                    bad = Some(5);
+                    break;
+                }
+            }
+            let np = self.resolve(self.nodes[i].parent.expect("blocked node has a parent"));
+            let mp = self.resolve(self.nodes[m.index()].parent.expect("blocker has a parent"));
+            if bad.is_none() && !self.bv_edges_match(n, np, m, mp, true) {
+                bad = Some(9);
+            }
+            if bad.is_none() {
+                let s_set = sorted_diff(&self.nodes[m.index()].labels, &self.nodes[i].labels);
+                if !s_set.is_empty() {
+                    bad = self.bv_check_a(n, m, np, &s_set);
+                }
+            }
+            if bad.is_none() && np != mp {
+                let p_set = sorted_diff(&self.nodes[mp.index()].labels, &self.nodes[np.index()].labels);
+                if !p_set.is_empty() && self.bv_check_b(m, mp, np, &p_set) {
+                    bad = Some(4);
+                }
+            }
+            if let Some(k) = bad {
+                bv_bump(k, 1);
+                let key = self.bv_lens(n);
+                if self.bv.refused.contains_key(&n.0) {
+                    bv_bump(10, 1);
+                }
+                // `RUSTDL_BV_NODE_REFUSE=1`: refuse every non-equality blocker of `n`
+                // at once (until its or its parent's labels grow), so the loop does not
+                // walk `n`'s candidate blockers one Sat exit at a time.
+                let rm = if self.bv.node_refuse { u32::MAX } else { scan_m.0 };
+                self.bv.refused.entry(n.0).or_default().push((rm, key.0, key.1));
+                self.bv.any_refused = true;
+                refire.push(n);
+            }
+        }
+        self.nodes.sync();
+        if std::env::var_os("RUSTDL_BV_PROBE").is_some()
+            && BV_COUNTERS[0].load(std::sync::atomic::Ordering::Relaxed) % 200 == 0
+        {
+            let c: Vec<u64> = BV_COUNTERS
+                .iter()
+                .map(|a| a.load(std::sync::atomic::Ordering::Relaxed))
+                .collect();
+            eprintln!("BV_PROGRESS {c:?}");
+        }
+        refire
+    }
+
+    fn bv_prune_inside(&self) -> bool {
+        std::env::var_os("RUSTDL_BV_PRUNE_INSIDE").is_some_and(|v| v == "1")
+    }
+
+    /// Check (a): `np` reads the copy of `m` in place of `n`. `Some(2)` for a
+    /// violated clause instance, `Some(3)` for an overflowing `≤`.
+    fn bv_check_a(&mut self, n: HNode, m: HNode, np: HNode, s_set: &[ClassId]) -> Option<usize> {
+        let mut cands: Vec<usize> = Vec::new();
+        let mut xc: Vec<usize> = Vec::new();
+        for &c in s_set {
+            let key = c.index() as usize;
+            if let Some(l) = self.indexes.succ_trigger.get(key) {
+                cands.extend_from_slice(l);
+            }
+            if let Some(dp) = ClauseIndexDelta::trigger_pos(&self.extra_indexes.succ_trigger, key) {
+                cands.extend_from_slice(&self.extra_indexes.succ_trigger[dp].1);
+            }
+            if let Some(l) = self.indexes.x_trigger.get(key) {
+                xc.extend_from_slice(l);
+            }
+            if let Some(dp) = ClauseIndexDelta::trigger_pos(&self.extra_indexes.x_trigger, key) {
+                xc.extend_from_slice(&self.extra_indexes.x_trigger[dp].1);
+            }
+        }
+        let in_s = |q: ClassId| s_set.binary_search_by_key(&q.index(), |c| c.index()).is_ok();
+        cands.sort_unstable();
+        cands.dedup();
+        xc.sort_unstable();
+        xc.dedup();
+        // Centres that can bind `n`: every node within body depth of `n` through
+        // edges either way, `n`'s own real children excluded (not in the model).
+        let depth = match self.bv.depth {
+            Some(d) => d,
+            None => {
+                let d = self.bv_body_depth();
+                self.bv.depth = Some(d);
+                d
+            }
+        };
+        let mut centres: Vec<HNode> = Vec::new();
+        let mut frontier = vec![n];
+        let mut seen = vec![n];
+        for _ in 0..depth {
+            let mut next = Vec::new();
+            for &f in &frontier {
+                let node = &self.nodes[f.index()];
+                let nbrs: Vec<HNode> = node
+                    .preds
+                    .iter()
+                    .map(|&(_, x)| x)
+                    .chain(node.edges.iter().map(|&(_, x)| x))
+                    .map(|x| self.resolve(x))
+                    .collect();
+                for x in nbrs {
+                    if seen.contains(&x) || self.bv_is_real_child(x, n) {
+                        continue;
+                    }
+                    seen.push(x);
+                    centres.push(x);
+                    next.push(x);
+                }
+            }
+            frontier = next;
+        }
+        let m_labels = self.nodes[m.index()].labels.clone();
+        let saved = std::mem::replace(&mut self.nodes[n.index()].labels, m_labels);
+        let mut bad = None;
+        'c: for &centre in &centres {
+            for &ci in &cands {
+                if self.is_tautology_clause(ci) {
+                    continue;
+                }
+                let Some(bs) = self.match_body(ci, centre) else {
+                    continue;
+                };
+                for b in bs {
+                    if !b.iter().any(|&(_, t)| self.resolve(t) == n) {
+                        continue;
+                    }
+                    if b.iter().any(|&(_, t)| self.bv_is_real_child(self.resolve(t), n)) {
+                        continue;
+                    }
+                    if !self.any_head_satisfied(ci, centre, &b) {
+                        if self.clause(ci).head.iter().any(|h| matches!(h, Atom::Role(..) | Atom::Equal(..))) {
+                            bv_bump(11, 1);
+                        }
+                        if centre != np {
+                            bv_bump(13, 1);
+                        }
+                        bad = Some(2);
+                        break 'c;
+                    }
+                }
+            }
+        }
+        // Check (c): instances centred at the copy itself that read an S class on
+        // `X`, through `n`'s own edges (other than to its real children).
+        if bad.is_none() {
+            'x: for &ci in &xc {
+                if self.is_tautology_clause(ci) {
+                    continue;
+                }
+                let Some(bs) = self.match_body(ci, n) else {
+                    continue;
+                };
+                for b in bs {
+                    if b.iter().any(|&(_, t)| self.bv_is_real_child(self.resolve(t), n)) {
+                        continue;
+                    }
+                    // A head atom on `X` reads the copy, whose successors are
+                    // `m`'s: evaluate it at `m` too (same binding for the rest).
+                    if !self.any_head_satisfied(ci, n, &b) && !self.any_head_satisfied(ci, m, &b) {
+                        bad = Some(8);
+                        break 'x;
+                    }
+                }
+            }
+        }
+        if bad.is_none() {
+            'le: for &centre in &centres {
+                for (role, q, k) in self.nodes[centre.index()].at_most.clone() {
+                    let Some(q) = q else { continue };
+                    if !in_s(q) {
+                        continue;
+                    }
+                    if self.distinct_role_succ(centre, role, Some(q)).len() > k as usize {
+                        bad = Some(3);
+                        break 'le;
+                    }
+                }
+            }
+        }
+        self.nodes[n.index()].labels = saved;
+        bad
+    }
+
+    /// Whether `x` is a real child of `n` (generated by `n`; replaced by the copy).
+    fn bv_is_real_child(&self, x: HNode, n: HNode) -> bool {
+        self.nodes[x.index()].parent == Some(n)
+    }
+
+    /// Maximum number of role atoms in a clause body (cap 3): how far from its
+    /// centre a body can read.
+    fn bv_body_depth(&self) -> usize {
+        let mut d = 1usize;
+        for ci in 0..self.num_clauses() {
+            if let Some(p) = self.match_plan(ci) {
+                d = d.max(p.role_atoms.len());
+            }
+            if d >= 3 {
+                return 3;
+            }
+        }
+        d
+    }
+
+    /// Precondition for the copy argument: the copy hangs under `np` by the same
+    /// edges as `m` under `mp`, `mp`'s `≤` constraints are all on `np`, and the
+    /// resolved `np` has no label `mp` lacks (a merged-away parent's labels are stale).
+    fn bv_edges_match(&self, n: HNode, np: HNode, m: HNode, mp: HNode, labels: bool) -> bool {
+        let roles = |x: HNode, p: HNode| {
+            let node = &self.nodes[x.index()];
+            let mut r: Vec<Role> = node
+                .preds
+                .iter()
+                .filter(|&&(_, s)| self.resolve(s) == p)
+                .map(|&(r, _)| r)
+                .chain(
+                    node.edges
+                        .iter()
+                        .filter(|&&(_, t)| self.resolve(t) == p)
+                        .map(|&(r, _)| r.flip()),
+                )
+                .collect();
+            r.sort_unstable();
+            r.dedup();
+            r
+        };
+        if roles(n, np) != roles(m, mp) {
+            return false;
+        }
+        let (anp, amp) = (&self.nodes[np.index()].at_most, &self.nodes[mp.index()].at_most);
+        if !amp.iter().all(|c| anp.contains(c)) {
+            return false;
+        }
+        !labels
+            || sorted_diff(&self.nodes[np.index()].labels, &self.nodes[mp.index()].labels)
+                .is_empty()
+    }
+
+    /// Option 2 (`RUSTDL_BV_PRED=1`): edge-role sets and `≤` constraints are part of
+    /// the block predicate itself.
+    fn bv_pred_ok(&self, n: HNode, m: HNode) -> bool {
+        if !self.bv.pred {
+            return true;
+        }
+        let (Some(np), Some(mp)) = (self.nodes[n.index()].parent, self.nodes[m.index()].parent) else {
+            return true;
+        };
+        self.bv_edges_match(n, self.resolve(np), m, self.resolve(mp), false)
+    }
+
+    /// Check (b): the copy of `m` sits under `np`, not `mp`.
+    fn bv_check_b(&mut self, m: HNode, mp: HNode, np: HNode, p_set: &[ClassId]) -> bool {
+        let mut cands: Vec<usize> = Vec::new();
+        for &c in p_set {
+            self.bv_head_candidates(c, &mut cands);
+        }
+        if cands.is_empty() {
+            return false;
+        }
+        cands.sort_unstable();
+        cands.dedup();
+        let np_labels = self.nodes[np.index()].labels.clone();
+        let saved = std::mem::replace(&mut self.nodes[mp.index()].labels, np_labels);
+        let resolved = self.inverse_func_merge;
+        let mut bad = false;
+        'c: for ci in cands {
+            if self.is_tautology_clause(ci) {
+                continue;
+            }
+            let Some(bs) = self.match_body(ci, m) else {
+                continue;
+            };
+            for b in bs {
+                let sat = (0..self.clause(ci).head.len())
+                    .any(|k| self.head_atom_satisfied_on(ci, k, m, &b, resolved));
+                if !sat {
+                    bad = true;
+                    break 'c;
+                }
+            }
+        }
+        self.nodes[mp.index()].labels = saved;
+        bad
     }
 
     /// #376: record that `n`'s generation was skipped because it was blocked.
@@ -4577,6 +5082,7 @@ impl<'c> HyperEngine<'c> {
         // #376: skips recorded by an earlier decide on this engine belong to it.
         self.blocked_gen.clear();
         self.blocked_gen_mark.clear();
+        self.bv.rounds = 0;
         // #480: so do parked clauses and the leaf fallback.
         self.parked.clear();
         self.park_disabled = false;
@@ -5025,6 +5531,7 @@ impl<'c> HyperEngine<'c> {
             label_index_log: Vec::new(),
             blocked_gen: Vec::new(),
             blocked_gen_mark: Vec::new(),
+            bv: BvState::new(),
             visible_nominals: None,
             incremental_fixpoint: false,
             reseed_verify: crate::reseed_verify_enabled(),
@@ -5648,6 +6155,27 @@ impl<'c> HyperEngine<'c> {
             }
             return self.solve(depth);
         }
+        // #661 prototype: validate the subset pair blocks this model relies on;
+        // refuse the invalid ones, re-fire their nodes and examine the frame again.
+        if self.bv.on && self.double_blocking && !self.bv.skipped.is_empty() {
+            let refire = self.bv_validate();
+            if !refire.is_empty() {
+                bv_bump(6, 1);
+                // `RUSTDL_BV_MAX_ROUNDS`: past this many refusal rounds in one decide,
+                // give up on a trusted `Sat` (Stalled: the caller falls back).
+                self.bv.rounds += 1;
+                if self.bv.max_rounds.is_some_and(|k| self.bv.rounds > k) {
+                    bv_bump(12, 1);
+                    return HyperResult::Stalled;
+                }
+                for n in refire {
+                    for c in self.nodes[n.index()].labels.clone() {
+                        self.worklist.push(Event::Label(n, c));
+                    }
+                }
+                return self.solve(depth);
+            }
+        }
         debug_assert!(
             self.parked.is_empty() && self.pending_gen.is_empty(),
             "#480: `Sat` with a deferred or parked generating clause left"
@@ -5818,6 +6346,7 @@ impl<'c> HyperEngine<'c> {
                 }
                 let node = HNode(u32::try_from(idx).expect("fits u32"));
                 if !lazy && self.is_blocked(node) {
+                    self.bv_note_skip(node);
                     continue;
                 }
                 let mut node_blocked: Option<bool> = None;
@@ -5855,6 +6384,7 @@ impl<'c> HyperEngine<'c> {
                                 b
                             };
                             if blocked {
+                                self.bv_note_skip(node);
                                 continue 'node;
                             }
                         }
@@ -5956,6 +6486,7 @@ impl<'c> HyperEngine<'c> {
             // #613 part B (B1): as in the MRV branch, asked lazily.
             let lazy = self.block_lazy_check;
             if !lazy && self.is_blocked(node) {
+                self.bv_note_skip(node);
                 continue;
             }
             for ci in 0..self.num_clauses() {
@@ -5971,6 +6502,7 @@ impl<'c> HyperEngine<'c> {
                 for binding in bindings {
                     if !self.any_head_satisfied(ci, node, &binding) {
                         if lazy && self.is_blocked(node) {
+                            self.bv_note_skip(node);
                             continue 'node;
                         }
                         return Some((ci, node, binding));
@@ -7706,6 +8238,7 @@ impl<'c> HyperEngine<'c> {
         if self.is_blocked(src) {
             // Blocked: the witness ancestor already realises this
             // existential; don't generate.
+            self.bv_note_skip(src);
             self.note_blocked_gen(src);
             return FireOutcome::NoChange;
         }
@@ -7809,6 +8342,7 @@ impl<'c> HyperEngine<'c> {
             return FireOutcome::NoChange;
         }
         if self.is_blocked(x) {
+            self.bv_note_skip(x);
             self.note_blocked_gen(x);
             return FireOutcome::NoChange;
         }
@@ -8248,6 +8782,22 @@ fn eval_order_with_cap(
 /// Resolve a clause variable to a graph node: `X` is the match root
 /// `xnode`; any other variable is looked up in `binding`. `None` if an
 /// unbound non-`X` variable (e.g. a head var with no body role atom).
+/// #661 prototype: `a \ b` for sorted label lists.
+fn sorted_diff(a: &[ClassId], b: &[ClassId]) -> Vec<ClassId> {
+    let mut out = Vec::new();
+    let mut j = 0;
+    for &c in a {
+        while j < b.len() && b[j].index() < c.index() {
+            j += 1;
+        }
+        if j < b.len() && b[j].index() == c.index() {
+            continue;
+        }
+        out.push(c);
+    }
+    out
+}
+
 fn resolve_var(v: Var, xnode: HNode, binding: &[(Var, HNode)]) -> Option<HNode> {
     if v == X {
         Some(xnode)

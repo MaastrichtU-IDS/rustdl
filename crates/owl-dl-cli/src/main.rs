@@ -2357,7 +2357,18 @@ fn write_materialized_properties(
 /// cap's, not a crash. Every command that lets it reach `main` prints `unknown` and exits
 /// 3; `consistent --json` and `explain` handle it at their own sites to keep their formats.
 fn main() -> Result<()> {
-    match run() {
+    let r = run();
+    if std::env::var_os("RUSTDL_BV_PROBE").is_some() {
+        let c: Vec<u64> = owl_dl_reasoner::BV_COUNTERS
+            .iter()
+            .map(|a| a.load(std::sync::atomic::Ordering::Relaxed))
+            .collect();
+        eprintln!(
+            "BV_COUNTERS exits={} checked={} inv_a={} inv_le={} inv_b={} inv_0={} refires={} skipped={} inv_c={} inv_e={} repeat={} a_rolehead={} a_offparent={} capped={}",
+            c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7], c[8], c[9], c[10], c[11], c[13], c[12]
+        );
+    }
+    match r {
         Err(e) if is_no_verdict(&e) => exit_unknown_no_verdict(),
         r => r,
     }

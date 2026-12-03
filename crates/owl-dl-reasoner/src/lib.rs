@@ -786,7 +786,7 @@ pub fn clause_deferred_census<A: horned_owl::model::ForIRI>(
     Ok(owl_dl_core::clause::deferred_census(&internal))
 }
 
-pub use owl_dl_tableau::hyper::{HyperResult, SearchStats};
+pub use owl_dl_tableau::hyper::{BV_COUNTERS, HyperResult, SearchStats};
 
 /// Per-class concept-satisfiability result from the hypertableau
 /// engine ([`owl_dl_tableau::hyper`]), for the H2b wall measurement.

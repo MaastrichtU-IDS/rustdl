@@ -54,6 +54,18 @@ pub(crate) fn tiers(internal: &InternalOntology) -> Option<(InternalOntology, In
     Some((weak, full))
 }
 
+/// #613 (prototype) `RUSTDL_COMPLEX_DISJOINT_PAIR_FLOOR_MS` (default 300): the
+/// smallest per-pair budget a pair of the full tier gets; the caller's per-pair
+/// budget when larger. Bounded by the full tier's deadline either way.
+pub(crate) fn full_pair_floor() -> std::time::Duration {
+    std::time::Duration::from_millis(
+        std::env::var("RUSTDL_COMPLEX_DISJOINT_PAIR_FLOOR_MS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(300),
+    )
+}
+
 /// The full run's deadline: its own budget from now, capped by the caller's
 /// `deadline`. `None` when the budget is 0 (the full run is skipped).
 pub(crate) fn full_run_deadline(deadline: Option<Instant>) -> Option<Instant> {

@@ -4633,9 +4633,10 @@ pub(crate) fn classify_top_down_internal(
     };
     // A full tier that fails (an internal limit) must not discard the weaker
     // tier's answer: keep it, counted.
-    if let Ok(f) =
-        classify_top_down_internal_capturing(&full, per_pair_timeout, Some(f_deadline), None)
-    {
+    // #613 (prototype): pairs in the full tier get a per-pair floor; every pair
+    // deadline is still capped by `f_deadline` (`effective_deadline`).
+    let f_pair = per_pair_timeout.map(|t| t.max(crate::complex_disjoint::full_pair_floor()));
+    if let Ok(f) = classify_top_down_internal_capturing(&full, f_pair, Some(f_deadline), None) {
         return Ok(merge_complex_disjoint_tiers(w, f));
     }
     let mut w = w;

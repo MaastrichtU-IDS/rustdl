@@ -5341,9 +5341,400 @@ fn push_nominal_abox_axioms(
 /// One line per classify on `RUSTDL_ID_STATS=1`, so the shutoff's inputs can be
 /// read off a real run instead of inferred. Diagnostic only — nothing in the
 /// engine reads these counters.
+/// #612 PROTOTYPE: per-individual `ABox` components and nominal linkability.
+pub(crate) struct Reach612 {
+    comp: Vec<u32>,
+    constrained: Vec<bool>,
+    n_comps: usize,
+    unfed: Vec<bool>,
+    any_unfed: bool,
+    deferred: bool,
+    linkable1: Vec<bool>,
+    linkable2: Vec<bool>,
+    linkable3: Vec<bool>,
+    r3: std::sync::atomic::AtomicU64,
+    g: std::sync::atomic::AtomicU64,
+    r1: std::sync::atomic::AtomicU64,
+    r2: std::sync::atomic::AtomicU64,
+    anomaly: std::sync::atomic::AtomicU64,
+    /// R2 blind models by cause (a model can count in several).
+    c1_unfed: std::sync::atomic::AtomicU64,
+    c1_nonlive: std::sync::atomic::AtomicU64,
+    c2_unfed: std::sync::atomic::AtomicU64,
+    c2_outside: std::sync::atomic::AtomicU64,
+}
+
+impl Reach612 {
+    fn build(
+        internal: &InternalOntology,
+        clauses: &[owl_dl_core::clause::DlClause],
+        deferred: bool,
+        given_reach: Option<&std::collections::HashSet<owl_dl_core::ir::IndividualId>>,
+    ) -> Option<Self> {
+        use owl_dl_core::clause::Atom;
+        use owl_dl_core::ir::{ConceptExpr, ConceptId, IndividualId};
+        use owl_dl_core::ontology::Axiom;
+        let n = internal.vocabulary.num_individuals();
+        if n == 0 {
+            return None;
+        }
+        let start = u32::try_from(internal.vocabulary.num_classes()).ok()?;
+        // Nothing is fed with nominal types off: an empty reach marks every fact unfed.
+        let empty = std::collections::HashSet::new();
+        let fed_at_all = given_reach.is_some();
+        let reach = given_reach.unwrap_or(&empty);
+        let (same, opa) = (
+            fed_at_all && classify_nominal_same_enabled(),
+            fed_at_all && classify_nominal_opa_enabled(),
+        );
+        let mut uf: Vec<usize> = (0..n).collect();
+        fn find(uf: &mut [usize], mut x: usize) -> usize {
+            while uf[x] != x {
+                uf[x] = uf[uf[x]];
+                x = uf[x];
+            }
+            x
+        }
+        let join = |uf: &mut Vec<usize>, a: IndividualId, b: IndividualId| {
+            let (x, y) = (find(uf, a.index() as usize), find(uf, b.index() as usize));
+            if x != y {
+                uf[x] = y;
+            }
+        };
+        fn nominals_in(pool: &owl_dl_core::ConceptPool, c: ConceptId, out: &mut Vec<IndividualId>) {
+            match pool.get(c) {
+                ConceptExpr::Nominal(i) => out.push(*i),
+                ConceptExpr::Not(x)
+                | ConceptExpr::Some(_, x)
+                | ConceptExpr::All(_, x)
+                | ConceptExpr::Min(_, _, x)
+                | ConceptExpr::Max(_, _, x) => nominals_in(pool, *x, out),
+                ConceptExpr::And(xs) | ConceptExpr::Or(xs) => {
+                    for &x in xs.iter() {
+                        nominals_in(pool, x, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut unfed = vec![false; n];
+        let mut any_unfed = false;
+        // Individuals some fact or a TBox nominal constrains; the others can be
+        // interpreted as any existing element (no unique-name assumption).
+        let mut constrained = vec![false; n];
+        for i in reach {
+            constrained[i.index() as usize] = true;
+        }
+        for ax in &internal.axioms {
+            match ax {
+                Axiom::ClassAssertion { individual, class } => {
+                    constrained[individual.index() as usize] = true;
+                    let mut ns = Vec::new();
+                    nominals_in(&internal.concepts, *class, &mut ns);
+                    for j in &ns {
+                        join(&mut uf, *individual, *j);
+                    }
+                    if !reach.contains(individual) {
+                        unfed[individual.index() as usize] = true;
+                        any_unfed = true;
+                    }
+                }
+                Axiom::SameIndividual(inds) => {
+                    for i in inds {
+                        constrained[i.index() as usize] = true;
+                    }
+                    for w in inds.windows(2) {
+                        join(&mut uf, w[0], w[1]);
+                    }
+                    if !same || !inds.iter().any(|i| reach.contains(i)) {
+                        for i in inds {
+                            unfed[i.index() as usize] = true;
+                        }
+                        any_unfed = true;
+                    }
+                }
+                Axiom::ObjectPropertyAssertion { subject, object, .. } => {
+                    constrained[subject.index() as usize] = true;
+                    constrained[object.index() as usize] = true;
+                    join(&mut uf, *subject, *object);
+                    if !opa || !(reach.contains(subject) || reach.contains(object)) {
+                        unfed[subject.index() as usize] = true;
+                        unfed[object.index() as usize] = true;
+                        any_unfed = true;
+                    }
+                }
+                // Named only here, an individual still needs its own element.
+                Axiom::DifferentIndividuals(inds) => {
+                    for i in inds {
+                        constrained[i.index() as usize] = true;
+                    }
+                }
+                Axiom::NegativeObjectPropertyAssertion { subject, object, .. } => {
+                    constrained[subject.index() as usize] = true;
+                    constrained[object.index() as usize] = true;
+                    join(&mut uf, *subject, *object);
+                    unfed[subject.index() as usize] = true;
+                    unfed[object.index() as usize] = true;
+                    any_unfed = true;
+                }
+                _ => {}
+            }
+        }
+        let mut comp = vec![0u32; n];
+        let mut ids = std::collections::HashMap::new();
+        for i in 0..n {
+            let r = find(&mut uf, i);
+            let k = ids.len();
+            let id = *ids.entry(r).or_insert(k);
+            comp[i] = u32::try_from(id).ok()?;
+        }
+        // Roles related by the RBox (sub/super/equivalent/inverse), by role id.
+        let mut radj: std::collections::HashMap<u32, Vec<u32>> = std::collections::HashMap::new();
+        let mut redge = |a: u32, b: u32| {
+            radj.entry(a).or_default().push(b);
+            radj.entry(b).or_default().push(a);
+        };
+        for ax in &internal.axioms {
+            match ax {
+                Axiom::SubObjectPropertyOf { sub, sup } => match sub {
+                    owl_dl_core::ontology::SubRolePath::Role(r) => {
+                        redge(r.role_id().index(), sup.role_id().index());
+                    }
+                    owl_dl_core::ontology::SubRolePath::Chain(rs) => {
+                        for r in rs {
+                            redge(r.role_id().index(), sup.role_id().index());
+                        }
+                    }
+                },
+                Axiom::EquivalentObjectProperties(rs) => {
+                    for w in rs.windows(2) {
+                        redge(w[0].role_id().index(), w[1].role_id().index());
+                    }
+                }
+                Axiom::InverseObjectProperties(a, b) => redge(a.role_id().index(), b.role_id().index()),
+                _ => {}
+            }
+        }
+        let related = |r: u32| -> std::collections::HashSet<u32> {
+            let mut seen = std::collections::HashSet::from([r]);
+            let mut st = vec![r];
+            while let Some(x) = st.pop() {
+                for &y in radj.get(&x).map_or(&[][..], Vec::as_slice) {
+                    if seen.insert(y) {
+                        st.push(y);
+                    }
+                }
+            }
+            seen
+        };
+        let is_nom = |c: u32| c >= start && ((c - start) as usize) < n;
+        let mut linkable1 = vec![false; n];
+        let mut eq = vec![false; n];
+        let mut links: Vec<Vec<u32>> = vec![Vec::new(); n];
+        for cl in clauses {
+            for at in &cl.head {
+                let (nom, role) = match at {
+                    Atom::Class(c, _) => (c.index(), None),
+                    Atom::Exists(r, c, _) => (c.index(), Some(r.role_id().index())),
+                    Atom::AtLeast(r, Some(c), _, _) | Atom::AtMost(r, Some(c), _, _) => {
+                        (c.index(), Some(r.role_id().index()))
+                    }
+                    _ => continue,
+                };
+                if !is_nom(nom) {
+                    continue;
+                }
+                let a = (nom - start) as usize;
+                linkable1[a] = true;
+                match role {
+                    None => eq[a] = true,
+                    Some(r) => links[a].push(r),
+                }
+            }
+        }
+        // A role whose edge into the nominal can carry a constraint onto it: some
+        // clause has a related role atom in its body and a head on any variable, or
+        // an empty head (a clash), or the role is counted or inverted anywhere.
+        let mut harmful_roles: std::collections::HashMap<u32, bool> = std::collections::HashMap::new();
+        let mut harmful = |r: u32| -> bool {
+            if let Some(&h) = harmful_roles.get(&r) {
+                return h;
+            }
+            let rel = related(r);
+            let h = clauses.iter().any(|cl| {
+                cl.body.iter().any(|at| matches!(at, Atom::Role(s, _, _) if rel.contains(&s.role_id().index())))
+                    || cl.head.iter().any(|at| match at {
+                        // Counted in either direction: a `≤` at the source can merge
+                        // the nominal with another element (Fable's functional case).
+                        Atom::AtMost(s, _, _, _) | Atom::AtLeast(s, _, _, _) => {
+                            rel.contains(&s.role_id().index())
+                        }
+                        Atom::Exists(s, _, _) => rel.contains(&s.role_id().index()) && s.is_inverse(),
+                        _ => false,
+                    })
+            });
+            harmful_roles.insert(r, h);
+            h
+        };
+        let mut linkable2 = vec![false; n];
+        for a in 0..n {
+            linkable2[a] = eq[a] || links[a].iter().any(|&r| harmful(r));
+        }
+        // R3: only a clause that reads a related role and constrains the edge's
+        // TARGET end (or clashes), or a counted / inverted related role, can carry
+        // a constraint onto the nominal; a domain-only clause (head on the source)
+        // cannot.
+        fn head_vars(at: &Atom) -> Vec<u32> {
+            match at {
+                Atom::Class(_, v)
+                | Atom::Exists(_, _, v)
+                | Atom::AtMost(_, _, _, v)
+                | Atom::AtLeast(_, _, _, v) => vec![u32::from(*v)],
+                Atom::Role(_, u, v) | Atom::Equal(u, v) => vec![u32::from(*u), u32::from(*v)],
+            }
+        }
+        let mut harmful3_memo: std::collections::HashMap<u32, bool> = std::collections::HashMap::new();
+        let mut harmful3 = |r: u32| -> bool {
+            if let Some(&h) = harmful3_memo.get(&r) {
+                return h;
+            }
+            let rel = related(r);
+            let h = clauses.iter().any(|cl| {
+                let reads = cl.body.iter().filter_map(|at| match at {
+                    Atom::Role(s, u, v) if rel.contains(&s.role_id().index()) => {
+                        // The target end of an `r`-edge: `v` on `r` itself, `u` on its
+                        // inverse; for any other related role, either end.
+                        let (u, v) = (u32::from(*u), u32::from(*v));
+                        Some(if s.role_id().index() == r {
+                            if s.is_inverse() { vec![u] } else { vec![v] }
+                        } else {
+                            vec![u, v]
+                        })
+                    }
+                    _ => None,
+                });
+                let targets: Vec<u32> = reads.flatten().collect();
+                if targets.is_empty() {
+                    return false;
+                }
+                cl.head.is_empty()
+                    || cl.head.iter().any(|at| head_vars(at).iter().any(|v| targets.contains(v)))
+            }) || clauses.iter().any(|cl| {
+                cl.head.iter().any(|at| match at {
+                    Atom::AtMost(s, _, _, _) | Atom::AtLeast(s, _, _, _) => {
+                        rel.contains(&s.role_id().index())
+                    }
+                    Atom::Exists(s, _, _) => rel.contains(&s.role_id().index()) && s.is_inverse(),
+                    _ => false,
+                })
+            });
+            harmful3_memo.insert(r, h);
+            h
+        };
+        let mut linkable3 = vec![false; n];
+        for a in 0..n {
+            linkable3[a] = eq[a] || links[a].iter().any(|&r| harmful3(r));
+        }
+        Some(Self {
+            n_comps: ids.len(),
+            comp,
+            constrained,
+            unfed,
+            any_unfed,
+            deferred,
+            linkable1,
+            linkable2,
+            linkable3,
+            r3: std::sync::atomic::AtomicU64::new(0),
+            g: std::sync::atomic::AtomicU64::new(0),
+            r1: std::sync::atomic::AtomicU64::new(0),
+            r2: std::sync::atomic::AtomicU64::new(0),
+            anomaly: std::sync::atomic::AtomicU64::new(0),
+            c1_unfed: std::sync::atomic::AtomicU64::new(0),
+            c1_nonlive: std::sync::atomic::AtomicU64::new(0),
+            c2_unfed: std::sync::atomic::AtomicU64::new(0),
+            c2_outside: std::sync::atomic::AtomicU64::new(0),
+        })
+    }
+
+    /// Blind under the per-component test: some individual in the live nominals'
+    /// components is not live or has an unfed fact; or some of them is linkable and
+    /// some individual is not live or some fact is unfed anywhere; or a deferral.
+    /// Why `blind` would say blind under `linkable` (R2): (cond 1 unfed, cond 1
+    /// non-live, cond 2 any-unfed, cond 2 outside non-live).
+    fn causes(&self, live: &[u32], linkable: &[bool]) -> (bool, bool, bool, bool) {
+        let comps: std::collections::HashSet<u32> =
+            live.iter().map(|&i| self.comp[i as usize]).collect();
+        let live_set: std::collections::HashSet<u32> = live.iter().copied().collect();
+        let (mut u1, mut n1, mut linked, mut outside) = (false, false, false, false);
+        for i in 0..self.comp.len() {
+            let iu = u32::try_from(i).unwrap_or(u32::MAX);
+            let live_i = live_set.contains(&iu);
+            if comps.contains(&self.comp[i]) {
+                u1 |= self.unfed[i];
+                n1 |= self.constrained[i] && !live_i;
+                linked |= linkable[i];
+            } else if self.constrained[i] && !live_i {
+                outside = true;
+            }
+        }
+        let c1 = u1 || n1;
+        (u1, n1, !c1 && linked && self.any_unfed, !c1 && linked && outside)
+    }
+
+    fn blind(&self, live: &[u32], linkable: &[bool]) -> bool {
+        if live.is_empty() {
+            return false;
+        }
+        if self.deferred {
+            return true;
+        }
+        let comps: std::collections::HashSet<u32> =
+            live.iter().map(|&i| self.comp[i as usize]).collect();
+        let live_set: std::collections::HashSet<u32> = live.iter().copied().collect();
+        let n = self.comp.len();
+        let mut linked = false;
+        let mut outside_constrained = false;
+        for i in 0..n {
+            let iu = u32::try_from(i).unwrap_or(u32::MAX);
+            let live_i = live_set.contains(&iu);
+            if comps.contains(&self.comp[i]) {
+                if (self.constrained[i] && !live_i) || self.unfed[i] {
+                    return true;
+                }
+                linked |= linkable[i];
+            } else if self.constrained[i] && !live_i {
+                outside_constrained = true;
+            }
+        }
+        linked && (self.any_unfed || outside_constrained)
+    }
+}
+
 impl Drop for HyperCache {
     fn drop(&mut self) {
         use std::sync::atomic::Ordering::Relaxed;
+        if let Some(r) = self.reach612.as_ref()
+            && std::env::var_os("RUSTDL_TRACE_ABOX_REACH").is_some()
+        {
+            eprintln!(
+                "# reach612: blind_r3={} blind_global={} blind_r1={} blind_r2={} anomaly={} c1_unfed={} c1_nonlive={} c2_unfed={} c2_outside={} inds={} comps={} unfed_inds={} linkable1={} linkable2={}",
+                r.r3.load(Relaxed),
+                r.g.load(Relaxed),
+                r.r1.load(Relaxed),
+                r.r2.load(Relaxed),
+                r.anomaly.load(Relaxed),
+                r.c1_unfed.load(Relaxed),
+                r.c1_nonlive.load(Relaxed),
+                r.c2_unfed.load(Relaxed),
+                r.c2_outside.load(Relaxed),
+                r.comp.len(),
+                r.n_comps,
+                r.unfed.iter().filter(|&&u| u).count(),
+                r.linkable1.iter().filter(|&&u| u).count(),
+                r.linkable2.iter().filter(|&&u| u).count(),
+            );
+        }
         if std::env::var_os("RUSTDL_ID_STATS").is_some_and(|v| v == "1") {
             eprintln!(
                 "# id-stats: shallow_decided={} shallow_missed={} shallow_waste_ms={}",
@@ -5426,6 +5817,8 @@ pub(crate) struct HyperCache {
     /// per-pair `NotSubsumed` to the main tableau) with the demotion flag on.
     /// Read into `ClassificationStats::wedge_abox_demoted`.
     abox_demoted: std::sync::atomic::AtomicU64,
+    /// #612 PROTOTYPE (estimate only): the per-component reach test.
+    reach612: Option<Reach612>,
     /// #608: the nominal class of each individual of [`wedge_unaccounted_individuals`],
     /// seeded as its own node in every engine ([`classify_tbox_individuals_enabled`]).
     /// Empty when the flag is off or `nominal_range` is `None`: with no nominal in a
@@ -5653,12 +6046,49 @@ impl HyperCache {
         }
         // `live` is sorted and duplicate-free, so more fed ids than live ones means one
         // is missing without a search.
-        self.abox_unfed
+        let global = self.abox_unfed
             || self.abox_fed_ids.len() > live.len()
             || self
                 .abox_fed_ids
                 .iter()
-                .any(|id| live.binary_search(id).is_err())
+                .any(|id| live.binary_search(id).is_err());
+        let Some(r) = self.reach612.as_ref() else {
+            return global;
+        };
+        let live_inds: Vec<u32> = live.iter().map(|&c| c - start).collect();
+        let r1 = r.blind(&live_inds, &r.linkable1);
+        let r2 = r.blind(&live_inds, &r.linkable2);
+        let r3 = r.blind(&live_inds, &r.linkable3);
+        if r3 {
+            r.r3.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        use std::sync::atomic::Ordering::Relaxed;
+        if global {
+            r.g.fetch_add(1, Relaxed);
+        }
+        if r1 {
+            r.r1.fetch_add(1, Relaxed);
+        }
+        if r2 {
+            r.r2.fetch_add(1, Relaxed);
+            if !r.deferred {
+                let (u1, n1, u2, o2) = r.causes(&live_inds, &r.linkable2);
+                for (hit, ctr) in [(u1, &r.c1_unfed), (n1, &r.c1_nonlive), (u2, &r.c2_unfed), (o2, &r.c2_outside)] {
+                    if hit {
+                        ctr.fetch_add(1, Relaxed);
+                    }
+                }
+            }
+        }
+        if !global && (r1 || r2) {
+            r.anomaly.fetch_add(1, Relaxed);
+        }
+        match std::env::var("RUSTDL_ABOX_REACH_MODE").ok().as_deref() {
+            Some("1") => r1,
+            Some("2") => r2,
+            Some("3") => r3,
+            _ => global,
+        }
     }
 
     /// #533: count one `ABox`-blind wedge model that classify trusted.
@@ -5690,6 +6120,15 @@ impl HyperCache {
         let mut internal = internal.clone();
         // #277/#279: clausify with the nominal individuals' `ABox` facts as
         // `{a}`-antecedent GCIs, then drop them again so nothing below sees them.
+        // #612 prototype: the push's own reach, computed on the same state the push
+        // reads; `None` when nothing is fed (nominal types off).
+        let reach612_reach = classify_nominal_types_enabled().then(|| {
+            nominal_reach(
+                &internal,
+                classify_nominal_same_enabled(),
+                classify_nominal_opa_enabled(),
+            )
+        });
         let (n_axioms, abox_unfed, abox_fed) = if classify_nominal_types_enabled() {
             push_nominal_abox_axioms(
                 &mut internal,
@@ -6038,6 +6477,8 @@ impl HyperCache {
         // #533: the clausifier's nominal ids, `[num_classes, num_classes +
         // num_individuals)`, used whether or not `nominal_range` is set: with the
         // wedge's nominal semantics off a `{a}` label is still the singleton.
+        let reach612 =
+            Reach612::build(&internal, &clauses, deferred_clauses > 0, reach612_reach.as_ref());
         let abox_blind_ids = u32::try_from(internal.vocabulary.num_classes())
             .ok()
             .zip(u32::try_from(internal.vocabulary.num_individuals()).ok())
@@ -6068,6 +6509,7 @@ impl HyperCache {
             abox_unfed,
             abox_fed_ids,
             abox_blind_models: std::sync::atomic::AtomicU64::new(0),
+            reach612,
             abox_demoted: std::sync::atomic::AtomicU64::new(0),
             tbox_seed_nominals,
             unseeded_individuals,

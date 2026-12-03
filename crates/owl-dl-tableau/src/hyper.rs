@@ -14608,6 +14608,75 @@ mod block_cache_parity_tests {
         assert!(built > 0, "the label index was never built");
     }
 
+    /// #613 B4 (Fable review of #665): the shipped switch point, `label_index_min`
+    /// 32, so the index is built late, mid-search, after saves were taken without
+    /// it. Long `∃r` chains with a disjunction and back-propagation at every link
+    /// grow an `r`-bucket past 32 inside the search. Index on vs off: identical runs
+    /// (the debug shadow also checks every indexed scan), and the index was built.
+    #[test]
+    fn the_late_built_index_changes_no_run() {
+        let c = ClassId::new;
+        let r = Role::Named(RoleId::new(0));
+        let mut built = 0u64;
+        for len in [36u32, 48, 64] {
+            for twist in 0..4u32 {
+                let mut clauses = Vec::new();
+                for i in 0..len {
+                    clauses.push(DlClause {
+                        body: vec![Atom::Class(c(i), X)],
+                        head: vec![Atom::Exists(r, c(i + 1), X)],
+                    });
+                    if i % (2 + twist) == 0 {
+                        clauses.push(DlClause {
+                            body: vec![Atom::Class(c(i), X)],
+                            head: vec![Atom::Class(c(200), X), Atom::Class(c(201), X)],
+                        });
+                    }
+                }
+                // Back-propagation and a clash that the search must branch around.
+                clauses.push(DlClause {
+                    body: vec![Atom::Role(r, X, 1), Atom::Class(c(200), 1)],
+                    head: vec![Atom::Class(c(202), X)],
+                });
+                clauses.push(DlClause {
+                    body: vec![Atom::Class(c(202), X), Atom::Class(c(201), X)],
+                    head: vec![],
+                });
+                for double in [true, false] {
+                    let mk = |index: bool| {
+                        let mut e = HyperEngine::new(&clauses, c(0)).with_incremental_fixpoint();
+                        if double {
+                            e = e.with_double_blocking();
+                        }
+                        e.block_label_index_on = index;
+                        e.label_index_min = LABEL_INDEX_MIN;
+                        let result = e.decide(256);
+                        let st = e.stats();
+                        let run = Run {
+                            result,
+                            nodes: e.node_count(),
+                            branches: st.branches_taken,
+                            merges: e.merges_done,
+                            blocks_fired: st.blocks_fired,
+                            block_eligible: st.block_eligible,
+                            is_blocked_calls: st.is_blocked_calls,
+                            nn_guard_refusals: st.nn_guard_refusals,
+                            merge_churn_stops: st.merge_churn_stops,
+                        };
+                        (run, e.label_index.is_some())
+                    };
+                    let ((off, _), (on, used)) = (mk(false), mk(true));
+                    assert_eq!(on, off, "len {len} twist {twist} double {double}");
+                    built += u64::from(used);
+                }
+            }
+        }
+        assert!(
+            built > 0,
+            "the index was never built at the shipped threshold"
+        );
+    }
+
     /// #613 B4 across restores: a branch's label-index entries come back out, and a
     /// later label goes back in. Siblings `m` and `n` (labels `{B}`, same parent and
     /// role); the index is built, a branch adds `C` to `m` and is restored; then `C`

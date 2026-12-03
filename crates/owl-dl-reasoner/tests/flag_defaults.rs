@@ -296,6 +296,22 @@ fn expected() -> Vec<FlagRow> {
             owl_dl_tableau::wedge_generate_last_enabled,
             true,
         ),
+        // #613 part B: the wedge's blocking caches, verdict-identical, default ON.
+        (
+            "RUSTDL_WEDGE_LAZY_BLOCK_CHECK",
+            owl_dl_tableau::wedge_lazy_block_check_enabled,
+            true,
+        ),
+        (
+            "RUSTDL_WEDGE_BLOCK_WITNESS",
+            owl_dl_tableau::wedge_block_witness_enabled,
+            true,
+        ),
+        (
+            "RUSTDL_WEDGE_BLOCK_MEMO",
+            owl_dl_tableau::wedge_block_memo_enabled,
+            true,
+        ),
         (
             "RUSTDL_WEDGE_NOMINAL_DISJUNCTION_WAIT",
             owl_dl_tableau::wedge_nominal_disjunction_wait_enabled,

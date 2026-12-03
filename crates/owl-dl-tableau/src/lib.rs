@@ -7750,6 +7750,39 @@ pub fn wedge_partition_stall_stop_enabled() -> bool {
     std::env::var_os("RUSTDL_WEDGE_PARTITION_STALL_STOP").is_none_or(|v| v != "0")
 }
 
+/// #613 part B (B1) `RUSTDL_WEDGE_LAZY_BLOCK_CHECK` (default ON, `=0` reverts): the
+/// wedge's open-disjunction scan asks whether a node is blocked only when the node
+/// has an open disjunction, instead of for every node first. The candidates and
+/// their order are unchanged, so the choice is the same; the blocking check's
+/// one-time initialisations are idempotent and read only the clauses.
+#[must_use]
+pub fn wedge_lazy_block_check_enabled() -> bool {
+    std::env::var_os("RUSTDL_WEDGE_LAZY_BLOCK_CHECK").is_none_or(|v| v != "0")
+}
+
+/// #613 part B (B2) `RUSTDL_WEDGE_BLOCK_WITNESS` (default ON, `=0` reverts): the wedge
+/// remembers the node that last blocked each node and re-checks it, with the full
+/// blocking predicate, before scanning every candidate. Only when no nominal guard
+/// and no `≤`-on-a-nominal (`nn_possible`) is in play, where the scan's outcome is a
+/// pure function of the labels (a skipped scan would otherwise skip counted
+/// refusals that feed the merge-churn guard). Verdict-identical: `is_blocked`
+/// returns a bool and no caller reads which node blocked.
+#[must_use]
+pub fn wedge_block_witness_enabled() -> bool {
+    std::env::var_os("RUSTDL_WEDGE_BLOCK_WITNESS").is_none_or(|v| v != "0")
+}
+
+/// #613 part B (B3) `RUSTDL_WEDGE_BLOCK_MEMO` (default ON, `=0` reverts): the wedge
+/// remembers the last node found NOT blocked and answers again without a scan while
+/// no node ordered before it has been written (a blocker and its parent are both
+/// older than the node, and the node's own and its parent's labels growing can only
+/// make it harder to block), no merge happened and no branch was restored. Same
+/// gate as the witness. Verdict-identical.
+#[must_use]
+pub fn wedge_block_memo_enabled() -> bool {
+    std::env::var_os("RUSTDL_WEDGE_BLOCK_MEMO").is_none_or(|v| v != "0")
+}
+
 /// #480 `RUSTDL_WEDGE_NOMINAL_DISJUNCTION_WAIT` (default ON, `=0` reverts): the wedge
 /// half of #473's `RUSTDL_NOMINAL_DISJUNCTION_WAIT`. A generating clause that
 /// #465 B deferred does not fire while its node carries an open disjunction with a

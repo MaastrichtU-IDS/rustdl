@@ -571,6 +571,10 @@ struct Nodes {
     low_water: Option<usize>,
 }
 
+/// #613 B4: the shortest candidate scan (parent-role bucket, or node count under
+/// anywhere blocking) for which the blocking scan uses the label index.
+const LABEL_INDEX_MIN: usize = 32;
+
 /// The fields of a [`HyperNode`] that `is_blocked` filters on, kept contiguous.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct NodeHdr {
@@ -719,6 +723,9 @@ struct Snapshot {
     nn_holders: Option<Vec<Vec<HNode>>>,
     /// `nn_log.len()` at save time: a restore pops the index back to it.
     nn_log_len: usize,
+    /// #613 B4: `label_index_log.len()` at save time, `None` when the label index
+    /// did not exist yet (a restore then drops the index; it is rebuilt lazily).
+    label_index_log_len: Option<usize>,
     /// `nn_possible` at save time.
     nn_possible: Option<bool>,
     /// Per-node sentinel-origin bits, saved alongside `nodes` so they
@@ -1210,6 +1217,18 @@ pub struct HyperEngine<'c> {
     block_witness: Vec<u32>,
     /// B3: the last node found not blocked, with `merges_done` at the time.
     block_memo: Option<(HNode, u64)>,
+    /// #613 B4: [`crate::wedge_block_label_index_enabled`].
+    block_label_index_on: bool,
+    /// #613 B4: the shortest scan that uses the label index ([`LABEL_INDEX_MIN`];
+    /// 0 in debug builds, so every test that blocks also runs the index under the
+    /// shadow check).
+    label_index_min: usize,
+    /// #613 B4: per class, the nodes carrying it, ascending; built at the first
+    /// scan that wants it ([`Self::ensure_label_index`]).
+    label_index: Option<std::collections::HashMap<ClassId, Vec<u32>>>,
+    /// #613 B4: the `(class, node)` entries added since the index was built, in
+    /// order, so `restore` can take a branch's entries back out.
+    label_index_log: Vec<(ClassId, u32)>,
     /// #376: nodes whose generation (`∃`, `≥n`) was skipped because they were
     /// blocked. A block can stop holding as the graph grows (the witness guard
     /// refuses a blocker once it becomes an individual's witness), and nothing
@@ -2344,6 +2363,14 @@ impl<'c> HyperEngine<'c> {
             block_memo_on: crate::wedge_block_memo_enabled(),
             block_witness: Vec::new(),
             block_memo: None,
+            block_label_index_on: crate::wedge_block_label_index_enabled(),
+            label_index_min: if cfg!(debug_assertions) {
+                0
+            } else {
+                LABEL_INDEX_MIN
+            },
+            label_index: None,
+            label_index_log: Vec::new(),
             blocked_gen: Vec::new(),
             blocked_gen_mark: Vec::new(),
             visible_nominals: None,
@@ -2455,6 +2482,14 @@ impl<'c> HyperEngine<'c> {
             block_memo_on: crate::wedge_block_memo_enabled(),
             block_witness: Vec::new(),
             block_memo: None,
+            block_label_index_on: crate::wedge_block_label_index_enabled(),
+            label_index_min: if cfg!(debug_assertions) {
+                0
+            } else {
+                LABEL_INDEX_MIN
+            },
+            label_index: None,
+            label_index_log: Vec::new(),
             blocked_gen: Vec::new(),
             blocked_gen_mark: Vec::new(),
             visible_nominals: None,
@@ -3254,6 +3289,15 @@ impl<'c> HyperEngine<'c> {
             return false;
         }
         if self.nodes[n.index()].add(c, deps) {
+            // #613 B4: keep the label index in step (ascending, no duplicates).
+            if let Some(ix) = self.label_index.as_mut() {
+                let i = n.0;
+                let list = ix.entry(c).or_default();
+                if let Err(pos) = list.binary_search(&i) {
+                    list.insert(pos, i);
+                    self.label_index_log.push((c, i));
+                }
+            }
             if let (Some(holders), Some((start, count))) = (self.nn_holders.as_mut(), self.nominals)
                 && let Some(k) = c.index().checked_sub(start)
                 && k < count
@@ -3551,6 +3595,80 @@ impl<'c> HyperEngine<'c> {
 
     /// The blocking scan behind [`Self::is_blocked`]: the first blocker found, if any.
     fn blocked_scan(&mut self, n: HNode, ln_order: u32) -> Option<HNode> {
+        let indexed = self.block_label_index_on && self.wants_label_index(n);
+        if indexed {
+            self.ensure_label_index();
+        }
+        let found = self.blocked_scan_with(n, ln_order, indexed);
+        #[cfg(debug_assertions)]
+        if indexed {
+            // Shadow (#613 B4): the indexed scan must return the very node the full
+            // scan returns. Re-run without the index, stats untouched.
+            let saved = self.stats.clone();
+            let full = self.blocked_scan_with(n, ln_order, false);
+            self.stats = saved;
+            debug_assert_eq!(
+                found, full,
+                "#613 B4: the label index changed the blocker of {n:?}"
+            );
+        }
+        found
+    }
+
+    /// #613 B4: whether the candidate scan for `n` is long enough for the label
+    /// index to pay: a parent-role bucket (pair blocking) or a node count (anywhere
+    /// blocking) of at least [`LABEL_INDEX_MIN`].
+    fn wants_label_index(&self, n: HNode) -> bool {
+        if self.nodes[n.index()].labels.is_empty() {
+            return false;
+        }
+        if self.double_blocking {
+            let Some(nr) = self.nodes[n.index()].parent_role else {
+                return false;
+            };
+            self.block_index
+                .as_ref()
+                .and_then(|ix| ix.get(&nr))
+                .is_some_and(|b| b.len() >= self.label_index_min)
+        } else {
+            self.nodes.len() >= self.label_index_min
+        }
+    }
+
+    /// #613 B4: build the label index from the current graph, once. Every later
+    /// new label reaches it through `add_label` (all other label writes happen at
+    /// construction, before any scan), and `restore` undoes the branch's entries.
+    fn ensure_label_index(&mut self) {
+        if self.label_index.is_some() {
+            return;
+        }
+        let mut ix: std::collections::HashMap<ClassId, Vec<u32>> = std::collections::HashMap::new();
+        for (i, node) in self.nodes.iter().enumerate() {
+            let i = u32::try_from(i).expect("node index fits u32");
+            for &c in &node.labels {
+                ix.entry(c).or_default().push(i);
+            }
+        }
+        self.label_index = Some(ix);
+        self.label_index_log.clear();
+    }
+
+    /// #613 B4: the label index's list for `n`'s rarest label (ascending node
+    /// indices). Any blocker carries every label of `n`, so it is on this list.
+    fn rarest_label_list(&self, n: HNode) -> Option<&[u32]> {
+        let ix = self.label_index.as_ref()?;
+        self.nodes[n.index()]
+            .labels
+            .iter()
+            .map(|c| ix.get(c).map_or(&[][..], Vec::as_slice))
+            .min_by_key(|l| l.len())
+    }
+
+    /// The scan itself. With `indexed`, the candidates are the rarest-label list of
+    /// `n`, restricted to the bucket (pair blocking): the same nodes as the bucket
+    /// scan's that can pass the subset test, in the same (ascending) order, so the
+    /// first that passes is the same node.
+    fn blocked_scan_with(&mut self, n: HNode, ln_order: u32, indexed: bool) -> Option<HNode> {
         if self.double_blocking {
             // HF2 double-blocking (Motik et al. §3.4): require equal
             // labels + equal parent labels + equal incoming-edge role.
@@ -3588,7 +3706,32 @@ impl<'c> HyperEngine<'c> {
                 // Candidates are filtered on their contiguous headers; only a
                 // survivor's labels are walked (see [`Nodes`]).
                 let (hn, hnp) = (*self.nodes.hdr(n.index()), *self.nodes.hdr(np.index()));
-                for &m_hnode in bucket {
+                // #613 B4: the bucket, or (indexed) the bucket members on the list of
+                // `n`'s rarest label. A node is in the bucket iff its `parent_role`
+                // is `nr` (pushed there when created); the list may hold stale
+                // entries past the graph, which are skipped.
+                let len = self.nodes.len();
+                let label_list = if indexed {
+                    self.rarest_label_list(n)
+                } else {
+                    None
+                };
+                let via_index = label_list
+                    .into_iter()
+                    .flatten()
+                    .copied()
+                    .take_while(|&i| i < ln_order)
+                    .filter(|&i| {
+                        (i as usize) < len && self.nodes[i as usize].parent_role == Some(nr)
+                    })
+                    .map(HNode);
+                let via_bucket = label_list
+                    .is_none()
+                    .then_some(bucket)
+                    .into_iter()
+                    .flatten()
+                    .copied();
+                for m_hnode in via_index.chain(via_bucket) {
                     let hm = self.nodes.hdr(m_hnode.index());
                     if hm.order >= ln_order {
                         continue;
@@ -3665,28 +3808,51 @@ impl<'c> HyperEngine<'c> {
             let guard = self.nominal_guard && self.resolve(n) == n;
             let nn_possible = self.nn_guard && self.nn_possible_now();
             let n_nodes = self.nodes.len();
-            for i in 0..n_nodes {
+            // #613 B4: every node, or (indexed) the nodes on the list of `n`'s rarest
+            // label, in ascending order either way. Counted in locals, so the
+            // iteration can borrow the index.
+            let label_list = if indexed {
+                self.rarest_label_list(n)
+            } else {
+                None
+            };
+            let via_index = label_list
+                .into_iter()
+                .flatten()
+                .map(|&i| i as usize)
+                .filter(|&i| i < n_nodes);
+            let via_all = 0..if label_list.is_none() { n_nodes } else { 0 };
+            let (mut compares, mut nn_checks, mut nn_refusals) = (0u64, 0u64, 0u64);
+            let mut blocker = None;
+            for i in via_index.chain(via_all) {
                 let m_order = self.nodes.hdr(i).order;
                 if m_order >= ln_order {
                     continue;
                 }
                 let m = HNode(u32::try_from(i).expect("fits u32"));
-                self.stats.block_compares += 1;
+                compares += 1;
                 let ln_labels = &self.nodes[n.index()].labels;
                 let m_labels = &self.nodes[i].labels;
                 if subset_sorted(ln_labels, m_labels)
                     && !(guard && self.node_has_visible_nominal(m))
                 {
                     if nn_possible {
-                        self.stats.nn_guard_checks += 1;
+                        nn_checks += 1;
                         if self.nn_counted(m, NN_CASCADE_DEPTH, &mut SmallVec::new()) {
-                            self.stats.nn_guard_refusals += 1;
+                            nn_refusals += 1;
                             continue;
                         }
                     }
-                    self.stats.blocks_fired += 1;
-                    return Some(m);
+                    blocker = Some(m);
+                    break;
                 }
+            }
+            self.stats.block_compares += compares;
+            self.stats.nn_guard_checks += nn_checks;
+            self.stats.nn_guard_refusals += nn_refusals;
+            if blocker.is_some() {
+                self.stats.blocks_fired += 1;
+                return blocker;
             }
             None
         }
@@ -4447,6 +4613,20 @@ impl<'c> HyperEngine<'c> {
                 self.stats.max_branch_depth,
             );
         }
+        // #613 B4 / #550: opt-in blocking telemetry, one line per decide, so the
+        // compares per `is_blocked` call can be read against the node count.
+        if std::env::var_os("RUSTDL_TRACE_BLOCK_STATS").is_some() {
+            eprintln!(
+                "block-stats: nodes={} calls={} compares={} fired={} witness_hits={} memo_hits={} indexed={}",
+                self.nodes.len(),
+                self.stats.is_blocked_calls,
+                self.stats.block_compares,
+                self.stats.blocks_fired,
+                self.stats.block_witness_hits,
+                self.stats.block_memo_hits,
+                self.label_index.is_some(),
+            );
+        }
         verdict
     }
 
@@ -4835,6 +5015,14 @@ impl<'c> HyperEngine<'c> {
             block_memo_on: crate::wedge_block_memo_enabled(),
             block_witness: Vec::new(),
             block_memo: None,
+            block_label_index_on: crate::wedge_block_label_index_enabled(),
+            label_index_min: if cfg!(debug_assertions) {
+                0
+            } else {
+                LABEL_INDEX_MIN
+            },
+            label_index: None,
+            label_index_log: Vec::new(),
             blocked_gen: Vec::new(),
             blocked_gen_mark: Vec::new(),
             visible_nominals: None,
@@ -5508,6 +5696,10 @@ impl<'c> HyperEngine<'c> {
                 self.nn_holders.clone()
             },
             nn_log_len: self.nn_log.len(),
+            label_index_log_len: self
+                .label_index
+                .as_ref()
+                .map(|_| self.label_index_log.len()),
             nn_possible,
             origin: self.snapshot_origin.clone(),
             worklist: if self.incremental_fixpoint {
@@ -5535,6 +5727,23 @@ impl<'c> HyperEngine<'c> {
         self.nodes = saved.nodes;
         // #613 part B: the memo names a state this restore abandons.
         self.block_memo = None;
+        // #613 B4: take the abandoned branch's label-index entries back out (labels
+        // only grow along a branch, so each one is absent in the restored state).
+        if let Some(keep) = saved.label_index_log_len {
+            if let Some(ix) = self.label_index.as_mut() {
+                while self.label_index_log.len() > keep {
+                    let (c, i) = self.label_index_log.pop().expect("len checked");
+                    if let Some(list) = ix.get_mut(&c)
+                        && let Ok(pos) = list.binary_search(&i)
+                    {
+                        list.remove(pos);
+                    }
+                }
+            }
+        } else {
+            self.label_index = None;
+            self.label_index_log.clear();
+        }
         self.representative = saved.representative;
         self.neq = saved.neq;
         self.block_index = saved.block_index;
@@ -14171,6 +14380,10 @@ mod block_cache_parity_tests {
         e.block_lazy_check = lazy;
         e.block_witness_on = caches;
         e.block_memo_on = caches;
+        // #613 B4: the label index rides with the caches here, and is on for every
+        // scan (`label_index_min` 0), so its shadow check runs on each one.
+        e.block_label_index_on = caches;
+        e.label_index_min = 0;
         let result = e.decide(64);
         let st = e.stats();
         (
@@ -14342,6 +14555,177 @@ mod block_cache_parity_tests {
                 ..off.without_call_counts()
             },
             "B1+B2+B3"
+        );
+    }
+
+    /// #613 B4: the label index alone, on vs off, over the same generated clause
+    /// sets: every counter the run reports is identical, `blocks_fired` included,
+    /// because the index returns the very blocker the bucket scan returns (the debug
+    /// shadow in `blocked_scan` asserts that on every scan). Proves the index was
+    /// built and used.
+    #[test]
+    fn the_label_index_changes_no_run() {
+        let mut built = 0u64;
+        for seed in 0..120u64 {
+            let k = 6 + u32::try_from(seed % 5).expect("fits");
+            let clauses = random_clauses(seed, k);
+            for root in 0..k {
+                for (double, mrv) in [(true, true), (true, false), (false, true), (false, false)] {
+                    let mk = |index: bool| {
+                        let mut e = HyperEngine::new(&clauses, ClassId::new(root))
+                            .with_incremental_fixpoint();
+                        if double {
+                            e = e.with_double_blocking();
+                        }
+                        if mrv {
+                            e = e.with_mrv_ordering();
+                        }
+                        e.block_witness_on = false;
+                        e.block_memo_on = false;
+                        e.block_label_index_on = index;
+                        e.label_index_min = 0;
+                        let result = e.decide(64);
+                        let st = e.stats();
+                        let run = Run {
+                            result,
+                            nodes: e.node_count(),
+                            branches: st.branches_taken,
+                            merges: e.merges_done,
+                            blocks_fired: st.blocks_fired,
+                            block_eligible: st.block_eligible,
+                            is_blocked_calls: st.is_blocked_calls,
+                            nn_guard_refusals: st.nn_guard_refusals,
+                            merge_churn_stops: st.merge_churn_stops,
+                        };
+                        (run, e.label_index.is_some())
+                    };
+                    let ((off, _), (on, used)) = (mk(false), mk(true));
+                    assert_eq!(on, off, "seed {seed} root {root} double {double} mrv {mrv}");
+                    built += u64::from(used);
+                }
+            }
+        }
+        assert!(built > 0, "the label index was never built");
+    }
+
+    /// #613 B4 (Fable review of #665): the shipped switch point, `label_index_min`
+    /// 32, so the index is built late, mid-search, after saves were taken without
+    /// it. Long `∃r` chains with a disjunction and back-propagation at every link
+    /// grow an `r`-bucket past 32 inside the search. Index on vs off: identical runs
+    /// (the debug shadow also checks every indexed scan), and the index was built.
+    #[test]
+    fn the_late_built_index_changes_no_run() {
+        let c = ClassId::new;
+        let r = Role::Named(RoleId::new(0));
+        let mut built = 0u64;
+        for len in [36u32, 48, 64] {
+            for twist in 0..4u32 {
+                let mut clauses = Vec::new();
+                for i in 0..len {
+                    clauses.push(DlClause {
+                        body: vec![Atom::Class(c(i), X)],
+                        head: vec![Atom::Exists(r, c(i + 1), X)],
+                    });
+                    if i % (2 + twist) == 0 {
+                        clauses.push(DlClause {
+                            body: vec![Atom::Class(c(i), X)],
+                            head: vec![Atom::Class(c(200), X), Atom::Class(c(201), X)],
+                        });
+                    }
+                }
+                // Back-propagation and a clash that the search must branch around.
+                clauses.push(DlClause {
+                    body: vec![Atom::Role(r, X, 1), Atom::Class(c(200), 1)],
+                    head: vec![Atom::Class(c(202), X)],
+                });
+                clauses.push(DlClause {
+                    body: vec![Atom::Class(c(202), X), Atom::Class(c(201), X)],
+                    head: vec![],
+                });
+                for double in [true, false] {
+                    let mk = |index: bool| {
+                        let mut e = HyperEngine::new(&clauses, c(0)).with_incremental_fixpoint();
+                        if double {
+                            e = e.with_double_blocking();
+                        }
+                        e.block_label_index_on = index;
+                        e.label_index_min = LABEL_INDEX_MIN;
+                        let result = e.decide(256);
+                        let st = e.stats();
+                        let run = Run {
+                            result,
+                            nodes: e.node_count(),
+                            branches: st.branches_taken,
+                            merges: e.merges_done,
+                            blocks_fired: st.blocks_fired,
+                            block_eligible: st.block_eligible,
+                            is_blocked_calls: st.is_blocked_calls,
+                            nn_guard_refusals: st.nn_guard_refusals,
+                            merge_churn_stops: st.merge_churn_stops,
+                        };
+                        (run, e.label_index.is_some())
+                    };
+                    let ((off, _), (on, used)) = (mk(false), mk(true));
+                    assert_eq!(on, off, "len {len} twist {twist} double {double}");
+                    built += u64::from(used);
+                }
+            }
+        }
+        assert!(
+            built > 0,
+            "the index was never built at the shipped threshold"
+        );
+    }
+
+    /// #613 B4 across restores: a branch's label-index entries come back out, and a
+    /// later label goes back in. Siblings `m` and `n` (labels `{B}`, same parent and
+    /// role); the index is built, a branch adds `C` to `m` and is restored; then `C`
+    /// on `n` leaves `n` unblocked (`m` lacks `C` again), and `C` on `m` blocks it.
+    /// The shadow in `blocked_scan` checks every answer against the full scan.
+    #[test]
+    #[allow(clippy::many_single_char_names)]
+    fn the_label_index_follows_restores() {
+        let clauses: Vec<DlClause> = Vec::new();
+        let r = Role::Named(RoleId::new(0));
+        let (b, c) = (ClassId::new(1), ClassId::new(2));
+        let mut e = HyperEngine::new(&clauses, ClassId::new(0)).with_double_blocking();
+        e.block_witness_on = false;
+        e.block_memo_on = false;
+        e.label_index_min = 0;
+        let root = HNode(0);
+        let child = |e: &mut HyperEngine<'_>| {
+            let n = e.new_node();
+            e.nodes[n.index()].parent = Some(root);
+            e.nodes[n.index()].parent_role = Some(r);
+            if let Some(ix) = e.block_index.as_mut() {
+                ix.entry(r).or_default().push(n);
+            }
+            e.add_label(n, b, DepSet::EMPTY);
+            n
+        };
+        let m = child(&mut e);
+        let n = child(&mut e);
+        assert!(e.is_blocked(n), "`n` is blocked by `m`");
+        assert!(e.label_index.is_some(), "precondition: the index was built");
+        let saved = e.save();
+        e.add_label(m, c, DepSet::EMPTY);
+        e.restore(saved);
+        e.add_label(n, c, DepSet::EMPTY);
+        assert!(!e.is_blocked(n), "`m` lost `C` with the restore");
+        e.add_label(m, c, DepSet::EMPTY);
+        assert!(e.is_blocked(n), "`C` back on `m` blocks `n`");
+        // A save taken before the index existed: the restore drops it.
+        let mut e2 = HyperEngine::new(&clauses, ClassId::new(0)).with_double_blocking();
+        e2.label_index_min = 0;
+        let saved = e2.save();
+        let _m2 = child(&mut e2);
+        let n2 = child(&mut e2);
+        assert!(e2.is_blocked(n2));
+        assert!(e2.label_index.is_some());
+        e2.restore(saved);
+        assert!(
+            e2.label_index.is_none(),
+            "an index built after the save is dropped"
         );
     }
 

@@ -313,6 +313,11 @@ fn expected() -> Vec<FlagRow> {
             true,
         ),
         (
+            "RUSTDL_WEDGE_BLOCK_LABEL_INDEX",
+            owl_dl_tableau::wedge_block_label_index_enabled,
+            true,
+        ),
+        (
             "RUSTDL_WEDGE_NOMINAL_DISJUNCTION_WAIT",
             owl_dl_tableau::wedge_nominal_disjunction_wait_enabled,
             true,

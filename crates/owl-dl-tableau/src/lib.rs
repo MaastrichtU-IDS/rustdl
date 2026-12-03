@@ -7772,6 +7772,17 @@ pub fn wedge_block_witness_enabled() -> bool {
     std::env::var_os("RUSTDL_WEDGE_BLOCK_WITNESS").is_none_or(|v| v != "0")
 }
 
+/// #613 part B (B4) `RUSTDL_WEDGE_BLOCK_LABEL_INDEX` (default ON, `=0` reverts): the
+/// wedge keeps, per class, the nodes that carry it, and a blocking scan over a long
+/// bucket walks only the nodes carrying the blocked node's rarest label (any blocker
+/// carries every label of the blocked node), in the same ascending order as the
+/// bucket. The first candidate that passes is the same node, so even the blocker
+/// choice is unchanged. Debug builds re-run the full scan and assert the same node.
+#[must_use]
+pub fn wedge_block_label_index_enabled() -> bool {
+    std::env::var_os("RUSTDL_WEDGE_BLOCK_LABEL_INDEX").is_none_or(|v| v != "0")
+}
+
 /// #613 part B (B3) `RUSTDL_WEDGE_BLOCK_MEMO` (default ON, `=0` reverts): the wedge
 /// remembers the last node found NOT blocked and answers again without a scan while
 /// no node ordered before it has been written (a blocker and its parent are both

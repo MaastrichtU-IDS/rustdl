@@ -3821,7 +3821,7 @@ impl<'c> HyperEngine<'c> {
                 .flatten()
                 .map(|&i| i as usize)
                 .filter(|&i| i < n_nodes);
-            let via_all = (0..if label_list.is_none() { n_nodes } else { 0 }).into_iter();
+            let via_all = 0..if label_list.is_none() { n_nodes } else { 0 };
             let (mut compares, mut nn_checks, mut nn_refusals) = (0u64, 0u64, 0u64);
             let mut blocker = None;
             for i in via_index.chain(via_all) {
@@ -5729,23 +5729,20 @@ impl<'c> HyperEngine<'c> {
         self.block_memo = None;
         // #613 B4: take the abandoned branch's label-index entries back out (labels
         // only grow along a branch, so each one is absent in the restored state).
-        match saved.label_index_log_len {
-            Some(keep) => {
-                if let Some(ix) = self.label_index.as_mut() {
-                    while self.label_index_log.len() > keep {
-                        let (c, i) = self.label_index_log.pop().expect("len checked");
-                        if let Some(list) = ix.get_mut(&c)
-                            && let Ok(pos) = list.binary_search(&i)
-                        {
-                            list.remove(pos);
-                        }
+        if let Some(keep) = saved.label_index_log_len {
+            if let Some(ix) = self.label_index.as_mut() {
+                while self.label_index_log.len() > keep {
+                    let (c, i) = self.label_index_log.pop().expect("len checked");
+                    if let Some(list) = ix.get_mut(&c)
+                        && let Ok(pos) = list.binary_search(&i)
+                    {
+                        list.remove(pos);
                     }
                 }
             }
-            None => {
-                self.label_index = None;
-                self.label_index_log.clear();
-            }
+        } else {
+            self.label_index = None;
+            self.label_index_log.clear();
         }
         self.representative = saved.representative;
         self.neq = saved.neq;

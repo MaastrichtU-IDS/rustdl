@@ -106,6 +106,13 @@ All notable changes to rustdl are documented here. Format is based on
 - **`--json` names a decision-depth cut (#574).** `instances-expr`, `realize` and `justify` carry `depth_capped`, and `classify` carries `depth_capped_pairs`. Each says that a cut hit the tableau's decision-depth limit, where a larger `RUSTDL_REALIZE_PAIR_TIMEOUT_MS` / `--pair-timeout-ms` or node cap does not help and the deadline-free probe (`=0`) may. Each implies `incomplete`. Additive in schema v1. `instances-expr --json` and `realize --json` now also print the cut warning on stderr, as `justify --json` already did; stdout is still one JSON object.
 
 ### Changed
+- **The wedge's blocking scan walks only the candidates that can block (#613 part B, B4; the same blocker).** `RUSTDL_WEDGE_BLOCK_LABEL_INDEX`, default ON, `=0` reverts.
+  - A per-class index lists the nodes that carry each label. A scan over a parent-role bucket of 32 or more (or, under anywhere blocking, a graph of 32 or more nodes) walks only the nodes carrying the blocked node's rarest label. It applies the bucket scan's checks in the same ascending order, so it returns the same blocker.
+  - The index is built at the first long scan, kept current by `add_label`, and undone on backtracking by a log.
+  - Debug builds use it for every scan and assert that the full scan returns the same node.
+  - On `ore_ont_15108`, blocking compares fall from 295.7M to 5.8M (−98%). Compares per call no longer grow with the graph: about 0.6 at any size, against 26 at 1,000+ nodes without the index.
+  - CPU (one core, 3 interleaved reps, index on vs off): 15108 13.3–14.7 vs 14.7–15.7; `ore_ont_1734` 24.3–25.2 vs 27.5–28.9; `ore_ont_2232` 23.2–24.4 vs 27.7–29.5. Answers are identical.
+  - `RUSTDL_TRACE_BLOCK_STATS=1` prints one line of blocking counters per wedge decide.
 - **The wedge's blocking check is cached (#613 part B, stage 1; verdict-identical).** Three caches, each with its own kill switch (`=0` reverts):
   - `RUSTDL_WEDGE_LAZY_BLOCK_CHECK`: the open-disjunction scan asks whether a node is blocked only when the node has an open disjunction.
   - `RUSTDL_WEDGE_BLOCK_WITNESS`: the node that last blocked a node is re-checked with the scan's own predicate before a full scan.

@@ -5790,8 +5790,10 @@ impl<'c> HyperEngine<'c> {
     /// some node-binding and **none** of whose head disjuncts is
     /// already satisfied there. A clause with a satisfied disjunct is
     /// not a branch point — skipping it avoids redundant branching.
-    /// TAUTOLOGY-SKIP: true iff clause `ci`'s head is exactly a binary complement
-    /// pair `a ⊔ ¬a` (registered in `tautology_pairs`) — a tautology, sound to skip.
+    /// TAUTOLOGY-SKIP (opt-in): true iff clause `ci`'s head is exactly two `Class`
+    /// atoms forming a registered complement pair (`tautology_pairs`). Skipping it is
+    /// NOT complete (#666): for `b ≡ ¬a` the clause is `⊤ → a ∨ b`, the only encoding of
+    /// `¬a ⊑ b`. Reads the head classes only, not their variables or the body.
     fn is_tautology_clause(&self, ci: usize) -> bool {
         let Some(pairs) = &self.tautology_pairs else {
             return false;

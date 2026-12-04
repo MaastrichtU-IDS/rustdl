@@ -5913,7 +5913,8 @@ impl HyperCache {
                 None
             };
         // TAUTOLOGY-SKIP: complement pairs `b ≡ ¬a` from EquivalentClasses(B, ¬A),
-        // so the wedge skips the tautological `a ⊔ ¬a` binary disjunction.
+        // so the wedge skips the binary disjunction `a ⊔ b` (opt-in since #666: it loses
+        // answers, see `tautology_skip_enabled`).
         let tautology_pairs: Option<std::collections::HashSet<(u32, u32)>> =
             if tautology_skip_enabled() {
                 use owl_dl_core::ir::ConceptExpr;

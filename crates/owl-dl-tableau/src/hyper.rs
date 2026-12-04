@@ -887,6 +887,9 @@ pub struct SearchStats {
     /// engine ([`HyperEngine::live_node_labelled_in`]), so the model may not be a
     /// model of the full `KB`.
     pub abox_blind: bool,
+    /// #667 D': the blind model touches an individual with `ABox` facts (set by the
+    /// reasoner alongside `abox_blind`). Only such a model can change on the full `ABox`.
+    pub dprime_relevant: bool,
     /// #137: times the completeness net's re-seed recovered work the
     /// incremental delta drain had left undone. **Nonzero means a rule premise
     /// can arrive without a trigger** — the verdict is still correct (the net
@@ -1410,6 +1413,11 @@ pub struct HyperEngine<'c> {
     /// #667 D': inside `probe_root`, the first node index the probe created. A node
     /// at or past it is never blocked by a node before it.
     probe_floor: Option<usize>,
+    /// #667 D': a deterministic work budget (fixpoint events plus search frames) for
+    /// `saturate_base` and `probe_root`, so their answers do not depend on the clock,
+    /// the thread count or the load. `None` outside them.
+    step_budget: Option<u64>,
+    steps_used: u64,
     /// Lift `horn_fixpoint`'s `max_iters` step cap while a deadline bounds the
     /// drain (see [`Self::with_deadline_bounded_fixpoint`]). Off by default.
     deadline_bounded_fixpoint: bool,
@@ -2416,6 +2424,8 @@ impl<'c> HyperEngine<'c> {
             cow_nodes: crate::hyper_cow_nodes_enabled(),
             probe_base: None,
             probe_floor: None,
+            step_budget: None,
+            steps_used: 0,
             deadline_bounded_fixpoint: false,
             nn_taint_disabled: false,
             snapshot_origin: vec![false],
@@ -2537,6 +2547,8 @@ impl<'c> HyperEngine<'c> {
             cow_nodes: crate::hyper_cow_nodes_enabled(),
             probe_base: None,
             probe_floor: None,
+            step_budget: None,
+            steps_used: 0,
             deadline_bounded_fixpoint: false,
             nn_taint_disabled: false,
             snapshot_origin: vec![false],
@@ -3953,6 +3965,12 @@ impl<'c> HyperEngine<'c> {
             if steps > max_iters && !self.deadline_bounds_fixpoint() {
                 return HyperResult::Stalled;
             }
+            if let Some(b) = self.step_budget {
+                self.steps_used += 1;
+                if self.steps_used > b {
+                    return HyperResult::Stalled;
+                }
+            }
             if steps.is_multiple_of(MERGE_CHURN_STRIDE) && self.merge_churn(churn_base) {
                 self.stats.merge_churn_stops += 1;
                 if std::env::var_os("RUSTDL_TRACE").is_some() {
@@ -4689,14 +4707,17 @@ impl<'c> HyperEngine<'c> {
     /// the deterministic part of every model of the clauses plus the seed: a base that
     /// [`Self::probe_root`] can start each probe from. `Unsat` means the clauses and the
     /// seed are inconsistent; `Stalled` means the base is unusable.
-    pub fn saturate_base(&mut self, deadline: Option<Instant>) -> HyperResult {
-        self.reset_for_decide(0, deadline);
+    pub fn saturate_base(&mut self, step_budget: u64) -> HyperResult {
+        self.reset_for_decide(0, None);
+        self.step_budget = Some(step_budget);
+        self.steps_used = 0;
         if self.incremental_fixpoint {
             self.seed_worklist_from_graph();
         }
         self.in_search = true;
-        let r = self.horn_fixpoint(FIXPOINT_ITERS);
+        let r = self.horn_fixpoint(usize::MAX);
         self.in_search = false;
+        self.step_budget = None;
         if matches!(r, HyperResult::Sat) && self.match_deadline_hit.get() {
             return HyperResult::Stalled;
         }
@@ -4711,7 +4732,7 @@ impl<'c> HyperEngine<'c> {
         &mut self,
         cs: &[ClassId],
         max_depth: usize,
-        deadline: Option<Instant>,
+        step_budget: u64,
     ) -> (HyperResult, Vec<ClassId>) {
         let saved = self.save();
         if std::env::var_os("RUSTDL_DPRIME_SCOPED_NET").is_none_or(|v| v != "0") {
@@ -4722,7 +4743,9 @@ impl<'c> HyperEngine<'c> {
         // starts from them again (`reset_for_decide` would clear them for good).
         let base_blocked = (self.blocked_gen.clone(), self.blocked_gen_mark.clone());
         let base_parked = self.parked.clone();
-        self.reset_for_decide(max_depth, deadline);
+        self.reset_for_decide(max_depth, None);
+        self.step_budget = Some(step_budget);
+        self.steps_used = 0;
         self.blocked_gen.clone_from(&base_blocked.0);
         self.blocked_gen_mark.clone_from(&base_blocked.1);
         self.parked.clone_from(&base_parked);
@@ -4745,6 +4768,7 @@ impl<'c> HyperEngine<'c> {
         };
         self.probe_base = None;
         self.probe_floor = None;
+        self.step_budget = None;
         self.restore(saved);
         self.blocked_gen = base_blocked.0;
         self.blocked_gen_mark = base_blocked.1;
@@ -5218,6 +5242,8 @@ impl<'c> HyperEngine<'c> {
             cow_nodes: crate::hyper_cow_nodes_enabled(),
             probe_base: None,
             probe_floor: None,
+            step_budget: None,
+            steps_used: 0,
             deadline_bounded_fixpoint: false,
             nn_taint_disabled: false,
             snapshot_origin: vec![false; n],
@@ -5376,6 +5402,12 @@ impl<'c> HyperEngine<'c> {
         // a `Stalled` exit below would make the next sibling frame skip both
         // re-seed points with no net ever run on its graph.
         let fresh = std::mem::take(&mut self.leaf_net_fresh);
+        if let Some(b) = self.step_budget {
+            self.steps_used += 1;
+            if self.steps_used > b {
+                return HyperResult::Stalled;
+            }
+        }
         if let Some(dl) = self.deadline
             && Instant::now() >= dl
         {

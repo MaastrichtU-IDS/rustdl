@@ -6784,9 +6784,7 @@ fn subsumes_via_tableau(
                 // threshold. Setting the env var to 0 restores pre-Phase-1
                 // behaviour (trust every NotSubsumed verdict).
                 let threshold = crate::hyper_trust_sat_min_ms();
-                if abox_blind
-                    && (crate::classify_wedge_abox_demote_enabled() || crate::take_dprime_demote())
-                {
+                if abox_blind && crate::classify_wedge_abox_demote_enabled() {
                     // #533: the model touches a nominal while some `ABox` fact did
                     // not apply in it, so it may not be a model of the full
                     // `KB`. Demoted: the main tableau, which seeds the `ABox`,

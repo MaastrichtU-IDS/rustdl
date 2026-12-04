@@ -1,11 +1,12 @@
 //! #669: a merge lost the reverse half (`preds`) of a self-loop, so an inverse role's
 //! `≤1` (inverse functionality) undercounted at the survivor and the wedge answered
-//! "consistent" on inconsistent ABoxes. Negatives first: each positive below is
+//! "consistent" on inconsistent `ABox`es. Negatives first: each positive below is
 //! inconsistent only because inverse functionality must merge `x` into `a`; the
 //! `_sat` controls drop the clash and must stay consistent. Each is checked through
 //! the consistency check (the ABox-seeded wedge) and through `classify`.
 #![allow(clippy::unwrap_used)]
 
+use horned_owl::io::ParserConfiguration;
 use horned_owl::io::ofn::reader::read as read_ofn;
 use horned_owl::model::RcStr;
 use horned_owl::ontology::set::SetOntology;
@@ -19,7 +20,7 @@ fn onto(body: &str) -> SetOntology<RcStr> {
     );
     let (o, _) = read_ofn(
         &mut std::io::Cursor::new(src.into_bytes()),
-        Default::default(),
+        ParserConfiguration::default(),
     )
     .unwrap();
     o

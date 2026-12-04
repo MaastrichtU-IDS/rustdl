@@ -425,7 +425,9 @@ fn p4_an_equality_forced_by_a_range() {
 
 #[test]
 fn p5_an_unsatisfiable_class_the_label_model_hid() {
-    check_blind(
+    // #667 D': flipped from `check_blind`, which pinned the miss's signal. The full-ABox
+    // re-decision now proves `X` unsatisfiable by default, a certified answer.
+    check_certified(
         P_DECLS,
         P_NAMES,
         &format!("{X_TO_A} {P1_FACT} {P5_REST}"),
@@ -478,6 +480,34 @@ fn p6_a_fed_property_assertion_on_an_individual_the_model_lacks() {
 /// (`RUSTDL_CLASSIFY_NOMINAL_OPA=1`), with nothing left to report. Oracles: `HermiT`
 /// and Konclude agree (`~/rustdl/sweeps/bugfix/609/oracle/q*.ofn`,
 /// `~/rustdl/sweeps/bugfix/609/fable/v{04,11n,26}*.ofn`).
+/// #667 D': the miss is now found by default and certified (a D' `Unsat` on the full
+/// `ABox`), so the signal is cleared. Flipped from `check_blind`, whose default-run
+/// assertion pinned the miss's signal. The demotion arm still gives the oracles' closure.
+fn check_certified(decls: &str, names: &[&str], body: &str, oracle: &[(&str, &str)]) {
+    let want = pairs(oracle);
+    let off = run(decls, body, &[]);
+    assert_eq!(closure(&off, names), want, "found by default\n{body}");
+    let s = off.stats();
+    assert!(
+        !s.wedge_abox_blind,
+        "a certified answer is not reported as blind: {s:?}\n{body}"
+    );
+    let on = run(decls, body, &[(DEMOTE, "1")]);
+    assert_eq!(closure(&on, names), want, "with the demotion\n{body}");
+}
+
+/// #667 D': `check_609` for a #609 positive the full-`ABox` re-decision now certifies.
+/// The demotion count is not asserted: a certified class is not blind, so nothing is
+/// demoted.
+fn check_609_certified(body: &str, oracle: &[(&str, &str)], fed: bool) {
+    check_certified(P_DECLS, P_NAMES, body, oracle);
+    if !fed {
+        return;
+    }
+    let fed = run(P_DECLS, body, &[(OPA, "1")]);
+    assert_eq!(closure(&fed, P_NAMES), pairs(oracle), "fed\n{body}");
+}
+
 fn check_609(body: &str, oracle: &[(&str, &str)], fed: bool) {
     check_blind(P_DECLS, P_NAMES, body, oracle);
     let on = run(P_DECLS, body, &[(DEMOTE, "1")]);
@@ -497,12 +527,14 @@ fn check_609(body: &str, oracle: &[(&str, &str)], fed: bool) {
 
 #[test]
 fn q1_a_range_types_the_nominal_the_class_negates() {
-    check_609(Q1, &[("X", "Nothing")], true);
+    // #667 D': flipped from `check_609` (its `check_blind` pinned the miss's signal).
+    check_609_certified(Q1, &[("X", "Nothing")], true);
 }
 
 #[test]
 fn q2_a_domain_types_the_nominal_the_class_negates() {
-    check_609(Q2, &[("X", "Nothing")], true);
+    // #667 D': flipped from `check_609` (its `check_blind` pinned the miss's signal).
+    check_609_certified(Q2, &[("X", "Nothing")], true);
 }
 
 #[test]
@@ -512,7 +544,8 @@ fn q3_a_disjunctive_range_types_a_has_value_filler() {
 
 #[test]
 fn q4_a_negative_assertion_contradicts_the_class() {
-    check_609(Q4, &[("X", "Nothing")], false);
+    // #667 D': flipped from `check_609` (its `check_blind` pinned the miss's signal).
+    check_609_certified(Q4, &[("X", "Nothing")], false);
 }
 
 /// The deferral guard: `a_fully_fed_abox_raises_nothing`'s input plus a `TBox` axiom

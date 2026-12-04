@@ -5285,6 +5285,306 @@ fn nominal_reach(
 /// exactly the assertion it encodes, which is the encoding the consistency cache
 /// uses; the classify wedge is built `with_nominals` like it
 /// (`classify_wedge_nominals_enabled`).
+/// #667 D' prototype: process-wide counters, printed on `RUSTDL_DPRIME_STATS`.
+/// [built, too_big, base_sat, base_bad, probes, pair_subsumed, pair_refuted,
+///  gated_out, probe_sat, probe_unsat, probe_stalled]
+pub static DPRIME_COUNTERS: [std::sync::atomic::AtomicU64; 11] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 11];
+
+fn dprime_bump(i: usize) {
+    DPRIME_COUNTERS[i].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// `RUSTDL_CLASSIFY_DPRIME` (#667 D', prototype default ON, `=0` disables).
+pub(crate) fn classify_dprime_enabled() -> bool {
+    std::env::var_os("RUSTDL_CLASSIFY_DPRIME").is_none_or(|v| v != "0")
+}
+
+fn env_u64(key: &str, default: u64) -> u64 {
+    std::env::var(key)
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(default)
+}
+
+/// #667 D' prototype: the inputs for the full-`ABox` base, kept by a classify
+/// `HyperCache` whose wedge can be blind; the base itself is built on the first blind
+/// model that touches an individual with facts (`DPrime::get`), and freed with the cache.
+struct DPrime {
+    input: InternalOntology,
+    built: std::sync::OnceLock<Option<DPrimeSrc>>,
+}
+
+/// The built base: a `ConsistencyCache` of the whole KB plus `N_d ∧ d → ⊥` markers. Owned
+/// through a raw pointer because the per-thread engines borrow its clauses; freed in
+/// `Drop` once every engine built on it has been evicted (else leaked, never freed early).
+struct DPrimeSrc {
+    cache: &'static ConsistencyCache,
+    raw: *mut ConsistencyCache,
+    id: u64,
+    marker_base: u32,
+    live_engines: std::sync::atomic::AtomicUsize,
+    /// Per individual, from the saturated base: its labels and whether its node is linked
+    /// (an edge, a predecessor or a merge). `None` when the base is unusable.
+    summary: std::sync::OnceLock<Option<Vec<(Vec<owl_dl_core::ir::ClassId>, bool)>>>,
+    /// Per individual: it is in a negative property assertion. That fact is a clause
+    /// the saturated base does not show as a label or edge, so the summary alone
+    /// cannot see it.
+    in_negative: Vec<bool>,
+}
+
+// SAFETY (prototype): `raw` is only freed in `Drop`, after the engines that borrow it are
+// gone; the cache itself is immutable once built.
+#[allow(unsafe_code)]
+unsafe impl Send for DPrimeSrc {}
+#[allow(unsafe_code)]
+unsafe impl Sync for DPrimeSrc {}
+
+thread_local! {
+    /// Per thread: `(DPrimeSrc id, base engine or None when the base is unusable)`.
+    static DPRIME_ENGINES: std::cell::RefCell<
+        Vec<(u64, Option<owl_dl_tableau::hyper::HyperEngine<'static>>)>,
+    > = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+static DPRIME_NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+impl DPrime {
+    /// `None` when off or with no individual.
+    fn new(internal: &InternalOntology) -> Option<Self> {
+        if !classify_dprime_enabled() || internal.vocabulary.num_individuals() == 0 {
+            return None;
+        }
+        Some(Self {
+            input: internal.clone(),
+            built: std::sync::OnceLock::new(),
+        })
+    }
+
+    fn get(&self) -> Option<&DPrimeSrc> {
+        self.built
+            .get_or_init(|| DPrimeSrc::build(&self.input))
+            .as_ref()
+    }
+}
+
+impl DPrimeSrc {
+    fn build(internal: &InternalOntology) -> Option<Self> {
+        let cap = env_u64("RUSTDL_DPRIME_MAX_INDIVIDUALS", 20_000);
+        if internal.vocabulary.num_individuals() as u64 > cap {
+            dprime_bump(1);
+            return None;
+        }
+        let mut cache = ConsistencyCache::build(internal);
+        let max_id = cache
+            .clauses
+            .iter()
+            .flat_map(|c| c.body.iter().chain(c.head.iter()))
+            .filter_map(|a| match *a {
+                owl_dl_core::clause::Atom::Class(c, _)
+                | owl_dl_core::clause::Atom::Exists(_, c, _) => Some(c.index()),
+                owl_dl_core::clause::Atom::AtMost(_, Some(c), _, _)
+                | owl_dl_core::clause::Atom::AtLeast(_, Some(c), _, _) => Some(c.index()),
+                _ => None,
+            })
+            .max()
+            .unwrap_or(0)
+            .max(cache.num_classes + cache.num_individuals);
+        let marker_base = max_id + 1;
+        for d in 0..cache.num_classes {
+            use owl_dl_core::clause::{Atom, DlClause, X};
+            use owl_dl_core::ir::ClassId;
+            cache.clauses.push(DlClause {
+                body: vec![
+                    Atom::Class(ClassId::new(marker_base + d), X),
+                    Atom::Class(ClassId::new(d), X),
+                ],
+                head: vec![],
+            });
+        }
+        let mut in_negative = vec![false; internal.vocabulary.num_individuals()];
+        for ax in &internal.axioms {
+            if let owl_dl_core::ontology::Axiom::NegativeObjectPropertyAssertion {
+                subject,
+                object,
+                ..
+            } = ax
+            {
+                for i in [subject, object] {
+                    if let Some(b) = in_negative.get_mut(i.index() as usize) {
+                        *b = true;
+                    }
+                }
+            }
+        }
+        dprime_bump(0);
+        let raw = Box::into_raw(Box::new(cache));
+        #[allow(unsafe_code)]
+        // SAFETY: `raw` comes from `Box::into_raw` and is freed only in `Drop`.
+        let cache: &'static ConsistencyCache = unsafe { &*raw };
+        Some(Self {
+            cache,
+            raw,
+            id: DPRIME_NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            marker_base,
+            live_engines: std::sync::atomic::AtomicUsize::new(0),
+            summary: std::sync::OnceLock::new(),
+            in_negative,
+        })
+    }
+
+    /// Decide a root labelled `cs` on this thread's saturated base, within a fixed work
+    /// budget (`RUSTDL_DPRIME_PROBE_STEPS`, default 2000; the base gets
+    /// `RUSTDL_DPRIME_BASE_STEPS`, default 2000000). No clock is read, so the verdict does
+    /// not depend on threads or load. `None` when the base is unusable.
+    fn probe(
+        &self,
+        cs: &[owl_dl_core::ir::ClassId],
+    ) -> Option<(
+        owl_dl_tableau::hyper::HyperResult,
+        Vec<owl_dl_core::ir::ClassId>,
+    )> {
+        use owl_dl_tableau::hyper::HyperResult;
+        let steps = env_u64("RUSTDL_DPRIME_PROBE_STEPS", 2_000);
+        DPRIME_ENGINES.with(|cell| {
+            let mut v = cell.borrow_mut();
+            let pos = self.ensure_base(&mut v);
+            let engine = v[pos].1.as_mut()?;
+            dprime_bump(4);
+            let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                engine.probe_root(cs, HYPER_WEDGE_DEPTH, steps)
+            }));
+            let (r, labels) = match out {
+                Ok(x) => x,
+                Err(e) => {
+                    v[pos].1 = None;
+                    self.live_engines
+                        .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+                    std::panic::resume_unwind(e);
+                }
+            };
+            dprime_bump(match r {
+                HyperResult::Sat => 8,
+                HyperResult::Unsat => 9,
+                HyperResult::Stalled => 10,
+            });
+            let limit = self.cache.num_classes + self.cache.num_individuals;
+            let labels = labels.into_iter().filter(|l| l.index() < limit).collect();
+            Some((r, labels))
+        })
+    }
+
+    /// This thread's saturated base engine (its index in the thread-local list).
+    fn ensure_base(
+        &self,
+        v: &mut Vec<(u64, Option<owl_dl_tableau::hyper::HyperEngine<'static>>)>,
+    ) -> usize {
+        use owl_dl_tableau::hyper::HyperResult;
+        if let Some(p) = v.iter().position(|(id, _)| *id == self.id) {
+            return p;
+        }
+        let mut e = self.cache.build_seeded_engine();
+        let base = e.saturate_base(env_u64("RUSTDL_DPRIME_BASE_STEPS", 2_000_000));
+        let ok = base == HyperResult::Sat;
+        dprime_bump(if ok { 2 } else { 3 });
+        if ok {
+            self.live_engines
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+        v.push((self.id, ok.then_some(e)));
+        v.len() - 1
+    }
+
+    /// Per-individual base summary (built from this thread's base on first use).
+    fn summary(&self) -> Option<&Vec<(Vec<owl_dl_core::ir::ClassId>, bool)>> {
+        self.summary
+            .get_or_init(|| {
+                DPRIME_ENGINES.with(|cell| {
+                    let mut v = cell.borrow_mut();
+                    let pos = self.ensure_base(&mut v);
+                    let e = v[pos].1.as_ref()?;
+                    // Only named classes and nominals mean the same in both
+                    // clausifications; this one's auxiliaries are dropped.
+                    let limit = self.cache.num_classes + self.cache.num_individuals;
+                    Some(
+                        (0..self.cache.num_individuals)
+                            .map(|i| {
+                                let (mut l, linked) = e.individual_summary(i);
+                                l.retain(|c| c.index() < limit);
+                                (l, linked)
+                            })
+                            .collect(),
+                    )
+                })
+            })
+            .as_ref()
+    }
+
+    /// Whether the full `ABox` can change a blind model: some individual it touches is
+    /// linked in the base (an edge, predecessor or merge) or has a base label the model's
+    /// node for it lacks. Otherwise every touched individual's full-`ABox` node is already
+    /// contained in the model, and re-deciding cannot add anything. Never changes an
+    /// answer by itself: skipping leaves today's signalled verdict.
+    fn relevant(
+        &self,
+        engine: &owl_dl_tableau::hyper::HyperEngine<'_>,
+        start: u32,
+        count: u32,
+    ) -> bool {
+        let Some(summary) = self.summary() else {
+            return false;
+        };
+        engine.live_labels_in(start, count).iter().any(|&id| {
+            let Some((base_labels, linked)) =
+                id.checked_sub(start).and_then(|i| summary.get(i as usize))
+            else {
+                return true;
+            };
+            if *linked
+                || self
+                    .in_negative
+                    .get((id - start) as usize)
+                    .copied()
+                    .unwrap_or(true)
+            {
+                return true;
+            }
+            let model = engine
+                .labels_of_live_node_with(owl_dl_core::ir::ClassId::new(id))
+                .unwrap_or_default();
+            base_labels.iter().any(|l| model.binary_search(l).is_err())
+        })
+    }
+
+    fn evict_here(id: u64) -> usize {
+        DPRIME_ENGINES.with(|cell| {
+            let mut v = cell.borrow_mut();
+            let before = v.iter().filter(|(i, e)| *i == id && e.is_some()).count();
+            v.retain(|(i, _)| *i != id);
+            before
+        })
+    }
+}
+
+impl Drop for DPrimeSrc {
+    fn drop(&mut self) {
+        let id = self.id;
+        let mut freed = Self::evict_here(id);
+        // Classify runs its probes on the global rayon pool: evict there too.
+        let counts = rayon::broadcast(|_| Self::evict_here(id));
+        freed += counts.iter().sum::<usize>();
+        let live = self.live_engines.load(std::sync::atomic::Ordering::SeqCst);
+        if freed >= live {
+            #[allow(unsafe_code)]
+            // SAFETY: every engine borrowing the cache has been dropped (counted above).
+            unsafe {
+                drop(Box::from_raw(self.raw));
+            }
+        }
+        // Otherwise an engine on some other thread may still borrow it: leak.
+    }
+}
+
 fn push_nominal_abox_axioms(
     internal: &mut InternalOntology,
     same: bool,
@@ -5444,6 +5744,9 @@ pub(crate) struct HyperCache {
     /// per-pair `NotSubsumed` to the main tableau) with the demotion flag on.
     /// Read into `ClassificationStats::wedge_abox_demoted`.
     abox_demoted: std::sync::atomic::AtomicU64,
+    /// #667 D' prototype: set only for classify (`with_dprime`); the full-`ABox` base is
+    /// built lazily on the first relevant blind model.
+    dprime: Option<DPrime>,
     /// #608: the nominal class of each individual of [`wedge_unaccounted_individuals`],
     /// seeded as its own node in every engine ([`classify_tbox_individuals_enabled`]).
     /// Empty when the flag is off or `nominal_range` is `None`: with no nominal in a
@@ -5660,6 +5963,27 @@ impl HyperCache {
     /// node carries a nominal AND either some `ABox` fact was not given to this wedge or
     /// some individual whose facts were given is on no live node. See
     /// [`Self::abox_blind_ids`] for why each part is needed.
+    /// #667 D': classify's wedge re-decides relevant blind models on the full `ABox`.
+    #[must_use]
+    pub(crate) fn with_dprime(mut self, internal: &InternalOntology) -> Self {
+        if self.abox_blind_ids.is_some() {
+            self.dprime = DPrime::new(internal);
+        }
+        self
+    }
+
+    /// #667 D': the D' base to re-decide a blind model on, if it touches an individual
+    /// with facts (else the full `ABox` cannot change it).
+    fn dprime_for(&self, engine: &owl_dl_tableau::hyper::HyperEngine<'_>) -> Option<&DPrimeSrc> {
+        let src = self.dprime.as_ref()?.get()?;
+        let (start, count) = self.abox_blind_ids?;
+        if !src.relevant(engine, start, count) {
+            dprime_bump(7);
+            return None;
+        }
+        Some(src)
+    }
+
     fn sat_is_abox_blind(&self, engine: &owl_dl_tableau::hyper::HyperEngine<'_>) -> bool {
         let Some((start, count)) = self.abox_blind_ids else {
             return false;
@@ -6085,6 +6409,7 @@ impl HyperCache {
             abox_fed_ids,
             abox_blind_models: std::sync::atomic::AtomicU64::new(0),
             abox_demoted: std::sync::atomic::AtomicU64::new(0),
+            dprime: None,
             tbox_seed_nominals,
             unseeded_individuals,
             layer_a,
@@ -6188,6 +6513,21 @@ impl HyperCache {
             HyperResult::Stalled if stats.diverged => HyperVerdict::UnknownDiverged,
             HyperResult::Stalled => HyperVerdict::Unknown,
         };
+        // #667 D': a relevant blind `NotSubsumed` is re-decided on the full-`ABox` base
+        // with `{sub, ¬sup}`. Only an `Unsat` (certified: the base is a consequence of the
+        // KB, disconnected from the root) changes the answer; anything else leaves today's
+        // trusted, signalled `NotSubsumed`.
+        if verdict == HyperVerdict::NotSubsumed
+            && stats.dprime_relevant
+            && let Some(dp) = self.dprime.as_ref().and_then(DPrime::get)
+        {
+            let marker = owl_dl_core::ir::ClassId::new(dp.marker_base + sup.index());
+            if let Some((HyperResult::Unsat, _)) = dp.probe(&[sub, marker]) {
+                dprime_bump(5);
+                return (HyperVerdict::Subsumed, false);
+            }
+            dprime_bump(6);
+        }
         (verdict, stats.abox_blind)
     }
 
@@ -6531,6 +6871,7 @@ impl HyperCache {
         let mut stats = engine.stats();
         stats.abox_blind =
             result == owl_dl_tableau::hyper::HyperResult::Sat && self.sat_is_abox_blind(&engine);
+        stats.dprime_relevant = stats.abox_blind && self.dprime_for(&engine).is_some();
         (result, stats)
     }
 
@@ -6813,10 +7154,31 @@ impl HyperCache {
                         } else {
                             Vec::new()
                         };
+                        let abox_blind = self.sat_is_abox_blind(&engine);
+                        if abox_blind && let Some(dp) = self.dprime_for(&engine) {
+                            match dp.probe(&[c]) {
+                                Some((HyperResult::Unsat, _)) => return LabelOracle::Unsat,
+                                Some((HyperResult::Sat, labels)) => {
+                                    // Not certified: the union only widens the
+                                    // candidates (fewer prunes), and the model stays
+                                    // reported as blind.
+                                    let mut all: Vec<_> = v.iter().copied().collect();
+                                    all.extend(labels);
+                                    all.sort_unstable();
+                                    all.dedup();
+                                    return LabelOracle::Sat {
+                                        labels: all.into_iter().collect(),
+                                        derived_sups,
+                                        abox_blind: true,
+                                    };
+                                }
+                                _ => {}
+                            }
+                        }
                         LabelOracle::Sat {
                             labels: v.into_iter().collect(),
                             derived_sups,
-                            abox_blind: self.sat_is_abox_blind(&engine),
+                            abox_blind,
                         }
                     })
             }
@@ -12871,7 +13233,8 @@ impl PreparedOntology {
         if expired() {
             return Ok(None);
         }
-        let hyper = (wedges && hyper_wedge_enabled()).then(|| HyperCache::build(&internal));
+        let hyper = (wedges && hyper_wedge_enabled())
+            .then(|| HyperCache::build(&internal).with_dprime(&internal));
         if expired() {
             return Ok(None);
         }
@@ -20916,6 +21279,12 @@ mod internal_flag_defaults {
                 "RUSTDL_TAUTOLOGY_SKIP",
                 super::tautology_skip_enabled,
                 false,
+            ),
+            // #667 D' (prototype): ON.
+            (
+                "RUSTDL_CLASSIFY_DPRIME",
+                super::classify_dprime_enabled,
+                true,
             ),
         ]
     }

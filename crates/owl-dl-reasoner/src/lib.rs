@@ -5298,6 +5298,12 @@ struct DPrimeSrc {
     id: u64,
     /// `N_d` is `marker_base + d`.
     marker_base: u32,
+    /// Circuit breaker: probes run, probes stalled, and whether D' gave up on this
+    /// classify (most probes stalling). A stalled or skipped probe leaves the blind
+    /// model trusted and signalled, as before D'.
+    runs: std::sync::atomic::AtomicU64,
+    stalls: std::sync::atomic::AtomicU64,
+    off: std::sync::atomic::AtomicBool,
 }
 
 thread_local! {
@@ -5388,6 +5394,9 @@ impl DPrimeSrc {
             residual_blind,
             id: DPRIME_NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             marker_base,
+            runs: std::sync::atomic::AtomicU64::new(0),
+            stalls: std::sync::atomic::AtomicU64::new(0),
+            off: std::sync::atomic::AtomicBool::new(false),
         })
     }
 
@@ -5402,13 +5411,33 @@ impl DPrimeSrc {
         Vec<owl_dl_core::ir::ClassId>,
     )> {
         use owl_dl_tableau::hyper::HyperResult;
+        use std::sync::atomic::Ordering::Relaxed;
+        if self.off.load(Relaxed) {
+            return None;
+        }
+        // Each probe gets its own short budget (`RUSTDL_DPRIME_PROBE_MS`, default 100),
+        // so a hard base costs a bounded amount per blind model.
+        let ms: u64 = std::env::var("RUSTDL_DPRIME_PROBE_MS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(100);
+        let own = std::time::Instant::now() + std::time::Duration::from_millis(ms);
+        let deadline = Some(deadline.map_or(own, |d| d.min(own)));
         DPRIME_ENGINES.with(|cell| {
             let mut v = cell.borrow_mut();
             let pos = if let Some(p) = v.iter().position(|(id, _)| *id == self.id) {
                 p
             } else {
                 let mut e = self.cache.build_seeded_engine();
-                let base = e.saturate_base(None);
+                // The base gets its own budget (`RUSTDL_DPRIME_BASE_MS`, default 2000):
+                // past it D' is unusable here and blind models stay signalled.
+                let base_ms: u64 = std::env::var("RUSTDL_DPRIME_BASE_MS")
+                    .ok()
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(2000);
+                let base = e.saturate_base(Some(
+                    std::time::Instant::now() + std::time::Duration::from_millis(base_ms),
+                ));
                 let ok = base == HyperResult::Sat;
                 self.bump(if ok { 2 } else { 3 });
                 v.push((self.id, ok.then_some(e)));
@@ -5422,6 +5451,13 @@ impl DPrimeSrc {
                 HyperResult::Unsat => 9,
                 HyperResult::Stalled => 10,
             });
+            let runs = self.runs.fetch_add(1, Relaxed) + 1;
+            if r == HyperResult::Stalled {
+                let stalls = self.stalls.fetch_add(1, Relaxed) + 1;
+                if stalls >= 16 && stalls * 2 > runs {
+                    self.off.store(true, Relaxed);
+                }
+            }
             // Keep the named classes and nominals only: higher ids are this
             // clausification's own auxiliaries, which mean nothing to classify.
             let limit = self.cache.num_classes + self.cache.num_individuals;

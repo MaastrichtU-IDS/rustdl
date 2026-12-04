@@ -271,7 +271,7 @@ fn g1_out_edge_half_with_the_absorption_gates_off() {
         "RUSTDL_INVERSE_FUNC_MERGE",
         "RUSTDL_HYPER_INCREMENTAL_FIXPOINT",
     ];
-    let prior: Vec<_> = keys.iter().map(|k| std::env::var_os(k)).collect();
+    let prior: Vec<_> = keys.iter().map(std::env::var_os).collect();
     // SAFETY: every test in this binary holds ENV_LOCK while it reads or writes these.
     unsafe {
         for k in keys {

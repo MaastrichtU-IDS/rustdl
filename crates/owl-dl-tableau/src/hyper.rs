@@ -4689,7 +4689,7 @@ impl<'c> HyperEngine<'c> {
     /// entailed, so a `Sat` here is a completion of the clauses, the seed and `x : c`.
     pub fn probe_root(
         &mut self,
-        c: ClassId,
+        cs: &[ClassId],
         max_depth: usize,
         deadline: Option<Instant>,
     ) -> (HyperResult, Vec<ClassId>) {
@@ -4699,7 +4699,9 @@ impl<'c> HyperEngine<'c> {
         }
         self.reset_for_decide(max_depth, deadline);
         let root = self.new_node();
-        self.add_label(root, c, DepSet::EMPTY);
+        for &c in cs {
+            self.add_label(root, c, DepSet::EMPTY);
+        }
         self.in_search = true;
         let verdict = self.solve(max_depth);
         self.in_search = false;

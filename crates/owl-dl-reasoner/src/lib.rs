@@ -5296,6 +5296,8 @@ struct DPrimeSrc {
     cache: &'static ConsistencyCache,
     residual_blind: bool,
     id: u64,
+    /// `N_d` is `marker_base + d`.
+    marker_base: u32,
 }
 
 thread_local! {
@@ -5342,8 +5344,37 @@ impl DPrimeSrc {
             DPRIME_COUNTERS[1].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             return None;
         }
-        let cache = ConsistencyCache::build(internal);
+        let mut cache = ConsistencyCache::build(internal);
         let (refused, deferred) = cache.weaker_kb_gaps();
+        // `¬d` markers for the pair probe: `N_d(x) ∧ d(x) → ⊥`, with `N_d` fresh ids
+        // above every id the clauses use. A root labelled `{sub, N_sup}` is then
+        // `sub ⊓ ¬sup` on the full KB.
+        let max_id = cache
+            .clauses
+            .iter()
+            .flat_map(|c| c.body.iter().chain(c.head.iter()))
+            .filter_map(|a| match *a {
+                owl_dl_core::clause::Atom::Class(c, _) => Some(c.index()),
+                owl_dl_core::clause::Atom::Exists(_, c, _) => Some(c.index()),
+                owl_dl_core::clause::Atom::AtMost(_, Some(c), _, _)
+                | owl_dl_core::clause::Atom::AtLeast(_, Some(c), _, _) => Some(c.index()),
+                _ => None,
+            })
+            .max()
+            .unwrap_or(0)
+            .max(cache.num_classes + cache.num_individuals);
+        let marker_base = max_id + 1;
+        for d in 0..cache.num_classes {
+            use owl_dl_core::clause::{Atom, DlClause, X};
+            use owl_dl_core::ir::ClassId;
+            cache.clauses.push(DlClause {
+                body: vec![
+                    Atom::Class(ClassId::new(marker_base + d), X),
+                    Atom::Class(ClassId::new(d), X),
+                ],
+                head: vec![],
+            });
+        }
         let npa = internal.axioms.iter().any(|ax| {
             matches!(
                 ax,
@@ -5356,6 +5387,7 @@ impl DPrimeSrc {
             cache: Box::leak(Box::new(cache)),
             residual_blind,
             id: DPRIME_NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            marker_base,
         })
     }
 
@@ -5363,7 +5395,7 @@ impl DPrimeSrc {
     /// base is unusable (its Horn saturation stalled or clashed).
     fn probe(
         &self,
-        c: owl_dl_core::ir::ClassId,
+        cs: &[owl_dl_core::ir::ClassId],
         deadline: Option<std::time::Instant>,
     ) -> Option<(
         owl_dl_tableau::hyper::HyperResult,
@@ -5384,7 +5416,7 @@ impl DPrimeSrc {
             };
             let engine = v[pos].1.as_mut()?;
             self.bump(4);
-            let (r, labels) = engine.probe_root(c, HYPER_WEDGE_DEPTH, deadline);
+            let (r, labels) = engine.probe_root(cs, HYPER_WEDGE_DEPTH, deadline);
             self.bump(match r {
                 HyperResult::Sat => 8,
                 HyperResult::Unsat => 9,
@@ -6317,7 +6349,8 @@ impl HyperCache {
             && stats.abox_blind
             && let Some(dp) = &self.dprime
         {
-            match dp.probe(sub, deadline) {
+            let marker = owl_dl_core::ir::ClassId::new(dp.marker_base + sup.index());
+            match dp.probe(&[sub, marker], deadline) {
                 Some((HyperResult::Unsat, _)) => {
                     dp.bump(5);
                     return (HyperVerdict::Subsumed, false);
@@ -6331,13 +6364,11 @@ impl HyperCache {
                     }
                     return (HyperVerdict::NotSubsumed, false);
                 }
-                Some(_) => {
-                    // Not refuted on the full ABox (`sup` in the completion, or a
-                    // stall): the pair goes to the tableau.
+                _ => {
+                    // A stall (or no usable base): keep today's trusted, signalled
+                    // `NotSubsumed` rather than overrun the pair budget on the tableau.
                     dp.bump(7);
-                    DPRIME_DEMOTE.with(|c| c.set(true));
                 }
-                None => {}
             }
         }
         (verdict, stats.abox_blind)
@@ -6967,7 +6998,7 @@ impl HyperCache {
                         };
                         let abox_blind = self.sat_is_abox_blind(&engine);
                         if abox_blind && let Some(dp) = &self.dprime {
-                            match dp.probe(c, deadline) {
+                            match dp.probe(&[c], deadline) {
                                 Some((HyperResult::Unsat, _)) => return LabelOracle::Unsat,
                                 Some((HyperResult::Sat, labels)) => {
                                     return LabelOracle::Sat {

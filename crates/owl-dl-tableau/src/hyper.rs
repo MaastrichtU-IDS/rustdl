@@ -8973,6 +8973,34 @@ mod tests {
         );
     }
 
+    /// #669: the reverse half of an edge copied by a merge goes on the target's
+    /// representative. Out of the in-edge absorption's reach (both of its gates off),
+    /// only the out-edge copy can give the survivor its self-loop's `preds` entry; a
+    /// raw write put it on the merged-away node, and an inverse role then missed the
+    /// survivor as its own neighbour.
+    #[test]
+    fn a_merged_self_loop_is_its_own_inverse_neighbour() {
+        let r = Role::Named(RoleId::new(0));
+        let clauses: Vec<DlClause> = Vec::new();
+        let mut eng = HyperEngine::new(&clauses, cls(0));
+        eng.inverse_func_merge = false;
+        eng.incremental_fixpoint = false;
+        let a = eng.new_node();
+        let b = eng.new_node();
+        // b —r→ b
+        eng.nodes[b.index()].edges.push((r, b));
+        eng.nodes[b.index()].preds.push((r, b));
+        assert!(
+            !eng.merge_with_cause(a, b, DepSet::EMPTY),
+            "merge must not clash"
+        );
+        assert!(
+            eng.nodes[a.index()].preds.contains(&(r, a)),
+            "the survivor carries the self-loop's reverse half: {:?}",
+            eng.nodes[a.index()].preds
+        );
+    }
+
     /// Positive canary for the branch-free `∃`-composition back-fold: build the
     /// funcmerge-shaped `sat` graph — root `x : Eminence`, `x —g→ w`, `x —g→ u`,
     /// `u : TibialPlateau`, `Functional(g)` on `x` — so the deterministic `≤1`

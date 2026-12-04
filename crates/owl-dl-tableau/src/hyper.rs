@@ -6729,7 +6729,16 @@ impl<'c> HyperEngine<'c> {
         }
         for (r, t) in self.nodes[s_j.index()].edges.clone() {
             self.nodes[s_i.index()].edges.push((r, t));
-            self.nodes[t.index()].preds.push((r, s_i));
+            // #669: the reverse half goes on the target's REPRESENTATIVE. Written on
+            // `t` itself it landed on a dead node whenever `t` was merged away, and
+            // always for a self-loop on `s_j` (`t == s_j`, just merged into `s_i`), so
+            // the survivor lost the `preds` entry that `distinct_role_succ` counts for
+            // an inverse role: `r(a,a)` plus `r(x,a)` with inverse-functional `r` never
+            // merged `x` into `a`.
+            let rt = self.resolve(t);
+            if !self.nodes[rt.index()].preds.contains(&(r, s_i)) {
+                self.nodes[rt.index()].preds.push((r, s_i));
+            }
             self.worklist.push(Event::Edge(s_i, r, t));
         }
         // Absorb `s_j`'s INCOMING edges too (review round 1): the out-edge copy
@@ -6760,9 +6769,8 @@ impl<'c> HyperEngine<'c> {
         if self.inverse_func_merge || self.incremental_fixpoint {
             for (r, p) in self.nodes[s_j.index()].preds.clone() {
                 let rp = self.resolve(p);
-                if rp == s_i {
-                    continue;
-                }
+                // #669: an edge `s_i → s_j` is now the self-loop `s_i → s_i`, whose
+                // reverse half the survivor must carry too (it used to be skipped).
                 if !self.nodes[s_i.index()].preds.contains(&(r, rp)) {
                     self.nodes[s_i.index()].preds.push((r, rp));
                 }
@@ -8962,6 +8970,34 @@ mod tests {
             eng.nodes[eng.resolve(p).index()].has(f),
             "a label on the survivor must back-propagate to the folded node's \
              predecessor P (needs the merge's preds-copy)"
+        );
+    }
+
+    /// #669: the reverse half of an edge copied by a merge goes on the target's
+    /// representative. Out of the in-edge absorption's reach (both of its gates off),
+    /// only the out-edge copy can give the survivor its self-loop's `preds` entry; a
+    /// raw write put it on the merged-away node, and an inverse role then missed the
+    /// survivor as its own neighbour.
+    #[test]
+    fn a_merged_self_loop_is_its_own_inverse_neighbour() {
+        let r = Role::Named(RoleId::new(0));
+        let clauses: Vec<DlClause> = Vec::new();
+        let mut eng = HyperEngine::new(&clauses, cls(0));
+        eng.inverse_func_merge = false;
+        eng.incremental_fixpoint = false;
+        let a = eng.new_node();
+        let b = eng.new_node();
+        // b —r→ b
+        eng.nodes[b.index()].edges.push((r, b));
+        eng.nodes[b.index()].preds.push((r, b));
+        assert!(
+            !eng.merge_with_cause(a, b, DepSet::EMPTY),
+            "merge must not clash"
+        );
+        assert!(
+            eng.nodes[a.index()].preds.contains(&(r, a)),
+            "the survivor carries the self-loop's reverse half: {:?}",
+            eng.nodes[a.index()].preds
         );
     }
 

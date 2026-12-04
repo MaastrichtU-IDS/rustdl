@@ -1368,12 +1368,13 @@ pub struct HyperEngine<'c> {
     /// viable-first rank only when the best candidate so far is at its own node (or
     /// there is none yet); otherwise it ranks by live disjuncts. Order only.
     mrv_gen_local: bool,
-    /// TAUTOLOGY-SKIP (`RUSTDL_TAUTOLOGY_SKIP`, default OFF): unordered `(a,b)` index
-    /// pairs of a complement pair `b ≡ ¬a` (mutually exhaustive). `find_open_disjunction`
-    /// skips a binary disjunction whose two `Class` disjuncts are such a pair — it is a
-    /// tautology `a ⊔ ¬a`, vacuously satisfied, so not branching it is sound (FP=0:
-    /// removes an obligation; MISSED=0: an OPEN such disjunction means the polarity is
-    /// unconstrained, so any model extends to satisfy it). See the tautology-skip design.
+    /// TAUTOLOGY-SKIP (`RUSTDL_TAUTOLOGY_SKIP`, default OFF since #666, `=1` enables in
+    /// the reasoner): unordered `(a,b)` index pairs of a complement pair `b ≡ ¬a`.
+    /// `find_open_disjunction` skips a binary disjunction whose two `Class` disjuncts are
+    /// such a pair. Never a false positive (it removes an obligation), but NOT complete:
+    /// for `b ≡ ¬a` the skipped clause is `⊤ → a ∨ b`, the only encoding of `¬a ⊑ b`, and a
+    /// model with neither label is not a model when both disjuncts have consequences
+    /// (#666). The match reads the head classes only, not their variables or the body.
     tautology_pairs: Option<std::collections::HashSet<(u32, u32)>>,
     /// HF2-double-blocking performance index: nodes partitioned by
     /// `parent_role`. Skipping incompatible candidates without scanning
@@ -5789,8 +5790,10 @@ impl<'c> HyperEngine<'c> {
     /// some node-binding and **none** of whose head disjuncts is
     /// already satisfied there. A clause with a satisfied disjunct is
     /// not a branch point — skipping it avoids redundant branching.
-    /// TAUTOLOGY-SKIP: true iff clause `ci`'s head is exactly a binary complement
-    /// pair `a ⊔ ¬a` (registered in `tautology_pairs`) — a tautology, sound to skip.
+    /// TAUTOLOGY-SKIP (opt-in): true iff clause `ci`'s head is exactly two `Class`
+    /// atoms forming a registered complement pair (`tautology_pairs`). Skipping it is
+    /// NOT complete (#666): for `b ≡ ¬a` the clause is `⊤ → a ∨ b`, the only encoding of
+    /// `¬a ⊑ b`. Reads the head classes only, not their variables or the body.
     fn is_tautology_clause(&self, ci: usize) -> bool {
         let Some(pairs) = &self.tautology_pairs else {
             return false;

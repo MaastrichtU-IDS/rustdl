@@ -2242,6 +2242,24 @@ pub fn classify_verify_refutations_enabled() -> bool {
     std::env::var_os("RUSTDL_CLASSIFY_VERIFY_REFUTATIONS").is_some_and(|v| v == "1")
 }
 
+/// TAUTOLOGY-SKIP (`RUSTDL_TAUTOLOGY_SKIP`, **default OFF** since #666; `=1` enables):
+/// for each `EquivalentClasses(B, ¬A)` the wedge stops branching on the binary
+/// disjunction `A ⊔ B`.
+///
+/// **It loses answers.** That disjunction is the clause `⊤ → A ∨ B`, the clausification
+/// of `¬A ⊑ B` and the only encoding that every element is in `A` or in `B`. Skipping it
+/// was argued safe because "an open `a ⊔ ¬a` has unconstrained polarity, so any model
+/// extends", which is false whenever both disjuncts have consequences: in #666 both
+/// lead to `Thing`, which clashes with `¬Thing`, so `Composite-Publication ⊑ Thing` was
+/// refuted on a wedge `Sat`. Even when a disjunct has no consequence of its own, classify
+/// reads the unextended model (a label prune sees no `B` and refutes `X ⊑ B`; Fable's
+/// `t2`). It never causes a false positive: it only removes an obligation. Kept as an
+/// opt-in flag for measurement. Pinned by `tautology_skip_canary.rs`.
+#[must_use]
+pub(crate) fn tautology_skip_enabled() -> bool {
+    std::env::var_os("RUSTDL_TAUTOLOGY_SKIP").is_some_and(|v| v == "1")
+}
+
 /// HF5: whether the wedge is allowed to *trust* the engine's `Sat`
 /// verdict (concluding "not subsumed" without consulting the tableau).
 /// `Unsat` is sound by construction for any ontology; `Sat` is sound
@@ -5496,12 +5514,11 @@ pub(crate) struct HyperCache {
     /// Sound by construction (functionality + asserted distinctness). `None`
     /// when the flag is off. See docs/stage4-foodpairing-probe-refuted-2026-06-26.md.
     value_disjoint: Option<Vec<(owl_dl_core::ir::ClassId, owl_dl_core::ir::ClassId)>>,
-    /// TAUTOLOGY-SKIP (`RUSTDL_TAUTOLOGY_SKIP`, **default ON**; `=0` to disable): unordered index pairs
-    /// `(a,b)` of a complement pair `b ≡ ¬a` (from `EquivalentClasses(B, ¬A)`), so
-    /// the wedge skips the tautological binary disjunction `a ⊔ ¬a` (e.g.
-    /// `ConsumableThing ⊔ NonConsumableThing`). Threaded into each engine via
-    /// `with_tautology_skip`. Sound (FP=0: skip removes an obligation; MISSED=0: an
-    /// OPEN `a ⊔ ¬a` has unconstrained polarity ⇒ any model extends). `None` when off.
+    /// TAUTOLOGY-SKIP ([`tautology_skip_enabled`], **default OFF** since #666): unordered
+    /// index pairs `(a,b)` of a complement pair `b ≡ ¬a` (from `EquivalentClasses(B, ¬A)`),
+    /// so the wedge skips the binary disjunction `a ⊔ b`. Threaded into each engine via
+    /// `with_tautology_skip`. `None` when off. Never a false positive (it only removes an
+    /// obligation), but it loses answers: see [`tautology_skip_enabled`].
     tautology_pairs: Option<std::collections::HashSet<(u32, u32)>>,
     /// Label-cache back-fold precompute (Task 1 of
     /// `docs/superpowers/specs/2026-07-12-label-cache-backfold-design.md`):
@@ -5896,41 +5913,40 @@ impl HyperCache {
                 None
             };
         // TAUTOLOGY-SKIP: complement pairs `b ≡ ¬a` from EquivalentClasses(B, ¬A),
-        // so the wedge skips the tautological `a ⊔ ¬a` binary disjunction.
-        let tautology_pairs: Option<std::collections::HashSet<(u32, u32)>> = if std::env::var_os(
-            "RUSTDL_TAUTOLOGY_SKIP",
-        )
-        .is_none_or(|v| v != "0" && !v.is_empty())
-        {
-            use owl_dl_core::ir::ConceptExpr;
-            use owl_dl_core::ontology::Axiom;
-            let mut pairs: std::collections::HashSet<(u32, u32)> = std::collections::HashSet::new();
-            for ax in &internal.axioms {
-                if let Axiom::EquivalentClasses(members) = ax {
-                    let mut atomic_b: Option<ClassId> = None;
-                    let mut not_a: Option<ClassId> = None;
-                    for &m in members {
-                        match internal.concepts.get(m) {
-                            ConceptExpr::Atomic(id) => atomic_b = atomic_b.or(Some(*id)),
-                            ConceptExpr::Not(inner) => {
-                                if let ConceptExpr::Atomic(a) = internal.concepts.get(*inner) {
-                                    not_a = Some(*a);
+        // so the wedge skips the binary disjunction `a ⊔ b` (opt-in since #666: it loses
+        // answers, see `tautology_skip_enabled`).
+        let tautology_pairs: Option<std::collections::HashSet<(u32, u32)>> =
+            if tautology_skip_enabled() {
+                use owl_dl_core::ir::ConceptExpr;
+                use owl_dl_core::ontology::Axiom;
+                let mut pairs: std::collections::HashSet<(u32, u32)> =
+                    std::collections::HashSet::new();
+                for ax in &internal.axioms {
+                    if let Axiom::EquivalentClasses(members) = ax {
+                        let mut atomic_b: Option<ClassId> = None;
+                        let mut not_a: Option<ClassId> = None;
+                        for &m in members {
+                            match internal.concepts.get(m) {
+                                ConceptExpr::Atomic(id) => atomic_b = atomic_b.or(Some(*id)),
+                                ConceptExpr::Not(inner) => {
+                                    if let ConceptExpr::Atomic(a) = internal.concepts.get(*inner) {
+                                        not_a = Some(*a);
+                                    }
                                 }
+                                _ => {}
                             }
-                            _ => {}
+                        }
+                        if let (Some(b), Some(a)) = (atomic_b, not_a) {
+                            // b ≡ ¬a ⟹ a ⊔ b = ⊤ (mutually exhaustive)
+                            pairs.insert((a.index(), b.index()));
+                            pairs.insert((b.index(), a.index()));
                         }
                     }
-                    if let (Some(b), Some(a)) = (atomic_b, not_a) {
-                        // b ≡ ¬a ⟹ a ⊔ b = ⊤ (mutually exhaustive)
-                        pairs.insert((a.index(), b.index()));
-                        pairs.insert((b.index(), a.index()));
-                    }
                 }
-            }
-            Some(pairs)
-        } else {
-            None
-        };
+                Some(pairs)
+            } else {
+                None
+            };
         let mut complements: std::collections::HashMap<ClassId, ClassId> =
             std::collections::HashMap::new();
         let sup_neg = build_sup_neg_map(
@@ -20893,6 +20909,12 @@ mod internal_flag_defaults {
             (
                 "RUSTDL_TABLEAU_ITERATIVE_DEEPENING",
                 super::tableau_iterative_deepening_enabled,
+                false,
+            ),
+            // #666: OFF; the skip loses answers.
+            (
+                "RUSTDL_TAUTOLOGY_SKIP",
+                super::tautology_skip_enabled,
                 false,
             ),
         ]

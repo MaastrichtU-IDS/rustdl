@@ -1368,12 +1368,13 @@ pub struct HyperEngine<'c> {
     /// viable-first rank only when the best candidate so far is at its own node (or
     /// there is none yet); otherwise it ranks by live disjuncts. Order only.
     mrv_gen_local: bool,
-    /// TAUTOLOGY-SKIP (`RUSTDL_TAUTOLOGY_SKIP`, default OFF): unordered `(a,b)` index
-    /// pairs of a complement pair `b ≡ ¬a` (mutually exhaustive). `find_open_disjunction`
-    /// skips a binary disjunction whose two `Class` disjuncts are such a pair — it is a
-    /// tautology `a ⊔ ¬a`, vacuously satisfied, so not branching it is sound (FP=0:
-    /// removes an obligation; MISSED=0: an OPEN such disjunction means the polarity is
-    /// unconstrained, so any model extends to satisfy it). See the tautology-skip design.
+    /// TAUTOLOGY-SKIP (`RUSTDL_TAUTOLOGY_SKIP`, default OFF since #666, `=1` enables in
+    /// the reasoner): unordered `(a,b)` index pairs of a complement pair `b ≡ ¬a`.
+    /// `find_open_disjunction` skips a binary disjunction whose two `Class` disjuncts are
+    /// such a pair. Never a false positive (it removes an obligation), but NOT complete:
+    /// for `b ≡ ¬a` the skipped clause is `⊤ → a ∨ b`, the only encoding of `¬a ⊑ b`, and a
+    /// model with neither label is not a model when both disjuncts have consequences
+    /// (#666). The match reads the head classes only, not their variables or the body.
     tautology_pairs: Option<std::collections::HashSet<(u32, u32)>>,
     /// HF2-double-blocking performance index: nodes partitioned by
     /// `parent_role`. Skipping incompatible candidates without scanning

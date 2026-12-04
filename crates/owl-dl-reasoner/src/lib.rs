@@ -5267,6 +5267,30 @@ fn nominal_reach(
 /// exactly the assertion it encodes, which is the encoding the consistency cache
 /// uses; the classify wedge is built `with_nominals` like it
 /// (`classify_wedge_nominals_enabled`).
+/// #667 D' sizing probe (`RUSTDL_DPRIME_PROBE`): one line per seeded consistency decide.
+fn dprime_probe(
+    engine: &owl_dl_tableau::hyper::HyperEngine<'_>,
+    verdict: owl_dl_tableau::hyper::HyperResult,
+    t0: std::time::Instant,
+    individuals: u32,
+    which: &str,
+) {
+    if std::env::var_os("RUSTDL_DPRIME_PROBE").is_none() {
+        return;
+    }
+    let st = engine.stats();
+    eprintln!(
+        "DPRIME which={which} verdict={verdict:?} individuals={individuals} branches={} \
+         pre_nodes={} pre_labels={} pre_edges={} nodes={} ms={}",
+        st.branches_taken,
+        st.prebranch_nodes,
+        st.prebranch_labels,
+        st.prebranch_edges,
+        engine.node_count(),
+        t0.elapsed().as_millis()
+    );
+}
+
 fn push_nominal_abox_axioms(
     internal: &mut InternalOntology,
     same: bool,
@@ -7693,8 +7717,10 @@ impl ConsistencyCache {
         if owl_dl_tableau::seeded_fixpoint_uncapped_enabled() {
             engine = engine.with_deadline_bounded_fixpoint();
         }
+        let t0 = std::time::Instant::now();
         let verdict = engine.decide_with_deadline(HYPER_WEDGE_DEPTH, deadline);
         self.note_churn(&engine);
+        dprime_probe(&engine, verdict, t0, self.num_individuals, "decide");
         verdict
     }
 
@@ -7725,8 +7751,10 @@ impl ConsistencyCache {
         if owl_dl_tableau::seeded_fixpoint_uncapped_enabled() {
             engine = engine.with_deadline_bounded_fixpoint();
         }
+        let t0 = std::time::Instant::now();
         let verdict = engine.decide_with_deadline(HYPER_WEDGE_DEPTH, deadline);
         self.note_churn(&engine);
+        dprime_probe(&engine, verdict, t0, self.num_individuals, "capturing");
         let witness = (verdict == HyperResult::Sat).then(|| self.witness_of_sat(&engine));
         (verdict, witness)
     }

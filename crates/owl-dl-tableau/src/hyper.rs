@@ -882,6 +882,11 @@ impl DepSetSnapshot {
 pub struct SearchStats {
     /// Disjuncts asserted across the whole search (decisions made).
     pub branches_taken: u64,
+    /// #667 sizing probe: nodes and total labels at the last `Sat` fixpoint before the
+    /// first branch (the pre-branch, all-EMPTY-deps graph).
+    pub prebranch_nodes: u64,
+    pub prebranch_labels: u64,
+    pub prebranch_edges: u64,
     /// #533: NOT set by `decide`. Classify's wedge cache sets it after a `Sat` when
     /// the completion touches a nominal while some `ABox` fact was not given to the
     /// engine ([`HyperEngine::live_node_labelled_in`]), so the model may not be a
@@ -5280,6 +5285,11 @@ impl<'c> HyperEngine<'c> {
             HyperResult::Unsat => return HyperResult::Unsat,
             HyperResult::Stalled => return HyperResult::Stalled,
             HyperResult::Sat => {}
+        }
+        if self.stats.branches_taken == 0 {
+            self.stats.prebranch_nodes = self.nodes.len() as u64;
+            self.stats.prebranch_labels = self.nodes.iter().map(|n| n.labels.len() as u64).sum();
+            self.stats.prebranch_edges = self.nodes.iter().map(|n| n.edges.len() as u64).sum();
         }
         // Disjunctive-head branching (H2) with dependency-directed
         // backjumping. The decision level of this frame is `d`; the

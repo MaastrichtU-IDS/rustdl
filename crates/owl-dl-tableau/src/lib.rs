@@ -156,6 +156,8 @@ pub struct TableauContext<'pool, 'tbox, 'hier> {
     /// Keyed on the trail generation, which changes on every graph mutation and
     /// rollback, so a hit is exactly the value a fresh call would return.
     blocked_memo: std::cell::Cell<(NodeId, u64, bool)>,
+    /// #664: per-generation memo for indirect blocking ([`IndirectMemo`]).
+    indirect_memo: std::cell::RefCell<IndirectMemo>,
     /// #555: [`Self::nominal_max_overfull`] per node, for one trail generation
     /// (`(generation, node → answer)`; an entry absent is not yet computed). The
     /// NN cascade makes a node's answer depend on its children's, so without it
@@ -322,6 +324,9 @@ pub struct TableauContext<'pool, 'tbox, 'hier> {
     /// hot `is_blocked` path pays no per-call env read. See
     /// `docs/superpowers/plans/2026-06-15-anywhere-pairwise-blocking.md`.
     anywhere_blocking: bool,
+    /// #664: pair-blocking requires the parents' labels to be EQUAL, not a subset
+    /// ([`tableau_parent_eq_block_enabled`], cached at construction).
+    parent_eq_blocking: bool,
     /// `RUSTDL_NOMINAL_BLOCK_GUARD`, cached (#361/#362).
     nominal_block_guard: bool,
     /// `RUSTDL_NN_CASCADE`, cached (#555).
@@ -454,6 +459,7 @@ impl<'pool> TableauContext<'pool, 'static, 'static> {
             top_filler: top_filler_enabled(),
             last_decision_root: u32::MAX,
             blocked_memo: std::cell::Cell::new((NodeId::new(0), u64::MAX, false)),
+            indirect_memo: std::cell::RefCell::new(IndirectMemo::default()),
             nn_memo: std::cell::RefCell::new((u64::MAX, HashMap::new())),
             nominal_label_at: None,
             complement_targets: HashSet::new(),
@@ -484,6 +490,7 @@ impl<'pool> TableauContext<'pool, 'static, 'static> {
             dkey_guarded_rules: HashMap::new(),
             dkey_roles: HashSet::new(),
             anywhere_blocking: anywhere_blocking_enabled(),
+            parent_eq_blocking: tableau_parent_eq_block_enabled(),
             nominal_block_guard: nominal_block_guard_enabled(),
             nn_cascade: nn_cascade_enabled(),
             nominal_merge_first: nominal_merge_first_enabled(),
@@ -517,6 +524,7 @@ impl<'pool, 'tbox> TableauContext<'pool, 'tbox, 'static> {
             top_filler: top_filler_enabled(),
             last_decision_root: u32::MAX,
             blocked_memo: std::cell::Cell::new((NodeId::new(0), u64::MAX, false)),
+            indirect_memo: std::cell::RefCell::new(IndirectMemo::default()),
             nn_memo: std::cell::RefCell::new((u64::MAX, HashMap::new())),
             nominal_label_at: None,
             complement_targets: HashSet::new(),
@@ -547,6 +555,7 @@ impl<'pool, 'tbox> TableauContext<'pool, 'tbox, 'static> {
             dkey_guarded_rules: HashMap::new(),
             dkey_roles: HashSet::new(),
             anywhere_blocking: anywhere_blocking_enabled(),
+            parent_eq_blocking: tableau_parent_eq_block_enabled(),
             nominal_block_guard: nominal_block_guard_enabled(),
             nn_cascade: nn_cascade_enabled(),
             nominal_merge_first: nominal_merge_first_enabled(),
@@ -585,6 +594,7 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
             top_filler: top_filler_enabled(),
             last_decision_root: u32::MAX,
             blocked_memo: std::cell::Cell::new((NodeId::new(0), u64::MAX, false)),
+            indirect_memo: std::cell::RefCell::new(IndirectMemo::default()),
             nn_memo: std::cell::RefCell::new((u64::MAX, HashMap::new())),
             nominal_label_at: None,
             complement_targets: HashSet::new(),
@@ -615,6 +625,7 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
             dkey_guarded_rules: HashMap::new(),
             dkey_roles: HashSet::new(),
             anywhere_blocking: anywhere_blocking_enabled(),
+            parent_eq_blocking: tableau_parent_eq_block_enabled(),
             nominal_block_guard: nominal_block_guard_enabled(),
             nn_cascade: nn_cascade_enabled(),
             nominal_merge_first: nominal_merge_first_enabled(),
@@ -704,6 +715,9 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
         // The blocking mode is not on the trail, so drop any memoised answer
         // computed under the other mode (#288).
         self.blocked_memo.set((NodeId::new(0), u64::MAX, false));
+        // #664: the indirect-blocking memo too (keyed by generation, which this does
+        // not bump).
+        *self.indirect_memo.borrow_mut() = IndirectMemo::default();
         self.invalidate_nn_memo();
         // Keep the graph's index-maintenance flag in lockstep and (re)build the
         // index from the current arena so a flip after node creation is still
@@ -1671,7 +1685,9 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
     /// 2. `parent_role(y) == parent_role(x')` — the creating edge
     ///    role and polarity match;
     /// 3. `L(y) ⊆ L(x')`;
-    /// 4. `L(parent(y)) ⊆ L(parent(x'))`.
+    /// 4. `L(parent(y)) = L(parent(x'))` (#664; `⊆` with
+    ///    `RUSTDL_TABLEAU_PARENT_EQ_BLOCK=0`), and, under the flag, neither `y` nor
+    ///    `x'` sits under a directly blocked ancestor (indirect blocking).
     ///
     /// Roots and orphan nodes always answer `false`. Naive subset
     /// blocking would only require (3) — that's unsound the moment
@@ -1704,6 +1720,139 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
     }
 
     fn is_blocked_uncached(&self, y: NodeId) -> bool {
+        if self.directly_blocked(y) {
+            return true;
+        }
+        // #664: with equal parents a node under a directly blocked tree ancestor is
+        // blocked too (indirect blocking, as in the SHIQ tableau). Equality is checked
+        // on the node about to generate, whose parent can still lack a label its own
+        // child will push up (`∀r⁻.G`), so the newest node never equals its blocker; it
+        // is the ancestor that becomes blocked once complete, and its subtree must stop
+        // there. Without this, `⊤ ⊑ ∃r.C`, `C ⊑ D ⊔ E` did not terminate. Subset
+        // blocking never needed it: an incomplete node is a subset of the complete one.
+        self.parent_eq_blocking && self.suspended(y)
+    }
+
+    /// #664: the parent half of pair-blocking. With the flag on (the default), the
+    /// blocked node's parent must carry exactly the blocker's parent's labels. A
+    /// subset is not enough: the blocker can meet an inverse requirement through its
+    /// own, richer parent (`∃R⁻.K` met by a `K` parent) or back-propagate a `∀R⁻.C`
+    /// that the blocked node's parent lacks, and the unravelled copy then has neither
+    /// (`par1`, `inv1`: unsat classes read satisfiable). The node half stays a subset.
+    fn parents_block(&self, yp_labels: &[ConceptId], xp_labels: &[ConceptId]) -> bool {
+        if self.parent_eq_blocking {
+            yp_labels == xp_labels
+        } else {
+            is_subset_sorted(yp_labels, xp_labels)
+        }
+    }
+
+    /// #664: whether a node is a nominal or `nn`-guarded one, which blocking never
+    /// touches (the guards in the direct checks). The indirect walk stops there.
+    fn block_guarded(&self, n: NodeId) -> bool {
+        (self.nominal_block_guard && self.node_is_nominal(n)) || self.nn_guarded(n)
+    }
+
+    /// #664: the per-generation memo, reset when the trail has moved on.
+    fn indirect_memo_fresh(&self) {
+        let generation = self.trail.generation();
+        let mut m = self.indirect_memo.borrow_mut();
+        if m.generation != generation {
+            *m = IndirectMemo {
+                generation,
+                ..IndirectMemo::default()
+            };
+        }
+    }
+
+    /// #664: a cheap, exact pre-check for "some node can be directly blocked". With
+    /// equal parents a direct block needs two parents with the same label set (equal
+    /// set hashes, `label_hash`; the Bloom `label_sig` collides far too often for this)
+    /// or, in the anywhere branch, a parent with two children on the same role. When neither exists nothing is directly blocked, so nothing is suspended
+    /// and the walk is skipped: a satisfiable chain 2,000 deep cost 0.31 s on main and
+    /// 43.6 s with the unconditional walk. One O(nodes) pass per trail generation.
+    fn direct_block_possible(&self) -> bool {
+        self.indirect_memo_fresh();
+        if let Some(v) = self.indirect_memo.borrow().possible {
+            return v;
+        }
+        let mut sigs: HashSet<u64> = HashSet::new();
+        let mut child_roles: HashSet<(NodeId, Role)> = HashSet::new();
+        let mut parents: HashSet<NodeId> = HashSet::new();
+        let mut possible = false;
+        for i in 0..self.graph.len() {
+            let n = NodeId::new(u32::try_from(i).expect("node count exceeds u32"));
+            let b = self.graph.blocking(n);
+            let (Some(p), Some(r)) = (b.parent, b.parent_role) else {
+                continue;
+            };
+            if !child_roles.insert((p, r)) {
+                possible = true;
+                break;
+            }
+            if parents.insert(p) && !sigs.insert(self.graph.blocking(p).label_hash) {
+                possible = true;
+                break;
+            }
+        }
+        self.indirect_memo.borrow_mut().possible = Some(possible);
+        possible
+    }
+
+    /// The direct verdict, memoised per trail generation.
+    fn directly_blocked(&self, n: NodeId) -> bool {
+        if !self.parent_eq_blocking {
+            return self.is_directly_blocked(n);
+        }
+        self.indirect_memo_fresh();
+        if let Some(&v) = self.indirect_memo.borrow().direct.get(&n) {
+            return v;
+        }
+        let v = self.is_directly_blocked(n);
+        self.indirect_memo.borrow_mut().direct.insert(n, v);
+        v
+    }
+
+    /// #664: `n` sits under a directly blocked tree ancestor (it is indirectly
+    /// blocked). A guarded node never is, and the walk stops at a guarded ancestor.
+    /// Memoised per trail generation, filled iteratively up the chain.
+    fn suspended(&self, n: NodeId) -> bool {
+        if !self.direct_block_possible() || self.block_guarded(n) {
+            return false;
+        }
+        let mut path: Vec<NodeId> = Vec::new();
+        let mut cur = n;
+        let mut answer = false;
+        loop {
+            if let Some(&v) = self.indirect_memo.borrow().suspended.get(&cur) {
+                answer = v;
+                break;
+            }
+            path.push(cur);
+            debug_assert!(
+                path.len() <= self.graph.len(),
+                "parent-pointer cycle at {cur:?}"
+            );
+            let Some(p) = self.graph.node(cur).parent() else {
+                break;
+            };
+            if path.len() > self.graph.len() || self.block_guarded(p) {
+                break;
+            }
+            if self.directly_blocked(p) {
+                answer = true;
+                break;
+            }
+            cur = p;
+        }
+        let mut m = self.indirect_memo.borrow_mut();
+        for q in path {
+            m.suspended.insert(q, answer);
+        }
+        answer
+    }
+
+    fn is_directly_blocked(&self, y: NodeId) -> bool {
         if self.anywhere_blocking {
             self.is_blocked_anywhere(y)
         } else {
@@ -1768,13 +1917,14 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
                     if is_subset_sorted(y_labels, x_labels) {
                         let yp_labels = &self.graph.node(yp_id).labels;
                         let xp_labels = &self.graph.node(xp_id).labels;
-                        if is_subset_sorted(yp_labels, xp_labels) {
+                        if self.parents_block(yp_labels, xp_labels) {
                             // #362: a nominal blocker, or either side standing for
                             // a nominal's `≤`-witness, is refused.
                             let refused = (self.nominal_block_guard
                                 && self.node_is_nominal(x_prime_id))
                                 || self.nn_guarded(y)
-                                || self.nn_guarded(x_prime_id);
+                                || self.nn_guarded(x_prime_id)
+                                || (self.parent_eq_blocking && self.suspended(x_prime_id));
                             if !refused {
                                 crate::bump_counter!(self, is_blocked_true);
                                 return true;
@@ -2426,7 +2576,12 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
             if is_subset_sorted(y_labels, x_labels) {
                 let yp_labels = &self.graph.node(yp_id).labels;
                 let xp_labels = &self.graph.node(xp_id).labels;
-                if is_subset_sorted(yp_labels, xp_labels) && !self.nn_guarded(x_prime_id) {
+                // #664: a suspended (indirectly blocked) node is not a blocker: its
+                // subtree has stopped, so its labels are stale (`st_uv`).
+                if self.parents_block(yp_labels, xp_labels)
+                    && !self.nn_guarded(x_prime_id)
+                    && !(self.parent_eq_blocking && self.suspended(x_prime_id))
+                {
                     crate::bump_counter!(self, is_blocked_true);
                     return true;
                 }
@@ -2470,7 +2625,9 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
                 owned.sort_unstable();
                 owned.dedup();
                 n.label_deps.insert(pos, owned);
-                self.graph.blocking_mut(node).label_sig |= crate::graph::label_sig_bit(c);
+                let b = self.graph.blocking_mut(node);
+                b.label_sig |= crate::graph::label_sig_bit(c);
+                b.label_hash ^= crate::graph::label_hash_bit(c);
                 // #563: the first nominal on the trail turns the NN guard on; see
                 // `nominal_label_at`.
                 if self.nominal_label_at.is_none()
@@ -4520,6 +4677,33 @@ pub fn incremental_saturate_enabled() -> bool {
 pub fn max_trial_merge_enabled() -> bool {
     // Default-ON idiom: an EMPTY value enables.
     std::env::var_os("RUSTDL_MAX_TRIAL_MERGE").is_none_or(|v| v != "0")
+}
+
+/// #664: the indirect-blocking memo, valid for one trail generation: whether any
+/// direct block is possible at all, and the direct and suspended verdicts computed so far.
+#[derive(Default, Debug)]
+struct IndirectMemo {
+    generation: u64,
+    possible: Option<bool>,
+    direct: HashMap<NodeId, bool>,
+    suspended: HashMap<NodeId, bool>,
+}
+
+/// #664: whether pair-blocking requires EQUAL parent labels
+/// (`RUSTDL_TABLEAU_PARENT_EQ_BLOCK`, **default ON**, `=0` reverts to the subset).
+///
+/// Subset pair-blocking (`L(y) ⊆ L(x)`, `L(y') ⊆ L(x')`) is not the SHIQ condition,
+/// which takes equality for both (and, with role chains, more context still: #671). With inverse roles a blocker can lean on its richer
+/// parent: an `∃R⁻.K` met by a `K` parent under `InverseFunctional(R)`, or a `∀R⁻.C`
+/// chain back to an ancestor. The unravelled copy of the blocked node has neither, so
+/// a refutation is lost and the class reads satisfiable with no caveat (#664: `par1`,
+/// `inv1`, `b1`). Equal parents close that; the node half stays a subset (full equality
+/// did not finish on a 13-axiom control). With equal parents a node under a blocked
+/// ancestor is blocked too (indirect blocking): without it the deadline-free
+/// `consistent` did not terminate on `⊤ ⊑ ∃r.C`, `C ⊑ D ⊔ E`.
+#[must_use]
+pub fn tableau_parent_eq_block_enabled() -> bool {
+    std::env::var_os("RUSTDL_TABLEAU_PARENT_EQ_BLOCK").is_none_or(|v| v != "0")
 }
 
 /// discoverability alongside the other gate fns.
@@ -7219,8 +7403,10 @@ mod phase3b_canaries {
         // xprime created before y (smaller index → valid earlier blocker).
         let xprime = ctx.new_successor(p2, r);
         let y = ctx.new_successor(p1, r);
-        // (4): L(p1) ⊆ L(p2). Put `a` on both parents.
+        // (4): L(p1) = L(p2) (#664: equal parents; a subset was the defect). Put
+        // `a` and `b` on both parents.
         ctx.add_label(p1, a);
+        ctx.add_label(p1, b);
         ctx.add_label(p2, a);
         ctx.add_label(p2, b);
         // (3): L(y) ⊆ L(xprime). Put `a` on y, {a,b} on xprime.
@@ -7248,6 +7434,29 @@ mod phase3b_canaries {
         assert!(
             !ctx.is_blocked(y),
             "ancestor-only must NOT block across disjoint subtrees"
+        );
+    }
+
+    /// #664: a blocked node's parent must carry exactly the blocker's parent's labels;
+    /// a strict subset (`L(p1) ⊊ L(p2)`) no longer blocks.
+    #[test]
+    fn anywhere_does_not_block_on_a_strict_subset_parent() {
+        let mut pool = ConceptPool::new();
+        let a = pool.atomic(ClassId::new(0));
+        let b = pool.atomic(ClassId::new(1));
+        let c = pool.atomic(ClassId::new(2));
+        let (mut ctx, y, xprime) = anywhere_disjoint_subtrees(&pool, a, b);
+        assert!(ctx.is_blocked(y), "equal parents block");
+        // Give the blocker's parent one more label: L(p1) ⊊ L(p2).
+        let p2 = ctx
+            .graph()
+            .node(xprime)
+            .parent()
+            .expect("xprime has a parent");
+        ctx.add_label(p2, c);
+        assert!(
+            !ctx.is_blocked(y),
+            "a strict-subset parent must not block (#664)"
         );
     }
 

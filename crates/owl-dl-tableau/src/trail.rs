@@ -295,7 +295,10 @@ impl TableauTrail {
             // is still the node that was touched.
             if (node.index() as usize) < graph.len() {
                 let sig = crate::graph::label_sig_of(&graph.node(node).labels);
-                graph.blocking_mut(node).label_sig = sig;
+                let hash = crate::graph::label_hash_of(&graph.node(node).labels);
+                let b = graph.blocking_mut(node);
+                b.label_sig = sig;
+                b.label_hash = hash;
             }
         }
     }

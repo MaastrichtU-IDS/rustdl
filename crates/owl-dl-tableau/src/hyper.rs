@@ -1407,6 +1407,9 @@ pub struct HyperEngine<'c> {
     /// snapshot), so the #137 net re-seeds only nodes the probe changed and their
     /// neighbours. `None` outside a probe.
     probe_base: Option<Vec<std::rc::Rc<HyperNode>>>,
+    /// #667 D': inside `probe_root`, the first node index the probe created. A node
+    /// at or past it is never blocked by a node before it.
+    probe_floor: Option<usize>,
     /// Lift `horn_fixpoint`'s `max_iters` step cap while a deadline bounds the
     /// drain (see [`Self::with_deadline_bounded_fixpoint`]). Off by default.
     deadline_bounded_fixpoint: bool,
@@ -2412,6 +2415,7 @@ impl<'c> HyperEngine<'c> {
             nn_undo_log: crate::hyper_nn_undo_log_enabled(),
             cow_nodes: crate::hyper_cow_nodes_enabled(),
             probe_base: None,
+            probe_floor: None,
             deadline_bounded_fixpoint: false,
             nn_taint_disabled: false,
             snapshot_origin: vec![false],
@@ -2532,6 +2536,7 @@ impl<'c> HyperEngine<'c> {
             nn_undo_log: crate::hyper_nn_undo_log_enabled(),
             cow_nodes: crate::hyper_cow_nodes_enabled(),
             probe_base: None,
+            probe_floor: None,
             deadline_bounded_fixpoint: false,
             nn_taint_disabled: false,
             snapshot_origin: vec![false],
@@ -3581,6 +3586,12 @@ impl<'c> HyperEngine<'c> {
         if hm.order >= ln_order {
             return false;
         }
+        if self
+            .probe_floor
+            .is_some_and(|f| n.index() >= f && m.index() < f)
+        {
+            return false;
+        }
         let (ln, lm) = (&self.nodes[n.index()], &self.nodes[m.index()]);
         if !self.double_blocking {
             return subset_sorted(&ln.labels, &lm.labels);
@@ -3746,6 +3757,12 @@ impl<'c> HyperEngine<'c> {
                     let Some(mp) = hm.parent else {
                         continue;
                     };
+                    if self
+                        .probe_floor
+                        .is_some_and(|f| n.index() >= f && m_hnode.index() < f)
+                    {
+                        continue;
+                    }
                     compares += 1;
                     // Cheap rejects before the label walks: a subset cannot be
                     // longer, and its Bloom signature must be covered. Both are
@@ -3837,6 +3854,9 @@ impl<'c> HyperEngine<'c> {
                     continue;
                 }
                 let m = HNode(u32::try_from(i).expect("fits u32"));
+                if self.probe_floor.is_some_and(|f| n.index() >= f && i < f) {
+                    continue;
+                }
                 compares += 1;
                 let ln_labels = &self.nodes[n.index()].labels;
                 let m_labels = &self.nodes[i].labels;
@@ -4697,7 +4717,19 @@ impl<'c> HyperEngine<'c> {
         if std::env::var_os("RUSTDL_DPRIME_SCOPED_NET").is_none_or(|v| v != "0") {
             self.probe_base = Some(self.nodes.v.clone());
         }
+        // The base's own skipped generations and parked clauses belong to the base:
+        // the probe keeps them (a probe can unblock a base node) and every probe
+        // starts from them again (`reset_for_decide` would clear them for good).
+        let base_blocked = (self.blocked_gen.clone(), self.blocked_gen_mark.clone());
+        let base_parked = self.parked.clone();
         self.reset_for_decide(max_depth, deadline);
+        self.blocked_gen.clone_from(&base_blocked.0);
+        self.blocked_gen_mark.clone_from(&base_blocked.1);
+        self.parked.clone_from(&base_parked);
+        // A probe node is never blocked by a base node: the base is richer than the
+        // probe's model at that point, and a subset block against it hid labels the
+        // probe's own expansion would have derived (Fable's s1, the #661 shape).
+        self.probe_floor = Some(self.nodes.len());
         let root = self.new_node();
         for &c in cs {
             self.add_label(root, c, DepSet::EMPTY);
@@ -4712,7 +4744,11 @@ impl<'c> HyperEngine<'c> {
             Vec::new()
         };
         self.probe_base = None;
+        self.probe_floor = None;
         self.restore(saved);
+        self.blocked_gen = base_blocked.0;
+        self.blocked_gen_mark = base_blocked.1;
+        self.parked = base_parked;
         (verdict, labels)
     }
 
@@ -4727,6 +4763,13 @@ impl<'c> HyperEngine<'c> {
             .map(|i| i >= base.len() || !std::rc::Rc::ptr_eq(&self.nodes.v[i], &base[i]))
             .collect();
         let mut scope = changed.clone();
+        // A base node whose generation was skipped as blocked may be unblocked by the
+        // probe without itself changing: re-seed it too.
+        for n in &self.blocked_gen {
+            if n.index() < len {
+                scope[n.index()] = true;
+            }
+        }
         for (i, &c) in changed.iter().enumerate() {
             if !c {
                 continue;
@@ -5174,6 +5217,7 @@ impl<'c> HyperEngine<'c> {
             nn_undo_log: crate::hyper_nn_undo_log_enabled(),
             cow_nodes: crate::hyper_cow_nodes_enabled(),
             probe_base: None,
+            probe_floor: None,
             deadline_bounded_fixpoint: false,
             nn_taint_disabled: false,
             snapshot_origin: vec![false; n],

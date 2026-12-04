@@ -5445,7 +5445,18 @@ impl DPrimeSrc {
             };
             let engine = v[pos].1.as_mut()?;
             self.bump(4);
-            let (r, labels) = engine.probe_root(cs, HYPER_WEDGE_DEPTH, deadline);
+            // A panic inside a probe would leave the shared base mid-probe (branch facts
+            // read as base facts): drop this thread's engine and re-raise.
+            let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                engine.probe_root(cs, HYPER_WEDGE_DEPTH, deadline)
+            }));
+            let (r, labels) = match out {
+                Ok(x) => x,
+                Err(e) => {
+                    v[pos].1 = None;
+                    std::panic::resume_unwind(e);
+                }
+            };
             self.bump(match r {
                 HyperResult::Sat => 8,
                 HyperResult::Unsat => 9,
@@ -6392,13 +6403,9 @@ impl HyperCache {
                     return (HyperVerdict::Subsumed, false);
                 }
                 Some((HyperResult::Sat, labels)) if !labels.contains(&sup) => {
+                    // A D' `Sat` is not certified a model: trusted and reported as
+                    // blind, as before D' (#533).
                     dp.bump(6);
-                    if dp.residual_blind {
-                        // Refuted on the full ABox, but even that wedge skipped facts:
-                        // trusted and signalled as before (#533).
-                        self.note_abox_blind();
-                    }
-                    return (HyperVerdict::NotSubsumed, false);
                 }
                 _ => {
                     // A stall (or no usable base): keep today's trusted, signalled
@@ -7037,10 +7044,17 @@ impl HyperCache {
                             match dp.probe(&[c], deadline) {
                                 Some((HyperResult::Unsat, _)) => return LabelOracle::Unsat,
                                 Some((HyperResult::Sat, labels)) => {
+                                    // Not certified: the union only widens the
+                                    // candidates (fewer prunes), and the model stays
+                                    // reported as blind.
+                                    let mut all: Vec<_> = v.iter().copied().collect();
+                                    all.extend(labels);
+                                    all.sort_unstable();
+                                    all.dedup();
                                     return LabelOracle::Sat {
-                                        labels: labels.into_iter().collect(),
-                                        derived_sups: Vec::new(),
-                                        abox_blind: dp.residual_blind,
+                                        labels: all.into_iter().collect(),
+                                        derived_sups,
+                                        abox_blind: true,
                                     };
                                 }
                                 _ => {}

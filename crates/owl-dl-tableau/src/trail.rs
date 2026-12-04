@@ -136,6 +136,37 @@ pub struct TableauTrail {
     /// [`Self::record_quiet_label`]: the key of the NN-cascade memo, whose answers
     /// read only edges, parents, redirects and a few kinds of label.
     nn_generation: u64,
+    /// #664: the smallest node index any entry recorded or undone since the last
+    /// [`Self::take_touched_floor`] touched (`usize::MAX`: none). A pair-blocking
+    /// verdict for node `n` reads only nodes `≤ n` while tree parents precede their
+    /// children, so verdicts below the floor survive the generation. Starts at 0
+    /// (everything touched), the safe value for a fresh or replaced trail.
+    touched_floor: std::cell::Cell<usize>,
+    /// #664: some `ParentRewritten` was recorded. A rewritten parent need not precede
+    /// its child, so the floor no longer bounds what a verdict reads. Sticky.
+    reparented: bool,
+}
+
+/// #664: the smallest node index `entry` touches, for [`TableauTrail::take_touched_floor`].
+/// A re-parent or a nominal reassignment counts as touching everything.
+fn entry_floor(entry: &TrailEntry) -> usize {
+    let i = |n: &NodeId| n.index() as usize;
+    match entry {
+        TrailEntry::LabelAdded { node, .. } | TrailEntry::Pruned { node } => i(node),
+        TrailEntry::EdgeAdded { from, target, .. }
+        | TrailEntry::EdgeRemoved { from, target, .. } => i(from).min(i(target)),
+        TrailEntry::NodeCreated { prior_len } => *prior_len,
+        TrailEntry::DistinctMarked { a, b } => i(a).min(i(b)),
+        TrailEntry::MergedRedirect {
+            node,
+            new_target,
+            prior_redirect,
+        } => i(node)
+            .min(i(new_target))
+            .min(prior_redirect.as_ref().map_or(usize::MAX, i)),
+        TrailEntry::ParentRewritten { .. } | TrailEntry::NominalAssigned { .. } => 0,
+        TrailEntry::Checkpoint | TrailEntry::StableMark { .. } => usize::MAX,
+    }
 }
 
 impl TableauTrail {
@@ -165,6 +196,7 @@ impl TableauTrail {
 
     pub(crate) fn record(&mut self, entry: TrailEntry) {
         self.generation += 1;
+        self.note_touched(&entry);
         if !matches!(entry, TrailEntry::StableMark { .. }) {
             self.nn_generation += 1;
         }
@@ -175,7 +207,30 @@ impl TableauTrail {
     /// knows no NN-cascade answer reads (#563): bumps `generation` only.
     pub(crate) fn record_quiet_label(&mut self, node: NodeId, concept: ConceptId) {
         self.generation += 1;
-        self.entries.push(TrailEntry::LabelAdded { node, concept });
+        let entry = TrailEntry::LabelAdded { node, concept };
+        self.note_touched(&entry);
+        self.entries.push(entry);
+    }
+
+    fn note_touched(&mut self, entry: &TrailEntry) {
+        if matches!(entry, TrailEntry::ParentRewritten { .. }) {
+            self.reparented = true;
+        }
+        let f = entry_floor(entry);
+        if f < self.touched_floor.get() {
+            self.touched_floor.set(f);
+        }
+    }
+
+    /// #664: the smallest node index touched since the last call (`usize::MAX`:
+    /// none), and reset. One consumer: the pair-blocking verdict memo.
+    pub(crate) fn take_touched_floor(&self) -> usize {
+        self.touched_floor.replace(usize::MAX)
+    }
+
+    /// #664: whether a `ParentRewritten` was ever recorded on this trail.
+    pub(crate) fn reparented(&self) -> bool {
+        self.reparented
     }
 
     /// If the graph is a saturation fixpoint plus local label additions only,
@@ -278,6 +333,7 @@ impl TableauTrail {
         let mut touched: smallvec::SmallVec<[NodeId; 8]> = smallvec::SmallVec::new();
         while self.entries.len() > cp.position {
             let entry = self.entries.pop().expect("non-empty by loop guard");
+            self.note_touched(&entry);
             if let TrailEntry::LabelAdded { node, .. } = entry
                 && touched.last() != Some(&node)
             {

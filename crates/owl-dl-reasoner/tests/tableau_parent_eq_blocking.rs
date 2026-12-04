@@ -183,3 +183,63 @@ fn classify_does_not_certify_a_miss() {
         );
     }
 }
+
+macro_rules! fixture {
+    ($name:literal) => {
+        include_str!(concat!(
+            "../../owl-dl-cli/tests/fixtures/tableau_parent_eq/",
+            $name,
+            ".ofn"
+        ))
+    };
+}
+
+/// #664 v5 (Fable's reviews of #672), each a full ontology with a control. `HermiT`
+/// gives every verdict.
+/// - `ml1`, `ml2`: a merge gives the blocker's parent edge a second role (`{R,S}`
+///   against `{R}`), so equal parent labels are not enough: the edge-role sets must
+///   match too.
+/// - `ml2t`: `ml2` plus a `TransitiveObjectProperty`, which puts it outside the
+///   regime (a transitive role is lowered to a chain); edge-set equality still holds
+///   there.
+/// - `g1`: the inverse is read only through `SubObjectPropertyOf(ObjectInverseOf(W) Wi)`
+///   and `∀Wi`; a syntactic "has an inverse restriction" gate missed it.
+/// - `late1`: a role chain carries a requirement past the parent (#671). The gate keeps
+///   it outside the regime, where the historical condition runs; inside, the `Rel(E)`
+///   condition reads it satisfiable.
+/// - `late2`: `late1` with the chain unrolled into `∀r⁻` steps, inside the regime.
+const V5_CASES: &[(&str, bool, &str)] = &[
+    ("ml1", true, fixture!("ml1")),
+    ("ml1_ctl", false, fixture!("ml1_ctl")),
+    ("ml2", true, fixture!("ml2")),
+    ("ml2_ctl", false, fixture!("ml2_ctl")),
+    ("ml2t", true, fixture!("ml2t")),
+    ("ml2t_ctl", false, fixture!("ml2t_ctl")),
+    ("g1", true, fixture!("g1")),
+    ("g1_ctl", false, fixture!("g1_ctl")),
+    ("late1", true, fixture!("late1")),
+    ("late1_ctl", false, fixture!("late1_ctl")),
+    ("late2", true, fixture!("late2")),
+    ("late2_ctl", false, fixture!("late2_ctl")),
+];
+
+#[test]
+fn the_v5_cases_match_hermit() {
+    for (name, unsat, src) in V5_CASES {
+        let o: SetOntology<RcStr> =
+            read_ofn(&mut Cursor::new(*src), ParserConfiguration::default())
+                .unwrap()
+                .0;
+        let q = format!("{EX}Q");
+        assert_eq!(
+            owl_dl_reasoner::is_class_satisfiable(&o, &q).unwrap(),
+            !unsat,
+            "{name}: sat Q"
+        );
+        assert_eq!(
+            owl_dl_reasoner::is_subclass_of(&o, &q, NOTHING).unwrap(),
+            *unsat,
+            "{name}: Q ⊑ owl:Nothing"
+        );
+    }
+}

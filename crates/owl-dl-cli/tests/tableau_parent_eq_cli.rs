@@ -112,44 +112,77 @@ fn infinite_chains_still_terminate() {
 /// Cost: indirect blocking must not walk every ancestor on a chain where nothing is
 /// blocked. `A0 ⊑ ∃r.A1 … ⊑ ∃r.A1000`, `A1000 ⊑ E`, `E ⊑ ∀r⁻.E`: one label climbs the
 /// whole chain and no node is ever blocked. An unconditional walk made a 2,000-deep
-/// chain take 43.6 s against main's 0.31 s (release). Wedge off, so the tableau does the
-/// work; bounded at 60 s.
+/// chain take 43.6 s against main's 0.31 s (release). In v5 every parent agrees on
+/// `Rel(r⁻) = {E, ¬E}`, which defeats the pre-check, and re-walking the chain at every
+/// trail generation took 33 s; the verdict memo now survives generations below the
+/// touched floor (0.28 s). The `deepside` variant adds `A0 ⊑ ∃s.Z`, `Z ⊑ ∃s.Z`, a side
+/// loop that is blocked, so direct blocks are possible. Wedge off, so the tableau does
+/// the work; bounded at 60 s.
 #[test]
 fn a_deep_unblocked_chain_stays_cheap() {
     use std::fmt::Write as _;
     let depth = 1000;
-    let mut body = String::from("Prefix(:=<http://ex/#>)\nOntology(<http://ex/deep>\n");
-    let _ = writeln!(
-        body,
-        "Declaration(ObjectProperty(:r)) Declaration(Class(:E))"
-    );
-    for i in 0..=depth {
-        let _ = writeln!(body, "Declaration(Class(:A{i}))");
-    }
-    for i in 0..depth {
+    for side in [false, true] {
+        let mut body = String::from("Prefix(:=<http://ex/#>)\nOntology(<http://ex/deep>\n");
         let _ = writeln!(
             body,
-            "SubClassOf(:A{i} ObjectSomeValuesFrom(:r :A{}))",
-            i + 1
+            "Declaration(ObjectProperty(:r)) Declaration(ObjectProperty(:s)) \
+             Declaration(Class(:E)) Declaration(Class(:Z))"
         );
+        for i in 0..=depth {
+            let _ = writeln!(body, "Declaration(Class(:A{i}))");
+        }
+        for i in 0..depth {
+            let _ = writeln!(
+                body,
+                "SubClassOf(:A{i} ObjectSomeValuesFrom(:r :A{}))",
+                i + 1
+            );
+        }
+        if side {
+            let _ = writeln!(
+                body,
+                "SubClassOf(:A0 ObjectSomeValuesFrom(:s :Z)) SubClassOf(:Z ObjectSomeValuesFrom(:s :Z))"
+            );
+        }
+        let _ = writeln!(
+            body,
+            "SubClassOf(:A{depth} :E) SubClassOf(:E ObjectAllValuesFrom(ObjectInverseOf(:r) :E))\n)"
+        );
+        let path =
+            std::env::temp_dir().join(format!("rustdl-664-deep-{side}-{}.ofn", std::process::id()));
+        std::fs::write(&path, body).unwrap();
+        let (code, out, err) = run_bounded(
+            &["sat", path.to_str().unwrap(), "http://ex/#A0"],
+            &[WEDGE_OFF],
+            60,
+        );
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(code, Some(0), "side={side}: {err}");
+        assert_eq!(out, "sat", "side={side}");
     }
-    let _ = writeln!(
-        body,
-        "SubClassOf(:A{depth} :E) SubClassOf(:E ObjectAllValuesFrom(ObjectInverseOf(:r) :E))\n)"
-    );
-    let path = std::env::temp_dir().join(format!("rustdl-664-deep-{}.ofn", std::process::id()));
-    std::fs::write(&path, body).unwrap();
+}
+
+/// One `rustdl` call with every inherited `RUSTDL_*` removed, `env` set, stopped and
+/// failed after `secs` of wall time. Output goes to files, so a full pipe cannot stall
+/// the child. Returns (exit code, stdout, stderr).
+fn run_bounded(args: &[&str], env: &[(&str, &str)], secs: u64) -> (Option<i32>, String, String) {
+    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let k = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir();
+    let out_path = dir.join(format!("rustdl-664-{}-{k}.out", std::process::id()));
+    let err_path = dir.join(format!("rustdl-664-{}-{k}.err", std::process::id()));
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_rustdl"));
-    for (k, _) in std::env::vars() {
-        if k.starts_with("RUSTDL_") {
-            cmd.env_remove(k);
+    for (key, _) in std::env::vars() {
+        if key.starts_with("RUSTDL_") {
+            cmd.env_remove(key);
         }
     }
     let mut child = cmd
-        .env("RUSTDL_HYPERTABLEAU", "0")
-        .args(["sat", path.to_str().unwrap(), "http://ex/#A0"])
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
+        .envs(env.iter().copied())
+        .args(args)
+        .stdout(std::fs::File::create(&out_path).unwrap())
+        .stderr(std::fs::File::create(&err_path).unwrap())
         .spawn()
         .unwrap();
     let start = std::time::Instant::now();
@@ -157,17 +190,146 @@ fn a_deep_unblocked_chain_stays_cheap() {
         if let Some(s) = child.try_wait().unwrap() {
             break s;
         }
-        if start.elapsed() > std::time::Duration::from_secs(60) {
+        if start.elapsed() > std::time::Duration::from_secs(secs) {
             let _ = child.kill();
             let _ = child.wait();
-            let _ = std::fs::remove_file(&path);
-            panic!("a 1,000-deep unblocked chain did not finish in 60 s");
+            let _ = std::fs::remove_file(&out_path);
+            let _ = std::fs::remove_file(&err_path);
+            panic!(
+                "`rustdl {}` ({env:?}) did not finish in {secs} s",
+                args.join(" ")
+            );
         }
         std::thread::sleep(std::time::Duration::from_millis(20));
     };
-    let _ = std::fs::remove_file(&path);
-    let mut out = String::new();
-    std::io::Read::read_to_string(&mut child.stdout.take().unwrap(), &mut out).unwrap();
-    assert!(status.success(), "{status}");
-    assert_eq!(out.trim(), "sat");
+    let out = std::fs::read_to_string(&out_path).unwrap();
+    let err = std::fs::read_to_string(&err_path).unwrap();
+    let _ = std::fs::remove_file(&out_path);
+    let _ = std::fs::remove_file(&err_path);
+    (status.code(), out.trim().to_string(), err)
+}
+
+fn fixture(name: &str) -> String {
+    format!(
+        "{}/tests/fixtures/tableau_parent_eq/{name}.ofn",
+        env!("CARGO_MANIFEST_DIR")
+    )
+}
+
+const ANCESTOR: (&str, &str) = ("RUSTDL_ANYWHERE_BLOCKING", "0");
+const WEDGE_OFF: (&str, &str) = ("RUSTDL_HYPERTABLEAU", "0");
+
+/// #664 v5 (`ml1`, `ml2`, Fable): a merge gives the blocker's parent edge a second role,
+/// so the parent edges must carry the same role sets. `ml2t` adds a transitive role,
+/// which puts it outside the regime; the edge-set condition holds there too. Every
+/// blocking mode, wedge on and off; `HermiT` gives each verdict.
+#[test]
+fn parent_edges_need_equal_role_sets_in_every_mode() {
+    for (name, want) in [
+        ("ml1", "unsat"),
+        ("ml1_ctl", "sat"),
+        ("ml2", "unsat"),
+        ("ml2_ctl", "sat"),
+        ("ml2t", "unsat"),
+        ("ml2t_ctl", "sat"),
+    ] {
+        for env in [
+            &[][..],
+            &[ANCESTOR][..],
+            &[WEDGE_OFF][..],
+            &[ANCESTOR, WEDGE_OFF][..],
+        ] {
+            let (code, out, err) = run_bounded(&["sat", &fixture(name), "http://ex/#Q"], env, 60);
+            assert_eq!(code, Some(0), "{name} {env:?}: {err}");
+            assert_eq!(out, want, "{name} {env:?}");
+        }
+    }
+}
+
+/// #664 v5: `late1`, `late2` (role chain and its unrolled form) and `g1` (an inverse read
+/// only through a role inclusion), every blocking mode, wedge on and off.
+#[test]
+fn late_requirements_and_indirect_inverses_in_every_mode() {
+    for (name, want) in [
+        ("late1", "unsat"),
+        ("late1_ctl", "sat"),
+        ("late2", "unsat"),
+        ("late2_ctl", "sat"),
+        ("g1", "unsat"),
+        ("g1_ctl", "sat"),
+    ] {
+        for env in [
+            &[][..],
+            &[ANCESTOR][..],
+            &[WEDGE_OFF][..],
+            &[ANCESTOR, WEDGE_OFF][..],
+        ] {
+            let (code, out, err) = run_bounded(&["sat", &fixture(name), "http://ex/#Q"], env, 60);
+            assert_eq!(code, Some(0), "{name} {env:?}: {err}");
+            assert_eq!(out, want, "{name} {env:?}");
+        }
+    }
+}
+
+/// #664 v5: the regime gate, through its report-only line. In: some inverse reading and
+/// no role chain (`par1`, `ml1`, `late2`, and `g1`, whose inverse is read only through a
+/// role inclusion). Out: a role chain (`late1`) or a transitive role (`ml2t`, lowered to
+/// a chain), and no inverse reading at all (`nocap`). The line is printed once the
+/// ontology is prepared, whatever the query.
+#[test]
+fn the_regime_gate_reads_inverses_semantically_and_excludes_chains() {
+    for (name, regime) in [
+        ("par1", true),
+        ("ml1", true),
+        ("late2", true),
+        ("g1", true),
+        ("late1", false),
+        ("ml2t", false),
+        ("nocap", false),
+    ] {
+        let (_, _, err) = run_bounded(
+            &["consistent", &fixture(name)],
+            &[("RUSTDL_BLOCKING_REGIME_REPORT", "1")],
+            60,
+        );
+        let line = err
+            .lines()
+            .find(|l| l.starts_with("blocking-regime:"))
+            .unwrap_or_else(|| panic!("{name}: no blocking-regime line in {err}"));
+        assert!(
+            line.ends_with(&format!("regime={regime}")),
+            "{name}: {line}"
+        );
+    }
+}
+
+/// #664 v5, cost (Fable's fuzz inputs): small inverse-heavy `TBox`es where any
+/// equality-type parent condition grows the completion. `to_inf_63`: main 0.1 s, v4 no
+/// answer after 409 CPU-s; `Rel(E)` parents alone 23 s; with generate-last 3.1 s
+/// (release). `to_shiq_115`: main 0.05 s, v4 13.5 s. Debug build: `to_inf_63` takes
+/// 46 s with generate-last and over 300 s without it, so 180 s separates them.
+#[test]
+fn small_inverse_tboxes_stay_cheap() {
+    for (name, class) in [("to_inf_63", "C0"), ("to_shiq_115", "C0")] {
+        let (code, out, err) = run_bounded(
+            &["sat", &fixture(name), &format!("http://ex/#{class}")],
+            &[],
+            180,
+        );
+        assert_eq!(code, Some(0), "{name}: {err}");
+        assert_eq!(out, "sat", "{name}");
+    }
+}
+
+/// #664 v5: an inconsistent ontology keeps its definite answer on `sat`. Under v4 the
+/// bounded consistency pre-check (ancestor blocking) exploded on these and `sat` fell
+/// back to `unsat` with "consistency could not be determined"; in the regime every
+/// query now blocks anywhere (`RUSTDL_REGIME_ANYWHERE_BLOCKING`).
+#[test]
+fn inconsistent_ontologies_stay_definite_on_sat() {
+    for name in ["inf12", "to_inf_18"] {
+        let (code, _, err) = run_bounded(&["sat", &fixture(name), "http://ex/#C0"], &[], 60);
+        assert_eq!(code, Some(1), "{name}: {err}");
+        assert!(err.contains("ontology is inconsistent"), "{name}: {err}");
+    }
 }

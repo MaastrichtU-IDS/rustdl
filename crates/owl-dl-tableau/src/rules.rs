@@ -742,6 +742,12 @@ pub fn apply_exists(ctx: &mut TableauContext<'_, '_, '_>, node: NodeId) -> RuleO
     if crate::nominal_first_enabled() && ctx.has_pending_nominal_disjunction(node) {
         return RuleOutcome::NoChange;
     }
+    // #664 v5: in the blocking regime, wait for open disjunctions here and at the
+    // parent (generate last). Registered like a blocked skip.
+    if ctx.generation_waits(node) {
+        ctx.note_blocked_skip(node);
+        return RuleOutcome::NoChange;
+    }
     // #460: a node bound to a nominal merges first; its labels, this `∃` among
     // them, then generate on the nominal's node. Registered like the #362
     // deferral, so incremental saturation revisits the node.
@@ -861,6 +867,12 @@ pub fn apply_exists(ctx: &mut TableauContext<'_, '_, '_>, node: NodeId) -> RuleO
 pub fn apply_min(ctx: &mut TableauContext<'_, '_, '_>, node: NodeId) -> RuleOutcome {
     crate::bump_counter!(ctx, apply_min);
     if ctx.is_blocked(node) {
+        ctx.note_blocked_skip(node);
+        return RuleOutcome::NoChange;
+    }
+    // #664 v5: in the blocking regime, wait for open disjunctions here and at the
+    // parent (generate last). Registered like a blocked skip.
+    if ctx.generation_waits(node) {
         ctx.note_blocked_skip(node);
         return RuleOutcome::NoChange;
     }

@@ -1403,6 +1403,10 @@ pub struct HyperEngine<'c> {
     /// `RUSTDL_COW_NODES`: a branch save shares the nodes copy-on-write instead
     /// of deep-copying them (see [`Nodes`]).
     cow_nodes: bool,
+    /// #667 D': inside `probe_root`, the base's nodes (Rc-shared with the saved
+    /// snapshot), so the #137 net re-seeds only nodes the probe changed and their
+    /// neighbours. `None` outside a probe.
+    probe_base: Option<Vec<std::rc::Rc<HyperNode>>>,
     /// Lift `horn_fixpoint`'s `max_iters` step cap while a deadline bounds the
     /// drain (see [`Self::with_deadline_bounded_fixpoint`]). Off by default.
     deadline_bounded_fixpoint: bool,
@@ -2407,6 +2411,7 @@ impl<'c> HyperEngine<'c> {
             nn_index: crate::hyper_nn_index_enabled(),
             nn_undo_log: crate::hyper_nn_undo_log_enabled(),
             cow_nodes: crate::hyper_cow_nodes_enabled(),
+            probe_base: None,
             deadline_bounded_fixpoint: false,
             nn_taint_disabled: false,
             snapshot_origin: vec![false],
@@ -2526,6 +2531,7 @@ impl<'c> HyperEngine<'c> {
             nn_index: crate::hyper_nn_index_enabled(),
             nn_undo_log: crate::hyper_nn_undo_log_enabled(),
             cow_nodes: crate::hyper_cow_nodes_enabled(),
+            probe_base: None,
             deadline_bounded_fixpoint: false,
             nn_taint_disabled: false,
             snapshot_origin: vec![false],
@@ -4195,11 +4201,16 @@ impl<'c> HyperEngine<'c> {
         // A re-seed re-fires every clause from the graph, the deferred
         // generating ones included.
         self.pending_gen.clear();
+        // #667 D': inside `probe_root`, re-seed only what the probe can have changed.
+        let scope = self.probe_net_scope();
         for idx in 0..self.nodes.len() {
             let n = HNode(u32::try_from(idx).expect("fits u32"));
             // Skip merged-away (non-canonical) nodes — their facts live
             // on the representative.
             if self.resolve(n) != n {
+                continue;
+            }
+            if scope.as_ref().is_some_and(|sc| !sc[idx]) {
                 continue;
             }
             if !self.indexes.empty_body.is_empty() || !self.extra_indexes.empty_body.is_empty() {
@@ -4683,6 +4694,9 @@ impl<'c> HyperEngine<'c> {
         deadline: Option<Instant>,
     ) -> (HyperResult, Vec<ClassId>) {
         let saved = self.save();
+        if std::env::var_os("RUSTDL_DPRIME_SCOPED_NET").is_none_or(|v| v != "0") {
+            self.probe_base = Some(self.nodes.v.clone());
+        }
         self.reset_for_decide(max_depth, deadline);
         let root = self.new_node();
         self.add_label(root, c, DepSet::EMPTY);
@@ -4695,8 +4709,38 @@ impl<'c> HyperEngine<'c> {
         } else {
             Vec::new()
         };
+        self.probe_base = None;
         self.restore(saved);
         (verdict, labels)
+    }
+
+    /// #667 D': the nodes the #137 net must re-seed inside `probe_root`: every node
+    /// the probe created or wrote (CoW: its `Rc` is no longer the base's), and their
+    /// neighbours. Clause instances on unchanged nodes only were closed in the base,
+    /// whose own saturation ran the net. `None` outside a probe (re-seed everything).
+    fn probe_net_scope(&self) -> Option<Vec<bool>> {
+        let base = self.probe_base.as_ref()?;
+        let len = self.nodes.len();
+        let changed: Vec<bool> = (0..len)
+            .map(|i| i >= base.len() || !std::rc::Rc::ptr_eq(&self.nodes.v[i], &base[i]))
+            .collect();
+        let mut scope = changed.clone();
+        for (i, &c) in changed.iter().enumerate() {
+            if !c {
+                continue;
+            }
+            let node = &self.nodes[i];
+            for &(_, t) in node.edges.iter().chain(node.preds.iter()) {
+                for m in [t, self.resolve(t)] {
+                    if m.index() < len {
+                        scope[m.index()] = true;
+                    }
+                }
+            }
+            let r = self.resolve(HNode(u32::try_from(i).expect("fits u32")));
+            scope[r.index()] = true;
+        }
+        Some(scope)
     }
 
     /// On a successful satisfiability search, return the labels of the
@@ -5127,6 +5171,7 @@ impl<'c> HyperEngine<'c> {
             nn_index: crate::hyper_nn_index_enabled(),
             nn_undo_log: crate::hyper_nn_undo_log_enabled(),
             cow_nodes: crate::hyper_cow_nodes_enabled(),
+            probe_base: None,
             deadline_bounded_fixpoint: false,
             nn_taint_disabled: false,
             snapshot_origin: vec![false; n],

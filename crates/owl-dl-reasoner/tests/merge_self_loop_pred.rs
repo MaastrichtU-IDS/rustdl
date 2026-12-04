@@ -14,9 +14,11 @@ use horned_owl::ontology::set::SetOntology;
 fn onto(body: &str) -> SetOntology<RcStr> {
     let src = format!(
         "Prefix(:=<http://ex.org/>)\nPrefix(owl:=<http://www.w3.org/2002/07/owl#>)\nOntology(\n\
-         Declaration(Class(:A)) Declaration(Class(:B)) Declaration(ObjectProperty(:r))\n\
+         Declaration(Class(:A)) Declaration(Class(:B)) Declaration(Class(:C))\n\
+         Declaration(ObjectProperty(:r)) Declaration(ObjectProperty(:s))\n\
          Declaration(NamedIndividual(:a)) Declaration(NamedIndividual(:b))\n\
-         Declaration(NamedIndividual(:x)) Declaration(NamedIndividual(:y))\n{body}\n)\n"
+         Declaration(NamedIndividual(:c)) Declaration(NamedIndividual(:x))\n\
+         Declaration(NamedIndividual(:y))\n{body}\n)\n"
     );
     let (o, _) = read_ofn(
         &mut std::io::Cursor::new(src.into_bytes()),
@@ -26,8 +28,18 @@ fn onto(body: &str) -> SetOntology<RcStr> {
     o
 }
 
+/// Serialises the tests: `g1` below sets engine flags through the environment.
+static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// `(consistency check, classify)` verdicts.
 fn verdicts(body: &str) -> (bool, bool) {
+    let _g = ENV_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    verdicts_locked(body)
+}
+
+fn verdicts_locked(body: &str) -> (bool, bool) {
     let o = onto(body);
     let c = owl_dl_reasoner::is_consistent(&o).unwrap();
     let k = owl_dl_reasoner::classify(&o).unwrap();
@@ -149,4 +161,135 @@ fn controls_without_the_lost_reverse_edge() {
     for (name, body) in &cases {
         assert_inconsistent(name, body);
     }
+}
+
+/// Fable's g5: no functionality and no `≤` at all. `r(b,b)` and `a = b` make `a` its
+/// own `r⁻`-neighbour, so `B ⊑ ∀r⁻.C` puts `C` on `a`; the lost reverse half hid that.
+/// #669 is wider than inverse functionality.
+#[test]
+fn g5_a_universal_over_a_merged_self_loop() {
+    let body = "ObjectPropertyAssertion(:r :b :b) ClassAssertion(:B :a) SameIndividual(:a :b) \
+                SubClassOf(:B ObjectAllValuesFrom(ObjectInverseOf(:r) :C)) \
+                ClassAssertion(ObjectComplementOf(:C) :a)";
+    assert_inconsistent("g5", body);
+}
+
+/// Fable's wider positives: a `≤2 r⁻`, a qualified `≤1 r⁻.C`, a sub-role, and a
+/// self-loop made by a `≤1` merge rather than `SameIndividual`.
+#[test]
+fn wider_shapes_over_a_merged_self_loop() {
+    let cases = [
+        (
+            "c8_inc",
+            "SubClassOf(:A ObjectMaxCardinality(2 ObjectInverseOf(:r))) ClassAssertion(:A :a) \
+             ObjectPropertyAssertion(:r :a :b) SameIndividual(:a :b) \
+             ObjectPropertyAssertion(:r :x :a) ObjectPropertyAssertion(:r :y :a) \
+             DifferentIndividuals(:x :a :y)",
+        ),
+        (
+            "v5_inc",
+            "SubClassOf(:A ObjectMaxCardinality(1 ObjectInverseOf(:r) :C)) ClassAssertion(:A :b) \
+             ClassAssertion(:C :a) ClassAssertion(:C :x) ObjectPropertyAssertion(:r :a :b) \
+             SameIndividual(:a :b) ObjectPropertyAssertion(:r :x :a) ClassAssertion(:B :x) \
+             ClassAssertion(ObjectComplementOf(:B) :a)",
+        ),
+        (
+            "v6_inc",
+            "InverseFunctionalObjectProperty(:r) SubObjectPropertyOf(:s :r) \
+             ObjectPropertyAssertion(:s :a :b) SameIndividual(:a :b) \
+             ObjectPropertyAssertion(:r :x :a) ClassAssertion(:B :x) \
+             ClassAssertion(ObjectComplementOf(:B) :a)",
+        ),
+        (
+            "v3_inc",
+            "InverseFunctionalObjectProperty(:r) FunctionalObjectProperty(:s) \
+             ObjectPropertyAssertion(:s :y :a) ObjectPropertyAssertion(:s :y :b) \
+             ObjectPropertyAssertion(:r :a :b) ObjectPropertyAssertion(:r :x :a) \
+             ClassAssertion(:B :x) ClassAssertion(ObjectComplementOf(:B) :a)",
+        ),
+    ];
+    for (name, body) in cases {
+        assert_inconsistent(name, body);
+    }
+}
+
+/// Over-merge controls: the new reverse halves must not make anything count twice or on
+/// the wrong role. All consistent.
+#[test]
+fn over_merge_controls_stay_consistent() {
+    let cases = [
+        // Functional, not inverse functional: the self-loop must not merge `x` into `a`.
+        (
+            "c1_con",
+            "FunctionalObjectProperty(:r) ObjectPropertyAssertion(:r :a :b) \
+             SameIndividual(:a :b) ObjectPropertyAssertion(:r :x :a) ClassAssertion(:B :x) \
+             ClassAssertion(ObjectComplementOf(:B) :a)",
+        ),
+        // `x` is a successor of `a`, not a predecessor.
+        (
+            "c2_con",
+            "InverseFunctionalObjectProperty(:r) ObjectPropertyAssertion(:r :a :b) \
+             SameIndividual(:a :b) ObjectPropertyAssertion(:r :a :x) ClassAssertion(:B :x) \
+             ClassAssertion(ObjectComplementOf(:B) :a)",
+        ),
+        // `≤2 r⁻` with the self-loop and one other predecessor: room for both.
+        (
+            "c7_con",
+            "SubClassOf(:A ObjectMaxCardinality(2 ObjectInverseOf(:r))) ClassAssertion(:A :a) \
+             ObjectPropertyAssertion(:r :a :b) SameIndividual(:a :b) \
+             ObjectPropertyAssertion(:r :x :a) DifferentIndividuals(:x :a)",
+        ),
+        // `≥2 ⊓ ≤2 r⁻`: the self-loop is counted once, not twice.
+        (
+            "c9_con",
+            "SubClassOf(:A ObjectMinCardinality(2 ObjectInverseOf(:r))) \
+             SubClassOf(:A ObjectMaxCardinality(2 ObjectInverseOf(:r))) ClassAssertion(:A :a) \
+             ObjectPropertyAssertion(:r :a :b) SameIndividual(:a :b) \
+             ObjectPropertyAssertion(:r :x :a) DifferentIndividuals(:x :a)",
+        ),
+    ];
+    for (name, body) in cases {
+        assert_consistent(name, body);
+    }
+}
+
+/// The out-edge half of the fix has no default-path canary: with the default flags the
+/// in-edge absorption also restores the self-loop's reverse half. It is pinned here with
+/// both of that absorption's gates off (`RUSTDL_INVERSE_FUNC_MERGE=0`,
+/// `RUSTDL_HYPER_INCREMENTAL_FIXPOINT=0`), and by the hyper unit test
+/// `a_merged_self_loop_is_its_own_inverse_neighbour`. Fable's g1.
+#[test]
+#[allow(unsafe_code)]
+fn g1_out_edge_half_with_the_absorption_gates_off() {
+    let body = "ObjectPropertyAssertion(:r :b :b) ClassAssertion(:B :a) SameIndividual(:a :b) \
+                SubClassOf(ObjectSomeValuesFrom(ObjectInverseOf(:r) :B) :C) \
+                ClassAssertion(ObjectComplementOf(:C) :a)";
+    let _g = ENV_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let keys = [
+        "RUSTDL_INVERSE_FUNC_MERGE",
+        "RUSTDL_HYPER_INCREMENTAL_FIXPOINT",
+    ];
+    let prior: Vec<_> = keys.iter().map(|k| std::env::var_os(k)).collect();
+    // SAFETY: every test in this binary holds ENV_LOCK while it reads or writes these.
+    unsafe {
+        for k in keys {
+            std::env::set_var(k, "0");
+        }
+    }
+    let got = verdicts_locked(body);
+    // SAFETY: as above.
+    unsafe {
+        for (k, v) in keys.iter().zip(prior) {
+            match v {
+                Some(v) => std::env::set_var(k, v),
+                None => std::env::remove_var(k),
+            }
+        }
+    }
+    assert!(
+        !got.0,
+        "g1 (both gates off): the consistency check must find the clash"
+    );
 }

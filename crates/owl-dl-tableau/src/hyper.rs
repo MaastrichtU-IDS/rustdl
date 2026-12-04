@@ -4777,7 +4777,7 @@ impl<'c> HyperEngine<'c> {
     }
 
     /// #667 D': the nodes the #137 net must re-seed inside `probe_root`: every node
-    /// the probe created or wrote (CoW: its `Rc` is no longer the base's), and their
+    /// the probe created or wrote (copy-on-write: its `Rc` is no longer the base's), and their
     /// neighbours. Clause instances on unchanged nodes only were closed in the base,
     /// whose own saturation ran the net. `None` outside a probe (re-seed everything).
     fn probe_net_scope(&self) -> Option<Vec<bool>> {

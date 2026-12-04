@@ -3,7 +3,7 @@
 //! something about, on a shared, Horn-saturated, `ABox`-seeded base: a re-decision that
 //! comes out `Unsat` is certified (the base is a consequence of the KB). Negatives
 //! first: each positive below is missed without D' (`RUSTDL_CLASSIFY_DPRIME=0`), and the
-//! controls must not gain anything. HermiT agrees with every expected closure here.
+//! controls must not gain anything. `HermiT` agrees with every expected closure here.
 #![allow(clippy::unwrap_used)]
 
 use horned_owl::io::ParserConfiguration;
@@ -11,6 +11,7 @@ use horned_owl::io::ofn::reader::read as read_ofn;
 use horned_owl::model::RcStr;
 use horned_owl::ontology::set::SetOntology;
 use owl_dl_reasoner::Classification;
+use std::fmt::Write as _;
 
 static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
@@ -169,7 +170,7 @@ fn z182_an_unsatisfiable_class_and_its_consequences() {
 }
 
 /// Negative: Fable's s1/s3. The asserted instance of `C` has a richer subtree in the
-/// base; a probe node blocked against it lost `C ⊑ D` (round 1). The TBox alone
+/// base; a probe node blocked against it lost `C ⊑ D` (round 1). The `TBox` alone
 /// entails `C ⊑ D`, and D' must not lose it. `s1c`, the same with the assertion on
 /// another class, is the control.
 #[test]
@@ -202,7 +203,7 @@ fn s1_s3_a_base_subtree_does_not_block_the_probe() {
 }
 
 /// A hub too large for the default probe budget: `X_i ⊑ ∃R.{a0}` with 2000
-/// `S`-successors of `a0` and `∃S.⊤ ⊑ ∀R⁻.D`. HermiT finds every `X_i ⊑ D`; D' runs out
+/// `S`-successors of `a0` and `∃S.⊤ ⊑ ∀R⁻.D`. `HermiT` finds every `X_i ⊑ D`; D' runs out
 /// of its deterministic budget, and the miss must stay reported (`wedge_abox_blind`).
 #[test]
 fn a_hub_beyond_the_budget_stays_signalled() {
@@ -211,14 +212,15 @@ fn a_hub_beyond_the_budget_stays_signalled() {
          SubClassOf(ObjectSomeValuesFrom(:S owl:Thing) ObjectAllValuesFrom(ObjectInverseOf(:R) :D))",
     );
     for i in 0..4 {
-        body.push_str(&format!(
+        let _ = write!(
+            body,
             " Declaration(Class(:X{i})) SubClassOf(:X{i} ObjectSomeValuesFrom(:R ObjectOneOf(:a0)))"
-        ));
+        );
     }
     for j in 0..2000 {
-        body.push_str(&format!(" Declaration(NamedIndividual(:a{j}))"));
+        let _ = write!(body, " Declaration(NamedIndividual(:a{j}))");
         if j > 0 {
-            body.push_str(&format!(" ObjectPropertyAssertion(:S :a0 :a{j})"));
+            let _ = write!(body, " ObjectPropertyAssertion(:S :a0 :a{j})");
         }
     }
     let c = run(&body, true);

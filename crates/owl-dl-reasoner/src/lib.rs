@@ -5270,24 +5270,9 @@ fn nominal_reach(
     reach
 }
 
-/// Push the `ABox` facts of nominal individuals onto `internal.axioms` as GCIs with
-/// a `{a}` antecedent, the encoding the consistency cache uses, so clausification
-/// handles any asserted class (atomic, complex, nominal) uniformly. Returns the
-/// axiom count before the push: the caller clausifies, then truncates back, so the
-/// other consumers of `internal` see the original axioms while the concept pool
-/// (append-only) stays shared and no concept id can be reused. Also returns whether
-/// some fact was NOT pushed (#533) and the sorted indices of the individuals whose
-/// facts were pushed (a pushed fact only applies on a live `{a}` node).
-///
-/// Only individuals that can label a classify node get facts: those occurring as a
-/// nominal in a concept, closed under `SameIndividual` (`same`) and property
-/// assertions (`opa`). An ontology without nominals pays nothing. Sound: each GCI is
-/// exactly the assertion it encodes, which is the encoding the consistency cache
-/// uses; the classify wedge is built `with_nominals` like it
-/// (`classify_wedge_nominals_enabled`).
 /// #667 D' prototype: process-wide counters, printed on `RUSTDL_DPRIME_STATS`.
-/// [built, too_big, base_sat, base_bad, probes, pair_subsumed, pair_refuted,
-///  gated_out, probe_sat, probe_unsat, probe_stalled]
+/// In order: bases built, too big, base saturated, base unusable, probes, pairs
+/// subsumed, pairs kept, models gated out, probe `Sat`, probe `Unsat`, probe stalled.
 pub static DPRIME_COUNTERS: [std::sync::atomic::AtomicU64; 11] =
     [const { std::sync::atomic::AtomicU64::new(0) }; 11];
 
@@ -5326,7 +5311,7 @@ struct DPrimeSrc {
     live_engines: std::sync::atomic::AtomicUsize,
     /// Per individual, from the saturated base: its labels and whether its node is linked
     /// (an edge, a predecessor or a merge). `None` when the base is unusable.
-    summary: std::sync::OnceLock<Option<Vec<(Vec<owl_dl_core::ir::ClassId>, bool)>>>,
+    summary: std::sync::OnceLock<Option<Vec<BaseSummary>>>,
     /// Per individual: it is in a negative property assertion. That fact is a clause
     /// the saturated base does not show as a label or edge, so the summary alone
     /// cannot see it.
@@ -5340,11 +5325,15 @@ unsafe impl Send for DPrimeSrc {}
 #[allow(unsafe_code)]
 unsafe impl Sync for DPrimeSrc {}
 
+/// Per individual in the D' base: its named labels and whether its node is linked.
+type BaseSummary = (Vec<owl_dl_core::ir::ClassId>, bool);
+
+/// Per thread: `(DPrimeSrc id, base engine or None when the base is unusable)`.
+type DPrimeEngines = Vec<(u64, Option<owl_dl_tableau::hyper::HyperEngine<'static>>)>;
+
 thread_local! {
-    /// Per thread: `(DPrimeSrc id, base engine or None when the base is unusable)`.
-    static DPRIME_ENGINES: std::cell::RefCell<
-        Vec<(u64, Option<owl_dl_tableau::hyper::HyperEngine<'static>>)>,
-    > = const { std::cell::RefCell::new(Vec::new()) };
+    static DPRIME_ENGINES: std::cell::RefCell<DPrimeEngines> =
+        const { std::cell::RefCell::new(Vec::new()) };
 }
 
 static DPRIME_NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -5382,8 +5371,8 @@ impl DPrimeSrc {
             .flat_map(|c| c.body.iter().chain(c.head.iter()))
             .filter_map(|a| match *a {
                 owl_dl_core::clause::Atom::Class(c, _)
-                | owl_dl_core::clause::Atom::Exists(_, c, _) => Some(c.index()),
-                owl_dl_core::clause::Atom::AtMost(_, Some(c), _, _)
+                | owl_dl_core::clause::Atom::Exists(_, c, _)
+                | owl_dl_core::clause::Atom::AtMost(_, Some(c), _, _)
                 | owl_dl_core::clause::Atom::AtLeast(_, Some(c), _, _) => Some(c.index()),
                 _ => None,
             })
@@ -5475,10 +5464,7 @@ impl DPrimeSrc {
     }
 
     /// This thread's saturated base engine (its index in the thread-local list).
-    fn ensure_base(
-        &self,
-        v: &mut Vec<(u64, Option<owl_dl_tableau::hyper::HyperEngine<'static>>)>,
-    ) -> usize {
+    fn ensure_base(&self, v: &mut DPrimeEngines) -> usize {
         use owl_dl_tableau::hyper::HyperResult;
         if let Some(p) = v.iter().position(|(id, _)| *id == self.id) {
             return p;
@@ -5496,7 +5482,7 @@ impl DPrimeSrc {
     }
 
     /// Per-individual base summary (built from this thread's base on first use).
-    fn summary(&self) -> Option<&Vec<(Vec<owl_dl_core::ir::ClassId>, bool)>> {
+    fn summary(&self) -> Option<&Vec<BaseSummary>> {
         self.summary
             .get_or_init(|| {
                 DPRIME_ENGINES.with(|cell| {
@@ -5585,6 +5571,21 @@ impl Drop for DPrimeSrc {
     }
 }
 
+/// Push the `ABox` facts of nominal individuals onto `internal.axioms` as GCIs with
+/// a `{a}` antecedent, the encoding the consistency cache uses, so clausification
+/// handles any asserted class (atomic, complex, nominal) uniformly. Returns the
+/// axiom count before the push: the caller clausifies, then truncates back, so the
+/// other consumers of `internal` see the original axioms while the concept pool
+/// (append-only) stays shared and no concept id can be reused. Also returns whether
+/// some fact was NOT pushed (#533) and the sorted indices of the individuals whose
+/// facts were pushed (a pushed fact only applies on a live `{a}` node).
+///
+/// Only individuals that can label a classify node get facts: those occurring as a
+/// nominal in a concept, closed under `SameIndividual` (`same`) and property
+/// assertions (`opa`). An ontology without nominals pays nothing. Sound: each GCI is
+/// exactly the assertion it encodes, which is the encoding the consistency cache
+/// uses; the classify wedge is built `with_nominals` like it
+/// (`classify_wedge_nominals_enabled`).
 fn push_nominal_abox_axioms(
     internal: &mut InternalOntology,
     same: bool,
@@ -7162,7 +7163,7 @@ impl HyperCache {
                                     // Not certified: the union only widens the
                                     // candidates (fewer prunes), and the model stays
                                     // reported as blind.
-                                    let mut all: Vec<_> = v.iter().copied().collect();
+                                    let mut all = v.clone();
                                     all.extend(labels);
                                     all.sort_unstable();
                                     all.dedup();

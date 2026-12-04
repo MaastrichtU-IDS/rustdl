@@ -6729,7 +6729,16 @@ impl<'c> HyperEngine<'c> {
         }
         for (r, t) in self.nodes[s_j.index()].edges.clone() {
             self.nodes[s_i.index()].edges.push((r, t));
-            self.nodes[t.index()].preds.push((r, s_i));
+            // #669: the reverse half goes on the target's REPRESENTATIVE. Written on
+            // `t` itself it landed on a dead node whenever `t` was merged away, and
+            // always for a self-loop on `s_j` (`t == s_j`, just merged into `s_i`), so
+            // the survivor lost the `preds` entry that `distinct_role_succ` counts for
+            // an inverse role: `r(a,a)` plus `r(x,a)` with inverse-functional `r` never
+            // merged `x` into `a`.
+            let rt = self.resolve(t);
+            if !self.nodes[rt.index()].preds.contains(&(r, s_i)) {
+                self.nodes[rt.index()].preds.push((r, s_i));
+            }
             self.worklist.push(Event::Edge(s_i, r, t));
         }
         // Absorb `s_j`'s INCOMING edges too (review round 1): the out-edge copy
@@ -6760,9 +6769,8 @@ impl<'c> HyperEngine<'c> {
         if self.inverse_func_merge || self.incremental_fixpoint {
             for (r, p) in self.nodes[s_j.index()].preds.clone() {
                 let rp = self.resolve(p);
-                if rp == s_i {
-                    continue;
-                }
+                // #669: an edge `s_i → s_j` is now the self-loop `s_i → s_i`, whose
+                // reverse half the survivor must carry too (it used to be skipped).
                 if !self.nodes[s_i.index()].preds.contains(&(r, rp)) {
                     self.nodes[s_i.index()].preds.push((r, rp));
                 }

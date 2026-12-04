@@ -5201,6 +5201,33 @@ pub fn classify_nominal_opa_enabled() -> bool {
 /// property assertions (`opa`), both directions. Empty when the ontology has no
 /// nominal. Shared by [`push_nominal_abox_axioms`] and [`derive_nominal_same`] so the
 /// two agree on which individuals matter.
+/// #667 prototype (`RUSTDL_CLASSIFY_NOMINAL_OPA_COUNTING`, default ON in this
+/// prototype): roles whose assertions the classify wedge gets even with
+/// `RUSTDL_CLASSIFY_NOMINAL_OPA` off, because a counting restriction (functional,
+/// inverse functional, `≤n`) reads them. Matched by role id, either direction.
+fn counting_roles(internal: &InternalOntology) -> std::collections::HashSet<u32> {
+    use owl_dl_core::ir::ConceptExpr;
+    use owl_dl_core::ontology::Axiom;
+    let mut out = std::collections::HashSet::new();
+    if std::env::var_os("RUSTDL_CLASSIFY_NOMINAL_OPA_COUNTING").is_some_and(|v| v == "0") {
+        return out;
+    }
+    for ax in &internal.axioms {
+        match ax {
+            Axiom::FunctionalRole(r) | Axiom::InverseFunctionalRole(r) => {
+                out.insert(r.role_id().index());
+            }
+            _ => {}
+        }
+    }
+    for e in internal.concepts.iter_exprs() {
+        if let ConceptExpr::Max(_, r, _) = e {
+            out.insert(r.role_id().index());
+        }
+    }
+    out
+}
+
 fn nominal_reach(
     internal: &InternalOntology,
     same: bool,
@@ -5219,7 +5246,8 @@ fn nominal_reach(
     if reach.is_empty() {
         return reach;
     }
-    if same || opa {
+    let counting = counting_roles(internal);
+    if same || opa || !counting.is_empty() {
         // Close under SameIndividual and property assertions, both directions.
         let mut adj: std::collections::HashMap<IndividualId, Vec<IndividualId>> =
             std::collections::HashMap::new();
@@ -5232,8 +5260,8 @@ fn nominal_reach(
                     }
                 }
                 Axiom::ObjectPropertyAssertion {
-                    subject, object, ..
-                } if opa => {
+                    subject, object, role,
+                } if opa || counting.contains(&role.role_id().index()) => {
                     adj.entry(*subject).or_default().push(*object);
                     adj.entry(*object).or_default().push(*subject);
                 }
@@ -5275,6 +5303,7 @@ fn push_nominal_abox_axioms(
     use owl_dl_core::ontology::Axiom;
     let before = internal.axioms.len();
     let reach = nominal_reach(internal, same, opa);
+    let counting = counting_roles(internal);
     // #533: whether some `ABox` fact is NOT given to the classify wedge. Its models are
     // then models of a weaker `KB`; see `HyperCache::abox_unfed`. `DifferentIndividuals`
     // is clausified directly (`{a} ⊓ {b} → ⊥`), so it never counts.
@@ -5282,8 +5311,11 @@ fn push_nominal_abox_axioms(
         Axiom::ClassAssertion { individual, .. } => !reach.contains(individual),
         Axiom::SameIndividual(inds) => !same || !inds.iter().any(|i| reach.contains(i)),
         Axiom::ObjectPropertyAssertion {
-            subject, object, ..
-        } => !opa || !(reach.contains(subject) || reach.contains(object)),
+            subject, object, role,
+        } => {
+            !(opa || counting.contains(&role.role_id().index()))
+                || !(reach.contains(subject) || reach.contains(object))
+        }
         Axiom::NegativeObjectPropertyAssertion { .. } => true,
         _ => false,
     });
@@ -5314,7 +5346,8 @@ fn push_nominal_abox_axioms(
                 role,
                 subject,
                 object,
-            } if opa && (reach.contains(subject) || reach.contains(object)) => {
+            } if (opa || counting.contains(&role.role_id().index()))
+                && (reach.contains(subject) || reach.contains(object)) => {
                 let (a, b) = (
                     internal.concepts.nominal(*subject),
                     internal.concepts.nominal(*object),
@@ -5926,6 +5959,9 @@ impl HyperCache {
                         pairs.insert((b.index(), a.index()));
                     }
                 }
+            }
+            if std::env::var_os("RUSTDL_TAUT_PROBE").is_some() {
+                eprintln!("TAUT_PAIRS {}", pairs.len() / 2);
             }
             Some(pairs)
         } else {

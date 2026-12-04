@@ -4630,6 +4630,74 @@ impl<'c> HyperEngine<'c> {
         verdict
     }
 
+    /// #667 D' prototype: reset the per-decide state exactly as
+    /// [`Self::decide_with_deadline`] does, without seeding the worklist.
+    fn reset_for_decide(&mut self, max_depth: usize, deadline: Option<Instant>) {
+        self.stats = SearchStats::default();
+        self.init_depth = max_depth;
+        self.deadline = deadline;
+        self.match_deadline_hit.set(false);
+        self.match_steps.set(0);
+        self.partition_steps = 0;
+        self.partition_deadline_hit = false;
+        self.reseed_interval = RESEED_INITIAL_INTERVAL;
+        self.reseed_skip_left = RESEED_INITIAL_INTERVAL;
+        self.fixpoint_stride = 1;
+        self.fixpoint_last_check = None;
+        self.reseed_deferred = false;
+        self.leaf_net_fresh = false;
+        self.blocked_gen.clear();
+        self.blocked_gen_mark.clear();
+        self.parked.clear();
+        self.park_disabled = false;
+    }
+
+    /// #667 D' prototype: saturate the seeded graph by Horn propagation only, with no
+    /// branch. Every fact it derives carries `DepSet::EMPTY`, so on `Sat` the graph is
+    /// the deterministic part of every model of the clauses plus the seed: a base that
+    /// [`Self::probe_root`] can start each probe from. `Unsat` means the clauses and the
+    /// seed are inconsistent; `Stalled` means the base is unusable.
+    pub fn saturate_base(&mut self, deadline: Option<Instant>) -> HyperResult {
+        self.reset_for_decide(0, deadline);
+        if self.incremental_fixpoint {
+            self.seed_worklist_from_graph();
+        }
+        self.in_search = true;
+        let r = self.horn_fixpoint(FIXPOINT_ITERS);
+        self.in_search = false;
+        if matches!(r, HyperResult::Sat) && self.match_deadline_hit.get() {
+            return HyperResult::Stalled;
+        }
+        r
+    }
+
+    /// #667 D' prototype: decide a fresh root labelled `c` on top of the saturated base
+    /// (see [`Self::saturate_base`]), then put the base back. Returns the verdict and,
+    /// on `Sat`, the root's labels (through the union-find). The base's facts are
+    /// entailed, so a `Sat` here is a completion of the clauses, the seed and `x : c`.
+    pub fn probe_root(
+        &mut self,
+        c: ClassId,
+        max_depth: usize,
+        deadline: Option<Instant>,
+    ) -> (HyperResult, Vec<ClassId>) {
+        let saved = self.save();
+        self.reset_for_decide(max_depth, deadline);
+        let root = self.new_node();
+        self.add_label(root, c, DepSet::EMPTY);
+        self.in_search = true;
+        let verdict = self.solve(max_depth);
+        self.in_search = false;
+        let labels = if matches!(verdict, HyperResult::Sat) {
+            let r = self.resolve(root);
+            self.nodes[r.index()].labels.clone()
+        } else {
+            Vec::new()
+        };
+        self.restore(saved);
+        (verdict, labels)
+    }
+
     /// On a successful satisfiability search, return the labels of the
     /// node seeded with `seed`. Returns `None` if the search hasn't
     /// returned Sat OR if no node is labeled with `seed` (shouldn't

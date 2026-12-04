@@ -4735,7 +4735,7 @@ impl<'c> HyperEngine<'c> {
         step_budget: u64,
     ) -> (HyperResult, Vec<ClassId>) {
         let saved = self.save();
-        if std::env::var_os("RUSTDL_DPRIME_SCOPED_NET").is_none_or(|v| v != "0") {
+        if crate::dprime_scoped_net_enabled() {
             self.probe_base = Some(self.nodes.v.clone());
         }
         // The base's own skipped generations and parked clauses belong to the base:
@@ -8291,18 +8291,6 @@ impl<'c> HyperEngine<'c> {
         &self.nodes[self.resolve(HNode(0)).index()].labels
     }
 
-    /// #533: the nominal classes (ids in `[start, start + count)`, the range
-    /// [`Self::with_nominals`] takes) that some live node of the current completion
-    /// carries, sorted and duplicate-free. Empty means the completion shares no
-    /// element with the named individuals, so it can be united disjointly with any
-    /// model of the full `KB` (`ABox` included); one that touches a nominal cannot,
-    /// since a fact about an individual the engine was not given, or one that applies
-    /// only on a node this completion lacks, may contradict it.
-    ///
-    /// Merged-away nodes are skipped: `merge_with_cause` copies their labels onto the
-    /// survivor, so counting them would change nothing. No test pins the `resolve`
-    /// filter; a sabotage that drops it passes the suite.
-    #[must_use]
     /// #667 D': on a seeded engine, individual `i`'s labels (through the union-find) and
     /// whether its node has any edge, predecessor or merge.
     #[must_use]
@@ -8326,6 +8314,18 @@ impl<'c> HyperEngine<'c> {
         })
     }
 
+    /// #533: the nominal classes (ids in `[start, start + count)`, the range
+    /// [`Self::with_nominals`] takes) that some live node of the current completion
+    /// carries, sorted and duplicate-free. Empty means the completion shares no
+    /// element with the named individuals, so it can be united disjointly with any
+    /// model of the full `KB` (`ABox` included); one that touches a nominal cannot,
+    /// since a fact about an individual the engine was not given, or one that applies
+    /// only on a node this completion lacks, may contradict it.
+    ///
+    /// Merged-away nodes are skipped: `merge_with_cause` copies their labels onto the
+    /// survivor, so counting them would change nothing. No test pins the `resolve`
+    /// filter; a sabotage that drops it passes the suite.
+    #[must_use]
     pub fn live_labels_in(&self, start: u32, count: u32) -> Vec<u32> {
         let end = start.saturating_add(count);
         let mut out: Vec<u32> = Vec::new();

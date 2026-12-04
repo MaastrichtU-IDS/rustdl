@@ -21254,6 +21254,12 @@ mod internal_flag_defaults {
                 super::tautology_skip_enabled,
                 false,
             ),
+            // #667 D' (prototype): ON.
+            (
+                "RUSTDL_CLASSIFY_DPRIME",
+                super::classify_dprime_enabled,
+                true,
+            ),
         ]
     }
 

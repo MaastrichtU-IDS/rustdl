@@ -2365,7 +2365,7 @@ fn main() -> Result<()> {
             .collect();
         eprintln!(
             "DPRIME_STATS built={} too_big={} base_sat={} base_bad={} probes={} pair_subsumed={} \
-             pair_refuted={} pair_demoted={} probe_sat={} probe_unsat={} probe_stalled={}",
+             pair_kept={} gated_out={} probe_sat={} probe_unsat={} probe_stalled={}",
             c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7], c[8], c[9], c[10]
         );
     }

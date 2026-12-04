@@ -1,0 +1,185 @@
+//! #664: the main tableau's pair-blocking required only a SUBSET of the blocker's parent
+//! labels. A blocker can lean on its richer parent (an `∃R⁻.K` met by a `K` parent
+//! under `InverseFunctional(R)`, `par1`; a `∀R⁻` chain back to an ancestor, `inv1`;
+//! a compound `≤1 R⁻.(∃W.B)` qualifier, `b1`), and the unravelled copy of the blocked
+//! node then has neither: `sat` and `subclass` read an unsat class satisfiable, with no
+//! caveat, wedge on or off. `st_uv` (Fable's #664 review): a node under a blocked
+//! ancestor, its labels stale, must not serve as a blocker on the default (anywhere)
+//! path; equal parents with indirect blocking but no such refusal read it satisfiable. The fix requires equal parent labels
+//! (`RUSTDL_TABLEAU_PARENT_EQ_BLOCK`, default on).
+//!
+//! Each case has a control that differs in one axiom; `HermiT` gives every verdict here
+//! (and Konclude agrees on `par1`/`inv1`). Probes: `~/rustdl/sweeps/bugfix/661/fable*/`,
+//! `~/rustdl/sweeps/bugfix/664/canary/`. `classify` still trusts the wedge's `Sat`
+//! here (#661), so it is checked only for withholding its guarantee.
+
+#![allow(clippy::unwrap_used)]
+
+use horned_owl::io::ParserConfiguration;
+use horned_owl::io::ofn::reader::read as read_ofn;
+use horned_owl::model::RcStr;
+use horned_owl::ontology::set::SetOntology;
+use std::io::Cursor;
+
+const EX: &str = "http://ex/#";
+const NOTHING: &str = "http://www.w3.org/2002/07/owl#Nothing";
+
+/// (name, `Q` unsat per `HermiT`, body).
+const CASES: &[(&str, bool, &str)] = &[
+    (
+        "par1",
+        true,
+        r"Declaration(Class(:Q)) Declaration(Class(:P)) Declaration(Class(:A)) Declaration(Class(:K))
+Declaration(ObjectProperty(:R)) Declaration(ObjectProperty(:S))
+InverseFunctionalObjectProperty(:R)
+SubClassOf(:Q :P) SubClassOf(:Q :K) SubClassOf(:Q ObjectSomeValuesFrom(:S :P))
+SubClassOf(:P ObjectSomeValuesFrom(:R :A))
+SubClassOf(:A ObjectSomeValuesFrom(ObjectInverseOf(:R) :K))
+SubClassOf(:K ObjectAllValuesFrom(ObjectInverseOf(:S) owl:Nothing))",
+    ),
+    (
+        "par1_ctl",
+        false,
+        r"Declaration(Class(:Q)) Declaration(Class(:P)) Declaration(Class(:A)) Declaration(Class(:K))
+Declaration(ObjectProperty(:R)) Declaration(ObjectProperty(:S))
+SubClassOf(:Q :P) SubClassOf(:Q :K) SubClassOf(:Q ObjectSomeValuesFrom(:S :P))
+SubClassOf(:P ObjectSomeValuesFrom(:R :A))
+SubClassOf(:A ObjectSomeValuesFrom(ObjectInverseOf(:R) :K))
+SubClassOf(:K ObjectAllValuesFrom(ObjectInverseOf(:S) owl:Nothing))",
+    ),
+    (
+        "inv1",
+        true,
+        r"Declaration(Class(:Q)) Declaration(Class(:P)) Declaration(Class(:A)) Declaration(Class(:D)) Declaration(Class(:X)) Declaration(Class(:Y)) Declaration(Class(:G))
+Declaration(ObjectProperty(:S)) Declaration(ObjectProperty(:U)) Declaration(ObjectProperty(:W)) Declaration(ObjectProperty(:V)) Declaration(ObjectProperty(:Z))
+SubClassOf(:Q ObjectSomeValuesFrom(:S :P))
+SubClassOf(:P ObjectSomeValuesFrom(:U :A))
+SubClassOf(:A ObjectSomeValuesFrom(:W :D))
+SubClassOf(:D ObjectAllValuesFrom(ObjectInverseOf(:W) :X))
+SubClassOf(:X ObjectAllValuesFrom(ObjectInverseOf(:U) :Y))
+SubClassOf(:X ObjectSomeValuesFrom(:V :G))
+SubClassOf(:G ObjectSomeValuesFrom(:Z :P))
+SubClassOf(:Y ObjectAllValuesFrom(ObjectInverseOf(:Z) owl:Nothing))",
+    ),
+    (
+        "inv1_ctl",
+        false,
+        r"Declaration(Class(:Q)) Declaration(Class(:P)) Declaration(Class(:A)) Declaration(Class(:D)) Declaration(Class(:X)) Declaration(Class(:Y)) Declaration(Class(:G))
+Declaration(ObjectProperty(:S)) Declaration(ObjectProperty(:U)) Declaration(ObjectProperty(:W)) Declaration(ObjectProperty(:V)) Declaration(ObjectProperty(:Z))
+SubClassOf(:Q ObjectSomeValuesFrom(:S :P))
+SubClassOf(:P ObjectSomeValuesFrom(:U :A))
+SubClassOf(:A ObjectSomeValuesFrom(:W :D))
+SubClassOf(:D ObjectAllValuesFrom(ObjectInverseOf(:W) :X))
+SubClassOf(:X ObjectAllValuesFrom(ObjectInverseOf(:U) :Y))
+SubClassOf(:X ObjectSomeValuesFrom(:V :G))
+SubClassOf(:G ObjectSomeValuesFrom(:Z :P))",
+    ),
+    (
+        "b1",
+        true,
+        r"Declaration(Class(:Q)) Declaration(Class(:P)) Declaration(Class(:A)) Declaration(Class(:B)) Declaration(Class(:K)) Declaration(Class(:Z))
+Declaration(ObjectProperty(:R)) Declaration(ObjectProperty(:S)) Declaration(ObjectProperty(:T)) Declaration(ObjectProperty(:W))
+SubClassOf(:Q :P) SubClassOf(:Q :K) SubClassOf(:Q ObjectSomeValuesFrom(:S :P))
+SubClassOf(:P ObjectSomeValuesFrom(:R :A))
+SubClassOf(:A ObjectSomeValuesFrom(ObjectInverseOf(:R) ObjectIntersectionOf(:K ObjectSomeValuesFrom(:W :B))))
+SubClassOf(:A ObjectMaxCardinality(1 ObjectInverseOf(:R) ObjectSomeValuesFrom(:W :B)))
+SubClassOf(:P ObjectSomeValuesFrom(:W :B))
+SubClassOf(:K ObjectAllValuesFrom(ObjectInverseOf(:S) owl:Nothing))",
+    ),
+    (
+        "b1_ctl",
+        false,
+        r"Declaration(Class(:Q)) Declaration(Class(:P)) Declaration(Class(:A)) Declaration(Class(:B)) Declaration(Class(:K)) Declaration(Class(:Z))
+Declaration(ObjectProperty(:R)) Declaration(ObjectProperty(:S)) Declaration(ObjectProperty(:T)) Declaration(ObjectProperty(:W))
+SubClassOf(:Q :P) SubClassOf(:Q :K) SubClassOf(:Q ObjectSomeValuesFrom(:S :P))
+SubClassOf(:P ObjectSomeValuesFrom(:R :A))
+SubClassOf(:A ObjectSomeValuesFrom(ObjectInverseOf(:R) ObjectIntersectionOf(:K ObjectSomeValuesFrom(:W :B))))
+
+SubClassOf(:P ObjectSomeValuesFrom(:W :B))
+SubClassOf(:K ObjectAllValuesFrom(ObjectInverseOf(:S) owl:Nothing))",
+    ),
+    (
+        "st_uv",
+        true,
+        r"Declaration(Class(:Q)) Declaration(Class(:P)) Declaration(Class(:B)) Declaration(Class(:C)) Declaration(Class(:W)) Declaration(Class(:Z)) Declaration(Class(:Lp)) Declaration(Class(:M)) Declaration(Class(:Bad)) Declaration(Class(:D1)) Declaration(Class(:D2))
+Declaration(ObjectProperty(:k1)) Declaration(ObjectProperty(:k2)) Declaration(ObjectProperty(:k3)) Declaration(ObjectProperty(:k4)) Declaration(ObjectProperty(:k5)) Declaration(ObjectProperty(:u)) Declaration(ObjectProperty(:v)) Declaration(ObjectProperty(:r)) Declaration(ObjectProperty(:s))
+SubClassOf(:Q ObjectSomeValuesFrom(:k1 :P))
+SubClassOf(:Q ObjectSomeValuesFrom(:k2 :P))
+SubClassOf(:Q ObjectSomeValuesFrom(:k3 :D1))
+SubClassOf(:D1 ObjectSomeValuesFrom(:k4 :D2))
+SubClassOf(:D2 ObjectSomeValuesFrom(:k5 :B))
+SubClassOf(:P ObjectSomeValuesFrom(:u :B))
+SubClassOf(:P ObjectSomeValuesFrom(:v :Z))
+SubClassOf(:Z ObjectAllValuesFrom(ObjectInverseOf(:v) :Lp))
+SubClassOf(:B ObjectSomeValuesFrom(:r :C))
+SubClassOf(:C ObjectSomeValuesFrom(:s :W))
+SubClassOf(:W ObjectAllValuesFrom(ObjectInverseOf(:s) ObjectAllValuesFrom(ObjectInverseOf(:r) :M)))
+SubClassOf(:M ObjectAllValuesFrom(ObjectInverseOf(:k5) :Bad))
+DisjointClasses(:D2 :Bad)",
+    ),
+    (
+        "st_uv_ctl",
+        false,
+        r"Declaration(Class(:Q)) Declaration(Class(:P)) Declaration(Class(:B)) Declaration(Class(:C)) Declaration(Class(:W)) Declaration(Class(:Z)) Declaration(Class(:Lp)) Declaration(Class(:M)) Declaration(Class(:Bad)) Declaration(Class(:D1)) Declaration(Class(:D2))
+Declaration(ObjectProperty(:k1)) Declaration(ObjectProperty(:k2)) Declaration(ObjectProperty(:k3)) Declaration(ObjectProperty(:k4)) Declaration(ObjectProperty(:k5)) Declaration(ObjectProperty(:u)) Declaration(ObjectProperty(:v)) Declaration(ObjectProperty(:r)) Declaration(ObjectProperty(:s))
+SubClassOf(:Q ObjectSomeValuesFrom(:k1 :P))
+SubClassOf(:Q ObjectSomeValuesFrom(:k2 :P))
+SubClassOf(:Q ObjectSomeValuesFrom(:k3 :D1))
+SubClassOf(:D1 ObjectSomeValuesFrom(:k4 :D2))
+SubClassOf(:D2 ObjectSomeValuesFrom(:k5 :B))
+SubClassOf(:P ObjectSomeValuesFrom(:u :B))
+SubClassOf(:P ObjectSomeValuesFrom(:v :Z))
+SubClassOf(:Z ObjectAllValuesFrom(ObjectInverseOf(:v) :Lp))
+SubClassOf(:B ObjectSomeValuesFrom(:r :C))
+SubClassOf(:C ObjectSomeValuesFrom(:s :W))
+SubClassOf(:W ObjectAllValuesFrom(ObjectInverseOf(:s) ObjectAllValuesFrom(ObjectInverseOf(:r) :M)))
+SubClassOf(:M ObjectAllValuesFrom(ObjectInverseOf(:k5) :Bad))",
+    ),
+];
+
+fn onto(body: &str) -> SetOntology<RcStr> {
+    let src = format!(
+        "Prefix(:=<{EX}>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+         Ontology(<http://ex/o>
+{body}
+)
+"
+    );
+    read_ofn(&mut Cursor::new(src), ParserConfiguration::default())
+        .unwrap()
+        .0
+}
+
+#[test]
+fn the_per_query_surfaces_match_hermit() {
+    for (name, unsat, body) in CASES {
+        let o = onto(body);
+        let q = format!("{EX}Q");
+        assert_eq!(
+            owl_dl_reasoner::is_class_satisfiable(&o, &q).unwrap(),
+            !unsat,
+            "{name}: sat Q"
+        );
+        assert_eq!(
+            owl_dl_reasoner::is_subclass_of(&o, &q, NOTHING).unwrap(),
+            *unsat,
+            "{name}: Q ⊑ owl:Nothing"
+        );
+    }
+}
+
+/// `classify` trusts the wedge's `Sat` on these (#661); it must not certify a miss.
+#[test]
+fn classify_does_not_certify_a_miss() {
+    for (name, unsat, body) in CASES.iter().filter(|c| c.1) {
+        let c = owl_dl_reasoner::classify(&onto(body)).unwrap();
+        let found = c
+            .unsatisfiable_classes()
+            .contains(&format!("{EX}Q").as_str());
+        assert!(
+            found || !c.completeness_guaranteed(),
+            "{name}: unsat={unsat}, found={found}"
+        );
+    }
+}

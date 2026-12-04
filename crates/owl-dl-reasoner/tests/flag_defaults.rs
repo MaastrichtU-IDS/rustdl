@@ -435,6 +435,11 @@ fn expected() -> Vec<FlagRow> {
             true,
         ),
         (
+            "RUSTDL_TABLEAU_PARENT_EQ_BLOCK",
+            owl_dl_tableau::tableau_parent_eq_block_enabled,
+            true,
+        ),
+        (
             "RUSTDL_DISJOINT_VALUE_CROSS_BUCKET",
             owl_dl_tableau::disjoint_value_cross_bucket_enabled,
             true,

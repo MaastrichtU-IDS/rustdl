@@ -8303,6 +8303,29 @@ impl<'c> HyperEngine<'c> {
     /// survivor, so counting them would change nothing. No test pins the `resolve`
     /// filter; a sabotage that drops it passes the suite.
     #[must_use]
+    /// #667 D': on a seeded engine, individual `i`'s labels (through the union-find) and
+    /// whether its node has any edge, predecessor or merge.
+    #[must_use]
+    pub fn individual_summary(&self, i: u32) -> (Vec<ClassId>, bool) {
+        let n = HNode(i);
+        if n.index() >= self.nodes.len() {
+            return (Vec::new(), true);
+        }
+        let r = self.resolve(n);
+        let node = &self.nodes[r.index()];
+        let linked = r != n || !node.edges.is_empty() || !node.preds.is_empty();
+        (node.labels.clone(), linked)
+    }
+
+    /// #667 D': the labels of a live (representative) node carrying class `c`.
+    #[must_use]
+    pub fn labels_of_live_node_with(&self, c: ClassId) -> Option<Vec<ClassId>> {
+        (0..self.nodes.len()).find_map(|i| {
+            let n = HNode(u32::try_from(i).ok()?);
+            (self.resolve(n) == n && self.nodes[i].has(c)).then(|| self.nodes[i].labels.clone())
+        })
+    }
+
     pub fn live_labels_in(&self, start: u32, count: u32) -> Vec<u32> {
         let end = start.saturating_add(count);
         let mut out: Vec<u32> = Vec::new();

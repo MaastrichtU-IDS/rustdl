@@ -5312,9 +5312,6 @@ fn env_u64(key: &str, default: u64) -> u64 {
 /// model that touches an individual with facts (`DPrime::get`), and freed with the cache.
 struct DPrime {
     input: InternalOntology,
-    /// Per individual index: it occurs in some `ABox` axiom (as subject, object, member,
-    /// or as a nominal inside another individual's class assertion).
-    has_facts: Vec<bool>,
     built: std::sync::OnceLock<Option<DPrimeSrc>>,
 }
 
@@ -5327,6 +5324,9 @@ struct DPrimeSrc {
     id: u64,
     marker_base: u32,
     live_engines: std::sync::atomic::AtomicUsize,
+    /// Per individual, from the saturated base: its labels and whether its node is linked
+    /// (an edge, a predecessor or a merge). `None` when the base is unusable.
+    summary: std::sync::OnceLock<Option<Vec<(Vec<owl_dl_core::ir::ClassId>, bool)>>>,
 }
 
 // SAFETY (prototype): `raw` is only freed in `Drop`, after the engines that borrow it are
@@ -5346,80 +5346,14 @@ thread_local! {
 static DPRIME_NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 impl DPrime {
-    /// `None` when off, with no individual, or with no blindness possible.
+    /// `None` when off or with no individual.
     fn new(internal: &InternalOntology) -> Option<Self> {
-        use owl_dl_core::ontology::Axiom;
-        if !classify_dprime_enabled() {
+        if !classify_dprime_enabled() || internal.vocabulary.num_individuals() == 0 {
             return None;
-        }
-        let n = internal.vocabulary.num_individuals();
-        if n == 0 {
-            return None;
-        }
-        let mut has_facts = vec![false; n];
-        let mut mark = |i: owl_dl_core::ir::IndividualId| {
-            if let Some(b) = has_facts.get_mut(i.index() as usize) {
-                *b = true;
-            }
-        };
-        let mut mentioned: Vec<ConceptId> = Vec::new();
-        for ax in &internal.axioms {
-            match ax {
-                Axiom::ClassAssertion { class, individual } => {
-                    mark(*individual);
-                    mentioned.push(*class);
-                }
-                Axiom::ObjectPropertyAssertion {
-                    subject, object, ..
-                }
-                | Axiom::NegativeObjectPropertyAssertion {
-                    subject, object, ..
-                } => {
-                    mark(*subject);
-                    mark(*object);
-                }
-                Axiom::SameIndividual(v) | Axiom::DifferentIndividuals(v) => {
-                    v.iter().for_each(|i| mark(*i));
-                }
-                _ => {}
-            }
-        }
-        // Nominals inside class assertions tie that individual to the asserted one.
-        for c in mentioned {
-            let mut stack = vec![c];
-            let mut seen = std::collections::HashSet::new();
-            while let Some(x) = stack.pop() {
-                if !seen.insert(x) {
-                    continue;
-                }
-                use owl_dl_core::ir::ConceptExpr as E;
-                match internal.concepts.get(x) {
-                    E::Nominal(i) => mark(*i),
-                    E::Not(c)
-                    | E::Some(_, c)
-                    | E::All(_, c)
-                    | E::Min(_, _, c)
-                    | E::Max(_, _, c) => stack.push(*c),
-                    E::And(cs) | E::Or(cs) => stack.extend(cs.iter().copied()),
-                    _ => {}
-                }
-            }
         }
         Some(Self {
             input: internal.clone(),
-            has_facts,
             built: std::sync::OnceLock::new(),
-        })
-    }
-
-    /// Whether a blind model touching the nominals `live` (clausifier ids from
-    /// `nominal_start`) can change on the full `ABox`: some touched individual has facts.
-    fn relevant(&self, live: &[u32], nominal_start: u32) -> bool {
-        live.iter().any(|&id| {
-            id.checked_sub(nominal_start)
-                .and_then(|i| self.has_facts.get(i as usize))
-                .copied()
-                .unwrap_or(true)
         })
     }
 
@@ -5475,6 +5409,7 @@ impl DPrimeSrc {
             id: DPRIME_NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             marker_base,
             live_engines: std::sync::atomic::AtomicUsize::new(0),
+            summary: std::sync::OnceLock::new(),
         })
     }
 
@@ -5493,20 +5428,7 @@ impl DPrimeSrc {
         let steps = env_u64("RUSTDL_DPRIME_PROBE_STEPS", 20_000);
         DPRIME_ENGINES.with(|cell| {
             let mut v = cell.borrow_mut();
-            let pos = if let Some(p) = v.iter().position(|(id, _)| *id == self.id) {
-                p
-            } else {
-                let mut e = self.cache.build_seeded_engine();
-                let base = e.saturate_base(env_u64("RUSTDL_DPRIME_BASE_STEPS", 2_000_000));
-                let ok = base == HyperResult::Sat;
-                dprime_bump(if ok { 2 } else { 3 });
-                if ok {
-                    self.live_engines
-                        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                }
-                v.push((self.id, ok.then_some(e)));
-                v.len() - 1
-            };
+            let pos = self.ensure_base(&mut v);
             let engine = v[pos].1.as_mut()?;
             dprime_bump(4);
             let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -5529,6 +5451,82 @@ impl DPrimeSrc {
             let limit = self.cache.num_classes + self.cache.num_individuals;
             let labels = labels.into_iter().filter(|l| l.index() < limit).collect();
             Some((r, labels))
+        })
+    }
+
+    /// This thread's saturated base engine (its index in the thread-local list).
+    fn ensure_base(
+        &self,
+        v: &mut Vec<(u64, Option<owl_dl_tableau::hyper::HyperEngine<'static>>)>,
+    ) -> usize {
+        use owl_dl_tableau::hyper::HyperResult;
+        if let Some(p) = v.iter().position(|(id, _)| *id == self.id) {
+            return p;
+        }
+        let mut e = self.cache.build_seeded_engine();
+        let base = e.saturate_base(env_u64("RUSTDL_DPRIME_BASE_STEPS", 2_000_000));
+        let ok = base == HyperResult::Sat;
+        dprime_bump(if ok { 2 } else { 3 });
+        if ok {
+            self.live_engines
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+        v.push((self.id, ok.then_some(e)));
+        v.len() - 1
+    }
+
+    /// Per-individual base summary (built from this thread's base on first use).
+    fn summary(&self) -> Option<&Vec<(Vec<owl_dl_core::ir::ClassId>, bool)>> {
+        self.summary
+            .get_or_init(|| {
+                DPRIME_ENGINES.with(|cell| {
+                    let mut v = cell.borrow_mut();
+                    let pos = self.ensure_base(&mut v);
+                    let e = v[pos].1.as_ref()?;
+                    // Only named classes and nominals mean the same in both
+                    // clausifications; this one's auxiliaries are dropped.
+                    let limit = self.cache.num_classes + self.cache.num_individuals;
+                    Some(
+                        (0..self.cache.num_individuals)
+                            .map(|i| {
+                                let (mut l, linked) = e.individual_summary(i);
+                                l.retain(|c| c.index() < limit);
+                                (l, linked)
+                            })
+                            .collect(),
+                    )
+                })
+            })
+            .as_ref()
+    }
+
+    /// Whether the full `ABox` can change a blind model: some individual it touches is
+    /// linked in the base (an edge, predecessor or merge) or has a base label the model's
+    /// node for it lacks. Otherwise every touched individual's full-`ABox` node is already
+    /// contained in the model, and re-deciding cannot add anything. Never changes an
+    /// answer by itself: skipping leaves today's signalled verdict.
+    fn relevant(
+        &self,
+        engine: &owl_dl_tableau::hyper::HyperEngine<'_>,
+        start: u32,
+        count: u32,
+    ) -> bool {
+        let Some(summary) = self.summary() else {
+            return false;
+        };
+        engine.live_labels_in(start, count).iter().any(|&id| {
+            let Some((base_labels, linked)) =
+                id.checked_sub(start).and_then(|i| summary.get(i as usize))
+            else {
+                return true;
+            };
+            if *linked {
+                return true;
+            }
+            let model = engine
+                .labels_of_live_node_with(owl_dl_core::ir::ClassId::new(id))
+                .unwrap_or_default();
+            base_labels.iter().any(|l| model.binary_search(l).is_err())
         })
     }
 
@@ -5951,13 +5949,13 @@ impl HyperCache {
     /// #667 D': the D' base to re-decide a blind model on, if it touches an individual
     /// with facts (else the full `ABox` cannot change it).
     fn dprime_for(&self, engine: &owl_dl_tableau::hyper::HyperEngine<'_>) -> Option<&DPrimeSrc> {
-        let dp = self.dprime.as_ref()?;
+        let src = self.dprime.as_ref()?.get()?;
         let (start, count) = self.abox_blind_ids?;
-        if !dp.relevant(&engine.live_labels_in(start, count), start) {
+        if !src.relevant(engine, start, count) {
             dprime_bump(7);
             return None;
         }
-        dp.get()
+        Some(src)
     }
 
     fn sat_is_abox_blind(&self, engine: &owl_dl_tableau::hyper::HyperEngine<'_>) -> bool {
@@ -6847,16 +6845,7 @@ impl HyperCache {
         let mut stats = engine.stats();
         stats.abox_blind =
             result == owl_dl_tableau::hyper::HyperResult::Sat && self.sat_is_abox_blind(&engine);
-        stats.dprime_relevant = stats.abox_blind
-            && self.dprime.as_ref().is_some_and(|dp| {
-                self.abox_blind_ids.is_some_and(|(start, count)| {
-                    let r = dp.relevant(&engine.live_labels_in(start, count), start);
-                    if !r {
-                        dprime_bump(7);
-                    }
-                    r
-                })
-            });
+        stats.dprime_relevant = stats.abox_blind && self.dprime_for(&engine).is_some();
         (result, stats)
     }
 

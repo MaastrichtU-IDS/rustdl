@@ -135,6 +135,8 @@ const FIXPOINT_DEADLINE_STRIDE: usize = 256;
 /// stride, one shorter than an eighth of it doubles the stride.
 const FIXPOINT_CHECK_TARGET: std::time::Duration = std::time::Duration::from_millis(1);
 const FIXPOINT_ITERS: usize = 100_000;
+/// #667 D': candidate bindings the matcher may enumerate per step of a D' step budget.
+const MATCHES_PER_STEP: u64 = 64;
 
 /// #564 merge-churn guard (`RUSTDL_WEDGE_MERGE_CHURN_GUARD`): the fewest nodes one
 /// Horn fixpoint must have built before the guard may call it churn. A real fixpoint
@@ -7623,6 +7625,17 @@ impl<'c> HyperEngine<'c> {
             // treating truncated counter values as stable. Truncating here is sound
             // ONLY because `horn_fixpoint`
             // turns the flag into `Stalled` before it can return `Sat`.
+            // #667 D': under a step budget the matcher's own work counts too (one
+            // budget step per `MATCHES_PER_STEP` candidate bindings), so a fixpoint whose
+            // single events enumerate huge match sets is still bounded, deterministically.
+            if let Some(b) = self.step_budget {
+                let k = self.match_steps.get().wrapping_add(1);
+                self.match_steps.set(k);
+                if k > b.saturating_mul(MATCHES_PER_STEP) {
+                    self.match_deadline_hit.set(true);
+                    return;
+                }
+            }
             if self.match_deadline
                 && let Some(dl) = self.deadline
             {
@@ -8305,13 +8318,53 @@ impl<'c> HyperEngine<'c> {
         (node.labels.clone(), linked)
     }
 
-    /// #667 D': the labels of a live (representative) node carrying class `c`.
+    /// #667 D': whether some node among the first `n` (on a seeded engine, the
+    /// individuals) has an open disjunction: a non-Horn clause whose body matches there
+    /// and none of whose head disjuncts holds. Read after `saturate_base`: such a base
+    /// leaves `ABox` case analysis to every probe.
     #[must_use]
-    pub fn labels_of_live_node_with(&self, c: ClassId) -> Option<Vec<ClassId>> {
-        (0..self.nodes.len()).find_map(|i| {
-            let n = HNode(u32::try_from(i).ok()?);
-            (self.resolve(n) == n && self.nodes[i].has(c)).then(|| self.nodes[i].labels.clone())
+    pub fn individual_has_open_disjunction(&self, n: usize) -> bool {
+        let n = n.min(self.nodes.len());
+        let lists: Vec<(usize, Option<ClassId>)> = self
+            .indexes
+            .nonhorn
+            .iter()
+            .chain(self.extra_indexes.nonhorn.iter())
+            .copied()
+            .collect();
+        (0..n).any(|idx| {
+            let node = HNode(u32::try_from(idx).unwrap_or(u32::MAX));
+            if self.resolve(node) != node {
+                return false;
+            }
+            lists.iter().any(|&(ci, anchor)| {
+                if anchor.is_some_and(|a| !self.nodes[idx].has(a)) || self.is_tautology_clause(ci) {
+                    return false;
+                }
+                self.match_body(ci, node)
+                    .is_some_and(|bs| bs.iter().any(|b| !self.any_head_satisfied(ci, node, b)))
+            })
         })
+    }
+
+    /// #667 D': in one pass, every live (representative) node's nominal ids in
+    /// `[start, start + count)` with that node's labels.
+    #[must_use]
+    pub fn live_nominal_labels(&self, start: u32, count: u32) -> Vec<(u32, Vec<ClassId>)> {
+        let end = start.saturating_add(count);
+        let mut out = Vec::new();
+        for (i, node) in self.nodes.iter().enumerate() {
+            let n = HNode(u32::try_from(i).unwrap_or(u32::MAX));
+            if self.resolve(n) != n {
+                continue;
+            }
+            for c in &node.labels {
+                if (start..end).contains(&c.index()) {
+                    out.push((c.index(), node.labels.clone()));
+                }
+            }
+        }
+        out
     }
 
     /// #533: the nominal classes (ids in `[start, start + count)`, the range

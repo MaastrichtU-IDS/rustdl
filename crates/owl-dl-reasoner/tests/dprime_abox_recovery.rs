@@ -140,9 +140,12 @@ fn p6_an_individual_tied_to_the_abox_by_the_tbox() {
 }
 
 /// Fable's z182: `A5` is unsatisfiable only through the `ABox` (`r1(i3,i3)` with
-/// inverse-functional `r1`), and `A4` then falls under `A3` and `A0`.
+/// inverse-functional `r1`). Its `ABox` asserts `A3 ⊔ A1` on `i1`, so the saturated base
+/// keeps an open disjunction on an individual: D' is skipped there (every probe would
+/// redo the case analysis, unbounded in time), and the miss must stay reported. This
+/// pins the disjunctive-`ABox` exclusion: without it D' finds `A5` unsatisfiable.
 #[test]
-fn z182_an_unsatisfiable_class_and_its_consequences() {
+fn z182_a_disjunctive_abox_is_skipped_and_stays_signalled() {
     let body = "Declaration(Class(:A0)) Declaration(Class(:A1)) Declaration(Class(:A2)) \
          Declaration(Class(:A3)) Declaration(Class(:A4)) Declaration(Class(:A5)) \
          Declaration(ObjectProperty(:r0)) Declaration(ObjectProperty(:r1)) \
@@ -160,13 +163,15 @@ fn z182_an_unsatisfiable_class_and_its_consequences() {
          SubClassOf(ObjectSomeValuesFrom(:r1 ObjectOneOf(:i1)) :A1) \
          SubClassOf(ObjectSomeValuesFrom(:r2 :A5) :A5)";
     let on = run(body, true);
-    assert!(unsat(&on, "A5"), "z182: A5 unsatisfiable with D'");
     assert!(
-        sub(&on, "A4", "A3") && sub(&on, "A4", "A0"),
-        "z182: A4 ⊑ A3, A0"
+        !unsat(&on, "A5"),
+        "z182: D' is skipped on a disjunctive ABox"
     );
-    let off = run(body, false);
-    assert!(!unsat(&off, "A5"), "z182: a miss without D'");
+    assert!(
+        on.stats().wedge_abox_blind && !on.completeness_guaranteed(),
+        "z182: the miss stays reported: {:?}",
+        on.stats()
+    );
 }
 
 /// Negative: Fable's s1/s3. The asserted instance of `C` has a richer subtree in the

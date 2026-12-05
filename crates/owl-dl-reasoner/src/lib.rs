@@ -5471,7 +5471,12 @@ impl DPrimeSrc {
         }
         let mut e = self.cache.build_seeded_engine();
         let base = e.saturate_base(env_u64("RUSTDL_DPRIME_BASE_STEPS", 2_000_000));
-        let ok = base == HyperResult::Sat;
+        // A base with an open disjunction on an individual leaves the ABox's case
+        // analysis to every probe, which the step budget does not bound in time (each
+        // frame costs O(base)): such an ABox is excluded, and its blind models stay
+        // signalled (#667, Michel's option 1).
+        let ok = base == HyperResult::Sat
+            && !e.individual_has_open_disjunction(self.cache.num_individuals as usize);
         dprime_bump(if ok { 2 } else { 3 });
         if ok {
             self.live_engines
@@ -5520,26 +5525,23 @@ impl DPrimeSrc {
         let Some(summary) = self.summary() else {
             return false;
         };
-        engine.live_labels_in(start, count).iter().any(|&id| {
-            let Some((base_labels, linked)) =
-                id.checked_sub(start).and_then(|i| summary.get(i as usize))
-            else {
-                return true;
-            };
-            if *linked
-                || self
-                    .in_negative
-                    .get((id - start) as usize)
-                    .copied()
-                    .unwrap_or(true)
-            {
-                return true;
-            }
-            let model = engine
-                .labels_of_live_node_with(owl_dl_core::ir::ClassId::new(id))
-                .unwrap_or_default();
-            base_labels.iter().any(|l| model.binary_search(l).is_err())
-        })
+        engine
+            .live_nominal_labels(start, count)
+            .iter()
+            .any(|(id, model)| {
+                let Some((base_labels, linked)) =
+                    id.checked_sub(start).and_then(|i| summary.get(i as usize))
+                else {
+                    return true;
+                };
+                *linked
+                    || self
+                        .in_negative
+                        .get((id - start) as usize)
+                        .copied()
+                        .unwrap_or(true)
+                    || base_labels.iter().any(|l| model.binary_search(l).is_err())
+            })
     }
 
     fn evict_here(id: u64) -> usize {

@@ -5424,7 +5424,7 @@ impl DPrimeSrc {
 
     /// Decide a root labelled `cs` on this thread's saturated base, within a fixed work
     /// budget (`RUSTDL_DPRIME_PROBE_STEPS`, default 2000; the base gets
-    /// `RUSTDL_DPRIME_BASE_STEPS`, default 2000000). No clock is read, so the verdict does
+    /// `RUSTDL_DPRIME_BASE_STEPS`, default 1000). No clock is read, so the verdict does
     /// not depend on threads or load. `None` when the base is unusable.
     fn probe(
         &self,
@@ -5470,7 +5470,7 @@ impl DPrimeSrc {
             return p;
         }
         let mut e = self.cache.build_seeded_engine();
-        let base = e.saturate_base(env_u64("RUSTDL_DPRIME_BASE_STEPS", 2_000_000));
+        let base = e.saturate_base(env_u64("RUSTDL_DPRIME_BASE_STEPS", 1_000));
         // A base with an open disjunction on an individual leaves the ABox's case
         // analysis to every probe, which the step budget does not bound in time (each
         // frame costs O(base)): such an ABox is excluded, and its blind models stay

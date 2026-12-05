@@ -83,6 +83,10 @@ fn classify(body: &str) -> Classification {
     let mut reader = Cursor::new(ofn);
     let (onto, _): (SetOntology<RcStr>, _) =
         read_ofn(&mut reader, ParserConfiguration::default()).expect("parse ofn");
+    // #667: D' (the full-ABox re-decision) also derives these entailments and would
+    // mask the rule this file isolates, so it is off here; it is pinned in
+    // `dprime_abox_recovery.rs`.
+    let _no_dprime = SetEnvGuard::set("RUSTDL_CLASSIFY_DPRIME", "0");
     classify_top_down_with_timeout(&onto, Duration::from_secs(30)).expect("classify")
 }
 

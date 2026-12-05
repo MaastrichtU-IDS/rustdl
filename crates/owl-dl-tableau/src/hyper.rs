@@ -4754,6 +4754,8 @@ impl<'c> HyperEngine<'c> {
         // A probe node is never blocked by a base node: the base is richer than the
         // probe's model at that point, and a subset block against it hid labels the
         // probe's own expansion would have derived (Fable's s1, the #661 shape).
+        // Defensive: no canary pins this rule. Removing it leaves every test green,
+        // since D′ reads the union of the model's labels and that covers s1/s3.
         self.probe_floor = Some(self.nodes.len());
         let root = self.new_node();
         for &c in cs {

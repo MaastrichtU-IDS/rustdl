@@ -79,6 +79,10 @@ fn ordering_is_education(flag: Option<&str>, nominal_types: Option<&str>) -> boo
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let _f = SetEnvGuard::set("RUSTDL_ONEOF_TOLD_CLOSURE", flag);
     let _n = SetEnvGuard::set("RUSTDL_CLASSIFY_NOMINAL_TYPES", nominal_types);
+    // #667: D' (the full-ABox re-decision) also derives these entailments and would
+    // mask the rule this file isolates, so it is off here; it is pinned in
+    // `dprime_abox_recovery.rs`.
+    let _no_dprime = SetEnvGuard::set("RUSTDL_CLASSIFY_DPRIME", Some("0"));
     let (onto, _): (SetOntology<RcStr>, _) = read_ofn(
         &mut Cursor::new(SHAPE.to_owned()),
         ParserConfiguration::default(),

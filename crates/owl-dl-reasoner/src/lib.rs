@@ -16123,6 +16123,7 @@ mod tests {
     }
 
     /// #376: the `consistent` wedge's verdict and the NN-guard counters on `body`.
+    #[allow(unsafe_code)]
     fn nn_guard_run(body: &str) -> (owl_dl_tableau::hyper::HyperResult, u64, u64) {
         let src = format!(
             "Prefix(:=<http://x.org/f#>)\nOntology(<http://x.org/f>\n\
@@ -16133,8 +16134,25 @@ mod tests {
              {body}\n)"
         );
         let internal = parse_internal_lib(&src);
+        // #675's nominal-parent guard refuses these blocks before the NN guard counts
+        // them, so it is off while the engine is built (it reads the flag then).
         let cache = ConsistencyCache::build(&internal);
-        let mut engine = cache.build_seeded_engine();
+        let mut engine = {
+            let _lock = crate::test_env_lock();
+            let key = "RUSTDL_WEDGE_NOMINAL_PARENT_GUARD";
+            let prior = std::env::var_os(key);
+            // SAFETY: under the test env lock; restored before it is released.
+            unsafe { std::env::set_var(key, "0") };
+            let engine = cache.build_seeded_engine();
+            // SAFETY: as above.
+            unsafe {
+                match prior {
+                    Some(v) => std::env::set_var(key, v),
+                    None => std::env::remove_var(key),
+                }
+            }
+            engine
+        };
         let result = engine.decide(HYPER_WEDGE_DEPTH);
         let stats = engine.stats();
         (result, stats.nn_guard_checks, stats.nn_guard_refusals)

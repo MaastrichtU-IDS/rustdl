@@ -63,6 +63,8 @@ fn classify_json(path: &str, env: &[(&str, &str)]) -> serde_json::Value {
     // #570 removes the fixture's churn: pin the old generation order so the wedge
     // stalls, which is what these tests exercise. A test may override it.
     cmd.env("RUSTDL_WEDGE_NOMINAL_GEN_FIRST", "0");
+    // #675's merge rule also ends the churn, so it is off to keep the stall.
+    cmd.env("RUSTDL_WEDGE_NOMINAL_PARENT_GUARD", "0");
     let out = cmd
         .args(["classify", "--json", path])
         .envs(env.iter().copied())
@@ -117,6 +119,18 @@ fn the_json_reports_the_stall_and_the_fallback_verdict() {
         (true, true, serde_json::Value::Null),
         "fallback off"
     );
+}
+
+/// #675: with its merge rule on (the default) the wedge no longer stalls on the
+/// r-cycle, even on the old generation order: it decides the KB consistent itself
+/// (`HermiT` agrees), so no fallback runs.
+#[test]
+fn the_675_merge_rule_ends_the_stall() {
+    let f = Fixture::new("675");
+    let v = classify_json(f.path(), &[("RUSTDL_WEDGE_NOMINAL_PARENT_GUARD", "1")]);
+    assert!(!v["consistency_wedge_stalled"].as_bool().unwrap(), "{v}");
+    assert!(v["consistent"].as_bool().unwrap(), "{v}");
+    assert!(!v["consistency_undetermined"].as_bool().unwrap(), "{v}");
 }
 
 #[test]

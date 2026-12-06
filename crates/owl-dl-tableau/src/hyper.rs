@@ -6991,7 +6991,10 @@ impl<'c> HyperEngine<'c> {
             let blockable = |e: &Self, n: HNode| {
                 e.nodes[n.index()].parent.is_some() && !e.node_carries_nominal(n)
             };
-            if blockable(self, s_i) && !blockable(self, s_j) {
+            let (bi, bj) = (blockable(self, s_i), blockable(self, s_j));
+            // The older of two nominal/root nodes survives, so a nominal's
+            // representative never moves down to a fresh copy.
+            if (bi && !bj) || (!bi && !bj && s_j.index() < s_i.index()) {
                 std::mem::swap(&mut s_i, &mut s_j);
             }
         }
@@ -7064,6 +7067,15 @@ impl<'c> HyperEngine<'c> {
         let s_j_blockable =
             self.nodes[s_j.index()].parent.is_some() && !self.node_carries_nominal(s_j);
         let prune_675 = fix675().1 && s_j_blockable && self.node_carries_nominal(s_i);
+        if std::env::var_os("RUSTDL_675_TRACE").is_some() {
+            eprintln!(
+                "675 MERGEALL s_j={s_j:?}(parent {:?}, nom {}) into s_i={s_i:?}(parent {:?}, nom {})",
+                self.nodes[s_j.index()].parent,
+                self.node_carries_nominal(s_j),
+                self.nodes[s_i.index()].parent,
+                self.node_carries_nominal(s_i)
+            );
+        }
         if prune_675 {
             // Never the survivor or one of its ancestors (a merge can fold an older
             // node into a younger one).

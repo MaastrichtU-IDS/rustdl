@@ -42,8 +42,7 @@ fn run_env(body: &str, dprime: bool, extra: &[(&str, &str)]) -> Classification {
     let key = "RUSTDL_CLASSIFY_DPRIME";
     let mut keys: Vec<&str> = vec![key];
     keys.extend(extra.iter().map(|(k, _)| *k));
-    let priors: Vec<Option<std::ffi::OsString>> =
-        keys.iter().map(|k| std::env::var_os(k)).collect();
+    let priors: Vec<Option<std::ffi::OsString>> = keys.iter().map(std::env::var_os).collect();
     // SAFETY: every test here holds ENV_LOCK while the variables are set.
     unsafe {
         if dprime {

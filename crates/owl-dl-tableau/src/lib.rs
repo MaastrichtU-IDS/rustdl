@@ -7679,7 +7679,7 @@ pub fn wedge_nominal_block_guard_enabled() -> bool {
 /// nominal (`{i3}` plus whatever it holds) let a node block a copy whose own parent was
 /// not that individual, and the copy never replayed what its subtree did to it (#675:
 /// `∃r2.{i3}` on `i3`'s predecessor merged a functional successor into `i3`; the blocked
-/// copy's did not, and an inconsistent ABox read consistent). The nominal instance of
+/// copy's did not, and an inconsistent `ABox` read consistent). The nominal instance of
 /// #661; the general subset case is still open.
 ///
 /// The guard alone does not terminate: the wedge kept a merged node's subtree and let

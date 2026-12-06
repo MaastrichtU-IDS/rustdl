@@ -289,3 +289,126 @@ fn subset_parent_anon_sentinel_661() {
         .0
     );
 }
+
+// ------------------------------------------------- Fable's PR review (#676)
+
+/// Whether classify entails `sub ⊑ sup` (local names, `http://ex.org/`).
+fn subsumes(src: &str, sub: &str, sup: &str) -> bool {
+    let _lock = ENV_MUTEX
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let c = owl_dl_reasoner::classify(&parse(src)).unwrap();
+    c.is_subclass(
+        &format!("http://ex.org/{sub}"),
+        &format!("http://ex.org/{sup}"),
+    )
+}
+
+/// F1: a regenerated witness used to merge into a pruned node, which never
+/// generates, and `consistent` read an inconsistent ABox consistent (main is right).
+/// Pruned nodes are now unreachable and never survive a merge.
+#[test]
+fn f1_a_witness_never_merges_into_a_pruned_node() {
+    for (name, src) in [
+        (
+            "F1_min",
+            include_str!("fixtures/issue675/F1_false_consistent_min.ofn"),
+        ),
+        (
+            "F1_delayed",
+            include_str!("fixtures/issue675/F1_false_consistent_delayed.ofn"),
+        ),
+        (
+            "F1_qualified",
+            include_str!("fixtures/issue675/F1_false_consistent_qualified.ofn"),
+        ),
+    ] {
+        assert!(!consistency(src, true).0, "{name}: inconsistent (HermiT)");
+    }
+}
+
+/// F2: a nominal-carrying tree node was pruned and stayed its nominal's
+/// representative, and classify missed what main finds. The prune now stops at
+/// nominal-carrying nodes.
+#[test]
+fn f2_a_nominal_node_is_never_pruned() {
+    let src = include_str!("fixtures/issue675/F2_classify_pruned_nominal.ofn");
+    assert_eq!(unsat(src, true), ["Bad", "S"], "F2_pruned_nominal");
+    let t1066 = include_str!("fixtures/issue675/F2_classify_fuzz_t1066.ofn");
+    assert!(subsumes(t1066, "A0", "A5"), "F2_t1066: A0 ⊑ A5 (HermiT)");
+}
+
+/// F3: an NN-rule merge never pruned (the merged node carries the nominal), so the
+/// consistency wedge stalled. The prune is now decided from the merged node being a
+/// tree node.
+#[test]
+fn f3_nn_rule_merges_prune_and_terminate() {
+    wedge_sat("F3_min", include_str!("fixtures/issue675/F3_stall_min.ofn"));
+    wedge_sat(
+        "F3_t1485",
+        include_str!("fixtures/issue675/F3_stall_t1485.ofn"),
+    );
+    wedge_sat(
+        "F3_n5095",
+        include_str!("fixtures/issue675/F3_stall_n5095.ofn"),
+    );
+    wedge_sat(
+        "F3_a800700",
+        include_str!("fixtures/issue675/F3_stall_a800700.ofn"),
+    );
+    // HermiT: inconsistent (main reads it consistent).
+    assert!(
+        !consistency(
+            include_str!("fixtures/issue675/F3_stall_n6452_inconsistent.ofn"),
+            true
+        )
+        .0,
+        "F3_n6452: inconsistent"
+    );
+}
+
+/// F4: the merge rule kept individuals live, and D′'s open-disjunction gate then
+/// dropped the base on ABoxes main's D′ used. D′'s base runs without the guard.
+#[test]
+fn f4_dprime_keeps_its_base() {
+    let min = include_str!("fixtures/issue675/F4_dprime_gate_min.ofn");
+    assert!(
+        subsumes(min, "A2", "A1"),
+        "F4_min: A2 ⊑ A1 (HermiT, found by D′)"
+    );
+    let a = include_str!("fixtures/issue675/F4_dprime_gate_a800143.ofn");
+    for (sub, sup) in [("A10", "A0"), ("A10", "A3"), ("A4", "A1"), ("A4", "A11")] {
+        assert!(subsumes(a, sub, sup), "F4_a800143: {sub} ⊑ {sup} (HermiT)");
+    }
+}
+
+/// B2 pin: without the nominal-parent refusals in `witness_still_blocks`, a debug
+/// build panics on the #613 shadow assert (the cache disagrees with the scan) while
+/// classifying this nominal-free TBox (Fable's T_b2_pin_30046).
+#[test]
+fn b2_the_witness_re_check_applies_the_guard() {
+    let src = include_str!("fixtures/issue675/T_b2_pin_30046.ofn");
+    let _ = unsat(src, true);
+}
+
+/// Found by the review, wrong on main as well: HermiT says inconsistent.
+#[test]
+fn r_n5827_is_inconsistent() {
+    assert!(
+        !consistency(
+            include_str!("fixtures/issue675/R_preexisting_n5827_min.ofn"),
+            true
+        )
+        .0
+    );
+}
+
+/// The latent live-to-pruned route (41 links at a trusted Sat before): consistent,
+/// and the wedge answers itself.
+#[test]
+fn latent_live_to_pruned_n40244_stays_a_wedge_sat() {
+    wedge_sat(
+        "L_n40244",
+        include_str!("fixtures/issue675/L_latent_live_to_pruned_n40244.ofn"),
+    );
+}

@@ -1,0 +1,13 @@
+Prefix(:=<http://ex.org/>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Ontology(
+Declaration(Class(:A10)) Declaration(Class(:A6)) Declaration(Class(:A2))
+Declaration(ObjectProperty(:r0)) Declaration(ObjectProperty(:r2))
+Declaration(NamedIndividual(:i1)) Declaration(NamedIndividual(:i3))
+ClassAssertion(ObjectSomeValuesFrom(:r2 :A10) :i1)
+EquivalentClasses(:A2 ObjectHasValue(:r2 :i3))
+FunctionalObjectProperty(:r2)
+EquivalentClasses(:A10 ObjectSomeValuesFrom(ObjectInverseOf(:r2) :A6))
+SubClassOf(ObjectSomeValuesFrom(:r2 :A10) :A2)
+SubClassOf(:A10 ObjectMinCardinality(2 :r0 :A10))
+)

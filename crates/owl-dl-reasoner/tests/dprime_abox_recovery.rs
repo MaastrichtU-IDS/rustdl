@@ -282,7 +282,7 @@ fn a_stalled_probe_is_not_unsat_and_stays_signalled() {
 /// Fable's F2 (#673 review), fuzz seed 36398: the probe floor (a probe node is never
 /// blocked by a base node) is load-bearing. `HermiT`: `A0 ⊑ A9`, `A11 ⊑ A6`,
 /// `A4 ⊑ A6`. All three are missed without D', and with D' but without the floor.
-const FLOOR_36398: &str = r#"
+const FLOOR_36398: &str = r"
 Declaration(Class(:A0))
 Declaration(Class(:A1))
 Declaration(Class(:A2))
@@ -342,7 +342,7 @@ SubClassOf(ObjectSomeValuesFrom(:r0 :A9) :A5)
 SubClassOf(ObjectSomeValuesFrom(:r0 ObjectOneOf(:i5)) :A3)
 SubClassOf(ObjectSomeValuesFrom(ObjectInverseOf(:r1) ObjectOneOf(:i4)) :A9)
 SubClassOf(ObjectSomeValuesFrom(ObjectInverseOf(:r2) ObjectOneOf(:i4)) :A6)
-"#;
+";
 
 #[test]
 fn floor_36398_a_base_node_does_not_block_a_probe_node() {
@@ -359,7 +359,7 @@ fn floor_36398_a_base_node_does_not_block_a_probe_node() {
 /// `P3 ⊑ D2` in `LEAK_A` (`P6 ⊑ D`, `P4 ⊑ D2` in `LEAK_B`, the same axioms with the
 /// classes in the reverse order). Not restoring the base after a probe gives 7 and 6
 /// false subsumptions here.
-const LEAK_A: &str = r#"
+const LEAK_A: &str = r"
 Declaration(Class(:P1)) Declaration(Class(:P2)) Declaration(Class(:P3)) Declaration(Class(:P4)) Declaration(Class(:P5)) Declaration(Class(:P6))
 Declaration(Class(:D)) Declaration(Class(:D2)) Declaration(Class(:D3)) Declaration(Class(:L)) Declaration(Class(:K))
 Declaration(ObjectProperty(:r)) Declaration(ObjectProperty(:s)) Declaration(ObjectProperty(:q)) Declaration(ObjectProperty(:t))
@@ -377,8 +377,8 @@ SubClassOf(ObjectSomeValuesFrom(:r ObjectOneOf(:b)) :D2)
 SubClassOf(:P5 ObjectSomeValuesFrom(ObjectInverseOf(:q) ObjectOneOf(:a)))
 SubClassOf(:P6 ObjectSomeValuesFrom(:r ObjectOneOf(:a)))
 SubClassOf(ObjectSomeValuesFrom(:r ObjectSomeValuesFrom(:q owl:Thing)) :D3)
-"#;
-const LEAK_B: &str = r#"
+";
+const LEAK_B: &str = r"
 Declaration(Class(:P6)) Declaration(Class(:P5)) Declaration(Class(:P4)) Declaration(Class(:P3)) Declaration(Class(:P2)) Declaration(Class(:P1))
 Declaration(Class(:D)) Declaration(Class(:D2)) Declaration(Class(:D3)) Declaration(Class(:L)) Declaration(Class(:K))
 Declaration(ObjectProperty(:r)) Declaration(ObjectProperty(:s)) Declaration(ObjectProperty(:q)) Declaration(ObjectProperty(:t))
@@ -396,7 +396,7 @@ SubClassOf(ObjectSomeValuesFrom(:r ObjectOneOf(:b)) :D2)
 SubClassOf(:P2 ObjectSomeValuesFrom(ObjectInverseOf(:q) ObjectOneOf(:a)))
 SubClassOf(:P1 ObjectSomeValuesFrom(:r ObjectOneOf(:a)))
 SubClassOf(ObjectSomeValuesFrom(:r ObjectSomeValuesFrom(:q owl:Thing)) :D3)
-"#;
+";
 
 fn no_leak(name: &str, body: &str, entailed: &[(&str, &str)]) {
     let c = run(body, true);

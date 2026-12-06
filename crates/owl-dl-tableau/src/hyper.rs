@@ -3103,7 +3103,8 @@ impl<'c> HyperEngine<'c> {
         for i in t.index() + 1..self.nodes.len() {
             let k = HNode(u32::try_from(i).expect("node index fits u32"));
             // A nominal-carrying node is never pruned (it may be its nominal's only
-            // holder), and so neither is anything under it.
+            // holder), and so neither is anything under it. Defensive: no test pins it on
+            // its own (F2's fixtures are also fixed by the link stripping).
             if !self.nodes[i].pruned
                 && self.nodes[i]
                     .parent
@@ -5541,7 +5542,9 @@ impl<'c> HyperEngine<'c> {
         let r = stacker::maybe_grow(RED_ZONE, SEGMENT, || self.solve_inner(depth));
         self.solve_nesting -= 1;
         // #675 backstop: a `Sat` whose graph still links a live node to a pruned one
-        // could rest on a node that never generated; it is not taken.
+        // could rest on a node that never generated; it is not taken. Unreachable while
+        // the links are stripped (no test pins it alone); with the stripping removed it
+        // turns the bad `Sat`s into stalls, which seven tests catch.
         if r == HyperResult::Sat
             && self.solve_nesting == 0
             && self.nominal_parent_guard
@@ -7018,7 +7021,8 @@ impl<'c> HyperEngine<'c> {
             if (bi && !bj) || (both_nominal && s_j.index() < s_i.index()) {
                 std::mem::swap(&mut s_i, &mut s_j);
             }
-            // A pruned node never survives a merge with a live one.
+            // A pruned node never survives a merge with a live one. Defensive: no test
+            // pins it, since stripping the links already keeps pruned nodes out of merges.
             if self.nodes[s_i.index()].pruned && !self.nodes[s_j.index()].pruned {
                 std::mem::swap(&mut s_i, &mut s_j);
             }

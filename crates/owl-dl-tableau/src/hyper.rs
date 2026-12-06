@@ -371,6 +371,9 @@ impl DepSet {
 
 #[derive(Debug, Default, Clone)]
 struct HyperNode {
+    /// #675 prototype: pruned because its parent merged into a nominal-carrying node
+    /// (hypertableau `prune`): it generates nothing and blocks nothing.
+    pruned: bool,
     /// Class atoms true at this node — sorted by id, deduped. Mutate only via
     /// [`HyperNode::add`], which keeps `label_sig` in step (or recompute it).
     labels: Vec<ClassId>,
@@ -571,6 +574,26 @@ struct Nodes {
     /// #613 part B: the lowest node index written since it was last reset to `None`
     /// (the blocking memo's validity check).
     low_water: Option<usize>,
+}
+
+/// #675 prototype switches, read once: `RUSTDL_675_FIX` (`2` = the nominal-parent
+/// guard) and `RUSTDL_675_PRUNE` (`1` = prune a merged node's children when it merges
+/// into a nominal-carrying node).
+fn fix675() -> (bool, bool) {
+    static F: std::sync::OnceLock<(bool, bool)> = std::sync::OnceLock::new();
+    *F.get_or_init(|| {
+        (
+            std::env::var_os("RUSTDL_675_FIX").is_some_and(|v| v == "2"),
+            std::env::var_os("RUSTDL_675_PRUNE").is_some_and(|v| v == "1"),
+        )
+    })
+}
+
+/// #675 prototype (b): `RUSTDL_675_TAINT=1` reports a `Sat` whose model holds a block
+/// with a nominal-carrying parent on either side as `Stalled`.
+fn taint675() -> bool {
+    static F: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *F.get_or_init(|| std::env::var_os("RUSTDL_675_TAINT").is_some_and(|v| v == "1"))
 }
 
 /// #613 B4: the shortest candidate scan (parent-role bucket, or node count under
@@ -882,6 +905,10 @@ impl DepSetSnapshot {
 /// `docs/hypertableau-scoping.md` §H2b).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SearchStats {
+    /// #675 prototype: subtrees pruned on a merge into a nominal-carrying node.
+    /// #675 prototype (b): Sats reported Stalled for a nominal-parent block.
+    pub taint_675: u64,
+    pub pruned_675: u64,
     /// Disjuncts asserted across the whole search (decisions made).
     pub branches_taken: u64,
     /// #533: NOT set by `decide`. Classify's wedge cache sets it after a `Sat` when
@@ -1414,6 +1441,8 @@ pub struct HyperEngine<'c> {
     probe_base: Option<Vec<std::rc::Rc<HyperNode>>>,
     /// #667 D': inside `probe_root`, the first node index the probe created. A node
     /// at or past it is never blocked by a node before it.
+    /// #675 prototype: `solve` nesting depth (the taint check runs at the outermost).
+    solve_nesting_675: u32,
     probe_floor: Option<usize>,
     /// #667 D': a deterministic work budget (fixpoint events plus search frames) for
     /// `saturate_base` and `probe_root`, so their answers do not depend on the clock,
@@ -2426,6 +2455,7 @@ impl<'c> HyperEngine<'c> {
             cow_nodes: crate::hyper_cow_nodes_enabled(),
             probe_base: None,
             probe_floor: None,
+            solve_nesting_675: 0,
             step_budget: None,
             steps_used: 0,
             deadline_bounded_fixpoint: false,
@@ -2549,6 +2579,7 @@ impl<'c> HyperEngine<'c> {
             cow_nodes: crate::hyper_cow_nodes_enabled(),
             probe_base: None,
             probe_floor: None,
+            solve_nesting_675: 0,
             step_budget: None,
             steps_used: 0,
             deadline_bounded_fixpoint: false,
@@ -3059,6 +3090,24 @@ impl<'c> HyperEngine<'c> {
         vis
     }
 
+    /// #675 prototype: either pair parent, resolved, carries a nominal.
+    fn parents_nominal_675(&self, np: HNode, mp: HNode) -> bool {
+        self.node_carries_nominal(self.resolve(np)) || self.node_carries_nominal(self.resolve(mp))
+    }
+
+    /// #675 prototype: mark `t` and every node created under it pruned.
+    fn prune_subtree_675(&mut self, t: HNode) {
+        self.nodes[t.index()].pruned = true;
+        for i in t.index() + 1..self.nodes.len() {
+            if let Some(p) = self.nodes[i].parent
+                && self.nodes[p.index()].pruned
+                && !self.nodes[i].pruned
+            {
+                self.nodes[i].pruned = true;
+            }
+        }
+    }
+
     /// Whether `n` carries a nominal that a blocked copy could contradict
     /// ([`Self::compute_visible_nominals`]).
     /// Whether `n` carries any nominal class (`HF4a` range).
@@ -3488,6 +3537,9 @@ impl<'c> HyperEngine<'c> {
     /// the blocking condition here; that refinement is H3).
     fn is_blocked(&mut self, n: HNode) -> bool {
         self.stats.is_blocked_calls += 1;
+        if fix675().1 && self.nodes[n.index()].pruned {
+            return true;
+        }
         // #376: no nominal classes, nothing for the witness guard to find.
         self.nn_guard &= self.nominals.is_some_and(|(_, count)| count > 0);
         if self.nominal_guard
@@ -3613,6 +3665,12 @@ impl<'c> HyperEngine<'c> {
         let (Some(np), Some(mp)) = (ln.parent, hm.parent) else {
             return false;
         };
+        if (fix675().0 || fix675().1) && (lm.pruned || self.resolve(m) != m) {
+            return false;
+        }
+        if fix675().0 && self.parents_nominal_675(np, mp) {
+            return false;
+        }
         // Bucket membership: the scan iterates `block_index[parent_role(n)]`, and a
         // node with a parent is pushed into its own parent role's bucket when it is
         // created; `restore` moves the buckets with the nodes.
@@ -3771,13 +3829,12 @@ impl<'c> HyperEngine<'c> {
                     let Some(mp) = hm.parent else {
                         continue;
                     };
-                    if let Some(fx) = std::env::var_os("RUSTDL_675_FIX")
-                        && [np, mp].iter().any(|&p| {
-                            let rp = self.resolve(p);
-                            (fx == "1" && self.nodes.hdr(p.index()).parent.is_none())
-                                || self.node_carries_nominal(rp)
-                        })
+                    if (fix675().0 || fix675().1)
+                        && (self.nodes[m_hnode.index()].pruned || self.resolve(m_hnode) != m_hnode)
                     {
+                        continue;
+                    }
+                    if fix675().0 && self.parents_nominal_675(np, mp) {
                         continue;
                     }
                     if self
@@ -5275,6 +5332,7 @@ impl<'c> HyperEngine<'c> {
             cow_nodes: crate::hyper_cow_nodes_enabled(),
             probe_base: None,
             probe_floor: None,
+            solve_nesting_675: 0,
             step_budget: None,
             steps_used: 0,
             deadline_bounded_fixpoint: false,
@@ -5427,7 +5485,48 @@ impl<'c> HyperEngine<'c> {
         const RED_ZONE: usize = 512 * 1024;
         /// Size of each heap-allocated segment.
         const SEGMENT: usize = 8 * 1024 * 1024;
-        stacker::maybe_grow(RED_ZONE, SEGMENT, || self.solve_inner(depth))
+        self.solve_nesting_675 += 1;
+        let r = stacker::maybe_grow(RED_ZONE, SEGMENT, || self.solve_inner(depth));
+        self.solve_nesting_675 -= 1;
+        if r == HyperResult::Sat
+            && self.solve_nesting_675 == 0
+            && taint675()
+            && self.nominal_parent_block_675()
+        {
+            self.stats.taint_675 += 1;
+            return HyperResult::Stalled;
+        }
+        r
+    }
+
+    /// #675 prototype (b): whether the current (Sat) graph holds a live blocked node
+    /// whose pair has a nominal-carrying parent on either side.
+    fn nominal_parent_block_675(&mut self) -> bool {
+        if self.nominals.is_none_or(|(_, c)| c == 0) {
+            return false;
+        }
+        self.nodes.sync();
+        for i in 0..self.nodes.len() {
+            let n = HNode(u32::try_from(i).expect("fits u32"));
+            if self.resolve(n) != n {
+                continue;
+            }
+            let Some(np) = self.nodes[i].parent else {
+                continue;
+            };
+            let order = self.nodes.hdr(i).order;
+            if let Some(m) = self.blocked_scan(n, order)
+                && let Some(mp) = self.nodes[m.index()].parent
+                && self.resolve(np) != self.resolve(mp)
+                && self.node_carries_nominal(self.resolve(mp))
+            {
+                if std::env::var_os("RUSTDL_675_TRACE").is_some() {
+                    eprintln!("675 TAINT n={n:?} np={np:?} m={m:?} mp={mp:?}");
+                }
+                return true;
+            }
+        }
+        false
     }
 
     fn solve_inner(&mut self, depth: usize) -> HyperResult {
@@ -6881,9 +6980,20 @@ impl<'c> HyperEngine<'c> {
         } else {
             cause_deps
         };
-        let (s_i, s_j) = (self.resolve(s_i), self.resolve(s_j));
+        let (mut s_i, mut s_j) = (self.resolve(s_i), self.resolve(s_j));
         if s_i == s_j {
             return false;
+        }
+        // #675 prototype: a nominal or root node always survives a merge with a
+        // blockable one (hypertableau merge direction), so the blockable side is the
+        // one whose subtree is pruned.
+        if fix675().1 {
+            let blockable = |e: &Self, n: HNode| {
+                e.nodes[n.index()].parent.is_some() && !e.node_carries_nominal(n)
+            };
+            if blockable(self, s_i) && !blockable(self, s_j) {
+                std::mem::swap(&mut s_i, &mut s_j);
+            }
         }
         if self.are_neq(s_i, s_j) {
             // ≠ violated — merging is impossible. Conservative deps
@@ -6951,7 +7061,40 @@ impl<'c> HyperEngine<'c> {
                 self.fold_label_dep(s_i, c, cause_deps);
             }
         }
+        let s_j_blockable =
+            self.nodes[s_j.index()].parent.is_some() && !self.node_carries_nominal(s_j);
+        let prune_675 = fix675().1 && s_j_blockable && self.node_carries_nominal(s_i);
+        if prune_675 {
+            // Never the survivor or one of its ancestors (a merge can fold an older
+            // node into a younger one).
+            let mut keep = vec![s_i];
+            let mut c = s_i;
+            while let Some(p) = self.nodes[c.index()].parent {
+                keep.push(p);
+                c = p;
+            }
+            let kids: Vec<HNode> = (s_j.index() + 1..self.nodes.len())
+                .map(|i| HNode(u32::try_from(i).expect("fits u32")))
+                .filter(|&k| {
+                    self.nodes[k.index()].parent == Some(s_j)
+                        && !keep.contains(&k)
+                        && !self.node_carries_nominal(k)
+                })
+                .collect();
+            if std::env::var_os("RUSTDL_675_TRACE").is_some() {
+                eprintln!("675 MERGE s_j={s_j:?} into s_i={s_i:?} prune={kids:?}");
+            }
+            for k in kids {
+                if !self.nodes[k.index()].pruned {
+                    self.stats.pruned_675 += 1;
+                    self.prune_subtree_675(k);
+                }
+            }
+        }
         for (r, t) in self.nodes[s_j.index()].edges.clone() {
+            if fix675().1 && self.nodes[t.index()].pruned {
+                continue;
+            }
             self.nodes[s_i.index()].edges.push((r, t));
             // #669: the reverse half goes on the target's REPRESENTATIVE. Written on
             // `t` itself it landed on a dead node whenever `t` was merged away, and
@@ -6992,6 +7135,9 @@ impl<'c> HyperEngine<'c> {
         // byte-for-byte unchanged.
         if self.inverse_func_merge || self.incremental_fixpoint {
             for (r, p) in self.nodes[s_j.index()].preds.clone() {
+                if fix675().1 && self.nodes[p.index()].pruned {
+                    continue;
+                }
                 let rp = self.resolve(p);
                 // #669: an edge `s_i → s_j` is now the self-loop `s_i → s_i`, whose
                 // reverse half the survivor must carry too (it used to be skipped).
@@ -7064,6 +7210,10 @@ impl<'c> HyperEngine<'c> {
             }
         }
         for c in self.nodes[s_j.index()].at_least_done.clone() {
+            if prune_675 {
+                // Its witnesses were pruned: the survivor must regenerate them.
+                break;
+            }
             if !self.nodes[s_i.index()].at_least_done.contains(&c) {
                 self.nodes[s_i.index()].at_least_done.push(c);
             }

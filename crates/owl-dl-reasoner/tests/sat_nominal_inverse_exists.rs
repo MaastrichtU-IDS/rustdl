@@ -74,6 +74,10 @@ fn x_is_w(axioms: &str, flag: &str) -> bool {
     let src = format!("Prefix(:=<http://t/>)\nOntology(<http://t/x>\n{DECLS}{NOM}{axioms}\n)\n");
     let (onto, _): (SetOntology<RcStr>, _) =
         read_ofn(&mut Cursor::new(src), ParserConfiguration::default()).expect("parse ofn");
+    // #667: D' (the full-ABox re-decision) also derives these entailments and would
+    // mask the rule this file isolates, so it is off here; it is pinned in
+    // `dprime_abox_recovery.rs`.
+    let _no_dprime = SetEnvGuard::set("RUSTDL_CLASSIFY_DPRIME", "0");
     owl_dl_reasoner::classify(&onto)
         .expect("classify")
         .is_subclass("http://t/X", "http://t/W")

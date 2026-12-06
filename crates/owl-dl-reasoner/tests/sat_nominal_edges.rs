@@ -76,6 +76,11 @@ fn sub_is_w(body: &str, sub: &str, extra: &[(&'static str, &str)]) -> bool {
     let _lock = ENV_MUTEX
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
+    // #667: D' (the full-ABox re-decision) also derives these entailments and would
+    // mask the rule this file isolates, so it is off here unless `extra`
+    // turns it back on; it is pinned in
+    // `dprime_abox_recovery.rs`.
+    let _no_dprime = SetEnvGuard::set("RUSTDL_CLASSIFY_DPRIME", "0");
     let _flags: Vec<SetEnvGuard> = extra.iter().map(|(k, v)| SetEnvGuard::set(k, v)).collect();
     let src = format!(
         "Prefix(:=<http://t/>)\nPrefix(owl:=<http://www.w3.org/2002/07/owl#>)\n\
@@ -412,9 +417,21 @@ fn a_forward_edge_is_not_read_backwards_for_a_transitive_inverse() {
     assert!(!x_is_w(body, &[]));
 }
 
-/// KNOWN MISS, deliberate (the #298 cost bound): the second hop runs through `c`, which
-/// no nominal names, so `c`'s own reverse fact `c T d` is not seeded and `a T d` is not
-/// derived. Entailed (`HermiT`). FLIP this if reverse facts are ever seeded more widely.
+/// Formerly a KNOWN MISS (the #298 cost bound): the second hop runs through `c`, which
+/// no nominal names, so `c`'s own reverse fact `c T d` is not seeded and the saturator
+/// does not derive `a T d`. Entailed (`HermiT`). #667 flipped it: D' re-decides the
+/// blind model on the full `ABox` and finds it by default. The saturator's own miss is
+/// still pinned with D' off (this file's helper turns it off).
+#[test]
+fn a_second_hop_through_an_unnamed_individual_is_found_by_default() {
+    let body = "    SubClassOf(:X ObjectSomeValuesFrom(:R ObjectOneOf(:a)))
+    ObjectPropertyAssertion(:S :c :a) ObjectPropertyAssertion(:S :d :c)
+    InverseObjectProperties(:S :T) ClassAssertion(:E :d) TransitiveObjectProperty(:T)
+    EquivalentClasses(:W ObjectSomeValuesFrom(:R ObjectSomeValuesFrom(:T :E)))";
+    assert!(x_is_w(body, &[("RUSTDL_CLASSIFY_DPRIME", "1")]));
+}
+
+/// The saturator alone (D' off) still misses it: the #298 cost bound.
 #[test]
 fn a_second_hop_through_an_unnamed_individual_is_not_followed() {
     let body = "    SubClassOf(:X ObjectSomeValuesFrom(:R ObjectOneOf(:a)))

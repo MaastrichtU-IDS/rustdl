@@ -382,13 +382,29 @@ fn demotion_clears_wedge_abox_blind_but_not_this_signal() {
         t9("b")
     );
     let want = pairs(&[("X", "Nothing")]);
+    // #667 flipped the default arm: D' re-decides the blind models on the full ABox
+    // and certifies them, so #533's signal is cleared by default while this file's
+    // signal survives. The old assertion (both signals at the default) still holds with
+    // D' off, and the demotion arm runs with D' off so it still has blind models to demote.
     let default = run(&body, &[]);
     assert!(
-        default.stats().wedge_abox_blind && default.stats().tbox_individuals_unseeded,
-        "both signals at the default: {:?}",
+        !default.stats().wedge_abox_blind && default.stats().tbox_individuals_unseeded,
+        "D' certifies the blind models; this signal survives: {:?}",
         default.stats()
     );
-    let demoted = run(&body, &[("RUSTDL_CLASSIFY_WEDGE_ABOX_DEMOTE", "1")]);
+    let no_dprime = run(&body, &[("RUSTDL_CLASSIFY_DPRIME", "0")]);
+    assert!(
+        no_dprime.stats().wedge_abox_blind && no_dprime.stats().tbox_individuals_unseeded,
+        "both signals without D': {:?}",
+        no_dprime.stats()
+    );
+    let demoted = run(
+        &body,
+        &[
+            ("RUSTDL_CLASSIFY_WEDGE_ABOX_DEMOTE", "1"),
+            ("RUSTDL_CLASSIFY_DPRIME", "0"),
+        ],
+    );
     let s = demoted.stats();
     assert!(
         s.wedge_abox_demoted > 0 && !s.wedge_abox_blind,

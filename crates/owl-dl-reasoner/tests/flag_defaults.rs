@@ -77,6 +77,12 @@ type FlagRow = (&'static str, fn() -> bool, bool);
 
 fn expected() -> Vec<FlagRow> {
     vec![
+        // #667 D' (prototype).
+        (
+            "RUSTDL_DPRIME_SCOPED_NET",
+            owl_dl_tableau::dprime_scoped_net_enabled as fn() -> bool,
+            true,
+        ),
         // ── owl-dl-core ──────────────────────────────────────────────────
         (
             "RUSTDL_UNIVERSAL_ROLE_FOLD",

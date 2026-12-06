@@ -10578,6 +10578,11 @@ mod tests {
         let run = |generate_last: bool, budget_ms: u64| {
             let mut eng = HyperEngine::new(&clauses, cls(0)).with_nominals(10, 1);
             eng.generate_last = generate_last;
+            // #675's NN-path prune settles the old order too, so it is off in that arm
+            // to keep pinning #465.
+            if !generate_last {
+                eng.nominal_parent_guard = false;
+            }
             let deadline = Instant::now() + std::time::Duration::from_millis(budget_ms);
             let r = eng.decide_with_deadline(64, Some(deadline));
             (r, eng)
@@ -10660,6 +10665,11 @@ mod tests {
         eng = eng.with_reseed_verify(net);
         eng.generate_last = true;
         eng.nominal_disj_wait = wait;
+        // #675's NN-path prune settles case 939 without the wait too, so it is off in the
+        // no-wait arm to keep pinning #480.
+        if !wait {
+            eng.nominal_parent_guard = false;
+        }
         eng.park_force = force;
         let deadline = Instant::now() + std::time::Duration::from_millis(budget_ms);
         let r = eng.decide_with_deadline(64, Some(deadline));

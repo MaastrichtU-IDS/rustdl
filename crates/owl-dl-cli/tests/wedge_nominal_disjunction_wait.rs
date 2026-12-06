@@ -131,6 +131,11 @@ fn rustdl_with(args: &[&str], wait: Option<bool>) -> Output {
             "RUSTDL_WEDGE_NOMINAL_DISJUNCTION_WAIT",
             if wait { "1" } else { "0" },
         );
+        // #675's NN-path prune settles case 939 without the wait too, so it is off in
+        // the no-wait arm to keep pinning #480.
+        if !wait {
+            cmd.env("RUSTDL_WEDGE_NOMINAL_PARENT_GUARD", "0");
+        }
     }
     cmd.output().unwrap()
 }

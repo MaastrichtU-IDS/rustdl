@@ -578,6 +578,9 @@ struct Nodes {
     low_water: Option<usize>,
 }
 
+/// TEMP #675 census: [refusals, prunes, engines that refused, engines that pruned].
+pub static CENSUS_675: [std::sync::atomic::AtomicU64; 2] = [std::sync::atomic::AtomicU64::new(0), std::sync::atomic::AtomicU64::new(0)];
+
 /// #613 B4: the shortest candidate scan (parent-role bucket, or node count under
 /// anywhere blocking) for which the blocking scan uses the label index.
 const LABEL_INDEX_MIN: usize = 32;
@@ -3905,6 +3908,7 @@ impl<'c> HyperEngine<'c> {
             self.stats.nn_guard_checks += nn_checks;
             self.stats.nn_guard_refusals += nn_refusals;
             self.stats.nominal_parent_refusals += parent_refusals;
+            CENSUS_675[0].fetch_add(parent_refusals, std::sync::atomic::Ordering::Relaxed);
             if blocker.is_some() {
                 self.stats.blocks_fired += 1;
             }
@@ -7026,6 +7030,7 @@ impl<'c> HyperEngine<'c> {
                     && !self.node_carries_nominal(k)
                 {
                     self.stats.pruned_subtrees += 1;
+                    CENSUS_675[1].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     self.prune_subtree(k);
                 }
             }

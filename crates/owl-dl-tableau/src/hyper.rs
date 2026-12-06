@@ -3663,7 +3663,9 @@ impl<'c> HyperEngine<'c> {
         let (Some(np), Some(mp)) = (ln.parent, hm.parent) else {
             return false;
         };
-        // #675: the scan's dead-blocker and nominal-parent refusals.
+        // #675: the scan's dead-blocker and nominal-parent refusals. Defensive: no test
+        // pins it. The witness cache runs only when no nominal is visible, and every
+        // #675 fixture forces one, so removing this check changes no test outcome.
         if self.nominal_parent_guard
             && (self.dead_blocker(m) || self.parent_carries_nominal(np, mp))
         {

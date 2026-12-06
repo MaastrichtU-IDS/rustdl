@@ -271,6 +271,89 @@ fn late_requirements_and_indirect_inverses_in_every_mode() {
     }
 }
 
+/// #664 (Fable's review of #672 step A): a node holding an edge to a nominal is never
+/// blocked or suspended in the regime. `ne2`, `ne3`: a suspended node was the only
+/// witness of the nominal's `∃s⁻.F` and never expanded `F` (step A: `sat`; main and
+/// `HermiT`: unsat). `nc1`, `nc2`: the same through a directly blocked node (`sat` on
+/// main too). With the wedge off, `subclass` and `classify` went through the same
+/// blocking; `nc1_w` adds `W ⊑ ∃t.Q ⊔ M`, so `W ⊑ M` (`HermiT`) needs `Q` refuted.
+/// `classify` gets a 10 s pair budget: in debug the default cut `ne2`'s pair
+/// (`incomplete: true`, `Q` unlisted).
+#[test]
+fn a_node_with_a_nominal_edge_is_never_blocked_in_every_mode() {
+    for (name, want) in [
+        ("ne2", "unsat"),
+        ("ne2_ctl", "sat"),
+        ("ne3", "unsat"),
+        ("ne3_ctl", "sat"),
+        ("nc1", "unsat"),
+        ("nc1_ctl", "sat"),
+        ("nc2", "unsat"),
+        ("nc2_ctl", "sat"),
+    ] {
+        for env in [
+            &[][..],
+            &[ANCESTOR][..],
+            &[WEDGE_OFF][..],
+            &[ANCESTOR, WEDGE_OFF][..],
+        ] {
+            let (code, out, err) = run_bounded(&["sat", &fixture(name), "http://ex/#Q"], env, 60);
+            assert_eq!(code, Some(0), "{name} {env:?}: {err}");
+            assert_eq!(out, want, "{name} {env:?}");
+        }
+        let unsat = want == "unsat";
+        let (code, out, err) = run_bounded(
+            &["subclass", &fixture(name), "http://ex/#Q", "http://ex/#E"],
+            &[WEDGE_OFF],
+            60,
+        );
+        assert_eq!(code, Some(0), "{name} subclass: {err}");
+        assert_eq!(
+            out == "yes",
+            unsat,
+            "{name}: subclass Q E, wedge off: {out}"
+        );
+        let (code, out, err) = run_bounded(
+            &[
+                "classify",
+                "--json",
+                "--pair-timeout-ms",
+                "10000",
+                &fixture(name),
+            ],
+            &[WEDGE_OFF],
+            120,
+        );
+        assert_eq!(code, Some(0), "{name} classify: {err}");
+        let v: serde_json::Value = serde_json::from_str(&out).expect("classify --json");
+        let q_unsat = v["unsatisfiable"]
+            .as_array()
+            .expect("unsatisfiable")
+            .iter()
+            .any(|c| c == "http://ex/#Q");
+        assert_eq!(q_unsat, unsat, "{name}: classify, wedge off: {out}");
+    }
+    let (code, out, err) = run_bounded(
+        &[
+            "classify",
+            "--json",
+            "--pair-timeout-ms",
+            "10000",
+            &fixture("nc1_w"),
+        ],
+        &[WEDGE_OFF],
+        120,
+    );
+    assert_eq!(code, Some(0), "nc1_w classify: {err}");
+    let v: serde_json::Value = serde_json::from_str(&out).expect("classify --json");
+    let w_m = v["direct_subsumptions"]
+        .as_array()
+        .expect("direct_subsumptions")
+        .iter()
+        .any(|r| r[0] == "http://ex/#W" && r[1] == "http://ex/#M");
+    assert!(w_m, "nc1_w: W ⊑ M with the wedge off: {out}");
+}
+
 /// #664 v5: the regime gate, through its report-only line. In: some inverse reading and
 /// no role chain (`par1`, `ml1`, `late2`, and `g1`, whose inverse is read only through a
 /// role inclusion). Out: a role chain (`late1`) or a transitive role (`ml2t`, lowered to

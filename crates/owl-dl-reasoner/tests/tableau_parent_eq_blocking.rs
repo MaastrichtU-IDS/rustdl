@@ -208,6 +208,11 @@ macro_rules! fixture {
 ///   it outside the regime, where the historical condition runs; inside, the `Rel(E)`
 ///   condition reads it satisfiable.
 /// - `late2`: `late1` with the chain unrolled into `∀r⁻` steps, inside the regime.
+/// - `ne2`, `ne3`: a suspended node holds an edge to a nominal `o` and is the only
+///   witness of `o`'s `∃s⁻.F`, so it must keep expanding (`F` leads to `C` at `o`,
+///   which is `¬C`). Main refutes `Q`; step A read it satisfiable.
+/// - `nc1`, `nc2`: the same through a directly blocked node (wrong on main's `sat`
+///   too: siblings block each other only under anywhere blocking).
 const V5_CASES: &[(&str, bool, &str)] = &[
     ("ml1", true, fixture!("ml1")),
     ("ml1_ctl", false, fixture!("ml1_ctl")),
@@ -221,6 +226,14 @@ const V5_CASES: &[(&str, bool, &str)] = &[
     ("late1_ctl", false, fixture!("late1_ctl")),
     ("late2", true, fixture!("late2")),
     ("late2_ctl", false, fixture!("late2_ctl")),
+    ("ne2", true, fixture!("ne2")),
+    ("ne2_ctl", false, fixture!("ne2_ctl")),
+    ("ne3", true, fixture!("ne3")),
+    ("ne3_ctl", false, fixture!("ne3_ctl")),
+    ("nc1", true, fixture!("nc1")),
+    ("nc1_ctl", false, fixture!("nc1_ctl")),
+    ("nc2", true, fixture!("nc2")),
+    ("nc2_ctl", false, fixture!("nc2_ctl")),
 ];
 
 #[test]

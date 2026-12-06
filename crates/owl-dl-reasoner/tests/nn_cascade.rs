@@ -932,6 +932,9 @@ fn issue_571_flags_off_leave_the_stalled_wedge_undetermined() {
     // #570 removes the r-cycle's churn, so the wedge no longer stalls on it by
     // default; the old order keeps the stall these tests are about.
     let _o = SetEnvGuard::set("RUSTDL_WEDGE_NOMINAL_GEN_FIRST", "0");
+    // #675's merge rule also ends the churn (the wedge then decides the KB itself),
+    // so it is off here to keep the stall.
+    let _o675 = SetEnvGuard::set("RUSTDL_WEDGE_NOMINAL_PARENT_GUARD", "0");
     for flag in [
         "RUSTDL_CLASSIFY_STALLED_WEDGE_FALLBACK",
         "RUSTDL_CLASSIFY_MAIN_CONSISTENCY_FALLBACK",

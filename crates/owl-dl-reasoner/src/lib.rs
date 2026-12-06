@@ -5470,6 +5470,11 @@ impl DPrimeSrc {
             return p;
         }
         let mut e = self.cache.build_seeded_engine();
+        // #675: the base runs without the nominal-parent guard and its merge rule. Its
+        // `Sat` certifies nothing, an `Unsat` is sound either way, and the merge rule
+        // keeps individuals live, which made the open-disjunction gate below drop the
+        // base on ABoxes main's D′ used.
+        e.set_nominal_parent_guard(false);
         let base = e.saturate_base(env_u64("RUSTDL_DPRIME_BASE_STEPS", 1_000));
         // A base with an open disjunction on an individual leaves the ABox's case
         // analysis to every probe, which the step budget does not bound in time (each

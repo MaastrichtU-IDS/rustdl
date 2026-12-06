@@ -891,6 +891,8 @@ pub struct SearchStats {
     pub nominal_parent_refusals: u64,
     /// #675: subtrees pruned by a merge into a nominal-carrying node.
     pub pruned_subtrees: u64,
+    /// #675: `Sat` verdicts not taken because a live node still linked to a pruned one.
+    pub pruned_link_stalls: u64,
     /// Disjuncts asserted across the whole search (decisions made).
     pub branches_taken: u64,
     /// #533: NOT set by `decide`. Classify's wedge cache sets it after a `Sat` when
@@ -1426,6 +1428,8 @@ pub struct HyperEngine<'c> {
     probe_base: Option<Vec<std::rc::Rc<HyperNode>>>,
     /// #667 D': inside `probe_root`, the first node index the probe created. A node
     /// at or past it is never blocked by a node before it.
+    /// #675: `solve` nesting depth (the pruned-link backstop runs at the outermost).
+    solve_nesting: u32,
     probe_floor: Option<usize>,
     /// #667 D': a deterministic work budget (fixpoint events plus search frames) for
     /// `saturate_base` and `probe_root`, so their answers do not depend on the clock,
@@ -2439,6 +2443,7 @@ impl<'c> HyperEngine<'c> {
             cow_nodes: crate::hyper_cow_nodes_enabled(),
             probe_base: None,
             probe_floor: None,
+            solve_nesting: 0,
             step_budget: None,
             steps_used: 0,
             deadline_bounded_fixpoint: false,
@@ -2563,6 +2568,7 @@ impl<'c> HyperEngine<'c> {
             cow_nodes: crate::hyper_cow_nodes_enabled(),
             probe_base: None,
             probe_floor: None,
+            solve_nesting: 0,
             step_budget: None,
             steps_used: 0,
             deadline_bounded_fixpoint: false,
@@ -3095,14 +3101,65 @@ impl<'c> HyperEngine<'c> {
     fn prune_subtree(&mut self, t: HNode) {
         self.nodes[t.index()].pruned = true;
         for i in t.index() + 1..self.nodes.len() {
+            let k = HNode(u32::try_from(i).expect("node index fits u32"));
+            // A nominal-carrying node is never pruned (it may be its nominal's only
+            // holder), and so neither is anything under it.
             if !self.nodes[i].pruned
                 && self.nodes[i]
                     .parent
                     .is_some_and(|p| self.nodes[p.index()].pruned)
+                && !self.node_carries_nominal(k)
             {
                 self.nodes[i].pruned = true;
             }
         }
+    }
+
+    /// #675: whether `n` (resolved) is pruned.
+    fn is_pruned(&self, n: HNode) -> bool {
+        self.nodes[self.resolve(n).index()].pruned
+    }
+
+    /// #675: drop every link from a live node into a pruned one, so nothing live
+    /// reaches a pruned node (which generates nothing): a `≤` count, a back-propagation
+    /// or a merge through such a link would treat a dead node as a model element.
+    fn strip_links_to_pruned(&mut self) {
+        for i in 0..self.nodes.len() {
+            if self.nodes[i].pruned {
+                continue;
+            }
+            let dead_edge = self.nodes[i].edges.iter().any(|&(_, t)| self.is_pruned(t));
+            let dead_pred = self.nodes[i].preds.iter().any(|&(_, p)| self.is_pruned(p));
+            if dead_edge || dead_pred {
+                let edges: Vec<(Role, HNode)> = self.nodes[i]
+                    .edges
+                    .iter()
+                    .copied()
+                    .filter(|&(_, t)| !self.is_pruned(t))
+                    .collect();
+                let preds: Vec<(Role, HNode)> = self.nodes[i]
+                    .preds
+                    .iter()
+                    .copied()
+                    .filter(|&(_, p)| !self.is_pruned(p))
+                    .collect();
+                let n = &mut self.nodes[i];
+                n.edges = edges;
+                n.preds = preds;
+            }
+        }
+    }
+
+    /// #675 backstop: whether some live node still links to a pruned node. A `Sat`
+    /// that would rest on such a link is not taken (see `solve`).
+    fn live_link_to_pruned(&self) -> bool {
+        (0..self.nodes.len()).any(|i| {
+            let n = HNode(u32::try_from(i).expect("node index fits u32"));
+            !self.nodes[i].pruned
+                && self.resolve(n) == n
+                && (self.nodes[i].edges.iter().any(|&(_, t)| self.is_pruned(t))
+                    || self.nodes[i].preds.iter().any(|&(_, p)| self.is_pruned(p)))
+        })
     }
 
     /// Whether `n` carries a nominal that a blocked copy could contradict
@@ -4656,6 +4713,13 @@ impl<'c> HyperEngine<'c> {
         FireOutcome::NoChange
     }
 
+    /// #675: switch the nominal-parent guard (and its merge rule) for this engine. D′'s
+    /// base runs without it: its `Sat` certifies nothing, and the merge rule changes
+    /// which individual stays live, which its open-disjunction gate reads.
+    pub fn set_nominal_parent_guard(&mut self, on: bool) {
+        self.nominal_parent_guard = on;
+    }
+
     /// Decide satisfiability of the root concept over the **full**
     /// (Horn + disjunctive) clause set by backtracking search.
     ///
@@ -5320,6 +5384,7 @@ impl<'c> HyperEngine<'c> {
             cow_nodes: crate::hyper_cow_nodes_enabled(),
             probe_base: None,
             probe_floor: None,
+            solve_nesting: 0,
             step_budget: None,
             steps_used: 0,
             deadline_bounded_fixpoint: false,
@@ -5472,7 +5537,20 @@ impl<'c> HyperEngine<'c> {
         const RED_ZONE: usize = 512 * 1024;
         /// Size of each heap-allocated segment.
         const SEGMENT: usize = 8 * 1024 * 1024;
-        stacker::maybe_grow(RED_ZONE, SEGMENT, || self.solve_inner(depth))
+        self.solve_nesting += 1;
+        let r = stacker::maybe_grow(RED_ZONE, SEGMENT, || self.solve_inner(depth));
+        self.solve_nesting -= 1;
+        // #675 backstop: a `Sat` whose graph still links a live node to a pruned one
+        // could rest on a node that never generated; it is not taken.
+        if r == HyperResult::Sat
+            && self.solve_nesting == 0
+            && self.nominal_parent_guard
+            && self.live_link_to_pruned()
+        {
+            self.stats.pruned_link_stalls += 1;
+            return HyperResult::Stalled;
+        }
+        r
     }
 
     fn solve_inner(&mut self, depth: usize) -> HyperResult {
@@ -6940,6 +7018,10 @@ impl<'c> HyperEngine<'c> {
             if (bi && !bj) || (both_nominal && s_j.index() < s_i.index()) {
                 std::mem::swap(&mut s_i, &mut s_j);
             }
+            // A pruned node never survives a merge with a live one.
+            if self.nodes[s_i.index()].pruned && !self.nodes[s_j.index()].pruned {
+                std::mem::swap(&mut s_i, &mut s_j);
+            }
         }
         if self.are_neq(s_i, s_j) {
             // ≠ violated — merging is impossible. Conservative deps
@@ -7011,8 +7093,12 @@ impl<'c> HyperEngine<'c> {
         // (the hypertableau merge rule): the survivor regenerates what it needs from
         // the merged labels, and the old subtree no longer hangs under a node that is
         // now an individual. Never the survivor or one of its ancestors.
-        let prune =
-            self.nominal_parent_guard && self.is_blockable(s_j) && self.node_carries_nominal(s_i);
+        // Decided from `s_j` being a tree node, not from its labels: on the NN path `s_j`
+        // is merged because it carries the nominal, and its children must go too.
+        let prune = self.nominal_parent_guard
+            && self.nodes[s_j.index()].parent.is_some()
+            && !self.nodes[s_j.index()].pruned
+            && self.node_carries_nominal(s_i);
         if prune {
             let mut lineage = vec![s_i];
             let mut c = s_i;
@@ -7031,9 +7117,10 @@ impl<'c> HyperEngine<'c> {
                     self.prune_subtree(k);
                 }
             }
+            self.strip_links_to_pruned();
         }
         for (r, t) in self.nodes[s_j.index()].edges.clone() {
-            if prune && self.nodes[t.index()].pruned {
+            if self.nominal_parent_guard && self.is_pruned(t) {
                 continue;
             }
             self.nodes[s_i.index()].edges.push((r, t));
@@ -7076,7 +7163,7 @@ impl<'c> HyperEngine<'c> {
         // byte-for-byte unchanged.
         if self.inverse_func_merge || self.incremental_fixpoint {
             for (r, p) in self.nodes[s_j.index()].preds.clone() {
-                if prune && self.nodes[p.index()].pruned {
+                if self.nominal_parent_guard && self.is_pruned(p) {
                     continue;
                 }
                 let rp = self.resolve(p);

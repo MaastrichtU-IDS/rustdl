@@ -3771,6 +3771,15 @@ impl<'c> HyperEngine<'c> {
                     let Some(mp) = hm.parent else {
                         continue;
                     };
+                    if let Some(fx) = std::env::var_os("RUSTDL_675_FIX")
+                        && [np, mp].iter().any(|&p| {
+                            let rp = self.resolve(p);
+                            (fx == "1" && self.nodes.hdr(p.index()).parent.is_none())
+                                || self.node_carries_nominal(rp)
+                        })
+                    {
+                        continue;
+                    }
                     if self
                         .probe_floor
                         .is_some_and(|f| n.index() >= f && m_hnode.index() < f)
@@ -3826,6 +3835,16 @@ impl<'c> HyperEngine<'c> {
                                 nn_refusals += 1;
                                 continue;
                             }
+                        }
+                        if std::env::var_os("RUSTDL_675_TRACE").is_some() {
+                            eprintln!(
+                                "675 PAIRBLOCK n={n:?} np={np:?} L(n)={:?} L(np)={:?} by m={m_hnode:?} mp={mp:?} L(m)={:?} L(mp)={:?} guard={guard} vis_m={}",
+                                self.nodes[n.index()].labels,
+                                self.nodes[np.index()].labels,
+                                self.nodes[m_hnode.index()].labels,
+                                self.nodes[mp.index()].labels,
+                                self.node_has_visible_nominal(m_hnode)
+                            );
                         }
                         blocker = Some(m_hnode);
                         break;
@@ -3883,6 +3902,15 @@ impl<'c> HyperEngine<'c> {
                             nn_refusals += 1;
                             continue;
                         }
+                    }
+                    if std::env::var_os("RUSTDL_675_TRACE").is_some() {
+                        eprintln!(
+                            "675 ANYBLOCK n={n:?} L(n)={:?} by m={m:?} L(m)={:?} parent_m={:?} guard={guard} vis_m={}",
+                            self.nodes[n.index()].labels,
+                            self.nodes[i].labels,
+                            self.nodes[i].parent,
+                            self.node_has_visible_nominal(m)
+                        );
                     }
                     blocker = Some(m);
                     break;

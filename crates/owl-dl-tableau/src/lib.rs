@@ -1776,6 +1776,17 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
                                 || self.nn_guarded(y)
                                 || self.nn_guarded(x_prime_id);
                             if !refused {
+                                if std::env::var_os("RUSTDL_675_TRACE").is_some() {
+                                    eprintln!(
+                                        "675 TAB-ANC y={} yp={} by x={} xp={} Ly={:?} Lx={:?}",
+                                        y.index(),
+                                        yp_id.index(),
+                                        x_prime_id.index(),
+                                        xp_id.index(),
+                                        y_labels,
+                                        x_labels
+                                    );
+                                }
                                 crate::bump_counter!(self, is_blocked_true);
                                 return true;
                             }
@@ -2420,6 +2431,14 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
             if self.node_is_nominal(x_prime_id) {
                 continue;
             }
+            if let Some(fx) = std::env::var_os("RUSTDL_675_FIX")
+                && [yp_id, xp_id].iter().any(|&p| {
+                    (fx == "1" && self.graph.blocking(p).parent.is_none())
+                        || self.node_is_nominal(self.resolve(p))
+                })
+            {
+                continue;
+            }
             crate::bump_counter!(self, is_blocked_subset_scans);
             let y_labels = &self.graph.node(y).labels;
             let x_labels = &self.graph.node(x_prime_id).labels;
@@ -2427,6 +2446,18 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
                 let yp_labels = &self.graph.node(yp_id).labels;
                 let xp_labels = &self.graph.node(xp_id).labels;
                 if is_subset_sorted(yp_labels, xp_labels) && !self.nn_guarded(x_prime_id) {
+                    if std::env::var_os("RUSTDL_675_TRACE").is_some() {
+                        eprintln!(
+                            "675 TAB-ANY y={} yp={} by x={} xp={} Ly={:?} Lx={:?} x_redir={} ",
+                            y.index(),
+                            yp_id.index(),
+                            x_prime_id.index(),
+                            xp_id.index(),
+                            y_labels,
+                            x_labels,
+                            self.graph.node(x_prime_id).is_redirected()
+                        );
+                    }
                     crate::bump_counter!(self, is_blocked_true);
                     return true;
                 }

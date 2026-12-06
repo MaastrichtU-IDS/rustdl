@@ -7629,6 +7629,7 @@ Ontology(<http://rustdl.test/test>\n\
             &[],
             &prepared.dkey_ranges,
             &prepared.tableau_id,
+            &prepared.blocking_profile,
             Some(deadline),
             wine_not_red,
         ));

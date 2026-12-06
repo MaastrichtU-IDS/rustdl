@@ -235,10 +235,18 @@ implemented and **gave no measurable speedup** (ro still 111 s with
 the index). The empirical finding rules out "candidate count is the
 bottleneck"; the cost is dominated by something else.
 
-**Hypothesis was that label-equality was too strict — RESOLVED.** First
-cut used `==` for the pair-block label-match (per a misreading of the
-condition); the published condition is *subset* (`⊆`) — Horrocks 1998
-and Motik 2009. Switching `==` → `subset_sorted` was a one-line fix.
+**Hypothesis was that label-equality was too strict — RESOLVED, but on a
+wrong premise.** First cut used `==` for the pair-block label-match. This
+section originally called that a misreading and said the published
+condition is *subset* (`⊆`), citing Horrocks 1998 and Motik 2009. **That is
+wrong** (corrected 2026-12, #664 / #661): pairwise blocking in the SHIQ
+tableau (Horrocks, Sattler, Tobies) and in hypertableau (Motik, Shearer,
+Horrocks) takes label **equality** for the node and its parent, as §2 above
+says; subset is single blocking for logics without inverses. Subset
+pair-blocking misses unsat classes in both engines (#664's `par1`/`inv1` in
+the main tableau, which now requires equal parents with indirect blocking;
+#661's `pair2`/`cx1` in the wedge, still open). Even equal parents are not
+enough when a role chain carries a requirement past the parent (#671). Switching `==` → `subset_sorted` was a one-line fix.
 Result: **ro-stripped 111 s → 10 s** (back to anywhere-blocking
 speed), corpus stays 0 FP across the board, SIO completes in 4:49
 instead of timing out. The original 11× ro slowdown is *closed*.

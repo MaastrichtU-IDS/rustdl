@@ -238,3 +238,191 @@ fn a_hub_beyond_the_budget_stays_signalled() {
         );
     }
 }
+
+/// Fable's F1 (#673 review): a re-decision that runs out of its step budget is not an
+/// `Unsat`. `X` reaches a 900-class `∃s` chain, so its probe stalls; `HermiT` reads the
+/// file consistent with no unsatisfiable class. Mapping a stall to `Unsat` makes `X`
+/// unsatisfiable and clears the signal, and this test fails.
+#[test]
+fn a_stalled_probe_is_not_unsat_and_stays_signalled() {
+    let mut body = String::from(
+        "Declaration(Class(:X)) Declaration(Class(:D)) Declaration(Class(:K)) \
+         Declaration(ObjectProperty(:r)) Declaration(ObjectProperty(:s)) \
+         Declaration(ObjectProperty(:t)) Declaration(ObjectProperty(:u)) \
+         Declaration(NamedIndividual(:a)) Declaration(NamedIndividual(:b)) \
+         Declaration(NamedIndividual(:c1)) Declaration(NamedIndividual(:c2)) \
+         InverseFunctionalObjectProperty(:t) ObjectPropertyAssertion(:t :c1 :c2) \
+         ObjectPropertyAssertion(:u :a :b) ClassAssertion(:K :a) \
+         SubClassOf(:X ObjectSomeValuesFrom(:r ObjectOneOf(:a))) \
+         SubClassOf(:X ObjectSomeValuesFrom(:s :Y0)) \
+         SubClassOf(ObjectSomeValuesFrom(:r ObjectSomeValuesFrom(:u ObjectOneOf(:c1))) :D)",
+    );
+    for i in 0..900 {
+        let _ = write!(body, " Declaration(Class(:Y{i}))");
+        if i + 1 < 900 {
+            let _ = write!(
+                body,
+                " SubClassOf(:Y{i} ObjectSomeValuesFrom(:s :Y{}))",
+                i + 1
+            );
+        }
+    }
+    let c = run(&body, true);
+    assert!(
+        !unsat(&c, "X"),
+        "a stalled probe must not make X unsatisfiable"
+    );
+    assert!(
+        c.stats().wedge_abox_blind && !c.completeness_guaranteed(),
+        "a stalled probe leaves the blind model reported: {:?}",
+        c.stats()
+    );
+}
+
+/// Fable's F2 (#673 review), fuzz seed 36398: the probe floor (a probe node is never
+/// blocked by a base node) is load-bearing. `HermiT`: `A0 ⊑ A9`, `A11 ⊑ A6`,
+/// `A4 ⊑ A6`. All three are missed without D', and with D' but without the floor.
+const FLOOR_36398: &str = r#"
+Declaration(Class(:A0))
+Declaration(Class(:A1))
+Declaration(Class(:A2))
+Declaration(Class(:A3))
+Declaration(Class(:A4))
+Declaration(Class(:A5))
+Declaration(Class(:A6))
+Declaration(Class(:A7))
+Declaration(Class(:A8))
+Declaration(Class(:A9))
+Declaration(Class(:A10))
+Declaration(Class(:A11))
+Declaration(Class(:A12))
+Declaration(Class(:A13))
+Declaration(ObjectProperty(:r0))
+Declaration(ObjectProperty(:r1))
+Declaration(ObjectProperty(:r2))
+Declaration(ObjectProperty(:t0))
+Declaration(ObjectProperty(:t1))
+Declaration(DataProperty(:d))
+Declaration(NamedIndividual(:i0))
+Declaration(NamedIndividual(:i1))
+Declaration(NamedIndividual(:i2))
+Declaration(NamedIndividual(:i3))
+Declaration(NamedIndividual(:i4))
+Declaration(NamedIndividual(:i5))
+ClassAssertion(:A0 :i2)
+ClassAssertion(:A10 :i3)
+ClassAssertion(:A4 :i2)
+ClassAssertion(:A4 :i3)
+ClassAssertion(ObjectAllValuesFrom(ObjectInverseOf(:t0) :A6) :i5)
+ClassAssertion(ObjectSomeValuesFrom(:r1 :A5) :i2)
+ClassAssertion(ObjectSomeValuesFrom(:t1 :A0) :i1)
+DifferentIndividuals(:i1 :i0)
+EquivalentClasses(:A0 ObjectSomeValuesFrom(ObjectInverseOf(:r1) :A11))
+EquivalentClasses(:A1 ObjectHasValue(:r0 :i5))
+EquivalentClasses(:A2 ObjectHasValue(:r1 :i5))
+EquivalentClasses(:A4 ObjectSomeValuesFrom(:r0 :A9))
+EquivalentClasses(:A8 ObjectHasValue(:t1 :i1))
+FunctionalDataProperty(:d)
+InverseFunctionalObjectProperty(:r1)
+ObjectPropertyAssertion(:r2 :i2 :i0)
+ObjectPropertyAssertion(:r2 :i3 :i2)
+ObjectPropertyDomain(:r1 :A8)
+SubClassOf(:A11 ObjectSomeValuesFrom(:r0 ObjectOneOf(:i3)))
+SubClassOf(:A13 ObjectSomeValuesFrom(ObjectInverseOf(:r1) ObjectOneOf(:i4)))
+SubClassOf(:A2 ObjectAllValuesFrom(ObjectInverseOf(:t1) ObjectOneOf(:i4)))
+SubClassOf(:A3 ObjectSomeValuesFrom(:r0 ObjectOneOf(:i1)))
+SubClassOf(:A4 ObjectSomeValuesFrom(:r1 :A11))
+SubClassOf(:A5 ObjectComplementOf(ObjectSomeValuesFrom(:r1 :A1)))
+SubClassOf(:A5 ObjectSomeValuesFrom(ObjectInverseOf(:r1) ObjectOneOf(:i2)))
+SubClassOf(:A6 ObjectAllValuesFrom(:r0 :A13))
+SubClassOf(ObjectOneOf(:i0) ObjectSomeValuesFrom(:t1 :A5))
+SubClassOf(ObjectOneOf(:i1) ObjectSomeValuesFrom(:r1 :A10))
+SubClassOf(ObjectSomeValuesFrom(:r0 :A5) :A13)
+SubClassOf(ObjectSomeValuesFrom(:r0 :A9) :A5)
+SubClassOf(ObjectSomeValuesFrom(:r0 ObjectOneOf(:i5)) :A3)
+SubClassOf(ObjectSomeValuesFrom(ObjectInverseOf(:r1) ObjectOneOf(:i4)) :A9)
+SubClassOf(ObjectSomeValuesFrom(ObjectInverseOf(:r2) ObjectOneOf(:i4)) :A6)
+"#;
+
+#[test]
+fn floor_36398_a_base_node_does_not_block_a_probe_node() {
+    recovered(
+        "floor36398",
+        FLOOR_36398,
+        &[("A0", "A9"), ("A11", "A6"), ("A4", "A6")],
+    );
+}
+
+/// Fable's F3 (#673 review): negative controls. Each probe adds a label, a merge or an
+/// edge to a base individual (`a`, `b`, `c1`); a probe that leaked its state into the
+/// shared base would hand it to the next probe. `HermiT` entails only `P1 ⊑ D` and
+/// `P3 ⊑ D2` in `LEAK_A` (`P6 ⊑ D`, `P4 ⊑ D2` in `LEAK_B`, the same axioms with the
+/// classes in the reverse order). Not restoring the base after a probe gives 7 and 6
+/// false subsumptions here.
+const LEAK_A: &str = r#"
+Declaration(Class(:P1)) Declaration(Class(:P2)) Declaration(Class(:P3)) Declaration(Class(:P4)) Declaration(Class(:P5)) Declaration(Class(:P6))
+Declaration(Class(:D)) Declaration(Class(:D2)) Declaration(Class(:D3)) Declaration(Class(:L)) Declaration(Class(:K))
+Declaration(ObjectProperty(:r)) Declaration(ObjectProperty(:s)) Declaration(ObjectProperty(:q)) Declaration(ObjectProperty(:t))
+Declaration(NamedIndividual(:a)) Declaration(NamedIndividual(:b)) Declaration(NamedIndividual(:c1)) Declaration(NamedIndividual(:c2))
+InverseFunctionalObjectProperty(:t)
+ObjectPropertyAssertion(:t :c1 :c2)
+ObjectPropertyAssertion(:s :a :b)
+ClassAssertion(:K :a)
+SubClassOf(:P1 ObjectSomeValuesFrom(:r ObjectIntersectionOf(ObjectOneOf(:a) :L)))
+SubClassOf(:P2 ObjectSomeValuesFrom(:r ObjectOneOf(:a)))
+SubClassOf(ObjectSomeValuesFrom(:r :L) :D)
+SubClassOf(:P3 ObjectSomeValuesFrom(:r ObjectIntersectionOf(ObjectOneOf(:a) ObjectOneOf(:b))))
+SubClassOf(:P4 ObjectSomeValuesFrom(:r ObjectOneOf(:a)))
+SubClassOf(ObjectSomeValuesFrom(:r ObjectOneOf(:b)) :D2)
+SubClassOf(:P5 ObjectSomeValuesFrom(ObjectInverseOf(:q) ObjectOneOf(:a)))
+SubClassOf(:P6 ObjectSomeValuesFrom(:r ObjectOneOf(:a)))
+SubClassOf(ObjectSomeValuesFrom(:r ObjectSomeValuesFrom(:q owl:Thing)) :D3)
+"#;
+const LEAK_B: &str = r#"
+Declaration(Class(:P6)) Declaration(Class(:P5)) Declaration(Class(:P4)) Declaration(Class(:P3)) Declaration(Class(:P2)) Declaration(Class(:P1))
+Declaration(Class(:D)) Declaration(Class(:D2)) Declaration(Class(:D3)) Declaration(Class(:L)) Declaration(Class(:K))
+Declaration(ObjectProperty(:r)) Declaration(ObjectProperty(:s)) Declaration(ObjectProperty(:q)) Declaration(ObjectProperty(:t))
+Declaration(NamedIndividual(:a)) Declaration(NamedIndividual(:b)) Declaration(NamedIndividual(:c1)) Declaration(NamedIndividual(:c2))
+InverseFunctionalObjectProperty(:t)
+ObjectPropertyAssertion(:t :c1 :c2)
+ObjectPropertyAssertion(:s :a :b)
+ClassAssertion(:K :a)
+SubClassOf(:P6 ObjectSomeValuesFrom(:r ObjectIntersectionOf(ObjectOneOf(:a) :L)))
+SubClassOf(:P5 ObjectSomeValuesFrom(:r ObjectOneOf(:a)))
+SubClassOf(ObjectSomeValuesFrom(:r :L) :D)
+SubClassOf(:P4 ObjectSomeValuesFrom(:r ObjectIntersectionOf(ObjectOneOf(:a) ObjectOneOf(:b))))
+SubClassOf(:P3 ObjectSomeValuesFrom(:r ObjectOneOf(:a)))
+SubClassOf(ObjectSomeValuesFrom(:r ObjectOneOf(:b)) :D2)
+SubClassOf(:P2 ObjectSomeValuesFrom(ObjectInverseOf(:q) ObjectOneOf(:a)))
+SubClassOf(:P1 ObjectSomeValuesFrom(:r ObjectOneOf(:a)))
+SubClassOf(ObjectSomeValuesFrom(:r ObjectSomeValuesFrom(:q owl:Thing)) :D3)
+"#;
+
+fn no_leak(name: &str, body: &str, entailed: &[(&str, &str)]) {
+    let c = run(body, true);
+    for p in ["P1", "P2", "P3", "P4", "P5", "P6"] {
+        for d in ["D", "D2", "D3", "K", "L"] {
+            let want = entailed.contains(&(p, d));
+            assert_eq!(sub(&c, p, d), want, "{name}: {p} ⊑ {d} should be {want}");
+        }
+    }
+    for (i, p) in ["P1", "P2", "P3", "P4", "P5", "P6"].iter().enumerate() {
+        for q in ["P1", "P2", "P3", "P4", "P5", "P6"].iter().skip(i + 1) {
+            assert!(
+                !sub(&c, p, q) && !sub(&c, q, p),
+                "{name}: {p}, {q} unrelated"
+            );
+        }
+        assert!(!unsat(&c, p), "{name}: {p} is satisfiable");
+    }
+}
+
+#[test]
+fn leak_a_a_probe_does_not_leak_into_the_next() {
+    no_leak("leak_a", LEAK_A, &[("P1", "D"), ("P3", "D2")]);
+}
+
+#[test]
+fn leak_b_a_probe_does_not_leak_into_the_next() {
+    no_leak("leak_b", LEAK_B, &[("P6", "D"), ("P4", "D2")]);
+}

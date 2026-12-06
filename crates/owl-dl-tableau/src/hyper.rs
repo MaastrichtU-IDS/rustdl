@@ -4754,8 +4754,9 @@ impl<'c> HyperEngine<'c> {
         // A probe node is never blocked by a base node: the base is richer than the
         // probe's model at that point, and a subset block against it hid labels the
         // probe's own expansion would have derived (Fable's s1, the #661 shape).
-        // Defensive: no canary pins this rule. Removing it leaves every test green,
-        // since D′ reads the union of the model's labels and that covers s1/s3.
+        // Load-bearing: without it fuzz seed 36398 loses three subsumptions
+        // (`floor_36398_a_base_node_does_not_block_a_probe_node` in
+        // `dprime_abox_recovery.rs`). s1/s3 alone do not pin it.
         self.probe_floor = Some(self.nodes.len());
         let root = self.new_node();
         for &c in cs {

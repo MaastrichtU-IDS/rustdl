@@ -72,6 +72,10 @@ fn classify(body: &str, extra: &[(&'static str, &str)]) -> owl_dl_reasoner::Clas
     let mut reader = Cursor::new(src);
     let (onto, _): (SetOntology<RcStr>, _) =
         read_ofn(&mut reader, ParserConfiguration::default()).expect("parse ofn");
+    // #667: D' (the full-ABox re-decision) also derives these entailments and would
+    // mask the rule this file isolates, so it is off here; it is pinned in
+    // `dprime_abox_recovery.rs`.
+    let _no_dprime = SetEnvGuard::set("RUSTDL_CLASSIFY_DPRIME", "0");
     owl_dl_reasoner::classify(&onto).expect("classify")
 }
 

@@ -9232,3 +9232,11 @@ mod stale_witness_486 {
         assert_each_form(&ctx, v, None, "`v` merged away");
     }
 }
+
+/// #667 D' (`RUSTDL_DPRIME_SCOPED_NET`, **default ON**, `=0` reverts): inside a D' probe
+/// the #137 net re-seeds only the nodes the probe changed, their neighbours and the
+/// base's blocked-generation nodes, instead of the whole shared base.
+#[must_use]
+pub fn dprime_scoped_net_enabled() -> bool {
+    std::env::var_os("RUSTDL_DPRIME_SCOPED_NET").is_none_or(|v| v != "0")
+}

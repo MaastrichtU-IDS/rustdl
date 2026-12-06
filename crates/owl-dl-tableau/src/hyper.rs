@@ -135,6 +135,8 @@ const FIXPOINT_DEADLINE_STRIDE: usize = 256;
 /// stride, one shorter than an eighth of it doubles the stride.
 const FIXPOINT_CHECK_TARGET: std::time::Duration = std::time::Duration::from_millis(1);
 const FIXPOINT_ITERS: usize = 100_000;
+/// #667 D': candidate bindings the matcher may enumerate per step of a D' step budget.
+const MATCHES_PER_STEP: u64 = 64;
 
 /// #564 merge-churn guard (`RUSTDL_WEDGE_MERGE_CHURN_GUARD`): the fewest nodes one
 /// Horn fixpoint must have built before the guard may call it churn. A real fixpoint
@@ -887,6 +889,9 @@ pub struct SearchStats {
     /// engine ([`HyperEngine::live_node_labelled_in`]), so the model may not be a
     /// model of the full `KB`.
     pub abox_blind: bool,
+    /// #667 D': the blind model touches an individual with `ABox` facts (set by the
+    /// reasoner alongside `abox_blind`). Only such a model can change on the full `ABox`.
+    pub dprime_relevant: bool,
     /// #137: times the completeness net's re-seed recovered work the
     /// incremental delta drain had left undone. **Nonzero means a rule premise
     /// can arrive without a trigger** — the verdict is still correct (the net
@@ -1403,6 +1408,18 @@ pub struct HyperEngine<'c> {
     /// `RUSTDL_COW_NODES`: a branch save shares the nodes copy-on-write instead
     /// of deep-copying them (see [`Nodes`]).
     cow_nodes: bool,
+    /// #667 D': inside `probe_root`, the base's nodes (Rc-shared with the saved
+    /// snapshot), so the #137 net re-seeds only nodes the probe changed and their
+    /// neighbours. `None` outside a probe.
+    probe_base: Option<Vec<std::rc::Rc<HyperNode>>>,
+    /// #667 D': inside `probe_root`, the first node index the probe created. A node
+    /// at or past it is never blocked by a node before it.
+    probe_floor: Option<usize>,
+    /// #667 D': a deterministic work budget (fixpoint events plus search frames) for
+    /// `saturate_base` and `probe_root`, so their answers do not depend on the clock,
+    /// the thread count or the load. `None` outside them.
+    step_budget: Option<u64>,
+    steps_used: u64,
     /// Lift `horn_fixpoint`'s `max_iters` step cap while a deadline bounds the
     /// drain (see [`Self::with_deadline_bounded_fixpoint`]). Off by default.
     deadline_bounded_fixpoint: bool,
@@ -2407,6 +2424,10 @@ impl<'c> HyperEngine<'c> {
             nn_index: crate::hyper_nn_index_enabled(),
             nn_undo_log: crate::hyper_nn_undo_log_enabled(),
             cow_nodes: crate::hyper_cow_nodes_enabled(),
+            probe_base: None,
+            probe_floor: None,
+            step_budget: None,
+            steps_used: 0,
             deadline_bounded_fixpoint: false,
             nn_taint_disabled: false,
             snapshot_origin: vec![false],
@@ -2526,6 +2547,10 @@ impl<'c> HyperEngine<'c> {
             nn_index: crate::hyper_nn_index_enabled(),
             nn_undo_log: crate::hyper_nn_undo_log_enabled(),
             cow_nodes: crate::hyper_cow_nodes_enabled(),
+            probe_base: None,
+            probe_floor: None,
+            step_budget: None,
+            steps_used: 0,
             deadline_bounded_fixpoint: false,
             nn_taint_disabled: false,
             snapshot_origin: vec![false],
@@ -3575,6 +3600,12 @@ impl<'c> HyperEngine<'c> {
         if hm.order >= ln_order {
             return false;
         }
+        if self
+            .probe_floor
+            .is_some_and(|f| n.index() >= f && m.index() < f)
+        {
+            return false;
+        }
         let (ln, lm) = (&self.nodes[n.index()], &self.nodes[m.index()]);
         if !self.double_blocking {
             return subset_sorted(&ln.labels, &lm.labels);
@@ -3740,6 +3771,12 @@ impl<'c> HyperEngine<'c> {
                     let Some(mp) = hm.parent else {
                         continue;
                     };
+                    if self
+                        .probe_floor
+                        .is_some_and(|f| n.index() >= f && m_hnode.index() < f)
+                    {
+                        continue;
+                    }
                     compares += 1;
                     // Cheap rejects before the label walks: a subset cannot be
                     // longer, and its Bloom signature must be covered. Both are
@@ -3829,6 +3866,9 @@ impl<'c> HyperEngine<'c> {
                     continue;
                 }
                 let m = HNode(u32::try_from(i).expect("fits u32"));
+                if self.probe_floor.is_some_and(|f| n.index() >= f && i < f) {
+                    continue;
+                }
                 compares += 1;
                 let ln_labels = &self.nodes[n.index()].labels;
                 let m_labels = &self.nodes[i].labels;
@@ -3924,6 +3964,12 @@ impl<'c> HyperEngine<'c> {
             steps += 1;
             if steps > max_iters && !self.deadline_bounds_fixpoint() {
                 return HyperResult::Stalled;
+            }
+            if let Some(b) = self.step_budget {
+                self.steps_used += 1;
+                if self.steps_used > b {
+                    return HyperResult::Stalled;
+                }
             }
             if steps.is_multiple_of(MERGE_CHURN_STRIDE) && self.merge_churn(churn_base) {
                 self.stats.merge_churn_stops += 1;
@@ -4193,11 +4239,16 @@ impl<'c> HyperEngine<'c> {
         // A re-seed re-fires every clause from the graph, the deferred
         // generating ones included.
         self.pending_gen.clear();
+        // #667 D': inside `probe_root`, re-seed only what the probe can have changed.
+        let scope = self.probe_net_scope();
         for idx in 0..self.nodes.len() {
             let n = HNode(u32::try_from(idx).expect("fits u32"));
             // Skip merged-away (non-canonical) nodes — their facts live
             // on the representative.
             if self.resolve(n) != n {
+                continue;
+            }
+            if scope.as_ref().is_some_and(|sc| !sc[idx]) {
                 continue;
             }
             if !self.indexes.empty_body.is_empty() || !self.extra_indexes.empty_body.is_empty() {
@@ -4629,6 +4680,141 @@ impl<'c> HyperEngine<'c> {
         verdict
     }
 
+    /// #667 D' prototype: reset the per-decide state exactly as
+    /// [`Self::decide_with_deadline`] does, without seeding the worklist.
+    fn reset_for_decide(&mut self, max_depth: usize, deadline: Option<Instant>) {
+        self.stats = SearchStats::default();
+        self.init_depth = max_depth;
+        self.deadline = deadline;
+        self.match_deadline_hit.set(false);
+        self.match_steps.set(0);
+        self.partition_steps = 0;
+        self.partition_deadline_hit = false;
+        self.reseed_interval = RESEED_INITIAL_INTERVAL;
+        self.reseed_skip_left = RESEED_INITIAL_INTERVAL;
+        self.fixpoint_stride = 1;
+        self.fixpoint_last_check = None;
+        self.reseed_deferred = false;
+        self.leaf_net_fresh = false;
+        self.blocked_gen.clear();
+        self.blocked_gen_mark.clear();
+        self.parked.clear();
+        self.park_disabled = false;
+    }
+
+    /// #667 D' prototype: saturate the seeded graph by Horn propagation only, with no
+    /// branch. Every fact it derives carries `DepSet::EMPTY`, so on `Sat` the graph is
+    /// the deterministic part of every model of the clauses plus the seed: a base that
+    /// [`Self::probe_root`] can start each probe from. `Unsat` means the clauses and the
+    /// seed are inconsistent; `Stalled` means the base is unusable.
+    pub fn saturate_base(&mut self, step_budget: u64) -> HyperResult {
+        self.reset_for_decide(0, None);
+        self.step_budget = Some(step_budget);
+        self.steps_used = 0;
+        if self.incremental_fixpoint {
+            self.seed_worklist_from_graph();
+        }
+        self.in_search = true;
+        let r = self.horn_fixpoint(usize::MAX);
+        self.in_search = false;
+        self.step_budget = None;
+        if matches!(r, HyperResult::Sat) && self.match_deadline_hit.get() {
+            return HyperResult::Stalled;
+        }
+        r
+    }
+
+    /// #667 D' prototype: decide a fresh root labelled `c` on top of the saturated base
+    /// (see [`Self::saturate_base`]), then put the base back. Returns the verdict and,
+    /// on `Sat`, the root's labels (through the union-find). The base's facts are
+    /// entailed, so a `Sat` here is a completion of the clauses, the seed and `x : c`.
+    pub fn probe_root(
+        &mut self,
+        cs: &[ClassId],
+        max_depth: usize,
+        step_budget: u64,
+    ) -> (HyperResult, Vec<ClassId>) {
+        let saved = self.save();
+        if crate::dprime_scoped_net_enabled() {
+            self.probe_base = Some(self.nodes.v.clone());
+        }
+        // The base's own skipped generations and parked clauses belong to the base:
+        // the probe keeps them (a probe can unblock a base node) and every probe
+        // starts from them again (`reset_for_decide` would clear them for good).
+        let base_blocked = (self.blocked_gen.clone(), self.blocked_gen_mark.clone());
+        let base_parked = self.parked.clone();
+        self.reset_for_decide(max_depth, None);
+        self.step_budget = Some(step_budget);
+        self.steps_used = 0;
+        self.blocked_gen.clone_from(&base_blocked.0);
+        self.blocked_gen_mark.clone_from(&base_blocked.1);
+        self.parked.clone_from(&base_parked);
+        // A probe node is never blocked by a base node: the base is richer than the
+        // probe's model at that point, and a subset block against it hid labels the
+        // probe's own expansion would have derived (Fable's s1, the #661 shape).
+        // Load-bearing: without it fuzz seed 36398 loses three subsumptions
+        // (`floor_36398_a_base_node_does_not_block_a_probe_node` in
+        // `dprime_abox_recovery.rs`). s1/s3 alone do not pin it.
+        self.probe_floor = Some(self.nodes.len());
+        let root = self.new_node();
+        for &c in cs {
+            self.add_label(root, c, DepSet::EMPTY);
+        }
+        self.in_search = true;
+        let verdict = self.solve(max_depth);
+        self.in_search = false;
+        let labels = if matches!(verdict, HyperResult::Sat) {
+            let r = self.resolve(root);
+            self.nodes[r.index()].labels.clone()
+        } else {
+            Vec::new()
+        };
+        self.probe_base = None;
+        self.probe_floor = None;
+        self.step_budget = None;
+        self.restore(saved);
+        self.blocked_gen = base_blocked.0;
+        self.blocked_gen_mark = base_blocked.1;
+        self.parked = base_parked;
+        (verdict, labels)
+    }
+
+    /// #667 D': the nodes the #137 net must re-seed inside `probe_root`: every node
+    /// the probe created or wrote (copy-on-write: its `Rc` is no longer the base's), and their
+    /// neighbours. Clause instances on unchanged nodes only were closed in the base,
+    /// whose own saturation ran the net. `None` outside a probe (re-seed everything).
+    fn probe_net_scope(&self) -> Option<Vec<bool>> {
+        let base = self.probe_base.as_ref()?;
+        let len = self.nodes.len();
+        let changed: Vec<bool> = (0..len)
+            .map(|i| i >= base.len() || !std::rc::Rc::ptr_eq(&self.nodes.v[i], &base[i]))
+            .collect();
+        let mut scope = changed.clone();
+        // A base node whose generation was skipped as blocked may be unblocked by the
+        // probe without itself changing: re-seed it too.
+        for n in &self.blocked_gen {
+            if n.index() < len {
+                scope[n.index()] = true;
+            }
+        }
+        for (i, &c) in changed.iter().enumerate() {
+            if !c {
+                continue;
+            }
+            let node = &self.nodes[i];
+            for &(_, t) in node.edges.iter().chain(node.preds.iter()) {
+                for m in [t, self.resolve(t)] {
+                    if m.index() < len {
+                        scope[m.index()] = true;
+                    }
+                }
+            }
+            let r = self.resolve(HNode(u32::try_from(i).expect("fits u32")));
+            scope[r.index()] = true;
+        }
+        Some(scope)
+    }
+
     /// On a successful satisfiability search, return the labels of the
     /// node seeded with `seed`. Returns `None` if the search hasn't
     /// returned Sat OR if no node is labeled with `seed` (shouldn't
@@ -5057,6 +5243,10 @@ impl<'c> HyperEngine<'c> {
             nn_index: crate::hyper_nn_index_enabled(),
             nn_undo_log: crate::hyper_nn_undo_log_enabled(),
             cow_nodes: crate::hyper_cow_nodes_enabled(),
+            probe_base: None,
+            probe_floor: None,
+            step_budget: None,
+            steps_used: 0,
             deadline_bounded_fixpoint: false,
             nn_taint_disabled: false,
             snapshot_origin: vec![false; n],
@@ -5215,6 +5405,12 @@ impl<'c> HyperEngine<'c> {
         // a `Stalled` exit below would make the next sibling frame skip both
         // re-seed points with no net ever run on its graph.
         let fresh = std::mem::take(&mut self.leaf_net_fresh);
+        if let Some(b) = self.step_budget {
+            self.steps_used += 1;
+            if self.steps_used > b {
+                return HyperResult::Stalled;
+            }
+        }
         if let Some(dl) = self.deadline
             && Instant::now() >= dl
         {
@@ -7430,6 +7626,17 @@ impl<'c> HyperEngine<'c> {
             // treating truncated counter values as stable. Truncating here is sound
             // ONLY because `horn_fixpoint`
             // turns the flag into `Stalled` before it can return `Sat`.
+            // #667 D': under a step budget the matcher's own work counts too (one
+            // budget step per `MATCHES_PER_STEP` candidate bindings), so a fixpoint whose
+            // single events enumerate huge match sets is still bounded, deterministically.
+            if let Some(b) = self.step_budget {
+                let k = self.match_steps.get().wrapping_add(1);
+                self.match_steps.set(k);
+                if k > b.saturating_mul(MATCHES_PER_STEP) {
+                    self.match_deadline_hit.set(true);
+                    return;
+                }
+            }
             if self.match_deadline
                 && let Some(dl) = self.deadline
             {
@@ -8096,6 +8303,69 @@ impl<'c> HyperEngine<'c> {
     #[must_use]
     pub fn root_labels(&self) -> &[ClassId] {
         &self.nodes[self.resolve(HNode(0)).index()].labels
+    }
+
+    /// #667 D': on a seeded engine, individual `i`'s labels (through the union-find) and
+    /// whether its node has any edge, predecessor or merge.
+    #[must_use]
+    pub fn individual_summary(&self, i: u32) -> (Vec<ClassId>, bool) {
+        let n = HNode(i);
+        if n.index() >= self.nodes.len() {
+            return (Vec::new(), true);
+        }
+        let r = self.resolve(n);
+        let node = &self.nodes[r.index()];
+        let linked = r != n || !node.edges.is_empty() || !node.preds.is_empty();
+        (node.labels.clone(), linked)
+    }
+
+    /// #667 D': whether some node among the first `n` (on a seeded engine, the
+    /// individuals) has an open disjunction: a non-Horn clause whose body matches there
+    /// and none of whose head disjuncts holds. Read after `saturate_base`: such a base
+    /// leaves `ABox` case analysis to every probe.
+    #[must_use]
+    pub fn individual_has_open_disjunction(&self, n: usize) -> bool {
+        let n = n.min(self.nodes.len());
+        let lists: Vec<(usize, Option<ClassId>)> = self
+            .indexes
+            .nonhorn
+            .iter()
+            .chain(self.extra_indexes.nonhorn.iter())
+            .copied()
+            .collect();
+        (0..n).any(|idx| {
+            let node = HNode(u32::try_from(idx).unwrap_or(u32::MAX));
+            if self.resolve(node) != node {
+                return false;
+            }
+            lists.iter().any(|&(ci, anchor)| {
+                if anchor.is_some_and(|a| !self.nodes[idx].has(a)) || self.is_tautology_clause(ci) {
+                    return false;
+                }
+                self.match_body(ci, node)
+                    .is_some_and(|bs| bs.iter().any(|b| !self.any_head_satisfied(ci, node, b)))
+            })
+        })
+    }
+
+    /// #667 D': in one pass, every live (representative) node's nominal ids in
+    /// `[start, start + count)` with that node's labels.
+    #[must_use]
+    pub fn live_nominal_labels(&self, start: u32, count: u32) -> Vec<(u32, Vec<ClassId>)> {
+        let end = start.saturating_add(count);
+        let mut out = Vec::new();
+        for (i, node) in self.nodes.iter().enumerate() {
+            let n = HNode(u32::try_from(i).unwrap_or(u32::MAX));
+            if self.resolve(n) != n {
+                continue;
+            }
+            for c in &node.labels {
+                if (start..end).contains(&c.index()) {
+                    out.push((c.index(), node.labels.clone()));
+                }
+            }
+        }
+        out
     }
 
     /// #533: the nominal classes (ids in `[start, start + count)`, the range

@@ -2359,7 +2359,7 @@ fn write_materialized_properties(
 fn main() -> Result<()> {
     let r = run();
     if std::env::var_os("RUSTDL_675_CENSUS").is_some() {
-        eprintln!("CENSUS675 refusals={} prunes={}", owl_dl_tableau::hyper::CENSUS_675[0].load(std::sync::atomic::Ordering::Relaxed), owl_dl_tableau::hyper::CENSUS_675[1].load(std::sync::atomic::Ordering::Relaxed));
+        eprintln!("CENSUS675 refusals={} prunes={}", owl_dl_reasoner::CENSUS_675[0].load(std::sync::atomic::Ordering::Relaxed), owl_dl_reasoner::CENSUS_675[1].load(std::sync::atomic::Ordering::Relaxed));
     }
     if std::env::var_os("RUSTDL_DPRIME_STATS").is_some() {
         let c: Vec<u64> = owl_dl_reasoner::DPRIME_COUNTERS

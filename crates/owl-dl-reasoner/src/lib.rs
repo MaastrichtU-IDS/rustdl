@@ -21416,3 +21416,4 @@ mod class_query_guard_tests {
         );
     }
 }
+pub use owl_dl_tableau::hyper::CENSUS_675;

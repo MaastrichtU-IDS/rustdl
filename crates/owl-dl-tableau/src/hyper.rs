@@ -3114,6 +3114,8 @@ impl<'c> HyperEngine<'c> {
             //
             // A node merged into a live node elsewhere is not pruned: its subtree now
             // belongs to that survivor, whose `≥` witnesses it may be (#676 re-review N1).
+            // With the `≥`-done reset in `strip_links_to_pruned` each covers the other on
+            // the N1 fixtures; removing both fails three tests.
             if !self.nodes[i].pruned
                 && self.resolve(k) == k
                 && self.nodes[i]
@@ -7270,7 +7272,9 @@ impl<'c> HyperEngine<'c> {
         }
         // #675: after a prune the merged node's `≥` witnesses are gone, so its
         // `≥`-done marks are not inherited and the survivor regenerates them.
-        // Nor are a pruned node's marks: its witnesses generate nothing (N1).
+        // Nor are a pruned node's marks: its witnesses generate nothing (N1). Defensive:
+        // the review's suspected third route (a live node absorbing a pruned one) was
+        // not constructed, and no test pins this.
         let s_j_pruned = self.nodes[s_j.index()].pruned;
         for c in self.nodes[s_j.index()].at_least_done.clone() {
             if prune || s_j_pruned {

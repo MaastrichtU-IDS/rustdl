@@ -554,14 +554,7 @@ impl<'a> Encoder<'a> {
                 }
             }
             ConceptExpr::All(r, d) => {
-                if !self.ns(r) {
-                    let d2 = self.rw(d, pol);
-                    if d2 == d {
-                        c
-                    } else {
-                        self.o.concepts.all(r, d2)
-                    }
-                } else {
+                if self.ns(r) {
                     match pol {
                         Pol::Pos => {
                             let d2 = self.rw(d, Pol::Pos);
@@ -577,6 +570,13 @@ impl<'a> Encoder<'a> {
                             }
                         }
                         Pol::Both => self.exact_all(c, r, d),
+                    }
+                } else {
+                    let d2 = self.rw(d, pol);
+                    if d2 == d {
+                        c
+                    } else {
+                        self.o.concepts.all(r, d2)
                     }
                 }
             }
@@ -598,42 +598,42 @@ impl<'a> Encoder<'a> {
     /// `∃R.D` or `≥1 R.D` (`min = Some(1)`).
     fn some_like(
         &mut self,
-        c: ConceptId,
-        r: Role,
-        d: ConceptId,
+        expr: ConceptId,
+        role: Role,
+        filler: ConceptId,
         pol: Pol,
         min: Option<u32>,
     ) -> ConceptId {
-        if !self.ns(r) || pol == Pol::Pos {
-            let d2 = self.rw(d, pol);
-            return if d2 == d {
-                c
+        if !self.ns(role) || pol == Pol::Pos {
+            let d2 = self.rw(filler, pol);
+            return if d2 == filler {
+                expr
             } else if let Some(n) = min {
-                self.o.concepts.min(n, r, d2)
+                self.o.concepts.min(n, role, d2)
             } else {
-                self.o.concepts.some(r, d2)
+                self.o.concepts.some(role, d2)
             };
         }
         if pol == Pol::Neg {
-            let d2 = self.rw(d, Pol::Neg);
-            return self.exists_name(self.comp(r), d2);
+            let d2 = self.rw(filler, Pol::Neg);
+            return self.exists_name(self.comp(role), d2);
         }
         // Both: `Z ⊑ ∃R.D⁺`, `D⁻ ⊑ ∀R⁻.Z`.
-        if let Some(&z) = self.exact.get(&c) {
+        if let Some(&z) = self.exact.get(&expr) {
             return self.o.concepts.atomic(z);
         }
-        let z = self.fresh_class(Fresh::Exact { expr: c });
-        self.exact.insert(c, z);
+        let z = self.fresh_class(Fresh::Exact { expr });
+        self.exact.insert(expr, z);
         self.stats.exact_names += 1;
         let zc = self.o.concepts.atomic(z);
-        let dp = self.rw(d, Pol::Pos);
+        let dp = self.rw(filler, Pol::Pos);
         let pos = match min {
-            Some(n) => self.o.concepts.min(n, r, dp),
-            None => self.o.concepts.some(r, dp),
+            Some(n) => self.o.concepts.min(n, role, dp),
+            None => self.o.concepts.some(role, dp),
         };
         self.side.push(Axiom::SubClassOf { sub: zc, sup: pos });
-        let dn = self.rw(d, Pol::Neg);
-        let ic = self.a.components.inverse(self.comp(r));
+        let dn = self.rw(filler, Pol::Neg);
+        let ic = self.a.components.inverse(self.comp(role));
         let back = self.forall_states(ic, zc);
         self.side.push(Axiom::SubClassOf { sub: dn, sup: back });
         zc
@@ -763,7 +763,7 @@ fn intern_unused(v: &mut Vocabulary, base: &str) -> ClassId {
     if v.class_id(base).is_none() {
         return v.intern_class(base);
     }
-    (1u32..)
+    (1u32..=u32::MAX)
         .map(|k| format!("{base}.{k}"))
         .find(|iri| v.class_id(iri).is_none())
         .map(|iri| v.intern_class(&iri))
@@ -787,15 +787,15 @@ fn letters(nfa: &Nfa, pick: impl Fn(u32, u32) -> bool) -> Vec<Comp> {
 /// role: `Domain(s'⁻, C)` is `Range(s', C)` and the reverse.
 fn on_letter(r: Role, c: ConceptId, domain: bool) -> Axiom {
     let named = Role::Named(r.role_id());
-    if domain != r.is_inverse() {
-        Axiom::ObjectPropertyDomain {
-            role: named,
-            domain: c,
-        }
-    } else {
+    if domain == r.is_inverse() {
         Axiom::ObjectPropertyRange {
             role: named,
             range: c,
+        }
+    } else {
+        Axiom::ObjectPropertyDomain {
+            role: named,
+            domain: c,
         }
     }
 }

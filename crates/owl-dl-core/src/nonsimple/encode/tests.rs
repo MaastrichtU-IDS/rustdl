@@ -10,7 +10,12 @@
 //!   `∀` over a non-simple role is left in a positive position outside a state transition.
 //! - **Canaries** for each position, domain and range, the id contract and the probes.
 // Test indices are small, and the model checker reads best with single-letter names.
-#![allow(clippy::cast_possible_truncation, clippy::many_single_char_names)]
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::many_single_char_names,
+    clippy::needless_range_loop,
+    clippy::unwrap_used
+)]
 
 use std::collections::HashMap;
 

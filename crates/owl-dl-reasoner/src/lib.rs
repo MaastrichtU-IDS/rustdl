@@ -829,10 +829,17 @@ pub fn nonsimple_encode_ofn<A: horned_owl::model::ForIRI>(
     let mut buf: Vec<u8> = Vec::new();
     horned_owl::io::ofn::writer::write(&mut buf, &cmo, None)
         .expect("writing an ontology to an in-memory buffer cannot fail");
-    Ok((
-        String::from_utf8(buf).expect("horned-owl's OFN writer emits valid UTF-8"),
-        marker,
-    ))
+    let doc = String::from_utf8(buf).expect("horned-owl's OFN writer emits valid UTF-8");
+    // `convert_back` writes `⊤` / `⊥` as an empty `ObjectIntersectionOf()` /
+    // `ObjectUnionOf()`, which OFN readers (horned-owl's, the OWL API's) reject, and the
+    // encoding writes `⊤ ⊑ X` often. Name them so another reasoner can read the file.
+    let doc = doc
+        .replace(
+            "ObjectIntersectionOf()",
+            "<http://www.w3.org/2002/07/owl#Thing>",
+        )
+        .replace("ObjectUnionOf()", "<http://www.w3.org/2002/07/owl#Nothing>");
+    Ok((doc, marker))
 }
 
 /// Per-category census of what the clausifier still defers — the HF1

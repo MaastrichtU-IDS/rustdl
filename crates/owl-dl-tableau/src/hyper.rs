@@ -3112,12 +3112,11 @@ impl<'c> HyperEngine<'c> {
             // swap in `merge_with_cause` it keeps `F2_classify_pruned_nominal` right;
             // either one alone is enough there.
             //
-            // A node merged into a live node elsewhere is not pruned: its subtree now
-            // belongs to that survivor, whose `≥` witnesses it may be (#676 re-review N1).
-            // With the `≥`-done reset in `strip_links_to_pruned` each covers the other on
-            // the N1 fixtures; removing both fails three tests.
+            // A node merged into a live node elsewhere is still pruned by its old parent
+            // index; the `≥`-done reset in `strip_links_to_pruned` makes that survivor
+            // regenerate what it loses (#676 re-review N1). Sparing such nodes instead
+            // kept their old subtrees live and made the #564 r-cycle stall.
             if !self.nodes[i].pruned
-                && self.resolve(k) == k
                 && self.nodes[i]
                     .parent
                     .is_some_and(|p| self.nodes[p.index()].pruned)
@@ -7134,10 +7133,8 @@ impl<'c> HyperEngine<'c> {
             let mut pruned_now = 0;
             for i in s_j.index() + 1..self.nodes.len() {
                 let k = HNode(u32::try_from(i).expect("node index fits u32"));
-                // A child merged into a live node elsewhere is not pruned (N1).
                 if self.nodes[i].parent == Some(s_j)
                     && !self.nodes[i].pruned
-                    && self.resolve(k) == k
                     && !lineage.contains(&k)
                     && !self.node_carries_nominal(k)
                 {

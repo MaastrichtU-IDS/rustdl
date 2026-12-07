@@ -578,6 +578,61 @@ struct Nodes {
     low_water: Option<usize>,
 }
 
+/// #661 prototype: `RUSTDL_661_EQ=2` makes the wedge's pair blocking require equal
+/// parent labels (subset plus equal length). Read once. Not for merge.
+fn eq661() -> bool {
+    mode661() == 2
+}
+
+/// #661 prototype mode: 0 off, 2 parent equality, 3 parents equal on `Rel(E)` plus
+/// equal edge-role sets.
+fn mode661() -> u8 {
+    static F: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
+    *F.get_or_init(|| {
+        std::env::var("RUSTDL_661_EQ")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0)
+    })
+}
+
+/// #661 prototype (mode 3): the classes a clause reading an edge can test, so the
+/// parents of a blocked pair must agree on them: every class in a clause that has a
+/// role atom in its body, or an `∃` / `≤` head (whose satisfaction reads neighbours,
+/// the parent included), with the heads' qualifiers.
+fn rel661(clauses: &[DlClause], extra: &[DlClause]) -> Vec<bool> {
+    let mut rel: Vec<bool> = Vec::new();
+    let mut mark = |c: ClassId, rel: &mut Vec<bool>| {
+        let i = c.index() as usize;
+        if rel.len() <= i {
+            rel.resize(i + 1, false);
+        }
+        rel[i] = true;
+    };
+    for cl in clauses.iter().chain(extra) {
+        let reads_edge = cl.body.iter().any(|a| matches!(a, Atom::Role(..)))
+            || cl
+                .head
+                .iter()
+                .any(|a| matches!(a, Atom::Exists(..) | Atom::AtMost(..)));
+        if !reads_edge {
+            continue;
+        }
+        for a in cl.body.iter().chain(&cl.head) {
+            match *a {
+                Atom::Class(c, _) | Atom::Exists(_, c, _) | Atom::AtMost(_, Some(c), _, _) => {
+                    mark(c, &mut rel);
+                }
+                _ => {}
+            }
+        }
+    }
+    rel
+}
+
+/// #661 prototype: blocks the parent-equality switch refused (process-wide).
+pub static REFUSED_661: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// #613 B4: the shortest candidate scan (parent-role bucket, or node count under
 /// anywhere blocking) for which the blocking scan uses the label index.
 const LABEL_INDEX_MIN: usize = 32;
@@ -1432,6 +1487,8 @@ pub struct HyperEngine<'c> {
     /// #667 D': inside `probe_root`, the first node index the probe created. A node
     /// at or past it is never blocked by a node before it.
     /// #675: `solve` nesting depth (the pruned-link backstop runs at the outermost).
+    /// #661 prototype: the mode-3 relevant classes, built on first use.
+    rel661: Option<std::rc::Rc<Vec<bool>>>,
     solve_nesting: u32,
     probe_floor: Option<usize>,
     /// #667 D': a deterministic work budget (fixpoint events plus search frames) for
@@ -2447,6 +2504,7 @@ impl<'c> HyperEngine<'c> {
             probe_base: None,
             probe_floor: None,
             solve_nesting: 0,
+            rel661: None,
             step_budget: None,
             steps_used: 0,
             deadline_bounded_fixpoint: false,
@@ -2572,6 +2630,7 @@ impl<'c> HyperEngine<'c> {
             probe_base: None,
             probe_floor: None,
             solve_nesting: 0,
+            rel661: None,
             step_budget: None,
             steps_used: 0,
             deadline_bounded_fixpoint: false,
@@ -3080,6 +3139,40 @@ impl<'c> HyperEngine<'c> {
             vis.fill(true);
         }
         vis
+    }
+
+    /// #661 prototype (mode 3): whether the pairs `(np, n)` and `(mp, m)` agree on the
+    /// parents' relevant labels and on the roles of their parent edges.
+    fn rel_parents_agree_661(&self, n: HNode, np: HNode, m: HNode, mp: HNode) -> bool {
+        let Some(rel) = self.rel661.as_ref() else {
+            return true;
+        };
+        let keep = |c: &&ClassId| rel.get(c.index() as usize).copied().unwrap_or(false);
+        let a = self.nodes[np.index()].labels.iter().filter(keep);
+        let b = self.nodes[mp.index()].labels.iter().filter(keep);
+        if !a.eq(b) {
+            return false;
+        }
+        let roles = |p: HNode, c: HNode| {
+            let (rp, rc) = (self.resolve(p), self.resolve(c));
+            let mut v: Vec<Role> = self.nodes[p.index()]
+                .edges
+                .iter()
+                .filter(|&&(_, t)| self.resolve(t) == rc)
+                .map(|&(r, _)| r)
+                .chain(
+                    self.nodes[c.index()]
+                        .edges
+                        .iter()
+                        .filter(|&&(_, t)| self.resolve(t) == rp)
+                        .map(|&(r, _)| r.flip()),
+                )
+                .collect();
+            v.sort_unstable_by_key(|r| (r.role_id().index(), r.is_inverse()));
+            v.dedup();
+            v
+        };
+        roles(np, n) == roles(mp, m)
     }
 
     /// #675: whether either pair parent, resolved through merges, carries a nominal.
@@ -3611,6 +3704,9 @@ impl<'c> HyperEngine<'c> {
     /// the blocking condition here; that refinement is H3).
     fn is_blocked(&mut self, n: HNode) -> bool {
         self.stats.is_blocked_calls += 1;
+        if mode661() == 3 && self.rel661.is_none() {
+            self.rel661 = Some(std::rc::Rc::new(rel661(self.clauses, self.extra_clauses)));
+        }
         // #675: a pruned node generates nothing.
         if self.nominal_parent_guard && self.nodes[n.index()].pruned {
             return true;
@@ -3758,6 +3854,9 @@ impl<'c> HyperEngine<'c> {
                 &self.nodes[np.index()].labels,
                 &self.nodes[mp.index()].labels,
             )
+            && (!eq661()
+                || self.nodes[np.index()].labels.len() == self.nodes[mp.index()].labels.len())
+            && (mode661() != 3 || self.rel_parents_agree_661(n, np, m, mp))
     }
 
     /// The blocking scan behind [`Self::is_blocked`]: the first blocker found, if any.
@@ -3964,6 +4063,17 @@ impl<'c> HyperEngine<'c> {
                         &self.nodes[mp.index()].labels,
                     ) && !(guard && self.node_has_visible_nominal(m_hnode))
                     {
+                        if eq661()
+                            && self.nodes[np.index()].labels.len()
+                                != self.nodes[mp.index()].labels.len()
+                        {
+                            REFUSED_661.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            continue;
+                        }
+                        if mode661() == 3 && !self.rel_parents_agree_661(n, np, m_hnode, mp) {
+                            REFUSED_661.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            continue;
+                        }
                         // #376: a would-be blocker that stands for an individual's
                         // `≤`-witness is refused (see `nn_counted`).
                         if nn_possible {
@@ -5403,6 +5513,7 @@ impl<'c> HyperEngine<'c> {
             probe_base: None,
             probe_floor: None,
             solve_nesting: 0,
+            rel661: None,
             step_budget: None,
             steps_used: 0,
             deadline_bounded_fixpoint: false,

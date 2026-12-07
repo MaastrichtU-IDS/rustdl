@@ -21612,3 +21612,6 @@ mod class_query_guard_tests {
         );
     }
 }
+
+/// TEMP #661 prototype counter re-export (not for merge).
+pub use owl_dl_tableau::hyper::REFUSED_661;

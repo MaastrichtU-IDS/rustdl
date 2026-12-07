@@ -2365,6 +2365,12 @@ fn write_materialized_properties(
 /// 3; `consistent --json` and `explain` handle it at their own sites to keep their formats.
 fn main() -> Result<()> {
     let r = run();
+    if std::env::var_os("RUSTDL_661_STATS").is_some() {
+        eprintln!(
+            "STATS661 refused={}",
+            owl_dl_reasoner::REFUSED_661.load(std::sync::atomic::Ordering::Relaxed)
+        );
+    }
     if std::env::var_os("RUSTDL_DPRIME_STATS").is_some() {
         let c: Vec<u64> = owl_dl_reasoner::DPRIME_COUNTERS
             .iter()

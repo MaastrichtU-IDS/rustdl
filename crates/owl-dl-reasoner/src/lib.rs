@@ -12574,7 +12574,14 @@ pub(crate) struct PreparedOntology {
     /// two engines of very different per-probe volume would starve the
     /// lower-volume one. Inert (never read) when the flag is off.
     tableau_id: TableauIdBudget,
+    /// #664 v5: the blocking regime and relevance sets, built by the first tableau
+    /// query and shared by every later one ([`owl_dl_tableau::BlockingProfile`]).
+    blocking_profile: BlockingProfileCell,
 }
+
+/// #664 v5: a prepared ontology's [`owl_dl_tableau::BlockingProfile`], built once.
+pub(crate) type BlockingProfileCell =
+    std::sync::OnceLock<std::sync::Arc<owl_dl_tableau::BlockingProfile>>;
 
 /// Build the concrete-domain solver's `ClassId → CardRange` side-map by
 /// decoding every synthetic `DKey` filler class's IRI. Done where the
@@ -13338,7 +13345,7 @@ impl PreparedOntology {
         let complements = precompute_max_complements(&mut internal.concepts);
         let abox = collect_abox(&mut internal);
         let tbox_individuals = tbox_only_individuals(&internal.concepts, &abox);
-        Ok(Some(Self {
+        let prepared = Self {
             stall_gauge: StallTailGauge::default(),
             prune_gauge: PruneVerifyGauge::default(),
             pool: internal.concepts,
@@ -13376,7 +13383,42 @@ impl PreparedOntology {
             weak_consistency,
             query_cd_unverified: std::sync::atomic::AtomicBool::new(false),
             tableau_id: TableauIdBudget::default(),
-        }))
+            blocking_profile: BlockingProfileCell::new(),
+        };
+        prepared.report_blocking_regime();
+        Ok(Some(prepared))
+    }
+
+    /// #664 v5, report only (`RUSTDL_BLOCKING_REGIME_REPORT`): build the blocking
+    /// profile now and print the regime, so the reach counter sees every prepared
+    /// ontology, including those where no query reaches the tableau. Changes no answer:
+    /// `decide` would build the same profile on its first call.
+    fn report_blocking_regime(&self) {
+        if std::env::var_os("RUSTDL_BLOCKING_REGIME_REPORT").is_none() {
+            return;
+        }
+        let p = self.blocking_profile.get_or_init(|| {
+            let mut ctx =
+                TableauContext::with_tbox_and_hierarchy(&self.pool, &self.tbox, &self.hierarchy);
+            for &(r, s) in &self.inverse_pairs {
+                ctx.declare_inverse_pair(r, s);
+            }
+            for &(r1, r2, sup) in &self.chain_axioms {
+                ctx.declare_chain_axiom(r1, r2, sup);
+            }
+            for &(body, comp) in &self.complements {
+                ctx.set_complement(body, comp);
+            }
+            std::sync::Arc::new(owl_dl_tableau::BlockingProfile::build(
+                &ctx,
+                self.pool.len(),
+            ))
+        });
+        let (chains, inverse_reading) = p.summary();
+        eprintln!(
+            "blocking-regime: chains={chains} inverse_reading={inverse_reading} regime={}",
+            p.regime()
+        );
     }
 
     /// The consistency answer after a wedge `Sat` (#344). When the ontology counts
@@ -13718,6 +13760,7 @@ impl PreparedOntology {
             &[],
             &self.dkey_ranges,
             &self.tableau_id,
+            &self.blocking_profile,
             None,
             build_test_concept,
         )
@@ -14109,6 +14152,7 @@ impl PreparedOntology {
                     &[],
                     &self.dkey_ranges,
                     &self.tableau_id,
+                    &self.blocking_profile,
                     None,
                     &build_test_concept,
                 )?;
@@ -14142,6 +14186,7 @@ impl PreparedOntology {
             &[],
             &self.dkey_ranges,
             &self.tableau_id,
+            &self.blocking_profile,
             deadline,
             owl_dl_core::ConceptPool::top,
         )
@@ -14239,6 +14284,7 @@ impl PreparedOntology {
             &[],
             &self.dkey_ranges,
             &self.tableau_id,
+            &self.blocking_profile,
             None,
             build_test_concept,
         )
@@ -14269,6 +14315,7 @@ impl PreparedOntology {
             &[],
             &self.dkey_ranges,
             &self.tableau_id,
+            &self.blocking_profile,
             Some(deadline),
             build_test_concept,
         )
@@ -14304,6 +14351,7 @@ impl PreparedOntology {
             &[],
             &self.dkey_ranges,
             &self.tableau_id,
+            &self.blocking_profile,
             Some(deadline),
             build_test_concept,
             None,
@@ -14400,6 +14448,7 @@ impl PreparedOntology {
             &[],
             &self.dkey_ranges,
             &self.tableau_id,
+            &self.blocking_profile,
             deadline,
             build_test_concept,
             Some(root_labels),
@@ -14440,6 +14489,7 @@ impl PreparedOntology {
             &[],
             &self.dkey_ranges,
             &self.tableau_id,
+            &self.blocking_profile,
             Some(deadline),
             build_test_concept,
         )
@@ -14480,6 +14530,7 @@ impl PreparedOntology {
             extra_neg_prop,
             &self.dkey_ranges,
             &self.tableau_id,
+            &self.blocking_profile,
             deadline,
             ConceptPool::top,
         )
@@ -15208,6 +15259,7 @@ fn decide<F>(
     extra_neg_prop: &[(IndividualId, RoleId, IndividualId)],
     dkey_ranges: &std::collections::HashMap<owl_dl_core::ir::ClassId, owl_dl_datatypes::CardRange>,
     id_budget: &TableauIdBudget,
+    blocking_profile: &BlockingProfileCell,
     deadline: Option<std::time::Instant>,
     build_test_concept: F,
 ) -> Result<Option<bool>, ReasonError>
@@ -15228,6 +15280,7 @@ where
         extra_neg_prop,
         dkey_ranges,
         id_budget,
+        blocking_profile,
         deadline,
         build_test_concept,
         None,
@@ -15253,6 +15306,7 @@ fn decide_capturing<F>(
     extra_neg_prop: &[(IndividualId, RoleId, IndividualId)],
     dkey_ranges: &std::collections::HashMap<owl_dl_core::ir::ClassId, owl_dl_datatypes::CardRange>,
     id_budget: &TableauIdBudget,
+    blocking_profile: &BlockingProfileCell,
     deadline: Option<std::time::Instant>,
     build_test_concept: F,
     root_labels: Option<&mut Vec<owl_dl_core::ir::ClassId>>,
@@ -15277,6 +15331,8 @@ where
     {
         return Ok(None);
     }
+    // #664 v5: the prepared pool's length; the shared blocking profile covers it.
+    let base_len = pool.len();
     let mut pool = pool.clone();
     let test_concept: ConceptId = build_test_concept(&mut pool);
     // Pre-build the `∀role.¬{obj}` concepts for `extra_neg_prop` NOW, while
@@ -15337,6 +15393,21 @@ where
     }
     for &(body, comp) in complements {
         ctx.set_complement(body, comp);
+    }
+    // #664 v5: the blocking regime. The profile is built once per prepared ontology
+    // over its pool; the context adds what this query interned. In the regime the
+    // query uses anywhere blocking on every path (`RUSTDL_REGIME_ANYWHERE_BLOCKING`),
+    // unless `RUSTDL_ANYWHERE_BLOCKING` fixes the mode.
+    let profile = blocking_profile
+        .get_or_init(|| std::sync::Arc::new(owl_dl_tableau::BlockingProfile::build(&ctx, base_len)))
+        .clone();
+    ctx.set_blocking_profile(profile);
+    if std::env::var_os("RUSTDL_ANYWHERE_BLOCKING").is_none()
+        && owl_dl_tableau::regime_anywhere_blocking_enabled()
+        && !ctx.anywhere_blocking()
+        && ctx.blocking_regime()
+    {
+        ctx.set_anywhere_blocking(true);
     }
 
     // Phase 5 `ABox` seeding. Order matters:

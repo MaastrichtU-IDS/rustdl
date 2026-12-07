@@ -3803,13 +3803,11 @@ impl<'c> HyperEngine<'c> {
                         );
                         continue;
                     }
-                    // Anywhere pair-blocking (Horrocks 1998 / Motik 2009):
+                    // Anywhere pair-blocking, with
                     // *subset* semantics — the blocker is "at least as
-                    // rich" as the blocked. Stricter than anywhere
-                    // blocking (requires parent + edge-role match, so
-                    // sound with inverses) but weaker than label-equality
-                    // (so SROIFV-class ontologies block in tractable
-                    // depth instead of generating exponentially).
+                    // rich" as the blocked. NOT the published condition
+                    // (that is label equality) and not `Sat`-sound with
+                    // back-propagation clauses; see #661.
                     if subset_sorted(
                         &self.nodes[n.index()].labels,
                         &self.nodes[m_hnode.index()].labels,

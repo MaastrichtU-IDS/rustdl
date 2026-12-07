@@ -1,0 +1,10 @@
+Prefix(:=<http://ex/#>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Ontology(<http://ex/term1>
+Declaration(NamedIndividual(:o))
+Declaration(Class(:C)) Declaration(Class(:P)) Declaration(Class(:P2))
+SubClassOf(:C ObjectSomeValuesFrom(:r :C))
+SubClassOf(:C ObjectHasValue(:v :o))
+ClassAssertion(ObjectAllValuesFrom(ObjectInverseOf(:v) :P) :o)
+SubClassOf(:P ObjectAllValuesFrom(ObjectInverseOf(:r) :P2))
+)

@@ -742,6 +742,12 @@ pub fn apply_exists(ctx: &mut TableauContext<'_, '_, '_>, node: NodeId) -> RuleO
     if crate::nominal_first_enabled() && ctx.has_pending_nominal_disjunction(node) {
         return RuleOutcome::NoChange;
     }
+    // #664 v5: in the blocking regime, wait for open disjunctions here and at the
+    // parent (generate last). Registered like a blocked skip.
+    if ctx.generation_waits(node) {
+        ctx.note_blocked_skip(node);
+        return RuleOutcome::NoChange;
+    }
     // #460: a node bound to a nominal merges first; its labels, this `∃` among
     // them, then generate on the nominal's node. Registered like the #362
     // deferral, so incremental saturation revisits the node.
@@ -756,6 +762,9 @@ pub fn apply_exists(ctx: &mut TableauContext<'_, '_, '_>, node: NodeId) -> RuleO
         ctx.note_blocked_skip(node);
         return RuleOutcome::NoChange;
     }
+    // #664: a nominal skips a blocked witness (the safe-neighbour condition,
+    // `blocked_witness`).
+    let safe_witness = ctx.needs_safe_witness(node);
     // `(role, body, deps_of_the_some_label)` triples.
     let pending: Vec<(Role, ConceptId, DepSet)> = {
         let n = ctx.graph().node(node);
@@ -806,9 +815,15 @@ pub fn apply_exists(ctx: &mut TableauContext<'_, '_, '_>, node: NodeId) -> RuleO
             .find(|&(seen, neighbour)| {
                 ctx.edge_satisfies(seen, role)
                     && (any || ctx.graph().node(neighbour).has_label(body))
+                    && !(safe_witness && ctx.blocked_witness(node, neighbour))
             })
             .map(|(_, neighbour)| neighbour);
-        if witness.is_some() {
+        if let Some(w) = witness {
+            // #664: a witness that can still become blocked brings the nominal back
+            // before a `Sat` leaf.
+            if safe_witness && ctx.witness_may_become_blocked(node, w) {
+                ctx.note_blocked_skip(node);
+            }
             continue;
         }
         // Generation: use the exact role (no sub-role substitution —
@@ -861,6 +876,12 @@ pub fn apply_exists(ctx: &mut TableauContext<'_, '_, '_>, node: NodeId) -> RuleO
 pub fn apply_min(ctx: &mut TableauContext<'_, '_, '_>, node: NodeId) -> RuleOutcome {
     crate::bump_counter!(ctx, apply_min);
     if ctx.is_blocked(node) {
+        ctx.note_blocked_skip(node);
+        return RuleOutcome::NoChange;
+    }
+    // #664 v5: in the blocking regime, wait for open disjunctions here and at the
+    // parent (generate last). Registered like a blocked skip.
+    if ctx.generation_waits(node) {
         ctx.note_blocked_skip(node);
         return RuleOutcome::NoChange;
     }
@@ -927,6 +948,9 @@ pub fn apply_min(ctx: &mut TableauContext<'_, '_, '_>, node: NodeId) -> RuleOutc
         return RuleOutcome::NoChange;
     }
     let mut applied = false;
+    // #664: as in `apply_exists`, a nominal skips blocked witnesses and is revisited
+    // while one it counts can still become blocked.
+    let safe_witness = ctx.needs_safe_witness(node);
     let fresh_only = crate::min_fresh_witnesses_enabled();
     for (n, role, body, min_deps) in mins {
         if n == 0 {
@@ -945,9 +969,17 @@ pub fn apply_min(ctx: &mut TableauContext<'_, '_, '_>, node: NodeId) -> RuleOutc
             if ctx.edge_satisfies(seen, role)
                 && ctx.node_entails_filler(neighbour, body)
                 && !existing.contains(&neighbour)
+                && !(safe_witness && ctx.blocked_witness(node, neighbour))
             {
                 existing.push(neighbour);
             }
+        }
+        if safe_witness
+            && existing
+                .iter()
+                .any(|&w| ctx.witness_may_become_blocked(node, w))
+        {
+            ctx.note_blocked_skip(node);
         }
         // #304: an existing witness counts only together with `n - 1` others
         // it is already distinct from. Marking existing witnesses distinct to

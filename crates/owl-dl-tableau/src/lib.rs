@@ -46,6 +46,7 @@ mod counters;
 mod deps;
 mod graph;
 pub mod hyper;
+mod regime;
 pub mod replay;
 mod rules;
 mod saturate;
@@ -77,6 +78,7 @@ macro_rules! add_counter {
 }
 
 pub use graph::{CompletionGraph, DepSet, Node, NodeId};
+pub use regime::BlockingProfile;
 pub use replay::{ReplayVerdict, replay_with_neg_sup, replay_with_neg_sup_full_rerun};
 pub use rules::{
     RuleOutcome, apply_and, apply_concept_rules, apply_deferred_concept_or_rules,
@@ -156,6 +158,15 @@ pub struct TableauContext<'pool, 'tbox, 'hier> {
     /// Keyed on the trail generation, which changes on every graph mutation and
     /// rollback, so a hit is exactly the value a fresh call would return.
     blocked_memo: std::cell::Cell<(NodeId, u64, bool)>,
+    /// #664 v5: [`Self::proj_hash`] by `(label_hash, label count, role)`.
+    proj_memo: std::cell::RefCell<HashMap<(u64, usize, Role), u64>>,
+    /// #664: per-generation memo for indirect blocking ([`IndirectMemo`]).
+    indirect_memo: std::cell::RefCell<IndirectMemo>,
+    /// #664: set when a blocking computation was shaped by a refusal (an `nn` guard, a
+    /// guarded ancestor, or a suspended candidate). Such a "no" can turn into "yes" when
+    /// a guard of any index changes, so with a nominal on the trail it is not kept
+    /// across generations (`IndirectMemo`).
+    block_refused: std::cell::Cell<bool>,
     /// #555: [`Self::nominal_max_overfull`] per node, for one trail generation
     /// (`(generation, node → answer)`; an entry absent is not yet computed). The
     /// NN cascade makes a node's answer depend on its children's, so without it
@@ -322,6 +333,15 @@ pub struct TableauContext<'pool, 'tbox, 'hier> {
     /// hot `is_blocked` path pays no per-call env read. See
     /// `docs/superpowers/plans/2026-06-15-anywhere-pairwise-blocking.md`.
     anywhere_blocking: bool,
+    /// #664: pair-blocking requires the parents' labels to be EQUAL, not a subset
+    /// ([`tableau_parent_eq_block_enabled`], cached at construction).
+    parent_eq_blocking: bool,
+    /// #664 v5: generation waits for an open disjunction at the node or its parent, in
+    /// the blocking regime (`RUSTDL_TABLEAU_GENERATE_LAST`, cached).
+    generate_last: bool,
+    /// #664 v5: the blocking regime and the parent-edge relevance sets, set by
+    /// [`Self::set_blocking_profile`] or built on first use (`regime.rs`).
+    block_regime: std::cell::OnceCell<regime::ContextRegime>,
     /// `RUSTDL_NOMINAL_BLOCK_GUARD`, cached (#361/#362).
     nominal_block_guard: bool,
     /// `RUSTDL_NN_CASCADE`, cached (#555).
@@ -454,6 +474,9 @@ impl<'pool> TableauContext<'pool, 'static, 'static> {
             top_filler: top_filler_enabled(),
             last_decision_root: u32::MAX,
             blocked_memo: std::cell::Cell::new((NodeId::new(0), u64::MAX, false)),
+            proj_memo: std::cell::RefCell::new(HashMap::new()),
+            indirect_memo: std::cell::RefCell::new(IndirectMemo::default()),
+            block_refused: std::cell::Cell::new(false),
             nn_memo: std::cell::RefCell::new((u64::MAX, HashMap::new())),
             nominal_label_at: None,
             complement_targets: HashSet::new(),
@@ -484,6 +507,9 @@ impl<'pool> TableauContext<'pool, 'static, 'static> {
             dkey_guarded_rules: HashMap::new(),
             dkey_roles: HashSet::new(),
             anywhere_blocking: anywhere_blocking_enabled(),
+            parent_eq_blocking: tableau_parent_eq_block_enabled(),
+            generate_last: tableau_generate_last_enabled(),
+            block_regime: std::cell::OnceCell::new(),
             nominal_block_guard: nominal_block_guard_enabled(),
             nn_cascade: nn_cascade_enabled(),
             nominal_merge_first: nominal_merge_first_enabled(),
@@ -517,6 +543,9 @@ impl<'pool, 'tbox> TableauContext<'pool, 'tbox, 'static> {
             top_filler: top_filler_enabled(),
             last_decision_root: u32::MAX,
             blocked_memo: std::cell::Cell::new((NodeId::new(0), u64::MAX, false)),
+            proj_memo: std::cell::RefCell::new(HashMap::new()),
+            indirect_memo: std::cell::RefCell::new(IndirectMemo::default()),
+            block_refused: std::cell::Cell::new(false),
             nn_memo: std::cell::RefCell::new((u64::MAX, HashMap::new())),
             nominal_label_at: None,
             complement_targets: HashSet::new(),
@@ -547,6 +576,9 @@ impl<'pool, 'tbox> TableauContext<'pool, 'tbox, 'static> {
             dkey_guarded_rules: HashMap::new(),
             dkey_roles: HashSet::new(),
             anywhere_blocking: anywhere_blocking_enabled(),
+            parent_eq_blocking: tableau_parent_eq_block_enabled(),
+            generate_last: tableau_generate_last_enabled(),
+            block_regime: std::cell::OnceCell::new(),
             nominal_block_guard: nominal_block_guard_enabled(),
             nn_cascade: nn_cascade_enabled(),
             nominal_merge_first: nominal_merge_first_enabled(),
@@ -585,6 +617,9 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
             top_filler: top_filler_enabled(),
             last_decision_root: u32::MAX,
             blocked_memo: std::cell::Cell::new((NodeId::new(0), u64::MAX, false)),
+            proj_memo: std::cell::RefCell::new(HashMap::new()),
+            indirect_memo: std::cell::RefCell::new(IndirectMemo::default()),
+            block_refused: std::cell::Cell::new(false),
             nn_memo: std::cell::RefCell::new((u64::MAX, HashMap::new())),
             nominal_label_at: None,
             complement_targets: HashSet::new(),
@@ -615,6 +650,9 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
             dkey_guarded_rules: HashMap::new(),
             dkey_roles: HashSet::new(),
             anywhere_blocking: anywhere_blocking_enabled(),
+            parent_eq_blocking: tableau_parent_eq_block_enabled(),
+            generate_last: tableau_generate_last_enabled(),
+            block_regime: std::cell::OnceCell::new(),
             nominal_block_guard: nominal_block_guard_enabled(),
             nn_cascade: nn_cascade_enabled(),
             nominal_merge_first: nominal_merge_first_enabled(),
@@ -704,6 +742,9 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
         // The blocking mode is not on the trail, so drop any memoised answer
         // computed under the other mode (#288).
         self.blocked_memo.set((NodeId::new(0), u64::MAX, false));
+        // #664: the indirect-blocking memo too (keyed by generation, which this does
+        // not bump).
+        *self.indirect_memo.borrow_mut() = IndirectMemo::default();
         self.invalidate_nn_memo();
         // Keep the graph's index-maintenance flag in lockstep and (re)build the
         // index from the current arena so a flip after node creation is still
@@ -1671,7 +1712,17 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
     /// 2. `parent_role(y) == parent_role(x')` — the creating edge
     ///    role and polarity match;
     /// 3. `L(y) ⊆ L(x')`;
-    /// 4. `L(parent(y)) ⊆ L(parent(x'))`.
+    /// 4. `L(parent(y)) ⊆ L(parent(x'))`, and, when inverses are read
+    ///    (`regime.rs`), the parent edges carry the same role sets (#664 v5: a merge can
+    ///    give one a second role, `ml1`/`ml2`);
+    /// 5. in the blocking regime ([`Self::blocking_regime`]: no role chain, some inverse
+    ///    reading): the parents also agree on `Rel(E)`, the concepts the restrictions
+    ///    and role rules reading the parent edge test; `y` is also blocked when it sits
+    ///    under a directly blocked ancestor (indirect blocking); such a suspended
+    ///    `x'` is no blocker; and a nominal's `∃`/`≥` does not count a blocked neighbour
+    ///    it is not the tree parent of as a witness (the blocker's copy has no edge to
+    ///    that nominal: `ne2`, `nc1`, `nkm3`, `na2`; [`Self::blocked_witness`]).
+    ///    `RUSTDL_TABLEAU_PARENT_EQ_BLOCK=0` restores (3)–(4) with the subset only.
     ///
     /// Roots and orphan nodes always answer `false`. Naive subset
     /// blocking would only require (3) — that's unsound the moment
@@ -1679,10 +1730,15 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
     /// `y` may demand a label at `parent(y)` that subset-blocking
     /// can't see. Pair blocking restores soundness for `ALCHI`.
     ///
+    /// Outside the regime a role chain (or a transitive role) can carry a requirement
+    /// past the parent, which no parent condition sees (#671, `late1`); there the subset
+    /// condition runs as before, and a wrong `sat` stays possible without a signal.
+    ///
     /// Dispatch: by default the candidate `x'` ranges over `y`'s strict
     /// tree-ancestors ([`Self::is_blocked_ancestor`]). When
     /// `RUSTDL_ANYWHERE_BLOCKING=1` (cached in `anywhere_blocking` at
-    /// construction) the candidate ranges over ANY earlier-created
+    /// construction; the reasoner also sets it for every query in the regime) the
+    /// candidate ranges over ANY earlier-created
     /// non-excluded node ([`Self::is_blocked_anywhere`]) — the standard
     /// Motik/Shearer/Horrocks anywhere-blocking optimisation that keeps the
     /// completion small on large generative `ABox`es.
@@ -1704,6 +1760,464 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
     }
 
     fn is_blocked_uncached(&self, y: NodeId) -> bool {
+        if self.directly_blocked(y) {
+            return true;
+        }
+        // #664: with equal parents a node under a directly blocked tree ancestor is
+        // blocked too (indirect blocking, as in the SHIQ tableau). Equality is checked
+        // on the node about to generate, whose parent can still lack a label its own
+        // child will push up (`∀r⁻.G`), so the newest node never equals its blocker; it
+        // is the ancestor that becomes blocked once complete, and its subtree must stop
+        // there. Without this, `⊤ ⊑ ∃r.C`, `C ⊑ D ⊔ E` did not terminate. Subset
+        // blocking never needed it: an incomplete node is a subset of the complete one.
+        self.blocking_regime() && self.suspended(y)
+    }
+
+    /// #664 v5: hand the context the prepared ontology's [`BlockingProfile`], so it
+    /// does not rescan the pool. Call after the role axioms (inverse pairs, chains,
+    /// complements) are declared and before the search.
+    pub fn set_blocking_profile(&mut self, profile: std::sync::Arc<BlockingProfile>) {
+        let state = regime::ContextRegime::new(self, profile);
+        self.block_regime = std::cell::OnceCell::new();
+        let _ = self.block_regime.set(state);
+        self.invalidate_blocking_memos();
+    }
+
+    /// #664 v5: build this context's [`BlockingProfile`] over its whole pool. The
+    /// reasoner builds one per prepared ontology and shares it.
+    #[must_use]
+    pub fn build_blocking_profile(&self) -> BlockingProfile {
+        BlockingProfile::build(self, self.pool.len())
+    }
+
+    fn regime_state(&self) -> &regime::ContextRegime {
+        self.block_regime.get_or_init(|| {
+            regime::ContextRegime::new(
+                self,
+                std::sync::Arc::new(BlockingProfile::build(self, self.pool.len())),
+            )
+        })
+    }
+
+    /// #664 v5: whether the new pair-blocking condition applies (see `regime.rs`):
+    /// the parent-equality flag is on, no role chain is declared, and some restriction
+    /// or role rule reads a parent edge backwards. In the regime the parents must agree
+    /// on `Rel(E)`, a node under a directly blocked ancestor is blocked (indirect
+    /// blocking), a suspended node is no blocker, and generation waits for open
+    /// disjunctions. Outside it the historical subset condition runs.
+    #[must_use]
+    pub fn blocking_regime(&self) -> bool {
+        self.regime_state().regime
+    }
+
+    /// #664 v5: edge-role sets must match (inverses are read; any regime).
+    fn edge_eq_blocking(&self) -> bool {
+        self.regime_state().edge_eq
+    }
+
+    pub(crate) fn parent_eq_blocking_flag(&self) -> bool {
+        self.parent_eq_blocking
+    }
+
+    /// Role ids covered by the attached hierarchy (0 without one).
+    #[must_use]
+    pub fn hierarchy_num_roles(&self) -> u32 {
+        self.hierarchy.map_or(0, |h| {
+            u32::try_from(h.num_roles()).expect("role count fits in u32")
+        })
+    }
+
+    fn invalidate_blocking_memos(&self) {
+        self.blocked_memo.set((NodeId::new(0), u64::MAX, false));
+        *self.indirect_memo.borrow_mut() = IndirectMemo::default();
+    }
+
+    /// #664 v5: the signed roles on the edge between `p` and its child `c`, from `p`'s
+    /// side: `Named(r)` for `p —r→ c`, `Inverse(r)` for `c —r→ p`. Sorted.
+    fn edge_roles(&self, p: NodeId, c: NodeId) -> smallvec::SmallVec<[Role; 2]> {
+        let mut v: smallvec::SmallVec<[Role; 2]> = smallvec::SmallVec::new();
+        for &(r, n) in &self.graph.node(p).edges {
+            if n == c {
+                v.push(Role::Named(r));
+            }
+        }
+        for &(r, n) in &self.graph.node(c).edges {
+            if n == p {
+                v.push(Role::Inverse(r));
+            }
+        }
+        v.sort_unstable();
+        v.dedup();
+        v
+    }
+
+    /// #664 v5 (`ml1`, `ml2`): the blocked node's and the blocker's parent edges carry
+    /// the same roles. A merge can give an edge a second role (`{R,S}` against `{R}`).
+    #[allow(clippy::similar_names)]
+    fn edges_block(&self, y: NodeId, yp: NodeId, x: NodeId, xp: NodeId) -> bool {
+        !self.edge_eq_blocking() || self.edge_roles(yp, y) == self.edge_roles(xp, x)
+    }
+
+    /// `Rel` for each view of the parent edge `p — c` from the child, the creating role
+    /// included: it keeps `Rel(E) ⊇ Rel(r⁻)`, which the pre-check relies on.
+    fn rel_views(
+        &self,
+        p: NodeId,
+        c: NodeId,
+    ) -> smallvec::SmallVec<[std::sync::Arc<Vec<ConceptId>>; 2]> {
+        let st = self.regime_state();
+        let mut roles = self.edge_roles(p, c);
+        if let Some(r) = self.graph.blocking(c).parent_role
+            && !roles.contains(&r)
+        {
+            roles.push(r);
+        }
+        roles.iter().map(|r| st.rel(self, r.flip())).collect()
+    }
+
+    /// #664 v5: generation (`∃`, `≥n`) at `node` waits while `node` or its parent has
+    /// an open disjunction, in the blocking regime (`RUSTDL_TABLEAU_GENERATE_LAST`).
+    /// The tableau decides disjunctions only after saturation, so without this a node
+    /// builds its subtree before its own and its parent's labels settle, and the
+    /// parents then rarely agree on `Rel(E)` (`to_inf_63`: 1,069 nodes, 606 with it).
+    /// Deferral only: the caller registers the node with [`Self::note_blocked_skip`],
+    /// and at a `Sat` leaf no disjunction is open, so nothing still waits.
+    #[must_use]
+    pub fn generation_waits(&self, node: NodeId) -> bool {
+        if !self.generate_last || !self.blocking_regime() {
+            return false;
+        }
+        self.has_open_or(node)
+            || self
+                .graph
+                .node(node)
+                .parent()
+                .is_some_and(|p| self.has_open_or(self.resolve(p)))
+    }
+
+    /// An open `⊔` on `n` as the search sees it: a merged-away node has none (its
+    /// labels are enforced on its representative).
+    fn has_open_or(&self, n: NodeId) -> bool {
+        let node = self.graph.node(n);
+        if node.is_redirected() {
+            return false;
+        }
+        let labels = node.labels();
+        labels.iter().any(|&c| or_is_open(self.pool, c, labels))
+    }
+
+    /// Debug check for the `Sat` leaf: no node still waits for a disjunction.
+    #[must_use]
+    pub(crate) fn any_generation_waits(&self) -> bool {
+        (0..self.graph.len()).any(|i| {
+            let n = NodeId::new(u32::try_from(i).expect("node count exceeds u32"));
+            !self.graph.node(n).is_redirected() && self.generation_waits(n)
+        })
+    }
+
+    /// Test hook: force the blocking regime on or off for a hand-built context.
+    #[cfg(test)]
+    pub(crate) fn force_blocking_regime(&mut self, regime: bool) {
+        let mut st = regime::ContextRegime::new(
+            self,
+            std::sync::Arc::new(BlockingProfile::build(self, self.pool.len())),
+        );
+        st.regime = regime && self.parent_eq_blocking;
+        st.edge_eq = regime && self.parent_eq_blocking;
+        self.block_regime = std::cell::OnceCell::new();
+        let _ = self.block_regime.set(st);
+        self.invalidate_blocking_memos();
+    }
+
+    /// #664 v5: an order-free hash of `L(p) ∩ Rel(r⁻)`, the part of `p`'s labels a
+    /// child created on `r` can read. Memoised by `p`'s label-set fingerprint.
+    fn proj_hash(&self, p: NodeId, r: Role) -> u64 {
+        let b = self.graph.blocking(p);
+        let labels = &self.graph.node(p).labels;
+        let key = (b.label_hash, labels.len(), r);
+        if let Some(&h) = self.proj_memo.borrow().get(&key) {
+            return h;
+        }
+        let rel = self.regime_state().rel(self, r.flip());
+        let mut h = 0u64;
+        for &c in labels {
+            if rel.binary_search(&c).is_ok() {
+                h ^= crate::graph::label_hash_bit(c);
+            }
+        }
+        self.proj_memo.borrow_mut().insert(key, h);
+        h
+    }
+
+    /// #664: the parent half of pair-blocking: `L(yp) ⊆ L(xp)` and, in the blocking
+    /// regime, equality on `Rel(E)`. A subset alone is not enough with inverses: the
+    /// blocker can meet an inverse requirement through its own, richer parent (`∃R⁻.K`
+    /// met by a `K` parent) or back-propagate a `∀R⁻.C` that the blocked node's parent
+    /// lacks, and the unravelled copy then has neither (`par1`, `inv1`: unsat classes
+    /// read satisfiable). The copy reads its parent only through the restrictions and
+    /// role rules on the parent edge, so the parents must agree exactly on what those
+    /// read (`Rel(E)`, `regime.rs`). Full equality (v4) also held but refused blocks
+    /// over unread labels: 100–360× the CPU on small inverse-heavy `TBox`es. The node
+    /// half stays a subset.
+    #[allow(clippy::similar_names)]
+    fn parents_block(
+        &self,
+        x: NodeId,
+        xp: NodeId,
+        yp_labels: &[ConceptId],
+        xp_labels: &[ConceptId],
+    ) -> bool {
+        if !is_subset_sorted(yp_labels, xp_labels) {
+            return false;
+        }
+        if !self.blocking_regime() {
+            return true;
+        }
+        // The edges are equal (checked first), so `x`'s views are `y`'s.
+        let views = self.rel_views(xp, x);
+        let keep = |c: &&ConceptId| views.iter().any(|v| v.binary_search(c).is_ok());
+        yp_labels
+            .iter()
+            .filter(keep)
+            .eq(xp_labels.iter().filter(keep))
+    }
+
+    /// #664: whether a node is a nominal or `nn`-guarded one, which blocking never
+    /// touches (the guards in the direct checks). The indirect walk stops there.
+    fn block_guarded(&self, n: NodeId) -> bool {
+        (self.nominal_block_guard && self.node_is_nominal(n)) || self.nn_guarded(n)
+    }
+
+    /// #664 (Fable's reviews of #672): whether `node`'s `∃`/`≥` must not count a blocked
+    /// neighbour as a witness, the SHOIQ "safe neighbour" condition. In the regime a
+    /// nominal node may hold an edge to a node that is later directly blocked or suspended
+    /// (`ne2`, `nc1`, and one level up `nkm3`, `na2`). Blocking replaces that node's
+    /// subtree, its edges to nominals included, with the blocker's copy, so the nominal
+    /// cannot rely on it and builds its own witness, which is always sound. A nominal's
+    /// tree child is exempt: the copy hangs under the same nominal. Outside the regime
+    /// nothing is suspended and the historical conditions run unchanged.
+    ///
+    /// An `nn`-guarded node (a nominal's `≤` counts it, [`Self::nn_guarded`]) is held
+    /// out of blocking the same way: it stands in for a SHOIQ new nominal, so it needs
+    /// the rule too, its own tree parent included (Fable's fix4 re-review: with a `≤`
+    /// at `o` that counts the witness `d`, `d` is guarded, never suspended, and its
+    /// `∃` leaned on a suspended parent, `nkm3` + `InverseFunctional(s)`).
+    pub(crate) fn needs_safe_witness(&self, node: NodeId) -> bool {
+        self.blocking_regime() && (self.node_is_nominal(node) || self.nn_guarded(node))
+    }
+
+    /// #664: `w`, a neighbour of the nominal node `node`, is no witness for it: it is
+    /// blocked (directly or indirectly) and `node` is not its tree parent. Call only where
+    /// [`Self::needs_safe_witness`] holds.
+    pub(crate) fn blocked_witness(&self, node: NodeId, w: NodeId) -> bool {
+        let Some(w) = self.live_neighbour(w) else {
+            return true;
+        };
+        let parent = self
+            .graph
+            .node(w)
+            .parent()
+            .and_then(|p| self.live_neighbour(p));
+        let skip = w != node && parent != Some(node) && self.is_blocked(w);
+        if skip {
+            crate::bump_counter!(self, unsafe_nominal_witness_skips);
+        }
+        skip
+    }
+
+    /// #664: whether `w`, a witness `node`'s `∃`/`≥` counts, can later be skipped by
+    /// [`Self::blocked_witness`] without `node` being touched: any node but `node`, its
+    /// tree children (always counted) and roots (never blocked). While one can, `node` is
+    /// revisited before a `Sat` leaf. The other cases change only through a merge, which
+    /// re-points `node`'s edges (dirtying it) or, when `node` itself is merged away,
+    /// dirties the target, which re-reads its own witnesses. Registering every nominal
+    /// on every pass instead cost 1.7x step A on ORE 13954.
+    pub(crate) fn witness_may_become_blocked(&self, node: NodeId, w: NodeId) -> bool {
+        let Some(w) = self.live_neighbour(w) else {
+            return false;
+        };
+        let parent = self
+            .graph
+            .node(w)
+            .parent()
+            .and_then(|p| self.live_neighbour(p));
+        w != node && parent.is_some() && parent != Some(node)
+    }
+
+    /// #664: bring the memo up to the trail's generation. `possible` is recomputed.
+    /// A direct or suspended verdict for `n` reads only nodes `≤ n`: the node, its
+    /// parent, earlier blocker candidates and their parents (anywhere), its ancestors
+    /// (ancestor blocking and the indirect walk), and the edges among them. So the
+    /// verdicts below the smallest node index touched since the last refresh still
+    /// hold, and only those at or above it are dropped. Without that a chain 2,000
+    /// deep whose parents all agree on `Rel` re-walked the chain at every generation
+    /// (33 s; main 0.32 s). With a nominal on the trail the guards (`nn_guarded`, which
+    /// reads nominal neighbours and guarded children of any index) can change at any
+    /// generation; a guard only refuses, so a "no" no refusal shaped still holds and
+    /// every other entry is dropped. A re-parented node drops everything (its parent
+    /// need not precede it; sticky for the trail's life).
+    fn indirect_memo_fresh(&self) {
+        let generation = self.trail.generation();
+        let mut m = self.indirect_memo.borrow_mut();
+        if m.generation != generation {
+            m.generation = generation;
+            m.possible = None;
+            let floor = self.trail.take_touched_floor();
+            if self.trail.reparented() {
+                m.direct.clear();
+                m.suspended.clear();
+            } else {
+                m.direct.truncate(floor);
+                m.suspended.truncate(floor);
+                if self.nominal_label_at.is_some() {
+                    IndirectMemo::drop_fragile(&mut m.direct);
+                    IndirectMemo::drop_fragile(&mut m.suspended);
+                }
+            }
+        }
+    }
+
+    /// #664: a cheap, exact pre-check for "some node can be directly blocked". In the
+    /// regime a direct block needs, for one parent role `r`, either one parent with two
+    /// children on `r` (anywhere) or two distinct parents equal on `Rel(r⁻)`, the part
+    /// of the projection every edge carrying `r` compares ([`Self::proj_hash`]; equal
+    /// projections have equal hashes, so a collision only answers "possible"). When
+    /// neither exists nothing is directly blocked, so nothing is suspended and the walk
+    /// is skipped: a satisfiable chain 2,000 deep cost 0.31 s on main and 43.6 s with
+    /// the unconditional walk. One O(nodes) pass per trail generation.
+    fn direct_block_possible(&self) -> bool {
+        self.indirect_memo_fresh();
+        if let Some(v) = self.indirect_memo.borrow().possible {
+            return v;
+        }
+        let mut sigs: HashSet<(Role, u64)> = HashSet::new();
+        let mut child_roles: HashSet<(NodeId, Role)> = HashSet::new();
+        let mut parents: HashSet<(NodeId, Role)> = HashSet::new();
+        let mut possible = false;
+        for i in 0..self.graph.len() {
+            let n = NodeId::new(u32::try_from(i).expect("node count exceeds u32"));
+            let b = self.graph.blocking(n);
+            let (Some(p), Some(r)) = (b.parent, b.parent_role) else {
+                continue;
+            };
+            if !child_roles.insert((p, r)) {
+                possible = true;
+                break;
+            }
+            if parents.insert((p, r)) && !sigs.insert((r, self.proj_hash(p, r))) {
+                possible = true;
+                break;
+            }
+        }
+        self.indirect_memo.borrow_mut().possible = Some(possible);
+        possible
+    }
+
+    /// The direct verdict, memoised per trail generation.
+    fn directly_blocked(&self, n: NodeId) -> bool {
+        if !self.blocking_regime() {
+            return self.is_directly_blocked(n);
+        }
+        self.indirect_memo_fresh();
+        let hit = IndirectMemo::get(&self.indirect_memo.borrow().direct, n);
+        if let Some((v, fragile)) = hit {
+            #[cfg(debug_assertions)]
+            if self.indirect_memo.borrow_mut().check_due() {
+                let outer = self.block_refused.get();
+                assert_eq!(
+                    v,
+                    self.is_directly_blocked(n),
+                    "#664: stale direct-blocking verdict at {n:?} (a mutation the \
+                     touched floor missed)"
+                );
+                self.block_refused.set(outer);
+            }
+            if fragile {
+                self.block_refused.set(true);
+            }
+            return v;
+        }
+        let outer = self.block_refused.replace(false);
+        let v = self.is_directly_blocked(n);
+        let refused = self.block_refused.get();
+        self.block_refused.set(outer || refused || v);
+        IndirectMemo::put(&mut self.indirect_memo.borrow_mut().direct, n, v, refused);
+        v
+    }
+
+    /// Debug check for a [`Self::suspended`] hit: one step of the walk, over the
+    /// parent's current verdicts (each checked in turn when it hits).
+    #[cfg(debug_assertions)]
+    fn suspended_step(&self, n: NodeId) -> bool {
+        match self.graph.node(n).parent() {
+            None => false,
+            Some(p) => !self.block_guarded(p) && (self.directly_blocked(p) || self.suspended(p)),
+        }
+    }
+
+    /// #664: `n` sits under a directly blocked tree ancestor (it is indirectly
+    /// blocked). A guarded node never is, and the walk stops at a guarded ancestor.
+    /// Memoised per trail generation, filled iteratively up the chain.
+    fn suspended(&self, n: NodeId) -> bool {
+        if !self.direct_block_possible() {
+            return false;
+        }
+        if self.block_guarded(n) {
+            self.block_refused.set(true);
+            return false;
+        }
+        let outer = self.block_refused.replace(false);
+        let mut path: Vec<NodeId> = Vec::new();
+        let mut cur = n;
+        let mut answer = false;
+        loop {
+            let hit = IndirectMemo::get(&self.indirect_memo.borrow().suspended, cur);
+            if let Some((v, fragile)) = hit {
+                #[cfg(debug_assertions)]
+                if self.indirect_memo.borrow_mut().check_due() {
+                    let flag = self.block_refused.get();
+                    assert_eq!(
+                        v,
+                        self.suspended_step(cur),
+                        "#664: stale suspended verdict at {cur:?} (a mutation the \
+                         touched floor missed)"
+                    );
+                    self.block_refused.set(flag);
+                }
+                if fragile {
+                    self.block_refused.set(true);
+                }
+                answer = v;
+                break;
+            }
+            path.push(cur);
+            debug_assert!(
+                path.len() <= self.graph.len(),
+                "parent-pointer cycle at {cur:?}"
+            );
+            let Some(p) = self.graph.node(cur).parent() else {
+                break;
+            };
+            if path.len() > self.graph.len() || self.block_guarded(p) {
+                self.block_refused.set(true);
+                break;
+            }
+            if self.directly_blocked(p) {
+                answer = true;
+                break;
+            }
+            cur = p;
+        }
+        let refused = self.block_refused.get();
+        self.block_refused.set(outer || refused || answer);
+        let mut m = self.indirect_memo.borrow_mut();
+        for q in path {
+            IndirectMemo::put(&mut m.suspended, q, answer, refused);
+        }
+        answer
+    }
+
+    fn is_directly_blocked(&self, y: NodeId) -> bool {
         if self.anywhere_blocking {
             self.is_blocked_anywhere(y)
         } else {
@@ -1768,17 +2282,21 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
                     if is_subset_sorted(y_labels, x_labels) {
                         let yp_labels = &self.graph.node(yp_id).labels;
                         let xp_labels = &self.graph.node(xp_id).labels;
-                        if is_subset_sorted(yp_labels, xp_labels) {
+                        if self.edges_block(y, yp_id, x_prime_id, xp_id)
+                            && self.parents_block(x_prime_id, xp_id, yp_labels, xp_labels)
+                        {
                             // #362: a nominal blocker, or either side standing for
                             // a nominal's `≤`-witness, is refused.
                             let refused = (self.nominal_block_guard
                                 && self.node_is_nominal(x_prime_id))
                                 || self.nn_guarded(y)
-                                || self.nn_guarded(x_prime_id);
+                                || self.nn_guarded(x_prime_id)
+                                || (self.blocking_regime() && self.suspended(x_prime_id));
                             if !refused {
                                 crate::bump_counter!(self, is_blocked_true);
                                 return true;
                             }
+                            self.block_refused.set(true);
                         }
                     }
                 }
@@ -2358,13 +2876,17 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
     /// `x'.index() < y.index()` order makes the blocking relation acyclic, so a
     /// terminating completion is guaranteed.
     ///
-    /// SOUNDNESS NOTE: this is sound *here specifically* because the main
-    /// tableau gates GENERATION only on direct `is_blocked(node)` and never
-    /// suspends a node when an ancestor becomes blocked. Hence every
-    /// non-directly-blocked node is fully expanded, so any candidate `x'` that
-    /// passes (1)–(4) has a complete label set and is a valid blocker. The
-    /// classic anywhere-blocking bug (blocking against a node with stale labels
-    /// because an ancestor is blocked) cannot arise. See the plan doc.
+    /// SOUNDNESS NOTE (#664 v5): in the blocking regime a node under a directly
+    /// blocked ancestor IS suspended (indirect blocking), so a candidate's labels can
+    /// be stale: the classic anywhere-blocking bug. The candidate loop therefore refuses
+    /// a suspended `x'` (`st_uv` read satisfiable without that refusal). Outside the
+    /// regime nothing is suspended: generation is gated only on the direct check, every
+    /// non-directly-blocked node is fully expanded, and any candidate passing (1)–(4)
+    /// has a complete label set.
+    ///
+    /// In the regime a nominal does not count a blocked `y` (or a node under it) as its
+    /// `∃`/`≥` witness ([`Self::blocked_witness`]): siblings pair up only here, and the
+    /// blocker's copy would drop `y`'s edge to the nominal (`nc1`).
     #[must_use]
     #[allow(clippy::similar_names)]
     fn is_blocked_anywhere(&self, y: NodeId) -> bool {
@@ -2374,7 +2896,11 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
             return false;
         };
         // A nominal `y` denotes a fixed individual and must not be blocked.
-        if self.node_is_nominal(y) || self.nn_guarded(y) {
+        if self.node_is_nominal(y) {
+            return false;
+        }
+        if self.nn_guarded(y) {
+            self.block_refused.set(true);
             return false;
         }
         let yl_sig = yb.label_sig;
@@ -2426,9 +2952,19 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
             if is_subset_sorted(y_labels, x_labels) {
                 let yp_labels = &self.graph.node(yp_id).labels;
                 let xp_labels = &self.graph.node(xp_id).labels;
-                if is_subset_sorted(yp_labels, xp_labels) && !self.nn_guarded(x_prime_id) {
-                    crate::bump_counter!(self, is_blocked_true);
-                    return true;
+                // #664: a suspended (indirectly blocked) node is not a blocker: its
+                // subtree has stopped, so its labels are stale (`st_uv`).
+                if self.edges_block(y, yp_id, x_prime_id, xp_id)
+                    && self.parents_block(x_prime_id, xp_id, yp_labels, xp_labels)
+                {
+                    if self.nn_guarded(x_prime_id)
+                        || (self.blocking_regime() && self.suspended(x_prime_id))
+                    {
+                        self.block_refused.set(true);
+                    } else {
+                        crate::bump_counter!(self, is_blocked_true);
+                        return true;
+                    }
                 }
             }
         }
@@ -2470,7 +3006,9 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
                 owned.sort_unstable();
                 owned.dedup();
                 n.label_deps.insert(pos, owned);
-                self.graph.blocking_mut(node).label_sig |= crate::graph::label_sig_bit(c);
+                let b = self.graph.blocking_mut(node);
+                b.label_sig |= crate::graph::label_sig_bit(c);
+                b.label_hash ^= crate::graph::label_hash_bit(c);
                 // #563: the first nominal on the trail turns the NN guard on; see
                 // `nominal_label_at`.
                 if self.nominal_label_at.is_none()
@@ -4520,6 +5058,108 @@ pub fn incremental_saturate_enabled() -> bool {
 pub fn max_trial_merge_enabled() -> bool {
     // Default-ON idiom: an EMPTY value enables.
     std::env::var_os("RUSTDL_MAX_TRIAL_MERGE").is_none_or(|v| v != "0")
+}
+
+/// #664: the indirect-blocking memo. `possible` holds for one trail generation. The
+/// direct and suspended verdicts, indexed by node (0 unknown, 1 a "no" no refusal
+/// shaped, 2 yes, 3 a "no" a refusal shaped), survive a generation below the trail's
+/// touched floor (`indirect_memo_fresh`).
+#[derive(Default, Debug)]
+struct IndirectMemo {
+    generation: u64,
+    possible: Option<bool>,
+    direct: Vec<u8>,
+    suspended: Vec<u8>,
+    /// Debug: cache hits seen, for the sampled from-scratch check.
+    #[cfg(debug_assertions)]
+    hits: u64,
+}
+
+impl IndirectMemo {
+    /// `(verdict, fragile)`: a fragile entry depends on a guard (see `put`).
+    fn get(v: &[u8], n: NodeId) -> Option<(bool, bool)> {
+        match v.get(n.index() as usize) {
+            Some(1) => Some((false, false)),
+            Some(2) => Some((true, true)),
+            Some(3) => Some((false, true)),
+            _ => None,
+        }
+    }
+
+    /// A "yes" is always fragile: a guard turning on refuses it.
+    fn put(v: &mut Vec<u8>, n: NodeId, b: bool, refused: bool) {
+        let i = n.index() as usize;
+        if v.len() <= i {
+            v.resize(i + 1, 0);
+        }
+        v[i] = if b {
+            2
+        } else if refused {
+            3
+        } else {
+            1
+        };
+    }
+
+    /// Drop every entry a guard could change: all but the unrefused "no"s.
+    fn drop_fragile(v: &mut [u8]) {
+        for e in v.iter_mut() {
+            if *e != 1 {
+                *e = 0;
+            }
+        }
+    }
+
+    /// Whether a debug from-scratch check runs on this hit: every hit for the
+    /// first 4096, then every 64th.
+    #[cfg(debug_assertions)]
+    fn check_due(&mut self) -> bool {
+        self.hits += 1;
+        self.hits <= 4096 || self.hits.is_multiple_of(64)
+    }
+}
+
+/// #664: whether pair-blocking uses the stricter parent condition
+/// (`RUSTDL_TABLEAU_PARENT_EQ_BLOCK`, **default ON**, `=0` reverts to the subset).
+///
+/// Subset pair-blocking (`L(y) ⊆ L(x)`, `L(y') ⊆ L(x')`) is not the SHIQ condition,
+/// which takes equality for both (and, with role chains, more context still: #671). With inverse roles a blocker can lean on its richer
+/// parent: an `∃R⁻.K` met by a `K` parent under `InverseFunctional(R)`, or a `∀R⁻.C`
+/// chain back to an ancestor. The unravelled copy of the blocked node has neither, so
+/// a refutation is lost and the class reads satisfiable with no caveat (#664: `par1`,
+/// `inv1`, `b1`). v5: in the blocking regime (`regime.rs`: inverse reading, no role
+/// chain) the parents must agree on `Rel(E)`, with indirect blocking, no suspended
+/// blocker and generate-last; with inverses the parent edges must carry equal role sets.
+/// Off restores the subset condition exactly. Outside the regime the subset runs, and a
+/// role chain can still hide a refutation (#671;
+/// `docs/known-limitations/tableau-blocking-outside-regime.md`).
+#[must_use]
+pub fn tableau_parent_eq_block_enabled() -> bool {
+    std::env::var_os("RUSTDL_TABLEAU_PARENT_EQ_BLOCK").is_none_or(|v| v != "0")
+}
+
+/// #664 v5: in the blocking regime, `∃`/`≥n` wait while the node or its parent has an
+/// open disjunction (`RUSTDL_TABLEAU_GENERATE_LAST`, **default ON**, `=0` off). See
+/// [`TableauContext::generation_waits`].
+#[must_use]
+pub fn tableau_generate_last_enabled() -> bool {
+    std::env::var_os("RUSTDL_TABLEAU_GENERATE_LAST").is_none_or(|v| v != "0")
+}
+
+/// #664 v5: a query whose ontology is in the blocking regime uses anywhere blocking on
+/// every path, the deadline-bound ones included (`RUSTDL_REGIME_ANYWHERE_BLOCKING`,
+/// **default ON**, `=0` off). Ancestor blocking under a parent condition stricter than
+/// the subset explodes: `to_inf_18` lost its definite "inconsistent" through the
+/// bounded consistency pre-check. `RUSTDL_ANYWHERE_BLOCKING` still overrides.
+#[must_use]
+pub fn regime_anywhere_blocking_enabled() -> bool {
+    std::env::var_os("RUSTDL_REGIME_ANYWHERE_BLOCKING").is_none_or(|v| v != "0")
+}
+
+/// An `Or` label none of whose disjuncts is in `labels` (sorted): the open `⊔` the
+/// search branches on, and the one generation waits for.
+pub(crate) fn or_is_open(pool: &ConceptPool, c: ConceptId, labels: &[ConceptId]) -> bool {
+    matches!(pool.get(c), ConceptExpr::Or(args) if !args.iter().any(|d| labels.binary_search(d).is_ok()))
 }
 
 /// discoverability alongside the other gate fns.
@@ -7219,8 +7859,10 @@ mod phase3b_canaries {
         // xprime created before y (smaller index → valid earlier blocker).
         let xprime = ctx.new_successor(p2, r);
         let y = ctx.new_successor(p1, r);
-        // (4): L(p1) ⊆ L(p2). Put `a` on both parents.
+        // (4): L(p1) = L(p2), which every regime accepts. Put `a` and `b` on both
+        // parents.
         ctx.add_label(p1, a);
+        ctx.add_label(p1, b);
         ctx.add_label(p2, a);
         ctx.add_label(p2, b);
         // (3): L(y) ⊆ L(xprime). Put `a` on y, {a,b} on xprime.
@@ -7249,6 +7891,176 @@ mod phase3b_canaries {
             !ctx.is_blocked(y),
             "ancestor-only must NOT block across disjoint subtrees"
         );
+    }
+
+    /// #664 v5: in the blocking regime the parents must agree on what the blocker can
+    /// read through its parent edge (`Rel(E)`). `∀r⁻.c` reads `c` at the parent of an
+    /// `r`-successor, so `c` on the blocker's parent alone refuses the block.
+    #[test]
+    fn regime_does_not_block_when_parents_differ_on_a_read_concept() {
+        let mut pool = ConceptPool::new();
+        let a = pool.atomic(ClassId::new(0));
+        let b = pool.atomic(ClassId::new(1));
+        let c = pool.atomic(ClassId::new(2));
+        let _reads_c = pool.all(Role::Inverse(RoleId::new(0)), c);
+        let (mut ctx, y, xprime) = anywhere_disjoint_subtrees(&pool, a, b);
+        assert!(
+            ctx.blocking_regime(),
+            "an inverse restriction puts it in the regime"
+        );
+        assert!(ctx.is_blocked(y), "equal parents block");
+        let p2 = ctx
+            .graph()
+            .node(xprime)
+            .parent()
+            .expect("xprime has a parent");
+        ctx.add_label(p2, c);
+        assert!(
+            !ctx.is_blocked(y),
+            "parents that differ on a read concept must not block (#664)"
+        );
+    }
+
+    /// #664 v5: the direct and suspended verdicts outlive a trail generation only below
+    /// the smallest node index it touched. A label on a later node keeps `y`'s verdict;
+    /// a read label on the blocker's (earlier) parent drops it, and a rollback restores it.
+    #[test]
+    fn blocking_verdicts_follow_the_trail_across_generations() {
+        let mut pool = ConceptPool::new();
+        let a = pool.atomic(ClassId::new(0));
+        let b = pool.atomic(ClassId::new(1));
+        let c = pool.atomic(ClassId::new(2));
+        let _reads_c = pool.all(Role::Inverse(RoleId::new(0)), c);
+        let (mut ctx, y, xprime) = anywhere_disjoint_subtrees(&pool, a, b);
+        assert!(ctx.blocking_regime());
+        assert!(ctx.is_blocked(y));
+        let later = ctx.new_node();
+        ctx.add_label(later, c);
+        assert!(
+            ctx.is_blocked(y),
+            "a later node does not change y's verdict"
+        );
+        let p2 = ctx
+            .graph()
+            .node(xprime)
+            .parent()
+            .expect("xprime has a parent");
+        let cp = ctx.checkpoint();
+        ctx.add_label(p2, c);
+        assert!(
+            !ctx.is_blocked(y),
+            "a read label on an earlier node drops the verdict"
+        );
+        ctx.rollback_to(cp);
+        assert!(ctx.is_blocked(y), "the rollback restores it");
+    }
+
+    /// #664: a suspended node (under a directly blocked ancestor) is no blocker: its
+    /// subtree has stopped, so its labels are stale. Here `w` is directly blocked by its
+    /// sibling `u`, so `x'` under `w` is suspended, and `x'` is the only node `y` could
+    /// be blocked by. `st_uv` pinned this end to end in v4; in v5 the `Rel(E)` parent
+    /// condition already refuses its blocker, so this hand-built graph pins it.
+    #[test]
+    fn regime_refuses_a_suspended_blocker() {
+        let mut pool = ConceptPool::new();
+        let a = pool.atomic(ClassId::new(0));
+        let b = pool.atomic(ClassId::new(1));
+        let r = RoleId::new(0);
+        let mut ctx = TableauContext::new(&pool);
+        ctx.set_anywhere_blocking(true);
+        ctx.force_blocking_regime(true);
+        let n0 = ctx.new_node();
+        let u = ctx.new_successor(n0, r);
+        let w = ctx.new_successor(n0, r);
+        let xprime = ctx.new_successor(w, r);
+        let p = ctx.new_node();
+        let y = ctx.new_successor(p, r);
+        for n in [n0, u, w, p] {
+            ctx.add_label(n, a);
+        }
+        for n in [xprime, y] {
+            ctx.add_label(n, a);
+            ctx.add_label(n, b);
+        }
+        assert!(ctx.is_blocked(w), "w is directly blocked by its sibling u");
+        assert!(ctx.is_blocked(xprime), "x' is suspended under w");
+        assert!(
+            !ctx.is_blocked(y),
+            "y must not be blocked by the suspended x' (#664, the anywhere refusal)"
+        );
+    }
+
+    /// #664 v5: a parent label nothing reads through the edge does not refuse a block
+    /// (v4 required full equality, which cost 100–360× on inverse-heavy inputs).
+    #[test]
+    fn regime_blocks_when_parents_differ_only_on_an_unread_concept() {
+        let mut pool = ConceptPool::new();
+        let a = pool.atomic(ClassId::new(0));
+        let b = pool.atomic(ClassId::new(1));
+        let c = pool.atomic(ClassId::new(2));
+        let (mut ctx, y, xprime) = anywhere_disjoint_subtrees(&pool, a, b);
+        ctx.force_blocking_regime(true);
+        let p2 = ctx
+            .graph()
+            .node(xprime)
+            .parent()
+            .expect("xprime has a parent");
+        ctx.add_label(p2, c);
+        assert!(
+            ctx.is_blocked(y),
+            "an unread parent label must not refuse the block"
+        );
+    }
+
+    /// #664 v5: outside the regime (no inverse reading) the subset condition stands.
+    #[test]
+    fn outside_the_regime_a_subset_parent_blocks() {
+        let mut pool = ConceptPool::new();
+        let a = pool.atomic(ClassId::new(0));
+        let b = pool.atomic(ClassId::new(1));
+        let c = pool.atomic(ClassId::new(2));
+        let (mut ctx, y, xprime) = anywhere_disjoint_subtrees(&pool, a, b);
+        assert!(
+            !ctx.blocking_regime(),
+            "no inverse reading: not in the regime"
+        );
+        let p2 = ctx
+            .graph()
+            .node(xprime)
+            .parent()
+            .expect("xprime has a parent");
+        ctx.add_label(p2, c);
+        assert!(
+            ctx.is_blocked(y),
+            "a subset parent blocks outside the regime"
+        );
+    }
+
+    /// #664: `label_hash` is the exact order-free hash of the label set after a
+    /// rollback, as `label_sig` is (the regime's pre-check keys on it).
+    #[test]
+    fn rollback_keeps_label_hash_exact() {
+        let mut pool = ConceptPool::new();
+        let a = pool.atomic(ClassId::new(0));
+        let b = pool.atomic(ClassId::new(1));
+        let c = pool.atomic(ClassId::new(2));
+        let mut ctx = TableauContext::new(&pool);
+        let n = ctx.new_node();
+        ctx.add_label(n, a);
+        let cp = ctx.checkpoint();
+        ctx.add_label(n, b);
+        ctx.add_label(n, c);
+        assert_eq!(
+            ctx.graph().blocking(n).label_hash,
+            crate::graph::label_hash_of(ctx.graph().node(n).labels())
+        );
+        ctx.rollback_to(cp);
+        assert_eq!(
+            ctx.graph().blocking(n).label_hash,
+            crate::graph::label_hash_of(ctx.graph().node(n).labels()),
+            "rollback must restore the exact set hash"
+        );
+        assert_eq!(ctx.graph().node(n).labels(), &[a]);
     }
 
     #[test]

@@ -1,0 +1,224 @@
+//! #664 v5: the blocking regime and the parent-edge relevance sets.
+//!
+//! Pair-blocking compares a blocked node `y` and its blocker `x`, and their parents `yp`
+//! and `xp`. The unravelled copy of `x` placed under `yp` meets its parent only through
+//! the restrictions and role rules in `L(x)` that read the parent edge. So the parents must
+//! agree on the concepts those restrictions test: the filler of every `∃`/`∀`/`≥`/`≤`
+//! (and its complement, for the `≤` count) and the target of every role rule whose role
+//! the parent edge, seen from the child, satisfies. That set is `Rel(E)` for the edge's
+//! role set `E`.
+//!
+//! The condition is valid only when nothing carries a requirement past the parent. The
+//! tableau materialises role chains (and `TransitiveRole`, lowered to `r∘r ⊑ r`) as edges,
+//! which do exactly that (#671, `late1`). So the new condition, with indirect blocking, runs
+//! only in the **regime**: no role chain and some inverse reading. Elsewhere the historical
+//! subset condition runs, plus edge-set equality when inverses are read.
+//!
+//! [`BlockingProfile`] is the part that depends on the prepared ontology only. The
+//! reasoner builds it once per prepared ontology and hands it to every context; a context
+//! without one builds its own on first use. A context then scans only the concepts interned
+//! after the profile's `base_len` (a query's test concept), see `ContextRegime`.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+use owl_dl_core::{ConceptExpr, ConceptId, Role, RoleId};
+
+use crate::TableauContext;
+
+/// Concepts read through restrictions and role rules, by restriction role.
+pub(crate) type ByRole = HashMap<Role, Vec<ConceptId>>;
+
+/// The per-prepared-ontology half of the blocking regime. See the module docs.
+#[derive(Debug)]
+pub struct BlockingProfile {
+    /// Pool concepts `0..base_len` were scanned.
+    base_len: usize,
+    /// A role chain (or a lowered `TransitiveRole`) is declared.
+    chains: bool,
+    /// Some restriction or role rule can read a parent edge backwards.
+    inverse_reading: bool,
+    /// Concepts read by a restriction or role rule on each role.
+    by_role: ByRole,
+    /// Every role id the edge views range over.
+    num_roles: u32,
+    /// `Rel` for one edge view (the child's view of its parent), over `by_role`.
+    rel_cache: Mutex<HashMap<Role, Arc<Vec<ConceptId>>>>,
+}
+
+impl BlockingProfile {
+    /// Build from a configured context (hierarchy, inverse pairs and chains declared),
+    /// scanning pool concepts `0..base_len`.
+    #[must_use]
+    pub fn build(ctx: &TableauContext<'_, '_, '_>, base_len: usize) -> Self {
+        let (by_role, generates_inverse) = scan(ctx, 0, base_len);
+        let mut num_roles = ctx.hierarchy_num_roles();
+        for r in by_role.keys() {
+            num_roles = num_roles.max(r.role_id().index() + 1);
+        }
+        let inverse_reading = generates_inverse || reads_inverse(ctx, &by_role, num_roles);
+        Self {
+            base_len,
+            chains: !ctx.chains().is_empty(),
+            inverse_reading,
+            by_role,
+            num_roles,
+            rel_cache: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// Pool concepts below this index are covered.
+    #[must_use]
+    pub fn base_len(&self) -> usize {
+        self.base_len
+    }
+
+    /// Whether the new condition applies (before a context's own concepts are added).
+    #[must_use]
+    pub fn regime(&self) -> bool {
+        !self.chains && self.inverse_reading
+    }
+
+    /// Report-only summary for the reach counter: `(chains, inverse_reading)`.
+    #[must_use]
+    pub fn summary(&self) -> (bool, bool) {
+        (self.chains, self.inverse_reading)
+    }
+
+    pub(crate) fn chains(&self) -> bool {
+        self.chains
+    }
+
+    pub(crate) fn num_roles(&self) -> u32 {
+        self.num_roles
+    }
+
+    /// `Rel` over the profile's own concepts for the edge view `view`.
+    pub(crate) fn rel(&self, ctx: &TableauContext<'_, '_, '_>, view: Role) -> Arc<Vec<ConceptId>> {
+        if let Some(v) = self
+            .rel_cache
+            .lock()
+            .expect("rel cache poisoned")
+            .get(&view)
+        {
+            return v.clone();
+        }
+        let v = Arc::new(rel_over(ctx, &self.by_role, view));
+        self.rel_cache
+            .lock()
+            .expect("rel cache poisoned")
+            .insert(view, v.clone());
+        v
+    }
+}
+
+/// The per-context half: the profile plus the concepts interned after it.
+#[derive(Debug)]
+pub(crate) struct ContextRegime {
+    pub(crate) profile: Arc<BlockingProfile>,
+    extra: ByRole,
+    /// The new condition applies (indirect blocking, `Rel(E)` parents, generate last).
+    pub(crate) regime: bool,
+    /// Edge-role sets must be equal (any regime with inverse reading).
+    pub(crate) edge_eq: bool,
+    rel: std::cell::RefCell<HashMap<Role, Arc<Vec<ConceptId>>>>,
+}
+
+impl ContextRegime {
+    pub(crate) fn new(ctx: &TableauContext<'_, '_, '_>, profile: Arc<BlockingProfile>) -> Self {
+        let len = ctx.pool().len();
+        let (extra, generates_inverse) = scan(ctx, profile.base_len.min(len), len);
+        let inverse_reading = profile.inverse_reading
+            || generates_inverse
+            || reads_inverse(ctx, &extra, profile.num_roles().max(max_role(&extra)));
+        let on = ctx.parent_eq_blocking_flag();
+        Self {
+            regime: on && !profile.chains() && inverse_reading,
+            edge_eq: on && inverse_reading,
+            profile,
+            extra,
+            rel: std::cell::RefCell::new(HashMap::new()),
+        }
+    }
+
+    /// `Rel` for the edge view `view` (the child's view of its parent), sorted.
+    pub(crate) fn rel(&self, ctx: &TableauContext<'_, '_, '_>, view: Role) -> Arc<Vec<ConceptId>> {
+        if let Some(v) = self.rel.borrow().get(&view) {
+            return v.clone();
+        }
+        let base = self.profile.rel(ctx, view);
+        let v = if self.extra.is_empty() {
+            base
+        } else {
+            let mut all: Vec<ConceptId> = base.as_ref().clone();
+            all.extend(rel_over(ctx, &self.extra, view));
+            all.sort_unstable();
+            all.dedup();
+            Arc::new(all)
+        };
+        self.rel.borrow_mut().insert(view, v.clone());
+        v
+    }
+}
+
+fn max_role(by_role: &ByRole) -> u32 {
+    by_role
+        .keys()
+        .map(|r| r.role_id().index() + 1)
+        .max()
+        .unwrap_or(0)
+}
+
+/// Collect `role → concepts read` for pool concepts `from..to`, and whether some
+/// generating restriction (`∃`/`≥`) runs on an inverse role (it creates predecessors,
+/// whose parent edge is read through the named role).
+fn scan(ctx: &TableauContext<'_, '_, '_>, from: usize, to: usize) -> (ByRole, bool) {
+    let mut by_role: ByRole = HashMap::new();
+    let mut generates_inverse = false;
+    let pool = ctx.pool();
+    for i in from..to {
+        let id = ConceptId::new(u32::try_from(i).expect("pool size fits in u32"));
+        let (r, c, generating) = match pool.get(id) {
+            ConceptExpr::Some(r, c) | ConceptExpr::Min(_, r, c) => (*r, *c, true),
+            ConceptExpr::All(r, c) | ConceptExpr::Max(_, r, c) => (*r, *c, false),
+            _ => continue,
+        };
+        generates_inverse |= generating && r.is_inverse();
+        let v = by_role.entry(r).or_default();
+        v.push(c);
+        if let Some(n) = ctx.complement_of(c) {
+            v.push(n);
+        }
+    }
+    // Role rules belong to the prepared TBox, so only the base scan adds them.
+    if from == 0
+        && let Some(t) = ctx.tbox()
+    {
+        for rule in &t.role_rules {
+            by_role
+                .entry(rule.role)
+                .or_default()
+                .push(rule.target_label);
+        }
+    }
+    (by_role, generates_inverse)
+}
+
+/// Some restriction role in `by_role` is satisfied by an inverse edge view.
+fn reads_inverse(ctx: &TableauContext<'_, '_, '_>, by_role: &ByRole, num_roles: u32) -> bool {
+    by_role
+        .keys()
+        .any(|&s| (0..num_roles).any(|r| ctx.edge_satisfies(Role::Inverse(RoleId::new(r)), s)))
+}
+
+fn rel_over(ctx: &TableauContext<'_, '_, '_>, by_role: &ByRole, view: Role) -> Vec<ConceptId> {
+    let mut v: Vec<ConceptId> = Vec::new();
+    for (&s, cs) in by_role {
+        if ctx.edge_satisfies(view, s) {
+            v.extend_from_slice(cs);
+        }
+    }
+    v.sort_unstable();
+    v.dedup();
+    v
+}

@@ -11,7 +11,7 @@ use proptest::prelude::*;
 use super::*;
 use crate::convert::convert_ontology;
 
-fn analyse(body: &str) -> (InternalOntology, RBoxAnalysis) {
+pub(crate) fn analyse(body: &str) -> (InternalOntology, RBoxAnalysis) {
     use horned_owl::io::ParserConfiguration;
     use horned_owl::io::ofn::reader::read as read_ofn;
     let src = format!(
@@ -246,16 +246,51 @@ fn nested_chains_hit_the_state_cap() {
 }
 
 /// A chain whose auxiliary legs are not all present (a sub-ontology) is skipped, not misread.
+/// Fable's #677 review, F1 (this test pinned the old skip): a chain whose leg is missing (a
+/// sub-ontology) cannot be read back, so nothing is encoded. Before, the role read as simple
+/// (`not_needed`) while the engines still materialised the top leg.
 #[test]
-fn a_chain_with_a_missing_leg_is_skipped() {
+fn a_chain_with_a_missing_leg_falls_back() {
     let (mut o, a) = analyse("SubObjectPropertyOf(ObjectPropertyChain(:r :s :u) :t)");
     assert_eq!(a.chains.len(), 1);
+    assert!(
+        !a.aux_chain && a.fallback().is_none(),
+        "the whole chain reads back"
+    );
     o.axioms.retain(|ax| {
         !matches!(ax, Axiom::SubObjectPropertyOf { sup: Role::Named(id), .. }
             if o.vocabulary.role_iri(*id).starts_with(AUX_ROLE_PREFIX))
     });
     let a = RBoxAnalysis::build(&o);
     assert!(a.chains.is_empty());
+    assert_eq!(a.fallback(), Some(Fallback::AuxChain));
+    assert_eq!(a.report().encodable(), "aux_chain");
+}
+
+/// F2: a user axiom on a role in the auxiliary namespace (`provenance.rs`'s canary shape: a
+/// second producer, a sub-role, a use in a concept) falls back. Before, the second producer
+/// replaced the first and `p·q·s` was missing from `L(t)` with `encodable=yes`.
+#[test]
+fn a_user_axiom_on_an_aux_role_falls_back() {
+    for extra in [
+        "SubObjectPropertyOf(ObjectPropertyChain(:a :b) <urn:rustdl-aux-role:0:1>)",
+        "SubObjectPropertyOf(:x <urn:rustdl-aux-role:0:1>)",
+        "TransitiveObjectProperty(<urn:rustdl-aux-role:0:1>)",
+        "SubClassOf(:A ObjectSomeValuesFrom(<urn:rustdl-aux-role:0:1> :B))",
+        "SubObjectPropertyOf(ObjectPropertyChain(<urn:rustdl-aux-role:0:1> :c) :d)",
+    ] {
+        let (_, a) = analyse(&format!(
+            "SubObjectPropertyOf(ObjectPropertyChain(:p :q :s) :t) {extra}"
+        ));
+        assert_eq!(a.fallback(), Some(Fallback::AuxChain), "{extra}");
+    }
+    // Control: two long chains, each with its own auxiliary roles, read back.
+    let (_, a) = analyse(
+        "SubObjectPropertyOf(ObjectPropertyChain(:p :q :s) :t) \
+         SubObjectPropertyOf(ObjectPropertyChain(:a :b :c :d) :t)",
+    );
+    assert_eq!(a.chains.len(), 2);
+    assert_eq!(a.fallback(), None);
 }
 
 #[test]
@@ -273,8 +308,8 @@ fn the_report_line_names_every_field() {
     let (_, a) = analyse("TransitiveObjectProperty(:t)");
     assert_eq!(
         a.report().to_string(),
-        "nonsimple: components=1 roles=1 chains=0 transitive=2 regular=true states=2 \
-         max_role_states=2 out_of_profile=0 state_cap=false encodable=yes"
+        "nonsimple: components=1 roles=1 chains=0 transitive=2 aux_chain=false regular=true \
+         states=2 max_role_states=2 out_of_profile=0 state_cap=false encodable=yes"
     );
 }
 

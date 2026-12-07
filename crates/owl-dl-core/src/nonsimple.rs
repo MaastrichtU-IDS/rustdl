@@ -12,15 +12,18 @@
 //!    both transitive).
 //! 2. **Source chains.** Conversion folds a chain longer than 2 into length-2 legs over fresh
 //!    `urn:rustdl-aux-role:` roles. Read as written, `R∘s₁∘s₂ ⊑ R` becomes a cycle through the
-//!    auxiliary role; the analysis rebuilds each source chain from its legs instead. A chain whose
-//!    legs are not all present (a sub-ontology) is skipped.
+//!    auxiliary role; the analysis rebuilds each source chain from its legs instead. If that
+//!    fails (an auxiliary role without exactly one producer and one consumer, or mentioned
+//!    anywhere else), nothing is encoded: [`Fallback::AuxChain`].
 //! 3. **Non-simple set.** Components with a transitivity axiom or a chain (length ≥ 2) on the
 //!    right, closed upward and under inverse.
 //! 4. **Regularity.** Every chain `S₁…Sₙ ⊑ R` is `R∘R ⊑ R`, `R∘S₂…Sₙ`, `S₁…Sₙ₋₁∘R`, or has every
 //!    letter below `R`; with the inclusions of non-simple roles (`S ⊑ R` puts `S` below `R`) this
 //!    gives a graph on inverse pairs of components that must be acyclic. A cycle is
-//!    [`Fallback::NonRegular`]. This is the HKS condition on components; it can reject a few
-//!    `RBoxes` OWL 2's looser order accepts, which then fall back (sound).
+//!    [`Fallback::NonRegular`]. This is the HKS condition on components. It is looser than
+//!    OWL 2's literal order (and `HermiT`) on component-collapsed shapes such as transitivity
+//!    written through an inverse (`Inverse(r, s)`, `s⁻∘s⁻ ⊑ r`): those are accepted here, and
+//!    the automata stay exact on them, but `HermiT` rejects them, so it cannot adjudicate them.
 //! 5. **Automata.** `B_R` for every non-simple component, built from `i_R -R-> f_R`, an `ε` back
 //!    edge for transitivity, a fresh path per chain (a loop at `f_R` or `i_R` for the left- or
 //!    right-recursive forms), and `i_R -S-> f_R` per sub-role. Every transition over another
@@ -82,6 +85,11 @@ fn env_usize(key: &str, default: usize) -> usize {
 /// Why an ontology is not encoded (all or nothing per ontology).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Fallback {
+    /// A chain cannot be read back from conversion's auxiliary roles: an auxiliary role
+    /// without exactly one producing and one consuming chain, or mentioned anywhere else (a
+    /// user IRI in the `urn:rustdl-aux-role:` namespace, a sub-ontology missing a leg). The
+    /// automata would miss words, so nothing is encoded.
+    AuxChain,
     /// The role hierarchy is not regular on components.
     NonRegular,
     /// A non-simple role is used where the encoding has no rule.
@@ -95,6 +103,7 @@ impl Fallback {
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
+            Self::AuxChain => "aux_chain",
             Self::NonRegular => "non_regular",
             Self::OutOfProfile => "out_of_profile",
             Self::StateCap => "state_cap",
@@ -378,6 +387,8 @@ pub struct RBoxAnalysis {
     pub nullable: Vec<bool>,
     /// Non-simple components.
     pub non_simple: Vec<bool>,
+    /// Whether a chain could not be read back from the auxiliary roles ([`Fallback::AuxChain`]).
+    pub aux_chain: bool,
     /// Whether the hierarchy is regular on components.
     pub regular: bool,
     /// Uses of a non-simple role outside the profile (axioms and concepts, counted once each).
@@ -473,7 +484,8 @@ impl RBoxAnalysis {
                 v
             })
             .collect();
-        let chains: Vec<(Vec<Comp>, Comp)> = source_chains(o, &is_aux)
+        let (source, aux_chain) = source_chains(o, &is_aux);
+        let chains: Vec<(Vec<Comp>, Comp)> = source
             .into_iter()
             .map(|(parts, sup)| {
                 (
@@ -562,6 +574,7 @@ impl RBoxAnalysis {
             transitive,
             nullable,
             non_simple,
+            aux_chain,
             regular,
             out_of_profile,
             automata: HashMap::new(),
@@ -742,7 +755,9 @@ impl RBoxAnalysis {
     /// The reason this ontology would not be encoded, if any.
     #[must_use]
     pub const fn fallback(&self) -> Option<Fallback> {
-        if !self.regular {
+        if self.aux_chain {
+            Some(Fallback::AuxChain)
+        } else if !self.regular {
             Some(Fallback::NonRegular)
         } else if self.out_of_profile > 0 {
             Some(Fallback::OutOfProfile)
@@ -763,6 +778,7 @@ impl RBoxAnalysis {
             transitive: (0..self.transitive.len())
                 .filter(|&c| self.transitive[c])
                 .count(),
+            aux_chain: self.aux_chain,
             regular: self.regular,
             states: self.total_states,
             max_role_states: self.max_states,
@@ -784,6 +800,8 @@ pub struct NonSimpleReport {
     pub chains: usize,
     /// Transitive components (signed).
     pub transitive: usize,
+    /// Whether a chain could not be read back from the auxiliary roles.
+    pub aux_chain: bool,
     /// Whether the hierarchy is regular.
     pub regular: bool,
     /// Automaton states, one sign per inverse pair (0 when not built).
@@ -814,12 +832,13 @@ impl fmt::Display for NonSimpleReport {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "nonsimple: components={} roles={} chains={} transitive={} regular={} states={} \
-             max_role_states={} out_of_profile={} state_cap={} encodable={}",
+            "nonsimple: components={} roles={} chains={} transitive={} aux_chain={} regular={} \
+             states={} max_role_states={} out_of_profile={} state_cap={} encodable={}",
             self.components,
             self.roles,
             self.chains,
             self.transitive,
+            self.aux_chain,
             self.regular,
             self.states,
             self.max_role_states,
@@ -838,26 +857,63 @@ const fn flip(r: Role) -> Role {
 }
 
 /// The chain axioms as written: length-2 legs over auxiliary roles are folded back.
-fn source_chains(o: &InternalOntology, is_aux: &dyn Fn(Role) -> bool) -> Vec<(Vec<Role>, Role)> {
+/// The source chains, rebuilt from conversion's length-2 legs, and whether that failed
+/// ([`Fallback::AuxChain`]). Conversion gives every auxiliary role exactly one producing chain
+/// and one consuming chain, as a named leg, and mentions it nowhere else; anything else (a user
+/// IRI in the namespace, a sub-ontology missing a leg) makes the rebuilt words unreliable.
+fn source_chains(
+    o: &InternalOntology,
+    is_aux: &dyn Fn(Role) -> bool,
+) -> (Vec<(Vec<Role>, Role)>, bool) {
     let mut defs: HashMap<RoleId, Vec<Role>> = HashMap::new();
+    let mut producers: HashMap<RoleId, usize> = HashMap::new();
+    let mut consumers: HashMap<RoleId, usize> = HashMap::new();
+    let mut broken = false;
     let mut tops = Vec::new();
     for ax in &o.axioms {
-        if let Axiom::SubObjectPropertyOf {
-            sub: SubRolePath::Chain(parts),
-            sup,
-        } = ax
-        {
-            if parts.len() < 2 {
-                continue;
-            }
-            match sup {
-                Role::Named(id) if is_aux(*sup) => {
-                    defs.insert(*id, parts.clone());
+        match ax {
+            Axiom::SubObjectPropertyOf {
+                sub: SubRolePath::Chain(parts),
+                sup,
+            } if parts.len() >= 2 => {
+                for &p in parts {
+                    match p {
+                        Role::Named(id) if is_aux(p) => *consumers.entry(id).or_default() += 1,
+                        Role::Inverse(_) if is_aux(p) => broken = true,
+                        _ => {}
+                    }
                 }
-                _ if is_aux(*sup) => {}
-                _ => tops.push((parts.clone(), *sup)),
+                match *sup {
+                    Role::Named(id) if is_aux(*sup) => {
+                        *producers.entry(id).or_default() += 1;
+                        defs.insert(id, parts.clone());
+                    }
+                    Role::Inverse(_) if is_aux(*sup) => broken = true,
+                    _ => tops.push((parts.clone(), *sup)),
+                }
+            }
+            other => {
+                if axiom_roles(other).into_iter().any(is_aux) {
+                    broken = true;
+                }
             }
         }
+    }
+    let in_concepts = o.concepts.iter_exprs().any(|x| match x {
+        ConceptExpr::Some(r, _)
+        | ConceptExpr::All(r, _)
+        | ConceptExpr::Min(_, r, _)
+        | ConceptExpr::Max(_, r, _)
+        | ConceptExpr::SelfRestriction(r) => is_aux(*r),
+        _ => false,
+    });
+    let used: HashSet<RoleId> = producers.keys().chain(consumers.keys()).copied().collect();
+    if in_concepts
+        || used
+            .iter()
+            .any(|id| producers.get(id) != Some(&1) || consumers.get(id) != Some(&1))
+    {
+        broken = true;
     }
     let mut out = Vec::new();
     'chains: for (parts, sup) in tops {
@@ -867,11 +923,12 @@ fn source_chains(o: &InternalOntology, is_aux: &dyn Fn(Role) -> bool) -> Vec<(Ve
         while let Some(r) = stack.pop() {
             steps += 1;
             if steps > 10_000 {
+                broken = true;
                 continue 'chains;
             }
             if is_aux(r) {
-                let Role::Named(id) = r else { continue 'chains };
-                let Some(d) = defs.get(&id) else {
+                let Some(d) = defs.get(&r.role_id()) else {
+                    broken = true;
                     continue 'chains;
                 };
                 stack.extend(d.iter().rev().copied());
@@ -881,7 +938,44 @@ fn source_chains(o: &InternalOntology, is_aux: &dyn Fn(Role) -> bool) -> Vec<(Ve
         }
         out.push((word, sup));
     }
-    out
+    (out, broken)
+}
+
+/// The roles an axiom other than a chain names (declarations excluded).
+fn axiom_roles(ax: &Axiom) -> Vec<Role> {
+    match ax {
+        Axiom::SubObjectPropertyOf { sub, sup } => {
+            let mut v = match sub {
+                SubRolePath::Role(r) => vec![*r],
+                SubRolePath::Chain(p) => p.clone(),
+            };
+            v.push(*sup);
+            v
+        }
+        Axiom::EquivalentObjectProperties(rs) | Axiom::DisjointObjectProperties(rs) => rs.clone(),
+        Axiom::InverseObjectProperties(a, b) => vec![*a, *b],
+        Axiom::ObjectPropertyDomain { role, .. }
+        | Axiom::ObjectPropertyRange { role, .. }
+        | Axiom::ObjectPropertyAssertion { role, .. }
+        | Axiom::NegativeObjectPropertyAssertion { role, .. } => vec![*role],
+        Axiom::TransitiveRole(r)
+        | Axiom::SymmetricRole(r)
+        | Axiom::AsymmetricRole(r)
+        | Axiom::ReflexiveRole(r)
+        | Axiom::IrreflexiveRole(r)
+        | Axiom::FunctionalRole(r)
+        | Axiom::InverseFunctionalRole(r) => vec![*r],
+        Axiom::DeclareObjectProperty(_)
+        | Axiom::SubClassOf { .. }
+        | Axiom::EquivalentClasses(_)
+        | Axiom::DisjointClasses(_)
+        | Axiom::DisjointUnion { .. }
+        | Axiom::ClassAssertion { .. }
+        | Axiom::SameIndividual(_)
+        | Axiom::DifferentIndividuals(_)
+        | Axiom::DeclareClass(_)
+        | Axiom::DeclareNamedIndividual(_) => Vec::new(),
+    }
 }
 
 /// Uses of a non-simple role the encoding has no rule for, counted once per axiom or concept.
@@ -1010,5 +1104,7 @@ fn regularity(
     true
 }
 
+#[cfg(test)]
+mod semantics_tests;
 #[cfg(test)]
 mod tests;

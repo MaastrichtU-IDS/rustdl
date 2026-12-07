@@ -3087,10 +3087,22 @@ impl<'c> HyperEngine<'c> {
         self.node_carries_nominal(self.resolve(np)) || self.node_carries_nominal(self.resolve(mp))
     }
 
-    /// #675: whether `m` may not serve as a blocker because it was merged away (its
-    /// labels are stale) or pruned.
+    /// #675: whether `m` may not serve as a blocker: it was pruned, or it was merged into
+    /// a node that carries a nominal. A merged-away node's labels are stale, and only a
+    /// nominal on its representative makes that matter: the #361 check reads `m`'s own
+    /// labels and would miss it.
+    ///
+    /// #680: refusing every merged-away candidate (as #676 did) costs galen classify
+    /// 2.4× (11.3 → 27 CPU-s, 369,000 refusals, no nominal anywhere): blocks that main
+    /// takes are refused, about 19% more nodes are built, and the re-seed net reworks
+    /// them. A merged-away node whose representative carries no nominal blocks as it did
+    /// before #676.
     fn dead_blocker(&self, m: HNode) -> bool {
-        self.nodes[m.index()].pruned || self.resolve(m) != m
+        if self.nodes[m.index()].pruned {
+            return true;
+        }
+        let r = self.resolve(m);
+        r != m && self.node_carries_nominal(r)
     }
 
     /// #675: whether `n` can be blocked and pruned: a node with a parent that carries

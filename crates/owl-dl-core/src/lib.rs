@@ -21,6 +21,7 @@ pub mod functional_forall;
 pub mod ir;
 pub mod locality;
 pub mod negation_gci;
+pub mod nonsimple;
 pub mod normalize;
 pub mod ontology;
 pub mod provenance;

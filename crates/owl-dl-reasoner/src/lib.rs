@@ -773,6 +773,19 @@ pub fn clause_stats<A: horned_owl::model::ForIRI>(
     Ok(stats)
 }
 
+/// #671 PR 1: the `RBox` analysis of the automaton encoding, report only (`rustdl
+/// nonsimple-report`).
+///
+/// # Errors
+///
+/// See [`ReasonError`].
+pub fn nonsimple_report<A: horned_owl::model::ForIRI>(
+    ontology: &horned_owl::ontology::set::SetOntology<A>,
+) -> Result<owl_dl_core::nonsimple::NonSimpleReport, ReasonError> {
+    let internal = owl_dl_core::convert::convert_ontology(ontology)?;
+    Ok(owl_dl_core::nonsimple::RBoxAnalysis::build(&internal).report())
+}
+
 /// Per-category census of what the clausifier still defers — the HF1
 /// coverage target list (see `docs/hypertableau-full-scoping.md`).
 ///
@@ -13184,6 +13197,13 @@ impl PreparedOntology {
         let expired = || deadline.is_some_and(|d| std::time::Instant::now() >= d);
         if expired() {
             return Ok(None);
+        }
+        // #671 PR 1: report only.
+        if owl_dl_core::nonsimple::report_enabled() {
+            eprintln!(
+                "{}",
+                owl_dl_core::nonsimple::RBoxAnalysis::build(&internal).report()
+            );
         }
         // Clone the vocabulary before `internal.concepts` is moved into `pool`
         // below, so downstream IRI↔id lookups survive `from_internal`.

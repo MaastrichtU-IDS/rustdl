@@ -84,6 +84,12 @@ fn expected() -> Vec<FlagRow> {
             true,
         ),
         // ── owl-dl-core ──────────────────────────────────────────────────
+        // #671 PR 1, report only.
+        (
+            "RUSTDL_NONSIMPLE_REPORT",
+            owl_dl_core::nonsimple::report_enabled as fn() -> bool,
+            false,
+        ),
         (
             "RUSTDL_UNIVERSAL_ROLE_FOLD",
             owl_dl_core::top_bottom_roles::fold_enabled as fn() -> bool,

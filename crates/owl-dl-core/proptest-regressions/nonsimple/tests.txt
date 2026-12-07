@@ -1,0 +1,12 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc d9c42410a7b7e5f54aa87f43628141b92edf8219a1dc60b0ee85adf09ae14408 # shrinks to n = 3, axs = [Chain([(2, false), (2, false)], 0)]
+cc f72274e4ab6d70180f51de69ab97f6b4dd3d6d92d4f0f2678c80cae1c3feb4fb # shrinks to n = 4, axs = [Sym(1), Sub(2, false, 0, false), Chain([(0, false), (0, false)], 1)]
+cc 0c07a0b7d6f4dea6c1d2d0a086e9027e219fdc1d6e72d7f640f3acde10b48cf5 # shrinks to n = 4, axs = [Chain([(0, false), (0, false)], 0), Sub(0, false, 1, false)]
+cc 37d13b6c60b29fc496fb1e7e4bbbabf5d23527a1c4fef7df653e46768ea8ee4d # shrinks to n = 2, axs = [Refl(0), Chain([(0, false), (0, false)], 1)]
+cc cb14d6afb8e859935c80a578f9a971377ea28a38a64b41c0f2ead28434198246 # shrinks to n = 3, axs = [Trans(2), Chain([(2, true), (2, true)], 0)]
+cc 33490f6a49018aa798a5ab7b93ad119c7e2df3b22a5c468c2682b081c475364d # shrinks to n = 4, axs = [Sub(0, false, 1, false), Chain([(1, false), (1, false)], 0)]

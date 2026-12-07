@@ -893,6 +893,9 @@ pub struct SearchStats {
     pub pruned_subtrees: u64,
     /// #675: `Sat` verdicts not taken because a live node still linked to a pruned one.
     pub pruned_link_stalls: u64,
+    /// #675: scans of every node for links into pruned nodes (only after a merge that
+    /// pruned something).
+    pub strip_scans: u64,
     /// Disjuncts asserted across the whole search (decisions made).
     pub branches_taken: u64,
     /// #533: NOT set by `decide`. Classify's wedge cache sets it after a `Sat` when
@@ -3098,22 +3101,31 @@ impl<'c> HyperEngine<'c> {
 
     /// #675: mark `t` and every node created under it pruned. Children are younger
     /// than their parent, so one forward pass from `t` reaches the whole subtree.
-    fn prune_subtree(&mut self, t: HNode) {
+    /// Returns how many nodes it pruned.
+    fn prune_subtree(&mut self, t: HNode) -> usize {
         self.nodes[t.index()].pruned = true;
+        let mut count = 1;
         for i in t.index() + 1..self.nodes.len() {
             let k = HNode(u32::try_from(i).expect("node index fits u32"));
             // A nominal-carrying node is never pruned (it may be its nominal's only
-            // holder), and so neither is anything under it. Defensive: no test pins it on
-            // its own (F2's fixtures are also fixed by the link stripping).
+            // holder), and so neither is anything under it. With the pruned-survivor
+            // swap in `merge_with_cause` it keeps `F2_classify_pruned_nominal` right;
+            // either one alone is enough there.
+            //
+            // A node merged into a live node elsewhere is not pruned: its subtree now
+            // belongs to that survivor, whose `≥` witnesses it may be (#676 re-review N1).
             if !self.nodes[i].pruned
+                && self.resolve(k) == k
                 && self.nodes[i]
                     .parent
                     .is_some_and(|p| self.nodes[p.index()].pruned)
                 && !self.node_carries_nominal(k)
             {
                 self.nodes[i].pruned = true;
+                count += 1;
             }
         }
+        count
     }
 
     /// #675: whether `n` (resolved) is pruned.
@@ -3124,7 +3136,12 @@ impl<'c> HyperEngine<'c> {
     /// #675: drop every link from a live node into a pruned one, so nothing live
     /// reaches a pruned node (which generates nothing): a `≤` count, a back-propagation
     /// or a merge through such a link would treat a dead node as a model element.
+    ///
+    /// A node that loses a link also loses its `≥`-done marks, so its `≥n` fires again
+    /// and regenerates a witness the prune took (#676 re-review N1: a fire-once mark
+    /// outlived the witnesses it stood for).
     fn strip_links_to_pruned(&mut self) {
+        self.stats.strip_scans += 1;
         for i in 0..self.nodes.len() {
             if self.nodes[i].pruned {
                 continue;
@@ -3147,6 +3164,7 @@ impl<'c> HyperEngine<'c> {
                 let n = &mut self.nodes[i];
                 n.edges = edges;
                 n.preds = preds;
+                n.at_least_done.clear();
             }
         }
     }
@@ -5542,9 +5560,9 @@ impl<'c> HyperEngine<'c> {
         let r = stacker::maybe_grow(RED_ZONE, SEGMENT, || self.solve_inner(depth));
         self.solve_nesting -= 1;
         // #675 backstop: a `Sat` whose graph still links a live node to a pruned one
-        // could rest on a node that never generated; it is not taken. Unreachable while
-        // the links are stripped (no test pins it alone); with the stripping removed it
-        // turns the bad `Sat`s into stalls, which seven tests catch.
+        // could rest on a node that never generated; it is not taken. Reachable in
+        // principle (a merge of two pruned nodes writes a pred for the pruned survivor on
+        // a live target), but it fired 0 times in 3,700 review seeds and no test pins it.
         if r == HyperResult::Sat
             && self.solve_nesting == 0
             && self.nominal_parent_guard
@@ -7021,8 +7039,9 @@ impl<'c> HyperEngine<'c> {
             if (bi && !bj) || (both_nominal && s_j.index() < s_i.index()) {
                 std::mem::swap(&mut s_i, &mut s_j);
             }
-            // A pruned node never survives a merge with a live one. Defensive: no test
-            // pins it, since stripping the links already keeps pruned nodes out of merges.
+            // A pruned node never survives a merge with a live one. With the nominal stop
+            // in `prune_subtree` it keeps `F2_classify_pruned_nominal` right: each covers
+            // the other there, so no test pins either one alone.
             if self.nodes[s_i.index()].pruned && !self.nodes[s_j.index()].pruned {
                 std::mem::swap(&mut s_i, &mut s_j);
             }
@@ -7110,18 +7129,26 @@ impl<'c> HyperEngine<'c> {
                 lineage.push(p);
                 c = p;
             }
+            let mut pruned_now = 0;
             for i in s_j.index() + 1..self.nodes.len() {
                 let k = HNode(u32::try_from(i).expect("node index fits u32"));
+                // A child merged into a live node elsewhere is not pruned (N1).
                 if self.nodes[i].parent == Some(s_j)
                     && !self.nodes[i].pruned
+                    && self.resolve(k) == k
                     && !lineage.contains(&k)
                     && !self.node_carries_nominal(k)
                 {
                     self.stats.pruned_subtrees += 1;
-                    self.prune_subtree(k);
+                    pruned_now += self.prune_subtree(k);
                 }
             }
-            self.strip_links_to_pruned();
+            // The strip scans every node, so it runs only when this merge pruned
+            // something (#676 re-review N2: a scan per merge of an `∃` witness into an
+            // individual made a 16,000-individual ABox stall).
+            if pruned_now > 0 {
+                self.strip_links_to_pruned();
+            }
         }
         for (r, t) in self.nodes[s_j.index()].edges.clone() {
             if self.nominal_parent_guard && self.is_pruned(t) {
@@ -7243,8 +7270,10 @@ impl<'c> HyperEngine<'c> {
         }
         // #675: after a prune the merged node's `≥` witnesses are gone, so its
         // `≥`-done marks are not inherited and the survivor regenerates them.
+        // Nor are a pruned node's marks: its witnesses generate nothing (N1).
+        let s_j_pruned = self.nodes[s_j.index()].pruned;
         for c in self.nodes[s_j.index()].at_least_done.clone() {
-            if prune {
+            if prune || s_j_pruned {
                 break;
             }
             if !self.nodes[s_i.index()].at_least_done.contains(&c) {

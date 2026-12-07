@@ -277,6 +277,14 @@ fn nn_parent_sentinel_661() {
     assert!(!consistency(include_str!("fixtures/issue675/nn_parent.ofn"), true).0);
 }
 
+/// #661 sentinel (from the #672 re-review): the same subset parent condition with no
+/// nominal parent, through an ABox. HermiT: inconsistent.
+#[test]
+#[ignore = "#661: the subset parent condition, ABox form (na2_abox)"]
+fn na2_abox_sentinel_661() {
+    assert!(!consistency(include_str!("fixtures/issue675/na2_abox.ofn"), true).0);
+}
+
 /// #661 sentinel: anonymous parents. HermiT: inconsistent.
 #[test]
 #[ignore = "#661: the subset parent condition with anonymous parents"]
@@ -410,5 +418,69 @@ fn latent_live_to_pruned_n40244_stays_a_wedge_sat() {
     wedge_sat(
         "L_n40244",
         include_str!("fixtures/issue675/L_latent_live_to_pruned_n40244.ofn"),
+    );
+}
+
+// ------------------------------------------------- re-review (#676, N1)
+
+/// N1: a node whose `≥n` witnesses the prune took kept its fire-once mark and never
+/// regenerated them; `consistent` read these inconsistent ABoxes consistent (main is
+/// right). Merged-away nodes are no longer pruned, a node that loses a link loses its
+/// `≥`-done marks, and a pruned node's marks are not inherited.
+#[test]
+fn n1_a_pruned_witness_is_regenerated() {
+    for (name, src) in [
+        (
+            "N1_nn_route",
+            include_str!("fixtures/issue675/N1_stale_atleast_false_consistent.ofn"),
+        ),
+        (
+            "N1_min3",
+            include_str!("fixtures/issue675/N1_stale_atleast_min3.ofn"),
+        ),
+        (
+            "N1_le_route",
+            include_str!("fixtures/issue675/N1_stale_atleast_le_route.ofn"),
+        ),
+    ] {
+        assert!(!consistency(src, true).0, "{name}: inconsistent (HermiT)");
+    }
+}
+
+/// N1, TBox only: classify missed `S` (HermiT: G, M, P, S, Y unsatisfiable).
+#[test]
+fn n1_classify_finds_the_unsatisfiable_classes() {
+    assert_eq!(
+        unsat(
+            include_str!("fixtures/issue675/N1_stale_atleast_classify_miss.ofn"),
+            true
+        ),
+        ["G", "M", "P", "S", "Y"]
+    );
+}
+
+/// N1's control: an `∃` where the files above have `≥2` was answered correctly
+/// throughout (no fire-once mark).
+#[test]
+fn n1_control_exists_ok() {
+    assert!(
+        !consistency(
+            include_str!("fixtures/issue675/N1_control_exists_ok.ofn"),
+            true
+        )
+        .0
+    );
+}
+
+/// N1b: a witness merged into a subtree node that is pruned later. Main is wrong
+/// here too (through #675 itself); HermiT: inconsistent.
+#[test]
+fn n1b_a_witness_merged_into_a_pruned_node() {
+    assert!(
+        !consistency(
+            include_str!("fixtures/issue675/N1b_witness_merged_into_pruned_both_wrong.ofn"),
+            true
+        )
+        .0
     );
 }

@@ -16163,6 +16163,43 @@ mod tests {
         (result, stats.nn_guard_checks, stats.nn_guard_refusals)
     }
 
+    /// #676 re-review N2: on an ABox chain whose `∃` witnesses merge into the next
+    /// individual (a tree node into a nominal, with nothing to prune), the link strip
+    /// must not run: it scans every node, once per merge, and made a 16,000-individual
+    /// chain stall. Counted, so the test does not depend on timing.
+    #[test]
+    fn a_merge_that_prunes_nothing_does_not_scan_for_pruned_links() {
+        use owl_dl_tableau::hyper::HyperResult;
+        let mut src = String::from(
+            "Prefix(:=<http://x.org/f#>)\nOntology(<http://x.org/f>\n\
+             Declaration(Class(:S)) Declaration(Class(:T)) Declaration(ObjectProperty(:r))\n\
+             SubClassOf(:S ObjectSomeValuesFrom(:r :T)) FunctionalObjectProperty(:r)\n",
+        );
+        for k in 0..200 {
+            let _ = std::fmt::Write::write_fmt(
+                &mut src,
+                format_args!("Declaration(NamedIndividual(:i{k})) ClassAssertion(:S :i{k})\n"),
+            );
+            if k + 1 < 200 {
+                let _ = std::fmt::Write::write_fmt(
+                    &mut src,
+                    format_args!("ObjectPropertyAssertion(:r :i{k} :i{})\n", k + 1),
+                );
+            }
+        }
+        src.push(')');
+        let internal = parse_internal_lib(&src);
+        let cache = ConsistencyCache::build(&internal);
+        let mut engine = cache.build_seeded_engine();
+        assert_eq!(engine.decide(HYPER_WEDGE_DEPTH), HyperResult::Sat);
+        let stats = engine.stats();
+        assert_eq!(
+            (stats.pruned_subtrees, stats.strip_scans),
+            (0, 0),
+            "nothing is pruned, so nothing is scanned"
+        );
+    }
+
     /// #376: a witness the nominal generated through its own `≥2 r` is not
     /// duplicated by a copy of it, so the guard checks it and never refuses it (the
     /// parent edge is excluded). The control, where the witness reaches `a` through

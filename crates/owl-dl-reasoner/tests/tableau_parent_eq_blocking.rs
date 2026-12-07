@@ -219,6 +219,15 @@ macro_rules! fixture {
 ///   A nominal's `∃`/`≥` no longer counts a blocked neighbour (the safe-neighbour rule).
 /// - `ne2m1`, `nc1m1`, `na2m1`: `ne2`, `nc1`, `na2` with the nominal's `∃s⁻.X` as
 ///   `≥ 1 s⁻.X`, which stays a `Min` and goes through `apply_min`.
+/// - `nkm3_if`, `nkm4_mxW`, `na2_if`, `na3_mxT`, `nmm3_mx1W`, `nmy3_mxW` (Fable's fix4
+///   re-review): the base case plus a `≤` at `o` that counts the witness
+///   (`InverseFunctional(s)`, `≤2 s⁻`, `≤2 s⁻.W`, `≤1 s⁻.W`). The witness is then
+///   `nn`-guarded, never suspended, and its own `∃` leaned on its blocked parent chain;
+///   the safe-neighbour rule now applies at a guarded node too. `keep127`: the `≤` sits
+///   at a second nominal `p` (found by the mutation fuzz; no control).
+/// - `rv2_two`, `rv2m_two`: the witness becomes blocked by a search decision at its
+///   parent, two `saturate` calls after its last label, so only the nominal's `Sat`-leaf
+///   revisit brings `o` back (`∃` through `apply_exists`, `≥1` through `apply_min`).
 const V5_CASES: &[(&str, bool, &str)] = &[
     ("ml1", true, fixture!("ml1")),
     ("ml1_ctl", false, fixture!("ml1_ctl")),
@@ -258,6 +267,23 @@ const V5_CASES: &[(&str, bool, &str)] = &[
     ("nc1m1_ctl", false, fixture!("nc1m1_ctl")),
     ("na2m1", true, fixture!("na2m1")),
     ("na2m1_ctl", false, fixture!("na2m1_ctl")),
+    ("nkm3_if", true, fixture!("nkm3_if")),
+    ("nkm3_if_ctl", false, fixture!("nkm3_if_ctl")),
+    ("nkm4_mxW", true, fixture!("nkm4_mxW")),
+    ("nkm4_mxW_ctl", false, fixture!("nkm4_mxW_ctl")),
+    ("na2_if", true, fixture!("na2_if")),
+    ("na2_if_ctl", false, fixture!("na2_if_ctl")),
+    ("na3_mxT", true, fixture!("na3_mxT")),
+    ("na3_mxT_ctl", false, fixture!("na3_mxT_ctl")),
+    ("nmm3_mx1W", true, fixture!("nmm3_mx1W")),
+    ("nmm3_mx1W_ctl", false, fixture!("nmm3_mx1W_ctl")),
+    ("nmy3_mxW", true, fixture!("nmy3_mxW")),
+    ("nmy3_mxW_ctl", false, fixture!("nmy3_mxW_ctl")),
+    ("rv2_two", true, fixture!("rv2_two")),
+    ("rv2_two_ctl", false, fixture!("rv2_two_ctl")),
+    ("rv2m_two", true, fixture!("rv2m_two")),
+    ("rv2m_two_ctl", false, fixture!("rv2m_two_ctl")),
+    ("keep127", true, fixture!("keep127")),
 ];
 
 #[test]

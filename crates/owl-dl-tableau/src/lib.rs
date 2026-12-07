@@ -1996,8 +1996,14 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
     /// cannot rely on it and builds its own witness, which is always sound. A nominal's
     /// tree child is exempt: the copy hangs under the same nominal. Outside the regime
     /// nothing is suspended and the historical conditions run unchanged.
+    ///
+    /// An `nn`-guarded node (a nominal's `≤` counts it, [`Self::nn_guarded`]) is held
+    /// out of blocking the same way: it stands in for a SHOIQ new nominal, so it needs
+    /// the rule too, its own tree parent included (Fable's fix4 re-review: with a `≤`
+    /// at `o` that counts the witness `d`, `d` is guarded, never suspended, and its
+    /// `∃` leaned on a suspended parent, `nkm3` + `InverseFunctional(s)`).
     pub(crate) fn needs_safe_witness(&self, node: NodeId) -> bool {
-        self.blocking_regime() && self.node_is_nominal(node)
+        self.blocking_regime() && (self.node_is_nominal(node) || self.nn_guarded(node))
     }
 
     /// #664: `w`, a neighbour of the nominal node `node`, is no witness for it: it is

@@ -390,6 +390,27 @@ enum Command {
         /// Path to an OWL ontology (.ofn/.owl/.owx/.omn — format sniffed).
         file: PathBuf,
     },
+    /// Write the #671 automaton encoding of an ontology as OWL functional syntax (diagnostic:
+    /// no engine reads it yet). Prints what the encoding did: `applied`, `not_needed`, or the
+    /// fallback. `--raw` writes the unencoded conversion instead, for a like-for-like
+    /// comparison with another reasoner.
+    #[command(hide = true)]
+    NonsimpleEncode {
+        /// Path to an OWL ontology (.ofn/.owl/.owx/.omn — format sniffed).
+        file: PathBuf,
+        /// Where to write the OFN document.
+        #[arg(long)]
+        out: PathBuf,
+        /// Write the conversion without the encoding.
+        #[arg(long)]
+        raw: bool,
+        /// Leave out transitivity and property-chain axioms (what the wedge will drop once
+        /// it reads the encoding), so another reasoner must answer from the state runs alone.
+        /// With `--raw` it is the control: the chains go and nothing replaces them. Either way
+        /// they are dropped only when the encoding applies.
+        #[arg(long)]
+        drop_chains: bool,
+    },
     /// Explain WHY an entailment holds: print a responsible-axiom set (minimal where guaranteed;
     /// each says whether it is).
     Justify {
@@ -4140,6 +4161,18 @@ fn run() -> Result<()> {
             let onto = parse_ofn(&file)?;
             let report = owl_dl_reasoner::nonsimple_report(&onto).context("nonsimple_report")?;
             println!("{report}");
+        }
+        Command::NonsimpleEncode {
+            file,
+            out,
+            raw,
+            drop_chains,
+        } => {
+            let onto = parse_ofn(&file)?;
+            let (doc, marker) = owl_dl_reasoner::nonsimple_encode_ofn(&onto, raw, drop_chains)
+                .context("nonsimple_encode")?;
+            std::fs::write(&out, doc).with_context(|| format!("writing {}", out.display()))?;
+            println!("{marker}");
         }
         Command::ClauseStats { file } => {
             let onto = parse_ofn(&file)?;

@@ -512,3 +512,31 @@ fn s2_prune_regenerate_cycle_ends() {
         "S2: classify is decided and nothing is cut: {stats:?}"
     );
 }
+
+// ------------------------------------------------- #680 (PR #681 review)
+
+/// #680: with nominal classes, every merged-away blocker candidate is refused. A rule
+/// that refused one only under a nominal-carrying representative reopened these false
+/// `consistent` answers (#676 had fixed them; HermiT: inconsistent): the stale labels
+/// of a merged-away node hid the clash although its representative carried no nominal
+/// (`R_c169`, `R_d17`), or its representative was itself pruned
+/// (`G_ghost_pruned_rep_L5`).
+#[test]
+fn a_stale_merged_away_blocker_is_refused_in_a_nominal_pool() {
+    for (name, src) in [
+        (
+            "R_c169",
+            include_str!("fixtures/issue675/R_c169_false_consistent_reopened.ofn"),
+        ),
+        (
+            "R_d17",
+            include_str!("fixtures/issue675/R_d17_false_consistent_reopened.ofn"),
+        ),
+        (
+            "G_ghost_L5",
+            include_str!("fixtures/issue675/G_ghost_pruned_rep_L5.ofn"),
+        ),
+    ] {
+        assert!(!consistency(src, true).0, "{name}: inconsistent (HermiT)");
+    }
+}

@@ -3087,22 +3087,21 @@ impl<'c> HyperEngine<'c> {
         self.node_carries_nominal(self.resolve(np)) || self.node_carries_nominal(self.resolve(mp))
     }
 
-    /// #675: whether `m` may not serve as a blocker: it was pruned, or it was merged into
-    /// a node that carries a nominal. A merged-away node's labels are stale, and only a
-    /// nominal on its representative makes that matter: the #361 check reads `m`'s own
-    /// labels and would miss it.
+    /// #675: whether `m` may not serve as a blocker: it was pruned, or it was merged away
+    /// while the engine has nominal classes. A merged-away node's labels are stale. With
+    /// nominals that can hide an inconsistency even when its representative carries no
+    /// nominal (#681 review: `R_c169`, `R_d17`) or is itself pruned
+    /// (`G_ghost_pruned_rep_L5`), so every merged-away candidate is refused there.
     ///
-    /// #680: refusing every merged-away candidate (as #676 did) costs galen classify
-    /// 2.4× (11.3 → 27 CPU-s, 369,000 refusals, no nominal anywhere): blocks that main
-    /// takes are refused, about 19% more nodes are built, and the re-seed net reworks
-    /// them. A merged-away node whose representative carries no nominal blocks as it did
-    /// before #676.
+    /// #680: in a pool with no nominal class a merged-away node blocks as it did before
+    /// #676. Refusing them there (as #676 did) cost galen classify 2.4× (11.3 → 27 CPU-s,
+    /// 369,000 refusals); its stale-label blocks are sound misses at worst (as before
+    /// #676), not wrong answers.
     fn dead_blocker(&self, m: HNode) -> bool {
         if self.nodes[m.index()].pruned {
             return true;
         }
-        let r = self.resolve(m);
-        r != m && self.node_carries_nominal(r)
+        self.resolve(m) != m && self.nominals.is_some_and(|(_, count)| count > 0)
     }
 
     /// #675: whether `n` can be blocked and pruned: a node with a parent that carries
@@ -3925,9 +3924,9 @@ impl<'c> HyperEngine<'c> {
                     {
                         continue;
                     }
-                    // #675: a merged-away or pruned candidate never blocks, nor does a
-                    // pair with a nominal-carrying parent (see
-                    // `wedge_nominal_parent_guard_enabled`).
+                    // #675: a pruned candidate never blocks, nor does a merged-away one
+                    // in a pool with nominal classes (`dead_blocker`), nor a pair with a
+                    // nominal-carrying parent (see `wedge_nominal_parent_guard_enabled`).
                     if self.nominal_parent_guard {
                         if self.dead_blocker(m_hnode) {
                             continue;
@@ -11496,31 +11495,37 @@ mod tests {
         assert_eq!(eng.nn_possible, Some(false));
     }
 
-    /// #680: a merged-away node is refused as a blocker only when its representative
-    /// carries a nominal (its stale labels would miss it). Refusing every merged-away
-    /// node (#676's first rule) cost galen classify 2.4×. A pruned node is always
-    /// refused.
+    /// #680: a merged-away node is refused as a blocker exactly when the engine has
+    /// nominal classes, even if its representative carries none (#681 review: a
+    /// narrower rule reopened false `consistent` answers). With no nominal class it
+    /// blocks as before #676 (refusing it there cost galen classify 2.4×). A pruned node
+    /// is always refused.
     #[test]
-    fn a_merged_away_blocker_is_refused_only_under_a_nominal() {
-        let a = cls(10);
-        let mut eng = HyperEngine::new(&[], cls(0)).with_nominals(10, 1);
-        eng.nominal_parent_guard = true;
-        let (s_i, s_j) = (eng.new_node(), eng.new_node());
-        assert!(!eng.merge(s_i, s_j), "no clash");
-        let gone = if eng.resolve(s_i) == s_i { s_j } else { s_i };
+    fn a_merged_away_blocker_is_refused_only_in_a_nominal_pool() {
+        let merged = |eng: &mut HyperEngine<'_>| {
+            let (s_i, s_j) = (eng.new_node(), eng.new_node());
+            assert!(!eng.merge(s_i, s_j), "no clash");
+            if eng.resolve(s_i) == s_i { s_j } else { s_i }
+        };
+        let mut free = HyperEngine::new(&[], cls(0));
+        free.nominal_parent_guard = true;
+        let gone = merged(&mut free);
         assert!(
-            !eng.dead_blocker(gone),
-            "merged into a node without a nominal: still a blocker"
+            !free.dead_blocker(gone),
+            "no nominal class: still a blocker"
         );
-        let rep = eng.resolve(gone);
-        eng.add_label(rep, a, DepSet::EMPTY);
+
+        let mut pool = HyperEngine::new(&[], cls(0)).with_nominals(10, 1);
+        pool.nominal_parent_guard = true;
+        let gone = merged(&mut pool);
         assert!(
-            eng.dead_blocker(gone),
-            "merged into a nominal-carrying node: refused"
+            !pool.node_carries_nominal(pool.resolve(gone)),
+            "precondition: the representative carries no nominal"
         );
-        let p = eng.new_node();
-        eng.nodes[p.index()].pruned = true;
-        assert!(eng.dead_blocker(p), "a pruned node: refused");
+        assert!(pool.dead_blocker(gone), "a nominal pool: refused anyway");
+        let p = pool.new_node();
+        pool.nodes[p.index()].pruned = true;
+        assert!(pool.dead_blocker(p), "a pruned node: refused");
     }
 
     /// The third site that can turn `nn_possible` true: a merge hands a `≤` to a

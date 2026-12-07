@@ -16291,6 +16291,51 @@ mod tests {
         );
     }
 
+    /// #676 residual N2′: on a chain whose every witness merge prunes a child, the strip
+    /// is still one full scan per pruning merge (about 4× main's CPU at 8,000
+    /// individuals, `unknown` at 16,000). Asserts the local strip the residual asks for:
+    /// at most one full scan. Ignored until it lands.
+    #[test]
+    #[ignore = "#676 residual N2': the strip is a full scan per pruning merge"]
+    fn a_pruning_chain_does_not_scan_every_node_per_merge() {
+        use owl_dl_tableau::hyper::HyperResult;
+        let mut src = String::from(
+            "Prefix(:=<http://x.org/f#>)\nOntology(<http://x.org/f>\n\
+             Declaration(Class(:S)) Declaration(Class(:T)) Declaration(Class(:U))\n\
+             Declaration(Class(:Fn)) Declaration(ObjectProperty(:p))\n\
+             Declaration(ObjectProperty(:q))\n\
+             SubClassOf(:S ObjectSomeValuesFrom(:p :T))\n\
+             SubClassOf(:T ObjectSomeValuesFrom(:q :U))\n\
+             SubClassOf(:U ObjectAllValuesFrom(ObjectInverseOf(:q) \
+             ObjectAllValuesFrom(ObjectInverseOf(:p) :Fn)))\n\
+             SubClassOf(:Fn ObjectMaxCardinality(1 :p))\n",
+        );
+        for k in 0..200 {
+            let _ = std::fmt::Write::write_fmt(
+                &mut src,
+                format_args!("Declaration(NamedIndividual(:i{k})) ClassAssertion(:S :i{k})\n"),
+            );
+            if k + 1 < 200 {
+                let _ = std::fmt::Write::write_fmt(
+                    &mut src,
+                    format_args!("ObjectPropertyAssertion(:p :i{k} :i{})\n", k + 1),
+                );
+            }
+        }
+        src.push(')');
+        let internal = parse_internal_lib(&src);
+        let cache = ConsistencyCache::build(&internal);
+        let mut engine = cache.build_seeded_engine();
+        assert_eq!(engine.decide(HYPER_WEDGE_DEPTH), HyperResult::Sat);
+        let stats = engine.stats();
+        assert!(
+            stats.strip_scans <= 1,
+            "{} full scans for {} pruned subtrees",
+            stats.strip_scans,
+            stats.pruned_subtrees
+        );
+    }
+
     /// #376: a witness the nominal generated through its own `≥2 r` is not
     /// duplicated by a copy of it, so the guard checks it and never refuses it (the
     /// parent edge is excluded). The control, where the witness reaches `a` through

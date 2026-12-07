@@ -425,8 +425,8 @@ fn latent_live_to_pruned_n40244_stays_a_wedge_sat() {
 
 /// N1: a node whose `≥n` witnesses the prune took kept its fire-once mark and never
 /// regenerated them; `consistent` read these inconsistent ABoxes consistent (main is
-/// right). Merged-away nodes are no longer pruned, a node that loses a link loses its
-/// `≥`-done marks, and a pruned node's marks are not inherited.
+/// right). A node that loses a link to the prune loses its `≥`-done marks, so its `≥n`
+/// fires again, and a pruned node's marks are not inherited.
 #[test]
 fn n1_a_pruned_witness_is_regenerated() {
     for (name, src) in [
@@ -482,5 +482,33 @@ fn n1b_a_witness_merged_into_a_pruned_node() {
             true
         )
         .0
+    );
+}
+
+// ------------------------------------------- known residuals (sound, signalled)
+//
+// Recorded from the #676 review rounds; see
+// `docs/known-limitations/wedge-nominal-parent-guard-residuals.md`. Each asserts main's
+// behaviour and is ignored until the residual is fixed.
+
+// S1 (fuzz seed k900183, `fixtures/issue675/S1_k900183_new_stall_unknown.ofn`) has no
+// test: it reproduces only on a release build's `rustdl consistent` (`unknown`). A debug
+// build, and the library's consistency calls, reach the tableau fall-through and answer
+// `true` on both arms, so no test here can tell the arms apart.
+
+/// S2: an `∃` generation, a merge into the nominal and a prune repeat until the
+/// deadline, so classify sets `consistency_undetermined` and times out pairs. Main
+/// leaves the file at once with both signals clear (HermiT: consistent).
+#[test]
+#[ignore = "#676 residual S2: a prune-and-regenerate cycle runs to the deadline"]
+fn s2_prune_regenerate_cycle_ends() {
+    let src = include_str!("fixtures/issue675/S2_prune_regenerate_cycle_min.ofn");
+    let _lock = ENV_MUTEX
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let stats = owl_dl_reasoner::classify(&parse(src)).unwrap().stats();
+    assert!(
+        !stats.consistency_undetermined && stats.timed_out_pairs == 0,
+        "S2: classify is decided and nothing is cut: {stats:?}"
     );
 }

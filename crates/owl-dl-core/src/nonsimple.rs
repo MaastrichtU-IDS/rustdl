@@ -50,8 +50,8 @@ use crate::ontology::{Axiom, InternalOntology, SubRolePath};
 
 mod encode;
 pub use encode::{
-    EncodeStats, Encoded, FRESH_PREFIX, Fresh, Marker, ProbeFamily, encode, encode_with,
-    negative_assertion_filler,
+    EncodeStats, Encoded, FRESH_PREFIX, Fresh, Marker, ProbeFamily, drop_chain_axioms, encode,
+    encode_ref, encode_with, negative_assertion_filler,
 };
 
 /// The IRI prefix of the auxiliary roles `decompose_long_chains` introduces.
@@ -70,10 +70,12 @@ pub fn report_enabled() -> bool {
     std::env::var_os("RUSTDL_NONSIMPLE_REPORT").is_some_and(|v| v == "1")
 }
 
-/// Per-role state cap: `RUSTDL_NONSIMPLE_MAX_ROLE_STATES`, default 64.
+/// Per-role state cap: `RUSTDL_NONSIMPLE_MAX_ROLE_STATES`, default 128 (#671 PR 3, measured
+/// on the files 64 capped: same answers; classify CPU with the wedge reading it, median 1.33×
+/// and 0.77–1.93× over 17 files that finish).
 #[must_use]
 pub fn max_role_states() -> usize {
-    env_usize("RUSTDL_NONSIMPLE_MAX_ROLE_STATES", 64)
+    env_usize("RUSTDL_NONSIMPLE_MAX_ROLE_STATES", 128)
 }
 
 /// Total state cap over every non-simple component, both signs of an inverse pair counted:
@@ -81,6 +83,22 @@ pub fn max_role_states() -> usize {
 #[must_use]
 pub fn max_total_states() -> usize {
     env_usize("RUSTDL_NONSIMPLE_MAX_STATES", 4096)
+}
+
+/// Cap on the axioms the encoding adds (Fable's review of #679, F2):
+/// `RUSTDL_NONSIMPLE_MAX_AXIOMS`, default 250,000. The state caps bound each automaton, but the
+/// output is states × fillers; past this the ontology falls back with
+/// [`Fallback::OutputCap`].
+#[must_use]
+pub fn max_added_axioms() -> usize {
+    env_usize("RUSTDL_NONSIMPLE_MAX_AXIOMS", 250_000)
+}
+
+/// `RUSTDL_NONSIMPLE_ENCODE=1` (default off; #671 PR 3): the wedge reads the encoding, without
+/// chain or transitivity clauses, when it applies. The tableau does not read it yet (PR 4).
+#[must_use]
+pub fn encode_enabled() -> bool {
+    std::env::var_os("RUSTDL_NONSIMPLE_ENCODE").is_some_and(|v| v == "1")
 }
 
 fn env_usize(key: &str, default: usize) -> usize {
@@ -104,6 +122,9 @@ pub enum Fallback {
     OutOfProfile,
     /// An automaton exceeds a state cap.
     StateCap,
+    /// The encoding would add more than [`max_added_axioms`] axioms (F2). Known only after
+    /// encoding, so the analysis never reports it; [`Marker`] does.
+    OutputCap,
 }
 
 impl Fallback {
@@ -115,6 +136,7 @@ impl Fallback {
             Self::NonRegular => "non_regular",
             Self::OutOfProfile => "out_of_profile",
             Self::StateCap => "state_cap",
+            Self::OutputCap => "output_cap",
         }
     }
 }
@@ -736,6 +758,12 @@ impl RBoxAnalysis {
         open.pop();
         memo[c as usize] = Some(e.clone());
         Some(e)
+    }
+
+    /// Whether `r` is non-simple.
+    #[must_use]
+    pub fn is_non_simple(&self, r: Role) -> bool {
+        self.non_simple[self.components.of(r) as usize]
     }
 
     /// Whether component `b` is below `a` (reflexive, transitive).

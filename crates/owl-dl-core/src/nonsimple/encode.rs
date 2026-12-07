@@ -1,6 +1,7 @@
 //! #671 PR 2: the rewrite. It replaces every `∀` over a non-simple role with a run of the
-//! role's automaton, one edge per step (Horrocks, Kutz and Sattler 2006, §4). Nothing calls
-//! it yet: PRs 3 and 4 wire it into the wedge and the tableau.
+//! role's automaton, one edge per step (Horrocks, Kutz and Sattler 2006, §4). PR 3 wires it
+//! into the wedge behind `RUSTDL_NONSIMPLE_ENCODE` ([`super::encode_enabled`], default off);
+//! PR 4 wires the tableau.
 //!
 //! **The contract.** After [`encode`] with [`Marker::Applied`], in the NNF of every axiom
 //! (read as `⊤ ⊑ ¬sub ⊔ sup`):
@@ -44,13 +45,14 @@
 //! when a built-in mentions a rewritten concept; read provenance from the input, not from
 //! [`Encoded::ontology`] (Fable's review of #679, F4).
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 use crate::ir::{ClassId, ConceptExpr, ConceptId, IndividualId, Role, RoleId};
 use crate::ontology::{Axiom, InternalOntology};
 use crate::{ConceptPool, Vocabulary};
 
-use super::{AUX_ROLE_PREFIX, Comp, Fallback, Nfa, RBoxAnalysis, id, signed};
+use super::{AUX_ROLE_PREFIX, Comp, Fallback, Nfa, RBoxAnalysis, id, max_added_axioms, signed};
 
 /// The IRI prefix of the classes [`encode`] adds (printing only; see the id contract).
 pub const FRESH_PREFIX: &str = "urn:rustdl-nfa:";
@@ -64,6 +66,9 @@ pub enum Marker {
     NotNeeded,
     /// The ontology is unchanged, for this reason.
     Fallback(Fallback),
+    /// The caller did not ask for the encoding ([`Encoded::disabled`]): the ontology is
+    /// unchanged and no analysis ran.
+    Disabled,
 }
 
 /// The intended meaning of one fresh class (the model extension in the module doc).
@@ -106,39 +111,93 @@ pub struct EncodeStats {
     pub exists_names: usize,
     /// `Z` names.
     pub exact_names: usize,
-    /// Domain axioms moved to first letters.
+    /// Domain axioms, and back runs from `⊤`, written on first letters.
     pub domains_on_letters: usize,
     /// Range axioms moved to last letters.
     pub ranges_on_letters: usize,
-    /// Domain or range axioms that needed a universal state (`⊤ ⊑ X⁰`).
+    /// Universal states (`⊤ ⊑ X⁰`): a range, or a back run from `⊤` (a domain, a `Y` or `Z`
+    /// over `∃R.⊤`), where the letter rule is not sound.
     pub universal_states: usize,
     /// `N_R` probe families.
     pub probe_families: usize,
+    /// Axioms added over the input's (side axioms and lowered negative assertions); capped by
+    /// [`max_added_axioms`](super::max_added_axioms).
+    pub added_axioms: usize,
     /// Transitions whose letter has only auxiliary roles (expected 0; a chain leg
     /// reconstruction gap if not).
     pub aux_letters: usize,
 }
 
-/// An ontology after [`encode`]. Constructible only by [`encode`] and [`encode_with`], so a
-/// function taking `&Encoded` cannot be handed an unencoded ontology.
+/// An ontology after [`encode`]. Constructible only by [`encode`], [`encode_with`],
+/// [`encode_ref`] and [`Encoded::disabled`], so a function taking `&Encoded` cannot be handed
+/// an ontology that skipped the decision. It borrows its input unless the encoding applied.
 #[derive(Clone, Debug)]
-pub struct Encoded {
-    ontology: InternalOntology,
+pub struct Encoded<'a> {
+    ontology: Cow<'a, InternalOntology>,
     marker: Marker,
     num_user_classes: usize,
-    analysis: RBoxAnalysis,
+    analysis: Option<RBoxAnalysis>,
     fresh: Vec<Fresh>,
     probes: HashMap<RoleId, ProbeFamily>,
     stats: EncodeStats,
 }
 
-impl Encoded {
+impl<'a> Encoded<'a> {
+    /// `o` as it is, with [`Marker::Disabled`]: for a caller whose flag is off.
+    #[must_use]
+    pub fn disabled(o: &'a InternalOntology) -> Self {
+        Self {
+            ontology: Cow::Borrowed(o),
+            marker: Marker::Disabled,
+            num_user_classes: o.vocabulary.num_classes(),
+            analysis: None,
+            fresh: Vec::new(),
+            probes: HashMap::new(),
+            stats: EncodeStats::default(),
+        }
+    }
+
     /// The encoded ontology (the input itself unless [`Marker::Applied`]). Only its `axioms`
     /// are rewritten; `builtin`, `builtin_licenses` and `capacity_folds` describe the input
     /// (see the module doc).
     #[must_use]
-    pub const fn ontology(&self) -> &InternalOntology {
+    pub fn ontology(&self) -> &InternalOntology {
         &self.ontology
+    }
+
+    /// This encoding, owning its ontology (a copy only when it borrowed one).
+    #[must_use]
+    pub fn into_owned(self) -> Encoded<'static> {
+        Encoded {
+            ontology: Cow::Owned(self.ontology.into_owned()),
+            marker: self.marker,
+            num_user_classes: self.num_user_classes,
+            analysis: self.analysis,
+            fresh: self.fresh,
+            probes: self.probes,
+            stats: self.stats,
+        }
+    }
+
+    /// When the encoding applied, remove transitivity and property chains (length ≥ 2), as
+    /// `HermiT` does: every `∀` that read their edges is now a state run, one edge at a time.
+    /// Sub-role axioms stay, since the letters are read through them. Returns how many
+    /// axioms were removed (0 unless [`Marker::Applied`]).
+    ///
+    /// A chain also gives edges between named individuals; with the chains gone only the
+    /// encoded `∀` sees them. So this is for an engine that reads edges through `∀` alone
+    /// (the wedge), not for one that answers role-assertion queries from its edges.
+    pub fn drop_chains(&mut self) -> usize {
+        if self.marker != Marker::Applied {
+            return 0;
+        }
+        drop_chain_axioms(&mut self.ontology.to_mut().axioms)
+    }
+
+    /// Whether `r` is non-simple (always false without an analysis).
+    #[must_use]
+    pub fn is_non_simple(&self, r: Role) -> bool {
+        self.analysis.as_ref().is_some_and(|a| a.is_non_simple(r))
     }
 
     /// What [`encode`] did.
@@ -167,10 +226,10 @@ impl Encoded {
             .and_then(|k| self.fresh.get(k).copied())
     }
 
-    /// The analysis the encoding was built from.
+    /// The analysis the encoding was built from (`None` when [`Marker::Disabled`]).
     #[must_use]
-    pub const fn analysis(&self) -> &RBoxAnalysis {
-        &self.analysis
+    pub const fn analysis(&self) -> Option<&RBoxAnalysis> {
+        self.analysis.as_ref()
     }
 
     /// The probe family for `¬R(a, b)`, `R` named and non-simple and used in an object
@@ -185,6 +244,22 @@ impl Encoded {
     pub const fn stats(&self) -> EncodeStats {
         self.stats
     }
+}
+
+/// Remove `TransitiveObjectProperty` and property chains of length ≥ 2 from `axioms`; returns
+/// how many. Only sound next to an applied encoding (see [`Encoded::drop_chains`]).
+pub fn drop_chain_axioms(axioms: &mut Vec<Axiom>) -> usize {
+    use crate::ontology::SubRolePath;
+    let before = axioms.len();
+    axioms.retain(|ax| match ax {
+        Axiom::TransitiveRole(_) => false,
+        Axiom::SubObjectPropertyOf {
+            sub: SubRolePath::Chain(p),
+            ..
+        } => p.len() < 2,
+        _ => true,
+    });
+    before - axioms.len()
 }
 
 /// The one lowering of `NegativeObjectPropertyAssertion(R a b)`: `{a} ⊑ ∀R.¬{b}`; this is
@@ -204,33 +279,61 @@ pub fn negative_assertion_filler(
 
 /// Encode `o` with the default caps.
 #[must_use]
-pub fn encode(o: InternalOntology) -> Encoded {
+pub fn encode(o: InternalOntology) -> Encoded<'static> {
     let analysis = RBoxAnalysis::build(&o);
     encode_with(o, analysis)
 }
 
-/// Encode `o` with an analysis already built from it.
+/// Encode `o` with an analysis already built from it, and the default output cap.
 #[must_use]
-pub fn encode_with(o: InternalOntology, analysis: RBoxAnalysis) -> Encoded {
+pub fn encode_with(o: InternalOntology, analysis: RBoxAnalysis) -> Encoded<'static> {
     let num_user_classes = o.vocabulary.num_classes();
+    let (marker, parts) = encode_parts(&o, &analysis, max_added_axioms());
+    assemble(Cow::Owned(o), marker, num_user_classes, analysis, parts)
+}
+
+/// Encode a borrowed `o` with the default caps and the given output cap. The result borrows
+/// `o` unless the encoding applied, so a caller pays for a copy only then.
+#[must_use]
+pub fn encode_ref(o: &InternalOntology, output_cap: usize) -> Encoded<'_> {
+    let analysis = RBoxAnalysis::build(o);
+    let (marker, parts) = encode_parts(o, &analysis, output_cap);
+    assemble(
+        Cow::Borrowed(o),
+        marker,
+        o.vocabulary.num_classes(),
+        analysis,
+        parts,
+    )
+}
+
+/// What an applied encoding produced.
+struct Parts {
+    o: InternalOntology,
+    fresh: Vec<Fresh>,
+    probes: HashMap<RoleId, ProbeFamily>,
+    stats: EncodeStats,
+}
+
+/// The marker, and the encoding when it applied. The encoder works on a copy, so an output
+/// past `output_cap` falls back with the input untouched (F2).
+fn encode_parts(
+    o: &InternalOntology,
+    analysis: &RBoxAnalysis,
+    output_cap: usize,
+) -> (Marker, Option<Parts>) {
     let marker = match analysis.fallback() {
         Some(f) => Marker::Fallback(f),
         None if analysis.non_simple_roles == 0 => Marker::NotNeeded,
         None => Marker::Applied,
     };
     if marker != Marker::Applied {
-        return Encoded {
-            ontology: o,
-            marker,
-            num_user_classes,
-            analysis,
-            fresh: Vec::new(),
-            probes: HashMap::new(),
-            stats: EncodeStats::default(),
-        };
+        return (marker, None);
     }
-    let mut enc = Encoder::new(o, &analysis);
-    enc.run();
+    let mut enc = Encoder::new(o.clone(), analysis, output_cap);
+    if !enc.run() {
+        return (Marker::Fallback(Fallback::OutputCap), None);
+    }
     let Encoder {
         o,
         fresh,
@@ -238,14 +341,44 @@ pub fn encode_with(o: InternalOntology, analysis: RBoxAnalysis) -> Encoded {
         stats,
         ..
     } = enc;
-    Encoded {
-        ontology: o,
+    (
         marker,
-        num_user_classes,
-        analysis,
-        fresh,
-        probes,
-        stats,
+        Some(Parts {
+            o,
+            fresh,
+            probes,
+            stats,
+        }),
+    )
+}
+
+/// `unchanged` is the input; it is dropped when the encoding applied.
+fn assemble(
+    unchanged: Cow<'_, InternalOntology>,
+    marker: Marker,
+    num_user_classes: usize,
+    analysis: RBoxAnalysis,
+    parts: Option<Parts>,
+) -> Encoded<'_> {
+    match parts {
+        None => Encoded {
+            ontology: unchanged,
+            marker,
+            num_user_classes,
+            analysis: Some(analysis),
+            fresh: Vec::new(),
+            probes: HashMap::new(),
+            stats: EncodeStats::default(),
+        },
+        Some(p) => Encoded {
+            ontology: Cow::Owned(p.o),
+            marker,
+            num_user_classes,
+            analysis: Some(analysis),
+            fresh: p.fresh,
+            probes: p.probes,
+            stats: p.stats,
+        },
     }
 }
 
@@ -283,10 +416,12 @@ struct Encoder<'a> {
     probes: HashMap<RoleId, ProbeFamily>,
     side: Vec<Axiom>,
     stats: EncodeStats,
+    /// [`EncodeStats::added_axioms`] past this stops the run (F2).
+    output_cap: usize,
 }
 
 impl<'a> Encoder<'a> {
-    fn new(o: InternalOntology, a: &'a RBoxAnalysis) -> Self {
+    fn new(o: InternalOntology, a: &'a RBoxAnalysis, output_cap: usize) -> Self {
         let nc = a.components.len();
         let mut reps: Vec<Option<Role>> = vec![None; nc];
         let mut best: Vec<(bool, bool, usize)> = vec![(true, true, usize::MAX); nc];
@@ -321,15 +456,25 @@ impl<'a> Encoder<'a> {
             probes: HashMap::new(),
             side: Vec::new(),
             stats: EncodeStats::default(),
+            output_cap,
         }
     }
 
-    fn run(&mut self) {
+    /// Rewrite every axiom. `false` when the output passed the cap: the caller then drops the
+    /// half-built copy.
+    fn run(&mut self) -> bool {
         let axioms = std::mem::take(&mut self.o.axioms);
-        let mut out = Vec::with_capacity(axioms.len());
+        let n_in = axioms.len();
+        let mut out = Vec::with_capacity(n_in);
         let mut assertion_roles: Vec<RoleId> = Vec::new();
-        for ax in axioms {
+        for (k, ax) in axioms.into_iter().enumerate() {
             self.axiom(ax, &mut out, &mut assertion_roles);
+            // Output so far over input so far. A domain over an empty language writes
+            // nothing, hence the saturation.
+            self.stats.added_axioms = (out.len() + self.side.len()).saturating_sub(k + 1);
+            if self.stats.added_axioms > self.output_cap {
+                return false;
+            }
         }
         assertion_roles.sort_unstable();
         assertion_roles.dedup();
@@ -338,6 +483,8 @@ impl<'a> Encoder<'a> {
         }
         out.append(&mut self.side);
         self.o.axioms = out;
+        self.stats.added_axioms = self.o.axioms.len().saturating_sub(n_in);
+        self.stats.added_axioms <= self.output_cap
     }
 
     fn comp(&self, r: Role) -> Comp {
@@ -461,30 +608,60 @@ impl<'a> Encoder<'a> {
     /// Otherwise the general `Y` rule, with a universal state.
     fn domain(&mut self, role: Role, domain: ConceptId, out: &mut Vec<Axiom>) {
         let c = self.comp(role);
+        if self.domain_on_letters(c, domain, out) {
+            return;
+        }
+        // `Y_{R,⊤}`, whose back run from `⊤` is the universal state.
+        let top = self.o.concepts.top();
+        let y = self.exists_name(c, top);
+        out.push(Axiom::SubClassOf {
+            sub: y,
+            sup: domain,
+        });
+    }
+
+    /// `∃R.⊤ ⊑ target` (`R` in component `c`) without a state, when that is sound: `⊤ ⊑ target`
+    /// if `ε ∈ L(R)`, else `Domain(s, target)` per first letter `s` if every first letter is
+    /// in `L(R)` (see [`Self::domain`]). `false` (nothing written) otherwise.
+    fn domain_on_letters(&mut self, c: Comp, target: ConceptId, out: &mut Vec<Axiom>) -> bool {
         let nfa = self.nfa(c);
         if nfa.finals[nfa.initial as usize] {
             let top = self.o.concepts.top();
             out.push(Axiom::SubClassOf {
                 sub: top,
-                sup: domain,
+                sup: target,
             });
-            return;
+            return true;
         }
         let firsts = letters(nfa, |p, _| p == nfa.initial);
-        if self.all_in_language(nfa, &firsts) {
-            for l in firsts {
-                out.push(on_letter(self.rep(l), domain, true));
-                self.stats.domains_on_letters += 1;
-            }
-            return;
+        if !self.all_in_language(nfa, &firsts) {
+            return false;
         }
-        let top = self.o.concepts.top();
-        let y = self.exists_name(c, top);
-        self.stats.universal_states += 1;
-        out.push(Axiom::SubClassOf {
-            sub: y,
-            sup: domain,
-        });
+        for l in firsts {
+            out.push(on_letter(self.rep(l), target, true));
+            self.stats.domains_on_letters += 1;
+        }
+        true
+    }
+
+    /// `d ⊑ ∀R⁻.target` (`R` in component `c`), encoded with `B_{R⁻}`: the back run of a `Y`
+    /// or an `∃`-`Z`. From `d = ⊤` it is `∃R.⊤ ⊑ target`, a domain, so it takes the first-letter
+    /// rule when that is sound rather than a universal state on every node (Fable's review of
+    /// #679, F3: `SubClassOf(∃t.⊤ D)` and the bottom-role built-in).
+    fn back_edge(&mut self, c: Comp, d: ConceptId, target: ConceptId) {
+        if *self.o.concepts.get(d) == ConceptExpr::Top {
+            let mut side = std::mem::take(&mut self.side);
+            let done = self.domain_on_letters(c, target, &mut side);
+            side.append(&mut self.side);
+            self.side = side;
+            if done {
+                return;
+            }
+            self.stats.universal_states += 1;
+        }
+        let ic = self.a.components.inverse(c);
+        let back = self.forall_states(ic, target);
+        self.side.push(Axiom::SubClassOf { sub: d, sup: back });
     }
 
     /// `ObjectPropertyRange(R, C)` for a non-simple `R` (m3): `⊤ ⊑ ∀R.C`. The mirror of
@@ -650,9 +827,7 @@ impl<'a> Encoder<'a> {
         };
         self.side.push(Axiom::SubClassOf { sub: zc, sup: pos });
         let dn = self.rw(filler, Pol::Neg);
-        let ic = self.a.components.inverse(self.comp(role));
-        let back = self.forall_states(ic, zc);
-        self.side.push(Axiom::SubClassOf { sub: dn, sup: back });
+        self.back_edge(self.comp(role), dn, zc);
         zc
     }
 
@@ -689,9 +864,7 @@ impl<'a> Encoder<'a> {
         self.exists.insert((comp, d), y);
         self.stats.exists_names += 1;
         let yc = self.o.concepts.atomic(y);
-        let ic = self.a.components.inverse(comp);
-        let back = self.forall_states(ic, yc);
-        self.side.push(Axiom::SubClassOf { sub: d, sup: back });
+        self.back_edge(comp, d, yc);
         yc
     }
 

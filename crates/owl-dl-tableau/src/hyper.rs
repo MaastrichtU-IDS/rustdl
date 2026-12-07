@@ -11496,6 +11496,33 @@ mod tests {
         assert_eq!(eng.nn_possible, Some(false));
     }
 
+    /// #680: a merged-away node is refused as a blocker only when its representative
+    /// carries a nominal (its stale labels would miss it). Refusing every merged-away
+    /// node (#676's first rule) cost galen classify 2.4×. A pruned node is always
+    /// refused.
+    #[test]
+    fn a_merged_away_blocker_is_refused_only_under_a_nominal() {
+        let a = cls(10);
+        let mut eng = HyperEngine::new(&[], cls(0)).with_nominals(10, 1);
+        eng.nominal_parent_guard = true;
+        let (s_i, s_j) = (eng.new_node(), eng.new_node());
+        assert!(!eng.merge(s_i, s_j), "no clash");
+        let gone = if eng.resolve(s_i) == s_i { s_j } else { s_i };
+        assert!(
+            !eng.dead_blocker(gone),
+            "merged into a node without a nominal: still a blocker"
+        );
+        let rep = eng.resolve(gone);
+        eng.add_label(rep, a, DepSet::EMPTY);
+        assert!(
+            eng.dead_blocker(gone),
+            "merged into a nominal-carrying node: refused"
+        );
+        let p = eng.new_node();
+        eng.nodes[p.index()].pruned = true;
+        assert!(eng.dead_blocker(p), "a pruned node: refused");
+    }
+
     /// The third site that can turn `nn_possible` true: a merge hands a `≤` to a
     /// survivor that already carries a nominal. The merged-away node has no labels,
     /// so nothing reaches `add_label`, and only the merge's own hook can set it.

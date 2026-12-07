@@ -35,7 +35,8 @@
 //!    the right side of a chain of nullable roles. A transition over a nullable letter gets a
 //!    parallel `ε`, so `r∘s ⊑ t` with `Reflexive(s)` gives `r` a word of `t`.
 //! 7. **Caps and profile.** More than [`max_role_states`] states for one role or
-//!    [`max_total_states`] in all is [`Fallback::StateCap`]. A non-simple role in a cardinality
+//!    [`max_total_states`] in all (both signs of an inverse pair counted, since the encoding can use
+//!    both) is [`Fallback::StateCap`]. A non-simple role in a cardinality
 //!    restriction other than `≥ 1` (functional and inverse functional included), in
 //!    `ObjectHasSelf`, `DisjointObjectProperties`, asymmetry or irreflexivity is
 //!    [`Fallback::OutOfProfile`] (OWL 2 DL's global restrictions; the encoding has no rule for
@@ -75,7 +76,8 @@ pub fn max_role_states() -> usize {
     env_usize("RUSTDL_NONSIMPLE_MAX_ROLE_STATES", 64)
 }
 
-/// Total state cap over every non-simple role: `RUSTDL_NONSIMPLE_MAX_STATES`, default 4,096.
+/// Total state cap over every non-simple component, both signs of an inverse pair counted:
+/// `RUSTDL_NONSIMPLE_MAX_STATES`, default 4,096.
 #[must_use]
 pub fn max_total_states() -> usize {
     env_usize("RUSTDL_NONSIMPLE_MAX_STATES", 4096)
@@ -401,7 +403,7 @@ pub struct RBoxAnalysis {
     pub out_of_profile: usize,
     /// The automaton per non-simple component (both signs), when regular and under the caps.
     pub automata: HashMap<Comp, Nfa>,
-    /// States over every non-simple role, one sign per inverse pair.
+    /// States over every non-simple component, both signs of an inverse pair counted.
     pub total_states: usize,
     /// The largest automaton.
     pub max_states: usize,
@@ -601,7 +603,6 @@ impl RBoxAnalysis {
         let mut memo: Vec<Option<ENfa>> = vec![None; nc];
         // The ε-NFA bound: copies can grow before elimination trims them.
         let hard = role_cap.saturating_mul(16).max(1024);
-        let mut counted = HashSet::new();
         for c in 0..nc {
             if !self.non_simple[c] {
                 continue;
@@ -617,12 +618,12 @@ impl RBoxAnalysis {
                 return;
             }
             self.max_states = self.max_states.max(states);
-            if counted.insert((id(c)).min(inv[c])) {
-                self.total_states += states;
-                if self.total_states > total_cap {
-                    self.state_cap = true;
-                    return;
-                }
+            // Both signs count (Fable's review of #677, N2): the encoding uses `B_R` for `∀R` and
+            // `B_{R⁻}` for the `∃R` back-propagation, so it can hold both.
+            self.total_states += states;
+            if self.total_states > total_cap {
+                self.state_cap = true;
+                return;
             }
             self.automata.insert(id(c), nfa);
         }

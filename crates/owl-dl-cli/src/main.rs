@@ -406,7 +406,9 @@ enum Command {
         raw: bool,
         /// Leave out transitivity and property-chain axioms (what the wedge will drop once
         /// it reads the encoding), so another reasoner must answer from the state runs alone.
-        #[arg(long, conflicts_with = "raw")]
+        /// With `--raw` it is the control: the chains go and nothing replaces them. Either way
+        /// they are dropped only when the encoding applies.
+        #[arg(long)]
         drop_chains: bool,
     },
     /// Explain WHY an entailment holds: print a responsible-axiom set (minimal where guaranteed;

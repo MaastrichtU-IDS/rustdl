@@ -245,7 +245,22 @@ fn nested_chains_hit_the_state_cap() {
     assert_eq!(capped.fallback(), Some(Fallback::StateCap), "the total cap");
 }
 
-/// A chain whose auxiliary legs are not all present (a sub-ontology) is skipped, not misread.
+/// Fable's #677 review, N2: the encoding uses `B_R` and `B_{R⁻}`, so the total counts both signs.
+/// `Transitive(t)` has two 2-state automata (`t` and `t⁻`): 4 in all, so a total cap of 3 is hit
+/// (one sign per pair would read 2) and 4 is not.
+#[test]
+fn the_total_cap_counts_both_signs() {
+    let (o, a) = analyse("TransitiveObjectProperty(:t)");
+    assert_eq!((a.total_states, a.max_states), (4, 2));
+    let capped = RBoxAnalysis::build_with_caps(&o, 64, 3);
+    assert_eq!(capped.fallback(), Some(Fallback::StateCap));
+    let fits = RBoxAnalysis::build_with_caps(&o, 64, 4);
+    assert_eq!(fits.fallback(), None);
+    // A role that is its own inverse has one automaton, counted once.
+    let (_, a) = analyse("TransitiveObjectProperty(:t) SymmetricObjectProperty(:t)");
+    assert_eq!(a.total_states, a.max_states);
+}
+
 /// Fable's #677 review, F1 (this test pinned the old skip): a chain whose leg is missing (a
 /// sub-ontology) cannot be read back, so nothing is encoded. Before, the role read as simple
 /// (`not_needed`) while the engines still materialised the top leg.
@@ -309,7 +324,7 @@ fn the_report_line_names_every_field() {
     assert_eq!(
         a.report().to_string(),
         "nonsimple: components=1 roles=1 chains=0 transitive=2 aux_chain=false regular=true \
-         states=2 max_role_states=2 out_of_profile=0 state_cap=false encodable=yes"
+         states=4 max_role_states=2 out_of_profile=0 state_cap=false encodable=yes"
     );
 }
 

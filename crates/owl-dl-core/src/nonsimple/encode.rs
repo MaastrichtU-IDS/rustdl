@@ -17,7 +17,8 @@
 //!   `X^q ⊑ C` per final state.
 //! - Negative `∃R.C` becomes `Y_{R,C}`, with `C ⊑ ∀R⁻.Y_{R,C}` (encoded with `B_{R⁻}`).
 //! - In a position read both ways (`EquivalentClasses`, `DisjointUnion` members, `≤`
-//!   qualifiers), `∃R.C` and `∀R.C` become an exact name `Z`:
+//!   qualifiers, and the qualifier of a negative `≥ n` with `n ≥ 2`, which is `≤ n-1` in NNF),
+//!   `∃R.C` and `∀R.C` become an exact name `Z`:
 //!   - `Z ⊑ ∃R.C⁺` and `C⁻ ⊑ ∀R⁻.Z` for `∃`;
 //!   - `Z ⊑ ∀R.C⁺` (encoded) and `⊤ ⊑ Z ⊔ ∃R.¬C⁻` for `∀`.
 //!
@@ -35,6 +36,13 @@
 //! and every consumer must read it from the same [`Encoded`]. "Is this a user class" is
 //! [`Encoded::is_user_class`], a boundary compare. The IRI prefix [`FRESH_PREFIX`] is
 //! for printing only.
+//!
+//! **What is not rewritten.** Only `axioms` is. `builtin`, `builtin_licenses` and
+//! `capacity_folds` are provenance: they cite axioms as the conversion wrote them, for
+//! `prove` and `verify-el`, so they keep describing the input. In an encoded ontology the
+//! `InternalOntology` invariant "each built-in is also in `axioms`" therefore does not hold
+//! when a built-in mentions a rewritten concept; read provenance from the input, not from
+//! [`Encoded::ontology`] (Fable's review of #679, F4).
 
 use std::collections::HashMap;
 
@@ -125,7 +133,9 @@ pub struct Encoded {
 }
 
 impl Encoded {
-    /// The encoded ontology (the input itself unless [`Marker::Applied`]).
+    /// The encoded ontology (the input itself unless [`Marker::Applied`]). Only its `axioms`
+    /// are rewritten; `builtin`, `builtin_licenses` and `capacity_folds` describe the input
+    /// (see the module doc).
     #[must_use]
     pub const fn ontology(&self) -> &InternalOntology {
         &self.ontology
@@ -545,8 +555,15 @@ impl<'a> Encoder<'a> {
                 self.some_like(c, r, d, pol, Some(1))
             }
             ConceptExpr::Min(n, r, d) => {
-                // `n ≥ 2` over a non-simple role is out of profile (no encoding then).
-                let d2 = self.rw(d, pol);
+                // `n ≥ 2` over a non-simple role is out of profile (no encoding then). A
+                // negative `≥ n` with `n ≥ 2` is `≤ n-1` in NNF, whose qualifier the choose
+                // rule reads both ways, as `Max` below (Fable's review of #679, F1).
+                let qpol = if n >= 2 && pol == Pol::Neg {
+                    Pol::Both
+                } else {
+                    pol
+                };
+                let d2 = self.rw(d, qpol);
                 if d2 == d {
                     c
                 } else {

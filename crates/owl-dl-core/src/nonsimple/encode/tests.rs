@@ -243,7 +243,12 @@ fn check_contract(e: &Encoded) -> Result<(), String> {
                 if ns(e, r) && pol != Pol::Pos {
                     return Err(format!("∃ over a non-simple role at {pol:?}"));
                 }
-                walk(e, d, pol)
+                // A negative `≥ n` with `n ≥ 2` is `≤ n-1` in NNF: the qualifier is read
+                // both ways (Fable's review of #679, F1).
+                match e.ontology().concepts.get(c) {
+                    ConceptExpr::Min(n, ..) if *n >= 2 && pol == Pol::Neg => walk(e, d, Pol::Both),
+                    _ => walk(e, d, pol),
+                }
             }
             ConceptExpr::Max(_, _, d) => walk(e, d, Pol::Both),
         }
@@ -598,6 +603,8 @@ enum Cx {
     Some(u8, bool, Box<Cx>),
     All(u8, bool, Box<Cx>),
     Min1(u8, bool, Box<Cx>),
+    /// `≥ 2`: negative, its qualifier is a `≤` qualifier in NNF (Fable's review of #679, F1).
+    Min2(u8, bool, Box<Cx>),
     Max(u32, u8, bool, Box<Cx>),
 }
 
@@ -620,6 +627,8 @@ fn cx() -> impl Strategy<Value = Cx> {
                 .prop_map(|(r, i, c)| Cx::All(r, i, Box::new(c))),
             1 => (0u8..4, any::<bool>(), inner.clone())
                 .prop_map(|(r, i, c)| Cx::Min1(r, i, Box::new(c))),
+            1 => (0u8..4, any::<bool>(), inner.clone())
+                .prop_map(|(r, i, c)| Cx::Min2(r, i, Box::new(c))),
             1 => (1u32..=2, 0u8..4, any::<bool>(), inner)
                 .prop_map(|(k, r, i, c)| Cx::Max(k, r, i, Box::new(c))),
         ]
@@ -701,6 +710,10 @@ impl Builder {
             Cx::Min1(r, i, d) => {
                 let (role, d) = (self.role(*r, *i), self.concept(d));
                 self.o.concepts.min(1, role, d)
+            }
+            Cx::Min2(r, i, d) => {
+                let (role, d) = (self.role(*r, *i), self.concept(d));
+                self.o.concepts.min(2, role, d)
             }
             Cx::Max(k, r, i, d) => {
                 let (role, d) = (self.role(*r, *i), self.concept(d));
@@ -885,7 +898,7 @@ proptest! {
 }
 
 /// The property test means something only if its cases reach every kind of fresh name and
-/// both domain/range paths. Counted over 1,000 draws of the same generators.
+/// both domain/range paths. Counted over 2,000 draws of the same generators.
 #[test]
 fn the_encode_generator_reaches_every_path() {
     use proptest::strategy::ValueTree;
@@ -899,7 +912,7 @@ fn the_encode_generator_reaches_every_path() {
     );
     let mut applied = 0;
     let mut tot = EncodeStats::default();
-    for _ in 0..1000 {
+    for _ in 0..2000 {
         let (n, rbox, t, opas) = strat.new_tree(&mut runner).expect("tree").current();
         let o = build_case(n, &keep_in(n, rbox), &t, &opas);
         let e = encode(o);
@@ -915,7 +928,7 @@ fn the_encode_generator_reaches_every_path() {
             tot.probe_families += s.probe_families;
         }
     }
-    assert!(applied >= 250, "applied {applied} of 1000");
+    assert!(applied >= 500, "applied {applied} of 2000");
     for (what, k) in [
         ("families", tot.families),
         ("exists", tot.exists_names),
@@ -965,6 +978,25 @@ fn checked(body: &str) -> Encoded {
     check_structure(&e).unwrap();
     check_contract(&e).unwrap();
     e
+}
+
+/// Fable's review of #679, F1: a negative `≥ 2` is `≤ 1` in NNF, so its qualifier is read both
+/// ways and a `∀` over a non-simple role in it gets an exact name, not a raw `∀` (`min2neg`).
+#[test]
+fn a_negative_min_two_qualifier_is_read_both_ways() {
+    let (e, sub, _) =
+        sub_sup("SubClassOf(ObjectMinCardinality(2 :s ObjectAllValuesFrom(:t :B)) :D)");
+    let ConceptExpr::Min(2, _, q) = e.ontology().concepts.get(sub).clone() else {
+        panic!("the sub stays a ≥ 2");
+    };
+    assert_eq!(kind(&e, q), "exact");
+    // A positive `≥ 2` keeps the positive reading: a state run.
+    let (e, _, sup) =
+        sub_sup("SubClassOf(:D ObjectMinCardinality(2 :s ObjectAllValuesFrom(:t :B)))");
+    let ConceptExpr::Min(2, _, q) = e.ontology().concepts.get(sup).clone() else {
+        panic!("the sup stays a ≥ 2");
+    };
+    assert_eq!(kind(&e, q), "state");
 }
 
 /// The rewritten `(sub, sup)` of a one-`SubClassOf` fixture.

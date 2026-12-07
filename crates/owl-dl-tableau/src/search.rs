@@ -346,6 +346,11 @@ fn expand(ctx: &mut TableauContext<'_, '_, '_>, max_depth: usize) -> Expanded {
                         }
                     }
                 }
+                // #664 v5: no open disjunction is left, so no generation waits.
+                debug_assert!(
+                    !ctx.any_generation_waits(),
+                    "a node still waits for a disjunction at a Sat leaf"
+                );
                 if trace_enabled() {
                     eprintln!(
                         "# trace search depth={max_depth} sat graph_nodes={}",
@@ -1138,8 +1143,8 @@ fn first_open_disjunction(
         }
         let labels = node.labels();
         for (pos, &c) in labels.iter().enumerate() {
-            if let ConceptExpr::Or(args) = pool.get(c)
-                && !args.iter().any(|d| labels.binary_search(d).is_ok())
+            if crate::or_is_open(pool, c, labels)
+                && let ConceptExpr::Or(args) = pool.get(c)
             {
                 // Return the parent Or's label id (for conflict-
                 // driven learning keyed by `(node, or_label,
@@ -1200,8 +1205,8 @@ fn first_open_disjunction_by_rank(
         }
         let labels = node.labels();
         for (pos, &c) in labels.iter().enumerate() {
-            if let ConceptExpr::Or(args) = pool.get(c)
-                && !args.iter().any(|d| labels.binary_search(d).is_ok())
+            if crate::or_is_open(pool, c, labels)
+                && let ConceptExpr::Or(args) = pool.get(c)
             {
                 let has_nominal = prefer_nominal
                     && args

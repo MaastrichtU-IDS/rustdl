@@ -136,6 +136,22 @@ pub(crate) fn label_sig_bit(c: ConceptId) -> u64 {
     1u64 << (h >> 26)
 }
 
+/// #664: a 64-bit mix of `c` for [`BlockingSummary::label_hash`] (splitmix64).
+#[inline]
+#[must_use]
+pub(crate) fn label_hash_bit(c: ConceptId) -> u64 {
+    let mut z = u64::from(c.index()).wrapping_add(0x9E37_79B9_7F4A_7C15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
+}
+
+/// #664: XOR of [`label_hash_bit`] over a label slice.
+#[must_use]
+pub(crate) fn label_hash_of(labels: &[ConceptId]) -> u64 {
+    labels.iter().fold(0, |h, &c| h ^ label_hash_bit(c))
+}
+
 #[cfg(test)]
 std::thread_local! {
     /// Test-only: how many times [`label_sig_of`] ran on this thread. The #491
@@ -258,6 +274,10 @@ pub(crate) struct BlockingSummary {
     pub(crate) parent: Option<NodeId>,
     pub(crate) parent_role: Option<Role>,
     pub(crate) label_sig: u64,
+    /// #664: an order-independent hash of the label SET (XOR of [`label_hash_bit`]):
+    /// equal sets give equal hashes, so two parents can hold equal labels only if
+    /// their hashes match. Kept in lockstep with `label_sig`.
+    pub(crate) label_hash: u64,
 }
 
 /// The set of nodes and edges built up during one tableau run.
@@ -418,6 +438,7 @@ impl CompletionGraph {
             parent,
             parent_role,
             label_sig: 0,
+            label_hash: 0,
         });
         // Anywhere-blocking candidate index: bucket the new node under its
         // creating-edge role. Roots (parent_role == None) are never blockers

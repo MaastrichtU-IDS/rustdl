@@ -1,0 +1,8 @@
+Prefix(:=<http://ex/#>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Ontology(<http://ex/nocap>
+Declaration(Class(:C)) Declaration(Class(:D)) Declaration(Class(:E))
+Declaration(ObjectProperty(:r))
+SubClassOf(owl:Thing ObjectSomeValuesFrom(:r :C))
+SubClassOf(:C ObjectUnionOf(:D :E))
+)

@@ -786,6 +786,55 @@ pub fn nonsimple_report<A: horned_owl::model::ForIRI>(
     Ok(owl_dl_core::nonsimple::RBoxAnalysis::build(&internal).report())
 }
 
+/// #671 PR 2: the automaton encoding of `ontology` (or, with `raw`, its plain conversion)
+/// written back as an OFN document, and what the encoding did (`applied`, `not_needed` or the
+/// fallback's name). Diagnostic only: no engine reads the encoding yet. `drop_chains` leaves
+/// out transitivity and property chains when the encoding applied, so another reasoner has
+/// to answer from the state runs alone (the conservative-extension check in both directions).
+///
+/// # Errors
+///
+/// See [`ReasonError`].
+pub fn nonsimple_encode_ofn<A: horned_owl::model::ForIRI>(
+    ontology: &horned_owl::ontology::set::SetOntology<A>,
+    raw: bool,
+    drop_chains: bool,
+) -> Result<(String, &'static str), ReasonError> {
+    use owl_dl_core::nonsimple::{Marker, encode};
+    use owl_dl_core::ontology::{Axiom, SubRolePath};
+    let internal = owl_dl_core::convert::convert_ontology(ontology)?;
+    let plain = raw.then(|| internal.clone());
+    let enc = encode(internal);
+    let marker = match enc.marker() {
+        Marker::Applied => "applied",
+        Marker::NotNeeded => "not_needed",
+        Marker::Fallback(f) => f.as_str(),
+    };
+    let mut out = plain.unwrap_or_else(|| enc.ontology().clone());
+    if drop_chains && enc.marker() == Marker::Applied {
+        out.axioms.retain(|ax| {
+            !matches!(
+                ax,
+                Axiom::TransitiveRole(_)
+                    | Axiom::SubObjectPropertyOf {
+                        sub: SubRolePath::Chain(_),
+                        ..
+                    }
+            ) || matches!(ax, Axiom::SubObjectPropertyOf { sub: SubRolePath::Chain(p), .. }
+                if p.len() < 2)
+        });
+    }
+    let back = owl_dl_core::convert_back(&out);
+    let cmo: horned_owl::ontology::component_mapped::RcComponentMappedOntology = back.into();
+    let mut buf: Vec<u8> = Vec::new();
+    horned_owl::io::ofn::writer::write(&mut buf, &cmo, None)
+        .expect("writing an ontology to an in-memory buffer cannot fail");
+    Ok((
+        String::from_utf8(buf).expect("horned-owl's OFN writer emits valid UTF-8"),
+        marker,
+    ))
+}
+
 /// Per-category census of what the clausifier still defers — the HF1
 /// coverage target list (see `docs/hypertableau-full-scoping.md`).
 ///
@@ -7758,9 +7807,8 @@ fn inject_wedge_abox_coverage(internal: &mut InternalOntology) {
         .collect();
     for (role, subject, object) in negatives {
         let sub = internal.concepts.nominal(subject);
-        let target = internal.concepts.nominal(object);
-        let not_target = internal.concepts.not(target);
-        let sup = internal.concepts.all(role, not_target);
+        let sup =
+            owl_dl_core::nonsimple::negative_assertion_filler(&mut internal.concepts, role, object);
         added.push(Axiom::SubClassOf { sub, sup });
     }
     internal.axioms.extend(added);
@@ -14659,11 +14707,13 @@ fn collect_abox(internal: &mut InternalOntology) -> Abox {
                 abox.negative_property_triples
                     .push((from, role.role_id(), to));
                 // Encode `(subject, object) ∉ role` as
-                // `{subject} ⊑ ∀role.¬{object}`. Polarity of the
-                // role passes through unchanged.
-                let nom_b = internal.concepts.nominal(*object);
-                let not_nom_b = internal.concepts.not(nom_b);
-                let forall = internal.concepts.all(*role, not_nom_b);
+                // `{subject} ⊑ ∀role.¬{object}` (the one lowering, shared with the
+                // consistency wedge; #671). Polarity of the role passes through unchanged.
+                let forall = owl_dl_core::nonsimple::negative_assertion_filler(
+                    &mut internal.concepts,
+                    *role,
+                    *object,
+                );
                 abox.negative_property_assertions.push((*subject, forall));
             }
             Axiom::SameIndividual(inds) => {

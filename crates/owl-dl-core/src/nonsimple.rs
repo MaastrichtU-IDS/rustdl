@@ -47,6 +47,12 @@ use std::fmt;
 use crate::ir::{ConceptExpr, ConceptId, Role, RoleId};
 use crate::ontology::{Axiom, InternalOntology, SubRolePath};
 
+mod encode;
+pub use encode::{
+    EncodeStats, Encoded, FRESH_PREFIX, Fresh, Marker, ProbeFamily, encode, encode_with,
+    negative_assertion_filler,
+};
+
 /// The IRI prefix of the auxiliary roles `decompose_long_chains` introduces.
 pub const AUX_ROLE_PREFIX: &str = "urn:rustdl-aux-role:";
 

@@ -1,0 +1,804 @@
+//! #671 PR 2: the rewrite. It replaces every `∀` over a non-simple role with a run of the
+//! role's automaton, one edge per step (Horrocks, Kutz and Sattler 2006, §4). Nothing calls
+//! it yet: PRs 3 and 4 wire it into the wedge and the tableau.
+//!
+//! **The contract.** After [`encode`] with [`Marker::Applied`], in the NNF of every axiom
+//! (read as `⊤ ⊑ ¬sub ⊔ sup`):
+//! - a `∀` over a non-simple role occurs only as a state transition `X^q ⊑ ∀s.X^{q'}`;
+//! - no `∃` (or `≥1`) over a non-simple role occurs negatively.
+//!
+//! Positive `∃R.C` and `≥n R.C` over a non-simple role are left as they are: a fresh direct
+//! edge is a sound and complete witness. `ObjectPropertyDomain` / `ObjectPropertyRange` over
+//! a letter of `R`'s automaton are kept too, since an engine applies them per edge (see
+//! [`Encoder::domain`]).
+//!
+//! **The positions.**
+//! - Positive `∀R.C` becomes `X⁰_{R,C}`, with `X^q ⊑ ∀s.X^{q'}` per transition and
+//!   `X^q ⊑ C` per final state.
+//! - Negative `∃R.C` becomes `Y_{R,C}`, with `C ⊑ ∀R⁻.Y_{R,C}` (encoded with `B_{R⁻}`).
+//! - In a position read both ways (`EquivalentClasses`, `DisjointUnion` members, `≤`
+//!   qualifiers), `∃R.C` and `∀R.C` become an exact name `Z`:
+//!   - `Z ⊑ ∃R.C⁺` and `C⁻ ⊑ ∀R⁻.Z` for `∃`;
+//!   - `Z ⊑ ∀R.C⁺` (encoded) and `⊤ ⊑ Z ⊔ ∃R.¬C⁻` for `∀`.
+//!
+//! **Why this is sound.** A model of the original extends to a model of the encoding: give
+//! `X^q` the meaning `∀L_q.C` (`L_q` the words from `q` to a final state), `Y` the meaning
+//! `∃R.C` and `Z` its concept. Under that reading every rewritten concept has the original's
+//! extension, and every added axiom holds. The finite-model property test in `tests.rs`
+//! checks exactly this. The other direction (no misses) needs the fresh names to occur only
+//! with the polarity their side axioms bound: states positively, `Y` negatively. The
+//! invariant check in the same file pins that.
+//!
+//! **The id contract.** Fresh classes are appended after every class the input has, so
+//! `[0, num_user_classes)` is the input's classes and nothing else changes: no role or
+//! individual is added, so the clausifier's nominal base moves only by the fresh classes,
+//! and every consumer must read it from the same [`Encoded`]. "Is this a user class" is
+//! [`Encoded::is_user_class`], a boundary compare. The IRI prefix [`FRESH_PREFIX`] is
+//! for printing only.
+
+use std::collections::HashMap;
+
+use crate::ir::{ClassId, ConceptExpr, ConceptId, IndividualId, Role, RoleId};
+use crate::ontology::{Axiom, InternalOntology};
+use crate::{ConceptPool, Vocabulary};
+
+use super::{AUX_ROLE_PREFIX, Comp, Fallback, Nfa, RBoxAnalysis, id, signed};
+
+/// The IRI prefix of the classes [`encode`] adds (printing only; see the id contract).
+pub const FRESH_PREFIX: &str = "urn:rustdl-nfa:";
+
+/// What [`encode`] did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Marker {
+    /// Every `∀` over a non-simple role is a state run.
+    Applied,
+    /// No named role is non-simple; the ontology is unchanged.
+    NotNeeded,
+    /// The ontology is unchanged, for this reason.
+    Fallback(Fallback),
+}
+
+/// The intended meaning of one fresh class (the model extension in the module doc).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fresh {
+    /// State `state` of component `comp`'s automaton over `filler` (rewritten positively):
+    /// `∀L_state.filler`.
+    State {
+        comp: Comp,
+        filler: ConceptId,
+        state: u32,
+    },
+    /// `Y`: `∃comp.filler`, `filler` rewritten negatively.
+    Exists { comp: Comp, filler: ConceptId },
+    /// `Z`: exactly the input concept `expr` (an id of the input's pool, which the encoded
+    /// pool extends).
+    Exact { expr: ConceptId },
+    /// `N_R`, the probe marker of `role`: empty in the intended model.
+    ProbeMarker { role: RoleId },
+}
+
+/// The state family `property_values`' entailment probe uses for `¬R(a, b)` (§3, M5):
+/// assert `marker(b)` and `initial(a)`; a clash means `R(a, b)` is entailed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProbeFamily {
+    /// `N_R`.
+    pub marker: ClassId,
+    /// `X⁰` of `∀R.¬N_R`.
+    pub initial: ClassId,
+}
+
+/// Counts of what [`encode`] added.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EncodeStats {
+    /// State families (one per `(component, filler)`).
+    pub families: usize,
+    /// State classes over every family.
+    pub state_classes: usize,
+    /// `Y` names.
+    pub exists_names: usize,
+    /// `Z` names.
+    pub exact_names: usize,
+    /// Domain axioms moved to first letters.
+    pub domains_on_letters: usize,
+    /// Range axioms moved to last letters.
+    pub ranges_on_letters: usize,
+    /// Domain or range axioms that needed a universal state (`⊤ ⊑ X⁰`).
+    pub universal_states: usize,
+    /// `N_R` probe families.
+    pub probe_families: usize,
+    /// Transitions whose letter has only auxiliary roles (expected 0; a chain leg
+    /// reconstruction gap if not).
+    pub aux_letters: usize,
+}
+
+/// An ontology after [`encode`]. Constructible only by [`encode`] and [`encode_with`], so a
+/// function taking `&Encoded` cannot be handed an unencoded ontology.
+#[derive(Clone, Debug)]
+pub struct Encoded {
+    ontology: InternalOntology,
+    marker: Marker,
+    num_user_classes: usize,
+    analysis: RBoxAnalysis,
+    fresh: Vec<Fresh>,
+    probes: HashMap<RoleId, ProbeFamily>,
+    stats: EncodeStats,
+}
+
+impl Encoded {
+    /// The encoded ontology (the input itself unless [`Marker::Applied`]).
+    #[must_use]
+    pub const fn ontology(&self) -> &InternalOntology {
+        &self.ontology
+    }
+
+    /// What [`encode`] did.
+    #[must_use]
+    pub const fn marker(&self) -> Marker {
+        self.marker
+    }
+
+    /// The number of classes the input had: every class below it is the input's.
+    #[must_use]
+    pub const fn num_user_classes(&self) -> usize {
+        self.num_user_classes
+    }
+
+    /// Whether `c` is one of the input's classes (the boundary compare of the id contract).
+    #[must_use]
+    pub fn is_user_class(&self, c: ClassId) -> bool {
+        (c.index() as usize) < self.num_user_classes
+    }
+
+    /// The intended meaning of a fresh class, `None` for an input class.
+    #[must_use]
+    pub fn fresh(&self, c: ClassId) -> Option<Fresh> {
+        (c.index() as usize)
+            .checked_sub(self.num_user_classes)
+            .and_then(|k| self.fresh.get(k).copied())
+    }
+
+    /// The analysis the encoding was built from.
+    #[must_use]
+    pub const fn analysis(&self) -> &RBoxAnalysis {
+        &self.analysis
+    }
+
+    /// The probe family for `¬R(a, b)`, `R` named and non-simple and used in an object
+    /// property assertion. An inverse `R⁻(a, b)` is `R(b, a)`.
+    #[must_use]
+    pub fn probe(&self, role: RoleId) -> Option<ProbeFamily> {
+        self.probes.get(&role).copied()
+    }
+
+    /// What was added.
+    #[must_use]
+    pub const fn stats(&self) -> EncodeStats {
+        self.stats
+    }
+}
+
+/// The one lowering of `NegativeObjectPropertyAssertion(R a b)`: `{a} ⊑ ∀R.¬{b}`; this is
+/// its right side. The tableau's `collect_abox` (as a label of `a`) and the consistency
+/// wedge's `inject_wedge_abox_coverage` (as a GCI) read it, and [`encode`] applies it
+/// (encoded) for a non-simple `R`, so the three cannot drift apart. It interns only
+/// `{b}`, `¬{b}` and the `∀`, in that order, as both callers did before.
+pub fn negative_assertion_filler(
+    pool: &mut ConceptPool,
+    role: Role,
+    object: IndividualId,
+) -> ConceptId {
+    let target = pool.nominal(object);
+    let not_target = pool.not(target);
+    pool.all(role, not_target)
+}
+
+/// Encode `o` with the default caps.
+#[must_use]
+pub fn encode(o: InternalOntology) -> Encoded {
+    let analysis = RBoxAnalysis::build(&o);
+    encode_with(o, analysis)
+}
+
+/// Encode `o` with an analysis already built from it.
+#[must_use]
+pub fn encode_with(o: InternalOntology, analysis: RBoxAnalysis) -> Encoded {
+    let num_user_classes = o.vocabulary.num_classes();
+    let marker = match analysis.fallback() {
+        Some(f) => Marker::Fallback(f),
+        None if analysis.non_simple_roles == 0 => Marker::NotNeeded,
+        None => Marker::Applied,
+    };
+    if marker != Marker::Applied {
+        return Encoded {
+            ontology: o,
+            marker,
+            num_user_classes,
+            analysis,
+            fresh: Vec::new(),
+            probes: HashMap::new(),
+            stats: EncodeStats::default(),
+        };
+    }
+    let mut enc = Encoder::new(o, &analysis);
+    enc.run();
+    let Encoder {
+        o,
+        fresh,
+        probes,
+        stats,
+        ..
+    } = enc;
+    Encoded {
+        ontology: o,
+        marker,
+        num_user_classes,
+        analysis,
+        fresh,
+        probes,
+        stats,
+    }
+}
+
+/// The polarity of a position.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum Pol {
+    Pos,
+    Neg,
+    Both,
+}
+
+impl Pol {
+    const fn flip(self) -> Self {
+        match self {
+            Self::Pos => Self::Neg,
+            Self::Neg => Self::Pos,
+            Self::Both => Self::Both,
+        }
+    }
+}
+
+struct Encoder<'a> {
+    o: InternalOntology,
+    a: &'a RBoxAnalysis,
+    /// One role per component: named before inverse, user before auxiliary.
+    reps: Vec<Option<Role>>,
+    aux_comp: Vec<bool>,
+    num_user_classes: usize,
+    memo: HashMap<(ConceptId, Pol), ConceptId>,
+    /// `(component, filler)` → the family's classes, by state.
+    families: HashMap<(Comp, ConceptId), Vec<ClassId>>,
+    exists: HashMap<(Comp, ConceptId), ClassId>,
+    exact: HashMap<ConceptId, ClassId>,
+    fresh: Vec<Fresh>,
+    probes: HashMap<RoleId, ProbeFamily>,
+    side: Vec<Axiom>,
+    stats: EncodeStats,
+}
+
+impl<'a> Encoder<'a> {
+    fn new(o: InternalOntology, a: &'a RBoxAnalysis) -> Self {
+        let nc = a.components.len();
+        let mut reps: Vec<Option<Role>> = vec![None; nc];
+        let mut best: Vec<(bool, bool, usize)> = vec![(true, true, usize::MAX); nc];
+        let mut aux_comp = vec![true; nc];
+        for i in 0..o.vocabulary.num_roles() {
+            let rid = RoleId::new(id(i));
+            let aux = o.vocabulary.role_iri(rid).starts_with(AUX_ROLE_PREFIX);
+            for r in [Role::Named(rid), Role::Inverse(rid)] {
+                let c = a.components.of(r) as usize;
+                let rank = (aux, r.is_inverse(), signed(r));
+                if rank < best[c] {
+                    best[c] = rank;
+                    reps[c] = Some(r);
+                }
+                if !aux {
+                    aux_comp[c] = false;
+                }
+            }
+        }
+        let num_user_classes = o.vocabulary.num_classes();
+        Self {
+            o,
+            a,
+            reps,
+            aux_comp,
+            num_user_classes,
+            memo: HashMap::new(),
+            families: HashMap::new(),
+            exists: HashMap::new(),
+            exact: HashMap::new(),
+            fresh: Vec::new(),
+            probes: HashMap::new(),
+            side: Vec::new(),
+            stats: EncodeStats::default(),
+        }
+    }
+
+    fn run(&mut self) {
+        let axioms = std::mem::take(&mut self.o.axioms);
+        let mut out = Vec::with_capacity(axioms.len());
+        let mut assertion_roles: Vec<RoleId> = Vec::new();
+        for ax in axioms {
+            self.axiom(ax, &mut out, &mut assertion_roles);
+        }
+        assertion_roles.sort_unstable();
+        assertion_roles.dedup();
+        for rid in assertion_roles {
+            self.probe_family(rid);
+        }
+        out.append(&mut self.side);
+        self.o.axioms = out;
+    }
+
+    fn comp(&self, r: Role) -> Comp {
+        self.a.components.of(r)
+    }
+
+    fn ns(&self, r: Role) -> bool {
+        self.a.non_simple[self.comp(r) as usize]
+    }
+
+    fn rep(&self, c: Comp) -> Role {
+        self.reps[c as usize].expect("every component has a role")
+    }
+
+    fn nfa(&self, c: Comp) -> &'a Nfa {
+        self.a
+            .automata
+            .get(&c)
+            .expect("Applied: every non-simple component has an automaton")
+    }
+
+    /// The exhaustive axiom match (m1): a new axiom kind fails to compile here.
+    #[allow(clippy::too_many_lines)]
+    fn axiom(&mut self, ax: Axiom, out: &mut Vec<Axiom>, assertion_roles: &mut Vec<RoleId>) {
+        match ax {
+            Axiom::SubClassOf { sub, sup } => {
+                let sub = self.rw(sub, Pol::Neg);
+                let sup = self.rw(sup, Pol::Pos);
+                out.push(Axiom::SubClassOf { sub, sup });
+            }
+            Axiom::EquivalentClasses(cs) => {
+                let cs = cs.into_iter().map(|c| self.rw(c, Pol::Both)).collect();
+                out.push(Axiom::EquivalentClasses(cs));
+            }
+            Axiom::DisjointClasses(cs) => {
+                let cs = cs.into_iter().map(|c| self.rw(c, Pol::Neg)).collect();
+                out.push(Axiom::DisjointClasses(cs));
+            }
+            Axiom::DisjointUnion { class, members } => {
+                let members = members.into_iter().map(|c| self.rw(c, Pol::Both)).collect();
+                out.push(Axiom::DisjointUnion { class, members });
+            }
+            Axiom::ObjectPropertyDomain { role, domain } => {
+                let domain = self.rw(domain, Pol::Pos);
+                if self.ns(role) {
+                    self.domain(role, domain, out);
+                } else {
+                    out.push(Axiom::ObjectPropertyDomain { role, domain });
+                }
+            }
+            Axiom::ObjectPropertyRange { role, range } => {
+                let range = self.rw(range, Pol::Pos);
+                if self.ns(role) {
+                    self.range(role, range, out);
+                } else {
+                    out.push(Axiom::ObjectPropertyRange { role, range });
+                }
+            }
+            Axiom::ClassAssertion { class, individual } => {
+                let class = self.rw(class, Pol::Pos);
+                out.push(Axiom::ClassAssertion { class, individual });
+            }
+            Axiom::NegativeObjectPropertyAssertion {
+                role,
+                subject,
+                object,
+            } => {
+                // Kept for the `ABox` pre-check (P3). For a non-simple role the lowering is
+                // emitted here, encoded; PRs 3 and 4 make the two consumers skip it then.
+                if self.ns(role) {
+                    let sub = self.o.concepts.nominal(subject);
+                    let sup = negative_assertion_filler(&mut self.o.concepts, role, object);
+                    let sup = self.rw(sup, Pol::Pos);
+                    out.push(Axiom::SubClassOf { sub, sup });
+                }
+                out.push(Axiom::NegativeObjectPropertyAssertion {
+                    role,
+                    subject,
+                    object,
+                });
+            }
+            Axiom::ObjectPropertyAssertion {
+                role,
+                subject,
+                object,
+            } => {
+                if self.ns(role) {
+                    assertion_roles.push(role.role_id());
+                }
+                out.push(Axiom::ObjectPropertyAssertion {
+                    role,
+                    subject,
+                    object,
+                });
+            }
+            ax @ (Axiom::SubObjectPropertyOf { .. }
+            | Axiom::EquivalentObjectProperties(_)
+            | Axiom::DisjointObjectProperties(_)
+            | Axiom::InverseObjectProperties(..)
+            | Axiom::TransitiveRole(_)
+            | Axiom::SymmetricRole(_)
+            | Axiom::AsymmetricRole(_)
+            | Axiom::ReflexiveRole(_)
+            | Axiom::IrreflexiveRole(_)
+            | Axiom::FunctionalRole(_)
+            | Axiom::InverseFunctionalRole(_)
+            | Axiom::SameIndividual(_)
+            | Axiom::DifferentIndividuals(_)
+            | Axiom::DeclareClass(_)
+            | Axiom::DeclareObjectProperty(_)
+            | Axiom::DeclareNamedIndividual(_)) => out.push(ax),
+        }
+    }
+
+    /// `ObjectPropertyDomain(R, D)` for a non-simple `R` (m3): `∃R.⊤ ⊑ D`.
+    ///
+    /// If every first letter `s` of `L(R)` is itself in `L(R)`, then `x` has an
+    /// `R`-successor exactly when it has a direct edge read by a first letter, and every
+    /// such edge is an `R`-edge. So `Domain(s, D)` per first letter is equivalent, and an
+    /// engine applies it per edge. `ε ∈ L(R)` makes every element an `R`-source: `⊤ ⊑ D`.
+    /// Otherwise the general `Y` rule, with a universal state.
+    fn domain(&mut self, role: Role, domain: ConceptId, out: &mut Vec<Axiom>) {
+        let c = self.comp(role);
+        let nfa = self.nfa(c);
+        if nfa.finals[nfa.initial as usize] {
+            let top = self.o.concepts.top();
+            out.push(Axiom::SubClassOf {
+                sub: top,
+                sup: domain,
+            });
+            return;
+        }
+        let firsts = letters(nfa, |p, _| p == nfa.initial);
+        if self.all_in_language(nfa, &firsts) {
+            for l in firsts {
+                out.push(on_letter(self.rep(l), domain, true));
+                self.stats.domains_on_letters += 1;
+            }
+            return;
+        }
+        let top = self.o.concepts.top();
+        let y = self.exists_name(c, top);
+        self.stats.universal_states += 1;
+        out.push(Axiom::SubClassOf {
+            sub: y,
+            sup: domain,
+        });
+    }
+
+    /// `ObjectPropertyRange(R, C)` for a non-simple `R` (m3): `⊤ ⊑ ∀R.C`. The mirror of
+    /// [`Self::domain`] on last letters (transitions into a final state).
+    fn range(&mut self, role: Role, range: ConceptId, out: &mut Vec<Axiom>) {
+        let c = self.comp(role);
+        let nfa = self.nfa(c);
+        if nfa.finals[nfa.initial as usize] {
+            let top = self.o.concepts.top();
+            out.push(Axiom::SubClassOf {
+                sub: top,
+                sup: range,
+            });
+            return;
+        }
+        let lasts = letters(nfa, |_, q| nfa.finals[q as usize]);
+        if self.all_in_language(nfa, &lasts) {
+            for l in lasts {
+                out.push(on_letter(self.rep(l), range, false));
+                self.stats.ranges_on_letters += 1;
+            }
+            return;
+        }
+        let top = self.o.concepts.top();
+        let x0 = self.forall_states(c, range);
+        self.stats.universal_states += 1;
+        out.push(Axiom::SubClassOf { sub: top, sup: x0 });
+    }
+
+    fn all_in_language(&self, nfa: &Nfa, ls: &[Comp]) -> bool {
+        ls.iter()
+            .all(|&l| nfa.accepts(&[l], |t, w| self.a.sub_comp(w, t)))
+    }
+
+    /// The rewritten form of `c` at polarity `pol` (memoised).
+    fn rw(&mut self, c: ConceptId, pol: Pol) -> ConceptId {
+        if let Some(&r) = self.memo.get(&(c, pol)) {
+            return r;
+        }
+        let out = match self.o.concepts.get(c).clone() {
+            ConceptExpr::Top
+            | ConceptExpr::Bot
+            | ConceptExpr::Atomic(_)
+            | ConceptExpr::Nominal(_)
+            | ConceptExpr::SelfRestriction(_) => c,
+            ConceptExpr::Not(d) => {
+                let d2 = self.rw(d, pol.flip());
+                if d2 == d { c } else { self.o.concepts.not(d2) }
+            }
+            ConceptExpr::And(xs) => {
+                let ys: Vec<ConceptId> = xs.iter().map(|&x| self.rw(x, pol)).collect();
+                if *ys == *xs {
+                    c
+                } else {
+                    self.o.concepts.and(ys)
+                }
+            }
+            ConceptExpr::Or(xs) => {
+                let ys: Vec<ConceptId> = xs.iter().map(|&x| self.rw(x, pol)).collect();
+                if *ys == *xs {
+                    c
+                } else {
+                    self.o.concepts.or(ys)
+                }
+            }
+            ConceptExpr::Some(r, d) => self.some_like(c, r, d, pol, None),
+            ConceptExpr::Min(n, r, d) if n == 1 && self.ns(r) => {
+                self.some_like(c, r, d, pol, Some(1))
+            }
+            ConceptExpr::Min(n, r, d) => {
+                // `n ≥ 2` over a non-simple role is out of profile (no encoding then).
+                let d2 = self.rw(d, pol);
+                if d2 == d {
+                    c
+                } else {
+                    self.o.concepts.min(n, r, d2)
+                }
+            }
+            ConceptExpr::All(r, d) => {
+                if !self.ns(r) {
+                    let d2 = self.rw(d, pol);
+                    if d2 == d {
+                        c
+                    } else {
+                        self.o.concepts.all(r, d2)
+                    }
+                } else {
+                    match pol {
+                        Pol::Pos => {
+                            let d2 = self.rw(d, Pol::Pos);
+                            self.forall_states(self.comp(r), d2)
+                        }
+                        // Negative: `∃R.¬D` in NNF, a positive `∃`; nothing to encode.
+                        Pol::Neg => {
+                            let d2 = self.rw(d, Pol::Neg);
+                            if d2 == d {
+                                c
+                            } else {
+                                self.o.concepts.all(r, d2)
+                            }
+                        }
+                        Pol::Both => self.exact_all(c, r, d),
+                    }
+                }
+            }
+            ConceptExpr::Max(n, r, d) => {
+                // A `≤` qualifier is read both ways (the choose rule). `≤` over a
+                // non-simple role is out of profile.
+                let d2 = self.rw(d, Pol::Both);
+                if d2 == d {
+                    c
+                } else {
+                    self.o.concepts.max(n, r, d2)
+                }
+            }
+        };
+        self.memo.insert((c, pol), out);
+        out
+    }
+
+    /// `∃R.D` or `≥1 R.D` (`min = Some(1)`).
+    fn some_like(
+        &mut self,
+        c: ConceptId,
+        r: Role,
+        d: ConceptId,
+        pol: Pol,
+        min: Option<u32>,
+    ) -> ConceptId {
+        if !self.ns(r) || pol == Pol::Pos {
+            let d2 = self.rw(d, pol);
+            return if d2 == d {
+                c
+            } else if let Some(n) = min {
+                self.o.concepts.min(n, r, d2)
+            } else {
+                self.o.concepts.some(r, d2)
+            };
+        }
+        if pol == Pol::Neg {
+            let d2 = self.rw(d, Pol::Neg);
+            return self.exists_name(self.comp(r), d2);
+        }
+        // Both: `Z ⊑ ∃R.D⁺`, `D⁻ ⊑ ∀R⁻.Z`.
+        if let Some(&z) = self.exact.get(&c) {
+            return self.o.concepts.atomic(z);
+        }
+        let z = self.fresh_class(Fresh::Exact { expr: c });
+        self.exact.insert(c, z);
+        self.stats.exact_names += 1;
+        let zc = self.o.concepts.atomic(z);
+        let dp = self.rw(d, Pol::Pos);
+        let pos = match min {
+            Some(n) => self.o.concepts.min(n, r, dp),
+            None => self.o.concepts.some(r, dp),
+        };
+        self.side.push(Axiom::SubClassOf { sub: zc, sup: pos });
+        let dn = self.rw(d, Pol::Neg);
+        let ic = self.a.components.inverse(self.comp(r));
+        let back = self.forall_states(ic, zc);
+        self.side.push(Axiom::SubClassOf { sub: dn, sup: back });
+        zc
+    }
+
+    /// `∀R.D` read both ways: `Z ⊑ X⁰_{R,D⁺}`, `⊤ ⊑ Z ⊔ ∃R.¬D⁻`.
+    fn exact_all(&mut self, c: ConceptId, r: Role, d: ConceptId) -> ConceptId {
+        if let Some(&z) = self.exact.get(&c) {
+            return self.o.concepts.atomic(z);
+        }
+        let z = self.fresh_class(Fresh::Exact { expr: c });
+        self.exact.insert(c, z);
+        self.stats.exact_names += 1;
+        let zc = self.o.concepts.atomic(z);
+        let dp = self.rw(d, Pol::Pos);
+        let x0 = self.forall_states(self.comp(r), dp);
+        self.side.push(Axiom::SubClassOf { sub: zc, sup: x0 });
+        let dn = self.rw(d, Pol::Neg);
+        let not_dn = self.o.concepts.not(dn);
+        let witness = self.o.concepts.some(r, not_dn);
+        let top = self.o.concepts.top();
+        let either = self.o.concepts.or([zc, witness]);
+        self.side.push(Axiom::SubClassOf {
+            sub: top,
+            sup: either,
+        });
+        zc
+    }
+
+    /// `Y_{R,D}` with `D ⊑ ∀R⁻.Y` (encoded). `d` is already rewritten negatively.
+    fn exists_name(&mut self, comp: Comp, d: ConceptId) -> ConceptId {
+        if let Some(&y) = self.exists.get(&(comp, d)) {
+            return self.o.concepts.atomic(y);
+        }
+        let y = self.fresh_class(Fresh::Exists { comp, filler: d });
+        self.exists.insert((comp, d), y);
+        self.stats.exists_names += 1;
+        let yc = self.o.concepts.atomic(y);
+        let ic = self.a.components.inverse(comp);
+        let back = self.forall_states(ic, yc);
+        self.side.push(Axiom::SubClassOf { sub: d, sup: back });
+        yc
+    }
+
+    /// `X⁰_{comp,filler}` and its family's axioms. `filler` is already rewritten.
+    fn forall_states(&mut self, comp: Comp, filler: ConceptId) -> ConceptId {
+        if let Some(cls) = self.families.get(&(comp, filler)) {
+            let x0 = cls[self.nfa(comp).initial as usize];
+            return self.o.concepts.atomic(x0);
+        }
+        let nfa = self.nfa(comp);
+        let cls: Vec<ClassId> = (0..nfa.num_states)
+            .map(|state| {
+                self.fresh_class(Fresh::State {
+                    comp,
+                    filler,
+                    state,
+                })
+            })
+            .collect();
+        self.stats.families += 1;
+        self.stats.state_classes += cls.len();
+        for &(p, l, q) in &nfa.transitions {
+            if self.aux_comp[l as usize] {
+                self.stats.aux_letters += 1;
+            }
+            let xp = self.o.concepts.atomic(cls[p as usize]);
+            let xq = self.o.concepts.atomic(cls[q as usize]);
+            let step = self.o.concepts.all(self.rep(l), xq);
+            self.side.push(Axiom::SubClassOf { sub: xp, sup: step });
+        }
+        for (p, &fin) in nfa.finals.iter().enumerate() {
+            if fin {
+                let xp = self.o.concepts.atomic(cls[p]);
+                self.side.push(Axiom::SubClassOf {
+                    sub: xp,
+                    sup: filler,
+                });
+            }
+        }
+        let x0 = cls[nfa.initial as usize];
+        self.families.insert((comp, filler), cls);
+        self.o.concepts.atomic(x0)
+    }
+
+    /// The `N_R` family for a named non-simple role used in an assertion (M5).
+    fn probe_family(&mut self, role: RoleId) {
+        let marker = self.fresh_class(Fresh::ProbeMarker { role });
+        let mc = self.o.concepts.atomic(marker);
+        let not_m = self.o.concepts.not(mc);
+        let x0 = self.forall_states(self.comp(Role::Named(role)), not_m);
+        let ConceptExpr::Atomic(initial) = *self.o.concepts.get(x0) else {
+            unreachable!("forall_states returns a state class")
+        };
+        self.probes.insert(role, ProbeFamily { marker, initial });
+        self.stats.probe_families += 1;
+    }
+
+    /// A new class after every existing one, recorded with its meaning.
+    fn fresh_class(&mut self, meaning: Fresh) -> ClassId {
+        let k = self.fresh.len();
+        let base = match meaning {
+            Fresh::State {
+                comp,
+                filler,
+                state,
+            } => format!("{FRESH_PREFIX}x{comp}_{}_{state}", filler.index()),
+            Fresh::Exists { comp, filler } => {
+                format!("{FRESH_PREFIX}y{comp}_{}", filler.index())
+            }
+            Fresh::Exact { expr } => format!("{FRESH_PREFIX}z{}", expr.index()),
+            Fresh::ProbeMarker { role } => format!("{FRESH_PREFIX}n{}", role.index()),
+        };
+        let cls = intern_unused(&mut self.o.vocabulary, &base);
+        assert_eq!(
+            cls.index() as usize,
+            self.num_user_classes + k,
+            "#671: fresh classes are appended after the input's"
+        );
+        self.fresh.push(meaning);
+        cls
+    }
+}
+
+/// Intern a class IRI that the vocabulary does not have yet (an input could use the prefix).
+fn intern_unused(v: &mut Vocabulary, base: &str) -> ClassId {
+    if v.class_id(base).is_none() {
+        return v.intern_class(base);
+    }
+    (1u32..)
+        .map(|k| format!("{base}.{k}"))
+        .find(|iri| v.class_id(iri).is_none())
+        .map(|iri| v.intern_class(&iri))
+        .expect("an unused IRI exists")
+}
+
+/// The letters of the transitions `(p, l, q)` with `pick(p, q)`, sorted and deduplicated.
+fn letters(nfa: &Nfa, pick: impl Fn(u32, u32) -> bool) -> Vec<Comp> {
+    let mut ls: Vec<Comp> = nfa
+        .transitions
+        .iter()
+        .filter(|&&(p, _, q)| pick(p, q))
+        .map(|&(_, l, _)| l)
+        .collect();
+    ls.sort_unstable();
+    ls.dedup();
+    ls
+}
+
+/// `Domain(s, C)` (`domain`) or `Range(s, C)` on a letter's role, written on the named
+/// role: `Domain(s'⁻, C)` is `Range(s', C)` and the reverse.
+fn on_letter(r: Role, c: ConceptId, domain: bool) -> Axiom {
+    let named = Role::Named(r.role_id());
+    if domain != r.is_inverse() {
+        Axiom::ObjectPropertyDomain {
+            role: named,
+            domain: c,
+        }
+    } else {
+        Axiom::ObjectPropertyRange {
+            role: named,
+            range: c,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

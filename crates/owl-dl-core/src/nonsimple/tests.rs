@@ -391,7 +391,7 @@ fn all_words(alphabet: &[Comp]) -> Vec<Vec<Comp>> {
 }
 
 #[derive(Clone, Debug)]
-enum RAx {
+pub(crate) enum RAx {
     Sub(u8, bool, u8, bool),
     Inv(u8, u8),
     Equiv(u8, u8),
@@ -401,7 +401,7 @@ enum RAx {
     Chain(Vec<(u8, bool)>, u8),
 }
 
-fn rax(n: u8) -> impl Strategy<Value = RAx> {
+pub(crate) fn rax(n: u8) -> impl Strategy<Value = RAx> {
     let r = 0..n;
     prop_oneof![
         3 => (r.clone(), any::<bool>(), r.clone(), any::<bool>())
@@ -416,7 +416,7 @@ fn rax(n: u8) -> impl Strategy<Value = RAx> {
     ]
 }
 
-fn build_rbox(n: u8, axs: &[RAx]) -> (InternalOntology, Vec<Role>) {
+pub(crate) fn build_rbox(n: u8, axs: &[RAx]) -> (InternalOntology, Vec<Role>) {
     let mut o = InternalOntology::new();
     let ids: Vec<RoleId> = (0..n)
         .map(|i| o.vocabulary.intern_role(&format!("http://ex/#r{i}")))

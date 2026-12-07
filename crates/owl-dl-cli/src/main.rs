@@ -383,6 +383,13 @@ enum Command {
         /// Path to an OWL functional-syntax (.ofn) ontology.
         file: PathBuf,
     },
+    /// Print the role-box analysis of non-simple roles (#671, report only): components, non-simple
+    /// roles, chains, regularity, automaton states, out-of-profile uses, and whether the
+    /// ontology could be encoded or why not.
+    NonsimpleReport {
+        /// Path to an OWL ontology (.ofn/.owl/.owx/.omn — format sniffed).
+        file: PathBuf,
+    },
     /// Explain WHY an entailment holds: print a responsible-axiom set (minimal where guaranteed;
     /// each says whether it is).
     Justify {
@@ -4128,6 +4135,11 @@ fn run() -> Result<()> {
                     s.max_disjunctive_rules_per_trigger
                 );
             }
+        }
+        Command::NonsimpleReport { file } => {
+            let onto = parse_ofn(&file)?;
+            let report = owl_dl_reasoner::nonsimple_report(&onto).context("nonsimple_report")?;
+            println!("{report}");
         }
         Command::ClauseStats { file } => {
             let onto = parse_ofn(&file)?;

@@ -84,6 +84,12 @@ fn expected() -> Vec<FlagRow> {
             true,
         ),
         // ── owl-dl-core ──────────────────────────────────────────────────
+        // #671 PR 1, report only.
+        (
+            "RUSTDL_NONSIMPLE_REPORT",
+            owl_dl_core::nonsimple::report_enabled as fn() -> bool,
+            false,
+        ),
         (
             "RUSTDL_UNIVERSAL_ROLE_FOLD",
             owl_dl_core::top_bottom_roles::fold_enabled as fn() -> bool,
@@ -1062,5 +1068,38 @@ fn lazy_consistency_budgets_are_pinned() {
         assert_eq!(with("0"), 0, "{key}=0");
         assert_eq!(with("250"), 250, "{key}=250");
         assert_eq!(with("soon"), default, "{key} unparsable");
+    }
+}
+
+/// #671 PR 1: the non-simple automaton caps. Per role 64 states, 4,096 in total; garbage falls
+/// back to the default. The PR 1 census leaves the choice of cap to PR 2 (measured at 128 and
+/// 512), so a change edits this row.
+#[test]
+fn nonsimple_state_caps_are_pinned() {
+    let _lock = ENV_MUTEX
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    for (key, default, read) in [
+        (
+            "RUSTDL_NONSIMPLE_MAX_ROLE_STATES",
+            64,
+            owl_dl_core::nonsimple::max_role_states as fn() -> usize,
+        ),
+        (
+            "RUSTDL_NONSIMPLE_MAX_STATES",
+            4_096,
+            owl_dl_core::nonsimple::max_total_states,
+        ),
+    ] {
+        let _restore = EnvGuard::unset(key);
+        assert_eq!(read(), default, "{key} unset");
+        #[allow(unsafe_code)]
+        let with = |v: &str| {
+            // SAFETY: ENV_MUTEX is held; `_restore` puts the prior value back.
+            unsafe { std::env::set_var(key, v) };
+            read()
+        };
+        assert_eq!(with("512"), 512, "{key}=512");
+        assert_eq!(with("many"), default, "{key} unparsable");
     }
 }

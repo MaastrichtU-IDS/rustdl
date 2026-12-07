@@ -5539,6 +5539,11 @@ impl DPrimeSrc {
             return p;
         }
         let mut e = self.cache.build_seeded_engine();
+        // #675: the base runs without the nominal-parent guard and its merge rule. Its
+        // `Sat` certifies nothing, an `Unsat` is sound either way, and the merge rule
+        // keeps individuals live, which made the open-disjunction gate below drop the
+        // base on ABoxes main's D′ used.
+        e.set_nominal_parent_guard(false);
         let base = e.saturate_base(env_u64("RUSTDL_DPRIME_BASE_STEPS", 1_000));
         // A base with an open disjunction on an individual leaves the ABox's case
         // analysis to every probe, which the step budget does not bound in time (each
@@ -16271,6 +16276,7 @@ mod tests {
     }
 
     /// #376: the `consistent` wedge's verdict and the NN-guard counters on `body`.
+    #[allow(unsafe_code)]
     fn nn_guard_run(body: &str) -> (owl_dl_tableau::hyper::HyperResult, u64, u64) {
         let src = format!(
             "Prefix(:=<http://x.org/f#>)\nOntology(<http://x.org/f>\n\
@@ -16281,11 +16287,110 @@ mod tests {
              {body}\n)"
         );
         let internal = parse_internal_lib(&src);
+        // #675's nominal-parent guard refuses these blocks before the NN guard counts
+        // them, so it is off while the engine is built (it reads the flag then).
         let cache = ConsistencyCache::build(&internal);
-        let mut engine = cache.build_seeded_engine();
+        let mut engine = {
+            let _lock = crate::test_env_lock();
+            let key = "RUSTDL_WEDGE_NOMINAL_PARENT_GUARD";
+            let prior = std::env::var_os(key);
+            // SAFETY: under the test env lock; restored before it is released.
+            unsafe { std::env::set_var(key, "0") };
+            let engine = cache.build_seeded_engine();
+            // SAFETY: as above.
+            unsafe {
+                match prior {
+                    Some(v) => std::env::set_var(key, v),
+                    None => std::env::remove_var(key),
+                }
+            }
+            engine
+        };
         let result = engine.decide(HYPER_WEDGE_DEPTH);
         let stats = engine.stats();
         (result, stats.nn_guard_checks, stats.nn_guard_refusals)
+    }
+
+    /// #676 re-review N2: on an `ABox` chain whose `∃` witnesses merge into the next
+    /// individual (a tree node into a nominal, with nothing to prune), the link strip
+    /// must not run: it scans every node, once per merge, and made a 16,000-individual
+    /// chain stall. Counted, so the test does not depend on timing.
+    #[test]
+    fn a_merge_that_prunes_nothing_does_not_scan_for_pruned_links() {
+        use owl_dl_tableau::hyper::HyperResult;
+        let mut src = String::from(
+            "Prefix(:=<http://x.org/f#>)\nOntology(<http://x.org/f>\n\
+             Declaration(Class(:S)) Declaration(Class(:T)) Declaration(ObjectProperty(:r))\n\
+             SubClassOf(:S ObjectSomeValuesFrom(:r :T)) FunctionalObjectProperty(:r)\n",
+        );
+        for k in 0..200 {
+            let _ = std::fmt::Write::write_fmt(
+                &mut src,
+                format_args!("Declaration(NamedIndividual(:i{k})) ClassAssertion(:S :i{k})\n"),
+            );
+            if k + 1 < 200 {
+                let _ = std::fmt::Write::write_fmt(
+                    &mut src,
+                    format_args!("ObjectPropertyAssertion(:r :i{k} :i{})\n", k + 1),
+                );
+            }
+        }
+        src.push(')');
+        let internal = parse_internal_lib(&src);
+        let cache = ConsistencyCache::build(&internal);
+        let mut engine = cache.build_seeded_engine();
+        assert_eq!(engine.decide(HYPER_WEDGE_DEPTH), HyperResult::Sat);
+        let stats = engine.stats();
+        assert_eq!(
+            (stats.pruned_subtrees, stats.strip_scans),
+            (0, 0),
+            "nothing is pruned, so nothing is scanned"
+        );
+    }
+
+    /// #676 residual N2′: on a chain whose every witness merge prunes a child, the strip
+    /// is still one full scan per pruning merge (about 4× main's CPU at 8,000
+    /// individuals, `unknown` at 16,000). Asserts the local strip the residual asks for:
+    /// at most one full scan. Ignored until it lands.
+    #[test]
+    #[ignore = "#676 residual N2': the strip is a full scan per pruning merge"]
+    fn a_pruning_chain_does_not_scan_every_node_per_merge() {
+        use owl_dl_tableau::hyper::HyperResult;
+        let mut src = String::from(
+            "Prefix(:=<http://x.org/f#>)\nOntology(<http://x.org/f>\n\
+             Declaration(Class(:S)) Declaration(Class(:T)) Declaration(Class(:U))\n\
+             Declaration(Class(:Fn)) Declaration(ObjectProperty(:p))\n\
+             Declaration(ObjectProperty(:q))\n\
+             SubClassOf(:S ObjectSomeValuesFrom(:p :T))\n\
+             SubClassOf(:T ObjectSomeValuesFrom(:q :U))\n\
+             SubClassOf(:U ObjectAllValuesFrom(ObjectInverseOf(:q) \
+             ObjectAllValuesFrom(ObjectInverseOf(:p) :Fn)))\n\
+             SubClassOf(:Fn ObjectMaxCardinality(1 :p))\n",
+        );
+        for k in 0..200 {
+            let _ = std::fmt::Write::write_fmt(
+                &mut src,
+                format_args!("Declaration(NamedIndividual(:i{k})) ClassAssertion(:S :i{k})\n"),
+            );
+            if k + 1 < 200 {
+                let _ = std::fmt::Write::write_fmt(
+                    &mut src,
+                    format_args!("ObjectPropertyAssertion(:p :i{k} :i{})\n", k + 1),
+                );
+            }
+        }
+        src.push(')');
+        let internal = parse_internal_lib(&src);
+        let cache = ConsistencyCache::build(&internal);
+        let mut engine = cache.build_seeded_engine();
+        assert_eq!(engine.decide(HYPER_WEDGE_DEPTH), HyperResult::Sat);
+        let stats = engine.stats();
+        assert!(
+            stats.strip_scans <= 1,
+            "{} full scans for {} pruned subtrees",
+            stats.strip_scans,
+            stats.pruned_subtrees
+        );
     }
 
     /// #376: a witness the nominal generated through its own `≥2 r` is not

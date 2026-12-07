@@ -1,0 +1,514 @@
+//! #675 `RUSTDL_WEDGE_NOMINAL_PARENT_GUARD` (default ON): the consistency and classify
+//! wedges' pair blocking refuses a block when either pair's parent (resolved through
+//! merges) carries a nominal; a merge keeps the nominal (or the older of two nominal
+//! nodes); and a blockable node merged into a nominal-carrying node has its subtree
+//! pruned and its `≥` witnesses regenerated.
+//!
+//! The pair condition compares parents by subset. In `core.ofn` the predecessor of
+//! `i3`'s `r0`-witness was blocked by `i3`'s own predecessor (`L(witness) ⊆ L(i3)`), so
+//! the blocked copy never fired `∃r2.{i3}`, the witness never merged into `i3`, and an
+//! inconsistent ABox read consistent. This is the nominal instance of #661; the
+//! general subset case is still open (`nn_parent`, `subset_parent_anon` below).
+//!
+//! Negatives first: every positive is also asserted MISSED with the flag off. The
+//! termination fixtures assert the wedge's own outcome (a trusted `Sat`,
+//! `relies_on_trusted_consistency`), not only the verdict, which the bounded tableau
+//! fall-through would hide: the guard alone stalled the wedge on each of them.
+//!
+//! Every expected answer is HermiT's.
+//!
+//! Run: `cargo test -p owl-dl-reasoner --test wedge_nominal_parent_guard`
+
+#![allow(clippy::unwrap_used)]
+#![allow(clippy::doc_markdown)]
+
+use horned_owl::io::ParserConfiguration;
+use horned_owl::io::ofn::reader::read as read_ofn;
+use horned_owl::model::RcStr;
+use horned_owl::ontology::set::SetOntology;
+use std::io::Cursor;
+
+static ENV_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
+const FLAG: &str = "RUSTDL_WEDGE_NOMINAL_PARENT_GUARD";
+
+struct SetEnvGuard {
+    key: &'static str,
+    prior: Option<std::ffi::OsString>,
+}
+impl SetEnvGuard {
+    #[allow(unsafe_code)]
+    fn set(key: &'static str, value: Option<&str>) -> Self {
+        let prior = std::env::var_os(key);
+        // SAFETY: set_var is unsafe under edition 2024. Serialized via ENV_MUTEX,
+        // restored on Drop.
+        unsafe {
+            match value {
+                Some(v) => std::env::set_var(key, v),
+                None => std::env::remove_var(key),
+            }
+        }
+        Self { key, prior }
+    }
+}
+impl Drop for SetEnvGuard {
+    #[allow(unsafe_code)]
+    fn drop(&mut self) {
+        // SAFETY: see set.
+        unsafe {
+            match &self.prior {
+                Some(v) => std::env::set_var(self.key, v),
+                None => std::env::remove_var(self.key),
+            }
+        }
+    }
+}
+
+fn parse(src: &str) -> SetOntology<RcStr> {
+    let (o, _) = read_ofn(&mut Cursor::new(src), ParserConfiguration::default()).unwrap();
+    o
+}
+
+/// `(consistent, the answer is the consistency wedge's own trusted Sat)`, with the
+/// flag at its default (`on`) or `=0`.
+fn consistency(src: &str, on: bool) -> (bool, bool) {
+    let _lock = ENV_MUTEX
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _flag = SetEnvGuard::set(FLAG, if on { None } else { Some("0") });
+    let (consistent, stats) = owl_dl_reasoner::is_consistent_with_stats(&parse(src)).unwrap();
+    (consistent, stats.relies_on_trusted_consistency)
+}
+
+/// The local names of classify's unsatisfiable classes.
+fn unsat(src: &str, on: bool) -> Vec<String> {
+    let _lock = ENV_MUTEX
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _flag = SetEnvGuard::set(FLAG, if on { None } else { Some("0") });
+    let c = owl_dl_reasoner::classify(&parse(src)).unwrap();
+    let mut v: Vec<String> = c
+        .unsatisfiable_classes()
+        .iter()
+        .map(|u| u.rsplit('/').next().unwrap().to_string())
+        .collect();
+    v.sort();
+    v
+}
+
+/// HermiT: inconsistent. Found with the flag, read consistent without it.
+fn inconsistent_found(name: &str, src: &str) {
+    assert!(
+        !consistency(src, true).0,
+        "{name}: inconsistent with the guard"
+    );
+    assert!(
+        consistency(src, false).0,
+        "{name}: the miss the guard fixes (consistent with the flag off)"
+    );
+}
+
+/// HermiT: consistent, and the wedge itself answers (a trusted `Sat`, no stall).
+fn wedge_sat(name: &str, src: &str) {
+    let (consistent, trusted_wedge_sat) = consistency(src, true);
+    assert!(consistent, "{name}: consistent");
+    assert!(
+        trusted_wedge_sat,
+        "{name}: the consistency wedge must return Sat itself (a stall falls through)"
+    );
+}
+
+/// HermiT: exactly `want` unsatisfiable. Found with the flag, missed without it.
+fn unsat_found(name: &str, src: &str, want: &[&str]) {
+    assert_eq!(
+        unsat(src, true),
+        want,
+        "{name}: unsatisfiable with the guard"
+    );
+    assert!(
+        unsat(src, false).is_empty(),
+        "{name}: the miss the guard fixes (none unsatisfiable with the flag off)"
+    );
+}
+
+// ---------------------------------------------------------------- positives
+
+/// The reduction of #675's file: `i3 : A10`, `A10 ⊑ ≥2 r0.A10`, `A10 ⊑ ∃r2⁻.A6`,
+/// `∃r2.A10 ⊑ ∃r2.{i3}`, functional `r2`, reached through `i1 : ∃r2.A10`.
+#[test]
+fn core_an_inconsistent_abox_is_found() {
+    inconsistent_found("core", include_str!("fixtures/issue675/core.ofn"));
+}
+
+/// #675's own file (fuzz seed 35107).
+#[test]
+fn cons35107_the_reported_file_is_inconsistent() {
+    inconsistent_found("cons35107", include_str!("fixtures/issue675/cons35107.ofn"));
+}
+
+/// Fuzz seed 35273, the second instance.
+#[test]
+fn s35273_is_inconsistent() {
+    inconsistent_found("s35273", include_str!("fixtures/issue675/s35273.ofn"));
+}
+
+/// The `≥2` form of `chain_merge_ctl`, which stalled under a sibling-exempt guard.
+#[test]
+fn stall_mode3_min_is_inconsistent() {
+    inconsistent_found(
+        "stall_mode3_min",
+        include_str!("fixtures/issue675/stall_mode3_min.ofn"),
+    );
+}
+
+/// The blocker's parent merges into the nominal after the block was set: the guard
+/// reads the parent's representative, not the parent.
+#[test]
+fn a_parent_that_merges_into_a_nominal_later_is_seen() {
+    inconsistent_found(
+        "parent_merges_into_nominal",
+        include_str!("fixtures/issue675/parent_merges_into_nominal.ofn"),
+    );
+    inconsistent_found(
+        "parent_merges_into_nominal2",
+        include_str!("fixtures/issue675/parent_merges_into_nominal2.ofn"),
+    );
+}
+
+/// A chain of collapses onto the nominal.
+#[test]
+fn collapse_chain_is_inconsistent() {
+    inconsistent_found(
+        "collapse_chain",
+        include_str!("fixtures/issue675/collapse_chain.ofn"),
+    );
+}
+
+/// Classify: the same collapse inside one class, in a consistent TBox.
+#[test]
+fn classify_finds_the_unsatisfiable_classes() {
+    unsat_found(
+        "c_x2",
+        include_str!("fixtures/issue675/c_x2.ofn"),
+        &["A10", "X"],
+    );
+    unsat_found("c_x1", include_str!("fixtures/issue675/c_x1.ofn"), &["X"]);
+    unsat_found("c_sub", include_str!("fixtures/issue675/c_sub.ofn"), &["X"]);
+    unsat_found(
+        "parent_merges_into_nominal_tbox",
+        include_str!("fixtures/issue675/parent_merges_into_nominal_tbox.ofn"),
+        &["P"],
+    );
+}
+
+/// Classify, fuzz seed 35179: `A12` and `A6` unsatisfiable, missed before.
+#[test]
+fn classify_z35179() {
+    unsat_found(
+        "z35179",
+        include_str!("fixtures/issue675/z35179.ofn"),
+        &["A12", "A6"],
+    );
+}
+
+// ---------------------------------------------------------------- controls
+
+/// `≥1` where `core` has `≥2`: consistent, and the wedge still says so itself.
+#[test]
+fn v_sat_stays_consistent() {
+    wedge_sat("v_sat", include_str!("fixtures/issue675/v_sat.ofn"));
+}
+
+#[test]
+fn the_merge_controls_stay_consistent() {
+    wedge_sat(
+        "parent_merges_into_nominal_ctl",
+        include_str!("fixtures/issue675/parent_merges_into_nominal_ctl.ofn"),
+    );
+    wedge_sat(
+        "nn_parent_ctl",
+        include_str!("fixtures/issue675/nn_parent_ctl.ofn"),
+    );
+}
+
+// ---------------------------------------------------------------- termination
+
+/// The guard alone stalled the consistency wedge on each of these: a nominal's
+/// representative moved down to every fresh `{a}` copy, so no pair under it could
+/// block. The merge rule keeps the nominal and prunes the merged node's subtree.
+#[test]
+fn nominal_cycles_terminate_in_the_wedge() {
+    wedge_sat("nomcycle1", include_str!("fixtures/issue675/nomcycle1.ofn"));
+    wedge_sat("nomcycle2", include_str!("fixtures/issue675/nomcycle2.ofn"));
+}
+
+#[test]
+fn chain_merge_ctl_terminates_in_the_wedge() {
+    wedge_sat(
+        "chain_merge_ctl",
+        include_str!("fixtures/issue675/chain_merge_ctl.ofn"),
+    );
+}
+
+/// The three fuzz seeds that stalled under the guard alone.
+#[test]
+fn the_fuzz_stalls_terminate_in_the_wedge() {
+    wedge_sat(
+        "term_z35030",
+        include_str!("fixtures/issue675/term_z35030.ofn"),
+    );
+    wedge_sat(
+        "term_z35238",
+        include_str!("fixtures/issue675/term_z35238.ofn"),
+    );
+    wedge_sat(
+        "term_z35343",
+        include_str!("fixtures/issue675/term_z35343.ofn"),
+    );
+}
+
+// ---------------------------------------------------------------- open (#661)
+
+/// #661 sentinel: the collapse target is `i3`'s unique functional successor, which
+/// carries no nominal, so the parent condition's subset still passes. HermiT:
+/// inconsistent. Starts passing when #661's equality parent condition lands.
+#[test]
+#[ignore = "#661: the subset parent condition without a nominal parent"]
+fn nn_parent_sentinel_661() {
+    assert!(!consistency(include_str!("fixtures/issue675/nn_parent.ofn"), true).0);
+}
+
+/// #661 sentinel (from the #672 re-review): the same subset parent condition with no
+/// nominal parent, through an ABox. HermiT: inconsistent.
+#[test]
+#[ignore = "#661: the subset parent condition, ABox form (na2_abox)"]
+fn na2_abox_sentinel_661() {
+    assert!(!consistency(include_str!("fixtures/issue675/na2_abox.ofn"), true).0);
+}
+
+/// #661 sentinel: anonymous parents. HermiT: inconsistent.
+#[test]
+#[ignore = "#661: the subset parent condition with anonymous parents"]
+fn subset_parent_anon_sentinel_661() {
+    assert!(
+        !consistency(
+            include_str!("fixtures/issue675/subset_parent_anon.ofn"),
+            true
+        )
+        .0
+    );
+}
+
+// ------------------------------------------------- Fable's PR review (#676)
+
+/// Whether classify entails `sub ⊑ sup` (local names, `http://ex.org/`).
+fn subsumes(src: &str, sub: &str, sup: &str) -> bool {
+    let _lock = ENV_MUTEX
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let c = owl_dl_reasoner::classify(&parse(src)).unwrap();
+    c.is_subclass(
+        &format!("http://ex.org/{sub}"),
+        &format!("http://ex.org/{sup}"),
+    )
+}
+
+/// F1: a regenerated witness used to merge into a pruned node, which never
+/// generates, and `consistent` read an inconsistent ABox consistent (main is right).
+/// Pruned nodes are now unreachable and never survive a merge.
+#[test]
+fn f1_a_witness_never_merges_into_a_pruned_node() {
+    for (name, src) in [
+        (
+            "F1_min",
+            include_str!("fixtures/issue675/F1_false_consistent_min.ofn"),
+        ),
+        (
+            "F1_delayed",
+            include_str!("fixtures/issue675/F1_false_consistent_delayed.ofn"),
+        ),
+        (
+            "F1_qualified",
+            include_str!("fixtures/issue675/F1_false_consistent_qualified.ofn"),
+        ),
+    ] {
+        assert!(!consistency(src, true).0, "{name}: inconsistent (HermiT)");
+    }
+}
+
+/// F2: a nominal-carrying tree node was pruned and stayed its nominal's
+/// representative, and classify missed what main finds. The prune now stops at
+/// nominal-carrying nodes.
+#[test]
+fn f2_a_nominal_node_is_never_pruned() {
+    let src = include_str!("fixtures/issue675/F2_classify_pruned_nominal.ofn");
+    assert_eq!(unsat(src, true), ["Bad", "S"], "F2_pruned_nominal");
+    let t1066 = include_str!("fixtures/issue675/F2_classify_fuzz_t1066.ofn");
+    assert!(subsumes(t1066, "A0", "A5"), "F2_t1066: A0 ⊑ A5 (HermiT)");
+}
+
+/// F3: an NN-rule merge never pruned (the merged node carries the nominal), so the
+/// consistency wedge stalled. The prune is now decided from the merged node being a
+/// tree node.
+#[test]
+fn f3_nn_rule_merges_prune_and_terminate() {
+    wedge_sat("F3_min", include_str!("fixtures/issue675/F3_stall_min.ofn"));
+    wedge_sat(
+        "F3_t1485",
+        include_str!("fixtures/issue675/F3_stall_t1485.ofn"),
+    );
+    wedge_sat(
+        "F3_n5095",
+        include_str!("fixtures/issue675/F3_stall_n5095.ofn"),
+    );
+    wedge_sat(
+        "F3_a800700",
+        include_str!("fixtures/issue675/F3_stall_a800700.ofn"),
+    );
+    // HermiT: inconsistent (main reads it consistent).
+    assert!(
+        !consistency(
+            include_str!("fixtures/issue675/F3_stall_n6452_inconsistent.ofn"),
+            true
+        )
+        .0,
+        "F3_n6452: inconsistent"
+    );
+}
+
+/// F4: the merge rule kept individuals live, and D′'s open-disjunction gate then
+/// dropped the base on ABoxes main's D′ used. D′'s base runs without the guard.
+#[test]
+fn f4_dprime_keeps_its_base() {
+    let min = include_str!("fixtures/issue675/F4_dprime_gate_min.ofn");
+    assert!(
+        subsumes(min, "A2", "A1"),
+        "F4_min: A2 ⊑ A1 (HermiT, found by D′)"
+    );
+    let a = include_str!("fixtures/issue675/F4_dprime_gate_a800143.ofn");
+    for (sub, sup) in [("A10", "A0"), ("A10", "A3"), ("A4", "A1"), ("A4", "A11")] {
+        assert!(subsumes(a, sub, sup), "F4_a800143: {sub} ⊑ {sup} (HermiT)");
+    }
+}
+
+/// B2 pin: without the nominal-parent refusals in `witness_still_blocks`, a debug
+/// build panics on the #613 shadow assert (the cache disagrees with the scan) while
+/// classifying this nominal-free TBox (Fable's T_b2_pin_30046).
+#[test]
+fn b2_the_witness_re_check_applies_the_guard() {
+    let src = include_str!("fixtures/issue675/T_b2_pin_30046.ofn");
+    let _ = unsat(src, true);
+}
+
+/// Found by the review, wrong on main as well: HermiT says inconsistent.
+#[test]
+fn r_n5827_is_inconsistent() {
+    assert!(
+        !consistency(
+            include_str!("fixtures/issue675/R_preexisting_n5827_min.ofn"),
+            true
+        )
+        .0
+    );
+}
+
+/// The latent live-to-pruned route (41 links at a trusted Sat before): consistent,
+/// and the wedge answers itself.
+#[test]
+fn latent_live_to_pruned_n40244_stays_a_wedge_sat() {
+    wedge_sat(
+        "L_n40244",
+        include_str!("fixtures/issue675/L_latent_live_to_pruned_n40244.ofn"),
+    );
+}
+
+// ------------------------------------------------- re-review (#676, N1)
+
+/// N1: a node whose `≥n` witnesses the prune took kept its fire-once mark and never
+/// regenerated them; `consistent` read these inconsistent ABoxes consistent (main is
+/// right). A node that loses a link to the prune loses its `≥`-done marks, so its `≥n`
+/// fires again, and a pruned node's marks are not inherited.
+#[test]
+fn n1_a_pruned_witness_is_regenerated() {
+    for (name, src) in [
+        (
+            "N1_nn_route",
+            include_str!("fixtures/issue675/N1_stale_atleast_false_consistent.ofn"),
+        ),
+        (
+            "N1_min3",
+            include_str!("fixtures/issue675/N1_stale_atleast_min3.ofn"),
+        ),
+        (
+            "N1_le_route",
+            include_str!("fixtures/issue675/N1_stale_atleast_le_route.ofn"),
+        ),
+    ] {
+        assert!(!consistency(src, true).0, "{name}: inconsistent (HermiT)");
+    }
+}
+
+/// N1, TBox only: classify missed `S` (HermiT: G, M, P, S, Y unsatisfiable).
+#[test]
+fn n1_classify_finds_the_unsatisfiable_classes() {
+    assert_eq!(
+        unsat(
+            include_str!("fixtures/issue675/N1_stale_atleast_classify_miss.ofn"),
+            true
+        ),
+        ["G", "M", "P", "S", "Y"]
+    );
+}
+
+/// N1's control: an `∃` where the files above have `≥2` was answered correctly
+/// throughout (no fire-once mark).
+#[test]
+fn n1_control_exists_ok() {
+    assert!(
+        !consistency(
+            include_str!("fixtures/issue675/N1_control_exists_ok.ofn"),
+            true
+        )
+        .0
+    );
+}
+
+/// N1b: a witness merged into a subtree node that is pruned later. Main is wrong
+/// here too (through #675 itself); HermiT: inconsistent.
+#[test]
+fn n1b_a_witness_merged_into_a_pruned_node() {
+    assert!(
+        !consistency(
+            include_str!("fixtures/issue675/N1b_witness_merged_into_pruned_both_wrong.ofn"),
+            true
+        )
+        .0
+    );
+}
+
+// ------------------------------------------- known residuals (sound, signalled)
+//
+// Recorded from the #676 review rounds; see
+// `docs/known-limitations/wedge-nominal-parent-guard-residuals.md`. Each asserts main's
+// behaviour and is ignored until the residual is fixed.
+
+// S1 (fuzz seed k900183, `fixtures/issue675/S1_k900183_new_stall_unknown.ofn`) has no
+// test: it reproduces only on a release build's `rustdl consistent` (`unknown`). A debug
+// build, and the library's consistency calls, reach the tableau fall-through and answer
+// `true` on both arms, so no test here can tell the arms apart.
+
+/// S2: an `∃` generation, a merge into the nominal and a prune repeat until the
+/// deadline, so classify sets `consistency_undetermined` and times out pairs. Main
+/// leaves the file at once with both signals clear (HermiT: consistent).
+#[test]
+#[ignore = "#676 residual S2: a prune-and-regenerate cycle runs to the deadline"]
+fn s2_prune_regenerate_cycle_ends() {
+    let src = include_str!("fixtures/issue675/S2_prune_regenerate_cycle_min.ofn");
+    let _lock = ENV_MUTEX
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let stats = owl_dl_reasoner::classify(&parse(src)).unwrap().stats();
+    assert!(
+        !stats.consistency_undetermined && stats.timed_out_pairs == 0,
+        "S2: classify is decided and nothing is cut: {stats:?}"
+    );
+}

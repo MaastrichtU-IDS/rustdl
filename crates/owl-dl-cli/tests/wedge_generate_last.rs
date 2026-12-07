@@ -156,6 +156,8 @@ fn flag_off_restores_the_old_order() {
         &[
             ("RUSTDL_WEDGE_GENERATE_LAST", "0"),
             ("RUSTDL_CONSISTENCY_FALLBACK_MS", "500"),
+            // #675's NN-path prune settles the old order too; off, to keep pinning #465.
+            ("RUSTDL_WEDGE_NOMINAL_PARENT_GUARD", "0"),
         ],
     );
     assert_eq!(r.json["consistent"], true, "{}", r.stderr);

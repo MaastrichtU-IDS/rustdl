@@ -8485,6 +8485,26 @@ pub fn wedge_nominal_block_guard_enabled() -> bool {
     std::env::var_os("RUSTDL_WEDGE_NOMINAL_BLOCK_GUARD").is_none_or(|v| v != "0")
 }
 
+/// #675 `RUSTDL_WEDGE_NOMINAL_PARENT_GUARD` (default ON, `=0` reverts): the wedge's pair
+/// blocking refuses a block when either pair's parent (resolved through merges) carries
+/// a nominal. The pair condition compares parents by subset, so a parent that is a
+/// nominal (`{i3}` plus whatever it holds) let a node block a copy whose own parent was
+/// not that individual, and the copy never replayed what its subtree did to it (#675:
+/// `∃r2.{i3}` on `i3`'s predecessor merged a functional successor into `i3`; the blocked
+/// copy's did not, and an inconsistent `ABox` read consistent). The nominal instance of
+/// #661; the general subset case is still open.
+///
+/// The guard alone does not terminate: the wedge kept a merged node's subtree and let
+/// the younger node survive, so a nominal's representative moved down to each fresh
+/// `{a}` copy and no pair under it could block again. Under the same flag a merge now
+/// keeps the nominal (or the older of two nominal nodes), and a blockable node merged
+/// into a nominal-carrying one has its subtree pruned and its `≥` witnesses regenerated
+/// (the hypertableau merge rule). Merged-away and pruned nodes never block.
+#[must_use]
+pub fn wedge_nominal_parent_guard_enabled() -> bool {
+    std::env::var_os("RUSTDL_WEDGE_NOMINAL_PARENT_GUARD").is_none_or(|v| v != "0")
+}
+
 /// #376 `RUSTDL_WEDGE_NN_GUARD` (default ON, `=0` reverts): in the wedge's pair
 /// blocking, a would-be blocker that stands for an individual's `≤`-witness is
 /// refused. A blocked copy of it would add one more witness to that individual,

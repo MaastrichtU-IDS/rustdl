@@ -126,6 +126,9 @@ fn controls_stay_consistent() {
 fn flag_off_restores_the_old_answer() {
     let _l = lock();
     let _off = SetEnvGuard::set("RUSTDL_WEDGE_NOMINAL_BLOCK_GUARD", "0");
+    // #675's nominal-parent guard refuses the same blocks, so it is off here to
+    // isolate this flag.
+    let _o675 = SetEnvGuard::set("RUSTDL_WEDGE_NOMINAL_PARENT_GUARD", "0");
     assert!(consistent(I361), "flag off: the #361 miss");
 }
 
@@ -273,6 +276,9 @@ fn inverse_functional_bound_reaches_the_cascade_535() {
 fn issue_376_flag_off_restores_the_old_answer() {
     let _l = lock();
     let _off = SetEnvGuard::set("RUSTDL_WEDGE_NN_GUARD", "0");
+    // #675's nominal-parent guard refuses the same blocks, so it is off here to
+    // isolate this flag.
+    let _o675 = SetEnvGuard::set("RUSTDL_WEDGE_NOMINAL_PARENT_GUARD", "0");
     assert!(consistent(
         "SubClassOf(:A ObjectSomeValuesFrom(ObjectInverseOf(:s) ObjectOneOf(:a)))\n\
          FunctionalObjectProperty(:s)\n\
@@ -281,14 +287,26 @@ fn issue_376_flag_off_restores_the_old_answer() {
     ));
 }
 
-/// KNOWN LIMITATION: the #376 fix needs the #137 re-seed net. With
+/// Formerly a KNOWN LIMITATION: the #376 fix needs the #137 re-seed net. With
 /// `RUSTDL_RESEED_VERIFY=0` a block that fired before its blocker became counted
-/// is never revisited (the net is what re-checks blocks and re-fires the skips),
-/// so the ABox forms read consistent again. FLIP if an unblock trigger lands.
+/// is never revisited, so the ABox form read consistent. #675 flipped it: its
+/// nominal-parent guard refuses that block in the first place (the witness's parent
+/// is the nominal `a`), so the form is inconsistent without the net too. The old
+/// limitation is still pinned with #675's guard off.
 #[test]
-fn known_reseed_net_off_loses_the_fix() {
+fn reseed_net_off_is_covered_by_the_675_guard() {
     let _l = lock();
     let _off = SetEnvGuard::set("RUSTDL_RESEED_VERIFY", "0");
+    assert!(
+        !consistent(
+            "SubClassOf(:A ObjectSomeValuesFrom(ObjectInverseOf(:s) ObjectOneOf(:a)))\n\
+             FunctionalObjectProperty(:s)\n\
+             SubClassOf(:Q ObjectMinCardinality(2 :r :A))\n\
+             ClassAssertion(:Q :d)"
+        ),
+        "#675: inconsistent without the re-seed net"
+    );
+    let _o675 = SetEnvGuard::set("RUSTDL_WEDGE_NOMINAL_PARENT_GUARD", "0");
     assert!(
         consistent(
             "SubClassOf(:A ObjectSomeValuesFrom(ObjectInverseOf(:s) ObjectOneOf(:a)))\n\

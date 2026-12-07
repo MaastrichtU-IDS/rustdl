@@ -16163,7 +16163,7 @@ mod tests {
         (result, stats.nn_guard_checks, stats.nn_guard_refusals)
     }
 
-    /// #676 re-review N2: on an ABox chain whose `∃` witnesses merge into the next
+    /// #676 re-review N2: on an `ABox` chain whose `∃` witnesses merge into the next
     /// individual (a tree node into a nominal, with nothing to prune), the link strip
     /// must not run: it scans every node, once per merge, and made a 16,000-individual
     /// chain stall. Counted, so the test does not depend on timing.

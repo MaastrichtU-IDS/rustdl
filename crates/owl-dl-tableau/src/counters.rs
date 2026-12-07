@@ -52,9 +52,9 @@ pub(crate) struct RuleCounters {
     pub(crate) merge_exact_p4: Cell<u64>,
     pub(crate) merge_exact_p4_narrower: Cell<u64>,
     pub(crate) is_blocked_true: Cell<u64>,
-    /// #664 (Fable review of #672): blocking or suspension refused because the node
-    /// holds an edge to a nominal node (`nominal_edge_guarded`).
-    pub(crate) nominal_edge_guard_refusals: Cell<u64>,
+    /// #664 (Fable's reviews of #672): a nominal's `∃`/`≥` skipped a blocked neighbour
+    /// as its witness (`blocked_witness`, the safe-neighbour condition).
+    pub(crate) unsafe_nominal_witness_skips: Cell<u64>,
     /// #473: `apply_exists` / `apply_min` waits on an open nominal disjunction.
     pub(crate) nominal_disjunction_waits: Cell<u64>,
     /// #474: nominal-assignment merges, and how many of them pruned a subtree first.
@@ -168,8 +168,8 @@ impl RuleCounters {
             ),
             ("is_blocked_true", self.is_blocked_true.get()),
             (
-                "nominal_edge_guard_refusals",
-                self.nominal_edge_guard_refusals.get(),
+                "unsafe_nominal_witness_skips",
+                self.unsafe_nominal_witness_skips.get(),
             ),
             (
                 "nominal_disjunction_waits",

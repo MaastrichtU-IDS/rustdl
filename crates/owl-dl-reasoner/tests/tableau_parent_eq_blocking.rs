@@ -213,6 +213,12 @@ macro_rules! fixture {
 ///   which is `¬C`). Main refutes `Q`; step A read it satisfiable.
 /// - `nc1`, `nc2`: the same through a directly blocked node (wrong on main's `sat`
 ///   too: siblings block each other only under anywhere blocking).
+/// - `nkm3`, `nkm4`: a suspended node sits between the blocked node and the nominal's
+///   witness, whose requirements lean on it (introduced by step A). `na2`, `na3`,
+///   `nmm3`, `nmy3`: the blocked node is the witness's parent (wrong on main's `sat`).
+///   A nominal's `∃`/`≥` no longer counts a blocked neighbour (the safe-neighbour rule).
+/// - `ne2m1`, `nc1m1`, `na2m1`: `ne2`, `nc1`, `na2` with the nominal's `∃s⁻.X` as
+///   `≥ 1 s⁻.X`, which stays a `Min` and goes through `apply_min`.
 const V5_CASES: &[(&str, bool, &str)] = &[
     ("ml1", true, fixture!("ml1")),
     ("ml1_ctl", false, fixture!("ml1_ctl")),
@@ -234,6 +240,24 @@ const V5_CASES: &[(&str, bool, &str)] = &[
     ("nc1_ctl", false, fixture!("nc1_ctl")),
     ("nc2", true, fixture!("nc2")),
     ("nc2_ctl", false, fixture!("nc2_ctl")),
+    ("nkm3", true, fixture!("nkm3")),
+    ("nkm3_ctl", false, fixture!("nkm3_ctl")),
+    ("nkm4", true, fixture!("nkm4")),
+    ("nkm4_ctl", false, fixture!("nkm4_ctl")),
+    ("na2", true, fixture!("na2")),
+    ("na2_ctl", false, fixture!("na2_ctl")),
+    ("na3", true, fixture!("na3")),
+    ("na3_ctl", false, fixture!("na3_ctl")),
+    ("nmm3", true, fixture!("nmm3")),
+    ("nmm3_ctl", false, fixture!("nmm3_ctl")),
+    ("nmy3", true, fixture!("nmy3")),
+    ("nmy3_ctl", false, fixture!("nmy3_ctl")),
+    ("ne2m1", true, fixture!("ne2m1")),
+    ("ne2m1_ctl", false, fixture!("ne2m1_ctl")),
+    ("nc1m1", true, fixture!("nc1m1")),
+    ("nc1m1_ctl", false, fixture!("nc1m1_ctl")),
+    ("na2m1", true, fixture!("na2m1")),
+    ("na2m1_ctl", false, fixture!("na2m1_ctl")),
 ];
 
 #[test]

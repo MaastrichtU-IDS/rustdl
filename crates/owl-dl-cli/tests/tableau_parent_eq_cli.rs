@@ -271,16 +271,20 @@ fn late_requirements_and_indirect_inverses_in_every_mode() {
     }
 }
 
-/// #664 (Fable's review of #672 step A): a node holding an edge to a nominal is never
-/// blocked or suspended in the regime. `ne2`, `ne3`: a suspended node was the only
-/// witness of the nominal's `∃s⁻.F` and never expanded `F` (step A: `sat`; main and
-/// `HermiT`: unsat). `nc1`, `nc2`: the same through a directly blocked node (`sat` on
-/// main too). With the wedge off, `subclass` and `classify` went through the same
-/// blocking; `nc1_w` adds `W ⊑ ∃t.Q ⊔ M`, so `W ⊑ M` (`HermiT`) needs `Q` refuted.
+/// #664 (Fable's reviews of #672): in the regime a nominal's `∃`/`≥` does not count a
+/// blocked neighbour as its witness (the SHOIQ safe-neighbour rule). `ne2`, `ne3`: a
+/// suspended node was the only witness of the nominal's `∃s⁻.F` and never expanded `F`
+/// (step A: `sat`; main and `HermiT`: unsat). `nc1`, `nc2`: the same through a directly
+/// blocked node (`sat` on main too). `nkm3`, `nkm4`: a suspended node between the
+/// blocked node and the witness (step A and the nominal-edge guard: `sat`). `na2`,
+/// `na3`, `nmm3`, `nmy3`: the blocked node is the witness's parent (`sat` on main too).
+/// `ne2m1`, `nc1m1`, `na2m1`: the same through the nominal's `≥ 1`, a `Min`.
+/// With the wedge off, `subclass` and `classify` went through the same blocking;
+/// `nc1_w` adds `W ⊑ ∃t.Q ⊔ M`, so `W ⊑ M` (`HermiT`) needs `Q` refuted.
 /// `classify` gets a 10 s pair budget: in debug the default cut `ne2`'s pair
 /// (`incomplete: true`, `Q` unlisted).
 #[test]
-fn a_node_with_a_nominal_edge_is_never_blocked_in_every_mode() {
+fn a_nominal_never_counts_a_blocked_witness_in_every_mode() {
     for (name, want) in [
         ("ne2", "unsat"),
         ("ne2_ctl", "sat"),
@@ -290,6 +294,24 @@ fn a_node_with_a_nominal_edge_is_never_blocked_in_every_mode() {
         ("nc1_ctl", "sat"),
         ("nc2", "unsat"),
         ("nc2_ctl", "sat"),
+        ("nkm3", "unsat"),
+        ("nkm3_ctl", "sat"),
+        ("nkm4", "unsat"),
+        ("nkm4_ctl", "sat"),
+        ("na2", "unsat"),
+        ("na2_ctl", "sat"),
+        ("na3", "unsat"),
+        ("na3_ctl", "sat"),
+        ("nmm3", "unsat"),
+        ("nmm3_ctl", "sat"),
+        ("nmy3", "unsat"),
+        ("nmy3_ctl", "sat"),
+        ("ne2m1", "unsat"),
+        ("ne2m1_ctl", "sat"),
+        ("nc1m1", "unsat"),
+        ("nc1m1_ctl", "sat"),
+        ("na2m1", "unsat"),
+        ("na2m1_ctl", "sat"),
     ] {
         for env in [
             &[][..],
@@ -352,6 +374,48 @@ fn a_node_with_a_nominal_edge_is_never_blocked_in_every_mode() {
         .iter()
         .any(|r| r[0] == "http://ex/#W" && r[1] == "http://ex/#M");
     assert!(w_m, "nc1_w: W ⊑ M with the wedge off: {out}");
+}
+
+/// #664 (Fable's re-review of #672): every node of a cycle holds an edge to a nominal
+/// and can only be blocked once a later label has reached its parent. The nominal-edge
+/// guard of the previous round never blocked such a node (`NoVerdict` where main
+/// answers in 0.03 s, and wedge-off `classify` lost its rows); the safe-neighbour rule
+/// blocks it and lets the nominal build its own witness. `HermiT`: `C` satisfiable in
+/// both, `C ⊑ P2` in both.
+#[test]
+fn a_nominal_edge_on_every_cycle_node_still_terminates() {
+    for name in ["term1", "term2"] {
+        for env in [
+            &[][..],
+            &[ANCESTOR][..],
+            &[WEDGE_OFF][..],
+            &[ANCESTOR, WEDGE_OFF][..],
+        ] {
+            let (code, out, err) = run_bounded(&["sat", &fixture(name), "http://ex/#C"], env, 60);
+            assert_eq!(code, Some(0), "{name} {env:?}: {err}");
+            assert_eq!(out, "sat", "{name} {env:?}");
+        }
+        let (code, out, err) = run_bounded(
+            &[
+                "classify",
+                "--json",
+                "--pair-timeout-ms",
+                "10000",
+                &fixture(name),
+            ],
+            &[WEDGE_OFF],
+            120,
+        );
+        assert_eq!(code, Some(0), "{name} classify: {err}");
+        let v: serde_json::Value = serde_json::from_str(&out).expect("classify --json");
+        assert_eq!(v["incomplete"], false, "{name}: classify, wedge off: {out}");
+        let c_p2 = v["direct_subsumptions"]
+            .as_array()
+            .expect("direct_subsumptions")
+            .iter()
+            .any(|r| r[0] == "http://ex/#C" && r[1] == "http://ex/#P2");
+        assert!(c_p2, "{name}: C ⊑ P2 with the wedge off: {out}");
+    }
 }
 
 /// #664 v5: the regime gate, through its report-only line. In: some inverse reading and

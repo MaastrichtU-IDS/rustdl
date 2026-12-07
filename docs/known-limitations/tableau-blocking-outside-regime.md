@@ -20,10 +20,11 @@ satisfiable once the ontology also declares an unrelated chain or transitive rol
 | `inv1` + the same axiom | **`sat`** | unsat |
 | `nc1` + the same axiom (a directly blocked node holds a nominal's only `∃` witness edge) | **`sat`** (main too) | unsat |
 
-In the regime a node holding an edge to a nominal is neither blocked nor suspended (`nc1`, `ne2`,
-Fable's review of #672); outside it that guard is off, so `nc1`'s shape keeps main's wrong `sat`
-(`sat` blocks anywhere on main too). `ne2`'s needs a suspended node, and nothing is suspended outside
-the regime.
+In the regime a nominal's `∃`/`≥` does not count a blocked neighbour as its witness unless the
+nominal is that neighbour's tree parent (the SHOIQ safe-neighbour condition; `nc1`, `ne2`, `nkm3`,
+`na2`, Fable's reviews of #672). Outside the regime the rule is off, so `nc1`'s shape keeps main's
+wrong `sat` (`sat` blocks anywhere on main too). `ne2`'s and `nkm3`'s need a suspended node, and
+nothing is suspended outside the regime.
 
 No field reports it: the answer comes with `incomplete: false`, nothing dropped, and the
 per-pair surfaces say nothing. `classify` trusts the wedge's `Sat` on these shapes (#661), so

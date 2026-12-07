@@ -1719,9 +1719,9 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
     ///    reading): the parents also agree on `Rel(E)`, the concepts the restrictions
     ///    and role rules reading the parent edge test; `y` is also blocked when it sits
     ///    under a directly blocked ancestor (indirect blocking); such a suspended
-    ///    `x'` is no blocker; and a `y` holding a non-parent edge to a nominal node is
-    ///    neither blocked nor suspended (the blocker's copy has no edge to that nominal,
-    ///    which may count `y` as its `∃` witness: `ne2`, `nc1`).
+    ///    `x'` is no blocker; and a nominal's `∃`/`≥` does not count a blocked neighbour
+    ///    it is not the tree parent of as a witness (the blocker's copy has no edge to
+    ///    that nominal: `ne2`, `nc1`, `nkm3`, `na2`; [`Self::blocked_witness`]).
     ///    `RUSTDL_TABLEAU_PARENT_EQ_BLOCK=0` restores (3)–(4) with the subset only.
     ///
     /// Roots and orphan nodes always answer `false`. Naive subset
@@ -1985,33 +1985,57 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
     /// #664: whether a node is a nominal or `nn`-guarded one, which blocking never
     /// touches (the guards in the direct checks). The indirect walk stops there.
     fn block_guarded(&self, n: NodeId) -> bool {
-        (self.nominal_block_guard && self.node_is_nominal(n))
-            || self.nn_guarded(n)
-            || self.nominal_edge_guarded(n)
+        (self.nominal_block_guard && self.node_is_nominal(n)) || self.nn_guarded(n)
     }
 
-    /// #664 (Fable review of #672, `ne2`, `nc1`): in the regime, a node holding an
-    /// edge other than its parent edge to a nominal node is neither blocked nor
-    /// suspended. Blocking replaces the node's subtree with a copy of the blocker's,
-    /// and the copy has no edge to that nominal, so the nominal loses a neighbour its
-    /// `∃`/`≥` may count as the witness (`ne2`: a suspended node was a nominal's only
-    /// `∃s⁻.F` witness and never expanded `F`; `nc1`: the same through a directly
-    /// blocked node). `nn_guarded` covers only the nominal's `≤`. The guard only
-    /// refuses, like `nn_guarded`, so the memo treats it the same way.
-    fn nominal_edge_guarded(&self, n: NodeId) -> bool {
-        if !self.blocking_regime() || self.pool.nominal_ids().is_empty() {
+    /// #664 (Fable's reviews of #672): whether `node`'s `∃`/`≥` must not count a blocked
+    /// neighbour as a witness, the SHOIQ "safe neighbour" condition. In the regime a
+    /// nominal node may hold an edge to a node that is later directly blocked or suspended
+    /// (`ne2`, `nc1`, and one level up `nkm3`, `na2`). Blocking replaces that node's
+    /// subtree, its edges to nominals included, with the blocker's copy, so the nominal
+    /// cannot rely on it and builds its own witness, which is always sound. A nominal's
+    /// tree child is exempt: the copy hangs under the same nominal. Outside the regime
+    /// nothing is suspended and the historical conditions run unchanged.
+    pub(crate) fn needs_safe_witness(&self, node: NodeId) -> bool {
+        self.blocking_regime() && self.node_is_nominal(node)
+    }
+
+    /// #664: `w`, a neighbour of the nominal node `node`, is no witness for it: it is
+    /// blocked (directly or indirectly) and `node` is not its tree parent. Call only where
+    /// [`Self::needs_safe_witness`] holds.
+    pub(crate) fn blocked_witness(&self, node: NodeId, w: NodeId) -> bool {
+        let Some(w) = self.live_neighbour(w) else {
+            return true;
+        };
+        let parent = self
+            .graph
+            .node(w)
+            .parent()
+            .and_then(|p| self.live_neighbour(p));
+        let skip = w != node && parent != Some(node) && self.is_blocked(w);
+        if skip {
+            crate::bump_counter!(self, unsafe_nominal_witness_skips);
+        }
+        skip
+    }
+
+    /// #664: whether `w`, a witness `node`'s `∃`/`≥` counts, can later be skipped by
+    /// [`Self::blocked_witness`] without `node` being touched: any node but `node`, its
+    /// tree children (always counted) and roots (never blocked). While one can, `node` is
+    /// revisited before a `Sat` leaf. The other cases change only through a merge, which
+    /// re-points `node`'s edges (dirtying it) or, when `node` itself is merged away,
+    /// dirties the target, which re-reads its own witnesses. Registering every nominal
+    /// on every pass instead cost 1.7x step A on ORE 13954.
+    pub(crate) fn witness_may_become_blocked(&self, node: NodeId, w: NodeId) -> bool {
+        let Some(w) = self.live_neighbour(w) else {
             return false;
-        }
-        let node = self.graph.node(n);
-        let parent = node.parent().and_then(|p| self.live_neighbour(p));
-        let guarded = node.neighbours().any(|(_, w)| {
-            self.live_neighbour(w)
-                .is_some_and(|w| w != n && Some(w) != parent && self.node_is_nominal(w))
-        });
-        if guarded {
-            crate::bump_counter!(self, nominal_edge_guard_refusals);
-        }
-        guarded
+        };
+        let parent = self
+            .graph
+            .node(w)
+            .parent()
+            .and_then(|p| self.live_neighbour(p));
+        w != node && parent.is_some() && parent != Some(node)
     }
 
     /// #664: bring the memo up to the trail's generation. `possible` is recomputed.
@@ -2021,8 +2045,8 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
     /// verdicts below the smallest node index touched since the last refresh still
     /// hold, and only those at or above it are dropped. Without that a chain 2,000
     /// deep whose parents all agree on `Rel` re-walked the chain at every generation
-    /// (33 s; main 0.32 s). With a nominal on the trail the guards (`nn_guarded` and
-    /// `nominal_edge_guarded`, which read nominal neighbours of any index) can change at any
+    /// (33 s; main 0.32 s). With a nominal on the trail the guards (`nn_guarded`, which
+    /// reads nominal neighbours and guarded children of any index) can change at any
     /// generation; a guard only refuses, so a "no" no refusal shaped still holds and
     /// every other entry is dropped. A re-parented node drops everything (its parent
     /// need not precede it; sticky for the trail's life).
@@ -2260,7 +2284,6 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
                             let refused = (self.nominal_block_guard
                                 && self.node_is_nominal(x_prime_id))
                                 || self.nn_guarded(y)
-                                || self.nominal_edge_guarded(y)
                                 || self.nn_guarded(x_prime_id)
                                 || (self.blocking_regime() && self.suspended(x_prime_id));
                             if !refused {
@@ -2855,9 +2878,9 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
     /// non-directly-blocked node is fully expanded, and any candidate passing (1)–(4)
     /// has a complete label set.
     ///
-    /// In the regime a `y` with a non-parent edge to a nominal node is never blocked
-    /// ([`Self::nominal_edge_guarded`]): siblings pair up only here, and the blocker's
-    /// copy would drop `y`'s edge to the nominal (`nc1`).
+    /// In the regime a nominal does not count a blocked `y` (or a node under it) as its
+    /// `∃`/`≥` witness ([`Self::blocked_witness`]): siblings pair up only here, and the
+    /// blocker's copy would drop `y`'s edge to the nominal (`nc1`).
     #[must_use]
     #[allow(clippy::similar_names)]
     fn is_blocked_anywhere(&self, y: NodeId) -> bool {
@@ -2870,7 +2893,7 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
         if self.node_is_nominal(y) {
             return false;
         }
-        if self.nn_guarded(y) || self.nominal_edge_guarded(y) {
+        if self.nn_guarded(y) {
             self.block_refused.set(true);
             return false;
         }

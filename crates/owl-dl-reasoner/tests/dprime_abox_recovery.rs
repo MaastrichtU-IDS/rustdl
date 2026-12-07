@@ -29,27 +29,39 @@ fn onto(body: &str) -> SetOntology<RcStr> {
 }
 
 /// Classify `body` with D' on (the default) or off.
-#[allow(unsafe_code)]
 fn run(body: &str, dprime: bool) -> Classification {
+    run_env(body, dprime, &[])
+}
+
+/// As [`run`], with `extra` variables set for the call.
+#[allow(unsafe_code)]
+fn run_env(body: &str, dprime: bool, extra: &[(&str, &str)]) -> Classification {
     let _g = ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let key = "RUSTDL_CLASSIFY_DPRIME";
-    let prior = std::env::var_os(key);
-    // SAFETY: every test here holds ENV_LOCK while the variable is set.
+    let mut keys: Vec<&str> = vec![key];
+    keys.extend(extra.iter().map(|(k, _)| *k));
+    let priors: Vec<Option<std::ffi::OsString>> = keys.iter().map(std::env::var_os).collect();
+    // SAFETY: every test here holds ENV_LOCK while the variables are set.
     unsafe {
         if dprime {
             std::env::remove_var(key);
         } else {
             std::env::set_var(key, "0");
         }
+        for (k, v) in extra {
+            std::env::set_var(k, v);
+        }
     }
     let c = owl_dl_reasoner::classify(&onto(body)).unwrap();
     // SAFETY: as above.
     unsafe {
-        match prior {
-            Some(v) => std::env::set_var(key, v),
-            None => std::env::remove_var(key),
+        for (k, prior) in keys.iter().zip(priors) {
+            match prior {
+                Some(v) => std::env::set_var(k, v),
+                None => std::env::remove_var(k),
+            }
         }
     }
     c
@@ -344,13 +356,26 @@ SubClassOf(ObjectSomeValuesFrom(ObjectInverseOf(:r1) ObjectOneOf(:i4)) :A9)
 SubClassOf(ObjectSomeValuesFrom(ObjectInverseOf(:r2) ObjectOneOf(:i4)) :A6)
 ";
 
+/// Since #675 the classify wedge finds these three without D' as well (its
+/// nominal-parent guard refuses the same kind of block), so the floor is pinned with
+/// that guard off: both arms run with `RUSTDL_WEDGE_NOMINAL_PARENT_GUARD=0`.
 #[test]
 fn floor_36398_a_base_node_does_not_block_a_probe_node() {
-    recovered(
-        "floor36398",
-        FLOOR_36398,
-        &[("A0", "A9"), ("A11", "A6"), ("A4", "A6")],
-    );
+    let pairs = [("A0", "A9"), ("A11", "A6"), ("A4", "A6")];
+    let no_675 = [("RUSTDL_WEDGE_NOMINAL_PARENT_GUARD", "0")];
+    let on = run_env(FLOOR_36398, true, &no_675);
+    let off = run_env(FLOOR_36398, false, &no_675);
+    for (a, b) in pairs {
+        assert!(sub(&on, a, b), "floor36398: {a} ⊑ {b} with D'");
+        assert!(
+            !sub(&off, a, b),
+            "floor36398: {a} ⊑ {b} is a miss without D'"
+        );
+    }
+    let default = run(FLOOR_36398, true);
+    for (a, b) in pairs {
+        assert!(sub(&default, a, b), "floor36398: {a} ⊑ {b} by default");
+    }
 }
 
 /// Fable's F3 (#673 review): negative controls. Each probe adds a label, a merge or an

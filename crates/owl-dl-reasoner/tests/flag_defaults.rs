@@ -298,6 +298,12 @@ fn expected() -> Vec<FlagRow> {
             owl_dl_tableau::wedge_nominal_block_guard_enabled,
             true,
         ),
+        // ON since #675: refuse a block under a nominal parent; prune on a nominal merge.
+        (
+            "RUSTDL_WEDGE_NOMINAL_PARENT_GUARD",
+            owl_dl_tableau::wedge_nominal_parent_guard_enabled,
+            true,
+        ),
         (
             "RUSTDL_WEDGE_NN_GUARD",
             owl_dl_tableau::wedge_nn_guard_enabled,

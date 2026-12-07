@@ -1,0 +1,12 @@
+Prefix(:=<http://ex.org/>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
+Ontology(
+ClassAssertion(:A3 :i0)
+InverseFunctionalObjectProperty(:r1)
+SubClassOf(:A1 :A5)
+SubClassOf(:A3 ObjectSomeValuesFrom(:r1 :A3))
+SubClassOf(:A3 ObjectSomeValuesFrom(ObjectInverseOf(:r1) :A1))
+SubClassOf(:A5 ObjectAllValuesFrom(ObjectInverseOf(:r2) ObjectOneOf(:i1)))
+SubClassOf(:A5 ObjectSomeValuesFrom(:r2 ObjectOneOf(:i0)))
+)

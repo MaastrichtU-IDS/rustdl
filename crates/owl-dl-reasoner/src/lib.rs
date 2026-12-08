@@ -16426,12 +16426,11 @@ mod tests {
         );
     }
 
-    /// #676 residual N2′: on a chain whose every witness merge prunes a child, the strip
-    /// is still one full scan per pruning merge (about 4× main's CPU at 8,000
-    /// individuals, `unknown` at 16,000). Asserts the local strip the residual asks for:
-    /// at most one full scan. Ignored until it lands.
+    /// #676 residual N2′ (#683): on a chain whose every witness merge prunes a child,
+    /// the strip used to be one full scan per pruning merge (about 4× main's CPU at
+    /// 8,000 individuals, `unknown` at 16,000). The strip now visits only the pruned
+    /// nodes' neighbours: a few nodes per prune, not every node per merge.
     #[test]
-    #[ignore = "#676 residual N2': the strip is a full scan per pruning merge"]
     fn a_pruning_chain_does_not_scan_every_node_per_merge() {
         use owl_dl_tableau::hyper::HyperResult;
         let mut src = String::from(
@@ -16464,11 +16463,84 @@ mod tests {
         assert_eq!(engine.decide(HYPER_WEDGE_DEPTH), HyperResult::Sat);
         let stats = engine.stats();
         assert!(
-            stats.strip_scans <= 1,
-            "{} full scans for {} pruned subtrees",
+            stats.pruned_subtrees >= 150,
+            "{} pruned",
+            stats.pruned_subtrees
+        );
+        assert!(
+            stats.strip_visits <= 8 * stats.pruned_subtrees,
+            "{} nodes visited by {} strips for {} pruned nodes",
+            stats.strip_visits,
             stats.strip_scans,
             stats.pruned_subtrees
         );
+    }
+
+    /// #683: the consistency wedge's own verdict on `src` (no fall-through), with its
+    /// backstop counter.
+    fn wedge_verdict_683(src: &str) -> (owl_dl_tableau::hyper::HyperResult, u64) {
+        let internal = parse_internal_lib(src);
+        let cache = ConsistencyCache::build(&wedge_input(&internal));
+        let mut engine = cache.build_seeded_engine();
+        let r = engine.decide(HYPER_WEDGE_DEPTH);
+        (r, engine.stats().prune_backstop_stalls)
+    }
+
+    /// #683 / #685 review F5: the open-obligation backstop fires. With the #137 net off,
+    /// route 1's prune takes the only witness of an `∃` and nothing regenerates it, so
+    /// the outermost `Sat` is refused (`Stalled`, one backstop stall) instead of
+    /// reading the inconsistent `ABox` consistent.
+    #[test]
+    fn issue_683_open_obligation_backstop_fires_without_the_net() {
+        use owl_dl_tableau::hyper::HyperResult;
+        let internal = parse_internal_lib(include_str!(
+            "../tests/fixtures/issue675/683_route1_min_k4_w0.ofn"
+        ));
+        let cache = ConsistencyCache::build(&wedge_input(&internal));
+        let mut engine = cache.build_seeded_engine().with_reseed_verify(false);
+        let r = engine.decide(HYPER_WEDGE_DEPTH);
+        assert_eq!(
+            (r, engine.stats().prune_backstop_stalls),
+            (HyperResult::Stalled, 1)
+        );
+    }
+
+    /// #683: each route is fixed in the wedge itself (an `Unsat`), not caught by a
+    /// detect-only backstop (which would return `Stalled` and leave the answer to the
+    /// tableau fall-through). The sentinels stay a wedge `Sat`.
+    #[test]
+    fn issue_683_routes_are_decided_by_the_wedge() {
+        use owl_dl_tableau::hyper::HyperResult;
+        for (name, src) in [
+            (
+                "route1",
+                include_str!("../tests/fixtures/issue675/683_route1_min_k4_w0.ofn"),
+            ),
+            (
+                "route2_g1088",
+                include_str!("../tests/fixtures/issue675/683_route2_g1088.ofn"),
+            ),
+            (
+                "route2_g1354",
+                include_str!("../tests/fixtures/issue675/683_route2_g1354.ofn"),
+            ),
+        ] {
+            let (r, backstops) = wedge_verdict_683(src);
+            assert_eq!((r, backstops), (HyperResult::Unsat, 0), "{name}");
+        }
+        for (name, src) in [
+            (
+                "fp_a0_first",
+                include_str!("../tests/fixtures/issue675/683_fp_satcheck_a0_first.ofn"),
+            ),
+            (
+                "fp_safe_first",
+                include_str!("../tests/fixtures/issue675/683_fp_satcheck_safe_first.ofn"),
+            ),
+        ] {
+            let (r, _) = wedge_verdict_683(src);
+            assert_eq!(r, HyperResult::Sat, "{name}: consistent (HermiT)");
+        }
     }
 
     /// #376: a witness the nominal generated through its own `≥2 r` is not

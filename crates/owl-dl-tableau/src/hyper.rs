@@ -371,6 +371,12 @@ impl DepSet {
 
 #[derive(Debug, Default, Clone)]
 struct HyperNode {
+    /// #683: the nodes whose `parent` is this one (set through `set_parent`), so a prune
+    /// walks its subtree without scanning every node.
+    kids: Vec<HNode>,
+    /// #683: the nodes merged into this one, directly or through a node merged into it,
+    /// so a prune reaches their children too.
+    absorbed: Vec<HNode>,
     /// #675: pruned when its parent merged into a nominal-carrying node (the
     /// hypertableau merge rule). A pruned node generates nothing and blocks nothing;
     /// its labels stay (they were derived soundly), but no edge from the survivor
@@ -889,13 +895,24 @@ impl DepSetSnapshot {
 pub struct SearchStats {
     /// #675: blocks refused because a pair parent carries a nominal.
     pub nominal_parent_refusals: u64,
-    /// #675: subtrees pruned by a merge into a nominal-carrying node.
+    /// #675: nodes pruned by merges into a nominal-carrying node (#683: counted per
+    /// node, including the children of nodes merged into the pruned subtree).
     pub pruned_subtrees: u64,
+    /// #683: extra #137 net passes run because the previous pass pruned something.
+    pub prune_net_rounds: u64,
+    /// #683: net loops that hit their round cap and returned `Stalled`.
+    pub prune_net_caps: u64,
+    /// #683: outermost `Sat`s refused (`Stalled`) because a live node's parent was
+    /// pruned (an orphan) or an `∃` / `≥` head had no witness; detect only.
+    pub prune_backstop_stalls: u64,
     /// #675: `Sat` verdicts not taken because a live node still linked to a pruned one.
     pub pruned_link_stalls: u64,
-    /// #675: scans of every node for links into pruned nodes (only after a merge that
-    /// pruned something).
+    /// #675: link strips after a merge that pruned something (#683: each visits only
+    /// the pruned nodes' neighbours, counted in `strip_visits`).
     pub strip_scans: u64,
+    /// #683: nodes visited by link strips (#680's N2′ chain: about the pruned count,
+    /// not the node count per merge).
+    pub strip_visits: u64,
     /// Disjuncts asserted across the whole search (decisions made).
     pub branches_taken: u64,
     /// #533: NOT set by `decide`. Classify's wedge cache sets it after a `Sat` when
@@ -3110,34 +3127,42 @@ impl<'c> HyperEngine<'c> {
         self.nodes[n.index()].parent.is_some() && !self.node_carries_nominal(n)
     }
 
-    /// #675: mark `t` and every node created under it pruned. Children are younger
-    /// than their parent, so one forward pass from `t` reaches the whole subtree.
+    /// #675/#683: prune below the dead parents `dead` (nodes merged into a nominal-carrying
+    /// one, and nodes merged into them): every child of a dead parent, every child of a
+    /// pruned node, and every child of a node merged into a pruned node, to a fixpoint.
+    /// Never a node in `lineage` (the survivor and its ancestors), and never a
+    /// nominal-carrying node (it may be its nominal's only holder), nor anything under it.
     /// Returns how many nodes it pruned.
-    fn prune_subtree(&mut self, t: HNode) -> usize {
-        self.nodes[t.index()].pruned = true;
-        let mut count = 1;
-        for i in t.index() + 1..self.nodes.len() {
-            let k = HNode(u32::try_from(i).expect("node index fits u32"));
-            // A nominal-carrying node is never pruned (it may be its nominal's only
-            // holder), and so neither is anything under it. With the pruned-survivor
-            // swap in `merge_with_cause` it keeps `F2_classify_pruned_nominal` right;
-            // either one alone is enough there.
-            //
-            // A node merged into a live node elsewhere is still pruned by its old parent
-            // index; the `≥`-done reset in `strip_links_to_pruned` makes that survivor
-            // regenerate what it loses (#676 re-review N1). Sparing such nodes instead
-            // kept their old subtrees live and made the #564 r-cycle stall.
-            if !self.nodes[i].pruned
-                && self.nodes[i]
-                    .parent
-                    .is_some_and(|p| self.nodes[p.index()].pruned)
-                && !self.node_carries_nominal(k)
-            {
-                self.nodes[i].pruned = true;
-                count += 1;
+    ///
+    /// #683 route 2: the prune used to follow raw parent indices only, so the children of
+    /// a node merged into the pruned subtree stayed live as orphans. Their subtrees then
+    /// served as blockers for the regenerated nodes, and an inconsistent `ABox` read
+    /// consistent (`g1088`, `g1354`).
+    ///
+    /// It walks each node's `kids` and `absorbed` lists, so a pruning merge costs the
+    /// size of the pruned subtree, not a pass over every node (#680's N2′).
+    fn prune_from(&mut self, dead: &[HNode], lineage: &[HNode]) -> Vec<HNode> {
+        let mut queue: Vec<HNode> = dead.to_vec();
+        let mut pruned = Vec::new();
+        while let Some(x) = queue.pop() {
+            let mut holders = self.nodes[x.index()].absorbed.clone();
+            holders.push(x);
+            for h in holders {
+                for c in self.nodes[h.index()].kids.clone() {
+                    if self.nodes[c.index()].pruned
+                        || lineage.contains(&c)
+                        || self.node_carries_nominal(c)
+                    {
+                        continue;
+                    }
+                    self.nodes[c.index()].pruned = true;
+                    self.stats.pruned_subtrees += 1;
+                    pruned.push(c);
+                    queue.push(c);
+                }
             }
         }
-        count
+        pruned
     }
 
     /// #675: whether `n` (resolved) is pruned.
@@ -3152,9 +3177,34 @@ impl<'c> HyperEngine<'c> {
     /// A node that loses a link also loses its `≥`-done marks, so its `≥n` fires again
     /// and regenerates a witness the prune took (#676 re-review N1: a fire-once mark
     /// outlived the witnesses it stood for).
-    fn strip_links_to_pruned(&mut self) {
+    fn strip_links_to(&mut self, pruned: &[HNode]) {
+        // #683: visit the pruned nodes' neighbours (and those of nodes merged into
+        // them), each as its raw index and its representative, not every node (#680's
+        // N2′). This misses a link held by a node that was merged away after the link
+        // was written (neither the raw target nor the current representative). Main's
+        // full scan removed those; `live_link_to_pruned` does not see them, since it
+        // skips non-representatives. The #685 review found 3 such seeds in 2,900, all
+        // on a merged-away node whose lists nothing copies on, with no change in any
+        // answer; a current representative was never missed.
+        let mut seen: std::collections::HashSet<u32> = std::collections::HashSet::new();
+        let mut hood: Vec<usize> = Vec::new();
+        for &p in pruned {
+            let mut xs = self.nodes[p.index()].absorbed.clone();
+            xs.push(p);
+            for x in xs {
+                let n = &self.nodes[x.index()];
+                for &(_, t) in n.edges.iter().chain(n.preds.iter()) {
+                    for y in [t, self.resolve(t)] {
+                        if seen.insert(y.0) {
+                            hood.push(y.index());
+                        }
+                    }
+                }
+            }
+        }
         self.stats.strip_scans += 1;
-        for i in 0..self.nodes.len() {
+        self.stats.strip_visits += hood.len() as u64;
+        for i in hood {
             if self.nodes[i].pruned {
                 continue;
             }
@@ -3179,6 +3229,45 @@ impl<'c> HyperEngine<'c> {
                 n.at_least_done.clear();
             }
         }
+    }
+
+    /// #683 backstop: whether a live, nominal-free node has a parent whose
+    /// representative is pruned.
+    fn has_orphan(&self) -> bool {
+        (0..self.nodes.len()).any(|i| {
+            let n = HNode(u32::try_from(i).expect("node index fits u32"));
+            !self.nodes[i].pruned
+                && self.resolve(n) == n
+                && !self.node_carries_nominal(n)
+                && self.nodes[i].parent.is_some_and(|p| self.is_pruned(p))
+        })
+    }
+
+    /// #683 backstop: whether a live, unblocked node has a clause with an `∃` / `≥`
+    /// head whose body matches and whose head has no witness.
+    fn has_open_generator(&mut self) -> bool {
+        let gens: Vec<usize> = (0..self.num_clauses())
+            .filter(|&ci| {
+                self.clause(ci)
+                    .head
+                    .iter()
+                    .any(|a| matches!(a, Atom::Exists(..) | Atom::AtLeast(..)))
+            })
+            .collect();
+        for i in 0..self.nodes.len() {
+            let n = HNode(u32::try_from(i).expect("node index fits u32"));
+            if self.resolve(n) != n || self.nodes[i].pruned || self.is_blocked(n) {
+                continue;
+            }
+            let open = gens.iter().any(|&ci| {
+                self.match_body(ci, n)
+                    .is_some_and(|bs| bs.iter().any(|b| !self.any_head_satisfied(ci, n, b)))
+            });
+            if open {
+                return true;
+            }
+        }
+        false
     }
 
     /// #675 backstop: whether some live node still links to a pruned node. A `Sat`
@@ -3594,6 +3683,12 @@ impl<'c> HyperEngine<'c> {
     #[must_use]
     pub fn all_horn(clauses: &[DlClause]) -> bool {
         clauses.iter().all(DlClause::is_horn)
+    }
+
+    /// #683: set `child`'s generating parent and record it in the parent's `kids`.
+    fn set_parent(&mut self, child: HNode, parent: HNode) {
+        self.nodes[child.index()].parent = Some(parent);
+        self.nodes[parent.index()].kids.push(child);
     }
 
     fn new_node(&mut self) -> HNode {
@@ -4236,6 +4331,36 @@ impl<'c> HyperEngine<'c> {
     fn run_reseed_net(&mut self, max_iters: usize) -> (HyperResult, bool) {
         let before = self.graph_fingerprint();
         self.reseed_verify_active = true;
+        // #683 route 1: a pass that pruned is not a fixpoint. The prune can take the only
+        // witness of an `∃` whose clause nothing re-fires (the label was already on the
+        // survivor), so the net repeats while a pass pruned, at most
+        // `PRUNE_NET_ROUNDS` more times, then `Stalled` (sound). The repeat runs here,
+        // inside the leaf frame, so an `Unsat` closes only this branch.
+        const PRUNE_NET_ROUNDS: usize = 8;
+        let mut seen = self.stats.pruned_subtrees;
+        let mut rounds = 0usize;
+        let mut r = self.reseed_pass(max_iters);
+        while matches!(r, HyperResult::Sat) && self.stats.pruned_subtrees != seen {
+            seen = self.stats.pruned_subtrees;
+            rounds += 1;
+            self.stats.prune_net_rounds += 1;
+            if rounds > PRUNE_NET_ROUNDS {
+                self.stats.prune_net_caps += 1;
+                r = HyperResult::Stalled;
+                break;
+            }
+            r = self.reseed_pass(max_iters);
+        }
+        self.reseed_verify_active = false;
+        let changed = self.graph_fingerprint() != before;
+        self.reseed_net_ran = true;
+        self.reseed_net_hit = changed || matches!(r, HyperResult::Unsat);
+        (r, changed)
+    }
+
+    /// One pass of the #137 net: re-seed from the graph, drain, and re-fire the
+    /// blocked skips (#376) until nothing changes.
+    fn reseed_pass(&mut self, max_iters: usize) -> HyperResult {
         self.seed_worklist_from_graph();
         let mut r = self.horn_fixpoint(max_iters);
         // #376: one pass re-fires each blocked skip once, but a pass can itself
@@ -4277,11 +4402,7 @@ impl<'c> HyperEngine<'c> {
                 break;
             }
         }
-        self.reseed_verify_active = false;
-        let changed = self.graph_fingerprint() != before;
-        self.reseed_net_ran = true;
-        self.reseed_net_hit = changed || matches!(r, HyperResult::Unsat);
-        (r, changed)
+        r
     }
 
     /// #376: record that `n`'s generation was skipped because it was blocked.
@@ -5579,6 +5700,19 @@ impl<'c> HyperEngine<'c> {
             && self.live_link_to_pruned()
         {
             self.stats.pruned_link_stalls += 1;
+            return HyperResult::Stalled;
+        }
+        // #683 backstops, detect only (never re-fire here: this frame's inner choices
+        // are still in the graph, with no frame left to backtrack them). After a prune,
+        // a `Sat` with an orphan (a live node whose parent is pruned) or with an `∃` / `≥`
+        // head that has no witness is not taken.
+        if r == HyperResult::Sat
+            && self.solve_nesting == 0
+            && self.nominal_parent_guard
+            && self.stats.pruned_subtrees > 0
+            && (self.has_orphan() || self.has_open_generator())
+        {
+            self.stats.prune_backstop_stalls += 1;
             return HyperResult::Stalled;
         }
         r
@@ -7050,7 +7184,7 @@ impl<'c> HyperEngine<'c> {
                 std::mem::swap(&mut s_i, &mut s_j);
             }
             // A pruned node never survives a merge with a live one. With the nominal stop
-            // in `prune_subtree` it keeps `F2_classify_pruned_nominal` right: each covers
+            // in `prune_from` it keeps `F2_classify_pruned_nominal` right: each covers
             // the other there, so no test pins either one alone.
             if self.nodes[s_i.index()].pruned && !self.nodes[s_j.index()].pruned {
                 std::mem::swap(&mut s_i, &mut s_j);
@@ -7075,7 +7209,12 @@ impl<'c> HyperEngine<'c> {
             }
             return true;
         }
+        // #683: `s_i` absorbs `s_j` and everything merged into it. `s_j`'s own list
+        // stays, so a prune of `s_j` below still reaches those nodes' children.
         self.representative[s_j.index()].set(s_i);
+        let mut gone = self.nodes[s_j.index()].absorbed.clone();
+        gone.push(s_j);
+        self.nodes[s_i.index()].absorbed.extend(gone);
         self.merges_done += 1;
         if cause_deps != DepSet::EMPTY {
             // Fold the merge-causation dep into the survivor's `birth_deps`.
@@ -7139,23 +7278,14 @@ impl<'c> HyperEngine<'c> {
                 lineage.push(p);
                 c = p;
             }
-            let mut pruned_now = 0;
-            for i in s_j.index() + 1..self.nodes.len() {
-                let k = HNode(u32::try_from(i).expect("node index fits u32"));
-                if self.nodes[i].parent == Some(s_j)
-                    && !self.nodes[i].pruned
-                    && !lineage.contains(&k)
-                    && !self.node_carries_nominal(k)
-                {
-                    self.stats.pruned_subtrees += 1;
-                    pruned_now += self.prune_subtree(k);
-                }
-            }
-            // The strip scans every node, so it runs only when this merge pruned
-            // something (#676 re-review N2: a scan per merge of an `∃` witness into an
-            // individual made a 16,000-individual ABox stall).
-            if pruned_now > 0 {
-                self.strip_links_to_pruned();
+            // #683: the children of `s_j` and of every node merged into it, and below
+            // them to a fixpoint every child of a pruned node or of a node merged into
+            // one (`prune_from`).
+            let pruned_now = self.prune_from(&[s_j], &lineage);
+            // The strip runs only when this merge pruned something, and visits only
+            // the pruned nodes' neighbours (#676 re-review N2, #680's N2′).
+            if !pruned_now.is_empty() {
+                self.strip_links_to(&pruned_now);
             }
         }
         for (r, t) in self.nodes[s_j.index()].edges.clone() {
@@ -8183,7 +8313,7 @@ impl<'c> HyperEngine<'c> {
         if self.shadow_dep_probe {
             self.nodes[succ.index()].shadow_birth_deps = deps;
         }
-        self.nodes[succ.index()].parent = Some(src);
+        self.set_parent(succ, src);
         self.nodes[succ.index()].parent_role = Some(role);
         if let Some(ix) = self.block_index.as_mut() {
             ix.entry(role).or_default().push(succ);
@@ -8289,7 +8419,7 @@ impl<'c> HyperEngine<'c> {
             if self.shadow_dep_probe {
                 self.nodes[succ.index()].shadow_birth_deps = deps;
             }
-            self.nodes[succ.index()].parent = Some(x);
+            self.set_parent(succ, x);
             self.nodes[succ.index()].parent_role = Some(role);
             if let Some(ix) = self.block_index.as_mut() {
                 ix.entry(role).or_default().push(succ);
@@ -10032,7 +10162,7 @@ mod tests {
                 eng.nodes[a.index()].edges.push((r, b));
                 eng.nodes[b.index()].preds.push((r, a));
                 if eng.nodes[b.index()].parent.is_none() && next(2) == 0 {
-                    eng.nodes[b.index()].parent = Some(a);
+                    eng.set_parent(b, a);
                     eng.nodes[b.index()].parent_role = Some(r);
                 }
             }
@@ -15069,7 +15199,7 @@ mod block_cache_parity_tests {
         let root = HNode(0);
         let child = |e: &mut HyperEngine<'_>| {
             let n = e.new_node();
-            e.nodes[n.index()].parent = Some(root);
+            e.set_parent(n, root);
             e.nodes[n.index()].parent_role = Some(r);
             if let Some(ix) = e.block_index.as_mut() {
                 ix.entry(r).or_default().push(n);
@@ -15297,7 +15427,7 @@ mod block_cache_parity_tests {
         let root = HNode(0);
         let child = |e: &mut HyperEngine<'_>| {
             let n = e.new_node();
-            e.nodes[n.index()].parent = Some(root);
+            e.set_parent(n, root);
             e.nodes[n.index()].parent_role = Some(r);
             if let Some(ix) = e.block_index.as_mut() {
                 ix.entry(r).or_default().push(n);

@@ -16486,6 +16486,25 @@ mod tests {
         (r, engine.stats().prune_backstop_stalls)
     }
 
+    /// #683 / #685 review F5: the open-obligation backstop fires. With the #137 net off,
+    /// route 1's prune takes the only witness of an `∃` and nothing regenerates it, so
+    /// the outermost `Sat` is refused (`Stalled`, one backstop stall) instead of
+    /// reading the inconsistent ABox consistent.
+    #[test]
+    fn issue_683_open_obligation_backstop_fires_without_the_net() {
+        use owl_dl_tableau::hyper::HyperResult;
+        let internal = parse_internal_lib(include_str!(
+            "../tests/fixtures/issue675/683_route1_min_k4_w0.ofn"
+        ));
+        let cache = ConsistencyCache::build(&wedge_input(&internal));
+        let mut engine = cache.build_seeded_engine().with_reseed_verify(false);
+        let r = engine.decide(HYPER_WEDGE_DEPTH);
+        assert_eq!(
+            (r, engine.stats().prune_backstop_stalls),
+            (HyperResult::Stalled, 1)
+        );
+    }
+
     /// #683: each route is fixed in the wedge itself (an `Unsat`), not caught by a
     /// detect-only backstop (which would return `Stalled` and leave the answer to the
     /// tableau fall-through). The sentinels stay a wedge `Sat`.

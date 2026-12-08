@@ -3178,9 +3178,14 @@ impl<'c> HyperEngine<'c> {
     /// and regenerates a witness the prune took (#676 re-review N1: a fire-once mark
     /// outlived the witnesses it stood for).
     fn strip_links_to(&mut self, pruned: &[HNode]) {
-        // #683: only the pruned nodes' neighbours (and those of nodes merged into them)
-        // can hold a link into them; visit those, not every node (#680's N2′). A link
-        // this misses is still caught at `Sat` by `live_link_to_pruned` (`Stalled`).
+        // #683: visit the pruned nodes' neighbours (and those of nodes merged into
+        // them), each as its raw index and its representative, not every node (#680's
+        // N2′). This misses a link held by a node that was merged away after the link
+        // was written (neither the raw target nor the current representative). Main's
+        // full scan removed those; `live_link_to_pruned` does not see them, since it
+        // skips non-representatives. The #685 review found 3 such seeds in 2,900, all
+        // on a merged-away node whose lists nothing copies on, with no change in any
+        // answer; a current representative was never missed.
         let mut seen: std::collections::HashSet<u32> = std::collections::HashSet::new();
         let mut hood: Vec<usize> = Vec::new();
         for &p in pruned {
@@ -7204,19 +7209,8 @@ impl<'c> HyperEngine<'c> {
             }
             return true;
         }
-        // #683: whether this merge prunes (decided as below, before the labels are
-        // copied: the survivor carries a nominal afterwards iff either does now), and if
-        // so the nodes already merged into `s_j`, whose children are `s_j`'s too and
-        // which resolve to `s_i` once `s_j` does.
-        let will_prune = self.nominal_parent_guard
-            && self.nodes[s_j.index()].parent.is_some()
-            && !self.nodes[s_j.index()].pruned
-            && (self.node_carries_nominal(s_i) || self.node_carries_nominal(s_j));
-        let merged_into_s_j: Vec<HNode> = if will_prune {
-            self.nodes[s_j.index()].absorbed.clone()
-        } else {
-            Vec::new()
-        };
+        // #683: `s_i` absorbs `s_j` and everything merged into it. `s_j`'s own list
+        // stays, so a prune of `s_j` below still reaches those nodes' children.
         self.representative[s_j.index()].set(s_i);
         let mut gone = self.nodes[s_j.index()].absorbed.clone();
         gone.push(s_j);
@@ -7287,12 +7281,9 @@ impl<'c> HyperEngine<'c> {
             // #683: the children of `s_j` and of every node merged into it, and below
             // them to a fixpoint every child of a pruned node or of a node merged into
             // one (`prune_from`).
-            let mut dead = merged_into_s_j;
-            dead.push(s_j);
-            let pruned_now = self.prune_from(&dead, &lineage);
-            // The strip scans every node, so it runs only when this merge pruned
-            // something (#676 re-review N2: a scan per merge of an `∃` witness into an
-            // individual made a 16,000-individual ABox stall).
+            let pruned_now = self.prune_from(&[s_j], &lineage);
+            // The strip runs only when this merge pruned something, and visits only
+            // the pruned nodes' neighbours (#676 re-review N2, #680's N2′).
             if !pruned_now.is_empty() {
                 self.strip_links_to(&pruned_now);
             }

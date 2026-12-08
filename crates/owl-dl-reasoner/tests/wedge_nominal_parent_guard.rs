@@ -594,3 +594,40 @@ fn sat_exit_reentry_sentinels_stay_consistent() {
         assert!(consistency(src, true).0, "{name}: consistent (HermiT)");
     }
 }
+
+/// #683 / #685 review F0, F5: the route shapes behind a disjunction, so a prune is
+/// followed by a restore and another prune. Main said `consistent` on all three
+/// inconsistent frames (`classify` too); the two consistent ones are controls. HermiT
+/// adjudicates all five.
+#[test]
+fn frames_behind_a_disjunction_prune_restore_and_prune_again() {
+    for (name, src, want) in [
+        (
+            "r1_two_incons_late",
+            include_str!("fixtures/issue675/683_frame_r1_two_incons_late.ofn"),
+            false,
+        ),
+        (
+            "r2_other_ind_incons",
+            include_str!("fixtures/issue675/683_frame_r2_other_ind_incons.ofn"),
+            false,
+        ),
+        (
+            "r2b_tree_incons",
+            include_str!("fixtures/issue675/683_frame_r2b_tree_incons.ofn"),
+            false,
+        ),
+        (
+            "r1_deep_cons",
+            include_str!("fixtures/issue675/683_frame_r1_deep_cons.ofn"),
+            true,
+        ),
+        (
+            "r2_class_cons",
+            include_str!("fixtures/issue675/683_frame_r2_class_cons.ofn"),
+            true,
+        ),
+    ] {
+        assert_eq!(consistency(src, true).0, want, "{name}");
+    }
+}

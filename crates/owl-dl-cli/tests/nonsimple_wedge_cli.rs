@@ -9,7 +9,8 @@
 //!   clauses into `X_i ⊓ X_j → ⊥` and report the ontology inconsistent (sabotage 8).
 //! - **No false positive on the design fixtures.** `HermiT`'s verdicts on the original files are
 //!   pinned below. Default `classify` keeps the wedge's own blocking gap (#661, the plan's B2):
-//!   its misses are pinned as declared residuals, so a change in either direction is seen.
+//!   its misses (the `ch2` family, `min2neg_sem`) are pinned as declared residuals, so a change
+//!   in either direction is seen.
 #![allow(clippy::unwrap_used)]
 
 use std::path::PathBuf;
@@ -191,9 +192,13 @@ fn past_the_output_cap_the_wedge_reads_the_input() {
     );
 }
 
-/// `classify --json`: unsat classes and consistency.
+/// `classify --json` at a budget that does not cut (debug builds under parallel tests): unsat
+/// classes and consistency.
 fn classify(file: &str, env: &[(&str, &str)]) -> (bool, Vec<String>) {
-    let out = run(&["classify", "--json", file], env);
+    let out = run(
+        &["classify", "--json", "--pair-timeout-ms", "10000", file],
+        env,
+    );
     assert!(
         out.status.success(),
         "{}",
@@ -213,7 +218,9 @@ fn classify(file: &str, env: &[(&str, &str)]) -> (bool, Vec<String>) {
 /// With the flag on, default `classify` against `HermiT` on the original files: never an unsat
 /// class `HermiT` does not have, and the same consistency. The `ch2` family keeps a declared
 /// residual (B2, #661): the wedge's `Sat` on `P` and `Q` is trusted. With the flag off the
-/// same fixtures miss `P` and `X` instead; neither arm has a false positive.
+/// same fixtures miss `P` and `X` instead; neither arm has a false positive. The cause is the
+/// wedge's subset blocking (#661): Fable's #682 review switched it to equal-label blocking and
+/// the encoded wedge then found all four. `P` and `Q` are missed by the tableau too (PR 4).
 #[test]
 fn classify_with_the_encoding_has_no_false_positive() {
     // (name, body, HermiT's unsat classes, the flag-on result: residual misses removed).
@@ -239,6 +246,48 @@ fn classify_with_the_encoding_has_no_false_positive() {
     for (name, body) in [("npa1", NPA1), ("abox1", ABOX1)] {
         let fx = Fixture::new(&format!("classify-{name}"), body);
         assert!(!classify(fx.path(), &[ON]).0, "{name} is inconsistent");
+    }
+}
+
+/// Fable's `min2neg_sem` (#679 review): `Transitive(t)`, `A ⊑ ≥2 s.∀t.⊥`,
+/// `(≥2 s.∀t.B) ⊑ D`, so `A ⊑ D` (`HermiT`). With the flag on, the negative `≥2` qualifier gets
+/// an exact name, the classify wedge's label for `A` lacks `D`, and the pair is pruned on that
+/// trusted `Sat`: a declared residual of the wedge's subset blocking (#661; equal-label blocking
+/// recovers it, and main misses the same shape written by hand with no non-simple role). The
+/// per-pair `subclass` proves it in both arms.
+const MIN2NEG_SEM: &str = "Declaration(Class(:A)) Declaration(Class(:B)) Declaration(Class(:D))
+Declaration(ObjectProperty(:t)) Declaration(ObjectProperty(:s))
+TransitiveObjectProperty(:t)
+SubClassOf(:A ObjectMinCardinality(2 :s ObjectAllValuesFrom(:t owl:Nothing)))
+SubClassOf(ObjectMinCardinality(2 :s ObjectAllValuesFrom(:t :B)) :D)";
+
+#[test]
+fn min2neg_sem_keeps_its_declared_residual() {
+    let fx = Fixture::new("min2neg-sem", MIN2NEG_SEM);
+    let (a, d) = (format!("{EX}A"), format!("{EX}D"));
+    let a_d = serde_json::json!([a, d]);
+    for (env, found) in [(&[][..], true), (&[ON][..], false)] {
+        // A budget that does not cut: at the default 5 ms a debug build under parallel tests
+        // times out the flag-off pair (`incomplete`), and the row is not there to see.
+        let args = [
+            "classify",
+            "--json",
+            "--pair-timeout-ms",
+            "10000",
+            fx.path(),
+        ];
+        let out = run(&args, env);
+        assert!(out.status.success(), "{env:?}");
+        let j: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        let rows = j["direct_subsumptions"].as_array().unwrap();
+        assert_eq!(rows.contains(&a_d), found, "{env:?}: {rows:?}");
+        assert_eq!(j["incomplete"], false, "{env:?}");
+        let out = run(&["subclass", fx.path(), &a, &d], env);
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout).trim(),
+            "yes",
+            "{env:?}"
+        );
     }
 }
 

@@ -16489,7 +16489,7 @@ mod tests {
     /// #683 / #685 review F5: the open-obligation backstop fires. With the #137 net off,
     /// route 1's prune takes the only witness of an `∃` and nothing regenerates it, so
     /// the outermost `Sat` is refused (`Stalled`, one backstop stall) instead of
-    /// reading the inconsistent ABox consistent.
+    /// reading the inconsistent `ABox` consistent.
     #[test]
     fn issue_683_open_obligation_backstop_fires_without_the_net() {
         use owl_dl_tableau::hyper::HyperResult;

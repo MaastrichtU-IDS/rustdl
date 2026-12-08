@@ -129,6 +129,13 @@ All notable changes to rustdl are documented here. Format is based on
 - **`--json` names a decision-depth cut (#574).** `instances-expr`, `realize` and `justify` carry `depth_capped`, and `classify` carries `depth_capped_pairs`. Each says that a cut hit the tableau's decision-depth limit, where a larger `RUSTDL_REALIZE_PAIR_TIMEOUT_MS` / `--pair-timeout-ms` or node cap does not help and the deadline-free probe (`=0`) may. Each implies `incomplete`. Additive in schema v1. `instances-expr --json` and `realize --json` now also print the cut warning on stderr, as `justify --json` already did; stdout is still one JSON object.
 
 ### Changed
+- **horned-owl 4.0 → 6.0.** rustdl's own code is unchanged.
+  - **RDF/XML: `owl:AllDisjointClasses` and `owl:AllDisjointProperties` are now read.** With 4.0 they vanished with no dropped-axiom signal, so an inconsistent ontology could come back consistent (`crates/owl-dl-reasoner/tests/rdf_all_disjoint.rs`).
+  - **RDF/XML:** a property typed as both an object and a data property is now read as a data property, and axioms that differ only in their annotations stay separate.
+  - **OFN and Manchester** are read by new parsers, so parse error messages differ.
+  - **Library users:** horned-owl types are part of rustdl's public API, so a dependent must move to horned-owl 6.0 too.
+
+### Changed
 - **The wedge's blocking scan walks only the candidates that can block (#613 part B, B4; the same blocker).** `RUSTDL_WEDGE_BLOCK_LABEL_INDEX`, default ON, `=0` reverts.
   - A per-class index lists the nodes that carry each label. A scan over a parent-role bucket of 32 or more (or, under anywhere blocking, a graph of 32 or more nodes) walks only the nodes carrying the blocked node's rarest label. It applies the bucket scan's checks in the same ascending order, so it returns the same blocker.
   - The index is built at the first long scan, kept current by `add_label`, and undone on backtracking by a log.

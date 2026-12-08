@@ -16426,12 +16426,11 @@ mod tests {
         );
     }
 
-    /// #676 residual N2′: on a chain whose every witness merge prunes a child, the strip
-    /// is still one full scan per pruning merge (about 4× main's CPU at 8,000
-    /// individuals, `unknown` at 16,000). Asserts the local strip the residual asks for:
-    /// at most one full scan. Ignored until it lands.
+    /// #676 residual N2′ (#683): on a chain whose every witness merge prunes a child,
+    /// the strip used to be one full scan per pruning merge (about 4× main's CPU at
+    /// 8,000 individuals, `unknown` at 16,000). The strip now visits only the pruned
+    /// nodes' neighbours: a few nodes per prune, not every node per merge.
     #[test]
-    #[ignore = "#676 residual N2': the strip is a full scan per pruning merge"]
     fn a_pruning_chain_does_not_scan_every_node_per_merge() {
         use owl_dl_tableau::hyper::HyperResult;
         let mut src = String::from(
@@ -16464,8 +16463,14 @@ mod tests {
         assert_eq!(engine.decide(HYPER_WEDGE_DEPTH), HyperResult::Sat);
         let stats = engine.stats();
         assert!(
-            stats.strip_scans <= 1,
-            "{} full scans for {} pruned subtrees",
+            stats.pruned_subtrees >= 150,
+            "{} pruned",
+            stats.pruned_subtrees
+        );
+        assert!(
+            stats.strip_visits <= 8 * stats.pruned_subtrees,
+            "{} nodes visited by {} strips for {} pruned nodes",
+            stats.strip_visits,
             stats.strip_scans,
             stats.pruned_subtrees
         );

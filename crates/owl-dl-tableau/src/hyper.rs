@@ -10100,6 +10100,43 @@ mod tests {
         );
     }
 
+    /// #686: a 40-node generated chain into a nominal under `≤1 t⁻` (inverse-functional
+    /// `t`) makes its top node a counted witness. #376's walk stopped at 4 steps.
+    #[test]
+    fn nn_counted_follows_a_long_chain_to_the_nominal_686() {
+        let t = Role::Named(RoleId::new(0));
+        let mut eng = HyperEngine::new(&[], cls(0)).with_nominals(10, 1);
+        eng.inverse_func_merge = true;
+        let o = eng.new_node();
+        eng.nodes[o.index()].add(cls(10), DepSet::EMPTY);
+        let chain: Vec<HNode> = (0..40).map(|_| eng.new_node()).collect();
+        for (i, &v) in chain.iter().enumerate() {
+            let next = chain.get(i + 1).copied().unwrap_or(o);
+            eng.nodes[v.index()].edges.push((t, next));
+            eng.nodes[next.index()].preds.push((t, v));
+            if next != o {
+                eng.set_parent(next, v);
+                eng.nodes[next.index()].parent_role = Some(t);
+            }
+        }
+        for &v in chain.iter().chain([o].iter()) {
+            eng.nodes[v.index()].at_most.push((t.flip(), None, 1));
+        }
+        assert!(
+            eng.nn_counted(chain[0]),
+            "the top of the chain is a counted witness"
+        );
+        assert!(
+            eng.nn_counted(chain[35]),
+            "and so is a node 5 steps from the nominal"
+        );
+        // Over-full: a second `t`-predecessor of `o` lifts the guard all the way up.
+        let extra = eng.new_node();
+        eng.nodes[extra.index()].edges.push((t, o));
+        eng.nodes[o.index()].preds.push((t, extra));
+        assert!(!eng.nn_counted(chain[0]), "an over-full `≤` counts nobody");
+    }
+
     /// #686: the meaning of `nn_counted`, computed naively as a least fixpoint over
     /// every node (no region, no dedup, no early exit): `v` is counted iff some
     /// non-parent neighbour `w` of `v` carries a nominal or is counted, and a `≤` on

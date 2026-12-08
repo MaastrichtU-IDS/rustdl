@@ -25,7 +25,7 @@ use super::*;
 use crate::nonsimple::tests::{RAx, analyse, build_rbox, rax};
 use crate::ontology::SubRolePath;
 
-fn enc(body: &str) -> (InternalOntology, Encoded) {
+fn enc(body: &str) -> (InternalOntology, Encoded<'static>) {
     let (o, a) = analyse(body);
     let e = encode_with(o.clone(), a);
     (o, e)
@@ -49,7 +49,7 @@ fn lookup(pool: &ConceptPool, x: &ConceptExpr) -> Option<ConceptId> {
         .find_map(|(c, y)| (y == x).then_some(c))
 }
 
-fn fresh_of(e: &Encoded, c: ConceptId) -> Option<Fresh> {
+fn fresh_of(e: &Encoded<'_>, c: ConceptId) -> Option<Fresh> {
     match e.ontology().concepts.get(c) {
         ConceptExpr::Atomic(k) => e.fresh(*k),
         _ => None,
@@ -57,7 +57,7 @@ fn fresh_of(e: &Encoded, c: ConceptId) -> Option<Fresh> {
 }
 
 /// The encoded axioms that are not declarations, in order.
-fn body(e: &Encoded) -> Vec<&Axiom> {
+fn body<'e>(e: &'e Encoded<'_>) -> Vec<&'e Axiom> {
     e.ontology()
         .axioms
         .iter()
@@ -72,8 +72,8 @@ fn body(e: &Encoded) -> Vec<&Axiom> {
         .collect()
 }
 
-fn ns(e: &Encoded, r: Role) -> bool {
-    let a = e.analysis();
+fn ns(e: &Encoded<'_>, r: Role) -> bool {
+    let a = e.analysis().expect("analysis");
     a.non_simple[a.components.of(r) as usize]
 }
 
@@ -82,9 +82,9 @@ fn ns(e: &Encoded, r: Role) -> bool {
 
 /// Every fresh name has exactly the side axioms its meaning needs.
 #[allow(clippy::too_many_lines)]
-fn check_structure(e: &Encoded) -> Result<(), String> {
+fn check_structure(e: &Encoded<'_>) -> Result<(), String> {
     let o = e.ontology();
-    let a = e.analysis();
+    let a = e.analysis().expect("analysis");
     let mut by_sub: HashMap<ConceptId, Vec<ConceptId>> = HashMap::new();
     for ax in &o.axioms {
         if let Axiom::SubClassOf { sub, sup } = ax {
@@ -104,6 +104,34 @@ fn check_structure(e: &Encoded) -> Result<(), String> {
             })
     };
     let atomic_of = |k: ClassId| lookup(&o.concepts, &ConceptExpr::Atomic(k));
+    // `d ⊑ ∀comp⁻.target`: a back run from `d`, or (F3) from `d = ⊤` the letter rule, `⊤ ⊑
+    // target` or a domain on every first letter.
+    let back = |comp: Comp, d: ConceptId, target: ConceptId| -> bool {
+        let ic = a.components.inverse(comp);
+        let run = state(ic, target, a.automata[&ic].initial)
+            .and_then(atomic_of)
+            .is_some_and(|x0| by_sub.get(&d).is_some_and(|v| v.contains(&x0)));
+        if run || *o.concepts.get(d) != ConceptExpr::Top {
+            return run;
+        }
+        let nfa = &a.automata[&comp];
+        if nfa.finals[nfa.initial as usize] {
+            return by_sub.get(&d).is_some_and(|v| v.contains(&target));
+        }
+        let firsts: Vec<Comp> = letters(nfa, |p, _| p == nfa.initial);
+        !firsts.is_empty()
+            && firsts.iter().all(|&l| {
+                o.axioms.iter().any(|ax| match ax {
+                    Axiom::ObjectPropertyDomain { role, domain } => {
+                        *domain == target && a.components.of(*role) == l
+                    }
+                    Axiom::ObjectPropertyRange { role, range } => {
+                        *range == target && a.components.of(role.flip()) == l
+                    }
+                    _ => false,
+                })
+            })
+    };
     for k in e.num_user_classes()..o.vocabulary.num_classes() {
         let k = ClassId::new(k as u32);
         let meaning = e
@@ -151,10 +179,7 @@ fn check_structure(e: &Encoded) -> Result<(), String> {
             }
             Fresh::Exists { comp, filler } => {
                 let y = kc.ok_or("Y never used")?;
-                let ic = a.components.inverse(comp);
-                let x0 = state(ic, y, a.automata[&ic].initial).ok_or("Y has no back run")?;
-                let x0c = atomic_of(x0).ok_or("back run never used")?;
-                if !by_sub.get(&filler).is_some_and(|v| v.contains(&x0c)) {
+                if !back(comp, filler, y) {
                     return Err(format!("Y over {comp}: no `filler ⊑ ∀R⁻.Y`"));
                 }
             }
@@ -168,13 +193,15 @@ fn check_structure(e: &Encoded) -> Result<(), String> {
                             _ => false,
                         });
                         let ic = a.components.inverse(a.components.of(r));
-                        let back = by_sub.values().any(|v| {
+                        let run = by_sub.values().any(|v| {
                             v.iter().any(|&s| {
                                 matches!(fresh_of(e, s), Some(Fresh::State { comp, filler, state })
                                     if comp == ic && filler == z
                                         && state == a.automata[&ic].initial)
                             })
                         });
+                        let top = lookup(&o.concepts, &ConceptExpr::Top);
+                        let back = run || top.is_some_and(|t| back(a.components.of(r), t, z));
                         if !(fwd && back) {
                             return Err(format!("Z of ∃: forward {fwd}, back {back}"));
                         }
@@ -215,8 +242,8 @@ fn check_structure(e: &Encoded) -> Result<(), String> {
 /// occurs only positively, except as the left side of its own family's axioms, and a `Y`
 /// only negatively, except as a final state's filler. Their side axioms bound them in that
 /// direction only, so a name used the other way would weaken the axiom.
-fn check_contract(e: &Encoded) -> Result<(), String> {
-    fn walk(e: &Encoded, c: ConceptId, pol: Pol) -> Result<(), String> {
+fn check_contract(e: &Encoded<'_>) -> Result<(), String> {
+    fn walk(e: &Encoded<'_>, c: ConceptId, pol: Pol) -> Result<(), String> {
         let pool = &e.ontology().concepts;
         match pool.get(c).clone() {
             ConceptExpr::Atomic(k) => match e.fresh(k) {
@@ -254,8 +281,19 @@ fn check_contract(e: &Encoded) -> Result<(), String> {
         }
     }
     let pool = &e.ontology().concepts;
+    // F3: the back run of a `Y` over `∃R.⊤` can be written on letters (`Domain(s, Y)`, or
+    // `⊤ ⊑ Y` when `ε ∈ L(R)`): its one positive use. `check_structure` checks the letters.
+    let top_y = |c: ConceptId| {
+        matches!(fresh_of(e, c), Some(Fresh::Exists { filler, .. })
+            if *pool.get(filler) == ConceptExpr::Top)
+    };
     for ax in &e.ontology().axioms {
         match ax {
+            Axiom::SubClassOf { sub, sup }
+                if *pool.get(*sub) == ConceptExpr::Top && top_y(*sup) => {}
+            Axiom::ObjectPropertyDomain { domain: c, .. }
+            | Axiom::ObjectPropertyRange { range: c, .. }
+                if top_y(*c) => {}
             Axiom::SubClassOf { sub, sup } => {
                 if let Some(Fresh::State { comp, filler, .. }) = fresh_of(e, *sub) {
                     // A family axiom: a transition within the family, or the filler.
@@ -391,13 +429,13 @@ fn compose(a: &Rel, b: &Rel) -> Rel {
 /// Concept extensions in a model; fresh names (when `e` is given) by their intended meaning.
 struct Eval<'a> {
     o: &'a InternalOntology,
-    e: Option<&'a Encoded>,
+    e: Option<&'a Encoded<'a>>,
     m: &'a Model,
     memo: HashMap<ConceptId, Vec<bool>>,
 }
 
 impl<'a> Eval<'a> {
-    fn new(o: &'a InternalOntology, e: Option<&'a Encoded>, m: &'a Model) -> Self {
+    fn new(o: &'a InternalOntology, e: Option<&'a Encoded<'a>>, m: &'a Model) -> Self {
         Self {
             o,
             e,
@@ -467,7 +505,11 @@ impl<'a> Eval<'a> {
 
     /// The pairs a letter reads: every role whose component is below it.
     fn letter(&self, l: Comp) -> Rel {
-        let a = self.e.expect("fresh names need the encoding").analysis();
+        let a = self
+            .e
+            .expect("fresh names need the encoding")
+            .analysis()
+            .expect("analysis");
         let n = self.m.n;
         let mut out = vec![vec![false; n]; n];
         for i in 0..self.o.vocabulary.num_roles() {
@@ -494,7 +536,13 @@ impl<'a> Eval<'a> {
                 filler,
                 state,
             } => {
-                let nfa = self.e.expect("encoding").analysis().automata[&comp].clone();
+                let nfa = self
+                    .e
+                    .expect("encoding")
+                    .analysis()
+                    .expect("analysis")
+                    .automata[&comp]
+                    .clone();
                 let fill = self.ext(filler);
                 let rels: HashMap<Comp, Rel> = nfa
                     .transitions
@@ -949,7 +997,7 @@ const TRANS: &str = "TransitiveObjectProperty(:t) ";
 
 /// The first non-declaration, non-`RBox` axiom of the encoding (the fixture's one axiom,
 /// rewritten).
-fn first(e: &Encoded) -> Axiom {
+fn first(e: &Encoded<'_>) -> Axiom {
     body(e)
         .into_iter()
         .find(|a| {
@@ -962,7 +1010,7 @@ fn first(e: &Encoded) -> Axiom {
         .clone()
 }
 
-fn kind(e: &Encoded, c: ConceptId) -> &'static str {
+fn kind(e: &Encoded<'_>, c: ConceptId) -> &'static str {
     match fresh_of(e, c) {
         Some(Fresh::State { .. }) => "state",
         Some(Fresh::Exists { .. }) => "exists",
@@ -972,7 +1020,7 @@ fn kind(e: &Encoded, c: ConceptId) -> &'static str {
     }
 }
 
-fn checked(body: &str) -> Encoded {
+fn checked(body: &str) -> Encoded<'static> {
     let (_, e) = enc(&format!("{TRANS}{body}"));
     assert_eq!(e.marker(), Marker::Applied, "{body}");
     check_structure(&e).unwrap();
@@ -1000,7 +1048,7 @@ fn a_negative_min_two_qualifier_is_read_both_ways() {
 }
 
 /// The rewritten `(sub, sup)` of a one-`SubClassOf` fixture.
-fn sub_sup(body: &str) -> (Encoded, ConceptId, ConceptId) {
+fn sub_sup(body: &str) -> (Encoded<'static>, ConceptId, ConceptId) {
     let e = checked(body);
     match first(&e) {
         Axiom::SubClassOf { sub, sup } => (e, sub, sup),
@@ -1009,7 +1057,7 @@ fn sub_sup(body: &str) -> (Encoded, ConceptId, ConceptId) {
 }
 
 /// The rewritten concepts of a one-axiom fixture of another kind.
-fn operands(body: &str) -> (Encoded, Vec<ConceptId>) {
+fn operands(body: &str) -> (Encoded<'static>, Vec<ConceptId>) {
     let e = checked(body);
     let cs = match first(&e) {
         Axiom::EquivalentClasses(cs) | Axiom::DisjointClasses(cs) => cs,
@@ -1252,7 +1300,7 @@ fn encoding_is_deterministic() {
     let (_, e1) = enc(body);
     let (_, e2) = enc(body);
     assert_eq!(e1.ontology().axioms, e2.ontology().axioms);
-    let iris = |e: &Encoded| -> Vec<String> {
+    let iris = |e: &Encoded<'_>| -> Vec<String> {
         e.ontology()
             .vocabulary
             .classes()
@@ -1281,7 +1329,7 @@ fn assertions_get_probe_families_and_encoded_negatives() {
     else {
         panic!("initial is a state")
     };
-    assert_eq!(state, e.analysis().automata[&comp].initial);
+    assert_eq!(state, e.analysis().unwrap().automata[&comp].initial);
     let pool = &e.ontology().concepts;
     let marker = lookup(pool, &ConceptExpr::Atomic(p.marker)).expect("N used");
     assert_eq!(*pool.get(filler), ConceptExpr::Not(marker));
@@ -1340,4 +1388,133 @@ fn ch2_trans_encodes_cleanly() {
     check_contract(&e).unwrap();
     assert_eq!(e.stats().families, 1);
     assert_eq!(e.stats().aux_letters, 0);
+}
+
+// ---------------------------------------------------------------------------------------
+// #671 PR 3.
+
+/// Fable's review of #679, F3: a negative `∃R.⊤` is a domain, so its back run takes the
+/// first-letter rule when that is sound, not a universal state on every node (`dom_sub`).
+/// The same holds for `≥ 1` and for an `∃`-`Z`. Where a first letter is not in `L(R)` the
+/// universal state stays.
+#[test]
+fn a_negative_exists_top_takes_the_first_letter_rule() {
+    let t = |e: &Encoded<'_>| role_id(e.ontology(), "t");
+    for body in [
+        "SubClassOf(ObjectSomeValuesFrom(:t owl:Thing) :D)",
+        "SubClassOf(ObjectMinCardinality(1 :t owl:Thing) :D)",
+        "SubClassOf(ObjectIntersectionOf(:A ObjectSomeValuesFrom(:t owl:Thing)) :D)",
+        "EquivalentClasses(:D ObjectSomeValuesFrom(:t owl:Thing))",
+    ] {
+        let e = checked(body);
+        let s = e.stats();
+        assert_eq!(
+            (s.state_classes, s.universal_states),
+            (0, 0),
+            "{body}: {s:?}"
+        );
+        let on_t = e.ontology().axioms.iter().any(|ax| {
+            matches!(ax, Axiom::ObjectPropertyDomain { role: Role::Named(r), domain }
+                if *r == t(&e) && kind(&e, *domain) != "input")
+        });
+        assert!(on_t, "{body}: no domain on the letter t");
+    }
+    // `r∘s ⊑ t` without transitivity: the first letter `r` is not in `L(t)`, so the back run
+    // from `⊤` keeps its universal state.
+    let (_, e) = enc("SubObjectPropertyOf(ObjectPropertyChain(:r :s) :t) \
+         SubClassOf(ObjectSomeValuesFrom(:t owl:Thing) :D)");
+    assert_eq!(e.marker(), Marker::Applied);
+    check_structure(&e).unwrap();
+    check_contract(&e).unwrap();
+    assert_eq!(e.stats().universal_states, 1, "{:?}", e.stats());
+    assert!(e.stats().state_classes > 0);
+}
+
+/// Fable's review of #679, F2: past the output cap the ontology falls back untouched, and the
+/// count is the axioms added.
+#[test]
+fn an_output_past_the_cap_falls_back_untouched() {
+    let (o, _) = analyse(&format!(
+        "{TRANS}SubClassOf(:A ObjectAllValuesFrom(:t :B)) \
+         SubClassOf(:C ObjectAllValuesFrom(:t :D)) \
+         SubClassOf(ObjectSomeValuesFrom(:t :B) :E)"
+    ));
+    let full = encode_ref(&o, usize::MAX);
+    assert_eq!(full.marker(), Marker::Applied);
+    let added = full.stats().added_axioms;
+    assert_eq!(added, full.ontology().axioms.len() - o.axioms.len());
+    assert!(added > 3, "{added}");
+    let at = encode_ref(&o, added);
+    assert_eq!(at.marker(), Marker::Applied, "the cap is inclusive");
+    let over = encode_ref(&o, added - 1);
+    assert_eq!(over.marker(), Marker::Fallback(Fallback::OutputCap));
+    assert!(
+        std::ptr::eq(over.ontology(), &raw const o),
+        "the input, borrowed"
+    );
+    assert_eq!(over.stats(), EncodeStats::default());
+    assert_eq!(Fallback::OutputCap.as_str(), "output_cap");
+    // The owned entry point falls back the same way.
+    let a = RBoxAnalysis::build(&o);
+    let (marker, parts) = encode_parts(&o, &a, added - 1);
+    assert_eq!(marker, Marker::Fallback(Fallback::OutputCap));
+    assert!(parts.is_none());
+}
+
+/// `Encoded::disabled` is the input, borrowed, with no analysis; `drop_chains` does nothing
+/// on it.
+#[test]
+fn disabled_is_the_input_with_no_analysis() {
+    let (o, _) = analyse(&format!("{TRANS}SubClassOf(:A ObjectAllValuesFrom(:t :B))"));
+    let mut e = Encoded::disabled(&o);
+    assert_eq!(e.marker(), Marker::Disabled);
+    assert!(e.analysis().is_none());
+    assert!(!e.is_non_simple(Role::Named(role_id(&o, "t"))));
+    assert_eq!(e.drop_chains(), 0);
+    assert!(std::ptr::eq(e.ontology(), &raw const o));
+}
+
+/// `drop_chains` removes transitivity and chains of length ≥ 2 when the encoding applied, and
+/// keeps sub-roles; otherwise it removes nothing.
+#[test]
+fn drop_chains_removes_chains_only_when_applied() {
+    let (o, _) = analyse(
+        "TransitiveObjectProperty(:t) SubObjectPropertyOf(ObjectPropertyChain(:r :s) :t) \
+         SubObjectPropertyOf(:u :t) SubClassOf(:A ObjectAllValuesFrom(:t :B))",
+    );
+    let mut e = encode_ref(&o, usize::MAX);
+    assert_eq!(e.marker(), Marker::Applied);
+    assert!(e.is_non_simple(Role::Named(role_id(&o, "t"))));
+    assert!(!e.is_non_simple(Role::Named(role_id(&o, "u"))));
+    assert_eq!(e.drop_chains(), 2);
+    let left: Vec<&Axiom> = e
+        .ontology()
+        .axioms
+        .iter()
+        .filter(|a| {
+            matches!(
+                a,
+                Axiom::TransitiveRole(_) | Axiom::SubObjectPropertyOf { .. }
+            )
+        })
+        .collect();
+    assert_eq!(left.len(), 1, "{left:?}");
+    assert!(matches!(
+        left[0],
+        Axiom::SubObjectPropertyOf {
+            sub: SubRolePath::Role(_),
+            ..
+        }
+    ));
+    // The input is untouched.
+    assert!(
+        o.axioms
+            .iter()
+            .any(|a| matches!(a, Axiom::TransitiveRole(_)))
+    );
+    // Not applied: nothing removed.
+    let (o2, _) = analyse("SubClassOf(:A ObjectAllValuesFrom(:t :B))");
+    let mut e2 = encode_ref(&o2, usize::MAX);
+    assert_eq!(e2.marker(), Marker::NotNeeded);
+    assert_eq!(e2.drop_chains(), 0);
 }

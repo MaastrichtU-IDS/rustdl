@@ -309,9 +309,9 @@ fn a_user_axiom_on_an_aux_role_falls_back() {
 }
 
 #[test]
-fn the_caps_default_to_64_and_4096() {
+fn the_caps_default_to_128_and_4096() {
     if std::env::var_os("RUSTDL_NONSIMPLE_MAX_ROLE_STATES").is_none() {
-        assert_eq!(max_role_states(), 64);
+        assert_eq!(max_role_states(), 128);
     }
     if std::env::var_os("RUSTDL_NONSIMPLE_MAX_STATES").is_none() {
         assert_eq!(max_total_states(), 4096);

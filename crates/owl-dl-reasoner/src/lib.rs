@@ -15594,6 +15594,15 @@ where
                 (subj, obj, all, None)
             })
             .collect();
+    // A raw `∀R.¬{b}` over a non-simple role reads chain edges the encoding no longer
+    // materialises, so the context must run unencoded. Told directly rather than left to
+    // the profile's position scan: the input may already have interned that very concept
+    // (Fable's review of #684, F2).
+    let unencoded_reader = blocking_profile.nonsimple().is_some_and(|ns| {
+        extra_neg_prop.iter().any(|&(_, role, _)| {
+            probe_for(role).is_none() && ns.roles.is_non_simple(owl_dl_core::ir::Role::Named(role))
+        })
+    });
     let mut ctx = TableauContext::with_tbox_and_hierarchy(&pool, tbox, hierarchy);
     // Anywhere-blocking on the deadline-FREE query paths (`is_consistent`,
     // `is_class_satisfiable`, un-timed `realize`/`instance`). Ancestor-scoped
@@ -15641,6 +15650,9 @@ where
     // #671 PR 4: the `TBox` is the encoding (before the profile: the regime reads it).
     if let Some(ns) = blocking_profile.nonsimple() {
         ctx.set_nonsimple(ns.roles.clone());
+        if unencoded_reader {
+            ctx.mark_unencoded_reader();
+        }
     }
     // #664 v5: the blocking regime. The profile is built once per prepared ontology
     // over its pool; the context adds what this query interned. In the regime the

@@ -14,6 +14,9 @@
 //!   (`pv671b`: the probe family; `pv671`: no family, so the query runs unencoded), and
 //!   `alias1` (more distinct individuals than state classes).
 //! - **No class the encoding adds in any output** (`classify --json`, `realize`).
+//! - **Fable's review of #684**: F1 (`fp62_min`, `fp242`: an encoded class assertion read
+//!   against the input's closure gave a false inconsistency) and F2 (`pvh_3hop_stale`: a
+//!   query `∀` the input already interned was not seen as an unencoded reader).
 #![allow(clippy::unwrap_used)]
 
 use std::process::{Command, Output};
@@ -220,6 +223,63 @@ fn property_values_uses_the_probe_family() {
                 "{fx} {env:?}"
             );
             assert_eq!(err.contains("tableau: nonsimple encoding Applied"), encoded);
+        }
+    }
+}
+
+/// Fable's review of #684, F1: an `ABox` collected from the encoding carries a state class
+/// for `ClassAssertion(∀n0.C1, i0)`, and `abox_check` asked the input's EL closure about that
+/// id, where it named an unrelated unsatisfiable saturator class: a false inconsistency on
+/// every surface. `fp62_min` (5 axioms) and `fp242` are consistent (`HermiT`); `fp62_named`
+/// puts the restriction behind a name and was right in every arm (the control). Wedge on and
+/// off, `consistent` and `classify --json`.
+#[test]
+fn an_encoded_class_assertion_is_not_read_against_the_input_closure() {
+    for fx in ["fp62_min", "fp62_named", "fp242"] {
+        for env in [vec![], vec![E], vec![E, R]] {
+            for wedge in [false, true] {
+                let env: Vec<_> = env
+                    .iter()
+                    .copied()
+                    .chain(if wedge { vec![] } else { NO_WEDGE.to_vec() })
+                    .collect();
+                let out = rustdl(&["consistent", &fixture(fx)], &env);
+                let text = stdout(&out);
+                let line = text.lines().find(|l| !l.starts_with('#')).unwrap_or("");
+                assert_eq!(line.trim(), "consistent", "{fx} {env:?}");
+                let out = rustdl(&["classify", "--json", &fixture(fx)], &env);
+                let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+                assert_eq!(json["consistent"], true, "{fx} {env:?}");
+            }
+        }
+    }
+}
+
+/// Fable's review of #684, F2: `property-values` checks `¬t(a, c)` with a raw `∀t.¬{c}` when
+/// `t` has no probe family. In `pvh_3hop_stale` the input already wrote that concept
+/// (`Z ⊑ ∀t.¬{c}`), so it kept its old pool id and the position scan did not see a late
+/// reader: the context stayed encoded, the two intermediate chain edges of
+/// `a —r→ y1 —r→ y2 —r→ c` were suppressed, and `t(a, c)` (entailed, `HermiT`) was lost. The
+/// reasoner now marks the context itself. `pvh_3hop` (no `Z` axiom) is the control.
+#[test]
+fn a_query_forall_the_input_already_wrote_runs_unencoded() {
+    let t_ac = format!("{EX}a\t{EX}t\t{EX}c");
+    for fx in ["pvh_3hop_stale", "pvh_3hop"] {
+        for env in [vec![], vec![E], vec![E, R]] {
+            let encoded = !env.is_empty();
+            let env: Vec<_> = env.into_iter().chain([TRACE]).collect();
+            let out = rustdl(&["property-values", &fixture(fx)], &env);
+            assert!(
+                stdout(&out).contains(&t_ac),
+                "{fx} {env:?}: {}",
+                stdout(&out)
+            );
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(
+                err.contains("tableau: late unencoded reader"),
+                encoded,
+                "{fx} {env:?}"
+            );
         }
     }
 }

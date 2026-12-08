@@ -19,9 +19,14 @@
 //! at a time, so nothing reads a materialised chain edge and requirements travel only through
 //! labels. The context then materialises a chain edge only between two nominal nodes, and
 //! with the gate lift (`RUSTDL_NONSIMPLE_REGIME`) the regime is `inverse_reading && (!chains
-//! || encoded)`. A concept interned after the profile with a `∀` or `≤` over a non-simple
-//! role (a query's own concept) is a late unencoded reader: that context runs as before
-//! (full materialisation, the historical gate).
+//! || encoded)`. That nominal-to-nominal edge is a convenience, not a complete rule: it is
+//! derived only from two edges that both join nominals, so a path with two or more
+//! anonymous middles never yields it, and nothing sound depends on it (Fable's review of
+//! #684, F7). A `∀` or `≤` over a non-simple role that the encoding did not rewrite is an
+//! unencoded reader, and its context runs as before (full materialisation, the historical
+//! gate). Two tests find one: a concept interned after the profile, and the caller's
+//! [`TableauContext::mark_unencoded_reader`] (a query concept the input already interned
+//! keeps its old id, so the position scan alone misses it; F2).
 //!
 //! [`BlockingProfile`] is the part that depends on the prepared ontology only. The
 //! reasoner builds it once per prepared ontology and hands it to every context; a context
@@ -167,8 +172,9 @@ pub(crate) enum ContextEncoding {
     Off,
     /// The context reads the encoding: chain edges between nominal nodes only.
     Encoded,
-    /// The encoding was set, but a concept interned after the profile reads a non-simple
-    /// role through a `∀` or `≤`, so the context runs unencoded.
+    /// The encoding was set, but the context reads a non-simple role through a `∀` or `≤`
+    /// the encoding did not rewrite (interned after the profile, or marked by the caller),
+    /// so it runs unencoded.
     LateUnencoded,
 }
 
@@ -195,8 +201,9 @@ impl ContextRegime {
             || reads_inverse(ctx, &extra, profile.num_roles().max(max_role(&extra)));
         let on = ctx.parent_eq_blocking_flag();
         let ns = ctx.nonsimple();
-        let late_unencoded =
-            ns.is_some_and(|ns| late_reader(ctx, ns, profile.base_len.min(len), len));
+        let late_unencoded = ns.is_some_and(|ns| {
+            ctx.unencoded_reader_marked() || late_reader(ctx, ns, profile.base_len.min(len), len)
+        });
         if late_unencoded {
             crate::bump_counter!(ctx, late_unencoded_forall);
         }

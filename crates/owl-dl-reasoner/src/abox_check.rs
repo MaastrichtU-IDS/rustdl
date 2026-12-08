@@ -162,10 +162,18 @@ pub(crate) fn check(inputs: &AboxCheckInputs<'_>) -> AboxVerdict {
     }
     let closure = inputs.closure;
     let pool = inputs.pool;
+    // `closure` and `told` are the input's; ids at or past its class count are the
+    // saturator's own fresh names there. An `ABox` collected from the #671 encoding can
+    // carry a fresh state class of the encoding (`ClassAssertion(∀R.C, a)` arrives as
+    // `X⁰(a)`), whose id means something else to `closure`: asking `closure` about it
+    // manufactured a false inconsistency (Fable's review of #684, F1). Such an atom stands
+    // for a complex assertion, which these patterns skip anyway, so skip it.
+    let user_class = |c: owl_dl_core::ir::ClassId| (c.index() as usize) < inputs.told.num_classes();
 
     // P1: direct-⊥ assertion.
     for &(individual, class_concept) in &inputs.abox.class_assertions {
         if let owl_dl_core::ir::ConceptExpr::Atomic(c) = pool.get(class_concept)
+            && user_class(*c)
             && closure.is_unsatisfiable(*c)
         {
             return AboxVerdict::Inconsistent {
@@ -193,6 +201,7 @@ pub(crate) fn check(inputs: &AboxCheckInputs<'_>) -> AboxVerdict {
     for &(individual, class_concept) in &inputs.abox.class_assertions {
         if let Some(&i) = ind_index.get(&individual)
             && let owl_dl_core::ir::ConceptExpr::Atomic(c) = pool.get(class_concept)
+            && user_class(*c)
         {
             types[i].insert(*c);
             for s in closure.subsumers_of(*c) {

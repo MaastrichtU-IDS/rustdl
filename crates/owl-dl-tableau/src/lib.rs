@@ -345,6 +345,9 @@ pub struct TableauContext<'pool, 'tbox, 'hier> {
     /// #671 PR 4: the prepared `TBox` is the automaton encoding (every `∀` over a non-simple
     /// role is a state run), set by [`Self::set_nonsimple`] before the blocking profile.
     nonsimple: Option<std::sync::Arc<NonSimpleRoles>>,
+    /// #671 PR 4: the caller hands this context an unencoded `∀` or `≤` over a non-simple
+    /// role ([`Self::mark_unencoded_reader`]), whatever its pool position.
+    unencoded_reader: bool,
     /// `RUSTDL_NOMINAL_BLOCK_GUARD`, cached (#361/#362).
     nominal_block_guard: bool,
     /// `RUSTDL_NN_CASCADE`, cached (#555).
@@ -514,6 +517,7 @@ impl<'pool> TableauContext<'pool, 'static, 'static> {
             generate_last: tableau_generate_last_enabled(),
             block_regime: std::cell::OnceCell::new(),
             nonsimple: None,
+            unencoded_reader: false,
             nominal_block_guard: nominal_block_guard_enabled(),
             nn_cascade: nn_cascade_enabled(),
             nominal_merge_first: nominal_merge_first_enabled(),
@@ -584,6 +588,7 @@ impl<'pool, 'tbox> TableauContext<'pool, 'tbox, 'static> {
             generate_last: tableau_generate_last_enabled(),
             block_regime: std::cell::OnceCell::new(),
             nonsimple: None,
+            unencoded_reader: false,
             nominal_block_guard: nominal_block_guard_enabled(),
             nn_cascade: nn_cascade_enabled(),
             nominal_merge_first: nominal_merge_first_enabled(),
@@ -659,6 +664,7 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
             generate_last: tableau_generate_last_enabled(),
             block_regime: std::cell::OnceCell::new(),
             nonsimple: None,
+            unencoded_reader: false,
             nominal_block_guard: nominal_block_guard_enabled(),
             nn_cascade: nn_cascade_enabled(),
             nominal_merge_first: nominal_merge_first_enabled(),
@@ -1802,6 +1808,22 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
 
     pub(crate) fn nonsimple(&self) -> Option<&NonSimpleRoles> {
         self.nonsimple.as_deref()
+    }
+
+    /// #671 PR 4: the caller hands this context a `∀` or `≤` over a non-simple role that the
+    /// encoding did not rewrite (e.g. `∀R.¬{b}` for a negative role check with no probe
+    /// family), so the context runs unencoded. Call before [`Self::set_blocking_profile`].
+    /// Needed because interning is structural: a query concept the input already wrote has
+    /// an old pool id, and the profile's position scan cannot see it (Fable's review of
+    /// #684, F2).
+    pub fn mark_unencoded_reader(&mut self) {
+        self.unencoded_reader = true;
+        self.block_regime = std::cell::OnceCell::new();
+        self.invalidate_blocking_memos();
+    }
+
+    pub(crate) fn unencoded_reader_marked(&self) -> bool {
+        self.unencoded_reader
     }
 
     /// #671 PR 4: chain edges are materialised only between nominal nodes (the context
@@ -8048,8 +8070,9 @@ mod phase3b_canaries {
     }
 
     /// #671 PR 4: a chain (`t∘t ⊑ t`) leaves the regime unless the context reads the
-    /// encoding with the gate lift on. A `∀` over `t` interned after the profile (a late,
-    /// unencoded reader) takes the context back out, and with it endpoint-only chains.
+    /// encoding with the gate lift on. A `∀` over `t` interned after the profile, or one the
+    /// caller marks (an unencoded reader), takes the context back out, and with it
+    /// endpoint-only chains. With no encoding the mark changes nothing.
     #[test]
     fn the_gate_lift_needs_the_encoding_and_no_late_reader() {
         let mut pool = ConceptPool::new();
@@ -8060,12 +8083,17 @@ mod phase3b_canaries {
         let t = Role::Named(RoleId::new(1));
         let base_len = pool.len();
         let _late = pool.all(t, c);
-        // (lift, profile base, regime, endpoints only, late reader)
-        for (ns, base, regime, ends, late) in [
-            (None, pool.len(), false, false, false),
-            (Some(false), pool.len(), false, true, false),
-            (Some(true), pool.len(), true, true, false),
-            (Some(true), base_len, false, false, true),
+        // (lift, profile base, marked by the caller, regime, endpoints only, late reader).
+        // The marked rows have the `∀t` inside the profile, where the scan cannot see it
+        // (Fable's review of #684, F2).
+        for (ns, base, marked, regime, ends, late) in [
+            (None, pool.len(), false, false, false, false),
+            (None, pool.len(), true, false, false, false),
+            (Some(false), pool.len(), false, false, true, false),
+            (Some(true), pool.len(), false, true, true, false),
+            (Some(true), base_len, false, false, false, true),
+            (Some(true), pool.len(), true, false, false, true),
+            (Some(false), pool.len(), true, false, false, true),
         ] {
             let (mut ctx, _, _) = anywhere_disjoint_subtrees(&pool, a, b);
             ctx.declare_chain_axiom(t, t, t);
@@ -8075,11 +8103,15 @@ mod phase3b_canaries {
                     lift,
                 )));
             }
+            if marked {
+                ctx.mark_unencoded_reader();
+            }
             let profile = std::sync::Arc::new(BlockingProfile::build(&ctx, base));
             ctx.set_blocking_profile(profile);
-            assert_eq!(ctx.blocking_regime(), regime, "{ns:?} {base}");
-            assert_eq!(ctx.chains_endpoints_only(), ends, "{ns:?} {base}");
-            assert_eq!(ctx.late_unencoded_reader(), late, "{ns:?} {base}");
+            let case = format!("{ns:?} {base} {marked}");
+            assert_eq!(ctx.blocking_regime(), regime, "{case}");
+            assert_eq!(ctx.chains_endpoints_only(), ends, "{case}");
+            assert_eq!(ctx.late_unencoded_reader(), late, "{case}");
         }
     }
 

@@ -8629,7 +8629,7 @@ pub fn tbox_stats<A: horned_owl::model::ForIRI>(
     stats.told_disjoint_pairs /= 2;
     // #356: the individuals the per-query probes now seed beyond the `ABox`, so a
     // scan can select exactly the ontologies `RUSTDL_QUERY_TBOX_INDIVIDUALS` reaches.
-    let abox = collect_abox(&mut internal);
+    let abox = collect_abox(&mut internal, None);
     stats.tbox_only_individuals = tbox_only_individuals(&internal.concepts, &abox).len();
     Ok(stats)
 }
@@ -12201,7 +12201,7 @@ pub(crate) fn build_abox_check_inputs(internal: &InternalOntology) -> OwnedAboxC
     let hierarchy = build_role_hierarchy(&internal);
     let inverse_pairs = collect_inverse_pairs(&internal);
     let disjoint_role_pairs = collect_disjoint_role_pairs(&internal);
-    let abox = collect_abox(&mut internal);
+    let abox = collect_abox(&mut internal, None);
     OwnedAboxCheckInputs {
         pool: internal.concepts,
         abox,
@@ -12669,8 +12669,107 @@ pub(crate) struct PreparedOntology {
 }
 
 /// #664 v5: a prepared ontology's [`owl_dl_tableau::BlockingProfile`], built once.
-pub(crate) type BlockingProfileCell =
-    std::sync::OnceLock<std::sync::Arc<owl_dl_tableau::BlockingProfile>>;
+/// The prepared ontology's blocking profile, built on first use, and (#671 PR 4) what the
+/// tableau needs when its `TBox` is the automaton encoding.
+#[derive(Debug, Default)]
+pub(crate) struct BlockingProfileCell {
+    profile: std::sync::OnceLock<std::sync::Arc<owl_dl_tableau::BlockingProfile>>,
+    nonsimple: Option<NonSimpleTableau>,
+}
+
+/// #671 PR 4: the tableau reads the encoding.
+#[derive(Debug)]
+pub(crate) struct NonSimpleTableau {
+    roles: std::sync::Arc<owl_dl_tableau::NonSimpleRoles>,
+    /// Class ids at or past this are state, `Y`, `Z` or probe classes: never reported.
+    num_user_classes: usize,
+    /// `property_values`' probe family per named non-simple role used in an assertion.
+    probes: HashMap<RoleId, owl_dl_core::nonsimple::ProbeFamily>,
+}
+
+impl BlockingProfileCell {
+    fn with_nonsimple(nonsimple: Option<NonSimpleTableau>) -> Self {
+        Self {
+            profile: std::sync::OnceLock::new(),
+            nonsimple,
+        }
+    }
+
+    pub(crate) fn get_or_init(
+        &self,
+        f: impl FnOnce() -> std::sync::Arc<owl_dl_tableau::BlockingProfile>,
+    ) -> &std::sync::Arc<owl_dl_tableau::BlockingProfile> {
+        self.profile.get_or_init(f)
+    }
+
+    fn nonsimple(&self) -> Option<&NonSimpleTableau> {
+        self.nonsimple.as_ref()
+    }
+
+    /// Whether `c` may be reported (not a class the encoding added).
+    fn is_user_class(&self, c: owl_dl_core::ir::ClassId) -> bool {
+        self.nonsimple
+            .as_ref()
+            .is_none_or(|ns| (c.index() as usize) < ns.num_user_classes)
+    }
+}
+
+/// #671 PR 4: when the wedge's input is the applied encoding, the tableau prepares from the
+/// same copy, with the chain and transitivity axioms put back (from `original`) so chain edges
+/// between nominal nodes are still materialised. Otherwise `None`, and the tableau prepares
+/// from the input as before.
+fn tableau_encoding(
+    wedge_in: owl_dl_core::nonsimple::Encoded<'_>,
+    original: &[owl_dl_core::ontology::Axiom],
+    num_roles: usize,
+) -> Option<(InternalOntology, NonSimpleTableau)> {
+    use owl_dl_core::nonsimple::Marker;
+    if wedge_in.marker() != Marker::Applied {
+        return None;
+    }
+    let analysis = wedge_in.analysis()?;
+    let non_simple: Vec<bool> = (0..num_roles)
+        .map(|r| {
+            analysis.is_non_simple(Role::Named(RoleId::new(
+                u32::try_from(r).expect("role count fits in u32"),
+            )))
+        })
+        .collect();
+    let probes = (0..num_roles)
+        .filter_map(|r| {
+            let r = RoleId::new(u32::try_from(r).expect("role count fits in u32"));
+            wedge_in.probe(r).map(|p| (r, p))
+        })
+        .collect();
+    let ns = NonSimpleTableau {
+        roles: std::sync::Arc::new(owl_dl_tableau::NonSimpleRoles::new(
+            non_simple,
+            owl_dl_core::nonsimple::regime_enabled(),
+        )),
+        num_user_classes: wedge_in.num_user_classes(),
+        probes,
+    };
+    let mut o = wedge_in.into_ontology();
+    let before = o.axioms.len();
+    o.axioms
+        .extend(original.iter().filter(|a| is_chain_axiom(a)).cloned());
+    debug_assert!(o.axioms.len() >= before);
+    Some((o, ns))
+}
+
+/// A transitivity axiom or a property chain of length ≥ 2 (what
+/// [`owl_dl_core::nonsimple::drop_chain_axioms`] removes).
+fn is_chain_axiom(a: &owl_dl_core::ontology::Axiom) -> bool {
+    use owl_dl_core::ontology::{Axiom, SubRolePath};
+    match a {
+        Axiom::TransitiveRole(_) => true,
+        Axiom::SubObjectPropertyOf {
+            sub: SubRolePath::Chain(p),
+            ..
+        } => p.len() >= 2,
+        _ => false,
+    }
+}
 
 /// Build the concrete-domain solver's `ClassId → CardRange` side-map by
 /// decoding every synthetic `DKey` filler class's IRI. Done where the
@@ -13417,6 +13516,22 @@ impl PreparedOntology {
         if expired() {
             return Ok(None);
         }
+        // #671 PR 4: the tableau reads the same encoded copy as the wedges.
+        let num_roles = internal.vocabulary.num_roles();
+        let nonsimple = match tableau_encoding(wedge_in, &axioms, num_roles) {
+            Some((encoded, ns)) => {
+                internal = encoded;
+                Some(ns)
+            }
+            None => None,
+        };
+        if nonsimple.is_some() && std::env::var_os("RUSTDL_TRACE").is_some() {
+            eprintln!(
+                "tableau: nonsimple encoding Applied, gate lift {}",
+                owl_dl_core::nonsimple::regime_enabled()
+            );
+        }
+        let npa_encoded = nonsimple.as_ref().map(|ns| ns.roles.clone());
         expand_role_characteristics(&mut internal);
         let hierarchy = build_role_hierarchy(&internal);
         let inverse_pairs = collect_inverse_pairs(&internal);
@@ -13434,7 +13549,7 @@ impl PreparedOntology {
         // & idempotent.
         let _ = internal.concepts.bot();
         let complements = precompute_max_complements(&mut internal.concepts);
-        let abox = collect_abox(&mut internal);
+        let abox = collect_abox(&mut internal, npa_encoded.as_deref());
         let tbox_individuals = tbox_only_individuals(&internal.concepts, &abox);
         let prepared = Self {
             stall_gauge: StallTailGauge::default(),
@@ -13474,7 +13589,7 @@ impl PreparedOntology {
             weak_consistency,
             query_cd_unverified: std::sync::atomic::AtomicBool::new(false),
             tableau_id: TableauIdBudget::default(),
-            blocking_profile: BlockingProfileCell::new(),
+            blocking_profile: BlockingProfileCell::with_nonsimple(nonsimple),
         };
         prepared.report_blocking_regime();
         Ok(Some(prepared))
@@ -13491,6 +13606,9 @@ impl PreparedOntology {
         let p = self.blocking_profile.get_or_init(|| {
             let mut ctx =
                 TableauContext::with_tbox_and_hierarchy(&self.pool, &self.tbox, &self.hierarchy);
+            if let Some(ns) = self.blocking_profile.nonsimple() {
+                ctx.set_nonsimple(ns.roles.clone());
+            }
             for &(r, s) in &self.inverse_pairs {
                 ctx.declare_inverse_pair(r, s);
             }
@@ -13506,10 +13624,20 @@ impl PreparedOntology {
             ))
         });
         let (chains, inverse_reading) = p.summary();
-        eprintln!(
-            "blocking-regime: chains={chains} inverse_reading={inverse_reading} regime={}",
-            p.regime()
-        );
+        // #671 PR 4: with the encoding applied (and the gate lift on), the regime admits
+        // chains; `encoded=` is printed only then, so the line is unchanged otherwise.
+        match self.blocking_profile.nonsimple() {
+            None => eprintln!(
+                "blocking-regime: chains={chains} inverse_reading={inverse_reading} regime={}",
+                p.regime()
+            ),
+            Some(ns) => eprintln!(
+                "blocking-regime: chains={chains} inverse_reading={inverse_reading} regime={} \
+                 encoded=true lift={}",
+                inverse_reading && (!chains || ns.roles.lift_gate()),
+                ns.roles.lift_gate()
+            ),
+        }
     }
 
     /// The consistency answer after a wedge `Sat` (#344). When the ontology counts
@@ -14722,7 +14850,12 @@ fn tbox_only_individuals(pool: &ConceptPool, abox: &Abox) -> Vec<(IndividualId, 
         .collect()
 }
 
-fn collect_abox(internal: &mut InternalOntology) -> Abox {
+/// `encoded`: the `TBox` is the automaton encoding over these non-simple roles (#671 PR 4),
+/// which already lowered a negative assertion on one of them (`{a} ⊑ X⁰`).
+fn collect_abox(
+    internal: &mut InternalOntology,
+    encoded: Option<&owl_dl_tableau::NonSimpleRoles>,
+) -> Abox {
     use std::collections::HashSet;
     let mut abox = Abox::default();
     let mut seen: HashSet<IndividualId> = HashSet::new();
@@ -14800,6 +14933,9 @@ fn collect_abox(internal: &mut InternalOntology) -> Abox {
                 };
                 abox.negative_property_triples
                     .push((from, role.role_id(), to));
+                if encoded.is_some_and(|ns| ns.is_non_simple(*role)) {
+                    continue;
+                }
                 // Encode `(subject, object) ∉ role` as
                 // `{subject} ⊑ ∀role.¬{object}` (the one lowering, shared with the
                 // consistency wedge; #671). Polarity of the role passes through unchanged.
@@ -15434,15 +15570,39 @@ where
     // arm), just against this per-probe cloned pool. Must happen before `ctx`
     // takes its immutable borrow of `pool` below, since `ctx` stays live through
     // the whole seed+search below and `pool.nominal`/`not`/`all` all need `&mut`.
-    let extra_neg_prop_concepts: Vec<(IndividualId, IndividualId, ConceptId)> = extra_neg_prop
-        .iter()
-        .map(|&(subj, role, obj)| {
-            let nom = pool.nominal(obj);
-            let neg = pool.not(nom);
-            let all = pool.all(owl_dl_core::ir::Role::Named(role), neg);
-            (subj, obj, all)
+    //
+    // #671 PR 4: on an encoded `TBox`, `¬R(a, b)` for a non-simple `R` is the probe family
+    // instead (`N_R(b)`, `X⁰(a)` of `∀R.¬N_R`), so no unencoded `∀` reaches the context. Only
+    // for a role with one such extra: two would share the marker `N_R`.
+    let probe_for = |role: RoleId| {
+        let ns = blocking_profile.nonsimple()?;
+        let once = extra_neg_prop.iter().filter(|e| e.1 == role).count() == 1;
+        once.then(|| ns.probes.get(&role).copied()).flatten()
+    };
+    let extra_neg_prop_concepts: Vec<(IndividualId, IndividualId, ConceptId, Option<ConceptId>)> =
+        extra_neg_prop
+            .iter()
+            .map(|&(subj, role, obj)| {
+                if let Some(p) = probe_for(role) {
+                    let initial = pool.atomic(p.initial);
+                    let marker = pool.atomic(p.marker);
+                    return (subj, obj, initial, Some(marker));
+                }
+                let nom = pool.nominal(obj);
+                let neg = pool.not(nom);
+                let all = pool.all(owl_dl_core::ir::Role::Named(role), neg);
+                (subj, obj, all, None)
+            })
+            .collect();
+    // A raw `∀R.¬{b}` over a non-simple role reads chain edges the encoding no longer
+    // materialises, so the context must run unencoded. Told directly rather than left to
+    // the profile's position scan: the input may already have interned that very concept
+    // (Fable's review of #684, F2).
+    let unencoded_reader = blocking_profile.nonsimple().is_some_and(|ns| {
+        extra_neg_prop.iter().any(|&(_, role, _)| {
+            probe_for(role).is_none() && ns.roles.is_non_simple(owl_dl_core::ir::Role::Named(role))
         })
-        .collect();
+    });
     let mut ctx = TableauContext::with_tbox_and_hierarchy(&pool, tbox, hierarchy);
     // Anywhere-blocking on the deadline-FREE query paths (`is_consistent`,
     // `is_class_satisfiable`, un-timed `realize`/`instance`). Ancestor-scoped
@@ -15487,6 +15647,13 @@ where
     for &(body, comp) in complements {
         ctx.set_complement(body, comp);
     }
+    // #671 PR 4: the `TBox` is the encoding (before the profile: the regime reads it).
+    if let Some(ns) = blocking_profile.nonsimple() {
+        ctx.set_nonsimple(ns.roles.clone());
+        if unencoded_reader {
+            ctx.mark_unencoded_reader();
+        }
+    }
     // #664 v5: the blocking regime. The profile is built once per prepared ontology
     // over its pool; the context adds what this query interned. In the regime the
     // query uses anywhere blocking on every path (`RUSTDL_REGIME_ANYWHERE_BLOCKING`),
@@ -15495,6 +15662,9 @@ where
         .get_or_init(|| std::sync::Arc::new(owl_dl_tableau::BlockingProfile::build(&ctx, base_len)))
         .clone();
     ctx.set_blocking_profile(profile);
+    if ctx.late_unencoded_reader() && std::env::var_os("RUSTDL_TRACE").is_some() {
+        eprintln!("tableau: late unencoded reader, this query runs unencoded (#671)");
+    }
     if std::env::var_os("RUSTDL_ANYWHERE_BLOCKING").is_none()
         && owl_dl_tableau::regime_anywhere_blocking_enabled()
         && !ctx.anywhere_blocking()
@@ -15539,10 +15709,14 @@ where
             ctx.mark_distinct(nl, nr);
         }
     }
-    for &(subj, obj, all) in &extra_neg_prop_concepts {
-        if let (Some(&ns), Some(_)) = (roots.get(&subj), roots.get(&obj)) {
+    for &(subj, obj, all, marker) in &extra_neg_prop_concepts {
+        if let (Some(&ns), Some(&no)) = (roots.get(&subj), roots.get(&obj)) {
             let n = ctx.resolve(ns);
             ctx.add_label(n, all);
+            if let Some(m) = marker {
+                let o = ctx.resolve(no);
+                ctx.add_label(o, m);
+            }
         }
     }
     for &(left, right) in &abox.same_pairs {
@@ -15647,7 +15821,10 @@ where
                 .labels()
                 .iter()
                 .filter_map(|&c| match pool.get(c) {
-                    owl_dl_core::ConceptExpr::Atomic(id) => Some(*id),
+                    // #671 PR 4: never a class the encoding added.
+                    owl_dl_core::ConceptExpr::Atomic(id) if blocking_profile.is_user_class(*id) => {
+                        Some(*id)
+                    }
                     _ => None,
                 }),
         );

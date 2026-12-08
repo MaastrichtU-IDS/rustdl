@@ -1,0 +1,9 @@
+Prefix(:=<http://ex/#>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Ontology(<http://ex/o>
+Declaration(Class(:Y)) Declaration(ObjectProperty(:r)) Declaration(ObjectProperty(:t))
+Declaration(NamedIndividual(:a)) Declaration(NamedIndividual(:b)) Declaration(NamedIndividual(:c))
+SubObjectPropertyOf(:r :t) TransitiveObjectProperty(:t)
+ObjectPropertyAssertion(:r :a :b) ObjectPropertyAssertion(:r :b :c)
+NegativeObjectPropertyAssertion(:t :a :c)
+)

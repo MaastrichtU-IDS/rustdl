@@ -165,6 +165,12 @@ impl<'a> Encoded<'a> {
         &self.ontology
     }
 
+    /// The ontology alone (a copy only when it borrowed one).
+    #[must_use]
+    pub fn into_ontology(self) -> InternalOntology {
+        self.ontology.into_owned()
+    }
+
     /// This encoding, owning its ontology (a copy only when it borrowed one).
     #[must_use]
     pub fn into_owned(self) -> Encoded<'static> {

@@ -584,6 +584,8 @@ struct Nodes {
     low_water: Option<usize>,
 }
 
+mod detect661;
+
 /// #613 B4: the shortest candidate scan (parent-role bucket, or node count under
 /// anywhere blocking) for which the blocking scan uses the label index.
 const LABEL_INDEX_MIN: usize = 32;
@@ -1101,6 +1103,8 @@ pub struct SearchStats {
               semantic_branching) — orthogonal toggles, not a state enum"
 )]
 pub struct HyperEngine<'c> {
+    /// #661 stage 0: the detector flagged a block in this decide.
+    inv661_this_decide: bool,
     clauses: &'c [DlClause],
     /// Per-pair clauses appended AFTER `clauses` (logical clause ids
     /// `clauses.len()..`). Empty for every constructor except
@@ -2375,6 +2379,7 @@ impl<'c> HyperEngine<'c> {
         Self {
             clauses,
             extra_clauses: &[],
+            inv661_this_decide: false,
             disjoint_pairs: std::sync::Arc::new(build_disjoint_pairs(clauses)),
             nodes: Nodes::from(vec![root_node]),
             stats: SearchStats::default(),
@@ -2500,6 +2505,7 @@ impl<'c> HyperEngine<'c> {
         Self {
             clauses,
             extra_clauses: &[],
+            inv661_this_decide: false,
             disjoint_pairs,
             nodes: Nodes::from(vec![root_node]),
             stats: SearchStats::default(),
@@ -3868,6 +3874,9 @@ impl<'c> HyperEngine<'c> {
 
     /// The blocking scan behind [`Self::is_blocked`]: the first blocker found, if any.
     fn blocked_scan(&mut self, n: HNode, ln_order: u32) -> Option<HNode> {
+        if detect661::noblock661() {
+            return None;
+        }
         let indexed = self.block_label_index_on && self.wants_label_index(n);
         if indexed {
             self.ensure_label_index();
@@ -4931,6 +4940,10 @@ impl<'c> HyperEngine<'c> {
         }
         self.in_search = true;
         let verdict = self.solve(max_depth);
+        if std::mem::take(&mut self.inv661_this_decide) {
+            detect661::D661[15].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        detect661::report661();
         self.in_search = false;
         if self.at_most_exhaust_probe && self.stats.at_most_exhaust_total > 0 {
             eprintln!(
@@ -5050,6 +5063,10 @@ impl<'c> HyperEngine<'c> {
         }
         self.in_search = true;
         let verdict = self.solve(max_depth);
+        if std::mem::take(&mut self.inv661_this_decide) {
+            detect661::D661[15].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        detect661::report661();
         self.in_search = false;
         let labels = if matches!(verdict, HyperResult::Sat) {
             let r = self.resolve(root);
@@ -5446,6 +5463,7 @@ impl<'c> HyperEngine<'c> {
         let mut engine = Self {
             clauses,
             extra_clauses: &[],
+            inv661_this_decide: false,
             disjoint_pairs: std::sync::Arc::new(build_disjoint_pairs(clauses)),
             nodes: Nodes::from(nodes),
             stats: SearchStats::default(),
@@ -6165,6 +6183,7 @@ impl<'c> HyperEngine<'c> {
             self.parked.is_empty() && self.pending_gen.is_empty(),
             "#480: `Sat` with a deferred or parked generating clause left"
         );
+        self.detect661();
         HyperResult::Sat
     }
 

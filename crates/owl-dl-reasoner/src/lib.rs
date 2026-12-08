@@ -800,8 +800,7 @@ pub fn nonsimple_encode_ofn<A: horned_owl::model::ForIRI>(
     raw: bool,
     drop_chains: bool,
 ) -> Result<(String, &'static str), ReasonError> {
-    use owl_dl_core::nonsimple::{Marker, encode};
-    use owl_dl_core::ontology::{Axiom, SubRolePath};
+    use owl_dl_core::nonsimple::{Marker, drop_chain_axioms, encode};
     let internal = owl_dl_core::convert::convert_ontology(ontology)?;
     let plain = raw.then(|| internal.clone());
     let enc = encode(internal);
@@ -809,20 +808,11 @@ pub fn nonsimple_encode_ofn<A: horned_owl::model::ForIRI>(
         Marker::Applied => "applied",
         Marker::NotNeeded => "not_needed",
         Marker::Fallback(f) => f.as_str(),
+        Marker::Disabled => unreachable!("`encode` always decides"),
     };
     let mut out = plain.unwrap_or_else(|| enc.ontology().clone());
     if drop_chains && enc.marker() == Marker::Applied {
-        out.axioms.retain(|ax| {
-            !matches!(
-                ax,
-                Axiom::TransitiveRole(_)
-                    | Axiom::SubObjectPropertyOf {
-                        sub: SubRolePath::Chain(_),
-                        ..
-                    }
-            ) || matches!(ax, Axiom::SubObjectPropertyOf { sub: SubRolePath::Chain(p), .. }
-                if p.len() < 2)
-        });
+        drop_chain_axioms(&mut out.axioms);
     }
     let back = owl_dl_core::convert_back(&out);
     let cmo: horned_owl::ontology::component_mapped::RcComponentMappedOntology = back.into();
@@ -840,6 +830,32 @@ pub fn nonsimple_encode_ofn<A: horned_owl::model::ForIRI>(
         )
         .replace("ObjectUnionOf()", "<http://www.w3.org/2002/07/owl#Nothing>");
     Ok((doc, marker))
+}
+
+/// #671 PR 3: what every wedge build clausifies. With `RUSTDL_NONSIMPLE_ENCODE=1` and the
+/// encoding applied, `internal` encoded and without chain or transitivity clauses, as `HermiT`
+/// does it: every `∀` over a non-simple role is a state run, one edge at a time, so nothing
+/// the wedge reads needs a materialised chain edge (plan §4). Otherwise `internal` itself,
+/// borrowed, so the default path copies nothing.
+///
+/// Every consumer that reads class or nominal ids off a wedge (the nominal base, `DifferentIndividuals`
+/// clauses, D′) must read them from the same [`Encoded`](owl_dl_core::nonsimple::Encoded):
+/// each build takes one, so the compiler lists them.
+pub(crate) fn wedge_input(internal: &InternalOntology) -> owl_dl_core::nonsimple::Encoded<'_> {
+    use owl_dl_core::nonsimple::{Encoded, encode_enabled, encode_ref, max_added_axioms};
+    if !encode_enabled() {
+        return Encoded::disabled(internal);
+    }
+    let mut enc = encode_ref(internal, max_added_axioms());
+    enc.drop_chains();
+    if std::env::var_os("RUSTDL_TRACE").is_some() {
+        eprintln!(
+            "wedge: nonsimple encoding {:?}, {:?}",
+            enc.marker(),
+            enc.stats()
+        );
+    }
+    enc
 }
 
 /// Per-category census of what the clausifier still defers — the HF1
@@ -1440,7 +1456,7 @@ pub fn seed_probe<A: horned_owl::model::ForIRI>(
     use owl_dl_core::clause::{Atom, DlClause, X};
     use owl_dl_tableau::hyper::HyperEngine;
     let internal = owl_dl_core::convert::convert_ontology(ontology)?;
-    let cache = HyperCache::build(&internal);
+    let cache = HyperCache::build(&wedge_input(&internal));
     let Some(c) = internal
         .vocabulary
         .classes()
@@ -1549,7 +1565,7 @@ pub fn precompletion_probe<A: horned_owl::model::ForIRI>(
     use owl_dl_tableau::hyper::HyperEngine;
 
     let internal = owl_dl_core::convert::convert_ontology(ontology)?;
-    let cache = HyperCache::build(&internal);
+    let cache = HyperCache::build(&wedge_input(&internal));
 
     // Look up the class id.
     let Some(c) = internal
@@ -1690,7 +1706,7 @@ pub fn decide_pair_probe<A: horned_owl::model::ForIRI>(
     per_pair_timeout: Option<std::time::Duration>,
 ) -> Result<Option<(HyperResult, SearchStats, f64)>, ReasonError> {
     let internal = owl_dl_core::convert::convert_ontology(ontology)?;
-    let cache = HyperCache::build(&internal);
+    let cache = HyperCache::build(&wedge_input(&internal));
     let sub = internal
         .vocabulary
         .classes()
@@ -1726,7 +1742,7 @@ pub fn sat_class_probe<A: horned_owl::model::ForIRI>(
     timeout: Option<std::time::Duration>,
 ) -> Result<Option<(HyperResult, SearchStats, f64)>, ReasonError> {
     let internal = owl_dl_core::convert::convert_ontology(ontology)?;
-    let cache = HyperCache::build(&internal);
+    let cache = HyperCache::build(&wedge_input(&internal));
     let Some(c) = internal
         .vocabulary
         .classes()
@@ -4192,7 +4208,7 @@ fn classify_wedge_consistency(
     if deadline.is_some_and(|d| d <= std::time::Instant::now()) {
         return Some(HyperResult::Stalled);
     }
-    let cache = ConsistencyCache::build(internal);
+    let cache = ConsistencyCache::build(&wedge_input(internal));
     // #344: a model whose `Sat` skipped a data-value count is not taken, so where that
     // applies the labels are not extracted at all and the plain `decide` runs.
     let verdict = match capture {
@@ -4376,7 +4392,7 @@ pub(crate) fn derive_nominal_same(
         },
         |a, b, deadline| {
             cache
-                .get_or_insert_with(|| ConsistencyCache::build(internal))
+                .get_or_insert_with(|| ConsistencyCache::build(&wedge_input(internal)))
                 .distinct_clashes(a, b, deadline)
         },
     )
@@ -5365,7 +5381,7 @@ fn env_u64(key: &str, default: u64) -> u64 {
 /// `HyperCache` whose wedge can be blind; the base itself is built on the first blind
 /// model that touches an individual with facts (`DPrime::get`), and freed with the cache.
 struct DPrime {
-    input: InternalOntology,
+    input: owl_dl_core::nonsimple::Encoded<'static>,
     built: std::sync::OnceLock<Option<DPrimeSrc>>,
 }
 
@@ -5408,13 +5424,14 @@ thread_local! {
 static DPRIME_NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 impl DPrime {
-    /// `None` when off or with no individual.
-    fn new(internal: &InternalOntology) -> Option<Self> {
-        if !classify_dprime_enabled() || internal.vocabulary.num_individuals() == 0 {
+    /// `None` when off or with no individual. `enc` is the classify wedge's input, so D′'s
+    /// ids match its engine's (#671).
+    fn new(enc: &owl_dl_core::nonsimple::Encoded<'_>) -> Option<Self> {
+        if !classify_dprime_enabled() || enc.ontology().vocabulary.num_individuals() == 0 {
             return None;
         }
         Some(Self {
-            input: internal.clone(),
+            input: enc.clone().into_owned(),
             built: std::sync::OnceLock::new(),
         })
     }
@@ -5427,13 +5444,14 @@ impl DPrime {
 }
 
 impl DPrimeSrc {
-    fn build(internal: &InternalOntology) -> Option<Self> {
+    fn build(enc: &owl_dl_core::nonsimple::Encoded<'_>) -> Option<Self> {
+        let internal = enc.ontology();
         let cap = env_u64("RUSTDL_DPRIME_MAX_INDIVIDUALS", 20_000);
         if internal.vocabulary.num_individuals() as u64 > cap {
             dprime_bump(1);
             return None;
         }
-        let mut cache = ConsistencyCache::build(internal);
+        let mut cache = ConsistencyCache::build(enc);
         let max_id = cache
             .clauses
             .iter()
@@ -6042,9 +6060,9 @@ impl HyperCache {
     /// [`Self::abox_blind_ids`] for why each part is needed.
     /// #667 D': classify's wedge re-decides relevant blind models on the full `ABox`.
     #[must_use]
-    pub(crate) fn with_dprime(mut self, internal: &InternalOntology) -> Self {
+    pub(crate) fn with_dprime(mut self, enc: &owl_dl_core::nonsimple::Encoded<'_>) -> Self {
         if self.abox_blind_ids.is_some() {
-            self.dprime = DPrime::new(internal);
+            self.dprime = DPrime::new(enc);
         }
         self
     }
@@ -6100,9 +6118,11 @@ impl HyperCache {
         )
     }
 
-    /// Clausify `internal` and pre-compute the `¬sup` expansions once.
-    pub(crate) fn build(internal: &InternalOntology) -> Self {
+    /// Clausify the wedge input (#671: [`wedge_input`]) and pre-compute the `¬sup` expansions
+    /// once.
+    pub(crate) fn build(enc: &owl_dl_core::nonsimple::Encoded<'_>) -> Self {
         use owl_dl_core::ir::ClassId;
+        let internal = enc.ontology();
         // #608: read before `push_nominal_abox_axioms` interns `{x}` for `ABox` individuals.
         let unaccounted = wedge_unaccounted_individuals(internal);
         let mut internal = internal.clone();
@@ -7798,8 +7818,15 @@ pub fn wedge_abox_coverage_enabled() -> bool {
 ///
 /// `NegativeDataPropertyAssertion` needs nothing here: conversion lowers it to the
 /// `ClassAssertion` `¬∃d.DKey(v)`, which the class-assertion injection carries.
-fn inject_wedge_abox_coverage(internal: &mut InternalOntology) {
+fn inject_wedge_abox_coverage(
+    internal: &mut InternalOntology,
+    enc: &owl_dl_core::nonsimple::Encoded<'_>,
+) {
+    use owl_dl_core::nonsimple::Marker;
     use owl_dl_core::ontology::Axiom;
+    // #671: over a non-simple role the encoding already lowered the assertion, encoded.
+    let encoded =
+        |r: owl_dl_core::ir::Role| enc.marker() == Marker::Applied && enc.is_non_simple(r);
     let mut added: Vec<Axiom> = Vec::new();
     let negatives: Vec<(
         owl_dl_core::ir::Role,
@@ -7813,7 +7840,7 @@ fn inject_wedge_abox_coverage(internal: &mut InternalOntology) {
                 role,
                 subject,
                 object,
-            } => Some((*role, *subject, *object)),
+            } if !encoded(*role) => Some((*role, *subject, *object)),
             _ => None,
         })
         .collect();
@@ -7971,9 +7998,9 @@ impl ConsistencyCache {
     /// (clausify a clone) but additionally injects `{a}⊑C` GCIs for
     /// every `ClassAssertion` so class assertions fire through the
     /// seeded nominal labels.
-    pub(crate) fn build(internal: &InternalOntology) -> Self {
+    pub(crate) fn build(enc: &owl_dl_core::nonsimple::Encoded<'_>) -> Self {
         use owl_dl_core::ontology::Axiom;
-        let mut internal = internal.clone();
+        let mut internal = enc.ontology().clone();
         let num_classes = u32::try_from(internal.vocabulary.num_classes()).unwrap_or(u32::MAX);
         let num_individuals = u32::try_from(internal.vocabulary.num_individuals()).unwrap_or(0);
 
@@ -7999,7 +8026,7 @@ impl ConsistencyCache {
             });
         }
         if wedge_abox_coverage_enabled() {
-            inject_wedge_abox_coverage(&mut internal);
+            inject_wedge_abox_coverage(&mut internal, enc);
         }
 
         let (mut clauses, clause_stats) = owl_dl_core::clause::clausify_with_stats(&internal);
@@ -8341,8 +8368,8 @@ pub(crate) struct SnapshotCache {
 impl SnapshotCache {
     /// Build the cache from `internal`. Clones the ontology once for
     /// clausification (mirrors `HyperCache::build`).
-    pub(crate) fn build(internal: &InternalOntology) -> Self {
-        let internal = internal.clone();
+    pub(crate) fn build(enc: &owl_dl_core::nonsimple::Encoded<'_>) -> Self {
+        let internal = enc.ontology().clone();
         let (base_clauses, _stats) = owl_dl_core::clause::clausify_with_stats(&internal);
         let risk = owl_dl_tableau::BackPropRisk::classify_ontology(&internal);
         let next_fresh = first_free_class_id(&base_clauses, &internal);
@@ -10595,7 +10622,7 @@ fn consistent_two_tier(
         stats.complex_disjoint_unverified = 1;
         return Ok((consistent, stats));
     };
-    let gaps = ConsistencyCache::build(&full).weaker_kb_gaps();
+    let gaps = ConsistencyCache::build(&wedge_input(&full)).weaker_kb_gaps();
     // A full tier that fails (an internal limit) keeps the weaker answer, counted.
     match is_consistent_internal_opt_deadline(full, Some(deadline)).unwrap_or(None) {
         Some(false) => Ok((
@@ -11374,7 +11401,7 @@ fn query_wedge_subsumes(
     let ms = query_wedge_ms();
     let started = std::time::Instant::now();
     let deadline = (ms > 0).then(|| started + std::time::Duration::from_millis(ms));
-    let verdict = HyperCache::build(internal).decide(sub, sup, deadline);
+    let verdict = HyperCache::build(&wedge_input(internal)).decide(sub, sup, deadline);
     if std::env::var_os("RUSTDL_TRACE").is_some() {
         let stalled = matches!(
             verdict,
@@ -11840,7 +11867,9 @@ pub(crate) fn lazy_inconsistency_check_light(
     let mut cd_unverified = false;
     let (verdict, build_us) = if wedge_consistency_enabled() && !oversized {
         let tiers = complex_disjoint::tiers(internal);
-        let cache = ConsistencyCache::build(tiers.as_ref().map_or(internal, |(weak, _)| weak));
+        let cache = ConsistencyCache::build(&wedge_input(
+            tiers.as_ref().map_or(internal, |(weak, _)| weak),
+        ));
         let build_us = started.elapsed().as_micros();
         let ms = lazy_query_consistency_ms();
         let deadline =
@@ -11853,7 +11882,7 @@ pub(crate) fn lazy_inconsistency_check_light(
             && verdict == HyperResult::Sat
         {
             let full_verdict = complex_disjoint::full_run_deadline(deadline)
-                .map(|d| ConsistencyCache::build(&full).decide(Some(d)));
+                .map(|d| ConsistencyCache::build(&wedge_input(&full)).decide(Some(d)));
             match full_verdict {
                 Some(HyperResult::Unsat) => verdict = HyperResult::Unsat,
                 Some(HyperResult::Sat) => {}
@@ -13323,8 +13352,10 @@ impl PreparedOntology {
         if expired() {
             return Ok(None);
         }
+        // #671 PR 3: one wedge input for the classify wedge, D′ and the consistency wedge.
+        let wedge_in = wedge_input(&internal);
         let hyper = (wedges && hyper_wedge_enabled())
-            .then(|| HyperCache::build(&internal).with_dprime(&internal));
+            .then(|| HyperCache::build(&wedge_in).with_dprime(&wedge_in));
         if expired() {
             return Ok(None);
         }
@@ -13336,11 +13367,11 @@ impl PreparedOntology {
         // nominal/role id is matched-by-construction with the clause set.
         let consistency =
             (wedges && wedge_consistency_enabled() && internal_has_individuals(&internal))
-                .then(|| ConsistencyCache::build(&internal));
+                .then(|| ConsistencyCache::build(&wedge_in));
         let weak_consistency = consistency
             .as_ref()
             .and_then(|_| complex_disjoint::tiers(&internal))
-            .map(|(weak, _)| ConsistencyCache::build(&weak));
+            .map(|(weak, _)| ConsistencyCache::build(&wedge_input(&weak)));
         let wedge_sat_skips_data_counting = consistency.is_some()
             && consistency_data_counting_verify_enabled()
             && pool_has_dkey_counting(
@@ -13352,7 +13383,7 @@ impl PreparedOntology {
         // ontology, iff `RUSTDL_SNAPSHOT_CAPTURE` is ON. The cache's
         // `clausify_with_stats` + `BackPropRisk::classify_ontology`
         // run on a separate clone (mirrors HyperCache::build).
-        let snapshot_cache = snapshot_capture_enabled().then(|| SnapshotCache::build(&internal));
+        let snapshot_cache = snapshot_capture_enabled().then(|| SnapshotCache::build(&wedge_in));
         // Phase 3a recon: per-class BackPropRisk classifier counts.
         // Pure diagnostic — does not change the snapshot cache gate
         // (the ontology-wide classifier still drives `try_replay`).
@@ -16215,7 +16246,7 @@ mod tests {
         let nc = u32::try_from(internal.vocabulary.num_classes()).expect("class count fits u32");
         let ni = u32::try_from(internal.vocabulary.num_individuals())
             .expect("individual count fits u32");
-        (HyperCache::build(&internal), nc, ni)
+        (HyperCache::build(&wedge_input(&internal)), nc, ni)
     }
 
     /// #456: on an inconsistent KB no core-search outcome is a non-entailment.
@@ -16275,6 +16306,53 @@ mod tests {
         assert!(cache.fresh_q.index() >= nc + ni);
     }
 
+    /// #671 PR 3 (`npa_wedge`, `abox1`): the consistency wedge on the encoding without chain
+    /// clauses still finds a negative assertion and a `∀` broken through a transitive role
+    /// between individuals. The control drops the chains without encoding, and must miss
+    /// both, so the verdict comes from the state runs and the encoded negative assertion.
+    /// Built from `encode_ref` directly: the env flag is process-wide.
+    #[test]
+    fn the_consistency_wedge_reads_the_encoded_abox() {
+        use owl_dl_core::nonsimple::{Encoded, Marker, drop_chain_axioms, encode_ref};
+        use owl_dl_tableau::hyper::HyperResult;
+        for (name, body) in [
+            ("npa1", "NegativeObjectPropertyAssertion(:t :a :c)"),
+            (
+                "abox1",
+                "ClassAssertion(ObjectAllValuesFrom(:t :C) :a) \
+                 ClassAssertion(ObjectComplementOf(:C) :c)",
+            ),
+        ] {
+            let internal = parse_internal_lib(&format!(
+                "Prefix(:=<http://x.org/f#>)\nOntology(<http://x.org/f>\n\
+                 Declaration(Class(:C)) Declaration(ObjectProperty(:t))\n\
+                 TransitiveObjectProperty(:t)\n\
+                 ObjectPropertyAssertion(:t :a :b) ObjectPropertyAssertion(:t :b :c)\n\
+                 {body}\n)"
+            ));
+            let mut enc = encode_ref(&internal, usize::MAX);
+            assert_eq!(enc.marker(), Marker::Applied, "{name}");
+            assert_eq!(enc.drop_chains(), 1, "{name}");
+            assert_eq!(
+                ConsistencyCache::build(&enc).decide(None),
+                HyperResult::Unsat,
+                "{name}: the encoded wedge"
+            );
+            let mut bare = internal.clone();
+            assert_eq!(drop_chain_axioms(&mut bare.axioms), 1);
+            assert_eq!(
+                ConsistencyCache::build(&Encoded::disabled(&bare)).decide(None),
+                HyperResult::Sat,
+                "{name}: control, chains dropped and nothing encoded"
+            );
+            assert_eq!(
+                ConsistencyCache::build(&Encoded::disabled(&internal)).decide(None),
+                HyperResult::Unsat,
+                "{name}: the flag off, chain clauses kept"
+            );
+        }
+    }
+
     /// #376: the `consistent` wedge's verdict and the NN-guard counters on `body`.
     #[allow(unsafe_code)]
     fn nn_guard_run(body: &str) -> (owl_dl_tableau::hyper::HyperResult, u64, u64) {
@@ -16289,7 +16367,7 @@ mod tests {
         let internal = parse_internal_lib(&src);
         // #675's nominal-parent guard refuses these blocks before the NN guard counts
         // them, so it is off while the engine is built (it reads the flag then).
-        let cache = ConsistencyCache::build(&internal);
+        let cache = ConsistencyCache::build(&wedge_input(&internal));
         let mut engine = {
             let _lock = crate::test_env_lock();
             let key = "RUSTDL_WEDGE_NOMINAL_PARENT_GUARD";
@@ -16337,7 +16415,7 @@ mod tests {
         }
         src.push(')');
         let internal = parse_internal_lib(&src);
-        let cache = ConsistencyCache::build(&internal);
+        let cache = ConsistencyCache::build(&wedge_input(&internal));
         let mut engine = cache.build_seeded_engine();
         assert_eq!(engine.decide(HYPER_WEDGE_DEPTH), HyperResult::Sat);
         let stats = engine.stats();
@@ -16381,7 +16459,7 @@ mod tests {
         }
         src.push(')');
         let internal = parse_internal_lib(&src);
-        let cache = ConsistencyCache::build(&internal);
+        let cache = ConsistencyCache::build(&wedge_input(&internal));
         let mut engine = cache.build_seeded_engine();
         assert_eq!(engine.decide(HYPER_WEDGE_DEPTH), HyperResult::Sat);
         let stats = engine.stats();
@@ -16440,7 +16518,7 @@ mod tests {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         if std::env::var_os("RUSTDL_MRV_REFUTED").is_none_or(|v| v != "0") {
             assert_eq!(
-                HyperCache::build(&internal).decide(sub, sup, Some(deadline)),
+                HyperCache::build(&wedge_input(&internal)).decide(sub, sup, Some(deadline)),
                 HyperVerdict::Subsumed
             );
         }
@@ -16736,7 +16814,7 @@ Prefix(owl:=<http://www.w3.org/2002/07/owl#>)\n";
                 .class_id(&format!("http://ex/#{n}"))
                 .expect("declared class")
         };
-        let cache = HyperCache::build(&internal);
+        let cache = HyperCache::build(&wedge_input(&internal));
         // `GF ⊑ GG` is the row that discriminates at `decide` level: the
         // defined sup expands to complements `Ḡ`, `G̅F`, which the old floor
         // put on `{b}`, `{c}`. Classify's `GF ⊑ G` followed by transitivity.
@@ -16979,7 +17057,7 @@ Prefix(owl:=<http://www.w3.org/2002/07/owl#>)\n";
             ClassAssertion(:G :c)
             ObjectPropertyAssertion(:r :b :c))",
         );
-        let cache = ConsistencyCache::build(&internal);
+        let cache = ConsistencyCache::build(&wedge_input(&internal));
         let (verdict, captured) = cache.decide_capturing(None);
         assert_eq!(verdict, owl_dl_tableau::hyper::HyperResult::Sat);
         let (cap_types, cap_reasons) = captured.expect("a Sat decide carries its model");
@@ -17016,7 +17094,8 @@ Prefix(owl:=<http://www.w3.org/2002/07/owl#>)\n";
         let past = std::time::Instant::now()
             .checked_sub(std::time::Duration::from_secs(1))
             .expect("clock is past 1 s");
-        let (verdict, captured) = ConsistencyCache::build(&consistent).decide_capturing(Some(past));
+        let (verdict, captured) =
+            ConsistencyCache::build(&wedge_input(&consistent)).decide_capturing(Some(past));
         assert_eq!(verdict, owl_dl_tableau::hyper::HyperResult::Stalled);
         assert!(
             captured.is_none(),
@@ -17029,7 +17108,8 @@ Prefix(owl:=<http://www.w3.org/2002/07/owl#>)\n";
             DisjointClasses(:D :F)
             ClassAssertion(:D :a) ClassAssertion(:F :a))",
         );
-        let (verdict, captured) = ConsistencyCache::build(&inconsistent).decide_capturing(None);
+        let (verdict, captured) =
+            ConsistencyCache::build(&wedge_input(&inconsistent)).decide_capturing(None);
         assert_eq!(verdict, owl_dl_tableau::hyper::HyperResult::Unsat);
         assert!(captured.is_none());
     }
@@ -17326,7 +17406,7 @@ Prefix(owl:=<http://www.w3.org/2002/07/owl#>)\n";
         let (o, _): (SetOntology<RcStr>, _) =
             read_ofn(&mut r, ParserConfiguration::default()).expect("parse wine");
         let internal = owl_dl_core::convert::convert_ontology(&o).expect("convert");
-        let cache = HyperCache::build(&internal);
+        let cache = HyperCache::build(&wedge_input(&internal));
         eprintln!("wine: {} base clauses", cache.clauses.len());
 
         // Helper: replicate HyperCache::decide's clause construction, returning
@@ -17587,7 +17667,7 @@ EquivalentClasses(:Veg ObjectIntersectionOf(:Topping ObjectUnionOf(:Cheese :Plan
         );
         let onto = parse(&src);
         let internal = convert_ontology(&onto).expect("convert");
-        let cache = HyperCache::build(&internal);
+        let cache = HyperCache::build(&wedge_input(&internal));
         let classes: Vec<(owl_dl_core::ir::ClassId, String)> = internal
             .vocabulary
             .classes()
@@ -17633,7 +17713,7 @@ ObjectIntersectionOf(:Topping ObjectUnionOf(:Cheese :Veg)))\n)\n"
             .vocabulary
             .class_id("http://rustdl.test/Vegetarian")
             .expect("interned");
-        let cache = HyperCache::build(&internal);
+        let cache = HyperCache::build(&wedge_input(&internal));
         assert!(
             (cache.decide(cheese, vegetarian, None) == HyperVerdict::Subsumed),
             "HyperCache must prove Cheese ⊑ Vegetarian"
@@ -17670,7 +17750,7 @@ DifferentIndividuals(:a :b)\n)\n"
             .vocabulary
             .class_id("http://rustdl.test/C")
             .expect("interned");
-        let cache = HyperCache::build(&internal);
+        let cache = HyperCache::build(&wedge_input(&internal));
         assert!(
             matches!(cache.classify_labels(c, None), LabelOracle::Unsat),
             "DifferentIndividuals(a,b) must make C ⊑ ≤1 r with distinct {{a}},{{b}} fillers unsatisfiable"
@@ -17697,7 +17777,7 @@ SubClassOf(:C ObjectHasValue(:r :b))\n)\n"
             .vocabulary
             .class_id("http://rustdl.test/C")
             .expect("interned");
-        let cache = HyperCache::build(&internal);
+        let cache = HyperCache::build(&wedge_input(&internal));
         assert!(
             !matches!(cache.classify_labels(c, None), LabelOracle::Unsat),
             "without DifferentIndividuals, {{a}} and {{b}} may be equal ⇒ C stays satisfiable"
@@ -17722,7 +17802,7 @@ DifferentIndividuals(:a :b)\n)\n"
             .vocabulary
             .class_id("http://rustdl.test/C")
             .expect("interned");
-        let cache = HyperCache::build(&internal);
+        let cache = HyperCache::build(&wedge_input(&internal));
         assert!(
             !matches!(cache.classify_labels(c, None), LabelOracle::Unsat),
             "DifferentIndividuals without a ≤n bound must not clash ⇒ C stays satisfiable"
@@ -17755,7 +17835,7 @@ SubClassOf(:A :B)\nSubClassOf(:B :C)\n)\n"
             .vocabulary
             .class_id("http://rustdl.test/C")
             .expect("C declared");
-        let cache = HyperCache::build(&internal);
+        let cache = HyperCache::build(&wedge_input(&internal));
         let oracle = cache.classify_labels(a, None);
         match oracle {
             LabelOracle::Sat { labels, .. } => {
@@ -19011,7 +19091,7 @@ Prefix(owl:=<http://www.w3.org/2002/07/owl#>)\n";
             // Default is now ON, so "off" means explicitly "0" (not unset).
             unsafe { std::env::set_var("RUSTDL_SAT_SEED", "0") };
         }
-        let cache = HyperCache::build(internal);
+        let cache = HyperCache::build(&wedge_input(internal));
         match prior {
             Some(v) => unsafe { std::env::set_var("RUSTDL_SAT_SEED", v) },
             None => unsafe { std::env::remove_var("RUSTDL_SAT_SEED") },
@@ -19254,7 +19334,7 @@ Prefix(owl:=<http://www.w3.org/2002/07/owl#>)\n";
     #[test]
     fn fixture_actually_carries_seed_clauses() {
         let internal = build_fixture();
-        let cache = HyperCache::build(&internal);
+        let cache = HyperCache::build(&wedge_input(&internal));
         let sat = cache
             .sat_seed_for_test()
             .expect("RUSTDL_SAT_SEED defaults ON ⇒ sat_seed table must be built");
@@ -19281,7 +19361,7 @@ Prefix(owl:=<http://www.w3.org/2002/07/owl#>)\n";
     #[test]
     fn label_oracle_identical_off_vs_on() {
         let internal = build_fixture();
-        let cache = HyperCache::build(&internal);
+        let cache = HyperCache::build(&wedge_input(&internal));
         let off = labels_with_flag(&cache, &internal, false);
         let on = labels_with_flag(&cache, &internal, true);
         assert_eq!(off.len(), on.len(), "same number of classes probed");
@@ -19312,7 +19392,7 @@ Prefix(owl:=<http://www.w3.org/2002/07/owl#>)\n";
     #[test]
     fn unsat_class_reported_unsat_on_both_paths() {
         let internal = build_fixture();
-        let cache = HyperCache::build(&internal);
+        let cache = HyperCache::build(&wedge_input(&internal));
         let f = internal
             .vocabulary
             .classes()
@@ -19418,7 +19498,7 @@ Prefix(owl:=<http://www.w3.org/2002/07/owl#>)\n";
                 .expect(": r role must exist"),
         );
 
-        let hc = HyperCache::build(&internal);
+        let hc = HyperCache::build(&wedge_input(&internal));
 
         let d_body = hc
             .defined_exists_bodies
@@ -19667,7 +19747,7 @@ Prefix(owl:=<http://www.w3.org/2002/07/owl#>)\n";
             // Default is now ON, so "off" means explicitly "0" (not unset).
             unsafe { std::env::set_var("RUSTDL_SAT_SEED", "0") };
         }
-        let cache = HyperCache::build(internal);
+        let cache = HyperCache::build(&wedge_input(internal));
         match prior {
             Some(v) => unsafe { std::env::set_var("RUSTDL_SAT_SEED", v) },
             None => unsafe { std::env::remove_var("RUSTDL_SAT_SEED") },
@@ -20160,7 +20240,7 @@ Prefix(owl:=<http://www.w3.org/2002/07/owl#>)\n";
     #[test]
     fn deep_chain_stalls_at_the_first_level() {
         let internal = build_disjunction_chain(12);
-        let cache = HyperCache::build(&internal);
+        let cache = HyperCache::build(&wedge_input(&internal));
         let (a0, y) = (class_id(&internal, "A0"), class_id(&internal, "Y"));
         let (res, _) = cache.decide_with_stats(a0, y, 8, None);
         assert_eq!(
@@ -20175,7 +20255,7 @@ Prefix(owl:=<http://www.w3.org/2002/07/owl#>)\n";
     #[test]
     fn deep_chain_is_unsat_at_the_second_level() {
         let internal = build_disjunction_chain(12);
-        let cache = HyperCache::build(&internal);
+        let cache = HyperCache::build(&wedge_input(&internal));
         let (a0, y) = (class_id(&internal, "A0"), class_id(&internal, "Y"));
         let (res, _) = cache.decide_with_stats(a0, y, 32, None);
         assert_eq!(res, HyperResult::Unsat, "depth 32 must prove A0 ⊑ Y");
@@ -20186,7 +20266,7 @@ Prefix(owl:=<http://www.w3.org/2002/07/owl#>)\n";
     #[test]
     fn shallow_chain_is_unsat_at_the_first_level() {
         let internal = build_disjunction_chain(3);
-        let cache = HyperCache::build(&internal);
+        let cache = HyperCache::build(&wedge_input(&internal));
         let (a0, y) = (class_id(&internal, "A0"), class_id(&internal, "Y"));
         let (res, _) = cache.decide_with_stats(a0, y, 8, None);
         assert_eq!(
@@ -20205,7 +20285,7 @@ Prefix(owl:=<http://www.w3.org/2002/07/owl#>)\n";
     #[test]
     fn deepens_past_a_stalled_first_level() {
         let internal = build_disjunction_chain(12);
-        let cache = HyperCache::build(&internal);
+        let cache = HyperCache::build(&wedge_input(&internal));
         let (a0, y) = (class_id(&internal, "A0"), class_id(&internal, "Y"));
         let (res, _, trace) = with_schedule(None, || {
             cache.decide_iterative_deepening_traced(a0, y, None)
@@ -20222,7 +20302,7 @@ Prefix(owl:=<http://www.w3.org/2002/07/owl#>)\n";
     #[test]
     fn stops_at_the_first_definite_verdict() {
         let internal = build_disjunction_chain(3);
-        let cache = HyperCache::build(&internal);
+        let cache = HyperCache::build(&wedge_input(&internal));
         let (a0, y) = (class_id(&internal, "A0"), class_id(&internal, "Y"));
         let (res, _, trace) = with_schedule(None, || {
             cache.decide_iterative_deepening_traced(a0, y, None)
@@ -20241,7 +20321,7 @@ Prefix(owl:=<http://www.w3.org/2002/07/owl#>)\n";
     fn sat_is_definite_and_ends_the_loop() {
         // n = 3, so the model is found within the FIRST level's cap of 8.
         let internal = build_unprovable_chain(3);
-        let cache = HyperCache::build(&internal);
+        let cache = HyperCache::build(&wedge_input(&internal));
         let (a0, y) = (class_id(&internal, "A0"), class_id(&internal, "Y"));
         let (res, _, trace) = with_schedule(None, || {
             cache.decide_iterative_deepening_traced(a0, y, None)
@@ -20264,7 +20344,7 @@ Prefix(owl:=<http://www.w3.org/2002/07/owl#>)\n";
         // A 20-deep chain, so BOTH intermediate levels (8, 12) genuinely stall
         // and two deepening steps are exercised before 256 decides.
         let internal = build_disjunction_chain(20);
-        let cache = HyperCache::build(&internal);
+        let cache = HyperCache::build(&wedge_input(&internal));
         let (a0, y) = (class_id(&internal, "A0"), class_id(&internal, "Y"));
         let (res, _, trace) = with_schedule(Some("8,12,256"), || {
             cache.decide_iterative_deepening_traced(a0, y, None)
@@ -20287,7 +20367,7 @@ Prefix(owl:=<http://www.w3.org/2002/07/owl#>)\n";
     #[test]
     fn expired_deadline_stops_the_loop() {
         let internal = build_disjunction_chain(12);
-        let cache = HyperCache::build(&internal);
+        let cache = HyperCache::build(&wedge_input(&internal));
         let (a0, y) = (class_id(&internal, "A0"), class_id(&internal, "Y"));
         let past = std::time::Instant::now()
             .checked_sub(std::time::Duration::from_secs(1))
@@ -20521,7 +20601,7 @@ Prefix(owl:=<http://www.w3.org/2002/07/owl#>)\n";
     #[test]
     fn fresh_cache_runs_the_shallow_phase() {
         let internal = build_disjunction_chain(12);
-        let cache = HyperCache::build(&internal);
+        let cache = HyperCache::build(&wedge_input(&internal));
         let (a0, y) = (class_id(&internal, "A0"), class_id(&internal, "Y"));
         assert_eq!(cache.id_shallow_waste_us_for_test(), 0, "fresh cache");
         let (res, _, trace) = with_waste_budget(None, || {
@@ -20544,7 +20624,7 @@ Prefix(owl:=<http://www.w3.org/2002/07/owl#>)\n";
     fn a_deciding_pair_charges_no_waste() {
         // 3-deep: the FIRST level (8) decides, which is a non-final level.
         let internal = build_disjunction_chain(3);
-        let cache = HyperCache::build(&internal);
+        let cache = HyperCache::build(&wedge_input(&internal));
         let (a0, y) = (class_id(&internal, "A0"), class_id(&internal, "Y"));
         let (res, _, trace) = with_waste_budget(None, || {
             cache.decide_iterative_deepening_traced(a0, y, None)
@@ -20565,7 +20645,7 @@ Prefix(owl:=<http://www.w3.org/2002/07/owl#>)\n";
     #[test]
     fn a_non_deciding_pair_charges_waste() {
         let internal = build_disjunction_chain(12);
-        let cache = HyperCache::build(&internal);
+        let cache = HyperCache::build(&wedge_input(&internal));
         let (a0, y) = (class_id(&internal, "A0"), class_id(&internal, "Y"));
         let (res, _, _) = with_waste_budget(None, || {
             cache.decide_iterative_deepening_traced(a0, y, None)
@@ -20588,7 +20668,7 @@ Prefix(owl:=<http://www.w3.org/2002/07/owl#>)\n";
     #[test]
     fn a_latched_accumulator_skips_the_shallow_phase() {
         let internal = build_disjunction_chain(12);
-        let cache = HyperCache::build(&internal);
+        let cache = HyperCache::build(&wedge_input(&internal));
         let (a0, y) = (class_id(&internal, "A0"), class_id(&internal, "Y"));
         cache.set_id_shallow_waste_us_for_test(u64::from(u32::MAX));
         let (res, _, trace) = with_waste_budget(None, || {
@@ -20618,12 +20698,12 @@ Prefix(owl:=<http://www.w3.org/2002/07/owl#>)\n";
                 let expect = if entailed { want } else { HyperResult::Sat };
                 let (a0, y) = (class_id(&internal, "A0"), class_id(&internal, "Y"));
 
-                let on = HyperCache::build(&internal);
+                let on = HyperCache::build(&wedge_input(&internal));
                 on.set_id_shallow_waste_us_for_test(u64::from(u32::MAX));
                 let (latched, _, t_latched) =
                     with_waste_budget(None, || on.decide_iterative_deepening_traced(a0, y, None));
 
-                let off = HyperCache::build(&internal);
+                let off = HyperCache::build(&wedge_input(&internal));
                 let (unlatched, _, t_unlatched) =
                     with_waste_budget(None, || off.decide_iterative_deepening_traced(a0, y, None));
 
@@ -20643,7 +20723,7 @@ Prefix(owl:=<http://www.w3.org/2002/07/owl#>)\n";
     #[test]
     fn waste_budget_zero_disables_the_shutoff() {
         let internal = build_disjunction_chain(12);
-        let cache = HyperCache::build(&internal);
+        let cache = HyperCache::build(&wedge_input(&internal));
         let (a0, y) = (class_id(&internal, "A0"), class_id(&internal, "Y"));
         cache.set_id_shallow_waste_us_for_test(u64::MAX);
         let (res, _, trace) = with_waste_budget(Some("0"), || {
@@ -20665,7 +20745,7 @@ Prefix(owl:=<http://www.w3.org/2002/07/owl#>)\n";
     #[test]
     fn the_latch_is_self_sustaining() {
         let internal = build_disjunction_chain(12);
-        let cache = HyperCache::build(&internal);
+        let cache = HyperCache::build(&wedge_input(&internal));
         let (a0, y) = (class_id(&internal, "A0"), class_id(&internal, "Y"));
         let latched = u64::from(u32::MAX);
         cache.set_id_shallow_waste_us_for_test(latched);
@@ -20750,7 +20830,7 @@ Prefix(owl:=<http://www.w3.org/2002/07/owl#>)\n";
     #[allow(unsafe_code)]
     fn default_shallow_budget_still_decides_a_deep_pair() {
         let internal = build_disjunction_chain(12);
-        let cache = HyperCache::build(&internal);
+        let cache = HyperCache::build(&wedge_input(&internal));
         let (a0, y) = (class_id(&internal, "A0"), class_id(&internal, "Y"));
         let _lock = test_env_lock();
         let prev = std::env::var_os("RUSTDL_ID_SHALLOW_MS");
@@ -20781,7 +20861,7 @@ Prefix(owl:=<http://www.w3.org/2002/07/owl#>)\n";
     #[allow(unsafe_code)]
     fn flag_off_matches_the_fixed_cap_path() {
         let internal = build_disjunction_chain(12);
-        let cache = HyperCache::build(&internal);
+        let cache = HyperCache::build(&wedge_input(&internal));
         let (a0, y) = (class_id(&internal, "A0"), class_id(&internal, "Y"));
         let _lock = test_env_lock();
         let prev = std::env::var_os("RUSTDL_ITERATIVE_DEEPENING");

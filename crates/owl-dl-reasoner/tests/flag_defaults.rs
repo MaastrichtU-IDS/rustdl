@@ -90,6 +90,12 @@ fn expected() -> Vec<FlagRow> {
             owl_dl_core::nonsimple::report_enabled as fn() -> bool,
             false,
         ),
+        // #671 PR 3: the wedge reads the encoding; off until PR 5's sweep.
+        (
+            "RUSTDL_NONSIMPLE_ENCODE",
+            owl_dl_core::nonsimple::encode_enabled as fn() -> bool,
+            false,
+        ),
         (
             "RUSTDL_UNIVERSAL_ROLE_FOLD",
             owl_dl_core::top_bottom_roles::fold_enabled as fn() -> bool,
@@ -1086,9 +1092,10 @@ fn lazy_consistency_budgets_are_pinned() {
     }
 }
 
-/// #671 PR 1: the non-simple automaton caps. Per role 64 states, 4,096 in total; garbage falls
-/// back to the default. The PR 1 census leaves the choice of cap to PR 2 (measured at 128 and
-/// 512), so a change edits this row.
+/// #671: the non-simple automaton caps. Per role 128 states (PR 3; 64 in PR 1), 4,096 in
+/// total; garbage falls back to the default. PR 3 chose 128 by the live cost on the files 64
+/// capped, so a change edits this row. PR 3 also adds the cap on the axioms the encoding adds
+/// (250,000; Fable's review of #679, F2).
 #[test]
 fn nonsimple_state_caps_are_pinned() {
     let _lock = ENV_MUTEX
@@ -1097,13 +1104,18 @@ fn nonsimple_state_caps_are_pinned() {
     for (key, default, read) in [
         (
             "RUSTDL_NONSIMPLE_MAX_ROLE_STATES",
-            64,
+            128,
             owl_dl_core::nonsimple::max_role_states as fn() -> usize,
         ),
         (
             "RUSTDL_NONSIMPLE_MAX_STATES",
             4_096,
             owl_dl_core::nonsimple::max_total_states,
+        ),
+        (
+            "RUSTDL_NONSIMPLE_MAX_AXIOMS",
+            250_000,
+            owl_dl_core::nonsimple::max_added_axioms,
         ),
     ] {
         let _restore = EnvGuard::unset(key);

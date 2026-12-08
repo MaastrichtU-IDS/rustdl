@@ -16471,6 +16471,54 @@ mod tests {
         );
     }
 
+    /// #683: the consistency wedge's own verdict on `src` (no fall-through), with its
+    /// backstop counter.
+    fn wedge_verdict_683(src: &str) -> (owl_dl_tableau::hyper::HyperResult, u64) {
+        let internal = parse_internal_lib(src);
+        let cache = ConsistencyCache::build(&wedge_input(&internal));
+        let mut engine = cache.build_seeded_engine();
+        let r = engine.decide(HYPER_WEDGE_DEPTH);
+        (r, engine.stats().prune_backstop_stalls)
+    }
+
+    /// #683: each route is fixed in the wedge itself (an `Unsat`), not caught by a
+    /// detect-only backstop (which would return `Stalled` and leave the answer to the
+    /// tableau fall-through). The sentinels stay a wedge `Sat`.
+    #[test]
+    fn issue_683_routes_are_decided_by_the_wedge() {
+        use owl_dl_tableau::hyper::HyperResult;
+        for (name, src) in [
+            (
+                "route1",
+                include_str!("../tests/fixtures/issue675/683_route1_min_k4_w0.ofn"),
+            ),
+            (
+                "route2_g1088",
+                include_str!("../tests/fixtures/issue675/683_route2_g1088.ofn"),
+            ),
+            (
+                "route2_g1354",
+                include_str!("../tests/fixtures/issue675/683_route2_g1354.ofn"),
+            ),
+        ] {
+            let (r, backstops) = wedge_verdict_683(src);
+            assert_eq!((r, backstops), (HyperResult::Unsat, 0), "{name}");
+        }
+        for (name, src) in [
+            (
+                "fp_a0_first",
+                include_str!("../tests/fixtures/issue675/683_fp_satcheck_a0_first.ofn"),
+            ),
+            (
+                "fp_safe_first",
+                include_str!("../tests/fixtures/issue675/683_fp_satcheck_safe_first.ofn"),
+            ),
+        ] {
+            let (r, _) = wedge_verdict_683(src);
+            assert_eq!(r, HyperResult::Sat, "{name}: consistent (HermiT)");
+        }
+    }
+
     /// #376: a witness the nominal generated through its own `≥2 r` is not
     /// duplicated by a copy of it, so the guard checks it and never refuses it (the
     /// parent edge is excluded). The control, where the witness reaches `a` through

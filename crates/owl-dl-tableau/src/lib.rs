@@ -78,7 +78,7 @@ macro_rules! add_counter {
 }
 
 pub use graph::{CompletionGraph, DepSet, Node, NodeId};
-pub use regime::BlockingProfile;
+pub use regime::{BlockingProfile, NonSimpleRoles};
 pub use replay::{ReplayVerdict, replay_with_neg_sup, replay_with_neg_sup_full_rerun};
 pub use rules::{
     RuleOutcome, apply_and, apply_concept_rules, apply_deferred_concept_or_rules,
@@ -342,6 +342,9 @@ pub struct TableauContext<'pool, 'tbox, 'hier> {
     /// #664 v5: the blocking regime and the parent-edge relevance sets, set by
     /// [`Self::set_blocking_profile`] or built on first use (`regime.rs`).
     block_regime: std::cell::OnceCell<regime::ContextRegime>,
+    /// #671 PR 4: the prepared `TBox` is the automaton encoding (every `∀` over a non-simple
+    /// role is a state run), set by [`Self::set_nonsimple`] before the blocking profile.
+    nonsimple: Option<std::sync::Arc<NonSimpleRoles>>,
     /// `RUSTDL_NOMINAL_BLOCK_GUARD`, cached (#361/#362).
     nominal_block_guard: bool,
     /// `RUSTDL_NN_CASCADE`, cached (#555).
@@ -510,6 +513,7 @@ impl<'pool> TableauContext<'pool, 'static, 'static> {
             parent_eq_blocking: tableau_parent_eq_block_enabled(),
             generate_last: tableau_generate_last_enabled(),
             block_regime: std::cell::OnceCell::new(),
+            nonsimple: None,
             nominal_block_guard: nominal_block_guard_enabled(),
             nn_cascade: nn_cascade_enabled(),
             nominal_merge_first: nominal_merge_first_enabled(),
@@ -579,6 +583,7 @@ impl<'pool, 'tbox> TableauContext<'pool, 'tbox, 'static> {
             parent_eq_blocking: tableau_parent_eq_block_enabled(),
             generate_last: tableau_generate_last_enabled(),
             block_regime: std::cell::OnceCell::new(),
+            nonsimple: None,
             nominal_block_guard: nominal_block_guard_enabled(),
             nn_cascade: nn_cascade_enabled(),
             nominal_merge_first: nominal_merge_first_enabled(),
@@ -653,6 +658,7 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
             parent_eq_blocking: tableau_parent_eq_block_enabled(),
             generate_last: tableau_generate_last_enabled(),
             block_regime: std::cell::OnceCell::new(),
+            nonsimple: None,
             nominal_block_guard: nominal_block_guard_enabled(),
             nn_cascade: nn_cascade_enabled(),
             nominal_merge_first: nominal_merge_first_enabled(),
@@ -1783,6 +1789,35 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
         self.invalidate_blocking_memos();
     }
 
+    /// #671 PR 4: the prepared `TBox` is the automaton encoding over `roles`' non-simple
+    /// roles. Call before [`Self::set_blocking_profile`]. The context then materialises a
+    /// chain edge only between two nominal nodes, and with the gate lift on it enters the
+    /// blocking regime despite the chains, unless a concept interned after the profile has a
+    /// `∀` or `≤` over a non-simple role (a late unencoded reader; see `regime.rs`).
+    pub fn set_nonsimple(&mut self, roles: std::sync::Arc<NonSimpleRoles>) {
+        self.nonsimple = Some(roles);
+        self.block_regime = std::cell::OnceCell::new();
+        self.invalidate_blocking_memos();
+    }
+
+    pub(crate) fn nonsimple(&self) -> Option<&NonSimpleRoles> {
+        self.nonsimple.as_deref()
+    }
+
+    /// #671 PR 4: chain edges are materialised only between nominal nodes (the context
+    /// reads the encoding, with no late unencoded reader).
+    #[must_use]
+    pub fn chains_endpoints_only(&self) -> bool {
+        self.regime_state().encoding == regime::ContextEncoding::Encoded
+    }
+
+    /// #671 PR 4: a concept interned after the profile reads a non-simple role through a
+    /// `∀` or `≤`, so this context runs unencoded (full materialisation, no gate lift).
+    #[must_use]
+    pub fn late_unencoded_reader(&self) -> bool {
+        self.regime_state().encoding == regime::ContextEncoding::LateUnencoded
+    }
+
     /// #664 v5: build this context's [`BlockingProfile`] over its whole pool. The
     /// reasoner builds one per prepared ontology and shares it.
     #[must_use]
@@ -2846,7 +2881,7 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
     /// loop-back model trick that justifies pair blocking does not hold for a
     /// node whose extension is forced to a single named individual.
     #[must_use]
-    fn node_is_nominal(&self, node: NodeId) -> bool {
+    pub(crate) fn node_is_nominal(&self, node: NodeId) -> bool {
         let labels = &self.graph.node(node).labels;
         // #288: an ontology has few nominal concepts, so look each one up in
         // the sorted labels instead of reading every label's expression. The
@@ -8010,6 +8045,80 @@ mod phase3b_canaries {
             ctx.is_blocked(y),
             "an unread parent label must not refuse the block"
         );
+    }
+
+    /// #671 PR 4: a chain (`t∘t ⊑ t`) leaves the regime unless the context reads the
+    /// encoding with the gate lift on. A `∀` over `t` interned after the profile (a late,
+    /// unencoded reader) takes the context back out, and with it endpoint-only chains.
+    #[test]
+    fn the_gate_lift_needs_the_encoding_and_no_late_reader() {
+        let mut pool = ConceptPool::new();
+        let a = pool.atomic(ClassId::new(0));
+        let b = pool.atomic(ClassId::new(1));
+        let c = pool.atomic(ClassId::new(2));
+        let _reads_c = pool.all(Role::Inverse(RoleId::new(0)), c);
+        let t = Role::Named(RoleId::new(1));
+        let base_len = pool.len();
+        let _late = pool.all(t, c);
+        // (lift, profile base, regime, endpoints only, late reader)
+        for (ns, base, regime, ends, late) in [
+            (None, pool.len(), false, false, false),
+            (Some(false), pool.len(), false, true, false),
+            (Some(true), pool.len(), true, true, false),
+            (Some(true), base_len, false, false, true),
+        ] {
+            let (mut ctx, _, _) = anywhere_disjoint_subtrees(&pool, a, b);
+            ctx.declare_chain_axiom(t, t, t);
+            if let Some(lift) = ns {
+                ctx.set_nonsimple(std::sync::Arc::new(NonSimpleRoles::new(
+                    vec![false, true],
+                    lift,
+                )));
+            }
+            let profile = std::sync::Arc::new(BlockingProfile::build(&ctx, base));
+            ctx.set_blocking_profile(profile);
+            assert_eq!(ctx.blocking_regime(), regime, "{ns:?} {base}");
+            assert_eq!(ctx.chains_endpoints_only(), ends, "{ns:?} {base}");
+            assert_eq!(ctx.late_unencoded_reader(), late, "{ns:?} {base}");
+        }
+    }
+
+    /// #671 PR 4: reading the encoding, `t∘t ⊑ t` gives an edge between two nominal nodes
+    /// through an anonymous middle (`a —t→ y —t→ b`), and none between tree nodes
+    /// (`x —t→ y' —t→ z`). Unencoded, both.
+    #[test]
+    fn encoded_chain_edges_join_nominal_nodes_only() {
+        let mut pool = ConceptPool::new();
+        let na = pool.nominal(IndividualId::new(0));
+        let nb = pool.nominal(IndividualId::new(1));
+        let t = RoleId::new(0);
+        for encoded in [false, true] {
+            let mut ctx = TableauContext::new(&pool);
+            ctx.declare_chain_axiom(Role::Named(t), Role::Named(t), Role::Named(t));
+            if encoded {
+                ctx.set_nonsimple(std::sync::Arc::new(NonSimpleRoles::new(vec![true], true)));
+            }
+            let a = ctx.new_node();
+            ctx.add_label(a, na);
+            let b = ctx.new_node();
+            ctx.add_label(b, nb);
+            let y = ctx.new_successor(a, t);
+            ctx.add_edge(y, t, b);
+            let x = ctx.new_node();
+            let y2 = ctx.new_successor(x, t);
+            let z = ctx.new_successor(y2, t);
+            let _ = crate::rules::apply_role_chains(&mut ctx, a);
+            let _ = crate::rules::apply_role_chains(&mut ctx, x);
+            let edge = |ctx: &TableauContext<'_, '_, '_>, from: NodeId, to: NodeId| {
+                ctx.graph()
+                    .node(from)
+                    .edges()
+                    .iter()
+                    .any(|&(r, n)| r == t && ctx.resolve(n) == to)
+            };
+            assert!(edge(&ctx, a, b), "encoded={encoded}: a —t→ b");
+            assert_eq!(edge(&ctx, x, z), !encoded, "encoded={encoded}: x —t→ z");
+        }
     }
 
     /// #664 v5: outside the regime (no inverse reading) the subset condition stands.

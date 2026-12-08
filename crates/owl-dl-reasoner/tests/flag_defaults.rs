@@ -90,10 +90,16 @@ fn expected() -> Vec<FlagRow> {
             owl_dl_core::nonsimple::report_enabled as fn() -> bool,
             false,
         ),
-        // #671 PR 3: the wedge reads the encoding; off until PR 5's sweep.
+        // #671 PR 3/4: the wedge and the tableau read the encoding; off until PR 5's sweep.
         (
             "RUSTDL_NONSIMPLE_ENCODE",
             owl_dl_core::nonsimple::encode_enabled as fn() -> bool,
+            false,
+        ),
+        // #671 PR 4: the blocking regime admits chains when encoded; off until PR 5.
+        (
+            "RUSTDL_NONSIMPLE_REGIME",
+            owl_dl_core::nonsimple::regime_enabled as fn() -> bool,
             false,
         ),
         (

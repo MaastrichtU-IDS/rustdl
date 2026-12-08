@@ -32,6 +32,10 @@ pub(crate) struct RuleCounters {
     pub(crate) apply_nominal_assignment: Cell<u64>,
     pub(crate) apply_role_chains: Cell<u64>,
     pub(crate) apply_role_chains_body_iters: Cell<u64>,
+    /// #671 PR 4: chain edges not materialised (an endpoint is not a nominal node).
+    pub(crate) chain_edges_suppressed_in_tree: Cell<u64>,
+    /// #671 PR 4: contexts with a late unencoded `∀`/`≤` over a non-simple role.
+    pub(crate) late_unencoded_forall: Cell<u64>,
     pub(crate) apply_self_restriction: Cell<u64>,
     pub(crate) apply_role_axioms: Cell<u64>,
 
@@ -146,6 +150,11 @@ impl RuleCounters {
                 "apply_role_chains_body_iters",
                 self.apply_role_chains_body_iters.get(),
             ),
+            (
+                "chain_edges_suppressed_in_tree",
+                self.chain_edges_suppressed_in_tree.get(),
+            ),
+            ("late_unencoded_forall", self.late_unencoded_forall.get()),
             ("apply_self_restriction", self.apply_self_restriction.get()),
             ("apply_role_axioms", self.apply_role_axioms.get()),
             ("add_label_calls", self.add_label_calls.get()),

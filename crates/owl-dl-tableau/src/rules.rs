@@ -1783,6 +1783,18 @@ pub fn apply_role_chains(ctx: &mut TableauContext<'_, '_, '_>, node: NodeId) -> 
             }
         }
     }
+    // #671 PR 4: with the encoding no `∀` reads a chain edge, so one is materialised only
+    // between two nominal nodes (`a —r→ y —r→ b` still gives `t(a, b)`); a tree edge would
+    // carry a requirement past a blocked node's parent.
+    if ctx.chains_endpoints_only() {
+        pending.retain(|&(head, _, tail), _| {
+            let keep = ctx.node_is_nominal(head) && ctx.node_is_nominal(tail);
+            if !keep {
+                crate::bump_counter!(ctx, chain_edges_suppressed_in_tree);
+            }
+            keep
+        });
+    }
     if pending.is_empty() {
         return RuleOutcome::NoChange;
     }

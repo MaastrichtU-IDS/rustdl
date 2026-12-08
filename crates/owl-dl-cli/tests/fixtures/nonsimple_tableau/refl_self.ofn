@@ -1,0 +1,9 @@
+Prefix(:=<http://ex/#>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Ontology(<http://ex/o>
+Declaration(Class(:Q)) Declaration(Class(:B))
+Declaration(ObjectProperty(:t)) Declaration(ObjectProperty(:s)) Declaration(ObjectProperty(:u))
+SubObjectPropertyOf(ObjectPropertyChain(:u :s) :t)
+EquivalentClasses(:Q ObjectIntersectionOf(ObjectAllValuesFrom(:t :B) ObjectSomeValuesFrom(:u ObjectComplementOf(:B))))
+SubClassOf(owl:Thing ObjectHasSelf(:s))
+)

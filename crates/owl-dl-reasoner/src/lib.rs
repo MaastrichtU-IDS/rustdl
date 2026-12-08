@@ -21669,3 +21669,6 @@ mod class_query_guard_tests {
         );
     }
 }
+
+/// TEMP #683 counters re-export (not for merge).
+pub use owl_dl_tableau::hyper::SAT683;

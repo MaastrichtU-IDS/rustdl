@@ -578,6 +578,38 @@ struct Nodes {
     low_water: Option<usize>,
 }
 
+/// TEMP #683 `satcheck` counters: [Sat exits with open generators, open nodes found,
+/// exits that hit the round cap].
+pub static SAT683: [std::sync::atomic::AtomicU64; 3] = [
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+];
+
+/// TEMP #683 switches: `RUSTDL_683_OFF` is a comma list of pieces of #676's flag to
+/// turn off one by one: `guard`, `dir`, `prune`, `ald`, `dead`, `b2`. Not for merge.
+fn on683(piece: &str) -> bool {
+    static F: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    F.get_or_init(|| {
+        std::env::var("RUSTDL_683_ON")
+            .map(|v| v.split(',').map(str::to_owned).collect())
+            .unwrap_or_default()
+    })
+    .iter()
+    .any(|p| p == piece)
+}
+
+fn off683(piece: &str) -> bool {
+    static F: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    F.get_or_init(|| {
+        std::env::var("RUSTDL_683_OFF")
+            .map(|v| v.split(',').map(str::to_owned).collect())
+            .unwrap_or_default()
+    })
+    .iter()
+    .any(|p| p == piece)
+}
+
 /// #613 B4: the shortest candidate scan (parent-role bucket, or node count under
 /// anywhere blocking) for which the blocking scan uses the label index.
 const LABEL_INDEX_MIN: usize = 32;
@@ -2621,6 +2653,35 @@ impl<'c> HyperEngine<'c> {
         engine
     }
 
+    /// TEMP #683: live, unblocked, unpruned nodes with a clause whose body matches and
+    /// whose `∃` / `≥` head has no witness.
+    fn open_generators_683(&mut self) -> Vec<HNode> {
+        let gens: Vec<usize> = (0..self.num_clauses())
+            .filter(|&ci| {
+                self.clause(ci)
+                    .head
+                    .iter()
+                    .any(|a| matches!(a, Atom::Exists(..) | Atom::AtLeast(..)))
+                    || on683("satcheck2")
+            })
+            .collect();
+        let mut open = Vec::new();
+        for i in 0..self.nodes.len() {
+            let n = HNode(u32::try_from(i).expect("fits"));
+            if self.resolve(n) != n || self.nodes[i].pruned || self.is_blocked(n) {
+                continue;
+            }
+            let violated = gens.iter().any(|&ci| {
+                self.match_body(ci, n)
+                    .is_some_and(|bs| bs.iter().any(|b| !self.any_head_satisfied(ci, n, b)))
+            });
+            if violated {
+                open.push(n);
+            }
+        }
+        open
+    }
+
     /// Total logical clause count: shared base + per-pair extras.
     #[inline]
     fn num_clauses(&self) -> usize {
@@ -3101,7 +3162,7 @@ impl<'c> HyperEngine<'c> {
         if self.nodes[m.index()].pruned {
             return true;
         }
-        self.resolve(m) != m && self.nominals.is_some_and(|(_, count)| count > 0)
+        !off683("dead") && self.resolve(m) != m && self.nominals.is_some_and(|(_, count)| count > 0)
     }
 
     /// #675: whether `n` can be blocked and pruned: a node with a parent that carries
@@ -3135,6 +3196,32 @@ impl<'c> HyperEngine<'c> {
             {
                 self.nodes[i].pruned = true;
                 count += 1;
+            }
+        }
+        // TEMP #683 `repprune`: also prune, to a fixpoint over every node, any live node
+        // whose parent's representative is pruned (the subtree of a node merged into a
+        // pruned one belongs to it).
+        if on683("repprune") {
+            loop {
+                let mut changed = false;
+                for i in 0..self.nodes.len() {
+                    let k = HNode(u32::try_from(i).expect("node index fits u32"));
+                    if !self.nodes[i].pruned
+                        && self.resolve(k) == k
+                        && !self.node_carries_nominal(k)
+                        && self.nodes[i].parent.is_some_and(|p| {
+                            let rp = self.resolve(p);
+                            self.nodes[p.index()].pruned || self.nodes[rp.index()].pruned
+                        })
+                    {
+                        self.nodes[i].pruned = true;
+                        count += 1;
+                        changed = true;
+                    }
+                }
+                if !changed {
+                    break;
+                }
             }
         }
         count
@@ -3176,7 +3263,18 @@ impl<'c> HyperEngine<'c> {
                 let n = &mut self.nodes[i];
                 n.edges = edges;
                 n.preds = preds;
-                n.at_least_done.clear();
+                if !off683("ald") {
+                    n.at_least_done.clear();
+                }
+                // TEMP #683 `refire`: a node that lost links re-fires its clauses, so an
+                // `∃` whose witness the prune took is generated again.
+                if on683("refire") {
+                    let live = HNode(u32::try_from(i).expect("fits"));
+                    let labels = self.nodes[i].labels.clone();
+                    for c in labels {
+                        self.worklist.push(Event::Label(live, c));
+                    }
+                }
             }
         }
     }
@@ -3755,7 +3853,7 @@ impl<'c> HyperEngine<'c> {
         // pins it. The witness cache runs only when no nominal is visible, and every
         // #675 fixture forces one, so removing this check changes no test outcome.
         if self.nominal_parent_guard
-            && (self.dead_blocker(m) || self.parent_carries_nominal(np, mp))
+            && (self.dead_blocker(m) || (!off683("guard") && self.parent_carries_nominal(np, mp)))
         {
             return false;
         }
@@ -3931,7 +4029,7 @@ impl<'c> HyperEngine<'c> {
                         if self.dead_blocker(m_hnode) {
                             continue;
                         }
-                        if self.parent_carries_nominal(np, mp) {
+                        if !off683("guard") && self.parent_carries_nominal(np, mp) {
                             parent_refusals += 1;
                             continue;
                         }
@@ -3983,6 +4081,19 @@ impl<'c> HyperEngine<'c> {
                                 nn_refusals += 1;
                                 continue;
                             }
+                        }
+                        if on683("trace") {
+                            eprintln!(
+                                "T683 BLOCK n={} (p {}) L={:?} by m={} (p {}, rep {}) Lp={:?} Lmp={:?}",
+                                n.0,
+                                np.0,
+                                self.nodes[n.index()].labels,
+                                m_hnode.0,
+                                mp.0,
+                                self.resolve(mp).0,
+                                self.nodes[np.index()].labels,
+                                self.nodes[mp.index()].labels
+                            );
                         }
                         blocker = Some(m_hnode);
                         break;
@@ -5567,12 +5678,72 @@ impl<'c> HyperEngine<'c> {
         /// Size of each heap-allocated segment.
         const SEGMENT: usize = 8 * 1024 * 1024;
         self.solve_nesting += 1;
-        let r = stacker::maybe_grow(RED_ZONE, SEGMENT, || self.solve_inner(depth));
+        let mut r = stacker::maybe_grow(RED_ZONE, SEGMENT, || self.solve_inner(depth));
+        // TEMP #683 `satcheck`: at an outermost `Sat` after a prune, every live node's
+        // `∃` / `≥` heads must have live witnesses; a missing one is re-fired and the
+        // search continues, at most `ROUNDS` times, else `Stalled` (sound).
+        if r == HyperResult::Sat
+            && self.solve_nesting == 1
+            && on683("satcheck")
+            && self.stats.pruned_subtrees > 0
+        {
+            const ROUNDS: usize = 8;
+            let mut rounds = 0;
+            loop {
+                let open = self.open_generators_683();
+                if open.is_empty() {
+                    break;
+                }
+                SAT683[0].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                SAT683[1].fetch_add(open.len() as u64, std::sync::atomic::Ordering::Relaxed);
+                rounds += 1;
+                if rounds > ROUNDS {
+                    SAT683[2].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    r = HyperResult::Stalled;
+                    break;
+                }
+                for n in open {
+                    let labels = self.nodes[n.index()].labels.clone();
+                    for c in labels {
+                        self.worklist.push(Event::Label(n, c));
+                    }
+                }
+                r = stacker::maybe_grow(RED_ZONE, SEGMENT, || self.solve_inner(depth));
+                if r != HyperResult::Sat {
+                    break;
+                }
+            }
+        }
         self.solve_nesting -= 1;
         // #675 backstop: a `Sat` whose graph still links a live node to a pruned one
         // could rest on a node that never generated; it is not taken. Reachable in
         // principle (a merge of two pruned nodes writes a pred for the pruned survivor on
         // a live target), but it fired 0 times in 3,700 review seeds and no test pins it.
+        if r == HyperResult::Sat && self.solve_nesting == 0 && on683("trace") {
+            for i in 0..self.nodes.len() {
+                let k = HNode(u32::try_from(i).expect("fits"));
+                if self.resolve(k) != k || self.nodes[i].pruned {
+                    continue;
+                }
+                let blocked = self.is_blocked(k);
+                let n = &self.nodes[i];
+                eprintln!(
+                    "T683 LIVE {} p={:?} blocked={} L={:?} edges={:?} preds={:?}",
+                    i,
+                    n.parent.map(|h| h.0),
+                    blocked,
+                    n.labels,
+                    n.edges
+                        .iter()
+                        .map(|(r, t)| (format!("{r:?}"), t.0))
+                        .collect::<Vec<_>>(),
+                    n.preds
+                        .iter()
+                        .map(|(r, t)| (format!("{r:?}"), t.0))
+                        .collect::<Vec<_>>()
+                );
+            }
+        }
         if r == HyperResult::Sat
             && self.solve_nesting == 0
             && self.nominal_parent_guard
@@ -7046,7 +7217,7 @@ impl<'c> HyperEngine<'c> {
         if self.nominal_parent_guard {
             let (bi, bj) = (self.is_blockable(s_i), self.is_blockable(s_j));
             let both_nominal = self.node_carries_nominal(s_i) && self.node_carries_nominal(s_j);
-            if (bi && !bj) || (both_nominal && s_j.index() < s_i.index()) {
+            if !off683("dir") && ((bi && !bj) || (both_nominal && s_j.index() < s_i.index())) {
                 std::mem::swap(&mut s_i, &mut s_j);
             }
             // A pruned node never survives a merge with a live one. With the nominal stop
@@ -7055,6 +7226,17 @@ impl<'c> HyperEngine<'c> {
             if self.nodes[s_i.index()].pruned && !self.nodes[s_j.index()].pruned {
                 std::mem::swap(&mut s_i, &mut s_j);
             }
+        }
+        if on683("trace") {
+            eprintln!(
+                "T683 MERGE {} (p {:?}, nom {}) into {} (p {:?}, nom {})",
+                s_j.0,
+                self.nodes[s_j.index()].parent.map(|h| h.0),
+                self.node_carries_nominal(s_j),
+                s_i.0,
+                self.nodes[s_i.index()].parent.map(|h| h.0),
+                self.node_carries_nominal(s_i)
+            );
         }
         if self.are_neq(s_i, s_j) {
             // ≠ violated — merging is impossible. Conservative deps
@@ -7128,7 +7310,8 @@ impl<'c> HyperEngine<'c> {
         // now an individual. Never the survivor or one of its ancestors.
         // Decided from `s_j` being a tree node, not from its labels: on the NN path `s_j`
         // is merged because it carries the nominal, and its children must go too.
-        let prune = self.nominal_parent_guard
+        let prune = !off683("prune")
+            && self.nominal_parent_guard
             && self.nodes[s_j.index()].parent.is_some()
             && !self.nodes[s_j.index()].pruned
             && self.node_carries_nominal(s_i);
@@ -7148,6 +7331,9 @@ impl<'c> HyperEngine<'c> {
                     && !self.node_carries_nominal(k)
                 {
                     self.stats.pruned_subtrees += 1;
+                    if on683("trace") {
+                        eprintln!("T683 PRUNE subtree of {} (child of {})", k.0, s_j.0);
+                    }
                     pruned_now += self.prune_subtree(k);
                 }
             }
@@ -7283,7 +7469,7 @@ impl<'c> HyperEngine<'c> {
         // not constructed, and no test pins this.
         let s_j_pruned = self.nodes[s_j.index()].pruned;
         for c in self.nodes[s_j.index()].at_least_done.clone() {
-            if prune || s_j_pruned {
+            if !off683("ald") && (prune || s_j_pruned) {
                 break;
             }
             if !self.nodes[s_i.index()].at_least_done.contains(&c) {

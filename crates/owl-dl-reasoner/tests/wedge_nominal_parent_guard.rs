@@ -540,3 +540,57 @@ fn a_stale_merged_away_blocker_is_refused_in_a_nominal_pool() {
         assert!(!consistency(src, true).0, "{name}: inconsistent (HermiT)");
     }
 }
+
+// ------------------------------------------------- #683 (g199 family)
+
+/// #683 route 1 (`min_k4_w0`, g199 minimised): a prune inside the #137 net's own pass
+/// took the only witness of an `∃` on the nominal survivor, whose label was already
+/// there, so nothing re-fired it; the net ran once and `consistent` read an inconsistent
+/// `ABox` consistent. The net now repeats while a pass pruned. HermiT: inconsistent.
+#[test]
+fn route1_a_prune_inside_the_net_is_followed_by_another_pass() {
+    assert!(
+        !consistency(
+            include_str!("fixtures/issue675/683_route1_min_k4_w0.ofn"),
+            true
+        )
+        .0,
+        "route 1: inconsistent"
+    );
+}
+
+/// #683 route 2 (g1088, g1354): the prune followed raw parent indices, so the children
+/// of a node merged into the pruned subtree stayed live as orphans and blocked the
+/// regenerated nodes. The prune now follows representatives to a fixpoint. HermiT:
+/// inconsistent.
+#[test]
+fn route2_children_of_merged_away_nodes_are_pruned_too() {
+    assert!(
+        !consistency(include_str!("fixtures/issue675/683_route2_g1088.ofn"), true).0,
+        "g1088: inconsistent"
+    );
+    assert!(
+        !consistency(include_str!("fixtures/issue675/683_route2_g1354.ofn"), true).0,
+        "g1354: inconsistent"
+    );
+}
+
+/// #683 sentinels from Fable's plan review: a Sat-exit check that re-entered the search
+/// from the outermost frame read these consistent files inconsistent (the inner frames'
+/// choices stay in the graph with no frame left to backtrack them). Any future Sat-exit
+/// fixer must keep them consistent. HermiT: consistent (`A0` unsatisfiable).
+#[test]
+fn sat_exit_reentry_sentinels_stay_consistent() {
+    for (name, src) in [
+        (
+            "a0_first",
+            include_str!("fixtures/issue675/683_fp_satcheck_a0_first.ofn"),
+        ),
+        (
+            "safe_first",
+            include_str!("fixtures/issue675/683_fp_satcheck_safe_first.ofn"),
+        ),
+    ] {
+        assert!(consistency(src, true).0, "{name}: consistent (HermiT)");
+    }
+}

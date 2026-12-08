@@ -8499,7 +8499,9 @@ pub fn wedge_nominal_block_guard_enabled() -> bool {
 /// `{a}` copy and no pair under it could block again. Under the same flag a merge now
 /// keeps the nominal (or the older of two nominal nodes), and a blockable node merged
 /// into a nominal-carrying one has its subtree pruned and its `≥` witnesses regenerated
-/// (the hypertableau merge rule). Merged-away and pruned nodes never block.
+/// (the hypertableau merge rule). Pruned nodes never block, and merged-away nodes never
+/// do when the engine has nominal classes (#680: a nominal-free pool blocks with them as
+/// before #676).
 #[must_use]
 pub fn wedge_nominal_parent_guard_enabled() -> bool {
     std::env::var_os("RUSTDL_WEDGE_NOMINAL_PARENT_GUARD").is_none_or(|v| v != "0")

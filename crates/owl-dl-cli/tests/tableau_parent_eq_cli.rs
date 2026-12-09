@@ -423,30 +423,45 @@ fn a_nominal_edge_on_every_cycle_node_still_terminates() {
 /// role inclusion). Out: a role chain (`late1`) or a transitive role (`ml2t`, lowered to
 /// a chain), and no inverse reading at all (`nocap`). The line is printed once the
 /// ontology is prepared, whatever the query.
+///
+/// #671 PR 5: the encoding is on by default. With it off the line ends at `regime=…`. With
+/// it on, a chain fixture's encoding applies and the line adds `encoded=true lift=false`
+/// (`RUSTDL_NONSIMPLE_REGIME` is off, so the gate is not lifted); the others have no
+/// non-simple role and read as before.
 #[test]
 fn the_regime_gate_reads_inverses_semantically_and_excludes_chains() {
-    for (name, regime) in [
-        ("par1", true),
-        ("ml1", true),
-        ("late2", true),
-        ("g1", true),
-        ("late1", false),
-        ("ml2t", false),
-        ("nocap", false),
+    for (name, regime, encoded) in [
+        ("par1", true, false),
+        ("ml1", true, false),
+        ("late2", true, false),
+        ("g1", true, false),
+        ("late1", false, true),
+        ("ml2t", false, true),
+        ("nocap", false, false),
     ] {
-        let (_, _, err) = run_bounded(
-            &["consistent", &fixture(name)],
-            &[("RUSTDL_BLOCKING_REGIME_REPORT", "1")],
-            60,
-        );
-        let line = err
-            .lines()
-            .find(|l| l.starts_with("blocking-regime:"))
-            .unwrap_or_else(|| panic!("{name}: no blocking-regime line in {err}"));
-        assert!(
-            line.ends_with(&format!("regime={regime}")),
-            "{name}: {line}"
-        );
+        let off = format!("regime={regime}");
+        let on = if encoded {
+            format!("regime={regime} encoded=true lift=false")
+        } else {
+            off.clone()
+        };
+        for (env, want) in [
+            (
+                &[
+                    ("RUSTDL_BLOCKING_REGIME_REPORT", "1"),
+                    ("RUSTDL_NONSIMPLE_ENCODE", "0"),
+                ][..],
+                &off,
+            ),
+            (&[("RUSTDL_BLOCKING_REGIME_REPORT", "1")][..], &on),
+        ] {
+            let (_, _, err) = run_bounded(&["consistent", &fixture(name)], env, 60);
+            let line = err
+                .lines()
+                .find(|l| l.starts_with("blocking-regime:"))
+                .unwrap_or_else(|| panic!("{name} {env:?}: no blocking-regime line in {err}"));
+            assert!(line.ends_with(want.as_str()), "{name} {env:?}: {line}");
+        }
     }
 }
 

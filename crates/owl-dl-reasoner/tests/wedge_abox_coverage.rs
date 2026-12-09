@@ -698,11 +698,22 @@ fn flags_revert_each_fix() {
         A_IF_SYMMETRIC,
     ] {
         let _off = SetEnvGuard::set("RUSTDL_WEDGE_ABOX_COVERAGE", "0");
+        // #671 PR 5: the encoding (on by default) refutes the transitive and chain bodies on
+        // its own (pinned below), so it is off while this loop checks the coverage fix alone.
+        let _no_encode = SetEnvGuard::set("RUSTDL_NONSIMPLE_ENCODE", "0");
         let (verdict, stats) = consistent(body);
         assert!(
             verdict && stats.relies_on_trusted_consistency,
             "{body}: {stats:?}"
         );
+    }
+    // With the coverage fix off and the encoding on, `¬r(a,c)` is read through `{a} ⊑ X⁰` of
+    // `∀r.¬{c}`, and the state run along `r(a,b)`, `r(b,c)` reaches `c`: inconsistent anyway.
+    for body in [N_TRANSITIVE, A_CHAIN_NEGATIVE] {
+        let _off = SetEnvGuard::set("RUSTDL_WEDGE_ABOX_COVERAGE", "0");
+        let _on = SetEnvGuard::set("RUSTDL_NONSIMPLE_ENCODE", "1");
+        let (verdict, stats) = consistent(body);
+        assert!(!verdict, "{body}: {stats:?}");
     }
     for body in [M_REFLEXIVE_MAX0, M_REFLEXIVE_INVERSE_MAX0, M_FUZZ_REFLEXIVE] {
         let _off = SetEnvGuard::set("RUSTDL_REFLEXIVE_MAX_ZERO_LOOP", "0");

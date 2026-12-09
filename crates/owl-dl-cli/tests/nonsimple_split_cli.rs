@@ -45,6 +45,9 @@ fn rustdl(args: &[&str], env: &[(&str, &str)]) -> String {
             cmd.env_remove(k);
         }
     }
+    // The encoding is on by default since #671 PR 5; an arm without `ENCODE` here means
+    // the encoding off, as before, and an arm that sets `=1` overrides this.
+    cmd.env("RUSTDL_NONSIMPLE_ENCODE", "0");
     let out: Output = cmd.envs(env.iter().copied()).args(args).output().unwrap();
     assert!(
         out.status.success(),

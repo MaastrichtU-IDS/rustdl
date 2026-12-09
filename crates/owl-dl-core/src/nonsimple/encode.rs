@@ -1,6 +1,6 @@
 //! #671 PR 2: the rewrite. It replaces every `∀` over a non-simple role with a run of the
 //! role's automaton, one edge per step (Horrocks, Kutz and Sattler 2006, §4). PR 3 wires it
-//! into the wedge behind `RUSTDL_NONSIMPLE_ENCODE` ([`super::encode_enabled`], default off);
+//! into the wedge behind `RUSTDL_NONSIMPLE_ENCODE` ([`super::encode_enabled`], default on since PR 5);
 //! PR 4 wires the tableau.
 //!
 //! **The contract.** After [`encode`] with [`Marker::Applied`], in the NNF of every axiom

@@ -1,7 +1,8 @@
 # Tableau pair-blocking outside the #664 regime: a wrong `sat` with no signal
 
 **Status: OPEN by default.** Scope of #664 step A. The chain half is fixed behind two flags
-(#671 PR 4, both default off): see "Behind the #671 flags" below.
+(#671 PR 4): the encoding, on by default since #671 PR 5, and the regime lift, still off (#674).
+See "Behind the #671 flags" below.
 
 #664 made the main tableau's pair-blocking read the parent edge the way the blocked node's
 unravelled copy would: parents equal on `Rel(E)`, equal edge-role sets, indirect blocking,
@@ -37,11 +38,12 @@ ontology.
 
 ## Behind the #671 flags
 
-With `RUSTDL_NONSIMPLE_ENCODE=1 RUSTDL_NONSIMPLE_REGIME=1` the tableau prepares from the
+The encoding is on by default since #671 PR 5 (`RUSTDL_NONSIMPLE_ENCODE=0` turns it off). With
+`RUSTDL_NONSIMPLE_REGIME=1` as well (still default off; #674) the tableau prepares from the
 automaton encoding (every `∀` over a non-simple role is a run of state classes, so no
 requirement travels along a chain edge), suppresses chain edges between tree nodes, and the
 regime admits chains. All four rows above then read `unsat`, as HermiT does, and `late1`'s
-`PM` is found (with `RUSTDL_NONSIMPLE_ENCODE=1` alone too). The report line gains
+`PM` is found with the encoding alone too, so at default flags. The report line gains
 `encoded=true lift=…`.
 
 The historical gate still runs, with the same wrong `sat`, when:

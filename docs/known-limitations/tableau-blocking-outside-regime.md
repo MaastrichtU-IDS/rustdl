@@ -1,6 +1,7 @@
 # Tableau pair-blocking outside the #664 regime: a wrong `sat` with no signal
 
-**Status: OPEN.** Scope of #664 step A; the chain half needs #671.
+**Status: OPEN by default.** Scope of #664 step A. The chain half is fixed behind two flags
+(#671 PR 4, both default off): see "Behind the #671 flags" below.
 
 #664 made the main tableau's pair-blocking read the parent edge the way the blocked node's
 unravelled copy would: parents equal on `Rel(E)`, equal edge-role sets, indirect blocking,
@@ -34,6 +35,22 @@ it withholds `completeness_guaranteed` there, but `sat`, `subclass` and `explain
 regime=…` once per prepared ontology; `chains=true inverse_reading=true` marks an exposed
 ontology.
 
-**Fix directions:** a signal when a tableau `Sat` is reached outside the regime with inverse
-reading on; or #671 (an automaton encoding of `∀` over non-simple roles), after which the
-regime can admit chains.
+## Behind the #671 flags
+
+With `RUSTDL_NONSIMPLE_ENCODE=1 RUSTDL_NONSIMPLE_REGIME=1` the tableau prepares from the
+automaton encoding (every `∀` over a non-simple role is a run of state classes, so no
+requirement travels along a chain edge), suppresses chain edges between tree nodes, and the
+regime admits chains. All four rows above then read `unsat`, as HermiT does, and `late1`'s
+`PM` is found (with `RUSTDL_NONSIMPLE_ENCODE=1` alone too). The report line gains
+`encoded=true lift=…`.
+
+The historical gate still runs, with the same wrong `sat`, when:
+
+- the encoding does not apply (`rustdl nonsimple-report` prints `encodable=` other than `yes`:
+  a state or output cap, a non-regular RBox, a decomposed chain it cannot read back);
+- a query interns a `∀` or `≤` over a non-simple role after preparation (a "late unencoded
+  reader", e.g. `property_values` for a role with no probe family): that query runs unencoded
+  and `RUSTDL_TRACE=1` prints `tableau: late unencoded reader, this query runs unencoded (#671)`.
+
+**Fix directions:** flip the two #671 flags after a full corpus sweep; a signal when a tableau
+`Sat` is reached outside the regime with inverse reading on (still needed for the fallbacks).

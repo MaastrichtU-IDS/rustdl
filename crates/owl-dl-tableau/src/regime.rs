@@ -14,6 +14,20 @@
 //! only in the **regime**: no role chain and some inverse reading. Elsewhere the historical
 //! subset condition runs, plus edge-set equality when inverses are read.
 //!
+//! **#671 PR 4: the chain regime.** When the prepared `TBox` is the automaton encoding
+//! ([`NonSimpleRoles`]), every `∀` over a non-simple role is a run of state classes, one edge
+//! at a time, so nothing reads a materialised chain edge and requirements travel only through
+//! labels. The context then materialises a chain edge only between two nominal nodes, and
+//! with the gate lift (`RUSTDL_NONSIMPLE_REGIME`) the regime is `inverse_reading && (!chains
+//! || encoded)`. That nominal-to-nominal edge is a convenience, not a complete rule: it is
+//! derived only from two edges that both join nominals, so a path with two or more
+//! anonymous middles never yields it, and nothing sound depends on it (Fable's review of
+//! #684, F7). A `∀` or `≤` over a non-simple role that the encoding did not rewrite is an
+//! unencoded reader, and its context runs as before (full materialisation, the historical
+//! gate). Two tests find one: a concept interned after the profile, and the caller's
+//! [`TableauContext::mark_unencoded_reader`] (a query concept the input already interned
+//! keeps its old id, so the position scan alone misses it; F2).
+//!
 //! [`BlockingProfile`] is the part that depends on the prepared ontology only. The
 //! reasoner builds it once per prepared ontology and hands it to every context; a context
 //! without one builds its own on first use. A context then scans only the concepts interned
@@ -73,7 +87,11 @@ impl BlockingProfile {
         self.base_len
     }
 
-    /// Whether the new condition applies (before a context's own concepts are added).
+    /// Whether the new condition applies (before a context's own concepts are added), for an
+    /// unencoded ontology. This is the historical gate: no role chains. A context whose
+    /// ontology carries the #671 encoding (`TableauContext::set_nonsimple`) may lift the
+    /// chain clause under `RUSTDL_NONSIMPLE_REGIME`; that decision is made per context in
+    /// `ContextRegime::new`, which also falls back to this gate on a late unencoded reader.
     #[must_use]
     pub fn regime(&self) -> bool {
         !self.chains && self.inverse_reading
@@ -112,6 +130,54 @@ impl BlockingProfile {
     }
 }
 
+/// #671 PR 4: the non-simple roles of an encoded `TBox`, and whether the gate lift is on.
+#[derive(Debug, Clone)]
+pub struct NonSimpleRoles {
+    /// By role id: non-simple (some chain or transitivity reaches it).
+    non_simple: Vec<bool>,
+    /// `RUSTDL_NONSIMPLE_REGIME`: the regime admits an encoded context with chains.
+    lift_gate: bool,
+}
+
+impl NonSimpleRoles {
+    /// `non_simple` by role id; `lift_gate` from `RUSTDL_NONSIMPLE_REGIME`.
+    #[must_use]
+    pub fn new(non_simple: Vec<bool>, lift_gate: bool) -> Self {
+        Self {
+            non_simple,
+            lift_gate,
+        }
+    }
+
+    /// Whether `r` (either direction) is non-simple.
+    #[must_use]
+    pub fn is_non_simple(&self, r: Role) -> bool {
+        self.non_simple
+            .get(r.role_id().index() as usize)
+            .copied()
+            .unwrap_or(false)
+    }
+
+    /// Whether the gate lift is on.
+    #[must_use]
+    pub fn lift_gate(&self) -> bool {
+        self.lift_gate
+    }
+}
+
+/// #671 PR 4: how a context reads non-simple roles.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ContextEncoding {
+    /// No encoding was set (`TableauContext::set_nonsimple` not called): the historical path.
+    Off,
+    /// The context reads the encoding: chain edges between nominal nodes only.
+    Encoded,
+    /// The encoding was set, but the context reads a non-simple role through a `∀` or `≤`
+    /// the encoding did not rewrite (interned after the profile, or marked by the caller),
+    /// so it runs unencoded.
+    LateUnencoded,
+}
+
 /// The per-context half: the profile plus the concepts interned after it.
 #[derive(Debug)]
 pub(crate) struct ContextRegime {
@@ -121,6 +187,8 @@ pub(crate) struct ContextRegime {
     pub(crate) regime: bool,
     /// Edge-role sets must be equal (any regime with inverse reading).
     pub(crate) edge_eq: bool,
+    /// #671 PR 4: whether the context reads the encoding.
+    pub(crate) encoding: ContextEncoding,
     rel: std::cell::RefCell<HashMap<Role, Arc<Vec<ConceptId>>>>,
 }
 
@@ -132,9 +200,25 @@ impl ContextRegime {
             || generates_inverse
             || reads_inverse(ctx, &extra, profile.num_roles().max(max_role(&extra)));
         let on = ctx.parent_eq_blocking_flag();
+        let ns = ctx.nonsimple();
+        let late_unencoded = ns.is_some_and(|ns| {
+            ctx.unencoded_reader_marked() || late_reader(ctx, ns, profile.base_len.min(len), len)
+        });
+        if late_unencoded {
+            crate::bump_counter!(ctx, late_unencoded_forall);
+        }
+        let encoded = ns.is_some() && !late_unencoded;
+        let lifted = encoded && ns.is_some_and(NonSimpleRoles::lift_gate);
         Self {
-            regime: on && !profile.chains() && inverse_reading,
+            regime: on && (!profile.chains() || lifted) && inverse_reading,
             edge_eq: on && inverse_reading,
+            encoding: if encoded {
+                ContextEncoding::Encoded
+            } else if late_unencoded {
+                ContextEncoding::LateUnencoded
+            } else {
+                ContextEncoding::Off
+            },
             profile,
             extra,
             rel: std::cell::RefCell::new(HashMap::new()),
@@ -159,6 +243,24 @@ impl ContextRegime {
         self.rel.borrow_mut().insert(view, v.clone());
         v
     }
+}
+
+/// Some pool concept in `from..to` reads a non-simple role through a `∀` or `≤`: a reader
+/// the encoding did not rewrite.
+fn late_reader(
+    ctx: &TableauContext<'_, '_, '_>,
+    ns: &NonSimpleRoles,
+    from: usize,
+    to: usize,
+) -> bool {
+    let pool = ctx.pool();
+    (from..to).any(|i| {
+        let id = ConceptId::new(u32::try_from(i).expect("pool size fits in u32"));
+        match pool.get(id) {
+            ConceptExpr::All(r, _) | ConceptExpr::Max(_, r, _) => ns.is_non_simple(*r),
+            _ => false,
+        }
+    })
 }
 
 fn max_role(by_role: &ByRole) -> u32 {

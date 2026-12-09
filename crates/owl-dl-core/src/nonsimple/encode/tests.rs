@@ -237,6 +237,20 @@ fn check_structure(e: &Encoded<'_>) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether `c` mentions a class the encoding added.
+fn mentions_fresh(e: &Encoded<'_>, c: ConceptId) -> bool {
+    match e.ontology().concepts.get(c).clone() {
+        ConceptExpr::Atomic(k) => e.fresh(k).is_some(),
+        ConceptExpr::Not(d)
+        | ConceptExpr::Some(_, d)
+        | ConceptExpr::All(_, d)
+        | ConceptExpr::Min(_, _, d)
+        | ConceptExpr::Max(_, _, d) => mentions_fresh(e, d),
+        ConceptExpr::And(xs) | ConceptExpr::Or(xs) => xs.iter().any(|&x| mentions_fresh(e, x)),
+        _ => false,
+    }
+}
+
 /// The contract: in NNF, `∀` over a non-simple role only as a state transition, and no
 /// negative `∃` / `≥1` over one. And the fresh names' polarity (the miss guard): a state
 /// occurs only positively, except as the left side of its own family's axioms, and a `Y`
@@ -312,6 +326,11 @@ fn check_contract(e: &Encoded<'_>) -> Result<(), String> {
                 walk(e, *sup, Pol::Pos)?;
             }
             Axiom::EquivalentClasses(cs) | Axiom::DisjointUnion { members: cs, .. } => {
+                // #671 PR 5: a member that would need a name read both ways is split out, so
+                // what stays an equivalence mentions no fresh name at all.
+                if let Some(&c) = cs.iter().find(|&&c| mentions_fresh(e, c)) {
+                    return Err(format!("an equivalence member with a fresh name: {c:?}"));
+                }
                 cs.iter().try_for_each(|&c| walk(e, c, Pol::Both))?;
             }
             Axiom::DisjointClasses(cs) => cs.iter().try_for_each(|&c| walk(e, c, Pol::Neg))?,
@@ -687,6 +706,8 @@ fn cx() -> impl Strategy<Value = Cx> {
 enum Tx {
     Sub(Cx, Cx),
     Equiv(Cx, Cx),
+    /// n-ary (#671 PR 5): a split member is tied to a kept one, or all three form a cycle.
+    Equiv3(Cx, Cx, Cx),
     Disj(Cx, Cx),
     Union(Cx, Cx),
     Dom(u8, bool, Cx),
@@ -699,6 +720,7 @@ fn tx() -> impl Strategy<Value = Tx> {
     prop_oneof![
         4 => (cx(), cx()).prop_map(|(a, b)| Tx::Sub(a, b)),
         2 => (cx(), cx()).prop_map(|(a, b)| Tx::Equiv(a, b)),
+        1 => (cx(), cx(), cx()).prop_map(|(a, b, c)| Tx::Equiv3(a, b, c)),
         1 => (cx(), cx()).prop_map(|(a, b)| Tx::Disj(a, b)),
         1 => (cx(), cx()).prop_map(|(a, b)| Tx::Union(a, b)),
         4 => (0u8..4, any::<bool>(), cx()).prop_map(|(r, i, c)| Tx::Dom(r, i, c)),
@@ -777,6 +799,9 @@ impl Builder {
                 sup: self.concept(b),
             },
             Tx::Equiv(a, b) => Axiom::EquivalentClasses(vec![self.concept(a), self.concept(b)]),
+            Tx::Equiv3(a, b, c) => {
+                Axiom::EquivalentClasses(vec![self.concept(a), self.concept(b), self.concept(c)])
+            }
             Tx::Disj(a, b) => Axiom::DisjointClasses(vec![self.concept(a), self.concept(b)]),
             Tx::Union(a, b) => Axiom::DisjointUnion {
                 class: self.atoms[3],
@@ -946,7 +971,14 @@ proptest! {
 }
 
 /// The property test means something only if its cases reach every kind of fresh name and
-/// both domain/range paths. Counted over 2,000 draws of the same generators.
+/// both domain/range paths. Counted over 6,000 draws of the same generators.
+///
+/// The runner seeds from the OS (`Config::default()` is `RngSeed::Random`), so each run
+/// counts a fresh sample. Since E2 (#671 PR 5) splits most both-polarity names away, `exact`
+/// comes only from `≤` qualifiers (`Max`, negative `Min2`) and is the rarest counter. At the
+/// old 2,000 draws it fell below 10 on 10 of 59 fixed seeds (min 3, median 13; a Windows CI
+/// run hit 9). At 6,000 draws its minimum over the same 59 seeds is 28 (mean about 40), and
+/// every other counter is at least 70; the floors are unchanged.
 #[test]
 fn the_encode_generator_reaches_every_path() {
     use proptest::strategy::ValueTree;
@@ -960,7 +992,7 @@ fn the_encode_generator_reaches_every_path() {
     );
     let mut applied = 0;
     let mut tot = EncodeStats::default();
-    for _ in 0..2000 {
+    for _ in 0..6000 {
         let (n, rbox, t, opas) = strat.new_tree(&mut runner).expect("tree").current();
         let o = build_case(n, &keep_in(n, rbox), &t, &opas);
         let e = encode(o);
@@ -970,17 +1002,19 @@ fn the_encode_generator_reaches_every_path() {
             tot.families += s.families;
             tot.exists_names += s.exists_names;
             tot.exact_names += s.exact_names;
+            tot.split_axioms += s.split_axioms;
             tot.domains_on_letters += s.domains_on_letters;
             tot.ranges_on_letters += s.ranges_on_letters;
             tot.universal_states += s.universal_states;
             tot.probe_families += s.probe_families;
         }
     }
-    assert!(applied >= 500, "applied {applied} of 2000");
+    assert!(applied >= 500, "applied {applied} of 6000");
     for (what, k) in [
         ("families", tot.families),
         ("exists", tot.exists_names),
         ("exact", tot.exact_names),
+        ("split equivalences", tot.split_axioms),
         ("domains on letters", tot.domains_on_letters),
         ("ranges on letters", tot.ranges_on_letters),
         ("universal states", tot.universal_states),
@@ -1106,12 +1140,9 @@ fn each_position_gets_the_name_its_polarity_needs() {
     };
     assert_eq!(kind(&e, q), "exact");
 
-    // Both-polarity axioms, a negative one, and the `ABox`.
+    // A negative axiom and the `ABox`. (Equivalences: `an_equivalence_splits_…`.)
     for (body, want) in [
-        ("EquivalentClasses(:A ObjectSomeValuesFrom(:t :B))", "exact"),
-        ("EquivalentClasses(:A ObjectAllValuesFrom(:t :B))", "exact"),
         ("DisjointClasses(:A ObjectSomeValuesFrom(:t :B))", "exists"),
-        ("DisjointUnion(:U :A ObjectAllValuesFrom(:t :C))", "exact"),
         ("ClassAssertion(ObjectAllValuesFrom(:t :C) :a)", "state"),
     ] {
         let (e, cs) = operands(body);
@@ -1122,11 +1153,95 @@ fn each_position_gets_the_name_its_polarity_needs() {
     }
 }
 
-/// m2: `EquivalentClasses` stays one axiom, so definitions are still definitions.
+/// The `SubClassOf` axioms of an encoding, as `(sub, sup)`.
+fn subs(e: &Encoded<'_>) -> Vec<(ConceptId, ConceptId)> {
+    body(e)
+        .into_iter()
+        .filter_map(|ax| match ax {
+            Axiom::SubClassOf { sub, sup } => Some((*sub, *sup)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// #671 PR 5 (flips m2, which kept every `EquivalentClasses` one axiom): a member that would
+/// need a name read both ways (`Z`) is split into `A ⊑ M⁺` and `M⁻ ⊑ A`, with the rules a
+/// `SubClassOf` uses: a state for a positive `∀`, a `Y` for a negative `∃`. A `∀` `Z` cost a
+/// disjunction at every node (`ore_ont_12433`), an `∃` one a fresh witness at every node of a
+/// back run (`regen32`). An equivalence whose members need no name stays one axiom.
 #[test]
-fn equivalent_classes_stay_one_axiom() {
+fn an_equivalence_splits_only_when_a_member_would_need_a_both_ways_name() {
+    let no_eq = |e: &Encoded<'_>| {
+        !body(e).iter().any(|ax| {
+            matches!(
+                ax,
+                Axiom::EquivalentClasses(_) | Axiom::DisjointUnion { .. }
+            )
+        })
+    };
+    // ∃ over a non-simple role: `A ⊑ G ⊓ ∃t.B` as is, and `G ⊓ Y ⊑ A`.
     let (o, e) = enc(&format!(
         "{TRANS}EquivalentClasses(:A ObjectIntersectionOf(:G ObjectSomeValuesFrom(:t :B)))"
+    ));
+    let a = lookup(&o.concepts, &ConceptExpr::Atomic(class(&o, "A"))).expect("A");
+    check_contract(&e).unwrap();
+    assert!(no_eq(&e));
+    assert_eq!((e.stats().exact_names, e.stats().split_axioms), (0, 1));
+    let ss = subs(&e);
+    let pool = &e.ontology().concepts;
+    assert!(ss.iter().any(|&(sub, sup)| sub == a
+        && matches!(pool.get(sup), ConceptExpr::And(xs) if xs.iter().all(|&x| kind(&e, x) == "input"))));
+    assert!(ss.iter().any(|&(sub, sup)| sup == a
+        && matches!(pool.get(sub), ConceptExpr::And(xs) if xs.iter().any(|&x| kind(&e, x) == "exists"))));
+    // ∀ over a non-simple role: `A ⊑ X⁰` and `∀t.B ⊑ A` (an `∃` in NNF, left alone).
+    let (o, e) = enc(&format!(
+        "{TRANS}EquivalentClasses(:A ObjectAllValuesFrom(:t :B))"
+    ));
+    let a = lookup(&o.concepts, &ConceptExpr::Atomic(class(&o, "A"))).expect("A");
+    check_contract(&e).unwrap();
+    assert!(no_eq(&e));
+    let ss = subs(&e);
+    let pool = &e.ontology().concepts;
+    assert!(
+        ss.iter()
+            .any(|&(sub, sup)| sub == a && kind(&e, sup) == "state")
+    );
+    assert!(
+        ss.iter()
+            .any(|&(sub, sup)| sup == a && matches!(pool.get(sub), ConceptExpr::All(..)))
+    );
+    // n-ary: the members that need no name stay one equivalence, the other is tied to it.
+    let (o, e) = enc(&format!(
+        "{TRANS}EquivalentClasses(:A :B ObjectIntersectionOf(:G ObjectSomeValuesFrom(:t :C)))"
+    ));
+    check_contract(&e).unwrap();
+    let a = lookup(&o.concepts, &ConceptExpr::Atomic(class(&o, "A"))).expect("A");
+    let eqs: Vec<&Axiom> = body(&e)
+        .into_iter()
+        .filter(|ax| matches!(ax, Axiom::EquivalentClasses(cs) if cs.len() == 2 && cs.contains(&a)))
+        .collect();
+    assert_eq!(eqs.len(), 1);
+    let ss = subs(&e);
+    assert!(ss.iter().any(|&(sub, _)| sub == a), "pivot ⊑ M⁺");
+    assert!(ss.iter().any(|&(_, sup)| sup == a), "M⁻ ⊑ pivot");
+    // No member without a name: a cycle `M₁⁻ ⊑ M₂⁺`, `M₂⁻ ⊑ M₁⁺`.
+    let e = checked("EquivalentClasses(ObjectSomeValuesFrom(:t :B) ObjectAllValuesFrom(:t :C))");
+    assert!(no_eq(&e));
+    assert_eq!(e.stats().split_axioms, 1);
+    // `DisjointUnion`: `U ⊑ A ⊔ X⁰`, `A ⊑ U`, `∀t.C ⊑ U`, and the members disjoint.
+    let e = checked("DisjointUnion(:U :A ObjectAllValuesFrom(:t :C))");
+    assert!(no_eq(&e));
+    assert!(
+        body(&e)
+            .iter()
+            .any(|ax| matches!(ax, Axiom::DisjointClasses(cs) if cs.len() == 2))
+    );
+    let pool = &e.ontology().concepts;
+    assert!(subs(&e).iter().any(|&(_, sup)| matches!(pool.get(sup),
+        ConceptExpr::Or(xs) if xs.iter().any(|&x| kind(&e, x) == "state"))));
+    // No member needs a name (the role is simple): one axiom, as the input wrote it.
+    let (o, e) = enc(&format!(
+        "{TRANS}EquivalentClasses(:A ObjectIntersectionOf(:G ObjectSomeValuesFrom(:s :B)))"
     ));
     let a = lookup(&o.concepts, &ConceptExpr::Atomic(class(&o, "A"))).expect("A");
     let eqs: Vec<&Axiom> = body(&e)
@@ -1139,6 +1254,7 @@ fn equivalent_classes_stay_one_axiom() {
     };
     assert_eq!(cs.len(), 2);
     assert!(cs.contains(&a));
+    assert_eq!(e.stats().split_axioms, 0);
 }
 
 /// m3: a transitive-only role's domain and range move to its letter; a chain head that is

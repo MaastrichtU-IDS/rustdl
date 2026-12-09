@@ -32,10 +32,6 @@ use smallvec::{SmallVec, smallvec};
 use std::collections::HashMap;
 use std::time::Instant;
 
-/// #376: how far `nn_counted` follows nominal-like neighbours (the SHOIQ NN-rule
-/// cascade). Reach is only over generated nodes, whose trees are shallow.
-const NN_CASCADE_DEPTH: u8 = 4;
-
 /// A match binding: the body's non-`X` successor variables mapped to
 /// graph nodes, sorted by variable. `X` is implicit (always the match
 /// root), so an empty binding is a body on `X` only. Bodies are trees
@@ -1092,6 +1088,19 @@ pub struct SearchStats {
     pub at_most_exhaust_opt_level_sum: u64,
 }
 
+/// #686: [`HyperEngine::nn_counted`]'s working set. `slot[node] = (epoch, region
+/// index)` marks region membership without clearing between calls.
+#[derive(Debug, Default)]
+struct NnScratch {
+    epoch: u32,
+    slot: Vec<(u32, u32)>,
+    region: Vec<HNode>,
+    rev: Vec<Vec<(u32, Role, bool)>>,
+    counted: Vec<bool>,
+    newly: Vec<u32>,
+    stack: Vec<u32>,
+}
+
 /// The hyperresolution engine. Holds the completion graph and the
 /// clause set (borrowed), plus per-run search instrumentation.
 #[allow(
@@ -1101,6 +1110,9 @@ pub struct SearchStats {
               semantic_branching) — orthogonal toggles, not a state enum"
 )]
 pub struct HyperEngine<'c> {
+    /// #686: [`Self::nn_counted`]'s buffers, reused across calls (it runs once per
+    /// would-be blocker, over a million times on some `ABox`es).
+    nn_scratch: std::cell::RefCell<NnScratch>,
     clauses: &'c [DlClause],
     /// Per-pair clauses appended AFTER `clauses` (logical clause ids
     /// `clauses.len()..`). Empty for every constructor except
@@ -2375,6 +2387,7 @@ impl<'c> HyperEngine<'c> {
         Self {
             clauses,
             extra_clauses: &[],
+            nn_scratch: std::cell::RefCell::default(),
             disjoint_pairs: std::sync::Arc::new(build_disjoint_pairs(clauses)),
             nodes: Nodes::from(vec![root_node]),
             stats: SearchStats::default(),
@@ -2500,6 +2513,7 @@ impl<'c> HyperEngine<'c> {
         Self {
             clauses,
             extra_clauses: &[],
+            nn_scratch: std::cell::RefCell::default(),
             disjoint_pairs,
             nodes: Nodes::from(vec![root_node]),
             stats: SearchStats::default(),
@@ -3334,63 +3348,134 @@ impl<'c> HyperEngine<'c> {
     /// nominal-like neighbour `w` has `≤k r.q`, the `m`–`w` edge is one `w`'s count
     /// reads (as [`Self::distinct_role_succ`] does), and `w` has at most `k`
     /// witnesses. "Nominal-like" is a nominal, or itself such a witness of one
-    /// (the SHOIQ NN-rule makes it a nominal node), to `depth` steps.
+    /// (the SHOIQ NN-rule makes it a nominal node).
     ///
-    /// `m`'s parent edge is skipped: a copy of `m` in place of another node does
-    /// not duplicate it. Over-full, the guard lifts so ordinary blocking bounds the
-    /// chain until the `≤` merges.
-    fn nn_counted(&self, m: HNode, depth: u8, visited: &mut SmallVec<[HNode; 8]>) -> bool {
+    /// Each node's parent edge is skipped: a copy of `m` in place of another node
+    /// does not duplicate it. Over-full, the guard lifts so ordinary blocking bounds
+    /// the chain until the `≤` merges.
+    ///
+    /// #686: the cascade is followed to a fixpoint. #376 stopped at 4 steps, so a
+    /// node 5 or more generated steps up a chain into a nominal under an inverse `≤`
+    /// could block, and the merges that chain forces never reached it: an
+    /// inconsistent `ABox` read `consistent`. The walk explores the nodes reachable
+    /// from `m` through non-parent neighbours (not past a node that carries a
+    /// nominal, whose nominal-likeness needs no walk), with an explicit stack, then
+    /// propagates "counted" from the nominals back to `m`. Each node is visited once.
+    ///
+    /// The old recursion also shared one `visited` set across its whole search, so a
+    /// node first reached on a branch that failed stayed "not counted" on every later
+    /// branch: it could miss a witness even within its 4 steps (the #690 review's
+    /// `g1079_L3`, 3 steps). The fixpoint finds those too; on g1079 that exposes the
+    /// #680 S1 runaway (a sound `Stalled`).
+    fn nn_counted(&self, m: HNode) -> bool {
         let rm = self.resolve(m);
-        if visited.contains(&rm) {
-            return false;
+        let mut guard = self.nn_scratch.borrow_mut();
+        let sc = &mut *guard;
+        // A fresh epoch makes every old `slot` entry stale without clearing it.
+        if sc.epoch == u32::MAX {
+            sc.slot.iter_mut().for_each(|e| *e = (0, 0));
+            sc.epoch = 0;
         }
-        visited.push(rm);
-        let hier = self.sub_roles.as_ref();
-        let node = &self.nodes[rm.index()];
-        // `(edge role as stored, neighbour, stored on m)`: an edge on `m` is read
-        // at `w` through its pred branch; an edge on `w` (one of `m`'s preds) is
-        // read through `w`'s own edges.
-        let on_m = node.edges.iter().map(|&(e, w)| (e, w, true));
-        let on_w = node
-            .preds
-            .iter()
-            .filter(|&&(e, w)| !(node.parent == Some(w) && node.parent_role == Some(e)))
-            .map(|&(e, w)| (e, w, false));
-        // #465: `(resolved w, edge role, stored_on_m)` triples already examined at this
-        // `m`. A repeat cannot change the answer, and skipping it is exact:
-        // - If `w` carries a nominal, the repeat runs the same `≤` loop, which already
-        //   returned false.
-        // - Otherwise `w` is in `visited` from the first examination, so the recursion
-        //   returns false before touching `visited` and the repeat is skipped anyway.
-        // Without this, a nominal whose merged-away neighbours all resolve to one node
-        // re-ran `count_role_succ_upto` over its whole edge list once per dead edge.
-        let mut examined: SmallVec<[(HNode, Role, bool); 8]> = SmallVec::new();
-        for (e, w, stored_on_m) in on_m.chain(on_w) {
-            let w = self.resolve(w);
-            if w == rm || examined.contains(&(w, e, stored_on_m)) {
-                continue;
+        sc.epoch += 1;
+        let epoch = sc.epoch;
+        if sc.slot.len() < self.nodes.len() {
+            sc.slot.resize(self.nodes.len(), (0, 0));
+        }
+        // Region nodes by index; `rev[w]` lists `(v, edge role, stored_on_v)` for
+        // each region node `v` that reads non-nominal region node `w`.
+        sc.region.clear();
+        sc.counted.clear();
+        sc.newly.clear();
+        sc.stack.clear();
+        let enter = |sc: &mut NnScratch, w: HNode| -> u32 {
+            let i = u32::try_from(sc.region.len()).expect("region fits u32");
+            sc.slot[w.index()] = (epoch, i);
+            sc.region.push(w);
+            sc.counted.push(false);
+            if sc.rev.len() <= i as usize {
+                sc.rev.push(Vec::new());
+            } else {
+                sc.rev[i as usize].clear();
             }
-            examined.push((w, e, stored_on_m));
-            let nominal_like = self.node_carries_nominal(w)
-                || (depth > 0 && self.nn_counted(w, depth - 1, visited));
-            if !nominal_like {
-                continue;
-            }
-            for &(r, q, k) in &self.nodes[w.index()].at_most {
-                let counts = if stored_on_m {
-                    self.inverse_func_merge && role_matches(e.flip(), r, hier)
-                } else {
-                    role_matches(e, r, hier)
-                };
-                if !counts || q.is_some_and(|q| !node.has(q)) {
+            sc.stack.push(i);
+            i
+        };
+        enter(sc, rm);
+        while let Some(vi) = sc.stack.pop() {
+            let v = sc.region[vi as usize];
+            let node = &self.nodes[v.index()];
+            // `(edge role as stored, neighbour, stored on v)`: an edge on `v` is read
+            // at `w` through its pred branch; an edge on `w` (one of `v`'s preds) is
+            // read through `w`'s own edges.
+            let on_v = node.edges.iter().map(|&(e, w)| (e, w, true));
+            let on_w = node
+                .preds
+                .iter()
+                .filter(|&&(e, w)| !(node.parent == Some(w) && node.parent_role == Some(e)))
+                .map(|&(e, w)| (e, w, false));
+            // #465: `(resolved w, edge role, stored_on_v)` triples already examined at
+            // this `v`. A repeat cannot change the answer. Without this, a nominal
+            // whose merged-away neighbours all resolve to one node re-ran
+            // `count_role_succ_upto` over its whole edge list once per dead edge.
+            let mut examined: SmallVec<[(HNode, Role, bool); 8]> = SmallVec::new();
+            for (e, w, stored_on_v) in on_v.chain(on_w) {
+                let w = self.resolve(w);
+                if w == v || examined.contains(&(w, e, stored_on_v)) {
                     continue;
                 }
-                if self.count_role_succ_upto(w, r, q, k as usize + 1) <= k as usize {
-                    return true;
+                examined.push((w, e, stored_on_v));
+                if self.node_carries_nominal(w) {
+                    if !sc.counted[vi as usize] && self.nn_reads(v, w, e, stored_on_v) {
+                        if vi == 0 {
+                            return true;
+                        }
+                        sc.counted[vi as usize] = true;
+                        sc.newly.push(vi);
+                    }
+                    continue;
+                }
+                let (ep, idx) = sc.slot[w.index()];
+                let wi = if ep == epoch { idx } else { enter(sc, w) };
+                sc.rev[wi as usize].push((vi, e, stored_on_v));
+            }
+        }
+        while let Some(wi) = sc.newly.pop() {
+            for k in 0..sc.rev[wi as usize].len() {
+                let (vi, e, stored_on_v) = sc.rev[wi as usize][k];
+                if !sc.counted[vi as usize]
+                    && self.nn_reads(
+                        sc.region[vi as usize],
+                        sc.region[wi as usize],
+                        e,
+                        stored_on_v,
+                    )
+                {
+                    if vi == 0 {
+                        return true;
+                    }
+                    sc.counted[vi as usize] = true;
+                    sc.newly.push(vi);
                 }
             }
         }
         false
+    }
+
+    /// #376: whether a `≤` on `w` counts its neighbour `v` over the edge `e`
+    /// (stored on `v` when `stored_on_v`) and still has room (at most `k` witnesses).
+    fn nn_reads(&self, v: HNode, w: HNode, e: Role, stored_on_v: bool) -> bool {
+        let hier = self.sub_roles.as_ref();
+        let node = &self.nodes[v.index()];
+        self.nodes[w.index()].at_most.iter().any(|&(r, q, k)| {
+            let counts = if stored_on_v {
+                self.inverse_func_merge && role_matches(e.flip(), r, hier)
+            } else {
+                role_matches(e, r, hier)
+            };
+            counts
+                && q.is_none_or(|q| node.has(q))
+                && self.count_role_succ_upto(w, r, q, k as usize + 1) <= k as usize
+        })
     }
 
     /// Whether [`Self::nn_counted`] can return true anywhere in the graph. It
@@ -4074,7 +4159,7 @@ impl<'c> HyperEngine<'c> {
                         // `≤`-witness is refused (see `nn_counted`).
                         if nn_possible {
                             nn_checks += 1;
-                            if self.nn_counted(m_hnode, NN_CASCADE_DEPTH, &mut SmallVec::new()) {
+                            if self.nn_counted(m_hnode) {
                                 nn_refusals += 1;
                                 continue;
                             }
@@ -4132,7 +4217,7 @@ impl<'c> HyperEngine<'c> {
                 {
                     if nn_possible {
                         nn_checks += 1;
-                        if self.nn_counted(m, NN_CASCADE_DEPTH, &mut SmallVec::new()) {
+                        if self.nn_counted(m) {
                             nn_refusals += 1;
                             continue;
                         }
@@ -5446,6 +5531,7 @@ impl<'c> HyperEngine<'c> {
         let mut engine = Self {
             clauses,
             extra_clauses: &[],
+            nn_scratch: std::cell::RefCell::default(),
             disjoint_pairs: std::sync::Arc::new(build_disjoint_pairs(clauses)),
             nodes: Nodes::from(nodes),
             stats: SearchStats::default(),
@@ -10053,7 +10139,7 @@ mod tests {
         }
         RESOLVE_STEPS.with(|c| c.set(0));
         COUNT_SUCC_CALLS.with(|c| c.set(0));
-        assert!(!eng.nn_counted(m, NN_CASCADE_DEPTH, &mut SmallVec::new()));
+        assert!(!eng.nn_counted(m));
         let steps = RESOLVE_STEPS.with(std::cell::Cell::get);
         let calls = COUNT_SUCC_CALLS.with(std::cell::Cell::get);
         assert_eq!(
@@ -10066,56 +10152,83 @@ mod tests {
         );
     }
 
-    /// #465: the pre-#465 `nn_counted`, without the per-`m` dedup of examined
-    /// neighbours, kept verbatim as the reference for the differential test below.
-    fn nn_counted_reference(
-        eng: &HyperEngine<'_>,
-        m: HNode,
-        depth: u8,
-        visited: &mut SmallVec<[HNode; 8]>,
-    ) -> bool {
-        let rm = eng.resolve(m);
-        if visited.contains(&rm) {
-            return false;
-        }
-        visited.push(rm);
-        let hier = eng.sub_roles.as_ref();
-        let node = &eng.nodes[rm.index()];
-        let on_m = node.edges.iter().map(|&(e, w)| (e, w, true));
-        let on_w = node
-            .preds
-            .iter()
-            .filter(|&&(e, w)| !(node.parent == Some(w) && node.parent_role == Some(e)))
-            .map(|&(e, w)| (e, w, false));
-        for (e, w, stored_on_m) in on_m.chain(on_w) {
-            let w = eng.resolve(w);
-            if w == rm {
-                continue;
-            }
-            let nominal_like = eng.node_carries_nominal(w)
-                || (depth > 0 && nn_counted_reference(eng, w, depth - 1, visited));
-            if !nominal_like {
-                continue;
-            }
-            for &(r, q, k) in &eng.nodes[w.index()].at_most {
-                let counts = if stored_on_m {
-                    eng.inverse_func_merge && role_matches(e.flip(), r, hier)
-                } else {
-                    role_matches(e, r, hier)
-                };
-                if !counts || q.is_some_and(|q| !node.has(q)) {
-                    continue;
-                }
-                if eng.count_role_succ_upto(w, r, q, k as usize + 1) <= k as usize {
-                    return true;
-                }
+    /// #686: a 40-node generated chain into a nominal under `≤1 t⁻` (inverse-functional
+    /// `t`) makes its top node a counted witness. #376's walk stopped at 4 steps.
+    #[test]
+    fn nn_counted_follows_a_long_chain_to_the_nominal_686() {
+        let t = Role::Named(RoleId::new(0));
+        let mut eng = HyperEngine::new(&[], cls(0)).with_nominals(10, 1);
+        eng.inverse_func_merge = true;
+        let o = eng.new_node();
+        eng.nodes[o.index()].add(cls(10), DepSet::EMPTY);
+        let chain: Vec<HNode> = (0..40).map(|_| eng.new_node()).collect();
+        for (i, &v) in chain.iter().enumerate() {
+            let next = chain.get(i + 1).copied().unwrap_or(o);
+            eng.nodes[v.index()].edges.push((t, next));
+            eng.nodes[next.index()].preds.push((t, v));
+            if next != o {
+                eng.set_parent(next, v);
+                eng.nodes[next.index()].parent_role = Some(t);
             }
         }
-        false
+        for &v in chain.iter().chain([o].iter()) {
+            eng.nodes[v.index()].at_most.push((t.flip(), None, 1));
+        }
+        assert!(
+            eng.nn_counted(chain[0]),
+            "the top of the chain is a counted witness"
+        );
+        assert!(
+            eng.nn_counted(chain[35]),
+            "and so is a node 5 steps from the nominal"
+        );
+        // Over-full: a second `t`-predecessor of `o` lifts the guard all the way up.
+        let extra = eng.new_node();
+        eng.nodes[extra.index()].edges.push((t, o));
+        eng.nodes[o.index()].preds.push((t, extra));
+        assert!(!eng.nn_counted(chain[0]), "an over-full `≤` counts nobody");
     }
 
-    /// #465: `nn_counted` (with the per-`m` dedup) agrees with the reference on
-    /// random graphs. The graphs are dense in what the dedup collapses: merged-away
+    /// #686: the meaning of `nn_counted`, computed naively as a least fixpoint over
+    /// every node (no region, no dedup, no early exit): `v` is counted iff some
+    /// non-parent neighbour `w` of `v` carries a nominal or is counted, and a `≤` on
+    /// `w` reads `v` with room. The reference for the differential test below.
+    fn nn_counted_reference(eng: &HyperEngine<'_>, m: HNode) -> bool {
+        let n = eng.nodes.len();
+        let mut counted = vec![false; n];
+        loop {
+            let mut changed = false;
+            for i in 0..n {
+                let v = HNode(u32::try_from(i).expect("fits"));
+                if counted[i] || eng.resolve(v) != v {
+                    continue;
+                }
+                let node = &eng.nodes[i];
+                let on_v = node.edges.iter().map(|&(e, w)| (e, w, true));
+                let on_w = node
+                    .preds
+                    .iter()
+                    .filter(|&&(e, w)| !(node.parent == Some(w) && node.parent_role == Some(e)))
+                    .map(|&(e, w)| (e, w, false));
+                let hit = on_v.chain(on_w).any(|(e, w, stored_on_v)| {
+                    let w = eng.resolve(w);
+                    w != v
+                        && (eng.node_carries_nominal(w) || counted[w.index()])
+                        && eng.nn_reads(v, w, e, stored_on_v)
+                });
+                if hit {
+                    counted[i] = true;
+                    changed = true;
+                }
+            }
+            if !changed {
+                return counted[eng.resolve(m).index()];
+            }
+        }
+    }
+
+    /// #465, #686: `nn_counted` (dedup, region walk, fixpoint) agrees with the naive
+    /// fixpoint reference on random graphs. The graphs are dense in what the dedup collapses: merged-away
     /// nodes that resolve to one nominal, the same neighbour reached through
     /// different roles and from both sides, and `≤` constraints on nominals.
     #[test]
@@ -10134,7 +10247,7 @@ mod tests {
         ];
         let (nominal_start, nominal_count) = (10u32, 2u32);
         let (mut trues, mut checked) = (0usize, 0usize);
-        for _ in 0..400 {
+        for _ in 0..800 {
             let mut eng = HyperEngine::new(&[], cls(0)).with_nominals(nominal_start, nominal_count);
             eng.inverse_func_merge = next(2) == 0;
             let n_u32 = 4 + next(10);
@@ -10178,13 +10291,11 @@ mod tests {
                 }
             }
             for &m in &nodes {
-                for depth in [0, 1, NN_CASCADE_DEPTH] {
-                    let got = eng.nn_counted(m, depth, &mut SmallVec::new());
-                    let want = nn_counted_reference(&eng, m, depth, &mut SmallVec::new());
-                    assert_eq!(got, want, "nn_counted({m:?}, depth {depth}) diverged");
-                    trues += usize::from(want);
-                    checked += 1;
-                }
+                let got = eng.nn_counted(m);
+                let want = nn_counted_reference(&eng, m);
+                assert_eq!(got, want, "nn_counted({m:?}) diverged");
+                trues += usize::from(want);
+                checked += 1;
             }
         }
         // The generator must exercise both answers, or the test proves little.

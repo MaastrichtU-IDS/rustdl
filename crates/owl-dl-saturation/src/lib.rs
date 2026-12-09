@@ -80,23 +80,34 @@ fn proof_enabled() -> bool {
     std::env::var("RUSTDL_PROOF").as_deref() == Ok("1")
 }
 
-/// Record a derived subsumer pair at **enqueue** time instead of at **pop**
-/// time (ELK's order).  Default **OFF**; `RUSTDL_SAT_ENQUEUE_DEDUP=1` opts in.
+/// Push a derived subsumer pair onto `todo_subsumer` at most once.  Default
+/// **OFF**; `RUSTDL_SAT_ENQUEUE_DEDUP=1` opts in.
 ///
 /// With the flag OFF, `todo_subsumer` has no in-queue membership test: a pair
 /// only enters `subsumers` when it is popped, so the transitivity rules re-push
 /// the same pair once per intermediate class and a deep backlog grows without
 /// bound.  Measured on `ore_ont_11085` (22 642 classes, 732 `⊤ ⊑ C` axioms) the
 /// queue reaches 1.07 G entries / 8 GB and the process dies allocating 16 GiB,
-/// with 927 M pushes against only 512 M distinct pairs.
+/// with 927 M pushes against only 512 M distinct pairs; on #688's 1,600-class
+/// `⊑`-chain it passes 4 GB.
 ///
-/// **Verdict-preserving.**  Marking a pair earlier is monotone: every rule tests
-/// `subsumers.contains(..)` for whether a pair is *derivable*, never for whether
-/// its consequences have been applied, and every enqueued pair is still popped
-/// and still runs its full rule scan exactly once.  Early marking can only let a
-/// conjunctive-trigger / disjointness / forced-disjunct check succeed sooner,
-/// never fail.  The fixpoint is unchanged — only the enqueue order and the
-/// queue's peak size change.
+/// **Main's derivation order, exactly.**  The flag keeps a separate "ever
+/// queued" bit matrix (`WorklistEngine::queued`) that `push_subsumer` tests and
+/// sets; pairs are still recorded in `subsumers` at POP, as with the flag off.
+/// Without the flag, a re-pushed pair is popped again later and rejected by the
+/// pop-time `record_subsumer`, a no-op; the flag only drops those no-op copies.
+/// So every rule sees `subsumers` in the same state at the same moment, the
+/// effective pops come in the same order, and the closure, the proof records and
+/// the runtime synthetics are those of the flag-off run.
+///
+/// #688 measured the alternative, recording at enqueue (ELK's order): it is
+/// verdict-preserving too, but it changes the order in which a subject's facts
+/// arrive, and the functional witness-merge mints one runtime synthetic per
+/// growth step of a subject's merged atom set.  On small random functional-role
+/// ontologies that grew the class universe by up to 58% and cost up to 10× the
+/// CPU (139 → 220 classes, 7.3 → 78 s).  The price of this form is one more
+/// `n × n` bit matrix (dense up to [`IdMatrix::DENSE_MAX`] classes), allocated
+/// on the first push.
 fn enqueue_dedup_enabled() -> bool {
     std::env::var_os("RUSTDL_SAT_ENQUEUE_DEDUP").is_some_and(|v| v == "1")
 }
@@ -117,7 +128,10 @@ fn enqueue_dedup_enabled() -> bool {
 /// backward loop is symmetric on the transpose matrix `subsumed_by` (written
 /// only by `record_pair`, together with `subsumers`).  `row_minus` yields its
 /// members ascending, the order of `row_ascending`, so the push sequence, the
-/// proof records and the fixpoint are unchanged.  The one visible difference is
+/// proof records and the fixpoint are unchanged.  With
+/// [`enqueue_dedup_enabled`] the difference also drops candidates already queued
+/// (its transpose matrix serves the backward direction): the flag-off run would
+/// push those again only for the copy to pop as a no-op.  The one visible difference is
 /// the [`sat_work_clock_enabled`] stride: candidates already known no longer
 /// pass through `push_subsumer`, so they no longer count as work (pops still
 /// do).  The sparse representation (more than [`IdMatrix::DENSE_MAX`] classes)
@@ -776,6 +790,11 @@ struct WorklistEngine {
     /// with `subsumers.subsumers` (every `(C, D)` pair lives in
     /// both).
     subsumed_by: IdMatrix,
+    /// `RUSTDL_SAT_ENQUEUE_DEDUP`: every `(C, D)` ever pushed onto
+    /// `todo_subsumer`, and its transpose. Allocated on the first push with the
+    /// flag on; never cleared (a popped pair is in `subsumers`, so a re-push
+    /// would be a no-op).
+    queued: Option<QueuedPairs>,
 
     facts: Vec<ExistentialFact>,
     seen_facts: HashSet<(ClassId, RoleId, ClassId)>,
@@ -805,6 +824,10 @@ struct WorklistEngine {
     /// [`Self::run_until`] paces its clock reads by (see
     /// [`sat_work_clock_enabled`]).
     work: u64,
+    /// #688: transitivity candidates visited by `process_subsumer` (the sizes
+    /// of the forward and backward candidate lists). Diagnostic only; read by
+    /// the `RUSTDL_SAT_TRANS_DIFF` canary.
+    trans_candidates: u64,
     /// [`sat_work_clock_enabled`], read once at construction.
     work_clock: bool,
     /// High-water mark of `todo_subsumer.len()`.  This is the quantity the
@@ -994,6 +1017,7 @@ impl WorklistEngine {
         Self {
             subsumers: Subsumers::with_capacity(num_total_classes),
             subsumed_by,
+            queued: None,
             facts: Vec::new(),
             seen_facts: HashSet::new(),
             facts_by_sub: vec![Vec::new(); num_total_classes],
@@ -1005,6 +1029,7 @@ impl WorklistEngine {
             trans_diff: trans_diff_enabled(),
             et_local: et_local_enabled(),
             work: 0,
+            trans_candidates: 0,
             work_clock: sat_work_clock_enabled(),
             peak_todo_subsumer: 0,
             rules,
@@ -1135,6 +1160,10 @@ impl WorklistEngine {
             self.subsumers.subsumers.grow_to(needed);
             self.subsumers.unsatisfiable.grow(needed);
             self.subsumed_by.grow_to(needed);
+            if let Some(q) = self.queued.as_mut() {
+                q.fwd.grow_to(needed);
+                q.bwd.grow_to(needed);
+            }
             while self.facts_by_sub.len() < needed {
                 self.facts_by_sub.push(Vec::new());
             }
@@ -1581,23 +1610,25 @@ impl WorklistEngine {
 
     /// **The single chokepoint for adding to `todo_subsumer`.**  Every push
     /// site must route through this (or through [`Self::enqueue_subsumer`],
-    /// which delegates here) — a direct `todo_subsumer.push_back` would, under
-    /// `RUSTDL_SAT_ENQUEUE_DEDUP=1`, enqueue a pair that is never recorded in
-    /// `subsumers`, silently losing it from the closure.
+    /// which delegates here): a direct `todo_subsumer.push_back` would bypass
+    /// the `RUSTDL_SAT_ENQUEUE_DEDUP` queued-bit and re-admit duplicates.
     ///
-    /// Flag ON: record at enqueue; push only if the pair is new.
-    /// Flag OFF: push unconditionally (recording happens at pop) — the exact
-    /// pre-2026-08 behaviour.
+    /// Flag ON: push only if the pair was never queued before.
+    /// Flag OFF: push unconditionally.  Either way the pair is recorded at pop.
     fn push_subsumer(&mut self, c: ClassId, d: ClassId) {
         self.work += 1;
         if self.enqueue_dedup {
-            if !self.record_subsumer(c, d) {
+            let n = self.num_total_classes;
+            let q = self.queued.get_or_insert_with(|| QueuedPairs {
+                fwd: IdMatrix::with_capacity(n),
+                bwd: IdMatrix::with_capacity(n),
+            });
+            if !q.fwd.insert(c.index() as usize, d.index()) {
                 return;
             }
-            self.todo_subsumer.push_back((c, d));
-        } else {
-            self.todo_subsumer.push_back((c, d));
+            q.bwd.insert(d.index() as usize, c.index());
         }
+        self.todo_subsumer.push_back((c, d));
         if self.todo_subsumer.len() > self.peak_todo_subsumer {
             self.peak_todo_subsumer = self.todo_subsumer.len();
         }
@@ -1623,10 +1654,10 @@ impl WorklistEngine {
 
     /// Push `(c, d)` onto the subsumer worklist if not yet asserted.
     fn enqueue_subsumer(&mut self, c: ClassId, d: ClassId) {
-        // Flag OFF: `contains` is the only (weak) filter — a pair already in
-        // the queue but not yet popped is not in `subsumers`, so it re-enters.
-        // Flag ON: `push_subsumer`'s record-at-enqueue subsumes this test.
-        if !self.enqueue_dedup && self.subsumers.contains(c, d) {
+        // `contains` filters pairs already popped; a pair queued but not yet
+        // popped is not in `subsumers`, so only the dedup flag's queued-bit in
+        // `push_subsumer` stops it re-entering.
+        if self.subsumers.contains(c, d) {
             return;
         }
         self.push_subsumer(c, d);
@@ -1748,13 +1779,9 @@ impl WorklistEngine {
     /// Fire all rules triggered by a freshly-derived `(C, D)` edge.
     #[allow(clippy::too_many_lines)]
     fn process_subsumer(&mut self, c: ClassId, d: ClassId) {
-        // Flag OFF: the pair is recorded here, at pop, and a duplicate pop is
-        // the *only* dedup — hence the unbounded queue this flag exists to fix.
-        // Flag ON: `push_subsumer` already recorded it (and pushed only if it
-        // was new), so this guard MUST be skipped — otherwise every pair would
-        // be recorded at enqueue and then rejected here, and nothing would ever
-        // be processed.
-        if !self.enqueue_dedup && !self.record_subsumer(c, d) {
+        // The pair is recorded here, at pop, with or without
+        // `RUSTDL_SAT_ENQUEUE_DEDUP`; a duplicate pop is a no-op.
+        if !self.record_subsumer(c, d) {
             return;
         }
         // Cluster-B path (b), ≤1-driven symmetric direction: if D is a
@@ -1830,16 +1857,23 @@ impl WorklistEngine {
         // of C.
         // #688 `RUSTDL_SAT_TRANS_DIFF`: only the supers of D that C lacks; the
         // same elements in the same order as the filtered scan.
+        // With dedup, also skip supers already queued for C: main would push a
+        // duplicate that pops as a no-op.
         let supers_of_d: Vec<ClassId> = if self.trans_diff {
-            self.subsumers
-                .subsumers
-                .row_minus(d.index() as usize, c.index() as usize)
-                .into_iter()
-                .map(ClassId::new)
-                .collect()
+            let (ci, di) = (c.index() as usize, d.index() as usize);
+            let rows = match &self.queued {
+                Some(q) => row_minus_all(
+                    &self.subsumers.subsumers,
+                    di,
+                    &[(&self.subsumers.subsumers, ci), (&q.fwd, ci)],
+                ),
+                None => self.subsumers.subsumers.row_minus(di, ci),
+            };
+            rows.into_iter().map(ClassId::new).collect()
         } else {
             self.supers_of_class(d)
         };
+        self.trans_candidates += supers_of_d.len() as u64;
         for e in supers_of_d {
             // Proof: Sub(C,D) + Sub(D,E) ⟹ Sub(C,E)
             if self.record_proofs && !self.subsumers.contains(c, e) {
@@ -1858,14 +1892,20 @@ impl WorklistEngine {
         // subsumer now also has D as a subsumer.
         // #688: only the subs of C that are not yet under D (the transpose).
         let subs_of_c: Vec<ClassId> = if self.trans_diff {
-            self.subsumed_by
-                .row_minus(c.index() as usize, d.index() as usize)
-                .into_iter()
-                .map(ClassId::new)
-                .collect()
+            let (ci, di) = (c.index() as usize, d.index() as usize);
+            let rows = match &self.queued {
+                Some(q) => row_minus_all(
+                    &self.subsumed_by,
+                    ci,
+                    &[(&self.subsumed_by, di), (&q.bwd, di)],
+                ),
+                None => self.subsumed_by.row_minus(ci, di),
+            };
+            rows.into_iter().map(ClassId::new).collect()
         } else {
             self.subs_of_class(c)
         };
+        self.trans_candidates += subs_of_c.len() as u64;
         for x in subs_of_c {
             // Proof: Sub(X,C) + Sub(C,D) ⟹ Sub(X,D)
             if self.record_proofs && !self.subsumers.contains(x, d) {
@@ -3179,6 +3219,55 @@ impl IdMatrix {
                 }
             }
         }
+    }
+}
+
+/// #688 `RUSTDL_SAT_ENQUEUE_DEDUP`: the pairs ever queued, and the transpose
+/// (`bwd[D] ∋ C` iff `(C, D)` was queued), so the transitivity rules can skip
+/// a candidate in either direction that is already on its way.
+#[derive(Clone)]
+struct QueuedPairs {
+    fwd: IdMatrix,
+    bwd: IdMatrix,
+}
+
+/// #688: the members of `base`'s row `a` that are in none of the `minus`
+/// rows, ascending.  Word-parallel when every matrix is dense; otherwise a
+/// filtered scan.  [`IdMatrix::row_minus`] is the one-matrix case.
+fn row_minus_all(base: &IdMatrix, a: usize, minus: &[(&IdMatrix, usize)]) -> Vec<u32> {
+    let dense_rows: Option<Vec<&[usize]>> = minus
+        .iter()
+        .map(|(m, r)| match m {
+            IdMatrix::Dense(rows) => Some(rows.get(*r).map_or(&[][..], FixedBitSet::as_slice)),
+            IdMatrix::Sparse(_) => None,
+        })
+        .collect();
+    if let (IdMatrix::Dense(rows), Some(sub)) = (base, dense_rows) {
+        {
+            let Some(ra) = rows.get(a) else {
+                return Vec::new();
+            };
+            let mut out = Vec::new();
+            for (wi, &w) in ra.as_slice().iter().enumerate() {
+                let mut m = w;
+                for r in &sub {
+                    m &= !r.get(wi).copied().unwrap_or(0);
+                }
+                while m != 0 {
+                    let bit = m.trailing_zeros() as usize;
+                    out.push(
+                        u32::try_from(wi * usize::BITS as usize + bit)
+                            .expect("class id fits in u32"),
+                    );
+                    m &= m - 1;
+                }
+            }
+            out
+        }
+    } else {
+        let mut v = base.row_ascending(a);
+        v.retain(|&j| !minus.iter().any(|(m, r)| m.contains(*r, j)));
+        v
     }
 }
 
@@ -8575,13 +8664,9 @@ Prefix(owl:=<http://www.w3.org/2002/07/owl#>)\n";
     /// the "the defect is real" assertion below fail — which is what makes this
     /// test a guard rather than a description.
     ///
-    /// **Sabotage-verified** (three independent breakages, each confirmed to
-    /// FAIL this test):
-    /// - reverting `push_subsumer` + `process_subsumer` to unconditional push /
-    ///   pop-time record → peak 90 167 against a 4 560-pair bound;
-    /// - un-routing one seed push site (the `⊤ ⊑ C` broadcast) → peak 5 057;
-    /// - keeping the pop-time `record_subsumer` guard alongside the
-    ///   enqueue-time one → nothing is processed, closure collapses.
+    /// **Sabotage-verified** (#688 queued-bit form): dropping the queued-bit
+    /// test in `push_subsumer` fails the bound.  (The earlier record-at-enqueue
+    /// form was pinned the same way; see the history file.)
     #[test]
     fn enqueue_dedup_bounds_the_subsumer_queue() {
         let internal = parse_internal(&top_broadcast_chain(60, 30));
@@ -8625,24 +8710,14 @@ Prefix(owl:=<http://www.w3.org/2002/07/owl#>)\n";
         );
     }
 
-    /// Every direct `todo_subsumer` push site must route through
-    /// `push_subsumer`, or under dedup the pair is enqueued without ever being
-    /// recorded.  This test pins the closure against the un-deduped path over a
-    /// fixture that exercises the reflexive, told, `⊤ ⊑ C`-broadcast and
-    /// Tseitin-introduction seed sites.
-    ///
-    /// **What this actually guards (measured by sabotage, NOT assumed).**
-    /// Un-routing the *reflexive* seed site makes this test FAIL with a
-    /// genuinely truncated closure.  Un-routing any *other* site does **not** —
-    /// it self-heals: `process_subsumer` still runs on the unrecorded pair, and
-    /// its backward-transitivity leg walks `subs_of_class(c)`, which contains
-    /// `c` because reflexivity *was* recorded, so `enqueue_subsumer(c, d)`
-    /// re-derives and records the pair.  Confirmed: un-routing the `⊤ ⊑ C`
-    /// broadcast leaves this test GREEN.  Those sites are caught instead by
-    /// `enqueue_dedup_bounds_the_subsumer_queue`, where the double enqueue
-    /// shows up as a peak over the distinct-pair bound.  So the two canaries
-    /// are complementary and **both** are load-bearing — do not delete the
-    /// bound assertion as redundant.
+    /// Dedup must not lose a seeded pair: the closure is pinned against the
+    /// un-deduped path over a fixture that exercises the reflexive, told,
+    /// `⊤ ⊑ C`-broadcast and Tseitin-introduction seed sites.  With the #688
+    /// queued-bit form a push that bypasses `push_subsumer` is only an extra
+    /// duplicate (pairs are still recorded at pop), so this pins identity and
+    /// `enqueue_dedup_bounds_the_subsumer_queue` pins the bound.  Sabotage: a
+    /// queued-bit that also suppresses the first push of a pair (testing
+    /// `contains` instead of `insert`) fails this test.
     #[test]
     fn enqueue_dedup_loses_no_seeded_pair() {
         let internal = parse_internal(&format!(
@@ -8697,6 +8772,8 @@ Ontology(<http://rustdl.test/seedroute>\n\
         rows: Vec<(usize, u32)>,
         unsat: Vec<usize>,
         facts: Vec<(u32, u32, u32)>,
+        /// The existential facts in derivation order (`engine.facts`).
+        fact_seq: Vec<(u32, u32, u32)>,
         universe: usize,
         peak: usize,
         work: u64,
@@ -8729,13 +8806,19 @@ Ontology(<http://rustdl.test/seedroute>\n\
             .map(|&(s, r, t)| (s.index(), r.index(), t.index()))
             .collect();
         facts.sort_unstable();
+        let fact_seq = engine
+            .facts
+            .iter()
+            .map(|f| (f.sub.index(), f.role.index(), f.target.index()))
+            .collect();
         LeverRun {
             rows: closure_rows(&engine.subsumers, universe),
             unsat: engine.subsumers.unsatisfiable.ones().collect(),
             facts,
+            fact_seq,
             universe,
             peak: engine.peak_todo_subsumer,
-            work: engine.work,
+            work: engine.trans_candidates,
         }
     }
 
@@ -8945,6 +9028,8 @@ Ontology(<http://rustdl.test/seedroute>\n\
     ///   `fx-late-trans-rev` and `fx-late-stack-rev` fail); with (b) on, eight
     ///   older tests in this file (functional merge, role chain, transitive
     ///   role) fail as well;
+    /// - reverting `RUSTDL_SAT_ENQUEUE_DEDUP` to record-at-enqueue fails the
+    ///   derivation-order assertion (first at `fx-conj-late`);
     /// - dropping the ET-target one fails `fx-late-body` under (b), and **only
     ///   this test** catches it: the fan-outs mask it whenever (b) is off.
     ///
@@ -8988,6 +9073,15 @@ Ontology(<http://rustdl.test/seedroute>\n\
                     run.facts == base.facts,
                     "{name} {lv:?}: existential facts differ"
                 );
+                // Dedup and (a) keep main's derivation ORDER (only (b) changes it):
+                // the facts arrive in the same sequence.  Record-at-enqueue dedup broke
+                // this, and with it the functional merge's synthetic count.
+                if !lv.et_local {
+                    assert!(
+                        run.fact_seq == base.fact_seq,
+                        "{name} {lv:?}: fact derivation order differs from main's"
+                    );
+                }
             }
         }
     }
@@ -9012,9 +9106,9 @@ Ontology(<http://rustdl.test/seedroute>\n\
 
     /// **(a) is where the transitivity cost goes.**  On a chain, the filtered
     /// scan visits every super of `D` and every sub of `C` per pop; the row
-    /// difference visits only the new ones.  `work` counts every
-    /// `push_subsumer` call, so it measures the candidates visited.  Also pins
-    /// the queue bound with (a) and dedup together.
+    /// difference visits only the new ones.  `work` here is the engine's
+    /// `trans_candidates`, the candidates visited.  Also pins the queue bound
+    /// with (a) and dedup together.
     ///
     /// Sabotage-verified: making `row_minus` return the whole of row `a` (the
     /// old candidate set) fails the work assertion.

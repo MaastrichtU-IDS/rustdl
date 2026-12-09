@@ -1022,6 +1022,122 @@ fn axiom_roles(ax: &Axiom) -> Vec<Role> {
     }
 }
 
+/// #692 `RUSTDL_NONSIMPLE_DROP` (**default ON**, `=0` reverts): conversion drops every
+/// axiom that applies a cardinality-like restriction to a non-simple role, and records it
+/// in `dropped`.
+///
+/// OWL 2 DL forbids these (Structural Specification §11.2, the restriction on simple
+/// roles): `Functional`, `InverseFunctional`, `Asymmetric`, `Irreflexive` or
+/// `DisjointObjectProperties` on a non-simple role, and `≤n r`, `≥n r` with `n ≥ 2`, or
+/// `Self(r)` on one. `HermiT` refuses such an ontology. rustdl used to reason with them
+/// anyway, and the saturator's functional merge on a transitive role ran super-linearly:
+/// 313 CPU-s on #692's fixture and 594 on a fuzz seed, all 25 slow seeds of the #688
+/// fuzz's `mixed` profile being of this kind. Dropping an axiom weakens the theory, so
+/// every positive answer stays sound; a caller sees the drop in `dropped`, and
+/// `completeness_guaranteed` is false while anything is dropped.
+#[must_use]
+pub fn drop_enabled() -> bool {
+    std::env::var_os("RUSTDL_NONSIMPLE_DROP").is_none_or(|v| v != "0")
+}
+
+/// #692: remove the axioms [`out_of_profile_uses`] counts (see [`drop_enabled`]), each
+/// recorded in `o.dropped` under its axiom kind. Returns how many were dropped. Cheap when
+/// no role is transitive or the right side of a chain: then no role is non-simple.
+pub fn drop_out_of_profile_uses(o: &mut InternalOntology) -> usize {
+    let may_be_non_simple = o.axioms.iter().any(|ax| {
+        matches!(
+            ax,
+            Axiom::TransitiveRole(_)
+                | Axiom::SubObjectPropertyOf {
+                    sub: SubRolePath::Chain(_),
+                    ..
+                }
+        )
+    });
+    if !may_be_non_simple {
+        return 0;
+    }
+    // Caps of 0: only the simple / non-simple split is read, not the automata.
+    let a = RBoxAnalysis::build_with_caps(o, 0, 0);
+    if a.out_of_profile == 0 {
+        return 0;
+    }
+    let ns = |r: &Role| a.is_non_simple(*r);
+    let mut kept = Vec::with_capacity(o.axioms.len());
+    let mut dropped = 0;
+    for ax in std::mem::take(&mut o.axioms) {
+        if let Some(kind) = out_of_profile_kind(&ax, &o.concepts, &ns) {
+            o.dropped.record(format!(
+                "{kind}: restriction on a non-simple property (#692)"
+            ));
+            dropped += 1;
+        } else {
+            kept.push(ax);
+        }
+    }
+    o.axioms = kept;
+    dropped
+}
+
+/// The axiom kind if `ax` restricts a non-simple role out of profile, else `None`.
+fn out_of_profile_kind(
+    ax: &Axiom,
+    concepts: &crate::ir::ConceptPool,
+    ns: &dyn Fn(&Role) -> bool,
+) -> Option<&'static str> {
+    let in_concepts = |roots: &[ConceptId]| -> bool {
+        let mut stack: Vec<ConceptId> = roots.to_vec();
+        let mut seen = HashSet::new();
+        while let Some(c) = stack.pop() {
+            if !seen.insert(c) {
+                continue;
+            }
+            match concepts.get(c) {
+                ConceptExpr::Min(n, r, d) => {
+                    if *n >= 2 && ns(r) {
+                        return true;
+                    }
+                    stack.push(*d);
+                }
+                ConceptExpr::Max(_, r, d) => {
+                    if ns(r) {
+                        return true;
+                    }
+                    stack.push(*d);
+                }
+                ConceptExpr::SelfRestriction(r) if ns(r) => return true,
+                ConceptExpr::Not(d) | ConceptExpr::Some(_, d) | ConceptExpr::All(_, d) => {
+                    stack.push(*d);
+                }
+                ConceptExpr::And(ds) | ConceptExpr::Or(ds) => stack.extend(ds.iter()),
+                _ => {}
+            }
+        }
+        false
+    };
+    match ax {
+        Axiom::FunctionalRole(r) if ns(r) => Some("FunctionalObjectProperty"),
+        Axiom::InverseFunctionalRole(r) if ns(r) => Some("InverseFunctionalObjectProperty"),
+        Axiom::AsymmetricRole(r) if ns(r) => Some("AsymmetricObjectProperty"),
+        Axiom::IrreflexiveRole(r) if ns(r) => Some("IrreflexiveObjectProperty"),
+        Axiom::DisjointObjectProperties(rs) if rs.iter().any(ns) => {
+            Some("DisjointObjectProperties")
+        }
+        Axiom::SubClassOf { sub, sup } if in_concepts(&[*sub, *sup]) => Some("SubClassOf"),
+        Axiom::EquivalentClasses(cs) if in_concepts(cs) => Some("EquivalentClasses"),
+        Axiom::DisjointClasses(cs) if in_concepts(cs) => Some("DisjointClasses"),
+        Axiom::DisjointUnion { members, .. } if in_concepts(members) => Some("DisjointUnion"),
+        Axiom::ObjectPropertyDomain { domain: c, .. } if in_concepts(&[*c]) => {
+            Some("ObjectPropertyDomain")
+        }
+        Axiom::ObjectPropertyRange { range: c, .. } if in_concepts(&[*c]) => {
+            Some("ObjectPropertyRange")
+        }
+        Axiom::ClassAssertion { class: c, .. } if in_concepts(&[*c]) => Some("ClassAssertion"),
+        _ => None,
+    }
+}
+
 /// Uses of a non-simple role the encoding has no rule for, counted once per axiom or concept.
 fn out_of_profile_uses(o: &InternalOntology, comps: &RoleComponents, non_simple: &[bool]) -> usize {
     let ns = |r: &Role| non_simple[comps.of(*r) as usize];

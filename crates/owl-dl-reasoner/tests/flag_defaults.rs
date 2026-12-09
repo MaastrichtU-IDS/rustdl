@@ -123,6 +123,11 @@ fn expected() -> Vec<FlagRow> {
             true,
         ),
         (
+            "RUSTDL_NONSIMPLE_DROP",
+            owl_dl_core::nonsimple::drop_enabled as fn() -> bool,
+            true,
+        ),
+        (
             "RUSTDL_SALVAGE_DROPPED_CONJUNCTS",
             owl_dl_core::convert::salvage_dropped_conjuncts_enabled as fn() -> bool,
             true,

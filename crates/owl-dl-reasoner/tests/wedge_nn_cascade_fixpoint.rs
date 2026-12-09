@@ -69,6 +69,29 @@ fn a_chain_past_the_old_depth_is_inconsistent() {
     }
 }
 
+/// #690 review: other spellings of the chain, main wrong and the fixpoint right
+/// (HermiT: inconsistent): the chain read through an inverse edge, through a sub-role,
+/// and under a qualified `≤`.
+#[test]
+fn other_spellings_of_the_chain_are_inconsistent() {
+    for (name, src) in [
+        (
+            "invedge_L6",
+            include_str!("fixtures/issue686/invedge_L6.ofn"),
+        ),
+        (
+            "subrole_L6",
+            include_str!("fixtures/issue686/subrole_L6.ofn"),
+        ),
+        (
+            "qualnom_L6",
+            include_str!("fixtures/issue686/qualnom_L6.ofn"),
+        ),
+    ] {
+        assert!(!consistent(src), "{name}: HermiT says inconsistent");
+    }
+}
+
 /// #686: the two ddmin reductions of the fuzz seeds.
 #[test]
 fn the_reduced_fuzz_seeds_are_inconsistent() {
@@ -80,19 +103,25 @@ fn the_reduced_fuzz_seeds_are_inconsistent() {
     }
 }
 
-/// #680 S1 sentinel: on fuzz seed g1256 (HermiT: consistent) the cascade now reaches
-/// `M ⊑ ∃w⁻.M`'s chain, so no `M` may block and the wedge generates until its
-/// deadline. The answer is sound: `consistent`, with `consistency_undetermined` set by
-/// `classify`. The same runaway happens on main with the chains shortened to within 4
-/// steps, so it is #680's S1 family, not #686. FLIP when #680 S1 is fixed (the wedge
-/// then decides and `consistency_undetermined` is false).
+/// #680 S1 sentinels (HermiT: consistent on all four). The wedge now refuses blocks
+/// that main's guard took, and generates until its deadline: a sound `Stalled`, so the
+/// answer stays `consistent`. The wedge's own `Stalled` is pinned by
+/// `issue_686_refused_blocker_runaways_stall_in_the_wedge` in `lib.rs`.
+///
+/// - `g1256`: the cascade now reaches `M ⊑ ∃w⁻.M`'s 7-step chains. With the chains
+///   shortened to within 4 steps, main runs away the same way.
+/// - `regen_L6`: a self-regenerating node over a 6-step chain (#690 review).
+/// - `g1079` and `g1079_L3`: main's recursion shared one `visited` set across its
+///   whole search and missed a counted witness even at 3 steps. The fixpoint finds it,
+///   and the refused blocker runs away. Main answers `Sat` at every chain length here.
 #[test]
-fn g1256_stalls_soundly_680_s1_sentinel() {
-    let o = onto(include_str!("fixtures/issue686/g1256.ofn"));
-    let c = owl_dl_reasoner::classify(&o).expect("classify succeeds");
-    assert!(!c.stats().inconsistent, "HermiT says consistent");
-    assert!(
-        c.stats().consistency_undetermined,
-        "#680 S1: the wedge stalls; flip when it decides"
-    );
+fn refused_blocker_runaways_stay_consistent_680_s1_sentinels() {
+    for (name, src) in [
+        ("g1256", include_str!("fixtures/issue686/g1256.ofn")),
+        ("regen_L6", include_str!("fixtures/issue686/regen_L6.ofn")),
+        ("g1079", include_str!("fixtures/issue686/g1079.ofn")),
+        ("g1079_L3", include_str!("fixtures/issue686/g1079_L3.ofn")),
+    ] {
+        assert!(consistent(src), "{name}: HermiT says consistent");
+    }
 }

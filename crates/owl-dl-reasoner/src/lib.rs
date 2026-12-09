@@ -16476,6 +16476,44 @@ mod tests {
         );
     }
 
+    /// #686 / #690 review: the #680 S1 runaway the fixpoint cascade exposes. On each
+    /// file (HermiT: consistent) the wedge refuses the blocks main's guard took and
+    /// generates until its deadline, so its own verdict is `Stalled`, which is sound.
+    /// FLIP to `Sat` when #680 S1 bounds or decides these runaways.
+    #[test]
+    fn issue_686_refused_blocker_runaways_stall_in_the_wedge() {
+        use owl_dl_tableau::hyper::HyperResult;
+        for (name, src) in [
+            (
+                "g1256",
+                include_str!("../tests/fixtures/issue686/g1256.ofn"),
+            ),
+            (
+                "regen_L6",
+                include_str!("../tests/fixtures/issue686/regen_L6.ofn"),
+            ),
+            (
+                "g1079",
+                include_str!("../tests/fixtures/issue686/g1079.ofn"),
+            ),
+            (
+                "g1079_L3",
+                include_str!("../tests/fixtures/issue686/g1079_L3.ofn"),
+            ),
+        ] {
+            let internal = parse_internal_lib(src);
+            let cache = ConsistencyCache::build(&wedge_input(&internal));
+            let mut engine = cache.build_seeded_engine();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+            let r = engine.decide_with_deadline(HYPER_WEDGE_DEPTH, Some(deadline));
+            assert_eq!(
+                r,
+                HyperResult::Stalled,
+                "{name}: #680 S1, flip when it decides"
+            );
+        }
+    }
+
     /// #683: the consistency wedge's own verdict on `src` (no fall-through), with its
     /// backstop counter.
     fn wedge_verdict_683(src: &str) -> (owl_dl_tableau::hyper::HyperResult, u64) {

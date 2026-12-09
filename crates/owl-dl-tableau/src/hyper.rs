@@ -1088,6 +1088,19 @@ pub struct SearchStats {
     pub at_most_exhaust_opt_level_sum: u64,
 }
 
+/// #686: [`HyperEngine::nn_counted`]'s working set. `slot[node] = (epoch, region
+/// index)` marks region membership without clearing between calls.
+#[derive(Debug, Default)]
+struct NnScratch {
+    epoch: u32,
+    slot: Vec<(u32, u32)>,
+    region: Vec<HNode>,
+    rev: Vec<Vec<(u32, Role, bool)>>,
+    counted: Vec<bool>,
+    newly: Vec<u32>,
+    stack: Vec<u32>,
+}
+
 /// The hyperresolution engine. Holds the completion graph and the
 /// clause set (borrowed), plus per-run search instrumentation.
 #[allow(
@@ -1097,6 +1110,9 @@ pub struct SearchStats {
               semantic_branching) — orthogonal toggles, not a state enum"
 )]
 pub struct HyperEngine<'c> {
+    /// #686: [`Self::nn_counted`]'s buffers, reused across calls (it runs once per
+    /// would-be blocker, over a million times on some `ABox`es).
+    nn_scratch: std::cell::RefCell<NnScratch>,
     clauses: &'c [DlClause],
     /// Per-pair clauses appended AFTER `clauses` (logical clause ids
     /// `clauses.len()..`). Empty for every constructor except
@@ -2371,6 +2387,7 @@ impl<'c> HyperEngine<'c> {
         Self {
             clauses,
             extra_clauses: &[],
+            nn_scratch: std::cell::RefCell::default(),
             disjoint_pairs: std::sync::Arc::new(build_disjoint_pairs(clauses)),
             nodes: Nodes::from(vec![root_node]),
             stats: SearchStats::default(),
@@ -2496,6 +2513,7 @@ impl<'c> HyperEngine<'c> {
         Self {
             clauses,
             extra_clauses: &[],
+            nn_scratch: std::cell::RefCell::default(),
             disjoint_pairs,
             nodes: Nodes::from(vec![root_node]),
             stats: SearchStats::default(),
@@ -3343,18 +3361,48 @@ impl<'c> HyperEngine<'c> {
     /// from `m` through non-parent neighbours (not past a node that carries a
     /// nominal, whose nominal-likeness needs no walk), with an explicit stack, then
     /// propagates "counted" from the nominals back to `m`. Each node is visited once.
+    ///
+    /// The old recursion also shared one `visited` set across its whole search, so a
+    /// node first reached on a branch that failed stayed "not counted" on every later
+    /// branch: it could miss a witness even within its 4 steps (the #690 review's
+    /// `g1079_L3`, 3 steps). The fixpoint finds those too; on g1079 that exposes the
+    /// #680 S1 runaway (a sound `Stalled`).
     fn nn_counted(&self, m: HNode) -> bool {
         let rm = self.resolve(m);
+        let mut guard = self.nn_scratch.borrow_mut();
+        let sc = &mut *guard;
+        // A fresh epoch makes every old `slot` entry stale without clearing it.
+        if sc.epoch == u32::MAX {
+            sc.slot.iter_mut().for_each(|e| *e = (0, 0));
+            sc.epoch = 0;
+        }
+        sc.epoch += 1;
+        let epoch = sc.epoch;
+        if sc.slot.len() < self.nodes.len() {
+            sc.slot.resize(self.nodes.len(), (0, 0));
+        }
         // Region nodes by index; `rev[w]` lists `(v, edge role, stored_on_v)` for
         // each region node `v` that reads non-nominal region node `w`.
-        let mut region: Vec<HNode> = vec![rm];
-        let mut index: HashMap<HNode, usize> = HashMap::from([(rm, 0)]);
-        let mut rev: Vec<Vec<(usize, Role, bool)>> = vec![Vec::new()];
-        let mut counted: Vec<bool> = vec![false];
-        let mut newly: Vec<usize> = Vec::new();
-        let mut stack: Vec<usize> = vec![0];
-        while let Some(vi) = stack.pop() {
-            let v = region[vi];
+        sc.region.clear();
+        sc.counted.clear();
+        sc.newly.clear();
+        sc.stack.clear();
+        let enter = |sc: &mut NnScratch, w: HNode| -> u32 {
+            let i = u32::try_from(sc.region.len()).expect("region fits u32");
+            sc.slot[w.index()] = (epoch, i);
+            sc.region.push(w);
+            sc.counted.push(false);
+            if sc.rev.len() <= i as usize {
+                sc.rev.push(Vec::new());
+            } else {
+                sc.rev[i as usize].clear();
+            }
+            sc.stack.push(i);
+            i
+        };
+        enter(sc, rm);
+        while let Some(vi) = sc.stack.pop() {
+            let v = sc.region[vi as usize];
             let node = &self.nodes[v.index()];
             // `(edge role as stored, neighbour, stored on v)`: an edge on `v` is read
             // at `w` through its pred branch; an edge on `w` (one of `v`'s preds) is
@@ -3377,33 +3425,36 @@ impl<'c> HyperEngine<'c> {
                 }
                 examined.push((w, e, stored_on_v));
                 if self.node_carries_nominal(w) {
-                    if !counted[vi] && self.nn_reads(v, w, e, stored_on_v) {
+                    if !sc.counted[vi as usize] && self.nn_reads(v, w, e, stored_on_v) {
                         if vi == 0 {
                             return true;
                         }
-                        counted[vi] = true;
-                        newly.push(vi);
+                        sc.counted[vi as usize] = true;
+                        sc.newly.push(vi);
                     }
                     continue;
                 }
-                let wi = *index.entry(w).or_insert_with(|| {
-                    region.push(w);
-                    rev.push(Vec::new());
-                    counted.push(false);
-                    stack.push(region.len() - 1);
-                    region.len() - 1
-                });
-                rev[wi].push((vi, e, stored_on_v));
+                let (ep, idx) = sc.slot[w.index()];
+                let wi = if ep == epoch { idx } else { enter(sc, w) };
+                sc.rev[wi as usize].push((vi, e, stored_on_v));
             }
         }
-        while let Some(wi) = newly.pop() {
-            for &(vi, e, stored_on_v) in &rev[wi] {
-                if !counted[vi] && self.nn_reads(region[vi], region[wi], e, stored_on_v) {
+        while let Some(wi) = sc.newly.pop() {
+            for k in 0..sc.rev[wi as usize].len() {
+                let (vi, e, stored_on_v) = sc.rev[wi as usize][k];
+                if !sc.counted[vi as usize]
+                    && self.nn_reads(
+                        sc.region[vi as usize],
+                        sc.region[wi as usize],
+                        e,
+                        stored_on_v,
+                    )
+                {
                     if vi == 0 {
                         return true;
                     }
-                    counted[vi] = true;
-                    newly.push(vi);
+                    sc.counted[vi as usize] = true;
+                    sc.newly.push(vi);
                 }
             }
         }
@@ -5480,6 +5531,7 @@ impl<'c> HyperEngine<'c> {
         let mut engine = Self {
             clauses,
             extra_clauses: &[],
+            nn_scratch: std::cell::RefCell::default(),
             disjoint_pairs: std::sync::Arc::new(build_disjoint_pairs(clauses)),
             nodes: Nodes::from(nodes),
             stats: SearchStats::default(),

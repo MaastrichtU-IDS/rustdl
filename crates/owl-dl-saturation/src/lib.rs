@@ -2694,6 +2694,50 @@ impl WorklistEngine {
                 if grew {
                     prev_set.extend(&new_atoms);
                 }
+                if !was_first && !grew {
+                    // #691: the arrival adds nothing to the merged set, but by
+                    // functionality of `R_f` its witness IS the merged one, so its own
+                    // role must still receive the merged filler. The back-propagation
+                    // below runs only when the set grows, so a sub-role whose filler
+                    // arrived second and was a subset (`r1 ↦ X ⊓ Y`, then `r2 ↦ X`)
+                    // never got `Y`, and `∃r2.Y ⊑ H` never fired, with the fast-path
+                    // gate certifying the closure complete (a D10 shape).
+                    let body: Vec<ClassId> = prev_set.iter().copied().collect();
+                    let synthetic = self.introduce_runtime_synthetic(body);
+                    if self.record_proofs
+                        && !self.seen_facts.contains(&(fact.sub, fact.role, synthetic))
+                    {
+                        let premises: Vec<DerivedFact> = self
+                            .proof_trace
+                            .as_ref()
+                            .and_then(|t| t.merge_contributors.get(&key).cloned())
+                            .unwrap_or_default();
+                        let ax_ref = self
+                            .proof_trace
+                            .as_ref()
+                            .and_then(|t| t.functional_role_axiom.get(&rf).copied())
+                            .map(AxiomRef);
+                        let inf = Inference {
+                            rule: ElRule::FunctionalMergeSubRole,
+                            premise_facts: premises,
+                            axiom_refs: ax_ref.into_iter().collect(),
+                        };
+                        if let Some(t) = self.proof_trace.as_mut() {
+                            t.record(DerivedFact::Exist(fact.sub, fact.role, synthetic), inf);
+                        }
+                    }
+                    if self
+                        .push_fact(ExistentialFact {
+                            sub: fact.sub,
+                            role: fact.role,
+                            target: synthetic,
+                        })
+                        .is_some()
+                    {
+                        self.phase2c_sub_role_propagations += 1;
+                    }
+                    continue;
+                }
                 if was_first || !grew {
                     // First-arrival is mute, non-growing is no-op.
                     //

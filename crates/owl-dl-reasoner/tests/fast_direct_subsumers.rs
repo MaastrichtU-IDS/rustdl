@@ -233,3 +233,78 @@ fn undeclared_class_is_empty_on_both_paths() {
         assert!(directs(&h, "NoSuchClass", on).is_empty(), "flag on={on}");
     }
 }
+
+/// #688 `RUSTDL_FAST_DIRECT_SKIP`: the covered-super skip is exact only on a
+/// transitive matrix. `A ⊑ B ⊑ C ⊑ D` plus a union (off the saturation fast path),
+/// with `B ⊑ D` cut and `RUSTDL_CLASSIFY_CLOSE_MATRIX=0`, leaves a non-transitive
+/// matrix that still holds `A ⊑ D`. The skip must fall back to the exact algorithm
+/// there and must not report `D` as a direct super of `A`.
+///
+/// Sabotage-verified: marking the rows transitive in `close_matrix` even when the
+/// closure is disabled makes `direct(A)` come back as `[B, D]` and fails this test.
+#[test]
+fn covered_super_skip_falls_back_on_a_non_transitive_matrix() {
+    const NONTRANSITIVE: &str = "Prefix(:=<http://e#>)\n\
+Ontology(\n\
+ Declaration(Class(:A)) Declaration(Class(:B)) Declaration(Class(:C))\n\
+ Declaration(Class(:D)) Declaration(Class(:E)) Declaration(Class(:F))\n\
+ Declaration(Class(:G))\n\
+ SubClassOf(:A :B) SubClassOf(:B :C) SubClassOf(:C :D)\n\
+ SubClassOf(:E ObjectUnionOf(:F :G))\n\
+)\n";
+    let _lock = ENV_MUTEX
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _skip = SetEnvGuard::set("RUSTDL_FAST_DIRECT_SKIP", "1");
+    let _cut = SetEnvGuard::set(
+        "RUSTDL_CLASSIFY_TEST_CUT_PAIRS",
+        &format!("{} {}", iri("B"), iri("D")),
+    );
+    for close in ["0", "1"] {
+        let _close = SetEnvGuard::set("RUSTDL_CLASSIFY_CLOSE_MATRIX", close);
+        let h = classify(NONTRANSITIVE);
+        let _fast = SetEnvGuard::set("RUSTDL_FAST_DIRECT_SUBSUMERS", "1");
+        let got = |c: &str| -> Vec<String> {
+            h.direct_subsumers(&iri(c))
+                .into_iter()
+                .map(str::to_string)
+                .collect()
+        };
+        assert_eq!(got("A"), vec![iri("B")], "close={close}");
+        assert_eq!(got("B"), vec![iri("C")], "close={close}");
+        assert_eq!(got("C"), vec![iri("D")], "close={close}");
+        // The input really is non-transitive with the closure off: `A ⊑ D` is held
+        // while `B ⊑ D` is cut, so a skip that trusted the rows would keep `D`.
+        if close == "0" {
+            assert!(h.is_subclass(&iri("A"), &iri("D")));
+            assert!(!h.is_subclass(&iri("B"), &iri("D")));
+        }
+    }
+}
+
+/// #688: with `RUSTDL_FAST_DIRECT_SKIP=1` the fixture (which classifies on the
+/// saturation fast path, where the rows are marked transitive without
+/// `close_matrix`) must still give the slow path's answer for every class, as an
+/// ordered sequence.
+#[test]
+fn covered_super_skip_agrees_with_the_slow_path() {
+    let h = {
+        let _lock = ENV_MUTEX
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _skip = SetEnvGuard::set("RUSTDL_FAST_DIRECT_SKIP", "1");
+        classify(FIXTURE)
+    };
+    let mut nonempty = 0usize;
+    for c in h.classes().to_vec() {
+        let local = c.trim_start_matches("http://e#");
+        let slow = directs(&h, local, false);
+        let fast = directs(&h, local, true);
+        assert_eq!(slow, fast, "direct_subsumers({c}) diverged under the skip");
+        nonempty += usize::from(!slow.is_empty());
+    }
+    assert!(
+        nonempty >= 6,
+        "fixture too weak ({nonempty} non-empty answers)"
+    );
+}

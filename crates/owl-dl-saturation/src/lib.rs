@@ -80,25 +80,108 @@ fn proof_enabled() -> bool {
     std::env::var("RUSTDL_PROOF").as_deref() == Ok("1")
 }
 
-/// Record a derived subsumer pair at **enqueue** time instead of at **pop**
-/// time (ELK's order).  Default **OFF**; `RUSTDL_SAT_ENQUEUE_DEDUP=1` opts in.
+/// Push a derived subsumer pair onto `todo_subsumer` at most once.  Default
+/// **OFF**; `RUSTDL_SAT_ENQUEUE_DEDUP=1` opts in.
 ///
 /// With the flag OFF, `todo_subsumer` has no in-queue membership test: a pair
 /// only enters `subsumers` when it is popped, so the transitivity rules re-push
 /// the same pair once per intermediate class and a deep backlog grows without
 /// bound.  Measured on `ore_ont_11085` (22 642 classes, 732 `⊤ ⊑ C` axioms) the
 /// queue reaches 1.07 G entries / 8 GB and the process dies allocating 16 GiB,
-/// with 927 M pushes against only 512 M distinct pairs.
+/// with 927 M pushes against only 512 M distinct pairs; on #688's 1,600-class
+/// `⊑`-chain it passes 4 GB.
 ///
-/// **Verdict-preserving.**  Marking a pair earlier is monotone: every rule tests
-/// `subsumers.contains(..)` for whether a pair is *derivable*, never for whether
-/// its consequences have been applied, and every enqueued pair is still popped
-/// and still runs its full rule scan exactly once.  Early marking can only let a
-/// conjunctive-trigger / disjointness / forced-disjunct check succeed sooner,
-/// never fail.  The fixpoint is unchanged — only the enqueue order and the
-/// queue's peak size change.
-fn enqueue_dedup_enabled() -> bool {
+/// **Main's derivation order, exactly.**  The flag keeps a separate "ever
+/// queued" bit matrix (`WorklistEngine::queued`) that `push_subsumer` tests and
+/// sets; pairs are still recorded in `subsumers` at POP, as with the flag off.
+/// Without the flag, a re-pushed pair is popped again later and rejected by the
+/// pop-time `record_subsumer`, a no-op; the flag only drops those no-op copies.
+/// So every rule sees `subsumers` in the same state at the same moment, the
+/// effective pops come in the same order, and the closure, the proof records and
+/// the runtime synthetics are those of the flag-off run.
+///
+/// #688 measured the alternative, recording at enqueue (ELK's order): it is
+/// verdict-preserving too, but it changes the order in which a subject's facts
+/// arrive, and the functional witness-merge mints one runtime synthetic per
+/// growth step of a subject's merged atom set.  On small random functional-role
+/// ontologies that grew the class universe by up to 58% and cost up to 10× the
+/// CPU (139 → 220 classes, 7.3 → 78 s).  The price of this form is TWO more
+/// `n × n` bit matrices, the queued pairs and their transpose (dense up to
+/// [`IdMatrix::DENSE_MAX`] classes), allocated on the first push: up to
+/// `2·n²/8` bytes, e.g. `ore_ont_5612` (45k classes) peaks at 1,143 MB against
+/// 717 MB without the flag (+59%).
+#[must_use]
+pub fn enqueue_dedup_enabled() -> bool {
     std::env::var_os("RUSTDL_SAT_ENQUEUE_DEDUP").is_some_and(|v| v == "1")
+}
+
+/// #688: build the transitivity candidates as a word-parallel row difference
+/// instead of scanning every super of `D` and every sub of `C`.  Default
+/// **OFF**; `RUSTDL_SAT_TRANS_DIFF=1` opts in.
+///
+/// `process_subsumer(C, D)` used to snapshot all of `supers(D)` and all of
+/// `subs(C)` and test each element against the closure, so a `⊑`-chain of `N`
+/// classes cost about `N³/3` bit tests (17 of the 18 s of saturation on a
+/// 1,600-class chain).  The flag computes `supers(D) \ supers(C)` and
+/// `subs(C) \ subs(D)` a word at a time ([`IdMatrix::row_minus`]).
+///
+/// **Same pairs, same order.**  The difference is exactly the set of elements
+/// the scan would have enqueued: during the forward loop `supers(C)` changes
+/// only by the pairs `(C, e)` being enqueued, each `e` occurs once, and the
+/// backward loop is symmetric on the transpose matrix `subsumed_by` (written
+/// only by `record_pair`, together with `subsumers`).  `row_minus` yields its
+/// members ascending, the order of `row_ascending`, so the push sequence, the
+/// proof records and the fixpoint are unchanged.  With
+/// [`enqueue_dedup_enabled`] the difference also drops candidates already queued
+/// (its transpose matrix serves the backward direction): the flag-off run would
+/// push those again only for the copy to pop as a no-op.  Not while recording
+/// proofs: there the subtraction would skip the transitivity step of a pair
+/// whose first push recorded none (a `⊤ ⊑ C` seed), so `prove` output would
+/// change.  The one visible difference is
+/// the [`sat_work_clock_enabled`] stride: candidates already known no longer
+/// pass through `push_subsumer`, so they no longer count as work (pops still
+/// do).  The sparse representation (more than [`IdMatrix::DENSE_MAX`] classes)
+/// falls back to a filtered scan and gains nothing.
+#[must_use]
+pub fn trans_diff_enabled() -> bool {
+    std::env::var_os("RUSTDL_SAT_TRANS_DIFF").is_some_and(|v| v == "1")
+}
+
+/// #688: fire an existential trigger's head on the fact's own subject only, not
+/// also on every subclass of it.  Default **OFF**; `RUSTDL_SAT_ET_LOCAL=1` opts
+/// in.  Ignored while recording proofs (the proof path keeps the old rules).
+///
+/// Three rule sites (ET-fact in `process_fact`, ET-target and ET-sub in
+/// `process_subsumer`) handed a trigger head to every `Y ⊑ S` as well as to the
+/// fact's subject `S`, which costs about `N⁴` on the issue's `A ≡ ∃p.B` chains
+/// (59 of the 61 s on 400 classes).
+///
+/// **Why the fixpoint is unchanged: transitivity, not Phase 2d.**  With the flag
+/// on, ET-fact (when a fact `(S, r, T)` is processed, every `B ∈ supers(T)`)
+/// and ET-target (when `(T, B)` is processed, every fact in
+/// `facts_by_target[T]`) still enqueue `(S, head)` for every (fact, body)
+/// combination: whichever of "fact created" and "`(T, B)` recorded" happens
+/// second sees the other.  Every removed derivation `(Y, head)` with `Y ⊑ S`
+/// then follows from `(Y, S)` and `(S, head)` by the forward / backward
+/// transitivity rules in `process_subsumer`, which are unconditional.  It does
+/// NOT rest on Phase 2d copying the fact onto `Y`: the functional witness-merge
+/// pushes its merged fact without the Phase 2d fan-out, and the subclasses of
+/// its subject still get the head, by transitivity.  So do not "restore" the
+/// fan-out to cover that case, and do not weaken transitivity believing Phase
+/// 2d covers it.
+///
+/// **The two remaining `enqueue_subsumer(fact.sub, head)` calls are the only
+/// source of trigger heads under this flag**; the fan-outs no longer mask a
+/// defect in either.  Pinned by the #688 fixtures (`issue688_*` tests), each
+/// line by its own sabotage.
+///
+/// Rule ORDER changes, so a deadline-cut run holds a different sound subset
+/// (still flagged as cut).  Two order-shaped rules outside EL (the functional
+/// witness-merge's synthetic minting and `fire_distinct_min`'s greedy filler
+/// pick) read fact arrival order; no closure change from that has been found.
+#[must_use]
+pub fn et_local_enabled() -> bool {
+    std::env::var_os("RUSTDL_SAT_ET_LOCAL").is_some_and(|v| v == "1")
 }
 
 /// #262: pace the deadline-bounded fixpoint's clock reads by WORK done, not by
@@ -705,6 +788,9 @@ pub(crate) fn build_run_engine_with_reserved(
 /// - `disjoints_by_class[A] = {B : (A,B) or (B,A) is disjoint}`
 ///   — disjoint-pair lookup keyed on either operand.
 #[derive(Clone)]
+// Each bool is an independent, construction-time rule switch (proof recording and
+// the #688 levers), not a state machine that an enum would model better.
+#[allow(clippy::struct_excessive_bools)]
 struct WorklistEngine {
     subsumers: Subsumers,
     /// Reverse index: `subsumed_by[D]` is the bitset of classes
@@ -712,6 +798,11 @@ struct WorklistEngine {
     /// with `subsumers.subsumers` (every `(C, D)` pair lives in
     /// both).
     subsumed_by: IdMatrix,
+    /// `RUSTDL_SAT_ENQUEUE_DEDUP`: every `(C, D)` ever pushed onto
+    /// `todo_subsumer`, and its transpose. Allocated on the first push with the
+    /// flag on; never cleared (a popped pair is in `subsumers`, so a re-push
+    /// would be a no-op).
+    queued: Option<QueuedPairs>,
 
     facts: Vec<ExistentialFact>,
     seen_facts: HashSet<(ClassId, RoleId, ClassId)>,
@@ -731,10 +822,20 @@ struct WorklistEngine {
     /// number of *distinct* pairs.  Read once at construction so the hot loop
     /// never touches the environment.  See [`enqueue_dedup_enabled`].
     enqueue_dedup: bool,
+    /// `RUSTDL_SAT_TRANS_DIFF`, read once at construction.  See
+    /// [`trans_diff_enabled`].
+    trans_diff: bool,
+    /// `RUSTDL_SAT_ET_LOCAL`, read once at construction.  See
+    /// [`et_local_enabled`].
+    et_local: bool,
     /// Subsumer pushes plus fact insert attempts so far: the work measure
     /// [`Self::run_until`] paces its clock reads by (see
     /// [`sat_work_clock_enabled`]).
     work: u64,
+    /// #688: transitivity candidates visited by `process_subsumer` (the sizes
+    /// of the forward and backward candidate lists). Diagnostic only; read by
+    /// the `RUSTDL_SAT_TRANS_DIFF` canary.
+    trans_candidates: u64,
     /// [`sat_work_clock_enabled`], read once at construction.
     work_clock: bool,
     /// High-water mark of `todo_subsumer.len()`.  This is the quantity the
@@ -924,6 +1025,7 @@ impl WorklistEngine {
         Self {
             subsumers: Subsumers::with_capacity(num_total_classes),
             subsumed_by,
+            queued: None,
             facts: Vec::new(),
             seen_facts: HashSet::new(),
             facts_by_sub: vec![Vec::new(); num_total_classes],
@@ -932,7 +1034,10 @@ impl WorklistEngine {
             todo_fact: VecDeque::new(),
             todo_unsat: VecDeque::new(),
             enqueue_dedup: enqueue_dedup_enabled(),
+            trans_diff: trans_diff_enabled(),
+            et_local: et_local_enabled(),
             work: 0,
+            trans_candidates: 0,
             work_clock: sat_work_clock_enabled(),
             peak_todo_subsumer: 0,
             rules,
@@ -979,6 +1084,13 @@ impl WorklistEngine {
             .into_iter()
             .map(ClassId::new)
             .collect()
+    }
+
+    /// Whether an existential trigger's head is also handed to every subclass
+    /// of the fact's subject (the pre-#688 rules).  False only under
+    /// `RUSTDL_SAT_ET_LOCAL=1` outside proof recording; see [`et_local_enabled`].
+    fn et_subclass_fan_out(&self) -> bool {
+        !self.et_local || self.record_proofs
     }
 
     /// Snapshot the reverse bitset at `subsumed_by[c.index()]` as a
@@ -1056,6 +1168,10 @@ impl WorklistEngine {
             self.subsumers.subsumers.grow_to(needed);
             self.subsumers.unsatisfiable.grow(needed);
             self.subsumed_by.grow_to(needed);
+            if let Some(q) = self.queued.as_mut() {
+                q.fwd.grow_to(needed);
+                q.bwd.grow_to(needed);
+            }
             while self.facts_by_sub.len() < needed {
                 self.facts_by_sub.push(Vec::new());
             }
@@ -1502,23 +1618,25 @@ impl WorklistEngine {
 
     /// **The single chokepoint for adding to `todo_subsumer`.**  Every push
     /// site must route through this (or through [`Self::enqueue_subsumer`],
-    /// which delegates here) — a direct `todo_subsumer.push_back` would, under
-    /// `RUSTDL_SAT_ENQUEUE_DEDUP=1`, enqueue a pair that is never recorded in
-    /// `subsumers`, silently losing it from the closure.
+    /// which delegates here): a direct `todo_subsumer.push_back` would bypass
+    /// the `RUSTDL_SAT_ENQUEUE_DEDUP` queued-bit and re-admit duplicates.
     ///
-    /// Flag ON: record at enqueue; push only if the pair is new.
-    /// Flag OFF: push unconditionally (recording happens at pop) — the exact
-    /// pre-2026-08 behaviour.
+    /// Flag ON: push only if the pair was never queued before.
+    /// Flag OFF: push unconditionally.  Either way the pair is recorded at pop.
     fn push_subsumer(&mut self, c: ClassId, d: ClassId) {
         self.work += 1;
         if self.enqueue_dedup {
-            if !self.record_subsumer(c, d) {
+            let n = self.num_total_classes;
+            let q = self.queued.get_or_insert_with(|| QueuedPairs {
+                fwd: IdMatrix::with_capacity(n),
+                bwd: IdMatrix::with_capacity(n),
+            });
+            if !q.fwd.insert(c.index() as usize, d.index()) {
                 return;
             }
-            self.todo_subsumer.push_back((c, d));
-        } else {
-            self.todo_subsumer.push_back((c, d));
+            q.bwd.insert(d.index() as usize, c.index());
         }
+        self.todo_subsumer.push_back((c, d));
         if self.todo_subsumer.len() > self.peak_todo_subsumer {
             self.peak_todo_subsumer = self.todo_subsumer.len();
         }
@@ -1544,10 +1662,10 @@ impl WorklistEngine {
 
     /// Push `(c, d)` onto the subsumer worklist if not yet asserted.
     fn enqueue_subsumer(&mut self, c: ClassId, d: ClassId) {
-        // Flag OFF: `contains` is the only (weak) filter — a pair already in
-        // the queue but not yet popped is not in `subsumers`, so it re-enters.
-        // Flag ON: `push_subsumer`'s record-at-enqueue subsumes this test.
-        if !self.enqueue_dedup && self.subsumers.contains(c, d) {
+        // `contains` filters pairs already popped; a pair queued but not yet
+        // popped is not in `subsumers`, so only the dedup flag's queued-bit in
+        // `push_subsumer` stops it re-entering.
+        if self.subsumers.contains(c, d) {
             return;
         }
         self.push_subsumer(c, d);
@@ -1669,13 +1787,9 @@ impl WorklistEngine {
     /// Fire all rules triggered by a freshly-derived `(C, D)` edge.
     #[allow(clippy::too_many_lines)]
     fn process_subsumer(&mut self, c: ClassId, d: ClassId) {
-        // Flag OFF: the pair is recorded here, at pop, and a duplicate pop is
-        // the *only* dedup — hence the unbounded queue this flag exists to fix.
-        // Flag ON: `push_subsumer` already recorded it (and pushed only if it
-        // was new), so this guard MUST be skipped — otherwise every pair would
-        // be recorded at enqueue and then rejected here, and nothing would ever
-        // be processed.
-        if !self.enqueue_dedup && !self.record_subsumer(c, d) {
+        // The pair is recorded here, at pop, with or without
+        // `RUSTDL_SAT_ENQUEUE_DEDUP`; a duplicate pop is a no-op.
+        if !self.record_subsumer(c, d) {
             return;
         }
         // Cluster-B path (b), ≤1-driven symmetric direction: if D is a
@@ -1749,7 +1863,28 @@ impl WorklistEngine {
         }
         // Transitivity (forward): anything D ⊑ is also a subsumer
         // of C.
-        let supers_of_d = self.supers_of_class(d);
+        // #688 `RUSTDL_SAT_TRANS_DIFF`: only the supers of D that C lacks; the
+        // same elements in the same order as the filtered scan.
+        // With dedup, also skip supers already queued for C: main would push a
+        // duplicate that pops as a no-op.
+        let supers_of_d: Vec<ClassId> = if self.trans_diff {
+            let (ci, di) = (c.index() as usize, d.index() as usize);
+            // Not while recording proofs: a queued pair whose first push came
+            // from a seed that records no step must still get its transitivity
+            // step here, as in the flag-off run.
+            let rows = match self.queued.as_ref().filter(|_| !self.record_proofs) {
+                Some(q) => row_minus_all(
+                    &self.subsumers.subsumers,
+                    di,
+                    &[(&self.subsumers.subsumers, ci), (&q.fwd, ci)],
+                ),
+                None => self.subsumers.subsumers.row_minus(di, ci),
+            };
+            rows.into_iter().map(ClassId::new).collect()
+        } else {
+            self.supers_of_class(d)
+        };
+        self.trans_candidates += supers_of_d.len() as u64;
         for e in supers_of_d {
             // Proof: Sub(C,D) + Sub(D,E) ⟹ Sub(C,E)
             if self.record_proofs && !self.subsumers.contains(c, e) {
@@ -1766,7 +1901,25 @@ impl WorklistEngine {
         }
         // Transitivity (backward): anything that had C as a
         // subsumer now also has D as a subsumer.
-        let subs_of_c = self.subs_of_class(c);
+        // #688: only the subs of C that are not yet under D (the transpose).
+        let subs_of_c: Vec<ClassId> = if self.trans_diff {
+            let (ci, di) = (c.index() as usize, d.index() as usize);
+            // Not while recording proofs: a queued pair whose first push came
+            // from a seed that records no step must still get its transitivity
+            // step here, as in the flag-off run.
+            let rows = match self.queued.as_ref().filter(|_| !self.record_proofs) {
+                Some(q) => row_minus_all(
+                    &self.subsumed_by,
+                    ci,
+                    &[(&self.subsumed_by, di), (&q.bwd, di)],
+                ),
+                None => self.subsumed_by.row_minus(ci, di),
+            };
+            rows.into_iter().map(ClassId::new).collect()
+        } else {
+            self.subs_of_class(c)
+        };
+        self.trans_candidates += subs_of_c.len() as u64;
         for x in subs_of_c {
             // Proof: Sub(X,C) + Sub(C,D) ⟹ Sub(X,D)
             if self.record_proofs && !self.subsumers.contains(x, d) {
@@ -1958,7 +2111,13 @@ impl WorklistEngine {
                     // Every Y with fact.sub ∈ subsumers(Y) gains
                     // trigger.head — walk subsumed_by.
                     let head = trigger.head;
-                    let candidates = self.subs_of_class(fact.sub);
+                    // #688 `RUSTDL_SAT_ET_LOCAL`: no fan-out to the subclasses of
+                    // `fact.sub`; they get the head by transitivity.
+                    let candidates = if self.et_subclass_fan_out() {
+                        self.subs_of_class(fact.sub)
+                    } else {
+                        Vec::new()
+                    };
                     for y in candidates {
                         if self.record_proofs && !self.subsumers.contains(y, head) {
                             let ax_refs = self
@@ -2011,7 +2170,15 @@ impl WorklistEngine {
         if let Some(fact_idxs) = Some(self.facts_by_sub[d.index() as usize].clone()) {
             for fidx in fact_idxs {
                 let fact = self.facts[fidx];
-                let target_subsumers = self.supers_of_class(fact.target);
+                // #688 `RUSTDL_SAT_ET_LOCAL`: ET-sub is the fan-out onto `c ⊑ d`;
+                // `d`'s own facts fire ET-fact / ET-target for `d`, and `c` gets
+                // the head by transitivity (see `et_local_enabled`).  The domain
+                // rule below still runs.
+                let target_subsumers = if self.et_subclass_fan_out() {
+                    self.supers_of_class(fact.target)
+                } else {
+                    Vec::new()
+                };
                 for sub in target_subsumers {
                     if let Some(trigger_idxs) =
                         Some(self.existential_triggers_by_body[sub.index() as usize].clone())
@@ -2514,7 +2681,13 @@ impl WorklistEngine {
         // subsumers(target), every class with fact.sub as a subsumer
         // gains head.
         let target_subsumers = self.supers_of_class(fact.target);
-        let candidates = self.subs_of_class(fact.sub);
+        // #688 `RUSTDL_SAT_ET_LOCAL`: the head goes to `fact.sub` only; its
+        // subclasses get it by transitivity (see `et_local_enabled`).
+        let candidates = if self.et_subclass_fan_out() {
+            self.subs_of_class(fact.sub)
+        } else {
+            Vec::new()
+        };
         for sub in &target_subsumers {
             if let Some(trigger_idxs) =
                 Some(self.existential_triggers_by_body[sub.index() as usize].clone())
@@ -2693,6 +2866,52 @@ impl WorklistEngine {
                 let grew = !new_atoms.is_subset(prev_set);
                 if grew {
                     prev_set.extend(&new_atoms);
+                }
+                if !was_first && !grew && new_atoms.len() < prev_set.len() {
+                    // #691: the arrival adds nothing to the merged set, but by
+                    // functionality of `R_f` its witness IS the merged one, so its own
+                    // role must still receive the merged filler. The back-propagation
+                    // below runs only when the set grows, so a sub-role whose filler
+                    // arrived second and was a subset (`r1 ↦ X ⊓ Y`, then `r2 ↦ X`)
+                    // never got `Y`, and `∃r2.Y ⊑ H` never fired, with the fast-path
+                    // gate certifying the closure complete (a D10 shape).
+                    // A strict subset only: on an equal set the arriving filler already
+                    // implies the merged synthetic (#700 review).
+                    let body: Vec<ClassId> = prev_set.iter().copied().collect();
+                    let synthetic = self.introduce_runtime_synthetic(body);
+                    if self.record_proofs
+                        && !self.seen_facts.contains(&(fact.sub, fact.role, synthetic))
+                    {
+                        let premises: Vec<DerivedFact> = self
+                            .proof_trace
+                            .as_ref()
+                            .and_then(|t| t.merge_contributors.get(&key).cloned())
+                            .unwrap_or_default();
+                        let ax_ref = self
+                            .proof_trace
+                            .as_ref()
+                            .and_then(|t| t.functional_role_axiom.get(&rf).copied())
+                            .map(AxiomRef);
+                        let inf = Inference {
+                            rule: ElRule::FunctionalMergeSubRole,
+                            premise_facts: premises,
+                            axiom_refs: ax_ref.into_iter().collect(),
+                        };
+                        if let Some(t) = self.proof_trace.as_mut() {
+                            t.record(DerivedFact::Exist(fact.sub, fact.role, synthetic), inf);
+                        }
+                    }
+                    if self
+                        .push_fact(ExistentialFact {
+                            sub: fact.sub,
+                            role: fact.role,
+                            target: synthetic,
+                        })
+                        .is_some()
+                    {
+                        self.phase2c_sub_role_propagations += 1;
+                    }
+                    continue;
                 }
                 if was_first || !grew {
                     // First-arrival is mute, non-growing is no-op.
@@ -3007,6 +3226,41 @@ impl IdMatrix {
         }
     }
 
+    /// #688: the members of row `a` that are NOT in row `b`, **ascending** (the
+    /// order of [`Self::row_ascending`]).  Dense rows are compared a word at a
+    /// time; sparse rows fall back to a filtered scan.  A missing row `a` is
+    /// empty; a missing row `b` subtracts nothing.
+    fn row_minus(&self, a: usize, b: usize) -> Vec<u32> {
+        match self {
+            IdMatrix::Dense(rows) => {
+                let Some(ra) = rows.get(a) else {
+                    return Vec::new();
+                };
+                let wb: &[usize] = rows.get(b).map_or(&[], FixedBitSet::as_slice);
+                let mut out = Vec::new();
+                for (wi, &w) in ra.as_slice().iter().enumerate() {
+                    // `grow_to` widens every dense row together, so the rows have
+                    // the same word count; the `0` arm is defensive.
+                    let mut m = w & !wb.get(wi).copied().unwrap_or(0);
+                    while m != 0 {
+                        let bit = m.trailing_zeros() as usize;
+                        out.push(
+                            u32::try_from(wi * usize::BITS as usize + bit)
+                                .expect("class id fits in u32"),
+                        );
+                        m &= m - 1;
+                    }
+                }
+                out
+            }
+            IdMatrix::Sparse(_) => {
+                let mut v = self.row_ascending(a);
+                v.retain(|&j| !self.contains(b, j));
+                v
+            }
+        }
+    }
+
     /// Grow to at least `needed` rows. Dense rows also widen to `needed` bits;
     /// sparse rows carry no width, so this only appends empty rows.
     fn grow_to(&mut self, needed: usize) {
@@ -3025,6 +3279,55 @@ impl IdMatrix {
                 }
             }
         }
+    }
+}
+
+/// #688 `RUSTDL_SAT_ENQUEUE_DEDUP`: the pairs ever queued, and the transpose
+/// (`bwd[D] ∋ C` iff `(C, D)` was queued), so the transitivity rules can skip
+/// a candidate in either direction that is already on its way.
+#[derive(Clone)]
+struct QueuedPairs {
+    fwd: IdMatrix,
+    bwd: IdMatrix,
+}
+
+/// #688: the members of `base`'s row `a` that are in none of the `minus`
+/// rows, ascending.  Word-parallel when every matrix is dense; otherwise a
+/// filtered scan.  [`IdMatrix::row_minus`] is the one-matrix case.
+fn row_minus_all(base: &IdMatrix, a: usize, minus: &[(&IdMatrix, usize)]) -> Vec<u32> {
+    let dense_rows: Option<Vec<&[usize]>> = minus
+        .iter()
+        .map(|(m, r)| match m {
+            IdMatrix::Dense(rows) => Some(rows.get(*r).map_or(&[][..], FixedBitSet::as_slice)),
+            IdMatrix::Sparse(_) => None,
+        })
+        .collect();
+    if let (IdMatrix::Dense(rows), Some(sub)) = (base, dense_rows) {
+        {
+            let Some(ra) = rows.get(a) else {
+                return Vec::new();
+            };
+            let mut out = Vec::new();
+            for (wi, &w) in ra.as_slice().iter().enumerate() {
+                let mut m = w;
+                for r in &sub {
+                    m &= !r.get(wi).copied().unwrap_or(0);
+                }
+                while m != 0 {
+                    let bit = m.trailing_zeros() as usize;
+                    out.push(
+                        u32::try_from(wi * usize::BITS as usize + bit)
+                            .expect("class id fits in u32"),
+                    );
+                    m &= m - 1;
+                }
+            }
+            out
+        }
+    } else {
+        let mut v = base.row_ascending(a);
+        v.retain(|&j| !minus.iter().any(|(m, r)| m.contains(*r, j)));
+        v
     }
 }
 
@@ -8421,13 +8724,9 @@ Prefix(owl:=<http://www.w3.org/2002/07/owl#>)\n";
     /// the "the defect is real" assertion below fail — which is what makes this
     /// test a guard rather than a description.
     ///
-    /// **Sabotage-verified** (three independent breakages, each confirmed to
-    /// FAIL this test):
-    /// - reverting `push_subsumer` + `process_subsumer` to unconditional push /
-    ///   pop-time record → peak 90 167 against a 4 560-pair bound;
-    /// - un-routing one seed push site (the `⊤ ⊑ C` broadcast) → peak 5 057;
-    /// - keeping the pop-time `record_subsumer` guard alongside the
-    ///   enqueue-time one → nothing is processed, closure collapses.
+    /// **Sabotage-verified** (#688 queued-bit form): dropping the queued-bit
+    /// test in `push_subsumer` fails the bound.  (The earlier record-at-enqueue
+    /// form was pinned the same way; see the history file.)
     #[test]
     fn enqueue_dedup_bounds_the_subsumer_queue() {
         let internal = parse_internal(&top_broadcast_chain(60, 30));
@@ -8471,24 +8770,14 @@ Prefix(owl:=<http://www.w3.org/2002/07/owl#>)\n";
         );
     }
 
-    /// Every direct `todo_subsumer` push site must route through
-    /// `push_subsumer`, or under dedup the pair is enqueued without ever being
-    /// recorded.  This test pins the closure against the un-deduped path over a
-    /// fixture that exercises the reflexive, told, `⊤ ⊑ C`-broadcast and
-    /// Tseitin-introduction seed sites.
-    ///
-    /// **What this actually guards (measured by sabotage, NOT assumed).**
-    /// Un-routing the *reflexive* seed site makes this test FAIL with a
-    /// genuinely truncated closure.  Un-routing any *other* site does **not** —
-    /// it self-heals: `process_subsumer` still runs on the unrecorded pair, and
-    /// its backward-transitivity leg walks `subs_of_class(c)`, which contains
-    /// `c` because reflexivity *was* recorded, so `enqueue_subsumer(c, d)`
-    /// re-derives and records the pair.  Confirmed: un-routing the `⊤ ⊑ C`
-    /// broadcast leaves this test GREEN.  Those sites are caught instead by
-    /// `enqueue_dedup_bounds_the_subsumer_queue`, where the double enqueue
-    /// shows up as a peak over the distinct-pair bound.  So the two canaries
-    /// are complementary and **both** are load-bearing — do not delete the
-    /// bound assertion as redundant.
+    /// Dedup must not lose a seeded pair: the closure is pinned against the
+    /// un-deduped path over a fixture that exercises the reflexive, told,
+    /// `⊤ ⊑ C`-broadcast and Tseitin-introduction seed sites.  With the #688
+    /// queued-bit form a push that bypasses `push_subsumer` is only an extra
+    /// duplicate (pairs are still recorded at pop), so this pins identity and
+    /// `enqueue_dedup_bounds_the_subsumer_queue` pins the bound.  Sabotage: a
+    /// queued-bit that also suppresses the first push of a pair (testing
+    /// `contains` instead of `insert`) fails this test.
     #[test]
     fn enqueue_dedup_loses_no_seeded_pair() {
         let internal = parse_internal(&format!(
@@ -8523,6 +8812,481 @@ Ontology(<http://rustdl.test/seedroute>\n\
             on_closure.contains(class(&internal, "A"), class(&internal, "D")),
             "fixture must derive A ⊑ D (A ⊑ C and ⊤ ⊑ T ⟹ A ⊑ C ⊓ T ≡ D)",
         );
+    }
+
+    // -----------------------------------------------------------------------
+    // #688 canaries: `RUSTDL_SAT_TRANS_DIFF` (a) and `RUSTDL_SAT_ET_LOCAL` (b).
+    // -----------------------------------------------------------------------
+
+    /// The three #688 saturation levers, forced on the engine (bypassing the
+    /// environment, as [`run_with_dedup`] does).
+    #[derive(Clone, Copy, Debug)]
+    struct Levers {
+        dedup: bool,
+        trans_diff: bool,
+        et_local: bool,
+    }
+
+    /// Everything a lever may not change, plus the two cost counters.
+    struct LeverRun {
+        rows: Vec<(usize, u32)>,
+        unsat: Vec<usize>,
+        facts: Vec<(u32, u32, u32)>,
+        /// The existential facts in derivation order (`engine.facts`).
+        fact_seq: Vec<(u32, u32, u32)>,
+        /// With proof recording: every recorded step, as sorted debug strings.
+        proof_steps: Vec<String>,
+        universe: usize,
+        peak: usize,
+        work: u64,
+    }
+
+    fn run_levers(internal: &InternalOntology, lv: Levers, record_proofs: bool) -> LeverRun {
+        let n = internal.vocabulary.num_classes();
+        let role_super_map = build_role_super(internal);
+        let (rules, tseitin, num_total_classes, maybe_trace) =
+            collect_el_rules_with_provenance(internal, &role_super_map, record_proofs);
+        let role_super = freeze_role_super(&role_super_map);
+        let mut engine = WorklistEngine::new(
+            n,
+            num_total_classes,
+            rules,
+            tseitin,
+            role_super,
+            record_proofs,
+            maybe_trace,
+        );
+        engine.enqueue_dedup = lv.dedup;
+        engine.trans_diff = lv.trans_diff;
+        engine.et_local = lv.et_local;
+        engine.seed(internal);
+        engine.run();
+        let universe = engine.num_total_classes;
+        let mut facts: Vec<(u32, u32, u32)> = engine
+            .seen_facts
+            .iter()
+            .map(|&(s, r, t)| (s.index(), r.index(), t.index()))
+            .collect();
+        facts.sort_unstable();
+        let fact_seq = engine
+            .facts
+            .iter()
+            .map(|f| (f.sub.index(), f.role.index(), f.target.index()))
+            .collect();
+        let mut proof_steps: Vec<String> = engine
+            .proof_trace
+            .as_ref()
+            .map(|t| {
+                t.steps
+                    .iter()
+                    .map(|(f, i)| format!("{f:?} <= {:?} {:?}", i.rule, i.premise_facts))
+                    .collect()
+            })
+            .unwrap_or_default();
+        proof_steps.sort_unstable();
+        LeverRun {
+            rows: closure_rows(&engine.subsumers, universe),
+            unsat: engine.subsumers.unsatisfiable.ones().collect(),
+            facts,
+            fact_seq,
+            proof_steps,
+            universe,
+            peak: engine.peak_todo_subsumer,
+            work: engine.trans_candidates,
+        }
+    }
+
+    /// All eight lever combinations, the all-off baseline first.
+    fn all_levers() -> Vec<Levers> {
+        let mut v = Vec::new();
+        for bits in 0..8u8 {
+            v.push(Levers {
+                dedup: bits & 1 != 0,
+                trans_diff: bits & 2 != 0,
+                et_local: bits & 4 != 0,
+            });
+        }
+        v
+    }
+
+    /// The hand fixtures of the #688 plan review: `(name, ofn, expect)`, where
+    /// each `expect` line is `+ A B` (A ⊑ B entailed) or `- A B` (not entailed),
+    /// over `urn:t:` IRIs.  The `-rev` shapes declare the filler first, so a
+    /// derived fact is created after all of its filler's pairs were popped:
+    /// only ET-fact can fire its trigger there.  `fx-late-body` is the shape
+    /// only ET-target can fire.  `fx-func-merge-rf` is the functional
+    /// witness-merge, which bypasses the Phase 2d fan-out.
+    const ISSUE688_FIXTURES: &[(&str, &str, &str)] = &[
+        (
+            "fx-conj-late",
+            include_str!("../tests/fixtures/issue688/fx-conj-late.ofn"),
+            include_str!("../tests/fixtures/issue688/fx-conj-late.expect"),
+        ),
+        (
+            "fx-exists-cycle",
+            include_str!("../tests/fixtures/issue688/fx-exists-cycle.ofn"),
+            include_str!("../tests/fixtures/issue688/fx-exists-cycle.expect"),
+        ),
+        (
+            "fx-exists-top",
+            include_str!("../tests/fixtures/issue688/fx-exists-top.ofn"),
+            include_str!("../tests/fixtures/issue688/fx-exists-top.expect"),
+        ),
+        (
+            "fx-cycle3",
+            include_str!("../tests/fixtures/issue688/fx-cycle3.ofn"),
+            include_str!("../tests/fixtures/issue688/fx-cycle3.expect"),
+        ),
+        (
+            "fx-top-proof",
+            include_str!("../tests/fixtures/issue688/fx-top-proof.ofn"),
+            include_str!("../tests/fixtures/issue688/fx-top-proof.expect"),
+        ),
+        (
+            "fx-func-merge",
+            include_str!("../tests/fixtures/issue688/fx-func-merge.ofn"),
+            include_str!("../tests/fixtures/issue688/fx-func-merge.expect"),
+        ),
+        (
+            "fx-func-merge-rf",
+            include_str!("../tests/fixtures/issue688/fx-func-merge-rf.ofn"),
+            include_str!("../tests/fixtures/issue688/fx-func-merge-rf.expect"),
+        ),
+        (
+            "fx-late-body",
+            include_str!("../tests/fixtures/issue688/fx-late-body.ofn"),
+            include_str!("../tests/fixtures/issue688/fx-late-body.expect"),
+        ),
+        (
+            "fx-late-chain",
+            include_str!("../tests/fixtures/issue688/fx-late-chain.ofn"),
+            include_str!("../tests/fixtures/issue688/fx-late-chain.expect"),
+        ),
+        (
+            "fx-late-chain-rev",
+            include_str!("../tests/fixtures/issue688/fx-late-chain-rev.ofn"),
+            include_str!("../tests/fixtures/issue688/fx-late-chain-rev.expect"),
+        ),
+        (
+            "fx-late-domain",
+            include_str!("../tests/fixtures/issue688/fx-late-domain.ofn"),
+            include_str!("../tests/fixtures/issue688/fx-late-domain.expect"),
+        ),
+        (
+            "fx-late-stack-rev",
+            include_str!("../tests/fixtures/issue688/fx-late-stack-rev.ofn"),
+            include_str!("../tests/fixtures/issue688/fx-late-stack-rev.expect"),
+        ),
+        (
+            "fx-late-subclass",
+            include_str!("../tests/fixtures/issue688/fx-late-subclass.ofn"),
+            include_str!("../tests/fixtures/issue688/fx-late-subclass.expect"),
+        ),
+        (
+            "fx-late-trans",
+            include_str!("../tests/fixtures/issue688/fx-late-trans.ofn"),
+            include_str!("../tests/fixtures/issue688/fx-late-trans.expect"),
+        ),
+        (
+            "fx-late-trans-rev",
+            include_str!("../tests/fixtures/issue688/fx-late-trans-rev.ofn"),
+            include_str!("../tests/fixtures/issue688/fx-late-trans-rev.expect"),
+        ),
+        (
+            "fx-nested",
+            include_str!("../tests/fixtures/issue688/fx-nested.ofn"),
+            include_str!("../tests/fixtures/issue688/fx-nested.expect"),
+        ),
+        (
+            "fx-range",
+            include_str!("../tests/fixtures/issue688/fx-range.ofn"),
+            include_str!("../tests/fixtures/issue688/fx-range.expect"),
+        ),
+        (
+            "fx-top-exists",
+            include_str!("../tests/fixtures/issue688/fx-top-exists.ofn"),
+            include_str!("../tests/fixtures/issue688/fx-top-exists.expect"),
+        ),
+    ];
+
+    /// The issue's generator: `chain` (`Cᵢ ⊑ Cᵢ₊₁`) or `exists`
+    /// (`Cᵢ₊₁ ≡ ∃p.Cᵢ`, `Cᵢ₊₁ ⊑ Cᵢ`), over `urn:t:`.
+    fn issue688_generator(shape: &str, n: usize) -> String {
+        use std::fmt::Write as _;
+        let mut s = String::from("Prefix(:=<urn:t:>)\nOntology(\n");
+        for i in 0..n - 1 {
+            if shape == "exists" {
+                let _ = writeln!(
+                    s,
+                    "EquivalentClasses(:C{} ObjectSomeValuesFrom(:p :C{i}))",
+                    i + 1
+                );
+                let _ = writeln!(s, "SubClassOf(:C{} :C{i})", i + 1);
+            } else {
+                let _ = writeln!(s, "SubClassOf(:C{i} :C{})", i + 1);
+            }
+        }
+        s.push_str(")\n");
+        s
+    }
+
+    /// Check one run against a fixture's `+`/`-` lines; returns the failures.
+    fn issue688_expect_failures(
+        internal: &InternalOntology,
+        run: &LeverRun,
+        expect: &str,
+    ) -> Vec<String> {
+        let id = |local: &str| {
+            internal
+                .vocabulary
+                .class_id(&format!("urn:t:{local}"))
+                .expect("fixture class declared")
+                .index()
+        };
+        let mut bad = Vec::new();
+        for line in expect.lines().filter(|l| !l.trim().is_empty()) {
+            let mut it = line.split_whitespace();
+            let (Some(sign), Some(a), Some(b)) = (it.next(), it.next(), it.next()) else {
+                panic!("malformed expect line {line:?}");
+            };
+            let (ia, ib) = (id(a), id(b));
+            let has = run.rows.binary_search(&(ia as usize, ib)).is_ok()
+                || run.unsat.contains(&(ia as usize));
+            if (sign == "+") != has {
+                bad.push(line.to_owned());
+            }
+        }
+        bad
+    }
+
+    /// **(a) is order-exact.**  `row_minus(a, b)` must equal `row_ascending(a)`
+    /// filtered by `!contains(b, ·)` *as an ordered list*, on both
+    /// representations and after `grow_to`.  A closure-level test cannot see an
+    /// ordering defect in (a), since the fixpoint does not depend on push
+    /// order; this test (and the proof-order tests) can.
+    #[test]
+    fn issue688_row_minus_is_the_ordered_filtered_row() {
+        let mut seed: u64 = 0x9e37_79b9_7f4a_7c15;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        for &(n, grown) in &[(1usize, 3usize), (7, 70), (64, 64), (65, 130), (150, 200)] {
+            let mut dense = IdMatrix::with_capacity(n);
+            let mut sparse = IdMatrix::Sparse(vec![hashbrown::HashSet::default(); n]);
+            for phase in 0..2 {
+                let width = if phase == 0 { n } else { grown };
+                for _ in 0..(width * 4) {
+                    let i = usize::try_from(next() % width as u64).expect("fits");
+                    let j = u32::try_from(next() % width as u64).expect("fits");
+                    dense.insert(i, j);
+                    sparse.insert(i, j);
+                }
+                for m in [&dense, &sparse] {
+                    // One row past the end: a missing `a` is empty, a missing `b`
+                    // subtracts nothing.
+                    for a in 0..=width {
+                        for b in 0..=width {
+                            let mut want = m.row_ascending(a);
+                            want.retain(|&j| !m.contains(b, j));
+                            assert_eq!(m.row_minus(a, b), want, "n={n} width={width} a={a} b={b}");
+                        }
+                    }
+                }
+                dense.grow_to(grown);
+                sparse.grow_to(grown);
+            }
+        }
+    }
+
+    /// `row_minus_all` (the dedup + (a) difference) is ordered exactly like
+    /// `row_ascending(a)` filtered by every subtracted row, on dense, sparse and
+    /// mixed arguments, across `grow_to`.  Sabotage: reversing its dense output
+    /// fails this test (nothing else in the crate catches it).
+    #[test]
+    fn issue688_row_minus_all_is_the_ordered_filtered_row() {
+        let mut seed: u64 = 0x5eed_0688_dead_beef;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        for &(n, grown) in &[(5usize, 9usize), (64, 64), (65, 140), (130, 200)] {
+            let mk = |dense: bool| {
+                if dense {
+                    IdMatrix::with_capacity(n)
+                } else {
+                    IdMatrix::Sparse(vec![hashbrown::HashSet::default(); n])
+                }
+            };
+            let mut ms = [mk(true), mk(true), mk(true), mk(false), mk(false)];
+            for phase in 0..2 {
+                let width = if phase == 0 { n } else { grown };
+                for m in &mut ms {
+                    for _ in 0..(width * 3) {
+                        let i = usize::try_from(next() % width as u64).expect("fits");
+                        let j = u32::try_from(next() % width as u64).expect("fits");
+                        m.insert(i, j);
+                    }
+                }
+                // (base, minus matrices): all dense, all sparse, mixed.
+                for &(bi, ref others) in
+                    &[(0usize, [1usize, 2]), (3, [4, 3]), (0, [3, 1]), (4, [0, 2])]
+                {
+                    for a in (0..=width).step_by(3) {
+                        for b in (0..=width).step_by(5) {
+                            let c = (b * 7 + 1) % (width + 1);
+                            let minus = [(&ms[others[0]], b), (&ms[others[1]], c)];
+                            let mut want = ms[bi].row_ascending(a);
+                            want.retain(|&j| !minus.iter().any(|(m, r)| m.contains(*r, j)));
+                            assert_eq!(
+                                row_minus_all(&ms[bi], a, &minus),
+                                want,
+                                "n={n} width={width} base={bi} a={a} b={b} c={c}"
+                            );
+                        }
+                    }
+                }
+                for m in &mut ms {
+                    m.grow_to(grown);
+                }
+            }
+        }
+    }
+
+    /// **All eight lever combinations compute the same closure** (every row
+    /// over the whole class universe, the unsat set and the existential facts)
+    /// on the #688 fixtures and on the issue's generators, and every run meets
+    /// each fixture's hand-derived `+`/`-` expectations.
+    ///
+    /// Sabotage-verified (each confirmed to FAIL this test):
+    /// - dropping the ET-fact `enqueue_subsumer(fact.sub, head)` fails at
+    ///   `fx-late-chain-rev` under (b) (the plan review also saw
+    ///   `fx-late-trans-rev` and `fx-late-stack-rev` fail); with (b) on, eight
+    ///   older tests in this file (functional merge, role chain, transitive
+    ///   role) fail as well;
+    /// - reverting `RUSTDL_SAT_ENQUEUE_DEDUP` to record-at-enqueue fails the
+    ///   derivation-order assertion (first at `fx-conj-late`);
+    /// - subtracting the transpose queue in (a)'s forward leg (a fwd/bwd swap)
+    ///   fails `fx-cycle3` under dedup + (a): `D ⊑ C` is lost;
+    /// - dropping the ET-target one fails `fx-late-body` under (b), and **only
+    ///   this test** catches it: the fan-outs mask it whenever (b) is off.
+    ///
+    /// Not pinned, and not part of (b): the domain rule's own fan-out to the
+    /// subclasses of `fact.sub` in `process_fact` (emptying it under (b) leaves
+    /// this test green; it is redundant by the same transitivity argument).
+    #[test]
+    fn issue688_levers_compute_the_same_closure() {
+        let mut inputs: Vec<(String, String, &str)> = ISSUE688_FIXTURES
+            .iter()
+            .map(|&(name, ofn, expect)| (name.to_owned(), ofn.to_owned(), expect))
+            .collect();
+        inputs.push((
+            "chain40".into(),
+            issue688_generator("chain", 40),
+            "+ C0 C39\n- C39 C0\n",
+        ));
+        inputs.push((
+            "exists25".into(),
+            issue688_generator("exists", 25),
+            "+ C24 C0\n- C0 C24\n",
+        ));
+        for (name, ofn, expect) in &inputs {
+            let internal = parse_internal(ofn);
+            let base = run_levers(&internal, all_levers()[0], false);
+            assert!(
+                issue688_expect_failures(&internal, &base, expect).is_empty(),
+                "{name}: the baseline misses its expectations"
+            );
+            for lv in all_levers() {
+                let run = run_levers(&internal, lv, false);
+                let bad = issue688_expect_failures(&internal, &run, expect);
+                assert!(
+                    bad.is_empty(),
+                    "{name} {lv:?}: expectation failures {bad:?}"
+                );
+                assert_eq!(run.universe, base.universe, "{name} {lv:?}: universe");
+                assert!(run.rows == base.rows, "{name} {lv:?}: closure rows differ");
+                assert_eq!(run.unsat, base.unsat, "{name} {lv:?}: unsat set");
+                assert!(
+                    run.facts == base.facts,
+                    "{name} {lv:?}: existential facts differ"
+                );
+                // Dedup and (a) keep main's derivation ORDER (only (b) changes it):
+                // the facts arrive in the same sequence.  Record-at-enqueue dedup broke
+                // this, and with it the functional merge's synthetic count.
+                if !lv.et_local {
+                    assert!(
+                        run.fact_seq == base.fact_seq,
+                        "{name} {lv:?}: fact derivation order differs from main's"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Proof recording keeps the pre-#688 rules ((b) is ignored there), and
+    /// must derive the same closure as plain saturation under every lever,
+    /// with the same recorded proof steps as the flag-off proof run.
+    /// Sabotage: letting dedup + (a) subtract queued pairs while recording
+    /// proofs fails at `fx-top-proof` (the `⊤ ⊑ C` seed's step is lost).
+    #[test]
+    fn issue688_proof_mode_matches_on_the_fixtures() {
+        for &(name, ofn, _) in ISSUE688_FIXTURES {
+            let internal = parse_internal(ofn);
+            let base = run_levers(&internal, all_levers()[0], false);
+            let base_proof = run_levers(&internal, all_levers()[0], true);
+            assert!(!base_proof.proof_steps.is_empty(), "{name}: no proof steps");
+            for lv in all_levers() {
+                let proof = run_levers(&internal, lv, true);
+                // The levers must not change which proof steps are recorded
+                // (`fx-top-proof`: dedup + (a) once dropped B ⊑ C's step).
+                assert!(
+                    proof.proof_steps == base_proof.proof_steps,
+                    "{name} {lv:?}: recorded proof steps differ from the flag-off run"
+                );
+                assert!(
+                    proof.rows == base.rows,
+                    "{name} {lv:?}: proof-mode closure differs"
+                );
+                assert_eq!(proof.unsat, base.unsat, "{name} {lv:?}: proof-mode unsat");
+            }
+        }
+    }
+
+    /// **(a) is where the transitivity cost goes.**  On a chain, the filtered
+    /// scan visits every super of `D` and every sub of `C` per pop; the row
+    /// difference visits only the new ones.  `work` here is the engine's
+    /// `trans_candidates`, the candidates visited.  Also pins the queue bound
+    /// with (a) and dedup together.
+    ///
+    /// Sabotage-verified: making `row_minus` return the whole of row `a` (the
+    /// old candidate set) fails the work assertion.
+    #[test]
+    fn issue688_trans_diff_visits_only_new_candidates() {
+        let internal = parse_internal(&issue688_generator("chain", 120));
+        let off = Levers {
+            dedup: true,
+            trans_diff: false,
+            et_local: false,
+        };
+        let on = Levers {
+            trans_diff: true,
+            ..off
+        };
+        let r_off = run_levers(&internal, off, false);
+        let r_on = run_levers(&internal, on, false);
+        assert!(r_on.rows == r_off.rows);
+        assert!(
+            r_on.work * 10 < r_off.work,
+            "expected (a) to cut candidate visits >10x on a chain: off={} on={}",
+            r_off.work,
+            r_on.work
+        );
+        assert!(r_on.peak <= r_on.rows.len(), "dedup + (a): queue bound");
     }
 
     /// NOMINAL-FILLER TYPING canary (`RUSTDL_NOMINAL_TYPING`, default-ON): a nominal

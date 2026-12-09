@@ -105,10 +105,13 @@ fn proof_enabled() -> bool {
 /// arrive, and the functional witness-merge mints one runtime synthetic per
 /// growth step of a subject's merged atom set.  On small random functional-role
 /// ontologies that grew the class universe by up to 58% and cost up to 10× the
-/// CPU (139 → 220 classes, 7.3 → 78 s).  The price of this form is one more
-/// `n × n` bit matrix (dense up to [`IdMatrix::DENSE_MAX`] classes), allocated
-/// on the first push.
-fn enqueue_dedup_enabled() -> bool {
+/// CPU (139 → 220 classes, 7.3 → 78 s).  The price of this form is TWO more
+/// `n × n` bit matrices, the queued pairs and their transpose (dense up to
+/// [`IdMatrix::DENSE_MAX`] classes), allocated on the first push: up to
+/// `2·n²/8` bytes, e.g. `ore_ont_5612` (45k classes) peaks at 1,143 MB against
+/// 717 MB without the flag (+59%).
+#[must_use]
+pub fn enqueue_dedup_enabled() -> bool {
     std::env::var_os("RUSTDL_SAT_ENQUEUE_DEDUP").is_some_and(|v| v == "1")
 }
 
@@ -131,12 +134,16 @@ fn enqueue_dedup_enabled() -> bool {
 /// proof records and the fixpoint are unchanged.  With
 /// [`enqueue_dedup_enabled`] the difference also drops candidates already queued
 /// (its transpose matrix serves the backward direction): the flag-off run would
-/// push those again only for the copy to pop as a no-op.  The one visible difference is
+/// push those again only for the copy to pop as a no-op.  Not while recording
+/// proofs: there the subtraction would skip the transitivity step of a pair
+/// whose first push recorded none (a `⊤ ⊑ C` seed), so `prove` output would
+/// change.  The one visible difference is
 /// the [`sat_work_clock_enabled`] stride: candidates already known no longer
 /// pass through `push_subsumer`, so they no longer count as work (pops still
 /// do).  The sparse representation (more than [`IdMatrix::DENSE_MAX`] classes)
 /// falls back to a filtered scan and gains nothing.
-fn trans_diff_enabled() -> bool {
+#[must_use]
+pub fn trans_diff_enabled() -> bool {
     std::env::var_os("RUSTDL_SAT_TRANS_DIFF").is_some_and(|v| v == "1")
 }
 
@@ -172,7 +179,8 @@ fn trans_diff_enabled() -> bool {
 /// (still flagged as cut).  Two order-shaped rules outside EL (the functional
 /// witness-merge's synthetic minting and `fire_distinct_min`'s greedy filler
 /// pick) read fact arrival order; no closure change from that has been found.
-fn et_local_enabled() -> bool {
+#[must_use]
+pub fn et_local_enabled() -> bool {
     std::env::var_os("RUSTDL_SAT_ET_LOCAL").is_some_and(|v| v == "1")
 }
 
@@ -1861,7 +1869,10 @@ impl WorklistEngine {
         // duplicate that pops as a no-op.
         let supers_of_d: Vec<ClassId> = if self.trans_diff {
             let (ci, di) = (c.index() as usize, d.index() as usize);
-            let rows = match &self.queued {
+            // Not while recording proofs: a queued pair whose first push came
+            // from a seed that records no step must still get its transitivity
+            // step here, as in the flag-off run.
+            let rows = match self.queued.as_ref().filter(|_| !self.record_proofs) {
                 Some(q) => row_minus_all(
                     &self.subsumers.subsumers,
                     di,
@@ -1893,7 +1904,10 @@ impl WorklistEngine {
         // #688: only the subs of C that are not yet under D (the transpose).
         let subs_of_c: Vec<ClassId> = if self.trans_diff {
             let (ci, di) = (c.index() as usize, d.index() as usize);
-            let rows = match &self.queued {
+            // Not while recording proofs: a queued pair whose first push came
+            // from a seed that records no step must still get its transitivity
+            // step here, as in the flag-off run.
+            let rows = match self.queued.as_ref().filter(|_| !self.record_proofs) {
                 Some(q) => row_minus_all(
                     &self.subsumed_by,
                     ci,
@@ -8774,6 +8788,8 @@ Ontology(<http://rustdl.test/seedroute>\n\
         facts: Vec<(u32, u32, u32)>,
         /// The existential facts in derivation order (`engine.facts`).
         fact_seq: Vec<(u32, u32, u32)>,
+        /// With proof recording: every recorded step, as sorted debug strings.
+        proof_steps: Vec<String>,
         universe: usize,
         peak: usize,
         work: u64,
@@ -8811,11 +8827,23 @@ Ontology(<http://rustdl.test/seedroute>\n\
             .iter()
             .map(|f| (f.sub.index(), f.role.index(), f.target.index()))
             .collect();
+        let mut proof_steps: Vec<String> = engine
+            .proof_trace
+            .as_ref()
+            .map(|t| {
+                t.steps
+                    .iter()
+                    .map(|(f, i)| format!("{f:?} <= {:?} {:?}", i.rule, i.premise_facts))
+                    .collect()
+            })
+            .unwrap_or_default();
+        proof_steps.sort_unstable();
         LeverRun {
             rows: closure_rows(&engine.subsumers, universe),
             unsat: engine.subsumers.unsatisfiable.ones().collect(),
             facts,
             fact_seq,
+            proof_steps,
             universe,
             peak: engine.peak_todo_subsumer,
             work: engine.trans_candidates,
@@ -8857,6 +8885,16 @@ Ontology(<http://rustdl.test/seedroute>\n\
             "fx-exists-top",
             include_str!("../tests/fixtures/issue688/fx-exists-top.ofn"),
             include_str!("../tests/fixtures/issue688/fx-exists-top.expect"),
+        ),
+        (
+            "fx-cycle3",
+            include_str!("../tests/fixtures/issue688/fx-cycle3.ofn"),
+            include_str!("../tests/fixtures/issue688/fx-cycle3.expect"),
+        ),
+        (
+            "fx-top-proof",
+            include_str!("../tests/fixtures/issue688/fx-top-proof.ofn"),
+            include_str!("../tests/fixtures/issue688/fx-top-proof.expect"),
         ),
         (
             "fx-func-merge",
@@ -9017,6 +9055,62 @@ Ontology(<http://rustdl.test/seedroute>\n\
         }
     }
 
+    /// `row_minus_all` (the dedup + (a) difference) is ordered exactly like
+    /// `row_ascending(a)` filtered by every subtracted row, on dense, sparse and
+    /// mixed arguments, across `grow_to`.  Sabotage: reversing its dense output
+    /// fails this test (nothing else in the crate catches it).
+    #[test]
+    fn issue688_row_minus_all_is_the_ordered_filtered_row() {
+        let mut seed: u64 = 0x5eed_0688_dead_beef;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        for &(n, grown) in &[(5usize, 9usize), (64, 64), (65, 140), (130, 200)] {
+            let mk = |dense: bool| {
+                if dense {
+                    IdMatrix::with_capacity(n)
+                } else {
+                    IdMatrix::Sparse(vec![hashbrown::HashSet::default(); n])
+                }
+            };
+            let mut ms = [mk(true), mk(true), mk(true), mk(false), mk(false)];
+            for phase in 0..2 {
+                let width = if phase == 0 { n } else { grown };
+                for m in &mut ms {
+                    for _ in 0..(width * 3) {
+                        let i = usize::try_from(next() % width as u64).expect("fits");
+                        let j = u32::try_from(next() % width as u64).expect("fits");
+                        m.insert(i, j);
+                    }
+                }
+                // (base, minus matrices): all dense, all sparse, mixed.
+                for &(bi, ref others) in
+                    &[(0usize, [1usize, 2]), (3, [4, 3]), (0, [3, 1]), (4, [0, 2])]
+                {
+                    for a in (0..=width).step_by(3) {
+                        for b in (0..=width).step_by(5) {
+                            let c = (b * 7 + 1) % (width + 1);
+                            let minus = [(&ms[others[0]], b), (&ms[others[1]], c)];
+                            let mut want = ms[bi].row_ascending(a);
+                            want.retain(|&j| !minus.iter().any(|(m, r)| m.contains(*r, j)));
+                            assert_eq!(
+                                row_minus_all(&ms[bi], a, &minus),
+                                want,
+                                "n={n} width={width} base={bi} a={a} b={b} c={c}"
+                            );
+                        }
+                    }
+                }
+                for m in &mut ms {
+                    m.grow_to(grown);
+                }
+            }
+        }
+    }
+
     /// **All eight lever combinations compute the same closure** (every row
     /// over the whole class universe, the unsat set and the existential facts)
     /// on the #688 fixtures and on the issue's generators, and every run meets
@@ -9030,6 +9124,8 @@ Ontology(<http://rustdl.test/seedroute>\n\
     ///   role) fail as well;
     /// - reverting `RUSTDL_SAT_ENQUEUE_DEDUP` to record-at-enqueue fails the
     ///   derivation-order assertion (first at `fx-conj-late`);
+    /// - subtracting the transpose queue in (a)'s forward leg (a fwd/bwd swap)
+    ///   fails `fx-cycle3` under dedup + (a): `D ⊑ C` is lost;
     /// - dropping the ET-target one fails `fx-late-body` under (b), and **only
     ///   this test** catches it: the fan-outs mask it whenever (b) is off.
     ///
@@ -9087,14 +9183,25 @@ Ontology(<http://rustdl.test/seedroute>\n\
     }
 
     /// Proof recording keeps the pre-#688 rules ((b) is ignored there), and
-    /// must derive the same closure as plain saturation under every lever.
+    /// must derive the same closure as plain saturation under every lever,
+    /// with the same recorded proof steps as the flag-off proof run.
+    /// Sabotage: letting dedup + (a) subtract queued pairs while recording
+    /// proofs fails at `fx-top-proof` (the `⊤ ⊑ C` seed's step is lost).
     #[test]
     fn issue688_proof_mode_matches_on_the_fixtures() {
         for &(name, ofn, _) in ISSUE688_FIXTURES {
             let internal = parse_internal(ofn);
             let base = run_levers(&internal, all_levers()[0], false);
+            let base_proof = run_levers(&internal, all_levers()[0], true);
+            assert!(!base_proof.proof_steps.is_empty(), "{name}: no proof steps");
             for lv in all_levers() {
                 let proof = run_levers(&internal, lv, true);
+                // The levers must not change which proof steps are recorded
+                // (`fx-top-proof`: dedup + (a) once dropped B ⊑ C's step).
+                assert!(
+                    proof.proof_steps == base_proof.proof_steps,
+                    "{name} {lv:?}: recorded proof steps differ from the flag-off run"
+                );
                 assert!(
                     proof.rows == base.rows,
                     "{name} {lv:?}: proof-mode closure differs"

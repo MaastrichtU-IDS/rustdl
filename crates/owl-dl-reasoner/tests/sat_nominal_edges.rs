@@ -81,6 +81,9 @@ fn sub_is_w(body: &str, sub: &str, extra: &[(&'static str, &str)]) -> bool {
     // turns it back on; it is pinned in
     // `dprime_abox_recovery.rs`.
     let _no_dprime = SetEnvGuard::set("RUSTDL_CLASSIFY_DPRIME", "0");
+    // #671 PR 5: the automaton encoding (on by default) also reads a transitive role's reverse
+    // edges, one step at a time, and would mask the rule too; off here unless `extra` turns it on.
+    let _no_encode = SetEnvGuard::set("RUSTDL_NONSIMPLE_ENCODE", "0");
     let _flags: Vec<SetEnvGuard> = extra.iter().map(|(k, v)| SetEnvGuard::set(k, v)).collect();
     let src = format!(
         "Prefix(:=<http://t/>)\nPrefix(owl:=<http://www.w3.org/2002/07/owl#>)\n\
@@ -431,7 +434,18 @@ fn a_second_hop_through_an_unnamed_individual_is_found_by_default() {
     assert!(x_is_w(body, &[("RUSTDL_CLASSIFY_DPRIME", "1")]));
 }
 
-/// The saturator alone (D' off) still misses it: the #298 cost bound.
+/// #671 PR 5: the encoding alone (D' off) finds it too: the back run of `∃T.E` walks each
+/// reverse edge, so the second hop needs no seeding.
+#[test]
+fn a_second_hop_through_an_unnamed_individual_is_found_by_the_encoding() {
+    let body = "    SubClassOf(:X ObjectSomeValuesFrom(:R ObjectOneOf(:a)))
+    ObjectPropertyAssertion(:S :c :a) ObjectPropertyAssertion(:S :d :c)
+    InverseObjectProperties(:S :T) ClassAssertion(:E :d) TransitiveObjectProperty(:T)
+    EquivalentClasses(:W ObjectSomeValuesFrom(:R ObjectSomeValuesFrom(:T :E)))";
+    assert!(x_is_w(body, &[("RUSTDL_NONSIMPLE_ENCODE", "1")]));
+}
+
+/// The saturator alone (D' and the encoding off) still misses it: the #298 cost bound.
 #[test]
 fn a_second_hop_through_an_unnamed_individual_is_not_followed() {
     let body = "    SubClassOf(:X ObjectSomeValuesFrom(:R ObjectOneOf(:a)))

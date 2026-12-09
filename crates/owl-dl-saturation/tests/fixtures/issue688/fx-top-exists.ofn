@@ -1,0 +1,12 @@
+Prefix(:=<urn:t:>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Ontology(<urn:t:o>
+Declaration(Class(:A))
+Declaration(Class(:B))
+Declaration(Class(:H))
+Declaration(Class(:Thing))
+Declaration(Class(:Y))
+SubClassOf(owl:Thing ObjectSomeValuesFrom(:r :B))
+SubClassOf(ObjectSomeValuesFrom(:r :B) :H)
+SubClassOf(:Y :A)
+)

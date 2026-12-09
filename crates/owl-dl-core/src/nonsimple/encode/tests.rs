@@ -971,7 +971,14 @@ proptest! {
 }
 
 /// The property test means something only if its cases reach every kind of fresh name and
-/// both domain/range paths. Counted over 2,000 draws of the same generators.
+/// both domain/range paths. Counted over 6,000 draws of the same generators.
+///
+/// The runner seeds from the OS (`Config::default()` is `RngSeed::Random`), so each run
+/// counts a fresh sample. Since E2 (#671 PR 5) splits most both-polarity names away, `exact`
+/// comes only from `≤` qualifiers (`Max`, negative `Min2`) and is the rarest counter. At the
+/// old 2,000 draws it fell below 10 on 10 of 59 fixed seeds (min 3, median 13; a Windows CI
+/// run hit 9). At 6,000 draws its minimum over the same 59 seeds is 28 (mean about 40), and
+/// every other counter is at least 70; the floors are unchanged.
 #[test]
 fn the_encode_generator_reaches_every_path() {
     use proptest::strategy::ValueTree;
@@ -985,7 +992,7 @@ fn the_encode_generator_reaches_every_path() {
     );
     let mut applied = 0;
     let mut tot = EncodeStats::default();
-    for _ in 0..2000 {
+    for _ in 0..6000 {
         let (n, rbox, t, opas) = strat.new_tree(&mut runner).expect("tree").current();
         let o = build_case(n, &keep_in(n, rbox), &t, &opas);
         let e = encode(o);
@@ -1002,7 +1009,7 @@ fn the_encode_generator_reaches_every_path() {
             tot.probe_families += s.probe_families;
         }
     }
-    assert!(applied >= 500, "applied {applied} of 2000");
+    assert!(applied >= 500, "applied {applied} of 6000");
     for (what, k) in [
         ("families", tot.families),
         ("exists", tot.exists_names),

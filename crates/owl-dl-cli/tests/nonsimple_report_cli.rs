@@ -125,9 +125,13 @@ fn the_report_says_whether_and_why_not() {
 fn the_report_flag_changes_no_output() {
     for (tag, body) in [("lrec3_inert", LREC3), ("symtrans_inert", SYMTRANS)] {
         let f = Fixture::new(tag, body);
-        let off = run(&["classify", "--json", f.path()], &[]);
+        // `--pair-timeout-ms 0`: a per-pair cut is timing, and made the two runs differ.
+        let off = run(
+            &["classify", "--json", "--pair-timeout-ms", "0", f.path()],
+            &[],
+        );
         let on = run(
-            &["classify", "--json", f.path()],
+            &["classify", "--json", "--pair-timeout-ms", "0", f.path()],
             &[("RUSTDL_NONSIMPLE_REPORT", "1")],
         );
         assert!(off.status.success() && on.status.success(), "{tag}");

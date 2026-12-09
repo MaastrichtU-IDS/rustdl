@@ -2867,7 +2867,7 @@ impl WorklistEngine {
                 if grew {
                     prev_set.extend(&new_atoms);
                 }
-                if !was_first && !grew {
+                if !was_first && !grew && new_atoms.len() < prev_set.len() {
                     // #691: the arrival adds nothing to the merged set, but by
                     // functionality of `R_f` its witness IS the merged one, so its own
                     // role must still receive the merged filler. The back-propagation
@@ -2875,6 +2875,8 @@ impl WorklistEngine {
                     // arrived second and was a subset (`r1 ↦ X ⊓ Y`, then `r2 ↦ X`)
                     // never got `Y`, and `∃r2.Y ⊑ H` never fired, with the fast-path
                     // gate certifying the closure complete (a D10 shape).
+                    // A strict subset only: on an equal set the arriving filler already
+                    // implies the merged synthetic (#700 review).
                     let body: Vec<ClassId> = prev_set.iter().copied().collect();
                     let synthetic = self.introduce_runtime_synthetic(body);
                     if self.record_proofs

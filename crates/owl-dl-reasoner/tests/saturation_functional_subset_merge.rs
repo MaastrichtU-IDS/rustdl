@@ -24,7 +24,7 @@ const NS: &str = "urn:t:";
 
 fn onto(body: &str) -> SetOntology<RcStr> {
     let src = format!(
-        "Prefix(:=<{NS}>)\nOntology(<urn:t:o>\n\
+        "Prefix(:=<{NS}>)\nPrefix(owl:=<http://www.w3.org/2002/07/owl#>)\nOntology(<urn:t:o>\n\
          Declaration(Class(:S)) Declaration(Class(:X)) Declaration(Class(:Y))\n\
          Declaration(Class(:Z)) Declaration(Class(:H))\n\
          Declaration(ObjectProperty(:r1)) Declaration(ObjectProperty(:r2))\n\
@@ -95,4 +95,50 @@ fn without_functionality_nothing_is_merged() {
                 SubObjectPropertyOf(:r1 :rf) SubObjectPropertyOf(:r2 :rf)\n\
                 SubClassOf(ObjectSomeValuesFrom(:r2 :Y) :H)";
     assert!(!s_sub_h(body).0, "S ⊑ H needs Functional(rf)");
+}
+
+/// #700 review `h12b`: the consequence is `⊥`, so the miss was an unsatisfiable class
+/// reported satisfiable (HermiT: `S` and `Z` unsat).
+#[test]
+fn a_subset_arrival_reaches_an_unsatisfiable_class() {
+    let body = format!(
+        "SubClassOf(:S ObjectSomeValuesFrom(:r1 ObjectIntersectionOf(:X :Y)))\n\
+         SubClassOf(:S ObjectSomeValuesFrom(:r2 :X))\n{HIER}\n\
+         SubClassOf(ObjectSomeValuesFrom(:r2 :Y) :H)\n\
+         SubClassOf(:H owl:Nothing)"
+    );
+    let c = owl_dl_reasoner::classify(&onto(&body)).expect("classifies");
+    let unsat = c.unsatisfiable_classes();
+    assert!(unsat.contains(&"urn:t:S"), "S is unsatisfiable: {unsat:?}");
+    assert!(c.stats().pure_el_mode, "on the fast path");
+}
+
+/// #700 review `h06b`: the subset fact is inherited from a superclass (`S ⊑ S2`,
+/// `S2 ⊑ ∃r2.X`), not told on `S`.
+#[test]
+fn an_inherited_subset_arrival_receives_the_merged_filler() {
+    let body = format!(
+        "Declaration(Class(:S2))\n\
+         SubClassOf(:S2 ObjectSomeValuesFrom(:r2 :X))\n\
+         SubClassOf(:S :S2)\n\
+         SubClassOf(:S ObjectSomeValuesFrom(:r1 ObjectIntersectionOf(:X :Y)))\n{HIER}\n\
+         SubClassOf(ObjectSomeValuesFrom(:r2 :Y) :H)"
+    );
+    assert_eq!(s_sub_h(&body), (true, true), "S ⊑ H on the fast path");
+}
+
+/// #700 review `h16`: two functional super-roles; r1 is below both, so the merged
+/// set must reach r2 (through `rf`) and r3 (through `rg`).
+#[test]
+fn two_functional_supers_each_pass_on_their_merge() {
+    let body = "Declaration(ObjectProperty(:rg))\n\
+                SubObjectPropertyOf(:r1 :rf) SubObjectPropertyOf(:r1 :rg)\n\
+                SubObjectPropertyOf(:r2 :rf) SubObjectPropertyOf(:r3 :rg)\n\
+                FunctionalObjectProperty(:rf) FunctionalObjectProperty(:rg)\n\
+                SubClassOf(:S ObjectSomeValuesFrom(:r1 ObjectIntersectionOf(:X :Y :Z)))\n\
+                SubClassOf(:S ObjectSomeValuesFrom(:r2 :X))\n\
+                SubClassOf(:S ObjectSomeValuesFrom(:r3 :Y))\n\
+                SubClassOf(ObjectIntersectionOf(ObjectSomeValuesFrom(:r3 :Z) \
+                ObjectSomeValuesFrom(:r2 :Y)) :H)";
+    assert_eq!(s_sub_h(body), (true, true), "S ⊑ H on the fast path");
 }

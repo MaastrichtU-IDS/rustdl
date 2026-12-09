@@ -16654,7 +16654,7 @@ mod tests {
     }
 
     /// #686 / #690 review: the #680 S1 runaway the fixpoint cascade exposes. On each
-    /// file (HermiT: consistent) the wedge refuses the blocks main's guard took and
+    /// file (`HermiT`: consistent) the wedge refuses the blocks main's guard took and
     /// generates until its deadline, so its own verdict is `Stalled`, which is sound.
     /// FLIP to `Sat` when #680 S1 bounds or decides these runaways.
     #[test]

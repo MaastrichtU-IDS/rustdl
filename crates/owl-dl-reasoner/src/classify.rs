@@ -260,6 +260,13 @@ impl DirectSubsumerIndex {
     /// [`Classification::skip_covered_supers`].
     fn directs_of(&self, supers: &[u32]) -> Option<Vec<u32>> {
         let len = |k: u32| self.strict[k as usize].len();
+        // All supers the same size (e.g. one equivalence group): none can cover
+        // another, so all are direct; skip the sort.
+        if let Some(&first) = supers.first()
+            && supers.iter().all(|&k| len(k) == len(first))
+        {
+            return Some(supers.to_vec());
+        }
         let mut order: Vec<u32> = supers.to_vec();
         // Stable: ties keep ascending id (a tie can never cover the other).
         order.sort_by_key(|&k| std::cmp::Reverse(len(k)));

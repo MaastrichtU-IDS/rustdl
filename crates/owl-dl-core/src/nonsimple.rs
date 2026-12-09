@@ -430,7 +430,8 @@ pub struct RBoxAnalysis {
     pub aux_chain: bool,
     /// Whether the hierarchy is regular on components.
     pub regular: bool,
-    /// Uses of a non-simple role outside the profile (axioms and concepts, counted once each).
+    /// Uses of a non-simple role outside the profile (axioms and concepts, counted once each),
+    /// including those conversion dropped (#692).
     pub out_of_profile: usize,
     /// The automaton per non-simple component (both signs), when regular and under the caps.
     pub automata: HashMap<Comp, Nfa>,
@@ -592,7 +593,9 @@ impl RBoxAnalysis {
             }
         }
         let regular = regularity(nc, &inv, &sups, &chains, &non_simple);
-        let out_of_profile = out_of_profile_uses(o, &components, &non_simple);
+        // #692: conversion drops these uses (see `drop_enabled`); the ones it dropped still
+        // count, so the report and the encoding's fallback see the ontology as it was given.
+        let out_of_profile = out_of_profile_uses(o, &components, &non_simple) + dropped_uses(o);
         // Named, non-auxiliary roles: one component per inverse pair.
         let mut pairs_all = HashSet::new();
         let mut non_simple_roles = 0;
@@ -1067,9 +1070,7 @@ pub fn drop_out_of_profile_uses(o: &mut InternalOntology) -> usize {
     let mut dropped = 0;
     for ax in std::mem::take(&mut o.axioms) {
         if let Some(kind) = out_of_profile_kind(&ax, &o.concepts, &ns) {
-            o.dropped.record(format!(
-                "{kind}: restriction on a non-simple property (#692)"
-            ));
+            o.dropped.record(format!("{kind}{DROP_SUFFIX}"));
             dropped += 1;
         } else {
             kept.push(ax);
@@ -1078,6 +1079,20 @@ pub fn drop_out_of_profile_uses(o: &mut InternalOntology) -> usize {
     o.axioms = kept;
     dropped
 }
+
+/// #692: how many out-of-profile uses conversion dropped (recorded by
+/// [`drop_out_of_profile_uses`]).
+fn dropped_uses(o: &InternalOntology) -> usize {
+    o.dropped
+        .by_kind()
+        .iter()
+        .filter(|(k, _)| k.ends_with(DROP_SUFFIX))
+        .map(|(_, n)| usize::try_from(*n).unwrap_or(usize::MAX))
+        .sum()
+}
+
+/// The `dropped` kind suffix of [`drop_out_of_profile_uses`].
+const DROP_SUFFIX: &str = ": restriction on a non-simple property (#692)";
 
 /// The axiom kind if `ax` restricts a non-simple role out of profile, else `None`.
 fn out_of_profile_kind(

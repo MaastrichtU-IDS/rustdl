@@ -235,6 +235,40 @@ struct DirectSubsumerIndex {
     minimal_sat: Vec<u32>,
 }
 
+impl DirectSubsumerIndex {
+    /// #688: the direct supers among `supers` (some class's strict supers),
+    /// ascending, **assuming the satisfiable rows are transitive**.
+    ///
+    /// On a transitive matrix `k ∈ strict(m)` implies `strict(k) ⊊ strict(m)`, so
+    /// `|strict(k)| < |strict(m)|`. Visiting `supers` by decreasing `|strict|`,
+    /// a non-direct `k` is therefore always preceded by a DIRECT `m` with
+    /// `k ∈ strict(m)` (follow the covering supers upward; `|strict|` grows at
+    /// each step), so `k` is direct iff no direct found so far covers it. Each
+    /// test is a binary search in an ascending `strict` row, and no per-subject
+    /// `n`-bit set is allocated. Equivalent classes are not in each other's
+    /// `strict`, so both stay, as before.
+    ///
+    /// On a NON-transitive matrix this can keep a non-direct super (a true but
+    /// indirect subsumption); callers gate it on
+    /// [`Classification::skip_covered_supers`].
+    fn directs_of(&self, supers: &[u32]) -> Vec<u32> {
+        let mut order: Vec<u32> = supers.to_vec();
+        // Stable: ties keep ascending id (a tie can never cover the other).
+        order.sort_by_key(|&k| std::cmp::Reverse(self.strict[k as usize].len()));
+        let mut directs: Vec<u32> = Vec::new();
+        for k in order {
+            if !directs
+                .iter()
+                .any(|&m| self.strict[m as usize].binary_search(&k).is_ok())
+            {
+                directs.push(k);
+            }
+        }
+        directs.sort_unstable();
+        directs
+    }
+}
+
 impl EntailmentMatrix {
     /// `Dense` iff `n <= dense_max()`, else `Sparse`. Chosen once per
     /// classification build.
@@ -593,6 +627,15 @@ pub struct Classification {
     /// [`fast_direct_subsumers_enabled`]. Derived purely from the three fields
     /// above, so cloning an empty cell (or a filled one) is always consistent.
     direct_index: std::sync::OnceLock<DirectSubsumerIndex>,
+    /// #688: `direct_subsumers_fast` may skip a super already covered by another
+    /// ([`DirectSubsumerIndex::directs_of`]). True only when BOTH the satisfiable
+    /// rows are known to be transitive AND `RUSTDL_FAST_DIRECT_SKIP` was on when
+    /// that was established ([`Classification::mark_rows_transitive`]: after
+    /// [`Classification::close_matrix`] ran, or on a complete saturation
+    /// fixpoint). Defaults to `false`, so a constructor that forgets it gets the
+    /// exact pre-#688 algorithm. Decided at construction, not read from the env
+    /// when the lazy index is built.
+    skip_covered_supers: bool,
 }
 
 /// The expressivity fragment of an ontology, used to surface
@@ -1321,7 +1364,24 @@ pub(crate) fn classify_close_matrix_enabled() -> bool {
     std::env::var_os("RUSTDL_CLASSIFY_CLOSE_MATRIX").is_none_or(|v| v != "0")
 }
 
+/// #688: on a transitive matrix, let the direct-super read-off skip a super that
+/// another super already covers (`RUSTDL_FAST_DIRECT_SKIP=1`; default **OFF**).
+/// Output is identical (membership and ascending order); the cost on a `⊑`-chain
+/// of `N` classes drops from about `N³ log N` (10 of the 28 s of a 1,600-class
+/// chain) to about `N² log N`. Applies only where the rows are known transitive;
+/// see [`DirectSubsumerIndex::directs_of`].
+pub(crate) fn fast_direct_skip_enabled() -> bool {
+    std::env::var_os("RUSTDL_FAST_DIRECT_SKIP").is_some_and(|v| v == "1")
+}
+
 impl Classification {
+    /// #688: the satisfiable rows are now transitive (just closed, or a complete
+    /// saturation fixpoint), so the covered-super skip is exact. Takes the flag
+    /// value now, at construction.
+    fn mark_rows_transitive(&mut self) {
+        self.skip_covered_supers = fast_direct_skip_enabled();
+    }
+
     /// #448: make the matrix transitive, so `is_subclass` agrees with the hierarchy
     /// that `direct_subsumers` hands out. Runs at construction, before the lazily
     /// built `direct_index` exists. A no-op on an already transitive matrix.
@@ -1331,6 +1391,7 @@ impl Classification {
         }
         let t = std::time::Instant::now();
         let added = self.entailed.close_transitively(&self.unsatisfiable_idxs);
+        self.mark_rows_transitive();
         self.stats.matrix_closure_added_pairs += added;
         self.stats.matrix_closure_us += u64::try_from(t.elapsed().as_micros()).unwrap_or(u64::MAX);
         self.stats.matrix_closure_runs += 1;
@@ -1527,6 +1588,13 @@ impl Classification {
                 .collect();
         }
         let supers = &idx.strict[i];
+        if self.skip_covered_supers {
+            return idx
+                .directs_of(supers)
+                .into_iter()
+                .map(|j| self.classes[j as usize].as_str())
+                .collect();
+        }
         // `marked` = ⋃ strict(k) over k ∈ S(i). Sorted + deduped rather than a
         // per-call n-bit set: |marked| is bounded by Σ|strict(k)|, which on real
         // hierarchies is tiny next to n.
@@ -2021,6 +2089,8 @@ pub(crate) fn classify_saturation_only_internal(
     let fragment = analyze_fragment(internal);
     let pure_el = matches!(fragment, FragmentClassification::PureEl);
     let mut h = classify_pure_el(internal, &reported, &index, &closure, fragment);
+    // #688: an unbounded saturation is a complete, transitive fixpoint.
+    h.mark_rows_transitive();
     // #557: as the other classify entry points do; without it a dropped axiom (a
     // SWRL rule, `HasKey`) left `completeness_guaranteed` true on this path.
     h.stats.dropped = internal.dropped.clone();
@@ -2224,13 +2294,16 @@ fn classify_internal_with_timeout_impl(
                 ));
             }
         }
-        return Ok(classify_pure_el(
+        let mut h = classify_pure_el(
             internal,
             &reported,
             &index,
             &closure,
             analyze_fragment(internal),
-        ));
+        );
+        // #688: `saturate` ran unbounded, so its fixpoint is transitive.
+        h.mark_rows_transitive();
+        return Ok(h);
     }
 
     // #354: individual equalities the KB forces, added as `SameIndividual` so the
@@ -2446,6 +2519,7 @@ fn classify_internal_with_timeout_impl(
         unsatisfiable_idxs,
         stats,
         direct_index: std::sync::OnceLock::new(),
+        skip_covered_supers: false,
     };
     c.close_matrix();
     Ok(c)
@@ -2663,6 +2737,7 @@ fn classify_pure_el(
         unsatisfiable_idxs,
         stats,
         direct_index: std::sync::OnceLock::new(),
+        skip_covered_supers: false,
     }
 }
 
@@ -2926,6 +3001,7 @@ fn classify_inconsistent(
         unsatisfiable_idxs,
         stats,
         direct_index: std::sync::OnceLock::new(),
+        skip_covered_supers: false,
     }
 }
 
@@ -4711,6 +4787,8 @@ fn merge_complex_disjoint_tiers(w: Classification, f: Classification) -> Classif
     }
     base.stats.complex_disjoint_unverified = unverified;
     base.direct_index = std::sync::OnceLock::new();
+    // Rows were just edited; only the closure below may re-establish transitivity.
+    base.skip_covered_supers = false;
     base.close_matrix();
     base
 }
@@ -4959,6 +5037,9 @@ fn classify_top_down_internal_impl(
             &closure,
             analyze_fragment(internal),
         );
+        // #688: an aborted saturation returned through `classify_prep_timeout`
+        // above, so this closure is a complete, transitive fixpoint.
+        h.mark_rows_transitive();
         // The fast path runs only two of the phases, but it must still report
         // them: before this it printed an all-zero breakdown, so a pure-EL run
         // that spent 15 s in saturation looked like it spent nothing anywhere.
@@ -6300,6 +6381,7 @@ fn classify_top_down_internal_impl(
         unsatisfiable_idxs,
         stats,
         direct_index: std::sync::OnceLock::new(),
+        skip_covered_supers: false,
     };
     c.close_matrix();
     Ok(c)
@@ -9467,7 +9549,99 @@ mod complex_disjoint_merge_tests {
                 ..ClassificationStats::default()
             },
             direct_index: std::sync::OnceLock::new(),
+            skip_covered_supers: false,
         }
+    }
+
+    /// #688: the covered-super skip (`directs_of`) against the slow Hasse
+    /// predicate, as ORDERED lists, on random matrices with unsatisfiable
+    /// classes, strays and equivalence groups. On a closed matrix both fast
+    /// algorithms equal the reference; on an unclosed one the exact fallback
+    /// (the bit off) still does, and the skip is shown to differ somewhere, so
+    /// the bit is load-bearing (forcing it true on unclosed rows is the sabotage).
+    #[test]
+    fn covered_super_skip_matches_the_slow_predicate_on_random_matrices() {
+        let mut state: u64 = 0x688;
+        let mut next = move || {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1);
+            (state >> 33) as usize
+        };
+        let reference = |c: &Classification, i: usize| -> Vec<String> {
+            let n = c.classes.len();
+            let s: Vec<usize> = (0..n)
+                .filter(|&j| j != i && c.entails(i, j) && !c.entails(j, i))
+                .collect();
+            s.iter()
+                .copied()
+                .filter(|&j| {
+                    !s.iter()
+                        .any(|&k| k != j && c.entails(k, j) && !c.entails(j, k))
+                })
+                .map(|j| c.classes[j].clone())
+                .collect()
+        };
+        let fast = |c: &Classification, i: usize| -> Vec<String> {
+            c.direct_subsumers_fast(i)
+                .into_iter()
+                .map(str::to_owned)
+                .collect()
+        };
+        let mut skip_differs_unclosed = 0usize;
+        let mut nonempty = 0usize;
+        for case in 0..200 {
+            let n = 2 + next() % 30;
+            let unsat: Vec<usize> = (0..n).filter(|_| next() % 10 == 0).collect();
+            let mut rows: Vec<(usize, usize)> = Vec::new();
+            for i in (0..n).filter(|i| !unsat.contains(i)) {
+                for j in 0..n {
+                    if j != i && next() % 6 == 0 {
+                        rows.push((i, j));
+                    }
+                }
+                // Equivalence groups: a two-cycle now and then.
+                if next() % 8 == 0 {
+                    let j = next() % n;
+                    if j != i && !unsat.contains(&j) {
+                        rows.push((i, j));
+                        rows.push((j, i));
+                    }
+                }
+            }
+            for closed in [false, true] {
+                let mut c = cls(n, &rows, &unsat, 0);
+                if closed {
+                    let u = c.unsatisfiable_idxs.clone();
+                    c.entailed.close_transitively(&u);
+                }
+                for i in (0..n).filter(|i| !unsat.contains(i)) {
+                    let want = reference(&c, i);
+                    nonempty += usize::from(!want.is_empty());
+                    c.skip_covered_supers = false;
+                    assert_eq!(
+                        fast(&c, i),
+                        want,
+                        "case {case} closed={closed} i={i}: exact"
+                    );
+                    c.skip_covered_supers = true;
+                    let got = fast(&c, i);
+                    if closed {
+                        assert_eq!(got, want, "case {case} i={i}: skip on a closed matrix");
+                    } else if got != want {
+                        skip_differs_unclosed += 1;
+                    }
+                }
+            }
+        }
+        assert!(
+            nonempty > 500,
+            "too few non-empty answers ({nonempty}) to be evidence"
+        );
+        assert!(
+            skip_differs_unclosed > 0,
+            "the skip never differed on an unclosed matrix: the transitivity bit is untested"
+        );
     }
 
     fn rows(c: &Classification) -> Vec<(usize, usize)> {

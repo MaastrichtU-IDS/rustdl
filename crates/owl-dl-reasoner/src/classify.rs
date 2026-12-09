@@ -248,25 +248,49 @@ impl DirectSubsumerIndex {
     /// `n`-bit set is allocated. Equivalent classes are not in each other's
     /// `strict`, so both stay, as before.
     ///
+    /// Only a direct with a strictly LARGER `|strict|` can cover `k` (an equal
+    /// size cannot hold `k`, by the inclusion above), so each candidate is
+    /// tested only against those: a wide equivalence group of directs costs no
+    /// tests at all. A class with many directs of distinct sizes is still
+    /// quadratic in them, so past [`Self::DIRECTS_OF_BUDGET`] tests per super
+    /// this gives up and returns `None`; the caller then runs the union pass.
+    ///
     /// On a NON-transitive matrix this can keep a non-direct super (a true but
     /// indirect subsumption); callers gate it on
     /// [`Classification::skip_covered_supers`].
-    fn directs_of(&self, supers: &[u32]) -> Vec<u32> {
+    fn directs_of(&self, supers: &[u32]) -> Option<Vec<u32>> {
+        let len = |k: u32| self.strict[k as usize].len();
         let mut order: Vec<u32> = supers.to_vec();
         // Stable: ties keep ascending id (a tie can never cover the other).
-        order.sort_by_key(|&k| std::cmp::Reverse(self.strict[k as usize].len()));
-        let mut directs: Vec<u32> = Vec::new();
+        order.sort_by_key(|&k| std::cmp::Reverse(len(k)));
+        // Directs found so far, in non-increasing `|strict|` order.
+        let mut directs: Vec<(usize, u32)> = Vec::new();
+        let mut budget = Self::DIRECTS_OF_BUDGET.saturating_mul(supers.len().max(1));
         for k in order {
-            if !directs
-                .iter()
-                .any(|&m| self.strict[m as usize].binary_search(&k).is_ok())
-            {
-                directs.push(k);
+            let lk = len(k);
+            let mut covered = false;
+            for &(_, m) in directs.iter().take_while(|&&(lm, _)| lm > lk) {
+                if budget == 0 {
+                    return None;
+                }
+                budget -= 1;
+                if self.strict[m as usize].binary_search(&k).is_ok() {
+                    covered = true;
+                    break;
+                }
+            }
+            if !covered {
+                directs.push((lk, k));
             }
         }
-        directs.sort_unstable();
-        directs
+        let mut out: Vec<u32> = directs.into_iter().map(|(_, k)| k).collect();
+        out.sort_unstable();
+        Some(out)
     }
+
+    /// Covering tests allowed per strict super in [`Self::directs_of`] before
+    /// it falls back to the union pass.
+    const DIRECTS_OF_BUDGET: usize = 32;
 }
 
 impl EntailmentMatrix {
@@ -1588,9 +1612,10 @@ impl Classification {
                 .collect();
         }
         let supers = &idx.strict[i];
-        if self.skip_covered_supers {
-            return idx
-                .directs_of(supers)
+        if self.skip_covered_supers
+            && let Some(directs) = idx.directs_of(supers)
+        {
+            return directs
                 .into_iter()
                 .map(|j| self.classes[j as usize].as_str())
                 .collect();
@@ -9551,6 +9576,30 @@ mod complex_disjoint_merge_tests {
             direct_index: std::sync::OnceLock::new(),
             skip_covered_supers: false,
         }
+    }
+
+    /// #688 review: `directs_of` must stay linear on a wide antichain. Equal
+    /// `|strict|` directs are never tested against each other, and many
+    /// directs of distinct sizes exhaust the budget and fall back (`None`).
+    #[test]
+    fn directs_of_skips_ties_and_gives_up_past_its_budget() {
+        // 300 supers with equal |strict| and no covering: all direct, no tests.
+        let ties = DirectSubsumerIndex {
+            strict: (0..300u32).map(|_| vec![1000]).collect(),
+            minimal_sat: Vec::new(),
+        };
+        let supers: Vec<u32> = (0..300).collect();
+        assert_eq!(ties.directs_of(&supers), Some(supers.clone()));
+        // 300 supers of distinct sizes, none covering another: ~45k tests,
+        // past 32 per super, so the caller must take the union pass.
+        let distinct = DirectSubsumerIndex {
+            strict: (0..300u32).map(|k| (1000..=1000 + k).collect()).collect(),
+            minimal_sat: Vec::new(),
+        };
+        assert_eq!(distinct.directs_of(&supers), None);
+        // A few of them still fit the budget.
+        let few: Vec<u32> = (0..8).collect();
+        assert_eq!(distinct.directs_of(&few), Some(few.clone()));
     }
 
     /// #688: the covered-super skip (`directs_of`) against the slow Hasse

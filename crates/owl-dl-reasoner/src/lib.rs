@@ -21816,11 +21816,11 @@ mod internal_flag_defaults {
                 crate::classify::classify_close_matrix_enabled,
                 true,
             ),
-            // #688: default OFF until the sweep-backed flip (PR 3).
+            // #688: default ON since the sweep-backed flip (PR 3).
             (
                 "RUSTDL_FAST_DIRECT_SKIP",
                 crate::classify::fast_direct_skip_enabled,
-                false,
+                true,
             ),
             (
                 "RUSTDL_CLASSIFY_DEFINED_SWEEP",

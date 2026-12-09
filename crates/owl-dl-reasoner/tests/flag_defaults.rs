@@ -203,21 +203,21 @@ fn expected() -> Vec<FlagRow> {
             owl_dl_saturation::sat_forall_keys_enabled,
             true,
         ),
-        // #688: default OFF until the sweep-backed flip (PR 3).
+        // #688: default ON since the sweep-backed flip (PR 3).
         (
             "RUSTDL_SAT_ENQUEUE_DEDUP",
             owl_dl_saturation::enqueue_dedup_enabled,
-            false,
+            true,
         ),
         (
             "RUSTDL_SAT_TRANS_DIFF",
             owl_dl_saturation::trans_diff_enabled,
-            false,
+            true,
         ),
         (
             "RUSTDL_SAT_ET_LOCAL",
             owl_dl_saturation::et_local_enabled,
-            false,
+            true,
         ),
         (
             "RUSTDL_SAT_INVERSE_FORALL_NOMINAL",

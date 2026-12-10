@@ -382,9 +382,9 @@ fn at_a_lowered_limit_every_command_answers_on_a_1_mib_stack() {
 
 /// The pre-release check (#707's review): the full command matrix at the default limit, about
 /// 20 minutes in a debug build, so ignored. Run it in release:
-/// `cargo test --release -p owl-dl-reasoner -p owl-dl-cli -- --ignored deep_nesting`.
+/// `cargo test --release -p owl-dl-reasoner -p owl-dl-cli --test deep_nesting --test deep_nesting_cli -- --ignored`.
 #[test]
-#[ignore = "pre-release check, ~20 min in debug: cargo test --release -- --ignored deep_nesting"]
+#[ignore = "pre-release check (~20 min in debug); run it in release, see the doc comment"]
 fn deep_nesting_full_cli_matrix_at_the_default_limit() {
     every_shape_answers(LIMIT, &[], true);
     the_other_commands_run(LIMIT, &[]);

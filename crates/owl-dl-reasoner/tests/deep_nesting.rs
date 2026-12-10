@@ -27,9 +27,9 @@ fn past_the_limit_the_library_refuses_on_a_1_mib_stack() {
 
 /// The pre-release check (#707's review): the full matrix at the default limit, about 30
 /// minutes in a debug build, so ignored. Run it in release:
-/// `cargo test --release -p owl-dl-reasoner -p owl-dl-cli -- --ignored deep_nesting`.
+/// `cargo test --release -p owl-dl-reasoner -p owl-dl-cli --test deep_nesting --test deep_nesting_cli -- --ignored`.
 #[test]
-#[ignore = "pre-release check, ~30 min in debug: cargo test --release -- --ignored deep_nesting"]
+#[ignore = "pre-release check (~30 min in debug); run it in release, see the doc comment"]
 fn deep_nesting_full_library_matrix_at_the_default_limit() {
     every_shape_answers(DEFAULT_MAX_NESTING);
     justify_and_repair_answer(DEFAULT_MAX_NESTING);

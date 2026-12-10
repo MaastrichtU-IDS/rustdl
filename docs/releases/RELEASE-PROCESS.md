@@ -20,7 +20,7 @@ Cross-references name the incident.
 | **two-arm full sweep** | harness `run` over all 1,920, previous release vs candidate | `ok → dnf` regressions | ~4 h/arm |
 | **MISSED net** (when trading completeness) | `missed-net.sh sweep/net` | ΔMISSED vs Konclude ∪ HermiT | ~10 min/arm |
 | **per-pair FP gate** | `cargo test -p owl-dl-reasoner --test per_pair_fp_gate -- --ignored` | false positives on `subclass`/`is_subclass_of`, which the FP=0 net **cannot see** | seconds |
-| **deep-nesting matrix** (#699) | `cargo test --release -p owl-dl-reasoner -p owl-dl-cli -- --ignored deep_nesting` | a stack overflow at the default nesting limit (30,000) in a command or library entry point that CI checks only under a lowered limit | minutes in release |
+| **deep-nesting matrix** (#699) | `cargo test --release -p owl-dl-reasoner -p owl-dl-cli --test deep_nesting --test deep_nesting_cli -- --ignored` | a stack overflow at the default nesting limit (30,000) in a command or library entry point that CI checks only under a lowered limit | ~7 min wall at `-j10` (3 build, 4 run), ~14 CPU-min |
 
 `owl-dl-py` is excluded from tests only because pyo3 cannot link libpython in this
 environment — a pre-existing environment issue, not a skip.

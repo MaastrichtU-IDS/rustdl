@@ -25,7 +25,7 @@ so CI runs `sat` on every shape (and hard-deadline `classify`, and the library's
 `consistent`) at the default limit, and the full matrix of commands and entry points under
 `RUSTDL_MAX_NESTING=2000`. The full matrix at the default limit is an ignored pre-release
 check (see `docs/releases/RELEASE-PROCESS.md`):
-`cargo test --release -p owl-dl-reasoner -p owl-dl-cli -- --ignored deep_nesting`.
+`cargo test --release -p owl-dl-reasoner -p owl-dl-cli --test deep_nesting --test deep_nesting_cli -- --ignored`.
 
 - **The CLI**, every command, parsing included: it runs on a thread sized from the input,
   and `classify` under `RUSTDL_HARD_GLOBAL_DEADLINE=1` parses on a worker sized the same way.

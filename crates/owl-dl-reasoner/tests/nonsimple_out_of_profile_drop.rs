@@ -125,3 +125,90 @@ fn a_drop_voids_the_completeness_guarantee_of_a_pure_el_ontology() {
     let c = owl_dl_reasoner::classify(&o).expect("classifies");
     assert!(!c.completeness_guaranteed(), "an axiom was dropped");
 }
+
+/// `≤0 r.B` is `∀r.¬B`, allowed on a non-simple role: it is kept, and with
+/// `Transitive(r)` and `A ⊑ ∃r.∃r.B` the class `A` is unsatisfiable (`HermiT` agrees).
+/// `ObjectExactCardinality(0 …)` lowers to the same `≤0` and is kept too.
+#[test]
+fn max_zero_and_exact_zero_on_a_non_simple_role_are_kept() {
+    for card in ["ObjectMaxCardinality", "ObjectExactCardinality"] {
+        let o = onto(&format!(
+            "TransitiveObjectProperty(:r)\n\
+             SubClassOf(:A {card}(0 :r :B))\n\
+             SubClassOf(:A ObjectSomeValuesFrom(:r ObjectSomeValuesFrom(:r :B)))"
+        ));
+        assert!(dropped(&o).is_empty(), "{card}(0): {:?}", dropped(&o));
+        let c = owl_dl_reasoner::classify(&o).expect("classifies");
+        assert!(
+            c.unsatisfiable_classes().contains(&"urn:t:A"),
+            "{card}(0): A must be unsat, got {:?}",
+            c.unsatisfiable_classes()
+        );
+    }
+}
+
+/// The in-profile part of a dropped axiom is kept (with `RUSTDL_SALVAGE_DROPPED_CONJUNCTS`,
+/// default on): `C ≡ A ⊓ ≤3 r` still gives `C ⊑ A`, and `B ⊑ C ⊓ ≤1 r` still gives
+/// `B ⊑ C`. The axioms themselves are still recorded as dropped.
+#[test]
+fn the_in_profile_conjuncts_of_a_dropped_axiom_are_salvaged() {
+    let o = onto(
+        "TransitiveObjectProperty(:r)\n\
+         EquivalentClasses(:C ObjectIntersectionOf(:A ObjectMaxCardinality(3 :r)))\n\
+         SubClassOf(:B ObjectIntersectionOf(:A ObjectMaxCardinality(1 :r)))",
+    );
+    let mut d = dropped(&o);
+    d.sort();
+    assert_eq!(
+        d,
+        vec![
+            (format!("EquivalentClasses: {NS_DROP}"), 1),
+            (format!("SubClassOf: {NS_DROP}"), 1)
+        ]
+    );
+    let c = owl_dl_reasoner::classify(&o).expect("classifies");
+    assert!(
+        c.is_subclass("urn:t:C", "urn:t:A"),
+        "C ⊑ A from the equivalence"
+    );
+    assert!(
+        c.is_subclass("urn:t:B", "urn:t:A"),
+        "B ⊑ A from the subclass axiom"
+    );
+    assert!(
+        !c.is_subclass("urn:t:A", "urn:t:C"),
+        "the ⊒ side is not salvaged"
+    );
+}
+
+/// `DisjointObjectProperties(p, q, r)` with only `r` non-simple keeps `p` and `q` disjoint;
+/// `DisjointClasses` keeps its in-profile members.
+#[test]
+fn disjointness_among_the_in_profile_members_is_salvaged() {
+    let o = onto(
+        "TransitiveObjectProperty(:r)\n\
+         DisjointObjectProperties(:s :t :r)\n\
+         DisjointClasses(:A :B ObjectMaxCardinality(1 :r))\n\
+         SubClassOf(:C ObjectIntersectionOf(:A :B))",
+    );
+    let c = owl_dl_reasoner::classify(&o).expect("classifies");
+    assert!(
+        c.unsatisfiable_classes().contains(&"urn:t:C"),
+        "A and B stay disjoint: {:?}",
+        c.unsatisfiable_classes()
+    );
+    let internal = owl_dl_core::convert::convert_ontology(&o).expect("converts");
+    let kept: Vec<_> = internal
+        .axioms
+        .iter()
+        .filter_map(|ax| match ax {
+            owl_dl_core::ontology::Axiom::DisjointObjectProperties(rs) => Some(rs.len()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        kept,
+        vec![2],
+        "s and t stay disjoint, r is dropped from the axiom"
+    );
+}

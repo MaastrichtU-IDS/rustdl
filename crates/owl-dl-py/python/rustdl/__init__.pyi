@@ -108,6 +108,14 @@ class Classification:
         proved inconsistent."""
         ...
     @property
+    def nonsimple_out_of_profile(self) -> int:
+        """How many axioms restrict a non-simple property (transitive or
+        chain-derived) outside OWL 2 DL (#692). rustdl reasons with them, but its
+        saturator does not merge on such a functional property, so an entailment may
+        be missing. Non-zero voids `completeness_guaranteed`; `classify` emits
+        `NonSimpleOutOfProfileWarning`."""
+        ...
+    @property
     def dropped(self) -> dict[str, int]:
         """The axioms conversion could not represent and dropped, kind → count
         (#597); empty when none. Every reported subsumption holds, but one may be
@@ -569,6 +577,7 @@ def class_expression_instances_result(path: str, ce: str) -> ClassExpressionInst
 
 class UniversalRoleWarning(UserWarning): ...
 class DataCaseSplitWarning(UserWarning): ...
+class NonSimpleOutOfProfileWarning(UserWarning): ...
 
 def universal_role_ordinary(path: str, role_level: bool = False) -> bool:
     """True iff the ontology at `path` uses a universal role where rustdl's

@@ -803,6 +803,14 @@ def _warn_if_classification_data_split(result: "Classification") -> "Classificat
     return result
 
 
+def _warn_if_classification_nonsimple(result: "Classification") -> "Classification":
+    # #692: the count rides on the result, so no second conversion.
+    _warn_if_nonsimple_out_of_profile(
+        "classify", result.nonsimple_out_of_profile, stacklevel=4
+    )
+    return result
+
+
 def _warn_if_classification_dropped(result: "Classification") -> "Classification":
     # #597: the drops ride on the result, so no second conversion.
     _warn_if_dropped("classify", result.dropped, stacklevel=4)
@@ -867,10 +875,10 @@ def _warn_if_dropped(name: str, dropped, stacklevel: int = 3) -> None:
 
 def _conversion_notes(path):
     """#597: `(dropped pairs, universal_role_ordinary, ..._for_roles,
-    data_case_split_risk)` by a parse and conversion of its own: the fallback for a
+    data_case_split_risk, nonsimple_out_of_profile)` by a parse and conversion of its own: the fallback for a
     native query that did not record its notes (see `_with_conversion_notes`)."""
-    dropped, uro, uro_for_roles, dcs = _conversion_notes_native(path)
-    return tuple(sorted(dropped.items())), uro, uro_for_roles, dcs
+    dropped, uro, uro_for_roles, dcs, oop = _conversion_notes_native(path)
+    return tuple(sorted(dropped.items())), uro, uro_for_roles, dcs, oop
 
 
 def _query_notes(path):
@@ -879,8 +887,8 @@ def _query_notes(path):
     notes = _take_conversion_notes()
     if notes is None:
         return _conversion_notes(path)
-    dropped, uro, uro_for_roles, dcs = notes
-    return tuple(sorted(dropped.items())), uro, uro_for_roles, dcs
+    dropped, uro, uro_for_roles, dcs, oop = notes
+    return tuple(sorted(dropped.items())), uro, uro_for_roles, dcs, oop
 
 
 class ConsistencyUndeterminedWarning(UserWarning):
@@ -1484,14 +1492,14 @@ def classify(
 
     `global_deadline_ms` is a deprecated alias for `global_timeout_ms`."""
     global_timeout_ms = _resolve_global_timeout(global_timeout_ms, global_deadline_ms)
-    return _warn_if_classification_data_split(_warn_if_classification_universal(_warn_if_classification_dropped(_warn_if_classification_trusted(_warn_if_incomplete(
+    return _warn_if_classification_nonsimple(_warn_if_classification_data_split(_warn_if_classification_universal(_warn_if_classification_dropped(_warn_if_classification_trusted(_warn_if_incomplete(
         _classify_native(
             path,
             per_pair_timeout_ms=per_pair_timeout_ms,
             global_deadline_ms=global_timeout_ms,
             saturation_only=saturation_only,
         )
-    )))))
+    ))))))
 
 
 def classify_bytes(
@@ -1508,7 +1516,7 @@ def classify_bytes(
     timeout/completeness semantics. `global_deadline_ms` is a deprecated
     alias for `global_timeout_ms`."""
     global_timeout_ms = _resolve_global_timeout(global_timeout_ms, global_deadline_ms)
-    return _warn_if_classification_data_split(_warn_if_classification_universal(_warn_if_classification_dropped(_warn_if_classification_trusted(_warn_if_incomplete(
+    return _warn_if_classification_nonsimple(_warn_if_classification_data_split(_warn_if_classification_universal(_warn_if_classification_dropped(_warn_if_classification_trusted(_warn_if_incomplete(
         _classify_bytes_native(
             data,
             format=format,
@@ -1516,7 +1524,7 @@ def classify_bytes(
             global_deadline_ms=global_timeout_ms,
             saturation_only=saturation_only,
         )
-    )))))
+    ))))))
 
 
 def debug(path):
@@ -1550,10 +1558,11 @@ def debug(path):
         _justify_quietly,
         getattr(repair, "__wrapped__", repair),
     )
-    dropped, uro, _, dcs = _query_notes(path)
+    dropped, uro, _, dcs, oop = _query_notes(path)
     _warn_if_dropped("debug", dropped, stacklevel=3)
     _warn_if_universal_role("debug", uro, stacklevel=3)
     _warn_if_data_case_split("debug", dcs, stacklevel=3)
+    _warn_if_nonsimple_out_of_profile("debug", oop, stacklevel=3)
     unguaranteed = [r for r in seen if r.minimal and not r.minimal[0]]
     causes = sorted({c for r in unguaranteed for c in _minimality_causes(r)})
     if causes:
@@ -1648,6 +1657,30 @@ class DataCaseSplitWarning(UserWarning):
     same masking by a proved inconsistency."""
 
 
+class NonSimpleOutOfProfileWarning(UserWarning):
+    """Some axiom restricts a non-simple property (transitive, the result of a
+    property chain, or above one) outside OWL 2 DL (#692): `Functional`,
+    `InverseFunctional`, `Asymmetric`, `Irreflexive` or `DisjointObjectProperties` on
+    one, or `≤n` (`n ≥ 1`), `≥n` (`n ≥ 2`) or `Self` on one. HermiT refuses such an
+    ontology. rustdl reasons with the axioms, but its saturator does not merge on such
+    a functional property, so positive answers are sound and a negative answer or a
+    missing entailment may be wrong. Not an `IncompleteQueryWarning`: nothing was cut.
+    `Classification.nonsimple_out_of_profile` carries the count for `classify`
+    (voiding `completeness_guaranteed`). Not masked by a proved inconsistency."""
+
+
+def _warn_if_nonsimple_out_of_profile(name: str, count: int, stacklevel: int = 3) -> None:
+    if count:
+        _warnings.warn(
+            f"{name}: {count} axiom(s) restrict a non-simple (transitive or "
+            "chain-derived) property outside OWL 2 DL. Positive answers are sound; a "
+            "negative answer or a missing entailment may be wrong "
+            "(see NonSimpleOutOfProfileWarning).",
+            NonSimpleOutOfProfileWarning,
+            stacklevel=stacklevel,
+        )
+
+
 def _warn_if_data_case_split(name: str, flagged: bool, stacklevel: int = 3) -> None:
     if flagged:
         _warnings.warn(
@@ -1699,8 +1732,9 @@ def _with_conversion_notes(name, fn):
     def wrapper(path, *args, **kwargs):
         _take_conversion_notes()  # discard any left by a query that raised
         result = fn(path, *args, **kwargs)
-        dropped, uro, uro_for_roles, dcs = _query_notes(path)
+        dropped, uro, uro_for_roles, dcs, oop = _query_notes(path)
         _warn_if_dropped(name, dropped, stacklevel=3)
+        _warn_if_nonsimple_out_of_profile(name, oop, stacklevel=3)
         if _MASKED_BY_INCONSISTENCY.get(name, lambda _r: True)(result):
             _warn_if_universal_role(
                 name, uro_for_roles if name in _ROLE_LEVEL else uro, stacklevel=3
@@ -1791,6 +1825,7 @@ __all__ = [
     "data_case_split_risk",
     "UniversalRoleWarning",
     "DataCaseSplitWarning",
+    "NonSimpleOutOfProfileWarning",
     "RustdlError",
     "ParseError",
     "UnsupportedAxiomError",

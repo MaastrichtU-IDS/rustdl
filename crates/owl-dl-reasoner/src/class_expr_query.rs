@@ -518,8 +518,9 @@ pub fn class_expression_instances<A: ForIRI>(
             fast_path,
             flags,
             // #543: a universal role voids it as a dropped axiom does; so does a
-            // data key that may need a case split (#589).
-            internal.dropped.is_empty() && !uro && !dcs,
+            // data key that may need a case split (#589), and an out-of-profile use of
+            // a non-simple role (#692).
+            internal.dropped.is_empty() && !uro && !dcs && internal.nonsimple_out_of_profile == 0,
             crate::query_inconsistency_guard_enabled(),
         ),
         consistency_undetermined: flags.consistency_undetermined,

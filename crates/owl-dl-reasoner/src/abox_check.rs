@@ -710,6 +710,7 @@ mod tests {
             builtin: Vec::new(),
             builtin_licenses: Vec::new(),
             universal_role_folds: 0,
+            nonsimple_out_of_profile: 0,
             dkey_split_risk_keys: 0,
             collapsed_operands: owl_dl_core::CollapsedOperands::default(),
             capacity_folds: Vec::new(),

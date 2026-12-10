@@ -3206,6 +3206,12 @@ pub fn convert_ontology<A: ForIRI>(
             out.axioms.push(Axiom::SubClassOf { sub, sup });
         }
     }
+    // #692: count the restrictions on non-simple roles (outside OWL 2 DL) into
+    // `nonsimple_out_of_profile`, and with `RUSTDL_NONSIMPLE_DROP=1` drop them, recorded in
+    // `dropped`, before any pass derives from `Functional` or a cardinality.
+    if !conversion_cut() {
+        crate::nonsimple::flag_out_of_profile_uses(&mut out, crate::nonsimple::drop_enabled());
+    }
     // Split a union on the LHS of a subclass axiom into one axiom per disjunct
     // — `(D₁ ⊔ … ⊔ Dₙ) ⊑ C ≡ ⋀ Dᵢ ⊑ C` (sound equivalence). Runs first so
     // both the EL saturator (which drops union-LHS) and the disjunction-

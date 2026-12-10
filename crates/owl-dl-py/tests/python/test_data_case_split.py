@@ -122,9 +122,9 @@ def test_prepared_justify_warns(tmp_path):
 def test_conversion_notes_carry_the_flag(tmp_path):
     """The wrappers' fallback (`_conversion_notes`) and the native's record agree."""
     path = _write(tmp_path, "notes.ofn", POSITIVE)
-    dropped, uro, uro_for_roles, dcs = rustdl._conversion_notes(path)
+    dropped, uro, uro_for_roles, dcs, oop = rustdl._conversion_notes(path)
     assert dropped == () and uro is False and uro_for_roles is False
-    assert dcs is True
+    assert dcs is True and oop == 0
 
 
 def test_the_flag_is_public_like_universal_role_ordinary(tmp_path):

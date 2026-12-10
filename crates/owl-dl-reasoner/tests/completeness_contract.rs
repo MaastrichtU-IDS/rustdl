@@ -152,7 +152,7 @@ fn each_condition_alone_voids_the_guarantee() {
     );
 
     type Flip = fn(&mut ClassificationStats);
-    let rows: [(&str, Flip); 14] = [
+    let rows: [(&str, Flip); 15] = [
         ("fragment Horn (#124)", |s| {
             s.fragment = FragmentClassification::Horn;
         }),
@@ -199,8 +199,11 @@ fn each_condition_alone_voids_the_guarantee() {
         ("complex_disjoint_unverified (#613)", |s| {
             s.complex_disjoint_unverified = 1;
         }),
+        ("nonsimple_out_of_profile (#692)", |s| {
+            s.nonsimple_out_of_profile = 1;
+        }),
     ];
-    // Thirteen conditions; the fragment condition has two failing values. Keep the
+    // Fourteen conditions; the fragment condition has two failing values. Keep the
     // rows in step with the predicate and the ledger.
 
     for (name, flip) in rows {

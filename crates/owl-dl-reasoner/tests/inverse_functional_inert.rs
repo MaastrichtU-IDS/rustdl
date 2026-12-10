@@ -114,13 +114,18 @@ fn two_subroles_into_one_filler_entails_nothing_extra() {
     expect("subrole-merge.ofn", &[("A", "B"), ("C", "D")]);
 }
 
-/// Inverse-functional + functional + transitive on one role along a chain, i.e. all
-/// three role characteristics the gate admits interacting at once.
+/// Inverse-functional + functional + transitive on one role along a chain. This is
+/// outside OWL 2 DL (a functional property must be simple, #692), and since #705 the
+/// gate no longer admits it: the saturator skips the merge there, and the merges ARE
+/// needed. `a r b ∈ B`, `b r c ∈ C`; transitivity gives `a r c`, functionality `b = c`
+/// (so `b r b`), and inverse-functionality on `b`'s predecessors `a` and `b` gives
+/// `a = b`: `A ⊑ B` and `A ⊑ C`. The 2026-08-18 expectation (no `A ⊑ B`, Konclude's) was
+/// a miss on this out-of-profile input; the closure below is derived by hand.
 #[test]
-fn inverse_functional_with_functional_and_transitive_entails_nothing_extra() {
+fn inverse_functional_with_functional_and_transitive_merges_the_chain() {
     expect(
         "func-transitive-chain.ofn",
-        &[("A", "E"), ("B", "E"), ("C", "D")],
+        &[("A", "B"), ("A", "C"), ("B", "E"), ("C", "D")],
     );
 }
 
@@ -129,10 +134,12 @@ fn inverse_functional_with_functional_and_transitive_entails_nothing_extra() {
 /// saturator's. This is the check that makes the others mean what they claim.
 #[test]
 fn the_fixtures_are_actually_on_the_saturator_fast_path() {
-    for f in [
-        "shared-filler.ofn",
-        "subrole-merge.ofn",
-        "func-transitive-chain.ofn",
+    for (f, fast) in [
+        ("shared-filler.ofn", true),
+        ("subrole-merge.ofn", true),
+        // #692 / #705: functional on a transitive role is out of profile; the gate
+        // sends it past the saturator, which skips the merge it needs.
+        ("func-transitive-chain.ofn", false),
     ] {
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/inverse_functional")
@@ -147,9 +154,10 @@ fn the_fixtures_are_actually_on_the_saturator_fast_path() {
         )
         .expect("parse fixture");
         let h = classify(&onto).expect("classify fixture");
-        assert!(
+        assert_eq!(
             h.stats().pure_el_mode,
-            "{f} must take the saturation fast path — if it falls to the hybrid path these \
+            fast,
+            "{f} must take the saturation fast path iff in profile — if it falls to the hybrid path these \
              tests no longer exercise the gate/saturator gap they exist for"
         );
     }

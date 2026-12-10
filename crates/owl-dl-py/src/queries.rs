@@ -30,6 +30,7 @@ pub(crate) fn is_consistent(path: &str) -> PyResult<(bool, bool, bool, usize, us
             stats.universal_role_ordinary,
             stats.universal_role_ordinary,
             stats.data_case_split_risk,
+            stats.nonsimple_out_of_profile,
         ));
     }
     Ok((
@@ -66,6 +67,7 @@ pub(crate) fn is_class_satisfiable(
             stats.universal_role_ordinary,
             stats.universal_role_ordinary,
             stats.data_case_split_risk,
+            stats.nonsimple_out_of_profile,
         ));
     }
     Ok((
@@ -103,6 +105,7 @@ pub(crate) fn is_subclass_of(
             stats.universal_role_ordinary,
             stats.universal_role_ordinary,
             stats.data_case_split_risk,
+            stats.nonsimple_out_of_profile,
         ));
     }
     Ok((
@@ -430,16 +433,15 @@ pub(crate) fn data_case_split_risk(path: &str) -> PyResult<bool> {
         .map_err(reason_error_to_py)
 }
 
-/// #597 / #589: `(dropped, universal_role_ordinary,
-/// universal_role_ordinary_for_roles, data_case_split_risk)` for the ontology at
+/// #597 / #589 / #692: `(dropped, universal_role_ordinary,
+/// universal_role_ordinary_for_roles, data_case_split_risk, nonsimple_out_of_profile)`
+/// for the ontology at
 /// `path`, from one parse and one conversion. The Python wrappers take these from
 /// the query's own native instead (`_take_conversion_notes`); this is their
 /// fallback, should a native not record them.
 #[pyfunction]
 #[allow(clippy::type_complexity)]
-pub(crate) fn conversion_notes(
-    path: &str,
-) -> PyResult<(std::collections::BTreeMap<String, u64>, bool, bool, bool)> {
+pub(crate) fn conversion_notes(path: &str) -> PyResult<load::ConversionNotes> {
     let o = load::load_path(path)?;
     owl_dl_reasoner::conversion_flags(&o)
         .map(|f| {
@@ -448,6 +450,7 @@ pub(crate) fn conversion_notes(
                 f.universal_role_ordinary,
                 f.universal_role_ordinary_for_roles,
                 f.data_case_split_risk,
+                f.nonsimple_out_of_profile,
             )
         })
         .map_err(reason_error_to_py)

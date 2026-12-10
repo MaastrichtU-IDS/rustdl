@@ -1486,27 +1486,29 @@ fn enqueue_concept_types(
     pool: &owl_dl_core::ir::ConceptPool,
     queue: &mut VecDeque<(IndividualId, ClassId)>,
 ) {
-    match pool.get(cid) {
-        ConceptExpr::Atomic(c) => {
-            queue.push_back((ind, *c));
-        }
-        ConceptExpr::And(parts) => {
-            for &p in parts.iter() {
-                enqueue_concept_types(ind, p, pool, queue);
+    owl_dl_core::nesting::deep(|| {
+        match pool.get(cid) {
+            ConceptExpr::Atomic(c) => {
+                queue.push_back((ind, *c));
+            }
+            ConceptExpr::And(parts) => {
+                for &p in parts.iter() {
+                    enqueue_concept_types(ind, p, pool, queue);
+                }
+            }
+            ConceptExpr::Top | ConceptExpr::Bot | ConceptExpr::Not(_) | ConceptExpr::Or(_) => {
+                // Not handled in named-only semantics
+            }
+            ConceptExpr::Some(_, _)
+            | ConceptExpr::All(_, _)
+            | ConceptExpr::Min(_, _, _)
+            | ConceptExpr::Max(_, _, _)
+            | ConceptExpr::Nominal(_)
+            | ConceptExpr::SelfRestriction(_) => {
+                // Not handled
             }
         }
-        ConceptExpr::Top | ConceptExpr::Bot | ConceptExpr::Not(_) | ConceptExpr::Or(_) => {
-            // Not handled in named-only semantics
-        }
-        ConceptExpr::Some(_, _)
-        | ConceptExpr::All(_, _)
-        | ConceptExpr::Min(_, _, _)
-        | ConceptExpr::Max(_, _, _)
-        | ConceptExpr::Nominal(_)
-        | ConceptExpr::SelfRestriction(_) => {
-            // Not handled
-        }
-    }
+    });
 }
 
 #[cfg(test)]

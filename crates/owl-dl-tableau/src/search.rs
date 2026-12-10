@@ -956,11 +956,11 @@ impl Frame {
 /// atomic-class triggers, no existentials, no merging. Used by the
 /// score-0 case in `reorder_disjuncts`.
 fn is_leaf_compound(pool: &ConceptPool, c: ConceptId) -> bool {
-    match pool.get(c) {
+    owl_dl_core::nesting::deep(|| match pool.get(c) {
         ConceptExpr::Not(_) => true,
         ConceptExpr::And(args) => args.iter().all(|&a| is_leaf_compound(pool, a)),
         _ => false,
-    }
+    })
 }
 
 /// Most `R`-successors a node may have for a `∀R.C` disjunct to be tried first

@@ -22,12 +22,14 @@ fn render(ax: &Component<RcStr>) -> String {
 #[pyfunction]
 pub(crate) fn render_manchester(path: &str) -> PyResult<Vec<String>> {
     let onto = load::load_path(path)?;
-    Ok(onto
-        .iter()
-        .map(|ac| &ac.component)
-        .filter(|c| is_logical_axiom(c))
-        .map(render)
-        .collect())
+    // #699: rendering recurses through each axiom.
+    Ok(onto.on_stack(|| {
+        onto.iter()
+            .map(|ac| &ac.component)
+            .filter(|c| is_logical_axiom(c))
+            .map(render)
+            .collect()
+    }))
 }
 
 fn is_logical_axiom(c: &Component<RcStr>) -> bool {
@@ -124,9 +126,12 @@ pub(crate) fn justify<'py>(
 ) -> PyResult<Bound<'py, PyDict>> {
     let onto = load::load_path_noted(path)?;
     let q = owl_dl_reasoner::justify::parse_query(&query).map_err(PyValueError::new_err)?;
-    let outcome = owl_dl_reasoner::justify::find_one_justification_reporting(&onto, &q)
-        .map_err(reason_error_to_py)?;
-    outcome_dict(py, &outcome, None)
+    // #699: the outcome holds, renders and drops the input's axioms.
+    onto.on_stack(|| {
+        let outcome = owl_dl_reasoner::justify::find_one_justification_reporting(&onto, &q)
+            .map_err(reason_error_to_py)?;
+        outcome_dict(py, &outcome, None)
+    })
 }
 
 /// Up to `max` justifications as [`outcome_dict`] (#625).
@@ -141,9 +146,12 @@ pub(crate) fn justify_all<'py>(
 ) -> PyResult<Bound<'py, PyDict>> {
     let onto = load::load_path_noted(path)?;
     let q = owl_dl_reasoner::justify::parse_query(&query).map_err(PyValueError::new_err)?;
-    let outcome = owl_dl_reasoner::justify::find_all_justifications_reporting(&onto, &q, max)
-        .map_err(reason_error_to_py)?;
-    outcome_dict(py, &outcome, Some(max))
+    // #699: the outcome holds, renders and drops the input's axioms.
+    onto.on_stack(|| {
+        let outcome = owl_dl_reasoner::justify::find_all_justifications_reporting(&onto, &q, max)
+            .map_err(reason_error_to_py)?;
+        outcome_dict(py, &outcome, Some(max))
+    })
 }
 
 /// Root/derived unsatisfiability partition:
@@ -192,18 +200,21 @@ pub(crate) fn repair(
 ) -> PyResult<(Vec<Vec<String>>, bool, bool, bool)> {
     let onto = load::load_path_noted(path)?;
     let q = owl_dl_reasoner::justify::parse_query(&query).map_err(PyValueError::new_err)?;
-    let r = owl_dl_reasoner::find_repairs(&onto, &q, max).map_err(reason_error_to_py)?;
-    let repairs = r
-        .repairs
-        .into_iter()
-        .map(|rep| rep.remove.iter().map(render).collect())
-        .collect();
-    Ok((
-        repairs,
-        r.incomplete,
-        r.relies_on_trusted_consistency,
-        r.depth_capped,
-    ))
+    // #699: the repairs hold, render and drop the input's axioms.
+    onto.on_stack(|| {
+        let r = owl_dl_reasoner::find_repairs(&onto, &q, max).map_err(reason_error_to_py)?;
+        let repairs = r
+            .repairs
+            .into_iter()
+            .map(|rep| rep.remove.iter().map(render).collect())
+            .collect();
+        Ok((
+            repairs,
+            r.incomplete,
+            r.relies_on_trusted_consistency,
+            r.depth_capped,
+        ))
+    })
 }
 
 /// A loaded ontology with the per-ontology justification state precomputed once
@@ -264,11 +275,15 @@ impl PyPreparedOntology {
         query: Vec<String>,
     ) -> PyResult<Bound<'py, PyDict>> {
         let q = owl_dl_reasoner::justify::parse_query(&query).map_err(PyValueError::new_err)?;
-        let outcome = self
-            .inner
-            .find_one_reporting(&q)
-            .map_err(reason_error_to_py)?;
-        outcome_dict(py, &outcome, None)
+        // #699: the outcome holds, renders and drops the input's axioms.
+        let depth = self.inner.nesting_depth();
+        owl_dl_core::nesting::with_stack_for_depth(depth, || {
+            let outcome = self
+                .inner
+                .find_one_reporting(&q)
+                .map_err(reason_error_to_py)?;
+            outcome_dict(py, &outcome, None)
+        })
     }
 
     /// Up to `max` justifications as the module `justify_all`'s dict (#625); wrapped by
@@ -282,11 +297,15 @@ impl PyPreparedOntology {
         max: usize,
     ) -> PyResult<Bound<'py, PyDict>> {
         let q = owl_dl_reasoner::justify::parse_query(&query).map_err(PyValueError::new_err)?;
-        let outcome = self
-            .inner
-            .find_all_reporting(&q, max)
-            .map_err(reason_error_to_py)?;
-        outcome_dict(py, &outcome, Some(max))
+        // #699: the outcome holds, renders and drops the input's axioms.
+        let depth = self.inner.nesting_depth();
+        owl_dl_core::nesting::with_stack_for_depth(depth, || {
+            let outcome = self
+                .inner
+                .find_all_reporting(&q, max)
+                .map_err(reason_error_to_py)?;
+            outcome_dict(py, &outcome, Some(max))
+        })
     }
 }
 

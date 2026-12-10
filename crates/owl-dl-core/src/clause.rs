@@ -703,78 +703,80 @@ impl Clausifier {
     /// cardinality/nominal — deferred) or the cross-product exceeds
     /// [`ANTECEDENT_DNF_CAP`] (deferred rather than blow up).
     fn encode_antecedent(&mut self, c: ConceptId, var: Var) -> Option<Vec<Vec<Atom>>> {
-        // Atomic / nominal antecedent atom: a single one-literal body.
-        if let Some(cls) = self.class_id_of(c) {
-            return Some(vec![vec![Atom::Class(cls, var)]]);
-        }
-        match self.pool.get(c) {
-            // `⊤`: a single empty-conjunction alternative.
-            ConceptExpr::Top => Some(vec![Vec::new()]),
-            // `Atomic`/`Nominal` handled by the early return above.
-            ConceptExpr::And(parts) => {
-                // Cross-product: each conjunct contributes alternatives;
-                // the And's alternatives are all combinations.
-                let parts: Vec<ConceptId> = parts.to_vec();
-                let mut acc: Vec<Vec<Atom>> = vec![Vec::new()];
-                for p in parts {
-                    let child = self.encode_antecedent(p, var)?;
-                    let mut next = Vec::with_capacity(acc.len() * child.len());
-                    for a in &acc {
-                        for b in &child {
-                            let mut combined = a.clone();
-                            combined.extend_from_slice(b);
-                            next.push(combined);
+        crate::nesting::deep(|| {
+            // Atomic / nominal antecedent atom: a single one-literal body.
+            if let Some(cls) = self.class_id_of(c) {
+                return Some(vec![vec![Atom::Class(cls, var)]]);
+            }
+            match self.pool.get(c) {
+                // `⊤`: a single empty-conjunction alternative.
+                ConceptExpr::Top => Some(vec![Vec::new()]),
+                // `Atomic`/`Nominal` handled by the early return above.
+                ConceptExpr::And(parts) => {
+                    // Cross-product: each conjunct contributes alternatives;
+                    // the And's alternatives are all combinations.
+                    let parts: Vec<ConceptId> = parts.to_vec();
+                    let mut acc: Vec<Vec<Atom>> = vec![Vec::new()];
+                    for p in parts {
+                        let child = self.encode_antecedent(p, var)?;
+                        let mut next = Vec::with_capacity(acc.len() * child.len());
+                        for a in &acc {
+                            for b in &child {
+                                let mut combined = a.clone();
+                                combined.extend_from_slice(b);
+                                next.push(combined);
+                            }
+                        }
+                        if next.len() > ANTECEDENT_DNF_CAP {
+                            return None;
+                        }
+                        acc = next;
+                    }
+                    Some(acc)
+                }
+                ConceptExpr::Or(parts) => {
+                    // Union: each disjunct's alternatives, concatenated.
+                    let parts: Vec<ConceptId> = parts.to_vec();
+                    let mut out = Vec::new();
+                    for p in parts {
+                        out.extend(self.encode_antecedent(p, var)?);
+                        if out.len() > ANTECEDENT_DNF_CAP {
+                            return None;
                         }
                     }
-                    if next.len() > ANTECEDENT_DNF_CAP {
-                        return None;
+                    Some(out)
+                }
+                ConceptExpr::Some(role, inner) => {
+                    // ∃role.inner in the antecedent → role(var, y) plus
+                    // inner's body atoms at the fresh successor y. One
+                    // fresh `y` for this occurrence, shared across the
+                    // occurrence's alternatives (each alternative becomes
+                    // a *separate* clause, so a shared id is clause-local
+                    // and sound). The H1b-gap shape, now also distributed.
+                    let (role, inner) = (self.canon_role(*role), *inner);
+                    let y = self.fresh_var();
+                    let inner_alts = self.encode_antecedent(inner, y)?;
+                    let mut out = Vec::with_capacity(inner_alts.len());
+                    for alt in inner_alts {
+                        let mut body = vec![Atom::Role(role, var, y)];
+                        body.extend(alt);
+                        out.push(body);
                     }
-                    acc = next;
+                    Some(out)
                 }
-                Some(acc)
+                // Antecedent `∀`/`Not`/cardinality: deferred to later
+                // phases (H3 ∀-in-body / cardinality). `Atomic`/`Nominal`
+                // are handled by the early return above.
+                ConceptExpr::All(_, _)
+                | ConceptExpr::Not(_)
+                | ConceptExpr::Bot
+                | ConceptExpr::Min(_, _, _)
+                | ConceptExpr::Max(_, _, _)
+                | ConceptExpr::Atomic(_)
+                | ConceptExpr::Nominal(_)
+                | ConceptExpr::SelfRestriction(_) => None,
             }
-            ConceptExpr::Or(parts) => {
-                // Union: each disjunct's alternatives, concatenated.
-                let parts: Vec<ConceptId> = parts.to_vec();
-                let mut out = Vec::new();
-                for p in parts {
-                    out.extend(self.encode_antecedent(p, var)?);
-                    if out.len() > ANTECEDENT_DNF_CAP {
-                        return None;
-                    }
-                }
-                Some(out)
-            }
-            ConceptExpr::Some(role, inner) => {
-                // ∃role.inner in the antecedent → role(var, y) plus
-                // inner's body atoms at the fresh successor y. One
-                // fresh `y` for this occurrence, shared across the
-                // occurrence's alternatives (each alternative becomes
-                // a *separate* clause, so a shared id is clause-local
-                // and sound). The H1b-gap shape, now also distributed.
-                let (role, inner) = (self.canon_role(*role), *inner);
-                let y = self.fresh_var();
-                let inner_alts = self.encode_antecedent(inner, y)?;
-                let mut out = Vec::with_capacity(inner_alts.len());
-                for alt in inner_alts {
-                    let mut body = vec![Atom::Role(role, var, y)];
-                    body.extend(alt);
-                    out.push(body);
-                }
-                Some(out)
-            }
-            // Antecedent `∀`/`Not`/cardinality: deferred to later
-            // phases (H3 ∀-in-body / cardinality). `Atomic`/`Nominal`
-            // are handled by the early return above.
-            ConceptExpr::All(_, _)
-            | ConceptExpr::Not(_)
-            | ConceptExpr::Bot
-            | ConceptExpr::Min(_, _, _)
-            | ConceptExpr::Max(_, _, _)
-            | ConceptExpr::Atomic(_)
-            | ConceptExpr::Nominal(_)
-            | ConceptExpr::SelfRestriction(_) => None,
-        }
+        })
     }
 
     /// Clausify `body → sup(var)` (the consequent side). Renamed
@@ -788,173 +790,175 @@ impl Clausifier {
     /// heads into multiple clauses, encodes `Or` as a disjunctive
     /// head, names nested compounds.
     fn emit_head(&mut self, body: Vec<Atom>, head_concept: ConceptId, var: Var) {
-        match self.pool.get(head_concept) {
-            ConceptExpr::Top => { /* trivially true; no clause */ }
-            ConceptExpr::Bot => {
-                // body → ⊥
-                self.clauses.push(DlClause {
-                    body,
-                    head: Vec::new(),
-                });
-            }
-            ConceptExpr::Atomic(_) | ConceptExpr::Nominal(_) => {
-                let cls = self.class_id_of(head_concept).expect("atomic/nominal");
-                self.clauses.push(DlClause {
-                    body,
-                    head: vec![Atom::Class(cls, var)],
-                });
-            }
-            ConceptExpr::And(parts) => {
-                // body → (P1 ⊓ … ⊓ Pn): one clause per conjunct.
-                // Copy out (the owned pool means the scrutinee borrow
-                // would otherwise block the `&mut self` recursion).
-                let parts: Vec<ConceptId> = parts.to_vec();
-                for p in parts {
-                    self.emit_head(body.clone(), p, var);
-                }
-            }
-            ConceptExpr::Or(parts) => {
-                // body → (D1 ∨ … ∨ Dn): a single disjunctive-head
-                // clause. Each disjunct must map to a single head
-                // atom; compound disjuncts get a structural name.
-                let parts: Vec<ConceptId> = parts.to_vec();
-                let mut head: Vec<Atom> = Vec::with_capacity(parts.len());
-                for p in parts {
-                    if let Some(atom) = self.head_atom_for(p, var) {
-                        head.push(atom);
-                    } else {
-                        self.defer("head-or-disjunct");
-                        return;
-                    }
-                }
-                self.clauses.push(DlClause { body, head });
-            }
-            ConceptExpr::Some(role, inner) => {
-                // body → ∃role.inner(var). Name `inner` if compound.
-                let (role, inner) = (self.canon_role(*role), *inner);
-                if let Some(cls) = self.atomic_name_of(inner) {
+        crate::nesting::deep(|| {
+            match self.pool.get(head_concept) {
+                ConceptExpr::Top => { /* trivially true; no clause */ }
+                ConceptExpr::Bot => {
+                    // body → ⊥
                     self.clauses.push(DlClause {
                         body,
-                        head: vec![Atom::Exists(role, cls, var)],
-                    });
-                } else {
-                    self.defer("head-exists-inner");
-                }
-            }
-            ConceptExpr::All(role, inner) => {
-                // body ∧ role(var, y) → inner(y).
-                let (role, inner) = (self.canon_role(*role), *inner);
-                let y = self.fresh_var();
-                let mut b = body;
-                b.push(Atom::Role(role, var, y));
-                self.emit_head(b, inner, y);
-            }
-            ConceptExpr::Not(inner) => {
-                // body → ¬C  ≡  body ∧ C → ⊥. Only handled when
-                // `C` is atomic (the common disjointness shape) or is
-                // `∃R.Self`; a nested negation under NNF shouldn't occur.
-                if let Some(a) = self.class_id_of(*inner) {
-                    let mut b = body;
-                    b.push(Atom::Class(a, var));
-                    self.clauses.push(DlClause {
-                        body: b,
                         head: Vec::new(),
                     });
-                } else if let ConceptExpr::SelfRestriction(role) = *self.pool.get(*inner) {
-                    // `body → ¬∃R.Self`  ≡  `body ∧ R(var,var) → ⊥`: a node
-                    // satisfying `body` must carry no `R`-self-loop (#90).
-                    //
-                    // This arm was MISSING, and its absence deferred the whole
-                    // clause — so the axiom left the wedge theory entirely.
-                    // `head_atom_for` already had the disjunct-position
-                    // equivalent, which is why `∀p.(¬∃r.Self ⊔ ¬Z)` clausified
-                    // completely while the SINGLE-LITERAL `∀p.¬∃r.Self` did not:
-                    // an `Or` routes per-disjunct through `head_atom_for`, a
-                    // single literal comes here.
-                    //
-                    // Appended to the ENCLOSING body rather than named with a
-                    // fresh `Q`, exactly as the atomic case above does. That is
-                    // the #78 lesson: `body` already carries `Class(C,X)` (and
-                    // `Role(p,X,y)` under a `∀`), so the clause is anchored by
-                    // construction and the matcher can bind `var`. A separately
-                    // emitted `Q ∧ R(var,var) → ⊥` on a successor variable is
-                    // precisely the unanchored shape #78 had to fix.
-                    let role = self.canon_role(role);
-                    let mut b = body;
-                    b.push(Atom::Role(role, var, var));
+                }
+                ConceptExpr::Atomic(_) | ConceptExpr::Nominal(_) => {
+                    let cls = self.class_id_of(head_concept).expect("atomic/nominal");
                     self.clauses.push(DlClause {
-                        body: b,
-                        head: Vec::new(),
+                        body,
+                        head: vec![Atom::Class(cls, var)],
                     });
-                } else {
-                    self.defer("head-not-nonatomic");
                 }
-            }
-            // Head cardinality (HF1): `body → ≥n R.C` / `≤n R.C`.
-            // `≥0` is trivially true; otherwise emit the constraint
-            // atom (the engine's generation/merge rules are HF3 — until
-            // then an unprocessed atom only weakens the theory, so
-            // `Unsat` stays sound). `ExactCardinality` arrives already
-            // split into `Min ⊓ Max` by conversion, handled via `And`.
-            ConceptExpr::Min(n, role, inner) => {
-                let (n, role, inner) = (*n, self.canon_role(*role), *inner);
-                if n == 0 {
-                    return; // ≥0: trivially satisfied.
-                }
-                let qual = self.cardinality_qualifier(inner);
-                // DKey (datatype) filler: don't emit the wedge cardinality
-                // head — the main tableau counts it via `card_sat`. See
-                // `dkey_classes`. Sound (refute-only): drops a constraint.
-                if matches!(qual, Some(c) if self.dkey_classes.contains(&c)) {
-                    return;
-                }
-                self.clauses.push(DlClause {
-                    body,
-                    head: vec![Atom::AtLeast(role, qual, n, var)],
-                });
-            }
-            ConceptExpr::Max(n, role, inner) => {
-                let (n, role, inner) = (*n, self.canon_role(*role), *inner);
-                let qual = match self.max_qualifier(inner) {
-                    MaxQualifier::Named(qual) => qual,
-                    MaxQualifier::Vacuous => return, // `≤n R.⊥` = ⊤.
-                    MaxQualifier::NotHorn(inner) => {
-                        // #554: `C ⊑ Q` has no Horn body here, so state it only
-                        // where the bound is: every `R`-neighbour `y` of a node
-                        // satisfying `body` gets `nnf(¬C)(y) ∨ Q(y)` (the
-                        // hypertableau choose rule). `≤n R.Q ⊓ ∀R.(¬C ⊔ Q)` entails
-                        // `≤n R.C`, and with `Q := C` it is entailed by it.
-                        let q = self.fresh_class();
-                        let y = self.fresh_var();
-                        let mut b = body.clone();
-                        b.push(Atom::Role(role, var, y));
-                        if !self.emit_choose(b, inner, q, y) {
-                            return; // deferred: the whole `≤n` stays out.
-                        }
-                        Some(q)
+                ConceptExpr::And(parts) => {
+                    // body → (P1 ⊓ … ⊓ Pn): one clause per conjunct.
+                    // Copy out (the owned pool means the scrutinee borrow
+                    // would otherwise block the `&mut self` recursion).
+                    let parts: Vec<ConceptId> = parts.to_vec();
+                    for p in parts {
+                        self.emit_head(body.clone(), p, var);
                     }
-                };
-                // DKey filler — see the `Min` arm. Only an atomic qualifier can be a
-                // DKey class: conversion lowers every data filler to one atomic DKey
-                // class (or `⊤`), never a compound, so a fresh `Q` is never DKey.
-                if matches!(qual, Some(c) if self.dkey_classes.contains(&c)) {
-                    return;
                 }
-                self.clauses.push(DlClause {
-                    body,
-                    head: vec![Atom::AtMost(role, qual, n, var)],
-                });
+                ConceptExpr::Or(parts) => {
+                    // body → (D1 ∨ … ∨ Dn): a single disjunctive-head
+                    // clause. Each disjunct must map to a single head
+                    // atom; compound disjuncts get a structural name.
+                    let parts: Vec<ConceptId> = parts.to_vec();
+                    let mut head: Vec<Atom> = Vec::with_capacity(parts.len());
+                    for p in parts {
+                        if let Some(atom) = self.head_atom_for(p, var) {
+                            head.push(atom);
+                        } else {
+                            self.defer("head-or-disjunct");
+                            return;
+                        }
+                    }
+                    self.clauses.push(DlClause { body, head });
+                }
+                ConceptExpr::Some(role, inner) => {
+                    // body → ∃role.inner(var). Name `inner` if compound.
+                    let (role, inner) = (self.canon_role(*role), *inner);
+                    if let Some(cls) = self.atomic_name_of(inner) {
+                        self.clauses.push(DlClause {
+                            body,
+                            head: vec![Atom::Exists(role, cls, var)],
+                        });
+                    } else {
+                        self.defer("head-exists-inner");
+                    }
+                }
+                ConceptExpr::All(role, inner) => {
+                    // body ∧ role(var, y) → inner(y).
+                    let (role, inner) = (self.canon_role(*role), *inner);
+                    let y = self.fresh_var();
+                    let mut b = body;
+                    b.push(Atom::Role(role, var, y));
+                    self.emit_head(b, inner, y);
+                }
+                ConceptExpr::Not(inner) => {
+                    // body → ¬C  ≡  body ∧ C → ⊥. Only handled when
+                    // `C` is atomic (the common disjointness shape) or is
+                    // `∃R.Self`; a nested negation under NNF shouldn't occur.
+                    if let Some(a) = self.class_id_of(*inner) {
+                        let mut b = body;
+                        b.push(Atom::Class(a, var));
+                        self.clauses.push(DlClause {
+                            body: b,
+                            head: Vec::new(),
+                        });
+                    } else if let ConceptExpr::SelfRestriction(role) = *self.pool.get(*inner) {
+                        // `body → ¬∃R.Self`  ≡  `body ∧ R(var,var) → ⊥`: a node
+                        // satisfying `body` must carry no `R`-self-loop (#90).
+                        //
+                        // This arm was MISSING, and its absence deferred the whole
+                        // clause — so the axiom left the wedge theory entirely.
+                        // `head_atom_for` already had the disjunct-position
+                        // equivalent, which is why `∀p.(¬∃r.Self ⊔ ¬Z)` clausified
+                        // completely while the SINGLE-LITERAL `∀p.¬∃r.Self` did not:
+                        // an `Or` routes per-disjunct through `head_atom_for`, a
+                        // single literal comes here.
+                        //
+                        // Appended to the ENCLOSING body rather than named with a
+                        // fresh `Q`, exactly as the atomic case above does. That is
+                        // the #78 lesson: `body` already carries `Class(C,X)` (and
+                        // `Role(p,X,y)` under a `∀`), so the clause is anchored by
+                        // construction and the matcher can bind `var`. A separately
+                        // emitted `Q ∧ R(var,var) → ⊥` on a successor variable is
+                        // precisely the unanchored shape #78 had to fix.
+                        let role = self.canon_role(role);
+                        let mut b = body;
+                        b.push(Atom::Role(role, var, var));
+                        self.clauses.push(DlClause {
+                            body: b,
+                            head: Vec::new(),
+                        });
+                    } else {
+                        self.defer("head-not-nonatomic");
+                    }
+                }
+                // Head cardinality (HF1): `body → ≥n R.C` / `≤n R.C`.
+                // `≥0` is trivially true; otherwise emit the constraint
+                // atom (the engine's generation/merge rules are HF3 — until
+                // then an unprocessed atom only weakens the theory, so
+                // `Unsat` stays sound). `ExactCardinality` arrives already
+                // split into `Min ⊓ Max` by conversion, handled via `And`.
+                ConceptExpr::Min(n, role, inner) => {
+                    let (n, role, inner) = (*n, self.canon_role(*role), *inner);
+                    if n == 0 {
+                        return; // ≥0: trivially satisfied.
+                    }
+                    let qual = self.cardinality_qualifier(inner);
+                    // DKey (datatype) filler: don't emit the wedge cardinality
+                    // head — the main tableau counts it via `card_sat`. See
+                    // `dkey_classes`. Sound (refute-only): drops a constraint.
+                    if matches!(qual, Some(c) if self.dkey_classes.contains(&c)) {
+                        return;
+                    }
+                    self.clauses.push(DlClause {
+                        body,
+                        head: vec![Atom::AtLeast(role, qual, n, var)],
+                    });
+                }
+                ConceptExpr::Max(n, role, inner) => {
+                    let (n, role, inner) = (*n, self.canon_role(*role), *inner);
+                    let qual = match self.max_qualifier(inner) {
+                        MaxQualifier::Named(qual) => qual,
+                        MaxQualifier::Vacuous => return, // `≤n R.⊥` = ⊤.
+                        MaxQualifier::NotHorn(inner) => {
+                            // #554: `C ⊑ Q` has no Horn body here, so state it only
+                            // where the bound is: every `R`-neighbour `y` of a node
+                            // satisfying `body` gets `nnf(¬C)(y) ∨ Q(y)` (the
+                            // hypertableau choose rule). `≤n R.Q ⊓ ∀R.(¬C ⊔ Q)` entails
+                            // `≤n R.C`, and with `Q := C` it is entailed by it.
+                            let q = self.fresh_class();
+                            let y = self.fresh_var();
+                            let mut b = body.clone();
+                            b.push(Atom::Role(role, var, y));
+                            if !self.emit_choose(b, inner, q, y) {
+                                return; // deferred: the whole `≤n` stays out.
+                            }
+                            Some(q)
+                        }
+                    };
+                    // DKey filler — see the `Min` arm. Only an atomic qualifier can be a
+                    // DKey class: conversion lowers every data filler to one atomic DKey
+                    // class (or `⊤`), never a compound, so a fresh `Q` is never DKey.
+                    if matches!(qual, Some(c) if self.dkey_classes.contains(&c)) {
+                        return;
+                    }
+                    self.clauses.push(DlClause {
+                        body,
+                        head: vec![Atom::AtMost(role, qual, n, var)],
+                    });
+                }
+                // `body → ∃R.Self`: assert the self-loop `R(x,x)`. The
+                // engine's self-edge handling is HF3.
+                ConceptExpr::SelfRestriction(role) => {
+                    let role = self.canon_role(*role);
+                    self.clauses.push(DlClause {
+                        body,
+                        head: vec![Atom::Role(role, var, var)],
+                    });
+                }
             }
-            // `body → ∃R.Self`: assert the self-loop `R(x,x)`. The
-            // engine's self-edge handling is HF3.
-            ConceptExpr::SelfRestriction(role) => {
-                let role = self.canon_role(*role);
-                self.clauses.push(DlClause {
-                    body,
-                    head: vec![Atom::Role(role, var, var)],
-                });
-            }
-        }
+        });
     }
 
     /// The qualifier class for a cardinality restriction's filler:
@@ -1445,125 +1449,127 @@ fn name_branches(
     memo: &mut HashMap<Vec<Atom>, ClassId>,
     named: &mut Vec<DlClause>,
 ) -> Option<Vec<Atom>> {
-    // Tree edges, discovered as `eval_order` does: an atom whose source is bound
-    // and whose target is not binds the target; one with both ends bound is a
-    // filter.
-    let mut parent: HashMap<Var, Var> = HashMap::new();
-    let mut bound: Vec<Var> = vec![root];
-    let mut placed = vec![false; atoms.len()];
-    loop {
-        let mut progressed = false;
-        for (i, a) in atoms.iter().enumerate() {
-            if let Atom::Role(_, u, v) = *a
-                && !placed[i]
-                && bound.contains(&u)
-            {
-                placed[i] = true;
-                progressed = true;
-                if !bound.contains(&v) {
-                    bound.push(v);
-                    parent.insert(v, u);
+    crate::nesting::deep(|| {
+        // Tree edges, discovered as `eval_order` does: an atom whose source is bound
+        // and whose target is not binds the target; one with both ends bound is a
+        // filter.
+        let mut parent: HashMap<Var, Var> = HashMap::new();
+        let mut bound: Vec<Var> = vec![root];
+        let mut placed = vec![false; atoms.len()];
+        loop {
+            let mut progressed = false;
+            for (i, a) in atoms.iter().enumerate() {
+                if let Atom::Role(_, u, v) = *a
+                    && !placed[i]
+                    && bound.contains(&u)
+                {
+                    placed[i] = true;
+                    progressed = true;
+                    if !bound.contains(&v) {
+                        bound.push(v);
+                        parent.insert(v, u);
+                    }
                 }
             }
-        }
-        if !progressed {
-            break;
-        }
-    }
-    if atoms
-        .iter()
-        .zip(&placed)
-        .any(|(a, p)| matches!(a, Atom::Role(..)) && !p)
-    {
-        return None; // disconnected from `root`
-    }
-    // The child of `root` whose subtree contains `v` (`None` for `root` itself).
-    let top = |v: Var| -> Option<Var> {
-        if v == root {
-            return None;
-        }
-        let mut w = v;
-        while let Some(&p) = parent.get(&w) {
-            if p == root {
-                return Some(w);
+            if !progressed {
+                break;
             }
-            w = p;
         }
-        // A variable no role atom binds (a class atom on an unbound variable):
-        // not a tree body.
-        Some(Var::MAX)
-    };
-    let mut root_atoms: Vec<Atom> = Vec::new();
-    let mut groups: Vec<(Var, Vec<Atom>)> = Vec::new();
-    for a in atoms {
-        let vars: Vec<Var> = match *a {
-            Atom::Class(_, v) => vec![v],
-            Atom::Role(_, u, v) => vec![u, v],
-            _ => return None,
-        };
-        let mut tops = vars.iter().filter_map(|&v| top(v));
-        let first = tops.next();
-        if tops.any(|t| Some(t) != first) {
-            return None; // spans two subtrees
-        }
-        match first {
-            None => root_atoms.push(*a),
-            Some(Var::MAX) => return None,
-            Some(t) => match groups.iter_mut().find(|(g, _)| *g == t) {
-                Some((_, g)) => g.push(*a),
-                None => groups.push((t, vec![*a])),
-            },
-        }
-    }
-    let mut any_named = false;
-    let mut result = root_atoms;
-    for (t, group) in groups {
-        let group_vars: Vec<Var> = group
+        if atoms
             .iter()
-            .flat_map(|a| match *a {
+            .zip(&placed)
+            .any(|(a, p)| matches!(a, Atom::Role(..)) && !p)
+        {
+            return None; // disconnected from `root`
+        }
+        // The child of `root` whose subtree contains `v` (`None` for `root` itself).
+        let top = |v: Var| -> Option<Var> {
+            if v == root {
+                return None;
+            }
+            let mut w = v;
+            while let Some(&p) = parent.get(&w) {
+                if p == root {
+                    return Some(w);
+                }
+                w = p;
+            }
+            // A variable no role atom binds (a class atom on an unbound variable):
+            // not a tree body.
+            Some(Var::MAX)
+        };
+        let mut root_atoms: Vec<Atom> = Vec::new();
+        let mut groups: Vec<(Var, Vec<Atom>)> = Vec::new();
+        for a in atoms {
+            let vars: Vec<Var> = match *a {
                 Atom::Class(_, v) => vec![v],
                 Atom::Role(_, u, v) => vec![u, v],
-                _ => vec![],
-            })
-            .collect();
-        if group_vars.iter().any(|v| keep.contains(v)) {
-            result.extend(group);
-            continue;
-        }
-        let mut sub = group;
-        if body_var_count_from(&sub, root) > MAX_BODY_VARS {
-            // Split one level down: below `t`, every atom must avoid `root`.
-            let (edge, inner): (Vec<Atom>, Vec<Atom>) = sub
-                .iter()
-                .partition(|a| matches!(a, Atom::Role(_, u, v) if *u == root && *v == t));
-            let inner_mentions_root = inner.iter().any(|a| match *a {
-                Atom::Class(_, v) => v == root,
-                Atom::Role(_, u, v) => u == root || v == root,
-                _ => false,
-            });
-            if edge.len() == 1
-                && !inner_mentions_root
-                && let Some(reduced) = name_branches(&inner, t, &[], c, memo, named)
-            {
-                sub = edge.into_iter().chain(reduced).collect();
+                _ => return None,
+            };
+            let mut tops = vars.iter().filter_map(|&v| top(v));
+            let first = tops.next();
+            if tops.any(|t| Some(t) != first) {
+                return None; // spans two subtrees
+            }
+            match first {
+                None => root_atoms.push(*a),
+                Some(Var::MAX) => return None,
+                Some(t) => match groups.iter_mut().find(|(g, _)| *g == t) {
+                    Some((_, g)) => g.push(*a),
+                    None => groups.push((t, vec![*a])),
+                },
             }
         }
-        let body = renumber(&sub, root);
-        let e = if let Some(&e) = memo.get(&body) {
-            e
-        } else {
-            let e = c.fresh_class();
-            memo.insert(body.clone(), e);
-            named.push(DlClause {
-                body,
-                head: vec![Atom::Class(e, X)],
-            });
-            e
-        };
-        result.push(Atom::Class(e, root));
-        any_named = true;
-    }
-    any_named.then_some(result)
+        let mut any_named = false;
+        let mut result = root_atoms;
+        for (t, group) in groups {
+            let group_vars: Vec<Var> = group
+                .iter()
+                .flat_map(|a| match *a {
+                    Atom::Class(_, v) => vec![v],
+                    Atom::Role(_, u, v) => vec![u, v],
+                    _ => vec![],
+                })
+                .collect();
+            if group_vars.iter().any(|v| keep.contains(v)) {
+                result.extend(group);
+                continue;
+            }
+            let mut sub = group;
+            if body_var_count_from(&sub, root) > MAX_BODY_VARS {
+                // Split one level down: below `t`, every atom must avoid `root`.
+                let (edge, inner): (Vec<Atom>, Vec<Atom>) = sub
+                    .iter()
+                    .partition(|a| matches!(a, Atom::Role(_, u, v) if *u == root && *v == t));
+                let inner_mentions_root = inner.iter().any(|a| match *a {
+                    Atom::Class(_, v) => v == root,
+                    Atom::Role(_, u, v) => u == root || v == root,
+                    _ => false,
+                });
+                if edge.len() == 1
+                    && !inner_mentions_root
+                    && let Some(reduced) = name_branches(&inner, t, &[], c, memo, named)
+                {
+                    sub = edge.into_iter().chain(reduced).collect();
+                }
+            }
+            let body = renumber(&sub, root);
+            let e = if let Some(&e) = memo.get(&body) {
+                e
+            } else {
+                let e = c.fresh_class();
+                memo.insert(body.clone(), e);
+                named.push(DlClause {
+                    body,
+                    head: vec![Atom::Class(e, X)],
+                });
+                e
+            };
+            result.push(Atom::Class(e, root));
+            any_named = true;
+        }
+        any_named.then_some(result)
+    })
 }
 
 /// [`distinct_vars`] over `atoms`' role atoms, counting `root` in place of `X`.

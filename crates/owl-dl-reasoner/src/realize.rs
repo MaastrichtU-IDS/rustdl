@@ -1846,11 +1846,11 @@ pub fn realize_saturation_only_internal(
 /// `¬` would be under-captured (the seeding drops the non-atomic operands), so
 /// such inputs must fall back to the complete tableau path.
 fn class_body_realize_safe(class: ConceptId, pool: &ConceptPool) -> bool {
-    match pool.get(class) {
+    owl_dl_core::nesting::deep(|| match pool.get(class) {
         ConceptExpr::Atomic(_) | ConceptExpr::Top => true,
         ConceptExpr::And(ops) => ops.iter().all(|op| class_body_realize_safe(*op, pool)),
         _ => false,
-    }
+    })
 }
 
 /// Is `internal` realized COMPLETELY (== the tableau) by the saturation fast

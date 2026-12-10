@@ -1722,19 +1722,21 @@ fn class_id_to_class_expression(
     defs: &HashMap<ClassId, SyntheticDef>,
     build: &Build<RcStr>,
 ) -> Result<ClassExpression<RcStr>> {
-    let idx = id.index() as usize;
-    if idx < vocab.num_classes() {
-        return Ok(ClassExpression::Class(build.class(vocab.class_iri(id))));
-    }
-    if let Some(def) = defs.get(&id) {
-        return synthetic_def_to_class_expression(def, vocab, defs, build);
-    }
-    bail!(
-        "internal error rendering proof JSON: class id {idx} has no vocabulary entry and no \
+    owl_dl_core::nesting::deep(|| {
+        let idx = id.index() as usize;
+        if idx < vocab.num_classes() {
+            return Ok(ClassExpression::Class(build.class(vocab.class_iri(id))));
+        }
+        if let Some(def) = defs.get(&id) {
+            return synthetic_def_to_class_expression(def, vocab, defs, build);
+        }
+        bail!(
+            "internal error rendering proof JSON: class id {idx} has no vocabulary entry and no \
          synthetic_defs record (proof-rendering invariant violated — every synthetic ClassId a \
          saturator proof can mention should be registered in synthetic_defs at construction \
          time; refusing to fabricate an opaque class into the proof output)"
-    );
+        );
+    })
 }
 
 fn synthetic_def_to_class_expression(
@@ -1743,80 +1745,86 @@ fn synthetic_def_to_class_expression(
     defs: &HashMap<ClassId, SyntheticDef>,
     build: &Build<RcStr>,
 ) -> Result<ClassExpression<RcStr>> {
-    Ok(match def {
-        SyntheticDef::TseitinConj(bodies) => {
-            let mut parts: Vec<ClassExpression<RcStr>> = bodies
-                .iter()
-                .map(|&b| class_id_to_class_expression(b, vocab, defs, build))
-                .collect::<Result<Vec<_>>>()?;
-            if parts.len() == 1 {
-                parts.remove(0)
-            } else {
-                ClassExpression::ObjectIntersectionOf(parts)
+    owl_dl_core::nesting::deep(|| {
+        Ok(match def {
+            SyntheticDef::TseitinConj(bodies) => {
+                let mut parts: Vec<ClassExpression<RcStr>> = bodies
+                    .iter()
+                    .map(|&b| class_id_to_class_expression(b, vocab, defs, build))
+                    .collect::<Result<Vec<_>>>()?;
+                if parts.len() == 1 {
+                    parts.remove(0)
+                } else {
+                    ClassExpression::ObjectIntersectionOf(parts)
+                }
             }
-        }
-        SyntheticDef::ExistMarkerOneWay { role, body }
-        | SyntheticDef::ExistMarkerEquiv { role, body } => ClassExpression::ObjectSomeValuesFrom {
-            ope: role_id_to_ope(*role, vocab, build),
-            bce: Box::new(class_id_to_class_expression(*body, vocab, defs, build)?),
-        },
-        SyntheticDef::NominalKey(ind) => ClassExpression::ObjectOneOf(vec![Individual::Named(
-            individual_id_to_named(*ind, vocab, build),
-        )]),
-        SyntheticDef::MaxKey { n, role } => ClassExpression::ObjectMaxCardinality {
-            n: *n,
-            ope: role_id_to_ope(*role, vocab, build),
-            bce: Box::new(ClassExpression::ObjectIntersectionOf(vec![])), // unqualified: ⊤
-        },
-        SyntheticDef::MinKey { n, role, body } => ClassExpression::ObjectMinCardinality {
-            n: *n,
-            ope: role_id_to_ope(*role, vocab, build),
-            bce: Box::new(class_id_to_class_expression(*body, vocab, defs, build)?),
-        },
-        SyntheticDef::ForallKey { role, members } => {
-            let mems: Vec<Individual<RcStr>> = members
-                .iter()
-                .map(|&ind| Individual::Named(individual_id_to_named(ind, vocab, build)))
-                .collect();
-            ClassExpression::ObjectAllValuesFrom {
+            SyntheticDef::ExistMarkerOneWay { role, body }
+            | SyntheticDef::ExistMarkerEquiv { role, body } => {
+                ClassExpression::ObjectSomeValuesFrom {
+                    ope: role_id_to_ope(*role, vocab, build),
+                    bce: Box::new(class_id_to_class_expression(*body, vocab, defs, build)?),
+                }
+            }
+            SyntheticDef::NominalKey(ind) => ClassExpression::ObjectOneOf(vec![Individual::Named(
+                individual_id_to_named(*ind, vocab, build),
+            )]),
+            SyntheticDef::MaxKey { n, role } => ClassExpression::ObjectMaxCardinality {
+                n: *n,
                 ope: role_id_to_ope(*role, vocab, build),
-                bce: Box::new(ClassExpression::ObjectOneOf(mems)),
+                bce: Box::new(ClassExpression::ObjectIntersectionOf(vec![])), // unqualified: ⊤
+            },
+            SyntheticDef::MinKey { n, role, body } => ClassExpression::ObjectMinCardinality {
+                n: *n,
+                ope: role_id_to_ope(*role, vocab, build),
+                bce: Box::new(class_id_to_class_expression(*body, vocab, defs, build)?),
+            },
+            SyntheticDef::ForallKey { role, members } => {
+                let mems: Vec<Individual<RcStr>> = members
+                    .iter()
+                    .map(|&ind| Individual::Named(individual_id_to_named(ind, vocab, build)))
+                    .collect();
+                ClassExpression::ObjectAllValuesFrom {
+                    ope: role_id_to_ope(*role, vocab, build),
+                    bce: Box::new(ClassExpression::ObjectOneOf(mems)),
+                }
             }
-        }
-        SyntheticDef::ForallAtomicKey { role, filler } => ClassExpression::ObjectAllValuesFrom {
-            ope: role_id_to_ope(*role, vocab, build),
-            bce: Box::new(class_id_to_class_expression(*filler, vocab, defs, build)?),
-        },
-        // #435: the ⊤-witness is the set of `R`-successors, `∃R⁻.⊤`.
-        SyntheticDef::TopWitness { role } => ClassExpression::ObjectSomeValuesFrom {
-            ope: horned_owl::model::ObjectPropertyExpression::InverseObjectProperty(
-                build.object_property(vocab.role_iri(*role)),
-            ),
-            bce: Box::new(ClassExpression::Class(
-                build.class(owl_dl_core::OWL_THING_IRI),
-            )),
-        },
-        // #436: the trigger-position ⊤-marker `∃R.⊤`.
-        SyntheticDef::TopMarker { role } => ClassExpression::ObjectSomeValuesFrom {
-            ope: role_id_to_ope(*role, vocab, build),
-            bce: Box::new(ClassExpression::Class(
-                build.class(owl_dl_core::OWL_THING_IRI),
-            )),
-        },
-        // #444/#445: the shared ⊤ key `K⊤` is the whole domain.
-        SyntheticDef::TopKey => ClassExpression::Class(build.class(owl_dl_core::OWL_THING_IRI)),
-        // Not reached in practice: `DKey` classes are interned as real named
-        // vocabulary entries at conversion time (`owl_dl_core::convert`'s
-        // `urn:rustdl-dkey:` classes), so they resolve via the `vocab` branch
-        // above, never via `synthetic_defs`. Kept for match exhaustiveness.
-        // Unlike the fallback in `class_id_to_class_expression`, this arm
-        // renders GENUINE content if it ever fires: `urn:rustdl-dkey:<suffix>`
-        // is the exact IRI convention `owl_dl_core::convert`'s real DKey
-        // vocabulary entries use (Phase D6), not a fabricated marker — so it
-        // is deliberately left as-is rather than hardened into an error.
-        SyntheticDef::DKey(iri_suffix) => {
-            ClassExpression::Class(build.class(format!("urn:rustdl-dkey:{iri_suffix}")))
-        }
+            SyntheticDef::ForallAtomicKey { role, filler } => {
+                ClassExpression::ObjectAllValuesFrom {
+                    ope: role_id_to_ope(*role, vocab, build),
+                    bce: Box::new(class_id_to_class_expression(*filler, vocab, defs, build)?),
+                }
+            }
+            // #435: the ⊤-witness is the set of `R`-successors, `∃R⁻.⊤`.
+            SyntheticDef::TopWitness { role } => ClassExpression::ObjectSomeValuesFrom {
+                ope: horned_owl::model::ObjectPropertyExpression::InverseObjectProperty(
+                    build.object_property(vocab.role_iri(*role)),
+                ),
+                bce: Box::new(ClassExpression::Class(
+                    build.class(owl_dl_core::OWL_THING_IRI),
+                )),
+            },
+            // #436: the trigger-position ⊤-marker `∃R.⊤`.
+            SyntheticDef::TopMarker { role } => ClassExpression::ObjectSomeValuesFrom {
+                ope: role_id_to_ope(*role, vocab, build),
+                bce: Box::new(ClassExpression::Class(
+                    build.class(owl_dl_core::OWL_THING_IRI),
+                )),
+            },
+            // #444/#445: the shared ⊤ key `K⊤` is the whole domain.
+            SyntheticDef::TopKey => ClassExpression::Class(build.class(owl_dl_core::OWL_THING_IRI)),
+            // Not reached in practice: `DKey` classes are interned as real named
+            // vocabulary entries at conversion time (`owl_dl_core::convert`'s
+            // `urn:rustdl-dkey:` classes), so they resolve via the `vocab` branch
+            // above, never via `synthetic_defs`. Kept for match exhaustiveness.
+            // Unlike the fallback in `class_id_to_class_expression`, this arm
+            // renders GENUINE content if it ever fires: `urn:rustdl-dkey:<suffix>`
+            // is the exact IRI convention `owl_dl_core::convert`'s real DKey
+            // vocabulary entries use (Phase D6), not a fabricated marker — so it
+            // is deliberately left as-is rather than hardened into an error.
+            SyntheticDef::DKey(iri_suffix) => {
+                ClassExpression::Class(build.class(format!("urn:rustdl-dkey:{iri_suffix}")))
+            }
+        })
     })
 }
 

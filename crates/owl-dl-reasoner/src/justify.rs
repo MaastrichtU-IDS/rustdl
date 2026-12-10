@@ -2,6 +2,7 @@
 //! found by re-checking subsets of the ontology's axioms via the public
 //! reasoner API. No engine internals.
 
+use owl_dl_core::nesting::nesting_depth;
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashSet};
 
@@ -501,7 +502,8 @@ pub fn entails_reporting<A: ForIRI>(
     match q {
         Entailment::SubClassOf { sub, sup } => subclass(sub, sup),
         Entailment::EquivalentClasses { a, b } => subclass(a, b)?.and(|| subclass(b, a)),
-        Entailment::DisjointClasses { a, b } => {
+        // #699: the probe copies the input (derived `Clone`, recursive); sized, or refused.
+        Entailment::DisjointClasses { a, b } => crate::on_input_stack(nesting_depth(onto), || {
             let mut probed = onto.clone();
             let build: Build<A> = Build::new();
             probed.insert(Component::EquivalentClasses(EquivalentClasses(vec![
@@ -512,7 +514,7 @@ pub fn entails_reporting<A: ForIRI>(
                 ]),
             ])));
             unsat(&probed, PROBE_IRI)
-        }
+        }),
         Entailment::Unsatisfiable { class } => unsat(onto, class),
         // is_instance_of is (class, individual) — class first.
         Entailment::InstanceOf { individual, class } => {
@@ -1101,54 +1103,63 @@ fn ind_iri<A: ForIRI>(i: &Individual<A>) -> Option<&str> {
 /// `sig`? External class names (∉ `sig`) and external roles map to ⊥/empty.
 /// Returns `true` only when provably ⊥; unknown constructs return `false`.
 fn ce_is_bot<A: ForIRI>(ce: &ClassExpression<A>, sig: &HashSet<String>) -> bool {
-    use ClassExpression as CE;
-    match ce {
-        CE::Class(c) => {
-            let iri = c.0.as_ref();
-            iri == OWL_NOTHING || (iri != OWL_THING && !sig.contains(iri))
+    owl_dl_core::nesting::deep(|| {
+        use ClassExpression as CE;
+        match ce {
+            CE::Class(c) => {
+                let iri = c.0.as_ref();
+                iri == OWL_NOTHING || (iri != OWL_THING && !sig.contains(iri))
+            }
+            CE::ObjectComplementOf(c) => ce_is_top(c, sig),
+            CE::ObjectIntersectionOf(cs) => cs.iter().any(|c| ce_is_bot(c, sig)),
+            CE::ObjectUnionOf(cs) => !cs.is_empty() && cs.iter().all(|c| ce_is_bot(c, sig)),
+            CE::ObjectSomeValuesFrom { ope, bce } => {
+                !sig.contains(ope_iri(ope)) || ce_is_bot(bce, sig)
+            }
+            CE::ObjectHasValue { ope, .. } | CE::ObjectHasSelf(ope) => !sig.contains(ope_iri(ope)),
+            CE::ObjectMinCardinality { n, ope, bce }
+            | CE::ObjectExactCardinality { n, ope, bce } => {
+                *n >= 1 && (!sig.contains(ope_iri(ope)) || ce_is_bot(bce, sig))
+            }
+            CE::ObjectOneOf(inds) => inds.is_empty(),
+            CE::DataSomeValuesFrom { dp, .. } | CE::DataHasValue { dp, .. } => {
+                !sig.contains(dp.0.as_ref())
+            }
+            CE::DataMinCardinality { n, dp, .. } | CE::DataExactCardinality { n, dp, .. } => {
+                *n >= 1 && !sig.contains(dp.0.as_ref())
+            }
+            _ => false,
         }
-        CE::ObjectComplementOf(c) => ce_is_top(c, sig),
-        CE::ObjectIntersectionOf(cs) => cs.iter().any(|c| ce_is_bot(c, sig)),
-        CE::ObjectUnionOf(cs) => !cs.is_empty() && cs.iter().all(|c| ce_is_bot(c, sig)),
-        CE::ObjectSomeValuesFrom { ope, bce } => !sig.contains(ope_iri(ope)) || ce_is_bot(bce, sig),
-        CE::ObjectHasValue { ope, .. } | CE::ObjectHasSelf(ope) => !sig.contains(ope_iri(ope)),
-        CE::ObjectMinCardinality { n, ope, bce } | CE::ObjectExactCardinality { n, ope, bce } => {
-            *n >= 1 && (!sig.contains(ope_iri(ope)) || ce_is_bot(bce, sig))
-        }
-        CE::ObjectOneOf(inds) => inds.is_empty(),
-        CE::DataSomeValuesFrom { dp, .. } | CE::DataHasValue { dp, .. } => {
-            !sig.contains(dp.0.as_ref())
-        }
-        CE::DataMinCardinality { n, dp, .. } | CE::DataExactCardinality { n, dp, .. } => {
-            *n >= 1 && !sig.contains(dp.0.as_ref())
-        }
-        _ => false,
-    }
+    })
 }
 
 /// Is `ce` provably ⊤ ("equivalent to owl:Thing") under ⊥-locality w.r.t.
 /// `sig`? Returns `true` only when provably ⊤; unknown constructs return
 /// `false`.
 fn ce_is_top<A: ForIRI>(ce: &ClassExpression<A>, sig: &HashSet<String>) -> bool {
-    use ClassExpression as CE;
-    match ce {
-        CE::Class(c) => c.0.as_ref() == OWL_THING,
-        CE::ObjectComplementOf(c) => ce_is_bot(c, sig),
-        CE::ObjectIntersectionOf(cs) => cs.iter().all(|c| ce_is_top(c, sig)),
-        CE::ObjectUnionOf(cs) => cs.iter().any(|c| ce_is_top(c, sig)),
-        CE::ObjectAllValuesFrom { ope, bce } => !sig.contains(ope_iri(ope)) || ce_is_top(bce, sig),
-        CE::ObjectMaxCardinality { ope, bce, .. } => {
-            !sig.contains(ope_iri(ope)) || ce_is_bot(bce, sig)
+    owl_dl_core::nesting::deep(|| {
+        use ClassExpression as CE;
+        match ce {
+            CE::Class(c) => c.0.as_ref() == OWL_THING,
+            CE::ObjectComplementOf(c) => ce_is_bot(c, sig),
+            CE::ObjectIntersectionOf(cs) => cs.iter().all(|c| ce_is_top(c, sig)),
+            CE::ObjectUnionOf(cs) => cs.iter().any(|c| ce_is_top(c, sig)),
+            CE::ObjectAllValuesFrom { ope, bce } => {
+                !sig.contains(ope_iri(ope)) || ce_is_top(bce, sig)
+            }
+            CE::ObjectMaxCardinality { ope, bce, .. } => {
+                !sig.contains(ope_iri(ope)) || ce_is_bot(bce, sig)
+            }
+            CE::ObjectMinCardinality { n, .. } | CE::DataMinCardinality { n, .. } => *n == 0,
+            CE::ObjectExactCardinality { n, ope, bce } => {
+                *n == 0 && (!sig.contains(ope_iri(ope)) || ce_is_bot(bce, sig))
+            }
+            CE::DataAllValuesFrom { dp, .. } | CE::DataMaxCardinality { dp, .. } => {
+                !sig.contains(dp.0.as_ref())
+            }
+            _ => false,
         }
-        CE::ObjectMinCardinality { n, .. } | CE::DataMinCardinality { n, .. } => *n == 0,
-        CE::ObjectExactCardinality { n, ope, bce } => {
-            *n == 0 && (!sig.contains(ope_iri(ope)) || ce_is_bot(bce, sig))
-        }
-        CE::DataAllValuesFrom { dp, .. } | CE::DataMaxCardinality { dp, .. } => {
-            !sig.contains(dp.0.as_ref())
-        }
-        _ => false,
-    }
+    })
 }
 
 /// Is the sub-side of a property inclusion provably the empty role under
@@ -1208,50 +1219,52 @@ fn is_bot_local<A: ForIRI>(c: &Component<A>, sig: &HashSet<String>) -> bool {
 
 /// Add every named-entity IRI occurring in `ce` to `out`.
 fn collect_ce_entities<A: ForIRI>(ce: &ClassExpression<A>, out: &mut HashSet<String>) {
-    use ClassExpression as CE;
-    match ce {
-        CE::Class(c) => {
-            out.insert(c.0.as_ref().to_string());
-        }
-        CE::ObjectComplementOf(c) => collect_ce_entities(c, out),
-        CE::ObjectIntersectionOf(cs) | CE::ObjectUnionOf(cs) => {
-            for c in cs {
-                collect_ce_entities(c, out);
+    owl_dl_core::nesting::deep(|| {
+        use ClassExpression as CE;
+        match ce {
+            CE::Class(c) => {
+                out.insert(c.0.as_ref().to_string());
             }
-        }
-        CE::ObjectSomeValuesFrom { ope, bce }
-        | CE::ObjectAllValuesFrom { ope, bce }
-        | CE::ObjectMinCardinality { ope, bce, .. }
-        | CE::ObjectMaxCardinality { ope, bce, .. }
-        | CE::ObjectExactCardinality { ope, bce, .. } => {
-            out.insert(ope_iri(ope).to_string());
-            collect_ce_entities(bce, out);
-        }
-        CE::ObjectHasValue { ope, i } => {
-            out.insert(ope_iri(ope).to_string());
-            if let Some(s) = ind_iri(i) {
-                out.insert(s.to_string());
+            CE::ObjectComplementOf(c) => collect_ce_entities(c, out),
+            CE::ObjectIntersectionOf(cs) | CE::ObjectUnionOf(cs) => {
+                for c in cs {
+                    collect_ce_entities(c, out);
+                }
             }
-        }
-        CE::ObjectHasSelf(ope) => {
-            out.insert(ope_iri(ope).to_string());
-        }
-        CE::ObjectOneOf(inds) => {
-            for i in inds {
+            CE::ObjectSomeValuesFrom { ope, bce }
+            | CE::ObjectAllValuesFrom { ope, bce }
+            | CE::ObjectMinCardinality { ope, bce, .. }
+            | CE::ObjectMaxCardinality { ope, bce, .. }
+            | CE::ObjectExactCardinality { ope, bce, .. } => {
+                out.insert(ope_iri(ope).to_string());
+                collect_ce_entities(bce, out);
+            }
+            CE::ObjectHasValue { ope, i } => {
+                out.insert(ope_iri(ope).to_string());
                 if let Some(s) = ind_iri(i) {
                     out.insert(s.to_string());
                 }
             }
+            CE::ObjectHasSelf(ope) => {
+                out.insert(ope_iri(ope).to_string());
+            }
+            CE::ObjectOneOf(inds) => {
+                for i in inds {
+                    if let Some(s) = ind_iri(i) {
+                        out.insert(s.to_string());
+                    }
+                }
+            }
+            CE::DataSomeValuesFrom { dp, .. }
+            | CE::DataAllValuesFrom { dp, .. }
+            | CE::DataHasValue { dp, .. }
+            | CE::DataMinCardinality { dp, .. }
+            | CE::DataMaxCardinality { dp, .. }
+            | CE::DataExactCardinality { dp, .. } => {
+                out.insert(dp.0.as_ref().to_string());
+            }
         }
-        CE::DataSomeValuesFrom { dp, .. }
-        | CE::DataAllValuesFrom { dp, .. }
-        | CE::DataHasValue { dp, .. }
-        | CE::DataMinCardinality { dp, .. }
-        | CE::DataMaxCardinality { dp, .. }
-        | CE::DataExactCardinality { dp, .. } => {
-            out.insert(dp.0.as_ref().to_string());
-        }
-    }
+    });
 }
 
 /// Add every named-entity IRI occurring in `c` to `out`. Covers all logical
@@ -1749,13 +1762,40 @@ pub struct PreparedJustifier<A: ForIRI> {
     /// #597: the axioms conversion dropped (empty if it did not convert), for a
     /// caller that reports them beside each justification.
     dropped: owl_dl_core::DroppedAxioms,
+    /// #699: the input's nesting depth. Every use of the copied axioms runs on a stack sized
+    /// for it (`crate::on_input_stack`); past the limit nothing was copied and every query
+    /// returns `TooDeep`.
+    depth: usize,
+}
+
+impl<A: ForIRI> Drop for PreparedJustifier<A> {
+    /// #699: the copied axioms nest as deep as the input, and dropping them recurses.
+    fn drop(&mut self) {
+        let fixed = std::mem::take(&mut self.fixed);
+        let all = std::mem::take(&mut self.all_candidates);
+        owl_dl_core::nesting::with_stack_for_depth(self.depth, move || drop((fixed, all)));
+    }
 }
 
 impl<A: ForIRI> PreparedJustifier<A> {
     /// Precompute the reusable per-ontology state (logical-axiom split + fragment).
+    /// An input nested deeper than the limit (#699) is not copied: every query on it
+    /// returns [`owl_dl_core::convert::ConversionError::TooDeep`].
     #[must_use]
     pub fn prepare(onto: &SetOntology<A>) -> Self {
-        let (fixed, all_candidates) = logical_axioms(onto);
+        let depth = nesting_depth(onto);
+        if depth > owl_dl_core::nesting::max_nesting() {
+            return Self {
+                fixed: Vec::new(),
+                all_candidates: Vec::new(),
+                fragment: FragmentClassification::OutOfFragment,
+                vocabulary: None,
+                dropped: owl_dl_core::DroppedAxioms::default(),
+                depth,
+            };
+        }
+        let (fixed, all_candidates) =
+            owl_dl_core::nesting::with_stack_for_depth(depth, || logical_axioms(onto));
         // One conversion for both the fragment and #520's vocabulary.
         let internal = owl_dl_core::convert::convert_ontology(onto).ok();
         let fragment = internal
@@ -1771,7 +1811,25 @@ impl<A: ForIRI> PreparedJustifier<A> {
             fragment,
             vocabulary,
             dropped,
+            depth,
         }
+    }
+
+    /// #699: the prepared input's nesting depth. A caller that keeps, renders or drops the
+    /// axioms of a justification (which nest as deep) can size its stack with it
+    /// (`owl_dl_core::nesting::with_stack_for_depth`).
+    #[must_use]
+    pub fn nesting_depth(&self) -> usize {
+        self.depth
+    }
+
+    /// #699: run `f`, which uses the copied axioms, on a stack sized for them; or refuse
+    /// an input that was too deep to copy.
+    pub(crate) fn on_stack<R>(
+        &self,
+        f: impl FnOnce() -> Result<R, ReasonError>,
+    ) -> Result<R, ReasonError> {
+        crate::on_input_stack(self.depth, f)
     }
 
     /// #597: the axioms conversion dropped from the prepared ontology. A
@@ -1823,8 +1881,10 @@ impl<A: ForIRI> PreparedJustifier<A> {
     /// # Errors
     /// Propagates [`ReasonError`].
     pub fn find_one_reporting(&self, q: &Entailment) -> Result<JustifyOutcome<A>, ReasonError> {
-        let fixed = self.background_for(q)?;
-        Ok(search_one(&fixed, &self.all_candidates, q)?.into_outcome(|| self.fragment))
+        self.on_stack(|| {
+            let fixed = self.background_for(q)?;
+            Ok(search_one(&fixed, &self.all_candidates, q)?.into_outcome(|| self.fragment))
+        })
     }
 
     /// Up to `max` minimal justifications for `q`, reusing the prepared state.
@@ -1850,8 +1910,10 @@ impl<A: ForIRI> PreparedJustifier<A> {
         q: &Entailment,
         max: usize,
     ) -> Result<JustifyOutcome<A>, ReasonError> {
-        let fixed = self.background_for(q)?;
-        Ok(search_all(&fixed, &self.all_candidates, q, max)?.into_outcome(|| self.fragment))
+        self.on_stack(|| {
+            let fixed = self.background_for(q)?;
+            Ok(search_all(&fixed, &self.all_candidates, q, max)?.into_outcome(|| self.fragment))
+        })
     }
 }
 
@@ -2078,11 +2140,14 @@ pub fn find_one_justification_reporting<A: ForIRI>(
     onto: &SetOntology<A>,
     q: &Entailment,
 ) -> Result<JustifyOutcome<A>, ReasonError> {
-    let (fixed, all_candidates) = logical_axioms(onto);
-    let fixed = query_background(&fixed, &all_candidates, q)?;
-    // The fragment is classified only if there is a justification to label. (A
-    // [`PreparedJustifier`] amortizes it instead — a single query cannot.)
-    Ok(search_one(&fixed, &all_candidates, q)?.into_outcome(|| fragment_of(onto)))
+    // #699: the search copies and rebuilds the input's axioms; sized, or refused.
+    crate::on_input_stack(nesting_depth(onto), || {
+        let (fixed, all_candidates) = logical_axioms(onto);
+        let fixed = query_background(&fixed, &all_candidates, q)?;
+        // The fragment is classified only if there is a justification to label. (A
+        // [`PreparedJustifier`] amortizes it instead — a single query cannot.)
+        Ok(search_one(&fixed, &all_candidates, q)?.into_outcome(|| fragment_of(onto)))
+    })
 }
 
 fn fragment_of<A: ForIRI>(onto: &SetOntology<A>) -> FragmentClassification {
@@ -2143,9 +2208,12 @@ pub fn find_all_justifications_reporting<A: ForIRI>(
     q: &Entailment,
     max: usize,
 ) -> Result<JustifyOutcome<A>, ReasonError> {
-    let (fixed, all_candidates) = logical_axioms(onto);
-    let fixed = query_background(&fixed, &all_candidates, q)?;
-    Ok(search_all(&fixed, &all_candidates, q, max)?.into_outcome(|| fragment_of(onto)))
+    // #699: the search copies and rebuilds the input's axioms; sized, or refused.
+    crate::on_input_stack(nesting_depth(onto), || {
+        let (fixed, all_candidates) = logical_axioms(onto);
+        let fixed = query_background(&fixed, &all_candidates, q)?;
+        Ok(search_all(&fixed, &all_candidates, q, max)?.into_outcome(|| fragment_of(onto)))
+    })
 }
 
 /// `delta_nonempty`: whether the most recent addition to `fixed` was non-empty

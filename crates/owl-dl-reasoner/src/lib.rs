@@ -523,7 +523,7 @@ pub fn materialize_existential_successors_reporting<A: horned_owl::model::ForIRI
 
     // Collect told (R, C) from a superclass expression (top-level + conjuncts).
     fn collect_exists<A: ForIRI>(sup: &CE<A>, out: &mut BTreeSet<(String, String)>) {
-        match sup {
+        owl_dl_core::nesting::deep(|| match sup {
             CE::ObjectIntersectionOf(cs) => {
                 for c in cs {
                     collect_exists(c, out);
@@ -535,7 +535,7 @@ pub fn materialize_existential_successors_reporting<A: horned_owl::model::ForIRI
                 }
             }
             _ => {}
-        }
+        });
     }
 
     // told-∃ index: X_iri → {(R_iri, C_iri)}.
@@ -800,36 +800,45 @@ pub fn nonsimple_encode_ofn<A: horned_owl::model::ForIRI>(
     raw: bool,
     drop_chains: bool,
 ) -> Result<(String, &'static str), ReasonError> {
-    use owl_dl_core::nonsimple::{Marker, drop_chain_axioms, encode};
-    let internal = owl_dl_core::convert::convert_ontology(ontology)?;
-    let plain = raw.then(|| internal.clone());
-    let enc = encode(internal);
-    let marker = match enc.marker() {
-        Marker::Applied => "applied",
-        Marker::NotNeeded => "not_needed",
-        Marker::Fallback(f) => f.as_str(),
-        Marker::Disabled => unreachable!("`encode` always decides"),
-    };
-    let mut out = plain.unwrap_or_else(|| enc.ontology().clone());
-    if drop_chains && enc.marker() == Marker::Applied {
-        drop_chain_axioms(&mut out.axioms);
-    }
-    let back = owl_dl_core::convert_back(&out);
-    let cmo: horned_owl::ontology::component_mapped::RcComponentMappedOntology = back.into();
-    let mut buf: Vec<u8> = Vec::new();
-    horned_owl::io::ofn::writer::write(&mut buf, &cmo, None)
-        .expect("writing an ontology to an in-memory buffer cannot fail");
-    let doc = String::from_utf8(buf).expect("horned-owl's OFN writer emits valid UTF-8");
-    // `convert_back` writes `⊤` / `⊥` as an empty `ObjectIntersectionOf()` /
-    // `ObjectUnionOf()`, which OFN readers (horned-owl's, the OWL API's) reject, and the
-    // encoding writes `⊤ ⊑ X` often. Name them so another reasoner can read the file.
-    let doc = doc
-        .replace(
-            "ObjectIntersectionOf()",
-            "<http://www.w3.org/2002/07/owl#Thing>",
-        )
-        .replace("ObjectUnionOf()", "<http://www.w3.org/2002/07/owl#Nothing>");
-    Ok((doc, marker))
+    // #699: `convert_back`, the component-mapped copy and the OFN writer recurse through the
+    // written expressions, which nest about as deep as the input (the encoding adds state
+    // classes, not depth); sized for that plus a margin, or refused past the limit.
+    let depth = owl_dl_core::nesting::nesting_depth(ontology);
+    on_input_stack(depth, || {
+        owl_dl_core::nesting::with_stack_for_depth(depth + 64, || {
+            use owl_dl_core::nonsimple::{Marker, drop_chain_axioms, encode};
+            let internal = owl_dl_core::convert::convert_ontology(ontology)?;
+            let plain = raw.then(|| internal.clone());
+            let enc = encode(internal);
+            let marker = match enc.marker() {
+                Marker::Applied => "applied",
+                Marker::NotNeeded => "not_needed",
+                Marker::Fallback(f) => f.as_str(),
+                Marker::Disabled => unreachable!("`encode` always decides"),
+            };
+            let mut out = plain.unwrap_or_else(|| enc.ontology().clone());
+            if drop_chains && enc.marker() == Marker::Applied {
+                drop_chain_axioms(&mut out.axioms);
+            }
+            let back = owl_dl_core::convert_back(&out);
+            let cmo: horned_owl::ontology::component_mapped::RcComponentMappedOntology =
+                back.into();
+            let mut buf: Vec<u8> = Vec::new();
+            horned_owl::io::ofn::writer::write(&mut buf, &cmo, None)
+                .expect("writing an ontology to an in-memory buffer cannot fail");
+            let doc = String::from_utf8(buf).expect("horned-owl's OFN writer emits valid UTF-8");
+            // `convert_back` writes `⊤` / `⊥` as an empty `ObjectIntersectionOf()` /
+            // `ObjectUnionOf()`, which OFN readers (horned-owl's, the OWL API's) reject, and the
+            // encoding writes `⊤ ⊑ X` often. Name them so another reasoner can read the file.
+            let doc = doc
+                .replace(
+                    "ObjectIntersectionOf()",
+                    "<http://www.w3.org/2002/07/owl#Thing>",
+                )
+                .replace("ObjectUnionOf()", "<http://www.w3.org/2002/07/owl#Nothing>");
+            Ok((doc, marker))
+        })
+    })
 }
 
 /// #671 PR 3: what every wedge build clausifies. With `RUSTDL_NONSIMPLE_ENCODE` on (the default
@@ -7719,22 +7728,24 @@ pub(crate) fn fragment_bare_decl_enabled() -> bool {
 /// inside class expressions, so only concept-bearing axioms are walked).
 pub(crate) fn ontology_uses_nominals(internal: &InternalOntology) -> bool {
     fn has_nominal(c: ConceptId, pool: &ConceptPool) -> bool {
-        match pool.get(c) {
-            ConceptExpr::Nominal(_) => true,
-            ConceptExpr::Not(x)
-            | ConceptExpr::Some(_, x)
-            | ConceptExpr::All(_, x)
-            | ConceptExpr::Min(_, _, x)
-            | ConceptExpr::Max(_, _, x) => has_nominal(*x, pool),
-            ConceptExpr::And(ops) | ConceptExpr::Or(ops) => {
-                ops.iter().any(|op| has_nominal(*op, pool))
+        owl_dl_core::nesting::deep(|| {
+            match pool.get(c) {
+                ConceptExpr::Nominal(_) => true,
+                ConceptExpr::Not(x)
+                | ConceptExpr::Some(_, x)
+                | ConceptExpr::All(_, x)
+                | ConceptExpr::Min(_, _, x)
+                | ConceptExpr::Max(_, _, x) => has_nominal(*x, pool),
+                ConceptExpr::And(ops) | ConceptExpr::Or(ops) => {
+                    ops.iter().any(|op| has_nominal(*op, pool))
+                }
+                // Exhaustive for the same reason as the axiom match below (#400).
+                ConceptExpr::Top
+                | ConceptExpr::Bot
+                | ConceptExpr::Atomic(_)
+                | ConceptExpr::SelfRestriction(_) => false,
             }
-            // Exhaustive for the same reason as the axiom match below (#400).
-            ConceptExpr::Top
-            | ConceptExpr::Bot
-            | ConceptExpr::Atomic(_)
-            | ConceptExpr::SelfRestriction(_) => false,
-        }
+        })
     }
     let pool = &internal.concepts;
     // Exhaustive on purpose (#400): a wildcard arm once hid the
@@ -9640,6 +9651,25 @@ impl QueryStats {
             && !self.consistency_undetermined
             && !self.relies_on_trusted_consistency
     }
+}
+
+/// #699: run `f`, an entry point's body that copies, hashes or rebuilds the horned-owl input
+/// (justifications, repairs, class-expression probes), on a stack sized for the input's
+/// nesting `depth`; or refuse with [`ConversionError::TooDeep`] past the limit, before any
+/// copy. horned-owl's derived `Clone`, `Hash` and `Drop` recurse once per nesting level, so on
+/// the caller's stack they overflowed on deep input before conversion could refuse it.
+pub(crate) fn on_input_stack<R>(
+    depth: usize,
+    f: impl FnOnce() -> Result<R, ReasonError>,
+) -> Result<R, ReasonError> {
+    let limit = owl_dl_core::nesting::max_nesting();
+    if depth > limit {
+        return Err(ReasonError::Conversion(ConversionError::TooDeep {
+            depth,
+            limit,
+        }));
+    }
+    owl_dl_core::nesting::with_stack_for_depth(depth, f)
 }
 
 /// Errors that can surface from the public reasoning API.
@@ -12973,35 +13003,37 @@ fn concept_has_dkey_counting(
     dkey_ranges: &std::collections::HashMap<owl_dl_core::ir::ClassId, owl_dl_datatypes::CardRange>,
     roles: &DataCountRoles,
 ) -> bool {
-    // #645: an unqualified `≥n r` on a data-filtered role, or a demand on a disjoint
-    // data role pair, is counted by the main tableau as well.
-    if roles.counts(pool, pool.get(c), dkey_ranges) {
-        return true;
-    }
-    match pool.get(c) {
-        ConceptExpr::Min(_, _, inner) | ConceptExpr::Max(_, _, inner) => {
-            // The filler is usually atomic (`Min`/`Max` over a DKey class).
-            // `Atomic` isn't matched by the recursion below (it hits
-            // `_ => false`), so this direct check is REQUIRED, not an
-            // optimisation; the recursive call only catches a DKey nested
-            // inside a compound filler.
-            if matches!(
-                pool.get(*inner),
-                ConceptExpr::Atomic(cls) if dkey_ranges.contains_key(cls)
-            ) {
-                return true;
+    owl_dl_core::nesting::deep(|| {
+        // #645: an unqualified `≥n r` on a data-filtered role, or a demand on a disjoint
+        // data role pair, is counted by the main tableau as well.
+        if roles.counts(pool, pool.get(c), dkey_ranges) {
+            return true;
+        }
+        match pool.get(c) {
+            ConceptExpr::Min(_, _, inner) | ConceptExpr::Max(_, _, inner) => {
+                // The filler is usually atomic (`Min`/`Max` over a DKey class).
+                // `Atomic` isn't matched by the recursion below (it hits
+                // `_ => false`), so this direct check is REQUIRED, not an
+                // optimisation; the recursive call only catches a DKey nested
+                // inside a compound filler.
+                if matches!(
+                    pool.get(*inner),
+                    ConceptExpr::Atomic(cls) if dkey_ranges.contains_key(cls)
+                ) {
+                    return true;
+                }
+                concept_has_dkey_counting(pool, *inner, dkey_ranges, roles)
             }
-            concept_has_dkey_counting(pool, *inner, dkey_ranges, roles)
+            ConceptExpr::Not(inner) => concept_has_dkey_counting(pool, *inner, dkey_ranges, roles),
+            ConceptExpr::Some(_, inner) | ConceptExpr::All(_, inner) => {
+                concept_has_dkey_counting(pool, *inner, dkey_ranges, roles)
+            }
+            ConceptExpr::And(ops) | ConceptExpr::Or(ops) => ops
+                .iter()
+                .any(|&o| concept_has_dkey_counting(pool, o, dkey_ranges, roles)),
+            _ => false,
         }
-        ConceptExpr::Not(inner) => concept_has_dkey_counting(pool, *inner, dkey_ranges, roles),
-        ConceptExpr::Some(_, inner) | ConceptExpr::All(_, inner) => {
-            concept_has_dkey_counting(pool, *inner, dkey_ranges, roles)
-        }
-        ConceptExpr::And(ops) | ConceptExpr::Or(ops) => ops
-            .iter()
-            .any(|&o| concept_has_dkey_counting(pool, o, dkey_ranges, roles)),
-        _ => false,
-    }
+    })
 }
 
 /// Classes provably bounded to a FINITE set of individuals — `C ≡ {a₁ … a_N}` or
@@ -13072,7 +13104,7 @@ fn concept_has_nominal_counting(
     c: ConceptId,
     bounded: &std::collections::HashMap<owl_dl_core::ir::ClassId, usize>,
 ) -> bool {
-    match pool.get(c) {
+    owl_dl_core::nesting::deep(|| match pool.get(c) {
         ConceptExpr::Min(_, _, inner) | ConceptExpr::Max(_, _, inner) => {
             if matches!(
                 pool.get(*inner),
@@ -13090,7 +13122,7 @@ fn concept_has_nominal_counting(
             .iter()
             .any(|&o| concept_has_nominal_counting(pool, o, bounded)),
         _ => false,
-    }
+    })
 }
 
 /// Does `c` carry a `Min`/`Max` whose QUALIFIER is a complex concept rather than a
@@ -13102,7 +13134,7 @@ fn concept_has_nominal_counting(
 /// With `RUSTDL_MAX_QUALIFIER_COVER` (default ON) a `≤` qualifier gets `C ⊑ Q` and
 /// the wedge sees it; this verify route is kept as a second, independent check.
 fn concept_has_complex_qualifier_counting(pool: &ConceptPool, c: ConceptId) -> bool {
-    match pool.get(c) {
+    owl_dl_core::nesting::deep(|| match pool.get(c) {
         ConceptExpr::Min(_, _, inner) | ConceptExpr::Max(_, _, inner) => {
             if !matches!(
                 pool.get(*inner),
@@ -13120,7 +13152,7 @@ fn concept_has_complex_qualifier_counting(pool: &ConceptPool, c: ConceptId) -> b
             .iter()
             .any(|&o| concept_has_complex_qualifier_counting(pool, o)),
         _ => false,
-    }
+    })
 }
 
 /// Classes whose satisfiability the WEDGE cannot decide because it does no object

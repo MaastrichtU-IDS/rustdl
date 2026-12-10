@@ -382,40 +382,42 @@ fn concept_mentions(
     folded: &Folded,
     seen: &mut std::collections::HashMap<crate::ir::ConceptId, bool>,
 ) -> bool {
-    use crate::ir::ConceptExpr as E;
-    if let Some(&v) = seen.get(&c) {
-        return v;
-    }
-    // Provisional entry: the pool is a DAG, but this keeps a cycle from recursing.
-    seen.insert(c, false);
-    // #543 part 2: a folded occurrence (its exact fold axiom present) is no use. Its
-    // filler is `⊤`, `⊥`, a nominal, an atomic class or the negation of one, so it
-    // holds no further restriction.
-    let is_folded = match ctx.fold_of(out, c) {
-        Some((Fold::Top, _)) => folded.top.contains(&c),
-        Some((Fold::Bot, _)) => folded.bot.contains(&c),
-        None => false,
-    };
-    let v = !is_folded
-        && match out.concepts.get(c) {
-            E::Top | E::Bot | E::Atomic(_) | E::Nominal(_) => false,
-            E::SelfRestriction(r) => u.contains(&r.role_id()),
-            E::Not(x) => concept_mentions(out, *x, u, ctx, folded, seen),
-            E::And(xs) | E::Or(xs) => {
-                let xs: Vec<_> = xs.to_vec();
-                xs.into_iter()
-                    .any(|x| concept_mentions(out, x, u, ctx, folded, seen))
-            }
-            // `∃u.⊥` and `∀u.⊤` say nothing about u (`⊥` and `⊤` under any reading).
-            E::Some(_, x) | E::Min(_, _, x) if matches!(out.concepts.get(*x), E::Bot) => false,
-            E::All(_, x) if matches!(out.concepts.get(*x), E::Top) => false,
-            E::Some(r, x) | E::All(r, x) | E::Min(_, r, x) | E::Max(_, r, x) => {
-                let (r, x) = (*r, *x);
-                u.contains(&r.role_id()) || concept_mentions(out, x, u, ctx, folded, seen)
-            }
+    crate::nesting::deep(|| {
+        use crate::ir::ConceptExpr as E;
+        if let Some(&v) = seen.get(&c) {
+            return v;
+        }
+        // Provisional entry: the pool is a DAG, but this keeps a cycle from recursing.
+        seen.insert(c, false);
+        // #543 part 2: a folded occurrence (its exact fold axiom present) is no use. Its
+        // filler is `⊤`, `⊥`, a nominal, an atomic class or the negation of one, so it
+        // holds no further restriction.
+        let is_folded = match ctx.fold_of(out, c) {
+            Some((Fold::Top, _)) => folded.top.contains(&c),
+            Some((Fold::Bot, _)) => folded.bot.contains(&c),
+            None => false,
         };
-    seen.insert(c, v);
-    v
+        let v = !is_folded
+            && match out.concepts.get(c) {
+                E::Top | E::Bot | E::Atomic(_) | E::Nominal(_) => false,
+                E::SelfRestriction(r) => u.contains(&r.role_id()),
+                E::Not(x) => concept_mentions(out, *x, u, ctx, folded, seen),
+                E::And(xs) | E::Or(xs) => {
+                    let xs: Vec<_> = xs.to_vec();
+                    xs.into_iter()
+                        .any(|x| concept_mentions(out, x, u, ctx, folded, seen))
+                }
+                // `∃u.⊥` and `∀u.⊤` say nothing about u (`⊥` and `⊤` under any reading).
+                E::Some(_, x) | E::Min(_, _, x) if matches!(out.concepts.get(*x), E::Bot) => false,
+                E::All(_, x) if matches!(out.concepts.get(*x), E::Top) => false,
+                E::Some(r, x) | E::All(r, x) | E::Min(_, r, x) | E::Max(_, r, x) => {
+                    let (r, x) = (*r, *x);
+                    u.contains(&r.role_id()) || concept_mentions(out, x, u, ctx, folded, seen)
+                }
+            };
+        seen.insert(c, v);
+        v
+    })
 }
 
 // ── #543 part 2 (S+F): fold the universal-role uses that need no fresh symbol ──

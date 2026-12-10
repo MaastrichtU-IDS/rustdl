@@ -156,28 +156,30 @@ fn collect_classes_in_concept_inner(
     out: &mut Vec<ClassId>,
     memo: &mut HashSet<u32>,
 ) {
-    if !memo.insert(c.index()) {
-        return;
-    }
-    match pool.get(c) {
-        ConceptExpr::Top
-        | ConceptExpr::Bot
-        | ConceptExpr::Nominal(_)
-        | ConceptExpr::SelfRestriction(_) => {}
-        ConceptExpr::Atomic(id) => out.push(*id),
-        ConceptExpr::Not(inner) => collect_classes_in_concept_inner(*inner, pool, out, memo),
-        ConceptExpr::And(args) | ConceptExpr::Or(args) => {
-            for &a in args.as_ref() {
-                collect_classes_in_concept_inner(a, pool, out, memo);
+    crate::nesting::deep(|| {
+        if !memo.insert(c.index()) {
+            return;
+        }
+        match pool.get(c) {
+            ConceptExpr::Top
+            | ConceptExpr::Bot
+            | ConceptExpr::Nominal(_)
+            | ConceptExpr::SelfRestriction(_) => {}
+            ConceptExpr::Atomic(id) => out.push(*id),
+            ConceptExpr::Not(inner) => collect_classes_in_concept_inner(*inner, pool, out, memo),
+            ConceptExpr::And(args) | ConceptExpr::Or(args) => {
+                for &a in args.as_ref() {
+                    collect_classes_in_concept_inner(a, pool, out, memo);
+                }
+            }
+            ConceptExpr::Some(_, inner)
+            | ConceptExpr::All(_, inner)
+            | ConceptExpr::Min(_, _, inner)
+            | ConceptExpr::Max(_, _, inner) => {
+                collect_classes_in_concept_inner(*inner, pool, out, memo);
             }
         }
-        ConceptExpr::Some(_, inner)
-        | ConceptExpr::All(_, inner)
-        | ConceptExpr::Min(_, _, inner)
-        | ConceptExpr::Max(_, _, inner) => {
-            collect_classes_in_concept_inner(*inner, pool, out, memo);
-        }
-    }
+    });
 }
 
 /// Standard union-find with path compression. Small enough to

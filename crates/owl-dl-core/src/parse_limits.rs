@@ -2,9 +2,9 @@
 //!
 //! horned-owl 7's OFN and Manchester readers reject a class expression, data range or
 //! annotation nested more than 128 levels deep (`MAX_NESTING`, a constant rustdl cannot
-//! change). The OWL/XML and RDF/XML readers have no such limit. Their depth is bounded only
-//! by the stack, and rustdl's own conversion is the first to run out: on an 8 MiB stack (the
-//! CLI's main thread on Linux) at about 4,000 levels, on a 2 MiB stack at about 1,000 (#699).
+//! change). The OWL/XML and RDF/XML readers have no such limit; rustdl's own limit applies
+//! to them instead (#699, [`crate::nesting::max_nesting`]: 30,000 levels by default,
+//! `RUSTDL_MAX_NESTING` changes it), with a clean error beyond it.
 
 /// The text horned-owl puts in its error for nesting deeper than its limit.
 const TOO_DEEP: &str = "nested more than";
@@ -12,8 +12,9 @@ const TOO_DEEP: &str = "nested more than";
 /// The hint for [`nesting_limit_hint`].
 pub const NESTING_LIMIT_HINT: &str = "hint: horned-owl's OFN and Manchester readers stop at \
 128 nesting levels (#698). Its OWL/XML and RDF/XML readers have no such limit, so converting \
-the file (e.g. `robot convert --format owx`) lets rustdl read deeper expressions, up to about \
-4,000 levels on an 8 MiB stack and fewer on smaller stacks until #699 is fixed.";
+the file (e.g. `robot convert --format owx`) lets rustdl read deeper expressions, up to its \
+own limit of 30,000 levels (RUSTDL_MAX_NESTING changes it; deeper is refused with a \
+\"nested N levels deep\" error).";
 
 /// The hint to append to a parse error, if the error is horned-owl's nesting limit.
 #[must_use]
@@ -32,5 +33,14 @@ mod tests {
             Some(NESTING_LIMIT_HINT)
         );
         assert_eq!(nesting_limit_hint("Validity Error: expected `)`"), None);
+    }
+
+    /// The hint names rustdl's own default limit (#699); a change to the default must
+    /// change the hint too.
+    #[test]
+    fn the_hint_names_the_default_limit() {
+        let d = crate::nesting::DEFAULT_MAX_NESTING;
+        let with_comma = format!("{},{:03}", d / 1000, d % 1000);
+        assert!(NESTING_LIMIT_HINT.contains(&format!("limit of {with_comma} levels")));
     }
 }

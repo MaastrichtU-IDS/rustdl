@@ -66,6 +66,8 @@ pub(crate) fn reason_error_to_py(err: ReasonError) -> PyErr {
             ConversionError::UnsupportedDataRange => {
                 UnsupportedAxiomError::new_err("data ranges and data properties are not supported")
             }
+            // #699: the input is the problem, as with the readers' own nesting limit.
+            e @ ConversionError::TooDeep { .. } => ParseError::new_err(e.to_string()),
         },
         ReasonError::UnknownClass(iri) => UnknownClassError::new_err(iri),
         // Mapped to the same Python exception deliberately: it is the "an IRI you passed

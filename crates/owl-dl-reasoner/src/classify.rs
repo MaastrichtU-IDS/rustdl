@@ -3537,18 +3537,20 @@ fn is_el_axiom(ax: &Axiom, pool: &ConceptPool, bare: &BareRoleDecls) -> bool {
 }
 
 fn is_el_concept(c: ConceptId, pool: &ConceptPool) -> bool {
-    match pool.get(c) {
-        // Bot (Lever 1b): `⊥` is EL — `X ⊑ ⊥` (unsatisfiability) and `A⊓B ⊑ ⊥`
-        // (disjointness) are both reasoned over completely by the saturator's
-        // Bot/disjointness machinery. Sound here because `is_pure_el` admits NO
-        // functional role (is_el_axiom rejects FunctionalRole), so the
-        // disjoint×functional-merge interaction excluded from
-        // `saturator_complete_fragment` cannot arise on this arm.
-        ConceptExpr::Top | ConceptExpr::Atomic(_) | ConceptExpr::Bot => true,
-        ConceptExpr::And(ops) => ops.iter().all(|op| is_el_concept(*op, pool)),
-        ConceptExpr::Some(role, body) => !role.is_inverse() && is_el_concept(*body, pool),
-        _ => false,
-    }
+    owl_dl_core::nesting::deep(|| {
+        match pool.get(c) {
+            // Bot (Lever 1b): `⊥` is EL — `X ⊑ ⊥` (unsatisfiability) and `A⊓B ⊑ ⊥`
+            // (disjointness) are both reasoned over completely by the saturator's
+            // Bot/disjointness machinery. Sound here because `is_pure_el` admits NO
+            // functional role (is_el_axiom rejects FunctionalRole), so the
+            // disjoint×functional-merge interaction excluded from
+            // `saturator_complete_fragment` cannot arise on this arm.
+            ConceptExpr::Top | ConceptExpr::Atomic(_) | ConceptExpr::Bot => true,
+            ConceptExpr::And(ops) => ops.iter().all(|op| is_el_concept(*op, pool)),
+            ConceptExpr::Some(role, body) => !role.is_inverse() && is_el_concept(*body, pool),
+            _ => false,
+        }
+    })
 }
 
 /// The fragment on which the **EL saturator is COMPLETE** — the sound gate
@@ -4009,12 +4011,12 @@ fn is_saturator_axiom(
 /// (conservative — `Min(≥2)` + functional is a cardinality interaction); and
 /// `All` / `Max` / `Or` / `Not` / `Nominal` / `Bot`-filler all ⟹ `false`.
 fn is_saturator_concept(c: ConceptId, pool: &ConceptPool) -> bool {
-    match pool.get(c) {
+    owl_dl_core::nesting::deep(|| match pool.get(c) {
         ConceptExpr::Top | ConceptExpr::Atomic(_) => true,
         ConceptExpr::And(ops) => ops.iter().all(|op| is_saturator_concept(*op, pool)),
         ConceptExpr::Some(role, body) => !role.is_inverse() && is_saturator_concept(*body, pool),
         _ => false,
-    }
+    })
 }
 
 // ─── CB Horn-ELHI eligibility gate (milestone 1 of the 2026-08-16
@@ -4163,22 +4165,26 @@ fn is_cb_eli_axiom(ax: &Axiom, internal: &InternalOntology) -> bool {
 /// here at all, so the interaction that scared the saturator gate cannot
 /// arise. Milestone 2+ owes a canary that the engine consumes `⊥` (G5).
 fn is_cb_eli_concept(c: ConceptId, internal: &InternalOntology) -> bool {
-    match internal.concepts.get(c) {
-        ConceptExpr::Top | ConceptExpr::Bot => true,
-        // Reject synthetic DKey atomics: they are the lowered form of datatype
-        // value/range constructs (`DataHasValue` / `DataSomeValuesFrom` / …),
-        // and their semantics live in told-subsumption seeding + the
-        // concrete-domain solver, which the CB engine will not run. Admitting
-        // them would be a D10 bug (gate certifies complete, engine drops the
-        // datatype containment).
-        ConceptExpr::Atomic(cid) => !owl_dl_core::is_dkey_iri(internal.vocabulary.class_iri(*cid)),
-        ConceptExpr::And(ops) => ops.iter().all(|op| is_cb_eli_concept(*op, internal)),
-        // Inverse role allowed — ObjectInverseOf in role position is exactly
-        // what ELHI adds over ELH.
-        ConceptExpr::Some(_role, body) => is_cb_eli_concept(*body, internal),
-        // Nominal / Self / Not / Or / All / Min / Max: out.
-        _ => false,
-    }
+    owl_dl_core::nesting::deep(|| {
+        match internal.concepts.get(c) {
+            ConceptExpr::Top | ConceptExpr::Bot => true,
+            // Reject synthetic DKey atomics: they are the lowered form of datatype
+            // value/range constructs (`DataHasValue` / `DataSomeValuesFrom` / …),
+            // and their semantics live in told-subsumption seeding + the
+            // concrete-domain solver, which the CB engine will not run. Admitting
+            // them would be a D10 bug (gate certifies complete, engine drops the
+            // datatype containment).
+            ConceptExpr::Atomic(cid) => {
+                !owl_dl_core::is_dkey_iri(internal.vocabulary.class_iri(*cid))
+            }
+            ConceptExpr::And(ops) => ops.iter().all(|op| is_cb_eli_concept(*op, internal)),
+            // Inverse role allowed — ObjectInverseOf in role position is exactly
+            // what ELHI adds over ELH.
+            ConceptExpr::Some(_role, body) => is_cb_eli_concept(*body, internal),
+            // Nominal / Self / Not / Or / All / Min / Max: out.
+            _ => false,
+        }
+    })
 }
 
 /// Census diagnostic for [`cb_eli_eligible`]: a short label naming the FIRST
@@ -4307,59 +4313,61 @@ fn cb_concept_features(
     internal: &InternalOntology,
     out: &mut std::collections::BTreeSet<String>,
 ) {
-    match internal.concepts.get(c) {
-        ConceptExpr::Top | ConceptExpr::Bot => {}
-        ConceptExpr::Atomic(cid) => {
-            if owl_dl_core::is_dkey_iri(internal.vocabulary.class_iri(*cid)) {
-                out.insert("DKey".to_string());
-            }
-        }
-        ConceptExpr::And(ops) => {
-            for op in ops {
-                cb_concept_features(*op, internal, out);
-            }
-        }
-        ConceptExpr::Some(_, body) => cb_concept_features(*body, internal, out),
-        // Recurse into the fillers too: a `∀r.(A ⊔ B)` is BOTH All and Or, and
-        // a fragment-coverage count that saw only the outermost would
-        // over-credit an ALC-without-disjunction engine.
-        ConceptExpr::Or(ops) => {
-            out.insert("Or".to_string());
-            for op in ops {
-                cb_concept_features(*op, internal, out);
-            }
-        }
-        ConceptExpr::Not(b) => {
-            out.insert("Not".to_string());
-            cb_concept_features(*b, internal, out);
-        }
-        ConceptExpr::All(_, b) => {
-            out.insert("All".to_string());
-            cb_concept_features(*b, internal, out);
-        }
-        ConceptExpr::Min(_, _, b) | ConceptExpr::Max(_, _, b) => {
-            out.insert(
-                if matches!(internal.concepts.get(c), ConceptExpr::Min(_, _, _)) {
-                    "Min"
-                } else {
-                    "Max"
+    owl_dl_core::nesting::deep(|| {
+        match internal.concepts.get(c) {
+            ConceptExpr::Top | ConceptExpr::Bot => {}
+            ConceptExpr::Atomic(cid) => {
+                if owl_dl_core::is_dkey_iri(internal.vocabulary.class_iri(*cid)) {
+                    out.insert("DKey".to_string());
                 }
-                .to_string(),
-            );
-            cb_concept_features(*b, internal, out);
+            }
+            ConceptExpr::And(ops) => {
+                for op in ops {
+                    cb_concept_features(*op, internal, out);
+                }
+            }
+            ConceptExpr::Some(_, body) => cb_concept_features(*body, internal, out),
+            // Recurse into the fillers too: a `∀r.(A ⊔ B)` is BOTH All and Or, and
+            // a fragment-coverage count that saw only the outermost would
+            // over-credit an ALC-without-disjunction engine.
+            ConceptExpr::Or(ops) => {
+                out.insert("Or".to_string());
+                for op in ops {
+                    cb_concept_features(*op, internal, out);
+                }
+            }
+            ConceptExpr::Not(b) => {
+                out.insert("Not".to_string());
+                cb_concept_features(*b, internal, out);
+            }
+            ConceptExpr::All(_, b) => {
+                out.insert("All".to_string());
+                cb_concept_features(*b, internal, out);
+            }
+            ConceptExpr::Min(_, _, b) | ConceptExpr::Max(_, _, b) => {
+                out.insert(
+                    if matches!(internal.concepts.get(c), ConceptExpr::Min(_, _, _)) {
+                        "Min"
+                    } else {
+                        "Max"
+                    }
+                    .to_string(),
+                );
+                cb_concept_features(*b, internal, out);
+            }
+            ConceptExpr::Nominal(_) => {
+                out.insert("Nominal".to_string());
+            }
+            ConceptExpr::SelfRestriction(_) => {
+                out.insert("Self".to_string());
+            }
         }
-        ConceptExpr::Nominal(_) => {
-            out.insert("Nominal".to_string());
-        }
-        ConceptExpr::SelfRestriction(_) => {
-            out.insert("Self".to_string());
-        }
-    }
+    });
 }
 
 /// First out-of-fragment concept constructor under `c`, as a short label.
 fn cb_concept_blocker(c: ConceptId, internal: &InternalOntology) -> Option<&'static str> {
-    match internal.concepts.get(c) {
+    owl_dl_core::nesting::deep(|| match internal.concepts.get(c) {
         ConceptExpr::Top | ConceptExpr::Bot => None,
         ConceptExpr::Atomic(cid) => {
             owl_dl_core::is_dkey_iri(internal.vocabulary.class_iri(*cid)).then_some("DKey")
@@ -4373,7 +4381,7 @@ fn cb_concept_blocker(c: ConceptId, internal: &InternalOntology) -> Option<&'sta
         ConceptExpr::Max(_, _, _) => Some("Max"),
         ConceptExpr::Nominal(_) => Some("Nominal"),
         ConceptExpr::SelfRestriction(_) => Some("Self"),
-    }
+    })
 }
 
 // ─── Top-down classification ─────────────────────────────────────

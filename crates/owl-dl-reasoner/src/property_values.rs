@@ -342,7 +342,7 @@ fn candidate_extension_pairs(
 ///   `SelfRestriction`, or a `Some` with any other filler shape): NOT
 ///   captured ⇒ `false`.
 fn is_edge_complete_concept(cid: ConceptId, pool: &ConceptPool) -> bool {
-    match pool.get(cid) {
+    owl_dl_core::nesting::deep(|| match pool.get(cid) {
         ConceptExpr::Top | ConceptExpr::Bot | ConceptExpr::Atomic(_) => true,
         ConceptExpr::And(parts) => parts.iter().all(|&p| is_edge_complete_concept(p, pool)),
         ConceptExpr::Some(role, filler) => match pool.get(*filler) {
@@ -351,7 +351,7 @@ fn is_edge_complete_concept(cid: ConceptId, pool: &ConceptPool) -> bool {
             _ => false,
         },
         _ => false,
-    }
+    })
 }
 
 /// `ObjectPropertyDomain`/`ObjectPropertyRange`'s concept argument: the

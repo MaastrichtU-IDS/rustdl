@@ -280,26 +280,28 @@ fn instances_guarantee(
 /// the `ClassExpression::Class` arm — properties/individuals/data-property
 /// fillers are irrelevant to "does this IRI denote a class".
 fn collect_ce_classes<A: ForIRI>(ce: &ClassExpression<A>, out: &mut HashSet<String>) {
-    use ClassExpression as CE;
-    match ce {
-        CE::Class(c) => {
-            out.insert(c.0.as_ref().to_string());
-        }
-        CE::ObjectComplementOf(c) => collect_ce_classes(c, out),
-        CE::ObjectIntersectionOf(cs) | CE::ObjectUnionOf(cs) => {
-            for c in cs {
-                collect_ce_classes(c, out);
+    owl_dl_core::nesting::deep(|| {
+        use ClassExpression as CE;
+        match ce {
+            CE::Class(c) => {
+                out.insert(c.0.as_ref().to_string());
             }
+            CE::ObjectComplementOf(c) => collect_ce_classes(c, out),
+            CE::ObjectIntersectionOf(cs) | CE::ObjectUnionOf(cs) => {
+                for c in cs {
+                    collect_ce_classes(c, out);
+                }
+            }
+            CE::ObjectSomeValuesFrom { bce, .. }
+            | CE::ObjectAllValuesFrom { bce, .. }
+            | CE::ObjectMinCardinality { bce, .. }
+            | CE::ObjectMaxCardinality { bce, .. }
+            | CE::ObjectExactCardinality { bce, .. } => collect_ce_classes(bce, out),
+            // ObjectHasValue/ObjectHasSelf/ObjectOneOf (individuals, not classes) and
+            // the Data* variants (datatype fillers) contribute no class IRI.
+            _ => {}
         }
-        CE::ObjectSomeValuesFrom { bce, .. }
-        | CE::ObjectAllValuesFrom { bce, .. }
-        | CE::ObjectMinCardinality { bce, .. }
-        | CE::ObjectMaxCardinality { bce, .. }
-        | CE::ObjectExactCardinality { bce, .. } => collect_ce_classes(bce, out),
-        // ObjectHasValue/ObjectHasSelf/ObjectOneOf (individuals, not classes) and
-        // the Data* variants (datatype fillers) contribute no class IRI.
-        _ => {}
-    }
+    });
 }
 
 /// The full class signature of `onto`: every IRI that denotes a class
@@ -377,52 +379,57 @@ pub fn class_expression_satisfiable<A: ForIRI>(
     onto: &SetOntology<A>,
     ce: &ClassExpression<A>,
 ) -> Result<CeVerdict, ReasonError> {
-    // Before the probe axiom is added: an input that already declares the probe
-    // IRI is refused, not extended.
-    ensure_fresh(onto, PROBE_IRI)?;
-    // One conversion, of the probed ontology: `Q ≡ ce` with a fresh `Q` is a
-    // conservative extension, so its consistency is the input's (#369).
-    let mut probed = onto.clone();
-    let build: Build<A> = Build::new();
-    probed.insert(probe_axiom(&build, PROBE_IRI, ce));
-    let internal = owl_dl_core::convert::convert_ontology(&probed)?;
-    // #313: the inconsistent-KB guard, its `ABox` saturation bounded (#428); the
-    // query reuses the EL closure it builds.
-    let closure = crate::bounded_query_guard(&internal, "sat-expr")?;
-    let dropped = internal.dropped.clone();
-    let uro = owl_dl_core::top_bottom_roles::universal_role_ordinary(&internal);
-    let dcs = owl_dl_core::convert::data_case_split_risk(&internal);
-    let (holds, stats, left) =
-        match crate::is_class_satisfiable_keeping(internal, PROBE_IRI, closure) {
-            // #462: the sound direction of no verdict is "satisfiable".
-            Err(ReasonError::NoVerdict) => {
-                return Ok(CeVerdict::from_no_verdict(true, dropped, uro, dcs));
-            }
-            r => r?,
-        };
-    // #369: "unsatisfiable" on a KB only the wedge finds inconsistent is vacuous.
-    let lazy = crate::LazyCheck::run_if(!holds, || {
-        left.lazy_inconsistency_check("class_expression_satisfiable")
-    })?;
-    debug_assert_eq!(
-        stats.dropped_axioms,
-        dropped.total(),
-        "#552: one conversion"
-    );
-    let (incomplete, completeness_guaranteed) = verdict_flags(stats, lazy.undetermined);
-    Ok(CeVerdict {
-        holds,
-        incomplete,
-        completeness_guaranteed,
-        relies_on_trusted_consistency: stats.relies_on_trusted_consistency,
-        consistency_undetermined: lazy.undetermined,
-        // #493: the lazy check's own probe stalled (a likely bug); the answer stands.
-        no_verdict: lazy.no_verdict,
-        dropped,
-        universal_role_ordinary: stats.universal_role_ordinary,
-        data_case_split_risk: stats.data_case_split_risk,
-        complex_disjoint_unverified: stats.complex_disjoint_unverified
-            + usize::from(lazy.complex_disjoint_unverified),
+    // #699: the probe copies the input (derived `Clone`, recursive); sized, or refused.
+    let depth = owl_dl_core::nesting::nesting_depth(onto)
+        .max(owl_dl_core::nesting::class_expression_depth(ce));
+    crate::on_input_stack(depth, || {
+        // Before the probe axiom is added: an input that already declares the probe
+        // IRI is refused, not extended.
+        ensure_fresh(onto, PROBE_IRI)?;
+        // One conversion, of the probed ontology: `Q ≡ ce` with a fresh `Q` is a
+        // conservative extension, so its consistency is the input's (#369).
+        let mut probed = onto.clone();
+        let build: Build<A> = Build::new();
+        probed.insert(probe_axiom(&build, PROBE_IRI, ce));
+        let internal = owl_dl_core::convert::convert_ontology(&probed)?;
+        // #313: the inconsistent-KB guard, its `ABox` saturation bounded (#428); the
+        // query reuses the EL closure it builds.
+        let closure = crate::bounded_query_guard(&internal, "sat-expr")?;
+        let dropped = internal.dropped.clone();
+        let uro = owl_dl_core::top_bottom_roles::universal_role_ordinary(&internal);
+        let dcs = owl_dl_core::convert::data_case_split_risk(&internal);
+        let (holds, stats, left) =
+            match crate::is_class_satisfiable_keeping(internal, PROBE_IRI, closure) {
+                // #462: the sound direction of no verdict is "satisfiable".
+                Err(ReasonError::NoVerdict) => {
+                    return Ok(CeVerdict::from_no_verdict(true, dropped, uro, dcs));
+                }
+                r => r?,
+            };
+        // #369: "unsatisfiable" on a KB only the wedge finds inconsistent is vacuous.
+        let lazy = crate::LazyCheck::run_if(!holds, || {
+            left.lazy_inconsistency_check("class_expression_satisfiable")
+        })?;
+        debug_assert_eq!(
+            stats.dropped_axioms,
+            dropped.total(),
+            "#552: one conversion"
+        );
+        let (incomplete, completeness_guaranteed) = verdict_flags(stats, lazy.undetermined);
+        Ok(CeVerdict {
+            holds,
+            incomplete,
+            completeness_guaranteed,
+            relies_on_trusted_consistency: stats.relies_on_trusted_consistency,
+            consistency_undetermined: lazy.undetermined,
+            // #493: the lazy check's own probe stalled (a likely bug); the answer stands.
+            no_verdict: lazy.no_verdict,
+            dropped,
+            universal_role_ordinary: stats.universal_role_ordinary,
+            data_case_split_risk: stats.data_case_split_risk,
+            complex_disjoint_unverified: stats.complex_disjoint_unverified
+                + usize::from(lazy.complex_disjoint_unverified),
+        })
     })
 }
 
@@ -436,50 +443,56 @@ pub fn class_expression_entailed_subclass<A: ForIRI>(
     sub_ce: &ClassExpression<A>,
     sup_ce: &ClassExpression<A>,
 ) -> Result<CeVerdict, ReasonError> {
-    ensure_fresh(onto, PROBE_IRI)?;
-    ensure_fresh(onto, PROBE_IRI_2)?;
-    // One conversion, of the probed ontology (see `class_expression_satisfiable`).
-    let mut probed = onto.clone();
-    let build: Build<A> = Build::new();
-    probed.insert(probe_axiom(&build, PROBE_IRI, sub_ce));
-    probed.insert(probe_axiom(&build, PROBE_IRI_2, sup_ce));
-    let internal = owl_dl_core::convert::convert_ontology(&probed)?;
-    // #313: the inconsistent-KB guard, as in `class_expression_satisfiable`.
-    let closure = crate::bounded_query_guard(&internal, "subclass-expr")?;
-    let dropped = internal.dropped.clone();
-    let uro = owl_dl_core::top_bottom_roles::universal_role_ordinary(&internal);
-    let dcs = owl_dl_core::convert::data_case_split_risk(&internal);
-    let (holds, stats, left) =
-        match crate::is_subclass_of_keeping(internal, PROBE_IRI, PROBE_IRI_2, closure) {
-            // #462: the sound direction of no verdict is "not entailed".
-            Err(ReasonError::NoVerdict) => {
-                return Ok(CeVerdict::from_no_verdict(false, dropped, uro, dcs));
-            }
-            r => r?,
-        };
-    // #369: as in `class_expression_satisfiable`.
-    let lazy = crate::LazyCheck::run_if(holds, || {
-        left.lazy_inconsistency_check("class_expression_entailed_subclass")
-    })?;
-    debug_assert_eq!(
-        stats.dropped_axioms,
-        dropped.total(),
-        "#552: one conversion"
-    );
-    let (incomplete, completeness_guaranteed) = verdict_flags(stats, lazy.undetermined);
-    Ok(CeVerdict {
-        holds,
-        incomplete,
-        completeness_guaranteed,
-        relies_on_trusted_consistency: stats.relies_on_trusted_consistency,
-        consistency_undetermined: lazy.undetermined,
-        // #493: as in `class_expression_satisfiable`.
-        no_verdict: lazy.no_verdict,
-        dropped,
-        universal_role_ordinary: stats.universal_role_ordinary,
-        data_case_split_risk: stats.data_case_split_risk,
-        complex_disjoint_unverified: stats.complex_disjoint_unverified
-            + usize::from(lazy.complex_disjoint_unverified),
+    // #699: the probe copies the input (derived `Clone`, recursive); sized, or refused.
+    let depth = owl_dl_core::nesting::nesting_depth(onto)
+        .max(owl_dl_core::nesting::class_expression_depth(sub_ce))
+        .max(owl_dl_core::nesting::class_expression_depth(sup_ce));
+    crate::on_input_stack(depth, || {
+        ensure_fresh(onto, PROBE_IRI)?;
+        ensure_fresh(onto, PROBE_IRI_2)?;
+        // One conversion, of the probed ontology (see `class_expression_satisfiable`).
+        let mut probed = onto.clone();
+        let build: Build<A> = Build::new();
+        probed.insert(probe_axiom(&build, PROBE_IRI, sub_ce));
+        probed.insert(probe_axiom(&build, PROBE_IRI_2, sup_ce));
+        let internal = owl_dl_core::convert::convert_ontology(&probed)?;
+        // #313: the inconsistent-KB guard, as in `class_expression_satisfiable`.
+        let closure = crate::bounded_query_guard(&internal, "subclass-expr")?;
+        let dropped = internal.dropped.clone();
+        let uro = owl_dl_core::top_bottom_roles::universal_role_ordinary(&internal);
+        let dcs = owl_dl_core::convert::data_case_split_risk(&internal);
+        let (holds, stats, left) =
+            match crate::is_subclass_of_keeping(internal, PROBE_IRI, PROBE_IRI_2, closure) {
+                // #462: the sound direction of no verdict is "not entailed".
+                Err(ReasonError::NoVerdict) => {
+                    return Ok(CeVerdict::from_no_verdict(false, dropped, uro, dcs));
+                }
+                r => r?,
+            };
+        // #369: as in `class_expression_satisfiable`.
+        let lazy = crate::LazyCheck::run_if(holds, || {
+            left.lazy_inconsistency_check("class_expression_entailed_subclass")
+        })?;
+        debug_assert_eq!(
+            stats.dropped_axioms,
+            dropped.total(),
+            "#552: one conversion"
+        );
+        let (incomplete, completeness_guaranteed) = verdict_flags(stats, lazy.undetermined);
+        Ok(CeVerdict {
+            holds,
+            incomplete,
+            completeness_guaranteed,
+            relies_on_trusted_consistency: stats.relies_on_trusted_consistency,
+            consistency_undetermined: lazy.undetermined,
+            // #493: as in `class_expression_satisfiable`.
+            no_verdict: lazy.no_verdict,
+            dropped,
+            universal_role_ordinary: stats.universal_role_ordinary,
+            data_case_split_risk: stats.data_case_split_risk,
+            complex_disjoint_unverified: stats.complex_disjoint_unverified
+                + usize::from(lazy.complex_disjoint_unverified),
+        })
     })
 }
 
@@ -493,43 +506,51 @@ pub fn class_expression_instances<A: ForIRI>(
     onto: &SetOntology<A>,
     ce: &ClassExpression<A>,
 ) -> Result<CeInstances, ReasonError> {
-    ensure_fresh(onto, PROBE_IRI)?;
-    let mut probed = onto.clone();
-    let build: Build<A> = Build::new();
-    probed.insert(probe_axiom(&build, PROBE_IRI, ce));
-    // Read the fragment on the probed ontology first: on it the instance query
-    // takes the complete saturation fast path. (A companion `sat` probe used to
-    // supply this signal; it answered a different question, so its give-up was
-    // not a give-up of this query.)
-    let internal = owl_dl_core::convert::convert_ontology(&probed)?;
-    let fast_path = crate::realize::realize_saturation_eligible(&internal);
-    let uro = owl_dl_core::top_bottom_roles::universal_role_ordinary(&internal);
-    let dcs = owl_dl_core::convert::data_case_split_risk(&internal);
-    // #369: the lazy consistency check runs inside the instance query.
-    let (mut individuals, flags) =
-        crate::realize::instances_of_reporting_internal(&internal, PROBE_IRI)?;
-    individuals.retain(|i| !i.starts_with("urn:rustdl-ce-probe"));
-    individuals.sort();
-    individuals.dedup();
-    Ok(CeInstances {
-        individuals,
-        incomplete: flags.incomplete,
-        completeness_guaranteed: instances_guarantee(
-            fast_path,
-            flags,
-            // #543: a universal role voids it as a dropped axiom does; so does a
-            // data key that may need a case split (#589), and an out-of-profile use of
-            // a non-simple role (#692).
-            internal.dropped.is_empty() && !uro && !dcs && internal.nonsimple_out_of_profile == 0,
-            crate::query_inconsistency_guard_enabled(),
-        ),
-        consistency_undetermined: flags.consistency_undetermined,
-        no_verdict: flags.no_verdict,
-        depth_capped: flags.depth_capped,
-        dropped: internal.dropped.clone(),
-        universal_role_ordinary: uro,
-        data_case_split_risk: dcs,
-        complex_disjoint_unverified: flags.complex_disjoint_unverified,
+    // #699: the probe copies the input (derived `Clone`, recursive); sized, or refused.
+    let depth = owl_dl_core::nesting::nesting_depth(onto)
+        .max(owl_dl_core::nesting::class_expression_depth(ce));
+    crate::on_input_stack(depth, || {
+        ensure_fresh(onto, PROBE_IRI)?;
+        let mut probed = onto.clone();
+        let build: Build<A> = Build::new();
+        probed.insert(probe_axiom(&build, PROBE_IRI, ce));
+        // Read the fragment on the probed ontology first: on it the instance query
+        // takes the complete saturation fast path. (A companion `sat` probe used to
+        // supply this signal; it answered a different question, so its give-up was
+        // not a give-up of this query.)
+        let internal = owl_dl_core::convert::convert_ontology(&probed)?;
+        let fast_path = crate::realize::realize_saturation_eligible(&internal);
+        let uro = owl_dl_core::top_bottom_roles::universal_role_ordinary(&internal);
+        let dcs = owl_dl_core::convert::data_case_split_risk(&internal);
+        // #369: the lazy consistency check runs inside the instance query.
+        let (mut individuals, flags) =
+            crate::realize::instances_of_reporting_internal(&internal, PROBE_IRI)?;
+        individuals.retain(|i| !i.starts_with("urn:rustdl-ce-probe"));
+        individuals.sort();
+        individuals.dedup();
+        Ok(CeInstances {
+            individuals,
+            incomplete: flags.incomplete,
+            completeness_guaranteed: instances_guarantee(
+                fast_path,
+                flags,
+                // #543: a universal role voids it as a dropped axiom does; so does a
+                // data key that may need a case split (#589), and an out-of-profile use of
+                // a non-simple role (#692).
+                internal.dropped.is_empty()
+                    && !uro
+                    && !dcs
+                    && internal.nonsimple_out_of_profile == 0,
+                crate::query_inconsistency_guard_enabled(),
+            ),
+            consistency_undetermined: flags.consistency_undetermined,
+            no_verdict: flags.no_verdict,
+            depth_capped: flags.depth_capped,
+            dropped: internal.dropped.clone(),
+            universal_role_ordinary: uro,
+            data_case_split_risk: dcs,
+            complex_disjoint_unverified: flags.complex_disjoint_unverified,
+        })
     })
 }
 

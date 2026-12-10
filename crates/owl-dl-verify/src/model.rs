@@ -635,15 +635,15 @@ impl FiniteModel {
     /// An empty `And` reads as `⊤`, which is why `all` on an empty iterator
     /// returning `true` is correct here rather than an accident.
     fn is_universal_antecedent(pool: &ConceptPool, ce: ConceptId) -> bool {
-        match pool.get(ce) {
+        owl_dl_core::nesting::deep(|| match pool.get(ce) {
             ConceptExpr::Top => true,
             ConceptExpr::And(ops) => ops.iter().all(|o| Self::is_universal_antecedent(pool, *o)),
             _ => false,
-        }
+        })
     }
 
     fn required_atoms(pool: &ConceptPool, ce: ConceptId, out: &mut Vec<ClassId>) {
-        match pool.get(ce) {
+        owl_dl_core::nesting::deep(|| match pool.get(ce) {
             ConceptExpr::Atomic(c) => out.push(*c),
             ConceptExpr::And(ops) => {
                 for op in ops {
@@ -651,7 +651,7 @@ impl FiniteModel {
                 }
             }
             _ => {}
-        }
+        });
     }
 
     /// Materialises the existential structure of axiom superclass positions.
@@ -764,122 +764,126 @@ impl FiniteModel {
         reasons: &mut Vec<UnresolvedReason>,
         grew: &mut bool,
     ) -> bool {
-        let pool = &internal.concepts;
-        match pool.get(ce) {
-            ConceptExpr::And(ops) => {
-                for op in ops {
-                    if self.materialise_exists(internal, subs, eff, bounds, e, *op, reasons, grew) {
-                        return true;
+        owl_dl_core::nesting::deep(|| {
+            let pool = &internal.concepts;
+            match pool.get(ce) {
+                ConceptExpr::And(ops) => {
+                    for op in ops {
+                        if self
+                            .materialise_exists(internal, subs, eff, bounds, e, *op, reasons, grew)
+                        {
+                            return true;
+                        }
                     }
+                    false
                 }
-                false
-            }
-            ConceptExpr::Some(role, body) => {
-                if role.is_inverse() {
-                    return false;
-                }
-                let r = role.role_id();
-                // Label the witness from the body's own required atoms, closed
-                // through `target_label` so the range union and the closure
-                // report are identical to the fact path.
-                let mut atoms = Vec::new();
-                Self::required_atoms(pool, *body, &mut atoms);
-                let mut label: Vec<ClassId> = Vec::new();
-                let mut unclosed = false;
-                for a in &atoms {
-                    match Self::target_label(subs, eff, r, *a) {
-                        Ok(l) => label.extend(l),
-                        Err(_aug) => {
-                            // A prior round may have injected `Q ≡ a ⊓ aug` for
-                            // exactly this (class, role) pair. `lookup_injected`
-                            // is shared with `expand`'s Err arm so the two
-                            // paths cannot disagree about whether the gap is
-                            // already closed.
-                            match lookup_injected(internal, subs, *a, r) {
-                                InjectedLookup::Closed(l) => label.extend(l),
-                                InjectedLookup::RunDelta => {
-                                    reasons.push(UnresolvedReason::RunDelta { class: *a });
-                                    label.extend(subs.subsumers_of(*a));
-                                }
-                                InjectedLookup::NotFound => {
-                                    // The range augmentation is unclosed and
-                                    // stays reported below, but the atom's own
-                                    // base closure is entailed unconditionally
-                                    // by the axiom (the witness IS an `a`) —
-                                    // dropping it too would be strictly more
-                                    // lossy than the report requires.
-                                    label.extend(subs.subsumers_of(*a));
-                                    unclosed = true;
+                ConceptExpr::Some(role, body) => {
+                    if role.is_inverse() {
+                        return false;
+                    }
+                    let r = role.role_id();
+                    // Label the witness from the body's own required atoms, closed
+                    // through `target_label` so the range union and the closure
+                    // report are identical to the fact path.
+                    let mut atoms = Vec::new();
+                    Self::required_atoms(pool, *body, &mut atoms);
+                    let mut label: Vec<ClassId> = Vec::new();
+                    let mut unclosed = false;
+                    for a in &atoms {
+                        match Self::target_label(subs, eff, r, *a) {
+                            Ok(l) => label.extend(l),
+                            Err(_aug) => {
+                                // A prior round may have injected `Q ≡ a ⊓ aug` for
+                                // exactly this (class, role) pair. `lookup_injected`
+                                // is shared with `expand`'s Err arm so the two
+                                // paths cannot disagree about whether the gap is
+                                // already closed.
+                                match lookup_injected(internal, subs, *a, r) {
+                                    InjectedLookup::Closed(l) => label.extend(l),
+                                    InjectedLookup::RunDelta => {
+                                        reasons.push(UnresolvedReason::RunDelta { class: *a });
+                                        label.extend(subs.subsumers_of(*a));
+                                    }
+                                    InjectedLookup::NotFound => {
+                                        // The range augmentation is unclosed and
+                                        // stays reported below, but the atom's own
+                                        // base closure is entailed unconditionally
+                                        // by the axiom (the witness IS an `a`) —
+                                        // dropping it too would be strictly more
+                                        // lossy than the report requires.
+                                        label.extend(subs.subsumers_of(*a));
+                                        unclosed = true;
+                                    }
                                 }
                             }
                         }
                     }
-                }
-                if unclosed {
-                    reasons.push(UnresolvedReason::LabelNotClosed {
-                        class: *atoms.first().unwrap_or(&ClassId::new(0)),
-                        role: r,
-                    });
-                }
-                if atoms.is_empty() {
-                    // Opaque body (e.g. a nested `∃`): the witness carries only
-                    // the role's effective ranges, and its content comes from
-                    // the edges built below.
-                    //
-                    // KNOWN LIMITATION: `eff.get(&r)` is frequently EMPTY, while
-                    // `expand`'s fact path labels this same logical witness from
-                    // `subsumers_of(Tseitin Q)` (never empty — it contains at
-                    // least `{Q}`). Because `intern` dedups purely by label
-                    // CONTENT, the two paths can allocate two different
-                    // `Element`s for one nested-existential witness — one
-                    // under-labelled here, one correctly labelled by `expand`.
-                    //
-                    // NOT edge-less: `push_edge` a few lines below gives `w` an
-                    // incoming edge unconditionally, and the recursive
-                    // `materialise_exists` call right after that can give it an
-                    // OUTGOING edge too. An under-labelled `w` sitting at the
-                    // source of a `Domain`-constrained edge is exactly how F3 in
-                    // `docs/known-limitations/verify-two-expansion-paths-split-a-witness.md`
-                    // reproduces a false `Violated` — read that doc before
-                    // trusting this element's label anywhere new.
-                    if let Some(rs) = eff.get(&r) {
-                        for c in rs {
-                            label.extend(subs.subsumers_of(*c));
+                    if unclosed {
+                        reasons.push(UnresolvedReason::LabelNotClosed {
+                            class: *atoms.first().unwrap_or(&ClassId::new(0)),
+                            role: r,
+                        });
+                    }
+                    if atoms.is_empty() {
+                        // Opaque body (e.g. a nested `∃`): the witness carries only
+                        // the role's effective ranges, and its content comes from
+                        // the edges built below.
+                        //
+                        // KNOWN LIMITATION: `eff.get(&r)` is frequently EMPTY, while
+                        // `expand`'s fact path labels this same logical witness from
+                        // `subsumers_of(Tseitin Q)` (never empty — it contains at
+                        // least `{Q}`). Because `intern` dedups purely by label
+                        // CONTENT, the two paths can allocate two different
+                        // `Element`s for one nested-existential witness — one
+                        // under-labelled here, one correctly labelled by `expand`.
+                        //
+                        // NOT edge-less: `push_edge` a few lines below gives `w` an
+                        // incoming edge unconditionally, and the recursive
+                        // `materialise_exists` call right after that can give it an
+                        // OUTGOING edge too. An under-labelled `w` sitting at the
+                        // source of a `Domain`-constrained edge is exactly how F3 in
+                        // `docs/known-limitations/verify-two-expansion-paths-split-a-witness.md`
+                        // reproduces a false `Violated` — read that doc before
+                        // trusting this element's label anywhere new.
+                        if let Some(rs) = eff.get(&r) {
+                            for c in rs {
+                                label.extend(subs.subsumers_of(*c));
+                            }
                         }
                     }
+                    label.sort_unstable_by_key(|c| c.index());
+                    label.dedup();
+                    let before = self.labels.len();
+                    let w = self.intern(label);
+                    if self.labels.len() > bounds.max_elements {
+                        reasons.push(UnresolvedReason::BoundTripped {
+                            bound: "max_elements",
+                            limit: Some(bounds.max_elements),
+                        });
+                        return true;
+                    }
+                    if self.labels.len() > before {
+                        *grew = true;
+                    }
+                    if self.push_edge(r, e, w, bounds, reasons) == PushOutcome::BoundTripped {
+                        return true;
+                    }
+                    // Recurse INTO the body at the new witness: this is the hop the
+                    // fact list omits.
+                    self.materialise_exists(internal, subs, eff, bounds, w, *body, reasons, grew)
                 }
-                label.sort_unstable_by_key(|c| c.index());
-                label.dedup();
-                let before = self.labels.len();
-                let w = self.intern(label);
-                if self.labels.len() > bounds.max_elements {
-                    reasons.push(UnresolvedReason::BoundTripped {
-                        bound: "max_elements",
-                        limit: Some(bounds.max_elements),
-                    });
-                    return true;
-                }
-                if self.labels.len() > before {
-                    *grew = true;
-                }
-                if self.push_edge(r, e, w, bounds, reasons) == PushOutcome::BoundTripped {
-                    return true;
-                }
-                // Recurse INTO the body at the new witness: this is the hop the
-                // fact list omits.
-                self.materialise_exists(internal, subs, eff, bounds, w, *body, reasons, grew)
+                ConceptExpr::Top
+                | ConceptExpr::Bot
+                | ConceptExpr::Atomic(_)
+                | ConceptExpr::Nominal(_)
+                | ConceptExpr::SelfRestriction(_)
+                | ConceptExpr::Not(_)
+                | ConceptExpr::Or(_)
+                | ConceptExpr::All(_, _)
+                | ConceptExpr::Min(_, _, _)
+                | ConceptExpr::Max(_, _, _) => false,
             }
-            ConceptExpr::Top
-            | ConceptExpr::Bot
-            | ConceptExpr::Atomic(_)
-            | ConceptExpr::Nominal(_)
-            | ConceptExpr::SelfRestriction(_)
-            | ConceptExpr::Not(_)
-            | ConceptExpr::Or(_)
-            | ConceptExpr::All(_, _)
-            | ConceptExpr::Min(_, _, _)
-            | ConceptExpr::Max(_, _, _) => false,
-        }
+        })
     }
 
     /// Materialises chain and transitive edges to a fixpoint, writing to the

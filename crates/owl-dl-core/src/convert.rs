@@ -1037,15 +1037,17 @@ pub(crate) fn bucket_to_dkey_iri(b: RangeBucket) -> String {
 /// them would be a semantics change rather than a normalisation.
 fn flatten_union_of_oneofs<A: ForIRI>(dr: &DataRange<A>) -> Option<DataRange<A>> {
     fn collect<A: ForIRI>(dr: &DataRange<A>, out: &mut Vec<Literal<A>>) -> bool {
-        match dr {
-            DataRange::DataOneOf(ls) => {
-                out.extend(ls.iter().cloned());
-                true
+        crate::nesting::deep(|| {
+            match dr {
+                DataRange::DataOneOf(ls) => {
+                    out.extend(ls.iter().cloned());
+                    true
+                }
+                // Nested unions flatten too; `⊔` is associative.
+                DataRange::DataUnionOf(ms) => ms.iter().all(|m| collect(m, out)),
+                _ => false,
             }
-            // Nested unions flatten too; `⊔` is associative.
-            DataRange::DataUnionOf(ms) => ms.iter().all(|m| collect(m, out)),
-            _ => false,
-        }
+        })
     }
     let DataRange::DataUnionOf(members) = dr else {
         return None;
@@ -1071,89 +1073,91 @@ fn data_range_dkey<A: ForIRI>(
     vocab: &mut Vocabulary,
     pool: &mut ConceptPool,
 ) -> Option<(Role, ConceptId)> {
-    // A union of enumerations is one enumeration (#42 item 1). Done before the
-    // parser chain so every existing per-datatype arm applies unchanged. The
-    // flattened form is a `DataOneOf`, never a `DataUnionOf`, so this recurses at
-    // most once.
-    if let Some(flat) = flatten_union_of_oneofs(dr) {
-        return data_range_dkey(&flat, dp_iri, vocab, pool);
-    }
-    // A union of xsd:integer INTERVALS (and/or integer enumerations) is one interval
-    // SET (#42 item 1 residual). MUST stay after the enumeration flattener: an
-    // all-enumeration union belongs in the `io:` bucket, whose `BTreeSet::is_subset`
-    // is exact, not here, where subsumption degrades to the `∀∃` lift. Only matches a
-    // `DataUnionOf`, so it cannot shadow the scalar `parse_integer_range` arm below.
-    if let Some(set) = crate::data_axioms::parse_integer_interval_set(dr) {
+    crate::nesting::deep(|| {
+        // A union of enumerations is one enumeration (#42 item 1). Done before the
+        // parser chain so every existing per-datatype arm applies unchanged. The
+        // flattened form is a `DataOneOf`, never a `DataUnionOf`, so this recurses at
+        // most once.
+        if let Some(flat) = flatten_union_of_oneofs(dr) {
+            return data_range_dkey(&flat, dp_iri, vocab, pool);
+        }
+        // A union of xsd:integer INTERVALS (and/or integer enumerations) is one interval
+        // SET (#42 item 1 residual). MUST stay after the enumeration flattener: an
+        // all-enumeration union belongs in the `io:` bucket, whose `BTreeSet::is_subset`
+        // is exact, not here, where subsumption degrades to the `∀∃` lift. Only matches a
+        // `DataUnionOf`, so it cannot shadow the scalar `parse_integer_range` arm below.
+        if let Some(set) = crate::data_axioms::parse_integer_interval_set(dr) {
+            let role = Role::named(vocab.intern_role(dp_iri));
+            let dkey_class = vocab.intern_class(&int_set_dkey_iri(&set));
+            return Some((role, pool.atomic(dkey_class)));
+        }
+        // #314: `rdfs:Literal` is the top data range. Every `p`-successor is a data
+        // value, so `∃p.rdfs:Literal` is `∃p.⊤`, `∀p.rdfs:Literal` is `∀p.⊤`, and
+        // its complement is empty. Exact, so no DKey is needed.
+        if crate::data_axioms::is_rdfs_literal(dr) {
+            let role = Role::named(vocab.intern_role(dp_iri));
+            return Some((role, pool.top()));
+        }
+        if crate::data_axioms::is_rdf_plain_literal(dr) {
+            let role = Role::named(vocab.intern_role(dp_iri));
+            let plain = vocab.intern_class(&plain_dkey_iri());
+            return Some((role, pool.atomic(plain)));
+        }
+        // #635 review: crossing integer facets (`[≥ 2.5, ≤ 2.7]` is `[3, 2]`, or
+        // `[≥ 3, ≤ 2]`) describe NO value. `∃d.⊥` says exactly that, so a class
+        // demanding such a value is unsat; a `DKey` for the empty range had no edges and
+        // missed it with the guarantee set.
+        if let Some(r) = crate::data_axioms::parse_integer_range(dr)
+            && r.is_empty()
+        {
+            let role = Role::named(vocab.intern_role(dp_iri));
+            return Some((role, pool.bot()));
+        }
+        let iri = if let Some(r) = crate::data_axioms::parse_integer_range(dr) {
+            dkey_iri(r)
+        } else if let Some(r) = crate::data_axioms::parse_xsd_float_range(dr) {
+            // xsd:float: f32-precision — same-f32 lexicals → same DKey IRI.
+            float_dkey_iri(r)
+        } else if let Some(r) = crate::data_axioms::parse_xsd_double_range(dr) {
+            // xsd:double: f64-precision — separate bucket from xsd:float.
+            double_dkey_iri(r)
+        } else if let Some(r) = crate::data_axioms::parse_decimal_range(dr) {
+            ord_dkey_iri(DKEY_DECIMAL_TAG, &r, decimal_key)
+        } else if let Some(r) = crate::data_axioms::parse_date_range(dr) {
+            ord_dkey_iri(DKEY_DATE_TAG, &r, date_key)
+        } else if let Some(r) = crate::data_axioms::parse_datetime_range(dr) {
+            ord_dkey_iri(DKEY_DATETIME_TAG, &r, datetime_key)
+        } else if let Some(s) = crate::data_axioms::parse_string_range(dr) {
+            str_dkey_iri(&s)
+        } else if let Some(s) = crate::data_axioms::parse_lang_range(dr) {
+            // Issue #72: bare `rdf:langString` (→ Top) or a `DataOneOf` of
+            // language-tagged literals. Placed AFTER the string arm, which cannot
+            // match a language-tagged member (`exact_string_literal` rejects them),
+            // so the two are disjoint by construction rather than by ordering.
+            lang_dkey_iri(&s)
+        } else if let Some(s) = crate::data_axioms::parse_boolean_range(dr) {
+            strset_dkey_iri(DKEY_BOOL_TAG, &s)
+        } else if let Some(s) = crate::data_axioms::parse_anyuri_range(dr) {
+            strset_dkey_iri(DKEY_ANYURI_TAG, &s)
+        } else if let Some(s) = crate::data_axioms::parse_integer_oneof(dr) {
+            int_oneof_iri(&s)
+        } else if let Some(s) = crate::data_axioms::parse_xsd_float_oneof(dr) {
+            float_oneof_iri(&s)
+        } else if let Some(s) = crate::data_axioms::parse_xsd_double_oneof(dr) {
+            double_oneof_iri(&s)
+        } else if let Some(s) = crate::data_axioms::parse_decimal_oneof(dr) {
+            decimal_oneof_iri(&s)
+        } else if let Some(s) = crate::data_axioms::parse_date_oneof(dr) {
+            date_oneof_iri(&s)
+        } else if let Some(s) = crate::data_axioms::parse_datetime_oneof(dr) {
+            datetime_oneof_iri(&s)
+        } else {
+            return None;
+        };
         let role = Role::named(vocab.intern_role(dp_iri));
-        let dkey_class = vocab.intern_class(&int_set_dkey_iri(&set));
-        return Some((role, pool.atomic(dkey_class)));
-    }
-    // #314: `rdfs:Literal` is the top data range. Every `p`-successor is a data
-    // value, so `∃p.rdfs:Literal` is `∃p.⊤`, `∀p.rdfs:Literal` is `∀p.⊤`, and
-    // its complement is empty. Exact, so no DKey is needed.
-    if crate::data_axioms::is_rdfs_literal(dr) {
-        let role = Role::named(vocab.intern_role(dp_iri));
-        return Some((role, pool.top()));
-    }
-    if crate::data_axioms::is_rdf_plain_literal(dr) {
-        let role = Role::named(vocab.intern_role(dp_iri));
-        let plain = vocab.intern_class(&plain_dkey_iri());
-        return Some((role, pool.atomic(plain)));
-    }
-    // #635 review: crossing integer facets (`[≥ 2.5, ≤ 2.7]` is `[3, 2]`, or
-    // `[≥ 3, ≤ 2]`) describe NO value. `∃d.⊥` says exactly that, so a class
-    // demanding such a value is unsat; a `DKey` for the empty range had no edges and
-    // missed it with the guarantee set.
-    if let Some(r) = crate::data_axioms::parse_integer_range(dr)
-        && r.is_empty()
-    {
-        let role = Role::named(vocab.intern_role(dp_iri));
-        return Some((role, pool.bot()));
-    }
-    let iri = if let Some(r) = crate::data_axioms::parse_integer_range(dr) {
-        dkey_iri(r)
-    } else if let Some(r) = crate::data_axioms::parse_xsd_float_range(dr) {
-        // xsd:float: f32-precision — same-f32 lexicals → same DKey IRI.
-        float_dkey_iri(r)
-    } else if let Some(r) = crate::data_axioms::parse_xsd_double_range(dr) {
-        // xsd:double: f64-precision — separate bucket from xsd:float.
-        double_dkey_iri(r)
-    } else if let Some(r) = crate::data_axioms::parse_decimal_range(dr) {
-        ord_dkey_iri(DKEY_DECIMAL_TAG, &r, decimal_key)
-    } else if let Some(r) = crate::data_axioms::parse_date_range(dr) {
-        ord_dkey_iri(DKEY_DATE_TAG, &r, date_key)
-    } else if let Some(r) = crate::data_axioms::parse_datetime_range(dr) {
-        ord_dkey_iri(DKEY_DATETIME_TAG, &r, datetime_key)
-    } else if let Some(s) = crate::data_axioms::parse_string_range(dr) {
-        str_dkey_iri(&s)
-    } else if let Some(s) = crate::data_axioms::parse_lang_range(dr) {
-        // Issue #72: bare `rdf:langString` (→ Top) or a `DataOneOf` of
-        // language-tagged literals. Placed AFTER the string arm, which cannot
-        // match a language-tagged member (`exact_string_literal` rejects them),
-        // so the two are disjoint by construction rather than by ordering.
-        lang_dkey_iri(&s)
-    } else if let Some(s) = crate::data_axioms::parse_boolean_range(dr) {
-        strset_dkey_iri(DKEY_BOOL_TAG, &s)
-    } else if let Some(s) = crate::data_axioms::parse_anyuri_range(dr) {
-        strset_dkey_iri(DKEY_ANYURI_TAG, &s)
-    } else if let Some(s) = crate::data_axioms::parse_integer_oneof(dr) {
-        int_oneof_iri(&s)
-    } else if let Some(s) = crate::data_axioms::parse_xsd_float_oneof(dr) {
-        float_oneof_iri(&s)
-    } else if let Some(s) = crate::data_axioms::parse_xsd_double_oneof(dr) {
-        double_oneof_iri(&s)
-    } else if let Some(s) = crate::data_axioms::parse_decimal_oneof(dr) {
-        decimal_oneof_iri(&s)
-    } else if let Some(s) = crate::data_axioms::parse_date_oneof(dr) {
-        date_oneof_iri(&s)
-    } else if let Some(s) = crate::data_axioms::parse_datetime_oneof(dr) {
-        datetime_oneof_iri(&s)
-    } else {
-        return None;
-    };
-    let role = Role::named(vocab.intern_role(dp_iri));
-    let dkey_class = vocab.intern_class(&iri);
-    Some((role, pool.atomic(dkey_class)))
+        let dkey_class = vocab.intern_class(&iri);
+        Some((role, pool.atomic(dkey_class)))
+    })
 }
 
 /// Intern the synthetic integer `DKey(range)` filler class and return the
@@ -1295,6 +1299,15 @@ pub enum ConversionError {
     /// datatype support and Phase 7 full concrete domains.
     #[error("data ranges and data properties are not supported until Phase 3")]
     UnsupportedDataRange,
+
+    /// #699: a class expression or data range is nested deeper than the limit
+    /// ([`crate::nesting::max_nesting`]). The whole ontology is refused, rather than the
+    /// axiom dropped, so a caller sees why.
+    #[error(
+        "a class expression is nested {depth} levels deep, more than the limit of {limit} \
+         (set RUSTDL_MAX_NESTING to raise it)"
+    )]
+    TooDeep { depth: usize, limit: usize },
 }
 
 /// Convert a horned-owl [`ClassExpression`] to a [`ConceptId`] in `pool`,
@@ -1318,347 +1331,371 @@ pub fn convert_class_expression<A: ForIRI>(
     vocab: &mut Vocabulary,
     pool: &mut ConceptPool,
 ) -> Result<ConceptId, ConversionError> {
-    match ce {
-        ClassExpression::Class(c) => {
-            let iri: &str = c.0.as_ref();
-            // OWL 2 built-in vocabulary: owl:Thing ≡ ⊤, owl:Nothing ≡ ⊥.
-            // The IRI form is the only legal way to refer to them in
-            // ClassExpression (horned-owl has no dedicated Top/Bottom
-            // variants), so we intercept here and lower to the IR's
-            // structural Top/Bot rather than interning the IRI as if
-            // it were an arbitrary user class.
-            match iri {
-                OWL_THING_IRI => Ok(pool.top()),
-                OWL_NOTHING_IRI => Ok(pool.bot()),
-                _ => {
-                    let class_id = vocab.intern_class(iri);
-                    Ok(pool.atomic(class_id))
-                }
-            }
-        }
-        ClassExpression::ObjectIntersectionOf(xs) => {
-            let ids = convert_many(xs, vocab, pool)?;
-            if ids.is_empty() {
-                Ok(pool.top())
-            } else {
-                Ok(pool.and(ids))
-            }
-        }
-        ClassExpression::ObjectUnionOf(xs) => {
-            let ids = convert_many(xs, vocab, pool)?;
-            if ids.is_empty() {
-                Ok(pool.bot())
-            } else {
-                Ok(pool.or(ids))
-            }
-        }
-        ClassExpression::ObjectComplementOf(inner) => {
-            let inner_id = convert_class_expression(inner, vocab, pool)?;
-            Ok(pool.not(inner_id))
-        }
-        ClassExpression::ObjectOneOf(xs) => {
-            let mut ids = Vec::with_capacity(xs.len());
-            for ind in xs {
-                let id = convert_individual(ind, vocab)?;
-                ids.push(pool.nominal(id));
-            }
-            if ids.is_empty() {
-                Ok(pool.bot())
-            } else {
-                Ok(pool.or(ids))
-            }
-        }
-        ClassExpression::ObjectSomeValuesFrom { ope, bce } => {
-            let role = convert_object_property(ope, vocab)?;
-            let inner = convert_class_expression(bce, vocab, pool)?;
-            Ok(pool.some(role, inner))
-        }
-        ClassExpression::ObjectAllValuesFrom { ope, bce } => {
-            let role = convert_object_property(ope, vocab)?;
-            let inner = convert_class_expression(bce, vocab, pool)?;
-            Ok(pool.all(role, inner))
-        }
-        ClassExpression::ObjectHasValue { ope, i } => {
-            let role = convert_object_property(ope, vocab)?;
-            let ind = convert_individual(i, vocab)?;
-            let nom = pool.nominal(ind);
-            Ok(pool.some(role, nom))
-        }
-        ClassExpression::ObjectHasSelf(ope) => {
-            let role = convert_object_property(ope, vocab)?;
-            Ok(pool.self_restriction(role))
-        }
-        ClassExpression::ObjectMinCardinality { n, ope, bce } => {
-            let role = convert_object_property(ope, vocab)?;
-            let inner = convert_class_expression(bce, vocab, pool)?;
-            Ok(pool.min(*n, role, inner))
-        }
-        ClassExpression::ObjectMaxCardinality { n, ope, bce } => {
-            let role = convert_object_property(ope, vocab)?;
-            let inner = convert_class_expression(bce, vocab, pool)?;
-            Ok(pool.max(*n, role, inner))
-        }
-        ClassExpression::ObjectExactCardinality { n, ope, bce } => {
-            let role = convert_object_property(ope, vocab)?;
-            let inner = convert_class_expression(bce, vocab, pool)?;
-            let lo = pool.min(*n, role, inner);
-            let hi = pool.max(*n, role, inner);
-            Ok(pool.and([lo, hi]))
-        }
-        // Integer-facet data restrictions lower to the object-style
-        // `∃p.DKey(range)` encoding so the enclosing existential /
-        // conjunction axiom SURVIVES `ce_or_skip!` (instead of being
-        // dropped wholesale). Sound by construction: we only ever ADD
-        // subsumptions that genuinely hold (value ∈ range / r1 ⊆ r2,
-        // seeded in `convert_ontology`). The property `p` becomes the
-        // role, so CR5's role-match keeps height-keys from subsuming
-        // width-keys for free.
-        //
-        // SCOPE — integer facets ONLY. Any unrecognized data range
-        // (non-integer datatype, float/decimal/dateTime/string, an
-        // unparseable literal, `DataAllValuesFrom`, or any data
-        // cardinality) MUST still return `UnsupportedDataRange` so the
-        // whole axiom drops. Partial lowering of a mixed conjunction
-        // would WEAKEN an equivalence RHS → false-positive subsumption
-        // via the sufficient direction. Do not best-effort. (The
-        // sanctioned salvage is `salvage_necessary_conjuncts`, which keeps
-        // only NECESSARY-direction consequences of an axiom that dropped.)
-        ClassExpression::DataSomeValuesFrom { dp, dr } => {
-            // `∃p.DKey(range)` for any recognized datatype range (integer
-            // incl. bare xsd:integer, float/double, decimal, date, dateTime,
-            // string/oneOf). Distinct DKey datatype buckets never
-            // cross-subsume, with one exception: integer range keys are seeded
-            // into decimal range keys (`seed_int_within_decimal`, #180). Any
-            // other range drops (UnsupportedDataRange).
-            //
-            // DataIntersectionOf: fold members into a single range (exact —
-            // no approximation). If the intersection is provably empty, lower
-            // to ⊥ directly (`pool.bot()`): any class C with `C ⊑ ∃p.empty`
-            // is unsatisfiable. Drop on any unrecognized member or nested
-            // composite (sound under-approximation).
-            if data_properties_enabled()
-                && let Some(intersection) = parse_data_intersection_dkey(dr)
-            {
-                return match intersection {
-                    DataIntersectionDkey::Bucket(b) => {
-                        let iri = bucket_to_dkey_iri(b);
-                        let role = Role::named(vocab.intern_role(dp.0.as_ref()));
-                        let filler = pool.atomic(vocab.intern_class(&iri));
-                        Ok(pool.some(role, filler))
-                    }
-                    DataIntersectionDkey::Empty => Ok(pool.bot()),
-                };
-            }
-            // DataUnionOf: lower to a class-level disjunction
-            // `∃p.DKey(r1) ⊔ ∃p.DKey(r2) ⊔ ...` — EXACT for the ∃ direction.
-            //
-            // Soundness: ALL members must be lowerable; if ANY member is
-            // unrecognized (nested composite, DataComplementOf, etc.) we drop
-            // the ENTIRE union (return UnsupportedDataRange). Partial lowering
-            // would make the ∃ restriction narrower than the original range,
-            // which could create false-positive subsumptions — FP=0 is sacred.
-            //
-            // Empty DataUnionOf = ∃p.∅ = ⊥ (any class needing ∃p.empty is unsat).
-            if data_properties_enabled()
-                && let DataRange::DataUnionOf(members) = dr
-            {
-                if members.is_empty() {
-                    return Ok(pool.bot());
-                }
-                let mut disjuncts: Vec<ConceptId> = Vec::with_capacity(members.len());
-                for m in members {
-                    match data_range_dkey(m, dp.0.as_ref(), vocab, pool) {
-                        Some((role, filler)) => disjuncts.push(pool.some(role, filler)),
-                        // ANY unrecognized member → drop the whole union (sound).
-                        None => return Err(ConversionError::UnsupportedDataRange),
+    crate::nesting::deep(|| {
+        match ce {
+            ClassExpression::Class(c) => {
+                let iri: &str = c.0.as_ref();
+                // OWL 2 built-in vocabulary: owl:Thing ≡ ⊤, owl:Nothing ≡ ⊥.
+                // The IRI form is the only legal way to refer to them in
+                // ClassExpression (horned-owl has no dedicated Top/Bottom
+                // variants), so we intercept here and lower to the IR's
+                // structural Top/Bot rather than interning the IRI as if
+                // it were an arbitrary user class.
+                match iri {
+                    OWL_THING_IRI => Ok(pool.top()),
+                    OWL_NOTHING_IRI => Ok(pool.bot()),
+                    _ => {
+                        let class_id = vocab.intern_class(iri);
+                        Ok(pool.atomic(class_id))
                     }
                 }
-                return Ok(pool.or(disjuncts));
             }
-            // DataComplementOf: lower the inner range to DKey(r), then wrap
-            // the filler in a negation → `∃p.¬DKey(r)`.  A value-node carries
-            // `DKey({v})` (a point); a clash `DKey({v}) ⊓ ¬DKey(r)` fires ONLY
-            // when the told edge `DKey({v}) ⊑ DKey(r)` exists (seeded iff v∈r),
-            // so this is FP-safe. Composite inner ranges (DataUnionOf,
-            // DataIntersectionOf, nested DataComplementOf) return None from
-            // data_range_dkey → drop the whole axiom (sound under-approximation).
-            if data_properties_enabled()
-                && let DataRange::DataComplementOf(inner) = dr
-            {
-                return match data_range_dkey(inner, dp.0.as_ref(), vocab, pool) {
-                    Some((role, filler)) => {
-                        let not_filler = pool.not(filler); // split to satisfy borrow-checker
-                        Ok(pool.some(role, not_filler))
+            ClassExpression::ObjectIntersectionOf(xs) => {
+                let ids = convert_many(xs, vocab, pool)?;
+                if ids.is_empty() {
+                    Ok(pool.top())
+                } else {
+                    Ok(pool.and(ids))
+                }
+            }
+            ClassExpression::ObjectUnionOf(xs) => {
+                let ids = convert_many(xs, vocab, pool)?;
+                if ids.is_empty() {
+                    Ok(pool.bot())
+                } else {
+                    Ok(pool.or(ids))
+                }
+            }
+            ClassExpression::ObjectComplementOf(inner) => {
+                let inner_id = convert_class_expression(inner, vocab, pool)?;
+                Ok(pool.not(inner_id))
+            }
+            ClassExpression::ObjectOneOf(xs) => {
+                let mut ids = Vec::with_capacity(xs.len());
+                for ind in xs {
+                    let id = convert_individual(ind, vocab)?;
+                    ids.push(pool.nominal(id));
+                }
+                if ids.is_empty() {
+                    Ok(pool.bot())
+                } else {
+                    Ok(pool.or(ids))
+                }
+            }
+            ClassExpression::ObjectSomeValuesFrom { ope, bce } => {
+                let role = convert_object_property(ope, vocab)?;
+                let inner = convert_class_expression(bce, vocab, pool)?;
+                Ok(pool.some(role, inner))
+            }
+            ClassExpression::ObjectAllValuesFrom { ope, bce } => {
+                let role = convert_object_property(ope, vocab)?;
+                let inner = convert_class_expression(bce, vocab, pool)?;
+                Ok(pool.all(role, inner))
+            }
+            ClassExpression::ObjectHasValue { ope, i } => {
+                let role = convert_object_property(ope, vocab)?;
+                let ind = convert_individual(i, vocab)?;
+                let nom = pool.nominal(ind);
+                Ok(pool.some(role, nom))
+            }
+            ClassExpression::ObjectHasSelf(ope) => {
+                let role = convert_object_property(ope, vocab)?;
+                Ok(pool.self_restriction(role))
+            }
+            ClassExpression::ObjectMinCardinality { n, ope, bce } => {
+                let role = convert_object_property(ope, vocab)?;
+                let inner = convert_class_expression(bce, vocab, pool)?;
+                Ok(pool.min(*n, role, inner))
+            }
+            ClassExpression::ObjectMaxCardinality { n, ope, bce } => {
+                let role = convert_object_property(ope, vocab)?;
+                let inner = convert_class_expression(bce, vocab, pool)?;
+                Ok(pool.max(*n, role, inner))
+            }
+            ClassExpression::ObjectExactCardinality { n, ope, bce } => {
+                let role = convert_object_property(ope, vocab)?;
+                let inner = convert_class_expression(bce, vocab, pool)?;
+                let lo = pool.min(*n, role, inner);
+                let hi = pool.max(*n, role, inner);
+                Ok(pool.and([lo, hi]))
+            }
+            // Integer-facet data restrictions lower to the object-style
+            // `∃p.DKey(range)` encoding so the enclosing existential /
+            // conjunction axiom SURVIVES `ce_or_skip!` (instead of being
+            // dropped wholesale). Sound by construction: we only ever ADD
+            // subsumptions that genuinely hold (value ∈ range / r1 ⊆ r2,
+            // seeded in `convert_ontology`). The property `p` becomes the
+            // role, so CR5's role-match keeps height-keys from subsuming
+            // width-keys for free.
+            //
+            // SCOPE — integer facets ONLY. Any unrecognized data range
+            // (non-integer datatype, float/decimal/dateTime/string, an
+            // unparseable literal, `DataAllValuesFrom`, or any data
+            // cardinality) MUST still return `UnsupportedDataRange` so the
+            // whole axiom drops. Partial lowering of a mixed conjunction
+            // would WEAKEN an equivalence RHS → false-positive subsumption
+            // via the sufficient direction. Do not best-effort. (The
+            // sanctioned salvage is `salvage_necessary_conjuncts`, which keeps
+            // only NECESSARY-direction consequences of an axiom that dropped.)
+            ClassExpression::DataSomeValuesFrom { dp, dr } => {
+                // `∃p.DKey(range)` for any recognized datatype range (integer
+                // incl. bare xsd:integer, float/double, decimal, date, dateTime,
+                // string/oneOf). Distinct DKey datatype buckets never
+                // cross-subsume, with one exception: integer range keys are seeded
+                // into decimal range keys (`seed_int_within_decimal`, #180). Any
+                // other range drops (UnsupportedDataRange).
+                //
+                // DataIntersectionOf: fold members into a single range (exact —
+                // no approximation). If the intersection is provably empty, lower
+                // to ⊥ directly (`pool.bot()`): any class C with `C ⊑ ∃p.empty`
+                // is unsatisfiable. Drop on any unrecognized member or nested
+                // composite (sound under-approximation).
+                if data_properties_enabled()
+                    && let Some(intersection) = parse_data_intersection_dkey(dr)
+                {
+                    return match intersection {
+                        DataIntersectionDkey::Bucket(b) => {
+                            let iri = bucket_to_dkey_iri(b);
+                            let role = Role::named(vocab.intern_role(dp.0.as_ref()));
+                            let filler = pool.atomic(vocab.intern_class(&iri));
+                            Ok(pool.some(role, filler))
+                        }
+                        DataIntersectionDkey::Empty => Ok(pool.bot()),
+                    };
+                }
+                // DataUnionOf: lower to a class-level disjunction
+                // `∃p.DKey(r1) ⊔ ∃p.DKey(r2) ⊔ ...` — EXACT for the ∃ direction.
+                //
+                // Soundness: ALL members must be lowerable; if ANY member is
+                // unrecognized (nested composite, DataComplementOf, etc.) we drop
+                // the ENTIRE union (return UnsupportedDataRange). Partial lowering
+                // would make the ∃ restriction narrower than the original range,
+                // which could create false-positive subsumptions — FP=0 is sacred.
+                //
+                // Empty DataUnionOf = ∃p.∅ = ⊥ (any class needing ∃p.empty is unsat).
+                if data_properties_enabled()
+                    && let DataRange::DataUnionOf(members) = dr
+                {
+                    if members.is_empty() {
+                        return Ok(pool.bot());
                     }
+                    let mut disjuncts: Vec<ConceptId> = Vec::with_capacity(members.len());
+                    for m in members {
+                        match data_range_dkey(m, dp.0.as_ref(), vocab, pool) {
+                            Some((role, filler)) => disjuncts.push(pool.some(role, filler)),
+                            // ANY unrecognized member → drop the whole union (sound).
+                            None => return Err(ConversionError::UnsupportedDataRange),
+                        }
+                    }
+                    return Ok(pool.or(disjuncts));
+                }
+                // DataComplementOf: lower the inner range to DKey(r), then wrap
+                // the filler in a negation → `∃p.¬DKey(r)`.  A value-node carries
+                // `DKey({v})` (a point); a clash `DKey({v}) ⊓ ¬DKey(r)` fires ONLY
+                // when the told edge `DKey({v}) ⊑ DKey(r)` exists (seeded iff v∈r),
+                // so this is FP-safe. Composite inner ranges (DataUnionOf,
+                // DataIntersectionOf, nested DataComplementOf) return None from
+                // data_range_dkey → drop the whole axiom (sound under-approximation).
+                if data_properties_enabled()
+                    && let DataRange::DataComplementOf(inner) = dr
+                {
+                    return match data_range_dkey(inner, dp.0.as_ref(), vocab, pool) {
+                        Some((role, filler)) => {
+                            let not_filler = pool.not(filler); // split to satisfy borrow-checker
+                            Ok(pool.some(role, not_filler))
+                        }
+                        None => Err(ConversionError::UnsupportedDataRange),
+                    };
+                }
+                match data_range_dkey(dr, dp.0.as_ref(), vocab, pool) {
+                    Some((role, filler)) => Ok(pool.some(role, filler)),
                     None => Err(ConversionError::UnsupportedDataRange),
-                };
+                }
             }
-            match data_range_dkey(dr, dp.0.as_ref(), vocab, pool) {
-                Some((role, filler)) => Ok(pool.some(role, filler)),
-                None => Err(ConversionError::UnsupportedDataRange),
+            ClassExpression::DataHasValue { dp, l } => {
+                data_point_some(dp.0.as_ref(), l, vocab, pool)
+                    .ok_or(ConversionError::UnsupportedDataRange)
             }
-        }
-        ClassExpression::DataHasValue { dp, l } => data_point_some(dp.0.as_ref(), l, vocab, pool)
-            .ok_or(ConversionError::UnsupportedDataRange),
-        // Phase D11: `∀p.DKey(range)` — the universal-restriction counterpart
-        // of DataSomeValuesFrom. Sound object-encoding (under-approximate:
-        // a `DKey(range)` member need not be a real in-range value, so object
-        // models are MORE permissive ⟹ subsumption/unsat can only MISS,
-        // never FP). The lowering yields a `ConceptExpr::All`, which is OUT of
-        // `saturator_complete_fragment` (the saturator has no ∀-rule), so any
-        // ontology bearing it routes to the complete hybrid tableau (Phase
-        // D10). There the told `DKey ⊑ DKey` edges give ∀-monotonicity and
-        // the seeded `DisjointClasses` (D11b) give the `∃p.DKey(v) ⊓
-        // ∀p.DKey(r)` membership clash when `v ∉ r`.
-        //
-        // DataIntersectionOf: fold → DKey. Empty intersection → DROP (sound
-        // under-approximation: `∀p.empty` means "no p-successor allowed" —
-        // correct, but we can't confidently lower it without tableau support
-        // for the range-side empty-∀; dropping is safe).
-        ClassExpression::DataAllValuesFrom { dp, dr } => {
-            // #314: `∀p.rdfs:Literal` is `⊤`.
-            if data_properties_enabled() && crate::data_axioms::is_rdfs_literal(dr) {
-                return Ok(pool.top());
-            }
-            if data_properties_enabled()
-                && let Some(intersection) = parse_data_intersection_dkey(dr)
-            {
-                return match intersection {
-                    DataIntersectionDkey::Bucket(b) => {
-                        let iri = bucket_to_dkey_iri(b);
-                        let role = Role::named(vocab.intern_role(dp.0.as_ref()));
-                        let filler = pool.atomic(vocab.intern_class(&iri));
-                        Ok(pool.all(role, filler))
-                    }
-                    DataIntersectionDkey::Empty => Err(ConversionError::UnsupportedDataRange),
-                };
-            }
-            // DataComplementOf: `∀p.¬DKey(r)` — contravariant with ∀-monotonicity
-            // (∀p.¬DKey(r1) ⊑ ∀p.¬DKey(r2) iff r2 ⊆ r1). Clash fires when a
-            // value-node carries DKey({v}) ⊓ ¬DKey(r) with told DKey({v})⊑DKey(r).
-            // Drop on composite inner (data_range_dkey returns None).
-            if data_properties_enabled()
-                && let DataRange::DataComplementOf(inner) = dr
-            {
-                return match data_range_dkey(inner, dp.0.as_ref(), vocab, pool) {
-                    Some((role, filler)) => {
-                        let not_filler = pool.not(filler); // split to satisfy borrow-checker
-                        Ok(pool.all(role, not_filler))
-                    }
+            // Phase D11: `∀p.DKey(range)` — the universal-restriction counterpart
+            // of DataSomeValuesFrom. Sound object-encoding (under-approximate:
+            // a `DKey(range)` member need not be a real in-range value, so object
+            // models are MORE permissive ⟹ subsumption/unsat can only MISS,
+            // never FP). The lowering yields a `ConceptExpr::All`, which is OUT of
+            // `saturator_complete_fragment` (the saturator has no ∀-rule), so any
+            // ontology bearing it routes to the complete hybrid tableau (Phase
+            // D10). There the told `DKey ⊑ DKey` edges give ∀-monotonicity and
+            // the seeded `DisjointClasses` (D11b) give the `∃p.DKey(v) ⊓
+            // ∀p.DKey(r)` membership clash when `v ∉ r`.
+            //
+            // DataIntersectionOf: fold → DKey. Empty intersection → DROP (sound
+            // under-approximation: `∀p.empty` means "no p-successor allowed" —
+            // correct, but we can't confidently lower it without tableau support
+            // for the range-side empty-∀; dropping is safe).
+            ClassExpression::DataAllValuesFrom { dp, dr } => {
+                // #314: `∀p.rdfs:Literal` is `⊤`.
+                if data_properties_enabled() && crate::data_axioms::is_rdfs_literal(dr) {
+                    return Ok(pool.top());
+                }
+                if data_properties_enabled()
+                    && let Some(intersection) = parse_data_intersection_dkey(dr)
+                {
+                    return match intersection {
+                        DataIntersectionDkey::Bucket(b) => {
+                            let iri = bucket_to_dkey_iri(b);
+                            let role = Role::named(vocab.intern_role(dp.0.as_ref()));
+                            let filler = pool.atomic(vocab.intern_class(&iri));
+                            Ok(pool.all(role, filler))
+                        }
+                        DataIntersectionDkey::Empty => Err(ConversionError::UnsupportedDataRange),
+                    };
+                }
+                // DataComplementOf: `∀p.¬DKey(r)` — contravariant with ∀-monotonicity
+                // (∀p.¬DKey(r1) ⊑ ∀p.¬DKey(r2) iff r2 ⊆ r1). Clash fires when a
+                // value-node carries DKey({v}) ⊓ ¬DKey(r) with told DKey({v})⊑DKey(r).
+                // Drop on composite inner (data_range_dkey returns None).
+                if data_properties_enabled()
+                    && let DataRange::DataComplementOf(inner) = dr
+                {
+                    return match data_range_dkey(inner, dp.0.as_ref(), vocab, pool) {
+                        Some((role, filler)) => {
+                            let not_filler = pool.not(filler); // split to satisfy borrow-checker
+                            Ok(pool.all(role, not_filler))
+                        }
+                        None => Err(ConversionError::UnsupportedDataRange),
+                    };
+                }
+                match data_range_dkey(dr, dp.0.as_ref(), vocab, pool) {
+                    Some((role, filler)) => Ok(pool.all(role, filler)),
                     None => Err(ConversionError::UnsupportedDataRange),
-                };
+                }
             }
-            match data_range_dkey(dr, dp.0.as_ref(), vocab, pool) {
-                Some((role, filler)) => Ok(pool.all(role, filler)),
-                None => Err(ConversionError::UnsupportedDataRange),
+            // Concrete-domain solver (P3): lower qualified data cardinality to
+            // object `Min`/`Max` over the DKey filler so the tableau's
+            // concrete-domain clash can count it (capacity / conflict). Try each
+            // bucket in turn; parsers are mutually exclusive by datatype IRI so
+            // only one branch matches. Unrecognized (specific) datatypes still drop
+            // (UnsupportedDataRange → whole axiom drops, soundly). Unqualified
+            // `rdfs:Literal` cardinality is handled by the final `.or_else` fallback
+            // (lower_unqualified_data_cardinality) when the data-properties gate is ON.
+            // The tableau SUPPRESSES object-cardinality expansion for DKey fillers,
+            // so this never materialises successors (it would otherwise blow up on
+            // a large `≥n` over a tiny range).
+            ClassExpression::DataMinCardinality { n, dp, dr } => {
+                // #42: flatten a union of enumerations before the per-datatype chain —
+                // see `flatten_union_of_oneofs_for_cardinality` for the identity, the
+                // per-operator oracle split, and why this must not be a partial flatten.
+                let flat = flatten_union_of_oneofs(dr);
+                let dr = flat.as_ref().unwrap_or(dr);
+                lower_int_data_cardinality(*n, dp, dr, vocab, pool, true, false)
+                    .or_else(|_| lower_str_data_cardinality(*n, dp, dr, vocab, pool, true, false))
+                    .or_else(|_| lower_bool_data_cardinality(*n, dp, dr, vocab, pool, true, false))
+                    .or_else(|_| lower_uri_data_cardinality(*n, dp, dr, vocab, pool, true, false))
+                    .or_else(|_| lower_float_data_cardinality(*n, dp, dr, vocab, pool, true, false))
+                    .or_else(|_| {
+                        lower_decimal_data_cardinality(*n, dp, dr, vocab, pool, true, false)
+                    })
+                    .or_else(|_| lower_date_data_cardinality(*n, dp, dr, vocab, pool, true, false))
+                    .or_else(|_| {
+                        lower_datetime_data_cardinality(*n, dp, dr, vocab, pool, true, false)
+                    })
+                    .or_else(|_| {
+                        lower_int_oneof_data_cardinality(*n, dp, dr, vocab, pool, true, false)
+                    })
+                    .or_else(|_| {
+                        lower_float_oneof_data_cardinality(*n, dp, dr, vocab, pool, true, false)
+                    })
+                    .or_else(|_| {
+                        lower_decimal_oneof_data_cardinality(*n, dp, dr, vocab, pool, true, false)
+                    })
+                    .or_else(|_| {
+                        lower_date_oneof_data_cardinality(*n, dp, dr, vocab, pool, true, false)
+                    })
+                    .or_else(|_| {
+                        lower_datetime_oneof_data_cardinality(*n, dp, dr, vocab, pool, true, false)
+                    })
+                    .or_else(|_| {
+                        lower_unqualified_data_cardinality(*n, dp, dr, vocab, pool, true, false)
+                            .ok_or(ConversionError::UnsupportedDataRange)
+                    })
+            }
+            ClassExpression::DataMaxCardinality { n, dp, dr } => {
+                // #42: flatten a union of enumerations before the per-datatype chain —
+                // see `flatten_union_of_oneofs_for_cardinality` for the identity, the
+                // per-operator oracle split, and why this must not be a partial flatten.
+                let flat = flatten_union_of_oneofs(dr);
+                let dr = flat.as_ref().unwrap_or(dr);
+                lower_int_data_cardinality(*n, dp, dr, vocab, pool, false, true)
+                    .or_else(|_| lower_str_data_cardinality(*n, dp, dr, vocab, pool, false, true))
+                    .or_else(|_| lower_bool_data_cardinality(*n, dp, dr, vocab, pool, false, true))
+                    .or_else(|_| lower_uri_data_cardinality(*n, dp, dr, vocab, pool, false, true))
+                    .or_else(|_| lower_float_data_cardinality(*n, dp, dr, vocab, pool, false, true))
+                    .or_else(|_| {
+                        lower_decimal_data_cardinality(*n, dp, dr, vocab, pool, false, true)
+                    })
+                    .or_else(|_| lower_date_data_cardinality(*n, dp, dr, vocab, pool, false, true))
+                    .or_else(|_| {
+                        lower_datetime_data_cardinality(*n, dp, dr, vocab, pool, false, true)
+                    })
+                    .or_else(|_| {
+                        lower_int_oneof_data_cardinality(*n, dp, dr, vocab, pool, false, true)
+                    })
+                    .or_else(|_| {
+                        lower_float_oneof_data_cardinality(*n, dp, dr, vocab, pool, false, true)
+                    })
+                    .or_else(|_| {
+                        lower_decimal_oneof_data_cardinality(*n, dp, dr, vocab, pool, false, true)
+                    })
+                    .or_else(|_| {
+                        lower_date_oneof_data_cardinality(*n, dp, dr, vocab, pool, false, true)
+                    })
+                    .or_else(|_| {
+                        lower_datetime_oneof_data_cardinality(*n, dp, dr, vocab, pool, false, true)
+                    })
+                    .or_else(|_| {
+                        lower_unqualified_data_cardinality(*n, dp, dr, vocab, pool, false, true)
+                            .ok_or(ConversionError::UnsupportedDataRange)
+                    })
+            }
+            ClassExpression::DataExactCardinality { n, dp, dr } => {
+                // #42: flatten a union of enumerations before the per-datatype chain —
+                // see `flatten_union_of_oneofs_for_cardinality` for the identity, the
+                // per-operator oracle split, and why this must not be a partial flatten.
+                let flat = flatten_union_of_oneofs(dr);
+                let dr = flat.as_ref().unwrap_or(dr);
+                lower_int_data_cardinality(*n, dp, dr, vocab, pool, true, true)
+                    .or_else(|_| lower_str_data_cardinality(*n, dp, dr, vocab, pool, true, true))
+                    .or_else(|_| lower_bool_data_cardinality(*n, dp, dr, vocab, pool, true, true))
+                    .or_else(|_| lower_uri_data_cardinality(*n, dp, dr, vocab, pool, true, true))
+                    .or_else(|_| lower_float_data_cardinality(*n, dp, dr, vocab, pool, true, true))
+                    .or_else(|_| {
+                        lower_decimal_data_cardinality(*n, dp, dr, vocab, pool, true, true)
+                    })
+                    .or_else(|_| lower_date_data_cardinality(*n, dp, dr, vocab, pool, true, true))
+                    .or_else(|_| {
+                        lower_datetime_data_cardinality(*n, dp, dr, vocab, pool, true, true)
+                    })
+                    .or_else(|_| {
+                        lower_int_oneof_data_cardinality(*n, dp, dr, vocab, pool, true, true)
+                    })
+                    .or_else(|_| {
+                        lower_float_oneof_data_cardinality(*n, dp, dr, vocab, pool, true, true)
+                    })
+                    .or_else(|_| {
+                        lower_decimal_oneof_data_cardinality(*n, dp, dr, vocab, pool, true, true)
+                    })
+                    .or_else(|_| {
+                        lower_date_oneof_data_cardinality(*n, dp, dr, vocab, pool, true, true)
+                    })
+                    .or_else(|_| {
+                        lower_datetime_oneof_data_cardinality(*n, dp, dr, vocab, pool, true, true)
+                    })
+                    .or_else(|_| {
+                        lower_unqualified_data_cardinality(*n, dp, dr, vocab, pool, true, true)
+                            .ok_or(ConversionError::UnsupportedDataRange)
+                    })
             }
         }
-        // Concrete-domain solver (P3): lower qualified data cardinality to
-        // object `Min`/`Max` over the DKey filler so the tableau's
-        // concrete-domain clash can count it (capacity / conflict). Try each
-        // bucket in turn; parsers are mutually exclusive by datatype IRI so
-        // only one branch matches. Unrecognized (specific) datatypes still drop
-        // (UnsupportedDataRange → whole axiom drops, soundly). Unqualified
-        // `rdfs:Literal` cardinality is handled by the final `.or_else` fallback
-        // (lower_unqualified_data_cardinality) when the data-properties gate is ON.
-        // The tableau SUPPRESSES object-cardinality expansion for DKey fillers,
-        // so this never materialises successors (it would otherwise blow up on
-        // a large `≥n` over a tiny range).
-        ClassExpression::DataMinCardinality { n, dp, dr } => {
-            // #42: flatten a union of enumerations before the per-datatype chain —
-            // see `flatten_union_of_oneofs_for_cardinality` for the identity, the
-            // per-operator oracle split, and why this must not be a partial flatten.
-            let flat = flatten_union_of_oneofs(dr);
-            let dr = flat.as_ref().unwrap_or(dr);
-            lower_int_data_cardinality(*n, dp, dr, vocab, pool, true, false)
-                .or_else(|_| lower_str_data_cardinality(*n, dp, dr, vocab, pool, true, false))
-                .or_else(|_| lower_bool_data_cardinality(*n, dp, dr, vocab, pool, true, false))
-                .or_else(|_| lower_uri_data_cardinality(*n, dp, dr, vocab, pool, true, false))
-                .or_else(|_| lower_float_data_cardinality(*n, dp, dr, vocab, pool, true, false))
-                .or_else(|_| lower_decimal_data_cardinality(*n, dp, dr, vocab, pool, true, false))
-                .or_else(|_| lower_date_data_cardinality(*n, dp, dr, vocab, pool, true, false))
-                .or_else(|_| lower_datetime_data_cardinality(*n, dp, dr, vocab, pool, true, false))
-                .or_else(|_| lower_int_oneof_data_cardinality(*n, dp, dr, vocab, pool, true, false))
-                .or_else(|_| {
-                    lower_float_oneof_data_cardinality(*n, dp, dr, vocab, pool, true, false)
-                })
-                .or_else(|_| {
-                    lower_decimal_oneof_data_cardinality(*n, dp, dr, vocab, pool, true, false)
-                })
-                .or_else(|_| {
-                    lower_date_oneof_data_cardinality(*n, dp, dr, vocab, pool, true, false)
-                })
-                .or_else(|_| {
-                    lower_datetime_oneof_data_cardinality(*n, dp, dr, vocab, pool, true, false)
-                })
-                .or_else(|_| {
-                    lower_unqualified_data_cardinality(*n, dp, dr, vocab, pool, true, false)
-                        .ok_or(ConversionError::UnsupportedDataRange)
-                })
-        }
-        ClassExpression::DataMaxCardinality { n, dp, dr } => {
-            // #42: flatten a union of enumerations before the per-datatype chain —
-            // see `flatten_union_of_oneofs_for_cardinality` for the identity, the
-            // per-operator oracle split, and why this must not be a partial flatten.
-            let flat = flatten_union_of_oneofs(dr);
-            let dr = flat.as_ref().unwrap_or(dr);
-            lower_int_data_cardinality(*n, dp, dr, vocab, pool, false, true)
-                .or_else(|_| lower_str_data_cardinality(*n, dp, dr, vocab, pool, false, true))
-                .or_else(|_| lower_bool_data_cardinality(*n, dp, dr, vocab, pool, false, true))
-                .or_else(|_| lower_uri_data_cardinality(*n, dp, dr, vocab, pool, false, true))
-                .or_else(|_| lower_float_data_cardinality(*n, dp, dr, vocab, pool, false, true))
-                .or_else(|_| lower_decimal_data_cardinality(*n, dp, dr, vocab, pool, false, true))
-                .or_else(|_| lower_date_data_cardinality(*n, dp, dr, vocab, pool, false, true))
-                .or_else(|_| lower_datetime_data_cardinality(*n, dp, dr, vocab, pool, false, true))
-                .or_else(|_| lower_int_oneof_data_cardinality(*n, dp, dr, vocab, pool, false, true))
-                .or_else(|_| {
-                    lower_float_oneof_data_cardinality(*n, dp, dr, vocab, pool, false, true)
-                })
-                .or_else(|_| {
-                    lower_decimal_oneof_data_cardinality(*n, dp, dr, vocab, pool, false, true)
-                })
-                .or_else(|_| {
-                    lower_date_oneof_data_cardinality(*n, dp, dr, vocab, pool, false, true)
-                })
-                .or_else(|_| {
-                    lower_datetime_oneof_data_cardinality(*n, dp, dr, vocab, pool, false, true)
-                })
-                .or_else(|_| {
-                    lower_unqualified_data_cardinality(*n, dp, dr, vocab, pool, false, true)
-                        .ok_or(ConversionError::UnsupportedDataRange)
-                })
-        }
-        ClassExpression::DataExactCardinality { n, dp, dr } => {
-            // #42: flatten a union of enumerations before the per-datatype chain —
-            // see `flatten_union_of_oneofs_for_cardinality` for the identity, the
-            // per-operator oracle split, and why this must not be a partial flatten.
-            let flat = flatten_union_of_oneofs(dr);
-            let dr = flat.as_ref().unwrap_or(dr);
-            lower_int_data_cardinality(*n, dp, dr, vocab, pool, true, true)
-                .or_else(|_| lower_str_data_cardinality(*n, dp, dr, vocab, pool, true, true))
-                .or_else(|_| lower_bool_data_cardinality(*n, dp, dr, vocab, pool, true, true))
-                .or_else(|_| lower_uri_data_cardinality(*n, dp, dr, vocab, pool, true, true))
-                .or_else(|_| lower_float_data_cardinality(*n, dp, dr, vocab, pool, true, true))
-                .or_else(|_| lower_decimal_data_cardinality(*n, dp, dr, vocab, pool, true, true))
-                .or_else(|_| lower_date_data_cardinality(*n, dp, dr, vocab, pool, true, true))
-                .or_else(|_| lower_datetime_data_cardinality(*n, dp, dr, vocab, pool, true, true))
-                .or_else(|_| lower_int_oneof_data_cardinality(*n, dp, dr, vocab, pool, true, true))
-                .or_else(|_| {
-                    lower_float_oneof_data_cardinality(*n, dp, dr, vocab, pool, true, true)
-                })
-                .or_else(|_| {
-                    lower_decimal_oneof_data_cardinality(*n, dp, dr, vocab, pool, true, true)
-                })
-                .or_else(|_| lower_date_oneof_data_cardinality(*n, dp, dr, vocab, pool, true, true))
-                .or_else(|_| {
-                    lower_datetime_oneof_data_cardinality(*n, dp, dr, vocab, pool, true, true)
-                })
-                .or_else(|_| {
-                    lower_unqualified_data_cardinality(*n, dp, dr, vocab, pool, true, true)
-                        .ok_or(ConversionError::UnsupportedDataRange)
-                })
-        }
-    }
+    })
 }
 
 /// Lower an integer-qualified data cardinality restriction to object
@@ -2775,6 +2812,9 @@ fn drop_label<A: ForIRI>(c: &Component<A>, e: &ConversionError) -> String {
             format!("{comp}: unsupported concept ({kind})")
         }
         ConversionError::UnsupportedAxiom { kind } => format!("{comp}: unsupported axiom ({kind})"),
+        // Raised for the whole ontology before any component is converted, never per
+        // component; labelled anyway so the match stays exhaustive.
+        ConversionError::TooDeep { .. } => format!("{comp}: nested too deep"),
     }
 }
 
@@ -3033,6 +3073,21 @@ impl Drop for ConvertCutState {
 /// Same input → same axiom vector → reproducible reasoning behaviour and
 /// timings.
 pub fn convert_ontology<A: ForIRI>(
+    src: &SetOntology<A>,
+) -> Result<InternalOntology, ConversionError> {
+    // #699: measured without recursing; too deep is an error, not an overflow. The rest
+    // runs on a stack sized for the depth, for horned-owl's derived impls (the sort's
+    // `Ord`, `Clone`, `Drop`), which cannot move to a new segment the way the recursive
+    // passes do through `nesting::deep`.
+    let depth = crate::nesting::nesting_depth(src);
+    let limit = crate::nesting::max_nesting();
+    if depth > limit {
+        return Err(ConversionError::TooDeep { depth, limit });
+    }
+    crate::nesting::with_stack_for_depth(depth, || convert_ontology_inner(src))
+}
+
+fn convert_ontology_inner<A: ForIRI>(
     src: &SetOntology<A>,
 ) -> Result<InternalOntology, ConversionError> {
     // #162: a deadline that has already passed converts nothing. Checked before
@@ -5028,109 +5083,111 @@ fn capacity_fold_concept(
     memo: &mut CapacityMemo,
     acc: &mut CapacityAcc,
 ) -> ConceptId {
-    let merge = |acc: &mut CapacityAcc, got: &CapacityAcc| {
-        acc.premises.extend(&got.premises);
-        acc.positive_max |= got.positive_max;
-    };
-    if let Some((v, got)) = memo.get(&(c, pol, both_max)) {
-        let v = *v;
-        let got = got.clone();
-        merge(acc, &got);
-        return v;
-    }
-    let mut mine = CapacityAcc::default();
-    let out = match folded.get(&c) {
-        Some((true, prem)) => {
-            mine.premises.extend(prem);
-            pool.bot()
+    crate::nesting::deep(|| {
+        let merge = |acc: &mut CapacityAcc, got: &CapacityAcc| {
+            acc.premises.extend(&got.premises);
+            acc.positive_max |= got.positive_max;
+        };
+        if let Some((v, got)) = memo.get(&(c, pol, both_max)) {
+            let v = *v;
+            let got = got.clone();
+            merge(acc, &got);
+            return v;
         }
-        Some((false, prem)) if pol == Polarity::Neg || (pol == Polarity::Both && both_max) => {
-            mine.premises.extend(prem);
-            mine.positive_max = pol == Polarity::Both;
-            pool.top()
-        }
-        _ => {
-            let mut sub =
-                |pool: &mut ConceptPool, x: ConceptId, p: Polarity, mine: &mut CapacityAcc| {
-                    capacity_fold_concept(pool, x, p, both_max, folded, memo, mine)
-                };
-            let expr = pool.get(c).clone();
-            match expr {
-                ConceptExpr::Not(inner) => {
-                    let next = sub(pool, inner, pol.flip(), &mut mine);
-                    match pool.get(next) {
-                        _ if next == inner => c,
-                        ConceptExpr::Top => pool.bot(),
-                        ConceptExpr::Bot => pool.top(),
-                        _ => pool.not(next),
-                    }
-                }
-                ConceptExpr::And(items) => {
-                    let ys: Vec<ConceptId> = items
-                        .iter()
-                        .map(|x| sub(pool, *x, pol, &mut mine))
-                        .collect();
-                    if ys.as_slice() == &*items {
-                        c
-                    } else {
-                        pool.and(ys)
-                    }
-                }
-                ConceptExpr::Or(items) => {
-                    let ys: Vec<ConceptId> = items
-                        .iter()
-                        .map(|x| sub(pool, *x, pol, &mut mine))
-                        .collect();
-                    if ys.as_slice() == &*items {
-                        c
-                    } else {
-                        pool.or(ys)
-                    }
-                }
-                ConceptExpr::Some(role, inner) => {
-                    let next = sub(pool, inner, pol, &mut mine);
-                    if next == inner {
-                        c
-                    } else {
-                        pool.some(role, next)
-                    }
-                }
-                ConceptExpr::All(role, inner) => {
-                    let next = sub(pool, inner, pol, &mut mine);
-                    if next == inner {
-                        c
-                    } else {
-                        pool.all(role, next)
-                    }
-                }
-                ConceptExpr::Min(bound, role, inner) => {
-                    let next = sub(pool, inner, pol, &mut mine);
-                    if next == inner {
-                        c
-                    } else {
-                        pool.min(bound, role, next)
-                    }
-                }
-                // `≤n r.F` = `¬(≥n+1 r.F)`: its filler occurs at the flipped polarity.
-                ConceptExpr::Max(bound, role, inner) => {
-                    let next = sub(pool, inner, pol.flip(), &mut mine);
-                    if next == inner {
-                        c
-                    } else {
-                        pool.max(bound, role, next)
-                    }
-                }
-                ConceptExpr::Top
-                | ConceptExpr::Bot
-                | ConceptExpr::Atomic(_)
-                | ConceptExpr::Nominal(_)
-                | ConceptExpr::SelfRestriction(_) => c,
+        let mut mine = CapacityAcc::default();
+        let out = match folded.get(&c) {
+            Some((true, prem)) => {
+                mine.premises.extend(prem);
+                pool.bot()
             }
-        }
-    };
-    merge(acc, &mine);
-    memo.insert((c, pol, both_max), (out, mine));
-    out
+            Some((false, prem)) if pol == Polarity::Neg || (pol == Polarity::Both && both_max) => {
+                mine.premises.extend(prem);
+                mine.positive_max = pol == Polarity::Both;
+                pool.top()
+            }
+            _ => {
+                let mut sub =
+                    |pool: &mut ConceptPool, x: ConceptId, p: Polarity, mine: &mut CapacityAcc| {
+                        capacity_fold_concept(pool, x, p, both_max, folded, memo, mine)
+                    };
+                let expr = pool.get(c).clone();
+                match expr {
+                    ConceptExpr::Not(inner) => {
+                        let next = sub(pool, inner, pol.flip(), &mut mine);
+                        match pool.get(next) {
+                            _ if next == inner => c,
+                            ConceptExpr::Top => pool.bot(),
+                            ConceptExpr::Bot => pool.top(),
+                            _ => pool.not(next),
+                        }
+                    }
+                    ConceptExpr::And(items) => {
+                        let ys: Vec<ConceptId> = items
+                            .iter()
+                            .map(|x| sub(pool, *x, pol, &mut mine))
+                            .collect();
+                        if ys.as_slice() == &*items {
+                            c
+                        } else {
+                            pool.and(ys)
+                        }
+                    }
+                    ConceptExpr::Or(items) => {
+                        let ys: Vec<ConceptId> = items
+                            .iter()
+                            .map(|x| sub(pool, *x, pol, &mut mine))
+                            .collect();
+                        if ys.as_slice() == &*items {
+                            c
+                        } else {
+                            pool.or(ys)
+                        }
+                    }
+                    ConceptExpr::Some(role, inner) => {
+                        let next = sub(pool, inner, pol, &mut mine);
+                        if next == inner {
+                            c
+                        } else {
+                            pool.some(role, next)
+                        }
+                    }
+                    ConceptExpr::All(role, inner) => {
+                        let next = sub(pool, inner, pol, &mut mine);
+                        if next == inner {
+                            c
+                        } else {
+                            pool.all(role, next)
+                        }
+                    }
+                    ConceptExpr::Min(bound, role, inner) => {
+                        let next = sub(pool, inner, pol, &mut mine);
+                        if next == inner {
+                            c
+                        } else {
+                            pool.min(bound, role, next)
+                        }
+                    }
+                    // `≤n r.F` = `¬(≥n+1 r.F)`: its filler occurs at the flipped polarity.
+                    ConceptExpr::Max(bound, role, inner) => {
+                        let next = sub(pool, inner, pol.flip(), &mut mine);
+                        if next == inner {
+                            c
+                        } else {
+                            pool.max(bound, role, next)
+                        }
+                    }
+                    ConceptExpr::Top
+                    | ConceptExpr::Bot
+                    | ConceptExpr::Atomic(_)
+                    | ConceptExpr::Nominal(_)
+                    | ConceptExpr::SelfRestriction(_) => c,
+                }
+            }
+        };
+        merge(acc, &mine);
+        memo.insert((c, pol, both_max), (out, mine));
+        out
+    })
 }
 
 /// #645: one data value, canonical across the buckets that can hold it, for the
@@ -7461,30 +7518,32 @@ fn collect_nnf_duals(pool: &ConceptPool) -> Vec<(NnfDual, Role, ConceptId)> {
         seen: &mut std::collections::HashSet<ConceptId>,
         out: &mut Vec<(NnfDual, Role, ConceptId)>,
     ) {
-        if !seen.insert(cid) {
-            return;
-        }
-        match pool.get(cid) {
-            ConceptExpr::Some(r, f) => {
-                out.push((NnfDual::Forall, *r, *f));
-                walk(pool, *f, seen, out);
+        crate::nesting::deep(|| {
+            if !seen.insert(cid) {
+                return;
             }
-            ConceptExpr::Min(_, r, f) => {
-                out.push((NnfDual::Max, *r, *f));
-                walk(pool, *f, seen, out);
-            }
-            // Dual is `∃`/`≥n`, strictly weaker than what the positive scan
-            // already asserts for these entries. Only recurse.
-            ConceptExpr::All(_, f) | ConceptExpr::Max(_, _, f) => walk(pool, *f, seen, out),
-            // De Morgan: polarity carries through both, and `⊓`/`⊔` swap.
-            ConceptExpr::And(items) | ConceptExpr::Or(items) => {
-                for &i in items {
-                    walk(pool, i, seen, out);
+            match pool.get(cid) {
+                ConceptExpr::Some(r, f) => {
+                    out.push((NnfDual::Forall, *r, *f));
+                    walk(pool, *f, seen, out);
                 }
+                ConceptExpr::Min(_, r, f) => {
+                    out.push((NnfDual::Max, *r, *f));
+                    walk(pool, *f, seen, out);
+                }
+                // Dual is `∃`/`≥n`, strictly weaker than what the positive scan
+                // already asserts for these entries. Only recurse.
+                ConceptExpr::All(_, f) | ConceptExpr::Max(_, _, f) => walk(pool, *f, seen, out),
+                // De Morgan: polarity carries through both, and `⊓`/`⊔` swap.
+                ConceptExpr::And(items) | ConceptExpr::Or(items) => {
+                    for &i in items {
+                        walk(pool, i, seen, out);
+                    }
+                }
+                // Back to positive polarity — the plain scans cover it.
+                _ => {}
             }
-            // Back to positive polarity — the plain scans cover it.
-            _ => {}
-        }
+        });
     }
     let mut out = Vec::new();
     if !dkey_post_nnf_enabled() {
@@ -7529,14 +7588,14 @@ fn filler_is_pure_dkey(
     cid: ConceptId,
     dkeys: &std::collections::HashSet<ClassId>,
 ) -> bool {
-    match pool.get(cid) {
+    crate::nesting::deep(|| match pool.get(cid) {
         ConceptExpr::Atomic(c) => dkeys.contains(c),
         ConceptExpr::Not(inner) => filler_is_pure_dkey(pool, *inner, dkeys),
         ConceptExpr::And(items) | ConceptExpr::Or(items) => {
             !items.is_empty() && items.iter().all(|&i| filler_is_pure_dkey(pool, i, dkeys))
         }
         _ => false,
-    }
+    })
 }
 
 /// MEASUREMENT counters for the collapse/broadcast split (`RUSTDL_DKEY_SPLIT_STATS=1`).
@@ -7565,7 +7624,7 @@ fn collect_direct_dkeys(
     dkeys: &std::collections::HashSet<ClassId>,
     f: &mut impl FnMut(ClassId),
 ) {
-    match pool.get(cid) {
+    crate::nesting::deep(|| match pool.get(cid) {
         ConceptExpr::Atomic(c) if dkeys.contains(c) => {
             f(*c);
         }
@@ -7576,7 +7635,7 @@ fn collect_direct_dkeys(
             }
         }
         _ => {}
-    }
+    });
 }
 
 /// Build the merge-aware role components + `DKey` anchoring map.

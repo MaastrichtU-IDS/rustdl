@@ -90,33 +90,37 @@ pub(crate) fn certified_unlowered_internal(internal: &InternalOntology) -> Certi
 }
 
 fn render(c: ConceptId, internal: &InternalOntology) -> String {
-    let local = |iri: &str| iri.rsplit(['#', '/']).next().unwrap_or(iri).to_owned();
-    let role = |r: &Role| {
-        let name = local(internal.vocabulary.role_iri(r.role_id()));
-        if r.is_inverse() {
-            format!("inv({name})")
-        } else {
-            name
+    owl_dl_core::nesting::deep(|| {
+        let local = |iri: &str| iri.rsplit(['#', '/']).next().unwrap_or(iri).to_owned();
+        let role = |r: &Role| {
+            let name = local(internal.vocabulary.role_iri(r.role_id()));
+            if r.is_inverse() {
+                format!("inv({name})")
+            } else {
+                name
+            }
+        };
+        let list = |cs: &[ConceptId]| {
+            cs.iter()
+                .map(|&x| render(x, internal))
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        match internal.concepts.get(c) {
+            ConceptExpr::Top => "⊤".to_owned(),
+            ConceptExpr::Bot => "⊥".to_owned(),
+            ConceptExpr::Atomic(id) => local(internal.vocabulary.class_iri(*id)),
+            ConceptExpr::Nominal(i) => {
+                format!("{{{}}}", local(internal.vocabulary.individual_iri(*i)))
+            }
+            ConceptExpr::SelfRestriction(r) => format!("Self({})", role(r)),
+            ConceptExpr::Not(x) => format!("¬{}", render(*x, internal)),
+            ConceptExpr::And(xs) => format!("And({})", list(xs)),
+            ConceptExpr::Or(xs) => format!("Or({})", list(xs)),
+            ConceptExpr::Some(r, x) => format!("∃{}.{}", role(r), render(*x, internal)),
+            ConceptExpr::All(r, x) => format!("∀{}.{}", role(r), render(*x, internal)),
+            ConceptExpr::Min(n, r, x) => format!("≥{n}{}.{}", role(r), render(*x, internal)),
+            ConceptExpr::Max(n, r, x) => format!("≤{n}{}.{}", role(r), render(*x, internal)),
         }
-    };
-    let list = |cs: &[ConceptId]| {
-        cs.iter()
-            .map(|&x| render(x, internal))
-            .collect::<Vec<_>>()
-            .join(" ")
-    };
-    match internal.concepts.get(c) {
-        ConceptExpr::Top => "⊤".to_owned(),
-        ConceptExpr::Bot => "⊥".to_owned(),
-        ConceptExpr::Atomic(id) => local(internal.vocabulary.class_iri(*id)),
-        ConceptExpr::Nominal(i) => format!("{{{}}}", local(internal.vocabulary.individual_iri(*i))),
-        ConceptExpr::SelfRestriction(r) => format!("Self({})", role(r)),
-        ConceptExpr::Not(x) => format!("¬{}", render(*x, internal)),
-        ConceptExpr::And(xs) => format!("And({})", list(xs)),
-        ConceptExpr::Or(xs) => format!("Or({})", list(xs)),
-        ConceptExpr::Some(r, x) => format!("∃{}.{}", role(r), render(*x, internal)),
-        ConceptExpr::All(r, x) => format!("∀{}.{}", role(r), render(*x, internal)),
-        ConceptExpr::Min(n, r, x) => format!("≥{n}{}.{}", role(r), render(*x, internal)),
-        ConceptExpr::Max(n, r, x) => format!("≤{n}{}.{}", role(r), render(*x, internal)),
-    }
+    })
 }

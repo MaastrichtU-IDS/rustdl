@@ -949,10 +949,13 @@ fn classify_data_case_split(h: &Classification) -> bool {
     stats.data_case_split_risk && !stats.inconsistent
 }
 
-/// Stack for the classify worker thread. Generous, because parsing and
-/// reasoning ran on the main thread before #162 and its 8 MiB is the floor they
-/// were tested against; a thread stack is reserved, not committed.
-const CLASSIFY_WORKER_STACK: usize = 64 << 20;
+/// Stack for the classify worker thread, which parses: sized from the input like the
+/// command's own thread (#699, `owl_dl_core::nesting::parse_stack_bytes`), since the readers
+/// recurse once per nesting level. At least 64 MiB; reserved, not committed.
+fn classify_worker_stack(file: &Path) -> usize {
+    let len = std::fs::metadata(file).map_or(0, |m| m.len());
+    owl_dl_core::nesting::parse_stack_bytes(len)
+}
 
 /// `rustdl classify` with the parse held to the global deadline
 /// (`RUSTDL_PARSE_DEADLINE`, hard mode, #162).
@@ -975,7 +978,7 @@ fn classify_with_parse_deadline(args: ClassifyArgs) -> Result<()> {
     let (go_tx, go_rx) = channel::<()>();
     let worker = std::thread::Builder::new()
         .name("rustdl-classify".into())
-        .stack_size(CLASSIFY_WORKER_STACK)
+        .stack_size(classify_worker_stack(&args.file))
         .spawn(move || {
             run_classify(&args, move || {
                 parsed_tx.send(()).is_ok() && go_rx.recv().is_ok()
@@ -2428,20 +2431,11 @@ fn main() -> Result<()> {
     }
 }
 
-/// The smallest stack the command runs on (#698, #699).
-const MIN_COMMAND_STACK: usize = 64 << 20;
-/// The largest stack the command asks for.
-const MAX_COMMAND_STACK: usize = 1 << 30;
-/// Stack bytes per input byte. The horned-owl readers and rustdl's conversion recurse once per
-/// nesting level of a class expression, at up to about 2.5 KB per level (release), and one
-/// level of RDF/XML costs as little as about 150 bytes of input; 16 covers that ratio.
-const STACK_PER_INPUT_BYTE: usize = 16;
-
 /// #698/#699: run the command on a spawned thread whose stack grows with the input, instead
-/// of the main thread's. The main thread's stack is whatever the platform gives (1 MiB on
+/// of the main thread's (`owl_dl_core::nesting::parse_stack_bytes`). The main thread's stack is whatever the platform gives (1 MiB on
 /// Windows, `ulimit -s` elsewhere), and a deeply nested class expression overflows it in a
 /// reader or in conversion, which aborts the process (on Windows a debug build already did at
-/// 129 levels). The size is `clamp(64 MiB, 16 × the input files' bytes, 1 GiB)`; it is
+/// 129 levels). The size is `clamp(64 MiB, 64 × the input files' bytes, 1 GiB)`; it is
 /// reserved, not committed. If the thread cannot be created at that size it tries 64 MiB, then
 /// runs on the main thread as before.
 fn run_on_sized_stack() -> Result<()> {
@@ -2451,11 +2445,8 @@ fn run_on_sized_stack() -> Result<()> {
         .filter(std::fs::Metadata::is_file)
         .map(|m| m.len())
         .sum();
-    let want = usize::try_from(input_bytes)
-        .unwrap_or(usize::MAX)
-        .saturating_mul(STACK_PER_INPUT_BYTE)
-        .clamp(MIN_COMMAND_STACK, MAX_COMMAND_STACK);
-    for size in [want, MIN_COMMAND_STACK] {
+    let want = owl_dl_core::nesting::parse_stack_bytes(input_bytes);
+    for size in [want, owl_dl_core::nesting::MIN_PARSE_STACK] {
         let spawned = std::thread::Builder::new()
             .name("rustdl-main".into())
             .stack_size(size)

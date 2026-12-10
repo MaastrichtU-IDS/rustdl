@@ -97,95 +97,100 @@ pub fn find_repairs_prepared<A: ForIRI>(
     q: &Entailment,
     max: usize,
 ) -> Result<Repairs<A>, ReasonError> {
-    // All justifications (generous internal cap, independent of the repair `max`).
-    let outcome = prepared.find_all_reporting(q, REPAIR_JUSTIFICATION_CAP)?;
-    let justifications = outcome.justifications;
-    let mut trusted = outcome.relies_on_trusted_consistency;
-    let mut no_verdict = outcome.no_verdict;
-    let mut depth_capped = outcome.depth_capped;
-    if justifications.is_empty() {
-        return Ok(Repairs {
-            entailed: false,
-            repairs: Vec::new(),
-            // Not known to be complete when the top-level check gave up.
-            complete: !outcome.incomplete,
-            dropped_unverified: 0,
-            unverified_gave_up: 0,
-            incomplete: outcome.incomplete,
+    // #699: repair verification rebuilds the copied axioms; sized, or refused.
+    prepared.on_stack(|| {
+        // All justifications (generous internal cap, independent of the repair `max`).
+        let outcome = prepared.find_all_reporting(q, REPAIR_JUSTIFICATION_CAP)?;
+        let justifications = outcome.justifications;
+        let mut trusted = outcome.relies_on_trusted_consistency;
+        let mut no_verdict = outcome.no_verdict;
+        let mut depth_capped = outcome.depth_capped;
+        if justifications.is_empty() {
+            return Ok(Repairs {
+                entailed: false,
+                repairs: Vec::new(),
+                // Not known to be complete when the top-level check gave up.
+                complete: !outcome.incomplete,
+                dropped_unverified: 0,
+                unverified_gave_up: 0,
+                incomplete: outcome.incomplete,
+                relies_on_trusted_consistency: trusted,
+                no_verdict,
+                depth_capped,
+            });
+        }
+        // A give-up in the search can hide a justification (a pruned branch), and so
+        // a repair: the set is then not known to be complete.
+        let complete = !outcome.incomplete && justifications.iter().all(|j| j.minimal_guaranteed);
+        let mut incomplete = outcome.incomplete;
+
+        // Hitting sets over the justification axiom-sets.
+        let j_sets: Vec<BTreeSet<Component<A>>> = justifications
+            .iter()
+            .map(|j| j.axioms.iter().cloned().collect())
+            .collect();
+        let mut candidates = minimal_hitting_sets(&j_sets);
+        // Smallest repairs first, deterministic.
+        candidates.sort_by(|a, b| a.len().cmp(&b.len()).then_with(|| a.cmp(b)));
+
+        // Verify each candidate by removing it and re-checking the entailment.
+        // #520: the same per-query background the search used (declarations included).
+        let fixed = prepared.background_for(q)?;
+        let (fixed, logical) = (&*fixed, prepared.logical());
+        // Each check runs on a subset of the prepared ontology, so it can inherit
+        // the parent's single-query consistency verdict (#401).
+        let _consistency = crate::justify::inherited_query_consistency(fixed, logical, q);
+        // #369: as in `justify`'s searches.
+        let _no_lazy = crate::skip_lazy_query_consistency();
+        let mut repairs = Vec::new();
+        let mut dropped_unverified = 0usize;
+        let mut unverified_gave_up = 0usize;
+        for h in candidates {
+            if repairs.len() >= max {
+                break;
+            }
+            let kept: Vec<Component<A>> =
+                logical.iter().filter(|a| !h.contains(a)).cloned().collect();
+            let reduced = ontology_from(fixed, &kept);
+            let ((verdict, verdict_trusted), verdict_cuts) =
+                crate::justify::with_oracle_cuts(|| {
+                    crate::justify::with_oracle_trust(|| entails_reporting(&reduced, q))
+                });
+            trusted |= verdict_trusted;
+            no_verdict |= verdict_cuts.no_verdict;
+            depth_capped |= verdict_cuts.depth_capped;
+            match verdict? {
+                Verdict::Entailed => {
+                    // An unfound justification survives — not a real repair.
+                    dropped_unverified += 1;
+                    continue;
+                }
+                Verdict::Unknown => {
+                    // The check gave up: nothing shows that removing `h` breaks the
+                    // entailment, so it is not a verified repair.
+                    unverified_gave_up += 1;
+                    incomplete = true;
+                    continue;
+                }
+                Verdict::NotEntailed => {}
+            }
+            repairs.push(Repair {
+                remove: h.into_iter().collect(),
+            });
+        }
+
+        Ok(Repairs {
+            entailed: true,
+            repairs,
+            complete,
+            dropped_unverified,
+            unverified_gave_up,
+            incomplete,
             relies_on_trusted_consistency: trusted,
             no_verdict,
-            depth_capped,
-        });
-    }
-    // A give-up in the search can hide a justification (a pruned branch), and so
-    // a repair: the set is then not known to be complete.
-    let complete = !outcome.incomplete && justifications.iter().all(|j| j.minimal_guaranteed);
-    let mut incomplete = outcome.incomplete;
-
-    // Hitting sets over the justification axiom-sets.
-    let j_sets: Vec<BTreeSet<Component<A>>> = justifications
-        .iter()
-        .map(|j| j.axioms.iter().cloned().collect())
-        .collect();
-    let mut candidates = minimal_hitting_sets(&j_sets);
-    // Smallest repairs first, deterministic.
-    candidates.sort_by(|a, b| a.len().cmp(&b.len()).then_with(|| a.cmp(b)));
-
-    // Verify each candidate by removing it and re-checking the entailment.
-    // #520: the same per-query background the search used (declarations included).
-    let fixed = prepared.background_for(q)?;
-    let (fixed, logical) = (&*fixed, prepared.logical());
-    // Each check runs on a subset of the prepared ontology, so it can inherit
-    // the parent's single-query consistency verdict (#401).
-    let _consistency = crate::justify::inherited_query_consistency(fixed, logical, q);
-    // #369: as in `justify`'s searches.
-    let _no_lazy = crate::skip_lazy_query_consistency();
-    let mut repairs = Vec::new();
-    let mut dropped_unverified = 0usize;
-    let mut unverified_gave_up = 0usize;
-    for h in candidates {
-        if repairs.len() >= max {
-            break;
-        }
-        let kept: Vec<Component<A>> = logical.iter().filter(|a| !h.contains(a)).cloned().collect();
-        let reduced = ontology_from(fixed, &kept);
-        let ((verdict, verdict_trusted), verdict_cuts) = crate::justify::with_oracle_cuts(|| {
-            crate::justify::with_oracle_trust(|| entails_reporting(&reduced, q))
-        });
-        trusted |= verdict_trusted;
-        no_verdict |= verdict_cuts.no_verdict;
-        depth_capped |= verdict_cuts.depth_capped;
-        match verdict? {
-            Verdict::Entailed => {
-                // An unfound justification survives — not a real repair.
-                dropped_unverified += 1;
-                continue;
-            }
-            Verdict::Unknown => {
-                // The check gave up: nothing shows that removing `h` breaks the
-                // entailment, so it is not a verified repair.
-                unverified_gave_up += 1;
-                incomplete = true;
-                continue;
-            }
-            Verdict::NotEntailed => {}
-        }
-        repairs.push(Repair {
-            remove: h.into_iter().collect(),
-        });
-    }
-
-    Ok(Repairs {
-        entailed: true,
-        repairs,
-        complete,
-        dropped_unverified,
-        unverified_gave_up,
-        incomplete,
-        relies_on_trusted_consistency: trusted,
-        no_verdict,
-        // #510 review: reported only where `incomplete` is set anyway, as in justify.
-        depth_capped: depth_capped && incomplete,
+            // #510 review: reported only where `incomplete` is set anyway, as in justify.
+            depth_capped: depth_capped && incomplete,
+        })
     })
 }
 

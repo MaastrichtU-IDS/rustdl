@@ -14,7 +14,9 @@ the ontology has some inverse reading and no role chain (`regime.rs`). A
 Outside the regime the historical subset condition runs (with edge-role-set equality when
 inverses are read). With a role chain no parent condition is enough: a chain carries a
 requirement past the parent (`late1`, #671). So the #664 shapes still read an unsat class
-satisfiable once the ontology also declares an unrelated chain or transitive role:
+satisfiable once the ontology also declares an unrelated chain or transitive role (with
+`RUSTDL_NONSIMPLE_REGIME=0`, or where the encoding does not apply; at the defaults all four rows
+read `unsat`, see "Behind the #671 flags"):
 
 | input | `sat Q` | HermiT |
 |---|---|---|
@@ -51,7 +53,10 @@ regime admits chains. All four rows above then read `unsat`, as HermiT does, and
 The historical gate still runs, with the same wrong `sat`, when:
 
 - the encoding does not apply (`rustdl nonsimple-report` prints `encodable=` other than `yes`:
-  a state or output cap, a non-regular RBox, a decomposed chain it cannot read back);
+  a state or output cap, a non-regular RBox, a decomposed chain it cannot read back, or
+  `out_of_profile`: a non-simple role in a cardinality restriction other than `≥ 1`, functional
+  and inverse functional included, in `ObjectHasSelf`, `DisjointObjectProperties`, asymmetry or
+  irreflexivity);
 - a query interns a `∀` or `≤` over a non-simple role after preparation (a "late unencoded
   reader", e.g. `property_values` for a role with no probe family): that query runs unencoded
   and `RUSTDL_TRACE=1` prints `tableau: late unencoded reader, this query runs unencoded (#671)`.
@@ -60,8 +65,12 @@ The historical gate still runs, with the same wrong `sat`, when:
 trusts the wedge's label model, and the wedge's own pair blocking has the same defect. On the
 `nonsimple_tableau` fixtures `par1t` misses `Q`, and `inv1t`, `ch2`, `ch3` and `ch2_trans` miss
 `P` and `Q`. It withholds `completeness_guaranteed` there, and with `RUSTDL_UNSAT_VIA_LABELS=0`
-(or the wedge off, or `RUSTDL_CLASSIFY_VERIFY_REFUTATIONS=1`) it gives `HermiT`'s set. Pinned in
-`crates/owl-dl-cli/tests/nonsimple_regime_cli.rs`.
+(or the wedge off, or `RUSTDL_CLASSIFY_VERIFY_REFUTATIONS=1`) it gives `HermiT`'s set. `consistent`
+has the same residual: with an individual typed with the unsat `Q`, `inv1t`, `ch2`, `ch3` and
+`ch2_trans` read `consistent` on the consistency wedge's model, with
+`relies_on_trusted_consistency: true` (the same with the regime off), where `HermiT` says
+inconsistent; with `RUSTDL_WEDGE_CONSISTENCY=0` the main tableau gives `HermiT`'s verdict on all
+six. Pinned in `crates/owl-dl-cli/tests/nonsimple_regime_cli.rs`.
 
 **Fix directions:** the wedge's pair blocking (#661); a signal when a tableau `Sat` is reached
 outside the regime with inverse reading on (still needed for the fallbacks above).

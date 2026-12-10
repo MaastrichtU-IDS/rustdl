@@ -420,7 +420,7 @@ fn a_nominal_edge_on_every_cycle_node_still_terminates() {
 
 /// #664 v5: the regime gate, through its report-only line. In: some inverse reading and
 /// no role chain (`par1`, `ml1`, `late2`, and `g1`, whose inverse is read only through a
-/// role inclusion). Out: a role chain (`late1`) or a transitive role (`ml2t`, lowered to
+/// role inclusion). Out, unless the #671 lift applies: a role chain (`late1`) or a transitive role (`ml2t`, lowered to
 /// a chain), and no inverse reading at all (`nocap`). The line is printed once the
 /// ontology is prepared, whatever the query.
 ///
@@ -431,7 +431,7 @@ fn a_nominal_edge_on_every_cycle_node_still_terminates() {
 /// `encoded=true lift=false`, as before #674); the others have no non-simple role and read as
 /// before.
 #[test]
-fn the_regime_gate_reads_inverses_semantically_and_excludes_chains() {
+fn the_regime_gate_reads_inverses_semantically_and_admits_chains_only_under_the_lift() {
     for (name, regime, encoded) in [
         ("par1", true, false),
         ("ml1", true, false),

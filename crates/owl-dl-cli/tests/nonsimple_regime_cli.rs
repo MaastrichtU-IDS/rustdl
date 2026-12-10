@@ -92,7 +92,14 @@ fn the_per_pair_surfaces_match_hermit_at_the_defaults() {
                 wrong.push(format!("{fx} subclass {c} ⊑ ⊥: {sub}"));
             }
             let explain = stdout(&rustdl(&["explain", &path, &iri, NOTHING]));
-            if !explain.contains(if want { ": yes" } else { ": no" }) {
+            // The verdict line is `C ⊑ owl:Nothing : <verdict> — answered by …`; the verdict
+            // must be exactly `yes` or `no`, so `unknown` never passes.
+            let verdict = explain
+                .lines()
+                .next()
+                .and_then(|l| l.strip_prefix(&format!("{iri} ⊑ {NOTHING} : ")))
+                .and_then(|rest| rest.split_whitespace().next());
+            if verdict != Some(if want { "yes" } else { "no" }) {
                 wrong.push(format!("{fx} explain {c} ⊑ ⊥: {explain}"));
             }
         }
@@ -132,4 +139,97 @@ fn classify_is_sound_and_withholds_its_guarantee_on_the_661_residual() {
         }
         assert_eq!(v["completeness_guaranteed"], false, "{fx}: {v}");
     }
+}
+
+/// `consistent --json` on `fixture` plus `ClassAssertion(:class :abx)` for a fresh individual,
+/// with `env` on top of the defaults: `(consistent, relies_on_trusted_consistency)`.
+fn consistent_with(fx: &str, class: &str, env: &[(&str, &str)]) -> (bool, bool) {
+    let src = std::fs::read_to_string(fixture(fx)).unwrap();
+    let end = src.trim_end().rfind(')').unwrap();
+    let path = std::env::temp_dir().join(format!(
+        "rustdl-regime-abox-{}-{fx}-{class}-{}.ofn",
+        std::process::id(),
+        env.len()
+    ));
+    std::fs::write(
+        &path,
+        format!(
+            "{}Declaration(NamedIndividual(:abx)) ClassAssertion(:{class} :abx)\n)\n",
+            &src[..end]
+        ),
+    )
+    .unwrap();
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_rustdl"));
+    for (k, _) in std::env::vars() {
+        if k.starts_with("RUSTDL_") {
+            cmd.env_remove(k);
+        }
+    }
+    let out = cmd
+        .args(["consistent", "--json", path.to_str().unwrap()])
+        .envs(env.iter().copied())
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_file(&path);
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|e| {
+        panic!(
+            "{fx} {class} {env:?}: {e}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        )
+    });
+    (
+        v["consistent"].as_bool().unwrap(),
+        v["relies_on_trusted_consistency"].as_bool().unwrap(),
+    )
+}
+
+/// A `HermiT`-satisfiable class of each fixture (`HermiT`: the `ABox` with it is consistent).
+const SAT_CLASS: &[(&str, &str)] = &[
+    ("par1t", "K"),
+    ("inv1t", "D"),
+    ("nc1t", "X0"),
+    ("ch2", "W"),
+    ("ch3", "W"),
+    ("ch2_trans", "W"),
+];
+
+/// Fable's review of #702: the `ABox` surface. An individual typed with the fixture's unsat
+/// class `Q` makes the KB inconsistent (`HermiT`, 2026-12-10); one typed with a satisfiable
+/// class does not.
+///
+/// - On the main tableau (`RUSTDL_WEDGE_CONSISTENCY=0`, the lift at its default), all six give
+///   `HermiT`'s verdict. With `RUSTDL_NONSIMPLE_REGIME=0` too, `par1t`, `inv1t`, `ch2`, `ch3`
+///   and `ch2_trans` read `consistent`.
+/// - At the defaults, `par1t` and `nc1t` give `HermiT`'s verdict. On `inv1t`, `ch2`, `ch3` and
+///   `ch2_trans` the consistency wedge's model is trusted and the answer is `consistent`, the
+///   same #661 residual as `classify`'s (and the same with the regime off). Recorded, not
+///   endorsed: what is pinned is the signal, `relies_on_trusted_consistency: true`. When #661 is
+///   fixed this should assert `HermiT`'s verdict on all six.
+#[test]
+fn an_individual_in_an_unsat_class_makes_the_kb_inconsistent() {
+    let main_tableau = [("RUSTDL_WEDGE_CONSISTENCY", "0")];
+    let mut wrong = Vec::new();
+    for &(fx, sat_class) in SAT_CLASS {
+        let (c, _) = consistent_with(fx, "Q", &main_tableau);
+        if c {
+            wrong.push(format!("{fx} Q(abx), main tableau: consistent"));
+        }
+        let (c, trusted) = consistent_with(fx, "Q", &[]);
+        let residual = matches!(fx, "inv1t" | "ch2" | "ch3" | "ch2_trans");
+        if c && !(residual && trusted) {
+            wrong.push(format!(
+                "{fx} Q(abx), defaults: consistent, trusted={trusted}"
+            ));
+        }
+        for env in [&main_tableau[..], &[]] {
+            if !consistent_with(fx, sat_class, env).0 {
+                wrong.push(format!("{fx} {sat_class}(abx) {env:?}: inconsistent"));
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "not HermiT's verdict:\n{}",
+        wrong.join("\n")
+    );
 }

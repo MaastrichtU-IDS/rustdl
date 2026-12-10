@@ -6,6 +6,9 @@ All notable changes to rustdl are documented here. Format is based on
 
 ## [Unreleased]
 
+### Changed
+- **A parse error from horned-owl's nesting limit now says what to do (#698).** horned-owl 7's OFN and Manchester readers refuse expressions nested more than 128 levels deep (a constant rustdl cannot change). The CLI's error and Python's `ParseError` now add a hint: the OWL/XML and RDF/XML readers have no such limit, up to about 4,000 levels on an 8 MiB stack until #699. In the ORE pool and the curated set only `ore_ont_15687` (206 levels) is affected, and it never had an answer: it times out under horned-owl 4 as well. See `docs/known-limitations/ofn-manchester-nesting-limit.md`; test `crates/owl-dl-cli/tests/nesting_limit_cli.rs` (the hint removed fails it).
+
 ## [0.5.0] — 2026-12-10
 
 ### Breaking

@@ -111,6 +111,15 @@ pub(crate) fn load_bytes(data: &[u8], format: &str) -> PyResult<SetOntology<RcSt
     parse_with_format(src, format)
 }
 
+/// A reader's error, with #698's hint when it is horned-owl's nesting limit.
+fn parse_error(format: &str, e: &dyn std::fmt::Display) -> pyo3::PyErr {
+    let msg = format!("parse {format}: {e}");
+    match owl_dl_core::parse_limits::nesting_limit_hint(&msg) {
+        Some(hint) => ParseError::new_err(format!("{msg}\n{hint}")),
+        None => ParseError::new_err(msg),
+    }
+}
+
 fn parse_with_format_pm(src: &str, format: &str) -> PyResult<(SetOntology<RcStr>, PrefixMapping)> {
     let mut reader = Cursor::new(src);
     let cfg = ParserConfiguration::default();
@@ -129,7 +138,7 @@ fn parse_with_format_pm(src: &str, format: &str) -> PyResult<(SetOntology<RcStr>
             )));
         }
     };
-    result.map_err(|e| ParseError::new_err(format!("parse {format}: {e}")))
+    result.map_err(|e| parse_error(format, &e))
 }
 
 fn parse_with_format(src: &str, format: &str) -> PyResult<SetOntology<RcStr>> {
@@ -150,5 +159,5 @@ fn parse_with_format(src: &str, format: &str) -> PyResult<SetOntology<RcStr>> {
             )));
         }
     };
-    result.map_err(|e| ParseError::new_err(format!("parse {format}: {e}")))
+    result.map_err(|e| parse_error(format, &e))
 }

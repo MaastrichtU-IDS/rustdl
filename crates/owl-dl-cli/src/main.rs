@@ -686,19 +686,29 @@ fn parse_ofn(path: &Path) -> Result<SetOntology<RcStr>> {
     let ontology: SetOntology<RcStr> = match format {
         OntFormat::Owx => read_owx(&mut reader, cfg)
             .map(|(o, _)| o)
-            .map_err(|e| anyhow::anyhow!("parsing OWX ontology {}: {e}", path.display()))?,
+            .map_err(|e| parse_error("OWX", path, &e))?,
         OntFormat::RdfXml => read_rdf(&mut reader, cfg.into())
             .map(|(o, _): (ConcreteRcRDFOntology, _)| o.into())
-            .map_err(|e| anyhow::anyhow!("parsing RDF/XML ontology {}: {e}", path.display()))?,
+            .map_err(|e| parse_error("RDF/XML", path, &e))?,
         OntFormat::Ofn => read_ofn(&mut reader, cfg)
             .map(|(o, _)| o)
-            .map_err(|e| anyhow::anyhow!("parsing OFN ontology {}: {e}", path.display()))?,
+            .map_err(|e| parse_error("OFN", path, &e))?,
         OntFormat::Omn => read_omn(&mut reader, cfg)
             .map(|(o, _)| o)
-            .map_err(|e| anyhow::anyhow!("parsing Manchester ontology {}: {e}", path.display()))?,
+            .map_err(|e| parse_error("Manchester", path, &e))?,
     };
     note_collapsed_operands(&ontology);
     Ok(ontology)
+}
+
+/// A reader's error for the ontology at `path`, with #698's hint when it is horned-owl's
+/// nesting limit.
+fn parse_error(format: &str, path: &Path, e: &dyn std::fmt::Display) -> anyhow::Error {
+    let msg = format!("parsing {format} ontology {}: {e}", path.display());
+    match owl_dl_core::parse_limits::nesting_limit_hint(&msg) {
+        Some(hint) => anyhow::anyhow!("{msg}\n{hint}"),
+        None => anyhow::anyhow!(msg),
+    }
 }
 
 /// #538: say on stderr when an n-ary axiom repeated an operand. The operands are a set
@@ -731,17 +741,16 @@ fn parse_ofn_with_pm(path: &Path) -> Result<(SetOntology<RcStr>, PrefixMapping)>
     let mut reader = std::io::Cursor::new(src);
     let cfg = ParserConfiguration::default();
     let parsed = match format {
-        OntFormat::Owx => read_owx(&mut reader, cfg)
-            .map_err(|e| anyhow::anyhow!("parsing OWX ontology {}: {e}", path.display())),
+        OntFormat::Owx => read_owx(&mut reader, cfg).map_err(|e| parse_error("OWX", path, &e)),
         OntFormat::RdfXml => read_rdf(&mut reader, cfg.into())
             .map(|(o, _incomplete): (ConcreteRcRDFOntology, _)| {
                 (o.into(), PrefixMapping::default())
             })
-            .map_err(|e| anyhow::anyhow!("parsing RDF/XML ontology {}: {e}", path.display())),
-        OntFormat::Ofn => read_ofn(&mut reader, cfg)
-            .map_err(|e| anyhow::anyhow!("parsing OFN ontology {}: {e}", path.display())),
-        OntFormat::Omn => read_omn(&mut reader, cfg)
-            .map_err(|e| anyhow::anyhow!("parsing Manchester ontology {}: {e}", path.display())),
+            .map_err(|e| parse_error("RDF/XML", path, &e)),
+        OntFormat::Ofn => read_ofn(&mut reader, cfg).map_err(|e| parse_error("OFN", path, &e)),
+        OntFormat::Omn => {
+            read_omn(&mut reader, cfg).map_err(|e| parse_error("Manchester", path, &e))
+        }
     };
     if let Ok((onto, _)) = &parsed {
         note_collapsed_operands(onto);

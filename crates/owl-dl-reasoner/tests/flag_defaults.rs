@@ -122,6 +122,12 @@ fn expected() -> Vec<FlagRow> {
             owl_dl_core::told_definition_match::told_match_conjunct_supers_enabled as fn() -> bool,
             true,
         ),
+        // #692: opt-in since the review of #705; the saturator lever below is the default.
+        (
+            "RUSTDL_NONSIMPLE_DROP",
+            owl_dl_core::nonsimple::drop_enabled as fn() -> bool,
+            false,
+        ),
         (
             "RUSTDL_SALVAGE_DROPPED_CONJUNCTS",
             owl_dl_core::convert::salvage_dropped_conjuncts_enabled as fn() -> bool,
@@ -217,6 +223,12 @@ fn expected() -> Vec<FlagRow> {
         (
             "RUSTDL_SAT_ET_LOCAL",
             owl_dl_saturation::et_local_enabled,
+            true,
+        ),
+        // #692: no functional merge on a non-simple role.
+        (
+            "RUSTDL_SAT_FUNC_MERGE_SIMPLE_ONLY",
+            owl_dl_saturation::func_merge_simple_only_enabled,
             true,
         ),
         (

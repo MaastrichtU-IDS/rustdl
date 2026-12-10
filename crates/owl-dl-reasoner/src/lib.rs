@@ -4835,6 +4835,7 @@ fn sub_ontology(internal: &InternalOntology, idx: &[usize]) -> InternalOntology 
         builtin: internal.builtin.clone(),
         builtin_licenses: internal.builtin_licenses.clone(),
         universal_role_folds: internal.universal_role_folds,
+        nonsimple_out_of_profile: internal.nonsimple_out_of_profile,
         dkey_split_risk_keys: internal.dkey_split_risk_keys,
         collapsed_operands: internal.collapsed_operands,
         capacity_folds: internal.capacity_folds.clone(),
@@ -8745,6 +8746,9 @@ pub struct ConversionFlags {
     pub universal_role_ordinary_for_roles: bool,
     /// #589: a data key may need reasoning by cases.
     pub data_case_split_risk: bool,
+    /// #692: source axioms that restrict a non-simple role outside OWL 2 DL
+    /// (`InternalOntology::nonsimple_out_of_profile`).
+    pub nonsimple_out_of_profile: usize,
 }
 
 /// #589: [`ConversionFlags`] of `ontology`, from one conversion.
@@ -8761,6 +8765,7 @@ pub fn conversion_flags<A: horned_owl::model::ForIRI>(
         universal_role_ordinary_for_roles:
             owl_dl_core::top_bottom_roles::universal_role_ordinary_for_roles(&internal),
         data_case_split_risk: owl_dl_core::convert::data_case_split_risk(&internal),
+        nonsimple_out_of_profile: internal.nonsimple_out_of_profile,
         dropped: internal.dropped,
     })
 }
@@ -9615,6 +9620,11 @@ pub struct QueryStats {
     /// negative verdict may be wrong. Voids [`Self::completeness_guaranteed`]. Stamped
     /// with `dropped_axioms`.
     pub data_case_split_risk: bool,
+    /// #692: the query's conversion counted source axioms that restrict a non-simple
+    /// role outside OWL 2 DL (`InternalOntology::nonsimple_out_of_profile`); the
+    /// saturator does not merge on such a functional role, so a negative verdict may be
+    /// wrong. Voids [`Self::completeness_guaranteed`]. Stamped with `dropped_axioms`.
+    pub nonsimple_out_of_profile: usize,
 }
 
 impl QueryStats {
@@ -9637,6 +9647,7 @@ impl QueryStats {
             && self.dropped_axioms == 0
             && !self.universal_role_ordinary
             && !self.data_case_split_risk
+            && self.nonsimple_out_of_profile == 0
             && !self.consistency_undetermined
             && !self.relies_on_trusted_consistency
     }
@@ -10098,11 +10109,13 @@ pub(crate) fn is_class_satisfiable_keeping(
     let dropped = internal.dropped.total();
     let uro = owl_dl_core::top_bottom_roles::universal_role_ordinary(&internal);
     let dcs = owl_dl_core::convert::data_case_split_risk(&internal);
+    let oop = internal.nonsimple_out_of_profile;
     let (holds, mut stats, left) =
         is_class_satisfiable_keeping_inner(internal, class_iri, closure)?;
     stats.dropped_axioms = dropped;
     stats.universal_role_ordinary = uro;
     stats.data_case_split_risk = dcs;
+    stats.nonsimple_out_of_profile = oop;
     Ok((holds, stats, left))
 }
 
@@ -10156,6 +10169,7 @@ fn is_class_satisfiable_keeping_inner(
                 dropped_axioms: 0,
                 universal_role_ordinary: false,
                 data_case_split_risk: false,
+                nonsimple_out_of_profile: 0,
             },
             QueryOntology::Unprepared(Box::new(internal)),
         ));
@@ -10176,6 +10190,7 @@ fn is_class_satisfiable_keeping_inner(
                 dropped_axioms: 0,
                 universal_role_ordinary: false,
                 data_case_split_risk: false,
+                nonsimple_out_of_profile: 0,
             },
             QueryOntology::Unprepared(Box::new(internal)),
         ));
@@ -10204,6 +10219,7 @@ fn is_class_satisfiable_keeping_inner(
             dropped_axioms: 0,
             universal_role_ordinary: false,
             data_case_split_risk: false,
+            nonsimple_out_of_profile: 0,
         },
         QueryOntology::Prepared(Box::new(prepared)),
     ))
@@ -10625,6 +10641,7 @@ fn is_consistent_internal_full(
     let dropped = internal.dropped.total();
     let uro = owl_dl_core::top_bottom_roles::universal_role_ordinary(&internal);
     let dcs = owl_dl_core::convert::data_case_split_risk(&internal);
+    let oop = internal.nonsimple_out_of_profile;
     let (consistent, mut stats) = match complex_disjoint::tiers(&internal) {
         None => is_consistent_internal_full_inner(internal)?,
         Some((weak, full)) => consistent_two_tier(weak, full)?,
@@ -10632,6 +10649,7 @@ fn is_consistent_internal_full(
     stats.dropped_axioms = dropped;
     stats.universal_role_ordinary = uro;
     stats.data_case_split_risk = dcs;
+    stats.nonsimple_out_of_profile = oop;
     Ok((consistent, stats))
 }
 
@@ -10708,6 +10726,7 @@ fn is_consistent_internal_full_inner(
                 dropped_axioms: 0,
                 universal_role_ordinary: false,
                 data_case_split_risk: false,
+                nonsimple_out_of_profile: 0,
             },
         ));
     }
@@ -10732,6 +10751,7 @@ fn is_consistent_internal_full_inner(
                 dropped_axioms: 0,
                 universal_role_ordinary: false,
                 data_case_split_risk: false,
+                nonsimple_out_of_profile: 0,
             },
         ));
     }
@@ -10772,6 +10792,7 @@ fn is_consistent_internal_full_inner(
                 dropped_axioms: 0,
                 universal_role_ordinary: false,
                 data_case_split_risk: false,
+                nonsimple_out_of_profile: 0,
             },
         ));
     }
@@ -10795,6 +10816,7 @@ fn is_consistent_internal_full_inner(
                 dropped_axioms: 0,
                 universal_role_ordinary: false,
                 data_case_split_risk: false,
+                nonsimple_out_of_profile: 0,
             },
         ));
     }
@@ -10829,6 +10851,7 @@ fn is_consistent_internal_full_inner(
                     dropped_axioms: 0,
                     universal_role_ordinary: false,
                     data_case_split_risk: false,
+                    nonsimple_out_of_profile: 0,
                 },
             ));
         }
@@ -10858,6 +10881,7 @@ fn is_consistent_internal_full_inner(
                     dropped_axioms: 0,
                     universal_role_ordinary: false,
                     data_case_split_risk: false,
+                    nonsimple_out_of_profile: 0,
                 },
             ));
         }
@@ -10883,6 +10907,7 @@ fn is_consistent_internal_full_inner(
                     dropped_axioms: 0,
                     universal_role_ordinary: false,
                     data_case_split_risk: false,
+                    nonsimple_out_of_profile: 0,
                 },
             ));
         }
@@ -10991,6 +11016,7 @@ fn is_consistent_internal_full_inner(
             dropped_axioms: 0,
             universal_role_ordinary: false,
             data_case_split_risk: false,
+            nonsimple_out_of_profile: 0,
         },
     ))
 }
@@ -11202,9 +11228,11 @@ mod abox_component_batch_tests {
         let mut o = internal("Declaration(Class(<http://e/A>))");
         o.dkey_split_risk_keys = 3;
         o.universal_role_folds = 2;
+        o.nonsimple_out_of_profile = 4;
         let sub = sub_ontology(&o, &[]);
         assert_eq!(sub.dkey_split_risk_keys, 3);
         assert_eq!(sub.universal_role_folds, 2);
+        assert_eq!(sub.nonsimple_out_of_profile, 4);
         // #645: the capacity folds carry over too.
         let o = internal(
             "DataPropertyRange(:d <http://www.w3.org/2001/XMLSchema#boolean>)\n\
@@ -11463,11 +11491,13 @@ pub(crate) fn is_subclass_of_keeping(
     let dropped = internal.dropped.total();
     let uro = owl_dl_core::top_bottom_roles::universal_role_ordinary(&internal);
     let dcs = owl_dl_core::convert::data_case_split_risk(&internal);
+    let oop = internal.nonsimple_out_of_profile;
     let (holds, mut stats, left) =
         is_subclass_of_keeping_inner(internal, sub_iri, super_iri, closure)?;
     stats.dropped_axioms = dropped;
     stats.universal_role_ordinary = uro;
     stats.data_case_split_risk = dcs;
+    stats.nonsimple_out_of_profile = oop;
     Ok((holds, stats, left))
 }
 
@@ -11524,6 +11554,7 @@ fn is_subclass_of_keeping_inner(
         dropped_axioms: 0,
         universal_role_ordinary: false,
         data_case_split_risk: false,
+        nonsimple_out_of_profile: 0,
     };
     // Reflexive shortcut.
     if sub_id == super_id {
@@ -11585,6 +11616,7 @@ fn is_subclass_of_keeping_inner(
                 dropped_axioms: 0,
                 universal_role_ordinary: false,
                 data_case_split_risk: false,
+                nonsimple_out_of_profile: 0,
             },
             QueryOntology::Unprepared(Box::new(internal)),
         ));
@@ -11619,6 +11651,7 @@ fn is_subclass_of_keeping_inner(
             dropped_axioms: 0,
             universal_role_ordinary: false,
             data_case_split_risk: false,
+            nonsimple_out_of_profile: 0,
         },
         QueryOntology::Prepared(Box::new(prepared)),
     ))

@@ -943,6 +943,12 @@ pub struct ClassificationStats {
     /// `dropped`. Condition 9 of [`Self::completeness_guaranteed`]; a proved
     /// inconsistency masks it (every entailment then holds).
     pub universal_role_ordinary: bool,
+    /// #692: source axioms that restrict a non-simple role outside OWL 2 DL
+    /// (`owl_dl_core::ontology::InternalOntology::nonsimple_out_of_profile`). The
+    /// saturator does not merge on such a functional role, and with
+    /// `RUSTDL_NONSIMPLE_DROP=1` they are dropped, so the answer may miss entailments:
+    /// non-zero voids [`Self::completeness_guaranteed`], even with nothing in `dropped`.
+    pub nonsimple_out_of_profile: usize,
     /// #589: some data key may need reasoning by cases that no engine does
     /// ([`owl_dl_core::convert::data_case_split_risk`]): a data range that is not a
     /// single value meets another of the same value space without a seeded `⊑` into
@@ -1337,6 +1343,10 @@ impl ClassificationStats {
     /// 13. no verdict rests on the clause set without #600's complex-disjointness
     ///     fallback because the run with it was cut (#613,
     ///     `complex_disjoint_unverified`).
+    /// 14. no source axiom restricts a non-simple role outside OWL 2 DL (#692,
+    ///     `nonsimple_out_of_profile`): the saturator does not merge on such a functional
+    ///     role, and `RUSTDL_NONSIMPLE_DROP=1` drops the axioms, so with the rest pure EL
+    ///     (a transitive role) the gate would otherwise certify a run that missed them.
     ///
     /// `docs/assurance/completeness-guarantee-ledger.md` records each condition
     /// with its source issue, the CLI/Python field that reports it and the test
@@ -1380,6 +1390,7 @@ impl ClassificationStats {
             && self.derived_same_undecided == 0
             && !self.consistency_undetermined
             && self.dropped.is_empty()
+            && self.nonsimple_out_of_profile == 0
             && !self.relies_on_trusted_consistency
             && (!self.universal_role_ordinary || self.inconsistent)
             && (!self.data_case_split_risk || self.inconsistent)
@@ -2130,6 +2141,7 @@ pub(crate) fn classify_saturation_only_internal(
     h.stats.universal_role_ordinary =
         owl_dl_core::top_bottom_roles::universal_role_ordinary(internal);
     h.stats.data_case_split_risk = owl_dl_core::convert::data_case_split_risk(internal);
+    h.stats.nonsimple_out_of_profile = internal.nonsimple_out_of_profile;
     // #539: off the pure-EL fragment the saturator is not complete for
     // consistency, and nothing else checks it here, so "no clash found" is all
     // `consistent: true` can mean. `r(a,b)` with `¬r(a,b)` read `consistent: true`
@@ -2168,6 +2180,7 @@ pub(crate) fn classify_internal_with_timeout(
     c.stats.universal_role_ordinary =
         owl_dl_core::top_bottom_roles::universal_role_ordinary(internal);
     c.stats.data_case_split_risk = owl_dl_core::convert::data_case_split_risk(internal);
+    c.stats.nonsimple_out_of_profile = internal.nonsimple_out_of_profile;
     c.stats.collapsed_operands = internal.collapsed_operands;
     // #446: a consistency-probe give-up is kept apart from the pre-check routes' flag
     // so that a probe verdict cannot clear a route's give-up.
@@ -3149,8 +3162,20 @@ fn has_composed_chain_range(internal: &InternalOntology) -> bool {
 ///   property the per-axiom loops cannot see;
 /// - #590: `DKey`s that tell the two IEEE zeros apart need case splits the saturator
 ///   does not make (`∃d.[0, 0]` is `∃d.{+0} ⊔ ∃d.{-0}`).
+/// - #692: a restriction on a non-simple role outside OWL 2 DL (counted by conversion in
+///   `nonsimple_out_of_profile`, `Functional` and `InverseFunctional` included) while the
+///   saturator skips its merge there (`RUSTDL_SAT_FUNC_MERGE_SIMPLE_ONLY`): the saturator
+///   alone would miss what the merge derives, so the tableau and the wedge must run.
 fn fragment_rejects_set_level(internal: &InternalOntology) -> bool {
-    has_composed_chain_range(internal) || owl_dl_core::convert::has_signed_zero_split(internal)
+    has_composed_chain_range(internal)
+        || owl_dl_core::convert::has_signed_zero_split(internal)
+        || nonsimple_merge_skipped(internal)
+}
+
+/// #692: the saturator skips a merge this ontology may need (see
+/// [`fragment_rejects_set_level`]).
+pub(crate) fn nonsimple_merge_skipped(internal: &InternalOntology) -> bool {
+    internal.nonsimple_out_of_profile > 0 && owl_dl_saturation::func_merge_simple_only_enabled()
 }
 
 pub(crate) fn is_pure_el(internal: &InternalOntology) -> bool {
@@ -4875,6 +4900,7 @@ pub(crate) fn classify_top_down_internal_capturing(
     c.stats.universal_role_ordinary =
         owl_dl_core::top_bottom_roles::universal_role_ordinary(internal);
     c.stats.data_case_split_risk = owl_dl_core::convert::data_case_split_risk(internal);
+    c.stats.nonsimple_out_of_profile = internal.nonsimple_out_of_profile;
     c.stats.collapsed_operands = internal.collapsed_operands;
     // #446: a consistency-probe give-up is kept apart from the pre-check routes' flag
     // so that a probe verdict cannot clear a route's give-up.
@@ -8744,18 +8770,27 @@ Ontology(<http://rustdl.test/test>\n\
     #[test]
     fn saturator_fragment_accepts_el_plus_functional() {
         // EL concepts (∃, ⊓) + a Functional role characteristic — the
-        // GALEN/notgalen shape. Must stay on the fast path.
-        let i = internal_of(
-            "    Declaration(Class(:A))\n\
+        // GALEN/notgalen shape. Must stay on the fast path. Functional AND
+        // transitive on one role is outside OWL 2 DL (#692): the saturator skips
+        // its merge there, so the gate must reject it (#705 review F1).
+        let body = |extra: &str| {
+            format!(
+                "    Declaration(Class(:A))\n\
     Declaration(Class(:B))\n\
     Declaration(ObjectProperty(:r))\n\
+    Declaration(ObjectProperty(:t))\n\
     FunctionalObjectProperty(:r)\n\
-    TransitiveObjectProperty(:r)\n\
-    SubClassOf(:A ObjectSomeValuesFrom(:r ObjectIntersectionOf(:B :A)))\n",
+    {extra}\n\
+    SubClassOf(:A ObjectSomeValuesFrom(:r ObjectIntersectionOf(:B :A)))\n"
+            )
+        };
+        assert!(
+            saturator_complete_fragment(&internal_of(&body("TransitiveObjectProperty(:t)"))),
+            "EL + functional (transitive elsewhere) must be in the saturator fragment"
         );
         assert!(
-            saturator_complete_fragment(&i),
-            "EL + functional/transitive must be in the saturator fragment"
+            !saturator_complete_fragment(&internal_of(&body("TransitiveObjectProperty(:r)"))),
+            "functional on a transitive role must leave the saturator fragment"
         );
     }
 

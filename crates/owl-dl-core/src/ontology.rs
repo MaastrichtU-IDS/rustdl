@@ -138,6 +138,12 @@ pub struct InternalOntology {
     /// #543 (S+F): how many axioms the universal-role fold added (`unlowered`'s
     /// `universal_role_folds`; the zero-fold check of the no-sweep argument reads it).
     pub universal_role_folds: usize,
+    /// #692: source axioms that restrict a non-simple role outside OWL 2 DL
+    /// (`nonsimple::flag_out_of_profile_uses`; `≤0` excluded), counted before any drop.
+    /// Non-zero voids every completeness guarantee: the saturator does not merge on a
+    /// non-simple functional role (`RUSTDL_SAT_FUNC_MERGE_SIMPLE_ONLY`), and with
+    /// `RUSTDL_NONSIMPLE_DROP=1` the axioms are dropped.
+    pub nonsimple_out_of_profile: usize,
     /// #589: data keys (`DKey` classes) that may need reasoning by cases. A key that
     /// is not a single value and that meets another key of the same value space
     /// without a seeded `⊑` edge into it: the engines treat keys as atoms, so the

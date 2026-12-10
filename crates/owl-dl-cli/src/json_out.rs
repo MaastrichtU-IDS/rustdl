@@ -57,6 +57,12 @@ pub(crate) fn conversion_block(onto: &SetOntology<RcStr>) -> (BTreeMap<String, u
         .unwrap_or_default()
 }
 
+/// #692: `nonsimple_out_of_profile` of `onto`'s conversion, for a path with no stats
+/// (one more conversion). A failed conversion reads as 0, as `dropped_block` does.
+pub(crate) fn nonsimple_out_of_profile(onto: &SetOntology<RcStr>) -> usize {
+    owl_dl_reasoner::conversion_flags(onto).map_or(0, |f| f.nonsimple_out_of_profile)
+}
+
 /// #619: [`conversion_block`] with both universal-role flags, class level and role
 /// level (`owl_dl_core::top_bottom_roles::universal_role_ordinary_for_roles`), from ONE
 /// conversion, for the commands that report a role-level answer: `(dropped,
@@ -361,6 +367,19 @@ pub(crate) struct ClassifyJson {
     /// certified. Voids `completeness_guaranteed` where the
     /// surface has one. See `owl_dl_core::convert::data_case_split_risk`.
     pub(crate) data_case_split_risk: bool,
+    /// #692: source axioms that restrict a non-simple property (transitive, the result
+    /// of a property chain, or above one) outside OWL 2 DL: `Functional`,
+    /// `InverseFunctional`, `Asymmetric`, `Irreflexive` or `DisjointObjectProperties` on
+    /// one, or `≤n` (`n ≥ 1`), `≥n` (`n ≥ 2`) or `Self` on one. `HermiT` refuses such an
+    /// ontology; rustdl reasons with the axioms, but the saturator does not merge on such
+    /// a functional property (`RUSTDL_SAT_FUNC_MERGE_SIMPLE_ONLY`), and
+    /// `RUSTDL_NONSIMPLE_DROP=1` drops them (then they are also in `dropped`). Positive
+    /// answers are sound; a negative answer or a missing entailment may be wrong.
+    /// Non-zero voids `completeness_guaranteed` where the surface has one, even with
+    /// nothing in `dropped`; not masked by a proved inconsistency. Not a give-up, so
+    /// separate from `incomplete`; the command also prints a stderr note. Added without
+    /// a `schema_version` bump.
+    pub(crate) nonsimple_out_of_profile: usize,
 }
 
 /// `collapsed_operands` in `classify --json` and `consistent --json` (#538).
@@ -440,6 +459,19 @@ pub(crate) struct ConsistentJson {
     /// certified. Voids `completeness_guaranteed` where the
     /// surface has one. See `owl_dl_core::convert::data_case_split_risk`.
     pub(crate) data_case_split_risk: bool,
+    /// #692: source axioms that restrict a non-simple property (transitive, the result
+    /// of a property chain, or above one) outside OWL 2 DL: `Functional`,
+    /// `InverseFunctional`, `Asymmetric`, `Irreflexive` or `DisjointObjectProperties` on
+    /// one, or `≤n` (`n ≥ 1`), `≥n` (`n ≥ 2`) or `Self` on one. `HermiT` refuses such an
+    /// ontology; rustdl reasons with the axioms, but the saturator does not merge on such
+    /// a functional property (`RUSTDL_SAT_FUNC_MERGE_SIMPLE_ONLY`), and
+    /// `RUSTDL_NONSIMPLE_DROP=1` drops them (then they are also in `dropped`). Positive
+    /// answers are sound; a negative answer or a missing entailment may be wrong.
+    /// Non-zero voids `completeness_guaranteed` of the run that reads it (`classify`), even with
+    /// nothing in `dropped`; not masked by a proved inconsistency. Not a give-up, so
+    /// separate from `incomplete`; the command also prints a stderr note. Added without
+    /// a `schema_version` bump.
+    pub(crate) nonsimple_out_of_profile: usize,
 }
 
 /// One entry of `VerifyElJson::violations`.
@@ -926,6 +958,7 @@ pub(crate) fn build_classify_json(
         schema_version: SCHEMA_VERSION,
         universal_role_ordinary: stats.universal_role_ordinary && !stats.inconsistent,
         data_case_split_risk: stats.data_case_split_risk && !stats.inconsistent,
+        nonsimple_out_of_profile: stats.nonsimple_out_of_profile,
         consistent: !stats.inconsistent,
         incomplete: deadline_flags(&stats).0,
         prep_timed_out: deadline_flags(&stats).1,
@@ -972,6 +1005,7 @@ pub(crate) fn parse_timed_out_classify_json() -> ClassifyJson {
         schema_version: SCHEMA_VERSION,
         universal_role_ordinary: false,
         data_case_split_risk: false,
+        nonsimple_out_of_profile: 0,
         consistent: true,
         incomplete: true,
         prep_timed_out: true,
@@ -1036,11 +1070,13 @@ pub(crate) fn build_consistent_json(
     collapsed_operands: CollapsedOperandsJson,
     universal_role_ordinary: bool,
     data_case_split_risk: bool,
+    nonsimple_out_of_profile: usize,
 ) -> ConsistentJson {
     ConsistentJson {
         schema_version: SCHEMA_VERSION,
         universal_role_ordinary,
         data_case_split_risk,
+        nonsimple_out_of_profile,
         consistent,
         incomplete,
         relies_on_trusted_consistency,

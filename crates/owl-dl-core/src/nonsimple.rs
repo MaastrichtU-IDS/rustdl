@@ -431,7 +431,8 @@ pub struct RBoxAnalysis {
     pub aux_chain: bool,
     /// Whether the hierarchy is regular on components.
     pub regular: bool,
-    /// Uses of a non-simple role outside the profile (axioms and concepts, counted once each).
+    /// Uses of a non-simple role outside the profile (axioms and concepts, counted once each),
+    /// including those conversion dropped (#692).
     pub out_of_profile: usize,
     /// The automaton per non-simple component (both signs), when regular and under the caps.
     pub automata: HashMap<Comp, Nfa>,
@@ -593,7 +594,9 @@ impl RBoxAnalysis {
             }
         }
         let regular = regularity(nc, &inv, &sups, &chains, &non_simple);
-        let out_of_profile = out_of_profile_uses(o, &components, &non_simple);
+        // #692: conversion drops these uses (see `drop_enabled`); the ones it dropped still
+        // count, so the report and the encoding's fallback see the ontology as it was given.
+        let out_of_profile = out_of_profile_uses(o, &components, &non_simple) + dropped_uses(o);
         // Named, non-auxiliary roles: one component per inverse pair.
         let mut pairs_all = HashSet::new();
         let mut non_simple_roles = 0;
@@ -1021,6 +1024,278 @@ fn axiom_roles(ax: &Axiom) -> Vec<Role> {
         | Axiom::DeclareClass(_)
         | Axiom::DeclareNamedIndividual(_) => Vec::new(),
     }
+}
+
+/// #692 `RUSTDL_NONSIMPLE_DROP` (**default OFF**; `=1` opts in): conversion drops every
+/// axiom that applies a cardinality-like restriction to a non-simple role, and records it
+/// in `dropped`.
+///
+/// OWL 2 DL forbids these (Structural Specification §11.2, the restriction on simple
+/// roles): `Functional`, `InverseFunctional`, `Asymmetric`, `Irreflexive` or
+/// `DisjointObjectProperties` on a non-simple role, and `≤n r` with `n ≥ 1`, `≥n r` with
+/// `n ≥ 2`, or `Self(r)` on one (`≤0 r.C`, that is `∀r.¬C`, is allowed and kept). `HermiT`
+/// refuses such an ontology. The in-profile part of a dropped axiom is kept (see
+/// `salvage`). Dropping an axiom weakens the theory, so every positive answer stays sound.
+///
+/// Off by default: the default keeps the axioms and only stops the saturator's functional
+/// merge on non-simple roles (`owl_dl_saturation::func_merge_simple_only_enabled`), which
+/// keeps more answers; either way [`flag_out_of_profile_uses`] counts the axioms in
+/// `InternalOntology::nonsimple_out_of_profile`, and a non-zero count voids
+/// `completeness_guaranteed`.
+#[must_use]
+pub fn drop_enabled() -> bool {
+    std::env::var_os("RUSTDL_NONSIMPLE_DROP").is_some_and(|v| v == "1")
+}
+
+/// Whether any role can be non-simple: some role is transitive or the right side of a
+/// chain. When not, the simple / non-simple analysis can be skipped.
+#[must_use]
+pub fn may_have_non_simple_roles(o: &InternalOntology) -> bool {
+    o.axioms.iter().any(|ax| {
+        matches!(
+            ax,
+            Axiom::TransitiveRole(_)
+                | Axiom::SubObjectPropertyOf {
+                    sub: SubRolePath::Chain(_),
+                    ..
+                }
+        )
+    })
+}
+
+/// #692: count the axioms that restrict a non-simple role out of profile (see
+/// [`drop_enabled`]) into `o.nonsimple_out_of_profile`, and, when `drop` is set, remove
+/// them, each recorded in `o.dropped` under its axiom kind (keeping their in-profile part
+/// under `RUSTDL_SALVAGE_DROPPED_CONJUNCTS`). Returns the count. Cheap when no role is
+/// transitive or the right side of a chain: then no role is non-simple.
+pub fn flag_out_of_profile_uses(o: &mut InternalOntology, drop: bool) -> usize {
+    if !may_have_non_simple_roles(o) {
+        return 0;
+    }
+    // Caps of 0: only the simple / non-simple split is read, not the automata.
+    let a = RBoxAnalysis::build_with_caps(o, 0, 0);
+    if a.out_of_profile == 0 {
+        return 0;
+    }
+    let ns = |r: &Role| a.is_non_simple(*r);
+    let count = o
+        .axioms
+        .iter()
+        .filter(|ax| out_of_profile_kind(ax, &o.concepts, &ns).is_some())
+        .count();
+    o.nonsimple_out_of_profile += count;
+    if !drop || count == 0 {
+        return count;
+    }
+    let salvage_on = crate::convert::salvage_dropped_conjuncts_enabled();
+    let mut kept = Vec::with_capacity(o.axioms.len());
+    let mut salvaged = Vec::new();
+    for ax in std::mem::take(&mut o.axioms) {
+        if let Some(kind) = out_of_profile_kind(&ax, &o.concepts, &ns) {
+            o.dropped.record(format!("{kind}{DROP_SUFFIX}"));
+            if salvage_on {
+                salvaged.extend(salvage(&ax, &mut o.concepts, &ns));
+            }
+        } else {
+            kept.push(ax);
+        }
+    }
+    if !salvaged.is_empty() {
+        let mut present: HashSet<Axiom> = kept.iter().cloned().collect();
+        for ax in salvaged {
+            if present.insert(ax.clone()) {
+                kept.push(ax);
+            }
+        }
+    }
+    o.axioms = kept;
+    count
+}
+
+/// #692: how many out-of-profile uses conversion dropped (recorded by
+/// [`flag_out_of_profile_uses`] with `drop`).
+fn dropped_uses(o: &InternalOntology) -> usize {
+    o.dropped
+        .by_kind()
+        .iter()
+        .filter(|(k, _)| k.ends_with(DROP_SUFFIX))
+        .map(|(_, n)| usize::try_from(*n).unwrap_or(usize::MAX))
+        .sum()
+}
+
+/// The `dropped` kind suffix of [`flag_out_of_profile_uses`].
+const DROP_SUFFIX: &str = ": restriction on a non-simple property (#692)";
+
+/// Whether the concept `c` restricts a non-simple role out of profile anywhere inside it:
+/// `≤n r` with `n ≥ 1`, `≥n r` with `n ≥ 2`, or `Self(r)`. `≤0 r.C` is `∀r.¬C`, which OWL 2
+/// DL allows on any role (and `ObjectExactCardinality(0 …)` lowers to it), so it is kept.
+fn concept_out_of_profile(
+    c: ConceptId,
+    concepts: &crate::ir::ConceptPool,
+    ns: &dyn Fn(&Role) -> bool,
+) -> bool {
+    let mut stack: Vec<ConceptId> = vec![c];
+    let mut seen = HashSet::new();
+    while let Some(c) = stack.pop() {
+        if !seen.insert(c) {
+            continue;
+        }
+        match concepts.get(c) {
+            ConceptExpr::Min(n, r, d) => {
+                if *n >= 2 && ns(r) {
+                    return true;
+                }
+                stack.push(*d);
+            }
+            ConceptExpr::Max(n, r, d) => {
+                if *n >= 1 && ns(r) {
+                    return true;
+                }
+                stack.push(*d);
+            }
+            ConceptExpr::SelfRestriction(r) if ns(r) => return true,
+            ConceptExpr::Not(d) | ConceptExpr::Some(_, d) | ConceptExpr::All(_, d) => {
+                stack.push(*d);
+            }
+            ConceptExpr::And(ds) | ConceptExpr::Or(ds) => stack.extend(ds.iter()),
+            _ => {}
+        }
+    }
+    false
+}
+
+/// The axiom kind if `ax` restricts a non-simple role out of profile, else `None`.
+fn out_of_profile_kind(
+    ax: &Axiom,
+    concepts: &crate::ir::ConceptPool,
+    ns: &dyn Fn(&Role) -> bool,
+) -> Option<&'static str> {
+    let in_concepts = |roots: &[ConceptId]| -> bool {
+        roots
+            .iter()
+            .any(|c| concept_out_of_profile(*c, concepts, ns))
+    };
+    match ax {
+        Axiom::FunctionalRole(r) if ns(r) => Some("FunctionalObjectProperty"),
+        Axiom::InverseFunctionalRole(r) if ns(r) => Some("InverseFunctionalObjectProperty"),
+        Axiom::AsymmetricRole(r) if ns(r) => Some("AsymmetricObjectProperty"),
+        Axiom::IrreflexiveRole(r) if ns(r) => Some("IrreflexiveObjectProperty"),
+        Axiom::DisjointObjectProperties(rs) if rs.iter().any(ns) => {
+            Some("DisjointObjectProperties")
+        }
+        Axiom::SubClassOf { sub, sup } if in_concepts(&[*sub, *sup]) => Some("SubClassOf"),
+        Axiom::EquivalentClasses(cs) if in_concepts(cs) => Some("EquivalentClasses"),
+        Axiom::DisjointClasses(cs) if in_concepts(cs) => Some("DisjointClasses"),
+        Axiom::DisjointUnion { members, .. } if in_concepts(members) => Some("DisjointUnion"),
+        Axiom::ObjectPropertyDomain { domain: c, .. } if in_concepts(&[*c]) => {
+            Some("ObjectPropertyDomain")
+        }
+        Axiom::ObjectPropertyRange { range: c, .. } if in_concepts(&[*c]) => {
+            Some("ObjectPropertyRange")
+        }
+        Axiom::ClassAssertion { class: c, .. } if in_concepts(&[*c]) => Some("ClassAssertion"),
+        _ => None,
+    }
+}
+
+/// #692 salvage (under `RUSTDL_SALVAGE_DROPPED_CONJUNCTS`, as #180's): the consequences of a
+/// dropped axiom `ax` that hold without its out-of-profile part, each a weakening of `ax`.
+///
+/// - `C ⊑ D₁ ⊓ … ⊓ Dₙ` with `C` in profile keeps `C ⊑ Dᵢ` for each `Dᵢ` in profile (a left
+///   side is never weakened: dropping a conjunct there would strengthen the axiom);
+/// - `EquivalentClasses` keeps the equivalence of its in-profile members, and `M ⊑ Dᵢ` for
+///   each in-profile member `M` and in-profile conjunct `Dᵢ` of a member out of profile;
+/// - `DisjointClasses` and `DisjointObjectProperties` keep the in-profile members / simple
+///   roles, when two or more remain; `DisjointUnion(C, …)` keeps the pairwise disjointness
+///   of its in-profile members and `Dᵢ ⊑ C` for each of them;
+/// - a domain, range or class assertion keeps its in-profile conjuncts.
+fn salvage(
+    ax: &Axiom,
+    concepts: &mut crate::ir::ConceptPool,
+    ns: &dyn Fn(&Role) -> bool,
+) -> Vec<Axiom> {
+    let clean =
+        |c: ConceptId, concepts: &crate::ir::ConceptPool| !concept_out_of_profile(c, concepts, ns);
+    let clean_conjuncts = |c: ConceptId, concepts: &crate::ir::ConceptPool| -> Vec<ConceptId> {
+        match concepts.get(c) {
+            ConceptExpr::And(ds) => ds.iter().copied().filter(|d| clean(*d, concepts)).collect(),
+            _ => Vec::new(),
+        }
+    };
+    let mut out = Vec::new();
+    match ax {
+        Axiom::SubClassOf { sub, sup } if clean(*sub, concepts) => {
+            for d in clean_conjuncts(*sup, concepts) {
+                out.push(Axiom::SubClassOf { sub: *sub, sup: d });
+            }
+        }
+        Axiom::EquivalentClasses(cs) => {
+            let (whole, partial): (Vec<ConceptId>, Vec<ConceptId>) =
+                cs.iter().partition(|c| clean(**c, concepts));
+            for m in partial {
+                for d in clean_conjuncts(m, concepts) {
+                    for &w in &whole {
+                        out.push(Axiom::SubClassOf { sub: w, sup: d });
+                    }
+                }
+            }
+            if whole.len() >= 2 {
+                out.push(Axiom::EquivalentClasses(whole));
+            }
+        }
+        Axiom::DisjointClasses(cs) => {
+            let kept: Vec<ConceptId> = cs.iter().copied().filter(|c| clean(*c, concepts)).collect();
+            if kept.len() >= 2 {
+                out.push(Axiom::DisjointClasses(kept));
+            }
+        }
+        Axiom::DisjointUnion { class, members } => {
+            let kept: Vec<ConceptId> = members
+                .iter()
+                .copied()
+                .filter(|c| clean(*c, concepts))
+                .collect();
+            let named = concepts.atomic(*class);
+            for &m in &kept {
+                out.push(Axiom::SubClassOf { sub: m, sup: named });
+            }
+            if kept.len() >= 2 {
+                out.push(Axiom::DisjointClasses(kept));
+            }
+        }
+        Axiom::DisjointObjectProperties(rs) => {
+            let kept: Vec<Role> = rs.iter().copied().filter(|r| !ns(r)).collect();
+            if kept.len() >= 2 {
+                out.push(Axiom::DisjointObjectProperties(kept));
+            }
+        }
+        Axiom::ObjectPropertyDomain { role, domain } => {
+            for d in clean_conjuncts(*domain, concepts) {
+                out.push(Axiom::ObjectPropertyDomain {
+                    role: *role,
+                    domain: d,
+                });
+            }
+        }
+        Axiom::ObjectPropertyRange { role, range } => {
+            for d in clean_conjuncts(*range, concepts) {
+                out.push(Axiom::ObjectPropertyRange {
+                    role: *role,
+                    range: d,
+                });
+            }
+        }
+        Axiom::ClassAssertion { class, individual } => {
+            for d in clean_conjuncts(*class, concepts) {
+                out.push(Axiom::ClassAssertion {
+                    class: d,
+                    individual: *individual,
+                });
+            }
+        }
+        _ => {}
+    }
+    out
 }
 
 /// Uses of a non-simple role the encoding has no rule for, counted once per axiom or concept.

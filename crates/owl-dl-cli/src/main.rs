@@ -912,6 +912,7 @@ fn run_classify(args: &ClassifyArgs, after_parse: impl FnOnce() -> bool) -> Resu
         note_saturation_only("classify", *saturation_only && !h.completeness_guaranteed());
         note_universal_role(classify_universal_role(&h));
         note_data_case_split(classify_data_case_split(&h));
+        note_nonsimple_out_of_profile(h.stats().nonsimple_out_of_profile);
         exit_if_no_verdict(h.stats().no_verdict_pairs > 0);
         return Ok(());
     }
@@ -929,6 +930,7 @@ fn run_classify(args: &ClassifyArgs, after_parse: impl FnOnce() -> bool) -> Resu
     warn_if_dropped(&dropped);
     note_universal_role(classify_universal_role(&h));
     note_data_case_split(classify_data_case_split(&h));
+    note_nonsimple_out_of_profile(h.stats().nonsimple_out_of_profile);
     exit_if_no_verdict(h.stats().no_verdict_pairs > 0);
     Ok(())
 }
@@ -1650,6 +1652,20 @@ fn note_data_case_split(flagged: bool) {
             "note: a data range here may need reasoning by cases (a range that is not a \
              single value meets another of its datatype), which rustdl does not do. Positive \
              answers are sound; a negative answer or a missing entailment may be wrong (#589)."
+        );
+    }
+}
+
+/// #692: the stderr note beside `nonsimple_out_of_profile`: `n` source axioms restrict a
+/// non-simple property outside OWL 2 DL. rustdl reasons with them, but the saturator does
+/// not merge on such a functional property (and `RUSTDL_NONSIMPLE_DROP=1` drops them), so
+/// an entailment may be missing. Not a give-up: stdout and the exit code are unchanged.
+fn note_nonsimple_out_of_profile(n: usize) {
+    if n > 0 {
+        eprintln!(
+            "note: {n} axiom(s) restrict a non-simple (transitive or chain-derived) property \
+             outside OWL 2 DL. Positive answers are sound; a negative answer or a missing \
+             entailment may be wrong (#692)."
         );
     }
 }
@@ -2506,6 +2522,8 @@ fn run() -> Result<()> {
             // #589: one conversion for both flags (a second one cost a third more CPU on
             // large inputs).
             let (_, uro, dcs) = json_out::conversion_block(&onto);
+            let oop = json_out::nonsimple_out_of_profile(&onto);
+            note_nonsimple_out_of_profile(oop);
             // #543: `classify_certified` / `realize_certified` say only that the fast-path
             // gate admits the ontology (its lowering is checked below). They are not
             // completeness claims: with `universal_role_ordinary` set the admitted
@@ -2519,6 +2537,7 @@ fn run() -> Result<()> {
                     "realize_certified": found.realize_certified,
                     "universal_role_ordinary": uro,
                     "data_case_split_risk": dcs,
+                    "nonsimple_out_of_profile": oop,
                     "universal_role_folds": owl_dl_reasoner::universal_role_folds(&onto).unwrap_or(0),
                     "classify": rows(&found.classify),
                     "realize": rows(&found.realize),
@@ -2537,6 +2556,7 @@ fn run() -> Result<()> {
                 // deadline and the node cap; no stats exist on this path.
                 Err(owl_dl_reasoner::ReasonError::NoVerdict) if json => {
                     let (dropped, uro, dcs) = json_out::conversion_block(&onto);
+                    let oop = json_out::nonsimple_out_of_profile(&onto);
                     println!(
                         "{}",
                         serde_json::to_string_pretty(&json_out::build_consistent_json(
@@ -2551,8 +2571,10 @@ fn run() -> Result<()> {
                             owl_dl_core::set_operands::count(&onto).into(),
                             uro,
                             dcs,
+                            oop,
                         ))?
                     );
+                    note_nonsimple_out_of_profile(oop);
                     eprintln!("{NO_VERDICT_NOTE}");
                     std::process::exit(3);
                 }
@@ -2579,8 +2601,10 @@ fn run() -> Result<()> {
                         // A proved inconsistency is not hidden by the universal role.
                         uro && verdict,
                         dcs && verdict,
+                        stats.nonsimple_out_of_profile,
                     ))?
                 );
+                note_nonsimple_out_of_profile(stats.nonsimple_out_of_profile);
                 note_trusted_wedge_sat(stats.relies_on_trusted_consistency);
                 warn_if_complex_disjoint_unverified(stats.complex_disjoint_unverified, "the query");
                 // A proved inconsistency is not an answer the universal role can hide.
@@ -2612,6 +2636,7 @@ fn run() -> Result<()> {
                 warn_if_dropped(&dropped);
                 note_universal_role(uro);
                 note_data_case_split(dcs);
+                note_nonsimple_out_of_profile(stats.nonsimple_out_of_profile);
                 std::process::exit(3);
             }
             println!(
@@ -2634,6 +2659,7 @@ fn run() -> Result<()> {
             warn_if_dropped(&dropped);
             note_universal_role(uro && verdict);
             note_data_case_split(dcs && verdict);
+            note_nonsimple_out_of_profile(stats.nonsimple_out_of_profile);
         }
         Command::Disjoint {
             file,
@@ -2848,6 +2874,7 @@ fn run() -> Result<()> {
             let _cap = owl_dl_reasoner::single_query_node_cap();
             let (verdict, stats) = is_class_satisfiable_with_stats(&onto, &class_iri)
                 .context("is_class_satisfiable_with_stats")?;
+            note_nonsimple_out_of_profile(stats.nonsimple_out_of_profile);
             if stats.incomplete {
                 // #427: `sat owl:Thing` is the consistency check, whose give-up is
                 // not the node cap's.
@@ -2889,6 +2916,7 @@ fn run() -> Result<()> {
                 let _cap = owl_dl_reasoner::single_query_node_cap();
                 let (verdict, stats) = is_subclass_of_with_stats(&onto, &sub, &sup)
                     .context("is_subclass_of_with_stats")?;
+                note_nonsimple_out_of_profile(stats.nonsimple_out_of_profile);
                 let is_consistency_query =
                     sub == owl_dl_core::OWL_THING_IRI && sup == owl_dl_core::OWL_NOTHING_IRI;
                 if stats.incomplete {
@@ -3310,6 +3338,7 @@ fn run() -> Result<()> {
                 }
                 r => r.context("is_subclass_of_with_stats")?,
             };
+            note_nonsimple_out_of_profile(stats.nonsimple_out_of_profile);
             // #427: `C ⊑ owl:Thing` / `owl:Nothing ⊑ C` are answered without reasoning.
             let structural = owl_dl_reasoner::is_builtin_tautology(&sub, &sup);
             let answered_by = if structural {
@@ -3332,6 +3361,7 @@ fn run() -> Result<()> {
                     && stats.dropped_axioms == 0
                     && !stats.universal_role_ordinary
                     && !stats.data_case_split_risk
+                    && stats.nonsimple_out_of_profile == 0
                 {
                     " (decided by saturation on a fragment where it is complete)"
                 } else if stats.answered_by_saturation {
@@ -3672,6 +3702,7 @@ fn run() -> Result<()> {
             warn_if_dropped_explaining(&dropped, DROPPED_PROVE);
             note_universal_role(uro);
             note_data_case_split(dcs);
+            note_nonsimple_out_of_profile(internal.nonsimple_out_of_profile);
             // A single query, like `subclass` / `explain`: the 500k query cap
             // (#402). It covers the justification fallback too (thread-local).
             let _cap = owl_dl_reasoner::single_query_node_cap();

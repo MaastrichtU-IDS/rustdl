@@ -47,8 +47,14 @@ pub(crate) fn load_path(path: &str) -> PyResult<Loaded> {
 
 /// #597: what a query's conversion dropped, plus #543's two universal-role flags
 /// (class level, role level) and #589's `data_case_split_risk`, as the Python
-/// wrappers warn them.
-pub(crate) type ConversionNotes = (std::collections::BTreeMap<String, u64>, bool, bool, bool);
+/// wrappers warn them, and #692's `nonsimple_out_of_profile`.
+pub(crate) type ConversionNotes = (
+    std::collections::BTreeMap<String, u64>,
+    bool,
+    bool,
+    bool,
+    usize,
+);
 
 thread_local! {
     /// #597: the notes of the last noted load on this thread. A Python wrapper
@@ -74,6 +80,7 @@ pub(crate) fn note_conversion(ontology: &SetOntology<RcStr>) {
             f.universal_role_ordinary,
             f.universal_role_ordinary_for_roles,
             f.data_case_split_risk,
+            f.nonsimple_out_of_profile,
         ));
     }
 }

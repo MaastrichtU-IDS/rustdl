@@ -1449,125 +1449,127 @@ fn name_branches(
     memo: &mut HashMap<Vec<Atom>, ClassId>,
     named: &mut Vec<DlClause>,
 ) -> Option<Vec<Atom>> {
-    // Tree edges, discovered as `eval_order` does: an atom whose source is bound
-    // and whose target is not binds the target; one with both ends bound is a
-    // filter.
-    let mut parent: HashMap<Var, Var> = HashMap::new();
-    let mut bound: Vec<Var> = vec![root];
-    let mut placed = vec![false; atoms.len()];
-    loop {
-        let mut progressed = false;
-        for (i, a) in atoms.iter().enumerate() {
-            if let Atom::Role(_, u, v) = *a
-                && !placed[i]
-                && bound.contains(&u)
-            {
-                placed[i] = true;
-                progressed = true;
-                if !bound.contains(&v) {
-                    bound.push(v);
-                    parent.insert(v, u);
+    crate::nesting::deep(|| {
+        // Tree edges, discovered as `eval_order` does: an atom whose source is bound
+        // and whose target is not binds the target; one with both ends bound is a
+        // filter.
+        let mut parent: HashMap<Var, Var> = HashMap::new();
+        let mut bound: Vec<Var> = vec![root];
+        let mut placed = vec![false; atoms.len()];
+        loop {
+            let mut progressed = false;
+            for (i, a) in atoms.iter().enumerate() {
+                if let Atom::Role(_, u, v) = *a
+                    && !placed[i]
+                    && bound.contains(&u)
+                {
+                    placed[i] = true;
+                    progressed = true;
+                    if !bound.contains(&v) {
+                        bound.push(v);
+                        parent.insert(v, u);
+                    }
                 }
             }
-        }
-        if !progressed {
-            break;
-        }
-    }
-    if atoms
-        .iter()
-        .zip(&placed)
-        .any(|(a, p)| matches!(a, Atom::Role(..)) && !p)
-    {
-        return None; // disconnected from `root`
-    }
-    // The child of `root` whose subtree contains `v` (`None` for `root` itself).
-    let top = |v: Var| -> Option<Var> {
-        if v == root {
-            return None;
-        }
-        let mut w = v;
-        while let Some(&p) = parent.get(&w) {
-            if p == root {
-                return Some(w);
+            if !progressed {
+                break;
             }
-            w = p;
         }
-        // A variable no role atom binds (a class atom on an unbound variable):
-        // not a tree body.
-        Some(Var::MAX)
-    };
-    let mut root_atoms: Vec<Atom> = Vec::new();
-    let mut groups: Vec<(Var, Vec<Atom>)> = Vec::new();
-    for a in atoms {
-        let vars: Vec<Var> = match *a {
-            Atom::Class(_, v) => vec![v],
-            Atom::Role(_, u, v) => vec![u, v],
-            _ => return None,
-        };
-        let mut tops = vars.iter().filter_map(|&v| top(v));
-        let first = tops.next();
-        if tops.any(|t| Some(t) != first) {
-            return None; // spans two subtrees
-        }
-        match first {
-            None => root_atoms.push(*a),
-            Some(Var::MAX) => return None,
-            Some(t) => match groups.iter_mut().find(|(g, _)| *g == t) {
-                Some((_, g)) => g.push(*a),
-                None => groups.push((t, vec![*a])),
-            },
-        }
-    }
-    let mut any_named = false;
-    let mut result = root_atoms;
-    for (t, group) in groups {
-        let group_vars: Vec<Var> = group
+        if atoms
             .iter()
-            .flat_map(|a| match *a {
+            .zip(&placed)
+            .any(|(a, p)| matches!(a, Atom::Role(..)) && !p)
+        {
+            return None; // disconnected from `root`
+        }
+        // The child of `root` whose subtree contains `v` (`None` for `root` itself).
+        let top = |v: Var| -> Option<Var> {
+            if v == root {
+                return None;
+            }
+            let mut w = v;
+            while let Some(&p) = parent.get(&w) {
+                if p == root {
+                    return Some(w);
+                }
+                w = p;
+            }
+            // A variable no role atom binds (a class atom on an unbound variable):
+            // not a tree body.
+            Some(Var::MAX)
+        };
+        let mut root_atoms: Vec<Atom> = Vec::new();
+        let mut groups: Vec<(Var, Vec<Atom>)> = Vec::new();
+        for a in atoms {
+            let vars: Vec<Var> = match *a {
                 Atom::Class(_, v) => vec![v],
                 Atom::Role(_, u, v) => vec![u, v],
-                _ => vec![],
-            })
-            .collect();
-        if group_vars.iter().any(|v| keep.contains(v)) {
-            result.extend(group);
-            continue;
-        }
-        let mut sub = group;
-        if body_var_count_from(&sub, root) > MAX_BODY_VARS {
-            // Split one level down: below `t`, every atom must avoid `root`.
-            let (edge, inner): (Vec<Atom>, Vec<Atom>) = sub
-                .iter()
-                .partition(|a| matches!(a, Atom::Role(_, u, v) if *u == root && *v == t));
-            let inner_mentions_root = inner.iter().any(|a| match *a {
-                Atom::Class(_, v) => v == root,
-                Atom::Role(_, u, v) => u == root || v == root,
-                _ => false,
-            });
-            if edge.len() == 1
-                && !inner_mentions_root
-                && let Some(reduced) = name_branches(&inner, t, &[], c, memo, named)
-            {
-                sub = edge.into_iter().chain(reduced).collect();
+                _ => return None,
+            };
+            let mut tops = vars.iter().filter_map(|&v| top(v));
+            let first = tops.next();
+            if tops.any(|t| Some(t) != first) {
+                return None; // spans two subtrees
+            }
+            match first {
+                None => root_atoms.push(*a),
+                Some(Var::MAX) => return None,
+                Some(t) => match groups.iter_mut().find(|(g, _)| *g == t) {
+                    Some((_, g)) => g.push(*a),
+                    None => groups.push((t, vec![*a])),
+                },
             }
         }
-        let body = renumber(&sub, root);
-        let e = if let Some(&e) = memo.get(&body) {
-            e
-        } else {
-            let e = c.fresh_class();
-            memo.insert(body.clone(), e);
-            named.push(DlClause {
-                body,
-                head: vec![Atom::Class(e, X)],
-            });
-            e
-        };
-        result.push(Atom::Class(e, root));
-        any_named = true;
-    }
-    any_named.then_some(result)
+        let mut any_named = false;
+        let mut result = root_atoms;
+        for (t, group) in groups {
+            let group_vars: Vec<Var> = group
+                .iter()
+                .flat_map(|a| match *a {
+                    Atom::Class(_, v) => vec![v],
+                    Atom::Role(_, u, v) => vec![u, v],
+                    _ => vec![],
+                })
+                .collect();
+            if group_vars.iter().any(|v| keep.contains(v)) {
+                result.extend(group);
+                continue;
+            }
+            let mut sub = group;
+            if body_var_count_from(&sub, root) > MAX_BODY_VARS {
+                // Split one level down: below `t`, every atom must avoid `root`.
+                let (edge, inner): (Vec<Atom>, Vec<Atom>) = sub
+                    .iter()
+                    .partition(|a| matches!(a, Atom::Role(_, u, v) if *u == root && *v == t));
+                let inner_mentions_root = inner.iter().any(|a| match *a {
+                    Atom::Class(_, v) => v == root,
+                    Atom::Role(_, u, v) => u == root || v == root,
+                    _ => false,
+                });
+                if edge.len() == 1
+                    && !inner_mentions_root
+                    && let Some(reduced) = name_branches(&inner, t, &[], c, memo, named)
+                {
+                    sub = edge.into_iter().chain(reduced).collect();
+                }
+            }
+            let body = renumber(&sub, root);
+            let e = if let Some(&e) = memo.get(&body) {
+                e
+            } else {
+                let e = c.fresh_class();
+                memo.insert(body.clone(), e);
+                named.push(DlClause {
+                    body,
+                    head: vec![Atom::Class(e, X)],
+                });
+                e
+            };
+            result.push(Atom::Class(e, root));
+            any_named = true;
+        }
+        any_named.then_some(result)
+    })
 }
 
 /// [`distinct_vars`] over `atoms`' role atoms, counting `root` in place of `X`.

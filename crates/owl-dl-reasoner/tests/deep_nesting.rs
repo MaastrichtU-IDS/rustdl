@@ -1,5 +1,5 @@
 //! #699: the library answers a class expression nested up to the limit
-//! (`owl_dl_core::nesting::max_nesting`, default 5,000) on a 1 MiB caller stack, and refuses a
+//! (`owl_dl_core::nesting::max_nesting`, default 30,000) on a 1 MiB caller stack, and refuses a
 //! deeper one with `ConversionError::TooDeep`, instead of aborting on a stack overflow.
 //!
 //! The ontology is built in code, not parsed: parsing and building run on the caller's stack
@@ -16,6 +16,9 @@ use horned_owl::ontology::set::SetOntology;
 use owl_dl_core::convert::ConversionError;
 use owl_dl_core::nesting::{DEFAULT_MAX_NESTING, with_stack_for_depth};
 use owl_dl_reasoner::ReasonError;
+use owl_dl_reasoner::justify::{
+    Entailment, PreparedJustifier, find_all_justifications, find_one_justification,
+};
 
 const X: &str = "http://ex/#";
 
@@ -157,6 +160,10 @@ fn at_the_limit_the_library_answers_on_a_1_mib_stack() {
             let c = owl_dl_reasoner::classify(&o).unwrap();
             let unsat = c.unsatisfiable_classes().contains(&a.as_str());
             drop(c);
+            // #707's review (F3): writing the encoded ontology back out (`convert_back`, the
+            // component-mapped copy, the OFN writer) recurses through the deep expression.
+            let (doc, _) = owl_dl_reasoner::nonsimple_encode_ofn(&o, false, false).unwrap();
+            assert!(doc.contains("Ontology("), "{name}: {}", doc.len());
             with_stack_for_depth(depth, move || drop(o));
             (sat, consistent, sub, unsat)
         });
@@ -171,6 +178,39 @@ fn at_the_limit_the_library_answers_on_a_1_mib_stack() {
     }
 }
 
+/// #707's review (F2): justifications, repairs and diagnosis copy the input's axioms (derived
+/// `Clone`, recursive) and rebuild ontologies from them; at the limit they answer on a 1 MiB
+/// stack. On the plain chain: the search over a deep axiom is cost, not stack.
+#[test]
+fn at_the_limit_justify_and_repair_answer_on_a_1_mib_stack() {
+    let depth = DEFAULT_MAX_NESTING;
+    let got = on_1_mib(move || {
+        let o = with_stack_for_depth(depth, || some(depth));
+        let q = Entailment::SubClassOf {
+            sub: format!("{X}A"),
+            sup: format!("{X}B"),
+        };
+        let one = find_one_justification(&o, &q).unwrap();
+        let repairs = owl_dl_reasoner::find_repairs(&o, &q, 2).unwrap();
+        let diagnosed = owl_dl_reasoner::diagnose(&o).is_ok();
+        let r = (
+            one.as_ref().map(|j| j.axioms.len()),
+            repairs.entailed,
+            repairs.repairs.len(),
+            diagnosed,
+        );
+        // The results hold the input's deep axiom: dropping them recurses as deep.
+        with_stack_for_depth(depth, move || drop((one, repairs, o)));
+        r
+    });
+    // `A ⊑ B` needs both axioms (`A ⊑ ∃r…B`, `B ⊑ ⊥`); each alone is a repair.
+    assert_eq!(
+        got,
+        (Some(2), true, 2, true),
+        "(justification, entailed, repairs, diagnose)"
+    );
+}
+
 #[test]
 fn past_the_limit_the_library_refuses_on_a_1_mib_stack() {
     for (name, build) in shapes() {
@@ -180,10 +220,30 @@ fn past_the_limit_the_library_refuses_on_a_1_mib_stack() {
                 // as deep as the expression: the caller's side, like parsing.
                 let o = with_stack_for_depth(depth, || build(depth));
                 let a = format!("{X}A");
+                let q = Entailment::SubClassOf {
+                    sub: a.clone(),
+                    sup: format!("{X}B"),
+                };
+                let disjoint = Entailment::DisjointClasses {
+                    a: a.clone(),
+                    b: format!("{X}B"),
+                };
+                // #707's review (F2): the entry points that copy or rebuild the input's
+                // axioms (justifications, repairs, laconic weakening, diagnosis, a probed
+                // class expression) refuse it before any copy.
+                let probe = CE::Class(Build::new_rc().class(a.clone()));
                 let errs = [
                     owl_dl_reasoner::is_class_satisfiable(&o, &a).map(|_| ()),
                     owl_dl_reasoner::is_consistent(&o).map(|_| ()),
                     owl_dl_reasoner::classify(&o).map(|_| ()),
+                    find_one_justification(&o, &q).map(|_| ()),
+                    find_all_justifications(&o, &q, 2).map(|_| ()),
+                    owl_dl_reasoner::find_repairs(&o, &q, 2).map(|_| ()),
+                    PreparedJustifier::prepare(&o).find_one(&q).map(|_| ()),
+                    owl_dl_reasoner::laconic::find_laconic_justification(&o, &q).map(|_| ()),
+                    owl_dl_reasoner::diagnose(&o).map(|_| ()),
+                    owl_dl_reasoner::class_expression_satisfiable(&o, &probe).map(|_| ()),
+                    owl_dl_reasoner::justify::entails(&o, &disjoint).map(|_| ()),
                 ]
                 .map(|r| match r {
                     Err(ReasonError::Conversion(ConversionError::TooDeep { depth, limit })) => {
@@ -195,7 +255,7 @@ fn past_the_limit_the_library_refuses_on_a_1_mib_stack() {
                 errs
             });
             let want = Some((depth, DEFAULT_MAX_NESTING));
-            assert_eq!(errs, [want; 3], "{name} at {depth}");
+            assert_eq!(errs, [want; 11], "{name} at {depth}");
         }
     }
 }

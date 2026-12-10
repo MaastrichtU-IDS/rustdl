@@ -107,108 +107,111 @@ fn inconsistent_diagnosis() -> Diagnosis {
 /// itself fails to flag inconsistent gets a partition — honest, since `classify`
 /// would surface those same classes.
 pub fn diagnose<A: ForIRI>(onto: &SetOntology<A>) -> Result<Diagnosis, ReasonError> {
-    // Single conversion, shared by the pre-check and the classifier.
-    let internal = owl_dl_core::convert::convert_ontology(onto)?;
+    // #699: diagnosis justifies and rebuilds the input's axioms; sized, or refused.
+    crate::on_input_stack(owl_dl_core::nesting::nesting_depth(onto), || {
+        // Single conversion, shared by the pre-check and the classifier.
+        let internal = owl_dl_core::convert::convert_ontology(onto)?;
 
-    // (1) Sound ABox-saturation inconsistency pre-check — a consequence-based
-    // clash over named individuals is a real inconsistency (catches family-style
-    // cases `classify`'s own `abox_check` misses). ABox-free inputs skip it.
-    if crate::abox_saturation_enabled()
-        && crate::classify::has_abox_axioms(&internal)
-        && crate::abox_saturation::saturate_abox_consistency(&internal).clash
-    {
-        return Ok(inconsistent_diagnosis());
-    }
-
-    // Classify via the top-down path (the one that runs `abox_check` and sets the
-    // inconsistent flag) on the already-lowered ontology — fast on consistent input.
-    let classification = crate::classify::classify_top_down_internal(&internal, None, None)?;
-
-    // (2) `classify`'s own inconsistency verdict (its `abox_check` patterns).
-    if classification.stats().inconsistent {
-        return Ok(inconsistent_diagnosis());
-    }
-
-    let unsat: BTreeSet<String> = classification
-        .unsatisfiable_classes()
-        .into_iter()
-        .map(str::to_string)
-        .collect();
-
-    // (3) Pure-TBox global-inconsistency guard. If EVERY declared class is
-    // unsatisfiable, the ontology is likely globally inconsistent (`⊤ ⊑ ⊥`), which
-    // `classify` does not flag. Get the authoritative verdict from `is_consistent`
-    // — sound, and bounded: it is fast on inconsistent inputs (a clash is found
-    // quickly), and this gate excludes the consistent ontologies on which
-    // `is_consistent` is slow. The rare consistent-but-all-classes-empty ontology
-    // correctly falls through to a partition (verdict: consistent).
-    let n_declared = classification.classes().len();
-    let mut consistency_gave_up = false;
-    let mut trusted = classification.stats().relies_on_trusted_consistency;
-    let mut no_verdict = classification.stats().no_verdict_pairs > 0;
-    let mut cd_unverified = classification.stats().complex_disjoint_unverified;
-    if n_declared > 0 && unsat.len() == n_declared {
-        // #462: a `NoVerdict` here is a give-up in the sound direction ("consistent").
-        let (consistent, stats) = match crate::is_consistent_with_stats(onto) {
-            Err(ReasonError::NoVerdict) => {
-                no_verdict = true;
-                (
-                    true,
-                    crate::QueryStats {
-                        incomplete: true,
-                        ..crate::QueryStats::default()
-                    },
-                )
-            }
-            r => r?,
-        };
-        if !consistent {
+        // (1) Sound ABox-saturation inconsistency pre-check — a consequence-based
+        // clash over named individuals is a real inconsistency (catches family-style
+        // cases `classify`'s own `abox_check` misses). ABox-free inputs skip it.
+        if crate::abox_saturation_enabled()
+            && crate::classify::has_abox_axioms(&internal)
+            && crate::abox_saturation::saturate_abox_consistency(&internal).clash
+        {
             return Ok(inconsistent_diagnosis());
         }
-        consistency_gave_up = stats.incomplete;
-        cd_unverified += stats.complex_disjoint_unverified;
-        // #429: this check is the authority here. Unless it gave up, what it rests
-        // on replaces what the classification rested on (a verified model clears it).
-        if stats.incomplete {
-            trusted |= stats.relies_on_trusted_consistency;
-        } else {
-            trusted = stats.relies_on_trusted_consistency;
+
+        // Classify via the top-down path (the one that runs `abox_check` and sets the
+        // inconsistent flag) on the already-lowered ontology — fast on consistent input.
+        let classification = crate::classify::classify_top_down_internal(&internal, None, None)?;
+
+        // (2) `classify`'s own inconsistency verdict (its `abox_check` patterns).
+        if classification.stats().inconsistent {
+            return Ok(inconsistent_diagnosis());
         }
-    }
-    // No deadline here, so a cut pair is an unsat probe that tripped the node cap
-    // and was reported satisfiable (#218): an unsatisfiable class may be missing.
-    let unsat_probes_cut = classification.stats().timed_out_pairs;
-    let gave_up = Diagnosis {
-        incomplete: consistency_gave_up || unsat_probes_cut > 0,
-        consistency_gave_up,
-        unsat_probes_cut,
-        relies_on_trusted_consistency: trusted,
-        no_verdict,
-        complex_disjoint_unverified: cd_unverified,
-        ..inconsistent_diagnosis()
-    };
 
-    if unsat.is_empty() {
-        return Ok(Diagnosis {
-            consistent: true,
-            roots: Vec::new(),
-            derived: Vec::new(),
-            all_unsat: Vec::new(),
-            root_derives: BTreeMap::new(),
-            ..gave_up
-        });
-    }
+        let unsat: BTreeSet<String> = classification
+            .unsatisfiable_classes()
+            .into_iter()
+            .map(str::to_string)
+            .collect();
 
-    let logical = crate::justify::logical_axioms(onto).1;
-    let edges = build_dep_edges(&unsat, &logical);
-    Ok(Diagnosis {
-        incomplete: gave_up.incomplete,
-        consistency_gave_up,
-        unsat_probes_cut,
-        relies_on_trusted_consistency: trusted,
-        no_verdict,
-        complex_disjoint_unverified: cd_unverified,
-        ..partition(&unsat, &edges)
+        // (3) Pure-TBox global-inconsistency guard. If EVERY declared class is
+        // unsatisfiable, the ontology is likely globally inconsistent (`⊤ ⊑ ⊥`), which
+        // `classify` does not flag. Get the authoritative verdict from `is_consistent`
+        // — sound, and bounded: it is fast on inconsistent inputs (a clash is found
+        // quickly), and this gate excludes the consistent ontologies on which
+        // `is_consistent` is slow. The rare consistent-but-all-classes-empty ontology
+        // correctly falls through to a partition (verdict: consistent).
+        let n_declared = classification.classes().len();
+        let mut consistency_gave_up = false;
+        let mut trusted = classification.stats().relies_on_trusted_consistency;
+        let mut no_verdict = classification.stats().no_verdict_pairs > 0;
+        let mut cd_unverified = classification.stats().complex_disjoint_unverified;
+        if n_declared > 0 && unsat.len() == n_declared {
+            // #462: a `NoVerdict` here is a give-up in the sound direction ("consistent").
+            let (consistent, stats) = match crate::is_consistent_with_stats(onto) {
+                Err(ReasonError::NoVerdict) => {
+                    no_verdict = true;
+                    (
+                        true,
+                        crate::QueryStats {
+                            incomplete: true,
+                            ..crate::QueryStats::default()
+                        },
+                    )
+                }
+                r => r?,
+            };
+            if !consistent {
+                return Ok(inconsistent_diagnosis());
+            }
+            consistency_gave_up = stats.incomplete;
+            cd_unverified += stats.complex_disjoint_unverified;
+            // #429: this check is the authority here. Unless it gave up, what it rests
+            // on replaces what the classification rested on (a verified model clears it).
+            if stats.incomplete {
+                trusted |= stats.relies_on_trusted_consistency;
+            } else {
+                trusted = stats.relies_on_trusted_consistency;
+            }
+        }
+        // No deadline here, so a cut pair is an unsat probe that tripped the node cap
+        // and was reported satisfiable (#218): an unsatisfiable class may be missing.
+        let unsat_probes_cut = classification.stats().timed_out_pairs;
+        let gave_up = Diagnosis {
+            incomplete: consistency_gave_up || unsat_probes_cut > 0,
+            consistency_gave_up,
+            unsat_probes_cut,
+            relies_on_trusted_consistency: trusted,
+            no_verdict,
+            complex_disjoint_unverified: cd_unverified,
+            ..inconsistent_diagnosis()
+        };
+
+        if unsat.is_empty() {
+            return Ok(Diagnosis {
+                consistent: true,
+                roots: Vec::new(),
+                derived: Vec::new(),
+                all_unsat: Vec::new(),
+                root_derives: BTreeMap::new(),
+                ..gave_up
+            });
+        }
+
+        let logical = crate::justify::logical_axioms(onto).1;
+        let edges = build_dep_edges(&unsat, &logical);
+        Ok(Diagnosis {
+            incomplete: gave_up.incomplete,
+            consistency_gave_up,
+            unsat_probes_cut,
+            relies_on_trusted_consistency: trusted,
+            no_verdict,
+            complex_disjoint_unverified: cd_unverified,
+            ..partition(&unsat, &edges)
+        })
     })
 }
 

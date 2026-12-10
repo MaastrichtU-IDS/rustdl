@@ -373,26 +373,28 @@ pub fn proof_gaps(node: &ProofNode) -> Vec<(DerivedFact, ElRule, ProofGap)> {
         seen: &mut std::collections::HashSet<DerivedFact>,
         out: &mut Vec<(DerivedFact, ElRule, ProofGap)>,
     ) {
-        if !seen.insert(node.conclusion.clone()) {
-            return;
-        }
-        if node.rule.needs_axiom() && node.axiom_refs.is_empty() {
-            out.push((
-                node.conclusion.clone(),
-                node.rule.clone(),
-                ProofGap::NoAxiom,
-            ));
-        }
-        for p in &node.unproved_premises {
-            out.push((
-                node.conclusion.clone(),
-                node.rule.clone(),
-                ProofGap::UnprovedPremise(p.clone()),
-            ));
-        }
-        for p in &node.premises {
-            walk(p, seen, out);
-        }
+        owl_dl_core::nesting::deep(|| {
+            if !seen.insert(node.conclusion.clone()) {
+                return;
+            }
+            if node.rule.needs_axiom() && node.axiom_refs.is_empty() {
+                out.push((
+                    node.conclusion.clone(),
+                    node.rule.clone(),
+                    ProofGap::NoAxiom,
+                ));
+            }
+            for p in &node.unproved_premises {
+                out.push((
+                    node.conclusion.clone(),
+                    node.rule.clone(),
+                    ProofGap::UnprovedPremise(p.clone()),
+                ));
+            }
+            for p in &node.premises {
+                walk(p, seen, out);
+            }
+        });
     }
     let mut out = Vec::new();
     walk(node, &mut std::collections::HashSet::new(), &mut out);
@@ -447,40 +449,42 @@ fn prove_fact<S: BuildHasher>(
     fact: &DerivedFact,
     memo: &mut HashMap<DerivedFact, ProofNode, S>,
 ) -> Option<ProofNode> {
-    if let Some(cached) = memo.get(fact) {
-        return Some(cached.clone());
-    }
-    let inf = trace.steps.get(fact)?;
-    // A premise with no recorded derivation (a recording gap) is kept on the node
-    // as unproved, so the gap is reported rather than silently dropped.
-    let mut premise_nodes: Vec<ProofNode> = Vec::new();
-    let mut unproved_premises: Vec<DerivedFact> = Vec::new();
-    for p in &inf.premise_facts {
-        match prove_fact(trace, p, memo) {
-            Some(n) => premise_nodes.push(n),
-            // `C ⊑ C` needs no derivation; the saturator just does not record it for
-            // the synthetic classes it introduces (e.g. a Tseitin `B ⊓ P`).
-            None if matches!(p, DerivedFact::Sub(a, b) if a == b) => {
-                premise_nodes.push(ProofNode {
-                    conclusion: p.clone(),
-                    rule: ElRule::Reflexivity,
-                    axiom_refs: Vec::new(),
-                    premises: Vec::new(),
-                    unproved_premises: Vec::new(),
-                });
-            }
-            None => unproved_premises.push(p.clone()),
+    owl_dl_core::nesting::deep(|| {
+        if let Some(cached) = memo.get(fact) {
+            return Some(cached.clone());
         }
-    }
-    let node = ProofNode {
-        conclusion: fact.clone(),
-        rule: inf.rule.clone(),
-        axiom_refs: inf.axiom_refs.clone(),
-        premises: premise_nodes,
-        unproved_premises,
-    };
-    memo.insert(fact.clone(), node.clone());
-    Some(node)
+        let inf = trace.steps.get(fact)?;
+        // A premise with no recorded derivation (a recording gap) is kept on the node
+        // as unproved, so the gap is reported rather than silently dropped.
+        let mut premise_nodes: Vec<ProofNode> = Vec::new();
+        let mut unproved_premises: Vec<DerivedFact> = Vec::new();
+        for p in &inf.premise_facts {
+            match prove_fact(trace, p, memo) {
+                Some(n) => premise_nodes.push(n),
+                // `C ⊑ C` needs no derivation; the saturator just does not record it for
+                // the synthetic classes it introduces (e.g. a Tseitin `B ⊓ P`).
+                None if matches!(p, DerivedFact::Sub(a, b) if a == b) => {
+                    premise_nodes.push(ProofNode {
+                        conclusion: p.clone(),
+                        rule: ElRule::Reflexivity,
+                        axiom_refs: Vec::new(),
+                        premises: Vec::new(),
+                        unproved_premises: Vec::new(),
+                    });
+                }
+                None => unproved_premises.push(p.clone()),
+            }
+        }
+        let node = ProofNode {
+            conclusion: fact.clone(),
+            rule: inf.rule.clone(),
+            axiom_refs: inf.axiom_refs.clone(),
+            premises: premise_nodes,
+            unproved_premises,
+        };
+        memo.insert(fact.clone(), node.clone());
+        Some(node)
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -520,506 +524,512 @@ impl std::fmt::Display for CheckError {
 /// # Errors
 /// Returns the first `CheckError` found (structural violation or wrong rule application).
 pub fn check_proof(node: &ProofNode, num_axioms: usize) -> Result<(), CheckError> {
-    // Check axiom refs are in range.
-    for ax in &node.axiom_refs {
-        if ax.0 >= num_axioms {
-            return Err(CheckError {
-                fact: node.conclusion.clone(),
-                message: format!("axiom ref {} out of range (have {})", ax.0, num_axioms),
-            });
+    owl_dl_core::nesting::deep(|| {
+        // Check axiom refs are in range.
+        for ax in &node.axiom_refs {
+            if ax.0 >= num_axioms {
+                return Err(CheckError {
+                    fact: node.conclusion.clone(),
+                    message: format!("axiom ref {} out of range (have {})", ax.0, num_axioms),
+                });
+            }
         }
-    }
-    // Rule-specific semantic checks.
-    match &node.rule {
-        ElRule::Reflexivity => {
-            // C ⊑ C — conclusion must be Sub(C,C), no premises.
-            if let DerivedFact::Sub(sub, sup) = &node.conclusion {
-                if sub != sup {
+        // Rule-specific semantic checks.
+        match &node.rule {
+            ElRule::Reflexivity => {
+                // C ⊑ C — conclusion must be Sub(C,C), no premises.
+                if let DerivedFact::Sub(sub, sup) = &node.conclusion {
+                    if sub != sup {
+                        return Err(CheckError {
+                            fact: node.conclusion.clone(),
+                            message: "Reflexivity: sub ≠ sup".to_string(),
+                        });
+                    }
+                } else {
                     return Err(CheckError {
                         fact: node.conclusion.clone(),
-                        message: "Reflexivity: sub ≠ sup".to_string(),
+                        message: "Reflexivity: conclusion is not Sub".to_string(),
                     });
                 }
-            } else {
-                return Err(CheckError {
-                    fact: node.conclusion.clone(),
-                    message: "Reflexivity: conclusion is not Sub".to_string(),
-                });
-            }
-            if !node.premises.is_empty() {
-                return Err(CheckError {
-                    fact: node.conclusion.clone(),
-                    message: format!(
-                        "Reflexivity: expected 0 premises, got {}",
-                        node.premises.len()
-                    ),
-                });
-            }
-        }
-        ElRule::ToldSubsumer => {
-            // Axiom-leaf: no premises. Should have an axiom_ref (coarse OK if absent).
-            if !node.premises.is_empty() {
-                return Err(CheckError {
-                    fact: node.conclusion.clone(),
-                    message: format!(
-                        "ToldSubsumer: expected 0 premises, got {}",
-                        node.premises.len()
-                    ),
-                });
-            }
-            if !matches!(&node.conclusion, DerivedFact::Sub(_, _)) {
-                return Err(CheckError {
-                    fact: node.conclusion.clone(),
-                    message: "ToldSubsumer: conclusion is not Sub".to_string(),
-                });
-            }
-        }
-        ElRule::ToldFact => {
-            if !node.premises.is_empty() {
-                return Err(CheckError {
-                    fact: node.conclusion.clone(),
-                    message: format!("ToldFact: expected 0 premises, got {}", node.premises.len()),
-                });
-            }
-            if !matches!(&node.conclusion, DerivedFact::Exist(_, _, _)) {
-                return Err(CheckError {
-                    fact: node.conclusion.clone(),
-                    message: "ToldFact: conclusion is not Exist".to_string(),
-                });
-            }
-        }
-        ElRule::ToldUnsat => {
-            if !node.premises.is_empty() {
-                return Err(CheckError {
-                    fact: node.conclusion.clone(),
-                    message: format!(
-                        "ToldUnsat: expected 0 premises, got {}",
-                        node.premises.len()
-                    ),
-                });
-            }
-            if !matches!(&node.conclusion, DerivedFact::Unsat(_)) {
-                return Err(CheckError {
-                    fact: node.conclusion.clone(),
-                    message: "ToldUnsat: conclusion is not Unsat".to_string(),
-                });
-            }
-        }
-        ElRule::SubsumerTransitivityFwd => {
-            // Sub(C,D) + Sub(D,E) ⟹ Sub(C,E)
-            if let DerivedFact::Sub(c, e) = &node.conclusion {
-                if node.premises.len() != 2 {
+                if !node.premises.is_empty() {
                     return Err(CheckError {
                         fact: node.conclusion.clone(),
                         message: format!(
-                            "SubsumerTransitivityFwd: expected 2 premises, got {}",
+                            "Reflexivity: expected 0 premises, got {}",
                             node.premises.len()
                         ),
                     });
                 }
-                let DerivedFact::Sub(p0_sub, p0_sup) = &node.premises[0].conclusion else {
+            }
+            ElRule::ToldSubsumer => {
+                // Axiom-leaf: no premises. Should have an axiom_ref (coarse OK if absent).
+                if !node.premises.is_empty() {
                     return Err(CheckError {
                         fact: node.conclusion.clone(),
-                        message: "SubsumerTransitivityFwd: premise[0] not Sub".to_string(),
+                        message: format!(
+                            "ToldSubsumer: expected 0 premises, got {}",
+                            node.premises.len()
+                        ),
                     });
-                };
-                let DerivedFact::Sub(p1_sub, p1_sup) = &node.premises[1].conclusion else {
+                }
+                if !matches!(&node.conclusion, DerivedFact::Sub(_, _)) {
                     return Err(CheckError {
                         fact: node.conclusion.clone(),
-                        message: "SubsumerTransitivityFwd: premise[1] not Sub".to_string(),
+                        message: "ToldSubsumer: conclusion is not Sub".to_string(),
                     });
-                };
+                }
+            }
+            ElRule::ToldFact => {
+                if !node.premises.is_empty() {
+                    return Err(CheckError {
+                        fact: node.conclusion.clone(),
+                        message: format!(
+                            "ToldFact: expected 0 premises, got {}",
+                            node.premises.len()
+                        ),
+                    });
+                }
+                if !matches!(&node.conclusion, DerivedFact::Exist(_, _, _)) {
+                    return Err(CheckError {
+                        fact: node.conclusion.clone(),
+                        message: "ToldFact: conclusion is not Exist".to_string(),
+                    });
+                }
+            }
+            ElRule::ToldUnsat => {
+                if !node.premises.is_empty() {
+                    return Err(CheckError {
+                        fact: node.conclusion.clone(),
+                        message: format!(
+                            "ToldUnsat: expected 0 premises, got {}",
+                            node.premises.len()
+                        ),
+                    });
+                }
+                if !matches!(&node.conclusion, DerivedFact::Unsat(_)) {
+                    return Err(CheckError {
+                        fact: node.conclusion.clone(),
+                        message: "ToldUnsat: conclusion is not Unsat".to_string(),
+                    });
+                }
+            }
+            ElRule::SubsumerTransitivityFwd => {
                 // Sub(C,D) + Sub(D,E) ⟹ Sub(C,E)
-                if p0_sub != c || p1_sup != e || p0_sup != p1_sub {
+                if let DerivedFact::Sub(c, e) = &node.conclusion {
+                    if node.premises.len() != 2 {
+                        return Err(CheckError {
+                            fact: node.conclusion.clone(),
+                            message: format!(
+                                "SubsumerTransitivityFwd: expected 2 premises, got {}",
+                                node.premises.len()
+                            ),
+                        });
+                    }
+                    let DerivedFact::Sub(p0_sub, p0_sup) = &node.premises[0].conclusion else {
+                        return Err(CheckError {
+                            fact: node.conclusion.clone(),
+                            message: "SubsumerTransitivityFwd: premise[0] not Sub".to_string(),
+                        });
+                    };
+                    let DerivedFact::Sub(p1_sub, p1_sup) = &node.premises[1].conclusion else {
+                        return Err(CheckError {
+                            fact: node.conclusion.clone(),
+                            message: "SubsumerTransitivityFwd: premise[1] not Sub".to_string(),
+                        });
+                    };
+                    // Sub(C,D) + Sub(D,E) ⟹ Sub(C,E)
+                    if p0_sub != c || p1_sup != e || p0_sup != p1_sub {
+                        return Err(CheckError {
+                            fact: node.conclusion.clone(),
+                            message: format!(
+                                "SubsumerTransitivityFwd: premises {p0_sub:?}⊑{p0_sup:?}, {p1_sub:?}⊑{p1_sup:?} don't chain to {c:?}⊑{e:?}"
+                            ),
+                        });
+                    }
+                } else {
                     return Err(CheckError {
                         fact: node.conclusion.clone(),
-                        message: format!(
-                            "SubsumerTransitivityFwd: premises {p0_sub:?}⊑{p0_sup:?}, {p1_sub:?}⊑{p1_sup:?} don't chain to {c:?}⊑{e:?}"
-                        ),
+                        message: "SubsumerTransitivityFwd: conclusion is not Sub".to_string(),
                     });
                 }
-            } else {
-                return Err(CheckError {
-                    fact: node.conclusion.clone(),
-                    message: "SubsumerTransitivityFwd: conclusion is not Sub".to_string(),
-                });
             }
-        }
-        ElRule::SubsumerTransitivityBwd => {
-            // Sub(X,C) + Sub(C,D) ⟹ Sub(X,D)
-            if let DerivedFact::Sub(x, d) = &node.conclusion {
+            ElRule::SubsumerTransitivityBwd => {
+                // Sub(X,C) + Sub(C,D) ⟹ Sub(X,D)
+                if let DerivedFact::Sub(x, d) = &node.conclusion {
+                    if node.premises.len() != 2 {
+                        return Err(CheckError {
+                            fact: node.conclusion.clone(),
+                            message: format!(
+                                "SubsumerTransitivityBwd: expected 2 premises, got {}",
+                                node.premises.len()
+                            ),
+                        });
+                    }
+                    let DerivedFact::Sub(p0_sub, p0_sup) = &node.premises[0].conclusion else {
+                        return Err(CheckError {
+                            fact: node.conclusion.clone(),
+                            message: "SubsumerTransitivityBwd: premise[0] not Sub".to_string(),
+                        });
+                    };
+                    let DerivedFact::Sub(p1_sub, p1_sup) = &node.premises[1].conclusion else {
+                        return Err(CheckError {
+                            fact: node.conclusion.clone(),
+                            message: "SubsumerTransitivityBwd: premise[1] not Sub".to_string(),
+                        });
+                    };
+                    // Sub(X,C) + Sub(C,D) ⟹ Sub(X,D)
+                    if p0_sub != x || p1_sup != d || p0_sup != p1_sub {
+                        return Err(CheckError {
+                            fact: node.conclusion.clone(),
+                            message: format!(
+                                "SubsumerTransitivityBwd: premises {p0_sub:?}⊑{p0_sup:?}, {p1_sub:?}⊑{p1_sup:?} don't chain to {x:?}⊑{d:?}"
+                            ),
+                        });
+                    }
+                } else {
+                    return Err(CheckError {
+                        fact: node.conclusion.clone(),
+                        message: "SubsumerTransitivityBwd: conclusion is not Sub".to_string(),
+                    });
+                }
+            }
+            ElRule::FactInheritance => {
+                // Sub(C,D) + Exist(D,r,T) ⟹ Exist(C,r,T)
+                let DerivedFact::Exist(conc_sub, conc_role, conc_target) = &node.conclusion else {
+                    return Err(CheckError {
+                        fact: node.conclusion.clone(),
+                        message: "FactInheritance: conclusion is not Exist".to_string(),
+                    });
+                };
                 if node.premises.len() != 2 {
                     return Err(CheckError {
                         fact: node.conclusion.clone(),
                         message: format!(
-                            "SubsumerTransitivityBwd: expected 2 premises, got {}",
+                            "FactInheritance: expected 2 premises, got {}",
                             node.premises.len()
                         ),
                     });
                 }
+                // premise[0]: Sub(C, D)
                 let DerivedFact::Sub(p0_sub, p0_sup) = &node.premises[0].conclusion else {
                     return Err(CheckError {
                         fact: node.conclusion.clone(),
-                        message: "SubsumerTransitivityBwd: premise[0] not Sub".to_string(),
+                        message: "FactInheritance: premise[0] not Sub(C,D)".to_string(),
                     });
                 };
-                let DerivedFact::Sub(p1_sub, p1_sup) = &node.premises[1].conclusion else {
+                // premise[1]: Exist(D, r, T)
+                let DerivedFact::Exist(p1_sub, p1_role, p1_target) = &node.premises[1].conclusion
+                else {
                     return Err(CheckError {
                         fact: node.conclusion.clone(),
-                        message: "SubsumerTransitivityBwd: premise[1] not Sub".to_string(),
+                        message: "FactInheritance: premise[1] not Exist(D,r,T)".to_string(),
                     });
                 };
-                // Sub(X,C) + Sub(C,D) ⟹ Sub(X,D)
-                if p0_sub != x || p1_sup != d || p0_sup != p1_sub {
+                // C must match conclusion sub; D must be the bridge
+                if p0_sub != conc_sub || p0_sup != p1_sub {
                     return Err(CheckError {
                         fact: node.conclusion.clone(),
                         message: format!(
-                            "SubsumerTransitivityBwd: premises {p0_sub:?}⊑{p0_sup:?}, {p1_sub:?}⊑{p1_sup:?} don't chain to {x:?}⊑{d:?}"
+                            "FactInheritance: Sub premise {p0_sub:?}⊑{p0_sup:?} doesn't bridge to Exist sub {p1_sub:?} for conclusion sub {conc_sub:?}"
                         ),
                     });
                 }
-            } else {
-                return Err(CheckError {
-                    fact: node.conclusion.clone(),
-                    message: "SubsumerTransitivityBwd: conclusion is not Sub".to_string(),
-                });
-            }
-        }
-        ElRule::FactInheritance => {
-            // Sub(C,D) + Exist(D,r,T) ⟹ Exist(C,r,T)
-            let DerivedFact::Exist(conc_sub, conc_role, conc_target) = &node.conclusion else {
-                return Err(CheckError {
-                    fact: node.conclusion.clone(),
-                    message: "FactInheritance: conclusion is not Exist".to_string(),
-                });
-            };
-            if node.premises.len() != 2 {
-                return Err(CheckError {
-                    fact: node.conclusion.clone(),
-                    message: format!(
-                        "FactInheritance: expected 2 premises, got {}",
-                        node.premises.len()
-                    ),
-                });
-            }
-            // premise[0]: Sub(C, D)
-            let DerivedFact::Sub(p0_sub, p0_sup) = &node.premises[0].conclusion else {
-                return Err(CheckError {
-                    fact: node.conclusion.clone(),
-                    message: "FactInheritance: premise[0] not Sub(C,D)".to_string(),
-                });
-            };
-            // premise[1]: Exist(D, r, T)
-            let DerivedFact::Exist(p1_sub, p1_role, p1_target) = &node.premises[1].conclusion
-            else {
-                return Err(CheckError {
-                    fact: node.conclusion.clone(),
-                    message: "FactInheritance: premise[1] not Exist(D,r,T)".to_string(),
-                });
-            };
-            // C must match conclusion sub; D must be the bridge
-            if p0_sub != conc_sub || p0_sup != p1_sub {
-                return Err(CheckError {
-                    fact: node.conclusion.clone(),
-                    message: format!(
-                        "FactInheritance: Sub premise {p0_sub:?}⊑{p0_sup:?} doesn't bridge to Exist sub {p1_sub:?} for conclusion sub {conc_sub:?}"
-                    ),
-                });
-            }
-            if p1_role != conc_role || p1_target != conc_target {
-                return Err(CheckError {
-                    fact: node.conclusion.clone(),
-                    message: format!(
-                        "FactInheritance: Exist premise role/target ({p1_role:?},{p1_target:?}) doesn't match conclusion ({conc_role:?},{conc_target:?})"
-                    ),
-                });
-            }
-        }
-        ElRule::UnsatSubsumer => {
-            // Sub(C,D) + Unsat(D) ⟹ Unsat(C)
-            if let DerivedFact::Unsat(c) = &node.conclusion {
-                let has_sub_premise = node
-                    .premises
-                    .iter()
-                    .any(|p| matches!(&p.conclusion, DerivedFact::Sub(s, _) if s == c));
-                let has_unsat_premise = node
-                    .premises
-                    .iter()
-                    .any(|p| matches!(&p.conclusion, DerivedFact::Unsat(_)));
-                if !has_sub_premise || !has_unsat_premise {
+                if p1_role != conc_role || p1_target != conc_target {
                     return Err(CheckError {
                         fact: node.conclusion.clone(),
-                        message: "UnsatSubsumer: missing Sub or Unsat premise".to_string(),
+                        message: format!(
+                            "FactInheritance: Exist premise role/target ({p1_role:?},{p1_target:?}) doesn't match conclusion ({conc_role:?},{conc_target:?})"
+                        ),
                     });
                 }
-            } else {
-                return Err(CheckError {
-                    fact: node.conclusion.clone(),
-                    message: "UnsatSubsumer: conclusion is not Unsat".to_string(),
-                });
             }
-        }
-        ElRule::UnsatTarget => {
-            // Exist(C,r,T) + Unsat(T) ⟹ Unsat(C)
-            if let DerivedFact::Unsat(c) = &node.conclusion {
+            ElRule::UnsatSubsumer => {
+                // Sub(C,D) + Unsat(D) ⟹ Unsat(C)
+                if let DerivedFact::Unsat(c) = &node.conclusion {
+                    let has_sub_premise = node
+                        .premises
+                        .iter()
+                        .any(|p| matches!(&p.conclusion, DerivedFact::Sub(s, _) if s == c));
+                    let has_unsat_premise = node
+                        .premises
+                        .iter()
+                        .any(|p| matches!(&p.conclusion, DerivedFact::Unsat(_)));
+                    if !has_sub_premise || !has_unsat_premise {
+                        return Err(CheckError {
+                            fact: node.conclusion.clone(),
+                            message: "UnsatSubsumer: missing Sub or Unsat premise".to_string(),
+                        });
+                    }
+                } else {
+                    return Err(CheckError {
+                        fact: node.conclusion.clone(),
+                        message: "UnsatSubsumer: conclusion is not Unsat".to_string(),
+                    });
+                }
+            }
+            ElRule::UnsatTarget => {
+                // Exist(C,r,T) + Unsat(T) ⟹ Unsat(C)
+                if let DerivedFact::Unsat(c) = &node.conclusion {
+                    let has_exist = node
+                        .premises
+                        .iter()
+                        .any(|p| matches!(&p.conclusion, DerivedFact::Exist(s, _, _) if s == c));
+                    let has_unsat = node
+                        .premises
+                        .iter()
+                        .any(|p| matches!(&p.conclusion, DerivedFact::Unsat(_)));
+                    if !has_exist || !has_unsat {
+                        return Err(CheckError {
+                            fact: node.conclusion.clone(),
+                            message: "UnsatTarget: missing Exist or Unsat premise".to_string(),
+                        });
+                    }
+                } else {
+                    return Err(CheckError {
+                        fact: node.conclusion.clone(),
+                        message: "UnsatTarget: conclusion is not Unsat".to_string(),
+                    });
+                }
+            }
+            ElRule::UnsatSubclass => {
+                // Unsat(C) + Sub(D,C) ⟹ Unsat(D)
+                if let DerivedFact::Unsat(d) = &node.conclusion {
+                    let has_unsat = node
+                        .premises
+                        .iter()
+                        .any(|p| matches!(&p.conclusion, DerivedFact::Unsat(_)));
+                    let has_sub = node
+                        .premises
+                        .iter()
+                        .any(|p| matches!(&p.conclusion, DerivedFact::Sub(s, _) if s == d));
+                    if !has_unsat || !has_sub {
+                        return Err(CheckError {
+                            fact: node.conclusion.clone(),
+                            message: "UnsatSubclass: missing Unsat or Sub(D,_) premise".to_string(),
+                        });
+                    }
+                } else {
+                    return Err(CheckError {
+                        fact: node.conclusion.clone(),
+                        message: "UnsatSubclass: conclusion is not Unsat".to_string(),
+                    });
+                }
+            }
+            ElRule::UnsatFactSource => {
+                // Unsat(C) + Exist(D,r,C) ⟹ Unsat(D)
+                if let DerivedFact::Unsat(d) = &node.conclusion {
+                    let has_unsat = node
+                        .premises
+                        .iter()
+                        .any(|p| matches!(&p.conclusion, DerivedFact::Unsat(_)));
+                    let has_exist = node
+                        .premises
+                        .iter()
+                        .any(|p| matches!(&p.conclusion, DerivedFact::Exist(s, _, _) if s == d));
+                    if !has_unsat || !has_exist {
+                        return Err(CheckError {
+                            fact: node.conclusion.clone(),
+                            message: "UnsatFactSource: missing Unsat or Exist(D,_,_) premise"
+                                .to_string(),
+                        });
+                    }
+                } else {
+                    return Err(CheckError {
+                        fact: node.conclusion.clone(),
+                        message: "UnsatFactSource: conclusion is not Unsat".to_string(),
+                    });
+                }
+            }
+            ElRule::ConjunctiveTrigger => {
+                // All Sub(C,Bi) + axiom-trigger ⟹ Sub(C, head).
+                if !matches!(&node.conclusion, DerivedFact::Sub(_, _)) {
+                    return Err(CheckError {
+                        fact: node.conclusion.clone(),
+                        message: "ConjunctiveTrigger: conclusion is not Sub".to_string(),
+                    });
+                }
+                if node.premises.is_empty() && node.axiom_refs.is_empty() {
+                    return Err(CheckError {
+                        fact: node.conclusion.clone(),
+                        message: "ConjunctiveTrigger: no premises and no axiom refs".to_string(),
+                    });
+                }
+                let DerivedFact::Sub(conc_sub, _) = &node.conclusion else {
+                    unreachable!()
+                };
+                for p in &node.premises {
+                    if !matches!(&p.conclusion, DerivedFact::Sub(s, _) if s == conc_sub) {
+                        return Err(CheckError {
+                            fact: node.conclusion.clone(),
+                            message: format!(
+                                "ConjunctiveTrigger: premise {:?} is not Sub({conc_sub:?},_)",
+                                p.conclusion
+                            ),
+                        });
+                    }
+                }
+            }
+            ElRule::ExistentialTriggerFact
+            | ElRule::ExistentialTriggerTarget
+            | ElRule::ExistentialTriggerSub => {
+                // At least one Exist premise + at least one Sub premise.
+                if !matches!(&node.conclusion, DerivedFact::Sub(_, _)) {
+                    return Err(CheckError {
+                        fact: node.conclusion.clone(),
+                        message: format!("{:?}: conclusion is not Sub", node.rule),
+                    });
+                }
+                if node.premises.is_empty() && node.axiom_refs.is_empty() {
+                    return Err(CheckError {
+                        fact: node.conclusion.clone(),
+                        message: format!("{:?}: no premises and no axiom refs", node.rule),
+                    });
+                }
                 let has_exist = node
                     .premises
                     .iter()
-                    .any(|p| matches!(&p.conclusion, DerivedFact::Exist(s, _, _) if s == c));
-                let has_unsat = node
-                    .premises
-                    .iter()
-                    .any(|p| matches!(&p.conclusion, DerivedFact::Unsat(_)));
-                if !has_exist || !has_unsat {
+                    .any(|p| matches!(&p.conclusion, DerivedFact::Exist(_, _, _)));
+                if !has_exist {
                     return Err(CheckError {
                         fact: node.conclusion.clone(),
-                        message: "UnsatTarget: missing Exist or Unsat premise".to_string(),
+                        message: format!("{:?}: no Exist premise found", node.rule),
                     });
                 }
-            } else {
-                return Err(CheckError {
-                    fact: node.conclusion.clone(),
-                    message: "UnsatTarget: conclusion is not Unsat".to_string(),
-                });
             }
-        }
-        ElRule::UnsatSubclass => {
-            // Unsat(C) + Sub(D,C) ⟹ Unsat(D)
-            if let DerivedFact::Unsat(d) = &node.conclusion {
-                let has_unsat = node
-                    .premises
-                    .iter()
-                    .any(|p| matches!(&p.conclusion, DerivedFact::Unsat(_)));
-                let has_sub = node
-                    .premises
-                    .iter()
-                    .any(|p| matches!(&p.conclusion, DerivedFact::Sub(s, _) if s == d));
-                if !has_unsat || !has_sub {
+            ElRule::RoleChainSubsumer | ElRule::RoleChainFact => {
+                // At least 2 Exist premises.
+                if !matches!(&node.conclusion, DerivedFact::Exist(_, _, _)) {
                     return Err(CheckError {
                         fact: node.conclusion.clone(),
-                        message: "UnsatSubclass: missing Unsat or Sub(D,_) premise".to_string(),
+                        message: format!("{:?}: conclusion is not Exist", node.rule),
                     });
                 }
-            } else {
-                return Err(CheckError {
-                    fact: node.conclusion.clone(),
-                    message: "UnsatSubclass: conclusion is not Unsat".to_string(),
-                });
-            }
-        }
-        ElRule::UnsatFactSource => {
-            // Unsat(C) + Exist(D,r,C) ⟹ Unsat(D)
-            if let DerivedFact::Unsat(d) = &node.conclusion {
-                let has_unsat = node
-                    .premises
-                    .iter()
-                    .any(|p| matches!(&p.conclusion, DerivedFact::Unsat(_)));
-                let has_exist = node
-                    .premises
-                    .iter()
-                    .any(|p| matches!(&p.conclusion, DerivedFact::Exist(s, _, _) if s == d));
-                if !has_unsat || !has_exist {
+                if node.premises.is_empty() && node.axiom_refs.is_empty() {
                     return Err(CheckError {
                         fact: node.conclusion.clone(),
-                        message: "UnsatFactSource: missing Unsat or Exist(D,_,_) premise"
+                        message: format!("{:?}: no premises and no axiom refs", node.rule),
+                    });
+                }
+            }
+            ElRule::FunctionalMerge => {
+                // Multiple Exist premises + functionality axiom.
+                if !matches!(&node.conclusion, DerivedFact::Exist(_, _, _)) {
+                    return Err(CheckError {
+                        fact: node.conclusion.clone(),
+                        message: "FunctionalMerge: conclusion is not Exist".to_string(),
+                    });
+                }
+                if node.premises.is_empty() && node.axiom_refs.is_empty() {
+                    return Err(CheckError {
+                        fact: node.conclusion.clone(),
+                        message: "FunctionalMerge: no premises and no axiom refs".to_string(),
+                    });
+                }
+            }
+            ElRule::FunctionalMergeSubRole => {
+                // Back-propagation of merged synthetic to sub-roles.
+                if !matches!(&node.conclusion, DerivedFact::Exist(_, _, _)) {
+                    return Err(CheckError {
+                        fact: node.conclusion.clone(),
+                        message: "FunctionalMergeSubRole: conclusion is not Exist".to_string(),
+                    });
+                }
+                if node.premises.is_empty() && node.axiom_refs.is_empty() {
+                    return Err(CheckError {
+                        fact: node.conclusion.clone(),
+                        message: "FunctionalMergeSubRole: no premises and no axiom refs"
                             .to_string(),
                     });
                 }
-            } else {
-                return Err(CheckError {
-                    fact: node.conclusion.clone(),
-                    message: "UnsatFactSource: conclusion is not Unsat".to_string(),
-                });
             }
-        }
-        ElRule::ConjunctiveTrigger => {
-            // All Sub(C,Bi) + axiom-trigger ⟹ Sub(C, head).
-            if !matches!(&node.conclusion, DerivedFact::Sub(_, _)) {
-                return Err(CheckError {
-                    fact: node.conclusion.clone(),
-                    message: "ConjunctiveTrigger: conclusion is not Sub".to_string(),
-                });
-            }
-            if node.premises.is_empty() && node.axiom_refs.is_empty() {
-                return Err(CheckError {
-                    fact: node.conclusion.clone(),
-                    message: "ConjunctiveTrigger: no premises and no axiom refs".to_string(),
-                });
-            }
-            let DerivedFact::Sub(conc_sub, _) = &node.conclusion else {
-                unreachable!()
-            };
-            for p in &node.premises {
-                if !matches!(&p.conclusion, DerivedFact::Sub(s, _) if s == conc_sub) {
+            ElRule::DisjointnessClash => {
+                // Sub(C,A) + Sub(C,B) + Disjoint(A,B) ⟹ Unsat(C)
+                if !matches!(&node.conclusion, DerivedFact::Unsat(_)) {
+                    return Err(CheckError {
+                        fact: node.conclusion.clone(),
+                        message: "DisjointnessClash: conclusion is not Unsat".to_string(),
+                    });
+                }
+                if node.premises.len() < 2 {
                     return Err(CheckError {
                         fact: node.conclusion.clone(),
                         message: format!(
-                            "ConjunctiveTrigger: premise {:?} is not Sub({conc_sub:?},_)",
-                            p.conclusion
+                            "DisjointnessClash: expected ≥2 premises, got {}",
+                            node.premises.len()
                         ),
                     });
                 }
             }
-        }
-        ElRule::ExistentialTriggerFact
-        | ElRule::ExistentialTriggerTarget
-        | ElRule::ExistentialTriggerSub => {
-            // At least one Exist premise + at least one Sub premise.
-            if !matches!(&node.conclusion, DerivedFact::Sub(_, _)) {
-                return Err(CheckError {
-                    fact: node.conclusion.clone(),
-                    message: format!("{:?}: conclusion is not Sub", node.rule),
-                });
+            ElRule::ConjunctiveUnsat => {
+                // Sub(C,b₁) … Sub(C,bₙ) + And(b₁…bₙ) ⊑ ⊥ ⟹ Unsat(C)
+                let DerivedFact::Unsat(c) = &node.conclusion else {
+                    return Err(CheckError {
+                        fact: node.conclusion.clone(),
+                        message: "ConjunctiveUnsat: conclusion is not Unsat".to_string(),
+                    });
+                };
+                if node.premises.is_empty() {
+                    return Err(CheckError {
+                        fact: node.conclusion.clone(),
+                        message: "ConjunctiveUnsat: expected ≥1 Sub premise, got 0".to_string(),
+                    });
+                }
+                for p in &node.premises {
+                    if !matches!(&p.conclusion, DerivedFact::Sub(s, _) if s == c) {
+                        return Err(CheckError {
+                            fact: node.conclusion.clone(),
+                            message: format!(
+                                "ConjunctiveUnsat: premise {:?} is not Sub({c:?},_)",
+                                p.conclusion
+                            ),
+                        });
+                    }
+                }
             }
-            if node.premises.is_empty() && node.axiom_refs.is_empty() {
-                return Err(CheckError {
-                    fact: node.conclusion.clone(),
-                    message: format!("{:?}: no premises and no axiom refs", node.rule),
-                });
+            // DomainSub / DomainFact must conclude Sub.
+            // Guard form: error on non-Sub conclusions; fall through for Sub.
+            #[allow(clippy::collapsible_match)]
+            ElRule::DomainSub | ElRule::DomainFact => {
+                if !matches!(&node.conclusion, DerivedFact::Sub(_, _)) {
+                    return Err(CheckError {
+                        fact: node.conclusion.clone(),
+                        message: format!("{:?}: conclusion is not Sub", node.rule),
+                    });
+                }
             }
-            let has_exist = node
-                .premises
-                .iter()
-                .any(|p| matches!(&p.conclusion, DerivedFact::Exist(_, _, _)));
-            if !has_exist {
-                return Err(CheckError {
-                    fact: node.conclusion.clone(),
-                    message: format!("{:?}: no Exist premise found", node.rule),
-                });
-            }
-        }
-        ElRule::RoleChainSubsumer | ElRule::RoleChainFact => {
-            // At least 2 Exist premises.
-            if !matches!(&node.conclusion, DerivedFact::Exist(_, _, _)) {
-                return Err(CheckError {
-                    fact: node.conclusion.clone(),
-                    message: format!("{:?}: conclusion is not Exist", node.rule),
-                });
-            }
-            if node.premises.is_empty() && node.axiom_refs.is_empty() {
-                return Err(CheckError {
-                    fact: node.conclusion.clone(),
-                    message: format!("{:?}: no premises and no axiom refs", node.rule),
-                });
-            }
-        }
-        ElRule::FunctionalMerge => {
-            // Multiple Exist premises + functionality axiom.
-            if !matches!(&node.conclusion, DerivedFact::Exist(_, _, _)) {
-                return Err(CheckError {
-                    fact: node.conclusion.clone(),
-                    message: "FunctionalMerge: conclusion is not Exist".to_string(),
-                });
-            }
-            if node.premises.is_empty() && node.axiom_refs.is_empty() {
-                return Err(CheckError {
-                    fact: node.conclusion.clone(),
-                    message: "FunctionalMerge: no premises and no axiom refs".to_string(),
-                });
-            }
-        }
-        ElRule::FunctionalMergeSubRole => {
-            // Back-propagation of merged synthetic to sub-roles.
-            if !matches!(&node.conclusion, DerivedFact::Exist(_, _, _)) {
-                return Err(CheckError {
-                    fact: node.conclusion.clone(),
-                    message: "FunctionalMergeSubRole: conclusion is not Exist".to_string(),
-                });
-            }
-            if node.premises.is_empty() && node.axiom_refs.is_empty() {
-                return Err(CheckError {
-                    fact: node.conclusion.clone(),
-                    message: "FunctionalMergeSubRole: no premises and no axiom refs".to_string(),
-                });
-            }
-        }
-        ElRule::DisjointnessClash => {
-            // Sub(C,A) + Sub(C,B) + Disjoint(A,B) ⟹ Unsat(C)
-            if !matches!(&node.conclusion, DerivedFact::Unsat(_)) {
-                return Err(CheckError {
-                    fact: node.conclusion.clone(),
-                    message: "DisjointnessClash: conclusion is not Unsat".to_string(),
-                });
-            }
-            if node.premises.len() < 2 {
-                return Err(CheckError {
-                    fact: node.conclusion.clone(),
-                    message: format!(
-                        "DisjointnessClash: expected ≥2 premises, got {}",
-                        node.premises.len()
+            // `(X,R,T)`, `(T,S,B)` ⟹ `Sub(X,B)`: the two facts must chain through
+            // `T` and the conclusion must run from the first fact's source to the
+            // second fact's target.
+            ElRule::InverseFunctionalMerge => {
+                let shaped = match (&node.conclusion, node.premises.as_slice()) {
+                    (DerivedFact::Sub(x, b), [up, down]) => matches!(
+                        (&up.conclusion, &down.conclusion),
+                        (DerivedFact::Exist(ux, _, ut), DerivedFact::Exist(dt, _, db))
+                            if ux == x && ut == dt && db == b
                     ),
-                });
-            }
-        }
-        ElRule::ConjunctiveUnsat => {
-            // Sub(C,b₁) … Sub(C,bₙ) + And(b₁…bₙ) ⊑ ⊥ ⟹ Unsat(C)
-            let DerivedFact::Unsat(c) = &node.conclusion else {
-                return Err(CheckError {
-                    fact: node.conclusion.clone(),
-                    message: "ConjunctiveUnsat: conclusion is not Unsat".to_string(),
-                });
-            };
-            if node.premises.is_empty() {
-                return Err(CheckError {
-                    fact: node.conclusion.clone(),
-                    message: "ConjunctiveUnsat: expected ≥1 Sub premise, got 0".to_string(),
-                });
-            }
-            for p in &node.premises {
-                if !matches!(&p.conclusion, DerivedFact::Sub(s, _) if s == c) {
+                    _ => false,
+                };
+                if !shaped {
                     return Err(CheckError {
                         fact: node.conclusion.clone(),
-                        message: format!(
-                            "ConjunctiveUnsat: premise {:?} is not Sub({c:?},_)",
-                            p.conclusion
-                        ),
+                        message: "InverseFunctionalMerge: premises are not Exist(X,R,T), \
+                              Exist(T,S,B) for conclusion Sub(X,B)"
+                            .to_string(),
                     });
                 }
             }
-        }
-        // DomainSub / DomainFact must conclude Sub.
-        // Guard form: error on non-Sub conclusions; fall through for Sub.
-        #[allow(clippy::collapsible_match)]
-        ElRule::DomainSub | ElRule::DomainFact => {
-            if !matches!(&node.conclusion, DerivedFact::Sub(_, _)) {
-                return Err(CheckError {
-                    fact: node.conclusion.clone(),
-                    message: format!("{:?}: conclusion is not Sub", node.rule),
-                });
+            // Remaining rules: coarse structural check only (no wrong-ref risk).
+            _ => {
+                // Rules like NominalTransitiveProp, MaxKeyDerived, ForallKeyDerived
+                // may have coarse premise sets. Accept as faithful-coarse.
             }
         }
-        // `(X,R,T)`, `(T,S,B)` ⟹ `Sub(X,B)`: the two facts must chain through
-        // `T` and the conclusion must run from the first fact's source to the
-        // second fact's target.
-        ElRule::InverseFunctionalMerge => {
-            let shaped = match (&node.conclusion, node.premises.as_slice()) {
-                (DerivedFact::Sub(x, b), [up, down]) => matches!(
-                    (&up.conclusion, &down.conclusion),
-                    (DerivedFact::Exist(ux, _, ut), DerivedFact::Exist(dt, _, db))
-                        if ux == x && ut == dt && db == b
-                ),
-                _ => false,
-            };
-            if !shaped {
-                return Err(CheckError {
-                    fact: node.conclusion.clone(),
-                    message: "InverseFunctionalMerge: premises are not Exist(X,R,T), \
-                              Exist(T,S,B) for conclusion Sub(X,B)"
-                        .to_string(),
-                });
-            }
+        // Recurse into premises.
+        for premise in &node.premises {
+            check_proof(premise, num_axioms)?;
         }
-        // Remaining rules: coarse structural check only (no wrong-ref risk).
-        _ => {
-            // Rules like NominalTransitiveProp, MaxKeyDerived, ForallKeyDerived
-            // may have coarse premise sets. Accept as faithful-coarse.
-        }
-    }
-    // Recurse into premises.
-    for premise in &node.premises {
-        check_proof(premise, num_axioms)?;
-    }
-    Ok(())
+        Ok(())
+    })
 }
 
 /// Faithfulness checker variant that also validates axiom-ref *content* for
@@ -1368,22 +1378,24 @@ fn render_class_expanded<S: std::hash::BuildHasher>(
     vocab: Option<&owl_dl_core::Vocabulary>,
     synthetic_defs: Option<&HashMap<ClassId, SyntheticDef, S>>,
 ) -> String {
-    // First try user vocabulary.
-    if let Some(v) = vocab {
-        let idx = id.index() as usize;
-        if idx < v.num_classes() {
-            // Strip common namespace prefix for readability.
-            return short_iri(v.class_iri(id));
+    owl_dl_core::nesting::deep(|| {
+        // First try user vocabulary.
+        if let Some(v) = vocab {
+            let idx = id.index() as usize;
+            if idx < v.num_classes() {
+                // Strip common namespace prefix for readability.
+                return short_iri(v.class_iri(id));
+            }
         }
-    }
-    // Synthetic — try to expand via synthetic_defs.
-    if let Some(defs) = synthetic_defs
-        && let Some(def) = defs.get(&id)
-    {
-        return render_synthetic_def(def, vocab, defs);
-    }
-    // Fallback: show synthetic index.
-    format!("synthetic#{}", id.index())
+        // Synthetic — try to expand via synthetic_defs.
+        if let Some(defs) = synthetic_defs
+            && let Some(def) = defs.get(&id)
+        {
+            return render_synthetic_def(def, vocab, defs);
+        }
+        // Fallback: show synthetic index.
+        format!("synthetic#{}", id.index())
+    })
 }
 
 /// Render a `SyntheticDef` recursively.
@@ -1392,80 +1404,82 @@ fn render_synthetic_def<S: std::hash::BuildHasher>(
     vocab: Option<&owl_dl_core::Vocabulary>,
     defs: &HashMap<ClassId, SyntheticDef, S>,
 ) -> String {
-    match def {
-        SyntheticDef::TseitinConj(bodies) => {
-            let parts: Vec<String> = bodies
-                .iter()
-                .map(|&b| render_class_expanded(b, vocab, Some(defs)))
-                .collect();
-            if parts.len() == 1 {
-                parts[0].clone()
-            } else {
-                format!("ObjectIntersectionOf({})", parts.join(" "))
-            }
-        }
-        SyntheticDef::ExistMarkerOneWay { role, body }
-        | SyntheticDef::ExistMarkerEquiv { role, body } => {
-            let r_str = render_role(*role, vocab);
-            let b_str = render_class_expanded(*body, vocab, Some(defs));
-            format!("ObjectSomeValuesFrom({r_str} {b_str})")
-        }
-        SyntheticDef::NominalKey(ind) => {
-            // Individual IRI — look up in vocab if possible.
-            if let Some(v) = vocab {
-                let idx = ind.index() as usize;
-                if idx < v.num_individuals() {
-                    return format!("{{{}}}", short_iri(v.individual_iri(*ind)));
+    owl_dl_core::nesting::deep(|| {
+        match def {
+            SyntheticDef::TseitinConj(bodies) => {
+                let parts: Vec<String> = bodies
+                    .iter()
+                    .map(|&b| render_class_expanded(b, vocab, Some(defs)))
+                    .collect();
+                if parts.len() == 1 {
+                    parts[0].clone()
+                } else {
+                    format!("ObjectIntersectionOf({})", parts.join(" "))
                 }
             }
-            format!("{{individual#{}}}", ind.index())
-        }
-        SyntheticDef::MaxKey { n, role } => {
-            let r_str = render_role(*role, vocab);
-            format!("ObjectMaxCardinality({n} {r_str})")
-        }
-        SyntheticDef::MinKey { n, role, body } => {
-            let r_str = render_role(*role, vocab);
-            let b_str = render_class_expanded(*body, vocab, Some(defs));
-            format!("ObjectMinCardinality({n} {r_str} {b_str})")
-        }
-        SyntheticDef::ForallKey { role, members } => {
-            let r_str = render_role(*role, vocab);
-            let mems: Vec<String> = members
-                .iter()
-                .map(|&ind| {
-                    if let Some(v) = vocab {
-                        let idx = ind.index() as usize;
-                        if idx < v.num_individuals() {
-                            return short_iri(v.individual_iri(ind)).clone();
-                        }
+            SyntheticDef::ExistMarkerOneWay { role, body }
+            | SyntheticDef::ExistMarkerEquiv { role, body } => {
+                let r_str = render_role(*role, vocab);
+                let b_str = render_class_expanded(*body, vocab, Some(defs));
+                format!("ObjectSomeValuesFrom({r_str} {b_str})")
+            }
+            SyntheticDef::NominalKey(ind) => {
+                // Individual IRI — look up in vocab if possible.
+                if let Some(v) = vocab {
+                    let idx = ind.index() as usize;
+                    if idx < v.num_individuals() {
+                        return format!("{{{}}}", short_iri(v.individual_iri(*ind)));
                     }
-                    format!("individual#{}", ind.index())
-                })
-                .collect();
-            format!(
-                "ObjectAllValuesFrom({r_str} ObjectOneOf({}))",
-                mems.join(" ")
-            )
+                }
+                format!("{{individual#{}}}", ind.index())
+            }
+            SyntheticDef::MaxKey { n, role } => {
+                let r_str = render_role(*role, vocab);
+                format!("ObjectMaxCardinality({n} {r_str})")
+            }
+            SyntheticDef::MinKey { n, role, body } => {
+                let r_str = render_role(*role, vocab);
+                let b_str = render_class_expanded(*body, vocab, Some(defs));
+                format!("ObjectMinCardinality({n} {r_str} {b_str})")
+            }
+            SyntheticDef::ForallKey { role, members } => {
+                let r_str = render_role(*role, vocab);
+                let mems: Vec<String> = members
+                    .iter()
+                    .map(|&ind| {
+                        if let Some(v) = vocab {
+                            let idx = ind.index() as usize;
+                            if idx < v.num_individuals() {
+                                return short_iri(v.individual_iri(ind)).clone();
+                            }
+                        }
+                        format!("individual#{}", ind.index())
+                    })
+                    .collect();
+                format!(
+                    "ObjectAllValuesFrom({r_str} ObjectOneOf({}))",
+                    mems.join(" ")
+                )
+            }
+            SyntheticDef::ForallAtomicKey { role, filler } => {
+                let r_str = render_role(*role, vocab);
+                let f_str = render_class_expanded(*filler, vocab, Some(defs));
+                format!("ObjectAllValuesFrom({r_str} {f_str})")
+            }
+            SyntheticDef::DKey(iri_suffix) => {
+                format!("DataRange({iri_suffix})")
+            }
+            SyntheticDef::TopWitness { role } => {
+                let r_str = render_role(*role, vocab);
+                format!("ObjectSomeValuesFrom(ObjectInverseOf({r_str}) owl:Thing)")
+            }
+            SyntheticDef::TopMarker { role } => {
+                let r_str = render_role(*role, vocab);
+                format!("ObjectSomeValuesFrom({r_str} owl:Thing)")
+            }
+            SyntheticDef::TopKey => "owl:Thing".to_string(),
         }
-        SyntheticDef::ForallAtomicKey { role, filler } => {
-            let r_str = render_role(*role, vocab);
-            let f_str = render_class_expanded(*filler, vocab, Some(defs));
-            format!("ObjectAllValuesFrom({r_str} {f_str})")
-        }
-        SyntheticDef::DKey(iri_suffix) => {
-            format!("DataRange({iri_suffix})")
-        }
-        SyntheticDef::TopWitness { role } => {
-            let r_str = render_role(*role, vocab);
-            format!("ObjectSomeValuesFrom(ObjectInverseOf({r_str}) owl:Thing)")
-        }
-        SyntheticDef::TopMarker { role } => {
-            let r_str = render_role(*role, vocab);
-            format!("ObjectSomeValuesFrom({r_str} owl:Thing)")
-        }
-        SyntheticDef::TopKey => "owl:Thing".to_string(),
-    }
+    })
 }
 
 /// Shorten a full IRI to its local name (fragment or last path segment).

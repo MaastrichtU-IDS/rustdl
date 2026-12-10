@@ -38,7 +38,7 @@ fn format_from_path(path: &str) -> PyResult<&'static str> {
 
 /// Parse an ontology from a file path. Format is auto-detected from
 /// the file extension (`.ofn` | `.owx` | `.rdf` | `.owl` | `.omn`).
-pub(crate) fn load_path(path: &str) -> PyResult<SetOntology<RcStr>> {
+pub(crate) fn load_path(path: &str) -> PyResult<Loaded> {
     let src = std::fs::read_to_string(path)
         .map_err(|e| ParseError::new_err(format!("read {path}: {e}")))?;
     let format = format_from_path(path)?;
@@ -79,7 +79,7 @@ pub(crate) fn note_conversion(ontology: &SetOntology<RcStr>) {
 }
 
 /// [`load_path`], recording the conversion's notes for the Python wrapper (#597).
-pub(crate) fn load_path_noted(path: &str) -> PyResult<SetOntology<RcStr>> {
+pub(crate) fn load_path_noted(path: &str) -> PyResult<Loaded> {
     let ontology = load_path(path)?;
     note_conversion(&ontology);
     Ok(ontology)
@@ -97,7 +97,7 @@ pub(crate) fn take_conversion_notes() -> Option<ConversionNotes> {
 /// reader collected — used to resolve Manchester class-expression strings
 /// (e.g. `:A`) against the ontology's own prefixes. The RDF/XML reader does
 /// not expose a prefix map, so that path returns `PrefixMapping::default()`.
-pub(crate) fn load_path_with_pm(path: &str) -> PyResult<(SetOntology<RcStr>, PrefixMapping)> {
+pub(crate) fn load_path_with_pm(path: &str) -> PyResult<(Loaded, PrefixMapping)> {
     let src = std::fs::read_to_string(path)
         .map_err(|e| ParseError::new_err(format!("read {path}: {e}")))?;
     let format = format_from_path(path)?;
@@ -105,7 +105,7 @@ pub(crate) fn load_path_with_pm(path: &str) -> PyResult<(SetOntology<RcStr>, Pre
 }
 
 /// Parse from bytes with an explicit format string.
-pub(crate) fn load_bytes(data: &[u8], format: &str) -> PyResult<SetOntology<RcStr>> {
+pub(crate) fn load_bytes(data: &[u8], format: &str) -> PyResult<Loaded> {
     let src = std::str::from_utf8(data)
         .map_err(|e| ParseError::new_err(format!("ontology bytes are not valid UTF-8: {e}")))?;
     parse_with_format(src, format)
@@ -120,8 +120,10 @@ fn parse_error(format: &str, e: &dyn std::fmt::Display) -> pyo3::PyErr {
     }
 }
 
-fn parse_with_format_pm(src: &str, format: &str) -> PyResult<(SetOntology<RcStr>, PrefixMapping)> {
-    on_parse_stack(src, |(o, _)| o, || parse_with_format_pm_here(src, format))
+fn parse_with_format_pm(src: &str, format: &str) -> PyResult<(Loaded, PrefixMapping)> {
+    let ((onto, pm), depth) =
+        on_parse_stack(src, |(o, _)| o, || parse_with_format_pm_here(src, format))?;
+    Ok((Loaded::new(onto, depth), pm))
 }
 
 fn parse_with_format_pm_here(
@@ -148,8 +150,47 @@ fn parse_with_format_pm_here(
     result.map_err(|e| parse_error(format, &e))
 }
 
-fn parse_with_format(src: &str, format: &str) -> PyResult<SetOntology<RcStr>> {
-    on_parse_stack(src, |o| o, || parse_with_format_here(src, format))
+fn parse_with_format(src: &str, format: &str) -> PyResult<Loaded> {
+    let (onto, depth) = on_parse_stack(src, |o| o, || parse_with_format_here(src, format))?;
+    Ok(Loaded::new(onto, depth))
+}
+
+/// #699: a parsed ontology, dropped on a stack sized for its nesting depth. horned-owl's
+/// derived `Drop` recurses once per level, and a native query drops its ontology on the
+/// calling Python thread, whose stack may be 1 MiB.
+pub(crate) struct Loaded {
+    onto: Option<SetOntology<RcStr>>,
+    depth: usize,
+}
+
+impl Loaded {
+    fn new(onto: SetOntology<RcStr>, depth: usize) -> Self {
+        Self {
+            onto: Some(onto),
+            depth,
+        }
+    }
+
+    /// Runs `f` on a stack sized for this ontology's nesting: for work that copies, renders
+    /// or drops its axioms (justifications, repairs, Manchester rendering) on this thread.
+    pub(crate) fn on_stack<R>(&self, f: impl FnOnce() -> R) -> R {
+        owl_dl_core::nesting::with_stack_for_depth(self.depth, f)
+    }
+}
+
+impl std::ops::Deref for Loaded {
+    type Target = SetOntology<RcStr>;
+    fn deref(&self) -> &SetOntology<RcStr> {
+        self.onto.as_ref().expect("taken only in `drop`")
+    }
+}
+
+impl Drop for Loaded {
+    fn drop(&mut self) {
+        if let Some(onto) = self.onto.take() {
+            owl_dl_core::nesting::with_stack_for_depth(self.depth, move || drop(onto));
+        }
+    }
 }
 
 /// #699: run `parse` on a stack sized from the input (see
@@ -158,12 +199,13 @@ fn parse_with_format(src: &str, format: &str) -> PyResult<SetOntology<RcStr>> {
 /// thread). A `SetOntology` is not `Send`, so this grows the stack on the same thread
 /// instead of moving to another. A parsed ontology nested deeper than
 /// `owl_dl_core::nesting::max_nesting` is refused here with `ParseError`, and dropped on the
-/// grown stack, since dropping it recurses as deep as it is nested.
+/// grown stack, since dropping it recurses as deep as it is nested. Returns the parse and its
+/// nesting depth.
 fn on_parse_stack<T>(
     src: &str,
     onto: fn(&T) -> &SetOntology<RcStr>,
     parse: impl FnOnce() -> PyResult<T>,
-) -> PyResult<T> {
+) -> PyResult<(T, usize)> {
     use owl_dl_core::nesting;
     let bytes = nesting::parse_stack_bytes(src.len() as u64);
     nesting::with_stack(bytes, || {
@@ -177,7 +219,7 @@ fn on_parse_stack<T>(
                 owl_dl_core::convert::ConversionError::TooDeep { depth, limit }.to_string(),
             ));
         }
-        Ok(parsed)
+        Ok((parsed, depth))
     })
 }
 

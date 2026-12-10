@@ -800,36 +800,45 @@ pub fn nonsimple_encode_ofn<A: horned_owl::model::ForIRI>(
     raw: bool,
     drop_chains: bool,
 ) -> Result<(String, &'static str), ReasonError> {
-    use owl_dl_core::nonsimple::{Marker, drop_chain_axioms, encode};
-    let internal = owl_dl_core::convert::convert_ontology(ontology)?;
-    let plain = raw.then(|| internal.clone());
-    let enc = encode(internal);
-    let marker = match enc.marker() {
-        Marker::Applied => "applied",
-        Marker::NotNeeded => "not_needed",
-        Marker::Fallback(f) => f.as_str(),
-        Marker::Disabled => unreachable!("`encode` always decides"),
-    };
-    let mut out = plain.unwrap_or_else(|| enc.ontology().clone());
-    if drop_chains && enc.marker() == Marker::Applied {
-        drop_chain_axioms(&mut out.axioms);
-    }
-    let back = owl_dl_core::convert_back(&out);
-    let cmo: horned_owl::ontology::component_mapped::RcComponentMappedOntology = back.into();
-    let mut buf: Vec<u8> = Vec::new();
-    horned_owl::io::ofn::writer::write(&mut buf, &cmo, None)
-        .expect("writing an ontology to an in-memory buffer cannot fail");
-    let doc = String::from_utf8(buf).expect("horned-owl's OFN writer emits valid UTF-8");
-    // `convert_back` writes `⊤` / `⊥` as an empty `ObjectIntersectionOf()` /
-    // `ObjectUnionOf()`, which OFN readers (horned-owl's, the OWL API's) reject, and the
-    // encoding writes `⊤ ⊑ X` often. Name them so another reasoner can read the file.
-    let doc = doc
-        .replace(
-            "ObjectIntersectionOf()",
-            "<http://www.w3.org/2002/07/owl#Thing>",
-        )
-        .replace("ObjectUnionOf()", "<http://www.w3.org/2002/07/owl#Nothing>");
-    Ok((doc, marker))
+    // #699: `convert_back`, the component-mapped copy and the OFN writer recurse through the
+    // written expressions, which nest about as deep as the input (the encoding adds state
+    // classes, not depth); sized for that plus a margin, or refused past the limit.
+    let depth = owl_dl_core::nesting::nesting_depth(ontology);
+    on_input_stack(depth, || {
+        owl_dl_core::nesting::with_stack_for_depth(depth + 64, || {
+            use owl_dl_core::nonsimple::{Marker, drop_chain_axioms, encode};
+            let internal = owl_dl_core::convert::convert_ontology(ontology)?;
+            let plain = raw.then(|| internal.clone());
+            let enc = encode(internal);
+            let marker = match enc.marker() {
+                Marker::Applied => "applied",
+                Marker::NotNeeded => "not_needed",
+                Marker::Fallback(f) => f.as_str(),
+                Marker::Disabled => unreachable!("`encode` always decides"),
+            };
+            let mut out = plain.unwrap_or_else(|| enc.ontology().clone());
+            if drop_chains && enc.marker() == Marker::Applied {
+                drop_chain_axioms(&mut out.axioms);
+            }
+            let back = owl_dl_core::convert_back(&out);
+            let cmo: horned_owl::ontology::component_mapped::RcComponentMappedOntology =
+                back.into();
+            let mut buf: Vec<u8> = Vec::new();
+            horned_owl::io::ofn::writer::write(&mut buf, &cmo, None)
+                .expect("writing an ontology to an in-memory buffer cannot fail");
+            let doc = String::from_utf8(buf).expect("horned-owl's OFN writer emits valid UTF-8");
+            // `convert_back` writes `⊤` / `⊥` as an empty `ObjectIntersectionOf()` /
+            // `ObjectUnionOf()`, which OFN readers (horned-owl's, the OWL API's) reject, and the
+            // encoding writes `⊤ ⊑ X` often. Name them so another reasoner can read the file.
+            let doc = doc
+                .replace(
+                    "ObjectIntersectionOf()",
+                    "<http://www.w3.org/2002/07/owl#Thing>",
+                )
+                .replace("ObjectUnionOf()", "<http://www.w3.org/2002/07/owl#Nothing>");
+            Ok((doc, marker))
+        })
+    })
 }
 
 /// #671 PR 3: what every wedge build clausifies. With `RUSTDL_NONSIMPLE_ENCODE` on (the default
@@ -9631,6 +9640,25 @@ impl QueryStats {
             && !self.consistency_undetermined
             && !self.relies_on_trusted_consistency
     }
+}
+
+/// #699: run `f`, an entry point's body that copies, hashes or rebuilds the horned-owl input
+/// (justifications, repairs, class-expression probes), on a stack sized for the input's
+/// nesting `depth`; or refuse with [`ConversionError::TooDeep`] past the limit, before any
+/// copy. horned-owl's derived `Clone`, `Hash` and `Drop` recurse once per nesting level, so on
+/// the caller's stack they overflowed on deep input before conversion could refuse it.
+pub(crate) fn on_input_stack<R>(
+    depth: usize,
+    f: impl FnOnce() -> Result<R, ReasonError>,
+) -> Result<R, ReasonError> {
+    let limit = owl_dl_core::nesting::max_nesting();
+    if depth > limit {
+        return Err(ReasonError::Conversion(ConversionError::TooDeep {
+            depth,
+            limit,
+        }));
+    }
+    owl_dl_core::nesting::with_stack_for_depth(depth, f)
 }
 
 /// Errors that can surface from the public reasoning API.

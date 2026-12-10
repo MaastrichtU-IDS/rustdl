@@ -27,9 +27,9 @@ So #697 turned a timeout into a parse error, and no answer was lost.
 
 Convert the file to OWL/XML or RDF/XML (e.g. `robot convert --input f.ofn --format owx
 --output f.owx`). Their readers have no nesting limit. rustdl's own limit then applies
-(#699): up to 5,000 levels by default (`RUSTDL_MAX_NESTING` changes it) on any stack, and a
+(#699): up to 30,000 levels by default (`RUSTDL_MAX_NESTING` changes it) on any stack, and a
 clean error beyond it (`a class expression is nested N levels deep, more than the limit of
-5000`), in the CLI, the library and Python alike.
+30000`), in the CLI, the library and Python alike.
 
 ## Not done
 

@@ -1,8 +1,8 @@
 //! #699: a deeply nested class expression or data range is answered up to the nesting limit
-//! (`RUSTDL_MAX_NESTING`, default 5,000) and refused with a clean error beyond it, on every
+//! (`RUSTDL_MAX_NESTING`, default 30,000) and refused with a clean error beyond it, on every
 //! surface and on a small main stack. It used to abort (`fatal runtime error: stack overflow`,
 //! exit 134) at about 500 levels on a 1 MiB stack and about 4,500 on an 8 MiB one, in the
-//! readers, in conversion or in a later pass.
+//! readers, in conversion or in a later pass (after #706's sized thread: about 32,000).
 //!
 //! Every fixture makes `A` unsatisfiable whenever it is read, and is exactly `depth` deep as
 //! `owl_dl_core::nesting::component_depth` counts:
@@ -17,8 +17,9 @@
 //! they run on the real one.
 //!
 //! horned-owl's RDF/XML reader takes time quadratic in the nesting (about 4 CPU-s at 5,000
-//! levels in release, 30 in debug, over 300 at 50,000), so the RDF/XML fixtures run `sat` only,
-//! at the limit and one past it; the other commands and the far-past depths use OWL/XML.
+//! levels in release, 30 in debug, 88 at 20,000, over 300 at 50,000), so the RDF/XML fixtures
+//! run `sat` only, at [`RDF_DEPTH`] and, under `RUSTDL_MAX_NESTING` = [`RDF_DEPTH`], one past it;
+//! the other commands and the far-past depths use OWL/XML.
 #![allow(clippy::unwrap_used)]
 
 use std::path::PathBuf;
@@ -26,7 +27,9 @@ use std::process::{Command, Output};
 
 const X: &str = "http://ex/#";
 const NOTHING: &str = "http://www.w3.org/2002/07/owl#Nothing";
-const LIMIT: usize = 5_000;
+const LIMIT: usize = 30_000;
+/// The RDF/XML fixtures' depth, below [`LIMIT`] (the reader is quadratic).
+const RDF_DEPTH: usize = 5_000;
 
 /// A per-test fixture file, removed on drop.
 struct Fixture(PathBuf);
@@ -244,7 +247,8 @@ const DATA_DROPPED: &str = "unsupported data range";
 fn at_the_limit_every_shape_answers_on_a_1_mib_stack() {
     let a = format!("{X}A");
     for (shape, ext, make) in shapes() {
-        let f = Fixture::new(&format!("{shape}-{LIMIT}.{ext}"), &make(LIMIT));
+        let depth = if ext == "rdf" { RDF_DEPTH } else { LIMIT };
+        let f = Fixture::new(&format!("{shape}-{depth}.{ext}"), &make(depth));
         let p = f.0.to_str().unwrap();
         let what = |cmd: &str| format!("{shape}.{ext} {cmd}");
         let unsat = shape != "data";
@@ -282,7 +286,7 @@ fn at_the_limit_every_shape_answers_on_a_1_mib_stack() {
             .iter()
             .any(|c| c == a.as_str());
         if shape == "mixed" && !found {
-            // At 5,000 levels the tableau's decision-depth cap cuts the one pair that needs
+            // At this depth the tableau's decision-depth cap may cut the one pair that needs
             // it (`depth_capped_pairs`, as on main from about 2,000 levels): sound, flagged.
             assert_eq!(json["incomplete"], true, "{}: {out}", what("classify"));
         } else {
@@ -316,30 +320,51 @@ fn at_the_limit_the_other_commands_run_on_a_1_mib_stack() {
     ] {
         ok(args[0], &rustdl(1024, &[], &args));
     }
+    // #707's review (F1): with the parse held to the global deadline, `classify` parses on a
+    // worker thread, which had a fixed 64 MiB stack; it is sized from the input too.
+    let hard = [("RUSTDL_HARD_GLOBAL_DEADLINE", "1")];
+    let args = ["classify", "--json", "--global-timeout-ms", "3600000", p];
+    let out = ok("classify (hard deadline)", &rustdl(1024, &hard, &args));
+    let json: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let unsat = json["unsatisfiable"].as_array().unwrap();
+    assert!(
+        unsat.iter().any(|c| c == a.as_str()),
+        "hard deadline: {out}"
+    );
 }
 
 #[test]
 fn past_the_limit_every_shape_is_a_clean_error_on_a_1_mib_stack() {
     let a = format!("{X}A");
     for (shape, ext, make) in shapes() {
+        // RDF/XML against a lowered limit (its reader is quadratic), OWL/XML the default.
+        let limit = if ext == "rdf" { RDF_DEPTH } else { LIMIT };
+        let env_limit = limit.to_string();
+        let env: &[(&str, &str)] = if ext == "rdf" {
+            &[("RUSTDL_MAX_NESTING", &env_limit)]
+        } else {
+            &[]
+        };
         // `data` needs an even depth; it is refused before its meaning matters.
-        let past = LIMIT + 2 - usize::from(shape != "data");
+        let past = limit + 2 - usize::from(shape != "data");
         let depths: &[usize] = if ext == "rdf" {
             &[past]
         } else {
+            // Under 65,535 XML elements: quick-xml counts element depth in a `u16`, which
+            // panics on overflow in a debug build (release wraps and refuses cleanly).
             &[past, 50_000]
         };
         for &depth in depths {
             let f = Fixture::new(&format!("{shape}-{depth}.{ext}"), &make(depth));
             let p = f.0.to_str().unwrap();
             let what = format!("{shape}.{ext} at {depth}");
-            let sat = rustdl(1024, &[], &["sat", p, &a]);
-            too_deep(&format!("{what} sat"), &sat, depth, LIMIT);
+            let sat = rustdl(1024, env, &["sat", p, &a]);
+            too_deep(&format!("{what} sat"), &sat, depth, limit);
             if ext == "rdf" {
                 continue;
             }
-            let classify = rustdl(1024, &[], &["classify", "--json", p]);
-            too_deep(&format!("{what} classify"), &classify, depth, LIMIT);
+            let classify = rustdl(1024, env, &["classify", "--json", p]);
+            too_deep(&format!("{what} classify"), &classify, depth, limit);
         }
     }
 }
@@ -376,7 +401,7 @@ fn rustdl_max_nesting_sets_the_limit() {
     let a = format!("{X}A");
     let at = Fixture::new("env-100.owx", &owx_some(100));
     let over = Fixture::new("env-101.owx", &owx_some(101));
-    let past_default = Fixture::new("env-5001.owx", &owx_some(LIMIT + 1));
+    let past_default = Fixture::new("env-past.owx", &owx_some(LIMIT + 1));
     let low = [("RUSTDL_MAX_NESTING", "100")];
     let out = ok(
         "100 at 100",
@@ -389,9 +414,13 @@ fn rustdl_max_nesting_sets_the_limit() {
         101,
         100,
     );
-    let high = [("RUSTDL_MAX_NESTING", "6000")];
+    let high_limit = (LIMIT + 1).to_string();
+    let high = [("RUSTDL_MAX_NESTING", high_limit.as_str())];
     let p = past_default.0.to_str().unwrap();
-    let out = ok("6000 at 5001", &rustdl(1024, &high, &["sat", p, &a]));
+    let out = ok(
+        "raised, one past the default",
+        &rustdl(1024, &high, &["sat", p, &a]),
+    );
     assert_eq!(out.trim(), "unsat");
 }
 

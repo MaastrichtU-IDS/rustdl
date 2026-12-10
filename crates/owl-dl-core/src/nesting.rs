@@ -24,9 +24,12 @@ use horned_owl::model::{Atom, ClassExpression as CE, Component as C, DataRange a
 use horned_owl::ontology::set::SetOntology;
 
 /// The deepest nesting conversion accepts by default, counted as in [`component_depth`]:
-/// `ObjectSomeValuesFrom(:r ... ObjectSomeValuesFrom(:r :B))` with 5,000 restrictions is
-/// 5,000 deep. The deepest expression in the ORE 2015 corpus is 206.
-pub const DEFAULT_MAX_NESTING: usize = 5_000;
+/// `ObjectSomeValuesFrom(:r ... ObjectSomeValuesFrom(:r :B))` with 30,000 restrictions is
+/// 30,000 deep. The deepest expression in the ORE 2015 corpus is 206. 30,000 is just below
+/// where the CLI overflowed before #699 (on an 8 MiB stack, after #706: a mixed `¬∀¬`/`⊔`/`⊓`
+/// chain at 32,000 levels, an `∃` chain at 34,000), so the limit refuses nothing that used
+/// to answer.
+pub const DEFAULT_MAX_NESTING: usize = 30_000;
 
 /// The deepest nesting conversion accepts: `RUSTDL_MAX_NESTING` if it is set to a number,
 /// otherwise [`DEFAULT_MAX_NESTING`].
@@ -87,6 +90,17 @@ pub fn component_depth<A: ForIRI>(c: &C<A>) -> usize {
         }
         _ => {}
     }
+    deepest_from(todo)
+}
+
+/// The nesting of `ce` alone, counted as in [`component_depth`].
+#[must_use]
+pub fn class_expression_depth<A: ForIRI>(ce: &CE<A>) -> usize {
+    deepest_from(vec![(Node::Ce(ce), 0)])
+}
+
+/// The walk of [`component_depth`] from the given roots.
+fn deepest_from<A: ForIRI>(mut todo: Vec<(Node<'_, A>, usize)>) -> usize {
     let mut deepest = 0;
     // `above` counts the constructors above the node.
     while let Some((node, above)) = todo.pop() {
@@ -154,12 +168,34 @@ pub fn with_stack_for_depth<R>(depth: usize, f: impl FnOnce() -> R) -> R {
 
 /// Runs `f` with at least `bytes` of stack: on the current stack if that much remains,
 /// otherwise on a new heap-allocated one (`stacker::grow`).
+///
+/// If the new stack cannot be mapped (`stacker` panics before running `f`, e.g. under an
+/// address-space limit such as `ulimit -v`; the panic message still reaches stderr), it retries with half the size,
+/// down to [`MIN_GROWN_STACK`], and then runs `f` on the current stack. `f` then has less stack
+/// than asked for, and on input deep enough to need it overflows; the only alternative was a
+/// panic on every input, however shallow. A panic inside `f` itself propagates unchanged.
 pub fn with_stack<R>(bytes: usize, f: impl FnOnce() -> R) -> R {
-    match stacker::remaining_stack() {
-        Some(left) if left >= bytes => f(),
-        _ => stacker::grow(bytes, f),
+    if matches!(stacker::remaining_stack(), Some(left) if left >= bytes) {
+        return f();
+    }
+    let mut f = Some(f);
+    let mut size = bytes;
+    loop {
+        let grown = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            stacker::grow(size, || (f.take().expect("`f` runs once"))())
+        }));
+        match grown {
+            Ok(r) => return r,
+            // `f` ran and panicked: not an allocation failure.
+            Err(payload) if f.is_none() => std::panic::resume_unwind(payload),
+            Err(_) if size / 2 >= MIN_GROWN_STACK => size /= 2,
+            Err(_) => return (f.take().expect("`f` has not run"))(),
+        }
     }
 }
+
+/// The smallest stack [`with_stack`] falls back to before it uses the current one.
+pub const MIN_GROWN_STACK: usize = 1 << 20;
 
 /// The smallest stack [`parse_stack_bytes`] gives.
 pub const MIN_PARSE_STACK: usize = 64 << 20;
@@ -262,11 +298,12 @@ mod tests {
         assert_eq!(got, n);
     }
 
+    fn down(n: usize) -> usize {
+        if n == 0 { 0 } else { deep(|| down(n - 1)) + 1 }
+    }
+
     #[test]
     fn deep_recursion_runs_on_a_small_stack() {
-        fn down(n: usize) -> usize {
-            if n == 0 { 0 } else { deep(|| down(n - 1)) + 1 }
-        }
         let got = std::thread::Builder::new()
             .stack_size(256 << 10)
             .spawn(|| down(200_000))
@@ -274,5 +311,22 @@ mod tests {
             .join()
             .unwrap();
         assert_eq!(got, 200_000);
+    }
+
+    /// F4 of #707's review: a stack that cannot be mapped (2^62 bytes is past any address
+    /// space) falls back to a smaller one instead of panicking; a panic inside `f` is `f`'s.
+    #[cfg(unix)]
+    #[test]
+    fn an_unmappable_stack_falls_back() {
+        let got = std::thread::Builder::new()
+            .stack_size(1 << 20)
+            .spawn(|| with_stack(1 << 62, || down(20_000)))
+            .unwrap()
+            .join()
+            .unwrap();
+        assert_eq!(got, 20_000);
+        let inner = std::panic::catch_unwind(|| with_stack(1 << 62, || panic!("from f")));
+        let msg = inner.unwrap_err().downcast::<&str>().unwrap();
+        assert_eq!(*msg, "from f");
     }
 }

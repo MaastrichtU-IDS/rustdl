@@ -188,8 +188,11 @@ pub fn find_laconic_justification_reporting<A: ForIRI>(
     q: &Entailment,
 ) -> Result<JustifyOutcome<A>, ReasonError> {
     let prepared = PreparedJustifier::prepare(onto);
-    let regular = prepared.find_one_reporting(q)?;
-    laconic_outcome(&prepared, q, regular)
+    // #699: laconic weakening rebuilds the copied axioms; sized, or refused.
+    prepared.on_stack(|| {
+        let regular = prepared.find_one_reporting(q)?;
+        laconic_outcome(&prepared, q, regular)
+    })
 }
 
 /// All laconic justifications for `q` (one per regular justification, capped by
@@ -215,8 +218,11 @@ pub fn find_all_laconic_justifications_reporting<A: ForIRI>(
     max: usize,
 ) -> Result<JustifyOutcome<A>, ReasonError> {
     let prepared = PreparedJustifier::prepare(onto);
-    let regular = prepared.find_all_reporting(q, max)?;
-    laconic_outcome(&prepared, q, regular)
+    // #699: laconic weakening rebuilds the copied axioms; sized, or refused.
+    prepared.on_stack(|| {
+        let regular = prepared.find_all_reporting(q, max)?;
+        laconic_outcome(&prepared, q, regular)
+    })
 }
 
 /// Weaken each regular justification of `regular` to its laconic form,

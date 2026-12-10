@@ -947,10 +947,13 @@ fn classify_data_case_split(h: &Classification) -> bool {
     stats.data_case_split_risk && !stats.inconsistent
 }
 
-/// Stack for the classify worker thread. Generous, because parsing and
-/// reasoning ran on the main thread before #162 and its 8 MiB is the floor they
-/// were tested against; a thread stack is reserved, not committed.
-const CLASSIFY_WORKER_STACK: usize = 64 << 20;
+/// Stack for the classify worker thread, which parses: sized from the input like the
+/// command's own thread (#699, `owl_dl_core::nesting::parse_stack_bytes`), since the readers
+/// recurse once per nesting level. At least 64 MiB; reserved, not committed.
+fn classify_worker_stack(file: &Path) -> usize {
+    let len = std::fs::metadata(file).map_or(0, |m| m.len());
+    owl_dl_core::nesting::parse_stack_bytes(len)
+}
 
 /// `rustdl classify` with the parse held to the global deadline
 /// (`RUSTDL_PARSE_DEADLINE`, hard mode, #162).
@@ -973,7 +976,7 @@ fn classify_with_parse_deadline(args: ClassifyArgs) -> Result<()> {
     let (go_tx, go_rx) = channel::<()>();
     let worker = std::thread::Builder::new()
         .name("rustdl-classify".into())
-        .stack_size(CLASSIFY_WORKER_STACK)
+        .stack_size(classify_worker_stack(&args.file))
         .spawn(move || {
             run_classify(&args, move || {
                 parsed_tx.send(()).is_ok() && go_rx.recv().is_ok()

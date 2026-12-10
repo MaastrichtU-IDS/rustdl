@@ -1034,8 +1034,10 @@ fn query_seeded_first_ms_default_is_pinned() {
 }
 
 /// #699: `RUSTDL_MAX_NESTING`, the deepest class expression conversion accepts. Unset is
-/// 5,000 (the Linux CLI answered up to about 4,000 before #699, so a lower default would turn
-/// working answers into errors), a number is honoured, and garbage falls back to the default.
+/// 30,000: main's CLI (after #706, 8 MiB stack) answered up to 30,000 levels and overflowed at
+/// 32,000 on a mixed `¬∀¬`/`⊔`/`⊓` chain and at 34,000 on an `∃` chain, so a lower default
+/// would turn answers into errors (defaults favour completeness). A number is honoured, and
+/// garbage falls back to the default.
 #[test]
 fn max_nesting_default_is_pinned() {
     let _lock = ENV_MUTEX
@@ -1043,8 +1045,8 @@ fn max_nesting_default_is_pinned() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let key = "RUSTDL_MAX_NESTING";
     let _restore = EnvGuard::unset(key);
-    assert_eq!(owl_dl_core::nesting::DEFAULT_MAX_NESTING, 5_000);
-    assert_eq!(owl_dl_core::nesting::max_nesting(), 5_000, "unset");
+    assert_eq!(owl_dl_core::nesting::DEFAULT_MAX_NESTING, 30_000);
+    assert_eq!(owl_dl_core::nesting::max_nesting(), 30_000, "unset");
     #[allow(unsafe_code)]
     let with = |v: &str| {
         // SAFETY: ENV_MUTEX is held; `_restore` puts the prior value back.
@@ -1053,7 +1055,7 @@ fn max_nesting_default_is_pinned() {
     };
     assert_eq!(with("100"), 100);
     assert_eq!(with("20000"), 20_000);
-    assert_eq!(with("deep"), 5_000, "unparsable falls back to the default");
+    assert_eq!(with("deep"), 30_000, "unparsable falls back to the default");
 }
 
 /// #510 (2b): `RUSTDL_INSTANCE_DEPTH_FALLBACK_MS`, numeric, pinned like #401's budget:

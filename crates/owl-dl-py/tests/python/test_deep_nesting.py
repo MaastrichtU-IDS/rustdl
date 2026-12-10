@@ -1,4 +1,4 @@
-"""#699: a deeply nested class expression is answered up to the nesting limit (5,000 by
+"""#699: a deeply nested class expression is answered up to the nesting limit (30,000 by
 default, ``RUSTDL_MAX_NESTING``) and refused with ``ParseError`` beyond it, instead of
 aborting the interpreter on a stack overflow. Parsing runs on a stack sized from the input,
 so the caller's thread stack does not matter.
@@ -13,7 +13,7 @@ import pytest
 import rustdl
 
 X = "http://ex/#"
-LIMIT = 5000
+LIMIT = 30000
 
 
 def owx(depth):
@@ -59,6 +59,27 @@ def test_at_the_limit_the_file_is_answered_on_a_small_stack(tmp_path):
     assert sat is False
     result = on_small_stack(lambda: rustdl.classify(str(path)))
     assert f"{X}A" in result.unsatisfiable
+
+
+def test_at_the_limit_justify_and_repair_answer_on_a_small_stack(tmp_path):
+    """#707's review: a justification or repair holds the deep axiom itself; it is copied,
+    rendered and dropped on a stack sized for it, and the parsed ontology is dropped on one
+    too, not on the caller's 1 MiB thread."""
+    path = tmp_path / "at.owx"
+    path.write_text(owx(LIMIT))
+    query = ["subclass", f"{X}A", f"{X}B"]
+    js = on_small_stack(lambda: rustdl.justify(str(path), query))
+    assert len(js) == 2
+    repairs = on_small_stack(lambda: rustdl.repair(str(path), query))
+    assert len(repairs) == 2
+
+    def prepared():
+        p = rustdl.prepare(str(path))
+        got = p.justify(query)
+        del p
+        return got
+
+    assert len(on_small_stack(prepared)) == 2
 
 
 @pytest.mark.parametrize("depth", [LIMIT + 1, 50_000])

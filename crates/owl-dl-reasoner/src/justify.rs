@@ -1101,54 +1101,63 @@ fn ind_iri<A: ForIRI>(i: &Individual<A>) -> Option<&str> {
 /// `sig`? External class names (∉ `sig`) and external roles map to ⊥/empty.
 /// Returns `true` only when provably ⊥; unknown constructs return `false`.
 fn ce_is_bot<A: ForIRI>(ce: &ClassExpression<A>, sig: &HashSet<String>) -> bool {
-    use ClassExpression as CE;
-    match ce {
-        CE::Class(c) => {
-            let iri = c.0.as_ref();
-            iri == OWL_NOTHING || (iri != OWL_THING && !sig.contains(iri))
+    owl_dl_core::nesting::deep(|| {
+        use ClassExpression as CE;
+        match ce {
+            CE::Class(c) => {
+                let iri = c.0.as_ref();
+                iri == OWL_NOTHING || (iri != OWL_THING && !sig.contains(iri))
+            }
+            CE::ObjectComplementOf(c) => ce_is_top(c, sig),
+            CE::ObjectIntersectionOf(cs) => cs.iter().any(|c| ce_is_bot(c, sig)),
+            CE::ObjectUnionOf(cs) => !cs.is_empty() && cs.iter().all(|c| ce_is_bot(c, sig)),
+            CE::ObjectSomeValuesFrom { ope, bce } => {
+                !sig.contains(ope_iri(ope)) || ce_is_bot(bce, sig)
+            }
+            CE::ObjectHasValue { ope, .. } | CE::ObjectHasSelf(ope) => !sig.contains(ope_iri(ope)),
+            CE::ObjectMinCardinality { n, ope, bce }
+            | CE::ObjectExactCardinality { n, ope, bce } => {
+                *n >= 1 && (!sig.contains(ope_iri(ope)) || ce_is_bot(bce, sig))
+            }
+            CE::ObjectOneOf(inds) => inds.is_empty(),
+            CE::DataSomeValuesFrom { dp, .. } | CE::DataHasValue { dp, .. } => {
+                !sig.contains(dp.0.as_ref())
+            }
+            CE::DataMinCardinality { n, dp, .. } | CE::DataExactCardinality { n, dp, .. } => {
+                *n >= 1 && !sig.contains(dp.0.as_ref())
+            }
+            _ => false,
         }
-        CE::ObjectComplementOf(c) => ce_is_top(c, sig),
-        CE::ObjectIntersectionOf(cs) => cs.iter().any(|c| ce_is_bot(c, sig)),
-        CE::ObjectUnionOf(cs) => !cs.is_empty() && cs.iter().all(|c| ce_is_bot(c, sig)),
-        CE::ObjectSomeValuesFrom { ope, bce } => !sig.contains(ope_iri(ope)) || ce_is_bot(bce, sig),
-        CE::ObjectHasValue { ope, .. } | CE::ObjectHasSelf(ope) => !sig.contains(ope_iri(ope)),
-        CE::ObjectMinCardinality { n, ope, bce } | CE::ObjectExactCardinality { n, ope, bce } => {
-            *n >= 1 && (!sig.contains(ope_iri(ope)) || ce_is_bot(bce, sig))
-        }
-        CE::ObjectOneOf(inds) => inds.is_empty(),
-        CE::DataSomeValuesFrom { dp, .. } | CE::DataHasValue { dp, .. } => {
-            !sig.contains(dp.0.as_ref())
-        }
-        CE::DataMinCardinality { n, dp, .. } | CE::DataExactCardinality { n, dp, .. } => {
-            *n >= 1 && !sig.contains(dp.0.as_ref())
-        }
-        _ => false,
-    }
+    })
 }
 
 /// Is `ce` provably ⊤ ("equivalent to owl:Thing") under ⊥-locality w.r.t.
 /// `sig`? Returns `true` only when provably ⊤; unknown constructs return
 /// `false`.
 fn ce_is_top<A: ForIRI>(ce: &ClassExpression<A>, sig: &HashSet<String>) -> bool {
-    use ClassExpression as CE;
-    match ce {
-        CE::Class(c) => c.0.as_ref() == OWL_THING,
-        CE::ObjectComplementOf(c) => ce_is_bot(c, sig),
-        CE::ObjectIntersectionOf(cs) => cs.iter().all(|c| ce_is_top(c, sig)),
-        CE::ObjectUnionOf(cs) => cs.iter().any(|c| ce_is_top(c, sig)),
-        CE::ObjectAllValuesFrom { ope, bce } => !sig.contains(ope_iri(ope)) || ce_is_top(bce, sig),
-        CE::ObjectMaxCardinality { ope, bce, .. } => {
-            !sig.contains(ope_iri(ope)) || ce_is_bot(bce, sig)
+    owl_dl_core::nesting::deep(|| {
+        use ClassExpression as CE;
+        match ce {
+            CE::Class(c) => c.0.as_ref() == OWL_THING,
+            CE::ObjectComplementOf(c) => ce_is_bot(c, sig),
+            CE::ObjectIntersectionOf(cs) => cs.iter().all(|c| ce_is_top(c, sig)),
+            CE::ObjectUnionOf(cs) => cs.iter().any(|c| ce_is_top(c, sig)),
+            CE::ObjectAllValuesFrom { ope, bce } => {
+                !sig.contains(ope_iri(ope)) || ce_is_top(bce, sig)
+            }
+            CE::ObjectMaxCardinality { ope, bce, .. } => {
+                !sig.contains(ope_iri(ope)) || ce_is_bot(bce, sig)
+            }
+            CE::ObjectMinCardinality { n, .. } | CE::DataMinCardinality { n, .. } => *n == 0,
+            CE::ObjectExactCardinality { n, ope, bce } => {
+                *n == 0 && (!sig.contains(ope_iri(ope)) || ce_is_bot(bce, sig))
+            }
+            CE::DataAllValuesFrom { dp, .. } | CE::DataMaxCardinality { dp, .. } => {
+                !sig.contains(dp.0.as_ref())
+            }
+            _ => false,
         }
-        CE::ObjectMinCardinality { n, .. } | CE::DataMinCardinality { n, .. } => *n == 0,
-        CE::ObjectExactCardinality { n, ope, bce } => {
-            *n == 0 && (!sig.contains(ope_iri(ope)) || ce_is_bot(bce, sig))
-        }
-        CE::DataAllValuesFrom { dp, .. } | CE::DataMaxCardinality { dp, .. } => {
-            !sig.contains(dp.0.as_ref())
-        }
-        _ => false,
-    }
+    })
 }
 
 /// Is the sub-side of a property inclusion provably the empty role under
@@ -1208,50 +1217,52 @@ fn is_bot_local<A: ForIRI>(c: &Component<A>, sig: &HashSet<String>) -> bool {
 
 /// Add every named-entity IRI occurring in `ce` to `out`.
 fn collect_ce_entities<A: ForIRI>(ce: &ClassExpression<A>, out: &mut HashSet<String>) {
-    use ClassExpression as CE;
-    match ce {
-        CE::Class(c) => {
-            out.insert(c.0.as_ref().to_string());
-        }
-        CE::ObjectComplementOf(c) => collect_ce_entities(c, out),
-        CE::ObjectIntersectionOf(cs) | CE::ObjectUnionOf(cs) => {
-            for c in cs {
-                collect_ce_entities(c, out);
+    owl_dl_core::nesting::deep(|| {
+        use ClassExpression as CE;
+        match ce {
+            CE::Class(c) => {
+                out.insert(c.0.as_ref().to_string());
             }
-        }
-        CE::ObjectSomeValuesFrom { ope, bce }
-        | CE::ObjectAllValuesFrom { ope, bce }
-        | CE::ObjectMinCardinality { ope, bce, .. }
-        | CE::ObjectMaxCardinality { ope, bce, .. }
-        | CE::ObjectExactCardinality { ope, bce, .. } => {
-            out.insert(ope_iri(ope).to_string());
-            collect_ce_entities(bce, out);
-        }
-        CE::ObjectHasValue { ope, i } => {
-            out.insert(ope_iri(ope).to_string());
-            if let Some(s) = ind_iri(i) {
-                out.insert(s.to_string());
+            CE::ObjectComplementOf(c) => collect_ce_entities(c, out),
+            CE::ObjectIntersectionOf(cs) | CE::ObjectUnionOf(cs) => {
+                for c in cs {
+                    collect_ce_entities(c, out);
+                }
             }
-        }
-        CE::ObjectHasSelf(ope) => {
-            out.insert(ope_iri(ope).to_string());
-        }
-        CE::ObjectOneOf(inds) => {
-            for i in inds {
+            CE::ObjectSomeValuesFrom { ope, bce }
+            | CE::ObjectAllValuesFrom { ope, bce }
+            | CE::ObjectMinCardinality { ope, bce, .. }
+            | CE::ObjectMaxCardinality { ope, bce, .. }
+            | CE::ObjectExactCardinality { ope, bce, .. } => {
+                out.insert(ope_iri(ope).to_string());
+                collect_ce_entities(bce, out);
+            }
+            CE::ObjectHasValue { ope, i } => {
+                out.insert(ope_iri(ope).to_string());
                 if let Some(s) = ind_iri(i) {
                     out.insert(s.to_string());
                 }
             }
+            CE::ObjectHasSelf(ope) => {
+                out.insert(ope_iri(ope).to_string());
+            }
+            CE::ObjectOneOf(inds) => {
+                for i in inds {
+                    if let Some(s) = ind_iri(i) {
+                        out.insert(s.to_string());
+                    }
+                }
+            }
+            CE::DataSomeValuesFrom { dp, .. }
+            | CE::DataAllValuesFrom { dp, .. }
+            | CE::DataHasValue { dp, .. }
+            | CE::DataMinCardinality { dp, .. }
+            | CE::DataMaxCardinality { dp, .. }
+            | CE::DataExactCardinality { dp, .. } => {
+                out.insert(dp.0.as_ref().to_string());
+            }
         }
-        CE::DataSomeValuesFrom { dp, .. }
-        | CE::DataAllValuesFrom { dp, .. }
-        | CE::DataHasValue { dp, .. }
-        | CE::DataMinCardinality { dp, .. }
-        | CE::DataMaxCardinality { dp, .. }
-        | CE::DataExactCardinality { dp, .. } => {
-            out.insert(dp.0.as_ref().to_string());
-        }
-    }
+    });
 }
 
 /// Add every named-entity IRI occurring in `c` to `out`. Covers all logical

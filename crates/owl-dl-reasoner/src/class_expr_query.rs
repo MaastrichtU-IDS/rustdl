@@ -280,26 +280,28 @@ fn instances_guarantee(
 /// the `ClassExpression::Class` arm — properties/individuals/data-property
 /// fillers are irrelevant to "does this IRI denote a class".
 fn collect_ce_classes<A: ForIRI>(ce: &ClassExpression<A>, out: &mut HashSet<String>) {
-    use ClassExpression as CE;
-    match ce {
-        CE::Class(c) => {
-            out.insert(c.0.as_ref().to_string());
-        }
-        CE::ObjectComplementOf(c) => collect_ce_classes(c, out),
-        CE::ObjectIntersectionOf(cs) | CE::ObjectUnionOf(cs) => {
-            for c in cs {
-                collect_ce_classes(c, out);
+    owl_dl_core::nesting::deep(|| {
+        use ClassExpression as CE;
+        match ce {
+            CE::Class(c) => {
+                out.insert(c.0.as_ref().to_string());
             }
+            CE::ObjectComplementOf(c) => collect_ce_classes(c, out),
+            CE::ObjectIntersectionOf(cs) | CE::ObjectUnionOf(cs) => {
+                for c in cs {
+                    collect_ce_classes(c, out);
+                }
+            }
+            CE::ObjectSomeValuesFrom { bce, .. }
+            | CE::ObjectAllValuesFrom { bce, .. }
+            | CE::ObjectMinCardinality { bce, .. }
+            | CE::ObjectMaxCardinality { bce, .. }
+            | CE::ObjectExactCardinality { bce, .. } => collect_ce_classes(bce, out),
+            // ObjectHasValue/ObjectHasSelf/ObjectOneOf (individuals, not classes) and
+            // the Data* variants (datatype fillers) contribute no class IRI.
+            _ => {}
         }
-        CE::ObjectSomeValuesFrom { bce, .. }
-        | CE::ObjectAllValuesFrom { bce, .. }
-        | CE::ObjectMinCardinality { bce, .. }
-        | CE::ObjectMaxCardinality { bce, .. }
-        | CE::ObjectExactCardinality { bce, .. } => collect_ce_classes(bce, out),
-        // ObjectHasValue/ObjectHasSelf/ObjectOneOf (individuals, not classes) and
-        // the Data* variants (datatype fillers) contribute no class IRI.
-        _ => {}
-    }
+    });
 }
 
 /// The full class signature of `onto`: every IRI that denotes a class

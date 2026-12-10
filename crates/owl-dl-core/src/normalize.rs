@@ -39,39 +39,41 @@ use crate::ontology::{Axiom, InternalOntology};
 /// surface to leaves.
 #[must_use]
 pub fn to_nnf(cid: ConceptId, pool: &mut ConceptPool) -> ConceptId {
-    let expr = pool.get(cid).clone();
-    match expr {
-        ConceptExpr::Top
-        | ConceptExpr::Bot
-        | ConceptExpr::Atomic(_)
-        | ConceptExpr::Nominal(_)
-        | ConceptExpr::SelfRestriction(_) => cid,
-        ConceptExpr::Not(inner) => push_negation_in(inner, pool),
-        ConceptExpr::And(args) => {
-            let normalized: Vec<ConceptId> = args.iter().map(|&c| to_nnf(c, pool)).collect();
-            pool.and(normalized)
+    crate::nesting::deep(|| {
+        let expr = pool.get(cid).clone();
+        match expr {
+            ConceptExpr::Top
+            | ConceptExpr::Bot
+            | ConceptExpr::Atomic(_)
+            | ConceptExpr::Nominal(_)
+            | ConceptExpr::SelfRestriction(_) => cid,
+            ConceptExpr::Not(inner) => push_negation_in(inner, pool),
+            ConceptExpr::And(args) => {
+                let normalized: Vec<ConceptId> = args.iter().map(|&c| to_nnf(c, pool)).collect();
+                pool.and(normalized)
+            }
+            ConceptExpr::Or(args) => {
+                let normalized: Vec<ConceptId> = args.iter().map(|&c| to_nnf(c, pool)).collect();
+                pool.or(normalized)
+            }
+            ConceptExpr::Some(role, c) => {
+                let c_nnf = to_nnf(c, pool);
+                pool.some(role, c_nnf)
+            }
+            ConceptExpr::All(role, c) => {
+                let c_nnf = to_nnf(c, pool);
+                pool.all(role, c_nnf)
+            }
+            ConceptExpr::Min(n, role, c) => {
+                let c_nnf = to_nnf(c, pool);
+                pool.min(n, role, c_nnf)
+            }
+            ConceptExpr::Max(n, role, c) => {
+                let c_nnf = to_nnf(c, pool);
+                pool.max(n, role, c_nnf)
+            }
         }
-        ConceptExpr::Or(args) => {
-            let normalized: Vec<ConceptId> = args.iter().map(|&c| to_nnf(c, pool)).collect();
-            pool.or(normalized)
-        }
-        ConceptExpr::Some(role, c) => {
-            let c_nnf = to_nnf(c, pool);
-            pool.some(role, c_nnf)
-        }
-        ConceptExpr::All(role, c) => {
-            let c_nnf = to_nnf(c, pool);
-            pool.all(role, c_nnf)
-        }
-        ConceptExpr::Min(n, role, c) => {
-            let c_nnf = to_nnf(c, pool);
-            pool.min(n, role, c_nnf)
-        }
-        ConceptExpr::Max(n, role, c) => {
-            let c_nnf = to_nnf(c, pool);
-            pool.max(n, role, c_nnf)
-        }
-    }
+    })
 }
 
 /// Compute `nnf(¬C)` given `C` (already assumed NNF or convertible).
@@ -84,58 +86,62 @@ pub fn nnf_complement(cid: ConceptId, pool: &mut ConceptPool) -> ConceptId {
 
 /// Helper: compute `nnf(¬C)` given the `C` (not its negation).
 fn push_negation_in(cid: ConceptId, pool: &mut ConceptPool) -> ConceptId {
-    let expr = pool.get(cid).clone();
-    match expr {
-        ConceptExpr::Top => pool.bot(),
-        ConceptExpr::Bot => pool.top(),
-        ConceptExpr::Atomic(_) | ConceptExpr::Nominal(_) | ConceptExpr::SelfRestriction(_) => {
-            pool.not(cid)
-        }
-        // ¬¬C = nnf(C)
-        ConceptExpr::Not(inner) => to_nnf(inner, pool),
-        // ¬(C ⊓ D) = nnf(¬C) ⊔ nnf(¬D)
-        ConceptExpr::And(args) => {
-            let negated: Vec<ConceptId> = args.iter().map(|&c| push_negation_in(c, pool)).collect();
-            pool.or(negated)
-        }
-        // ¬(C ⊔ D) = nnf(¬C) ⊓ nnf(¬D)
-        ConceptExpr::Or(args) => {
-            let negated: Vec<ConceptId> = args.iter().map(|&c| push_negation_in(c, pool)).collect();
-            pool.and(negated)
-        }
-        // ¬∃R.C = ∀R. nnf(¬C)
-        ConceptExpr::Some(role, c) => {
-            let c_neg = push_negation_in(c, pool);
-            pool.all(role, c_neg)
-        }
-        // ¬∀R.C = ∃R. nnf(¬C)
-        ConceptExpr::All(role, c) => {
-            let c_neg = push_negation_in(c, pool);
-            pool.some(role, c_neg)
-        }
-        // ¬(≥0 R.C) = ⊥  (any individual has at least 0 R-successors)
-        // ¬(≥n R.C) = ≤(n-1) R. nnf(C),  for n ≥ 1
-        ConceptExpr::Min(n, role, c) => {
-            if n == 0 {
-                pool.bot()
-            } else {
+    crate::nesting::deep(|| {
+        let expr = pool.get(cid).clone();
+        match expr {
+            ConceptExpr::Top => pool.bot(),
+            ConceptExpr::Bot => pool.top(),
+            ConceptExpr::Atomic(_) | ConceptExpr::Nominal(_) | ConceptExpr::SelfRestriction(_) => {
+                pool.not(cid)
+            }
+            // ¬¬C = nnf(C)
+            ConceptExpr::Not(inner) => to_nnf(inner, pool),
+            // ¬(C ⊓ D) = nnf(¬C) ⊔ nnf(¬D)
+            ConceptExpr::And(args) => {
+                let negated: Vec<ConceptId> =
+                    args.iter().map(|&c| push_negation_in(c, pool)).collect();
+                pool.or(negated)
+            }
+            // ¬(C ⊔ D) = nnf(¬C) ⊓ nnf(¬D)
+            ConceptExpr::Or(args) => {
+                let negated: Vec<ConceptId> =
+                    args.iter().map(|&c| push_negation_in(c, pool)).collect();
+                pool.and(negated)
+            }
+            // ¬∃R.C = ∀R. nnf(¬C)
+            ConceptExpr::Some(role, c) => {
+                let c_neg = push_negation_in(c, pool);
+                pool.all(role, c_neg)
+            }
+            // ¬∀R.C = ∃R. nnf(¬C)
+            ConceptExpr::All(role, c) => {
+                let c_neg = push_negation_in(c, pool);
+                pool.some(role, c_neg)
+            }
+            // ¬(≥0 R.C) = ⊥  (any individual has at least 0 R-successors)
+            // ¬(≥n R.C) = ≤(n-1) R. nnf(C),  for n ≥ 1
+            ConceptExpr::Min(n, role, c) => {
+                if n == 0 {
+                    pool.bot()
+                } else {
+                    let c_nnf = to_nnf(c, pool);
+                    pool.max(n - 1, role, c_nnf)
+                }
+            }
+            // ¬(≤n R.C) = ≥(n+1) R. nnf(C)
+            ConceptExpr::Max(n, role, c) => {
                 let c_nnf = to_nnf(c, pool);
-                pool.max(n - 1, role, c_nnf)
+                pool.min(n + 1, role, c_nnf)
             }
         }
-        // ¬(≤n R.C) = ≥(n+1) R. nnf(C)
-        ConceptExpr::Max(n, role, c) => {
-            let c_nnf = to_nnf(c, pool);
-            pool.min(n + 1, role, c_nnf)
-        }
-    }
+    })
 }
 
 /// Check the NNF invariant: in a properly normalized concept tree, every
 /// `Not` directly wraps an `Atomic`, `Nominal`, or `SelfRestriction`.
 #[must_use]
 pub fn is_nnf(cid: ConceptId, pool: &ConceptPool) -> bool {
-    match pool.get(cid) {
+    crate::nesting::deep(|| match pool.get(cid) {
         ConceptExpr::Top
         | ConceptExpr::Bot
         | ConceptExpr::Atomic(_)
@@ -150,7 +156,7 @@ pub fn is_nnf(cid: ConceptId, pool: &ConceptPool) -> bool {
         | ConceptExpr::All(_, c)
         | ConceptExpr::Min(_, _, c)
         | ConceptExpr::Max(_, _, c) => is_nnf(*c, pool),
-    }
+    })
 }
 
 /// Apply NNF to every concept embedded in the ontology's axioms, producing

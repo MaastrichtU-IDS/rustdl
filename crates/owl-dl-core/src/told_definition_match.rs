@@ -71,12 +71,12 @@ fn atomic(cid: ConceptId, pool: &ConceptPool) -> Option<ClassId> {
 
 /// `⊤`, atomic, `⊓` and forward `∃` over such: what the EL saturator handles.
 fn is_el(cid: ConceptId, pool: &ConceptPool) -> bool {
-    match pool.get(cid) {
+    crate::nesting::deep(|| match pool.get(cid) {
         ConceptExpr::Top | ConceptExpr::Atomic(_) => true,
         ConceptExpr::And(ops) => ops.iter().all(|&op| is_el(op, pool)),
         ConceptExpr::Some(role, body) => !role.is_inverse() && is_el(*body, pool),
         _ => false,
-    }
+    })
 }
 
 /// #603: the atomic members of the union `u`, or `None` if `u` is not a union or a

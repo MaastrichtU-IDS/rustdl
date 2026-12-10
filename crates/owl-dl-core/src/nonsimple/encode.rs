@@ -509,38 +509,42 @@ impl<'a> Encoder<'a> {
     /// Whether rewriting `c` at `pol` would make an exact name `Z`, i.e. reach a `∀` or `∃`
     /// over a non-simple role at [`Pol::Both`]. Mirrors [`Self::rw`]'s polarity rules.
     fn needs_exact(&mut self, c: ConceptId, pol: Pol) -> bool {
-        if let Some(&b) = self.needs_memo.get(&(c, pol)) {
-            return b;
-        }
-        let b = match self.o.concepts.get(c).clone() {
-            ConceptExpr::Top
-            | ConceptExpr::Bot
-            | ConceptExpr::Atomic(_)
-            | ConceptExpr::Nominal(_)
-            | ConceptExpr::SelfRestriction(_) => false,
-            ConceptExpr::Not(d) => self.needs_exact(d, pol.flip()),
-            ConceptExpr::And(xs) | ConceptExpr::Or(xs) => {
-                xs.iter().any(|&x| self.needs_exact(x, pol))
+        crate::nesting::deep(|| {
+            if let Some(&b) = self.needs_memo.get(&(c, pol)) {
+                return b;
             }
-            ConceptExpr::Some(r, d) | ConceptExpr::Min(1, r, d) if self.ns(r) => {
-                // Read both ways it is a `Z`; otherwise the filler is rewritten at `pol`
-                // (positive) or `Neg` (a `Y`'s filler).
-                pol == Pol::Both || self.needs_exact(d, pol)
-            }
-            ConceptExpr::Some(_, d) => self.needs_exact(d, pol),
-            ConceptExpr::Min(n, _, d) => {
-                let q = if n >= 2 && pol == Pol::Neg {
-                    Pol::Both
-                } else {
-                    pol
-                };
-                self.needs_exact(d, q)
-            }
-            ConceptExpr::All(r, d) => (pol == Pol::Both && self.ns(r)) || self.needs_exact(d, pol),
-            ConceptExpr::Max(_, _, d) => self.needs_exact(d, Pol::Both),
-        };
-        self.needs_memo.insert((c, pol), b);
-        b
+            let b = match self.o.concepts.get(c).clone() {
+                ConceptExpr::Top
+                | ConceptExpr::Bot
+                | ConceptExpr::Atomic(_)
+                | ConceptExpr::Nominal(_)
+                | ConceptExpr::SelfRestriction(_) => false,
+                ConceptExpr::Not(d) => self.needs_exact(d, pol.flip()),
+                ConceptExpr::And(xs) | ConceptExpr::Or(xs) => {
+                    xs.iter().any(|&x| self.needs_exact(x, pol))
+                }
+                ConceptExpr::Some(r, d) | ConceptExpr::Min(1, r, d) if self.ns(r) => {
+                    // Read both ways it is a `Z`; otherwise the filler is rewritten at `pol`
+                    // (positive) or `Neg` (a `Y`'s filler).
+                    pol == Pol::Both || self.needs_exact(d, pol)
+                }
+                ConceptExpr::Some(_, d) => self.needs_exact(d, pol),
+                ConceptExpr::Min(n, _, d) => {
+                    let q = if n >= 2 && pol == Pol::Neg {
+                        Pol::Both
+                    } else {
+                        pol
+                    };
+                    self.needs_exact(d, q)
+                }
+                ConceptExpr::All(r, d) => {
+                    (pol == Pol::Both && self.ns(r)) || self.needs_exact(d, pol)
+                }
+                ConceptExpr::Max(_, _, d) => self.needs_exact(d, Pol::Both),
+            };
+            self.needs_memo.insert((c, pol), b);
+            b
+        })
     }
 
     /// `EquivalentClasses(cs)`. Members that need no `Z` stay one equivalence; each member that
@@ -817,95 +821,97 @@ impl<'a> Encoder<'a> {
 
     /// The rewritten form of `c` at polarity `pol` (memoised).
     fn rw(&mut self, c: ConceptId, pol: Pol) -> ConceptId {
-        if let Some(&r) = self.memo.get(&(c, pol)) {
-            return r;
-        }
-        let out = match self.o.concepts.get(c).clone() {
-            ConceptExpr::Top
-            | ConceptExpr::Bot
-            | ConceptExpr::Atomic(_)
-            | ConceptExpr::Nominal(_)
-            | ConceptExpr::SelfRestriction(_) => c,
-            ConceptExpr::Not(d) => {
-                let d2 = self.rw(d, pol.flip());
-                if d2 == d { c } else { self.o.concepts.not(d2) }
+        crate::nesting::deep(|| {
+            if let Some(&r) = self.memo.get(&(c, pol)) {
+                return r;
             }
-            ConceptExpr::And(xs) => {
-                let ys: Vec<ConceptId> = xs.iter().map(|&x| self.rw(x, pol)).collect();
-                if *ys == *xs {
-                    c
-                } else {
-                    self.o.concepts.and(ys)
+            let out = match self.o.concepts.get(c).clone() {
+                ConceptExpr::Top
+                | ConceptExpr::Bot
+                | ConceptExpr::Atomic(_)
+                | ConceptExpr::Nominal(_)
+                | ConceptExpr::SelfRestriction(_) => c,
+                ConceptExpr::Not(d) => {
+                    let d2 = self.rw(d, pol.flip());
+                    if d2 == d { c } else { self.o.concepts.not(d2) }
                 }
-            }
-            ConceptExpr::Or(xs) => {
-                let ys: Vec<ConceptId> = xs.iter().map(|&x| self.rw(x, pol)).collect();
-                if *ys == *xs {
-                    c
-                } else {
-                    self.o.concepts.or(ys)
-                }
-            }
-            ConceptExpr::Some(r, d) => self.some_like(c, r, d, pol, None),
-            ConceptExpr::Min(n, r, d) if n == 1 && self.ns(r) => {
-                self.some_like(c, r, d, pol, Some(1))
-            }
-            ConceptExpr::Min(n, r, d) => {
-                // `n ≥ 2` over a non-simple role is out of profile (no encoding then). A
-                // negative `≥ n` with `n ≥ 2` is `≤ n-1` in NNF, whose qualifier the choose
-                // rule reads both ways, as `Max` below (Fable's review of #679, F1).
-                let qpol = if n >= 2 && pol == Pol::Neg {
-                    Pol::Both
-                } else {
-                    pol
-                };
-                let d2 = self.rw(d, qpol);
-                if d2 == d {
-                    c
-                } else {
-                    self.o.concepts.min(n, r, d2)
-                }
-            }
-            ConceptExpr::All(r, d) => {
-                if self.ns(r) {
-                    match pol {
-                        Pol::Pos => {
-                            let d2 = self.rw(d, Pol::Pos);
-                            self.forall_states(self.comp(r), d2)
-                        }
-                        // Negative: `∃R.¬D` in NNF, a positive `∃`; nothing to encode.
-                        Pol::Neg => {
-                            let d2 = self.rw(d, Pol::Neg);
-                            if d2 == d {
-                                c
-                            } else {
-                                self.o.concepts.all(r, d2)
-                            }
-                        }
-                        Pol::Both => self.exact_all(c, r, d),
+                ConceptExpr::And(xs) => {
+                    let ys: Vec<ConceptId> = xs.iter().map(|&x| self.rw(x, pol)).collect();
+                    if *ys == *xs {
+                        c
+                    } else {
+                        self.o.concepts.and(ys)
                     }
-                } else {
-                    let d2 = self.rw(d, pol);
+                }
+                ConceptExpr::Or(xs) => {
+                    let ys: Vec<ConceptId> = xs.iter().map(|&x| self.rw(x, pol)).collect();
+                    if *ys == *xs {
+                        c
+                    } else {
+                        self.o.concepts.or(ys)
+                    }
+                }
+                ConceptExpr::Some(r, d) => self.some_like(c, r, d, pol, None),
+                ConceptExpr::Min(n, r, d) if n == 1 && self.ns(r) => {
+                    self.some_like(c, r, d, pol, Some(1))
+                }
+                ConceptExpr::Min(n, r, d) => {
+                    // `n ≥ 2` over a non-simple role is out of profile (no encoding then). A
+                    // negative `≥ n` with `n ≥ 2` is `≤ n-1` in NNF, whose qualifier the choose
+                    // rule reads both ways, as `Max` below (Fable's review of #679, F1).
+                    let qpol = if n >= 2 && pol == Pol::Neg {
+                        Pol::Both
+                    } else {
+                        pol
+                    };
+                    let d2 = self.rw(d, qpol);
                     if d2 == d {
                         c
                     } else {
-                        self.o.concepts.all(r, d2)
+                        self.o.concepts.min(n, r, d2)
                     }
                 }
-            }
-            ConceptExpr::Max(n, r, d) => {
-                // A `≤` qualifier is read both ways (the choose rule). `≤` over a
-                // non-simple role is out of profile.
-                let d2 = self.rw(d, Pol::Both);
-                if d2 == d {
-                    c
-                } else {
-                    self.o.concepts.max(n, r, d2)
+                ConceptExpr::All(r, d) => {
+                    if self.ns(r) {
+                        match pol {
+                            Pol::Pos => {
+                                let d2 = self.rw(d, Pol::Pos);
+                                self.forall_states(self.comp(r), d2)
+                            }
+                            // Negative: `∃R.¬D` in NNF, a positive `∃`; nothing to encode.
+                            Pol::Neg => {
+                                let d2 = self.rw(d, Pol::Neg);
+                                if d2 == d {
+                                    c
+                                } else {
+                                    self.o.concepts.all(r, d2)
+                                }
+                            }
+                            Pol::Both => self.exact_all(c, r, d),
+                        }
+                    } else {
+                        let d2 = self.rw(d, pol);
+                        if d2 == d {
+                            c
+                        } else {
+                            self.o.concepts.all(r, d2)
+                        }
+                    }
                 }
-            }
-        };
-        self.memo.insert((c, pol), out);
-        out
+                ConceptExpr::Max(n, r, d) => {
+                    // A `≤` qualifier is read both ways (the choose rule). `≤` over a
+                    // non-simple role is out of profile.
+                    let d2 = self.rw(d, Pol::Both);
+                    if d2 == d {
+                        c
+                    } else {
+                        self.o.concepts.max(n, r, d2)
+                    }
+                }
+            };
+            self.memo.insert((c, pol), out);
+            out
+        })
     }
 
     /// `∃R.D` or `≥1 R.D` (`min = Some(1)`).

@@ -121,6 +121,13 @@ fn parse_error(format: &str, e: &dyn std::fmt::Display) -> pyo3::PyErr {
 }
 
 fn parse_with_format_pm(src: &str, format: &str) -> PyResult<(SetOntology<RcStr>, PrefixMapping)> {
+    on_parse_stack(src, |(o, _)| o, || parse_with_format_pm_here(src, format))
+}
+
+fn parse_with_format_pm_here(
+    src: &str,
+    format: &str,
+) -> PyResult<(SetOntology<RcStr>, PrefixMapping)> {
     let mut reader = Cursor::new(src);
     let cfg = ParserConfiguration::default();
     let result = match format {
@@ -142,6 +149,39 @@ fn parse_with_format_pm(src: &str, format: &str) -> PyResult<(SetOntology<RcStr>
 }
 
 fn parse_with_format(src: &str, format: &str) -> PyResult<SetOntology<RcStr>> {
+    on_parse_stack(src, |o| o, || parse_with_format_here(src, format))
+}
+
+/// #699: run `parse` on a stack sized from the input (see
+/// `owl_dl_core::nesting::parse_stack_bytes`), since the horned-owl readers recurse once per
+/// nesting level and the calling thread's stack may be small (1 MiB on a Windows main
+/// thread). A `SetOntology` is not `Send`, so this grows the stack on the same thread
+/// instead of moving to another. A parsed ontology nested deeper than
+/// `owl_dl_core::nesting::max_nesting` is refused here with `ParseError`, and dropped on the
+/// grown stack, since dropping it recurses as deep as it is nested.
+fn on_parse_stack<T>(
+    src: &str,
+    onto: fn(&T) -> &SetOntology<RcStr>,
+    parse: impl FnOnce() -> PyResult<T>,
+) -> PyResult<T> {
+    use owl_dl_core::nesting;
+    let bytes = nesting::parse_stack_bytes(src.len() as u64);
+    nesting::with_stack(bytes, || {
+        let parsed = parse()?;
+        let (depth, limit) = (
+            nesting::nesting_depth(onto(&parsed)),
+            nesting::max_nesting(),
+        );
+        if depth > limit {
+            return Err(ParseError::new_err(
+                owl_dl_core::convert::ConversionError::TooDeep { depth, limit }.to_string(),
+            ));
+        }
+        Ok(parsed)
+    })
+}
+
+fn parse_with_format_here(src: &str, format: &str) -> PyResult<SetOntology<RcStr>> {
     let mut reader = Cursor::new(src);
     let cfg = ParserConfiguration::default();
     let result = match format {

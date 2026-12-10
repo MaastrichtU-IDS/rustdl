@@ -6423,7 +6423,7 @@ fn atomic_conjuncts(pool: &ConceptPool, c: ConceptId) -> Vec<ClassId> {
 }
 
 fn collect_atomic_conjuncts(pool: &ConceptPool, c: ConceptId, out: &mut Vec<ClassId>) {
-    match pool.get(c) {
+    owl_dl_core::nesting::deep(|| match pool.get(c) {
         ConceptExpr::Atomic(id) => out.push(*id),
         ConceptExpr::And(ops) => {
             for op in ops {
@@ -6431,7 +6431,7 @@ fn collect_atomic_conjuncts(pool: &ConceptPool, c: ConceptId, out: &mut Vec<Clas
             }
         }
         _ => {}
-    }
+    });
 }
 
 /// `effective_ranges[r]`, or an empty slice for a role with no range.
@@ -6512,7 +6512,7 @@ fn is_data_value_assertion(c: ConceptId, internal: &InternalOntology) -> bool {
 
 /// The individuals named by a nominal anywhere inside `c`.
 fn nominals_in(c: ConceptId, pool: &ConceptPool, out: &mut Vec<IndividualId>) {
-    match pool.get(c) {
+    owl_dl_core::nesting::deep(|| match pool.get(c) {
         ConceptExpr::Nominal(ind) => out.push(*ind),
         ConceptExpr::Not(x)
         | ConceptExpr::Some(_, x)
@@ -6528,7 +6528,7 @@ fn nominals_in(c: ConceptId, pool: &ConceptPool, out: &mut Vec<IndividualId>) {
         | ConceptExpr::Bot
         | ConceptExpr::Atomic(_)
         | ConceptExpr::SelfRestriction(_) => {}
-    }
+    });
 }
 
 /// The individuals named by a nominal inside `c` without passing through a disjunction.
@@ -6536,7 +6536,7 @@ fn nominals_in(c: ConceptId, pool: &ConceptPool, out: &mut Vec<IndividualId>) {
 /// the common-subsumer under-approximation, so its members' stand-ins never feed a trigger;
 /// counting them would let one enumeration of the `ABox` individuals name them all (#298).
 fn reachable_nominals_in(c: ConceptId, pool: &ConceptPool, out: &mut Vec<IndividualId>) {
-    match pool.get(c) {
+    owl_dl_core::nesting::deep(|| match pool.get(c) {
         ConceptExpr::Nominal(ind) => out.push(*ind),
         ConceptExpr::Not(x)
         | ConceptExpr::Some(_, x)
@@ -6553,7 +6553,7 @@ fn reachable_nominals_in(c: ConceptId, pool: &ConceptPool, out: &mut Vec<Individ
         | ConceptExpr::Bot
         | ConceptExpr::Atomic(_)
         | ConceptExpr::SelfRestriction(_) => {}
-    }
+    });
 }
 
 /// #298: the individuals named by a nominal `{a}` the saturator can reach, outside any
@@ -7181,18 +7181,18 @@ fn existential_body_alternatives(
 /// Role polarity is irrelevant here — an inverse role has no witness either — but
 /// the callers that use this result still guard their own inverse handling.
 fn concept_is_provably_bot(c: ConceptId, pool: &ConceptPool) -> bool {
-    match pool.get(c) {
+    owl_dl_core::nesting::deep(|| match pool.get(c) {
         ConceptExpr::Bot => true,
         ConceptExpr::Some(_, body) => concept_is_provably_bot(*body, pool),
         ConceptExpr::Min(n, _, body) => *n >= 1 && concept_is_provably_bot(*body, pool),
         ConceptExpr::And(operands) => operands.iter().any(|&op| concept_is_provably_bot(op, pool)),
         _ => false,
-    }
+    })
 }
 
 /// Does `c` contain a `≥n R.X` with `n ≥ 2` anywhere? See [`forall_filler_key`].
 fn forall_contains_counting_min(c: ConceptId, pool: &ConceptPool) -> bool {
-    match pool.get(c) {
+    owl_dl_core::nesting::deep(|| match pool.get(c) {
         ConceptExpr::Min(n, _, inner) => *n >= 2 || forall_contains_counting_min(*inner, pool),
         ConceptExpr::And(ops) | ConceptExpr::Or(ops) => {
             ops.iter().any(|&op| forall_contains_counting_min(op, pool))
@@ -7202,7 +7202,7 @@ fn forall_contains_counting_min(c: ConceptId, pool: &ConceptPool) -> bool {
         | ConceptExpr::Max(_, _, inner)
         | ConceptExpr::Not(inner) => forall_contains_counting_min(*inner, pool),
         _ => false,
-    }
+    })
 }
 
 /// `RUSTDL_SAT_FORALL_KEYS`: the opaque key class for `∀R.inner`. The monotonicity rule reads
@@ -7283,160 +7283,165 @@ fn atomic_or_tseitin_body_with_extras(
     outer_role: Option<RoleId>,
     pos: Pos,
 ) -> Option<ClassId> {
-    // `RUSTDL_EL_BOT_FILLER` (default ON, `=0` opts out): a filler that provably denotes `⊥`
-    // lowers to the opaque, seeded-unsat bot key instead of returning `None` and
-    // dropping the axiom. Checked FIRST so it also pre-empts the `And` / `Some` /
-    // `Min` arms below, which would otherwise build a marker or synthetic that
-    // does not carry the emptiness (a one-way `∃s.·` marker in particular is NOT
-    // equivalent to the existential, so `∃r.∃s.⊥` would still leak). See
-    // [`el_bot_filler_enabled`].
-    if el_bot_filler_enabled() && concept_is_provably_bot(body, pool) {
-        return Some(tseitin.introduce_bot_key(rules));
-    }
-    let body_atomics: Vec<ClassId> = match pool.get(body) {
-        ConceptExpr::Atomic(id) => vec![*id],
-        // Nominal `{a}` body (`∃R.{a}`, i.e. ObjectHasValue): use an
-        // opaque per-individual synthetic class as a structural
-        // stand-in so the EL fold of `C ≡ D ⊓ ∃R.{a}` matches the
-        // `X ⊑ ∃R.{a}` fact. Sound (1:1 individual identity); the
-        // singleton/cardinality semantics of `{a}` are deliberately
-        // not modeled (under-approximation — the tableau handles those).
-        ConceptExpr::Nominal(ind) => vec![tseitin.introduce_nominal(*ind)],
-        // #436: a ⊤ filler under an `outer_role` edge, in a FACT body: the edge's
-        // ⊤-witness (an `outer_role`-successor), so the `extras` fold below gives it
-        // `Range(outer_role)` and the #84 chain ranges like any other filler. A
-        // trigger never reaches here with ⊤: the `Some`/`Min` arms below (and the
-        // conjunction helper) lower a trigger's `∃R.⊤` to the ⊤-marker `T_R`. With
-        // no edge, ⊤ stays unlowered: its own arms (domain GCI, `⊤ ⊑ C`) handle it.
-        ConceptExpr::Top => match outer_role {
-            Some(r) => vec![tseitin.introduce_top_witness(r)],
-            None => return None,
-        },
-        ConceptExpr::And(operands) => atomic_classes_with_existential_markers(
-            operands,
-            pool,
-            rules,
-            tseitin,
-            effective_ranges,
-            chain_ranges,
-            outer_role,
-            pos,
-        )?,
-        // #436: `∃R.⊤` in a TRIGGER body means "has some `R`-successor",
-        // whatever the filler: the domain-driven ⊤-marker `T_R`.
-        ConceptExpr::Some(role, inner_body)
-            if pos == Pos::Trigger
-                && !role.is_inverse()
-                && matches!(pool.get(*inner_body), ConceptExpr::Top) =>
-        {
-            vec![tseitin.introduce_top_marker(role.role_id(), rules)]
+    owl_dl_core::nesting::deep(|| {
+        // `RUSTDL_EL_BOT_FILLER` (default ON, `=0` opts out): a filler that provably denotes `⊥`
+        // lowers to the opaque, seeded-unsat bot key instead of returning `None` and
+        // dropping the axiom. Checked FIRST so it also pre-empts the `And` / `Some` /
+        // `Min` arms below, which would otherwise build a marker or synthetic that
+        // does not carry the emptiness (a one-way `∃s.·` marker in particular is NOT
+        // equivalent to the existential, so `∃r.∃s.⊥` would still leak). See
+        // [`el_bot_filler_enabled`].
+        if el_bot_filler_enabled() && concept_is_provably_bot(body, pool) {
+            return Some(tseitin.introduce_bot_key(rules));
         }
-        ConceptExpr::Some(role, inner_body) if !role.is_inverse() => {
-            // Top-level nested existential as the outer body: `∃R.∃S.X`.
-            //
-            // The marker must be the EQUIVALENT (two-way) flavour, not the one-way
-            // one. This is an RHS *body* position: the witness of the outer R-edge
-            // genuinely satisfies `∃S.X`, so it genuinely has an S-edge to an X, and
-            // the fact `(marker, S, X)` is the definition restated. Without that
-            // self-fact the marker is an opaque atom whose only subsumer is itself,
-            // so nothing about `X` propagates through it and EL monotonicity is
-            // lost: `A ⊑ F` failed to yield `∃t.∃u.A ⊑ ∃t.∃u.F` (issue #80).
-            //
-            // The one-way `introduce_existential_marker` is for LHS-TRIGGER sites,
-            // where "X has an R-edge to a B" is the sufficient reading and the
-            // converse is not needed. The sibling
-            // `atomic_classes_with_existential_markers` — the same shape, but inside
-            // an `And` — has always used the equivalent flavour here.
-            let inner_id = atomic_or_tseitin_body_with_extras(
-                *inner_body,
-                &nested_extras(effective_ranges, chain_ranges, outer_role, role.role_id()),
+        let body_atomics: Vec<ClassId> = match pool.get(body) {
+            ConceptExpr::Atomic(id) => vec![*id],
+            // Nominal `{a}` body (`∃R.{a}`, i.e. ObjectHasValue): use an
+            // opaque per-individual synthetic class as a structural
+            // stand-in so the EL fold of `C ≡ D ⊓ ∃R.{a}` matches the
+            // `X ⊑ ∃R.{a}` fact. Sound (1:1 individual identity); the
+            // singleton/cardinality semantics of `{a}` are deliberately
+            // not modeled (under-approximation — the tableau handles those).
+            ConceptExpr::Nominal(ind) => vec![tseitin.introduce_nominal(*ind)],
+            // #436: a ⊤ filler under an `outer_role` edge, in a FACT body: the edge's
+            // ⊤-witness (an `outer_role`-successor), so the `extras` fold below gives it
+            // `Range(outer_role)` and the #84 chain ranges like any other filler. A
+            // trigger never reaches here with ⊤: the `Some`/`Min` arms below (and the
+            // conjunction helper) lower a trigger's `∃R.⊤` to the ⊤-marker `T_R`. With
+            // no edge, ⊤ stays unlowered: its own arms (domain GCI, `⊤ ⊑ C`) handle it.
+            ConceptExpr::Top => match outer_role {
+                Some(r) => vec![tseitin.introduce_top_witness(r)],
+                None => return None,
+            },
+            ConceptExpr::And(operands) => atomic_classes_with_existential_markers(
+                operands,
                 pool,
                 rules,
                 tseitin,
                 effective_ranges,
                 chain_ranges,
-                Some(role.role_id()),
+                outer_role,
                 pos,
-            )?;
-            let marker =
-                tseitin.introduce_equivalent_existential_marker(role.role_id(), inner_id, rules);
-            vec![marker]
+            )?,
+            // #436: `∃R.⊤` in a TRIGGER body means "has some `R`-successor",
+            // whatever the filler: the domain-driven ⊤-marker `T_R`.
+            ConceptExpr::Some(role, inner_body)
+                if pos == Pos::Trigger
+                    && !role.is_inverse()
+                    && matches!(pool.get(*inner_body), ConceptExpr::Top) =>
+            {
+                vec![tseitin.introduce_top_marker(role.role_id(), rules)]
+            }
+            ConceptExpr::Some(role, inner_body) if !role.is_inverse() => {
+                // Top-level nested existential as the outer body: `∃R.∃S.X`.
+                //
+                // The marker must be the EQUIVALENT (two-way) flavour, not the one-way
+                // one. This is an RHS *body* position: the witness of the outer R-edge
+                // genuinely satisfies `∃S.X`, so it genuinely has an S-edge to an X, and
+                // the fact `(marker, S, X)` is the definition restated. Without that
+                // self-fact the marker is an opaque atom whose only subsumer is itself,
+                // so nothing about `X` propagates through it and EL monotonicity is
+                // lost: `A ⊑ F` failed to yield `∃t.∃u.A ⊑ ∃t.∃u.F` (issue #80).
+                //
+                // The one-way `introduce_existential_marker` is for LHS-TRIGGER sites,
+                // where "X has an R-edge to a B" is the sufficient reading and the
+                // converse is not needed. The sibling
+                // `atomic_classes_with_existential_markers` — the same shape, but inside
+                // an `And` — has always used the equivalent flavour here.
+                let inner_id = atomic_or_tseitin_body_with_extras(
+                    *inner_body,
+                    &nested_extras(effective_ranges, chain_ranges, outer_role, role.role_id()),
+                    pool,
+                    rules,
+                    tseitin,
+                    effective_ranges,
+                    chain_ranges,
+                    Some(role.role_id()),
+                    pos,
+                )?;
+                let marker = tseitin.introduce_equivalent_existential_marker(
+                    role.role_id(),
+                    inner_id,
+                    rules,
+                );
+                vec![marker]
+            }
+            ConceptExpr::Min(n, role, inner_body)
+                if min_top_key_applies(*n, *role, *inner_body, pool) =>
+            {
+                let witness = tseitin.introduce_top_witness(role.role_id());
+                vec![tseitin.introduce_min_key(*n, role.role_id(), witness, rules)]
+            }
+            ConceptExpr::Min(n, role, inner_body) if *n >= 1 && !role.is_inverse() => {
+                // `≥n R.X` as a nested body — sound underapproximation to ∃R.X (same
+                // lowering as `atomic_existential_rhs`).
+                //
+                // Same bug, same fix as the `Some` arm immediately above: this is an
+                // RHS body position, so the marker must be the EQUIVALENT (two-way)
+                // flavour, not the one-way one — otherwise `X` doesn't propagate
+                // through the marker and EL monotonicity is lost for a `≥n` nested
+                // body exactly as it was for `∃` (issue #80). The sibling
+                // `atomic_classes_with_existential_markers`'s own `Min` arm already
+                // uses the equivalent flavour here.
+                let inner_id = atomic_or_tseitin_body_with_extras(
+                    *inner_body,
+                    &nested_extras(effective_ranges, chain_ranges, outer_role, role.role_id()),
+                    pool,
+                    rules,
+                    tseitin,
+                    effective_ranges,
+                    chain_ranges,
+                    Some(role.role_id()),
+                    pos,
+                )?;
+                let marker = if *n >= 2 {
+                    tseitin.introduce_min_key(*n, role.role_id(), inner_id, rules)
+                } else {
+                    tseitin.introduce_equivalent_existential_marker(role.role_id(), inner_id, rules)
+                };
+                vec![marker]
+            }
+            ConceptExpr::Some(role, inner_body)
+                if role.is_inverse() && sat_nominal_inverse_exists_enabled() =>
+            {
+                // Matched by key identity against the told `∃S⁻.E` fact, so the body is
+                // lowered the same way at both: `Fact`.
+                let inner_id = atomic_or_tseitin_body_with_extras(
+                    *inner_body,
+                    &[],
+                    pool,
+                    rules,
+                    tseitin,
+                    effective_ranges,
+                    chain_ranges,
+                    None,
+                    Pos::Fact,
+                )?;
+                vec![tseitin.introduce_inverse_exists_key(role.role_id(), inner_id)]
+            }
+            ConceptExpr::All(role, inner) if sat_forall_keys_enabled() && !role.is_inverse() => {
+                vec![forall_filler_key(
+                    role.role_id(),
+                    *inner,
+                    pool,
+                    rules,
+                    tseitin,
+                    effective_ranges,
+                    chain_ranges,
+                )?]
+            }
+            _ => return None,
+        };
+        if extras.is_empty() && body_atomics.len() == 1 {
+            return Some(body_atomics[0]);
         }
-        ConceptExpr::Min(n, role, inner_body)
-            if min_top_key_applies(*n, *role, *inner_body, pool) =>
-        {
-            let witness = tseitin.introduce_top_witness(role.role_id());
-            vec![tseitin.introduce_min_key(*n, role.role_id(), witness, rules)]
-        }
-        ConceptExpr::Min(n, role, inner_body) if *n >= 1 && !role.is_inverse() => {
-            // `≥n R.X` as a nested body — sound underapproximation to ∃R.X (same
-            // lowering as `atomic_existential_rhs`).
-            //
-            // Same bug, same fix as the `Some` arm immediately above: this is an
-            // RHS body position, so the marker must be the EQUIVALENT (two-way)
-            // flavour, not the one-way one — otherwise `X` doesn't propagate
-            // through the marker and EL monotonicity is lost for a `≥n` nested
-            // body exactly as it was for `∃` (issue #80). The sibling
-            // `atomic_classes_with_existential_markers`'s own `Min` arm already
-            // uses the equivalent flavour here.
-            let inner_id = atomic_or_tseitin_body_with_extras(
-                *inner_body,
-                &nested_extras(effective_ranges, chain_ranges, outer_role, role.role_id()),
-                pool,
-                rules,
-                tseitin,
-                effective_ranges,
-                chain_ranges,
-                Some(role.role_id()),
-                pos,
-            )?;
-            let marker = if *n >= 2 {
-                tseitin.introduce_min_key(*n, role.role_id(), inner_id, rules)
-            } else {
-                tseitin.introduce_equivalent_existential_marker(role.role_id(), inner_id, rules)
-            };
-            vec![marker]
-        }
-        ConceptExpr::Some(role, inner_body)
-            if role.is_inverse() && sat_nominal_inverse_exists_enabled() =>
-        {
-            // Matched by key identity against the told `∃S⁻.E` fact, so the body is
-            // lowered the same way at both: `Fact`.
-            let inner_id = atomic_or_tseitin_body_with_extras(
-                *inner_body,
-                &[],
-                pool,
-                rules,
-                tseitin,
-                effective_ranges,
-                chain_ranges,
-                None,
-                Pos::Fact,
-            )?;
-            vec![tseitin.introduce_inverse_exists_key(role.role_id(), inner_id)]
-        }
-        ConceptExpr::All(role, inner) if sat_forall_keys_enabled() && !role.is_inverse() => {
-            vec![forall_filler_key(
-                role.role_id(),
-                *inner,
-                pool,
-                rules,
-                tseitin,
-                effective_ranges,
-                chain_ranges,
-            )?]
-        }
-        _ => return None,
-    };
-    if extras.is_empty() && body_atomics.len() == 1 {
-        return Some(body_atomics[0]);
-    }
-    let mut combined: Vec<ClassId> = body_atomics;
-    combined.extend_from_slice(extras);
-    // `TseitinAllocator::introduce` sort+dedups; identical bodies map
-    // to the same synthetic, so two existentials A ⊑ ∃R.B and
-    // A' ⊑ ∃R.B with the same Range(R) share one synthetic F.
-    Some(tseitin.introduce(combined, rules))
+        let mut combined: Vec<ClassId> = body_atomics;
+        combined.extend_from_slice(extras);
+        // `TseitinAllocator::introduce` sort+dedups; identical bodies map
+        // to the same synthetic, so two existentials A ⊑ ∃R.B and
+        // A' ⊑ ∃R.B with the same Range(R) share one synthetic F.
+        Some(tseitin.introduce(combined, rules))
+    })
 }
 
 /// Like `atomic_classes`, but also accepts `∃R.body` and `≥n R.body`

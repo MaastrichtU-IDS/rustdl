@@ -906,6 +906,7 @@ dependencies = [
  "horned-owl",
  "proptest",
  "smallvec",
+ "stacker",
  "thiserror 2.0.20",
  "tracing",
 ]

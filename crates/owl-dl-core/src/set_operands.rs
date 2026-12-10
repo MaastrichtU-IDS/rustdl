@@ -224,68 +224,70 @@ fn dedup<'a, T: Clone + Eq + Hash>(
 #[must_use]
 #[allow(clippy::many_single_char_names)] // paired pattern bindings: p/q, x/y, n/m
 pub fn ce_eq<A: ForIRI>(a: &CE<A>, b: &CE<A>) -> bool {
-    match (a, b) {
-        (CE::ObjectIntersectionOf(xs), CE::ObjectIntersectionOf(ys))
-        | (CE::ObjectUnionOf(xs), CE::ObjectUnionOf(ys)) => same_set(xs, ys, ce_eq),
-        (CE::ObjectOneOf(xs), CE::ObjectOneOf(ys)) => same_set(xs, ys, PartialEq::eq),
-        (CE::ObjectComplementOf(x), CE::ObjectComplementOf(y)) => ce_eq(x, y),
-        (
-            CE::ObjectSomeValuesFrom { ope: p, bce: x },
-            CE::ObjectSomeValuesFrom { ope: q, bce: y },
-        )
-        | (
-            CE::ObjectAllValuesFrom { ope: p, bce: x },
-            CE::ObjectAllValuesFrom { ope: q, bce: y },
-        ) => p == q && ce_eq(x, y),
-        (
-            CE::ObjectMinCardinality { n, ope: p, bce: x },
-            CE::ObjectMinCardinality {
-                n: m,
-                ope: q,
-                bce: y,
-            },
-        )
-        | (
-            CE::ObjectMaxCardinality { n, ope: p, bce: x },
-            CE::ObjectMaxCardinality {
-                n: m,
-                ope: q,
-                bce: y,
-            },
-        )
-        | (
-            CE::ObjectExactCardinality { n, ope: p, bce: x },
-            CE::ObjectExactCardinality {
-                n: m,
-                ope: q,
-                bce: y,
-            },
-        ) => n == m && p == q && ce_eq(x, y),
-        (CE::DataSomeValuesFrom { dp: p, dr: x }, CE::DataSomeValuesFrom { dp: q, dr: y })
-        | (CE::DataAllValuesFrom { dp: p, dr: x }, CE::DataAllValuesFrom { dp: q, dr: y }) => {
-            p == q && dr_eq(x, y)
+    crate::nesting::deep(|| {
+        match (a, b) {
+            (CE::ObjectIntersectionOf(xs), CE::ObjectIntersectionOf(ys))
+            | (CE::ObjectUnionOf(xs), CE::ObjectUnionOf(ys)) => same_set(xs, ys, ce_eq),
+            (CE::ObjectOneOf(xs), CE::ObjectOneOf(ys)) => same_set(xs, ys, PartialEq::eq),
+            (CE::ObjectComplementOf(x), CE::ObjectComplementOf(y)) => ce_eq(x, y),
+            (
+                CE::ObjectSomeValuesFrom { ope: p, bce: x },
+                CE::ObjectSomeValuesFrom { ope: q, bce: y },
+            )
+            | (
+                CE::ObjectAllValuesFrom { ope: p, bce: x },
+                CE::ObjectAllValuesFrom { ope: q, bce: y },
+            ) => p == q && ce_eq(x, y),
+            (
+                CE::ObjectMinCardinality { n, ope: p, bce: x },
+                CE::ObjectMinCardinality {
+                    n: m,
+                    ope: q,
+                    bce: y,
+                },
+            )
+            | (
+                CE::ObjectMaxCardinality { n, ope: p, bce: x },
+                CE::ObjectMaxCardinality {
+                    n: m,
+                    ope: q,
+                    bce: y,
+                },
+            )
+            | (
+                CE::ObjectExactCardinality { n, ope: p, bce: x },
+                CE::ObjectExactCardinality {
+                    n: m,
+                    ope: q,
+                    bce: y,
+                },
+            ) => n == m && p == q && ce_eq(x, y),
+            (CE::DataSomeValuesFrom { dp: p, dr: x }, CE::DataSomeValuesFrom { dp: q, dr: y })
+            | (CE::DataAllValuesFrom { dp: p, dr: x }, CE::DataAllValuesFrom { dp: q, dr: y }) => {
+                p == q && dr_eq(x, y)
+            }
+            (
+                CE::DataMinCardinality { n, dp: p, dr: x },
+                CE::DataMinCardinality { n: m, dp: q, dr: y },
+            )
+            | (
+                CE::DataMaxCardinality { n, dp: p, dr: x },
+                CE::DataMaxCardinality { n: m, dp: q, dr: y },
+            )
+            | (
+                CE::DataExactCardinality { n, dp: p, dr: x },
+                CE::DataExactCardinality { n: m, dp: q, dr: y },
+            ) => n == m && p == q && dr_eq(x, y),
+            // Every other pair: plain equality (a different discriminant is unequal at once).
+            _ => a == b,
         }
-        (
-            CE::DataMinCardinality { n, dp: p, dr: x },
-            CE::DataMinCardinality { n: m, dp: q, dr: y },
-        )
-        | (
-            CE::DataMaxCardinality { n, dp: p, dr: x },
-            CE::DataMaxCardinality { n: m, dp: q, dr: y },
-        )
-        | (
-            CE::DataExactCardinality { n, dp: p, dr: x },
-            CE::DataExactCardinality { n: m, dp: q, dr: y },
-        ) => n == m && p == q && dr_eq(x, y),
-        // Every other pair: plain equality (a different discriminant is unequal at once).
-        _ => a == b,
-    }
+    })
 }
 
 /// [`ce_eq`] for data ranges.
 #[must_use]
 pub fn dr_eq<A: ForIRI>(a: &DR<A>, b: &DR<A>) -> bool {
-    match (a, b) {
+    crate::nesting::deep(|| match (a, b) {
         (DR::DataIntersectionOf(xs), DR::DataIntersectionOf(ys))
         | (DR::DataUnionOf(xs), DR::DataUnionOf(ys)) => same_set(xs, ys, dr_eq),
         (DR::DataOneOf(xs), DR::DataOneOf(ys)) => same_set(xs, ys, PartialEq::eq),
@@ -294,7 +296,7 @@ pub fn dr_eq<A: ForIRI>(a: &DR<A>, b: &DR<A>) -> bool {
             s == t && same_set(xs, ys, PartialEq::eq)
         }
         _ => a == b,
-    }
+    })
 }
 
 /// Whether every element of each list equals some element of the other.
@@ -313,7 +315,7 @@ fn ce_key<A: ForIRI>(c: &CE<A>) -> Cow<'_, CE<A>> {
 }
 
 fn ce_has_set<A: ForIRI>(c: &CE<A>) -> bool {
-    match c {
+    crate::nesting::deep(|| match c {
         CE::ObjectIntersectionOf(_) | CE::ObjectUnionOf(_) | CE::ObjectOneOf(_) => true,
         CE::ObjectComplementOf(x)
         | CE::ObjectSomeValuesFrom { bce: x, .. }
@@ -327,18 +329,18 @@ fn ce_has_set<A: ForIRI>(c: &CE<A>) -> bool {
         | CE::DataMaxCardinality { dr, .. }
         | CE::DataExactCardinality { dr, .. } => dr_has_set(dr),
         _ => false,
-    }
+    })
 }
 
 fn dr_has_set<A: ForIRI>(d: &DR<A>) -> bool {
-    match d {
+    crate::nesting::deep(|| match d {
         DR::DataIntersectionOf(_)
         | DR::DataUnionOf(_)
         | DR::DataOneOf(_)
         | DR::DatatypeRestriction(..) => true,
         DR::DataComplementOf(x) => dr_has_set(x),
         DR::Datatype(_) => false,
-    }
+    })
 }
 
 fn sorted_set<T: Ord>(mut v: Vec<T>) -> Vec<T> {
@@ -350,68 +352,72 @@ fn sorted_set<T: Ord>(mut v: Vec<T>) -> Vec<T> {
 /// The canonical form: every nested set-valued operand list sorted and deduplicated.
 #[must_use]
 pub fn ce_canon<A: ForIRI>(c: &CE<A>) -> CE<A> {
-    let b = |x: &CE<A>| Box::new(ce_canon(x));
-    match c {
-        CE::ObjectIntersectionOf(xs) => {
-            CE::ObjectIntersectionOf(sorted_set(xs.iter().map(ce_canon).collect()))
+    crate::nesting::deep(|| {
+        let b = |x: &CE<A>| Box::new(ce_canon(x));
+        match c {
+            CE::ObjectIntersectionOf(xs) => {
+                CE::ObjectIntersectionOf(sorted_set(xs.iter().map(ce_canon).collect()))
+            }
+            CE::ObjectUnionOf(xs) => {
+                CE::ObjectUnionOf(sorted_set(xs.iter().map(ce_canon).collect()))
+            }
+            CE::ObjectOneOf(xs) => CE::ObjectOneOf(sorted_set(xs.clone())),
+            CE::ObjectComplementOf(x) => CE::ObjectComplementOf(b(x)),
+            CE::ObjectSomeValuesFrom { ope, bce } => CE::ObjectSomeValuesFrom {
+                ope: ope.clone(),
+                bce: b(bce),
+            },
+            CE::ObjectAllValuesFrom { ope, bce } => CE::ObjectAllValuesFrom {
+                ope: ope.clone(),
+                bce: b(bce),
+            },
+            CE::ObjectMinCardinality { n, ope, bce } => CE::ObjectMinCardinality {
+                n: *n,
+                ope: ope.clone(),
+                bce: b(bce),
+            },
+            CE::ObjectMaxCardinality { n, ope, bce } => CE::ObjectMaxCardinality {
+                n: *n,
+                ope: ope.clone(),
+                bce: b(bce),
+            },
+            CE::ObjectExactCardinality { n, ope, bce } => CE::ObjectExactCardinality {
+                n: *n,
+                ope: ope.clone(),
+                bce: b(bce),
+            },
+            CE::DataSomeValuesFrom { dp, dr } => CE::DataSomeValuesFrom {
+                dp: dp.clone(),
+                dr: dr_canon(dr),
+            },
+            CE::DataAllValuesFrom { dp, dr } => CE::DataAllValuesFrom {
+                dp: dp.clone(),
+                dr: dr_canon(dr),
+            },
+            CE::DataMinCardinality { n, dp, dr } => CE::DataMinCardinality {
+                n: *n,
+                dp: dp.clone(),
+                dr: dr_canon(dr),
+            },
+            CE::DataMaxCardinality { n, dp, dr } => CE::DataMaxCardinality {
+                n: *n,
+                dp: dp.clone(),
+                dr: dr_canon(dr),
+            },
+            CE::DataExactCardinality { n, dp, dr } => CE::DataExactCardinality {
+                n: *n,
+                dp: dp.clone(),
+                dr: dr_canon(dr),
+            },
+            other => other.clone(),
         }
-        CE::ObjectUnionOf(xs) => CE::ObjectUnionOf(sorted_set(xs.iter().map(ce_canon).collect())),
-        CE::ObjectOneOf(xs) => CE::ObjectOneOf(sorted_set(xs.clone())),
-        CE::ObjectComplementOf(x) => CE::ObjectComplementOf(b(x)),
-        CE::ObjectSomeValuesFrom { ope, bce } => CE::ObjectSomeValuesFrom {
-            ope: ope.clone(),
-            bce: b(bce),
-        },
-        CE::ObjectAllValuesFrom { ope, bce } => CE::ObjectAllValuesFrom {
-            ope: ope.clone(),
-            bce: b(bce),
-        },
-        CE::ObjectMinCardinality { n, ope, bce } => CE::ObjectMinCardinality {
-            n: *n,
-            ope: ope.clone(),
-            bce: b(bce),
-        },
-        CE::ObjectMaxCardinality { n, ope, bce } => CE::ObjectMaxCardinality {
-            n: *n,
-            ope: ope.clone(),
-            bce: b(bce),
-        },
-        CE::ObjectExactCardinality { n, ope, bce } => CE::ObjectExactCardinality {
-            n: *n,
-            ope: ope.clone(),
-            bce: b(bce),
-        },
-        CE::DataSomeValuesFrom { dp, dr } => CE::DataSomeValuesFrom {
-            dp: dp.clone(),
-            dr: dr_canon(dr),
-        },
-        CE::DataAllValuesFrom { dp, dr } => CE::DataAllValuesFrom {
-            dp: dp.clone(),
-            dr: dr_canon(dr),
-        },
-        CE::DataMinCardinality { n, dp, dr } => CE::DataMinCardinality {
-            n: *n,
-            dp: dp.clone(),
-            dr: dr_canon(dr),
-        },
-        CE::DataMaxCardinality { n, dp, dr } => CE::DataMaxCardinality {
-            n: *n,
-            dp: dp.clone(),
-            dr: dr_canon(dr),
-        },
-        CE::DataExactCardinality { n, dp, dr } => CE::DataExactCardinality {
-            n: *n,
-            dp: dp.clone(),
-            dr: dr_canon(dr),
-        },
-        other => other.clone(),
-    }
+    })
 }
 
 /// [`ce_canon`] for data ranges.
 #[must_use]
 pub fn dr_canon<A: ForIRI>(d: &DR<A>) -> DR<A> {
-    match d {
+    crate::nesting::deep(|| match d {
         DR::DataIntersectionOf(xs) => {
             DR::DataIntersectionOf(sorted_set(xs.iter().map(dr_canon).collect()))
         }
@@ -422,7 +428,7 @@ pub fn dr_canon<A: ForIRI>(d: &DR<A>) -> DR<A> {
             DR::DatatypeRestriction(dt.clone(), sorted_set(fs.clone()))
         }
         DR::Datatype(dt) => DR::Datatype(dt.clone()),
-    }
+    })
 }
 
 #[cfg(test)]

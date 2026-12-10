@@ -26,11 +26,12 @@ So #697 turned a timeout into a parse error, and no answer was lost.
 ## What to do
 
 Convert the file to OWL/XML or RDF/XML (e.g. `robot convert --input f.ofn --format owx
---output f.owx`). Their readers have no nesting limit. rustdl's own conversion then bounds
-the depth: about 4,000 levels on an 8 MiB stack (the CLI's main thread on Linux), and fewer
-on smaller stacks. Deeper input aborts with a stack overflow until #699 is fixed.
+--output f.owx`). Their readers have no nesting limit. rustdl's own limit then applies
+(#699): up to 5,000 levels by default (`RUSTDL_MAX_NESTING` changes it) on any stack, and a
+clean error beyond it (`a class expression is nested N levels deep, more than the limit of
+5000`), in the CLI, the library and Python alike.
 
 ## Not done
 
-A configurable limit needs a horned-owl change (a draft is kept for after #699); a fork of
+A configurable limit needs a horned-owl change (a draft is kept, not posted); a fork of
 horned-owl is not an option, since `[patch]` does not reach the published crates.

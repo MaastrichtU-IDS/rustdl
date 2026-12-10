@@ -225,22 +225,24 @@ pub fn diagnose<A: ForIRI>(onto: &SetOntology<A>) -> Result<Diagnosis, ReasonErr
 /// `⊥`. Omitting such an edge only ever over-reports roots (safe); including a
 /// spurious one would hide a root (the dangerous failure we avoid).
 fn unsat_forcing_classes<A: ForIRI>(ce: &ClassExpression<A>, out: &mut BTreeSet<String>) {
-    use ClassExpression as CE;
-    match ce {
-        CE::Class(c) => {
-            out.insert(c.0.as_ref().to_string());
-        }
-        CE::ObjectIntersectionOf(cs) => {
-            for c in cs {
-                unsat_forcing_classes(c, out);
+    owl_dl_core::nesting::deep(|| {
+        use ClassExpression as CE;
+        match ce {
+            CE::Class(c) => {
+                out.insert(c.0.as_ref().to_string());
             }
+            CE::ObjectIntersectionOf(cs) => {
+                for c in cs {
+                    unsat_forcing_classes(c, out);
+                }
+            }
+            CE::ObjectSomeValuesFrom { bce, .. } => {
+                unsat_forcing_classes(bce, out);
+            }
+            // All other constructors are not unsat-forcing — stop.
+            _ => {}
         }
-        CE::ObjectSomeValuesFrom { bce, .. } => {
-            unsat_forcing_classes(bce, out);
-        }
-        // All other constructors are not unsat-forcing — stop.
-        _ => {}
-    }
+    });
 }
 
 /// Build the dependency graph over the unsatisfiable set `unsat`.

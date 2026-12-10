@@ -42,7 +42,7 @@ pub fn concept_to_class_expression(
     ontology: &InternalOntology,
     build: &Build<RcStr>,
 ) -> ClassExpression<RcStr> {
-    match ontology.concepts.get(cid) {
+    crate::nesting::deep(|| match ontology.concepts.get(cid) {
         ConceptExpr::Top => ClassExpression::ObjectIntersectionOf(vec![]),
         ConceptExpr::Bot => ClassExpression::ObjectUnionOf(vec![]),
         ConceptExpr::Atomic(class_id) => {
@@ -85,7 +85,7 @@ pub fn concept_to_class_expression(
             ope: role_to_ope(*role, &ontology.vocabulary, build),
             bce: Box::new(concept_to_class_expression(*inner, ontology, build)),
         },
-    }
+    })
 }
 
 /// Reverse a [`Role`] into an [`ObjectPropertyExpression`], keeping its polarity:

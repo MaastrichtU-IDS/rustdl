@@ -2287,7 +2287,7 @@ fn scan_subclass_axiom<A: ForIRI>(
 /// (only — disjunctive/negated containers don't propagate bounds
 /// soundly).
 fn scan_class_for_bounds<A: ForIRI>(class_iri: &str, ce: &ClassExpression<A>, f: &mut Facts) {
-    match ce {
+    crate::nesting::deep(|| match ce {
         ClassExpression::DataMinCardinality { n, dp, dr } => {
             let key = (class_iri.to_string(), dpe_iri(dp));
             push_bound(
@@ -2343,7 +2343,7 @@ fn scan_class_for_bounds<A: ForIRI>(class_iri: &str, ce: &ClassExpression<A>, f:
             }
         }
         _ => {}
-    }
+    });
 }
 
 /// Recognize `DataSomeValuesFrom(dp, _)` (range opaque) and record
@@ -2352,7 +2352,7 @@ fn scan_class_for_bounds<A: ForIRI>(class_iri: &str, ce: &ClassExpression<A>, f:
 /// ranges from `DataSomeValuesFrom(dp, DatatypeRestriction(xsd:integer, ...))`
 /// into `f.class_int_ranges`.
 fn scan_class_for_existentials<A: ForIRI>(class_iri: &str, ce: &ClassExpression<A>, f: &mut Facts) {
-    match ce {
+    crate::nesting::deep(|| match ce {
         ClassExpression::DataSomeValuesFrom { dp, dr } => {
             f.class_some.insert((class_iri.to_string(), dpe_iri(dp)));
             if let Some(range) = parse_integer_range(dr) {
@@ -2377,7 +2377,7 @@ fn scan_class_for_existentials<A: ForIRI>(class_iri: &str, ce: &ClassExpression<
             }
         }
         _ => {}
-    }
+    });
 }
 
 /// Phase D5 (Tier C): parse an `xsd:integer` `DatatypeRestriction`
@@ -2573,19 +2573,21 @@ fn parse_integer_facets<A: ForIRI>(facets: &[FacetRestriction<A>]) -> Option<Int
 /// `∀∃` lift. Pinned by `an_all_enumeration_union_still_lands_in_the_enumeration_bucket`.
 pub(crate) fn parse_integer_interval_set<A: ForIRI>(dr: &DataRange<A>) -> Option<IntSet> {
     fn collect<A: ForIRI>(dr: &DataRange<A>, out: &mut Vec<IntegerRange>) -> bool {
-        // Nested unions flatten; `⊔` is associative.
-        if let DataRange::DataUnionOf(ms) = dr {
-            return !ms.is_empty() && ms.iter().all(|m| collect(m, out));
-        }
-        if let Some(r) = parse_integer_range(dr) {
-            out.push(r);
-            return true;
-        }
-        if let Some(vs) = parse_integer_oneof(dr) {
-            out.extend(vs.into_iter().map(IntegerRange::point));
-            return true;
-        }
-        false
+        crate::nesting::deep(|| {
+            // Nested unions flatten; `⊔` is associative.
+            if let DataRange::DataUnionOf(ms) = dr {
+                return !ms.is_empty() && ms.iter().all(|m| collect(m, out));
+            }
+            if let Some(r) = parse_integer_range(dr) {
+                out.push(r);
+                return true;
+            }
+            if let Some(vs) = parse_integer_oneof(dr) {
+                out.extend(vs.into_iter().map(IntegerRange::point));
+                return true;
+            }
+            false
+        })
     }
     let DataRange::DataUnionOf(members) = dr else {
         return None;

@@ -136,7 +136,7 @@ fn is_single_value<A: ForIRI>(dr: &DataRange<A>) -> bool {
 }
 
 fn walk<A: ForIRI>(ce: &CE<A>, f: &mut CeFacts) {
-    match ce {
+    owl_dl_core::nesting::deep(|| match ce {
         CE::Class(c) => {
             if c.0.as_ref() == NOTHING {
                 f.nothing = true;
@@ -215,7 +215,7 @@ fn walk<A: ForIRI>(ce: &CE<A>, f: &mut CeFacts) {
             f.data_constrained.insert(dp.0.as_ref().to_string());
             f.data_bounded.insert(dp.0.as_ref().to_string());
         }
-    }
+    });
 }
 
 /// A singleton nominal at the top level of `ce` (or of an intersection), which

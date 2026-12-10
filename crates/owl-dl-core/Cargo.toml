@@ -15,6 +15,7 @@ categories.workspace = true
 horned-owl.workspace = true
 hashbrown.workspace = true
 smallvec.workspace = true
+stacker.workspace = true
 bitvec.workspace = true
 bumpalo.workspace = true
 thiserror.workspace = true

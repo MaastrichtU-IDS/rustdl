@@ -573,31 +573,33 @@ fn emit_pairwise_disjoint(ids: &[ConceptId], pool: &mut ConceptPool, tbox: &mut 
 
 /// Encode `sub ⊑ sup` as `⊤ ⊑ nnf(¬sub) ⊔ sup` and try to extract a trigger.
 fn absorb_sub_sup(sub: ConceptId, sup: ConceptId, pool: &mut ConceptPool, tbox: &mut AbsorbedTBox) {
-    // Distribute a union on the LHS: `(D₁ ⊔ … ⊔ Dₙ) ⊑ sup ≡ ⋀ᵢ Dᵢ ⊑ sup`
-    // (a logical equivalence, sound). Without this, the GCI internalizes to
-    // `⊤ ⊑ (¬D₁ ⊓ … ⊓ ¬Dₙ) ⊔ sup`, whose top-level Or has no `Not(Atomic)`
-    // disjunct, so `absorb_gci` files it as a residual Or-GCI — and the
-    // saturator's forward closure never derives `Dᵢ ⊑ sup`, a classify miss
-    // (found on ore_ont_3914-class ontologies with `(A⊔B)⊑C` axioms and via
-    // the sufficient direction of `X ≡ (A⊔B)`-style equivalences). Recursion
-    // terminates because `pool.or` flattens nested unions, so each `Dᵢ` here
-    // is itself not an `Or`.
-    // Own the disjuncts before the recursive `&mut pool` calls (the `to_vec`
-    // releases the immutable borrow from `pool.get`).
-    let union_args: Option<Vec<ConceptId>> = match pool.get(sub) {
-        ConceptExpr::Or(args) => Some(args.to_vec()),
-        _ => None,
-    };
-    if let Some(args) = union_args {
-        for arg in args {
-            absorb_sub_sup(arg, sup, pool, tbox);
+    crate::nesting::deep(|| {
+        // Distribute a union on the LHS: `(D₁ ⊔ … ⊔ Dₙ) ⊑ sup ≡ ⋀ᵢ Dᵢ ⊑ sup`
+        // (a logical equivalence, sound). Without this, the GCI internalizes to
+        // `⊤ ⊑ (¬D₁ ⊓ … ⊓ ¬Dₙ) ⊔ sup`, whose top-level Or has no `Not(Atomic)`
+        // disjunct, so `absorb_gci` files it as a residual Or-GCI — and the
+        // saturator's forward closure never derives `Dᵢ ⊑ sup`, a classify miss
+        // (found on ore_ont_3914-class ontologies with `(A⊔B)⊑C` axioms and via
+        // the sufficient direction of `X ≡ (A⊔B)`-style equivalences). Recursion
+        // terminates because `pool.or` flattens nested unions, so each `Dᵢ` here
+        // is itself not an `Or`.
+        // Own the disjuncts before the recursive `&mut pool` calls (the `to_vec`
+        // releases the immutable borrow from `pool.get`).
+        let union_args: Option<Vec<ConceptId>> = match pool.get(sub) {
+            ConceptExpr::Or(args) => Some(args.to_vec()),
+            _ => None,
+        };
+        if let Some(args) = union_args {
+            for arg in args {
+                absorb_sub_sup(arg, sup, pool, tbox);
+            }
+            return;
         }
-        return;
-    }
-    let neg_sub = pool.not(sub);
-    let neg_sub_nnf = to_nnf(neg_sub, pool);
-    let disjunction = pool.or([neg_sub_nnf, sup]);
-    absorb_gci(disjunction, pool, tbox);
+        let neg_sub = pool.not(sub);
+        let neg_sub_nnf = to_nnf(neg_sub, pool);
+        let disjunction = pool.or([neg_sub_nnf, sup]);
+        absorb_gci(disjunction, pool, tbox);
+    });
 }
 
 /// Process a `⊤ ⊑ φ` GCI: extract a `Not(Atomic)` or `Not(Nominal)`

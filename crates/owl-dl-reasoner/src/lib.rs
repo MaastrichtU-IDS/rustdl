@@ -523,7 +523,7 @@ pub fn materialize_existential_successors_reporting<A: horned_owl::model::ForIRI
 
     // Collect told (R, C) from a superclass expression (top-level + conjuncts).
     fn collect_exists<A: ForIRI>(sup: &CE<A>, out: &mut BTreeSet<(String, String)>) {
-        match sup {
+        owl_dl_core::nesting::deep(|| match sup {
             CE::ObjectIntersectionOf(cs) => {
                 for c in cs {
                     collect_exists(c, out);
@@ -535,7 +535,7 @@ pub fn materialize_existential_successors_reporting<A: horned_owl::model::ForIRI
                 }
             }
             _ => {}
-        }
+        });
     }
 
     // told-∃ index: X_iri → {(R_iri, C_iri)}.
@@ -7718,22 +7718,24 @@ pub(crate) fn fragment_bare_decl_enabled() -> bool {
 /// inside class expressions, so only concept-bearing axioms are walked).
 pub(crate) fn ontology_uses_nominals(internal: &InternalOntology) -> bool {
     fn has_nominal(c: ConceptId, pool: &ConceptPool) -> bool {
-        match pool.get(c) {
-            ConceptExpr::Nominal(_) => true,
-            ConceptExpr::Not(x)
-            | ConceptExpr::Some(_, x)
-            | ConceptExpr::All(_, x)
-            | ConceptExpr::Min(_, _, x)
-            | ConceptExpr::Max(_, _, x) => has_nominal(*x, pool),
-            ConceptExpr::And(ops) | ConceptExpr::Or(ops) => {
-                ops.iter().any(|op| has_nominal(*op, pool))
+        owl_dl_core::nesting::deep(|| {
+            match pool.get(c) {
+                ConceptExpr::Nominal(_) => true,
+                ConceptExpr::Not(x)
+                | ConceptExpr::Some(_, x)
+                | ConceptExpr::All(_, x)
+                | ConceptExpr::Min(_, _, x)
+                | ConceptExpr::Max(_, _, x) => has_nominal(*x, pool),
+                ConceptExpr::And(ops) | ConceptExpr::Or(ops) => {
+                    ops.iter().any(|op| has_nominal(*op, pool))
+                }
+                // Exhaustive for the same reason as the axiom match below (#400).
+                ConceptExpr::Top
+                | ConceptExpr::Bot
+                | ConceptExpr::Atomic(_)
+                | ConceptExpr::SelfRestriction(_) => false,
             }
-            // Exhaustive for the same reason as the axiom match below (#400).
-            ConceptExpr::Top
-            | ConceptExpr::Bot
-            | ConceptExpr::Atomic(_)
-            | ConceptExpr::SelfRestriction(_) => false,
-        }
+        })
     }
     let pool = &internal.concepts;
     // Exhaustive on purpose (#400): a wildcard arm once hid the
@@ -12940,35 +12942,37 @@ fn concept_has_dkey_counting(
     dkey_ranges: &std::collections::HashMap<owl_dl_core::ir::ClassId, owl_dl_datatypes::CardRange>,
     roles: &DataCountRoles,
 ) -> bool {
-    // #645: an unqualified `≥n r` on a data-filtered role, or a demand on a disjoint
-    // data role pair, is counted by the main tableau as well.
-    if roles.counts(pool, pool.get(c), dkey_ranges) {
-        return true;
-    }
-    match pool.get(c) {
-        ConceptExpr::Min(_, _, inner) | ConceptExpr::Max(_, _, inner) => {
-            // The filler is usually atomic (`Min`/`Max` over a DKey class).
-            // `Atomic` isn't matched by the recursion below (it hits
-            // `_ => false`), so this direct check is REQUIRED, not an
-            // optimisation; the recursive call only catches a DKey nested
-            // inside a compound filler.
-            if matches!(
-                pool.get(*inner),
-                ConceptExpr::Atomic(cls) if dkey_ranges.contains_key(cls)
-            ) {
-                return true;
+    owl_dl_core::nesting::deep(|| {
+        // #645: an unqualified `≥n r` on a data-filtered role, or a demand on a disjoint
+        // data role pair, is counted by the main tableau as well.
+        if roles.counts(pool, pool.get(c), dkey_ranges) {
+            return true;
+        }
+        match pool.get(c) {
+            ConceptExpr::Min(_, _, inner) | ConceptExpr::Max(_, _, inner) => {
+                // The filler is usually atomic (`Min`/`Max` over a DKey class).
+                // `Atomic` isn't matched by the recursion below (it hits
+                // `_ => false`), so this direct check is REQUIRED, not an
+                // optimisation; the recursive call only catches a DKey nested
+                // inside a compound filler.
+                if matches!(
+                    pool.get(*inner),
+                    ConceptExpr::Atomic(cls) if dkey_ranges.contains_key(cls)
+                ) {
+                    return true;
+                }
+                concept_has_dkey_counting(pool, *inner, dkey_ranges, roles)
             }
-            concept_has_dkey_counting(pool, *inner, dkey_ranges, roles)
+            ConceptExpr::Not(inner) => concept_has_dkey_counting(pool, *inner, dkey_ranges, roles),
+            ConceptExpr::Some(_, inner) | ConceptExpr::All(_, inner) => {
+                concept_has_dkey_counting(pool, *inner, dkey_ranges, roles)
+            }
+            ConceptExpr::And(ops) | ConceptExpr::Or(ops) => ops
+                .iter()
+                .any(|&o| concept_has_dkey_counting(pool, o, dkey_ranges, roles)),
+            _ => false,
         }
-        ConceptExpr::Not(inner) => concept_has_dkey_counting(pool, *inner, dkey_ranges, roles),
-        ConceptExpr::Some(_, inner) | ConceptExpr::All(_, inner) => {
-            concept_has_dkey_counting(pool, *inner, dkey_ranges, roles)
-        }
-        ConceptExpr::And(ops) | ConceptExpr::Or(ops) => ops
-            .iter()
-            .any(|&o| concept_has_dkey_counting(pool, o, dkey_ranges, roles)),
-        _ => false,
-    }
+    })
 }
 
 /// Classes provably bounded to a FINITE set of individuals — `C ≡ {a₁ … a_N}` or
@@ -13039,7 +13043,7 @@ fn concept_has_nominal_counting(
     c: ConceptId,
     bounded: &std::collections::HashMap<owl_dl_core::ir::ClassId, usize>,
 ) -> bool {
-    match pool.get(c) {
+    owl_dl_core::nesting::deep(|| match pool.get(c) {
         ConceptExpr::Min(_, _, inner) | ConceptExpr::Max(_, _, inner) => {
             if matches!(
                 pool.get(*inner),
@@ -13057,7 +13061,7 @@ fn concept_has_nominal_counting(
             .iter()
             .any(|&o| concept_has_nominal_counting(pool, o, bounded)),
         _ => false,
-    }
+    })
 }
 
 /// Does `c` carry a `Min`/`Max` whose QUALIFIER is a complex concept rather than a
@@ -13069,7 +13073,7 @@ fn concept_has_nominal_counting(
 /// With `RUSTDL_MAX_QUALIFIER_COVER` (default ON) a `≤` qualifier gets `C ⊑ Q` and
 /// the wedge sees it; this verify route is kept as a second, independent check.
 fn concept_has_complex_qualifier_counting(pool: &ConceptPool, c: ConceptId) -> bool {
-    match pool.get(c) {
+    owl_dl_core::nesting::deep(|| match pool.get(c) {
         ConceptExpr::Min(_, _, inner) | ConceptExpr::Max(_, _, inner) => {
             if !matches!(
                 pool.get(*inner),
@@ -13087,7 +13091,7 @@ fn concept_has_complex_qualifier_counting(pool: &ConceptPool, c: ConceptId) -> b
             .iter()
             .any(|&o| concept_has_complex_qualifier_counting(pool, o)),
         _ => false,
-    }
+    })
 }
 
 /// Classes whose satisfiability the WEDGE cannot decide because it does no object

@@ -120,3 +120,41 @@ fn at_the_limit_and_in_owl_xml_the_file_is_read() {
         assert!(!err.contains("#698"), "{name}: {err}");
     }
 }
+
+/// The command runs on a spawned thread whose stack grows with the input, not on the main
+/// thread (whose stack is 1 MiB on Windows, where a debug build overflowed at 129 levels).
+/// Emulated here with a 1 MiB main stack (`ulimit -s 1024`): the files still read. A
+/// 3,000-level OWL/XML file overflows a 1 MiB stack in conversion, so it fails without the
+/// spawned thread.
+#[cfg(unix)]
+#[test]
+fn a_small_main_stack_does_not_matter() {
+    for (name, src) in [
+        ("m128.ofn", ofn(128)),
+        ("m129.owx", owx(129)),
+        ("m3000.owx", owx(3000)),
+    ] {
+        let f = Fixture::new(name, &src);
+        let mut cmd = Command::new("sh");
+        for (k, _) in std::env::vars() {
+            if k.starts_with("RUSTDL_") {
+                cmd.env_remove(k);
+            }
+        }
+        let out = cmd
+            .arg("-c")
+            .arg("ulimit -s 1024 && exec \"$0\" sat \"$1\" \"$2\"")
+            .arg(env!("CARGO_BIN_EXE_rustdl"))
+            .arg(&f.0)
+            .arg(format!("{X}A"))
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{name}: {:?} {err}", out.status);
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout).trim(),
+            "unsat",
+            "{name}"
+        );
+    }
+}

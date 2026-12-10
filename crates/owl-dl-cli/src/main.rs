@@ -2394,7 +2394,7 @@ fn write_materialized_properties(
 /// cap's, not a crash. Every command that lets it reach `main` prints `unknown` and exits
 /// 3; `consistent --json` and `explain` handle it at their own sites to keep their formats.
 fn main() -> Result<()> {
-    let r = run();
+    let r = run_on_sized_stack();
     if std::env::var_os("RUSTDL_DPRIME_STATS").is_some() {
         let c: Vec<u64> = owl_dl_reasoner::DPRIME_COUNTERS
             .iter()
@@ -2410,6 +2410,47 @@ fn main() -> Result<()> {
         Err(e) if is_no_verdict(&e) => exit_unknown_no_verdict(),
         r => r,
     }
+}
+
+/// The smallest stack the command runs on (#698, #699).
+const MIN_COMMAND_STACK: usize = 64 << 20;
+/// The largest stack the command asks for.
+const MAX_COMMAND_STACK: usize = 1 << 30;
+/// Stack bytes per input byte. The horned-owl readers and rustdl's conversion recurse once per
+/// nesting level of a class expression, at up to about 2.5 KB per level (release), and one
+/// level of RDF/XML costs as little as about 150 bytes of input; 16 covers that ratio.
+const STACK_PER_INPUT_BYTE: usize = 16;
+
+/// #698/#699: run the command on a spawned thread whose stack grows with the input, instead
+/// of the main thread's. The main thread's stack is whatever the platform gives (1 MiB on
+/// Windows, `ulimit -s` elsewhere), and a deeply nested class expression overflows it in a
+/// reader or in conversion, which aborts the process (on Windows a debug build already did at
+/// 129 levels). The size is `clamp(64 MiB, 16 × the input files' bytes, 1 GiB)`; it is
+/// reserved, not committed. If the thread cannot be created at that size it tries 64 MiB, then
+/// runs on the main thread as before.
+fn run_on_sized_stack() -> Result<()> {
+    let input_bytes: u64 = std::env::args_os()
+        .skip(1)
+        .filter_map(|a| std::fs::metadata(a).ok())
+        .filter(std::fs::Metadata::is_file)
+        .map(|m| m.len())
+        .sum();
+    let want = usize::try_from(input_bytes)
+        .unwrap_or(usize::MAX)
+        .saturating_mul(STACK_PER_INPUT_BYTE)
+        .clamp(MIN_COMMAND_STACK, MAX_COMMAND_STACK);
+    for size in [want, MIN_COMMAND_STACK] {
+        let spawned = std::thread::Builder::new()
+            .name("rustdl-main".into())
+            .stack_size(size)
+            .spawn(run);
+        if let Ok(handle) = spawned {
+            return handle
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+        }
+    }
+    run()
 }
 
 /// Whether `e` is, or wraps, `ReasonError::NoVerdict`.

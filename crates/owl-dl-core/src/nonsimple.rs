@@ -1026,30 +1026,32 @@ fn axiom_roles(ax: &Axiom) -> Vec<Role> {
     }
 }
 
-/// #692 `RUSTDL_NONSIMPLE_DROP` (**default ON**, `=0` reverts): conversion drops every
+/// #692 `RUSTDL_NONSIMPLE_DROP` (**default OFF**; `=1` opts in): conversion drops every
 /// axiom that applies a cardinality-like restriction to a non-simple role, and records it
 /// in `dropped`.
 ///
 /// OWL 2 DL forbids these (Structural Specification §11.2, the restriction on simple
 /// roles): `Functional`, `InverseFunctional`, `Asymmetric`, `Irreflexive` or
 /// `DisjointObjectProperties` on a non-simple role, and `≤n r` with `n ≥ 1`, `≥n r` with
-/// `n ≥ 2`, or `Self(r)` on one (`≤0 r.C`, that is `∀r.¬C`, is allowed and kept). The
-/// in-profile part of a dropped axiom is kept (see `salvage`). `HermiT` refuses such an ontology. rustdl used to reason with them
-/// anyway, and the saturator's functional merge on a transitive role ran super-linearly:
-/// 313 CPU-s on #692's fixture and 594 on a fuzz seed, all 25 slow seeds of the #688
-/// fuzz's `mixed` profile being of this kind. Dropping an axiom weakens the theory, so
-/// every positive answer stays sound; a caller sees the drop in `dropped`, and
-/// `completeness_guaranteed` is false while anything is dropped.
+/// `n ≥ 2`, or `Self(r)` on one (`≤0 r.C`, that is `∀r.¬C`, is allowed and kept). `HermiT`
+/// refuses such an ontology. The in-profile part of a dropped axiom is kept (see
+/// `salvage`). Dropping an axiom weakens the theory, so every positive answer stays sound.
+///
+/// Off by default: the default keeps the axioms and only stops the saturator's functional
+/// merge on non-simple roles (`owl_dl_saturation::func_merge_simple_only_enabled`), which
+/// keeps more answers; either way [`flag_out_of_profile_uses`] counts the axioms in
+/// `InternalOntology::nonsimple_out_of_profile`, and a non-zero count voids
+/// `completeness_guaranteed`.
 #[must_use]
 pub fn drop_enabled() -> bool {
-    std::env::var_os("RUSTDL_NONSIMPLE_DROP").is_none_or(|v| v != "0")
+    std::env::var_os("RUSTDL_NONSIMPLE_DROP").is_some_and(|v| v == "1")
 }
 
-/// #692: remove the axioms [`out_of_profile_uses`] counts (see [`drop_enabled`]), each
-/// recorded in `o.dropped` under its axiom kind. Returns how many were dropped. Cheap when
-/// no role is transitive or the right side of a chain: then no role is non-simple.
-pub fn drop_out_of_profile_uses(o: &mut InternalOntology) -> usize {
-    let may_be_non_simple = o.axioms.iter().any(|ax| {
+/// Whether any role can be non-simple: some role is transitive or the right side of a
+/// chain. When not, the simple / non-simple analysis can be skipped.
+#[must_use]
+pub fn may_have_non_simple_roles(o: &InternalOntology) -> bool {
+    o.axioms.iter().any(|ax| {
         matches!(
             ax,
             Axiom::TransitiveRole(_)
@@ -1058,8 +1060,16 @@ pub fn drop_out_of_profile_uses(o: &mut InternalOntology) -> usize {
                     ..
                 }
         )
-    });
-    if !may_be_non_simple {
+    })
+}
+
+/// #692: count the axioms that restrict a non-simple role out of profile (see
+/// [`drop_enabled`]) into `o.nonsimple_out_of_profile`, and, when `drop` is set, remove
+/// them, each recorded in `o.dropped` under its axiom kind (keeping their in-profile part
+/// under `RUSTDL_SALVAGE_DROPPED_CONJUNCTS`). Returns the count. Cheap when no role is
+/// transitive or the right side of a chain: then no role is non-simple.
+pub fn flag_out_of_profile_uses(o: &mut InternalOntology, drop: bool) -> usize {
+    if !may_have_non_simple_roles(o) {
         return 0;
     }
     // Caps of 0: only the simple / non-simple split is read, not the automata.
@@ -1068,14 +1078,21 @@ pub fn drop_out_of_profile_uses(o: &mut InternalOntology) -> usize {
         return 0;
     }
     let ns = |r: &Role| a.is_non_simple(*r);
+    let count = o
+        .axioms
+        .iter()
+        .filter(|ax| out_of_profile_kind(ax, &o.concepts, &ns).is_some())
+        .count();
+    o.nonsimple_out_of_profile += count;
+    if !drop || count == 0 {
+        return count;
+    }
     let salvage_on = crate::convert::salvage_dropped_conjuncts_enabled();
     let mut kept = Vec::with_capacity(o.axioms.len());
     let mut salvaged = Vec::new();
-    let mut dropped = 0;
     for ax in std::mem::take(&mut o.axioms) {
         if let Some(kind) = out_of_profile_kind(&ax, &o.concepts, &ns) {
             o.dropped.record(format!("{kind}{DROP_SUFFIX}"));
-            dropped += 1;
             if salvage_on {
                 salvaged.extend(salvage(&ax, &mut o.concepts, &ns));
             }
@@ -1092,11 +1109,11 @@ pub fn drop_out_of_profile_uses(o: &mut InternalOntology) -> usize {
         }
     }
     o.axioms = kept;
-    dropped
+    count
 }
 
 /// #692: how many out-of-profile uses conversion dropped (recorded by
-/// [`drop_out_of_profile_uses`]).
+/// [`flag_out_of_profile_uses`] with `drop`).
 fn dropped_uses(o: &InternalOntology) -> usize {
     o.dropped
         .by_kind()
@@ -1106,7 +1123,7 @@ fn dropped_uses(o: &InternalOntology) -> usize {
         .sum()
 }
 
-/// The `dropped` kind suffix of [`drop_out_of_profile_uses`].
+/// The `dropped` kind suffix of [`flag_out_of_profile_uses`].
 const DROP_SUFFIX: &str = ": restriction on a non-simple property (#692)";
 
 /// Whether the concept `c` restricts a non-simple role out of profile anywhere inside it:

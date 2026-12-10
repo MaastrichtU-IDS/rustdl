@@ -943,6 +943,12 @@ pub struct ClassificationStats {
     /// `dropped`. Condition 9 of [`Self::completeness_guaranteed`]; a proved
     /// inconsistency masks it (every entailment then holds).
     pub universal_role_ordinary: bool,
+    /// #692: source axioms that restrict a non-simple role outside OWL 2 DL
+    /// (`owl_dl_core::ontology::InternalOntology::nonsimple_out_of_profile`). The
+    /// saturator does not merge on such a functional role, and with
+    /// `RUSTDL_NONSIMPLE_DROP=1` they are dropped, so the answer may miss entailments:
+    /// non-zero voids [`Self::completeness_guaranteed`], even with nothing in `dropped`.
+    pub nonsimple_out_of_profile: usize,
     /// #589: some data key may need reasoning by cases that no engine does
     /// ([`owl_dl_core::convert::data_case_split_risk`]): a data range that is not a
     /// single value meets another of the same value space without a seeded `⊑` into
@@ -1337,6 +1343,10 @@ impl ClassificationStats {
     /// 13. no verdict rests on the clause set without #600's complex-disjointness
     ///     fallback because the run with it was cut (#613,
     ///     `complex_disjoint_unverified`).
+    /// 14. no source axiom restricts a non-simple role outside OWL 2 DL (#692,
+    ///     `nonsimple_out_of_profile`): the saturator does not merge on such a functional
+    ///     role, and `RUSTDL_NONSIMPLE_DROP=1` drops the axioms, so with the rest pure EL
+    ///     (a transitive role) the gate would otherwise certify a run that missed them.
     ///
     /// `docs/assurance/completeness-guarantee-ledger.md` records each condition
     /// with its source issue, the CLI/Python field that reports it and the test
@@ -1380,6 +1390,7 @@ impl ClassificationStats {
             && self.derived_same_undecided == 0
             && !self.consistency_undetermined
             && self.dropped.is_empty()
+            && self.nonsimple_out_of_profile == 0
             && !self.relies_on_trusted_consistency
             && (!self.universal_role_ordinary || self.inconsistent)
             && (!self.data_case_split_risk || self.inconsistent)
@@ -2130,6 +2141,7 @@ pub(crate) fn classify_saturation_only_internal(
     h.stats.universal_role_ordinary =
         owl_dl_core::top_bottom_roles::universal_role_ordinary(internal);
     h.stats.data_case_split_risk = owl_dl_core::convert::data_case_split_risk(internal);
+    h.stats.nonsimple_out_of_profile = internal.nonsimple_out_of_profile;
     // #539: off the pure-EL fragment the saturator is not complete for
     // consistency, and nothing else checks it here, so "no clash found" is all
     // `consistent: true` can mean. `r(a,b)` with `¬r(a,b)` read `consistent: true`
@@ -2168,6 +2180,7 @@ pub(crate) fn classify_internal_with_timeout(
     c.stats.universal_role_ordinary =
         owl_dl_core::top_bottom_roles::universal_role_ordinary(internal);
     c.stats.data_case_split_risk = owl_dl_core::convert::data_case_split_risk(internal);
+    c.stats.nonsimple_out_of_profile = internal.nonsimple_out_of_profile;
     c.stats.collapsed_operands = internal.collapsed_operands;
     // #446: a consistency-probe give-up is kept apart from the pre-check routes' flag
     // so that a probe verdict cannot clear a route's give-up.
@@ -4867,6 +4880,7 @@ pub(crate) fn classify_top_down_internal_capturing(
     c.stats.universal_role_ordinary =
         owl_dl_core::top_bottom_roles::universal_role_ordinary(internal);
     c.stats.data_case_split_risk = owl_dl_core::convert::data_case_split_risk(internal);
+    c.stats.nonsimple_out_of_profile = internal.nonsimple_out_of_profile;
     c.stats.collapsed_operands = internal.collapsed_operands;
     // #446: a consistency-probe give-up is kept apart from the pre-check routes' flag
     // so that a probe verdict cannot clear a route's give-up.

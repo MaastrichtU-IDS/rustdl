@@ -357,6 +357,28 @@ pub fn sat_nominal_complex_types_enabled() -> bool {
 /// still sound). Each reached individual costs one class in the subsumer matrix.
 const NOMINAL_EDGE_REACH_CAP: usize = 10_000;
 
+/// #692 `RUSTDL_SAT_FUNC_MERGE_SIMPLE_ONLY` (**default ON**; `=0` reverts): the functional
+/// witness merge (Phase 2a) and the #180 inverse-functional merge run only on simple roles.
+///
+/// `Functional` on a non-simple role (transitive, a chain's right side, or above one) is
+/// outside OWL 2 DL, and the merge on one ran super-linearly: 313 CPU-s on #692's fixture,
+/// 594 on a fuzz seed. Skipping it is a sound under-approximation (fewer consequences);
+/// the axiom stays, so the tableau and the wedge, which do not need simplicity for
+/// soundness, still reason with it. Conversion counts such axioms in
+/// `InternalOntology::nonsimple_out_of_profile`, which voids `completeness_guaranteed`.
+#[must_use]
+pub fn func_merge_simple_only_enabled() -> bool {
+    std::env::var_os("RUSTDL_SAT_FUNC_MERGE_SIMPLE_ONLY").is_none_or(|v| v != "0")
+}
+
+/// #692: the simple / non-simple split, when [`func_merge_simple_only_enabled`] and some role
+/// can be non-simple; `None` otherwise (every role then counts as simple here).
+fn non_simple_split(internal: &InternalOntology) -> Option<owl_dl_core::nonsimple::RBoxAnalysis> {
+    (func_merge_simple_only_enabled()
+        && owl_dl_core::nonsimple::may_have_non_simple_roles(internal))
+    .then(|| owl_dl_core::nonsimple::RBoxAnalysis::build_with_caps(internal, 0, 0))
+}
+
 /// #180: the functional merge across an inverse edge — `X ⊑ ∃R.T`,
 /// `T ⊑ ∃S.B`, `R⁻ ⊑ F`, `S ⊑ F`, `F` functional ⟹ `X ⊑ B`. Default **ON**;
 /// `RUSTDL_SAT_INVERSE_FUNC_MERGE=0` opts out. See
@@ -4946,9 +4968,20 @@ fn collect_el_rules(
     // fact arrival).
     let num_roles = internal.vocabulary.num_roles();
     rules.functional_roles = FixedBitSet::with_capacity(num_roles);
+    // #692: no merge on a non-simple role (`RUSTDL_SAT_FUNC_MERGE_SIMPLE_ONLY`).
+    let has_functional = internal
+        .axioms
+        .iter()
+        .any(|ax| matches!(ax, Axiom::FunctionalRole(_)));
+    let split = if has_functional {
+        non_simple_split(internal)
+    } else {
+        None
+    };
     for ax in &internal.axioms {
         if let Axiom::FunctionalRole(role) = ax
             && !role.is_inverse()
+            && !split.as_ref().is_some_and(|a| a.is_non_simple(*role))
         {
             let idx = role.role_id().index() as usize;
             if idx < num_roles {
@@ -8068,6 +8101,12 @@ fn collect_inverse_func_partners(
             _ => None,
         })
         .collect();
+    // #692: no merge on a non-simple role (`RUSTDL_SAT_FUNC_MERGE_SIMPLE_ONLY`).
+    if !functional.is_empty()
+        && let Some(split) = non_simple_split(internal)
+    {
+        functional.retain(|r| !split.is_non_simple(*r));
+    }
     functional.sort_unstable_by_key(|r| (r.role_id().index(), r.is_inverse()));
     functional.dedup();
     let mut partners: HashMap<RoleId, Vec<RoleId>> = HashMap::new();
@@ -11119,6 +11158,57 @@ Ontology(<http://rustdl.test/p2a4/test>
     /// short-circuit on re-entry because their atom sets already match
     /// `merged_atom_sets`. Tests that the precomputed `functional_supers_of`
     /// correctly includes BOTH ancestors.
+    /// #692 `RUSTDL_SAT_FUNC_MERGE_SIMPLE_ONLY` (default ON): the witness merge runs only
+    /// on simple roles. `r` is transitive, so `Functional(r)` is outside OWL 2 DL and is
+    /// not merged on (the merge ran for minutes on such inputs); the simple control `s`
+    /// beside it still is.
+    #[test]
+    fn functional_merge_skips_a_non_simple_role() {
+        use horned_owl::io::ParserConfiguration;
+        use horned_owl::io::ofn::reader::read;
+        use horned_owl::model::RcStr;
+        use horned_owl::ontology::set::SetOntology;
+        use owl_dl_core::convert::convert_ontology;
+        use std::io::Cursor;
+
+        let src = "\
+Prefix(:=<urn:t:>)
+Ontology(<urn:t:o>
+    Declaration(Class(:S)) Declaration(Class(:A)) Declaration(Class(:B))
+    Declaration(Class(:T)) Declaration(Class(:S2)) Declaration(Class(:T2))
+    Declaration(ObjectProperty(:r)) Declaration(ObjectProperty(:s))
+    TransitiveObjectProperty(:r)
+    FunctionalObjectProperty(:r)
+    FunctionalObjectProperty(:s)
+    SubClassOf(:S ObjectSomeValuesFrom(:r :A))
+    SubClassOf(:S ObjectSomeValuesFrom(:r :B))
+    SubClassOf(ObjectSomeValuesFrom(:r ObjectIntersectionOf(:A :B)) :T)
+    SubClassOf(:S2 ObjectSomeValuesFrom(:s :A))
+    SubClassOf(:S2 ObjectSomeValuesFrom(:s :B))
+    SubClassOf(ObjectSomeValuesFrom(:s ObjectIntersectionOf(:A :B)) :T2)
+)
+";
+        let mut reader = Cursor::new(src);
+        let (set_onto, _): (SetOntology<RcStr>, _) =
+            read(&mut reader, ParserConfiguration::default()).expect("parses");
+        let internal = convert_ontology(&set_onto).expect("lowers");
+        let subsumers = crate::saturate(&internal);
+        let id = |n: &str| {
+            internal
+                .vocabulary
+                .class_id(&format!("urn:t:{n}"))
+                .expect("declared")
+        };
+        assert!(
+            subsumers.contains(id("S2"), id("T2")),
+            "the merge still runs on the simple role s"
+        );
+        assert!(
+            !subsumers.contains(id("S"), id("T")),
+            "no merge on the transitive (non-simple) role r"
+        );
+    }
+
     #[test]
     fn functional_role_merge_chained_functional_supers() {
         use horned_owl::io::ParserConfiguration;

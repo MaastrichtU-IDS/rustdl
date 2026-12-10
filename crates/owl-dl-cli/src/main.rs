@@ -903,6 +903,7 @@ fn run_classify(args: &ClassifyArgs, after_parse: impl FnOnce() -> bool) -> Resu
         note_saturation_only("classify", *saturation_only && !h.completeness_guaranteed());
         note_universal_role(classify_universal_role(&h));
         note_data_case_split(classify_data_case_split(&h));
+        note_nonsimple_out_of_profile(h.stats().nonsimple_out_of_profile);
         exit_if_no_verdict(h.stats().no_verdict_pairs > 0);
         return Ok(());
     }
@@ -920,6 +921,7 @@ fn run_classify(args: &ClassifyArgs, after_parse: impl FnOnce() -> bool) -> Resu
     warn_if_dropped(&dropped);
     note_universal_role(classify_universal_role(&h));
     note_data_case_split(classify_data_case_split(&h));
+    note_nonsimple_out_of_profile(h.stats().nonsimple_out_of_profile);
     exit_if_no_verdict(h.stats().no_verdict_pairs > 0);
     Ok(())
 }
@@ -1638,6 +1640,20 @@ fn note_data_case_split(flagged: bool) {
             "note: a data range here may need reasoning by cases (a range that is not a \
              single value meets another of its datatype), which rustdl does not do. Positive \
              answers are sound; a negative answer or a missing entailment may be wrong (#589)."
+        );
+    }
+}
+
+/// #692: the stderr note beside `nonsimple_out_of_profile`: `n` source axioms restrict a
+/// non-simple property outside OWL 2 DL. rustdl reasons with them, but the saturator does
+/// not merge on such a functional property (and `RUSTDL_NONSIMPLE_DROP=1` drops them), so
+/// an entailment may be missing. Not a give-up: stdout and the exit code are unchanged.
+fn note_nonsimple_out_of_profile(n: usize) {
+    if n > 0 {
+        eprintln!(
+            "note: {n} axiom(s) restrict a non-simple (transitive or chain-derived) property \
+             outside OWL 2 DL. Positive answers are sound; a negative answer or a missing \
+             entailment may be wrong (#692)."
         );
     }
 }
@@ -2496,6 +2512,7 @@ fn run() -> Result<()> {
                 // deadline and the node cap; no stats exist on this path.
                 Err(owl_dl_reasoner::ReasonError::NoVerdict) if json => {
                     let (dropped, uro, dcs) = json_out::conversion_block(&onto);
+                    let oop = json_out::nonsimple_out_of_profile(&onto);
                     println!(
                         "{}",
                         serde_json::to_string_pretty(&json_out::build_consistent_json(
@@ -2510,8 +2527,10 @@ fn run() -> Result<()> {
                             owl_dl_core::set_operands::count(&onto).into(),
                             uro,
                             dcs,
+                            oop,
                         ))?
                     );
+                    note_nonsimple_out_of_profile(oop);
                     eprintln!("{NO_VERDICT_NOTE}");
                     std::process::exit(3);
                 }
@@ -2538,8 +2557,10 @@ fn run() -> Result<()> {
                         // A proved inconsistency is not hidden by the universal role.
                         uro && verdict,
                         dcs && verdict,
+                        stats.nonsimple_out_of_profile,
                     ))?
                 );
+                note_nonsimple_out_of_profile(stats.nonsimple_out_of_profile);
                 note_trusted_wedge_sat(stats.relies_on_trusted_consistency);
                 warn_if_complex_disjoint_unverified(stats.complex_disjoint_unverified, "the query");
                 // A proved inconsistency is not an answer the universal role can hide.
@@ -2571,6 +2592,7 @@ fn run() -> Result<()> {
                 warn_if_dropped(&dropped);
                 note_universal_role(uro);
                 note_data_case_split(dcs);
+                note_nonsimple_out_of_profile(stats.nonsimple_out_of_profile);
                 std::process::exit(3);
             }
             println!(
@@ -2593,6 +2615,7 @@ fn run() -> Result<()> {
             warn_if_dropped(&dropped);
             note_universal_role(uro && verdict);
             note_data_case_split(dcs && verdict);
+            note_nonsimple_out_of_profile(stats.nonsimple_out_of_profile);
         }
         Command::Disjoint {
             file,

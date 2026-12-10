@@ -1,0 +1,126 @@
+//! #674 at the defaults: the encoding (#671 PR 5) and the regime lift (`RUSTDL_NONSIMPLE_REGIME`,
+//! on by default since #674) together let the tableau's blocking regime (#664) admit an ontology
+//! with role chains or transitive roles.
+//!
+//! The fixtures are `nonsimple_tableau`'s:
+//! - `par1t`, `inv1t` and `nc1t` are #664's shapes plus an unrelated `Transitive(:tt)`, which used
+//!   to take them out of the regime;
+//! - `ch2`, `ch3` and `ch2_trans` are the chain family from Fable's #682 review.
+//!
+//! Before #674, the default per-pair surfaces read unsat classes satisfiable on all six, with no
+//! signal. Every verdict below is `HermiT`'s (2026-12-08).
+//!
+//! The helper removes every inherited `RUSTDL_*` and sets nothing, so these run at the defaults.
+//! The flag arms are pinned in `nonsimple_tableau_cli.rs`.
+#![allow(clippy::unwrap_used)]
+
+use std::process::{Command, Output};
+
+const EX: &str = "http://ex/#";
+const NOTHING: &str = "http://www.w3.org/2002/07/owl#Nothing";
+
+/// `(fixture, HermiT's unsatisfiable classes)`. Every other declared class is satisfiable.
+const CASES: &[(&str, &[&str])] = &[
+    ("par1t", &["Q"]),
+    ("inv1t", &["A", "G", "P", "Q", "X"]),
+    ("nc1t", &["Q"]),
+    ("ch2", &["G2", "P", "Q", "X"]),
+    ("ch3", &["G2", "P", "Q", "X"]),
+    ("ch2_trans", &["G2", "P", "Q", "X"]),
+];
+
+fn fixture(name: &str) -> String {
+    format!(
+        "{}/tests/fixtures/nonsimple_tableau/{name}.ofn",
+        env!("CARGO_MANIFEST_DIR")
+    )
+}
+
+/// The classes the fixture declares, in file order.
+fn declared(path: &str) -> Vec<String> {
+    let src = std::fs::read_to_string(path).unwrap();
+    src.split("Declaration(Class(:")
+        .skip(1)
+        .map(|s| s.split(')').next().unwrap().to_string())
+        .collect()
+}
+
+/// One `rustdl` call at the defaults: every inherited `RUSTDL_*` removed, nothing set.
+fn rustdl(args: &[&str]) -> Output {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_rustdl"));
+    for (k, _) in std::env::vars() {
+        if k.starts_with("RUSTDL_") {
+            cmd.env_remove(k);
+        }
+    }
+    let out = cmd.args(args).output().unwrap();
+    assert!(
+        out.status.success(),
+        "{args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    out
+}
+
+fn stdout(out: &Output) -> String {
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+/// `sat C`, `subclass C owl:Nothing` and `explain C owl:Nothing` each give `HermiT`'s verdict
+/// on every declared class: unsatisfiable exactly for `HermiT`'s unsat classes.
+#[test]
+fn the_per_pair_surfaces_match_hermit_at_the_defaults() {
+    for &(fx, hermit) in CASES {
+        let path = fixture(fx);
+        let classes = declared(&path);
+        assert!(
+            hermit.iter().all(|h| classes.iter().any(|c| c == h)),
+            "{fx}: {classes:?}"
+        );
+        for c in &classes {
+            let iri = format!("{EX}{c}");
+            let want = hermit.contains(&c.as_str());
+            let sat = stdout(&rustdl(&["sat", &path, &iri]));
+            assert_eq!(sat, if want { "unsat" } else { "sat" }, "{fx} sat {c}");
+            let sub = stdout(&rustdl(&["subclass", &path, &iri, NOTHING]));
+            assert_eq!(
+                sub,
+                if want { "yes" } else { "no" },
+                "{fx} subclass {c} ⊑ ⊥"
+            );
+            let explain = stdout(&rustdl(&["explain", &path, &iri, NOTHING]));
+            let verdict = if want { ": yes" } else { ": no" };
+            assert!(explain.contains(verdict), "{fx} explain {c} ⊑ ⊥: {explain}");
+        }
+    }
+}
+
+/// The #661 residual, recorded, not endorsed: `classify` still misses some of these unsat
+/// classes at the defaults. The unsat probe trusts the wedge's label model, and the wedge's own
+/// pair blocking has the same defect the tableau had (#661). With that trust removed
+/// (`RUSTDL_UNSAT_VIA_LABELS=0`, the wedge off, or `RUSTDL_CLASSIFY_VERIFY_REFUTATIONS=1`),
+/// `classify` gives `HermiT`'s set on all six. Measured at 40250ef0 with the regime on:
+/// `par1t` misses `Q`; `inv1t`, `ch2`, `ch3` and `ch2_trans` miss `P` and `Q`; `nc1t` is
+/// complete.
+///
+/// What this pins is what must hold now: no false unsat class, and no
+/// `completeness_guaranteed` (a caller can tell the closure is not guaranteed). When #661 is
+/// fixed, `classify` should give `HermiT`'s set here, and this test should then assert equality.
+#[test]
+fn classify_is_sound_and_withholds_its_guarantee_on_the_661_residual() {
+    for &(fx, hermit) in CASES {
+        let path = fixture(fx);
+        let out = rustdl(&["classify", "--json", "--pair-timeout-ms", "10000", &path]);
+        let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        let unsat: Vec<String> = v["unsatisfiable"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|x| x.as_str().unwrap().trim_start_matches(EX).to_string())
+            .collect();
+        for u in &unsat {
+            assert!(hermit.contains(&u.as_str()), "{fx}: false unsat {u}");
+        }
+        assert_eq!(v["completeness_guaranteed"], false, "{fx}: {v}");
+    }
+}

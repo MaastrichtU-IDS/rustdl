@@ -96,11 +96,11 @@ fn expected() -> Vec<FlagRow> {
             owl_dl_core::nonsimple::encode_enabled as fn() -> bool,
             true,
         ),
-        // #671 PR 4: the blocking regime admits chains when encoded; off until PR 5.
+        // #671 PR 4: the blocking regime admits chains when encoded; on since #674.
         (
             "RUSTDL_NONSIMPLE_REGIME",
             owl_dl_core::nonsimple::regime_enabled as fn() -> bool,
-            false,
+            true,
         ),
         (
             "RUSTDL_UNIVERSAL_ROLE_FOLD",

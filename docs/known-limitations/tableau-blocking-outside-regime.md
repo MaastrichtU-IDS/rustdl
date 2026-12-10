@@ -1,8 +1,9 @@
 # Tableau pair-blocking outside the #664 regime: a wrong `sat` with no signal
 
-**Status: OPEN by default.** Scope of #664 step A. The chain half is fixed behind two flags
-(#671 PR 4): the encoding, on by default since #671 PR 5, and the regime lift, still off (#674).
-See "Behind the #671 flags" below.
+**Status: per-pair surfaces fixed by default when the encoding applies; classify residual open
+(#661).** Scope of #664 step A. The chain half is fixed by two flags (#671 PR 4), both on by
+default: the encoding since #671 PR 5, and the regime lift since #674. See "Behind the #671
+flags" below for what still runs the historical gate, and for `classify`'s residual.
 
 #664 made the main tableau's pair-blocking read the parent edge the way the blocked node's
 unravelled copy would: parents equal on `Rel(E)`, equal edge-role sets, indirect blocking,
@@ -38,8 +39,9 @@ ontology.
 
 ## Behind the #671 flags
 
-The encoding is on by default since #671 PR 5 (`RUSTDL_NONSIMPLE_ENCODE=0` turns it off). With
-`RUSTDL_NONSIMPLE_REGIME=1` as well (still default off; #674) the tableau prepares from the
+The encoding is on by default since #671 PR 5 (`RUSTDL_NONSIMPLE_ENCODE=0` turns it off), and
+so is the regime lift since #674 (`RUSTDL_NONSIMPLE_REGIME=0` turns it off). With both, the
+tableau prepares from the
 automaton encoding (every `∀` over a non-simple role is a run of state classes, so no
 requirement travels along a chain edge), suppresses chain edges between tree nodes, and the
 regime admits chains. All four rows above then read `unsat`, as HermiT does, and `late1`'s
@@ -54,5 +56,12 @@ The historical gate still runs, with the same wrong `sat`, when:
   reader", e.g. `property_values` for a role with no probe family): that query runs unencoded
   and `RUSTDL_TRACE=1` prints `tableau: late unencoded reader, this query runs unencoded (#671)`.
 
-**Fix directions:** flip the two #671 flags after a full corpus sweep; a signal when a tableau
-`Sat` is reached outside the regime with inverse reading on (still needed for the fallbacks).
+`classify` still misses some of these unsat classes at the defaults (#661): its unsat probe
+trusts the wedge's label model, and the wedge's own pair blocking has the same defect. On the
+`nonsimple_tableau` fixtures `par1t` misses `Q`, and `inv1t`, `ch2`, `ch3` and `ch2_trans` miss
+`P` and `Q`. It withholds `completeness_guaranteed` there, and with `RUSTDL_UNSAT_VIA_LABELS=0`
+(or the wedge off, or `RUSTDL_CLASSIFY_VERIFY_REFUTATIONS=1`) it gives `HermiT`'s set. Pinned in
+`crates/owl-dl-cli/tests/nonsimple_regime_cli.rs`.
+
+**Fix directions:** the wedge's pair blocking (#661); a signal when a tableau `Sat` is reached
+outside the regime with inverse reading on (still needed for the fallbacks above).

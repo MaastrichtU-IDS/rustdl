@@ -186,6 +186,19 @@ impl PyClassification {
         st.data_case_split_risk && !st.inconsistent
     }
 
+    /// How many axioms restrict a non-simple property (transitive, the result of a
+    /// property chain, or above one) outside OWL 2 DL (#692): `Functional`,
+    /// `InverseFunctional`, `Asymmetric`, `Irreflexive` or `DisjointObjectProperties` on
+    /// one, or `≤n` (`n ≥ 1`), `≥n` (`n ≥ 2`) or `Self` on one. `HermiT` refuses such an
+    /// ontology; rustdl reasons with the axioms but the saturator does not merge on such
+    /// a functional property, so every reported subsumption holds but one may be
+    /// missing. Non-zero voids `completeness_guaranteed`; `classify` emits
+    /// `NonSimpleOutOfProfileWarning`.
+    #[getter]
+    fn nonsimple_out_of_profile(&self) -> usize {
+        self.inner.stats().nonsimple_out_of_profile
+    }
+
     /// True iff `inconsistent is False` rests on a consistency-wedge model that no
     /// main-tableau run verified (#429; the #392 fact `is_consistent` warns on).
     /// Not a give-up. If that model is wrong the ontology is inconsistent and every

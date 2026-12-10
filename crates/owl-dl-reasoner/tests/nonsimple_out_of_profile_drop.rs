@@ -28,7 +28,8 @@ fn parse(src: &str) -> SetOntology<RcStr> {
 
 fn onto(body: &str) -> SetOntology<RcStr> {
     parse(&format!(
-        "Prefix(:=<urn:t:>)\nOntology(<urn:t:o>\n\
+        "Prefix(:=<urn:t:>)\nPrefix(owl:=<http://www.w3.org/2002/07/owl#>)\n\
+         Ontology(<urn:t:o>\n\
          Declaration(Class(:A)) Declaration(Class(:B)) Declaration(Class(:C))\n\
          Declaration(ObjectProperty(:r)) Declaration(ObjectProperty(:s))\n\
          Declaration(ObjectProperty(:t))\n{body}\n)"
@@ -339,4 +340,108 @@ fn an_out_of_profile_axiom_voids_the_guarantee_without_a_drop() {
         assert_eq!(c.stats().nonsimple_out_of_profile, 1, "{ax}");
         assert!(!c.completeness_guaranteed(), "{ax}: must not be certified");
     }
+}
+
+/// The four ways (#705 review) a functional or inverse-functional role is non-simple,
+/// each with the merge-dependent consequence `A ⊑ T`: `A` has an `r`-successor in `B`
+/// and one in `C`, functionality merges them into one in `B ⊓ C`, and `∃r.(B ⊓ C) ⊑ T`.
+/// The saturator skips that merge on a non-simple role
+/// (`RUSTDL_SAT_FUNC_MERGE_SIMPLE_ONLY`), so a fast path that runs it alone loses `A ⊑ T`:
+/// before the gate rejected them, the first three lost it on `classify` and `consistent`.
+/// The inverse-functional one is a control: its inverse already kept it off the fast path.
+const MERGE_SHAPES: [(&str, &str); 4] = [
+    (
+        "functional on a transitive role",
+        "TransitiveObjectProperty(:r) FunctionalObjectProperty(:r)",
+    ),
+    (
+        "functional on a role equivalent to a transitive one",
+        "TransitiveObjectProperty(:t) EquivalentObjectProperties(:r :t) \
+         FunctionalObjectProperty(:r)",
+    ),
+    (
+        "functional on a super-role of a transitive one",
+        "TransitiveObjectProperty(:t) SubObjectPropertyOf(:t :r) FunctionalObjectProperty(:r)",
+    ),
+    (
+        "inverse-functional on a transitive role",
+        "TransitiveObjectProperty(:s) InverseFunctionalObjectProperty(:s) \
+         InverseObjectProperties(:r :s)",
+    ),
+];
+
+const MERGE_BODY: &str = "Declaration(Class(:T))\n\
+     SubClassOf(:A ObjectSomeValuesFrom(:r :B))\n\
+     SubClassOf(:A ObjectSomeValuesFrom(:r :C))\n\
+     SubClassOf(ObjectSomeValuesFrom(:r ObjectIntersectionOf(:B :C)) :T)";
+
+/// F1 of the #705 review: the fragment gates must not hand such an ontology to the
+/// saturator alone. `classify` has to keep `A ⊑ T` (the per-pair `is_subclass_of`
+/// already did), and the out-of-profile axiom is counted.
+#[test]
+fn classify_keeps_what_the_merge_on_a_non_simple_role_derives() {
+    let _arm = DropArm::set(false);
+    for (what, rbox) in MERGE_SHAPES {
+        let o = onto(&format!("{rbox}\n{MERGE_BODY}"));
+        assert!(dropped(&o).is_empty(), "{what}");
+        let c = owl_dl_reasoner::classify(&o).expect("classifies");
+        assert!(
+            c.is_subclass("urn:t:A", "urn:t:T"),
+            "{what}: classify lost A ⊑ T"
+        );
+        assert!(c.stats().nonsimple_out_of_profile >= 1, "{what}");
+        assert!(
+            owl_dl_reasoner::is_subclass_of(&o, "urn:t:A", "urn:t:T").expect("answers"),
+            "{what}: is_subclass_of"
+        );
+    }
+}
+
+/// F1 of the #705 review: with `⊤ ⊑ A` and `T ⊑ ⊥` the merge makes the ontology
+/// inconsistent. Both `is_consistent` (its EL fast path) and `classify` must say so.
+#[test]
+fn the_inconsistency_the_merge_derives_is_reported() {
+    let _arm = DropArm::set(false);
+    for (what, rbox) in MERGE_SHAPES {
+        let o = onto(&format!(
+            "{rbox}\n{MERGE_BODY}\n\
+             SubClassOf(owl:Thing :A) SubClassOf(:T owl:Nothing)"
+        ));
+        assert!(
+            !owl_dl_reasoner::is_consistent(&o).expect("answers"),
+            "{what}: is_consistent said consistent"
+        );
+        let c = owl_dl_reasoner::classify(&o).expect("classifies");
+        assert!(c.stats().inconsistent, "{what}: classify said consistent");
+    }
+}
+
+/// F4 of the #705 review: the consistency query on an out-of-profile ontology must not
+/// claim completeness. The control (the same ontology without the transitive axiom) is
+/// guaranteed. Since the fragment gate rejects such an ontology, `pure_el_mode` is false
+/// here too, so the count's own term is pinned by the next test.
+#[test]
+fn the_consistency_query_voids_the_guarantee() {
+    let _arm = DropArm::set(false);
+    let body = format!("FunctionalObjectProperty(:r)\n{MERGE_BODY}");
+    let (v, stats) = owl_dl_reasoner::is_consistent_with_stats(&onto(&body)).expect("answers");
+    assert!(v);
+    assert!(stats.completeness_guaranteed(), "control: {stats:?}");
+    let o = onto(&format!("TransitiveObjectProperty(:r)\n{body}"));
+    let (v, stats) = owl_dl_reasoner::is_consistent_with_stats(&o).expect("answers");
+    assert!(v);
+    assert_eq!(stats.nonsimple_out_of_profile, 1);
+    assert!(!stats.completeness_guaranteed(), "{stats:?}");
+}
+
+/// F4 of the #705 review: `QueryStats::completeness_guaranteed` has its own
+/// out-of-profile term, so a path that sets `pure_el_mode` without the fragment gate
+/// cannot certify such an ontology.
+#[test]
+fn the_out_of_profile_count_alone_voids_the_query_guarantee() {
+    let mut stats = owl_dl_reasoner::QueryStats::default();
+    stats.pure_el_mode = true;
+    assert!(stats.completeness_guaranteed(), "base: {stats:?}");
+    stats.nonsimple_out_of_profile = 1;
+    assert!(!stats.completeness_guaranteed(), "{stats:?}");
 }

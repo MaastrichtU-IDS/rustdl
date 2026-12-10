@@ -3162,8 +3162,20 @@ fn has_composed_chain_range(internal: &InternalOntology) -> bool {
 ///   property the per-axiom loops cannot see;
 /// - #590: `DKey`s that tell the two IEEE zeros apart need case splits the saturator
 ///   does not make (`∃d.[0, 0]` is `∃d.{+0} ⊔ ∃d.{-0}`).
+/// - #692: a restriction on a non-simple role outside OWL 2 DL (counted by conversion in
+///   `nonsimple_out_of_profile`, `Functional` and `InverseFunctional` included) while the
+///   saturator skips its merge there (`RUSTDL_SAT_FUNC_MERGE_SIMPLE_ONLY`): the saturator
+///   alone would miss what the merge derives, so the tableau and the wedge must run.
 fn fragment_rejects_set_level(internal: &InternalOntology) -> bool {
-    has_composed_chain_range(internal) || owl_dl_core::convert::has_signed_zero_split(internal)
+    has_composed_chain_range(internal)
+        || owl_dl_core::convert::has_signed_zero_split(internal)
+        || nonsimple_merge_skipped(internal)
+}
+
+/// #692: the saturator skips a merge this ontology may need (see
+/// [`fragment_rejects_set_level`]).
+pub(crate) fn nonsimple_merge_skipped(internal: &InternalOntology) -> bool {
+    internal.nonsimple_out_of_profile > 0 && owl_dl_saturation::func_merge_simple_only_enabled()
 }
 
 pub(crate) fn is_pure_el(internal: &InternalOntology) -> bool {
@@ -8750,18 +8762,27 @@ Ontology(<http://rustdl.test/test>\n\
     #[test]
     fn saturator_fragment_accepts_el_plus_functional() {
         // EL concepts (∃, ⊓) + a Functional role characteristic — the
-        // GALEN/notgalen shape. Must stay on the fast path.
-        let i = internal_of(
-            "    Declaration(Class(:A))\n\
+        // GALEN/notgalen shape. Must stay on the fast path. Functional AND
+        // transitive on one role is outside OWL 2 DL (#692): the saturator skips
+        // its merge there, so the gate must reject it (#705 review F1).
+        let body = |extra: &str| {
+            format!(
+                "    Declaration(Class(:A))\n\
     Declaration(Class(:B))\n\
     Declaration(ObjectProperty(:r))\n\
+    Declaration(ObjectProperty(:t))\n\
     FunctionalObjectProperty(:r)\n\
-    TransitiveObjectProperty(:r)\n\
-    SubClassOf(:A ObjectSomeValuesFrom(:r ObjectIntersectionOf(:B :A)))\n",
+    {extra}\n\
+    SubClassOf(:A ObjectSomeValuesFrom(:r ObjectIntersectionOf(:B :A)))\n"
+            )
+        };
+        assert!(
+            saturator_complete_fragment(&internal_of(&body("TransitiveObjectProperty(:t)"))),
+            "EL + functional (transitive elsewhere) must be in the saturator fragment"
         );
         assert!(
-            saturator_complete_fragment(&i),
-            "EL + functional/transitive must be in the saturator fragment"
+            !saturator_complete_fragment(&internal_of(&body("TransitiveObjectProperty(:r)"))),
+            "functional on a transitive role must leave the saturator fragment"
         );
     }
 

@@ -2481,6 +2481,8 @@ fn run() -> Result<()> {
             // #589: one conversion for both flags (a second one cost a third more CPU on
             // large inputs).
             let (_, uro, dcs) = json_out::conversion_block(&onto);
+            let oop = json_out::nonsimple_out_of_profile(&onto);
+            note_nonsimple_out_of_profile(oop);
             // #543: `classify_certified` / `realize_certified` say only that the fast-path
             // gate admits the ontology (its lowering is checked below). They are not
             // completeness claims: with `universal_role_ordinary` set the admitted
@@ -2494,6 +2496,7 @@ fn run() -> Result<()> {
                     "realize_certified": found.realize_certified,
                     "universal_role_ordinary": uro,
                     "data_case_split_risk": dcs,
+                    "nonsimple_out_of_profile": oop,
                     "universal_role_folds": owl_dl_reasoner::universal_role_folds(&onto).unwrap_or(0),
                     "classify": rows(&found.classify),
                     "realize": rows(&found.realize),
@@ -2830,6 +2833,7 @@ fn run() -> Result<()> {
             let _cap = owl_dl_reasoner::single_query_node_cap();
             let (verdict, stats) = is_class_satisfiable_with_stats(&onto, &class_iri)
                 .context("is_class_satisfiable_with_stats")?;
+            note_nonsimple_out_of_profile(stats.nonsimple_out_of_profile);
             if stats.incomplete {
                 // #427: `sat owl:Thing` is the consistency check, whose give-up is
                 // not the node cap's.
@@ -2871,6 +2875,7 @@ fn run() -> Result<()> {
                 let _cap = owl_dl_reasoner::single_query_node_cap();
                 let (verdict, stats) = is_subclass_of_with_stats(&onto, &sub, &sup)
                     .context("is_subclass_of_with_stats")?;
+                note_nonsimple_out_of_profile(stats.nonsimple_out_of_profile);
                 let is_consistency_query =
                     sub == owl_dl_core::OWL_THING_IRI && sup == owl_dl_core::OWL_NOTHING_IRI;
                 if stats.incomplete {
@@ -3292,6 +3297,7 @@ fn run() -> Result<()> {
                 }
                 r => r.context("is_subclass_of_with_stats")?,
             };
+            note_nonsimple_out_of_profile(stats.nonsimple_out_of_profile);
             // #427: `C ⊑ owl:Thing` / `owl:Nothing ⊑ C` are answered without reasoning.
             let structural = owl_dl_reasoner::is_builtin_tautology(&sub, &sup);
             let answered_by = if structural {
@@ -3314,6 +3320,7 @@ fn run() -> Result<()> {
                     && stats.dropped_axioms == 0
                     && !stats.universal_role_ordinary
                     && !stats.data_case_split_risk
+                    && stats.nonsimple_out_of_profile == 0
                 {
                     " (decided by saturation on a fragment where it is complete)"
                 } else if stats.answered_by_saturation {
@@ -3654,6 +3661,7 @@ fn run() -> Result<()> {
             warn_if_dropped_explaining(&dropped, DROPPED_PROVE);
             note_universal_role(uro);
             note_data_case_split(dcs);
+            note_nonsimple_out_of_profile(internal.nonsimple_out_of_profile);
             // A single query, like `subclass` / `explain`: the 500k query cap
             // (#402). It covers the justification fallback too (thread-local).
             let _cap = owl_dl_reasoner::single_query_node_cap();

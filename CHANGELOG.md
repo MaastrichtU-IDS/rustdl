@@ -6,6 +6,12 @@ All notable changes to rustdl are documented here. Format is based on
 
 ## [Unreleased]
 
+## [0.5.0] — 2026-12-10
+
+### Breaking
+- **horned-owl 4.0 → 7.0 (#697).** horned-owl types are part of rustdl's public API: `owl-dl-reasoner`'s entry points take `horned_owl::ontology::set::SetOntology`, and the `rustdl` crate re-exports `horned_owl`. A library dependent must move to horned-owl 7.0 too. The CLI and the Python package are unaffected at the API level.
+- **The OFN reader now rejects expressions nested more than 128 levels deep** (horned-owl 7's hard-coded `MAX_NESTING`, not configurable). One ORE ontology, `ore_ont_15687` (207 levels in one `SubClassOf`), parsed with 4.0 and is now a parse error; no other file in the 1,920-file ORE pool or the curated set hits the limit. Open as #698.
+
 ### Added
 - **`RUSTDL_NONSIMPLE_ENCODE=1` splits an equivalence that would need a name read both ways (#671 PR 5; the encoding is now on by default, see Changed).** An `EquivalentClasses` or `DisjointUnion` member with a `∀` or `∃` over a non-simple role used to get an exact name `Z`, and each `Z` cost the wedge on every model: a `∀` one adds `⊤ ⊑ Z ⊔ ∃R.¬C`, a disjunction at every node; an `∃` one adds `Z ⊑ ∃R.C`, which builds a fresh witness at every node the back run reaches. Now such a member is split into its two `SubClassOf` halves, `A ⊑ M⁺` and `M⁻ ⊑ A`, as HermiT does with every equivalence (n-ary: each split member tied to a kept one; no kept member: a cycle; `DisjointUnion`: `A ⊑ ⊔Mᵢ⁺`, `Mᵢ⁻ ⊑ A`, `DisjointClasses(Mᵢ⁻)`). Members that need no name stay one equivalence, and `≤` qualifiers keep their `Z`. `EncodeStats::split_axioms` counts the splits.
   - **Why.** In the census of the encoding against the default (60 s cap), 8 ORE files timed out only with it (`12141`, `12433`, `16847`, `2901`, `9024`, `9890`, `14936`, `3262`), `9540` and `1478` lost their consistency answer, and `15993`'s realize took 114.6 CPU-s. `ore_ont_12433`: wedge branches per class 4 by default, 316 with a `∀` name. With the split (`ENCODE` against flags off, same binary, one run each) all 8 finish with the default's answers, in 0.6–1.2× its CPU but for `2901` (16.7 against 1.9 s: state classes in the wedge's pair-blocking labels, a separate fix), `9540` reads consistent in 0.8 s, `1478` and `1646` give the default's answers and consistency in 2.8 and 3.0 s, and `15993` realizes in 0.95 s, the same output as the default.

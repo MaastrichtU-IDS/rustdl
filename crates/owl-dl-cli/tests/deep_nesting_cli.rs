@@ -13,7 +13,8 @@
 //! - `data`: `A ⊑ ∃d.¬¬…¬xsd:integer` with an odd number of complements and `d`'s range
 //!   `xsd:integer`.
 //!
-//! The 1 MiB runs emulate the Windows main thread (`ulimit -s 1024`; Unix only).
+//! The 1 MiB runs emulate the Windows main thread with `ulimit -s 1024` on Unix; on Windows
+//! they run on the real one.
 //!
 //! horned-owl's RDF/XML reader takes time quadratic in the nesting (about 4 CPU-s at 5,000
 //! levels in release, 30 in debug, over 300 at 50,000), so the RDF/XML fixtures run `sat` only,
@@ -190,22 +191,26 @@ fn shapes() -> Vec<Shape> {
     ]
 }
 
-/// Runs `rustdl ARGS…` on `file` with the main stack limited to `stack_kib`, no inherited
-/// `RUSTDL_*` and `env` added.
+/// Runs `rustdl ARGS…` with no inherited `RUSTDL_*` and `env` added. On Unix the main
+/// stack is limited to `stack_kib` (`ulimit -s`); on Windows the binary runs directly, on the
+/// platform's own 1 MiB main thread, which is what the 1 MiB runs emulate elsewhere.
 fn rustdl(stack_kib: usize, env: &[(&str, &str)], args: &[&str]) -> Output {
-    let mut cmd = Command::new("sh");
+    let bin = env!("CARGO_BIN_EXE_rustdl");
+    let mut cmd = if cfg!(unix) {
+        let mut c = Command::new("sh");
+        c.arg("-c")
+            .arg(format!("ulimit -s {stack_kib} && exec \"$0\" \"$@\""))
+            .arg(bin);
+        c
+    } else {
+        Command::new(bin)
+    };
     for (k, _) in std::env::vars() {
         if k.starts_with("RUSTDL_") {
             cmd.env_remove(k);
         }
     }
-    cmd.envs(env.iter().copied());
-    cmd.arg("-c")
-        .arg(format!("ulimit -s {stack_kib} && exec \"$0\" \"$@\""))
-        .arg(env!("CARGO_BIN_EXE_rustdl"))
-        .args(args)
-        .output()
-        .unwrap()
+    cmd.envs(env.iter().copied()).args(args).output().unwrap()
 }
 
 fn text(o: &Output) -> (String, String) {
@@ -235,7 +240,6 @@ fn too_deep(what: &str, o: &Output, depth: usize, limit: usize) {
 /// that a deep data range is measured and answered without overflowing.
 const DATA_DROPPED: &str = "unsupported data range";
 
-#[cfg(unix)]
 #[test]
 fn at_the_limit_every_shape_answers_on_a_1_mib_stack() {
     let a = format!("{X}A");
@@ -294,7 +298,6 @@ fn at_the_limit_every_shape_answers_on_a_1_mib_stack() {
 /// realization, the EL model check), on the plain chain. `prove` runs on a 300-deep chain: its
 /// proof grows about as n^2.6 with the chain (12 CPU-s at 1,000 levels in release, as on
 /// main), which is cost, not stack.
-#[cfg(unix)]
 #[test]
 fn at_the_limit_the_other_commands_run_on_a_1_mib_stack() {
     let a = format!("{X}A");
@@ -315,7 +318,6 @@ fn at_the_limit_the_other_commands_run_on_a_1_mib_stack() {
     }
 }
 
-#[cfg(unix)]
 #[test]
 fn past_the_limit_every_shape_is_a_clean_error_on_a_1_mib_stack() {
     let a = format!("{X}A");
@@ -369,7 +371,6 @@ fn on_an_8_mib_stack_too() {
     );
 }
 
-#[cfg(unix)]
 #[test]
 fn rustdl_max_nesting_sets_the_limit() {
     let a = format!("{X}A");

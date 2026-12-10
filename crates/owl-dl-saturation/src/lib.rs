@@ -81,7 +81,7 @@ fn proof_enabled() -> bool {
 }
 
 /// Push a derived subsumer pair onto `todo_subsumer` at most once.  Default
-/// **OFF**; `RUSTDL_SAT_ENQUEUE_DEDUP=1` opts in.
+/// **ON** since #688's flip; `RUSTDL_SAT_ENQUEUE_DEDUP=0` opts out.
 ///
 /// With the flag OFF, `todo_subsumer` has no in-queue membership test: a pair
 /// only enters `subsumers` when it is popped, so the transitivity rules re-push
@@ -112,12 +112,12 @@ fn proof_enabled() -> bool {
 /// 717 MB without the flag (+59%).
 #[must_use]
 pub fn enqueue_dedup_enabled() -> bool {
-    std::env::var_os("RUSTDL_SAT_ENQUEUE_DEDUP").is_some_and(|v| v == "1")
+    std::env::var_os("RUSTDL_SAT_ENQUEUE_DEDUP").is_none_or(|v| v != "0")
 }
 
 /// #688: build the transitivity candidates as a word-parallel row difference
 /// instead of scanning every super of `D` and every sub of `C`.  Default
-/// **OFF**; `RUSTDL_SAT_TRANS_DIFF=1` opts in.
+/// **ON** since #688's flip; `RUSTDL_SAT_TRANS_DIFF=0` opts out.
 ///
 /// `process_subsumer(C, D)` used to snapshot all of `supers(D)` and all of
 /// `subs(C)` and test each element against the closure, so a `⊑`-chain of `N`
@@ -144,12 +144,13 @@ pub fn enqueue_dedup_enabled() -> bool {
 /// falls back to a filtered scan and gains nothing.
 #[must_use]
 pub fn trans_diff_enabled() -> bool {
-    std::env::var_os("RUSTDL_SAT_TRANS_DIFF").is_some_and(|v| v == "1")
+    std::env::var_os("RUSTDL_SAT_TRANS_DIFF").is_none_or(|v| v != "0")
 }
 
 /// #688: fire an existential trigger's head on the fact's own subject only, not
-/// also on every subclass of it.  Default **OFF**; `RUSTDL_SAT_ET_LOCAL=1` opts
-/// in.  Ignored while recording proofs (the proof path keeps the old rules).
+/// also on every subclass of it.  Default **ON** since #688's flip;
+/// `RUSTDL_SAT_ET_LOCAL=0` opts out.  Ignored while recording proofs (the proof
+/// path keeps the old rules).
 ///
 /// Three rule sites (ET-fact in `process_fact`, ET-target and ET-sub in
 /// `process_subsumer`) handed a trigger head to every `Y ⊑ S` as well as to the
@@ -181,7 +182,7 @@ pub fn trans_diff_enabled() -> bool {
 /// pick) read fact arrival order; no closure change from that has been found.
 #[must_use]
 pub fn et_local_enabled() -> bool {
-    std::env::var_os("RUSTDL_SAT_ET_LOCAL").is_some_and(|v| v == "1")
+    std::env::var_os("RUSTDL_SAT_ET_LOCAL").is_none_or(|v| v != "0")
 }
 
 /// #262: pace the deadline-bounded fixpoint's clock reads by WORK done, not by
@@ -816,10 +817,9 @@ struct WorklistEngine {
     todo_subsumer: VecDeque<(ClassId, ClassId)>,
     todo_fact: VecDeque<usize>,
     todo_unsat: VecDeque<ClassId>,
-    /// `RUSTDL_SAT_ENQUEUE_DEDUP` — record a subsumer pair into `subsumers` at
-    /// **enqueue** time rather than at **pop** time, which gives
-    /// `todo_subsumer` an in-queue membership test and bounds its size by the
-    /// number of *distinct* pairs.  Read once at construction so the hot loop
+    /// `RUSTDL_SAT_ENQUEUE_DEDUP` — push each subsumer pair at most once (the
+    /// `queued` bits), which bounds `todo_subsumer` by the number of
+    /// *distinct* pairs; pairs are still recorded at pop.  Read once at construction so the hot loop
     /// never touches the environment.  See [`enqueue_dedup_enabled`].
     enqueue_dedup: bool,
     /// `RUSTDL_SAT_TRANS_DIFF`, read once at construction.  See

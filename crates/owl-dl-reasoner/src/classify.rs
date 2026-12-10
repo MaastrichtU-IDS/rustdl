@@ -788,6 +788,11 @@ pub struct ClassificationStats {
     /// reports when it ran. Diagnostic and for tests, like
     /// `consistency_probe_admitted`; not in `classify --json`.
     pub consistency_probe_gave_up: bool,
+    /// #674: the probe's layer 3 did not search, because the pre-check's #571 fallback had
+    /// already run that search on this KB with at least the probe's budget and given up
+    /// ([`crate::classify_probe_skip_after_fallback_enabled`]). It then also sets
+    /// `consistency_probe_gave_up`. Diagnostic and for tests; not in `classify --json`.
+    pub consistency_probe_skipped_after_fallback: bool,
     /// The inconsistency pre-check reached no verdict: a route gave up (wedge
     /// `Stalled`, or an `ABox`-saturation timeout with no wedge model) or was
     /// skipped because the global deadline had already passed (#162), or the
@@ -2975,6 +2980,23 @@ fn probe_says_inconsistent(
     //
     // Sound: `Some(false)` is a real `⊤`-unsatisfiability. A timeout yields `None` ⇒
     // no verdict ⇒ today's behaviour, which is the trusted direction.
+    //
+    // #674: the pre-check's #571 fallback may already have run this search on this KB, with
+    // at least this budget, and given up (`ore_ont_2313` searched twice, about 1/3 + 2/3 of
+    // its classify time). Record the same give-up instead of searching again. The fallback's
+    // give-up has already set `consistency_undetermined`.
+    if crate::classify_probe_skip_after_fallback_enabled()
+        && crate::stalled_fallback_gave_up_with_at_least(budget)
+    {
+        if std::env::var_os("RUSTDL_TRACE").is_some() {
+            eprintln!(
+                "classify consistency probe: layer 3 skipped (the stalled-wedge fallback gave up)"
+            );
+        }
+        stats.consistency_probe_skipped_after_fallback = true;
+        stats.consistency_probe_gave_up = true;
+        return false;
+    }
     let dl = std::time::Instant::now() + budget;
     match prepared.decide_consistency(Some(dl)) {
         Ok(Some(false)) => {

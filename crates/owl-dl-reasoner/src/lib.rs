@@ -3886,6 +3886,8 @@ pub(crate) fn classify_inconsistency_precheck_capturing(
                     std::time::Instant::now()
                         + std::time::Duration::from_millis(consistency_fallback_ms())
                 });
+                // #674: what this search is given, for the consistency probe's skip.
+                let budget = deadline.saturating_duration_since(std::time::Instant::now());
                 // `bounded_prep` reuses `closure` instead of saturating again. That is
                 // sound only for a COMPLETE closure of this same `internal`, and both
                 // callers guarantee it: `classify_top_down_internal_impl` returns early
@@ -3913,7 +3915,10 @@ pub(crate) fn classify_inconsistency_precheck_capturing(
                     Ok(Some(true)) => StalledWedgeFallback::Consistent,
                     Ok(None) | Err(_) => StalledWedgeFallback::GaveUp,
                 };
-                update_consistency_wedge_report(|r| r.fallback = Some(outcome));
+                update_consistency_wedge_report(|r| {
+                    r.fallback = Some(outcome);
+                    r.fallback_budget = Some(budget);
+                });
                 match outcome {
                     StalledWedgeFallback::Inconsistent => return true,
                     StalledWedgeFallback::Consistent => cut = false,
@@ -3965,6 +3970,30 @@ pub(crate) fn classify_inconsistency_precheck_capturing(
 #[must_use]
 pub fn classify_stalled_wedge_fallback_enabled() -> bool {
     std::env::var_os("RUSTDL_CLASSIFY_STALLED_WEDGE_FALLBACK").is_none_or(|v| v != "0")
+}
+
+/// `RUSTDL_CLASSIFY_PROBE_SKIP_AFTER_FALLBACK` — **default ON**, `=0` reverts (#674).
+///
+/// Classify's consistency probe (layer 3, a bounded main-tableau `⊤` search) skips its search
+/// when the pre-check's #571 fallback already ran that search on the same KB, with at least
+/// the probe's budget, and gave up. The probe then records the same give-up
+/// (`consistency_probe_gave_up`), and the pre-check's give-up has already set
+/// `consistency_undetermined`, so no signal changes. Before, `ore_ont_2313` ran the same
+/// fruitless search twice: once in the fallback, then again in the probe, which overshoots
+/// its 200 ms deadline on the main tableau.
+///
+/// What a skip can cost. Both are the main tableau's `⊤` consistency search on this KB: the
+/// fallback's at full effort (`RUSTDL_CONSISTENCY_FULL_EFFORT`) with at least the probe's
+/// budget, the probe's with early abandon and a smaller deadline. They are prepared
+/// separately (the probe's also seeds the individuals only a `TBox` nominal names), so this
+/// is an argument from budget, not a proof. If the probe would have decided, the skip loses
+/// that verdict, but never the signal: the fallback's give-up has already set
+/// `consistency_undetermined`. A fallback given less than the probe's budget (a nearly
+/// expired route deadline, or `RUSTDL_CONSISTENCY_FALLBACK_MS` below the probe's) does not
+/// count, and the probe searches as before.
+#[must_use]
+pub fn classify_probe_skip_after_fallback_enabled() -> bool {
+    std::env::var_os("RUSTDL_CLASSIFY_PROBE_SKIP_AFTER_FALLBACK").is_none_or(|v| v != "0")
 }
 
 /// `RUSTDL_CLASSIFY_MAIN_CONSISTENCY_FALLBACK` — **default ON**, `=0` reverts (#564).
@@ -4099,6 +4128,8 @@ pub(crate) struct ConsistencyWedgeReport {
     pub(crate) merge_churn_stops: u64,
     /// The #571 fallback's verdict, if it ran.
     pub(crate) fallback: Option<StalledWedgeFallback>,
+    /// #674: the budget that fallback's main-tableau search was given, if it ran.
+    pub(crate) fallback_budget: Option<std::time::Duration>,
 }
 
 impl ConsistencyWedgeReport {
@@ -4106,6 +4137,7 @@ impl ConsistencyWedgeReport {
         stalled: false,
         merge_churn_stops: 0,
         fallback: None,
+        fallback_budget: None,
     };
 }
 
@@ -4138,6 +4170,15 @@ fn update_consistency_wedge_report(f: impl FnOnce(&mut ConsistencyWedgeReport)) 
         f(&mut r);
         c.set(r);
     });
+}
+
+/// #674: whether this run's #571 fallback (classify's pre-check, after a `Stalled`
+/// consistency wedge) already ran the main-tableau consistency search on this KB with at
+/// least `budget`, and gave up. Reads [`CONSISTENCY_WEDGE_REPORT`] without clearing it.
+pub(crate) fn stalled_fallback_gave_up_with_at_least(budget: std::time::Duration) -> bool {
+    let r = CONSISTENCY_WEDGE_REPORT.with(std::cell::Cell::get);
+    r.fallback == Some(StalledWedgeFallback::GaveUp)
+        && r.fallback_budget.is_some_and(|b| b >= budget)
 }
 
 /// Read and clear [`CONSISTENCY_WEDGE_REPORT`].

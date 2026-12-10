@@ -888,6 +888,13 @@ fn expected() -> Vec<FlagRow> {
             owl_dl_reasoner::classify_stalled_wedge_fallback_enabled,
             true,
         ),
+        // #674: the consistency probe skips the search the #571 fallback already gave up on,
+        // with at least the probe's budget. `=0` reverts.
+        (
+            "RUSTDL_CLASSIFY_PROBE_SKIP_AFTER_FALLBACK",
+            owl_dl_reasoner::classify_probe_skip_after_fallback_enabled,
+            true,
+        ),
         // #535: a `≤0` bound on a reflexive role gets its (entailed) self-loop
         // without waiting for an `R`-edge. `=0` reverts.
         (

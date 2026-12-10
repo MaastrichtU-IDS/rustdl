@@ -54,6 +54,11 @@ impl Drop for Fixture {
 
 /// `classify --json` with no inherited `RUSTDL_*` settings, plus `env`.
 fn classify_json(path: &str, env: &[(&str, &str)]) -> serde_json::Value {
+    classify_run(path, env).0
+}
+
+/// [`classify_json`]'s JSON and stderr.
+fn classify_run(path: &str, env: &[(&str, &str)]) -> (serde_json::Value, String) {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_rustdl"));
     for (key, _) in std::env::vars_os() {
         if key.to_string_lossy().starts_with("RUSTDL_") {
@@ -71,12 +76,10 @@ fn classify_json(path: &str, env: &[(&str, &str)]) -> serde_json::Value {
         .output()
         .unwrap();
     let stdout = String::from_utf8(out.stdout).unwrap();
-    serde_json::from_str(&stdout).unwrap_or_else(|e| {
-        panic!(
-            "{env:?}: {e}: {stdout} / {}",
-            String::from_utf8_lossy(&out.stderr)
-        )
-    })
+    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+    let v = serde_json::from_str(&stdout)
+        .unwrap_or_else(|e| panic!("{env:?}: {e}: {stdout} / {stderr}"));
+    (v, stderr)
 }
 
 /// [`classify_json`]'s `(consistent, consistency_undetermined)`.
@@ -190,4 +193,74 @@ fn with_no_route_budget_the_fallback_is_capped() {
         (true, true),
         "no route budget, zero cap: undetermined"
     );
+}
+
+/// The trace line of a skipped probe search (#674).
+const SKIPPED: &str = "classify consistency probe: layer 3 skipped";
+/// The trace line of a probe search that ran and gave up.
+const SEARCHED_GAVE_UP: &str = "classify consistency probe: gave up (layer 3";
+
+/// What a caller reads about consistency and the closure: every answer field and every
+/// consistency signal, without timings.
+fn signals(v: &serde_json::Value) -> serde_json::Value {
+    serde_json::json!([
+        v["consistent"],
+        v["consistency_undetermined"],
+        v["incomplete"],
+        v["completeness_guaranteed"],
+        v["stalled_wedge_fallback"],
+        v["unsatisfiable"],
+        v["equivalent_groups"],
+        v["direct_subsumptions"],
+    ])
+}
+
+/// #674: the node cap cuts the fallback's main-tableau search, so it gives up. The
+/// consistency probe (on, as by default) is admitted and would run the same search again;
+/// it skips it and records the same give-up. Every answer and signal reads as it does with
+/// the skip off (`RUSTDL_CLASSIFY_PROBE_SKIP_AFTER_FALLBACK=0`), where the trace shows the
+/// probe's own search giving up.
+#[test]
+fn after_a_fallback_give_up_the_probe_skips_its_search_and_no_signal_changes() {
+    let f = Fixture::new("skip");
+    let cut = ("RUSTDL_MAX_NODES", "1");
+    let trace = ("RUSTDL_TRACE", "1");
+    let (on, on_err) = classify_run(f.path(), &[cut, trace]);
+    let (off, off_err) = classify_run(
+        f.path(),
+        &[
+            cut,
+            trace,
+            ("RUSTDL_CLASSIFY_PROBE_SKIP_AFTER_FALLBACK", "0"),
+        ],
+    );
+    assert_eq!(on["stalled_wedge_fallback"], "gave_up", "{on}");
+    assert!(on_err.contains(SKIPPED), "{on_err}");
+    assert!(!off_err.contains(SKIPPED), "{off_err}");
+    assert!(off_err.contains(SEARCHED_GAVE_UP), "{off_err}");
+    assert_eq!(
+        signals(&on),
+        signals(&off),
+        "the skip changes nothing a caller reads"
+    );
+    assert_eq!(on["consistency_undetermined"], true, "{on}");
+}
+
+/// #674: a fallback given less than the probe's budget does not count. With no route
+/// budget (`RUSTDL_CLASSIFY_INCONSISTENCY_MS=0`) the fallback is capped at
+/// `RUSTDL_CONSISTENCY_FALLBACK_MS`, here 0, so it gives up without searching; the probe,
+/// with its own 200 ms, then runs its search as before.
+#[test]
+fn a_fallback_given_less_than_the_probes_budget_does_not_skip_the_probe() {
+    let f = Fixture::new("noskip");
+    let (v, err) = classify_run(
+        f.path(),
+        &[
+            ("RUSTDL_CLASSIFY_INCONSISTENCY_MS", "0"),
+            ("RUSTDL_CONSISTENCY_FALLBACK_MS", "0"),
+            ("RUSTDL_TRACE", "1"),
+        ],
+    );
+    assert_eq!(v["stalled_wedge_fallback"], "gave_up", "{v}");
+    assert!(!err.contains(SKIPPED), "the probe searched: {err}");
 }

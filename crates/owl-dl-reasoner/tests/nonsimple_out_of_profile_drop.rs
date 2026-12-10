@@ -106,3 +106,22 @@ fn allowed_uses_are_kept() {
                 FunctionalObjectProperty(:t)";
     assert!(dropped(&onto(body)).is_empty());
 }
+
+/// D10 guard: once the out-of-profile `Functional` is dropped, what remains (EL with a
+/// transitive role) is pure EL, which the fragment gate certifies complete. Only the record
+/// in `dropped` keeps `completeness_guaranteed` false; a drop that forgot to record would
+/// certify an answer that misses the dropped axiom's consequences.
+#[test]
+fn a_drop_voids_the_completeness_guarantee_of_a_pure_el_ontology() {
+    let o = onto(
+        "TransitiveObjectProperty(:r) FunctionalObjectProperty(:r)\n\
+         SubClassOf(:A ObjectSomeValuesFrom(:r :B))\n\
+         SubClassOf(:B ObjectSomeValuesFrom(:r :C))",
+    );
+    assert_eq!(
+        dropped(&o),
+        vec![(format!("FunctionalObjectProperty: {NS_DROP}"), 1)]
+    );
+    let c = owl_dl_reasoner::classify(&o).expect("classifies");
+    assert!(!c.completeness_guaranteed(), "an axiom was dropped");
+}

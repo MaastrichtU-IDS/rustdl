@@ -3206,15 +3206,15 @@ pub fn convert_ontology<A: ForIRI>(
             out.axioms.push(Axiom::SubClassOf { sub, sup });
         }
     }
-    // Split a union on the LHS of a subclass axiom into one axiom per disjunct
-    // — `(D₁ ⊔ … ⊔ Dₙ) ⊑ C ≡ ⋀ Dᵢ ⊑ C` (sound equivalence). Runs first so
-    // both the EL saturator (which drops union-LHS) and the disjunction-
-    // existential / told-table passes below see the atomic-LHS form.
     // #692: drop restrictions on non-simple roles (outside OWL 2 DL), recorded in
     // `dropped`, before any pass derives from `Functional` or a cardinality.
     if !conversion_cut() && crate::nonsimple::drop_enabled() {
         crate::nonsimple::drop_out_of_profile_uses(&mut out);
     }
+    // Split a union on the LHS of a subclass axiom into one axiom per disjunct
+    // — `(D₁ ⊔ … ⊔ Dₙ) ⊑ C ≡ ⋀ Dᵢ ⊑ C` (sound equivalence). Runs first so
+    // both the EL saturator (which drops union-LHS) and the disjunction-
+    // existential / told-table passes below see the atomic-LHS form.
     if !conversion_cut() {
         crate::disjunctive_antecedent::split_disjunctive_antecedents(&mut out);
     }

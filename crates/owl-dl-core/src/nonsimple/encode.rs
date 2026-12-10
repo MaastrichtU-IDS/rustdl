@@ -1,6 +1,6 @@
 //! #671 PR 2: the rewrite. It replaces every `∀` over a non-simple role with a run of the
 //! role's automaton, one edge per step (Horrocks, Kutz and Sattler 2006, §4). PR 3 wires it
-//! into the wedge behind `RUSTDL_NONSIMPLE_ENCODE` ([`super::encode_enabled`], default off);
+//! into the wedge behind `RUSTDL_NONSIMPLE_ENCODE` ([`super::encode_enabled`], default on since PR 5);
 //! PR 4 wires the tableau.
 //!
 //! **The contract.** After [`encode`] with [`Marker::Applied`], in the NNF of every axiom
@@ -17,9 +17,16 @@
 //! - Positive `∀R.C` becomes `X⁰_{R,C}`, with `X^q ⊑ ∀s.X^{q'}` per transition and
 //!   `X^q ⊑ C` per final state.
 //! - Negative `∃R.C` becomes `Y_{R,C}`, with `C ⊑ ∀R⁻.Y_{R,C}` (encoded with `B_{R⁻}`).
-//! - In a position read both ways (`EquivalentClasses`, `DisjointUnion` members, `≤`
-//!   qualifiers, and the qualifier of a negative `≥ n` with `n ≥ 2`, which is `≤ n-1` in NNF),
-//!   `∃R.C` and `∀R.C` become an exact name `Z`:
+//! - An `EquivalentClasses` or `DisjointUnion` member that would need a name read both ways
+//!   is split into its two `SubClassOf` halves instead (#671 PR 5): `A ≡ C` becomes `A ⊑ C⁺`
+//!   and `C⁻ ⊑ A`, so it uses only the two rules above. This is what `HermiT` does for every
+//!   equivalence. A both-ways name cost a reasoner either way: a `∀` one adds
+//!   `⊤ ⊑ Z ⊔ ∃R.¬C`, a disjunction at every node, where the input's own reverse half is
+//!   absorbed on the member's other conjuncts; an `∃` one adds `Z ⊑ ∃R.C`, which builds a
+//!   fresh witness at every node the back run reaches. Members that need no name keep their
+//!   equivalence, so definitions stay definitions.
+//! - In a position still read both ways (`≤` qualifiers, and the qualifier of a negative
+//!   `≥ n` with `n ≥ 2`, which is `≤ n-1` in NNF), `∃R.C` and `∀R.C` become an exact name `Z`:
 //!   - `Z ⊑ ∃R.C⁺` and `C⁻ ⊑ ∀R⁻.Z` for `∃`;
 //!   - `Z ⊑ ∀R.C⁺` (encoded) and `⊤ ⊑ Z ⊔ ∃R.¬C⁻` for `∀`.
 //!
@@ -111,6 +118,9 @@ pub struct EncodeStats {
     pub exists_names: usize,
     /// `Z` names.
     pub exact_names: usize,
+    /// `EquivalentClasses` and `DisjointUnion` axioms split into `SubClassOf` halves because a
+    /// member would have needed a `Z` (#671 PR 5).
+    pub split_axioms: usize,
     /// Domain axioms, and back runs from `⊤`, written on first letters.
     pub domains_on_letters: usize,
     /// Range axioms moved to last letters.
@@ -414,6 +424,8 @@ struct Encoder<'a> {
     aux_comp: Vec<bool>,
     num_user_classes: usize,
     memo: HashMap<(ConceptId, Pol), ConceptId>,
+    /// [`Self::needs_exact`]'s answers.
+    needs_memo: HashMap<(ConceptId, Pol), bool>,
     /// `(component, filler)` → the family's classes, by state.
     families: HashMap<(Comp, ConceptId), Vec<ClassId>>,
     exists: HashMap<(Comp, ConceptId), ClassId>,
@@ -455,6 +467,7 @@ impl<'a> Encoder<'a> {
             aux_comp,
             num_user_classes,
             memo: HashMap::new(),
+            needs_memo: HashMap::new(),
             families: HashMap::new(),
             exists: HashMap::new(),
             exact: HashMap::new(),
@@ -493,6 +506,112 @@ impl<'a> Encoder<'a> {
         self.stats.added_axioms <= self.output_cap
     }
 
+    /// Whether rewriting `c` at `pol` would make an exact name `Z`, i.e. reach a `∀` or `∃`
+    /// over a non-simple role at [`Pol::Both`]. Mirrors [`Self::rw`]'s polarity rules.
+    fn needs_exact(&mut self, c: ConceptId, pol: Pol) -> bool {
+        if let Some(&b) = self.needs_memo.get(&(c, pol)) {
+            return b;
+        }
+        let b = match self.o.concepts.get(c).clone() {
+            ConceptExpr::Top
+            | ConceptExpr::Bot
+            | ConceptExpr::Atomic(_)
+            | ConceptExpr::Nominal(_)
+            | ConceptExpr::SelfRestriction(_) => false,
+            ConceptExpr::Not(d) => self.needs_exact(d, pol.flip()),
+            ConceptExpr::And(xs) | ConceptExpr::Or(xs) => {
+                xs.iter().any(|&x| self.needs_exact(x, pol))
+            }
+            ConceptExpr::Some(r, d) | ConceptExpr::Min(1, r, d) if self.ns(r) => {
+                // Read both ways it is a `Z`; otherwise the filler is rewritten at `pol`
+                // (positive) or `Neg` (a `Y`'s filler).
+                pol == Pol::Both || self.needs_exact(d, pol)
+            }
+            ConceptExpr::Some(_, d) => self.needs_exact(d, pol),
+            ConceptExpr::Min(n, _, d) => {
+                let q = if n >= 2 && pol == Pol::Neg {
+                    Pol::Both
+                } else {
+                    pol
+                };
+                self.needs_exact(d, q)
+            }
+            ConceptExpr::All(r, d) => (pol == Pol::Both && self.ns(r)) || self.needs_exact(d, pol),
+            ConceptExpr::Max(_, _, d) => self.needs_exact(d, Pol::Both),
+        };
+        self.needs_memo.insert((c, pol), b);
+        b
+    }
+
+    /// `EquivalentClasses(cs)`. Members that need no `Z` stay one equivalence; each member that
+    /// would need one is tied to a kept member by `pivot ⊑ M⁺` and `M⁻ ⊑ pivot`. With no kept
+    /// member, the cycle `M₁⁻ ⊑ M₂⁺, …, Mₙ⁻ ⊑ M₁⁺` says the same.
+    fn equivalence(&mut self, cs: &[ConceptId], out: &mut Vec<Axiom>) {
+        let need: Vec<bool> = cs.iter().map(|&c| self.needs_exact(c, Pol::Both)).collect();
+        if !need.contains(&true) {
+            let cs = cs.iter().map(|&c| self.rw(c, Pol::Both)).collect();
+            out.push(Axiom::EquivalentClasses(cs));
+            return;
+        }
+        self.stats.split_axioms += 1;
+        let keep: Vec<ConceptId> = cs
+            .iter()
+            .zip(&need)
+            .filter(|(_, n)| !**n)
+            .map(|(&c, _)| c)
+            .collect();
+        let split: Vec<ConceptId> = cs
+            .iter()
+            .zip(&need)
+            .filter(|(_, n)| **n)
+            .map(|(&c, _)| c)
+            .collect();
+        if let Some(&pivot) = keep.first() {
+            // A kept member needs no name, so its rewriting at either polarity is itself.
+            let p = self.rw(pivot, Pol::Both);
+            if keep.len() >= 2 {
+                let ks = keep.iter().map(|&c| self.rw(c, Pol::Both)).collect();
+                out.push(Axiom::EquivalentClasses(ks));
+            }
+            for m in split {
+                let sup = self.rw(m, Pol::Pos);
+                out.push(Axiom::SubClassOf { sub: p, sup });
+                let sub = self.rw(m, Pol::Neg);
+                out.push(Axiom::SubClassOf { sub, sup: p });
+            }
+        } else if split.len() >= 2 {
+            for (i, &m) in split.iter().enumerate() {
+                let next = split[(i + 1) % split.len()];
+                let sub = self.rw(m, Pol::Neg);
+                let sup = self.rw(next, Pol::Pos);
+                out.push(Axiom::SubClassOf { sub, sup });
+            }
+        }
+    }
+
+    /// `DisjointUnion(A, Ms)`, split as [`Self::equivalence`] when a member would need a `Z`:
+    /// `A ⊑ ⊔Mᵢ⁺`, each `Mᵢ⁻ ⊑ A`, and `DisjointClasses(Mᵢ⁻)` (disjointness reads its members
+    /// negatively, as for `DisjointClasses`).
+    fn disjoint_union(&mut self, class: ClassId, members: &[ConceptId], out: &mut Vec<Axiom>) {
+        if !members.iter().any(|&c| self.needs_exact(c, Pol::Both)) {
+            let members = members.iter().map(|&c| self.rw(c, Pol::Both)).collect();
+            out.push(Axiom::DisjointUnion { class, members });
+            return;
+        }
+        self.stats.split_axioms += 1;
+        let a = self.o.concepts.atomic(class);
+        let pos: Vec<ConceptId> = members.iter().map(|&c| self.rw(c, Pol::Pos)).collect();
+        let neg: Vec<ConceptId> = members.iter().map(|&c| self.rw(c, Pol::Neg)).collect();
+        let sup = self.o.concepts.or(pos);
+        out.push(Axiom::SubClassOf { sub: a, sup });
+        for &m in &neg {
+            out.push(Axiom::SubClassOf { sub: m, sup: a });
+        }
+        if neg.len() >= 2 {
+            out.push(Axiom::DisjointClasses(neg));
+        }
+    }
+
     fn comp(&self, r: Role) -> Comp {
         self.a.components.of(r)
     }
@@ -521,18 +640,12 @@ impl<'a> Encoder<'a> {
                 let sup = self.rw(sup, Pol::Pos);
                 out.push(Axiom::SubClassOf { sub, sup });
             }
-            Axiom::EquivalentClasses(cs) => {
-                let cs = cs.into_iter().map(|c| self.rw(c, Pol::Both)).collect();
-                out.push(Axiom::EquivalentClasses(cs));
-            }
+            Axiom::EquivalentClasses(cs) => self.equivalence(&cs, out),
             Axiom::DisjointClasses(cs) => {
                 let cs = cs.into_iter().map(|c| self.rw(c, Pol::Neg)).collect();
                 out.push(Axiom::DisjointClasses(cs));
             }
-            Axiom::DisjointUnion { class, members } => {
-                let members = members.into_iter().map(|c| self.rw(c, Pol::Both)).collect();
-                out.push(Axiom::DisjointUnion { class, members });
-            }
+            Axiom::DisjointUnion { class, members } => self.disjoint_union(class, &members, out),
             Axiom::ObjectPropertyDomain { role, domain } => {
                 let domain = self.rw(domain, Pol::Pos);
                 if self.ns(role) {

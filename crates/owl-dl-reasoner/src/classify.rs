@@ -1396,13 +1396,14 @@ pub(crate) fn classify_close_matrix_enabled() -> bool {
 }
 
 /// #688: on a transitive matrix, let the direct-super read-off skip a super that
-/// another super already covers (`RUSTDL_FAST_DIRECT_SKIP=1`; default **OFF**).
+/// another super already covers (default **ON** since #688's flip;
+/// `RUSTDL_FAST_DIRECT_SKIP=0` opts out).
 /// Output is identical (membership and ascending order); the cost on a `⊑`-chain
 /// of `N` classes drops from about `N³ log N` (10 of the 28 s of a 1,600-class
 /// chain) to about `N² log N`. Applies only where the rows are known transitive;
 /// see [`DirectSubsumerIndex::directs_of`].
 pub(crate) fn fast_direct_skip_enabled() -> bool {
-    std::env::var_os("RUSTDL_FAST_DIRECT_SKIP").is_some_and(|v| v == "1")
+    std::env::var_os("RUSTDL_FAST_DIRECT_SKIP").is_none_or(|v| v != "0")
 }
 
 impl Classification {

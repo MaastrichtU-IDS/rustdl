@@ -94,20 +94,21 @@ pub fn max_added_axioms() -> usize {
     env_usize("RUSTDL_NONSIMPLE_MAX_AXIOMS", 250_000)
 }
 
-/// `RUSTDL_NONSIMPLE_ENCODE=1` (default off; #671 PR 3, PR 4): when the encoding applies, the
-/// wedge reads it without chain or transitivity clauses (PR 3), and the tableau's prepared
-/// `TBox` is the encoding, with chain edges materialised only between nominal nodes (PR 4).
+/// `RUSTDL_NONSIMPLE_ENCODE` (**default on** since #671 PR 5; `=0` turns it off): when the
+/// encoding applies, the wedge reads it without chain or transitivity clauses (PR 3), and the
+/// tableau's prepared `TBox` is the encoding, with chain edges materialised only between nominal
+/// nodes (PR 4).
 #[must_use]
 pub fn encode_enabled() -> bool {
-    std::env::var_os("RUSTDL_NONSIMPLE_ENCODE").is_some_and(|v| v == "1")
+    std::env::var_os("RUSTDL_NONSIMPLE_ENCODE").is_none_or(|v| v != "0")
 }
 
-/// `RUSTDL_NONSIMPLE_REGIME=1` (default off; #671 PR 4): with the encoding applied, the
-/// tableau's blocking regime (#664) admits an ontology with role chains or transitive roles.
-/// Without `RUSTDL_NONSIMPLE_ENCODE` it does nothing.
+/// `RUSTDL_NONSIMPLE_REGIME` (**default on** since #674; `=0` turns it off; #671 PR 4): with the
+/// encoding applied, the tableau's blocking regime (#664) admits an ontology with role chains or
+/// transitive roles. Without `RUSTDL_NONSIMPLE_ENCODE` it does nothing.
 #[must_use]
 pub fn regime_enabled() -> bool {
-    std::env::var_os("RUSTDL_NONSIMPLE_REGIME").is_some_and(|v| v == "1")
+    std::env::var_os("RUSTDL_NONSIMPLE_REGIME").is_none_or(|v| v != "0")
 }
 
 fn env_usize(key: &str, default: usize) -> usize {

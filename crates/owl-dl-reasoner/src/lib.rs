@@ -832,7 +832,8 @@ pub fn nonsimple_encode_ofn<A: horned_owl::model::ForIRI>(
     Ok((doc, marker))
 }
 
-/// #671 PR 3: what every wedge build clausifies. With `RUSTDL_NONSIMPLE_ENCODE=1` and the
+/// #671 PR 3: what every wedge build clausifies. With `RUSTDL_NONSIMPLE_ENCODE` on (the default
+/// since PR 5) and the
 /// encoding applied, `internal` encoded and without chain or transitivity clauses, as `HermiT`
 /// does it: every `∀` over a non-simple role is a state run, one edge at a time, so nothing
 /// the wedge reads needs a materialised chain edge (plan §4). Otherwise `internal` itself,
@@ -21816,11 +21817,11 @@ mod internal_flag_defaults {
                 crate::classify::classify_close_matrix_enabled,
                 true,
             ),
-            // #688: default OFF until the sweep-backed flip (PR 3).
+            // #688: default ON since the sweep-backed flip (PR 3).
             (
                 "RUSTDL_FAST_DIRECT_SKIP",
                 crate::classify::fast_direct_skip_enabled,
-                false,
+                true,
             ),
             (
                 "RUSTDL_CLASSIFY_DEFINED_SWEEP",

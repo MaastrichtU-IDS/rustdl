@@ -90,17 +90,17 @@ fn expected() -> Vec<FlagRow> {
             owl_dl_core::nonsimple::report_enabled as fn() -> bool,
             false,
         ),
-        // #671 PR 3/4: the wedge and the tableau read the encoding; off until PR 5's sweep.
+        // #671 PR 3/4: the wedge and the tableau read the encoding; on since PR 5's sweep (s689).
         (
             "RUSTDL_NONSIMPLE_ENCODE",
             owl_dl_core::nonsimple::encode_enabled as fn() -> bool,
-            false,
+            true,
         ),
-        // #671 PR 4: the blocking regime admits chains when encoded; off until PR 5.
+        // #671 PR 4: the blocking regime admits chains when encoded; on since #674.
         (
             "RUSTDL_NONSIMPLE_REGIME",
             owl_dl_core::nonsimple::regime_enabled as fn() -> bool,
-            false,
+            true,
         ),
         (
             "RUSTDL_UNIVERSAL_ROLE_FOLD",
@@ -208,21 +208,21 @@ fn expected() -> Vec<FlagRow> {
             owl_dl_saturation::sat_forall_keys_enabled,
             true,
         ),
-        // #688: default OFF until the sweep-backed flip (PR 3).
+        // #688: default ON since the sweep-backed flip (PR 3).
         (
             "RUSTDL_SAT_ENQUEUE_DEDUP",
             owl_dl_saturation::enqueue_dedup_enabled,
-            false,
+            true,
         ),
         (
             "RUSTDL_SAT_TRANS_DIFF",
             owl_dl_saturation::trans_diff_enabled,
-            false,
+            true,
         ),
         (
             "RUSTDL_SAT_ET_LOCAL",
             owl_dl_saturation::et_local_enabled,
-            false,
+            true,
         ),
         (
             "RUSTDL_SAT_INVERSE_FORALL_NOMINAL",

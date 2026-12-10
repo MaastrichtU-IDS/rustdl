@@ -14,6 +14,8 @@ import rustdl
 
 X = "http://ex/#"
 LIMIT = 30000
+# The lowered limit the justification tests run under (a 30,000-deep search is slow).
+LOW = 2000
 
 
 def owx(depth):
@@ -61,12 +63,13 @@ def test_at_the_limit_the_file_is_answered_on_a_small_stack(tmp_path):
     assert f"{X}A" in result.unsatisfiable
 
 
-def test_at_the_limit_justify_and_repair_answer_on_a_small_stack(tmp_path):
+def test_at_a_lowered_limit_justify_and_repair_answer_on_a_small_stack(tmp_path, monkeypatch):
     """#707's review: a justification or repair holds the deep axiom itself; it is copied,
     rendered and dropped on a stack sized for it, and the parsed ontology is dropped on one
-    too, not on the caller's 1 MiB thread."""
+    too, not on the caller's 1 MiB thread. Under a lowered limit, at that limit."""
+    monkeypatch.setenv("RUSTDL_MAX_NESTING", str(LOW))
     path = tmp_path / "at.owx"
-    path.write_text(owx(LIMIT))
+    path.write_text(owx(LOW))
     query = ["subclass", f"{X}A", f"{X}B"]
     js = on_small_stack(lambda: rustdl.justify(str(path), query))
     assert len(js) == 2

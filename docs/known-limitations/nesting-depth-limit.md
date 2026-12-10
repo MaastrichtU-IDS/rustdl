@@ -17,9 +17,15 @@ ran the CLI on a thread sized from the input, the CLI overflowed at 32,000 level
 
 ## What is covered
 
-Up to the limit, these answer on a 1 MiB caller stack (tested at the limit, in
-`crates/owl-dl-cli/tests/deep_nesting_cli.rs`, `crates/owl-dl-reasoner/tests/deep_nesting.rs`
-and `crates/owl-dl-py/tests/python/test_deep_nesting.py`):
+Up to the limit, these answer on a 1 MiB caller stack. The tests are
+`crates/owl-dl-cli/tests/deep_nesting_cli.rs`, `crates/owl-dl-reasoner/tests/deep_nesting.rs`,
+`crates/owl-dl-reasoner/tests/deep_nesting_lowered.rs` and
+`crates/owl-dl-py/tests/python/test_deep_nesting.py`. A debug build is slow at 30,000 levels,
+so CI runs `sat` on every shape (and hard-deadline `classify`, and the library's `sat` and
+`consistent`) at the default limit, and the full matrix of commands and entry points under
+`RUSTDL_MAX_NESTING=2000`. The full matrix at the default limit is an ignored pre-release
+check (see `docs/releases/RELEASE-PROCESS.md`):
+`cargo test --release -p owl-dl-reasoner -p owl-dl-cli -- --ignored deep_nesting`.
 
 - **The CLI**, every command, parsing included: it runs on a thread sized from the input,
   and `classify` under `RUSTDL_HARD_GLOBAL_DEADLINE=1` parses on a worker sized the same way.

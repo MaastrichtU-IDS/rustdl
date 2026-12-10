@@ -243,17 +243,25 @@ fn too_deep(what: &str, o: &Output, depth: usize, limit: usize) {
 /// that a deep data range is measured and answered without overflowing.
 const DATA_DROPPED: &str = "unsupported data range";
 
-#[test]
-fn at_the_limit_every_shape_answers_on_a_1_mib_stack() {
+/// The lowered limit the full command matrix runs under in a debug build.
+const LOW: usize = 2_000;
+
+/// Every shape at `depth` (RDF/XML at most [`RDF_DEPTH`]) under `env`, on a 1 MiB stack:
+/// `sat`, and with `all_commands` also `consistent`, `classify` and `explain` (OWL/XML only).
+fn every_shape_answers(depth: usize, env: &[(&str, &str)], all_commands: bool) {
     let a = format!("{X}A");
     for (shape, ext, make) in shapes() {
-        let depth = if ext == "rdf" { RDF_DEPTH } else { LIMIT };
+        let depth = if ext == "rdf" {
+            depth.min(RDF_DEPTH)
+        } else {
+            depth
+        };
         let f = Fixture::new(&format!("{shape}-{depth}.{ext}"), &make(depth));
         let p = f.0.to_str().unwrap();
-        let what = |cmd: &str| format!("{shape}.{ext} {cmd}");
+        let what = |cmd: &str| format!("{shape}.{ext} at {depth} {cmd}");
         let unsat = shape != "data";
         let run = |cmd: &str, args: &[&str]| {
-            let o = rustdl(1024, &[], args);
+            let o = rustdl(1024, env, args);
             let out = ok(&what(cmd), &o);
             if !unsat {
                 // `classify --json` reports it in the JSON's `dropped`, the others on stderr.
@@ -273,7 +281,7 @@ fn at_the_limit_every_shape_answers_on_a_1_mib_stack() {
             "{}",
             what("sat")
         );
-        if ext == "rdf" {
+        if ext == "rdf" || !all_commands {
             continue;
         }
         let out = run("consistent", &["consistent", p]);
@@ -298,14 +306,31 @@ fn at_the_limit_every_shape_answers_on_a_1_mib_stack() {
     }
 }
 
-/// The commands that also read the parsed ontology itself (justifications, diagnosis,
-/// realization, the EL model check), on the plain chain. `prove` runs on a 300-deep chain: its
-/// proof grows about as n^2.6 with the chain (12 CPU-s at 1,000 levels in release, as on
-/// main), which is cost, not stack.
-#[test]
-fn at_the_limit_the_other_commands_run_on_a_1_mib_stack() {
+/// #707's review (F1): with the parse held to the global deadline, `classify` parses on a
+/// worker thread, which had a fixed 64 MiB stack; it is sized from the input too.
+fn hard_deadline_classify_answers(depth: usize, env: &[(&str, &str)]) {
     let a = format!("{X}A");
-    let f = Fixture::new(&format!("other-{LIMIT}.owx"), &owx_some(LIMIT));
+    let f = Fixture::new(&format!("hard-{depth}.owx"), &owx_some(depth));
+    let p = f.0.to_str().unwrap();
+    let mut env = env.to_vec();
+    env.push(("RUSTDL_HARD_GLOBAL_DEADLINE", "1"));
+    let args = ["classify", "--json", "--global-timeout-ms", "3600000", p];
+    let out = ok("classify (hard deadline)", &rustdl(1024, &env, &args));
+    let json: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let unsat = json["unsatisfiable"].as_array().unwrap();
+    assert!(
+        unsat.iter().any(|c| c == a.as_str()),
+        "hard deadline at {depth}: {out}"
+    );
+}
+
+/// The commands that also read the parsed ontology itself (justifications, diagnosis,
+/// realization, the EL model check), on the plain chain at `depth` under `env`. `prove` runs
+/// on a 300-deep chain: its proof grows about as n^2.6 with the chain (12 CPU-s at 1,000
+/// levels in release, as on main), which is cost, not stack.
+fn the_other_commands_run(depth: usize, env: &[(&str, &str)]) {
+    let a = format!("{X}A");
+    let f = Fixture::new(&format!("other-{depth}.owx"), &owx_some(depth));
     let p = f.0.to_str().unwrap();
     let short = Fixture::new("other-300.owx", &owx_some(300));
     let q = short.0.to_str().unwrap();
@@ -318,19 +343,68 @@ fn at_the_limit_the_other_commands_run_on_a_1_mib_stack() {
         vec!["disjoint", p],
         vec!["prove", q, &a, NOTHING],
     ] {
-        ok(args[0], &rustdl(1024, &[], &args));
+        ok(
+            &format!("{} at {depth}", args[0]),
+            &rustdl(1024, env, &args),
+        );
     }
-    // #707's review (F1): with the parse held to the global deadline, `classify` parses on a
-    // worker thread, which had a fixed 64 MiB stack; it is sized from the input too.
-    let hard = [("RUSTDL_HARD_GLOBAL_DEADLINE", "1")];
-    let args = ["classify", "--json", "--global-timeout-ms", "3600000", p];
-    let out = ok("classify (hard deadline)", &rustdl(1024, &hard, &args));
-    let json: serde_json::Value = serde_json::from_str(&out).unwrap();
-    let unsat = json["unsatisfiable"].as_array().unwrap();
-    assert!(
-        unsat.iter().any(|c| c == a.as_str()),
-        "hard deadline: {out}"
+}
+
+/// At the default limit a debug build runs `sat` on every shape and the hard-deadline
+/// `classify`; the full matrix runs below under a lowered limit, and at the default limit as
+/// the ignored pre-release check [`deep_nesting_full_cli_matrix_at_the_default_limit`].
+#[test]
+fn at_the_limit_every_shape_answers_sat_on_a_1_mib_stack() {
+    every_shape_answers(LIMIT, &[], false);
+    hard_deadline_classify_answers(LIMIT, &[]);
+}
+
+/// The full command matrix under `RUSTDL_MAX_NESTING` = [`LOW`]: the same sized-stack paths
+/// as at the default limit, at a depth a debug build answers in seconds, and the refusal one
+/// level past it.
+#[test]
+fn at_a_lowered_limit_every_command_answers_on_a_1_mib_stack() {
+    let low = LOW.to_string();
+    let env = [("RUSTDL_MAX_NESTING", low.as_str())];
+    every_shape_answers(LOW, &env, true);
+    hard_deadline_classify_answers(LOW, &env);
+    the_other_commands_run(LOW, &env);
+    let a = format!("{X}A");
+    let f = Fixture::new(&format!("low-{}.owx", LOW + 1), &owx_some(LOW + 1));
+    let p = f.0.to_str().unwrap();
+    too_deep(
+        "lowered",
+        &rustdl(1024, &env, &["sat", p, &a]),
+        LOW + 1,
+        LOW,
     );
+}
+
+/// The pre-release check (#707's review): the full command matrix at the default limit, about
+/// 20 minutes in a debug build, so ignored. Run it in release:
+/// `cargo test --release -p owl-dl-reasoner -p owl-dl-cli -- --ignored deep_nesting`.
+#[test]
+#[ignore = "pre-release check, ~20 min in debug: cargo test --release -- --ignored deep_nesting"]
+fn deep_nesting_full_cli_matrix_at_the_default_limit() {
+    every_shape_answers(LIMIT, &[], true);
+    the_other_commands_run(LIMIT, &[]);
+    #[cfg(unix)]
+    {
+        let a = format!("{X}A");
+        for (shape, ext, make) in shapes() {
+            if ext == "rdf" {
+                continue;
+            }
+            let f = Fixture::new(&format!("{shape}-8m-{LIMIT}.{ext}"), &make(LIMIT));
+            let p = f.0.to_str().unwrap();
+            let out = ok(
+                &format!("{shape}.{ext} 8 MiB"),
+                &rustdl(8192, &[], &["sat", p, &a]),
+            );
+            let want = if shape == "data" { "sat" } else { "unsat" };
+            assert_eq!(out.trim(), want, "{shape}.{ext} 8 MiB");
+        }
+    }
 }
 
 #[test]
@@ -373,19 +447,11 @@ fn past_the_limit_every_shape_is_a_clean_error_on_a_1_mib_stack() {
 #[test]
 fn on_an_8_mib_stack_too() {
     let a = format!("{X}A");
-    for (shape, ext, make) in shapes() {
-        if ext == "rdf" {
-            continue;
-        }
-        let f = Fixture::new(&format!("{shape}-8m-{LIMIT}.{ext}"), &make(LIMIT));
-        let p = f.0.to_str().unwrap();
-        let out = ok(
-            &format!("{shape}.{ext}"),
-            &rustdl(8192, &[], &["sat", p, &a]),
-        );
-        let want = if shape == "data" { "sat" } else { "unsat" };
-        assert_eq!(out.trim(), want, "{shape}.{ext}");
-    }
+    // The plain chain here; every shape in the ignored full matrix.
+    let f = Fixture::new(&format!("some-8m-{LIMIT}.owx"), &owx_some(LIMIT));
+    let p = f.0.to_str().unwrap();
+    let out = ok("8 MiB", &rustdl(8192, &[], &["sat", p, &a]));
+    assert_eq!(out.trim(), "unsat", "8 MiB");
     let f = Fixture::new("some-8m-over.owx", &owx_some(LIMIT + 1));
     let p = f.0.to_str().unwrap();
     too_deep(

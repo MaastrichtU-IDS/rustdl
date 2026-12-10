@@ -67,9 +67,12 @@ fn stdout(out: &Output) -> String {
 }
 
 /// `sat C`, `subclass C owl:Nothing` and `explain C owl:Nothing` each give `HermiT`'s verdict
-/// on every declared class: unsatisfiable exactly for `HermiT`'s unsat classes.
+/// on every declared class: unsatisfiable exactly for `HermiT`'s unsat classes. Every mismatch
+/// is collected before the assertion, so a regression names each fixture it reaches (with
+/// `RUSTDL_NONSIMPLE_REGIME` off by default, all six fail).
 #[test]
 fn the_per_pair_surfaces_match_hermit_at_the_defaults() {
+    let mut wrong = Vec::new();
     for &(fx, hermit) in CASES {
         let path = fixture(fx);
         let classes = declared(&path);
@@ -81,18 +84,24 @@ fn the_per_pair_surfaces_match_hermit_at_the_defaults() {
             let iri = format!("{EX}{c}");
             let want = hermit.contains(&c.as_str());
             let sat = stdout(&rustdl(&["sat", &path, &iri]));
-            assert_eq!(sat, if want { "unsat" } else { "sat" }, "{fx} sat {c}");
+            if sat != if want { "unsat" } else { "sat" } {
+                wrong.push(format!("{fx} sat {c}: {sat}"));
+            }
             let sub = stdout(&rustdl(&["subclass", &path, &iri, NOTHING]));
-            assert_eq!(
-                sub,
-                if want { "yes" } else { "no" },
-                "{fx} subclass {c} ⊑ ⊥"
-            );
+            if sub != if want { "yes" } else { "no" } {
+                wrong.push(format!("{fx} subclass {c} ⊑ ⊥: {sub}"));
+            }
             let explain = stdout(&rustdl(&["explain", &path, &iri, NOTHING]));
-            let verdict = if want { ": yes" } else { ": no" };
-            assert!(explain.contains(verdict), "{fx} explain {c} ⊑ ⊥: {explain}");
+            if !explain.contains(if want { ": yes" } else { ": no" }) {
+                wrong.push(format!("{fx} explain {c} ⊑ ⊥: {explain}"));
+            }
         }
     }
+    assert!(
+        wrong.is_empty(),
+        "not HermiT's verdict:\n{}",
+        wrong.join("\n")
+    );
 }
 
 /// The #661 residual, recorded, not endorsed: `classify` still misses some of these unsat

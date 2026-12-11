@@ -199,7 +199,14 @@ Built after #630 (49f7a703), which fires nominal-target generators first in the 
 **Order law** (`--order`): classify, consistent, realize and sat also run under `GEN_FIRST=0`, and classify runs twice under `=1` (A/A).
 - Only definite answers are compared: status ok, not `incomplete`, not `consistency_undetermined`.
 - A one-sided item the oracle refutes is an `order-FP`, a finding. One it confirms is an `order-MISSED`: a finding if the missing side is certified with no trusted Sat, exposed otherwise. Without an agreed oracle it is a lead. A/A differences are the noise floor.
-- An inconsistent side, an unsat subject and a ⊤-equivalent target all imply the other side's pairs. Those pairs are not one-sided.
+- An inconsistent side, an unsat subject and a ⊤-equivalent target all imply the other side's pairs. Those pairs are not one-sided, but an elided pair the oracle refutes is still an `order-FP` of its own side.
+- "Certified" uses the same gates as `score`:
+  - classify: `completeness_guaranteed`, no trusted Sat, no collapsed operands;
+  - consistent: no trusted consistency, `dropped`, refused clauses, split risk, ordinary universal role or collapsed operands.
+- **On the sat arms**, a definite answer is `sat`, `unsat` or `inconsistent`. A timeout or crash on either order makes the case `rustdl-fail`.
+- **Realize** types on an individual the types oracle doesn't cover are leads.
+
+**Spec scoring.** `n_` motifs are spec-scored through `zero_motif`, as in `data_zero`, so a peer-scored finding on P or KB is not owned. This is safe for `ent`, because entailment is monotone. A `ctl` label can be falsified by the random body, for example through a singleton domain, which would show up as a spec-FP to adjudicate; the 2026-12-02 control had none.
 
 **Round 2026-12-02** (seed 20261202, gen `b06357a374b2`, N=400, binary 49f7a703):
 - **Control:** 0 findings and 0 certificate conflicts. Order law: 0 findings, 0 leads, 0 A/A differences.
@@ -212,6 +219,11 @@ Built after #630 (49f7a703), which fires nominal-target generators first in the 
 - **Partial coverage:**
   - realize/sat under `=0` and perquery ran on subsets only: perquery `=1` on cases 0–299 and `=0` on cases 0–59. Both have 0 law violations.
   - Mutants ran on cases 0–299, with `--order` for MN0 only.
+  - **The `=0` sat arm was not fully checked in this round.** The `run.py` used then had two gaps:
+    - a hang or crash on `sat_gf0` was invisible;
+    - a one-sided `inconsistent` on the sat arms wasn't compared.
+
+    Both are fixed since the review. A capped call costs at least 30 s, so the 31 cases over 15 CPU-s were re-run under `=0`: no timeout and no crash, and 0 FP and 0 missed unsat on the 27 with an agreed oracle. A crash on the other 369 cases, and a one-sided `inconsistent`, are not excluded.
 - **#664/#667/#669:** main a8a7bc40 includes the fixes for all three issues (#672, #673, #670), which share an `InverseFunctional` role. 198 of the 500 bodies contain one. Those 198 were re-run on main with `--realize --sat`.
   - **Cases 0–399:** 154 of the 155 that have a control record are identical to 49f7a703, in findings, bucket and `consistent` on every arm. Case 261 differs only because its `rustdl-fail` came from the `=0` arm, which this run didn't have. None of the three defects changed an answer here, so the round's cases don't exercise them.
   - **Cases 400–499** have no control record: 37 clean and 6 peer-disagree. HermiT is right in all 6 and rustdl agrees with it:

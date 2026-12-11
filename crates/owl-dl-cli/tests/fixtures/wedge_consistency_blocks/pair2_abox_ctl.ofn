@@ -1,0 +1,12 @@
+Prefix(:=<http://ex/#>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Ontology(<http://ex/pair2_abox_ctl>
+Declaration(Class(:Q)) Declaration(Class(:P)) Declaration(Class(:A)) Declaration(Class(:B)) Declaration(Class(:D1)) Declaration(Class(:D2)) Declaration(Class(:X)) Declaration(Class(:D))
+Declaration(ObjectProperty(:R)) Declaration(ObjectProperty(:S)) Declaration(ObjectProperty(:T))
+SubClassOf(:Q :P) SubClassOf(:Q ObjectSomeValuesFrom(:S :P))
+SubClassOf(:P ObjectSomeValuesFrom(:R :A))
+SubClassOf(:A ObjectSomeValuesFrom(:T ObjectUnionOf(:D1 :D2)))
+SubClassOf(ObjectSomeValuesFrom(:T :D1) :B) SubClassOf(ObjectSomeValuesFrom(:T :D2) :B)
+SubClassOf(ObjectSomeValuesFrom(:R :B) :X)
+Declaration(NamedIndividual(:a)) ClassAssertion(:Q :a)
+)

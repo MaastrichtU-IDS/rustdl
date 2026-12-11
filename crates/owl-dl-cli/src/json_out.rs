@@ -208,6 +208,14 @@ pub(crate) struct ClassifyJson {
     /// main-tableau run verified (the #392 name, as on `consistent --json`). Not a
     /// give-up, and never set with `consistent: false`.
     pub(crate) relies_on_trusted_consistency: bool,
+    /// #661: consistency-wedge models this run did not trust because their graph held a
+    /// non-equality block (subset pair-blocking can leave a graph that is not a model).
+    /// Each was decided on the main tableau within `RUSTDL_WEDGE_BLOCK_VERIFY_MS`: a
+    /// clash makes the KB inconsistent, a model makes `consistent: true` verified, and a
+    /// give-up keeps the wedge's `consistent: true` with `relies_on_trusted_consistency`
+    /// set. Diagnostic; 0 when none, or with `RUSTDL_WEDGE_CONSISTENCY_VERIFY_BLOCKS=0`.
+    /// Added without a `schema_version` bump.
+    pub(crate) consistency_wedge_blocks_reverified: u64,
     /// #124: the honest calibration signal — `Classification::
     /// completeness_guaranteed()`, i.e. **this hierarchy is provably free of
     /// missed subsumptions**. `true` only on a fragment where the engine that
@@ -414,6 +422,14 @@ pub(crate) struct ConsistentJson {
     /// `wedge_clauses_refused`. The same flag as `sat-expr`/`subclass-expr`/`prove`
     /// `--json` (#401). Never set with `consistent: false`.
     pub(crate) relies_on_trusted_consistency: bool,
+    /// #661: consistency-wedge models this run did not trust because their graph held a
+    /// non-equality block (subset pair-blocking can leave a graph that is not a model).
+    /// Each was decided on the main tableau within `RUSTDL_WEDGE_BLOCK_VERIFY_MS`: a
+    /// clash makes the KB inconsistent, a model makes `consistent: true` verified, and a
+    /// give-up keeps the wedge's `consistent: true` with `relies_on_trusted_consistency`
+    /// set. Diagnostic; 0 when none, or with `RUSTDL_WEDGE_CONSISTENCY_VERIFY_BLOCKS=0`.
+    /// Added without a `schema_version` bump.
+    pub(crate) consistency_wedge_blocks_reverified: u64,
     /// #357: clauses the consistency wedge cannot match, which therefore never fire,
     /// so a `consistent: true` from the wedge may miss a clash. A SEPARATE field from
     /// `incomplete` (a give-up), as in `classify --json`. Counted whenever the
@@ -571,6 +587,14 @@ pub(crate) struct RealizeJson {
     /// `classify --json` field). Not a give-up. See
     /// `Realization::relies_on_trusted_consistency`.
     pub(crate) relies_on_trusted_consistency: bool,
+    /// #661: consistency-wedge models this run did not trust because their graph held a
+    /// non-equality block (subset pair-blocking can leave a graph that is not a model).
+    /// Each was decided on the main tableau within `RUSTDL_WEDGE_BLOCK_VERIFY_MS`: a
+    /// clash makes the KB inconsistent, a model makes `consistent: true` verified, and a
+    /// give-up keeps the wedge's `consistent: true` with `relies_on_trusted_consistency`
+    /// set. Diagnostic; 0 when none, or with `RUSTDL_WEDGE_CONSISTENCY_VERIFY_BLOCKS=0`.
+    /// Added without a `schema_version` bump.
+    pub(crate) consistency_wedge_blocks_reverified: u64,
     /// #613: 1 when these types come from the run on the clause set WITHOUT #600's
     /// complex-disjointness fallback, because the run with it was cut (`incomplete`
     /// there) or skipped (`RUSTDL_COMPLEX_DISJOINT_VERIFY_MS=0`): a type, or the
@@ -966,6 +990,7 @@ pub(crate) fn build_classify_json(
         parse_timed_out: false,
         consistency_undetermined: stats.consistency_undetermined && !stats.inconsistent,
         relies_on_trusted_consistency: stats.relies_on_trusted_consistency,
+        consistency_wedge_blocks_reverified: owl_dl_reasoner::consistency_wedge_blocks_reverified(),
         trusted_sat_refutations: trusted_sat_risk(&stats),
         completeness_guaranteed: h.completeness_guaranteed(),
         wedge_hierarchy_blind: stats.wedge_hierarchy_blind,
@@ -1013,6 +1038,7 @@ pub(crate) fn parse_timed_out_classify_json() -> ClassifyJson {
         parse_timed_out: true,
         consistency_undetermined: true,
         relies_on_trusted_consistency: false,
+        consistency_wedge_blocks_reverified: 0,
         trusted_sat_refutations: 0,
         completeness_guaranteed: false,
         wedge_hierarchy_blind: false,
@@ -1080,6 +1106,7 @@ pub(crate) fn build_consistent_json(
         consistent,
         incomplete,
         relies_on_trusted_consistency,
+        consistency_wedge_blocks_reverified: owl_dl_reasoner::consistency_wedge_blocks_reverified(),
         wedge_clauses_refused,
         wedge_clauses_deferred,
         complex_disjoint_unverified,
@@ -1160,6 +1187,7 @@ pub(crate) fn build_realize_json(
         direct_types_unverified: r.direct_types_unverified(),
         direct_types_depth_capped: r.direct_types_depth_capped(),
         relies_on_trusted_consistency: r.relies_on_trusted_consistency(),
+        consistency_wedge_blocks_reverified: owl_dl_reasoner::consistency_wedge_blocks_reverified(),
         complex_disjoint_unverified: r.complex_disjoint_unverified(),
         no_verdict: r.no_verdict(),
         saturation_only,

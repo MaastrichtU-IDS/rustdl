@@ -3748,6 +3748,76 @@ impl<'c> HyperEngine<'c> {
         self.stats.merge_churn_stops
     }
 
+    /// #661: whether the graph holds a block that is not an *equality* block. Call it
+    /// only after a `Sat`, on the graph that `Sat` left.
+    ///
+    /// Pair-blocking here is a *subset* condition, `L(n) ⊆ L(m)` and `L(np) ⊆ L(mp)`
+    /// (see `blocked_scan_with`). Unravelling a blocked node into a copy of its blocker
+    /// gives the copy the blocker's surplus labels, and a clause that reads them across
+    /// the edge (`R(x,y) ∧ B(y) → X(x)` from `∃R.B ⊑ X`, an inverse `∀`, a `≤` on the
+    /// parent) can fire at the parent with a head the parent lacks. The graph is then not
+    /// a model and its `Sat` is wrong (#661: `pair2`, `inv1t`, `ch2`). An *equality*
+    /// block, where node labels, parent labels, the roles on the parent edge and the
+    /// parent's `at_most` list are all equal, gives the copy nothing its blocker's
+    /// neighbourhood did not already satisfy, for clauses that read only a node's
+    /// neighbours (the depth-2 and transitive shapes of #661 are outside that claim).
+    ///
+    /// Every live, unpruned node with a parent is re-scanned with the scan's own
+    /// predicate on the final labels. Conservative: a node that already generated its
+    /// successors but now finds a blocker counts too. Read-only: the search statistics
+    /// are restored.
+    pub fn has_non_equality_block(&mut self) -> bool {
+        let saved = self.stats.clone();
+        self.nodes.sync();
+        let mut found = false;
+        for i in 0..self.nodes.len() {
+            let n = HNode(u32::try_from(i).expect("node count fits u32"));
+            if self.resolve(n) != n || self.nodes[i].pruned {
+                continue;
+            }
+            let Some(np) = self.nodes[i].parent else {
+                continue;
+            };
+            let order = self.nodes.hdr(i).order;
+            let Some(m) = self.blocked_scan(n, order) else {
+                continue;
+            };
+            let mp = self.nodes[m.index()].parent.unwrap_or(m);
+            if self.nodes[i].labels != self.nodes[m.index()].labels
+                || (np != mp && self.nodes[np.index()].labels != self.nodes[mp.index()].labels)
+                || self.parent_edge_roles(np, n) != self.parent_edge_roles(mp, m)
+                || (np != mp && self.nodes[np.index()].at_most != self.nodes[mp.index()].at_most)
+            {
+                found = true;
+                break;
+            }
+        }
+        self.stats = saved;
+        found
+    }
+
+    /// #661: the roles on the edge between `p` and its child `c`, either direction (an
+    /// edge from `c` to `p` counted inverted), sorted and deduplicated, through merges.
+    fn parent_edge_roles(&self, p: HNode, c: HNode) -> Vec<Role> {
+        let (rp, rc) = (self.resolve(p), self.resolve(c));
+        let mut roles: Vec<Role> = self.nodes[p.index()]
+            .edges
+            .iter()
+            .filter(|&&(_, t)| self.resolve(t) == rc)
+            .map(|&(r, _)| r)
+            .chain(
+                self.nodes[c.index()]
+                    .edges
+                    .iter()
+                    .filter(|&&(_, t)| self.resolve(t) == rp)
+                    .map(|&(r, _)| r.flip()),
+            )
+            .collect();
+        roles.sort_unstable_by_key(|r| (r.role_id().index(), r.is_inverse()));
+        roles.dedup();
+        roles
+    }
+
     /// Clauses this engine's matcher refuses ([`ClauseIndexes::refused_clauses`]):
     /// they never fire, so their constraint is not enforced. Read off the engine's
     /// own indexes, which can differ from [`refused_clause_count`] under

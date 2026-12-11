@@ -195,16 +195,15 @@ const SAT_CLASS: &[(&str, &str)] = &[
 
 /// Fable's review of #702: the `ABox` surface. An individual typed with the fixture's unsat
 /// class `Q` makes the KB inconsistent (`HermiT`, 2026-12-10); one typed with a satisfiable
-/// class does not.
+/// class does not. All six give `HermiT`'s verdict at the defaults and on the main tableau
+/// (`RUSTDL_WEDGE_CONSISTENCY=0`).
 ///
-/// - On the main tableau (`RUSTDL_WEDGE_CONSISTENCY=0`, the lift at its default), all six give
-///   `HermiT`'s verdict. With `RUSTDL_NONSIMPLE_REGIME=0` too, `par1t`, `inv1t`, `ch2`, `ch3`
-///   and `ch2_trans` read `consistent`.
-/// - At the defaults, `par1t` and `nc1t` give `HermiT`'s verdict. On `inv1t`, `ch2`, `ch3` and
-///   `ch2_trans` the consistency wedge's model is trusted and the answer is `consistent`, the
-///   same #661 residual as `classify`'s (and the same with the regime off). Recorded, not
-///   endorsed: what is pinned is the signal, `relies_on_trusted_consistency: true`. When #661 is
-///   fixed this should assert `HermiT`'s verdict on all six.
+/// Before #661's consistency half, `inv1t`, `ch2`, `ch3` and `ch2_trans` read `consistent` at
+/// the defaults: the consistency wedge's graph held a subset (non-equality) block, so it was
+/// not a model, and its `Sat` was trusted (`relies_on_trusted_consistency: true`). That `Sat`
+/// is now decided on the main tableau (`RUSTDL_WEDGE_CONSISTENCY_VERIFY_BLOCKS`). With the
+/// regime off (`RUSTDL_NONSIMPLE_REGIME=0`) the main tableau itself reads `par1t`, `inv1t`,
+/// `ch2`, `ch3` and `ch2_trans` as consistent; that arm is not pinned here.
 #[test]
 fn an_individual_in_an_unsat_class_makes_the_kb_inconsistent() {
     let main_tableau = [("RUSTDL_WEDGE_CONSISTENCY", "0")];
@@ -215,8 +214,7 @@ fn an_individual_in_an_unsat_class_makes_the_kb_inconsistent() {
             wrong.push(format!("{fx} Q(abx), main tableau: consistent"));
         }
         let (c, trusted) = consistent_with(fx, "Q", &[]);
-        let residual = matches!(fx, "inv1t" | "ch2" | "ch3" | "ch2_trans");
-        if c && !(residual && trusted) {
+        if c {
             wrong.push(format!(
                 "{fx} Q(abx), defaults: consistent, trusted={trusted}"
             ));

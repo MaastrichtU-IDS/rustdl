@@ -127,6 +127,10 @@ fn a_branched_witness_is_reported_and_a_horn_one_is_not() {
     let _l = lock();
     let _sb = SetEnv::new("RUSTDL_SEMANTIC_BRANCHING", "0");
     let _la = SetEnv::new("RUSTDL_SAT_LOOKAHEAD", "0");
+    // #661: the union variant's witness graph holds a subset (non-equality) block, so with
+    // the consistency block check on it is no witness at all, and there is no prune to
+    // report on. This test is about the reasons a witness reports, so the check is off.
+    let _vb = SetEnv::new("RUSTDL_WEDGE_CONSISTENCY_VERIFY_BLOCKS", "0");
     let horn = parse(SRC);
     let union = parse(&SRC.replace(
         "ClassAssertion(:C :a)",

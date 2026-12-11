@@ -601,6 +601,13 @@ def data_case_split_risk(path: str) -> bool:
     when this holds (the role-level functions too: the flag has no role-level form)."""
     ...
 
+def consistency_wedge_blocks_reverified() -> int:
+    """How many consistency-wedge models this process did not trust because their graph
+    held a non-equality block (#661), and so decided again on the main tableau. Cumulative
+    over the process. A main-tableau model makes `consistent` verified; a give-up keeps
+    the wedge's answer, with `relies_on_trusted_consistency` set."""
+    ...
+
 def dropped_axioms(path: str) -> dict[str, int]:
     """Kinds and counts of axioms conversion could not represent (a sound
     under-approximation)."""

@@ -565,8 +565,11 @@ pub(crate) struct RealizeJson {
     pub(crate) witness_prune_may_drop: bool,
     /// Why the witness may lack an entailed type, as stable names (`branched`,
     /// `deferred_clauses`, `refused_clauses`, `reseed_net_off`,
-    /// `inverse_functional_max_off`); empty when the prune was not active or none
-    /// applies. See `WitnessPruneReasons`.
+    /// `inverse_functional_max_off`, `wedge_model_non_equality_block`); empty when the
+    /// prune was not active or none applies. `wedge_model_non_equality_block` (#661): the
+    /// witness is a consistency-wedge graph whose pair-blocking held a non-equality
+    /// (subset) block, so it need not be a model and may be a wrong one. See
+    /// `WitnessPruneReasons`.
     pub(crate) witness_prune_reasons: Vec<&'static str>,
     /// Some individual has two `direct_types` whose subsumption was left undecided
     /// (#388), so a `direct_types` list may hold a strict superclass of another entry;

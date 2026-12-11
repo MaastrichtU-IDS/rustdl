@@ -3903,6 +3903,16 @@ pub(crate) fn classify_inconsistency_precheck_capturing(
                 let _full = consistency_full_effort_enabled().then(EarlyAbandonSuppression::new);
                 is_consistent_internal_with(internal.clone(), Some(deadline), route)
             };
+            // Fable's #708 review, F2: outside the #664 regime the main tableau's `Sat` is
+            // not a model either; it verifies nothing then.
+            let verdict = match verdict {
+                Ok(Some(true))
+                    if !LAST_MAIN_CONSISTENCY_SAT_IS_MODEL.with(std::cell::Cell::get) =>
+                {
+                    Ok(None)
+                }
+                v => v,
+            };
             if std::env::var_os("RUSTDL_TRACE").is_some() {
                 eprintln!(
                     "classify: consistency wedge Sat not trusted (#661); main tableau: {verdict:?}"
@@ -4266,7 +4276,8 @@ fn classify_wedge_consistency(
     let verdict = match capture {
         Some(slot) if !wedge_model_skips_data_counting(internal) => {
             let (verdict, witness) = cache.decide_capturing(deadline);
-            if verdict == HyperResult::Sat {
+            // #661: a rejected `Sat` (returned as `Stalled`) keeps its flagged witness.
+            if verdict == HyperResult::Sat || cache.blocks_rejected() > 0 {
                 *slot = witness;
             }
             verdict
@@ -7372,10 +7383,12 @@ pub fn wedge_consistency_enabled() -> bool {
 /// inconsistent (#661: `inv1t`, `ch2`, `ch3`, `ch2_trans` with an instance of their
 /// unsatisfiable `Q`). Such a `Sat` is decided again on the main tableau, within
 /// [`wedge_block_verify_ms`] and with no `ABox`-components retry: a clash makes the KB
-/// inconsistent, a model makes it consistent (no longer resting on the wedge), and a
-/// give-up keeps the wedge's `consistent`, with `relies_on_trusted_consistency` set as
-/// for any unverified wedge `Sat`. So a give-up loses no answer, and a wrong
-/// `consistent` is never unflagged. Realize does not take such a graph as its witness.
+/// inconsistent, a model makes it consistent (no longer resting on the wedge) where the
+/// main tableau's `Sat` is a model (`PreparedOntology::main_tableau_sat_is_model`), and
+/// a give-up keeps the wedge's `consistent`, with `relies_on_trusted_consistency` set as
+/// for any unverified wedge `Sat` (not `incomplete`: nothing was cut). So a give-up loses
+/// no answer, and a wrong `consistent` is never unflagged. Realize keeps such a graph as
+/// its witness, reported as `wedge_model_non_equality_block` in its prune reasons.
 /// Counted in [`consistency_wedge_blocks_reverified`].
 ///
 /// Only the consistency wedge of `consistent`, classify's pre-check and the single
@@ -8383,19 +8396,27 @@ impl ConsistencyCache {
         }
         let verdict = engine.decide_with_deadline(HYPER_WEDGE_DEPTH, deadline);
         self.note_churn(&engine);
-        let verdict = if self.untrusted_sat(verdict, &mut engine, true) {
+        // #661: a rejected `Sat` still yields its graph as realize's witness, as before
+        // the check, flagged `wedge_model_non_equality_block` (Fable's #708 review: without
+        // it realize did not finish on `ore_ont_16750`).
+        let rejected = self.untrusted_sat(verdict, &mut engine, true);
+        let witness = (verdict == HyperResult::Sat).then(|| self.witness_of_sat(&engine, rejected));
+        let verdict = if rejected {
             HyperResult::Stalled
         } else {
             verdict
         };
-        let witness = (verdict == HyperResult::Sat).then(|| self.witness_of_sat(&engine));
         (verdict, witness)
     }
 
     /// The model a `Sat` engine built: each individual's labels, plus the reasons a
     /// prune built on them may drop an entailed type. Call it only after `Sat`, and
     /// only after the engine's one `decide` (`stats` is reset per decide).
-    fn witness_of_sat(&self, engine: &owl_dl_tableau::hyper::HyperEngine<'_>) -> WedgeWitness {
+    fn witness_of_sat(
+        &self,
+        engine: &owl_dl_tableau::hyper::HyperEngine<'_>,
+        non_equality_block: bool,
+    ) -> WedgeWitness {
         let types = (0..self.num_individuals)
             .map(|i| {
                 engine
@@ -8415,6 +8436,7 @@ impl ConsistencyCache {
             reseed_net_off: !(crate::incremental_fixpoint_enabled()
                 && crate::reseed_verify_enabled()),
             inverse_functional_max_off: !owl_dl_core::convert::inverse_functional_max_enabled(),
+            wedge_model_non_equality_block: non_equality_block,
         };
         (types, reasons)
     }
@@ -8475,13 +8497,12 @@ impl ConsistencyCache {
         use owl_dl_tableau::hyper::HyperResult;
         let mut engine = self.build_seeded_engine();
         let verdict = engine.decide_with_deadline(HYPER_WEDGE_DEPTH, deadline);
-        // #661: a graph that is not a model to trust is no witness either. Not
-        // counted: the consistency check that decides it counts it.
-        if self.untrusted_sat(verdict, &mut engine, false) {
-            return None;
-        }
+        // #661: a graph with a non-equality block need not be a model. It is still the
+        // witness, as before the check, and says so (`wedge_model_non_equality_block`).
+        // Not counted: the consistency check that decides it counts it.
+        let rejected = self.untrusted_sat(verdict, &mut engine, false);
         match verdict {
-            HyperResult::Sat => Some(self.witness_of_sat(&engine)),
+            HyperResult::Sat => Some(self.witness_of_sat(&engine, rejected)),
             HyperResult::Unsat | HyperResult::Stalled => None,
         }
     }
@@ -10572,6 +10593,7 @@ fn is_consistent_internal_with(
     deadline: Option<std::time::Instant>,
     route: MainConsistencyRoute,
 ) -> Result<Option<bool>, ReasonError> {
+    LAST_MAIN_CONSISTENCY_SAT_IS_MODEL.with(|c| c.set(true));
     let past = |d: Option<std::time::Instant>| d.is_some_and(|d| std::time::Instant::now() >= d);
     // The ABox-saturation pre-check runs FIRST — it is the step whose omission
     // makes satisfiability an unsafe substitute (#74), so skipping it would
@@ -10652,7 +10674,18 @@ fn is_consistent_internal_with(
     // Main tableau, bounded by the caller's deadline. THE DIVERGENCE FROM THE
     // UNBOUNDED PATH IS HERE: that one reports `true` when its internal budget
     // elapses; this one reports `None`, because the caller asked to be told.
+    let sat_is_model = prepared.main_tableau_sat_is_model();
+    LAST_MAIN_CONSISTENCY_SAT_IS_MODEL.with(|c| c.set(sat_is_model));
     prepared.decide_consistency(deadline)
+}
+
+thread_local! {
+    /// #661 (Fable's #708 review, F2): whether the last [`is_consistent_internal_with`]
+    /// on this thread answered from a main-tableau run whose `Sat` is a model
+    /// ([`PreparedOntology::main_tableau_sat_is_model`]). `true` on every other route.
+    /// Read by classify's pre-check right after its call.
+    static LAST_MAIN_CONSISTENCY_SAT_IS_MODEL: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(true) };
 }
 
 /// `RUSTDL_CONSISTENT_EL_FASTPATH` (#459) — **default ON**, `=0` reverts.
@@ -13847,7 +13880,28 @@ impl PreparedOntology {
         if std::env::var_os("RUSTDL_BLOCKING_REGIME_REPORT").is_none() {
             return;
         }
-        let p = self.blocking_profile.get_or_init(|| {
+        let p = self.built_blocking_profile();
+        let (chains, inverse_reading) = p.summary();
+        // #671 PR 4: with the encoding applied (and the gate lift on), the regime admits
+        // chains; `encoded=` is printed only then, so the line is unchanged otherwise.
+        match self.blocking_profile.nonsimple() {
+            None => eprintln!(
+                "blocking-regime: chains={chains} inverse_reading={inverse_reading} regime={}",
+                p.regime()
+            ),
+            Some(ns) => eprintln!(
+                "blocking-regime: chains={chains} inverse_reading={inverse_reading} regime={} \
+                 encoded=true lift={}",
+                inverse_reading && (!chains || ns.roles.lift_gate()),
+                ns.roles.lift_gate()
+            ),
+        }
+    }
+
+    /// The prepared ontology's blocking profile, built on first use (#664 v5): the same
+    /// profile `decide` builds.
+    fn built_blocking_profile(&self) -> &std::sync::Arc<owl_dl_tableau::BlockingProfile> {
+        self.blocking_profile.get_or_init(|| {
             let mut ctx =
                 TableauContext::with_tbox_and_hierarchy(&self.pool, &self.tbox, &self.hierarchy);
             if let Some(ns) = self.blocking_profile.nonsimple() {
@@ -13866,22 +13920,7 @@ impl PreparedOntology {
                 &ctx,
                 self.pool.len(),
             ))
-        });
-        let (chains, inverse_reading) = p.summary();
-        // #671 PR 4: with the encoding applied (and the gate lift on), the regime admits
-        // chains; `encoded=` is printed only then, so the line is unchanged otherwise.
-        match self.blocking_profile.nonsimple() {
-            None => eprintln!(
-                "blocking-regime: chains={chains} inverse_reading={inverse_reading} regime={}",
-                p.regime()
-            ),
-            Some(ns) => eprintln!(
-                "blocking-regime: chains={chains} inverse_reading={inverse_reading} regime={} \
-                 encoded=true lift={}",
-                inverse_reading && (!chains || ns.roles.lift_gate()),
-                ns.roles.lift_gate()
-            ),
-        }
+        })
     }
 
     /// The consistency answer after a wedge `Sat` (#344). When the ontology counts
@@ -13975,9 +14014,30 @@ impl PreparedOntology {
     }
 
     /// #661: whether [`Self::block_verify`] ran and found a model, so that a
-    /// consistency-wedge `Sat` no longer rests on the wedge alone.
+    /// consistency-wedge `Sat` no longer rests on the wedge alone. Only where the main
+    /// tableau's `Sat` is itself a model ([`Self::main_tableau_sat_is_model`]); elsewhere
+    /// its `Sat` verifies nothing and the answer stays trusted (Fable's #708 review, F2).
     pub(crate) fn block_verified_consistent(&self) -> bool {
-        matches!(self.block_verify.get(), Some(Some(true)))
+        matches!(self.block_verify.get(), Some(Some(true))) && self.main_tableau_sat_is_model()
+    }
+
+    /// Whether a main-tableau `Sat` on this ontology is a model. Not when some
+    /// restriction reads a parent edge backwards (inverse reading) outside the #664
+    /// blocking regime: then the subset parent condition blocks, as in the wedge, and the
+    /// tableau's `Sat` can be wrong with no signal
+    /// (`docs/known-limitations/tableau-blocking-outside-regime.md`). The regime is
+    /// inverse reading with the parent-equality flag on and no role chain, or the #671
+    /// encoding with its gate lift. With no inverse reading the subset condition is the
+    /// usual sound one. Read off the prepared ontology's blocking profile, as
+    /// `RUSTDL_BLOCKING_REGIME_REPORT` prints it.
+    pub(crate) fn main_tableau_sat_is_model(&self) -> bool {
+        let (chains, inverse_reading) = self.built_blocking_profile().summary();
+        let lifted = self
+            .blocking_profile
+            .nonsimple()
+            .is_some_and(|ns| ns.roles.lift_gate());
+        !inverse_reading
+            || (owl_dl_tableau::tableau_parent_eq_block_enabled() && (!chains || lifted))
     }
 
     /// #558: [`ConsistencyCache::weaker_kb_gaps`] of this ontology's consistency

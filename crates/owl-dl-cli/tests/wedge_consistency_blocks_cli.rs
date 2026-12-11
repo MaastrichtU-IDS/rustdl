@@ -21,6 +21,7 @@
 //! at the defaults.
 #![allow(clippy::unwrap_used)]
 
+use std::fmt::Write as _;
 use std::process::{Command, Output};
 
 const THING: &str = "http://www.w3.org/2002/07/owl#Thing";
@@ -36,17 +37,26 @@ fn fixture(name: &str) -> String {
 /// One `rustdl` call at the defaults (every inherited `RUSTDL_*` removed). The exit status
 /// is not checked: a give-up exits 3 and realize refuses an inconsistent ontology.
 fn rustdl(args: &[&str]) -> Output {
+    rustdl_env(args, &[])
+}
+
+/// [`rustdl`], with `env` set on top of the defaults.
+fn rustdl_env(args: &[&str], env: &[(&str, &str)]) -> Output {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_rustdl"));
     for (k, _) in std::env::vars() {
         if k.starts_with("RUSTDL_") {
             cmd.env_remove(k);
         }
     }
-    cmd.args(args).output().unwrap()
+    cmd.args(args).envs(env.iter().copied()).output().unwrap()
 }
 
 fn json(args: &[&str]) -> serde_json::Value {
-    let out = rustdl(args);
+    json_env(args, &[])
+}
+
+fn json_env(args: &[&str], env: &[(&str, &str)]) -> serde_json::Value {
+    let out = rustdl_env(args, env);
     serde_json::from_slice(&out.stdout)
         .unwrap_or_else(|e| panic!("{args:?}: {e}: {}", String::from_utf8_lossy(&out.stderr)))
 }
@@ -132,4 +142,80 @@ fn d28_never_reads_an_unflagged_consistent() {
         v["consistent"] == false || v["relies_on_trusted_consistency"] == true,
         "classify: {v}"
     );
+}
+
+/// Fable's #708 review, F1: realize keeps the wedge graph as its pseudo-model witness, as
+/// before the check (without it realize did not finish on `ore_ont_16750`), and reports
+/// that the witness has a non-equality block, so it may be a wrong model.
+#[test]
+fn realize_keeps_the_witness_and_reports_its_block() {
+    let v = json(&["realize", "--json", &fixture("pair2_abox_ctl")]);
+    assert_eq!(v["witness_prune_active"], true, "realize: {v}");
+    assert_eq!(v["witness_prune_may_drop"], true, "realize: {v}");
+    let reasons: Vec<&str> = v["witness_prune_reasons"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r.as_str().unwrap())
+        .collect();
+    assert!(
+        reasons.contains(&"wedge_model_non_equality_block"),
+        "realize: {v}"
+    );
+}
+
+/// `inv1t` (`nonsimple_tableau`) plus `Q(abx)`, inconsistent per `HermiT`, with `extra`
+/// axioms added; written to a temporary file.
+fn inv1t_abx(tag: &str, extra: &str) -> String {
+    let src = std::fs::read_to_string(format!(
+        "{}/tests/fixtures/nonsimple_tableau/inv1t.ofn",
+        env!("CARGO_MANIFEST_DIR")
+    ))
+    .unwrap();
+    let end = src.trim_end().rfind(')').unwrap();
+    let path =
+        std::env::temp_dir().join(format!("rustdl-661-inv1t-{tag}-{}.ofn", std::process::id()));
+    std::fs::write(
+        &path,
+        format!(
+            "{}{extra}\nDeclaration(NamedIndividual(:abx)) ClassAssertion(:Q :abx)\n)\n",
+            &src[..end]
+        ),
+    )
+    .unwrap();
+    path.to_str().unwrap().to_string()
+}
+
+/// Fable's #708 review, F2: outside the #664 blocking regime the main tableau's `Sat` is
+/// not a model either, so it verifies nothing and the answer stays flagged. `cap_inv1t`
+/// (Fable's canary) is `inv1t` plus `Q(abx)` plus 2,100 unused transitive properties,
+/// which trip the #671 encoding's state cap: no encoding, chains, inverse reading, so no
+/// regime. The same with the regime's gate lift off and with the encoding off.
+/// `HermiT`: inconsistent in every case. Before the review fix the main tableau's `Sat`
+/// cleared `relies_on_trusted_consistency`, an unflagged wrong `consistent`.
+#[test]
+fn a_main_tableau_sat_outside_the_regime_verifies_nothing() {
+    let mut unused = String::new();
+    for i in 0..2100 {
+        writeln!(
+            unused,
+            "Declaration(ObjectProperty(:t{i})) TransitiveObjectProperty(:t{i})"
+        )
+        .unwrap();
+    }
+    let cap = inv1t_abx("cap", &unused);
+    let plain = inv1t_abx("plain", "");
+    for (path, env) in [
+        (&cap, &[][..]),
+        (&plain, &[("RUSTDL_NONSIMPLE_REGIME", "0")][..]),
+        (&plain, &[("RUSTDL_NONSIMPLE_ENCODE", "0")][..]),
+    ] {
+        for cmd in ["consistent", "classify"] {
+            let v = json_env(&[cmd, "--json", path], env);
+            assert!(
+                v["consistent"] == false || v["relies_on_trusted_consistency"] == true,
+                "{cmd} {path} {env:?}: an unflagged consistent: {v}"
+            );
+        }
+    }
 }

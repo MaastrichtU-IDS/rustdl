@@ -3766,6 +3766,13 @@ impl<'c> HyperEngine<'c> {
     /// predicate on the final labels. Conservative: a node that already generated its
     /// successors but now finds a blocker counts too. Read-only: the search statistics
     /// are restored.
+    ///
+    /// Known gaps (Fable's #708 review), theoretical, not seen on a fixture:
+    /// - a `≤` merge can leave a node's `parent` pointing at the pre-merge parent; the
+    ///   comparison then reads that parent's labels, not the merged node's;
+    /// - with double blocking off (`hyper_double_block_enabled() == false`) the scan
+    ///   blocks on node labels alone, and a parentless node is skipped here, so a block
+    ///   that never compared parents is not reported.
     pub fn has_non_equality_block(&mut self) -> bool {
         let saved = self.stats.clone();
         self.nodes.sync();

@@ -563,7 +563,16 @@ pub(crate) fn class_expression_instances<'py>(
     Ok(d)
 }
 
+/// #661: how many consistency-wedge models this process did not trust because their graph
+/// held a non-equality block, and decided again on the main tableau. Cumulative over the
+/// process, like `consistency_wedge_blocks_reverified` in `rustdl consistent --json`.
+#[pyfunction]
+pub(crate) fn consistency_wedge_blocks_reverified() -> u64 {
+    owl_dl_reasoner::consistency_wedge_blocks_reverified()
+}
+
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(consistency_wedge_blocks_reverified, m)?)?;
     m.add_function(wrap_pyfunction!(is_consistent, m)?)?;
     m.add_function(wrap_pyfunction!(is_class_satisfiable, m)?)?;
     m.add_function(wrap_pyfunction!(is_subclass_of, m)?)?;

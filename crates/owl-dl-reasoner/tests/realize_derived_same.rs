@@ -13,57 +13,97 @@
 //! equality is written down — it passes today and must keep passing.
 
 use owl_dl_reasoner::realize;
-use std::sync::Mutex;
-
-/// Serialises the env-mutating tests below. Cargo runs tests in one binary
-/// CONCURRENTLY, and an earlier version of the sibling `realize_incomplete_signal.rs`
-/// lost a debugging cycle to exactly this: one test set a budget var mid-realize in
-/// another and the failure pointed at the wrong cause.
-static ENV_MUTEX: Mutex<()> = Mutex::new(());
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::sync::{Mutex, MutexGuard};
 
-/// Realize a fixture WITHOUT touching env.
+/// Serialises every test below: each one holds it for its whole body through [`Env`].
+/// Cargo runs tests in one binary CONCURRENTLY, and an earlier version of the sibling
+/// `realize_incomplete_signal.rs` lost a debugging cycle to exactly this: one test set a
+/// budget var mid-realize in another and the failure pointed at the wrong cause.
+static ENV_MUTEX: Mutex<()> = Mutex::new(());
+
+/// One test's environment: holds [`ENV_MUTEX`] and pins `RUSTDL_REALIZE_PAIR_TIMEOUT_MS=0`
+/// (no per-probe deadline) for the test's lifetime; every variable set through it is
+/// restored on drop.
 ///
-/// **Deliberately does not take `ENV_MUTEX`**, because two tests in this file
-/// (`tableau_path_does_handle_functional_equality`, `pseudo_model_prunes_entailed_type`)
-/// take the lock themselves and then call this. `std::sync::Mutex` is NOT reentrant, so
-/// locking here deadlocks the whole test binary — which is exactly what happened when
-/// this function briefly delegated to the locking variant below.
-fn types_of(fixture: &str) -> BTreeMap<String, BTreeSet<String>> {
+/// Why the budget is pinned: these tests assert types that only an instance probe
+/// proves (a merge forced by an equality). At realize's default per-probe budget a
+/// loaded host cuts that probe, a cut probe reads as "not an instance", and the type
+/// goes missing: three tests here failed together inside a busy `cargo test` run, and
+/// with `RUSTDL_REALIZE_PAIR_TIMEOUT_MS=1` they fail every time. The tests are about
+/// what realize derives, not about its budget.
+struct Env {
+    _lock: MutexGuard<'static, ()>,
+    saved: Vec<(&'static str, Option<std::ffi::OsString>)>,
+}
+
+impl Env {
+    fn new() -> Self {
+        let mut env = Self {
+            _lock: ENV_MUTEX
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            saved: Vec::new(),
+        };
+        env.set("RUSTDL_REALIZE_PAIR_TIMEOUT_MS", Some("0"));
+        env
+    }
+
+    /// Set (`Some`) or remove (`None`) `key` until the drop, which restores the value the
+    /// test started with.
+    fn set(&mut self, key: &'static str, value: Option<&str>) {
+        if !self.saved.iter().any(|(k, _)| *k == key) {
+            self.saved.push((key, std::env::var_os(key)));
+        }
+        // SAFETY: `ENV_MUTEX` is held for this `Env`'s lifetime, and every test in this
+        // binary reads env only while holding it.
+        #[allow(unsafe_code)]
+        unsafe {
+            match value {
+                Some(v) => std::env::set_var(key, v),
+                None => std::env::remove_var(key),
+            }
+        }
+    }
+}
+
+impl Drop for Env {
+    fn drop(&mut self) {
+        for (key, prior) in self.saved.drain(..).rev() {
+            // SAFETY: as in `set`; the lock is released after this body.
+            #[allow(unsafe_code)]
+            unsafe {
+                match prior {
+                    Some(v) => std::env::set_var(key, v),
+                    None => std::env::remove_var(key),
+                }
+            }
+        }
+    }
+}
+
+/// Realize a fixture. The caller holds an [`Env`].
+fn types_of(_env: &Env, fixture: &str) -> BTreeMap<String, BTreeSet<String>> {
     types_of_impl(fixture)
 }
 
-/// As [`types_of`] but sets `RUSTDL_INVERSE_FUNC_MAX` explicitly.
+/// As [`types_of`], with `RUSTDL_INVERSE_FUNC_MAX` set explicitly for this realize.
 ///
-/// **Holds `ENV_MUTEX` for the whole realize**, because it mutates process-global env.
-/// Call this only from a test that does NOT already hold the lock (see above).
+/// Both arms set it EXPLICITLY. `false` used to `remove_var`, which expressed "off" as
+/// "absent": correct only while the default was OFF. The flip to default-ON (house
+/// idiom `is_none_or(|v| v != "0")`, so absent ENABLES) silently turned that arm into
+/// "on" and the negative control asserted against itself.
 fn types_of_with_inverse_func_max(
+    env: &mut Env,
     fixture: &str,
     inverse_func_max: bool,
 ) -> BTreeMap<String, BTreeSet<String>> {
-    let _guard = ENV_MUTEX
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    // SAFETY: single-threaded within this guard; the only reader is the `realize` below.
-    #[allow(unsafe_code)]
-    unsafe {
-        // Both arms set EXPLICITLY. `false` used to `remove_var`, which expressed "off"
-        // as "absent" — correct only while the default was OFF. The flip to default-ON
-        // (house idiom `is_none_or(|v| v != "0")`, so absent ENABLES) silently turned that
-        // arm into "on" and the negative control asserted against itself.
-        if inverse_func_max {
-            std::env::set_var("RUSTDL_INVERSE_FUNC_MAX", "1");
-        } else {
-            std::env::set_var("RUSTDL_INVERSE_FUNC_MAX", "0");
-        }
-    }
-    let out = types_of_impl(fixture);
-    #[allow(unsafe_code)]
-    unsafe {
-        std::env::remove_var("RUSTDL_INVERSE_FUNC_MAX");
-    }
-    out
+    env.set(
+        "RUSTDL_INVERSE_FUNC_MAX",
+        Some(if inverse_func_max { "1" } else { "0" }),
+    );
+    types_of(env, fixture)
 }
 
 fn types_of_impl(fixture: &str) -> BTreeMap<String, BTreeSet<String>> {
@@ -96,7 +136,8 @@ fn types_of_impl(fixture: &str) -> BTreeMap<String, BTreeSet<String>> {
 /// merge machinery exists and works, it just is not reached by a derived equality.
 #[test]
 fn asserted_equality_shares_types() {
-    let t = types_of("asserted-same.ofn");
+    let env = Env::new();
+    let t = types_of(&env, "asserted-same.ofn");
     let both: BTreeSet<String> = ["A", "B"].iter().map(|s| (*s).to_string()).collect();
     assert!(
         t.get("x").is_some_and(|s| both.is_subset(s)),
@@ -123,7 +164,8 @@ fn asserted_equality_shares_types() {
 /// known-limitation doc for the sweep this default awaits.
 #[test]
 fn derived_equality_should_share_types() {
-    let t = types_of_with_inverse_func_max("inverse-functional.ofn", true);
+    let mut env = Env::new();
+    let t = types_of_with_inverse_func_max(&mut env, "inverse-functional.ofn", true);
     let both: BTreeSet<String> = ["A", "B"].iter().map(|s| (*s).to_string()).collect();
     assert!(
         t.get("x").is_some_and(|s| both.is_subset(s)),
@@ -148,7 +190,8 @@ fn derived_equality_should_share_types() {
 /// `Functional(r) + r(x,y) + r(x,z) ⊨ y = z`.
 #[test]
 fn derived_functional_equality_should_share_types() {
-    let t = types_of("functional.ofn");
+    let env = Env::new();
+    let t = types_of(&env, "functional.ofn");
     let both: BTreeSet<String> = ["A", "B"].iter().map(|s| (*s).to_string()).collect();
     for i in ["y", "z"] {
         assert!(
@@ -168,19 +211,10 @@ fn derived_functional_equality_should_share_types() {
 /// fails, the tableau has regressed and the functional workaround is gone.
 #[test]
 fn tableau_path_does_handle_functional_equality() {
-    let _lock = ENV_MUTEX
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    // SAFETY: single-threaded within this test; no other test in this file reads the var.
-    #[allow(unsafe_code)]
-    unsafe {
-        std::env::set_var("RUSTDL_REALIZE_SATURATION", "0");
-    }
-    let t = types_of("functional.ofn");
-    #[allow(unsafe_code)]
-    unsafe {
-        std::env::remove_var("RUSTDL_REALIZE_SATURATION");
-    }
+    let mut env = Env::new();
+    env.set("RUSTDL_REALIZE_SATURATION", Some("0"));
+    let t = types_of(&env, "functional.ofn");
+    env.set("RUSTDL_REALIZE_SATURATION", None);
     let both: BTreeSet<String> = ["A", "B"].iter().map(|s| (*s).to_string()).collect();
     for i in ["y", "z"] {
         assert!(
@@ -209,19 +243,10 @@ fn tableau_path_does_handle_functional_equality() {
 /// bake-off is now load-bearing.
 #[test]
 fn pseudo_model_prunes_entailed_type() {
-    let _lock = ENV_MUTEX
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    // SAFETY: guarded by ENV_MUTEX; restored below.
-    #[allow(unsafe_code)]
-    unsafe {
-        std::env::set_var("RUSTDL_PSEUDO_MODEL", "0");
-    }
-    let with_prune_off = types_of("inverse-functional.ofn");
-    #[allow(unsafe_code)]
-    unsafe {
-        std::env::remove_var("RUSTDL_PSEUDO_MODEL");
-    }
+    let mut env = Env::new();
+    env.set("RUSTDL_PSEUDO_MODEL", Some("0"));
+    let with_prune_off = types_of(&env, "inverse-functional.ofn");
+    env.set("RUSTDL_PSEUDO_MODEL", None);
     let both: BTreeSet<String> = ["A", "B"].iter().map(|s| (*s).to_string()).collect();
     for i in ["x", "y"] {
         assert!(
@@ -245,7 +270,7 @@ fn pseudo_model_prunes_entailed_type() {
     // `ObjectExactCardinality`) and `ore_ont_3892` still loses 3 with **no** merge
     // construct at all (21 `ObjectUnionOf` + 171 `DisjointClasses`, lost by case
     // analysis). See docs/known-limitations/realize-drops-derived-individual-equality.md.
-    let with_prune_on = types_of("inverse-functional.ofn");
+    let with_prune_on = types_of(&env, "inverse-functional.ofn");
     assert!(
         with_prune_on.get("x").is_some_and(|s| both.is_subset(s)),
         "at the DEFAULT the inverse-functional entailment must now be reported — the \
@@ -264,7 +289,8 @@ fn pseudo_model_prunes_entailed_type() {
 /// REVERTS, which keeps the mechanism guarded without asserting the bug at the default.
 #[test]
 fn explicit_off_still_drops_derived_inverse_functional_equality() {
-    let t = types_of_with_inverse_func_max("inverse-functional.ofn", false);
+    let mut env = Env::new();
+    let t = types_of_with_inverse_func_max(&mut env, "inverse-functional.ofn", false);
     let both: BTreeSet<String> = ["A", "B"].iter().map(|s| (*s).to_string()).collect();
     assert!(
         !t.get("x").is_some_and(|s| both.is_subset(s)),

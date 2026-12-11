@@ -644,9 +644,19 @@ def order_law(ora, classes, arms):
         return False
 
     def judge(base, a_name, b_name, a_items, b_items, holds_fn, ja, jb):
+        # An inconsistent answer entails every item, so when either side has `KB` only
+        # the KB item is compared; otherwise the consistent side's pairs read as one-sided
+        # and the miss is charged to the side that answered correctly (#363 MN0).
+        kb = {("KB",)}
+        if kb & (a_items | b_items):
+            a_items, b_items = a_items & kb, b_items & kb
         for side, mine, other, jm_name, jm in ((a_name, a_items, b_items, b_name, jb),
                                                (b_name, b_items, a_items, a_name, ja)):
             for item in sorted(mine - other):
+                # `_classify_items` elides the pairs an unsat subject or a ⊤-equivalent
+                # target entails; such a pair is implied by `other`, not missing from it.
+                if item[0] == "pair" and (("unsat", item[1]) in other or ("te", item[2]) in other):
+                    continue
                 h = holds_fn(item)
                 w = "|".join(str(x) for x in item)
                 if h is None:
@@ -1743,6 +1753,16 @@ def self_test():
        lk(order_law(agree, classes, {"consistent": {"status": "ok", "json": {"consistent": False}},
                                      "consistent_gf0": {"status": "ok", "json": {"consistent": True}}})),
        [("order-FP", "finding", "consistent")])
+    inc = {"verdict": "agree", "answer": {"consistent": False, "unsat": [],
+                                          "thing_equiv": [], "pairs": []}}
+    ok("order law: a missed inconsistency is charged to the consistent side only",
+       lk(order_law(inc, classes, {"classify": oj(direct_subsumptions=[[A, C]]),
+                                   "classify_gf0": oj(consistent=False)})),
+       [("order-MISSED", "exposed", "classify")])
+    ok("order law: a pair the other side implies by an unsat subject is not one-sided",
+       lk(order_law(agree, classes, {"classify": oj(direct_subsumptions=[[A, C]]),
+                                     "classify_gf0": oj(unsatisfiable=[A])})),
+       [("order-FP", "finding", "classify_gf0")])
     ok("order law: the sat arm compares definite answers only",
        lk(order_law(agree, classes, {SAT_ARM: {"status": "ok", "json": {"answers": {A: "unsat", B: "timeout"}}},
                                      "sat_gf0": {"status": "ok", "json": {"answers": {A: "sat", B: "unsat"}}}})),

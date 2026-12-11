@@ -185,7 +185,14 @@ def row_for(src, dest_cases, rng):
     else:
         ofn_text = Path(src["ofn"]).read_text()
         classes = orc.declared_classes(ofn_text)
-        k, h, unscored = raw_peers(src["raw"], classes, src["cache"])
+        if src.get("peer_input") == "ofn":
+            # A peer misreads the raw serialisation (Konclude on wine's DTD entities: it loses
+            # AlsatianWine ⊑ Wine), so both peers read the ROBOT conversion. Before choosing
+            # this, check that rustdl answers the same on both forms (MANIFEST.md).
+            ora = orc.oracle(src["ofn"], src["cache"])
+            k, h, unscored = ora["konclude"], ora["hermit"], set()
+        else:
+            k, h, unscored = raw_peers(src["raw"], classes, src["cache"])
         classes = classes - unscored
         if k.get("status") != "ok" or h.get("status") != "ok":
             raise SystemExit(f"{src['id']}: a peer failed ({k.get('status')}, {h.get('status')})")
@@ -196,9 +203,11 @@ def row_for(src, dest_cases, rng):
         else:
             ans, excluded = per_item(k, h)
         row = {"id": src["id"], "tier": "R", "src": src["src"], "sha256": sha_file(src["raw"]),
-               "provenance": "per item: Konclude ∩ HermiT on the pinned bytes; the class "
-                             "universe from their ROBOT OFN conversion "
-                             f"(sha256 {sha_file(src['ofn'])[:16]})",
+               "provenance": ("per item: Konclude ∩ HermiT on the "
+                              + ("ROBOT OFN conversion" if src.get("peer_input") == "ofn"
+                                 else "pinned bytes (class universe from the ROBOT OFN "
+                                      "conversion)")
+                              + f", conversion sha256 {sha_file(src['ofn'])[:16]}"),
                "classes": sorted(classes), "oracle": ans, "excluded": excluded, "types": None,
                "surfaces": src["surfaces"], "origin": src["src"],
                "unscored_classes": sorted(unscored)}

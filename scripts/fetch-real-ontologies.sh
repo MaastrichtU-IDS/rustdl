@@ -20,33 +20,60 @@ ROBOT_IMAGE="${ROBOT_IMAGE:-obolibrary/robot:v1.9.6}"
 
 mkdir -p "$OUT"
 
-# Each entry: <slug>|<source URL>|<downloaded filename>
+# Each entry: <slug>|<source URL>|<downloaded filename>|<sha256 of the download>
 # The OFN output is always <slug>.ofn.
+#
+# Every download is pinned (#363): a versioned URL where one exists, and always a sha256,
+# checked after the fetch, with a Wayback Machine copy as the fallback. A stored closure
+# (`konclude-input/*-classified.owx`) is only valid for the bytes it was computed from, and
+# "latest" URLs used to let a re-fetch change the input under it silently. If upstream
+# changes, the fetch now fails: re-pin on purpose and regenerate the oracles
+# (scripts/konclude-oracle.sh). The soundness-net CI job uses the same pins
+# (tests/soundness-net/real.tsv).
+#   sio:    the v1.61 release (versionIRI). Its serialisation differs from the pre-2026-12
+#           "latest" download, so regenerate konclude-input/sio-classified.owx after
+#           re-fetching.
+#   ro:     the 2026-09-04 release PURL.
+#   family: the Manchester server is unreliable (503s), so a Wayback snapshot is primary.
+#   sulo, go-basic: no versioned URL resolves; pinned by sha256 only (0.2.14; 2026-07-26).
 SOURCES=(
-    "sio|https://semanticscience.org/ontology/sio.owl|sio.owl"
-    "sulo|https://w3id.org/sulo/sulo.ttl|sulo.ttl"
-    "family|https://www.cs.man.ac.uk/~stevensr/ontology/family.rdf.owl|family.rdf.owl"
+    "sio|https://semanticscience.org/ontology/sio/v1.61/sio-release.owl|sio.owl|a7025c9bc510749a9ff72858298228797396e92b5063f3b21f9c93d08a26e425"
+    "sulo|https://w3id.org/sulo/sulo.ttl|sulo.ttl|433c83980ff2c37f241f8150d5525b84caeed9fa87825ff30341716c93c25a5e"
+    "family|https://web.archive.org/web/20260312112433id_/http://www.cs.man.ac.uk/~stevensr/ontology/family.rdf.owl|family.rdf.owl|2caff4a8fa89547401c56cde66d4892c8580f684e7e83182e16edfb8a9fab715"
     # Pizza v2.0 pinned to a commit: protege.stanford.edu is unreachable from some
     # hosts, and the repo's next commit (4922ecbd, 2025) renames every IRI. This
     # revision reproduces the documented closure (pizza 499 = Konclude 499).
     # After refetching, regenerate its oracle (scripts/konclude-oracle.sh): an
     # existing konclude-input/pizza-classified.owx from another pizza vintage
     # would make the closure-diff and per-pair nets diff the wrong pair.
-    "pizza|https://raw.githubusercontent.com/owlcs/pizza-ontology/dc48fca9142ab9ba63fb2cfb8732c1129278ffdf/pizza.owl|pizza.owl"
-    "ro|http://purl.obolibrary.org/obo/ro.owl|ro.owl"
-    "go-basic|http://purl.obolibrary.org/obo/go/go-basic.obo|go-basic.obo"
+    "pizza|https://raw.githubusercontent.com/owlcs/pizza-ontology/dc48fca9142ab9ba63fb2cfb8732c1129278ffdf/pizza.owl|pizza.owl|f1af596252f2e2a9f2df85bc64a9384dcf88a558084c25add5ffedca163ba45a"
+    "ro|https://purl.obolibrary.org/obo/ro/releases/2026-09-04/ro.owl|ro.owl|9a3190d49564743aa00f0b0f2e2d9c5fc5673ac7bb3c369284bf490294d42f77"
+    "go-basic|https://purl.obolibrary.org/obo/go/go-basic.obo|go-basic.obo|b08d45b268b8c24ccb2513dbbbc7d4df9f6521c099b413f79eb31e06e0fa3bcc"
 )
 
+# fetch_pinned <url> <out> <sha256>: the URL, then its Wayback copy; fail unless one of them
+# gives exactly the pinned bytes.
+fetch_pinned() {
+    local url="$1" out="$2" want="$3" got
+    for u in "$url" "https://web.archive.org/web/2026id_/$url"; do
+        if curl -sS --fail --max-time 300 -L -o "$out" "$u"; then
+            got=$(sha256sum "$out" | cut -d' ' -f1)
+            [[ "$got" == "$want" ]] && return 0
+            echo "    sha256 mismatch from $u: got $got, pinned $want" >&2
+        fi
+    done
+    echo "ERROR: no source gave the pinned bytes for $out. If upstream changed on purpose," >&2
+    echo "       re-pin it here and in tests/soundness-net/real.tsv, then regenerate its oracle." >&2
+    return 1
+}
+
 fetch_one() {
-    local slug url src
-    slug="${1%%|*}"
-    rest="${1#*|}"
-    url="${rest%%|*}"
-    src="${rest##*|}"
+    local slug url src sha
+    IFS='|' read -r slug url src sha <<<"$1"
 
     echo "==> $slug"
     echo "    fetch: $url"
-    curl -sS --fail --max-time 300 -L -o "$OUT/$src" "$url"
+    fetch_pinned "$url" "$OUT/$src" "$sha"
     local bytes
     bytes=$(stat -c%s "$OUT/$src")
     printf "    saved: ontologies/real/%s (%s bytes)\n" "$src" "$bytes"
@@ -73,9 +100,11 @@ done
 # nominal/value-restriction reasoning. See docs/real-ontology-corpus.md.
 fetch_wine() {
     echo "==> wine (W3C wine+food, merged)"
-    local base="http://www.w3.org/TR/2003/PR-owl-guide-20031209"
-    curl -sS --fail --max-time 120 -L -o "$OUT/wine.rdf" "$base/wine"
-    curl -sS --fail --max-time 120 -L -o "$OUT/food.rdf" "$base/food"
+    local base="https://www.w3.org/TR/2003/PR-owl-guide-20031209"
+    fetch_pinned "$base/wine" "$OUT/wine.rdf" \
+        bb1666593f9d7ba2ec9cb06dd4fcc17751ac8d523dc33ce22bcee6beeda778eb
+    fetch_pinned "$base/food" "$OUT/food.rdf" \
+        64af31d99ee62f58b7daa18977bbb27973c67a717d5d6317f42400bd53504184
     # Strip circular owl:imports so ROBOT does not try to resolve them
     # over the network (food imports wine imports food).
     grep -v 'owl:imports' "$OUT/wine.rdf" > "$OUT/wine-noimport.rdf"

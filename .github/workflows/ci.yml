@@ -115,6 +115,41 @@ jobs:
       # `check --workspace` parsed.
       - run: cargo deny --workspace check
 
+  soundness-net:
+    # #363: fails on a false positive or a lost answer against stored oracle answers
+    # (tests/soundness-net/). No reasoner runs here except rustdl: the expectations were
+    # computed locally from Konclude and HermiT (scripts/soundness-net/export.py). Linux only:
+    # the semantics are platform-independent and build-and-test covers the platforms.
+    name: soundness net
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v6
+      # Pinned toolchain (keep `toolchain:` in sync with rust-toolchain.toml).
+      - uses: dtolnay/rust-toolchain@3c5f7ea28cd621ae0bf5283f0e981fb97b8a7af9 # master, pinned
+        with:
+          toolchain: "1.95.0"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ci-net
+      - run: python3 scripts/soundness-net/check.py --self-test
+      - uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/soundness-net-real
+          key: soundness-net-real-${{ hashFiles('tests/soundness-net/real.tsv') }}
+      # Pinned URLs, sha256-checked; a mismatch fails loudly (fetch_real.py).
+      - run: python3 scripts/soundness-net/fetch_real.py --dest "$RUNNER_TEMP/soundness-net-real"
+      - run: cargo build --profile ci-net -p owl-dl-cli --bin rustdl
+      - name: check (unbounded budgets, one thread, every rule)
+        run: >-
+          python3 scripts/soundness-net/check.py --bin target/ci-net/rustdl
+          --real-dir "$RUNNER_TEMP/soundness-net-real" --jobs 4 --mode full
+      - name: check (shipped defaults, false positives only)
+        if: always()
+        run: >-
+          python3 scripts/soundness-net/check.py --bin target/ci-net/rustdl
+          --real-dir "$RUNNER_TEMP/soundness-net-real" --jobs 4 --mode defaults
+
   soundness-diff:
     name: closure-diff soundness net (manual)
     if: github.event_name == 'workflow_dispatch'

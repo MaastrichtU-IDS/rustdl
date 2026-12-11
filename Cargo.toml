@@ -110,6 +110,15 @@ debug = "line-tables-only"
 [profile.bench]
 inherits = "release"
 
+# The soundness-net CI job (#363): release code generation, built quickly. Optimisation is the
+# release level, so answers match the shipped binary's; LTO and one codegen unit only change
+# speed, and the net does not run under budgets (see tests/soundness-net/MANIFEST.md).
+[profile.ci-net]
+inherits = "release"
+lto = false
+codegen-units = 16
+debug = false
+
 [profile.dev]
 debug = "line-tables-only"
 

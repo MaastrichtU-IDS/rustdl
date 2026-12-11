@@ -1,0 +1,628 @@
+#!/usr/bin/env python3
+"""The soundness net's checker (#363): run rustdl on the stored fixtures and gate the answers.
+
+CI never runs HermiT or Konclude. `tests/soundness-net/expected.jsonl` stores what both peers
+entail (or a hand adjudication), per fixture. This script runs the CLI on every fixture and
+surface, turns each answer into items, and compares the items with the stored oracle.
+
+Items (the normal form `scripts/gen` uses):
+    KB             the KB is inconsistent
+    unsat|C        C is unsatisfiable
+    te|C           C is equivalent to owl:Thing
+    pair|C|D       C ⊑ D, closed, among the fixture's named classes; pairs with an unsat
+                   subject or a Thing-equivalent target are implied by those items and elided
+    type|i|C       i is an instance of C (realize; individuals the oracle types)
+An inconsistent answer entails every item, so when either side says KB only KB is compared.
+
+Outcomes, per (fixture, surface, item):
+    FP                  rustdl answers an item the oracle denies: FAIL unless known.tsv lists it
+                        under an open issue (`#N`).
+    MISS, unsignalled   an oracle item is absent and the answer carries none of its surface's
+                        completeness signals (SIGNALS below): FAIL unless listed under `#N`.
+    MISS, signalled     FAIL unless known.tsv lists it (`#N` or `freeze`): the ratchet.
+    stale known row     a listed FP/MISS that no longer occurs: FAIL until the row is removed,
+                        so the ratchet tightens instead of hiding a later regression.
+    de-certification    `completeness_guaranteed` false on a fixture frozen as certified: FAIL.
+    error               a timeout (a hang: every fixture finishes in seconds), an unexpected exit
+                        code, unparsable JSON or a missing JSON key (schema drift): FAIL.
+    stale input         the input's sha256 differs from expected.jsonl's: FAIL.
+
+`--mode defaults` is the second pass: shipped defaults (no budget flags, default threads), FP
+only, because an FP does not depend on timing and a miss can.
+
+Usage:
+    check.py --bin target/ci-net/rustdl --real-dir DIR [--jobs 4] [--mode full|defaults]
+             [--verdicts FILE] [--only ID ...] [--write-known]
+Stdlib only, apart from scripts/owl_readers.py (also stdlib only).
+"""
+import argparse
+import hashlib
+import json
+import os
+import subprocess
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO / "scripts"))
+from owl_readers import THING, closure  # noqa: E402
+
+DATA = REPO / "tests" / "soundness-net"
+CALL_TIMEOUT = 120
+INCONSISTENT_ERR = "ontology is inconsistent"
+UNBOUNDED = ["--pair-timeout-ms", "0", "--global-timeout-ms", "0"]
+
+# Per surface: the JSON fields that declare the answer may be incomplete. Read with strict key
+# access (a missing key is schema drift and fails the run). `cg` means `completeness_guaranteed`
+# false is itself a signal. Fields that only concern direct types or telemetry are not listed.
+SIGNALS = {
+    "classify": {
+        "cg": True,
+        "fields": ["incomplete", "prep_timed_out", "conversion_timed_out", "parse_timed_out",
+                   "trusted_sat_refutations", "consistency_undetermined",
+                   "relies_on_trusted_consistency", "wedge_hierarchy_blind", "wedge_abox_blind",
+                   "tbox_individuals_unseeded", "wedge_clauses_refused", "wedge_clauses_deferred",
+                   "complex_disjoint_unverified", "consistency_wedge_clauses_refused",
+                   "consistency_wedge_clauses_deferred", "derived_same_undecided",
+                   "consistency_wedge_stalled", "no_verdict_pairs", "depth_capped_pairs",
+                   "dropped", "collapsed_operands", "universal_role_ordinary",
+                   "data_case_split_risk", "nonsimple_out_of_profile"],
+    },
+    "consistent": {
+        "cg": False,
+        "fields": ["incomplete", "relies_on_trusted_consistency", "wedge_clauses_refused",
+                   "wedge_clauses_deferred", "complex_disjoint_unverified", "no_verdict",
+                   "dropped", "collapsed_operands", "universal_role_ordinary",
+                   "data_case_split_risk", "nonsimple_out_of_profile"],
+    },
+    "realize": {
+        "cg": False,
+        "fields": ["incomplete", "depth_capped", "witness_prune_active",
+                   "witness_prune_may_drop", "relies_on_trusted_consistency",
+                   "complex_disjoint_unverified", "no_verdict", "saturation_only", "dropped",
+                   "universal_role_ordinary", "data_case_split_risk"],
+    },
+    "query": {
+        "cg": True,
+        "fields": ["incomplete", "relies_on_trusted_consistency", "complex_disjoint_unverified",
+                   "consistency_undetermined", "no_verdict", "universal_role_ordinary",
+                   "data_case_split_risk"],
+    },
+}
+
+
+def raised(j, field):
+    """Is a signal field set? Strict: a missing key raises KeyError."""
+    v = j[field]
+    if field == "collapsed_operands":
+        return bool(v["axioms"])
+    return bool(v)
+
+
+def signals(j, surface):
+    spec = SIGNALS[surface]
+    out = [f for f in spec["fields"] if raised(j, f)]
+    if spec["cg"] and not j["completeness_guaranteed"]:
+        out.append("not-certified")
+    return out
+
+
+# ------------------------------------------------------------------ items
+def classify_items(j, classes):
+    if not j["consistent"]:
+        return {"KB"}
+    unsat = set(j["unsatisfiable"]) & classes
+    te, groups = set(), []
+    for g in j["equivalent_groups"]:
+        if THING in g:
+            te |= set(g) - {THING}
+        else:
+            groups.append(g)
+    edges = [tuple(e) for e in j["direct_subsumptions"]]
+    te |= {t for s, t in edges if s == THING}
+    te &= classes
+    clo = {(s, t) for s, t in closure(edges, groups) if s in classes and t in classes}
+    return ({f"unsat|{c}" for c in unsat} | {f"te|{c}" for c in te}
+            | {f"pair|{s}|{t}" for s, t in clo if s not in unsat and t not in te})
+
+
+def oracle_items(o):
+    if not o["consistent"]:
+        return {"KB"}
+    return ({f"unsat|{c}" for c in o["unsat"]} | {f"te|{c}" for c in o["thing_equiv"]}
+            | {f"pair|{s}|{t}" for s, t in o["pairs"]})
+
+
+def implied(item, items):
+    """Is `item` implied by `items` through the elision rule (unsat subject, ⊤ target)?"""
+    if not item.startswith("pair|"):
+        return False
+    _, s, t = item.split("|")
+    return f"unsat|{s}" in items or f"te|{t}" in items
+
+
+def compare(mine, truth, excluded):
+    """(FP items, MISS items) between an answer and the oracle, both as item sets."""
+    if "KB" in mine or "KB" in truth:
+        mine, truth = mine & {"KB"}, truth & {"KB"}
+    fp = sorted(i for i in mine - truth if i not in excluded and not implied(i, truth))
+    miss = sorted(i for i in truth - mine if i not in excluded and not implied(i, mine))
+    return fp, miss
+
+
+# ------------------------------------------------------------------ running
+def run(binary, args, env_extra, defaults):
+    env = {k: v for k, v in os.environ.items() if not k.startswith("RUSTDL_")}
+    if not defaults:
+        env["RAYON_NUM_THREADS"] = "1"
+    env.update(env_extra)
+    try:
+        p = subprocess.run([binary, *args], capture_output=True, text=True, env=env,
+                           timeout=CALL_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        return None
+    return p
+
+
+def fixture_path(case, real_dir):
+    """`real/<file>` is a fetched ontology; any other `src` is a path from the repo root."""
+    src = case["src"]
+    if src.startswith("real/"):
+        return Path(real_dir) / src[len("real/"):]
+    return REPO / src
+
+
+class Result:
+    def __init__(self, case_id):
+        self.case = case_id
+        self.rows = []      # (surface, item, outcome, detail)
+        self.verdict = []   # deterministic digest lines for --verdicts
+
+    def add(self, surface, item, outcome, detail=""):
+        self.rows.append((surface, item, outcome, detail))
+
+
+def check_case(case, binary, real_dir, mode):
+    r = Result(case["id"])
+    path = fixture_path(case, real_dir)
+    if not path.exists():
+        r.add("input", "-", "error", f"missing input {path}")
+        return r
+    sha = hashlib.sha256(path.read_bytes()).hexdigest()
+    if sha != case["sha256"]:
+        r.add("input", "-", "error", f"sha256 {sha[:12]} != expected {case['sha256'][:12]}")
+        return r
+    defaults = mode == "defaults"
+    classes = set(case["classes"])
+    o = case["oracle"]
+    truth = oracle_items(o)
+    excluded = set(case.get("excluded", []))
+    # classify --json has no owl:Thing node, so it never states `C ≡ ⊤` (the closure-diff net
+    # excludes these classes too, oracle_diff.rs). `te|C` stays in `truth` for the elision
+    # rule and is not scored on classify; export.py adds a `subclass-expr owl:Thing C` query.
+    cls_excluded = excluded | {i for i in truth if i.startswith("te|")}
+
+    def gate(surface, sig_surface, j, mine, truth_, signal_list=None, excl=None):
+        fp, miss = compare(mine, truth_, excluded if excl is None else excl)
+        sig = signals(j, sig_surface) if signal_list is None else signal_list
+        r.verdict.append(f"{case['id']}\t{surface}\t{len(mine)}\t"
+                         f"{hashlib.sha256(chr(10).join(sorted(mine)).encode()).hexdigest()[:16]}"
+                         f"\t{','.join(sorted(sig))}")
+        for i in fp:
+            r.add(surface, i, "FP")
+        if defaults:
+            return
+        for i in miss:
+            r.add(surface, i, "MISS-signalled" if sig else "MISS-unsignalled",
+                  ",".join(sig))
+
+    def call(surface, args, env_extra=None, ok_rcs=(0,)):
+        p = run(binary, args, env_extra or {}, defaults)
+        if p is None:
+            r.add(surface, "-", "error", f"timeout after {CALL_TIMEOUT}s (hang)")
+            return None, None
+        if p.returncode == 1 and INCONSISTENT_ERR in p.stderr:
+            return "inconsistent", p
+        if p.returncode not in ok_rcs:
+            r.add(surface, "-", "error", f"exit {p.returncode}: {p.stderr.strip()[-200:]}")
+            return None, None
+        try:
+            return json.loads(p.stdout), p
+        except json.JSONDecodeError as e:
+            r.add(surface, "-", "error", f"bad JSON: {e}")
+            return None, None
+
+    surfaces = case["surfaces"]
+    try:
+        if "classify" in surfaces:
+            args = ["classify", "--json"] + ([] if defaults else UNBOUNDED) + [str(path)]
+            j, _ = call("classify", args)
+            if isinstance(j, dict):
+                gate("classify", "classify", j, classify_items(j, classes), truth,
+                     excl=cls_excluded)
+                if case.get("certified") and not defaults and not j["completeness_guaranteed"]:
+                    r.add("classify", "-", "de-certified")
+        if "perpair" in surfaces:
+            args = ["classify", "--json"] + ([] if defaults else UNBOUNDED) + [str(path)]
+            j, _ = call("perpair", args, {"RUSTDL_CLASSIFY_VERIFY_REFUTATIONS": "1"})
+            if isinstance(j, dict):
+                # The per-pair path's FP gate (#76): misses are classify's business.
+                fp, _ = compare(classify_items(j, classes), truth, cls_excluded)
+                for i in fp:
+                    r.add("perpair", i, "FP")
+        if "consistent" in surfaces:
+            j, _ = call("consistent", ["consistent", "--json", str(path)])
+            if isinstance(j, dict):
+                gate("consistent", "consistent", j, {"KB"} if not j["consistent"] else set(),
+                     {"KB"} if "KB" in truth else set())
+        if "realize" in surfaces:
+            j, p = call("realize", ["realize", "--json", str(path)])
+            if j == "inconsistent":
+                gate("realize", "realize", {}, {"KB"}, {"KB"} & truth, signal_list=[])
+            elif isinstance(j, dict):
+                types = case.get("types")
+                mine = set()
+                if types is not None:
+                    for ind in j["individuals"]:
+                        if ind["iri"] in types:
+                            mine |= {f"type|{ind['iri']}|{c}" for c in ind["types"]
+                                     if c in classes}
+                    want = ({f"type|{i}|{c}" for i, cs in types.items() for c in cs}
+                            if "KB" not in truth else {"KB"})
+                else:
+                    want = {"KB"} & truth
+                gate("realize", "realize", j, mine, want)
+        for q in case.get("queries", []):
+            if "KB" in truth:
+                continue  # every query is entailed on an inconsistent KB: consistency covers it
+            if q["q"] == "sat":
+                surface = f"sat|{q['c']}"
+                j, _ = call(surface, ["sat-expr", "--json", str(path), f"<{q['c']}>"],
+                            ok_rcs=(0, 3))
+                item = f"unsat|{q['c']}"
+                held = q["unsat"]
+                if j == "inconsistent":
+                    r.add(surface, "KB", "FP")
+                elif isinstance(j, dict):
+                    gate(surface, "query", j, set() if j["satisfiable"] else {item},
+                         {item} if held else set())
+            else:
+                surface = f"sub|{q['sub']}|{q['sup']}"
+                j, _ = call(surface, ["subclass-expr", "--json", str(path), f"<{q['sub']}>",
+                                      f"<{q['sup']}>"], ok_rcs=(0, 3))
+                item = f"pair|{q['sub']}|{q['sup']}"
+                if j == "inconsistent":
+                    r.add(surface, "KB", "FP")
+                elif isinstance(j, dict):
+                    gate(surface, "query", j, {item} if j["entailed"] else set(),
+                         {item} if q["holds"] else set())
+    except KeyError as e:
+        r.add("schema", "-", "error", f"missing JSON key {e}")
+    return r
+
+
+# ------------------------------------------------------------------ known misses
+def read_known(path):
+    rows = {}
+    if not Path(path).exists():
+        return rows
+    for line in Path(path).read_text().splitlines():
+        if not line.strip() or line.startswith("#"):
+            continue
+        f = line.split("\t")
+        if f[0] == "case":
+            continue
+        case, surface, item, kind, ref = f[:5]
+        note = f[5] if len(f) > 5 else ""
+        rows[(case, surface, item, kind)] = (ref, note)
+    return rows
+
+
+def judge(results, known, mode, selected):
+    """Apply known.tsv. Returns (failures, warnings, counts)."""
+    fails, warns = [], []
+    counts = {"FP": 0, "MISS-signalled": 0, "MISS-unsignalled": 0, "known": 0}
+    seen = set()
+    for r in results:
+        for surface, item, outcome, detail in r.rows:
+            if outcome in ("error", "de-certified"):
+                fails.append(f"{r.case}\t{surface}\t{outcome}\t{detail}")
+                continue
+            kind = "FP" if outcome == "FP" else "MISS"
+            key = (r.case, surface, item, kind)
+            seen.add(key)
+            counts[outcome] += 1
+            ref = known.get(key, (None, ""))[0]
+            if ref and ref.startswith("#"):
+                counts["known"] += 1
+                warns.append(f"{r.case}\t{surface}\t{item}\t{outcome} (known: {ref})")
+            elif ref == "freeze" and outcome == "MISS-signalled":
+                counts["known"] += 1
+            elif ref == "freeze":
+                fails.append(f"{r.case}\t{surface}\t{item}\t{outcome}: a frozen miss lost its "
+                             f"signal ({detail or 'none'})" if kind == "MISS" else
+                             f"{r.case}\t{surface}\t{item}\tFP: a `freeze` row cannot cover an FP")
+            else:
+                fails.append(f"{r.case}\t{surface}\t{item}\t{outcome}"
+                             + (f" [{detail}]" if detail else ""))
+    if mode == "full":
+        for key, (ref, note) in sorted(known.items()):
+            if key[0] in selected and key not in seen:
+                fails.append(f"{key[0]}\t{key[1]}\t{key[2]}\tstale known row ({key[3]}, {ref}): "
+                             "it no longer occurs; remove it from known.tsv")
+    else:
+        for key, (ref, note) in sorted(known.items()):
+            if key[3] == "FP" and key[0] in selected and key not in seen:
+                warns.append(f"{key[0]}\t{key[1]}\t{key[2]}\tknown FP not seen at defaults")
+    return fails, warns, counts
+
+
+def write_known(results, known, path):
+    """Rewrite known.tsv from this run: keep `#N` rows that still occur; add every signalled
+    MISS as `freeze`. Refuses FPs and unsignalled misses without an issue."""
+    refused, lines = [], []
+    for r in results:
+        for surface, item, outcome, detail in r.rows:
+            if outcome in ("error", "de-certified"):
+                refused.append(f"{r.case} {surface} {outcome} {detail}")
+                continue
+            kind = "FP" if outcome == "FP" else "MISS"
+            ref, note = known.get((r.case, surface, item, kind), (None, ""))
+            if ref and ref.startswith("#"):
+                lines.append((r.case, surface, item, kind, ref, note))
+            elif outcome == "MISS-signalled":
+                lines.append((r.case, surface, item, kind, "freeze", detail))
+            else:
+                refused.append(f"{r.case} {surface} {item} {outcome}")
+    if refused:
+        print("refusing to write known.tsv; these need an issue row (#N) first:", file=sys.stderr)
+        for x in refused:
+            print("  " + x, file=sys.stderr)
+        return 1
+    head = ("# Known misses and FPs of the soundness net (#363). `#N`: an open issue covers it.\n"
+            "# `freeze`: a signalled miss present when the fixture was frozen (the ratchet).\n"
+            "# A row that no longer occurs fails the net until it is removed.\n"
+            "case\tsurface\titem\tkind\tref\tnote\n")
+    Path(path).write_text(head + "".join("\t".join(x) + "\n" for x in sorted(set(lines))))
+    print(f"wrote {path}: {len(set(lines))} rows")
+    return 0
+
+
+# ------------------------------------------------------------------ self-test
+FAKE = r"""#!/usr/bin/env python3
+import json, sys, time
+from pathlib import Path
+args = sys.argv[1:]
+cmd = args[0]
+path = next(a for a in args[1:] if a.endswith(".ofn"))
+table = json.loads((Path(path).parent / "fake.json").read_text())
+key = cmd + ("|" + "|".join(a for a in args[args.index(path) + 1:]) if cmd.endswith("-expr") else "")
+sc = table[Path(path).stem].get(key) or table[Path(path).stem][cmd]
+time.sleep(sc.get("sleep", 0))
+sys.stdout.write(json.dumps(sc["json"]) if "json" in sc else sc.get("stdout", ""))
+sys.stderr.write(sc.get("stderr", ""))
+sys.exit(sc.get("rc", 0))
+"""
+
+
+def _cls_json(**kw):
+    j = {k: False for k in SIGNALS["classify"]["fields"]}
+    j.update(trusted_sat_refutations=0, wedge_clauses_refused=0, wedge_clauses_deferred=0,
+             complex_disjoint_unverified=0, consistency_wedge_clauses_refused=0,
+             consistency_wedge_clauses_deferred=0, derived_same_undecided=0,
+             no_verdict_pairs=0, depth_capped_pairs=0, dropped={},
+             collapsed_operands={"axioms": 0, "vacuous": 0}, nonsimple_out_of_profile=[],
+             consistent=True, completeness_guaranteed=True, unsatisfiable=[],
+             equivalent_groups=[], direct_subsumptions=[])
+    j.update(kw)
+    return j
+
+
+def _con_json(**kw):
+    j = {k: False for k in SIGNALS["consistent"]["fields"]}
+    j.update(wedge_clauses_refused=0, wedge_clauses_deferred=0, complex_disjoint_unverified=0,
+             dropped={}, collapsed_operands={"axioms": 0, "vacuous": 0},
+             nonsimple_out_of_profile=[], consistent=True)
+    j.update(kw)
+    return j
+
+
+def _real_json(**kw):
+    j = {k: False for k in SIGNALS["realize"]["fields"]}
+    j.update(complex_disjoint_unverified=0, dropped={}, individuals=[])
+    j.update(kw)
+    return j
+
+
+def _q_json(**kw):
+    j = {k: False for k in SIGNALS["query"]["fields"]}
+    j.update(complex_disjoint_unverified=0, completeness_guaranteed=True)
+    j.update(kw)
+    return j
+
+
+def self_test():
+    """Calibrate the gate: one scripted answer per outcome row, each must give exactly its
+    outcome. A fake binary replays the answers, so this needs no build (CI runs it first)."""
+    import tempfile
+    global CALL_TIMEOUT
+    A, B, C = "urn:t#A", "urn:t#B", "urn:t#C"
+    edge = [[A, B]]
+    base_or = {"consistent": True, "unsat": [], "thing_equiv": [], "pairs": [[A, B]]}
+    scen = {  # name: (classify kw, consistent kw, oracle, extra case fields, extra scenarios)
+        "ok": ({"direct_subsumptions": edge}, {}, base_or, {}, {}),
+        "fp": ({"direct_subsumptions": edge + [[C, B]]}, {}, base_or, {}, {}),
+        "miss_unsig": ({}, {}, base_or, {}, {}),
+        "miss_sig": ({"completeness_guaranteed": False}, {}, base_or, {}, {}),
+        "miss_frozen": ({"completeness_guaranteed": False}, {}, base_or, {}, {}),
+        "lost_signal": ({}, {}, base_or, {}, {}),
+        "stale": ({"direct_subsumptions": edge}, {}, base_or, {}, {}),
+        "decert": ({"direct_subsumptions": edge, "completeness_guaranteed": False}, {},
+                   base_or, {"certified": True}, {}),
+        "fp_known": ({"direct_subsumptions": edge + [[C, B]]}, {}, base_or, {}, {}),
+        "fp_frozen": ({"direct_subsumptions": edge + [[C, B]]}, {}, base_or, {}, {}),
+        "elide": ({"unsatisfiable": [A]}, {},
+                  {"consistent": True, "unsat": [A], "thing_equiv": [], "pairs": []}, {}, {}),
+        "kb_unsig": ({"consistent": False}, {"consistent": True},
+                     {"consistent": False}, {}, {}),
+        "kb_trusted": ({"consistent": False}, {"consistent": True,
+                                              "relies_on_trusted_consistency": True},
+                       {"consistent": False}, {}, {}),
+        "kb_fp": ({"consistent": False}, {"consistent": False}, base_or, {}, {}),
+        "hang": ({"direct_subsumptions": edge}, {}, base_or, {}, {"classify": {"sleep": 40}}),
+        "badexit": ({"direct_subsumptions": edge}, {}, base_or, {},
+                    {"classify": {"rc": 2, "stdout": "", "stderr": "boom"}}),
+        "nokey": ({"direct_subsumptions": edge}, {}, base_or, {}, {"drop_key": "dropped"}),
+        "sha": ({"direct_subsumptions": edge}, {}, base_or, {"sha256": "0" * 64}, {}),
+        "type_fp": ({"direct_subsumptions": edge}, {}, base_or,
+                    {"types": {"urn:t#i": [A]}, "surfaces": ["classify", "consistent",
+                                                            "realize"]},
+                    {"realize": {"json": _real_json(individuals=[
+                        {"iri": "urn:t#i", "types": [A, C], "direct_types": [A]}])}}),
+        "type_miss_pruned": ({"direct_subsumptions": edge}, {}, base_or,
+                             {"types": {"urn:t#i": [A, B]},
+                              "surfaces": ["classify", "consistent", "realize"]},
+                             {"realize": {"json": _real_json(witness_prune_active=True,
+                                                             individuals=[
+                                 {"iri": "urn:t#i", "types": [A], "direct_types": [A]}])}}),
+        "q_sat_fp": ({"direct_subsumptions": edge}, {}, base_or,
+                     {"queries": [{"q": "sat", "c": C, "unsat": False}]},
+                     {f"sat-expr|<{C}>": {"json": _q_json(satisfiable=False)}}),
+        "q_sub_miss": ({"direct_subsumptions": edge}, {}, base_or,
+                       {"queries": [{"q": "sub", "sub": A, "sup": B, "holds": True}]},
+                       {f"subclass-expr|<{A}>|<{B}>": {"json": _q_json(entailed=False)}}),
+        "q_sub_unknown": ({"direct_subsumptions": edge}, {}, base_or,
+                          {"queries": [{"q": "sub", "sub": A, "sup": B, "holds": True}]},
+                          {f"subclass-expr|<{A}>|<{B}>": {
+                              "rc": 3, "json": _q_json(entailed=False, no_verdict=True,
+                                                       completeness_guaranteed=False)}}),
+    }
+    want = {
+        "ok": [], "fp": ["FP"], "miss_unsig": ["MISS-unsignalled"],
+        "miss_sig": ["MISS-signalled"], "miss_frozen": [], "lost_signal": ["lost-signal"],
+        "stale": ["stale"], "decert": ["de-certified"], "fp_known": [],
+        "fp_frozen": ["freeze-fp"], "elide": [], "kb_unsig": ["MISS-unsignalled"],
+        "kb_trusted": ["MISS-signalled"], "kb_fp": ["FP", "FP"], "hang": ["error"],
+        "badexit": ["error"], "nokey": ["error"], "sha": ["error"], "type_fp": ["FP"],
+        "type_miss_pruned": ["MISS-signalled"], "q_sat_fp": ["FP"],
+        "q_sub_miss": ["MISS-unsignalled"], "q_sub_unknown": ["MISS-signalled"],
+    }
+    known = {
+        ("miss_frozen", "classify", f"pair|{A}|{B}", "MISS"): ("freeze", ""),
+        ("lost_signal", "classify", f"pair|{A}|{B}", "MISS"): ("freeze", ""),
+        ("stale", "classify", f"pair|{A}|{C}", "MISS"): ("freeze", ""),
+        ("fp_known", "classify", f"pair|{C}|{B}", "FP"): ("#1", ""),
+        ("fp_frozen", "classify", f"pair|{C}|{B}", "FP"): ("freeze", ""),
+    }
+    fails = 0
+    with tempfile.TemporaryDirectory(prefix="net-selftest-") as d:
+        d = Path(d)
+        fake = d / "rustdl"
+        fake.write_text(FAKE)
+        fake.chmod(0o755)
+        table, cases = {}, []
+        for name, (ckw, kkw, orc_, extra, sc) in scen.items():
+            f = d / f"{name}.ofn"
+            f.write_text(f"Ontology(<urn:t:{name}>)\n")
+            cj = _cls_json(**ckw)
+            if "drop_key" in sc:
+                del cj[sc.pop("drop_key")]
+            entry = {"classify": {"json": cj}, "consistent": {"json": _con_json(**kkw)}}
+            for k, v in sc.items():
+                entry[k] = {**entry.get(k, {}), **v}
+            table[name] = entry
+            case = {"id": name, "src": str(f), "sha256": hashlib.sha256(f.read_bytes())
+                    .hexdigest(), "classes": [A, B, C], "oracle": orc_, "excluded": [],
+                    "types": None, "surfaces": ["classify", "consistent"], "queries": []}
+            case.update(extra)
+            cases.append(case)
+        (d / "fake.json").write_text(json.dumps(table))
+        # Long enough for a Python start on a loaded host, short of the `hang` scenario's 40 s.
+        saved, CALL_TIMEOUT = CALL_TIMEOUT, 20
+        try:
+            results = [check_case(c, str(fake), d, "full") for c in cases]
+        finally:
+            CALL_TIMEOUT = saved
+        fl, _, _ = judge(results, known, "full", {c["id"] for c in cases})
+        got = {c["id"]: [] for c in cases}
+        for line in fl:
+            f = line.split("\t")
+            if f[2] in ("error", "de-certified"):
+                tag = f[2]
+            elif "stale known row" in f[3]:
+                tag = "stale"
+            elif "lost its signal" in f[3]:
+                tag = "lost-signal"
+            elif "cannot cover an FP" in f[3]:
+                tag = "freeze-fp"
+            else:
+                tag = f[3].split(" ")[0]
+            got[f[0]].append(tag)
+        for cid, w in want.items():
+            g = sorted(got[cid])
+            ok = g == sorted(w)
+            fails += not ok
+            print(f"{'ok  ' if ok else 'FAIL'} {cid}: got {g}, want {sorted(w)}")
+        # defaults mode reports FPs only
+        res = [check_case(c, str(fake), d, "defaults") for c in cases if c["id"] in
+               ("miss_unsig", "fp")]
+        outs = sorted(o for r in res for _, _, o, _ in r.rows)
+        ok = outs == ["FP"]
+        fails += not ok
+        print(f"{'ok  ' if ok else 'FAIL'} defaults mode reports FPs only: got {outs}")
+    print(f"soundness-net self-test: {'all ok' if not fails else f'{fails} FAILED'}")
+    return 1 if fails else 0
+
+
+def main():
+    if "--self-test" in sys.argv:
+        return self_test()
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--bin", required=True)
+    ap.add_argument("--real-dir", required=True)
+    ap.add_argument("--data", default=str(DATA))
+    ap.add_argument("--jobs", type=int, default=4)
+    ap.add_argument("--mode", choices=("full", "defaults"), default="full")
+    ap.add_argument("--verdicts")
+    ap.add_argument("--only", nargs="*")
+    ap.add_argument("--write-known", action="store_true")
+    a = ap.parse_args()
+    data = Path(a.data)
+    cases = [json.loads(x) for x in (data / "expected.jsonl").read_text().splitlines() if x]
+    if a.only:
+        cases = [c for c in cases if c["id"] in set(a.only)]
+    known = read_known(data / "known.tsv")
+    with ThreadPoolExecutor(max_workers=a.jobs) as ex:
+        results = list(ex.map(lambda c: check_case(c, a.bin, a.real_dir, a.mode), cases))
+    if a.verdicts:
+        Path(a.verdicts).write_text("".join(
+            line + "\n" for r in sorted(results, key=lambda r: r.case) for line in
+            r.verdict + [f"{r.case}\t{s}\t{i}\t{o}" for s, i, o, _ in sorted(r.rows)]))
+    if a.write_known:
+        return write_known(results, known, data / "known.tsv")
+    fails, warns, counts = judge(results, known, a.mode, {c["id"] for c in cases})
+    certified = sum(1 for c in cases if c.get("certified"))
+    summary = [f"soundness-net ({a.mode}): {len(cases)} fixtures, "
+               f"{sum(len(c['surfaces']) + len(c.get('queries', [])) for c in cases)} "
+               f"surface runs; {certified} frozen as certified",
+               f"FP {counts['FP']}, MISS signalled {counts['MISS-signalled']}, "
+               f"MISS unsignalled {counts['MISS-unsignalled']}, covered by known.tsv "
+               f"{counts['known']}",
+               f"FAIL {len(fails)}, warnings {len(warns)}",
+               "Green means: nothing in this fixture set got worse. It is not a proof of FP=0."]
+    for w in warns:
+        print("warning: " + w)
+    for f in fails:
+        print("FAIL: " + f)
+    print("\n".join(summary))
+    step = os.environ.get("GITHUB_STEP_SUMMARY")
+    if step:
+        with open(step, "a") as fh:
+            fh.write("### " + summary[0] + "\n\n" + "\n".join(f"- {s}" for s in summary[1:])
+                     + "\n" + "".join(f"- FAIL `{f}`\n" for f in fails[:50]))
+    return 1 if fails else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

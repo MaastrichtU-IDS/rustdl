@@ -314,6 +314,12 @@ fn many_trigger_less_axioms_do_not_blow_up() {
             "du-member",
             "DisjointUnion(:U{i} :A{i} ObjectAllValuesFrom(:r{i} :B{i}))",
         ),
+        // #693: the member is split; `D ⊑ U` is emitted uncapped and the
+        // trigger-less rest `∀r.B ⊑ U` still takes the slot.
+        (
+            "du-union-member",
+            "DisjointUnion(:U{i} :A{i} ObjectUnionOf(:D{i} ObjectAllValuesFrom(:r{i} :B{i})))",
+        ),
     ] {
         let mut body = String::new();
         for n in 1..20 {
@@ -344,6 +350,27 @@ fn many_trigger_less_axioms_do_not_blow_up() {
         assert_eq!(on["wedge_clauses_deferred"], K - cap, "{tag}: {on}");
         let off = json(&args, &[OFF]);
         assert_eq!(off["incomplete"], false, "{tag}: `=0`: {off}");
+        if tag == "du-union-member" {
+            // `=0` (and main before #693, past the cap) misses `Di ⊑ Ui`: the wedge
+            // never saw the member. Every row it finds stays, and every `Di ⊑ Ui` is
+            // found now.
+            let rows = |v: &serde_json::Value| v["direct_subsumptions"].as_array().unwrap().clone();
+            let on_rows = rows(&on);
+            assert!(
+                rows(&off).iter().all(|r| on_rows.contains(r)),
+                "{tag}: lost: {on}"
+            );
+            for i in 0..K {
+                assert!(
+                    has_row(&on, &format!("D{i}"), &format!("U{i}")),
+                    "{tag}: D{i}: {on}"
+                );
+            }
+            for key in ["unsatisfiable", "equivalent_groups"] {
+                assert_eq!(on[key], off[key], "{tag}: {key} lost or changed");
+            }
+            continue;
+        }
         for key in ["direct_subsumptions", "unsatisfiable", "equivalent_groups"] {
             assert_eq!(on[key], off[key], "{tag}: {key} lost or changed");
         }
@@ -666,4 +693,37 @@ fn the_single_query_full_tier_honours_the_callers_budget() {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
+}
+
+/// #693 (m0, delta-minimised from a fuzz seed): `C2 ⊑ C4` comes from the union member
+/// `C2 ⊔ ∀s1.C2` of `C4`'s `DisjointUnion`; with `s1⁻ ⊑ n0`, `C4 ⊑ ∀s1.∃n0.C4 ⊑ C3`,
+/// and `C3` is disjoint from `C2`, so `C2` is unsatisfiable. Four trigger-less sites
+/// spend #600's cap of 2, and the union member was deferred whole, so the wedge's
+/// trusted `Sat` missed it. The split emits `C2 ⊑ C4` uncapped. HermiT: `C2`
+/// unsatisfiable, `C1 ⊑ C4 ⊑ C3`; without `s1⁻ ⊑ n0` (the negative), `C2` is
+/// satisfiable, `C2 ⊑ C4`, `C1 ⊑ C4`, and `C4 ⋢ C3`.
+const M0_TAIL: &str = "DisjointClasses(:C3 :C2)\n\
+     DisjointUnion(:C3 ObjectAllValuesFrom(:s1 ObjectSomeValuesFrom(:n0 :C4))\n\
+     ObjectAllValuesFrom(:s0 ObjectAllValuesFrom(:n0 ObjectUnionOf(:C0 :C2))))\n\
+     DisjointUnion(:C4 :C1 ObjectUnionOf(:C2 ObjectAllValuesFrom(:s1 :C2)))";
+
+#[test]
+fn a_union_member_with_a_horn_disjunct_reaches_the_wedge() {
+    let f = Fixture::new(
+        &format!("SubObjectPropertyOf(ObjectInverseOf(:s1) :n0)\n{M0_TAIL}"),
+        "693-m0",
+    );
+    let v = classify(&f, &[]);
+    assert!(unsat(&v, "C2"), "C2 unsat missed: {v}");
+    assert!(has_row(&v, "C4", "C3") && has_row(&v, "C1", "C4"), "{v}");
+    // The trigger-less rest is still deferred, and still reported.
+    assert_eq!(v["wedge_clauses_deferred"], 2, "{v}");
+    assert_eq!(v["completeness_guaranteed"], false, "{v}");
+    // Negative: without the role inclusion nothing is unsatisfiable, and the member's
+    // Horn half is a row (it was missed too, before the split).
+    let neg = Fixture::new(M0_TAIL, "693-m0-neg");
+    let v = classify(&neg, &[]);
+    assert!(!unsat(&v, "C2"), "FP: {v}");
+    assert!(has_row(&v, "C2", "C4") && has_row(&v, "C1", "C4"), "{v}");
+    assert!(!has_row(&v, "C4", "C3"), "FP: {v}");
 }

@@ -7405,7 +7405,9 @@ pub fn wedge_consistency_verify_blocks_enabled() -> bool {
 /// the `Sat` when the scan finds one. A scan that runs out counts as finding one, so a
 /// check adds at most about twice this to a run (the s708 sweep found unbounded scans of
 /// 48 to 170+ s). Default [`WEDGE_BLOCK_VERIFY_DEFAULT_MS`]; `0` skips the main-tableau
-/// run (every such `Sat` is then kept as a trusted one, and the scan stops at once);
+/// run, and the scan stops before its first node, so every wedge `Sat` counts as one and
+/// is kept as a trusted one (realize then reports its witness as
+/// `wedge_model_non_equality_block`);
 /// garbage falls back to the default. A give-up keeps the wedge's trusted answer, so a
 /// shorter budget can fail to verify a `Sat` but cannot lose an answer. The main
 /// tableau's run is capped by the caller's own deadline.

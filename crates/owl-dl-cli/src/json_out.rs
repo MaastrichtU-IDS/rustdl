@@ -209,8 +209,9 @@ pub(crate) struct ClassifyJson {
     /// give-up, and never set with `consistent: false`.
     pub(crate) relies_on_trusted_consistency: bool,
     /// #661: consistency-wedge models this run did not trust because their graph held a
-    /// non-equality block (subset pair-blocking can leave a graph that is not a model).
-    /// Each was decided on the main tableau within `RUSTDL_WEDGE_BLOCK_VERIFY_MS`: a
+    /// non-equality block (subset pair-blocking can leave a graph that is not a model),
+    /// or because the scan for one ran out of `RUSTDL_WEDGE_BLOCK_VERIFY_MS` (counted as
+    /// holding one). Each was decided on the main tableau within the same budget: a
     /// clash makes the KB inconsistent, a model makes `consistent: true` verified, and a
     /// give-up keeps the wedge's `consistent: true` with `relies_on_trusted_consistency`
     /// set. Diagnostic; 0 when none, or with `RUSTDL_WEDGE_CONSISTENCY_VERIFY_BLOCKS=0`.
@@ -423,8 +424,9 @@ pub(crate) struct ConsistentJson {
     /// `--json` (#401). Never set with `consistent: false`.
     pub(crate) relies_on_trusted_consistency: bool,
     /// #661: consistency-wedge models this run did not trust because their graph held a
-    /// non-equality block (subset pair-blocking can leave a graph that is not a model).
-    /// Each was decided on the main tableau within `RUSTDL_WEDGE_BLOCK_VERIFY_MS`: a
+    /// non-equality block (subset pair-blocking can leave a graph that is not a model),
+    /// or because the scan for one ran out of `RUSTDL_WEDGE_BLOCK_VERIFY_MS` (counted as
+    /// holding one). Each was decided on the main tableau within the same budget: a
     /// clash makes the KB inconsistent, a model makes `consistent: true` verified, and a
     /// give-up keeps the wedge's `consistent: true` with `relies_on_trusted_consistency`
     /// set. Diagnostic; 0 when none, or with `RUSTDL_WEDGE_CONSISTENCY_VERIFY_BLOCKS=0`.
@@ -591,8 +593,9 @@ pub(crate) struct RealizeJson {
     /// `Realization::relies_on_trusted_consistency`.
     pub(crate) relies_on_trusted_consistency: bool,
     /// #661: consistency-wedge models this run did not trust because their graph held a
-    /// non-equality block (subset pair-blocking can leave a graph that is not a model).
-    /// Each was decided on the main tableau within `RUSTDL_WEDGE_BLOCK_VERIFY_MS`: a
+    /// non-equality block (subset pair-blocking can leave a graph that is not a model),
+    /// or because the scan for one ran out of `RUSTDL_WEDGE_BLOCK_VERIFY_MS` (counted as
+    /// holding one). Each was decided on the main tableau within the same budget: a
     /// clash makes the KB inconsistent, a model makes `consistent: true` verified, and a
     /// give-up keeps the wedge's `consistent: true` with `relies_on_trusted_consistency`
     /// set. Diagnostic; 0 when none, or with `RUSTDL_WEDGE_CONSISTENCY_VERIFY_BLOCKS=0`.

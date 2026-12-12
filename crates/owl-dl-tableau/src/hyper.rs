@@ -3768,10 +3768,10 @@ impl<'c> HyperEngine<'c> {
     /// Conservative: a node that already generated its successors but now finds a
     /// blocker counts too. Read-only: the search statistics are restored.
     ///
-    /// Returns `None` if `deadline` passes first, checked every 256 nodes. The scans are
-    /// not free: on graphs of ~250k blocked nodes they took 48 to 170+ s unbounded
-    /// (`ore_ont_11053`, `4033`; the s708 sweep). A caller must read `None` as "may have
-    /// one".
+    /// Returns `None` if `deadline` passes first, checked before the first node and every
+    /// 256 after it. The scans are not free: on graphs of ~250k blocked nodes they took 48
+    /// to 170+ s unbounded (`ore_ont_11053`, `4033`; the s708 sweep). A caller must read
+    /// `None` as "may have one".
     ///
     /// Known gaps (Fable's #708 review), theoretical, not seen on a fixture:
     /// - a `≤` merge can leave a node's `parent` pointing at the pre-merge parent; the
@@ -3787,7 +3787,7 @@ impl<'c> HyperEngine<'c> {
             self.block_witness_on && guard_inert && !(self.nn_guard && self.nn_possible_now());
         let mut found = Some(false);
         for i in 0..self.nodes.len() {
-            if i % 256 == 255 && deadline.is_some_and(|d| Instant::now() >= d) {
+            if i % 256 == 0 && deadline.is_some_and(|d| Instant::now() >= d) {
                 found = None;
                 break;
             }

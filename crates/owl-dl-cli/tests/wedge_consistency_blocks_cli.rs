@@ -164,6 +164,29 @@ fn realize_keeps_the_witness_and_reports_its_block() {
     );
 }
 
+/// The s708 sweep: the scan for a non-equality block is bounded by
+/// `RUSTDL_WEDGE_BLOCK_VERIFY_MS`, and a scan that runs out counts as finding one.
+/// `equality_blocks_only` holds only equality blocks, so the check does not fire at the
+/// default; with a zero budget the scan stops at once and the `Sat` goes to the check (the
+/// conservative route), which at that budget keeps the flagged answer.
+#[test]
+fn a_scan_out_of_budget_counts_as_a_block() {
+    let path = fixture("equality_blocks_only");
+    let v = json(&["consistent", "--json", &path]);
+    assert_eq!(v["consistent"], true, "default: {v}");
+    assert_eq!(v["consistency_wedge_blocks_reverified"], 0, "default: {v}");
+    let v = json_env(
+        &["consistent", "--json", &path],
+        &[("RUSTDL_WEDGE_BLOCK_VERIFY_MS", "0")],
+    );
+    assert_eq!(v["consistent"], true, "budget 0: {v}");
+    assert_eq!(v["relies_on_trusted_consistency"], true, "budget 0: {v}");
+    assert_eq!(
+        v["consistency_wedge_blocks_reverified"], 1,
+        "budget 0: the scan ran out, so the Sat must be routed to the check: {v}"
+    );
+}
+
 /// `inv1t` (`nonsimple_tableau`) plus `Q(abx)`, inconsistent per `HermiT`, with `extra`
 /// axioms added; written to a temporary file.
 fn inv1t_abx(tag: &str, extra: &str) -> String {

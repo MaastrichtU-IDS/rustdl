@@ -4111,6 +4111,7 @@ fn decompose_long_chains(out: &mut InternalOntology) {
 fn seed_dkey_subsumptions(out: &mut InternalOntology) {
     // #589: the edges this pass seeds start here; the split-risk count reads only those.
     let seeded_from = out.axioms.len();
+    DKEY_PAIRS_SPENT.set(0);
     // Bucket DKeys BY DATATYPE so edges are seeded WITHIN a bucket. The one
     // cross-bucket edge is integer range ⊑ decimal range
     // (`seed_int_within_decimal`, #180): the integer value space IS a subset
@@ -4327,10 +4328,34 @@ fn seed_dkey_subsumptions(out: &mut InternalOntology) {
     seed_disjoint_bucket(out, &dec_dkeys, OrdRange::disjoint, comp);
     seed_disjoint_bucket(out, &date_dkeys, OrdRange::disjoint, comp);
     seed_disjoint_bucket(out, &dt_dkeys, OrdRange::disjoint, comp);
-    seed_disjoint_bucket(out, &str_dkeys, StrSet::disjoint, comp);
-    seed_disjoint_bucket(out, &lang_dkeys, LangSet::disjoint, comp);
-    seed_disjoint_bucket(out, &bool_dkeys, StrSet::disjoint, comp);
-    seed_disjoint_bucket(out, &uri_dkeys, StrSet::disjoint, comp);
+    seed_disjoint_bucket_coded(
+        out,
+        &str_dkeys,
+        StrSet::disjoint,
+        comp,
+        Some(str_point as fn(&_) -> _),
+    );
+    seed_disjoint_bucket_coded(
+        out,
+        &lang_dkeys,
+        LangSet::disjoint,
+        comp,
+        Some(lang_point as fn(&_) -> _),
+    );
+    seed_disjoint_bucket_coded(
+        out,
+        &bool_dkeys,
+        StrSet::disjoint,
+        comp,
+        Some(str_point as fn(&_) -> _),
+    );
+    seed_disjoint_bucket_coded(
+        out,
+        &uri_dkeys,
+        StrSet::disjoint,
+        comp,
+        Some(str_point as fn(&_) -> _),
+    );
 
     // #86 — CROSS-BUCKET disjointness. Within-bucket disjointness (above) has
     // always been seeded; cross-bucket never was, so a value of one numeric
@@ -7429,6 +7454,114 @@ fn seed_family_disjoint(out: &mut InternalOntology, families: &[(&str, Vec<Class
     }
 }
 
+/// IRI tag of a coded family's bit class, `urn:rustdl-dkey:code:<family>:<bit>:<0|1>`.
+/// Under [`DKEY_IRI_PREFIX`], so every output filter that hides `DKey`s hides it too;
+/// no `DKey` decoder parses it (pinned in `parser_matrix_mutual_exclusivity`).
+pub const DKEY_CODE_TAG: &str = "code:";
+
+/// The smallest number of distinct single-value keys in one role component and bucket
+/// for which [`seed_disjoint_bucket`] seeds their pairwise disjointness through a binary
+/// code instead of one `DisjointClasses` per pair: `RUSTDL_DKEY_DISJOINT_CODE_MIN`,
+/// default 64. Below it the pairwise axioms are emitted exactly as before. `0` codes
+/// every family of at least two values (tests use it to reach the coded path on small
+/// inputs). Garbage falls back to the default.
+#[must_use]
+pub fn dkey_disjoint_code_min() -> usize {
+    std::env::var("RUSTDL_DKEY_DISJOINT_CODE_MIN")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(64)
+}
+
+/// Backstop on the pairwise `DKey`-disjointness candidates the within-bucket seeding
+/// enumerates over one conversion: `RUSTDL_DKEY_DISJOINT_PAIR_CAP`, default 16,000,000.
+/// A role component whose remaining pairwise volume would cross it is skipped, and the
+/// skip is recorded in `dropped` (so `completeness_guaranteed` is false), never silent.
+/// Not tuned to the memory wall: the coded path leaves no file in the ORE pool near it,
+/// and it exists so an unseen shape (e.g. thousands of single-value decimals, which are
+/// not coded) degrades to a signalled miss instead of an allocation abort. Garbage
+/// falls back to the default.
+#[must_use]
+pub fn dkey_disjoint_pair_cap() -> u64 {
+    std::env::var("RUSTDL_DKEY_DISJOINT_PAIR_CAP")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(16_000_000)
+}
+
+/// The `dropped` kind recorded once per role component the pair cap skips.
+pub const DKEY_PAIR_CAP_DROP_KIND: &str = "DKey disjointness: component over pair cap";
+
+thread_local! {
+    /// Pairwise candidates enumerated so far in this conversion's within-bucket
+    /// disjointness seeding; reset by `seed_dkey_subsumptions`.
+    static DKEY_PAIRS_SPENT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Seed the pairwise disjointness of `family` — keys of one bucket, each standing for a
+/// single value, indexed by value (`family[i].1`; equal indices mean the same value) —
+/// in `O(k log k)` axioms instead of `k(k−1)/2`.
+///
+/// Mint `⌈log₂ n⌉` pairs of bit classes `B_j⁰`, `B_j¹` (n distinct values), seed
+/// `DisjointClasses(B_j⁰, B_j¹)`, and `key ⊑ B_j^{bit j of its index}` for every key and
+/// every j.
+///
+/// EXACT, both directions. *Entailed*: two keys with distinct indices differ in some
+/// bit j, so their conjunction is `⊑ B_j⁰ ⊓ B_j¹ ⊑ ⊥`. *Conservative*: in any model
+/// where distinct values' keys are pairwise disjoint, interpret `B_j^b` as the union of
+/// the keys whose index has bit b at j; two such unions differ in bit j, so they are
+/// disjoint, and every new axiom holds. So the encoding entails exactly the pairwise
+/// axioms over the original signature: it can add no FP and lose no clash. Keys with an
+/// EQUAL index get the same code and no disjointness, which is right because they are
+/// the same value. The axioms are atomic `⊑` and binary atomic disjointness, the shape
+/// [`seed_family_disjoint`] already seeds, so no fragment gate changes.
+fn seed_coded_family(out: &mut InternalOntology, family: &[(ClassId, usize)], n: usize) {
+    if n < 2 {
+        return;
+    }
+    let bits = usize::BITS - (n - 1).leading_zeros();
+    // The class count at minting time is unique per family and deterministic.
+    let fam = out.vocabulary.num_classes();
+    let mut bit_classes: Vec<(ConceptId, ConceptId)> = Vec::with_capacity(bits as usize);
+    for j in 0..bits {
+        let mut mint = |b: u32| {
+            let cid = out
+                .vocabulary
+                .intern_class(&format!("{DKEY_IRI_PREFIX}{DKEY_CODE_TAG}{fam}:{j}:{b}"));
+            out.concepts.atomic(cid)
+        };
+        let pair = (mint(0), mint(1));
+        out.axioms
+            .push(Axiom::DisjointClasses(vec![pair.0, pair.1]));
+        bit_classes.push(pair);
+    }
+    for &(key, idx) in family {
+        let sub = out.concepts.atomic(key);
+        for (j, &(zero, one)) in bit_classes.iter().enumerate() {
+            let sup = if (idx >> j) & 1 == 0 { zero } else { one };
+            out.axioms.push(Axiom::SubClassOf { sub, sup });
+        }
+    }
+}
+
+/// Single-value test for the `StrSet` buckets (`xsd:string`, `xsd:boolean`,
+/// `xsd:anyURI`): a one-member set is a point, and two one-member sets are disjoint
+/// under [`StrSet::disjoint`] iff their members differ.
+fn str_point(s: &StrSet) -> Option<String> {
+    match s {
+        StrSet::Set(m) if m.len() == 1 => m.iter().next().cloned(),
+        _ => None,
+    }
+}
+
+/// [`str_point`] for `rdf:langString`; the member is the (lexical, lowercased tag) pair.
+fn lang_point(s: &LangSet) -> Option<(String, String)> {
+    match s {
+        LangSet::Set(m) if m.len() == 1 => m.iter().next().cloned(),
+        _ => None,
+    }
+}
+
 fn dkey_cross_bucket_disjoint_enabled() -> bool {
     std::env::var_os("RUSTDL_DKEY_CROSS_BUCKET_DISJOINT").is_none_or(|v| v != "0")
 }
@@ -8082,6 +8215,30 @@ fn seed_disjoint_bucket<R>(
     disjoint: impl Fn(&R, &R) -> bool,
     components: Option<&DkeyComponents>,
 ) {
+    seed_disjoint_bucket_coded(
+        out,
+        keys,
+        disjoint,
+        components,
+        None::<fn(&R) -> Option<()>>,
+    );
+}
+
+/// [`seed_disjoint_bucket`], plus the coded path: when `point` is given, it names the
+/// keys that stand for a single value, and must satisfy, for any two keys `a`, `b` it
+/// maps to `Some`: `disjoint(a, b)` iff `point(a) != point(b)`. In a role component
+/// whose pairs are never dropped by the collapse/broadcast split, a family of at least
+/// [`dkey_disjoint_code_min`] distinct such values is seeded by [`seed_coded_family`]
+/// in `O(k log k)`; the other keys of the component still pair with everything
+/// pairwise. Smaller families, and every bucket without `point`, emit exactly the
+/// pairwise axioms they always did.
+fn seed_disjoint_bucket_coded<R, P: Ord>(
+    out: &mut InternalOntology,
+    keys: &[(ClassId, R)],
+    disjoint: impl Fn(&R, &R) -> bool,
+    components: Option<&DkeyComponents>,
+    point: Option<fn(&R) -> Option<P>>,
+) {
     let Some(comp) = components else {
         for (i, (a_cid, a_r)) in keys.iter().enumerate() {
             if conversion_cut() {
@@ -8132,9 +8289,28 @@ fn seed_disjoint_bucket<R>(
     let mut deferred: std::collections::HashSet<(ClassId, ClassId)> =
         std::collections::HashSet::new();
     let emit_order = dkey_emit_order_enabled();
+    let code_min = dkey_disjoint_code_min();
+    let pair_cap = dkey_disjoint_pair_cap();
+    // Coded families, emitted once the pairwise walk has released `out`.
+    let mut families: Vec<(Vec<(ClassId, usize)>, usize)> = Vec::new();
     let InternalOntology {
-        concepts, axioms, ..
-    } = out;
+        concepts,
+        axioms,
+        dropped,
+        ..
+    } = &mut *out;
+    // The backstop: charge `work` candidate pairs to this conversion's budget, or
+    // record the component as dropped and tell the caller to skip it.
+    let mut spend = |work: u64| -> bool {
+        let spent = DKEY_PAIRS_SPENT.get();
+        if spent.saturating_add(work) > pair_cap {
+            dropped.record(DKEY_PAIR_CAP_DROP_KIND.to_string());
+            return false;
+        }
+        DKEY_PAIRS_SPENT.set(spent + work);
+        true
+    };
+    let tri = |n: usize| (n as u64) * (n as u64).saturating_sub(1) / 2;
     // MEASUREMENT (report-only, `RUSTDL_DKEY_SPLIT_STATS=1`): `in_comp` is `Some(c)`
     // for a same-component pair and `None` for the unanchored (`global`) pairings,
     // which are unconditional (spec R6) and therefore never scored as droppable.
@@ -8234,6 +8410,43 @@ fn seed_disjoint_bucket<R>(
     // without enforcing it.
     let group_skip = dkey_group_skip_enabled() && split && emit_order;
     for (&c, group) in &groups {
+        // CODED PATH. Only where no pair of the component is droppable (a collapse
+        // component, or the split off), so the code stands for exactly the pairs the
+        // walk below would have emitted.
+        if let Some(point) = point.filter(|_| !split || comp.collapse_comps.contains(&c)) {
+            let mut index: std::collections::BTreeMap<P, usize> = std::collections::BTreeMap::new();
+            let mut family: Vec<(ClassId, usize)> = Vec::new();
+            let mut pts: Vec<usize> = Vec::new();
+            let mut rest: Vec<usize> = Vec::new();
+            for &k in group {
+                if let Some(p) = point(&keys[k].1) {
+                    let next = index.len();
+                    family.push((keys[k].0, *index.entry(p).or_insert(next)));
+                    pts.push(k);
+                } else {
+                    rest.push(k);
+                }
+            }
+            let n = index.len();
+            if n >= 2 && n >= code_min {
+                if !spend(tri(rest.len()) + (rest.len() as u64) * (pts.len() as u64)) {
+                    continue;
+                }
+                for (i, &a_idx) in rest.iter().enumerate() {
+                    if conversion_cut() {
+                        break;
+                    }
+                    for &b_idx in &rest[i + 1..] {
+                        try_emit(a_idx, b_idx, Some(c));
+                    }
+                    for &b_idx in &pts {
+                        try_emit(a_idx, b_idx, Some(c));
+                    }
+                }
+                families.push((family, n));
+                continue;
+            }
+        }
         if group_skip && !comp.collapse_comps.contains(&c) {
             // PARTITION, rather than an all-or-nothing test. `droppable` needs BOTH keys of
             // a pair value-only, so the droppable block is exactly value-only × value-only.
@@ -8246,6 +8459,9 @@ fn seed_disjoint_bucket<R>(
                 !comp.broadcast_in.get(cid).is_some_and(|v| v.contains(&c))
             });
             if !vo.is_empty() {
+                if !spend(tri(rest.len()) + (rest.len() as u64) * (vo.len() as u64)) {
+                    continue;
+                }
                 for (i, &a_idx) in rest.iter().enumerate() {
                     if conversion_cut() {
                         break;
@@ -8269,6 +8485,9 @@ fn seed_disjoint_bucket<R>(
                 // `dkey_pairs_total` only between runs with the same setting of this flag.
                 continue;
             }
+        }
+        if !spend(tri(group.len())) {
+            continue;
         }
         for (i, &a_idx) in group.iter().enumerate() {
             if conversion_cut() {
@@ -8299,6 +8518,9 @@ fn seed_disjoint_bucket<R>(
         let dropped = deferred.difference(&emitted).count();
         DKEY_SPLIT_TOTAL.fetch_add(emitted.len() + dropped, Ordering::Relaxed);
         DKEY_SPLIT_WOULD_DROP.fetch_add(dropped, Ordering::Relaxed);
+    }
+    for (family, n) in &families {
+        seed_coded_family(out, family, *n);
     }
 }
 
@@ -9704,17 +9926,23 @@ mod tests {
     /// #315: a datatype family's class lives under `DKEY_IRI_PREFIX` but is NOT a key.
     /// Every decoder must reject it, or the family class would be read as a value range
     /// (the untagged integer decoder is the risky one: it does no tag check).
+    /// The coded-disjointness bit classes (`code:<family>:<bit>:<0|1>`) are the same kind
+    /// of non-key class and get the same check; `code:5:0` would otherwise be a fine
+    /// shape for an untagged integer interval.
     #[test]
     fn no_dkey_decoder_parses_a_family_iri() {
-        for name in [
+        let families = [
             "numeric",
             "string",
             "langstring",
             "datetime",
             "boolean",
             "anyuri",
-        ] {
-            let iri = format!("{DKEY_IRI_PREFIX}{DKEY_FAMILY_TAG}{name}");
+        ]
+        .map(|name| format!("{DKEY_IRI_PREFIX}{DKEY_FAMILY_TAG}{name}"));
+        let codes = ["0:0:0", "5:0:1", "12345:13:1", "7:0"]
+            .map(|body| format!("{DKEY_IRI_PREFIX}{DKEY_CODE_TAG}{body}"));
+        for iri in families.iter().chain(codes.iter()) {
             assert!(parse_dkey_iri(&iri).is_none(), "{iri}");
             assert!(parse_int_set_dkey_iri(&iri).is_none(), "{iri}");
             assert!(parse_float_dkey_iri(&iri).is_none(), "{iri}");
@@ -9732,7 +9960,101 @@ mod tests {
             assert!(parse_datetime_oneof_iri(&iri).is_none(), "{iri}");
             assert!(parse_bool_dkey_iri(&iri).is_none(), "{iri}");
             assert!(parse_anyuri_dkey_iri(&iri).is_none(), "{iri}");
+            assert!(!is_plain_dkey_iri(iri), "{iri}");
         }
+    }
+
+    /// The coded path's precondition: on single-value keys, `point` equality is exactly
+    /// non-disjointness. A violation would give one value two codes (a false clash) or two
+    /// values one code (a lost clash). Includes the near-collisions: case, whitespace, the
+    /// empty string, and a language tag that differs only by case (lowercased at parse).
+    #[test]
+    fn point_equality_is_exactly_non_disjointness() {
+        let strs: Vec<StrSet> = [
+            "", "a", "A", "a ", " a", "ab", "1", "01", "true", "http://x",
+        ]
+        .iter()
+        .map(|s| StrSet::singleton((*s).to_string()))
+        .collect();
+        for a in &strs {
+            for b in &strs {
+                assert_eq!(
+                    str_point(a) != str_point(b),
+                    a.disjoint(b),
+                    "{a:?} vs {b:?}"
+                );
+            }
+        }
+        let langs: Vec<LangSet> = [("x", "en"), ("x", "fr"), ("y", "en"), ("", "en")]
+            .iter()
+            .map(|(l, t)| LangSet::singleton((*l).to_string(), (*t).to_string()))
+            .collect();
+        for a in &langs {
+            for b in &langs {
+                assert_eq!(
+                    lang_point(a) != lang_point(b),
+                    a.disjoint(b),
+                    "{a:?} vs {b:?}"
+                );
+            }
+        }
+        // Only one-member sets are points.
+        assert_eq!(str_point(&StrSet::Top), None);
+        let two = StrSet::Set(["a".to_string(), "b".to_string()].into_iter().collect());
+        assert_eq!(str_point(&two), None);
+        assert_eq!(
+            str_point(&StrSet::Set(std::collections::BTreeSet::new())),
+            None
+        );
+        assert_eq!(lang_point(&LangSet::Top), None);
+    }
+
+    /// `seed_coded_family` gives every two distinct indices some bit on which they
+    /// differ, and equal indices identical codes; the bit count is ⌈log₂ n⌉.
+    #[test]
+    fn coded_family_separates_exactly_the_distinct_indices() {
+        for n in [2usize, 3, 4, 5, 64, 65, 100] {
+            let mut out = InternalOntology::default();
+            // Two extra keys repeat indices 0 and n−1: distinct keys, same value.
+            let keys: Vec<(ClassId, usize)> = (0..n)
+                .chain([0, n - 1])
+                .enumerate()
+                .map(|(j, i)| (out.vocabulary.intern_class(&format!("urn:k{j}")), i))
+                .collect();
+            seed_coded_family(&mut out, &keys, n);
+            let bits = (n as f64).log2().ceil() as usize;
+            let disj = out
+                .axioms
+                .iter()
+                .filter(|a| matches!(a, Axiom::DisjointClasses(_)))
+                .count();
+            assert_eq!(disj, bits, "n={n}");
+            // code of each key = the set of bit classes it is told to be under
+            let concepts: Vec<(ConceptId, usize)> = keys
+                .iter()
+                .map(|&(k, i)| (out.concepts.atomic(k), i))
+                .collect();
+            let code = |ck: ConceptId| -> std::collections::BTreeSet<ConceptId> {
+                out.axioms
+                    .iter()
+                    .filter_map(|a| match a {
+                        Axiom::SubClassOf { sub, sup } if *sub == ck => Some(*sup),
+                        _ => None,
+                    })
+                    .collect()
+            };
+            for &(ka, ia) in &concepts {
+                assert_eq!(code(ka).len(), bits);
+                for &(kb, ib) in &concepts {
+                    assert_eq!(code(ka) == code(kb), ia == ib, "n={n} {ia} vs {ib}");
+                }
+            }
+        }
+        // n < 2: nothing to separate, nothing emitted.
+        let mut out = InternalOntology::default();
+        let k = out.vocabulary.intern_class("urn:k");
+        seed_coded_family(&mut out, &[(k, 0), (k, 0)], 1);
+        assert!(out.axioms.is_empty());
     }
 
     /// Companion matrix for the six numeric-`DataOneOf` buckets (`io:` / `fo:` /

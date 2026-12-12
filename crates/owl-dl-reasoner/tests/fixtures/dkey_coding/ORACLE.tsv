@@ -1,0 +1,24 @@
+# fixture	Konclude v0.7.0 (consistency)	HermiT from the ROBOT jar (-k); unsat_*: both classify C ≡ owl:Nothing, D satisfiable
+neg_functional_distinct_subjects	konclude=consistent	hermit=consistent
+neg_functional_lang_tag_case	konclude=consistent	hermit=consistent
+neg_functional_same_value_twice	konclude=consistent	hermit=consistent
+neg_functional_wide	konclude=consistent	hermit=consistent
+neg_int_decimal_same_value	konclude=consistent	hermit=consistent
+neg_max_cardinality_two	konclude=consistent	hermit=consistent
+neg_oneof_range_member	konclude=consistent	hermit=consistent
+neg_sameas_different_properties	konclude=consistent	hermit=consistent
+neg_subjects_share_value	konclude=consistent	hermit=consistent
+pos_anyuri_two_values	konclude=inconsistent	hermit=inconsistent
+pos_boolean_two_values	konclude=inconsistent	hermit=inconsistent
+pos_exact_cardinality_one	konclude=inconsistent	hermit=inconsistent
+pos_functional_object_merge	konclude=inconsistent	hermit=inconsistent
+pos_functional_super	konclude=inconsistent	hermit=inconsistent
+pos_functional_two_values	konclude=inconsistent	hermit=inconsistent
+pos_functional_wide	konclude=inconsistent	hermit=inconsistent
+pos_lang_distinct_tags	konclude=inconsistent	hermit=inconsistent
+pos_max_cardinality_one	konclude=inconsistent	hermit=inconsistent
+pos_mixed_int_string	konclude=inconsistent	hermit=inconsistent
+pos_oneof_range_nonmember	konclude=inconsistent	hermit=inconsistent
+pos_sameas_merge	konclude=inconsistent	hermit=inconsistent
+pos_string_on_anyuri_range	konclude=inconsistent	hermit=inconsistent
+unsat_tbox_two_values	konclude=consistent	hermit=consistent

@@ -87,7 +87,12 @@ still open) does a fresh context rerun it with a relaxed comparison on the chain
 
 **What is guaranteed:** main's answer whenever the strict run decides within the budget;
 otherwise a counted `Sat`. The rerun's three conditions close the shapes found in Fable's
-reviews of #714 (each version before them was wrong on one) and are not a proof. On input
+reviews of #714 (each version before them was wrong on one) and are not a proof. A known hole
+(Fable's final look, H1, `cap_lp9_12`): the guard looks only at the blocker's own `∃` served
+from its parent, so an `∃v.W` on the blocker witnessed by a non-parent node through a chain that
+starts on the extra `sup` edge (`s⁻∘c ⊑ v`) is not seen. Behind enough disjunction that the
+strict run gives up, `Q` reads `sat` where `HermiT` says unsat (main runs to its deadline); the
+`Sat` is counted and noted. Pinned as a known miss in `tableau_parent_eq_cli.rs`. On input
 outside OWL 2 DL (#692's `nonsimple_out_of_profile` > 0, `ml2t_sup`), where a merge can put a
 `sup` role on an edge, there is no rerun: main's rule only, hang included.
 

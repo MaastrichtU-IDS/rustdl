@@ -807,3 +807,21 @@ fn every_surface_reports_the_unencoded_chain_block_count() {
         assert_eq!(v["relies_on_trusted_consistency"], true, "{cmd}: {v}");
     }
 }
+
+/// #712, a known miss (Fable's final look at #714, H1). The rerun's guard does not see an
+/// `∃v.W` on the blocker witnessed by a non-parent node through a chain that starts on the
+/// extra `sup` edge (`s⁻∘c ⊑ v`; `lp5`'s shape, which main misses too when the encoding is
+/// off). `cap_lp9_12` puts it behind 12 disjunction levels so the strict run gives up, and
+/// unencoded at the defaults by the state cap. `HermiT`: `Q` unsat. rustdl reads it `sat`
+/// (main runs to its deadline); what #712 guarantees is that the answer is counted and
+/// noted. If this test starts failing because `Q` reads unsat, the hole is closed: flip it.
+#[test]
+fn a_guard_miss_in_the_rerun_is_counted() {
+    let (v, err) = sat_expr_json("cap_lp9_12", "http://ex/#Q", &[], 120);
+    assert_eq!(v["satisfiable"], true, "{v}");
+    assert!(
+        v["unencoded_chain_block_sats"].as_u64().unwrap() >= 1,
+        "{v}"
+    );
+    assert!(err.contains(NOTE), "{err}");
+}

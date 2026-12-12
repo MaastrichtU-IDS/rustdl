@@ -10874,9 +10874,9 @@ fn is_consistent_internal_full(
         None => is_consistent_internal_full_inner(internal)?,
         Some((weak, full)) => consistent_two_tier(weak, full)?,
     };
-    // #712: a main-tableau model that rested on a pair block holding only with the
-    // chain-`sup` roles left out (an unencoded context with role chains) is not a
-    // guaranteed model, so the answer is flagged as a trusted one. The count is
+    // #712: a main-tableau model that rested on a pair block holding only through the
+    // one-sided chain-`sup` edge comparison (an unencoded context with role chains) is
+    // not a proven model, so the answer is flagged as a trusted one. The count is
     // process-wide: a concurrent query's such `Sat` flags this answer too (conservative).
     if consistent && owl_dl_tableau::unencoded_chain_block_sats() > chain_sats {
         stats.relies_on_trusted_consistency = true;
@@ -13944,7 +13944,6 @@ impl PreparedOntology {
             if let Some(ns) = self.blocking_profile.nonsimple() {
                 ctx.set_nonsimple(ns.roles.clone());
             }
-            ctx.set_chain_edge_filter(!self.blocking_profile.out_of_profile);
             for &(r, s) in &self.inverse_pairs {
                 ctx.declare_inverse_pair(r, s);
             }
@@ -16051,7 +16050,8 @@ where
             ctx.mark_unencoded_reader();
         }
     }
-    // #712: likewise before the regime is built.
+    // #712: before the regime is built. The only place the one-sided chain-`sup` edge
+    // comparison is turned on (a context defaults to off).
     ctx.set_chain_edge_filter(!blocking_profile.out_of_profile);
     // #664 v5: the blocking regime. The profile is built once per prepared ontology
     // over its pool; the context adds what this query interned. In the regime the

@@ -2432,18 +2432,19 @@ fn main() -> Result<()> {
     }
 }
 
-/// #712: some main-tableau `Sat` of this run rested on a pair block that holds only with
-/// the role chains' `sup` roles left out of the parent-edge comparison (an unencoded context
-/// with chains). Printed once, after the command; stdout and the exit code are unchanged.
+/// #712: some main-tableau `Sat` of this run rested on a pair block that holds only through
+/// the one-sided comparison of the role chains' `sup` roles on the parent edges (an
+/// unencoded context with chains). Printed once, after the command; stdout and the exit code are unchanged.
 /// Commands that exit early (a give-up's exit 3) skip it; their JSON still carries
 /// `unencoded_chain_block_sats`.
 fn note_unencoded_chain_block_sats() {
     let n = owl_dl_reasoner::unencoded_chain_block_sats();
     if n > 0 {
         eprintln!(
-            "note: {n} main-tableau model(s) here rested on a pair block that holds only with \
-             role-chain edges left out (the chain encoding did not apply, #712). Such a model \
-             is not guaranteed: a \"satisfiable\" or \"not entailed\" may be a miss, and a \
+            "note: {n} main-tableau model(s) here rested on a pair block whose blocker's edge \
+             carries role-chain roles the blocked node's edge lacks (the chain encoding did \
+             not apply, #712). Such a model is not proven: a \"satisfiable\" or \"not \
+             entailed\" may be a miss, and a \
              \"consistent\" is not proven (see \
              docs/known-limitations/tableau-blocking-outside-regime.md)."
         );

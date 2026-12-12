@@ -61,19 +61,37 @@ The historical gate still runs, with the same wrong `sat`, when:
   reader", e.g. `property_values` for a role with no probe family): that query runs unencoded
   and `RUSTDL_TRACE=1` prints `tableau: late unencoded reader, this query runs unencoded (#671)`.
 
-In those unencoded contexts the edge-role-set equality is taken without the role chains' `sup`
+In those unencoded contexts the edge-role-set comparison is one-sided on the role chains' `sup`
 roles (#712). The chain rule puts them on an expanded node's parent edge (`ro`: a fresh node's
 edge `{r363}`, every blocker's `{r99, r363, r365, r99⁻, r365⁻}`), so full equality never blocked
-a fresh node and `ro`'s per-query `sat` ran to its deadline. Simple roles are still compared, so
-`ml2t` stays `unsat` with the encoding off. A merge that gives an edge a chain-`sup` role would
-not be seen; under OWL 2 DL none can (a merge needs a `≤` or a functional role, which must be
-simple, and so are its sub-roles). On input that breaks that restriction (#692's
-`nonsimple_out_of_profile` > 0, `ml2t_sup`) the filter is off and the full comparison runs, as
-before #712, hang included. A `Sat` that rested on such a filtered block is counted in
+a fresh node and `ro`'s per-query `sat` ran to its deadline. Now simple roles must still be equal
+(so `ml2t` stays `unsat` with the encoding off), and every `sup` role on the blocked node's edge
+must also be on the blocker's; the blocker's edge may carry more.
+
+A symmetric filter (leaving the `sup` roles out on both sides, the first version of #714) was
+wrong in profile (`lp1`, from Fable's review): a chain can put a `sup` role on the blocked node's
+edge from the parent's side. `a⁻∘a ⊑ q` gives the parent a `q`-loop, `q∘r ⊑ s` puts `s` on the
+blocked edge beside `r`, and `s∘r ⊑ t` under `∀t.C` then never fired below the blocked node, so
+`Q` read `sat` where `HermiT` says unsat (`cap_lp1`, unencoded at the defaults by a state cap:
+`consistent: true` where `HermiT` says inconsistent).
+
+What the one-sided rule gives: under equal parent labels, whatever the blocked node's edge feeds
+into a chain or a `∀` through its `sup` roles, the blocker's edge fed too. What is not proven: that
+every consequence of a chain reaching past the parent pair (the grandparent's edges, which pair
+blocking does not compare) is covered. That is why such a `Sat` is counted.
+
+A merge can also put a `sup` role on an edge. Under OWL 2 DL none can (a merge needs a `≤` or a
+functional role, which must be simple, and so are its sub-roles). On input that breaks that
+restriction (#692's `nonsimple_out_of_profile` > 0, `ml2t_sup`) the filter is off and the full
+comparison runs, as before #712, hang included.
+
+A `Sat` that rested on a block holding only through the one-sided comparison is counted in
 `unencoded_chain_block_sats` (JSON of `classify`, `consistent`, `realize`, `sat-expr`,
-`subclass-expr`; a stderr note on every command), and `consistent` keeps
-`relies_on_trusted_consistency` on it. Pinned in `crates/owl-dl-cli/tests/tableau_parent_eq_cli.rs`
-(`uc1`, `uc1a`, `ml2t`, and `ml2t_sup` for the out-of-profile gate).
+`subclass-expr`; a stderr note on every command; the soundness net reads it as a signal), and
+`consistent` keeps `relies_on_trusted_consistency` on it. The count covers these blocks only: a
+`Sat` with the count at 0 is not thereby guaranteed (the `par1` and `inv1` rows below read `sat`
+with it at 0). Pinned in `crates/owl-dl-cli/tests/tableau_parent_eq_cli.rs` (`uc1`, `uc1a`,
+`ml2t`, `lp1`, `cap_lp1`, `cap_lp1a` and controls, and `ml2t_sup` for the out-of-profile gate).
 
 `classify` still misses some of these unsat classes at the defaults (#661): its unsat probe
 trusts the wedge's label model, and the wedge's own pair blocking has the same defect. On the

@@ -571,8 +571,9 @@ pub(crate) fn consistency_wedge_blocks_reverified() -> u64 {
     owl_dl_reasoner::consistency_wedge_blocks_reverified()
 }
 
-/// #712: main-tableau `Sat`s in this process that rested on a pair block holding only with
-/// the role chains' `sup` roles left out (an unencoded context with chains). Cumulative over
+/// #712: main-tableau `Sat`s in this process that rested on a pair block holding only
+/// through the one-sided comparison of the role chains' `sup` roles on the parent edges (an
+/// unencoded context with chains). Cumulative over
 /// the process, like `unencoded_chain_block_sats` in `rustdl sat-expr --json`.
 #[pyfunction]
 pub(crate) fn unencoded_chain_block_sats() -> u64 {

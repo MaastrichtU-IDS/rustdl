@@ -215,10 +215,12 @@ impl ContextRegime {
         let encoded = ns.is_some() && !late_unencoded;
         let lifted = encoded && ns.is_some_and(NonSimpleRoles::lift_gate);
         let edge_eq = on && inverse_reading;
-        // `!encoded` is defensive; no test pins it. An encoded context puts no chain edge
-        // on a tree edge, and the encoding applies only in profile, where no merge adds a
-        // chain-`sup` role, so the filter would find nothing to leave out there (a
-        // sabotage that drops the condition changes no test outcome).
+        // #712: the one-sided `sup` comparison of `edges_block`, in unencoded contexts with
+        // chains only. `!encoded` is defensive; no test pins it: an encoded context puts
+        // no chain edge on a tree edge, so the comparison finds no `sup` role to weigh
+        // there (a sabotage that drops the condition changes no test outcome). Off unless
+        // the context's builder allowed it (`chain_edge_filter`, off on out-of-profile
+        // input).
         let chain_sup =
             (edge_eq && !encoded && ctx.chain_edge_filter() && !ctx.chains().is_empty()).then(
                 || {

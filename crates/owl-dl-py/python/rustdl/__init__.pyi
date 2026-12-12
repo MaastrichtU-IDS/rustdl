@@ -610,8 +610,10 @@ def consistency_wedge_blocks_reverified() -> int:
 
 def unencoded_chain_block_sats() -> int:
     """How many main-tableau models this process built on a pair block that holds only
-    with the role chains' `sup` roles left out (#712: role chains the encoding does not
-    cover). Such a model is not guaranteed: a "satisfiable" may be a miss, and
+    because the blocker's parent edge may carry role-chain `sup` roles the blocked node's
+    lacks (#712: role chains the encoding does not cover). Such a model is not proven,
+    and 0 does not mean every model is (see `unencoded_chain_block_sats` in
+    `rustdl classify --json`): a "satisfiable" may be a miss, and
     `is_consistent` reports `relies_on_trusted_consistency` on it. Cumulative over the
     process."""
     ...

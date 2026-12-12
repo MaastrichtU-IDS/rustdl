@@ -1,0 +1,32 @@
+# gen 897b4cbd2d2d seed 20261201 case 397 profile data_count
+# data-stratum: full
+# motif: c_pigeon/abox/ctl
+# data: card compl dtdef oneof pos_assert range
+Prefix(:=<http://gen.rustdl/o#>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Prefix(rdf:=<http://www.w3.org/1999/02/22-rdf-syntax-ns#>)
+Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
+Ontology(<http://gen.rustdl/o>
+Declaration(Datatype(:DT1))
+Declaration(Class(:C0))
+Declaration(Class(:C1))
+Declaration(Class(:C2))
+Declaration(Class(:C3))
+Declaration(Class(:P))
+Declaration(Class(:Q))
+Declaration(Class(:A))
+Declaration(Class(:B))
+Declaration(DataProperty(:d0))
+Declaration(DataProperty(:m))
+Declaration(DataProperty(:m2))
+Declaration(DataProperty(:m1))
+Declaration(DataProperty(:p))
+Declaration(NamedIndividual(:a0))
+Declaration(NamedIndividual(:a1))
+DisjointDataProperties(:m :m2)
+ClassAssertion(DataMinCardinality(2 :m DataOneOf("1"^^xsd:integer "2"^^xsd:integer "3"^^xsd:integer)) :a0)
+DataPropertyAssertion(:m2 :a0 "1"^^xsd:integer)
+DatatypeDefinition(:DT1 DataOneOf("-1"^^xsd:integer "1"^^xsd:integer))
+SubClassOf(:C2 DataSomeValuesFrom(:d0 :DT1))
+DataPropertyRange(:d0 DataComplementOf(xsd:nonNegativeInteger))
+)

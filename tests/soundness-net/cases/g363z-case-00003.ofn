@@ -1,0 +1,32 @@
+# gen 5e0ed46070a5 seed 20261130 case 3 profile data_zero
+# data-stratum: full
+# motif: z_count_mixed/ctl/float/0.0
+# data: all card compl domain dtdef facet inter neg_assert oneof union
+# zero-noise: no
+Prefix(:=<http://gen.rustdl/o#>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Prefix(rdf:=<http://www.w3.org/1999/02/22-rdf-syntax-ns#>)
+Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
+Ontology(<http://gen.rustdl/o>
+Declaration(Datatype(:DT1))
+Declaration(Class(:C0))
+Declaration(Class(:C1))
+Declaration(Class(:C2))
+Declaration(Class(:C3))
+Declaration(Class(:C4))
+Declaration(Class(:C5))
+Declaration(Class(:P))
+Declaration(Class(:Q))
+Declaration(DataProperty(:d0))
+Declaration(DataProperty(:d1))
+Declaration(DataProperty(:m))
+Declaration(NamedIndividual(:a0))
+Declaration(NamedIndividual(:a1))
+SubClassOf(:P ObjectIntersectionOf(DataMinCardinality(2 :m DatatypeRestriction(xsd:float xsd:minInclusive "-1.0"^^xsd:float xsd:maxInclusive "-0.0"^^xsd:float)) DataAllValuesFrom(:m DatatypeRestriction(xsd:float xsd:minInclusive "-0.0"^^xsd:float xsd:maxInclusive "1.0"^^xsd:float))))
+EquivalentClasses(:C5 DataSomeValuesFrom(:d0 DataUnionOf(xsd:boolean DataIntersectionOf(xsd:boolean DataIntersectionOf(DataUnionOf(DataIntersectionOf(DataOneOf("true"^^xsd:boolean "false"^^xsd:boolean) xsd:boolean) xsd:boolean) DataIntersectionOf(DataOneOf("false"^^xsd:boolean) DataComplementOf(DataUnionOf(DataIntersectionOf(DataIntersectionOf(DataUnionOf(DataIntersectionOf(DataOneOf("false"^^xsd:boolean) DataOneOf("false"^^xsd:boolean)) xsd:boolean) DataOneOf("false"^^xsd:boolean)) DataComplementOf(xsd:boolean)) DataOneOf("true"^^xsd:boolean "false"^^xsd:boolean)))))))))
+DatatypeDefinition(:DT1 DataOneOf("true"^^xsd:boolean))
+SubClassOf(:C4 DataSomeValuesFrom(:d0 :DT1))
+NegativeDataPropertyAssertion(:d0 :a0 "false"^^xsd:boolean)
+DataPropertyDomain(:d0 :C5)
+ClassAssertion(:C1 :a1)
+)

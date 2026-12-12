@@ -1,0 +1,24 @@
+# gen e7934fea8a08 seed 20261129 case 486 profile data_range
+# data-stratum: disj
+# motif: none
+# data: facet oneof range
+Prefix(:=<http://gen.rustdl/o#>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Prefix(rdf:=<http://www.w3.org/1999/02/22-rdf-syntax-ns#>)
+Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
+Ontology(<http://gen.rustdl/o>
+Declaration(Class(:C0))
+Declaration(Class(:C1))
+Declaration(Class(:C2))
+Declaration(ObjectProperty(:r0))
+Declaration(DataProperty(:d0))
+EquivalentClasses(:C0 DataSomeValuesFrom(:d0 DatatypeRestriction(xsd:decimal xsd:minExclusive "5.1"^^xsd:decimal xsd:maxExclusive "5.9"^^xsd:decimal)))
+SubClassOf(ObjectIntersectionOf(:C2 DataSomeValuesFrom(:d0 DataOneOf("2.5"^^xsd:decimal))) :C0)
+SubClassOf(:C1 DataSomeValuesFrom(:d0 DataOneOf("2.5"^^xsd:decimal)))
+SubClassOf(:C2 :C2)
+EquivalentClasses(:C2 DataSomeValuesFrom(:d0 DataOneOf("2.5"^^xsd:decimal)))
+SubClassOf(:C0 :C1)
+SubClassOf(ObjectSomeValuesFrom(:r0 DataHasValue(:d0 "1.5"^^xsd:decimal)) :C2)
+EquivalentClasses(:C0 DataHasValue(:d0 "1.50"^^xsd:decimal))
+DataPropertyRange(:d0 DataOneOf("1.5"^^xsd:decimal))
+)

@@ -1,0 +1,28 @@
+# gen 8fcd893291fd seed 20261129 case 381 profile data_range
+# data-stratum: full
+# motif: abox_cover/ent
+# data: all func neg_assert oneof
+Prefix(:=<http://gen.rustdl/o#>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Prefix(rdf:=<http://www.w3.org/1999/02/22-rdf-syntax-ns#>)
+Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
+Ontology(<http://gen.rustdl/o>
+Declaration(Class(:C0))
+Declaration(Class(:C1))
+Declaration(Class(:C2))
+Declaration(Class(:C3))
+Declaration(Class(:C4))
+Declaration(Class(:C5))
+Declaration(Class(:P))
+Declaration(Class(:Q))
+Declaration(DataProperty(:d0))
+Declaration(DataProperty(:m))
+Declaration(NamedIndividual(:a0))
+Declaration(NamedIndividual(:a1))
+ClassAssertion(DataSomeValuesFrom(:m DataOneOf("1"^^xsd:integer "-2"^^xsd:integer)) :a0)
+NegativeDataPropertyAssertion(:m :a0 "1"^^xsd:integer)
+NegativeDataPropertyAssertion(:m :a0 "-2"^^xsd:integer)
+FunctionalDataProperty(:d0)
+SubClassOf(DataAllValuesFrom(:d0 DataOneOf("-1.5"^^xsd:decimal "2.0"^^xsd:decimal "0.5"^^xsd:decimal)) :C1)
+SubClassOf(ObjectUnionOf(:C5 DataHasValue(:d0 "2.0"^^xsd:decimal)) :C5)
+)

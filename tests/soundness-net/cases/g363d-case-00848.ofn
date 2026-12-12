@@ -1,0 +1,25 @@
+# gen 8fcd893291fd seed 20261129 case 848 profile data_range
+# data-stratum: full
+# motif: big_dec_int/ent
+# data: all big card facet oneof range
+Prefix(:=<http://gen.rustdl/o#>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Prefix(rdf:=<http://www.w3.org/1999/02/22-rdf-syntax-ns#>)
+Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
+Ontology(<http://gen.rustdl/o>
+Declaration(Class(:C0))
+Declaration(Class(:C1))
+Declaration(Class(:C2))
+Declaration(Class(:C3))
+Declaration(Class(:P))
+Declaration(Class(:Q))
+Declaration(DataProperty(:d0))
+Declaration(DataProperty(:m))
+DataPropertyRange(:m xsd:integer)
+SubClassOf(:P DataSomeValuesFrom(:m DataOneOf("100000000000000000000.0"^^xsd:decimal "200000000000000000000.0"^^xsd:decimal)))
+SubClassOf(:C0 :C0)
+SubClassOf(ObjectIntersectionOf(:C0 DataHasValue(:d0 "-1.5"^^xsd:decimal)) :C1)
+SubClassOf(ObjectComplementOf(:P) :C3)
+SubClassOf(ObjectIntersectionOf(:Q DataAllValuesFrom(:d0 DatatypeRestriction(xsd:decimal xsd:minInclusive "-1.5"^^xsd:decimal xsd:maxExclusive "2.0"^^xsd:decimal))) :Q)
+SubClassOf(ObjectIntersectionOf(:C2 DataExactCardinality(0 :d0)) :C0)
+)

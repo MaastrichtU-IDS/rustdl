@@ -1,0 +1,11 @@
+Prefix(:=<http://ex/#>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Ontology(<http://ex/cx>
+Declaration(Class(:Q)) Declaration(Class(:A)) Declaration(Class(:K))
+Declaration(ObjectProperty(:R))
+InverseFunctionalObjectProperty(:R)
+SubClassOf(:Q ObjectSomeValuesFrom(:R :A))
+SubClassOf(:A ObjectSomeValuesFrom(ObjectInverseOf(:R) :K))
+DisjointClasses(:Q :K)
+Declaration(NamedIndividual(:abx)) ClassAssertion(:Q :abx)
+)

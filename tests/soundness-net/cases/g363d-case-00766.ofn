@@ -1,0 +1,26 @@
+# gen 8fcd893291fd seed 20261129 case 766 profile data_range
+# data-stratum: el
+# motif: big_dec_int/ent
+# data: big domain facet oneof range
+Prefix(:=<http://gen.rustdl/o#>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Prefix(rdf:=<http://www.w3.org/1999/02/22-rdf-syntax-ns#>)
+Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
+Ontology(<http://gen.rustdl/o>
+Declaration(Class(:C0))
+Declaration(Class(:C1))
+Declaration(Class(:C2))
+Declaration(Class(:P))
+Declaration(Class(:Q))
+Declaration(DataProperty(:d0))
+Declaration(DataProperty(:m))
+DataPropertyRange(:m xsd:integer)
+SubClassOf(:P DataSomeValuesFrom(:m DataOneOf("100000000000000000000.0"^^xsd:decimal "200000000000000000000.0"^^xsd:decimal)))
+SubClassOf(:Q DataHasValue(:d0 "-1.5"^^xsd:decimal))
+SubClassOf(ObjectIntersectionOf(:C1 DataSomeValuesFrom(:d0 xsd:decimal)) :C0)
+SubClassOf(DataSomeValuesFrom(:d0 DatatypeRestriction(xsd:decimal xsd:minExclusive "1.0"^^xsd:decimal xsd:maxExclusive "2.0"^^xsd:decimal)) :C0)
+SubClassOf(DataSomeValuesFrom(:d0 DatatypeRestriction(xsd:decimal xsd:minExclusive "0.5"^^xsd:decimal xsd:maxExclusive "2.0"^^xsd:decimal)) :C1)
+SubClassOf(:C1 :P)
+SubClassOf(DataHasValue(:d0 "-1.5"^^xsd:decimal) :C1)
+DataPropertyDomain(:d0 :Q)
+)

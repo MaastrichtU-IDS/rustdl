@@ -1,0 +1,26 @@
+# gen 8fcd893291fd seed 20261129 case 594 profile data_range
+# data-stratum: full
+# motif: range_cover/ctl
+# data: compl domain facet inter oneof union
+Prefix(:=<http://gen.rustdl/o#>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Prefix(rdf:=<http://www.w3.org/1999/02/22-rdf-syntax-ns#>)
+Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
+Ontology(<http://gen.rustdl/o>
+Declaration(Class(:C0))
+Declaration(Class(:C1))
+Declaration(Class(:C2))
+Declaration(Class(:C3))
+Declaration(Class(:C4))
+Declaration(Class(:P))
+Declaration(Class(:Q))
+Declaration(DataProperty(:d0))
+Declaration(DataProperty(:d1))
+Declaration(DataProperty(:m))
+SubClassOf(:P DataSomeValuesFrom(:m DatatypeRestriction(xsd:decimal xsd:minInclusive "-1.5"^^xsd:decimal xsd:maxInclusive "2.5"^^xsd:decimal)))
+SubClassOf(DataSomeValuesFrom(:m DatatypeRestriction(xsd:decimal xsd:minInclusive "-1.5"^^xsd:decimal xsd:maxInclusive "1.5"^^xsd:decimal)) :Q)
+SubClassOf(DataSomeValuesFrom(:m DatatypeRestriction(xsd:decimal xsd:minExclusive "2.0"^^xsd:decimal xsd:maxInclusive "2.5"^^xsd:decimal)) :Q)
+DataPropertyDomain(:d0 :Q)
+SubClassOf(ObjectIntersectionOf(:C3 DataSomeValuesFrom(:d0 DataUnionOf(DataUnionOf(DataOneOf("-1.5"^^xsd:decimal "0.5"^^xsd:decimal "2.5"^^xsd:decimal) DataUnionOf(DataComplementOf(DataComplementOf(DataOneOf("2.5"^^xsd:decimal "0.5"^^xsd:decimal))) DataOneOf("2.5"^^xsd:decimal))) DataIntersectionOf(xsd:decimal DatatypeRestriction(xsd:decimal xsd:minInclusive "1.5"^^xsd:decimal xsd:maxInclusive "2.0"^^xsd:decimal))))) :C4)
+SubClassOf(:C3 :C1)
+)

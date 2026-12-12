@@ -185,6 +185,29 @@ class Result:
         self.rows.append((surface, item, outcome, detail))
 
 
+def check_profile(case, path, r, defaults, call):
+    """Tier P: input outside OWL 2 DL, so no oracle. Each surface must finish (no hang, no
+    crash) and report what the row's `expect` says: the out-of-profile signal. Defaults mode
+    checks FPs only, and P has none to check."""
+    if defaults:
+        return r
+    for surface, want in sorted(case["expect"].items()):
+        args = [surface, "--json"] + (UNBOUNDED if surface == "classify" else []) + [str(path)]
+        j, _ = call(surface, args)
+        if not isinstance(j, dict):
+            continue
+        for field, v in sorted(want.items()):
+            if field not in j:
+                r.add(surface, "-", "error", f"missing JSON key {field}")
+                continue
+            ok = bool(j[field]) if v == "nonzero" else j[field] == v
+            r.verdict.append(f"{r.case}\t{surface}\t{field}\t{j[field]!r}")
+            if not ok:
+                r.add(surface, field, "MISS-unsignalled",
+                      f"out-of-profile input: {field} = {j[field]!r}, expected {v!r}")
+    return r
+
+
 def check_case(case, binary, real_dir, mode):
     r = Result(case["id"])
     path = fixture_path(case, real_dir)
@@ -197,7 +220,7 @@ def check_case(case, binary, real_dir, mode):
         return r
     defaults = mode == "defaults"
     classes = set(case["classes"])
-    o = case["oracle"]
+    o = case["oracle"] or {"consistent": False}  # tier P has no oracle: truth is {KB}, unused
     truth = oracle_items(o)
     excluded = set(case.get("excluded", []))
     # classify --json has no owl:Thing node, so it never states `C ≡ ⊤` (the closure-diff net
@@ -235,6 +258,8 @@ def check_case(case, binary, real_dir, mode):
             r.add(surface, "-", "error", f"bad JSON: {e}")
             return None, None
 
+    if case.get("tier") == "P":
+        return check_profile(case, path, r, defaults, call)
     surfaces = case["surfaces"]
     try:
         if "classify" in surfaces:
@@ -472,6 +497,9 @@ def self_test():
     import tempfile
     global CALL_TIMEOUT
     A, B, C = "urn:t#A", "urn:t#B", "urn:t#C"
+    P_ROW = {"tier": "P", "classes": [], "expect": {
+        "classify": {"completeness_guaranteed": False, "nonsimple_out_of_profile": "nonzero"},
+        "consistent": {"nonsimple_out_of_profile": "nonzero"}}}
     edge = [[A, B]]
     base_or = {"consistent": True, "unsat": [], "thing_equiv": [], "pairs": [[A, B]]}
     scen = {  # name: (classify kw, consistent kw, oracle, extra case fields, extra scenarios)
@@ -490,6 +518,12 @@ def self_test():
                   {"consistent": True, "unsat": [A], "thing_equiv": [], "pairs": []}, {}, {}),
         "hang_known": ({"direct_subsumptions": edge}, {}, base_or, {}, {"classify": {"sleep": 40}}),
         "stale_issue": ({"direct_subsumptions": edge}, {}, base_or, {}, {}),
+        "p_ok": ({"nonsimple_out_of_profile": 1, "completeness_guaranteed": False},
+                 {"nonsimple_out_of_profile": 1}, None, P_ROW, {}),
+        "p_nosig": ({"nonsimple_out_of_profile": 0, "completeness_guaranteed": False},
+                    {"nonsimple_out_of_profile": 1}, None, P_ROW, {}),
+        "p_hang": ({"nonsimple_out_of_profile": 1, "completeness_guaranteed": False},
+                   {"nonsimple_out_of_profile": 1}, None, P_ROW, {"consistent": {"sleep": 40}}),
         "elide_pair": ({"direct_subsumptions": [[A, B]]}, {},
                        {"consistent": True, "unsat": [A], "thing_equiv": [], "pairs": []}, {}, {}),
         "te_skip": ({"direct_subsumptions": [[A, B], [C, B]]}, {},
@@ -533,7 +567,8 @@ def self_test():
         "miss_sig": ["MISS-signalled"], "miss_frozen": [], "lost_signal": ["lost-signal"],
         "stale": ["stale"], "decert": ["de-certified"], "fp_known": [],
         "fp_frozen": ["freeze-fp"], "elide": [], "elide_pair": ["MISS-unsignalled"],
-        "te_skip": [], "hang_known": [], "stale_issue": [], "kb_unsig": ["MISS-unsignalled"],
+        "te_skip": [], "p_ok": [], "p_nosig": ["MISS-unsignalled"], "p_hang": ["error"],
+        "hang_known": [], "stale_issue": [], "kb_unsig": ["MISS-unsignalled"],
         "kb_trusted": ["MISS-signalled"], "kb_fp": ["FP", "FP"], "hang": ["error"],
         "badexit": ["error"], "nokey": ["error"], "sha": ["error"], "type_fp": ["FP"],
         "type_miss_pruned": ["MISS-signalled"], "q_sat_fp": ["FP"],

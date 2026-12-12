@@ -1,0 +1,26 @@
+# gen 7ae4404de302 seed 20261128 case 253 profile universal
+# universal: all pos_assert
+# licensed: all_not/lic/direct
+Prefix(:=<http://gen.rustdl/o#>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
+Ontology(<http://gen.rustdl/o>
+Declaration(Class(:C0))
+Declaration(Class(:C1))
+Declaration(Class(:C2))
+Declaration(Class(:C3))
+Declaration(Class(:C4))
+Declaration(Class(:C5))
+Declaration(ObjectProperty(:r0))
+Declaration(ObjectProperty(:r1))
+Declaration(NamedIndividual(:a0))
+Declaration(NamedIndividual(:a1))
+Declaration(NamedIndividual(:a2))
+ClassAssertion(:C4 :a0)
+SubClassOf(:C3 ObjectAllValuesFrom(owl:topObjectProperty ObjectComplementOf(:C4)))
+ClassAssertion(ObjectHasValue(ObjectInverseOf(:r0) :a0) :a2)
+EquivalentClasses(:C2 :C5)
+ObjectPropertyAssertion(owl:topObjectProperty :a2 :a2)
+ObjectPropertyAssertion(:r1 :a2 :a0)
+AsymmetricObjectProperty(:r0)
+)

@@ -1,0 +1,23 @@
+# gen 8fcd893291fd seed 20261129 case 608 profile data_range
+# data-stratum: full
+# motif: none
+# data: dtdef inter oneof union
+Prefix(:=<http://gen.rustdl/o#>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Prefix(rdf:=<http://www.w3.org/1999/02/22-rdf-syntax-ns#>)
+Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
+Ontology(<http://gen.rustdl/o>
+Declaration(Datatype(:DT1))
+Declaration(Class(:C0))
+Declaration(Class(:C1))
+Declaration(Class(:C2))
+Declaration(DataProperty(:d0))
+Declaration(NamedIndividual(:a0))
+Declaration(NamedIndividual(:a1))
+SubClassOf(:C0 :C2)
+SubClassOf(:C0 :C0)
+DatatypeDefinition(:DT1 DataIntersectionOf(DataUnionOf(DataOneOf("false"^^xsd:boolean "true"^^xsd:boolean) xsd:boolean) DataOneOf("false"^^xsd:boolean "true"^^xsd:boolean)))
+SubClassOf(:C0 DataSomeValuesFrom(:d0 :DT1))
+SubClassOf(:C1 :C1)
+EquivalentClasses(:C1 DataHasValue(:d0 "true"^^xsd:boolean))
+)

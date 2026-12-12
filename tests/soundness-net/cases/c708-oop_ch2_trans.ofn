@@ -1,0 +1,17 @@
+Prefix(:=<http://ex/#>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Ontology(<http://ex/ch2>
+Declaration(Class(:Q)) Declaration(Class(:P)) Declaration(Class(:X)) Declaration(Class(:W)) Declaration(Class(:G2)) Declaration(Class(:Bad)) Declaration(Class(:Mark))
+Declaration(ObjectProperty(:r)) Declaration(ObjectProperty(:t))
+SubObjectPropertyOf(:r :t) TransitiveObjectProperty(:t)
+SubClassOf(:Q ObjectSomeValuesFrom(:r :P))
+SubClassOf(:P ObjectSomeValuesFrom(:r :X))
+SubClassOf(:X ObjectSomeValuesFrom(:r :W))
+SubClassOf(:X ObjectSomeValuesFrom(:r :G2))
+SubClassOf(:W ObjectAllValuesFrom(ObjectInverseOf(:r) ObjectAllValuesFrom(ObjectInverseOf(:t) :Bad)))
+
+SubClassOf(:G2 ObjectSomeValuesFrom(:r :P))
+DisjointClasses(:G2 :Bad)
+Declaration(NamedIndividual(:abx)) ClassAssertion(:Q :abx)
+FunctionalObjectProperty(:tt)
+)

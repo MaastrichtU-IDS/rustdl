@@ -1,0 +1,20 @@
+# gen 8fcd893291fd seed 20261129 case 799 profile data_range
+# data-stratum: full
+# motif: none
+# data: card compl facet inter oneof pos_assert union
+Prefix(:=<http://gen.rustdl/o#>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Prefix(rdf:=<http://www.w3.org/1999/02/22-rdf-syntax-ns#>)
+Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
+Ontology(<http://gen.rustdl/o>
+Declaration(Class(:C0))
+Declaration(Class(:C1))
+Declaration(Class(:C2))
+Declaration(ObjectProperty(:r0))
+Declaration(DataProperty(:d0))
+Declaration(NamedIndividual(:a0))
+SubClassOf(:C1 DataHasValue(:d0 "1.0"^^xsd:double))
+DataPropertyAssertion(:d0 :a0 "2.5"^^xsd:double)
+SubClassOf(:C1 ObjectUnionOf(:C1 DataSomeValuesFrom(:d0 DataIntersectionOf(DatatypeRestriction(xsd:double xsd:maxInclusive "2.0"^^xsd:double) DataComplementOf(DataIntersectionOf(DataComplementOf(DataComplementOf(xsd:double)) DataUnionOf(DataComplementOf(DataOneOf("1.5"^^xsd:double)) xsd:double)))))))
+SubClassOf(ObjectUnionOf(:C1 DataMaxCardinality(2 :d0 DatatypeRestriction(xsd:double xsd:maxInclusive "2.0"^^xsd:double))) :C2)
+)

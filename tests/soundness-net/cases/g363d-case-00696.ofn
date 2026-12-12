@@ -1,0 +1,28 @@
+# gen 8fcd893291fd seed 20261129 case 696 profile data_range
+# data-stratum: el
+# motif: none
+# data: domain oneof range
+Prefix(:=<http://gen.rustdl/o#>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Prefix(rdf:=<http://www.w3.org/1999/02/22-rdf-syntax-ns#>)
+Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
+Ontology(<http://gen.rustdl/o>
+Declaration(Class(:C0))
+Declaration(Class(:C1))
+Declaration(Class(:C2))
+Declaration(Class(:C3))
+Declaration(Class(:C4))
+Declaration(Class(:C5))
+Declaration(Class(:C6))
+Declaration(DataProperty(:d0))
+Declaration(DataProperty(:d1))
+SubClassOf(:C0 :C0)
+DataPropertyRange(:d1 xsd:string)
+SubClassOf(:C1 :C2)
+SubClassOf(:C0 :C3)
+DataPropertyRange(:d1 DataOneOf("c"^^xsd:string))
+DataPropertyDomain(:d0 :C2)
+SubClassOf(:C2 :C5)
+SubClassOf(ObjectIntersectionOf(:C1 DataSomeValuesFrom(:d0 xsd:boolean)) :C4)
+SubClassOf(:C6 DataHasValue(:d0 "true"^^xsd:boolean))
+)

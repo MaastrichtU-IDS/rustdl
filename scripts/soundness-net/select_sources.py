@@ -98,6 +98,7 @@ def main():
                         "surfaces": ["classify", "consistent"],
                         "origin": str(f.relative_to(repo))})
     out += [dict(r, tier="R") for r in cfg.get("real", [])]
+    out += [dict(r, tier="P") for r in cfg.get("profile", [])]
     Path(a.out).write_text(json.dumps(out, indent=1) + "\n")
     tiers = defaultdict(int)
     for s in out:

@@ -1,0 +1,27 @@
+# gen 8fcd893291fd seed 20261129 case 284 profile data_range
+# data-stratum: el
+# motif: ex_in/ent
+# data: big dt facet oneof range
+Prefix(:=<http://gen.rustdl/o#>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Prefix(rdf:=<http://www.w3.org/1999/02/22-rdf-syntax-ns#>)
+Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
+Ontology(<http://gen.rustdl/o>
+Declaration(Class(:C0))
+Declaration(Class(:C1))
+Declaration(Class(:C2))
+Declaration(Class(:C3))
+Declaration(Class(:P))
+Declaration(Class(:Q))
+Declaration(DataProperty(:d0))
+Declaration(DataProperty(:d1))
+Declaration(DataProperty(:d2))
+Declaration(DataProperty(:m))
+SubClassOf(:P DataSomeValuesFrom(:m DatatypeRestriction(xsd:decimal xsd:minExclusive "-1.5"^^xsd:decimal xsd:maxExclusive "1.0"^^xsd:decimal)))
+SubClassOf(DataSomeValuesFrom(:m DatatypeRestriction(xsd:decimal xsd:minInclusive "-1.5"^^xsd:decimal xsd:maxInclusive "1.0"^^xsd:decimal)) :Q)
+SubClassOf(ObjectIntersectionOf(:Q DataSomeValuesFrom(:d2 DataOneOf("100000000000000000000.0"^^xsd:decimal))) :C2)
+SubClassOf(:C0 :C2)
+DataPropertyRange(:d0 DataOneOf("2021-01-01T00:00:00"^^xsd:dateTime))
+SubClassOf(DataHasValue(:d2 "-2"^^xsd:integer) :P)
+SubClassOf(:P :C2)
+)

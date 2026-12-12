@@ -14,6 +14,8 @@ and it reads a source list, `sources.json`, of entries:
     {"tier": "C", ...}             a canary: as G, peers agree (`"inplace": true` keeps the file
                                    where it is in the repo instead of copying it)
     {"tier": "A", ..., "proof": "<where the hand proof is>"}
+    {"tier": "P", "id": "...", "file": "<.ofn>", "expect": {surface: {field: value}}}
+                                   outside OWL 2 DL, so no oracle: rustdl must finish and say so
     {"tier": "R", "id": "r-pizza", "src": "real/pizza.owl", "raw": "<fetched file>",
      "ofn": "<ROBOT conversion the peers read>", "cache": "...", "surfaces": [...]}
 
@@ -145,6 +147,14 @@ def pick_queries(rng, ans, classes, n_sat=1, n_sub=1):
 
 def row_for(src, dest_cases, rng):
     tier = src["tier"]
+    if tier == "P":
+        dest = dest_cases / f"{src['id']}.ofn"
+        shutil.copyfile(src["file"], dest)
+        return {"id": src["id"], "tier": "P", "src": str(dest.relative_to(REPO)),
+                "sha256": sha_file(dest), "provenance": src["why"], "classes": [],
+                "oracle": None, "excluded": [], "types": None,
+                "surfaces": sorted(src["expect"]), "expect": src["expect"],
+                "origin": src.get("origin", src["file"]), "queries": []}
     if tier in ("G", "C", "A"):
         f = Path(src["file"])
         text = f.read_text()

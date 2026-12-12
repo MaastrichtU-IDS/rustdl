@@ -1076,6 +1076,30 @@ fn wedge_block_verify_ms_default_is_pinned() {
     assert_eq!(with("soon"), 2_000, "unparsable falls back to the default");
 }
 
+/// #712: `RUSTDL_UNENCODED_CHAIN_STRICT_MS`, the strict run's budget in a main-tableau query
+/// with unencoded role chains. Unset is 2,000 ms: the answer is main's wherever the strict
+/// run decides within it, and `ro`'s queries (which it never decides) cost about this plus
+/// 0.3 s. `0` skips the strict run (the rerun's rule only); garbage falls back.
+#[test]
+fn unencoded_chain_strict_ms_default_is_pinned() {
+    let _lock = ENV_MUTEX
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let key = "RUSTDL_UNENCODED_CHAIN_STRICT_MS";
+    let _restore = EnvGuard::unset(key);
+    assert_eq!(owl_dl_reasoner::UNENCODED_CHAIN_STRICT_DEFAULT_MS, 2_000);
+    assert_eq!(owl_dl_reasoner::unencoded_chain_strict_ms(), 2_000, "unset");
+    #[allow(unsafe_code)]
+    let with = |v: &str| {
+        // SAFETY: ENV_MUTEX is held; `_restore` puts the prior value back.
+        unsafe { std::env::set_var(key, v) };
+        owl_dl_reasoner::unencoded_chain_strict_ms()
+    };
+    assert_eq!(with("0"), 0, "`0` skips the strict run");
+    assert_eq!(with("500"), 500);
+    assert_eq!(with("soon"), 2_000, "unparsable falls back to the default");
+}
+
 /// #699: `RUSTDL_MAX_NESTING`, the deepest class expression conversion accepts. Unset is
 /// 30,000: main's CLI (after #706, 8 MiB stack) answered up to 30,000 levels and overflowed at
 /// 32,000 on a mixed `¬∀¬`/`⊔`/`⊓` chain and at 34,000 on an `∃` chain, so a lower default

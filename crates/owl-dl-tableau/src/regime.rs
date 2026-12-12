@@ -189,6 +189,16 @@ pub(crate) struct ContextRegime {
     pub(crate) edge_eq: bool,
     /// #671 PR 4: whether the context reads the encoding.
     pub(crate) encoding: ContextEncoding,
+    /// #712: by role id, the role chains' `sup` roles, which the chain rule materialises
+    /// on tree edges. Set only where the parent-edge comparison runs (`edge_eq`) with
+    /// chains in an unencoded context and the context's builder allowed the filter;
+    /// `TableauContext::edges_block` compares these roles one-sidedly there.
+    pub(crate) chain_sup: Option<Vec<bool>>,
+    /// #712: role chains (or transitive roles) the context does not read through the
+    /// #671 encoding: a fallback, `RUSTDL_NONSIMPLE_ENCODE=0`, or a late unencoded reader.
+    /// Pair blocking is not proven to give a model there (`late1`, `cap_lp3`), so every
+    /// block in such a context is noted (`TableauContext::note_block`).
+    pub(crate) unencoded_chains: bool,
     rel: std::cell::RefCell<HashMap<Role, Arc<Vec<ConceptId>>>>,
 }
 
@@ -209,9 +219,33 @@ impl ContextRegime {
         }
         let encoded = ns.is_some() && !late_unencoded;
         let lifted = encoded && ns.is_some_and(NonSimpleRoles::lift_gate);
+        let edge_eq = on && inverse_reading;
+        // #712: the one-sided `sup` comparison of `edges_block`, in unencoded contexts with
+        // chains only. `!encoded` is defensive; no test pins it: an encoded context puts
+        // no chain edge on a tree edge, so the comparison finds no `sup` role to weigh
+        // there (a sabotage that drops the condition changes no test outcome). Off unless
+        // the context's builder allowed it (`chain_edge_filter`, off on out-of-profile
+        // input).
+        let unencoded_chains = !encoded && !ctx.chains().is_empty();
+        let chain_sup =
+            (edge_eq && !encoded && ctx.chain_edge_filter() && !ctx.chains().is_empty()).then(
+                || {
+                    let mut sup = Vec::new();
+                    for &(_, _, s) in ctx.chains() {
+                        let i = s.role_id().index() as usize;
+                        if sup.len() <= i {
+                            sup.resize(i + 1, false);
+                        }
+                        sup[i] = true;
+                    }
+                    sup
+                },
+            );
         Self {
             regime: on && (!profile.chains() || lifted) && inverse_reading,
-            edge_eq: on && inverse_reading,
+            edge_eq,
+            chain_sup,
+            unencoded_chains,
             encoding: if encoded {
                 ContextEncoding::Encoded
             } else if late_unencoded {

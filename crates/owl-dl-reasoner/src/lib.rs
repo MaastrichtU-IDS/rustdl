@@ -12978,6 +12978,10 @@ pub(crate) struct PreparedOntology {
 pub(crate) struct BlockingProfileCell {
     profile: std::sync::OnceLock<std::sync::Arc<owl_dl_tableau::BlockingProfile>>,
     nonsimple: Option<NonSimpleTableau>,
+    /// #712: the input restricts a non-simple role outside OWL 2 DL
+    /// (`InternalOntology::nonsimple_out_of_profile > 0`), so a merge can give an edge a
+    /// chain-`sup` role and the tableau's chain-`sup` edge filter is turned off.
+    out_of_profile: bool,
 }
 
 /// #671 PR 4: the tableau reads the encoding.
@@ -12991,10 +12995,11 @@ pub(crate) struct NonSimpleTableau {
 }
 
 impl BlockingProfileCell {
-    fn with_nonsimple(nonsimple: Option<NonSimpleTableau>) -> Self {
+    fn with_nonsimple(nonsimple: Option<NonSimpleTableau>, out_of_profile: bool) -> Self {
         Self {
             profile: std::sync::OnceLock::new(),
             nonsimple,
+            out_of_profile,
         }
     }
 
@@ -13821,6 +13826,9 @@ impl PreparedOntology {
         if expired() {
             return Ok(None);
         }
+        // #712: the chain-`sup` edge filter is exact only in profile (see
+        // `TableauContext::set_chain_edge_filter`). Read before `internal` is replaced.
+        let out_of_profile = internal.nonsimple_out_of_profile > 0;
         // #671 PR 4: the tableau reads the same encoded copy as the wedges.
         let num_roles = internal.vocabulary.num_roles();
         let nonsimple = match tableau_encoding(wedge_in, &axioms, num_roles) {
@@ -13895,7 +13903,7 @@ impl PreparedOntology {
             query_cd_unverified: std::sync::atomic::AtomicBool::new(false),
             block_verify: std::sync::OnceLock::new(),
             tableau_id: TableauIdBudget::default(),
-            blocking_profile: BlockingProfileCell::with_nonsimple(nonsimple),
+            blocking_profile: BlockingProfileCell::with_nonsimple(nonsimple, out_of_profile),
         };
         prepared.report_blocking_regime();
         Ok(Some(prepared))
@@ -13936,6 +13944,7 @@ impl PreparedOntology {
             if let Some(ns) = self.blocking_profile.nonsimple() {
                 ctx.set_nonsimple(ns.roles.clone());
             }
+            ctx.set_chain_edge_filter(!self.blocking_profile.out_of_profile);
             for &(r, s) in &self.inverse_pairs {
                 ctx.declare_inverse_pair(r, s);
             }
@@ -16042,6 +16051,8 @@ where
             ctx.mark_unencoded_reader();
         }
     }
+    // #712: likewise before the regime is built.
+    ctx.set_chain_edge_filter(!blocking_profile.out_of_profile);
     // #664 v5: the blocking regime. The profile is built once per prepared ontology
     // over its pool; the context adds what this query interned. In the regime the
     // query uses anywhere blocking on every path (`RUSTDL_REGIME_ANYWHERE_BLOCKING`),

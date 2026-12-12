@@ -219,17 +219,20 @@ impl ContextRegime {
         // on a tree edge, and the encoding applies only in profile, where no merge adds a
         // chain-`sup` role, so the filter would find nothing to leave out there (a
         // sabotage that drops the condition changes no test outcome).
-        let chain_sup = (edge_eq && !encoded && !ctx.chains().is_empty()).then(|| {
-            let mut sup = Vec::new();
-            for &(_, _, s) in ctx.chains() {
-                let i = s.role_id().index() as usize;
-                if sup.len() <= i {
-                    sup.resize(i + 1, false);
-                }
-                sup[i] = true;
-            }
-            sup
-        });
+        let chain_sup =
+            (edge_eq && !encoded && ctx.chain_edge_filter() && !ctx.chains().is_empty()).then(
+                || {
+                    let mut sup = Vec::new();
+                    for &(_, _, s) in ctx.chains() {
+                        let i = s.role_id().index() as usize;
+                        if sup.len() <= i {
+                            sup.resize(i + 1, false);
+                        }
+                        sup[i] = true;
+                    }
+                    sup
+                },
+            );
         Self {
             regime: on && (!profile.chains() || lifted) && inverse_reading,
             edge_eq,

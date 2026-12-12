@@ -579,27 +579,23 @@ fn ml2t_stays_unsat_with_the_encoding_off() {
     }
 }
 
-/// #712, the known limitation: a merge that gives an edge a chain-`sup` role. Under
-/// OWL 2 DL a merge comes from `≤`, `Functional` or `InverseFunctional` on a simple role,
-/// whose sub-roles are simple, so it cannot add a chain `sup`. `ml2t_sup` breaks that
-/// restriction (`S` transitive under `≤1 S2`; `HermiT` refuses it). There the filtered
-/// comparison can block where the full one did not, and a `sat` must come flagged twice:
-/// by `unencoded_chain_block_sats` and by #692's `nonsimple_out_of_profile` (main read
-/// `Q` unsat, which `ml2t ⊆ ml2t_sup` makes right).
+/// #712: a merge that gives an edge a chain-`sup` role, which the filtered comparison would
+/// not see. Under OWL 2 DL no merge can: it comes from `≤`, `Functional` or
+/// `InverseFunctional` on a simple role, whose sub-roles are simple. `ml2t_sup` breaks that
+/// restriction (`S` transitive under `≤1 S2`; `HermiT` refuses it, #692 reports 2 axioms),
+/// so the filter is off on such input and `Q` reads unsat as on main, which `ml2t ⊆
+/// ml2t_sup` makes right. With the filter on there it read sat, flagged.
 #[test]
-fn a_merge_onto_a_chain_role_never_reads_an_unflagged_sat() {
-    for (name, env) in [
-        ("ml2t_sup", &[][..]),
-        ("ml2t_sup", &[("RUSTDL_NONSIMPLE_ENCODE", "0")][..]),
-    ] {
-        let (v, _) = sat_expr_json(name, "http://ex/#Q", env, 60);
-        assert!(
-            v["satisfiable"] == false || v["unencoded_chain_block_sats"].as_u64().unwrap() >= 1,
-            "{name} {env:?}: {v}"
-        );
-        let (code, out, err) = run_bounded(&["classify", "--json", &fixture(name)], env, 60);
-        assert_eq!(code, Some(0), "{err}");
-        let c: serde_json::Value = serde_json::from_str(&out).unwrap();
-        assert_eq!(c["nonsimple_out_of_profile"], 2, "{name}: {c}");
+fn out_of_profile_input_keeps_the_full_edge_comparison() {
+    for (name, unsat) in [("ml2t_sup", true), ("ml2t_sup_ctl", false)] {
+        for env in [&[][..], &[("RUSTDL_NONSIMPLE_ENCODE", "0")][..]] {
+            let (v, _) = sat_expr_json(name, "http://ex/#Q", env, 60);
+            assert_eq!(v["satisfiable"], !unsat, "{name} {env:?}: {v}");
+            assert_eq!(v["unencoded_chain_block_sats"], 0, "{name} {env:?}: {v}");
+        }
     }
+    let (code, out, err) = run_bounded(&["classify", "--json", &fixture("ml2t_sup")], &[], 60);
+    assert_eq!(code, Some(0), "{err}");
+    let c: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(c["nonsimple_out_of_profile"], 2, "{c}");
 }

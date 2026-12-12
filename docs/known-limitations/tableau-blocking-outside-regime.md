@@ -65,14 +65,15 @@ In those unencoded contexts the edge-role-set equality is taken without the role
 roles (#712). The chain rule puts them on an expanded node's parent edge (`ro`: a fresh node's
 edge `{r363}`, every blocker's `{r99, r363, r365, r99⁻, r365⁻}`), so full equality never blocked
 a fresh node and `ro`'s per-query `sat` ran to its deadline. Simple roles are still compared, so
-`ml2t` stays `unsat` with the encoding off. A merge that gives an edge a chain-`sup` role is not
-seen; under OWL 2 DL none can (a merge needs a `≤` or a functional role, which must be simple, and
-so are its sub-roles), and outside it #692's `nonsimple_out_of_profile` reports the axiom
-(`ml2t_sup`). A `Sat` that rested on such a filtered block is counted in
+`ml2t` stays `unsat` with the encoding off. A merge that gives an edge a chain-`sup` role would
+not be seen; under OWL 2 DL none can (a merge needs a `≤` or a functional role, which must be
+simple, and so are its sub-roles). On input that breaks that restriction (#692's
+`nonsimple_out_of_profile` > 0, `ml2t_sup`) the filter is off and the full comparison runs, as
+before #712, hang included. A `Sat` that rested on such a filtered block is counted in
 `unencoded_chain_block_sats` (JSON of `classify`, `consistent`, `realize`, `sat-expr`,
 `subclass-expr`; a stderr note on every command), and `consistent` keeps
 `relies_on_trusted_consistency` on it. Pinned in `crates/owl-dl-cli/tests/tableau_parent_eq_cli.rs`
-(`uc1`, `uc1a`, `ml2t`, `ml2t_sup`).
+(`uc1`, `uc1a`, `ml2t`, and `ml2t_sup` for the out-of-profile gate).
 
 `classify` still misses some of these unsat classes at the defaults (#661): its unsat probe
 trusts the wedge's label model, and the wedge's own pair blocking has the same defect. On the

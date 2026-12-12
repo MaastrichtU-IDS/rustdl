@@ -4,7 +4,7 @@ Ontology(<http://ex/ml2>
 # #712: ml2t (ml2_ctl for the _ctl) with the merged role S made transitive. Outside OWL 2 DL:
 # S is non-simple and sits under the qualifying ≤1 S2 and ≤1 T⁻ (#692 reports 2 such
 # axioms). The merge gives the blocker's parent edge the chain-`sup` role S, which the
-# unencoded comparison leaves out, so a `sat` here must come flagged.
+# unencoded comparison would leave out, so the filter is off on out-of-profile input.
 Declaration(Class(:Q)) Declaration(Class(:P)) Declaration(Class(:C)) Declaration(Class(:K)) Declaration(Class(:M))
 Declaration(ObjectProperty(:R))
 Declaration(ObjectProperty(:tt))

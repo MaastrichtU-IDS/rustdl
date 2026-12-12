@@ -1,0 +1,23 @@
+Prefix(:=<http://ex/#>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Ontology(<http://ex/lp2>
+# #712 (Fable's re-review of #714, G1): the blocker's extra chain-`sup` role s (from the
+# parent's q-loop, `a⁻∘a ⊑ q`, `q∘r ⊑ s`) witnesses its `∃s⁻.K` through the parent. The
+# blocked node's copy has no s edge, so it needs a fresh K, and `r∘s⁻ ⊑ u` with
+# `K ⊑ ∀u⁻.E`, `E ⊑ ∀b⁻.F`, `X ⊓ F ⊑ ⊥` closes it. HermiT: Q, P and X unsat. The one-sided
+# comparison without a guard read Q sat; main and the strict run read unsat.
+Declaration(Class(:Q)) Declaration(Class(:P)) Declaration(Class(:X)) Declaration(Class(:K)) Declaration(Class(:E)) Declaration(Class(:F))
+Declaration(ObjectProperty(:a)) Declaration(ObjectProperty(:b)) Declaration(ObjectProperty(:r))
+Declaration(ObjectProperty(:q)) Declaration(ObjectProperty(:s)) Declaration(ObjectProperty(:u))
+SubObjectPropertyOf(ObjectPropertyChain(ObjectInverseOf(:a) :a) :q)
+SubObjectPropertyOf(ObjectPropertyChain(:q :r) :s)
+SubObjectPropertyOf(ObjectPropertyChain(:r ObjectInverseOf(:s)) :u)
+SubClassOf(:Q ObjectSomeValuesFrom(:a :P))
+SubClassOf(:P :K)
+SubClassOf(:P ObjectSomeValuesFrom(:r :X))
+SubClassOf(:X ObjectSomeValuesFrom(:b :P))
+SubClassOf(:X ObjectSomeValuesFrom(ObjectInverseOf(:s) :K))
+SubClassOf(:K ObjectAllValuesFrom(ObjectInverseOf(:u) :E))
+SubClassOf(:E ObjectAllValuesFrom(ObjectInverseOf(:b) :F))
+DisjointClasses(:X :F)
+)

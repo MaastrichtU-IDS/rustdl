@@ -522,48 +522,62 @@ fn sat_expr_json(
     (serde_json::from_str(&out).unwrap(), err)
 }
 
+/// A CLI command's JSON, bounded; exit 0 required.
+fn cli_json(args: &[&str], env: &[(&str, &str)], secs: u64) -> serde_json::Value {
+    let (code, out, err) = run_bounded(args, env, secs);
+    assert_eq!(code, Some(0), "{args:?} {env:?}: {err}");
+    serde_json::from_str(&out).unwrap_or_else(|e| panic!("{args:?} {env:?}: {e}: {out}"))
+}
+
+const OFF: (&str, &str) = ("RUSTDL_NONSIMPLE_ENCODE", "0");
+/// Skip the strict run: the rerun's rule only (`RUSTDL_UNENCODED_CHAIN_STRICT_MS=0`).
+const RERUN: (&str, &str) = ("RUSTDL_UNENCODED_CHAIN_STRICT_MS", "0");
+const NOTE: &str = "rested on a pair block in a context whose role chains";
+
 /// #712: with role chains and no #671 encoding (`ro`'s state-cap fallback, here
 /// `RUSTDL_NONSIMPLE_ENCODE=0`) the chain rule puts the chains' `sup` roles on expanded
 /// nodes' parent edges, so equal parent-edge role sets never blocked a fresh node and
-/// `uc1` ran to its deadline (main: `ro`'s `sat-expr` timed out). The comparison is now
-/// one-sided on those roles there: the blocker's edge may carry more. The `Sat` rests on
-/// such a block, so it is counted and noted. At the defaults the encoding applies and
-/// nothing is counted.
+/// `uc1` ran to its deadline (main: `ro`'s `sat-expr` timed out). Now the strict run (main's
+/// rule) gives up after `RUSTDL_UNENCODED_CHAIN_STRICT_MS` and the rerun's one-sided
+/// comparison blocks. The `Sat` rests on a block in an unencoded chain context, so it is
+/// counted and noted. At the defaults the encoding applies and nothing is counted.
 #[test]
 fn an_unencoded_chain_context_blocks_and_is_flagged() {
-    let off = [("RUSTDL_NONSIMPLE_ENCODE", "0")];
-    let (v, err) = sat_expr_json("uc1", "http://t/A", &off, 60);
+    let (v, err) = sat_expr_json("uc1", "http://t/A", &[OFF], 60);
     assert_eq!(v["satisfiable"], true, "{v}");
     assert!(
         v["unencoded_chain_block_sats"].as_u64().unwrap() >= 1,
         "{v}"
     );
-    assert!(
-        err.contains("role-chain roles the blocked node's edge lacks"),
-        "{err}"
-    );
+    assert!(err.contains(NOTE), "{err}");
     let (v, err) = sat_expr_json("uc1", "http://t/A", &[], 60);
     assert_eq!(v["satisfiable"], true, "{v}");
     assert_eq!(v["unencoded_chain_block_sats"], 0, "{v}");
-    assert!(
-        !err.contains("role-chain roles the blocked node's edge lacks"),
-        "{err}"
-    );
+    assert!(!err.contains(NOTE), "{err}");
+}
+
+/// #712: strict first. The rerun happens only when the strict run gives up (`uc1`); where
+/// the strict run decides, its answer is main's and there is no rerun (`lp2`, unsat).
+#[test]
+fn the_strict_run_comes_first_and_decides_where_it_can() {
+    let trace = ("RUSTDL_TRACE", "1");
+    let gave_up = "strict run gave up";
+    let (v, err) = sat_expr_json("uc1", "http://t/A", &[OFF, trace], 60);
+    assert_eq!(v["satisfiable"], true, "{v}");
+    assert!(err.contains(gave_up), "{err}");
+    let (v, err) = sat_expr_json("lp2", "http://ex/#Q", &[OFF, trace], 60);
+    assert_eq!(v["satisfiable"], false, "{v}");
+    assert!(!err.contains(gave_up), "{err}");
 }
 
 /// #712: `consistent` on `uc1` plus `A(a)`, decided by the main tableau (the consistency
-/// wedge off): the model rests on a block that holds only through the one-sided chain-`sup`
-/// comparison, so `consistent: true` comes flagged `relies_on_trusted_consistency`.
+/// wedge off): the model rests on a block in an unencoded chain context, so
+/// `consistent: true` comes flagged `relies_on_trusted_consistency`.
 #[test]
 fn a_consistent_resting_on_an_unencoded_chain_block_is_flagged() {
     let path = fixture("uc1a");
-    let env = [
-        ("RUSTDL_NONSIMPLE_ENCODE", "0"),
-        ("RUSTDL_WEDGE_CONSISTENCY", "0"),
-    ];
-    let (code, out, err) = run_bounded(&["consistent", "--json", &path], &env, 60);
-    assert_eq!(code, Some(0), "{err}");
-    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let env = [OFF, ("RUSTDL_WEDGE_CONSISTENCY", "0")];
+    let v = cli_json(&["consistent", "--json", &path], &env, 60);
     assert_eq!(v["consistent"], true, "{v}");
     assert!(
         v["unencoded_chain_block_sats"].as_u64().unwrap() >= 1,
@@ -572,33 +586,38 @@ fn a_consistent_resting_on_an_unencoded_chain_block_is_flagged() {
     assert_eq!(v["relies_on_trusted_consistency"], true, "{v}");
 }
 
-/// #712: the one-sided chain-`sup` comparison keeps the simple roles equal. `ml2t`'s
-/// merge gives the blocker's edge a second, simple role, so with the encoding off
-/// (`ml2t` is then outside the regime) `Q` stays unsat (`HermiT`), as at the defaults.
-/// Dropping `edge_eq` wherever chains are unencoded read it `sat`.
+/// #712: the rerun's comparison keeps the simple roles equal. `ml2t`'s merge gives the
+/// blocker's edge a second, simple role, so with the encoding off (`ml2t` is then outside
+/// the regime) `Q` stays unsat (`HermiT`), as at the defaults, in the strict run and in
+/// the rerun alone. Dropping `edge_eq` wherever chains are unencoded read it `sat`.
 #[test]
 fn ml2t_stays_unsat_with_the_encoding_off() {
-    let off = [("RUSTDL_NONSIMPLE_ENCODE", "0")];
-    for (name, sat) in [("ml2t", false), ("ml2t_ctl", true)] {
-        let (v, _) = sat_expr_json(name, "http://ex/#Q", &off, 60);
-        assert_eq!(v["satisfiable"], sat, "{name}: {v}");
-        assert_eq!(v["unencoded_chain_block_sats"], 0, "{name}: {v}");
+    for env in [&[OFF][..], &[OFF, RERUN][..]] {
+        for (name, sat) in [("ml2t", false), ("ml2t_ctl", true)] {
+            let (v, _) = sat_expr_json(name, "http://ex/#Q", env, 60);
+            assert_eq!(v["satisfiable"], sat, "{name} {env:?}: {v}");
+            if !sat {
+                assert_eq!(v["unencoded_chain_block_sats"], 0, "{name} {env:?}: {v}");
+            }
+        }
     }
 }
 
 /// #712: a merge that gives the blocker's edge a chain-`sup` role. Under OWL 2 DL no merge
 /// can: it comes from `≤`, `Functional` or `InverseFunctional` on a simple role, whose
 /// sub-roles are simple. `ml2t_sup` breaks that restriction (`S` transitive under
-/// `≤1 S2`; `HermiT` refuses it, #692 reports 2 axioms), so the filter is off on such input
-/// and `Q` reads unsat as on main, which `ml2t ⊆ ml2t_sup` makes right. With a (symmetric)
-/// filter on there it read sat, flagged.
+/// `≤1 S2`; `HermiT` refuses it, #692 reports 2 axioms), so no rerun and no filter on such
+/// input, and `Q` reads unsat as on main, which `ml2t ⊆ ml2t_sup` makes right. With a
+/// (symmetric) filter on there it read sat, flagged.
 #[test]
 fn out_of_profile_input_keeps_the_full_edge_comparison() {
     for (name, unsat) in [("ml2t_sup", true), ("ml2t_sup_ctl", false)] {
-        for env in [&[][..], &[("RUSTDL_NONSIMPLE_ENCODE", "0")][..]] {
+        for env in [&[][..], &[OFF][..], &[OFF, RERUN][..]] {
             let (v, _) = sat_expr_json(name, "http://ex/#Q", env, 60);
             assert_eq!(v["satisfiable"], !unsat, "{name} {env:?}: {v}");
-            assert_eq!(v["unencoded_chain_block_sats"], 0, "{name} {env:?}: {v}");
+            if unsat {
+                assert_eq!(v["unencoded_chain_block_sats"], 0, "{name} {env:?}: {v}");
+            }
         }
     }
     let (code, out, err) = run_bounded(&["classify", "--json", &fixture("ml2t_sup")], &[], 60);
@@ -607,33 +626,12 @@ fn out_of_profile_input_keeps_the_full_edge_comparison() {
     assert_eq!(c["nonsimple_out_of_profile"], 2, "{c}");
 }
 
-/// A CLI command's JSON, bounded; exit 0 required.
-fn cli_json(args: &[&str], env: &[(&str, &str)], secs: u64) -> serde_json::Value {
-    let (code, out, err) = run_bounded(args, env, secs);
-    assert_eq!(code, Some(0), "{args:?} {env:?}: {err}");
-    serde_json::from_str(&out).unwrap_or_else(|e| panic!("{args:?} {env:?}: {e}: {out}"))
-}
+/// A fixture, its environment and the classes to check.
+type Case<'a> = (&'a str, &'a [(&'a str, &'a str)], &'a [&'a str]);
 
-/// #712 (Fable's review of #714, `lp1`): a chain can put a `sup` role on the blocked node's
-/// parent edge from the parent's side. `a⁻∘a ⊑ q` gives the `P` node a `q`-loop, `q∘r ⊑ s`
-/// then puts `s` on the edge `(P, X)` beside `r`, and `s∘r ⊑ t` with `P ⊑ ∀t.C` needs `C` on
-/// the `Z` below `X`, disjoint from it. `HermiT`: `Q`, `P` and `X` unsat, and with `Q(i)` the
-/// KB is inconsistent. A symmetric filter compared the blocker's `{r}` with the blocked
-/// node's `{r, s}` as equal and read `Q` sat (flagged): an in-profile miss. The one-sided
-/// comparison refuses that block. `cap_lp1*` add 2,100 unused transitive roles, which push
-/// the #671 encoding over its state cap, so they are unencoded at the defaults (as `ro`).
-/// Pre-existing and not #712: `classify` at the defaults reports only `X` on `cap_lp1` (it
-/// trusts the wedge's `Sat`, #661) with `completeness_guaranteed: false`; under
-/// `RUSTDL_CLASSIFY_VERIFY_REFUTATIONS=1` it gives `HermiT`'s set.
-#[test]
-fn a_chain_role_on_the_blocked_edge_must_be_on_the_blockers_edge() {
-    let off: &[(&str, &str)] = &[("RUSTDL_NONSIMPLE_ENCODE", "0")];
-    let q = "<http://ex/#Q>";
-    for (name, env, classes) in [
-        ("lp1", off, &["Q", "P", "X"][..]),
-        ("lp1", &[][..], &["Q", "P", "X"][..]),
-        ("cap_lp1", &[][..], &["Q", "P", "X"][..]),
-    ] {
+/// Every `(fixture, env, class)` reads `HermiT`'s unsat, with nothing counted.
+fn assert_unsat(cases: &[Case<'_>]) {
+    for &(name, env, classes) in cases {
         for c in classes {
             let (v, _) = sat_expr_json(name, &format!("http://ex/#{c}"), env, 60);
             assert_eq!(v["satisfiable"], false, "{name} {c} {env:?}: {v}");
@@ -643,16 +641,67 @@ fn a_chain_role_on_the_blocked_edge_must_be_on_the_blockers_edge() {
             );
         }
     }
+}
+
+/// `consistent` (and `classify`'s `consistent`) read `false`, as `HermiT`.
+fn assert_inconsistent(name: &str, env: &[(&str, &str)]) {
+    let path = fixture(name);
+    for cmd in ["consistent", "classify"] {
+        let v = cli_json(&[cmd, "--json", &path], env, 60);
+        assert_eq!(v["consistent"], false, "{name} {cmd} {env:?}: {v}");
+    }
+}
+
+/// `HermiT`'s `sub ⊑ sup` (and `Q` satisfiable where `q`), on a control.
+fn assert_control(name: &str, env: &[(&str, &str)], q: bool, sub: &str, sup: &str) {
+    if q {
+        let (v, _) = sat_expr_json(name, "http://ex/#Q", env, 60);
+        assert_eq!(v["satisfiable"], true, "{name} {env:?}: {v}");
+    }
+    let path = fixture(name);
+    let (sub, sup) = (format!("<http://ex/#{sub}>"), format!("<http://ex/#{sup}>"));
+    let v = cli_json(&["subclass-expr", "--json", &path, &sub, &sup], env, 60);
+    assert_eq!(v["entailed"], true, "{name} {env:?}: {v}");
+}
+
+/// #712 (Fable's review of #714, `lp1`): a chain can put a `sup` role on the blocked node's
+/// parent edge from the parent's side. `a⁻∘a ⊑ q` gives the `P` node a `q`-loop, `q∘r ⊑ s`
+/// then puts `s` on the edge `(P, X)` beside `r`, and `s∘r ⊑ t` with `P ⊑ ∀t.C` needs `C` on
+/// the `Z` below `X`, disjoint from it. `HermiT`: `Q`, `P` and `X` unsat, and with `Q(i)` the
+/// KB is inconsistent. A symmetric filter compared the blocker's `{r}` with the blocked
+/// node's `{r, s}` as equal and read `Q` sat (flagged). The strict run decides it as main
+/// does, and the rerun's one-sided comparison (`RUSTDL_UNENCODED_CHAIN_STRICT_MS=0`) refuses
+/// that block too. `cap_lp1*` add 2,100 unused transitive roles, which push the #671
+/// encoding over its state cap, so they are unencoded at the defaults (as `ro`).
+/// Pre-existing and not #712: `classify` at the defaults reports only `X` on `cap_lp1` (it
+/// trusts the wedge's `Sat`, #661) with `completeness_guaranteed: false`; under
+/// `RUSTDL_CLASSIFY_VERIFY_REFUTATIONS=1` it gives `HermiT`'s set.
+#[test]
+fn a_chain_role_on_the_blocked_edge_must_be_on_the_blockers_edge() {
+    let pqx: &[&str] = &["Q", "P", "X"];
+    for rerun in [&[][..], &[RERUN][..]] {
+        let off: Vec<_> = [OFF].iter().chain(rerun).copied().collect();
+        assert_unsat(&[
+            ("lp1", &off, pqx),
+            ("lp1", rerun, pqx),
+            ("cap_lp1", rerun, pqx),
+        ]);
+        let path = fixture("cap_lp1");
+        let q = "<http://ex/#Q>";
+        let v = cli_json(
+            &["subclass-expr", "--json", &path, q, "<http://ex/#Z>"],
+            rerun,
+            60,
+        );
+        assert_eq!(v["entailed"], true, "{rerun:?}: {v}");
+        assert_inconsistent("cap_lp1a", rerun);
+        // Controls: no `a⁻∘a ⊑ q`, so no `s`/`t` edge. `HermiT`: nothing unsat, `X ⊑ M`.
+        assert_control("lp1_ctl", &off, true, "X", "M");
+        assert_control("cap_lp1_ctl", rerun, true, "X", "M");
+    }
     let path = fixture("cap_lp1");
-    let v = cli_json(
-        &["subclass-expr", "--json", &path, q, "<http://ex/#Z>"],
-        &[],
-        60,
-    );
-    assert_eq!(v["entailed"], true, "{v}");
-    assert_eq!(v["unencoded_chain_block_sats"], 0, "{v}");
-    let verify = [("RUSTDL_CLASSIFY_VERIFY_REFUTATIONS", "1")];
     // Unbounded per pair: a debug build can run past the default pair budget here.
+    let verify = [("RUSTDL_CLASSIFY_VERIFY_REFUTATIONS", "1")];
     let args = ["classify", "--json", "--pair-timeout-ms", "0", &path];
     let v = cli_json(&args, &verify, 120);
     assert_eq!(v["incomplete"], false, "{v}");
@@ -664,45 +713,74 @@ fn a_chain_role_on_the_blocked_edge_must_be_on_the_blockers_edge() {
         "{v}"
     );
     let v = cli_json(&["classify", "--json", &path], &[], 60);
-    assert_eq!(v["unencoded_chain_block_sats"], 0, "{v}");
     assert!(
         v["unsatisfiable"].as_array().unwrap().len() == 3 || v["completeness_guaranteed"] == false,
         "{v}"
     );
-    // `HermiT`: inconsistent. The symmetric filter read `true` here (flagged).
-    let path = fixture("cap_lp1a");
-    for cmd in ["consistent", "classify"] {
-        let v = cli_json(&[cmd, "--json", &path], &[], 60);
-        assert_eq!(v["consistent"], false, "{cmd}: {v}");
+}
+
+/// #712 (Fable's re-review of #714, G1 `lp2`, G2 `lp4`): the blocker's extra `sup` role
+/// lets the parent witness the blocker's own `∃`. In `lp2` the parent's `q`-loop puts `s`
+/// on the blocker's edge and its `∃s⁻.K` is met by the parent; the blocked copy has no `s`
+/// edge, needs a fresh `K`, and `r∘s⁻ ⊑ u` with `K ⊑ ∀u⁻.E`, `E ⊑ ∀b⁻.F` closes it. `lp4`
+/// is the same through a nominal (`X ⊑ ∃s.{o}`, `r∘s ⊑ u`). `HermiT`: `lp2`'s `Q`, `P`,
+/// `X` unsat, `cap_lp2a` and `lp4`/`cap_lp4` inconsistent. The one-sided comparison alone
+/// read them `sat`/`consistent` (flagged). The strict run gives main's answer; the rerun's
+/// guard (no `∃`/`≥` on the blocker that an extra `sup` role could serve) refuses the block
+/// when the rerun runs alone. Pre-existing and not #712: `lp2`'s `P` with the encoding off
+/// and `cap_lp4`'s `P` read `sat` on main too (counted now).
+#[test]
+fn the_blockers_own_exists_must_not_rest_on_an_extra_chain_role() {
+    let qx: &[&str] = &["Q", "X"];
+    // `cap_lp4`'s inconsistency is found by the consistency wedge at the defaults; with it
+    // off, the main tableau decides it.
+    let nowedge = ("RUSTDL_WEDGE_CONSISTENCY", "0");
+    for rerun in [&[][..], &[RERUN][..]] {
+        let off: Vec<_> = [OFF].iter().chain(rerun).copied().collect();
+        let nw: Vec<_> = [nowedge].iter().chain(rerun).copied().collect();
+        assert_unsat(&[
+            ("lp2", &off, qx),
+            ("lp2", rerun, qx),
+            ("cap_lp2", rerun, qx),
+        ]);
+        assert_inconsistent("cap_lp2a", rerun);
+        assert_inconsistent("lp4", &off);
+        assert_inconsistent("cap_lp4", rerun);
+        assert_inconsistent("cap_lp4", &nw);
+        let (v, _) = sat_expr_json("cap_lp4", "http://ex/#X", &nw, 60);
+        assert_eq!(v["satisfiable"], false, "cap_lp4 X {nw:?}: {v}");
+        // Controls: no `E ⊑ ∀b⁻.F`. `HermiT`: nothing unsat, `P ⊑ E`.
+        assert_control("lp2_ctl", &off, true, "P", "E");
+        assert_control("cap_lp2_ctl", rerun, true, "P", "E");
+        assert_control("lp4_ctl", &off, false, "P", "E");
+        let v = cli_json(&["consistent", "--json", &fixture("lp4_ctl")], &off, 60);
+        assert_eq!(v["consistent"], true, "lp4_ctl {off:?}: {v}");
     }
-    // Controls: no `a⁻∘a ⊑ q`, so no `s`/`t` edge. `HermiT`: nothing unsat, `X ⊑ M`.
-    for (name, env) in [
-        ("lp1_ctl", off),
-        ("lp1_ctl", &[][..]),
-        ("cap_lp1_ctl", &[][..]),
-    ] {
-        let (v, _) = sat_expr_json(name, "http://ex/#Q", env, 60);
-        assert_eq!(v["satisfiable"], true, "{name} {env:?}: {v}");
-        let path = fixture(name);
-        let args = [
-            "subclass-expr",
-            "--json",
-            &path,
-            "<http://ex/#X>",
-            "<http://ex/#M>",
-        ];
-        let v = cli_json(&args, env, 60);
-        assert_eq!(v["entailed"], true, "{name} {env:?}: {v}");
-    }
+}
+
+/// #712 (G3, pre-existing on main; a known limitation under #674): `cap_lp3` reaches past
+/// the parent pair with fully equal edges and no inverse (`a∘r ⊑ t`, `t∘r ⊑ t2` under
+/// `X ⊑ ∀t2.D`; the `late1` class), unencoded at the defaults by the state cap. `HermiT`:
+/// `Q` unsat; rustdl reads it `sat`, on main too. What #712 adds: the `Sat` rests on a
+/// block in an unencoded chain context, so it is counted and noted.
+#[test]
+fn any_block_in_an_unencoded_chain_context_is_counted() {
+    let (v, err) = sat_expr_json("cap_lp3", "http://ex/#Q", &[], 60);
+    assert_eq!(v["satisfiable"], true, "{v}");
+    assert!(
+        v["unencoded_chain_block_sats"].as_u64().unwrap() >= 1,
+        "{v}"
+    );
+    assert!(err.contains(NOTE), "{err}");
 }
 
 /// #712: the count is on every surface that can rest on such a block, not only `sat-expr`
 /// and `consistent`. With the encoding off: `uc1`'s `A ⊑ B` is not entailed (`A ⊑ B ⊔ C`),
-/// found on the filtered block (main ran to its deadline); `classify` and `realize` on
-/// `uc1a` decide the KB's consistency on the main tableau, and keep it flagged.
+/// found by the rerun (main ran to its deadline); `classify` and `realize` on `uc1a` decide
+/// the KB's consistency on the main tableau under a budget shorter than the strict run's,
+/// so they are checked with the rerun alone, and keep it flagged.
 #[test]
 fn every_surface_reports_the_unencoded_chain_block_count() {
-    let off = [("RUSTDL_NONSIMPLE_ENCODE", "0")];
     let (uc1, uc1a) = (fixture("uc1"), fixture("uc1a"));
     let v = cli_json(
         &[
@@ -712,7 +790,7 @@ fn every_surface_reports_the_unencoded_chain_block_count() {
             "<http://t/A>",
             "<http://t/B>",
         ],
-        &off,
+        &[OFF],
         60,
     );
     assert_eq!(v["entailed"], false, "{v}");
@@ -721,7 +799,7 @@ fn every_surface_reports_the_unencoded_chain_block_count() {
         "{v}"
     );
     for cmd in ["classify", "realize"] {
-        let v = cli_json(&[cmd, "--json", &uc1a], &off, 60);
+        let v = cli_json(&[cmd, "--json", &uc1a], &[OFF, RERUN], 60);
         assert!(
             v["unencoded_chain_block_sats"].as_u64().unwrap() >= 1,
             "{cmd}: {v}"

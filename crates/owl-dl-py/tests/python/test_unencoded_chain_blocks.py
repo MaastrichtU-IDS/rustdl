@@ -1,10 +1,10 @@
-"""#712: with role chains the #671 encoding does not cover, the main tableau's pair blocking
-compares parent edges without the chains' `sup` roles. A model that rests on such a block is
-counted in `unencoded_chain_block_sats()` (process-wide), and `is_consistent` warns that it
-relies on trusted consistency.
+"""#712: with role chains the #671 encoding does not cover, a main-tableau model that rests
+on any pair block is counted in `unencoded_chain_block_sats()` (process-wide), and
+`is_consistent` warns that it relies on trusted consistency.
 
-`uc1a` is satisfiable (an infinite hp-chain of A and B nodes is a model); without the filter
-the main tableau ran to its deadline on it.
+`uc1a` is satisfiable (an infinite hp-chain of A and B nodes is a model). The strict run
+(main's rule) gives up on it after `RUSTDL_UNENCODED_CHAIN_STRICT_MS`, and the rerun's
+one-sided chain-`sup` comparison blocks.
 """
 import warnings
 

@@ -1,0 +1,16 @@
+Prefix(:=<http://ex/#>)
+Ontology(<http://ex/lp4>
+# #712: lp4 without `E ⊑ ∀b⁻.F`. HermiT: consistent; O ⊑ P, P ⊑ E.
+Declaration(Class(:O)) Declaration(Class(:P)) Declaration(Class(:X)) Declaration(Class(:E)) Declaration(Class(:F))
+Declaration(ObjectProperty(:b)) Declaration(ObjectProperty(:r)) Declaration(ObjectProperty(:s)) Declaration(ObjectProperty(:u))
+Declaration(NamedIndividual(:o))
+TransitiveObjectProperty(:s)
+SubObjectPropertyOf(ObjectPropertyChain(:r :s) :u)
+ClassAssertion(:O :o)
+SubClassOf(:O :P)
+SubClassOf(:P ObjectSomeValuesFrom(:r :X))
+SubClassOf(:X ObjectHasValue(:s :o))
+SubClassOf(:X ObjectSomeValuesFrom(:b :P))
+SubClassOf(:O ObjectAllValuesFrom(ObjectInverseOf(:u) :E))
+DisjointClasses(:X :F)
+)

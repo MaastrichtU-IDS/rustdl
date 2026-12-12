@@ -190,7 +190,7 @@ pub fn search(ctx: &mut TableauContext<'_, '_, '_>, max_depth: usize) -> SearchV
                 !ctx.deadline_reached() || matches!(verdict, SearchVerdict::DepthLimit),
                 "a search whose deadline fired returned {verdict:?}"
             );
-            if matches!(verdict, SearchVerdict::Sat) && ctx.chain_filtered_block() {
+            if matches!(verdict, SearchVerdict::Sat) && ctx.unencoded_chain_block() {
                 crate::note_unencoded_chain_block_sat();
             }
             return verdict;

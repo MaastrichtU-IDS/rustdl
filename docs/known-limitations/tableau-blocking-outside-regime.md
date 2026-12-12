@@ -31,9 +31,13 @@ nominal is that neighbour's tree parent (the SHOIQ safe-neighbour condition; `nc
 wrong `sat` (`sat` blocks anywhere on main too). `ne2`'s and `nkm3`'s need a suspended node, and
 nothing is suspended outside the regime.
 
-No field reports it: the answer comes with `incomplete: false`, nothing dropped, and the
-per-pair surfaces say nothing. `classify` trusts the wedge's `Sat` on these shapes (#661), so
-it withholds `completeness_guaranteed` there, but `sat`, `subclass` and `explain` do not.
+Before #712 no field reported it: the answer came with `incomplete: false`, nothing dropped,
+and the per-pair surfaces said nothing. Since #712, a main-tableau `Sat` that rested on any
+pair block in a context whose role chains (a transitive role included) the encoding does not
+cover is counted in `unencoded_chain_block_sats`; the `par1` and `inv1` rows above, run with
+the encoding off, read `sat` with it at 1. In an encoded context nothing is counted (#674's
+residual). `classify` trusts the wedge's `Sat` on these shapes (#661), so it withholds
+`completeness_guaranteed` there.
 
 `RUSTDL_BLOCKING_REGIME_REPORT=1` prints `blocking-regime: chains=… inverse_reading=…
 regime=…` once per prepared ontology; `chains=true inverse_reading=true` marks an exposed
@@ -61,37 +65,47 @@ The historical gate still runs, with the same wrong `sat`, when:
   reader", e.g. `property_values` for a role with no probe family): that query runs unencoded
   and `RUSTDL_TRACE=1` prints `tableau: late unencoded reader, this query runs unencoded (#671)`.
 
-In those unencoded contexts the edge-role-set comparison is one-sided on the role chains' `sup`
-roles (#712). The chain rule puts them on an expanded node's parent edge (`ro`: a fresh node's
-edge `{r363}`, every blocker's `{r99, r363, r365, r99⁻, r365⁻}`), so full equality never blocked
-a fresh node and `ro`'s per-query `sat` ran to its deadline. Now simple roles must still be equal
-(so `ml2t` stays `unsat` with the encoding off), and every `sup` role on the blocked node's edge
-must also be on the blocker's; the blocker's edge may carry more.
+### Unencoded role chains (#712)
 
-A symmetric filter (leaving the `sup` roles out on both sides, the first version of #714) was
-wrong in profile (`lp1`, from Fable's review): a chain can put a `sup` role on the blocked node's
-edge from the parent's side. `a⁻∘a ⊑ q` gives the parent a `q`-loop, `q∘r ⊑ s` puts `s` on the
-blocked edge beside `r`, and `s∘r ⊑ t` under `∀t.C` then never fired below the blocked node, so
-`Q` read `sat` where `HermiT` says unsat (`cap_lp1`, unencoded at the defaults by a state cap:
-`consistent: true` where `HermiT` says inconsistent).
+In those unencoded contexts, with inverses read, edge-role-set equality alone never blocked a
+fresh node once chains were present: the chain rule puts the chains' `sup` roles on an expanded
+node's parent edge (`ro`: a fresh node's edge `{r363}`, every blocker's
+`{r99, r363, r365, r99⁻, r365⁻}`), and `ro`'s per-query `sat` ran to its deadline.
 
-What the one-sided rule gives: under equal parent labels, whatever the blocked node's edge feeds
-into a chain or a `∀` through its `sup` roles, the blocker's edge fed too. What is not proven: that
-every consequence of a chain reaching past the parent pair (the grandparent's edges, which pair
-blocking does not compare) is covered. That is why such a `Sat` is counted.
+**What runs now.** A main-tableau query in such a context runs main's rule first, unchanged,
+under `RUSTDL_UNENCODED_CHAIN_STRICT_MS` (default 2,000). If it decides, that is the answer.
+Only if it gives up (the budget, the node cap or the depth cap, with the caller's own deadline
+still open) does a fresh context rerun it with a relaxed comparison on the chains' `sup` roles
+(`TableauContext::edges_block`):
 
-A merge can also put a `sup` role on an edge. Under OWL 2 DL none can (a merge needs a `≤` or a
-functional role, which must be simple, and so are its sub-roles). On input that breaks that
-restriction (#692's `nonsimple_out_of_profile` > 0, `ml2t_sup`) the filter is off and the full
-comparison runs, as before #712, hang included.
+- simple roles must be equal (`ml2t` with the encoding off stays `unsat`);
+- every `sup` role on the blocked node's edge must also be on the blocker's (`lp1`: a chain can
+  put one there from the parent's side, `a⁻∘a ⊑ q`, `q∘r ⊑ s`);
+- the blocker must carry no `∃R.D` or `≥n R.D` that a `sup` role only its edge has could
+  serve, read from the blocker towards its parent (`lp2`, `lp4`: the parent witnesses it
+  through that edge, and the blocked node's copy has none).
 
-A `Sat` that rested on a block holding only through the one-sided comparison is counted in
-`unencoded_chain_block_sats` (JSON of `classify`, `consistent`, `realize`, `sat-expr`,
-`subclass-expr`; a stderr note on every command; the soundness net reads it as a signal), and
-`consistent` keeps `relies_on_trusted_consistency` on it. The count covers these blocks only: a
-`Sat` with the count at 0 is not thereby guaranteed (the `par1` and `inv1` rows below read `sat`
-with it at 0). Pinned in `crates/owl-dl-cli/tests/tableau_parent_eq_cli.rs` (`uc1`, `uc1a`,
-`ml2t`, `lp1`, `cap_lp1`, `cap_lp1a` and controls, and `ml2t_sup` for the out-of-profile gate).
+**What is guaranteed:** main's answer whenever the strict run decides within the budget;
+otherwise a counted `Sat`. The rerun's three conditions close the shapes found in Fable's
+reviews of #714 (each version before them was wrong on one) and are not a proof. On input
+outside OWL 2 DL (#692's `nonsimple_out_of_profile` > 0, `ml2t_sup`), where a merge can put a
+`sup` role on an edge, there is no rerun: main's rule only, hang included.
+
+A `classify` pair budget (200 ms by default) is shorter than the strict run's, so a pair there
+ends with the strict run, as on main: the rerun helps per-query surfaces and deadline-free
+paths (`sat-expr`, `subclass-expr`, `consistent` with the consistency wedge off).
+
+**The signal.** Any main-tableau `Sat` that rested on a pair block in a context with unencoded
+role chains is counted in `unencoded_chain_block_sats` (JSON of `classify`, `consistent`,
+`realize`, `sat-expr`, `subclass-expr`; a stderr note on every command; Python
+`rustdl.unencoded_chain_block_sats()`; a signal in the soundness net), whether the block came
+from the strict run or the rerun, and `consistent` keeps `relies_on_trusted_consistency` on it.
+That also covers misses main already had there: `cap_lp3` (`a∘r ⊑ t`, `t∘r ⊑ t2` under
+`∀t2.D`, fully equal edges, no inverse; the `late1` class, under #674) and `lp2`'s `P` with the
+encoding off read `sat` where `HermiT` says unsat, now counted. In such a context, a count of 0
+means no `Sat` used a block. Pinned in `crates/owl-dl-cli/tests/tableau_parent_eq_cli.rs`
+(`uc1`, `uc1a`, `ml2t`, `ml2t_sup`, `lp1`, `lp2`, `lp4` and their `cap_`/control variants,
+`cap_lp3`).
 
 `classify` still misses some of these unsat classes at the defaults (#661): its unsat probe
 trusts the wedge's label model, and the wedge's own pair blocking has the same defect. On the

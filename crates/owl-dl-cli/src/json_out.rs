@@ -217,19 +217,18 @@ pub(crate) struct ClassifyJson {
     /// set. Diagnostic; 0 when none, or with `RUSTDL_WEDGE_CONSISTENCY_VERIFY_BLOCKS=0`.
     /// Added without a `schema_version` bump.
     pub(crate) consistency_wedge_blocks_reverified: u64,
-    /// #712: main-tableau `Sat`s in this run that rested on a pair block holding only
-    /// through the one-sided comparison of the role chains' `sup` roles on the parent
-    /// edges (the blocker's edge carries a `sup` role the blocked node's lacks), in an
-    /// unencoded context with chains: a state-cap fallback, a late reader, or
-    /// `RUSTDL_NONSIMPLE_ENCODE=0`. Such a `Sat` is not proven: the one-sided rule does
-    /// not cover a chain consequence reaching past the parent pair
-    /// (`docs/known-limitations/tableau-blocking-outside-regime.md`). A `satisfiable` or
-    /// "not entailed" may then be a miss, and a `consistent: true` is flagged
-    /// `relies_on_trusted_consistency`. Conservative: a block on a branch the search left
-    /// counts. It counts these filtered blocks only: 0 does not mean every `Sat` is
-    /// guaranteed. Other out-of-regime blocks read `Sat` with it at 0 (`par1`, and `inv1`
-    /// with `RUSTDL_NONSIMPLE_ENCODE=0`; the same doc). Added without a `schema_version`
-    /// bump.
+    /// #712: main-tableau `Sat`s in this run that rested on any pair block in a context
+    /// whose role chains the #671 encoding does not cover (a fallback such as the state
+    /// cap, a late reader, or `RUSTDL_NONSIMPLE_ENCODE=0`). Pair blocking is not proven to
+    /// give a model there: a chain can carry a requirement past the parent pair (`late1`,
+    /// `cap_lp3`, misses on main too), and where a strict run (main's rule, under
+    /// `RUSTDL_UNENCODED_CHAIN_STRICT_MS`) gave up, the rerun's one-sided chain-`sup` edge
+    /// comparison is a heuristic (`docs/known-limitations/tableau-blocking-outside-regime.md`).
+    /// A `satisfiable` or "not entailed" may then be a miss, and a `consistent: true` is
+    /// flagged `relies_on_trusted_consistency`. Conservative: a block on a branch the search
+    /// left counts. 0 means no main-tableau `Sat` in such a context used a block; it says
+    /// nothing about blocks in encoded contexts (#674's residual). Added without a
+    /// `schema_version` bump.
     pub(crate) unencoded_chain_block_sats: u64,
     /// #124: the honest calibration signal — `Classification::
     /// completeness_guaranteed()`, i.e. **this hierarchy is provably free of
@@ -446,19 +445,18 @@ pub(crate) struct ConsistentJson {
     /// set. Diagnostic; 0 when none, or with `RUSTDL_WEDGE_CONSISTENCY_VERIFY_BLOCKS=0`.
     /// Added without a `schema_version` bump.
     pub(crate) consistency_wedge_blocks_reverified: u64,
-    /// #712: main-tableau `Sat`s in this run that rested on a pair block holding only
-    /// through the one-sided comparison of the role chains' `sup` roles on the parent
-    /// edges (the blocker's edge carries a `sup` role the blocked node's lacks), in an
-    /// unencoded context with chains: a state-cap fallback, a late reader, or
-    /// `RUSTDL_NONSIMPLE_ENCODE=0`. Such a `Sat` is not proven: the one-sided rule does
-    /// not cover a chain consequence reaching past the parent pair
-    /// (`docs/known-limitations/tableau-blocking-outside-regime.md`). A `satisfiable` or
-    /// "not entailed" may then be a miss, and a `consistent: true` is flagged
-    /// `relies_on_trusted_consistency`. Conservative: a block on a branch the search left
-    /// counts. It counts these filtered blocks only: 0 does not mean every `Sat` is
-    /// guaranteed. Other out-of-regime blocks read `Sat` with it at 0 (`par1`, and `inv1`
-    /// with `RUSTDL_NONSIMPLE_ENCODE=0`; the same doc). Added without a `schema_version`
-    /// bump.
+    /// #712: main-tableau `Sat`s in this run that rested on any pair block in a context
+    /// whose role chains the #671 encoding does not cover (a fallback such as the state
+    /// cap, a late reader, or `RUSTDL_NONSIMPLE_ENCODE=0`). Pair blocking is not proven to
+    /// give a model there: a chain can carry a requirement past the parent pair (`late1`,
+    /// `cap_lp3`, misses on main too), and where a strict run (main's rule, under
+    /// `RUSTDL_UNENCODED_CHAIN_STRICT_MS`) gave up, the rerun's one-sided chain-`sup` edge
+    /// comparison is a heuristic (`docs/known-limitations/tableau-blocking-outside-regime.md`).
+    /// A `satisfiable` or "not entailed" may then be a miss, and a `consistent: true` is
+    /// flagged `relies_on_trusted_consistency`. Conservative: a block on a branch the search
+    /// left counts. 0 means no main-tableau `Sat` in such a context used a block; it says
+    /// nothing about blocks in encoded contexts (#674's residual). Added without a
+    /// `schema_version` bump.
     pub(crate) unencoded_chain_block_sats: u64,
     /// #357: clauses the consistency wedge cannot match, which therefore never fire,
     /// so a `consistent: true` from the wedge may miss a clash. A SEPARATE field from
@@ -629,19 +627,18 @@ pub(crate) struct RealizeJson {
     /// set. Diagnostic; 0 when none, or with `RUSTDL_WEDGE_CONSISTENCY_VERIFY_BLOCKS=0`.
     /// Added without a `schema_version` bump.
     pub(crate) consistency_wedge_blocks_reverified: u64,
-    /// #712: main-tableau `Sat`s in this run that rested on a pair block holding only
-    /// through the one-sided comparison of the role chains' `sup` roles on the parent
-    /// edges (the blocker's edge carries a `sup` role the blocked node's lacks), in an
-    /// unencoded context with chains: a state-cap fallback, a late reader, or
-    /// `RUSTDL_NONSIMPLE_ENCODE=0`. Such a `Sat` is not proven: the one-sided rule does
-    /// not cover a chain consequence reaching past the parent pair
-    /// (`docs/known-limitations/tableau-blocking-outside-regime.md`). A `satisfiable` or
-    /// "not entailed" may then be a miss, and a `consistent: true` is flagged
-    /// `relies_on_trusted_consistency`. Conservative: a block on a branch the search left
-    /// counts. It counts these filtered blocks only: 0 does not mean every `Sat` is
-    /// guaranteed. Other out-of-regime blocks read `Sat` with it at 0 (`par1`, and `inv1`
-    /// with `RUSTDL_NONSIMPLE_ENCODE=0`; the same doc). Added without a `schema_version`
-    /// bump.
+    /// #712: main-tableau `Sat`s in this run that rested on any pair block in a context
+    /// whose role chains the #671 encoding does not cover (a fallback such as the state
+    /// cap, a late reader, or `RUSTDL_NONSIMPLE_ENCODE=0`). Pair blocking is not proven to
+    /// give a model there: a chain can carry a requirement past the parent pair (`late1`,
+    /// `cap_lp3`, misses on main too), and where a strict run (main's rule, under
+    /// `RUSTDL_UNENCODED_CHAIN_STRICT_MS`) gave up, the rerun's one-sided chain-`sup` edge
+    /// comparison is a heuristic (`docs/known-limitations/tableau-blocking-outside-regime.md`).
+    /// A `satisfiable` or "not entailed" may then be a miss, and a `consistent: true` is
+    /// flagged `relies_on_trusted_consistency`. Conservative: a block on a branch the search
+    /// left counts. 0 means no main-tableau `Sat` in such a context used a block; it says
+    /// nothing about blocks in encoded contexts (#674's residual). Added without a
+    /// `schema_version` bump.
     pub(crate) unencoded_chain_block_sats: u64,
     /// #613: 1 when these types come from the run on the clause set WITHOUT #600's
     /// complex-disjointness fallback, because the run with it was cut (`incomplete`
@@ -779,19 +776,18 @@ pub(crate) struct SatExprJson {
     /// check after a positive answer, a stall of that check's own probe sets this field
     /// with `consistency_undetermined` instead (the answer itself was decided); the
     /// light route's opt-in tail is not covered.
-    /// #712: main-tableau `Sat`s in this run that rested on a pair block holding only
-    /// through the one-sided comparison of the role chains' `sup` roles on the parent
-    /// edges (the blocker's edge carries a `sup` role the blocked node's lacks), in an
-    /// unencoded context with chains: a state-cap fallback, a late reader, or
-    /// `RUSTDL_NONSIMPLE_ENCODE=0`. Such a `Sat` is not proven: the one-sided rule does
-    /// not cover a chain consequence reaching past the parent pair
-    /// (`docs/known-limitations/tableau-blocking-outside-regime.md`). A `satisfiable` or
-    /// "not entailed" may then be a miss, and a `consistent: true` is flagged
-    /// `relies_on_trusted_consistency`. Conservative: a block on a branch the search left
-    /// counts. It counts these filtered blocks only: 0 does not mean every `Sat` is
-    /// guaranteed. Other out-of-regime blocks read `Sat` with it at 0 (`par1`, and `inv1`
-    /// with `RUSTDL_NONSIMPLE_ENCODE=0`; the same doc). Added without a `schema_version`
-    /// bump.
+    /// #712: main-tableau `Sat`s in this run that rested on any pair block in a context
+    /// whose role chains the #671 encoding does not cover (a fallback such as the state
+    /// cap, a late reader, or `RUSTDL_NONSIMPLE_ENCODE=0`). Pair blocking is not proven to
+    /// give a model there: a chain can carry a requirement past the parent pair (`late1`,
+    /// `cap_lp3`, misses on main too), and where a strict run (main's rule, under
+    /// `RUSTDL_UNENCODED_CHAIN_STRICT_MS`) gave up, the rerun's one-sided chain-`sup` edge
+    /// comparison is a heuristic (`docs/known-limitations/tableau-blocking-outside-regime.md`).
+    /// A `satisfiable` or "not entailed" may then be a miss, and a `consistent: true` is
+    /// flagged `relies_on_trusted_consistency`. Conservative: a block on a branch the search
+    /// left counts. 0 means no main-tableau `Sat` in such a context used a block; it says
+    /// nothing about blocks in encoded contexts (#674's residual). Added without a
+    /// `schema_version` bump.
     pub(crate) unencoded_chain_block_sats: u64,
     pub(crate) no_verdict: bool,
     pub(crate) satisfiable: bool,
@@ -857,19 +853,18 @@ pub(crate) struct SubclassExprJson {
     /// check after a positive answer, a stall of that check's own probe sets this field
     /// with `consistency_undetermined` instead (the answer itself was decided); the
     /// light route's opt-in tail is not covered.
-    /// #712: main-tableau `Sat`s in this run that rested on a pair block holding only
-    /// through the one-sided comparison of the role chains' `sup` roles on the parent
-    /// edges (the blocker's edge carries a `sup` role the blocked node's lacks), in an
-    /// unencoded context with chains: a state-cap fallback, a late reader, or
-    /// `RUSTDL_NONSIMPLE_ENCODE=0`. Such a `Sat` is not proven: the one-sided rule does
-    /// not cover a chain consequence reaching past the parent pair
-    /// (`docs/known-limitations/tableau-blocking-outside-regime.md`). A `satisfiable` or
-    /// "not entailed" may then be a miss, and a `consistent: true` is flagged
-    /// `relies_on_trusted_consistency`. Conservative: a block on a branch the search left
-    /// counts. It counts these filtered blocks only: 0 does not mean every `Sat` is
-    /// guaranteed. Other out-of-regime blocks read `Sat` with it at 0 (`par1`, and `inv1`
-    /// with `RUSTDL_NONSIMPLE_ENCODE=0`; the same doc). Added without a `schema_version`
-    /// bump.
+    /// #712: main-tableau `Sat`s in this run that rested on any pair block in a context
+    /// whose role chains the #671 encoding does not cover (a fallback such as the state
+    /// cap, a late reader, or `RUSTDL_NONSIMPLE_ENCODE=0`). Pair blocking is not proven to
+    /// give a model there: a chain can carry a requirement past the parent pair (`late1`,
+    /// `cap_lp3`, misses on main too), and where a strict run (main's rule, under
+    /// `RUSTDL_UNENCODED_CHAIN_STRICT_MS`) gave up, the rerun's one-sided chain-`sup` edge
+    /// comparison is a heuristic (`docs/known-limitations/tableau-blocking-outside-regime.md`).
+    /// A `satisfiable` or "not entailed" may then be a miss, and a `consistent: true` is
+    /// flagged `relies_on_trusted_consistency`. Conservative: a block on a branch the search
+    /// left counts. 0 means no main-tableau `Sat` in such a context used a block; it says
+    /// nothing about blocks in encoded contexts (#674's residual). Added without a
+    /// `schema_version` bump.
     pub(crate) unencoded_chain_block_sats: u64,
     pub(crate) no_verdict: bool,
     pub(crate) entailed: bool,

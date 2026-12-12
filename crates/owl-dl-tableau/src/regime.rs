@@ -191,9 +191,14 @@ pub(crate) struct ContextRegime {
     pub(crate) encoding: ContextEncoding,
     /// #712: by role id, the role chains' `sup` roles, which the chain rule materialises
     /// on tree edges. Set only where the parent-edge comparison runs (`edge_eq`) with
-    /// chains in an unencoded context; `TableauContext::edges_block` leaves these roles
-    /// out there.
+    /// chains in an unencoded context and the context's builder allowed the filter;
+    /// `TableauContext::edges_block` compares these roles one-sidedly there.
     pub(crate) chain_sup: Option<Vec<bool>>,
+    /// #712: role chains (or transitive roles) the context does not read through the
+    /// #671 encoding: a fallback, `RUSTDL_NONSIMPLE_ENCODE=0`, or a late unencoded reader.
+    /// Pair blocking is not proven to give a model there (`late1`, `cap_lp3`), so every
+    /// block in such a context is noted (`TableauContext::note_block`).
+    pub(crate) unencoded_chains: bool,
     rel: std::cell::RefCell<HashMap<Role, Arc<Vec<ConceptId>>>>,
 }
 
@@ -221,6 +226,7 @@ impl ContextRegime {
         // there (a sabotage that drops the condition changes no test outcome). Off unless
         // the context's builder allowed it (`chain_edge_filter`, off on out-of-profile
         // input).
+        let unencoded_chains = !encoded && !ctx.chains().is_empty();
         let chain_sup =
             (edge_eq && !encoded && ctx.chain_edge_filter() && !ctx.chains().is_empty()).then(
                 || {
@@ -239,6 +245,7 @@ impl ContextRegime {
             regime: on && (!profile.chains() || lifted) && inverse_reading,
             edge_eq,
             chain_sup,
+            unencoded_chains,
             encoding: if encoded {
                 ContextEncoding::Encoded
             } else if late_unencoded {

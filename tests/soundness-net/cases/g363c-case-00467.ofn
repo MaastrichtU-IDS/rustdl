@@ -1,0 +1,29 @@
+# gen f6762f8ab647 seed 20261201 case 467 profile data_count
+# data-stratum: full
+# motif: c_unq_abox/int3/ctl
+# data: card facet range
+Prefix(:=<http://gen.rustdl/o#>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Prefix(rdf:=<http://www.w3.org/1999/02/22-rdf-syntax-ns#>)
+Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
+Ontology(<http://gen.rustdl/o>
+Declaration(Class(:C0))
+Declaration(Class(:C1))
+Declaration(Class(:C2))
+Declaration(Class(:C3))
+Declaration(Class(:P))
+Declaration(Class(:Q))
+Declaration(Class(:A))
+Declaration(Class(:B))
+Declaration(DataProperty(:d0))
+Declaration(DataProperty(:d1))
+Declaration(DataProperty(:m))
+Declaration(DataProperty(:m2))
+Declaration(DataProperty(:m1))
+Declaration(DataProperty(:p))
+Declaration(NamedIndividual(:a0))
+DataPropertyRange(:m DatatypeRestriction(xsd:integer xsd:minInclusive "1"^^xsd:integer xsd:maxInclusive "3"^^xsd:integer))
+ClassAssertion(DataMinCardinality(3 :m) :a0)
+EquivalentClasses(:C0 DataSomeValuesFrom(:d1 xsd:decimal))
+SubClassOf(ObjectUnionOf(:C3 DataHasValue(:d1 "-1.5"^^xsd:decimal)) :C3)
+)

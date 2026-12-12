@@ -1,0 +1,25 @@
+# gen 5e0ed46070a5 seed 20261130 case 292 profile data_zero
+# data-stratum: full
+# motif: z_count_mixed/ctl/float/-0.0
+# data: all card facet neg_assert pos_assert
+# zero-noise: yes
+Prefix(:=<http://gen.rustdl/o#>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Prefix(rdf:=<http://www.w3.org/1999/02/22-rdf-syntax-ns#>)
+Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
+Ontology(<http://gen.rustdl/o>
+Declaration(Class(:C0))
+Declaration(Class(:C1))
+Declaration(Class(:C2))
+Declaration(Class(:P))
+Declaration(Class(:Q))
+Declaration(ObjectProperty(:r0))
+Declaration(DataProperty(:d0))
+Declaration(DataProperty(:m))
+Declaration(NamedIndividual(:a0))
+Declaration(NamedIndividual(:a1))
+SubClassOf(:P ObjectIntersectionOf(DataMinCardinality(2 :m DatatypeRestriction(xsd:float xsd:minInclusive "-1.0"^^xsd:float xsd:maxInclusive "-0.0"^^xsd:float)) DataAllValuesFrom(:m DatatypeRestriction(xsd:float xsd:minInclusive "0.0"^^xsd:float xsd:maxInclusive "1.0"^^xsd:float))))
+NegativeDataPropertyAssertion(:d0 :a1 "0.0"^^xsd:double)
+SubClassOf(ObjectIntersectionOf(:C1 DataSomeValuesFrom(:d0 xsd:double)) :C0)
+DataPropertyAssertion(:d0 :a1 "1.0"^^xsd:double)
+)

@@ -1,0 +1,22 @@
+# gen 1c3ea009b73b seed 20261129 case 500 profile data_range
+# data-stratum: full
+# motif: none
+# data: card facet func inter oneof range union
+Prefix(:=<http://gen.rustdl/o#>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Prefix(rdf:=<http://www.w3.org/1999/02/22-rdf-syntax-ns#>)
+Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
+Ontology(<http://gen.rustdl/o>
+Declaration(Class(:C0))
+Declaration(Class(:C1))
+Declaration(Class(:C2))
+Declaration(ObjectProperty(:r0))
+Declaration(DataProperty(:d0))
+Declaration(DataProperty(:d1))
+Declaration(DataProperty(:d2))
+DataPropertyRange(:d1 DataIntersectionOf(DatatypeRestriction(xsd:double xsd:minInclusive "1.0"^^xsd:double xsd:maxInclusive "1.5"^^xsd:double) DataUnionOf(DatatypeRestriction(xsd:double xsd:minInclusive "1.0"^^xsd:double xsd:maxInclusive "2.5"^^xsd:double) DataUnionOf(DataOneOf("1.5"^^xsd:double) DataUnionOf(DataOneOf("1.0"^^xsd:double "2.0"^^xsd:double "2.5"^^xsd:double) xsd:double)))))
+FunctionalDataProperty(:d2)
+SubClassOf(ObjectIntersectionOf(:C1 DataHasValue(:d1 "2.0"^^xsd:double)) :C0)
+SubClassOf(ObjectIntersectionOf(:C2 DataHasValue(:d1 "1.0"^^xsd:double)) :C0)
+EquivalentClasses(:C2 DataExactCardinality(1 :d2 DatatypeRestriction(xsd:decimal xsd:maxInclusive "1.5"^^xsd:decimal)))
+)

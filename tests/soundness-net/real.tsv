@@ -1,0 +1,9 @@
+# The soundness net's real ontologies (#363): fetched by scripts/soundness-net/fetch_real.py, never committed.
+# Columns: slug, file, sha256 of the bytes rustdl and the peers read, URLs tried in order (space-separated), post step.
+slug	file	sha256	urls	post
+pizza	pizza.owl	f1af596252f2e2a9f2df85bc64a9384dcf88a558084c25add5ffedca163ba45a	https://raw.githubusercontent.com/owlcs/pizza-ontology/dc48fca9142ab9ba63fb2cfb8732c1129278ffdf/pizza.owl https://web.archive.org/web/2026id_/https://raw.githubusercontent.com/owlcs/pizza-ontology/dc48fca9142ab9ba63fb2cfb8732c1129278ffdf/pizza.owl	
+ro	ro.owl	9a3190d49564743aa00f0b0f2e2d9c5fc5673ac7bb3c369284bf490294d42f77	https://purl.obolibrary.org/obo/ro/releases/2026-09-04/ro.owl https://web.archive.org/web/2026id_/https://purl.obolibrary.org/obo/ro/releases/2026-09-04/ro.owl	
+sio	sio.owl	a7025c9bc510749a9ff72858298228797396e92b5063f3b21f9c93d08a26e425	https://semanticscience.org/ontology/sio/v1.61/sio-release.owl https://web.archive.org/web/2026id_/https://semanticscience.org/ontology/sio/v1.61/sio-release.owl	
+family	family.rdf.owl	2caff4a8fa89547401c56cde66d4892c8580f684e7e83182e16edfb8a9fab715	https://web.archive.org/web/20260312112433id_/http://www.cs.man.ac.uk/~stevensr/ontology/family.rdf.owl https://www.cs.man.ac.uk/~stevensr/ontology/family.rdf.owl	
+wine-src	wine-src.rdf	bb1666593f9d7ba2ec9cb06dd4fcc17751ac8d523dc33ce22bcee6beeda778eb	https://www.w3.org/TR/2003/PR-owl-guide-20031209/wine https://web.archive.org/web/2026id_/https://www.w3.org/TR/2003/PR-owl-guide-20031209/wine	
+wine	wine.rdf	62be39764335a74b20c28da80702b15472d95783c5151deea54363d831185916		strip-imports:wine-src

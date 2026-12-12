@@ -1,0 +1,29 @@
+# gen 8fcd893291fd seed 20261129 case 826 profile data_range
+# data-stratum: disj
+# motif: cross_type/ent
+# data: domain oneof plain range
+Prefix(:=<http://gen.rustdl/o#>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Prefix(rdf:=<http://www.w3.org/1999/02/22-rdf-syntax-ns#>)
+Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
+Ontology(<http://gen.rustdl/o>
+Declaration(Class(:C0))
+Declaration(Class(:C1))
+Declaration(Class(:C2))
+Declaration(Class(:C3))
+Declaration(Class(:P))
+Declaration(Class(:Q))
+Declaration(ObjectProperty(:r0))
+Declaration(DataProperty(:d0))
+Declaration(DataProperty(:d1))
+Declaration(DataProperty(:m))
+SubClassOf(DataHasValue(:m "0"^^xsd:integer) :Q)
+SubClassOf(:P DataHasValue(:m "0.0"^^xsd:decimal))
+DataPropertyRange(:d1 DataOneOf("1.0"^^xsd:double))
+DataPropertyDomain(:d0 :C3)
+SubClassOf(ObjectIntersectionOf(:P DataSomeValuesFrom(:d0 DataOneOf("a@"^^rdf:PlainLiteral))) :C1)
+EquivalentClasses(:C3 DataSomeValuesFrom(:d0 DataOneOf("b@en"^^rdf:PlainLiteral)))
+SubClassOf(:P :C2)
+SubClassOf(ObjectIntersectionOf(:P DataHasValue(:d1 "1.5"^^xsd:double)) :C1)
+SubClassOf(:C0 :P)
+)

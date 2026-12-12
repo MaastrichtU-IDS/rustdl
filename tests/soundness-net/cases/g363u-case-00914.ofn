@@ -1,0 +1,23 @@
+# gen 7ae4404de302 seed 20261128 case 914 profile universal
+# universal: char
+# licensed: none
+Prefix(:=<http://gen.rustdl/o#>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
+Ontology(<http://gen.rustdl/o>
+Declaration(Class(:C0))
+Declaration(Class(:C1))
+Declaration(Class(:C2))
+Declaration(Class(:C3))
+Declaration(Class(:C4))
+Declaration(ObjectProperty(:r0))
+Declaration(ObjectProperty(:r1))
+Declaration(DataProperty(:d0))
+ObjectPropertyDomain(:r1 :C0)
+SubClassOf(ObjectIntersectionOf(ObjectUnionOf(:C2 :C3) ObjectIntersectionOf(:C2 :C2)) :C3)
+EquivalentClasses(:C4 :C0)
+ReflexiveObjectProperty(owl:topObjectProperty)
+AsymmetricObjectProperty(:r1)
+SubClassOf(:C3 ObjectSomeValuesFrom(:r0 ObjectIntersectionOf(:C1 :C3)))
+EquivalentClasses(:C3 :C2)
+)

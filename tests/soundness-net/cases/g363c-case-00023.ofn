@@ -1,0 +1,31 @@
+# gen f6762f8ab647 seed 20261201 case 23 profile data_count
+# data-stratum: full
+# motif: c_r_ptenum/dbl/ctl
+# data: card compl inter oneof union
+Prefix(:=<http://gen.rustdl/o#>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Prefix(rdf:=<http://www.w3.org/1999/02/22-rdf-syntax-ns#>)
+Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
+Ontology(<http://gen.rustdl/o>
+Declaration(Class(:C0))
+Declaration(Class(:C1))
+Declaration(Class(:C2))
+Declaration(Class(:C3))
+Declaration(Class(:C4))
+Declaration(Class(:C5))
+Declaration(Class(:P))
+Declaration(Class(:Q))
+Declaration(Class(:A))
+Declaration(Class(:B))
+Declaration(DataProperty(:d0))
+Declaration(DataProperty(:m))
+Declaration(DataProperty(:m2))
+Declaration(DataProperty(:m1))
+Declaration(DataProperty(:p))
+Declaration(NamedIndividual(:a0))
+Declaration(NamedIndividual(:a1))
+DisjointDataProperties(:m :m2)
+SubClassOf(:P ObjectIntersectionOf(DataHasValue(:m "1.5"^^xsd:double) DataSomeValuesFrom(:m2 DataOneOf("2.5"^^xsd:double))))
+SubClassOf(ObjectIntersectionOf(:C2 DataMinCardinality(2 :d0 DataUnionOf(DataUnionOf(xsd:boolean DataIntersectionOf(xsd:boolean DataIntersectionOf(xsd:boolean DataOneOf("false"^^xsd:boolean)))) DataComplementOf(DataUnionOf(DataIntersectionOf(DataComplementOf(xsd:boolean) DataComplementOf(DataUnionOf(DataOneOf("true"^^xsd:boolean "false"^^xsd:boolean) DataOneOf("true"^^xsd:boolean "false"^^xsd:boolean)))) DataOneOf("false"^^xsd:boolean)))))) :C0)
+DisjointClasses(:C5 :C0)
+)

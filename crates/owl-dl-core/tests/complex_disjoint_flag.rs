@@ -10,7 +10,7 @@ use horned_owl::io::ParserConfiguration;
 use horned_owl::io::ofn::reader::read;
 use horned_owl::model::RcStr;
 use horned_owl::ontology::set::SetOntology;
-use owl_dl_core::clause::{clausify_with_stats, deferred_census};
+use owl_dl_core::clause::{Atom, DlClause, X, clausify_with_stats, deferred_census};
 use owl_dl_core::convert::convert_ontology;
 use std::io::Cursor;
 
@@ -209,4 +209,182 @@ fn the_ontology_mode_overrides_the_flag_and_sites_are_mode_free() {
         )),
         1
     );
+}
+
+/// The clauses `B ⊑ U` (`B(x) → U(x)`) among `clauses`, for class names `b`, `u`.
+fn has_horn_edge(
+    o: &owl_dl_core::InternalOntology,
+    clauses: &[DlClause],
+    b: &str,
+    u: &str,
+) -> bool {
+    let id = |n: &str| o.vocabulary.class_id(&format!("http://x/{n}")).unwrap();
+    let want = DlClause {
+        body: vec![Atom::Class(id(b), X)],
+        head: vec![Atom::Class(id(u), X)],
+    };
+    clauses.contains(&want)
+}
+
+/// #693: a trigger-less fallback whose top-level DNF has a disjunct with a soft trigger
+/// is split: that disjunct is emitted uncapped (`B ⊑ U`), and only the trigger-less
+/// rest goes through the cap, as one GCI, so the site takes the one slot it took
+/// before. Before, past the cap the whole member (and `B ⊑ U` with it) was deferred.
+/// Two trigger-less filler pairs spend the cap whatever the axiom order: of the three
+/// trigger-less sites, exactly one is deferred, as before the split.
+#[test]
+fn a_union_member_with_a_soft_disjunct_is_split_past_the_cap() {
+    let fillers = "DisjointClasses(ObjectAllValuesFrom(:r1 :B) ObjectMaxCardinality(1 :s1 :C))\n\
+                   DisjointClasses(ObjectAllValuesFrom(:r2 :B) ObjectMaxCardinality(1 :s2 :C))\n";
+    for (target, sub, sup, kind) in [
+        // The issue's shape: a `DisjointUnion` member `B ⊔ ∀r.C`.
+        (
+            "DisjointUnion(:U :A ObjectUnionOf(:B ObjectAllValuesFrom(:r :C)))",
+            "B",
+            "U",
+            "disjoint-union-member",
+        ),
+        // The union in the other position of the member list.
+        (
+            "DisjointUnion(:U ObjectUnionOf(ObjectAllValuesFrom(:r :C) :B) :A)",
+            "B",
+            "U",
+            "disjoint-union-member",
+        ),
+        // Under an intersection: `(B ⊔ ∀r.C) ⊓ ∀s.D` distributes to `B ⊓ ∀s.D`, whose
+        // soft `B` triggers `B → U ∨ ∃s.¬D`, so check the deferral count only.
+        (
+            "DisjointUnion(:U :A ObjectIntersectionOf(ObjectUnionOf(:B ObjectAllValuesFrom(:r :C)) ObjectAllValuesFrom(:s :D)))",
+            "",
+            "",
+            "disjoint-union-member",
+        ),
+        // `DisjointClasses` pair `(B ⊔ ∀r.C) ⊓ ¬U ⊑ ⊥`: `B ⊓ ¬U ⊑ ⊥` is `B ⊑ U`.
+        (
+            "DisjointClasses(ObjectUnionOf(:B ObjectAllValuesFrom(:r :C)) ObjectComplementOf(:U))",
+            "B",
+            "U",
+            "disjoint-antecedent",
+        ),
+    ] {
+        let o = parse(&format!("{fillers}{target}"));
+        let (clauses, stats) = with_flag(Some("1"), || clausify_with_stats(&o));
+        assert_eq!(stats.deferred, 1, "{target}: {stats:?}");
+        let kinds = with_flag(Some("1"), || deferred_census(&o));
+        assert!(
+            kinds == vec![("disjoint-antecedent", 1)] || kinds == vec![(kind, 1)],
+            "{target}: {kinds:?}"
+        );
+        if !sub.is_empty() {
+            assert!(
+                has_horn_edge(&o, &clauses, sub, sup),
+                "{target}: no `{sub} ⊑ {sup}` clause: {clauses:?}"
+            );
+        }
+        // Flag off, nothing of the site is emitted (the old deferral stays).
+        let (off, _) = with_flag(Some("0"), || clausify_with_stats(&o));
+        if !sub.is_empty() {
+            assert!(!has_horn_edge(&o, &off, sub, sup), "{target}: flag off");
+        }
+    }
+}
+
+/// #693 keeps #600's cap: union members with a soft disjunct and two trigger-less ones
+/// each take one slot (the trigger-less rest, as one GCI), so `cap + 3` of them defer
+/// 3, and every soft disjunct is emitted. A member with no soft disjunct is not split.
+#[test]
+fn the_split_keeps_the_trigger_less_cap() {
+    use std::fmt::Write as _;
+    let cap = owl_dl_core::clause::TRIGGERLESS_FALLBACK_CAP;
+    let k = cap + 3;
+    let mut body = String::new();
+    for i in 0..k {
+        let _ = writeln!(
+            body,
+            "DisjointUnion(:U{i} :A{i} ObjectUnionOf(:B{i} ObjectAllValuesFrom(:r{i} :C) \
+             ObjectMaxCardinality(1 :s{i} :C)))"
+        );
+    }
+    let o = parse(&body);
+    let (clauses, stats) = with_flag(Some("1"), || clausify_with_stats(&o));
+    assert_eq!(stats.deferred, 3, "{stats:?}");
+    for i in 0..k {
+        assert!(
+            has_horn_edge(&o, &clauses, &format!("B{i}"), &format!("U{i}")),
+            "B{i}"
+        );
+    }
+    // No soft disjunct: the member is deferred whole past the cap, as before.
+    let mut body = String::new();
+    for i in 0..k {
+        let _ = writeln!(
+            body,
+            "DisjointUnion(:U{i} :A{i} ObjectUnionOf(ObjectAllValuesFrom(:r{i} :C) \
+             ObjectMaxCardinality(1 :s{i} :C)))"
+        );
+    }
+    let o = parse(&body);
+    let kinds = with_flag(Some("1"), || deferred_census(&o));
+    assert_eq!(kinds, vec![("disjoint-union-member", 3)]);
+}
+
+/// #711 review: the split is bounded. With the cap spent by two filler pairs:
+/// - a site with at most `SPLIT_SOFT_PER_SITE` soft disjuncts is split (an `And` of 2
+///   unions has 3: `B0 ⊓ B1`, `B0 ⊓ ∀`, `∀ ⊓ B1`);
+/// - a site with more (an `And` of 3 unions has 7, sharing the soft classes) takes the
+///   whole-axiom path, as before #693: no split clause, the site deferred whole;
+/// - a site whose DNF passes `ANTECEDENT_DNF_CAP` (an `And` of 7 unions, 128 products)
+///   takes the whole-axiom path too;
+/// - across a clausification at most `SPLIT_SOFT_BUDGET` soft GCIs are emitted.
+#[test]
+fn the_split_is_bounded() {
+    use owl_dl_core::clause::{SPLIT_SOFT_BUDGET, SPLIT_SOFT_PER_SITE};
+    use std::fmt::Write as _;
+    let fillers = "DisjointClasses(ObjectAllValuesFrom(:f1 :P) ObjectMaxCardinality(1 :g1 :Q))\n\
+                   DisjointClasses(ObjectAllValuesFrom(:f2 :P) ObjectMaxCardinality(1 :g2 :Q))\n";
+    let and_of = |k: usize| {
+        let ors = (0..k).fold(String::new(), |mut acc, j| {
+            let _ = write!(acc, "ObjectUnionOf(:B{j} ObjectAllValuesFrom(:r{j} :C)) ");
+            acc
+        });
+        format!("DisjointUnion(:U :A ObjectIntersectionOf({ors}))")
+    };
+    // The all-soft product `B0 ⊓ … ⊓ Bk-1 ⊑ U` is a Horn clause when split.
+    let all_soft = |o: &owl_dl_core::InternalOntology, clauses: &[DlClause], k: usize| {
+        let id = |n: &str| o.vocabulary.class_id(&format!("http://x/{n}")).unwrap();
+        let mut body: Vec<Atom> = (0..k)
+            .map(|j| Atom::Class(id(&format!("B{j}")), X))
+            .collect();
+        body.sort_by_key(|a| format!("{a:?}"));
+        clauses.iter().any(|c| {
+            let mut b = c.body.clone();
+            b.sort_by_key(|a| format!("{a:?}"));
+            b == body && c.head == vec![Atom::Class(id("U"), X)]
+        })
+    };
+    let max_k = (1..8)
+        .take_while(|k| (1usize << k) - 1 <= SPLIT_SOFT_PER_SITE)
+        .last()
+        .unwrap();
+    for (k, split) in [(max_k, true), (max_k + 1, false), (7, false)] {
+        let o = parse(&format!("{fillers}{}", and_of(k)));
+        let (clauses, stats) = with_flag(Some("1"), || clausify_with_stats(&o));
+        assert_eq!(stats.deferred, 1, "k={k}: {stats:?}");
+        assert_eq!(all_soft(&o, &clauses, k), split, "k={k}: {clauses:?}");
+    }
+    // The budget: one soft disjunct per member, past the budget the whole-axiom path.
+    let n = SPLIT_SOFT_BUDGET + 3;
+    let mut body = String::new();
+    for i in 0..n {
+        let _ = writeln!(
+            body,
+            "DisjointUnion(:U{i} :A{i} ObjectUnionOf(:B{i} ObjectAllValuesFrom(:r{i} :C)))"
+        );
+    }
+    let o = parse(&body);
+    let (clauses, _) = with_flag(Some("1"), || clausify_with_stats(&o));
+    let edges = (0..n)
+        .filter(|i| has_horn_edge(&o, &clauses, &format!("B{i}"), &format!("U{i}")))
+        .count();
+    assert_eq!(edges, SPLIT_SOFT_BUDGET);
 }

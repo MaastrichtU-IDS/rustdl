@@ -74,10 +74,23 @@ SAT_ARM = "sat"
 INCONSISTENT_ERR = "ontology is inconsistent"
 
 
-def arms_for(realize, sat=False):
+# `--order` (#363 after #570 / #630): the arms rerun with the wedge's nominal-first order
+# off, and classify once more on the default (the A/A noise floor). Reordering must not
+# change an answer; `order_law` compares the definite ones.
+GF0 = {"RUSTDL_WEDGE_NOMINAL_GEN_FIRST": "0"}
+ORDER_ARMS = {"classify_gf0": ("classify", GF0), "consistent_gf0": ("consistent", GF0),
+              "realize_gf0": ("realize", GF0), "sat_gf0": (SAT_ARM, GF0),
+              "classify_aa": ("classify", {})}
+
+
+def arms_for(realize, sat=False, order=False):
     arms = dict(ALL_ARMS) if realize else dict(ARMS)
     if sat:
         arms[SAT_ARM] = None
+    if order:
+        for name, (base, _env) in ORDER_ARMS.items():
+            if (base in arms) or (base == SAT_ARM and sat):
+                arms[name] = None
     return arms
 
 
@@ -85,12 +98,19 @@ def run_sat_arm(binary, path, env):
     """{"status": "ok", "json": {"answers": {C: sat|unsat|unknown|timeout|fail}}}."""
     e = {**os.environ, **env}
     answers = {}
+    hung = False
     for c in sorted(orc.declared_classes(Path(path).read_text())):
+        if hung:
+            # After a capped call, the rest are skipped (as perquery's after-hang): a
+            # hanging binary would otherwise cost classes × RUSTDL_CAP per case.
+            answers[c] = "skipped-after-hang"
+            continue
         try:
             p = subprocess.run([binary, "sat", str(path), c], capture_output=True, text=True,
                                timeout=RUSTDL_CAP, env=e, preexec_fn=_limit)
         except subprocess.TimeoutExpired:
             answers[c] = "timeout"
+            hung = True
             continue
         first = (p.stdout.strip().splitlines() or [""])[0]
         if first in ("sat", "unsat", "unknown"):
@@ -127,6 +147,9 @@ def _limit():
 
 
 def run_arm(binary, arm, path, env):
+    if arm in ORDER_ARMS:
+        base, extra = ORDER_ARMS[arm]
+        return run_arm(binary, base, path, {**env, **extra})
     if arm == SAT_ARM:
         return run_sat_arm(binary, path, env)
     e = {**os.environ, **env}
@@ -348,7 +371,7 @@ def score(oracle_ans, classes, arms):
 
 
 NS_GEN = "http://gen.rustdl/o#"
-MOTIF_TOKEN = re.compile(r":(?:P|Q|A|B|m|m1|m2|p)\b")
+MOTIF_TOKEN = re.compile(r":(?:P|Q|A|B|N|E|F|m|m1|m2|p|na|nb|nd|ne|nr|ns|nt|nt1|nu)\b")
 MOTIF_WITNESSES = tuple(NS_GEN + x for x in ("P", "Q", "A", "B"))
 _ZERO_FACET = re.compile(
     r'xsd:minInclusive "-?0(?:\.0*)?"\^\^xsd:(?:double|float) '
@@ -383,6 +406,9 @@ def zero_motif(motif):
     if motif.startswith("c_"):
         shape, form, var = motif.split("/")[:3]
         return shape, var, gen.count_spec(shape, None if form == "-" else form)
+    if motif.startswith("n_"):
+        shape, form, var = motif.split("/")[:3]
+        return shape, var, gen.nom_spec(shape, None if form == "-" else form)
     return None
 
 
@@ -558,6 +584,153 @@ def label_conflict(motif, answer):
     return holds != (var == "ent")
 
 
+def _classify_items(j, classes):
+    """One classify answer as a set of items: the KB's inconsistency alone, or every
+    unsat class, ⊤-equivalence and closure pair among `classes`."""
+    if j.get("consistent") is False:
+        return {("KB",)}
+    r_unsat, r_te, r_clo = hierarchy_of(j, classes)
+    return ({("unsat", c) for c in r_unsat} | {("te", c) for c in r_te}
+            | {("pair", s, t2) for s, t2 in r_clo if s not in r_unsat and t2 not in r_te})
+
+
+def _oracle_holds(ans, item):
+    """Does the agreed oracle entail `item`? None without one."""
+    if ans is None:
+        return None
+    if not ans["consistent"]:
+        return True
+    kind = item[0]
+    if kind == "KB":
+        return False
+    if kind == "unsat":
+        return item[1] in ans["unsat"]
+    if kind == "te":
+        return item[1] in ans["thing_equiv"]
+    if kind == "pair":
+        s, t2 = item[1], item[2]
+        return (s in ans["unsat"] or t2 in ans["thing_equiv"]
+                or [s, t2] in [list(x) for x in ans["pairs"]])
+    if kind == "type":
+        return None  # realize types are judged by the types oracle below
+    return None
+
+
+def order_law(ora, classes, arms):
+    """#363 after #630: answers under RUSTDL_WEDGE_NOMINAL_GEN_FIRST=1 and =0 must agree
+    where both are definite (status ok, not `incomplete`, not `consistency_undetermined`).
+    A one-sided item the oracle refutes is an `order-FP` (a finding); one it confirms is an
+    `order-MISSED`, a finding only if the missing side was certified with no trusted Sat,
+    else exposed; with no agreed oracle it is a lead. `classify` against `classify_aa` (=1
+    twice) is the noise floor, counted apart. Returns (findings, leads, aa_items)."""
+    ans = ora.get("answer") if ora.get("verdict") == "agree" else None
+    types = ora.get("types") or {}
+    types_ok = types.get("verdict") == "agree"
+    out, leads = [], []
+
+    def j_of(name):
+        a = arms.get(name) or {}
+        j = a.get("json") if a.get("status") == "ok" else None
+        if j is None or j.get("incomplete") or j.get("consistency_undetermined"):
+            return None
+        return j
+
+    def certified(name, j):
+        if collapsed(j):
+            return False
+        if name.startswith("classify"):
+            return bool(j.get("completeness_guaranteed")) and not j.get("trusted_sat_refutations")
+        if name.startswith("consistent"):
+            return not (j.get("relies_on_trusted_consistency") or j.get("dropped")
+                        or j.get("wedge_clauses_refused") or j.get("data_case_split_risk")
+                        or j.get("universal_role_ordinary"))
+        return False
+
+    def judge(base, a_name, b_name, a_items, b_items, holds_fn, ja, jb):
+        # An inconsistent answer entails every item, so when either side has `KB` only
+        # the KB item is compared; otherwise the consistent side's pairs read as one-sided
+        # and the miss is charged to the side that answered correctly (#363 MN0).
+        kb = {("KB",)}
+        if kb & (a_items | b_items):
+            # Items elided this way are still an order-FP of their own side if the
+            # oracle refutes them; only the MISSED direction is implied.
+            for side, items in ((a_name, a_items), (b_name, b_items)):
+                for item in sorted(items - kb):
+                    if holds_fn(item) is False:
+                        out.append({"kind": "order-FP", "tier": "finding",
+                                    "witness": "|".join(str(x) for x in item), "arm": side})
+            a_items, b_items = a_items & kb, b_items & kb
+        for side, mine, other, jm_name, jm in ((a_name, a_items, b_items, b_name, jb),
+                                               (b_name, b_items, a_items, a_name, ja)):
+            for item in sorted(mine - other):
+                # `_classify_items` elides the pairs an unsat subject or a ⊤-equivalent
+                # target entails; such a pair is implied by `other`, not missing from it.
+                if item[0] == "pair" and (("unsat", item[1]) in other or ("te", item[2]) in other):
+                    if holds_fn(item) is False:
+                        out.append({"kind": "order-FP", "tier": "finding",
+                                    "witness": "|".join(str(x) for x in item), "arm": side})
+                    continue
+                h = holds_fn(item)
+                w = "|".join(str(x) for x in item)
+                if h is None:
+                    leads.append({"arm": base, "side": side, "witness": w})
+                elif h is False:
+                    out.append({"kind": "order-FP", "tier": "finding", "witness": w,
+                                "arm": side})
+                else:
+                    tier = "finding" if certified(jm_name, jm) else "exposed"
+                    out.append({"kind": "order-MISSED", "tier": tier, "witness": w,
+                                "arm": jm_name})
+
+    hold = lambda item: _oracle_holds(ans, item)
+    ja, jb = j_of("classify"), j_of("classify_gf0")
+    if ja is not None and jb is not None:
+        judge("classify", "classify", "classify_gf0", _classify_items(ja, classes),
+              _classify_items(jb, classes), hold, ja, jb)
+    ka, kb = j_of("consistent"), j_of("consistent_gf0")
+    if ka is not None and kb is not None:
+        ia = {("KB",)} if ka.get("consistent") is False else set()
+        ib = {("KB",)} if kb.get("consistent") is False else set()
+        judge("consistent", "consistent", "consistent_gf0", ia, ib, hold, ka, kb)
+    ra, rb = j_of("realize"), j_of("realize_gf0")
+    if ra is not None and rb is not None:
+        def r_items(j):
+            if j.get("consistent") is False:
+                return {("KB",)}
+            return {("type", i["iri"], c) for i in j.get("individuals", [])
+                    for c in i.get("types", []) if c in classes}
+
+        def type_hold(item):
+            if item[0] == "KB":
+                return hold(item)
+            if ans is not None and not ans["consistent"]:
+                return True  # an inconsistent KB entails every type, as `_oracle_holds` says
+            if not types_ok or item[1] not in types["types"]:
+                return None  # `score_types` skips an individual the oracle does not type
+            return item[2] in types["types"][item[1]]
+        judge("realize", "realize", "realize_gf0", r_items(ra), r_items(rb), type_hold, ra, rb)
+    sa = (arms.get(SAT_ARM) or {}).get("json") if (arms.get(SAT_ARM) or {}).get("status") == "ok" else None
+    sb = (arms.get("sat_gf0") or {}).get("json") if (arms.get("sat_gf0") or {}).get("status") == "ok" else None
+    if sa is not None and sb is not None:
+        aa_, bb_ = sa.get("answers") or {}, sb.get("answers") or {}
+        definite = ("sat", "unsat", "inconsistent")
+        both = [c for c in aa_ if aa_[c] in definite and bb_.get(c) in definite]
+        ia = {("unsat", c) for c in both if aa_[c] == "unsat"}
+        ib = {("unsat", c) for c in both if bb_[c] == "unsat"}
+        # `sat` answers `inconsistent` for a KB it finds inconsistent: the KB item.
+        if any(aa_[c] == "inconsistent" for c in both):
+            ia.add(("KB",))
+        if any(bb_[c] == "inconsistent" for c in both):
+            ib.add(("KB",))
+        judge("sat", SAT_ARM, "sat_gf0", ia, ib, hold, {}, {})
+    aa_items = []
+    jc = j_of("classify_aa")
+    if ja is not None and jc is not None:
+        a1, a2 = _classify_items(ja, classes), _classify_items(jc, classes)
+        aa_items = ["|".join(str(x) for x in i) for i in sorted(a1 ^ a2)]
+    return out, leads, aa_items
+
+
 def bucket(rec):
     v = rec["oracle"]["verdict"]
     if v != "agree":
@@ -596,7 +769,7 @@ def _cpu():
     return s.ru_utime + s.ru_stime + c.ru_utime + c.ru_stime
 
 
-def one_case(path, binary, env, cache, out_dir, realize=False, sat=False):
+def one_case(path, binary, env, cache, out_dir, realize=False, sat=False, order=False):
     dest = Path(out_dir) / "cases" / (Path(path).stem + ".json")
     if dest.exists():
         return json.loads(dest.read_text())
@@ -619,7 +792,7 @@ def one_case(path, binary, env, cache, out_dir, realize=False, sat=False):
         rec["oracle_types"] = ora["types"]
     zm = zero_motif(motif)
     if ora["verdict"] in ("agree", "peer-disagree") or (zm and ora["verdict"] == "peer-fail"):
-        for arm in arms_for(realize, sat):
+        for arm in arms_for(realize, sat, order):
             rec["arms"][arm] = run_arm(binary, arm, path, env)
     if ora["verdict"] == "agree":
         rec["oracle_consistent"] = ora["answer"]["consistent"]
@@ -635,12 +808,17 @@ def one_case(path, binary, env, cache, out_dir, realize=False, sat=False):
                                      if ora["types"].get("verdict") == "agree" else 0)
         if sat:
             rec["findings"] += score_sat(ora["answer"], rec["arms"][SAT_ARM])
-            sa = rec["arms"][SAT_ARM]
-            bad = sorted(c for c, x in sa["json"]["answers"].items() if x in ("fail", "timeout"))
-            if bad and ora["answer"]["consistent"]:
-                # A crash or a cap on a KB the peers call consistent is a failure, not clean.
-                sa["status"] = "fail"
-                sa["failed_classes"] = bad[:5]
+            for name in (SAT_ARM, "sat_gf0"):
+                sa = rec["arms"].get(name)
+                if not sa or sa.get("status") != "ok":
+                    continue
+                bad = sorted(c for c, x in sa["json"]["answers"].items()
+                             if x in ("fail", "timeout"))
+                if bad and ora["answer"]["consistent"]:
+                    # A crash or a cap on a KB the peers call consistent is a failure, not
+                    # clean, on either order (both are promoted before the order law runs).
+                    sa["status"] = "fail"
+                    sa["failed_classes"] = bad[:5]
     if zm and rec["arms"]:
         recheck_log = {}
 
@@ -688,13 +866,18 @@ def one_case(path, binary, env, cache, out_dir, realize=False, sat=False):
             if sat and SAT_ARM in rec["arms"] and rec["arms"][SAT_ARM].get("json"):
                 rec["hermit_findings"] += score_sat(hans, rec["arms"][SAT_ARM])
     rec["bucket"] = bucket(rec)
+    if order and rec["arms"]:
+        found, leads, aa_items = order_law(ora, classes, rec["arms"])
+        rec["order_findings"], rec["order_leads"], rec["order_aa"] = found, leads, aa_items
+        rec["findings"] += found
+        rec["bucket"] = bucket(rec)
     # keep the per-case record small: drop the raw JSON of clean arms
     for name, a in rec["arms"].items():
         j = a.pop("json", None)
-        if name == SAT_ARM and j is not None:
+        if name in (SAT_ARM, "sat_gf0") and j is not None:
             vals = list(j["answers"].values())
             a["summary"] = {k: vals.count(k) for k in ("sat", "unsat", "unknown", "inconsistent",
-                                                         "timeout", "fail")}
+                                                         "timeout", "fail", "skipped-after-hang")}
             continue
         if j is not None:
             a["summary"] = {k: j.get(k) for k in (
@@ -702,7 +885,10 @@ def one_case(path, binary, env, cache, out_dir, realize=False, sat=False):
                 "relies_on_trusted_consistency", "wedge_clauses_refused",
                 "trusted_sat_refutations", "wedge_hierarchy_blind", "dropped",
                 "consistency_undetermined", "universal_role_ordinary",
-                "data_case_split_risk", "collapsed_operands")}
+                "data_case_split_risk", "collapsed_operands",
+                # wedge telemetry (#630 / MN1): a stall or merge-churn stop
+                "consistency_wedge_stalled", "wedge_merge_churn_stops",
+                "consistency_wedge_merge_churn_stops", "stalled_wedge_fallback")}
     rec["cpu_s"] = round(_cpu() - cpu0, 3)
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.with_suffix(".part")
@@ -808,7 +994,7 @@ def cmd_run(a):
     (out / "manifest.json").write_text(json.dumps({
         "tag": a.tag, "binary": a.bin, "env": env, "cases": str(a.cases), "n": len(files),
         "rustdl_cap_s": RUSTDL_CAP, "peer_cap_s": orc.PEER_CAP, "cores": a.cores,
-        "realize": a.realize, "sat": a.sat, "gen_hash": gen.gen_hash(),
+        "realize": a.realize, "sat": a.sat, "order": a.order, "gen_hash": gen.gen_hash(),
         "oracle_version": orc.ORACLE_VERSION},
         indent=1))
     cores = [int(c) for c in a.cores.split(",")]
@@ -820,7 +1006,7 @@ def cmd_run(a):
     with futures.ProcessPoolExecutor(max_workers=len(cores), initializer=_pin,
                                      initargs=(q,)) as ex:
         futs = {ex.submit(one_case, str(f), a.bin, env, a.oracle_cache, str(out), a.realize,
-                          a.sat): f
+                          a.sat, a.order): f
                 for f in files}
         for f in futures.as_completed(futs):
             done += 1
@@ -975,6 +1161,25 @@ def cmd_report(a):
                     and summ(r).get("completeness_guaranteed")),
             } for tag in ("#645", "#650", "#651")},
         "label_conflicts": sorted(c for c, r in recs.items() if r.get("label_conflict")),
+        # wedge_nominal (#363 after #630): the order law, and the wedge telemetry MN1 is
+        # judged on: a stall or a merge-churn stop on the default `classify` arm, the arm
+        # the MN1 criterion was declared on (only classify JSON carries these fields).
+        "order": {
+            "cases": sum("order_findings" in r for r in recs.values()),
+            "findings_by_kind_tier": dict(Counter(
+                f"{f['kind']}/{f['tier']}/{f['arm']}" for r in recs.values()
+                for f in r.get("order_findings", []))),
+            "finding_cases": sorted(c for c, r in recs.items() if any(
+                f["tier"] == "finding" for f in r.get("order_findings", []))),
+            "lead_cases": sorted(c for c, r in recs.items() if r.get("order_leads")),
+            "aa_noise_cases": sorted(c for c, r in recs.items() if r.get("order_aa")),
+        },
+        "wedge_telemetry_cases": sorted(
+            c for c, r in recs.items() if any(
+                (a.get("summary") or {}).get("consistency_wedge_stalled")
+                or (a.get("summary") or {}).get("wedge_merge_churn_stops")
+                or (a.get("summary") or {}).get("consistency_wedge_merge_churn_stops")
+                for name, a in r["arms"].items() if name == "classify")),
         "zero_certificate_conflicts": sorted(
             c for c, r in recs.items() if r.get("zero_split")
             and any(summ(r, arm).get("completeness_guaranteed")
@@ -1539,6 +1744,73 @@ def self_test():
         label_conflict("c_qdisj/q1/ctl", {"consistent": False}),
         label_conflict("c_pigeon/-/ctl", {"consistent": False})],
        [True, False, False, True, False, False])
+    # order law (#363 after #630)
+    def oj(**kw):
+        j = {"consistent": True, "incomplete": False, "completeness_guaranteed": False,
+             "trusted_sat_refutations": 0, "unsatisfiable": [], "equivalent_groups": [],
+             "direct_subsumptions": []}
+        j.update(kw)
+        return {"status": "ok", "json": j}
+    agree = {"verdict": "agree", "answer": {"consistent": True, "unsat": [],
+                                            "thing_equiv": [], "pairs": [[A, B]]}}
+    lk = lambda r: sorted((f["kind"], f["tier"], f["arm"]) for f in r[0])
+    ok("order law: a one-sided pair the oracle refutes is an order-FP",
+       lk(order_law(agree, classes, {"classify": oj(direct_subsumptions=[[A, C]]),
+                                     "classify_gf0": oj()})),
+       [("order-FP", "finding", "classify")])
+    ok("order law: a one-sided confirmed pair, the other side uncertified, is exposed",
+       lk(order_law(agree, classes, {"classify": oj(direct_subsumptions=[[A, B]]),
+                                     "classify_gf0": oj()})),
+       [("order-MISSED", "exposed", "classify_gf0")])
+    ok("order law: ... and a finding when the missing side is certified with no trusted Sat",
+       lk(order_law(agree, classes, {"classify": oj(direct_subsumptions=[[A, B]]),
+                                     "classify_gf0": oj(completeness_guaranteed=True)})),
+       [("order-MISSED", "finding", "classify_gf0")])
+    ok("order law: with no agreed oracle a one-sided item is a lead",
+       [len(x) for x in order_law({"verdict": "peer-disagree"}, classes,
+                                  {"classify": oj(direct_subsumptions=[[A, C]]),
+                                   "classify_gf0": oj()})[:2]], [0, 1])
+    ok("order law: an incomplete side is not compared",
+       order_law(agree, classes, {"classify": oj(direct_subsumptions=[[A, C]]),
+                                  "classify_gf0": oj(incomplete=True)})[0], [])
+    ok("order law: the A/A arm is counted apart, never tiered",
+       [len(x) for x in order_law(agree, classes, {"classify": oj(direct_subsumptions=[[A, C]]),
+                                                    "classify_aa": oj()})], [0, 0, 1])
+    ok("order law: a one-sided inconsistency on `consistent` the oracle refutes is an order-FP",
+       lk(order_law(agree, classes, {"consistent": {"status": "ok", "json": {"consistent": False}},
+                                     "consistent_gf0": {"status": "ok", "json": {"consistent": True}}})),
+       [("order-FP", "finding", "consistent")])
+    inc = {"verdict": "agree", "answer": {"consistent": False, "unsat": [],
+                                          "thing_equiv": [], "pairs": []}}
+    ok("order law: a missed inconsistency is charged to the consistent side only",
+       lk(order_law(inc, classes, {"classify": oj(direct_subsumptions=[[A, C]]),
+                                   "classify_gf0": oj(consistent=False)})),
+       [("order-MISSED", "exposed", "classify")])
+    ok("order law: a pair the other side implies by an unsat subject is not one-sided",
+       lk(order_law(agree, classes, {"classify": oj(direct_subsumptions=[[A, B]]),
+                                     "classify_gf0": oj(unsatisfiable=[A])})),
+       [("order-FP", "finding", "classify_gf0")])
+    ok("order law: a one-sided `inconsistent` on the sat arm is compared (KB)",
+       lk(order_law(agree, classes, {SAT_ARM: {"status": "ok", "json": {"answers": {A: "sat", B: "sat"}}},
+                                     "sat_gf0": {"status": "ok", "json": {"answers": {A: "inconsistent", B: "inconsistent"}}}})),
+       [("order-FP", "finding", "sat_gf0")])
+    ok("order law: a consistent side with refused wedge clauses is not certified",
+       lk(order_law(inc, classes, {"consistent": {"status": "ok", "json": {"consistent": True, "wedge_clauses_refused": 3}},
+                                   "consistent_gf0": {"status": "ok", "json": {"consistent": False}}})),
+       [("order-MISSED", "exposed", "consistent")])
+    typed = dict(agree, types={"verdict": "agree", "types": {"i1": [A]}})
+    ok("order law: a type on an individual the oracle does not type is a lead, not an FP",
+       [len(x) for x in order_law(typed, classes, {
+           "realize": {"status": "ok", "json": {"consistent": True, "individuals": [{"iri": "i2", "types": [B]}]}},
+           "realize_gf0": {"status": "ok", "json": {"consistent": True, "individuals": []}}})[:2]], [0, 1])
+    ok("order law: a pair elided as implied is still an order-FP of its own side if refuted",
+       lk(order_law(agree, classes, {"classify": oj(unsatisfiable=[A]),
+                                     "classify_gf0": oj(direct_subsumptions=[[A, C]])})),
+       [("order-FP", "finding", "classify"), ("order-FP", "finding", "classify_gf0")])
+    ok("order law: the sat arm compares definite answers only",
+       lk(order_law(agree, classes, {SAT_ARM: {"status": "ok", "json": {"answers": {A: "unsat", B: "timeout"}}},
+                                     "sat_gf0": {"status": "ok", "json": {"answers": {A: "sat", B: "unsat"}}}})),
+       [("order-FP", "finding", SAT_ARM)])
     print(f"run self-test: {'all ok' if not fails else f'{fails} FAILED'}")
     return 1 if fails else 0
 
@@ -1565,6 +1837,9 @@ def main():
     p.add_argument("--oracle-cache", required=True)
     p.add_argument("--realize", action="store_true",
                    help="add the realize arms; the peers classify the N_x-augmented file")
+    p.add_argument("--order", action="store_true",
+                   help="rerun the arms with RUSTDL_WEDGE_NOMINAL_GEN_FIRST=0 (and classify "
+                        "once more on the default) and score the order law (#630)")
     p.add_argument("--sat", action="store_true",
                    help="add the per-class `sat` arm (the per-query surface)")
     p = sub.add_parser("report")

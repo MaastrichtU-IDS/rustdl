@@ -137,7 +137,10 @@ Current `#N` rows:
 | issue | rows | what |
 |---|---|---|
 | #712 | r-ro: `perpair`, 2 queries (HANG) | per-query hang on ro since d4808527 (`RUSTDL_TABLEAU_PARENT_EQ_BLOCK`) |
-| #661 | c708-cx1_abx: classify, consistent, realize (MISS) | inconsistent by the hand proof above; rustdl reports consistent with `relies_on_trusted_consistency` |
+
+Before #708 (e7311344), `c708-cx1_abx` needed three `#661` rows: rustdl reported it consistent,
+with `relies_on_trusted_consistency`, against the hand proof above. #708 fixed it and 19 other
+#708 canaries' KB verdicts, and the freeze was retaken on e7311344.
 
 #664, #667, #669 and #693 have no `#N` rows. Their InverseFunctional shapes occur in 198 G
 fixtures, and on main none of those gives an FP or an unsignalled miss. A signalled miss in those
@@ -154,6 +157,48 @@ shapes is a `freeze` row like any other.
 - **An upstream change to a real ontology.** `fetch_real.py` fails on the sha. Re-pin it in
   `real.tsv` and in `scripts/fetch-real-ontologies.sh`, re-export, and regenerate its
   `konclude-input/*-classified.owx`.
+
+## Calibration (2026-12-12)
+
+Every check here was run once, with the result shown. A net that cannot fail proves nothing.
+
+- **The checker.** `check.py --self-test` covers 31 scenarios, and 20 sabotages of the gate's
+  rules each make it fail. Each sabotage loosens one rule in a copy of `check.py`: misses read as
+  signalled, the ratchet off, no stale-row check, no de-certification, no sha check, no elision,
+  `te` scored on classify, lax JSON keys, defaults mode reporting misses, a `freeze` row covering
+  an FP, a timeout not counted as an error, realize ignoring types, query exit 3 read as an error,
+  HANG rows covering any error, HANG rows ignored, a stale `#N` row failing, a stale `freeze` row
+  warning, tier P checking nothing, and tier P ignoring the field value.
+- **Pre-#708 head (a8a7bc40) against this freeze.** It fails with 59 signalled misses on the
+  #708 canaries. Current main passes.
+- **Pre-#705 head (0fc52af4).** Tier P fails it with 16 FAILs:
+  - **2 are the #692 hang**, on classify and on consistent.
+  - **14 are the missing out-of-profile signal.** This binary predates that key, and the
+    calibration wrapper filled the key with 0.
+
+  The other tiers pass on that head, because #705 changed nothing on valid input.
+- **Stored mutants, each against its own base.** A mutant's catches are the failures its control
+  (same base) does not have.
+  - **MU1** (`∃u.C` folds to ⊤): 148 FPs on the 90 shipped 363u fixtures, where its control is
+    green. On every other fixture it adds nothing, because the mutation only fires on
+    universal-role input.
+  - **MD1** (`data_case_split_risk` always false): outside its own round it adds 10 unsignalled
+    misses, on 363z data-split fixtures.
+
+## Determinism and budgets
+
+Every classify call is unbounded, and a fixture was kept only if its verdict holds under load.
+
+- **Repeat runs.** Two full runs on e7311344 gave identical verdicts except for one signal,
+  `consistency_undetermined` on an ro query, which comes from a wall-clock cut. The answer and
+  its other signals were the same.
+- **Contention.** A run under 5× CPU contention (five workers on one core, on a8a7bc40) gave the
+  same verdicts, except that wine classify gained `derived_same_undecided`, also a wall-clock
+  signal. The answer was the same.
+- **Why that cannot flip the gate.** No `freeze` row depends on those signals: none of the 120
+  carries a timing-dependent signal.
+- **Cost.** A full pass costs about 700 CPU-s (the three #712 HANG rows each wait out the 120 s
+  call timeout), and the defaults pass about 550 CPU-s.
 
 The fixture set is checked against itself: `check.py --self-test` replays scripted answers
 through a fake binary, one scenario per outcome row, and must give exactly the named outcome for

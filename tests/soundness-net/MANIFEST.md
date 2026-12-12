@@ -95,7 +95,8 @@ a timeout is a hang. On the pre-#705 head (0fc52af4), #692's fixture hangs on bo
 
 Each fixture lists the surfaces to run on it:
 
-- `classify`, unbounded with `--pair-timeout-ms 0 --global-timeout-ms 0`;
+- `classify`, unbounded with `--pair-timeout-ms 0 --global-timeout-ms 0` (the other surfaces have
+  no such flags and run at their defaults; a cut there is signalled);
 - `perpair`: `classify` under `RUSTDL_CLASSIFY_VERIFY_REFUTATIONS=1`, which is checked for FPs only;
 - `consistent`;
 - `realize`: types where the oracle has them (from the `N_x ≡ {x}` augmentation), else the KB
@@ -108,15 +109,20 @@ The comparison works on items:
 - The items are `KB`, `unsat|C`, `te|C` (C ≡ ⊤), `pair|C|D` and `type|i|C`.
 - When either side finds the KB inconsistent, only `KB` is compared.
 - A pair implied by an unsatisfiable subject, or by a ⊤-equivalent target, is elided.
-- `classify --json` has no `owl:Thing` node, so it never states `C ≡ ⊤`. `te|C` is therefore not
-  scored on classify; export adds a `subclass-expr owl:Thing C` query instead.
+- `te|C` (`C ≡ ⊤`) is not scored on classify: `classify --json` has no `owl:Thing` node, so it
+  could only be inferred from every class being under `C`. Export adds a
+  `subclass-expr owl:Thing C` query for every such `C` instead.
 
 Each surface has its own signal table, listed as `SIGNALS` in `check.py` and read with strict keys
 (a missing key is an error). A miss is "signalled" only if a field in its surface's table is
 raised.
 
 The job then runs a second pass at default budgets (`--mode defaults`), which fails on FPs only,
-since budget cuts make misses legitimate there.
+since budget cuts make misses legitimate there. Tier P is checked in that pass too.
+
+Exit 3 with JSON (a signalled give-up) reads like exit 0 on every surface. An error exit saying
+"ontology is inconsistent" reads as the answer KB on every surface, so a false inconsistency
+there is an FP, not a missing answer.
 
 ## known.tsv and the freeze
 
@@ -129,8 +135,9 @@ since budget cuts make misses legitimate there.
   cover an FP.
 - **The freeze itself.**
   `check.py --write-known --bin <main build> --real-dir <fetch dir>` rewrites `known.tsv` and
-  `certified.txt` from one full run. It refuses an FP, an unsignalled miss or a non-hang error
-  that has no `#N` row.
+  `certified.txt` from one full run, both or neither. It refuses an FP, an unsignalled miss or a
+  non-hang error that has no `#N` row. A lost certificate is accepted: re-freezing is the
+  decision to accept it, and the PR diff of `certified.txt` shows it.
 
 Current `#N` rows:
 
@@ -162,13 +169,11 @@ shapes is a `freeze` row like any other.
 
 Every check here was run once, with the result shown. A net that cannot fail proves nothing.
 
-- **The checker.** `check.py --self-test` covers 30 scenarios plus 3 checks (two warnings
-  and the defaults-mode pass), and 19 sabotages of the gate's rules each make it fail. Each sabotage loosens one rule in a copy of `check.py`: misses read as
-  signalled, the ratchet off, no stale-row check, no de-certification, no sha check, no elision,
-  `te` scored on classify, lax JSON keys, defaults mode reporting misses, a `freeze` row covering
-  an FP, a timeout not counted as an error, realize ignoring types, query exit 3 read as an error,
-  HANG rows covering any error, HANG rows ignored, a stale `#N` row failing, a stale `freeze` row
-  warning, tier P checking nothing, and tier P ignoring the field value.
+- **The checker.** `check.py --self-test` gives 48 checks: one scenario per outcome row, the
+  defaults-mode pass, the `known.tsv` round trip, and `main()`'s refusals (an unknown `--only`
+  id, `--write-known` on a subset, an orphan known row, an empty fixture set).
+  `scripts/soundness-net/sabotage.py` loosens each of 30 rules in a copy of `check.py`, and the
+  self-test catches every one. Run it after changing the checker.
 - **Pre-#708 head (a8a7bc40) against this freeze.** It fails with 59 signalled misses on the
   #708 canaries. Current main passes.
 - **Pre-#705 head (0fc52af4).** Tier P fails it with 16 FAILs:

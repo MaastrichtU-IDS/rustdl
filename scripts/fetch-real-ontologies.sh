@@ -20,7 +20,7 @@ ROBOT_IMAGE="${ROBOT_IMAGE:-obolibrary/robot:v1.9.6}"
 
 mkdir -p "$OUT"
 
-# Each entry: <slug>|<source URL>|<downloaded filename>|<sha256 of the download>
+# Each entry: <slug>|<source URL>|<downloaded filename>|<sha256 of the download>[|<fallback URL>]
 # The OFN output is always <slug>.ofn.
 #
 # Every download is pinned (#363): a versioned URL where one exists, and always a sha256,
@@ -39,7 +39,7 @@ mkdir -p "$OUT"
 SOURCES=(
     "sio|https://semanticscience.org/ontology/sio/v1.61/sio-release.owl|sio.owl|a7025c9bc510749a9ff72858298228797396e92b5063f3b21f9c93d08a26e425"
     "sulo|https://w3id.org/sulo/sulo.ttl|sulo.ttl|433c83980ff2c37f241f8150d5525b84caeed9fa87825ff30341716c93c25a5e"
-    "family|https://web.archive.org/web/20260312112433id_/http://www.cs.man.ac.uk/~stevensr/ontology/family.rdf.owl|family.rdf.owl|2caff4a8fa89547401c56cde66d4892c8580f684e7e83182e16edfb8a9fab715"
+    "family|https://web.archive.org/web/20260312112433id_/http://www.cs.man.ac.uk/~stevensr/ontology/family.rdf.owl|family.rdf.owl|2caff4a8fa89547401c56cde66d4892c8580f684e7e83182e16edfb8a9fab715|https://www.cs.man.ac.uk/~stevensr/ontology/family.rdf.owl"
     # Pizza v2.0 pinned to a commit: protege.stanford.edu is unreachable from some
     # hosts, and the repo's next commit (4922ecbd, 2025) renames every IRI. This
     # revision reproduces the documented closure (pizza 499 = Konclude 499).
@@ -51,11 +51,13 @@ SOURCES=(
     "go-basic|https://purl.obolibrary.org/obo/go/go-basic.obo|go-basic.obo|b08d45b268b8c24ccb2513dbbbc7d4df9f6521c099b413f79eb31e06e0fa3bcc"
 )
 
-# fetch_pinned <url> <out> <sha256>: the URL, then its Wayback copy; fail unless one of them
-# gives exactly the pinned bytes.
+# fetch_pinned <url> <out> <sha256> [fallback-url ...]: the URL, any fallbacks, then the URL's
+# Wayback copy; fail unless one of them gives exactly the pinned bytes. (A Wayback copy is not
+# always byte-identical: sulo's differs today, so it only helps where it matches.)
 fetch_pinned() {
     local url="$1" out="$2" want="$3" got
-    for u in "$url" "https://web.archive.org/web/2026id_/$url"; do
+    shift 3
+    for u in "$url" "$@" "https://web.archive.org/web/2026id_/$url"; do
         if curl -sS --fail --max-time 300 -L -o "$out" "$u"; then
             got=$(sha256sum "$out" | cut -d' ' -f1)
             [[ "$got" == "$want" ]] && return 0
@@ -68,12 +70,14 @@ fetch_pinned() {
 }
 
 fetch_one() {
-    local slug url src sha
-    IFS='|' read -r slug url src sha <<<"$1"
+    # Called as `fetch_one … || failed+=…`, so `set -e` is off in here: every step returns.
+    local slug url src sha fallback
+    IFS='|' read -r slug url src sha fallback <<<"$1"
 
     echo "==> $slug"
     echo "    fetch: $url"
-    fetch_pinned "$url" "$OUT/$src" "$sha"
+    # shellcheck disable=SC2086  # an empty $fallback adds no argument
+    fetch_pinned "$url" "$OUT/$src" "$sha" $fallback || return 1
     local bytes
     bytes=$(stat -c%s "$OUT/$src")
     printf "    saved: ontologies/real/%s (%s bytes)\n" "$src" "$bytes"
@@ -82,14 +86,17 @@ fetch_one() {
     docker run --rm \
         -v "$OUT:/work" -w /work \
         "$ROBOT_IMAGE" \
-        robot convert --input "$src" --format ofn --output "$slug.ofn" >/dev/null
+        robot convert --input "$src" --format ofn --output "$slug.ofn" >/dev/null || return 1
     local ofn_bytes
     ofn_bytes=$(stat -c%s "$OUT/$slug.ofn")
     printf "    saved: ontologies/real/%s.ofn (%s bytes)\n" "$slug" "$ofn_bytes"
 }
 
+# One source that fails (a changed upstream, an outage) does not stop the others; the script
+# lists the failures and exits non-zero at the end.
+failed=()
 for entry in "${SOURCES[@]}"; do
-    fetch_one "$entry"
+    fetch_one "$entry" || failed+=("${entry%%|*}")
 done
 
 # Wine needs special handling: the W3C OWL-guide wine ontology imports
@@ -102,9 +109,9 @@ fetch_wine() {
     echo "==> wine (W3C wine+food, merged)"
     local base="https://www.w3.org/TR/2003/PR-owl-guide-20031209"
     fetch_pinned "$base/wine" "$OUT/wine.rdf" \
-        bb1666593f9d7ba2ec9cb06dd4fcc17751ac8d523dc33ce22bcee6beeda778eb
+        bb1666593f9d7ba2ec9cb06dd4fcc17751ac8d523dc33ce22bcee6beeda778eb || return 1
     fetch_pinned "$base/food" "$OUT/food.rdf" \
-        64af31d99ee62f58b7daa18977bbb27973c67a717d5d6317f42400bd53504184
+        64af31d99ee62f58b7daa18977bbb27973c67a717d5d6317f42400bd53504184 || return 1
     # Strip circular owl:imports so ROBOT does not try to resolve them
     # over the network (food imports wine imports food).
     grep -v 'owl:imports' "$OUT/wine.rdf" > "$OUT/wine-noimport.rdf"
@@ -114,11 +121,11 @@ fetch_wine() {
         -v "$OUT:/work" -w /work \
         "$ROBOT_IMAGE" \
         robot merge --input wine-noimport.rdf --input food-noimport.rdf \
-              convert --format ofn --output wine.ofn >/dev/null
+              convert --format ofn --output wine.ofn >/dev/null || return 1
     rm -f "$OUT/wine-noimport.rdf" "$OUT/food-noimport.rdf"
     printf "    saved: ontologies/real/wine.ofn (%s bytes)\n" "$(stat -c%s "$OUT/wine.ofn")"
 }
-fetch_wine
+fetch_wine || failed+=(wine)
 
 # bibtex: a datatype-heavy fixture (41 DataMinCardinality + 40
 # DataPropertyDomain + 39 DataPropertyRange, 15 classes) extracted from
@@ -150,3 +157,7 @@ cat <<EOF
 Done. Files in $OUT:
 $(ls -lh "$OUT")
 EOF
+if ((${#failed[@]})); then
+    echo "FAILED: ${failed[*]} (see the errors above)" >&2
+    exit 1
+fi

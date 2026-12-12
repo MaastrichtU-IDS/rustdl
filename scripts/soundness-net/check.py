@@ -20,15 +20,28 @@ Outcomes, per (fixture, surface, item):
     MISS, unsignalled   an oracle item is absent and the answer carries none of its surface's
                         completeness signals (SIGNALS below): FAIL unless listed under `#N`.
     MISS, signalled     FAIL unless known.tsv lists it (`#N` or `freeze`): the ratchet.
-    stale known row     a listed FP/MISS that no longer occurs: FAIL until the row is removed,
-                        so the ratchet tightens instead of hiding a later regression.
+    stale known row     a listed row that no longer occurs. A `freeze` row: FAIL until it is
+                        removed, so the ratchet tightens instead of hiding a later regression.
+                        A `#N` row: a warning (the fix landed: close the issue, drop the row).
     de-certification    `completeness_guaranteed` false on a fixture frozen as certified: FAIL.
     error               a timeout (a hang: every fixture finishes in seconds), an unexpected exit
-                        code, unparsable JSON or a missing JSON key (schema drift): FAIL.
+                        code, unparsable JSON or a missing JSON key (schema drift): FAIL. A
+                        timeout a `HANG` row lists under `#N` is a warning. Exit 3 with JSON is
+                        a signalled give-up, read like exit 0. An error exit saying "ontology
+                        is inconsistent" is the answer KB, on every surface.
+    tier P              no oracle (input outside OWL 2 DL): each surface must finish and report
+                        the row's `expect` fields; a field that differs is an unsignalled MISS.
+
+Only classify runs with unbounded budgets (`--pair-timeout-ms 0 --global-timeout-ms 0`); the
+other surfaces have no such flags and run at their defaults. A cut there is signalled.
     stale input         the input's sha256 differs from expected.jsonl's: FAIL.
 
 `--mode defaults` is the second pass: shipped defaults (no budget flags, default threads), FP
-only, because an FP does not depend on timing and a miss can.
+only, because an FP does not depend on timing and a miss can. Tier P is checked too: its signal
+is read off the input, not cut by a budget.
+
+`--self-test` replays scripted answers through a fake binary (one scenario per outcome row);
+`sabotage.py` loosens each rule in turn and checks the self-test notices.
 
 Usage:
     check.py --bin target/ci-net/rustdl --real-dir DIR [--jobs 4] [--mode full|defaults]
@@ -187,13 +200,15 @@ class Result:
 
 def check_profile(case, path, r, defaults, call):
     """Tier P: input outside OWL 2 DL, so no oracle. Each surface must finish (no hang, no
-    crash) and report what the row's `expect` says: the out-of-profile signal. Defaults mode
-    checks FPs only, and P has none to check."""
-    if defaults:
-        return r
+    crash) and report what the row's `expect` says: the out-of-profile signal. The signal is
+    read off the input, not cut by a budget, so the defaults pass checks it too."""
     for surface, want in sorted(case["expect"].items()):
         args = [surface, "--json"] + (UNBOUNDED if surface == "classify" else []) + [str(path)]
         j, _ = call(surface, args)
+        if j == "inconsistent":  # an error exit, no JSON, so no signal
+            r.add(surface, "KB", "MISS-unsignalled",
+                  "out-of-profile input reported inconsistent with no JSON signal")
+            continue
         if not isinstance(j, dict):
             continue
         for field, v in sorted(want.items()):
@@ -242,7 +257,9 @@ def check_case(case, binary, real_dir, mode):
             r.add(surface, i, "MISS-signalled" if sig else "MISS-unsignalled",
                   ",".join(sig))
 
-    def call(surface, args, env_extra=None, ok_rcs=(0,)):
+    def call(surface, args, env_extra=None, ok_rcs=(0, 3)):
+        # Exit 3 is a signalled give-up (no verdict, incomplete) on every surface; its JSON
+        # carries the signal. Without parseable JSON it is still an error.
         p = run(binary, args, env_extra or {}, defaults)
         if p is None:
             r.add(surface, "-", "error", f"timeout after {CALL_TIMEOUT}s (hang)")
@@ -265,7 +282,11 @@ def check_case(case, binary, real_dir, mode):
         if "classify" in surfaces:
             args = ["classify", "--json"] + ([] if defaults else UNBOUNDED) + [str(path)]
             j, _ = call("classify", args)
-            if isinstance(j, dict):
+            # An error exit saying "inconsistent" is an answer, not a missing one: KB only.
+            if j == "inconsistent":
+                gate("classify", "classify", {}, {"KB"}, truth, signal_list=[],
+                     excl=cls_excluded)
+            elif isinstance(j, dict):
                 gate("classify", "classify", j, classify_items(j, classes), truth,
                      excl=cls_excluded)
                 r.guaranteed = j["completeness_guaranteed"]
@@ -274,14 +295,17 @@ def check_case(case, binary, real_dir, mode):
         if "perpair" in surfaces:
             args = ["classify", "--json"] + ([] if defaults else UNBOUNDED) + [str(path)]
             j, _ = call("perpair", args, {"RUSTDL_CLASSIFY_VERIFY_REFUTATIONS": "1"})
-            if isinstance(j, dict):
+            if j == "inconsistent" or isinstance(j, dict):
                 # The per-pair path's FP gate (#76): misses are classify's business.
-                fp, _ = compare(classify_items(j, classes), truth, cls_excluded)
+                mine = {"KB"} if j == "inconsistent" else classify_items(j, classes)
+                fp, _ = compare(mine, truth, cls_excluded)
                 for i in fp:
                     r.add("perpair", i, "FP")
         if "consistent" in surfaces:
             j, _ = call("consistent", ["consistent", "--json", str(path)])
-            if isinstance(j, dict):
+            if j == "inconsistent":
+                gate("consistent", "consistent", {}, {"KB"}, {"KB"} & truth, signal_list=[])
+            elif isinstance(j, dict):
                 gate("consistent", "consistent", j, {"KB"} if not j["consistent"] else set(),
                      {"KB"} if "KB" in truth else set())
         if "realize" in surfaces:
@@ -306,8 +330,7 @@ def check_case(case, binary, real_dir, mode):
                 continue  # every query is entailed on an inconsistent KB: consistency covers it
             if q["q"] == "sat":
                 surface = f"sat|{q['c']}"
-                j, _ = call(surface, ["sat-expr", "--json", str(path), f"<{q['c']}>"],
-                            ok_rcs=(0, 3))
+                j, _ = call(surface, ["sat-expr", "--json", str(path), f"<{q['c']}>"])
                 item = f"unsat|{q['c']}"
                 held = q["unsat"]
                 if j == "inconsistent":
@@ -318,7 +341,7 @@ def check_case(case, binary, real_dir, mode):
             else:
                 surface = f"sub|{q['sub']}|{q['sup']}"
                 j, _ = call(surface, ["subclass-expr", "--json", str(path), f"<{q['sub']}>",
-                                      f"<{q['sup']}>"], ok_rcs=(0, 3))
+                                      f"<{q['sup']}>"])
                 item = f"pair|{q['sub']}|{q['sup']}"
                 if j == "inconsistent":
                     r.add(surface, "KB", "FP")
@@ -408,7 +431,9 @@ def write_known(results, known, path):
     refused, lines = [], []
     for r in results:
         for surface, item, outcome, detail in r.rows:
-            if outcome in ("error", "de-certified"):
+            if outcome == "de-certified":
+                continue  # re-freezing accepts it: certified.txt drops the fixture
+            if outcome == "error":
                 ref, note = known.get((r.case, surface, item, "HANG"), (None, ""))
                 if detail.startswith("timeout") and ref:
                     lines.append((r.case, surface, item, "HANG", ref, note))
@@ -440,14 +465,17 @@ def write_known(results, known, path):
 
 # ------------------------------------------------------------------ self-test
 FAKE = r"""#!/usr/bin/env python3
-import json, sys, time
+import json, os, sys, time
 from pathlib import Path
 args = sys.argv[1:]
 cmd = args[0]
 path = next(a for a in args[1:] if a.endswith(".ofn"))
 table = json.loads((Path(path).parent / "fake.json").read_text())
 key = cmd + ("|" + "|".join(a for a in args[args.index(path) + 1:]) if cmd.endswith("-expr") else "")
-sc = table[Path(path).stem].get(key) or table[Path(path).stem][cmd]
+t = table[Path(path).stem]
+if os.environ.get("RUSTDL_CLASSIFY_VERIFY_REFUTATIONS") == "1" and "perpair" in t:
+    key = "perpair"
+sc = t.get(key) or t[cmd]
 time.sleep(sc.get("sleep", 0))
 sys.stdout.write(json.dumps(sc["json"]) if "json" in sc else sc.get("stdout", ""))
 sys.stderr.write(sc.get("stderr", ""))
@@ -494,6 +522,8 @@ def _q_json(**kw):
 def self_test():
     """Calibrate the gate: one scripted answer per outcome row, each must give exactly its
     outcome. A fake binary replays the answers, so this needs no build (CI runs it first)."""
+    import contextlib
+    import io
     import tempfile
     global CALL_TIMEOUT
     A, B, C = "urn:t#A", "urn:t#B", "urn:t#C"
@@ -524,6 +554,29 @@ def self_test():
                     {"nonsimple_out_of_profile": 1}, None, P_ROW, {}),
         "p_hang": ({"nonsimple_out_of_profile": 1, "completeness_guaranteed": False},
                    {"nonsimple_out_of_profile": 1}, None, P_ROW, {"consistent": {"sleep": 40}}),
+        # An error exit "ontology is inconsistent" is an answer on every surface.
+        "cls_incons": ({"direct_subsumptions": edge}, {}, base_or, {}, {"classify": {"rc": 1, "stdout": "", "stderr": "Error: ontology is inconsistent"}}),
+        "con_incons": ({"direct_subsumptions": edge}, {}, base_or, {}, {"consistent": {"rc": 1, "stdout": "", "stderr": "Error: ontology is inconsistent"}}),
+        "real_incons": ({"direct_subsumptions": edge}, {}, base_or,
+                        {"surfaces": ["classify", "consistent", "realize"]},
+                        {"realize": {"rc": 1, "stdout": "", "stderr": "Error: ontology is inconsistent"}}),
+        "q_incons": ({"direct_subsumptions": edge}, {}, base_or,
+                     {"queries": [{"q": "sub", "sub": A, "sup": B, "holds": True}]},
+                     {f"subclass-expr|<{A}>|<{B}>": {"rc": 1, "stdout": "", "stderr": "Error: ontology is inconsistent"}}),
+        "pp_fp": ({"direct_subsumptions": edge}, {}, base_or,
+                  {"surfaces": ["classify", "perpair", "consistent"]},
+                  {"perpair": {"json": _cls_json(direct_subsumptions=edge + [[C, B]])}}),
+        "pp_incons": ({"direct_subsumptions": edge}, {}, base_or,
+                      {"surfaces": ["classify", "perpair", "consistent"]}, {"perpair": {"rc": 1, "stdout": "", "stderr": "Error: ontology is inconsistent"}}),
+        "excl": ({"direct_subsumptions": edge}, {},
+                 {"consistent": True, "unsat": [], "thing_equiv": [], "pairs": [[A, B], [A, C]]},
+                 {"excluded": [f"pair|{A}|{C}"]}, {}),
+        "realize_kb": ({"consistent": False}, {"consistent": False}, {"consistent": False},
+                       {"surfaces": ["classify", "consistent", "realize"]},
+                       {"realize": {"json": _real_json()}}),
+        "cls_rc3": ({"completeness_guaranteed": False}, {}, base_or, {}, {"classify": {"rc": 3}}),
+        "p_incons": ({"nonsimple_out_of_profile": 1, "completeness_guaranteed": False},
+                     {"nonsimple_out_of_profile": 1}, None, P_ROW, {"consistent": {"rc": 1, "stdout": "", "stderr": "Error: ontology is inconsistent"}}),
         "elide_pair": ({"direct_subsumptions": [[A, B]]}, {},
                        {"consistent": True, "unsat": [A], "thing_equiv": [], "pairs": []}, {}, {}),
         "te_skip": ({"direct_subsumptions": [[A, B], [C, B]]}, {},
@@ -567,7 +620,10 @@ def self_test():
         "miss_sig": ["MISS-signalled"], "miss_frozen": [], "lost_signal": ["lost-signal"],
         "stale": ["stale"], "decert": ["de-certified"], "fp_known": [],
         "fp_frozen": ["freeze-fp"], "elide": [], "elide_pair": ["MISS-unsignalled"],
-        "te_skip": [], "p_ok": [], "p_nosig": ["MISS-unsignalled"], "p_hang": ["error"],
+        "te_skip": [], "cls_incons": ["FP"], "con_incons": ["FP"], "real_incons": ["FP"],
+        "q_incons": ["FP"], "pp_fp": ["FP"], "pp_incons": ["FP"], "excl": [],
+        "realize_kb": ["MISS-unsignalled"], "cls_rc3": ["MISS-signalled"],
+        "p_incons": ["MISS-unsignalled"], "p_ok": [], "p_nosig": ["MISS-unsignalled"], "p_hang": ["error"],
         "hang_known": [], "stale_issue": [], "kb_unsig": ["MISS-unsignalled"],
         "kb_trusted": ["MISS-signalled"], "kb_fp": ["FP", "FP"], "hang": ["error"],
         "badexit": ["error"], "nokey": ["error"], "sha": ["error"], "type_fp": ["FP"],
@@ -640,12 +696,49 @@ def self_test():
             fails += not ok
             print(f"{'ok  ' if ok else 'FAIL'} {cid}: got {g}, want {sorted(w)}")
         # defaults mode reports FPs only
+        # defaults mode reports FPs, plus tier P's input-derived signal
         res = [check_case(c, str(fake), d, "defaults") for c in cases if c["id"] in
-               ("miss_unsig", "fp")]
+               ("miss_unsig", "fp", "p_nosig")]
         outs = sorted(o for r in res for _, _, o, _ in r.rows)
-        ok = outs == ["FP"]
+        ok = outs == ["FP", "MISS-unsignalled"]
         fails += not ok
-        print(f"{'ok  ' if ok else 'FAIL'} defaults mode reports FPs only: got {outs}")
+        print(f"{'ok  ' if ok else 'FAIL'} defaults mode reports FPs and tier P: got {outs}")
+        # known.tsv round trip: write_known keeps `#N` rows that occur, freezes signalled
+        # misses, and read_known reads back exactly that.
+        sub = [r for r in results if r.case in ("miss_sig", "fp_known", "hang_known")]
+        kp = d / "known-rt.tsv"
+        with contextlib.redirect_stdout(io.StringIO()):
+            rc = write_known(sub, known, kp)
+        back = read_known(kp) if rc == 0 else {}
+        want_rt = {("miss_sig", "classify", f"pair|{A}|{B}", "MISS"): "freeze",
+                   ("fp_known", "classify", f"pair|{C}|{B}", "FP"): "#1",
+                   ("hang_known", "classify", "-", "HANG"): "#2"}
+        ok = rc == 0 and {k: v[0] for k, v in back.items()} == want_rt
+        fails += not ok
+        print(f"{'ok  ' if ok else 'FAIL'} write_known / read_known round trip")
+        # main()'s guards: each must refuse to run (exit non-zero), never check nothing.
+        dd = d / "data"
+        dd.mkdir()
+        (dd / "expected.jsonl").write_text(json.dumps(cases[0]) + "\n")
+        def main_rc(*extra, known_text=None, expected=None):
+            if known_text is not None:
+                (dd / "known.tsv").write_text(known_text)
+            if expected is not None:
+                (dd / "expected.jsonl").write_text(expected)
+            p = subprocess.run([sys.executable, __file__, "--bin", str(fake), "--real-dir",
+                                str(d), "--data", str(dd), *extra],
+                               capture_output=True, text=True, timeout=120)
+            return p.returncode, p.stderr
+        for name, (rc_, err), needle in (
+                ("--only an unknown id", main_rc("--only", "nosuch"), "no such fixture"),
+                ("--write-known with --only", main_rc("--write-known", "--only", cases[0]["id"]),
+                 "needs a full-mode run"),
+                ("orphan known.tsv row",
+                 main_rc(known_text="nosuch\tclassify\t-\tHANG\t#9\n"), "not in expected"),
+                ("no fixtures", main_rc(known_text="", expected=""), "no fixtures")):
+            ok = rc_ != 0 and needle in err
+            fails += not ok
+            print(f"{'ok  ' if ok else 'FAIL'} main refuses: {name} (exit {rc_})")
     print(f"soundness-net self-test: {'all ok' if not fails else f'{fails} FAILED'}")
     return 1 if fails else 0
 
@@ -665,8 +758,16 @@ def main():
     a = ap.parse_args()
     data = Path(a.data)
     cases = [json.loads(x) for x in (data / "expected.jsonl").read_text().splitlines() if x]
+    all_ids = {c["id"] for c in cases}
     if a.only:
+        unknown = sorted(set(a.only) - all_ids)
+        if unknown:
+            raise SystemExit(f"--only: no such fixture: {' '.join(unknown)}")
         cases = [c for c in cases if c["id"] in set(a.only)]
+    if a.write_known and (a.only or a.mode != "full"):
+        raise SystemExit("--write-known needs a full-mode run over every fixture")
+    if not cases:
+        raise SystemExit(f"{data / 'expected.jsonl'}: no fixtures: nothing would be checked")
     # The freeze: fixtures whose classify was certified complete when known.tsv was written.
     # Losing the certificate later is a de-certification (FAIL), not a new signalled miss.
     cert_file = data / "certified.txt"
@@ -674,6 +775,12 @@ def main():
     for c in cases:
         c["certified"] = c["id"] in frozen
     known = read_known(data / "known.tsv")
+    # A known or certified row for a fixture that is not in expected.jsonl means the two files
+    # drifted apart (or expected.jsonl was truncated): fail rather than check less.
+    orphans = sorted({k[0] for k in known} - all_ids) + sorted(frozen - all_ids)
+    if orphans:
+        raise SystemExit(f"known.tsv / certified.txt name fixtures not in expected.jsonl: "
+                         f"{' '.join(orphans[:10])}")
     with ThreadPoolExecutor(max_workers=a.jobs) as ex:
         results = list(ex.map(lambda c: check_case(c, a.bin, a.real_dir, a.mode), cases))
     if a.verdicts:
@@ -681,12 +788,12 @@ def main():
             line + "\n" for r in sorted(results, key=lambda r: r.case) for line in
             r.verdict + [f"{r.case}\t{s}\t{i}\t{o}" for s, i, o, _ in sorted(r.rows)]))
     if a.write_known:
-        if a.only or a.mode != "full":
-            raise SystemExit("--write-known needs a full-mode run over every fixture")
-        cert = sorted(r.case for r in results if r.guaranteed)
-        cert_file.write_text("".join(x + "\n" for x in cert))
-        print(f"wrote {cert_file}: {len(cert)} fixtures frozen as certified")
-        return write_known(results, known, data / "known.tsv")
+        rc = write_known(results, known, data / "known.tsv")
+        if rc == 0:  # both files or neither
+            cert = sorted(r.case for r in results if r.guaranteed)
+            cert_file.write_text("".join(x + "\n" for x in cert))
+            print(f"wrote {cert_file}: {len(cert)} fixtures frozen as certified")
+        return rc
     fails, warns, counts = judge(results, known, a.mode, {c["id"] for c in cases})
     certified = sum(1 for c in cases if c.get("certified"))
     summary = [f"soundness-net ({a.mode}): {len(cases)} fixtures, "

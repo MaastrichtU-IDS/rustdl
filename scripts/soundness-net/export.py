@@ -133,8 +133,8 @@ def pick_queries(rng, ans, classes, n_sat=1, n_sub=1):
                 if (s != t and (s, t) not in set(held) and s not in unsat and t not in te):
                     out.append({"q": "sub", "sub": s, "sup": t, "holds": False})
                     break
-    for c in sorted(te & classes)[:2]:
-        # classify --json has no owl:Thing node: `C ≡ ⊤` is checked on the per-query surface.
+    for c in sorted(te & classes):
+        # `te|C` is not scored on classify (check.py), so every C ≡ ⊤ gets its own query.
         out.append({"q": "sub", "sub": THING, "sup": c, "holds": True})
     seen, uniq = set(), []
     for q in out:

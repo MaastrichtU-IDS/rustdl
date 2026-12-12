@@ -6,14 +6,15 @@ the canary directories. Paths come from a config file (`--config`, JSON), so the
 can be reproduced on another host:
 
     {"sweeps": [{"name": "363u", "root": "...", "tag": "control3", "n": 90}, ...],
-     "adjudicated": [{"root": "...", "records": ["out/control", "out/main-ifp"],
+     "adjudicated": [{"name": "363n", "root": "...", "records": ["out/control", "out/main-ifp"],
                       "cases": ["case-00001", ...], "proof": "..."}],
      "canaries": [{"prefix": "c708", "dir": "...", "cache": "...", "aug": "...",
                    "files": [...], "hand": {"name": "proof"}}],
      "inplace": [{"prefix": "laws", "glob": "crates/owl-dl-cli/tests/fixtures/laws/*.ofn",
                   "cache": "..."}],
      "real": [{"id": "r-pizza", "src": "real/pizza.owl", "raw": "...", "ofn": "...",
-               "cache": "...", "surfaces": [...], "queries": [10, 40]}]}
+               "cache": "...", "surfaces": [...], "queries": [10, 40], "peer_input": "ofn"}],
+     "profile": [{"id": "p-...", "file": "...", "expect": {...}, "why": "...", "origin": "..."}]}
 
 Tier G, per sweep: every record whose peers agree (`oracle.verdict == "agree"`) with no spec
 override, label conflict or spec finding. From those it takes every former `finding`, then

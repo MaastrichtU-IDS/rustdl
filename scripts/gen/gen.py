@@ -68,6 +68,9 @@ PROFILES = {
     "data_zero": {},
     # Data counting (#363 after #645/#647): CountCase below, its own RNG stream.
     "data_count": {},
+    # The wedge's nominal generators (#363 after #630): NominalCase, its own RNG stream;
+    # the default families with nominals and roles weighted up.
+    "wedge_nominal": {**FAMILIES, "nominal": 4, "roles": 4, "card": 3},
 }
 
 
@@ -1953,6 +1956,167 @@ class CountCase(DataCase):
                 f"# data: {' '.join(self.kinds()) or 'none'}")
 
 
+# ---------------------------------------------------------------- wedge nominals (#363, #570/#630)
+NOM_MOTIFS = ("n_rcycle", "n_cascade", "n_name", "n_atleast", "n_range", "n_merge", "n_extra")
+_NOM_ABOX = {("n_rcycle", None), ("n_range", "abox"), ("n_merge", "abox")}
+_NOM_SUB = {("n_extra", None)}
+
+
+def nom_spec(shape, form):
+    """The planted consequence of a wedge_nominal `ent` motif (its `ctl` lacks it)."""
+    if (shape, None) in _NOM_ABOX or (shape, form) in _NOM_ABOX:
+        return "inconsistent"
+    if (shape, None) in _NOM_SUB:
+        return "P ⊑ Q"
+    return "P unsat"
+
+
+class NominalCase(Case):
+    """`wedge_nominal` (#363 after #570 / #630): the wedge's nominal-target generators, which
+    #630 fires first (RUSTDL_WEDGE_NOMINAL_GEN_FIRST). Reordering must not change an answer,
+    so `run.py --order` reruns each arm with the flag off and compares (the tiered order law).
+
+    One motif per case on fresh names, never drawn at random: classes `P Q A B N E F`, roles
+    `nr ns nt nt1 nu`, individuals `na nb nd ne` (`# motif: n_<shape>/<form>/<ent|ctl>`):
+    - `n_rcycle` (#564): A ⊑ ∃nt.B, B ⊑ ∃ns⁻.{na}, B ⊑ ∃nr.A, Functional(ns),
+      InverseFunctional(nt), in both clause orders. A is at most a singleton, so A(nd),
+      A(ne), DifferentIndividuals(nd ne) is inconsistent (ent); ctl drops the
+      DifferentIndividuals.
+    - `n_cascade` (#555, `nn_cascade.rs`): Q ⊑ ≥2 nr.A with the same singleton A, in
+      several spellings (Functional(nt⁻), the nominal on the other side, a sub-role, three
+      edges); ent: P unsat (P is Q); ctl ≥1.
+    - `n_name`: a nominal behind a name (N ⊑ {na}) or a conjunction (E ⊓ {na}) under ≥2;
+      ent unsat, ctl ≥1.
+    - `n_atleast`: ≥2 nr.{na} or ≥3 nr.{na nb}; ent unsat, ctl one fewer.
+    - `n_range`: Range(ns, {na}) with P ⊑ ∃ns.E ⊓ ∃ns.F, DisjointClasses(E F): P unsat
+      (TBox) or, with P(nd), inconsistent (ABox); ctl Range(ns, {na nb}). A range-borne
+      nominal is invisible to #630's syntactic check.
+    - `n_merge`: Functional(nr), P ⊑ ∃nr.{na} ⊓ ∃nr.{nb} with DifferentIndividuals(na nb):
+      P unsat (TBox) or inconsistent with P(nd) (ABox); ctl without the DifferentIndividuals.
+    - `n_extra`: Q ≡ ∀nr.¬{na}, P ⊑ ∀nr.E, ¬E(na): P ⊑ Q (ent; the per-pair extra ¬Q is
+      the nominal generator ∃nr.{na}); ctl drops ¬E(na).
+    """
+
+    profile = "wedge_nominal"
+
+    def __init__(self, seed, index, profile=None):
+        super().__init__(seed, index, self.profile)
+        self.motif_classes = ["P", "Q", "A", "B", "N", "E", "F"]
+        self.motif_roles = ["nr", "ns", "nt", "nt1", "nu"]
+        self.motif_inds = ["na", "nb", "nd", "ne"]
+        self.motif = "none"
+        n0 = len(self.axioms)
+        self._plant()
+        self._motif_axioms = self.axioms[n0:]
+
+    def motif_axioms(self):
+        return self._motif_axioms
+
+    def _plant(self):
+        r = self.rng
+        shape = r.choice(NOM_MOTIFS)
+        var = r.choice(["ent", "ctl"])
+        ent = var == "ent"
+        A = self.axioms.append
+        inv = lambda x: f"ObjectInverseOf(:{x})"
+        form = "-"
+        if shape == "n_rcycle":
+            form = r.choice(["nomfirst", "nomlast"])
+            body = ["SubClassOf(:A ObjectSomeValuesFrom(:nt :B))",
+                    f"SubClassOf(:B ObjectSomeValuesFrom({inv('ns')} ObjectOneOf(:na)))",
+                    "SubClassOf(:B ObjectSomeValuesFrom(:nr :A))"]
+            if form == "nomlast":
+                body = [body[0], body[2], body[1]]
+            for x in body + ["FunctionalObjectProperty(:ns)",
+                             "InverseFunctionalObjectProperty(:nt)",
+                             "ClassAssertion(:A :nd)", "ClassAssertion(:A :ne)"]:
+                A(x)
+            if ent:
+                A("DifferentIndividuals(:nd :ne)")
+        elif shape == "n_cascade":
+            form = r.choice(["repro", "funcinv", "otherside", "subrole", "threeedges"])
+            A(f"EquivalentClasses(:P :Q)")
+            A(f"SubClassOf(:Q ObjectMinCardinality({2 if ent else 1} :nr :A))")
+            if form == "repro":
+                xs = ["SubClassOf(:A ObjectSomeValuesFrom(:nt :B))",
+                      f"SubClassOf(:B ObjectSomeValuesFrom({inv('ns')} ObjectOneOf(:na)))",
+                      "FunctionalObjectProperty(:ns)", "InverseFunctionalObjectProperty(:nt)"]
+            elif form == "funcinv":
+                xs = ["SubClassOf(:A ObjectSomeValuesFrom(:nt :B))",
+                      f"SubClassOf(:B ObjectSomeValuesFrom({inv('ns')} ObjectOneOf(:na)))",
+                      "FunctionalObjectProperty(:ns)", f"FunctionalObjectProperty({inv('nt')})"]
+            elif form == "otherside":
+                xs = ["SubClassOf(:A ObjectSomeValuesFrom(:nt :B))",
+                      "SubClassOf(:B ObjectSomeValuesFrom(:ns ObjectOneOf(:na)))",
+                      "InverseFunctionalObjectProperty(:ns)",
+                      "InverseFunctionalObjectProperty(:nt)"]
+            elif form == "subrole":
+                xs = ["SubClassOf(:A ObjectSomeValuesFrom(:nt1 :B))",
+                      "SubObjectPropertyOf(:nt1 :nt)",
+                      f"SubClassOf(:B ObjectSomeValuesFrom({inv('ns')} ObjectOneOf(:na)))",
+                      "FunctionalObjectProperty(:ns)", "InverseFunctionalObjectProperty(:nt)"]
+            else:
+                xs = ["SubClassOf(:A ObjectSomeValuesFrom(:nt :B))",
+                      "SubClassOf(:B ObjectSomeValuesFrom(:nu :N))",
+                      f"SubClassOf(:N ObjectSomeValuesFrom({inv('ns')} ObjectOneOf(:na)))",
+                      "FunctionalObjectProperty(:ns)", "InverseFunctionalObjectProperty(:nt)",
+                      "InverseFunctionalObjectProperty(:nu)"]
+            for x in xs:
+                A(x)
+        elif shape == "n_name":
+            form = r.choice(["name", "conj"])
+            n = 2 if ent else 1
+            if form == "name":
+                A("SubClassOf(:N ObjectOneOf(:na))")
+                A(f"SubClassOf(:P ObjectMinCardinality({n} :nr :N))")
+            else:
+                A(f"SubClassOf(:P ObjectMinCardinality({n} :nr "
+                  "ObjectIntersectionOf(:E ObjectOneOf(:na))))")
+        elif shape == "n_atleast":
+            form = r.choice(["one", "two"])
+            if form == "one":
+                A(f"SubClassOf(:P ObjectMinCardinality({2 if ent else 1} :nr ObjectOneOf(:na)))")
+            else:
+                A(f"SubClassOf(:P ObjectMinCardinality({3 if ent else 2} :nr "
+                  "ObjectOneOf(:na :nb)))")
+        elif shape == "n_range":
+            form = r.choice(["tbox", "abox"])
+            A("ObjectPropertyRange(:ns ObjectOneOf(:na))" if ent
+              else "ObjectPropertyRange(:ns ObjectOneOf(:na :nb))")
+            A("SubClassOf(:P ObjectIntersectionOf(ObjectSomeValuesFrom(:ns :E) "
+              "ObjectSomeValuesFrom(:ns :F)))")
+            A("DisjointClasses(:E :F)")
+            if form == "abox":
+                A("ClassAssertion(:P :nd)")
+        elif shape == "n_merge":
+            form = r.choice(["tbox", "abox"])
+            A("FunctionalObjectProperty(:nr)")
+            A("SubClassOf(:P ObjectIntersectionOf(ObjectSomeValuesFrom(:nr ObjectOneOf(:na)) "
+              "ObjectSomeValuesFrom(:nr ObjectOneOf(:nb))))")
+            if ent:
+                A("DifferentIndividuals(:na :nb)")
+            if form == "abox":
+                A("ClassAssertion(:P :nd)")
+        elif shape == "n_extra":
+            A("EquivalentClasses(:Q ObjectAllValuesFrom(:nr ObjectComplementOf(ObjectOneOf(:na))))")
+            A("SubClassOf(:P ObjectAllValuesFrom(:nr :E))")
+            if ent:
+                A("ClassAssertion(ObjectComplementOf(:E) :na)")
+        else:
+            raise AssertionError(shape)
+        self.motif = f"{shape}/{form}/{var}"
+
+    def header(self):
+        return (f"# gen {gen_hash()} seed {self.seed} case {self.index} profile {self.profile}\n"
+                f"# data-stratum: none\n# motif: {self.motif}")
+
+    def ofn(self, axioms=None):
+        axioms = self.axioms if axioms is None else axioms
+        return render(self.header(), self.classes + self.motif_classes,
+                      self.roles + self.motif_roles, self.dprops,
+                      self.inds + self.motif_inds, axioms)
+
+
 def make_case(seed, index, profile="default"):
     if profile == "el_guaranteed":
         return ElCase(seed, index)
@@ -1968,6 +2132,8 @@ def make_case(seed, index, profile="default"):
         return ZeroCase(seed, index)
     if profile == "data_count":
         return CountCase(seed, index)
+    if profile == "wedge_nominal":
+        return NominalCase(seed, index)
     return Case(seed, index, profile)
 
 
@@ -2466,6 +2632,17 @@ def self_test():
        [])
     ok("every known tag names a drawn shape",
        sorted({s for s, _f in COUNT_KNOWN} - set(COUNT_MOTIFS)), [])
+    # wedge_nominal (#363 after #630)
+    ncs = [NominalCase(20261202, i) for i in range(400)]
+    ok("wedge_nominal cases pass the legality checker", [c.index for c in ncs if check(c)], [])
+    ok("wedge_nominal is deterministic", NominalCase(3, 9).ofn() == NominalCase(3, 9).ofn(), True)
+    ok("every wedge_nominal motif and variant is drawn",
+       sorted({(m, v) for m in NOM_MOTIFS for v in ("ent", "ctl")}
+              - {(c.motif.split("/")[0], c.motif.split("/")[2]) for c in ncs}), [])
+    ok("wedge_nominal motif names are fresh: no random axiom mentions them",
+       [c.index for c in ncs if any(
+           re.search(r":(?:P|Q|A|B|N|E|F|na|nb|nd|ne|nr|ns|nt|nt1|nu)\b", a)
+           for a in c.axioms if a not in c.motif_axioms())], [])
     ok("the motif property is never drawn at random",
        [c.index for c in dcs if c.motif == "none" and ":m " in c.ofn()], [])
     print(f"gen self-test: {'all ok' if not fails else f'{fails} FAILED'}")

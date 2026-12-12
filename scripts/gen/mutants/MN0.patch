@@ -1,0 +1,15 @@
+# MN0 (wedge_nominal profile, #630-specific): an entry pushed with first=true is recorded as queued but never stored, so a nominal-target generator never fires under RUSTDL_WEDGE_NOMINAL_GEN_FIRST=1 (an unsound wedge Sat); =0 is unaffected. The order law's positive.
+# base: 49f7a703
+diff --git a/crates/owl-dl-tableau/src/hyper.rs b/crates/owl-dl-tableau/src/hyper.rs
+index 923406ce..d7d02fd2 100644
+--- a/crates/owl-dl-tableau/src/hyper.rs
++++ b/crates/owl-dl-tableau/src/hyper.rs
+@@ -200,7 +200,7 @@ impl PendingGen {
+         let fresh = self.queued.insert((ci, node));
+         if fresh {
+             if first {
+-                self.first.push_back((ci, node));
++                let _ = (ci, node);
+             } else {
+                 self.queue.push_back((ci, node));
+             }

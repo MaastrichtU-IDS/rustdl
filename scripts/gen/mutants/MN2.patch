@@ -1,0 +1,24 @@
+# MN2 (wedge_nominal profile): the NN rule merges a node into a holder of ANY nominal, not only the same one: distinct nominals merge, a wedge Unsat consumed on every surface (FP).
+# base: 49f7a703
+diff --git a/crates/owl-dl-tableau/src/hyper.rs b/crates/owl-dl-tableau/src/hyper.rs
+index 923406ce..0807661d 100644
+--- a/crates/owl-dl-tableau/src/hyper.rs
++++ b/crates/owl-dl-tableau/src/hyper.rs
+@@ -7485,7 +7485,7 @@ impl<'c> HyperEngine<'c> {
+             return FireOutcome::NoChange;
+         }
+         let rn = self.resolve(n);
+-        let other = if self.nn_index {
++        let other = if false {
+             let found = self.nn_other_holder(rn, c);
+             debug_assert_eq!(
+                 found,
+@@ -7625,7 +7625,7 @@ impl<'c> HyperEngine<'c> {
+     fn nn_other_holder_scan(&self, rn: HNode, c: ClassId) -> Option<HNode> {
+         (0..self.nodes.len())
+             .map(|i| HNode(u32::try_from(i).expect("fits u32")))
+-            .find(|&m| self.resolve(m) == m && m != rn && self.nodes[m.index()].has(c))
++            .find(|&m| self.resolve(m) == m && m != rn && self.nodes[m.index()].labels.iter().any(|l| self.is_nominal(*l)))
+     }
+ 
+     /// [`Self::nn_other_holder_scan`] through `nn_holders`: same predicate, same

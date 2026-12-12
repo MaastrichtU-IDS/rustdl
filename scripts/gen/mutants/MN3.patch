@@ -1,0 +1,18 @@
+# MN3 (wedge_nominal profile): generate_at_least never records the pairwise inequalities of its fresh successors, so an NN merge of two of them (a nominal qualifier, usually a fresh Q with Q -> {o}) succeeds instead of clashing: >=2 R.{o} gets an unsound wedge Sat. Widened from a nominal-qualifier-only version, which was masked (the qualifier is almost never the nominal class itself).
+# base: 49f7a703
+diff --git a/crates/owl-dl-tableau/src/hyper.rs b/crates/owl-dl-tableau/src/hyper.rs
+index 923406ce..0e61457d 100644
+--- a/crates/owl-dl-tableau/src/hyper.rs
++++ b/crates/owl-dl-tableau/src/hyper.rs
+@@ -7453,7 +7453,11 @@ impl<'c> HyperEngine<'c> {
+         debug_assert!(fresh.iter().all(|&f| self.resolve(f) == f));
+         self.neq
+             .reserve(fresh.len() * fresh.len().saturating_sub(1) / 2);
++        let skip_nominal = qual.is_some() || qual.is_none();
+         for i in 0..fresh.len() {
++            if skip_nominal {
++                break;
++            }
+             for j in (i + 1)..fresh.len() {
+                 let (a, b) = (fresh[i], fresh[j]);
+                 self.neq.push((a.min(b), a.max(b)));

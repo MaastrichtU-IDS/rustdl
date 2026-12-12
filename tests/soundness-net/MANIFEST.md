@@ -34,11 +34,10 @@ Konclude and HermiT ran once, when the fixtures were exported (`scripts/soundnes
 | C | 53 | the #708 canaries (37 that agree), the #705 canaries (`valid1`–`5`), and the 11 law fixtures | Konclude ∩ HermiT, both agreeing |
 | A | 52 | the 48 gen cases where the peers disagree (363n; the adjudication is in `scripts/gen/README.md`), and the 4 #708 canaries below | HermiT, adopted after a hand proof |
 | R | 5 | pizza, ro, sio, family, wine (`real.tsv`) | per item: Konclude ∩ HermiT. An item they disagree on is `excluded`, so it is not scored |
+| P | 8 | #692's fixture and the 7 #705 canaries that are outside OWL 2 DL | none: rustdl must finish, and report the input as out of profile (each row's `expect`) |
 
 ### Excluded on purpose
 
-- **The 7 other #705 canaries.** They use a non-simple role where OWL 2 DL forbids one, so they
-  are invalid, and the peers' answers on them mean nothing.
 - **`oop_inv1t` (#708).** Konclude rejects it.
 - **sulo.** It is Turtle, which the export's peer pipeline does not read.
 - **go-basic, bibtex and the ORE pool.** They are too large for a CI job (hundreds of MB).
@@ -82,6 +81,15 @@ in all four; Konclude disagrees.
 - **eb2_ctl_abx (consistent; `P ⊑ P1` holds).** This is the same argument without `∀Z⁻.⊥`. Any
   `p ∈ P` has `U(p, a)`, `a`'s `T`-predecessor in `P` is `p` itself, and so `p ∈ Domain(T) = P1`.
   Konclude misses the pair.
+
+## Tier P: out-of-profile inputs
+
+The 7 other #705 canaries, and #692's fixture, restrict a non-simple role, which OWL 2 DL
+forbids. HermiT refuses them, so there is no oracle. What #705 guarantees on them is still
+checkable: every surface finishes, and it reports the input as out of profile. Each row's
+`expect` names the fields: `nonsimple_out_of_profile` nonzero on `classify` and `consistent`,
+and `completeness_guaranteed: false` on classify. A field that differs is an unsignalled miss;
+a timeout is a hang. On the pre-#705 head (0fc52af4), #692's fixture hangs on both surfaces.
 
 ## Surfaces and the comparison
 

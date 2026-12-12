@@ -1912,7 +1912,30 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
     /// the same roles. A merge can give an edge a second role (`{R,S}` against `{R}`).
     #[allow(clippy::similar_names)]
     fn edges_block(&self, y: NodeId, yp: NodeId, x: NodeId, xp: NodeId) -> bool {
-        !self.edge_eq_blocking() || self.edge_roles(yp, y) == self.edge_roles(xp, x)
+        let ok = !self.edge_eq_blocking() || {
+            let (mut a, mut b) = (self.edge_roles(yp, y), self.edge_roles(xp, x));
+            // #712 variant B: unencoded chains materialise `sup` edges on tree edges;
+            // compare the rest.
+            if std::env::var_os("RUSTDL_712_B").is_some_and(|v| v != "0")
+                && !self.chains().is_empty()
+                && !self.chains_endpoints_only()
+            {
+                let sup = |r: &Role| self.chains().iter().any(|c| c.2.role_id() == r.role_id());
+                a.retain(|r| !sup(r));
+                b.retain(|r| !sup(r));
+            }
+            a == b
+        };
+        if !ok {
+            let n = I712_EDGE_REFUSALS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            if std::env::var_os("RUSTDL_712_REPORT").is_some() && n.is_power_of_two() {
+                eprintln!(
+                    "[712] edge_eq refusals={n} nodes={} y={:?} yroles={:?} xroles={:?}",
+                    self.graph.len(), y, self.edge_roles(yp, y), self.edge_roles(xp, x)
+                );
+            }
+        }
+        ok
     }
 
     /// `Rel` for each view of the parent edge `p — c` from the child, the creating role
@@ -5190,6 +5213,9 @@ impl IndirectMemo {
 /// Off restores the subset condition exactly. Outside the regime the subset runs, and a
 /// role chain can still hide a refutation (#671;
 /// `docs/known-limitations/tableau-blocking-outside-regime.md`).
+#[must_use]
+pub static I712_EDGE_REFUSALS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 #[must_use]
 pub fn tableau_parent_eq_block_enabled() -> bool {
     std::env::var_os("RUSTDL_TABLEAU_PARENT_EQ_BLOCK").is_none_or(|v| v != "0")

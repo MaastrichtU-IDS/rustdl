@@ -209,9 +209,20 @@ impl ContextRegime {
         }
         let encoded = ns.is_some() && !late_unencoded;
         let lifted = encoded && ns.is_some_and(NonSimpleRoles::lift_gate);
+        let regime = on && (!profile.chains() || lifted) && inverse_reading
+            && std::env::var_os("RUSTDL_712_REGIME").is_none_or(|v| v != "0");
+        let edge_eq = on && inverse_reading
+            && std::env::var_os("RUSTDL_712_EDGE_EQ").is_none_or(|v| v != "0");
+        if std::env::var_os("RUSTDL_712_REPORT").is_some() {
+            eprintln!(
+                "[712] context regime={regime} edge_eq={edge_eq} chains={} encoded={encoded} \
+                 lifted={lifted} late_unencoded={late_unencoded} inverse_reading={inverse_reading}",
+                profile.chains()
+            );
+        }
         Self {
-            regime: on && (!profile.chains() || lifted) && inverse_reading,
-            edge_eq: on && inverse_reading,
+            regime,
+            edge_eq,
             encoding: if encoded {
                 ContextEncoding::Encoded
             } else if late_unencoded {

@@ -179,6 +179,7 @@ class Result:
         self.case = case_id
         self.rows = []      # (surface, item, outcome, detail)
         self.verdict = []   # deterministic digest lines for --verdicts
+        self.guaranteed = None  # classify's completeness_guaranteed, for the freeze
 
     def add(self, surface, item, outcome, detail=""):
         self.rows.append((surface, item, outcome, detail))
@@ -242,6 +243,7 @@ def check_case(case, binary, real_dir, mode):
             if isinstance(j, dict):
                 gate("classify", "classify", j, classify_items(j, classes), truth,
                      excl=cls_excluded)
+                r.guaranteed = j["completeness_guaranteed"]
                 if case.get("certified") and not defaults and not j["completeness_guaranteed"]:
                     r.add("classify", "-", "de-certified")
         if "perpair" in surfaces:
@@ -630,6 +632,12 @@ def main():
     cases = [json.loads(x) for x in (data / "expected.jsonl").read_text().splitlines() if x]
     if a.only:
         cases = [c for c in cases if c["id"] in set(a.only)]
+    # The freeze: fixtures whose classify was certified complete when known.tsv was written.
+    # Losing the certificate later is a de-certification (FAIL), not a new signalled miss.
+    cert_file = data / "certified.txt"
+    frozen = (set(cert_file.read_text().split()) if cert_file.exists() else set())
+    for c in cases:
+        c["certified"] = c["id"] in frozen
     known = read_known(data / "known.tsv")
     with ThreadPoolExecutor(max_workers=a.jobs) as ex:
         results = list(ex.map(lambda c: check_case(c, a.bin, a.real_dir, a.mode), cases))
@@ -638,6 +646,11 @@ def main():
             line + "\n" for r in sorted(results, key=lambda r: r.case) for line in
             r.verdict + [f"{r.case}\t{s}\t{i}\t{o}" for s, i, o, _ in sorted(r.rows)]))
     if a.write_known:
+        if a.only or a.mode != "full":
+            raise SystemExit("--write-known needs a full-mode run over every fixture")
+        cert = sorted(r.case for r in results if r.guaranteed)
+        cert_file.write_text("".join(x + "\n" for x in cert))
+        print(f"wrote {cert_file}: {len(cert)} fixtures frozen as certified")
         return write_known(results, known, data / "known.tsv")
     fails, warns, counts = judge(results, known, a.mode, {c["id"] for c in cases})
     certified = sum(1 for c in cases if c.get("certified"))

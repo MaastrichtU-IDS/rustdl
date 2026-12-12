@@ -8377,7 +8377,7 @@ fn seed_disjoint_bucket_coded<R, P: Ord>(
         let b = concepts.atomic(*b_cid);
         axioms.push(Axiom::DisjointClasses(vec![a, b]));
     };
-    // COMPONENT-LEVEL SKIP (`RUSTDL_DKEY_GROUP_SKIP`, default OFF).
+    // COMPONENT-LEVEL SKIP (`RUSTDL_DKEY_GROUP_SKIP`, default ON; see `dkey_group_skip_enabled`).
     //
     // `droppable` above is `!collapse_comps.contains(c) && value_only(a) && value_only(b)`.
     // The first conjunct is a property of the COMPONENT, and `value_only` is a property of
@@ -8430,6 +8430,9 @@ fn seed_disjoint_bucket_coded<R, P: Ord>(
             let n = index.len();
             if n >= 2 && n >= code_min {
                 if !spend(tri(rest.len()) + (rest.len() as u64) * (pts.len() as u64)) {
+                    // The cap skips only the pairwise remainder (recorded in `dropped`);
+                    // the code is O(k log k) and exact, so it is still emitted.
+                    families.push((family, n));
                     continue;
                 }
                 for (i, &a_idx) in rest.iter().enumerate() {

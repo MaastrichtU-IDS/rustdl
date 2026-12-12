@@ -22,3 +22,4 @@ pos_oneof_range_nonmember	konclude=inconsistent	hermit=inconsistent
 pos_sameas_merge	konclude=inconsistent	hermit=inconsistent
 pos_string_on_anyuri_range	konclude=inconsistent	hermit=inconsistent
 unsat_tbox_two_values	konclude=consistent	hermit=consistent
+tbox_multivalue	konclude classify: D ≡ E ≡ owl:Nothing	hermit -c: D ≡ E ≡ owl:Nothing, G ≡ J, C ⊑ G (hand-written in the review of #715, not by gen_canaries.py)

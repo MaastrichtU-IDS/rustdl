@@ -20,7 +20,7 @@
 //! Every fixture runs three ways: the coded path forced on (`code_min = 0`), forced
 //! off (`code_min` huge, the old pairwise axioms) and the default. All three must
 //! give the fixture's verdict. The verdicts are adjudicated by Konclude AND HermiT
-//! (they agree on all 23; `fixtures/dkey_coding/ORACLE.tsv` records each verdict):
+//! (they agree on all 24; `fixtures/dkey_coding/ORACLE.tsv` records each verdict):
 //! `neg_*` consistent, `pos_*` inconsistent, `unsat_*` consistent with `:C`
 //! unsatisfiable and `:D` satisfiable. `fixtures/dkey_coding/gen_canaries.py` generates
 //! them.
@@ -80,7 +80,7 @@ fn fixtures() -> Vec<PathBuf> {
         .filter(|p| p.extension().is_some_and(|e| e == "ofn"))
         .collect();
     v.sort();
-    assert_eq!(v.len(), 23, "fixture count");
+    assert_eq!(v.len(), 24, "fixture count");
     v
 }
 
@@ -242,4 +242,46 @@ fn the_pair_cap_records_what_it_skips() {
         !c.completeness_guaranteed(),
         "a capped component must void the guarantee"
     );
+}
+
+/// Two MULTI-value keys in one coded component (`∃p.{"x","y"} ⊓ ∃p.{"z","w"}`, p
+/// functional) must still clash: the coded branch codes only the single values, and
+/// the multi-value × multi-value pairs are its own pairwise loop. Konclude and HermiT:
+/// exactly D and E unsatisfiable (HermiT adds G ≡ J, C ⊑ G). Without the pin, deleting that loop
+/// failed no test and D silently read satisfiable with `dropped: {}` (Fable's review of
+/// #715, F1).
+#[test]
+fn multi_value_keys_in_a_coded_component_still_clash() {
+    let _lock = ENV_MUTEX
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let f = fixtures()
+        .into_iter()
+        .find(|p| stem(p) == "tbox_multivalue")
+        .unwrap();
+    let onto = load(&f);
+    let e = |c: &str| format!("http://e#{c}");
+    for (mode, v) in MODES {
+        let _env = EnvGuard::set(v);
+        let c = owl_dl_reasoner::classify(&onto).unwrap();
+        let mut unsat: Vec<String> = c
+            .unsatisfiable_classes()
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect();
+        unsat.sort_unstable();
+        assert_eq!(unsat, [e("D"), e("E")], "{mode}: unsatisfiable classes");
+        // The oracles' other entailments that rustdl derives. `J ⊑ G` and `C ⊑ G` (two
+        // merged multi-value successors forced onto their one common value) are a
+        // PRE-EXISTING miss, identical on main with or without the code, and signalled:
+        // `completeness_guaranteed: false`, `data_case_split_risk: true`. Not pinned here.
+        for (sub, sup) in [("G", "J"), ("J", "H"), ("J", "I"), ("C", "J")] {
+            assert!(c.is_subclass(&e(sub), &e(sup)), "{mode}: {sub} ⊑ {sup}");
+        }
+        assert!(!c.is_subclass(&e("G"), &e("C")), "{mode}: G ⋢ C");
+        assert!(
+            !c.completeness_guaranteed(),
+            "{mode}: the J ⊑ G miss must stay signalled"
+        );
+    }
 }

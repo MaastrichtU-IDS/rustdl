@@ -1,0 +1,24 @@
+# gen 8fcd893291fd seed 20261129 case 835 profile data_range
+# data-stratum: full
+# motif: enum_cover/ctl
+# data: func oneof
+Prefix(:=<http://gen.rustdl/o#>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Prefix(rdf:=<http://www.w3.org/1999/02/22-rdf-syntax-ns#>)
+Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
+Ontology(<http://gen.rustdl/o>
+Declaration(Class(:C0))
+Declaration(Class(:C1))
+Declaration(Class(:C2))
+Declaration(Class(:C3))
+Declaration(Class(:P))
+Declaration(Class(:Q))
+Declaration(DataProperty(:d0))
+Declaration(DataProperty(:m))
+SubClassOf(:P DataSomeValuesFrom(:m DataOneOf("0"^^xsd:integer "-2"^^xsd:integer)))
+SubClassOf(DataHasValue(:m "0"^^xsd:integer) :Q)
+SubClassOf(DataSomeValuesFrom(:m DataOneOf("-1"^^xsd:integer)) :Q)
+FunctionalDataProperty(:d0)
+SubClassOf(:Q :C3)
+SubClassOf(:C0 :C0)
+)

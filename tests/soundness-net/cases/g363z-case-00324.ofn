@@ -1,0 +1,29 @@
+# gen 5e0ed46070a5 seed 20261130 case 324 profile data_zero
+# data-stratum: full
+# motif: z_oneof_facet/ent/float/0.0
+# data: card compl facet func oneof
+# zero-noise: yes
+Prefix(:=<http://gen.rustdl/o#>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Prefix(rdf:=<http://www.w3.org/1999/02/22-rdf-syntax-ns#>)
+Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
+Ontology(<http://gen.rustdl/o>
+Declaration(Class(:C0))
+Declaration(Class(:C1))
+Declaration(Class(:C2))
+Declaration(Class(:P))
+Declaration(Class(:Q))
+Declaration(ObjectProperty(:r0))
+Declaration(DataProperty(:d0))
+Declaration(DataProperty(:d1))
+Declaration(DataProperty(:m))
+SubClassOf(:P DataSomeValuesFrom(:m DataOneOf("0.0"^^xsd:float)))
+SubClassOf(DataSomeValuesFrom(:m DatatypeRestriction(xsd:float xsd:minInclusive "-1.0"^^xsd:float xsd:maxInclusive "-0.0"^^xsd:float)) :Q)
+FunctionalDataProperty(:d1)
+SubClassOf(ObjectIntersectionOf(:C2 DataSomeValuesFrom(:d1 DataOneOf("true"^^xsd:boolean))) :C0)
+SubClassOf(:C1 :C1)
+SubClassOf(ObjectIntersectionOf(:C1 DataSomeValuesFrom(:d0 DataComplementOf(DataOneOf("2.5"^^xsd:decimal)))) :C1)
+SubClassOf(DataHasValue(:d1 "true"^^xsd:boolean) :C2)
+SubClassOf(:C1 ObjectUnionOf(:C2 DataMinCardinality(1 :d1 DataOneOf("true"^^xsd:boolean "false"^^xsd:boolean))))
+SubClassOf(:C0 :C2)
+)

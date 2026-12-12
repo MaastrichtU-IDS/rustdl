@@ -1,0 +1,28 @@
+# gen 8fcd893291fd seed 20261129 case 426 profile data_range
+# data-stratum: el
+# motif: int_sign_cover/ctl
+# data: facet
+Prefix(:=<http://gen.rustdl/o#>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Prefix(rdf:=<http://www.w3.org/1999/02/22-rdf-syntax-ns#>)
+Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
+Ontology(<http://gen.rustdl/o>
+Declaration(Class(:C0))
+Declaration(Class(:C1))
+Declaration(Class(:C2))
+Declaration(Class(:C3))
+Declaration(Class(:C4))
+Declaration(Class(:P))
+Declaration(Class(:Q))
+Declaration(DataProperty(:d0))
+Declaration(DataProperty(:d1))
+Declaration(DataProperty(:m))
+SubClassOf(:P DataSomeValuesFrom(:m xsd:decimal))
+SubClassOf(DataSomeValuesFrom(:m DatatypeRestriction(xsd:decimal xsd:maxInclusive "0.0"^^xsd:decimal)) :Q)
+SubClassOf(DataSomeValuesFrom(:m DatatypeRestriction(xsd:decimal xsd:minInclusive "1.0"^^xsd:decimal)) :Q)
+SubClassOf(ObjectIntersectionOf(:C0 DataSomeValuesFrom(:d1 DatatypeRestriction(xsd:decimal xsd:minInclusive "0.5"^^xsd:decimal))) :P)
+EquivalentClasses(:C1 DataSomeValuesFrom(:d0 xsd:decimal))
+SubClassOf(:Q :C3)
+SubClassOf(ObjectIntersectionOf(:C1 DataSomeValuesFrom(:d1 DatatypeRestriction(xsd:decimal xsd:minExclusive "1.0"^^xsd:decimal xsd:maxInclusive "2.0"^^xsd:decimal))) :C3)
+EquivalentClasses(:C3 DataHasValue(:d1 "1.5"^^xsd:decimal))
+)

@@ -1,0 +1,30 @@
+# gen 5e0ed46070a5 seed 20261130 case 244 profile data_zero
+# data-stratum: full
+# motif: z_count/ctl/double/0.0
+# data: card compl facet inter oneof pos_assert union
+# zero-noise: no
+Prefix(:=<http://gen.rustdl/o#>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Prefix(rdf:=<http://www.w3.org/1999/02/22-rdf-syntax-ns#>)
+Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
+Ontology(<http://gen.rustdl/o>
+Declaration(Class(:C0))
+Declaration(Class(:C1))
+Declaration(Class(:C2))
+Declaration(Class(:C3))
+Declaration(Class(:C4))
+Declaration(Class(:C5))
+Declaration(Class(:P))
+Declaration(Class(:Q))
+Declaration(DataProperty(:d0))
+Declaration(DataProperty(:m))
+Declaration(NamedIndividual(:a0))
+Declaration(NamedIndividual(:a1))
+SubClassOf(:P DataMinCardinality(2 :m DatatypeRestriction(xsd:double xsd:minInclusive "0.0"^^xsd:double xsd:maxInclusive "-0.0"^^xsd:double)))
+EquivalentClasses(:C0 DataMaxCardinality(0 :d0 DataComplementOf(DataIntersectionOf(DataOneOf("false"^^xsd:boolean "true"^^xsd:boolean) DataUnionOf(xsd:boolean DataComplementOf(DataOneOf("true"^^xsd:boolean)))))))
+DataPropertyAssertion(:d0 :a1 "false"^^xsd:boolean)
+ClassAssertion(DataHasValue(:d0 "true"^^xsd:boolean) :a1)
+SubClassOf(:C1 :C0)
+DisjointClasses(:C4 :C3)
+SubClassOf(:C1 :C2)
+)

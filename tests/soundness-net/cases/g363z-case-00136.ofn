@@ -1,0 +1,29 @@
+# gen 5e0ed46070a5 seed 20261130 case 136 profile data_zero
+# data-stratum: full
+# motif: z_disjprop/ctl/float/0.0
+# data: all compl domain neg_assert oneof pos_assert union
+# zero-noise: no
+Prefix(:=<http://gen.rustdl/o#>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Prefix(rdf:=<http://www.w3.org/1999/02/22-rdf-syntax-ns#>)
+Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
+Ontology(<http://gen.rustdl/o>
+Declaration(Class(:C0))
+Declaration(Class(:C1))
+Declaration(Class(:C2))
+Declaration(Class(:P))
+Declaration(Class(:Q))
+Declaration(DataProperty(:d0))
+Declaration(DataProperty(:d1))
+Declaration(DataProperty(:m))
+Declaration(DataProperty(:m2))
+Declaration(NamedIndividual(:a0))
+DisjointDataProperties(:m :m2)
+DataPropertyAssertion(:m :a0 "0.0"^^xsd:float)
+DataPropertyAssertion(:m2 :a0 "-0.0"^^xsd:float)
+NegativeDataPropertyAssertion(:d0 :a0 "-2"^^xsd:integer)
+SubClassOf(ObjectUnionOf(:C1 DataHasValue(:d1 "3"^^xsd:integer)) :C0)
+SubClassOf(:C1 :C2)
+DataPropertyDomain(:d0 :C2)
+SubClassOf(:C2 DataAllValuesFrom(:d0 DataUnionOf(DataComplementOf(DataOneOf("3"^^xsd:integer "2"^^xsd:integer)) DataComplementOf(DataUnionOf(DataOneOf("0"^^xsd:integer "-1"^^xsd:integer) DataComplementOf(DataOneOf("-1"^^xsd:integer "2"^^xsd:integer "0"^^xsd:integer)))))))
+)

@@ -1,0 +1,30 @@
+# gen 8fcd893291fd seed 20261129 case 24 profile data_range
+# data-stratum: full
+# motif: int_sign_cover/ctl
+# data: card compl facet inter oneof union
+Prefix(:=<http://gen.rustdl/o#>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Prefix(rdf:=<http://www.w3.org/1999/02/22-rdf-syntax-ns#>)
+Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
+Ontology(<http://gen.rustdl/o>
+Declaration(Class(:C0))
+Declaration(Class(:C1))
+Declaration(Class(:C2))
+Declaration(Class(:C3))
+Declaration(Class(:C4))
+Declaration(Class(:C5))
+Declaration(Class(:C6))
+Declaration(Class(:P))
+Declaration(Class(:Q))
+Declaration(ObjectProperty(:r0))
+Declaration(DataProperty(:d0))
+Declaration(DataProperty(:m))
+SubClassOf(:P DataSomeValuesFrom(:m xsd:decimal))
+SubClassOf(DataSomeValuesFrom(:m DatatypeRestriction(xsd:decimal xsd:maxInclusive "0.0"^^xsd:decimal)) :Q)
+SubClassOf(DataSomeValuesFrom(:m DatatypeRestriction(xsd:decimal xsd:minInclusive "1.0"^^xsd:decimal)) :Q)
+SubClassOf(ObjectIntersectionOf(:C1 DataExactCardinality(2 :d0 DataComplementOf(DataUnionOf(DataIntersectionOf(DataOneOf("1"^^xsd:integer) DataUnionOf(DataOneOf("-1"^^xsd:integer "-2"^^xsd:integer) DataComplementOf(DataOneOf("2"^^xsd:integer)))) DataComplementOf(DataComplementOf(DataUnionOf(DataOneOf("2"^^xsd:integer) DataOneOf("3"^^xsd:integer)))))))) :Q)
+SubClassOf(ObjectComplementOf(:C4) :P)
+DisjointClasses(:P :C1)
+SubClassOf(:Q ObjectUnionOf(:Q DataMinCardinality(2 :d0)))
+SubClassOf(:C4 :C5)
+)

@@ -1,0 +1,24 @@
+# gen 5e0ed46070a5 seed 20261130 case 267 profile data_zero
+# data-stratum: el
+# motif: z_facet/ctl/float/-0.0
+# data: facet oneof range
+# zero-noise: no
+Prefix(:=<http://gen.rustdl/o#>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Prefix(rdf:=<http://www.w3.org/1999/02/22-rdf-syntax-ns#>)
+Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
+Ontology(<http://gen.rustdl/o>
+Declaration(Class(:C0))
+Declaration(Class(:C1))
+Declaration(Class(:C2))
+Declaration(Class(:C3))
+Declaration(Class(:P))
+Declaration(Class(:Q))
+Declaration(DataProperty(:d0))
+Declaration(DataProperty(:m))
+SubClassOf(:P DataHasValue(:m "-0.0"^^xsd:float))
+SubClassOf(DataSomeValuesFrom(:m DatatypeRestriction(xsd:float xsd:minExclusive "0.0"^^xsd:float xsd:maxInclusive "1.0"^^xsd:float)) :Q)
+EquivalentClasses(:C0 DataSomeValuesFrom(:d0 DataOneOf("1.5"^^xsd:double "2.5"^^xsd:double)))
+SubClassOf(:C1 :C2)
+DataPropertyRange(:d0 xsd:double)
+)

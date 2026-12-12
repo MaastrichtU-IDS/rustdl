@@ -1,0 +1,33 @@
+# gen 8fcd893291fd seed 20261129 case 145 profile data_range
+# data-stratum: el
+# motif: empty_key/ent
+# data: domain dt facet range
+Prefix(:=<http://gen.rustdl/o#>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Prefix(rdf:=<http://www.w3.org/1999/02/22-rdf-syntax-ns#>)
+Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
+Ontology(<http://gen.rustdl/o>
+Declaration(Class(:C0))
+Declaration(Class(:C1))
+Declaration(Class(:C2))
+Declaration(Class(:C3))
+Declaration(Class(:C4))
+Declaration(Class(:C5))
+Declaration(Class(:P))
+Declaration(Class(:Q))
+Declaration(ObjectProperty(:r0))
+Declaration(DataProperty(:d0))
+Declaration(DataProperty(:d1))
+Declaration(DataProperty(:m))
+SubClassOf(:P DataSomeValuesFrom(:m DatatypeRestriction(xsd:integer xsd:minInclusive "0"^^xsd:integer xsd:maxInclusive "-1"^^xsd:integer)))
+SubClassOf(:P :Q)
+SubClassOf(:C0 :C0)
+EquivalentClasses(:C0 DataSomeValuesFrom(:d0 DatatypeRestriction(xsd:decimal xsd:minExclusive "1.0"^^xsd:decimal xsd:maxExclusive "2.0"^^xsd:decimal)))
+SubClassOf(:Q DataSomeValuesFrom(:d0 xsd:decimal))
+EquivalentClasses(:C2 DataHasValue(:d1 "2020-01-01T00:00:00"^^xsd:dateTime))
+EquivalentClasses(:C1 DataSomeValuesFrom(:d1 xsd:dateTime))
+SubClassOf(ObjectSomeValuesFrom(:r0 DataSomeValuesFrom(:d1 DatatypeRestriction(xsd:dateTime xsd:minExclusive "2020-01-01T00:00:00"^^xsd:dateTime xsd:maxInclusive "2021-01-01T00:00:00"^^xsd:dateTime))) :C2)
+DataPropertyDomain(:d0 :C2)
+DataPropertyRange(:d1 DatatypeRestriction(xsd:dateTime xsd:minExclusive "2020-01-01T00:00:00"^^xsd:dateTime xsd:maxInclusive "2021-01-01T00:00:00"^^xsd:dateTime))
+SubClassOf(:C2 :C4)
+)

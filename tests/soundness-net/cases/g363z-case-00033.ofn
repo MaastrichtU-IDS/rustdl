@@ -1,0 +1,29 @@
+# gen 5e0ed46070a5 seed 20261130 case 33 profile data_zero
+# data-stratum: el
+# motif: z_oneof_facet/ent/float/-0.0
+# data: domain facet oneof range
+# zero-noise: yes
+Prefix(:=<http://gen.rustdl/o#>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Prefix(rdf:=<http://www.w3.org/1999/02/22-rdf-syntax-ns#>)
+Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
+Ontology(<http://gen.rustdl/o>
+Declaration(Class(:C0))
+Declaration(Class(:C1))
+Declaration(Class(:C2))
+Declaration(Class(:C3))
+Declaration(Class(:C4))
+Declaration(Class(:C5))
+Declaration(Class(:P))
+Declaration(Class(:Q))
+Declaration(DataProperty(:d0))
+Declaration(DataProperty(:m))
+SubClassOf(:P DataSomeValuesFrom(:m DataOneOf("-0.0"^^xsd:float)))
+SubClassOf(DataSomeValuesFrom(:m DatatypeRestriction(xsd:float xsd:minInclusive "-1.0"^^xsd:float xsd:maxInclusive "0.0"^^xsd:float)) :Q)
+DataPropertyRange(:d0 DataOneOf("1.5"^^xsd:float))
+SubClassOf(:C2 DataHasValue(:d0 "-0.0"^^xsd:float))
+DataPropertyDomain(:d0 :C5)
+DataPropertyRange(:d0 DatatypeRestriction(xsd:float xsd:minInclusive "1.5"^^xsd:float xsd:maxExclusive "0.0"^^xsd:float))
+SubClassOf(:C2 DataSomeValuesFrom(:d0 xsd:float))
+DataPropertyRange(:d0 xsd:float)
+)

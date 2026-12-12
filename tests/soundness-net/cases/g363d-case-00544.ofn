@@ -1,0 +1,31 @@
+# gen 8fcd893291fd seed 20261129 case 544 profile data_range
+# data-stratum: el
+# motif: int_sign_cover/ent
+# data: domain facet oneof plain range
+Prefix(:=<http://gen.rustdl/o#>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Prefix(rdf:=<http://www.w3.org/1999/02/22-rdf-syntax-ns#>)
+Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
+Ontology(<http://gen.rustdl/o>
+Declaration(Class(:C0))
+Declaration(Class(:C1))
+Declaration(Class(:C2))
+Declaration(Class(:P))
+Declaration(Class(:Q))
+Declaration(DataProperty(:d0))
+Declaration(DataProperty(:d1))
+Declaration(DataProperty(:d2))
+Declaration(DataProperty(:m))
+SubClassOf(:P DataSomeValuesFrom(:m xsd:integer))
+SubClassOf(DataSomeValuesFrom(:m DatatypeRestriction(xsd:integer xsd:maxInclusive "0"^^xsd:integer)) :Q)
+SubClassOf(DataSomeValuesFrom(:m DatatypeRestriction(xsd:integer xsd:minInclusive "1"^^xsd:integer)) :Q)
+SubClassOf(:C0 :C1)
+SubClassOf(:P :Q)
+DataPropertyRange(:d2 DataOneOf("1.0"^^xsd:float "1.0000001"^^xsd:float "2.0"^^xsd:float))
+EquivalentClasses(:P DataSomeValuesFrom(:d2 DatatypeRestriction(xsd:float xsd:maxInclusive "2.0"^^xsd:float)))
+DataPropertyDomain(:d0 :Q)
+SubClassOf(ObjectIntersectionOf(:Q DataSomeValuesFrom(:d1 rdf:PlainLiteral)) :C0)
+SubClassOf(:C0 DataSomeValuesFrom(:d2 DatatypeRestriction(xsd:float xsd:minExclusive "1.0"^^xsd:float)))
+EquivalentClasses(:Q DataSomeValuesFrom(:d2 DatatypeRestriction(xsd:float xsd:minExclusive "1.5"^^xsd:float xsd:maxInclusive "2.0"^^xsd:float)))
+SubClassOf(:P :C0)
+)

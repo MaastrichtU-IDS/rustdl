@@ -1,0 +1,28 @@
+# gen 8fcd893291fd seed 20261129 case 634 profile data_range
+# data-stratum: full
+# motif: range_narrow/ctl
+# data: all card facet range
+Prefix(:=<http://gen.rustdl/o#>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Prefix(rdf:=<http://www.w3.org/1999/02/22-rdf-syntax-ns#>)
+Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
+Ontology(<http://gen.rustdl/o>
+Declaration(Class(:C0))
+Declaration(Class(:C1))
+Declaration(Class(:C2))
+Declaration(Class(:C3))
+Declaration(Class(:C4))
+Declaration(Class(:C5))
+Declaration(Class(:P))
+Declaration(Class(:Q))
+Declaration(DataProperty(:d0))
+Declaration(DataProperty(:m))
+DataPropertyRange(:m DatatypeRestriction(xsd:integer xsd:minInclusive "1"^^xsd:integer xsd:maxInclusive "3"^^xsd:integer))
+SubClassOf(:P DataSomeValuesFrom(:m DatatypeRestriction(xsd:integer xsd:minInclusive "-2"^^xsd:integer xsd:maxInclusive "1"^^xsd:integer)))
+SubClassOf(DataHasValue(:m "2"^^xsd:integer) :Q)
+SubClassOf(:C2 DataHasValue(:d0 "b"^^xsd:string))
+SubClassOf(ObjectUnionOf(:C1 DataMinCardinality(3 :d0)) :P)
+SubClassOf(:Q ObjectComplementOf(:C5))
+SubClassOf(ObjectIntersectionOf(:C1 DataAllValuesFrom(:d0 xsd:string)) :C0)
+EquivalentClasses(:C4 DataHasValue(:d0 "a"^^xsd:string))
+)

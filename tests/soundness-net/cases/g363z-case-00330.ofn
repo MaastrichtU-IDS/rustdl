@@ -1,0 +1,30 @@
+# gen 5e0ed46070a5 seed 20261130 case 330 profile data_zero
+# data-stratum: full
+# motif: z_func/ent/float/-0.0
+# data: all compl domain facet func inter oneof pos_assert range union
+# zero-noise: yes
+Prefix(:=<http://gen.rustdl/o#>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Prefix(rdf:=<http://www.w3.org/1999/02/22-rdf-syntax-ns#>)
+Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
+Ontology(<http://gen.rustdl/o>
+Declaration(Class(:C0))
+Declaration(Class(:C1))
+Declaration(Class(:C2))
+Declaration(Class(:C3))
+Declaration(Class(:C4))
+Declaration(Class(:P))
+Declaration(Class(:Q))
+Declaration(DataProperty(:d0))
+Declaration(DataProperty(:m))
+Declaration(NamedIndividual(:a0))
+FunctionalDataProperty(:m)
+DataPropertyAssertion(:m :a0 "-0.0"^^xsd:float)
+DataPropertyAssertion(:m :a0 "0.0"^^xsd:float)
+SubClassOf(:C3 DataAllValuesFrom(:d0 DatatypeRestriction(xsd:double xsd:minExclusive "-0.0"^^xsd:double)))
+DataPropertyAssertion(:d0 :a0 "-0.0"^^xsd:double)
+DataPropertyDomain(:d0 :C2)
+DataPropertyRange(:d0 DataComplementOf(DataIntersectionOf(DataIntersectionOf(xsd:double DataUnionOf(DataOneOf("1.5"^^xsd:double) DataIntersectionOf(xsd:double DataOneOf("-0.0"^^xsd:double "0.0"^^xsd:double "1.5"^^xsd:double)))) xsd:double)))
+SubClassOf(:C0 :C0)
+ClassAssertion(DataAllValuesFrom(:d0 DataOneOf("0.0"^^xsd:double)) :a0)
+)

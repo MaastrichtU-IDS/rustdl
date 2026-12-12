@@ -1,0 +1,26 @@
+# gen 8fcd893291fd seed 20261129 case 767 profile data_range
+# data-stratum: el
+# motif: bool_cover/ctl
+# data: dt oneof
+Prefix(:=<http://gen.rustdl/o#>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Prefix(rdf:=<http://www.w3.org/1999/02/22-rdf-syntax-ns#>)
+Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
+Ontology(<http://gen.rustdl/o>
+Declaration(Class(:C0))
+Declaration(Class(:C1))
+Declaration(Class(:C2))
+Declaration(Class(:C3))
+Declaration(Class(:C4))
+Declaration(Class(:P))
+Declaration(Class(:Q))
+Declaration(DataProperty(:d0))
+Declaration(DataProperty(:m))
+SubClassOf(:P DataSomeValuesFrom(:m xsd:boolean))
+SubClassOf(DataHasValue(:m "true"^^xsd:boolean) :Q)
+SubClassOf(DataHasValue(:m "false"^^xsd:string) :Q)
+SubClassOf(DataHasValue(:d0 "2020-06-01T00:00:00"^^xsd:dateTime) :C2)
+SubClassOf(DataSomeValuesFrom(:d0 DataOneOf("2020-01-01T00:00:00"^^xsd:dateTime "2021-01-01T00:00:00"^^xsd:dateTime)) :P)
+SubClassOf(DataSomeValuesFrom(:d0 DataOneOf("2021-01-01T00:00:00"^^xsd:dateTime)) :C4)
+SubClassOf(:C4 :C2)
+)

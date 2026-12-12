@@ -3762,10 +3762,16 @@ impl<'c> HyperEngine<'c> {
     /// neighbourhood did not already satisfy, for clauses that read only a node's
     /// neighbours (the depth-2 and transitive shapes of #661 are outside that claim).
     ///
-    /// Every live, unpruned node with a parent is re-scanned with the scan's own
-    /// predicate on the final labels. Conservative: a node that already generated its
-    /// successors but now finds a blocker counts too. Read-only: the search statistics
-    /// are restored.
+    /// Every live, unpruned node with a parent is checked with the scan's own predicate
+    /// on the final labels: its cached blocker (`block_witness`) first, where the scan is
+    /// label-pure (the condition [`Self::is_blocked`] uses for that cache), else a scan.
+    /// Conservative: a node that already generated its successors but now finds a
+    /// blocker counts too. Read-only: the search statistics are restored.
+    ///
+    /// Returns `None` if `deadline` passes first, checked every 256 nodes. The scans are
+    /// not free: on graphs of ~250k blocked nodes they took 48 to 170+ s unbounded
+    /// (`ore_ont_11053`, `4033`; the s708 sweep). A caller must read `None` as "may have
+    /// one".
     ///
     /// Known gaps (Fable's #708 review), theoretical, not seen on a fixture:
     /// - a `≤` merge can leave a node's `parent` pointing at the pre-merge parent; the
@@ -3773,11 +3779,18 @@ impl<'c> HyperEngine<'c> {
     /// - with double blocking off (`hyper_double_block_enabled() == false`) the scan
     ///   blocks on node labels alone, and a parentless node is skipped here, so a block
     ///   that never compared parents is not reported.
-    pub fn has_non_equality_block(&mut self) -> bool {
+    pub fn has_non_equality_block(&mut self, deadline: Option<Instant>) -> Option<bool> {
         let saved = self.stats.clone();
         self.nodes.sync();
-        let mut found = false;
+        let guard_inert = !self.nominal_guard || self.nominals.is_none_or(|(_, c)| c == 0);
+        let witness_usable =
+            self.block_witness_on && guard_inert && !(self.nn_guard && self.nn_possible_now());
+        let mut found = Some(false);
         for i in 0..self.nodes.len() {
+            if i % 256 == 255 && deadline.is_some_and(|d| Instant::now() >= d) {
+                found = None;
+                break;
+            }
             let n = HNode(u32::try_from(i).expect("node count fits u32"));
             if self.resolve(n) != n || self.nodes[i].pruned {
                 continue;
@@ -3786,7 +3799,13 @@ impl<'c> HyperEngine<'c> {
                 continue;
             };
             let order = self.nodes.hdr(i).order;
-            let Some(m) = self.blocked_scan(n, order) else {
+            let witness = witness_usable
+                .then(|| self.block_witness.get(i).copied())
+                .flatten()
+                .filter(|&w| w != u32::MAX)
+                .map(HNode)
+                .filter(|&w| self.witness_still_blocks(n, w, order));
+            let Some(m) = witness.or_else(|| self.blocked_scan(n, order)) else {
                 continue;
             };
             let mp = self.nodes[m.index()].parent.unwrap_or(m);
@@ -3795,7 +3814,7 @@ impl<'c> HyperEngine<'c> {
                 || self.parent_edge_roles(np, n) != self.parent_edge_roles(mp, m)
                 || (np != mp && self.nodes[np.index()].at_most != self.nodes[mp.index()].at_most)
             {
-                found = true;
+                found = Some(true);
                 break;
             }
         }

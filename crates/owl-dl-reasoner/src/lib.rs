@@ -7399,13 +7399,16 @@ pub fn wedge_consistency_verify_blocks_enabled() -> bool {
     std::env::var_os("RUSTDL_WEDGE_CONSISTENCY_VERIFY_BLOCKS").is_none_or(|v| v != "0")
 }
 
-/// `RUSTDL_WEDGE_BLOCK_VERIFY_MS` (#661): the main tableau's budget for deciding a
-/// consistency-wedge `Sat` whose graph held a non-equality block
-/// ([`wedge_consistency_verify_blocks_enabled`]). Default
-/// [`WEDGE_BLOCK_VERIFY_DEFAULT_MS`]; `0` skips the check's main-tableau run (every such
-/// `Sat` is then kept as a trusted one); garbage falls back to the default. A give-up
-/// keeps the wedge's trusted answer, so a shorter budget can fail to verify a `Sat`
-/// but cannot lose an answer. Capped by the caller's own deadline.
+/// `RUSTDL_WEDGE_BLOCK_VERIFY_MS` (#661): two budgets of this length, one for the scan
+/// that looks for a non-equality block in a consistency-wedge `Sat`'s graph
+/// ([`wedge_consistency_verify_blocks_enabled`]) and one for the main tableau deciding
+/// the `Sat` when the scan finds one. A scan that runs out counts as finding one, so a
+/// check adds at most about twice this to a run (the s708 sweep found unbounded scans of
+/// 48 to 170+ s). Default [`WEDGE_BLOCK_VERIFY_DEFAULT_MS`]; `0` skips the main-tableau
+/// run (every such `Sat` is then kept as a trusted one, and the scan stops at once);
+/// garbage falls back to the default. A give-up keeps the wedge's trusted answer, so a
+/// shorter budget can fail to verify a `Sat` but cannot lose an answer. The main
+/// tableau's run is capped by the caller's own deadline.
 #[must_use]
 pub fn wedge_block_verify_ms() -> u64 {
     std::env::var("RUSTDL_WEDGE_BLOCK_VERIFY_MS")
@@ -8342,9 +8345,24 @@ impl ConsistencyCache {
         engine: &mut owl_dl_tableau::hyper::HyperEngine<'_>,
         count: bool,
     ) -> bool {
+        // The detector shares the check's budget (`RUSTDL_WEDGE_BLOCK_VERIFY_MS`); if it
+        // runs out the graph may hold such a block, so the `Sat` is not trusted (the
+        // main tableau then decides within its own budget, or today's flagged answer
+        // stands).
         let rejected = verdict == owl_dl_tableau::hyper::HyperResult::Sat
             && wedge_consistency_verify_blocks_enabled()
-            && engine.has_non_equality_block();
+            && {
+                let deadline = std::time::Instant::now()
+                    + std::time::Duration::from_millis(wedge_block_verify_ms());
+                let found = engine.has_non_equality_block(Some(deadline));
+                if found.is_none() && std::env::var_os("RUSTDL_TRACE").is_some() {
+                    eprintln!(
+                        "consistency wedge: the non-equality-block scan ran out of its \
+                         budget (#661); not trusting the Sat"
+                    );
+                }
+                found != Some(false)
+            };
         if rejected && count {
             use std::sync::atomic::Ordering::Relaxed;
             self.blocks_rejected.fetch_add(1, Relaxed);

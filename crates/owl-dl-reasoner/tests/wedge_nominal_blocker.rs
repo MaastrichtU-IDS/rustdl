@@ -129,6 +129,10 @@ fn flag_off_restores_the_old_answer() {
     // #675's nominal-parent guard refuses the same blocks, so it is off here to
     // isolate this flag.
     let _o675 = SetEnvGuard::set("RUSTDL_WEDGE_NOMINAL_PARENT_GUARD", "0");
+    // #661's block check also catches the wrong `Sat` (its graph holds a non-equality
+    // block, and the main tableau then finds the clash), so it is off here too. The
+    // default arms above still assert HermiT's verdict, inconsistent.
+    let _o661 = SetEnvGuard::set("RUSTDL_WEDGE_CONSISTENCY_VERIFY_BLOCKS", "0");
     assert!(consistent(I361), "flag off: the #361 miss");
 }
 

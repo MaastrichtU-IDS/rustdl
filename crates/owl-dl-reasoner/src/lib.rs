@@ -882,6 +882,7 @@ pub fn clause_deferred_census<A: horned_owl::model::ForIRI>(
 }
 
 pub use owl_dl_tableau::hyper::{HyperResult, SearchStats};
+pub use owl_dl_tableau::unencoded_chain_block_sats;
 
 /// Per-class concept-satisfiability result from the hypertableau
 /// engine ([`owl_dl_tableau::hyper`]), for the H2b wall measurement.
@@ -7419,6 +7420,30 @@ pub fn wedge_block_verify_ms() -> u64 {
         .unwrap_or(WEDGE_BLOCK_VERIFY_DEFAULT_MS)
 }
 
+/// `RUSTDL_UNENCODED_CHAIN_STRICT_MS` (#712): in a main-tableau query whose context reads
+/// role chains without the #671 encoding (a fallback such as the state cap, a late reader,
+/// or `RUSTDL_NONSIMPLE_ENCODE=0`) and compares parent-edge role sets, the budget of the
+/// first, strict run: full edge equality, exactly as before #712. If it decides, that is
+/// the answer. If it gives up (budget, node cap, depth cap), the query reruns from a fresh
+/// context with the one-sided chain-`sup` comparison
+/// (`TableauContext::set_chain_edge_filter`) under the caller's own deadline. So the answer
+/// is main's whenever the strict run decides within the budget, and otherwise a `Sat` of
+/// the rerun is counted in [`unencoded_chain_block_sats`]. Default
+/// [`UNENCODED_CHAIN_STRICT_DEFAULT_MS`]; `0` skips the strict run (the rerun's rule only,
+/// a diagnostic); garbage falls back to the default.
+#[must_use]
+pub fn unencoded_chain_strict_ms() -> u64 {
+    std::env::var("RUSTDL_UNENCODED_CHAIN_STRICT_MS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(UNENCODED_CHAIN_STRICT_DEFAULT_MS)
+}
+
+/// [`unencoded_chain_strict_ms`]'s default. On `ro` (state-cap fallback) the strict run never
+/// decides, so a query there costs about this plus the rerun (0.3 s); a shorter budget
+/// trades main's answer for a counted one sooner.
+pub const UNENCODED_CHAIN_STRICT_DEFAULT_MS: u64 = 2_000;
+
 /// [`wedge_block_verify_ms`]'s default. Every known case the check decides takes well
 /// under it: the #661 fixtures about 0.04 s, the ORE ontologies it verifies at most
 /// 0.54 s (2026-12-11 census, 200 files).
@@ -10868,10 +10893,17 @@ fn is_consistent_internal_full(
     let uro = owl_dl_core::top_bottom_roles::universal_role_ordinary(&internal);
     let dcs = owl_dl_core::convert::data_case_split_risk(&internal);
     let oop = internal.nonsimple_out_of_profile;
+    let chain_sats = owl_dl_tableau::unencoded_chain_block_sats();
     let (consistent, mut stats) = match complex_disjoint::tiers(&internal) {
         None => is_consistent_internal_full_inner(internal)?,
         Some((weak, full)) => consistent_two_tier(weak, full)?,
     };
+    // #712: a main-tableau model that rested on a pair block in a context with unencoded
+    // role chains is not a proven model, so the answer is flagged as a trusted one. The count is
+    // process-wide: a concurrent query's such `Sat` flags this answer too (conservative).
+    if consistent && owl_dl_tableau::unencoded_chain_block_sats() > chain_sats {
+        stats.relies_on_trusted_consistency = true;
+    }
     stats.dropped_axioms = dropped;
     stats.universal_role_ordinary = uro;
     stats.data_case_split_risk = dcs;
@@ -12969,6 +13001,10 @@ pub(crate) struct PreparedOntology {
 pub(crate) struct BlockingProfileCell {
     profile: std::sync::OnceLock<std::sync::Arc<owl_dl_tableau::BlockingProfile>>,
     nonsimple: Option<NonSimpleTableau>,
+    /// #712: the input restricts a non-simple role outside OWL 2 DL
+    /// (`InternalOntology::nonsimple_out_of_profile > 0`), so a merge can give an edge a
+    /// chain-`sup` role: no strict-first rerun and no chain-`sup` edge filter.
+    out_of_profile: bool,
 }
 
 /// #671 PR 4: the tableau reads the encoding.
@@ -12982,10 +13018,11 @@ pub(crate) struct NonSimpleTableau {
 }
 
 impl BlockingProfileCell {
-    fn with_nonsimple(nonsimple: Option<NonSimpleTableau>) -> Self {
+    fn with_nonsimple(nonsimple: Option<NonSimpleTableau>, out_of_profile: bool) -> Self {
         Self {
             profile: std::sync::OnceLock::new(),
             nonsimple,
+            out_of_profile,
         }
     }
 
@@ -13812,6 +13849,9 @@ impl PreparedOntology {
         if expired() {
             return Ok(None);
         }
+        // #712: the chain-`sup` edge filter runs only in profile (see
+        // `TableauContext::set_chain_edge_filter`). Read before `internal` is replaced.
+        let out_of_profile = internal.nonsimple_out_of_profile > 0;
         // #671 PR 4: the tableau reads the same encoded copy as the wedges.
         let num_roles = internal.vocabulary.num_roles();
         let nonsimple = match tableau_encoding(wedge_in, &axioms, num_roles) {
@@ -13886,7 +13926,7 @@ impl PreparedOntology {
             query_cd_unverified: std::sync::atomic::AtomicBool::new(false),
             block_verify: std::sync::OnceLock::new(),
             tableau_id: TableauIdBudget::default(),
-            blocking_profile: BlockingProfileCell::with_nonsimple(nonsimple),
+            blocking_profile: BlockingProfileCell::with_nonsimple(nonsimple, out_of_profile),
         };
         prepared.report_blocking_regime();
         Ok(Some(prepared))
@@ -15982,261 +16022,315 @@ where
             probe_for(role).is_none() && ns.roles.is_non_simple(owl_dl_core::ir::Role::Named(role))
         })
     });
-    let mut ctx = TableauContext::with_tbox_and_hierarchy(&pool, tbox, hierarchy);
-    // Anywhere-blocking on the deadline-FREE query paths (`is_consistent`,
-    // `is_class_satisfiable`, un-timed `realize`/`instance`). Ancestor-scoped
-    // pair-blocking cannot block a generating ∃-cycle anchored at a nominal
-    // root — the pairwise parent-subset condition never holds near that anchor —
-    // so a `{a} ⊓ ¬C` probe over a defined-class + covering-disjunction +
-    // property-domain ontology grows the completion graph without bound (issue
-    // #35 v3). Anywhere-blocking (Motik/Shearer/Horrocks) blocks against any
-    // earlier non-nominal node and terminates it. The deadline-BOUNDED paths
-    // (classify pairs, timed realize probes) keep ancestor-blocking: they have a
-    // deadline safety net and the tuned classify loop is left untouched (a
-    // 152-ontology ORE + curated-corpus bake-off showed anywhere-blocking is
-    // verdict-identical there, but there is no reason to perturb it). Env
-    // override: `RUSTDL_ANYWHERE_BLOCKING=1` forces it on everywhere (incl.
-    // classify), `=0` forces the pre-fix ancestor-only behaviour everywhere.
-    let anywhere = match std::env::var("RUSTDL_ANYWHERE_BLOCKING").as_deref() {
-        Ok("1") => true,
-        Ok("0") => false,
-        _ => deadline.is_none() || keep_unbounded_search,
-    };
-    ctx.set_anywhere_blocking(anywhere);
-    // Concrete-domain solver (P3): supply the DKey range side-map so the
-    // additive concrete-domain clash + the cardinality-suppression guard fire.
-    if !dkey_ranges.is_empty() {
-        ctx.set_dkey_ranges(dkey_ranges.clone());
-    }
-    if let Some(d) = deadline {
-        ctx.set_deadline(d);
-    }
-    for &(r, s) in inverse_pairs {
-        ctx.declare_inverse_pair(r, s);
-    }
-    for &(r1, r2, sup) in chain_axioms {
-        ctx.declare_chain_axiom(r1, r2, sup);
-    }
-    for &r in asymmetric_roles {
-        ctx.declare_asymmetric_role(r);
-    }
-    for &(r, s) in disjoint_role_pairs {
-        ctx.declare_disjoint_role_pair(r, s);
-    }
-    for &(body, comp) in complements {
-        ctx.set_complement(body, comp);
-    }
-    // #671 PR 4: the `TBox` is the encoding (before the profile: the regime reads it).
-    if let Some(ns) = blocking_profile.nonsimple() {
-        ctx.set_nonsimple(ns.roles.clone());
-        if unencoded_reader {
-            ctx.mark_unencoded_reader();
+    // #712: strict first. In a context with unencoded role chains and parent-edge equality,
+    // the first run is main's (full equality) under `RUSTDL_UNENCODED_CHAIN_STRICT_MS`; only
+    // if it gives up does a fresh context rerun with the one-sided chain-`sup` comparison.
+    // Each run builds its own context from the same prepared pool, so nothing of the strict
+    // run reaches the rerun.
+    let strict_ms = unencoded_chain_strict_ms();
+    let mut root_labels = root_labels;
+    let mut filtered = false;
+    loop {
+        PROBE_DEPTH_CAPPED.with(|c| c.set(false));
+        PROBE_STALLED.with(|c| c.set(false));
+        PROBE_DEPTH_CAP_HIT.with(|c| c.set(false));
+        let mut ctx = TableauContext::with_tbox_and_hierarchy(&pool, tbox, hierarchy);
+        // Anywhere-blocking on the deadline-FREE query paths (`is_consistent`,
+        // `is_class_satisfiable`, un-timed `realize`/`instance`). Ancestor-scoped
+        // pair-blocking cannot block a generating ∃-cycle anchored at a nominal
+        // root — the pairwise parent-subset condition never holds near that anchor —
+        // so a `{a} ⊓ ¬C` probe over a defined-class + covering-disjunction +
+        // property-domain ontology grows the completion graph without bound (issue
+        // #35 v3). Anywhere-blocking (Motik/Shearer/Horrocks) blocks against any
+        // earlier non-nominal node and terminates it. The deadline-BOUNDED paths
+        // (classify pairs, timed realize probes) keep ancestor-blocking: they have a
+        // deadline safety net and the tuned classify loop is left untouched (a
+        // 152-ontology ORE + curated-corpus bake-off showed anywhere-blocking is
+        // verdict-identical there, but there is no reason to perturb it). Env
+        // override: `RUSTDL_ANYWHERE_BLOCKING=1` forces it on everywhere (incl.
+        // classify), `=0` forces the pre-fix ancestor-only behaviour everywhere.
+        let anywhere = match std::env::var("RUSTDL_ANYWHERE_BLOCKING").as_deref() {
+            Ok("1") => true,
+            Ok("0") => false,
+            _ => deadline.is_none() || keep_unbounded_search,
+        };
+        ctx.set_anywhere_blocking(anywhere);
+        // Concrete-domain solver (P3): supply the DKey range side-map so the
+        // additive concrete-domain clash + the cardinality-suppression guard fire.
+        if !dkey_ranges.is_empty() {
+            ctx.set_dkey_ranges(dkey_ranges.clone());
         }
-    }
-    // #664 v5: the blocking regime. The profile is built once per prepared ontology
-    // over its pool; the context adds what this query interned. In the regime the
-    // query uses anywhere blocking on every path (`RUSTDL_REGIME_ANYWHERE_BLOCKING`),
-    // unless `RUSTDL_ANYWHERE_BLOCKING` fixes the mode.
-    let profile = blocking_profile
-        .get_or_init(|| std::sync::Arc::new(owl_dl_tableau::BlockingProfile::build(&ctx, base_len)))
-        .clone();
-    ctx.set_blocking_profile(profile);
-    if ctx.late_unencoded_reader() && std::env::var_os("RUSTDL_TRACE").is_some() {
-        eprintln!("tableau: late unencoded reader, this query runs unencoded (#671)");
-    }
-    if std::env::var_os("RUSTDL_ANYWHERE_BLOCKING").is_none()
-        && owl_dl_tableau::regime_anywhere_blocking_enabled()
-        && !ctx.anywhere_blocking()
-        && ctx.blocking_regime()
-    {
-        ctx.set_anywhere_blocking(true);
-    }
-
-    // Phase 5 `ABox` seeding. Order matters:
-    // 1. Create a nominal root for each individual.
-    // 2. DifferentIndividuals — mark before any merges so a later
-    //    SameIndividual on the same pair is detected as a clash.
-    // 3. SameIndividual merges; failed merges (declared distinct)
-    //    flag the surviving node with ⊥.
-    // 4. ClassAssertion / NegativeObjectPropertyAssertion labels.
-    // 5. ObjectPropertyAssertion edges between nominal roots.
-    // Then add the test class to a fresh anonymous root and run.
-    let mut roots: HashMap<IndividualId, NodeId> = HashMap::new();
-    for &(ind, nom) in &abox.individuals {
-        let node = ctx.new_node();
-        ctx.add_label(node, nom);
-        ctx.assign_nominal(ind, node);
-        roots.insert(ind, node);
-    }
-    for &(left, right) in &abox.different_pairs {
-        if let (Some(&nleft), Some(&nright)) = (roots.get(&left), roots.get(&right)) {
-            let nleft = ctx.resolve(nleft);
-            let nright = ctx.resolve(nright);
-            ctx.mark_distinct(nleft, nright);
+        if let Some(d) = deadline {
+            ctx.set_deadline(d);
         }
-    }
-    // Task 0.3: caller-supplied "extra ABox facts" for a snapshot-preserving
-    // augment-and-recheck probe (#46 same-individuals: KB ∪ {a≠b}; #45
-    // property values: KB ∪ {¬R(a,b)}). Seeded in the same slot as the
-    // corresponding native facts above/below — distinct pairs marked before
-    // any merges, neg-prop labels alongside the native
-    // `NegativeObjectPropertyAssertion` labels — so ordering semantics match.
-    for &(left, right) in extra_distinct {
-        if let (Some(&nl), Some(&nr)) = (roots.get(&left), roots.get(&right)) {
-            let nl = ctx.resolve(nl);
-            let nr = ctx.resolve(nr);
-            ctx.mark_distinct(nl, nr);
+        for &(r, s) in inverse_pairs {
+            ctx.declare_inverse_pair(r, s);
         }
-    }
-    for &(subj, obj, all, marker) in &extra_neg_prop_concepts {
-        if let (Some(&ns), Some(&no)) = (roots.get(&subj), roots.get(&obj)) {
-            let n = ctx.resolve(ns);
-            ctx.add_label(n, all);
-            if let Some(m) = marker {
-                let o = ctx.resolve(no);
-                ctx.add_label(o, m);
+        for &(r1, r2, sup) in chain_axioms {
+            ctx.declare_chain_axiom(r1, r2, sup);
+        }
+        for &r in asymmetric_roles {
+            ctx.declare_asymmetric_role(r);
+        }
+        for &(r, s) in disjoint_role_pairs {
+            ctx.declare_disjoint_role_pair(r, s);
+        }
+        for &(body, comp) in complements {
+            ctx.set_complement(body, comp);
+        }
+        // #671 PR 4: the `TBox` is the encoding (before the profile: the regime reads it).
+        if let Some(ns) = blocking_profile.nonsimple() {
+            ctx.set_nonsimple(ns.roles.clone());
+            if unencoded_reader {
+                ctx.mark_unencoded_reader();
             }
         }
-    }
-    for &(left, right) in &abox.same_pairs {
-        if let (Some(&nleft), Some(&nright)) = (roots.get(&left), roots.get(&right)) {
-            let target = ctx.resolve(nleft);
-            let source = ctx.resolve(nright);
-            if target == source {
-                continue;
-            }
-            if !ctx.merge_into(source, target)
-                && let Some(bot) = ctx.pool().bot_id()
-            {
-                ctx.add_label(target, bot);
-            }
+        // #712: before the regime is built. The only place the one-sided chain-`sup` edge
+        // comparison is turned on (a context defaults to off): the rerun, in profile.
+        ctx.set_chain_edge_filter(filtered && !blocking_profile.out_of_profile);
+        // #664 v5: the blocking regime. The profile is built once per prepared ontology
+        // over its pool; the context adds what this query interned. In the regime the
+        // query uses anywhere blocking on every path (`RUSTDL_REGIME_ANYWHERE_BLOCKING`),
+        // unless `RUSTDL_ANYWHERE_BLOCKING` fixes the mode.
+        let profile = blocking_profile
+            .get_or_init(|| {
+                std::sync::Arc::new(owl_dl_tableau::BlockingProfile::build(&ctx, base_len))
+            })
+            .clone();
+        ctx.set_blocking_profile(profile);
+        // #712: a strict run only where the rerun's filter could change blocking.
+        let strict = !filtered && !blocking_profile.out_of_profile && ctx.unencoded_chain_edge_eq();
+        if strict && strict_ms == 0 {
+            filtered = true;
+            continue;
         }
-    }
-    for &(ind, c) in &abox.class_assertions {
-        if let Some(&n) = roots.get(&ind) {
-            let target = ctx.resolve(n);
-            ctx.add_label(target, c);
+        let strict_until = strict.then(|| {
+            let s = std::time::Instant::now() + std::time::Duration::from_millis(strict_ms);
+            let s = deadline.map_or(s, |d| d.min(s));
+            ctx.set_deadline(s);
+            s
+        });
+        if ctx.late_unencoded_reader() && std::env::var_os("RUSTDL_TRACE").is_some() {
+            eprintln!("tableau: late unencoded reader, this query runs unencoded (#671)");
         }
-    }
-    for &(ind, c) in &abox.negative_property_assertions {
-        if let Some(&n) = roots.get(&ind) {
-            let target = ctx.resolve(n);
-            ctx.add_label(target, c);
+        if std::env::var_os("RUSTDL_ANYWHERE_BLOCKING").is_none()
+            && owl_dl_tableau::regime_anywhere_blocking_enabled()
+            && !ctx.anywhere_blocking()
+            && ctx.blocking_regime()
+        {
+            ctx.set_anywhere_blocking(true);
         }
-    }
-    for &(from, role, to) in &abox.property_assertions {
-        if let (Some(&nf), Some(&nt)) = (roots.get(&from), roots.get(&to)) {
-            let from_n = ctx.resolve(nf);
-            let to_n = ctx.resolve(nt);
-            ctx.add_edge(from_n, role, to_n);
-        }
-    }
 
-    // Now the test class on a fresh anonymous root.
-    let test_root = ctx.new_node();
-    ctx.add_label(test_root, test_concept);
-
-    // Deadline-bounded paths (classify pairs, timed realize probes) run inline
-    // on the current (possibly rayon-worker) stack with the modest cap — they
-    // cannot hang (the deadline is checked at every recursive entry) and a cap
-    // hit is a sound MISS. Deadline-free paths (`is_consistent`,
-    // `is_class_satisfiable`, un-timed realize) instead run with a deep cap on
-    // a large dedicated stack, so termination rests on pair-blocking rather
-    // than an artificial recursion limit — the issue-#35 hang was this cap
-    // cutting a blocking-bounded-but-deep branch and destroying back-jumping.
-    // `keep_unbounded_search` (#401's seeded-first attempt): the deadline only
-    // stops the search; blocking, depth cap and early abandon stay as on the
-    // deadline-free path, so a verdict reached in time is the one that path gives.
-    let outcome = if let Some(dl) = deadline.filter(|_| !keep_unbounded_search) {
-        // Adaptive early-abandon (RUSTDL_TABLEAU_EARLY_ABANDON, default ON since 0.4.14).
-        // Armed only on the DEADLINE-BOUNDED arm — that is the one and only path
-        // `MAX_SEARCH_DEPTH` is reachable from, so arming the deep arm would be
-        // dead code that nonetheless changed a `search`-entry predicate.
-        // The consistency fall-through suppresses it for its one probe (#182):
-        // there a give-up costs the whole verdict, not one pair.
-        if tableau_early_abandon_enabled() && !early_abandon_suppressed() {
-            ctx.enable_early_abandon(tableau_early_abandon_cap_hits());
+        // Phase 5 `ABox` seeding. Order matters:
+        // 1. Create a nominal root for each individual.
+        // 2. DifferentIndividuals — mark before any merges so a later
+        //    SameIndividual on the same pair is detected as a clash.
+        // 3. SameIndividual merges; failed merges (declared distinct)
+        //    flag the surviving node with ⊥.
+        // 4. ClassAssertion / NegativeObjectPropertyAssertion labels.
+        // 5. ObjectPropertyAssertion edges between nominal roots.
+        // Then add the test class to a fresh anonymous root and run.
+        let mut roots: HashMap<IndividualId, NodeId> = HashMap::new();
+        for &(ind, nom) in &abox.individuals {
+            let node = ctx.new_node();
+            ctx.add_label(node, nom);
+            ctx.assign_nominal(ind, node);
+            roots.insert(ind, node);
         }
-        // Iterative deepening of the modest cap (RUSTDL_TABLEAU_ITERATIVE_DEEPENING,
-        // default OFF). Flag-OFF this is verbatim the pre-change single search at
-        // `MAX_SEARCH_DEPTH`, so the OFF path is byte-identical by construction.
-        if tableau_iterative_deepening_enabled() {
-            search_iterative_deepening(&mut ctx, dl, id_budget)
+        for &(left, right) in &abox.different_pairs {
+            if let (Some(&nleft), Some(&nright)) = (roots.get(&left), roots.get(&right)) {
+                let nleft = ctx.resolve(nleft);
+                let nright = ctx.resolve(nright);
+                ctx.mark_distinct(nleft, nright);
+            }
+        }
+        // Task 0.3: caller-supplied "extra ABox facts" for a snapshot-preserving
+        // augment-and-recheck probe (#46 same-individuals: KB ∪ {a≠b}; #45
+        // property values: KB ∪ {¬R(a,b)}). Seeded in the same slot as the
+        // corresponding native facts above/below — distinct pairs marked before
+        // any merges, neg-prop labels alongside the native
+        // `NegativeObjectPropertyAssertion` labels — so ordering semantics match.
+        for &(left, right) in extra_distinct {
+            if let (Some(&nl), Some(&nr)) = (roots.get(&left), roots.get(&right)) {
+                let nl = ctx.resolve(nl);
+                let nr = ctx.resolve(nr);
+                ctx.mark_distinct(nl, nr);
+            }
+        }
+        for &(subj, obj, all, marker) in &extra_neg_prop_concepts {
+            if let (Some(&ns), Some(&no)) = (roots.get(&subj), roots.get(&obj)) {
+                let n = ctx.resolve(ns);
+                ctx.add_label(n, all);
+                if let Some(m) = marker {
+                    let o = ctx.resolve(no);
+                    ctx.add_label(o, m);
+                }
+            }
+        }
+        for &(left, right) in &abox.same_pairs {
+            if let (Some(&nleft), Some(&nright)) = (roots.get(&left), roots.get(&right)) {
+                let target = ctx.resolve(nleft);
+                let source = ctx.resolve(nright);
+                if target == source {
+                    continue;
+                }
+                if !ctx.merge_into(source, target)
+                    && let Some(bot) = ctx.pool().bot_id()
+                {
+                    ctx.add_label(target, bot);
+                }
+            }
+        }
+        for &(ind, c) in &abox.class_assertions {
+            if let Some(&n) = roots.get(&ind) {
+                let target = ctx.resolve(n);
+                ctx.add_label(target, c);
+            }
+        }
+        for &(ind, c) in &abox.negative_property_assertions {
+            if let Some(&n) = roots.get(&ind) {
+                let target = ctx.resolve(n);
+                ctx.add_label(target, c);
+            }
+        }
+        for &(from, role, to) in &abox.property_assertions {
+            if let (Some(&nf), Some(&nt)) = (roots.get(&from), roots.get(&to)) {
+                let from_n = ctx.resolve(nf);
+                let to_n = ctx.resolve(nt);
+                ctx.add_edge(from_n, role, to_n);
+            }
+        }
+
+        // Now the test class on a fresh anonymous root.
+        let test_root = ctx.new_node();
+        ctx.add_label(test_root, test_concept);
+
+        // Deadline-bounded paths (classify pairs, timed realize probes) run inline
+        // on the current (possibly rayon-worker) stack with the modest cap — they
+        // cannot hang (the deadline is checked at every recursive entry) and a cap
+        // hit is a sound MISS. Deadline-free paths (`is_consistent`,
+        // `is_class_satisfiable`, un-timed realize) instead run with a deep cap on
+        // a large dedicated stack, so termination rests on pair-blocking rather
+        // than an artificial recursion limit — the issue-#35 hang was this cap
+        // cutting a blocking-bounded-but-deep branch and destroying back-jumping.
+        // `keep_unbounded_search` (#401's seeded-first attempt): the deadline only
+        // stops the search; blocking, depth cap and early abandon stay as on the
+        // deadline-free path, so a verdict reached in time is the one that path gives.
+        let outcome = if let Some(dl) = deadline.filter(|_| !keep_unbounded_search) {
+            let dl = strict_until.map_or(dl, |s| dl.min(s));
+            // Adaptive early-abandon (RUSTDL_TABLEAU_EARLY_ABANDON, default ON since 0.4.14).
+            // Armed only on the DEADLINE-BOUNDED arm — that is the one and only path
+            // `MAX_SEARCH_DEPTH` is reachable from, so arming the deep arm would be
+            // dead code that nonetheless changed a `search`-entry predicate.
+            // The consistency fall-through suppresses it for its one probe (#182):
+            // there a give-up costs the whole verdict, not one pair.
+            if tableau_early_abandon_enabled() && !early_abandon_suppressed() {
+                ctx.enable_early_abandon(tableau_early_abandon_cap_hits());
+            }
+            // Iterative deepening of the modest cap (RUSTDL_TABLEAU_ITERATIVE_DEEPENING,
+            // default OFF). Flag-OFF this is verbatim the pre-change single search at
+            // `MAX_SEARCH_DEPTH`, so the OFF path is byte-identical by construction.
+            if tableau_iterative_deepening_enabled() {
+                search_iterative_deepening(&mut ctx, dl, id_budget)
+            } else {
+                owl_dl_tableau::search(&mut ctx, MAX_SEARCH_DEPTH)
+            }
         } else {
-            owl_dl_tableau::search(&mut ctx, MAX_SEARCH_DEPTH)
+            // The node cap in force on this thread (a single-query override, #363
+            // A2) does not cross into the spawned thread on its own.
+            let node_cap = owl_dl_tableau::effective_max_nodes();
+            std::thread::scope(|scope| {
+                std::thread::Builder::new()
+                    .stack_size(DEEP_SEARCH_STACK_BYTES)
+                    .spawn_scoped(scope, || {
+                        let _cap = owl_dl_tableau::NodeCapOverride::enter(node_cap);
+                        owl_dl_tableau::search(&mut ctx, DEEP_SEARCH_DEPTH)
+                    })
+                    .expect("spawn deep tableau search thread")
+                    .join()
+                    .expect("deep tableau search thread panicked")
+            })
+        };
+        // #712: the strict run gave up with the caller's own deadline still open: rerun.
+        if strict
+            && !matches!(
+                outcome,
+                owl_dl_tableau::SearchVerdict::Sat | owl_dl_tableau::SearchVerdict::Unsat(_)
+            )
+            && deadline.is_none_or(|d| std::time::Instant::now() < d)
+        {
+            if std::env::var_os("RUSTDL_TRACE").is_some() {
+                eprintln!(
+                    "tableau: strict run gave up ({outcome:?}); rerun with the chain-sup filter \
+                 (#712)"
+                );
+            }
+            filtered = true;
+            continue;
         }
-    } else {
-        // The node cap in force on this thread (a single-query override, #363
-        // A2) does not cross into the spawned thread on its own.
-        let node_cap = owl_dl_tableau::effective_max_nodes();
-        std::thread::scope(|scope| {
-            std::thread::Builder::new()
-                .stack_size(DEEP_SEARCH_STACK_BYTES)
-                .spawn_scoped(scope, || {
-                    let _cap = owl_dl_tableau::NodeCapOverride::enter(node_cap);
-                    owl_dl_tableau::search(&mut ctx, DEEP_SEARCH_DEPTH)
-                })
-                .expect("spawn deep tableau search thread")
-                .join()
-                .expect("deep tableau search thread panicked")
-        })
-    };
-    // Calibration channel for the early-abandon constant. Read before `ctx` is
-    // dropped; one line per armed probe, and nothing at all when unarmed.
-    if let Some((trials, definite, depth0, max_stall_run, abandoned)) = ctx.early_abandon_stats()
-        && tableau_early_abandon_stats_enabled()
-    {
-        eprintln!(
-            "# ea probe trials={trials} definite={definite} depth0={depth0} \
+        // Calibration channel for the early-abandon constant. Read before `ctx` is
+        // dropped; one line per armed probe, and nothing at all when unarmed.
+        if let Some((trials, definite, depth0, max_stall_run, abandoned)) =
+            ctx.early_abandon_stats()
+            && tableau_early_abandon_stats_enabled()
+        {
+            eprintln!(
+                "# ea probe trials={trials} definite={definite} depth0={depth0} \
              max_stall_run={max_stall_run} abandoned={}",
-            u8::from(abandoned)
-        );
-    }
-    if let (owl_dl_tableau::SearchVerdict::Sat, Some(out)) = (&outcome, root_labels) {
-        let root = ctx.resolve(test_root);
-        out.extend(
-            ctx.graph()
-                .node(root)
-                .labels()
-                .iter()
-                .filter_map(|&c| match pool.get(c) {
-                    // #671 PR 4: never a class the encoding added.
-                    owl_dl_core::ConceptExpr::Atomic(id) if blocking_profile.is_user_class(*id) => {
-                        Some(*id)
-                    }
-                    _ => None,
-                }),
-        );
-    }
-    // #288/#475: the DepthLimit arm below sets PROBE_DEPTH_CAPPED and
-    // PROBE_STALLED through `map_depth_limit`; the other verdicts leave the reset
-    // values (false) in place.
-    match outcome {
-        owl_dl_tableau::SearchVerdict::Sat => Ok(Some(true)),
-        owl_dl_tableau::SearchVerdict::Unsat(_) => Ok(Some(false)),
-        // Live-node cap hit: sound under-approximation, never an error (#35 v4
-        // safety net) — must be checked before the DepthLimit arms below so a
-        // cap trip is never mistaken for a hard NoVerdict.
-        // #510 (C): a node-cap stop after a depth-cap hit is a `depth_cap_hit`. The
-        // stall is read here for that flag only; `PROBE_STALLED` keeps its #475 scope.
-        owl_dl_tableau::SearchVerdict::NodeCap => {
-            let hit = depth_cap_hit_cause(ctx.depth_cap_hits(), false, ctx.saturation_stalled());
-            PROBE_DEPTH_CAP_HIT.with(|c| c.set(hit));
-            Ok(None)
+                u8::from(abandoned)
+            );
         }
-        // #288/#475: stall, early abandon, deadline or depth cap, in that order
-        // (see `map_depth_limit`). #510 (C): a deadline cut after a hit is a
-        // `depth_cap_hit`.
-        owl_dl_tableau::SearchVerdict::DepthLimit => {
-            let stalled = ctx.saturation_stalled();
-            let (depth_capped, r) =
-                map_depth_limit(stalled, ctx.early_abandoned(), ctx.deadline_reached());
-            PROBE_DEPTH_CAPPED.with(|c| c.set(depth_capped));
-            PROBE_STALLED.with(|c| c.set(stalled));
-            let hit = depth_cap_hit_cause(ctx.depth_cap_hits(), depth_capped, stalled);
-            PROBE_DEPTH_CAP_HIT.with(|c| c.set(hit));
-            r
+        if let (owl_dl_tableau::SearchVerdict::Sat, Some(out)) =
+            (&outcome, root_labels.as_deref_mut())
+        {
+            let root = ctx.resolve(test_root);
+            out.extend(
+                ctx.graph()
+                    .node(root)
+                    .labels()
+                    .iter()
+                    .filter_map(|&c| match pool.get(c) {
+                        // #671 PR 4: never a class the encoding added.
+                        owl_dl_core::ConceptExpr::Atomic(id)
+                            if blocking_profile.is_user_class(*id) =>
+                        {
+                            Some(*id)
+                        }
+                        _ => None,
+                    }),
+            );
         }
+        // #288/#475: the DepthLimit arm below sets PROBE_DEPTH_CAPPED and
+        // PROBE_STALLED through `map_depth_limit`; the other verdicts leave the reset
+        // values (false) in place.
+        return match outcome {
+            owl_dl_tableau::SearchVerdict::Sat => Ok(Some(true)),
+            owl_dl_tableau::SearchVerdict::Unsat(_) => Ok(Some(false)),
+            // Live-node cap hit: sound under-approximation, never an error (#35 v4
+            // safety net) — must be checked before the DepthLimit arms below so a
+            // cap trip is never mistaken for a hard NoVerdict.
+            // #510 (C): a node-cap stop after a depth-cap hit is a `depth_cap_hit`. The
+            // stall is read here for that flag only; `PROBE_STALLED` keeps its #475 scope.
+            owl_dl_tableau::SearchVerdict::NodeCap => {
+                let hit =
+                    depth_cap_hit_cause(ctx.depth_cap_hits(), false, ctx.saturation_stalled());
+                PROBE_DEPTH_CAP_HIT.with(|c| c.set(hit));
+                Ok(None)
+            }
+            // #288/#475: stall, early abandon, deadline or depth cap, in that order
+            // (see `map_depth_limit`). #510 (C): a deadline cut after a hit is a
+            // `depth_cap_hit`.
+            owl_dl_tableau::SearchVerdict::DepthLimit => {
+                let stalled = ctx.saturation_stalled();
+                let (depth_capped, r) =
+                    map_depth_limit(stalled, ctx.early_abandoned(), ctx.deadline_reached());
+                PROBE_DEPTH_CAPPED.with(|c| c.set(depth_capped));
+                PROBE_STALLED.with(|c| c.set(stalled));
+                let hit = depth_cap_hit_cause(ctx.depth_cap_hits(), depth_capped, stalled);
+                PROBE_DEPTH_CAP_HIT.with(|c| c.set(hit));
+                r
+            }
+        };
     }
 }
 

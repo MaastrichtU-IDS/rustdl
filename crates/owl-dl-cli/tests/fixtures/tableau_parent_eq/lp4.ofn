@@ -1,0 +1,19 @@
+Prefix(:=<http://ex/#>)
+Ontology(<http://ex/lp4>
+# #712 (Fable's re-review, G2): lp2's hole through a nominal. `X ⊑ ∃s.{o}` and `r∘s ⊑ u`
+# give the P parent of every X a u edge to o, whose `∀u⁻.E` with `E ⊑ ∀b⁻.F` then clashes
+# the X above that P. A blocker's edge to o is not the blocked copy's. HermiT: inconsistent.
+Declaration(Class(:O)) Declaration(Class(:P)) Declaration(Class(:X)) Declaration(Class(:E)) Declaration(Class(:F))
+Declaration(ObjectProperty(:b)) Declaration(ObjectProperty(:r)) Declaration(ObjectProperty(:s)) Declaration(ObjectProperty(:u))
+Declaration(NamedIndividual(:o))
+TransitiveObjectProperty(:s)
+SubObjectPropertyOf(ObjectPropertyChain(:r :s) :u)
+ClassAssertion(:O :o)
+SubClassOf(:O :P)
+SubClassOf(:P ObjectSomeValuesFrom(:r :X))
+SubClassOf(:X ObjectHasValue(:s :o))
+SubClassOf(:X ObjectSomeValuesFrom(:b :P))
+SubClassOf(:O ObjectAllValuesFrom(ObjectInverseOf(:u) :E))
+SubClassOf(:E ObjectAllValuesFrom(ObjectInverseOf(:b) :F))
+DisjointClasses(:X :F)
+)

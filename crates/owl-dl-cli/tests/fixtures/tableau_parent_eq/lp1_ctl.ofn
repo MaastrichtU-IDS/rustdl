@@ -1,0 +1,18 @@
+Prefix(:=<http://ex/#>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Ontology(<http://ex/lp1>
+# #712: lp1 without `a⁻∘a ⊑ q`, so no s edge and no t edge: HermiT finds nothing unsat
+# and entails X ⊑ M.
+Declaration(Class(:Q)) Declaration(Class(:P)) Declaration(Class(:X)) Declaration(Class(:Z)) Declaration(Class(:C)) Declaration(Class(:M))
+Declaration(ObjectProperty(:a)) Declaration(ObjectProperty(:b)) Declaration(ObjectProperty(:r))
+Declaration(ObjectProperty(:q)) Declaration(ObjectProperty(:s)) Declaration(ObjectProperty(:t))
+SubObjectPropertyOf(ObjectPropertyChain(:q :r) :s)
+SubObjectPropertyOf(ObjectPropertyChain(:s :r) :t)
+SubClassOf(:Q ObjectSomeValuesFrom(:b :P))
+SubClassOf(:P ObjectSomeValuesFrom(:r :X))
+SubClassOf(:X ObjectSomeValuesFrom(:r :Z))
+SubClassOf(:X ObjectSomeValuesFrom(:a :P))
+SubClassOf(:P ObjectAllValuesFrom(:t :C))
+DisjointClasses(:Z :C)
+SubClassOf(:Z ObjectAllValuesFrom(ObjectInverseOf(:r) :M))
+)

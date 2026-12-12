@@ -139,11 +139,11 @@ there is an FP, not a missing answer.
   non-hang error that has no `#N` row. A lost certificate is accepted: re-freezing is the
   decision to accept it, and the PR diff of `certified.txt` shows it.
 
-Current `#N` rows:
+Current `#N` rows: none.
 
-| issue | rows | what |
-|---|---|---|
-| #712 | r-ro: `perpair`, 2 queries (HANG) | per-query hang on ro since d4808527 (`RUSTDL_TABLEAU_PARENT_EQ_BLOCK`) |
+Until #712's fix, `r-ro` needed three `#712` `HANG` rows (`perpair` and 2 queries): the per-query
+tableau ran to its deadline on ro since d4808527 (`RUSTDL_TABLEAU_PARENT_EQ_BLOCK`). With the fix
+all three finish, and the rows were removed.
 
 Before #708 (e7311344), `c708-cx1_abx` needed three `#661` rows: rustdl reported it consistent,
 with `relies_on_trusted_consistency`, against the hand proof above. #708 fixed it and 19 other

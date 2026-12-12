@@ -123,6 +123,3 @@ g363z-case-00110	sub|http://www.w3.org/2002/07/owl#Thing|http://gen.rustdl/o#C2	
 g363z-case-00363	sub|http://www.w3.org/2002/07/owl#Thing|http://gen.rustdl/o#C4	pair|http://www.w3.org/2002/07/owl#Thing|http://gen.rustdl/o#C4	MISS	freeze	data_case_split_risk,not-certified
 g363z-case-00444	classify	pair|http://gen.rustdl/o#C3|http://gen.rustdl/o#C4	MISS	freeze	trusted_sat_refutations,dropped,not-certified
 g363z-case-00444	sub|http://gen.rustdl/o#C3|http://gen.rustdl/o#C4	pair|http://gen.rustdl/o#C3|http://gen.rustdl/o#C4	MISS	freeze	not-certified
-r-ro	perpair	-	HANG	#712	VERIFY_REFUTATIONS classify on ro: >300 s since d4808527 (PARENT_EQ_BLOCK)
-r-ro	sub|http://purl.obolibrary.org/obo/RO_0002532|http://purl.obolibrary.org/obo/PATO_0000402	-	HANG	#712	per-query hang since d4808527
-r-ro	sub|http://purl.obolibrary.org/obo/RO_0002534|http://purl.obolibrary.org/obo/BFO_0000004	-	HANG	#712	per-query hang since d4808527

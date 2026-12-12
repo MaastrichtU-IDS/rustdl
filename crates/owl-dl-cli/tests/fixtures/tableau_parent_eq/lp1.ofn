@@ -1,0 +1,22 @@
+Prefix(:=<http://ex/#>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Ontology(<http://ex/lp1>
+# #712 (Fable's review of #714): a chain puts a `sup` role on the blocked node's parent edge
+# from the parent's side. `a⁻∘a ⊑ q` gives the P node a q-loop, then `q∘r ⊑ s` puts s on the
+# edge (P, X) next to r; `s∘r ⊑ t` with `P ⊑ ∀t.C` then needs C on the Z below X, which is
+# disjoint from it. HermiT: Q, P and X unsat (`lp1.hermit.raw` in the review). A symmetric
+# filter compared {r} with {r, s} as equal and read Q sat.
+Declaration(Class(:Q)) Declaration(Class(:P)) Declaration(Class(:X)) Declaration(Class(:Z)) Declaration(Class(:C)) Declaration(Class(:M))
+Declaration(ObjectProperty(:a)) Declaration(ObjectProperty(:b)) Declaration(ObjectProperty(:r))
+Declaration(ObjectProperty(:q)) Declaration(ObjectProperty(:s)) Declaration(ObjectProperty(:t))
+SubObjectPropertyOf(ObjectPropertyChain(ObjectInverseOf(:a) :a) :q)
+SubObjectPropertyOf(ObjectPropertyChain(:q :r) :s)
+SubObjectPropertyOf(ObjectPropertyChain(:s :r) :t)
+SubClassOf(:Q ObjectSomeValuesFrom(:b :P))
+SubClassOf(:P ObjectSomeValuesFrom(:r :X))
+SubClassOf(:X ObjectSomeValuesFrom(:r :Z))
+SubClassOf(:X ObjectSomeValuesFrom(:a :P))
+SubClassOf(:P ObjectAllValuesFrom(:t :C))
+DisjointClasses(:Z :C)
+SubClassOf(:Z ObjectAllValuesFrom(ObjectInverseOf(:r) :M))
+)

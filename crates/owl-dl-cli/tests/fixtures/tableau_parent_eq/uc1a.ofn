@@ -1,0 +1,15 @@
+Prefix(:=<http://t/>)
+Ontology(<http://t/uc1a>
+# #712: ro's per-query hang in six axioms. Satisfiable: an infinite hp-chain of A and B
+# nodes, with the ov edges the chains derive, is a model. With the #671 encoding off
+# (RUSTDL_NONSIMPLE_ENCODE=0, or a state-cap fallback as on ro) the chain rule puts ov
+# edges (both directions, ov being symmetric) on every expanded node's parent edge, so
+# equal parent-edge role sets never block a fresh node and main ran to its deadline.
+InverseObjectProperties(:hp :po)
+SubObjectPropertyOf(ObjectPropertyChain(:po :hp) :ov)
+SubObjectPropertyOf(ObjectPropertyChain(:hp :ov) :ov)
+SymmetricObjectProperty(:ov)
+SubClassOf(:A ObjectSomeValuesFrom(:hp :A))
+SubClassOf(:A ObjectUnionOf(:B :C))
+ClassAssertion(:A :a)
+)

@@ -162,8 +162,8 @@ shapes is a `freeze` row like any other.
 
 Every check here was run once, with the result shown. A net that cannot fail proves nothing.
 
-- **The checker.** `check.py --self-test` covers 31 scenarios, and 20 sabotages of the gate's
-  rules each make it fail. Each sabotage loosens one rule in a copy of `check.py`: misses read as
+- **The checker.** `check.py --self-test` covers 30 scenarios plus 3 checks (two warnings
+  and the defaults-mode pass), and 19 sabotages of the gate's rules each make it fail. Each sabotage loosens one rule in a copy of `check.py`: misses read as
   signalled, the ratchet off, no stale-row check, no de-certification, no sha check, no elision,
   `te` scored on classify, lax JSON keys, defaults mode reporting misses, a `freeze` row covering
   an FP, a timeout not counted as an error, realize ignoring types, query exit 3 read as an error,

@@ -327,3 +327,64 @@ fn the_split_keeps_the_trigger_less_cap() {
     let kinds = with_flag(Some("1"), || deferred_census(&o));
     assert_eq!(kinds, vec![("disjoint-union-member", 3)]);
 }
+
+/// #711 review: the split is bounded. With the cap spent by two filler pairs:
+/// - a site with at most `SPLIT_SOFT_PER_SITE` soft disjuncts is split (an `And` of 2
+///   unions has 3: `B0 ⊓ B1`, `B0 ⊓ ∀`, `∀ ⊓ B1`);
+/// - a site with more (an `And` of 3 unions has 7, sharing the soft classes) takes the
+///   whole-axiom path, as before #693: no split clause, the site deferred whole;
+/// - a site whose DNF passes `ANTECEDENT_DNF_CAP` (an `And` of 7 unions, 128 products)
+///   takes the whole-axiom path too;
+/// - across a clausification at most `SPLIT_SOFT_BUDGET` soft GCIs are emitted.
+#[test]
+fn the_split_is_bounded() {
+    use owl_dl_core::clause::{SPLIT_SOFT_BUDGET, SPLIT_SOFT_PER_SITE};
+    use std::fmt::Write as _;
+    let fillers = "DisjointClasses(ObjectAllValuesFrom(:f1 :P) ObjectMaxCardinality(1 :g1 :Q))\n\
+                   DisjointClasses(ObjectAllValuesFrom(:f2 :P) ObjectMaxCardinality(1 :g2 :Q))\n";
+    let and_of = |k: usize| {
+        let ors = (0..k).fold(String::new(), |mut acc, j| {
+            let _ = write!(acc, "ObjectUnionOf(:B{j} ObjectAllValuesFrom(:r{j} :C)) ");
+            acc
+        });
+        format!("DisjointUnion(:U :A ObjectIntersectionOf({ors}))")
+    };
+    // The all-soft product `B0 ⊓ … ⊓ Bk-1 ⊑ U` is a Horn clause when split.
+    let all_soft = |o: &owl_dl_core::InternalOntology, clauses: &[DlClause], k: usize| {
+        let id = |n: &str| o.vocabulary.class_id(&format!("http://x/{n}")).unwrap();
+        let mut body: Vec<Atom> = (0..k)
+            .map(|j| Atom::Class(id(&format!("B{j}")), X))
+            .collect();
+        body.sort_by_key(|a| format!("{a:?}"));
+        clauses.iter().any(|c| {
+            let mut b = c.body.clone();
+            b.sort_by_key(|a| format!("{a:?}"));
+            b == body && c.head == vec![Atom::Class(id("U"), X)]
+        })
+    };
+    let max_k = (1..8)
+        .take_while(|k| (1usize << k) - 1 <= SPLIT_SOFT_PER_SITE)
+        .last()
+        .unwrap();
+    for (k, split) in [(max_k, true), (max_k + 1, false), (7, false)] {
+        let o = parse(&format!("{fillers}{}", and_of(k)));
+        let (clauses, stats) = with_flag(Some("1"), || clausify_with_stats(&o));
+        assert_eq!(stats.deferred, 1, "k={k}: {stats:?}");
+        assert_eq!(all_soft(&o, &clauses, k), split, "k={k}: {clauses:?}");
+    }
+    // The budget: one soft disjunct per member, past the budget the whole-axiom path.
+    let n = SPLIT_SOFT_BUDGET + 3;
+    let mut body = String::new();
+    for i in 0..n {
+        let _ = writeln!(
+            body,
+            "DisjointUnion(:U{i} :A{i} ObjectUnionOf(:B{i} ObjectAllValuesFrom(:r{i} :C)))"
+        );
+    }
+    let o = parse(&body);
+    let (clauses, _) = with_flag(Some("1"), || clausify_with_stats(&o));
+    let edges = (0..n)
+        .filter(|i| has_horn_edge(&o, &clauses, &format!("B{i}"), &format!("U{i}")))
+        .count();
+    assert_eq!(edges, SPLIT_SOFT_BUDGET);
+}

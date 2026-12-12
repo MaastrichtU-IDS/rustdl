@@ -212,6 +212,9 @@ struct Clausifier {
     /// #600: how many more trigger-less fallback GCIs this clausification may emit
     /// ([`TRIGGERLESS_FALLBACK_CAP`]); see [`Self::fallback_admitted`].
     triggerless_left: usize,
+    /// #693: how many more soft-disjunct GCIs [`Self::clausify_fallback`]'s split may
+    /// emit in this clausification ([`SPLIT_SOFT_BUDGET`]).
+    split_soft_left: usize,
     /// #613: [`ClauseStats::complex_disjoint_sites`].
     complex_disjoint_sites: usize,
 }
@@ -240,6 +243,7 @@ impl Clausifier {
             max_qualifier_cover: max_qualifier_fix_enabled(),
             complex_disjoint,
             triggerless_left: TRIGGERLESS_FALLBACK_CAP,
+            split_soft_left: SPLIT_SOFT_BUDGET,
             complex_disjoint_sites: 0,
         }
     }
@@ -582,6 +586,10 @@ impl Clausifier {
     /// before. Sound: each disjunct implies `sub`, so each emitted GCI is entailed by
     /// `sub ⊑ sup`. Before #693 the whole of `(C2 ⊔ ∀s1.C2) ⊑ C4` was deferred past
     /// the cap, and `C2 ⊑ C4` with it.
+    ///
+    /// The split is bounded: at most [`SPLIT_SOFT_PER_SITE`] soft disjuncts per site and
+    /// [`SPLIT_SOFT_BUDGET`] per clausification. A site past either bound takes the
+    /// whole-axiom path (`sub` through the cap), exactly as before #693.
     fn clausify_fallback(&mut self, sub: ConceptId, sup: ConceptId) -> bool {
         let mut rest = sub;
         if !self.has_soft_trigger(sub)
@@ -591,7 +599,13 @@ impl Clausifier {
             let (soft, hard): (Vec<ConceptId>, Vec<ConceptId>) = disjuncts
                 .into_iter()
                 .partition(|&d| self.has_soft_trigger(d));
-            if !soft.is_empty() {
+            // #711 review: bounded. Past either bound the site takes the whole-axiom
+            // path below, as before #693.
+            if !soft.is_empty()
+                && soft.len() <= SPLIT_SOFT_PER_SITE
+                && soft.len() <= self.split_soft_left
+            {
+                self.split_soft_left -= soft.len();
                 for d in soft {
                     self.clausify_gci(d, sup);
                 }
@@ -1302,8 +1316,28 @@ pub fn max_qualifier_fix_enabled() -> bool {
 /// trigger is not capped. Which two are admitted depends on axiom order (the order
 /// the clausifier visits the normalized axioms in), not on which matter most. #693: a
 /// site whose top-level DNF has a disjunct with a soft trigger emits that disjunct
-/// uncapped, and only its trigger-less rest takes the slot (or is deferred).
+/// uncapped, and only its trigger-less rest takes the slot (or is deferred), within
+/// [`SPLIT_SOFT_PER_SITE`] and [`SPLIT_SOFT_BUDGET`].
 pub const TRIGGERLESS_FALLBACK_CAP: usize = 2;
+
+/// #693 / #711 review: the most soft disjuncts one trigger-less disjointness site may be
+/// split into ([`Clausifier::clausify_fallback`]); a site with more takes the
+/// whole-axiom path. Each soft disjunct with a hard conjunct becomes a triggered
+/// *disjunctive* clause, and an `And` of `k` unions distributes into `2^k − 1` of them on
+/// shared triggers. Measured (release, CPU s, 32 sites sharing the soft classes, main →
+/// unbounded split): an `And` of 3 to 5 unions 0.12 → 20–24 and a `DisjointClasses`
+/// pair of 3 + 3 unions beside a 200-class chain 0.26 → 29, both cut by the full tier's
+/// budget; with this bound they cost main's. Three covers the shapes #693 needs: a union
+/// member with a Horn disjunct (1), such a union under one more hard conjunct (1), and a
+/// `DisjointUnion` pair of two such members, `(B ⊔ ∀r.C) ⊓ (D ⊔ ∀s.E)` (3). Its price:
+/// an `And` of 2 unions on 32 sites costs 0.10 → 0.7 CPU s, with the same answers.
+pub const SPLIT_SOFT_PER_SITE: usize = 3;
+
+/// #693 / #711 review: the most soft-disjunct GCIs the split may emit across one
+/// clausification; past it, sites take the whole-axiom path. 32 sites of one soft
+/// disjunct each (a union member with a Horn disjunct) cost 0.08 → 1.4 CPU s and gain 32
+/// subsumptions.
+pub const SPLIT_SOFT_BUDGET: usize = 64;
 
 /// `RUSTDL_CLAUSIFY_COMPLEX_DISJOINT` (**default ON** since #613; `=0` reverts, #600):
 /// a `DisjointClasses` / `DisjointUnion` member that the body encoder rejects (`∀`,

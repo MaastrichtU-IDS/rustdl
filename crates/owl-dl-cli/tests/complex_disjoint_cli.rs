@@ -320,6 +320,18 @@ fn many_trigger_less_axioms_do_not_blow_up() {
             "du-union-member",
             "DisjointUnion(:U{i} :A{i} ObjectUnionOf(:D{i} ObjectAllValuesFrom(:r{i} :B{i})))",
         ),
+        // #711 review, the cost guard: an `And` of 3 unions whose soft classes every
+        // axiom shares has 7 soft disjuncts per site. Split without a bound, each is a
+        // triggered disjunctive clause on `S0`/`S1`/`S2`, and the full tier ran into its
+        // 30 s budget (`complex_disjoint_unverified` > 0). Past `SPLIT_SOFT_PER_SITE`
+        // the site takes the whole-axiom path, as main does.
+        (
+            "du-shared-soft",
+            "DisjointUnion(:U{i} :A{i} ObjectIntersectionOf(\
+             ObjectUnionOf(:S0 ObjectAllValuesFrom(:r{i} :C)) \
+             ObjectUnionOf(:S1 ObjectAllValuesFrom(:s{i} :C)) \
+             ObjectUnionOf(:S2 ObjectAllValuesFrom(:q{i} :C))))",
+        ),
     ] {
         let mut body = String::new();
         for n in 1..20 {
@@ -329,6 +341,12 @@ fn many_trigger_less_axioms_do_not_blow_up() {
                 n - 1
             );
         }
+        // #711 review: an atomic chain into the shared soft classes, so that many
+        // classes fire the clauses those triggers carry (`du-shared-soft`).
+        for n in 1..20 {
+            let _ = writeln!(body, "SubClassOf(:X{} :X{n})", n - 1);
+        }
+        body.push_str("SubClassOf(:X19 :S0) SubClassOf(:X19 :S1)\n");
         for i in 0..K {
             let _ = writeln!(body, "{}", shape.replace("{i}", &i.to_string()));
         }
@@ -716,8 +734,9 @@ fn a_union_member_with_a_horn_disjunct_reaches_the_wedge() {
     let v = classify(&f, &[]);
     assert!(unsat(&v, "C2"), "C2 unsat missed: {v}");
     assert!(has_row(&v, "C4", "C3") && has_row(&v, "C1", "C4"), "{v}");
-    // The trigger-less rest is still deferred, and still reported.
-    assert_eq!(v["wedge_clauses_deferred"], 2, "{v}");
+    // The trigger-less rest is still deferred, and still reported. (Not an exact count:
+    // when the full tier reads as cut, the weaker tier's stats are reported.)
+    assert!(v["wedge_clauses_deferred"].as_u64().unwrap() >= 1, "{v}");
     assert_eq!(v["completeness_guaranteed"], false, "{v}");
     // Negative: without the role inclusion nothing is unsatisfiable, and the member's
     // Horn half is a row (it was missed too, before the split).
@@ -726,4 +745,47 @@ fn a_union_member_with_a_horn_disjunct_reaches_the_wedge() {
     assert!(!unsat(&v, "C2"), "FP: {v}");
     assert!(has_row(&v, "C2", "C4") && has_row(&v, "C1", "C4"), "{v}");
     assert!(!has_row(&v, "C4", "C3"), "FP: {v}");
+}
+
+/// #711 review, end-to-end shapes the split reaches beyond a plain union member (each
+/// checked against HermiT), with the cap spent by two filler pairs:
+/// - a member under an intersection, `(C2 ⊔ ∀s1.C2) ⊓ ∀s3.C7` (m3): `C2` unsat;
+/// - a member `(B ⊓ (G ⊔ ∀r.C)) ⊔ ∀s.E`, whose DNF has two soft disjuncts `B ⊓ G` and
+///   `B ⊓ ∀r.C`: `K ≡ B ⊓ G` and `Z ≡ B ⊓ ∀r.C` are under `U`, `W ≡ A ⊓ B ⊓ G` is
+///   unsatisfiable, and (the negatives) `X ⊑ B` and `Y ⊑ G` are not under `U`.
+#[test]
+fn split_shapes_under_an_intersection_reach_the_wedge() {
+    let m3 = Fixture::new(
+        &format!(
+            "SubObjectPropertyOf(ObjectInverseOf(:s1) :n0)\n\
+             SubClassOf(:C2 ObjectAllValuesFrom(:s3 :C7))\n\
+             {}",
+            M0_TAIL.replace(
+                "DisjointUnion(:C4 :C1 ObjectUnionOf(:C2 ObjectAllValuesFrom(:s1 :C2)))",
+                "DisjointUnion(:C4 :C1 ObjectIntersectionOf(ObjectUnionOf(:C2 \
+                 ObjectAllValuesFrom(:s1 :C2)) ObjectAllValuesFrom(:s3 :C7)))",
+            )
+        ),
+        "711-m3",
+    );
+    let v = classify(&m3, &[]);
+    assert!(unsat(&v, "C2"), "C2 unsat missed: {v}");
+    assert!(has_row(&v, "C4", "C3"), "{v}");
+    let s3 = Fixture::new(
+        "DisjointClasses(ObjectAllValuesFrom(:f1 :P0) ObjectMaxCardinality(1 :g1 :Q0))\n\
+         DisjointClasses(ObjectAllValuesFrom(:f2 :P0) ObjectMaxCardinality(1 :g2 :Q0))\n\
+         DisjointUnion(:U :A ObjectUnionOf(ObjectIntersectionOf(:B ObjectUnionOf(:G \
+         ObjectAllValuesFrom(:r :C))) ObjectAllValuesFrom(:s :E)))\n\
+         EquivalentClasses(:K ObjectIntersectionOf(:B :G))\n\
+         SubClassOf(:X :B)\n\
+         SubClassOf(:Y :G)\n\
+         EquivalentClasses(:Z ObjectIntersectionOf(:B ObjectAllValuesFrom(:r :C)))\n\
+         EquivalentClasses(:W ObjectIntersectionOf(:A :B :G))",
+        "711-s3",
+    );
+    let v = classify(&s3, &[]);
+    assert!(has_row(&v, "K", "U") && has_row(&v, "Z", "U"), "{v}");
+    assert!(unsat(&v, "W"), "{v}");
+    assert!(!has_row(&v, "X", "U") && !has_row(&v, "Y", "U"), "FP: {v}");
+    assert!(!unsat(&v, "K") && !unsat(&v, "Z"), "FP: {v}");
 }

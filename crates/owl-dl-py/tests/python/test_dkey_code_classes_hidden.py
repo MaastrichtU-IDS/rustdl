@@ -30,15 +30,15 @@ def test_no_python_surface_returns_a_bit_class(monkeypatch):
             path = str(FIX / f"{name}.ofn")
             assert rustdl.is_consistent(path)
             c = rustdl.classify(path)
-            _clean(c.classes())
-            _clean(c.unsatisfiable())
-            for cls in c.classes():
+            _clean(c.classes)
+            _clean(c.unsatisfiable)
+            for cls in c.classes:
                 _clean(c.equivalent_classes(cls))
                 _clean(c.direct_subsumers(cls))
             _clean(rustdl.realize(path))
             _clean(rustdl.disjoint_classes(path))
             _clean(rustdl.materialize_inferred_subclass_axioms(path))
             _clean(rustdl.materialize_inferred_class_assertions(path))
-        unsat = rustdl.classify(str(FIX / "unsat_tbox_two_values.ofn")).unsatisfiable()
+        unsat = rustdl.classify(str(FIX / "unsat_tbox_two_values.ofn")).unsatisfiable
         assert C in unsat and D not in unsat
         assert not rustdl.is_consistent(str(FIX / "pos_functional_two_values.ofn"))

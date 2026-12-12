@@ -1221,7 +1221,7 @@ fn nonsimple_state_caps_are_pinned() {
     }
 }
 
-/// Coded `DKey` disjointness (ore_ont_4572 / 8445 OOM): families of at least 64 distinct
+/// Coded `DKey` disjointness (`ore_ont_4572` / `ore_ont_8445` OOM): families of at least 64 distinct
 /// single values in one merge component are seeded through a binary code, and a
 /// 16,000,000-candidate backstop skips (and records in `dropped`) any component past it.
 /// `0` codes every family; garbage falls back to the default.

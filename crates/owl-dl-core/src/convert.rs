@@ -9943,23 +9943,23 @@ mod tests {
         let codes = ["0:0:0", "5:0:1", "12345:13:1", "7:0"]
             .map(|body| format!("{DKEY_IRI_PREFIX}{DKEY_CODE_TAG}{body}"));
         for iri in families.iter().chain(codes.iter()) {
-            assert!(parse_dkey_iri(&iri).is_none(), "{iri}");
-            assert!(parse_int_set_dkey_iri(&iri).is_none(), "{iri}");
-            assert!(parse_float_dkey_iri(&iri).is_none(), "{iri}");
-            assert!(parse_double_dkey_iri(&iri).is_none(), "{iri}");
-            assert!(parse_decimal_dkey_iri(&iri).is_none(), "{iri}");
-            assert!(parse_date_dkey_iri(&iri).is_none(), "{iri}");
-            assert!(parse_datetime_dkey_iri(&iri).is_none(), "{iri}");
-            assert!(parse_string_dkey_iri(&iri).is_none(), "{iri}");
-            assert!(parse_lang_dkey_iri(&iri).is_none(), "{iri}");
-            assert!(parse_int_oneof_iri(&iri).is_none(), "{iri}");
-            assert!(parse_float_oneof_iri(&iri).is_none(), "{iri}");
-            assert!(parse_double_oneof_iri(&iri).is_none(), "{iri}");
-            assert!(parse_decimal_oneof_iri(&iri).is_none(), "{iri}");
-            assert!(parse_date_oneof_iri(&iri).is_none(), "{iri}");
-            assert!(parse_datetime_oneof_iri(&iri).is_none(), "{iri}");
-            assert!(parse_bool_dkey_iri(&iri).is_none(), "{iri}");
-            assert!(parse_anyuri_dkey_iri(&iri).is_none(), "{iri}");
+            assert!(parse_dkey_iri(iri).is_none(), "{iri}");
+            assert!(parse_int_set_dkey_iri(iri).is_none(), "{iri}");
+            assert!(parse_float_dkey_iri(iri).is_none(), "{iri}");
+            assert!(parse_double_dkey_iri(iri).is_none(), "{iri}");
+            assert!(parse_decimal_dkey_iri(iri).is_none(), "{iri}");
+            assert!(parse_date_dkey_iri(iri).is_none(), "{iri}");
+            assert!(parse_datetime_dkey_iri(iri).is_none(), "{iri}");
+            assert!(parse_string_dkey_iri(iri).is_none(), "{iri}");
+            assert!(parse_lang_dkey_iri(iri).is_none(), "{iri}");
+            assert!(parse_int_oneof_iri(iri).is_none(), "{iri}");
+            assert!(parse_float_oneof_iri(iri).is_none(), "{iri}");
+            assert!(parse_double_oneof_iri(iri).is_none(), "{iri}");
+            assert!(parse_decimal_oneof_iri(iri).is_none(), "{iri}");
+            assert!(parse_date_oneof_iri(iri).is_none(), "{iri}");
+            assert!(parse_datetime_oneof_iri(iri).is_none(), "{iri}");
+            assert!(parse_bool_dkey_iri(iri).is_none(), "{iri}");
+            assert!(parse_anyuri_dkey_iri(iri).is_none(), "{iri}");
             assert!(!is_plain_dkey_iri(iri), "{iri}");
         }
     }
@@ -10022,7 +10022,8 @@ mod tests {
                 .map(|(j, i)| (out.vocabulary.intern_class(&format!("urn:k{j}")), i))
                 .collect();
             seed_coded_family(&mut out, &keys, n);
-            let bits = (n as f64).log2().ceil() as usize;
+            // ⌈log₂ n⌉ for n ≥ 2.
+            let bits = (usize::BITS - (n - 1).leading_zeros()) as usize;
             let disj = out
                 .axioms
                 .iter()

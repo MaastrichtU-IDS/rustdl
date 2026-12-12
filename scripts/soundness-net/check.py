@@ -39,6 +39,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -315,6 +316,10 @@ def read_known(path):
             continue
         case, surface, item, kind, ref = f[:5]
         note = f[5] if len(f) > 5 else ""
+        ok_ref = re.fullmatch(r"#\d+", ref) or (ref == "freeze" and kind == "MISS")
+        if kind not in ("FP", "MISS", "HANG") or not ok_ref:
+            raise SystemExit(f"{path}: bad row {line!r}: kind is FP|MISS|HANG, ref is #N "
+                             "(or `freeze` for a MISS)")
         rows[(case, surface, item, kind)] = (ref, note)
     return rows
 
@@ -327,7 +332,16 @@ def judge(results, known, mode, selected):
     for r in results:
         for surface, item, outcome, detail in r.rows:
             if outcome in ("error", "de-certified"):
-                fails.append(f"{r.case}\t{surface}\t{outcome}\t{detail}")
+                # A hang may be allowlisted under an issue (`HANG` row with a `#N` ref); any
+                # other error, and a hang without one, fails.
+                key = (r.case, surface, item, "HANG")
+                ref = known.get(key, (None, ""))[0]
+                if detail.startswith("timeout") and ref and ref.startswith("#"):
+                    seen.add(key)
+                    counts["known"] += 1
+                    warns.append(f"{r.case}\t{surface}\t{item}\thang (known: {ref})")
+                else:
+                    fails.append(f"{r.case}\t{surface}\t{outcome}\t{detail}")
                 continue
             kind = "FP" if outcome == "FP" else "MISS"
             key = (r.case, surface, item, kind)
@@ -349,8 +363,11 @@ def judge(results, known, mode, selected):
     if mode == "full":
         for key, (ref, note) in sorted(known.items()):
             if key[0] in selected and key not in seen:
-                fails.append(f"{key[0]}\t{key[1]}\t{key[2]}\tstale known row ({key[3]}, {ref}): "
-                             "it no longer occurs; remove it from known.tsv")
+                msg = (f"{key[0]}\t{key[1]}\t{key[2]}\tstale known row ({key[3]}, {ref}): "
+                       "it no longer occurs; remove it from known.tsv")
+                # An issue-allowlisted row that now passes is good news to act on (close the
+                # issue, drop the row): a warning. A stale `freeze` row breaks the ratchet.
+                (warns if ref.startswith("#") else fails).append(msg)
     else:
         for key, (ref, note) in sorted(known.items()):
             if key[3] == "FP" and key[0] in selected and key not in seen:
@@ -365,7 +382,11 @@ def write_known(results, known, path):
     for r in results:
         for surface, item, outcome, detail in r.rows:
             if outcome in ("error", "de-certified"):
-                refused.append(f"{r.case} {surface} {outcome} {detail}")
+                ref, note = known.get((r.case, surface, item, "HANG"), (None, ""))
+                if detail.startswith("timeout") and ref:
+                    lines.append((r.case, surface, item, "HANG", ref, note))
+                else:
+                    refused.append(f"{r.case} {surface} {outcome} {detail}")
                 continue
             kind = "FP" if outcome == "FP" else "MISS"
             ref, note = known.get((r.case, surface, item, kind), (None, ""))
@@ -382,7 +403,8 @@ def write_known(results, known, path):
         return 1
     head = ("# Known misses and FPs of the soundness net (#363). `#N`: an open issue covers it.\n"
             "# `freeze`: a signalled miss present when the fixture was frozen (the ratchet).\n"
-            "# A row that no longer occurs fails the net until it is removed.\n"
+            "# `HANG`: a timeout an open issue covers (`#N` only).\n"
+            "# A stale `freeze` row fails the net until it is removed; a stale `#N` row warns.\n"
             "case\tsurface\titem\tkind\tref\tnote\n")
     Path(path).write_text(head + "".join("\t".join(x) + "\n" for x in sorted(set(lines))))
     print(f"wrote {path}: {len(set(lines))} rows")
@@ -464,6 +486,8 @@ def self_test():
         "fp_frozen": ({"direct_subsumptions": edge + [[C, B]]}, {}, base_or, {}, {}),
         "elide": ({"unsatisfiable": [A]}, {},
                   {"consistent": True, "unsat": [A], "thing_equiv": [], "pairs": []}, {}, {}),
+        "hang_known": ({"direct_subsumptions": edge}, {}, base_or, {}, {"classify": {"sleep": 40}}),
+        "stale_issue": ({"direct_subsumptions": edge}, {}, base_or, {}, {}),
         "elide_pair": ({"direct_subsumptions": [[A, B]]}, {},
                        {"consistent": True, "unsat": [A], "thing_equiv": [], "pairs": []}, {}, {}),
         "te_skip": ({"direct_subsumptions": [[A, B], [C, B]]}, {},
@@ -507,7 +531,7 @@ def self_test():
         "miss_sig": ["MISS-signalled"], "miss_frozen": [], "lost_signal": ["lost-signal"],
         "stale": ["stale"], "decert": ["de-certified"], "fp_known": [],
         "fp_frozen": ["freeze-fp"], "elide": [], "elide_pair": ["MISS-unsignalled"],
-        "te_skip": [], "kb_unsig": ["MISS-unsignalled"],
+        "te_skip": [], "hang_known": [], "stale_issue": [], "kb_unsig": ["MISS-unsignalled"],
         "kb_trusted": ["MISS-signalled"], "kb_fp": ["FP", "FP"], "hang": ["error"],
         "badexit": ["error"], "nokey": ["error"], "sha": ["error"], "type_fp": ["FP"],
         "type_miss_pruned": ["MISS-signalled"], "q_sat_fp": ["FP"],
@@ -517,6 +541,10 @@ def self_test():
         ("miss_frozen", "classify", f"pair|{A}|{B}", "MISS"): ("freeze", ""),
         ("lost_signal", "classify", f"pair|{A}|{B}", "MISS"): ("freeze", ""),
         ("stale", "classify", f"pair|{A}|{C}", "MISS"): ("freeze", ""),
+        ("hang_known", "classify", "-", "HANG"): ("#2", ""),
+        # A HANG row covers a timeout only: a crash under it still fails.
+        ("badexit", "classify", "-", "HANG"): ("#4", ""),
+        ("stale_issue", "classify", f"pair|{A}|{C}", "MISS"): ("#3", ""),
         ("fp_known", "classify", f"pair|{C}|{B}", "FP"): ("#1", ""),
         ("fp_frozen", "classify", f"pair|{C}|{B}", "FP"): ("freeze", ""),
     }
@@ -549,7 +577,12 @@ def self_test():
             results = [check_case(c, str(fake), d, "full") for c in cases]
         finally:
             CALL_TIMEOUT = saved
-        fl, _, _ = judge(results, known, "full", {c["id"] for c in cases})
+        fl, wl, _ = judge(results, known, "full", {c["id"] for c in cases})
+        for cid, needle in (("hang_known", "hang (known: #2)"),
+                            ("stale_issue", "stale known row (MISS, #3)")):
+            ok = any(w.startswith(cid + "\t") and needle in w for w in wl)
+            fails += not ok
+            print(f"{'ok  ' if ok else 'FAIL'} {cid} warns: {needle!r}")
         got = {c["id"]: [] for c in cases}
         for line in fl:
             f = line.split("\t")

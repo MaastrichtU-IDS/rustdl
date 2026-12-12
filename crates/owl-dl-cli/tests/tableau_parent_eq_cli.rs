@@ -507,3 +507,99 @@ fn inconsistent_ontologies_stay_definite_on_sat() {
         assert!(err.contains("ontology is inconsistent"), "{name}: {err}");
     }
 }
+
+/// `sat-expr --json` on `fixture`'s `class`, bounded by `secs`; the parsed JSON and stderr.
+fn sat_expr_json(
+    fixture_name: &str,
+    class: &str,
+    env: &[(&str, &str)],
+    secs: u64,
+) -> (serde_json::Value, String) {
+    let path = fixture(fixture_name);
+    let iri = format!("<{class}>");
+    let (code, out, err) = run_bounded(&["sat-expr", "--json", &path, &iri], env, secs);
+    assert_eq!(code, Some(0), "{fixture_name} {env:?}: {err}");
+    (serde_json::from_str(&out).unwrap(), err)
+}
+
+/// #712: with role chains and no #671 encoding (`ro`'s state-cap fallback, here
+/// `RUSTDL_NONSIMPLE_ENCODE=0`) the chain rule puts the chains' `sup` roles on expanded
+/// nodes' parent edges, so equal parent-edge role sets never blocked a fresh node and
+/// `uc1` ran to its deadline (main: `ro`'s `sat-expr` timed out). The comparison now
+/// leaves those roles out there. The `Sat` rests on such a block, so it is counted and
+/// noted. At the defaults the encoding applies and nothing is counted.
+#[test]
+fn an_unencoded_chain_context_blocks_and_is_flagged() {
+    let off = [("RUSTDL_NONSIMPLE_ENCODE", "0")];
+    let (v, err) = sat_expr_json("uc1", "http://t/A", &off, 60);
+    assert_eq!(v["satisfiable"], true, "{v}");
+    assert!(
+        v["unencoded_chain_block_sats"].as_u64().unwrap() >= 1,
+        "{v}"
+    );
+    assert!(err.contains("role-chain edges left out"), "{err}");
+    let (v, err) = sat_expr_json("uc1", "http://t/A", &[], 60);
+    assert_eq!(v["satisfiable"], true, "{v}");
+    assert_eq!(v["unencoded_chain_block_sats"], 0, "{v}");
+    assert!(!err.contains("role-chain edges left out"), "{err}");
+}
+
+/// #712: `consistent` on `uc1` plus `A(a)`, decided by the main tableau (the consistency
+/// wedge off): the model rests on a block that holds only without the chain-`sup` roles,
+/// so `consistent: true` comes flagged `relies_on_trusted_consistency`.
+#[test]
+fn a_consistent_resting_on_an_unencoded_chain_block_is_flagged() {
+    let path = fixture("uc1a");
+    let env = [
+        ("RUSTDL_NONSIMPLE_ENCODE", "0"),
+        ("RUSTDL_WEDGE_CONSISTENCY", "0"),
+    ];
+    let (code, out, err) = run_bounded(&["consistent", "--json", &path], &env, 60);
+    assert_eq!(code, Some(0), "{err}");
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["consistent"], true, "{v}");
+    assert!(
+        v["unencoded_chain_block_sats"].as_u64().unwrap() >= 1,
+        "{v}"
+    );
+    assert_eq!(v["relies_on_trusted_consistency"], true, "{v}");
+}
+
+/// #712: leaving the chains' `sup` roles out keeps the simple ones compared. `ml2t`'s
+/// merge gives the blocker's edge a second, simple role, so with the encoding off
+/// (`ml2t` is then outside the regime) `Q` stays unsat (`HermiT`), as at the defaults.
+/// Dropping `edge_eq` wherever chains are unencoded read it `sat`.
+#[test]
+fn ml2t_stays_unsat_with_the_encoding_off() {
+    let off = [("RUSTDL_NONSIMPLE_ENCODE", "0")];
+    for (name, sat) in [("ml2t", false), ("ml2t_ctl", true)] {
+        let (v, _) = sat_expr_json(name, "http://ex/#Q", &off, 60);
+        assert_eq!(v["satisfiable"], sat, "{name}: {v}");
+        assert_eq!(v["unencoded_chain_block_sats"], 0, "{name}: {v}");
+    }
+}
+
+/// #712, the known limitation: a merge that gives an edge a chain-`sup` role. Under
+/// OWL 2 DL a merge comes from `≤`, `Functional` or `InverseFunctional` on a simple role,
+/// whose sub-roles are simple, so it cannot add a chain `sup`. `ml2t_sup` breaks that
+/// restriction (`S` transitive under `≤1 S2`; `HermiT` refuses it). There the filtered
+/// comparison can block where the full one did not, and a `sat` must come flagged twice:
+/// by `unencoded_chain_block_sats` and by #692's `nonsimple_out_of_profile` (main read
+/// `Q` unsat, which `ml2t ⊆ ml2t_sup` makes right).
+#[test]
+fn a_merge_onto_a_chain_role_never_reads_an_unflagged_sat() {
+    for (name, env) in [
+        ("ml2t_sup", &[][..]),
+        ("ml2t_sup", &[("RUSTDL_NONSIMPLE_ENCODE", "0")][..]),
+    ] {
+        let (v, _) = sat_expr_json(name, "http://ex/#Q", env, 60);
+        assert!(
+            v["satisfiable"] == false || v["unencoded_chain_block_sats"].as_u64().unwrap() >= 1,
+            "{name} {env:?}: {v}"
+        );
+        let (code, out, err) = run_bounded(&["classify", "--json", &fixture(name)], env, 60);
+        assert_eq!(code, Some(0), "{err}");
+        let c: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(c["nonsimple_out_of_profile"], 2, "{name}: {c}");
+    }
+}

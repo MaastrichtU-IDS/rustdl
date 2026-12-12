@@ -339,6 +339,10 @@ pub struct TableauContext<'pool, 'tbox, 'hier> {
     /// #664 v5: generation waits for an open disjunction at the node or its parent, in
     /// the blocking regime (`RUSTDL_TABLEAU_GENERATE_LAST`, cached).
     generate_last: bool,
+    /// #712: a pair block held here only with the chain-`sup` roles left out of the
+    /// parent-edge comparison ([`Self::edges_block`]). A `Sat` of this context is then
+    /// counted in [`unencoded_chain_block_sats`].
+    chain_filtered_block: std::cell::Cell<bool>,
     /// #664 v5: the blocking regime and the parent-edge relevance sets, set by
     /// [`Self::set_blocking_profile`] or built on first use (`regime.rs`).
     block_regime: std::cell::OnceCell<regime::ContextRegime>,
@@ -515,6 +519,7 @@ impl<'pool> TableauContext<'pool, 'static, 'static> {
             anywhere_blocking: anywhere_blocking_enabled(),
             parent_eq_blocking: tableau_parent_eq_block_enabled(),
             generate_last: tableau_generate_last_enabled(),
+            chain_filtered_block: std::cell::Cell::new(false),
             block_regime: std::cell::OnceCell::new(),
             nonsimple: None,
             unencoded_reader: false,
@@ -586,6 +591,7 @@ impl<'pool, 'tbox> TableauContext<'pool, 'tbox, 'static> {
             anywhere_blocking: anywhere_blocking_enabled(),
             parent_eq_blocking: tableau_parent_eq_block_enabled(),
             generate_last: tableau_generate_last_enabled(),
+            chain_filtered_block: std::cell::Cell::new(false),
             block_regime: std::cell::OnceCell::new(),
             nonsimple: None,
             unencoded_reader: false,
@@ -662,6 +668,7 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
             anywhere_blocking: anywhere_blocking_enabled(),
             parent_eq_blocking: tableau_parent_eq_block_enabled(),
             generate_last: tableau_generate_last_enabled(),
+            chain_filtered_block: std::cell::Cell::new(false),
             block_regime: std::cell::OnceCell::new(),
             nonsimple: None,
             unencoded_reader: false,
@@ -1726,7 +1733,9 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
     /// 3. `L(y) ⊆ L(x')`;
     /// 4. `L(parent(y)) ⊆ L(parent(x'))`, and, when inverses are read
     ///    (`regime.rs`), the parent edges carry the same role sets (#664 v5: a merge can
-    ///    give one a second role, `ml1`/`ml2`);
+    ///    give one a second role, `ml1`/`ml2`); with role chains and no encoding, the
+    ///    sets are compared without the chains' `sup` roles, which the chain rule
+    ///    materialises on expanded nodes' edges (#712, [`Self::edges_block`]);
     /// 5. in the blocking regime ([`Self::blocking_regime`]: no role chain, some inverse
     ///    reading): the parents also agree on `Rel(E)`, the concepts the restrictions
     ///    and role rules reading the parent edge test; `y` is also blocked when it sits
@@ -1910,9 +1919,54 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
 
     /// #664 v5 (`ml1`, `ml2`): the blocked node's and the blocker's parent edges carry
     /// the same roles. A merge can give an edge a second role (`{R,S}` against `{R}`).
+    ///
+    /// #712: in an unencoded context with role chains, the chain rule materialises `sup`
+    /// edges between tree neighbours once a node's subtree is expanded, so an expanded
+    /// blocker's parent edge always carries more roles than a fresh node's, and full
+    /// equality never blocks (`ro`'s per-query `sat` ran to its deadline). There the
+    /// comparison leaves out the chains' `sup` roles, the only roles materialisation adds
+    /// ([`regime::ContextRegime::chain_sup`]); simple roles are still compared (`ml2t`
+    /// with the encoding off stays `unsat`). A block that holds only that way marks the
+    /// context when it is returned (`note_block`), and its `Sat` is counted
+    /// ([`unencoded_chain_block_sats`]): a merge that gives an edge a chain-`sup` role is
+    /// then read as before #664 v5, outside the regime
+    /// (`docs/known-limitations/tableau-blocking-outside-regime.md`).
+    ///
+    /// `None`: the edges do not allow the block. `Some(filtered)`: they do, and `filtered`
+    /// says whether only with the chain-`sup` roles left out.
     #[allow(clippy::similar_names)]
-    fn edges_block(&self, y: NodeId, yp: NodeId, x: NodeId, xp: NodeId) -> bool {
-        !self.edge_eq_blocking() || self.edge_roles(yp, y) == self.edge_roles(xp, x)
+    fn edges_block(&self, y: NodeId, yp: NodeId, x: NodeId, xp: NodeId) -> Option<bool> {
+        if !self.edge_eq_blocking() {
+            return Some(false);
+        }
+        let (ey, ex) = (self.edge_roles(yp, y), self.edge_roles(xp, x));
+        if ey == ex {
+            return Some(false);
+        }
+        let sup = self.regime_state().chain_sup.as_deref()?;
+        let simple = |r: &&Role| {
+            !sup.get(r.role_id().index() as usize)
+                .copied()
+                .unwrap_or(false)
+        };
+        ey.iter()
+            .filter(simple)
+            .eq(ex.iter().filter(simple))
+            .then_some(true)
+    }
+
+    /// #712: a block is returned; mark the context if it held only through the filter.
+    fn note_block(&self, filtered: bool) {
+        if filtered {
+            self.chain_filtered_block.set(true);
+        }
+    }
+
+    /// #712: whether a pair block of this context held only with the chain-`sup` roles
+    /// left out ([`Self::edges_block`]).
+    #[must_use]
+    pub fn chain_filtered_block(&self) -> bool {
+        self.chain_filtered_block.get()
     }
 
     /// `Rel` for each view of the parent edge `p — c` from the child, the creating role
@@ -2339,7 +2393,7 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
                     if is_subset_sorted(y_labels, x_labels) {
                         let yp_labels = &self.graph.node(yp_id).labels;
                         let xp_labels = &self.graph.node(xp_id).labels;
-                        if self.edges_block(y, yp_id, x_prime_id, xp_id)
+                        if let Some(filtered) = self.edges_block(y, yp_id, x_prime_id, xp_id)
                             && self.parents_block(x_prime_id, xp_id, yp_labels, xp_labels)
                         {
                             // #362: a nominal blocker, or either side standing for
@@ -2351,6 +2405,7 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
                                 || (self.blocking_regime() && self.suspended(x_prime_id));
                             if !refused {
                                 crate::bump_counter!(self, is_blocked_true);
+                                self.note_block(filtered);
                                 return true;
                             }
                             self.block_refused.set(true);
@@ -3011,7 +3066,7 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
                 let xp_labels = &self.graph.node(xp_id).labels;
                 // #664: a suspended (indirectly blocked) node is not a blocker: its
                 // subtree has stopped, so its labels are stale (`st_uv`).
-                if self.edges_block(y, yp_id, x_prime_id, xp_id)
+                if let Some(filtered) = self.edges_block(y, yp_id, x_prime_id, xp_id)
                     && self.parents_block(x_prime_id, xp_id, yp_labels, xp_labels)
                 {
                     if self.nn_guarded(x_prime_id)
@@ -3020,6 +3075,7 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
                         self.block_refused.set(true);
                     } else {
                         crate::bump_counter!(self, is_blocked_true);
+                        self.note_block(filtered);
                         return true;
                     }
                 }
@@ -5193,6 +5249,24 @@ impl IndirectMemo {
 #[must_use]
 pub fn tableau_parent_eq_block_enabled() -> bool {
     std::env::var_os("RUSTDL_TABLEAU_PARENT_EQ_BLOCK").is_none_or(|v| v != "0")
+}
+
+static UNENCODED_CHAIN_BLOCK_SATS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+
+/// #712: tableau searches that ended `Sat` after a pair block that held only with the
+/// role chains' `sup` roles left out of the parent-edge comparison (an unencoded context
+/// with chains: a state-cap fallback, a late reader, or `RUSTDL_NONSIMPLE_ENCODE=0`).
+/// Such a `Sat` is not guaranteed: a merge that gave the blocker's edge a chain-`sup`
+/// role is not seen. Cumulative over the process; a caller reads it before and after a
+/// query. Conservative: a block on a branch the search later left counts too.
+#[must_use]
+pub fn unencoded_chain_block_sats() -> u64 {
+    UNENCODED_CHAIN_BLOCK_SATS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub(crate) fn note_unencoded_chain_block_sat() {
+    UNENCODED_CHAIN_BLOCK_SATS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// #664 v5: in the blocking regime, `∃`/`≥n` wait while the node or its parent has an

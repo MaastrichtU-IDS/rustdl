@@ -189,6 +189,11 @@ pub(crate) struct ContextRegime {
     pub(crate) edge_eq: bool,
     /// #671 PR 4: whether the context reads the encoding.
     pub(crate) encoding: ContextEncoding,
+    /// #712: by role id, the role chains' `sup` roles, which the chain rule materialises
+    /// on tree edges. Set only where the parent-edge comparison runs (`edge_eq`) with
+    /// chains in an unencoded context; `TableauContext::edges_block` leaves these roles
+    /// out there.
+    pub(crate) chain_sup: Option<Vec<bool>>,
     rel: std::cell::RefCell<HashMap<Role, Arc<Vec<ConceptId>>>>,
 }
 
@@ -209,9 +214,22 @@ impl ContextRegime {
         }
         let encoded = ns.is_some() && !late_unencoded;
         let lifted = encoded && ns.is_some_and(NonSimpleRoles::lift_gate);
+        let edge_eq = on && inverse_reading;
+        let chain_sup = (edge_eq && !encoded && !ctx.chains().is_empty()).then(|| {
+            let mut sup = Vec::new();
+            for &(_, _, s) in ctx.chains() {
+                let i = s.role_id().index() as usize;
+                if sup.len() <= i {
+                    sup.resize(i + 1, false);
+                }
+                sup[i] = true;
+            }
+            sup
+        });
         Self {
             regime: on && (!profile.chains() || lifted) && inverse_reading,
-            edge_eq: on && inverse_reading,
+            edge_eq,
+            chain_sup,
             encoding: if encoded {
                 ContextEncoding::Encoded
             } else if late_unencoded {

@@ -217,6 +217,16 @@ pub(crate) struct ClassifyJson {
     /// set. Diagnostic; 0 when none, or with `RUSTDL_WEDGE_CONSISTENCY_VERIFY_BLOCKS=0`.
     /// Added without a `schema_version` bump.
     pub(crate) consistency_wedge_blocks_reverified: u64,
+    /// #712: main-tableau `Sat`s in this run that rested on a pair block holding only
+    /// with the role chains' `sup` roles left out of the parent-edge comparison (an
+    /// unencoded context with chains: a state-cap fallback, a late reader, or
+    /// `RUSTDL_NONSIMPLE_ENCODE=0`). Such a `Sat` is not guaranteed: a merge that gave
+    /// the blocker's edge a chain-`sup` role is not seen
+    /// (`docs/known-limitations/tableau-blocking-outside-regime.md`). A `satisfiable` or
+    /// "not entailed" may then be a miss, and a `consistent: true` is flagged
+    /// `relies_on_trusted_consistency`. Conservative: a block on a branch the search left
+    /// counts. 0 when none. Added without a `schema_version` bump.
+    pub(crate) unencoded_chain_block_sats: u64,
     /// #124: the honest calibration signal — `Classification::
     /// completeness_guaranteed()`, i.e. **this hierarchy is provably free of
     /// missed subsumptions**. `true` only on a fragment where the engine that
@@ -432,6 +442,16 @@ pub(crate) struct ConsistentJson {
     /// set. Diagnostic; 0 when none, or with `RUSTDL_WEDGE_CONSISTENCY_VERIFY_BLOCKS=0`.
     /// Added without a `schema_version` bump.
     pub(crate) consistency_wedge_blocks_reverified: u64,
+    /// #712: main-tableau `Sat`s in this run that rested on a pair block holding only
+    /// with the role chains' `sup` roles left out of the parent-edge comparison (an
+    /// unencoded context with chains: a state-cap fallback, a late reader, or
+    /// `RUSTDL_NONSIMPLE_ENCODE=0`). Such a `Sat` is not guaranteed: a merge that gave
+    /// the blocker's edge a chain-`sup` role is not seen
+    /// (`docs/known-limitations/tableau-blocking-outside-regime.md`). A `satisfiable` or
+    /// "not entailed" may then be a miss, and a `consistent: true` is flagged
+    /// `relies_on_trusted_consistency`. Conservative: a block on a branch the search left
+    /// counts. 0 when none. Added without a `schema_version` bump.
+    pub(crate) unencoded_chain_block_sats: u64,
     /// #357: clauses the consistency wedge cannot match, which therefore never fire,
     /// so a `consistent: true` from the wedge may miss a clash. A SEPARATE field from
     /// `incomplete` (a give-up), as in `classify --json`. Counted whenever the
@@ -601,6 +621,16 @@ pub(crate) struct RealizeJson {
     /// set. Diagnostic; 0 when none, or with `RUSTDL_WEDGE_CONSISTENCY_VERIFY_BLOCKS=0`.
     /// Added without a `schema_version` bump.
     pub(crate) consistency_wedge_blocks_reverified: u64,
+    /// #712: main-tableau `Sat`s in this run that rested on a pair block holding only
+    /// with the role chains' `sup` roles left out of the parent-edge comparison (an
+    /// unencoded context with chains: a state-cap fallback, a late reader, or
+    /// `RUSTDL_NONSIMPLE_ENCODE=0`). Such a `Sat` is not guaranteed: a merge that gave
+    /// the blocker's edge a chain-`sup` role is not seen
+    /// (`docs/known-limitations/tableau-blocking-outside-regime.md`). A `satisfiable` or
+    /// "not entailed" may then be a miss, and a `consistent: true` is flagged
+    /// `relies_on_trusted_consistency`. Conservative: a block on a branch the search left
+    /// counts. 0 when none. Added without a `schema_version` bump.
+    pub(crate) unencoded_chain_block_sats: u64,
     /// #613: 1 when these types come from the run on the clause set WITHOUT #600's
     /// complex-disjointness fallback, because the run with it was cut (`incomplete`
     /// there) or skipped (`RUSTDL_COMPLEX_DISJOINT_VERIFY_MS=0`): a type, or the
@@ -737,6 +767,16 @@ pub(crate) struct SatExprJson {
     /// check after a positive answer, a stall of that check's own probe sets this field
     /// with `consistency_undetermined` instead (the answer itself was decided); the
     /// light route's opt-in tail is not covered.
+    /// #712: main-tableau `Sat`s in this run that rested on a pair block holding only
+    /// with the role chains' `sup` roles left out of the parent-edge comparison (an
+    /// unencoded context with chains: a state-cap fallback, a late reader, or
+    /// `RUSTDL_NONSIMPLE_ENCODE=0`). Such a `Sat` is not guaranteed: a merge that gave
+    /// the blocker's edge a chain-`sup` role is not seen
+    /// (`docs/known-limitations/tableau-blocking-outside-regime.md`). A `satisfiable` or
+    /// "not entailed" may then be a miss, and a `consistent: true` is flagged
+    /// `relies_on_trusted_consistency`. Conservative: a block on a branch the search left
+    /// counts. 0 when none. Added without a `schema_version` bump.
+    pub(crate) unencoded_chain_block_sats: u64,
     pub(crate) no_verdict: bool,
     pub(crate) satisfiable: bool,
     /// #543: the ontology uses a universal role (`owl:topObjectProperty`, a property
@@ -801,6 +841,16 @@ pub(crate) struct SubclassExprJson {
     /// check after a positive answer, a stall of that check's own probe sets this field
     /// with `consistency_undetermined` instead (the answer itself was decided); the
     /// light route's opt-in tail is not covered.
+    /// #712: main-tableau `Sat`s in this run that rested on a pair block holding only
+    /// with the role chains' `sup` roles left out of the parent-edge comparison (an
+    /// unencoded context with chains: a state-cap fallback, a late reader, or
+    /// `RUSTDL_NONSIMPLE_ENCODE=0`). Such a `Sat` is not guaranteed: a merge that gave
+    /// the blocker's edge a chain-`sup` role is not seen
+    /// (`docs/known-limitations/tableau-blocking-outside-regime.md`). A `satisfiable` or
+    /// "not entailed" may then be a miss, and a `consistent: true` is flagged
+    /// `relies_on_trusted_consistency`. Conservative: a block on a branch the search left
+    /// counts. 0 when none. Added without a `schema_version` bump.
+    pub(crate) unencoded_chain_block_sats: u64,
     pub(crate) no_verdict: bool,
     pub(crate) entailed: bool,
     /// #543: the ontology uses a universal role (`owl:topObjectProperty`, a property
@@ -884,6 +934,7 @@ pub(crate) fn build_sat_expr_json(v: &owl_dl_reasoner::CeVerdict) -> SatExprJson
         relies_on_trusted_consistency: v.relies_on_trusted_consistency(),
         complex_disjoint_unverified: v.complex_disjoint_unverified(),
         consistency_undetermined: v.consistency_undetermined(),
+        unencoded_chain_block_sats: owl_dl_reasoner::unencoded_chain_block_sats(),
         no_verdict: v.no_verdict(),
         satisfiable: v.holds(),
     }
@@ -900,6 +951,7 @@ pub(crate) fn build_subclass_expr_json(v: &owl_dl_reasoner::CeVerdict) -> Subcla
         relies_on_trusted_consistency: v.relies_on_trusted_consistency(),
         complex_disjoint_unverified: v.complex_disjoint_unverified(),
         consistency_undetermined: v.consistency_undetermined(),
+        unencoded_chain_block_sats: owl_dl_reasoner::unencoded_chain_block_sats(),
         no_verdict: v.no_verdict(),
         entailed: v.holds(),
     }
@@ -997,6 +1049,7 @@ pub(crate) fn build_classify_json(
         consistency_undetermined: stats.consistency_undetermined && !stats.inconsistent,
         relies_on_trusted_consistency: stats.relies_on_trusted_consistency,
         consistency_wedge_blocks_reverified: owl_dl_reasoner::consistency_wedge_blocks_reverified(),
+        unencoded_chain_block_sats: owl_dl_reasoner::unencoded_chain_block_sats(),
         trusted_sat_refutations: trusted_sat_risk(&stats),
         completeness_guaranteed: h.completeness_guaranteed(),
         wedge_hierarchy_blind: stats.wedge_hierarchy_blind,
@@ -1045,6 +1098,7 @@ pub(crate) fn parse_timed_out_classify_json() -> ClassifyJson {
         consistency_undetermined: true,
         relies_on_trusted_consistency: false,
         consistency_wedge_blocks_reverified: 0,
+        unencoded_chain_block_sats: 0,
         trusted_sat_refutations: 0,
         completeness_guaranteed: false,
         wedge_hierarchy_blind: false,
@@ -1113,6 +1167,7 @@ pub(crate) fn build_consistent_json(
         incomplete,
         relies_on_trusted_consistency,
         consistency_wedge_blocks_reverified: owl_dl_reasoner::consistency_wedge_blocks_reverified(),
+        unencoded_chain_block_sats: owl_dl_reasoner::unencoded_chain_block_sats(),
         wedge_clauses_refused,
         wedge_clauses_deferred,
         complex_disjoint_unverified,
@@ -1194,6 +1249,7 @@ pub(crate) fn build_realize_json(
         direct_types_depth_capped: r.direct_types_depth_capped(),
         relies_on_trusted_consistency: r.relies_on_trusted_consistency(),
         consistency_wedge_blocks_reverified: owl_dl_reasoner::consistency_wedge_blocks_reverified(),
+        unencoded_chain_block_sats: owl_dl_reasoner::unencoded_chain_block_sats(),
         complex_disjoint_unverified: r.complex_disjoint_unverified(),
         no_verdict: r.no_verdict(),
         saturation_only,

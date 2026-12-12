@@ -608,6 +608,14 @@ def consistency_wedge_blocks_reverified() -> int:
     the wedge's answer, with `relies_on_trusted_consistency` set."""
     ...
 
+def unencoded_chain_block_sats() -> int:
+    """How many main-tableau models this process built on a pair block that holds only
+    with the role chains' `sup` roles left out (#712: role chains the encoding does not
+    cover). Such a model is not guaranteed: a "satisfiable" may be a miss, and
+    `is_consistent` reports `relies_on_trusted_consistency` on it. Cumulative over the
+    process."""
+    ...
+
 def dropped_axioms(path: str) -> dict[str, int]:
     """Kinds and counts of axioms conversion could not represent (a sound
     under-approximation)."""

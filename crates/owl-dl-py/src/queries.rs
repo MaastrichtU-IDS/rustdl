@@ -571,8 +571,17 @@ pub(crate) fn consistency_wedge_blocks_reverified() -> u64 {
     owl_dl_reasoner::consistency_wedge_blocks_reverified()
 }
 
+/// #712: main-tableau `Sat`s in this process that rested on a pair block holding only with
+/// the role chains' `sup` roles left out (an unencoded context with chains). Cumulative over
+/// the process, like `unencoded_chain_block_sats` in `rustdl sat-expr --json`.
+#[pyfunction]
+pub(crate) fn unencoded_chain_block_sats() -> u64 {
+    owl_dl_reasoner::unencoded_chain_block_sats()
+}
+
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(consistency_wedge_blocks_reverified, m)?)?;
+    m.add_function(wrap_pyfunction!(unencoded_chain_block_sats, m)?)?;
     m.add_function(wrap_pyfunction!(is_consistent, m)?)?;
     m.add_function(wrap_pyfunction!(is_class_satisfiable, m)?)?;
     m.add_function(wrap_pyfunction!(is_subclass_of, m)?)?;

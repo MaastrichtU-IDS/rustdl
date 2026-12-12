@@ -882,6 +882,7 @@ pub fn clause_deferred_census<A: horned_owl::model::ForIRI>(
 }
 
 pub use owl_dl_tableau::hyper::{HyperResult, SearchStats};
+pub use owl_dl_tableau::unencoded_chain_block_sats;
 
 /// Per-class concept-satisfiability result from the hypertableau
 /// engine ([`owl_dl_tableau::hyper`]), for the H2b wall measurement.
@@ -10868,10 +10869,18 @@ fn is_consistent_internal_full(
     let uro = owl_dl_core::top_bottom_roles::universal_role_ordinary(&internal);
     let dcs = owl_dl_core::convert::data_case_split_risk(&internal);
     let oop = internal.nonsimple_out_of_profile;
+    let chain_sats = owl_dl_tableau::unencoded_chain_block_sats();
     let (consistent, mut stats) = match complex_disjoint::tiers(&internal) {
         None => is_consistent_internal_full_inner(internal)?,
         Some((weak, full)) => consistent_two_tier(weak, full)?,
     };
+    // #712: a main-tableau model that rested on a pair block holding only with the
+    // chain-`sup` roles left out (an unencoded context with role chains) is not a
+    // guaranteed model, so the answer is flagged as a trusted one. The count is
+    // process-wide: a concurrent query's such `Sat` flags this answer too (conservative).
+    if consistent && owl_dl_tableau::unencoded_chain_block_sats() > chain_sats {
+        stats.relies_on_trusted_consistency = true;
+    }
     stats.dropped_axioms = dropped;
     stats.universal_role_ordinary = uro;
     stats.data_case_split_risk = dcs;

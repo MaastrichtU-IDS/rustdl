@@ -139,13 +139,15 @@ jobs:
           key: soundness-net-real-${{ hashFiles('tests/soundness-net/real.tsv') }}
       # Pinned URLs, sha256-checked; a mismatch fails loudly (fetch_real.py).
       - run: python3 scripts/soundness-net/fetch_real.py --dest "$RUNNER_TEMP/soundness-net-real"
-      - run: cargo build --profile ci-net -p owl-dl-cli --bin rustdl
+      - id: build
+        run: cargo build --profile ci-net -p owl-dl-cli --bin rustdl
       - name: check (unbounded budgets, one thread, every rule)
         run: >-
           python3 scripts/soundness-net/check.py --bin target/ci-net/rustdl
           --real-dir "$RUNNER_TEMP/soundness-net-real" --jobs 4 --mode full
+      # Runs even when the full pass failed, so a red job reports both passes.
       - name: check (shipped defaults, false positives only)
-        if: always()
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: >-
           python3 scripts/soundness-net/check.py --bin target/ci-net/rustdl
           --real-dir "$RUNNER_TEMP/soundness-net-real" --jobs 4 --mode defaults

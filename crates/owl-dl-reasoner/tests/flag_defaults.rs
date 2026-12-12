@@ -1244,3 +1244,42 @@ fn nonsimple_state_caps_are_pinned() {
         assert_eq!(with("many"), default, "{key} unparsable");
     }
 }
+
+/// Coded `DKey` disjointness (`ore_ont_4572` / `ore_ont_8445` OOM): families of at least 64 distinct
+/// single values in one merge component are seeded through a binary code, and a
+/// 16,000,000-candidate backstop skips (and records in `dropped`) any component past it.
+/// `0` codes every family; garbage falls back to the default.
+#[test]
+fn dkey_disjoint_code_min_and_pair_cap_are_pinned() {
+    let _lock = ENV_MUTEX
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    {
+        let key = "RUSTDL_DKEY_DISJOINT_CODE_MIN";
+        let read = owl_dl_core::convert::dkey_disjoint_code_min;
+        let _restore = EnvGuard::unset(key);
+        assert_eq!(read(), 64, "{key} unset");
+        #[allow(unsafe_code)]
+        let with = |v: &str| {
+            // SAFETY: ENV_MUTEX is held; `_restore` puts the prior value back.
+            unsafe { std::env::set_var(key, v) };
+            read()
+        };
+        assert_eq!(with("0"), 0, "{key}=0");
+        assert_eq!(with("many"), 64, "{key} unparsable");
+    }
+    {
+        let key = "RUSTDL_DKEY_DISJOINT_PAIR_CAP";
+        let read = owl_dl_core::convert::dkey_disjoint_pair_cap;
+        let _restore = EnvGuard::unset(key);
+        assert_eq!(read(), 16_000_000, "{key} unset");
+        #[allow(unsafe_code)]
+        let with = |v: &str| {
+            // SAFETY: ENV_MUTEX is held; `_restore` puts the prior value back.
+            unsafe { std::env::set_var(key, v) };
+            read()
+        };
+        assert_eq!(with("10"), 10, "{key}=10");
+        assert_eq!(with("many"), 16_000_000, "{key} unparsable");
+    }
+}

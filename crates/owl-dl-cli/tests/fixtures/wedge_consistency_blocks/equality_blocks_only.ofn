@@ -1,0 +1,11 @@
+Prefix(:=<http://t/>)
+Ontology(<http://t/equality_blocks_only>
+# #661: consistent (an r-chain of A and B nodes is a model). The consistency wedge's Sat
+# graph holds only equality blocks, so the block check does not fire at the default; it
+# pins the scan's deadline (RUSTDL_WEDGE_BLOCK_VERIFY_MS=0 must route the Sat to the check).
+SubClassOf(:A ObjectSomeValuesFrom(:r :A))
+SubClassOf(:A ObjectUnionOf(:B :C))
+SubClassOf(:B ObjectAllValuesFrom(:r :B))
+ClassAssertion(:A :a)
+ClassAssertion(:B :a)
+)

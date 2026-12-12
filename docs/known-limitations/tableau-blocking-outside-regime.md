@@ -66,11 +66,14 @@ trusts the wedge's label model, and the wedge's own pair blocking has the same d
 `nonsimple_tableau` fixtures `par1t` misses `Q`, and `inv1t`, `ch2`, `ch3` and `ch2_trans` miss
 `P` and `Q`. It withholds `completeness_guaranteed` there, and with `RUSTDL_UNSAT_VIA_LABELS=0`
 (or the wedge off, or `RUSTDL_CLASSIFY_VERIFY_REFUTATIONS=1`) it gives `HermiT`'s set. `consistent`
-has the same residual: with an individual typed with the unsat `Q`, `inv1t`, `ch2`, `ch3` and
+had the same residual: with an individual typed with the unsat `Q`, `inv1t`, `ch2`, `ch3` and
 `ch2_trans` read `consistent` on the consistency wedge's model, with
-`relies_on_trusted_consistency: true` (the same with the regime off), where `HermiT` says
-inconsistent; with `RUSTDL_WEDGE_CONSISTENCY=0` the main tableau gives `HermiT`'s verdict on all
-six. Pinned in `crates/owl-dl-cli/tests/nonsimple_regime_cli.rs`.
+`relies_on_trusted_consistency: true`, where `HermiT` says inconsistent. Fixed at the defaults by
+#661's consistency half (`RUSTDL_WEDGE_CONSISTENCY_VERIFY_BLOCKS`): a consistency-wedge `Sat`
+whose graph holds a non-equality block is decided on the main tableau within
+`RUSTDL_WEDGE_BLOCK_VERIFY_MS`, and all six give `HermiT`'s verdict. A give-up there keeps the
+wedge's flagged `consistent` (#686's `d28`, also inconsistent per `HermiT`, is one). Pinned in
+`crates/owl-dl-cli/tests/nonsimple_regime_cli.rs` and `wedge_consistency_blocks_cli.rs`.
 
-**Fix directions:** the wedge's pair blocking (#661); a signal when a tableau `Sat` is reached
+**Fix directions:** the wedge's pair blocking for `classify` (#661's classify half); a signal when a tableau `Sat` is reached
 outside the regime with inverse reading on (still needed for the fallbacks above).

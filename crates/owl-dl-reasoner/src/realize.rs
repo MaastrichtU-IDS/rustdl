@@ -1230,6 +1230,11 @@ pub struct WitnessPruneReasons {
     /// `RUSTDL_INVERSE_FUNC_MAX=0`: the witness misses merges an
     /// inverse-functional role forces, with no choice involved.
     pub inverse_functional_max_off: bool,
+    /// #661: the witness is a consistency-wedge graph that holds a non-equality block
+    /// (`HyperEngine::has_non_equality_block`): subset pair-blocking, whose unravelling
+    /// need not be a model, so the witness may be a wrong model. Kept as the witness, as
+    /// before #661's check, and reported here.
+    pub wedge_model_non_equality_block: bool,
 }
 
 impl WitnessPruneReasons {
@@ -1241,6 +1246,7 @@ impl WitnessPruneReasons {
             || self.refused_clauses
             || self.reseed_net_off
             || self.inverse_functional_max_off
+            || self.wedge_model_non_equality_block
     }
 
     /// The set reasons, as the stable names `realize --json` reports.
@@ -1254,6 +1260,10 @@ impl WitnessPruneReasons {
             (
                 self.inverse_functional_max_off,
                 "inverse_functional_max_off",
+            ),
+            (
+                self.wedge_model_non_equality_block,
+                "wedge_model_non_equality_block",
             ),
         ]
         .into_iter()

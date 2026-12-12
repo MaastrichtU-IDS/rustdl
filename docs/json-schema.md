@@ -348,7 +348,10 @@ another:
   - `refused_clauses`: the witness engine's matcher refuses some clauses;
   - `reseed_net_off`: the #137 re-seed net is not running (`RUSTDL_RESEED_VERIFY=0`
     or `RUSTDL_HYPER_INCREMENTAL_FIXPOINT=0`);
-  - `inverse_functional_max_off`: `RUSTDL_INVERSE_FUNC_MAX=0`.
+  - `inverse_functional_max_off`: `RUSTDL_INVERSE_FUNC_MAX=0`;
+  - `wedge_model_non_equality_block`: the witness is a consistency-wedge graph with a
+    non-equality (subset) block, which need not be a model (#661), so the witness may be
+    a wrong model.
 
   `false` with the prune applied means **no known reason for loss**: the witness
   came from the engine's deterministic closure over its full clause set, with no

@@ -2964,9 +2964,15 @@ fn probe_says_inconsistent(
         }
         // #429: an unverified wedge model; classify's "consistent" rests on it. A
         // counting `Sat` is not relied on (layer 3 decides), so it marks nothing.
+        // #661: unless the main tableau decided it (a wedge graph with a non-equality
+        // block); then nothing rests on the wedge, as after layer 3's model.
         Some(owl_dl_tableau::hyper::HyperResult::Sat) if !counting => {
-            crate::mark_consistency_trusted_wedge();
-            crate::note_consistency_trusted_gaps(prepared.consistency_wedge_gaps());
+            if prepared.block_verified_consistent() {
+                crate::clear_consistency_trusted_wedge();
+            } else {
+                crate::mark_consistency_trusted_wedge();
+                crate::note_consistency_trusted_gaps(prepared.consistency_wedge_gaps());
+            }
             stats.consistency_probe_gave_up = false;
             return false;
         }

@@ -868,6 +868,13 @@ fn expected() -> Vec<FlagRow> {
             owl_dl_reasoner::wedge_consistency_enabled,
             true,
         ),
+        // #661: a consistency-wedge `Sat` whose graph holds a non-equality block is not
+        // trusted; consistency is decided on the main tableau. `=0` reverts.
+        (
+            "RUSTDL_WEDGE_CONSISTENCY_VERIFY_BLOCKS",
+            owl_dl_reasoner::wedge_consistency_verify_blocks_enabled,
+            true,
+        ),
         // #532/#535: the consistency wedge's input carries negative object property
         // assertions (`{a} ⊑ ∀r.¬{b}`) and every inverse-functional `≤1` GCI that
         // conversion's classify-cost gate left out. Each is the meaning of a stated
@@ -1043,6 +1050,30 @@ fn query_seeded_first_ms_default_is_pinned() {
     assert_eq!(with("0"), 0, "`0` goes straight to the consistency step");
     assert_eq!(with("250"), 250);
     assert_eq!(with("soon"), 3_000, "unparsable falls back to the default");
+}
+
+/// #661: `RUSTDL_WEDGE_BLOCK_VERIFY_MS`, the main tableau's budget for a consistency-wedge
+/// `Sat` whose graph held a non-equality block. Unset is 2,000 ms: every known case it
+/// decides takes at most 0.54 s, and a give-up keeps the wedge's trusted answer, so a
+/// shorter budget fails to verify but loses nothing. `0` skips the run; garbage falls back.
+#[test]
+fn wedge_block_verify_ms_default_is_pinned() {
+    let _lock = ENV_MUTEX
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let key = "RUSTDL_WEDGE_BLOCK_VERIFY_MS";
+    let _restore = EnvGuard::unset(key);
+    assert_eq!(owl_dl_reasoner::WEDGE_BLOCK_VERIFY_DEFAULT_MS, 2_000);
+    assert_eq!(owl_dl_reasoner::wedge_block_verify_ms(), 2_000, "unset");
+    #[allow(unsafe_code)]
+    let with = |v: &str| {
+        // SAFETY: ENV_MUTEX is held; `_restore` puts the prior value back.
+        unsafe { std::env::set_var(key, v) };
+        owl_dl_reasoner::wedge_block_verify_ms()
+    };
+    assert_eq!(with("0"), 0, "`0` skips the main-tableau run");
+    assert_eq!(with("500"), 500);
+    assert_eq!(with("soon"), 2_000, "unparsable falls back to the default");
 }
 
 /// #699: `RUSTDL_MAX_NESTING`, the deepest class expression conversion accepts. Unset is

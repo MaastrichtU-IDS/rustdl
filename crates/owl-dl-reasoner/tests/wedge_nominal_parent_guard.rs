@@ -30,6 +30,10 @@ use std::io::Cursor;
 
 static ENV_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
 const FLAG: &str = "RUSTDL_WEDGE_NOMINAL_PARENT_GUARD";
+/// #661's consistency check: a wedge `Sat` whose graph holds a non-equality block is
+/// decided on the main tableau. It also catches most of this file's misses, so the arms
+/// that show what the #675 guard does on its own turn it off.
+const VERIFY_BLOCKS: &str = "RUSTDL_WEDGE_CONSISTENCY_VERIFY_BLOCKS";
 
 struct SetEnvGuard {
     key: &'static str,
@@ -68,13 +72,20 @@ fn parse(src: &str) -> SetOntology<RcStr> {
     o
 }
 
-/// `(consistent, the answer is the consistency wedge's own trusted Sat)`, with the
-/// flag at its default (`on`) or `=0`.
+/// `(consistent, the answer is the consistency wedge's own trusted Sat)`, at the defaults
+/// (`on`), or (`!on`) with the guard and #661's block check both `=0`: what the wedge
+/// answered before either.
 fn consistency(src: &str, on: bool) -> (bool, bool) {
+    consistency_with(src, on, on)
+}
+
+/// [`consistency`], with the guard and #661's block check set separately.
+fn consistency_with(src: &str, guard: bool, verify_blocks: bool) -> (bool, bool) {
     let _lock = ENV_MUTEX
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let _flag = SetEnvGuard::set(FLAG, if on { None } else { Some("0") });
+    let _flag = SetEnvGuard::set(FLAG, if guard { None } else { Some("0") });
+    let _blocks = SetEnvGuard::set(VERIFY_BLOCKS, if verify_blocks { None } else { Some("0") });
     let (consistent, stats) = owl_dl_reasoner::is_consistent_with_stats(&parse(src)).unwrap();
     (consistent, stats.relies_on_trusted_consistency)
 }
@@ -107,9 +118,12 @@ fn inconsistent_found(name: &str, src: &str) {
     );
 }
 
-/// HermiT: consistent, and the wedge itself answers (a trusted `Sat`, no stall).
+/// HermiT: consistent, and the wedge itself answers (a trusted `Sat`, no stall). Whether
+/// the wedge answered is read with #661's block check off: with it on, a `Sat` whose graph
+/// holds a non-equality block goes to the main tableau, which is not a stall.
 fn wedge_sat(name: &str, src: &str) {
-    let (consistent, trusted_wedge_sat) = consistency(src, true);
+    assert!(consistency(src, true).0, "{name}: consistent");
+    let (consistent, trusted_wedge_sat) = consistency_with(src, true, false);
     assert!(consistent, "{name}: consistent");
     assert!(
         trusted_wedge_sat,
@@ -266,28 +280,29 @@ fn the_fuzz_stalls_terminate_in_the_wedge() {
     );
 }
 
-// ---------------------------------------------------------------- open (#661)
+// ------------------------------------------------- #661 (the consistency half)
 
-/// #661 sentinel: the collapse target is `i3`'s unique functional successor, which
-/// carries no nominal, so the parent condition's subset still passes. HermiT:
-/// inconsistent. Starts passing when #661's equality parent condition lands.
+// The three #661 sentinels. The wedge's subset parent condition still blocks here (no
+// nominal parent), but the consistency wedge no longer trusts a graph with a non-equality
+// block (`RUSTDL_WEDGE_CONSISTENCY_VERIFY_BLOCKS`, default on): the main tableau decides.
+// They were `#[ignore]`d until then.
+
+/// #661: the collapse target is `i3`'s unique functional successor, which carries no
+/// nominal, so the parent condition's subset still passes. HermiT: inconsistent.
 #[test]
-#[ignore = "#661: the subset parent condition without a nominal parent"]
 fn nn_parent_sentinel_661() {
     assert!(!consistency(include_str!("fixtures/issue675/nn_parent.ofn"), true).0);
 }
 
-/// #661 sentinel (from the #672 re-review): the same subset parent condition with no
-/// nominal parent, through an ABox. HermiT: inconsistent.
+/// #661 (from the #672 re-review): the same subset parent condition with no nominal
+/// parent, through an ABox. HermiT: inconsistent.
 #[test]
-#[ignore = "#661: the subset parent condition, ABox form (na2_abox)"]
 fn na2_abox_sentinel_661() {
     assert!(!consistency(include_str!("fixtures/issue675/na2_abox.ofn"), true).0);
 }
 
-/// #661 sentinel: anonymous parents. HermiT: inconsistent.
+/// #661: anonymous parents. HermiT: inconsistent.
 #[test]
-#[ignore = "#661: the subset parent condition with anonymous parents"]
 fn subset_parent_anon_sentinel_661() {
     assert!(
         !consistency(

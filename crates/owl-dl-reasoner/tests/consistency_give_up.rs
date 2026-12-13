@@ -275,3 +275,62 @@ fn component_retry_does_not_invent_a_clash() {
     assert!(verdict, "Konclude: consistent");
     assert!(stats.incomplete, "the whole-ontology check still gave up");
 }
+
+// The batch-count gate (`RUSTDL_CONSISTENCY_COMPONENT_MAX_BATCHES`, default 32).
+// It replaced a wall-clock gate (`prep × batches > budget`) that ran the retry on
+// some runs and not others. With `RUSTDL_CONSISTENCY_COMPONENT_BATCH=2` the
+// reproducer splits into 31 batches and the clash is in the first; with `=1` it
+// splits into 61.
+
+/// Several batches, below the default cap: the retry still runs and decides. The
+/// one input the retry is known to decide on its own, the #182 ECO+GENEPIO merge,
+/// has 6 batches, so a cap below 31 would also be a cap close to that.
+#[test]
+fn component_retry_runs_below_the_default_batch_cap() {
+    let _lock = ENV_MUTEX
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _cap = EnvGuard::set("RUSTDL_CONSISTENCY_COMPONENT_MAX_BATCHES", "");
+    let _f = EnvGuard::set("RUSTDL_CONSISTENCY_FALLBACK_MS", "0");
+    let _s = EnvGuard::set("RUSTDL_CONSISTENCY_COMPONENT_BATCH", "2");
+    let _b = EnvGuard::set("RUSTDL_CONSISTENCY_COMPONENT_BATCH_MS", "600000");
+    let _t = EnvGuard::set("RUSTDL_CONSISTENCY_COMPONENTS_MS", "1200000");
+    let (verdict, stats) =
+        owl_dl_reasoner::is_consistent_with_stats(&parse("reproducer.ofn")).expect("consistency");
+    assert!(!verdict, "31 batches are within the cap of 32");
+    assert!(!stats.incomplete, "a witnessed clash is a verdict");
+}
+
+/// The cap is inclusive: at exactly as many batches as the cap the retry runs,
+/// one fewer and the give-up stands. Over the cap at the default (61 batches) the
+/// retry is skipped too.
+#[test]
+fn component_retry_over_the_batch_cap_keeps_the_give_up() {
+    let _lock = ENV_MUTEX
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _f = EnvGuard::set("RUSTDL_CONSISTENCY_FALLBACK_MS", "0");
+    let _b = EnvGuard::set("RUSTDL_CONSISTENCY_COMPONENT_BATCH_MS", "600000");
+    let _t = EnvGuard::set("RUSTDL_CONSISTENCY_COMPONENTS_MS", "1200000");
+    let onto = parse("reproducer.ofn");
+    let run = |batch: &str, cap: &str| {
+        let _s = EnvGuard::set("RUSTDL_CONSISTENCY_COMPONENT_BATCH", batch);
+        let _cap = EnvGuard::set("RUSTDL_CONSISTENCY_COMPONENT_MAX_BATCHES", cap);
+        owl_dl_reasoner::is_consistent_with_stats(&onto).expect("consistency")
+    };
+    let (verdict, stats) = run("2", "31");
+    assert!(
+        !verdict && !stats.incomplete,
+        "31 batches at a cap of 31 run"
+    );
+    let (verdict, stats) = run("2", "30");
+    assert!(
+        verdict && stats.incomplete,
+        "31 batches over a cap of 30 skip"
+    );
+    let (verdict, stats) = run("1", "");
+    assert!(
+        verdict && stats.incomplete,
+        "61 batches over the default skip"
+    );
+}

@@ -1100,6 +1100,37 @@ fn unencoded_chain_strict_ms_default_is_pinned() {
     assert_eq!(with("soon"), 2_000, "unparsable falls back to the default");
 }
 
+/// `RUSTDL_CONSISTENCY_COMPONENT_MAX_BATCHES`, the most `ABox` batches the #182 component
+/// retry runs on. Unset is 32: the #182 ECO+GENEPIO merge (6 batches) keeps its answer, and
+/// the cap replaced a wall-clock gate that ran the retry on `ore_ont_5548` on some runs and
+/// not others. A number is honoured (`0` skips every retry), and garbage falls back.
+#[test]
+fn consistency_component_max_batches_default_is_pinned() {
+    let _lock = ENV_MUTEX
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let key = "RUSTDL_CONSISTENCY_COMPONENT_MAX_BATCHES";
+    let _restore = EnvGuard::unset(key);
+    assert_eq!(
+        owl_dl_reasoner::CONSISTENCY_COMPONENT_MAX_BATCHES_DEFAULT,
+        32
+    );
+    assert_eq!(
+        owl_dl_reasoner::consistency_component_max_batches(),
+        32,
+        "unset"
+    );
+    #[allow(unsafe_code)]
+    let with = |v: &str| {
+        // SAFETY: ENV_MUTEX is held; `_restore` puts the prior value back.
+        unsafe { std::env::set_var(key, v) };
+        owl_dl_reasoner::consistency_component_max_batches()
+    };
+    assert_eq!(with("0"), 0, "`0` skips every retry");
+    assert_eq!(with("100"), 100);
+    assert_eq!(with("many"), 32, "unparsable falls back to the default");
+}
+
 /// #699: `RUSTDL_MAX_NESTING`, the deepest class expression conversion accepts. Unset is
 /// 30,000: main's CLI (after #706, 8 MiB stack) answered up to 30,000 levels and overflowed at
 /// 32,000 on a mixed `¬∀¬`/`⊔`/`⊓` chain and at 34,000 on an `∃` chain, so a lower default

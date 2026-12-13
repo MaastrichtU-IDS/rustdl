@@ -11288,6 +11288,25 @@ pub(crate) fn consistency_components_enabled() -> bool {
     std::env::var_os("RUSTDL_CONSISTENCY_COMPONENTS").is_none_or(|v| v != "0")
 }
 
+/// `RUSTDL_CONSISTENCY_COMPONENT_MAX_BATCHES`: the #182 component retry is skipped
+/// when the `ABox` splits into more batches than this. Default
+/// [`CONSISTENCY_COMPONENT_MAX_BATCHES_DEFAULT`]; a number is honoured (`0` skips every
+/// retry), garbage falls back to the default.
+#[must_use]
+pub fn consistency_component_max_batches() -> usize {
+    std::env::var("RUSTDL_CONSISTENCY_COMPONENT_MAX_BATCHES")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(CONSISTENCY_COMPONENT_MAX_BATCHES_DEFAULT)
+}
+
+/// [`consistency_component_max_batches`]'s default. The one input the retry is known to
+/// decide, the #182 ECO+GENEPIO merge, has 6 batches (the clash is in the fourth). A
+/// 150-file ORE sample found no file with at most 32 batches that the old wall-clock
+/// gate skipped, and none of the 17 files above 32 that it ran reached the retry at the
+/// default budget.
+pub const CONSISTENCY_COMPONENT_MAX_BATCHES_DEFAULT: usize = 32;
+
 /// Most `ABox` axioms placed in one batch by [`abox_components_inconsistent`]. A
 /// component larger than this forms a batch on its own. Measured on the full
 /// #182 ECO+GENEPIO merge (the clash lives in a 42-axiom component): 256 puts
@@ -11389,8 +11408,11 @@ fn abox_component_batches(internal: &InternalOntology) -> Vec<Vec<usize>> {
 /// `RUSTDL_CONSISTENCY_FALLBACK_MS` value), the whole retry is capped at
 /// `RUSTDL_CONSISTENCY_COMPONENTS_MS` (default 60 s), and the batch size is
 /// `RUSTDL_CONSISTENCY_COMPONENT_BATCH` (default
-/// [`COMPONENT_BATCH_MAX_ABOX_AXIOMS`]). `prep_elapsed` is how long preparing the
-/// whole ontology took; a batch is not started with less budget than that left.
+/// [`COMPONENT_BATCH_MAX_ABOX_AXIOMS`]). The retry is skipped outright when there
+/// are more than [`consistency_component_max_batches`] batches. `prep_elapsed` is
+/// how long preparing the whole ontology took; a batch is not started with less
+/// budget than that left (this trims the tail only; it never decides whether the
+/// retry starts unless one preparation exceeds the whole budget).
 fn abox_components_inconsistent(
     internal: &InternalOntology,
     prep_elapsed: std::time::Duration,
@@ -11417,18 +11439,20 @@ fn abox_components_inconsistent(
         .map(|(i, _)| i)
         .collect();
     let n_batches = batches.len();
-    // Feasibility gate: every batch pays at least one `TBox` preparation, so if
-    // the batches cannot all be prepared inside the budget the retry would only
-    // sample the smallest few. On ORE that is the common case (thousands of
-    // singleton components, e.g. `ore_ont_10125` 11,688 batches) and the sample
-    // found nothing in 30 of 30 give-ups, at 60 s each; skip it outright.
-    let prep_all = prep_elapsed.saturating_mul(u32::try_from(n_batches).unwrap_or(u32::MAX));
-    if prep_all > std::time::Duration::from_millis(total_ms) {
+    // Feasibility gate: every batch pays at least one `TBox` preparation and may
+    // stall for its whole cap, so with many batches the retry only samples the
+    // smallest few. On ORE that is the common case (thousands of singleton
+    // components, e.g. `ore_ont_10125` 11,688 batches) and the sample found
+    // nothing in every census. The gate counts batches, a property of the input:
+    // it used to compare `prep_elapsed × batches` with the budget, a wall-clock
+    // product, so `ore_ont_5548` (89 batches × ~650 ms) ran the retry on some runs
+    // (80 CPU-s) and skipped it on others (21 CPU-s).
+    let max_batches = consistency_component_max_batches();
+    if n_batches > max_batches {
         if trace {
             eprintln!(
-                "consistency: component retry skipped — {n_batches} batches × {} ms prep \
-                 exceeds {total_ms} ms",
-                prep_elapsed.as_millis()
+                "consistency: component retry skipped — {n_batches} batches exceed \
+                 {max_batches} (RUSTDL_CONSISTENCY_COMPONENT_MAX_BATCHES)"
             );
         }
         return false;

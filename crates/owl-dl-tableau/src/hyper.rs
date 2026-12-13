@@ -1220,6 +1220,9 @@ pub struct HyperEngine<'c> {
     nominal_implying: Option<(std::collections::HashSet<ClassId>, bool)>,
     /// #564 `RUSTDL_WEDGE_MERGE_CHURN_GUARD`: see [`Self::merge_churn`].
     merge_churn_guard: bool,
+    /// #680 `RUSTDL_WEDGE_CHURN_COUNTS_PRUNES`, cached: the #564 churn predicate counts
+    /// nodes pruned by #675 merges into a nominal along with NN-guard refusals.
+    churn_counts_prunes: bool,
     /// #564: successful node merges over the engine's life (never restored; only
     /// differences within one `horn_fixpoint`, or one #376 re-fire loop, are read).
     merges_done: u64,
@@ -2414,6 +2417,7 @@ impl<'c> HyperEngine<'c> {
             nominal_gen_first: crate::wedge_nominal_gen_first_enabled(),
             nominal_implying: None,
             merge_churn_guard: crate::wedge_merge_churn_guard_enabled(),
+            churn_counts_prunes: crate::wedge_churn_counts_prunes_enabled(),
             merges_done: 0,
             refire_bound: crate::wedge_refire_bound_enabled(),
             refire_pass_cap: REFIRE_PASS_CAP,
@@ -2540,6 +2544,7 @@ impl<'c> HyperEngine<'c> {
             nominal_gen_first: crate::wedge_nominal_gen_first_enabled(),
             nominal_implying: None,
             merge_churn_guard: crate::wedge_merge_churn_guard_enabled(),
+            churn_counts_prunes: crate::wedge_churn_counts_prunes_enabled(),
             merges_done: 0,
             refire_bound: crate::wedge_refire_bound_enabled(),
             refire_pass_cap: REFIRE_PASS_CAP,
@@ -4376,11 +4381,7 @@ impl<'c> HyperEngine<'c> {
             self.seed_worklist_from_graph();
         }
         let mut steps = 0usize;
-        let churn_base = (
-            self.nodes.len(),
-            self.merges_done,
-            self.stats.nn_guard_refusals,
-        );
+        let churn_base = (self.nodes.len(), self.merges_done, self.churn_refusals());
         let mut next_check = if self.fixpoint_adaptive_stride {
             self.fixpoint_stride
         } else {
@@ -4552,11 +4553,7 @@ impl<'c> HyperEngine<'c> {
         // fresh churn baseline, so re-draining a churn would restart it every pass.
         // #620: for the same reason a churn spread over many short passes never
         // trips that guard, so the loop keeps its own baseline and pass count.
-        let refire_base = (
-            self.nodes.len(),
-            self.merges_done,
-            self.stats.nn_guard_refusals,
-        );
+        let refire_base = (self.nodes.len(), self.merges_done, self.churn_refusals());
         let mut passes = 0usize;
         while self.nn_guard && matches!(r, HyperResult::Sat) && !self.blocked_gen.is_empty() {
             passes += 1;
@@ -5654,6 +5651,7 @@ impl<'c> HyperEngine<'c> {
             nominal_gen_first: crate::wedge_nominal_gen_first_enabled(),
             nominal_implying: None,
             merge_churn_guard: crate::wedge_merge_churn_guard_enabled(),
+            churn_counts_prunes: crate::wedge_churn_counts_prunes_enabled(),
             merges_done: 0,
             refire_bound: crate::wedge_refire_bound_enabled(),
             refire_pass_cap: REFIRE_PASS_CAP,
@@ -8723,13 +8721,29 @@ impl<'c> HyperEngine<'c> {
         self.merge_churn_guard && self.churned_since(base)
     }
 
-    /// The #564 churn predicate since `base` (the node, merge and NN-guard-refusal
-    /// counts then), whatever the flag says. Meaningful only over a stretch with no
-    /// `restore`: one `horn_fixpoint`, or one #376 re-fire loop.
+    /// The refusal count the #564 churn predicate reads: NN-guard refusals, plus
+    /// (#680, `RUSTDL_WEDGE_CHURN_COUNTS_PRUNES`) the nodes pruned by a merge into a
+    /// nominal-carrying node (#675). Both are built nodes the churn throws away. With
+    /// the #675 nominal-parent guard on, a generate / merge into the nominal / prune
+    /// cycle prunes the nodes the NN guard used to refuse, so a predicate that read
+    /// only refusals never fired and the fixpoint ran to the deadline (#680's S2:
+    /// 35,573 nodes built, 35,573 merges, 11,858 pruned, 0 NN-guard refusals).
+    fn churn_refusals(&self) -> u64 {
+        let pruned = if self.churn_counts_prunes {
+            self.stats.pruned_subtrees
+        } else {
+            0
+        };
+        self.stats.nn_guard_refusals.saturating_add(pruned)
+    }
+
+    /// The #564 churn predicate since `base` (the node, merge and refusal counts then;
+    /// see [`Self::churn_refusals`]), whatever the flag says. Meaningful only over a
+    /// stretch with no `restore`: one `horn_fixpoint`, or one #376 re-fire loop.
     fn churned_since(&self, base: (usize, u64, u64)) -> bool {
         let built = self.nodes.len().saturating_sub(base.0) as u64;
         let merged = self.merges_done.saturating_sub(base.1);
-        let refused = self.stats.nn_guard_refusals.saturating_sub(base.2);
+        let refused = self.churn_refusals().saturating_sub(base.2);
         built >= MERGE_CHURN_FLOOR as u64
             && merged.saturating_mul(16) >= built.saturating_mul(15)
             && refused.saturating_mul(16) >= built

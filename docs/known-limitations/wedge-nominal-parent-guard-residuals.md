@@ -7,8 +7,8 @@ pair block under a nominal parent. It also changes two merge rules:
 
 Three residuals were found in review. None is a wrong answer: each is a stall or a cost, and each is
 signalled (`unknown`, `incomplete`, `consistency_undetermined`). `=0` restores main's behaviour on all
-three. S2 and N2′ each have a fixture and an `#[ignore]`d test that asserts main's behaviour, so the test
-starts passing when the residual is fixed. S1 has a fixture but no test (see below).
+three. S2 is fixed (#680) and N2′'s strip is fixed (#683); S1 remains. S1 has a fixture but no test
+(see below).
 
 ## S1: a new wedge stall (`unknown` where main says `consistent`)
 
@@ -22,24 +22,34 @@ starts passing when the residual is fixed. S1 has a fixture but no test (see bel
   - classify gives the same content and signals on both arms.
 - **Oracle:** Konclude says consistent; HermiT did not finish in 300 s.
 - **Rate:** 1 TBox in 800 fresh `q`/`k` fuzz seeds; 0 in 3,100 + 1,400 earlier seeds.
-- **Cause:** not attributed. A review build showed hundreds of thousands of pruned-survivor swaps on a
-  graph of 79 nodes, which suggests a merge loop through a pruned node rather than a large search.
-  That reading is unverified.
+- **Moved (main 4c1fb409):** `consistent` now answers `consistent` (exit 0): the wedge still
+  stalls at the deadline (10 CPU-s, against 0.25 with the guard off), and the bounded fall-through
+  decides. classify still sets `consistency_undetermined`.
+- **Cause (measured, #680):** not a churn and not the #376 re-fire loop (114 passes in 10 s).
+  Over 334 fixpoints and about 137 search frames the live graph grows by about 20–60 nodes per
+  round, to about 8,000, while about 77,000 pair blocks under a nominal parent are refused. There
+  are no prunes and no NN-guard refusals. Fixpoints that build nothing still re-scan the whole
+  graph, so the cost is quadratic until the deadline. A fix needs a refusal-plus-growth bound that
+  holds under a deadline. On a 90-file ORE nominal sample, decides that end `Sat` reach up to
+  156,072 refusals (`ore_ont_13954`, 446 nodes) and up to 116,327 nodes (`ore_ont_9654`, 0
+  refusals), so neither count alone separates S1.
 
-## S2: a prune-and-regenerate cycle that runs to the deadline
+## S2: a prune-and-regenerate cycle that ran to the deadline (fixed by #680)
 
 - **Fixture:** `crates/owl-dl-reasoner/tests/fixtures/issue675/S2_prune_regenerate_cycle_min.ofn`
   (7 axioms; HermiT: consistent).
-- **Test:** `wedge_nominal_parent_guard::s2_prune_regenerate_cycle_ends`.
-- **Behaviour:**
-  - main: the wedge stalls at once, and classify has both signals clear (0.08 CPU-s);
-  - guard on: the wedge runs to the deadline, an `∃` generation, a merge into the nominal and a prune
-    repeating (about 20,000 nodes, 7,000 pruned). Classify then sets `incomplete` and
-    `consistency_undetermined` (12 CPU-s). The verdict is unchanged.
-- **Cause (unverified):** main leaves through the #564 merge-churn guard, which the prune no longer
-  satisfies. A fix would let that guard count prunes.
+- **Tests:** `wedge_nominal_parent_guard::s2_prune_regenerate_cycle_ends` (no longer ignored) and
+  its control `s2_cycle_runs_to_the_deadline_when_prunes_do_not_count`.
+- **Cause (measured, #680):** one Horn fixpoint built 35,573 nodes, made 35,573 merges and pruned
+  11,858, with 0 NN-guard refusals. With the guard off the same cycle shows up as NN-guard
+  refusals, and the #564 merge-churn guard stops it at once. With the guard on, the prune
+  replaced the refusal, so the predicate's `refused × 16 ≥ built` never held.
+- **Fix:** the #564 predicate counts pruned nodes as refusals (`RUSTDL_WEDGE_CHURN_COUNTS_PRUNES`,
+  default on, `=0` reverts). The fixpoint stops with `Stalled` at once, as with the guard off.
+  `consistent` drops from 10.0 to 0.03 CPU-s, and classify from 12.0 to 0.13 CPU-s with
+  `consistency_undetermined` false. The verdict is unchanged. The stop only ever returns `Stalled`.
 
-## N2′: the link strip is a full scan per pruning merge
+## N2′: the link strip was a full scan per pruning merge (strip fixed by #683)
 
 - **Test:** `owl_dl_reasoner` unit test `a_pruning_chain_does_not_scan_every_node_per_merge` (a
   200-individual chain where every witness merge prunes a child). It asserts at most one full scan.
@@ -57,3 +67,7 @@ starts passing when the residual is fixed. S1 has a fixture but no test (see bel
 - A plain chain (merges that prune nothing) matches main up to 32,000 individuals.
 - **Fix:** strip from the pruned nodes' own `edges`/`preds` (their live neighbours), not from a scan
   of every node.
+- **Since #683** (main 4c1fb409, `consistent`, user+sys CPU-s): the strip visits only the pruned
+  nodes' neighbours, and 16,000 answers `consistent` (wedge `Sat`). The guard still costs 2.3–3.6×
+  main on this chain (2,000: 0.34 vs 0.15; 8,000: 4.0–4.7 vs 1.3; 16,000: 10.4–13.0 vs 2.6–4.6),
+  and both arms grow superlinearly. No natural input shows it.

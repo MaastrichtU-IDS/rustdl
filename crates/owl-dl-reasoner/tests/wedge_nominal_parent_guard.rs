@@ -504,27 +504,50 @@ fn n1b_a_witness_merged_into_a_pruned_node() {
 //
 // Recorded from the #676 review rounds; see
 // `docs/known-limitations/wedge-nominal-parent-guard-residuals.md`. Each asserts main's
-// behaviour and is ignored until the residual is fixed.
+// behaviour (S2 is fixed by #680; N2′'s strip by #683).
 
 // S1 (fuzz seed k900183, `fixtures/issue675/S1_k900183_new_stall_unknown.ofn`) has no
 // test: it reproduces only on a release build's `rustdl consistent` (`unknown`). A debug
 // build, and the library's consistency calls, reach the tableau fall-through and answer
 // `true` on both arms, so no test here can tell the arms apart.
 
-/// S2: an `∃` generation, a merge into the nominal and a prune repeat until the
-/// deadline, so classify sets `consistency_undetermined` and times out pairs. Main
-/// leaves the file at once with both signals clear (HermiT: consistent).
+/// S2: an `∃` generation, a merge into the nominal and a prune repeated until the
+/// deadline, so classify set `consistency_undetermined` and timed out pairs (HermiT:
+/// consistent). #680: the #564 merge-churn predicate now counts the pruned nodes
+/// (`RUSTDL_WEDGE_CHURN_COUNTS_PRUNES`), so the fixpoint stops with `Stalled` at once,
+/// as it does with the guard off, and classify is decided with both signals clear.
 #[test]
-#[ignore = "#676 residual S2: a prune-and-regenerate cycle runs to the deadline"]
 fn s2_prune_regenerate_cycle_ends() {
     let src = include_str!("fixtures/issue675/S2_prune_regenerate_cycle_min.ofn");
     let _lock = ENV_MUTEX
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _p = SetEnvGuard::set("RUSTDL_WEDGE_CHURN_COUNTS_PRUNES", None);
     let stats = owl_dl_reasoner::classify(&parse(src)).unwrap().stats();
     assert!(
         !stats.consistency_undetermined && stats.timed_out_pairs == 0,
         "S2: classify is decided and nothing is cut: {stats:?}"
+    );
+    let (consistent, stats) = owl_dl_reasoner::is_consistent_with_stats(&parse(src)).unwrap();
+    assert!(consistent, "S2: HermiT says consistent");
+    assert!(!stats.incomplete, "S2: consistent is decided: {stats:?}");
+}
+
+/// #680 control: with `RUSTDL_WEDGE_CHURN_COUNTS_PRUNES=0` the cycle runs to the wedge's
+/// deadline again (shortened here to 500 ms), so the flag is what ends it. The
+/// answer is the same either way: the stop only ever returns `Stalled`.
+#[test]
+fn s2_cycle_runs_to_the_deadline_when_prunes_do_not_count() {
+    let src = include_str!("fixtures/issue675/S2_prune_regenerate_cycle_min.ofn");
+    let _lock = ENV_MUTEX
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _p = SetEnvGuard::set("RUSTDL_WEDGE_CHURN_COUNTS_PRUNES", Some("0"));
+    let _f = SetEnvGuard::set("RUSTDL_CONSISTENCY_FALLBACK_MS", Some("500"));
+    let stats = owl_dl_reasoner::classify(&parse(src)).unwrap().stats();
+    assert!(
+        stats.consistency_undetermined,
+        "S2 with prunes not counted: the cycle reaches the deadline: {stats:?}"
     );
 }
 

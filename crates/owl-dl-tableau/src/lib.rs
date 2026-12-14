@@ -8834,6 +8834,19 @@ pub fn wedge_merge_churn_guard_enabled() -> bool {
     std::env::var_os("RUSTDL_WEDGE_MERGE_CHURN_GUARD").is_none_or(|v| v != "0")
 }
 
+/// #680 `RUSTDL_WEDGE_CHURN_COUNTS_PRUNES` (default ON, `=0` reverts): the #564
+/// merge-churn predicate counts the nodes a #675 merge into a nominal prunes, as well as
+/// NN-guard refusals, once the stretch has built 16 times the nodes it started with. With
+/// the #675 nominal-parent guard on, a generate / merge into the nominal / prune cycle
+/// prunes the nodes the NN guard used to refuse, so the predicate never fired and the
+/// fixpoint ran to the deadline. The growth condition keeps a finite `ABox` whose
+/// individuals each prune a few nodes from reading as churn. The stop returns `Stalled`,
+/// never `Sat` or `Unsat`. With the #675 guard off nothing is pruned and nothing changes.
+#[must_use]
+pub fn wedge_churn_counts_prunes_enabled() -> bool {
+    std::env::var_os("RUSTDL_WEDGE_CHURN_COUNTS_PRUNES").is_none_or(|v| v != "0")
+}
+
 /// #620 `RUSTDL_WEDGE_REFIRE_BOUND` (default ON, `=0` reverts): in a wedge decide
 /// with no deadline, the #376 re-fire loop stops with `Stalled` when it churns as
 /// the #564 guard means across its passes (counted as merge churn), or after 1,024

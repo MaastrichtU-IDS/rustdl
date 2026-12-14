@@ -387,6 +387,13 @@ fn expected() -> Vec<FlagRow> {
             owl_dl_tableau::wedge_merge_churn_guard_enabled,
             true,
         ),
+        // #680: the #564 churn predicate also counts nodes pruned by a #675 merge into a
+        // nominal, so a generate / merge / prune cycle stops with `Stalled`. `=0` reverts.
+        (
+            "RUSTDL_WEDGE_CHURN_COUNTS_PRUNES",
+            owl_dl_tableau::wedge_churn_counts_prunes_enabled,
+            true,
+        ),
         // #570: deferred generators whose target is a nominal fire first. `=0` reverts.
         (
             "RUSTDL_WEDGE_NOMINAL_GEN_FIRST",

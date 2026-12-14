@@ -588,15 +588,15 @@ fn the_per_query_scope_retries_a_state_cap_fallback_minimised() {
     };
     assert!(!per_query_scope_active(), "the guard restores");
     assert_eq!(retried.fallback(), None);
+    // `minimised` drives the ` retry=minimised` the `RUSTDL_NONSIMPLE_REPORT` site prints
+    // (pinned in `tableau_parent_eq_cli.rs`); the `NonSimpleReport` line itself is unchanged.
     assert!(retried.minimised);
     assert!(
-        retried
-            .report()
-            .to_string()
-            .ends_with(" encodable=yes retry=minimised"),
+        retried.report().to_string().ends_with(" encodable=yes"),
         "{}",
         retried.report()
     );
+    assert!(!capped.minimised);
     assert!(
         capped
             .report()
@@ -616,7 +616,6 @@ fn the_per_query_scope_retries_a_state_cap_fallback_minimised() {
     let _scope = per_query_scope();
     let fits = RBoxAnalysis::build_with_caps(&o, 64, 4096);
     assert!(!fits.minimised);
-    assert!(!fits.report().to_string().contains("retry="));
     assert_eq!(fits.automata, plain.automata);
 }
 

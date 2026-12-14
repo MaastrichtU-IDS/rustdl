@@ -773,8 +773,22 @@ fn a_per_query_state_cap_retry_answers_the_late1_class() {
         assert_eq!(v["satisfiable"], false, "{f}: {v}");
         assert_eq!(v["unencoded_chain_block_sats"], 0, "{f}: {v}");
         assert!(!err.contains(NOTE), "{f}: {err}");
-        let (code, out, err) = run_bounded(&["sat", &fixture(f), "http://ex/#Q"], &[], 60);
+        let report = [("RUSTDL_NONSIMPLE_REPORT", "1")];
+        let (code, out, err) = run_bounded(&["sat", &fixture(f), "http://ex/#Q"], &report, 60);
         assert_eq!((code, out.trim()), (Some(0), "unsat"), "{f} sat: {err}");
+        assert!(
+            err.lines().any(|l| l.starts_with("nonsimple: ")
+                && l.ends_with(" state_cap=false encodable=yes retry=minimised")),
+            "{f}: the report line names the retry: {err}"
+        );
+        // Outside the scope (`nonsimple-report`) the line is main's: a cap, no retry.
+        let (code, out, err) = run_bounded(&["nonsimple-report", &fixture(f)], &report, 60);
+        assert_eq!(code, Some(0), "{f} nonsimple-report: {err}");
+        assert!(out.contains("encodable=state_cap"), "{f}: {out}");
+        assert!(
+            !out.contains("retry=") && !err.contains("retry="),
+            "{f}: {out}{err}"
+        );
         let (v, err) = sat_expr_json(f, "http://ex/#Q", &[OFF], 60);
         assert_eq!(v["satisfiable"], true, "{f}, encoding off: {v}");
         assert!(

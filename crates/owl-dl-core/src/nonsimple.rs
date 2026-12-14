@@ -703,6 +703,11 @@ pub fn per_query_scope_active() -> bool {
 
 /// The analysis of one ontology's `RBox`.
 #[derive(Clone, Debug)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent facts about one analysis (aux chain, regular, state cap, the #674 \
+              retry), each read on its own"
+)]
 pub struct RBoxAnalysis {
     /// The role components.
     pub components: RoleComponents,
@@ -979,7 +984,7 @@ impl RBoxAnalysis {
         let nc = self.components.len();
         let mut memo: Vec<Option<ENfa>> = vec![None; nc];
         let hard = role_cap.saturating_mul(16).max(1024);
-        for c in 0..nc {
+        for (c, &is_read) in read.iter().enumerate() {
             if !self.non_simple[c] {
                 continue;
             }
@@ -989,7 +994,7 @@ impl RBoxAnalysis {
                 self.state_cap = true;
                 return;
             };
-            if !read[c] {
+            if !is_read {
                 self.automata.insert(id(c), e.eliminate());
                 continue;
             }
@@ -1215,6 +1220,10 @@ impl RBoxAnalysis {
 
 /// The report-only summary (`RUSTDL_NONSIMPLE_REPORT=1`, `rustdl nonsimple-report`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "a flat record of independent report fields, printed one by one"
+)]
 pub struct NonSimpleReport {
     /// Role components over named roles, one per inverse pair.
     pub components: usize,

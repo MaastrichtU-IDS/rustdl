@@ -825,8 +825,8 @@ fn every_surface_reports_the_unencoded_chain_block_count() {
 /// off). `cap_lp9_12` puts it behind 12 disjunction levels so the strict run gives up, and
 /// main's analysis falls back on the state cap (2,100 unused transitive roles). `HermiT`: `Q`
 /// unsat. Unencoded rustdl reads it `sat`, counted and noted: the hole is still there with
-/// the encoding off, and if that starts reading unsat it is closed. #674: the per-query retry
-/// counts only read roles, so `sat-expr` encodes it and reads `Q` unsat, uncounted (~15 s).
+/// the encoding off, and if that starts reading unsat it is closed. At the defaults the
+/// per-query retry (#674) encodes it: `the_per_query_retry_answers_the_guard_miss`.
 #[test]
 fn a_guard_miss_in_the_rerun_is_counted() {
     let (v, err) = sat_expr_json("cap_lp9_12", "http://ex/#Q", &[OFF], 120);
@@ -836,6 +836,16 @@ fn a_guard_miss_in_the_rerun_is_counted() {
         "{v}"
     );
     assert!(err.contains(NOTE), "{err}");
+}
+
+/// #674: the per-query retry counts only read roles, so `sat-expr` encodes `cap_lp9_12` (the
+/// guard miss above) and reads `Q` unsat, uncounted. The encoded search takes ~15 CPU-s in a
+/// release build and more than 120 s in CI's debug build, so this runs by hand
+/// (`cargo test --release -p owl-dl-cli --test tableau_parent_eq_cli -- --ignored`).
+/// `a_per_query_state_cap_retry_answers_the_late1_class` pins the retry in CI.
+#[test]
+#[ignore = "~15 CPU-s release, >120 s debug: the encoded search on cap_lp9_12 (#674)"]
+fn the_per_query_retry_answers_the_guard_miss() {
     let (v, err) = sat_expr_json("cap_lp9_12", "http://ex/#Q", &[], 120);
     assert_eq!(v["satisfiable"], false, "the per-query retry: {v}");
     assert_eq!(v["unencoded_chain_block_sats"], 0, "{v}");

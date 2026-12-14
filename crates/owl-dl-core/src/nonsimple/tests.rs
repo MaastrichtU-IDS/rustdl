@@ -5,6 +5,7 @@
 #![allow(clippy::cast_possible_truncation, clippy::many_single_char_names)]
 
 use std::collections::HashSet;
+use std::fmt::Write as _;
 
 use proptest::prelude::*;
 
@@ -562,10 +563,12 @@ proptest! {
 fn the_per_query_scope_retries_a_state_cap_fallback_minimised() {
     let mut body = String::new();
     for i in 0..40 {
-        body += &format!(
+        write!(
+            body,
             "TransitiveObjectProperty(:h{i}) SubObjectPropertyOf(:h{i} :h{}) ",
             i + 1
-        );
+        )
+        .expect("writing to a String");
     }
     body += "SubClassOf(:A ObjectAllValuesFrom(:h40 :B))";
     let (o, plain) = analyse(&body);
@@ -623,7 +626,7 @@ fn the_per_query_retry_counts_only_read_roles() {
     let mut body =
         String::from("TransitiveObjectProperty(:t) SubClassOf(:A ObjectAllValuesFrom(:t :B)) ");
     for i in 0..40 {
-        body += &format!("TransitiveObjectProperty(:u{i}) ");
+        write!(body, "TransitiveObjectProperty(:u{i}) ").expect("writing to a String");
     }
     let (o, _) = analyse(&body);
     assert_eq!(

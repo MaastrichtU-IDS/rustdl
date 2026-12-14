@@ -210,6 +210,25 @@ impl<'a> Encoded<'a> {
         drop_chain_axioms(&mut self.ontology.to_mut().axioms)
     }
 
+    /// Whether the encoding applied with the per-query retry's minimised automata (#674).
+    #[must_use]
+    pub fn minimised(&self) -> bool {
+        self.marker == Marker::Applied && self.analysis.as_ref().is_some_and(|a| a.minimised)
+    }
+
+    /// Whether `ax` is `⊤ ⊑ X` with `X` a state class: one of the encoding's universal states,
+    /// put where a range or a `∃R.⊤` domain cannot go on letters (#674).
+    #[must_use]
+    pub fn is_universal_state_axiom(&self, ax: &Axiom) -> bool {
+        let Axiom::SubClassOf { sub, sup } = ax else {
+            return false;
+        };
+        let pool = &self.ontology.concepts;
+        *pool.get(*sub) == ConceptExpr::Top
+            && matches!(pool.get(*sup), ConceptExpr::Atomic(c)
+                if matches!(self.fresh(*c), Some(Fresh::State { .. })))
+    }
+
     /// Whether `r` is non-simple (always false without an analysis).
     #[must_use]
     pub fn is_non_simple(&self, r: Role) -> bool {

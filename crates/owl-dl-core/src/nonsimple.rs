@@ -42,7 +42,7 @@
 //!    [`Fallback::OutOfProfile`] (OWL 2 DL's global restrictions; the encoding has no rule for
 //!    them).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 
 use crate::ir::{ConceptExpr, ConceptId, Role, RoleId};
@@ -283,6 +283,206 @@ impl Nfa {
     }
 }
 
+impl Nfa {
+    /// The minimal trimmed DFA over the same transition letters (#674): the subset construction
+    /// from `initial`, Moore refinement, then states neither reachable nor co-reachable dropped.
+    /// It accepts exactly the words `self` accepts (letters are compared as letters; the
+    /// role-hierarchy reading happens at match time, after this). `None` when the subset
+    /// construction passes `cap` states; the caller keeps `self` then.
+    fn minimised(&self, cap: usize) -> Option<Self> {
+        let n = self.num_states as usize;
+        let mut out: Vec<Vec<(Comp, u32)>> = vec![Vec::new(); n];
+        for &(p, a, q) in &self.transitions {
+            out[p as usize].push((a, q));
+        }
+        // Subset construction. Subsets are sorted, so equal subsets compare equal.
+        let mut ids: HashMap<Vec<u32>, u32> = HashMap::new();
+        let mut sets: Vec<Vec<u32>> = vec![vec![self.initial]];
+        ids.insert(sets[0].clone(), 0);
+        let mut delta: Vec<BTreeMap<Comp, u32>> = vec![BTreeMap::new()];
+        let mut i = 0;
+        while i < sets.len() {
+            let mut by: BTreeMap<Comp, Vec<u32>> = BTreeMap::new();
+            for &p in &sets[i] {
+                for &(a, q) in &out[p as usize] {
+                    by.entry(a).or_default().push(q);
+                }
+            }
+            for (a, mut t) in by {
+                t.sort_unstable();
+                t.dedup();
+                let j = if let Some(&j) = ids.get(&t) {
+                    j
+                } else {
+                    if sets.len() >= cap {
+                        return None;
+                    }
+                    let j = id(sets.len());
+                    ids.insert(t.clone(), j);
+                    sets.push(t);
+                    delta.push(BTreeMap::new());
+                    j
+                };
+                delta[i].insert(a, j);
+            }
+            i += 1;
+        }
+        let d = sets.len();
+        let fin: Vec<bool> = sets
+            .iter()
+            .map(|st| st.iter().any(|&q| self.finals[q as usize]))
+            .collect();
+        // Moore refinement on the partial DFA (a missing letter goes to an implicit dead
+        // state, which every class agrees on). Refinement only splits classes, so it ends
+        // when the class count stops growing.
+        let mut class: Vec<u32> = fin.iter().map(|&f| u32::from(f)).collect();
+        let mut count = class.iter().copied().collect::<HashSet<u32>>().len();
+        loop {
+            let mut sig: HashMap<(u32, Vec<(Comp, u32)>), u32> = HashMap::new();
+            let mut next = vec![0u32; d];
+            for st in 0..d {
+                let key = (
+                    class[st],
+                    delta[st]
+                        .iter()
+                        .map(|(&a, &t)| (a, class[t as usize]))
+                        .collect::<Vec<_>>(),
+                );
+                let k = id(sig.len());
+                next[st] = *sig.entry(key).or_insert(k);
+            }
+            class = next;
+            if sig.len() == count {
+                break;
+            }
+            count = sig.len();
+        }
+        let m = count;
+        let mut mfin = vec![false; m];
+        let mut mtr: Vec<(u32, Comp, u32)> = Vec::new();
+        for st in 0..d {
+            mfin[class[st] as usize] |= fin[st];
+            for (&a, &t) in &delta[st] {
+                mtr.push((class[st], a, class[t as usize]));
+            }
+        }
+        mtr.sort_unstable();
+        mtr.dedup();
+        Some(trim(class[0], &mfin, mtr))
+    }
+}
+
+/// The automaton on states `0..finals.len()` with these transitions, cut down to the states
+/// reachable from `initial` and co-reachable to a final state (`initial` always kept), and
+/// renumbered in index order.
+fn trim(initial: u32, finals: &[bool], transitions: Vec<(u32, Comp, u32)>) -> Nfa {
+    let n = finals.len();
+    let mut out = vec![Vec::new(); n];
+    let mut inn = vec![Vec::new(); n];
+    for &(a, _, b) in &transitions {
+        out[a as usize].push(b as usize);
+        inn[b as usize].push(a as usize);
+    }
+    let mut fwd = vec![false; n];
+    fwd[initial as usize] = true;
+    let mut stack = vec![initial as usize];
+    while let Some(v) = stack.pop() {
+        for &w in &out[v] {
+            if !fwd[w] {
+                fwd[w] = true;
+                stack.push(w);
+            }
+        }
+    }
+    let mut bwd = finals.to_vec();
+    let mut stack: Vec<usize> = (0..n).filter(|&st| finals[st]).collect();
+    while let Some(v) = stack.pop() {
+        for &w in &inn[v] {
+            if !bwd[w] {
+                bwd[w] = true;
+                stack.push(w);
+            }
+        }
+    }
+    let keep = |st: usize| st == initial as usize || (fwd[st] && bwd[st]);
+    let mut map = vec![u32::MAX; n];
+    let mut k = 0u32;
+    for (st, slot) in map.iter_mut().enumerate() {
+        if keep(st) {
+            *slot = k;
+            k += 1;
+        }
+    }
+    let mut kept: Vec<(u32, Comp, u32)> = transitions
+        .into_iter()
+        .filter(|&(a, _, b)| keep(a as usize) && keep(b as usize))
+        .map(|(a, l, b)| (map[a as usize], l, map[b as usize]))
+        .collect();
+    kept.sort_unstable();
+    Nfa {
+        num_states: k,
+        initial: map[initial as usize],
+        finals: (0..n).filter(|&st| keep(st)).map(|st| finals[st]).collect(),
+        transitions: kept,
+    }
+}
+
+/// Whether `a` and `b` accept the same words over their transition letters (letters compared
+/// as letters): a subset construction on the pair. Test-only (#674).
+#[cfg(test)]
+pub(crate) fn same_language(a: &Nfa, b: &Nfa) -> bool {
+    fn index(x: &Nfa) -> HashMap<(u32, Comp), Vec<u32>> {
+        let mut m: HashMap<(u32, Comp), Vec<u32>> = HashMap::new();
+        for &(p, l, q) in &x.transitions {
+            m.entry((p, l)).or_default().push(q);
+        }
+        m
+    }
+    fn step(m: &HashMap<(u32, Comp), Vec<u32>>, set: &[u32], l: Comp) -> Vec<u32> {
+        let mut v: Vec<u32> = set
+            .iter()
+            .filter_map(|&p| m.get(&(p, l)))
+            .flatten()
+            .copied()
+            .collect();
+        v.sort_unstable();
+        v.dedup();
+        v
+    }
+    let (ia, ib) = (index(a), index(b));
+    let mut letters: Vec<Comp> = a
+        .transitions
+        .iter()
+        .chain(&b.transitions)
+        .map(|t| t.1)
+        .collect();
+    letters.sort_unstable();
+    letters.dedup();
+    let mut seen = HashSet::new();
+    let mut stack = vec![(vec![a.initial], vec![b.initial])];
+    while let Some((x, y)) = stack.pop() {
+        if !seen.insert((x.clone(), y.clone())) {
+            continue;
+        }
+        let fx = x.iter().any(|&q| a.finals[q as usize]);
+        let fy = y.iter().any(|&q| b.finals[q as usize]);
+        if fx != fy {
+            return false;
+        }
+        for &l in &letters {
+            let (nx, ny) = (step(&ia, &x, l), step(&ib, &y, l));
+            // Both automata are trimmed, so a non-empty set can still reach a final state.
+            if nx.is_empty() != ny.is_empty() {
+                return false;
+            }
+            if !nx.is_empty() {
+                stack.push((nx, ny));
+            }
+        }
+    }
+    true
+}
+
 /// A two-terminal automaton with `ε` edges, the form copies are embedded in.
 #[derive(Clone, Debug)]
 struct ENfa {
@@ -294,6 +494,32 @@ struct ENfa {
 }
 
 impl ENfa {
+    /// `a` as a two-terminal automaton: a fresh final terminal reached by `ε` from each final
+    /// state, so it can be embedded like any other copy.
+    fn from_nfa(a: &Nfa) -> Self {
+        let f = a.num_states;
+        Self {
+            n: f + 1,
+            i: a.initial,
+            f,
+            eps: (0..a.num_states)
+                .filter(|&q| a.finals[q as usize])
+                .map(|q| (q, f))
+                .collect(),
+            trans: a.transitions.clone(),
+        }
+    }
+
+    /// The same language, as the ε-free automaton or its minimal DFA, whichever has fewer
+    /// states, still two-terminal (#674). Without this every copy embedded in a larger
+    /// automaton keeps its own copies unminimised: `ro`'s largest role reaches 13,817 states,
+    /// 73 this way.
+    fn minimise(&self, cap: usize) -> Self {
+        let a = self.eliminate();
+        let best = a.minimised(cap).filter(|m| m.num_states < a.num_states);
+        Self::from_nfa(best.as_ref().unwrap_or(&a))
+    }
+
     fn fresh(&mut self) -> u32 {
         self.n += 1;
         self.n - 1
@@ -412,6 +638,69 @@ impl ENfa {
     }
 }
 
+/// #674: the components the encoding can read: a role in any pooled concept, a domain, a range
+/// or an assertion, each with its inverse (`B_{R⁻}` serves `∃R`'s back run). A component that
+/// occurs only in the `RBox` is never rewritten; its copies inside a reader count in the
+/// reader's own states.
+fn read_components(o: &InternalOntology, components: &RoleComponents, inv: &[Comp]) -> Vec<bool> {
+    let nc = components.len();
+    let mut read = vec![false; nc];
+    let mut mark = |r: Role| {
+        let c = components.of(r);
+        read[c as usize] = true;
+        read[inv[c as usize] as usize] = true;
+    };
+    for e in o.concepts.iter_exprs() {
+        match e {
+            ConceptExpr::Some(r, _)
+            | ConceptExpr::All(r, _)
+            | ConceptExpr::Min(_, r, _)
+            | ConceptExpr::Max(_, r, _)
+            | ConceptExpr::SelfRestriction(r) => mark(*r),
+            _ => {}
+        }
+    }
+    for ax in &o.axioms {
+        match ax {
+            Axiom::ObjectPropertyDomain { role, .. }
+            | Axiom::ObjectPropertyRange { role, .. }
+            | Axiom::ObjectPropertyAssertion { role, .. }
+            | Axiom::NegativeObjectPropertyAssertion { role, .. } => mark(*role),
+            _ => {}
+        }
+    }
+    read
+}
+
+thread_local! {
+    static PER_QUERY_SCOPE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// While the returned guard lives, on this thread, an analysis that falls back on `state_cap`
+/// is retried with minimised automata and only read roles counted (#674). The CLI's per-query
+/// commands (`sat`, `subclass`, `explain`, `sat-expr`, `subclass-expr`) hold it around their
+/// one query; `classify`, `realize` and library callers do not, so their encoding is unchanged.
+#[must_use = "the scope lasts only while the guard is alive"]
+pub fn per_query_scope() -> PerQueryScope {
+    PerQueryScope(PER_QUERY_SCOPE.with(|s| s.replace(true)))
+}
+
+/// The guard of [`per_query_scope`]; dropping it restores the previous state.
+#[derive(Debug)]
+pub struct PerQueryScope(bool);
+
+impl Drop for PerQueryScope {
+    fn drop(&mut self) {
+        PER_QUERY_SCOPE.with(|s| s.set(self.0));
+    }
+}
+
+/// Whether [`per_query_scope`] is held on this thread.
+#[must_use]
+pub fn per_query_scope_active() -> bool {
+    PER_QUERY_SCOPE.with(std::cell::Cell::get)
+}
+
 /// The analysis of one ontology's `RBox`.
 #[derive(Clone, Debug)]
 pub struct RBoxAnalysis {
@@ -442,6 +731,9 @@ pub struct RBoxAnalysis {
     pub max_states: usize,
     /// Whether a state cap was hit.
     pub state_cap: bool,
+    /// Whether the automata are the per-query retry's minimised ones (#674,
+    /// [`per_query_scope`]).
+    pub minimised: bool,
     /// Named roles in a non-simple component (auxiliary roles excluded).
     pub non_simple_roles: usize,
     /// Components over the named, non-auxiliary roles, one per inverse pair.
@@ -624,11 +916,19 @@ impl RBoxAnalysis {
             total_states: 0,
             max_states: 0,
             state_cap: false,
+            minimised: false,
             non_simple_roles,
             role_components: pairs_all.len(),
         };
         if regular {
             out.build_automata(&inv, role_cap, total_cap);
+            // #674: a per-query surface retries a `state_cap` fallback with minimised automata,
+            // counting only the components the encoding reads. Everything else, and every
+            // surface outside the scope, keeps the analysis above unchanged.
+            if out.state_cap && role_cap > 0 && total_cap > 0 && per_query_scope_active() {
+                let read = read_components(o, &out.components, &inv);
+                out.build_minimised(&inv, &read, role_cap, total_cap);
+            }
         }
         out
     }
@@ -642,7 +942,7 @@ impl RBoxAnalysis {
             if !self.non_simple[c] {
                 continue;
             }
-            let Some(e) = self.enfa(id(c), inv, &mut memo, &mut Vec::new(), hard) else {
+            let Some(e) = self.enfa(id(c), inv, &mut memo, &mut Vec::new(), hard, false) else {
                 self.state_cap = true;
                 return;
             };
@@ -664,6 +964,74 @@ impl RBoxAnalysis {
         }
     }
 
+    /// #674, the per-query retry of a `state_cap` fallback: every component's automaton is
+    /// minimised as it is built, before anything copies it, so nothing is built unminimised
+    /// past `hard`. Only components in `read` count toward the caps; an unread one (never
+    /// rewritten, e.g. `cap_lp3`'s 2,100 unused transitive roles) still needs an automaton under
+    /// the ε bound, but adds nothing to the counts. Any automaton with the same language encodes correctly, since
+    /// letters are read through the hierarchy at match time.
+    fn build_minimised(&mut self, inv: &[Comp], read: &[bool], role_cap: usize, total_cap: usize) {
+        self.automata.clear();
+        self.total_states = 0;
+        self.max_states = 0;
+        self.state_cap = false;
+        self.minimised = true;
+        let nc = self.components.len();
+        let mut memo: Vec<Option<ENfa>> = vec![None; nc];
+        let hard = role_cap.saturating_mul(16).max(1024);
+        for c in 0..nc {
+            if !self.non_simple[c] {
+                continue;
+            }
+            // Every non-simple component still gets an automaton (the encoder's contract), so
+            // one that cannot be built under `hard` fails the analysis, read or not.
+            let Some(e) = self.enfa(id(c), inv, &mut memo, &mut Vec::new(), hard, true) else {
+                self.state_cap = true;
+                return;
+            };
+            if !read[c] {
+                self.automata.insert(id(c), e.eliminate());
+                continue;
+            }
+            let nfa = e.eliminate();
+            let states = nfa.num_states as usize;
+            if states > role_cap {
+                self.state_cap = true;
+                return;
+            }
+            self.max_states = self.max_states.max(states);
+            self.total_states += states;
+            if self.total_states > total_cap {
+                self.state_cap = true;
+                return;
+            }
+            self.automata.insert(id(c), nfa);
+        }
+    }
+
+    /// For tests (#674): each non-simple component's automaton built plainly and built
+    /// minimised, both ε-eliminated, under a bound large enough for either.
+    #[cfg(test)]
+    pub(crate) fn plain_and_minimised(&self) -> Vec<(Comp, Nfa, Nfa)> {
+        let nc = self.components.len();
+        let inv: Vec<Comp> = (0..nc).map(|c| self.components.inverse(id(c))).collect();
+        let mut plain: Vec<Option<ENfa>> = vec![None; nc];
+        let mut min: Vec<Option<ENfa>> = vec![None; nc];
+        let hard = 1 << 22;
+        (0..nc)
+            .filter(|&c| self.non_simple[c])
+            .map(|c| {
+                let p = self.enfa(id(c), &inv, &mut plain, &mut Vec::new(), hard, false);
+                let m = self.enfa(id(c), &inv, &mut min, &mut Vec::new(), hard, true);
+                (
+                    id(c),
+                    p.expect("fits").eliminate(),
+                    m.expect("fits").eliminate(),
+                )
+            })
+            .collect()
+    }
+
     /// The two-terminal automaton of `c`, every non-simple letter but `c` replaced by a copy.
     /// `None` when it grows past `hard` states.
     fn enfa(
@@ -673,6 +1041,7 @@ impl RBoxAnalysis {
         memo: &mut Vec<Option<ENfa>>,
         open: &mut Vec<Comp>,
         hard: usize,
+        min: bool,
     ) -> Option<ENfa> {
         if let Some(e) = &memo[c as usize] {
             return Some(e.clone());
@@ -681,7 +1050,10 @@ impl RBoxAnalysis {
         if ic != c
             && let Some(e) = &memo[ic as usize]
         {
-            let r = e.reversed(|l| inv[l as usize]);
+            let mut r = e.reversed(|l| inv[l as usize]);
+            if min {
+                r = r.minimise(hard);
+            }
             memo[c as usize] = Some(r.clone());
             return Some(r);
         }
@@ -755,7 +1127,7 @@ impl RBoxAnalysis {
         let base: Vec<(u32, Comp, u32)> = std::mem::take(&mut e.trans);
         for (p, l, q) in base {
             if l != c && self.non_simple[l as usize] {
-                let sub = self.enfa(l, inv, memo, open, hard)?;
+                let sub = self.enfa(l, inv, memo, open, hard, min)?;
                 e.embed(&sub, p, q);
             } else {
                 e.trans.push((p, l, q));
@@ -769,6 +1141,9 @@ impl RBoxAnalysis {
             }
         }
         open.pop();
+        // #674: minimised before anything copies it, so a larger automaton embeds minimal
+        // copies (the per-query retry only).
+        let e = if min { e.minimise(hard) } else { e };
         memo[c as usize] = Some(e.clone());
         Some(e)
     }

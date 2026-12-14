@@ -117,7 +117,9 @@ means no `Sat` used a block. Pinned in `crates/owl-dl-cli/tests/tableau_parent_e
 ### State-cap fallbacks on the per-query surfaces (#674)
 
 Where main's analysis falls back on the state cap, the CLI's `sat`, `subclass`, `explain`,
-`sat-expr`, `subclass-expr` and `consistent` retry it
+`sat-expr`, `subclass-expr` and `consistent`, and Python's `is_consistent`,
+`is_class_satisfiable`, `is_subclass_of`, `class_expression_satisfiable` and
+`class_expression_entailed_subclass` (with their `_result` forms), retry it
 (`owl_dl_core::nonsimple::per_query_scope`):
 - each component's automaton is minimised as it is built, before anything copies it (the
   ε-free automaton or its minimal DFA, whichever is smaller; same language);
@@ -132,9 +134,10 @@ So on those surfaces the `late1` class reads unsat, uncounted, where it read a c
 and `cap_lp9_12`'s `Q`, the #712 guard hole above. The hole itself is unchanged with the
 encoding off.
 
-The scope is not taken by `classify`, `realize`, `instances`, `prove`, Python, or library
-callers. Their analysis is main's, byte for byte: in the pool, the plain and per-query
-encodings differ on those six files only.
+The scope is not taken by `classify`, `realize`, `instances`, `prove`, Python's other
+functions, or library callers. Their analysis is main's, byte for byte: in the pool, the plain
+and per-query encodings differ on those six files only. Under `RUSTDL_NONSIMPLE_REPORT=1`, a
+retried analysis's report line ends in ` retry=minimised`.
 
 **Why `classify` and `realize` keep the fallback: residual B.** Encoded, `ro`'s `classify`
 loses its completeness signals, with the same content (49 rows, 0 unsat) and 0.21 → 1.5 CPU-s:

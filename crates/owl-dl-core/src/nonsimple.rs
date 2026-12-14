@@ -1208,6 +1208,7 @@ impl RBoxAnalysis {
             out_of_profile: self.out_of_profile,
             state_cap: self.state_cap,
             fallback: self.fallback(),
+            minimised: self.minimised,
         }
     }
 }
@@ -1237,6 +1238,9 @@ pub struct NonSimpleReport {
     pub state_cap: bool,
     /// The fallback, if any.
     pub fallback: Option<Fallback>,
+    /// Whether the per-query retry of a state-cap fallback built these automata, minimised
+    /// (#674). The report line then ends in ` retry=minimised`; otherwise it is unchanged.
+    pub minimised: bool,
 }
 
 impl NonSimpleReport {
@@ -1268,7 +1272,11 @@ impl fmt::Display for NonSimpleReport {
             self.out_of_profile,
             self.state_cap,
             self.encodable()
-        )
+        )?;
+        if self.minimised {
+            f.write_str(" retry=minimised")?;
+        }
+        Ok(())
     }
 }
 

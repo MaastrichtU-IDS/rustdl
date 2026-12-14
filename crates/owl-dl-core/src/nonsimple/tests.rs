@@ -586,6 +586,20 @@ fn the_per_query_scope_retries_a_state_cap_fallback_minimised() {
     assert_eq!(retried.fallback(), None);
     assert!(retried.minimised);
     assert!(
+        retried
+            .report()
+            .to_string()
+            .ends_with(" encodable=yes retry=minimised"),
+        "{}",
+        retried.report()
+    );
+    assert!(
+        capped
+            .report()
+            .to_string()
+            .ends_with(" encodable=state_cap")
+    );
+    assert!(
         retried.max_states <= 8 && retried.max_states < plain.max_states,
         "{} against {}",
         retried.max_states,
@@ -598,6 +612,7 @@ fn the_per_query_scope_retries_a_state_cap_fallback_minimised() {
     let _scope = per_query_scope();
     let fits = RBoxAnalysis::build_with_caps(&o, 64, 4096);
     assert!(!fits.minimised);
+    assert!(!fits.report().to_string().contains("retry="));
     assert_eq!(fits.automata, plain.automata);
 }
 

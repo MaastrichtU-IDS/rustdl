@@ -614,7 +614,10 @@ def unencoded_chain_block_sats() -> int:
     `unencoded_chain_block_sats` in `rustdl classify --json`): a "satisfiable" may be a
     miss, and
     `is_consistent` reports `relies_on_trusted_consistency` on it. Cumulative over the
-    process."""
+    process. Where the encoding fell back only on its state cap, `is_consistent`,
+    `is_class_satisfiable`, `is_subclass_of` and the `class_expression_*` satisfiability
+    and subsumption queries retry it with minimised automata (#674), so they count only
+    what that retry cannot encode; `classify` and `realize` keep the fallback."""
     ...
 
 def dropped_axioms(path: str) -> dict[str, int]:

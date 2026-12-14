@@ -851,6 +851,29 @@ pub fn nonsimple_encode_ofn<A: horned_owl::model::ForIRI>(
 /// Every consumer that reads class or nominal ids off a wedge (the nominal base, `DifferentIndividuals`
 /// clauses, D′) must read them from the same [`Encoded`](owl_dl_core::nonsimple::Encoded):
 /// each build takes one, so the compiler lists them.
+/// #674: the seed saturation's input: the wedge input without the encoding's universal states
+/// (`⊤ ⊑ X`, [`Encoded::is_universal_state_axiom`](owl_dl_core::nonsimple::Encoded)). The EL
+/// saturator gives every class each `∀`-key reachable from such an `X`, a closure of classes ×
+/// keys: on `ro` with the per-query retry's encoding (102 of them, 6,790 classes) it did not
+/// finish in 150 s, against 16 ms unencoded. A subset of the wedge input entails only what the
+/// wedge input does, so the seed stays sound; the wedge itself keeps them. With none, this is
+/// `internal` itself.
+pub(crate) fn seed_input<'o>(
+    enc: &owl_dl_core::nonsimple::Encoded<'_>,
+    internal: &'o InternalOntology,
+) -> std::borrow::Cow<'o, InternalOntology> {
+    if !internal
+        .axioms
+        .iter()
+        .any(|ax| enc.is_universal_state_axiom(ax))
+    {
+        return std::borrow::Cow::Borrowed(internal);
+    }
+    let mut o = internal.clone();
+    o.axioms.retain(|ax| !enc.is_universal_state_axiom(ax));
+    std::borrow::Cow::Owned(o)
+}
+
 pub(crate) fn wedge_input(internal: &InternalOntology) -> owl_dl_core::nonsimple::Encoded<'_> {
     use owl_dl_core::nonsimple::{Encoded, encode_enabled, encode_ref, max_added_axioms};
     if !encode_enabled() {
@@ -860,8 +883,13 @@ pub(crate) fn wedge_input(internal: &InternalOntology) -> owl_dl_core::nonsimple
     enc.drop_chains();
     if std::env::var_os("RUSTDL_TRACE").is_some() {
         eprintln!(
-            "wedge: nonsimple encoding {:?}, {:?}",
+            "wedge: nonsimple encoding {:?}{}, {:?}",
             enc.marker(),
+            if enc.minimised() {
+                " (minimised, #674)"
+            } else {
+                ""
+            },
             enc.stats()
         );
     }
@@ -6277,7 +6305,7 @@ impl HyperCache {
             let n_named = internal.vocabulary.num_classes();
             let n_named_u32 = u32::try_from(n_named).unwrap_or(u32::MAX);
             let (subs, facts, nom_to_ind) =
-                owl_dl_saturation::saturate_with_exists_facts(&internal);
+                owl_dl_saturation::saturate_with_exists_facts(&seed_input(enc, &internal));
             // Named subsumer table (unchanged from SP2).
             let named: Vec<Vec<ClassId>> = (0..n_named)
                 .map(|ci| {
@@ -16978,6 +17006,52 @@ mod tests {
             classify_cache("SubClassOf(:A ObjectSomeValuesFrom(:r ObjectOneOf(:a)))");
         assert_eq!(cache.nominal_range, Some((nc, ni)));
         assert!(cache.fresh_q.index() >= nc + ni);
+    }
+
+    /// #674: the wedge's seed saturation reads the encoded ontology without its universal
+    /// states (`⊤ ⊑ X`). `Range(t, C)` with `a∘b ⊑ t` cannot go on letters (`b` alone is not a
+    /// `t`-word), so the encoding puts it on a universal state; the seed input drops exactly
+    /// those axioms and keeps the rest. The control, `t` transitive, puts the range on letters,
+    /// and the seed input is the wedge input itself, not a copy.
+    #[test]
+    fn the_seed_input_drops_the_encodings_universal_states() {
+        use owl_dl_core::nonsimple::{Marker, encode_ref};
+        let parse = |body: &str| {
+            parse_internal_lib(&format!(
+                "Prefix(:=<http://x.org/s#>)\nOntology(<http://x.org/s>\n\
+                 Declaration(Class(:A)) Declaration(Class(:C))\n\
+                 SubClassOf(:A ObjectAllValuesFrom(:t :C))\n{body}\n)"
+            ))
+        };
+        let internal =
+            parse("SubObjectPropertyOf(ObjectPropertyChain(:a :b) :t) ObjectPropertyRange(:t :C)");
+        let enc = encode_ref(&internal, usize::MAX);
+        assert_eq!(enc.marker(), Marker::Applied);
+        let axioms = &enc.ontology().axioms;
+        let universal = axioms
+            .iter()
+            .filter(|ax| enc.is_universal_state_axiom(ax))
+            .count();
+        assert!(universal >= 1, "{:?}", enc.stats());
+        let seed = seed_input(&enc, enc.ontology());
+        assert!(matches!(seed, std::borrow::Cow::Owned(_)));
+        assert_eq!(seed.axioms.len(), axioms.len() - universal);
+        assert!(
+            !seed
+                .axioms
+                .iter()
+                .any(|ax| enc.is_universal_state_axiom(ax))
+        );
+        assert!(seed.axioms.iter().all(|ax| axioms.contains(ax)), "a subset");
+
+        let internal = parse("TransitiveObjectProperty(:t) ObjectPropertyRange(:t :C)");
+        let enc = encode_ref(&internal, usize::MAX);
+        assert_eq!(enc.marker(), Marker::Applied);
+        assert_eq!(enc.stats().universal_states, 0, "{:?}", enc.stats());
+        assert!(matches!(
+            seed_input(&enc, enc.ontology()),
+            std::borrow::Cow::Borrowed(_)
+        ));
     }
 
     /// #671 PR 3 (`npa_wedge`, `abox1`): the consistency wedge on the encoding without chain

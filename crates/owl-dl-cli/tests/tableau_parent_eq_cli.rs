@@ -758,20 +758,31 @@ fn the_blockers_own_exists_must_not_rest_on_an_extra_chain_role() {
     }
 }
 
-/// #712 (G3, pre-existing on main; a known limitation under #674): `cap_lp3` reaches past
-/// the parent pair with fully equal edges and no inverse (`a∘r ⊑ t`, `t∘r ⊑ t2` under
-/// `X ⊑ ∀t2.D`; the `late1` class), unencoded at the defaults by the state cap. `HermiT`:
-/// `Q` unsat; rustdl reads it `sat`, on main too. What #712 adds: the `Sat` rests on a
-/// block in an unencoded chain context, so it is counted and noted.
+/// #712 (G3) and #674: `cap_lp3` reaches past the parent pair with fully equal edges and no
+/// inverse (`a∘r ⊑ t`, `t∘r ⊑ t2` under `X ⊑ ∀t2.D`; the `late1` class). `HermiT`: `Q` unsat.
+/// Main's analysis falls back on the state cap: in `cap_lp3` 2,100 unused transitive roles pass
+/// the total cap, and in `cap_lp3_hier` a chain of 130 transitive roles under `t` passes the role
+/// cap unminimised. Unencoded, rustdl read `Q` `sat`, which #712 counts and notes. #674's
+/// per-query retry minimises the automata and counts only read roles, so the per-query
+/// surfaces encode both and read `Q` unsat, uncounted. With the encoding off the counted `sat`
+/// is unchanged.
 #[test]
-fn any_block_in_an_unencoded_chain_context_is_counted() {
-    let (v, err) = sat_expr_json("cap_lp3", "http://ex/#Q", &[], 60);
-    assert_eq!(v["satisfiable"], true, "{v}");
-    assert!(
-        v["unencoded_chain_block_sats"].as_u64().unwrap() >= 1,
-        "{v}"
-    );
-    assert!(err.contains(NOTE), "{err}");
+fn a_per_query_state_cap_retry_answers_the_late1_class() {
+    for f in ["cap_lp3", "cap_lp3_hier"] {
+        let (v, err) = sat_expr_json(f, "http://ex/#Q", &[], 60);
+        assert_eq!(v["satisfiable"], false, "{f}: {v}");
+        assert_eq!(v["unencoded_chain_block_sats"], 0, "{f}: {v}");
+        assert!(!err.contains(NOTE), "{f}: {err}");
+        let (code, out, err) = run_bounded(&["sat", &fixture(f), "http://ex/#Q"], &[], 60);
+        assert_eq!((code, out.trim()), (Some(0), "unsat"), "{f} sat: {err}");
+        let (v, err) = sat_expr_json(f, "http://ex/#Q", &[OFF], 60);
+        assert_eq!(v["satisfiable"], true, "{f}, encoding off: {v}");
+        assert!(
+            v["unencoded_chain_block_sats"].as_u64().unwrap() >= 1,
+            "{f}, encoding off: {v}"
+        );
+        assert!(err.contains(NOTE), "{f}, encoding off: {err}");
+    }
 }
 
 /// #712: the count is on every surface that can rest on such a block, not only `sat-expr`
@@ -812,16 +823,31 @@ fn every_surface_reports_the_unencoded_chain_block_count() {
 /// `∃v.W` on the blocker witnessed by a non-parent node through a chain that starts on the
 /// extra `sup` edge (`s⁻∘c ⊑ v`; `lp5`'s shape, which main misses too when the encoding is
 /// off). `cap_lp9_12` puts it behind 12 disjunction levels so the strict run gives up, and
-/// unencoded at the defaults by the state cap. `HermiT`: `Q` unsat. rustdl reads it `sat`
-/// (main runs to its deadline); what #712 guarantees is that the answer is counted and
-/// noted. If this test starts failing because `Q` reads unsat, the hole is closed: flip it.
+/// main's analysis falls back on the state cap (2,100 unused transitive roles). `HermiT`: `Q`
+/// unsat. Unencoded rustdl reads it `sat`, counted and noted: the hole is still there with
+/// the encoding off, and if that starts reading unsat it is closed. At the defaults the
+/// per-query retry (#674) encodes it: `the_per_query_retry_answers_the_guard_miss`.
 #[test]
 fn a_guard_miss_in_the_rerun_is_counted() {
-    let (v, err) = sat_expr_json("cap_lp9_12", "http://ex/#Q", &[], 120);
+    let (v, err) = sat_expr_json("cap_lp9_12", "http://ex/#Q", &[OFF], 120);
     assert_eq!(v["satisfiable"], true, "{v}");
     assert!(
         v["unencoded_chain_block_sats"].as_u64().unwrap() >= 1,
         "{v}"
     );
     assert!(err.contains(NOTE), "{err}");
+}
+
+/// #674: the per-query retry counts only read roles, so `sat-expr` encodes `cap_lp9_12` (the
+/// guard miss above) and reads `Q` unsat, uncounted. The encoded search takes ~15 CPU-s in a
+/// release build and more than 120 s in CI's debug build, so this runs by hand
+/// (`cargo test --release -p owl-dl-cli --test tableau_parent_eq_cli -- --ignored`).
+/// `a_per_query_state_cap_retry_answers_the_late1_class` pins the retry in CI.
+#[test]
+#[ignore = "~15 CPU-s release, >120 s debug: the encoded search on cap_lp9_12 (#674)"]
+fn the_per_query_retry_answers_the_guard_miss() {
+    let (v, err) = sat_expr_json("cap_lp9_12", "http://ex/#Q", &[], 120);
+    assert_eq!(v["satisfiable"], false, "the per-query retry: {v}");
+    assert_eq!(v["unencoded_chain_block_sats"], 0, "{v}");
+    assert!(!err.contains(NOTE), "{err}");
 }

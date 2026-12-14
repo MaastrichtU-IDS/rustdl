@@ -18,6 +18,9 @@ use crate::load;
 #[pyfunction]
 pub(crate) fn is_consistent(path: &str) -> PyResult<(bool, bool, bool, usize, usize, usize)> {
     let ontology = load::load_path(path)?;
+    // #674: a state-cap fallback is retried with minimised automata for this query only,
+    // as the CLI's per-query commands do; `classify` and `realize` keep main's fallback.
+    let _pq = owl_dl_core::nonsimple::per_query_scope();
     let (verdict, stats) =
         owl_dl_reasoner::is_consistent_with_stats(&ontology).map_err(reason_error_to_py)?;
     // #597: the query's own conversion stamped these; the kinds need a second
@@ -55,6 +58,9 @@ pub(crate) fn is_class_satisfiable(
 ) -> PyResult<(bool, bool, bool, bool, bool)> {
     let ontology = load::load_path(path)?;
     let _cap = owl_dl_reasoner::single_query_node_cap();
+    // #674: a state-cap fallback is retried with minimised automata for this query only,
+    // as the CLI's per-query commands do; `classify` and `realize` keep main's fallback.
+    let _pq = owl_dl_core::nonsimple::per_query_scope();
     let (sat, stats) = owl_dl_reasoner::is_class_satisfiable_with_stats(&ontology, class_iri)
         .map_err(reason_error_to_py)?;
     // #597: the query's own conversion stamped these; the kinds need a second
@@ -93,6 +99,9 @@ pub(crate) fn is_subclass_of(
 ) -> PyResult<(bool, bool, bool, bool, bool)> {
     let ontology = load::load_path(path)?;
     let _cap = owl_dl_reasoner::single_query_node_cap();
+    // #674: a state-cap fallback is retried with minimised automata for this query only,
+    // as the CLI's per-query commands do; `classify` and `realize` keep main's fallback.
+    let _pq = owl_dl_core::nonsimple::per_query_scope();
     let (subsumed, stats) = owl_dl_reasoner::is_subclass_of_with_stats(&ontology, sub, sup)
         .map_err(reason_error_to_py)?;
     // #597: the query's own conversion stamped these; the kinds need a second
@@ -506,6 +515,9 @@ pub(crate) fn class_expression_satisfiable<'py>(
 ) -> PyResult<Bound<'py, pyo3::types::PyDict>> {
     let (o, pm) = load::load_path_with_pm(path)?;
     let _cap = owl_dl_reasoner::single_query_node_cap();
+    // #674: a state-cap fallback is retried with minimised automata for this query only,
+    // as the CLI's per-query commands do; `classify` and `realize` keep main's fallback.
+    let _pq = owl_dl_core::nonsimple::per_query_scope();
     let build: horned_owl::model::Build<horned_owl::model::RcStr> = horned_owl::model::Build::new();
     let ce = parse_ce(ce, &pm, &build)?;
     let v = owl_dl_reasoner::class_expression_satisfiable(&o, &ce).map_err(reason_error_to_py)?;
@@ -525,6 +537,9 @@ pub(crate) fn class_expression_entailed_subclass<'py>(
 ) -> PyResult<Bound<'py, pyo3::types::PyDict>> {
     let (o, pm) = load::load_path_with_pm(path)?;
     let _cap = owl_dl_reasoner::single_query_node_cap();
+    // #674: a state-cap fallback is retried with minimised automata for this query only,
+    // as the CLI's per-query commands do; `classify` and `realize` keep main's fallback.
+    let _pq = owl_dl_core::nonsimple::per_query_scope();
     let build: horned_owl::model::Build<horned_owl::model::RcStr> = horned_owl::model::Build::new();
     let sub_ce = parse_ce(sub_ce, &pm, &build)?;
     let sup_ce = parse_ce(sup_ce, &pm, &build)?;

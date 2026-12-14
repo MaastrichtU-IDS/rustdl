@@ -5,6 +5,7 @@
 #![allow(clippy::cast_possible_truncation, clippy::many_single_char_names)]
 
 use std::collections::HashSet;
+use std::fmt::Write as _;
 
 use proptest::prelude::*;
 
@@ -508,6 +509,144 @@ proptest! {
     }
 }
 
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 300, ..ProptestConfig::default() })]
+
+    /// #674: on a regular `RBox`, every component's minimised automaton accepts the same words
+    /// as the plain one, letter for letter; and the per-query retry's automata (minimised, all
+    /// counted as read) accept exactly the derivable words of length ≤ 4, as M8 asks of the
+    /// plain ones.
+    #[test]
+    fn minimised_automata_keep_the_language(
+        n in 2u8..=4,
+        axs in prop::collection::vec(rax(4), 1..=6),
+    ) {
+        let axs: Vec<RAx> = axs
+            .into_iter()
+            .filter(|a| match a {
+                RAx::Sub(x, _, y, _) | RAx::Inv(x, y) | RAx::Equiv(x, y) => *x < n && *y < n,
+                RAx::Sym(x) | RAx::Trans(x) | RAx::Refl(x) => *x < n,
+                RAx::Chain(p, s) => *s < n && p.iter().all(|&(x, _)| x < n),
+            })
+            .collect();
+        let (o, refl) = build_rbox(n, &axs);
+        let a = RBoxAnalysis::build_with_caps(&o, 64, 4096);
+        prop_assume!(a.regular && !a.state_cap);
+        for (c, plain, min) in a.plain_and_minimised() {
+            // Language only: a minimised automaton can have more states than the plain one
+            // (`minimising_can_grow_a_component_but_keeps_its_language`).
+            prop_assert!(same_language(&plain, &min), "component {}; rbox {:?}", c, axs);
+        }
+        let mut m = a.clone();
+        let nc = m.components.len();
+        let inv: Vec<Comp> = (0..nc).map(|c| m.components.inverse(id(c))).collect();
+        m.build_minimised(&inv, &vec![true; nc], 64, 4096);
+        prop_assert!(m.minimised && !m.state_cap);
+        let refl: Vec<Comp> = refl.iter().map(|&r| m.components.of(r)).collect();
+        let w = reference(&m, &refl);
+        let alphabet: Vec<Comp> = (0..nc as Comp).collect();
+        for (&c, nfa) in &m.automata {
+            for word in &all_words(&alphabet) {
+                prop_assert_eq!(
+                    nfa.accepts(word, |t, b| m.sub_comp(b, t)),
+                    w[c as usize].contains(word),
+                    "component {} word {:?}; rbox {:?}", c, word, axs
+                );
+            }
+        }
+    }
+}
+
+/// #674: the retry runs only inside [`per_query_scope`] and only on a `state_cap` fallback. A
+/// chain of 40 transitive roles makes the plain automata linear in the chain (the role cap of
+/// 8 falls back); minimised, each fits it. Outside the scope the analysis is the plain one.
+#[test]
+fn the_per_query_scope_retries_a_state_cap_fallback_minimised() {
+    let mut body = String::new();
+    for i in 0..40 {
+        write!(
+            body,
+            "TransitiveObjectProperty(:h{i}) SubObjectPropertyOf(:h{i} :h{}) ",
+            i + 1
+        )
+        .expect("writing to a String");
+    }
+    body += "SubClassOf(:A ObjectAllValuesFrom(:h40 :B))";
+    let (o, plain) = analyse(&body);
+    assert!(
+        !plain.state_cap && !plain.minimised,
+        "fits the default caps"
+    );
+    assert!(plain.max_states > 8, "{}", plain.max_states);
+    let capped = RBoxAnalysis::build_with_caps(&o, 8, 4096);
+    assert_eq!(capped.fallback(), Some(Fallback::StateCap));
+    assert!(!per_query_scope_active());
+    let retried = {
+        let _scope = per_query_scope();
+        assert!(per_query_scope_active());
+        RBoxAnalysis::build_with_caps(&o, 8, 4096)
+    };
+    assert!(!per_query_scope_active(), "the guard restores");
+    assert_eq!(retried.fallback(), None);
+    assert!(retried.minimised);
+    assert!(
+        retried
+            .report()
+            .to_string()
+            .ends_with(" encodable=yes retry=minimised"),
+        "{}",
+        retried.report()
+    );
+    assert!(
+        capped
+            .report()
+            .to_string()
+            .ends_with(" encodable=state_cap")
+    );
+    assert!(
+        retried.max_states <= 8 && retried.max_states < plain.max_states,
+        "{} against {}",
+        retried.max_states,
+        plain.max_states
+    );
+    for (&c, nfa) in &retried.automata {
+        assert!(same_language(nfa, &plain.automata[&c]), "component {c}");
+    }
+    // A fit is never retried, in the scope or out of it.
+    let _scope = per_query_scope();
+    let fits = RBoxAnalysis::build_with_caps(&o, 64, 4096);
+    assert!(!fits.minimised);
+    assert!(!fits.report().to_string().contains("retry="));
+    assert_eq!(fits.automata, plain.automata);
+}
+
+/// #674: the retry counts only the components the encoding reads. 40 unused transitive roles
+/// pass a total cap of 8; one read role (`∀t.B`) fits it.
+#[test]
+fn the_per_query_retry_counts_only_read_roles() {
+    let mut body =
+        String::from("TransitiveObjectProperty(:t) SubClassOf(:A ObjectAllValuesFrom(:t :B)) ");
+    for i in 0..40 {
+        write!(body, "TransitiveObjectProperty(:u{i}) ").expect("writing to a String");
+    }
+    let (o, _) = analyse(&body);
+    assert_eq!(
+        RBoxAnalysis::build_with_caps(&o, 64, 8).fallback(),
+        Some(Fallback::StateCap)
+    );
+    let _scope = per_query_scope();
+    let retried = RBoxAnalysis::build_with_caps(&o, 64, 8);
+    assert_eq!(retried.fallback(), None);
+    assert_eq!(retried.total_states, 4, "t and t⁻, 2 states each");
+    let t = named(&o, &retried, "t");
+    assert!(retried.automata.contains_key(&t));
+    let u = named(&o, &retried, "u0");
+    assert!(
+        retried.automata.contains_key(&u),
+        "unread roles still get an automaton"
+    );
+}
+
 /// The property test above only says something on regular `RBoxes` with automata; this pins that
 /// its generator reaches them (a test that only ever assumes away proves nothing).
 #[test]
@@ -538,4 +677,76 @@ fn the_property_generator_reaches_regular_non_simple_rboxes() {
         }
     }
     assert!(checked > 100);
+}
+
+/// #674: on `ro` (main's analysis falls back on the state cap: 107,607 states unminimised,
+/// 13,817 in its largest role) every non-simple component's minimised automaton has the
+/// plain one's language, letter for letter.
+#[test]
+#[ignore = "reads the fetched ontologies/real/ro.ofn (not in CI); ~15 s, the plain automata are large"]
+fn ro_minimised_automata_keep_every_language() {
+    use horned_owl::io::ParserConfiguration;
+    use horned_owl::io::ofn::reader::read as read_ofn;
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../ontologies/real/ro.ofn");
+    let mut r = std::io::BufReader::new(std::fs::File::open(path).expect("ro.ofn fetched"));
+    let (onto, _): (
+        horned_owl::ontology::set::SetOntology<horned_owl::model::RcStr>,
+        _,
+    ) = read_ofn(&mut r, ParserConfiguration::default()).expect("ro parses");
+    let o = convert_ontology(&onto).expect("converts");
+    assert_eq!(RBoxAnalysis::build(&o).fallback(), Some(Fallback::StateCap));
+    let a = {
+        let _scope = per_query_scope();
+        RBoxAnalysis::build(&o)
+    };
+    assert!(a.minimised && a.fallback().is_none());
+    let pairs = a.plain_and_minimised();
+    assert!(pairs.len() > 300, "{}", pairs.len());
+    for (c, plain, min) in &pairs {
+        assert!(same_language(plain, min), "component {c}");
+        assert!(
+            same_language(min, &a.automata[c]),
+            "component {c}: the analysis's own"
+        );
+    }
+}
+
+/// #674: Windows CI's shrunk counterexample to an earlier `minimised ≤ plain` claim in
+/// `minimised_automata_keep_the_language` (`h2∘h3 ⊑ h3`, `h3⁻∘h2⁻∘h0 ⊑ h0`). The minimised path
+/// builds the inverse component as the reversal of its partner's minimised automaton, whose
+/// ε-free form starts on a copy of a looped state: 4 states, as many as the minimal DFA, while
+/// the plain path's ε-free NFA reuses that state as its start (3). NFA minimisation is not
+/// canonical, so only the language is promised, and it is equal here: letter for letter, and
+/// against the derivable words of length ≤ 4 for the retry's automata.
+#[test]
+fn minimising_can_grow_a_component_but_keeps_its_language() {
+    let axs = vec![
+        RAx::Chain(vec![(2, false), (3, false)], 3),
+        RAx::Chain(vec![(3, true), (2, true), (0, false)], 0),
+    ];
+    let (o, refl) = build_rbox(4, &axs);
+    let a = RBoxAnalysis::build_with_caps(&o, 64, 4096);
+    assert!(a.regular && !a.state_cap);
+    let pairs = a.plain_and_minimised();
+    assert!(!pairs.is_empty());
+    for (c, plain, min) in &pairs {
+        assert!(same_language(plain, min), "component {c}");
+    }
+    let mut m = a.clone();
+    let nc = m.components.len();
+    let inv: Vec<Comp> = (0..nc).map(|c| m.components.inverse(id(c))).collect();
+    m.build_minimised(&inv, &vec![true; nc], 64, 4096);
+    assert!(m.minimised && !m.state_cap);
+    let refl: Vec<Comp> = refl.iter().map(|&r| m.components.of(r)).collect();
+    let w = reference(&m, &refl);
+    let alphabet: Vec<Comp> = (0..nc as Comp).collect();
+    for (&c, nfa) in &m.automata {
+        for word in &all_words(&alphabet) {
+            assert_eq!(
+                nfa.accepts(word, |t, b| m.sub_comp(b, t)),
+                w[c as usize].contains(word),
+                "component {c} word {word:?}"
+            );
+        }
+    }
 }

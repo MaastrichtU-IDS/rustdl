@@ -2564,6 +2564,8 @@ fn run() -> Result<()> {
         }
         Command::Consistent { file, json } => {
             let onto = parse_ofn(&file)?;
+            // #674: as `sat owl:Thing` (#427), the same retry of a `state_cap` fallback.
+            let _pq = owl_dl_core::nonsimple::per_query_scope();
             // #182: the stats-bearing form, so a GIVE-UP (fall-through
             // deadline / node cap) is distinguishable from a verdict. The
             // bare `is_consistent` folded both into `true`, and the CLI
@@ -2890,6 +2892,8 @@ fn run() -> Result<()> {
             note_universal_role(uro);
             note_data_case_split(dcs);
             let _cap = owl_dl_reasoner::single_query_node_cap();
+            // #674: a `state_cap` fallback retries with minimised automata for this one query.
+            let _pq = owl_dl_core::nonsimple::per_query_scope();
             let (verdict, stats) = is_class_satisfiable_with_stats(&onto, &class_iri)
                 .context("is_class_satisfiable_with_stats")?;
             note_nonsimple_out_of_profile(stats.nonsimple_out_of_profile);
@@ -2932,6 +2936,8 @@ fn run() -> Result<()> {
                 )
             } else {
                 let _cap = owl_dl_reasoner::single_query_node_cap();
+                // #674: a `state_cap` fallback retries with minimised automata for this one query.
+                let _pq = owl_dl_core::nonsimple::per_query_scope();
                 let (verdict, stats) = is_subclass_of_with_stats(&onto, &sub, &sup)
                     .context("is_subclass_of_with_stats")?;
                 note_nonsimple_out_of_profile(stats.nonsimple_out_of_profile);
@@ -3101,6 +3107,8 @@ fn run() -> Result<()> {
             let ce = parse_ce(&pm, &ce)?;
             // One query, like `sat`: the single-query node cap (package 2).
             let _cap = owl_dl_reasoner::single_query_node_cap();
+            // #674: a `state_cap` fallback retries with minimised automata for this one query.
+            let _pq = owl_dl_core::nonsimple::per_query_scope();
             let v = expr_query(&onto, || {
                 owl_dl_reasoner::class_expression_satisfiable(&onto, &ce)
                     .context("class_expression_satisfiable")
@@ -3157,6 +3165,8 @@ fn run() -> Result<()> {
             let sup_ce = parse_ce(&pm, &sup_ce)?;
             // One query, like `subclass`: the single-query node cap (package 2).
             let _cap = owl_dl_reasoner::single_query_node_cap();
+            // #674: a `state_cap` fallback retries with minimised automata for this one query.
+            let _pq = owl_dl_core::nonsimple::per_query_scope();
             let v = expr_query(&onto, || {
                 owl_dl_reasoner::class_expression_entailed_subclass(&onto, &sub_ce, &sup_ce)
                     .context("class_expression_entailed_subclass")
@@ -3347,6 +3357,8 @@ fn run() -> Result<()> {
             note_universal_role(uro);
             note_data_case_split(dcs);
             let _cap = owl_dl_reasoner::single_query_node_cap();
+            // #674: a `state_cap` fallback retries with minimised automata for this one query.
+            let _pq = owl_dl_core::nonsimple::per_query_scope();
             let (verdict, stats) = match is_subclass_of_with_stats(&onto, &sub, &sup) {
                 // #449: `explain`'s own give-up format.
                 Err(owl_dl_reasoner::ReasonError::NoVerdict) => {

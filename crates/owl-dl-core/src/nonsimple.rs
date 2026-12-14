@@ -1213,17 +1213,12 @@ impl RBoxAnalysis {
             out_of_profile: self.out_of_profile,
             state_cap: self.state_cap,
             fallback: self.fallback(),
-            minimised: self.minimised,
         }
     }
 }
 
 /// The report-only summary (`RUSTDL_NONSIMPLE_REPORT=1`, `rustdl nonsimple-report`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[allow(
-    clippy::struct_excessive_bools,
-    reason = "a flat record of independent report fields, printed one by one"
-)]
 pub struct NonSimpleReport {
     /// Role components over named roles, one per inverse pair.
     pub components: usize,
@@ -1247,9 +1242,6 @@ pub struct NonSimpleReport {
     pub state_cap: bool,
     /// The fallback, if any.
     pub fallback: Option<Fallback>,
-    /// Whether the per-query retry of a state-cap fallback built these automata, minimised
-    /// (#674). The report line then ends in ` retry=minimised`; otherwise it is unchanged.
-    pub minimised: bool,
 }
 
 impl NonSimpleReport {
@@ -1281,11 +1273,7 @@ impl fmt::Display for NonSimpleReport {
             self.out_of_profile,
             self.state_cap,
             self.encodable()
-        )?;
-        if self.minimised {
-            f.write_str(" retry=minimised")?;
-        }
-        Ok(())
+        )
     }
 }
 

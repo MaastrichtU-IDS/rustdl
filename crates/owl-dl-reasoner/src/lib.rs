@@ -13778,12 +13778,13 @@ impl PreparedOntology {
         if expired() {
             return Ok(None);
         }
-        // #671 PR 1: report only.
+        // #671 PR 1: report only. #674: a per-query retry of a state-cap fallback ends the
+        // line in ` retry=minimised` (printed here, not by `NonSimpleReport`, whose all-`pub`
+        // fields are public API).
         if owl_dl_core::nonsimple::report_enabled() {
-            eprintln!(
-                "{}",
-                owl_dl_core::nonsimple::RBoxAnalysis::build(&internal).report()
-            );
+            let a = owl_dl_core::nonsimple::RBoxAnalysis::build(&internal);
+            let marker = if a.minimised { " retry=minimised" } else { "" };
+            eprintln!("{}{marker}", a.report());
         }
         // Clone the vocabulary before `internal.concepts` is moved into `pool`
         // below, so downstream IRI↔id lookups survive `from_internal`.

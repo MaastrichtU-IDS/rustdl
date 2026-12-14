@@ -10992,7 +10992,7 @@ mod tests {
         eng.stats.pruned_subtrees = 1_000;
         let base = eng.churn_base();
         let start = eng.nodes.len() as u64;
-        let grown = usize::try_from((start * PRUNE_CHURN_GROWTH).max(200)).unwrap();
+        let grown = usize::try_from((start * PRUNE_CHURN_GROWTH).max(200)).expect("fits usize");
         for _ in 0..grown {
             eng.new_node();
         }
@@ -11026,7 +11026,7 @@ mod tests {
             !big.merge_churn(base),
             "3x the start nodes: prunes do not count"
         );
-        let growth = usize::try_from(PRUNE_CHURN_GROWTH).unwrap();
+        let growth = usize::try_from(PRUNE_CHURN_GROWTH).expect("fits usize");
         for _ in 3 * start..growth * start {
             big.new_node();
         }

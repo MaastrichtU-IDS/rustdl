@@ -533,8 +533,9 @@ proptest! {
         let a = RBoxAnalysis::build_with_caps(&o, 64, 4096);
         prop_assume!(a.regular && !a.state_cap);
         for (c, plain, min) in a.plain_and_minimised() {
+            // Language only: a minimised automaton can have more states than the plain one
+            // (`minimising_can_grow_a_component_but_keeps_its_language`).
             prop_assert!(same_language(&plain, &min), "component {}; rbox {:?}", c, axs);
-            prop_assert!(min.num_states <= plain.num_states, "component {}; rbox {:?}", c, axs);
         }
         let mut m = a.clone();
         let nc = m.components.len();
@@ -707,5 +708,45 @@ fn ro_minimised_automata_keep_every_language() {
             same_language(min, &a.automata[c]),
             "component {c}: the analysis's own"
         );
+    }
+}
+
+/// #674: Windows CI's shrunk counterexample to an earlier `minimised ≤ plain` claim in
+/// `minimised_automata_keep_the_language` (`h2∘h3 ⊑ h3`, `h3⁻∘h2⁻∘h0 ⊑ h0`). The minimised path
+/// builds the inverse component as the reversal of its partner's minimised automaton, whose
+/// ε-free form starts on a copy of a looped state: 4 states, as many as the minimal DFA, while
+/// the plain path's ε-free NFA reuses that state as its start (3). NFA minimisation is not
+/// canonical, so only the language is promised, and it is equal here: letter for letter, and
+/// against the derivable words of length ≤ 4 for the retry's automata.
+#[test]
+fn minimising_can_grow_a_component_but_keeps_its_language() {
+    let axs = vec![
+        RAx::Chain(vec![(2, false), (3, false)], 3),
+        RAx::Chain(vec![(3, true), (2, true), (0, false)], 0),
+    ];
+    let (o, refl) = build_rbox(4, &axs);
+    let a = RBoxAnalysis::build_with_caps(&o, 64, 4096);
+    assert!(a.regular && !a.state_cap);
+    let pairs = a.plain_and_minimised();
+    assert!(!pairs.is_empty());
+    for (c, plain, min) in &pairs {
+        assert!(same_language(plain, min), "component {c}");
+    }
+    let mut m = a.clone();
+    let nc = m.components.len();
+    let inv: Vec<Comp> = (0..nc).map(|c| m.components.inverse(id(c))).collect();
+    m.build_minimised(&inv, &vec![true; nc], 64, 4096);
+    assert!(m.minimised && !m.state_cap);
+    let refl: Vec<Comp> = refl.iter().map(|&r| m.components.of(r)).collect();
+    let w = reference(&m, &refl);
+    let alphabet: Vec<Comp> = (0..nc as Comp).collect();
+    for (&c, nfa) in &m.automata {
+        for word in &all_words(&alphabet) {
+            assert_eq!(
+                nfa.accepts(word, |t, b| m.sub_comp(b, t)),
+                w[c as usize].contains(word),
+                "component {c} word {word:?}"
+            );
+        }
     }
 }

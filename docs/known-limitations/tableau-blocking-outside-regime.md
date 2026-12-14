@@ -92,7 +92,9 @@ reviews of #714 (each version before them was wrong on one) and are not a proof.
 from its parent, so an `∃v.W` on the blocker witnessed by a non-parent node through a chain that
 starts on the extra `sup` edge (`s⁻∘c ⊑ v`) is not seen. Behind enough disjunction that the
 strict run gives up, `Q` reads `sat` where `HermiT` says unsat (main runs to its deadline); the
-`Sat` is counted and noted. Pinned as a known miss in `tableau_parent_eq_cli.rs`. On input
+`Sat` is counted and noted. Pinned as a known miss with the encoding off in
+`tableau_parent_eq_cli.rs`; at the defaults the per-query surfaces now encode it and answer
+right (#674, below). On input
 outside OWL 2 DL (#692's `nonsimple_out_of_profile` > 0, `ml2t_sup`), where a merge can put a
 `sup` role on an edge, there is no rerun: main's rule only, hang included.
 
@@ -111,6 +113,50 @@ encoding off read `sat` where `HermiT` says unsat, now counted. In such a contex
 means no `Sat` used a block. Pinned in `crates/owl-dl-cli/tests/tableau_parent_eq_cli.rs`
 (`uc1`, `uc1a`, `ml2t`, `ml2t_sup`, `lp1`, `lp2`, `lp4` and their `cap_`/control variants,
 `cap_lp3`).
+
+### State-cap fallbacks on the per-query surfaces (#674)
+
+Where main's analysis falls back on the state cap, the CLI's `sat`, `subclass`, `explain`,
+`sat-expr`, `subclass-expr` and `consistent` retry it
+(`owl_dl_core::nonsimple::per_query_scope`):
+- each component's automaton is minimised as it is built, before anything copies it (the
+  ε-free automaton or its minimal DFA, whichever is smaller; same language);
+- only the components the encoding reads count toward the caps.
+
+On `ro`, the plain automata reach 107,607 states, 13,817 in the largest role; minimised they
+are 1,076, 73 in the largest. In the 1,920-file ORE pool the six files main sends to the
+state cap all encode this way: `ore_ont_1066`, `11196`, `11553`, `15695`, `3794`, `7646`.
+
+So on those surfaces the `late1` class reads unsat, uncounted, where it read a counted `sat`:
+`cap_lp3`, `cap_lp3_hier` (a 130-role transitive chain under `t`, cured only by minimising),
+and `cap_lp9_12`'s `Q`, the #712 guard hole above. The hole itself is unchanged with the
+encoding off.
+
+The scope is not taken by `classify`, `realize`, `instances`, `prove`, Python, or library
+callers. Their analysis is main's, byte for byte: in the pool, the plain and per-query
+encodings differ on those six files only.
+
+**Why `classify` and `realize` keep the fallback: residual B.** Encoded, `ro`'s `classify`
+loses its completeness signals, with the same content (49 rows, 0 unsat) and 0.21 → 1.5 CPU-s:
+- 24 pairs hit the 5 ms per-pair budget;
+- the consistency probe gives up, so `incomplete` and `consistency_undetermined` turn true.
+
+The encoded regime's per-pair search is slower than the unencoded one: `slow55` `sat C3` takes
+1.9 s at the default and 0.07 s with `RUSTDL_NONSIMPLE_REGIME=0`. Until that is fixed, these
+surfaces run main's fallback: unencoded, with #712's count. There, `classify` on `cap_lp3` and
+`cap_lp3_hier` still misses `Q` and `P` (`HermiT`: unsat), as on main. The miss is reported only
+as `trusted_sat_refutations` > 0 and `completeness_guaranteed: false`.
+
+**Cost on the per-query surfaces:**
+- `ro`'s `sat-expr RO_0002532`: 2.2 → 1.1 CPU-s;
+- `ro`'s `consistent`: 0.2 → 0.8;
+- `cap_lp9_12`'s `Q`: 2 → 15 (`unsat` where it read a counted `sat`).
+
+**The seed.** The wedge's seed saturation now reads the encoding without its universal states
+(`⊤ ⊑ X`, a range or `∃R.⊤` domain that cannot go on letters). The EL saturator gave every
+class each `∀`-key reachable from them, classes × keys: ~11M subsumer pairs on `ro`'s encoding,
+which did not finish in 150 s. This changes the seed input of every encoding with universal
+states, including the 64 pool files that encode on main with them; galen and wine have none.
 
 `classify` still misses some of these unsat classes at the defaults (#661): its unsat probe
 trusts the wedge's label model, and the wedge's own pair blocking has the same defect. On the

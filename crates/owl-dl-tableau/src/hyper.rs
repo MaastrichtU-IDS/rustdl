@@ -138,6 +138,16 @@ const MATCHES_PER_STEP: u64 = 64;
 /// Horn fixpoint must have built before the guard may call it churn. A real fixpoint
 /// that builds this many nodes keeps most of them; the churn it catches keeps none.
 const MERGE_CHURN_FLOOR: usize = 128;
+
+/// #680: the nodes, merges, NN-guard refusals and pruned nodes at the start of a
+/// stretch the #564 churn predicate measures (`HyperEngine::churn_base`).
+type ChurnBase = (usize, u64, u64, u64);
+
+/// #680 `RUSTDL_WEDGE_CHURN_COUNTS_PRUNES`: pruned nodes count towards the #564 churn
+/// predicate only once a stretch has built this many times the nodes it started with.
+/// Fable's `adv_N` inputs (a finite `ABox` of N individuals, each pruning a few nodes)
+/// stop at about 3×; #680's S2 regenerates from 2 nodes without end.
+const PRUNE_CHURN_GROWTH: u64 = 16;
 /// Steps between two [`HyperEngine::merge_churn`] checks.
 const MERGE_CHURN_STRIDE: usize = 256;
 /// #620 `RUSTDL_WEDGE_REFIRE_BOUND`: the most #376 re-fire passes one
@@ -4381,7 +4391,7 @@ impl<'c> HyperEngine<'c> {
             self.seed_worklist_from_graph();
         }
         let mut steps = 0usize;
-        let churn_base = (self.nodes.len(), self.merges_done, self.churn_refusals());
+        let churn_base = self.churn_base();
         let mut next_check = if self.fixpoint_adaptive_stride {
             self.fixpoint_stride
         } else {
@@ -4553,7 +4563,7 @@ impl<'c> HyperEngine<'c> {
         // fresh churn baseline, so re-draining a churn would restart it every pass.
         // #620: for the same reason a churn spread over many short passes never
         // trips that guard, so the loop keeps its own baseline and pass count.
-        let refire_base = (self.nodes.len(), self.merges_done, self.churn_refusals());
+        let refire_base = self.churn_base();
         let mut passes = 0usize;
         while self.nn_guard && matches!(r, HyperResult::Sat) && !self.blocked_gen.is_empty() {
             passes += 1;
@@ -8717,33 +8727,46 @@ impl<'c> HyperEngine<'c> {
     /// since its nodes merge before anything tries to block them. The caller gets
     /// `Stalled`, so this can only turn a verdict into a fall-through, never into
     /// `Sat` or `Unsat`.
-    fn merge_churn(&self, base: (usize, u64, u64)) -> bool {
+    fn merge_churn(&self, base: ChurnBase) -> bool {
         self.merge_churn_guard && self.churned_since(base)
     }
 
-    /// The refusal count the #564 churn predicate reads: NN-guard refusals, plus
-    /// (#680, `RUSTDL_WEDGE_CHURN_COUNTS_PRUNES`) the nodes pruned by a merge into a
-    /// nominal-carrying node (#675). Both are built nodes the churn throws away. With
-    /// the #675 nominal-parent guard on, a generate / merge into the nominal / prune
-    /// cycle prunes the nodes the NN guard used to refuse, so a predicate that read
-    /// only refusals never fired and the fixpoint ran to the deadline (#680's S2:
-    /// 35,573 nodes built, 35,573 merges, 11,858 pruned, 0 NN-guard refusals).
-    fn churn_refusals(&self) -> u64 {
-        let pruned = if self.churn_counts_prunes {
-            self.stats.pruned_subtrees
-        } else {
-            0
-        };
-        self.stats.nn_guard_refusals.saturating_add(pruned)
+    /// The counts the #564 churn predicate measures from: nodes, merges, NN-guard
+    /// refusals and pruned nodes, now.
+    fn churn_base(&self) -> ChurnBase {
+        (
+            self.nodes.len(),
+            self.merges_done,
+            self.stats.nn_guard_refusals,
+            self.stats.pruned_subtrees,
+        )
     }
 
-    /// The #564 churn predicate since `base` (the node, merge and refusal counts then;
-    /// see [`Self::churn_refusals`]), whatever the flag says. Meaningful only over a
-    /// stretch with no `restore`: one `horn_fixpoint`, or one #376 re-fire loop.
-    fn churned_since(&self, base: (usize, u64, u64)) -> bool {
+    /// The #564 churn predicate since `base` (see [`Self::churn_base`]), whatever the
+    /// flag says. Meaningful only over a stretch with no `restore`: one
+    /// `horn_fixpoint`, or one #376 re-fire loop.
+    ///
+    /// The refusals it reads are NN-guard refusals, plus (#680,
+    /// `RUSTDL_WEDGE_CHURN_COUNTS_PRUNES`) the nodes pruned by a merge into a
+    /// nominal-carrying node (#675), but only once the stretch has built
+    /// [`PRUNE_CHURN_GROWTH`] times the nodes it started with. With the #675
+    /// nominal-parent guard on, a generate / merge into the nominal / prune cycle prunes
+    /// the nodes the NN guard used to refuse, so a predicate that read only refusals
+    /// never fired and the fixpoint ran to the deadline (#680's S2: 35,573 nodes built,
+    /// 35,573 merges, 11,858 pruned, 0 NN-guard refusals). A prune alone is not
+    /// evidence of a cycle: the consistency wedge makes every `ABox` individual a
+    /// nominal, and a finite `ABox` whose individuals each build, merge and prune a few
+    /// nodes looks the same over one fixpoint (Fable's `adv_N` review inputs:
+    /// 2,912 built, 2,735 merged from 1,001 nodes). The growth condition separates a
+    /// regeneration, which grows without bound from a small start, from per-individual
+    /// work, which stays within a small multiple of the nodes present at the start.
+    fn churned_since(&self, base: ChurnBase) -> bool {
         let built = self.nodes.len().saturating_sub(base.0) as u64;
         let merged = self.merges_done.saturating_sub(base.1);
-        let refused = self.churn_refusals().saturating_sub(base.2);
+        let mut refused = self.stats.nn_guard_refusals.saturating_sub(base.2);
+        if self.churn_counts_prunes && built >= (base.0 as u64).saturating_mul(PRUNE_CHURN_GROWTH) {
+            refused = refused.saturating_add(self.stats.pruned_subtrees.saturating_sub(base.3));
+        }
         built >= MERGE_CHURN_FLOOR as u64
             && merged.saturating_mul(16) >= built.saturating_mul(15)
             && refused.saturating_mul(16) >= built
@@ -8778,7 +8801,7 @@ impl<'c> HyperEngine<'c> {
     ///
     /// `Stalled` is never `Sat`, and every caller already handles it (the deadline and
     /// the step cap return it).
-    fn refire_bound_hit(&mut self, base: (usize, u64, u64), passes: usize) -> bool {
+    fn refire_bound_hit(&mut self, base: ChurnBase, passes: usize) -> bool {
         if !self.refire_bound || self.deadline.is_some() {
             return false;
         }
@@ -10932,11 +10955,7 @@ mod tests {
         let clauses: Vec<DlClause> = Vec::new();
         let mut eng = HyperEngine::new(&clauses, cls(0));
         eng.merge_churn_guard = true;
-        let base = (
-            eng.nodes.len(),
-            eng.merges_done,
-            eng.stats.nn_guard_refusals,
-        );
+        let base = eng.churn_base();
         for _ in 0..200 {
             eng.new_node();
         }
@@ -10953,10 +10972,67 @@ mod tests {
         assert!(!eng.merge_churn(base), "too few refusals: no churn");
         // Floor fails: 100 built since a later base.
         eng.stats.nn_guard_refusals = 100;
-        let late = (base.0 + 100, base.1, base.2);
+        let late = (base.0 + 100, base.1, base.2, base.3);
         assert!(!eng.merge_churn(late), "under the floor: no churn");
         eng.merge_churn_guard = false;
         assert!(!eng.merge_churn(base), "flag off");
+    }
+
+    /// #680: pruned nodes stand in for NN-guard refusals, but only those pruned since the
+    /// stretch began (`churn_base` records them), and only once the stretch has built
+    /// [`PRUNE_CHURN_GROWTH`] times the nodes it started with. A finite `ABox` whose
+    /// individuals each prune a few nodes (Fable's `adv_N`) must not read as churn.
+    #[test]
+    fn merge_churn_counts_prunes_only_since_the_base_and_past_the_growth() {
+        let clauses: Vec<DlClause> = Vec::new();
+        let mut eng = HyperEngine::new(&clauses, cls(0));
+        eng.merge_churn_guard = true;
+        eng.churn_counts_prunes = true;
+        // Prunes before the stretch began do not count.
+        eng.stats.pruned_subtrees = 1_000;
+        let base = eng.churn_base();
+        let start = eng.nodes.len() as u64;
+        let grown = usize::try_from((start * PRUNE_CHURN_GROWTH).max(200)).unwrap();
+        for _ in 0..grown {
+            eng.new_node();
+        }
+        eng.merges_done = grown as u64;
+        assert!(!eng.merge_churn(base), "prunes before the base: no churn");
+        // Prunes since the base, past the growth: churn.
+        eng.stats.pruned_subtrees += (grown as u64).div_ceil(16);
+        assert!(
+            eng.merge_churn(base),
+            "prunes since the base, past the growth: churn"
+        );
+        eng.churn_counts_prunes = false;
+        assert!(!eng.merge_churn(base), "prunes not counted: no churn");
+        eng.churn_counts_prunes = true;
+        // Under the growth: a stretch that started with many nodes and built only a
+        // few times as many does not count its prunes.
+        let mut big = HyperEngine::new(&clauses, cls(0));
+        big.merge_churn_guard = true;
+        big.churn_counts_prunes = true;
+        for _ in 0..1_000 {
+            big.new_node();
+        }
+        let base = big.churn_base();
+        let start = base.0;
+        for _ in 0..3 * start {
+            big.new_node();
+        }
+        big.merges_done = (3 * start) as u64;
+        big.stats.pruned_subtrees = (3 * start) as u64;
+        assert!(
+            !big.merge_churn(base),
+            "3x the start nodes: prunes do not count"
+        );
+        let growth = usize::try_from(PRUNE_CHURN_GROWTH).unwrap();
+        for _ in 3 * start..growth * start {
+            big.new_node();
+        }
+        big.merges_done = (growth * start) as u64;
+        big.stats.pruned_subtrees = (growth * start).div_ceil(16) as u64;
+        assert!(big.merge_churn(base), "16x the start nodes: prunes count");
     }
 
     /// #465 B: with generation deferred, every node merges into `{a}` before it

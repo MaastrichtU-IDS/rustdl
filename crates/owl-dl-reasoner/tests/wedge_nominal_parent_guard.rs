@@ -513,9 +513,9 @@ fn n1b_a_witness_merged_into_a_pruned_node() {
 
 /// S2: an `∃` generation, a merge into the nominal and a prune repeated until the
 /// deadline, so classify set `consistency_undetermined` and timed out pairs (HermiT:
-/// consistent). #680: the #564 merge-churn predicate now counts the pruned nodes
-/// (`RUSTDL_WEDGE_CHURN_COUNTS_PRUNES`), so the fixpoint stops with `Stalled` at once,
-/// as it does with the guard off, and classify is decided with both signals clear.
+/// consistent). #680: the #564 merge-churn predicate now counts the pruned nodes once
+/// the fixpoint has grown 16× (`RUSTDL_WEDGE_CHURN_COUNTS_PRUNES`), so the fixpoint stops
+/// with `Stalled` at once and classify is decided with both signals clear.
 #[test]
 fn s2_prune_regenerate_cycle_ends() {
     let src = include_str!("fixtures/issue675/S2_prune_regenerate_cycle_min.ofn");
@@ -531,6 +531,32 @@ fn s2_prune_regenerate_cycle_ends() {
     let (consistent, stats) = owl_dl_reasoner::is_consistent_with_stats(&parse(src)).unwrap();
     assert!(consistent, "S2: HermiT says consistent");
     assert!(!stats.incomplete, "S2: consistent is decided: {stats:?}");
+}
+
+/// #680 (Fable's review of the first fix): S2's `TBox` without its cycle
+/// (`A1 ⊑ ∃r1.A1`) plus 300 individuals in `A0` (Konclude: consistent). The consistency
+/// wedge makes each individual a nominal, and each one builds, merges and prunes a few
+/// nodes. Counting every prune as churn stopped that finite fixpoint (`unknown`, exit 3,
+/// from 300 individuals up). Prunes now count only once a stretch has built 16× the
+/// nodes it started with, so this stays a wedge `Sat`.
+#[test]
+fn a_finite_abox_that_prunes_is_not_churn() {
+    let src = include_str!("fixtures/issue675/S2_adv_300_finite_abox_prunes.ofn");
+    let _lock = ENV_MUTEX
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _p = SetEnvGuard::set("RUSTDL_WEDGE_CHURN_COUNTS_PRUNES", None);
+    let (consistent, stats) = owl_dl_reasoner::is_consistent_with_stats(&parse(src)).unwrap();
+    assert!(consistent, "Konclude: consistent");
+    assert!(
+        !stats.incomplete,
+        "adv_300: consistent is decided: {stats:?}"
+    );
+    let stats = owl_dl_reasoner::classify(&parse(src)).unwrap().stats();
+    assert!(
+        !stats.consistency_undetermined,
+        "adv_300: the consistency wedge is not stopped as churn: {stats:?}"
+    );
 }
 
 /// #680 control: with `RUSTDL_WEDGE_CHURN_COUNTS_PRUNES=0` the cycle runs to the wedge's

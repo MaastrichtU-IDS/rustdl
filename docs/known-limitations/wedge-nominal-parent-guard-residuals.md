@@ -44,10 +44,18 @@ three. S2 is fixed (#680) and N2′'s strip is fixed (#683); S1 remains. S1 has 
   11,858, with 0 NN-guard refusals. With the guard off the same cycle shows up as NN-guard
   refusals, and the #564 merge-churn guard stops it at once. With the guard on, the prune
   replaced the refusal, so the predicate's `refused × 16 ≥ built` never held.
-- **Fix:** the #564 predicate counts pruned nodes as refusals (`RUSTDL_WEDGE_CHURN_COUNTS_PRUNES`,
-  default on, `=0` reverts). The fixpoint stops with `Stalled` at once, as with the guard off.
-  `consistent` drops from 10.0 to 0.03 CPU-s, and classify from 12.0 to 0.13 CPU-s with
-  `consistency_undetermined` false. The verdict is unchanged. The stop only ever returns `Stalled`.
+- **Fix:** the #564 predicate counts the nodes pruned since the fixpoint began as refusals, once
+  the fixpoint has built 16 times the nodes it started with (`RUSTDL_WEDGE_CHURN_COUNTS_PRUNES`,
+  default on, `=0` reverts). The fixpoint stops with `Stalled` at once. `consistent` drops from
+  10.0 to 0.01–0.03 CPU-s, and classify from 12.0 to 0.13 CPU-s with `consistency_undetermined`
+  false. The verdict is unchanged. The stop only ever returns `Stalled`.
+- **Why the growth condition:** a prune alone is not a cycle. The consistency wedge makes every
+  `ABox` individual a nominal. On S2's `TBox` without its cycle plus N individuals (Fable's review
+  inputs, Konclude: consistent), each individual builds, merges and prunes a few nodes. Counting
+  every prune stopped that finite fixpoint (2,912 built, 2,735 merged from 1,001 nodes) and
+  turned `consistent` into `unknown` from N = 300. Those fixpoints stay within about 3× their
+  starting nodes; S2 regenerates without end from 2. Fixture:
+  `S2_adv_300_finite_abox_prunes.ofn`, test `a_finite_abox_that_prunes_is_not_churn`.
 
 ## N2′: the link strip was a full scan per pruning merge (strip fixed by #683)
 

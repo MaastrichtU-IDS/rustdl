@@ -8836,10 +8836,12 @@ pub fn wedge_merge_churn_guard_enabled() -> bool {
 
 /// #680 `RUSTDL_WEDGE_CHURN_COUNTS_PRUNES` (default ON, `=0` reverts): the #564
 /// merge-churn predicate counts the nodes a #675 merge into a nominal prunes, as well as
-/// NN-guard refusals. With the #675 nominal-parent guard on, a generate / merge into the
-/// nominal / prune cycle prunes the nodes the NN guard used to refuse, so the predicate
-/// never fired and the fixpoint ran to the deadline. The stop returns `Stalled`, never
-/// `Sat` or `Unsat`. With the #675 guard off nothing is pruned and nothing changes.
+/// NN-guard refusals, once the stretch has built 16 times the nodes it started with. With
+/// the #675 nominal-parent guard on, a generate / merge into the nominal / prune cycle
+/// prunes the nodes the NN guard used to refuse, so the predicate never fired and the
+/// fixpoint ran to the deadline. The growth condition keeps a finite `ABox` whose
+/// individuals each prune a few nodes from reading as churn. The stop returns `Stalled`,
+/// never `Sat` or `Unsat`. With the #675 guard off nothing is pruned and nothing changes.
 #[must_use]
 pub fn wedge_churn_counts_prunes_enabled() -> bool {
     std::env::var_os("RUSTDL_WEDGE_CHURN_COUNTS_PRUNES").is_none_or(|v| v != "0")

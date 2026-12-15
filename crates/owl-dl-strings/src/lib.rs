@@ -57,6 +57,12 @@ pub struct Budget {
     /// (each subset counts twice: its list and its index key). Bounds the memory of a
     /// blow-up such as `(a?){20000}`.
     pub subset_elems: usize,
+    /// Most transitions in the automaton the subset construction builds before minimising
+    /// it (#722 PR-U). A memory guard, set well above [`Budget::transitions`]: patterns
+    /// such as `\w*\d\w{9}\w*` build ~3.5 million transitions and minimise to 12 states, and
+    /// must still be decided. It stops a wide class under a repeat of thousands
+    /// (`\p{L}{0,8000}` builds ~11 million), which would otherwise run until the work bound.
+    pub built_transitions: usize,
     /// Most units of work (roughly, transitions and set entries visited) across all calls
     /// on this budget.
     pub work: u64,
@@ -73,7 +79,8 @@ impl Default for Budget {
 }
 
 impl Budget {
-    /// A budget with explicit bounds (and 2,000,000 stored subset entries).
+    /// A budget with explicit bounds (and 2,000,000 stored subset entries, 4,000,000
+    /// transitions before minimisation).
     #[must_use]
     pub fn new(states: usize, transitions: usize, nfa_states: usize, work: u64) -> Self {
         Self {
@@ -81,6 +88,7 @@ impl Budget {
             transitions,
             nfa_states,
             subset_elems: 2_000_000,
+            built_transitions: 4_000_000,
             work,
             used: Cell::new(0),
         }

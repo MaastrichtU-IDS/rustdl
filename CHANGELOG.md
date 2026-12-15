@@ -51,22 +51,28 @@ All notable changes to rustdl are documented here. Format is based on
     every character, none, or an error, and refusing is sound under all three.
   - A second, independent XSD 1.1 oracle: elementpath 5.1.4 (Python), run offline from a
     pinned wheel at Unicode 16.0.0, beside the JDK's Xerces and W3C Schema validator.
-    172,193 checked-in pattern/string rows (2,000 random patterns, and every category,
-    block and escape probed at each interval endpoint ±1 under Unicode 16.0.0 and the JDK's
-    13.0.0). Every disagreement with an engine is excused only by one of 8 rules, each a
-    documented departure of that engine from XSD 1.1, with the spec citation. The rule tags
-    in the fixtures are recomputed on every run, so a stale or hand-added tag fails the test.
-    The departures found: elementpath's bare `\w`/`\s` take Python's meaning, its `\i`/`\c`
-    miss the supplementary planes, and it computes negated or mixed groups of complemented
-    escapes wrongly; Xerces uses Unicode 13.0.0, treats every supplementary character as
-    unassigned, uses XML 1.0 Fourth Edition name characters, knows only Unicode 3.1 blocks,
-    and has an old `\d` table.
-  - The subset construction now refuses once the automaton it builds before minimising
-    passes twice the transition budget. A wide class under a long repeat
-    (`\p{L}{0,8000}`) used to build about 11 million transitions (266 MB, 2 s) before the
-    work bound stopped it; it is now refused in 0.2 s and 8 MB. With the default budget, a
-    Unicode class under a counted repeat of more than about 90 copies
-    (`[\p{L}\p{N} ]{1,255}`) has no exact language, and the caller keeps its approximation.
+    177,765 checked-in pattern/string rows (2,000 random patterns; every category, block and
+    escape probed at each interval endpoint ±1 under Unicode 16.0.0 and the JDK's 13.0.0;
+    and 398 patterns at the grammar's edges, most of them invalid). Every disagreement with
+    an engine is excused only by one of 11 rules, each a documented departure of that engine
+    from XSD 1.1, with the spec citation. The rule tags in the fixtures are recomputed on
+    every run, so a stale or hand-added tag fails the test. The departures found:
+    elementpath's bare `\w`/`\s` take Python's meaning, its `\i`/`\c` miss the
+    supplementary planes, three of its class operations are inexact once a complemented
+    escape is involved, it accepts some invalid patterns (`\p{Cs}`, `\p{Is}`, `[a--[b]]`),
+    and it reads `[-\w]` as `[-]`. Xerces uses Unicode 13.0.0, gives supplementary
+    characters no category, uses XML 1.0 Fourth Edition name characters, knows only
+    Unicode 3.1 blocks, has an old `\d` table and accepts `\p{Cs}`.
+  - A new budget field, `Budget::built_transitions` (default 4,000,000), bounds the
+    automaton the subset construction builds before minimising, as a memory guard. A wide
+    class under a long repeat (`\p{L}{0,8000}`) used to build about 11 million transitions
+    (266 MB, 2 s) before the work bound stopped it; it is now refused earlier, in bounded
+    memory. The guard sits far above the transition budget for the minimal automaton,
+    because an intermediate automaton can be hundreds of times larger: `\w*\d\w{9}\w*`
+    builds 3.5 million transitions and minimises to 12 states, and is decided. With the
+    default budget, a Unicode class under a counted repeat of more than about 90 copies
+    (`[\p{L}\p{N} ]{1,255}`) has no exact language (its minimal automaton is over the
+    transition budget), and the caller keeps its approximation.
 
 ### Fixed
 

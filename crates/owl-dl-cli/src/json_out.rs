@@ -1830,7 +1830,9 @@ fn class_id_to_class_expression(
     owl_dl_core::nesting::deep(|| {
         let idx = id.index() as usize;
         if idx < vocab.num_classes() {
-            return Ok(ClassExpression::Class(build.class(vocab.class_iri(id))));
+            // #722 PR2a: a string-language key shows its restriction, not its spec.
+            let iri = owl_dl_core::display_class_iri(vocab.class_iri(id));
+            return Ok(ClassExpression::Class(build.class(iri.as_ref())));
         }
         if let Some(def) = defs.get(&id) {
             return synthetic_def_to_class_expression(def, vocab, defs, build);
@@ -1926,9 +1928,12 @@ fn synthetic_def_to_class_expression(
             // is the exact IRI convention `owl_dl_core::convert`'s real DKey
             // vocabulary entries use (Phase D6), not a fabricated marker — so it
             // is deliberately left as-is rather than hardened into an error.
-            SyntheticDef::DKey(iri_suffix) => {
-                ClassExpression::Class(build.class(format!("urn:rustdl-dkey:{iri_suffix}")))
-            }
+            SyntheticDef::DKey(iri_suffix) => ClassExpression::Class(
+                build.class(
+                    owl_dl_core::display_class_iri(&format!("urn:rustdl-dkey:{iri_suffix}"))
+                        .into_owned(),
+                ),
+            ),
         })
     })
 }

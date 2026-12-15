@@ -181,3 +181,29 @@ proptest! {
         }
     }
 }
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(300))]
+
+    /// `from_words` (a minimised trie) equals the alternation of the same words as a
+    /// pattern, value for value, and enumerates back to the same set.
+    #[test]
+    fn from_words_matches_the_alternation(
+        ws in prop::collection::btree_set("[abcé]{0,3}", 0..12)
+    ) {
+        let b = Budget::default();
+        let l = Lang::from_words(ws.iter().map(String::as_str), &b).expect("w").expect("Σ");
+        if ws.is_empty() {
+            prop_assert_eq!(&l, &Lang::empty());
+        } else {
+            let alt = ws.iter().map(|w| format!("({w})")).collect::<Vec<_>>().join("|");
+            prop_assert_eq!(&l, &lang(&alt), "{:?}", ws);
+        }
+        let mut back = l.words(64, &b).expect("words").expect("finite");
+        back.sort();
+        prop_assert_eq!(back, ws.iter().cloned().collect::<Vec<_>>());
+        for w in words() {
+            prop_assert_eq!(l.contains(&w), ws.contains(&w));
+        }
+    }
+}

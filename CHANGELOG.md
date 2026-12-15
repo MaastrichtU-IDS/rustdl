@@ -113,6 +113,35 @@ All notable changes to rustdl are documented here. Format is based on
     the consistency wedge's model, without the check `consistent` runs (#344), and flags
     it with `relies_on_trusted_consistency` (on main too; #730,
     `docs/known-limitations/classify-consistency-skips-data-count-verify.md`).
+- **Facet-restricted `xsd:string` is reasoned with exactly (#722, stage PR2a).**
+  - `DatatypeRestriction(xsd:string …)` with `pattern` / `length` / `minLength` /
+    `maxLength` facets is now an exact string language (via `owl-dl-strings`), at every
+    polarity, where #723 could only weaken it to `xsd:string` where positive. Two such
+    ranges are related exactly: `[a-z]+` and `[0-9]+` are disjoint, `[a-z]+[0-9]` is
+    inside `[a-z0-9]+`, `[a-z]{3}` with `maxLength 2` is empty. A literal is checked for
+    membership (`"abc"` is outside `[0-9]+`), and values inside a limit are counted
+    against it.
+  - An empty language is lowered to `∃p.⊥`; a language of every string is
+    `xsd:string`; a finite language of at most 64 strings is an enumeration, counted
+    exactly like a `DataOneOf`.
+  - A `DatatypeDefinition` (of any datatype) whose every use is substituted and kept
+    exactly is no longer listed in `dropped`, so the issue's reproducer is now certified
+    (`completeness_guaranteed: true`). A component that mentions a defined datatype is
+    always converted through its substitution.
+  - Unicode escapes (`\p{…}`, `\d`, `\w`, `\i`, `\c`) and class subtraction (#726) are
+    keyed exactly too, and so are varchar-shaped patterns such as `[\p{L}\p{N} ]{1,255}`,
+    which #727 decides in closed form. Not covered, and still weakened or dropped as in
+    #723: a pattern whose automaton is over the compile budget, and pattern text over
+    4 KB. Only `xsd:string` is keyed exactly; the derived string types are still
+    weakened.
+  - Relations between two languages are budgeted per conversion
+    (`RUSTDL_STRING_LANG_WORK`, default 50,000,000 work units). A relation cut by the
+    budget is answered as "not related" (sound) and counted in `dropped` as
+    `"string language: relation over budget"`. Results do not depend on the
+    process-wide cache of compiled languages.
+  - Justifications and proofs show such a key as its restriction
+    (`urn:rustdl-dkey:str:xsd:string[pattern "[0-9]+"]`), never its internal encoding.
+  - `RUSTDL_STRING_LANG_KEYS=0` restores the #723 behaviour.
 
 - **Axioms using a facet-restricted `xsd:string` are kept, weakened, instead of dropped
   (#722).**

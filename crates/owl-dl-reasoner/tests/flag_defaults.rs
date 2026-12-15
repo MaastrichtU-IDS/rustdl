@@ -112,6 +112,12 @@ fn expected() -> Vec<FlagRow> {
             owl_dl_core::string_facets::string_facet_weakening_enabled as fn() -> bool,
             true,
         ),
+        // #722 PR2a: facet-restricted `xsd:string` keyed as an exact language.
+        (
+            "RUSTDL_STRING_LANG_KEYS",
+            owl_dl_core::string_lang::string_lang_keys_enabled as fn() -> bool,
+            true,
+        ),
         (
             "RUSTDL_DOMAIN_ABSORPTION",
             owl_dl_core::absorb::domain_absorption_enabled as fn() -> bool,
@@ -1329,5 +1335,19 @@ fn dkey_disjoint_code_min_and_pair_cap_are_pinned() {
         };
         assert_eq!(with("10"), 10, "{key}=10");
         assert_eq!(with("many"), 16_000_000, "{key} unparsable");
+    }
+    {
+        let key = "RUSTDL_STRING_LANG_WORK";
+        let read = owl_dl_core::string_lang::string_lang_work;
+        let _restore = EnvGuard::unset(key);
+        assert_eq!(read(), 50_000_000, "{key} unset");
+        #[allow(unsafe_code)]
+        let with = |v: &str| {
+            // SAFETY: ENV_MUTEX is held; `_restore` puts the prior value back.
+            unsafe { std::env::set_var(key, v) };
+            read()
+        };
+        assert_eq!(with("10"), 10, "{key}=10");
+        assert_eq!(with("many"), 50_000_000, "{key} unparsable");
     }
 }

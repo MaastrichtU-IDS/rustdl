@@ -32,6 +32,7 @@ pub mod residual_trigger;
 pub mod role_hierarchy;
 pub mod set_operands;
 pub mod string_facets;
+pub mod string_lang;
 pub mod told;
 pub mod told_definition_match;
 pub mod top_bottom_roles;
@@ -46,7 +47,8 @@ pub use convert::{
     decode_datetime_dkey, decode_datetime_oneof_dkey, decode_decimal_dkey,
     decode_decimal_oneof_dkey, decode_double_dkey, decode_double_oneof_dkey, decode_float_dkey,
     decode_float_oneof_dkey, decode_int_oneof_dkey, decode_int_set_dkey, decode_integer_dkey,
-    decode_string_dkey, is_builtin_class_iri, is_dkey_iri,
+    decode_string_dkey, display_class_iri, is_builtin_class_iri, is_dkey_iri, is_lang_dkey_iri,
+    lang_dkey_display,
 };
 pub use convert_back::{axiom_to_component, concept_to_class_expression, convert_back};
 pub use data_axioms::{

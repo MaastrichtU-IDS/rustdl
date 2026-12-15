@@ -134,6 +134,24 @@ fn a_plain_literal_limit_counts_plain_strings() {
     assert!(!consistent(&limit("rdf:PlainLiteral", "\"ab\"", "\"cd\"")));
 }
 
+/// #722 (stage 2a) FLIPPED (was a known miss): a length-restricted `xsd:string` is an exact
+/// language now, so two values inside `minLength 5` are counted against `≤1 p` of it.
+/// `HermiT` says inconsistent.
+#[test]
+fn values_inside_a_string_language_limit_are_counted() {
+    assert!(!consistent(&limit(
+        "DatatypeRestriction(xsd:string xsd:minLength \"5\"^^xsd:integer)",
+        "\"abcdef\"",
+        "\"ghijkl\""
+    )));
+    // Control: a value outside the language is not counted.
+    assert!(consistent(&limit(
+        "DatatypeRestriction(xsd:string xsd:minLength \"5\"^^xsd:integer)",
+        "\"abcdef\"",
+        "\"gh\""
+    )));
+}
+
 /// KNOWN MISSES, sound: values that DO lie in a narrower range are not counted
 /// against it, since DP-2 has no lexical check for those types. `HermiT` says
 /// inconsistent. FLIP when a membership check exists. Also: typed `xsd:token`
@@ -142,11 +160,6 @@ fn a_plain_literal_limit_counts_plain_strings() {
 #[test]
 fn values_inside_a_narrower_limit_are_a_known_miss() {
     assert!(consistent(&limit("xsd:token", "\"ab\"", "\"cd\"")));
-    assert!(consistent(&limit(
-        "DatatypeRestriction(xsd:string xsd:minLength \"5\"^^xsd:integer)",
-        "\"abcdef\"",
-        "\"ghijkl\""
-    )));
     assert!(consistent(&limit(
         "xsd:string",
         "\"ab\"^^xsd:token",

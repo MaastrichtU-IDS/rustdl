@@ -1384,6 +1384,11 @@ fn render_class_expanded<S: std::hash::BuildHasher>(
             let idx = id.index() as usize;
             if idx < v.num_classes() {
                 // Strip common namespace prefix for readability.
+                // #722 PR2a: a string-language key shows its restriction, not its spec
+                // (which `short_iri` would also cut at any `/` or `#` in a pattern).
+                if let Some(d) = owl_dl_core::lang_dkey_display(v.class_iri(id)) {
+                    return d;
+                }
                 return short_iri(v.class_iri(id));
             }
         }
@@ -1467,7 +1472,10 @@ fn render_synthetic_def<S: std::hash::BuildHasher>(
                 format!("ObjectAllValuesFrom({r_str} {f_str})")
             }
             SyntheticDef::DKey(iri_suffix) => {
-                format!("DataRange({iri_suffix})")
+                match owl_dl_core::lang_dkey_display(&format!("urn:rustdl-dkey:{iri_suffix}")) {
+                    Some(d) => format!("DataRange({d})"),
+                    None => format!("DataRange({iri_suffix})"),
+                }
             }
             SyntheticDef::TopWitness { role } => {
                 let r_str = render_role(*role, vocab);

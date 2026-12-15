@@ -567,6 +567,12 @@ fn str_dkey_iri(set: &StrSet) -> String {
 fn strset_dkey_iri(tag: &str, set: &StrSet) -> String {
     match set {
         StrSet::Top => format!("{DKEY_IRI_PREFIX}{tag}*"),
+        // #722 PR2a: the empty set needs its own form. An empty body would decode as
+        // `{""}` (one empty member), conflating `∀p.∅` with `∀p.{""}`. Pattern facets
+        // can now produce an empty language; `DataOneOf` never could.
+        StrSet::Set(members) if members.is_empty() => {
+            format!("{DKEY_IRI_PREFIX}{tag}{EMPTY_SET_MARK}")
+        }
         StrSet::Set(members) => {
             let body = members
                 .iter()
@@ -575,6 +581,52 @@ fn strset_dkey_iri(tag: &str, set: &StrSet) -> String {
                 .join(":");
             format!("{DKEY_IRI_PREFIX}{tag}{body}")
         }
+        // #722 PR2a: the key carries its canonical spec. `~` is not a hex digit, so no
+        // `Set` encoding can start with it. Only the `str:` bucket mints these.
+        StrSet::Lang(k) => {
+            debug_assert_eq!(tag, DKEY_STRING_TAG, "only xsd:string has language keys");
+            format!("{DKEY_IRI_PREFIX}{tag}{LANG_SPEC_MARK}{}", k.spec())
+        }
+    }
+}
+
+/// The body of an empty `StrSet` `DKey` IRI (#722 (stage 2a)); not a hex digit.
+const EMPTY_SET_MARK: char = '!';
+
+/// Marks a string-language key's spec in a `str:` `DKey` IRI (#722 (stage 2a)).
+const LANG_SPEC_MARK: char = '~';
+
+/// Whether `iri` is a string-language `DKey` (#722 (stage 2a)), whose IRI is long and opaque:
+/// user-facing output should show [`lang_dkey_display`] instead.
+#[must_use]
+pub fn is_lang_dkey_iri(iri: &str) -> bool {
+    iri.strip_prefix(DKEY_IRI_PREFIX)
+        .and_then(|r| r.strip_prefix(DKEY_STRING_TAG))
+        .is_some_and(|r| r.starts_with(LANG_SPEC_MARK))
+}
+
+/// The IRI to show a user for class `iri`: `iri` itself, except that a string-language
+/// `DKey` (#722 (stage 2a)) shows its restriction, as
+/// `urn:rustdl-dkey:str:xsd:string[pattern "…"]`, in place of its (long, hex-encoded)
+/// spec. Every renderer of internal classes
+/// for output goes through this.
+#[must_use]
+pub fn display_class_iri(iri: &str) -> std::borrow::Cow<'_, str> {
+    if is_lang_dkey_iri(iri)
+        && let Some(d) = lang_dkey_display(iri)
+    {
+        return std::borrow::Cow::Owned(format!("{DKEY_IRI_PREFIX}{DKEY_STRING_TAG}{d}"));
+    }
+    std::borrow::Cow::Borrowed(iri)
+}
+
+/// The display form of a string-language `DKey` IRI, e.g.
+/// `xsd:string[pattern "[0-9]{4}", maxLength 10]`; `None` for any other IRI.
+#[must_use]
+pub fn lang_dkey_display(iri: &str) -> Option<String> {
+    match parse_string_dkey_iri(iri)? {
+        StrSet::Lang(k) => Some(k.display()),
+        _ => None,
     }
 }
 
@@ -594,6 +646,16 @@ fn parse_strset_dkey_iri(tag: &str, iri: &str) -> Option<StrSet> {
     let rest = iri.strip_prefix(DKEY_IRI_PREFIX)?.strip_prefix(tag)?;
     if rest == "*" {
         return Some(StrSet::Top);
+    }
+    if rest.len() == 1 && rest.starts_with(EMPTY_SET_MARK) {
+        return Some(StrSet::Set(std::collections::BTreeSet::new()));
+    }
+    if let Some(spec) = rest.strip_prefix(LANG_SPEC_MARK) {
+        return if tag == DKEY_STRING_TAG {
+            crate::string_lang::decode(spec)
+        } else {
+            None
+        };
     }
     let mut set = std::collections::BTreeSet::new();
     for tok in rest.split(':') {
@@ -646,7 +708,7 @@ const DKEY_ANYURI_TAG: &str = "uri:";
 #[must_use]
 pub fn decode_bool_dkey(iri: &str) -> Option<std::collections::BTreeSet<bool>> {
     match parse_bool_dkey_iri(iri)? {
-        StrSet::Top => None,
+        StrSet::Top | StrSet::Lang(_) => None,
         StrSet::Set(members) => members
             .iter()
             .map(|m| match m.as_str() {
@@ -1108,6 +1170,14 @@ fn data_range_dkey<A: ForIRI>(
         // demanding such a value is unsat; a `DKey` for the empty range had no edges and
         // missed it with the guarantee set.
         if let Some(r) = crate::data_axioms::parse_integer_range(dr)
+            && r.is_empty()
+        {
+            let role = Role::named(vocab.intern_role(dp_iri));
+            return Some((role, pool.bot()));
+        }
+        // #722 PR2a: likewise a string restriction whose language is empty (`[a-z]{3}`
+        // with `maxLength 2`, a class subtracted from itself …).
+        if let Some(r) = crate::data_axioms::parse_string_range(dr)
             && r.is_empty()
         {
             let role = Role::named(vocab.intern_role(dp_iri));
@@ -2831,7 +2901,7 @@ fn apply_facet_rewrite<A: ForIRI>(
     rw: &crate::string_facets::Rewrite<A>,
     out: &mut InternalOntology,
     salvage: bool,
-) -> bool {
+) -> Option<bool> {
     let mut kept = Vec::new();
     let mut lost = false;
     for c in &rw.components {
@@ -2842,7 +2912,7 @@ fn apply_facet_rewrite<A: ForIRI>(
         }
     }
     if kept.is_empty() {
-        return false;
+        return None;
     }
     out.axioms.extend(kept);
     if lost && salvage {
@@ -2858,7 +2928,8 @@ fn apply_facet_rewrite<A: ForIRI>(
         out.dropped
             .record(format!("{kind}: partially kept (split equivalence)"));
     }
-    true
+    // Kept exactly: nothing weakened and nothing lost.
+    Some(!rw.weakened && !lost)
 }
 
 /// #180: when a class axiom is dropped because part of it cannot be converted,
@@ -3133,6 +3204,20 @@ pub fn convert_ontology<A: ForIRI>(
 fn convert_ontology_inner<A: ForIRI>(
     src: &SetOntology<A>,
 ) -> Result<InternalOntology, ConversionError> {
+    // #722 PR2a: relations between string-language keys charge one budget per
+    // conversion, on the thread that runs it (conversion is sequential).
+    crate::string_lang::begin_conversion();
+    let mut out = convert_ontology_body(src)?;
+    if crate::string_lang::conversion_was_cut() {
+        out.dropped
+            .record(crate::string_lang::STRING_LANG_DROP_KIND.to_string());
+    }
+    Ok(out)
+}
+
+fn convert_ontology_body<A: ForIRI>(
+    src: &SetOntology<A>,
+) -> Result<InternalOntology, ConversionError> {
     // #162: a deadline that has already passed converts nothing. Checked before
     // the sort, which on large ontologies is itself seconds of comparisons.
     if conversion_cut() {
@@ -3228,16 +3313,39 @@ fn convert_ontology_inner<A: ForIRI>(
         if i % 1024 == 0 && conversion_cut() {
             break;
         }
+        // #722 PR2a (D10 guard): a component that mentions a defined datatype is
+        // converted through its substitution, never on its own, so a definition counts as
+        // fully used only if every use went through here. Defensive: no conversion is
+        // known to accept a defined datatype on its own today (every use errs and takes
+        // the rewrite below), so no test can tell this path from that one; it keeps the
+        // `dropped` accounting right if one ever does.
+        let pre = facet_rewrite
+            .as_ref()
+            .filter(|d| !d.is_empty())
+            .and_then(|d| crate::string_facets::rewrite(&ac.component, d))
+            .filter(|rw| rw.substituted);
+        if let (Some(rw), Some(defs)) = (&pre, &facet_rewrite) {
+            if let Some(exact) = apply_facet_rewrite(&ac.component, rw, &mut out, salvage) {
+                defs.kept(rw, exact);
+                continue;
+            }
+            defs.taint(&rw.referenced);
+        }
         match convert_component(&ac.component, &mut out.vocabulary, &mut out.concepts) {
             Ok(Some(axiom)) => out.axioms.push(axiom),
             Ok(None) => {} // benign: metadata / annotation / declaration — no reasoning content
             Err(e) => {
                 if let Some(defs) = &facet_rewrite {
-                    if let Some(rw) = crate::string_facets::rewrite(&ac.component, defs)
-                        && apply_facet_rewrite(&ac.component, &rw, &mut out, salvage)
+                    if pre.is_none()
+                        && let Some(rw) = crate::string_facets::rewrite(&ac.component, defs)
                     {
-                        defs.kept(&rw);
-                        continue;
+                        if let Some(exact) =
+                            apply_facet_rewrite(&ac.component, &rw, &mut out, salvage)
+                        {
+                            defs.kept(&rw, exact);
+                            continue;
+                        }
+                        defs.taint(&rw.referenced);
                     }
                     // Labelled after the loop, once every use has been converted.
                     if matches!(ac.component, Component::DatatypeDefinition(_)) {
@@ -5647,7 +5755,9 @@ impl SplitKey<'_> {
             SplitKey::DtPts(s) => s.len() == 1,
             SplitKey::Str(StrSet::Set(s)) => s.len() == 1,
             SplitKey::Lang(LangSet::Set(s)) => s.len() == 1,
-            SplitKey::Str(StrSet::Top) | SplitKey::Lang(LangSet::Top) | SplitKey::Plain => false,
+            SplitKey::Str(StrSet::Top | StrSet::Lang(_))
+            | SplitKey::Lang(LangSet::Top)
+            | SplitKey::Plain => false,
         }
     }
 
@@ -5674,7 +5784,9 @@ impl SplitKey<'_> {
             }
             SplitKey::Date(r) => ord_range_point(r, 1).map(|_| 1),
             SplitKey::Dt(r) => ord_range_point(r, 1).map(|_| 1),
-            SplitKey::Str(StrSet::Top) | SplitKey::Lang(LangSet::Top) | SplitKey::Plain => None,
+            SplitKey::Str(StrSet::Top | StrSet::Lang(_))
+            | SplitKey::Lang(LangSet::Top)
+            | SplitKey::Plain => None,
         }
     }
 
@@ -5699,7 +5811,9 @@ impl SplitKey<'_> {
             SplitKey::DtPts(s) => s.is_empty(),
             SplitKey::Str(StrSet::Set(s)) => s.is_empty(),
             SplitKey::Lang(LangSet::Set(s)) => s.is_empty(),
-            SplitKey::Str(StrSet::Top) | SplitKey::Lang(LangSet::Top) | SplitKey::Plain => false,
+            SplitKey::Str(StrSet::Top | StrSet::Lang(_))
+            | SplitKey::Lang(LangSet::Top)
+            | SplitKey::Plain => false,
         }
     }
 
@@ -8622,10 +8736,48 @@ fn seed_str_bucket_indexed(out: &mut InternalOntology, keys: &[(ClassId, StrSet)
     // cardinality -> keys of that size
     let mut by_size: BTreeMap<usize, Vec<(ClassId, &std::collections::BTreeSet<String>)>> =
         BTreeMap::new();
+    // #722 PR2a: string-language keys bypass the size index (their size is not a
+    // member count) and are related below by exact membership and products.
+    let mut langs: Vec<(ClassId, &StrSet)> = Vec::new();
     for (cid, r) in keys {
         match r {
             StrSet::Top => tops.push(*cid),
             StrSet::Set(set) => by_size.entry(set.len()).or_default().push((*cid, set)),
+            StrSet::Lang(_) => langs.push((*cid, r)),
+        }
+    }
+    if !langs.is_empty() {
+        let edge = |out: &mut InternalOntology, a: ClassId, b: ClassId| {
+            let sub = out.concepts.atomic(a);
+            let sup = out.concepts.atomic(b);
+            out.axioms.push(Axiom::SubClassOf { sub, sup });
+        };
+        for &(l_cid, l) in &langs {
+            if conversion_cut() {
+                break;
+            }
+            // `Lang ⊆ Top` always; `Top ⊆ Lang` never (a key is never every string).
+            for &t in &tops {
+                edge(out, l_cid, t);
+            }
+            // Sets against the language: membership per member (no product), and the
+            // language inside a large finite set.
+            let set_wrap = |set: &std::collections::BTreeSet<String>| StrSet::Set(set.clone());
+            for group in by_size.values() {
+                for &(s_cid, set) in group {
+                    if set.iter().all(|m| l.contains(m)) {
+                        edge(out, s_cid, l_cid);
+                    }
+                    if set.len() > crate::string_lang::ENUMERATE_LIMIT && l.subset(&set_wrap(set)) {
+                        edge(out, l_cid, s_cid);
+                    }
+                }
+            }
+            for &(m_cid, m) in &langs {
+                if m_cid != l_cid && l.subset(m) {
+                    edge(out, l_cid, m_cid);
+                }
+            }
         }
     }
     // Every finite set is below every `Top`.
@@ -10541,6 +10693,12 @@ mod tests {
             Some(StrSet::Top)
         );
         // Set-containment semantics.
+        // #722 PR2a: the empty set and the set of the empty string are different keys.
+        let empty = StrSet::Set(std::collections::BTreeSet::new());
+        let eps = StrSet::Set([String::new()].into_iter().collect());
+        assert_ne!(str_dkey_iri(&empty), str_dkey_iri(&eps));
+        assert_eq!(parse_string_dkey_iri(&str_dkey_iri(&empty)), Some(empty));
+        assert_eq!(parse_string_dkey_iri(&str_dkey_iri(&eps)), Some(eps));
         let pair = StrSet::Set(
             ["FULL-TIME".to_string(), "PART-TIME".to_string()]
                 .into_iter()

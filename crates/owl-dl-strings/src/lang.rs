@@ -318,6 +318,20 @@ impl Lang {
         Ok(self.intersect(other, budget)?.is_empty())
     }
 
+    /// Every string of the language, if it is finite with at most `limit` strings
+    /// (`Ok(None)` otherwise). Counts first, so the enumeration is bounded.
+    pub fn words(&self, limit: usize, budget: &Budget) -> Result<Option<Vec<String>>, Error> {
+        match self.count(budget)? {
+            Count::Finite(n) if n <= limit as u64 => {}
+            _ => return Ok(None),
+        }
+        let words = self
+            .dfa
+            .words_upto(self.min_len, self.max_len, limit, budget)?;
+        // The count bounds the enumeration; a disagreement would be a bug, so refuse.
+        Ok(words.filter(|w| w.iter().all(|w| self.contains(w))))
+    }
+
     /// The number of strings.
     pub fn count(&self, budget: &Budget) -> Result<Count, Error> {
         let live = self.dfa.live();
@@ -612,6 +626,72 @@ mod tests {
         // Repeated patterns are a conjunction.
         let both = Lang::from_patterns(["[a-c]*", "a*b?"], &b).expect("and");
         assert!(both.contains("aab") && !both.contains("c") && !both.contains("ba"));
+    }
+
+    #[test]
+    fn words_enumerates_small_finite_languages() {
+        let b = Budget::default();
+        let mut w = lang("a[bc]d?")
+            .words(10, &b)
+            .expect("words")
+            .expect("finite");
+        w.sort();
+        assert_eq!(w, ["ab", "abd", "ac", "acd"]);
+        assert_eq!(lang("a[bc]d?").words(3, &b), Ok(None), "over the limit");
+        assert_eq!(lang("a*").words(1000, &b), Ok(None), "infinite");
+        let l = lang("a*").with_length(2, Some(4), &b).expect("len");
+        let mut w = l.words(10, &b).expect("words").expect("finite");
+        w.sort();
+        assert_eq!(w, ["aa", "aaa", "aaaa"]);
+        assert_eq!(Lang::empty().words(10, &b), Ok(Some(Vec::new())));
+        assert_eq!(lang("").words(10, &b), Ok(Some(vec![String::new()])));
+        assert_eq!(lang(".").words(1000, &b), Ok(None), "wide class");
+    }
+
+    #[test]
+    fn from_words_is_canonical_and_cheap_on_wide_alphabets() {
+        let b = Budget::default();
+        // Same language as a pattern: equal values.
+        let ws = Lang::from_words(["ab", "abd", "ac", "acd"], &b)
+            .expect("w")
+            .expect("Σ");
+        assert_eq!(ws, lang("a[bc]d?"));
+        assert_eq!(
+            Lang::from_words(["", "a"], &b).expect("w").expect("Σ"),
+            lang("a?")
+        );
+        assert_eq!(
+            Lang::from_words([], &b).expect("w").expect("Σ"),
+            Lang::empty()
+        );
+        assert_eq!(Lang::from_words(["x\u{FFFF}"], &b), Ok(None));
+        // #724 re-review: 500 random 4-character CJK words.
+        let mut seed: u32 = 722;
+        let words: Vec<String> = (0..500)
+            .map(|_| {
+                (0..4)
+                    .map(|_| {
+                        seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                        char::from_u32(0x4E00 + (seed >> 8) % 20_000).expect("cjk")
+                    })
+                    .collect()
+            })
+            .collect();
+        let start = std::time::Instant::now();
+        let cjk = Lang::from_words(words.iter().map(String::as_str), &b)
+            .expect("w")
+            .expect("Σ");
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(5),
+            "{:?}",
+            start.elapsed()
+        );
+        let distinct: std::collections::BTreeSet<&String> = words.iter().collect();
+        assert_eq!(
+            cjk.count(&b).expect("count"),
+            Count::Finite(distinct.len() as u64)
+        );
+        assert!(words.iter().all(|w| cjk.contains(w)) && !cjk.contains("abcd"));
     }
 
     #[test]

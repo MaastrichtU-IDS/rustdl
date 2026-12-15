@@ -106,7 +106,7 @@ fn role_to_ope(
 }
 
 fn class_to_named(id: ClassId, vocab: &Vocabulary, build: &Build<RcStr>) -> Class<RcStr> {
-    build.class(vocab.class_iri(id))
+    build.class(crate::convert::display_class_iri(vocab.class_iri(id)).as_ref())
 }
 
 fn named_individual(

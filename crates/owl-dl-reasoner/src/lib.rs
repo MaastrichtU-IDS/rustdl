@@ -13179,6 +13179,12 @@ fn build_dkey_range_map(
             let fs = match ss {
                 owl_dl_core::StrSet::Top => owl_dl_datatypes::FiniteSet::Top,
                 owl_dl_core::StrSet::Set(s) => owl_dl_datatypes::FiniteSet::Set(s),
+                // #722 PR2a: a string-language key (infinite, or finite with more than 64
+                // strings) has no counting range yet, so it is left out of the map, like
+                // the `lang:` and `plain:` keys: the datatype checker then ignores it,
+                // which can miss a clash but never invent one. Its subsumption and
+                // disjointness edges are seeded at conversion.
+                owl_dl_core::StrSet::Lang(_) => continue,
             };
             map.insert(class_id, owl_dl_datatypes::CardRange::Str(fs));
         } else if let Some(bs) = owl_dl_core::decode_bool_dkey(iri) {
@@ -13191,6 +13197,8 @@ fn build_dkey_range_map(
             let fs = match us {
                 owl_dl_core::StrSet::Top => owl_dl_datatypes::FiniteSet::Top,
                 owl_dl_core::StrSet::Set(s) => owl_dl_datatypes::FiniteSet::Set(s),
+                // Only `xsd:string` mints language keys.
+                owl_dl_core::StrSet::Lang(_) => continue,
             };
             map.insert(class_id, owl_dl_datatypes::CardRange::Uri(fs));
         } else if let Some((min, min_incl, max, max_incl)) = owl_dl_core::decode_float_dkey(iri) {

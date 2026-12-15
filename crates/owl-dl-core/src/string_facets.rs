@@ -135,6 +135,10 @@ enum DefState {
 pub struct Definitions<A> {
     bodies: HashMap<String, DataRange<A>>,
     state: RefCell<HashMap<String, DefState>>,
+    /// #722 (stage 2a): definitions some use of which was not kept exactly (dropped, weakened,
+    /// partly lost, abandoned), or defined more than once. Only an untainted, substituted
+    /// definition records nothing in `dropped`.
+    tainted: RefCell<BTreeSet<String>>,
 }
 
 impl<A: ForIRI> Definitions<A> {
@@ -144,16 +148,24 @@ impl<A: ForIRI> Definitions<A> {
         A: 'c,
     {
         let mut bodies = HashMap::new();
+        let mut tainted = BTreeSet::new();
         for c in components {
             if let Component::DatatypeDefinition(d) = c {
-                bodies
-                    .entry(d.kind.0.to_string())
-                    .or_insert_with(|| d.range.clone());
+                let iri = d.kind.0.to_string();
+                match bodies.entry(iri) {
+                    std::collections::hash_map::Entry::Occupied(e) => {
+                        tainted.insert(e.key().clone());
+                    }
+                    std::collections::hash_map::Entry::Vacant(e) => {
+                        e.insert(d.range.clone());
+                    }
+                }
             }
         }
         Self {
             bodies,
             state: RefCell::new(HashMap::new()),
+            tainted: RefCell::new(tainted),
         }
     }
 
@@ -167,10 +179,18 @@ impl<A: ForIRI> Definitions<A> {
 
     /// Record that the rewrite `rw` was kept: every definition it substituted counts as
     /// substituted.
-    pub fn kept(&self, rw: &Rewrite<A>) {
+    pub fn kept(&self, rw: &Rewrite<A>, exact: bool) {
         for iri in &rw.defs {
             self.mark(iri, DefState::Substituted);
         }
+        if !exact || rw.weakened {
+            self.taint(&rw.referenced);
+        }
+    }
+
+    /// Record that the uses of `iris` in a component were not all kept exactly.
+    pub fn taint(&self, iris: &[String]) {
+        self.tainted.borrow_mut().extend(iris.iter().cloned());
     }
 
     /// The `dropped` label for a `DatatypeDefinition` component, once every component has
@@ -182,6 +202,13 @@ impl<A: ForIRI> Definitions<A> {
             return None;
         };
         let state = self.state.borrow().get(d.kind.0.as_ref()).copied();
+        // #722 PR2a: every use was substituted and converted exactly, so the definition
+        // is fully accounted for: nothing to record.
+        if state == Some(DefState::Substituted)
+            && !self.tainted.borrow().contains(d.kind.0.as_ref())
+        {
+            return None;
+        }
         Some(match state {
             Some(DefState::Substituted) if !weakenable_parts(&d.range).is_empty() => format!(
                 "DatatypeDefinition: {}",
@@ -210,6 +237,8 @@ pub struct Rewrite<A> {
     pub substituted: bool,
     /// The definitions substituted (datatype IRIs).
     pub defs: Vec<String>,
+    /// The definitions referenced, substituted or not (a cycle).
+    pub referenced: Vec<String>,
     /// What was weakened (`string facet`, `xsd:token`, `xsd:token facet`, …), sorted.
     pub weakened_parts: BTreeSet<String>,
 }
@@ -230,6 +259,8 @@ struct Ctx<'d, A> {
     expanding: Vec<String>,
     /// The definitions substituted.
     used: Vec<String>,
+    /// The definitions referenced.
+    referenced: Vec<String>,
     /// What was weakened (see [`Rewrite::weakened_parts`]).
     parts: BTreeSet<String>,
     /// Data-range nodes visited, against [`EXPANSION_BUDGET`].
@@ -251,6 +282,12 @@ fn derived_string<A: ForIRI>(dt: &Datatype<A>) -> Option<&'static str> {
 fn weakenable_part<A: ForIRI>(dr: &DataRange<A>) -> Option<String> {
     match dr {
         DataRange::Datatype(dt) => derived_string(dt).map(|d| format!("xsd:{d}")),
+        // #722 PR2a: a restriction of `xsd:string` with an exact key is kept as it is.
+        DataRange::DatatypeRestriction(dt, facets)
+            if dt.0.as_ref() == XSD_STRING && crate::string_lang::restriction(facets).is_some() =>
+        {
+            None
+        }
         DataRange::DatatypeRestriction(dt, facets)
             if facets.iter().all(|f| {
                 matches!(
@@ -301,6 +338,9 @@ impl<A: ForIRI> Ctx<'_, A> {
                     return self.weaken(dr, pol);
                 };
                 self.defs.mark(&iri, DefState::Referenced);
+                if !self.referenced.contains(&iri) {
+                    self.referenced.push(iri.clone());
+                }
                 if self.expanding.contains(&iri) {
                     return dr.clone();
                 }
@@ -406,6 +446,7 @@ pub fn rewrite<A: ForIRI>(c: &Component<A>, defs: &Definitions<A>) -> Option<Rew
         substituted: false,
         expanding: Vec::new(),
         used: Vec::new(),
+        referenced: Vec::new(),
         parts: BTreeSet::new(),
         nodes: 0,
         overflow: false,
@@ -471,7 +512,11 @@ pub fn rewrite<A: ForIRI>(c: &Component<A>, defs: &Definitions<A>) -> Option<Rew
     // rewrite is the original and there is nothing to gain.
     // F2: past the budget the rewrite is abandoned, so the component drops as before
     // (its definitions are labelled "not substituted").
-    if cx.overflow || (!cx.weakened && !cx.substituted) {
+    if cx.overflow {
+        defs.taint(&cx.referenced);
+        return None;
+    }
+    if !cx.weakened && !cx.substituted {
         return None;
     }
     Some(Rewrite {
@@ -479,6 +524,7 @@ pub fn rewrite<A: ForIRI>(c: &Component<A>, defs: &Definitions<A>) -> Option<Rew
         weakened: cx.weakened,
         substituted: cx.substituted,
         defs: cx.used,
+        referenced: cx.referenced,
         weakened_parts: cx.parts,
     })
 }
@@ -512,7 +558,79 @@ mod tests {
     use horned_owl::model::RcStr;
     use horned_owl::ontology::set::SetOntology;
 
-    const R: &str = r#"DatatypeRestriction(xsd:string xsd:pattern "[a-z]+")"#;
+    /// A restriction with no exact key (#722 (stage 2a)): its minimal automaton needs 2^15
+    /// states, over the compile budget's 16,384, so it is still weakened where positive.
+    const R: &str = r#"DatatypeRestriction(xsd:string xsd:pattern "[ab]*a[ab]{15}")"#;
+    /// A restriction with an exact key: kept as it is, at every polarity.
+    const EXACT: &str = r#"DatatypeRestriction(xsd:string xsd:pattern "[a-z]+")"#;
+
+    #[test]
+    fn r_has_no_exact_key_and_exact_has_one() {
+        let facets = |body: &str| {
+            let cs = components(&format!("DataPropertyRange(:p {body})"));
+            match &cs[0] {
+                Component::DataPropertyRange(r) => match &r.dr {
+                    DataRange::DatatypeRestriction(_, f) => f.clone(),
+                    _ => panic!("a restriction"),
+                },
+                _ => panic!("a range"),
+            }
+        };
+        assert!(crate::string_lang::restriction(&facets(R)).is_none());
+        assert!(crate::string_lang::restriction(&facets(EXACT)).is_some());
+    }
+
+    #[test]
+    fn an_exactly_keyed_restriction_is_not_weakened() {
+        for body in [
+            format!("DataPropertyRange(:p {EXACT})"),
+            format!("SubClassOf(:A DataSomeValuesFrom(:p {EXACT}))"),
+            format!("ClassAssertion(DataSomeValuesFrom(:p {EXACT}) :a)"),
+        ] {
+            assert!(rewritten(&body).is_none(), "{body}");
+        }
+        // Through a definition: substituted, not weakened, and labelled with nothing once
+        // its only use is kept exactly.
+        let cs = components(&format!(
+            "DatatypeDefinition(:d {EXACT}) DataPropertyRange(:p :d)"
+        ));
+        let defs = Definitions::collect(&cs);
+        let range = cs
+            .iter()
+            .find(|c| matches!(c, Component::DataPropertyRange(_)))
+            .expect("the range");
+        let def = cs
+            .iter()
+            .find(|c| matches!(c, Component::DatatypeDefinition(_)))
+            .expect("the definition");
+        let rw = rewrite(range, &defs).expect("rewrite");
+        assert!(rw.substituted && !rw.weakened);
+        assert!(format!("{:?}", rw.components).contains("f: Pattern"));
+        defs.kept(&rw, true);
+        assert_eq!(defs.label(def), None);
+        // A use kept with a loss taints it.
+        defs.kept(&rw, false);
+        assert_eq!(
+            defs.label(def).as_deref(),
+            Some("DatatypeDefinition: substituted at use sites")
+        );
+        // Defined twice: never silent.
+        let cs = components(&format!(
+            "DatatypeDefinition(:d {EXACT}) DatatypeDefinition(:d xsd:string) DataPropertyRange(:p :d)"
+        ));
+        let defs = Definitions::collect(&cs);
+        let range = cs
+            .iter()
+            .find(|c| matches!(c, Component::DataPropertyRange(_)))
+            .expect("the range");
+        let rw = rewrite(range, &defs).expect("rewrite");
+        defs.kept(&rw, true);
+        let def = cs
+            .iter()
+            .find(|c| matches!(c, Component::DatatypeDefinition(_)))
+            .expect("the definition");
+        assert!(defs.label(def).is_some());
+    }
 
     fn components(body: &str) -> Vec<Component<RcStr>> {
         let src = format!(
@@ -731,7 +849,7 @@ mod tests {
             .expect("the definition");
         let rw = rewrite(range, &defs).expect("rewrite");
         assert!(rw.weakened && rw.substituted);
-        defs.kept(&rw);
+        defs.kept(&rw, false);
         assert_eq!(
             defs.label(def).expect("a definition"),
             "DatatypeDefinition: approximated (xsd:token → xsd:string)"

@@ -700,11 +700,29 @@ SubClassOf(:Person DataSomeValuesFrom(:birthDate xsd:integer))
 )
 "#;
 
-/// D10: the reproducer's answer comes from weakened axioms, so it must not be certified
-/// complete, and `dropped` names the approximation (not "unsupported data range").
+/// #722 (stage 2a) FLIPPED: the reproducer's pattern now has an exact key, so the definition
+/// is substituted and kept exactly at its one use: nothing is dropped and nothing
+/// approximated, and the answer is certified (one string-language key, disjoint from
+/// `xsd:integer` by datatype, raises no case-split risk). Before stage 2a this asserted the
+/// approximation; that case is now pinned below with a pattern that has no exact key.
+#[test]
+fn reporter_reproducer_is_exact() {
+    let c = check(REPRO, &["Person"], &[]);
+    assert!(
+        c.stats().dropped.by_kind().is_empty(),
+        "{:?}",
+        c.stats().dropped
+    );
+    assert!(c.completeness_guaranteed());
+}
+
+/// D10: a pattern with no exact key (its minimal automaton needs 2^15 states, over the
+/// compile budget) is still weakened, so the answer is not certified complete, and
+/// `dropped` names the approximation (not "unsupported data range").
 #[test]
 fn reporter_reproducer_signals_the_approximation() {
-    let c = check(REPRO, &["Person"], &[]);
+    let src = REPRO.replace("[0-9]{4}-[0-9]{2}-[0-9]{2}", "[01]*0[01]{15}");
+    let c = check(&src, &["Person"], &[]);
     assert!(!c.completeness_guaranteed());
     let dropped = c.stats().dropped;
     let keys: Vec<&str> = dropped.by_kind().keys().map(String::as_str).collect();

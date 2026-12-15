@@ -535,7 +535,12 @@ impl Dfa {
             let (_, moore_count) = self.moore(&unmetered)?;
             assert_eq!(count, moore_count, "Hopcroft and Moore disagree");
         }
-        // Quotient, then canonical BFS numbering from the start's block.
+        self.quotient(&block, count)
+    }
+
+    /// The quotient by `block` (a congruence with `count` blocks), in canonical form:
+    /// BFS numbering from the start's block, visiting targets in code-point order.
+    fn quotient(&self, block: &[u32], count: usize) -> Result<Self, Error> {
         let mut rep: Vec<Option<usize>> = vec![None; count];
         for (i, &b) in block.iter().enumerate() {
             rep[b as usize].get_or_insert(i);
@@ -770,23 +775,178 @@ impl Dfa {
         }
     }
 
-    /// The DFA accepting exactly `words` (each must be in Σ*; else `None`).
+    /// The DFA accepting exactly `words` (`Ok(None)` if a word has a character outside Σ).
+    ///
+    /// Built directly, not by unioning one automaton per word (#724 re-review: that, and
+    /// Hopcroft's `states × atoms` table, made a few hundred words over a wide alphabet
+    /// reach the budget). A trie is minimised bottom-up by a register of state
+    /// signatures, which is exact for acyclic automata, then completed with one dead
+    /// state and put in canonical form. Cost: linear in the total length of the words.
     pub fn from_words<'w>(
         words: impl IntoIterator<Item = &'w str>,
         budget: &Budget,
     ) -> Result<Option<Self>, Error> {
-        let mut out = Self::empty();
+        // Trie: node 0 is the root.
+        let mut accept: Vec<bool> = vec![false];
+        let mut children: Vec<std::collections::BTreeMap<u32, usize>> =
+            vec![std::collections::BTreeMap::new()];
         for w in words {
             if !crate::class::str_in_sigma(w) {
                 return Ok(None);
             }
-            let ast = Ast::Concat(
-                w.chars()
-                    .map(|c| Ast::Class(IntervalSet::single(c as u32)))
-                    .chain(std::iter::once(Ast::Empty))
-                    .collect(),
+            budget.tick(w.len() as u64 + 1)?;
+            let mut node = 0;
+            for c in w.chars() {
+                let next = children.len();
+                node = *children[node].entry(c as u32).or_insert(next);
+                if node == next {
+                    accept.push(false);
+                    children.push(std::collections::BTreeMap::new());
+                    if children.len() > budget.nfa_states {
+                        return Err(Error::Capped);
+                    }
+                }
+            }
+            accept[node] = true;
+        }
+        // Bottom-up register: children have larger indices than their parent, so a
+        // reverse sweep sees every child first. Id 0 is reserved for the dead state.
+        let n = children.len();
+        let mut canon: Vec<StateId> = vec![0; n];
+        let mut register: HashMap<(bool, Vec<(u32, StateId)>), StateId> = HashMap::new();
+        let mut reps: Vec<usize> = vec![usize::MAX]; // canonical id -> a trie node
+        for node in (0..n).rev() {
+            let sig = (
+                accept[node],
+                children[node]
+                    .iter()
+                    .map(|(&c, &t)| (c, canon[t]))
+                    .collect::<Vec<_>>(),
             );
-            out = out.union(&Self::from_ast(&ast, budget)?, budget)?;
+            let next = StateId::try_from(reps.len()).map_err(|_| Error::Capped)?;
+            let id = *register.entry(sig).or_insert(next);
+            if id == next {
+                reps.push(node);
+            }
+            canon[node] = id;
+        }
+        if reps.len() > budget.states {
+            return Err(Error::Capped);
+        }
+        // Complete over Σ: gaps go to the dead state (id 0).
+        let complete = |edges: Vec<(u32, StateId)>| -> Vec<(u32, u32, StateId)> {
+            let mut out = Vec::new();
+            for &(lo, hi) in SIGMA {
+                let mut cur = lo;
+                for &(c, t) in edges.iter().filter(|&&(c, _)| lo <= c && c <= hi) {
+                    if c > cur {
+                        out.push((cur, c - 1, 0));
+                    }
+                    out.push((c, c, t));
+                    cur = c + 1;
+                }
+                if cur <= hi {
+                    out.push((cur, hi, 0));
+                }
+            }
+            out
+        };
+        let mut states: Vec<State> = Vec::with_capacity(reps.len());
+        states.push(State {
+            accept: false,
+            trans: complete(Vec::new()),
+        });
+        for &node in &reps[1..] {
+            let edges: Vec<(u32, StateId)> = children[node]
+                .iter()
+                .map(|(&c, &t)| (c, canon[t]))
+                .collect();
+            budget.tick(edges.len() as u64 + 1)?;
+            states.push(State {
+                accept: accept[node],
+                trans: complete(edges),
+            });
+        }
+        // Start at the root's state; every state is distinct (the register is exact and
+        // the dead state is the only non-accepting state with no way to accept), so the
+        // identity partition is the minimal one.
+        let root = canon[0] as usize;
+        let mut dfa = Self::from_states(states);
+        dfa.states.swap(0, root);
+        let fix = |t: StateId| -> StateId {
+            if t as usize == root {
+                0
+            } else if t == 0 {
+                StateId::try_from(root).unwrap_or(0)
+            } else {
+                t
+            }
+        };
+        for st in &mut dfa.states {
+            for tr in &mut st.trans {
+                tr.2 = fix(tr.2);
+            }
+        }
+        let identity: Vec<u32> = (0..dfa.states.len())
+            .map(|i| u32::try_from(i).map_err(|_| Error::Capped))
+            .collect::<Result<_, _>>()?;
+        let count = identity.len();
+        Ok(Some(dfa.quotient(&identity, count)?))
+    }
+
+    /// The words of a finite language, if there are at most `limit` (`None` otherwise, or
+    /// when the language is infinite). Lengths are not restricted here; see
+    /// [`crate::Lang::words`].
+    pub(crate) fn words_upto(
+        &self,
+        min_len: u64,
+        max_len: Option<u64>,
+        limit: usize,
+        budget: &Budget,
+    ) -> Result<Option<Vec<String>>, Error> {
+        let live = self.live();
+        if !live[0] {
+            return Ok(Some(Vec::new()));
+        }
+        let mut out: Vec<String> = Vec::new();
+        // DFS over live states; a word longer than the state count means a cycle, and
+        // with no upper bound that is an infinite language.
+        let cap_len = max_len.unwrap_or(self.states.len() as u64);
+        let mut stack: Vec<(StateId, String, u64)> = vec![(0, String::new(), 0)];
+        while let Some((q, w, len)) = stack.pop() {
+            budget.tick(1)?;
+            let st = &self.states[q as usize];
+            if st.accept && len >= min_len {
+                out.push(w.clone());
+                if out.len() > limit {
+                    return Ok(None);
+                }
+            }
+            if len == cap_len {
+                if max_len.is_none() && st.trans.iter().any(|t| live[t.2 as usize]) {
+                    return Ok(None); // a live successor past every acyclic length
+                }
+                continue;
+            }
+            for &(lo, hi, t) in st.trans.iter().rev() {
+                if !live[t as usize] {
+                    continue;
+                }
+                if u64::from(hi - lo) > limit as u64 {
+                    return Ok(None);
+                }
+                for c in (lo..=hi).rev() {
+                    let Some(ch) = char::from_u32(c) else {
+                        continue;
+                    };
+                    let mut w2 = w.clone();
+                    w2.push(ch);
+                    stack.push((t, w2, len + 1));
+                }
+            }
+            if stack.len() > limit.saturating_mul(64).max(4096) {
+                return Ok(None);
+            }
         }
         Ok(Some(out))
     }

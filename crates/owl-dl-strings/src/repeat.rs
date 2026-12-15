@@ -80,6 +80,11 @@ impl Shape {
             let Some(class) = as_class(inner) else {
                 continue;
             };
+            // The lower bound's proof needs a word through the repeat (#727 review F1):
+            // `[a-[a]]{0,100}` is `ε`, two states, not 102.
+            if class.is_empty() {
+                continue;
+            }
             let mut fixed: u64 = 0;
             let mut ok = true;
             for (j, other) in parts.iter().enumerate() {
@@ -147,11 +152,13 @@ impl Shape {
 /// last looping, when unbounded), accepting from `min`, and a dead state.
 fn chain(class: &IntervalSet, min: u32, max: Option<u32>, budget: &Budget) -> Result<Dfa, Error> {
     let top = max.unwrap_or(min) as usize;
-    if top.saturating_add(2) > budget.states {
+    let rest = class.complement();
+    // The counting states, and a dead state unless `C = Σ` loops forever (#727 review F4).
+    let reachable = top + 1 + usize::from(max.is_some() || !rest.is_empty());
+    if reachable > budget.states {
         return Err(Error::Capped);
     }
     let dead = StateId::try_from(top + 1).map_err(|_| Error::Capped)?;
-    let rest = class.complement();
     let edges = |on_class: StateId| -> Vec<(u32, u32, StateId)> {
         let mut v: Vec<(u32, u32, StateId)> = class
             .ranges()
@@ -320,6 +327,25 @@ mod tests {
         }
     }
 
+    /// `[\\s\\S]{3,}` (every character) has no dead state: four states, and a budget of four
+    /// states is enough (#727 review F4).
+    #[test]
+    fn chain_counts_the_dead_state_only_when_reachable() {
+        let Ok(Ast::Class(all)) = parse("[\\s\\S]") else {
+            panic!("class");
+        };
+        assert_eq!(all.ranges(), crate::class::IntervalSet::sigma().ranges());
+        let four = Budget::new(4, 1 << 20, 1 << 20, u64::MAX);
+        let d = chain(&all, 3, None, &four).expect("fits");
+        assert_eq!(d.len(), 4);
+        assert_eq!(chain(&all, 4, None, &four), Err(Error::Capped));
+        let Ok(Ast::Class(a)) = parse("a") else {
+            panic!("class");
+        };
+        assert_eq!(chain(&a, 2, None, &four).map(|d| d.len()), Ok(4));
+        assert_eq!(chain(&a, 3, None, &four), Err(Error::Capped));
+    }
+
     #[test]
     fn shapes() {
         let shape = |p: &str| {
@@ -340,5 +366,8 @@ mod tests {
         assert_eq!(shape("a{3}b{1,3}"), Some((1, 1, Some(3), 3)));
         assert_eq!(shape("x(a|[bc]){0,9}"), Some((1, 0, Some(9), 1)));
         assert_eq!(shape("(a|bc){0,9}"), None);
+        // An empty class matches no character: no shape, so no fold (#727 review F1).
+        assert_eq!(shape("[a-[a]]{0,100}"), None);
+        assert_eq!(shape("x[a-[a]]{0,50}y"), None);
     }
 }

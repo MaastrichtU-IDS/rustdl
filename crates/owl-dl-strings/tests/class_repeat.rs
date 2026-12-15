@@ -31,8 +31,36 @@ impl Rng {
     }
 }
 
+/// Parts around the repeat. Besides fixed-length ones, unequal-length alternations,
+/// optionals, empty groups and empty classes (#727 review F2, from Fable's review set): the
+/// shape detector must refuse those or fold exactly, which the language check pins.
 const FIXED: &[&str] = &[
-    "a", "[bc]", "(de|fg)", "\\d", "\\p{Lu}", ".", "x{2}", "-", "é",
+    "a",
+    "[bc]",
+    "(de|fg)",
+    "\\d",
+    "\\p{Lu}",
+    ".",
+    "x{2}",
+    "-",
+    "é",
+    "(d|fg)",
+    "a?",
+    "()",
+    "(a|)",
+    "[a-[a]]",
+    "x{0}",
+    "(ab|cd){2}",
+    "(a{2}|bc)",
+    "(a{2}|b)",
+    "(x|[a-[a]])",
+    "b*",
+    "b{1,2}",
+    "(()|())",
+    "((a|b)c)",
+    "(a(b|c){2})",
+    "([a-[a]]{0})",
+    "b{2,}",
 ];
 const CLASSES: &[&str] = &[
     "a",
@@ -42,6 +70,10 @@ const CLASSES: &[&str] = &[
     "(a|\\d)",
     "\\w",
     "[\\p{L}\\p{N} ]",
+    "[a-[a]]",
+    "[\\s\\S]",
+    "((a))",
+    "(a|(b|c))",
 ];
 const ALPHABET: &[char] = &[
     'a', 'b', 'c', 'd', 'e', 'f', 'g', 'x', '1', 'Q', 'é', ' ', '-', '\n',
@@ -102,7 +134,7 @@ fn folded_values_are_the_general_ones_wherever_the_general_path_decides() {
     let mut r = Rng(722);
     let (mut equal, mut chain, mut folded, mut capped) = (0, 0, 0, 0);
     // Debug builds cross-check every minimisation against Moore's algorithm: fewer cases.
-    let patterns = if cfg!(debug_assertions) { 30 } else { 150 };
+    let patterns = if cfg!(debug_assertions) { 40 } else { 150 };
     for _ in 0..patterns {
         let p = pattern(&mut r);
         let g = Lang::from_pattern(&p, &big()).unwrap_or_else(|e| panic!("{p}: {e}"));
@@ -156,7 +188,7 @@ fn folded_values_are_the_general_ones_wherever_the_general_path_decides() {
     }
     println!("equal {equal}, chain {chain}, folded {folded}, capped {capped}");
     assert!(
-        equal > 2 * patterns && folded > 2 * patterns,
+        equal > 2 * patterns && folded > patterns,
         "equal {equal}, folded {folded}"
     );
 }

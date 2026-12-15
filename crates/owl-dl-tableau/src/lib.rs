@@ -4102,25 +4102,34 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
             h: Option<&RoleHierarchy>,
         ) -> Option<crate::graph::DepSet> {
             let h = h?;
-            let mut limited: Vec<(&RoleId, &(u32, crate::graph::DepSet))> = top
-                .limits
-                .iter()
-                .filter(|(p, _)| !by_role.contains_key(p))
-                .collect();
-            if limited.is_empty() {
+            // Walked up from the roles that demand values, so a node whose roles have
+            // no limited strict super-role costs one `super_roles` scan per role
+            // (#729 review: walking down from every limit cost +56% CPU on
+            // `ore_ont_10874`). Sorted by (limit, sub-role), so the demands reach
+            // `card_sat`'s greedy packing in `RoleId` order.
+            let mut pairs: Vec<(RoleId, RoleId)> = Vec::new();
+            for (&q, a) in by_role {
+                if a.mins.is_empty() {
+                    continue;
+                }
+                for &p in h.super_roles(q) {
+                    if p != q && top.limits.contains_key(&p) && !by_role.contains_key(&p) {
+                        pairs.push((p, q));
+                    }
+                }
+            }
+            if pairs.is_empty() {
                 return None;
             }
-            limited.sort_unstable_by_key(|(p, _)| **p);
-            let mut subs: Vec<(&RoleId, &SetAcc<R>)> =
-                by_role.iter().filter(|(_, a)| !a.mins.is_empty()).collect();
-            subs.sort_unstable_by_key(|(q, _)| **q);
-            for (&p, (n, limit_deps)) in limited {
+            pairs.sort_unstable();
+            let mut at = 0;
+            while at < pairs.len() {
+                let p = pairs[at].0;
+                let (n, limit_deps) = &top.limits[&p];
                 let mut mins: Vec<Card<R>> = Vec::new();
                 let mut deps = limit_deps.clone();
-                for &(&q, a) in &subs {
-                    if q == p || !h.super_roles(q).contains(&p) {
-                        continue;
-                    }
+                while at < pairs.len() && pairs[at].0 == p {
+                    let a = &by_role[&pairs[at].1];
                     mins.extend(a.mins.iter().map(|c| {
                         let range = a
                             .universal
@@ -4129,6 +4138,7 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
                         Card::new(range, c.n)
                     }));
                     deps = crate::deps::union(&deps, &a.deps);
+                    at += 1;
                 }
                 if mins.iter().map(|d| u64::from(d.n)).sum::<u64>() <= u64::from(*n) {
                     continue;

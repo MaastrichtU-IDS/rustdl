@@ -111,7 +111,7 @@ All notable changes to rustdl are documented here. Format is based on
     and says so once on stderr.
   - Not changed: `classify` still takes an `ABox` that counts data values as consistent on
     the consistency wedge's model, without the check `consistent` runs (#344), and flags
-    it with `relies_on_trusted_consistency` (on main too;
+    it with `relies_on_trusted_consistency` (on main too; #730,
     `docs/known-limitations/classify-consistency-skips-data-count-verify.md`).
 
 - **Axioms using a facet-restricted `xsd:string` are kept, weakened, instead of dropped

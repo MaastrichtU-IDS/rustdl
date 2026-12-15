@@ -1,7 +1,7 @@
 # classify trusts the consistency wedge's model on an ABox that counts data values
 
-**Status:** open, signalled. A wrong `consistent: true` from `classify`, never a wrong
-`false`. Found in Fable's review of #729 (#722); it was already on main (`388138a1`).
+**Status:** open (#730), signalled. A wrong `consistent: true` from `classify`, never a
+wrong `false`. Found in Fable's review of #729 (#722); it was already on main (`388138a1`).
 
 The consistency wedge does not count data values. #344 handles that for `consistent` and
 for the single queries (`PreparedOntology::query_consistency`): where the ontology counts

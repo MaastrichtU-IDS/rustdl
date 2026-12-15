@@ -120,3 +120,75 @@ fn max_length_8000_is_exact_and_fast() {
     .expect("diff");
     assert!(d.contains(&"a".repeat(4001)) && !d.contains(&"a".repeat(4000)));
 }
+
+/// #722 PR-U: Unicode classes are hundreds of ranges each (`\p{L}` is about 680 in Unicode
+/// 16.0.0), so a pattern of a few characters carries thousands of interval labels.
+/// Repeating or mixing them must stay metered: exact when small, `Capped` when not, never
+/// unbounded. A complete DFA state over `\p{L}` has ~1,360 edges, so the 131,072-transition
+/// bound caps a counted repeat of such a class at roughly 95 copies: a schema pattern like
+/// `[\p{L}\p{N} ]{1,255}` has no exact language with the default budget (the caller keeps
+/// its approximation), and is refused within ~150 ms.
+#[test]
+fn unicode_classes_in_repetition_are_metered() {
+    for (p, capped) in [
+        ("\\p{L}+", false),
+        ("\\p{L}{1,90}", false),
+        ("[\\p{L}\\p{M}\\p{N}]{1,40}", false),
+        ("\\i\\c*", false),
+        ("[\\w.\\-]+@[\\w.\\-]+", false),
+        ("[\\p{L}\\p{N} ]{1,255}", true),
+        ("[^\\p{C}]{0,255}", true),
+        ("(\\p{L}?){9990}", true),
+        ("([\\p{L}\\p{Nd}]?[\\p{Lu}\\p{Mn}]?){4500}", true),
+        (
+            "(\\p{Lu}|\\p{Ll}|\\p{Lt}|\\p{Lm}|\\p{Lo}|\\p{Mn}|\\p{Mc}|\\p{Me}|\\p{Nd}|\\p{Nl}\
+             |\\p{No}|\\p{Pc}|\\p{Pd}|\\p{Ps}|\\p{Pe}|\\p{Pi}|\\p{Pf}|\\p{Po}|\\p{Zs}|\\p{Sm}\
+             |\\p{Sc}|\\p{Sk}|\\p{So}|\\p{Cc}|\\p{Cf}|\\p{Co}|\\p{Cn})*",
+            false,
+        ),
+    ] {
+        let b = Budget::default();
+        let r = timed(p, || Lang::from_pattern(p, &b));
+        assert!(b.used() > 0, "{p}: no work metered");
+        match r {
+            Err(Error::Capped) => assert!(capped, "{p}: capped"),
+            Ok(l) => {
+                assert!(!capped, "{p}: exact");
+                let _ = timed(p, || l.complement(&b));
+            }
+            Err(e) => panic!("{p}: {e}"),
+        }
+    }
+    if let Some(kb) = peak_rss_kb() {
+        assert!(kb < 256_000, "peak RSS {kb} kB");
+    }
+}
+
+/// A wide class under a repeat of thousands (#722 PR-U). Every DFA state carries ~1,360
+/// edges, so before the bound on the automaton built ahead of minimisation (twice
+/// [`Budget::transitions`]) this built ~11 million transitions: 266 MB and ~2 s, stopped
+/// only by the work meter. Now it is refused at the transition bound, fast and small.
+#[test]
+fn wide_classes_under_long_repeats_are_capped_fast() {
+    for p in [
+        "\\p{L}{0,8000}",
+        "\\w{0,8000}",
+        "[\\w-[\\p{L}]]{0,8000}",
+        "\\p{Lu}{0,8000}",
+    ] {
+        let b = Budget::default();
+        assert_eq!(
+            timed(p, || Lang::from_pattern(p, &b)),
+            Err(Error::Capped),
+            "{p}"
+        );
+        assert!(
+            b.used() < b.work / 5,
+            "{p}: {} work, so not stopped by the edge bound",
+            b.used()
+        );
+    }
+    if let Some(kb) = peak_rss_kb() {
+        assert!(kb < 256_000, "peak RSS {kb} kB");
+    }
+}

@@ -13,15 +13,24 @@
 //! (`\n \r \t \\ \| \. \? \* \+ \( \) \{ \} \- \[ \] \^`) and `MultiCharEsc` are escapes.
 //! Xerces also accepts `\~`, `\!`, `\#` and `\a`; this parser does not.
 //!
-//! **Refusals.** This crate has no Unicode tables yet (they come with the "PR-U" stage of
-//! #722), so the constructs that need them are refused, never guessed: `\p{…}`, `\P{…}`,
-//! `\i \I \c \C`, `\w \W`, `\d \D` (`\d` is `\p{Nd}`), and character-class subtraction
-//! (`[a-z-[aeiou]]`). So is a pattern containing a character outside Σ, a repeat whose
-//! bound does not fit, and a pattern whose unrolled size passes [`MAX_UNROLLED`]. A caller
-//! treats every error the same way, as "no exact language": the reasoner keeps its sound
-//! drop-or-weaken behaviour.
+//! **Unicode.** `\p{…}` / `\P{…}` (categories and blocks), `\i \I \c \C`, `\w \W` and
+//! `\d \D` take their sets from [`crate::unicode`], pinned to Unicode
+//! [`UNICODE_VERSION`](crate::unicode::UNICODE_VERSION). A category name outside the grammar
+//! (`\p{Cs}`, `\p{Lx}`) is invalid. A block name the tables do not know is **refused**
+//! ([`Refusal::UnknownBlock`]): XSD 1.1 §G.4.2.4 lets it mean every character, or (at user
+//! option) none, or an error, and refusing is sound under each reading.
+//!
+//! **Subtraction** (`[a-z-[aeiou]]`) nests: the subtracted part is itself a character class
+//! expression. A negated group is negated before the subtraction (`[^a-[b]]` is every
+//! character but `a` and `b`).
+//!
+//! **Refusals.** Also refused: a pattern containing a character outside Σ, a repeat whose
+//! bound does not fit, and a pattern whose unrolled size passes [`MAX_UNROLLED`], or whose
+//! groups or subtractions nest too deeply. A caller treats every error the same way, as "no
+//! exact language": the reasoner keeps its sound drop-or-weaken behaviour.
 
 use crate::class::{IntervalSet, in_sigma};
+use crate::unicode;
 
 /// The largest total size of a pattern after its counted repeats are unrolled, in
 /// character-class positions. `(a{1000}){1000}` is 10⁶ and is refused; the bound is on the
@@ -50,23 +59,16 @@ pub enum Ast {
     },
 }
 
-/// A construct this crate does not support yet. Refusing is sound: the caller keeps its
+/// A construct this crate does not support. Refusing is sound: the caller keeps its
 /// approximation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refusal {
-    /// `\p{…}` / `\P{…}`: Unicode categories and blocks.
-    UnicodeProperty,
-    /// `\i \I \c \C`: XML name characters.
-    NameChar,
-    /// `\w \W`.
-    WordChar,
-    /// `\d \D` (`\p{Nd}`).
-    Digit,
-    /// Character-class subtraction.
-    Subtraction,
+    /// `\p{IsX}` / `\P{IsX}` with a block name the Unicode tables do not know.
+    UnknownBlock,
     /// A character outside Σ (XML `Char`) in the pattern.
     NonChar,
-    /// A repeat bound that does not fit, or an unrolled size past [`MAX_UNROLLED`].
+    /// A repeat bound that does not fit, an unrolled size past [`MAX_UNROLLED`], or nesting
+    /// deeper than the parser allows.
     TooLarge,
 }
 
@@ -247,7 +249,7 @@ impl Parser<'_> {
                 self.i += 1;
                 Ok(inner)
             }
-            '[' => Ok(Ast::Class(self.char_class_expr()?)),
+            '[' => Ok(Ast::Class(self.char_class_expr(0)?)),
             '.' => {
                 self.i += 1;
                 // WildcardEsc: every character except \n and \r.
@@ -287,10 +289,16 @@ impl Parser<'_> {
             }
             's' => Ok(space()),
             'S' => Ok(space().complement()),
-            'p' | 'P' => Err(RegexError::Refused(Refusal::UnicodeProperty)),
-            'i' | 'I' | 'c' | 'C' => Err(RegexError::Refused(Refusal::NameChar)),
-            'w' | 'W' => Err(RegexError::Refused(Refusal::WordChar)),
-            'd' | 'D' => Err(RegexError::Refused(Refusal::Digit)),
+            'i' => Ok(unicode::name_start_char()),
+            'I' => Ok(unicode::name_start_char().complement()),
+            'c' => Ok(unicode::name_char()),
+            'C' => Ok(unicode::name_char().complement()),
+            'w' => Ok(unicode::word_char()),
+            'W' => Ok(unicode::word_char().complement()),
+            'd' => Ok(unicode::digit()),
+            'D' => Ok(unicode::digit().complement()),
+            'p' => self.char_prop(),
+            'P' => Ok(self.char_prop()?.complement()),
             _ => {
                 self.i -= 1;
                 Err(self.invalid("escape outside the XSD grammar"))
@@ -298,16 +306,41 @@ impl Parser<'_> {
         }
     }
 
+    /// After `\p` or `\P`: `'{' charProp '}'`, with `charProp ::= IsCategory | IsBlock`
+    /// (`[85]`–`[96]`). Returns the set `\p{…}` denotes.
+    fn char_prop(&mut self) -> Result<IntervalSet, RegexError> {
+        if self.peek() != Some('{') {
+            return Err(self.invalid("expected '{' after \\p or \\P"));
+        }
+        let start = self.i + 1;
+        let Some(len) = self.s[start..].iter().position(|&c| c == '}') else {
+            return Err(self.invalid("unterminated \\p{"));
+        };
+        let name: String = self.s[start..start + len].iter().collect();
+        self.i = start + len + 1;
+        if let Some(block) = name.strip_prefix("Is") {
+            // `IsBlock ::= 'Is' [a-zA-Z0-9#x2D]+`
+            if block.is_empty() || !block.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+                return Err(self.invalid("malformed block name"));
+            }
+            return unicode::block(block).ok_or(RegexError::Refused(Refusal::UnknownBlock));
+        }
+        unicode::category(&name).ok_or_else(|| self.invalid("unknown category"))
+    }
+
     /// `charClassExpr ::= '[' charGroup ']'`, with
     /// `charGroup ::= (posCharGroup | negCharGroup) ('-' charClassExpr)?`.
     ///
     /// A `-` is a literal only as the first character of the group (after any `^`) or as
     /// the last one before `]`; between two single characters it makes a range; before
-    /// `[` it is subtraction (refused). Any other `-` is refused as invalid: XSD 1.0 and
-    /// 1.1 differ on some placements, so the strict reading is the one that can never
-    /// accept what a validator rejects.
-    fn char_class_expr(&mut self) -> Result<IntervalSet, RegexError> {
+    /// `[` it is subtraction, which ends the group. Any other `-` is refused as invalid:
+    /// XSD 1.0 and 1.1 differ on some placements, so the strict reading is the one that
+    /// can never accept what a validator rejects.
+    fn char_class_expr(&mut self, depth: usize) -> Result<IntervalSet, RegexError> {
         debug_assert_eq!(self.peek(), Some('['));
+        if depth > MAX_DEPTH {
+            return Err(RegexError::Refused(Refusal::TooLarge));
+        }
         self.i += 1;
         let negated = if self.peek() == Some('^') {
             self.i += 1;
@@ -336,7 +369,14 @@ impl Parser<'_> {
                         if parts == 0 {
                             return Err(self.invalid("subtraction from an empty group"));
                         }
-                        return Err(RegexError::Refused(Refusal::Subtraction));
+                        // `'-' charClassExpr`, then the group's own `]`.
+                        self.i += 1;
+                        let subtracted = self.char_class_expr(depth + 1)?;
+                        if self.peek() != Some(']') {
+                            return Err(self.invalid("expected ']' after a subtraction"));
+                        }
+                        self.i += 1;
+                        return Ok(group(items, negated).difference(&subtracted));
                     }
                     if parts == 0 || next == Some(']') {
                         // A literal hyphen at the start or the end of the group.
@@ -374,9 +414,7 @@ impl Parser<'_> {
                 }
             }
         }
-        // Normalised once: unioning item by item is quadratic in the class size.
-        let set = IntervalSet::from_ranges(items);
-        Ok(if negated { set.complement() } else { set })
+        Ok(group(items, negated))
     }
 
     /// After a single character `lo`: a range `lo-hi` if a `-` and a single character
@@ -415,6 +453,13 @@ impl Parser<'_> {
         }
         Ok(IntervalSet::range(lo, hi))
     }
+}
+
+/// A `posCharGroup` / `negCharGroup` from its items. Normalised once: unioning item by item
+/// is quadratic in the class size.
+fn group(items: Vec<(u32, u32)>, negated: bool) -> IntervalSet {
+    let set = IntervalSet::from_ranges(items);
+    if negated { set.complement() } else { set }
 }
 
 /// `\s`: `[#x20#x9#xD#xA]`.
@@ -480,21 +525,107 @@ mod tests {
     }
 
     #[test]
-    fn refuses_what_needs_unicode_tables() {
+    fn refuses_unknown_blocks_and_oversized_patterns() {
         for (p, r) in [
-            ("\\p{Lu}", Refusal::UnicodeProperty),
-            ("\\P{IsBasicLatin}", Refusal::UnicodeProperty),
-            ("\\i\\c*", Refusal::NameChar),
-            ("[\\I]", Refusal::NameChar),
-            ("\\w", Refusal::WordChar),
-            ("\\d{4}", Refusal::Digit),
-            ("[a-z-[aeiou]]", Refusal::Subtraction),
+            ("\\p{IsFoo}", Refusal::UnknownBlock),
+            ("\\P{IsNoBlock}", Refusal::UnknownBlock),
+            // §G.4.2.3: the name is matched as written; no case folding.
+            ("\\p{Isbasiclatin}", Refusal::UnknownBlock),
+            ("\\p{IsBasiclatin}", Refusal::UnknownBlock),
+            ("[\\p{IsGreekAndCoptic}a]", Refusal::UnknownBlock),
             ("(a{1000}){1000}", Refusal::TooLarge),
             ("a{99999999999}", Refusal::TooLarge),
             ("\u{1}", Refusal::NonChar),
         ] {
             assert_eq!(parse(p), Err(RegexError::Refused(r)), "{p:?}");
         }
+    }
+
+    #[test]
+    fn unicode_escapes_parse_and_malformed_ones_are_invalid() {
+        for p in [
+            "\\p{L}",
+            "\\p{Lu}",
+            "\\P{Cn}",
+            "\\p{C}",
+            "\\p{IsBasicLatin}",
+            "\\p{IsLatin-1Supplement}",
+            "\\p{IsGreek}",
+            "\\i\\c*",
+            "[\\I\\C]",
+            "\\w+\\W",
+            "\\d{4}\\D",
+            "[a-z-[aeiou]]",
+            "[^a-[b]]",
+            "[a-z-[b-y-[c]]]",
+            "[\\p{L}-[\\p{Lu}]]",
+            "[\\w-[\\d]]",
+            "[a-c-[b]]",
+        ] {
+            ok(p);
+        }
+        for p in [
+            "\\p{Cs}",
+            "\\p{Lx}",
+            "\\p{}",
+            "\\p{Is}",
+            "\\p{IsBasic Latin}",
+            "\\p{IsBasic_Latin}",
+            "\\pL",
+            "\\p{L",
+            "\\p",
+            "[a-[b]-[c]]",
+            "[a-[b]c]",
+            "[-[a]]",
+            "[a-[]]",
+            "[a-[b]",
+            "[a-\\d]",
+            "[\\w-a]",
+        ] {
+            assert!(
+                matches!(parse(p), Err(RegexError::Invalid { .. })),
+                "{p:?} must be invalid, got {:?}",
+                parse(p)
+            );
+        }
+    }
+
+    /// A multi-character escape is the same set bare and inside a class (XSD 1.1 §G.4.1).
+    #[test]
+    fn bare_and_bracketed_escapes_are_one_set() {
+        for e in [
+            "\\w", "\\W", "\\s", "\\S", "\\d", "\\D", "\\i", "\\I", "\\c", "\\C", "\\p{L}",
+        ] {
+            assert_eq!(ok(e), ok(&format!("[{e}]")), "{e}");
+        }
+    }
+
+    #[test]
+    fn subtraction_nests_and_negation_comes_first() {
+        let set = |p: &str| match ok(p) {
+            Ast::Class(c) => c,
+            other => panic!("{p}: {other:?}"),
+        };
+        let chars =
+            |c: &IntervalSet| -> String { ('a'..='z').filter(|&x| c.contains(x as u32)).collect() };
+        assert_eq!(chars(&set("[a-z-[aeiou]]")), "bcdfghjklmnpqrstvwxyz");
+        assert_eq!(chars(&set("[a-z-[b-y-[c]]]")), "acz");
+        // {d} out of c-x, that out of b-y (leaving b, d, y), that out of a-z.
+        assert_eq!(
+            chars(&set("[a-z-[b-y-[c-x-[d]]]]")),
+            "acefghijklmnopqrstuvwxz"
+        );
+        let neg = set("[^a-[b]]");
+        assert!(!neg.contains('a' as u32) && !neg.contains('b' as u32) && neg.contains('c' as u32));
+        assert!(
+            set("[a-[a]]").is_empty(),
+            "an empty difference is a valid empty class"
+        );
+        let deep = format!(
+            "[a{}]",
+            "-[a".repeat(MAX_DEPTH + 5) + &"]".repeat(MAX_DEPTH + 5)
+        );
+        assert_eq!(parse(&deep), Err(RegexError::Refused(Refusal::TooLarge)));
     }
 
     #[test]

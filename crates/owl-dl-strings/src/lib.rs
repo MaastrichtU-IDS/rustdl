@@ -12,6 +12,8 @@
 //! - [`class`]: code-point interval sets and the alphabet Σ (XML 1.0 `Char`).
 //! - [`regex`]: the XSD regex parser (XML Schema 1.1 Part 2, Appendix G), with strict
 //!   escapes and explicit refusals.
+//! - [`unicode`]: the sets behind `\p{…}`, `\i`, `\c`, `\w` and `\d`, from one checked-in
+//!   Unicode 16.0.0 snapshot.
 //! - [`dfa`]: complete, minimal, canonical DFAs over code-point intervals.
 //! - [`lang`]: a language = a DFA plus a length interval in closed form, so a
 //!   `maxLength 8000` facet costs nothing.
@@ -20,6 +22,9 @@ pub mod class;
 pub mod dfa;
 pub mod lang;
 pub mod regex;
+pub mod unicode;
+#[allow(clippy::unreadable_literal)]
+mod unicode_tables;
 
 use std::cell::Cell;
 

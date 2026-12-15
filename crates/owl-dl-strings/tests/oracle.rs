@@ -7,11 +7,17 @@
 //!   `Refused` error);
 //! - the oracle says **match / nomatch** and we produce a language → it must agree;
 //! - the oracle says match / nomatch and we refuse → allowed (sound: the caller keeps its
-//!   approximation), counted, and every refusal must name a construct PR1-lite refuses;
+//!   approximation) and counted;
 //! - the oracle says match / nomatch and we say `Invalid` → a disagreement, allowed only for
 //!   patterns on [`TOLERATED_INVALID`];
 //! - a row on [`DEVIATIONS`] is one where the oracle departs from the XSD 1.1 spec: there the
 //!   fixture must still hold the oracle's answer and we must give the spec's.
+//!
+//! Since #722 PR-U the 221 rows whose patterns use `\p`, `\d`, `\i`, `\c`, `\w` or
+//! subtraction are decided rather than refused, and all agree with the oracle, including
+//! the 11 with a supplementary character (where Xerces reads every code point as unassigned:
+//! rule X2 of `tests/unicode_oracle.rs`), so no row here needs a tolerance tag. The
+//! Unicode-dependent constructs are tested against three engines in `tests/unicode_oracle.rs`.
 //!
 //! **Independence.** The oracle shares no code with this crate. The property tests in
 //! `tests/algebra.rs` are a different kind of check: their reference matcher runs on this

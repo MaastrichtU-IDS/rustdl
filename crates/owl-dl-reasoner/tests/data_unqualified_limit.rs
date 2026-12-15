@@ -12,7 +12,9 @@
 //! (`DataOneOf` and `xsd:string`), integer, decimal, double, boolean and dateTime. The
 //! `deps__n_*` cases (Fable's #729 review) put the limit or the demand behind independent
 //! disjunctions, so a clash whose dependency set drops the limit's branch backjumps past
-//! the choice that escapes it and reads `:A` unsatisfiable. Generated
+//! the choice that escapes it and reads `:A` unsatisfiable. The `*__p_eq_*`, `*__p_chain*` and
+//! `*__p_diamond` cases put the limit on an equivalent, a two-level super-property, a
+//! mid-chain property or the top of a diamond. Generated
 //! by `~/rustdl/sweeps/bugfix/722/toplim/gen_test.py` from the probes in `toplim/can/`.
 
 #![allow(clippy::unwrap_used)]
@@ -191,6 +193,10 @@ const NEGATIVE: &[(&str, &str)] = &[
         r#"FunctionalDataProperty(:p) SubObjectPropertyOf(ObjectPropertyChain(:q :q) :s) SubClassOf(:A ObjectSomeValuesFrom(:q ObjectSomeValuesFrom(:q owl:Thing))) SubClassOf(:A ObjectAllValuesFrom(:s DataMinCardinality(1 :p DatatypeRestriction(xsd:integer xsd:minInclusive "0"^^xsd:integer xsd:maxInclusive "9"^^xsd:integer))))"#,
     ),
     (
+        "int__n_diamond_ge1",
+        r#"Declaration(DataProperty(:t1)) Declaration(DataProperty(:t2)) SubDataPropertyOf(:r :t1) SubDataPropertyOf(:r :t2) SubDataPropertyOf(:t1 :p) SubDataPropertyOf(:t2 :p) SubClassOf(:A ObjectSomeValuesFrom(:q ObjectIntersectionOf(DataMaxCardinality(1 :p) DataMinCardinality(1 :r DatatypeRestriction(xsd:integer xsd:minInclusive "0"^^xsd:integer xsd:maxInclusive "9"^^xsd:integer)))))"#,
+    ),
+    (
         "int__n_fun_ge1",
         r#"FunctionalDataProperty(:p) SubClassOf(:A ObjectSomeValuesFrom(:q DataMinCardinality(1 :p DatatypeRestriction(xsd:integer xsd:minInclusive "0"^^xsd:integer xsd:maxInclusive "9"^^xsd:integer))))"#,
     ),
@@ -217,6 +223,10 @@ const NEGATIVE: &[(&str, &str)] = &[
     (
         "str__n_chain_ge1",
         r#"FunctionalDataProperty(:p) SubObjectPropertyOf(ObjectPropertyChain(:q :q) :s) SubClassOf(:A ObjectSomeValuesFrom(:q ObjectSomeValuesFrom(:q owl:Thing))) SubClassOf(:A ObjectAllValuesFrom(:s DataMinCardinality(1 :p DataOneOf("a" "b" "c"))))"#,
+    ),
+    (
+        "str__n_diamond_ge1",
+        r#"Declaration(DataProperty(:t1)) Declaration(DataProperty(:t2)) SubDataPropertyOf(:r :t1) SubDataPropertyOf(:r :t2) SubDataPropertyOf(:t1 :p) SubDataPropertyOf(:t2 :p) SubClassOf(:A ObjectSomeValuesFrom(:q ObjectIntersectionOf(DataMaxCardinality(1 :p) DataMinCardinality(1 :r DataOneOf("a" "b" "c")))))"#,
     ),
     (
         "str__n_fun_ge1",
@@ -378,8 +388,28 @@ const POSITIVE: &[(&str, &str)] = &[
         "SubDataPropertyOf(:r :p) SubClassOf(:A ObjectSomeValuesFrom(:q ObjectIntersectionOf(DataMaxCardinality(1 :p) DataMinCardinality(2 :r xsd:dateTime))))",
     ),
     (
+        "int__p_chain2",
+        r#"Declaration(DataProperty(:t1)) Declaration(DataProperty(:t2)) SubDataPropertyOf(:r :t1) SubDataPropertyOf(:t1 :p) SubClassOf(:A ObjectSomeValuesFrom(:q ObjectIntersectionOf(DataMaxCardinality(1 :p) DataMinCardinality(2 :r DatatypeRestriction(xsd:integer xsd:minInclusive "0"^^xsd:integer xsd:maxInclusive "9"^^xsd:integer)))))"#,
+    ),
+    (
         "int__p_chain_ge2",
         r#"FunctionalDataProperty(:p) SubObjectPropertyOf(ObjectPropertyChain(:q :q) :s) SubClassOf(:A ObjectSomeValuesFrom(:q ObjectSomeValuesFrom(:q owl:Thing))) SubClassOf(:A ObjectAllValuesFrom(:s DataMinCardinality(2 :p DatatypeRestriction(xsd:integer xsd:minInclusive "0"^^xsd:integer xsd:maxInclusive "9"^^xsd:integer))))"#,
+    ),
+    (
+        "int__p_chain_mid",
+        r#"Declaration(DataProperty(:t1)) Declaration(DataProperty(:t2)) SubDataPropertyOf(:r :t1) SubDataPropertyOf(:t1 :p) SubClassOf(:A ObjectSomeValuesFrom(:q ObjectIntersectionOf(DataMaxCardinality(1 :t1) DataMinCardinality(2 :r DatatypeRestriction(xsd:integer xsd:minInclusive "0"^^xsd:integer xsd:maxInclusive "9"^^xsd:integer)))))"#,
+    ),
+    (
+        "int__p_diamond",
+        r#"Declaration(DataProperty(:t1)) Declaration(DataProperty(:t2)) SubDataPropertyOf(:r :t1) SubDataPropertyOf(:r :t2) SubDataPropertyOf(:t1 :p) SubDataPropertyOf(:t2 :p) SubClassOf(:A ObjectSomeValuesFrom(:q ObjectIntersectionOf(DataMaxCardinality(1 :p) DataMinCardinality(2 :r DatatypeRestriction(xsd:integer xsd:minInclusive "0"^^xsd:integer xsd:maxInclusive "9"^^xsd:integer)))))"#,
+    ),
+    (
+        "int__p_eq_limit_on_p",
+        r#"Declaration(DataProperty(:t1)) Declaration(DataProperty(:t2)) EquivalentDataProperties(:p :r) SubClassOf(:A ObjectSomeValuesFrom(:q ObjectIntersectionOf(DataMaxCardinality(1 :p) DataMinCardinality(2 :r DatatypeRestriction(xsd:integer xsd:minInclusive "0"^^xsd:integer xsd:maxInclusive "9"^^xsd:integer)))))"#,
+    ),
+    (
+        "int__p_eq_limit_on_r",
+        r#"Declaration(DataProperty(:t1)) Declaration(DataProperty(:t2)) EquivalentDataProperties(:p :r) SubClassOf(:A ObjectSomeValuesFrom(:q ObjectIntersectionOf(DataMaxCardinality(1 :r) DataMinCardinality(2 :p DatatypeRestriction(xsd:integer xsd:minInclusive "0"^^xsd:integer xsd:maxInclusive "9"^^xsd:integer)))))"#,
     ),
     (
         "int__p_exact1_ge2",
@@ -410,8 +440,28 @@ const POSITIVE: &[(&str, &str)] = &[
         r#"SubDataPropertyOf(:r :p) SubClassOf(:A ObjectSomeValuesFrom(:q ObjectIntersectionOf(DataMaxCardinality(1 :p) DataMinCardinality(2 :r DatatypeRestriction(xsd:integer xsd:minInclusive "0"^^xsd:integer xsd:maxInclusive "9"^^xsd:integer)))))"#,
     ),
     (
+        "str__p_chain2",
+        r#"Declaration(DataProperty(:t1)) Declaration(DataProperty(:t2)) SubDataPropertyOf(:r :t1) SubDataPropertyOf(:t1 :p) SubClassOf(:A ObjectSomeValuesFrom(:q ObjectIntersectionOf(DataMaxCardinality(1 :p) DataMinCardinality(2 :r DataOneOf("a" "b" "c")))))"#,
+    ),
+    (
         "str__p_chain_ge2",
         r#"FunctionalDataProperty(:p) SubObjectPropertyOf(ObjectPropertyChain(:q :q) :s) SubClassOf(:A ObjectSomeValuesFrom(:q ObjectSomeValuesFrom(:q owl:Thing))) SubClassOf(:A ObjectAllValuesFrom(:s DataMinCardinality(2 :p DataOneOf("a" "b" "c"))))"#,
+    ),
+    (
+        "str__p_chain_mid",
+        r#"Declaration(DataProperty(:t1)) Declaration(DataProperty(:t2)) SubDataPropertyOf(:r :t1) SubDataPropertyOf(:t1 :p) SubClassOf(:A ObjectSomeValuesFrom(:q ObjectIntersectionOf(DataMaxCardinality(1 :t1) DataMinCardinality(2 :r DataOneOf("a" "b" "c")))))"#,
+    ),
+    (
+        "str__p_diamond",
+        r#"Declaration(DataProperty(:t1)) Declaration(DataProperty(:t2)) SubDataPropertyOf(:r :t1) SubDataPropertyOf(:r :t2) SubDataPropertyOf(:t1 :p) SubDataPropertyOf(:t2 :p) SubClassOf(:A ObjectSomeValuesFrom(:q ObjectIntersectionOf(DataMaxCardinality(1 :p) DataMinCardinality(2 :r DataOneOf("a" "b" "c")))))"#,
+    ),
+    (
+        "str__p_eq_limit_on_p",
+        r#"Declaration(DataProperty(:t1)) Declaration(DataProperty(:t2)) EquivalentDataProperties(:p :r) SubClassOf(:A ObjectSomeValuesFrom(:q ObjectIntersectionOf(DataMaxCardinality(1 :p) DataMinCardinality(2 :r DataOneOf("a" "b" "c")))))"#,
+    ),
+    (
+        "str__p_eq_limit_on_r",
+        r#"Declaration(DataProperty(:t1)) Declaration(DataProperty(:t2)) EquivalentDataProperties(:p :r) SubClassOf(:A ObjectSomeValuesFrom(:q ObjectIntersectionOf(DataMaxCardinality(1 :r) DataMinCardinality(2 :p DataOneOf("a" "b" "c")))))"#,
     ),
     (
         "str__p_exact1_ge2",

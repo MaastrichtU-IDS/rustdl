@@ -6,6 +6,30 @@ All notable changes to rustdl are documented here. Format is based on
 
 ## [Unreleased]
 
+### Added
+
+- **`owl-dl-strings`: XSD regular expressions and string-language automata (#722, stage
+  PR1-lite).** A new internal crate, not yet used by the reasoner, so no answer changes.
+  - An XSD 1.1 Appendix G regex parser with XSD semantics (implicit anchoring, `^`/`$`
+    literal, `.` excluding CR/LF, `\s` as exactly four characters) and **strict
+    escapes**. Constructs that need Unicode tables (`\p`, `\P`, `\i`, `\c`, `\w`, `\d`,
+    their negations, class subtraction) are refused for now, as is a pattern whose
+    unrolled size passes 20,000.
+  - Complete, minimal, canonical DFAs over code-point intervals on the XML 1.0 `Char`
+    alphabet: intersection, union, difference, complement, inclusion, emptiness, and
+    counting (finite, past `u64`, or infinite). Length facets stay in closed form, so
+    `maxLength 8000` costs no states. Every operation is bounded by a budget and returns
+    an error instead of a guess.
+  - Tested against checked-in answers of an independent XSD engine (JDK Xerces and the
+    JDK W3C Schema validator, agreeing): 5,360 pattern rows and an 88,134-pair
+    class-boundary differential. They agree everywhere except one adjudicated Xerces
+    deviation: Xerces' `.` excludes U+2028/U+2029, which XSD 1.1 §G.4.2.6 includes.
+    Property tests of the automata run against a reference matcher.
+  - Subset construction and minimisation are metered and bounded in memory, and
+    minimisation is Hopcroft's. A blow-up is refused within bounded work and memory
+    (adversarial inputs can still take a few CPU-seconds before the refusal), and
+    `maxLength 8000` intervals are answered exactly.
+
 ### Fixed
 
 - **Axioms using a facet-restricted `xsd:string` are kept, weakened, instead of dropped

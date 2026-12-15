@@ -1798,3 +1798,33 @@ SubClassOf(:A DataSomeValuesFrom(:p DataOneOf(" b")))
         &[],
     );
 }
+
+/// #725 review F1: `:token` is a custom datatype that only shares `xsd:token`'s local name.
+/// Its value space is unconstrained, so `A` is satisfiable (`HermiT` with
+/// `--ignoreUnsupportedDatatypes`; it rejects the datatype otherwise), and the range drops
+/// as unsupported rather than being weakened.
+#[test]
+fn derived_n17_lookalike_token() {
+    let c = check(
+        r"Prefix(:=<http://example.org/>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Prefix(rdf:=<http://www.w3.org/1999/02/22-rdf-syntax-ns#>)
+Prefix(rdfs:=<http://www.w3.org/2000/01/rdf-schema#>)
+Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
+Ontology(<http://example.org/n17_lookalike_token>
+Declaration(Class(:A))
+Declaration(Class(:B))
+Declaration(DataProperty(:p))
+Declaration(NamedIndividual(:i))
+Declaration(Datatype(:token))
+DataPropertyRange(:p :token)
+SubClassOf(:A DataSomeValuesFrom(:p xsd:integer))
+)
+",
+        &[],
+        &[],
+    );
+    let dropped = c.stats().dropped;
+    let keys: Vec<&str> = dropped.by_kind().keys().map(String::as_str).collect();
+    assert_eq!(keys, ["DataPropertyRange: unsupported data range"]);
+}

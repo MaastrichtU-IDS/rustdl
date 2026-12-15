@@ -674,6 +674,12 @@ mod tests {
             "SubClassOf(:A DataSomeValuesFrom(:p DatatypeRestriction(xsd:token xsd:minInclusive \"a\")))",
             "DataPropertyRange(:p xsd:anyURI)",
             "DataPropertyRange(:p <http://www.w3.org/2001/XMLSchema#tokens>)",
+            // #725 review F1: a derived type's local name in another namespace is a custom
+            // datatype, whose value space is unconstrained; it must not be weakened.
+            "DataPropertyRange(:p :token)",
+            "DataPropertyRange(:p <http://example.org/language>)",
+            "DataPropertyRange(:p <http://www.w3.org/2001/XMLSchemaNCName>)",
+            "SubClassOf(:A DataSomeValuesFrom(:p DatatypeRestriction(:Name xsd:maxLength \"3\"^^xsd:integer)))",
         ] {
             assert!(rewritten(body).is_none(), "{body}");
         }

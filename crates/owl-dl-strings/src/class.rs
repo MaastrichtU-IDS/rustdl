@@ -67,7 +67,7 @@ impl IntervalSet {
     }
 
     /// Normalise arbitrary intervals (sorted, merged). Does not clip to Σ.
-    fn from_ranges(it: impl IntoIterator<Item = (u32, u32)>) -> Self {
+    pub(crate) fn from_ranges(it: impl IntoIterator<Item = (u32, u32)>) -> Self {
         let mut v: Vec<(u32, u32)> = it.into_iter().filter(|&(lo, hi)| lo <= hi).collect();
         v.sort_unstable();
         let mut out: Vec<(u32, u32)> = Vec::with_capacity(v.len());

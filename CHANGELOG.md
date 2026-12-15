@@ -26,8 +26,9 @@ All notable changes to rustdl are documented here. Format is based on
     deviation: Xerces' `.` excludes U+2028/U+2029, which XSD 1.1 §G.4.2.6 includes.
     Property tests of the automata run against a reference matcher.
   - Subset construction and minimisation are metered and bounded in memory, and
-    minimisation is Hopcroft's, so a blow-up such as `(a?){20000}` is refused in
-    about 0.2 s, and `maxLength 8000` intervals are answered exactly.
+    minimisation is Hopcroft's. A blow-up is refused within bounded work and memory
+    (adversarial inputs can still take a few CPU-seconds before the refusal), and
+    `maxLength 8000` intervals are answered exactly.
 
 ### Fixed
 

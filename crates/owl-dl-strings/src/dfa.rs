@@ -50,7 +50,13 @@ pub struct Dfa {
 #[derive(Default)]
 struct Nfa {
     eps: Vec<Vec<usize>>,
-    trans: Vec<Vec<(IntervalSet, usize)>>,
+    /// `(class id, target)`: a class is stored once in `classes` however many times a
+    /// counted repeat unrolls it (#724 review: a 17,000-range class unrolled 9,990 times
+    /// must not be copied 9,990 times).
+    trans: Vec<Vec<(u32, usize)>>,
+    classes: Vec<IntervalSet>,
+    /// Class id by the address of its `Ast::Class` node, which is stable during `build`.
+    class_of: HashMap<usize, u32>,
 }
 
 impl Nfa {
@@ -75,7 +81,17 @@ impl Nfa {
             Ast::Class(set) => {
                 let (s, e) = (self.add(), self.add());
                 if !set.is_empty() {
-                    self.trans[s].push((set.clone(), e));
+                    let key = std::ptr::from_ref(set) as usize;
+                    let id = if let Some(&id) = self.class_of.get(&key) {
+                        id
+                    } else {
+                        budget.tick(set.ranges().len() as u64)?;
+                        let id = u32::try_from(self.classes.len()).map_err(|_| Error::Capped)?;
+                        self.classes.push(set.clone());
+                        self.class_of.insert(key, id);
+                        id
+                    };
+                    self.trans[s].push((id, e));
                 }
                 (s, e)
             }
@@ -233,36 +249,45 @@ impl Dfa {
             sigma_points.push(hi + 1);
         }
         while let Some(id) = queue.pop_front() {
-            // Sweep the label intervals of the subset: `+t` at `lo`, `-t` at `hi + 1`.
-            let mut events: Vec<(u32, bool, usize)> = Vec::new();
+            // Group the subset's labels by class: each class is swept once, with the
+            // targets of every NFA state that carries it. Everything is ticked before it
+            // is allocated (#724 review: a wide class unrolled many times).
+            let mut groups: HashMap<u32, Vec<usize>> = HashMap::new();
             for &s in &sets[id as usize] {
-                for (label, t) in &nfa.trans[s] {
-                    for &(lo, hi) in label.ranges() {
-                        events.push((lo, true, *t));
-                        events.push((hi + 1, false, *t));
-                    }
+                budget.tick(nfa.trans[s].len() as u64 + 1)?;
+                for &(c, t) in &nfa.trans[s] {
+                    groups.entry(c).or_default().push(t);
                 }
             }
-            budget.tick(events.len() as u64 + 1)?;
+            let mut events: Vec<(u32, bool, u32)> = Vec::new();
+            for &c in groups.keys() {
+                let ranges = nfa.classes[c as usize].ranges();
+                budget.tick(2 * ranges.len() as u64)?;
+                for &(lo, hi) in ranges {
+                    events.push((lo, true, c));
+                    events.push((hi + 1, false, c));
+                }
+            }
             let mut points: Vec<u32> = events.iter().map(|e| e.0).collect();
             points.extend_from_slice(&sigma_points);
             points.sort_unstable();
             points.dedup();
             events.sort_unstable();
-            let mut active: std::collections::BTreeMap<usize, u32> =
-                std::collections::BTreeMap::new();
+            // A class's ranges are disjoint, so a class is active or not.
+            let mut active: std::collections::BTreeSet<u32> = std::collections::BTreeSet::new();
+            let mut active_targets: usize = 0;
+            let mut by_active: HashMap<Vec<u32>, StateId> = HashMap::new();
             let mut e = 0;
             let mut trans = Vec::new();
             for w in points.windows(2) {
                 while e < events.len() && events[e].0 == w[0] {
-                    let (_, add, t) = events[e];
+                    let (_, add, c) = events[e];
+                    let n = groups[&c].len();
                     if add {
-                        *active.entry(t).or_insert(0) += 1;
-                    } else if let Some(c) = active.get_mut(&t) {
-                        *c -= 1;
-                        if *c == 0 {
-                            active.remove(&t);
-                        }
+                        active.insert(c);
+                        active_targets += n;
+                    } else if active.remove(&c) {
+                        active_targets -= n;
                     }
                     e += 1;
                 }
@@ -270,10 +295,26 @@ impl Dfa {
                 if !crate::class::in_sigma(lo) {
                     continue; // segments never straddle Σ's edges: Σ's bounds are points
                 }
-                let mut target: Vec<usize> = active.keys().copied().collect();
-                budget.tick(target.len() as u64 + 1)?;
-                nfa.closure(&mut target, &mut stamp, &mut gen_, budget)?;
-                let t = intern(target, &mut sets, &mut queue)?;
+                // Segments with the same active classes have the same target: compute
+                // it once per distinct class set (a wide class alternates between two).
+                budget.tick(active.len() as u64 + 1)?;
+                let key: Vec<u32> = active.iter().copied().collect();
+                let t = if let Some(&t) = by_active.get(&key) {
+                    t
+                } else {
+                    budget.tick(active_targets as u64 + 1)?;
+                    let mut target: Vec<usize> = active
+                        .iter()
+                        .flat_map(|c| groups[c].iter().copied())
+                        .collect();
+                    target.sort_unstable();
+                    target.dedup();
+                    budget.tick(target.len() as u64 + 1)?;
+                    nfa.closure(&mut target, &mut stamp, &mut gen_, budget)?;
+                    let t = intern(target, &mut sets, &mut queue)?;
+                    by_active.insert(key, t);
+                    t
+                };
                 trans.push((lo, hi, t));
             }
             states.push(State {

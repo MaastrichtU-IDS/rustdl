@@ -315,7 +315,7 @@ impl Parser<'_> {
         } else {
             false
         };
-        let mut set = IntervalSet::empty();
+        let mut items: Vec<(u32, u32)> = Vec::new();
         let mut parts = 0usize;
         loop {
             let Some(c) = self.peek() else {
@@ -341,7 +341,7 @@ impl Parser<'_> {
                     if parts == 0 || next == Some(']') {
                         // A literal hyphen at the start or the end of the group.
                         self.i += 1;
-                        set = set.union(&IntervalSet::single('-' as u32));
+                        items.push((u32::from(b'-'), u32::from(b'-')));
                         parts += 1;
                         continue;
                     }
@@ -360,20 +360,22 @@ impl Parser<'_> {
                         {
                             return Err(self.invalid("a range cannot start at a class escape"));
                         }
-                        set = set.union(&esc);
+                        items.extend_from_slice(esc.ranges());
                     } else {
                         let lo = esc.ranges()[0].0;
-                        set = set.union(&self.maybe_range(lo)?);
+                        items.extend_from_slice(self.maybe_range(lo)?.ranges());
                     }
                     parts += 1;
                 }
                 _ => {
                     self.i += 1;
-                    set = set.union(&self.maybe_range(c as u32)?);
+                    items.extend_from_slice(self.maybe_range(c as u32)?.ranges());
                     parts += 1;
                 }
             }
         }
+        // Normalised once: unioning item by item is quadratic in the class size.
+        let set = IntervalSet::from_ranges(items);
         Ok(if negated { set.complement() } else { set })
     }
 

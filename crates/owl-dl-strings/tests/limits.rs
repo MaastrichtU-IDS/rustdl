@@ -22,6 +22,16 @@ fn timed<T>(what: &str, f: impl FnOnce() -> T) -> T {
     r
 }
 
+/// `([C]?){9990}` with `C` a class of `n` separated code points: within the parser's size
+/// cap (which counts a class as one node), but `n` ranges per copy (#724 re-review: 3.5 GB
+/// at n = 9,000 and an 8 GB allocation abort at n = 17,000).
+fn wide_class_repeat(n: u32) -> String {
+    let class: String = (0..n)
+        .map(|k| char::from_u32(0x4E00 + 2 * k).expect("cjk"))
+        .collect();
+    format!("([{class}]?){{9990}}")
+}
+
 /// 600 distinct characters per side: every DFA state carries ~1,200 labels.
 fn fat_alternation() -> String {
     let ch = |k: u32| char::from_u32(0x4E00 + k).expect("cjk").to_string();
@@ -37,6 +47,11 @@ fn subset_construction_blowups_are_capped_fast() {
         ("(a?){20000}", "(a?){20000}".to_owned()),
         ("([ab]?[cd]?){4500}", "([ab]?[cd]?){4500}".to_owned()),
         ("fat alternation", fat_alternation()),
+        ("([C]?){9990}, |C| = 9,000 ranges", wide_class_repeat(9_000)),
+        (
+            "([C]?){9990}, |C| = 17,000 ranges",
+            wide_class_repeat(17_000),
+        ),
     ] {
         let b = Budget::default();
         let r = timed(name, || Lang::from_pattern(&p, &b));
@@ -45,10 +60,11 @@ fn subset_construction_blowups_are_capped_fast() {
         assert!(b.used() > 0, "{name}: no work metered");
     }
     // Memory is bounded too (Linux: peak RSS of this test process, which the other tests
-    // in this file barely add to). The bound on stored subsets keeps it near 30 MB; the
-    // unbounded construction reached 5.6 GB.
+    // in this file barely add to). Class sharing and the bound on stored subsets keep it
+    // near 35 MB; the unbounded construction reached 5.6 GB, and an unshared wide class
+    // ~400 MB before the work meter stopped it.
     if let Some(kb) = peak_rss_kb() {
-        assert!(kb < 1_000_000, "peak RSS {kb} kB");
+        assert!(kb < 256_000, "peak RSS {kb} kB");
     }
 }
 

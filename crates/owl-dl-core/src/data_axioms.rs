@@ -319,7 +319,9 @@ fn emit_data_oneof_violations(
                 }
             }
         }
-        if enums.iter().any(|s| !s.contains(value)) {
+        // #728 review N1: a value with a character outside XML `Char` is never concluded
+        // from (a miss, not a clash), as in `literal_provably_outside_range`.
+        if owl_dl_strings::class::str_in_sigma(value) && enums.iter().any(|s| !s.contains(value)) {
             out.push(Axiom::SubClassOf {
                 sub: top_id,
                 sup: bot_id,
@@ -1470,11 +1472,24 @@ const XSD_STRING: &str = "http://www.w3.org/2001/XMLSchema#string";
 /// within `xsd:string` is set-equal. Language-tagged literals and any other
 /// datatype are rejected at parse → the whole range/value drops (sound
 /// under-approx), so two members can never spuriously coincide.
+///
+/// #722 (stage 2a): `Lang` is an exact string language from a facet-restricted `xsd:string`
+/// (see [`crate::string_lang`]). It is never empty and never every string (those
+/// normalise to `Set(∅)` and `Top`, decided exactly). A finite language of at most
+/// [`crate::string_lang::ENUMERATE_LIMIT`] strings normalises to `Set` whenever its
+/// strings can be enumerated within the budget, which is almost always; one that cannot
+/// (a wide class that reaches acceptance only below `minLength`, say) stays `Lang`, and
+/// is then not counted exactly: a miss, never a wrong answer (#728 review F3). Relations
+/// involving it are exact when computed; a computation cut by the budget answers on the
+/// sound side (not a subset, not disjoint).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StrSet {
     Top,
     Set(BTreeSet<String>),
+    Lang(std::sync::Arc<crate::string_lang::LangKey>),
 }
+
+use crate::string_lang::all_in_xml_char as all_in_sigma;
 
 impl StrSet {
     pub fn singleton(s: String) -> Self {
@@ -1484,10 +1499,24 @@ impl StrSet {
     /// `self ⊆ other`: anything ⊆ `Top`; `Top` is a subset only of `Top`;
     /// two finite sets compare by ordinary set inclusion.
     pub fn subset(&self, other: &Self) -> bool {
+        use crate::string_lang::{lang_subset, lang_within_set};
         match (self, other) {
             (_, StrSet::Top) => true,
-            (StrSet::Top, StrSet::Set(_)) => false,
+            // A `Lang` is never every string, and `Top` is not finite.
+            (StrSet::Top, StrSet::Set(_) | StrSet::Lang(_)) => false,
             (StrSet::Set(a), StrSet::Set(b)) => a.is_subset(b),
+            (StrSet::Set(a), StrSet::Lang(l)) => a.iter().all(|s| l.lang().contains(s)),
+            (StrSet::Lang(l), StrSet::Set(b)) => lang_within_set(l, b),
+            (StrSet::Lang(a), StrSet::Lang(b)) => lang_subset(a, b),
+        }
+    }
+
+    /// Whether the string `s` is a member.
+    pub fn contains(&self, s: &str) -> bool {
+        match self {
+            StrSet::Top => true,
+            StrSet::Set(m) => m.contains(s),
+            StrSet::Lang(l) => l.lang().contains(s),
         }
     }
 
@@ -1497,23 +1526,50 @@ impl StrSet {
     pub fn disjoint(&self, other: &Self) -> bool {
         match (self, other) {
             (StrSet::Top, _) | (_, StrSet::Top) => false,
-            (StrSet::Set(a), StrSet::Set(b)) => a.is_disjoint(b),
+            // #728 review F2/N1: a member with a character outside XML `Char` is no
+            // string value a range could hold or exclude; as for literals
+            // (`literal_provably_outside_range`), it is never concluded from: it "may be
+            // in" any other range, so the two are not disjoint. For two finite sets too
+            // (`b|c` normalises to one, and so does `DataOneOf`).
+            (StrSet::Set(a), StrSet::Set(b)) => {
+                all_in_sigma(a) && all_in_sigma(b) && a.is_disjoint(b)
+            }
+            (StrSet::Set(a), StrSet::Lang(l)) | (StrSet::Lang(l), StrSet::Set(a)) => !a
+                .iter()
+                .any(|s| !owl_dl_strings::class::str_in_sigma(s) || l.lang().contains(s)),
+            (StrSet::Lang(a), StrSet::Lang(b)) => crate::string_lang::lang_disjoint(a, b),
         }
     }
 
     /// `DataIntersectionOf` support: `self ∩ other`.
-    /// `Top ∩ Top = Top`; `Top ∩ Set(S) = Set(S)`; `Set(A) ∩ Set(B) = Set(A∩B)`.
-    pub(crate) fn intersect(&self, other: &Self) -> Self {
-        match (self, other) {
+    /// `Top ∩ Top = Top`; `Top ∩ Set(S) = Set(S)`; `Set(A) ∩ Set(B) = Set(A∩B)`;
+    /// `Set(A) ∩ Lang(L)` keeps the members of `A` in `L`; `Lang ∩ Lang` is the
+    /// conjunction of the two restrictions. `None` when the result has no exact key,
+    /// including a finite set with a member outside XML `Char`, which is neither kept
+    /// nor dropped (#728 review F2/N1).
+    pub(crate) fn intersect(&self, other: &Self) -> Option<Self> {
+        Some(match (self, other) {
             (StrSet::Top, x) | (x, StrSet::Top) => x.clone(),
-            (StrSet::Set(a), StrSet::Set(b)) => StrSet::Set(a.intersection(b).cloned().collect()),
-        }
+            (StrSet::Set(a), StrSet::Set(b)) => {
+                if !(all_in_sigma(a) && all_in_sigma(b)) {
+                    return None;
+                }
+                StrSet::Set(a.intersection(b).cloned().collect())
+            }
+            (StrSet::Set(a), StrSet::Lang(l)) | (StrSet::Lang(l), StrSet::Set(a)) => {
+                if !all_in_sigma(a) {
+                    return None;
+                }
+                StrSet::Set(a.iter().filter(|s| l.lang().contains(s)).cloned().collect())
+            }
+            (StrSet::Lang(a), StrSet::Lang(b)) => crate::string_lang::conjunction(a, b)?,
+        })
     }
 
     /// True iff the set contains no string (only possible for finite sets).
     pub(crate) fn is_empty(&self) -> bool {
         match self {
-            StrSet::Top => false,
+            StrSet::Top | StrSet::Lang(_) => false,
             StrSet::Set(s) => s.is_empty(),
         }
     }
@@ -1674,6 +1730,10 @@ pub(crate) fn exact_string_literal<A: ForIRI>(l: &Literal<A>) -> Option<String> 
 pub(crate) fn parse_string_range<A: ForIRI>(dr: &DataRange<A>) -> Option<StrSet> {
     match dr {
         DataRange::Datatype(dt) if dt.0.as_ref() == XSD_STRING => Some(StrSet::Top),
+        // #722 PR2a: `xsd:string` restricted by pattern / length facets, exactly.
+        DataRange::DatatypeRestriction(dt, facets) if dt.0.as_ref() == XSD_STRING => {
+            crate::string_lang::restriction(facets)
+        }
         DataRange::DataOneOf(lits) if !lits.is_empty() => {
             let mut set = BTreeSet::new();
             for l in lits {
@@ -2889,7 +2949,7 @@ fn fold_same_bucket(members: Vec<RangeBucket>) -> Option<DataIntersectionDkey> {
                 }
                 Some(RangeBucket::Str(a)) => {
                     if let RangeBucket::Str(b) = next {
-                        Some(RangeBucket::Str(a.intersect(&b)))
+                        Some(RangeBucket::Str(a.intersect(&b)?))
                     } else {
                         return None;
                     }
@@ -3461,10 +3521,12 @@ pub fn literal_provably_outside_range<A: ForIRI>(range: &DataRange<A>, lit: &Lit
         let Some(s) = exact_string_literal(lit) else {
             return false;
         };
-        return match &r {
-            StrSet::Top => false,
-            StrSet::Set(members) => !members.contains(&s),
-        };
+        // A literal with a character outside XML `Char` is no string value at all:
+        // never conclude from it (a miss, not a clash).
+        if !owl_dl_strings::class::str_in_sigma(&s) {
+            return false;
+        }
+        return !r.contains(&s);
     }
     // Unrecognised range: don't fire.
     false
@@ -4944,6 +5006,44 @@ Ontology(<http://t/x>
         horned_owl::model::Literal::Simple {
             literal: s.to_string(),
         }
+    }
+
+    fn pattern_range(p: &str) -> DataRange<RcStr> {
+        use horned_owl::model::{Build, Datatype};
+        let b: Build<RcStr> = Build::new_rc();
+        DataRange::DatatypeRestriction(
+            Datatype(b.iri("http://www.w3.org/2001/XMLSchema#string")),
+            vec![FacetRestriction {
+                f: Facet::Pattern,
+                l: str_lit(p),
+            }],
+        )
+    }
+
+    /// #722 (stage 2a): a string literal against a pattern range, by membership. (The `ABox`
+    /// fast path that reads this is backed up by the tableau, so only a unit test can
+    /// tell it is right.)
+    #[test]
+    fn literal_provably_outside_range_string_language() {
+        let digits = pattern_range("[0-9]+");
+        assert!(literal_provably_outside_range(&digits, &str_lit("abc")));
+        assert!(literal_provably_outside_range(&digits, &str_lit("12a")));
+        assert!(!literal_provably_outside_range(&digits, &str_lit("123")));
+        // "١٢" is `\d` (Nd) but not `[0-9]`.
+        assert!(literal_provably_outside_range(
+            &digits,
+            &str_lit("\u{661}\u{662}")
+        ));
+        let d = pattern_range("\\d+");
+        assert!(!literal_provably_outside_range(
+            &d,
+            &str_lit("\u{661}\u{662}")
+        ));
+        // A character outside XML `Char` is no string value: never concluded from.
+        assert!(!literal_provably_outside_range(
+            &digits,
+            &str_lit("\u{FFFE}")
+        ));
     }
 
     #[test]

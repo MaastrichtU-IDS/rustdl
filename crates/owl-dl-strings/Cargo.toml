@@ -10,10 +10,11 @@ repository.workspace = true
 readme.workspace = true
 keywords.workspace = true
 categories.workspace = true
-# Not published yet: no published crate depends on it until #722's PR2a wires it into
-# owl-dl-core, and a NEW crate name cannot use the release workflow's OIDC token for its
-# first publish (see .github/workflows/publish-crates.yml). Flip this with PR2a.
-publish = false
+# Published: owl-dl-core depends on it since #722's PR2a. A NEW crate name cannot use the
+# release workflow's OIDC token for its first publish, so the first publish of this crate
+# is by hand, with an API token, before the next tag (see the FIRST-RELEASE SEQUENCE in
+# .github/workflows/publish-crates.yml; `publish = false` is already removed here, so
+# step 3 is done).
 
 [dependencies]
 thiserror.workspace = true

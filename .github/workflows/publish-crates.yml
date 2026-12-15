@@ -22,7 +22,9 @@ name: Publish crates
 # WHAT GETS PUBLISHED. `--workspace` publishes every member WITHOUT
 # `publish = false`, in dependency order, waiting for index propagation between
 # crates. As of v0.4.24 that is exactly five: owl-dl-core, owl-dl-datatypes,
-# owl-dl-saturation, owl-dl-tableau, owl-dl-reasoner. Deliberately excluded:
+# owl-dl-saturation, owl-dl-tableau, owl-dl-reasoner. #722 PR2a adds owl-dl-strings
+# (a dependency of owl-dl-core); its first publish is manual, per the sequence below.
+# Deliberately excluded:
 #   owl-dl-cli     - uses `horned_owl::io::omn`, which exists only in the
 #                    `[patch.crates-io]` fork rev. `[patch]` is NOT carried in a
 #                    published manifest, so a consumer resolves upstream 1.4 and
@@ -50,7 +52,9 @@ name: Publish crates
 #      MUST precede the manual publish. An earlier version of this list had it as
 #      step 5 and the manual publish therefore failed.
 #   4. `cargo publish -p <newcrate>` by hand, with an API token. Needs step 2 first,
-#      since it depends on the just-published sibling versions.
+#      since it depends on the just-published sibling versions. (A new crate with NO
+#      sibling dependency, like owl-dl-strings, can instead go FIRST, at the version
+#      the next tag carries: list it in PREPUBLISHED_OK and the tag's run skips it.)
 #   5. crates.io -> that crate -> Settings -> Trusted Publishing -> Add
 #      (owner MaastrichtU-IDS, repo rustdl, workflow publish-crates.yml,
 #       environment crates-io -- the environment name is part of the OIDC claim and
@@ -76,6 +80,10 @@ jobs:
   preflight:
     name: Pre-flight (no credentials)
     runs-on: ubuntu-latest
+    outputs:
+      # Crates already on crates.io at this exact version by a MANUAL first publish
+      # (allowed by PREPUBLISHED_OK below), as `--exclude` arguments for the publish.
+      exclude: ${{ steps.plan.outputs.exclude }}
     steps:
       - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@stable
@@ -99,18 +107,33 @@ jobs:
       # --skip-existing, so it would error anyway — failing here means a clear
       # message before anything is attempted, instead of an opaque registry error
       # part-way through an irreversible multi-crate run.
+      #
+      # EXCEPTION, for the FIRST-RELEASE SEQUENCE: a crate in PREPUBLISHED_OK that is
+      # already on crates.io at exactly this version was published by hand (its first
+      # publish cannot use OIDC), so it is skipped rather than failed: the dry run and
+      # the publish exclude it, and its dependents resolve it from the registry. Any
+      # other crate already at this version still fails the job. #722 PR2a made
+      # owl-dl-strings publishable; publish it by hand at the version the tag
+      # carries, add its trusted publisher, then tag. Remove it from the list once a
+      # tag has published it through this workflow.
       - name: Publish plan (fails if a version is already on crates.io)
+        id: plan
+        env:
+          PREPUBLISHED_OK: owl-dl-strings
         run: |
           ver=$($VER_CMD | python3 -c "import json,sys;print(next(p['version'] for p in json.load(sys.stdin)['packages'] if p['name']=='owl-dl-core'))")
           crates=$($VER_CMD | python3 -c "import json,sys;print('\n'.join(sorted(p['name'] for p in json.load(sys.stdin)['packages'] if p.get('publish') is None)))")
           dupes=""
+          exclude=""
           { echo "### Publish plan for \`$ver\`"; echo; echo "| crate | on crates.io | action |"; echo "|---|---|---|"; } >> "$GITHUB_STEP_SUMMARY"
           for c in $crates; do
             have=$(curl -sS --max-time 20 -H 'User-Agent: rustdl-release-ci' "https://crates.io/api/v1/crates/$c" | python3 -c "import json,sys;d=json.load(sys.stdin);print((d.get('crate') or {}).get('max_version','none'))" 2>/dev/null || echo unknown)
-            if test "$have" = "$ver"; then act='**ALREADY PUBLISHED**'; dupes="$dupes $c"; else act="publish $ver"; fi
+            if test "$have" = "$ver" && [[ " $PREPUBLISHED_OK " == *" $c "* ]]; then act='already published by hand: skipped'; exclude="$exclude --exclude $c"
+            elif test "$have" = "$ver"; then act='**ALREADY PUBLISHED**'; dupes="$dupes $c"; else act="publish $ver"; fi
             echo "| \`$c\` | $have | $act |" >> "$GITHUB_STEP_SUMMARY"
           done
           cat "$GITHUB_STEP_SUMMARY"
+          echo "exclude=${exclude# }" >> "$GITHUB_OUTPUT"
           test -z "${dupes# }" || {
             echo "::error::already on crates.io at $ver:${dupes}. cargo publish has no --skip-existing, so a --workspace run would fail. If this is recovery from a PARTIAL publish, publish the remaining crates individually with 'cargo publish -p <crate>' in dependency order; otherwise bump the version."
             exit 1
@@ -134,7 +157,10 @@ jobs:
       # through this job. The dated figure is left as the datum it is rather than
       # silently rewritten.
       - name: cargo publish --dry-run --workspace
-        run: cargo publish --dry-run --workspace --locked
+        env:
+          EXCLUDE: ${{ steps.plan.outputs.exclude }}
+        # $EXCLUDE is unquoted on purpose: zero or more `--exclude <crate>` words.
+        run: cargo publish --dry-run --workspace --locked $EXCLUDE
 
   publish:
     name: Publish to crates.io
@@ -173,4 +199,6 @@ jobs:
       - name: cargo publish --workspace
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
-        run: cargo publish --workspace --locked
+          EXCLUDE: ${{ needs.preflight.outputs.exclude }}
+        # Crates the preflight found already published by hand (PREPUBLISHED_OK).
+        run: cargo publish --workspace --locked $EXCLUDE

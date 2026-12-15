@@ -1,0 +1,542 @@
+//! #722: keep axioms that use a facet-restricted `xsd:string`, weakened where that is
+//! sound, instead of dropping them.
+//!
+//! `DatatypeRestriction(xsd:string xsd:pattern "…")` (and the `length` facets) has no
+//! `DKey` lowering, and a `DatatypeDefinition` has no lowering at all, so before this pass
+//! every axiom using either was dropped whole. The OWL 2 idiom for `xsd:date` and friends
+//! is exactly such a definition, so the clash in
+//!
+//! ```text
+//! DatatypeDefinition(:date DatatypeRestriction(xsd:string xsd:pattern "…"))
+//! DataPropertyRange(:birthDate :date)
+//! SubClassOf(:Person DataSomeValuesFrom(:birthDate xsd:integer))
+//! ```
+//!
+//! was missed, though it does not depend on the pattern.
+//!
+//! This pass rewrites a component that conversion **rejected**, in two ways (a component
+//! that converts is never touched, so nothing that converts today changes):
+//!
+//! 1. **Definition substitution (exact).** A use of a datatype `:d` that has a
+//!    `DatatypeDefinition(:d R)` is replaced by `R`, at every polarity: the definition
+//!    states `:d ≡ R`, so the rewritten axiom is entailed. With several definitions the
+//!    first (in conversion order) is used; the others are still entailed equal to it, and
+//!    that extra content is lost — the definitions themselves stay recorded in `dropped`.
+//! 2. **String-facet weakening (an approximation).** A `DatatypeRestriction` whose base is
+//!    exactly `xsd:string` and whose facets are all `length` / `minLength` / `maxLength` /
+//!    `pattern` is replaced by `xsd:string`, **only at a positive occurrence**: there a
+//!    larger range gives a weaker axiom, so every entailment of the result is an
+//!    entailment of the original. A negative occurrence is left alone, so the axiom still
+//!    drops as before.
+//!
+//! Polarity: the `SubClassOf` superclass, a `ClassAssertion`, the class of a domain or
+//! object-property range axiom and a `DataPropertyRange` are positive; the `SubClassOf`
+//! subclass is negative. `ObjectComplementOf`, `DataComplementOf`, the filler of an
+//! object max cardinality and the range of a data max cardinality flip it; an exact
+//! cardinality, `DisjointClasses` and `DisjointUnion` give both, and neither is weakened.
+//! `EquivalentClasses` is split into its pairwise `SubClassOf`s (exact), each weakened on
+//! its own polarities.
+//!
+//! **Signal (D10).** An axiom kept only through weakening is recorded in `dropped` under
+//! `"<kind>: approximated (string facet → xsd:string)"`, so `completeness_guaranteed`
+//! stays false and every consumer that reads `dropped` stays fail-closed.
+//!
+//! `RUSTDL_STRING_FACET_WEAKENING=0` turns the pass off (default on).
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+
+use horned_owl::model::{
+    ClassAssertion, ClassExpression, Component, DataPropertyDomain, DataPropertyRange, DataRange,
+    Datatype, DisjointClasses, DisjointUnion, ForIRI, ObjectPropertyDomain, ObjectPropertyRange,
+    SubClassOf,
+};
+use horned_owl::vocab::Facet;
+
+const XSD_STRING: &str = "http://www.w3.org/2001/XMLSchema#string";
+
+/// The `dropped` label suffix for an axiom kept only through weakening.
+pub const APPROXIMATED: &str = "approximated (string facet → xsd:string)";
+
+/// #722: whether conversion rewrites a rejected component that uses a defined datatype or
+/// a facet-restricted `xsd:string` (see the module docs). Default ON;
+/// `RUSTDL_STRING_FACET_WEAKENING=0` drops such axioms whole, as before.
+#[must_use]
+pub fn string_facet_weakening_enabled() -> bool {
+    std::env::var_os("RUSTDL_STRING_FACET_WEAKENING").is_none_or(|v| v != "0")
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Polarity {
+    Pos,
+    Neg,
+    Both,
+}
+
+impl Polarity {
+    fn flip(self) -> Self {
+        match self {
+            Self::Pos => Self::Neg,
+            Self::Neg => Self::Pos,
+            Self::Both => Self::Both,
+        }
+    }
+}
+
+/// #723 review F2: the most data-range nodes one component's rewrite may visit. A
+/// definition used twice in the next one's body doubles at each level, so substituting a
+/// chain of N such definitions is `2^N` nodes; past this budget the rewrite is abandoned
+/// and the component drops as it did before the pass. Real definitions are a handful of
+/// nodes.
+pub const EXPANSION_BUDGET: usize = 10_000;
+
+/// What became of a datatype definition, for its `dropped` label.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+enum DefState {
+    /// A rejected component referenced it, but no rewrite using it was kept (a cycle,
+    /// the size budget, or a use the conversion still rejects).
+    Referenced,
+    /// A kept rewrite substituted it.
+    Substituted,
+}
+
+/// The datatype definitions of an ontology, by datatype IRI: the first body seen.
+pub struct Definitions<A> {
+    bodies: HashMap<String, DataRange<A>>,
+    state: RefCell<HashMap<String, DefState>>,
+}
+
+impl<A: ForIRI> Definitions<A> {
+    /// Collect the definitions among `components`, in their order.
+    pub fn collect<'c>(components: impl IntoIterator<Item = &'c Component<A>>) -> Self
+    where
+        A: 'c,
+    {
+        let mut bodies = HashMap::new();
+        for c in components {
+            if let Component::DatatypeDefinition(d) = c {
+                bodies
+                    .entry(d.kind.0.to_string())
+                    .or_insert_with(|| d.range.clone());
+            }
+        }
+        Self {
+            bodies,
+            state: RefCell::new(HashMap::new()),
+        }
+    }
+
+    fn mark(&self, iri: &str, to: DefState) {
+        let mut st = self.state.borrow_mut();
+        let e = st.entry(iri.to_string()).or_insert(to);
+        if to > *e {
+            *e = to;
+        }
+    }
+
+    /// Record that the rewrite `rw` was kept: every definition it substituted counts as
+    /// substituted.
+    pub fn kept(&self, rw: &Rewrite<A>) {
+        for iri in &rw.defs {
+            self.mark(iri, DefState::Substituted);
+        }
+    }
+
+    /// The `dropped` label for a `DatatypeDefinition` component, once every component has
+    /// been converted. A definition is never converted itself, so it always lands in
+    /// `dropped`; the label says whether its body was substituted somewhere.
+    #[must_use]
+    pub fn label(&self, c: &Component<A>) -> Option<String> {
+        let Component::DatatypeDefinition(d) = c else {
+            return None;
+        };
+        let state = self.state.borrow().get(d.kind.0.as_ref()).copied();
+        Some(match state {
+            Some(DefState::Substituted) if has_weakenable(&d.range) => {
+                format!("DatatypeDefinition: {APPROXIMATED}")
+            }
+            Some(DefState::Substituted) => "DatatypeDefinition: substituted at use sites".into(),
+            Some(DefState::Referenced) => "DatatypeDefinition: not substituted".into(),
+            None => "DatatypeDefinition: not used".into(),
+        })
+    }
+
+    /// Whether there is nothing to substitute.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.bodies.is_empty()
+    }
+}
+
+/// A rewritten component, or several (a split equivalence).
+pub struct Rewrite<A> {
+    /// The components to convert in place of the original.
+    pub components: Vec<Component<A>>,
+    /// Whether some occurrence was weakened (not just substituted).
+    pub weakened: bool,
+    /// Whether some definition was substituted.
+    pub substituted: bool,
+    /// The definitions substituted (datatype IRIs).
+    pub defs: Vec<String>,
+}
+
+struct Ctx<'d, A> {
+    defs: &'d Definitions<A>,
+    weakened: bool,
+    substituted: bool,
+    /// The definitions being expanded, to stop on a (non-OWL-2-DL) cycle.
+    expanding: Vec<String>,
+    /// The definitions substituted.
+    used: Vec<String>,
+    /// Data-range nodes visited, against [`EXPANSION_BUDGET`].
+    nodes: usize,
+    /// The budget ran out: the rewrite is abandoned.
+    overflow: bool,
+}
+
+/// Whether `dr` is a restriction of exactly `xsd:string` by string facets only.
+fn is_weakenable_string<A: ForIRI>(dr: &DataRange<A>) -> Option<&Datatype<A>> {
+    match dr {
+        DataRange::DatatypeRestriction(dt, facets)
+            if dt.0.as_ref() == XSD_STRING
+                && facets.iter().all(|f| {
+                    matches!(
+                        f.f,
+                        Facet::Length | Facet::MinLength | Facet::MaxLength | Facet::Pattern
+                    )
+                }) =>
+        {
+            Some(dt)
+        }
+        _ => None,
+    }
+}
+
+impl<A: ForIRI> Ctx<'_, A> {
+    fn data_range(&mut self, dr: &DataRange<A>, pol: Polarity) -> DataRange<A> {
+        self.nodes += 1;
+        if self.nodes > EXPANSION_BUDGET {
+            self.overflow = true;
+            return dr.clone();
+        }
+        crate::nesting::deep(|| match dr {
+            DataRange::Datatype(dt) => {
+                let iri = dt.0.to_string();
+                let Some(body) = self.defs.bodies.get(&iri) else {
+                    return dr.clone();
+                };
+                self.defs.mark(&iri, DefState::Referenced);
+                if self.expanding.contains(&iri) {
+                    return dr.clone();
+                }
+                self.substituted = true;
+                if !self.used.contains(&iri) {
+                    self.used.push(iri.clone());
+                }
+                self.expanding.push(iri);
+                let out = self.data_range(body, pol);
+                self.expanding.pop();
+                out
+            }
+            DataRange::DatatypeRestriction(..) => match is_weakenable_string(dr) {
+                Some(base) if pol == Polarity::Pos => {
+                    self.weakened = true;
+                    DataRange::Datatype(base.clone())
+                }
+                _ => dr.clone(),
+            },
+            DataRange::DataIntersectionOf(ms) => {
+                DataRange::DataIntersectionOf(ms.iter().map(|m| self.data_range(m, pol)).collect())
+            }
+            DataRange::DataUnionOf(ms) => {
+                DataRange::DataUnionOf(ms.iter().map(|m| self.data_range(m, pol)).collect())
+            }
+            DataRange::DataComplementOf(inner) => {
+                DataRange::DataComplementOf(Box::new(self.data_range(inner, pol.flip())))
+            }
+            DataRange::DataOneOf(_) => dr.clone(),
+        })
+    }
+
+    fn class(&mut self, ce: &ClassExpression<A>, pol: Polarity) -> ClassExpression<A> {
+        use ClassExpression as C;
+        crate::nesting::deep(|| match ce {
+            C::ObjectIntersectionOf(ms) => {
+                C::ObjectIntersectionOf(ms.iter().map(|m| self.class(m, pol)).collect())
+            }
+            C::ObjectUnionOf(ms) => {
+                C::ObjectUnionOf(ms.iter().map(|m| self.class(m, pol)).collect())
+            }
+            C::ObjectComplementOf(inner) => {
+                C::ObjectComplementOf(Box::new(self.class(inner, pol.flip())))
+            }
+            C::ObjectSomeValuesFrom { ope, bce } => C::ObjectSomeValuesFrom {
+                ope: ope.clone(),
+                bce: Box::new(self.class(bce, pol)),
+            },
+            C::ObjectAllValuesFrom { ope, bce } => C::ObjectAllValuesFrom {
+                ope: ope.clone(),
+                bce: Box::new(self.class(bce, pol)),
+            },
+            C::ObjectMinCardinality { n, ope, bce } => C::ObjectMinCardinality {
+                n: *n,
+                ope: ope.clone(),
+                bce: Box::new(self.class(bce, pol)),
+            },
+            C::ObjectMaxCardinality { n, ope, bce } => C::ObjectMaxCardinality {
+                n: *n,
+                ope: ope.clone(),
+                bce: Box::new(self.class(bce, pol.flip())),
+            },
+            C::ObjectExactCardinality { n, ope, bce } => C::ObjectExactCardinality {
+                n: *n,
+                ope: ope.clone(),
+                bce: Box::new(self.class(bce, Polarity::Both)),
+            },
+            C::DataSomeValuesFrom { dp, dr } => C::DataSomeValuesFrom {
+                dp: dp.clone(),
+                dr: self.data_range(dr, pol),
+            },
+            C::DataAllValuesFrom { dp, dr } => C::DataAllValuesFrom {
+                dp: dp.clone(),
+                dr: self.data_range(dr, pol),
+            },
+            C::DataMinCardinality { n, dp, dr } => C::DataMinCardinality {
+                n: *n,
+                dp: dp.clone(),
+                dr: self.data_range(dr, pol),
+            },
+            C::DataMaxCardinality { n, dp, dr } => C::DataMaxCardinality {
+                n: *n,
+                dp: dp.clone(),
+                dr: self.data_range(dr, pol.flip()),
+            },
+            C::DataExactCardinality { n, dp, dr } => C::DataExactCardinality {
+                n: *n,
+                dp: dp.clone(),
+                dr: self.data_range(dr, Polarity::Both),
+            },
+            C::Class(_)
+            | C::ObjectOneOf(_)
+            | C::ObjectHasValue { .. }
+            | C::ObjectHasSelf(_)
+            | C::DataHasValue { .. } => ce.clone(),
+        })
+    }
+}
+
+/// The rewrite of a component conversion rejected, or `None` when the pass changes
+/// nothing (no defined datatype used, no positive weakenable restriction, or a kind it
+/// does not handle). See the module docs.
+#[must_use]
+pub fn rewrite<A: ForIRI>(c: &Component<A>, defs: &Definitions<A>) -> Option<Rewrite<A>> {
+    use Polarity::{Both, Neg, Pos};
+    let mut cx = Ctx {
+        defs,
+        weakened: false,
+        substituted: false,
+        expanding: Vec::new(),
+        used: Vec::new(),
+        nodes: 0,
+        overflow: false,
+    };
+    let components = match c {
+        Component::SubClassOf(ax) => vec![Component::SubClassOf(SubClassOf {
+            sub: cx.class(&ax.sub, Neg),
+            sup: cx.class(&ax.sup, Pos),
+        })],
+        Component::EquivalentClasses(eq) => {
+            let ms = &eq.0;
+            let mut out = Vec::new();
+            for (i, sub) in ms.iter().enumerate() {
+                for (j, sup) in ms.iter().enumerate() {
+                    if i != j {
+                        out.push(Component::SubClassOf(SubClassOf {
+                            sub: cx.class(sub, Neg),
+                            sup: cx.class(sup, Pos),
+                        }));
+                    }
+                }
+            }
+            out
+        }
+        Component::DisjointClasses(d) => vec![Component::DisjointClasses(DisjointClasses(
+            d.0.iter().map(|m| cx.class(m, Both)).collect(),
+        ))],
+        Component::DisjointUnion(DisjointUnion(cls, ms)) => {
+            vec![Component::DisjointUnion(DisjointUnion(
+                cls.clone(),
+                ms.iter().map(|m| cx.class(m, Both)).collect(),
+            ))]
+        }
+        Component::ClassAssertion(ax) => vec![Component::ClassAssertion(ClassAssertion {
+            ce: cx.class(&ax.ce, Pos),
+            i: ax.i.clone(),
+        })],
+        Component::ObjectPropertyDomain(ax) => {
+            vec![Component::ObjectPropertyDomain(ObjectPropertyDomain {
+                ope: ax.ope.clone(),
+                ce: cx.class(&ax.ce, Pos),
+            })]
+        }
+        Component::ObjectPropertyRange(ax) => {
+            vec![Component::ObjectPropertyRange(ObjectPropertyRange {
+                ope: ax.ope.clone(),
+                ce: cx.class(&ax.ce, Pos),
+            })]
+        }
+        Component::DataPropertyDomain(ax) => {
+            vec![Component::DataPropertyDomain(DataPropertyDomain {
+                dp: ax.dp.clone(),
+                ce: cx.class(&ax.ce, Pos),
+            })]
+        }
+        Component::DataPropertyRange(ax) => vec![Component::DataPropertyRange(DataPropertyRange {
+            dp: ax.dp.clone(),
+            dr: cx.data_range(&ax.dr, Pos),
+        })],
+        _ => return None,
+    };
+    // An equivalence is split only to weaken or substitute something; otherwise the
+    // rewrite is the original and there is nothing to gain.
+    // F2: past the budget the rewrite is abandoned, so the component drops as before
+    // (its definitions are labelled "not substituted").
+    if cx.overflow || (!cx.weakened && !cx.substituted) {
+        return None;
+    }
+    Some(Rewrite {
+        components,
+        weakened: cx.weakened,
+        substituted: cx.substituted,
+        defs: cx.used,
+    })
+}
+
+/// Whether `dr` contains a weakenable string restriction (for a definition's label).
+fn has_weakenable<A: ForIRI>(dr: &DataRange<A>) -> bool {
+    crate::nesting::deep(|| match dr {
+        DataRange::DatatypeRestriction(..) => is_weakenable_string(dr).is_some(),
+        DataRange::DataIntersectionOf(ms) | DataRange::DataUnionOf(ms) => {
+            ms.iter().any(has_weakenable)
+        }
+        DataRange::DataComplementOf(inner) => has_weakenable(inner),
+        DataRange::Datatype(_) | DataRange::DataOneOf(_) => false,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use horned_owl::io::ParserConfiguration;
+    use horned_owl::io::ofn::reader::read as read_ofn;
+    use horned_owl::model::RcStr;
+    use horned_owl::ontology::set::SetOntology;
+
+    const R: &str = r#"DatatypeRestriction(xsd:string xsd:pattern "[a-z]+")"#;
+
+    fn components(body: &str) -> Vec<Component<RcStr>> {
+        let src = format!(
+            "Prefix(:=<http://t/>)\nPrefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)\n\
+             Prefix(owl:=<http://www.w3.org/2002/07/owl#>)\nOntology(<http://t/o>\n{body}\n)\n"
+        );
+        let (onto, _): (SetOntology<RcStr>, _) = read_ofn(
+            &mut std::io::Cursor::new(src),
+            ParserConfiguration::default(),
+        )
+        .expect("parse");
+        onto.iter()
+            .map(|ac| ac.component.clone())
+            .filter(|c| !matches!(c, Component::OntologyID(_) | Component::DocIRI(_)))
+            .collect()
+    }
+
+    /// The rewrite of the one non-definition axiom in `body`, as functional syntax.
+    fn rewritten(body: &str) -> Option<(String, bool)> {
+        let cs = components(body);
+        let defs = Definitions::collect(&cs);
+        let ax = cs
+            .iter()
+            .find(|c| {
+                !matches!(
+                    c,
+                    Component::DatatypeDefinition(_) | Component::DeclareDatatype(_)
+                )
+            })
+            .expect("one axiom");
+        rewrite(ax, &defs).map(|rw| (format!("{:?}", rw.components), rw.weakened))
+    }
+
+    #[test]
+    fn positive_occurrences_are_weakened() {
+        for body in [
+            format!("DataPropertyRange(:p {R})"),
+            format!("SubClassOf(:A DataSomeValuesFrom(:p {R}))"),
+            format!("SubClassOf(:A DataAllValuesFrom(:p {R}))"),
+            format!("SubClassOf(:A DataMinCardinality(1 :p {R}))"),
+            format!(
+                "SubClassOf(:A ObjectComplementOf(ObjectComplementOf(DataSomeValuesFrom(:p {R}))))"
+            ),
+            format!("SubClassOf(:A DataMaxCardinality(1 :p DataComplementOf({R})))"),
+            format!(
+                "SubClassOf(:A ObjectMaxCardinality(1 :r ObjectComplementOf(DataSomeValuesFrom(:p {R}))))"
+            ),
+            format!("SubClassOf(DataMaxCardinality(1 :p {R}) :A)"),
+            format!("ClassAssertion(DataSomeValuesFrom(:p {R}) :a)"),
+        ] {
+            let (out, weakened) = rewritten(&body).unwrap_or_else(|| panic!("no rewrite: {body}"));
+            assert!(weakened, "{body}");
+            assert!(!out.contains("f: Pattern"), "{body} -> {out}");
+        }
+    }
+
+    #[test]
+    fn negative_and_mixed_occurrences_are_left_alone() {
+        for body in [
+            format!("SubClassOf(DataSomeValuesFrom(:p {R}) :A)"),
+            format!("SubClassOf(:A ObjectComplementOf(DataSomeValuesFrom(:p {R})))"),
+            format!("DataPropertyRange(:p DataComplementOf({R}))"),
+            format!("SubClassOf(:A DataMaxCardinality(1 :p {R}))"),
+            format!("SubClassOf(:A DataExactCardinality(1 :p {R}))"),
+            format!("SubClassOf(:A ObjectMaxCardinality(1 :r DataSomeValuesFrom(:p {R})))"),
+            format!("SubClassOf(:A ObjectExactCardinality(1 :r DataSomeValuesFrom(:p {R})))"),
+            format!("DisjointClasses(:A DataSomeValuesFrom(:p {R}))"),
+            "SubClassOf(:A DataSomeValuesFrom(:p DatatypeRestriction(xsd:token xsd:pattern \"a\")))".to_string(),
+            "SubClassOf(:A DataSomeValuesFrom(:p DatatypeRestriction(xsd:string xsd:minInclusive \"a\")))".to_string(),
+        ] {
+            assert!(rewritten(&body).is_none(), "{body}");
+        }
+    }
+
+    #[test]
+    fn a_definition_is_substituted_at_both_polarities_and_weakened_only_where_positive() {
+        let def = format!("DatatypeDefinition(:d {R})");
+        let (out, weakened) =
+            rewritten(&format!("{def} SubClassOf(DataSomeValuesFrom(:p :d) :A)")).expect("subst");
+        assert!(!weakened && out.contains("f: Pattern"), "{out}");
+        let (out, weakened) =
+            rewritten(&format!("{def} DataPropertyRange(:p :d)")).expect("weakened");
+        assert!(weakened && !out.contains("f: Pattern"), "{out}");
+        let (out, weakened) =
+            rewritten("DatatypeDefinition(:d xsd:integer) DataPropertyRange(:p :d)")
+                .expect("exact");
+        assert!(!weakened && out.contains("integer"), "{out}");
+    }
+
+    #[test]
+    fn an_equivalence_splits_and_weakens_each_direction_on_its_own() {
+        let (out, weakened) =
+            rewritten(&format!("EquivalentClasses(:A DataSomeValuesFrom(:p {R}))")).expect("split");
+        assert!(weakened);
+        // A ⊑ ∃p.string (weakened) and ∃p.R ⊑ A (left alone).
+        assert_eq!(out.matches("SubClassOf(SubClassOf").count(), 2, "{out}");
+        assert_eq!(out.matches("f: Pattern").count(), 1, "{out}");
+    }
+
+    #[test]
+    fn a_definition_cycle_terminates() {
+        let out = rewritten(
+            "DatatypeDefinition(:d :e) DatatypeDefinition(:e :d) DataPropertyRange(:p :d)",
+        );
+        assert!(out.is_some());
+    }
+}

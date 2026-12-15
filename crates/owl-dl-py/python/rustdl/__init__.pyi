@@ -121,7 +121,10 @@ class Classification:
         (#597); empty when none. Every reported subsumption holds, but one may be
         missing. Voids `completeness_guaranteed`. `classify` emits
         `DroppedAxiomsWarning`. Reported even when the ontology is proved
-        inconsistent."""
+        inconsistent. Since #722 a kind ending in `approximated (string facet →
+        xsd:string)` is an axiom kept in a weaker form (a facet-restricted
+        `xsd:string` widened to `xsd:string` where that is sound); it voids the
+        guarantee the same way."""
         ...
     @property
     def relies_on_trusted_consistency(self) -> bool:

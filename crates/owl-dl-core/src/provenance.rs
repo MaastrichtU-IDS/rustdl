@@ -91,15 +91,35 @@ fn stored_forms<A: ForIRI>(
         Ok(Some(ax)) => scratch.axioms.push(ax),
         Ok(None) => return Vec::new(),
         Err(_) => {
-            if !salvage {
+            // #722: a weakened string facet with no definition substituted. The rewrite
+            // is entailed by this component alone, so citing it is sound; a rewrite that
+            // substituted a definition also needs the definition, and stays uncited.
+            let mut lost = false;
+            if crate::string_facets::string_facet_weakening_enabled() {
+                let none = crate::string_facets::Definitions::collect(std::iter::empty());
+                if let Some(rw) = crate::string_facets::rewrite(component, &none) {
+                    for c in &rw.components {
+                        match convert_component(c, &mut scratch.vocabulary, &mut scratch.concepts) {
+                            Ok(Some(ax)) => scratch.axioms.push(ax),
+                            Ok(None) => {}
+                            Err(_) => lost = true,
+                        }
+                    }
+                }
+            }
+            // Mirrors `convert_ontology`: a rewrite that kept everything is not salvaged;
+            // one that lost a part is (#723 review F1).
+            if !salvage && scratch.axioms.is_empty() {
                 return Vec::new();
             }
-            let kept = salvage_necessary_conjuncts(
-                component,
-                &mut scratch.vocabulary,
-                &mut scratch.concepts,
-            );
-            scratch.axioms.extend(kept);
+            if salvage && (scratch.axioms.is_empty() || lost) {
+                let kept = salvage_necessary_conjuncts(
+                    component,
+                    &mut scratch.vocabulary,
+                    &mut scratch.concepts,
+                );
+                scratch.axioms.extend(kept);
+            }
         }
     }
     let mut forms = scratch.axioms.clone();

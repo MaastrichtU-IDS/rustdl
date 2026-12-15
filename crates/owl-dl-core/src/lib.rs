@@ -31,6 +31,7 @@ pub mod residual_absorbability;
 pub mod residual_trigger;
 pub mod role_hierarchy;
 pub mod set_operands;
+pub mod string_facets;
 pub mod told;
 pub mod told_definition_match;
 pub mod top_bottom_roles;

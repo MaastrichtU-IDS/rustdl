@@ -108,6 +108,11 @@ fn expected() -> Vec<FlagRow> {
             true,
         ),
         (
+            "RUSTDL_STRING_FACET_WEAKENING",
+            owl_dl_core::string_facets::string_facet_weakening_enabled as fn() -> bool,
+            true,
+        ),
+        (
             "RUSTDL_DOMAIN_ABSORPTION",
             owl_dl_core::absorb::domain_absorption_enabled as fn() -> bool,
             true,

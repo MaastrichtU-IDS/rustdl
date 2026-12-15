@@ -153,7 +153,8 @@ impl PyClassification {
     /// empty when none. The hierarchy is computed over the weaker ontology: every
     /// reported subsumption holds, but one may be missing. Voids
     /// `completeness_guaranteed`; `classify` emits `DroppedAxiomsWarning`. Reported
-    /// even when the ontology is proved inconsistent, as the CLI does.
+    /// even when the ontology is proved inconsistent, as the CLI does. #722: a kind
+    /// ending in `approximated (string facet → xsd:string)` is an axiom kept weakened.
     #[getter]
     fn dropped(&self) -> std::collections::BTreeMap<String, u64> {
         self.inner.stats().dropped.by_kind().clone()

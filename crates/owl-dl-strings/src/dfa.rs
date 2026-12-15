@@ -427,7 +427,10 @@ impl Dfa {
         }
     }
 
-    /// The product automaton, accepting where `f(accept_a, accept_b)`.
+    /// The product automaton, accepting where `f(accept_a, accept_b)`. Like the subset
+    /// construction, it refuses once the automaton it builds before minimising passes
+    /// [`Budget::built_transitions`]: the complement of a folded `\p{L}{1,8000}` (#722)
+    /// otherwise built ~11 million transitions (217 MB) before the work bound stopped it.
     #[allow(clippy::many_single_char_names)]
     pub fn product(
         &self,
@@ -456,6 +459,7 @@ impl Dfa {
             Ok(id)
         };
         intern((0, 0), &mut pairs, &mut queue)?;
+        let mut built: usize = 0;
         while let Some(id) = queue.pop_front() {
             let (a, b) = pairs[id as usize];
             let (ta, tb) = (
@@ -480,12 +484,17 @@ impl Dfa {
                     }
                 }
             }
+            let trans = merge(trans);
+            built = built.saturating_add(trans.len());
+            if built > budget.built_transitions {
+                return Err(Error::Capped);
+            }
             states.push(State {
                 accept: f(
                     self.states[a as usize].accept,
                     other.states[b as usize].accept,
                 ),
-                trans: merge(trans),
+                trans,
             });
         }
         Self { states }.minimise(budget)

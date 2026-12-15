@@ -105,10 +105,27 @@ impl Lang {
         }
     }
 
-    /// The language of one XSD pattern.
+    /// The language of one XSD pattern. A single class under a counted repeat takes a
+    /// closed form (`crate::repeat`): built directly when alone, or folded into the length
+    /// interval where its explicit automaton is provably over the budget.
     pub fn from_pattern(pattern: &str, budget: &Budget) -> Result<Self, Error> {
         let ast = parse(pattern)?;
-        let dfa = Dfa::from_ast(&ast, budget)?;
+        if let Some((dfa, min, max)) = crate::repeat::closed_form(&ast, budget)? {
+            check_size(&dfa, budget)?;
+            return Self::new(dfa, min, max, budget);
+        }
+        Self::general(&ast, budget)
+    }
+
+    /// [`Self::from_pattern`] without the closed forms: the subset construction only. For
+    /// differential tests (`tests/class_repeat.rs`).
+    #[doc(hidden)]
+    pub fn from_pattern_general(pattern: &str, budget: &Budget) -> Result<Self, Error> {
+        Self::general(&parse(pattern)?, budget)
+    }
+
+    fn general(ast: &crate::regex::Ast, budget: &Budget) -> Result<Self, Error> {
+        let dfa = Dfa::from_ast(ast, budget)?;
         check_size(&dfa, budget)?;
         Self::new(dfa, 0, None, budget)
     }
@@ -157,9 +174,12 @@ impl Lang {
     /// always [`Self::empty`]. Equal values mean equal languages; the converse is not
     /// promised, so callers decide equality with [`Self::is_subset`] both ways.
     ///
-    /// Canonical **without** a length interval (two `from_pattern` languages are equal iff
+    /// Canonical **without** a length interval (two interval-free values are equal iff
     /// their languages are), but not with one: `(a*, [0,3])` and `a{0,3}` are the same
-    /// language and different values. So a registry keyed by [`Self::content_hash`] will
+    /// language and different values. `from_pattern` values are interval-free except where
+    /// a class repeat is folded (`crate::repeat`), which happens only when the explicit
+    /// automaton is over the budget, so no interval-free value exists for that pattern under
+    /// that budget. So a registry keyed by [`Self::content_hash`] will
     /// not deduplicate them, and an inequality of values or ids must never be read as an
     /// inequality of languages.
     fn new(dfa: Dfa, min_len: u64, max_len: Option<u64>, budget: &Budget) -> Result<Self, Error> {
@@ -661,7 +681,17 @@ mod tests {
     #[test]
     fn budget_refuses_instead_of_guessing() {
         let tiny = Budget::new(8, 64, 100, 1_000_000);
-        assert_eq!(Lang::from_pattern("[ab]{10}", &tiny), Err(Error::Capped));
+        assert_eq!(
+            Lang::from_pattern("([ab]c?){10}", &tiny),
+            Err(Error::Capped)
+        );
+        // A class under a counted repeat is folded into the length interval instead (#722):
+        // exact within the same budget, so not a guess.
+        let ab10 = Lang::from_pattern("[ab]{10}", &tiny).expect("folded");
+        assert_eq!(ab10.length_bounds(), (10, Some(10)));
+        assert!(ab10.contains("abababbbba"));
+        assert!(!ab10.contains("ababababa") && !ab10.contains("abababababa"));
+        assert!(!ab10.contains("abababcbba"));
         let tiny_work = Budget::new(4_096, 65_536, 100_000, 10);
         assert_eq!(
             Lang::from_pattern("(a|b)*c(a|b){5}", &tiny_work),

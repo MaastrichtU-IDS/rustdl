@@ -1,0 +1,25 @@
+[package]
+name = "owl-dl-strings"
+description = "XSD regular expressions and string-language automata for rustdl's string datatypes"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+# Not published yet: no published crate depends on it until #722's PR2a wires it into
+# owl-dl-core, and a NEW crate name cannot use the release workflow's OIDC token for its
+# first publish (see .github/workflows/publish-crates.yml). Flip this with PR2a.
+publish = false
+
+[dependencies]
+thiserror.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true

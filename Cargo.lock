@@ -970,6 +970,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "owl-dl-strings"
+version = "0.6.1"
+dependencies = [
+ "proptest",
+ "thiserror 2.0.20",
+]
+
+[[package]]
 name = "owl-dl-tableau"
 version = "0.6.1"
 dependencies = [

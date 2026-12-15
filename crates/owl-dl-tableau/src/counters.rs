@@ -70,6 +70,10 @@ pub(crate) struct RuleCounters {
     /// pre-filter, and calls that ran the full check.
     pub(crate) cd_clash_skipped: Cell<u64>,
     pub(crate) cd_clash_full: Cell<u64>,
+    /// #722: data checks re-run with an unqualified `≤n r` as a limit, and the
+    /// ones the limit made unsatisfiable (counted under `=report` too).
+    pub(crate) cd_top_limit_checks: Cell<u64>,
+    pub(crate) cd_top_limit_unsat: Cell<u64>,
     /// #490 lever B2: `nominal_max_overfull` calls; `≤` labels skipped because
     /// `v` is not a candidate; over-full answers found before the full count.
     pub(crate) nmo_calls: Cell<u64>,
@@ -189,6 +193,8 @@ impl RuleCounters {
             ("max_zero_forall", self.max_zero_forall.get()),
             ("cd_clash_skipped", self.cd_clash_skipped.get()),
             ("cd_clash_full", self.cd_clash_full.get()),
+            ("cd_top_limit_checks", self.cd_top_limit_checks.get()),
+            ("cd_top_limit_unsat", self.cd_top_limit_unsat.get()),
             ("nmo_calls", self.nmo_calls.get()),
             ("nmo_label_skipped_v", self.nmo_label_skipped_v.get()),
             ("nmo_early_exit", self.nmo_early_exit.get()),

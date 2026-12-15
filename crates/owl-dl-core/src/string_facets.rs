@@ -28,6 +28,13 @@
 //!    larger range gives a weaker axiom, so every entailment of the result is an
 //!    entailment of the original. A negative occurrence is left alone, so the axiom still
 //!    drops as before.
+//! 3. **Derived string types (an approximation).** The six string datatypes OWL 2 derives
+//!    from `xsd:string` (`xsd:normalizedString`, `token`, `language`, `Name`, `NCName`,
+//!    `NMTOKEN`), bare or restricted by the same string facets, are replaced by
+//!    `xsd:string` under the same rule: only at a positive occurrence. Each value space is
+//!    a subset of `xsd:string`'s (OWL 2 Structural Specification §4.3), so the
+//!    replacement is again a larger range. Literals typed with these datatypes (in a
+//!    `DataOneOf` or `DataHasValue`) are not touched.
 //!
 //! Polarity: the `SubClassOf` superclass, a `ClassAssertion`, the class of a domain or
 //! object-property range axiom and a `DataPropertyRange` are positive; the `SubClassOf`
@@ -38,25 +45,49 @@
 //! its own polarities.
 //!
 //! **Signal (D10).** An axiom kept only through weakening is recorded in `dropped` under
-//! `"<kind>: approximated (string facet → xsd:string)"`, so `completeness_guaranteed`
-//! stays false and every consumer that reads `dropped` stays fail-closed.
+//! `"<kind>: approximated (… → xsd:string)"`, naming what was replaced: `string facet`
+//! for a restricted `xsd:string`, `xsd:language` for a bare derived type, `xsd:token
+//! facet` for a restricted one (several are joined with `, `). So
+//! `completeness_guaranteed` stays false and every consumer that reads `dropped` stays
+//! fail-closed.
 //!
 //! `RUSTDL_STRING_FACET_WEAKENING=0` turns the pass off (default on).
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use horned_owl::model::{
-    ClassAssertion, ClassExpression, Component, DataPropertyDomain, DataPropertyRange, DataRange,
-    Datatype, DisjointClasses, DisjointUnion, ForIRI, ObjectPropertyDomain, ObjectPropertyRange,
-    SubClassOf,
+    Build, ClassAssertion, ClassExpression, Component, DataPropertyDomain, DataPropertyRange,
+    DataRange, Datatype, DisjointClasses, DisjointUnion, ForIRI, ObjectPropertyDomain,
+    ObjectPropertyRange, SubClassOf,
 };
 use horned_owl::vocab::Facet;
 
+const XSD: &str = "http://www.w3.org/2001/XMLSchema#";
 const XSD_STRING: &str = "http://www.w3.org/2001/XMLSchema#string";
 
-/// The `dropped` label suffix for an axiom kept only through weakening.
+/// The string datatypes of the OWL 2 datatype map derived from `xsd:string` (OWL 2
+/// Structural Specification §4.3). Each value space is a subset of `xsd:string`'s.
+const DERIVED_STRING: [&str; 6] = [
+    "normalizedString",
+    "token",
+    "language",
+    "Name",
+    "NCName",
+    "NMTOKEN",
+];
+
+/// The `dropped` label suffix for an axiom kept only through weakening a restricted
+/// `xsd:string` (see [`approximated_label`] for the general form).
 pub const APPROXIMATED: &str = "approximated (string facet → xsd:string)";
+
+/// The `dropped` label suffix naming what was weakened: `parts` are `string facet`,
+/// `xsd:<derived>` or `xsd:<derived> facet`, in order.
+#[must_use]
+pub fn approximated_label<'p>(parts: impl IntoIterator<Item = &'p str>) -> String {
+    let parts: Vec<&str> = parts.into_iter().collect();
+    format!("approximated ({} → xsd:string)", parts.join(", "))
+}
 
 /// #722: whether conversion rewrites a rejected component that uses a defined datatype or
 /// a facet-restricted `xsd:string` (see the module docs). Default ON;
@@ -152,9 +183,10 @@ impl<A: ForIRI> Definitions<A> {
         };
         let state = self.state.borrow().get(d.kind.0.as_ref()).copied();
         Some(match state {
-            Some(DefState::Substituted) if has_weakenable(&d.range) => {
-                format!("DatatypeDefinition: {APPROXIMATED}")
-            }
+            Some(DefState::Substituted) if !weakenable_parts(&d.range).is_empty() => format!(
+                "DatatypeDefinition: {}",
+                approximated_label(weakenable_parts(&d.range).iter().map(String::as_str))
+            ),
             Some(DefState::Substituted) => "DatatypeDefinition: substituted at use sites".into(),
             Some(DefState::Referenced) => "DatatypeDefinition: not substituted".into(),
             None => "DatatypeDefinition: not used".into(),
@@ -178,6 +210,16 @@ pub struct Rewrite<A> {
     pub substituted: bool,
     /// The definitions substituted (datatype IRIs).
     pub defs: Vec<String>,
+    /// What was weakened (`string facet`, `xsd:token`, `xsd:token facet`, …), sorted.
+    pub weakened_parts: BTreeSet<String>,
+}
+
+impl<A> Rewrite<A> {
+    /// The `dropped` label suffix for this rewrite when it weakened something.
+    #[must_use]
+    pub fn approximated_label(&self) -> String {
+        approximated_label(self.weakened_parts.iter().map(String::as_str))
+    }
 }
 
 struct Ctx<'d, A> {
@@ -188,31 +230,64 @@ struct Ctx<'d, A> {
     expanding: Vec<String>,
     /// The definitions substituted.
     used: Vec<String>,
+    /// What was weakened (see [`Rewrite::weakened_parts`]).
+    parts: BTreeSet<String>,
     /// Data-range nodes visited, against [`EXPANSION_BUDGET`].
     nodes: usize,
     /// The budget ran out: the rewrite is abandoned.
     overflow: bool,
 }
 
-/// Whether `dr` is a restriction of exactly `xsd:string` by string facets only.
-fn is_weakenable_string<A: ForIRI>(dr: &DataRange<A>) -> Option<&Datatype<A>> {
+/// The derived string type `dt` names, by local name.
+fn derived_string<A: ForIRI>(dt: &Datatype<A>) -> Option<&'static str> {
+    let local = dt.0.as_ref().strip_prefix(XSD)?;
+    DERIVED_STRING.iter().copied().find(|d| *d == local)
+}
+
+/// Whether `dr` may be weakened to `xsd:string` at a positive occurrence, and what to call
+/// it in the label: a restriction of exactly `xsd:string` by string facets only (`string
+/// facet`), a bare derived string type (`xsd:token`), or one restricted by string facets
+/// only (`xsd:token facet`).
+fn weakenable_part<A: ForIRI>(dr: &DataRange<A>) -> Option<String> {
     match dr {
+        DataRange::Datatype(dt) => derived_string(dt).map(|d| format!("xsd:{d}")),
         DataRange::DatatypeRestriction(dt, facets)
-            if dt.0.as_ref() == XSD_STRING
-                && facets.iter().all(|f| {
-                    matches!(
-                        f.f,
-                        Facet::Length | Facet::MinLength | Facet::MaxLength | Facet::Pattern
-                    )
-                }) =>
+            if facets.iter().all(|f| {
+                matches!(
+                    f.f,
+                    Facet::Length | Facet::MinLength | Facet::MaxLength | Facet::Pattern
+                )
+            }) =>
         {
-            Some(dt)
+            if dt.0.as_ref() == XSD_STRING {
+                Some("string facet".to_string())
+            } else {
+                derived_string(dt).map(|d| format!("xsd:{d} facet"))
+            }
         }
         _ => None,
     }
 }
 
+/// `xsd:string`, as a data range.
+fn xsd_string<A: ForIRI>() -> DataRange<A> {
+    DataRange::Datatype(Build::<A>::new().datatype(XSD_STRING))
+}
+
 impl<A: ForIRI> Ctx<'_, A> {
+    /// `xsd:string` in place of a weakenable `dr` at a positive occurrence; `dr` itself
+    /// anywhere else.
+    fn weaken(&mut self, dr: &DataRange<A>, pol: Polarity) -> DataRange<A> {
+        match weakenable_part(dr) {
+            Some(part) if pol == Polarity::Pos => {
+                self.weakened = true;
+                self.parts.insert(part);
+                xsd_string()
+            }
+            _ => dr.clone(),
+        }
+    }
+
     fn data_range(&mut self, dr: &DataRange<A>, pol: Polarity) -> DataRange<A> {
         self.nodes += 1;
         if self.nodes > EXPANSION_BUDGET {
@@ -223,7 +298,7 @@ impl<A: ForIRI> Ctx<'_, A> {
             DataRange::Datatype(dt) => {
                 let iri = dt.0.to_string();
                 let Some(body) = self.defs.bodies.get(&iri) else {
-                    return dr.clone();
+                    return self.weaken(dr, pol);
                 };
                 self.defs.mark(&iri, DefState::Referenced);
                 if self.expanding.contains(&iri) {
@@ -238,13 +313,7 @@ impl<A: ForIRI> Ctx<'_, A> {
                 self.expanding.pop();
                 out
             }
-            DataRange::DatatypeRestriction(..) => match is_weakenable_string(dr) {
-                Some(base) if pol == Polarity::Pos => {
-                    self.weakened = true;
-                    DataRange::Datatype(base.clone())
-                }
-                _ => dr.clone(),
-            },
+            DataRange::DatatypeRestriction(..) => self.weaken(dr, pol),
             DataRange::DataIntersectionOf(ms) => {
                 DataRange::DataIntersectionOf(ms.iter().map(|m| self.data_range(m, pol)).collect())
             }
@@ -337,6 +406,7 @@ pub fn rewrite<A: ForIRI>(c: &Component<A>, defs: &Definitions<A>) -> Option<Rew
         substituted: false,
         expanding: Vec::new(),
         used: Vec::new(),
+        parts: BTreeSet::new(),
         nodes: 0,
         overflow: false,
     };
@@ -409,19 +479,29 @@ pub fn rewrite<A: ForIRI>(c: &Component<A>, defs: &Definitions<A>) -> Option<Rew
         weakened: cx.weakened,
         substituted: cx.substituted,
         defs: cx.used,
+        weakened_parts: cx.parts,
     })
 }
 
-/// Whether `dr` contains a weakenable string restriction (for a definition's label).
-fn has_weakenable<A: ForIRI>(dr: &DataRange<A>) -> bool {
-    crate::nesting::deep(|| match dr {
-        DataRange::DatatypeRestriction(..) => is_weakenable_string(dr).is_some(),
-        DataRange::DataIntersectionOf(ms) | DataRange::DataUnionOf(ms) => {
-            ms.iter().any(has_weakenable)
-        }
-        DataRange::DataComplementOf(inner) => has_weakenable(inner),
-        DataRange::Datatype(_) | DataRange::DataOneOf(_) => false,
-    })
+/// What `dr` contains that a positive occurrence weakens (for a definition's label).
+fn weakenable_parts<A: ForIRI>(dr: &DataRange<A>) -> BTreeSet<String> {
+    fn walk<A: ForIRI>(dr: &DataRange<A>, out: &mut BTreeSet<String>) {
+        crate::nesting::deep(|| match dr {
+            DataRange::Datatype(_) | DataRange::DatatypeRestriction(..) => {
+                out.extend(weakenable_part(dr));
+            }
+            DataRange::DataIntersectionOf(ms) | DataRange::DataUnionOf(ms) => {
+                for m in ms {
+                    walk(m, out);
+                }
+            }
+            DataRange::DataComplementOf(inner) => walk(inner, out),
+            DataRange::DataOneOf(_) => {}
+        });
+    }
+    let mut out = BTreeSet::new();
+    walk(dr, &mut out);
+    out
 }
 
 #[cfg(test)]
@@ -500,8 +580,8 @@ mod tests {
             format!("SubClassOf(:A ObjectMaxCardinality(1 :r DataSomeValuesFrom(:p {R})))"),
             format!("SubClassOf(:A ObjectExactCardinality(1 :r DataSomeValuesFrom(:p {R})))"),
             format!("DisjointClasses(:A DataSomeValuesFrom(:p {R}))"),
-            "SubClassOf(:A DataSomeValuesFrom(:p DatatypeRestriction(xsd:token xsd:pattern \"a\")))".to_string(),
             "SubClassOf(:A DataSomeValuesFrom(:p DatatypeRestriction(xsd:string xsd:minInclusive \"a\")))".to_string(),
+            "SubClassOf(:A DataSomeValuesFrom(:p DatatypeRestriction(xsd:token xsd:minInclusive \"a\")))".to_string(),
         ] {
             assert!(rewritten(&body).is_none(), "{body}");
         }
@@ -530,6 +610,126 @@ mod tests {
         // A ⊑ ∃p.string (weakened) and ∃p.R ⊑ A (left alone).
         assert_eq!(out.matches("SubClassOf(SubClassOf").count(), 2, "{out}");
         assert_eq!(out.matches("f: Pattern").count(), 1, "{out}");
+    }
+
+    /// The six derived string types, bare and with string facets.
+    fn derived_ranges() -> Vec<(String, &'static str)> {
+        let mut v = Vec::new();
+        for d in DERIVED_STRING {
+            v.push((format!("xsd:{d}"), "bare"));
+            v.push((
+                format!("DatatypeRestriction(xsd:{d} xsd:maxLength \"3\"^^xsd:integer)"),
+                "facet",
+            ));
+        }
+        v
+    }
+
+    #[test]
+    fn derived_string_types_are_weakened_where_positive() {
+        for (r, _) in derived_ranges() {
+            for body in [
+                format!("DataPropertyRange(:p {r})"),
+                format!("SubClassOf(:A DataSomeValuesFrom(:p {r}))"),
+                format!("SubClassOf(:A DataAllValuesFrom(:p {r}))"),
+                format!("SubClassOf(:A DataMinCardinality(1 :p {r}))"),
+                format!("SubClassOf(:A DataMaxCardinality(1 :p DataComplementOf({r})))"),
+                format!("SubClassOf(DataMaxCardinality(1 :p {r}) :A)"),
+                format!("ClassAssertion(DataSomeValuesFrom(:p {r}) :a)"),
+            ] {
+                let (out, weakened) =
+                    rewritten(&body).unwrap_or_else(|| panic!("no rewrite: {body}"));
+                assert!(weakened, "{body}");
+                for d in DERIVED_STRING {
+                    assert!(!out.contains(&format!("#{d}\"")), "{body} -> {out}");
+                }
+                assert!(out.contains("XMLSchema#string"), "{body} -> {out}");
+            }
+        }
+    }
+
+    #[test]
+    fn derived_string_types_are_left_alone_where_negative_or_mixed() {
+        for (r, _) in derived_ranges() {
+            for body in [
+                format!("SubClassOf(DataSomeValuesFrom(:p {r}) :A)"),
+                format!("SubClassOf(:A ObjectComplementOf(DataSomeValuesFrom(:p {r})))"),
+                format!("DataPropertyRange(:p DataComplementOf({r}))"),
+                format!("SubClassOf(:A DataMaxCardinality(1 :p {r}))"),
+                format!("SubClassOf(:A DataExactCardinality(1 :p {r}))"),
+                format!("SubClassOf(:A ObjectMaxCardinality(1 :r DataSomeValuesFrom(:p {r})))"),
+                format!("DisjointClasses(:A DataSomeValuesFrom(:p {r}))"),
+            ] {
+                assert!(rewritten(&body).is_none(), "{body}");
+            }
+        }
+    }
+
+    #[test]
+    fn derived_literals_and_non_string_facets_are_not_touched() {
+        for body in [
+            "SubClassOf(:A DataSomeValuesFrom(:p DataOneOf(\"abc\"^^xsd:token)))",
+            "SubClassOf(:A DataHasValue(:p \"en\"^^xsd:language))",
+            "DataPropertyRange(:p DataOneOf(\"a\"^^xsd:NCName \"b\"^^xsd:Name))",
+            "SubClassOf(:A DataSomeValuesFrom(:p DatatypeRestriction(xsd:token xsd:minInclusive \"a\")))",
+            "DataPropertyRange(:p xsd:anyURI)",
+            "DataPropertyRange(:p <http://www.w3.org/2001/XMLSchema#tokens>)",
+        ] {
+            assert!(rewritten(body).is_none(), "{body}");
+        }
+    }
+
+    #[test]
+    fn the_label_names_what_was_weakened() {
+        let label = |body: &str| {
+            let cs = components(body);
+            let defs = Definitions::collect(&cs);
+            let ax = cs
+                .iter()
+                .find(|c| {
+                    !matches!(
+                        c,
+                        Component::DatatypeDefinition(_) | Component::DeclareDatatype(_)
+                    )
+                })
+                .expect("one axiom");
+            rewrite(ax, &defs).expect("rewrite").approximated_label()
+        };
+        assert_eq!(label(&format!("DataPropertyRange(:p {R})")), APPROXIMATED);
+        assert_eq!(
+            label("DataPropertyRange(:p xsd:language)"),
+            "approximated (xsd:language → xsd:string)"
+        );
+        assert_eq!(
+            label(
+                "DataPropertyRange(:p DatatypeRestriction(xsd:token xsd:length \"2\"^^xsd:integer))"
+            ),
+            "approximated (xsd:token facet → xsd:string)"
+        );
+        assert_eq!(
+            label(&format!(
+                "DataPropertyRange(:p DataIntersectionOf(xsd:Name {R} xsd:NMTOKEN))"
+            )),
+            "approximated (string facet, xsd:NMTOKEN, xsd:Name → xsd:string)"
+        );
+        // A definition of a derived type: substituted, then weakened where positive.
+        let cs = components("DatatypeDefinition(:d xsd:token) DataPropertyRange(:p :d)");
+        let defs = Definitions::collect(&cs);
+        let range = cs
+            .iter()
+            .find(|c| matches!(c, Component::DataPropertyRange(_)))
+            .expect("the range");
+        let def = cs
+            .iter()
+            .find(|c| matches!(c, Component::DatatypeDefinition(_)))
+            .expect("the definition");
+        let rw = rewrite(range, &defs).expect("rewrite");
+        assert!(rw.weakened && rw.substituted);
+        defs.kept(&rw);
+        assert_eq!(
+            defs.label(def).expect("a definition"),
+            "DatatypeDefinition: approximated (xsd:token → xsd:string)"
+        );
     }
 
     #[test]

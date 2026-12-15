@@ -120,3 +120,131 @@ fn max_length_8000_is_exact_and_fast() {
     .expect("diff");
     assert!(d.contains(&"a".repeat(4001)) && !d.contains(&"a".repeat(4000)));
 }
+
+/// #722 PR-U: Unicode classes are hundreds of ranges each (`\p{L}` is about 680 in Unicode
+/// 16.0.0), so a pattern of a few characters carries thousands of interval labels.
+/// Repeating or mixing them must stay metered: exact when small, `Capped` when not, never
+/// unbounded. A complete DFA state over `\p{L}` has ~1,360 edges, so the 131,072-transition
+/// bound caps a counted repeat of such a class at roughly 95 copies: a schema pattern like
+/// `[\p{L}\p{N} ]{1,255}` has no exact language with the default budget (the caller keeps
+/// its approximation), and is refused within ~150 ms.
+#[test]
+fn unicode_classes_in_repetition_are_metered() {
+    for (p, capped) in [
+        ("\\p{L}+", false),
+        ("\\p{L}{1,90}", false),
+        ("[\\p{L}\\p{M}\\p{N}]{1,40}", false),
+        ("\\i\\c*", false),
+        ("[\\w.\\-]+@[\\w.\\-]+", false),
+        ("[\\p{L}\\p{N} ]{1,255}", true),
+        ("[^\\p{C}]{0,255}", true),
+        ("(\\p{L}?){9990}", true),
+        ("([\\p{L}\\p{Nd}]?[\\p{Lu}\\p{Mn}]?){4500}", true),
+        (
+            "(\\p{Lu}|\\p{Ll}|\\p{Lt}|\\p{Lm}|\\p{Lo}|\\p{Mn}|\\p{Mc}|\\p{Me}|\\p{Nd}|\\p{Nl}\
+             |\\p{No}|\\p{Pc}|\\p{Pd}|\\p{Ps}|\\p{Pe}|\\p{Pi}|\\p{Pf}|\\p{Po}|\\p{Zs}|\\p{Sm}\
+             |\\p{Sc}|\\p{Sk}|\\p{So}|\\p{Cc}|\\p{Cf}|\\p{Co}|\\p{Cn})*",
+            false,
+        ),
+    ] {
+        let b = Budget::default();
+        let r = timed(p, || Lang::from_pattern(p, &b));
+        assert!(b.used() > 0, "{p}: no work metered");
+        match r {
+            Err(Error::Capped) => assert!(capped, "{p}: capped"),
+            Ok(l) => {
+                assert!(!capped, "{p}: exact");
+                let _ = timed(p, || l.complement(&b));
+            }
+            Err(e) => panic!("{p}: {e}"),
+        }
+    }
+    if let Some(kb) = peak_rss_kb() {
+        assert!(kb < 256_000, "peak RSS {kb} kB");
+    }
+}
+
+/// A wide class under a repeat of thousands (#722 PR-U). Every DFA state carries ~1,360
+/// edges, so this built ~11 million transitions before minimisation (266 MB, ~2 s) and only
+/// the work bound stopped it. [`Budget::built_transitions`] now refuses it, in bounded
+/// memory and before the work bound.
+#[test]
+fn wide_classes_under_long_repeats_are_capped_fast() {
+    for p in [
+        "\\p{L}{0,8000}",
+        "\\w{0,8000}",
+        "[\\w-[\\p{L}]]{0,8000}",
+        "\\p{Lu}{0,8000}",
+    ] {
+        let b = Budget::default();
+        assert_eq!(
+            timed(p, || Lang::from_pattern(p, &b)),
+            Err(Error::Capped),
+            "{p}"
+        );
+        assert!(
+            b.used() < b.work,
+            "{p}: {} work, so stopped by the work bound",
+            b.used()
+        );
+    }
+    if let Some(kb) = peak_rss_kb() {
+        assert!(kb < 256_000, "peak RSS {kb} kB");
+    }
+}
+
+/// #726 review F1: the pre-minimisation guard must not refuse what the default budget can
+/// decide. These build 0.4 to 3.5 million transitions before minimising to 11 or 12 states;
+/// a guard at twice [`Budget::transitions`] (262,144) refused all four, the first of them
+/// with no Unicode class at all.
+#[test]
+fn large_intermediate_automata_with_small_minimal_ones_are_decided() {
+    let odd: String = (0..45)
+        .map(|k| char::from_u32(0x100 + 2 * k).expect("char"))
+        .collect();
+    let even: String = (0..45)
+        .map(|k| char::from_u32(0x200 + 2 * k).expect("char"))
+        .collect();
+    for (pattern, inside, outside) in [
+        (
+            format!("[{odd}{even}]*[{odd}][{odd}{even}]{{9}}[{odd}{even}]*"),
+            format!("\u{100}{}", "\u{200}".repeat(9)),
+            "\u{200}".repeat(10),
+        ),
+        (
+            "\\w*\\d\\w{9}\\w*".to_owned(),
+            format!("1{}", "a".repeat(9)),
+            "a".repeat(10),
+        ),
+        (
+            ".*\\p{Lu}.{9}.*".to_owned(),
+            format!("A{}", "a".repeat(9)),
+            "a".repeat(12),
+        ),
+        (
+            "(\\p{L}|\\p{N})*\\p{L}(\\p{L}|\\p{N}){8}(\\p{L}|\\p{N})*".to_owned(),
+            "a".repeat(9),
+            "1".repeat(9),
+        ),
+    ] {
+        let budget = Budget::default();
+        let started = Instant::now();
+        let lang =
+            Lang::from_pattern(&pattern, &budget).unwrap_or_else(|e| panic!("{pattern}: {e}"));
+        let slow = if cfg!(debug_assertions) { 120 } else { 5 };
+        assert!(
+            started.elapsed() < Duration::from_secs(slow),
+            "{pattern} took {:?}",
+            started.elapsed()
+        );
+        assert!(
+            lang.dfa().len() <= 13,
+            "{pattern}: {} states",
+            lang.dfa().len()
+        );
+        assert!(
+            lang.contains(&inside) && !lang.contains(&outside),
+            "{pattern}"
+        );
+    }
+}

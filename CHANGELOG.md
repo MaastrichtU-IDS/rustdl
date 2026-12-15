@@ -13,8 +13,8 @@ All notable changes to rustdl are documented here. Format is based on
   - An XSD 1.1 Appendix G regex parser with XSD semantics (implicit anchoring, `^`/`$`
     literal, `.` excluding CR/LF, `\s` as exactly four characters) and **strict
     escapes**. Constructs that need Unicode tables (`\p`, `\P`, `\i`, `\c`, `\w`, `\d`,
-    their negations, class subtraction) are refused for now, as is a pattern whose
-    unrolled size passes 20,000.
+    their negations, class subtraction) were refused in this stage (the next entry adds
+    them), as is a pattern whose unrolled size passes 20,000.
   - Complete, minimal, canonical DFAs over code-point intervals on the XML 1.0 `Char`
     alphabet: intersection, union, difference, complement, inclusion, emptiness, and
     counting (finite, past `u64`, or infinite). Length facets stay in closed form, so
@@ -29,6 +29,50 @@ All notable changes to rustdl are documented here. Format is based on
     minimisation is Hopcroft's. A blow-up is refused within bounded work and memory
     (adversarial inputs can still take a few CPU-seconds before the refusal), and
     `maxLength 8000` intervals are answered exactly.
+- **`owl-dl-strings`: Unicode categories and blocks, `\i \c \w \d`, and class subtraction
+  (#722, stage PR-U).** Still not used by the reasoner, so no answer changes.
+  - `\p{…}` / `\P{…}` with the 36 general categories XSD 1.1 names and every Unicode
+    block, `\i \I \c \C`, `\w \W`, `\d \D`, and nested subtraction (`[a-z-[b-y-[c]]]`;
+    a negated group is negated before the subtraction).
+  - **One pinned Unicode version, 16.0.0**, from one checked-in snapshot of the UCD
+    (`DerivedGeneralCategory.txt`, `Blocks.txt`; Unicode License v3, see NOTICE). The
+    snapshot generates both the categories and the blocks through
+    `scripts/gen-unicode-tables.py`; its output is checked in, and a test re-derives it from
+    the snapshot. No other crate's tables are used, so a dependency update cannot change
+    what a pattern means. XSD 1.1 allows any version from 3.1 on (§G.4.2.2, §G.4.2.3). The
+    tables also agree, code point by code point, with CPython 3.14's `unicodedata`
+    (16.0.0).
+  - `\i` / `\c` are XML 1.1 `NameStartChar` / `NameChar` (the same as XML 1.0 Fifth
+    Edition), including the supplementary planes.
+  - Block names match exactly as XSD 1.1 normalizes them (`Latin-1Supplement`), with no
+    case folding. Three Unicode 3.1 names that later versions replaced are accepted, as
+    §G.4.2.3 encourages: `Greek`, `CombiningMarksforSymbols` and `PrivateUse`, each with
+    the range that section lists. An unknown block name is refused: XSD 1.1 lets it mean
+    every character, none, or an error, and refusing is sound under all three.
+  - A second, independent XSD 1.1 oracle: elementpath 5.1.4 (Python), run offline from a
+    pinned wheel at Unicode 16.0.0, beside the JDK's Xerces and W3C Schema validator.
+    177,765 checked-in pattern/string rows (2,000 random patterns; every category, block and
+    escape probed at each interval endpoint ±1 under Unicode 16.0.0 and the JDK's 13.0.0;
+    and 398 patterns at the grammar's edges, most of them invalid). Every disagreement with
+    an engine is excused only by one of 11 rules, each a documented departure of that engine
+    from XSD 1.1, with the spec citation. The rule tags in the fixtures are recomputed on
+    every run, so a stale or hand-added tag fails the test. The departures found:
+    elementpath's bare `\w`/`\s` take Python's meaning, its `\i`/`\c` miss the
+    supplementary planes, three of its class operations are inexact once a complemented
+    escape is involved, it accepts some invalid patterns (`\p{Cs}`, `\p{Is}`, `[a--[b]]`),
+    and it reads `[-\w]` as `[-]`. Xerces uses Unicode 13.0.0, gives supplementary
+    characters no category, uses XML 1.0 Fourth Edition name characters, knows only
+    Unicode 3.1 blocks, has an old `\d` table and accepts `\p{Cs}`.
+  - A new budget field, `Budget::built_transitions` (default 4,000,000), bounds the
+    automaton the subset construction builds before minimising, as a memory guard. A wide
+    class under a long repeat (`\p{L}{0,8000}`) used to build about 11 million transitions
+    (266 MB, 2 s) before the work bound stopped it; it is now refused earlier, in bounded
+    memory. The guard sits far above the transition budget for the minimal automaton,
+    because an intermediate automaton can be hundreds of times larger: `\w*\d\w{9}\w*`
+    builds 3.5 million transitions and minimises to 12 states, and is decided. With the
+    default budget, a Unicode class under a counted repeat of more than about 90 copies
+    (`[\p{L}\p{N} ]{1,255}`) has no exact language (its minimal automaton is over the
+    transition budget), and the caller keeps its approximation.
 
 ### Fixed
 

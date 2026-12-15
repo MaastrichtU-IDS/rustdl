@@ -208,7 +208,11 @@ impl Dfa {
     /// Metered (#724 review F2): each DFA state costs its label events, the size of every
     /// target set and every closure, and the summed size of all stored subsets is bounded
     /// by [`Budget::subset_elems`], so a blow-up returns [`Error::Capped`] early and in
-    /// bounded memory.
+    /// bounded memory. The automaton built before minimisation is bounded by
+    /// [`Budget::built_transitions`], a memory guard (#722 PR-U: a Unicode class has
+    /// hundreds of ranges, so `\p{L}{0,8000}` built ~11 million transitions, 266 MB, before
+    /// the work bound stopped it). The guard sits far above [`Budget::transitions`], because
+    /// an automaton can be much larger before minimisation than after.
     pub fn from_ast(ast: &Ast, budget: &Budget) -> Result<Self, Error> {
         let mut nfa = Nfa::default();
         let (start, end) = nfa.build(ast, budget)?;
@@ -220,6 +224,7 @@ impl Dfa {
         let mut sets: Vec<Vec<usize>> = Vec::new();
         let mut stored: usize = 0;
         let mut states: Vec<State> = Vec::new();
+        let mut built: usize = 0;
         let mut queue = VecDeque::new();
         let mut intern = |set: Vec<usize>,
                           sets: &mut Vec<Vec<usize>>,
@@ -317,9 +322,14 @@ impl Dfa {
                 };
                 trans.push((lo, hi, t));
             }
+            let trans = merge(trans);
+            built = built.saturating_add(trans.len());
+            if built > budget.built_transitions {
+                return Err(Error::Capped);
+            }
             states.push(State {
                 accept: sets[id as usize].binary_search(&end).is_ok(),
-                trans: merge(trans),
+                trans,
             });
         }
         Self { states }.minimise(budget)

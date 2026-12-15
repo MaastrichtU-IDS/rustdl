@@ -319,7 +319,9 @@ fn emit_data_oneof_violations(
                 }
             }
         }
-        if enums.iter().any(|s| !s.contains(value)) {
+        // #728 review N1: a value with a character outside XML `Char` is never concluded
+        // from (a miss, not a clash), as in `literal_provably_outside_range`.
+        if owl_dl_strings::class::str_in_sigma(value) && enums.iter().any(|s| !s.contains(value)) {
             out.push(Axiom::SubClassOf {
                 sub: top_id,
                 sup: bot_id,
@@ -1487,6 +1489,8 @@ pub enum StrSet {
     Lang(std::sync::Arc<crate::string_lang::LangKey>),
 }
 
+use crate::string_lang::all_in_xml_char as all_in_sigma;
+
 impl StrSet {
     pub fn singleton(s: String) -> Self {
         StrSet::Set([s].into_iter().collect())
@@ -1522,11 +1526,14 @@ impl StrSet {
     pub fn disjoint(&self, other: &Self) -> bool {
         match (self, other) {
             (StrSet::Top, _) | (_, StrSet::Top) => false,
-            (StrSet::Set(a), StrSet::Set(b)) => a.is_disjoint(b),
-            // #728 review F2: a member with a character outside XML `Char` is no string
-            // value the language could hold or exclude; as for literals
+            // #728 review F2/N1: a member with a character outside XML `Char` is no
+            // string value a range could hold or exclude; as for literals
             // (`literal_provably_outside_range`), it is never concluded from: it "may be
-            // in", so the two are not disjoint.
+            // in" any other range, so the two are not disjoint. For two finite sets too
+            // (`b|c` normalises to one, and so does `DataOneOf`).
+            (StrSet::Set(a), StrSet::Set(b)) => {
+                all_in_sigma(a) && all_in_sigma(b) && a.is_disjoint(b)
+            }
             (StrSet::Set(a), StrSet::Lang(l)) | (StrSet::Lang(l), StrSet::Set(a)) => !a
                 .iter()
                 .any(|s| !owl_dl_strings::class::str_in_sigma(s) || l.lang().contains(s)),
@@ -1538,14 +1545,19 @@ impl StrSet {
     /// `Top ∩ Top = Top`; `Top ∩ Set(S) = Set(S)`; `Set(A) ∩ Set(B) = Set(A∩B)`;
     /// `Set(A) ∩ Lang(L)` keeps the members of `A` in `L`; `Lang ∩ Lang` is the
     /// conjunction of the two restrictions. `None` when the result has no exact key,
-    /// including `Set(A) ∩ Lang(L)` with a member of `A` outside XML `Char`, which is
-    /// neither kept nor dropped (#728 review F2).
+    /// including a finite set with a member outside XML `Char`, which is neither kept
+    /// nor dropped (#728 review F2/N1).
     pub(crate) fn intersect(&self, other: &Self) -> Option<Self> {
         Some(match (self, other) {
             (StrSet::Top, x) | (x, StrSet::Top) => x.clone(),
-            (StrSet::Set(a), StrSet::Set(b)) => StrSet::Set(a.intersection(b).cloned().collect()),
+            (StrSet::Set(a), StrSet::Set(b)) => {
+                if !(all_in_sigma(a) && all_in_sigma(b)) {
+                    return None;
+                }
+                StrSet::Set(a.intersection(b).cloned().collect())
+            }
             (StrSet::Set(a), StrSet::Lang(l)) | (StrSet::Lang(l), StrSet::Set(a)) => {
-                if !a.iter().all(|s| owl_dl_strings::class::str_in_sigma(s)) {
+                if !all_in_sigma(a) {
                     return None;
                 }
                 StrSet::Set(a.iter().filter(|s| l.lang().contains(s)).cloned().collect())

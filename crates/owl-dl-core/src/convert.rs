@@ -7732,7 +7732,14 @@ fn seed_coded_family(out: &mut InternalOntology, family: &[(ClassId, usize)], n:
 /// under [`StrSet::disjoint`] iff their members differ.
 fn str_point(s: &StrSet) -> Option<String> {
     match s {
-        StrSet::Set(m) if m.len() == 1 => m.iter().next().cloned(),
+        // #728 review N1: a member outside XML `Char` is never concluded from, so it is
+        // not a point (distinct points are coded as pairwise disjoint); its pairs go
+        // through `StrSet::disjoint`, which declines them.
+        StrSet::Set(m) if m.len() == 1 => m
+            .iter()
+            .next()
+            .filter(|v| owl_dl_strings::class::str_in_sigma(v))
+            .cloned(),
         _ => None,
     }
 }

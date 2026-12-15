@@ -13178,6 +13178,11 @@ fn build_dkey_range_map(
         } else if let Some(ss) = owl_dl_core::decode_string_dkey(iri) {
             let fs = match ss {
                 owl_dl_core::StrSet::Top => owl_dl_datatypes::FiniteSet::Top,
+                // #728 review N1: a member outside XML `Char` is never concluded from, so
+                // such a set is not counted (a miss, never a clash), like a language key.
+                owl_dl_core::StrSet::Set(s) if !owl_dl_core::string_lang::all_in_xml_char(&s) => {
+                    continue;
+                }
                 owl_dl_core::StrSet::Set(s) => owl_dl_datatypes::FiniteSet::Set(s),
                 // #722 PR2a: a string-language key (infinite, or finite with more than 64
                 // strings) has no counting range yet, so it is left out of the map, like
@@ -13196,6 +13201,9 @@ fn build_dkey_range_map(
         } else if let Some(us) = owl_dl_core::decode_anyuri_dkey(iri) {
             let fs = match us {
                 owl_dl_core::StrSet::Top => owl_dl_datatypes::FiniteSet::Top,
+                owl_dl_core::StrSet::Set(s) if !owl_dl_core::string_lang::all_in_xml_char(&s) => {
+                    continue;
+                }
                 owl_dl_core::StrSet::Set(s) => owl_dl_datatypes::FiniteSet::Set(s),
                 // Only `xsd:string` mints language keys.
                 owl_dl_core::StrSet::Lang(_) => continue,

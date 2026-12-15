@@ -434,6 +434,15 @@ pub(crate) fn lang_disjoint(a: &LangKey, b: &LangKey) -> bool {
     a.spec != b.spec && relation(a, b, Rel::Disjoint, false)
 }
 
+/// Whether every member of `set` is a string of XML `Char`s, a value a range can decide.
+/// A member outside `Char` is never concluded from: it "may be in" any range, so a
+/// set holding one is neither disjoint from nor counted against another (#728 review
+/// F2/N1; the contract of `literal_provably_outside_range`).
+#[must_use]
+pub fn all_in_xml_char(set: &BTreeSet<String>) -> bool {
+    set.iter().all(|s| owl_dl_strings::class::str_in_sigma(s))
+}
+
 /// `L(a) ⊆ S` for a finite set `S`: `a` has at most `|S|` strings, all in `S`. A key is
 /// normally not finite with ≤ [`ENUMERATE_LIMIT`] strings (it would be a `Set`), so this
 /// is computed only when `|S|` is larger; for the rare key that is, `false` is a miss.

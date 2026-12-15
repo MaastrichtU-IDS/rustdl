@@ -76,12 +76,19 @@ fn unsat(body: &str) -> Vec<String> {
     u
 }
 
-/// The four forms of #728 review F2, for the literal `"x{ch}y"` against `[^a]*`: a
+/// The ranges of #728 review F2/N1: a language key, a pattern that normalises to a
+/// finite set, and the same set enumerated.
+const RANGES: [&str; 3] = [
+    r#"DatatypeRestriction(xsd:string xsd:pattern "[^a]*")"#,
+    r#"DatatypeRestriction(xsd:string xsd:pattern "b|c")"#,
+    r#"DataOneOf("b" "c")"#,
+];
+
+/// The four forms of #728 review F2, for the literal `"x{ch}y"` against `range`: a
 /// range in the `ABox`; `C`, a value under a universal; `D`, the same under
 /// `xsd:string` (the control: `⊤` admits it); `E`, an enumeration of it under the
 /// universal (seeded `Set × Lang` disjointness); `F`, its intersection with the range.
-fn non_char_forms(ch: char) -> (bool, Vec<String>) {
-    let not_a = r#"DatatypeRestriction(xsd:string xsd:pattern "[^a]*")"#;
+fn non_char_forms(ch: char, not_a: &str) -> (bool, Vec<String>) {
     let v = format!("\"x{ch}y\"");
     let abox = consistent(&format!(
         "DataPropertyRange(:p {not_a}) DataPropertyAssertion(:p :x {v})"
@@ -97,25 +104,33 @@ fn non_char_forms(ch: char) -> (bool, Vec<String>) {
 }
 
 /// #728 review F2: a literal with a character outside XML `Char` (U+0001, a form feed,
-/// U+FFFE) is no value a pattern can decide, and `xsd:string` (`D`) admits it, so a
-/// pattern range never clashes with it: a miss, never a clash (the contract of
+/// U+FFFE) is no value a range can decide, and `xsd:string` (`D`) admits it, so a
+/// pattern range (or an enumeration, N1) never clashes with it: a miss, never a clash (the contract of
 /// `literal_provably_outside_range`). `HermiT` rejects such a literal outright, so the
 /// adjudication is that contract. Seeding an enumeration of it as disjoint from the
 /// language, or intersecting it away, reported a false inconsistency here.
 #[test]
 fn a_literal_outside_xml_char_never_clashes_with_a_pattern() {
-    for ch in ['\u{1}', '\u{c}', '\u{fffe}'] {
-        let (abox, classes) = non_char_forms(ch);
-        assert!(abox, "U+{:04X}: the ABox stays consistent", ch as u32);
-        assert!(classes.is_empty(), "U+{:04X}: unsat {classes:?}", ch as u32);
+    for range in RANGES {
+        for ch in ['\u{1}', '\u{c}', '\u{fffe}'] {
+            let (abox, classes) = non_char_forms(ch, range);
+            let u = ch as u32;
+            assert!(abox, "U+{u:04X} vs {range}: the ABox stays consistent");
+            assert!(
+                classes.is_empty(),
+                "U+{u:04X} vs {range}: unsat {classes:?}"
+            );
+        }
     }
 }
 
-/// The instrument for the test above: `a` is in XML `Char` and outside `[^a]*`, so the
-/// same four forms clash (`D` excepted).
+/// The instrument for the test above: `"xay"` is in XML `Char` and outside every range,
+/// so the same four forms clash (`D` excepted).
 #[test]
 fn the_same_forms_clash_on_a_character_in_xml_char() {
-    let (abox, classes) = non_char_forms('a');
-    assert!(!abox);
-    assert_eq!(classes, ["C", "E", "F"]);
+    for range in RANGES {
+        let (abox, classes) = non_char_forms('a', range);
+        assert!(!abox, "{range}");
+        assert_eq!(classes, ["C", "E", "F"], "{range}");
+    }
 }

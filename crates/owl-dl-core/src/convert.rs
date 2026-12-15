@@ -2853,7 +2853,7 @@ fn apply_facet_rewrite<A: ForIRI>(
     let kind = component_kind(original);
     if rw.weakened {
         out.dropped
-            .record(format!("{kind}: {}", crate::string_facets::APPROXIMATED));
+            .record(format!("{kind}: {}", rw.approximated_label()));
     } else if lost {
         out.dropped
             .record(format!("{kind}: partially kept (split equivalence)"));

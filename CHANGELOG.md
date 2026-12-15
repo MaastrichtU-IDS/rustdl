@@ -47,8 +47,9 @@ All notable changes to rustdl are documented here. Format is based on
       flipped by complements and max cardinalities);
     - an equivalence is split into its two directions, and each is weakened on its own.
   - A negative occurrence (the subclass side, inside a complement, a disjointness, an
-    exact cardinality) still drops the axiom. Only an exact `xsd:string` base is
-    weakened; `xsd:normalizedString`, `xsd:token` and other bases are still dropped.
+    exact cardinality) still drops the axiom. Besides an exact `xsd:string` base, the
+    six derived string types are weakened too (next entry); other bases are still
+    dropped.
   - **`dropped` now also carries approximation keys.** An axiom kept only weakened is
     counted as `"<kind>: approximated (string facet → xsd:string)"`. Every
     `DatatypeDefinition` is still counted, under what became of it:
@@ -69,6 +70,29 @@ All notable changes to rustdl are documented here. Format is based on
     pool files the pass touches. `ore_ont_9600` keeps 5 axioms
     weakened with no change in answers. On `ore_ont_15682` the substituted definitions
     add two equivalence groups, both confirmed by HermiT.
+
+- **Axioms using a derived string datatype are kept, weakened, instead of dropped
+  (#722).**
+  - The six string types OWL 2 derives from `xsd:string` (`xsd:normalizedString`,
+    `xsd:token`, `xsd:language`, `xsd:Name`, `xsd:NCName`, `xsd:NMTOKEN`) had no
+    lowering, so an axiom using one dropped whole. `DataPropertyRange(:p xsd:language)`
+    with `:A ⊑ ∃p.xsd:integer` missed that `:A` is unsatisfiable.
+  - The same pass now replaces such a type, bare or with `pattern` / `length` /
+    `minLength` / `maxLength` facets, by `xsd:string` at positive occurrences only, with
+    the same polarity rules. Each value space is a subset of `xsd:string`'s, so the
+    result is weaker. A negative or mixed occurrence still drops the axiom.
+  - The `dropped` key names what was replaced: `"<kind>: approximated (xsd:language →
+    xsd:string)"`, `"… (xsd:token facet → xsd:string)"`, several joined with `, `. The
+    `string facet` key of the previous entry is unchanged.
+  - Literals typed with these datatypes (`"a"^^xsd:token`) are handled as before.
+  - In the ORE pool, 17 files use a derived type as a datatype. They keep 24 more
+    axioms (15 `xsd:language` ranges, 8 `xsd:Name` ranges, 1 `xsd:NMTOKEN`), with the
+    same answers. Conversion output is byte-identical on 40 other pool files.
+  - Evidence: 30 canaries adjudicated with HermiT (16 negatives, including 5 typed-literal
+    checks; 13 positives, 12 of them now found; 1 approximation-signal check). The 13th
+    positive, a derived type in a complement under a data max, stays missed: its weakened
+    form does not convert either. Four sabotaged guards.
+  - `RUSTDL_STRING_FACET_WEAKENING=0` turns this off with the rest of the pass.
 
 ## [0.6.1] — 2026-12-14
 

@@ -1143,3 +1143,688 @@ SubClassOf(:A owl:Thing)
         Some(&1)
     );
 }
+
+// #722 PR0: the six derived string types (`xsd:normalizedString`, `token`, `language`,
+// `Name`, `NCName`, `NMTOKEN`), bare or with string facets, are weakened to `xsd:string`
+// at positive occurrences. Every expectation below was adjudicated with `HermiT`
+// (`~/rustdl/sweeps/bugfix/722/db/can/`, 28 of 28 agree). The `derived_n*` tests are the
+// negatives (a wrong polarity gives a false unsat or subsumption); `derived_n11`–`n15`
+// check that derived-type literals are still string values; `derived_p*` are the gains.
+
+#[test]
+fn derived_n01_range_plus_some_string() {
+    check(
+        r"Prefix(:=<http://example.org/>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Prefix(rdf:=<http://www.w3.org/1999/02/22-rdf-syntax-ns#>)
+Prefix(rdfs:=<http://www.w3.org/2000/01/rdf-schema#>)
+Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
+Ontology(<http://example.org/n01_range_plus_some_string>
+Declaration(Class(:A))
+Declaration(Class(:B))
+Declaration(DataProperty(:p))
+Declaration(NamedIndividual(:i))
+DataPropertyRange(:p xsd:language)
+SubClassOf(:A DataSomeValuesFrom(:p xsd:string))
+)
+",
+        &[],
+        &[],
+    );
+}
+
+#[test]
+fn derived_n02_lhs() {
+    check(
+        r"Prefix(:=<http://example.org/>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Prefix(rdf:=<http://www.w3.org/1999/02/22-rdf-syntax-ns#>)
+Prefix(rdfs:=<http://www.w3.org/2000/01/rdf-schema#>)
+Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
+Ontology(<http://example.org/n02_lhs>
+Declaration(Class(:A))
+Declaration(Class(:B))
+Declaration(DataProperty(:p))
+Declaration(NamedIndividual(:i))
+SubClassOf(DataSomeValuesFrom(:p xsd:token) :B)
+SubClassOf(:A DataSomeValuesFrom(:p xsd:string))
+)
+",
+        &[],
+        &[("A", "B", false)],
+    );
+}
+
+#[test]
+fn derived_n03_obj_complement() {
+    check(
+        r"Prefix(:=<http://example.org/>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Prefix(rdf:=<http://www.w3.org/1999/02/22-rdf-syntax-ns#>)
+Prefix(rdfs:=<http://www.w3.org/2000/01/rdf-schema#>)
+Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
+Ontology(<http://example.org/n03_obj_complement>
+Declaration(Class(:A))
+Declaration(Class(:B))
+Declaration(DataProperty(:p))
+Declaration(NamedIndividual(:i))
+SubClassOf(:A ObjectComplementOf(DataSomeValuesFrom(:p xsd:Name)))
+SubClassOf(:A DataSomeValuesFrom(:p xsd:string))
+)
+",
+        &[],
+        &[],
+    );
+}
+
+#[test]
+fn derived_n04_data_max() {
+    check(
+        r"Prefix(:=<http://example.org/>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Prefix(rdf:=<http://www.w3.org/1999/02/22-rdf-syntax-ns#>)
+Prefix(rdfs:=<http://www.w3.org/2000/01/rdf-schema#>)
+Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
+Ontology(<http://example.org/n04_data_max>
+Declaration(Class(:A))
+Declaration(Class(:B))
+Declaration(DataProperty(:p))
+Declaration(NamedIndividual(:i))
+SubClassOf(:A DataMaxCardinality(0 :p xsd:NCName))
+SubClassOf(:A DataSomeValuesFrom(:p xsd:string))
+)
+",
+        &[],
+        &[],
+    );
+}
+
+#[test]
+fn derived_n05_data_complement_range() {
+    check(
+        r"Prefix(:=<http://example.org/>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Prefix(rdf:=<http://www.w3.org/1999/02/22-rdf-syntax-ns#>)
+Prefix(rdfs:=<http://www.w3.org/2000/01/rdf-schema#>)
+Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
+Ontology(<http://example.org/n05_data_complement_range>
+Declaration(Class(:A))
+Declaration(Class(:B))
+Declaration(DataProperty(:p))
+Declaration(NamedIndividual(:i))
+DataPropertyRange(:p DataComplementOf(xsd:NMTOKEN))
+SubClassOf(:A DataSomeValuesFrom(:p xsd:string))
+)
+",
+        &[],
+        &[],
+    );
+}
+
+#[test]
+fn derived_n06_equiv_sufficient() {
+    check(
+        r"Prefix(:=<http://example.org/>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Prefix(rdf:=<http://www.w3.org/1999/02/22-rdf-syntax-ns#>)
+Prefix(rdfs:=<http://www.w3.org/2000/01/rdf-schema#>)
+Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
+Ontology(<http://example.org/n06_equiv_sufficient>
+Declaration(Class(:A))
+Declaration(Class(:B))
+Declaration(DataProperty(:p))
+Declaration(NamedIndividual(:i))
+EquivalentClasses(:B DataSomeValuesFrom(:p xsd:token))
+SubClassOf(:A DataSomeValuesFrom(:p xsd:string))
+)
+",
+        &[],
+        &[("A", "B", false)],
+    );
+}
+
+#[test]
+fn derived_n07_facet_lhs() {
+    check(
+        r#"Prefix(:=<http://example.org/>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Prefix(rdf:=<http://www.w3.org/1999/02/22-rdf-syntax-ns#>)
+Prefix(rdfs:=<http://www.w3.org/2000/01/rdf-schema#>)
+Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
+Ontology(<http://example.org/n07_facet_lhs>
+Declaration(Class(:A))
+Declaration(Class(:B))
+Declaration(DataProperty(:p))
+Declaration(NamedIndividual(:i))
+SubClassOf(DataSomeValuesFrom(:p DatatypeRestriction(xsd:token xsd:maxLength "3"^^xsd:integer)) :B)
+SubClassOf(:A DataSomeValuesFrom(:p xsd:string))
+)
+"#,
+        &[],
+        &[("A", "B", false)],
+    );
+}
+
+#[test]
+fn derived_n08_data_exact() {
+    check(
+        r"Prefix(:=<http://example.org/>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Prefix(rdf:=<http://www.w3.org/1999/02/22-rdf-syntax-ns#>)
+Prefix(rdfs:=<http://www.w3.org/2000/01/rdf-schema#>)
+Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
+Ontology(<http://example.org/n08_data_exact>
+Declaration(Class(:A))
+Declaration(Class(:B))
+Declaration(DataProperty(:p))
+Declaration(NamedIndividual(:i))
+SubClassOf(:A DataExactCardinality(1 :p xsd:normalizedString))
+SubClassOf(:A DataSomeValuesFrom(:p xsd:string))
+)
+",
+        &[],
+        &[],
+    );
+}
+
+#[test]
+fn derived_n09_obj_max_filler() {
+    check(
+        r"Prefix(:=<http://example.org/>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Prefix(rdf:=<http://www.w3.org/1999/02/22-rdf-syntax-ns#>)
+Prefix(rdfs:=<http://www.w3.org/2000/01/rdf-schema#>)
+Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
+Ontology(<http://example.org/n09_obj_max_filler>
+Declaration(Class(:A))
+Declaration(Class(:B))
+Declaration(DataProperty(:p))
+Declaration(NamedIndividual(:i))
+Declaration(ObjectProperty(:r))
+SubClassOf(:A ObjectMaxCardinality(0 :r DataSomeValuesFrom(:p xsd:language)))
+SubClassOf(:A ObjectSomeValuesFrom(:r DataSomeValuesFrom(:p xsd:string)))
+)
+",
+        &[],
+        &[],
+    );
+}
+
+#[test]
+fn derived_n10_disjoint() {
+    check(
+        r"Prefix(:=<http://example.org/>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Prefix(rdf:=<http://www.w3.org/1999/02/22-rdf-syntax-ns#>)
+Prefix(rdfs:=<http://www.w3.org/2000/01/rdf-schema#>)
+Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
+Ontology(<http://example.org/n10_disjoint>
+Declaration(Class(:A))
+Declaration(Class(:B))
+Declaration(DataProperty(:p))
+Declaration(NamedIndividual(:i))
+DisjointClasses(:A DataSomeValuesFrom(:p xsd:token))
+SubClassOf(:A DataSomeValuesFrom(:p xsd:string))
+)
+",
+        &[],
+        &[],
+    );
+}
+
+#[test]
+fn derived_n11_token_literal_in_token_range() {
+    const SRC: &str = r#"Prefix(:=<http://example.org/>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Prefix(rdf:=<http://www.w3.org/1999/02/22-rdf-syntax-ns#>)
+Prefix(rdfs:=<http://www.w3.org/2000/01/rdf-schema#>)
+Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
+Ontology(<http://example.org/n11_token_literal_in_token_range>
+Declaration(Class(:A))
+Declaration(Class(:B))
+Declaration(DataProperty(:p))
+Declaration(NamedIndividual(:i))
+DataPropertyRange(:p xsd:token)
+ClassAssertion(:A :i)
+DataPropertyAssertion(:p :i "abc"^^xsd:token)
+)
+"#;
+    check(SRC, &[], &[]);
+    assert!(consistent(SRC));
+}
+
+#[test]
+fn derived_n12_token_literal_in_string_range() {
+    const SRC: &str = r#"Prefix(:=<http://example.org/>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Prefix(rdf:=<http://www.w3.org/1999/02/22-rdf-syntax-ns#>)
+Prefix(rdfs:=<http://www.w3.org/2000/01/rdf-schema#>)
+Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
+Ontology(<http://example.org/n12_token_literal_in_string_range>
+Declaration(Class(:A))
+Declaration(Class(:B))
+Declaration(DataProperty(:p))
+Declaration(NamedIndividual(:i))
+DataPropertyRange(:p xsd:string)
+ClassAssertion(:A :i)
+DataPropertyAssertion(:p :i "abc"^^xsd:token)
+)
+"#;
+    check(SRC, &[], &[]);
+    assert!(consistent(SRC));
+}
+
+#[test]
+fn derived_n13_language_literal_in_language_range() {
+    const SRC: &str = r#"Prefix(:=<http://example.org/>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Prefix(rdf:=<http://www.w3.org/1999/02/22-rdf-syntax-ns#>)
+Prefix(rdfs:=<http://www.w3.org/2000/01/rdf-schema#>)
+Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
+Ontology(<http://example.org/n13_language_literal_in_language_range>
+Declaration(Class(:A))
+Declaration(Class(:B))
+Declaration(DataProperty(:p))
+Declaration(NamedIndividual(:i))
+DataPropertyRange(:p xsd:language)
+ClassAssertion(:A :i)
+DataPropertyAssertion(:p :i "en"^^xsd:language)
+)
+"#;
+    check(SRC, &[], &[]);
+    assert!(consistent(SRC));
+}
+
+#[test]
+fn derived_n14_string_literal_in_name_range() {
+    const SRC: &str = r#"Prefix(:=<http://example.org/>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Prefix(rdf:=<http://www.w3.org/1999/02/22-rdf-syntax-ns#>)
+Prefix(rdfs:=<http://www.w3.org/2000/01/rdf-schema#>)
+Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
+Ontology(<http://example.org/n14_string_literal_in_name_range>
+Declaration(Class(:A))
+Declaration(Class(:B))
+Declaration(DataProperty(:p))
+Declaration(NamedIndividual(:i))
+DataPropertyRange(:p xsd:Name)
+ClassAssertion(:A :i)
+DataPropertyAssertion(:p :i "abc")
+)
+"#;
+    check(SRC, &[], &[]);
+    assert!(consistent(SRC));
+}
+
+#[test]
+fn derived_n15_token_oneof_in_token_range() {
+    const SRC: &str = r#"Prefix(:=<http://example.org/>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Prefix(rdf:=<http://www.w3.org/1999/02/22-rdf-syntax-ns#>)
+Prefix(rdfs:=<http://www.w3.org/2000/01/rdf-schema#>)
+Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
+Ontology(<http://example.org/n15_token_oneof_in_token_range>
+Declaration(Class(:A))
+Declaration(Class(:B))
+Declaration(DataProperty(:p))
+Declaration(NamedIndividual(:i))
+DataPropertyRange(:p xsd:token)
+SubClassOf(:A DataSomeValuesFrom(:p DataOneOf("abc"^^xsd:token)))
+)
+"#;
+    check(SRC, &[], &[]);
+    assert!(consistent(SRC));
+}
+
+#[test]
+fn derived_p01_language_range_vs_integer() {
+    check(
+        r"Prefix(:=<http://example.org/>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Prefix(rdf:=<http://www.w3.org/1999/02/22-rdf-syntax-ns#>)
+Prefix(rdfs:=<http://www.w3.org/2000/01/rdf-schema#>)
+Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
+Ontology(<http://example.org/p01_language_range_vs_integer>
+Declaration(Class(:A))
+Declaration(Class(:B))
+Declaration(DataProperty(:p))
+Declaration(NamedIndividual(:i))
+DataPropertyRange(:p xsd:language)
+SubClassOf(:A DataSomeValuesFrom(:p xsd:integer))
+)
+",
+        &["A"],
+        &[],
+    );
+}
+
+#[test]
+fn derived_p02_nmtoken_facet_range_vs_boolean() {
+    check(
+        r#"Prefix(:=<http://example.org/>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Prefix(rdf:=<http://www.w3.org/1999/02/22-rdf-syntax-ns#>)
+Prefix(rdfs:=<http://www.w3.org/2000/01/rdf-schema#>)
+Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
+Ontology(<http://example.org/p02_nmtoken_facet_range_vs_boolean>
+Declaration(Class(:A))
+Declaration(Class(:B))
+Declaration(DataProperty(:p))
+Declaration(NamedIndividual(:i))
+DataPropertyRange(:p DatatypeRestriction(xsd:NMTOKEN xsd:maxLength "5"^^xsd:integer))
+SubClassOf(:A DataSomeValuesFrom(:p xsd:boolean))
+)
+"#,
+        &["A"],
+        &[],
+    );
+}
+
+#[test]
+fn derived_p03_some_normalized_vs_all_integer() {
+    check(
+        r"Prefix(:=<http://example.org/>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Prefix(rdf:=<http://www.w3.org/1999/02/22-rdf-syntax-ns#>)
+Prefix(rdfs:=<http://www.w3.org/2000/01/rdf-schema#>)
+Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
+Ontology(<http://example.org/p03_some_normalized_vs_all_integer>
+Declaration(Class(:A))
+Declaration(Class(:B))
+Declaration(DataProperty(:p))
+Declaration(NamedIndividual(:i))
+SubClassOf(:A DataSomeValuesFrom(:p xsd:normalizedString))
+SubClassOf(:A DataAllValuesFrom(:p xsd:integer))
+)
+",
+        &["A"],
+        &[],
+    );
+}
+
+#[test]
+fn derived_p04_all_ncname_vs_some_datetime() {
+    check(
+        r"Prefix(:=<http://example.org/>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Prefix(rdf:=<http://www.w3.org/1999/02/22-rdf-syntax-ns#>)
+Prefix(rdfs:=<http://www.w3.org/2000/01/rdf-schema#>)
+Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
+Ontology(<http://example.org/p04_all_ncname_vs_some_datetime>
+Declaration(Class(:A))
+Declaration(Class(:B))
+Declaration(DataProperty(:p))
+Declaration(NamedIndividual(:i))
+SubClassOf(:A DataAllValuesFrom(:p xsd:NCName))
+SubClassOf(:A DataSomeValuesFrom(:p xsd:dateTime))
+)
+",
+        &["A"],
+        &[],
+    );
+}
+
+#[test]
+fn derived_p05_min_name_vs_all_integer() {
+    check(
+        r"Prefix(:=<http://example.org/>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Prefix(rdf:=<http://www.w3.org/1999/02/22-rdf-syntax-ns#>)
+Prefix(rdfs:=<http://www.w3.org/2000/01/rdf-schema#>)
+Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
+Ontology(<http://example.org/p05_min_name_vs_all_integer>
+Declaration(Class(:A))
+Declaration(Class(:B))
+Declaration(DataProperty(:p))
+Declaration(NamedIndividual(:i))
+SubClassOf(:A DataMinCardinality(1 :p xsd:Name))
+SubClassOf(:A DataAllValuesFrom(:p xsd:integer))
+)
+",
+        &["A"],
+        &[],
+    );
+}
+
+#[test]
+fn derived_p06_some_token_subsumed_by_some_string() {
+    check(
+        r"Prefix(:=<http://example.org/>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Prefix(rdf:=<http://www.w3.org/1999/02/22-rdf-syntax-ns#>)
+Prefix(rdfs:=<http://www.w3.org/2000/01/rdf-schema#>)
+Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
+Ontology(<http://example.org/p06_some_token_subsumed_by_some_string>
+Declaration(Class(:A))
+Declaration(Class(:B))
+Declaration(DataProperty(:p))
+Declaration(NamedIndividual(:i))
+SubClassOf(:A DataSomeValuesFrom(:p xsd:token))
+EquivalentClasses(:B DataSomeValuesFrom(:p xsd:string))
+)
+",
+        &[],
+        &[("A", "B", true)],
+    );
+}
+
+#[test]
+fn derived_p07_token_range_vs_all_not_string() {
+    check(
+        r"Prefix(:=<http://example.org/>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Prefix(rdf:=<http://www.w3.org/1999/02/22-rdf-syntax-ns#>)
+Prefix(rdfs:=<http://www.w3.org/2000/01/rdf-schema#>)
+Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
+Ontology(<http://example.org/p07_token_range_vs_all_not_string>
+Declaration(Class(:A))
+Declaration(Class(:B))
+Declaration(DataProperty(:p))
+Declaration(NamedIndividual(:i))
+DataPropertyRange(:p xsd:token)
+SubClassOf(:A DataAllValuesFrom(:p DataComplementOf(xsd:string)))
+SubClassOf(:A DataSomeValuesFrom(:p rdfs:Literal))
+)
+",
+        &["A"],
+        &[],
+    );
+}
+
+#[test]
+fn derived_p08_definition_of_derived() {
+    check(
+        r"Prefix(:=<http://example.org/>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Prefix(rdf:=<http://www.w3.org/1999/02/22-rdf-syntax-ns#>)
+Prefix(rdfs:=<http://www.w3.org/2000/01/rdf-schema#>)
+Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
+Ontology(<http://example.org/p08_definition_of_derived>
+Declaration(Class(:A))
+Declaration(Class(:B))
+Declaration(DataProperty(:p))
+Declaration(NamedIndividual(:i))
+Declaration(Datatype(:d))
+DatatypeDefinition(:d xsd:token)
+DataPropertyRange(:p :d)
+SubClassOf(:A DataSomeValuesFrom(:p xsd:integer))
+)
+",
+        &["A"],
+        &[],
+    );
+}
+
+#[test]
+fn derived_p09_equiv_necessary() {
+    check(
+        r"Prefix(:=<http://example.org/>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Prefix(rdf:=<http://www.w3.org/1999/02/22-rdf-syntax-ns#>)
+Prefix(rdfs:=<http://www.w3.org/2000/01/rdf-schema#>)
+Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
+Ontology(<http://example.org/p09_equiv_necessary>
+Declaration(Class(:A))
+Declaration(Class(:B))
+Declaration(DataProperty(:p))
+Declaration(NamedIndividual(:i))
+EquivalentClasses(:A ObjectIntersectionOf(:B DataSomeValuesFrom(:p xsd:language)))
+SubClassOf(:A DataAllValuesFrom(:p xsd:integer))
+)
+",
+        &["A"],
+        &[],
+    );
+}
+
+#[test]
+fn derived_p10_double_complement_sup() {
+    check(
+        r"Prefix(:=<http://example.org/>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Prefix(rdf:=<http://www.w3.org/1999/02/22-rdf-syntax-ns#>)
+Prefix(rdfs:=<http://www.w3.org/2000/01/rdf-schema#>)
+Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
+Ontology(<http://example.org/p10_double_complement_sup>
+Declaration(Class(:A))
+Declaration(Class(:B))
+Declaration(DataProperty(:p))
+Declaration(NamedIndividual(:i))
+SubClassOf(:A ObjectComplementOf(ObjectComplementOf(DataSomeValuesFrom(:p xsd:token))))
+SubClassOf(:A DataAllValuesFrom(:p xsd:decimal))
+)
+",
+        &["A"],
+        &[],
+    );
+}
+
+#[test]
+fn derived_p12_class_assertion_inconsistent() {
+    assert!(!consistent(
+        r"Prefix(:=<http://example.org/>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Prefix(rdf:=<http://www.w3.org/1999/02/22-rdf-syntax-ns#>)
+Prefix(rdfs:=<http://www.w3.org/2000/01/rdf-schema#>)
+Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
+Ontology(<http://example.org/p12_class_assertion_inconsistent>
+Declaration(Class(:A))
+Declaration(Class(:B))
+Declaration(DataProperty(:p))
+Declaration(NamedIndividual(:i))
+ClassAssertion(DataSomeValuesFrom(:p xsd:language) :i)
+DataPropertyRange(:p xsd:integer)
+)
+"
+    ));
+}
+
+#[test]
+fn derived_p13_mixed_string_facet_and_derived() {
+    check(
+        r#"Prefix(:=<http://example.org/>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Prefix(rdf:=<http://www.w3.org/1999/02/22-rdf-syntax-ns#>)
+Prefix(rdfs:=<http://www.w3.org/2000/01/rdf-schema#>)
+Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
+Ontology(<http://example.org/p13_mixed_string_facet_and_derived>
+Declaration(Class(:A))
+Declaration(Class(:B))
+Declaration(DataProperty(:p))
+Declaration(NamedIndividual(:i))
+DataPropertyRange(:p DataIntersectionOf(xsd:token DatatypeRestriction(xsd:string xsd:pattern "[a-z]+")))
+SubClassOf(:A DataSomeValuesFrom(:p xsd:integer))
+)
+"#,
+        &["A"],
+        &[],
+    );
+}
+
+/// D10 for a derived type: the gain comes from a weakened range, so it is not certified
+/// complete, and `dropped` names the base that was replaced.
+#[test]
+fn derived_weakening_signals_the_base() {
+    let c = check(
+        r"Prefix(:=<http://example.org/>)
+Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
+Ontology(<http://example.org/derived_d10>
+Declaration(Class(:A))
+Declaration(DataProperty(:p))
+Declaration(Datatype(:d))
+DatatypeDefinition(:d xsd:token)
+DataPropertyRange(:p :d)
+DataPropertyDomain(:p DataSomeValuesFrom(:p xsd:language))
+SubClassOf(:A DataSomeValuesFrom(:p xsd:integer))
+)
+",
+        &["A"],
+        &[],
+    );
+    assert!(!c.completeness_guaranteed());
+    let dropped = c.stats().dropped;
+    let keys: Vec<&str> = dropped.by_kind().keys().map(String::as_str).collect();
+    assert_eq!(
+        keys,
+        [
+            "DataPropertyDomain: approximated (xsd:language → xsd:string)",
+            "DataPropertyRange: approximated (xsd:token → xsd:string)",
+            "DatatypeDefinition: approximated (xsd:token → xsd:string)",
+        ]
+    );
+}
+
+/// An exact cardinality is both positive and negative, so it is not weakened: `=1 p.token`
+/// with the non-token `" b"` is satisfiable (`HermiT`), `=1 p.string` with two strings is not.
+#[test]
+fn derived_n16_exact_discriminating() {
+    check(
+        r#"Prefix(:=<http://example.org/>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Prefix(rdf:=<http://www.w3.org/1999/02/22-rdf-syntax-ns#>)
+Prefix(rdfs:=<http://www.w3.org/2000/01/rdf-schema#>)
+Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
+Ontology(<http://example.org/n16_exact_discriminating>
+Declaration(Class(:A))
+Declaration(Class(:B))
+Declaration(DataProperty(:p))
+Declaration(NamedIndividual(:i))
+SubClassOf(:A DataExactCardinality(1 :p xsd:token))
+SubClassOf(:A DataSomeValuesFrom(:p DataOneOf("a")))
+SubClassOf(:A DataSomeValuesFrom(:p DataOneOf(" b")))
+)
+"#,
+        &[],
+        &[],
+    );
+}
+
+/// #725 review F1: `:token` is a custom datatype that only shares `xsd:token`'s local name.
+/// Its value space is unconstrained, so `A` is satisfiable (`HermiT` with
+/// `--ignoreUnsupportedDatatypes`; it rejects the datatype otherwise), and the range drops
+/// as unsupported rather than being weakened.
+#[test]
+fn derived_n17_lookalike_token() {
+    let c = check(
+        r"Prefix(:=<http://example.org/>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Prefix(rdf:=<http://www.w3.org/1999/02/22-rdf-syntax-ns#>)
+Prefix(rdfs:=<http://www.w3.org/2000/01/rdf-schema#>)
+Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
+Ontology(<http://example.org/n17_lookalike_token>
+Declaration(Class(:A))
+Declaration(Class(:B))
+Declaration(DataProperty(:p))
+Declaration(NamedIndividual(:i))
+Declaration(Datatype(:token))
+DataPropertyRange(:p :token)
+SubClassOf(:A DataSomeValuesFrom(:p xsd:integer))
+)
+",
+        &[],
+        &[],
+    );
+    let dropped = c.stats().dropped;
+    let keys: Vec<&str> = dropped.by_kind().keys().map(String::as_str).collect();
+    assert_eq!(keys, ["DataPropertyRange: unsupported data range"]);
+}

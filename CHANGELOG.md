@@ -72,7 +72,25 @@ All notable changes to rustdl are documented here. Format is based on
     builds 3.5 million transitions and minimises to 12 states, and is decided. With the
     default budget, a Unicode class under a counted repeat of more than about 90 copies
     (`[\p{L}\p{N} ]{1,255}`) has no exact language (its minimal automaton is over the
-    transition budget), and the caller keeps its approximation.
+    transition budget), and the caller keeps its approximation (lifted by the next entry).
+- **`owl-dl-strings`: a single character class under a counted repeat is decided in closed
+  form (#722).** `[\p{L}\p{N} ]{1,255}` (a `varchar(255)` column in a schema-derived
+  ontology) and `\p{L}{1,8000}` were `Capped`: their minimal automata need 257 and 8,002
+  states with ~1,500 transitions each. A pattern `P₁·C{m,n}·P₂`, where `C` is one class
+  (or an alternation of classes) and every word of `P₁` and `P₂` has one length, is now
+  the small automaton of `P₁·C*·P₂` plus the length interval `[ℓ₁+m+ℓ₂, ℓ₁+n+ℓ₂]`, which
+  is the same language because a word's length fixes the repeat count. Both examples
+  decide in a few milliseconds, with two states. The fold is used only where a proven lower
+  bound on the explicit minimal automaton is over the budget, so every value the general
+  construction decides is unchanged: a differential over random patterns and budgets
+  checks equal values and `content_hash` wherever the general path decides, and language
+  equality wherever it folds. A bare `C{m,n}` within the budget is built directly as its
+  minimal automaton, structurally equal to the general path's. Intersection, `is_subset`
+  and `difference` on folded languages are exact. A complement whose exact automaton is
+  over the budget (that of `\p{L}{1,8000}`) is `Capped` in 0.3 s and 50 MB: the product
+  construction now has the same pre-minimisation guard as the subset construction (it
+  built ~11 million transitions, 217 MB, before the work bound stopped it). Not used by the
+  reasoner yet: no answer changes.
 
 ### Fixed
 

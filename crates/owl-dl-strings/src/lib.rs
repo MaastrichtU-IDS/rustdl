@@ -22,6 +22,7 @@ pub mod class;
 pub mod dfa;
 pub mod lang;
 pub mod regex;
+mod repeat;
 pub mod unicode;
 #[allow(clippy::unreadable_literal)]
 mod unicode_tables;

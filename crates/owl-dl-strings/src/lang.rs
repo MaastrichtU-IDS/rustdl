@@ -646,6 +646,13 @@ mod tests {
         assert_eq!(Lang::empty().words(10, &b), Ok(Some(Vec::new())));
         assert_eq!(lang("").words(10, &b), Ok(Some(vec![String::new()])));
         assert_eq!(lang(".").words(1000, &b), Ok(None), "wide class");
+        // #728 review F3: a wide class that is dead under the interval does not refuse.
+        let l = lang("a|[^b]{5}").with_length(0, Some(1), &b).expect("len");
+        assert_eq!(l.words(10, &b), Ok(Some(vec!["a".to_string()])));
+        let l = lang("ab|[^b]{2}c")
+            .with_length(0, Some(2), &b)
+            .expect("len");
+        assert_eq!(l.words(10, &b), Ok(Some(vec!["ab".to_string()])));
     }
 
     #[test]

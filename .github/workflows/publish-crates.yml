@@ -22,7 +22,9 @@ name: Publish crates
 # WHAT GETS PUBLISHED. `--workspace` publishes every member WITHOUT
 # `publish = false`, in dependency order, waiting for index propagation between
 # crates. As of v0.4.24 that is exactly five: owl-dl-core, owl-dl-datatypes,
-# owl-dl-saturation, owl-dl-tableau, owl-dl-reasoner. Deliberately excluded:
+# owl-dl-saturation, owl-dl-tableau, owl-dl-reasoner. #722 PR2a adds owl-dl-strings
+# (a dependency of owl-dl-core); its first publish is manual, per the sequence below.
+# Deliberately excluded:
 #   owl-dl-cli     - uses `horned_owl::io::omn`, which exists only in the
 #                    `[patch.crates-io]` fork rev. `[patch]` is NOT carried in a
 #                    published manifest, so a consumer resolves upstream 1.4 and

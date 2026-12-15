@@ -1472,11 +1472,14 @@ const XSD_STRING: &str = "http://www.w3.org/2001/XMLSchema#string";
 /// under-approx), so two members can never spuriously coincide.
 ///
 /// #722 (stage 2a): `Lang` is an exact string language from a facet-restricted `xsd:string`
-/// (see [`crate::string_lang`]). It is never empty, never every string and never a
-/// finite language of at most [`crate::string_lang::ENUMERATE_LIMIT`] strings: those
-/// normalise to `Set(∅)`, `Top` and `Set`. Relations involving it are exact when
-/// computed; a computation cut by the budget answers on the sound side (not a subset,
-/// not disjoint).
+/// (see [`crate::string_lang`]). It is never empty and never every string (those
+/// normalise to `Set(∅)` and `Top`, decided exactly). A finite language of at most
+/// [`crate::string_lang::ENUMERATE_LIMIT`] strings normalises to `Set` whenever its
+/// strings can be enumerated within the budget, which is almost always; one that cannot
+/// (a wide class that reaches acceptance only below `minLength`, say) stays `Lang`, and
+/// is then not counted exactly: a miss, never a wrong answer (#728 review F3). Relations
+/// involving it are exact when computed; a computation cut by the budget answers on the
+/// sound side (not a subset, not disjoint).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StrSet {
     Top,
@@ -1520,9 +1523,13 @@ impl StrSet {
         match (self, other) {
             (StrSet::Top, _) | (_, StrSet::Top) => false,
             (StrSet::Set(a), StrSet::Set(b)) => a.is_disjoint(b),
-            (StrSet::Set(a), StrSet::Lang(l)) | (StrSet::Lang(l), StrSet::Set(a)) => {
-                !a.iter().any(|s| l.lang().contains(s))
-            }
+            // #728 review F2: a member with a character outside XML `Char` is no string
+            // value the language could hold or exclude; as for literals
+            // (`literal_provably_outside_range`), it is never concluded from: it "may be
+            // in", so the two are not disjoint.
+            (StrSet::Set(a), StrSet::Lang(l)) | (StrSet::Lang(l), StrSet::Set(a)) => !a
+                .iter()
+                .any(|s| !owl_dl_strings::class::str_in_sigma(s) || l.lang().contains(s)),
             (StrSet::Lang(a), StrSet::Lang(b)) => crate::string_lang::lang_disjoint(a, b),
         }
     }
@@ -1530,12 +1537,17 @@ impl StrSet {
     /// `DataIntersectionOf` support: `self ∩ other`.
     /// `Top ∩ Top = Top`; `Top ∩ Set(S) = Set(S)`; `Set(A) ∩ Set(B) = Set(A∩B)`;
     /// `Set(A) ∩ Lang(L)` keeps the members of `A` in `L`; `Lang ∩ Lang` is the
-    /// conjunction of the two restrictions. `None` when the result has no exact key.
+    /// conjunction of the two restrictions. `None` when the result has no exact key,
+    /// including `Set(A) ∩ Lang(L)` with a member of `A` outside XML `Char`, which is
+    /// neither kept nor dropped (#728 review F2).
     pub(crate) fn intersect(&self, other: &Self) -> Option<Self> {
         Some(match (self, other) {
             (StrSet::Top, x) | (x, StrSet::Top) => x.clone(),
             (StrSet::Set(a), StrSet::Set(b)) => StrSet::Set(a.intersection(b).cloned().collect()),
             (StrSet::Set(a), StrSet::Lang(l)) | (StrSet::Lang(l), StrSet::Set(a)) => {
+                if !a.iter().all(|s| owl_dl_strings::class::str_in_sigma(s)) {
+                    return None;
+                }
                 StrSet::Set(a.iter().filter(|s| l.lang().contains(s)).cloned().collect())
             }
             (StrSet::Lang(a), StrSet::Lang(b)) => crate::string_lang::conjunction(a, b)?,

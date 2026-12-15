@@ -909,6 +909,10 @@ impl Dfa {
             return Ok(Some(Vec::new()));
         }
         let mut out: Vec<String> = Vec::new();
+        // #728 review F3: the fewest steps from each state to an accepting one, so a
+        // transition whose every accepting continuation is past `max_len` is not followed
+        // (a wide class that is dead under the interval no longer refuses enumeration).
+        let to_accept = self.steps_to_accept();
         // DFS over live states; a word longer than the state count means a cycle, and
         // with no upper bound that is an infinite language.
         let cap_len = max_len.unwrap_or(self.states.len() as u64);
@@ -932,6 +936,9 @@ impl Dfa {
                 if !live[t as usize] {
                     continue;
                 }
+                if max_len.is_some_and(|m| (len + 1).saturating_add(to_accept[t as usize]) > m) {
+                    continue;
+                }
                 if u64::from(hi - lo) > limit as u64 {
                     return Ok(None);
                 }
@@ -949,6 +956,34 @@ impl Dfa {
             }
         }
         Ok(Some(out))
+    }
+
+    /// For each state, the fewest transitions to an accepting state (`u64::MAX` if none).
+    fn steps_to_accept(&self) -> Vec<u64> {
+        let n = self.states.len();
+        let mut rev: Vec<Vec<usize>> = vec![Vec::new(); n];
+        for (i, s) in self.states.iter().enumerate() {
+            for &(_, _, t) in &s.trans {
+                rev[t as usize].push(i);
+            }
+        }
+        let mut dist = vec![u64::MAX; n];
+        let mut queue = std::collections::VecDeque::new();
+        for (i, s) in self.states.iter().enumerate() {
+            if s.accept {
+                dist[i] = 0;
+                queue.push_back(i);
+            }
+        }
+        while let Some(t) = queue.pop_front() {
+            for &s in &rev[t] {
+                if dist[s] == u64::MAX {
+                    dist[s] = dist[t] + 1;
+                    queue.push_back(s);
+                }
+            }
+        }
+        dist
     }
 
     /// The states that can reach an accepting state.

@@ -7,8 +7,11 @@
 //!   for crossing integer facets);
 //! - every string (Σ*) is [`StrSet::Top`];
 //! - a finite language of at most [`ENUMERATE_LIMIT`] strings is a [`StrSet::Set`] of
-//!   them, counted exactly by the tableau's `FiniteSet`;
-//! - anything else is [`StrSet::Lang`].
+//!   them, counted exactly by the tableau's `FiniteSet`, when its strings can be
+//!   enumerated within the compile budget (almost always; enumeration follows only
+//!   transitions that can still reach acceptance within `maxLength`);
+//! - anything else is [`StrSet::Lang`], which may then, rarely, be a small finite
+//!   language that is not counted exactly (a miss, not a wrong answer).
 //!
 //! **Content-carrying keys.** A `Lang` key's identity is its canonical *spec*: the
 //! restriction's patterns, sorted and de-duplicated, and its length interval. The `DKey`
@@ -89,9 +92,12 @@ impl LangKey {
     }
 
     /// A short human-readable rendering for display (justifications, `Debug`): the
-    /// patterns and the length interval, each pattern truncated to 80 characters.
+    /// patterns and the length interval, each pattern truncated to 80 characters. When
+    /// one is truncated, a short hash of the spec follows, so two keys that differ only
+    /// past the cut still render differently (#728 review F5).
     #[must_use]
     pub fn display(&self) -> String {
+        let truncated = self.patterns.iter().any(|p| p.chars().count() > 80);
         let mut parts: Vec<String> = self
             .patterns
             .iter()
@@ -114,6 +120,13 @@ impl LangKey {
                     parts.push(format!("maxLength {b}"));
                 }
             }
+        }
+        if truncated {
+            // FNV-1a over the spec: stable across runs and platforms.
+            let h = self.spec.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+                (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+            });
+            parts.push(format!("#{:08x}", h >> 32));
         }
         format!("xsd:string[{}]", parts.join(", "))
     }
@@ -422,8 +435,9 @@ pub(crate) fn lang_disjoint(a: &LangKey, b: &LangKey) -> bool {
 }
 
 /// `L(a) ⊆ S` for a finite set `S`: `a` has at most `|S|` strings, all in `S`. A key is
-/// never finite with ≤ [`ENUMERATE_LIMIT`] strings (it would be a `Set`), so this is
-/// computed only when `|S|` is larger. On a budget cut, `false`.
+/// normally not finite with ≤ [`ENUMERATE_LIMIT`] strings (it would be a `Set`), so this
+/// is computed only when `|S|` is larger; for the rare key that is, `false` is a miss.
+/// On a budget cut, `false`.
 pub(crate) fn lang_within_set(a: &LangKey, s: &BTreeSet<String>) -> bool {
     if s.len() <= ENUMERATE_LIMIT {
         return false;
@@ -446,9 +460,9 @@ pub(crate) fn lang_within_set(a: &LangKey, s: &BTreeSet<String>) -> bool {
 mod tests {
     use super::*;
 
-    /// A key is never finite with at most `ENUMERATE_LIMIT` strings (it would be a
-    /// `Set`), so it is never inside a set that small; and inside a larger one only if
-    /// every string is a member.
+    /// A key is inside a set of at most `ENUMERATE_LIMIT` strings only if it is a small
+    /// finite language that could not be enumerated, and then this answers `false` (a
+    /// miss); inside a larger set, only if every string is a member.
     #[test]
     fn a_key_is_inside_a_finite_set_only_if_every_string_is() {
         begin_conversion();
@@ -468,6 +482,29 @@ mod tests {
         assert!(!lang_within_set(&k, &small));
         assert!(!StrSet::Lang(k.clone()).subset(&StrSet::Set(small)));
         assert!(StrSet::Lang(k).subset(&StrSet::Set(all)));
+    }
+
+    /// #728 review F5: keys that differ only past the display cut render differently.
+    #[test]
+    fn a_truncated_display_is_still_distinct() {
+        let long = "a".repeat(90);
+        let key = |tail: &str| {
+            let StrSet::Lang(k) =
+                decode(&spec_of(0, None, &[format!("{long}{tail}+")].into())).expect("a key")
+            else {
+                panic!("a key")
+            };
+            k.display()
+        };
+        let (x, y) = (key("x"), key("y"));
+        assert_ne!(x, y);
+        assert!(x.contains('…') && x.contains('#'), "{x}");
+        let StrSet::Lang(short) =
+            decode(&spec_of(0, None, &["[a-z]+".to_string()].into())).expect("a key")
+        else {
+            panic!("a key")
+        };
+        assert_eq!(short.display(), r#"xsd:string[pattern "[a-z]+"]"#);
     }
 
     #[test]

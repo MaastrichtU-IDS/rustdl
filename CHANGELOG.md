@@ -107,7 +107,12 @@ All notable changes to rustdl are documented here. Format is based on
   - Each limit is checked after the existing check it extends, so the search changes
     only where it finds a clash. `RUSTDL_DATA_UNQUALIFIED_LIMIT=0` reverts, and
     `=report` counts the clashes it would add (`cd_top_limit_unsat` under
-    `--features counters`) without acting.
+    `--features counters`) without acting. Without that feature `=report` acts like `=0`,
+    and says so once on stderr.
+  - Not changed: `classify` still takes an `ABox` that counts data values as consistent on
+    the consistency wedge's model, without the check `consistent` runs (#344), and flags
+    it with `relies_on_trusted_consistency` (on main too;
+    `docs/known-limitations/classify-consistency-skips-data-count-verify.md`).
 
 - **Axioms using a facet-restricted `xsd:string` are kept, weakened, instead of dropped
   (#722).**

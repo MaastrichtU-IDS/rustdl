@@ -4032,7 +4032,7 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
             let mut accs: Vec<(RoleId, SetAcc<R>)> = by_role.into_iter().collect();
             accs.sort_unstable_by_key(|(rid, _)| *rid);
             for (rid, mut acc) in accs {
-                let universal = if top.limits.contains_key(&rid) {
+                let universal = if top.limit_can_clash(rid, &acc.mins) {
                     acc.universal.clone()
                 } else {
                     acc.universal.take()
@@ -4059,20 +4059,34 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
             checks: &'c std::cell::Cell<u64>,
             unsat: &'c std::cell::Cell<u64>,
         }
+        impl TopLimits<'_> {
+            /// Whether `r`'s limit can refute `mins`: `card_sat`'s rules (c) and (d)
+            /// need demands whose counts sum past the limit, and (a) and (b) ignore
+            /// limits. A cheap pre-check (#729 review: +63% CPU on `ore_ont_10874`).
+            fn limit_can_clash<R: ValueRange>(&self, r: RoleId, mins: &[Card<R>]) -> bool {
+                self.limits.get(&r).is_some_and(|(n, _)| {
+                    mins.iter().map(|d| u64::from(d.n)).sum::<u64>() > u64::from(*n)
+                })
+            }
+        }
         /// After `card_sat` found `acc` satisfiable: whether the role's unqualified
         /// limit makes it unsatisfiable, with the limit's deps added. Run only after
         /// the plain check, so every verdict and dependency set the limit does not
-        /// change is the one the node had without it.
+        /// change is the one the node had without it. `card_sat` checks each limit
+        /// on its own against the demands, so with the node's own limits already
+        /// passed, the unqualified limit alone decides.
         fn unsat_with_top_limit<R: ValueRange>(
             rid: RoleId,
             acc: &SetAcc<R>,
             top: &TopLimits<'_>,
         ) -> Option<crate::graph::DepSet> {
+            if !top.limit_can_clash(rid, &acc.mins) {
+                return None;
+            }
             let (n, deps) = top.limits.get(&rid)?;
             top.checks.set(top.checks.get() + 1);
-            let mut maxs = acc.maxs.clone();
-            maxs.push(Card::new(R::universe(), *n));
-            if card_sat::<R>(acc.universal.clone(), &acc.mins, &maxs) != CardSat::Unsat {
+            let limit = [Card::new(R::universe(), *n)];
+            if card_sat::<R>(acc.universal.clone(), &acc.mins, &limit) != CardSat::Unsat {
                 return None;
             }
             top.unsat.set(top.unsat.get() + 1);
@@ -4116,7 +4130,7 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
                     }));
                     deps = crate::deps::union(&deps, &a.deps);
                 }
-                if mins.is_empty() {
+                if mins.iter().map(|d| u64::from(d.n)).sum::<u64>() <= u64::from(*n) {
                     continue;
                 }
                 top.checks.set(top.checks.get() + 1);
@@ -5017,8 +5031,13 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
         }
         let mut combined: Vec<(RoleId, SetAcc<IntUnion>)> = combined.into_iter().collect();
         combined.sort_unstable_by_key(|(rid, _)| *rid);
-        for (rid, acc) in combined {
-            if card_sat::<IntUnion>(acc.universal.clone(), &acc.mins, &acc.maxs) == CardSat::Unsat {
+        for (rid, mut acc) in combined {
+            let universal = if top.limit_can_clash(rid, &acc.mins) {
+                acc.universal.clone()
+            } else {
+                acc.universal.take()
+            };
+            if card_sat::<IntUnion>(universal, &acc.mins, &acc.maxs) == CardSat::Unsat {
                 return Some(acc.deps);
             }
             if let Some(deps) = unsat_with_top_limit(rid, &acc, &top) {
@@ -5142,11 +5161,23 @@ pub fn data_unqualified_limit_enabled() -> bool {
 }
 
 /// `RUSTDL_DATA_UNQUALIFIED_LIMIT=report`: run the limit's check and count it
-/// (`cd_top_limit_checks`, `cd_top_limit_unsat` under `--features counters`), but
-/// never clash on it, so the search is main's.
+/// (`cd_top_limit_checks`, `cd_top_limit_unsat`), but never clash on it, so the search
+/// is main's. The counts exist only under `--features counters`: without it, `report`
+/// acts like `0`, and the first call says so once on stderr.
 #[must_use]
 pub fn data_unqualified_limit_report() -> bool {
-    std::env::var_os("RUSTDL_DATA_UNQUALIFIED_LIMIT").is_some_and(|v| v == "report")
+    let report = std::env::var_os("RUSTDL_DATA_UNQUALIFIED_LIMIT").is_some_and(|v| v == "report");
+    #[cfg(not(feature = "counters"))]
+    if report {
+        static WARNED: std::sync::Once = std::sync::Once::new();
+        WARNED.call_once(|| {
+            eprintln!(
+                "rustdl: RUSTDL_DATA_UNQUALIFIED_LIMIT=report counts only in a build with \
+                 --features counters; this build acts as if it were 0"
+            );
+        });
+    }
+    report
 }
 
 /// Whether the `DisjointDataProperties` shared-value check compares one value across

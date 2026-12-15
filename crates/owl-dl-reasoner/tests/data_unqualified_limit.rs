@@ -9,7 +9,10 @@
 //! The verdict on `:A` is `HermiT`'s, and Konclude agrees on every case. `NEGATIVE` cases
 //! come first: they must stay satisfiable, and fail if the limit is copied to a super-role
 //! or a sub-role, counts one value too many, or reaches another property. Buckets: strings
-//! (`DataOneOf` and `xsd:string`), integer, decimal, double, boolean and dateTime. Generated
+//! (`DataOneOf` and `xsd:string`), integer, decimal, double, boolean and dateTime. The
+//! `deps__n_*` cases (Fable's #729 review) put the limit or the demand behind independent
+//! disjunctions, so a clash whose dependency set drops the limit's branch backjumps past
+//! the choice that escapes it and reads `:A` unsatisfiable. Generated
 //! by `~/rustdl/sweeps/bugfix/722/toplim/gen_test.py` from the probes in `toplim/can/`.
 
 #![allow(clippy::unwrap_used)]
@@ -134,6 +137,30 @@ const NEGATIVE: &[(&str, &str)] = &[
     (
         "dec__n_sublimit",
         r#"SubDataPropertyOf(:r :p) SubClassOf(:A ObjectSomeValuesFrom(:q ObjectIntersectionOf(DataMaxCardinality(1 :r) DataMinCardinality(2 :p DatatypeRestriction(xsd:decimal xsd:minInclusive "0.0"^^xsd:decimal xsd:maxInclusive "1.0"^^xsd:decimal)))))"#,
+    ),
+    (
+        "deps__n_bj_limit",
+        r#"SubClassOf(:L DataMaxCardinality(1 :p)) SubClassOf(:A ObjectIntersectionOf(ObjectUnionOf(:L :M) ObjectUnionOf(:X1 :Y1) ObjectUnionOf(:X2 :Y2) DataMinCardinality(2 :p DataOneOf("a" "b" "c"))))"#,
+    ),
+    (
+        "deps__n_bj_limit_all",
+        r#"SubClassOf(:A ObjectIntersectionOf(ObjectUnionOf(:L :M) ObjectSomeValuesFrom(:q ObjectIntersectionOf(ObjectUnionOf(:X1 :Y1) ObjectUnionOf(:X2 :Y2) DataMinCardinality(2 :p DataOneOf("a" "b" "c")))) ObjectUnionOf(ObjectComplementOf(:L) ObjectAllValuesFrom(:q DataMaxCardinality(1 :p)))))"#,
+    ),
+    (
+        "deps__n_bj_limit_nested",
+        r#"SubClassOf(:L DataMaxCardinality(1 :p)) SubClassOf(:A ObjectSomeValuesFrom(:q ObjectIntersectionOf(ObjectUnionOf(:L :M) ObjectUnionOf(:X1 :Y1) ObjectUnionOf(:X2 :Y2) DataMinCardinality(2 :p DataOneOf("a" "b" "c")))))"#,
+    ),
+    (
+        "deps__n_bj_super",
+        r#"SubDataPropertyOf(:r :p) SubClassOf(:L DataMaxCardinality(1 :p)) SubClassOf(:A ObjectSomeValuesFrom(:q ObjectIntersectionOf(ObjectUnionOf(:L :M) ObjectUnionOf(:X1 :Y1) ObjectUnionOf(:X2 :Y2) DataMinCardinality(2 :r DataOneOf("a" "b" "c")))))"#,
+    ),
+    (
+        "deps__n_bj_tighter",
+        r#"SubClassOf(:L DataMaxCardinality(1 :p)) SubClassOf(:A ObjectSomeValuesFrom(:q ObjectIntersectionOf(DataMaxCardinality(2 :p) ObjectUnionOf(:L :M) ObjectUnionOf(:X1 :Y1) ObjectUnionOf(:X2 :Y2) DataMinCardinality(2 :p DataOneOf("a" "b" "c")))))"#,
+    ),
+    (
+        "deps__n_limit_in_disj",
+        r#"SubClassOf(:A ObjectSomeValuesFrom(:q ObjectIntersectionOf(DataMinCardinality(2 :p DataOneOf("a" "b" "c")) ObjectUnionOf(DataMaxCardinality(1 :p) :B))))"#,
     ),
     (
         "dt__n_fun_ge1",

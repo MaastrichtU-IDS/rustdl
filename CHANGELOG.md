@@ -20,9 +20,14 @@ All notable changes to rustdl are documented here. Format is based on
     counting (finite, past `u64`, or infinite). Length facets stay in closed form, so
     `maxLength 8000` costs no states. Every operation is bounded by a budget and returns
     an error instead of a guess.
-  - Tested against 5,324 checked-in answers of an independent XSD engine (JDK Xerces
-    and the JDK W3C Schema validator, agreeing) and by property tests against a
-    reference matcher.
+  - Tested against checked-in answers of an independent XSD engine (JDK Xerces and the
+    JDK W3C Schema validator, agreeing): 5,360 pattern rows and an 88,134-pair
+    class-boundary differential. They agree everywhere except one adjudicated Xerces
+    deviation: Xerces' `.` excludes U+2028/U+2029, which XSD 1.1 §G.4.2.6 includes.
+    Property tests of the automata run against a reference matcher.
+  - Subset construction and minimisation are metered and bounded in memory, and
+    minimisation is Hopcroft's, so a blow-up such as `(a?){20000}` is refused in
+    about 0.2 s, and `maxLength 8000` intervals are answered exactly.
 
 ### Fixed
 

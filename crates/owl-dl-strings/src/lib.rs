@@ -48,26 +48,34 @@ pub struct Budget {
     pub transitions: usize,
     /// Most NFA states while compiling one pattern.
     pub nfa_states: usize,
-    /// Most units of work (roughly, transitions visited) across all calls on this budget.
+    /// Most NFA-state entries stored across all subsets during one subset construction
+    /// (each subset counts twice: its list and its index key). Bounds the memory of a
+    /// blow-up such as `(a?){20000}`.
+    pub subset_elems: usize,
+    /// Most units of work (roughly, transitions and set entries visited) across all calls
+    /// on this budget.
     pub work: u64,
     used: Cell<u64>,
 }
 
 impl Default for Budget {
-    /// 4,096 states, 65,536 transitions, 100,000 NFA states, 50,000,000 work units.
+    /// 16,384 states, 131,072 transitions, 100,000 NFA states, 2,000,000 stored subset
+    /// entries, 50,000,000 work units. 16,384 states let a length interval up to ~16,000
+    /// (`maxLength 8000` is typical) be folded exactly into an automaton.
     fn default() -> Self {
-        Self::new(4_096, 65_536, 100_000, 50_000_000)
+        Self::new(16_384, 131_072, 100_000, 50_000_000)
     }
 }
 
 impl Budget {
-    /// A budget with explicit bounds.
+    /// A budget with explicit bounds (and 2,000,000 stored subset entries).
     #[must_use]
     pub fn new(states: usize, transitions: usize, nfa_states: usize, work: u64) -> Self {
         Self {
             states,
             transitions,
             nfa_states,
+            subset_elems: 2_000_000,
             work,
             used: Cell::new(0),
         }

@@ -156,6 +156,12 @@ impl Lang {
     /// Normalise: tighten the length interval to accepted lengths; the empty language is
     /// always [`Self::empty`]. Equal values mean equal languages; the converse is not
     /// promised, so callers decide equality with [`Self::is_subset`] both ways.
+    ///
+    /// Canonical **without** a length interval (two `from_pattern` languages are equal iff
+    /// their languages are), but not with one: `(a*, [0,3])` and `a{0,3}` are the same
+    /// language and different values. So a registry keyed by [`Self::content_hash`] will
+    /// not deduplicate them, and an inequality of values or ids must never be read as an
+    /// inequality of languages.
     fn new(dfa: Dfa, min_len: u64, max_len: Option<u64>, budget: &Budget) -> Result<Self, Error> {
         if max_len.is_some_and(|m| m < min_len) {
             return Ok(Self::empty());
@@ -253,9 +259,38 @@ impl Lang {
         Self::universal().difference(self, budget)
     }
 
-    /// `L(self) ⊆ L(other)`.
+    /// `L(self) ⊆ L(other)`, without folding either length interval into an automaton:
+    /// `self ⊆ D ∩ Len` iff `self ⊆ D` and every length `self` accepts is in `Len`.
     pub fn is_subset(&self, other: &Self, budget: &Budget) -> Result<bool, Error> {
-        Ok(self.difference(other, budget)?.is_empty())
+        if self.is_empty() {
+            return Ok(true);
+        }
+        let d = self.dfa.difference(&other.dfa, budget)?;
+        if !Self::new(d, self.min_len, self.max_len, budget)?.is_empty() {
+            return Ok(false);
+        }
+        let (shortest, longest) = self.length_extent(budget)?;
+        Ok(shortest >= other.min_len
+            && match (other.max_len, longest) {
+                (None, _) => true,
+                (Some(m), Some(l)) => l <= m,
+                (Some(_), None) => false,
+            })
+    }
+
+    /// The shortest and longest accepted lengths (`None`: unbounded) of a non-empty
+    /// language.
+    fn length_extent(&self, budget: &Budget) -> Result<(u64, Option<u64>), Error> {
+        let lengths = lengths(&self.dfa, budget)?;
+        let shortest = lengths
+            .first_in(self.min_len, self.max_len)
+            .ok_or(Error::Capped)?;
+        // `new` keeps `max_len` only when it is itself an accepted length.
+        let longest = match self.max_len {
+            Some(m) => Some(m),
+            None => longest(&self.dfa),
+        };
+        Ok((shortest, longest))
     }
 
     /// Whether the two languages share no string.
@@ -557,6 +592,37 @@ mod tests {
         // Repeated patterns are a conjunction.
         let both = Lang::from_patterns(["[a-c]*", "a*b?"], &b).expect("and");
         assert!(both.contains("aab") && !both.contains("c") && !both.contains("ba"));
+    }
+
+    #[test]
+    fn intersect_takes_the_tighter_bounds() {
+        // #724 review F4: both operands carry a max length.
+        let b = Budget::default();
+        let x = lang("a*").with_length(1, Some(5), &b).expect("len");
+        let y = lang("a*").with_length(3, Some(7), &b).expect("len");
+        for z in [
+            x.intersect(&y, &b).expect("∩"),
+            y.intersect(&x, &b).expect("∩"),
+        ] {
+            let got: Vec<usize> = (0..10).filter(|&n| z.contains(&"a".repeat(n))).collect();
+            assert_eq!(got, vec![3, 4, 5]);
+            assert_eq!(z.count(&b).expect("count"), Count::Finite(3));
+        }
+    }
+
+    #[test]
+    fn count_overflow_boundary() {
+        // #724 review F4: 2^0 + … + 2^63 = u64::MAX fits; 2^64 does not.
+        let b = Budget::default();
+        assert_eq!(
+            lang("[ab]{0,63}").count(&b).expect("count"),
+            Count::Finite(u64::MAX)
+        );
+        assert_eq!(lang("[ab]{64}").count(&b).expect("count"), Count::Overflow);
+        assert_eq!(
+            lang("[ab]{63}").count(&b).expect("count"),
+            Count::Finite(1 << 63)
+        );
     }
 
     #[test]

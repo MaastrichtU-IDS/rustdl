@@ -5,6 +5,8 @@
 # sweeps/assurance/722/pr1/genfix.py seed 722 n 1500, plus rustdl-bugfix's 51 spec cases
 # (rows the xsd engine cannot represent in XML 1.0 are omitted). Both engines are one code
 # base implementing XSD 1.0; a second XSD 1.1 engine comes with the Unicode stage (PR-U).
+# The last 36 rows (`.` and neighbours vs U+2028/U+2029/U+0085, from the #724 review) hold a
+# known Xerces deviation from XSD 1.1: see DEVIATIONS in tests/oracle.rs.
 f09f98805b302d355d	f09f988031	match
 f09f98805b302d355d	33	nomatch
 f09f98805b302d355d	f09f988032	match
@@ -5329,3 +5331,39 @@ f09f9880	60f09f9880	nomatch
 617e62	617e62	match
 3c613e	3c613e	match
 226122	226122	match
+2e	e280a8	nomatch
+5b5e5c6e5c725d	e280a8	match
+5b5e615d	e280a8	match
+5c53	e280a8	match
+5be280a72de280aa5d	e280a8	match
+2e2a	e280a8	nomatch
+2e	e280a9	nomatch
+5b5e5c6e5c725d	e280a9	match
+5b5e615d	e280a9	match
+5c53	e280a9	match
+5be280a72de280aa5d	e280a9	match
+2e2a	e280a9	nomatch
+2e	c285	match
+5b5e5c6e5c725d	c285	match
+5b5e615d	c285	match
+5c53	c285	match
+5be280a72de280aa5d	c285	nomatch
+2e2a	c285	match
+2e	e280a7	match
+5b5e5c6e5c725d	e280a7	match
+5b5e615d	e280a7	match
+5c53	e280a7	match
+5be280a72de280aa5d	e280a7	match
+2e2a	e280a7	match
+2e	61	match
+5b5e5c6e5c725d	61	match
+5b5e615d	61	nomatch
+5c53	61	match
+5be280a72de280aa5d	61	nomatch
+2e2a	61	match
+2e	0a	nomatch
+5b5e5c6e5c725d	0a	nomatch
+5b5e615d	0a	match
+5c53	0a	nomatch
+5be280a72de280aa5d	0a	nomatch
+2e2a	0a	nomatch

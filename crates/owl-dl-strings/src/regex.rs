@@ -267,7 +267,7 @@ impl Parser<'_> {
         }
     }
 
-    /// An escape after `\`, outside (`in_group = false`) or inside a character class.
+    /// An escape after `\`, outside or inside a character class (the same escapes in both).
     /// Returns the set it denotes. Strict: anything outside the grammar's escapes is
     /// invalid.
     fn escape(&mut self) -> Result<IntervalSet, RegexError> {

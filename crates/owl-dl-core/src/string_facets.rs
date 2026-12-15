@@ -43,6 +43,7 @@
 //!
 //! `RUSTDL_STRING_FACET_WEAKENING=0` turns the pass off (default on).
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 
 use horned_owl::model::{
@@ -82,9 +83,27 @@ impl Polarity {
     }
 }
 
+/// #723 review F2: the most data-range nodes one component's rewrite may visit. A
+/// definition used twice in the next one's body doubles at each level, so substituting a
+/// chain of N such definitions is `2^N` nodes; past this budget the rewrite is abandoned
+/// and the component drops as it did before the pass. Real definitions are a handful of
+/// nodes.
+pub const EXPANSION_BUDGET: usize = 10_000;
+
+/// What became of a datatype definition, for its `dropped` label.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+enum DefState {
+    /// A rejected component referenced it, but no rewrite using it was kept (a cycle,
+    /// the size budget, or a use the conversion still rejects).
+    Referenced,
+    /// A kept rewrite substituted it.
+    Substituted,
+}
+
 /// The datatype definitions of an ontology, by datatype IRI: the first body seen.
 pub struct Definitions<A> {
     bodies: HashMap<String, DataRange<A>>,
+    state: RefCell<HashMap<String, DefState>>,
 }
 
 impl<A: ForIRI> Definitions<A> {
@@ -101,7 +120,45 @@ impl<A: ForIRI> Definitions<A> {
                     .or_insert_with(|| d.range.clone());
             }
         }
-        Self { bodies }
+        Self {
+            bodies,
+            state: RefCell::new(HashMap::new()),
+        }
+    }
+
+    fn mark(&self, iri: &str, to: DefState) {
+        let mut st = self.state.borrow_mut();
+        let e = st.entry(iri.to_string()).or_insert(to);
+        if to > *e {
+            *e = to;
+        }
+    }
+
+    /// Record that the rewrite `rw` was kept: every definition it substituted counts as
+    /// substituted.
+    pub fn kept(&self, rw: &Rewrite<A>) {
+        for iri in &rw.defs {
+            self.mark(iri, DefState::Substituted);
+        }
+    }
+
+    /// The `dropped` label for a `DatatypeDefinition` component, once every component has
+    /// been converted. A definition is never converted itself, so it always lands in
+    /// `dropped`; the label says whether its body was substituted somewhere.
+    #[must_use]
+    pub fn label(&self, c: &Component<A>) -> Option<String> {
+        let Component::DatatypeDefinition(d) = c else {
+            return None;
+        };
+        let state = self.state.borrow().get(d.kind.0.as_ref()).copied();
+        Some(match state {
+            Some(DefState::Substituted) if has_weakenable(&d.range) => {
+                format!("DatatypeDefinition: {APPROXIMATED}")
+            }
+            Some(DefState::Substituted) => "DatatypeDefinition: substituted at use sites".into(),
+            Some(DefState::Referenced) => "DatatypeDefinition: not substituted".into(),
+            None => "DatatypeDefinition: not used".into(),
+        })
     }
 
     /// Whether there is nothing to substitute.
@@ -119,6 +176,8 @@ pub struct Rewrite<A> {
     pub weakened: bool,
     /// Whether some definition was substituted.
     pub substituted: bool,
+    /// The definitions substituted (datatype IRIs).
+    pub defs: Vec<String>,
 }
 
 struct Ctx<'d, A> {
@@ -127,6 +186,12 @@ struct Ctx<'d, A> {
     substituted: bool,
     /// The definitions being expanded, to stop on a (non-OWL-2-DL) cycle.
     expanding: Vec<String>,
+    /// The definitions substituted.
+    used: Vec<String>,
+    /// Data-range nodes visited, against [`EXPANSION_BUDGET`].
+    nodes: usize,
+    /// The budget ran out: the rewrite is abandoned.
+    overflow: bool,
 }
 
 /// Whether `dr` is a restriction of exactly `xsd:string` by string facets only.
@@ -149,16 +214,25 @@ fn is_weakenable_string<A: ForIRI>(dr: &DataRange<A>) -> Option<&Datatype<A>> {
 
 impl<A: ForIRI> Ctx<'_, A> {
     fn data_range(&mut self, dr: &DataRange<A>, pol: Polarity) -> DataRange<A> {
+        self.nodes += 1;
+        if self.nodes > EXPANSION_BUDGET {
+            self.overflow = true;
+            return dr.clone();
+        }
         crate::nesting::deep(|| match dr {
             DataRange::Datatype(dt) => {
                 let iri = dt.0.to_string();
                 let Some(body) = self.defs.bodies.get(&iri) else {
                     return dr.clone();
                 };
+                self.defs.mark(&iri, DefState::Referenced);
                 if self.expanding.contains(&iri) {
                     return dr.clone();
                 }
                 self.substituted = true;
+                if !self.used.contains(&iri) {
+                    self.used.push(iri.clone());
+                }
                 self.expanding.push(iri);
                 let out = self.data_range(body, pol);
                 self.expanding.pop();
@@ -262,6 +336,9 @@ pub fn rewrite<A: ForIRI>(c: &Component<A>, defs: &Definitions<A>) -> Option<Rew
         weakened: false,
         substituted: false,
         expanding: Vec::new(),
+        used: Vec::new(),
+        nodes: 0,
+        overflow: false,
     };
     let components = match c {
         Component::SubClassOf(ax) => vec![Component::SubClassOf(SubClassOf {
@@ -322,38 +399,28 @@ pub fn rewrite<A: ForIRI>(c: &Component<A>, defs: &Definitions<A>) -> Option<Rew
     };
     // An equivalence is split only to weaken or substitute something; otherwise the
     // rewrite is the original and there is nothing to gain.
-    if !cx.weakened && !cx.substituted {
+    // F2: past the budget the rewrite is abandoned, so the component drops as before
+    // (its definitions are labelled "not substituted").
+    if cx.overflow || (!cx.weakened && !cx.substituted) {
         return None;
     }
     Some(Rewrite {
         components,
         weakened: cx.weakened,
         substituted: cx.substituted,
+        defs: cx.used,
     })
 }
 
-/// The `dropped` label for a `DatatypeDefinition` the pass reads: it is never converted
-/// itself, but its body is substituted at the use sites. `None` for a definition whose
-/// body has no weakenable restriction (it is labelled as before).
-#[must_use]
-pub fn definition_label<A: ForIRI>(c: &Component<A>) -> Option<String> {
-    let Component::DatatypeDefinition(d) = c else {
-        return None;
-    };
-    fn has_weakenable<A: ForIRI>(dr: &DataRange<A>) -> bool {
-        crate::nesting::deep(|| match dr {
-            DataRange::DatatypeRestriction(..) => is_weakenable_string(dr).is_some(),
-            DataRange::DataIntersectionOf(ms) | DataRange::DataUnionOf(ms) => {
-                ms.iter().any(has_weakenable)
-            }
-            DataRange::DataComplementOf(inner) => has_weakenable(inner),
-            DataRange::Datatype(_) | DataRange::DataOneOf(_) => false,
-        })
-    }
-    Some(if has_weakenable(&d.range) {
-        format!("DatatypeDefinition: {APPROXIMATED}")
-    } else {
-        "DatatypeDefinition: substituted at use sites".to_string()
+/// Whether `dr` contains a weakenable string restriction (for a definition's label).
+fn has_weakenable<A: ForIRI>(dr: &DataRange<A>) -> bool {
+    crate::nesting::deep(|| match dr {
+        DataRange::DatatypeRestriction(..) => is_weakenable_string(dr).is_some(),
+        DataRange::DataIntersectionOf(ms) | DataRange::DataUnionOf(ms) => {
+            ms.iter().any(has_weakenable)
+        }
+        DataRange::DataComplementOf(inner) => has_weakenable(inner),
+        DataRange::Datatype(_) | DataRange::DataOneOf(_) => false,
     })
 }
 

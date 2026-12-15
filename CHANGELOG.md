@@ -26,17 +26,23 @@ All notable changes to rustdl are documented here. Format is based on
     exact cardinality) still drops the axiom. Only an exact `xsd:string` base is
     weakened; `xsd:normalizedString`, `xsd:token` and other bases are still dropped.
   - **`dropped` now also carries approximation keys.** An axiom kept only weakened is
-    counted as `"<kind>: approximated (string facet → xsd:string)"`, and a definition the
-    pass read as `"DatatypeDefinition: approximated (…)"` or
-    `"DatatypeDefinition: substituted at use sites"`. Callers that read `dropped` (such
+    counted as `"<kind>: approximated (string facet → xsd:string)"`. Every
+    `DatatypeDefinition` is still counted, under what became of it:
+    `"DatatypeDefinition: approximated (…)"`, `"… substituted at use sites"`,
+    `"… not substituted"` (a cycle, the size budget, or a use that still drops) or
+    `"… not used"`. Callers that read `dropped` (such
     as the Python `Classification.dropped`) see those keys where they saw
     `"…: unsupported data range"` before. `completeness_guaranteed` stays `false`
     whenever `dropped` is non-empty, as before.
+  - A split equivalence that loses a direction also keeps the #180 salvage of the
+    original. A substitution larger than 10,000 data-range nodes (a definition chain
+    that doubles at each level) is abandoned, and the axiom drops as before.
   - `RUSTDL_STRING_FACET_WEAKENING=0` turns the pass off.
   - Membership of literals in a pattern (the issue's option 2) is not implemented.
   - Evidence: 36 canaries adjudicated with HermiT (15 negatives, where a wrong polarity
-    would report a false unsat or subsumption, and 2 substitution controls), two sabotaged
-    guards, and the two ORE pool files the pass touches. `ore_ont_9600` keeps 5 axioms
+    would report a false unsat or subsumption, and 2 substitution controls), a review's
+    46 adversarial canaries (0 false positives), four sabotaged guards, and the two ORE
+    pool files the pass touches. `ore_ont_9600` keeps 5 axioms
     weakened with no change in answers. On `ore_ont_15682` the substituted definitions
     add two equivalence groups, both confirmed by HermiT.
 

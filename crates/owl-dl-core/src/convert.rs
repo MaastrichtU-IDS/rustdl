@@ -2822,11 +2822,15 @@ fn drop_label<A: ForIRI>(c: &Component<A>, e: &ConversionError) -> String {
 /// `false`, changing nothing, when no part of it converts: the caller then drops the
 /// original as before. Otherwise keeps every part that converts and records the
 /// component in `dropped` unless the rewrite was exact (definitions substituted, nothing
-/// weakened, every part kept), so `completeness_guaranteed` stays false (D10).
+/// weakened, every part kept), so `completeness_guaranteed` stays false (D10). When a
+/// part was lost (a split equivalence whose other direction still drops), the #180
+/// salvage of the original runs too (#723 review F1): the kept parts need not cover the
+/// necessary conjuncts the salvage keeps.
 fn apply_facet_rewrite<A: ForIRI>(
     original: &Component<A>,
     rw: &crate::string_facets::Rewrite<A>,
     out: &mut InternalOntology,
+    salvage: bool,
 ) -> bool {
     let mut kept = Vec::new();
     let mut lost = false;
@@ -2841,6 +2845,11 @@ fn apply_facet_rewrite<A: ForIRI>(
         return false;
     }
     out.axioms.extend(kept);
+    if lost && salvage {
+        let salvaged =
+            salvage_necessary_conjuncts(original, &mut out.vocabulary, &mut out.concepts);
+        out.axioms.extend(salvaged);
+    }
     let kind = component_kind(original);
     if rw.weakened {
         out.dropped
@@ -3212,6 +3221,7 @@ fn convert_ontology_inner<A: ForIRI>(
     let facet_rewrite = (crate::string_facets::string_facet_weakening_enabled()
         && data_properties_enabled())
     .then(|| crate::string_facets::Definitions::collect(components.iter().map(|c| &c.component)));
+    let mut definitions: Vec<&Component<A>> = Vec::new();
     for (i, ac) in components.into_iter().enumerate() {
         // At `i == 0` this repeats the check before the sort; harmless, and it
         // keeps the poll pattern uniform for the test hook.
@@ -3224,12 +3234,14 @@ fn convert_ontology_inner<A: ForIRI>(
             Err(e) => {
                 if let Some(defs) = &facet_rewrite {
                     if let Some(rw) = crate::string_facets::rewrite(&ac.component, defs)
-                        && apply_facet_rewrite(&ac.component, &rw, &mut out)
+                        && apply_facet_rewrite(&ac.component, &rw, &mut out, salvage)
                     {
+                        defs.kept(&rw);
                         continue;
                     }
-                    if let Some(label) = crate::string_facets::definition_label(&ac.component) {
-                        out.dropped.record(label);
+                    // Labelled after the loop, once every use has been converted.
+                    if matches!(ac.component, Component::DatatypeDefinition(_)) {
+                        definitions.push(&ac.component);
                         continue;
                     }
                 }
@@ -3242,6 +3254,13 @@ fn convert_ontology_inner<A: ForIRI>(
                     );
                     out.axioms.extend(kept);
                 }
+            }
+        }
+    }
+    if let Some(defs) = &facet_rewrite {
+        for c in definitions {
+            if let Some(label) = defs.label(c) {
+                out.dropped.record(label);
             }
         }
     }

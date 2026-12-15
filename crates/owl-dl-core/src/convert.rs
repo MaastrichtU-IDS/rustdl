@@ -2818,6 +2818,40 @@ fn drop_label<A: ForIRI>(c: &Component<A>, e: &ConversionError) -> String {
     }
 }
 
+/// #722: convert the rewrite of a rejected component (see `string_facets`). Returns
+/// `false`, changing nothing, when no part of it converts: the caller then drops the
+/// original as before. Otherwise keeps every part that converts and records the
+/// component in `dropped` unless the rewrite was exact (definitions substituted, nothing
+/// weakened, every part kept), so `completeness_guaranteed` stays false (D10).
+fn apply_facet_rewrite<A: ForIRI>(
+    original: &Component<A>,
+    rw: &crate::string_facets::Rewrite<A>,
+    out: &mut InternalOntology,
+) -> bool {
+    let mut kept = Vec::new();
+    let mut lost = false;
+    for c in &rw.components {
+        match convert_component(c, &mut out.vocabulary, &mut out.concepts) {
+            Ok(Some(ax)) => kept.push(ax),
+            Ok(None) => {}
+            Err(_) => lost = true,
+        }
+    }
+    if kept.is_empty() {
+        return false;
+    }
+    out.axioms.extend(kept);
+    let kind = component_kind(original);
+    if rw.weakened {
+        out.dropped
+            .record(format!("{kind}: {}", crate::string_facets::APPROXIMATED));
+    } else if lost {
+        out.dropped
+            .record(format!("{kind}: partially kept (split equivalence)"));
+    }
+    true
+}
+
 /// #180: when a class axiom is dropped because part of it cannot be converted,
 /// keep the parts that are entailed on their own. Default ON;
 /// `RUSTDL_SALVAGE_DROPPED_CONJUNCTS=0` drops the whole axiom as before.
@@ -3173,6 +3207,11 @@ fn convert_ontology_inner<A: ForIRI>(
     let mut out = InternalOntology::new();
     out.collapsed_operands = collapsed;
     let salvage = salvage_dropped_conjuncts_enabled();
+    // #722: datatype definitions to substitute, and string facets to weaken, in a
+    // component conversion rejects (see `string_facets`).
+    let facet_rewrite = (crate::string_facets::string_facet_weakening_enabled()
+        && data_properties_enabled())
+    .then(|| crate::string_facets::Definitions::collect(components.iter().map(|c| &c.component)));
     for (i, ac) in components.into_iter().enumerate() {
         // At `i == 0` this repeats the check before the sort; harmless, and it
         // keeps the poll pattern uniform for the test hook.
@@ -3183,6 +3222,17 @@ fn convert_ontology_inner<A: ForIRI>(
             Ok(Some(axiom)) => out.axioms.push(axiom),
             Ok(None) => {} // benign: metadata / annotation / declaration — no reasoning content
             Err(e) => {
+                if let Some(defs) = &facet_rewrite {
+                    if let Some(rw) = crate::string_facets::rewrite(&ac.component, defs)
+                        && apply_facet_rewrite(&ac.component, &rw, &mut out)
+                    {
+                        continue;
+                    }
+                    if let Some(label) = crate::string_facets::definition_label(&ac.component) {
+                        out.dropped.record(label);
+                        continue;
+                    }
+                }
                 out.dropped.record(drop_label(&ac.component, &e));
                 if salvage {
                     let kept = salvage_necessary_conjuncts(

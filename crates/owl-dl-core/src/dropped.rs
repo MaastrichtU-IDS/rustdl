@@ -11,7 +11,11 @@
 use std::collections::BTreeMap;
 
 /// A tally of dropped axioms, keyed by a stable diagnostic label (e.g.
-/// `"SubClassOf: anonymous individual"`). `BTreeMap` keeps iteration order
+/// `"SubClassOf: anonymous individual"`). Since #722 it also counts axioms kept only in
+/// a weaker form (`"<kind>: approximated (string facet → xsd:string)"`, see
+/// [`crate::string_facets`]) and the datatype definitions that pass reads: either way
+/// the engine reasons over a weaker KB than the input, so every consumer that reads a
+/// non-empty tally as "not guaranteed complete" stays right. `BTreeMap` keeps iteration order
 /// deterministic (load-bearing: `convert_ontology` promises reproducible
 /// output across runs).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

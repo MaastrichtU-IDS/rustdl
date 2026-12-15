@@ -6,6 +6,40 @@ All notable changes to rustdl are documented here. Format is based on
 
 ## [Unreleased]
 
+### Fixed
+
+- **Axioms using a facet-restricted `xsd:string` are kept, weakened, instead of dropped
+  (#722).**
+  - `DatatypeRestriction(xsd:string …)` with `pattern` / `length` / `minLength` /
+    `maxLength` facets used to drop every axiom that used it, directly or through a
+    `DatatypeDefinition`. So `DataPropertyRange(:birthDate :date)` with `:date` a
+    pattern-restricted string, plus `:Person ⊑ ∃birthDate.xsd:integer`, missed that
+    `:Person` is unsatisfiable.
+  - Conversion now rewrites such an axiom when it would otherwise drop it:
+    - a datatype with a `DatatypeDefinition` is replaced by its definition at every use
+      (exact);
+    - a facet-restricted `xsd:string` is replaced by `xsd:string` only where that makes
+      the axiom weaker (a positive occurrence: a property range, the superclass side,
+      flipped by complements and max cardinalities);
+    - an equivalence is split into its two directions, and each is weakened on its own.
+  - A negative occurrence (the subclass side, inside a complement, a disjointness, an
+    exact cardinality) still drops the axiom. Only an exact `xsd:string` base is
+    weakened; `xsd:normalizedString`, `xsd:token` and other bases are still dropped.
+  - **`dropped` now also carries approximation keys.** An axiom kept only weakened is
+    counted as `"<kind>: approximated (string facet → xsd:string)"`, and a definition the
+    pass read as `"DatatypeDefinition: approximated (…)"` or
+    `"DatatypeDefinition: substituted at use sites"`. Callers that read `dropped` (such
+    as the Python `Classification.dropped`) see those keys where they saw
+    `"…: unsupported data range"` before. `completeness_guaranteed` stays `false`
+    whenever `dropped` is non-empty, as before.
+  - `RUSTDL_STRING_FACET_WEAKENING=0` turns the pass off.
+  - Membership of literals in a pattern (the issue's option 2) is not implemented.
+  - Evidence: 36 canaries adjudicated with HermiT (15 negatives, where a wrong polarity
+    would report a false unsat or subsumption, and 2 substitution controls), two sabotaged
+    guards, and the two ORE pool files the pass touches. `ore_ont_9600` keeps 5 axioms
+    weakened with no change in answers. On `ore_ont_15682` the substituted definitions
+    add two equivalence groups, both confirmed by HermiT.
+
 ## [0.6.1] — 2026-12-14
 
 ### Fixed

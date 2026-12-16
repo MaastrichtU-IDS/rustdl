@@ -1759,10 +1759,10 @@ SubClassOf(:A DataSomeValuesFrom(:p xsd:integer))
     );
 }
 
-/// D10 for a derived type: the gain comes from a weakened range, so it is not certified
-/// complete, and `dropped` names the base that was replaced.
+/// #722 stage 2b: the derived types are exact keys, so this ontology (PR0's D10 case for a
+/// derived type) now loses nothing: the definition is substituted and kept exactly.
 #[test]
-fn derived_weakening_signals_the_base() {
+fn derived_types_are_exact() {
     let c = check(
         r"Prefix(:=<http://example.org/>)
 Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
@@ -1779,15 +1779,43 @@ SubClassOf(:A DataSomeValuesFrom(:p xsd:integer))
         &["A"],
         &[],
     );
+    assert!(
+        c.stats().dropped.by_kind().is_empty(),
+        "{:?}",
+        c.stats().dropped
+    );
+}
+
+/// D10 for a derived type: when the gain comes from a weakened range (a derived base
+/// restricted by a pattern over the compile budget), it is not certified complete, and
+/// `dropped` names the base that was replaced.
+#[test]
+fn derived_weakening_signals_the_base() {
+    let c = check(
+        r#"Prefix(:=<http://example.org/>)
+Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
+Ontology(<http://example.org/derived_d10>
+Declaration(Class(:A))
+Declaration(DataProperty(:p))
+Declaration(Datatype(:d))
+DatatypeDefinition(:d DatatypeRestriction(xsd:token xsd:pattern "[ab]*a[ab]{15}"))
+DataPropertyRange(:p :d)
+DataPropertyDomain(:p DataSomeValuesFrom(:p DatatypeRestriction(xsd:language xsd:pattern "[ab]*a[ab]{15}")))
+SubClassOf(:A DataSomeValuesFrom(:p xsd:integer))
+)
+"#,
+        &["A"],
+        &[],
+    );
     assert!(!c.completeness_guaranteed());
     let dropped = c.stats().dropped;
     let keys: Vec<&str> = dropped.by_kind().keys().map(String::as_str).collect();
     assert_eq!(
         keys,
         [
-            "DataPropertyDomain: approximated (xsd:language → xsd:string)",
-            "DataPropertyRange: approximated (xsd:token → xsd:string)",
-            "DatatypeDefinition: approximated (xsd:token → xsd:string)",
+            "DataPropertyDomain: approximated (xsd:language facet → xsd:string)",
+            "DataPropertyRange: approximated (xsd:token facet → xsd:string)",
+            "DatatypeDefinition: approximated (xsd:token facet → xsd:string)",
         ]
     );
 }

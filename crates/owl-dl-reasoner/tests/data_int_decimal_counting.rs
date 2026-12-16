@@ -14,7 +14,7 @@
 //! range: `4.5` is not an integer.
 //!
 //! ORACLE: `HermiT` 1.4.5 on every verdict below (the reference for integer vs decimal;
-//! Konclude is wrong there). Records: `~/rustdl/sweeps/assurance/722/pr4/i742/`.
+//! `Konclude` is wrong there). Records: `~/rustdl/sweeps/assurance/722/pr4/i742/`.
 //!
 //! Every positive has a twin that differs in one value and must stay satisfiable, so an
 //! over-count (an FP) fails a named test too.
@@ -116,7 +116,7 @@ fn class_sat(id: &str, body: &str) -> bool {
 }
 
 /// The #742 reproducer, both spellings: `4` (an integer) and `4.5` are two values in
-/// decimal [3,5]. HermiT: inconsistent. Twins: `4` and `4.0` are one value
+/// decimal [3,5]. `HermiT`: inconsistent. Twins: `4` and `4.0` are one value
 /// (consistent); `4` and `6` put one value in the range (consistent).
 #[test]
 fn an_integer_counts_in_a_decimal_limit() {
@@ -200,7 +200,7 @@ fn the_counts_hold_for_has_value_in_a_class() {
 }
 
 /// A limit on a super-role counts a sub-role's integer: `q ⊑ p`, `≤1 p.decimal[3,5]`,
-/// `q(i, 4)`, `p(i, 4.5)`. HermiT: inconsistent. Twin `4.0` for `4.5`: consistent.
+/// `q(i, 4)`, `p(i, 4.5)`. `HermiT`: inconsistent. Twin `4.0` for `4.5`: consistent.
 #[test]
 fn a_super_role_limit_counts_a_sub_role_integer() {
     let body = |b: &str| {

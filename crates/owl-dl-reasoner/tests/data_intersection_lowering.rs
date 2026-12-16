@@ -317,7 +317,7 @@ fn an_intersection_at_a_value_space_edge_counts_right() {
 /// decimal, dateTime) under a cardinality (`≥1` sat, `≥2` unsat) and under a complement
 /// (`∀p.¬X` with the value `v`: unsat; with another value: sat).
 ///
-/// dateTime's `≥2` is not asserted: HermiT holds one instant written with different
+/// dateTime's `≥2` is not asserted: `HermiT` holds one instant written with different
 /// timezone offsets to be distinct values, so `≥2` over a dateTime point is satisfiable for
 /// it, and rustdl counts the point as one value. Which reading OWL 2 means is open (#741
 /// review record, `i742/hermit-ctl2.out`), so this test pins neither.

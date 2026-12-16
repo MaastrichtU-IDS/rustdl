@@ -2340,6 +2340,14 @@ fn classify_internal_with_timeout_impl(
                 ));
             }
         }
+        let data_verify = crate::fast_path_data_count_verify(internal, &closure, None);
+        if data_verify == crate::FastPathDataVerify::Inconsistent {
+            return Ok(classify_inconsistent(
+                classes,
+                index,
+                analyze_fragment(internal),
+            ));
+        }
         let mut h = classify_pure_el(
             internal,
             &reported,
@@ -2349,6 +2357,7 @@ fn classify_internal_with_timeout_impl(
         );
         // #688: `saturate` ran unbounded, so its fixpoint is transitive.
         h.mark_rows_transitive();
+        apply_fast_path_data_verify(&mut h, data_verify);
         return Ok(h);
     }
 
@@ -3021,6 +3030,18 @@ fn probe_says_inconsistent(
             stats.consistency_probe_gave_up = true;
             false
         }
+    }
+}
+
+/// #730: what the saturation fast path's data-count check means for the result it
+/// returns when the ontology stays consistent. A model means consistency no longer
+/// rests on the wedge; a give-up keeps the wedge's answer and is reported as
+/// `consistency_undetermined`, as the full path's probe reports its own give-up.
+fn apply_fast_path_data_verify(h: &mut Classification, verdict: crate::FastPathDataVerify) {
+    match verdict {
+        crate::FastPathDataVerify::Consistent => crate::clear_consistency_trusted_wedge(),
+        crate::FastPathDataVerify::GaveUp => h.stats.consistency_probe_gave_up = true,
+        crate::FastPathDataVerify::NotRun | crate::FastPathDataVerify::Inconsistent => {}
     }
 }
 
@@ -5102,6 +5123,16 @@ fn classify_top_down_internal_impl(
                 ));
             }
         }
+        // #730: the consistency probe below never runs on this path, so a wedge `Sat`
+        // the pre-check trusted on an `ABox` that counts data values is checked here.
+        let data_verify = crate::fast_path_data_count_verify(internal, &closure, global_deadline);
+        if data_verify == crate::FastPathDataVerify::Inconsistent {
+            return Ok(classify_inconsistent(
+                classes,
+                index,
+                analyze_fragment(internal),
+            ));
+        }
         let precheck_ms = elapsed_ms(t_precheck);
         let mut h = classify_pure_el(
             internal,
@@ -5122,6 +5153,7 @@ fn classify_top_down_internal_impl(
         h.stats.unattributed_wall_ms = elapsed_ms(classify_start)
             .saturating_sub(saturate_ms)
             .saturating_sub(precheck_ms);
+        apply_fast_path_data_verify(&mut h, data_verify);
         return Ok(h);
     }
 

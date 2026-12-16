@@ -99,6 +99,10 @@ Each fixture lists the surfaces to run on it:
   no such flags and run at their defaults; a cut there is signalled);
 - `perpair`: `classify` under `RUSTDL_CLASSIFY_VERIFY_REFUTATIONS=1`, which is checked for FPs only;
 - `consistent`;
+- `prophier`: `property-hierarchy --json`, run with `consistent` (#732). No oracle stores
+  property subsumptions, so it is scored on `KB` alone: an oracle-inconsistent fixture must exit
+  "ontology is inconsistent" or set `consistency_undetermined` (or another signal in its table),
+  and an oracle-consistent one must not error;
 - `realize`: types where the oracle has them (from the `N_x ≡ {x}` augmentation), else the KB
   verdict only;
 - queries: `sat-expr --json` and `subclass-expr --json`. Exit code 3 is "no verdict", and counts
@@ -169,10 +173,10 @@ shapes is a `freeze` row like any other.
 
 Every check here was run once, with the result shown. A net that cannot fail proves nothing.
 
-- **The checker.** `check.py --self-test` gives 48 checks: one scenario per outcome row, the
+- **The checker.** `check.py --self-test` gives 51 checks: one scenario per outcome row, the
   defaults-mode pass, the `known.tsv` round trip, and `main()`'s refusals (an unknown `--only`
   id, `--write-known` on a subset, an orphan known row, an empty fixture set).
-  `scripts/soundness-net/sabotage.py` loosens each of 30 rules in a copy of `check.py`, and the
+  `scripts/soundness-net/sabotage.py` loosens each of 32 rules in a copy of `check.py`, and the
   self-test catches every one. Run it after changing the checker.
 - **Pre-#708 head (a8a7bc40) against this freeze.** It fails with 59 signalled misses on the
   #708 canaries. Current main passes.

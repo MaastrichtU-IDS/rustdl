@@ -1301,12 +1301,36 @@ pub(crate) struct PropHierSide {
     pub(crate) direct_subsumptions: Vec<[String; 2]>,
 }
 
+// `struct_excessive_bools`: each bool is a field of the published JSON schema.
 #[derive(Serialize)]
+#[allow(clippy::struct_excessive_bools)]
 pub(crate) struct PropHierJson {
     pub(crate) schema_version: u32,
     pub(crate) incomplete: bool,
     pub(crate) object_properties: PropHierSide,
     pub(crate) data_properties: PropHierSide,
+    /// #732: the KB's consistency stayed undetermined: the bounded decision run after
+    /// the cheap query guard (`RUSTDL_PROPERTY_HIERARCHY_CONSISTENCY_MS`, default 2000)
+    /// gave up, so this hierarchy may be that of an inconsistent KB, where every
+    /// property pair is entailed. Separate from `incomplete`; not a give-up of the
+    /// hierarchy itself. A KB found inconsistent is an error instead. Added without a
+    /// `schema_version` bump.
+    pub(crate) consistency_undetermined: bool,
+    /// #732: the KB was taken as consistent on the consistency wedge's model alone,
+    /// which is not proven complete, as `consistent --json` reports it. If that model
+    /// is wrong the KB is inconsistent and every property pair is entailed. Added
+    /// without a `schema_version` bump.
+    pub(crate) relies_on_trusted_consistency: bool,
+    /// #712 (#732): main-tableau `Sat`s of this run that rested on a pair block in a
+    /// context with role chains the #671 encoding did not cover, as `consistent --json`
+    /// reports it. Nonzero means the consistency decision may rest on an unproven model
+    /// (then `relies_on_trusted_consistency` is set). Added without a `schema_version` bump.
+    pub(crate) unencoded_chain_block_sats: u64,
+    /// #722 stage 3b: distinct check-time string-language products the
+    /// `RUSTDL_STRING_CHECK_WORK` budget cut in the consistency decision, each a clash
+    /// that may be missing (never a false one), so the KB may be inconsistent. Separate
+    /// from `incomplete`. Added without a `schema_version` bump.
+    pub(crate) string_check_incomplete: u64,
     /// #389/#390: constructs present that this STRUCTURAL surface ignores and that
     /// can entail a relation it would report (see
     /// `owl_dl_reasoner::property_structural_gaps`). Empty means none of the known
@@ -1349,6 +1373,7 @@ fn side(c: &PropertyClassification) -> PropHierSide {
 }
 
 #[must_use]
+#[allow(clippy::too_many_arguments, clippy::fn_params_excessive_bools)]
 pub(crate) fn build_prophier_json(
     obj: &PropertyClassification,
     data: &PropertyClassification,
@@ -1356,11 +1381,17 @@ pub(crate) fn build_prophier_json(
     dropped: BTreeMap<String, u64>,
     universal_role_ordinary: bool,
     data_case_split_risk: bool,
+    consistency_undetermined: bool,
+    relies_on_trusted_consistency: bool,
 ) -> PropHierJson {
     PropHierJson {
         schema_version: SCHEMA_VERSION,
         universal_role_ordinary,
         data_case_split_risk,
+        consistency_undetermined,
+        relies_on_trusted_consistency,
+        unencoded_chain_block_sats: owl_dl_reasoner::unencoded_chain_block_sats(),
+        string_check_incomplete: obj.string_check_incomplete(),
         incomplete: false,
         object_properties: side(obj),
         data_properties: side(data),

@@ -32,6 +32,10 @@ Outcomes, per (fixture, surface, item):
     tier P              no oracle (input outside OWL 2 DL): each surface must finish and report
                         the row's `expect` fields; a field that differs is an unsignalled MISS.
 
+`prophier` is `property-hierarchy --json`, run wherever a fixture lists `consistent` (#732). No
+oracle stores property subsumptions, so it is scored on the KB item alone, against the same stored
+consistency verdict.
+
 Only classify runs with unbounded budgets (`--pair-timeout-ms 0 --global-timeout-ms 0`); the
 other surfaces have no such flags and run at their defaults. A cut there is signalled.
     stale input         the input's sha256 differs from expected.jsonl's: FAIL.
@@ -100,6 +104,13 @@ SIGNALS = {
                    "witness_prune_may_drop", "relies_on_trusted_consistency",
                    "complex_disjoint_unverified", "no_verdict", "saturation_only", "dropped",
                    "universal_role_ordinary", "data_case_split_risk",
+                   "unencoded_chain_block_sats",
+                   "string_check_incomplete"],
+    },
+    "prophier": {
+        "cg": False,
+        "fields": ["incomplete", "consistency_undetermined", "relies_on_trusted_consistency",
+                   "dropped", "universal_role_ordinary", "data_case_split_risk",
                    "unencoded_chain_block_sats",
                    "string_check_incomplete"],
     },
@@ -314,6 +325,13 @@ def check_case(case, binary, real_dir, mode):
             elif isinstance(j, dict):
                 gate("consistent", "consistent", j, {"KB"} if not j["consistent"] else set(),
                      {"KB"} if "KB" in truth else set())
+            # #732: property-hierarchy answers no consistency question, but an inconsistent
+            # KB entails every property pair, so it must error or flag one.
+            j, _ = call("prophier", ["property-hierarchy", "--json", str(path)])
+            if j == "inconsistent":
+                gate("prophier", "prophier", {}, {"KB"}, {"KB"} & truth, signal_list=[])
+            elif isinstance(j, dict):
+                gate("prophier", "prophier", j, set(), {"KB"} & truth)
         if "realize" in surfaces:
             j, p = call("realize", ["realize", "--json", str(path)])
             if j == "inconsistent":
@@ -520,6 +538,14 @@ def _real_json(**kw):
     return j
 
 
+def _ph_json(**kw):
+    j = {k: False for k in SIGNALS["prophier"]["fields"]}
+    j.update(dropped={}, object_properties={}, data_properties={}, structural_gaps=[],
+             unencoded_chain_block_sats=0, string_check_incomplete=0)
+    j.update(kw)
+    return j
+
+
 def _q_json(**kw):
     j = {k: False for k in SIGNALS["query"]["fields"]}
     j.update(complex_disjoint_unverified=0, completeness_guaranteed=True)
@@ -617,6 +643,13 @@ def self_test():
         "q_sub_miss": ({"direct_subsumptions": edge}, {}, base_or,
                        {"queries": [{"q": "sub", "sub": A, "sup": B, "holds": True}]},
                        {f"subclass-expr|<{A}>|<{B}>": {"json": _q_json(entailed=False)}}),
+        "ph_unsig": ({"consistent": False}, {"consistent": False}, {"consistent": False}, {},
+                     {"property-hierarchy": {"json": _ph_json()}}),
+        "ph_undet": ({"consistent": False}, {"consistent": False}, {"consistent": False}, {},
+                     {"property-hierarchy": {"json": _ph_json(consistency_undetermined=True)}}),
+        "ph_fp": ({"direct_subsumptions": edge}, {}, base_or, {},
+                  {"property-hierarchy": {"rc": 1, "stdout": "",
+                                          "stderr": "Error: ontology is inconsistent"}}),
         "q_sub_unknown": ({"direct_subsumptions": edge}, {}, base_or,
                           {"queries": [{"q": "sub", "sub": A, "sup": B, "holds": True}]},
                           {f"subclass-expr|<{A}>|<{B}>": {
@@ -637,6 +670,7 @@ def self_test():
         "badexit": ["error"], "nokey": ["error"], "sha": ["error"], "type_fp": ["FP"],
         "type_miss_pruned": ["MISS-signalled"], "q_sat_fp": ["FP"],
         "q_sub_miss": ["MISS-unsignalled"], "q_sub_unknown": ["MISS-signalled"],
+        "ph_unsig": ["MISS-unsignalled"], "ph_undet": ["MISS-signalled"], "ph_fp": ["FP"],
     }
     known = {
         ("miss_frozen", "classify", f"pair|{A}|{B}", "MISS"): ("freeze", ""),
@@ -662,7 +696,11 @@ def self_test():
             cj = _cls_json(**ckw)
             if "drop_key" in sc:
                 del cj[sc.pop("drop_key")]
-            entry = {"classify": {"json": cj}, "consistent": {"json": _con_json(**kkw)}}
+            # property-hierarchy answers as the oracle does unless a scenario scripts it.
+            ph = ({"rc": 1, "stdout": "", "stderr": "Error: ontology is inconsistent"}
+                  if orc_ is not None and not orc_["consistent"] else {"json": _ph_json()})
+            entry = {"classify": {"json": cj}, "consistent": {"json": _con_json(**kkw)},
+                     "property-hierarchy": sc.pop("property-hierarchy", ph)}
             for k, v in sc.items():
                 entry[k] = {**entry.get(k, {}), **v}
             table[name] = entry

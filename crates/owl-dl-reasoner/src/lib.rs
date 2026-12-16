@@ -89,7 +89,10 @@ pub use laconic::{
 pub use property_classify::{
     PropertyClassification, classify_data_property_hierarchy, classify_object_property_hierarchy,
 };
-pub use property_classify::{PropertyHierarchies, classify_property_hierarchies};
+pub use property_classify::{
+    PropertyHierarchies, classify_property_hierarchies, property_hierarchy_consistency_enabled,
+    property_hierarchy_consistency_ms, property_hierarchy_consistency_report,
+};
 pub use property_closure::{
     property_asymmetric_disjoint_enabled, property_disjoint_down_enabled,
     property_symmetric_enabled, property_top_bottom_enabled, property_unit_chain_enabled,
@@ -11013,9 +11016,11 @@ pub(crate) struct MainConsistencyRoute {
     /// pre-check does, last), so it is not run twice.
     reflexive_checked_by_caller: bool,
     /// Build the [`PreparedOntology`] under the deadline (an expiry is `Ok(None)`),
-    /// reusing this complete closure of the same `internal`, and without the wedge
-    /// caches (`HyperCache`, `ConsistencyCache`) this route never reads. `None`
-    /// keeps the unbounded `from_internal`, as before #571.
+    /// reusing this complete closure of the same `internal`, and without the classify
+    /// wedge cache (`HyperCache`) or the weak tier's `ConsistencyCache`, which this route
+    /// never reads. The consistency wedge's own cache is built only when the wedge will
+    /// run (`!wedge_stalled`, #732). `None` keeps the unbounded `from_internal`, as
+    /// before #571.
     bounded_prep: Option<owl_dl_saturation::Subsumers>,
 }
 
@@ -11027,6 +11032,7 @@ fn is_consistent_internal_with(
     route: MainConsistencyRoute,
 ) -> Result<Option<bool>, ReasonError> {
     LAST_MAIN_CONSISTENCY_SAT_IS_MODEL.with(|c| c.set(true));
+    LAST_CONSISTENCY_WEDGE_SAT_TRUSTED.with(|c| c.set(false));
     let past = |d: Option<std::time::Instant>| d.is_some_and(|d| std::time::Instant::now() >= d);
     // The ABox-saturation pre-check runs FIRST — it is the step whose omission
     // makes satisfiability an unsafe substitute (#74), so skipping it would
@@ -11060,7 +11066,15 @@ fn is_consistent_internal_with(
     let prepared = match route.bounded_prep {
         None => PreparedOntology::from_internal(internal)?,
         Some(closure) => {
-            match PreparedOntology::from_internal_prep(internal, deadline, Some(closure), false)? {
+            // #732: a caller that has not run the consistency wedge needs its cache.
+            let wedge = !route.wedge_stalled;
+            match PreparedOntology::from_internal_prep(
+                internal,
+                deadline,
+                Some(closure),
+                false,
+                wedge,
+            )? {
                 Some(p) => p,
                 None => return Ok(None),
             }
@@ -11096,6 +11110,10 @@ fn is_consistent_internal_with(
         // #344: verify a `Sat` the wedge reached without counting data values. A
         // give-up is no verdict, which this bounded API reports as `None`.
         Some(owl_dl_tableau::hyper::HyperResult::Sat) => {
+            // #732: trusted exactly as `consistent` reports it: nothing verified the `Sat`.
+            let trusted =
+                !prepared.wedge_sat_skips_data_counting && !prepared.block_verified_consistent();
+            LAST_CONSISTENCY_WEDGE_SAT_TRUSTED.with(|c| c.set(trusted));
             let (consistent, gave_up) = prepared.verify_wedge_sat(deadline)?;
             return Ok((!gave_up).then_some(consistent));
         }
@@ -11119,6 +11137,81 @@ thread_local! {
     /// Read by classify's pre-check right after its call.
     static LAST_MAIN_CONSISTENCY_SAT_IS_MODEL: std::cell::Cell<bool> =
         const { std::cell::Cell::new(true) };
+    /// #732: whether the last [`is_consistent_internal_with`] on this thread answered
+    /// `consistent` from a consistency-wedge `Sat` nothing verified (what `consistent`
+    /// reports as `relies_on_trusted_consistency`).
+    static LAST_CONSISTENCY_WEDGE_SAT_TRUSTED: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
+    /// #732 (tests only): consistency-wedge caches built by
+    /// [`PreparedOntology::from_internal_prep`] on this thread.
+    #[cfg(test)]
+    static CONSISTENCY_CACHE_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+mod consistency_route_cache_tests {
+    use super::{
+        CONSISTENCY_CACHE_BUILDS, LAST_CONSISTENCY_WEDGE_SAT_TRUSTED, MainConsistencyRoute,
+        is_consistent_internal_with,
+    };
+    use horned_owl::io::ParserConfiguration;
+    use horned_owl::io::ofn::reader::read as read_ofn;
+    use horned_owl::model::RcStr;
+    use horned_owl::ontology::set::SetOntology;
+    use owl_dl_core::ontology::InternalOntology;
+
+    fn internal() -> InternalOntology {
+        // Consistent; the consistency wedge says `Sat`, which nothing verifies.
+        let src = "Prefix(:=<http://ex/#>) Ontology(<http://ex/> \
+                   ClassAssertion(ObjectUnionOf(:A :B) :i) ClassAssertion(:D :i) \
+                   DisjointClasses(:A :D))";
+        let (onto, _): (SetOntology<RcStr>, _) = read_ofn(
+            &mut std::io::Cursor::new(src),
+            ParserConfiguration::default(),
+        )
+        .expect("parse ofn");
+        owl_dl_core::convert::convert_ontology(&onto).expect("convert")
+    }
+
+    /// Run the bounded route; return (verdict, caches built, trusted flag).
+    fn run(wedge_stalled: bool) -> (Option<bool>, usize, bool) {
+        let i = internal();
+        let closure = owl_dl_saturation::saturate(&i);
+        let before = CONSISTENCY_CACHE_BUILDS.with(std::cell::Cell::get);
+        let route = MainConsistencyRoute {
+            abox_saturation_done: false,
+            wedge_stalled,
+            reflexive_checked_by_caller: false,
+            bounded_prep: Some(closure),
+        };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let v = is_consistent_internal_with(i, Some(deadline), route).expect("verdict");
+        let built = CONSISTENCY_CACHE_BUILDS.with(std::cell::Cell::get) - before;
+        (
+            v,
+            built,
+            LAST_CONSISTENCY_WEDGE_SAT_TRUSTED.with(std::cell::Cell::get),
+        )
+    }
+
+    /// The #661 pre-check and #730's fast-path verify (`wedge_stalled: true`) build no
+    /// consistency-wedge cache on the bounded route, as before #732.
+    #[test]
+    fn a_caller_that_ran_the_wedge_builds_no_cache() {
+        let (_, built, trusted) = run(true);
+        assert_eq!(built, 0);
+        assert!(!trusted, "no wedge ran");
+    }
+
+    /// #732: a caller that has not run the wedge gets it, and a `Sat` nothing verified
+    /// is reported as trusted.
+    #[test]
+    fn a_caller_that_did_not_run_the_wedge_gets_it() {
+        let (v, built, trusted) = run(false);
+        assert_eq!(built, 1);
+        assert_eq!(v, Some(true));
+        assert!(trusted);
+    }
 }
 
 /// `RUSTDL_CONSISTENT_EL_FASTPATH` (#459) — **default ON**, `=0` reverts.
@@ -14158,17 +14251,20 @@ impl PreparedOntology {
         deadline: Option<std::time::Instant>,
         precomputed_closure: Option<owl_dl_saturation::Subsumers>,
     ) -> Result<Option<Self>, ReasonError> {
-        Self::from_internal_prep(internal, deadline, precomputed_closure, true)
+        Self::from_internal_prep(internal, deadline, precomputed_closure, true, true)
     }
 
-    /// [`Self::from_internal_with_deadline`]; with `wedges` false the wedge caches
-    /// (`hyper`, `consistency`) are not built (#571: the main-tableau consistency
-    /// fallback never reads them, and building them clausifies the KB again).
+    /// [`Self::from_internal_with_deadline`]; with `hyper_wedge` false the classify
+    /// wedge cache (`hyper`) is not built, and with `consistency_wedge` false the
+    /// consistency wedge's (`consistency`) is not (#571: the main-tableau consistency
+    /// fallback never reads them, and building them clausifies the KB again; #732: a
+    /// consistency decision that runs the wedge reads only `consistency`).
     fn from_internal_prep(
         mut internal: InternalOntology,
         deadline: Option<std::time::Instant>,
         precomputed_closure: Option<owl_dl_saturation::Subsumers>,
-        wedges: bool,
+        hyper_wedge: bool,
+        consistency_wedge: bool,
     ) -> Result<Option<Self>, ReasonError> {
         // One-liner so each boundary below is a single readable line. `None` ⇒
         // constant-false (the closure is inlined and the branch folds away).
@@ -14237,7 +14333,7 @@ impl PreparedOntology {
         }
         // #671 PR 3: one wedge input for the classify wedge, D′ and the consistency wedge.
         let wedge_in = wedge_input(&internal);
-        let hyper = (wedges && hyper_wedge_enabled())
+        let hyper = (hyper_wedge && hyper_wedge_enabled())
             .then(|| HyperCache::build(&wedge_in).with_dprime(&wedge_in));
         if expired() {
             return Ok(None);
@@ -14248,11 +14344,20 @@ impl PreparedOntology {
         // byte-identical). Built from the un-mutated `internal`,
         // before the absorb/NNF passes below consume it — so every
         // nominal/role id is matched-by-construction with the clause set.
-        let consistency =
-            (wedges && wedge_consistency_enabled() && internal_has_individuals(&internal))
-                .then(|| ConsistencyCache::build(&wedge_in));
+        let consistency = (consistency_wedge
+            && wedge_consistency_enabled()
+            && internal_has_individuals(&internal))
+        .then(|| ConsistencyCache::build(&wedge_in));
+        #[cfg(test)]
+        if consistency.is_some() {
+            CONSISTENCY_CACHE_BUILDS.with(|c| c.set(c.get() + 1));
+        }
+        // #732: only the full build's readers (`consistent`'s two tiers) use the weak tier;
+        // the bounded route (`hyper_wedge` false) never does, and its clausification has no
+        // deadline.
         let weak_consistency = consistency
             .as_ref()
+            .filter(|_| hyper_wedge)
             .and_then(|_| complex_disjoint::tiers(&internal))
             .map(|(weak, _)| ConsistencyCache::build(&wedge_input(&weak)));
         let wedge_sat_skips_data_counting = consistency.is_some()

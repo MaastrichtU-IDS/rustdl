@@ -970,6 +970,12 @@ fn expected() -> Vec<FlagRow> {
             owl_dl_reasoner::classify_fast_path_data_verify_enabled,
             true,
         ),
+        // #732: `property-hierarchy` decides the KB's consistency past the cheap guard.
+        (
+            "RUSTDL_PROPERTY_HIERARCHY_CONSISTENCY",
+            owl_dl_reasoner::property_hierarchy_consistency_enabled,
+            true,
+        ),
     ]
 }
 

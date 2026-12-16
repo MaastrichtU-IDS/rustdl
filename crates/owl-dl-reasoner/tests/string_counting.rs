@@ -775,6 +775,13 @@ fn a_cut_is_signalled_on_consistent_realize_and_the_queries() {
     // The default budget decides each one.
     let (cons, stats) = owl_dl_reasoner::is_consistent_with_stats(&abox).expect("consistent");
     assert!(!cons && stats.string_check_incomplete == 0, "{stats:?}");
+    assert!(
+        matches!(
+            owl_dl_reasoner::classify_property_hierarchies(&abox),
+            Err(owl_dl_reasoner::ReasonError::Inconsistent)
+        ),
+        "property hierarchies decide it"
+    );
     let (sub, stats) = owl_dl_reasoner::is_subclass_of_with_stats(&tbox, a, d).expect("subclass");
     assert!(sub && stats.string_check_incomplete == 0, "{stats:?}");
 
@@ -784,8 +791,25 @@ fn a_cut_is_signalled_on_consistent_realize_and_the_queries() {
     assert!(stats.string_check_incomplete > 0, "consistent: {stats:?}");
     assert!(!stats.completeness_guaranteed(), "consistent: {stats:?}");
 
-    let r = owl_dl_reasoner::realize(&abox).expect("realize: a cut is never a clash");
-    assert!(r.string_check_incomplete() > 0, "realize: {r:?}");
+    let real = owl_dl_reasoner::realize(&abox).expect("realize: a cut is never a clash");
+    assert!(real.string_check_incomplete() > 0, "realize: {real:?}");
+
+    // #735/#736: property-hierarchy decides the KB's consistency too.
+    let hier = owl_dl_reasoner::classify_property_hierarchies(&abox)
+        .expect("property hierarchies: a cut is never a clash");
+    assert!(
+        hier.string_check_incomplete > 0,
+        "property hierarchies: {hier:?}"
+    );
+    assert!(
+        hier.object.string_check_incomplete() > 0,
+        "object side: {hier:?}"
+    );
+    let obj = owl_dl_reasoner::classify_object_property_hierarchy(&abox).expect("object side");
+    assert!(
+        obj.string_check_incomplete() > 0,
+        "object hierarchy: {obj:?}"
+    );
 
     let (sub, stats) = owl_dl_reasoner::is_subclass_of_with_stats(&tbox, a, d).expect("subclass");
     assert!(!sub, "a cut is never a clash: {stats:?}");

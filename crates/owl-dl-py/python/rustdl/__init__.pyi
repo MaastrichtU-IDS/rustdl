@@ -256,8 +256,9 @@ class TrustedConsistencyWarning(UserWarning):
     did not prove: by `is_consistent` for that verdict itself (#392), and by
     `is_class_satisfiable`, `is_subclass_of`, `class_expression_satisfiable` and
     `class_expression_entailed_subclass` when the answer was computed without the
-    ABox on its strength (#401). Not an `IncompleteQueryWarning`: nothing was
-    cut."""
+    ABox on its strength (#401), and by `object_property_hierarchy` /
+    `data_property_hierarchy` when their consistency decision rests on it (#732). Not
+    an `IncompleteQueryWarning`: nothing was cut."""
 
 class DroppedAxiomsWarning(UserWarning):
     """Conversion dropped axioms it could not represent, so the engine reasoned over
@@ -279,8 +280,9 @@ class ConsistencyUndeterminedWarning(UserWarning):
     `is_instance_of`,
     `instances_of`, `same_individuals`, `different_individuals`, the
     `class_expression_*` queries, `object_property_values`,
-    `data_property_values`, the property disjointness queries and the
-    `materialize_inferred_*` property functions. Not an
+    `data_property_values`, the property disjointness queries, the
+    `materialize_inferred_*` property functions, and `object_property_hierarchy` /
+    `data_property_hierarchy` (#732: their bounded consistency decision gave up). Not an
     `IncompleteQueryWarning`: nothing was cut."""
 
 class Root(Mapping[str, object]):
@@ -458,12 +460,20 @@ def disjoint_data_properties(path: str) -> list[tuple[str, str]]:
 
 def object_property_hierarchy(path: str) -> tuple[list[list[str]], list[tuple[str, str]]]:
     """(equivalent_groups, direct_subsumptions) for object properties. Structural; emits
-    `StructuralGapWarning` when the ontology has constructs it ignores."""
+    `StructuralGapWarning` when the ontology has constructs it ignores. Raises
+    `RustdlError` if the ontology is inconsistent; emits
+    `ConsistencyUndeterminedWarning` when its consistency could not be decided, or
+    `TrustedConsistencyWarning` when it rests on the consistency wedge's unverified
+    model (#732)."""
     ...
 
 def data_property_hierarchy(path: str) -> tuple[list[list[str]], list[tuple[str, str]]]:
     """(equivalent_groups, direct_subsumptions) for data properties. Structural; emits
-    `StructuralGapWarning` when the ontology has constructs it ignores."""
+    `StructuralGapWarning` when the ontology has constructs it ignores. Raises
+    `RustdlError` if the ontology is inconsistent; emits
+    `ConsistencyUndeterminedWarning` when its consistency could not be decided, or
+    `TrustedConsistencyWarning` when it rests on the consistency wedge's unverified
+    model (#732)."""
     ...
 
 # ── inferred same/different individuals ─────────────────────────────────────

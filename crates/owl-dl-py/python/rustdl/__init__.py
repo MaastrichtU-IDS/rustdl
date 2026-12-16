@@ -753,7 +753,12 @@ class TrustedConsistencyWarning(UserWarning):
     - `justify`, `justify_all`, `repair` (#429): an oracle call answered "not
       entailed" on a trusted wedge model. On a "not entailed" result the verdict
       rests on it; on a justification only its minimality can (every returned
-      justification still entails)."""
+      justification still entails).
+    - `object_property_hierarchy`, `data_property_hierarchy` (#732): the ontology
+      was taken as consistent on the consistency wedge's model alone, or on a
+      main-tableau model that rested on a pair block under unencoded role chains
+      (#712), as `is_consistent` reports it. If that is wrong every property pair
+      is entailed."""
 
 
 def _warn_if_trusted_consistency(name: str, relies: bool) -> None:
@@ -903,8 +908,11 @@ class ConsistencyUndeterminedWarning(UserWarning):
     `class_expression_instances`, `class_expression_satisfiable` ("unsatisfiable"),
     `class_expression_entailed_subclass` (entailed), `object_property_values`,
     `data_property_values`, `disjoint_object_properties`,
-    `disjoint_data_properties` and the `materialize_inferred_*` property functions
-    (a non-empty answer). On an ontology with no individual in an ABox assertion
+    `disjoint_data_properties`, the `materialize_inferred_*` property functions
+    (a non-empty answer), and `object_property_hierarchy` /
+    `data_property_hierarchy` (#732: their consistency decision, bounded by
+    `RUSTDL_PROPERTY_HIERARCHY_CONSISTENCY_MS`, gave up; the hierarchy is kept). On
+    an ontology with no individual in an ABox assertion
     (class, object property, same, different) and no nominal, the wedge has no
     seed: an answer the main tableau found is checked by a bounded main-tableau
     consistency check instead (#457, `RUSTDL_QUERY_NO_SEED_TAIL`), and warns when
@@ -1274,18 +1282,34 @@ materialize_inferred_subdataproperty_axioms = _structural(
 def object_property_hierarchy(path):
     """Inferred object property hierarchy: `(equivalent_groups,
     direct_subsumptions)`. Structural; emits `StructuralGapWarning` when the
-    ontology has constructs it ignores."""
-    groups, direct, gaps = _object_property_hierarchy_native(path)
+    ontology has constructs it ignores. Raises if the ontology is inconsistent, and
+    emits `ConsistencyUndeterminedWarning` when its consistency could not be decided
+    within the budget, or `TrustedConsistencyWarning` when it rests on the consistency
+    wedge's unverified model (#732)."""
+    groups, direct, gaps, undetermined, trusted, str_cut = (
+        _object_property_hierarchy_native(path)
+    )
     _warn_if_structural_gaps("object_property_hierarchy", gaps)
+    _warn_if_string_check_incomplete("object_property_hierarchy", str_cut)
+    _warn_if_consistency_undetermined("object_property_hierarchy", undetermined)
+    _warn_if_trusted_wedge_consistency("object_property_hierarchy", trusted)
     return groups, direct
 
 
 def data_property_hierarchy(path):
     """Inferred data property hierarchy: `(equivalent_groups,
     direct_subsumptions)`. Structural; emits `StructuralGapWarning` when the
-    ontology has constructs it ignores."""
-    groups, direct, gaps = _data_property_hierarchy_native(path)
+    ontology has constructs it ignores. Raises if the ontology is inconsistent, and
+    emits `ConsistencyUndeterminedWarning` when its consistency could not be decided
+    within the budget, or `TrustedConsistencyWarning` when it rests on the consistency
+    wedge's unverified model (#732)."""
+    groups, direct, gaps, undetermined, trusted, str_cut = (
+        _data_property_hierarchy_native(path)
+    )
     _warn_if_structural_gaps("data_property_hierarchy", gaps)
+    _warn_if_string_check_incomplete("data_property_hierarchy", str_cut)
+    _warn_if_consistency_undetermined("data_property_hierarchy", undetermined)
+    _warn_if_trusted_wedge_consistency("data_property_hierarchy", trusted)
     return groups, direct
 
 def disjoint_classes(path):

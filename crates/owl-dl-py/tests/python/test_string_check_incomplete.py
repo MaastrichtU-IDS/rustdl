@@ -46,3 +46,5 @@ def test_a_cut_is_signalled(onto, monkeypatch):
         assert rustdl.is_consistent(onto) is True
     with pytest.warns(rustdl.IncompleteQueryWarning, match="RUSTDL_STRING_CHECK_WORK"):
         rustdl.realize(onto)
+    with pytest.warns(rustdl.IncompleteQueryWarning, match="RUSTDL_STRING_CHECK_WORK"):
+        rustdl.object_property_hierarchy(onto)

@@ -79,6 +79,12 @@ SABOTAGES = {
     "consistent ignores an inconsistent exit": (
         '            if j == "inconsistent":\n                gate("consistent"',
         '            if False:\n                gate("consistent"'),
+    "prophier ignores an inconsistent exit": (
+        '                gate("prophier", "prophier", {}, {"KB"}, {"KB"} & truth, signal_list=[])',
+        "                pass"),
+    "prophier scores nothing": (
+        '                gate("prophier", "prophier", j, set(), {"KB"} & truth)',
+        "                pass"),
     "perpair checks nothing": (
         "                for i in fp:\n                    r.add(\"perpair\", i, \"FP\")",
         "                pass"),

@@ -16,6 +16,10 @@ All notable changes to rustdl are documented here. Format is based on
 - **Python: the native tuples of `is_consistent`, `is_class_satisfiable`, `is_subclass_of`,
   `is_instance_of`, `instances_of` and `realize` end with `string_check_incomplete`.** The
   public wrappers are unchanged; they warn on it.
+- **`classify_object_property_hierarchy` and `classify_data_property_hierarchy` decide the ontology's consistency, as `property-hierarchy` does (#736).** They took the light lazy route, which already errs on an `ABox` union, a `∀` or an object count, but misses what only #344's check or the main tableau finds, and dropped its give-up signal: on a data count (#344's case) or a TBox-only clash (#732's W8) they returned the hierarchy of an inconsistent ontology with no sign of it. They now run `classify_property_hierarchies`' checks: the cheap query guard, then one bounded decision (`RUSTDL_PROPERTY_HIERARCHY_CONSISTENCY`, default ON; `RUSTDL_PROPERTY_HIERARCHY_CONSISTENCY_MS`, default 2000 ms). An inconsistency is `Err(ReasonError::Inconsistent)`.
+  - **Migration.** Calls compile unchanged, but they can now return `Err(Inconsistent)` on ontologies where they used to return a hierarchy, and each call can take up to the 2 s budget longer. For both hierarchies, call `classify_property_hierarchies` once instead of the two functions: it pays the decision once. Check the new `PropertyClassification` accessors before trusting a hierarchy: `consistency_undetermined()` (the decision gave up), `relies_on_trusted_consistency()` (consistent on an unproven model, as `consistent` reports it) and `unencoded_chain_block_sats()` (#712's count during the decision). `RUSTDL_PROPERTY_HIERARCHY_CONSISTENCY=0` restores 0.6's route for these two functions (the guard, then the light lazy check, with no per-query scope; its give-up now sets `consistency_undetermined()`), and the guard alone for `classify_property_hierarchies`.
+  - **`PropertyHierarchies` is now `#[non_exhaustive]` and has a new public field, `unencoded_chain_block_sats`.** A struct literal or an exhaustive destructuring pattern no longer compiles; read the fields instead. Its `object` and `data` carry the same signals.
+  - All three functions hold the per-query scope (`owl_dl_core::nonsimple::per_query_scope`, #674) themselves, so a library caller's decision matches `consistent`'s on a state-cap ontology: `lp3_tbox` (inconsistent per `HermiT` and Konclude) is now an error from each of them with no scope held by the caller.
 
 ### Added
 
@@ -105,6 +109,38 @@ All notable changes to rustdl are documented here. Format is based on
 
 ### Fixed
 
+- **`property-hierarchy` decides the ontology's consistency (#732).**
+  - It checked consistency with the cheap query guard alone (`ABox` saturation, the EL
+    closure, `abox_check`), which misses an inconsistency only the consistency wedge or the
+    main tableau finds: a union, a `∀`, an object or data count, a TBox-only clash. The
+    command then printed the hierarchy of an inconsistent ontology with exit 0 and no flag,
+    as did Python's `object_property_hierarchy` and `data_property_hierarchy`.
+    `ore_ont_4198`, `5014`, `7610`, `16321` and `16372` were among them (HermiT and
+    Konclude: inconsistent).
+  - One bounded consistency decision now runs after the guard, reusing its closure, the
+    way `consistent` decides: the consistency wedge, #344's check of its `Sat`, then the
+    main tableau. The CLI command and the Python functions hold the per-query scope
+    `consistent` holds (#674). Its budget is `RUSTDL_PROPERTY_HIERARCHY_CONSISTENCY_MS` (default the
+    lazy-query budget, 2000 ms; `0` is unbounded). An input with no individual that the
+    saturator's fragment gate admits is decided by the guard's closure.
+  - A clash is an error (`ontology is inconsistent`; Python raises `RustdlError`).
+  - A give-up keeps the hierarchy and sets a new JSON field, `consistency_undetermined`,
+    with a stderr warning (Python: `ConsistencyUndeterminedWarning`).
+  - A consistency-wedge `Sat` that nothing verified, or a main-tableau model that rested on
+    a pair block under unencoded role chains (#712), is taken as consistent and sets a new
+    JSON field, `relies_on_trusted_consistency`, by the same rule as `consistent`, with
+    `classify`'s note (Python: `TrustedConsistencyWarning`). The JSON also carries
+    `unencoded_chain_block_sats`, as `consistent --json` does.
+  - `RUSTDL_PROPERTY_HIERARCHY_CONSISTENCY`, default ON; `=0` reverts; `=report` runs the
+    decision, prints its verdict on stderr and changes nothing.
+  - The soundness net gains a `prophier` surface, scored on the `KB` item.
+  - Measured in report mode on the 1,920-ontology pool, the 568 soundness-net fixtures and
+    the curated set (60 s cap):
+    - The 5 pool files it newly finds inconsistent are inconsistent per HermiT and Konclude.
+    - All 76 such net fixtures are oracle-inconsistent.
+    - It gives up on 11.7% of the pool files it decides. Those are files `consistent` cannot
+      decide in 2 s either (on a 24-file sample: none under 6 s, median 21 CPU-s).
+    - Its own time is a median of 22 ms, p90 2.0 s, max 5.1 s.
 - **`classify` and `realize` find a data-value count clash in an EL ontology with an
   `ABox` (#730).**
   - `i : ≤1 p.{1, 2}`, `p(i, 1)`, `p(i, 2)` (#344's own case) was `consistent: true`

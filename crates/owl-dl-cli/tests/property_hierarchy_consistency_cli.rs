@@ -124,3 +124,59 @@ fn a_trusted_wedge_sat_is_reported() {
     assert_eq!(json(&stdout)["relies_on_trusted_consistency"], false);
     assert!(!stderr.contains(note), "{stderr}");
 }
+
+/// #739: `disjoint`'s property half and `realize --properties` take the same decision:
+/// a give-up flags the answer (an empty one too) and names the renamed budget; a
+/// trusted wedge `Sat` is in `disjoint --json` and prints the note on both commands.
+#[test]
+fn disjoint_and_realize_properties_report_the_decision() {
+    let mut body = String::new();
+    for k in 0..500 {
+        let _ = writeln!(
+            body,
+            "ObjectPropertyAssertion(:r :x{k} :y{k}) ClassAssertion(ObjectAllValuesFrom(:r :A) :x{k}) \
+             ClassAssertion(:B :y{k})"
+        );
+    }
+    let f = Fixture::new("giveup739", &body);
+    let ms = [("RUSTDL_PROPERTY_CONSISTENCY_MS", "1")];
+    let (code, stdout, stderr) = run(&["disjoint", "--json", f.path()], &ms);
+    assert_eq!(code, 0, "{stderr}");
+    let j = json(&stdout);
+    assert_eq!(j["consistency_undetermined"], true, "{stdout}");
+    assert_eq!(j["disjoint_object_properties"], serde_json::json!([]));
+    assert!(
+        stderr.contains("RUSTDL_PROPERTY_CONSISTENCY_MS"),
+        "{stderr}"
+    );
+    let (code, _, stderr) = run(&["realize", "--properties", f.path()], &ms);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(
+        stderr.contains("realize --properties: the ontology's consistency could not be decided"),
+        "{stderr}"
+    );
+
+    let f = Fixture::new(
+        "trusted739",
+        "ClassAssertion(ObjectUnionOf(:A :B) :i) ClassAssertion(:D :i) ObjectPropertyAssertion(:s :i :j)\n",
+    );
+    let note = "took the ontology as consistent on the consistency wedge's model alone";
+    let (code, stdout, stderr) = run(&["disjoint", "--json", f.path()], &[]);
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(json(&stdout)["relies_on_trusted_consistency"], true);
+    assert!(
+        stderr.contains(&format!("disjoint (properties) {note}")),
+        "{stderr}"
+    );
+    let (code, _, stderr) = run(&["realize", "--properties", f.path()], &[]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(
+        stderr.contains(&format!("realize --properties {note}")),
+        "{stderr}"
+    );
+    let (_, stdout, _) = run(
+        &["disjoint", "--json", f.path()],
+        &[("RUSTDL_WEDGE_CONSISTENCY", "0")],
+    );
+    assert_eq!(json(&stdout)["relies_on_trusted_consistency"], false);
+}

@@ -250,8 +250,10 @@ class TrustedConsistencyWarning(UserWarning):
     `is_class_satisfiable`, `is_subclass_of`, `class_expression_satisfiable` and
     `class_expression_entailed_subclass` when the answer was computed without the
     ABox on its strength (#401), and by `object_property_hierarchy` /
-    `data_property_hierarchy` when their consistency decision rests on it (#732). Not
-    an `IncompleteQueryWarning`: nothing was cut."""
+    `data_property_hierarchy` (#732), `disjoint_object_properties`,
+    `disjoint_data_properties` and the `materialize_inferred_*` property functions
+    (#739) when their consistency decision rests on it. Not an
+    `IncompleteQueryWarning`: nothing was cut."""
 
 class DroppedAxiomsWarning(UserWarning):
     """Conversion dropped axioms it could not represent, so the engine reasoned over
@@ -273,9 +275,9 @@ class ConsistencyUndeterminedWarning(UserWarning):
     `is_instance_of`,
     `instances_of`, `same_individuals`, `different_individuals`, the
     `class_expression_*` queries, `object_property_values`,
-    `data_property_values`, the property disjointness queries, the
-    `materialize_inferred_*` property functions, and `object_property_hierarchy` /
-    `data_property_hierarchy` (#732: their bounded consistency decision gave up). Not an
+    `data_property_values`, and the property hierarchies (#732), the property
+    disjointness queries and the `materialize_inferred_*` property functions (#739:
+    their bounded consistency decision gave up). Not an
     `IncompleteQueryWarning`: nothing was cut."""
 
 class Root(Mapping[str, object]):

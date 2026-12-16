@@ -399,6 +399,7 @@ nothing was dropped).
   "disjoint_object_properties": [[a_iri, b_iri], ...],
   "disjoint_data_properties": [[a_iri, b_iri], ...],
   "no_verdict": bool, "consistency_undetermined": bool,
+  "relies_on_trusted_consistency": bool,
   "structural_gaps": [kind, ...], "dropped": { kind: count } }
 ```
 
@@ -408,10 +409,15 @@ ignores; `object-dropped-axioms` / `data-dropped-axioms` (#579) are among them w
 `dropped` is non-empty. The class half already reads the drop: `incomplete` follows
 `completeness_guaranteed`, which is `false` when anything was dropped.
 
-`consistency_undetermined` (#369 follow-up, no `schema_version` bump): the property half's
-answer is non-empty and the KB's consistency stayed undetermined (see the `*-expr` section). An
-inconsistency the consistency wedge finds is an error (exit 1). The class half reports through
-classify's own inconsistency verdict.
+The property half decides the KB's consistency as `property-hierarchy` does (#739; see that
+section): the cheap guard, then one bounded decision under `RUSTDL_PROPERTY_CONSISTENCY_MS`,
+on an empty answer too. An inconsistency is an error (exit 1). `consistency_undetermined`
+(#369, no `schema_version` bump) is `true` when that decision gave up, so the property half's
+answer may be that of an inconsistent KB; `relies_on_trusted_consistency` (#739, no
+`schema_version` bump) as in `property-hierarchy`. `RUSTDL_PROPERTY_CONSISTENCY=0` restores
+0.6's light route: the guard, then the wedge-only lazy check on a non-empty answer, whose give-up
+sets `consistency_undetermined`. The class half reports through classify's own inconsistency
+verdict.
 
 `disjoint_classes` pairs (`a < b` by IRI, sorted, deduplicated) are entailed
 disjoint named classes — `A ⊓ B` proven unsatisfiable, or told-disjoint
@@ -458,16 +464,16 @@ cut. It is not a completeness claim.
 
 The ontology's consistency is decided after the cheap query guard (#732): one bounded
 decision, as `consistent` makes it (the consistency wedge, #344's check of a data-counting
-`Sat`, then the main tableau), under `RUSTDL_PROPERTY_HIERARCHY_CONSISTENCY_MS` (default
-2000 ms; `0` is unbounded). An inconsistent ontology is an error (`ontology is
+`Sat`, then the main tableau), under `RUSTDL_PROPERTY_CONSISTENCY_MS` (old name
+`RUSTDL_PROPERTY_HIERARCHY_CONSISTENCY_MS`, still read; default 2000 ms; `0` is unbounded). An inconsistent ontology is an error (`ontology is
 inconsistent`, exit 1). `consistency_undetermined` is `true` when the decision gave up: the
 hierarchy is kept, and may be that of an inconsistent ontology, where every property pair is
 entailed. `relies_on_trusted_consistency` is `true` when the ontology was taken as consistent
 on the consistency wedge's model alone, or on a main-tableau model that rested on a pair
 block under unencoded role chains (#712), as `consistent --json` and `classify --json` report
 it. `unencoded_chain_block_sats` is the #712 count, as in `consistent --json`.
-`RUSTDL_PROPERTY_HIERARCHY_CONSISTENCY=0` skips the decision (the guard alone, as before
-#732); `=report` runs it and prints its verdict on stderr without acting on it. The three
+`RUSTDL_PROPERTY_CONSISTENCY=0` (old name `RUSTDL_PROPERTY_HIERARCHY_CONSISTENCY`) skips the
+decision (the guard alone, as before #732); `=report` runs it and prints its verdict on stderr without acting on it. The three
 fields were added without a `schema_version` bump. The routes the structural closure ignores are listed in
 `structural_gaps` (#389/#390), with `object-dropped-axioms` / `data-dropped-axioms`
 whenever conversion dropped anything (#579: e.g. a SWRL rule `r(?x,?y) -> s(?x,?y)`

@@ -253,38 +253,42 @@ pub(crate) fn gaps<A: horned_owl::model::ForIRI>(
     owl_dl_reasoner::property_structural_gaps(onto).map_err(reason_error_to_py)
 }
 
-/// Told-disjoint object property pairs `(a, b)`, plus the structural gaps (#389)
-/// and #369's `consistency_undetermined`. The Python wrapper unpacks the tuple
-/// and emits `StructuralGapWarning` / `ConsistencyUndeterminedWarning`.
+/// Told-disjoint object property pairs `(a, b)`, plus the structural gaps (#389) and
+/// the consistency signals (#739: `consistency_undetermined`,
+/// `relies_on_trusted_consistency`). The Python wrapper unpacks the tuple and emits
+/// `StructuralGapWarning` / `ConsistencyUndeterminedWarning` /
+/// `TrustedConsistencyWarning`.
 #[pyfunction]
 #[allow(clippy::type_complexity)]
 pub(crate) fn disjoint_object_properties(
     path: &str,
-) -> PyResult<(Vec<(String, String)>, Vec<String>, bool)> {
+) -> PyResult<(Vec<(String, String)>, Vec<String>, bool, bool)> {
     let ontology = load::load_path_noted(path)?;
-    let (pairs, undetermined) = owl_dl_reasoner::disjoint_object_properties_reporting(&ontology)
+    let (pairs, s) = owl_dl_reasoner::disjoint_object_properties_reporting(&ontology)
         .map_err(reason_error_to_py)?;
     Ok((
         pairs,
         gaps(&ontology)?.object_disjoint().to_vec(),
-        undetermined,
+        s.consistency_undetermined,
+        s.relies_on_trusted_consistency,
     ))
 }
 
-/// Told-disjoint data property pairs `(a, b)`, plus the structural gaps (#389)
-/// and #369's `consistency_undetermined`.
+/// Told-disjoint data property pairs `(a, b)`, plus the structural gaps (#389) and
+/// the consistency signals, as [`disjoint_object_properties`].
 #[pyfunction]
 #[allow(clippy::type_complexity)]
 pub(crate) fn disjoint_data_properties(
     path: &str,
-) -> PyResult<(Vec<(String, String)>, Vec<String>, bool)> {
+) -> PyResult<(Vec<(String, String)>, Vec<String>, bool, bool)> {
     let ontology = load::load_path_noted(path)?;
-    let (pairs, undetermined) = owl_dl_reasoner::disjoint_data_properties_reporting(&ontology)
+    let (pairs, s) = owl_dl_reasoner::disjoint_data_properties_reporting(&ontology)
         .map_err(reason_error_to_py)?;
     Ok((
         pairs,
         gaps(&ontology)?.data_disjoint().to_vec(),
-        undetermined,
+        s.consistency_undetermined,
+        s.relies_on_trusted_consistency,
     ))
 }
 

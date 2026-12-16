@@ -908,6 +908,7 @@ fn run_classify(args: &ClassifyArgs, after_parse: impl FnOnce() -> bool) -> Resu
         warn_if_clauses_refused(h.stats().wedge_clauses_refused, "RUSTDL_HYPERTABLEAU=0");
         warn_if_clauses_deferred(h.stats().wedge_clauses_deferred);
         warn_if_complex_disjoint_unverified(h.stats().complex_disjoint_unverified, "classify");
+        warn_if_string_check_incomplete(h.stats().string_check_incomplete, "classify");
         note_trusted_wedge_consistency("classify", h.stats().relies_on_trusted_consistency);
         note_saturation_only("classify", *saturation_only && !h.completeness_guaranteed());
         note_universal_role(classify_universal_role(&h));
@@ -927,6 +928,7 @@ fn run_classify(args: &ClassifyArgs, after_parse: impl FnOnce() -> bool) -> Resu
     warn_if_clauses_refused(h.stats().wedge_clauses_refused, "RUSTDL_HYPERTABLEAU=0");
     warn_if_clauses_deferred(h.stats().wedge_clauses_deferred);
     warn_if_complex_disjoint_unverified(h.stats().complex_disjoint_unverified, "classify");
+    warn_if_string_check_incomplete(h.stats().string_check_incomplete, "classify");
     warn_if_dropped(&dropped);
     note_universal_role(classify_universal_role(&h));
     note_data_case_split(classify_data_case_split(&h));
@@ -3172,6 +3174,7 @@ fn run() -> Result<()> {
                     serde_json::to_string_pretty(&json_out::build_sat_expr_json(&v))?
                 );
                 note_trusted_consistency_flag(v.relies_on_trusted_consistency());
+                warn_if_string_check_incomplete(v.string_check_incomplete(), "sat-expr");
                 exit_if_no_verdict(v.no_verdict());
                 if v.incomplete() {
                     std::process::exit(3);
@@ -3200,6 +3203,7 @@ fn run() -> Result<()> {
             note_trusted_consistency_flag(v.relies_on_trusted_consistency());
             warn_consistency_undetermined("sat-expr", v.consistency_undetermined());
             warn_if_complex_disjoint_unverified(v.complex_disjoint_unverified(), "sat-expr");
+            warn_if_string_check_incomplete(v.string_check_incomplete(), "sat-expr");
             // #493: the lazy check's own probe stalled; the answer stands.
             exit_if_no_verdict(v.no_verdict());
         }
@@ -3230,6 +3234,7 @@ fn run() -> Result<()> {
                     serde_json::to_string_pretty(&json_out::build_subclass_expr_json(&v))?
                 );
                 note_trusted_consistency_flag(v.relies_on_trusted_consistency());
+                warn_if_string_check_incomplete(v.string_check_incomplete(), "subclass-expr");
                 exit_if_no_verdict(v.no_verdict());
                 if v.incomplete() {
                     std::process::exit(3);
@@ -3249,6 +3254,7 @@ fn run() -> Result<()> {
             note_trusted_consistency_flag(v.relies_on_trusted_consistency());
             warn_consistency_undetermined("subclass-expr", v.consistency_undetermined());
             warn_if_complex_disjoint_unverified(v.complex_disjoint_unverified(), "subclass-expr");
+            warn_if_string_check_incomplete(v.string_check_incomplete(), "subclass-expr");
             // #493: as in `sat-expr`.
             exit_if_no_verdict(v.no_verdict());
         }
@@ -3270,6 +3276,7 @@ fn run() -> Result<()> {
                     "{}",
                     serde_json::to_string_pretty(&json_out::build_instances_expr_json(&r))?
                 );
+                warn_if_string_check_incomplete(r.string_check_incomplete(), "instances-expr");
                 // #574: the cut warning on stderr too, as `justify --json` prints its own;
                 // stdout stays one JSON object. Same guard as the text branch (#493).
                 if r.incomplete() && !r.no_verdict() {
@@ -3287,6 +3294,7 @@ fn run() -> Result<()> {
             for iri in r.individuals() {
                 println!("{iri}");
             }
+            warn_if_string_check_incomplete(r.string_check_incomplete(), "instances-expr");
             // A list answer, as `instances`: sound members, a warning, exit 0. #493: a
             // likely-bug cut gets #449's note and exit 3 instead of the budget advice.
             if r.incomplete() && !r.no_verdict() {

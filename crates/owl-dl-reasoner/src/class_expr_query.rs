@@ -32,9 +32,19 @@ pub struct CeVerdict {
     universal_role_ordinary: bool,
     data_case_split_risk: bool,
     complex_disjoint_unverified: usize,
+    string_check_incomplete: u64,
 }
 
 impl CeVerdict {
+    /// #722 stage 3b: string-language products the `RUSTDL_STRING_CHECK_WORK` budget cut,
+    /// summed over the query and its lazy consistency check (#369). A cut loses a clash
+    /// and never invents one, so "satisfiable" / "not entailed" may be a miss. Non-zero
+    /// voids [`Self::completeness_guaranteed`]; not [`Self::incomplete`].
+    #[must_use]
+    pub fn string_check_incomplete(&self) -> u64 {
+        self.string_check_incomplete
+    }
+
     /// #613: the answer rests on the clause set without #600's complex-disjointness
     /// fallback, because the run with it was cut or skipped: the `ABox` was dropped
     /// on the weaker tier's consistency `Sat`, or the lazy consistency check took
@@ -65,6 +75,7 @@ impl CeVerdict {
             universal_role_ordinary,
             data_case_split_risk,
             complex_disjoint_unverified: 0,
+            string_check_incomplete: 0,
         }
     }
 
@@ -163,9 +174,17 @@ pub struct CeInstances {
     universal_role_ordinary: bool,
     data_case_split_risk: bool,
     complex_disjoint_unverified: bool,
+    string_check_incomplete: u64,
 }
 
 impl CeInstances {
+    /// #722 stage 3b: as [`crate::InstanceFlags::string_check_incomplete`]. Non-zero
+    /// voids [`Self::completeness_guaranteed`].
+    #[must_use]
+    pub fn string_check_incomplete(&self) -> u64 {
+        self.string_check_incomplete
+    }
+
     /// #613: see [`crate::InstanceFlags::complex_disjoint_unverified`].
     #[must_use]
     pub fn complex_disjoint_unverified(&self) -> bool {
@@ -407,15 +426,20 @@ pub fn class_expression_satisfiable<A: ForIRI>(
                 r => r?,
             };
         // #369: "unsatisfiable" on a KB only the wedge finds inconsistent is vacuous.
-        let lazy = crate::LazyCheck::run_if(!holds, || {
-            left.lazy_inconsistency_check("class_expression_satisfiable")
-        })?;
+        let (lazy, lazy_sci) = crate::with_string_check_scope(|| {
+            crate::LazyCheck::run_if(!holds, || {
+                left.lazy_inconsistency_check("class_expression_satisfiable")
+            })
+        });
+        let lazy = lazy?;
         debug_assert_eq!(
             stats.dropped_axioms,
             dropped.total(),
             "#552: one conversion"
         );
+        let string_check_incomplete = stats.string_check_incomplete + lazy_sci;
         let (incomplete, completeness_guaranteed) = verdict_flags(stats, lazy.undetermined);
+        let completeness_guaranteed = completeness_guaranteed && lazy_sci == 0;
         Ok(CeVerdict {
             holds,
             incomplete,
@@ -429,6 +453,7 @@ pub fn class_expression_satisfiable<A: ForIRI>(
             data_case_split_risk: stats.data_case_split_risk,
             complex_disjoint_unverified: stats.complex_disjoint_unverified
                 + usize::from(lazy.complex_disjoint_unverified),
+            string_check_incomplete,
         })
     })
 }
@@ -470,15 +495,20 @@ pub fn class_expression_entailed_subclass<A: ForIRI>(
                 r => r?,
             };
         // #369: as in `class_expression_satisfiable`.
-        let lazy = crate::LazyCheck::run_if(holds, || {
-            left.lazy_inconsistency_check("class_expression_entailed_subclass")
-        })?;
+        let (lazy, lazy_sci) = crate::with_string_check_scope(|| {
+            crate::LazyCheck::run_if(holds, || {
+                left.lazy_inconsistency_check("class_expression_entailed_subclass")
+            })
+        });
+        let lazy = lazy?;
         debug_assert_eq!(
             stats.dropped_axioms,
             dropped.total(),
             "#552: one conversion"
         );
+        let string_check_incomplete = stats.string_check_incomplete + lazy_sci;
         let (incomplete, completeness_guaranteed) = verdict_flags(stats, lazy.undetermined);
+        let completeness_guaranteed = completeness_guaranteed && lazy_sci == 0;
         Ok(CeVerdict {
             holds,
             incomplete,
@@ -492,6 +522,7 @@ pub fn class_expression_entailed_subclass<A: ForIRI>(
             data_case_split_risk: stats.data_case_split_risk,
             complex_disjoint_unverified: stats.complex_disjoint_unverified
                 + usize::from(lazy.complex_disjoint_unverified),
+            string_check_incomplete,
         })
     })
 }
@@ -554,6 +585,7 @@ pub fn class_expression_instances<A: ForIRI>(
             universal_role_ordinary: uro,
             data_case_split_risk: dcs,
             complex_disjoint_unverified: flags.complex_disjoint_unverified,
+            string_check_incomplete: sci,
         })
     })
 }

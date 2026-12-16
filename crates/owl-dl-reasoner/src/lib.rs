@@ -4161,9 +4161,13 @@ thread_local! {
     /// #722 stage 3b: the string check contexts ([`owl_dl_datatypes::StrCheck`]) of the
     /// range maps built on this thread that hold a language key. A context is shared by
     /// every tableau of its map, on any thread, so the driver that built the map reads
-    /// every cut from it. Drained by [`take_string_check_incomplete`]; kept short.
+    /// every cut from it. Read by [`with_string_check_scope`], and emptied when its
+    /// outermost scope on this thread exits. A map built outside any scope (a gate's
+    /// throwaway map) stays here until then; at most 64 are kept.
     static STR_CHECKS: std::cell::RefCell<Vec<std::sync::Arc<owl_dl_datatypes::StrCheck>>> =
         const { std::cell::RefCell::new(Vec::new()) };
+    /// The nesting depth of [`with_string_check_scope`] on this thread.
+    static STR_CHECK_DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
 /// Register a range map's string check context (see [`STR_CHECKS`]).
@@ -4185,24 +4189,34 @@ fn register_str_check_in(
     v.push(ctx);
 }
 
-/// #722 stage 3b: the number of distinct check-time string products the budget cut in
-/// the range maps registered since the last call (`string_check_incomplete`), and
-/// clear the registry. A cut loses a clash, never invents one, so a non-zero count
-/// voids `completeness_guaranteed`; it is not `incomplete` (#574).
-#[must_use]
-pub fn take_string_check_incomplete() -> u64 {
-    let ctxs = STR_CHECKS.with(|v| std::mem::take(&mut *v.borrow_mut()));
-    let keys: std::collections::HashSet<String> =
-        ctxs.iter().flat_map(|c| c.capped_keys()).collect();
-    keys.len() as u64
-}
-
 /// #722 stage 3b: run `f` and count the string products cut in the range maps it built
 /// (`string_check_incomplete`). Nesting-safe: contexts registered before the call are
 /// kept, and `f`'s own stay registered afterwards, so an enclosing scope counts them too
-/// (a `⊤` satisfiability query runs the consistency query inside its own scope).
+/// (a `⊤` satisfiability query runs the consistency query inside its own scope). The
+/// outermost scope on a thread empties the registry on exit, so nothing outlives a
+/// query (also on unwind).
+///
+/// A cut loses a clash, never invents one, so a non-zero count voids
+/// `completeness_guaranteed`; it is not `incomplete` (#574).
 pub(crate) fn with_string_check_scope<R>(f: impl FnOnce() -> R) -> (R, u64) {
+    /// Leaves the depth and, at the outermost scope, the registry as before entry
+    /// (empty), even if `f` unwinds.
+    struct Depth;
+    impl Drop for Depth {
+        fn drop(&mut self) {
+            let d = STR_CHECK_DEPTH.with(|c| {
+                let d = c.get().saturating_sub(1);
+                c.set(d);
+                d
+            });
+            if d == 0 {
+                STR_CHECKS.with(|v| v.borrow_mut().clear());
+            }
+        }
+    }
     let saved = STR_CHECKS.with(|v| std::mem::take(&mut *v.borrow_mut()));
+    STR_CHECK_DEPTH.with(|c| c.set(c.get() + 1));
+    let depth = Depth;
     let r = f();
     let mine = STR_CHECKS.with(|v| std::mem::take(&mut *v.borrow_mut()));
     let keys: std::collections::HashSet<String> =
@@ -4214,6 +4228,7 @@ pub(crate) fn with_string_check_scope<R>(f: impl FnOnce() -> R) -> (R, u64) {
             register_str_check_in(&mut v, c);
         }
     });
+    drop(depth);
     (r, keys.len() as u64)
 }
 

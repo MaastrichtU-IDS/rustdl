@@ -776,6 +776,11 @@ pub(crate) struct SatExprJson {
     /// on the weaker tier's consistency `Sat`, or the lazy consistency check took
     /// it). A miss signal, not a give-up. Added without a `schema_version` bump.
     pub(crate) complex_disjoint_unverified: usize,
+    /// #722 stage 3b: string-language checks the `RUSTDL_STRING_CHECK_WORK` budget cut
+    /// (summed over the query and its lazy consistency check), each a clash that may be
+    /// missing, never a false one. Non-zero voids `completeness_guaranteed`; separate from
+    /// `incomplete`. Added without a `schema_version` bump.
+    pub(crate) string_check_incomplete: u64,
     /// #369: a positive answer whose KB consistency stayed undetermined (the
     /// consistency wedge stalled or ran past `RUSTDL_QUERY_LAZY_CONSISTENCY_MS`;
     /// on a KB with no individual, #457's bounded main-tableau check ran past
@@ -853,6 +858,11 @@ pub(crate) struct SubclassExprJson {
     /// on the weaker tier's consistency `Sat`, or the lazy consistency check took
     /// it). A miss signal, not a give-up. Added without a `schema_version` bump.
     pub(crate) complex_disjoint_unverified: usize,
+    /// #722 stage 3b: string-language checks the `RUSTDL_STRING_CHECK_WORK` budget cut
+    /// (summed over the query and its lazy consistency check), each a clash that may be
+    /// missing, never a false one. Non-zero voids `completeness_guaranteed`; separate from
+    /// `incomplete`. Added without a `schema_version` bump.
+    pub(crate) string_check_incomplete: u64,
     /// #369: a positive answer whose KB consistency stayed undetermined (the
     /// consistency wedge stalled or ran past `RUSTDL_QUERY_LAZY_CONSISTENCY_MS`;
     /// on a KB with no individual, #457's bounded main-tableau check ran past
@@ -916,6 +926,11 @@ pub(crate) struct InstancesExprJson {
     /// on the weaker tier's consistency `Sat`, or the lazy consistency check took
     /// it). A miss signal, not a give-up. Added without a `schema_version` bump.
     pub(crate) complex_disjoint_unverified: bool,
+    /// #722 stage 3b: string-language checks the `RUSTDL_STRING_CHECK_WORK` budget cut
+    /// (summed over the query and its lazy consistency check), each a clash that may be
+    /// missing, never a false one. Non-zero voids `completeness_guaranteed`; separate from
+    /// `incomplete`. Added without a `schema_version` bump.
+    pub(crate) string_check_incomplete: u64,
     /// #574: at least one cut instance probe hit the tableau's decision-depth limit
     /// (`CeInstances::depth_capped`), where a larger `RUSTDL_REALIZE_PAIR_TIMEOUT_MS` or
     /// node cap does not help and the deadline-free probe (`=0`) may. Implies
@@ -965,6 +980,7 @@ pub(crate) fn build_sat_expr_json(v: &owl_dl_reasoner::CeVerdict) -> SatExprJson
         completeness_guaranteed: v.completeness_guaranteed(),
         relies_on_trusted_consistency: v.relies_on_trusted_consistency(),
         complex_disjoint_unverified: v.complex_disjoint_unverified(),
+        string_check_incomplete: v.string_check_incomplete(),
         consistency_undetermined: v.consistency_undetermined(),
         unencoded_chain_block_sats: owl_dl_reasoner::unencoded_chain_block_sats(),
         no_verdict: v.no_verdict(),
@@ -982,6 +998,7 @@ pub(crate) fn build_subclass_expr_json(v: &owl_dl_reasoner::CeVerdict) -> Subcla
         completeness_guaranteed: v.completeness_guaranteed(),
         relies_on_trusted_consistency: v.relies_on_trusted_consistency(),
         complex_disjoint_unverified: v.complex_disjoint_unverified(),
+        string_check_incomplete: v.string_check_incomplete(),
         consistency_undetermined: v.consistency_undetermined(),
         unencoded_chain_block_sats: owl_dl_reasoner::unencoded_chain_block_sats(),
         no_verdict: v.no_verdict(),
@@ -999,6 +1016,7 @@ pub(crate) fn build_instances_expr_json(r: &owl_dl_reasoner::CeInstances) -> Ins
         data_case_split_risk: r.data_case_split_risk(),
         incomplete: r.incomplete(),
         complex_disjoint_unverified: r.complex_disjoint_unverified(),
+        string_check_incomplete: r.string_check_incomplete(),
         depth_capped: r.depth_capped(),
         completeness_guaranteed: r.completeness_guaranteed(),
         consistency_undetermined: r.consistency_undetermined(),

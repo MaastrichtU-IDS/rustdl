@@ -249,8 +249,9 @@ All notable changes to rustdl are documented here. Format is based on
     capacity, a subset of nothing, never disjoint), and is counted in the new
     `string_check_incomplete`, which voids `completeness_guaranteed` but not `incomplete`.
     It is reported by `ClassificationStats`, `QueryStats`,
-    `Realization::string_check_incomplete()`, `InstanceFlags`, the `classify`,
-    `consistent` and `realize` JSON, and Python `Classification.string_check_incomplete`.
+    `Realization::string_check_incomplete()`, `InstanceFlags`, `CeVerdict`, `CeInstances`,
+    `PropertyClassification`, `PropertyHierarchies`, the `classify`, `consistent`, `realize`,
+    `property-hierarchy` and `-expr` JSON, and Python `Classification.string_check_incomplete`.
     The CLI and the Python query wrappers warn on it.
   - `RUSTDL_STRING_LANG_COUNT=0` leaves language keys out of the range map and turns the
     per-node check off, as before this stage.

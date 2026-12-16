@@ -826,3 +826,50 @@ fn a_cut_is_signalled_on_consistent_realize_and_the_queries() {
     assert!(members.iter().any(|m| m == x), "{members:?}");
     assert!(flags.string_check_incomplete > 0, "instances: {flags:?}");
 }
+
+/// #737 review R2: the class-expression queries carry the cut too. `A ⊑ ≥677 p.[a-z]{2}`:
+/// `sat-expr A` is "unsatisfiable" and `subclass-expr A D` "yes" at the default budget;
+/// at one work unit both miss it and report `string_check_incomplete > 0` with
+/// `completeness_guaranteed: false`. `instances-expr C` on `x : A ⊓ C` reports the cut
+/// in its lazy consistency check.
+#[test]
+fn a_cut_is_signalled_on_the_class_expression_queries() {
+    use horned_owl::model::Build;
+    let _l = lock();
+    let shape = format!("DataMinCardinality(677 :p {})", pat("[a-z]{2}"));
+    let tbox = parse(&format!("SubClassOf(:A {shape})"));
+    let typed = parse(&format!(
+        "SubClassOf(:A {shape})\nClassAssertion(:A :x)\nClassAssertion(:C :x)"
+    ));
+    let build: Build<RcStr> = Build::new();
+    let class = |iri: &str| horned_owl::model::ClassExpression::Class(build.class(iri));
+    let (a, c, d) = (
+        class("http://e/A"),
+        class("http://e/C"),
+        class("http://e/D"),
+    );
+
+    let sat = owl_dl_reasoner::class_expression_satisfiable(&tbox, &a).expect("sat-expr");
+    assert!(
+        !sat.holds() && sat.string_check_incomplete() == 0,
+        "{sat:?}"
+    );
+    let sub = owl_dl_reasoner::class_expression_entailed_subclass(&tbox, &a, &d).expect("subclass");
+    assert!(sub.holds() && sub.string_check_incomplete() == 0, "{sub:?}");
+
+    let _w = Var::set("RUSTDL_STRING_CHECK_WORK", "1");
+    let sat = owl_dl_reasoner::class_expression_satisfiable(&tbox, &a).expect("sat-expr");
+    assert!(sat.holds(), "a cut is never a clash: {sat:?}");
+    assert!(sat.string_check_incomplete() > 0, "sat-expr: {sat:?}");
+    assert!(!sat.completeness_guaranteed(), "sat-expr: {sat:?}");
+    let sub = owl_dl_reasoner::class_expression_entailed_subclass(&tbox, &a, &d).expect("subclass");
+    assert!(!sub.holds(), "a cut is never a clash: {sub:?}");
+    assert!(sub.string_check_incomplete() > 0, "subclass-expr: {sub:?}");
+    assert!(!sub.completeness_guaranteed(), "subclass-expr: {sub:?}");
+    let inst = owl_dl_reasoner::class_expression_instances(&typed, &c).expect("instances");
+    assert!(
+        inst.string_check_incomplete() > 0,
+        "instances-expr: {inst:?}"
+    );
+    assert!(!inst.completeness_guaranteed(), "instances-expr: {inst:?}");
+}

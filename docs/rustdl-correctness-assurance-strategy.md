@@ -128,6 +128,7 @@ Use a checker that is smaller and simpler than the producer. Minimize shared cod
 - Use applicable approved W3C fixtures and pin independent reasoners. Compare only common supported fragments, datatype maps, imports and operation semantics. Preserve original and normalized inputs. [OWL 2 conformance](https://www.w3.org/TR/owl2-conformance/).
 - On disagreement, minimize first; then consult semantics, a checked model/proof, or a reviewed derivation. Keep unresolved cases visible as unresolved, rather than training the harness to accept the current RustDL result.
 - Maintain a hold-out adversarial suite under a reviewer who did not implement the feature. Oracle bugs require their own regressions and versioned re-evaluation of dependent results.
+- The known defects of the two peers, Konclude and HermiT, are kept in one register: [`docs/assurance/oracle-defects.md`](assurance/oracle-defects.md). Each entry gives the shape, a minimal example, the semantic argument and the guard. Check it before reading a peer's answer as ground truth, and add to it when an adjudication shows a peer is wrong.
 
 ## 6 Generate semantic interactions systematically
 

@@ -4240,6 +4240,12 @@ pub(crate) fn mark_consistency_trusted_wedge() {
     CONSISTENCY_TRUSTED_WEDGE.with(|f| f.set(true));
 }
 
+/// #730: whether this thread's classify has marked its consistency as resting on a
+/// trusted wedge `Sat` ([`mark_consistency_trusted_wedge`]), without clearing it.
+pub(crate) fn consistency_trusted_wedge_marked() -> bool {
+    CONSISTENCY_TRUSTED_WEDGE.with(std::cell::Cell::get)
+}
+
 thread_local! {
     /// #558: the trusted consistency wedge's [`ConsistencyCache::weaker_kb_gaps`],
     /// recorded beside [`mark_consistency_trusted_wedge`].
@@ -4338,6 +4344,74 @@ fn wedge_model_skips_data_counting(internal: &InternalOntology) -> bool {
         let roles = DataCountRoles::of(internal, &dkey_ranges);
         pool_has_dkey_counting(&internal.concepts, &dkey_ranges, &roles)
     }
+}
+
+/// #730: the outcome of [`fast_path_data_count_verify`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FastPathDataVerify {
+    /// The check did not apply (or runs report-only): the fast path goes on as before.
+    NotRun,
+    /// A main-tableau model: consistency no longer rests on the wedge.
+    Consistent,
+    /// A main-tableau clash: the ontology is inconsistent.
+    Inconsistent,
+    /// No verdict within the budget: the wedge's answer stands, undetermined.
+    GaveUp,
+}
+
+/// #730: #344's check for classify's saturation fast path, which returns before
+/// classify's consistency probe (see [`classify_fast_path_data_verify_enabled`]).
+/// Runs only where the pre-check just trusted a wedge `Sat`
+/// ([`consistency_trusted_wedge_marked`]) and a wedge model may break a data-value
+/// count ([`wedge_model_skips_data_counting`]). One main-tableau decision, bounded by
+/// [`consistency_data_counting_verify_ms`] and `global_deadline`, as the #661 arm of
+/// the pre-check runs it: the wedge is skipped (it already said `Sat`), and a `Sat`
+/// that is not a model outside the #664 regime verifies nothing.
+pub(crate) fn fast_path_data_count_verify(
+    internal: &InternalOntology,
+    closure: &owl_dl_saturation::Subsumers,
+    global_deadline: Option<std::time::Instant>,
+) -> FastPathDataVerify {
+    let report = classify_fast_path_data_verify_report();
+    if !(classify_fast_path_data_verify_enabled() || report)
+        || !consistency_trusted_wedge_marked()
+        || !wedge_model_skips_data_counting(internal)
+    {
+        return FastPathDataVerify::NotRun;
+    }
+    let own = std::time::Instant::now()
+        + std::time::Duration::from_millis(consistency_data_counting_verify_ms());
+    let deadline = global_deadline.map_or(own, |d| d.min(own));
+    // `bounded_prep` reuses `closure`: both fast paths reach here only with a complete
+    // closure of this `internal` (see the #571 arm of the pre-check).
+    let route = MainConsistencyRoute {
+        abox_saturation_done: false,
+        wedge_stalled: true,
+        reflexive_checked_by_caller: false,
+        bounded_prep: Some(closure.clone()),
+    };
+    let verdict = {
+        let _full = consistency_full_effort_enabled().then(EarlyAbandonSuppression::new);
+        is_consistent_internal_with(internal.clone(), Some(deadline), route)
+    };
+    let outcome = match verdict {
+        Ok(Some(false)) => FastPathDataVerify::Inconsistent,
+        Ok(Some(true)) if LAST_MAIN_CONSISTENCY_SAT_IS_MODEL.with(std::cell::Cell::get) => {
+            FastPathDataVerify::Consistent
+        }
+        Ok(Some(true) | None) | Err(_) => FastPathDataVerify::GaveUp,
+    };
+    if report || std::env::var_os("RUSTDL_TRACE").is_some() {
+        eprintln!(
+            "classify fast path: data counting verified: consistent={} gave_up={}",
+            outcome != FastPathDataVerify::Inconsistent,
+            outcome == FastPathDataVerify::GaveUp
+        );
+    }
+    if report {
+        return FastPathDataVerify::NotRun;
+    }
+    outcome
 }
 
 /// Whether classify derives individual equalities for the classify wedge (#354,
@@ -7505,6 +7579,32 @@ pub fn consistency_wedge_blocks_reverified() -> u64 {
 #[must_use]
 pub fn consistency_data_counting_verify_enabled() -> bool {
     std::env::var_os("RUSTDL_CONSISTENCY_DATA_COUNTING_VERIFY").is_none_or(|v| v != "0")
+}
+
+/// #730: whether classify's saturation fast path runs #344's check. That path
+/// (`saturation_fast_path_admits`) returns before classify's consistency probe, so a
+/// wedge `Sat` its pre-check trusted on an `ABox` that counts data values decided
+/// "consistent" unchecked: `i : ≤1 p.{1, 2}`, `p(i, 1)`, `p(i, 2)` read `consistent: true`
+/// from `classify` and `realize` while `consistent` said inconsistent. Under the flag
+/// the fast path runs one main-tableau decision bounded by
+/// [`consistency_data_counting_verify_ms`], as `consistent` does: a clash makes the
+/// ontology inconsistent, a model verifies it, and a give-up keeps the wedge's answer
+/// with `consistency_undetermined`. Only where the pre-check trusted a wedge `Sat` and
+/// the ontology counts data values (the #344 condition).
+///
+/// **Default ON**; `=0` reverts; `=report` runs the check and prints its verdict on
+/// stderr without acting on it.
+#[must_use]
+pub fn classify_fast_path_data_verify_enabled() -> bool {
+    std::env::var_os("RUSTDL_CLASSIFY_FAST_PATH_DATA_VERIFY")
+        .is_none_or(|v| v != "0" && v != "report")
+}
+
+/// `RUSTDL_CLASSIFY_FAST_PATH_DATA_VERIFY=report` (see
+/// [`classify_fast_path_data_verify_enabled`]).
+#[must_use]
+pub fn classify_fast_path_data_verify_report() -> bool {
+    std::env::var_os("RUSTDL_CLASSIFY_FAST_PATH_DATA_VERIFY").is_some_and(|v| v == "report")
 }
 
 /// Budget in ms for the #344 verification run. **Default 1000.** The counting

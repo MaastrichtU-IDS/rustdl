@@ -957,6 +957,13 @@ fn expected() -> Vec<FlagRow> {
             owl_dl_reasoner::consistency_data_counting_verify_enabled,
             true,
         ),
+        // #730: classify's saturation fast path runs #344's check on a trusted wedge
+        // `Sat` when the ontology counts data values.
+        (
+            "RUSTDL_CLASSIFY_FAST_PATH_DATA_VERIFY",
+            owl_dl_reasoner::classify_fast_path_data_verify_enabled,
+            true,
+        ),
     ]
 }
 

@@ -366,10 +366,15 @@ Not defects, but often mistaken for one: see *Limits that are not defects* at th
 - **Right answers, briefly.** With two distinct asserted values both in `D`, `≤1 p.D` and `=1 p.D`
   are violated. With both values outside `D`, `≤1 p.D` holds, and `=1 p.D` is satisfiable with a
   third value. `¬≥2 p.D` is `≤1 p.D`.
-- **Guard.** In #741, assurance rewrote every inline intersection in the tier-H fixtures as a named
-  `DatatypeDefinition`, which is an exact OWL 2 rewrite, and re-asked HermiT: 51 rows, 0 differ
-  (`~/rustdl/sweeps/assurance/722/pr4/hrecheck/recheck.out`). Whether #741 also lands a permanent
-  rewrite in `oracle.py` is *unverified* here; see #741.
+- **Guard** (#741, head 4be77e55):
+  - `scripts/gen/oracle.py`'s `name_intersections` names every `DataIntersectionOf` as a fresh
+    datatype with its `DatatypeDefinition` (innermost first) before HermiT sees a single-oracle
+    case. That rewrite is exact in OWL 2.
+  - A single-oracle cache record without `intersections_named` counts as stale and is re-run.
+  - `scripts/gen/run.py`'s self-test pins the rewrite, including that a file without an
+    intersection stays byte-identical.
+  - The tier-H fixtures were re-adjudicated the same way: 51 rows, 0 differ
+    (`~/rustdl/sweeps/assurance/722/pr4/hrecheck/recheck.out`).
 - **Found.** #741 (#722 PR4), 2026-12-16, on the controls for the #742 canaries
   (`~/rustdl/sweeps/assurance/722/pr4/i742/`). Status: reported upstream (km).
 

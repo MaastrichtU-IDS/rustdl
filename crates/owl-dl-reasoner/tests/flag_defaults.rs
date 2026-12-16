@@ -536,6 +536,11 @@ fn expected() -> Vec<FlagRow> {
             true,
         ),
         (
+            "RUSTDL_DKEY_INT_DECIMAL_COPY",
+            owl_dl_tableau::dkey_int_decimal_copy_enabled,
+            true,
+        ),
+        (
             "RUSTDL_FORALL_FIRST",
             owl_dl_tableau::forall_first_enabled,
             true,

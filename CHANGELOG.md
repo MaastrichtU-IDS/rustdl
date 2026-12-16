@@ -145,7 +145,8 @@ All notable changes to rustdl are documented here. Format is based on
   numbers is also an integer demand; `4.5` is never counted in an integer range. The same
   holds for a `∀` filter of the other bucket (`∀p.decimal[0,1]` with the integer 5). The
   `DataIntersectionOf` spelling, which the lowering above newly sends down this path, is
-  decided too.
+  decided too. Kill switch `RUSTDL_DKEY_INT_DECIMAL_COPY=0` (default on) restores the
+  per-bucket count, a miss again.
 
 - **`property-hierarchy` decides the ontology's consistency (#732).**
   - It checked consistency with the cheap query guard alone (`ABox` saturation, the EL

@@ -4662,6 +4662,12 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
                 }
             }
         }
+        // The kill switch is read only when there is something to copy.
+        let copying = !lifted.is_empty() || !lowered.is_empty();
+        if copying && !dkey_int_decimal_copy_enabled() {
+            lifted.clear();
+            lowered.clear();
+        }
         #[cfg(feature = "counters")]
         if self.counters.int_dec_suppress.get() {
             lifted.clear();
@@ -5434,6 +5440,16 @@ pub fn data_unqualified_limit_report() -> bool {
 #[must_use]
 pub fn disjoint_value_cross_bucket_enabled() -> bool {
     std::env::var_os("RUSTDL_DISJOINT_VALUE_CROSS_BUCKET").is_none_or(|v| v != "0")
+}
+
+/// Whether a data count copies demands between the integer and decimal buckets (#742,
+/// `RUSTDL_DKEY_INT_DECIMAL_COPY`, **default ON**, `=0` reverts): an integer demand also
+/// counts, over its decimal hull, in a decimal limit, and a decimal demand allowing only
+/// whole numbers also counts in an integer limit. Off, each value counts only in its own
+/// bucket, as before: `≤1 p.decimal[3,5]` with `4` and `4.5` is a miss again (not an FP).
+#[must_use]
+pub fn dkey_int_decimal_copy_enabled() -> bool {
+    std::env::var_os("RUSTDL_DKEY_INT_DECIMAL_COPY").is_none_or(|v| v != "0")
 }
 
 /// Whether the search tries a `∀R` disjunct first at a node with few

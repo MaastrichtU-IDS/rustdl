@@ -5,8 +5,9 @@ Use it before you read a peer's answer as ground truth, and add to it when an ad
 shows a peer is wrong.
 
 **The rules it supports** (the reasons are in `CLAUDE.md` and `docs/claude-md-history.md`):
-- A peer's silence is not a non-entailment. Konclude under-reports (K9), and HermiT does too on some
-  data shapes (H1, H2). Prove a FP or a MISS with a discriminating control: a nearby case where
+- A peer's silence is not a non-entailment, and a peer's positive answer is not proof. Konclude
+  under-reports (K9). HermiT under-reports on some data shapes (H2), and on others inverts the
+  verdict in both directions (H1). Prove a FP or a MISS with a discriminating control: a nearby case where
   the same peer does report the relation.
 - Where Konclude and HermiT disagree, exclude the item, or go to the semantics. A majority is not
   an oracle.
@@ -90,19 +91,26 @@ Not defects, but often mistaken for one: see *Limits that are not defects* at th
 
 - **Shape.** `r(a,a)` or `r(a,b)` asserted against `Asymmetric`, `Irreflexive` or
   `DisjointObjectProperties`, in some cases through the role hierarchy. 16 of the 21
-  Konclude-consistent / HermiT-inconsistent control cases have this shape; one more is
-  `EquivalentClasses(C ObjectComplementOf(C))`. All 21 declare a named individual.
-- **Example** (*illustrative*; the 16 cases are not stored as fixtures):
+  Konclude-consistent / HermiT-inconsistent control cases have this shape, plus one
+  `EquivalentClasses(C ObjectComplementOf(C))`. The ledger's split is ambiguous: 5 + 16 + 1 is 22,
+  and its total is 21. All 21 declare a named individual.
+- **Example** (*illustrative, not run*; the 16 cases are not stored as fixtures). A later run's
+  45 peer disagreements share this pattern. Its six hand-shrunk cores all use the
+  characteristic's `r⁻` form (`docs/assurance/query-surface-ledger.md`, *Peer disagreements (45,
+  not scored)*), so the example uses that form too:
   ```
   Prefix(:=<http://e/>)
   Ontology(<http://e/k2>
-  Declaration(ObjectProperty(:r)) Declaration(NamedIndividual(:a))
-  IrreflexiveObjectProperty(:r)
-  ObjectPropertyAssertion(:r :a :a)
+  Declaration(ObjectProperty(:r)) Declaration(NamedIndividual(:a)) Declaration(NamedIndividual(:b))
+  AsymmetricObjectProperty(ObjectInverseOf(:r))
+  ObjectPropertyAssertion(:r :a :b)
+  ObjectPropertyAssertion(:r :b :a)
   )
   ```
-- **Wrong vs right.** Konclude: consistent. Right: inconsistent, since `r(a,a)` violates
-  `Irreflexive(r)` directly. HermiT, JFact and rustdl say inconsistent on the recorded cases.
+- **Wrong vs right.** On the recorded cases, Konclude: consistent. Right: inconsistent. In the
+  example, `r(a,b)` and `r(b,a)` give `r⁻(b,a)` and `r⁻(a,b)`, which `Asymmetric(r⁻)` forbids.
+  HermiT and rustdl say inconsistent on the recorded cases. JFact was checked on the K1 fixture
+  only.
 - **Guard.** As K1: such cases are peer disagreements and are never scored.
 - **Found.** #363 step 3. Source: `docs/assurance/query-surface-ledger.md`, *Peer disagreements*;
   the 21-case breakdown is also in the K1 fixture's header.
@@ -259,10 +267,11 @@ Not defects, but often mistaken for one: see *Limits that are not defects* at th
   - `ore_ont_10407`, `ore_ont_9540` and `ore_ont_15682` (`docs/claude-md-history.md`, search "three
     instances now").
   - An `xsd:date` probe on which Konclude reports `A ⊑ owl:Thing` where HermiT's discriminating
-    pair shows the entailment (`docs/claude-md-history.md`, search "eighth recorded under-report").
+    pair shows the entailment (`docs/claude-md-history.md:1664-1665`, "an eighth recorded under-report").
   - K4 and K6 above.
-- **Example** (`ore_ont_15682`, re-adjudicated in the rel070 sweep on 2026-12-16; IRIs shortened
-  to the `wine#` local names):
+- **Example** (`ore_ont_15682`, re-adjudicated in the rel070 sweep on 2026-12-16). The axioms are
+  verbatim from the file (its lines 324 and 884) except that IRIs are shortened to the `wine#`
+  local names:
   - Three datatypes have identical definitions:
     ```
     DatatypeDefinition(:HighPriceForWine DataIntersectionOf(DatatypeRestriction(xsd:double xsd:maxInclusive "10000.0"^^xsd:double) DatatypeRestriction(xsd:double xsd:minInclusive "0.0"^^xsd:double)))
@@ -345,12 +354,19 @@ Not defects, but often mistaken for one: see *Limits that are not defects* at th
   - `¬≥2` is wrong on all three `neg-*` controls (`neg-inter-aaa`, `neg-inter-bbb`,
     `neg-empty-ab`), and `=1` on `exact-inter-aaa` and `exact-inter-bbb`. On `exact-empty-ab`
     (`=1` over the empty intersection) HermiT's "inconsistent" is right.
-  - In all, 19 controls use an inline intersection (`i742/hermit-ctl.out`, `-ctl3.out`,
-    `-ctl4.out`):
-    - 13 get the wrong verdict, including two more numeric ones, `c-dec-dec-self` and
-      `c-int-int-inter`;
-    - 6 get it right: `s-empty-max0`, `exact-empty-ab`, and four `dateTime` controls, counting
-      `dtz-min2` by the §4.7 reading under *Limits that are not defects*.
+  - In all, 19 controls in `ctl`, `ctl3` and `ctl4` use an inline intersection
+    (`i742/hermit-ctl.out`, `-ctl3.out`, `-ctl4.out`):
+    - 15 are within this entry's `≤` / `=` / `¬≥` shapes, and 13 of those get the wrong verdict.
+      That includes two more numeric ones, `c-dec-dec-self` and `c-int-int-inter`. The 2 right
+      are `s-empty-max0` and `exact-empty-ab`.
+    - The 4 `dtz-*` controls are other shapes (`≥2` and complements over `dateTime`). HermiT is
+      right on all four, counting `dtz-min2` by the §4.7 reading under *Limits that are not
+      defects*.
+  - `i742/hermit.out` (the #742 canaries themselves) has 36 more inline-intersection cases:
+    - 14 are `≤1` (`*_inter`). 7 are wrong: `int4-dec4.5`, `int3-int5`, `dec4.0-int5`,
+      `dec3-dec5.00`, `dec3.5-dec4.5`, `hv-dec` and `hv-int`. 7 are right.
+    - 22 are `≥n` or a complement, and 21 of those are right. The one wrong, `d-dateTime-min2`,
+      is H6's shape (`≥2` over a timezone-less `[t, t]`) spelled as an inline intersection.
 
     The `exact-*` controls have no stored expectation (`null`); their verdicts here follow the
     semantics below.
@@ -380,7 +396,7 @@ Not defects, but often mistaken for one: see *Limits that are not defects* at th
 
 ### H2. `≤n` / `=n` over a `DataUnionOf` of enumerations: under-report
 
-- **Example** (*illustrative*, the shape the record names):
+- **Example** (*illustrative*, the shape the record names; this ABox spelling was not run):
   ```
   Prefix(:=<http://e/>)
   Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
@@ -424,11 +440,12 @@ Not defects, but often mistaken for one: see *Limits that are not defects* at th
 
 ### H4. The derived string types: incomplete
 
-- **Shape.** The #741 PR description states that HermiT is incomplete on the six derived string
-  types (`xsd:normalizedString`, `xsd:token` and the rest), so its generator does not draw them.
-- *Unverified*: no case file or measured count is recorded here. See #733.
+- **Shape.** HermiT misses `xsd:NMTOKEN ⊑ xsd:token`, "and others", among the derived string
+  types (`scripts/gen/README.md:214` on #741's branch, citing #733).
+- *Unverified*: which other derived-type entailments it misses; no case file or count is recorded
+  here.
 - **Guard.** The `data_string` profile does not draw the derived types.
-- **Found.** #733 / #741.
+- **Found.** #733; recorded in #741's `scripts/gen/README.md`.
 
 ### H5. The CLI exits 0 on parse failures and exceptions
 
@@ -470,9 +487,10 @@ A defect **candidate**, not confirmed: the argument below rests on one inference
   - The control `dt-facet-notz-min1` (`≥1`) is consistent for HermiT, as it should be.
 - **Caveat.** That timezone-less values are ordered among themselves by plain comparison, so that
   `[t, t]` contains only `t`, is an inference from §4.7, not a sentence in it.
-- **Guard.** None yet. rustdl answers this case itself: `parse_datetime`
-  (`crates/owl-dl-core/src/data_axioms.rs`) reads timezone-less `dateTime` literals as component
-  tuples.
+- **Guard.** None yet. rustdl's answer on this control was not run for this register.
+  `parse_datetime` (`crates/owl-dl-core/src/data_axioms.rs`) reads timezone-less `dateTime`
+  literals as component tuples, so rustdl should decide the case. That is from reading the code,
+  *unverified* by a run.
 - **Found.** #741, 2026-12-16 (`i742/hermit-ctl2.out`); the §4.7 reading is the manager's.
   Status: candidate. Whether km's upstream report covers it is not recorded.
 
@@ -492,11 +510,15 @@ A defect **candidate**, not confirmed: the argument below rests on one inference
     timezone, and the axiom goes to `dropped` (signalled).
   - Source: the manager's §4.7 reading for #741; the controls in `hermit-ctl2.out`.
 
-- **HermiT rejects `xsd:date`** (`UnsupportedDatatypeException`). `xsd:date` is not in the OWL 2
-  datatype map, so HermiT is entitled to refuse it; its `dateTime` handling is fine on the same
-  probes. Konclude accepts `xsd:date`. A `date` vs `dateTime` question has no oracle.
-  - Source: `docs/known-limitations/dkey-numeric-buckets-are-not-disjoint.md`;
-    `docs/known-limitations/cross-family-data-counts.md`.
+- **HermiT throws `UnsupportedDatatypeException` on some `xsd:date` shapes.** `xsd:date` is not in
+  the OWL 2 datatype map, so a refusal is not a wrong answer. Which shapes:
+  - It throws on the cross-datatype `date` × `dateTime` range/value probes, and on the `date` ×
+    `date` one (`docs/known-limitations/dkey-numeric-buckets-are-not-disjoint.md`, the
+    `date` / `dateTime` table).
+  - It does reason about `xsd:date` in the enumeration probe K9 cites. That pair is
+    discriminating (`docs/claude-md-history.md:1664-1669`).
+  - Konclude accepts `xsd:date`. A `date` vs `dateTime` value question has no oracle
+    (`docs/known-limitations/cross-family-data-counts.md`).
 - **HermiT refuses out-of-profile input**, e.g. a restriction on a non-simple role, which OWL 2 DL
   forbids. Soundness-net tier P therefore has no oracle.
   - Source: `tests/soundness-net/MANIFEST.md`, *Tier P*.

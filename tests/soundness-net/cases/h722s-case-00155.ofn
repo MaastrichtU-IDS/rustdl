@@ -1,0 +1,25 @@
+# gen 2d229542a3a2 seed 20261216 case 155 profile data_string
+# data-stratum: full
+# motif: s_empty_inter/2all/ent
+# data: all card domain facet func inter
+Prefix(:=<http://gen.rustdl/o#>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Prefix(rdf:=<http://www.w3.org/1999/02/22-rdf-syntax-ns#>)
+Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
+Ontology(<http://gen.rustdl/o>
+Declaration(Class(:C0))
+Declaration(Class(:C1))
+Declaration(Class(:C2))
+Declaration(Class(:C3))
+Declaration(Class(:C4))
+Declaration(Class(:P))
+Declaration(Class(:Q))
+Declaration(DataProperty(:d0))
+Declaration(DataProperty(:m))
+SubClassOf(:P ObjectIntersectionOf(DataAllValuesFrom(:m DataIntersectionOf(DatatypeRestriction(xsd:string xsd:minLength "3"^^xsd:integer) DatatypeRestriction(xsd:string xsd:maxLength "2"^^xsd:integer))) DataSomeValuesFrom(:m xsd:string)))
+DisjointClasses(:C2 :C4)
+DataPropertyDomain(:d0 :C4)
+SubClassOf(:C1 DataMinCardinality(3 :d0))
+SubClassOf(:C0 DataHasValue(:d0 "aa"^^xsd:string))
+FunctionalDataProperty(:d0)
+)

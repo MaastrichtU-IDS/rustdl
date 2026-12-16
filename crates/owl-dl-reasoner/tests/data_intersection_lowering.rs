@@ -269,3 +269,86 @@ fn a_complement_of_an_intersection_is_exact() {
         ),
     );
 }
+
+/// Unsat, or the shape is dropped and says so: never a silent satisfiable.
+fn assert_unsat_or_dropped(id: &str, body: &str) {
+    let r = answers(body);
+    let decided = !r.sat && r.unsat_top_down && r.unsat_n2;
+    let signalled = !r.dropped.contains("by_kind: {}");
+    assert!(
+        decided || (r.sat && signalled),
+        "{id}: neither decided nor signalled: {r:?}\n{body}"
+    );
+}
+
+fn restr(dt: &str, facet: &str, v: &str) -> String {
+    format!(r#"DatatypeRestriction({dt} xsd:{facet} "{v}"^^{dt})"#)
+}
+
+/// #741 review (Fable): the edges of the value spaces an intersection meets.
+/// - `integer[≥2.5] ∩ decimal[≤3]` is `{3}`: one value, never empty. The mixed integer
+///   facet drops today, so `≥2` must be unsat or signalled.
+/// - `nonNegativeInteger ∩ nonPositiveInteger` is `{0}`: `≥1` sat, `≥2` unsat.
+/// - `float[≥0.0] ∩ float[≤-0.0]` is the zero point, which holds two floats (`+0`, `-0`,
+///   #590; equal under the facets): `≥2` sat, `≥3` unsat.
+#[test]
+fn an_intersection_at_a_value_space_edge_counts_right() {
+    let n = |k: u32, x: &str| format!("SubClassOf(:A DataMinCardinality({k} :p {x}))");
+    let intdec = inter(
+        r#"DatatypeRestriction(xsd:integer xsd:minInclusive "2.5"^^xsd:decimal)"#,
+        &restr("xsd:decimal", "maxInclusive", "3"),
+    );
+    assert_sat("intdec-1", &n(1, &intdec));
+    assert_unsat_or_dropped("intdec-2", &n(2, &intdec));
+    let nn = inter("xsd:nonNegativeInteger", "xsd:nonPositiveInteger");
+    assert_sat("nnnp-1", &n(1, &nn));
+    assert_unsat("nnnp-2", &n(2, &nn));
+    assert_converts("nnnp-2", &n(2, &nn));
+    let zero = inter(
+        &restr("xsd:float", "minInclusive", "0.0"),
+        &restr("xsd:float", "maxInclusive", "-0.0"),
+    );
+    assert_sat("fzero-2", &n(2, &zero));
+    assert_unsat("fzero-3", &n(3, &zero));
+    assert_converts("fzero-3", &n(3, &zero));
+}
+
+/// A point intersection `T[≥v] ∩ T[≤v]` in each dense value space (float, double,
+/// decimal, dateTime) under a cardinality (`≥1` sat, `≥2` unsat) and under a complement
+/// (`∀p.¬X` with the value `v`: unsat; with another value: sat).
+///
+/// dateTime's `≥2` is not asserted: HermiT holds one instant written with different
+/// timezone offsets to be distinct values, so `≥2` over a dateTime point is satisfiable for
+/// it, and rustdl counts the point as one value. Which reading OWL 2 means is open (#741
+/// review record, `i742/hermit-ctl2.out`), so this test pins neither.
+#[test]
+fn a_dense_point_intersection_under_a_count_and_a_complement() {
+    let spaces = [
+        ("float", "xsd:float", "1.5", "2.5"),
+        ("double", "xsd:double", "1.5", "2.5"),
+        ("decimal", "xsd:decimal", "1.5", "2.5"),
+        (
+            "dateTime",
+            "xsd:dateTime",
+            "2020-01-01T00:00:00",
+            "2021-01-01T00:00:00",
+        ),
+    ];
+    for (k, dt, v, other) in spaces {
+        let x = inter(&restr(dt, "minInclusive", v), &restr(dt, "maxInclusive", v));
+        let n = |c: u32| format!("SubClassOf(:A DataMinCardinality({c} :p {x}))");
+        assert_sat(&format!("{k}/min1"), &n(1));
+        assert_converts(&format!("{k}/min2"), &n(2));
+        if k != "dateTime" {
+            assert_unsat(&format!("{k}/min2"), &n(2));
+        }
+        let cmp = |w: &str| {
+            format!(
+                r#"SubClassOf(:A ObjectIntersectionOf(DataAllValuesFrom(:p DataComplementOf({x})) DataHasValue(:p "{w}"^^{dt})))"#
+            )
+        };
+        assert_unsat(&format!("{k}/compl-in"), &cmp(v));
+        assert_converts(&format!("{k}/compl-in"), &cmp(v));
+        assert_sat(&format!("{k}/compl-out"), &cmp(other));
+    }
+}

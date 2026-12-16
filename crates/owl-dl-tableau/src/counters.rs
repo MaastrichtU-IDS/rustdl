@@ -79,6 +79,15 @@ pub(crate) struct RuleCounters {
     pub(crate) str_node_checks: Cell<u64>,
     pub(crate) str_node_clash: Cell<u64>,
     pub(crate) str_lang_card_unsat: Cell<u64>,
+    /// #742: concrete-domain checks that copied an integer demand to the decimal bucket or
+    /// a whole decimal demand to the integer bucket, and those whose clash the copies made
+    /// (re-run without them: no clash). The re-run doubles the other counters of that check.
+    pub(crate) cd_int_dec_copies: Cell<u64>,
+    pub(crate) cd_int_dec_decisive: Cell<u64>,
+    /// Set by a check that pushed a copy; read and cleared by `concrete_domain_clash`.
+    pub(crate) int_dec_pushed: Cell<bool>,
+    /// Set while re-running a check without the copies.
+    pub(crate) int_dec_suppress: Cell<bool>,
     /// #490 lever B2: `nominal_max_overfull` calls; `≤` labels skipped because
     /// `v` is not a candidate; over-full answers found before the full count.
     pub(crate) nmo_calls: Cell<u64>,
@@ -203,6 +212,8 @@ impl RuleCounters {
             ("str_node_checks", self.str_node_checks.get()),
             ("str_node_clash", self.str_node_clash.get()),
             ("str_lang_card_unsat", self.str_lang_card_unsat.get()),
+            ("cd_int_dec_copies", self.cd_int_dec_copies.get()),
+            ("cd_int_dec_decisive", self.cd_int_dec_decisive.get()),
             ("nmo_calls", self.nmo_calls.get()),
             ("nmo_label_skipped_v", self.nmo_label_skipped_v.get()),
             ("nmo_early_exit", self.nmo_early_exit.get()),

@@ -214,6 +214,14 @@ classes over `{a, b, c}`, `* + ? {m} {m,n}`, `|` and groups (`STR_ATOMS`, `STR_Q
 values are ASCII. The derived types are not drawn (HermiT misses NMTOKEN ⊑ token and others,
 #733).
 
+**HermiT is never shown a `DataIntersectionOf`.** HermiT 1.4.5 inverts `≤n` / `=n` (and `¬≥n`)
+over an intersection: `≤1 p.(a+ ∩ b+)`, an empty range, with the values `"a"` and `"b"` reads
+inconsistent. It reads a `DatatypeDefinition` of the same range right. So for a single-oracle
+profile `oracle.py` hands HermiT a copy with every intersection named
+(`name_intersections`, exact in OWL 2; a record carries `intersections_named`, and a
+single-oracle record without it is stale). The `run.py` self-test pins the rewrite. Found in
+the #741 review; the controls are in `~/rustdl/sweeps/assurance/722/pr4/i742/hermit-ctl*.out`.
+
 **The profile** (`gen.py`, `StringCase`, its own RNG stream): every data property is a string
 property. Keys are points, enumerations, `xsd:string`, patterns, length facets, a pattern
 with a length facet, and (stratum `full`) intersections, unions and complements of them,

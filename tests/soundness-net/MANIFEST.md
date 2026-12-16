@@ -33,7 +33,7 @@ Konclude and HermiT ran once, when the fixtures were exported (`scripts/soundnes
 | G | 450 | `scripts/gen` rounds 363c/d/n/u/z, 90 each (`select_sources.py`: every finding, then a round-robin over motif shape × polarity) | Konclude ∩ HermiT, both agreeing |
 | C | 53 | the #708 canaries (37 that agree), the #705 canaries (`valid1`–`5`), and the 11 law fixtures | Konclude ∩ HermiT, both agreeing |
 | A | 52 | the 48 gen cases where the peers disagree (363n; the adjudication is in `scripts/gen/README.md`), and the 4 #708 canaries below | HermiT, adopted after a hand proof |
-| H | 36 | `scripts/gen` round 722s (profile `data_string`, #722 PR4), selected as for G | **HermiT alone** (`oracle_policy: hermit-only` on each row): Konclude has no `xsd:pattern` support. See *Tier H* below |
+| H | 101 | `scripts/gen` round 722s (profile `data_string`, #722 PR4): every `s_empty_inter` case, then a round-robin over motif shape × `ent`/`ctl` (see *Tier H*) | **HermiT alone** (`oracle_policy: hermit-only` on each row): Konclude has no `xsd:pattern` support. See *Tier H* below |
 | R | 5 | pizza, ro, sio, family, wine (`real.tsv`) | per item: Konclude ∩ HermiT. An item they disagree on is `excluded`, so it is not scored |
 | P | 8 | #692's fixture and the 7 #705 canaries that are outside OWL 2 DL | none: rustdl must finish, and report the input as out of profile (each row's `expect`) |
 
@@ -73,8 +73,29 @@ alone**, and each row says so (`oracle_policy: hermit-only`, and in `provenance`
   (brics) is the XSD 1.1 language: literals and positive classes over `{a, b, c}`,
   `* + ? {m} {m,n}`, `|`, groups, and ASCII values. It never draws `.`, escapes, negated
   classes, the derived types or brics' operator characters (`scripts/gen/README.md`,
-  *String-facet fuzz*). An FP or a certified miss on a tier-H row is adjudicated by hand
-  against XSD 1.1 before it is trusted.
+  *String-facet fuzz*). An FP on a tier-H row is adjudicated by hand against XSD 1.1 before it
+  is trusted.
+- **Selection.** From 300 cases (seed 20261216; 0 findings), in two batches, both with
+  `select_sources.py`:
+  - 36 by the G rule. The records carry no `polarity`, so that round-robin grouped by motif
+    shape alone and did not balance entailed cases against their controls (#741 review).
+  - 65 more, from `"polarity_from_motif": true` (the motif's `ent`/`ctl`) and
+    `"include_shapes": ["s_empty_inter"]`. That takes all 43 `s_empty_inter` cases, so every
+    count fold (`≥n`, `=n`, `≤n` over an empty intersection) and ∀/Range has an entailed fixture
+    and a control, and two of each `ent`/`ctl` group of the other shapes (the length window
+    included). The first 36 were kept, as they pin the U and P4 signals.
+- **HermiT misreads `≤n` / `=n` over a `DataIntersectionOf`** (1.4.5, found in the #741
+  review): it inverts the count. `≤1 p.(decimal[3,5] ∩ xsd:decimal)` with `1.5` and `9.5`
+  reads inconsistent, and `≤1 p.(a+ ∩ b+)` (empty) with `"a"` and `"b"` reads inconsistent.
+  The facet spelling, a `DatatypeDefinition` of the intersection, `≥n` and `∀` over a
+  complement are read right. Every tier-H row whose fixture has an intersection (51, 16 with
+  types) was re-adjudicated with each intersection rewritten as a `DatatypeDefinition`
+  (exact in OWL 2), and none changed (the rewrite flips HermiT on four known-wrong controls).
+  **Before adding tier-H rows, rewrite intersections the same way, or re-check them.**
+  Records: `~/rustdl/sweeps/assurance/722/pr4/hrecheck/`, `i742/hermit-ctl*.out`.
+- **Scoring.** `check.py` judges the rows like any other, so an FP or an unsignalled miss FAILs.
+  But one oracle cannot certify completeness: a hermit-only fixture is never frozen into
+  `certified.txt`, and `check.py` refuses a `certified.txt` that names one.
 - The rows were added with `export.py --append`, which leaves every other row byte-identical.
 
 ## Hand proofs (the four #708 canaries in tier A)

@@ -1,0 +1,25 @@
+# gen 2d229542a3a2 seed 20261216 case 217 profile data_string
+# data-stratum: full
+# motif: s_empty_inter/2exact/ctl
+# data: all card compl domain facet inter oneof pos_assert
+Prefix(:=<http://gen.rustdl/o#>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Prefix(rdf:=<http://www.w3.org/1999/02/22-rdf-syntax-ns#>)
+Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
+Ontology(<http://gen.rustdl/o>
+Declaration(Class(:C0))
+Declaration(Class(:C1))
+Declaration(Class(:C2))
+Declaration(Class(:C3))
+Declaration(Class(:C4))
+Declaration(Class(:P))
+Declaration(Class(:Q))
+Declaration(DataProperty(:d0))
+Declaration(DataProperty(:m))
+Declaration(NamedIndividual(:a0))
+SubClassOf(:P DataExactCardinality(1 :m DataIntersectionOf(DatatypeRestriction(xsd:string xsd:minLength "2"^^xsd:integer) DatatypeRestriction(xsd:string xsd:maxLength "2"^^xsd:integer))))
+DataPropertyDomain(:d0 :C0)
+SubClassOf(ObjectUnionOf(:C2 DataAllValuesFrom(:d0 DataComplementOf(DataComplementOf(DataOneOf("a"^^xsd:string "aa"^^xsd:string "abc"^^xsd:string))))) :C0)
+SubClassOf(:C1 ObjectUnionOf(:C3 DataMaxCardinality(0 :d0)))
+DataPropertyAssertion(:d0 :a0 "aa"^^xsd:string)
+)

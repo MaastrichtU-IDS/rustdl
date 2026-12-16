@@ -94,8 +94,11 @@ The ledger of every condition behind `completeness_guaranteed` is
 | `RUSTDL_STRING_CHECK_WORK` | 2,000,000 | work units for one per-node check product |
 | `RUSTDL_STRING_FACET_WEAKENING` | on | `=0`: no weakening; every unconvertible string facet drops |
 
-The defaults are pinned in `crates/owl-dl-reasoner/tests/flag_defaults.rs`. On the 1,920-file
-ORE pool and the curated corpus, no budget above is reached (#722 PR4 census).
+The defaults are pinned in `crates/owl-dl-reasoner/tests/flag_defaults.rs`. On the 79 ORE files
+with a string facet, derived type or string enumeration, neither string budget was reached in
+#737's run. 77 answered; 1123 and 934 hit the 240 s process timeout on both arms and are not
+counted. That run predates the intersection lowering of #741, and the curated corpus was not
+measured.
 
 ## How this is checked
 
@@ -108,4 +111,6 @@ ORE pool and the curated corpus, no budget above is reached (#722 PR4 census).
 - The soundness net (`tests/soundness-net`, tier **H**): generated string-facet ontologies
   scored against **HermiT alone**. Konclude does not support `xsd:pattern`, so these
   fixtures have one oracle; their patterns stay in the ASCII subset where HermiT's reading
-  and XSD 1.1 agree (`scripts/gen/gen.py`, `StringCase`).
+  and XSD 1.1 agree (`scripts/gen/gen.py`, `StringCase`), and HermiT is only shown
+  intersections as named datatypes, since it misreads `≤n` over a `DataIntersectionOf`
+  (`scripts/gen/README.md`). A single oracle never certifies a fixture complete.

@@ -1,6 +1,6 @@
 //! #722 PR4: the regex front end on arbitrary input. Whatever the pattern text, compiling
 //! it either gives a language or an error (`Regex` invalid/refused, or `Capped`), never a
-//! panic, a stack overflow or an unbounded run, and gives the same answer twice.
+//! panic or a stack overflow, and gives the same answer twice.
 //!
 //! `limits.rs` pins named adversarial cases; this samples the space around them: random
 //! text over the regex metacharacters, escapes, digits, a non-ASCII and a supplementary
@@ -8,20 +8,9 @@
 //! `MAX_DEPTH`, wide counted repeats for `MAX_UNROLLED` and the subset bound, and long
 //! alternations).
 
-use std::time::{Duration, Instant};
-
 use owl_dl_strings::regex::parse;
 use owl_dl_strings::{Budget, Error, Lang};
 use proptest::prelude::*;
-
-/// Release builds must finish in well under a second; debug builds get a generous margin.
-fn limit() -> Duration {
-    if cfg!(debug_assertions) {
-        Duration::from_secs(30)
-    } else {
-        Duration::from_secs(1)
-    }
-}
 
 /// Characters the text is drawn from: every regex metacharacter, escape letters, digits
 /// (for counts), plain letters, `é` and a supplementary character.
@@ -68,10 +57,10 @@ fn compile(p: &str) -> Result<Lang, Error> {
 }
 
 fn check(p: &str) -> Result<(), TestCaseError> {
-    let t = Instant::now();
+    // No time assert (#741 review): wall time on a shared host or CI runner is noise.
+    // Termination comes from `Budget`'s bounds, which `limits.rs` pins by name; a
+    // pattern that ran away would hang this test and fail the job's timeout.
     let first = compile(p);
-    let took = t.elapsed();
-    prop_assert!(took < limit(), "{:?} took {:?}", truncate(p), took);
     // An invalid or refused pattern is a `Regex` error, and only then.
     if let Err(e) = parse(p) {
         prop_assert_eq!(&first, &Err(Error::Regex(e)), "{:?}", truncate(p));
@@ -122,7 +111,7 @@ proptest! {
     }
 
     #[test]
-    fn wide_repeats_are_decided_or_capped_in_time(p in wide_repeats()) {
+    fn wide_repeats_are_decided_or_capped(p in wide_repeats()) {
         check(&p)?;
     }
 }

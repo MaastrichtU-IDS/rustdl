@@ -32,6 +32,14 @@ Outcomes, per (fixture, surface, item):
     tier P              no oracle (input outside OWL 2 DL): each surface must finish and report
                         the row's `expect` fields; a field that differs is an unsignalled MISS.
 
+Tier H (`oracle_policy: hermit-only`, #722 PR4) stores one oracle: HermiT alone, because
+Konclude has no `xsd:pattern` support. Its rows are judged like any other (the stored answer is
+HermiT's, mirrored into both slots), so an FP or an unsignalled miss still FAILs. But one oracle
+cannot certify completeness: a hermit-only fixture is never frozen into certified.txt, and a
+certified.txt that names one is refused. An FP on tier H is a claim against HermiT alone; settle
+it from the semantics before treating it as a reasoner bug. Any other `oracle_policy` value is
+refused, so a new policy has to be taught here first.
+
 `prophier` is `property-hierarchy --json`, run wherever a fixture lists `consistent` (#732). No
 oracle stores property subsumptions, so it is scored on the KB item alone, against the same stored
 consistency verdict.
@@ -449,6 +457,22 @@ def judge(results, known, mode, selected):
     return fails, warns, counts
 
 
+ORACLE_POLICIES = (None, "hermit-only")
+
+
+def certifiable(case):
+    """Whether a fixture's oracle can freeze a completeness certificate: two oracles agreed.
+    A single-oracle fixture (tier H) never can."""
+    return case.get("oracle_policy") is None
+
+
+def frozen_certified(results, cases):
+    """The fixtures to freeze into certified.txt: certified complete on this run, and
+    certifiable."""
+    by_id = {c["id"]: c for c in cases}
+    return sorted(r.case for r in results if r.guaranteed and certifiable(by_id[r.case]))
+
+
 def write_known(results, known, path):
     """Rewrite known.tsv from this run: keep `#N` rows that still occur; add every signalled
     MISS as `freeze`. Refuses FPs and unsignalled misses without an issue."""
@@ -762,13 +786,25 @@ def self_test():
         ok = rc == 0 and {k: v[0] for k, v in back.items()} == want_rt
         fails += not ok
         print(f"{'ok  ' if ok else 'FAIL'} write_known / read_known round trip")
+        # Tier H: a single-oracle fixture certified complete on this run is not frozen; the
+        # same fixture with two oracles is (the control: the freeze fires at all).
+        ok_res = [r for r in results if r.case == "ok"]
+        okc = next(c for c in cases if c["id"] == "ok")
+        two = frozen_certified(ok_res, [okc])
+        one = frozen_certified(ok_res, [{**okc, "oracle_policy": "hermit-only"}])
+        ok = (two, one) == (["ok"], [])
+        fails += not ok
+        print(f"{'ok  ' if ok else 'FAIL'} a hermit-only fixture is never frozen as certified: "
+              f"two oracles {two}, one {one}")
         # main()'s guards: each must refuse to run (exit non-zero), never check nothing.
         dd = d / "data"
         dd.mkdir()
         (dd / "expected.jsonl").write_text(json.dumps(cases[0]) + "\n")
-        def main_rc(*extra, known_text=None, expected=None):
+        def main_rc(*extra, known_text=None, expected=None, cert_text=None):
             if known_text is not None:
                 (dd / "known.tsv").write_text(known_text)
+            if cert_text is not None:
+                (dd / "certified.txt").write_text(cert_text)
             if expected is not None:
                 (dd / "expected.jsonl").write_text(expected)
             p = subprocess.run([sys.executable, __file__, "--bin", str(fake), "--real-dir",
@@ -781,7 +817,14 @@ def self_test():
                  "needs a full-mode run"),
                 ("orphan known.tsv row",
                  main_rc(known_text="nosuch\tclassify\t-\tHANG\t#9\n"), "not in expected"),
-                ("no fixtures", main_rc(known_text="", expected=""), "no fixtures")):
+                ("unknown oracle_policy",
+                 main_rc(known_text="", expected=json.dumps({**cases[0], "oracle_policy": "x"})
+                         + "\n"), "unknown oracle_policy"),
+                ("certified.txt names a hermit-only fixture",
+                 main_rc(expected=json.dumps({**cases[0], "oracle_policy": "hermit-only"}) + "\n",
+                         cert_text=cases[0]["id"] + "\n"), "single-oracle"),
+                ("no fixtures", main_rc(known_text="", expected="", cert_text=""),
+                 "no fixtures")):
             ok = rc_ != 0 and needle in err
             fails += not ok
             print(f"{'ok  ' if ok else 'FAIL'} main refuses: {name} (exit {rc_})")
@@ -818,6 +861,12 @@ def main():
     # Losing the certificate later is a de-certification (FAIL), not a new signalled miss.
     cert_file = data / "certified.txt"
     frozen = (set(cert_file.read_text().split()) if cert_file.exists() else set())
+    bad_policy = sorted(c["id"] for c in cases if c.get("oracle_policy") not in ORACLE_POLICIES)
+    if bad_policy:
+        raise SystemExit(f"unknown oracle_policy on: {' '.join(bad_policy[:10])}")
+    single = sorted(c["id"] for c in cases if c["id"] in frozen and not certifiable(c))
+    if single:
+        raise SystemExit(f"certified.txt names single-oracle fixtures: {' '.join(single[:10])}")
     for c in cases:
         c["certified"] = c["id"] in frozen
     known = read_known(data / "known.tsv")
@@ -836,7 +885,7 @@ def main():
     if a.write_known:
         rc = write_known(results, known, data / "known.tsv")
         if rc == 0:  # both files or neither
-            cert = sorted(r.case for r in results if r.guaranteed)
+            cert = frozen_certified(results, cases)
             cert_file.write_text("".join(x + "\n" for x in cert))
             print(f"wrote {cert_file}: {len(cert)} fixtures frozen as certified")
         return rc

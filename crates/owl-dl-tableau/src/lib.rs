@@ -3975,7 +3975,24 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
             return None;
         }
         crate::bump_counter!(self, cd_clash_full);
-        self.concrete_domain_clash_collect(node)
+        #[cfg(feature = "counters")]
+        self.counters.int_dec_pushed.set(false);
+        let clash = self.concrete_domain_clash_collect(node);
+        // #742 reach: did copying across the integer and decimal buckets decide this clash?
+        #[cfg(feature = "counters")]
+        if self.counters.int_dec_pushed.replace(false) {
+            crate::bump_counter!(self, cd_int_dec_copies);
+            if clash.is_some() {
+                self.counters.int_dec_suppress.set(true);
+                let without = self.concrete_domain_clash_collect(node);
+                self.counters.int_dec_suppress.set(false);
+                self.counters.int_dec_pushed.set(false);
+                if without.is_none() {
+                    crate::bump_counter!(self, cd_int_dec_decisive);
+                }
+            }
+        }
+        clash
     }
 
     /// Whether `node` carries a data demand: an `∃r.F` or `≥k r.F` label (any `k`)
@@ -4557,6 +4574,128 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
                 add_unqualified(&mut uri_by_role, rid, k, deps, hierarchy);
                 add_unqualified(&mut double_by_role, rid, k, deps, hierarchy);
                 add_unqualified(&mut double_set_by_role, rid, k, deps, hierarchy);
+            }
+        }
+        // #742: the integers are decimals (OWL 2 §4.1), but a value lands in one
+        // bucket: `"4"^^xsd:integer` is an integer point and `≤1 p.decimal[3,5]` a
+        // decimal limit, so the decimal check never counted the 4. Each integer demand
+        // is also a demand in the decimal bucket, over the decimal hull of its range;
+        // that is implied by the demand (every value of the range is a decimal in the
+        // hull), so it can only add clashes that hold. The reverse is exact or
+        // nothing: a decimal demand is an integer demand only when every value it
+        // allows is a whole number (a whole point, or a set of whole numbers). Done
+        // before the hierarchy lifting, so a limit on a super-role sees it. Nothing
+        // sums across buckets (every check, the unqualified limits included, is per
+        // bucket), so one value counted in both is never counted twice.
+        // Both lists are read from the buckets as filled above, so nothing goes round.
+        let mut lifted: Vec<(RoleId, Card<DenseInterval<Decimal>>, crate::graph::DepSet)> =
+            Vec::new();
+        if !(decimal_by_role.is_empty() && decimal_set_by_role.is_empty()) {
+            fn int_hull(iv: &IntInterval) -> DenseInterval<Decimal> {
+                DenseInterval {
+                    min: iv.min.map(int_as_decimal),
+                    min_incl: true,
+                    max: iv.max.map(int_as_decimal),
+                    max_incl: true,
+                }
+            }
+            for (&rid, a) in &int_by_role {
+                for c in a.mins.iter().filter(|c| c.n >= 1) {
+                    lifted.push((rid, Card::new(int_hull(&c.range), c.n), a.deps.clone()));
+                }
+            }
+            for (&rid, a) in &int_set_by_role {
+                for c in a.mins.iter().filter(|c| c.n >= 1) {
+                    let hull = match &c.range {
+                        FiniteSet::Top => DenseInterval::all(),
+                        FiniteSet::Set(s) => match (s.first(), s.last()) {
+                            (Some(&lo), Some(&hi)) => int_hull(&IntInterval {
+                                min: Some(lo),
+                                max: Some(hi),
+                            }),
+                            _ => continue,
+                        },
+                    };
+                    lifted.push((rid, Card::new(hull, c.n), a.deps.clone()));
+                }
+            }
+        }
+        let mut lowered: Vec<(RoleId, Card<IntInterval>, crate::graph::DepSet)> = Vec::new();
+        if !(int_by_role.is_empty() && int_set_by_role.is_empty() && int_union_by_role.is_empty()) {
+            fn whole(d: &Decimal) -> Option<i64> {
+                if !d.frac.is_empty() {
+                    return None;
+                }
+                let mag: i64 = if d.int.is_empty() {
+                    0
+                } else {
+                    d.int.parse().ok()?
+                };
+                Some(if d.negative { -mag } else { mag })
+            }
+            for (&rid, a) in &decimal_by_role {
+                for c in a.mins.iter().filter(|c| c.n >= 1) {
+                    let r = &c.range;
+                    let point = r.min_incl && r.max_incl && r.min.is_some() && r.min == r.max;
+                    if let Some(v) = r.min.as_ref().filter(|_| point).and_then(whole) {
+                        let iv = IntInterval {
+                            min: Some(v),
+                            max: Some(v),
+                        };
+                        lowered.push((rid, Card::new(iv, c.n), a.deps.clone()));
+                    }
+                }
+            }
+            for (&rid, a) in &decimal_set_by_role {
+                for c in a.mins.iter().filter(|c| c.n >= 1) {
+                    let FiniteSet::Set(s) = &c.range else {
+                        continue;
+                    };
+                    let ints: Option<Vec<i64>> = s.iter().map(whole).collect();
+                    if let Some(ints) = ints.filter(|v| !v.is_empty()) {
+                        let iv = IntInterval {
+                            min: ints.iter().min().copied(),
+                            max: ints.iter().max().copied(),
+                        };
+                        lowered.push((rid, Card::new(iv, c.n), a.deps.clone()));
+                    }
+                }
+            }
+        }
+        #[cfg(feature = "counters")]
+        if self.counters.int_dec_suppress.get() {
+            lifted.clear();
+            lowered.clear();
+        }
+        #[cfg(feature = "counters")]
+        self.counters
+            .int_dec_pushed
+            .set(!(lifted.is_empty() && lowered.is_empty()));
+        if !(lifted.is_empty() && lowered.is_empty()) {
+            fn push_min<R>(
+                by_role: &mut HashMap<RoleId, SetAcc<R>>,
+                rid: RoleId,
+                card: Card<R>,
+                deps: &crate::graph::DepSet,
+            ) {
+                let entry = by_role.entry(rid).or_insert_with(|| SetAcc {
+                    mins: Vec::new(),
+                    maxs: Vec::new(),
+                    universal: None,
+                    deps: crate::graph::DepSet::new(),
+                });
+                entry.mins.push(card);
+                entry.deps = crate::deps::union(&entry.deps, deps);
+            }
+            // The maps iterate in hash order; `card_sat`'s greedy packing reads demands in
+            // order, so push them in `RoleId` order (stable: a role's own order is kept).
+            lifted.sort_by_key(|x| x.0);
+            lowered.sort_by_key(|x| x.0);
+            for (rid, card, deps) in lifted {
+                push_min(&mut decimal_by_role, rid, card, &deps);
+            }
+            for (rid, card, deps) in lowered {
+                push_min(&mut int_by_role, rid, card, &deps);
             }
         }
         // #349: fold the data-property hierarchy into every non-integer bucket; the

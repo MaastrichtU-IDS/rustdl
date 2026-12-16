@@ -37,11 +37,12 @@ All notable changes to rustdl are documented here. Format is based on
   `data_string` (`scripts/gen`) draws patterns, length facets, string enumerations and their
   Booleans under ∃, ∀, Range, counts, Functional and the ABox. Its oracle is HermiT alone
   (Konclude has no `xsd:pattern` support), so the soundness net's new tier H records the
-  single-oracle policy per row (`oracle_policy: hermit-only`). `export.py --append` adds rows
-  without the original sweeps' caches.
+  single-oracle policy per row (`oracle_policy: hermit-only`), 101 fixtures. `check.py` never
+  freezes a single-oracle fixture into `certified.txt` and refuses one listed there.
+  `export.py --append` adds rows without the original sweeps' caches; `select_sources.py`
+  gains `polarity_from_motif` and `include_shapes`.
 - **`owl-dl-strings`: a property test of the regex front end on arbitrary text** (no panic,
-  no stack overflow, bounded time, deterministic), including deep nesting and wide counted
-  repeats.
+  no stack overflow, deterministic), including deep nesting and wide counted repeats.
 - **`owl-dl-strings`: XSD regular expressions and string-language automata (#722, stage
   PR1-lite).** A new internal crate, not yet used by the reasoner, so no answer changes.
   - An XSD 1.1 Appendix G regex parser with XSD semantics (implicit anchoring, `^`/`$`
@@ -135,6 +136,16 @@ All notable changes to rustdl are documented here. Format is based on
   union member over an intersection now uses the key the intersection folds to (an empty
   one folds the count: `≥n p.⊥` is `⊥` for n ≥ 1, `≤n p.⊥` is `⊤`) instead of dropping.
   Every former drop was signalled in `dropped`, so these were sound misses.
+- **A data count over a decimal range counts integer values, and one over an integer range
+  counts whole decimals (#742).** The integers are decimals (OWL 2 §4.1), but the tableau
+  counted each value only in its own bucket: `i : ≤1 p.xsd:decimal[3,5]` with
+  `p(i, "4"^^xsd:integer)` and `p(i, "4.5"^^xsd:decimal)` was **consistent, unsignalled**
+  (`dropped {}`, not trusted). Now an integer demand is also a demand in the decimal bucket
+  (over its decimal hull, which it implies), and a decimal demand that allows only whole
+  numbers is also an integer demand; `4.5` is never counted in an integer range. The same
+  holds for a `∀` filter of the other bucket (`∀p.decimal[0,1]` with the integer 5). The
+  `DataIntersectionOf` spelling, which the lowering above newly sends down this path, is
+  decided too.
 
 - **`property-hierarchy` decides the ontology's consistency (#732).**
   - It checked consistency with the cheap query guard alone (`ABox` saturation, the EL

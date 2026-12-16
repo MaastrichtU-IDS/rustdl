@@ -21,6 +21,7 @@ use horned_owl::ontology::set::SetOntology;
 use owl_dl_reasoner::{
     PropertyHierarchies, ReasonError, classify_property_hierarchies, is_consistent_with_stats,
 };
+use std::fmt::Write as _;
 use std::io::Cursor;
 
 static ENV_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -92,7 +93,9 @@ fn consistent(body: &str) -> bool {
 }
 
 /// The hierarchy's content: object and data direct subsumptions.
-fn content(h: &PropertyHierarchies) -> (Vec<(String, String)>, Vec<(String, String)>) {
+type Pairs = Vec<(String, String)>;
+
+fn content(h: &PropertyHierarchies) -> (Pairs, Pairs) {
     (
         h.object.direct_subsumptions().to_vec(),
         h.data.direct_subsumptions().to_vec(),
@@ -128,7 +131,7 @@ const CAUGHT: [&str; 3] = [
 ];
 
 /// Consistent: an `ABox` with a union (needs the wedge to see it is fine), the same
-/// with a data count, an EL TBox with no individual, and a bare hierarchy.
+/// with a data count, an EL `TBox` with no individual, and a bare hierarchy.
 const CONSISTENT: [&str; 4] = [
     "ClassAssertion(ObjectUnionOf(:A :B) :i) ClassAssertion(:D :i) DisjointClasses(:A :D)\n\
      ObjectPropertyAssertion(:s :i :j)",
@@ -176,11 +179,12 @@ fn consistent_kbs_keep_their_hierarchy_unflagged() {
 fn many(clash: bool) -> String {
     let mut body = String::from("DisjointClasses(:A :D)\n");
     for k in 0..500 {
-        body.push_str(&format!(
+        let _ = write!(
+            body,
             "Declaration(NamedIndividual(:x{k})) Declaration(NamedIndividual(:y{k}))\n\
              ObjectPropertyAssertion(:r :x{k} :y{k}) ClassAssertion(ObjectAllValuesFrom(:r :A) :x{k})\n\
              ClassAssertion(:B :y{k})\n"
-        ));
+        );
     }
     if clash {
         body.push_str(

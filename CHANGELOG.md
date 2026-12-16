@@ -94,6 +94,35 @@ All notable changes to rustdl are documented here. Format is based on
 
 ### Fixed
 
+- **`property-hierarchy` decides the ontology's consistency (#732).**
+  - It checked consistency with the cheap query guard alone (`ABox` saturation, the EL
+    closure, `abox_check`), which misses an inconsistency only the consistency wedge or the
+    main tableau finds: a union, a `∀`, an object or data count, a TBox-only clash. The
+    command then printed the hierarchy of an inconsistent ontology with exit 0 and no flag,
+    as did Python's `object_property_hierarchy` and `data_property_hierarchy`.
+    `ore_ont_4198`, `5014`, `7610`, `16321` and `16372` were among them (HermiT and
+    Konclude: inconsistent).
+  - One bounded consistency decision now runs after the guard, reusing its closure, the
+    way `consistent` decides: the consistency wedge, #344's check of its `Sat`, then the
+    main tableau. Its budget is `RUSTDL_PROPERTY_HIERARCHY_CONSISTENCY_MS` (default the
+    lazy-query budget, 2000 ms; `0` is unbounded). An input with no individual that the
+    saturator's fragment gate admits is decided by the guard's closure.
+  - A clash is an error (`ontology is inconsistent`; Python raises `RustdlError`).
+  - A give-up keeps the hierarchy and sets a new JSON field, `consistency_undetermined`,
+    with a stderr warning (Python: `ConsistencyUndeterminedWarning`).
+  - A consistency-wedge `Sat` that nothing verified is taken as consistent and sets a new
+    JSON field, `relies_on_trusted_consistency`, by the same rule and with the same note as
+    `consistent` and `classify` (Python: `TrustedConsistencyWarning`).
+  - `RUSTDL_PROPERTY_HIERARCHY_CONSISTENCY`, default ON; `=0` reverts; `=report` runs the
+    decision, prints its verdict on stderr and changes nothing.
+  - The soundness net gains a `prophier` surface, scored on the `KB` item.
+  - Measured in report mode on the 1,920-ontology pool, the 568 soundness-net fixtures and
+    the curated set (60 s cap):
+    - The 5 pool files it newly finds inconsistent are inconsistent per HermiT and Konclude.
+    - All 76 such net fixtures are oracle-inconsistent.
+    - It gives up on 11.7% of the pool files it decides. Those are files `consistent` cannot
+      decide in 2 s either (on a 24-file sample: none under 6 s, median 21 CPU-s).
+    - Its own time is a median of 22 ms, p90 2.0 s, max 5.1 s.
 - **`classify` and `realize` find a data-value count clash in an EL ontology with an
   `ABox` (#730).**
   - `i : ≤1 p.{1, 2}`, `p(i, 1)`, `p(i, 2)` (#344's own case) was `consistent: true`

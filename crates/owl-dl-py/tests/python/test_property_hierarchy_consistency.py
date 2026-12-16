@@ -69,7 +69,7 @@ def test_an_inconsistency_past_the_guard_raises(tmp_path, name):
 
 
 @pytest.mark.parametrize("name", FUNCS)
-def test_a_consistent_kb_answers_without_a_warning(tmp_path, name):
+def test_a_consistent_kb_answers_without_an_undetermined_warning(tmp_path, name):
     (_groups, direct), cats = _call(name, _onto(tmp_path, UNION))
     assert direct == EXPECTED[name]
     assert rustdl.ConsistencyUndeterminedWarning not in cats
@@ -89,3 +89,18 @@ def test_the_flag_off_restores_the_old_answer(tmp_path, monkeypatch, name):
     (_groups, direct), cats = _call(name, _onto(tmp_path, CLASH))
     assert direct == EXPECTED[name]
     assert rustdl.ConsistencyUndeterminedWarning not in cats
+
+
+@pytest.mark.parametrize("name", FUNCS)
+def test_a_trusted_wedge_sat_warns_as_consistent_does(tmp_path, monkeypatch, name):
+    # `UNION` is consistent on the consistency wedge's model alone, which
+    # `is_consistent` reports as trusted too; with the wedge off nothing is trusted.
+    monkeypatch.delenv("RUSTDL_WEDGE_CONSISTENCY", raising=False)
+    path = _onto(tmp_path, UNION)
+    (_groups, direct), cats = _call(name, path)
+    assert direct == EXPECTED[name]
+    assert rustdl.TrustedConsistencyWarning in cats
+    monkeypatch.setenv("RUSTDL_WEDGE_CONSISTENCY", "0")
+    (_groups, direct), cats = _call(name, path)
+    assert direct == EXPECTED[name]
+    assert rustdl.TrustedConsistencyWarning not in cats

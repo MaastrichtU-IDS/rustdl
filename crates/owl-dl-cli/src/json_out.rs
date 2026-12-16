@@ -1341,7 +1341,7 @@ fn side(c: &PropertyClassification) -> PropHierSide {
 }
 
 #[must_use]
-#[allow(clippy::fn_params_excessive_bools)]
+#[allow(clippy::too_many_arguments, clippy::fn_params_excessive_bools)]
 pub(crate) fn build_prophier_json(
     obj: &PropertyClassification,
     data: &PropertyClassification,

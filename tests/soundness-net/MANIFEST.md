@@ -68,7 +68,8 @@ alone**, and each row says so (`oracle_policy: hermit-only`, and in `provenance`
 
 - Konclude has no `xsd:pattern` support. Measured 2026-12-16, it reports nothing a pattern or
   length facet entails, so Konclude ∩ HermiT would score none of these cases, and a peer
-  that reads a pattern as plain `xsd:string` can derive false entailments.
+  that reads a pattern as plain `xsd:string` can derive false entailments. Register entry
+  K7 in [`docs/assurance/oracle-defects.md`](../../docs/assurance/oracle-defects.md).
 - A single oracle can be wrong. The generator keeps to the subset where HermiT's reading
   (brics) is the XSD 1.1 language: literals and positive classes over `{a, b, c}`,
   `* + ? {m} {m,n}`, `|`, groups, and ASCII values. It never draws `.`, escapes, negated
@@ -92,7 +93,8 @@ alone**, and each row says so (`oracle_policy: hermit-only`, and in `provenance`
   types) was re-adjudicated with each intersection rewritten as a `DatatypeDefinition`
   (exact in OWL 2), and none changed (the rewrite flips HermiT on four known-wrong controls).
   **Before adding tier-H rows, rewrite intersections the same way, or re-check them.**
-  Records: `~/rustdl/sweeps/assurance/722/pr4/hrecheck/`, `i742/hermit-ctl*.out`.
+  Records: `~/rustdl/sweeps/assurance/722/pr4/hrecheck/`, `i742/hermit-ctl*.out`. Register
+  entry H1 in [`docs/assurance/oracle-defects.md`](../../docs/assurance/oracle-defects.md).
 - **Scoring.** `check.py` judges the rows like any other, so an FP or an unsignalled miss FAILs.
   But one oracle cannot certify completeness: a hermit-only fixture is never frozen into
   `certified.txt`, and `check.py` refuses a `certified.txt` that names one.

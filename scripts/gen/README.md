@@ -221,6 +221,8 @@ profile `oracle.py` hands HermiT a copy with every intersection named
 (`name_intersections`, exact in OWL 2; a record carries `intersections_named`, and a
 single-oracle record without it is stale). The `run.py` self-test pins the rewrite. Found in
 the #741 review; the controls are in `~/rustdl/sweeps/assurance/722/pr4/i742/hermit-ctl*.out`.
+Register entry H1 in [`docs/assurance/oracle-defects.md`](../../docs/assurance/oracle-defects.md)
+(Konclude's missing pattern support is K7).
 
 **The profile** (`gen.py`, `StringCase`, its own RNG stream): every data property is a string
 property. Keys are points, enumerations, `xsd:string`, patterns, length facets, a pattern

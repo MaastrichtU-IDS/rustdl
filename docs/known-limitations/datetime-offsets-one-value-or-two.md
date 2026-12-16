@@ -2,8 +2,8 @@
 
 **Status:** no rustdl wrong answer known. Found in the #741 review (#722 PR4), 2026-12-16;
 read against the OWL 2 Structural Specification, §4.7 (W3C Recommendation, 11 December 2012).
-One HermiT answer below looks like a HermiT defect (a candidate for
-`docs/assurance/oracle-defects.md`).
+One HermiT answer below looks like a HermiT defect: candidate entry H6 in
+[`docs/assurance/oracle-defects.md`](../assurance/oracle-defects.md).
 
 ## What §4.7 says
 

@@ -3377,6 +3377,17 @@ fn literal_family<A: ForIRI>(l: &Literal<A>) -> Option<DtFamily> {
     match l {
         Literal::Simple { .. } => Some(DtFamily::TextPlain),
         Literal::Language { .. } => Some(DtFamily::LangString),
+        // #722 stage 2b review F2: an ill-typed derived string literal (`" a "^^xsd:token`)
+        // is in no value space, so it is never concluded from: no family.
+        Literal::Datatype {
+            literal,
+            datatype_iri,
+        } if crate::string_lang::derived_pattern(datatype_iri.as_ref()).is_some()
+            && crate::string_lang::string_lang_keys_enabled() =>
+        {
+            crate::string_lang::derived_literal(literal, datatype_iri.as_ref())
+                .map(|_| DtFamily::TextPlain)
+        }
         Literal::Datatype { datatype_iri, .. } => dt_family(datatype_iri.as_ref()),
     }
 }
@@ -3852,19 +3863,13 @@ fn literal_to_distinct_val<A: ForIRI>(l: &Literal<A>) -> Option<DistinctVal> {
         } if datatype_iri.as_ref() == "http://www.w3.org/2001/XMLSchema#dateTime" => {
             parse_datetime(literal).map(DistinctVal::DateTime)
         }
-        // ── String bucket: bare (xsd:string) or typed xsd:string.
-        // Language-tagged literals (Literal::Language) are EXCLUDED —
+        // ── String bucket: plain, `xsd:string`, or a well-typed derived string literal
+        // (#722 stage 2b review F1: `"b"^^xsd:NCName` is the string `"b"`; an ill-typed one
+        // is no string and contributes nothing). Language-tagged literals are EXCLUDED —
         // they are rdf:langString, a DIFFERENT datatype than xsd:string.
-        Literal::Simple { literal } => Some(DistinctVal::Str(literal.clone())),
-        Literal::Datatype {
-            literal,
-            datatype_iri,
-        } if datatype_iri.as_ref() == "http://www.w3.org/2001/XMLSchema#string" => {
-            Some(DistinctVal::Str(literal.clone()))
-        }
         // ── Everything else (xsd:float, rdf:langString, xsd:boolean, …)
         // is excluded (sound under-count — contributes nothing).
-        _ => None,
+        _ => exact_string_literal(l).map(DistinctVal::Str),
     }
 }
 
@@ -3943,17 +3948,10 @@ fn literal_to_dj_key<A: ForIRI>(l: &Literal<A>) -> Option<DjLiteralKey> {
         } if datatype_iri.as_ref() == "http://www.w3.org/2001/XMLSchema#dateTime" => {
             parse_datetime(literal).map(DjLiteralKey::DateTime)
         }
-        // ── String bucket: bare (xsd:string) or typed xsd:string.
-        // Language-tagged (rdf:langString) excluded — different datatype.
-        Literal::Simple { literal } => Some(DjLiteralKey::Str(literal.clone())),
-        Literal::Datatype {
-            literal,
-            datatype_iri,
-        } if datatype_iri.as_ref() == "http://www.w3.org/2001/XMLSchema#string" => {
-            Some(DjLiteralKey::Str(literal.clone()))
-        }
+        // ── String bucket: plain, `xsd:string`, or a well-typed derived string literal
+        // (#722 stage 2b review F1). Language-tagged (rdf:langString) excluded.
         // ── Everything else: excluded (sound under-count, never FP).
-        _ => None,
+        _ => exact_string_literal(l).map(DjLiteralKey::Str),
     }
 }
 
@@ -5255,6 +5253,38 @@ Ontology(<http://t/x>
                 })
                 .collect(),
         )
+    }
+
+    /// #733 review F1: the ABox pre-checks (DP-2 counting, DP-DJ disjoint properties) key a
+    /// well-typed derived string literal as its string, the same key as the plain literal;
+    /// an ill-typed one is not keyed. The DP-DJ fast path is backed by the tableau, so only
+    /// this test tells whether it reads derived literals.
+    #[test]
+    fn derived_string_literals_key_as_their_string() {
+        let plain = horned_owl::model::Literal::<RcStr>::Simple {
+            literal: "a".to_string(),
+        };
+        for t in [
+            "token",
+            "NCName",
+            "Name",
+            "NMTOKEN",
+            "language",
+            "normalizedString",
+        ] {
+            let l = vir_dt_lit("a", t);
+            assert_eq!(
+                literal_to_distinct_val(&l),
+                literal_to_distinct_val(&plain),
+                "{t}"
+            );
+            assert_eq!(literal_to_dj_key(&l), literal_to_dj_key(&plain), "{t}");
+        }
+        for (v, t) in [(" a ", "token"), ("a:b", "NCName"), ("en_US", "language")] {
+            let ill = vir_dt_lit(v, t);
+            assert_eq!(literal_to_distinct_val(&ill), None, "{v:?}^^{t}");
+            assert_eq!(literal_to_dj_key(&ill), None, "{v:?}^^{t}");
+        }
     }
 
     /// #323: the ABox pre-checks key a derived-integer literal by its value, so

@@ -142,7 +142,7 @@ fn the_same_forms_clash_on_a_character_in_xml_char() {
 /// adjudicated by `HermiT`).
 #[test]
 fn a_value_outside_a_derived_range_is_inconsistent() {
-    for bad in ["\" a\"", "\"a  b\"", "\"a\tb\""] {
+    for bad in ["\" a\"", "\"a \"", "\"a  b\"", "\"a\tb\""] {
         assert!(
             !consistent(&format!(
                 "DataPropertyRange(:p xsd:token) DataPropertyAssertion(:p :x {bad})"
@@ -210,5 +210,89 @@ fn an_ill_typed_derived_literal_never_clashes() {
     }
     assert!(!consistent(
         "DataPropertyRange(:p DataOneOf(\"b\")) DataPropertyAssertion(:p :x \"a\"^^xsd:token)"
+    ));
+}
+
+/// #733 review F1: a well-typed derived literal is counted as its string. `≤1 p.xsd:token`
+/// with `"a"` and `"b"^^xsd:NCName` holds two different tokens (as with a plain `"b"`), and
+/// `"a"^^xsd:token` is the same value as `"a"` for two disjoint properties. An ill-typed
+/// one (`"b c"^^xsd:NCName`, `" a "^^xsd:token`) is never counted or compared (the N1
+/// contract). Adjudicated by hand (XSD 1.1 §2.2.1: a derived value is its string);
+/// `HermiT` agrees on the well-typed forms.
+#[test]
+fn a_derived_literal_is_counted_and_compared_as_its_string() {
+    let limit = "SubClassOf(:C DataMaxCardinality(1 :p xsd:token)) ClassAssertion(:C :x)\n\
+                 DataPropertyAssertion(:p :x \"a\")";
+    for (second, sat) in [
+        ("\"b\"", false),
+        ("\"b\"^^xsd:NCName", false),
+        ("\"b\"^^xsd:language", false),
+        ("\"a\"^^xsd:Name", true),
+        ("\"b c\"^^xsd:NCName", true),
+    ] {
+        assert_eq!(
+            consistent(&format!("{limit}\nDataPropertyAssertion(:p :x {second})")),
+            sat,
+            "≤1 p.token, \"a\", {second}"
+        );
+    }
+    let dj = "Declaration(DataProperty(:q)) DisjointDataProperties(:p :q)";
+    for (lp, lq, sat) in [
+        ("\"a\"^^xsd:token", "\"a\"", false),
+        ("\"a\"^^xsd:token", "\"a\"^^xsd:NCName", false),
+        ("\"a\"^^xsd:token", "\"b\"", true),
+        ("\" a \"^^xsd:token", "\" a \"", true),
+    ] {
+        assert_eq!(
+            consistent(&format!(
+                "{dj}\nDataPropertyAssertion(:p :x {lp}) DataPropertyAssertion(:q :x {lq})"
+            )),
+            sat,
+            "p {lp}, q {lq}, disjoint"
+        );
+    }
+}
+
+/// SENTINEL, a sound miss that predates #722 stage 2b (#733 review): a limit on every
+/// individual (`⊤ ⊑ ≤1 p.xsd:token`) with two plain token values is consistent, where an
+/// `xsd:string` limit is not. The asserted literals are not related to a string-language
+/// key (a pattern restriction of PR2a misses the same way), and `ClassAssertion(≤1 p.D, x)`
+/// on an anonymous limit is missed for every datatype (`xsd:integer` too). The base binary
+/// (11f9d0af) answers the same. Correct answer (by hand; `HermiT`): inconsistent.
+#[test]
+#[ignore = "sound miss, pre-existing: global / anonymous ≤n limits do not count values in a string key"]
+fn a_global_token_limit_counts_plain_values() {
+    for limit in [
+        "SubClassOf(<http://www.w3.org/2002/07/owl#Thing> DataMaxCardinality(1 :p xsd:token))",
+        "ClassAssertion(DataMaxCardinality(1 :p xsd:token) :x)",
+    ] {
+        assert!(
+            !consistent(&format!(
+                "{limit}\nDataPropertyAssertion(:p :x \"a\") DataPropertyAssertion(:p :x \"b\")"
+            )),
+            "{limit}"
+        );
+    }
+}
+
+/// #733 review F2: an ill-typed derived literal is in no value space, so it never clashes
+/// with a range of another datatype either. The control, `"a"^^xsd:token`, is a string and
+/// clashes with an integer range (`HermiT` agrees).
+#[test]
+fn an_ill_typed_derived_literal_never_clashes_with_another_datatype() {
+    for lit in [
+        "\" a \"^^xsd:token",
+        "\"a:b\"^^xsd:NCName",
+        "\"en_US\"^^xsd:language",
+    ] {
+        assert!(
+            consistent(&format!(
+                "DataPropertyRange(:p xsd:integer) DataPropertyAssertion(:p :x {lit})"
+            )),
+            "{lit} vs xsd:integer"
+        );
+    }
+    assert!(!consistent(
+        "DataPropertyRange(:p xsd:integer) DataPropertyAssertion(:p :x \"a\"^^xsd:token)"
     ));
 }

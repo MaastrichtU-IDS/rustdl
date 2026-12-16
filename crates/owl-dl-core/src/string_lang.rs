@@ -90,6 +90,17 @@ pub const DERIVED_STRING_TYPES: [(&str, &str); 6] = [
     ("NCName", r"[\i-[:]][\c-[:]]*"),
 ];
 
+/// The derived string types, narrowest first: each is a subset of every later one (XSD 1.1
+/// Part 2 §3.4; `string_lang_derived.rs` `h01_chain`).
+const NARROWEST_FIRST: [&str; 6] = [
+    "language",
+    "NCName",
+    "Name",
+    "NMTOKEN",
+    "token",
+    "normalizedString",
+];
+
 /// The pattern of a derived string datatype ([`DERIVED_STRING_TYPES`]), by IRI.
 #[must_use]
 pub fn derived_pattern(iri: &str) -> Option<&'static str> {
@@ -169,15 +180,21 @@ impl LangKey {
             });
             parts.push(format!("#{:08x}", h >> 32));
         }
-        // #722 stage 2b: a derived type's pattern is shown as the type.
-        let base = DERIVED_STRING_TYPES
+        // #722 stage 2b: a derived type's pattern is shown as the type. The derived types
+        // form one chain (language ⊑ NCName ⊑ Name ⊑ NMTOKEN ⊑ token ⊑ normalizedString), so
+        // the narrowest one present is the base and implies the others, which are dropped.
+        let mut base = "xsd:string".to_string();
+        for (n, p) in NARROWEST_FIRST
             .iter()
-            .find_map(|(n, p)| {
-                let i = parts.iter().position(|s| *s == format!("pattern {p:?}"))?;
+            .filter_map(|n| DERIVED_STRING_TYPES.iter().find(|(m, _)| m == n))
+        {
+            if let Some(i) = parts.iter().position(|s| *s == format!("pattern {p:?}")) {
                 parts.remove(i);
-                Some(format!("xsd:{n}"))
-            })
-            .unwrap_or_else(|| "xsd:string".to_string());
+                if base == "xsd:string" {
+                    base = format!("xsd:{n}");
+                }
+            }
+        }
         if parts.is_empty() && base != "xsd:string" {
             return base;
         }
@@ -921,6 +938,24 @@ mod tests {
             panic!("a key")
         };
         assert_eq!(k.display(), r#"xsd:Name[pattern "[a-z]+", maxLength 3]"#);
+        // #733 review F4: with several derived patterns, the narrowest type is shown (the
+        // chain is total, so it implies the others), whatever the table order.
+        let pat = |n: &str| {
+            derived_pattern(&format!("{XSD}{n}"))
+                .expect("derived")
+                .to_string()
+        };
+        for (types, shown) in [
+            (&["token", "Name"][..], "xsd:Name"),
+            (&["normalizedString", "NCName", "NMTOKEN"][..], "xsd:NCName"),
+            (&["language", "token"][..], "xsd:language"),
+        ] {
+            let spec = spec_of(0, None, &types.iter().map(|n| pat(n)).collect());
+            let Some(StrSet::Lang(k)) = decode(&spec) else {
+                panic!("a key")
+            };
+            assert_eq!(k.display(), shown, "{types:?}");
+        }
     }
 
     // ── #722 stage 2b: the explicit-budget API (for stage 3b) ───────────────────────

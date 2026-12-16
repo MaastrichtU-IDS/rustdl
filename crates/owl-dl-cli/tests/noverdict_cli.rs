@@ -1033,7 +1033,11 @@ fn a_depth_cut_in_the_lazy_tail_is_not_a_no_verdict() {
 /// the property-disjointness answers keep only `consistency_undetermined` from the light
 /// route's opt-in tail, with no `no_verdict` and no note. One class only (`⊤ ⊑ E`), so
 /// `disjoint` probes no class pair; the told `DisjointObjectProperties` is the positive
-/// answer. When this is fixed, flip it.
+/// answer. When this is fixed, flip it. #739: `disjoint` takes the light route only with
+/// `RUSTDL_PROPERTY_CONSISTENCY=0`; by default it runs its own bounded decision, which this
+/// forced stall also makes give up, with the same gap: `decide_converted` maps the stall
+/// (`Err` / `NoVerdict`) to `consistency_undetermined` alone, no `no_verdict`, no note
+/// (Fable's #740 review, F2). Both arms pin the gap.
 #[test]
 fn a_stall_in_the_light_lazy_tail_is_not_reported() {
     let f = Fixture::with(
@@ -1045,9 +1049,30 @@ fn a_stall_in_the_light_lazy_tail_is_not_reported() {
          SubClassOf(owl:Thing :E) DisjointObjectProperties(:r :s)\n\
          ObjectPropertyAssertion(:r :a :b)\n)\n",
     );
+    let decided = run_with(
+        true,
+        &[("RUSTDL_QUERY_LAZY_CONSISTENCY_TAIL", "1")],
+        &["disjoint", "--json", f.path()],
+    );
+    assert_eq!(decided.code, 0, "{}", decided.stderr);
+    let j = json(&decided, "disjoint");
+    assert_eq!(
+        j["consistency_undetermined"], true,
+        "#739's decision gave up: {j}"
+    );
+    assert_eq!(
+        j["no_verdict"], false,
+        "the gap, default route: no field: {j}"
+    );
+    assert!(
+        !decided.stderr.contains(MARKER),
+        "the gap, default route: no note: {}",
+        decided.stderr
+    );
     let env = [
         ("RUSTDL_QUERY_LAZY_CONSISTENCY_TAIL", "1"),
         ("RUSTDL_TRACE", "1"),
+        ("RUSTDL_PROPERTY_CONSISTENCY", "0"),
     ];
     let r = run_with(true, &env, &["disjoint", "--json", f.path()]);
     let line = lazy_line(&r);

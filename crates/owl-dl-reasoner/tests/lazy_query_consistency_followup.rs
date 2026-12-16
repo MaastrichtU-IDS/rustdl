@@ -28,9 +28,10 @@ use horned_owl::io::ofn::reader::read as read_ofn;
 use horned_owl::model::{Build, ClassExpression, RcStr};
 use horned_owl::ontology::set::SetOntology;
 use owl_dl_reasoner::{
-    ReasonError, class_expression_entailed_subclass, class_expression_satisfiable,
-    disjoint_data_properties_reporting, disjoint_object_properties_reporting,
-    inferred_data_property_values, inferred_object_property_values, is_instance_of_reporting,
+    ConsistencySignals, ReasonError, class_expression_entailed_subclass,
+    class_expression_satisfiable, disjoint_data_properties_reporting,
+    disjoint_object_properties_reporting, inferred_data_property_values,
+    inferred_object_property_values, is_instance_of_reporting,
     materialize_data_property_assertions_reporting,
     materialize_object_property_assertions_reporting, materialize_subdataproperty_axioms_reporting,
     materialize_subobjectproperty_axioms_reporting,
@@ -133,11 +134,22 @@ fn is_inconsistent<T: std::fmt::Debug>(r: &Result<T, ReasonError>) -> bool {
     matches!(r, Err(ReasonError::Inconsistent))
 }
 
+/// #739: the surfaces of [`all`] that decide consistency themselves.
+const PROPERTY_SURFACES: [&str; 6] = [
+    "materialize object",
+    "materialize data",
+    "materialize subobjectproperty",
+    "materialize subdataproperty",
+    "disjoint object properties",
+    "disjoint data properties",
+];
+
 /// Each surface's `(positive, consistency_undetermined)` on `o`.
 #[allow(clippy::type_complexity)]
 fn all(o: &SetOntology<RcStr>) -> Vec<(&'static str, Result<(bool, bool), ReasonError>)> {
-    let pair =
-        |r: Result<(Vec<(String, String)>, bool), ReasonError>| r.map(|(v, u)| (!v.is_empty(), u));
+    let pair = |r: Result<(Vec<(String, String)>, ConsistencySignals), ReasonError>| {
+        r.map(|(v, s)| (!v.is_empty(), s.consistency_undetermined))
+    };
     vec![
         (
             "sat-expr",
@@ -156,11 +168,13 @@ fn all(o: &SetOntology<RcStr>) -> Vec<(&'static str, Result<(bool, bool), Reason
         ),
         (
             "materialize object",
-            materialize_object_property_assertions_reporting(o).map(|(v, u)| (!v.is_empty(), u)),
+            materialize_object_property_assertions_reporting(o)
+                .map(|(v, s)| (!v.is_empty(), s.consistency_undetermined)),
         ),
         (
             "materialize data",
-            materialize_data_property_assertions_reporting(o).map(|(v, u)| (!v.is_empty(), u)),
+            materialize_data_property_assertions_reporting(o)
+                .map(|(v, s)| (!v.is_empty(), s.consistency_undetermined)),
         ),
         (
             "materialize subobjectproperty",
@@ -210,22 +224,34 @@ fn a_consistent_kb_keeps_its_answers_and_no_flag() {
     }
 }
 
+/// #739: the property surfaces (the six `*_reporting` property functions) decide
+/// consistency under `RUSTDL_PROPERTY_CONSISTENCY`; with it off they take this light
+/// route again, which this flag governs.
 #[test]
 fn the_flag_reverts_to_the_vacuous_answers() {
     let _g = lock();
     let _off = SetEnvGuard::set("RUSTDL_QUERY_LAZY_CONSISTENCY", "0");
+    let _light = SetEnvGuard::set("RUSTDL_PROPERTY_CONSISTENCY", "0");
     for (name, r) in all(&p2()) {
         let (positive, undetermined) = r.unwrap();
         assert!(positive && !undetermined, "{name}");
     }
 }
 
-/// With the wedge turned off the verdict is undetermined: the answer is kept and
-/// flagged on every surface; the opt-in tail decides it.
+/// With the wedge turned off the light route's verdict is undetermined: the answer
+/// is kept and flagged on every surface; the opt-in tail decides it. (#739: the
+/// property surfaces take the light route only with `RUSTDL_PROPERTY_CONSISTENCY=0`;
+/// their own decision falls through to the main tableau, which finds the clash.)
 #[test]
 fn an_undetermined_wedge_is_reported_and_the_tail_decides_it() {
     let _g = lock();
     let _wedge = SetEnvGuard::set("RUSTDL_WEDGE_CONSISTENCY", "0");
+    for (name, r) in all(&p2()) {
+        if PROPERTY_SURFACES.contains(&name) {
+            assert!(is_inconsistent(&r), "{name} decides: {r:?}");
+        }
+    }
+    let _light = SetEnvGuard::set("RUSTDL_PROPERTY_CONSISTENCY", "0");
     for (name, r) in all(&p2()) {
         let (positive, undetermined) = r.unwrap();
         assert!(positive && undetermined, "{name}");
@@ -245,8 +271,8 @@ fn no_individual_runs_no_wedge_and_flags_nothing() {
     let o = parse(TBOX_FIRST_UNSAT);
     let v = class_expression_entailed_subclass(&o, &class(B), &class(THING)).unwrap();
     assert!(v.holds() && !v.consistency_undetermined());
-    let (pairs, undetermined) = materialize_subobjectproperty_axioms_reporting(&o).unwrap();
-    assert!(!pairs.is_empty() && !undetermined);
+    let (pairs, signals) = materialize_subobjectproperty_axioms_reporting(&o).unwrap();
+    assert!(!pairs.is_empty() && !signals.consistency_undetermined);
     let v = class_expression_satisfiable(&o, &class("http://ex/#A")).unwrap();
     assert!(
         !v.holds() && !v.consistency_undetermined(),
@@ -255,7 +281,9 @@ fn no_individual_runs_no_wedge_and_flags_nothing() {
 }
 
 /// The check runs only after a positive answer: with the wedge undetermined, a
-/// negative answer would carry the flag if the check had run.
+/// negative answer would carry the flag if the check had run. (#739: the property
+/// surfaces decide on an empty answer too; with the wedge off their decision falls
+/// through to the main tableau, which decides this KB consistent: no flag.)
 #[test]
 fn a_negative_answer_never_runs_the_check() {
     let _g = lock();
@@ -269,8 +297,8 @@ fn a_negative_answer_never_runs_the_check() {
         r"Prefix(:=<http://ex/#>) Ontology(<http://ex/none>
           Declaration(Class(:Y)) Declaration(NamedIndividual(:a)) ClassAssertion(:Y :a))",
     );
-    let (rows, undetermined) = materialize_object_property_assertions_reporting(&none).unwrap();
-    assert!(rows.is_empty() && !undetermined);
+    let (rows, signals) = materialize_object_property_assertions_reporting(&none).unwrap();
+    assert!(rows.is_empty() && !signals.consistency_undetermined);
 }
 
 /// #401/#419's budget keeps its meaning: `RUSTDL_CONSISTENCY_FALLBACK_MS=0` is a

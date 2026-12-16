@@ -192,7 +192,8 @@ fn justify_never_runs_the_check() {
 /// The #369 follow-up's surfaces, on `T2` plus property assertions and property
 /// disjointness: exit 1 when the wedge finds the inconsistency; with the wedge
 /// off, the answer is kept and `consistency_undetermined` is in `--json` (except
-/// `disjoint`, whose classify pre-check decides it on the main tableau since #564).
+/// `disjoint`, whose classify pre-check decides it on the main tableau since #564, and
+/// whose property half decides it since #739).
 #[test]
 fn followup_surfaces_error_or_flag() {
     let path = std::env::temp_dir().join(format!(
@@ -223,11 +224,22 @@ fn followup_surfaces_error_or_flag() {
         "disjoint, wedge off: {}",
         r.stderr
     );
+    // #739: the property half decides consistency itself, so it errors even with
+    // classify's fallback off; on its light route (`RUSTDL_PROPERTY_CONSISTENCY=0`) the
+    // answer is kept and flagged.
+    let no_fallback = [
+        ("RUSTDL_WEDGE_CONSISTENCY", "0"),
+        ("RUSTDL_CLASSIFY_MAIN_CONSISTENCY_FALLBACK", "0"),
+    ];
+    let r = run(&["disjoint", f, "--json"], &no_fallback);
+    assert_eq!(r.code, 1, "disjoint, fallback off: {}", r.stderr);
+    assert!(r.stderr.contains(INCONSISTENT), "{}", r.stderr);
     let r = run(
         &["disjoint", f, "--json"],
         &[
             ("RUSTDL_WEDGE_CONSISTENCY", "0"),
             ("RUSTDL_CLASSIFY_MAIN_CONSISTENCY_FALLBACK", "0"),
+            ("RUSTDL_PROPERTY_CONSISTENCY", "0"),
         ],
     );
     let v: serde_json::Value = serde_json::from_str(&r.stdout)

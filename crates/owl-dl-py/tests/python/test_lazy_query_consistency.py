@@ -41,6 +41,8 @@ def _clean_env(monkeypatch):
         "RUSTDL_WEDGE_CONSISTENCY",
         "RUSTDL_QUERY_LAZY_CONSISTENCY",
         "RUSTDL_QUERY_LAZY_CONSISTENCY_TAIL",
+        "RUSTDL_PROPERTY_CONSISTENCY",
+        "RUSTDL_PROPERTY_HIERARCHY_CONSISTENCY",
     ):
         monkeypatch.delenv(k, raising=False)
 
@@ -121,12 +123,30 @@ def test_a_property_surface_raises_on_an_inconsistent_kb(tmp_path, name):
         getattr(rustdl, name)(_props(tmp_path, 2))
 
 
+# #739: these decide consistency as `object_property_hierarchy` does; the light route
+# below is theirs only with `RUSTDL_PROPERTY_CONSISTENCY=0`.
+DECIDED = PROP_CALLS[2:]
+
+
 @pytest.mark.parametrize("name", PROP_CALLS)
 def test_a_property_surface_warns_when_undetermined(tmp_path, monkeypatch, name):
     monkeypatch.setenv("RUSTDL_WEDGE_CONSISTENCY", "0")
+    if name in DECIDED:
+        monkeypatch.setenv("RUSTDL_PROPERTY_CONSISTENCY", "0")
     result, cats = _call(name, _props(tmp_path, 2), ())
     assert result, f"{name}: the fixture answers non-empty"
     assert rustdl.ConsistencyUndeterminedWarning in cats, cats
+
+
+@pytest.mark.parametrize("name", DECIDED)
+def test_a_decided_property_surface_falls_through_to_the_main_tableau(
+    tmp_path, monkeypatch, name
+):
+    """#739: with the consistency wedge off the decision still finds the clash on the
+    main tableau, where the light route only flagged it."""
+    monkeypatch.setenv("RUSTDL_WEDGE_CONSISTENCY", "0")
+    with pytest.raises(rustdl.RustdlError, match="inconsistent"):
+        getattr(rustdl, name)(_props(tmp_path, 2))
 
 
 @pytest.mark.parametrize("name", PROP_CALLS)

@@ -108,10 +108,16 @@ pub(crate) fn materialize_inferred_class_assertions(
 #[allow(clippy::type_complexity)]
 pub(crate) fn materialize_inferred_property_assertions(
     path: &str,
-) -> PyResult<(Vec<(String, String, String)>, bool)> {
+) -> PyResult<(Vec<(String, String, String)>, bool, bool, u64)> {
     let ontology = load::load_path_noted(path)?;
-    owl_dl_reasoner::materialize_object_property_assertions_reporting(&ontology)
-        .map_err(reason_error_to_py)
+    let (rows, s) = owl_dl_reasoner::materialize_object_property_assertions_reporting(&ontology)
+        .map_err(reason_error_to_py)?;
+    Ok((
+        rows,
+        s.consistency_undetermined,
+        s.relies_on_trusted_consistency,
+        s.string_check_incomplete,
+    ))
 }
 
 /// Returns every inferred data property assertion as a 5-tuple
@@ -127,15 +133,18 @@ pub(crate) fn materialize_inferred_data_property_assertions(
     Vec<(String, String, String, String, String)>,
     Vec<String>,
     bool,
+    bool,
+    u64,
 )> {
     let ontology = load::load_path_noted(path)?;
-    let (rows, undetermined) =
-        owl_dl_reasoner::materialize_data_property_assertions_reporting(&ontology)
-            .map_err(reason_error_to_py)?;
+    let (rows, s) = owl_dl_reasoner::materialize_data_property_assertions_reporting(&ontology)
+        .map_err(reason_error_to_py)?;
     Ok((
         rows,
         crate::queries::gaps(&ontology)?.data_values().to_vec(),
-        undetermined,
+        s.consistency_undetermined,
+        s.relies_on_trusted_consistency,
+        s.string_check_incomplete,
     ))
 }
 
@@ -145,15 +154,16 @@ pub(crate) fn materialize_inferred_data_property_assertions(
 #[allow(clippy::type_complexity)]
 pub(crate) fn materialize_inferred_subobjectproperty_axioms(
     path: &str,
-) -> PyResult<(Vec<(String, String)>, Vec<String>, bool)> {
+) -> PyResult<(Vec<(String, String)>, Vec<String>, bool, bool, u64)> {
     let ontology = load::load_path_noted(path)?;
-    let (rows, undetermined) =
-        owl_dl_reasoner::materialize_subobjectproperty_axioms_reporting(&ontology)
-            .map_err(reason_error_to_py)?;
+    let (rows, s) = owl_dl_reasoner::materialize_subobjectproperty_axioms_reporting(&ontology)
+        .map_err(reason_error_to_py)?;
     Ok((
         rows,
         crate::queries::gaps(&ontology)?.object_hierarchy().to_vec(),
-        undetermined,
+        s.consistency_undetermined,
+        s.relies_on_trusted_consistency,
+        s.string_check_incomplete,
     ))
 }
 
@@ -163,15 +173,16 @@ pub(crate) fn materialize_inferred_subobjectproperty_axioms(
 #[allow(clippy::type_complexity)]
 pub(crate) fn materialize_inferred_subdataproperty_axioms(
     path: &str,
-) -> PyResult<(Vec<(String, String)>, Vec<String>, bool)> {
+) -> PyResult<(Vec<(String, String)>, Vec<String>, bool, bool, u64)> {
     let ontology = load::load_path_noted(path)?;
-    let (rows, undetermined) =
-        owl_dl_reasoner::materialize_subdataproperty_axioms_reporting(&ontology)
-            .map_err(reason_error_to_py)?;
+    let (rows, s) = owl_dl_reasoner::materialize_subdataproperty_axioms_reporting(&ontology)
+        .map_err(reason_error_to_py)?;
     Ok((
         rows,
         crate::queries::gaps(&ontology)?.data_hierarchy().to_vec(),
-        undetermined,
+        s.consistency_undetermined,
+        s.relies_on_trusted_consistency,
+        s.string_check_incomplete,
     ))
 }
 

@@ -561,8 +561,9 @@ pub fn inferred_object_property_values<A: ForIRI>(
 pub fn inferred_data_property_values<A: ForIRI>(
     onto: &SetOntology<A>,
 ) -> Result<DataPropertyValues, ReasonError> {
+    // #739: still 0.6's light route; the other property surfaces decide consistency.
     let (mut quints, consistency_undetermined) =
-        crate::materialize_data_property_assertions_reporting(onto)?;
+        crate::materialize_data_property_assertions_light(onto)?;
     quints.sort();
     quints.dedup();
     Ok(DataPropertyValues {

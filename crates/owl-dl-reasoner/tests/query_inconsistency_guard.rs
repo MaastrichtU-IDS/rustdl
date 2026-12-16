@@ -74,11 +74,18 @@ fn parse(axioms: &str) -> SetOntology<RcStr> {
 
 /// Which of the query surfaces report `Inconsistent`, with the flag set to `flag`.
 fn inconsistent_surfaces(axioms: &str, flag: &str) -> Vec<&'static str> {
+    inconsistent_surfaces_with(axioms, flag, "1")
+}
+
+/// As [`inconsistent_surfaces`], with `RUSTDL_PROPERTY_CONSISTENCY` (#739: the
+/// `materialize` surface's own consistency decision) set to `property`.
+fn inconsistent_surfaces_with(axioms: &str, flag: &str, property: &str) -> Vec<&'static str> {
     use owl_dl_reasoner::ReasonError::Inconsistent;
     let _lock = ENV_MUTEX
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let _g = SetEnvGuard::set("RUSTDL_QUERY_INCONSISTENCY_GUARD", flag);
+    let _p = SetEnvGuard::set("RUSTDL_PROPERTY_CONSISTENCY", property);
     let o = parse(axioms);
     let ce = horned_owl::model::Build::<RcStr>::new()
         .class("http://t/X")
@@ -161,10 +168,18 @@ fn every_surface_errors_on_an_unsatisfiable_nominal() {
     assert_eq!(inconsistent_surfaces(NOMINAL_BOTTOM, "1"), ALL);
 }
 
-/// With the flag off only the `ABox` saturation guards, which sees neither shape.
+/// With the flag off only the `ABox` saturation guards, which sees neither shape
+/// (with #739's property decision off too: `materialize` makes its own).
 #[test]
 fn without_the_guard_the_surfaces_answer() {
-    assert!(inconsistent_surfaces(NOMINAL_BOTTOM, "0").is_empty());
+    assert!(inconsistent_surfaces_with(NOMINAL_BOTTOM, "0", "0").is_empty());
+}
+
+/// #739: `materialize` decides consistency past the guard, so with the guard off it
+/// still errors; the other surfaces answer.
+#[test]
+fn without_the_guard_materialize_still_decides() {
+    assert_eq!(inconsistent_surfaces(NOMINAL_BOTTOM, "0"), ["materialize"]);
 }
 
 #[test]

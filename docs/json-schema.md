@@ -432,6 +432,8 @@ whenever `incomplete` is `true`; it never reports a pair that isn't entailed.
 
 ```json
 { "schema_version": 1, "incomplete": bool,
+  "consistency_undetermined": bool, "relies_on_trusted_consistency": bool,
+  "unencoded_chain_block_sats": u64,
   "object_properties": {
     "equivalent_groups": [[iri, ...], ...],
     "direct_subsumptions": [[sub_iri, sup_iri], ...]
@@ -446,13 +448,27 @@ whenever `incomplete` is `true`; it never reports a pair that isn't entailed.
 
 Object/data property hierarchies as a STRUCTURAL closure over declared
 properties: told + equivalent + inverse subsumption for object properties,
-told + equivalent for data properties. No entailment probe is run.
+told + equivalent for data properties. No subsumption probe is run.
 `equivalent_groups` lists each equivalence class (size ≥ 2, sorted);
 `direct_subsumptions` are the Hasse edges between distinct groups
 (`[sub_iri, sup_iri]`).
 
-`incomplete` is always `false`: no probe runs, so nothing can be cut. It is not
-a completeness claim. The routes the structural closure ignores are listed in
+`incomplete` is always `false`: no subsumption probe runs, so no hierarchy edge can be
+cut. It is not a completeness claim.
+
+The ontology's consistency is decided after the cheap query guard (#732): one bounded
+decision, as `consistent` makes it (the consistency wedge, #344's check of a data-counting
+`Sat`, then the main tableau), under `RUSTDL_PROPERTY_HIERARCHY_CONSISTENCY_MS` (default
+2000 ms; `0` is unbounded). An inconsistent ontology is an error (`ontology is
+inconsistent`, exit 1). `consistency_undetermined` is `true` when the decision gave up: the
+hierarchy is kept, and may be that of an inconsistent ontology, where every property pair is
+entailed. `relies_on_trusted_consistency` is `true` when the ontology was taken as consistent
+on the consistency wedge's model alone, or on a main-tableau model that rested on a pair
+block under unencoded role chains (#712), as `consistent --json` and `classify --json` report
+it. `unencoded_chain_block_sats` is the #712 count, as in `consistent --json`.
+`RUSTDL_PROPERTY_HIERARCHY_CONSISTENCY=0` skips the decision (the guard alone, as before
+#732); `=report` runs it and prints its verdict on stderr without acting on it. The three
+fields were added without a `schema_version` bump. The routes the structural closure ignores are listed in
 `structural_gaps` (#389/#390), with `object-dropped-axioms` / `data-dropped-axioms`
 whenever conversion dropped anything (#579: e.g. a SWRL rule `r(?x,?y) -> s(?x,?y)`
 entails `r ⊑ s`, which the closure misses). `dropped` (#579, no `schema_version`

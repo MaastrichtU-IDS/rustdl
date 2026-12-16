@@ -1380,6 +1380,19 @@ fn note_saturation_only(command: &str, show: bool) {
 
 /// #369: a positive answer whose KB consistency stayed undetermined. Not a
 /// give-up: stdout and the exit code are unchanged.
+/// #732: `property-hierarchy`'s own give-up, which has its own budget and exits 0.
+fn warn_prophier_consistency_undetermined(undetermined: bool) {
+    if undetermined {
+        eprintln!(
+            "warning: property-hierarchy: the ontology's consistency could not be decided \
+             within RUSTDL_PROPERTY_HIERARCHY_CONSISTENCY_MS (default 2000 ms; 0 is \
+             unbounded), so this hierarchy may be that of an inconsistent ontology, where \
+             every property pair is entailed. `rustdl consistent` decides it directly, but \
+             can take much longer."
+        );
+    }
+}
+
 fn warn_consistency_undetermined(command: &str, undetermined: bool) {
     if undetermined {
         eprintln!(
@@ -2856,6 +2869,8 @@ fn run() -> Result<()> {
         }
         Command::PropertyHierarchy { file, json } => {
             let onto = parse_ofn(&file)?;
+            // #732: as `consistent` holds it, for the same consistency decision (#674).
+            let _pq = owl_dl_core::nonsimple::per_query_scope();
             // #619: one conversion for the drops and the role-level flag.
             let (dropped, _, uro, dcs) = json_out::conversion_block_for_roles(&onto);
             warn_if_dropped(&dropped);
@@ -2866,13 +2881,24 @@ fn run() -> Result<()> {
             let h = owl_dl_reasoner::classify_property_hierarchies(&onto)
                 .context("classify_property_hierarchies")?;
             let (obj, data, gaps) = (h.object, h.data, h.gaps.hierarchy());
+            let undetermined = h.consistency_undetermined;
+            let trusted = h.relies_on_trusted_consistency;
             if json {
                 println!(
                     "{}",
                     serde_json::to_string_pretty(&json_out::build_prophier_json(
-                        &obj, &data, gaps, dropped, uro, dcs,
+                        &obj,
+                        &data,
+                        gaps,
+                        dropped,
+                        uro,
+                        dcs,
+                        undetermined,
+                        trusted,
                     ))?
                 );
+                warn_prophier_consistency_undetermined(undetermined);
+                note_trusted_wedge_consistency("property-hierarchy", trusted);
                 return Ok(());
             }
             println!("# object property hierarchy");
@@ -2884,6 +2910,8 @@ fn run() -> Result<()> {
                 println!("{a}\t{b}");
             }
             warn_structural_gaps("property hierarchy", &gaps);
+            warn_prophier_consistency_undetermined(undetermined);
+            note_trusted_wedge_consistency("property-hierarchy", trusted);
         }
         Command::Sat { file, class_iri } => {
             let onto = parse_ofn(&file)?;

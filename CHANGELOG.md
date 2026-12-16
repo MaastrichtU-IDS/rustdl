@@ -94,6 +94,25 @@ All notable changes to rustdl are documented here. Format is based on
 
 ### Fixed
 
+- **A functional data property, or an unqualified `DataMaxCardinality`, now limits a
+  qualified data count (found for #722; every datatype).**
+  - `FunctionalDataProperty(:p)` with `:A ⊑ ∃q.(≥2 p.D)` left `:A` satisfiable, as did
+    `∃q.(≤1 p ⊓ ≥2 p.D)`, for strings, integers, decimals, doubles, booleans and
+    dateTimes alike. The unqualified `≤n p` names no data range, so the tableau's data
+    count skipped it, and a qualified `≥2 p.D` builds no successors for the object `≤1`
+    to merge. Only a told `C ⊑ ≥2 p` on a named class was caught (syntactically).
+  - The count now takes `≤n p` as "at most `n` of `p`'s values in each datatype". A limit
+    on a super-property also bounds its sub-properties' values; a limit on a
+    sub-property never bounds the super-property.
+  - Each limit is checked after the existing check it extends, so the search changes
+    only where it finds a clash. `RUSTDL_DATA_UNQUALIFIED_LIMIT=0` reverts, and
+    `=report` counts the clashes it would add (`cd_top_limit_unsat` under
+    `--features counters`) without acting. Without that feature `=report` acts like `=0`,
+    and says so once on stderr.
+  - Not changed: `classify` still takes an `ABox` that counts data values as consistent on
+    the consistency wedge's model, without the check `consistent` runs (#344), and flags
+    it with `relies_on_trusted_consistency` (on main too; #730,
+    `docs/known-limitations/classify-consistency-skips-data-count-verify.md`).
 - **Facet-restricted `xsd:string` is reasoned with exactly (#722, stage PR2a).**
   - `DatatypeRestriction(xsd:string …)` with `pattern` / `length` / `minLength` /
     `maxLength` facets is now an exact string language (via `owl-dl-strings`), at every

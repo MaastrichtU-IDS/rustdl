@@ -511,6 +511,11 @@ fn expected() -> Vec<FlagRow> {
             true,
         ),
         (
+            "RUSTDL_DATA_UNQUALIFIED_LIMIT",
+            owl_dl_tableau::data_unqualified_limit_enabled,
+            true,
+        ),
+        (
             "RUSTDL_TABLEAU_PARENT_EQ_BLOCK",
             owl_dl_tableau::tableau_parent_eq_block_enabled,
             true,

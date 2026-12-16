@@ -4027,12 +4027,128 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
         /// refutes, with its deps; the order makes the returned deps deterministic.
         fn first_unsat<R: ValueRange>(
             by_role: HashMap<RoleId, SetAcc<R>>,
+            top: &TopLimits<'_>,
         ) -> Option<crate::graph::DepSet> {
             let mut accs: Vec<(RoleId, SetAcc<R>)> = by_role.into_iter().collect();
             accs.sort_unstable_by_key(|(rid, _)| *rid);
-            for (_, acc) in accs {
-                if card_sat::<R>(acc.universal, &acc.mins, &acc.maxs) == CardSat::Unsat {
+            for (rid, mut acc) in accs {
+                let universal = if top.limit_can_clash(rid, &acc.mins) {
+                    acc.universal.clone()
+                } else {
+                    acc.universal.take()
+                };
+                if card_sat::<R>(universal, &acc.mins, &acc.maxs) == CardSat::Unsat {
                     return Some(acc.deps);
+                }
+                if let Some(deps) = unsat_with_top_limit(rid, &acc, top) {
+                    return Some(deps);
+                }
+            }
+            None
+        }
+        /// #722: the unqualified `≤n r` labels of the node (`Max(n, r, ⊤)`: a
+        /// `FunctionalDataProperty`, an unqualified `DataMaxCardinality`, the NNF of
+        /// `¬≥(n+1) r`), the tightest per role. At most `n` `r`-successors in all means
+        /// at most `n` in any one bucket, so each is the limit `Card(universe, n)` on
+        /// `r` in every bucket. Never copied to a super-role or a sub-role.
+        struct TopLimits<'c> {
+            limits: HashMap<RoleId, (u32, crate::graph::DepSet)>,
+            /// Off under `RUSTDL_DATA_UNQUALIFIED_LIMIT=report`: count, don't clash.
+            act: bool,
+            /// Checks that ran with a limit, and the ones the limit made `Unsat`.
+            checks: &'c std::cell::Cell<u64>,
+            unsat: &'c std::cell::Cell<u64>,
+        }
+        impl TopLimits<'_> {
+            /// Whether `r`'s limit can refute `mins`: `card_sat`'s rules (c) and (d)
+            /// need demands whose counts sum past the limit, and (a) and (b) ignore
+            /// limits. A cheap pre-check (#729 review: +63% CPU on `ore_ont_10874`).
+            fn limit_can_clash<R: ValueRange>(&self, r: RoleId, mins: &[Card<R>]) -> bool {
+                self.limits.get(&r).is_some_and(|(n, _)| {
+                    mins.iter().map(|d| u64::from(d.n)).sum::<u64>() > u64::from(*n)
+                })
+            }
+        }
+        /// After `card_sat` found `acc` satisfiable: whether the role's unqualified
+        /// limit makes it unsatisfiable, with the limit's deps added. Run only after
+        /// the plain check, so every verdict and dependency set the limit does not
+        /// change is the one the node had without it. `card_sat` checks each limit
+        /// on its own against the demands, so with the node's own limits already
+        /// passed, the unqualified limit alone decides.
+        fn unsat_with_top_limit<R: ValueRange>(
+            rid: RoleId,
+            acc: &SetAcc<R>,
+            top: &TopLimits<'_>,
+        ) -> Option<crate::graph::DepSet> {
+            if !top.limit_can_clash(rid, &acc.mins) {
+                return None;
+            }
+            let (n, deps) = top.limits.get(&rid)?;
+            top.checks.set(top.checks.get() + 1);
+            let limit = [Card::new(R::universe(), *n)];
+            if card_sat::<R>(acc.universal.clone(), &acc.mins, &limit) != CardSat::Unsat {
+                return None;
+            }
+            top.unsat.set(top.unsat.get() + 1);
+            top.act.then(|| crate::deps::union(&acc.deps, deps))
+        }
+        /// #722: a limited role `p` with no constraint of its own in the bucket,
+        /// whose sub-roles demand values there (`≤1 p ⊓ ≥2 r.D`, `r ⊑ p`). #349 lifts a
+        /// demand only when two roles of the bucket are related, so `p` never saw it.
+        /// Each sub-role's demands, narrowed by its filter, are demands on `p`.
+        fn unsat_under_super_limit<R: ValueRange>(
+            by_role: &HashMap<RoleId, SetAcc<R>>,
+            top: &TopLimits<'_>,
+            h: Option<&RoleHierarchy>,
+        ) -> Option<crate::graph::DepSet> {
+            let h = h?;
+            // Walked up from the roles that demand values, so a node whose roles have
+            // no limited strict super-role costs one `super_roles` scan per role
+            // (#729 review: walking down from every limit cost +56% CPU on
+            // `ore_ont_10874`). Sorted by (limit, sub-role), so the demands reach
+            // `card_sat`'s greedy packing in `RoleId` order.
+            let mut pairs: Vec<(RoleId, RoleId)> = Vec::new();
+            for (&q, a) in by_role {
+                if a.mins.is_empty() {
+                    continue;
+                }
+                for &p in h.super_roles(q) {
+                    if p != q && top.limits.contains_key(&p) && !by_role.contains_key(&p) {
+                        pairs.push((p, q));
+                    }
+                }
+            }
+            if pairs.is_empty() {
+                return None;
+            }
+            pairs.sort_unstable();
+            let mut at = 0;
+            while at < pairs.len() {
+                let p = pairs[at].0;
+                let (n, limit_deps) = &top.limits[&p];
+                let mut mins: Vec<Card<R>> = Vec::new();
+                let mut deps = limit_deps.clone();
+                while at < pairs.len() && pairs[at].0 == p {
+                    let a = &by_role[&pairs[at].1];
+                    mins.extend(a.mins.iter().map(|c| {
+                        let range = a
+                            .universal
+                            .as_ref()
+                            .map_or_else(|| c.range.clone(), |u| c.range.intersect(u));
+                        Card::new(range, c.n)
+                    }));
+                    deps = crate::deps::union(&deps, &a.deps);
+                    at += 1;
+                }
+                if mins.iter().map(|d| u64::from(d.n)).sum::<u64>() <= u64::from(*n) {
+                    continue;
+                }
+                top.checks.set(top.checks.get() + 1);
+                if card_sat::<R>(None, &mins, &[Card::new(R::universe(), *n)]) == CardSat::Unsat {
+                    top.unsat.set(top.unsat.get() + 1);
+                    if top.act {
+                        return Some(deps);
+                    }
                 }
             }
             None
@@ -4153,6 +4269,35 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
         {
             return None;
         }
+        // #722: the unqualified limits (see `TopLimits`). The flag is read only
+        // when the node has one.
+        let mut limits: HashMap<RoleId, (u32, crate::graph::DepSet)> = HashMap::new();
+        for &(role, filler, kind, count, deps) in &items {
+            if let Role::Named(rid) = role
+                && kind == 3
+                && matches!(self.pool.get(filler), ConceptExpr::Top)
+                && limits.get(&rid).is_none_or(|(n, _)| count < *n)
+            {
+                limits.insert(rid, (count, deps.clone()));
+            }
+        }
+        let act = !limits.is_empty() && crate::data_unqualified_limit_enabled();
+        if !limits.is_empty() && !act && !crate::data_unqualified_limit_report() {
+            limits.clear();
+        }
+        #[cfg(feature = "counters")]
+        let (top_checks, top_unsat) = (
+            &self.counters.cd_top_limit_checks,
+            &self.counters.cd_top_limit_unsat,
+        );
+        #[cfg(not(feature = "counters"))]
+        let (top_checks, top_unsat) = (&std::cell::Cell::new(0), &std::cell::Cell::new(0));
+        let top = TopLimits {
+            limits,
+            act,
+            checks: top_checks,
+            unsat: top_unsat,
+        };
         // #327: absorption turns a told `G ⊑ ∀p.DKey(U)` (and a data range, `⊤ ⊑ ∀p.D`)
         // into a role rule that fires at successors, so the `∀` never reaches this
         // node's label. Read the ones that hold here as universal filters, for the
@@ -4347,6 +4492,28 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
             lift_through_hierarchy(&mut double_by_role, h);
             lift_through_hierarchy(&mut double_set_by_role, h);
         }
+        // #722: a limit on a super-role over its sub-roles' demands. Decided here,
+        // after the lifting, but returned only after every other check found nothing.
+        let super_limit = if top.limits.is_empty() || hierarchy.is_none() {
+            None
+        } else {
+            unsat_under_super_limit(&str_by_role, &top, hierarchy)
+                .or_else(|| unsat_under_super_limit(&int_by_role, &top, hierarchy))
+                .or_else(|| unsat_under_super_limit(&int_set_by_role, &top, hierarchy))
+                .or_else(|| unsat_under_super_limit(&int_union_by_role, &top, hierarchy))
+                .or_else(|| unsat_under_super_limit(&float_by_role, &top, hierarchy))
+                .or_else(|| unsat_under_super_limit(&double_by_role, &top, hierarchy))
+                .or_else(|| unsat_under_super_limit(&decimal_by_role, &top, hierarchy))
+                .or_else(|| unsat_under_super_limit(&date_by_role, &top, hierarchy))
+                .or_else(|| unsat_under_super_limit(&datetime_by_role, &top, hierarchy))
+                .or_else(|| unsat_under_super_limit(&float_set_by_role, &top, hierarchy))
+                .or_else(|| unsat_under_super_limit(&double_set_by_role, &top, hierarchy))
+                .or_else(|| unsat_under_super_limit(&decimal_set_by_role, &top, hierarchy))
+                .or_else(|| unsat_under_super_limit(&date_set_by_role, &top, hierarchy))
+                .or_else(|| unsat_under_super_limit(&datetime_set_by_role, &top, hierarchy))
+                .or_else(|| unsat_under_super_limit(&bool_by_role, &top, hierarchy))
+                .or_else(|| unsat_under_super_limit(&uri_by_role, &top, hierarchy))
+        };
         // #645 (B): `DisjointDataProperties(d e)` forbids one value on both roles. A
         // demand on `d` (or a sub-role) whose range, narrowed by its role's filter, is
         // a SINGLE value, and one on `e` with that same single value, name two
@@ -4733,65 +4900,71 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
             }
         }
         // Check integer bucket first (keeps the fast path byte-identical).
-        for acc in int_by_role.values() {
+        for (&rid, acc) in &int_by_role {
             if integer_sat(acc.universal, &acc.mins, &acc.maxs) == CardSat::Unsat {
                 return Some(acc.deps.clone());
             }
+            if let Some(deps) = unsat_with_top_limit(rid, acc, &top) {
+                return Some(deps);
+            }
         }
         // Check string bucket.
-        if let Some(deps) = first_unsat(str_by_role) {
+        if let Some(deps) = first_unsat(str_by_role, &top) {
             return Some(deps);
         }
         // Check float bucket (dense).
-        if let Some(deps) = first_unsat(float_by_role) {
+        if let Some(deps) = first_unsat(float_by_role, &top) {
             return Some(deps);
         }
         // Check decimal bucket (dense).
-        if let Some(deps) = first_unsat(decimal_by_role) {
+        if let Some(deps) = first_unsat(decimal_by_role, &top) {
             return Some(deps);
         }
         // Check date bucket (dense).
-        if let Some(deps) = first_unsat(date_by_role) {
+        if let Some(deps) = first_unsat(date_by_role, &top) {
             return Some(deps);
         }
         // Check dateTime bucket (dense).
-        if let Some(deps) = first_unsat(datetime_by_role) {
+        if let Some(deps) = first_unsat(datetime_by_role, &top) {
             return Some(deps);
         }
         // Check integer-oneof bucket (FiniteSet<i64>).
-        for acc in int_set_by_role.values() {
+        for (&rid, acc) in &int_set_by_role {
             if card_sat::<FiniteSet<i64>>(acc.universal.clone(), &acc.mins, &acc.maxs)
                 == CardSat::Unsat
             {
                 return Some(acc.deps.clone());
             }
+            if let Some(deps) = unsat_with_top_limit(rid, acc, &top) {
+                return Some(deps);
+            }
         }
         // Check float-oneof bucket (FiniteSet<OrdF64>).
-        if let Some(deps) = first_unsat(float_set_by_role) {
+        if let Some(deps) = first_unsat(float_set_by_role, &top) {
             return Some(deps);
         }
         // Check decimal-oneof bucket (FiniteSet<Decimal>).
-        if let Some(deps) = first_unsat(decimal_set_by_role) {
+        if let Some(deps) = first_unsat(decimal_set_by_role, &top) {
             return Some(deps);
         }
         // Check date-oneof bucket (FiniteSet<DateKey>).
-        if let Some(deps) = first_unsat(date_set_by_role) {
+        if let Some(deps) = first_unsat(date_set_by_role, &top) {
             return Some(deps);
         }
         // Check dateTime-oneof bucket (FiniteSet<DateTimeKey>).
-        if let Some(deps) = first_unsat(datetime_set_by_role) {
+        if let Some(deps) = first_unsat(datetime_set_by_role, &top) {
             return Some(deps);
         }
-        if let Some(deps) = first_unsat(bool_by_role) {
+        if let Some(deps) = first_unsat(bool_by_role, &top) {
             return Some(deps);
         }
-        if let Some(deps) = first_unsat(double_by_role) {
+        if let Some(deps) = first_unsat(double_by_role, &top) {
             return Some(deps);
         }
-        if let Some(deps) = first_unsat(double_set_by_role) {
+        if let Some(deps) = first_unsat(double_set_by_role, &top) {
             return Some(deps);
         }
-        if let Some(deps) = first_unsat(uri_by_role) {
+        if let Some(deps) = first_unsat(uri_by_role, &top) {
             return Some(deps);
         }
         // #334/#343: integer ranges, integer enumerations and integer interval unions
@@ -4868,12 +5041,20 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
         }
         let mut combined: Vec<(RoleId, SetAcc<IntUnion>)> = combined.into_iter().collect();
         combined.sort_unstable_by_key(|(rid, _)| *rid);
-        for (_, acc) in combined {
-            if card_sat::<IntUnion>(acc.universal, &acc.mins, &acc.maxs) == CardSat::Unsat {
+        for (rid, mut acc) in combined {
+            let universal = if top.limit_can_clash(rid, &acc.mins) {
+                acc.universal.clone()
+            } else {
+                acc.universal.take()
+            };
+            if card_sat::<IntUnion>(universal, &acc.mins, &acc.maxs) == CardSat::Unsat {
                 return Some(acc.deps);
             }
+            if let Some(deps) = unsat_with_top_limit(rid, &acc, &top) {
+                return Some(deps);
+            }
         }
-        None
+        super_limit
     }
 
     /// Partial satisfiability check.
@@ -4973,6 +5154,40 @@ pub fn chain_middle_enabled() -> bool {
 #[must_use]
 pub fn data_counting_role_hierarchy_enabled() -> bool {
     std::env::var_os("RUSTDL_DATA_COUNTING_ROLE_HIERARCHY").is_none_or(|v| v != "0")
+}
+
+/// Whether the concrete-domain count takes an unqualified `≤n r` as a limit on `r`'s
+/// data values (#722, `RUSTDL_DATA_UNQUALIFIED_LIMIT`, **default ON**, `=0`
+/// reverts, `=report` counts without acting).
+///
+/// A `FunctionalDataProperty(r)` is `⊤ ⊑ ≤1 r`, a `Max` over `⊤` with no data range,
+/// so the count skipped it. A qualified `≥2 r.D` builds no successors (the count owns
+/// it), so the object `≤1` never met it either: `∃q.(≤1 r ⊓ ≥2 r.{"a","b"})` was
+/// satisfiable. At most `n` successors in all is at most `n` in each bucket, so the
+/// limit is entailed and only adds clashes that hold.
+#[must_use]
+pub fn data_unqualified_limit_enabled() -> bool {
+    std::env::var_os("RUSTDL_DATA_UNQUALIFIED_LIMIT").is_none_or(|v| v != "0" && v != "report")
+}
+
+/// `RUSTDL_DATA_UNQUALIFIED_LIMIT=report`: run the limit's check and count it
+/// (`cd_top_limit_checks`, `cd_top_limit_unsat`), but never clash on it, so the search
+/// is main's. The counts exist only under `--features counters`: without it, `report`
+/// acts like `0`, and the first call says so once on stderr.
+#[must_use]
+pub fn data_unqualified_limit_report() -> bool {
+    let report = std::env::var_os("RUSTDL_DATA_UNQUALIFIED_LIMIT").is_some_and(|v| v == "report");
+    #[cfg(not(feature = "counters"))]
+    if report {
+        static WARNED: std::sync::Once = std::sync::Once::new();
+        WARNED.call_once(|| {
+            eprintln!(
+                "rustdl: RUSTDL_DATA_UNQUALIFIED_LIMIT=report counts only in a build with \
+                 --features counters; this build acts as if it were 0"
+            );
+        });
+    }
+    report
 }
 
 /// Whether the `DisjointDataProperties` shared-value check compares one value across

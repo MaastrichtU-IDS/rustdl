@@ -12235,12 +12235,20 @@ pub(crate) fn property_hierarchy_consistency(
     if !(property_hierarchy_consistency_enabled() || report) {
         return Some(true);
     }
+    let trace = report || std::env::var_os("RUSTDL_TRACE").is_some();
+    let t0 = std::time::Instant::now();
     if guard_ran
         && consistent_el_fastpath_enabled()
         && sat_inconsistency_all_surfaces_enabled()
         && !internal_has_individuals(internal)
         && classify::saturation_fast_path_admits(internal)
     {
+        if trace {
+            eprintln!(
+                "property-hierarchy: consistency decided by the closure in {} ms",
+                t0.elapsed().as_millis()
+            );
+        }
         return Some(true);
     }
     let ms = property_hierarchy_consistency_ms();
@@ -12265,11 +12273,12 @@ pub(crate) fn property_hierarchy_consistency(
         }
         Ok(Some(true) | None) | Err(_) => None,
     };
-    if report || std::env::var_os("RUSTDL_TRACE").is_some() {
+    if trace {
         eprintln!(
-            "property-hierarchy: consistency decided: consistent={} gave_up={}",
+            "property-hierarchy: consistency decided: consistent={} gave_up={} in {} ms",
             verdict != Some(false),
-            verdict.is_none()
+            verdict.is_none(),
+            t0.elapsed().as_millis()
         );
     }
     if report { Some(true) } else { verdict }

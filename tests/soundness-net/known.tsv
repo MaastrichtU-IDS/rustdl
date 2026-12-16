@@ -5,6 +5,7 @@
 case	surface	item	kind	ref	note
 c708-cap_inv1t	classify	KB	MISS	freeze	trusted_sat_refutations,relies_on_trusted_consistency,not-certified
 c708-cap_inv1t	realize	KB	MISS	freeze	witness_prune_active,witness_prune_may_drop,relies_on_trusted_consistency
+c708-cap_inv1t	prophier	KB	MISS	freeze	consistency_undetermined
 g363c-case-00045	classify	pair|http://gen.rustdl/o#C2|http://gen.rustdl/o#C4	MISS	freeze	trusted_sat_refutations,dropped,data_case_split_risk,not-certified
 g363c-case-00045	classify	pair|http://gen.rustdl/o#C5|http://gen.rustdl/o#C4	MISS	freeze	trusted_sat_refutations,dropped,data_case_split_risk,not-certified
 g363c-case-00049	classify	unsat|http://gen.rustdl/o#C3	MISS	freeze	trusted_sat_refutations,dropped,data_case_split_risk,not-certified
@@ -21,12 +22,15 @@ g363c-case-00551	realize	type|http://gen.rustdl/o#a1|http://gen.rustdl/o#C1	MISS
 g363d-case-00175	classify	KB	MISS	freeze	trusted_sat_refutations,data_case_split_risk,not-certified
 g363d-case-00175	consistent	KB	MISS	freeze	data_case_split_risk
 g363d-case-00175	realize	KB	MISS	freeze	witness_prune_active,data_case_split_risk
+g363d-case-00175	prophier	KB	MISS	freeze	data_case_split_risk
 g363d-case-00281	classify	KB	MISS	freeze	trusted_sat_refutations,relies_on_trusted_consistency,dropped,data_case_split_risk,not-certified
 g363d-case-00281	consistent	KB	MISS	freeze	relies_on_trusted_consistency,dropped,data_case_split_risk
 g363d-case-00281	realize	KB	MISS	freeze	witness_prune_active,witness_prune_may_drop,relies_on_trusted_consistency,dropped,data_case_split_risk
+g363d-case-00281	prophier	KB	MISS	freeze	dropped,data_case_split_risk
 g363d-case-00381	classify	KB	MISS	freeze	trusted_sat_refutations,relies_on_trusted_consistency,data_case_split_risk,not-certified
 g363d-case-00381	consistent	KB	MISS	freeze	relies_on_trusted_consistency,data_case_split_risk
 g363d-case-00381	realize	KB	MISS	freeze	witness_prune_active,witness_prune_may_drop,relies_on_trusted_consistency,data_case_split_risk
+g363d-case-00381	prophier	KB	MISS	freeze	data_case_split_risk
 g363d-case-00436	classify	pair|http://gen.rustdl/o#Q|http://gen.rustdl/o#C2	MISS	freeze	trusted_sat_refutations,dropped,not-certified
 g363d-case-00436	classify	unsat|http://gen.rustdl/o#C0	MISS	freeze	trusted_sat_refutations,dropped,not-certified
 g363d-case-00436	sat|http://gen.rustdl/o#C0	unsat|http://gen.rustdl/o#C0	MISS	freeze	not-certified
@@ -46,6 +50,7 @@ g363d-case-00836	realize	type|http://gen.rustdl/o#a0|http://gen.rustdl/o#C2	MISS
 g363d-case-00837	classify	KB	MISS	freeze	trusted_sat_refutations,dropped,data_case_split_risk,not-certified
 g363d-case-00837	consistent	KB	MISS	freeze	dropped,data_case_split_risk
 g363d-case-00837	realize	KB	MISS	freeze	witness_prune_active,witness_prune_may_drop,dropped,data_case_split_risk
+g363d-case-00837	prophier	KB	MISS	freeze	dropped,data_case_split_risk
 g363d-case-00869	classify	pair|http://gen.rustdl/o#P|http://gen.rustdl/o#Q	MISS	freeze	data_case_split_risk,not-certified
 g363d-case-00869	sub|http://gen.rustdl/o#P|http://gen.rustdl/o#Q	pair|http://gen.rustdl/o#P|http://gen.rustdl/o#Q	MISS	freeze	data_case_split_risk,not-certified
 g363d-case-00873	classify	unsat|http://gen.rustdl/o#P	MISS	freeze	trusted_sat_refutations,data_case_split_risk,not-certified

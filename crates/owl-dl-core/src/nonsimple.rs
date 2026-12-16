@@ -678,8 +678,10 @@ thread_local! {
 
 /// While the returned guard lives, on this thread, an analysis that falls back on `state_cap`
 /// is retried with minimised automata and only read roles counted (#674). The CLI's per-query
-/// commands (`sat`, `subclass`, `explain`, `sat-expr`, `subclass-expr`) hold it around their
-/// one query; `classify`, `realize` and library callers do not, so their encoding is unchanged.
+/// commands (`sat`, `subclass`, `explain`, `sat-expr`, `subclass-expr`, `consistent`,
+/// `property-hierarchy`) hold it around their one query, and the reasoner's property-hierarchy
+/// functions hold it themselves (#736); `classify`, `realize` and other library callers do
+/// not, so their encoding is unchanged.
 #[must_use = "the scope lasts only while the guard is alive"]
 pub fn per_query_scope() -> PerQueryScope {
     PerQueryScope(PER_QUERY_SCOPE.with(|s| s.replace(true)))

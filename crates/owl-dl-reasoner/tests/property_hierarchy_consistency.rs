@@ -19,7 +19,8 @@ use horned_owl::io::ofn::reader::read as read_ofn;
 use horned_owl::model::RcStr;
 use horned_owl::ontology::set::SetOntology;
 use owl_dl_reasoner::{
-    PropertyHierarchies, ReasonError, classify_property_hierarchies, is_consistent_with_stats,
+    PropertyClassification, PropertyHierarchies, ReasonError, classify_data_property_hierarchy,
+    classify_object_property_hierarchy, classify_property_hierarchies, is_consistent_with_stats,
 };
 use std::fmt::Write as _;
 use std::io::Cursor;
@@ -305,29 +306,143 @@ fn trusted_consistency_matches_consistent_and_classify() {
     }
 }
 
-/// Fable's #735 review, F1: `lp3_tbox` is inconsistent (`HermiT` and Konclude). Under the
-/// per-query scope `consistent` holds (#674) it is decided inconsistent; without it, the
-/// main tableau's model rests on a pair block under unencoded role chains (#712), which
-/// is never a clean `consistent`.
-#[test]
-fn lp3_tbox_is_never_a_clean_consistent() {
-    let _g = lock();
+fn lp3_tbox() -> SetOntology<RcStr> {
     let src = include_str!("../../owl-dl-cli/tests/fixtures/prophier/lp3_tbox.ofn");
-    let (o, _): (SetOntology<RcStr>, _) =
-        read_ofn(&mut Cursor::new(src), ParserConfiguration::default()).unwrap();
-    match classify_property_hierarchies(&o) {
-        Err(ReasonError::Inconsistent) => {}
-        Ok(h) => assert!(
-            h.relies_on_trusted_consistency || h.consistency_undetermined,
-            "an unflagged hierarchy of an inconsistent ontology"
-        ),
-        Err(e) => panic!("{e}"),
-    }
-    let _pq = owl_dl_core::nonsimple::per_query_scope();
+    read_ofn(&mut Cursor::new(src), ParserConfiguration::default())
+        .unwrap()
+        .0
+}
+
+/// Fable's #735 review, F1: `lp3_tbox` is inconsistent (`HermiT` and Konclude), decided
+/// so under the per-query scope `consistent` holds (#674). Since #736 every
+/// property-hierarchy function holds that scope itself, so a library caller holds none,
+/// and the scope is released after the call.
+#[test]
+fn lp3_tbox_is_inconsistent_on_every_property_hierarchy_function() {
+    let _g = lock();
+    let o = lp3_tbox();
     assert!(matches!(
         classify_property_hierarchies(&o),
         Err(ReasonError::Inconsistent)
     ));
+    assert!(matches!(
+        classify_object_property_hierarchy(&o),
+        Err(ReasonError::Inconsistent)
+    ));
+    assert!(matches!(
+        classify_data_property_hierarchy(&o),
+        Err(ReasonError::Inconsistent)
+    ));
+    assert!(!owl_dl_core::nonsimple::per_query_scope_active());
+}
+
+/// #736: with the encoding off, `lp3_tbox`'s main-tableau model rests on a pair block
+/// under unencoded role chains (#712): trusted, with the count, on every function.
+#[test]
+fn an_unencoded_chain_block_is_trusted_and_counted() {
+    let _g = lock();
+    let _e = SetEnvGuard::set("RUSTDL_NONSIMPLE_ENCODE", "0");
+    let o = lp3_tbox();
+    let h = classify_property_hierarchies(&o).expect("trusted, not decided");
+    assert!(h.relies_on_trusted_consistency && !h.consistency_undetermined);
+    assert!(h.unencoded_chain_block_sats > 0);
+    for side in [
+        classify_object_property_hierarchy(&o).unwrap(),
+        classify_data_property_hierarchy(&o).unwrap(),
+        h.object,
+        h.data,
+    ] {
+        assert!(side.relies_on_trusted_consistency() && !side.consistency_undetermined());
+        assert!(side.unencoded_chain_block_sats() > 0);
+    }
+}
+
+/// #736: `classify_object_property_hierarchy` / `classify_data_property_hierarchy`
+/// took the light lazy route, so they answered on W1 (an `ABox` union, `MISSED[0]`),
+/// W8 (`TBox` only, `MISSED[4]`) and the other inconsistencies the cheap guard misses.
+#[test]
+fn single_side_functions_error_where_the_guard_missed() {
+    let _g = lock();
+    for body in MISSED.iter().chain(&CAUGHT) {
+        let o = onto(body);
+        assert!(
+            matches!(
+                classify_object_property_hierarchy(&o),
+                Err(ReasonError::Inconsistent)
+            ),
+            "object: {body}"
+        );
+        assert!(
+            matches!(
+                classify_data_property_hierarchy(&o),
+                Err(ReasonError::Inconsistent)
+            ),
+            "data: {body}"
+        );
+    }
+}
+
+fn signals(c: &PropertyClassification) -> (bool, bool, u64) {
+    (
+        c.consistency_undetermined(),
+        c.relies_on_trusted_consistency(),
+        c.unencoded_chain_block_sats(),
+    )
+}
+
+/// #736: on consistent KBs (trusted or not) each single-side function gives the pair's
+/// side, with the pair's signals.
+#[test]
+fn single_side_functions_match_the_pair() {
+    let _g = lock();
+    let bodies = CONSISTENT.iter().chain(TRUST.iter().map(|(b, _)| b));
+    for body in bodies {
+        let o = onto(body);
+        let h = classify_property_hierarchies(&o).expect("consistent");
+        let pair = (
+            h.consistency_undetermined,
+            h.relies_on_trusted_consistency,
+            h.unencoded_chain_block_sats,
+        );
+        let obj = classify_object_property_hierarchy(&o).expect("consistent");
+        let data = classify_data_property_hierarchy(&o).expect("consistent");
+        for (side, of_pair) in [(&obj, &h.object), (&data, &h.data)] {
+            assert_eq!(
+                side.direct_subsumptions(),
+                of_pair.direct_subsumptions(),
+                "{body}"
+            );
+            assert_eq!(
+                side.equivalent_groups(),
+                of_pair.equivalent_groups(),
+                "{body}"
+            );
+            assert_eq!(signals(side), pair, "{body}");
+            assert_eq!(signals(of_pair), pair, "{body}");
+        }
+    }
+    for (body, trusted) in TRUST {
+        let o = onto(body);
+        assert_eq!(
+            classify_object_property_hierarchy(&o)
+                .unwrap()
+                .relies_on_trusted_consistency(),
+            trusted,
+            "{body}"
+        );
+    }
+}
+
+/// #736: a give-up on a single-side function keeps the hierarchy and flags it.
+#[test]
+fn a_single_side_give_up_is_undetermined_never_an_error() {
+    let _g = lock();
+    let o = onto(&many(false));
+    let _ms = SetEnvGuard::set("RUSTDL_PROPERTY_HIERARCHY_CONSISTENCY_MS", "1");
+    let obj = classify_object_property_hierarchy(&o).expect("a give-up is not an error");
+    assert!(obj.consistency_undetermined() && !obj.relies_on_trusted_consistency());
+    let data = classify_data_property_hierarchy(&o).expect("a give-up is not an error");
+    assert!(data.consistency_undetermined());
 }
 
 /// Fable's #735 review, F2: the trust flag is reset on every decision, so a trusted

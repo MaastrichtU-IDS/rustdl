@@ -170,10 +170,14 @@ pub fn materialize_object_property_assertions_reporting<A: horned_owl::model::Fo
 ) -> Result<(Vec<(String, String, String)>, ConsistencySignals), ReasonError> {
     let _pq = property_classify::surface_scope();
     let internal = owl_dl_core::convert::convert_ontology(onto)?;
-    let decided = property_classify::surface_decision(&internal)?;
-    let out = object_property_assertions_checked(&internal, decided.is_some())?;
+    let decided = property_classify::surface_decision(
+        onto,
+        &internal,
+        "materialize_object_property_assertions",
+    )?;
+    let out = object_property_assertions_checked(&internal, decided.as_ref().map(|d| &d.abox))?;
     let signals = property_classify::surface_signals(
-        decided,
+        decided.as_ref().map(|d| d.signals),
         &internal,
         "materialize_object_property_assertions",
         out.is_empty(),
@@ -200,14 +204,15 @@ pub fn materialize_property_assertions_reporting<A: horned_owl::model::ForIRI>(
 > {
     let _pq = property_classify::surface_scope();
     let internal = owl_dl_core::convert::convert_ontology(onto)?;
-    let decided = property_classify::surface_decision(&internal)?;
-    let object = object_property_assertions_checked(&internal, decided.is_some())?;
+    let decided =
+        property_classify::surface_decision(onto, &internal, "materialize_property_assertions")?;
+    let object = object_property_assertions_checked(&internal, decided.as_ref().map(|d| &d.abox))?;
     if decided.is_none() && query_kb_inconsistent(&internal) {
         return Err(ReasonError::Inconsistent);
     }
     let data = data_property_assertions_of(onto);
     let signals = property_classify::surface_signals(
-        decided,
+        decided.as_ref().map(|d| d.signals),
         &internal,
         "materialize_property_assertions",
         object.is_empty() && data.is_empty(),
@@ -215,15 +220,27 @@ pub fn materialize_property_assertions_reporting<A: horned_owl::model::ForIRI>(
     Ok((object, data, signals))
 }
 
-/// The object assertions, after the #313 guard unless `decided` (the consistency
-/// decision ran its own guard).
+/// #739 (Fable's #740 review, F1): the object edge set behind only 0.6's cheap guard
+/// (#313), with no consistency decision and no lazy check. For `justify`'s oracle, which
+/// runs it per call and decides consistency itself (an `Err(Inconsistent)` here is
+/// entailment, and the `NegativeObjectPropertyAssertion` probe follows): a 2 s decision
+/// per oracle call would multiply.
+pub(crate) fn materialize_object_property_assertions_unchecked<A: horned_owl::model::ForIRI>(
+    onto: &horned_owl::ontology::set::SetOntology<A>,
+) -> Result<Vec<(String, String, String)>, ReasonError> {
+    let internal = owl_dl_core::convert::convert_ontology(onto)?;
+    materialize_object_property_assertions_from(&internal)
+}
+
+/// The object assertions: from the decision's `ABox` saturation when one ran (its guard
+/// saturated the `ABox` already), else after the #313 guard.
 fn object_property_assertions_checked(
     internal: &InternalOntology,
-    decided: bool,
+    decided: Option<&abox_saturation::SaturationResult>,
 ) -> Result<Vec<(String, String, String)>, ReasonError> {
-    if decided {
-        let result = abox_saturation::saturate_abox_consistency(internal);
-        Ok(object_property_assertions_of(internal, &result))
+    if let Some(result) = decided {
+        // The decision's guard already ran the `ABox` saturation: reuse its edges.
+        Ok(object_property_assertions_of(internal, result))
     } else {
         materialize_object_property_assertions_from(internal)
     }
@@ -346,13 +363,17 @@ pub fn materialize_data_property_assertions_reporting<A: horned_owl::model::ForI
 > {
     let _pq = property_classify::surface_scope();
     let internal = owl_dl_core::convert::convert_ontology(onto)?;
-    let decided = property_classify::surface_decision(&internal)?;
+    let decided = property_classify::surface_decision(
+        onto,
+        &internal,
+        "materialize_data_property_assertions",
+    )?;
     if decided.is_none() && query_kb_inconsistent(&internal) {
         return Err(ReasonError::Inconsistent);
     }
     let out = data_property_assertions_of(onto);
     let signals = property_classify::surface_signals(
-        decided,
+        decided.as_ref().map(|d| d.signals),
         &internal,
         "materialize_data_property_assertions",
         out.is_empty(),
@@ -731,14 +752,18 @@ pub fn materialize_subobjectproperty_axioms_reporting<A: horned_owl::model::ForI
 ) -> Result<(Vec<(String, String)>, ConsistencySignals), ReasonError> {
     let _pq = property_classify::surface_scope();
     let internal = owl_dl_core::convert::convert_ontology(onto)?;
-    let decided = property_classify::surface_decision(&internal)?;
+    let decided = property_classify::surface_decision(
+        onto,
+        &internal,
+        "materialize_subobjectproperty_axioms",
+    )?;
     if decided.is_none() && query_kb_inconsistent(&internal) {
         return Err(ReasonError::Inconsistent);
     }
     let edges = crate::property_closure::object_edges(onto);
     let pairs = crate::property_closure::object_named_pairs(&edges);
     let signals = property_classify::surface_signals(
-        decided,
+        decided.as_ref().map(|d| d.signals),
         &internal,
         "materialize_subobjectproperty_axioms",
         pairs.is_empty(),
@@ -768,14 +793,15 @@ pub fn materialize_subdataproperty_axioms_reporting<A: horned_owl::model::ForIRI
 ) -> Result<(Vec<(String, String)>, ConsistencySignals), ReasonError> {
     let _pq = property_classify::surface_scope();
     let internal = owl_dl_core::convert::convert_ontology(onto)?;
-    let decided = property_classify::surface_decision(&internal)?;
+    let decided =
+        property_classify::surface_decision(onto, &internal, "materialize_subdataproperty_axioms")?;
     if decided.is_none() && query_kb_inconsistent(&internal) {
         return Err(ReasonError::Inconsistent);
     }
     let edges = crate::property_closure::data_edges(onto);
     let pairs = crate::property_closure::data_named_pairs(&edges);
     let signals = property_classify::surface_signals(
-        decided,
+        decided.as_ref().map(|d| d.signals),
         &internal,
         "materialize_subdataproperty_axioms",
         pairs.is_empty(),

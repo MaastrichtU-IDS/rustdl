@@ -1294,7 +1294,8 @@ pub(crate) struct PropHierJson {
     pub(crate) object_properties: PropHierSide,
     pub(crate) data_properties: PropHierSide,
     /// #732: the KB's consistency stayed undetermined: the bounded decision run after
-    /// the cheap query guard (`RUSTDL_PROPERTY_HIERARCHY_CONSISTENCY_MS`, default 2000)
+    /// the cheap query guard (`RUSTDL_PROPERTY_CONSISTENCY_MS`, old name
+    /// `RUSTDL_PROPERTY_HIERARCHY_CONSISTENCY_MS`, default 2000)
     /// gave up, so this hierarchy may be that of an inconsistent KB, where every
     /// property pair is entailed. Separate from `incomplete`; not a give-up of the
     /// hierarchy itself. A KB found inconsistent is an error instead. Added without a

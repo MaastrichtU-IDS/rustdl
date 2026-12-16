@@ -298,38 +298,67 @@ fn an_empty_answer_is_decided_and_a_give_up_flags_it() {
 /// Decision 3: `=0`, under either name, is 0.6's light route exactly. On W1 the five
 /// empty answers are unchecked and unflagged (the miss this issue fixes); the
 /// non-empty sub-object closure runs the light check, whose wedge finds the clash.
+/// `=report` answers the same (Fable's #740 review, F4: report mode traces the decision
+/// and never changes or weakens an answer).
 #[test]
-fn the_flag_off_is_the_light_route_under_either_name() {
+fn the_flag_off_and_report_are_the_light_route_under_either_name() {
     let _g = lock();
     let o = onto(W[0].1);
-    for key in [
-        "RUSTDL_PROPERTY_CONSISTENCY",
-        "RUSTDL_PROPERTY_HIERARCHY_CONSISTENCY",
+    for (key, value) in [
+        ("RUSTDL_PROPERTY_CONSISTENCY", "0"),
+        ("RUSTDL_PROPERTY_HIERARCHY_CONSISTENCY", "0"),
+        ("RUSTDL_PROPERTY_CONSISTENCY", "report"),
+        ("RUSTDL_PROPERTY_HIERARCHY_CONSISTENCY", "report"),
     ] {
-        let _off = SetEnvGuard::set(key, "0");
+        let _off = SetEnvGuard::set(key, value);
         for (name, r) in all(&o) {
             if name == "sub-object" {
-                assert!(matches!(r, Err(ReasonError::Inconsistent)), "{key} {name}");
+                assert!(
+                    matches!(r, Err(ReasonError::Inconsistent)),
+                    "{key}={value} {name}"
+                );
             } else {
                 assert_eq!(
                     r.unwrap(),
                     (0, ConsistencySignals::default()),
-                    "{key} {name}"
+                    "{key}={value} {name}"
                 );
             }
         }
+        assert!(!owl_dl_core::nonsimple::per_query_scope_active());
     }
 }
 
-/// The new name wins over the old one; the old one alone still governs.
+/// The new name wins over the old one, both ways (Fable's #740 review, F5).
 #[test]
 fn the_new_flag_name_wins_over_the_old_one() {
     let _g = lock();
     let o = onto(W[0].1);
-    let _old = SetEnvGuard::set("RUSTDL_PROPERTY_HIERARCHY_CONSISTENCY", "0");
-    let _new = SetEnvGuard::set("RUSTDL_PROPERTY_CONSISTENCY", "1");
-    let r = disjoint_object_properties_reporting(&o);
-    assert!(matches!(r, Err(ReasonError::Inconsistent)), "{r:?}");
+    {
+        let _old = SetEnvGuard::set("RUSTDL_PROPERTY_HIERARCHY_CONSISTENCY", "0");
+        let _new = SetEnvGuard::set("RUSTDL_PROPERTY_CONSISTENCY", "1");
+        let r = disjoint_object_properties_reporting(&o);
+        assert!(
+            matches!(r, Err(ReasonError::Inconsistent)),
+            "old=0 new=1: {r:?}"
+        );
+    }
+    let _old = SetEnvGuard::set("RUSTDL_PROPERTY_HIERARCHY_CONSISTENCY", "1");
+    let _new = SetEnvGuard::set("RUSTDL_PROPERTY_CONSISTENCY", "0");
+    let (rows, s) = disjoint_object_properties_reporting(&o).expect("old=1 new=0: light");
+    assert!(rows.is_empty() && s == ConsistencySignals::default());
+}
+
+/// The new budget name wins over the old one (F5): with the old one at 1 ms and the new
+/// one generous, `many` is decided.
+#[test]
+fn the_new_budget_name_wins_over_the_old_one() {
+    let _g = lock();
+    let o = many();
+    let _old = SetEnvGuard::set("RUSTDL_PROPERTY_HIERARCHY_CONSISTENCY_MS", "1");
+    let _new = SetEnvGuard::set("RUSTDL_PROPERTY_CONSISTENCY_MS", "60000");
+    let (_, s) = disjoint_object_properties_reporting(&o).unwrap();
+    assert!(!s.consistency_undetermined, "{s:?}");
 }
 
 /// The old budget name still bounds the decision.

@@ -343,13 +343,13 @@ fn checked<A: ForIRI>(
 > {
     let _pq = crate::property_classify::surface_scope();
     let internal = convert_ontology(onto)?;
-    let decided = crate::property_classify::surface_decision(&internal)?;
+    let decided = crate::property_classify::surface_decision(onto, &internal, surface)?;
     if decided.is_none() && crate::query_kb_inconsistent(&internal) {
         return Err(ReasonError::Inconsistent);
     }
     let (object, data) = pairs(onto);
     let signals = crate::property_classify::surface_signals(
-        decided,
+        decided.as_ref().map(|d| d.signals),
         &internal,
         surface,
         object.is_empty() && data.is_empty(),

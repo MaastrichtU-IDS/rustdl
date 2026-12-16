@@ -1382,9 +1382,22 @@ fn note_saturation_only(command: &str, show: bool) {
 /// #369: a positive answer whose KB consistency stayed undetermined. Not a
 /// give-up: stdout and the exit code are unchanged.
 /// #732/#739: a property surface's own give-up (`property-hierarchy`, `disjoint`'s
-/// property half, `realize --properties`), which has its own budget and exits 0.
+/// property half, `realize --properties`), which has its own budget and exits 0. With an
+/// unbounded budget (`_MS=0`) the give-up is a stall, not the budget (Fable's #740
+/// review, F2).
 fn warn_property_consistency_undetermined(command: &str, undetermined: bool) {
-    if undetermined {
+    if !undetermined {
+        return;
+    }
+    if owl_dl_reasoner::property_consistency_ms() == 0 {
+        eprintln!(
+            "warning: {command}: the ontology's consistency decision stopped without a \
+             verdict (an internal limit, not the budget: RUSTDL_PROPERTY_CONSISTENCY_MS=0 is \
+             unbounded), so this answer may be that of an inconsistent ontology, where \
+             every property pair is entailed. `rustdl consistent` decides it directly, but \
+             can take much longer."
+        );
+    } else {
         eprintln!(
             "warning: {command}: the ontology's consistency could not be decided within \
              RUSTDL_PROPERTY_CONSISTENCY_MS (or its old name \
@@ -2719,8 +2732,12 @@ fn run() -> Result<()> {
                 .context("disjoint_properties")?;
             let undetermined = signals.consistency_undetermined;
             let trusted = signals.relies_on_trusted_consistency;
-            // #739: on stderr in both modes, as `property-hierarchy`.
-            warn_property_consistency_undetermined("disjoint (properties)", undetermined);
+            // #739: on stderr in both modes, as `property-hierarchy`. Under
+            // `RUSTDL_PROPERTY_CONSISTENCY=0` (or `=report`) the property half takes 0.6's
+            // light route, and its give-up prints 0.6's warning, on the text path only.
+            if owl_dl_reasoner::property_consistency_enabled() {
+                warn_property_consistency_undetermined("disjoint (properties)", undetermined);
+            }
             note_trusted_wedge_consistency("disjoint (properties)", trusted);
             let gaps = owl_dl_reasoner::property_structural_gaps(&onto)
                 .context("property_structural_gaps")?
@@ -2762,6 +2779,9 @@ fn run() -> Result<()> {
                 println!("{a}\t{b}");
             }
             warn_structural_gaps("property disjointness", &gaps);
+            if !owl_dl_reasoner::property_consistency_enabled() {
+                warn_consistency_undetermined("disjoint (properties)", undetermined);
+            }
             exit_if_no_verdict(classes.no_verdict());
         }
         Command::Individuals {
@@ -3378,10 +3398,14 @@ fn run() -> Result<()> {
                         Err(e) => (Err(e), Vec::new(), ConsistencySignals::default()),
                     };
                 write_materialized_properties(&mut std::io::stdout().lock(), object, || Ok(data))?;
-                warn_property_consistency_undetermined(
-                    "realize --properties",
-                    signals.consistency_undetermined,
-                );
+                // Under `RUSTDL_PROPERTY_CONSISTENCY=0` (or `=report`), 0.6's light route,
+                // whose give-up 0.6 did not print here: nothing, as 0.6.
+                if owl_dl_reasoner::property_consistency_enabled() {
+                    warn_property_consistency_undetermined(
+                        "realize --properties",
+                        signals.consistency_undetermined,
+                    );
+                }
                 note_trusted_wedge_consistency(
                     "realize --properties",
                     signals.relies_on_trusted_consistency,

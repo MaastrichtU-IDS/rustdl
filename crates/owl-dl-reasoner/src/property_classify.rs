@@ -216,14 +216,16 @@ pub fn classify_data_property_hierarchy<A: ForIRI>(
     ))
 }
 
-/// #736/#739: with `RUSTDL_PROPERTY_CONSISTENCY=0` the property surfaces other than
-/// [`classify_property_hierarchies`] keep 0.6's route: the cheap guard, then the light
-/// lazy check ([`crate::lazy_inconsistency_check_light`], on a non-empty answer only),
-/// with no per-query scope. That check already errs on an `ABox` union, a `∀` or an
-/// object count, so `=0` is no weaker than 0.6; its give-up sets
-/// [`ConsistencySignals::consistency_undetermined`]. (`=report` takes the decision.)
+/// #736/#739: with `RUSTDL_PROPERTY_CONSISTENCY=0` or `=report` the property surfaces
+/// other than [`classify_property_hierarchies`] keep 0.6's route: the cheap guard, then
+/// the light lazy check ([`crate::lazy_inconsistency_check_light`], on a non-empty answer
+/// only), with no per-query scope. That check already errs on an `ABox` union, a `∀` or
+/// an object count, so `=0` is no weaker than 0.6; its give-up sets
+/// [`ConsistencySignals::consistency_undetermined`]. Under `=report` the decision also
+/// runs, on its own conversion, and is only traced ([`surface_decision`]), so report
+/// mode never changes an answer (Fable's #740 review, F4).
 pub(crate) fn light_route() -> bool {
-    !property_consistency_enabled() && !property_consistency_report()
+    !property_consistency_enabled()
 }
 
 /// #739: the per-query scope a property surface holds (#674), unless it takes the light
@@ -232,19 +234,51 @@ pub(crate) fn surface_scope() -> Option<owl_dl_core::nonsimple::PerQueryScope> {
     (!light_route()).then(owl_dl_core::nonsimple::per_query_scope)
 }
 
-/// #739: a property surface's consistency decision on `internal`: the cheap guard, then
-/// [`property_hierarchy_consistency`]. `None` on the light route, where the caller runs
-/// 0.6's guard and [`surface_signals`] runs the light check.
+/// #739: a property surface's consistency decision: its signals, and the guard's `ABox`
+/// saturation for a caller that needs its edges.
+pub(crate) struct SurfaceDecision {
+    pub(crate) signals: ConsistencySignals,
+    pub(crate) abox: crate::abox_saturation::SaturationResult,
+}
+
+/// #739: a property surface's consistency decision on `internal` (converted from `onto`):
+/// the cheap guard, then [`property_hierarchy_consistency`]. `None` on the light route,
+/// where the caller runs 0.6's guard and [`surface_signals`] runs the light check; under
+/// `=report` the decision then runs on its own conversion of `onto` under the per-query
+/// scope, and its verdict is traced as `surface`'s, never acted on.
 ///
 /// # Errors
 /// [`ReasonError::Inconsistent`] when the guard or the decision finds a clash.
-pub(crate) fn surface_decision(
+pub(crate) fn surface_decision<A: ForIRI>(
+    onto: &SetOntology<A>,
     internal: &InternalOntology,
-) -> Result<Option<ConsistencySignals>, ReasonError> {
+    surface: &str,
+) -> Result<Option<SurfaceDecision>, ReasonError> {
     if light_route() {
+        if property_consistency_report() {
+            report_decision(onto, surface);
+        }
         return Ok(None);
     }
-    decide_converted(internal).map(|(_, signals)| Some(signals))
+    decide_converted(internal, surface).map(|d| {
+        Some(SurfaceDecision {
+            signals: d.signals,
+            abox: d.abox,
+        })
+    })
+}
+
+/// `=report` on a property surface: the decision on a separate conversion under the
+/// per-query scope (which can change the conversion, so the answer's is left alone),
+/// traced on stderr and dropped.
+fn report_decision<A: ForIRI>(onto: &SetOntology<A>, surface: &str) {
+    let _pq = owl_dl_core::nonsimple::per_query_scope();
+    let outcome = owl_dl_core::convert::convert_ontology(onto)
+        .map_err(ReasonError::from)
+        .and_then(|internal| decide_converted(&internal, surface).map(|_| ()));
+    if let Err(e) = outcome {
+        eprintln!("{surface}: consistency decided (report, not acted on): {e}");
+    }
 }
 
 /// #739: the signals of a property surface's answer: the decision's, or on the light
@@ -278,12 +312,22 @@ struct Decided {
     signals: ConsistencySignals,
 }
 
+/// [`decide_converted`]'s result: the guard's closure and `ABox` saturation, and the
+/// decision's signals.
+struct ConvertedDecision {
+    closure: owl_dl_saturation::Subsumers,
+    abox: crate::abox_saturation::SaturationResult,
+    signals: ConsistencySignals,
+}
+
 /// #732/#736: the cheap query guard, then [`property_hierarchy_consistency`]. Callers
 /// hold [`owl_dl_core::nonsimple::per_query_scope`] across it, so the conversion's
 /// analysis retries a state-cap fallback as `consistent`'s does (#674).
 fn decide<A: ForIRI>(onto: &SetOntology<A>) -> Result<Decided, ReasonError> {
     let internal = owl_dl_core::convert::convert_ontology(onto)?;
-    let (closure, signals) = decide_converted(&internal)?;
+    let ConvertedDecision {
+        closure, signals, ..
+    } = decide_converted(&internal, "property-hierarchy")?;
     Ok(Decided {
         internal,
         closure,
@@ -291,11 +335,13 @@ fn decide<A: ForIRI>(onto: &SetOntology<A>) -> Result<Decided, ReasonError> {
     })
 }
 
-/// [`decide`] on a converted ontology: the guard's closure and the signals.
+/// [`decide`] on a converted ontology, for `surface` (the trace's label).
 fn decide_converted(
     internal: &InternalOntology,
-) -> Result<(owl_dl_saturation::Subsumers, ConsistencySignals), ReasonError> {
-    if crate::abox_saturation::saturate_abox_consistency(internal).clash {
+    surface: &str,
+) -> Result<ConvertedDecision, ReasonError> {
+    let abox = crate::abox_saturation::saturate_abox_consistency(internal);
+    if abox.clash {
         return Err(ReasonError::Inconsistent);
     }
     let (inconsistent, closure) = crate::query_kb_inconsistent_keeping_closure(internal);
@@ -306,21 +352,22 @@ fn decide_converted(
     let closure = closure.unwrap_or_else(|| owl_dl_saturation::saturate(internal));
     // #732: the guard misses an inconsistency only the wedge or the main tableau finds.
     let (verdict, unencoded_chain_block_sats) =
-        property_hierarchy_consistency(internal, &closure, guard_ran);
+        property_hierarchy_consistency(internal, &closure, guard_ran, surface);
     let (consistency_undetermined, relies_on_trusted_consistency) = match verdict {
         Verdict::Inconsistent => return Err(ReasonError::Inconsistent),
         Verdict::Consistent => (false, false),
         Verdict::Trusted => (false, true),
         Verdict::Undetermined => (true, false),
     };
-    Ok((
+    Ok(ConvertedDecision {
         closure,
-        ConsistencySignals {
+        abox,
+        signals: ConsistencySignals {
             consistency_undetermined,
             relies_on_trusted_consistency,
             unencoded_chain_block_sats,
         },
-    ))
+    })
 }
 
 /// Both property hierarchies and their structural gaps (#389), from ONE
@@ -404,15 +451,17 @@ pub fn classify_property_hierarchies<A: ForIRI>(
 /// entailed, so an empty answer is the same miss (#739).
 ///
 /// **Default ON**; `=0` reverts (the pair to the guard alone, every other property surface
-/// to 0.6's light lazy check); `=report` runs the decision and prints
-/// its verdict on stderr without acting on it.
+/// to 0.6's light lazy check); `=report` answers as `=0` and also runs the decision,
+/// printing its verdict on stderr without acting on it.
 #[must_use]
 pub fn property_consistency_enabled() -> bool {
     property_consistency_flag().is_none_or(|v| v != "0" && v != "report")
 }
 
 /// #739: `RUSTDL_PROPERTY_CONSISTENCY`, or its #732 name
-/// `RUSTDL_PROPERTY_HIERARCHY_CONSISTENCY` (an alias; the new name wins).
+/// `RUSTDL_PROPERTY_HIERARCHY_CONSISTENCY` (an alias; the new name wins). A set new name
+/// is the only one read, even when empty: `RUSTDL_PROPERTY_CONSISTENCY=` is ON whatever
+/// the old name says.
 fn property_consistency_flag() -> Option<std::ffi::OsString> {
     std::env::var_os("RUSTDL_PROPERTY_CONSISTENCY")
         .or_else(|| std::env::var_os("RUSTDL_PROPERTY_HIERARCHY_CONSISTENCY"))
@@ -424,8 +473,8 @@ pub fn property_hierarchy_consistency_enabled() -> bool {
     property_consistency_enabled()
 }
 
-/// `RUSTDL_PROPERTY_HIERARCHY_CONSISTENCY=report` (see
-/// [`property_hierarchy_consistency_enabled`]).
+/// `RUSTDL_PROPERTY_CONSISTENCY=report` (or its old name
+/// `RUSTDL_PROPERTY_HIERARCHY_CONSISTENCY=report`; see [`property_consistency_enabled`]).
 #[must_use]
 pub fn property_consistency_report() -> bool {
     property_consistency_flag().is_some_and(|v| v == "report")
@@ -437,11 +486,14 @@ pub fn property_hierarchy_consistency_report() -> bool {
     property_consistency_report()
 }
 
-/// #732: the budget of [`property_hierarchy_consistency`], in ms
-/// (`RUSTDL_PROPERTY_HIERARCHY_CONSISTENCY_MS`; default
-/// [`lazy_query_consistency_ms`], 2000, the budget of the other property surfaces'
-/// lazy check; `0` unbounded). Over it the verdict is undetermined: the hierarchy is
-/// kept and flagged, never lost.
+/// #732/#739: the budget of [`property_hierarchy_consistency`], in ms
+/// (`RUSTDL_PROPERTY_CONSISTENCY_MS`, or its old name
+/// `RUSTDL_PROPERTY_HIERARCHY_CONSISTENCY_MS`; default [`lazy_query_consistency_ms`],
+/// 2000, the budget of the other query surfaces' lazy check; `0` unbounded). Over it the
+/// verdict is undetermined: the answer is kept and flagged, never lost.
+///
+/// When the new name is set it is the only one read: an unparseable value there gives
+/// the default, not the old name's value.
 #[must_use]
 pub fn property_consistency_ms() -> u64 {
     std::env::var("RUSTDL_PROPERTY_CONSISTENCY_MS")
@@ -485,6 +537,7 @@ fn property_hierarchy_consistency(
     internal: &InternalOntology,
     closure: &owl_dl_saturation::Subsumers,
     guard_ran: bool,
+    surface: &str,
 ) -> (Verdict, u64) {
     let report = property_consistency_report();
     if !(property_consistency_enabled() || report) {
@@ -500,7 +553,7 @@ fn property_hierarchy_consistency(
     {
         if trace {
             eprintln!(
-                "property-hierarchy: consistency decided by the closure in {} ms",
+                "{surface}: consistency decided by the closure in {} ms",
                 t0.elapsed().as_millis()
             );
         }
@@ -544,8 +597,7 @@ fn property_hierarchy_consistency(
     };
     if trace {
         eprintln!(
-            "property-hierarchy: consistency decided: consistent={} gave_up={} trusted={} \
-             in {} ms",
+            "{surface}: consistency decided: consistent={} gave_up={} trusted={} in {} ms",
             verdict != Verdict::Inconsistent,
             verdict == Verdict::Undetermined,
             verdict == Verdict::Trusted,

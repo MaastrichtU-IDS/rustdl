@@ -180,3 +180,85 @@ fn disjoint_and_realize_properties_report_the_decision() {
     );
     assert_eq!(json(&stdout)["relies_on_trusted_consistency"], false);
 }
+
+/// Fable's #740 review. F1: `justify … property` asks its oracle per candidate, and the
+/// oracle's edge set takes no consistency decision (one per call multiplied a 2 s give-up).
+/// The control proves the trace fires: `realize --properties` on the same file prints it.
+/// F4: the trace names the surface, also under `=report`.
+#[test]
+fn justify_runs_no_property_decision_and_traces_name_the_surface() {
+    let f = Fixture::new(
+        "justify739",
+        "TransitiveObjectProperty(:r) ObjectPropertyAssertion(:r :a :b) \
+         ObjectPropertyAssertion(:r :b :c)\n",
+    );
+    let trace = [("RUSTDL_TRACE", "1")];
+    let decided = ": consistency decided";
+    let (code, _, stderr) = run(&["realize", "--properties", f.path()], &trace);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(
+        stderr.contains(&format!("materialize_property_assertions{decided}")),
+        "control: the trace fires: {stderr}"
+    );
+    let (code, stdout, stderr) = run(
+        &[
+            "justify",
+            f.path(),
+            "property",
+            "http://ex.org/t#a",
+            "http://ex.org/t#r",
+            "http://ex.org/t#c",
+        ],
+        &trace,
+    );
+    assert_eq!(code, 0, "{stdout}\n{stderr}");
+    assert!(stdout.contains("justification"), "{stdout}");
+    assert!(
+        !stderr.contains(decided),
+        "a decision inside justify: {stderr}"
+    );
+    let (code, _, stderr) = run(
+        &["disjoint", f.path()],
+        &[("RUSTDL_PROPERTY_CONSISTENCY", "report")],
+    );
+    assert_eq!(code, 0, "{stderr}");
+    assert!(
+        stderr.contains(&format!("disjoint_properties{decided}")),
+        "report traces the surface: {stderr}"
+    );
+}
+
+/// F3: under `RUSTDL_PROPERTY_CONSISTENCY=0` the property half is 0.6's light route, and
+/// stderr is 0.6's: the generic warning on `disjoint`'s text path, none on
+/// `realize --properties`. (The light check's give-up, forced by turning the wedge off.)
+#[test]
+fn the_flag_off_prints_the_old_warnings() {
+    let f = Fixture::new(
+        "off739",
+        "Declaration(ObjectProperty(:p)) Declaration(ObjectProperty(:q)) \
+         DisjointObjectProperties(:p :q) \
+         ClassAssertion(ObjectUnionOf(:A :B) :i) ClassAssertion(:D :i) \
+         ObjectPropertyAssertion(:s :i :j)\n",
+    );
+    let env = [
+        ("RUSTDL_PROPERTY_CONSISTENCY", "0"),
+        ("RUSTDL_WEDGE_CONSISTENCY", "0"),
+    ];
+    let (code, _, stderr) = run(&["disjoint", f.path()], &env);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(
+        stderr.contains("disjoint (properties): the KB's consistency could not be determined"),
+        "0.6's warning: {stderr}"
+    );
+    assert!(
+        !stderr.contains("RUSTDL_PROPERTY_CONSISTENCY_MS"),
+        "{stderr}"
+    );
+    let (code, _, stderr) = run(&["realize", "--properties", f.path()], &env);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(
+        !stderr.contains("RUSTDL_PROPERTY_CONSISTENCY_MS"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("could not be"), "{stderr}");
+}

@@ -85,9 +85,12 @@ no `no_verdict` and no note:
 - the property materializers (`materialize_*_property_assertions`, the sub-property axioms);
 - the property-disjointness queries.
 
-Since #739 both take the light route only with `RUSTDL_PROPERTY_CONSISTENCY=0`. By default they
-run `property-hierarchy`'s bounded consistency decision, on a KB with no individual too, and an
-empty answer too; its give-up sets `consistency_undetermined`.
+Since #739 both take the light route only with `RUSTDL_PROPERTY_CONSISTENCY=0` (or `=report`).
+By default they run `property-hierarchy`'s bounded consistency decision, on a KB with no
+individual too, and an empty answer too. **The default route has the same gap:** the decision
+(`decide_converted`) maps a stall (`Err` or `NoVerdict` from the consistency check) to
+`consistency_undetermined` alone, with no `no_verdict` and no note, as it does a budget
+give-up. `property-hierarchy` shares it. The same test pins both routes.
 
 `prove` uses the light check only for a witnessed inconsistency and never reports "undetermined",
 so a stall there changes nothing it prints. A test pins the gap

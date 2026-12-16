@@ -1035,7 +1035,9 @@ fn a_depth_cut_in_the_lazy_tail_is_not_a_no_verdict() {
 /// `disjoint` probes no class pair; the told `DisjointObjectProperties` is the positive
 /// answer. When this is fixed, flip it. #739: `disjoint` takes the light route only with
 /// `RUSTDL_PROPERTY_CONSISTENCY=0`; by default it runs its own bounded decision, which this
-/// forced stall also makes give up: flagged the same way, through the decision.
+/// forced stall also makes give up, with the same gap: `decide_converted` maps the stall
+/// (`Err` / `NoVerdict`) to `consistency_undetermined` alone, no `no_verdict`, no note
+/// (Fable's #740 review, F2). Both arms pin the gap.
 #[test]
 fn a_stall_in_the_light_lazy_tail_is_not_reported() {
     let f = Fixture::with(
@@ -1057,6 +1059,15 @@ fn a_stall_in_the_light_lazy_tail_is_not_reported() {
     assert_eq!(
         j["consistency_undetermined"], true,
         "#739's decision gave up: {j}"
+    );
+    assert_eq!(
+        j["no_verdict"], false,
+        "the gap, default route: no field: {j}"
+    );
+    assert!(
+        !decided.stderr.contains(MARKER),
+        "the gap, default route: no note: {}",
+        decided.stderr
     );
     let env = [
         ("RUSTDL_QUERY_LAZY_CONSISTENCY_TAIL", "1"),

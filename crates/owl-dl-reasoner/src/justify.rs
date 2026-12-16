@@ -650,7 +650,9 @@ pub fn entails_reporting<A: ForIRI>(
             //   (2) the NegOPA inconsistency probe, which still covers edges
             //       outside that fragment (class-axiom / tableau-derived).
             // The NegOPA probe alone was incomplete for (1) — see issue #28.
-            match crate::materialize_object_property_assertions(onto) {
+            // #739: unchecked (no consistency decision per oracle call); this arm and
+            // the probe below decide consistency themselves.
+            match crate::materialize_object_property_assertions_unchecked(onto) {
                 Ok(edges) => {
                     if edges
                         .iter()

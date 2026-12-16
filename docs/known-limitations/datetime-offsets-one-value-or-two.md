@@ -1,36 +1,45 @@
-# `xsd:dateTime`: one instant at two timezone offsets, one value or two? (open lead)
+# `xsd:dateTime`: values at different timezone offsets, and timezone-less points
 
-**Status:** open, not adjudicated. Found in the #741 review (#722 PR4), 2026-12-16. Not a known
-wrong answer: the two readings below disagree, and the question is which one OWL 2 means.
+**Status:** no rustdl wrong answer known. Found in the #741 review (#722 PR4), 2026-12-16;
+read against the OWL 2 Structural Specification, §4.7 (W3C Recommendation, 11 December 2012).
+One HermiT answer below looks like a HermiT defect (a candidate for
+`docs/assurance/oracle-defects.md`).
 
-## The disagreement
+## What §4.7 says
 
-rustdl counts a timezone-less `xsd:dateTime` point range as one value. It does not decide
-timezoned dateTimes at all: those axioms drop, signalled in `dropped` (`unsupported data
-range`). HermiT 1.4.5 reads the instant written at different offsets as distinct values:
+- **One instant at two offsets is two data values.** §4.7 calls such values "equal, but not
+  identical", and its own example makes a `FunctionalDataProperty` inconsistent with
+  `…T04:00:00-05:00` and `…T10:00:00+01:00`. Equal values pass a facet comparison; but as data
+  values they are distinct, so they count twice.
+- **A value with an offset never equals a timezone-less one.** §4.7: "T1 is not equal to T2"
+  for `T1` with an offset and `T2` without. It orders them by widening the timezone-less `T2` to
+  `T2low` (`T2` at +14:00) and `T2high` (`T2` at −14:00): `T1 < T2` if `T1 < T2low`, and
+  `T1 > T2` if `T1 > T2high`.
 
-| input | HermiT | rustdl (main `b762320b` and #741 alike) |
-|---|---|---|
-| `≥2 p.dateTime[t, t]`, `t = 2020-01-01T00:00:00` (no timezone) | satisfiable | **unsatisfiable**, `dropped {}` |
-| the same with `t = …T00:00:00Z` | satisfiable | dropped (signalled) |
-| `i : ≤1 p.dateTime[Z-point]`, `p(i, "…T00:00:00Z")`, `p(i, "…T01:00:00+01:00")` | inconsistent | dropped (signalled) |
+## The cases
 
-Only the first row is a decided disagreement. If HermiT's reading holds there (a timezone-less
-point admits more than one value, presumably the timezoned values it cannot order against),
-it is an **unsound positive in rustdl**: a false unsat, unsignalled. If rustdl's reading holds,
-HermiT is wrong. It predates #741.
+| input | HermiT 1.4.5 | rustdl (main `b762320b` and #741 alike) | §4.7 |
+|---|---|---|---|
+| `i : ≤1 p.dateTime[Z-point]`, `p(i, "…T00:00:00Z")`, `p(i, "…T01:00:00+01:00")` | inconsistent | dropped (signalled: `unsupported data range`) | inconsistent: two values. HermiT is right; rustdl does not decide it |
+| `≥2 p.dateTime[t, t]`, `t = …T00:00:00Z` | satisfiable | dropped (signalled) | satisfiable: every offset form of that instant lies in the range |
+| `≥2 p.dateTime[t, t]`, `t = 2020-01-01T00:00:00` (no timezone) | satisfiable | **unsatisfiable**, `dropped {}` | unsatisfiable, by the inference below. rustdl is right; HermiT's answer looks like a HermiT defect |
 
-## Where to look
+**The timezone-less point.** Take a value `T1` with an offset. It is not equal to `t`
+("T1 is not equal to T2"). If `T1 < tlow` it is below `t`, and fails `minInclusive t`; if
+`T1 > thigh` it is above `t`, and fails `maxInclusive t`; inside the 28-hour window it is
+incomparable with `t`, and fails both. So no offset value lies in `[t, t]`, which holds
+exactly the timezone-less `t`: one value, and `≥2` is unsat.
 
-OWL 2 Structural Specification §4.7 (Time Instants) defines the value space of `xsd:dateTime`.
-The manager's reading of it is that the values are time-line instants, which favours rustdl.
-That has not been checked clause by clause, and XSD 1.1's value space also carries the
-timezone offset. Settle it from the text before changing either the reasoner or a test.
+**Caveat:** that among timezone-less values the order is the plain one, so that `[t, t]`
+holds only `t` itself, is an inference. §4.7 does not spell out comparisons between two
+timezone-less values. The answer rests on that reading.
 
 ## What depends on it
 
+- rustdl drops every timezoned dateTime, with the drop signalled, so neither offset row is a
+  silent answer. Deciding them later must count the instant at two offsets as two values.
 - `data_intersection_lowering.rs::a_dense_point_intersection_under_a_count_and_a_complement`
-  asserts the dateTime point's `≥1` (sat) and its complement checks (HermiT agrees), but not
-  its `≥2`, so it pins neither reading.
+  asserts the dateTime point's `≥1` (sat) and its complement checks, not its `≥2`. No new
+  assertion is added.
 - Records: `~/rustdl/sweeps/assurance/722/pr4/i742/hermit-ctl.out` (`dtz-*`) and
-  `hermit-ctl2.out` (`dt-*`); rustdl's answers above are `consistent --json` on the `ctl2` files.
+  `hermit-ctl2.out` (`dt-*`); rustdl's answers are `consistent --json` on the `ctl2` files.

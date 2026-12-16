@@ -1285,6 +1285,13 @@ pub(crate) struct PropHierJson {
     pub(crate) incomplete: bool,
     pub(crate) object_properties: PropHierSide,
     pub(crate) data_properties: PropHierSide,
+    /// #732: the KB's consistency stayed undetermined: the bounded decision run after
+    /// the cheap query guard (`RUSTDL_PROPERTY_HIERARCHY_CONSISTENCY_MS`, default 2000)
+    /// gave up, so this hierarchy may be that of an inconsistent KB, where every
+    /// property pair is entailed. Separate from `incomplete`; not a give-up of the
+    /// hierarchy itself. A KB found inconsistent is an error instead. Added without a
+    /// `schema_version` bump.
+    pub(crate) consistency_undetermined: bool,
     /// #389/#390: constructs present that this STRUCTURAL surface ignores and that
     /// can entail a relation it would report (see
     /// `owl_dl_reasoner::property_structural_gaps`). Empty means none of the known
@@ -1334,11 +1341,13 @@ pub(crate) fn build_prophier_json(
     dropped: BTreeMap<String, u64>,
     universal_role_ordinary: bool,
     data_case_split_risk: bool,
+    consistency_undetermined: bool,
 ) -> PropHierJson {
     PropHierJson {
         schema_version: SCHEMA_VERSION,
         universal_role_ordinary,
         data_case_split_risk,
+        consistency_undetermined,
         incomplete: false,
         object_properties: side(obj),
         data_properties: side(data),

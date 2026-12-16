@@ -12175,6 +12175,106 @@ pub fn query_no_seed_tail_enabled() -> bool {
 /// `individuals`) keep #401's [`consistency_fallback_ms`], which cost them no
 /// answer. The wedge's build (one clausify) has no deadline: on `ore_ont_15655`
 /// the check took about 6.6 s.
+/// #732: whether `property-hierarchy` (and the Python `*_property_hierarchy`
+/// functions) decide the KB's consistency beyond the cheap query guard
+/// ([`query_kb_inconsistent_keeping_closure`]). That guard does not see an
+/// inconsistency only the wedge or the main tableau finds (a union, a `∀`, an
+/// object or data count, a TBox-only clash), and the command then printed the
+/// hierarchy of an inconsistent KB with exit 0 and no flag: `ore_ont_16321`, `16372`,
+/// `4198` and `7610` (all inconsistent per `HermiT` and Konclude). Under the flag one
+/// bounded decision ([`property_hierarchy_consistency`]) runs after the guard: a clash
+/// is an error, as on every other surface, and a give-up keeps the hierarchy and sets
+/// `consistency_undetermined`.
+///
+/// **Default ON**; `=0` reverts; `=report` runs the decision and prints its verdict on
+/// stderr without acting on it.
+#[must_use]
+pub fn property_hierarchy_consistency_enabled() -> bool {
+    std::env::var_os("RUSTDL_PROPERTY_HIERARCHY_CONSISTENCY")
+        .is_none_or(|v| v != "0" && v != "report")
+}
+
+/// `RUSTDL_PROPERTY_HIERARCHY_CONSISTENCY=report` (see
+/// [`property_hierarchy_consistency_enabled`]).
+#[must_use]
+pub fn property_hierarchy_consistency_report() -> bool {
+    std::env::var_os("RUSTDL_PROPERTY_HIERARCHY_CONSISTENCY").is_some_and(|v| v == "report")
+}
+
+/// #732: the budget of [`property_hierarchy_consistency`], in ms
+/// (`RUSTDL_PROPERTY_HIERARCHY_CONSISTENCY_MS`; default
+/// [`lazy_query_consistency_ms`], 2000, the budget of the other property surfaces'
+/// lazy check; `0` unbounded). Over it the verdict is undetermined: the hierarchy is
+/// kept and flagged, never lost.
+#[must_use]
+pub fn property_hierarchy_consistency_ms() -> u64 {
+    std::env::var("RUSTDL_PROPERTY_HIERARCHY_CONSISTENCY_MS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or_else(lazy_query_consistency_ms)
+}
+
+/// #732: decide the KB's consistency for `property-hierarchy` after the cheap guard,
+/// reusing its complete closure (see [`property_hierarchy_consistency_enabled`]).
+/// `Some(false)`: inconsistent. `Some(true)`: consistent, or not checked (flag off,
+/// report mode). `None`: no verdict within [`property_hierarchy_consistency_ms`].
+///
+/// One [`is_consistent_internal_with`] under full effort, as `consistent` decides it:
+/// the `ABox`-seeded wedge, #344's verify of a `Sat` on a data-counting KB, and the
+/// main tableau (with no individual, the bounded tail). A main-tableau `Sat` that is
+/// not a model outside the #664 regime decides nothing (as in classify's #661 arm).
+/// With no individual on a gate-admitted input the guard's closure is already the
+/// verdict ([`consistent_from_el_saturator`]'s case): `consistent` here, with no second
+/// saturation, which a short deadline could cut into a spurious give-up.
+pub(crate) fn property_hierarchy_consistency(
+    internal: &InternalOntology,
+    closure: &owl_dl_saturation::Subsumers,
+    guard_ran: bool,
+) -> Option<bool> {
+    let report = property_hierarchy_consistency_report();
+    if !(property_hierarchy_consistency_enabled() || report) {
+        return Some(true);
+    }
+    if guard_ran
+        && consistent_el_fastpath_enabled()
+        && sat_inconsistency_all_surfaces_enabled()
+        && !internal_has_individuals(internal)
+        && classify::saturation_fast_path_admits(internal)
+    {
+        return Some(true);
+    }
+    let ms = property_hierarchy_consistency_ms();
+    let deadline =
+        (ms > 0).then(|| std::time::Instant::now() + std::time::Duration::from_millis(ms));
+    // The guard ran the `ABox` saturation and, when enabled, the reflexive check, and
+    // `closure` is an unbounded saturation of this same `internal`.
+    let route = MainConsistencyRoute {
+        abox_saturation_done: true,
+        wedge_stalled: false,
+        reflexive_checked_by_caller: guard_ran,
+        bounded_prep: Some(closure.clone()),
+    };
+    let verdict = {
+        let _full = consistency_full_effort_enabled().then(EarlyAbandonSuppression::new);
+        is_consistent_internal_with(internal.clone(), deadline, route)
+    };
+    let verdict = match verdict {
+        Ok(Some(false)) => Some(false),
+        Ok(Some(true)) if LAST_MAIN_CONSISTENCY_SAT_IS_MODEL.with(std::cell::Cell::get) => {
+            Some(true)
+        }
+        Ok(Some(true) | None) | Err(_) => None,
+    };
+    if report || std::env::var_os("RUSTDL_TRACE").is_some() {
+        eprintln!(
+            "property-hierarchy: consistency decided: consistent={} gave_up={}",
+            verdict != Some(false),
+            verdict.is_none()
+        );
+    }
+    if report { Some(true) } else { verdict }
+}
+
 #[must_use]
 pub fn lazy_query_consistency_ms() -> u64 {
     std::env::var("RUSTDL_QUERY_LAZY_CONSISTENCY_MS")

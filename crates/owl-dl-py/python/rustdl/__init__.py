@@ -1253,18 +1253,24 @@ materialize_inferred_subdataproperty_axioms = _structural(
 def object_property_hierarchy(path):
     """Inferred object property hierarchy: `(equivalent_groups,
     direct_subsumptions)`. Structural; emits `StructuralGapWarning` when the
-    ontology has constructs it ignores."""
-    groups, direct, gaps = _object_property_hierarchy_native(path)
+    ontology has constructs it ignores. Raises if the ontology is inconsistent, and
+    emits `ConsistencyUndeterminedWarning` when its consistency could not be decided
+    within the budget (#732)."""
+    groups, direct, gaps, undetermined = _object_property_hierarchy_native(path)
     _warn_if_structural_gaps("object_property_hierarchy", gaps)
+    _warn_if_consistency_undetermined("object_property_hierarchy", undetermined)
     return groups, direct
 
 
 def data_property_hierarchy(path):
     """Inferred data property hierarchy: `(equivalent_groups,
     direct_subsumptions)`. Structural; emits `StructuralGapWarning` when the
-    ontology has constructs it ignores."""
-    groups, direct, gaps = _data_property_hierarchy_native(path)
+    ontology has constructs it ignores. Raises if the ontology is inconsistent, and
+    emits `ConsistencyUndeterminedWarning` when its consistency could not be decided
+    within the budget (#732)."""
+    groups, direct, gaps, undetermined = _data_property_hierarchy_native(path)
     _warn_if_structural_gaps("data_property_hierarchy", gaps)
+    _warn_if_consistency_undetermined("data_property_hierarchy", undetermined)
     return groups, direct
 
 def disjoint_classes(path):

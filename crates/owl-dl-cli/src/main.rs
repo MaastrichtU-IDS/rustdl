@@ -2866,13 +2866,21 @@ fn run() -> Result<()> {
             let h = owl_dl_reasoner::classify_property_hierarchies(&onto)
                 .context("classify_property_hierarchies")?;
             let (obj, data, gaps) = (h.object, h.data, h.gaps.hierarchy());
+            let undetermined = h.consistency_undetermined;
             if json {
                 println!(
                     "{}",
                     serde_json::to_string_pretty(&json_out::build_prophier_json(
-                        &obj, &data, gaps, dropped, uro, dcs,
+                        &obj,
+                        &data,
+                        gaps,
+                        dropped,
+                        uro,
+                        dcs,
+                        undetermined,
                     ))?
                 );
+                warn_consistency_undetermined("property-hierarchy", undetermined);
                 return Ok(());
             }
             println!("# object property hierarchy");
@@ -2884,6 +2892,7 @@ fn run() -> Result<()> {
                 println!("{a}\t{b}");
             }
             warn_structural_gaps("property hierarchy", &gaps);
+            warn_consistency_undetermined("property-hierarchy", undetermined);
         }
         Command::Sat { file, class_iri } => {
             let onto = parse_ofn(&file)?;

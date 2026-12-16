@@ -289,34 +289,36 @@ pub(crate) fn disjoint_data_properties(
 }
 
 /// Inferred object property hierarchy: `(equivalent_groups, direct_subsumptions,
-/// structural_gaps)` (#389).
+/// structural_gaps, consistency_undetermined)` (#389, #732).
 #[pyfunction]
 #[allow(clippy::type_complexity)]
 pub(crate) fn object_property_hierarchy(
     path: &str,
-) -> PyResult<(Vec<Vec<String>>, Vec<(String, String)>, Vec<String>)> {
+) -> PyResult<(Vec<Vec<String>>, Vec<(String, String)>, Vec<String>, bool)> {
     let o = load::load_path_noted(path)?;
     let h = owl_dl_reasoner::classify_property_hierarchies(&o).map_err(reason_error_to_py)?;
     Ok((
         h.object.equivalent_groups().to_vec(),
         h.object.direct_subsumptions().to_vec(),
         h.gaps.object_hierarchy().to_vec(),
+        h.consistency_undetermined,
     ))
 }
 
 /// Inferred data property hierarchy: `(equivalent_groups, direct_subsumptions,
-/// structural_gaps)` (#389).
+/// structural_gaps, consistency_undetermined)` (#389, #732).
 #[pyfunction]
 #[allow(clippy::type_complexity)]
 pub(crate) fn data_property_hierarchy(
     path: &str,
-) -> PyResult<(Vec<Vec<String>>, Vec<(String, String)>, Vec<String>)> {
+) -> PyResult<(Vec<Vec<String>>, Vec<(String, String)>, Vec<String>, bool)> {
     let o = load::load_path_noted(path)?;
     let h = owl_dl_reasoner::classify_property_hierarchies(&o).map_err(reason_error_to_py)?;
     Ok((
         h.data.equivalent_groups().to_vec(),
         h.data.direct_subsumptions().to_vec(),
         h.gaps.data_hierarchy().to_vec(),
+        h.consistency_undetermined,
     ))
 }
 

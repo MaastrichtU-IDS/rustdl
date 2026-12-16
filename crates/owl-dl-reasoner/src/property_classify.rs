@@ -115,6 +115,11 @@ pub struct PropertyHierarchies {
     pub object: PropertyClassification,
     pub data: PropertyClassification,
     pub gaps: crate::PropertyStructuralGaps,
+    /// #732: the KB's consistency stayed undetermined (the bounded decision of
+    /// [`crate::property_hierarchy_consistency_enabled`] gave up), so this hierarchy
+    /// may be that of an inconsistent KB, where every property pair is entailed. A KB
+    /// found inconsistent is an error instead.
+    pub consistency_undetermined: bool,
 }
 
 /// # Errors
@@ -130,7 +135,15 @@ pub fn classify_property_hierarchies<A: ForIRI>(
     if inconsistent {
         return Err(ReasonError::Inconsistent);
     }
+    let guard_ran = closure.is_some();
     let closure = closure.unwrap_or_else(|| owl_dl_saturation::saturate(&internal));
+    // #732: the guard misses an inconsistency only the wedge or the main tableau finds.
+    let consistency_undetermined =
+        match crate::property_hierarchy_consistency(&internal, &closure, guard_ran) {
+            Some(false) => return Err(ReasonError::Inconsistent),
+            Some(true) => false,
+            None => true,
+        };
     let object = from_closure(crate::property_closure::object_named_pairs(
         &crate::property_closure::object_edges(onto),
     ));
@@ -138,5 +151,10 @@ pub fn classify_property_hierarchies<A: ForIRI>(
         &crate::property_closure::data_edges(onto),
     ));
     let gaps = crate::property_gaps::gaps_with(onto, &internal, &closure);
-    Ok(PropertyHierarchies { object, data, gaps })
+    Ok(PropertyHierarchies {
+        object,
+        data,
+        gaps,
+        consistency_undetermined,
+    })
 }

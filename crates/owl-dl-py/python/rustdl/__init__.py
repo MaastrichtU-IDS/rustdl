@@ -754,11 +754,13 @@ class TrustedConsistencyWarning(UserWarning):
       entailed" on a trusted wedge model. On a "not entailed" result the verdict
       rests on it; on a justification only its minimality can (every returned
       justification still entails).
-    - `object_property_hierarchy`, `data_property_hierarchy` (#732): the ontology
-      was taken as consistent on the consistency wedge's model alone, or on a
-      main-tableau model that rested on a pair block under unencoded role chains
-      (#712), as `is_consistent` reports it. If that is wrong every property pair
-      is entailed."""
+    - `object_property_hierarchy`, `data_property_hierarchy` (#732), and (#739)
+      `disjoint_object_properties`, `disjoint_data_properties` and the
+      `materialize_inferred_*` property functions: the ontology was taken as
+      consistent on the consistency wedge's model alone, or on a main-tableau model
+      that rested on a pair block under unencoded role chains (#712), as
+      `is_consistent` reports it. If that is wrong every property pair is
+      entailed."""
 
 
 def _warn_if_trusted_consistency(name: str, relies: bool) -> None:
@@ -907,11 +909,12 @@ class ConsistencyUndeterminedWarning(UserWarning):
     `instances_of`, `same_individuals`, `different_individuals`,
     `class_expression_instances`, `class_expression_satisfiable` ("unsatisfiable"),
     `class_expression_entailed_subclass` (entailed), `object_property_values`,
-    `data_property_values`, `disjoint_object_properties`,
-    `disjoint_data_properties`, the `materialize_inferred_*` property functions
-    (a non-empty answer), and `object_property_hierarchy` /
-    `data_property_hierarchy` (#732: their consistency decision, bounded by
-    `RUSTDL_PROPERTY_HIERARCHY_CONSISTENCY_MS`, gave up; the hierarchy is kept). On
+    `data_property_values` (a non-empty answer), and `object_property_hierarchy`,
+    `data_property_hierarchy` (#732), `disjoint_object_properties`,
+    `disjoint_data_properties` and the `materialize_inferred_*` property functions
+    (#739): their consistency decision, bounded by `RUSTDL_PROPERTY_CONSISTENCY_MS`
+    (old name `RUSTDL_PROPERTY_HIERARCHY_CONSISTENCY_MS`), gave up, on any answer,
+    empty or not; the answer is kept. On
     an ontology with no individual in an ABox assertion
     (class, object property, same, different) and no nominal, the wedge has no
     seed: an answer the main tableau found is checked by a bounded main-tableau
@@ -1247,33 +1250,67 @@ def _structural(name, native):
     return wrapper
 
 
+def _structural_decided(name, native):
+    """#739: `_structural` for a property surface that decides the KB's consistency
+    (the same bounded decision as `object_property_hierarchy`)."""
+
+    def wrapper(path):
+        result, gaps, undetermined, trusted, str_cut = native(path)
+        _warn_if_structural_gaps(name, gaps)
+        _warn_if_string_check_incomplete(name, str_cut)
+        _warn_if_consistency_undetermined(name, undetermined)
+        _warn_if_trusted_wedge_consistency(name, trusted)
+        return result
+
+    wrapper.__name__ = name
+    wrapper.__qualname__ = name
+    wrapper.__doc__ = (native.__doc__ or "") + (
+        "\n\nEmits `StructuralGapWarning` when the ontology has constructs this "
+        "structural closure ignores (see `StructuralGapWarning`). Raises `RustdlError` "
+        "if the ontology is inconsistent; emits `ConsistencyUndeterminedWarning` when "
+        "its consistency could not be decided within the budget, and "
+        "`TrustedConsistencyWarning` when it rests on an unproven model (#739), and "
+        "`IncompleteQueryWarning` when the decision's string-language check was cut "
+        "(#722)."
+    )
+    return wrapper
+
+
 def materialize_inferred_property_assertions(path):
     """Every inferred object property assertion `(subject, property, object)`
     entailed over named individuals (asserted + derived via property hierarchy /
     inverse / symmetric / role chains / transitivity). Sound under-approximation
     (no anonymous-witness or disjunctive-derived edges). Raises if the ontology
-    is inconsistent. Emits `ConsistencyUndeterminedWarning` (#369)."""
-    rows, undetermined = _materialize_inferred_property_assertions_native(path)
+    is inconsistent. Emits `ConsistencyUndeterminedWarning` when its consistency
+    could not be decided within the budget, and `TrustedConsistencyWarning` when it
+    rests on an unproven model (#739)."""
+    rows, undetermined, trusted, str_cut = _materialize_inferred_property_assertions_native(
+        path
+    )
+    _warn_if_string_check_incomplete("materialize_inferred_property_assertions", str_cut)
     _warn_if_consistency_undetermined(
         "materialize_inferred_property_assertions", undetermined
     )
+    _warn_if_trusted_wedge_consistency("materialize_inferred_property_assertions", trusted)
     return rows
 
 
-disjoint_object_properties = _structural(
+disjoint_object_properties = _structural_decided(
     "disjoint_object_properties", _disjoint_object_properties_native
 )
-disjoint_data_properties = _structural("disjoint_data_properties", _disjoint_data_properties_native)
+disjoint_data_properties = _structural_decided(
+    "disjoint_data_properties", _disjoint_data_properties_native
+)
 data_property_values = _structural("data_property_values", _data_property_values_native)
-materialize_inferred_data_property_assertions = _structural(
+materialize_inferred_data_property_assertions = _structural_decided(
     "materialize_inferred_data_property_assertions",
     _materialize_inferred_data_property_assertions_native,
 )
-materialize_inferred_subobjectproperty_axioms = _structural(
+materialize_inferred_subobjectproperty_axioms = _structural_decided(
     "materialize_inferred_subobjectproperty_axioms",
     _materialize_inferred_subobjectproperty_axioms_native,
 )
-materialize_inferred_subdataproperty_axioms = _structural(
+materialize_inferred_subdataproperty_axioms = _structural_decided(
     "materialize_inferred_subdataproperty_axioms",
     _materialize_inferred_subdataproperty_axioms_native,
 )

@@ -78,6 +78,7 @@ pub use diagnose::{DerivedClass, Diagnosis, diagnose};
 pub use disjointness::{
     Disjointness, disjoint_classes, disjoint_data_properties, disjoint_data_properties_reporting,
     disjoint_object_properties, disjoint_object_properties_reporting,
+    disjoint_properties_reporting,
 };
 pub use individuals::{
     DifferentIndividuals, SameIndividuals, different_individuals, same_individuals,
@@ -87,11 +88,13 @@ pub use laconic::{
     find_laconic_justification, find_laconic_justification_reporting,
 };
 pub use property_classify::{
-    PropertyClassification, classify_data_property_hierarchy, classify_object_property_hierarchy,
+    ConsistencySignals, PropertyHierarchies, classify_property_hierarchies,
+    property_consistency_enabled, property_consistency_ms, property_consistency_report,
+    property_hierarchy_consistency_enabled, property_hierarchy_consistency_ms,
+    property_hierarchy_consistency_report,
 };
 pub use property_classify::{
-    PropertyHierarchies, classify_property_hierarchies, property_hierarchy_consistency_enabled,
-    property_hierarchy_consistency_ms, property_hierarchy_consistency_report,
+    PropertyClassification, classify_data_property_hierarchy, classify_object_property_hierarchy,
 };
 pub use property_closure::{
     property_asymmetric_disjoint_enabled, property_disjoint_down_enabled,
@@ -148,30 +151,99 @@ pub fn materialize_object_property_assertions<A: horned_owl::model::ForIRI>(
     materialize_object_property_assertions_reporting(onto).map(|(out, _)| out)
 }
 
-/// [`materialize_object_property_assertions`] plus #369's
-/// `consistency_undetermined`.
+/// [`materialize_object_property_assertions`] plus the signals of the consistency
+/// decision it rests on (#739): the cheap guard, then the same bounded decision as
+/// `property-hierarchy` ([`property_consistency_enabled`]), under the per-query scope,
+/// on an empty answer too. An inconsistent KB is `Err(Inconsistent)`; a give-up or a
+/// trusted answer is flagged in [`ConsistencySignals`]. With
+/// `RUSTDL_PROPERTY_CONSISTENCY=0`, 0.6's route: the guard and #369's light lazy
+/// check on a non-empty answer.
 ///
-/// The second value is #369's `consistency_undetermined`: the answer is
-/// non-empty and the KB's consistency stayed undetermined (the consistency wedge
-/// stalled or ran past `RUSTDL_QUERY_LAZY_CONSISTENCY_MS`), so it may be the
-/// vacuous answer of an inconsistent KB. A KB the wedge finds inconsistent is
-/// `Err(Inconsistent)`.
+/// For both the object and the data assertions, [`materialize_property_assertions_reporting`]
+/// pays the decision once.
 ///
 /// # Errors
 /// As [`materialize_object_property_assertions`].
 #[allow(clippy::type_complexity)]
 pub fn materialize_object_property_assertions_reporting<A: horned_owl::model::ForIRI>(
     onto: &horned_owl::ontology::set::SetOntology<A>,
-) -> Result<(Vec<(String, String, String)>, bool), ReasonError> {
+) -> Result<(Vec<(String, String, String)>, ConsistencySignals), ReasonError> {
+    let _pq = property_classify::surface_scope();
     let internal = owl_dl_core::convert::convert_ontology(onto)?;
-    let out = materialize_object_property_assertions_from(&internal)?;
-    // #369: a non-empty answer on a KB only the wedge finds inconsistent is vacuous.
-    let undetermined = !out.is_empty()
-        && lazy_inconsistency_check_light(&internal, "materialize_object_property_assertions")?
-            // #493: a likely-bug stall can come only from the light route's opt-in
-            // tail; not reported here (documented in tbox-only-inconsistency-light-route).
-            .undetermined;
-    Ok((out, undetermined))
+    let decided = property_classify::surface_decision(
+        onto,
+        &internal,
+        "materialize_object_property_assertions",
+    )?;
+    let out = object_property_assertions_checked(&internal, decided.as_ref().map(|d| &d.abox))?;
+    let signals = property_classify::surface_signals(
+        decided.as_ref().map(|d| d.signals),
+        &internal,
+        "materialize_object_property_assertions",
+        out.is_empty(),
+    )?;
+    Ok((out, signals))
+}
+
+/// #739: both [`materialize_object_property_assertions_reporting`] and
+/// [`materialize_data_property_assertions_reporting`] on one conversion and one
+/// consistency decision (`realize --properties`).
+///
+/// # Errors
+/// As [`materialize_object_property_assertions`].
+#[allow(clippy::type_complexity)]
+pub fn materialize_property_assertions_reporting<A: horned_owl::model::ForIRI>(
+    onto: &horned_owl::ontology::set::SetOntology<A>,
+) -> Result<
+    (
+        Vec<(String, String, String)>,
+        Vec<(String, String, String, String, String)>,
+        ConsistencySignals,
+    ),
+    ReasonError,
+> {
+    let _pq = property_classify::surface_scope();
+    let internal = owl_dl_core::convert::convert_ontology(onto)?;
+    let decided =
+        property_classify::surface_decision(onto, &internal, "materialize_property_assertions")?;
+    let object = object_property_assertions_checked(&internal, decided.as_ref().map(|d| &d.abox))?;
+    if decided.is_none() && query_kb_inconsistent(&internal) {
+        return Err(ReasonError::Inconsistent);
+    }
+    let data = data_property_assertions_of(onto);
+    let signals = property_classify::surface_signals(
+        decided.as_ref().map(|d| d.signals),
+        &internal,
+        "materialize_property_assertions",
+        object.is_empty() && data.is_empty(),
+    )?;
+    Ok((object, data, signals))
+}
+
+/// #739 (Fable's #740 review, F1): the object edge set behind only 0.6's cheap guard
+/// (#313), with no consistency decision and no lazy check. For `justify`'s oracle, which
+/// runs it per call and decides consistency itself (an `Err(Inconsistent)` here is
+/// entailment, and the `NegativeObjectPropertyAssertion` probe follows): a 2 s decision
+/// per oracle call would multiply.
+pub(crate) fn materialize_object_property_assertions_unchecked<A: horned_owl::model::ForIRI>(
+    onto: &horned_owl::ontology::set::SetOntology<A>,
+) -> Result<Vec<(String, String, String)>, ReasonError> {
+    let internal = owl_dl_core::convert::convert_ontology(onto)?;
+    materialize_object_property_assertions_from(&internal)
+}
+
+/// The object assertions: from the decision's `ABox` saturation when one ran (its guard
+/// saturated the `ABox` already), else after the #313 guard.
+fn object_property_assertions_checked(
+    internal: &InternalOntology,
+    decided: Option<&abox_saturation::SaturationResult>,
+) -> Result<Vec<(String, String, String)>, ReasonError> {
+    if let Some(result) = decided {
+        // The decision's guard already ran the `ABox` saturation: reuse its edges.
+        Ok(object_property_assertions_of(internal, result))
+    } else {
+        materialize_object_property_assertions_from(internal)
+    }
 }
 
 /// [`materialize_object_property_assertions`] on an already-converted ontology,
@@ -187,6 +259,14 @@ pub(crate) fn materialize_object_property_assertions_from(
     if result.clash || query_kb_inconsistent_beyond_abox(internal) {
         return Err(ReasonError::Inconsistent);
     }
+    Ok(object_property_assertions_of(internal, &result))
+}
+
+/// The named object assertions of an `ABox` saturation, sorted.
+fn object_property_assertions_of(
+    internal: &InternalOntology,
+    result: &abox_saturation::SaturationResult,
+) -> Vec<(String, String, String)> {
     let vocab = &internal.vocabulary;
     const TOP: &str = "http://www.w3.org/2002/07/owl#topObjectProperty";
     const BOT: &str = "http://www.w3.org/2002/07/owl#bottomObjectProperty";
@@ -209,7 +289,7 @@ pub(crate) fn materialize_object_property_assertions_from(
         .collect();
     out.sort();
     out.dedup();
-    Ok(out)
+    out
 }
 
 /// `realize` checks, with the main tableau, each pair of an individual's
@@ -266,21 +346,68 @@ pub fn materialize_data_property_assertions<A: horned_owl::model::ForIRI>(
     materialize_data_property_assertions_reporting(onto).map(|(out, _)| out)
 }
 
-/// [`materialize_data_property_assertions`] plus #369's
-/// `consistency_undetermined`.
-///
-/// The second value is #369's `consistency_undetermined`: the answer is
-/// non-empty and the KB's consistency stayed undetermined (the consistency wedge
-/// stalled or ran past `RUSTDL_QUERY_LAZY_CONSISTENCY_MS`), so it may be the
-/// vacuous answer of an inconsistent KB. A KB the wedge finds inconsistent is
-/// `Err(Inconsistent)`.
+/// [`materialize_data_property_assertions`] plus the signals of the consistency
+/// decision it rests on, as [`materialize_object_property_assertions_reporting`] (#739).
 ///
 /// # Errors
 /// As [`materialize_data_property_assertions`].
 #[allow(clippy::type_complexity)]
 pub fn materialize_data_property_assertions_reporting<A: horned_owl::model::ForIRI>(
     onto: &horned_owl::ontology::set::SetOntology<A>,
+) -> Result<
+    (
+        Vec<(String, String, String, String, String)>,
+        ConsistencySignals,
+    ),
+    ReasonError,
+> {
+    let _pq = property_classify::surface_scope();
+    let internal = owl_dl_core::convert::convert_ontology(onto)?;
+    let decided = property_classify::surface_decision(
+        onto,
+        &internal,
+        "materialize_data_property_assertions",
+    )?;
+    if decided.is_none() && query_kb_inconsistent(&internal) {
+        return Err(ReasonError::Inconsistent);
+    }
+    let out = data_property_assertions_of(onto);
+    let signals = property_classify::surface_signals(
+        decided.as_ref().map(|d| d.signals),
+        &internal,
+        "materialize_data_property_assertions",
+        out.is_empty(),
+    )?;
+    Ok((out, signals))
+}
+
+/// 0.6's [`materialize_data_property_assertions_reporting`]: the guard and #369's light
+/// lazy check on a non-empty answer, `(rows, consistency_undetermined)`. For
+/// `inferred_data_property_values`, which #739 left on the light route.
+#[allow(clippy::type_complexity)]
+pub(crate) fn materialize_data_property_assertions_light<A: horned_owl::model::ForIRI>(
+    onto: &horned_owl::ontology::set::SetOntology<A>,
 ) -> Result<(Vec<(String, String, String, String, String)>, bool), ReasonError> {
+    let internal = owl_dl_core::convert::convert_ontology(onto)?;
+    if query_kb_inconsistent(&internal) {
+        return Err(ReasonError::Inconsistent);
+    }
+    let out = data_property_assertions_of(onto);
+    // #369: a non-empty answer on a KB only the wedge finds inconsistent is vacuous.
+    let undetermined = !out.is_empty()
+        && lazy_inconsistency_check_light(&internal, "materialize_data_property_assertions")?
+            // #493: a likely-bug stall can come only from the light route's opt-in
+            // tail; not reported here (documented in tbox-only-inconsistency-light-route).
+            .undetermined;
+    Ok((out, undetermined))
+}
+
+/// The named data assertions (asserted, the sub-data-property closure and
+/// `SameIndividual` folding), with no consistency check.
+#[allow(clippy::type_complexity, clippy::too_many_lines)]
+fn data_property_assertions_of<A: horned_owl::model::ForIRI>(
+    onto: &horned_owl::ontology::set::SetOntology<A>,
+) -> Vec<(String, String, String, String, String)> {
     use horned_owl::model::{Component as C, Individual, Literal};
     use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -306,10 +433,6 @@ pub fn materialize_data_property_assertions_reporting<A: horned_owl::model::ForI
     const XSD_STRING: &str = "http://www.w3.org/2001/XMLSchema#string";
     const LANG_STRING: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#langString";
 
-    let internal = owl_dl_core::convert::convert_ontology(onto)?;
-    if query_kb_inconsistent(&internal) {
-        return Err(ReasonError::Inconsistent);
-    }
     // #390: an anonymous individual takes part in the folding under the key
     // conversion gives it, so `d(_:x, v)` and `SameIndividual(_:x, a)` give `d(a, v)`.
     // Rows about the anonymous individual itself are dropped below.
@@ -426,13 +549,7 @@ pub fn materialize_data_property_assertions_reporting<A: horned_owl::model::ForI
     out.sort();
     out.dedup();
     out.retain(|(s, ..)| !s.starts_with(owl_dl_core::convert::ANON_IRI_PREFIX));
-    // #369: a non-empty answer on a KB only the wedge finds inconsistent is vacuous.
-    let undetermined = !out.is_empty()
-        && lazy_inconsistency_check_light(&internal, "materialize_data_property_assertions")?
-            // #493: a likely-bug stall can come only from the light route's opt-in
-            // tail; not reported here (documented in tbox-only-inconsistency-light-route).
-            .undetermined;
-    Ok((out, undetermined))
+    out
 }
 
 /// Materialize the entailed existential successors of named individuals as a
@@ -625,33 +742,33 @@ pub fn materialize_subobjectproperty_axioms<A: horned_owl::model::ForIRI>(
     materialize_subobjectproperty_axioms_reporting(onto).map(|(pairs, _)| pairs)
 }
 
-/// [`materialize_subobjectproperty_axioms`] plus #369's `consistency_undetermined`.
-///
-/// The second value is #369's `consistency_undetermined`: the answer is
-/// non-empty and the KB's consistency stayed undetermined (the consistency wedge
-/// stalled or ran past `RUSTDL_QUERY_LAZY_CONSISTENCY_MS`), so it may be the
-/// vacuous answer of an inconsistent KB. A KB the wedge finds inconsistent is
-/// `Err(Inconsistent)`.
+/// [`materialize_subobjectproperty_axioms`] plus the signals of the consistency
+/// decision it rests on, as [`materialize_object_property_assertions_reporting`] (#739).
 ///
 /// # Errors
 /// As [`materialize_subobjectproperty_axioms`].
 pub fn materialize_subobjectproperty_axioms_reporting<A: horned_owl::model::ForIRI>(
     onto: &horned_owl::ontology::set::SetOntology<A>,
-) -> Result<(Vec<(String, String)>, bool), ReasonError> {
+) -> Result<(Vec<(String, String)>, ConsistencySignals), ReasonError> {
+    let _pq = property_classify::surface_scope();
     let internal = owl_dl_core::convert::convert_ontology(onto)?;
-    if query_kb_inconsistent(&internal) {
+    let decided = property_classify::surface_decision(
+        onto,
+        &internal,
+        "materialize_subobjectproperty_axioms",
+    )?;
+    if decided.is_none() && query_kb_inconsistent(&internal) {
         return Err(ReasonError::Inconsistent);
     }
-
     let edges = crate::property_closure::object_edges(onto);
     let pairs = crate::property_closure::object_named_pairs(&edges);
-    // #369: a non-empty answer on a KB only the wedge finds inconsistent is vacuous.
-    let undetermined = !pairs.is_empty()
-        && lazy_inconsistency_check_light(&internal, "materialize_subobjectproperty_axioms")?
-            // #493: a likely-bug stall can come only from the light route's opt-in
-            // tail; not reported here (documented in tbox-only-inconsistency-light-route).
-            .undetermined;
-    Ok((pairs, undetermined))
+    let signals = property_classify::surface_signals(
+        decided.as_ref().map(|d| d.signals),
+        &internal,
+        "materialize_subobjectproperty_axioms",
+        pairs.is_empty(),
+    )?;
+    Ok((pairs, signals))
 }
 
 /// Materialize the inferred DATA property-subsumption axioms `(sub, sup)` over named
@@ -666,33 +783,30 @@ pub fn materialize_subdataproperty_axioms<A: horned_owl::model::ForIRI>(
     materialize_subdataproperty_axioms_reporting(onto).map(|(pairs, _)| pairs)
 }
 
-/// [`materialize_subdataproperty_axioms`] plus #369's `consistency_undetermined`.
-///
-/// The second value is #369's `consistency_undetermined`: the answer is
-/// non-empty and the KB's consistency stayed undetermined (the consistency wedge
-/// stalled or ran past `RUSTDL_QUERY_LAZY_CONSISTENCY_MS`), so it may be the
-/// vacuous answer of an inconsistent KB. A KB the wedge finds inconsistent is
-/// `Err(Inconsistent)`.
+/// [`materialize_subdataproperty_axioms`] plus the signals of the consistency
+/// decision it rests on, as [`materialize_object_property_assertions_reporting`] (#739).
 ///
 /// # Errors
 /// As [`materialize_subdataproperty_axioms`].
 pub fn materialize_subdataproperty_axioms_reporting<A: horned_owl::model::ForIRI>(
     onto: &horned_owl::ontology::set::SetOntology<A>,
-) -> Result<(Vec<(String, String)>, bool), ReasonError> {
+) -> Result<(Vec<(String, String)>, ConsistencySignals), ReasonError> {
+    let _pq = property_classify::surface_scope();
     let internal = owl_dl_core::convert::convert_ontology(onto)?;
-    if query_kb_inconsistent(&internal) {
+    let decided =
+        property_classify::surface_decision(onto, &internal, "materialize_subdataproperty_axioms")?;
+    if decided.is_none() && query_kb_inconsistent(&internal) {
         return Err(ReasonError::Inconsistent);
     }
-
     let edges = crate::property_closure::data_edges(onto);
     let pairs = crate::property_closure::data_named_pairs(&edges);
-    // #369: as in `materialize_subobjectproperty_axioms`.
-    let undetermined = !pairs.is_empty()
-        && lazy_inconsistency_check_light(&internal, "materialize_subdataproperty_axioms")?
-            // #493: a likely-bug stall can come only from the light route's opt-in
-            // tail; not reported here (documented in tbox-only-inconsistency-light-route).
-            .undetermined;
-    Ok((pairs, undetermined))
+    let signals = property_classify::surface_signals(
+        decided.as_ref().map(|d| d.signals),
+        &internal,
+        "materialize_subdataproperty_axioms",
+        pairs.is_empty(),
+    )?;
+    Ok((pairs, signals))
 }
 
 /// Compute a sparse summary of the signature-locality partition

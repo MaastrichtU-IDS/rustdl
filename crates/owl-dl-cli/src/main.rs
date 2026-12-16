@@ -40,7 +40,8 @@ use owl_dl_reasoner::{
     is_subclass_of_with_stats, realize, realize_saturation_only,
 };
 use owl_dl_reasoner::{
-    ProveEntailmentResult, prove_entailment_rcstr_reporting, render_proof_with_defs,
+    ConsistencySignals, ProveEntailmentResult, prove_entailment_rcstr_reporting,
+    render_proof_with_defs,
 };
 
 mod json_out;
@@ -1395,15 +1396,30 @@ fn note_saturation_only(command: &str, show: bool) {
 
 /// #369: a positive answer whose KB consistency stayed undetermined. Not a
 /// give-up: stdout and the exit code are unchanged.
-/// #732: `property-hierarchy`'s own give-up, which has its own budget and exits 0.
-fn warn_prophier_consistency_undetermined(undetermined: bool) {
-    if undetermined {
+/// #732/#739: a property surface's own give-up (`property-hierarchy`, `disjoint`'s
+/// property half, `realize --properties`), which has its own budget and exits 0. With an
+/// unbounded budget (`_MS=0`) the give-up is a stall, not the budget (Fable's #740
+/// review, F2).
+fn warn_property_consistency_undetermined(command: &str, undetermined: bool) {
+    if !undetermined {
+        return;
+    }
+    if owl_dl_reasoner::property_consistency_ms() == 0 {
         eprintln!(
-            "warning: property-hierarchy: the ontology's consistency could not be decided \
-             within RUSTDL_PROPERTY_HIERARCHY_CONSISTENCY_MS (default 2000 ms; 0 is \
-             unbounded), so this hierarchy may be that of an inconsistent ontology, where \
+            "warning: {command}: the ontology's consistency decision stopped without a \
+             verdict (an internal limit, not the budget: RUSTDL_PROPERTY_CONSISTENCY_MS=0 is \
+             unbounded), so this answer may be that of an inconsistent ontology, where \
              every property pair is entailed. `rustdl consistent` decides it directly, but \
              can take much longer."
+        );
+    } else {
+        eprintln!(
+            "warning: {command}: the ontology's consistency could not be decided within \
+             RUSTDL_PROPERTY_CONSISTENCY_MS (or its old name \
+             RUSTDL_PROPERTY_HIERARCHY_CONSISTENCY_MS; default 2000 ms, 0 is unbounded), so \
+             this answer may be that of an inconsistent ontology, where every property \
+             pair is entailed. `rustdl consistent` decides it directly, but can take much \
+             longer."
         );
     }
 }
@@ -2730,13 +2746,20 @@ fn run() -> Result<()> {
                 (pair_timeout_ms > 0).then(|| std::time::Duration::from_millis(pair_timeout_ms));
             let classes =
                 owl_dl_reasoner::disjoint_classes(&onto, deadline).context("disjoint_classes")?;
-            let (obj, obj_undetermined) =
-                owl_dl_reasoner::disjoint_object_properties_reporting(&onto)
-                    .context("disjoint_object_properties")?;
-            let (data, data_undetermined) =
-                owl_dl_reasoner::disjoint_data_properties_reporting(&onto)
-                    .context("disjoint_data_properties")?;
-            let undetermined = obj_undetermined || data_undetermined;
+            // #739: both kinds on one consistency decision.
+            let (obj, data, signals) = owl_dl_reasoner::disjoint_properties_reporting(&onto)
+                .context("disjoint_properties")?;
+            let undetermined = signals.consistency_undetermined;
+            let trusted = signals.relies_on_trusted_consistency;
+            let string_cut = signals.string_check_incomplete;
+            warn_if_string_check_incomplete(string_cut, "disjoint (properties)");
+            // #739: on stderr in both modes, as `property-hierarchy`. Under
+            // `RUSTDL_PROPERTY_CONSISTENCY=0` (or `=report`) the property half takes 0.6's
+            // light route, and its give-up prints 0.6's warning, on the text path only.
+            if owl_dl_reasoner::property_consistency_enabled() {
+                warn_property_consistency_undetermined("disjoint (properties)", undetermined);
+            }
+            note_trusted_wedge_consistency("disjoint (properties)", trusted);
             let gaps = owl_dl_reasoner::property_structural_gaps(&onto)
                 .context("property_structural_gaps")?
                 .disjoint();
@@ -2748,6 +2771,8 @@ fn run() -> Result<()> {
                         obj,
                         data,
                         undetermined,
+                        trusted,
+                        string_cut,
                         gaps,
                         dropped,
                         uro,
@@ -2776,7 +2801,9 @@ fn run() -> Result<()> {
                 println!("{a}\t{b}");
             }
             warn_structural_gaps("property disjointness", &gaps);
-            warn_consistency_undetermined("disjoint (properties)", undetermined);
+            if !owl_dl_reasoner::property_consistency_enabled() {
+                warn_consistency_undetermined("disjoint (properties)", undetermined);
+            }
             exit_if_no_verdict(classes.no_verdict());
         }
         Command::Individuals {
@@ -2916,7 +2943,7 @@ fn run() -> Result<()> {
                         trusted,
                     ))?
                 );
-                warn_prophier_consistency_undetermined(undetermined);
+                warn_property_consistency_undetermined("property-hierarchy", undetermined);
                 note_trusted_wedge_consistency("property-hierarchy", trusted);
                 warn_if_string_check_incomplete(h.string_check_incomplete, "property-hierarchy");
                 return Ok(());
@@ -2930,7 +2957,7 @@ fn run() -> Result<()> {
                 println!("{a}\t{b}");
             }
             warn_structural_gaps("property hierarchy", &gaps);
-            warn_prophier_consistency_undetermined(undetermined);
+            warn_property_consistency_undetermined("property-hierarchy", undetermined);
             note_trusted_wedge_consistency("property-hierarchy", trusted);
             warn_if_string_check_incomplete(h.string_check_incomplete, "property-hierarchy");
         }
@@ -3398,11 +3425,29 @@ fn run() -> Result<()> {
                 if !uro && uro_for_roles {
                     note_universal_role(true);
                 }
-                write_materialized_properties(
-                    &mut std::io::stdout().lock(),
-                    owl_dl_reasoner::materialize_object_property_assertions(&onto),
-                    || owl_dl_reasoner::materialize_data_property_assertions(&onto),
-                )?;
+                // #739: one conversion and one consistency decision for both sections.
+                let (object, data, signals) =
+                    match owl_dl_reasoner::materialize_property_assertions_reporting(&onto) {
+                        Ok((object, data, signals)) => (Ok(object), data, signals),
+                        Err(e) => (Err(e), Vec::new(), ConsistencySignals::default()),
+                    };
+                write_materialized_properties(&mut std::io::stdout().lock(), object, || Ok(data))?;
+                // Under `RUSTDL_PROPERTY_CONSISTENCY=0` (or `=report`), 0.6's light route,
+                // whose give-up 0.6 did not print here: nothing, as 0.6.
+                if owl_dl_reasoner::property_consistency_enabled() {
+                    warn_property_consistency_undetermined(
+                        "realize --properties",
+                        signals.consistency_undetermined,
+                    );
+                }
+                note_trusted_wedge_consistency(
+                    "realize --properties",
+                    signals.relies_on_trusted_consistency,
+                );
+                warn_if_string_check_incomplete(
+                    signals.string_check_incomplete,
+                    "realize --properties",
+                );
             }
             // #493: last, so every section and warning above is printed first.
             exit_if_no_verdict(r.no_verdict());

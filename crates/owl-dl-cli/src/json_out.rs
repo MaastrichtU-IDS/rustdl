@@ -717,10 +717,22 @@ pub(crate) struct DisjointJson {
     /// with `consistency_undetermined` instead (the answer itself was decided); the
     /// light route's opt-in tail is not covered.
     pub(crate) no_verdict: bool,
-    /// #369: the property half's answer is non-empty and the KB's consistency
-    /// stayed undetermined (see `sat-expr`). The class half reports through
-    /// classify's own inconsistency verdict.
+    /// #369/#739: the property half's consistency decision (the same bounded decision
+    /// as `property-hierarchy`, run on an empty answer too) gave up, so its answer may be
+    /// that of an inconsistent KB. The class half reports through classify's own
+    /// inconsistency verdict.
     pub(crate) consistency_undetermined: bool,
+    /// #739: the property half took the KB as consistent on the consistency wedge's model
+    /// alone, or on a main-tableau model that rested on a pair block under unencoded role
+    /// chains (#712), as `consistent --json` reports it. Added without a `schema_version`
+    /// bump.
+    pub(crate) relies_on_trusted_consistency: bool,
+    /// #722 stage 3b / #739: string-language checks the `RUSTDL_STRING_CHECK_WORK` budget
+    /// cut during the property half's consistency decision, each a clash that may be
+    /// missing (never a false one), so the KB may be inconsistent. The class half reports
+    /// its own cuts through `incomplete`. 0 on the light route
+    /// (`RUSTDL_PROPERTY_CONSISTENCY=0`). Added without a `schema_version` bump.
+    pub(crate) string_check_incomplete: u64,
     /// #389/#390: constructs present that the property half of this surface (the class half reports through `incomplete`) ignores and that
     /// can entail a relation it would report (see
     /// `owl_dl_reasoner::property_structural_gaps`). Empty means none of the known
@@ -1328,7 +1340,8 @@ pub(crate) struct PropHierJson {
     pub(crate) object_properties: PropHierSide,
     pub(crate) data_properties: PropHierSide,
     /// #732: the KB's consistency stayed undetermined: the bounded decision run after
-    /// the cheap query guard (`RUSTDL_PROPERTY_HIERARCHY_CONSISTENCY_MS`, default 2000)
+    /// the cheap query guard (`RUSTDL_PROPERTY_CONSISTENCY_MS`, old name
+    /// `RUSTDL_PROPERTY_HIERARCHY_CONSISTENCY_MS`, default 2000)
     /// gave up, so this hierarchy may be that of an inconsistent KB, where every
     /// property pair is entailed. Separate from `incomplete`; not a give-up of the
     /// hierarchy itself. A KB found inconsistent is an error instead. Added without a
@@ -1419,12 +1432,14 @@ pub(crate) fn build_prophier_json(
 }
 
 #[must_use]
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::fn_params_excessive_bools)]
 pub(crate) fn build_disjoint_json(
     classes: &Disjointness,
     obj: Vec<(String, String)>,
     data: Vec<(String, String)>,
     consistency_undetermined: bool,
+    relies_on_trusted_consistency: bool,
+    string_check_incomplete: u64,
     structural_gaps: Vec<String>,
     dropped: BTreeMap<String, u64>,
     universal_role_ordinary: bool,
@@ -1451,6 +1466,8 @@ pub(crate) fn build_disjoint_json(
         disjoint_data_properties: to_arr(data),
         no_verdict: classes.no_verdict(),
         consistency_undetermined,
+        relies_on_trusted_consistency,
+        string_check_incomplete,
         structural_gaps,
         dropped,
     }

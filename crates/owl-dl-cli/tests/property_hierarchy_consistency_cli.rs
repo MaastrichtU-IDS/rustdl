@@ -124,3 +124,173 @@ fn a_trusted_wedge_sat_is_reported() {
     assert_eq!(json(&stdout)["relies_on_trusted_consistency"], false);
     assert!(!stderr.contains(note), "{stderr}");
 }
+
+/// #739: `disjoint`'s property half and `realize --properties` take the same decision:
+/// a give-up flags the answer (an empty one too) and names the renamed budget; a
+/// trusted wedge `Sat` is in `disjoint --json` and prints the note on both commands.
+#[test]
+fn disjoint_and_realize_properties_report_the_decision() {
+    let mut body = String::new();
+    for k in 0..500 {
+        let _ = writeln!(
+            body,
+            "ObjectPropertyAssertion(:r :x{k} :y{k}) ClassAssertion(ObjectAllValuesFrom(:r :A) :x{k}) \
+             ClassAssertion(:B :y{k})"
+        );
+    }
+    let f = Fixture::new("giveup739", &body);
+    let ms = [("RUSTDL_PROPERTY_CONSISTENCY_MS", "1")];
+    let (code, stdout, stderr) = run(&["disjoint", "--json", f.path()], &ms);
+    assert_eq!(code, 0, "{stderr}");
+    let j = json(&stdout);
+    assert_eq!(j["consistency_undetermined"], true, "{stdout}");
+    assert_eq!(j["disjoint_object_properties"], serde_json::json!([]));
+    assert!(
+        stderr.contains("RUSTDL_PROPERTY_CONSISTENCY_MS"),
+        "{stderr}"
+    );
+    let (code, _, stderr) = run(&["realize", "--properties", f.path()], &ms);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(
+        stderr.contains("realize --properties: the ontology's consistency could not be decided"),
+        "{stderr}"
+    );
+
+    let f = Fixture::new(
+        "trusted739",
+        "ClassAssertion(ObjectUnionOf(:A :B) :i) ClassAssertion(:D :i) ObjectPropertyAssertion(:s :i :j)\n",
+    );
+    let note = "took the ontology as consistent on the consistency wedge's model alone";
+    let (code, stdout, stderr) = run(&["disjoint", "--json", f.path()], &[]);
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(json(&stdout)["relies_on_trusted_consistency"], true);
+    assert!(
+        stderr.contains(&format!("disjoint (properties) {note}")),
+        "{stderr}"
+    );
+    let (code, _, stderr) = run(&["realize", "--properties", f.path()], &[]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(
+        stderr.contains(&format!("realize --properties {note}")),
+        "{stderr}"
+    );
+    let (_, stdout, _) = run(
+        &["disjoint", "--json", f.path()],
+        &[("RUSTDL_WEDGE_CONSISTENCY", "0")],
+    );
+    assert_eq!(json(&stdout)["relies_on_trusted_consistency"], false);
+}
+
+/// Fable's #740 review. F1: `justify … property` asks its oracle per candidate, and the
+/// oracle's edge set takes no consistency decision (one per call multiplied a 2 s give-up).
+/// The control proves the trace fires: `realize --properties` on the same file prints it.
+/// F4: the trace names the surface, also under `=report`.
+#[test]
+fn justify_runs_no_property_decision_and_traces_name_the_surface() {
+    let f = Fixture::new(
+        "justify739",
+        "TransitiveObjectProperty(:r) ObjectPropertyAssertion(:r :a :b) \
+         ObjectPropertyAssertion(:r :b :c)\n",
+    );
+    let trace = [("RUSTDL_TRACE", "1")];
+    let decided = ": consistency decided";
+    let (code, _, stderr) = run(&["realize", "--properties", f.path()], &trace);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(
+        stderr.contains(&format!("materialize_property_assertions{decided}")),
+        "control: the trace fires: {stderr}"
+    );
+    let (code, stdout, stderr) = run(
+        &[
+            "justify",
+            f.path(),
+            "property",
+            "http://ex.org/t#a",
+            "http://ex.org/t#r",
+            "http://ex.org/t#c",
+        ],
+        &trace,
+    );
+    assert_eq!(code, 0, "{stdout}\n{stderr}");
+    assert!(stdout.contains("justification"), "{stdout}");
+    assert!(
+        !stderr.contains(decided),
+        "a decision inside justify: {stderr}"
+    );
+    let (code, _, stderr) = run(
+        &["disjoint", f.path()],
+        &[("RUSTDL_PROPERTY_CONSISTENCY", "report")],
+    );
+    assert_eq!(code, 0, "{stderr}");
+    assert!(
+        stderr.contains(&format!("disjoint_properties{decided}")),
+        "report traces the surface: {stderr}"
+    );
+}
+
+/// F3: under `RUSTDL_PROPERTY_CONSISTENCY=0` the property half is 0.6's light route, and
+/// stderr is 0.6's: the generic warning on `disjoint`'s text path, none on
+/// `realize --properties`. (The light check's give-up, forced by turning the wedge off.)
+#[test]
+fn the_flag_off_prints_the_old_warnings() {
+    let f = Fixture::new(
+        "off739",
+        "Declaration(ObjectProperty(:p)) Declaration(ObjectProperty(:q)) \
+         DisjointObjectProperties(:p :q) \
+         ClassAssertion(ObjectUnionOf(:A :B) :i) ClassAssertion(:D :i) \
+         ObjectPropertyAssertion(:s :i :j)\n",
+    );
+    let env = [
+        ("RUSTDL_PROPERTY_CONSISTENCY", "0"),
+        ("RUSTDL_WEDGE_CONSISTENCY", "0"),
+    ];
+    let (code, _, stderr) = run(&["disjoint", f.path()], &env);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(
+        stderr.contains("disjoint (properties): the KB's consistency could not be determined"),
+        "0.6's warning: {stderr}"
+    );
+    assert!(
+        !stderr.contains("RUSTDL_PROPERTY_CONSISTENCY_MS"),
+        "{stderr}"
+    );
+    let (code, _, stderr) = run(&["realize", "--properties", f.path()], &env);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(
+        !stderr.contains("RUSTDL_PROPERTY_CONSISTENCY_MS"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("could not be"), "{stderr}");
+}
+
+/// #739 after #737: the property half's string-language cut is in `disjoint --json`
+/// and warned on `disjoint` and `realize --properties` (#737's fixture).
+#[test]
+fn a_string_check_cut_is_reported_by_disjoint_and_realize_properties() {
+    let path = std::env::temp_dir().join(format!(
+        "rustdl-prophier-consistency-{}-sci739.ofn",
+        std::process::id()
+    ));
+    std::fs::write(
+        &path,
+        "Prefix(:=<http://e/>)\nPrefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)\n\
+         Ontology(<http://e/sci739>\n\
+         Declaration(DataProperty(:p)) Declaration(NamedIndividual(:x))\n\
+         ClassAssertion(DataMinCardinality(677 :p DatatypeRestriction(xsd:string \
+         xsd:pattern \"[a-z]{2}\")) :x)\n)\n",
+    )
+    .unwrap();
+    let f = path.to_str().unwrap();
+    let work = [("RUSTDL_STRING_CHECK_WORK", "1")];
+    let (code, stdout, stderr) = run(&["disjoint", "--json", f], &work);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(
+        json(&stdout)["string_check_incomplete"].as_u64().unwrap() > 0,
+        "{stdout}"
+    );
+    assert!(stderr.contains("disjoint (properties) cut"), "{stderr}");
+    let (code, _, stderr) = run(&["realize", "--properties", f], &work);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(stderr.contains("realize --properties cut"), "{stderr}");
+    let _ = std::fs::remove_file(&path);
+}

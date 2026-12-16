@@ -971,6 +971,13 @@ fn expected() -> Vec<FlagRow> {
             true,
         ),
         // #732: `property-hierarchy` decides the KB's consistency past the cheap guard.
+        // #739: renamed (the old name is an alias) and extended to the property
+        // disjointness and materialization surfaces.
+        (
+            "RUSTDL_PROPERTY_CONSISTENCY",
+            owl_dl_reasoner::property_consistency_enabled,
+            true,
+        ),
         (
             "RUSTDL_PROPERTY_HIERARCHY_CONSISTENCY",
             owl_dl_reasoner::property_hierarchy_consistency_enabled,

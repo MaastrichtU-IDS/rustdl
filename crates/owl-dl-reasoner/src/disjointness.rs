@@ -1,6 +1,6 @@
 //! Inferred disjointness queries (issue #47). Sound: a disjoint pair is
 //! reported only when `C ⊓ D` is proven unsatisfiable (or told disjoint).
-use crate::{PreparedOntology, ReasonError};
+use crate::{ConsistencySignals, PreparedOntology, ReasonError};
 use horned_owl::model::ForIRI;
 use horned_owl::ontology::set::SetOntology;
 use owl_dl_core::convert::convert_ontology;
@@ -167,22 +167,52 @@ pub fn disjoint_object_properties<A: ForIRI>(
     disjoint_object_properties_reporting(onto).map(|(pairs, _)| pairs)
 }
 
-/// [`disjoint_object_properties`] plus #369's `consistency_undetermined`: the
-/// answer is non-empty and the KB's consistency stayed undetermined, so it may be
-/// the vacuous answer of an inconsistent KB.
+/// [`disjoint_object_properties`] plus the signals of the consistency decision it
+/// rests on (#739): the cheap guard, then the same bounded decision as
+/// `property-hierarchy` ([`crate::property_consistency_enabled`]), under the per-query
+/// scope, on an empty answer too. An inconsistent KB is an error. With
+/// `RUSTDL_PROPERTY_CONSISTENCY=0`, 0.6's route: the guard and #369's light lazy check
+/// on a non-empty answer. For both kinds, [`disjoint_properties_reporting`] pays the
+/// decision once.
 ///
 /// # Errors
 /// As [`disjoint_object_properties`].
 pub fn disjoint_object_properties_reporting<A: ForIRI>(
     onto: &SetOntology<A>,
-) -> Result<(Vec<(String, String)>, bool), ReasonError> {
+) -> Result<(Vec<(String, String)>, ConsistencySignals), ReasonError> {
+    checked(onto, "disjoint_object_properties", |o| {
+        (object_property_pairs(o), Vec::new())
+    })
+    .map(|(pairs, _, signals)| (pairs, signals))
+}
+
+/// #739: [`disjoint_object_properties_reporting`] and
+/// [`disjoint_data_properties_reporting`] on one conversion and one consistency
+/// decision (the CLI's `disjoint`): `(object pairs, data pairs, signals)`.
+///
+/// # Errors
+/// As [`disjoint_object_properties`].
+#[allow(clippy::type_complexity)]
+pub fn disjoint_properties_reporting<A: ForIRI>(
+    onto: &SetOntology<A>,
+) -> Result<
+    (
+        Vec<(String, String)>,
+        Vec<(String, String)>,
+        ConsistencySignals,
+    ),
+    ReasonError,
+> {
+    checked(onto, "disjoint_properties", |o| {
+        (object_property_pairs(o), data_property_pairs(o))
+    })
+}
+
+/// The told and (#424) structural disjoint object property pairs, unchecked.
+fn object_property_pairs<A: ForIRI>(onto: &SetOntology<A>) -> Vec<(String, String)> {
     use horned_owl::model::Component as C;
     use horned_owl::model::ObjectPropertyExpression as OPE;
 
-    let internal = convert_ontology(onto)?;
-    if crate::query_kb_inconsistent(&internal) {
-        return Err(ReasonError::Inconsistent);
-    }
     if crate::property_disjoint_down_enabled() {
         let asymmetric = crate::property_asymmetric_disjoint_enabled();
         let sets: Vec<Vec<crate::property_closure::Signed>> =
@@ -200,17 +230,13 @@ pub fn disjoint_object_properties_reporting<A: ForIRI>(
                 })
                 .collect();
         let edges = crate::property_closure::object_edges(onto);
-        return checked_pairs(
-            &internal,
-            "disjoint_object_properties",
-            crate::property_closure::disjoint_down(
-                &edges,
-                &sets,
-                &[
-                    crate::property_closure::OBJ_TOP,
-                    crate::property_closure::OBJ_BOT,
-                ],
-            ),
+        return crate::property_closure::disjoint_down(
+            &edges,
+            &sets,
+            &[
+                crate::property_closure::OBJ_TOP,
+                crate::property_closure::OBJ_BOT,
+            ],
         );
     }
     let mut out: Vec<(String, String)> = Vec::new();
@@ -228,7 +254,7 @@ pub fn disjoint_object_properties_reporting<A: ForIRI>(
     }
     out.sort();
     out.dedup();
-    checked_pairs(&internal, "disjoint_object_properties", out)
+    out
 }
 
 /// Told-disjoint data property pairs (`a < b`), read directly from the
@@ -245,21 +271,24 @@ pub fn disjoint_data_properties<A: ForIRI>(
     disjoint_data_properties_reporting(onto).map(|(pairs, _)| pairs)
 }
 
-/// [`disjoint_data_properties`] plus #369's `consistency_undetermined`: the
-/// answer is non-empty and the KB's consistency stayed undetermined, so it may be
-/// the vacuous answer of an inconsistent KB.
+/// [`disjoint_data_properties`] plus the signals of the consistency decision it rests
+/// on, as [`disjoint_object_properties_reporting`] (#739).
 ///
 /// # Errors
 /// As [`disjoint_data_properties`].
 pub fn disjoint_data_properties_reporting<A: ForIRI>(
     onto: &SetOntology<A>,
-) -> Result<(Vec<(String, String)>, bool), ReasonError> {
+) -> Result<(Vec<(String, String)>, ConsistencySignals), ReasonError> {
+    checked(onto, "disjoint_data_properties", |o| {
+        (Vec::new(), data_property_pairs(o))
+    })
+    .map(|(_, pairs, signals)| (pairs, signals))
+}
+
+/// The told and (#424) structural disjoint data property pairs, unchecked.
+fn data_property_pairs<A: ForIRI>(onto: &SetOntology<A>) -> Vec<(String, String)> {
     use horned_owl::model::Component as C;
 
-    let internal = convert_ontology(onto)?;
-    if crate::query_kb_inconsistent(&internal) {
-        return Err(ReasonError::Inconsistent);
-    }
     if crate::property_disjoint_down_enabled() {
         let sets: Vec<Vec<(String, bool)>> = owl_dl_core::set_operands::components(onto)
             .filter_map(|ac| match &ac.component {
@@ -275,17 +304,13 @@ pub fn disjoint_data_properties_reporting<A: ForIRI>(
             .into_iter()
             .map(|(a, b)| ((a, false), (b, false)))
             .collect();
-        return checked_pairs(
-            &internal,
-            "disjoint_data_properties",
-            crate::property_closure::disjoint_down(
-                &edges,
-                &sets,
-                &[
-                    crate::property_closure::DATA_TOP,
-                    crate::property_closure::DATA_BOT,
-                ],
-            ),
+        return crate::property_closure::disjoint_down(
+            &edges,
+            &sets,
+            &[
+                crate::property_closure::DATA_TOP,
+                crate::property_closure::DATA_BOT,
+            ],
         );
     }
     let mut out: Vec<(String, String)> = Vec::new();
@@ -297,21 +322,37 @@ pub fn disjoint_data_properties_reporting<A: ForIRI>(
     }
     out.sort();
     out.dedup();
-    checked_pairs(&internal, "disjoint_data_properties", out)
+    out
 }
 
-/// #369: the property disjointness answers are told or structural, and on a KB
-/// only the consistency wedge finds inconsistent they are vacuous; a non-empty
-/// answer runs the light lazy consistency check
-/// ([`crate::lazy_inconsistency_check_light`]).
-fn checked_pairs(
-    internal: &owl_dl_core::InternalOntology,
+/// #739: the property disjointness answers are told or structural, so on an
+/// inconsistent KB they are vacuous: the guard and the consistency decision run first
+/// (on the light route, 0.6's guard and #369's light check on a non-empty answer).
+#[allow(clippy::type_complexity)]
+fn checked<A: ForIRI>(
+    onto: &SetOntology<A>,
     surface: &str,
-    pairs: Vec<(String, String)>,
-) -> Result<(Vec<(String, String)>, bool), ReasonError> {
-    // #493: a likely-bug stall can come only from the light route's opt-in tail;
-    // not reported here (documented in tbox-only-inconsistency-light-route).
-    let undetermined =
-        !pairs.is_empty() && crate::lazy_inconsistency_check_light(internal, surface)?.undetermined;
-    Ok((pairs, undetermined))
+    pairs: impl FnOnce(&SetOntology<A>) -> (Vec<(String, String)>, Vec<(String, String)>),
+) -> Result<
+    (
+        Vec<(String, String)>,
+        Vec<(String, String)>,
+        ConsistencySignals,
+    ),
+    ReasonError,
+> {
+    let _pq = crate::property_classify::surface_scope();
+    let internal = convert_ontology(onto)?;
+    let decided = crate::property_classify::surface_decision(onto, &internal, surface)?;
+    if decided.is_none() && crate::query_kb_inconsistent(&internal) {
+        return Err(ReasonError::Inconsistent);
+    }
+    let (object, data) = pairs(onto);
+    let signals = crate::property_classify::surface_signals(
+        decided.as_ref().map(|d| d.signals),
+        &internal,
+        surface,
+        object.is_empty() && data.is_empty(),
+    )?;
+    Ok((object, data, signals))
 }

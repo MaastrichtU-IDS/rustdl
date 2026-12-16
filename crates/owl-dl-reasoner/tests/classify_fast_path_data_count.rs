@@ -23,7 +23,8 @@ use horned_owl::io::ofn::reader::read as read_ofn;
 use horned_owl::model::RcStr;
 use horned_owl::ontology::set::SetOntology;
 use owl_dl_reasoner::{
-    ClassificationStats, ReasonError, classify, classify_n2, is_consistent_with_stats, realize,
+    ClassificationStats, ReasonError, classify, classify_n2, instances_of_reporting,
+    is_class_satisfiable_with_stats, is_consistent_with_stats, is_instance_of_reporting, realize,
 };
 use std::io::Cursor;
 
@@ -239,6 +240,39 @@ fn fast_path_finds_a_data_count_clash() {
             "full path: {body}"
         );
         assert!(realize_is_inconsistent(&full), "realize, full path: {body}");
+    }
+}
+
+/// The single queries (`sat`, `instance`, `instances`; the Python bindings call the
+/// same functions) settle consistency on their own route, which already ran #344's
+/// check: they must say inconsistent too.
+#[test]
+fn single_queries_agree_the_positives_are_inconsistent() {
+    let _g = lock();
+    let (a, i) = ("http://ex.org/t#A", "http://ex.org/t#i");
+    for body in positives() {
+        let o = onto(&body);
+        assert!(
+            matches!(
+                is_class_satisfiable_with_stats(&o, a),
+                Err(ReasonError::Inconsistent)
+            ),
+            "sat: {body}"
+        );
+        assert!(
+            matches!(
+                is_instance_of_reporting(&o, a, i),
+                Err(ReasonError::Inconsistent)
+            ),
+            "instance: {body}"
+        );
+        assert!(
+            matches!(
+                instances_of_reporting(&o, a),
+                Err(ReasonError::Inconsistent)
+            ),
+            "instances: {body}"
+        );
     }
 }
 

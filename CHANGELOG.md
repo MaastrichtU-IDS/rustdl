@@ -94,6 +94,28 @@ All notable changes to rustdl are documented here. Format is based on
 
 ### Fixed
 
+- **`classify` and `realize` find a data-value count clash in an EL ontology with an
+  `ABox` (#730).**
+  - `i : ≤1 p.{1, 2}`, `p(i, 1)`, `p(i, 2)` (#344's own case) was `consistent: true`
+    from `classify` and listed types from `realize`, with `relies_on_trusted_consistency`
+    set, while `consistent` said inconsistent. HermiT and Konclude agree: inconsistent.
+  - Cause: an EL ontology goes down classify's saturation fast path, which returns before
+    classify's consistency probe. Its pre-check took the consistency wedge's `Sat` as
+    consistent, and the wedge does not count data values. Other ontologies already went
+    through the probe, which runs #344's check.
+  - The fast path now runs that check where the pre-check trusted the wedge and the
+    ontology counts data values: one main-tableau run, bounded by
+    `RUSTDL_CONSISTENCY_DATA_COUNTING_VERIFY_MS` (1000 ms), as `consistent` runs it. A clash
+    makes the ontology inconsistent, so every class is unsatisfiable and `realize` returns
+    `Inconsistent`. A model clears `relies_on_trusted_consistency`. A give-up keeps the
+    wedge's answer and sets `consistency_undetermined`.
+  - `RUSTDL_CLASSIFY_FAST_PATH_DATA_VERIFY`, default ON; `=0` reverts; `=report` prints
+    the check's verdict on stderr and changes nothing.
+  - Measured in report mode on every file that can count data values in an `ABox` (457
+    of the 1,920-ontology pool, the soundness net and the curated set, by a prefilter that
+    was checked on 586 files it rejects, with no file firing): the check runs on 2 net
+    fixtures, both consistent per the oracle. It verifies them and changes no answer. No
+    pool file reaches it. 10 pool files did not finish in 120 s and 9 don't parse.
 - **A functional data property, or an unqualified `DataMaxCardinality`, now limits a
   qualified data count (found for #722; every datatype).**
   - `FunctionalDataProperty(:p)` with `:A ⊑ ∃q.(≥2 p.D)` left `:A` satisfiable, as did
@@ -109,10 +131,9 @@ All notable changes to rustdl are documented here. Format is based on
     `=report` counts the clashes it would add (`cd_top_limit_unsat` under
     `--features counters`) without acting. Without that feature `=report` acts like `=0`,
     and says so once on stderr.
-  - Not changed: `classify` still takes an `ABox` that counts data values as consistent on
-    the consistency wedge's model, without the check `consistent` runs (#344), and flags
-    it with `relies_on_trusted_consistency` (on main too; #730,
-    `docs/known-limitations/classify-consistency-skips-data-count-verify.md`).
+  - `classify` still took an EL ontology whose `ABox` counts data values as consistent on
+    the consistency wedge's model, without the check `consistent` runs (#344); #730 above
+    fixes that.
 - **Facet-restricted `xsd:string` is reasoned with exactly (#722, stage PR2a).**
   - `DatatypeRestriction(xsd:string …)` with `pattern` / `length` / `minLength` /
     `maxLength` facets is now an exact string language (via `owl-dl-strings`), at every

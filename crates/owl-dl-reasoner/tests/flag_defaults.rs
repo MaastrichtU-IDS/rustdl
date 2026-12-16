@@ -1364,3 +1364,53 @@ fn dkey_disjoint_code_min_and_pair_cap_are_pinned() {
         assert_eq!(with("many"), 50_000_000, "{key} unparsable");
     }
 }
+
+/// #722 stage 2b: `RUSTDL_STRING_LANG_KEYS=0` is the revert for the derived string types too.
+/// With keys on, `" a"` is no token, so asserting it under a token range is inconsistent;
+/// with `=0`, the range is weakened to `xsd:string` as before stage 2b (a miss, signalled in
+/// `dropped`), and the ontology is consistent.
+#[test]
+fn string_lang_keys_off_reverts_the_derived_types() {
+    use horned_owl::io::ParserConfiguration;
+    use horned_owl::io::ofn::reader::read as read_ofn;
+    use horned_owl::model::RcStr;
+    use horned_owl::ontology::set::SetOntology;
+    let _lock = ENV_MUTEX
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let src = "Prefix(:=<http://e/>)\nPrefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)\n\
+               Ontology(<http://e/o>\nDeclaration(DataProperty(:p)) \
+               Declaration(NamedIndividual(:x))\nDataPropertyRange(:p xsd:token)\n\
+               DataPropertyAssertion(:p :x \" a\")\n)\n";
+    let consistent = || {
+        let (onto, _): (SetOntology<RcStr>, _) = read_ofn(
+            &mut std::io::Cursor::new(src),
+            ParserConfiguration::default(),
+        )
+        .expect("parse ofn");
+        owl_dl_reasoner::is_consistent(&onto).expect("consistency")
+    };
+    {
+        let _g = EnvGuard::unset("RUSTDL_STRING_LANG_KEYS");
+        assert!(!consistent(), "keys on: \" a\" is no token");
+    }
+    let prior = std::env::var_os("RUSTDL_STRING_LANG_KEYS");
+    #[allow(unsafe_code)]
+    // SAFETY: ENV_MUTEX is held.
+    unsafe {
+        std::env::set_var("RUSTDL_STRING_LANG_KEYS", "0");
+    }
+    let off = consistent();
+    #[allow(unsafe_code)]
+    // SAFETY: ENV_MUTEX is held.
+    unsafe {
+        match prior {
+            Some(v) => std::env::set_var("RUSTDL_STRING_LANG_KEYS", v),
+            None => std::env::remove_var("RUSTDL_STRING_LANG_KEYS"),
+        }
+    }
+    assert!(
+        off,
+        "keys off: token is weakened to string, as before stage 2b"
+    );
+}

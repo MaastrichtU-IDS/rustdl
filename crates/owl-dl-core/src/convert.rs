@@ -558,7 +558,7 @@ fn hex_decode(s: &str) -> Option<String> {
     String::from_utf8(bytes).ok()
 }
 
-fn str_dkey_iri(set: &StrSet) -> String {
+pub(crate) fn str_dkey_iri(set: &StrSet) -> String {
     strset_dkey_iri(DKEY_STRING_TAG, set)
 }
 

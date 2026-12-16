@@ -1279,7 +1279,9 @@ pub(crate) struct PropHierSide {
     pub(crate) direct_subsumptions: Vec<[String; 2]>,
 }
 
+// `struct_excessive_bools`: each bool is a field of the published JSON schema.
 #[derive(Serialize)]
+#[allow(clippy::struct_excessive_bools)]
 pub(crate) struct PropHierJson {
     pub(crate) schema_version: u32,
     pub(crate) incomplete: bool,
@@ -1292,6 +1294,11 @@ pub(crate) struct PropHierJson {
     /// hierarchy itself. A KB found inconsistent is an error instead. Added without a
     /// `schema_version` bump.
     pub(crate) consistency_undetermined: bool,
+    /// #732: the KB was taken as consistent on the consistency wedge's model alone,
+    /// which is not proven complete, as `consistent --json` reports it. If that model
+    /// is wrong the KB is inconsistent and every property pair is entailed. Added
+    /// without a `schema_version` bump.
+    pub(crate) relies_on_trusted_consistency: bool,
     /// #389/#390: constructs present that this STRUCTURAL surface ignores and that
     /// can entail a relation it would report (see
     /// `owl_dl_reasoner::property_structural_gaps`). Empty means none of the known
@@ -1334,6 +1341,7 @@ fn side(c: &PropertyClassification) -> PropHierSide {
 }
 
 #[must_use]
+#[allow(clippy::fn_params_excessive_bools)]
 pub(crate) fn build_prophier_json(
     obj: &PropertyClassification,
     data: &PropertyClassification,
@@ -1342,12 +1350,14 @@ pub(crate) fn build_prophier_json(
     universal_role_ordinary: bool,
     data_case_split_risk: bool,
     consistency_undetermined: bool,
+    relies_on_trusted_consistency: bool,
 ) -> PropHierJson {
     PropHierJson {
         schema_version: SCHEMA_VERSION,
         universal_role_ordinary,
         data_case_split_risk,
         consistency_undetermined,
+        relies_on_trusted_consistency,
         incomplete: false,
         object_properties: side(obj),
         data_properties: side(data),

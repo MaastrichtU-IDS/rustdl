@@ -453,14 +453,18 @@ def object_property_hierarchy(path: str) -> tuple[list[list[str]], list[tuple[st
     """(equivalent_groups, direct_subsumptions) for object properties. Structural; emits
     `StructuralGapWarning` when the ontology has constructs it ignores. Raises
     `RustdlError` if the ontology is inconsistent; emits
-    `ConsistencyUndeterminedWarning` when its consistency could not be decided (#732)."""
+    `ConsistencyUndeterminedWarning` when its consistency could not be decided, or
+    `TrustedConsistencyWarning` when it rests on the consistency wedge's unverified
+    model (#732)."""
     ...
 
 def data_property_hierarchy(path: str) -> tuple[list[list[str]], list[tuple[str, str]]]:
     """(equivalent_groups, direct_subsumptions) for data properties. Structural; emits
     `StructuralGapWarning` when the ontology has constructs it ignores. Raises
     `RustdlError` if the ontology is inconsistent; emits
-    `ConsistencyUndeterminedWarning` when its consistency could not be decided (#732)."""
+    `ConsistencyUndeterminedWarning` when its consistency could not be decided, or
+    `TrustedConsistencyWarning` when it rests on the consistency wedge's unverified
+    model (#732)."""
     ...
 
 # ── inferred same/different individuals ─────────────────────────────────────

@@ -2867,6 +2867,7 @@ fn run() -> Result<()> {
                 .context("classify_property_hierarchies")?;
             let (obj, data, gaps) = (h.object, h.data, h.gaps.hierarchy());
             let undetermined = h.consistency_undetermined;
+            let trusted = h.relies_on_trusted_consistency;
             if json {
                 println!(
                     "{}",
@@ -2878,9 +2879,11 @@ fn run() -> Result<()> {
                         uro,
                         dcs,
                         undetermined,
+                        trusted,
                     ))?
                 );
                 warn_consistency_undetermined("property-hierarchy", undetermined);
+                note_trusted_wedge_consistency("property-hierarchy", trusted);
                 return Ok(());
             }
             println!("# object property hierarchy");
@@ -2893,6 +2896,7 @@ fn run() -> Result<()> {
             }
             warn_structural_gaps("property hierarchy", &gaps);
             warn_consistency_undetermined("property-hierarchy", undetermined);
+            note_trusted_wedge_consistency("property-hierarchy", trusted);
         }
         Command::Sat { file, class_iri } => {
             let onto = parse_ofn(&file)?;

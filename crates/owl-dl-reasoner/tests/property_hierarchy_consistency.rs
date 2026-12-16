@@ -241,3 +241,62 @@ fn off_and_report_modes_leave_the_answer_alone() {
         }
     }
 }
+
+/// (KB body, whether `consistent` takes it as consistent on a trusted wedge `Sat`).
+const TRUST: [(&str, bool); 5] = [
+    (
+        "ClassAssertion(ObjectUnionOf(:A :B) :i) ClassAssertion(:D :i) DisjointClasses(:A :D)\n\
+         ObjectPropertyAssertion(:s :i :j)",
+        true,
+    ),
+    (
+        "ObjectPropertyAssertion(:r :i :j) ClassAssertion(ObjectAllValuesFrom(:r :A) :i)\n\
+         ClassAssertion(:B :j)",
+        true,
+    ),
+    (
+        "ClassAssertion(ObjectSomeValuesFrom(:r ObjectUnionOf(:A :B)) :i)\n\
+         SubClassOf(:A :C) SubClassOf(:B :C)",
+        true,
+    ),
+    // #344: the wedge's `Sat` is verified on the main tableau, so nothing is trusted.
+    (
+        "ClassAssertion(DataMaxCardinality(1 :p DataOneOf(\"1\"^^xsd:integer \"2\"^^xsd:integer)) :i)\n\
+         DataPropertyAssertion(:q :i \"1\"^^xsd:integer)",
+        false,
+    ),
+    // No individual: the closure decides, no wedge.
+    (
+        "SubClassOf(:A ObjectSomeValuesFrom(:r :B)) SubClassOf(:B :C)",
+        false,
+    ),
+];
+
+/// The trusted-`Sat` signal means the same on `consistent`, `classify` and
+/// `property-hierarchy`: the same KBs raise it, and with the consistency wedge off
+/// (decided on the main tableau) none does.
+#[test]
+fn trusted_consistency_matches_consistent_and_classify() {
+    let _g = lock();
+    for wedge_off in [false, true] {
+        let _w = wedge_off.then(|| SetEnvGuard::set("RUSTDL_WEDGE_CONSISTENCY", "0"));
+        for (body, trusted) in TRUST {
+            let want = trusted && !wedge_off;
+            let o = onto(body);
+            let (ok, cs) = owl_dl_reasoner::is_consistent_with_stats(&o).expect("consistent");
+            assert!(ok, "{body}");
+            let cl = owl_dl_reasoner::classify(&o).expect("classify");
+            let h = hierarchy(body).expect("property-hierarchy");
+            assert!(!h.consistency_undetermined, "{body}");
+            assert_eq!(
+                (
+                    cs.relies_on_trusted_consistency,
+                    cl.stats().relies_on_trusted_consistency,
+                    h.relies_on_trusted_consistency,
+                ),
+                (want, want, want),
+                "consistent, classify, property-hierarchy on (wedge off: {wedge_off})\n{body}"
+            );
+        }
+    }
+}

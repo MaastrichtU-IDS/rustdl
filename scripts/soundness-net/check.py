@@ -106,8 +106,8 @@ SIGNALS = {
     },
     "prophier": {
         "cg": False,
-        "fields": ["incomplete", "consistency_undetermined", "dropped",
-                   "universal_role_ordinary", "data_case_split_risk"],
+        "fields": ["incomplete", "consistency_undetermined", "relies_on_trusted_consistency",
+                   "dropped", "universal_role_ordinary", "data_case_split_risk"],
     },
     "query": {
         "cg": True,

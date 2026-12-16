@@ -303,6 +303,8 @@ pub(crate) fn object_property_hierarchy(
     bool,
 )> {
     let o = load::load_path_noted(path)?;
+    // #732: as `is_consistent` holds it, for the same consistency decision (#674).
+    let _pq = owl_dl_core::nonsimple::per_query_scope();
     let h = owl_dl_reasoner::classify_property_hierarchies(&o).map_err(reason_error_to_py)?;
     Ok((
         h.object.equivalent_groups().to_vec(),
@@ -328,6 +330,8 @@ pub(crate) fn data_property_hierarchy(
     bool,
 )> {
     let o = load::load_path_noted(path)?;
+    // #732: as `is_consistent` holds it, for the same consistency decision (#674).
+    let _pq = owl_dl_core::nonsimple::per_query_scope();
     let h = owl_dl_reasoner::classify_property_hierarchies(&o).map_err(reason_error_to_py)?;
     Ok((
         h.data.equivalent_groups().to_vec(),

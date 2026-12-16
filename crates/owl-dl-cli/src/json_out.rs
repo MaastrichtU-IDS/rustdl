@@ -1299,6 +1299,11 @@ pub(crate) struct PropHierJson {
     /// is wrong the KB is inconsistent and every property pair is entailed. Added
     /// without a `schema_version` bump.
     pub(crate) relies_on_trusted_consistency: bool,
+    /// #712 (#732): main-tableau `Sat`s of this run that rested on a pair block in a
+    /// context with role chains the #671 encoding did not cover, as `consistent --json`
+    /// reports it. Nonzero means the consistency decision may rest on an unproven model
+    /// (then `relies_on_trusted_consistency` is set). Added without a `schema_version` bump.
+    pub(crate) unencoded_chain_block_sats: u64,
     /// #389/#390: constructs present that this STRUCTURAL surface ignores and that
     /// can entail a relation it would report (see
     /// `owl_dl_reasoner::property_structural_gaps`). Empty means none of the known
@@ -1358,6 +1363,7 @@ pub(crate) fn build_prophier_json(
         data_case_split_risk,
         consistency_undetermined,
         relies_on_trusted_consistency,
+        unencoded_chain_block_sats: owl_dl_reasoner::unencoded_chain_block_sats(),
         incomplete: false,
         object_properties: side(obj),
         data_properties: side(data),

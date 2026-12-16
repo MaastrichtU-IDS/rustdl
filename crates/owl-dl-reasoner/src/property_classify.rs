@@ -226,7 +226,9 @@ pub fn property_hierarchy_consistency_ms() -> u64 {
 enum Verdict {
     Inconsistent,
     Consistent,
-    /// Consistent on a consistency-wedge `Sat` nothing verified, as `consistent` trusts it.
+    /// Consistent on a consistency-wedge `Sat` nothing verified, or on a main-tableau model
+    /// that rested on a pair block under unencoded role chains (#712), as `consistent`
+    /// trusts both.
     Trusted,
     Undetermined,
 }
@@ -267,17 +269,27 @@ fn property_hierarchy_consistency(
         reflexive_checked_by_caller: guard_ran,
         bounded_prep: Some(closure.clone()),
     };
+    // #712, as `consistent` applies it: a main-tableau model that rested on a pair block
+    // in a context with unencoded role chains is not a proven model, so it is trusted. The
+    // count is process-wide, so a concurrent query's such `Sat` flags this one too
+    // (conservative).
+    let chain_sats = owl_dl_tableau::unencoded_chain_block_sats();
     let verdict = {
         let _full = consistency_full_effort_enabled().then(EarlyAbandonSuppression::new);
         is_consistent_internal_with(internal.clone(), deadline, route)
     };
+    let chain_block = owl_dl_tableau::unencoded_chain_block_sats() > chain_sats;
     let verdict = match verdict {
         Ok(Some(false)) => Verdict::Inconsistent,
         Ok(Some(true)) if LAST_CONSISTENCY_WEDGE_SAT_TRUSTED.with(std::cell::Cell::get) => {
             Verdict::Trusted
         }
         Ok(Some(true)) if LAST_MAIN_CONSISTENCY_SAT_IS_MODEL.with(std::cell::Cell::get) => {
-            Verdict::Consistent
+            if chain_block {
+                Verdict::Trusted
+            } else {
+                Verdict::Consistent
+            }
         }
         Ok(Some(true) | None) | Err(_) => Verdict::Undetermined,
     };

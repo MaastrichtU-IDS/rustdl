@@ -107,7 +107,8 @@ SIGNALS = {
     "prophier": {
         "cg": False,
         "fields": ["incomplete", "consistency_undetermined", "relies_on_trusted_consistency",
-                   "dropped", "universal_role_ordinary", "data_case_split_risk"],
+                   "dropped", "universal_role_ordinary", "data_case_split_risk",
+                   "unencoded_chain_block_sats"],
     },
     "query": {
         "cg": True,
@@ -533,7 +534,8 @@ def _real_json(**kw):
 
 def _ph_json(**kw):
     j = {k: False for k in SIGNALS["prophier"]["fields"]}
-    j.update(dropped={}, object_properties={}, data_properties={}, structural_gaps=[])
+    j.update(dropped={}, object_properties={}, data_properties={}, structural_gaps=[],
+             unencoded_chain_block_sats=0)
     j.update(kw)
     return j
 

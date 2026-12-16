@@ -104,15 +104,18 @@ All notable changes to rustdl are documented here. Format is based on
     Konclude: inconsistent).
   - One bounded consistency decision now runs after the guard, reusing its closure, the
     way `consistent` decides: the consistency wedge, #344's check of its `Sat`, then the
-    main tableau. Its budget is `RUSTDL_PROPERTY_HIERARCHY_CONSISTENCY_MS` (default the
+    main tableau. The CLI command and the Python functions hold the per-query scope
+    `consistent` holds (#674). Its budget is `RUSTDL_PROPERTY_HIERARCHY_CONSISTENCY_MS` (default the
     lazy-query budget, 2000 ms; `0` is unbounded). An input with no individual that the
     saturator's fragment gate admits is decided by the guard's closure.
   - A clash is an error (`ontology is inconsistent`; Python raises `RustdlError`).
   - A give-up keeps the hierarchy and sets a new JSON field, `consistency_undetermined`,
     with a stderr warning (Python: `ConsistencyUndeterminedWarning`).
-  - A consistency-wedge `Sat` that nothing verified is taken as consistent and sets a new
-    JSON field, `relies_on_trusted_consistency`, by the same rule and with the same note as
-    `consistent` and `classify` (Python: `TrustedConsistencyWarning`).
+  - A consistency-wedge `Sat` that nothing verified, or a main-tableau model that rested on
+    a pair block under unencoded role chains (#712), is taken as consistent and sets a new
+    JSON field, `relies_on_trusted_consistency`, by the same rule as `consistent`, with
+    `classify`'s note (Python: `TrustedConsistencyWarning`). The JSON also carries
+    `unencoded_chain_block_sats`, as `consistent --json` does.
   - `RUSTDL_PROPERTY_HIERARCHY_CONSISTENCY`, default ON; `=0` reverts; `=report` runs the
     decision, prints its verdict on stderr and changes nothing.
   - The soundness net gains a `prophier` surface, scored on the `KB` item.

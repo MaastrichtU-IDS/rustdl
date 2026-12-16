@@ -304,3 +304,70 @@ fn trusted_consistency_matches_consistent_and_classify() {
         }
     }
 }
+
+/// Fable's #735 review, F1: `lp3_tbox` is inconsistent (`HermiT` and Konclude). Under the
+/// per-query scope `consistent` holds (#674) it is decided inconsistent; without it, the
+/// main tableau's model rests on a pair block under unencoded role chains (#712), which
+/// is never a clean `consistent`.
+#[test]
+fn lp3_tbox_is_never_a_clean_consistent() {
+    let _g = lock();
+    let src = include_str!("../../owl-dl-cli/tests/fixtures/prophier/lp3_tbox.ofn");
+    let (o, _): (SetOntology<RcStr>, _) =
+        read_ofn(&mut Cursor::new(src), ParserConfiguration::default()).unwrap();
+    match classify_property_hierarchies(&o) {
+        Err(ReasonError::Inconsistent) => {}
+        Ok(h) => assert!(
+            h.relies_on_trusted_consistency || h.consistency_undetermined,
+            "an unflagged hierarchy of an inconsistent ontology"
+        ),
+        Err(e) => panic!("{e}"),
+    }
+    let _pq = owl_dl_core::nonsimple::per_query_scope();
+    assert!(matches!(
+        classify_property_hierarchies(&o),
+        Err(ReasonError::Inconsistent)
+    ));
+}
+
+/// Fable's #735 review, F2: the trust flag is reset on every decision, so a trusted
+/// answer never leaks into the next one on the same thread.
+#[test]
+fn a_trusted_answer_does_not_leak_into_the_next() {
+    let _g = lock();
+    let trusted = TRUST[0].0;
+    let first = hierarchy(trusted).expect("consistent");
+    assert!(first.relies_on_trusted_consistency, "precondition");
+    {
+        // The main tableau decides the same KB: a model, not a trusted `Sat`.
+        let _w = SetEnvGuard::set("RUSTDL_WEDGE_CONSISTENCY", "0");
+        let h = hierarchy(trusted).expect("consistent");
+        assert!(
+            !h.relies_on_trusted_consistency,
+            "the previous decision's flag leaked"
+        );
+        assert!(!h.consistency_undetermined);
+    }
+    assert!(
+        hierarchy(trusted).unwrap().relies_on_trusted_consistency,
+        "precondition"
+    );
+    // 500 independent unions stall the wedge; the main tableau's `Sat` is not a model,
+    // so the decision gives up: never trusted.
+    let mut body = String::from("DisjointClasses(:A :D)\n");
+    for k in 0..500 {
+        let _ = writeln!(
+            body,
+            "ClassAssertion(ObjectUnionOf(:A :B) :u{k}) ClassAssertion(:D :u{k})"
+        );
+    }
+    let h = hierarchy(&body).expect("a give-up is not an error");
+    assert!(
+        h.consistency_undetermined,
+        "precondition: the decision gave up"
+    );
+    assert!(
+        !h.relies_on_trusted_consistency,
+        "the previous decision's flag leaked"
+    );
+}

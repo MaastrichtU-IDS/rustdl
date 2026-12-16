@@ -10756,9 +10756,11 @@ pub(crate) struct MainConsistencyRoute {
     /// pre-check does, last), so it is not run twice.
     reflexive_checked_by_caller: bool,
     /// Build the [`PreparedOntology`] under the deadline (an expiry is `Ok(None)`),
-    /// reusing this complete closure of the same `internal`, and without the wedge
-    /// caches (`HyperCache`, `ConsistencyCache`) this route never reads. `None`
-    /// keeps the unbounded `from_internal`, as before #571.
+    /// reusing this complete closure of the same `internal`, and without the classify
+    /// wedge cache (`HyperCache`) or the weak tier's `ConsistencyCache`, which this route
+    /// never reads. The consistency wedge's own cache is built only when the wedge will
+    /// run (`!wedge_stalled`, #732). `None` keeps the unbounded `from_internal`, as
+    /// before #571.
     bounded_prep: Option<owl_dl_saturation::Subsumers>,
 }
 
@@ -14068,8 +14070,12 @@ impl PreparedOntology {
         if consistency.is_some() {
             CONSISTENCY_CACHE_BUILDS.with(|c| c.set(c.get() + 1));
         }
+        // #732: only the full build's readers (`consistent`'s two tiers) use the weak tier;
+        // the bounded route (`hyper_wedge` false) never does, and its clausification has no
+        // deadline.
         let weak_consistency = consistency
             .as_ref()
+            .filter(|_| hyper_wedge)
             .and_then(|_| complex_disjoint::tiers(&internal))
             .map(|(weak, _)| ConsistencyCache::build(&wedge_input(&weak)));
         let wedge_sat_skips_data_counting = consistency.is_some()

@@ -4236,14 +4236,14 @@ pub(crate) fn take_consistency_wedge_report() -> ConsistencyWedgeReport {
 }
 
 /// Record that classify's consistency rests on a trusted wedge `Sat` (#429).
+pub(crate) fn mark_consistency_trusted_wedge() {
+    CONSISTENCY_TRUSTED_WEDGE.with(|f| f.set(true));
+}
+
 /// #730: whether this thread's classify has marked its consistency as resting on a
 /// trusted wedge `Sat` ([`mark_consistency_trusted_wedge`]), without clearing it.
 pub(crate) fn consistency_trusted_wedge_marked() -> bool {
     CONSISTENCY_TRUSTED_WEDGE.with(std::cell::Cell::get)
-}
-
-pub(crate) fn mark_consistency_trusted_wedge() {
-    CONSISTENCY_TRUSTED_WEDGE.with(|f| f.set(true));
 }
 
 thread_local! {

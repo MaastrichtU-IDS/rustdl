@@ -256,7 +256,7 @@ fn a_derived_literal_is_counted_and_compared_as_its_string() {
 /// SENTINEL, a sound miss that predates #722 stage 2b (#733 review): a limit on every
 /// individual (`⊤ ⊑ ≤1 p.xsd:token`) with two plain token values is consistent, where an
 /// `xsd:string` limit is not. The asserted literals are not related to a string-language
-/// key (a pattern restriction of PR2a misses the same way), and `ClassAssertion(≤1 p.D, x)`
+/// key (a pattern restriction of stage 2a misses the same way), and `ClassAssertion(≤1 p.D, x)`
 /// on an anonymous limit is missed for every datatype (`xsd:integer` too). The base binary
 /// (11f9d0af) answers the same. Correct answer (by hand; `HermiT`): inconsistent.
 #[test]

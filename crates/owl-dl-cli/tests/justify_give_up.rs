@@ -473,19 +473,13 @@ fn diagnose_does_not_report_coherence_after_a_cut_unsat_probe() {
     assert!(control.stderr.is_empty(), "{}", control.stderr);
 }
 
-/// The guard fix end to end. Release-only: in a debug build, c2's
-/// `NegativeDataPropertyAssertion` reaches the tableau as a non-NNF label and
-/// trips `add_label`'s `debug_assert!` (#403, a separate, pre-existing bug, on
-/// main too, with or without a cap), so the window cannot be reached there. The
-/// decision itself is unit-tested in `justify::verdict_tests`. Run:
-///
-/// ```sh
-/// cargo test --release -p owl-dl-cli --test justify_give_up -- --ignored
-/// ```
+/// The guard fix end to end. The decision itself is also unit-tested in
+/// `justify::verdict_tests`. It was release-only while c2's
+/// `NegativeDataPropertyAssertion` reached the tableau as a non-NNF label and
+/// tripped `add_label`'s `debug_assert!` in a debug build (#403, closed); it now
+/// reaches the cap-7 window in debug too, so it runs in both profiles. The window
+/// is set by the node cap, not by time.
 #[test]
-#[ignore = "release-only: in a debug build the probe's NegativeDataPropertyAssertion \
-            hits the pre-existing non-NNF debug_assert of #403 before the \
-            give-up window; the decision is unit-tested in justify::verdict_tests"]
 fn a_data_property_guard_give_up_never_reports_an_entailment() {
     // The consistency wedge would decide both probes without the tableau.
     let f = Fixture::new(DATA_GUARD, "data-guard");

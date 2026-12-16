@@ -262,3 +262,35 @@ fn the_flag_off_prints_the_old_warnings() {
     );
     assert!(!stderr.contains("could not be"), "{stderr}");
 }
+
+/// #739 after #737: the property half's string-language cut is in `disjoint --json`
+/// and warned on `disjoint` and `realize --properties` (#737's fixture).
+#[test]
+fn a_string_check_cut_is_reported_by_disjoint_and_realize_properties() {
+    let path = std::env::temp_dir().join(format!(
+        "rustdl-prophier-consistency-{}-sci739.ofn",
+        std::process::id()
+    ));
+    std::fs::write(
+        &path,
+        "Prefix(:=<http://e/>)\nPrefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)\n\
+         Ontology(<http://e/sci739>\n\
+         Declaration(DataProperty(:p)) Declaration(NamedIndividual(:x))\n\
+         ClassAssertion(DataMinCardinality(677 :p DatatypeRestriction(xsd:string \
+         xsd:pattern \"[a-z]{2}\")) :x)\n)\n",
+    )
+    .unwrap();
+    let f = path.to_str().unwrap();
+    let work = [("RUSTDL_STRING_CHECK_WORK", "1")];
+    let (code, stdout, stderr) = run(&["disjoint", "--json", f], &work);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(
+        json(&stdout)["string_check_incomplete"].as_u64().unwrap() > 0,
+        "{stdout}"
+    );
+    assert!(stderr.contains("disjoint (properties) cut"), "{stderr}");
+    let (code, _, stderr) = run(&["realize", "--properties", f], &work);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(stderr.contains("realize --properties cut"), "{stderr}");
+    let _ = std::fs::remove_file(&path);
+}

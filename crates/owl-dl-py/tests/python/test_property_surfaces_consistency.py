@@ -166,3 +166,25 @@ def test_an_undecided_empty_answer_warns(tmp_path, monkeypatch):
     result, cats = _call("disjoint_object_properties", path)
     assert result == []
     assert rustdl.ConsistencyUndeterminedWarning in cats
+
+
+STRING_COUNT = """Prefix(:=<http://e/>)
+Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
+Ontology(<http://e/sci739_py>
+Declaration(DataProperty(:p)) Declaration(NamedIndividual(:x))
+ClassAssertion(DataMinCardinality(677 :p DatatypeRestriction(xsd:string xsd:pattern "[a-z]{2}")) :x)
+)
+"""
+
+
+@pytest.mark.parametrize("surface", SURFACES)
+def test_a_string_check_cut_warns_on_every_surface(tmp_path, monkeypatch, surface):
+    """#739 after #737 (#722 stage 3b): at the default budget the decision finds the
+    string-count clash; at one work unit the check is cut and the surface says so."""
+    p = tmp_path / "sci.ofn"
+    p.write_text(STRING_COUNT)
+    with pytest.raises(rustdl.RustdlError, match="nconsistent"):
+        _call(surface, str(p))
+    monkeypatch.setenv("RUSTDL_STRING_CHECK_WORK", "1")
+    with pytest.warns(rustdl.IncompleteQueryWarning, match="RUSTDL_STRING_CHECK_WORK"):
+        getattr(rustdl, surface)(str(p))

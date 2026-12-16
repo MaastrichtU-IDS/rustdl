@@ -297,6 +297,10 @@ pub struct InstanceFlags {
     /// ([`crate::instance_depth_fallback_ms`]). `NotRun` on every other path, and
     /// always on `instances`, which never retries.
     pub depth_fallback: InstanceDepthFallback,
+    /// #722 stage 3b: the distinct check-time string-language products the work budget
+    /// (`RUSTDL_STRING_CHECK_WORK`) cut. A cut loses a clash and never invents one, so a
+    /// "not an instance" may be a miss. Not `incomplete` (#574).
+    pub string_check_incomplete: u64,
 }
 
 /// #510: the single instance query's deep retry after a decision-depth cut
@@ -345,7 +349,16 @@ pub fn is_instance_of_reporting<A: ForIRI>(
     individual_iri: &str,
 ) -> Result<(bool, InstanceFlags), ReasonError> {
     let internal = convert_ontology(ontology)?;
-    is_instance_of_reporting_internal(&internal, class_iri, individual_iri)
+    let (r, sci) = crate::with_string_check_scope(|| {
+        is_instance_of_reporting_internal(&internal, class_iri, individual_iri)
+    });
+    r.map(|(holds, flags)| {
+        let flags = InstanceFlags {
+            string_check_incomplete: sci,
+            ..flags
+        };
+        (holds, flags)
+    })
 }
 
 /// Internal entry point.
@@ -536,6 +549,8 @@ fn instance_reporting(
             depth_capped: probe.depth_capped,
             depth_cap_hit: probe.depth_cap_hit,
             depth_fallback,
+            // Stamped by the public entry points (#722 stage 3b).
+            string_check_incomplete: 0,
         },
     ))
 }
@@ -1015,7 +1030,15 @@ pub fn instances_of_reporting<A: ForIRI>(
     class_iri: &str,
 ) -> Result<(Vec<String>, InstanceFlags), ReasonError> {
     let internal = convert_ontology(ontology)?;
-    instances_of_reporting_internal(&internal, class_iri)
+    let (r, sci) =
+        crate::with_string_check_scope(|| instances_of_reporting_internal(&internal, class_iri));
+    r.map(|(members, flags)| {
+        let flags = InstanceFlags {
+            string_check_incomplete: sci,
+            ..flags
+        };
+        (members, flags)
+    })
 }
 
 /// Internal entry point.
@@ -1142,6 +1165,8 @@ pub fn instances_of_reporting_internal(
             // #510: `instances` never retries a depth cut (one retry per individual
             // would multiply; a shared budget is a follow-up).
             depth_fallback: InstanceDepthFallback::NotRun,
+            // Stamped by the public entry points (#722 stage 3b).
+            string_check_incomplete: 0,
         },
     ))
 }
@@ -1387,6 +1412,8 @@ pub struct Realization {
     depth_capped: bool,
     /// #613: see [`Self::complex_disjoint_unverified`].
     complex_disjoint_unverified: usize,
+    /// #722 stage 3b: see [`Self::string_check_incomplete`].
+    string_check_incomplete: u64,
 }
 
 impl Realization {
@@ -1466,6 +1493,15 @@ impl Realization {
     #[must_use]
     pub fn witness_prune_reasons(&self) -> WitnessPruneReasons {
         self.witness_prune_reasons
+    }
+
+    /// #722 stage 3b: the distinct check-time string-language products the work budget
+    /// (`RUSTDL_STRING_CHECK_WORK`) cut, in the classification and the instance probes.
+    /// A cut loses a clash and never invents one, so a type (or the inconsistency) may be
+    /// missing. Not [`Self::incomplete`] (#574).
+    #[must_use]
+    pub fn string_check_incomplete(&self) -> u64 {
+        self.string_check_incomplete
     }
 
     /// #429: the ontology was taken as consistent on a consistency-wedge `Sat`
@@ -1842,6 +1878,7 @@ pub fn realize_saturation_only_internal(
         // #583: the saturation-only realize runs no check.
         direct_types_depth_capped: false,
         relies_on_trusted_consistency: hierarchy.stats().relies_on_trusted_consistency,
+        string_check_incomplete: 0,
         // No tableau probe runs on this path, so no likely-bug `NoVerdict` (#493).
         no_verdict: false,
         // Nor a depth cut (#510).
@@ -2051,6 +2088,7 @@ pub(crate) fn realize_via_saturation_internal(
         direct_types_unverified: false,
         direct_types_depth_capped: false,
         relies_on_trusted_consistency: hierarchy.stats().relies_on_trusted_consistency,
+        string_check_incomplete: 0,
         // No tableau probe runs on this path, so no likely-bug `NoVerdict` (#493).
         no_verdict: false,
         // Nor a depth cut (#510).
@@ -2112,6 +2150,15 @@ fn has_top_subclass_bot(internal: &InternalOntology) -> bool {
 ///
 /// See [`ReasonError`].
 pub fn realize_internal(internal: &InternalOntology) -> Result<Realization, ReasonError> {
+    // #722 stage 3b: the string products this run's range maps cut (nesting-safe).
+    let (r, sci) = crate::with_string_check_scope(|| realize_internal_tiers(internal));
+    r.map(|r| Realization {
+        string_check_incomplete: sci,
+        ..r
+    })
+}
+
+fn realize_internal_tiers(internal: &InternalOntology) -> Result<Realization, ReasonError> {
     let Some((weak, full)) = crate::complex_disjoint::tiers(internal) else {
         return realize_internal_one_tier(internal, None);
     };
@@ -2506,6 +2553,7 @@ fn realize_tableau_internal_until(
         // #583: only with the field it qualifies.
         direct_types_depth_capped: direct_types_unverified && pairs_depth_capped,
         relies_on_trusted_consistency: hierarchy.stats().relies_on_trusted_consistency,
+        string_check_incomplete: 0,
         // #493: a likely-bug cut is a cut too, whatever row it hit (anonymous rows
         // are not published, so `incomplete` alone would miss them).
         incomplete: cuts.cut || cuts.no_verdict || no_verdict,

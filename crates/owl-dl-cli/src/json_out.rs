@@ -258,6 +258,13 @@ pub(crate) struct ClassifyJson {
     /// A SEPARATE field for the same reason as `consistency_undetermined`: no class
     /// pair was cut, and `incomplete` means exactly that.
     pub(crate) wedge_hierarchy_blind: bool,
+    /// #722 stage 3b: distinct check-time string-language products (a pattern, length
+    /// or derived-type key met with another key or counted) that the check budget
+    /// `RUSTDL_STRING_CHECK_WORK` cut, each a datatype clash that may be missing (a miss,
+    /// never a false positive). Non-zero voids `completeness_guaranteed`. A SEPARATE
+    /// field for the same reason as `wedge_hierarchy_blind`: no class pair was cut.
+    /// 0 on an ontology with no string-language key. Added without a `schema_version` bump.
+    pub(crate) string_check_incomplete: u64,
     /// #533: classify trusted a wedge model that touches a nominal while some `ABox`
     /// fact did not apply in it (not given to the classify wedge, or given for an
     /// individual the model does not instantiate), so the model may not be a model of
@@ -474,6 +481,11 @@ pub(crate) struct ConsistentJson {
     /// missed. Not a give-up, so separate from `incomplete`. Added without a
     /// `schema_version` bump.
     pub(crate) complex_disjoint_unverified: usize,
+    /// #722 stage 3b: distinct check-time string-language products the check budget
+    /// `RUSTDL_STRING_CHECK_WORK` cut, each a datatype clash that may be missing (a miss,
+    /// never a false positive). Not a give-up of the run, so separate from `incomplete`.
+    /// 0 on an ontology with no string-language key. Added without a `schema_version` bump.
+    pub(crate) string_check_incomplete: u64,
     /// #462/#475: a probe ended in `NoVerdict` as an internal limit, likely a reasoner
     /// bug (#449): a probe with NO deadline, or one whose deterministic saturation
     /// stalled, budgeted or not. The command also prints a "likely a reasoner bug" note
@@ -647,6 +659,11 @@ pub(crate) struct RealizeJson {
     /// `incomplete`, which describes the run reported. Added without a `schema_version`
     /// bump. See `Realization::complex_disjoint_unverified`.
     pub(crate) complex_disjoint_unverified: usize,
+    /// #722 stage 3b: distinct check-time string-language products the check budget
+    /// `RUSTDL_STRING_CHECK_WORK` cut, each a datatype clash that may be missing (a miss,
+    /// never a false positive). Not a give-up of the run, so separate from `incomplete`.
+    /// 0 on an ontology with no string-language key. Added without a `schema_version` bump.
+    pub(crate) string_check_incomplete: u64,
     /// #493: a probe ended in `NoVerdict` as an internal limit, likely a reasoner bug
     /// (#449): a probe with no deadline (`RUSTDL_REALIZE_PAIR_TIMEOUT_MS=0`), or one
     /// whose deterministic saturation stalled, budgeted or not (#475). The command also
@@ -710,6 +727,12 @@ pub(crate) struct DisjointJson {
     /// chains (#712), as `consistent --json` reports it. Added without a `schema_version`
     /// bump.
     pub(crate) relies_on_trusted_consistency: bool,
+    /// #722 stage 3b / #739: string-language checks the `RUSTDL_STRING_CHECK_WORK` budget
+    /// cut during the property half's consistency decision, each a clash that may be
+    /// missing (never a false one), so the KB may be inconsistent. The class half reports
+    /// its own cuts through `incomplete`. 0 on the light route
+    /// (`RUSTDL_PROPERTY_CONSISTENCY=0`). Added without a `schema_version` bump.
+    pub(crate) string_check_incomplete: u64,
     /// #389/#390: constructs present that the property half of this surface (the class half reports through `incomplete`) ignores and that
     /// can entail a relation it would report (see
     /// `owl_dl_reasoner::property_structural_gaps`). Empty means none of the known
@@ -765,6 +788,11 @@ pub(crate) struct SatExprJson {
     /// on the weaker tier's consistency `Sat`, or the lazy consistency check took
     /// it). A miss signal, not a give-up. Added without a `schema_version` bump.
     pub(crate) complex_disjoint_unverified: usize,
+    /// #722 stage 3b: string-language checks the `RUSTDL_STRING_CHECK_WORK` budget cut
+    /// (summed over the query and its lazy consistency check), each a clash that may be
+    /// missing, never a false one. Non-zero voids `completeness_guaranteed`; separate from
+    /// `incomplete`. Added without a `schema_version` bump.
+    pub(crate) string_check_incomplete: u64,
     /// #369: a positive answer whose KB consistency stayed undetermined (the
     /// consistency wedge stalled or ran past `RUSTDL_QUERY_LAZY_CONSISTENCY_MS`;
     /// on a KB with no individual, #457's bounded main-tableau check ran past
@@ -842,6 +870,11 @@ pub(crate) struct SubclassExprJson {
     /// on the weaker tier's consistency `Sat`, or the lazy consistency check took
     /// it). A miss signal, not a give-up. Added without a `schema_version` bump.
     pub(crate) complex_disjoint_unverified: usize,
+    /// #722 stage 3b: string-language checks the `RUSTDL_STRING_CHECK_WORK` budget cut
+    /// (summed over the query and its lazy consistency check), each a clash that may be
+    /// missing, never a false one. Non-zero voids `completeness_guaranteed`; separate from
+    /// `incomplete`. Added without a `schema_version` bump.
+    pub(crate) string_check_incomplete: u64,
     /// #369: a positive answer whose KB consistency stayed undetermined (the
     /// consistency wedge stalled or ran past `RUSTDL_QUERY_LAZY_CONSISTENCY_MS`;
     /// on a KB with no individual, #457's bounded main-tableau check ran past
@@ -905,6 +938,11 @@ pub(crate) struct InstancesExprJson {
     /// on the weaker tier's consistency `Sat`, or the lazy consistency check took
     /// it). A miss signal, not a give-up. Added without a `schema_version` bump.
     pub(crate) complex_disjoint_unverified: bool,
+    /// #722 stage 3b: string-language checks the `RUSTDL_STRING_CHECK_WORK` budget cut
+    /// (summed over the query and its lazy consistency check), each a clash that may be
+    /// missing, never a false one. Non-zero voids `completeness_guaranteed`; separate from
+    /// `incomplete`. Added without a `schema_version` bump.
+    pub(crate) string_check_incomplete: u64,
     /// #574: at least one cut instance probe hit the tableau's decision-depth limit
     /// (`CeInstances::depth_capped`), where a larger `RUSTDL_REALIZE_PAIR_TIMEOUT_MS` or
     /// node cap does not help and the deadline-free probe (`=0`) may. Implies
@@ -954,6 +992,7 @@ pub(crate) fn build_sat_expr_json(v: &owl_dl_reasoner::CeVerdict) -> SatExprJson
         completeness_guaranteed: v.completeness_guaranteed(),
         relies_on_trusted_consistency: v.relies_on_trusted_consistency(),
         complex_disjoint_unverified: v.complex_disjoint_unverified(),
+        string_check_incomplete: v.string_check_incomplete(),
         consistency_undetermined: v.consistency_undetermined(),
         unencoded_chain_block_sats: owl_dl_reasoner::unencoded_chain_block_sats(),
         no_verdict: v.no_verdict(),
@@ -971,6 +1010,7 @@ pub(crate) fn build_subclass_expr_json(v: &owl_dl_reasoner::CeVerdict) -> Subcla
         completeness_guaranteed: v.completeness_guaranteed(),
         relies_on_trusted_consistency: v.relies_on_trusted_consistency(),
         complex_disjoint_unverified: v.complex_disjoint_unverified(),
+        string_check_incomplete: v.string_check_incomplete(),
         consistency_undetermined: v.consistency_undetermined(),
         unencoded_chain_block_sats: owl_dl_reasoner::unencoded_chain_block_sats(),
         no_verdict: v.no_verdict(),
@@ -988,6 +1028,7 @@ pub(crate) fn build_instances_expr_json(r: &owl_dl_reasoner::CeInstances) -> Ins
         data_case_split_risk: r.data_case_split_risk(),
         incomplete: r.incomplete(),
         complex_disjoint_unverified: r.complex_disjoint_unverified(),
+        string_check_incomplete: r.string_check_incomplete(),
         depth_capped: r.depth_capped(),
         completeness_guaranteed: r.completeness_guaranteed(),
         consistency_undetermined: r.consistency_undetermined(),
@@ -1074,6 +1115,7 @@ pub(crate) fn build_classify_json(
         trusted_sat_refutations: trusted_sat_risk(&stats),
         completeness_guaranteed: h.completeness_guaranteed(),
         wedge_hierarchy_blind: stats.wedge_hierarchy_blind,
+        string_check_incomplete: stats.string_check_incomplete,
         wedge_abox_blind: stats.wedge_abox_blind,
         wedge_abox_demoted: stats.wedge_abox_demoted,
         tbox_individuals_unseeded: stats.tbox_individuals_unseeded,
@@ -1123,6 +1165,7 @@ pub(crate) fn parse_timed_out_classify_json() -> ClassifyJson {
         trusted_sat_refutations: 0,
         completeness_guaranteed: false,
         wedge_hierarchy_blind: false,
+        string_check_incomplete: 0,
         wedge_abox_blind: false,
         wedge_abox_demoted: 0,
         tbox_individuals_unseeded: false,
@@ -1172,6 +1215,7 @@ pub(crate) fn build_consistent_json(
     wedge_clauses_refused: usize,
     wedge_clauses_deferred: usize,
     complex_disjoint_unverified: usize,
+    string_check_incomplete: u64,
     no_verdict: bool,
     dropped: BTreeMap<String, u64>,
     collapsed_operands: CollapsedOperandsJson,
@@ -1192,6 +1236,7 @@ pub(crate) fn build_consistent_json(
         wedge_clauses_refused,
         wedge_clauses_deferred,
         complex_disjoint_unverified,
+        string_check_incomplete,
         no_verdict,
         dropped,
         collapsed_operands,
@@ -1272,6 +1317,7 @@ pub(crate) fn build_realize_json(
         consistency_wedge_blocks_reverified: owl_dl_reasoner::consistency_wedge_blocks_reverified(),
         unencoded_chain_block_sats: owl_dl_reasoner::unencoded_chain_block_sats(),
         complex_disjoint_unverified: r.complex_disjoint_unverified(),
+        string_check_incomplete: r.string_check_incomplete(),
         no_verdict: r.no_verdict(),
         saturation_only,
         individuals,
@@ -1311,6 +1357,11 @@ pub(crate) struct PropHierJson {
     /// reports it. Nonzero means the consistency decision may rest on an unproven model
     /// (then `relies_on_trusted_consistency` is set). Added without a `schema_version` bump.
     pub(crate) unencoded_chain_block_sats: u64,
+    /// #722 stage 3b: distinct check-time string-language products the
+    /// `RUSTDL_STRING_CHECK_WORK` budget cut in the consistency decision, each a clash
+    /// that may be missing (never a false one), so the KB may be inconsistent. Separate
+    /// from `incomplete`. Added without a `schema_version` bump.
+    pub(crate) string_check_incomplete: u64,
     /// #389/#390: constructs present that this STRUCTURAL surface ignores and that
     /// can entail a relation it would report (see
     /// `owl_dl_reasoner::property_structural_gaps`). Empty means none of the known
@@ -1371,6 +1422,7 @@ pub(crate) fn build_prophier_json(
         consistency_undetermined,
         relies_on_trusted_consistency,
         unencoded_chain_block_sats: owl_dl_reasoner::unencoded_chain_block_sats(),
+        string_check_incomplete: obj.string_check_incomplete(),
         incomplete: false,
         object_properties: side(obj),
         data_properties: side(data),
@@ -1387,6 +1439,7 @@ pub(crate) fn build_disjoint_json(
     data: Vec<(String, String)>,
     consistency_undetermined: bool,
     relies_on_trusted_consistency: bool,
+    string_check_incomplete: u64,
     structural_gaps: Vec<String>,
     dropped: BTreeMap<String, u64>,
     universal_role_ordinary: bool,
@@ -1414,6 +1467,7 @@ pub(crate) fn build_disjoint_json(
         no_verdict: classes.no_verdict(),
         consistency_undetermined,
         relies_on_trusted_consistency,
+        string_check_incomplete,
         structural_gaps,
         dropped,
     }

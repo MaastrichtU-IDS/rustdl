@@ -708,10 +708,11 @@ def is_consistent(path):
     refuses clauses or its clausifier skipped encodings of axioms (deferrals), the
     warning says how many: its
     model is then a model of a weaker KB (#558)."""
-    consistent, incomplete, trusted, refused, deferred, cd_unverified = (
+    consistent, incomplete, trusted, refused, deferred, cd_unverified, str_cut = (
         _is_consistent_native(path)
     )
     _warn_if_query_incomplete("is_consistent", incomplete)
+    _warn_if_string_check_incomplete("is_consistent", str_cut)
     _warn_if_complex_disjoint_unverified("is_consistent", cd_unverified)
     if trusted:
         gaps = ""
@@ -952,10 +953,11 @@ def is_class_satisfiable(path, class_iri):
     verdict rests on the consistency wedge's model alone (#392); no `ABox` was
     dropped, whatever the warning's text says. A positive answer whose consistency check's own probe stalled (likely a
     reasoner bug, #449) also emits `IncompleteQueryWarning` with that text (#493)."""
-    sat, incomplete, trusted, undetermined, no_verdict = _is_class_satisfiable_native(
-        path, class_iri
+    sat, incomplete, trusted, undetermined, no_verdict, str_cut = (
+        _is_class_satisfiable_native(path, class_iri)
     )
     _warn_if_answer_no_verdict("is_class_satisfiable", incomplete, no_verdict)
+    _warn_if_string_check_incomplete("is_class_satisfiable", str_cut)
     _warn_if_trusted_consistency("is_class_satisfiable", trusted)
     _warn_if_consistency_undetermined("is_class_satisfiable", undetermined)
     return sat
@@ -971,10 +973,11 @@ def is_subclass_of(path, sub, sup):
     `owl:Nothing ⊑ C` are always `True`, `C ⊑ owl:Nothing` is `C`'s
     unsatisfiability. An unknown IRI still raises, whatever the other argument. A positive answer whose consistency check's own probe stalled (likely a
     reasoner bug, #449) also emits `IncompleteQueryWarning` with that text (#493)."""
-    subsumed, incomplete, trusted, undetermined, no_verdict = _is_subclass_of_native(
-        path, sub, sup
+    subsumed, incomplete, trusted, undetermined, no_verdict, str_cut = (
+        _is_subclass_of_native(path, sub, sup)
     )
     _warn_if_answer_no_verdict("is_subclass_of", incomplete, no_verdict)
+    _warn_if_string_check_incomplete("is_subclass_of", str_cut)
     _warn_if_trusted_consistency("is_subclass_of", trusted)
     _warn_if_consistency_undetermined("is_subclass_of", undetermined)
     return subsumed
@@ -1001,7 +1004,9 @@ def is_instance_of(path, class_iri, individual_iri):
         depth_capped,
         depth_cap_hit,
         retry_cut,
+        str_cut,
     ) = _is_instance_of_native(path, class_iri, individual_iri)
+    _warn_if_string_check_incomplete("is_instance_of", str_cut)
     if retry_cut and incomplete and not no_verdict:
         # #510 (2b): the probe hit the depth limit and its deep retry was cut by its own
         # budget or the node cap; name the knobs that can recover it.
@@ -1028,9 +1033,10 @@ def instances_of(path, class_iri):
     `ConsistencyUndeterminedWarning` (#369). A probe that ended in NoVerdict on an
     internal limit (likely a reasoner bug, #449) is reported by the same warning,
     with that text; the members are still returned (#493; it used to raise)."""
-    members, incomplete, undetermined, no_verdict, depth_capped = _instances_of_native(
-        path, class_iri
+    members, incomplete, undetermined, no_verdict, depth_capped, str_cut = (
+        _instances_of_native(path, class_iri)
     )
+    _warn_if_string_check_incomplete("instances_of", str_cut)
     _warn_if_list_incomplete("instances_of", incomplete, no_verdict, depth_capped)
     _warn_if_consistency_undetermined("instances_of", undetermined)
     return members
@@ -1093,13 +1099,28 @@ def realize(path):
         no_verdict,
         depth_capped,
         cd_unverified,
+        str_cut,
     ) = _realize_native(path)
     _warn_if_list_incomplete("realize", incomplete, no_verdict, depth_capped)
+    _warn_if_string_check_incomplete("realize", str_cut)
     _warn_if_complex_disjoint_unverified("realize", cd_unverified)
     _warn_if_trusted_wedge_consistency("realize", trusted)
     _warn_if_direct_types_unverified("realize", unverified)
     _warn_if_witness_prune_may_drop("realize", may_drop)
     return types
+
+
+def _warn_if_string_check_incomplete(name: str, cut: int) -> None:
+    # #722 stage 3b: the string-language check budget cut some products.
+    if cut:
+        _warnings.warn(
+            f"{name}: {cut} string-language check(s) were cut at the "
+            "RUSTDL_STRING_CHECK_WORK budget (#722), so a datatype clash may be "
+            "missing (never a false one). A larger RUSTDL_STRING_CHECK_WORK may "
+            "decide it.",
+            IncompleteQueryWarning,
+            stacklevel=3,
+        )
 
 
 def _warn_if_complex_disjoint_unverified(name: str, unverified: int) -> None:
@@ -1234,8 +1255,9 @@ def _structural_decided(name, native):
     (the same bounded decision as `object_property_hierarchy`)."""
 
     def wrapper(path):
-        result, gaps, undetermined, trusted = native(path)
+        result, gaps, undetermined, trusted, str_cut = native(path)
         _warn_if_structural_gaps(name, gaps)
+        _warn_if_string_check_incomplete(name, str_cut)
         _warn_if_consistency_undetermined(name, undetermined)
         _warn_if_trusted_wedge_consistency(name, trusted)
         return result
@@ -1247,7 +1269,9 @@ def _structural_decided(name, native):
         "structural closure ignores (see `StructuralGapWarning`). Raises `RustdlError` "
         "if the ontology is inconsistent; emits `ConsistencyUndeterminedWarning` when "
         "its consistency could not be decided within the budget, and "
-        "`TrustedConsistencyWarning` when it rests on an unproven model (#739)."
+        "`TrustedConsistencyWarning` when it rests on an unproven model (#739), and "
+        "`IncompleteQueryWarning` when the decision's string-language check was cut "
+        "(#722)."
     )
     return wrapper
 
@@ -1260,7 +1284,10 @@ def materialize_inferred_property_assertions(path):
     is inconsistent. Emits `ConsistencyUndeterminedWarning` when its consistency
     could not be decided within the budget, and `TrustedConsistencyWarning` when it
     rests on an unproven model (#739)."""
-    rows, undetermined, trusted = _materialize_inferred_property_assertions_native(path)
+    rows, undetermined, trusted, str_cut = _materialize_inferred_property_assertions_native(
+        path
+    )
+    _warn_if_string_check_incomplete("materialize_inferred_property_assertions", str_cut)
     _warn_if_consistency_undetermined(
         "materialize_inferred_property_assertions", undetermined
     )
@@ -1296,8 +1323,11 @@ def object_property_hierarchy(path):
     emits `ConsistencyUndeterminedWarning` when its consistency could not be decided
     within the budget, or `TrustedConsistencyWarning` when it rests on the consistency
     wedge's unverified model (#732)."""
-    groups, direct, gaps, undetermined, trusted = _object_property_hierarchy_native(path)
+    groups, direct, gaps, undetermined, trusted, str_cut = (
+        _object_property_hierarchy_native(path)
+    )
     _warn_if_structural_gaps("object_property_hierarchy", gaps)
+    _warn_if_string_check_incomplete("object_property_hierarchy", str_cut)
     _warn_if_consistency_undetermined("object_property_hierarchy", undetermined)
     _warn_if_trusted_wedge_consistency("object_property_hierarchy", trusted)
     return groups, direct
@@ -1310,8 +1340,11 @@ def data_property_hierarchy(path):
     emits `ConsistencyUndeterminedWarning` when its consistency could not be decided
     within the budget, or `TrustedConsistencyWarning` when it rests on the consistency
     wedge's unverified model (#732)."""
-    groups, direct, gaps, undetermined, trusted = _data_property_hierarchy_native(path)
+    groups, direct, gaps, undetermined, trusted, str_cut = (
+        _data_property_hierarchy_native(path)
+    )
     _warn_if_structural_gaps("data_property_hierarchy", gaps)
+    _warn_if_string_check_incomplete("data_property_hierarchy", str_cut)
     _warn_if_consistency_undetermined("data_property_hierarchy", undetermined)
     _warn_if_trusted_wedge_consistency("data_property_hierarchy", trusted)
     return groups, direct

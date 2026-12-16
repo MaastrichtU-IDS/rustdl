@@ -370,3 +370,32 @@ fn the_old_budget_name_is_an_alias() {
     let (_, s) = disjoint_object_properties_reporting(&o).unwrap();
     assert!(s.consistency_undetermined);
 }
+
+/// #722 stage 3b (#737's fixture): `x : ≥677 p.[a-z]{2}` puts 677 values in a 676-word
+/// language, inconsistent per `HermiT`.
+const STRING_COUNT: &str = "Prefix(:=<http://e/>)\n\
+    Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)\n\
+    Ontology(<http://e/sci739>\n\
+    Declaration(DataProperty(:p)) Declaration(NamedIndividual(:x))\n\
+    ClassAssertion(DataMinCardinality(677 :p DatatypeRestriction(xsd:string \
+    xsd:pattern \"[a-z]{2}\")) :x)\n)\n";
+
+/// #739 after #737: the decision's string-language cut reaches every surface's signals.
+/// At the default budget the decision finds the clash; at one work unit it is cut, the
+/// answer stands and `string_check_incomplete` says so.
+#[test]
+fn a_string_check_cut_reaches_every_surface() {
+    let _g = lock();
+    let o = parse(STRING_COUNT);
+    for (name, r) in all(&o) {
+        assert!(
+            matches!(r, Err(ReasonError::Inconsistent)),
+            "default {name}: {r:?}"
+        );
+    }
+    let _w = SetEnvGuard::set("RUSTDL_STRING_CHECK_WORK", "1");
+    for (name, r) in all(&o) {
+        let (_, s) = r.unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        assert!(s.string_check_incomplete > 0, "{name}: {s:?}");
+    }
+}

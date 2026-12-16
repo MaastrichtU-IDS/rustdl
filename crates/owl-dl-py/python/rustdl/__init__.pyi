@@ -139,6 +139,13 @@ class Classification:
         sub-role, inverse or symmetric reasoning may be missing (#214)."""
         ...
     @property
+    def string_check_incomplete(self) -> int:
+        """Distinct check-time string-language products the check budget
+        (`RUSTDL_STRING_CHECK_WORK`) cut (#722 stage 3b), each a datatype clash
+        that may be missing. Non-zero makes `completeness_guaranteed` false;
+        `complete` is unaffected (no pair was cut)."""
+        ...
+    @property
     def wedge_abox_blind(self) -> bool:
         """True iff classify trusted a wedge model that touches a nominal
         while some ABox fact did not apply in it (not given to the classify

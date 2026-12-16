@@ -98,7 +98,7 @@ GIVE_UP_FLAGS = ("incomplete", "prep_timed_out", "conversion_timed_out", "parse_
 FLAGS = GIVE_UP_FLAGS + ("derived_same_undecided", "completeness_guaranteed",
                          "trusted_sat_refutations", "wedge_hierarchy_blind",
                          "wedge_clauses_refused", "relies_on_trusted_consistency",
-                         "no_verdict_pairs")
+                         "no_verdict_pairs", "string_check_incomplete")
 # R6 (#462): forced-stall routes and the consistency route. Their records also keep the exit
 # code, whether #449's note was printed, and (consistent) which probe ran, from the trace.
 # The forced classify routes run with the wedge off: the stall knob is read only by the main

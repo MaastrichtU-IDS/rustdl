@@ -7,13 +7,22 @@ All notable changes to rustdl are documented here. Format is based on
 ## [Unreleased]
 
 ### Breaking
+- **`owl_dl_datatypes::CardRange::Str` holds a `StrRange`, not a `FiniteSet<String>`**, and
+  `CardRange::as_str` returns `Option<StrRange>` (#722 stage PR3b). `StrRange::Top` and
+  `StrRange::Set` are the old `FiniteSet` arms.
+- **`owl_dl_reasoner::ClassificationStats` and `QueryStats` gained the public field
+  `string_check_incomplete`**; a struct literal without `..Default::default()` no longer
+  compiles. So did `InstanceFlags` (`#[non_exhaustive]`, so no literal outside the crate).
+- **Python: the native tuples of `is_consistent`, `is_class_satisfiable`, `is_subclass_of`,
+  `is_instance_of`, `instances_of` and `realize` end with `string_check_incomplete`.** The
+  public wrappers are unchanged; they warn on it.
 - **`classify_object_property_hierarchy` and `classify_data_property_hierarchy` decide the ontology's consistency, as `property-hierarchy` does (#736).** They took the light lazy route, which already errs on an `ABox` union, a `∀` or an object count, but misses what only #344's check or the main tableau finds, and dropped its give-up signal: on a data count (#344's case) or a TBox-only clash (#732's W8) they returned the hierarchy of an inconsistent ontology with no sign of it. They now run `classify_property_hierarchies`' checks: the cheap query guard, then one bounded decision (`RUSTDL_PROPERTY_HIERARCHY_CONSISTENCY`, default ON; `RUSTDL_PROPERTY_HIERARCHY_CONSISTENCY_MS`, default 2000 ms). An inconsistency is `Err(ReasonError::Inconsistent)`.
   - **Migration.** Calls compile unchanged, but they can now return `Err(Inconsistent)` on ontologies where they used to return a hierarchy, and each call can take up to the 2 s budget longer. For both hierarchies, call `classify_property_hierarchies` once instead of the two functions: it pays the decision once. Check the new `PropertyClassification` accessors before trusting a hierarchy: `consistency_undetermined()` (the decision gave up), `relies_on_trusted_consistency()` (consistent on an unproven model, as `consistent` reports it) and `unencoded_chain_block_sats()` (#712's count during the decision). `RUSTDL_PROPERTY_HIERARCHY_CONSISTENCY=0` restores 0.6's route for these two functions (the guard, then the light lazy check, with no per-query scope; its give-up now sets `consistency_undetermined()`), and the guard alone for `classify_property_hierarchies`.
   - **`PropertyHierarchies` is now `#[non_exhaustive]` and has a new public field, `unencoded_chain_block_sats`.** A struct literal or an exhaustive destructuring pattern no longer compiles; read the fields instead. Its `object` and `data` carry the same signals.
   - All three functions hold the per-query scope (`owl_dl_core::nonsimple::per_query_scope`, #674) themselves, so a library caller's decision matches `consistent`'s on a state-cap ontology: `lp3_tbox` (inconsistent per `HermiT` and Konclude) is now an error from each of them with no scope held by the caller.
 - **The property disjointness and property materialization surfaces decide the ontology's consistency, as `property-hierarchy` does (#739).** `disjoint_{object,data}_properties_reporting`, `materialize_{object,data}_property_assertions_reporting` and `materialize_sub{object,data}property_axioms_reporting` (and so their non-reporting forms, the CLI's `disjoint` and `realize --properties`, and the Python `disjoint_*_properties` and `materialize_inferred_*` property functions) took the light lazy route: the cheap guard, then a wedge-only check on a non-empty answer only. On #732's wedge-only inconsistencies most of them answered, often with an empty answer, with no warning. They now run the same checks as `classify_property_hierarchies`: the guard, then one bounded decision under the per-query scope (#674), **on an empty answer too**. An inconsistency is `Err(ReasonError::Inconsistent)` (Python: `RustdlError`; CLI: exit 1).
   - **The flag is renamed `RUSTDL_PROPERTY_CONSISTENCY` (budget `RUSTDL_PROPERTY_CONSISTENCY_MS`, default 2000 ms).** The old names `RUSTDL_PROPERTY_HIERARCHY_CONSISTENCY[_MS]` still work as aliases; where both are set the new name wins. `=0` restores 0.6's light route exactly on these six functions (answers and CLI stderr), and the routes #736 documents on the hierarchy functions. `=report` now answers as `=0` and only traces the decision's verdict, labelled with the surface, so it never changes or weakens an answer. **`RUSTDL_QUERY_LAZY_CONSISTENCY=0` no longer reverts these six surfaces** (it governed their light check): use `RUSTDL_PROPERTY_CONSISTENCY=0`. New accessors `property_consistency_enabled`, `property_consistency_ms` and `property_consistency_report`; the old ones remain.
-  - **The six `*_reporting` functions return `ConsistencySignals` in place of the `bool`.** It is a new `#[non_exhaustive]` struct with `consistency_undetermined` (the old `bool`, now set by the decision's give-up on any answer), `relies_on_trusted_consistency` (consistent on an unproven model, as `consistent` reports it) and `unencoded_chain_block_sats` (#712's count). Migration: read `.consistency_undetermined` where you read the `bool`. `PropertyClassification::consistency()` returns the same struct.
+  - **The six `*_reporting` functions return `ConsistencySignals` in place of the `bool`.** It is a new `#[non_exhaustive]` struct with `consistency_undetermined` (the old `bool`, now set by the decision's give-up on any answer), `relies_on_trusted_consistency` (consistent on an unproven model, as `consistent` reports it), `unencoded_chain_block_sats` (#712's count) and `string_check_incomplete` (#722 stage 3b: string-language checks the decision's `RUSTDL_STRING_CHECK_WORK` budget cut; `disjoint --json` has the field too, and the CLI and Python warn on it). Migration: read `.consistency_undetermined` where you read the `bool`. `PropertyClassification::consistency()` returns the same struct.
   - New `disjoint_properties_reporting` and `materialize_property_assertions_reporting` return both kinds on one conversion and one decision; the CLI uses them, so `disjoint` and `realize --properties` pay the decision once. `disjoint --json` has a new `relies_on_trusted_consistency` field, and both commands print the trusted-consistency note.
   - Python: the six functions also emit `TrustedConsistencyWarning`. `data_property_values` / `inferred_data_property_values` keep the light route.
   - Cost: each call pays the decision, up to the 2 s budget (see the PR for measured figures). `justify … property` does not: its oracle reads the edge set behind the cheap guard only, since it decides consistency itself, so no decision runs per oracle call.
@@ -223,6 +232,35 @@ All notable changes to rustdl are documented here. Format is based on
     per-node string reasoning; the conversion-time operations are wrappers over it and
     answer as before.
   - `RUSTDL_STRING_LANG_KEYS=0` restores the #723 behaviour for these types too.
+
+- **String-language keys are counted by the tableau's datatype check (#722, stage PR3b).**
+  A pattern, a length facet over more than 64 strings or a derived type is now a range
+  of the string bucket (`owl_dl_datatypes::StrRange`), so `≥n`, `≤n`, `∀` and functional
+  properties count values in it, and its key enters the range map behind #344's and
+  #730's checks of a trusted consistency-wedge `Sat`.
+  - Fixed: `x : ≤1 p.string[maxLength 1]` with `p(x, "a")`, `p(x, "b")` (Fable's #731
+    review), and `⊤ ⊑ ≤1 p.xsd:token` or `x : ≤1 p.xsd:token` with two token values
+    (#733 review), read consistent on every surface, trusting the wedge. They are
+    inconsistent on `consistent`, both `classify` drivers, `realize`, `diagnose` and
+    `disjoint`. The #733 sentinel `a_global_token_limit_counts_plain_values` passes.
+  - A new per-node check: the string keys one value carries, positive and negated (`∀p.¬K`),
+    must meet (`⋂ pos ∖ ⋃ neg ≠ ∅`), for finite sets too. Three keys that meet pairwise but
+    not together (`Functional(p)`, `∃p.{a,b} ⊓ ∃p.{b,c} ⊓ ∃p.{a,c}`) are now unsat on the
+    main tableau. Classes demanding values on a role whose values can carry such a
+    conjunction are probed on the main tableau, since the wedge sees only pairwise
+    disjointness. The EL saturator is unchanged: on its fast path these stay misses,
+    signalled by #589's `data_case_split_risk`.
+  - Relations between keys run on a fresh budget per product (`RUSTDL_STRING_CHECK_WORK`,
+    default 2,000,000 work units). A cut product is unknown, never a clash (not empty, no
+    capacity, a subset of nothing, never disjoint), and is counted in the new
+    `string_check_incomplete`, which voids `completeness_guaranteed` but not `incomplete`.
+    It is reported by `ClassificationStats`, `QueryStats`,
+    `Realization::string_check_incomplete()`, `InstanceFlags`, `CeVerdict`, `CeInstances`,
+    `PropertyClassification`, `PropertyHierarchies`, the `classify`, `consistent`, `realize`,
+    `property-hierarchy` and `-expr` JSON, and Python `Classification.string_check_incomplete`.
+    The CLI and the Python query wrappers warn on it.
+  - `RUSTDL_STRING_LANG_COUNT=0` leaves language keys out of the range map and turns the
+    per-node check off, as before this stage.
 
 - **Axioms using a facet-restricted `xsd:string` are kept, weakened, instead of dropped
   (#722).**

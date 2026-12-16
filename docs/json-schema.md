@@ -399,7 +399,7 @@ nothing was dropped).
   "disjoint_object_properties": [[a_iri, b_iri], ...],
   "disjoint_data_properties": [[a_iri, b_iri], ...],
   "no_verdict": bool, "consistency_undetermined": bool,
-  "relies_on_trusted_consistency": bool,
+  "relies_on_trusted_consistency": bool, "string_check_incomplete": u64,
   "structural_gaps": [kind, ...], "dropped": { kind: count } }
 ```
 
@@ -414,7 +414,9 @@ section): the cheap guard, then one bounded decision under `RUSTDL_PROPERTY_CONS
 on an empty answer too. An inconsistency is an error (exit 1). `consistency_undetermined`
 (#369, no `schema_version` bump) is `true` when that decision gave up, so the property half's
 answer may be that of an inconsistent KB; `relies_on_trusted_consistency` (#739, no
-`schema_version` bump) as in `property-hierarchy`. `RUSTDL_PROPERTY_CONSISTENCY=0` restores
+`schema_version` bump) as in `property-hierarchy`; `string_check_incomplete` (#739 after #722
+stage 3b, no bump) counts the string-language checks the property half's decision cut (the
+class half reports its own through `incomplete`). `RUSTDL_PROPERTY_CONSISTENCY=0` restores
 0.6's light route: the guard, then the wedge-only lazy check on a non-empty answer, whose give-up
 sets `consistency_undetermined`. The class half reports through classify's own inconsistency
 verdict.

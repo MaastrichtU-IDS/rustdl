@@ -835,6 +835,11 @@ pub struct ClassificationStats {
     /// field (`RUSTDL_REPORT_WEDGE_HIERARCHY_BLIND`). It does NOT set
     /// `incomplete`, which means only that a class pair or probe was cut (#574).
     pub wedge_hierarchy_blind: bool,
+    /// #722 stage 3b: distinct check-time string-language products the budget
+    /// (`RUSTDL_STRING_CHECK_WORK`) cut during the run (the per-node conjunction check and
+    /// `card_sat`'s string bucket), each a clash that may have been missed. Voids
+    /// [`Classification::completeness_guaranteed`]; it does NOT set `incomplete` (#574).
+    pub string_check_incomplete: u64,
     /// #533: classify trusted at least one wedge model that may not be a model of the
     /// full `KB`: it touches a nominal while some `ABox` fact did not apply in it (not
     /// given to the classify wedge, i.e. outside the nominal reach or an
@@ -1383,6 +1388,7 @@ impl ClassificationStats {
         matches!(self.fragment, FragmentClassification::PureEl)
             && self.timed_out_pairs == 0
             && !self.wedge_hierarchy_blind
+            && self.string_check_incomplete == 0
             && !self.wedge_abox_blind
             && !self.tbox_individuals_unseeded
             && self.wedge_clauses_refused == 0
@@ -2175,7 +2181,11 @@ pub(crate) fn classify_internal_with_timeout(
     crate::take_consistency_trusted_wedge();
     crate::take_consistency_wedge_report();
     crate::take_consistency_trusted_gaps();
-    let mut c = classify_internal_with_timeout_impl(internal, per_pair_timeout)?;
+    // #722 stage 3b: the string products this run's range maps cut (nesting-safe).
+    let (c, sci) = crate::with_string_check_scope(|| {
+        classify_internal_with_timeout_impl(internal, per_pair_timeout)
+    });
+    let mut c = c?;
     c.stats.dropped = internal.dropped.clone();
     c.stats.universal_role_ordinary =
         owl_dl_core::top_bottom_roles::universal_role_ordinary(internal);
@@ -2191,6 +2201,7 @@ pub(crate) fn classify_internal_with_timeout(
         && !c.stats.inconsistent;
     c.stats.relies_on_trusted_consistency =
         crate::take_consistency_trusted_wedge() && !c.stats.inconsistent;
+    c.stats.string_check_incomplete = sci;
     let wedge = crate::take_consistency_wedge_report();
     c.stats.consistency_wedge_stalled = wedge.stalled;
     c.stats.consistency_wedge_merge_churn_stops = wedge.merge_churn_stops;
@@ -4921,8 +4932,11 @@ pub(crate) fn classify_top_down_internal_capturing(
     crate::take_consistency_trusted_wedge();
     crate::take_consistency_wedge_report();
     crate::take_consistency_trusted_gaps();
-    let mut c =
-        classify_top_down_internal_impl(internal, per_pair_timeout, global_deadline, capture)?;
+    // #722 stage 3b: the string products this run's range maps cut (nesting-safe).
+    let (c, sci) = crate::with_string_check_scope(|| {
+        classify_top_down_internal_impl(internal, per_pair_timeout, global_deadline, capture)
+    });
+    let mut c = c?;
     c.stats.dropped = internal.dropped.clone();
     c.stats.universal_role_ordinary =
         owl_dl_core::top_bottom_roles::universal_role_ordinary(internal);
@@ -4938,6 +4952,7 @@ pub(crate) fn classify_top_down_internal_capturing(
         && !c.stats.inconsistent;
     c.stats.relies_on_trusted_consistency =
         crate::take_consistency_trusted_wedge() && !c.stats.inconsistent;
+    c.stats.string_check_incomplete = sci;
     let wedge = crate::take_consistency_wedge_report();
     c.stats.consistency_wedge_stalled = wedge.stalled;
     c.stats.consistency_wedge_merge_churn_stops = wedge.merge_churn_stops;

@@ -586,40 +586,29 @@ fn inert_declarations_do_not_change_the_saturation_only_hierarchy() {
 /// cross-check: the latter's n² of fresh tableau probes does not finish on
 /// pizza inside any reasonable test budget.
 ///
-/// # Release-only, and why
+/// # Runs in debug too
 ///
-/// `classify()` on `pizza.ofn` trips a PRE-EXISTING `debug_assert!` in a crate
-/// this work does not touch — `crates/owl-dl-tableau/src/hyper.rs:3677`,
-/// "≤1 violation reached `find_open_at_most` under `inverse_func_merge`".
-/// Verified
-/// pre-existing: a bare `classify(pizza.ofn)` panics there on `c1f44d8` too,
-/// with none of this branch's code in the picture. Fixing an unrelated tableau
-/// invariant is out of scope for a soundness fix to the report projection, and
-/// papering over it with `catch_unwind` would hide a real defect. So this test
-/// is `ignore`d under `debug_assertions` — it shows up as `ignored` rather than
-/// silently absent — and runs for real in `--release`. Delete the gate once
-/// hyper.rs:3677 is resolved.
+/// It was `ignore`d under `debug_assertions` because `classify()` on `pizza.ofn`
+/// tripped a `debug_assert!` in `owl-dl-tableau/src/hyper.rs` ("≤1 violation
+/// reached `find_open_at_most` under `inverse_func_merge`"). That assertion is
+/// still live in `find_open_at_most` (other tests rely on it), but pizza no longer
+/// trips it (#137, #509), and the test passes in a debug build (6.9 s wall), so
+/// the gate only hid it from debug CI.
 #[test]
-#[cfg_attr(
-    debug_assertions,
-    ignore = "classify(pizza.ofn) trips the pre-existing debug_assert at \
-              owl-dl-tableau/src/hyper.rs:3677 (inverse_func_merge); runs in --release"
-)]
 fn inert_declarations_do_not_change_the_hierarchy_pizza() {
     assert_inert_declarations_are_inert("pizza", &corpus("pizza.ofn"), owl_dl_reasoner::classify);
 }
 
-/// The corpus canary that ACTUALLY RUNS IN CI.
+/// The same canary through the saturation-only entry point.
 ///
 /// `.github/workflows/ci.yml` runs `cargo test --workspace --all-targets
-/// --exclude owl-dl-py` — **debug only, no release job**. So the `classify`
-/// variant above, gated off under `debug_assertions` to dodge the pre-existing
-/// `hyper.rs:3677` assert, never executes in CI: its "becomes a live oracle the
-/// day pizza gains an edge" promise would be empty as configured.
+/// --exclude owl-dl-py` — **debug only, no release job**. This test was added
+/// while the `classify` variant above was gated off under `debug_assertions`
+/// (pizza then tripped `find_open_at_most`'s `≤1` assert), so that some pizza
+/// canary ran in CI. Both run in CI now.
 ///
-/// `classify_saturation_only` fixes that. It does not reach the hypertableau,
-/// so it does not trip that assert, and it runs over the same 92-class pizza
-/// file in ~0.04 s in debug. Better still, it routes straight through
+/// `classify_saturation_only` does not reach the hypertableau, and it runs over
+/// the same 92-class pizza file in ~0.04 s in debug. It routes straight through
 /// `classify_pure_el` — the exact function the round-2 unsat-projection false
 /// positive lived in — so this is the corpus-level guard on the more recently
 /// broken path, in the profile CI actually builds.

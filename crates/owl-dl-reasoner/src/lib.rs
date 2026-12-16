@@ -7721,10 +7721,8 @@ fn string_conjunction_roles(
     // conjunction.
     let keys_of = |f: ConceptId, acc: &mut BTreeSet<ClassId>| {
         let mut one = |c: ConceptId| match pool.get(c) {
-            ConceptExpr::Atomic(id) => {
-                if proper(id).is_some() {
-                    acc.insert(*id);
-                }
+            ConceptExpr::Atomic(id) if proper(id).is_some() => {
+                acc.insert(*id);
             }
             ConceptExpr::Not(inner) => {
                 if let ConceptExpr::Atomic(id) = pool.get(*inner)

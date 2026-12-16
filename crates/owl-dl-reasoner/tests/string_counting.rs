@@ -76,6 +76,7 @@ const SUB_Q_P: &str = "SubDataPropertyOf(:q :p)";
 
 /// The answers for `:A` in `extra` + `A ⊑ shape`, per surface.
 #[derive(Debug)]
+#[allow(clippy::struct_excessive_bools)]
 struct Answers {
     /// `is_class_satisfiable`.
     sat: bool,
@@ -94,8 +95,7 @@ fn answers(extra: &[&str], shape: &str) -> Answers {
     let d = std::time::Duration::from_secs(30);
     let td = owl_dl_reasoner::classify_top_down_with_timeout(&onto, d).expect("classify");
     let n2 = owl_dl_reasoner::classify_n2_with_timeout(&onto, d).expect("classify n2");
-    let has =
-        |c: &owl_dl_reasoner::Classification| c.unsatisfiable_classes().iter().any(|s| *s == a);
+    let has = |c: &owl_dl_reasoner::Classification| c.unsatisfiable_classes().contains(&a);
     Answers {
         sat,
         unsat_top_down: has(&td),
@@ -302,7 +302,7 @@ fn n10_a_sub_role_limit_is_not_lifted() {
 
 // ─── positives ────────────────────────────────────────────────────────────────────
 
-/// P1: 677 values in a 676-word language; the `DataOneOf` twin agrees (Konclude ∩ HermiT).
+/// P1: 677 values in a 676-word language; the `DataOneOf` twin agrees (Konclude ∩ `HermiT`).
 #[test]
 fn p1_more_values_than_a_finite_language_holds() {
     let _l = lock();
@@ -399,7 +399,7 @@ fn p5_exact_counts() {
     );
 }
 
-/// P6: disjoint languages on one functional value (PR2a's seeded disjointness).
+/// P6: disjoint languages on one functional value (stage 2a's seeded disjointness).
 #[test]
 fn p6_disjoint_languages_on_one_value() {
     let _l = lock();
@@ -548,7 +548,7 @@ const MAX_LEN_1: &str =
     r#"DatatypeRestriction(xsd:string xsd:maxLength "1"^^xsd:nonNegativeInteger)"#;
 
 /// §10: `x : ≤1 p.string[maxLength 1]` with "a" and "b" is inconsistent (Konclude ∩
-/// HermiT); one value, or "a" twice, is not.
+/// `HermiT`); one value, or "a" twice, is not.
 #[test]
 fn a_max_length_limit_counts_asserted_values() {
     let _l = lock();
@@ -640,7 +640,7 @@ fn p4x_a_triple_off_the_fast_path_is_probed_on_the_main_tableau() {
         )
         .expect("classify");
         assert!(
-            c.unsatisfiable_classes().iter().any(|s| *s == a),
+            c.unsatisfiable_classes().contains(&a),
             "{third}: classify trusted the wedge"
         );
     }
@@ -649,7 +649,7 @@ fn p4x_a_triple_off_the_fast_path_is_probed_on_the_main_tableau() {
 /// P13 (per-node negation, nothing pairwise decides it): one functional value in
 /// `a[a-z]*` and in `[a-z]*z` lies in `a[a-z]*z` (their meet, exactly), which the `∀`
 /// complement excludes. No pair of the three keys is disjoint or nested, so only the
-/// conjunction check sees it. N13: excluding only `ab[a-z]*z` leaves "az" (HermiT: sat).
+/// conjunction check sees it. N13: excluding only `ab[a-z]*z` leaves "az" (`HermiT`: sat).
 #[test]
 fn p13_n13_a_negated_key_against_a_meet() {
     let _l = lock();

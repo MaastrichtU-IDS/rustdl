@@ -329,7 +329,11 @@ mod tests {
 
     /// A language key for `pattern`, through its `DKey` IRI.
     fn lang(pattern: &str, ctx: &Arc<StrCheck>) -> StrRange {
-        let hex: String = pattern.bytes().map(|b| format!("{b:02x}")).collect();
+        use std::fmt::Write as _;
+        let hex = pattern.bytes().fold(String::new(), |mut o, b| {
+            let _ = write!(o, "{b:02x}");
+            o
+        });
         let iri = format!("urn:rustdl-dkey:str:~0-*.{hex}");
         let s = owl_dl_core::decode_string_dkey(&iri).expect("a language key");
         assert!(

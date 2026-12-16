@@ -82,7 +82,8 @@ SIGNALS = {
                    "consistency_wedge_stalled", "no_verdict_pairs", "depth_capped_pairs",
                    "dropped", "collapsed_operands", "universal_role_ordinary",
                    "data_case_split_risk", "nonsimple_out_of_profile",
-                   "unencoded_chain_block_sats"],
+                   "unencoded_chain_block_sats",
+                   "string_check_incomplete"],
     },
     "consistent": {
         "cg": False,
@@ -90,7 +91,8 @@ SIGNALS = {
                    "wedge_clauses_deferred", "complex_disjoint_unverified", "no_verdict",
                    "dropped", "collapsed_operands", "universal_role_ordinary",
                    "data_case_split_risk", "nonsimple_out_of_profile",
-                   "unencoded_chain_block_sats"],
+                   "unencoded_chain_block_sats",
+                   "string_check_incomplete"],
     },
     "realize": {
         "cg": False,
@@ -98,7 +100,8 @@ SIGNALS = {
                    "witness_prune_may_drop", "relies_on_trusted_consistency",
                    "complex_disjoint_unverified", "no_verdict", "saturation_only", "dropped",
                    "universal_role_ordinary", "data_case_split_risk",
-                   "unencoded_chain_block_sats"],
+                   "unencoded_chain_block_sats",
+                   "string_check_incomplete"],
     },
     "query": {
         "cg": True,
@@ -489,7 +492,8 @@ sys.exit(sc.get("rc", 0))
 def _cls_json(**kw):
     j = {k: False for k in SIGNALS["classify"]["fields"]}
     j.update(trusted_sat_refutations=0, wedge_clauses_refused=0, wedge_clauses_deferred=0,
-             complex_disjoint_unverified=0, consistency_wedge_clauses_refused=0,
+             complex_disjoint_unverified=0, string_check_incomplete=0,
+             consistency_wedge_clauses_refused=0,
              consistency_wedge_clauses_deferred=0, derived_same_undecided=0,
              no_verdict_pairs=0, depth_capped_pairs=0, dropped={},
              collapsed_operands={"axioms": 0, "vacuous": 0}, nonsimple_out_of_profile=[],
@@ -502,6 +506,7 @@ def _cls_json(**kw):
 def _con_json(**kw):
     j = {k: False for k in SIGNALS["consistent"]["fields"]}
     j.update(wedge_clauses_refused=0, wedge_clauses_deferred=0, complex_disjoint_unverified=0,
+             string_check_incomplete=0,
              dropped={}, collapsed_operands={"axioms": 0, "vacuous": 0},
              nonsimple_out_of_profile=[], consistent=True)
     j.update(kw)
@@ -510,7 +515,7 @@ def _con_json(**kw):
 
 def _real_json(**kw):
     j = {k: False for k in SIGNALS["realize"]["fields"]}
-    j.update(complex_disjoint_unverified=0, dropped={}, individuals=[])
+    j.update(complex_disjoint_unverified=0, string_check_incomplete=0, dropped={}, individuals=[])
     j.update(kw)
     return j
 

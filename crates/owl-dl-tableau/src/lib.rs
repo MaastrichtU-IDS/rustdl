@@ -708,10 +708,13 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
         ranges: HashMap<ClassId, owl_dl_datatypes::CardRange>,
     ) -> &mut Self {
         self.dkey_ranges = ranges;
-        self.str_value_keys = self
-            .dkey_ranges
-            .values()
-            .any(|r| matches!(r, owl_dl_datatypes::CardRange::Str(s) if s.is_proper()));
+        // `RUSTDL_STRING_LANG_COUNT=0` also turns the per-node check off, so it reverts
+        // to stage 2 (no conjunction check, `Set`-only keys included).
+        self.str_value_keys = owl_dl_datatypes::string_lang_count_enabled()
+            && self
+                .dkey_ranges
+                .values()
+                .any(|r| matches!(r, owl_dl_datatypes::CardRange::Str(s) if s.is_proper()));
         // #563: the NN guard skips a `≤` with a datatype-key body.
         self.invalidate_nn_memo();
         self.dkey_unguarded_rules.clear();

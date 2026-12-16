@@ -523,8 +523,11 @@ pub fn class_expression_instances<A: ForIRI>(
         let uro = owl_dl_core::top_bottom_roles::universal_role_ordinary(&internal);
         let dcs = owl_dl_core::convert::data_case_split_risk(&internal);
         // #369: the lazy consistency check runs inside the instance query.
-        let (mut individuals, flags) =
-            crate::realize::instances_of_reporting_internal(&internal, PROBE_IRI)?;
+        // #722 stage 3b: a cut string-language product voids the guarantee.
+        let (r, sci) = crate::with_string_check_scope(|| {
+            crate::realize::instances_of_reporting_internal(&internal, PROBE_IRI)
+        });
+        let (mut individuals, flags) = r?;
         individuals.retain(|i| !i.starts_with("urn:rustdl-ce-probe"));
         individuals.sort();
         individuals.dedup();
@@ -540,7 +543,8 @@ pub fn class_expression_instances<A: ForIRI>(
                 internal.dropped.is_empty()
                     && !uro
                     && !dcs
-                    && internal.nonsimple_out_of_profile == 0,
+                    && internal.nonsimple_out_of_profile == 0
+                    && sci == 0,
                 crate::query_inconsistency_guard_enabled(),
             ),
             consistency_undetermined: flags.consistency_undetermined,

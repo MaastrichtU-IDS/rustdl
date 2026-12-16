@@ -18,9 +18,6 @@ g363c-case-00218	sat|http://gen.rustdl/o#C2	unsat|http://gen.rustdl/o#C2	MISS	fr
 g363c-case-00218	sub|http://www.w3.org/2002/07/owl#Thing|http://gen.rustdl/o#C0	pair|http://www.w3.org/2002/07/owl#Thing|http://gen.rustdl/o#C0	MISS	freeze	data_case_split_risk,not-certified
 g363c-case-00270	realize	type|http://gen.rustdl/o#a0|http://gen.rustdl/o#C1	MISS	freeze	dropped,data_case_split_risk
 g363c-case-00551	realize	type|http://gen.rustdl/o#a1|http://gen.rustdl/o#C1	MISS	freeze	witness_prune_active,dropped,data_case_split_risk
-g363d-case-00175	classify	KB	MISS	freeze	trusted_sat_refutations,data_case_split_risk,not-certified
-g363d-case-00175	consistent	KB	MISS	freeze	data_case_split_risk
-g363d-case-00175	realize	KB	MISS	freeze	witness_prune_active,data_case_split_risk
 g363d-case-00281	classify	KB	MISS	freeze	trusted_sat_refutations,relies_on_trusted_consistency,dropped,data_case_split_risk,not-certified
 g363d-case-00281	consistent	KB	MISS	freeze	relies_on_trusted_consistency,dropped,data_case_split_risk
 g363d-case-00281	realize	KB	MISS	freeze	witness_prune_active,witness_prune_may_drop,relies_on_trusted_consistency,dropped,data_case_split_risk

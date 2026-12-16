@@ -1,5 +1,9 @@
 //! Top-level query bindings: consistency, satisfiability, subsumption,
 //! instance checks, realization.
+//!
+//! #722 stage 3b: every tuple below ends with `string_check_incomplete`, the number of
+//! string-language checks the `RUSTDL_STRING_CHECK_WORK` budget cut (a clash may be
+//! missing, never a false one); the Python wrappers warn on it.
 
 use std::collections::HashMap;
 
@@ -16,7 +20,7 @@ use crate::load;
 /// wedge's KB is. The Python wrapper (`__init__.py`) warns on each and returns the
 /// bool.
 #[pyfunction]
-pub(crate) fn is_consistent(path: &str) -> PyResult<(bool, bool, bool, usize, usize, usize)> {
+pub(crate) fn is_consistent(path: &str) -> PyResult<(bool, bool, bool, usize, usize, usize, u64)> {
     let ontology = load::load_path(path)?;
     // #674: a state-cap fallback is retried with minimised automata for this query only,
     // as the CLI's per-query commands do; `classify` and `realize` keep main's fallback.
@@ -43,6 +47,7 @@ pub(crate) fn is_consistent(path: &str) -> PyResult<(bool, bool, bool, usize, us
         stats.wedge_clauses_refused,
         stats.wedge_clauses_deferred,
         stats.complex_disjoint_unverified,
+        stats.string_check_incomplete,
     ))
 }
 
@@ -55,7 +60,7 @@ pub(crate) fn is_consistent(path: &str) -> PyResult<(bool, bool, bool, usize, us
 pub(crate) fn is_class_satisfiable(
     path: &str,
     class_iri: &str,
-) -> PyResult<(bool, bool, bool, bool, bool)> {
+) -> PyResult<(bool, bool, bool, bool, bool, u64)> {
     let ontology = load::load_path(path)?;
     let _cap = owl_dl_reasoner::single_query_node_cap();
     // #674: a state-cap fallback is retried with minimised automata for this query only,
@@ -83,6 +88,7 @@ pub(crate) fn is_class_satisfiable(
         stats.consistency_undetermined,
         // #493: a likely-bug NoVerdict (#449); the wrapper warns with that text.
         stats.no_verdict,
+        stats.string_check_incomplete,
     ))
 }
 
@@ -96,7 +102,7 @@ pub(crate) fn is_subclass_of(
     path: &str,
     sub: &str,
     sup: &str,
-) -> PyResult<(bool, bool, bool, bool, bool)> {
+) -> PyResult<(bool, bool, bool, bool, bool, u64)> {
     let ontology = load::load_path(path)?;
     let _cap = owl_dl_reasoner::single_query_node_cap();
     // #674: a state-cap fallback is retried with minimised automata for this query only,
@@ -124,6 +130,7 @@ pub(crate) fn is_subclass_of(
         stats.consistency_undetermined,
         // #493: a likely-bug NoVerdict (#449); the wrapper warns with that text.
         stats.no_verdict,
+        stats.string_check_incomplete,
     ))
 }
 
@@ -137,11 +144,12 @@ pub(crate) fn is_subclass_of(
 /// hit, #510 C) was
 /// cut by its own budget or the node cap (`InstanceDepthFallback::Cut`).
 #[pyfunction]
+#[allow(clippy::type_complexity)]
 pub(crate) fn is_instance_of(
     path: &str,
     class_iri: &str,
     individual_iri: &str,
-) -> PyResult<(bool, bool, bool, bool, bool, bool, bool)> {
+) -> PyResult<(bool, bool, bool, bool, bool, bool, bool, u64)> {
     let ontology = load::load_path_noted(path)?;
     let _cap = owl_dl_reasoner::single_query_node_cap();
     let (holds, flags) =
@@ -160,6 +168,7 @@ pub(crate) fn is_instance_of(
         flags.depth_capped,
         flags.depth_cap_hit,
         flags.depth_fallback == owl_dl_reasoner::InstanceDepthFallback::Cut,
+        flags.string_check_incomplete,
     ))
 }
 
@@ -172,7 +181,7 @@ pub(crate) fn is_instance_of(
 pub(crate) fn instances_of(
     path: &str,
     class_iri: &str,
-) -> PyResult<(Vec<String>, bool, bool, bool, bool)> {
+) -> PyResult<(Vec<String>, bool, bool, bool, bool, u64)> {
     let ontology = load::load_path_noted(path)?;
     let _cap = owl_dl_reasoner::single_query_node_cap();
     let (members, flags) = owl_dl_reasoner::instances_of_reporting(&ontology, class_iri)
@@ -183,6 +192,7 @@ pub(crate) fn instances_of(
         flags.consistency_undetermined,
         flags.no_verdict,
         flags.depth_capped,
+        flags.string_check_incomplete,
     ))
 }
 
@@ -209,6 +219,7 @@ pub(crate) fn realize(
     bool,
     bool,
     usize,
+    u64,
 )> {
     let ontology = load::load_path_noted(path)?;
     let rs_realization = owl_dl_reasoner::realize(&ontology).map_err(reason_error_to_py)?;
@@ -221,6 +232,7 @@ pub(crate) fn realize(
         rs_realization.no_verdict(),
         rs_realization.depth_capped(),
         rs_realization.complex_disjoint_unverified(),
+        rs_realization.string_check_incomplete(),
     ))
 }
 

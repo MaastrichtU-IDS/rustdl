@@ -12,7 +12,10 @@ All notable changes to rustdl are documented here. Format is based on
   `StrRange::Set` are the old `FiniteSet` arms.
 - **`owl_dl_reasoner::ClassificationStats` and `QueryStats` gained the public field
   `string_check_incomplete`**; a struct literal without `..Default::default()` no longer
-  compiles.
+  compiles. So did `InstanceFlags` (`#[non_exhaustive]`, so no literal outside the crate).
+- **Python: the native tuples of `is_consistent`, `is_class_satisfiable`, `is_subclass_of`,
+  `is_instance_of`, `instances_of` and `realize` end with `string_check_incomplete`.** The
+  public wrappers are unchanged; they warn on it.
 
 ### Added
 
@@ -208,10 +211,13 @@ All notable changes to rustdl are documented here. Format is based on
   - Relations between keys run on a fresh budget per product (`RUSTDL_STRING_CHECK_WORK`,
     default 2,000,000 work units). A cut product is unknown, never a clash (not empty, no
     capacity, a subset of nothing, never disjoint), and is counted in the new
-    `string_check_incomplete` (`ClassificationStats`, `QueryStats`, `classify --json`,
-    Python `Classification.string_check_incomplete`), which voids
-    `completeness_guaranteed` but not `incomplete`.
-  - `RUSTDL_STRING_LANG_COUNT=0` leaves language keys out of the range map, as before.
+    `string_check_incomplete`, which voids `completeness_guaranteed` but not `incomplete`.
+    It is reported by `ClassificationStats`, `QueryStats`,
+    `Realization::string_check_incomplete()`, `InstanceFlags`, the `classify`,
+    `consistent` and `realize` JSON, and Python `Classification.string_check_incomplete`.
+    The CLI and the Python query wrappers warn on it.
+  - `RUSTDL_STRING_LANG_COUNT=0` leaves language keys out of the range map and turns the
+    per-node check off, as before this stage.
 
 - **Axioms using a facet-restricted `xsd:string` are kept, weakened, instead of dropped
   (#722).**

@@ -481,6 +481,11 @@ pub(crate) struct ConsistentJson {
     /// missed. Not a give-up, so separate from `incomplete`. Added without a
     /// `schema_version` bump.
     pub(crate) complex_disjoint_unverified: usize,
+    /// #722 stage 3b: distinct check-time string-language products the check budget
+    /// `RUSTDL_STRING_CHECK_WORK` cut, each a datatype clash that may be missing (a miss,
+    /// never a false positive). Not a give-up of the run, so separate from `incomplete`.
+    /// 0 on an ontology with no string-language key. Added without a `schema_version` bump.
+    pub(crate) string_check_incomplete: u64,
     /// #462/#475: a probe ended in `NoVerdict` as an internal limit, likely a reasoner
     /// bug (#449): a probe with NO deadline, or one whose deterministic saturation
     /// stalled, budgeted or not. The command also prints a "likely a reasoner bug" note
@@ -654,6 +659,11 @@ pub(crate) struct RealizeJson {
     /// `incomplete`, which describes the run reported. Added without a `schema_version`
     /// bump. See `Realization::complex_disjoint_unverified`.
     pub(crate) complex_disjoint_unverified: usize,
+    /// #722 stage 3b: distinct check-time string-language products the check budget
+    /// `RUSTDL_STRING_CHECK_WORK` cut, each a datatype clash that may be missing (a miss,
+    /// never a false positive). Not a give-up of the run, so separate from `incomplete`.
+    /// 0 on an ontology with no string-language key. Added without a `schema_version` bump.
+    pub(crate) string_check_incomplete: u64,
     /// #493: a probe ended in `NoVerdict` as an internal limit, likely a reasoner bug
     /// (#449): a probe with no deadline (`RUSTDL_REALIZE_PAIR_TIMEOUT_MS=0`), or one
     /// whose deterministic saturation stalled, budgeted or not (#475). The command also
@@ -1175,6 +1185,7 @@ pub(crate) fn build_consistent_json(
     wedge_clauses_refused: usize,
     wedge_clauses_deferred: usize,
     complex_disjoint_unverified: usize,
+    string_check_incomplete: u64,
     no_verdict: bool,
     dropped: BTreeMap<String, u64>,
     collapsed_operands: CollapsedOperandsJson,
@@ -1195,6 +1206,7 @@ pub(crate) fn build_consistent_json(
         wedge_clauses_refused,
         wedge_clauses_deferred,
         complex_disjoint_unverified,
+        string_check_incomplete,
         no_verdict,
         dropped,
         collapsed_operands,
@@ -1275,6 +1287,7 @@ pub(crate) fn build_realize_json(
         consistency_wedge_blocks_reverified: owl_dl_reasoner::consistency_wedge_blocks_reverified(),
         unencoded_chain_block_sats: owl_dl_reasoner::unencoded_chain_block_sats(),
         complex_disjoint_unverified: r.complex_disjoint_unverified(),
+        string_check_incomplete: r.string_check_incomplete(),
         no_verdict: r.no_verdict(),
         saturation_only,
         individuals,

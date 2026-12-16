@@ -27,7 +27,9 @@
 use std::collections::BTreeSet;
 
 pub mod strings;
-pub use strings::{STRING_CHECK_WORK_DEFAULT, StrCheck, StrRange, string_check_work};
+pub use strings::{
+    STRING_CHECK_WORK_DEFAULT, StrCheck, StrRange, string_check_work, string_lang_count_enabled,
+};
 
 // Re-export the key types from owl-dl-core that parameterize DenseInterval
 // for the dense datatype buckets. These are part of the public API of this

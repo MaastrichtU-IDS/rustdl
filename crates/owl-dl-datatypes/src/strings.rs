@@ -36,6 +36,15 @@ pub fn string_check_work() -> u64 {
         .unwrap_or(STRING_CHECK_WORK_DEFAULT)
 }
 
+/// `RUSTDL_STRING_LANG_COUNT`: **default ON**, `=0` reverts (#722 stage 3b). Read by the
+/// reasoner (language keys enter the range map, conjunction routing) and by the tableau
+/// (the per-node string conjunction check, `Set`-only keys included), so `=0` reverts
+/// both to stage 2. Re-exported as `owl_dl_reasoner::string_lang_count_enabled`.
+#[must_use]
+pub fn string_lang_count_enabled() -> bool {
+    std::env::var_os("RUSTDL_STRING_LANG_COUNT").is_none_or(|v| v != "0")
+}
+
 /// Memo capacity; past it results are recomputed (they are deterministic).
 const MEMO_CAP: usize = 4_096;
 
@@ -244,6 +253,10 @@ impl ValueRange for StrRange {
                 StrRange::Set(Self::filter(s, l))
             }
             (StrRange::Lang(a, ctx), StrRange::Lang(b, _)) => {
+                // `intersect_in` compiles the product from its merged spec under the key
+                // compile budget (stage 2b's conversion-time cap), not under this
+                // context's `RUSTDL_STRING_CHECK_WORK` units, which charge only the walk.
+                // A product over the compile cap is `Unknown` (B1), never empty.
                 let mut specs = [a.content_key(), b.content_key()];
                 specs.sort();
                 let key = format!("meet\u{1}{}", specs.join("\u{1}"));

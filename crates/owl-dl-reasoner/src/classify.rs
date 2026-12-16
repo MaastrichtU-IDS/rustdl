@@ -2178,11 +2178,14 @@ pub(crate) fn classify_internal_with_timeout(
     per_pair_timeout: Option<std::time::Duration>,
 ) -> Result<Classification, ReasonError> {
     crate::take_consistency_undetermined();
-    let _ = crate::take_string_check_incomplete();
     crate::take_consistency_trusted_wedge();
     crate::take_consistency_wedge_report();
     crate::take_consistency_trusted_gaps();
-    let mut c = classify_internal_with_timeout_impl(internal, per_pair_timeout)?;
+    // #722 stage 3b: the string products this run's range maps cut (nesting-safe).
+    let (c, sci) = crate::with_string_check_scope(|| {
+        classify_internal_with_timeout_impl(internal, per_pair_timeout)
+    });
+    let mut c = c?;
     c.stats.dropped = internal.dropped.clone();
     c.stats.universal_role_ordinary =
         owl_dl_core::top_bottom_roles::universal_role_ordinary(internal);
@@ -2198,7 +2201,7 @@ pub(crate) fn classify_internal_with_timeout(
         && !c.stats.inconsistent;
     c.stats.relies_on_trusted_consistency =
         crate::take_consistency_trusted_wedge() && !c.stats.inconsistent;
-    c.stats.string_check_incomplete = crate::take_string_check_incomplete();
+    c.stats.string_check_incomplete = sci;
     let wedge = crate::take_consistency_wedge_report();
     c.stats.consistency_wedge_stalled = wedge.stalled;
     c.stats.consistency_wedge_merge_churn_stops = wedge.merge_churn_stops;
@@ -4926,12 +4929,14 @@ pub(crate) fn classify_top_down_internal_capturing(
         }
     }
     crate::take_consistency_undetermined();
-    let _ = crate::take_string_check_incomplete();
     crate::take_consistency_trusted_wedge();
     crate::take_consistency_wedge_report();
     crate::take_consistency_trusted_gaps();
-    let mut c =
-        classify_top_down_internal_impl(internal, per_pair_timeout, global_deadline, capture)?;
+    // #722 stage 3b: the string products this run's range maps cut (nesting-safe).
+    let (c, sci) = crate::with_string_check_scope(|| {
+        classify_top_down_internal_impl(internal, per_pair_timeout, global_deadline, capture)
+    });
+    let mut c = c?;
     c.stats.dropped = internal.dropped.clone();
     c.stats.universal_role_ordinary =
         owl_dl_core::top_bottom_roles::universal_role_ordinary(internal);
@@ -4947,7 +4952,7 @@ pub(crate) fn classify_top_down_internal_capturing(
         && !c.stats.inconsistent;
     c.stats.relies_on_trusted_consistency =
         crate::take_consistency_trusted_wedge() && !c.stats.inconsistent;
-    c.stats.string_check_incomplete = crate::take_string_check_incomplete();
+    c.stats.string_check_incomplete = sci;
     let wedge = crate::take_consistency_wedge_report();
     c.stats.consistency_wedge_stalled = wedge.stalled;
     c.stats.consistency_wedge_merge_churn_stops = wedge.merge_churn_stops;

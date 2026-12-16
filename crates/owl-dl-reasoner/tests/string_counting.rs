@@ -663,3 +663,142 @@ fn p13_n13_a_negated_key_against_a_meet() {
     assert_sat("N13", &[FUNCTIONAL], &shape("ab[a-z]*z"));
     assert_unsat("P13", &[FUNCTIONAL], &shape("a[a-z]*z"));
 }
+
+// ---- #722 stage 3b review (F2): the per-node check's dependency set. ----
+//
+// The clash must carry the deps of every label it used. Here the negated key comes from a
+// disjunct, so the clash depends on that branch; with empty deps the search would not
+// backtrack into the other disjunct (`D`, which leaves the value free) and would read a
+// false unsat. `HermiT`: sat on every one. Both disjunct orders are pinned, since the
+// search tries the first one first.
+
+fn dep_lang(order_d_first: bool) -> String {
+    let all_not = format!(
+        "DataAllValuesFrom(:p DataComplementOf({}))",
+        pat("a[a-z]*z")
+    );
+    let or = if order_d_first {
+        format!("ObjectUnionOf(:D {all_not})")
+    } else {
+        format!("ObjectUnionOf({all_not} :D)")
+    };
+    and(&[
+        format!("DataSomeValuesFrom(:p {})", pat("a[a-z]*")),
+        format!("DataAllValuesFrom(:p {})", pat("[a-z]*z")),
+        or,
+    ])
+}
+
+fn dep_set(order_d_first: bool) -> String {
+    let all_not = r#"DataAllValuesFrom(:p DataComplementOf(DataOneOf("b" "c")))"#;
+    let or = if order_d_first {
+        format!("ObjectUnionOf(:D {all_not})")
+    } else {
+        format!("ObjectUnionOf({all_not} :D)")
+    };
+    and(&[
+        r#"DataSomeValuesFrom(:p DataOneOf("a" "b" "c"))"#.to_string(),
+        r#"DataAllValuesFrom(:p DataOneOf("b" "c" "d"))"#.to_string(),
+        or,
+    ])
+}
+
+/// `dep3_s`: `∃p.a[a-z]* ⊓ ∀p.[a-z]*z ⊓ (∀p.¬a[a-z]*z ⊔ D)`. The first disjunct empties
+/// the value's conjunction; `D` does not, so `A` is sat.
+#[test]
+fn dep3_a_clash_in_a_disjunct_backtracks_to_the_other() {
+    let _g = lock();
+    assert_sat("dep3_s", &[], &dep_lang(false));
+    assert_sat("dep3r_s", &[], &dep_lang(true));
+}
+
+/// `deps3`: the same over finite sets (the `Set`-only fold): `{a,b,c} ∩ {b,c,d} ∖ {b,c}`
+/// is empty on the first disjunct only.
+#[test]
+fn deps3_a_set_clash_in_a_disjunct_backtracks_to_the_other() {
+    let _g = lock();
+    assert_sat("deps3", &[], &dep_set(false));
+    assert_sat("deps4", &[], &dep_set(true));
+}
+
+/// `depn2`: two disjunctions, each with a refuting branch (`∀p.¬[a-z]+` or `C`; the
+/// `dep3` one or `D`): sat through `C` and `D`.
+#[test]
+fn depn2_two_disjunctions_each_backtrack() {
+    let _g = lock();
+    let first = format!(
+        "ObjectUnionOf(DataAllValuesFrom(:p DataComplementOf({})) :C)",
+        pat("[a-z]+")
+    );
+    assert_sat("depn2", &[], &and(&[first, dep_lang(false)]));
+}
+
+/// `depo1`: the clash sits on an `r`-successor, its negated key from a `∀r` disjunct on
+/// the root: sat through `D`.
+#[test]
+fn depo1_a_successor_clash_backtracks_to_the_root_disjunct() {
+    let _g = lock();
+    let succ = and(&[
+        format!("DataSomeValuesFrom(:p {})", pat("a[a-z]*")),
+        format!("DataAllValuesFrom(:p {})", pat("[a-z]*z")),
+    ]);
+    let or = format!(
+        "ObjectUnionOf(ObjectAllValuesFrom(:r DataAllValuesFrom(:p DataComplementOf({}))) :D)",
+        pat("a[a-z]*z")
+    );
+    assert_sat(
+        "depo1",
+        &[],
+        &and(&[format!("ObjectSomeValuesFrom(:r {succ})"), or]),
+    );
+}
+
+// ---- #722 stage 3b review (F3): the cut signal on every surface. ----
+
+/// `x : ≥677 p.[a-z]{2}` (677 values in a 676-word language: inconsistent, `HermiT`).
+/// Under `RUSTDL_STRING_CHECK_WORK=1` the count is cut, so each surface misses the clash
+/// and must say so: `consistent`, `realize`, the subclass and instance queries
+/// (`string_check_incomplete > 0`). At the default budget each decides it, unsignalled.
+#[test]
+fn a_cut_is_signalled_on_consistent_realize_and_the_queries() {
+    let _l = lock();
+    let shape = format!("DataMinCardinality(677 :p {})", pat("[a-z]{2}"));
+    let abox = parse(&format!("ClassAssertion({shape} :x)"));
+    let tbox = parse(&format!("SubClassOf(:A {shape})"));
+    // `x : A` with `A` unsat: inconsistent at the default budget.
+    let typed = parse(&format!(
+        "SubClassOf(:A {shape})\nClassAssertion(:A :x)\nClassAssertion(:C :x)"
+    ));
+    let (a, d) = ("http://e/A", "http://e/D");
+    let x = "http://e/x";
+
+    // The default budget decides each one.
+    let (cons, stats) = owl_dl_reasoner::is_consistent_with_stats(&abox).expect("consistent");
+    assert!(!cons && stats.string_check_incomplete == 0, "{stats:?}");
+    let (sub, stats) = owl_dl_reasoner::is_subclass_of_with_stats(&tbox, a, d).expect("subclass");
+    assert!(sub && stats.string_check_incomplete == 0, "{stats:?}");
+
+    let _w = Var::set("RUSTDL_STRING_CHECK_WORK", "1");
+    let (cons, stats) = owl_dl_reasoner::is_consistent_with_stats(&abox).expect("consistent");
+    assert!(cons, "a cut is never a clash: {stats:?}");
+    assert!(stats.string_check_incomplete > 0, "consistent: {stats:?}");
+    assert!(!stats.completeness_guaranteed(), "consistent: {stats:?}");
+
+    let r = owl_dl_reasoner::realize(&abox).expect("realize: a cut is never a clash");
+    assert!(r.string_check_incomplete() > 0, "realize: {r:?}");
+
+    let (sub, stats) = owl_dl_reasoner::is_subclass_of_with_stats(&tbox, a, d).expect("subclass");
+    assert!(!sub, "a cut is never a clash: {stats:?}");
+    assert!(stats.string_check_incomplete > 0, "subclass: {stats:?}");
+    assert!(!stats.completeness_guaranteed(), "subclass: {stats:?}");
+
+    // `x : A` with `A` unsat makes the KB inconsistent, so `x ∈ D` would hold vacuously;
+    // the cut misses that, and must say so.
+    let (inst, flags) = owl_dl_reasoner::is_instance_of_reporting(&typed, d, x).expect("instance");
+    assert!(!inst, "{flags:?}");
+    assert!(flags.string_check_incomplete > 0, "instance: {flags:?}");
+    let (members, flags) =
+        owl_dl_reasoner::instances_of_reporting(&typed, "http://e/C").expect("instances");
+    assert!(members.iter().any(|m| m == x), "{members:?}");
+    assert!(flags.string_check_incomplete > 0, "instances: {flags:?}");
+}

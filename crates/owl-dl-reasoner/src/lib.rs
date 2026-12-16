@@ -4165,14 +4165,21 @@ thread_local! {
 
 /// Register a range map's string check context (see [`STR_CHECKS`]).
 fn register_str_check(ctx: &std::sync::Arc<owl_dl_datatypes::StrCheck>) {
-    STR_CHECKS.with(|v| {
-        let mut v = v.borrow_mut();
-        // A long-lived thread that never drains keeps only the recent contexts.
-        if v.len() >= 64 {
-            v.remove(0);
-        }
-        v.push(std::sync::Arc::clone(ctx));
-    });
+    STR_CHECKS.with(|v| register_str_check_in(&mut v.borrow_mut(), std::sync::Arc::clone(ctx)));
+}
+
+fn register_str_check_in(
+    v: &mut Vec<std::sync::Arc<owl_dl_datatypes::StrCheck>>,
+    ctx: std::sync::Arc<owl_dl_datatypes::StrCheck>,
+) {
+    if v.iter().any(|c| std::sync::Arc::ptr_eq(c, &ctx)) {
+        return;
+    }
+    // A long-lived thread that never drains keeps only the recent contexts.
+    if v.len() >= 64 {
+        v.remove(0);
+    }
+    v.push(ctx);
 }
 
 /// #722 stage 3b: the number of distinct check-time string products the budget cut in
@@ -4185,6 +4192,26 @@ pub fn take_string_check_incomplete() -> u64 {
     let keys: std::collections::HashSet<String> =
         ctxs.iter().flat_map(|c| c.capped_keys()).collect();
     keys.len() as u64
+}
+
+/// #722 stage 3b: run `f` and count the string products cut in the range maps it built
+/// (`string_check_incomplete`). Nesting-safe: contexts registered before the call are
+/// kept, and `f`'s own stay registered afterwards, so an enclosing scope counts them too
+/// (a `⊤` satisfiability query runs the consistency query inside its own scope).
+pub(crate) fn with_string_check_scope<R>(f: impl FnOnce() -> R) -> (R, u64) {
+    let saved = STR_CHECKS.with(|v| std::mem::take(&mut *v.borrow_mut()));
+    let r = f();
+    let mine = STR_CHECKS.with(|v| std::mem::take(&mut *v.borrow_mut()));
+    let keys: std::collections::HashSet<String> =
+        mine.iter().flat_map(|c| c.capped_keys()).collect();
+    STR_CHECKS.with(|v| {
+        let mut v = v.borrow_mut();
+        *v = saved;
+        for c in mine {
+            register_str_check_in(&mut v, c);
+        }
+    });
+    (r, keys.len() as u64)
 }
 
 /// Read and clear the flag (see [`mark_consistency_undetermined`]).
@@ -7647,9 +7674,11 @@ pub fn classify_fast_path_data_verify_report() -> bool {
 /// counted by `card_sat` and the per-node conjunction check, and they widen the #344 and
 /// #730 gates (`pool_has_dkey_counting`) so a wedge `Sat` is verified on the main
 /// tableau. Off: keys are left out of the range map, as in stage 2.
+/// Off also turns off the tableau's per-node string conjunction check, `Set`-only keys
+/// included (`owl_dl_datatypes::string_lang_count_enabled`, which this reads).
 #[must_use]
 pub fn string_lang_count_enabled() -> bool {
-    std::env::var_os("RUSTDL_STRING_LANG_COUNT").is_none_or(|v| v != "0")
+    owl_dl_datatypes::string_lang_count_enabled()
 }
 
 /// Budget in ms for the #344 verification run. **Default 1000.** The counting
@@ -10702,10 +10731,11 @@ pub(crate) fn is_class_satisfiable_keeping(
     let uro = owl_dl_core::top_bottom_roles::universal_role_ordinary(&internal);
     let dcs = owl_dl_core::convert::data_case_split_risk(&internal);
     let oop = internal.nonsimple_out_of_profile;
-    let _ = take_string_check_incomplete();
-    let (holds, mut stats, left) =
-        is_class_satisfiable_keeping_inner(internal, class_iri, closure)?;
-    stats.string_check_incomplete = take_string_check_incomplete();
+    let (r, sci) = with_string_check_scope(|| {
+        is_class_satisfiable_keeping_inner(internal, class_iri, closure)
+    });
+    let (holds, mut stats, left) = r?;
+    stats.string_check_incomplete = sci;
     stats.dropped_axioms = dropped;
     stats.universal_role_ordinary = uro;
     stats.data_case_split_risk = dcs;
@@ -11252,10 +11282,13 @@ fn is_consistent_internal_full(
     let dcs = owl_dl_core::convert::data_case_split_risk(&internal);
     let oop = internal.nonsimple_out_of_profile;
     let chain_sats = owl_dl_tableau::unencoded_chain_block_sats();
-    let (consistent, mut stats) = match complex_disjoint::tiers(&internal) {
-        None => is_consistent_internal_full_inner(internal)?,
-        Some((weak, full)) => consistent_two_tier(weak, full)?,
-    };
+    let (r, sci) = with_string_check_scope(|| match complex_disjoint::tiers(&internal) {
+        None => is_consistent_internal_full_inner(internal),
+        Some((weak, full)) => consistent_two_tier(weak, full),
+    });
+    let (consistent, mut stats) = r?;
+    // #722 stage 3b: the string products this query's range maps cut.
+    stats.string_check_incomplete = sci;
     // #712: a main-tableau model that rested on a pair block in a context with unencoded
     // role chains is not a proven model, so the answer is flagged as a trusted one. The count is
     // process-wide: a concurrent query's such `Sat` flags this answer too (conservative).
@@ -12142,8 +12175,12 @@ pub(crate) fn is_subclass_of_keeping(
     let uro = owl_dl_core::top_bottom_roles::universal_role_ordinary(&internal);
     let dcs = owl_dl_core::convert::data_case_split_risk(&internal);
     let oop = internal.nonsimple_out_of_profile;
-    let (holds, mut stats, left) =
-        is_subclass_of_keeping_inner(internal, sub_iri, super_iri, closure)?;
+    let (r, sci) = with_string_check_scope(|| {
+        is_subclass_of_keeping_inner(internal, sub_iri, super_iri, closure)
+    });
+    let (holds, mut stats, left) = r?;
+    // #722 stage 3b: the string products this query's range maps cut.
+    stats.string_check_incomplete = sci;
     stats.dropped_axioms = dropped;
     stats.universal_role_ordinary = uro;
     stats.data_case_split_risk = dcs;

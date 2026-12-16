@@ -1149,6 +1149,18 @@ fn warn_if_complex_disjoint_unverified(unverified: usize, surface: &str) {
     }
 }
 
+/// #722 stage 3b: the string-language check budget cut some products (a datatype clash
+/// may be missing; never a false one).
+fn warn_if_string_check_incomplete(cut: u64, surface: &str) {
+    if cut > 0 {
+        eprintln!(
+            "\n⚠  NOT GUARANTEED COMPLETE: {surface} cut {cut} string-language check(s) at \
+             the RUSTDL_STRING_CHECK_WORK budget (#722), so a datatype clash may be missing \
+             (never a false one). A larger RUSTDL_STRING_CHECK_WORK may decide it."
+        );
+    }
+}
+
 fn warn_if_clauses_deferred(deferred: usize) {
     if deferred > 0 {
         eprintln!(
@@ -1322,6 +1334,7 @@ fn note_trusted_consistency(stats: &owl_dl_reasoner::QueryStats) {
     note_trusted_consistency_flag(stats.relies_on_trusted_consistency);
     // #613: that consistency is the weaker tier's wedge `Sat` (the full tier was cut).
     warn_if_complex_disjoint_unverified(stats.complex_disjoint_unverified, "the query");
+    warn_if_string_check_incomplete(stats.string_check_incomplete, "the query");
 }
 
 fn note_trusted_consistency_flag(relies: bool) {
@@ -2586,6 +2599,7 @@ fn run() -> Result<()> {
                             0,
                             0,
                             0,
+                            0,
                             true,
                             dropped,
                             owl_dl_core::set_operands::count(&onto).into(),
@@ -2615,6 +2629,7 @@ fn run() -> Result<()> {
                         stats.wedge_clauses_refused,
                         stats.wedge_clauses_deferred,
                         stats.complex_disjoint_unverified,
+                        stats.string_check_incomplete,
                         false,
                         dropped,
                         owl_dl_core::set_operands::count(&onto).into(),
@@ -2627,6 +2642,7 @@ fn run() -> Result<()> {
                 note_nonsimple_out_of_profile(stats.nonsimple_out_of_profile);
                 note_trusted_wedge_sat(stats.relies_on_trusted_consistency);
                 warn_if_complex_disjoint_unverified(stats.complex_disjoint_unverified, "the query");
+                warn_if_string_check_incomplete(stats.string_check_incomplete, "the query");
                 // A proved inconsistency is not an answer the universal role can hide.
                 note_universal_role(uro && verdict);
                 note_data_case_split(dcs && verdict);
@@ -2669,6 +2685,7 @@ fn run() -> Result<()> {
             );
             note_trusted_wedge_sat(stats.relies_on_trusted_consistency);
             warn_if_complex_disjoint_unverified(stats.complex_disjoint_unverified, "the query");
+            warn_if_string_check_incomplete(stats.string_check_incomplete, "the query");
             if verdict {
                 warn_if_clauses_refused(
                     stats.wedge_clauses_refused,
@@ -3050,6 +3067,7 @@ fn run() -> Result<()> {
                     usize::from(flags.complex_disjoint_unverified),
                     "instance",
                 );
+                warn_if_string_check_incomplete(flags.string_check_incomplete, "the query");
                 instance_no_verdict = flags.no_verdict;
                 verdict
             };
@@ -3100,6 +3118,7 @@ fn run() -> Result<()> {
                 usize::from(flags.complex_disjoint_unverified),
                 "instances",
             );
+            warn_if_string_check_incomplete(flags.string_check_incomplete, "the query");
             exit_if_no_verdict(flags.no_verdict);
         }
         Command::SatExpr { file, ce, json } => {
@@ -3291,6 +3310,7 @@ fn run() -> Result<()> {
                 );
                 note_trusted_wedge_consistency("realize", r.relies_on_trusted_consistency());
                 warn_if_complex_disjoint_unverified(r.complex_disjoint_unverified(), "realize");
+                warn_if_string_check_incomplete(r.string_check_incomplete(), "realize");
                 note_universal_role(uro);
                 note_data_case_split(dcs);
                 // #574: the cut warning on stderr too (same guard as the text branch).
@@ -3305,6 +3325,7 @@ fn run() -> Result<()> {
             print_realization(&r);
             note_trusted_wedge_consistency("realize", r.relies_on_trusted_consistency());
             warn_if_complex_disjoint_unverified(r.complex_disjoint_unverified(), "realize");
+            warn_if_string_check_incomplete(r.string_check_incomplete(), "realize");
             note_universal_role(uro);
             note_data_case_split(dcs);
             note_saturation_only("realize", saturation_only);

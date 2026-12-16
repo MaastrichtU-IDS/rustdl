@@ -235,6 +235,7 @@ impl ValueRange for StrRange {
         }
     }
 
+    #[allow(clippy::many_single_char_names)] // the operand pairs of the match arms
     fn intersect(&self, other: &Self) -> Self {
         match (self, other) {
             (StrRange::Unknown, _) | (_, StrRange::Unknown) => StrRange::Unknown,
@@ -243,15 +244,15 @@ impl ValueRange for StrRange {
                 StrRange::Set(Self::filter(s, l))
             }
             (StrRange::Lang(a, ctx), StrRange::Lang(b, _)) => {
-                let mut k = [a.content_key(), b.content_key()];
-                k.sort();
-                let key = format!("meet\u{1}{}", k.join("\u{1}"));
-                let m = ctx.run(
+                let mut specs = [a.content_key(), b.content_key()];
+                specs.sort();
+                let key = format!("meet\u{1}{}", specs.join("\u{1}"));
+                let meet = ctx.run(
                     key,
-                    |m| matches!(m, Memo::Set(None)),
-                    |u| Memo::Set(a.intersect_in(b, &mut StrWork::new(u))),
+                    |memo| matches!(memo, Memo::Set(None)),
+                    |units| Memo::Set(a.intersect_in(b, &mut StrWork::new(units))),
                 );
-                match m {
+                match meet {
                     Memo::Set(Some(s)) => StrRange::from_strset(s, ctx),
                     _ => StrRange::Unknown,
                 }

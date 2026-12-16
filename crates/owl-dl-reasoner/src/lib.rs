@@ -7676,9 +7676,10 @@ pub fn consistency_data_counting_verify_ms() -> u64 {
 /// Neither is visible to the wedge, so the gates below treat both as data counting.
 ///
 /// #722 stage 3b: `conj`, the roles whose value nodes may carry a string-key conjunction
-/// the wedge cannot see (`string_conjunction_roles`): at least 3 distinct non-`Top`
-/// string keys among the fillers of the roles hierarchy-connected to it, or a language
-/// key there while the ontology negates some string key. The wedge knows only the
+/// the wedge cannot see (`string_conjunction_roles`): at least 3 distinct string keys
+/// that are languages or finite sets of at least two strings among the fillers of the
+/// roles hierarchy-connected to it, or one such key there while the ontology negates a
+/// string key (`{a,b}` with `¬{a}` and `¬{b}` is empty, pairwise nothing is). The wedge knows only the
 /// seeded pairwise disjointness of keys, so a demand on such a role is counted by the
 /// main tableau's per-node check ([`owl_dl_tableau`] `string_value_clash`).
 struct DataCountRoles {
@@ -7695,8 +7696,18 @@ fn string_conjunction_roles(
     use owl_dl_core::ir::{ClassId, RoleId};
     use std::collections::{BTreeSet, HashMap, HashSet};
     let mut out: HashSet<RoleId> = HashSet::new();
+    // A key that can take part in a conjunction the wedge misses: a language, or a finite
+    // set of at least two strings. A conjunction with a singleton `{a}` is empty iff
+    // some other key excludes `a`, which is pairwise: the seeded disjointness (and
+    // subsumption, for a negated key) the wedge sees decides it. So singletons, the keys
+    // of `hasValue` and of asserted literals, never make a role a `conj` role.
     let proper = |id: &ClassId| match dkey_ranges.get(id) {
-        Some(owl_dl_datatypes::CardRange::Str(r)) if r.is_proper() => Some(r.ctx().is_some()),
+        Some(owl_dl_datatypes::CardRange::Str(owl_dl_datatypes::StrRange::Set(m)))
+            if m.len() >= 2 =>
+        {
+            Some(false)
+        }
+        Some(owl_dl_datatypes::CardRange::Str(r)) if r.ctx().is_some() => Some(true),
         _ => None,
     };
     if !dkey_ranges
@@ -7734,8 +7745,10 @@ fn string_conjunction_roles(
     for e in pool.iter_exprs() {
         match e {
             ConceptExpr::Not(inner) => {
+                // Any non-`Top` string key, singletons too: `K1 ∩ K2 = {a}` with `¬{a}`.
                 if let ConceptExpr::Atomic(id) = pool.get(*inner)
-                    && proper(id).is_some()
+                    && matches!(dkey_ranges.get(id),
+                        Some(owl_dl_datatypes::CardRange::Str(r)) if r.is_proper())
                 {
                     negated = true;
                 }
@@ -7808,7 +7821,7 @@ fn string_conjunction_roles(
     }
     let hot: HashSet<RoleId> = comp
         .iter()
-        .filter(|(_, ks)| ks.len() >= 3 || (negated && ks.iter().any(|k| proper(k) == Some(true))))
+        .filter(|(_, ks)| ks.len() >= 3 || (negated && !ks.is_empty()))
         .map(|(root, _)| *root)
         .collect();
     if hot.is_empty() {

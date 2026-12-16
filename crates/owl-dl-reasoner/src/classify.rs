@@ -835,6 +835,11 @@ pub struct ClassificationStats {
     /// field (`RUSTDL_REPORT_WEDGE_HIERARCHY_BLIND`). It does NOT set
     /// `incomplete`, which means only that a class pair or probe was cut (#574).
     pub wedge_hierarchy_blind: bool,
+    /// #722 stage 3b: distinct check-time string-language products the budget
+    /// (`RUSTDL_STRING_CHECK_WORK`) cut during the run (the per-node conjunction check and
+    /// `card_sat`'s string bucket), each a clash that may have been missed. Voids
+    /// [`Classification::completeness_guaranteed`]; it does NOT set `incomplete` (#574).
+    pub string_check_incomplete: u64,
     /// #533: classify trusted at least one wedge model that may not be a model of the
     /// full `KB`: it touches a nominal while some `ABox` fact did not apply in it (not
     /// given to the classify wedge, i.e. outside the nominal reach or an
@@ -1383,6 +1388,7 @@ impl ClassificationStats {
         matches!(self.fragment, FragmentClassification::PureEl)
             && self.timed_out_pairs == 0
             && !self.wedge_hierarchy_blind
+            && self.string_check_incomplete == 0
             && !self.wedge_abox_blind
             && !self.tbox_individuals_unseeded
             && self.wedge_clauses_refused == 0
@@ -2172,6 +2178,7 @@ pub(crate) fn classify_internal_with_timeout(
     per_pair_timeout: Option<std::time::Duration>,
 ) -> Result<Classification, ReasonError> {
     crate::take_consistency_undetermined();
+    let _ = crate::take_string_check_incomplete();
     crate::take_consistency_trusted_wedge();
     crate::take_consistency_wedge_report();
     crate::take_consistency_trusted_gaps();
@@ -2191,6 +2198,7 @@ pub(crate) fn classify_internal_with_timeout(
         && !c.stats.inconsistent;
     c.stats.relies_on_trusted_consistency =
         crate::take_consistency_trusted_wedge() && !c.stats.inconsistent;
+    c.stats.string_check_incomplete = crate::take_string_check_incomplete();
     let wedge = crate::take_consistency_wedge_report();
     c.stats.consistency_wedge_stalled = wedge.stalled;
     c.stats.consistency_wedge_merge_churn_stops = wedge.merge_churn_stops;
@@ -4918,6 +4926,7 @@ pub(crate) fn classify_top_down_internal_capturing(
         }
     }
     crate::take_consistency_undetermined();
+    let _ = crate::take_string_check_incomplete();
     crate::take_consistency_trusted_wedge();
     crate::take_consistency_wedge_report();
     crate::take_consistency_trusted_gaps();
@@ -4938,6 +4947,7 @@ pub(crate) fn classify_top_down_internal_capturing(
         && !c.stats.inconsistent;
     c.stats.relies_on_trusted_consistency =
         crate::take_consistency_trusted_wedge() && !c.stats.inconsistent;
+    c.stats.string_check_incomplete = crate::take_string_check_incomplete();
     let wedge = crate::take_consistency_wedge_report();
     c.stats.consistency_wedge_stalled = wedge.stalled;
     c.stats.consistency_wedge_merge_churn_stops = wedge.merge_churn_stops;

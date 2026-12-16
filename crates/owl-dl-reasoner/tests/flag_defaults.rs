@@ -957,6 +957,12 @@ fn expected() -> Vec<FlagRow> {
             owl_dl_reasoner::consistency_data_counting_verify_enabled,
             true,
         ),
+        // #722 stage 3b: string-language keys enter the tableau's datatype check.
+        (
+            "RUSTDL_STRING_LANG_COUNT",
+            owl_dl_reasoner::string_lang_count_enabled,
+            true,
+        ),
         // #730: classify's saturation fast path runs #344's check on a trusted wedge
         // `Sat` when the ontology counts data values.
         (
@@ -1406,5 +1412,31 @@ fn string_lang_keys_off_reverts_the_derived_types() {
     assert!(
         off,
         "keys off: token is weakened to string, as before stage 2b"
+    );
+}
+
+/// #722 stage 3b: `RUSTDL_STRING_CHECK_WORK`, the work units of one check-time
+/// string-language product. Unset is 2,000,000 (milliseconds per product); garbage falls
+/// back. A lower value only cuts more products, each counted in `string_check_incomplete`.
+#[test]
+fn string_check_work_default_is_pinned() {
+    let _lock = ENV_MUTEX
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let key = "RUSTDL_STRING_CHECK_WORK";
+    let _restore = EnvGuard::unset(key);
+    assert_eq!(owl_dl_datatypes::STRING_CHECK_WORK_DEFAULT, 2_000_000);
+    assert_eq!(owl_dl_datatypes::string_check_work(), 2_000_000, "unset");
+    #[allow(unsafe_code)]
+    let with = |v: &str| {
+        // SAFETY: ENV_MUTEX is held; `_restore` puts the prior value back.
+        unsafe { std::env::set_var(key, v) };
+        owl_dl_datatypes::string_check_work()
+    };
+    assert_eq!(with("10"), 10);
+    assert_eq!(
+        with("lots"),
+        2_000_000,
+        "unparsable falls back to the default"
     );
 }

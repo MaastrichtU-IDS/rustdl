@@ -4154,6 +4154,39 @@ pub(crate) fn mark_consistency_undetermined() {
     CONSISTENCY_UNDETERMINED.with(|f| f.set(true));
 }
 
+thread_local! {
+    /// #722 stage 3b: the string check contexts ([`owl_dl_datatypes::StrCheck`]) of the
+    /// range maps built on this thread that hold a language key. A context is shared by
+    /// every tableau of its map, on any thread, so the driver that built the map reads
+    /// every cut from it. Drained by [`take_string_check_incomplete`]; kept short.
+    static STR_CHECKS: std::cell::RefCell<Vec<std::sync::Arc<owl_dl_datatypes::StrCheck>>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Register a range map's string check context (see [`STR_CHECKS`]).
+fn register_str_check(ctx: &std::sync::Arc<owl_dl_datatypes::StrCheck>) {
+    STR_CHECKS.with(|v| {
+        let mut v = v.borrow_mut();
+        // A long-lived thread that never drains keeps only the recent contexts.
+        if v.len() >= 64 {
+            v.remove(0);
+        }
+        v.push(std::sync::Arc::clone(ctx));
+    });
+}
+
+/// #722 stage 3b: the number of distinct check-time string products the budget cut in
+/// the range maps registered since the last call (`string_check_incomplete`), and
+/// clear the registry. A cut loses a clash, never invents one, so a non-zero count
+/// voids `completeness_guaranteed`; it is not `incomplete` (#574).
+#[must_use]
+pub fn take_string_check_incomplete() -> u64 {
+    let ctxs = STR_CHECKS.with(|v| std::mem::take(&mut *v.borrow_mut()));
+    let keys: std::collections::HashSet<String> =
+        ctxs.iter().flat_map(|c| c.capped_keys()).collect();
+    keys.len() as u64
+}
+
 /// Read and clear the flag (see [`mark_consistency_undetermined`]).
 pub(crate) fn take_consistency_undetermined() -> bool {
     CONSISTENCY_UNDETERMINED.with(|f| f.replace(false))
@@ -7607,6 +7640,18 @@ pub fn classify_fast_path_data_verify_report() -> bool {
     std::env::var_os("RUSTDL_CLASSIFY_FAST_PATH_DATA_VERIFY").is_some_and(|v| v == "report")
 }
 
+/// `RUSTDL_STRING_LANG_COUNT` — **default ON**, `=0` reverts (#722 stage 3b).
+///
+/// String-language keys (patterns, length facets over more than 64 strings, the derived
+/// types) enter the tableau's datatype check (`CardRange::Str(StrRange::Lang)`): they are
+/// counted by `card_sat` and the per-node conjunction check, and they widen the #344 and
+/// #730 gates (`pool_has_dkey_counting`) so a wedge `Sat` is verified on the main
+/// tableau. Off: keys are left out of the range map, as in stage 2.
+#[must_use]
+pub fn string_lang_count_enabled() -> bool {
+    std::env::var_os("RUSTDL_STRING_LANG_COUNT").is_none_or(|v| v != "0")
+}
+
 /// Budget in ms for the #344 verification run. **Default 1000.** The counting
 /// clashes it exists for decide in milliseconds; a run that needs longer is on a
 /// large `ABox` where the tableau would not finish anyway (`ore_ont_6132` and
@@ -7629,9 +7674,153 @@ pub fn consistency_data_counting_verify_ms() -> u64 {
 ///   such a pair clash (`DisjointDataProperties(d e)`, `hasValue(d,1) ⊓ hasValue(e,1)`).
 ///
 /// Neither is visible to the wedge, so the gates below treat both as data counting.
+///
+/// #722 stage 3b: `conj`, the roles whose value nodes may carry a string-key conjunction
+/// the wedge cannot see (`string_conjunction_roles`): at least 3 distinct non-`Top`
+/// string keys among the fillers of the roles hierarchy-connected to it, or a language
+/// key there while the ontology negates some string key. The wedge knows only the
+/// seeded pairwise disjointness of keys, so a demand on such a role is counted by the
+/// main tableau's per-node check ([`owl_dl_tableau`] `string_value_clash`).
 struct DataCountRoles {
     counting: std::collections::HashSet<owl_dl_core::ir::RoleId>,
     disjoint: std::collections::HashSet<owl_dl_core::ir::RoleId>,
+    conj: std::collections::HashSet<owl_dl_core::ir::RoleId>,
+}
+
+/// The `conj` roles of [`DataCountRoles`].
+fn string_conjunction_roles(
+    internal: &InternalOntology,
+    dkey_ranges: &std::collections::HashMap<owl_dl_core::ir::ClassId, owl_dl_datatypes::CardRange>,
+) -> std::collections::HashSet<owl_dl_core::ir::RoleId> {
+    use owl_dl_core::ir::{ClassId, RoleId};
+    use std::collections::{BTreeSet, HashMap, HashSet};
+    let mut out: HashSet<RoleId> = HashSet::new();
+    let proper = |id: &ClassId| match dkey_ranges.get(id) {
+        Some(owl_dl_datatypes::CardRange::Str(r)) if r.is_proper() => Some(r.ctx().is_some()),
+        _ => None,
+    };
+    if !dkey_ranges
+        .values()
+        .any(|r| matches!(r, owl_dl_datatypes::CardRange::Str(s) if s.is_proper()))
+    {
+        return out;
+    }
+    let pool = &internal.concepts;
+    // The proper string keys of a filler: an atom, or the atoms (and negated atoms) of a
+    // conjunction.
+    let keys_of = |f: ConceptId, acc: &mut BTreeSet<ClassId>| {
+        let mut one = |c: ConceptId| match pool.get(c) {
+            ConceptExpr::Atomic(id) => {
+                if proper(id).is_some() {
+                    acc.insert(*id);
+                }
+            }
+            ConceptExpr::Not(inner) => {
+                if let ConceptExpr::Atomic(id) = pool.get(*inner)
+                    && proper(id).is_some()
+                {
+                    acc.insert(*id);
+                }
+            }
+            _ => {}
+        };
+        match pool.get(f) {
+            ConceptExpr::And(ops) => ops.iter().for_each(|&o| one(o)),
+            _ => one(f),
+        }
+    };
+    let mut negated = false;
+    let mut per_role: HashMap<RoleId, BTreeSet<ClassId>> = HashMap::new();
+    for e in pool.iter_exprs() {
+        match e {
+            ConceptExpr::Not(inner) => {
+                if let ConceptExpr::Atomic(id) = pool.get(*inner)
+                    && proper(id).is_some()
+                {
+                    negated = true;
+                }
+            }
+            ConceptExpr::Some(Role::Named(r), f)
+            | ConceptExpr::All(Role::Named(r), f)
+            | ConceptExpr::Min(_, Role::Named(r), f)
+            | ConceptExpr::Max(_, Role::Named(r), f) => {
+                keys_of(*f, per_role.entry(*r).or_default());
+            }
+            _ => {}
+        }
+    }
+    for ax in &internal.axioms {
+        if let Axiom::ObjectPropertyRange {
+            role: Role::Named(r),
+            range,
+        } = ax
+        {
+            keys_of(*range, per_role.entry(*r).or_default());
+        }
+    }
+    // Union-find over the told role hierarchy: a value of a sub-role is a value of its
+    // super-roles, so keys of connected roles can meet on one node. Connected
+    // components over-approximate that (a superset only reroutes more).
+    let mut parent: HashMap<RoleId, RoleId> = HashMap::new();
+    fn find(parent: &mut HashMap<RoleId, RoleId>, x: RoleId) -> RoleId {
+        let p = *parent.get(&x).unwrap_or(&x);
+        if p == x {
+            return x;
+        }
+        let root = find(parent, p);
+        parent.insert(x, root);
+        root
+    }
+    let join = |parent: &mut HashMap<RoleId, RoleId>, a: RoleId, b: RoleId| {
+        let (ra, rb) = (find(parent, a), find(parent, b));
+        if ra != rb {
+            parent.insert(ra, rb);
+        }
+    };
+    for ax in &internal.axioms {
+        match ax {
+            Axiom::SubObjectPropertyOf {
+                sub: SubRolePath::Role(Role::Named(q)),
+                sup: Role::Named(p),
+            } => join(&mut parent, *q, *p),
+            Axiom::EquivalentObjectProperties(rs) => {
+                let named: Vec<RoleId> = rs
+                    .iter()
+                    .filter_map(|r| match r {
+                        Role::Named(x) => Some(*x),
+                        Role::Inverse(_) => None,
+                    })
+                    .collect();
+                for w in named.windows(2) {
+                    join(&mut parent, w[0], w[1]);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut comp: HashMap<RoleId, BTreeSet<ClassId>> = HashMap::new();
+    let roles: Vec<RoleId> = per_role.keys().copied().collect();
+    for r in &roles {
+        let root = find(&mut parent, *r);
+        comp.entry(root)
+            .or_default()
+            .extend(per_role[r].iter().copied());
+    }
+    let hot: HashSet<RoleId> = comp
+        .iter()
+        .filter(|(_, ks)| ks.len() >= 3 || (negated && ks.iter().any(|k| proper(k) == Some(true))))
+        .map(|(root, _)| *root)
+        .collect();
+    if hot.is_empty() {
+        return out;
+    }
+    let all: Vec<RoleId> = parent.keys().copied().chain(roles).collect();
+    for r in all {
+        if hot.contains(&find(&mut parent, r)) {
+            out.insert(r);
+        }
+    }
+    out
 }
 
 impl DataCountRoles {
@@ -7646,7 +7835,11 @@ impl DataCountRoles {
         let mut counting: std::collections::HashSet<RoleId> = std::collections::HashSet::new();
         let mut disjoint: std::collections::HashSet<RoleId> = std::collections::HashSet::new();
         if dkey_ranges.is_empty() {
-            return Self { counting, disjoint };
+            return Self {
+                counting,
+                disjoint,
+                conj: std::collections::HashSet::new(),
+            };
         }
         let pool = &internal.concepts;
         let is_dkey = |f: ConceptId| matches!(pool.get(f), ConceptExpr::Atomic(id) if dkey_ranges.contains_key(id));
@@ -7746,7 +7939,16 @@ impl DataCountRoles {
             }
         }
         close_down(&mut disjoint);
-        Self { counting, disjoint }
+        let conj = if string_lang_count_enabled() {
+            string_conjunction_roles(internal, dkey_ranges)
+        } else {
+            std::collections::HashSet::new()
+        };
+        Self {
+            counting,
+            disjoint,
+            conj,
+        }
     }
 
     /// `c` is an expression the main tableau counts through these roles:
@@ -7766,6 +7968,12 @@ impl DataCountRoles {
             _ => false,
         };
         match c {
+            // #722 stage 3b: a demand on a string-conjunction role.
+            ConceptExpr::Some(Role::Named(r), _) | ConceptExpr::Min(_, Role::Named(r), _)
+                if self.conj.contains(r) =>
+            {
+                true
+            }
             // `≥1` over ⊤ clashes only against an empty filter (#589 signals that) or
             // across a disjoint pair (the arm below).
             ConceptExpr::Min(n, Role::Named(r), f)
@@ -7780,6 +7988,7 @@ impl DataCountRoles {
             }
             // `¬≤k r` is `≥k+1 r` (NNF runs later): the same demand.
             ConceptExpr::Not(inner) => match pool.get(*inner) {
+                ConceptExpr::Max(_, Role::Named(r), _) if self.conj.contains(r) => true,
                 ConceptExpr::Max(k, Role::Named(r), f)
                     if matches!(pool.get(*f), ConceptExpr::Top) =>
                 {
@@ -9992,6 +10201,10 @@ pub struct QueryStats {
     /// saturator does not merge on such a functional role, so a negative verdict may be
     /// wrong. Voids [`Self::completeness_guaranteed`]. Stamped with `dropped_axioms`.
     pub nonsimple_out_of_profile: usize,
+    /// #722 stage 3b: distinct check-time string-language products the budget
+    /// (`RUSTDL_STRING_CHECK_WORK`) cut while answering, each a clash the datatype check
+    /// may have missed. Voids [`Self::completeness_guaranteed`]; not `incomplete`.
+    pub string_check_incomplete: u64,
 }
 
 impl QueryStats {
@@ -10015,6 +10228,7 @@ impl QueryStats {
             && !self.universal_role_ordinary
             && !self.data_case_split_risk
             && self.nonsimple_out_of_profile == 0
+            && self.string_check_incomplete == 0
             && !self.consistency_undetermined
             && !self.relies_on_trusted_consistency
     }
@@ -10477,8 +10691,10 @@ pub(crate) fn is_class_satisfiable_keeping(
     let uro = owl_dl_core::top_bottom_roles::universal_role_ordinary(&internal);
     let dcs = owl_dl_core::convert::data_case_split_risk(&internal);
     let oop = internal.nonsimple_out_of_profile;
+    let _ = take_string_check_incomplete();
     let (holds, mut stats, left) =
         is_class_satisfiable_keeping_inner(internal, class_iri, closure)?;
+    stats.string_check_incomplete = take_string_check_incomplete();
     stats.dropped_axioms = dropped;
     stats.universal_role_ordinary = uro;
     stats.data_case_split_risk = dcs;
@@ -10537,6 +10753,7 @@ fn is_class_satisfiable_keeping_inner(
                 universal_role_ordinary: false,
                 data_case_split_risk: false,
                 nonsimple_out_of_profile: 0,
+                string_check_incomplete: 0,
             },
             QueryOntology::Unprepared(Box::new(internal)),
         ));
@@ -10558,6 +10775,7 @@ fn is_class_satisfiable_keeping_inner(
                 universal_role_ordinary: false,
                 data_case_split_risk: false,
                 nonsimple_out_of_profile: 0,
+                string_check_incomplete: 0,
             },
             QueryOntology::Unprepared(Box::new(internal)),
         ));
@@ -10587,6 +10805,7 @@ fn is_class_satisfiable_keeping_inner(
             universal_role_ordinary: false,
             data_case_split_risk: false,
             nonsimple_out_of_profile: 0,
+            string_check_incomplete: 0,
         },
         QueryOntology::Prepared(Box::new(prepared)),
     ))
@@ -11113,6 +11332,7 @@ fn is_consistent_internal_full_inner(
                 universal_role_ordinary: false,
                 data_case_split_risk: false,
                 nonsimple_out_of_profile: 0,
+                string_check_incomplete: 0,
             },
         ));
     }
@@ -11138,6 +11358,7 @@ fn is_consistent_internal_full_inner(
                 universal_role_ordinary: false,
                 data_case_split_risk: false,
                 nonsimple_out_of_profile: 0,
+                string_check_incomplete: 0,
             },
         ));
     }
@@ -11179,6 +11400,7 @@ fn is_consistent_internal_full_inner(
                 universal_role_ordinary: false,
                 data_case_split_risk: false,
                 nonsimple_out_of_profile: 0,
+                string_check_incomplete: 0,
             },
         ));
     }
@@ -11203,6 +11425,7 @@ fn is_consistent_internal_full_inner(
                 universal_role_ordinary: false,
                 data_case_split_risk: false,
                 nonsimple_out_of_profile: 0,
+                string_check_incomplete: 0,
             },
         ));
     }
@@ -11238,6 +11461,7 @@ fn is_consistent_internal_full_inner(
                     universal_role_ordinary: false,
                     data_case_split_risk: false,
                     nonsimple_out_of_profile: 0,
+                    string_check_incomplete: 0,
                 },
             ));
         }
@@ -11268,6 +11492,7 @@ fn is_consistent_internal_full_inner(
                     universal_role_ordinary: false,
                     data_case_split_risk: false,
                     nonsimple_out_of_profile: 0,
+                    string_check_incomplete: 0,
                 },
             ));
         }
@@ -11296,6 +11521,7 @@ fn is_consistent_internal_full_inner(
                     universal_role_ordinary: false,
                     data_case_split_risk: false,
                     nonsimple_out_of_profile: 0,
+                    string_check_incomplete: 0,
                 },
             ));
         }
@@ -11405,6 +11631,7 @@ fn is_consistent_internal_full_inner(
             universal_role_ordinary: false,
             data_case_split_risk: false,
             nonsimple_out_of_profile: 0,
+            string_check_incomplete: 0,
         },
     ))
 }
@@ -11967,6 +12194,7 @@ fn is_subclass_of_keeping_inner(
         universal_role_ordinary: false,
         data_case_split_risk: false,
         nonsimple_out_of_profile: 0,
+        string_check_incomplete: 0,
     };
     // Reflexive shortcut.
     if sub_id == super_id {
@@ -12029,6 +12257,7 @@ fn is_subclass_of_keeping_inner(
                 universal_role_ordinary: false,
                 data_case_split_risk: false,
                 nonsimple_out_of_profile: 0,
+                string_check_incomplete: 0,
             },
             QueryOntology::Unprepared(Box::new(internal)),
         ));
@@ -12064,6 +12293,7 @@ fn is_subclass_of_keeping_inner(
             universal_role_ordinary: false,
             data_case_split_risk: false,
             nonsimple_out_of_profile: 0,
+            string_check_incomplete: 0,
         },
         QueryOntology::Prepared(Box::new(prepared)),
     ))
@@ -13266,6 +13496,8 @@ fn build_dkey_range_map(
 ) -> std::collections::HashMap<owl_dl_core::ir::ClassId, owl_dl_datatypes::CardRange> {
     use owl_dl_datatypes::{DenseInterval, OrdF64};
     let mut map = std::collections::HashMap::new();
+    let str_check = owl_dl_datatypes::StrCheck::new(owl_dl_datatypes::string_check_work());
+    let mut str_check_registered = false;
     for (class_id, iri) in internal.vocabulary.classes() {
         if !owl_dl_core::is_dkey_iri(iri) {
             continue;
@@ -13277,20 +13509,22 @@ fn build_dkey_range_map(
             );
         } else if let Some(ss) = owl_dl_core::decode_string_dkey(iri) {
             let fs = match ss {
-                owl_dl_core::StrSet::Top => owl_dl_datatypes::FiniteSet::Top,
                 // #728 review N1: a member outside XML `Char` is never concluded from, so
-                // such a set is not counted (a miss, never a clash), like a language key.
+                // such a set is not counted (a miss, never a clash).
                 owl_dl_core::StrSet::Set(s) if !owl_dl_core::string_lang::all_in_xml_char(&s) => {
                     continue;
                 }
-                owl_dl_core::StrSet::Set(s) => owl_dl_datatypes::FiniteSet::Set(s),
-                // #722 PR2a: a string-language key (infinite, or finite with more than 64
-                // strings) has no counting range yet, so it is left out of the map, like
-                // the `lang:` and `plain:` keys: the datatype checker then ignores it,
-                // which can miss a clash but never invent one. Its subsumption and
-                // disjointness edges are seeded at conversion.
-                owl_dl_core::StrSet::Lang(_) => continue,
+                // #722 stage 3b: a string-language key is counted too, through the
+                // budgeted relations of `owl_dl_datatypes::StrRange`; every range of this
+                // map shares one check context (memo and `string_check_incomplete`).
+                // `RUSTDL_STRING_LANG_COUNT=0` leaves keys out, as stage 2 did.
+                owl_dl_core::StrSet::Lang(_) if !string_lang_count_enabled() => continue,
+                s => owl_dl_datatypes::StrRange::from_strset(s, &str_check),
             };
+            if fs.ctx().is_some() && !str_check_registered {
+                register_str_check(&str_check);
+                str_check_registered = true;
+            }
             map.insert(class_id, owl_dl_datatypes::CardRange::Str(fs));
         } else if let Some(bs) = owl_dl_core::decode_bool_dkey(iri) {
             // #325: its own variant, so booleans are never counted as strings.
@@ -18102,7 +18336,8 @@ Prefix(owl:=<http://www.w3.org/2002/07/owl#>)\n";
         fn capacity(r: &CardRange) -> Option<u128> {
             match r {
                 CardRange::Int(x) => x.capacity(),
-                CardRange::Str(x) | CardRange::Uri(x) => x.capacity(),
+                CardRange::Str(x) => x.capacity(),
+                CardRange::Uri(x) => x.capacity(),
                 CardRange::Float(x) | CardRange::Double(x) => x.capacity(),
                 CardRange::Decimal(x) => x.capacity(),
                 CardRange::Date(x) => x.capacity(),

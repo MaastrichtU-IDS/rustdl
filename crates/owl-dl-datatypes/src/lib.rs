@@ -26,6 +26,9 @@
 
 use std::collections::BTreeSet;
 
+pub mod strings;
+pub use strings::{STRING_CHECK_WORK_DEFAULT, StrCheck, StrRange, string_check_work};
+
 // Re-export the key types from owl-dl-core that parameterize DenseInterval
 // for the dense datatype buckets. These are part of the public API of this
 // crate (they appear in CardRange variants).
@@ -54,8 +57,9 @@ pub enum CardSat {
 pub enum CardRange {
     /// `xsd:integer` and its subtypes (discrete interval).
     Int(IntInterval),
-    /// `xsd:string` / `DataOneOf`-of-strings (finite-set; equality-typed, no ordering).
-    Str(FiniteSet<String>),
+    /// `xsd:string` / `DataOneOf`-of-strings, and string-language keys (#722 stage 3b):
+    /// see [`StrRange`].
+    Str(StrRange),
     /// `xsd:float` (dense; infinite capacity except a single inclusive point).
     /// Uses [`OrdF64`] so the bound has a total order. `xsd:double` is `Double`.
     Float(DenseInterval<OrdF64>),
@@ -119,9 +123,9 @@ impl CardRange {
         }
     }
 
-    /// The range as a [`FiniteSet<String>`] if this is the string bucket.
+    /// The range as a [`StrRange`] if this is the string bucket.
     #[must_use]
-    pub fn as_str(&self) -> Option<FiniteSet<String>> {
+    pub fn as_str(&self) -> Option<StrRange> {
         match self {
             CardRange::Str(s) => Some(s.clone()),
             CardRange::Int(_)

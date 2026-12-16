@@ -152,7 +152,7 @@ fn each_condition_alone_voids_the_guarantee() {
     );
 
     type Flip = fn(&mut ClassificationStats);
-    let rows: [(&str, Flip); 15] = [
+    let rows: [(&str, Flip); 16] = [
         ("fragment Horn (#124)", |s| {
             s.fragment = FragmentClassification::Horn;
         }),
@@ -162,6 +162,10 @@ fn each_condition_alone_voids_the_guarantee() {
         ("timed_out_pairs", |s| s.timed_out_pairs = 1),
         ("wedge_hierarchy_blind (#214)", |s| {
             s.wedge_hierarchy_blind = true;
+        }),
+        // #722 stage 3b: a check-time string product cut by its budget.
+        ("string_check_incomplete (#722)", |s| {
+            s.string_check_incomplete = 1;
         }),
         ("wedge_abox_blind (#533)", |s| {
             s.wedge_abox_blind = true;

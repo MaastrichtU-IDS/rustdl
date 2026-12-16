@@ -258,6 +258,13 @@ pub(crate) struct ClassifyJson {
     /// A SEPARATE field for the same reason as `consistency_undetermined`: no class
     /// pair was cut, and `incomplete` means exactly that.
     pub(crate) wedge_hierarchy_blind: bool,
+    /// #722 stage 3b: distinct check-time string-language products (a pattern, length
+    /// or derived-type key met with another key or counted) that the check budget
+    /// `RUSTDL_STRING_CHECK_WORK` cut, each a datatype clash that may be missing (a miss,
+    /// never a false positive). Non-zero voids `completeness_guaranteed`. A SEPARATE
+    /// field for the same reason as `wedge_hierarchy_blind`: no class pair was cut.
+    /// 0 on an ontology with no string-language key. Added without a `schema_version` bump.
+    pub(crate) string_check_incomplete: u64,
     /// #533: classify trusted a wedge model that touches a nominal while some `ABox`
     /// fact did not apply in it (not given to the classify wedge, or given for an
     /// individual the model does not instantiate), so the model may not be a model of
@@ -1068,6 +1075,7 @@ pub(crate) fn build_classify_json(
         trusted_sat_refutations: trusted_sat_risk(&stats),
         completeness_guaranteed: h.completeness_guaranteed(),
         wedge_hierarchy_blind: stats.wedge_hierarchy_blind,
+        string_check_incomplete: stats.string_check_incomplete,
         wedge_abox_blind: stats.wedge_abox_blind,
         wedge_abox_demoted: stats.wedge_abox_demoted,
         tbox_individuals_unseeded: stats.tbox_individuals_unseeded,
@@ -1117,6 +1125,7 @@ pub(crate) fn parse_timed_out_classify_json() -> ClassifyJson {
         trusted_sat_refutations: 0,
         completeness_guaranteed: false,
         wedge_hierarchy_blind: false,
+        string_check_incomplete: 0,
         wedge_abox_blind: false,
         wedge_abox_demoted: 0,
         tbox_individuals_unseeded: false,

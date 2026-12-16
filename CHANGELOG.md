@@ -7,6 +7,15 @@ All notable changes to rustdl are documented here. Format is based on
 ## [Unreleased]
 
 ### Breaking
+- **`owl_dl_datatypes::CardRange::Str` holds a `StrRange`, not a `FiniteSet<String>`**, and
+  `CardRange::as_str` returns `Option<StrRange>` (#722 stage PR3b). `StrRange::Top` and
+  `StrRange::Set` are the old `FiniteSet` arms.
+- **`owl_dl_reasoner::ClassificationStats` and `QueryStats` gained the public field
+  `string_check_incomplete`**; a struct literal without `..Default::default()` no longer
+  compiles. So did `InstanceFlags` (`#[non_exhaustive]`, so no literal outside the crate).
+- **Python: the native tuples of `is_consistent`, `is_class_satisfiable`, `is_subclass_of`,
+  `is_instance_of`, `instances_of` and `realize` end with `string_check_incomplete`.** The
+  public wrappers are unchanged; they warn on it.
 - **`classify_object_property_hierarchy` and `classify_data_property_hierarchy` decide the ontology's consistency, as `property-hierarchy` does (#736).** They took the light lazy route, which already errs on an `ABox` union, a `∀` or an object count, but misses what only #344's check or the main tableau finds, and dropped its give-up signal: on a data count (#344's case) or a TBox-only clash (#732's W8) they returned the hierarchy of an inconsistent ontology with no sign of it. They now run `classify_property_hierarchies`' checks: the cheap query guard, then one bounded decision (`RUSTDL_PROPERTY_HIERARCHY_CONSISTENCY`, default ON; `RUSTDL_PROPERTY_HIERARCHY_CONSISTENCY_MS`, default 2000 ms). An inconsistency is `Err(ReasonError::Inconsistent)`.
   - **Migration.** Calls compile unchanged, but they can now return `Err(Inconsistent)` on ontologies where they used to return a hierarchy, and each call can take up to the 2 s budget longer. For both hierarchies, call `classify_property_hierarchies` once instead of the two functions: it pays the decision once. Check the new `PropertyClassification` accessors before trusting a hierarchy: `consistency_undetermined()` (the decision gave up), `relies_on_trusted_consistency()` (consistent on an unproven model, as `consistent` reports it) and `unencoded_chain_block_sats()` (#712's count during the decision). `RUSTDL_PROPERTY_HIERARCHY_CONSISTENCY=0` restores 0.6's route for these two functions (the guard, then the light lazy check, with no per-query scope; its give-up now sets `consistency_undetermined()`), and the guard alone for `classify_property_hierarchies`.
   - **`PropertyHierarchies` is now `#[non_exhaustive]` and has a new public field, `unencoded_chain_block_sats`.** A struct literal or an exhaustive destructuring pattern no longer compiles; read the fields instead. Its `object` and `data` carry the same signals.
@@ -217,6 +226,35 @@ All notable changes to rustdl are documented here. Format is based on
     per-node string reasoning; the conversion-time operations are wrappers over it and
     answer as before.
   - `RUSTDL_STRING_LANG_KEYS=0` restores the #723 behaviour for these types too.
+
+- **String-language keys are counted by the tableau's datatype check (#722, stage PR3b).**
+  A pattern, a length facet over more than 64 strings or a derived type is now a range
+  of the string bucket (`owl_dl_datatypes::StrRange`), so `≥n`, `≤n`, `∀` and functional
+  properties count values in it, and its key enters the range map behind #344's and
+  #730's checks of a trusted consistency-wedge `Sat`.
+  - Fixed: `x : ≤1 p.string[maxLength 1]` with `p(x, "a")`, `p(x, "b")` (Fable's #731
+    review), and `⊤ ⊑ ≤1 p.xsd:token` or `x : ≤1 p.xsd:token` with two token values
+    (#733 review), read consistent on every surface, trusting the wedge. They are
+    inconsistent on `consistent`, both `classify` drivers, `realize`, `diagnose` and
+    `disjoint`. The #733 sentinel `a_global_token_limit_counts_plain_values` passes.
+  - A new per-node check: the string keys one value carries, positive and negated (`∀p.¬K`),
+    must meet (`⋂ pos ∖ ⋃ neg ≠ ∅`), for finite sets too. Three keys that meet pairwise but
+    not together (`Functional(p)`, `∃p.{a,b} ⊓ ∃p.{b,c} ⊓ ∃p.{a,c}`) are now unsat on the
+    main tableau. Classes demanding values on a role whose values can carry such a
+    conjunction are probed on the main tableau, since the wedge sees only pairwise
+    disjointness. The EL saturator is unchanged: on its fast path these stay misses,
+    signalled by #589's `data_case_split_risk`.
+  - Relations between keys run on a fresh budget per product (`RUSTDL_STRING_CHECK_WORK`,
+    default 2,000,000 work units). A cut product is unknown, never a clash (not empty, no
+    capacity, a subset of nothing, never disjoint), and is counted in the new
+    `string_check_incomplete`, which voids `completeness_guaranteed` but not `incomplete`.
+    It is reported by `ClassificationStats`, `QueryStats`,
+    `Realization::string_check_incomplete()`, `InstanceFlags`, `CeVerdict`, `CeInstances`,
+    `PropertyClassification`, `PropertyHierarchies`, the `classify`, `consistent`, `realize`,
+    `property-hierarchy` and `-expr` JSON, and Python `Classification.string_check_incomplete`.
+    The CLI and the Python query wrappers warn on it.
+  - `RUSTDL_STRING_LANG_COUNT=0` leaves language keys out of the range map and turns the
+    per-node check off, as before this stage.
 
 - **Axioms using a facet-restricted `xsd:string` are kept, weakened, instead of dropped
   (#722).**

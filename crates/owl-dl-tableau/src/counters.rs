@@ -74,6 +74,11 @@ pub(crate) struct RuleCounters {
     /// ones the limit made unsatisfiable (counted under `=report` too).
     pub(crate) cd_top_limit_checks: Cell<u64>,
     pub(crate) cd_top_limit_unsat: Cell<u64>,
+    /// #722 stage 3b: per-node string conjunction checks run, and the clashes they
+    /// found; string-bucket `card_sat` clashes with a language key in the bucket.
+    pub(crate) str_node_checks: Cell<u64>,
+    pub(crate) str_node_clash: Cell<u64>,
+    pub(crate) str_lang_card_unsat: Cell<u64>,
     /// #490 lever B2: `nominal_max_overfull` calls; `≤` labels skipped because
     /// `v` is not a candidate; over-full answers found before the full count.
     pub(crate) nmo_calls: Cell<u64>,
@@ -195,6 +200,9 @@ impl RuleCounters {
             ("cd_clash_full", self.cd_clash_full.get()),
             ("cd_top_limit_checks", self.cd_top_limit_checks.get()),
             ("cd_top_limit_unsat", self.cd_top_limit_unsat.get()),
+            ("str_node_checks", self.str_node_checks.get()),
+            ("str_node_clash", self.str_node_clash.get()),
+            ("str_lang_card_unsat", self.str_lang_card_unsat.get()),
             ("nmo_calls", self.nmo_calls.get()),
             ("nmo_label_skipped_v", self.nmo_label_skipped_v.get()),
             ("nmo_early_exit", self.nmo_early_exit.get()),

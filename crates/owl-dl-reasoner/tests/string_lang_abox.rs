@@ -253,16 +253,13 @@ fn a_derived_literal_is_counted_and_compared_as_its_string() {
     }
 }
 
-/// SENTINEL, a signalled sound miss that predates #722 stage 2b (#733 review): a limit
-/// on every individual (`⊤ ⊑ ≤1 p.xsd:token`), or on an anonymous class asserted of `x`,
-/// with two plain token values, is reported consistent. The consistency wedge's model does
-/// not count the asserted literals against the string-language key, and its `Sat` is
-/// trusted: `relies_on_trusted_consistency: true` in `classify --json` and `realize --json`.
-/// With `RUSTDL_WEDGE_CONSISTENCY=0`, the main tableau answers inconsistent, correctly. The
-/// `xsd:integer` forms are counted (the anonymous one since #731), and so is the named
-/// form `C ⊑ ≤1 p.xsd:token` (DP-2b). Correct answer (by hand): inconsistent.
+/// A limit on every individual (`⊤ ⊑ ≤1 p.xsd:token`), or on an anonymous class asserted
+/// of `x`, with two plain token values: inconsistent (by hand). Until #722 stage 3b this
+/// was a signalled sound miss (#733 review): the language key was not in the tableau's
+/// range map, so the #344/#730 checks never verified the consistency wedge's trusted
+/// `Sat`. Stage 3b counts the key; `string_counting.rs` pins the other surfaces and the
+/// `RUSTDL_STRING_LANG_COUNT=0` revert.
 #[test]
-#[ignore = "signalled sound miss, pre-existing: the trusted consistency wedge does not count values in a string key"]
 fn a_global_token_limit_counts_plain_values() {
     for limit in [
         "SubClassOf(<http://www.w3.org/2002/07/owl#Thing> DataMaxCardinality(1 :p xsd:token))",

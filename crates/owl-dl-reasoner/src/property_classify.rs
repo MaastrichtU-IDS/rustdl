@@ -56,6 +56,16 @@ impl PropertyClassification {
     pub fn unencoded_chain_block_sats(&self) -> u64 {
         self.consistency.chain_block_sats
     }
+    /// #722 stage 3b: the distinct check-time string-language products the
+    /// `RUSTDL_STRING_CHECK_WORK` budget cut during this call's consistency decision. A
+    /// cut loses a clash and never invents one, so the KB may be inconsistent (every
+    /// property pair entailed) while this hierarchy reads as of a consistent KB. Always 0
+    /// on the light route (`RUSTDL_PROPERTY_HIERARCHY_CONSISTENCY=0`), which runs no
+    /// string check.
+    #[must_use]
+    pub fn string_check_incomplete(&self) -> u64 {
+        self.consistency.string_check_incomplete
+    }
 }
 
 /// The signals of one consistency decision (#736).
@@ -64,6 +74,8 @@ struct ConsistencySignals {
     undetermined: bool,
     trusted: bool,
     chain_block_sats: u64,
+    /// #722 stage 3b: see [`PropertyClassification::string_check_incomplete`].
+    string_check_incomplete: u64,
 }
 
 impl ConsistencySignals {
@@ -224,8 +236,10 @@ fn decide<A: ForIRI>(onto: &SetOntology<A>) -> Result<Decided, ReasonError> {
     let guard_ran = closure.is_some();
     let closure = closure.unwrap_or_else(|| owl_dl_saturation::saturate(&internal));
     // #732: the guard misses an inconsistency only the wedge or the main tableau finds.
-    let (verdict, chain_block_sats) =
-        property_hierarchy_consistency(&internal, &closure, guard_ran);
+    let ((verdict, chain_block_sats), string_check_incomplete) =
+        crate::with_string_check_scope(|| {
+            property_hierarchy_consistency(&internal, &closure, guard_ran)
+        });
     let (undetermined, trusted) = match verdict {
         Verdict::Inconsistent => return Err(ReasonError::Inconsistent),
         Verdict::Consistent => (false, false),
@@ -239,6 +253,7 @@ fn decide<A: ForIRI>(onto: &SetOntology<A>) -> Result<Decided, ReasonError> {
             undetermined,
             trusted,
             chain_block_sats,
+            string_check_incomplete,
         },
     })
 }
@@ -269,6 +284,8 @@ pub struct PropertyHierarchies {
     pub relies_on_trusted_consistency: bool,
     /// #736: as [`PropertyClassification::unencoded_chain_block_sats`].
     pub unencoded_chain_block_sats: u64,
+    /// #722 stage 3b: as [`PropertyClassification::string_check_incomplete`].
+    pub string_check_incomplete: u64,
 }
 
 /// # Errors
@@ -299,6 +316,7 @@ pub fn classify_property_hierarchies<A: ForIRI>(
         consistency_undetermined: signals.undetermined,
         relies_on_trusted_consistency: signals.trusted,
         unencoded_chain_block_sats: signals.chain_block_sats,
+        string_check_incomplete: signals.string_check_incomplete,
     })
 }
 

@@ -318,6 +318,9 @@ pub struct TableauContext<'pool, 'tbox, 'hier> {
     /// role, guarded ones (`G ⊑ ∀p.D`) by guard. Built by [`Self::set_dkey_ranges`]
     /// so `concrete_domain_clash` never scans the full rule list.
     dkey_unguarded_rules: HashMap<RoleId, Vec<ConceptId>>,
+    /// #722 stage 3b: the range map holds a non-`Top` string key (`Set` or `Lang`), so
+    /// [`Self::string_value_clash`] can clash. False ⇒ that check returns at once.
+    str_value_keys: bool,
     dkey_guarded_rules: HashMap<ClassId, Vec<(RoleId, ConceptId)>>,
     /// #645: the named roles with a told data `∀` (a role rule: a data range or an
     /// absorbed `G ⊑ ∀p.D`). An unqualified `≥n r` / `∃r.⊤` meets a data filter at a
@@ -517,6 +520,7 @@ impl<'pool> TableauContext<'pool, 'static, 'static> {
             decision_labels: Vec::new(),
             dkey_ranges: HashMap::new(),
             dkey_unguarded_rules: HashMap::new(),
+            str_value_keys: false,
             dkey_guarded_rules: HashMap::new(),
             dkey_roles: HashSet::new(),
             anywhere_blocking: anywhere_blocking_enabled(),
@@ -590,6 +594,7 @@ impl<'pool, 'tbox> TableauContext<'pool, 'tbox, 'static> {
             decision_labels: Vec::new(),
             dkey_ranges: HashMap::new(),
             dkey_unguarded_rules: HashMap::new(),
+            str_value_keys: false,
             dkey_guarded_rules: HashMap::new(),
             dkey_roles: HashSet::new(),
             anywhere_blocking: anywhere_blocking_enabled(),
@@ -668,6 +673,7 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
             decision_labels: Vec::new(),
             dkey_ranges: HashMap::new(),
             dkey_unguarded_rules: HashMap::new(),
+            str_value_keys: false,
             dkey_guarded_rules: HashMap::new(),
             dkey_roles: HashSet::new(),
             anywhere_blocking: anywhere_blocking_enabled(),
@@ -702,6 +708,13 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
         ranges: HashMap<ClassId, owl_dl_datatypes::CardRange>,
     ) -> &mut Self {
         self.dkey_ranges = ranges;
+        // `RUSTDL_STRING_LANG_COUNT=0` also turns the per-node check off, so it reverts
+        // to stage 2 (no conjunction check, `Set`-only keys included).
+        self.str_value_keys = owl_dl_datatypes::string_lang_count_enabled()
+            && self
+                .dkey_ranges
+                .values()
+                .any(|r| matches!(r, owl_dl_datatypes::CardRange::Str(s) if s.is_proper()));
         // #563: the NN guard skips a `≤` with a datatype-key body.
         self.invalidate_nn_memo();
         self.dkey_unguarded_rules.clear();
@@ -3854,6 +3867,79 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
         // subset is `Unsat` on the full set ⇒ sound (under-collection only
         // misses clashes, never false-clashes).
         self.concrete_domain_clash(node)
+            .or_else(|| self.string_value_clash(node))
+    }
+
+    /// #722 stage 3b (B2): whether one string value can carry all of `node`'s string
+    /// keys. The node's positive string-key labels `K` and negated ones `¬K` (from a
+    /// `DataComplementOf` or a `∀p.¬K`) all hold of the one value, so `⋂ pos ∖ ⋃ neg = ∅`
+    /// is a clash. Refute-only: a cut answers `None` and is counted in the check
+    /// context (`string_check_incomplete`). `Top` keys cannot empty a conjunction and
+    /// are skipped. Deps: the union of the contributing labels' deps.
+    fn string_value_clash(&self, node: NodeId) -> Option<crate::graph::DepSet> {
+        use owl_dl_datatypes::{CardRange, StrRange};
+        if !self.str_value_keys {
+            return None;
+        }
+        let n = self.graph.node(node);
+        let labels = n.labels();
+        let mut pos: Vec<(&StrRange, usize)> = Vec::new();
+        let mut neg: Vec<(&StrRange, usize)> = Vec::new();
+        for (i, &c) in labels.iter().enumerate() {
+            let (key, positive) = match self.pool.get(c) {
+                ConceptExpr::Atomic(_) => (c, true),
+                ConceptExpr::Not(inner) => (*inner, false),
+                _ => continue,
+            };
+            if let Some(CardRange::Str(r)) = self.dkey_range_of(key)
+                && r.is_proper()
+            {
+                if positive {
+                    pos.push((r, i));
+                } else {
+                    neg.push((r, i));
+                }
+            }
+        }
+        if pos.is_empty() || (pos.len() < 2 && neg.is_empty()) {
+            return None;
+        }
+        crate::bump_counter!(self, str_node_checks);
+        let empty = if let Some(ctx) = pos.iter().chain(&neg).find_map(|(r, _)| r.ctx()) {
+            let p: Vec<owl_dl_core::StrSet> =
+                pos.iter().filter_map(|(r, _)| r.as_strset()).collect();
+            let q: Vec<owl_dl_core::StrSet> =
+                neg.iter().filter_map(|(r, _)| r.as_strset()).collect();
+            let pr: Vec<&owl_dl_core::StrSet> = p.iter().collect();
+            let qr: Vec<&owl_dl_core::StrSet> = q.iter().collect();
+            ctx.is_empty(&pr, &qr) == Some(true)
+        } else {
+            // Finite sets only (every member in XML `Char`, or the map leaves the key
+            // out): a plain set fold.
+            let mut it = pos.iter().filter_map(|(r, _)| match r {
+                StrRange::Set(s) => Some(s),
+                _ => None,
+            });
+            let mut acc = it.next().cloned().unwrap_or_default();
+            for s in it {
+                acc.retain(|w| s.contains(w));
+            }
+            for (r, _) in &neg {
+                if let StrRange::Set(s) = r {
+                    acc.retain(|w| !s.contains(w));
+                }
+            }
+            acc.is_empty()
+        };
+        if !empty {
+            return None;
+        }
+        crate::bump_counter!(self, str_node_clash);
+        let mut deps = crate::graph::DepSet::new();
+        for (_, i) in pos.iter().chain(&neg) {
+            deps = crate::deps::union(&deps, &n.label_deps[*i]);
+        }
+        Some(deps)
     }
 
     /// Refute-only concrete-domain clash for `node`'s data constraints.
@@ -4238,7 +4324,7 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
         let mut double_by_role: HashMap<RoleId, SetAcc<DenseInterval<OrdF64>>> = HashMap::new();
         let mut double_set_by_role: HashMap<RoleId, SetAcc<FiniteSet<OrdF64>>> = HashMap::new();
         let mut int_by_role: HashMap<RoleId, SetAcc<IntInterval>> = HashMap::new();
-        let mut str_by_role: HashMap<RoleId, SetAcc<FiniteSet<String>>> = HashMap::new();
+        let mut str_by_role: HashMap<RoleId, SetAcc<owl_dl_datatypes::StrRange>> = HashMap::new();
         let mut float_by_role: HashMap<RoleId, SetAcc<DenseInterval<OrdF64>>> = HashMap::new();
         let mut decimal_by_role: HashMap<RoleId, SetAcc<DenseInterval<Decimal>>> = HashMap::new();
         let mut date_by_role: HashMap<RoleId, SetAcc<DenseInterval<DateKey>>> = HashMap::new();
@@ -4909,7 +4995,17 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
             }
         }
         // Check string bucket.
+        let str_lang = str_by_role.values().any(|a| {
+            a.mins
+                .iter()
+                .chain(&a.maxs)
+                .any(|c| c.range.ctx().is_some())
+                || a.universal.as_ref().is_some_and(|u| u.ctx().is_some())
+        });
         if let Some(deps) = first_unsat(str_by_role, &top) {
+            if str_lang {
+                crate::bump_counter!(self, str_lang_card_unsat);
+            }
             return Some(deps);
         }
         // Check float bucket (dense).
@@ -7752,7 +7848,7 @@ mod tests {
             (ClassId::new(2), one(2)),
             (
                 ClassId::new(4),
-                owl_dl_datatypes::CardRange::Str(owl_dl_datatypes::FiniteSet::Set(
+                owl_dl_datatypes::CardRange::Str(owl_dl_datatypes::StrRange::Set(
                     std::collections::BTreeSet::from(["a".to_string()]),
                 )),
             ),

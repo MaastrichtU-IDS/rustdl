@@ -908,6 +908,7 @@ fn run_classify(args: &ClassifyArgs, after_parse: impl FnOnce() -> bool) -> Resu
         warn_if_clauses_refused(h.stats().wedge_clauses_refused, "RUSTDL_HYPERTABLEAU=0");
         warn_if_clauses_deferred(h.stats().wedge_clauses_deferred);
         warn_if_complex_disjoint_unverified(h.stats().complex_disjoint_unverified, "classify");
+        warn_if_string_check_incomplete(h.stats().string_check_incomplete, "classify");
         note_trusted_wedge_consistency("classify", h.stats().relies_on_trusted_consistency);
         note_saturation_only("classify", *saturation_only && !h.completeness_guaranteed());
         note_universal_role(classify_universal_role(&h));
@@ -927,6 +928,7 @@ fn run_classify(args: &ClassifyArgs, after_parse: impl FnOnce() -> bool) -> Resu
     warn_if_clauses_refused(h.stats().wedge_clauses_refused, "RUSTDL_HYPERTABLEAU=0");
     warn_if_clauses_deferred(h.stats().wedge_clauses_deferred);
     warn_if_complex_disjoint_unverified(h.stats().complex_disjoint_unverified, "classify");
+    warn_if_string_check_incomplete(h.stats().string_check_incomplete, "classify");
     warn_if_dropped(&dropped);
     note_universal_role(classify_universal_role(&h));
     note_data_case_split(classify_data_case_split(&h));
@@ -1149,6 +1151,18 @@ fn warn_if_complex_disjoint_unverified(unverified: usize, surface: &str) {
     }
 }
 
+/// #722 stage 3b: the string-language check budget cut some products (a datatype clash
+/// may be missing; never a false one).
+fn warn_if_string_check_incomplete(cut: u64, surface: &str) {
+    if cut > 0 {
+        eprintln!(
+            "\n⚠  NOT GUARANTEED COMPLETE: {surface} cut {cut} string-language check(s) at \
+             the RUSTDL_STRING_CHECK_WORK budget (#722), so a datatype clash may be missing \
+             (never a false one). A larger RUSTDL_STRING_CHECK_WORK may decide it."
+        );
+    }
+}
+
 fn warn_if_clauses_deferred(deferred: usize) {
     if deferred > 0 {
         eprintln!(
@@ -1322,6 +1336,7 @@ fn note_trusted_consistency(stats: &owl_dl_reasoner::QueryStats) {
     note_trusted_consistency_flag(stats.relies_on_trusted_consistency);
     // #613: that consistency is the weaker tier's wedge `Sat` (the full tier was cut).
     warn_if_complex_disjoint_unverified(stats.complex_disjoint_unverified, "the query");
+    warn_if_string_check_incomplete(stats.string_check_incomplete, "the query");
 }
 
 fn note_trusted_consistency_flag(relies: bool) {
@@ -2599,6 +2614,7 @@ fn run() -> Result<()> {
                             0,
                             0,
                             0,
+                            0,
                             true,
                             dropped,
                             owl_dl_core::set_operands::count(&onto).into(),
@@ -2628,6 +2644,7 @@ fn run() -> Result<()> {
                         stats.wedge_clauses_refused,
                         stats.wedge_clauses_deferred,
                         stats.complex_disjoint_unverified,
+                        stats.string_check_incomplete,
                         false,
                         dropped,
                         owl_dl_core::set_operands::count(&onto).into(),
@@ -2640,6 +2657,7 @@ fn run() -> Result<()> {
                 note_nonsimple_out_of_profile(stats.nonsimple_out_of_profile);
                 note_trusted_wedge_sat(stats.relies_on_trusted_consistency);
                 warn_if_complex_disjoint_unverified(stats.complex_disjoint_unverified, "the query");
+                warn_if_string_check_incomplete(stats.string_check_incomplete, "the query");
                 // A proved inconsistency is not an answer the universal role can hide.
                 note_universal_role(uro && verdict);
                 note_data_case_split(dcs && verdict);
@@ -2682,6 +2700,7 @@ fn run() -> Result<()> {
             );
             note_trusted_wedge_sat(stats.relies_on_trusted_consistency);
             warn_if_complex_disjoint_unverified(stats.complex_disjoint_unverified, "the query");
+            warn_if_string_check_incomplete(stats.string_check_incomplete, "the query");
             if verdict {
                 warn_if_clauses_refused(
                     stats.wedge_clauses_refused,
@@ -2899,6 +2918,7 @@ fn run() -> Result<()> {
                 );
                 warn_prophier_consistency_undetermined(undetermined);
                 note_trusted_wedge_consistency("property-hierarchy", trusted);
+                warn_if_string_check_incomplete(h.string_check_incomplete, "property-hierarchy");
                 return Ok(());
             }
             println!("# object property hierarchy");
@@ -2912,6 +2932,7 @@ fn run() -> Result<()> {
             warn_structural_gaps("property hierarchy", &gaps);
             warn_prophier_consistency_undetermined(undetermined);
             note_trusted_wedge_consistency("property-hierarchy", trusted);
+            warn_if_string_check_incomplete(h.string_check_incomplete, "property-hierarchy");
         }
         Command::Sat { file, class_iri } => {
             let onto = parse_ofn(&file)?;
@@ -3078,6 +3099,7 @@ fn run() -> Result<()> {
                     usize::from(flags.complex_disjoint_unverified),
                     "instance",
                 );
+                warn_if_string_check_incomplete(flags.string_check_incomplete, "the query");
                 instance_no_verdict = flags.no_verdict;
                 verdict
             };
@@ -3128,6 +3150,7 @@ fn run() -> Result<()> {
                 usize::from(flags.complex_disjoint_unverified),
                 "instances",
             );
+            warn_if_string_check_incomplete(flags.string_check_incomplete, "the query");
             exit_if_no_verdict(flags.no_verdict);
         }
         Command::SatExpr { file, ce, json } => {
@@ -3151,6 +3174,7 @@ fn run() -> Result<()> {
                     serde_json::to_string_pretty(&json_out::build_sat_expr_json(&v))?
                 );
                 note_trusted_consistency_flag(v.relies_on_trusted_consistency());
+                warn_if_string_check_incomplete(v.string_check_incomplete(), "sat-expr");
                 exit_if_no_verdict(v.no_verdict());
                 if v.incomplete() {
                     std::process::exit(3);
@@ -3179,6 +3203,7 @@ fn run() -> Result<()> {
             note_trusted_consistency_flag(v.relies_on_trusted_consistency());
             warn_consistency_undetermined("sat-expr", v.consistency_undetermined());
             warn_if_complex_disjoint_unverified(v.complex_disjoint_unverified(), "sat-expr");
+            warn_if_string_check_incomplete(v.string_check_incomplete(), "sat-expr");
             // #493: the lazy check's own probe stalled; the answer stands.
             exit_if_no_verdict(v.no_verdict());
         }
@@ -3209,6 +3234,7 @@ fn run() -> Result<()> {
                     serde_json::to_string_pretty(&json_out::build_subclass_expr_json(&v))?
                 );
                 note_trusted_consistency_flag(v.relies_on_trusted_consistency());
+                warn_if_string_check_incomplete(v.string_check_incomplete(), "subclass-expr");
                 exit_if_no_verdict(v.no_verdict());
                 if v.incomplete() {
                     std::process::exit(3);
@@ -3228,6 +3254,7 @@ fn run() -> Result<()> {
             note_trusted_consistency_flag(v.relies_on_trusted_consistency());
             warn_consistency_undetermined("subclass-expr", v.consistency_undetermined());
             warn_if_complex_disjoint_unverified(v.complex_disjoint_unverified(), "subclass-expr");
+            warn_if_string_check_incomplete(v.string_check_incomplete(), "subclass-expr");
             // #493: as in `sat-expr`.
             exit_if_no_verdict(v.no_verdict());
         }
@@ -3249,6 +3276,7 @@ fn run() -> Result<()> {
                     "{}",
                     serde_json::to_string_pretty(&json_out::build_instances_expr_json(&r))?
                 );
+                warn_if_string_check_incomplete(r.string_check_incomplete(), "instances-expr");
                 // #574: the cut warning on stderr too, as `justify --json` prints its own;
                 // stdout stays one JSON object. Same guard as the text branch (#493).
                 if r.incomplete() && !r.no_verdict() {
@@ -3266,6 +3294,7 @@ fn run() -> Result<()> {
             for iri in r.individuals() {
                 println!("{iri}");
             }
+            warn_if_string_check_incomplete(r.string_check_incomplete(), "instances-expr");
             // A list answer, as `instances`: sound members, a warning, exit 0. #493: a
             // likely-bug cut gets #449's note and exit 3 instead of the budget advice.
             if r.incomplete() && !r.no_verdict() {
@@ -3319,6 +3348,7 @@ fn run() -> Result<()> {
                 );
                 note_trusted_wedge_consistency("realize", r.relies_on_trusted_consistency());
                 warn_if_complex_disjoint_unverified(r.complex_disjoint_unverified(), "realize");
+                warn_if_string_check_incomplete(r.string_check_incomplete(), "realize");
                 note_universal_role(uro);
                 note_data_case_split(dcs);
                 // #574: the cut warning on stderr too (same guard as the text branch).
@@ -3333,6 +3363,7 @@ fn run() -> Result<()> {
             print_realization(&r);
             note_trusted_wedge_consistency("realize", r.relies_on_trusted_consistency());
             warn_if_complex_disjoint_unverified(r.complex_disjoint_unverified(), "realize");
+            warn_if_string_check_incomplete(r.string_check_incomplete(), "realize");
             note_universal_role(uro);
             note_data_case_split(dcs);
             note_saturation_only("realize", saturation_only);

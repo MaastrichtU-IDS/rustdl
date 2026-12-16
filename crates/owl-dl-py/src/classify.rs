@@ -219,6 +219,15 @@ impl PyClassification {
         self.inner.stats().wedge_hierarchy_blind
     }
 
+    /// Distinct check-time string-language products the check budget
+    /// (`RUSTDL_STRING_CHECK_WORK`) cut (#722 stage 3b): each is a datatype clash
+    /// that may be missing. Non-zero makes `completeness_guaranteed` false; it is not
+    /// a cut pair, so `complete` is unaffected.
+    #[getter]
+    fn string_check_incomplete(&self) -> u64 {
+        self.inner.stats().string_check_incomplete
+    }
+
     /// True iff classify trusted a wedge model that touches a nominal while some
     /// `ABox` fact did not apply in it: not given to the classify wedge, or given for
     /// an individual the model does not instantiate (#533). Then a subsumption

@@ -151,6 +151,22 @@ def agree(k, h):
     }
 
 
+# Profiles scored against HermiT alone (#722 PR4). Konclude has no `xsd:pattern` support:
+# measured 2026-12-16, it reports nothing a pattern or length facet entails (A ⊑ ∃p.a+ ⊓
+# ∀p.b+ not unsat, ∃p.a+ ⊑ ∃p.[ab]+ not derived), and nothing guarantees it does not read
+# a pattern as plain xsd:string (which would give false entailments). An agreement oracle
+# would therefore drop or mis-score every case. The profile keeps to an ASCII subset where
+# HermiT's brics reading of a pattern is the XSD 1.1 language (gen.py, `STR_ATOMS`).
+HERMIT_ONLY_PROFILES = ("data_string",)
+_PROFILE = re.compile(r"^# gen \S+ seed \S+ case \S+ profile (\S+)", re.M)
+
+
+def hermit_only(text):
+    """Whether a case's header names a single-oracle (HermiT-only) profile."""
+    m = _PROFILE.search(text)
+    return bool(m) and m.group(1) in HERMIT_ONLY_PROFILES
+
+
 def sha(text):
     return hashlib.sha256(text.encode()).hexdigest()
 
@@ -171,14 +187,19 @@ def oracle(path, cache_dir):
         rec = {"oracle_version": ORACLE_VERSION, "sha256": key, "verdict": "invalid",
                "kinds": ["no declared classes"], "answer": None, "konclude": {}, "hermit": {}}
         return rec
+    single = hermit_only(text)
     with tempfile.TemporaryDirectory(prefix="gen-oracle-") as work:
         src = Path(work) / "case.ofn"
         src.write_text(text)
-        k = konclude(src, classes, work)
         h = hermit(src, classes, work)
+        # Single-oracle profiles: HermiT's record stands in for Konclude's, so agreement,
+        # projection and types read one peer (see `hermit_only`).
+        k = dict(h, mirrored_from="hermit") if single else konclude(src, classes, work)
     verdict, kinds, ans = agree(k, h)
     rec = {"oracle_version": ORACLE_VERSION, "sha256": key, "verdict": verdict,
            "kinds": kinds, "answer": ans, "konclude": k, "hermit": h}
+    if single:
+        rec["oracle_policy"] = "hermit-only"
     cache.parent.mkdir(parents=True, exist_ok=True)
     tmp = cache.with_suffix(".part")
     tmp.write_text(json.dumps(rec))

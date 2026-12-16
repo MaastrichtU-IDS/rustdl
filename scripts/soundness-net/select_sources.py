@@ -16,7 +16,8 @@ can be reproduced on another host:
                "cache": "...", "surfaces": [...], "queries": [10, 40], "peer_input": "ofn"}],
      "profile": [{"id": "p-...", "file": "...", "expect": {...}, "why": "...", "origin": "..."}]}
 
-Tier G, per sweep: every record whose peers agree (`oracle.verdict == "agree"`) with no spec
+Tier G (tier H for a sweep with `"tier": "H"`: a single-oracle profile, scripts/gen/oracle.py
+`hermit-only`), per sweep: every record whose peers agree (`oracle.verdict == "agree"`) with no spec
 override, label conflict or spec finding. From those it takes every former `finding`, then
 round-robins over (motif shape, polarity) groups with a seeded RNG up to `n`.
 """
@@ -54,7 +55,8 @@ def select_sweep(sw, seed):
                 chosen.append(groups[k].pop())
     out = []
     for r in sorted(chosen, key=lambda r: r["case"]):
-        out.append({"tier": "G", "id": f"g{sw['name']}-{r['case']}",
+        tier = sw.get("tier", "G")
+        out.append({"tier": tier, "id": f"{tier.lower()}{sw['name']}-{r['case']}",
                     "file": str(root / "cases" / f"{r['case']}.ofn"),
                     "cache": str(root / "ocache"), "aug": str(root / "out" / "augmented"),
                     "origin": f"{sw['name']} {sw['tag']} {r['case']} bucket={r['bucket']} "

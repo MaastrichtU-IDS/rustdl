@@ -33,6 +33,7 @@ Konclude and HermiT ran once, when the fixtures were exported (`scripts/soundnes
 | G | 450 | `scripts/gen` rounds 363c/d/n/u/z, 90 each (`select_sources.py`: every finding, then a round-robin over motif shape × polarity) | Konclude ∩ HermiT, both agreeing |
 | C | 53 | the #708 canaries (37 that agree), the #705 canaries (`valid1`–`5`), and the 11 law fixtures | Konclude ∩ HermiT, both agreeing |
 | A | 52 | the 48 gen cases where the peers disagree (363n; the adjudication is in `scripts/gen/README.md`), and the 4 #708 canaries below | HermiT, adopted after a hand proof |
+| H | 36 | `scripts/gen` round 722s (profile `data_string`, #722 PR4), selected as for G | **HermiT alone** (`oracle_policy: hermit-only` on each row): Konclude has no `xsd:pattern` support. See *Tier H* below |
 | R | 5 | pizza, ro, sio, family, wine (`real.tsv`) | per item: Konclude ∩ HermiT. An item they disagree on is `excluded`, so it is not scored |
 | P | 8 | #692's fixture and the 7 #705 canaries that are outside OWL 2 DL | none: rustdl must finish, and report the input as out of profile (each row's `expect`) |
 
@@ -58,6 +59,23 @@ Konclude and HermiT ran once, when the fixtures were exported (`scripts/soundnes
 - **sio.** The pin is the v1.61 release, whose bytes differ from the pre-2026-12 "latest"
   download. `konclude-input/sio-classified.owx` must be regenerated from the pinned bytes.
 - **family.** The Manchester server returns 503s, so a Wayback snapshot is the primary URL.
+
+## Tier H: string facets, one oracle
+
+Tier H holds generated string-facet cases (patterns, length facets, string enumerations and
+their Booleans, under ∃, ∀, Range, counts, Functional and the ABox). **Their oracle is HermiT
+alone**, and each row says so (`oracle_policy: hermit-only`, and in `provenance`):
+
+- Konclude has no `xsd:pattern` support. Measured 2026-12-16, it reports nothing a pattern or
+  length facet entails, so Konclude ∩ HermiT would score none of these cases, and a peer
+  that reads a pattern as plain `xsd:string` can derive false entailments.
+- A single oracle can be wrong. The generator keeps to the subset where HermiT's reading
+  (brics) is the XSD 1.1 language: literals and positive classes over `{a, b, c}`,
+  `* + ? {m} {m,n}`, `|`, groups, and ASCII values. It never draws `.`, escapes, negated
+  classes, the derived types or brics' operator characters (`scripts/gen/README.md`,
+  *String-facet fuzz*). An FP or a certified miss on a tier-H row is adjudicated by hand
+  against XSD 1.1 before it is trusted.
+- The rows were added with `export.py --append`, which leaves every other row byte-identical.
 
 ## Hand proofs (the four #708 canaries in tier A)
 

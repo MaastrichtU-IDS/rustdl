@@ -1,0 +1,29 @@
+# gen 2d229542a3a2 seed 20261216 case 92 profile data_string
+# data-stratum: el
+# motif: s_abox/member/ent
+# data: all facet oneof pos_assert range
+Prefix(:=<http://gen.rustdl/o#>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Prefix(rdf:=<http://www.w3.org/1999/02/22-rdf-syntax-ns#>)
+Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
+Ontology(<http://gen.rustdl/o>
+Declaration(Class(:C0))
+Declaration(Class(:C1))
+Declaration(Class(:C2))
+Declaration(Class(:C3))
+Declaration(Class(:C4))
+Declaration(Class(:C5))
+Declaration(Class(:P))
+Declaration(Class(:Q))
+Declaration(DataProperty(:d0))
+Declaration(DataProperty(:m))
+Declaration(NamedIndividual(:x))
+DataPropertyAssertion(:m :x "ab"^^xsd:string)
+ClassAssertion(DataAllValuesFrom(:m DatatypeRestriction(xsd:string xsd:pattern "a+")) :x)
+ClassAssertion(:P :x)
+SubClassOf(DataSomeValuesFrom(:d0 DatatypeRestriction(xsd:string xsd:length "2"^^xsd:integer)) :C3)
+SubClassOf(ObjectIntersectionOf(:C2 DataSomeValuesFrom(:d0 DataOneOf("ab"^^xsd:string))) :C2)
+SubClassOf(:C1 DataHasValue(:d0 "c"^^xsd:string))
+DataPropertyRange(:d0 DatatypeRestriction(xsd:string xsd:pattern "b{1,2}(c+b){2}"))
+SubClassOf(:C2 :C4)
+)

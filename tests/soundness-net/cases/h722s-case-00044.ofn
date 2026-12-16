@@ -1,0 +1,27 @@
+# gen 2d229542a3a2 seed 20261216 case 44 profile data_string
+# data-stratum: full
+# motif: s_union_all/all/ent
+# data: all card facet oneof range union
+Prefix(:=<http://gen.rustdl/o#>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Prefix(rdf:=<http://www.w3.org/1999/02/22-rdf-syntax-ns#>)
+Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
+Ontology(<http://gen.rustdl/o>
+Declaration(Class(:C0))
+Declaration(Class(:C1))
+Declaration(Class(:C2))
+Declaration(Class(:C3))
+Declaration(Class(:P))
+Declaration(Class(:Q))
+Declaration(ObjectProperty(:r0))
+Declaration(DataProperty(:d0))
+Declaration(DataProperty(:d1))
+Declaration(DataProperty(:m))
+SubClassOf(:P ObjectIntersectionOf(DataAllValuesFrom(:m DataUnionOf(DatatypeRestriction(xsd:string xsd:pattern "a+") DatatypeRestriction(xsd:string xsd:pattern "b+"))) DataSomeValuesFrom(:m DatatypeRestriction(xsd:string xsd:pattern "c+"))))
+SubClassOf(DataAllValuesFrom(:d1 DataOneOf("cab"^^xsd:string)) :C0)
+EquivalentClasses(:C3 DataMaxCardinality(1 :d0 DatatypeRestriction(xsd:string xsd:pattern "[ab]*b{2}([ab][ab]{2}){0,3}")))
+EquivalentDataProperties(:d0 :d1)
+SubClassOf(:C1 DataAllValuesFrom(:d1 DatatypeRestriction(xsd:string xsd:maxLength "0"^^xsd:integer)))
+DataPropertyRange(:d0 DatatypeRestriction(xsd:string xsd:pattern "([ab]{0,3}[ab]?)+|[bc]{2}([bc]+a+|c{2}b+a{1,2}){0,3}"))
+DisjointClasses(:C2 :C3)
+)

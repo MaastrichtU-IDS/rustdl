@@ -23,6 +23,19 @@ All notable changes to rustdl are documented here. Format is based on
 
 ### Added
 
+- **`docs/string-datatypes.md`**: what rustdl decides exactly for string datatypes, what it
+  weakens or drops, and which signal reports each (#722 PR4). Known limitations for string
+  unions outside `∃`, `rdf:PlainLiteral` facets, and three pairwise-meeting string ranges on
+  the saturation fast path.
+- **String facets in the generated-ontology net and the soundness net (#722 PR4).** Profile
+  `data_string` (`scripts/gen`) draws patterns, length facets, string enumerations and their
+  Booleans under ∃, ∀, Range, counts, Functional and the ABox. Its oracle is HermiT alone
+  (Konclude has no `xsd:pattern` support), so the soundness net's new tier H records the
+  single-oracle policy per row (`oracle_policy: hermit-only`). `export.py --append` adds rows
+  without the original sweeps' caches.
+- **`owl-dl-strings`: a property test of the regex front end on arbitrary text** (no panic,
+  no stack overflow, bounded time, deterministic), including deep nesting and wide counted
+  repeats.
 - **`owl-dl-strings`: XSD regular expressions and string-language automata (#722, stage
   PR1-lite).** A new internal crate, not yet used by the reasoner, so no answer changes.
   - An XSD 1.1 Appendix G regex parser with XSD semantics (implicit anchoring, `^`/`$`
@@ -108,6 +121,14 @@ All notable changes to rustdl are documented here. Format is based on
   reasoner yet: no answer changes.
 
 ### Fixed
+
+- **A `DataIntersectionOf` is lowered exactly wherever a data range is (#722 PR4).** An empty
+  intersection under `∀` or as a `DataPropertyRange` (`∀p.(a+ ∩ b+)`,
+  `xsd:integer[≥5] ∩ xsd:integer[≤2]`, `xsd:integer ∩ xsd:string`) now means "no value"
+  (`∀p.⊥`, range `⊥`) instead of dropping the axiom. A data cardinality, a complement or a
+  union member over an intersection now uses the key the intersection folds to (an empty
+  one folds the count: `≥n p.⊥` is `⊥` for n ≥ 1, `≤n p.⊥` is `⊤`) instead of dropping.
+  Every former drop was signalled in `dropped`, so these were sound misses.
 
 - **`property-hierarchy` decides the ontology's consistency (#732).**
   - It checked consistency with the cheap query guard alone (`ABox` saturation, the EL

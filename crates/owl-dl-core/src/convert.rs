@@ -1153,6 +1153,22 @@ fn data_range_dkey<A: ForIRI>(
             let dkey_class = vocab.intern_class(&int_set_dkey_iri(&set));
             return Some((role, pool.atomic(dkey_class)));
         }
+        // #722 PR4: a `DataIntersectionOf` folds to one key, or to ⊥ when it is empty,
+        // so every consumer of this function (a union member, a complement, a data
+        // cardinality) reads it exactly, as the ∃/∀/Range arms already did. A member
+        // that is not a plain range still returns `None` (drop).
+        if data_properties_enabled()
+            && let Some(intersection) = crate::data_axioms::parse_data_intersection_dkey(dr)
+        {
+            let role = Role::named(vocab.intern_role(dp_iri));
+            return Some(match intersection {
+                DataIntersectionDkey::Bucket(b) => {
+                    let iri = bucket_to_dkey_iri(b);
+                    (role, pool.atomic(vocab.intern_class(&iri)))
+                }
+                DataIntersectionDkey::Empty => (role, pool.bot()),
+            });
+        }
         // #314: `rdfs:Literal` is the top data range. Every `p`-successor is a data
         // value, so `∃p.rdfs:Literal` is `∃p.⊤`, `∀p.rdfs:Literal` is `∀p.⊤`, and
         // its complement is empty. Exact, so no DKey is needed.
@@ -1597,10 +1613,9 @@ pub fn convert_class_expression<A: ForIRI>(
             // the seeded `DisjointClasses` (D11b) give the `∃p.DKey(v) ⊓
             // ∀p.DKey(r)` membership clash when `v ∉ r`.
             //
-            // DataIntersectionOf: fold → DKey. Empty intersection → DROP (sound
-            // under-approximation: `∀p.empty` means "no p-successor allowed" —
-            // correct, but we can't confidently lower it without tableau support
-            // for the range-side empty-∀; dropping is safe).
+            // DataIntersectionOf: fold → DKey. An empty intersection is `∀p.⊥` ("no
+            // p-value at all"), exact, as `data_range_dkey` already lowers an empty
+            // integer or string range (#635, #722 PR2a). It used to drop (#722 PR4).
             ClassExpression::DataAllValuesFrom { dp, dr } => {
                 // #314: `∀p.rdfs:Literal` is `⊤`.
                 if data_properties_enabled() && crate::data_axioms::is_rdfs_literal(dr) {
@@ -1616,7 +1631,11 @@ pub fn convert_class_expression<A: ForIRI>(
                             let filler = pool.atomic(vocab.intern_class(&iri));
                             Ok(pool.all(role, filler))
                         }
-                        DataIntersectionDkey::Empty => Err(ConversionError::UnsupportedDataRange),
+                        DataIntersectionDkey::Empty => {
+                            let role = Role::named(vocab.intern_role(dp.0.as_ref()));
+                            let bot = pool.bot();
+                            Ok(pool.all(role, bot))
+                        }
                     };
                 }
                 // DataComplementOf: `∀p.¬DKey(r)` — contravariant with ∀-monotonicity
@@ -1656,7 +1675,8 @@ pub fn convert_class_expression<A: ForIRI>(
                 // per-operator oracle split, and why this must not be a partial flatten.
                 let flat = flatten_union_of_oneofs(dr);
                 let dr = flat.as_ref().unwrap_or(dr);
-                lower_int_data_cardinality(*n, dp, dr, vocab, pool, true, false)
+                lower_inter_data_cardinality(*n, dp, dr, vocab, pool, true, false)
+                    .or_else(|_| lower_int_data_cardinality(*n, dp, dr, vocab, pool, true, false))
                     .or_else(|_| lower_str_data_cardinality(*n, dp, dr, vocab, pool, true, false))
                     .or_else(|_| lower_bool_data_cardinality(*n, dp, dr, vocab, pool, true, false))
                     .or_else(|_| lower_uri_data_cardinality(*n, dp, dr, vocab, pool, true, false))
@@ -1694,7 +1714,8 @@ pub fn convert_class_expression<A: ForIRI>(
                 // per-operator oracle split, and why this must not be a partial flatten.
                 let flat = flatten_union_of_oneofs(dr);
                 let dr = flat.as_ref().unwrap_or(dr);
-                lower_int_data_cardinality(*n, dp, dr, vocab, pool, false, true)
+                lower_inter_data_cardinality(*n, dp, dr, vocab, pool, false, true)
+                    .or_else(|_| lower_int_data_cardinality(*n, dp, dr, vocab, pool, false, true))
                     .or_else(|_| lower_str_data_cardinality(*n, dp, dr, vocab, pool, false, true))
                     .or_else(|_| lower_bool_data_cardinality(*n, dp, dr, vocab, pool, false, true))
                     .or_else(|_| lower_uri_data_cardinality(*n, dp, dr, vocab, pool, false, true))
@@ -1732,7 +1753,8 @@ pub fn convert_class_expression<A: ForIRI>(
                 // per-operator oracle split, and why this must not be a partial flatten.
                 let flat = flatten_union_of_oneofs(dr);
                 let dr = flat.as_ref().unwrap_or(dr);
-                lower_int_data_cardinality(*n, dp, dr, vocab, pool, true, true)
+                lower_inter_data_cardinality(*n, dp, dr, vocab, pool, true, true)
+                    .or_else(|_| lower_int_data_cardinality(*n, dp, dr, vocab, pool, true, true))
                     .or_else(|_| lower_str_data_cardinality(*n, dp, dr, vocab, pool, true, true))
                     .or_else(|_| lower_bool_data_cardinality(*n, dp, dr, vocab, pool, true, true))
                     .or_else(|_| lower_uri_data_cardinality(*n, dp, dr, vocab, pool, true, true))
@@ -1765,6 +1787,41 @@ pub fn convert_class_expression<A: ForIRI>(
                     })
             }
         }
+    })
+}
+
+/// Lower a data cardinality restriction qualified by a `DataIntersectionOf` (#722 PR4)
+/// over the key the intersection folds to. An empty intersection is folded here, not left
+/// to the tableau: `≥n p.⊥` (n ≥ 1) is `⊥`, `≤n p.⊥` is `⊤`, so `=n p.⊥` is `⊥` for n ≥ 1
+/// and `⊤` for n = 0. Returns `UnsupportedDataRange` for any other qualifier, or for an
+/// intersection with a member that is not a plain range.
+fn lower_inter_data_cardinality<A: ForIRI>(
+    n: u32,
+    dp: &horned_owl::model::DataProperty<A>,
+    dr: &DataRange<A>,
+    vocab: &mut Vocabulary,
+    pool: &mut ConceptPool,
+    want_min: bool,
+    want_max: bool,
+) -> Result<ConceptId, ConversionError> {
+    if !matches!(dr, DataRange::DataIntersectionOf(_)) {
+        return Err(ConversionError::UnsupportedDataRange);
+    }
+    let (role, filler) = data_range_dkey(dr, dp.0.as_ref(), vocab, pool)
+        .ok_or(ConversionError::UnsupportedDataRange)?;
+    if filler == pool.bot() {
+        return Ok(if want_min && n > 0 {
+            pool.bot()
+        } else {
+            pool.top()
+        });
+    }
+    let lo = want_min.then(|| pool.min(n, role, filler));
+    let hi = want_max.then(|| pool.max(n, role, filler));
+    Ok(match (lo, hi) {
+        (Some(c), None) | (None, Some(c)) => c,
+        (Some(l), Some(h)) => pool.and([l, h]),
+        (None, None) => unreachable!("at least one of min/max requested"),
     })
 }
 
@@ -2749,9 +2806,10 @@ pub fn convert_component<A: ForIRI>(
             // xsd:float is now handled with f32-precision parsing (separate
             // `f:` bucket) so the drop guard is no longer needed.
             //
-            // DataIntersectionOf: fold to a single range. Empty intersection →
-            // DROP (sound: `∀p.⊥`-semantics for PropertyRange needs careful
-            // tableau support; conservative drop avoids FP risk).
+            // DataIntersectionOf: fold to a single range. An empty intersection is the
+            // range ⊥ ("p has no value"), exact, as an empty integer or string range
+            // already lowers through `data_range_dkey` (#635, #722 PR2a). It used to
+            // drop (#722 PR4).
             if let Some(intersection) = parse_data_intersection_dkey(&ax.dr) {
                 return match intersection {
                     DataIntersectionDkey::Bucket(b) => {
@@ -2760,9 +2818,13 @@ pub fn convert_component<A: ForIRI>(
                         let range = pool.atomic(vocab.intern_class(&iri));
                         Ok(Some(Axiom::ObjectPropertyRange { role, range }))
                     }
-                    // empty range → drop (sound), but this is CONTENT (a
-                    // DataPropertyRange axiom), so record it (issue #43 review).
-                    DataIntersectionDkey::Empty => Err(ConversionError::UnsupportedDataRange),
+                    DataIntersectionDkey::Empty => {
+                        let role = Role::named(vocab.intern_role(ax.dp.0.as_ref()));
+                        Ok(Some(Axiom::ObjectPropertyRange {
+                            role,
+                            range: pool.bot(),
+                        }))
+                    }
                 };
             }
             // DataComplementOf: DataPropertyRange(p, DataComplementOf(r)) →

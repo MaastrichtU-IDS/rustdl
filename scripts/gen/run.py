@@ -240,6 +240,8 @@ def project(ora, classes, nmap):
     k, h = ora["konclude"], ora["hermit"]
     rec = {"sha256": ora["sha256"], "verdict": ora["verdict"], "kinds": ora["kinds"],
            "answer": None, "konclude": k, "hermit": h, "types": {"verdict": "n/a"}}
+    if ora.get("oracle_policy"):
+        rec["oracle_policy"] = ora["oracle_policy"]
     if ora["verdict"] in ("invalid", "peer-fail"):
         return rec
     kr, hr = restrict(k, classes), restrict(h, classes)

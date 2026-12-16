@@ -14,6 +14,8 @@ and it reads a source list, `sources.json`, of entries:
     {"tier": "C", ...}             a canary: as G, peers agree (`"inplace": true` keeps the file
                                    where it is in the repo instead of copying it)
     {"tier": "A", ..., "proof": "<where the hand proof is>"}
+    {"tier": "H", ...}             as G, from a single-oracle profile (`oracle_policy:
+                                   hermit-only`, scripts/gen/oracle.py): HermiT alone
     {"tier": "P", "id": "...", "file": "<.ofn>", "expect": {surface: {field: value}}}
                                    outside OWL 2 DL, so no oracle: rustdl must finish and say so
     {"tier": "R", "id": "r-pizza", "src": "real/pizza.owl", "raw": "<fetched file>",
@@ -23,13 +25,19 @@ The oracle policy (MANIFEST.md):
 - G and C: Konclude and HermiT agree on the whole answer (`oracle.agree`).
 - A: the peers disagree, a hand proof exists and HermiT's answer is adopted. The proof is cited
   in `provenance`.
+- H: HermiT alone, for a profile Konclude cannot read (string facets, #722 PR4). The
+  single-oracle caveat is in `provenance` and in the row's `oracle_policy`.
 - R: per item, an item both peers give holds; an item one peer gives is `excluded` (neither
   scored as holding nor as denied); a consistency disagreement drops the ontology.
 
 Queries are chosen with a seeded RNG per fixture, balanced between oracle positives and
 negatives.
 
-Usage: export.py --sources sources.json --dest tests/soundness-net [--seed 20261211]
+Usage: export.py --sources sources.json --dest tests/soundness-net [--seed 20261211] [--append]
+
+`--append` adds the sources' rows to the existing `expected.jsonl` and leaves every existing
+row byte-identical (a new id only; a repeated id is an error). Use it to add a tier without
+the original sweeps' oracle caches.
 """
 import argparse
 import hashlib
@@ -155,7 +163,7 @@ def row_for(src, dest_cases, rng):
                 "oracle": None, "excluded": [], "types": None,
                 "surfaces": sorted(src["expect"]), "expect": src["expect"],
                 "origin": src.get("origin", src["file"]), "queries": []}
-    if tier in ("G", "C", "A"):
+    if tier in ("G", "C", "A", "H"):
         f = Path(src["file"])
         text = f.read_text()
         classes = orc.declared_classes(text)
@@ -164,14 +172,20 @@ def row_for(src, dest_cases, rng):
         else:
             ora = orc.oracle(f, src["cache"])
         types = None
-        if tier in ("G", "C"):
+        single = ora.get("oracle_policy") == "hermit-only"
+        if single != (tier == "H"):
+            raise SystemExit(f"{src['id']}: tier {tier} with oracle_policy "
+                             f"{ora.get('oracle_policy')!r}: H is exactly the hermit-only rows")
+        if tier in ("G", "C", "H"):
             if ora["verdict"] != "agree":
                 raise SystemExit(f"{src['id']}: tier {tier} needs peer agreement, "
                                  f"got {ora['verdict']}")
             ans = ora["answer"]
             if (ora.get("types") or {}).get("verdict") == "agree":
                 types = ora["types"]["types"]
-            prov = "agree: Konclude ∩ HermiT"
+            prov = ("single oracle: HermiT only (Konclude has no xsd:pattern support); "
+                    "patterns in the ASCII brics ∩ XSD 1.1 subset" if single
+                    else "agree: Konclude ∩ HermiT")
         else:
             ans = hermit_answer(ora["hermit"])
             if ans is None:
@@ -192,6 +206,8 @@ def row_for(src, dest_cases, rng):
                "oracle": ans, "excluded": [], "types": types,
                "surfaces": src.get("surfaces", ["classify", "consistent", "realize"]),
                "origin": src.get("origin", str(f))}
+        if single:
+            row["oracle_policy"] = "hermit-only"
     else:
         ofn_text = Path(src["ofn"]).read_text()
         classes = orc.declared_classes(ofn_text)
@@ -231,19 +247,26 @@ def main():
     ap.add_argument("--sources", required=True)
     ap.add_argument("--dest", default=str(REPO / "tests" / "soundness-net"))
     ap.add_argument("--seed", type=int, default=20261211)
+    ap.add_argument("--append", action="store_true",
+                    help="add rows to the existing expected.jsonl, keeping its rows verbatim")
     a = ap.parse_args()
     dest = Path(a.dest)
     (dest / "cases").mkdir(parents=True, exist_ok=True)
     rows = []
+    kept = {}
+    if a.append:
+        for line in (dest / "expected.jsonl").read_text().splitlines():
+            kept[json.loads(line)["id"]] = line
     for src in json.loads(Path(a.sources).read_text()):
         rng = random.Random(f"{a.seed}:{src['id']}")
         rows.append(row_for(src, dest / "cases", rng))
     ids = [r["id"] for r in rows]
     assert len(ids) == len(set(ids)), "duplicate fixture ids"
-    (dest / "expected.jsonl").write_text(
-        "".join(json.dumps(r, sort_keys=True, ensure_ascii=False) + "\n"
-                for r in sorted(rows, key=lambda r: r["id"])))
-    print(f"wrote {len(rows)} rows to {dest / 'expected.jsonl'}")
+    assert not set(ids) & set(kept), f"ids already present: {sorted(set(ids) & set(kept))}"
+    lines = dict(kept)
+    lines.update({r["id"]: json.dumps(r, sort_keys=True, ensure_ascii=False) for r in rows})
+    (dest / "expected.jsonl").write_text("".join(lines[i] + "\n" for i in sorted(lines)))
+    print(f"wrote {len(rows)} rows ({len(kept)} kept) to {dest / 'expected.jsonl'}")
     return 0
 
 

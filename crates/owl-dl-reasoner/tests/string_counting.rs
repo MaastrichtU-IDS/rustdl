@@ -601,3 +601,65 @@ fn without_the_keys_in_the_map_the_token_limit_is_missed() {
     );
     assert!(owl_dl_reasoner::is_consistent(&onto).expect("consistent"));
 }
+
+/// P4x: P4 off the saturation fast path (a disjunction), so classify decides `:A` by
+/// probe. The wedge sees only the seeded pairwise disjointness of the keys, which the
+/// triple passes, so its `Sat` must not be trusted: `p` is a string-conjunction role
+/// (three keys), and `:A` is probed on the main tableau, whose per-node check clashes.
+/// (`classify_n2` is not asserted: at its default 5 ms per pair the probe is cut,
+/// flagged `incomplete`; at 1 s it is unsat.)
+#[test]
+fn p4x_a_triple_off_the_fast_path_is_probed_on_the_main_tableau() {
+    let _l = lock();
+    for third in [
+        pat("[b-z][a-z]*[a-y]|[a-z]"),
+        one_of(&["a".into(), "c".into()]),
+    ] {
+        let first = if third.starts_with("DataOneOf") {
+            [
+                one_of(&["a".into(), "b".into()]),
+                one_of(&["b".into(), "c".into()]),
+            ]
+        } else {
+            [pat("a[a-z]*"), pat("[a-z]*z")]
+        };
+        let onto = parse(&format!(
+            "{FUNCTIONAL}\nSubClassOf(:C ObjectAllValuesFrom(:r :D))\nSubClassOf(:A {})",
+            and(&[
+                format!("DataSomeValuesFrom(:p {})", first[0]),
+                format!("DataSomeValuesFrom(:p {})", first[1]),
+                format!("DataSomeValuesFrom(:p {third})"),
+                "ObjectUnionOf(:C :D)".to_string(),
+            ])
+        ));
+        let a = "http://e/A";
+        assert!(!owl_dl_reasoner::is_class_satisfiable(&onto, a).expect("sat"));
+        let c = owl_dl_reasoner::classify_top_down_with_timeout(
+            &onto,
+            std::time::Duration::from_secs(30),
+        )
+        .expect("classify");
+        assert!(
+            c.unsatisfiable_classes().iter().any(|s| *s == a),
+            "{third}: classify trusted the wedge"
+        );
+    }
+}
+
+/// P13 (per-node negation, nothing pairwise decides it): one functional value in
+/// `a[a-z]*` and in `[a-z]*z` lies in `a[a-z]*z` (their meet, exactly), which the `∀`
+/// complement excludes. No pair of the three keys is disjoint or nested, so only the
+/// conjunction check sees it. N13: excluding only `ab[a-z]*z` leaves "az" (HermiT: sat).
+#[test]
+fn p13_n13_a_negated_key_against_a_meet() {
+    let _l = lock();
+    let shape = |excluded: &str| {
+        and(&[
+            format!("DataSomeValuesFrom(:p {})", pat("a[a-z]*")),
+            format!("DataSomeValuesFrom(:p {})", pat("[a-z]*z")),
+            format!("DataAllValuesFrom(:p DataComplementOf({}))", pat(excluded)),
+        ])
+    };
+    assert_sat("N13", &[FUNCTIONAL], &shape("ab[a-z]*z"));
+    assert_unsat("P13", &[FUNCTIONAL], &shape("a[a-z]*z"));
+}

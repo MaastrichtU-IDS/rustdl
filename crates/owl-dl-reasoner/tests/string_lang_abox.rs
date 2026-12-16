@@ -134,3 +134,81 @@ fn the_same_forms_clash_on_a_character_in_xml_char() {
         assert_eq!(classes, ["C", "E", "F"], "{range}");
     }
 }
+
+// ── #722 stage 2b: derived string types in the ABox ──────────────────────────────
+
+/// A value asserted against a derived range is checked by membership: `" a"` and
+/// `"a  b"` are no tokens, `"a b"` is one (as the `v*` tests of `string_lang_derived.rs`,
+/// adjudicated by `HermiT`).
+#[test]
+fn a_value_outside_a_derived_range_is_inconsistent() {
+    for bad in ["\" a\"", "\"a  b\"", "\"a\tb\""] {
+        assert!(
+            !consistent(&format!(
+                "DataPropertyRange(:p xsd:token) DataPropertyAssertion(:p :x {bad})"
+            )),
+            "{bad}"
+        );
+    }
+    assert!(consistent(
+        "DataPropertyRange(:p xsd:token) DataPropertyAssertion(:p :x \"a b\")"
+    ));
+    assert!(!consistent(
+        "DataPropertyRange(:p xsd:NCName) DataPropertyAssertion(:p :x \"a:b\")"
+    ));
+    assert!(consistent(
+        "DataPropertyRange(:p xsd:Name) DataPropertyAssertion(:p :x \"a:b\")"
+    ));
+}
+
+/// A well-typed derived literal is its string (XSD 1.1 §2.2.1): `"a"^^xsd:token` is `"a"`
+/// and lies in `NCName`; `"a b"^^xsd:token` does not. Language tags are compared as strings:
+/// `"en"` and `"EN"` are two values.
+#[test]
+fn a_derived_literal_is_its_string() {
+    assert!(consistent(
+        "DataPropertyRange(:p xsd:NCName) DataPropertyAssertion(:p :x \"a\"^^xsd:token)"
+    ));
+    assert!(!consistent(
+        "DataPropertyRange(:p xsd:NCName) DataPropertyAssertion(:p :x \"a b\"^^xsd:token)"
+    ));
+    assert!(consistent(
+        "FunctionalDataProperty(:p) DataPropertyAssertion(:p :x \"a\"^^xsd:token)\n\
+         DataPropertyAssertion(:p :x \"a\")"
+    ));
+    assert!(!consistent(
+        "FunctionalDataProperty(:p) DataPropertyAssertion(:p :x \"en\"^^xsd:language)\n\
+         DataPropertyAssertion(:p :x \"EN\"^^xsd:language)"
+    ));
+}
+
+/// Ill-typed derived literals keep the #728 N1 contract: never a clash. OWL 2 has no
+/// whitespace step, so `" a "^^xsd:token` is in no value space (`HermiT` throws); it is not
+/// `"a"`, and it does not clash with `"b"`. One canary per shape: a token with a leading
+/// space, an `NCName` with a colon, the language `"en_US"`. The control, `"a"^^xsd:token`,
+/// is well typed and clashes.
+#[test]
+fn an_ill_typed_derived_literal_never_clashes() {
+    for lit in [
+        "\" a \"^^xsd:token",
+        "\"a:b\"^^xsd:NCName",
+        "\"en_US\"^^xsd:language",
+    ] {
+        assert!(
+            consistent(&format!(
+                "DataPropertyRange(:p DataOneOf(\"b\")) DataPropertyAssertion(:p :x {lit})"
+            )),
+            "{lit} vs \"b\""
+        );
+        assert!(
+            consistent(&format!(
+                "FunctionalDataProperty(:p) DataPropertyAssertion(:p :x {lit})\n\
+                 DataPropertyAssertion(:p :x \"b\")"
+            )),
+            "{lit}, \"b\", functional"
+        );
+    }
+    assert!(!consistent(
+        "DataPropertyRange(:p DataOneOf(\"b\")) DataPropertyAssertion(:p :x \"a\"^^xsd:token)"
+    ));
+}

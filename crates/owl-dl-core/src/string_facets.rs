@@ -281,10 +281,14 @@ fn derived_string<A: ForIRI>(dt: &Datatype<A>) -> Option<&'static str> {
 /// only (`xsd:token facet`).
 fn weakenable_part<A: ForIRI>(dr: &DataRange<A>) -> Option<String> {
     match dr {
+        // #722 stage 2b: a derived type with an exact key is kept as it is.
+        DataRange::Datatype(dt) if crate::string_lang::derived_type(dt.0.as_ref()).is_some() => {
+            None
+        }
         DataRange::Datatype(dt) => derived_string(dt).map(|d| format!("xsd:{d}")),
-        // #722 PR2a: a restriction of `xsd:string` with an exact key is kept as it is.
+        // #722 PR2a (stage 2b: or a derived type): a restriction with an exact key is kept.
         DataRange::DatatypeRestriction(dt, facets)
-            if dt.0.as_ref() == XSD_STRING && crate::string_lang::restriction(facets).is_some() =>
+            if crate::string_lang::restriction(dt.0.as_ref(), facets).is_some() =>
         {
             None
         }
@@ -576,8 +580,8 @@ mod tests {
                 _ => panic!("a range"),
             }
         };
-        assert!(crate::string_lang::restriction(&facets(R)).is_none());
-        assert!(crate::string_lang::restriction(&facets(EXACT)).is_some());
+        assert!(crate::string_lang::restriction(XSD_STRING, &facets(R)).is_none());
+        assert!(crate::string_lang::restriction(XSD_STRING, &facets(EXACT)).is_some());
     }
 
     #[test]
@@ -731,16 +735,41 @@ mod tests {
     }
 
     /// The six derived string types, bare and with string facets.
+    /// #722 stage 2b: a derived type keys exactly, bare or restricted, so only one restricted
+    /// by a pattern over the compile budget (`R`'s) is still weakened.
     fn derived_ranges() -> Vec<(String, &'static str)> {
-        let mut v = Vec::new();
+        DERIVED_STRING
+            .iter()
+            .map(|d| {
+                (
+                    format!("DatatypeRestriction(xsd:{d} xsd:pattern \"[ab]*a[ab]{{15}}\")"),
+                    "facet",
+                )
+            })
+            .collect()
+    }
+
+    /// #722 stage 2b: the derived types with an exact key, bare or restricted, are kept as
+    /// they are at every polarity (they were weakened where positive, PR0).
+    #[test]
+    fn keyable_derived_string_types_are_not_weakened() {
         for d in DERIVED_STRING {
-            v.push((format!("xsd:{d}"), "bare"));
-            v.push((
+            for r in [
+                format!("xsd:{d}"),
                 format!("DatatypeRestriction(xsd:{d} xsd:maxLength \"3\"^^xsd:integer)"),
-                "facet",
-            ));
+            ] {
+                for body in [
+                    format!("DataPropertyRange(:p {r})"),
+                    format!("SubClassOf(:A DataSomeValuesFrom(:p {r}))"),
+                    format!("ClassAssertion(DataSomeValuesFrom(:p {r}) :a)"),
+                ] {
+                    assert!(
+                        rewritten(&body).is_none_or(|(_, weakened)| !weakened),
+                        "{body}"
+                    );
+                }
+            }
         }
-        v
     }
 
     #[test]
@@ -820,24 +849,23 @@ mod tests {
             rewrite(ax, &defs).expect("rewrite").approximated_label()
         };
         assert_eq!(label(&format!("DataPropertyRange(:p {R})")), APPROXIMATED);
+        // #722 stage 2b: a derived base is weakened only when its restriction has no key.
+        let rl = r#"DatatypeRestriction(xsd:language xsd:pattern "[ab]*a[ab]{15}")"#;
+        let rt = r#"DatatypeRestriction(xsd:token xsd:pattern "[ab]*a[ab]{15}")"#;
         assert_eq!(
-            label("DataPropertyRange(:p xsd:language)"),
-            "approximated (xsd:language → xsd:string)"
-        );
-        assert_eq!(
-            label(
-                "DataPropertyRange(:p DatatypeRestriction(xsd:token xsd:length \"2\"^^xsd:integer))"
-            ),
-            "approximated (xsd:token facet → xsd:string)"
+            label(&format!("DataPropertyRange(:p {rl})")),
+            "approximated (xsd:language facet → xsd:string)"
         );
         assert_eq!(
             label(&format!(
-                "DataPropertyRange(:p DataIntersectionOf(xsd:Name {R} xsd:NMTOKEN))"
+                "DataPropertyRange(:p DataIntersectionOf(xsd:Name {R} {rt}))"
             )),
-            "approximated (string facet, xsd:NMTOKEN, xsd:Name → xsd:string)"
+            "approximated (string facet, xsd:token facet → xsd:string)"
         );
         // A definition of a derived type: substituted, then weakened where positive.
-        let cs = components("DatatypeDefinition(:d xsd:token) DataPropertyRange(:p :d)");
+        let cs = components(&format!(
+            "DatatypeDefinition(:d {rt}) DataPropertyRange(:p :d)"
+        ));
         let defs = Definitions::collect(&cs);
         let range = cs
             .iter()
@@ -852,7 +880,7 @@ mod tests {
         defs.kept(&rw, false);
         assert_eq!(
             defs.label(def).expect("a definition"),
-            "DatatypeDefinition: approximated (xsd:token → xsd:string)"
+            "DatatypeDefinition: approximated (xsd:token facet → xsd:string)"
         );
     }
 

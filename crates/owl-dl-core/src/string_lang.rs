@@ -59,6 +59,47 @@ pub fn string_lang_keys_enabled() -> bool {
     std::env::var_os("RUSTDL_STRING_LANG_KEYS").is_none_or(|v| v != "0")
 }
 
+const XSD: &str = "http://www.w3.org/2001/XMLSchema#";
+const XSD_STRING: &str = "http://www.w3.org/2001/XMLSchema#string";
+
+/// #722 stage 2b: the six string datatypes OWL 2 derives from `xsd:string` (Structural
+/// Specification §4.3), each with a pattern whose language is its value space. OWL 2
+/// applies no whitespace normalisation (the `whiteSpace` facet is not among its facets,
+/// and XSD 1.1 §2.3 lets a system take lexical forms raw), so each lexical space equals
+/// its value space and the lexical-to-value mapping is the identity (XSD 1.1 §3.3.1.2):
+/// `" a "^^xsd:token` is ill-typed, not `"a"`.
+///
+/// - `normalizedString`: no `#x9`, `#xA`, `#xD` (XSD 1.1 §3.4.1).
+/// - `token`: that, and no leading, trailing or doubled `#x20` (§3.4.2). XSD's `\s` is
+///   `[#x20\t\n\r]`.
+/// - `language`: XSD 1.1 §3.4.3's own pattern, "the only normative constraint".
+/// - `NMTOKEN`, `Name`: XML's `Nmtoken` (`(NameChar)+`) and `Name` (`NameStartChar
+///   (NameChar)*`), the facet patterns of §3.4.4 / §3.4.6. XSD 1.1 cites XML 1.1 (Second
+///   Edition) and allows XML 1.0 (Fifth Edition); their `[4] NameStartChar` and `[4a]
+///   NameChar` are identical, and `\i` / `\c` are exactly those
+///   ([`owl_dl_strings::unicode::name_start_char`], pinned by a test).
+/// - `NCName`: Namespaces in XML's `NCName`, a `Name` without `:` (1.1: `NCNameStartChar
+///   ::= NameStartChar - ':'`, `NCNameChar ::= NameChar - ':'`; 1.0 Third Edition: `Name -
+///   (Char* ':' Char*)`), the second conjunct of §3.4.7's facet.
+pub const DERIVED_STRING_TYPES: [(&str, &str); 6] = [
+    ("normalizedString", r"[^\t\n\r]*"),
+    ("token", r"([^\s]+( [^\s]+)*)?"),
+    ("language", "[a-zA-Z]{1,8}(-[a-zA-Z0-9]{1,8})*"),
+    ("NMTOKEN", r"\c+"),
+    ("Name", r"\i\c*"),
+    ("NCName", r"[\i-[:]][\c-[:]]*"),
+];
+
+/// The pattern of a derived string datatype ([`DERIVED_STRING_TYPES`]), by IRI.
+#[must_use]
+pub fn derived_pattern(iri: &str) -> Option<&'static str> {
+    let local = iri.strip_prefix(XSD)?;
+    DERIVED_STRING_TYPES
+        .iter()
+        .find(|(n, _)| *n == local)
+        .map(|(_, p)| *p)
+}
+
 /// `RUSTDL_STRING_LANG_WORK` (default 50,000,000): automaton work units one conversion
 /// may spend deciding relations between string-language keys.
 #[must_use]
@@ -128,7 +169,19 @@ impl LangKey {
             });
             parts.push(format!("#{:08x}", h >> 32));
         }
-        format!("xsd:string[{}]", parts.join(", "))
+        // #722 stage 2b: a derived type's pattern is shown as the type.
+        let base = DERIVED_STRING_TYPES
+            .iter()
+            .find_map(|(n, p)| {
+                let i = parts.iter().position(|s| *s == format!("pattern {p:?}"))?;
+                parts.remove(i);
+                Some(format!("xsd:{n}"))
+            })
+            .unwrap_or_else(|| "xsd:string".to_string());
+        if parts.is_empty() && base != "xsd:string" {
+            return base;
+        }
+        format!("{base}[{}]", parts.join(", "))
     }
 }
 
@@ -138,6 +191,12 @@ impl PartialEq for LangKey {
     }
 }
 impl Eq for LangKey {}
+/// By spec, as equality is (#722 stage 2b): a key's identity is its content.
+impl std::hash::Hash for LangKey {
+    fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
+        self.spec.hash(h);
+    }
+}
 
 impl std::fmt::Debug for LangKey {
     /// The display form, never the (possibly long) spec.
@@ -256,16 +315,22 @@ fn compile(spec: &str) -> Compiled {
     c
 }
 
-/// The value set of `DatatypeRestriction(xsd:string, facets)`, or `None` when it has no
-/// exact key: a facet other than `pattern` / `length` / `minLength` / `maxLength`, a
-/// malformed facet value, an invalid or refused pattern, or a budget cut.
-pub(crate) fn restriction<A: ForIRI>(facets: &[FacetRestriction<A>]) -> Option<StrSet> {
+/// The value set of `DatatypeRestriction(base, facets)` for `base` `xsd:string` or a
+/// derived string type (#722 stage 2b), or `None` when it has no exact key: another base, a
+/// facet other than `pattern` / `length` / `minLength` / `maxLength`, a malformed facet
+/// value, an invalid or refused pattern, or a budget cut. A derived base adds its pattern
+/// ([`DERIVED_STRING_TYPES`]): facets apply to the lexical form (XSD 1.1 §2.1), which is
+/// the value, so the conjunction is exact.
+pub(crate) fn restriction<A: ForIRI>(base: &str, facets: &[FacetRestriction<A>]) -> Option<StrSet> {
     if !string_lang_keys_enabled() {
         return None;
     }
     let mut min: u64 = 0;
     let mut max: Option<u64> = None;
     let mut patterns: BTreeSet<String> = BTreeSet::new();
+    if base != XSD_STRING {
+        patterns.insert(derived_pattern(base)?.to_string());
+    }
     for fr in facets {
         match fr.f {
             Facet::Pattern => {
@@ -290,6 +355,29 @@ pub(crate) fn restriction<A: ForIRI>(facets: &[FacetRestriction<A>]) -> Option<S
     match compile(&spec_of(min, max, &patterns)) {
         Compiled::Value(v) => Some(v),
         Compiled::Unsupported => None,
+    }
+}
+
+/// #722 stage 2b: a bare derived string datatype as a key (always a `Lang`: each is infinite).
+pub(crate) fn derived_type(iri: &str) -> Option<StrSet> {
+    let p = derived_pattern(iri)?;
+    if !string_lang_keys_enabled() {
+        return None;
+    }
+    match compile(&spec_of(0, None, &[p.to_string()].into())) {
+        Compiled::Value(v) => Some(v),
+        Compiled::Unsupported => None,
+    }
+}
+
+/// #722 stage 2b: the string value of `"lex"^^dt` for a derived string datatype `dt`, when
+/// `lex` is in its lexical space (then the value is `lex` itself: the same data value as
+/// `"lex"^^xsd:string`, XSD 1.1 §2.2.1 and §3.3.1.1). `None` for an ill-typed literal
+/// (including one outside XML `Char`), which is never concluded from (#728 N1).
+pub(crate) fn derived_literal(lex: &str, dt: &str) -> Option<String> {
+    match derived_type(dt)? {
+        StrSet::Lang(k) if k.lang().contains(lex) => Some(lex.to_string()),
+        _ => None,
     }
 }
 
@@ -395,18 +483,19 @@ pub(crate) fn conversion_was_cut() -> bool {
     CUT.get()
 }
 
-/// Decide `rel(a, b)` within the conversion's remaining budget. The work charged is the
-/// work the computation took, also on a memo hit, so the memo changes only speed.
-fn relation(a: &LangKey, b: &LangKey, rel: Rel, cut_answer: bool) -> bool {
+/// Decide `rel(a, b)` within the conversion's remaining budget; `None` on a cut. The work
+/// charged is the work the computation took, also on a memo hit, so the memo changes only
+/// speed.
+fn relation(a: &LangKey, b: &LangKey, rel: Rel) -> Option<bool> {
     let key = (a.spec.clone(), b.spec.clone(), rel);
     if let Some((answer, cost)) = RELATIONS.with_borrow(|m| m.get(&key).copied()) {
         let spent = SPENT.get().saturating_add(cost);
         SPENT.set(spent);
         if spent > string_lang_work() {
             CUT.set(true);
-            return cut_answer;
+            return None;
         }
-        return answer;
+        return Some(answer);
     }
     let remaining = string_lang_work().saturating_sub(SPENT.get());
     let budget = Budget::new(16_384, 131_072, 100_000, remaining);
@@ -417,21 +506,120 @@ fn relation(a: &LangKey, b: &LangKey, rel: Rel, cut_answer: bool) -> bool {
     SPENT.set(SPENT.get().saturating_add(budget.used()));
     if let Ok(answer) = r {
         RELATIONS.with_borrow_mut(|m| m.insert(key, (answer, budget.used())));
-        answer
+        Some(answer)
     } else {
         CUT.set(true);
-        cut_answer
+        None
     }
 }
 
-/// `L(a) ⊆ L(b)`; on a budget cut, `false` (a missing edge: sound).
-pub(crate) fn lang_subset(a: &LangKey, b: &LangKey) -> bool {
-    a.spec == b.spec || relation(a, b, Rel::Subset, false)
+// ── Explicit budgets: the string-set API outside conversion (#722 stage 2b, for stage 3b) ──
+
+/// A work budget for the `StrSet` operations (`subset_in`, `disjoint_in`, `intersect_in`,
+/// [`is_empty_in`], `count_in`). A unit is one unit of `owl_dl_strings::Budget::work`:
+/// roughly one transition or subset entry visited while building or walking an
+/// automaton, the unit of `RUSTDL_STRING_LANG_WORK`. The state and transition caps are the
+/// defaults (16,384 states, 131,072 transitions). Compiling a key from its spec is not
+/// charged: it runs under its own fixed budget, so a result depends only on the operands'
+/// specs and the units.
+pub struct StrWork {
+    mode: WorkMode,
 }
 
-/// `L(a) ∩ L(b) = ∅`; on a budget cut, `false` (sound).
-pub(crate) fn lang_disjoint(a: &LangKey, b: &LangKey) -> bool {
-    a.spec != b.spec && relation(a, b, Rel::Disjoint, false)
+enum WorkMode {
+    /// The current conversion's budget, relation memo and cut flag: the conversion-time
+    /// wrappers (`StrSet::subset` …) use it, so they behave exactly as before.
+    Conversion,
+    Explicit {
+        budget: Budget,
+        cut: bool,
+    },
+}
+
+impl StrWork {
+    /// A budget of `units` work units.
+    #[must_use]
+    pub fn new(units: u64) -> Self {
+        Self {
+            mode: WorkMode::Explicit {
+                budget: Budget::new(16_384, 131_072, 100_000, units),
+                cut: false,
+            },
+        }
+    }
+
+    /// The current conversion's budget (see [`begin_conversion`]).
+    pub(crate) fn conversion() -> Self {
+        Self {
+            mode: WorkMode::Conversion,
+        }
+    }
+
+    /// Units spent so far.
+    #[must_use]
+    pub fn spent(&self) -> u64 {
+        match &self.mode {
+            WorkMode::Conversion => SPENT.get(),
+            WorkMode::Explicit { budget, .. } => budget.used(),
+        }
+    }
+
+    /// Whether some operation on this budget was cut.
+    #[must_use]
+    pub fn was_cut(&self) -> bool {
+        match &self.mode {
+            WorkMode::Conversion => CUT.get(),
+            WorkMode::Explicit { cut, .. } => *cut,
+        }
+    }
+
+    /// Run `f` on this budget; `None` (and the cut recorded) if it ran out.
+    pub(crate) fn run<T>(
+        &mut self,
+        f: impl FnOnce(&Budget) -> Result<T, owl_dl_strings::Error>,
+    ) -> Option<T> {
+        match &mut self.mode {
+            WorkMode::Conversion => {
+                let remaining = string_lang_work().saturating_sub(SPENT.get());
+                let budget = Budget::new(16_384, 131_072, 100_000, remaining);
+                let r = f(&budget);
+                SPENT.set(SPENT.get().saturating_add(budget.used()));
+                r.inspect_err(|_| CUT.set(true)).ok()
+            }
+            WorkMode::Explicit { budget, cut } => f(budget).inspect_err(|_| *cut = true).ok(),
+        }
+    }
+}
+
+/// How many strings a `StrSet` holds (`StrSet::count_in`). More than `u64::MAX` is
+/// `Infinite`, the sound side for a capacity.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum StrCount {
+    Finite(u64),
+    Infinite,
+}
+
+/// `L(a) ⊆ L(b)` on `work`; `None` on a cut.
+pub(crate) fn lang_subset_in(a: &LangKey, b: &LangKey, work: &mut StrWork) -> Option<bool> {
+    if a.spec == b.spec {
+        return Some(true);
+    }
+    match work.mode {
+        WorkMode::Conversion => relation(a, b, Rel::Subset),
+        WorkMode::Explicit { .. } => work.run(|bg| a.lang.is_subset(&b.lang, bg)),
+    }
+}
+
+/// `L(a) ∩ L(b) = ∅` on `work`; `None` on a cut. A key is never empty, so equal specs
+/// are not disjoint.
+pub(crate) fn lang_disjoint_in(a: &LangKey, b: &LangKey, work: &mut StrWork) -> Option<bool> {
+    if a.spec == b.spec {
+        return Some(false);
+    }
+    match work.mode {
+        WorkMode::Conversion => relation(a, b, Rel::Disjoint),
+        WorkMode::Explicit { .. } => work.run(|bg| a.lang.is_disjoint(&b.lang, bg)),
+    }
 }
 
 /// Whether every member of `set` is a string of XML `Char`s, a value a range can decide.
@@ -451,18 +639,86 @@ pub(crate) fn lang_within_set(a: &LangKey, s: &BTreeSet<String>) -> bool {
     if s.len() <= ENUMERATE_LIMIT {
         return false;
     }
-    let remaining = string_lang_work().saturating_sub(SPENT.get());
-    let budget = Budget::new(16_384, 131_072, 100_000, remaining);
-    let r = a.lang.words(s.len(), &budget);
-    SPENT.set(SPENT.get().saturating_add(budget.used()));
-    match r {
-        Ok(Some(words)) => words.iter().all(|w| s.contains(w)),
-        Ok(None) => false,
-        Err(_) => {
-            CUT.set(true);
-            false
-        }
+    lang_within_set_in(a, s, &mut StrWork::conversion()).unwrap_or(false)
+}
+
+/// `L(a) ⊆ S` on `work`, exactly (no size shortcut); `None` on a cut.
+pub(crate) fn lang_within_set_in(
+    a: &LangKey,
+    s: &BTreeSet<String>,
+    work: &mut StrWork,
+) -> Option<bool> {
+    work.run(|bg| a.lang.words(s.len(), bg))
+        .map(|w| w.is_some_and(|words| words.iter().all(|w| s.contains(w))))
+}
+
+/// Whether `⋂ pos ∖ ⋃ neg` is empty, on `work`; `None` on a cut (#722 stage 2b, for stage 3b's
+/// per-value-node check). An empty `pos` is Σ*. Operands are taken in `content_key`
+/// order, so where a cut lands does not depend on the order given. A `Set` member of
+/// `pos` outside XML `Char` is never concluded from: it survives every filter, so the
+/// answer is then `Some(false)` (#728 N1).
+#[must_use]
+pub fn is_empty_in(pos: &[&StrSet], neg: &[&StrSet], work: &mut StrWork) -> Option<bool> {
+    let mut pos: Vec<&StrSet> = pos.to_vec();
+    let mut neg: Vec<&StrSet> = neg.to_vec();
+    pos.sort_by_cached_key(|s| s.content_key());
+    neg.sort_by_cached_key(|s| s.content_key());
+    let sets: Vec<&BTreeSet<String>> = pos
+        .iter()
+        .filter_map(|s| match s {
+            StrSet::Set(m) => Some(m),
+            _ => None,
+        })
+        .collect();
+    if sets.iter().any(|m| !all_in_xml_char(m)) {
+        return Some(false);
     }
+    if let Some((first, rest)) = sets.split_first() {
+        // A finite candidate set: filter it, no automaton needed.
+        let left = first.iter().filter(|w| {
+            rest.iter().all(|m| m.contains(*w))
+                && pos.iter().all(|s| s.contains(w))
+                && !neg.iter().any(|s| s.contains(w))
+        });
+        return Some(left.count() == 0);
+    }
+    if neg.iter().any(|s| matches!(s, StrSet::Top)) {
+        return Some(true);
+    }
+    let langs: Vec<&LangKey> = pos
+        .iter()
+        .filter_map(|s| match s {
+            StrSet::Lang(k) => Some(&**k),
+            _ => None,
+        })
+        .collect();
+    work.run(|bg| {
+        let mut acc = match langs.split_first() {
+            Some((k, _)) => k.lang.clone(),
+            None => Lang::universal(),
+        };
+        for k in langs.iter().skip(1) {
+            acc = acc.intersect(&k.lang, bg)?;
+        }
+        for s in &neg {
+            match s {
+                StrSet::Top => unreachable!("handled above"),
+                StrSet::Lang(k) => acc = acc.difference(&k.lang, bg)?,
+                StrSet::Set(m) => {
+                    // Members outside Σ are in no Σ-language: removing them is a no-op.
+                    let words: Vec<&str> = m
+                        .iter()
+                        .map(String::as_str)
+                        .filter(|w| owl_dl_strings::class::str_in_sigma(w))
+                        .collect();
+                    if let Some(l) = Lang::from_words(words, bg)? {
+                        acc = acc.difference(&l, bg)?;
+                    }
+                }
+            }
+        }
+        Ok(acc.is_empty())
+    })
 }
 
 #[cfg(test)]
@@ -529,5 +785,407 @@ mod tests {
             None
         );
         assert_eq!(parse_spec("2-9.zz"), None);
+    }
+
+    // ── #722 stage 2b: derived string types ─────────────────────────────────────
+
+    /// Risk 1: `\i` and `\c` are exactly XML's `[4] NameStartChar` and `[4a] NameChar`,
+    /// copied here from XML 1.0 (Fifth Edition) §2.3, which is character-for-character the
+    /// same in XML 1.1 (Second Edition) §2.3 (the two editions XSD 1.1 allows). Within Σ.
+    #[test]
+    fn name_classes_are_the_xml_productions() {
+        use owl_dl_strings::class::IntervalSet;
+        let name_start: [(u32, u32); 16] = [
+            (0x3A, 0x3A), // ":"
+            (0x41, 0x5A), // [A-Z]
+            (0x5F, 0x5F), // "_"
+            (0x61, 0x7A), // [a-z]
+            (0xC0, 0xD6),
+            (0xD8, 0xF6),
+            (0xF8, 0x2FF),
+            (0x370, 0x37D),
+            (0x37F, 0x1FFF),
+            (0x200C, 0x200D),
+            (0x2070, 0x218F),
+            (0x2C00, 0x2FEF),
+            (0x3001, 0xD7FF),
+            (0xF900, 0xFDCF),
+            (0xFDF0, 0xFFFD),
+            (0x1_0000, 0xE_FFFF),
+        ];
+        // NameChar ::= NameStartChar | "-" | "." | [0-9] | #xB7 | [#x0300-#x036F] |
+        //              [#x203F-#x2040]
+        let extra: [(u32, u32); 5] = [
+            (0x2D, 0x2D),
+            (0x2E, 0x2E),
+            (0x30, 0x39),
+            (0xB7, 0xB7),
+            (0x0300, 0x036F),
+        ];
+        let sigma = IntervalSet::sigma();
+        let set = |rs: &[(u32, u32)]| {
+            rs.iter().fold(IntervalSet::empty(), |acc, &(lo, hi)| {
+                acc.union(&IntervalSet::range(lo, hi))
+            })
+        };
+        let i = set(&name_start).intersect(&sigma);
+        let c = set(&name_start)
+            .union(&set(&extra))
+            .union(&IntervalSet::range(0x203F, 0x2040))
+            .intersect(&sigma);
+        assert_eq!(owl_dl_strings::unicode::name_start_char(), i);
+        assert_eq!(owl_dl_strings::unicode::name_char(), c);
+    }
+
+    fn derived(n: &str) -> Arc<LangKey> {
+        let Some(StrSet::Lang(k)) = derived_type(&format!("{XSD}{n}")) else {
+            panic!("{n}: a key")
+        };
+        k
+    }
+
+    /// Each derived type's value space, at its edges (XSD 1.1 §3.4.1–§3.4.7).
+    #[test]
+    fn derived_types_are_their_value_spaces() {
+        let cases: &[(&str, &str, bool)] = &[
+            ("normalizedString", "", true),
+            ("normalizedString", " a  b ", true),
+            ("normalizedString", "a\tb", false),
+            ("normalizedString", "a\nb", false),
+            ("normalizedString", "a\rb", false),
+            ("token", "", true),
+            ("token", "a b", true),
+            ("token", " a", false),
+            ("token", "a ", false),
+            ("token", "a  b", false),
+            ("token", "a\tb", false),
+            ("language", "en", true),
+            ("language", "en-US", true),
+            ("language", "x-a1b2c3d4", true),
+            ("language", "", false),
+            ("language", "abcdefghi", false),
+            ("language", "en_US", false),
+            ("language", "en-", false),
+            ("language", "1en", false),
+            ("NMTOKEN", "1a", true),
+            ("NMTOKEN", "\u{b7}a", true),
+            ("NMTOKEN", "a:b", true),
+            ("NMTOKEN", "", false),
+            ("NMTOKEN", "a b", false),
+            ("Name", "a:b", true),
+            ("Name", ":a", true),
+            ("Name", "_a-1.b", true),
+            ("Name", "é中", true),
+            ("Name", "1a", false),
+            ("Name", "\u{b7}a", false),
+            ("Name", "-a", false),
+            ("Name", "", false),
+            ("NCName", "a-b", true),
+            ("NCName", "a:b", false),
+            ("NCName", ":a", false),
+            ("NCName", "1a", false),
+        ];
+        for (n, s, inside) in cases {
+            assert_eq!(derived(n).lang().contains(s), *inside, "{s:?} in xsd:{n}");
+        }
+    }
+
+    /// A well-typed derived literal is its string; an ill-typed one is nothing (#722 stage 2b:
+    /// OWL 2 takes lexical forms raw, so `" a "^^xsd:token` is not `"a"`).
+    #[test]
+    fn derived_literals_are_their_strings_when_well_typed() {
+        let t = format!("{XSD}token");
+        assert_eq!(derived_literal("a b", &t), Some("a b".to_string()));
+        assert_eq!(derived_literal(" a ", &t), None);
+        assert_eq!(derived_literal("a:b", &format!("{XSD}NCName")), None);
+        assert_eq!(derived_literal("en_US", &format!("{XSD}language")), None);
+        assert_eq!(
+            derived_literal("x\u{1}y", &format!("{XSD}normalizedString")),
+            None
+        );
+        assert_eq!(derived_literal("a", &format!("{XSD}integer")), None);
+    }
+
+    /// A derived key displays as its type; it is the same key as the pattern spelled out.
+    #[test]
+    fn a_derived_key_displays_as_its_type() {
+        assert_eq!(derived("Name").display(), "xsd:Name");
+        let spelled = decode(&spec_of(0, None, &[r"\i\c*".to_string()].into()));
+        assert_eq!(spelled, Some(StrSet::Lang(derived("Name"))));
+        let StrSet::Lang(k) = decode(&spec_of(
+            0,
+            Some(3),
+            &[r"\i\c*".to_string(), "[a-z]+".to_string()].into(),
+        ))
+        .expect("a key") else {
+            panic!("a key")
+        };
+        assert_eq!(k.display(), r#"xsd:Name[pattern "[a-z]+", maxLength 3]"#);
+    }
+
+    // ── #722 stage 2b: the explicit-budget API (for stage 3b) ───────────────────────
+
+    /// Every string over `{a, b, c}` of length ≤ 7: the brute-force universe. Each key
+    /// below has `maxLength` ≤ 7 and patterns over these letters, so its whole language
+    /// lies in it.
+    fn universe() -> Vec<String> {
+        let mut all = vec![String::new()];
+        let mut layer = vec![String::new()];
+        for _ in 0..7 {
+            layer = layer
+                .iter()
+                .flat_map(|w| ['a', 'b', 'c'].map(|c| format!("{w}{c}")))
+                .collect();
+            all.extend(layer.iter().cloned());
+        }
+        all
+    }
+
+    /// Mostly wide languages (they stay `Lang` at lengths up to 7), a few narrow ones (they
+    /// become `Set`).
+    const PATS: [&str; 12] = [
+        "[abc]*",
+        "[ab]*",
+        "[abc]*a[abc]*",
+        "[bc]+",
+        "[abc]*b",
+        "(a|b)[abc]*",
+        "[abc]*(ab|ca)[abc]*",
+        "c*[ab]+[abc]*",
+        "[ac]{2,}[abc]*",
+        "a*",
+        "a?b?c?",
+        "(a|bc)*",
+    ];
+
+    /// A tiny deterministic generator (no dependency).
+    struct Rng(u64);
+    impl Rng {
+        fn next(&mut self, n: usize) -> usize {
+            self.0 = self
+                .0
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            usize::try_from((self.0 >> 33) % n as u64).expect("fits")
+        }
+    }
+
+    /// A random operand: a key (one or two patterns, a length window within 0..=7) or a
+    /// finite set drawn from the universe. Many keys hold more than 64 strings, so they stay
+    /// `Lang` (the tests below count that they do).
+    fn operand(r: &mut Rng, u: &[String]) -> StrSet {
+        if r.next(4) == 0 {
+            let n = r.next(40);
+            return StrSet::Set((0..n).map(|_| u[r.next(u.len())].clone()).collect());
+        }
+        let mut pats: BTreeSet<String> = BTreeSet::new();
+        for _ in 0..=r.next(2) {
+            pats.insert(PATS[r.next(PATS.len())].to_string());
+        }
+        let min = r.next(3) as u64;
+        let max = (min + 4 + r.next(4) as u64).min(7);
+        let Compiled::Value(v) = compile(&spec_of(min, Some(max), &pats)) else {
+            panic!("compiles")
+        };
+        v
+    }
+
+    fn members(s: &StrSet, u: &[String]) -> BTreeSet<String> {
+        u.iter().filter(|w| s.contains(w)).cloned().collect()
+    }
+
+    /// Every operation agrees with brute force on 600 random operand pairs and 300 random
+    /// emptiness questions, at an ample budget. The counts prove the automaton paths are
+    /// reached: `Lang` pairs, and emptiness that only the negatives produce (a third of the
+    /// questions subtract a superset of the first positive).
+    #[test]
+    #[allow(clippy::many_single_char_names)]
+    fn the_api_agrees_with_brute_force() {
+        let u = universe();
+        let mut r = Rng(722);
+        let (mut lang_pairs, mut emptied_by_neg) = (0, 0);
+        for _ in 0..600 {
+            let (x, y) = (operand(&mut r, &u), operand(&mut r, &u));
+            if matches!((&x, &y), (StrSet::Lang(_), StrSet::Lang(_))) {
+                lang_pairs += 1;
+            }
+            let (mx, my) = (members(&x, &u), members(&y, &u));
+            let w = &mut StrWork::new(u64::MAX / 2);
+            assert_eq!(x.subset_in(&y, w), Some(mx.is_subset(&my)), "{x:?} ⊆ {y:?}");
+            assert_eq!(
+                x.disjoint_in(&y, w),
+                Some(mx.is_disjoint(&my)),
+                "{x:?} ∩ {y:?}"
+            );
+            let z = x.intersect_in(&y, w).expect("a product is a key");
+            assert_eq!(members(&z, &u), &mx & &my, "{x:?} ∩ {y:?} = {z:?}");
+            assert_eq!(
+                x.count_in(w),
+                Some(StrCount::Finite(mx.len() as u64)),
+                "{x:?}"
+            );
+            assert!(!w.was_cut());
+        }
+        for _ in 0..300 {
+            let pos: Vec<StrSet> = (0..=r.next(3)).map(|_| operand(&mut r, &u)).collect();
+            let mut neg: Vec<StrSet> = (0..r.next(3)).map(|_| operand(&mut r, &u)).collect();
+            if r.next(3) == 0 {
+                // A superset of `pos[0]`, split in two pieces: one key, one finite set.
+                let p0 = members(&pos[0], &u);
+                let piece = operand(&mut r, &u);
+                let rest: BTreeSet<String> =
+                    p0.iter().filter(|w| !piece.contains(w)).cloned().collect();
+                neg.push(piece);
+                neg.push(StrSet::Set(rest));
+            }
+            let left = u
+                .iter()
+                .any(|w| pos.iter().all(|s| s.contains(w)) && !neg.iter().any(|s| s.contains(w)));
+            let some_without_neg = u.iter().any(|w| pos.iter().all(|s| s.contains(w)));
+            if !left && some_without_neg && pos.iter().all(|s| matches!(s, StrSet::Lang(_))) {
+                emptied_by_neg += 1;
+            }
+            let p: Vec<&StrSet> = pos.iter().collect();
+            let n: Vec<&StrSet> = neg.iter().collect();
+            assert_eq!(
+                is_empty_in(&p, &n, &mut StrWork::new(u64::MAX / 2)),
+                Some(!left),
+                "{pos:?} ∖ {neg:?}"
+            );
+        }
+        assert!(lang_pairs >= 100, "only {lang_pairs} Lang × Lang pairs");
+        assert!(
+            emptied_by_neg >= 10,
+            "only {emptied_by_neg} emptied by negatives"
+        );
+    }
+
+    /// Negatives that exactly cover the positives, through a key and a finite set:
+    /// `[ab]{0,7}` (255 strings) minus the strings with an `a`, minus the 8 strings `b^k`,
+    /// is empty; leave out one `b^k` and it is not.
+    #[test]
+    fn is_empty_in_subtracts_every_negative() {
+        let key = |p: &str| decode(&spec_of(0, Some(7), &[p.to_string()].into())).expect("key");
+        let pos = key("[ab]*");
+        let with_a = key("[ab]*a[ab]*");
+        assert!(matches!(
+            (&pos, &with_a),
+            (StrSet::Lang(_), StrSet::Lang(_))
+        ));
+        let bs: BTreeSet<String> = (0..=7).map(|k| "b".repeat(k)).collect();
+        let w = &mut StrWork::new(1 << 30);
+        assert_eq!(
+            is_empty_in(&[&pos], &[&with_a, &StrSet::Set(bs.clone())], w),
+            Some(true)
+        );
+        let mut fewer = bs;
+        fewer.remove("bbb");
+        assert_eq!(
+            is_empty_in(&[&pos], &[&with_a, &StrSet::Set(fewer)], w),
+            Some(false)
+        );
+        assert_eq!(is_empty_in(&[&pos], &[&with_a], w), Some(false));
+        assert_eq!(is_empty_in(&[&pos, &with_a], &[&with_a], w), Some(true));
+    }
+
+    /// Operand order changes neither the answer nor where a cut lands; a budget of 0 cuts
+    /// a real product and says so.
+    #[test]
+    fn is_empty_in_is_order_independent_at_every_budget() {
+        let u = universe();
+        let mut r = Rng(7);
+        let keys = |r: &mut Rng| loop {
+            let k = operand(r, &u);
+            if matches!(k, StrSet::Lang(_)) {
+                return k;
+            }
+        };
+        for _ in 0..40 {
+            let pos: Vec<StrSet> = (0..3).map(|_| keys(&mut r)).collect();
+            let neg: Vec<StrSet> = (0..2).map(|_| keys(&mut r)).collect();
+            for units in [0, 50, 500, 5_000, 50_000, 5_000_000] {
+                let run = |p: Vec<&StrSet>, n: Vec<&StrSet>| {
+                    let mut w = StrWork::new(units);
+                    (is_empty_in(&p, &n, &mut w), w.spent(), w.was_cut())
+                };
+                let a = run(pos.iter().collect(), neg.iter().collect());
+                let b = run(pos.iter().rev().collect(), neg.iter().rev().collect());
+                assert_eq!(a, b, "units {units}");
+                if units == 0 {
+                    assert_eq!(a.0, None, "a product needs work");
+                    assert!(a.2);
+                }
+            }
+        }
+        // An empty `pos` is Σ*, which no finite subtraction empties.
+        let k = keys(&mut r);
+        assert_eq!(
+            is_empty_in(&[], &[&k], &mut StrWork::new(1 << 30)),
+            Some(false)
+        );
+        assert_eq!(
+            is_empty_in(&[], &[&StrSet::Top], &mut StrWork::new(0)),
+            Some(true)
+        );
+    }
+
+    /// A cut is `None`, never a guess; more than `u64::MAX` strings is `Infinite`.
+    #[test]
+    fn cuts_are_none_and_huge_counts_infinite() {
+        let a = decode(&spec_of(0, None, &["[ab]*a[ab]{6}".to_string()].into())).expect("key");
+        let b = decode(&spec_of(0, None, &["[ab]*b[ab]{6}".to_string()].into())).expect("key");
+        let mut w = StrWork::new(0);
+        assert_eq!(a.subset_in(&b, &mut w), None);
+        assert_eq!(a.disjoint_in(&b, &mut w), None);
+        assert!(w.was_cut());
+        let big = decode(&spec_of(0, None, &["[a-z]{20}".to_string()].into())).expect("key");
+        assert_eq!(
+            big.count_in(&mut StrWork::new(1 << 30)),
+            Some(StrCount::Infinite)
+        );
+        assert_eq!(
+            StrSet::Top.count_in(&mut StrWork::new(0)),
+            Some(StrCount::Infinite)
+        );
+    }
+
+    /// A member outside XML `Char` is never concluded from (#728 N1, as agreed for stage 3b).
+    #[test]
+    fn a_non_char_member_is_never_concluded_from() {
+        let x = StrSet::singleton("x\u{1}y".to_string());
+        let xb = StrSet::Set(["x\u{1}y".to_string(), "b".to_string()].into());
+        let b = StrSet::singleton("b".to_string());
+        let l = decode(&spec_of(0, None, &["[^a]*".to_string()].into())).expect("key");
+        let w = &mut StrWork::new(1 << 30);
+        assert_eq!(x.subset_in(&xb, w), Some(true), "the same literal");
+        assert_eq!(x.subset_in(&b, w), Some(false));
+        assert_eq!(x.subset_in(&l, w), Some(false));
+        assert_eq!(x.disjoint_in(&b, w), Some(false));
+        assert_eq!(x.disjoint_in(&l, w), Some(false));
+        assert_eq!(x.intersect_in(&b, w), None);
+        assert_eq!(x.intersect_in(&l, w), None);
+        assert_eq!(l.member("x\u{1}y"), None);
+        assert_eq!(l.member("b"), Some(true));
+        assert_eq!(is_empty_in(&[&x], &[&StrSet::Top], w), Some(false));
+        assert_eq!(is_empty_in(&[&x, &b], &[], w), Some(false));
+    }
+
+    /// Content keys and hashes follow content, never the `Arc`.
+    #[test]
+    fn content_keys_follow_content() {
+        use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
+        let h = |s: &StrSet| BuildHasherDefault::<DefaultHasher>::default().hash_one(s);
+        let a = decode(&spec_of(0, None, &["[ab]+".to_string()].into())).expect("key");
+        clear_memo();
+        let b = decode(&spec_of(0, None, &["[ab]+".to_string()].into())).expect("key");
+        let (StrSet::Lang(ka), StrSet::Lang(kb)) = (&a, &b) else {
+            panic!()
+        };
+        assert!(!Arc::ptr_eq(ka, kb), "two compilations");
+        assert_eq!(a, b);
+        assert_eq!(a.content_key(), b.content_key());
+        assert_eq!(h(&a), h(&b));
+        let c = decode(&spec_of(0, None, &["[ab]*".to_string()].into())).expect("key");
+        assert_ne!(a.content_key(), c.content_key());
     }
 }

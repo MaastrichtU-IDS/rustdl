@@ -132,8 +132,7 @@ All notable changes to rustdl are documented here. Format is based on
     keyed exactly too, and so are varchar-shaped patterns such as `[\p{L}\p{N} ]{1,255}`,
     which #727 decides in closed form. Not covered, and still weakened or dropped as in
     #723: a pattern whose automaton is over the compile budget, and pattern text over
-    4 KB. Only `xsd:string` is keyed exactly; the derived string types are still
-    weakened.
+    4 KB. The derived string types are keyed by the next entry (PR2b).
   - Relations between two languages are budgeted per conversion
     (`RUSTDL_STRING_LANG_WORK`, default 50,000,000 work units). A relation cut by the
     budget is answered as "not related" (sound) and counted in `dropped` as
@@ -142,6 +141,23 @@ All notable changes to rustdl are documented here. Format is based on
   - Justifications and proofs show such a key as its restriction
     (`urn:rustdl-dkey:str:xsd:string[pattern "[0-9]+"]`), never its internal encoding.
   - `RUSTDL_STRING_LANG_KEYS=0` restores the #723 behaviour.
+
+- **The derived string types are reasoned with exactly (#722, stage PR2b).**
+  - `xsd:normalizedString`, `xsd:token`, `xsd:language`, `xsd:NMTOKEN`, `xsd:Name` and
+    `xsd:NCName`, bare or restricted by `pattern` / length facets, are exact string
+    languages (their XSD 1.1 patterns, with `\i` / `\c` the XML `NameStartChar` /
+    `NameChar` productions), where #723 weakened them to `xsd:string` where positive.
+    So `" a"` is no token, `"a:b"` is a Name and no NCName, a language tag has at most
+    8 letters per subtag, and the hierarchy is derived (language ⊑ NCName ⊑ Name ⊑
+    NMTOKEN ⊑ token ⊑ normalizedString ⊑ string).
+  - A well-typed derived literal is its string: `"a"^^xsd:token` is `"a"`. OWL 2 has no
+    whitespace normalisation, so `" a "^^xsd:token` is ill-typed; like a literal outside
+    XML `Char`, it is never concluded from and is listed in `dropped`.
+  - A string-set API with explicit budgets (`StrWork`, `subset_in`, `disjoint_in`,
+    `intersect_in`, `is_empty_in`, `count_in`, `member`, `content_key`) for the coming
+    per-node string reasoning; the conversion-time operations are wrappers over it and
+    answer as before.
+  - `RUSTDL_STRING_LANG_KEYS=0` restores the #723 behaviour for these types too.
 
 - **Axioms using a facet-restricted `xsd:string` are kept, weakened, instead of dropped
   (#722).**

@@ -1482,7 +1482,7 @@ const XSD_STRING: &str = "http://www.w3.org/2001/XMLSchema#string";
 /// is then not counted exactly: a miss, never a wrong answer (#728 review F3). Relations
 /// involving it are exact when computed; a computation cut by the budget answers on the
 /// sound side (not a subset, not disjoint).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum StrSet {
     Top,
     Set(BTreeSet<String>),
@@ -1497,21 +1497,37 @@ impl StrSet {
     }
 
     /// `self ⊆ other`: anything ⊆ `Top`; `Top` is a subset only of `Top`;
-    /// two finite sets compare by ordinary set inclusion.
+    /// two finite sets compare by ordinary set inclusion. In conversion: a relation cut
+    /// by the budget answers `false` (sound).
     pub fn subset(&self, other: &Self) -> bool {
-        use crate::string_lang::{lang_subset, lang_within_set};
+        use crate::string_lang::{StrWork, lang_within_set};
         match (self, other) {
-            (_, StrSet::Top) => true,
-            // A `Lang` is never every string, and `Top` is not finite.
-            (StrSet::Top, StrSet::Set(_) | StrSet::Lang(_)) => false,
-            (StrSet::Set(a), StrSet::Set(b)) => a.is_subset(b),
-            (StrSet::Set(a), StrSet::Lang(l)) => a.iter().all(|s| l.lang().contains(s)),
+            // Conversion keeps its size shortcut (`lang_within_set`).
             (StrSet::Lang(l), StrSet::Set(b)) => lang_within_set(l, b),
-            (StrSet::Lang(a), StrSet::Lang(b)) => lang_subset(a, b),
+            _ => self
+                .subset_in(other, &mut StrWork::conversion())
+                .unwrap_or(false),
         }
     }
 
-    /// Whether the string `s` is a member.
+    /// `self ⊆ other` on `work`; `None` on a cut (#722 stage 2b). A member outside XML `Char`
+    /// on the left is never concluded from: it is inside only a set holding the same
+    /// literal (one literal denotes one thing, whatever it is).
+    pub fn subset_in(&self, other: &Self, work: &mut crate::string_lang::StrWork) -> Option<bool> {
+        use crate::string_lang::{lang_subset_in, lang_within_set_in};
+        match (self, other) {
+            (_, StrSet::Top) => Some(true),
+            // A `Lang` is never every string, and `Top` is not finite.
+            (StrSet::Top, StrSet::Set(_) | StrSet::Lang(_)) => Some(false),
+            (StrSet::Set(a), StrSet::Set(b)) => Some(a.is_subset(b)),
+            (StrSet::Set(a), StrSet::Lang(l)) => Some(a.iter().all(|s| l.lang().contains(s))),
+            (StrSet::Lang(l), StrSet::Set(b)) => lang_within_set_in(l, b, work),
+            (StrSet::Lang(a), StrSet::Lang(b)) => lang_subset_in(a, b, work),
+        }
+    }
+
+    /// Whether the string `s` is a member. `false` for a word outside XML `Char`; callers
+    /// that must not conclude from such a word use [`StrSet::member`].
     pub fn contains(&self, s: &str) -> bool {
         match self {
             StrSet::Top => true,
@@ -1520,24 +1536,42 @@ impl StrSet {
         }
     }
 
+    /// Whether `s` is a member: `None` for a word outside XML `Char`, which is never
+    /// concluded from (#722 stage 2b, for stage 3b's `Set ∩ Lang` filter: keep it).
+    #[must_use]
+    pub fn member(&self, s: &str) -> Option<bool> {
+        owl_dl_strings::class::str_in_sigma(s).then(|| self.contains(s))
+    }
+
     /// Phase D11b: `self ∩ other = ∅` — conservative. `Top` (= every string)
     /// overlaps everything, so it is NEVER disjoint; two finite enumerations
-    /// are disjoint iff they share no member.
+    /// are disjoint iff they share no member. In conversion: a cut answers `false`.
     pub fn disjoint(&self, other: &Self) -> bool {
+        self.disjoint_in(other, &mut crate::string_lang::StrWork::conversion())
+            .unwrap_or(false)
+    }
+
+    /// `self ∩ other = ∅` on `work`; `None` on a cut (#722 stage 2b).
+    pub fn disjoint_in(
+        &self,
+        other: &Self,
+        work: &mut crate::string_lang::StrWork,
+    ) -> Option<bool> {
         match (self, other) {
-            (StrSet::Top, _) | (_, StrSet::Top) => false,
+            (StrSet::Top, _) | (_, StrSet::Top) => Some(false),
             // #728 review F2/N1: a member with a character outside XML `Char` is no
             // string value a range could hold or exclude; as for literals
             // (`literal_provably_outside_range`), it is never concluded from: it "may be
             // in" any other range, so the two are not disjoint. For two finite sets too
             // (`b|c` normalises to one, and so does `DataOneOf`).
             (StrSet::Set(a), StrSet::Set(b)) => {
-                all_in_sigma(a) && all_in_sigma(b) && a.is_disjoint(b)
+                Some(all_in_sigma(a) && all_in_sigma(b) && a.is_disjoint(b))
             }
-            (StrSet::Set(a), StrSet::Lang(l)) | (StrSet::Lang(l), StrSet::Set(a)) => !a
-                .iter()
-                .any(|s| !owl_dl_strings::class::str_in_sigma(s) || l.lang().contains(s)),
-            (StrSet::Lang(a), StrSet::Lang(b)) => crate::string_lang::lang_disjoint(a, b),
+            (StrSet::Set(a), StrSet::Lang(l)) | (StrSet::Lang(l), StrSet::Set(a)) => Some(
+                !a.iter()
+                    .any(|s| !owl_dl_strings::class::str_in_sigma(s) || l.lang().contains(s)),
+            ),
+            (StrSet::Lang(a), StrSet::Lang(b)) => crate::string_lang::lang_disjoint_in(a, b, work),
         }
     }
 
@@ -1548,6 +1582,19 @@ impl StrSet {
     /// including a finite set with a member outside XML `Char`, which is neither kept
     /// nor dropped (#728 review F2/N1).
     pub(crate) fn intersect(&self, other: &Self) -> Option<Self> {
+        self.intersect_in(other, &mut crate::string_lang::StrWork::conversion())
+    }
+
+    /// `self ∩ other` on `work` (#722 stage 2b), as [`StrSet::intersect`]: `None` when unknown
+    /// (no exact key: a merged spec over the pattern cap, a key over its compile budget,
+    /// or a finite set with a member outside XML `Char`). Every other `Lang ∩ Lang` is a
+    /// key, normalised (∅ → `Set(∅)`, Σ* → `Top`, ≤ 64 strings → `Set`). The product is
+    /// compiled from its spec under the key compile budget, not charged to `work`.
+    pub fn intersect_in(
+        &self,
+        other: &Self,
+        _work: &mut crate::string_lang::StrWork,
+    ) -> Option<Self> {
         Some(match (self, other) {
             (StrSet::Top, x) | (x, StrSet::Top) => x.clone(),
             (StrSet::Set(a), StrSet::Set(b)) => {
@@ -1564,6 +1611,32 @@ impl StrSet {
             }
             (StrSet::Lang(a), StrSet::Lang(b)) => crate::string_lang::conjunction(a, b)?,
         })
+    }
+
+    /// How many strings, on `work`; `None` on a cut (#722 stage 2b). `Top` and every
+    /// language past `u64::MAX` strings are `Infinite`.
+    pub fn count_in(
+        &self,
+        work: &mut crate::string_lang::StrWork,
+    ) -> Option<crate::string_lang::StrCount> {
+        use crate::string_lang::StrCount;
+        match self {
+            StrSet::Top => Some(StrCount::Infinite),
+            StrSet::Set(m) => Some(StrCount::Finite(m.len() as u64)),
+            StrSet::Lang(l) => work.run(|bg| l.lang().count(bg)).map(|c| match c {
+                owl_dl_strings::Count::Finite(n) => StrCount::Finite(n),
+                owl_dl_strings::Count::Overflow | owl_dl_strings::Count::Infinite => {
+                    StrCount::Infinite
+                }
+            }),
+        }
+    }
+
+    /// A string identifying the content (#722 stage 2b): equal for equal sets, different
+    /// otherwise (the `DKey` IRI). For memo keys; never compare `Arc` pointers.
+    #[must_use]
+    pub fn content_key(&self) -> String {
+        crate::convert::str_dkey_iri(self)
     }
 
     /// True iff the set contains no string (only possible for finite sets).
@@ -1714,6 +1787,13 @@ pub(crate) fn exact_string_literal<A: ForIRI>(l: &Literal<A>) -> Option<String> 
             literal,
             datatype_iri,
         } if datatype_iri.as_ref() == XSD_STRING => Some(literal.clone()),
+        // #722 stage 2b: a well-typed literal of a derived string type is that string.
+        Literal::Datatype {
+            literal,
+            datatype_iri,
+        } if crate::string_lang::derived_pattern(datatype_iri.as_ref()).is_some() => {
+            crate::string_lang::derived_literal(literal, datatype_iri.as_ref())
+        }
         // #322: `"x@"^^rdf:PlainLiteral` (empty tag) is the plain string `"x"`.
         _ => match plain_literal_parts(l)? {
             (lex, tag) if tag.is_empty() => Some(lex),
@@ -1732,7 +1812,13 @@ pub(crate) fn parse_string_range<A: ForIRI>(dr: &DataRange<A>) -> Option<StrSet>
         DataRange::Datatype(dt) if dt.0.as_ref() == XSD_STRING => Some(StrSet::Top),
         // #722 PR2a: `xsd:string` restricted by pattern / length facets, exactly.
         DataRange::DatatypeRestriction(dt, facets) if dt.0.as_ref() == XSD_STRING => {
-            crate::string_lang::restriction(facets)
+            crate::string_lang::restriction(dt.0.as_ref(), facets)
+        }
+        // #722 stage 2b: the derived string types, bare or restricted, exactly.
+        DataRange::Datatype(dt) => crate::string_lang::derived_type(dt.0.as_ref()),
+        DataRange::DatatypeRestriction(dt, facets) => {
+            crate::string_lang::derived_pattern(dt.0.as_ref())?;
+            crate::string_lang::restriction(dt.0.as_ref(), facets)
         }
         DataRange::DataOneOf(lits) if !lits.is_empty() => {
             let mut set = BTreeSet::new();

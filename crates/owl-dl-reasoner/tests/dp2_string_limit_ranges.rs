@@ -152,15 +152,14 @@ fn values_inside_a_string_language_limit_are_counted() {
     )));
 }
 
-/// KNOWN MISSES, sound: values that DO lie in a narrower range are not counted
-/// against it, since DP-2 has no lexical check for those types. `HermiT` says
-/// inconsistent. FLIP when a membership check exists. Also: typed `xsd:token`
-/// literals are not read as strings, so they are not counted against an
-/// `xsd:string` limit either.
+/// Values that lie in a narrower range are counted against it (flipped by #722 stage 2b,
+/// which gives the derived types a membership check), and typed `xsd:token` literals are
+/// strings, counted against an `xsd:string` limit. `HermiT` says inconsistent for both.
+/// With `RUSTDL_STRING_LANG_KEYS=0` both are consistent again (a miss).
 #[test]
-fn values_inside_a_narrower_limit_are_a_known_miss() {
-    assert!(consistent(&limit("xsd:token", "\"ab\"", "\"cd\"")));
-    assert!(consistent(&limit(
+fn values_inside_a_narrower_limit_are_counted() {
+    assert!(!consistent(&limit("xsd:token", "\"ab\"", "\"cd\"")));
+    assert!(!consistent(&limit(
         "xsd:string",
         "\"ab\"^^xsd:token",
         "\"cd\"^^xsd:token"

@@ -358,8 +358,9 @@ fn an_unencoded_chain_block_is_trusted_and_counted() {
 }
 
 /// #736: `classify_object_property_hierarchy` / `classify_data_property_hierarchy`
-/// took the light lazy route, so they answered on W1 (an `ABox` union, `MISSED[0]`),
-/// W8 (`TBox` only, `MISSED[4]`) and the other inconsistencies the cheap guard misses.
+/// took the light lazy route, which already erred on `MISSED[0..3]` (an `ABox` union,
+/// a `∀`, an object count) but answered, unflagged, on the data count (`MISSED[3]`) and
+/// the `TBox`-only clash (W8, `MISSED[4]`). Every case is an error now.
 #[test]
 fn single_side_functions_error_where_the_guard_missed() {
     let _g = lock();
@@ -485,4 +486,82 @@ fn a_trusted_answer_does_not_leak_into_the_next() {
         !h.relies_on_trusted_consistency,
         "the previous decision's flag leaked"
     );
+}
+
+/// #736 (Fable's #738 review, F1): with `RUSTDL_PROPERTY_HIERARCHY_CONSISTENCY=0` the
+/// single-side functions keep 0.6's light lazy check, which errs on an `ABox` union, a
+/// `∀` and an object count (`MISSED[0..3]`), so `=0` is never weaker than 0.6.
+#[test]
+fn the_flag_off_keeps_the_light_check_on_single_side_functions() {
+    let _g = lock();
+    let _f = SetEnvGuard::set("RUSTDL_PROPERTY_HIERARCHY_CONSISTENCY", "0");
+    for body in &MISSED[..3] {
+        let o = onto(body);
+        assert!(
+            matches!(
+                classify_object_property_hierarchy(&o),
+                Err(ReasonError::Inconsistent)
+            ),
+            "object: {body}"
+        );
+        assert!(
+            matches!(
+                classify_data_property_hierarchy(&o),
+                Err(ReasonError::Inconsistent)
+            ),
+            "data: {body}"
+        );
+    }
+    for body in CONSISTENT {
+        let o = onto(body);
+        assert!(classify_object_property_hierarchy(&o).is_ok(), "{body}");
+        assert!(classify_data_property_hierarchy(&o).is_ok(), "{body}");
+    }
+}
+
+/// #736 (Fable's #738 review, F2): the functions' own per-query scope nests inside a
+/// caller's. Whatever they answer (consistent, trusted, an error), the caller's scope is
+/// still held after each call, and none is left behind once the caller's is dropped.
+#[test]
+fn the_functions_scope_nests_inside_a_callers() {
+    use owl_dl_core::nonsimple::{per_query_scope, per_query_scope_active};
+    let _g = lock();
+    assert!(!per_query_scope_active());
+    let mut kbs: Vec<SetOntology<RcStr>> = CONSISTENT
+        .iter()
+        .chain(&MISSED)
+        .chain(&CAUGHT)
+        .chain(TRUST.iter().map(|(b, _)| b))
+        .map(|b| onto(b))
+        .collect();
+    kbs.push(lp3_tbox());
+    {
+        let _outer = per_query_scope();
+        for (k, o) in kbs.iter().enumerate() {
+            let _ = classify_property_hierarchies(o);
+            assert!(
+                per_query_scope_active(),
+                "pair ended the caller's scope: kb {k}"
+            );
+            let _ = classify_object_property_hierarchy(o);
+            assert!(
+                per_query_scope_active(),
+                "object ended the caller's scope: kb {k}"
+            );
+            let _ = classify_data_property_hierarchy(o);
+            assert!(
+                per_query_scope_active(),
+                "data ended the caller's scope: kb {k}"
+            );
+        }
+        assert!(matches!(
+            classify_object_property_hierarchy(kbs.last().unwrap()),
+            Err(ReasonError::Inconsistent)
+        ));
+    }
+    assert!(!per_query_scope_active());
+    for o in &kbs {
+        let _ = classify_object_property_hierarchy(o);
+        assert!(!per_query_scope_active(), "a call left the scope behind");
+    }
 }

@@ -681,7 +681,9 @@ thread_local! {
 /// commands (`sat`, `subclass`, `explain`, `sat-expr`, `subclass-expr`, `consistent`,
 /// `property-hierarchy`) hold it around their one query, and the reasoner's property-hierarchy
 /// functions hold it themselves (#736); `classify`, `realize` and other library callers do
-/// not, so their encoding is unchanged.
+/// not, so their encoding is unchanged. The scope is thread-local: a rayon worker that holds it
+/// and steals an unrelated task while it waits runs that task under the scope too, which can
+/// change that task's encoding (a minimised retry), never its soundness.
 #[must_use = "the scope lasts only while the guard is alive"]
 pub fn per_query_scope() -> PerQueryScope {
     PerQueryScope(PER_QUERY_SCOPE.with(|s| s.replace(true)))

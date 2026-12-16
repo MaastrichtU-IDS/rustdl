@@ -66,6 +66,16 @@ struct ConsistencySignals {
     chain_block_sats: u64,
 }
 
+impl ConsistencySignals {
+    /// The light lazy check's signal (`RUSTDL_PROPERTY_HIERARCHY_CONSISTENCY=0`).
+    fn light(undetermined: bool) -> Self {
+        Self {
+            undetermined,
+            ..Self::default()
+        }
+    }
+}
+
 /// Turn a transitive `(sub, sup)` closure into equivalence groups + Hasse edges.
 fn from_closure(
     closure: Vec<(String, String)>,
@@ -149,6 +159,10 @@ fn from_closure(
 pub fn classify_object_property_hierarchy<A: ForIRI>(
     onto: &SetOntology<A>,
 ) -> Result<PropertyClassification, ReasonError> {
+    if single_side_light_route() {
+        let (pairs, undetermined) = crate::materialize_subobjectproperty_axioms_reporting(onto)?;
+        return Ok(from_closure(pairs, ConsistencySignals::light(undetermined)));
+    }
     let _pq = owl_dl_core::nonsimple::per_query_scope();
     let d = decide(onto)?;
     Ok(from_closure(
@@ -166,12 +180,26 @@ pub fn classify_object_property_hierarchy<A: ForIRI>(
 pub fn classify_data_property_hierarchy<A: ForIRI>(
     onto: &SetOntology<A>,
 ) -> Result<PropertyClassification, ReasonError> {
+    if single_side_light_route() {
+        let (pairs, undetermined) = crate::materialize_subdataproperty_axioms_reporting(onto)?;
+        return Ok(from_closure(pairs, ConsistencySignals::light(undetermined)));
+    }
     let _pq = owl_dl_core::nonsimple::per_query_scope();
     let d = decide(onto)?;
     Ok(from_closure(
         crate::property_closure::data_named_pairs(&crate::property_closure::data_edges(onto)),
         d.signals,
     ))
+}
+
+/// #736: with `RUSTDL_PROPERTY_HIERARCHY_CONSISTENCY=0` the single-side functions keep
+/// 0.6's route: the cheap guard, then the light lazy check
+/// ([`crate::materialize_subobjectproperty_axioms_reporting`]), with no per-query scope.
+/// That check already errs on an `ABox` union, a `∀` or an object count, so `=0` is no
+/// weaker than 0.6; its give-up now sets
+/// [`PropertyClassification::consistency_undetermined`]. (`=report` takes the decision.)
+fn single_side_light_route() -> bool {
+    !property_hierarchy_consistency_enabled() && !property_hierarchy_consistency_report()
 }
 
 /// A KB the property hierarchies' consistency decision did not find inconsistent.
@@ -287,7 +315,8 @@ pub fn classify_property_hierarchies<A: ForIRI>(
 /// `consistency_undetermined`; a consistency-wedge `Sat` nothing verified is taken as
 /// consistent and sets `relies_on_trusted_consistency`, as `consistent` reports it.
 ///
-/// **Default ON**; `=0` reverts; `=report` runs the decision and prints its verdict on
+/// **Default ON**; `=0` reverts (the pair to the guard alone, the single-side functions
+/// to 0.6's light lazy check); `=report` runs the decision and prints its verdict on
 /// stderr without acting on it.
 #[must_use]
 pub fn property_hierarchy_consistency_enabled() -> bool {

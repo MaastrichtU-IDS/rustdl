@@ -146,7 +146,10 @@ All notable changes to rustdl are documented here. Format is based on
   holds for a `∀` filter of the other bucket (`∀p.decimal[0,1]` with the integer 5). The
   `DataIntersectionOf` spelling, which the lowering above newly sends down this path, is
   decided too. Kill switch `RUSTDL_DKEY_INT_DECIMAL_COPY=0` (default on) restores the
-  per-bucket count, a miss again.
+  per-bucket count, a miss again. Still not decided (on main too): a decimal that is not
+  whole under an integer filter or range (`DataPropertyRange(p integer[3,5])` with
+  `p(i, 4.5)` reads consistent, signalled by `relies_on_trusted_consistency` and the #589
+  note).
 
 - **`property-hierarchy` decides the ontology's consistency (#732).**
   - It checked consistency with the cheap query guard alone (`ABox` saturation, the EL

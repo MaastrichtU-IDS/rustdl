@@ -10,8 +10,9 @@
 //!
 //! Now each integer demand is also a demand in the decimal bucket (implied: the value
 //! is a decimal), and a decimal demand that allows only whole numbers is also an
-//! integer demand (exact). A decimal that is not whole is never counted in an integer
-//! range: `4.5` is not an integer.
+//! integer demand (implied: a whole point exactly, a set of whole numbers over its
+//! integer hull). A decimal that is not whole is never counted in an integer range:
+//! `4.5` is not an integer.
 //!
 //! ORACLE: `HermiT` 1.4.5 on every verdict below (the reference for integer vs decimal;
 //! `Konclude` is wrong there). Records: `~/rustdl/sweeps/assurance/722/pr4/i742/`.
@@ -215,7 +216,13 @@ fn a_super_role_limit_counts_a_sub_role_integer() {
 }
 
 /// A filter of the other bucket: `∀p.decimal[0,1]` with the integer `5` (unsat) or `1`
-/// (sat); `∀p.integer[0,3]` with the decimal `4.0` (unsat) or `3.0` (sat).
+/// (sat); `∀p.integer[0,3]` with the decimal `4.0` (unsat) or `3.0` (sat). This does not
+/// guard #742: it passes with either copy switched off (an existing check decides it).
+///
+/// Not decided, on main and here alike: a decimal that is not whole under an integer
+/// filter or range. `DataPropertyRange(p integer[3,5])` with `p(i, 4.5)` is inconsistent
+/// (`4.5` is no integer) but reads consistent, signalled by `relies_on_trusted_consistency`
+/// and `data_case_split_risk` (the #589 note). Not pinned either way.
 #[test]
 fn a_filter_reads_the_other_bucket() {
     let cls = |filter: &str, v: &str| {
@@ -230,4 +237,59 @@ fn a_filter_reads_the_other_bucket() {
     assert!(class_sat("dec-filter-int1", &cls(d01, &int("1"))));
     assert!(!class_sat("int-filter-dec4.0", &cls(i03, &dec("4.0"))));
     assert!(class_sat("int-filter-dec3.0", &cls(i03, &dec("3.0"))));
+}
+
+/// A copied demand carries its premises' dependencies, so a clash it causes backjumps to
+/// the disjunct that chose the value and the search tries the other one. Each case is
+/// satisfiable only through its second disjunct; a copy with empty deps closes the first
+/// branch as if nothing could be undone and reads unsat (the #741 review's sabotage: 9 of
+/// 16 such canaries went false-unsat while every other test passed). `HermiT`: all
+/// satisfiable. Records: Fable's `fable741/c5/s{1,10,11}`.
+///
+/// - `s1`: `(X ⊔ Y) ⊓ (p=4 ⊔ p=6) ⊓ p=4.5 ⊓ ≤1 p.decimal[3,5]`; `6` leaves one value in range.
+/// - `s10`: `(p=4.0 ⊔ p=6.0) ⊓ (X ⊔ Y) ⊓ p=5 ⊓ ≤1 p.integer[3,5]`; `6.0` does.
+/// - `s11`: `(∀p.decimal[0,1] ⊔ ∀p.decimal[3,5]) ⊓ (X ⊔ Y) ⊓ (p=7 ⊔ p=4)`; `[3,5]` with `4`.
+#[test]
+fn a_copied_demand_carries_its_dependencies() {
+    let xy = "Declaration(Class(:X)) Declaration(Class(:Y))\n";
+    let cases = [
+        (
+            "s1",
+            format!(
+                "ObjectUnionOf(:X :Y) ObjectUnionOf(DataHasValue(:p {}) DataHasValue(:p {})) \
+                 DataHasValue(:p {}) DataMaxCardinality(1 :p {DEC35})",
+                int("4"),
+                int("6"),
+                dec("4.5")
+            ),
+        ),
+        (
+            "s10",
+            format!(
+                "ObjectUnionOf(DataHasValue(:p {}) DataHasValue(:p {})) ObjectUnionOf(:X :Y) \
+                 DataHasValue(:p {}) DataMaxCardinality(1 :p {INT35})",
+                dec("4.0"),
+                dec("6.0"),
+                int("5")
+            ),
+        ),
+        (
+            "s11",
+            format!(
+                "ObjectUnionOf(DataAllValuesFrom(:p {}) DataAllValuesFrom(:p {DEC35})) \
+                 ObjectUnionOf(:X :Y) ObjectUnionOf(DataHasValue(:p {}) DataHasValue(:p {}))",
+                r#"DatatypeRestriction(xsd:decimal xsd:minInclusive "0"^^xsd:decimal xsd:maxInclusive "1"^^xsd:decimal)"#,
+                int("7"),
+                int("4")
+            ),
+        ),
+    ];
+    for (id, conj) in cases {
+        let tbox = format!("{xy}SubClassOf(:A ObjectIntersectionOf({conj}))");
+        assert!(class_sat(id, &tbox), "{id}: a false unsat\n{tbox}");
+        assert_consistent(
+            &format!("{id}.abox"),
+            &format!("{tbox}\nClassAssertion(:A :i)"),
+        );
+    }
 }

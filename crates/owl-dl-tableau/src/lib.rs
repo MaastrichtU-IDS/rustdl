@@ -4581,9 +4581,10 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
         // decimal limit, so the decimal check never counted the 4. Each integer demand
         // is also a demand in the decimal bucket, over the decimal hull of its range;
         // that is implied by the demand (every value of the range is a decimal in the
-        // hull), so it can only add clashes that hold. The reverse is exact or
-        // nothing: a decimal demand is an integer demand only when every value it
-        // allows is a whole number (a whole point, or a set of whole numbers). Done
+        // hull), so it can only add clashes that hold. The reverse is implied too: a
+        // decimal demand becomes an integer demand only when every value it allows is
+        // a whole number (a whole point, exactly; a set of whole numbers, over its
+        // integer hull, so `{3.0, 5.0}` becomes `[3,5]`). Done
         // before the hierarchy lifting, so a limit on a super-role sees it. Nothing
         // sums across buckets (every check, the unqualified limits included, is per
         // bucket), so one value counted in both is never counted twice.
@@ -5445,7 +5446,8 @@ pub fn disjoint_value_cross_bucket_enabled() -> bool {
 /// Whether a data count copies demands between the integer and decimal buckets (#742,
 /// `RUSTDL_DKEY_INT_DECIMAL_COPY`, **default ON**, `=0` reverts): an integer demand also
 /// counts, over its decimal hull, in a decimal limit, and a decimal demand allowing only
-/// whole numbers also counts in an integer limit. Off, each value counts only in its own
+/// whole numbers also counts, over its integer hull, in an integer limit (both implied by
+/// the original demand, so they only add clashes that hold). Off, each value counts only in its own
 /// bucket, as before: `≤1 p.decimal[3,5]` with `4` and `4.5` is a miss again (not an FP).
 #[must_use]
 pub fn dkey_int_decimal_copy_enabled() -> bool {

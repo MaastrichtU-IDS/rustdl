@@ -173,20 +173,32 @@ fn a_filter_reached_by_branching_does_not_clash() {
     assert!(c_unsat(&format!("{demand_g}\nSubClassOf(:C :G)")));
 }
 
-/// KNOWN MISSES, sound. An enumeration mixing datatypes is dropped whole (visibly);
-/// an integer value counted against an `xsd:decimal` limit is a different bucket
-/// (integers are decimals: one-way containment, separate reasoning). `HermiT` says
-/// unsat on both. FLIP when handled.
+/// KNOWN MISS, sound. An enumeration mixing datatypes is dropped whole (visibly).
+/// `HermiT` says unsat. FLIP when handled.
 #[test]
-fn mixed_and_cross_datatype_cases_are_known_misses() {
+fn a_mixed_datatype_enumeration_is_a_known_miss() {
     let mixed = onto(&on_c(
         "DataMinCardinality(2 :p xsd:integer) \
          DataAllValuesFrom(:p DataOneOf(\"1\"^^xsd:integer \"a\"))",
     ));
     assert!(!dropped_axioms(&mixed).expect("dropped").is_empty());
     assert!(is_class_satisfiable(&mixed, C).expect("sat"));
-    assert!(!c_unsat(&on_c(
+}
+
+/// An integer value counts against an `xsd:decimal` limit (#742: the integers are
+/// decimals, so each integer demand is also a decimal demand). `HermiT`: unsat. Was pinned
+/// as a known miss here. `RUSTDL_DKEY_INT_DECIMAL_COPY=0` restores the per-bucket count;
+/// that switch is pinned on the #742 reproducers in `owl-dl-cli/tests/capacity_fold_cli.rs`
+/// (the variable cannot be set per test in-process).
+/// The twin with one value stays satisfiable.
+#[test]
+fn an_integer_counts_against_a_decimal_limit() {
+    assert!(c_unsat(&on_c(
         "DataMaxCardinality(1 :p xsd:decimal) \
          DataHasValue(:p \"1\"^^xsd:integer) DataHasValue(:p \"2\"^^xsd:integer)"
+    )));
+    assert!(!c_unsat(&on_c(
+        "DataMaxCardinality(1 :p xsd:decimal) \
+         DataHasValue(:p \"1\"^^xsd:integer) DataHasValue(:p \"1.0\"^^xsd:decimal)"
     )));
 }

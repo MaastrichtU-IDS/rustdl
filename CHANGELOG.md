@@ -6,6 +6,8 @@ All notable changes to rustdl are documented here. Format is based on
 
 ## [Unreleased]
 
+## [0.7.0] — 2026-12-17
+
 ### Breaking
 - **`owl_dl_datatypes::CardRange::Str` holds a `StrRange`, not a `FiniteSet<String>`**, and
   `CardRange::as_str` returns `Option<StrRange>` (#722 stage PR3b). `StrRange::Top` and

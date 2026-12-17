@@ -16,8 +16,8 @@ All notable changes to rustdl are documented here. Format is based on
   `string_check_incomplete`**; a struct literal without `..Default::default()` no longer
   compiles. `QueryStats` and `InstanceFlags` gained it too, but both were already
   `#[non_exhaustive]`, so that is not a break for them.
-- **`owl_dl_core::data_axioms::StrSet` has a new variant, `Lang(Arc<LangKey>)`** (#722 stages
-  PR2a/PR3b: spec-keyed string languages). An exhaustive `match` on `StrSet` no longer
+- **`owl_dl_core::data_axioms::StrSet` has a new variant, `Lang(Arc<LangKey>)`** (#728, #722 stage
+  PR2a: spec-keyed string languages). An exhaustive `match` on `StrSet` no longer
   compiles; add an arm or a wildcard.
 - **Python: the native tuples of `is_consistent`, `is_class_satisfiable`, `is_subclass_of`,
   `is_instance_of`, `instances_of` and `realize` end with `string_check_incomplete`.** The

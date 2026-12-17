@@ -68,7 +68,10 @@ import closure first, e.g. `robot merge`, and remove the `Import` declarations),
 and other unsupported constructs. Reasoning proceeds over the supported
 fragment; the dropped axioms are surfaced as a count-by-kind diagnostic
 (`dropped_axioms`, a `dropped` block in `--json`, a stderr warning). Positives
-depending on them may be missed, never falsely asserted.
+depending on them may be missed, never falsely asserted. String datatypes
+(`xsd:pattern`, length facets, the derived string types) have their own page:
+[`docs/string-datatypes.md`](docs/string-datatypes.md) says what is exact, what is
+weakened or dropped, and which signal reports it.
 
 ## Crates
 

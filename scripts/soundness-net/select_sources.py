@@ -16,9 +16,16 @@ can be reproduced on another host:
                "cache": "...", "surfaces": [...], "queries": [10, 40], "peer_input": "ofn"}],
      "profile": [{"id": "p-...", "file": "...", "expect": {...}, "why": "...", "origin": "..."}]}
 
-Tier G, per sweep: every record whose peers agree (`oracle.verdict == "agree"`) with no spec
+Tier G (tier H for a sweep with `"tier": "H"`: a single-oracle profile, scripts/gen/oracle.py
+`hermit-only`), per sweep: every record whose peers agree (`oracle.verdict == "agree"`) with no spec
 override, label conflict or spec finding. From those it takes every former `finding`, then
 round-robins over (motif shape, polarity) groups with a seeded RNG up to `n`.
+
+Two per-sweep options (#741 review), for profiles whose records carry no `polarity`:
+  "polarity_from_motif": true   the polarity is the motif's `ent`/`ctl` component, so the
+                                round-robin balances entailed cases against their controls.
+  "include_shapes": [shape...]  every eligible record of these motif shapes is taken (before
+                                the round-robin; they count towards `n`).
 """
 import argparse
 import json
@@ -38,12 +45,17 @@ def select_sweep(sw, seed):
     recs = [json.loads(p.read_text()) for p in sorted((root / "out" / sw["tag"] / "cases")
                                                       .glob("*.json"))]
     pool = [r for r in recs if eligible(r)]
-    chosen = [r for r in pool if r["bucket"] == "finding"]
-    rest = [r for r in pool if r["bucket"] != "finding"]
+    shape = lambda r: (r.get("motif") or "none").split("/")[0]  # noqa: E731
+    include = set(sw.get("include_shapes", []))
+    chosen = [r for r in pool if r["bucket"] == "finding" or shape(r) in include]
+    rest = [r for r in pool if r not in chosen]
     groups = defaultdict(list)
     for r in rest:
-        shape = (r.get("motif") or "none").split("/")[0]
-        groups[(shape, r.get("polarity") or "-")].append(r)
+        pol = r.get("polarity") or "-"
+        if sw.get("polarity_from_motif"):
+            last = (r.get("motif") or "").split("/")[-1]
+            pol = last if last in ("ent", "ctl") else pol
+        groups[(shape(r), pol)].append(r)
     rng = random.Random(f"{seed}:{sw['name']}")
     for g in groups.values():
         rng.shuffle(g)
@@ -54,7 +66,8 @@ def select_sweep(sw, seed):
                 chosen.append(groups[k].pop())
     out = []
     for r in sorted(chosen, key=lambda r: r["case"]):
-        out.append({"tier": "G", "id": f"g{sw['name']}-{r['case']}",
+        tier = sw.get("tier", "G")
+        out.append({"tier": tier, "id": f"{tier.lower()}{sw['name']}-{r['case']}",
                     "file": str(root / "cases" / f"{r['case']}.ofn"),
                     "cache": str(root / "ocache"), "aug": str(root / "out" / "augmented"),
                     "origin": f"{sw['name']} {sw['tag']} {r['case']} bucket={r['bucket']} "

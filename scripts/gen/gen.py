@@ -68,6 +68,8 @@ PROFILES = {
     "data_zero": {},
     # Data counting (#363 after #645/#647): CountCase below, its own RNG stream.
     "data_count": {},
+    # String facets (#722 PR4): StringCase below, its own RNG stream; HermiT-only oracle.
+    "data_string": {},
     # The wedge's nominal generators (#363 after #630): NominalCase, its own RNG stream;
     # the default families with nominals and roles weighted up.
     "wedge_nominal": {**FAMILIES, "nominal": 4, "roles": 4, "card": 3},
@@ -1956,6 +1958,237 @@ class CountCase(DataCase):
                 f"# data: {' '.join(self.kinds()) or 'none'}")
 
 
+# ---------------------------------------------------------------- string facets (#722 PR4)
+# The ASCII subset where HermiT's brics reading and XSD 1.1 agree: literals and positive
+# classes over {a, b, c}, `* + ? {m} {m,n}`, `|` and groups. Never drawn: `.` (brics: any
+# char; XSD: [^\n\r]), escapes, negated classes (brics counts UTF-16 units, XSD code
+# points), anchors and brics' operators `& ~ # @ < > "`.
+STR_ATOMS = ("a", "b", "c", "[ab]", "[bc]", "[a-c]")
+STR_QUANT = ("", "", "*", "+", "?", "{2}", "{1,2}", "{0,3}")
+STR_VALS = ("", "a", "b", "c", "ab", "ba", "aa", "bb", "abc", "cab")
+STR_MOTIFS = ("s_sub", "s_disj", "s_count", "s_value", "s_empty_inter", "s_triple",
+              "s_union_all", "s_len_window", "s_abox")
+# (K1, K2, L(K1) ⊆ L(K2)?), as (pattern | facet spec) strings rendered by `str_key`.
+STR_SUB = ((("p", "a+"), ("p", "[ab]+"), True), (("p", "(ab)+"), ("p", "[ab]*"), True),
+           (("p", "a{2}"), ("len", 2), True), (("p", "[a-c]{2}"), ("max", 2), True),
+           (("p", "[ab]+"), ("p", "a+"), False), (("p", "a*"), ("p", "a+"), False),
+           (("len", 2), ("p", "[a-c]{2}"), False), (("p", "(ab)+"), ("p", "a[ab]"), False))
+# (K1, K2, disjoint?)
+STR_DISJ = ((("p", "a+"), ("p", "b+"), True), (("p", "a{3}"), ("max", 2), True),
+            (("p", "[ab]{2}"), ("p", "c*"), True), (("p", "a+"), ("p", "[ab]+"), False),
+            (("p", "a*"), ("p", "b*"), False), (("p", "[ab]{2}"), ("min", 2), False))
+# (K, |L(K)|)
+STR_COUNT = ((("p", "[ab]{2}"), 4), (("p", "a{1,3}"), 3), (("p", "(a|b)c"), 2),
+             (("pl", "[a-c]+", 1), 3))
+# (value, K, value ∈ L(K)?)
+STR_MEMBER = (("ab", ("p", "[ab]+"), True), ("", ("p", "a*"), True), ("abc", ("min", 3), True),
+              ("ab", ("p", "a+"), False), ("", ("p", "a+"), False), ("ab", ("len", 3), False))
+
+
+def str_key(spec):
+    """A string data range from a spec: ("p", pattern), ("len"|"min"|"max", n),
+    ("pl", pattern, length), ("v", value, ...)."""
+    I = lambda n: f'"{n}"^^xsd:integer'
+    k = spec[0]
+    if k == "p":
+        return f'DatatypeRestriction(xsd:string xsd:pattern "{spec[1]}")'
+    if k == "pl":
+        return f'DatatypeRestriction(xsd:string xsd:pattern "{spec[1]}" xsd:length {I(spec[2])})'
+    if k in ("len", "min", "max"):
+        f = {"len": "length", "min": "minLength", "max": "maxLength"}[k]
+        return f"DatatypeRestriction(xsd:string xsd:{f} {I(spec[1])})"
+    if k == "v":
+        return "DataOneOf(" + " ".join(f'"{v}"^^xsd:string' for v in spec[1:]) + ")"
+    raise AssertionError(spec)
+
+
+class StringCase(DataCase):
+    """`data_string` (#722 PR4): facet-restricted `xsd:string` (pattern, length, minLength,
+    maxLength), string enumerations and their Booleans, under ∃, ∀, Range, counts,
+    Functional and the ABox. Every property is a string property.
+
+    **Oracle: HermiT only** (`oracle.py`, `oracle_policy: hermit-only`). Konclude has no
+    `xsd:pattern` support (measured 2026-12-16: it reports nothing a pattern entails), and
+    may read a pattern as plain `xsd:string`, so an agreement oracle would drop or mis-score
+    every case. Patterns stay in the ASCII brics ∩ XSD subset (`STR_ATOMS`); the derived
+    types are not drawn (HermiT misses NMTOKEN ⊑ token and others, #733).
+
+    One motif per case on a fresh property `m` and fresh classes `P`, `Q`
+    (`# motif: <shape>/<i>/<ent|ctl>`), from `STR_MOTIFS`: subsumption, disjointness,
+    counting, membership, an empty intersection under ∀/Range/≥/=/≤ (#722 PR4 item 4),
+    the P4 triple (pairwise overlapping, jointly empty), ∀ over a union (a signalled drop,
+    #722 residual U), a length window, and the ABox. Strata `el` (no ∀, union, complement
+    or count in the random part) and `full`. Own RNG stream; other profiles untouched.
+    """
+
+    profile = "data_string"
+    motif_p = 1.0
+
+    def __init__(self, seed, index, profile=None):
+        self.seed, self.index = seed, index
+        self.rng = random.Random(f"{seed}:{index}:{self.profile}")
+        r = self.rng
+        self.stratum = "el" if r.random() < 0.3 else "full"
+        self.classes = [f"C{i}" for i in range(r.randint(3, 6))]
+        self.roles = ["r0"] if r.random() < 0.3 else []
+        self.dprops = [f"d{i}" for i in range(r.randint(1, 2))]
+        full = self.stratum == "full"
+        self.inds = [f"a{i}" for i in range(r.randint(1, 2))] if full and r.random() < 0.5 else []
+        self.role_axioms, self.axioms = [], []
+        self.simple = set(self.roles)
+        self.space = {d: "str" for d in self.dprops}
+        self.pool = {**POOL, "str": list(STR_VALS)}
+        self.motif = "none"
+        self._plant()
+        self.n_target = len(self.axioms) + r.randint(2, 7)
+        tries = 0
+        while len(self.axioms) < self.n_target and tries < 200:
+            tries += 1
+            ax = self.ax_any()
+            if ax and ax not in self.axioms and "DatatypeDefinition" not in ax:
+                self.axioms.append(ax)
+        self.dt_n = 0   # every drawn DatatypeDefinition was refused above: declare none
+
+    def pattern(self, depth=0):
+        r = self.rng
+        def piece():
+            a = r.choice(STR_ATOMS)
+            if depth < 1 and r.random() < 0.2:
+                a = f"({self.pattern(depth + 1)})"
+            return a + r.choice(STR_QUANT)
+        branch = lambda: "".join(piece() for _ in range(r.randint(1, 3)))
+        return branch() if r.random() < 0.75 else f"{branch()}|{branch()}"
+
+    def key(self, d=None, point=False):
+        r = self.rng
+        if point:
+            return f'DataOneOf("{r.choice(STR_VALS)}"^^xsd:string)'
+        opts = ["point", "enum", "type", "pat", "pat", "len", "patlen"]
+        if self.stratum == "full":
+            opts += ["union", "compl", "inter"]
+        k = r.choice(opts)
+        if k == "point":
+            return f'DataOneOf("{r.choice(STR_VALS)}"^^xsd:string)'
+        if k == "enum":
+            return str_key(("v", *r.sample(STR_VALS, r.randint(2, 3))))
+        if k == "type":
+            return "xsd:string"
+        if k == "pat":
+            return str_key(("p", self.pattern()))
+        if k == "len":
+            return str_key((r.choice(["len", "min", "max"]), r.randint(0, 3)))
+        if k == "patlen":
+            f = r.choice(["length", "minLength", "maxLength"])
+            return (f'DatatypeRestriction(xsd:string xsd:pattern "{self.pattern()}" '
+                    f'xsd:{f} "{r.randint(0, 3)}"^^xsd:integer)')
+        if k == "inter":
+            return f"DataIntersectionOf({self.key(d)} {self.key(d)})"
+        if k == "union":
+            return f"DataUnionOf({self.key(d)} {self.key(d)})"
+        return f"DataComplementOf({self.key(d)})"
+
+    def _plant(self):
+        r = self.rng
+        shape = r.choice(STR_MOTIFS)
+        var = r.choice(["ent", "ctl"])
+        ent = var == "ent"
+        self.motif_classes = ["P", "Q"]
+        self.motif_dprops = ["m"]
+        A = self.axioms.append
+        K = str_key
+        S = lambda v: f'"{v}"^^xsd:string'
+        AND = lambda *xs: f"ObjectIntersectionOf({' '.join(xs)})"
+        pick = lambda table, want: r.choice([i for i, t in enumerate(table) if t[-1] == want])
+        if shape == "s_sub":
+            i = pick(STR_SUB, ent)
+            k1, k2, _ = STR_SUB[i]
+            A(f"SubClassOf(:P DataSomeValuesFrom(:m {K(k1)}))")
+            A(f"EquivalentClasses(:Q DataSomeValuesFrom(:m {K(k2)}))")
+        elif shape == "s_disj":
+            i = pick(STR_DISJ, ent)
+            k1, k2, _ = STR_DISJ[i]
+            A(f"SubClassOf(:P {AND(f'DataSomeValuesFrom(:m {K(k1)})', f'DataAllValuesFrom(:m {K(k2)})')})")
+        elif shape == "s_count":
+            i = r.randrange(len(STR_COUNT))
+            k, size = STR_COUNT[i]
+            n = size + 1 if ent else size
+            if r.random() < 0.5:
+                A(f"SubClassOf(:P DataMinCardinality({n} :m {K(k)}))")
+            else:   # unqualified ≥n under a ∀ filter
+                A(f"SubClassOf(:P {AND(f'DataMinCardinality({n} :m)', f'DataAllValuesFrom(:m {K(k)})')})")
+        elif shape == "s_value":
+            i = pick(STR_MEMBER, ent)
+            v, k, _ = STR_MEMBER[i]
+            A(f"SubClassOf(:Q DataHasValue(:m {S(v)}))")
+            A(f"EquivalentClasses(:P DataSomeValuesFrom(:m {K(k)}))")
+        elif shape == "s_empty_inter":
+            # ent: K1 ∩ K2 is empty; ctl: it is not. The Q forms give Q ≡ ⊤ when empty.
+            pairs = [((("p", "a+"), ("p", "b+")), (("p", "a+"), ("p", "[ab]+"))),
+                     ((("v", "c"), ("p", "a+")), (("v", "aa"), ("p", "a+"))),
+                     ((("min", 3), ("max", 2)), (("min", 2), ("max", 2)))]
+            i = r.randrange(len(pairs))
+            k1, k2 = pairs[i][0 if ent else 1]
+            X = f"DataIntersectionOf({K(k1)} {K(k2)})"
+            i = f"{i}{(form := r.choice(['all', 'range', 'min', 'exact', 'max']))}"
+            if form == "all":
+                A(f"SubClassOf(:P {AND(f'DataAllValuesFrom(:m {X})', 'DataSomeValuesFrom(:m xsd:string)')})")
+            elif form == "range":
+                A(f"DataPropertyRange(:m {X})")
+                A("SubClassOf(:P DataSomeValuesFrom(:m xsd:string))")
+            elif form == "min":
+                A(f"SubClassOf(:P DataMinCardinality(1 :m {X}))")
+            elif form == "exact":
+                A(f"SubClassOf(:P DataExactCardinality(1 :m {X}))")
+            else:
+                A(f"EquivalentClasses(:Q DataMaxCardinality(0 :m {X}))")
+                A("SubClassOf(:P :Q)")
+        elif shape == "s_triple":
+            k3 = ("p", "[ac]+") if ent else ("p", "[a-c]+")
+            ks = (("p", "[ab]+"), ("p", "[bc]+"), k3)
+            i = r.choice(["all", "func"])
+            if i == "all":
+                A(f"SubClassOf(:P {AND(f'DataSomeValuesFrom(:m {K(ks[0])})', f'DataAllValuesFrom(:m {K(ks[1])})', f'DataAllValuesFrom(:m {K(ks[2])})')})")
+            else:
+                A("FunctionalDataProperty(:m)")
+                A(f"SubClassOf(:P {AND(*(f'DataSomeValuesFrom(:m {K(k)})' for k in ks))})")
+        elif shape == "s_union_all":
+            k3 = ("p", "c+") if ent else ("p", "[ac]+")
+            i = r.choice(["all", "range"])
+            U = f"DataUnionOf({K(('p', 'a+'))} {K(('p', 'b+'))})"
+            if i == "all":
+                A(f"SubClassOf(:P {AND(f'DataAllValuesFrom(:m {U})', f'DataSomeValuesFrom(:m {K(k3)})')})")
+            else:
+                A(f"DataPropertyRange(:m {U})")
+                A(f"SubClassOf(:P DataSomeValuesFrom(:m {K(k3)}))")
+        elif shape == "s_len_window":
+            i = 0
+            pat = "[ab]{0,1}" if ent else "[ab]{0,2}"
+            A(f"SubClassOf(:P {AND(f'DataSomeValuesFrom(:m {K(('min', 2))})', f'DataAllValuesFrom(:m {K(('p', pat))})')})")
+        elif shape == "s_abox":
+            self.motif_inds = ["x"]
+            i = r.choice(["member", "count"])
+            if i == "member":
+                A(f"DataPropertyAssertion(:m :x {S('ab')})")
+                k = ("p", "a+") if ent else ("p", "[ab]+")
+                A(f"ClassAssertion(DataAllValuesFrom(:m {K(k)}) :x)")
+            else:
+                A(f"DataPropertyAssertion(:m :x {S('a')})")
+                A(f"DataPropertyAssertion(:m :x {S('b')})")
+                A(f"ClassAssertion(DataMaxCardinality({1 if ent else 2} :m {K(('p', '[ab]+'))}) :x)")
+            A("ClassAssertion(:P :x)")
+        else:
+            raise AssertionError(shape)
+        self.motif = f"{shape}/{i}/{var}"
+
+    def ofn(self, axioms=None):
+        inds = self.inds
+        self.inds = self.inds + getattr(self, "motif_inds", [])
+        try:
+            return super().ofn(axioms)
+        finally:
+            self.inds = inds
+
+
 # ---------------------------------------------------------------- wedge nominals (#363, #570/#630)
 NOM_MOTIFS = ("n_rcycle", "n_cascade", "n_name", "n_atleast", "n_range", "n_merge", "n_extra")
 _NOM_ABOX = {("n_rcycle", None), ("n_range", "abox"), ("n_merge", "abox")}
@@ -2132,6 +2365,8 @@ def make_case(seed, index, profile="default"):
         return ZeroCase(seed, index)
     if profile == "data_count":
         return CountCase(seed, index)
+    if profile == "data_string":
+        return StringCase(seed, index)
     if profile == "wedge_nominal":
         return NominalCase(seed, index)
     return Case(seed, index, profile)
@@ -2645,6 +2880,18 @@ def self_test():
            for a in c.axioms if a not in c.motif_axioms())], [])
     ok("the motif property is never drawn at random",
        [c.index for c in dcs if c.motif == "none" and ":m " in c.ofn()], [])
+    # data_string (#722 PR4): its single oracle is sound only on the brics ∩ XSD subset.
+    pats, derived, hdr = [], 0, True
+    for i in range(300):
+        c = StringCase(20261216, i)
+        t = c.ofn()
+        pats += re.findall(r'xsd:pattern "([^"]*)"', t)
+        derived += bool(re.search(r"xsd:(normalizedString|token|language|NMTOKEN|NCName|Name)\b", t))
+        hdr &= t.startswith("# gen ") and "profile data_string" in t.splitlines()[0]
+    bad = sorted({p for p in pats if re.search(r"[.\\^$&~#@<>\"]|[^\x20-\x7e]", p)})
+    ok("data_string patterns stay in the brics ∩ XSD subset", (len(pats) > 300, bad), (True, []))
+    ok("data_string draws no derived string type", derived, 0)
+    ok("data_string headers name the profile (oracle.py keys on it)", hdr, True)
     print(f"gen self-test: {'all ok' if not fails else f'{fails} FAILED'}")
     return 1 if fails else 0
 

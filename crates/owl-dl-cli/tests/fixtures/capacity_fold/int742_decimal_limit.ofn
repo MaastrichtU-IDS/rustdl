@@ -1,0 +1,9 @@
+Prefix(:=<http://e/>)
+Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
+Ontology(<http://e/o>
+Declaration(Class(:A)) Declaration(DataProperty(:p))
+Declaration(DataProperty(:q)) Declaration(NamedIndividual(:i))
+ClassAssertion(DataMaxCardinality(1 :p DatatypeRestriction(xsd:decimal xsd:minInclusive "3"^^xsd:decimal xsd:maxInclusive "5"^^xsd:decimal)) :i)
+DataPropertyAssertion(:p :i "4"^^xsd:integer)
+DataPropertyAssertion(:p :i "4.5"^^xsd:decimal)
+)

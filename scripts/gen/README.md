@@ -192,6 +192,58 @@ Built after #645 (#647), which counts an unqualified `≥n d` against `d`'s filt
 
 **Mutants** (`mutants/MC*.patch`, base 0c57c710): MC1, MC2a/b, MC3a/b, MC4, MC5, MC6 and MC8. Their headers say what each breaks. MC2a/b and MC8 can only be detected as exposed misses: a disjoint pair sets `data_case_split_risk`, and MC8 makes classify trust the wedge.
 
+## String-facet fuzz (profile `data_string`, `run.py run --realize --sat`)
+
+Built for #722 PR4. Before it, no generated case used `xsd:pattern`, a length facet or a
+string key in a count, so no random differential reached #728's keys, #733's derived types
+or #737's per-node check.
+
+**The oracle is HermiT alone** (`oracle.py`, `HERMIT_ONLY_PROFILES`; each record carries
+`oracle_policy: hermit-only`). Konclude has no `xsd:pattern` support: measured 2026-12-16
+on `A ⊑ ∃p.a+ ⊓ ∀p.b+` (not unsat), `∃p.a+ ⊑ ∃p.[ab]+` (not derived) and a length window
+(not unsat), it reports none of them. An agreement oracle would discard every case, and a
+peer that reads a pattern as plain `xsd:string` can derive false entailments. HermiT's
+record is copied into the Konclude slot (`mirrored_from: hermit`), so agreement, projection
+and types work unchanged. **A finding here has one oracle and is adjudicated by hand before
+it counts.**
+
+**Where HermiT and XSD could differ, nothing is drawn.** HermiT compiles a pattern with
+brics, which reads `.` as any character (XSD: `[^\n\r]`), counts UTF-16 units (XSD: code
+points), and treats `& ~ # @ < > "` as operators. So patterns use only literals and positive
+classes over `{a, b, c}`, `* + ? {m} {m,n}`, `|` and groups (`STR_ATOMS`, `STR_QUANT`), and
+values are ASCII. The derived types are not drawn (HermiT misses NMTOKEN ⊑ token and others,
+#733).
+
+**HermiT is never shown a `DataIntersectionOf`.** HermiT 1.4.5 inverts `≤n` / `=n` (and `¬≥n`)
+over an intersection: `≤1 p.(a+ ∩ b+)`, an empty range, with the values `"a"` and `"b"` reads
+inconsistent. It reads a `DatatypeDefinition` of the same range right. So for a single-oracle
+profile `oracle.py` hands HermiT a copy with every intersection named
+(`name_intersections`, exact in OWL 2; a record carries `intersections_named`, and a
+single-oracle record without it is stale). The `run.py` self-test pins the rewrite. Found in
+the #741 review; the controls are in `~/rustdl/sweeps/assurance/722/pr4/i742/hermit-ctl*.out`.
+Register entry H1 in [`docs/assurance/oracle-defects.md`](../../docs/assurance/oracle-defects.md)
+(Konclude's missing pattern support is K7).
+
+**The profile** (`gen.py`, `StringCase`, its own RNG stream): every data property is a string
+property. Keys are points, enumerations, `xsd:string`, patterns, length facets, a pattern
+with a length facet, and (stratum `full`) intersections, unions and complements of them,
+under ∃, ∀, Range, data cardinalities, Functional and the ABox. One motif per case on a
+fresh `m`, `P`, `Q` (`# motif: <shape>/<form>/<ent|ctl>`):
+
+| motif | `ent` | `ctl` |
+|---|---|---|
+| `s_sub` | `P ⊑ ∃m.K1`, `Q ≡ ∃m.K2`, `L(K1) ⊆ L(K2)`: `P ⊑ Q` | not a subset |
+| `s_disj` | `P ⊑ ∃m.K1 ⊓ ∀m.K2`, disjoint: `P` unsat | overlapping |
+| `s_count` | `≥n` over a key with fewer than `n` strings (qualified, or unqualified under ∀): `P` unsat | exactly `n` strings |
+| `s_value` | `Q ⊑ hasValue(m, v)`, `P ≡ ∃m.K`, `v ∈ L(K)`: `Q ⊑ P` | `v ∉ L(K)` |
+| `s_empty_inter` | an empty `DataIntersectionOf` under ∀, Range, `≥1`, `=1`, `≤0` (#722 PR4 item 4) | non-empty |
+| `s_triple` | three keys that meet pairwise, not together (∀, or Functional with three ∃): `P` unsat | the third key widened |
+| `s_union_all` | `∀m.(a+ ∪ b+)` (or Range) against `∃m.c+`: `P` unsat. rustdl drops the union (a signalled miss) | `∃m.[ac]+` |
+| `s_len_window` | `∃m.(minLength 2) ⊓ ∀m.[ab]{0,1}`: `P` unsat | `[ab]{0,2}` |
+| `s_abox` | `x` has `"ab"` against `∀m.a+`, or `"a"`, `"b"` against `≤1 m.[ab]+`: inconsistent | `[ab]+`, `≤2` |
+
+The labels are hints; the oracle scores both variants.
+
 ## Wedge-nominal fuzz (profile `wedge_nominal`, `run.py run --realize --sat --order`)
 
 Built after #630 (49f7a703), which fires nominal-target generators first in the wedge, behind `RUSTDL_WEDGE_NOMINAL_GEN_FIRST` (default 1). Each case gets one motif (`gen.py`, `NominalCase`), on fresh classes `P Q A B N E F`, roles `nr ns nt nt1 nu` and individuals `na nb nd ne`. The header is `# motif: n_<shape>/<form>/<ent|ctl>`. The shapes are n_rcycle, n_cascade, n_name, n_atleast, n_range, n_merge and n_extra. `nom_spec` gives an inconsistent KB, `P ⊑ Q` (n_extra) or P unsat. HermiT agrees with all 32 probe labels.

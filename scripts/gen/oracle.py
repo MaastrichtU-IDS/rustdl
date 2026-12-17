@@ -151,6 +151,54 @@ def agree(k, h):
     }
 
 
+# Profiles scored against HermiT alone (#722 PR4). Konclude has no `xsd:pattern` support:
+# measured 2026-12-16, it reports nothing a pattern or length facet entails (A ⊑ ∃p.a+ ⊓
+# ∀p.b+ not unsat, ∃p.a+ ⊑ ∃p.[ab]+ not derived), and nothing guarantees it does not read
+# a pattern as plain xsd:string (which would give false entailments). An agreement oracle
+# would therefore drop or mis-score every case. The profile keeps to an ASCII subset where
+# HermiT's brics reading of a pattern is the XSD 1.1 language (gen.py, `STR_ATOMS`).
+HERMIT_ONLY_PROFILES = ("data_string",)
+_PROFILE = re.compile(r"^# gen \S+ seed \S+ case \S+ profile (\S+)", re.M)
+
+
+def hermit_only(text):
+    """Whether a case's header names a single-oracle (HermiT-only) profile."""
+    m = _PROFILE.search(text)
+    return bool(m) and m.group(1) in HERMIT_ONLY_PROFILES
+
+
+def name_intersections(text):
+    """`text` with every `DataIntersectionOf(...)` replaced by a fresh named datatype and its
+    `DatatypeDefinition` (exact in OWL 2), innermost first; and how many were named.
+
+    HermiT 1.4.5 inverts `≤n` / `=n` (and `¬≥n`) over a `DataIntersectionOf`: `≤1 p.(a+ ∩ b+)`
+    (empty) with the values "a" and "b" reads inconsistent, `≤1 p.(decimal[3,5] ∩
+    xsd:decimal)` with 1.5 and 9.5 too. It reads a `DatatypeDefinition` of the same range
+    right (#741 review; tests/soundness-net/MANIFEST.md, *Tier H*). A single-oracle profile has
+    no second peer to catch that, so HermiT is only ever shown the named form."""
+    defs = []
+    while True:
+        found = None
+        for m in re.finditer(r"DataIntersectionOf\(", text):
+            i, depth = m.end(), 1
+            while depth:
+                depth += {"(": 1, ")": -1}.get(text[i], 0)
+                i += 1
+            if "DataIntersectionOf(" not in text[m.end():i]:
+                found = (m.start(), i)
+                break
+        if not found:
+            break
+        a, b = found
+        name = f"<urn:rustdl:gen-oracle#DX{len(defs)}>"
+        defs.append(f"Declaration(Datatype({name}))\nDatatypeDefinition({name} {text[a:b]})")
+        text = text[:a] + name + text[b:]
+    if defs:
+        j = text.rstrip().rfind(")")
+        text = text[:j] + "\n".join(defs) + "\n)\n"
+    return text, len(defs)
+
+
 def sha(text):
     return hashlib.sha256(text.encode()).hexdigest()
 
@@ -162,7 +210,9 @@ def oracle(path, cache_dir):
     cache = Path(cache_dir) / f"{key[:2]}/{key}.json"
     if cache.exists():
         rec = json.loads(cache.read_text())
-        if rec.get("oracle_version") == ORACLE_VERSION:
+        # A single-oracle record from before `name_intersections` is stale (#741 review).
+        if rec.get("oracle_version") == ORACLE_VERSION and (
+                rec.get("oracle_policy") != "hermit-only" or rec.get("intersections_named")):
             return rec
     classes = declared_classes(text)
     if not classes:
@@ -171,14 +221,25 @@ def oracle(path, cache_dir):
         rec = {"oracle_version": ORACLE_VERSION, "sha256": key, "verdict": "invalid",
                "kinds": ["no declared classes"], "answer": None, "konclude": {}, "hermit": {}}
         return rec
+    single = hermit_only(text)
     with tempfile.TemporaryDirectory(prefix="gen-oracle-") as work:
         src = Path(work) / "case.ofn"
         src.write_text(text)
-        k = konclude(src, classes, work)
-        h = hermit(src, classes, work)
+        if single:
+            named = Path(work) / "case-named.ofn"
+            named.write_text(name_intersections(text)[0])
+            h = hermit(named, classes, work)
+        else:
+            h = hermit(src, classes, work)
+        # Single-oracle profiles: HermiT's record stands in for Konclude's, so agreement,
+        # projection and types read one peer (see `hermit_only`).
+        k = dict(h, mirrored_from="hermit") if single else konclude(src, classes, work)
     verdict, kinds, ans = agree(k, h)
     rec = {"oracle_version": ORACLE_VERSION, "sha256": key, "verdict": verdict,
            "kinds": kinds, "answer": ans, "konclude": k, "hermit": h}
+    if single:
+        rec["oracle_policy"] = "hermit-only"
+        rec["intersections_named"] = True
     cache.parent.mkdir(parents=True, exist_ok=True)
     tmp = cache.with_suffix(".part")
     tmp.write_text(json.dumps(rec))

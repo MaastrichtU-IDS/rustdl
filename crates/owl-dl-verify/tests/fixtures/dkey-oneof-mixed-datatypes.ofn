@@ -1,0 +1,8 @@
+Prefix(:=<http://ex.org/>)
+Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
+Ontology(<http://ex.org/d3>
+Declaration(Class(:A))
+Declaration(DataProperty(:p))
+SubClassOf(:A DataMinCardinality(2 :p xsd:integer))
+SubClassOf(:A DataAllValuesFrom(:p DataOneOf("1"^^xsd:integer "a")))
+)

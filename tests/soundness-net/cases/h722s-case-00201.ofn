@@ -1,0 +1,28 @@
+# gen 2d229542a3a2 seed 20261216 case 201 profile data_string
+# data-stratum: full
+# motif: s_len_window/0/ctl
+# data: all facet func range
+Prefix(:=<http://gen.rustdl/o#>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Prefix(rdf:=<http://www.w3.org/1999/02/22-rdf-syntax-ns#>)
+Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
+Ontology(<http://gen.rustdl/o>
+Declaration(Class(:C0))
+Declaration(Class(:C1))
+Declaration(Class(:C2))
+Declaration(Class(:C3))
+Declaration(Class(:C4))
+Declaration(Class(:P))
+Declaration(Class(:Q))
+Declaration(DataProperty(:d0))
+Declaration(DataProperty(:d1))
+Declaration(DataProperty(:m))
+SubClassOf(:P ObjectIntersectionOf(DataSomeValuesFrom(:m DatatypeRestriction(xsd:string xsd:minLength "2"^^xsd:integer)) DataAllValuesFrom(:m DatatypeRestriction(xsd:string xsd:pattern "[ab]{0,2}"))))
+SubClassOf(:C4 :C3)
+DataPropertyRange(:d0 DatatypeRestriction(xsd:string xsd:pattern "[bc]c{2}" xsd:length "2"^^xsd:integer))
+FunctionalDataProperty(:d1)
+DisjointDataProperties(:d0 :d1)
+EquivalentDataProperties(:d0 :d1)
+DataPropertyRange(:d1 DatatypeRestriction(xsd:string xsd:pattern "(a?[ab]b)+|(c[ab]+c|[ab])+"))
+DisjointClasses(:C2 :C0)
+)

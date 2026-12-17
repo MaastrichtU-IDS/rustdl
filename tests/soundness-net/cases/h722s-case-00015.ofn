@@ -1,0 +1,24 @@
+# gen 2d229542a3a2 seed 20261216 case 15 profile data_string
+# data-stratum: el
+# motif: s_empty_inter/0all/ent
+# data: all facet inter oneof range
+Prefix(:=<http://gen.rustdl/o#>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Prefix(rdf:=<http://www.w3.org/1999/02/22-rdf-syntax-ns#>)
+Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
+Ontology(<http://gen.rustdl/o>
+Declaration(Class(:C0))
+Declaration(Class(:C1))
+Declaration(Class(:C2))
+Declaration(Class(:C3))
+Declaration(Class(:P))
+Declaration(Class(:Q))
+Declaration(DataProperty(:d0))
+Declaration(DataProperty(:m))
+SubClassOf(:P ObjectIntersectionOf(DataAllValuesFrom(:m DataIntersectionOf(DatatypeRestriction(xsd:string xsd:pattern "a+") DatatypeRestriction(xsd:string xsd:pattern "b+"))) DataSomeValuesFrom(:m xsd:string)))
+DataPropertyRange(:d0 DatatypeRestriction(xsd:string xsd:pattern "(a{2})(a{2}[bc]{0,3}[bc]+)"))
+SubClassOf(ObjectIntersectionOf(:C3 DataSomeValuesFrom(:d0 DataOneOf("ab"^^xsd:string ""^^xsd:string))) :C1)
+SubClassOf(:C1 DataHasValue(:d0 "ba"^^xsd:string))
+SubClassOf(ObjectIntersectionOf(:C1 DataSomeValuesFrom(:d0 xsd:string)) :C1)
+SubClassOf(:C2 :C0)
+)

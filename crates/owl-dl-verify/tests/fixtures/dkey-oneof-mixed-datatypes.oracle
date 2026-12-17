@@ -1,0 +1,21 @@
+# `A ⊑ ≥2 p.xsd:integer` with `A ⊑ ∀p.DataOneOf(1, "a")`. Every p-value is 1 or
+# "a", and only 1 is an integer, so A has at most one integer value against a ≥2
+# — UNSATISFIABLE. rustdl reports A satisfiable: an enumeration mixing datatypes
+# is dropped whole (`dropped: {SubClassOf: unsupported data range: 1}`, visible,
+# `incomplete: false`), so `classify_internal` never sees the ∀.
+#
+# Adjudicated: by semantics (above), and HermiT 1.4.5 calls A unsatisfiable.
+# Konclude is NOT used (integer vs decimal and mixed value spaces are where it is
+# unreliable; see docs/assurance/oracle-defects.md).
+#
+# This fixture took over the acceptance set's detection when #742 made
+# `dkey-maxcard-decimal-int` agree with its oracle (the guard's SIXTH firing:
+# chainrange -> chaincompose -> invfunc-inverse -> dkey-maxcard-oneof ->
+# dkey-maxcard-decimal-int -> this). Verified on `classify --json` before
+# committing: `unsat=[]`, `incomplete=false`, on main and on #741. A first
+# candidate, the decimal 4.5 under `DataPropertyRange(p, integer[3,5])` (a silent
+# miss, `dropped: {}`), was rejected: `verify_fixture` reports it Verified
+# (axioms_checked 3, domain_size 5), so it breaks this suite's invariant
+# instead of exercising it. Records: `~/rustdl/sweeps/assurance/722/pr4/det/`.
+provenance: hermit   # HermiT 1.4.5, #741 work (2026-12-17)
+unsatisfiable: A

@@ -1,0 +1,31 @@
+# gen 2d229542a3a2 seed 20261216 case 0 profile data_string
+# data-stratum: full
+# motif: s_disj/5/ctl
+# data: all domain facet neg_assert
+Prefix(:=<http://gen.rustdl/o#>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Prefix(rdf:=<http://www.w3.org/1999/02/22-rdf-syntax-ns#>)
+Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
+Ontology(<http://gen.rustdl/o>
+Declaration(Class(:C0))
+Declaration(Class(:C1))
+Declaration(Class(:C2))
+Declaration(Class(:C3))
+Declaration(Class(:C4))
+Declaration(Class(:C5))
+Declaration(Class(:P))
+Declaration(Class(:Q))
+Declaration(ObjectProperty(:r0))
+Declaration(DataProperty(:d0))
+Declaration(DataProperty(:m))
+Declaration(NamedIndividual(:a0))
+Declaration(NamedIndividual(:a1))
+SubClassOf(:P ObjectIntersectionOf(DataSomeValuesFrom(:m DatatypeRestriction(xsd:string xsd:pattern "[ab]{2}")) DataAllValuesFrom(:m DatatypeRestriction(xsd:string xsd:minLength "2"^^xsd:integer))))
+SubClassOf(:C3 ObjectUnionOf(:C1 DataHasValue(:d0 "cab"^^xsd:string)))
+SubClassOf(ObjectComplementOf(:C2) :C4)
+DisjointClasses(:C4 :C0)
+NegativeDataPropertyAssertion(:d0 :a0 "aa"^^xsd:string)
+DataPropertyDomain(:d0 :C2)
+SubClassOf(:C5 ObjectSomeValuesFrom(:r0 :C0))
+DataPropertyDomain(:d0 :C3)
+)

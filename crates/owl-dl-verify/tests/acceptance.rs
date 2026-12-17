@@ -219,8 +219,14 @@ fn instrument_never_verifies_a_classification_that_disagrees_with_the_oracle() {
         "dkey-maxcard-oneof",
         // Added when #334's fix emptied the detection set (fifth firing): an
         // integer value counted against an `xsd:decimal` limit, a different
-        // bucket. HermiT says unsat; the miss is silent on `classify_internal`.
+        // bucket. HermiT says unsat. CLOSED by #742, which counts each integer
+        // demand in the decimal bucket too — kept as an agreement fixture, with
+        // `dkey-oneof-mixed-datatypes` (below) taking over detection.
         "dkey-maxcard-decimal-int",
+        // Added when #742's fix emptied the detection set (sixth firing):
+        // `≥2 p.integer` under `∀p.{1, "a"}`, unsat (semantics; HermiT). The
+        // mixed enumeration is dropped whole (visibly), so rustdl misses it.
+        "dkey-oneof-mixed-datatypes",
         "unsatconj",
         "flat-mono",
         "label-closure-range-sub",
@@ -386,6 +392,7 @@ fn the_detection_set_has_not_silently_gone_vacuous() {
         "invfunc-inverse",
         "dkey-maxcard-oneof",
         "dkey-maxcard-decimal-int",
+        "dkey-oneof-mixed-datatypes",
         "unsatconj",
         "flat-mono",
         "label-closure-range-sub",
@@ -473,6 +480,23 @@ fn dkey_maxcard_oneof_now_agrees_with_its_oracle() {
         classification_matches_oracle(&internal, &oracle),
         "#334 counts the integer range and enumeration buckets together; losing \
          A's unsatisfiability again means that combined count regressed"
+    );
+}
+
+/// `dkey-maxcard-decimal-int.ofn`'s role change (#742), pinned cascade-style.
+///
+/// It was the detection fixture from the #334 succession until #742 made an integer
+/// demand count in the decimal bucket too, whereupon `classify_internal` derives A's
+/// unsatisfiability and rustdl AGREES with the oracle. Fails loudly if that copy
+/// regresses (or is switched off: `RUSTDL_DKEY_INT_DECIMAL_COPY=0`).
+#[test]
+fn dkey_maxcard_decimal_int_now_agrees_with_its_oracle() {
+    let internal = load_fixture("dkey-maxcard-decimal-int");
+    let oracle = load_oracle("dkey-maxcard-decimal-int");
+    assert!(
+        classification_matches_oracle(&internal, &oracle),
+        "#742 counts integer values against a decimal limit; losing A's \
+         unsatisfiability again means that copy regressed"
     );
 }
 

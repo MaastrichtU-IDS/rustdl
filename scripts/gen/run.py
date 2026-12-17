@@ -240,6 +240,8 @@ def project(ora, classes, nmap):
     k, h = ora["konclude"], ora["hermit"]
     rec = {"sha256": ora["sha256"], "verdict": ora["verdict"], "kinds": ora["kinds"],
            "answer": None, "konclude": k, "hermit": h, "types": {"verdict": "n/a"}}
+    if ora.get("oracle_policy"):
+        rec["oracle_policy"] = ora["oracle_policy"]
     if ora["verdict"] in ("invalid", "peer-fail"):
         return rec
     kr, hr = restrict(k, classes), restrict(h, classes)
@@ -1811,6 +1813,17 @@ def self_test():
        lk(order_law(agree, classes, {SAT_ARM: {"status": "ok", "json": {"answers": {A: "unsat", B: "timeout"}}},
                                      "sat_gf0": {"status": "ok", "json": {"answers": {A: "sat", B: "unsat"}}}})),
        [("order-FP", "finding", SAT_ARM)])
+    # #741 review: HermiT inverts ≤n/=n over a DataIntersectionOf, so a single-oracle profile
+    # shows HermiT only named intersections (`oracle.name_intersections`).
+    src = ("Ontology(<urn:t>\nSubClassOf(:A DataMaxCardinality(1 :p DataIntersectionOf("
+           "DatatypeRestriction(xsd:string xsd:pattern \"a+\") DataIntersectionOf(xsd:string "
+           "DatatypeRestriction(xsd:string xsd:pattern \"[ab]+\")))))\n)\n")
+    named, k = orc.name_intersections(src)
+    ok("name_intersections names every intersection, innermost first",
+       (k, named.count("DataIntersectionOf("), named.count("DatatypeDefinition("),
+        "DataMaxCardinality(1 :p <urn:rustdl:gen-oracle#DX1>)" in named), (2, 2, 2, True))
+    ok("name_intersections leaves a file without one byte-identical",
+       orc.name_intersections("Ontology(<urn:t>\n)\n"), ("Ontology(<urn:t>\n)\n", 0))
     print(f"run self-test: {'all ok' if not fails else f'{fails} FAILED'}")
     return 1 if fails else 0
 

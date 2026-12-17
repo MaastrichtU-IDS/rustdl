@@ -29,6 +29,20 @@ All notable changes to rustdl are documented here. Format is based on
 
 ### Added
 
+- **`docs/string-datatypes.md`**: what rustdl decides exactly for string datatypes, what it
+  weakens or drops, and which signal reports each (#722 PR4). Known limitations for string
+  unions outside `∃`, `rdf:PlainLiteral` facets, and three pairwise-meeting string ranges on
+  the saturation fast path.
+- **String facets in the generated-ontology net and the soundness net (#722 PR4).** Profile
+  `data_string` (`scripts/gen`) draws patterns, length facets, string enumerations and their
+  Booleans under ∃, ∀, Range, counts, Functional and the ABox. Its oracle is HermiT alone
+  (Konclude has no `xsd:pattern` support), so the soundness net's new tier H records the
+  single-oracle policy per row (`oracle_policy: hermit-only`), 101 fixtures. `check.py` never
+  freezes a single-oracle fixture into `certified.txt` and refuses one listed there.
+  `export.py --append` adds rows without the original sweeps' caches; `select_sources.py`
+  gains `polarity_from_motif` and `include_shapes`.
+- **`owl-dl-strings`: a property test of the regex front end on arbitrary text** (no panic,
+  no stack overflow, deterministic), including deep nesting and wide counted repeats.
 - **`owl-dl-strings`: XSD regular expressions and string-language automata (#722, stage
   PR1-lite).** A new internal crate, not yet used by the reasoner, so no answer changes.
   - An XSD 1.1 Appendix G regex parser with XSD semantics (implicit anchoring, `^`/`$`
@@ -114,6 +128,28 @@ All notable changes to rustdl are documented here. Format is based on
   reasoner yet: no answer changes.
 
 ### Fixed
+
+- **A `DataIntersectionOf` is lowered exactly wherever a data range is (#722 PR4).** An empty
+  intersection under `∀` or as a `DataPropertyRange` (`∀p.(a+ ∩ b+)`,
+  `xsd:integer[≥5] ∩ xsd:integer[≤2]`, `xsd:integer ∩ xsd:string`) now means "no value"
+  (`∀p.⊥`, range `⊥`) instead of dropping the axiom. A data cardinality, a complement or a
+  union member over an intersection now uses the key the intersection folds to (an empty
+  one folds the count: `≥n p.⊥` is `⊥` for n ≥ 1, `≤n p.⊥` is `⊤`) instead of dropping.
+  Every former drop was signalled in `dropped`, so these were sound misses.
+- **A data count over a decimal range counts integer values, and one over an integer range
+  counts whole decimals (#742).** The integers are decimals (OWL 2 §4.1), but the tableau
+  counted each value only in its own bucket: `i : ≤1 p.xsd:decimal[3,5]` with
+  `p(i, "4"^^xsd:integer)` and `p(i, "4.5"^^xsd:decimal)` was **consistent, unsignalled**
+  (`dropped {}`, not trusted). Now an integer demand is also a demand in the decimal bucket
+  (over its decimal hull, which it implies), and a decimal demand that allows only whole
+  numbers is also an integer demand; `4.5` is never counted in an integer range. The same
+  holds for a `∀` filter of the other bucket (`∀p.decimal[0,1]` with the integer 5). The
+  `DataIntersectionOf` spelling, which the lowering above newly sends down this path, is
+  decided too. Kill switch `RUSTDL_DKEY_INT_DECIMAL_COPY=0` (default on) restores the
+  per-bucket count, a miss again. Still not decided (on main too): a decimal that is not
+  whole under an integer filter or range (`DataPropertyRange(p integer[3,5])` with
+  `p(i, 4.5)` reads consistent, signalled by `relies_on_trusted_consistency` and the #589
+  note).
 
 - **`property-hierarchy` decides the ontology's consistency (#732).**
   - It checked consistency with the cheap query guard alone (`ABox` saturation, the EL

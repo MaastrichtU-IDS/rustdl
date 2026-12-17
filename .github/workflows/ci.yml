@@ -9,6 +9,10 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+  # Nightly, so a macOS-only break is caught within a day even when main is quiet
+  # (macOS no longer runs on pull requests; see build-and-test).
+  schedule:
+    - cron: "17 3 * * *"
 
 env:
   CARGO_TERM_COLOR: always
@@ -47,7 +51,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        # macOS runs on pushes to main, the nightly schedule and manual dispatch,
+        # not on pull requests. GitHub's hosted macOS arm64 runners repeatedly
+        # failed to pick PR jobs up ("The job was not acquired by Runner of type
+        # hosted even after multiple attempts"; #737, #741, #746): the job was
+        # cancelled with 0 steps after ~15 min and the PR went red for no code
+        # reason. A macOS-only break now shows up after the merge, on main.
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest", "windows-latest"]' || '["ubuntu-latest", "macos-latest", "windows-latest"]') }}
     steps:
       - uses: actions/checkout@v6
       # Pinned toolchain (keep `toolchain:` in sync with rust-toolchain.toml).

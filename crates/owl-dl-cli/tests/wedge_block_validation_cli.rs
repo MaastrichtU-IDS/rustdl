@@ -235,3 +235,196 @@ fn the_controls_match_hermit() {
         );
     }
 }
+
+// ---------------------------------------------------------------------------------------
+// #661 stage 2: `RUSTDL_WEDGE_BLOCK_VALIDATE=1`, the diagnostic block check (default off).
+// ---------------------------------------------------------------------------------------
+
+/// Which verdict a wrong file's exits must carry, and why.
+#[derive(Clone, Copy, Debug)]
+enum Expect {
+    /// A local check finds the violation: (A) at the parent, (B) at the blocker, or the
+    /// joint reading of several copies.
+    Invalid,
+    /// The check cannot decide it: different parent-edge roles (`eb1`, `eb2`), a `≤` the
+    /// copy may push onto the parent (`im1`), or a body that is not a star (`d2`, `gp4`).
+    Unvalidatable,
+}
+
+/// Every file whose classify answer is wrong on main (`HermiT`), at a 1000 ms pair budget:
+/// (fixture directory, name, the verdict the check must give at some exit).
+const WRONG: &[(&str, &str, Expect)] = &[
+    ("wedge_block_validation", "pair2", Expect::Invalid),
+    ("wedge_block_validation", "v_mark", Expect::Invalid),
+    ("wedge_block_validation", "chain1", Expect::Invalid),
+    ("wedge_block_validation", "chain2", Expect::Invalid),
+    // `HermiT` has `Q` unsatisfiable here too: not a clean control.
+    ("wedge_block_validation", "chain2_ctl", Expect::Invalid),
+    ("wedge_block_validation", "cx1", Expect::Invalid),
+    ("wedge_block_validation", "cx2", Expect::Invalid),
+    ("wedge_block_validation", "d2_named", Expect::Invalid),
+    ("wedge_block_validation", "par1", Expect::Invalid),
+    ("wedge_block_validation", "tr", Expect::Invalid),
+    ("wedge_block_validation", "joint_le", Expect::Invalid),
+    ("wedge_block_validation", "joint_cl", Expect::Invalid),
+    ("tableau_parent_eq", "inv1", Expect::Invalid),
+    ("nonsimple_tableau", "inv1t", Expect::Invalid),
+    ("nonsimple_tableau", "par1t", Expect::Invalid),
+    ("nonsimple_tableau", "ch2", Expect::Invalid),
+    ("nonsimple_tableau", "ch3", Expect::Invalid),
+    ("nonsimple_tableau", "ch2_trans", Expect::Invalid),
+    ("wedge_block_validation", "eb1", Expect::Unvalidatable),
+    ("wedge_block_validation", "eb2", Expect::Unvalidatable),
+    ("wedge_block_validation", "im1", Expect::Unvalidatable),
+    ("wedge_block_validation", "d2", Expect::Unvalidatable),
+    ("wedge_block_validation", "gp4a", Expect::Unvalidatable),
+    ("wedge_block_validation", "gp4b", Expect::Unvalidatable),
+    ("wedge_block_validation", "gp4_abox", Expect::Unvalidatable),
+];
+
+/// Controls with no unsatisfiable class (`HermiT`). Their wedge graphs can hold invalid
+/// blocks too (the axiom that made the violation visible is gone, not the violation), so
+/// what is pinned is the answer, not a zero count.
+const CONTROLS_ALL: &[&str] = &[
+    "im1_ctl",
+    "joint_le_ctl",
+    "joint_cl_ctl",
+    "d2_ctl",
+    "eb2_ctl",
+    "gp4_ctl",
+    "cx1_ctl",
+    "cx2_ctl",
+    "inv1_ctl",
+    "par1_ctl",
+    "eb1_ctl",
+    "tr_ctl",
+];
+
+/// `rustdl <cmd> --json [extra] <dir>/<name>.ofn` with `env` on top of the defaults.
+fn json_in(
+    dir: &str,
+    cmd: &str,
+    extra: &[&str],
+    name: &str,
+    env: &[(&str, &str)],
+) -> serde_json::Value {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_rustdl"));
+    for (k, _) in std::env::vars() {
+        if k.starts_with("RUSTDL_") {
+            c.env_remove(k);
+        }
+    }
+    let path = format!(
+        "{}/tests/fixtures/{dir}/{name}.ofn",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let mut args = vec![cmd, "--json"];
+    args.extend_from_slice(extra);
+    args.push(&path);
+    let out = c.args(&args).envs(env.iter().copied()).output().unwrap();
+    serde_json::from_slice(&out.stdout).unwrap_or_else(|e| {
+        panic!(
+            "{cmd} {name}: {e}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        )
+    })
+}
+
+const ON: &[(&str, &str)] = &[("RUSTDL_WEDGE_BLOCK_VALIDATE", "1")];
+const PAIR_MS: &[&str] = &["--pair-timeout-ms", SENTINEL_PAIR_MS];
+
+fn count(v: &serde_json::Value, key: &str) -> u64 {
+    v["wedge_block_validation"][key]
+        .as_u64()
+        .unwrap_or_else(|| panic!("no wedge_block_validation.{key}: {v}"))
+}
+
+/// No silent zero: every wrong file has an exit counted with the verdict its shape needs.
+#[test]
+fn the_block_check_flags_every_wrong_file() {
+    for &(dir, name, expect) in WRONG {
+        let v = json_in(dir, "classify", PAIR_MS, name, ON);
+        let (inv, unv) = (count(&v, "invalid"), count(&v, "unvalidatable"));
+        match expect {
+            Expect::Invalid => assert!(inv > 0, "{name}: no invalid exit: {v}"),
+            Expect::Unvalidatable => {
+                assert!(
+                    inv == 0 && unv > 0,
+                    "{name}: wanted unvalidatable only: {v}"
+                );
+            }
+        }
+        assert_eq!(count(&v, "truncated"), 0, "{name}: {v}");
+    }
+}
+
+/// The joint reading: (A) reads every blocked child of a parent with its blocker's labels
+/// at once. Read one child at a time, half of these exits pass (measured: `joint_le` 2 of
+/// 4, `joint_cl` 1 of 3), so the counts pin the joint rule, not only "some exit".
+#[test]
+fn copies_of_one_parent_are_read_together() {
+    for (name, want) in [("joint_le", 4), ("joint_cl", 3)] {
+        let v = json_in("wedge_block_validation", "classify", PAIR_MS, name, ON);
+        assert!(count(&v, "invalid") >= want, "{name}: {v}");
+    }
+}
+
+/// The body-shape rule: `d2`'s depth-2 body and `gp4`'s depth-3 one make the clause set
+/// not a star; `gp4`'s block is an equality block and is still counted.
+#[test]
+fn a_body_past_the_neighbours_is_counted_not_star() {
+    for name in ["d2", "gp4a", "gp4b"] {
+        let v = json_in("wedge_block_validation", "classify", PAIR_MS, name, ON);
+        assert!(count(&v, "not_star_exits") > 0, "{name}: {v}");
+    }
+    for name in ["pair2", "im1", "eb2"] {
+        let v = json_in("wedge_block_validation", "classify", PAIR_MS, name, ON);
+        assert_eq!(count(&v, "not_star_exits"), 0, "{name}: {v}");
+    }
+}
+
+/// The consistency wedge's exit is checked too: `gp4_abox`'s `consistent: true` (wrong)
+/// rests on an exit counted unvalidatable.
+#[test]
+fn the_consistency_wedge_exit_is_checked() {
+    let v = json_in("wedge_block_validation", "consistent", &[], "gp4_abox", ON);
+    assert!(count(&v, "sat_exits") > 0, "{v}");
+    assert!(count(&v, "unvalidatable") > 0, "{v}");
+}
+
+/// Default off and a diagnostic: off, the field is absent; on, every other field of the
+/// output is the same as off, on the wrong files and the controls alike.
+#[test]
+fn the_block_check_changes_no_output_but_its_own_field() {
+    let names = WRONG
+        .iter()
+        .map(|&(d, n, _)| (d, n))
+        .chain(CONTROLS_ALL.iter().map(|&n| ("wedge_block_validation", n)));
+    for (dir, name) in names {
+        for cmd in ["classify", "consistent"] {
+            let extra: &[&str] = if cmd == "classify" { PAIR_MS } else { &[] };
+            let off = json_in(dir, cmd, extra, name, &[]);
+            assert!(
+                off.get("wedge_block_validation").is_none(),
+                "{cmd} {name}: {off}"
+            );
+            let mut on = json_in(dir, cmd, extra, name, ON);
+            assert!(
+                on.get("wedge_block_validation").is_some(),
+                "{cmd} {name}: {on}"
+            );
+            on.as_object_mut().unwrap().remove("wedge_block_validation");
+            assert_eq!(on, off, "{cmd} {name}: the flag changed the output");
+        }
+    }
+}
+
+/// With the check on, every control keeps `HermiT`'s answer.
+#[test]
+fn the_controls_hold_with_the_block_check_on() {
+    for name in CONTROLS_ALL {
+        let v = json_in("wedge_block_validation", "classify", PAIR_MS, name, ON);
+        assert_eq!(v["consistent"], true, "{name}: {v}");
+        assert_eq!(unsat(&v), BTreeSet::new(), "{name}: {v}");
+    }
+}

@@ -7,6 +7,14 @@ All notable changes to rustdl are documented here. Format is based on
 ## [Unreleased]
 
 ### Added
+- **`RUSTDL_WEDGE_BLOCK_VALIDATE=1`, a diagnostic check of the wedge's pair blocks (#661, default
+  off).** At every top-level hypertableau `Sat` it checks locally whether the graph's blocks unravel into a
+  model, and `classify --json`/`consistent --json` gain `wedge_block_validation` (`sat_exits`,
+  `validated`, `invalid`, `unvalidatable`, `truncated`, `not_star_exits`, `back_readable_exits`). Off,
+  the output is main's; on, it decides nothing, but its cost (3.4x CPU on `ore_ont_12698`) can move
+  a deadline cut on a budget-truncated input. Every known wrong answer of this kind (24 fixtures) has an exit
+  counted invalid or unvalidatable. See
+  `docs/known-limitations/wedge-trusted-sat-not-validated.md`.
 - **`owl_dl_verify::conversion_gaps`** (#744): the reasons, read off a converted ontology,
   why a model of it may not be a model of its source: `AxiomsDroppedAtConversion`,
   `UniversalRoleReadAsOrdinary` and `DataKeyNeedsCaseSplit`.

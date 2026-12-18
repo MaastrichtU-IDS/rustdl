@@ -1028,6 +1028,9 @@ pub fn clause_deferred_census<A: horned_owl::model::ForIRI>(
 
 pub use owl_dl_tableau::hyper::{HyperResult, SearchStats};
 pub use owl_dl_tableau::unencoded_chain_block_sats;
+pub use owl_dl_tableau::{
+    WedgeBlockValidation, wedge_block_validate_enabled, wedge_block_validation,
+};
 
 /// Per-class concept-satisfiability result from the hypertableau
 /// engine ([`owl_dl_tableau::hyper`]), for the H2b wall measurement.

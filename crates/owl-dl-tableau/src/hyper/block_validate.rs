@@ -1,0 +1,826 @@
+//! #661 stage 2: a diagnostic check of the wedge's pair blocks at a top-level `Sat`
+//! (`RUSTDL_WEDGE_BLOCK_VALIDATE`, default OFF). It decides nothing (only its cost can move
+//! a deadline cut, see `wedge_block_validate_enabled`): it reads the final
+//! graph and counts the exit as validated, invalid or unvalidatable.
+//!
+//! The wedge blocks `n` (parent `np`) on `m` (parent `mp`) when `L(n) ⊆ L(m)` and
+//! `L(np) ⊆ L(mp)`. Unravelling replaces `n` by a copy of `m`, so the graph is a model only
+//! if every clause still holds around the copy. For clause sets in which every body is a
+//! star (the centre `X` and its direct neighbours, no role atom between two non-`X`
+//! variables) the local conditions below decide that for a tree-shaped block, after
+//! Motik, Shearer and Horrocks' validated blocking (`HermiT`'s `BlockingValidator`):
+//!
+//! - **(A) the parent as centre.** Every blocked child of `np` is read with its blocker's
+//!   labels *at once* (`joint_le`, `joint_cl`), and every clause that can read a surplus
+//!   class (a body class on a neighbour, a qualified `≤` head) is re-matched at `np`. A
+//!   binding through a copy whose head atoms all fail, or a `≤` of `np` exceeded by the
+//!   copies, is a violation: **invalid**.
+//! - **(B) the blocker as centre.** `mp` is read with `np`'s labels, and every clause whose
+//!   head could be met by `mp`'s surplus is re-matched at `m`, every binding (an `∃`/`≥` at
+//!   `m` can rest on `mp` without the binding naming it). A binding whose head atoms all
+//!   fail is **invalid**.
+//! - **`≤` on the parent** (`im1`). An entry in `mp`'s `at_most` list that `np` lacks may
+//!   have been pushed there by `m`; the copy would push it onto `np`. If `np` exceeds it
+//!   with the copies read in, the exit is **unvalidatable** (the entry's origin is not
+//!   recorded, so it cannot be called a violation).
+//!
+//! Head atoms are evaluated per atom against the model, not the wedge's bookkeeping: a `≤`
+//! by its count, an `∃`/`≥` over successors and predecessors, `≈` by the union-find.
+//!
+//! **Unvalidatable** (never valid), for the whole exit when it holds any block, equality
+//! blocks included:
+//! - a clause body that is not a star, or a clause with no match plan (`gp4a`, `d2`, `tr`:
+//!   a body that reaches past the parent sees a pair that differs higher up);
+//! - a pool with nominal classes (a nominal node is shared, so the graph is not a tree);
+//! - single blocking (`double_blocking` off).
+//!
+//! And per block: different parent-edge role sets (`eb2`), a merged-away or pruned blocker or
+//! parent, a node or blocker with an edge outside its parent and children, a blocker chain
+//! that does not end, and the step budget running out (counted as truncated too).
+//!
+//! Everything here takes `&self` and writes nothing, not even the union-find's path halving
+//! (`resolve_ro`), the matcher's step counters or the search statistics: the engine is equal
+//! before and after (`a_validation_leaves_the_engine_unchanged`).
+
+use super::{
+    Atom, Binding, ClassId, ClauseMatchPlan, HNode, HyperEngine, Role, Var, X, resolve_var,
+    role_matches, subset_sorted,
+};
+use smallvec::SmallVec;
+use std::collections::HashMap;
+
+/// Steps (candidate blockers compared plus candidate bindings enumerated) one exit's check
+/// may take before it gives up and counts the exit as unvalidatable and truncated.
+/// Deterministic, so the counts do not depend on the host.
+pub(super) const VALIDATE_STEP_BUDGET: u64 = 4_000_000;
+
+/// The verdict on one top-level `Sat`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BlockExitVerdict {
+    /// Every block passed the local check (or the graph holds no block).
+    Validated,
+    /// Some block's unravelling violates a clause: the graph is not a model.
+    Invalid,
+    /// Some block cannot be checked here (see the module doc).
+    Unvalidatable {
+        /// The step budget ran out.
+        truncated: bool,
+    },
+}
+
+/// The clause-set facts the check needs, built once per clause count.
+#[derive(Debug)]
+pub(super) struct ValidateIndex {
+    /// The clause count it was built for (clauses can be appended at replay).
+    pub(super) nclauses: usize,
+    /// Some clause body has a role atom between two non-`X` variables, or some clause has
+    /// no match plan: no exit holding a block is validatable.
+    pub(super) not_star: bool,
+    /// Clauses with a body class atom `c(v)`, `v ≠ X`, by `c`.
+    body_nx: HashMap<ClassId, Vec<usize>>,
+    /// Clauses with a qualified `≤` head over `c`, by `c`.
+    head_amq: HashMap<ClassId, Vec<usize>>,
+    /// Clauses with a head that a parent's class `c` could satisfy (`c(v)` with `v ≠ X`,
+    /// an `∃`/`≥` over `c`), by `c`.
+    head_par: HashMap<ClassId, Vec<usize>>,
+    /// Some clause can read a neighbour's class or count neighbours. Without one (and with
+    /// `!not_star`) no subset block can be invalid: Fable's static per-ontology bit.
+    pub(super) back_readable: bool,
+}
+
+/// A per-exit step budget.
+struct Budget {
+    steps: u64,
+    hit: bool,
+}
+
+impl Budget {
+    /// One step; `false` once the budget is spent.
+    fn step(&mut self) -> bool {
+        self.steps += 1;
+        if self.steps > VALIDATE_STEP_BUDGET {
+            self.hit = true;
+        }
+        !self.hit
+    }
+}
+
+/// Nodes read with other labels during one check (a handful, so a linear list).
+type Overlay<'a> = SmallVec<[(HNode, &'a [ClassId]); 4]>;
+
+/// One pair block, after chasing the blocker chain.
+struct Block {
+    n: HNode,
+    np: HNode,
+    m: HNode,
+    mp: HNode,
+}
+
+impl ValidateIndex {
+    pub(super) fn build(engine: &HyperEngine<'_>) -> Self {
+        let nclauses = engine.num_clauses();
+        let mut ix = ValidateIndex {
+            nclauses,
+            not_star: false,
+            body_nx: HashMap::new(),
+            head_amq: HashMap::new(),
+            head_par: HashMap::new(),
+            back_readable: false,
+        };
+        for ci in 0..nclauses {
+            let cl = engine.clause(ci);
+            if engine.match_plan(ci).is_none() {
+                ix.not_star = true;
+            }
+            for a in &cl.body {
+                match *a {
+                    Atom::Class(c, v) if v != X => {
+                        ix.body_nx.entry(c).or_default().push(ci);
+                        ix.back_readable = true;
+                    }
+                    Atom::Role(_, u, v) if u != X && v != X => ix.not_star = true,
+                    Atom::Equal(..) => ix.not_star = true,
+                    _ => {}
+                }
+            }
+            for a in &cl.head {
+                match *a {
+                    Atom::AtMost(_, q, _, _) => {
+                        ix.back_readable = true;
+                        if let Some(q) = q {
+                            ix.head_amq.entry(q).or_default().push(ci);
+                        }
+                    }
+                    Atom::Class(c, v) if v != X => {
+                        ix.head_par.entry(c).or_default().push(ci);
+                        ix.back_readable = true;
+                    }
+                    Atom::Exists(_, c, _) | Atom::AtLeast(_, Some(c), _, _) => {
+                        ix.head_par.entry(c).or_default().push(ci);
+                    }
+                    Atom::AtLeast(_, None, _, _) | Atom::Equal(..) | Atom::Role(..) => {
+                        ix.back_readable = true;
+                    }
+                    Atom::Class(..) => {}
+                }
+                if matches!(a, Atom::Exists(r, _, _) | Atom::AtLeast(r, _, _, _) if r.is_inverse())
+                {
+                    ix.back_readable = true;
+                }
+            }
+        }
+        for v in ix
+            .body_nx
+            .values_mut()
+            .chain(ix.head_amq.values_mut())
+            .chain(ix.head_par.values_mut())
+        {
+            v.sort_unstable();
+            v.dedup();
+        }
+        ix
+    }
+}
+
+impl HyperEngine<'_> {
+    /// [`Self::resolve`] without path halving: walks the union-find and writes nothing.
+    fn resolve_ro(&self, n: HNode) -> HNode {
+        let mut r = n;
+        loop {
+            let p = self.representative[r.index()].get();
+            if p == r {
+                return r;
+            }
+            r = p;
+        }
+    }
+
+    /// The node a matcher read lands on: resolved when the engine reads through merges.
+    fn read_ro(&self, n: HNode) -> HNode {
+        if self.inverse_func_merge {
+            self.resolve_ro(n)
+        } else {
+            n
+        }
+    }
+
+    fn has_ov(&self, ov: &Overlay<'_>, n: HNode, c: ClassId) -> bool {
+        match ov.iter().find(|(o, _)| *o == n) {
+            Some((_, l)) => l.contains(&c),
+            None => self.nodes[n.index()].has(c),
+        }
+    }
+
+    /// `role(src, tgt)` through edges and flipped predecessors (as `role_atom_holds`).
+    fn role_holds_ro(&self, role: Role, src: HNode, tgt: HNode) -> bool {
+        let hier = self.sub_roles.as_ref();
+        let s = &self.nodes[src.index()];
+        s.edges
+            .iter()
+            .any(|(er, t)| role_matches(*er, role, hier) && self.read_ro(*t) == tgt)
+            || s.preds
+                .iter()
+                .any(|(er, p)| role_matches(er.flip(), role, hier) && self.read_ro(*p) == tgt)
+    }
+
+    /// The distinct `role`-neighbours of `node` in the model (successors and, for the
+    /// flipped role, predecessors), resolved, filtered by `qual` under the overlay.
+    fn neighbours_ov(
+        &self,
+        ov: &Overlay<'_>,
+        node: HNode,
+        role: Role,
+        qual: Option<ClassId>,
+    ) -> Vec<HNode> {
+        let hier = self.sub_roles.as_ref();
+        let d = &self.nodes[node.index()];
+        let mut seen: Vec<HNode> = Vec::new();
+        let fwd = d
+            .edges
+            .iter()
+            .filter(|(er, _)| role_matches(*er, role, hier))
+            .map(|&(_, t)| t);
+        let bwd = d
+            .preds
+            .iter()
+            .filter(|(er, _)| role_matches(er.flip(), role, hier))
+            .map(|&(_, p)| p);
+        for t in fwd.chain(bwd) {
+            let t = self.resolve_ro(t);
+            if qual.is_some_and(|q| !self.has_ov(ov, t, q)) {
+                continue;
+            }
+            if !seen.contains(&t) {
+                seen.push(t);
+            }
+        }
+        seen
+    }
+
+    /// Whether head atom `a` of a clause holds at `x` under `binding`, in the model.
+    #[allow(clippy::many_single_char_names)]
+    fn head_holds_ov(&self, ov: &Overlay<'_>, a: &Atom, x: HNode, b: &Binding) -> bool {
+        let node = |v: Var| resolve_var(v, x, b).map(|t| self.resolve_ro(t));
+        match *a {
+            Atom::Class(c, v) => node(v).is_some_and(|t| self.has_ov(ov, t, c)),
+            Atom::Exists(r, c, v) => {
+                node(v).is_some_and(|s| !self.neighbours_ov(ov, s, r, Some(c)).is_empty())
+            }
+            Atom::AtMost(r, q, k, v) => {
+                node(v).is_some_and(|s| self.neighbours_ov(ov, s, r, q).len() <= k as usize)
+            }
+            Atom::AtLeast(r, q, k, v) => {
+                node(v).is_some_and(|s| self.neighbours_ov(ov, s, r, q).len() >= k as usize)
+            }
+            Atom::Equal(u, v) => matches!((node(u), node(v)), (Some(p), Some(q)) if p == q),
+            Atom::Role(r, u, v) => {
+                matches!((node(u), node(v)), (Some(p), Some(q)) if self.role_holds_ro(r, p, q))
+            }
+        }
+    }
+
+    /// Every binding of clause `ci`'s body at `node` under the overlay, or `None` if the
+    /// clause has no plan or the budget ran out (both unvalidatable, never "no match").
+    fn match_ov(
+        &self,
+        ov: &Overlay<'_>,
+        ci: usize,
+        node: HNode,
+        budget: &mut Budget,
+    ) -> Option<Vec<Binding>> {
+        let plan = self.match_plan(ci)?;
+        if !plan.x_classes.iter().all(|&c| self.has_ov(ov, node, c)) {
+            return Some(Vec::new());
+        }
+        let mut out = Vec::new();
+        let mut binding: Binding = SmallVec::new();
+        self.enumerate_ov(ov, plan, node, 0, &mut binding, &mut out, budget);
+        (!budget.hit).then_some(out)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn enumerate_ov(
+        &self,
+        ov: &Overlay<'_>,
+        plan: &ClauseMatchPlan,
+        node: HNode,
+        i: usize,
+        binding: &mut Binding,
+        out: &mut Vec<Binding>,
+        budget: &mut Budget,
+    ) {
+        if budget.hit {
+            return;
+        }
+        if i == plan.order.len() {
+            let ok = plan.other_classes.iter().all(|&(c, v)| {
+                resolve_var(v, node, binding).is_some_and(|t| self.has_ov(ov, t, c))
+            }) && plan.filters.iter().all(|&fi| {
+                let (role, u, v) = plan.role_atoms[fi];
+                match (resolve_var(u, node, binding), resolve_var(v, node, binding)) {
+                    (Some(su), Some(tv)) => self.role_holds_ro(role, su, tv),
+                    _ => false,
+                }
+            });
+            if ok {
+                let mut b = binding.clone();
+                b.sort_unstable_by_key(|&(v, _)| v);
+                out.push(b);
+            }
+            return;
+        }
+        let (role, src_var, tgt_var) = plan.role_atoms[plan.order[i]];
+        let Some(src) = resolve_var(src_var, node, binding) else {
+            return;
+        };
+        let hier = self.sub_roles.as_ref();
+        let d = &self.nodes[src.index()];
+        let targets: SmallVec<[HNode; 8]> = d
+            .edges
+            .iter()
+            .filter(|(er, _)| role_matches(*er, role, hier))
+            .map(|&(_, t)| self.read_ro(t))
+            .chain(
+                d.preds
+                    .iter()
+                    .filter(|(er, _)| role_matches(er.flip(), role, hier))
+                    .map(|&(_, p)| self.read_ro(p)),
+            )
+            .collect();
+        for t in targets {
+            if !budget.step() {
+                return;
+            }
+            binding.push((tgt_var, t));
+            self.enumerate_ov(ov, plan, node, i + 1, binding, out, budget);
+            binding.pop();
+        }
+    }
+
+    /// The roles on the edge between `p` and its child `c` (as `parent_edge_roles`),
+    /// through merges, without writing the union-find.
+    fn parent_edge_roles_ro(&self, p: HNode, c: HNode) -> Vec<Role> {
+        let (rp, rc) = (self.resolve_ro(p), self.resolve_ro(c));
+        let mut roles: Vec<Role> = self.nodes[p.index()]
+            .edges
+            .iter()
+            .filter(|&&(_, t)| self.resolve_ro(t) == rc)
+            .map(|&(r, _)| r)
+            .chain(
+                self.nodes[c.index()]
+                    .edges
+                    .iter()
+                    .filter(|&&(_, t)| self.resolve_ro(t) == rp)
+                    .map(|&(r, _)| r.flip()),
+            )
+            .collect();
+        roles.sort_unstable_by_key(|r| (r.role_id().index(), r.is_inverse()));
+        roles.dedup();
+        roles
+    }
+
+    /// The blocker the engine would use for `n` now: the cached witness where the scan is
+    /// label-pure, else the first candidate of the pair scan (the same predicate as
+    /// `blocked_scan_with` in a pool with no nominal class, where its nominal refusals are
+    /// inert). `Err(())` when the budget runs out.
+    fn blocker_ro(&self, n: HNode, budget: &mut Budget) -> Result<Option<HNode>, ()> {
+        let ln = &self.nodes[n.index()];
+        let (Some(np), Some(nr)) = (ln.parent, ln.parent_role) else {
+            return Ok(None);
+        };
+        let order = self.nodes.hdr(n.index()).order;
+        let fits = |m: HNode| -> bool {
+            if m.index() >= self.nodes.len() {
+                return false;
+            }
+            let hm = self.nodes.hdr(m.index());
+            let lm = &self.nodes[m.index()];
+            hm.order < order
+                && !self
+                    .probe_floor
+                    .is_some_and(|f| n.index() >= f && m.index() < f)
+                && !(self.nominal_parent_guard && lm.pruned)
+                && lm.parent_role == Some(nr)
+                && hm.parent.is_some_and(|mp| {
+                    subset_sorted(&ln.labels, &lm.labels)
+                        && subset_sorted(
+                            &self.nodes[np.index()].labels,
+                            &self.nodes[mp.index()].labels,
+                        )
+                })
+        };
+        if self.block_witness_on
+            && let Some(&w) = self.block_witness.get(n.index())
+            && w != u32::MAX
+            && fits(HNode(w))
+        {
+            return Ok(Some(HNode(w)));
+        }
+        // The label index (#613 B4), when the engine built one: any blocker carries every
+        // label of `n`, so it is on the list of `n`'s rarest label, in ascending order, as
+        // in `blocked_scan_with`'s indexed scan (which debug builds check against the full
+        // scan). Read-only; without it, the parent-role bucket.
+        if let Some(list) = self.rarest_label_list(n) {
+            for &i in list.iter().take_while(|&&i| i < order) {
+                if !budget.step() {
+                    return Err(());
+                }
+                if (i as usize) < self.nodes.len() && fits(HNode(i)) {
+                    return Ok(Some(HNode(i)));
+                }
+            }
+            return Ok(None);
+        }
+        let Some(bucket) = self.block_index.as_ref().and_then(|ix| ix.get(&nr)) else {
+            return Ok(None);
+        };
+        for &m in bucket {
+            if !budget.step() {
+                return Err(());
+            }
+            if fits(m) {
+                return Ok(Some(m));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Whether `x`'s edges all lead to `parent` or to one of `x`'s own children.
+    fn tree_edges_only(&self, x: HNode, parent: HNode) -> bool {
+        let d = &self.nodes[x.index()];
+        let rp = self.resolve_ro(parent);
+        let kid = |t: HNode| d.kids.iter().any(|&k| self.resolve_ro(k) == t);
+        d.edges
+            .iter()
+            .chain(d.preds.iter())
+            .map(|&(_, t)| self.resolve_ro(t))
+            .all(|t| t == rp || kid(t))
+    }
+
+    /// Check every pair block of the final graph (see the module doc). Read-only.
+    pub(super) fn validate_blocks(&self, ix: &ValidateIndex) -> BlockExitVerdict {
+        let mut budget = Budget {
+            steps: 0,
+            hit: false,
+        };
+        let static_unvalidatable =
+            ix.not_star || !self.double_blocking || self.nominals.is_some_and(|(_, c)| c > 0);
+        let mut unvalidatable = false;
+        let mut blocks: Vec<Block> = Vec::new();
+        for i in 0..self.nodes.len() {
+            let n = HNode(u32::try_from(i).expect("node count fits u32"));
+            if self.resolve_ro(n) != n || self.nodes[i].pruned {
+                continue;
+            }
+            let Some(np) = self.nodes[i].parent else {
+                continue;
+            };
+            if static_unvalidatable && !self.double_blocking {
+                // Single blocking compares node labels alone; any node may be blocked.
+                return BlockExitVerdict::Unvalidatable { truncated: false };
+            }
+            let Ok(found) = self.blocker_ro(n, &mut budget) else {
+                return BlockExitVerdict::Unvalidatable { truncated: true };
+            };
+            let Some(mut m) = found else {
+                continue;
+            };
+            if static_unvalidatable {
+                return BlockExitVerdict::Unvalidatable { truncated: false };
+            }
+            // Chase a blocker that is itself blocked: the unravelling uses the last one.
+            let mut hops = 0;
+            loop {
+                let Ok(next) = self.blocker_ro(m, &mut budget) else {
+                    return BlockExitVerdict::Unvalidatable { truncated: true };
+                };
+                let Some(next) = next else { break };
+                hops += 1;
+                if hops > 64 {
+                    unvalidatable = true;
+                    break;
+                }
+                m = next;
+            }
+            let Some(mp) = self.nodes[m.index()].parent else {
+                unvalidatable = true;
+                continue;
+            };
+            let dead = |x: HNode| self.resolve_ro(x) != x || self.nodes[x.index()].pruned;
+            if dead(m) || dead(np) || dead(mp) {
+                unvalidatable = true;
+                continue;
+            }
+            blocks.push(Block { n, np, m, mp });
+        }
+        let mut invalid = false;
+        // Group the blocks by parent: (A) reads all of a parent's copies at once.
+        let mut by_parent: HashMap<HNode, Vec<usize>> = HashMap::new();
+        for (k, b) in blocks.iter().enumerate() {
+            by_parent.entry(b.np).or_default().push(k);
+        }
+        let mut parents: Vec<HNode> = by_parent.keys().copied().collect();
+        parents.sort_unstable();
+        for np in parents {
+            let ks = &by_parent[&np];
+            let mut ov: Overlay<'_> = SmallVec::new();
+            let mut surplus: Vec<ClassId> = Vec::new();
+            let mut am_extra: Vec<(Role, Option<ClassId>, u32)> = Vec::new();
+            for &k in ks {
+                let Block { n, m, mp, .. } = blocks[k];
+                let (ln, lm) = (&self.nodes[n.index()].labels, &self.nodes[m.index()].labels);
+                let (lnp, lmp) = (
+                    &self.nodes[np.index()].labels,
+                    &self.nodes[mp.index()].labels,
+                );
+                let am_np = &self.nodes[np.index()].at_most;
+                let am_mp = &self.nodes[mp.index()].at_most;
+                let edges_eq = self.parent_edge_roles_ro(np, n) == self.parent_edge_roles_ro(mp, m);
+                let equality = ln == lm && (np == mp || (lnp == lmp && am_np == am_mp)) && edges_eq;
+                if equality {
+                    continue;
+                }
+                if !edges_eq || !self.tree_edges_only(n, np) || !self.tree_edges_only(m, mp) {
+                    unvalidatable = true;
+                    continue;
+                }
+                surplus.extend(lm.iter().filter(|c| !ln.contains(c)));
+                if ln != lm {
+                    ov.push((n, lm.as_slice()));
+                }
+                if np != mp {
+                    am_extra.extend(am_mp.iter().filter(|a| !am_np.contains(a)));
+                }
+            }
+            surplus.sort_unstable();
+            surplus.dedup();
+            // (A) at `np`, every copy read at once.
+            if !surplus.is_empty() {
+                let mut cand: Vec<usize> = surplus
+                    .iter()
+                    .flat_map(|c| {
+                        ix.body_nx
+                            .get(c)
+                            .into_iter()
+                            .flatten()
+                            .chain(ix.head_amq.get(c).into_iter().flatten())
+                    })
+                    .copied()
+                    .collect();
+                cand.sort_unstable();
+                cand.dedup();
+                for ci in cand {
+                    let Some(bs) = self.match_ov(&ov, ci, np, &mut budget) else {
+                        return self.exit_after_cut(invalid, budget.hit);
+                    };
+                    let head = &self.clause(ci).head;
+                    let counting = head.iter().any(|a| matches!(a, Atom::AtMost(..)));
+                    let through = |b: &Binding| {
+                        b.iter()
+                            .any(|&(_, u)| ov.iter().any(|(o, _)| *o == self.resolve_ro(u)))
+                    };
+                    if bs.iter().any(|b| {
+                        (counting || through(b))
+                            && !head.iter().any(|a| self.head_holds_ov(&ov, a, np, b))
+                    }) {
+                        invalid = true;
+                        break;
+                    }
+                }
+                if !invalid {
+                    invalid = self.nodes[np.index()].at_most.iter().any(|&(r, q, k)| {
+                        q.is_some_and(|q| surplus.contains(&q))
+                            && self.neighbours_ov(&ov, np, r, q).len() > k as usize
+                    });
+                }
+            }
+            // `≤` on the parent that the copies may push onto `np` (`im1`).
+            if !invalid
+                && am_extra
+                    .iter()
+                    .any(|&(r, q, k)| self.neighbours_ov(&ov, np, r, q).len() > k as usize)
+            {
+                unvalidatable = true;
+            }
+            // (B) at each blocker, its parent read with `np`'s labels.
+            for &k in ks {
+                if invalid {
+                    break;
+                }
+                let Block { m, mp, .. } = blocks[k];
+                if np == mp {
+                    continue;
+                }
+                let lnp = &self.nodes[np.index()].labels;
+                let extra: Vec<ClassId> = self.nodes[mp.index()]
+                    .labels
+                    .iter()
+                    .filter(|c| !lnp.contains(c))
+                    .copied()
+                    .collect();
+                if extra.is_empty() {
+                    continue;
+                }
+                let ovb: Overlay<'_> = smallvec::smallvec![(mp, lnp.as_slice())];
+                let mut cand: Vec<usize> = extra
+                    .iter()
+                    .flat_map(|c| ix.head_par.get(c).into_iter().flatten())
+                    .copied()
+                    .collect();
+                cand.sort_unstable();
+                cand.dedup();
+                for ci in cand {
+                    let Some(bs) = self.match_ov(&ovb, ci, m, &mut budget) else {
+                        return self.exit_after_cut(invalid, budget.hit);
+                    };
+                    let head = &self.clause(ci).head;
+                    if bs
+                        .iter()
+                        .any(|b| !head.iter().any(|a| self.head_holds_ov(&ovb, a, m, b)))
+                    {
+                        invalid = true;
+                        break;
+                    }
+                }
+            }
+            if invalid {
+                break;
+            }
+        }
+        if invalid {
+            BlockExitVerdict::Invalid
+        } else if unvalidatable {
+            BlockExitVerdict::Unvalidatable { truncated: false }
+        } else {
+            BlockExitVerdict::Validated
+        }
+    }
+
+    /// The verdict when a match gave up: a clause without a plan or the budget.
+    #[allow(clippy::unused_self)]
+    fn exit_after_cut(&self, invalid: bool, truncated: bool) -> BlockExitVerdict {
+        if invalid {
+            BlockExitVerdict::Invalid
+        } else {
+            BlockExitVerdict::Unvalidatable { truncated }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{Atom, BlockExitVerdict, DlClause, HyperEngine, HyperResult, X};
+    use owl_dl_core::clause::Var;
+    use owl_dl_core::ir::{ClassId, Role, RoleId};
+
+    fn cls(i: u32) -> ClassId {
+        ClassId::new(i)
+    }
+    fn role(i: u32) -> Role {
+        Role::Named(RoleId::new(i))
+    }
+    const Y: Var = 1;
+
+    /// `pair2` (#661) in clause form, without its `∃S.X ⊑ ⊥` (a bare engine decides
+    /// that one `Unsat`). Q=0 P=1 A=2 B=3 D1=4 D2=5 X=6 F=7; R=0 S=1 T=2.
+    /// `Q ⊑ P ⊓ ∃S.P`, `P ⊑ ∃R.A`, `A ⊑ ∃T.(D1 ⊔ D2)`, `∃T.D1 ⊑ B`, `∃T.D2 ⊑ B`,
+    /// `∃R.B ⊑ X`. The engine expands the S-side first: its `A` node takes `D1` below it
+    /// and gets `B`. The root's R-child `{A}` then has a T-child `{F}`, blocked by the
+    /// S-side's `{F, D1}` with parents `{A} ⊆ {A, B}`. Its copy carries `D1`, so
+    /// `∃T.D1 ⊑ B` needs `B` at the root's R-child, which the graph lacks: not a model
+    /// (the answer, `Q` satisfiable, happens to be right).
+    #[allow(clippy::many_single_char_names)]
+    fn pair2(reads_t: bool) -> Vec<DlClause> {
+        let c = |body: Vec<Atom>, head: Vec<Atom>| DlClause { body, head };
+        let (r, s, t) = (role(0), role(1), role(2));
+        let v = vec![
+            c(vec![Atom::Class(cls(0), X)], vec![Atom::Class(cls(1), X)]),
+            c(
+                vec![Atom::Class(cls(0), X)],
+                vec![Atom::Exists(s, cls(1), X)],
+            ),
+            c(
+                vec![Atom::Class(cls(1), X)],
+                vec![Atom::Exists(r, cls(2), X)],
+            ),
+            c(
+                vec![Atom::Class(cls(2), X)],
+                vec![Atom::Exists(t, cls(7), X)],
+            ),
+            c(
+                vec![Atom::Class(cls(7), X)],
+                vec![Atom::Class(cls(4), X), Atom::Class(cls(5), X)],
+            ),
+            c(
+                vec![Atom::Role(t, X, Y), Atom::Class(cls(4), Y)],
+                vec![Atom::Class(cls(3), X)],
+            ),
+            c(
+                vec![Atom::Role(t, X, Y), Atom::Class(cls(5), Y)],
+                vec![Atom::Class(cls(3), X)],
+            ),
+            c(
+                vec![Atom::Role(r, X, Y), Atom::Class(cls(3), Y)],
+                vec![Atom::Class(cls(6), X)],
+            ),
+        ];
+        if reads_t {
+            v
+        } else {
+            // Nothing reads a T-child's class: the surplus `D1` is unread.
+            v.into_iter()
+                .filter(|cl| {
+                    !cl.body
+                        .iter()
+                        .any(|a| matches!(a, Atom::Role(r, ..) if *r == t))
+                })
+                .collect()
+        }
+    }
+
+    fn engine(clauses: &[DlClause]) -> HyperEngine<'_> {
+        HyperEngine::new(clauses, cls(0)).with_double_blocking()
+    }
+
+    /// Everything the check could touch, raw: labels, edges, predecessors, `≤` lists,
+    /// parents, the union-find cells (path halving would show here), the witness cache,
+    /// the matcher's counters and the search statistics.
+    fn fingerprint(e: &HyperEngine<'_>) -> String {
+        let nodes: Vec<_> = e
+            .nodes
+            .iter()
+            .map(|n| {
+                (
+                    n.labels.clone(),
+                    n.edges.clone(),
+                    n.preds.clone(),
+                    n.at_most.clone(),
+                    n.parent,
+                    n.pruned,
+                )
+            })
+            .collect();
+        let reps: Vec<_> = e.representative.iter().map(std::cell::Cell::get).collect();
+        format!(
+            "{nodes:?}|{reps:?}|{:?}|{}|{}|{:?}|{:?}",
+            e.block_witness,
+            e.match_steps.get(),
+            e.match_deadline_hit.get(),
+            e.stats,
+            e.last_block_verdict
+        )
+    }
+
+    /// The block's copy carries a class a clause reads at its parent: invalid.
+    #[test]
+    fn a_subset_block_read_at_the_parent_is_invalid() {
+        let clauses = pair2(true);
+        let mut e = engine(&clauses);
+        assert_eq!(e.decide(64), HyperResult::Sat);
+        assert_eq!(e.validate_blocks_now(), BlockExitVerdict::Invalid);
+    }
+
+    /// F2: the check writes nothing, so the engine is equal before and after it.
+    #[test]
+    fn a_validation_leaves_the_engine_unchanged() {
+        let clauses = pair2(true);
+        let mut e = engine(&clauses);
+        assert_eq!(e.decide(64), HyperResult::Sat);
+        let before = fingerprint(&e);
+        let _ = e.validate_blocks_now();
+        assert_eq!(fingerprint(&e), before);
+    }
+
+    /// A body that reaches past a node's neighbours makes every exit holding a block
+    /// unvalidatable, equality blocks included (`gp4a`).
+    #[test]
+    fn a_deep_body_makes_any_block_unvalidatable() {
+        let mut clauses = pair2(false);
+        let z: Var = 2;
+        // `∃R.∃T.D2 ⊑ D` (D = 8): a role atom between two non-`X` variables.
+        clauses.push(DlClause {
+            body: vec![
+                Atom::Role(role(0), X, Y),
+                Atom::Role(role(2), Y, z),
+                Atom::Class(cls(5), z),
+            ],
+            head: vec![Atom::Class(cls(8), X)],
+        });
+        let mut e = engine(&clauses);
+        assert_eq!(e.decide(64), HyperResult::Sat);
+        assert_eq!(
+            e.validate_blocks_now(),
+            BlockExitVerdict::Unvalidatable { truncated: false }
+        );
+    }
+
+    /// The same shape with nothing reading a T-child's class: the copy's surplus is
+    /// unread, and the exit is validated.
+    #[test]
+    fn a_block_no_clause_can_read_is_validated() {
+        let clauses = pair2(false);
+        let mut e = engine(&clauses);
+        assert_eq!(e.decide(64), HyperResult::Sat);
+        assert_eq!(e.validate_blocks_now(), BlockExitVerdict::Validated);
+    }
+}

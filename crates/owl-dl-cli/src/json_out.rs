@@ -226,6 +226,18 @@ pub(crate) struct ClassifyJson {
     /// set. Diagnostic; 0 when none, or with `RUSTDL_WEDGE_CONSISTENCY_VERIFY_BLOCKS=0`.
     /// Added without a `schema_version` bump.
     pub(crate) consistency_wedge_blocks_reverified: u64,
+    /// #661 `RUSTDL_WEDGE_BLOCK_VALIDATE=1` only (absent otherwise): the verdicts of the
+    /// diagnostic block check at every top-level hypertableau `Sat` of this run (classify's
+    /// wedge and the consistency wedge). `invalid` exits held a block whose unravelling
+    /// violates a clause, so the graph the `Sat` came from is not a model; `unvalidatable`
+    /// exits held a block the local check cannot decide (`truncated` of them ran out of the
+    /// check's step budget). A diagnostic, not part of `incomplete` (nothing was cut) and
+    /// not of `completeness_guaranteed`: it decides nothing (its cost can move a deadline cut on a
+    /// budget-truncated input), and `validated` is only as
+    /// good as the local check (`docs/known-limitations/wedge-trusted-sat-not-validated.md`).
+    /// Added without a `schema_version` bump.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) wedge_block_validation: Option<WedgeBlockValidationJson>,
     /// #712: main-tableau `Sat`s in this run that rested on any pair block in a context
     /// whose role chains the #671 encoding does not cover (a fallback such as the state
     /// cap, a late reader, or `RUSTDL_NONSIMPLE_ENCODE=0`). Pair blocking is not proven to
@@ -420,6 +432,38 @@ pub(crate) struct ClassifyJson {
     pub(crate) nonsimple_out_of_profile: usize,
 }
 
+/// `wedge_block_validation` in `classify --json` and `consistent --json` (#661).
+#[derive(Serialize, Clone, Copy, Default)]
+pub(crate) struct WedgeBlockValidationJson {
+    pub(crate) sat_exits: u64,
+    pub(crate) validated: u64,
+    pub(crate) invalid: u64,
+    pub(crate) unvalidatable: u64,
+    pub(crate) truncated: u64,
+    /// Exits under a clause set with a body that reaches past a node's neighbours (or a
+    /// clause with no match plan): any block there counts as unvalidatable.
+    pub(crate) not_star_exits: u64,
+    /// Exits under a clause set with a clause that reads a neighbour's class or counts
+    /// neighbours; with none and star bodies, no subset block can be invalid.
+    pub(crate) back_readable_exits: u64,
+}
+
+/// [`WedgeBlockValidationJson`] for this process, `None` with the flag off.
+pub(crate) fn wedge_block_validation_json() -> Option<WedgeBlockValidationJson> {
+    owl_dl_reasoner::wedge_block_validate_enabled().then(|| {
+        let v = owl_dl_reasoner::wedge_block_validation();
+        WedgeBlockValidationJson {
+            sat_exits: v.sat_exits,
+            validated: v.validated,
+            invalid: v.invalid,
+            unvalidatable: v.unvalidatable,
+            truncated: v.truncated,
+            not_star_exits: v.not_star_exits,
+            back_readable_exits: v.back_readable_exits,
+        }
+    })
+}
+
 /// `collapsed_operands` in `classify --json` and `consistent --json` (#538).
 #[derive(Serialize, Clone, Copy, Default)]
 pub(crate) struct CollapsedOperandsJson {
@@ -469,6 +513,18 @@ pub(crate) struct ConsistentJson {
     /// set. Diagnostic; 0 when none, or with `RUSTDL_WEDGE_CONSISTENCY_VERIFY_BLOCKS=0`.
     /// Added without a `schema_version` bump.
     pub(crate) consistency_wedge_blocks_reverified: u64,
+    /// #661 `RUSTDL_WEDGE_BLOCK_VALIDATE=1` only (absent otherwise): the verdicts of the
+    /// diagnostic block check at every top-level hypertableau `Sat` of this run (classify's
+    /// wedge and the consistency wedge). `invalid` exits held a block whose unravelling
+    /// violates a clause, so the graph the `Sat` came from is not a model; `unvalidatable`
+    /// exits held a block the local check cannot decide (`truncated` of them ran out of the
+    /// check's step budget). A diagnostic, not part of `incomplete` (nothing was cut) and
+    /// not of `completeness_guaranteed`: it decides nothing (its cost can move a deadline cut on a
+    /// budget-truncated input), and `validated` is only as
+    /// good as the local check (`docs/known-limitations/wedge-trusted-sat-not-validated.md`).
+    /// Added without a `schema_version` bump.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) wedge_block_validation: Option<WedgeBlockValidationJson>,
     /// #712: main-tableau `Sat`s in this run that rested on any pair block in a context
     /// whose role chains the #671 encoding does not cover (a fallback such as the state
     /// cap, a late reader, or `RUSTDL_NONSIMPLE_ENCODE=0`). Pair blocking is not proven to
@@ -1128,6 +1184,7 @@ pub(crate) fn build_classify_json(
         consistency_undetermined: stats.consistency_undetermined && !stats.inconsistent,
         relies_on_trusted_consistency: stats.relies_on_trusted_consistency,
         consistency_wedge_blocks_reverified: owl_dl_reasoner::consistency_wedge_blocks_reverified(),
+        wedge_block_validation: wedge_block_validation_json(),
         unencoded_chain_block_sats: owl_dl_reasoner::unencoded_chain_block_sats(),
         trusted_sat_refutations: trusted_sat_risk(&stats),
         completeness_guaranteed: h.completeness_guaranteed(),
@@ -1178,6 +1235,7 @@ pub(crate) fn parse_timed_out_classify_json() -> ClassifyJson {
         consistency_undetermined: true,
         relies_on_trusted_consistency: false,
         consistency_wedge_blocks_reverified: 0,
+        wedge_block_validation: wedge_block_validation_json(),
         unencoded_chain_block_sats: 0,
         trusted_sat_refutations: 0,
         completeness_guaranteed: false,
@@ -1249,6 +1307,7 @@ pub(crate) fn build_consistent_json(
         incomplete,
         relies_on_trusted_consistency,
         consistency_wedge_blocks_reverified: owl_dl_reasoner::consistency_wedge_blocks_reverified(),
+        wedge_block_validation: wedge_block_validation_json(),
         unencoded_chain_block_sats: owl_dl_reasoner::unencoded_chain_block_sats(),
         wedge_clauses_refused,
         wedge_clauses_deferred,

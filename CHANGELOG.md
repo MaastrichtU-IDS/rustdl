@@ -30,6 +30,14 @@ All notable changes to rustdl are documented here. Format is based on
   and carries the reasons as unresolved rows. `verify-el` output is unchanged: its folds no
   longer add a reason the verdict already carries.
 
+### Performance
+- **The wedge no longer walks every blocking candidate for a node whose parent is an
+  individual (#680 N2′).** With the nominal-parent guard on (the default), such a node can
+  never be pair-blocked, but the scan refused each candidate in turn, which is quadratic on a
+  chain of individuals. It now returns at once, with the same answer. `consistent` on an
+  8,000-individual prune chain: 5.4–7.6 → 0.32–0.40 CPU-s. New stat:
+  `SearchStats::nominal_parent_scan_skips`.
+
 ## [0.7.0] — 2026-12-17
 
 ### Breaking

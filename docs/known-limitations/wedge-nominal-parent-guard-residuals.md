@@ -79,17 +79,22 @@ three. S2 is fixed (#680), N2′'s strip is fixed (#683) and its remaining cost 
 - **Since #683** (main 4c1fb409, `consistent`, user+sys CPU-s): the strip visits only the pruned
   nodes' neighbours, and 16,000 answers `consistent` (wedge `Sat`). The guard still costs 2.3–3.6×
   main on this chain (2,000: 0.34 vs 0.15; 8,000: 4.0–4.7 vs 1.3; 16,000: 10.4–13.0 vs 2.6–4.6),
-  and both arms grow superlinearly. No natural input shows it.
+  and both arms grow superlinearly. The skip below fires on natural input too (`ore_ont_8042`,
+  `ore_ont_14334`), so the per-candidate walk was not confined to the review fixture.
 - **Remaining cost fixed** (#680, the nominal-parent scan skip). A profile of the 8,000 chain
-  (perf, user space, main 36261cd2) put 63% of the guard-on time in `blocked_scan` and about 27% more
-  in its callers' helpers. Every witness on the chain has an individual (a nominal) as its parent, so
+  (perf, user space, main 36261cd2, guard on) puts 82.4% of the time in the wedge's `blocked_scan`
+  and 8.0% in `parent_carries_nominal` (Fable's run). Another run gave 63% and 5%, with about 22% in
+  main-tableau functions (`is_blocked_anywhere`, `suspended`, `directly_blocked`), so that run
+  probably also reached the main tableau. Every witness on the chain has an individual (a nominal)
+  as its parent, so
   `parent_carries_nominal(np, mp)` refused every candidate, and each scan walked the whole
   parent-role bucket to refuse them one by one: O(bucket) per scan, quadratic overall. The scan now
   returns `None` at once when the blocked node's own parent carries a nominal. That is the walk's
   only possible result there, so the answer cannot change; it is counted in
   `SearchStats::nominal_parent_scan_skips`.
-  - `consistent`, user CPU-s, 3 interleaved reps: 8,000: 5.4–7.6 → 0.32–0.40 (guard off 1.2–1.35);
-    16,000: 16.0 → 0.88 (guard off 5.4). The guard-on arm is now below the guard-off arm.
+  - `consistent`, user CPU-s. 8,000 (3 interleaved reps): 5.4–7.6 → 0.32–0.40 (guard off
+    1.2–1.35). 16,000 (1 rep): 16.0 → 0.88 (guard off 5.4). The guard-on arm is now below the
+    guard-off arm.
   - **Test:** `a_witness_under_a_nominal_parent_does_not_walk_the_bucket` (200-individual chain: at
     least 150 skipped scans, at most 4 candidates refused per individual). With the early return
     removed it fails at 20,011 refusals.

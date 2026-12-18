@@ -571,8 +571,10 @@ fn the_library_path_does_not_verify_a_data_case_split_risk() {
 }
 
 /// #744: `conversion_gaps` reads the conversion signals off the converted ontology:
-/// exactly `DataKeyNeedsCaseSplit` on the #744 fixture, and nothing on the healthy
-/// controls, which `healthy_controls_are_verified` requires to stay `Verified`.
+/// exactly `DataKeyNeedsCaseSplit` on the #744 fixture, a dropped count on
+/// `dkey-oneof-mixed-datatypes`, exactly `UniversalRoleReadAsOrdinary` on
+/// `universal-role-sub` (where `verify` must then say `Unresolved`), and nothing on the
+/// healthy controls, which `healthy_controls_are_verified` requires to stay `Verified`.
 #[test]
 fn conversion_gaps_reads_the_conversion_signals() {
     assert_eq!(
@@ -587,6 +589,19 @@ fn conversion_gaps_reads_the_conversion_signals() {
                 |r| matches!(r, UnresolvedReason::AxiomsDroppedAtConversion { count } if *count > 0)
             ),
     );
+    // A universal role read as ordinary: `owl:topObjectProperty ⊑ r` makes `r` universal
+    // (pure EL otherwise), and nothing else is flagged.
+    let universal = load_fixture("universal-role-sub");
+    assert_eq!(
+        owl_dl_verify::conversion_gaps(&universal),
+        vec![UnresolvedReason::UniversalRoleReadAsOrdinary]
+    );
+    match verify_fixture(&universal).0 {
+        Verdict::Unresolved { reasons, .. } => {
+            assert_eq!(reasons, vec![UnresolvedReason::UniversalRoleReadAsOrdinary]);
+        }
+        other => panic!("universal-role-sub must not be Verified: {other:?}"),
+    }
     for control in ["unsatconj", "flat-mono", "label-closure-range-sub"] {
         assert_eq!(
             owl_dl_verify::conversion_gaps(&load_fixture(control)),

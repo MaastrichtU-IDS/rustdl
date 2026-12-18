@@ -220,9 +220,9 @@ impl VerifiedModel {
     /// - **Check `dropped` did not grow.** If converting `added` drops an
     ///   axiom, that axiom never makes it into `added` at all, so it is
     ///   invisible to this method — a `Verified` verdict says nothing about
-    ///   it. The caller, not this method, must check
-    ///   `InternalOntology::dropped` did not grow before trusting a
-    ///   `Verified` result.
+    ///   it. The caller, not this method, must check that converting `added` raised
+    ///   none of [`conversion_gaps`]'s signals (`dropped` grew, a universal role read as
+    ///   ordinary, `data_case_split_risk`) before trusting a `Verified` result.
     /// - **The positives half is conditional.** "Reported positives hold by
     ///   monotonicity" presupposes they were correct in the first place. This
     ///   method is a completeness instrument for the EDIT, not a fresh

@@ -1,0 +1,18 @@
+# `DataPropertyRange(p, integer[3,5])` with `A ⊑ ∃p.{4.5}` (a decimal). Every p-value
+# lies in integer[3,5], and 4.5 is not an integer (OWL 2 §4.1: the integers are the
+# whole decimals), so A is UNSATISFIABLE. rustdl reports A satisfiable with
+# `incomplete: false` and `dropped: {}`; only `data_case_split_risk` is raised: a
+# decimal that is not whole is never checked against an integer range or filter.
+# The twin with `4.0` (= the integer 4, inside the range) is satisfiable, and rustdl
+# says so.
+#
+# Adjudicated: by semantics (above), and HermiT 1.4.5 calls A unsatisfiable (its
+# `4.0` twin satisfiable), on the facet spelling. HermiT is the reference for
+# integer vs decimal; Konclude is NOT used: it treats them as one value space.
+#
+# Second detection fixture (#744), beside `dkey-oneof-mixed-datatypes`. Found in the
+# #741 work, where the library path (`build_model` + `verify`) said `Verified` on it
+# while `verify-el` said unresolved: only the CLI folded in `data_case_split_risk`.
+# Since #744 `verify` records the conversion gaps itself.
+provenance: hermit   # HermiT 1.4.5, #741 work (2026-12-17)
+unsatisfiable: A

@@ -227,6 +227,11 @@ fn instrument_never_verifies_a_classification_that_disagrees_with_the_oracle() {
         // `≥2 p.integer` under `∀p.{1, "a"}`, unsat (semantics; HermiT). The
         // mixed enumeration is dropped whole (visibly), so rustdl misses it.
         "dkey-oneof-mixed-datatypes",
+        // #744: a second detection fixture. `Range(p, integer[3,5])` with
+        // `A ⊑ ∃p.{4.5}`: A is unsat (semantics; HermiT), rustdl misses it with only
+        // `data_case_split_risk` raised. Before #744 this library path said
+        // `Verified` on it (the CLI folded the flag in, `verify` did not).
+        "dkey-range-int-decimal-nonwhole",
         "unsatconj",
         "flat-mono",
         "label-closure-range-sub",
@@ -393,6 +398,7 @@ fn the_detection_set_has_not_silently_gone_vacuous() {
         "dkey-maxcard-oneof",
         "dkey-maxcard-decimal-int",
         "dkey-oneof-mixed-datatypes",
+        "dkey-range-int-decimal-nonwhole",
         "unsatconj",
         "flat-mono",
         "label-closure-range-sub",
@@ -535,4 +541,57 @@ fn cascade_now_agrees_with_its_oracle_and_its_violated_is_a_known_f1_false_posit
          verify-two-expansion-paths-split-a-witness.md in the same change. Got \
          {verdict:?}"
     );
+}
+
+/// #744: the library path must not certify a closure that conversion flagged as
+/// checked against a weaker ontology. On `dkey-range-int-decimal-nonwhole` rustdl
+/// misses `A ⊑ ⊥` (a known, signalled miss: `data_case_split_risk`), and before #744
+/// `build_model` + `verify` returned `Verified` (`axioms_checked 3`, `domain_size 5`)
+/// while the CLI's `verify-el` said unresolved. Pinned on the exact reason, so a fix
+/// that lands on `Unresolved` for some other cause does not pass silently.
+#[test]
+fn the_library_path_does_not_verify_a_data_case_split_risk() {
+    let internal = load_fixture("dkey-range-int-decimal-nonwhole");
+    let oracle = load_oracle("dkey-range-int-decimal-nonwhole");
+    assert!(
+        !classification_matches_oracle(&internal, &oracle),
+        "premise: rustdl still misses `A` unsat here; if it now agrees, this fixture \
+         has become an agreement fixture (see the cascade-style tests above)"
+    );
+    let (verdict, refused, build_reasons) = verify_fixture(&internal);
+    assert!(!refused, "build_model must build this fixture: {verdict:?}");
+    assert!(build_reasons.is_empty(), "{build_reasons:?}");
+    match verdict {
+        Verdict::Unresolved { reasons, .. } => assert!(
+            reasons.contains(&UnresolvedReason::DataKeyNeedsCaseSplit),
+            "{reasons:?}"
+        ),
+        other => panic!("expected Unresolved with DataKeyNeedsCaseSplit, got {other:?}"),
+    }
+}
+
+/// #744: `conversion_gaps` reads the conversion signals off the converted ontology:
+/// exactly `DataKeyNeedsCaseSplit` on the #744 fixture, and nothing on the healthy
+/// controls, which `healthy_controls_are_verified` requires to stay `Verified`.
+#[test]
+fn conversion_gaps_reads_the_conversion_signals() {
+    assert_eq!(
+        owl_dl_verify::conversion_gaps(&load_fixture("dkey-range-int-decimal-nonwhole")),
+        vec![UnresolvedReason::DataKeyNeedsCaseSplit]
+    );
+    // A dropped axiom: the mixed enumeration `{1, "a"}` is dropped whole.
+    assert!(
+        owl_dl_verify::conversion_gaps(&load_fixture("dkey-oneof-mixed-datatypes"))
+            .iter()
+            .any(
+                |r| matches!(r, UnresolvedReason::AxiomsDroppedAtConversion { count } if *count > 0)
+            ),
+    );
+    for control in ["unsatconj", "flat-mono", "label-closure-range-sub"] {
+        assert_eq!(
+            owl_dl_verify::conversion_gaps(&load_fixture(control)),
+            Vec::<UnresolvedReason>::new(),
+            "{control}"
+        );
+    }
 }

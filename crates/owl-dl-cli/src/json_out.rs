@@ -186,6 +186,14 @@ pub(crate) struct ClassifyJson {
     /// that flag means "a pair or probe was cut", and overloading it would destroy a
     /// distinction callers already depend on. Same reasoning as
     /// `Realization::witness_prune_active`.
+    ///
+    /// #661: a trusted wedge `Sat` is NOT validated as a model. The wedge's pair blocking
+    /// is a subset condition, and an unravelled block can violate a clause the graph never
+    /// fired (`docs/known-limitations/wedge-trusted-sat-not-validated.md`). That includes
+    /// *equality* blocks when a clause body reaches past the parent (`gp4a`: a depth-3
+    /// body sees the pair differ at the grandparent). A class counted here may be
+    /// unsatisfiable and a pair counted here may be subsumed. Nothing in the output
+    /// says which; only `completeness_guaranteed: false` covers them.
     pub(crate) trusted_sat_refutations: usize,
     /// The inconsistency pre-check reached no verdict: a route gave up (since
     /// #571 a `Stalled` consistency wedge counts only if the main-tableau
@@ -206,7 +214,8 @@ pub(crate) struct ClassifyJson {
     pub(crate) consistency_undetermined: bool,
     /// #429: `consistent: true` rests on a consistency-wedge `Sat` that no
     /// main-tableau run verified (the #392 name, as on `consistent --json`). Not a
-    /// give-up, and never set with `consistent: false`.
+    /// give-up, and never set with `consistent: false`. The wedge's model is not
+    /// validated (#661): see the same field on `consistent --json`.
     pub(crate) relies_on_trusted_consistency: bool,
     /// #661: consistency-wedge models this run did not trust because their graph held a
     /// non-equality block (subset pair-blocking can leave a graph that is not a model),
@@ -442,6 +451,14 @@ pub(crate) struct ConsistentJson {
     /// decision, not a give-up, so it is SEPARATE from `incomplete`; broader than
     /// `wedge_clauses_refused`. The same flag as `sat-expr`/`subclass-expr`/`prove`
     /// `--json` (#401). Never set with `consistent: false`.
+    ///
+    /// #661: the wedge's model is not validated. #708 re-decides it on the main
+    /// tableau only when the graph holds a non-equality block
+    /// (`consistency_wedge_blocks_reverified`). An *equality* block can still leave a
+    /// graph that is not a model when a clause body reaches past the parent (`gp4_abox`:
+    /// `consistent: true` here, inconsistent per `HermiT`), and #708 does not see it. So
+    /// with this flag set, `consistent: true` may be wrong
+    /// (`docs/known-limitations/wedge-trusted-sat-not-validated.md`).
     pub(crate) relies_on_trusted_consistency: bool,
     /// #661: consistency-wedge models this run did not trust because their graph held a
     /// non-equality block (subset pair-blocking can leave a graph that is not a model),

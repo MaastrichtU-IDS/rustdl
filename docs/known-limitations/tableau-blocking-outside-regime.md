@@ -175,5 +175,6 @@ whose graph holds a non-equality block is decided on the main tableau within
 wedge's flagged `consistent` (#686's `d28`, also inconsistent per `HermiT`, is one). Pinned in
 `crates/owl-dl-cli/tests/nonsimple_regime_cli.rs` and `wedge_consistency_blocks_cli.rs`.
 
-**Fix directions:** the wedge's pair blocking for `classify` (#661's classify half); a signal when a tableau `Sat` is reached
+**Fix directions:** the wedge's pair blocking for `classify` (#661's classify half, see
+`wedge-trusted-sat-not-validated.md`); a signal when a tableau `Sat` is reached
 outside the regime with inverse reading on (still needed for the fallbacks above).

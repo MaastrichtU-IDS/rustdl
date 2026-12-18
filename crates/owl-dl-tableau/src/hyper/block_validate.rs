@@ -918,7 +918,7 @@ mod tests {
     }
 
     /// A budget hit counts as unvalidatable and truncated, never as a verdict: with no
-    /// budget, (A)'s match gives up on `pair2`'s invalid block.
+    /// budget, the blocker scan gives up at its first step.
     #[test]
     fn a_check_out_of_budget_is_truncated_not_valid() {
         let clauses = pair2(true);
@@ -1027,5 +1027,64 @@ mod tests {
         let scanned = lookup(&e);
         e.label_index = saved;
         assert_eq!(indexed, scanned);
+    }
+
+    /// The matcher's cut (#751 review F3): on `pair2`, every budget below the one that
+    /// lets the check finish (and find the block invalid) is a cut, wherever it lands. The
+    /// limits past the blocker scan land in rule A's match, the one path where a cut read
+    /// as "nothing violated" would turn into `Validated`.
+    #[test]
+    fn a_cut_in_the_match_is_truncated_not_valid() {
+        let clauses = pair2(true);
+        let mut e = engine(&clauses);
+        assert_eq!(e.decide(64), HyperResult::Sat);
+        let ix = ValidateIndex::build(&e);
+        let full = (0..100_000)
+            .find(|&l| e.validate_blocks_with(&ix, l) == BlockExitVerdict::Invalid)
+            .expect("the check finishes within 100,000 steps");
+        // The blocker scans alone, without the rules: their cost is below `full`.
+        let mut scan = Budget {
+            steps: 0,
+            limit: u64::MAX,
+            hit: false,
+        };
+        for i in 0..e.nodes.len() {
+            let _ = e.blocker_ro(
+                HNode(u32::try_from(i).expect("node index fits u32")),
+                &mut scan,
+            );
+        }
+        assert!(
+            scan.steps < full,
+            "precondition: rule A's match costs steps ({} vs {full})",
+            scan.steps
+        );
+        for l in 0..full {
+            assert_eq!(
+                e.validate_blocks_with(&ix, l),
+                BlockExitVerdict::Unvalidatable { truncated: true },
+                "limit {l} of {full}"
+            );
+        }
+    }
+
+    /// The neighbour-head rule's other arms (#751 review F4): a `≤` or a `≥` head on the
+    /// child variable of a clause centred on the parent.
+    #[test]
+    fn a_counting_head_on_a_neighbour_makes_any_block_unvalidatable() {
+        for head in [
+            Atom::AtMost(role(2), None, 5, Y),
+            Atom::AtLeast(role(2), Some(cls(8)), 1, Y),
+        ] {
+            let mut clauses = pair2(false);
+            // `R(X, Y) ∧ P(X) → head(Y)`.
+            clauses.push(DlClause {
+                body: vec![Atom::Role(role(0), X, Y), Atom::Class(cls(1), X)],
+                head: vec![head],
+            });
+            let mut e = engine(&clauses);
+            assert_eq!(e.decide(64), HyperResult::Sat, "{head:?}");
+            assert_eq!(e.validate_blocks_now(), UNVALIDATABLE, "{head:?}");
+        }
     }
 }

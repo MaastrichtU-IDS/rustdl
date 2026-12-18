@@ -89,7 +89,8 @@ graph's pair blocks and adds `wedge_block_validation` to `classify --json` and `
 `sat_exits`, `validated`, `invalid`, `unvalidatable`, `truncated`, `not_star_exits`,
 `back_readable_exits`, and on `classify` `flagged_sat_classes`, the classes it answered satisfiable from a label-cache wedge `Sat` whose exit was flagged. It decides nothing: on the fixtures no answer and no other field changes (pinned
 in `wedge_block_validation_cli.rs`), and off the field is absent and the output is main's. Its cost
-does move deadline cuts: 3.4x CPU on `ore_ont_12698` (19 to 66 s single-threaded), where two runs
+does move deadline cuts: +36% CPU on `ore_ont_1734` (29.8 to 40.5 s single-threaded, median of 3,
+all exits validated), 3.4x on `ore_ont_12698` (19 to 66 s single-threaded), where two runs
 with it on also differ from each other, as budget-truncated runs do. The check is in
 `crates/owl-dl-tableau/src/hyper/block_validate.rs`:
 

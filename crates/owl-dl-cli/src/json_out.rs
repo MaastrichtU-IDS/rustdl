@@ -450,7 +450,9 @@ pub(crate) struct WedgeBlockValidationJson {
     pub(crate) back_readable_exits: u64,
     /// `classify` only: the classes it answered satisfiable from a label-cache wedge `Sat`
     /// whose exit the check counted invalid or unvalidatable, so the answer for each class
-    /// can be traced to its own exit. A class answered another way is not listed.
+    /// can be traced to its own exit (its unsat probe's `ProbeBy::WedgeSat`). A class answered
+    /// another way is not listed, and neither is a pair: a non-subsumption refuted from a
+    /// flagged label oracle (a label prune) is not traced here.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) flagged_sat_classes: Option<Vec<String>>,
 }

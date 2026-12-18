@@ -6,6 +6,12 @@ All notable changes to rustdl are documented here. Format is based on
 
 ## [Unreleased]
 
+### Breaking
+- **`owl_dl_reasoner::ClassificationStats` gained the public field
+  `wedge_block_flagged_sat_classes`** (#661: the classes classify answered satisfiable from a
+  wedge `Sat` whose exit `RUSTDL_WEDGE_BLOCK_VALIDATE=1` flagged; empty with the flag off). A
+  struct literal without `..Default::default()` no longer compiles.
+
 ### Added
 - **`RUSTDL_WEDGE_BLOCK_VALIDATE=1`, a diagnostic check of the wedge's pair blocks (#661, default
   off).** At every top-level hypertableau `Sat` it checks locally whether the graph's blocks unravel

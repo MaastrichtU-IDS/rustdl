@@ -11,6 +11,16 @@ All notable changes to rustdl are documented here. Format is based on
   why a model of it may not be a model of its source: `AxiomsDroppedAtConversion`,
   `UniversalRoleReadAsOrdinary` and `DataKeyNeedsCaseSplit`.
 
+### Documented
+- **#661 (classify half): the wedge's trusted `Sat` is not validated as a model.** This includes
+  equality blocks when a clause body reaches past the parent (`gp4a`), which #708's consistency
+  check does not re-decide (`gp4_abox` reads `consistent: true` with
+  `relies_on_trusted_consistency`, inconsistent per `HermiT`). New entry
+  `docs/known-limitations/wedge-trusted-sat-not-validated.md`, corrected field docs for
+  `trusted_sat_refutations` and `relies_on_trusted_consistency`, and `#[ignore]`d `HermiT`
+  sentinels in `wedge_block_validation_cli.rs` (`im1`, `joint_le`, `joint_cl`, `d2`, `eb2`,
+  `gp4a`, `gp4b`, `gp4_abox`), with their controls. No behaviour change.
+
 ### Fixed
 - **`owl_dl_verify::verify` no longer says `Verified` where conversion dropped or weakened
   the input (#744).** It now returns `Unresolved` with the conversion-gap reasons, as the

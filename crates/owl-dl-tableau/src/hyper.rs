@@ -3774,8 +3774,12 @@ impl<'c> HyperEngine<'c> {
     /// a model and its `Sat` is wrong (#661: `pair2`, `inv1t`, `ch2`). An *equality*
     /// block, where node labels, parent labels, the roles on the parent edge and the
     /// parent's `at_most` list are all equal, gives the copy nothing its blocker's
-    /// neighbourhood did not already satisfy, for clauses that read only a node's
-    /// neighbours (the depth-2 and transitive shapes of #661 are outside that claim).
+    /// neighbourhood did not already satisfy, but only for clauses that read a node and
+    /// its direct neighbours. A clause body that reaches past the parent breaks that:
+    /// in `gp4a`/`gp4_abox` (#661) a depth-3 body sees an equality pair differ at the
+    /// grandparent, the graph is not a model, and this returns `Some(false)`. So
+    /// `Some(false)` means "no subset block", not "the graph is a model"; the depth-2 and
+    /// transitive shapes (`d2`, `tr`) are outside the claim as well.
     ///
     /// Every live, unpruned node with a parent is checked with the scan's own predicate
     /// on the final labels: its cached blocker (`block_witness`) first, where the scan is

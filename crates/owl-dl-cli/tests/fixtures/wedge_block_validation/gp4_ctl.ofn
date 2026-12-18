@@ -1,0 +1,12 @@
+Prefix(:=<http://ex/#>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Ontology(<http://ex/gp4_ctl>
+SubClassOf(:Q ObjectSomeValuesFrom(:S :H))
+SubClassOf(:Q ObjectSomeValuesFrom(:S2 :G1))
+SubClassOf(:H ObjectSomeValuesFrom(:T :M))
+SubClassOf(:G1 ObjectSomeValuesFrom(:T :M))
+SubClassOf(:M ObjectSomeValuesFrom(:T :N))
+SubClassOf(:N ObjectSomeValuesFrom(:T ObjectUnionOf(:D1 :D2)))
+SubClassOf(ObjectIntersectionOf(:G1 :G2 ObjectSomeValuesFrom(:T ObjectSomeValuesFrom(:T ObjectSomeValuesFrom(:T :D1)))) owl:Nothing)
+SubClassOf(ObjectIntersectionOf(:G1 :G2 ObjectSomeValuesFrom(:T ObjectSomeValuesFrom(:T ObjectSomeValuesFrom(:T :D2)))) owl:Nothing)
+)

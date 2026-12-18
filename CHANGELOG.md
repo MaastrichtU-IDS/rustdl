@@ -11,7 +11,7 @@ All notable changes to rustdl are documented here. Format is based on
   why a model of it may not be a model of its source: `AxiomsDroppedAtConversion`,
   `UniversalRoleReadAsOrdinary` and `DataKeyNeedsCaseSplit`.
 
-### Documented
+### Known issues
 - **#661 (classify half): the wedge's trusted `Sat` is not validated as a model.** This includes
   equality blocks when a clause body reaches past the parent (`gp4a`), which #708's consistency
   check does not re-decide (`gp4_abox` reads `consistent: true` with

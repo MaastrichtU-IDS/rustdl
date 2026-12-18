@@ -5,7 +5,7 @@
 //! labels, so a clause reading across or past the parent edge can fire with a head the
 //! graph lacks. The graph is then not a model, yet the wedge's `Sat` is trusted: classify
 //! takes a class as satisfiable (or a pair as not subsumed) without the tableau. Each
-//! fixture below is a shape the step-2 probe (`RUSTDL_661_DETECT`) or its review found:
+//! fixture below is a shape found in #661's step-2 probe or its review (issue comments):
 //!
 //! | fixture | shape | `HermiT` unsat |
 //! |---|---|---|
@@ -22,12 +22,17 @@
 //! `HermiT`'s (2026-12-13 to 2026-12-18; `gp4_abox`: `InconsistentOntologyException`).
 //!
 //! What this file pins today:
-//! - `#[ignore]`d sentinels assert `HermiT`'s answer. They fail on main; a pass is a
-//!   finding (run them with `cargo test -- --ignored`, and attribute which engine fixed it).
-//! - Non-ignored signal tests assert that while the answer is wrong it is never presented
-//!   as complete: `completeness_guaranteed: false` with a non-zero `trusted_sat_refutations`
-//!   for classify, and `relies_on_trusted_consistency: true` for a `consistent: true`. They
-//!   are written as implications so a fix does not break them.
+//! - `#[ignore]`d sentinels assert `HermiT`'s answer at `--pair-timeout-ms 1000`, where the
+//!   defect is intact and no pair is cut on a release or a debug build (at the 5 ms default a
+//!   debug or contended run cuts `im1`, `d2` and `eb2`, so a correct fix could stay red). They
+//!   fail on main; a pass is a finding (run them with `cargo test -- --ignored`, and attribute
+//!   which engine fixed it).
+//! - Non-ignored signal tests, at the defaults, assert that while the answer is wrong it is
+//!   never presented as complete: `completeness_guaranteed: false` with a non-zero
+//!   `trusted_sat_refutations` or `incomplete: true` for classify, and
+//!   `relies_on_trusted_consistency: true` for a `consistent: true`. They are implications on
+//!   the answer, so a fix that makes the answer right passes them; a change to the signals
+//!   can still break them, which is their point.
 //! - Non-ignored controls assert `HermiT`'s answer on every `_ctl` fixture, so a validator
 //!   that over-refuses into a false unsat fails here.
 //!
@@ -46,15 +51,24 @@ fn fixture(name: &str) -> String {
     )
 }
 
-/// `rustdl <args> --json <fixture>` at the defaults (every inherited `RUSTDL_*` removed).
+/// `rustdl <cmd> --json <fixture>` at the defaults (every inherited `RUSTDL_*` removed).
 fn json(cmd: &str, name: &str) -> serde_json::Value {
+    json_args(cmd, &[], name)
+}
+
+/// [`json`] with `extra` arguments before the fixture.
+fn json_args(cmd: &str, extra: &[&str], name: &str) -> serde_json::Value {
     let mut c = Command::new(env!("CARGO_BIN_EXE_rustdl"));
     for (k, _) in std::env::vars() {
         if k.starts_with("RUSTDL_") {
             c.env_remove(k);
         }
     }
-    let out = c.args([cmd, "--json", &fixture(name)]).output().unwrap();
+    let path = fixture(name);
+    let mut args = vec![cmd, "--json"];
+    args.extend_from_slice(extra);
+    args.push(&path);
+    let out = c.args(&args).output().unwrap();
     serde_json::from_slice(&out.stdout).unwrap_or_else(|e| {
         panic!(
             "{cmd} {name}: {e}: {}",
@@ -97,10 +111,17 @@ const CONTROLS: &[&str] = &[
     "gp4_ctl",
 ];
 
+/// The sentinels' pair budget: the defect is intact and uncut there (see the module doc).
+const SENTINEL_PAIR_MS: &str = "1000";
+
 fn assert_hermit(name: &str) {
     let want = SENTINELS.iter().find(|(n, _)| *n == name).unwrap().1;
-    let v = json("classify", name);
+    let v = json_args("classify", &["--pair-timeout-ms", SENTINEL_PAIR_MS], name);
     assert_eq!(v["consistent"], true, "{name}: {v}");
+    assert_eq!(
+        v["incomplete"], false,
+        "{name}: a cut pair proves nothing: {v}"
+    );
     assert_eq!(
         unsat(&v),
         set(want),
@@ -155,13 +176,19 @@ fn gp4b_matches_hermit() {
 fn gp4_abox_is_inconsistent() {
     let v = json("consistent", "gp4_abox");
     assert_eq!(v["consistent"], false, "consistent: {v}");
-    let v = json("classify", "gp4_abox");
+    let v = json_args(
+        "classify",
+        &["--pair-timeout-ms", SENTINEL_PAIR_MS],
+        "gp4_abox",
+    );
     assert_eq!(v["consistent"], false, "classify: {v}");
 }
 
 /// While a sentinel's answer differs from `HermiT`'s, classify must not present it as
-/// complete: `completeness_guaranteed` is false and the trusted wedge `Sat`s are counted.
-/// The signal `#661` gives on these shapes today is only this global one.
+/// complete: `completeness_guaranteed` is false, and either the trusted wedge `Sat`s are
+/// counted or a pair was cut (`incomplete`; under `RUSTDL_CLASSIFY_VERIFY_REFUTATIONS=1` a
+/// wrong answer can carry no trusted `Sat` and a cut instead). The signal #661 gives on
+/// these shapes today is only this global one.
 #[test]
 fn a_wrong_sentinel_answer_is_never_presented_as_complete() {
     for (name, want) in SENTINELS {
@@ -171,8 +198,8 @@ fn a_wrong_sentinel_answer_is_never_presented_as_complete() {
         }
         assert_eq!(v["completeness_guaranteed"], false, "{name}: {v}");
         assert!(
-            v["trusted_sat_refutations"].as_u64().unwrap() > 0,
-            "{name}: a wrong answer with no trusted Sat counted: {v}"
+            v["trusted_sat_refutations"].as_u64().unwrap() > 0 || v["incomplete"] == true,
+            "{name}: a wrong answer with no trusted Sat counted and nothing cut: {v}"
         );
     }
 }
@@ -198,6 +225,13 @@ fn the_controls_match_hermit() {
         assert_eq!(v["consistent"], true, "{name}: {v}");
         assert_eq!(unsat(&v), BTreeSet::new(), "{name}: {v}");
     }
+    // Consistent per `HermiT`; today on the consistency wedge alone, which must say so.
     let v = json("consistent", "gp4_abox_ctl");
     assert_eq!(v["consistent"], true, "gp4_abox_ctl: {v}");
+    if v["consistency_wedge_blocks_reverified"] == 0 {
+        assert_eq!(
+            v["relies_on_trusted_consistency"], true,
+            "gp4_abox_ctl: {v}"
+        );
+    }
 }

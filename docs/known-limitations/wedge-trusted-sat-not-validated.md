@@ -34,6 +34,10 @@ keeps the flagged `consistent: true`.
 `crates/owl-dl-cli/tests/fixtures/wedge_block_validation/`, pinned in
 `crates/owl-dl-cli/tests/wedge_block_validation_cli.rs`:
 
+The "default classify" column is a release build on a quiet host. Under load, or on a debug build,
+the default 5 ms pair budget can also cut a pair (`incomplete: true`, fewer classes); the sentinels
+run at `--pair-timeout-ms 1000`, where nothing is cut.
+
 | fixture | shape | default classify | `HermiT` unsat |
 |---|---|---|---|
 | `im1` | `≤` on the parent through `∀U⁻.≤1R` | A G | A G P Q |
@@ -61,7 +65,7 @@ sweeps (`cx1`, `cx2`, `inv1`, `par1`, `tr`, `eb1`, `d2_named`, `chain1`, `chain2
 
 ## Workarounds
 
-Measured on v0.7.0 over the seven classify sentinels and three controls:
+Measured on v0.7.0 (release, quiet host) over the seven classify sentinels and the six controls:
 - `RUSTDL_CLASSIFY_VERIFY_REFUTATIONS=1` or `RUSTDL_UNSAT_VIA_LABELS=0`, **with a pair budget**
   (`--pair-timeout-ms 1000`): `HermiT`'s set on all seven, and the controls stay clean. At the
   default 5 ms pair budget both are cut on most of them (`incomplete: true`, still missing classes).
@@ -71,7 +75,7 @@ Measured on v0.7.0 over the seven classify sentinels and three controls:
 ## Why it is not fixed
 
 Validating every block at every `Sat` exit (HermiT's validated blocking) is the known fix.
-Measured on step-2 and review prototypes (`~/rustdl/sweeps/bugfix/661/step2-plan.md`, the #661
+Measured on step-2 and review prototypes (the step-2 plan and review in the #661
 comments):
 - re-deciding each flagged exit on the main tableau runs past 150 CPU-s on galen (about 11 s at the
   defaults);

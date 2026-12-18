@@ -1,0 +1,86 @@
+# The wedge's trusted `Sat` is not validated (#661, classify half)
+
+**Status:** open. A sound under-approximation: every known case is a MISS (a class taken as
+satisfiable, a pair as not subsumed, or `consistent: true`), never a false positive.
+
+## What happens
+
+The hypertableau wedge blocks a node `n` (parent `np`) on a node `m` (parent `mp`) when
+`L(n) ⊆ L(m)` and `L(np) ⊆ L(mp)`: pair blocking with a *subset* condition. Unravelling replaces
+`n` by a copy of `m`. The copy carries `m`'s labels and `m`'s neighbourhood, and the wedge never
+checks that the clauses still hold around it. A clause that reads across the parent edge
+(`∃R.B ⊑ X` gives `R(x,y) ∧ B(y) → X(x)`, an inverse `∀`, a `≤` on the parent) or past it (a
+depth-2 or depth-3 body, a transitive or chain role) can then be violated in the unravelled
+model. The graph the wedge calls `Sat` is not a model.
+
+Classify trusts that `Sat` by default (`RUSTDL_HYPERTABLEAU_TRUST_SAT`): the class is taken as
+satisfiable (`RUSTDL_UNSAT_VIA_LABELS`), and the pairs its labels refute as not subsumed. This
+includes *equality* blocks, where node labels, parent labels, edge roles and `at_most` lists are
+all equal, whenever a clause body reaches past the parent (`gp4a`). Equality is checked only one
+edge up.
+
+## The consistency half (#708) and what it misses
+
+`RUSTDL_WEDGE_CONSISTENCY_VERIFY_BLOCKS` (default on) re-decides a consistency-wedge `Sat` on
+the main tableau when its graph holds a *non-equality* block (`has_non_equality_block`). It
+does not look at equality blocks. On `gp4_abox`, `consistent` answers `consistent: true` with
+`relies_on_trusted_consistency: true`, while `HermiT` says inconsistent and
+`RUSTDL_WEDGE_CONSISTENCY=0` (the main tableau) answers `inconsistent`.
+`consistency_wedge_blocks_reverified` is 0 there. A give-up in #708's re-decision (`d28`) also
+keeps the flagged `consistent: true`.
+
+## Fixtures and tests
+
+`crates/owl-dl-cli/tests/fixtures/wedge_block_validation/`, pinned in
+`crates/owl-dl-cli/tests/wedge_block_validation_cli.rs`:
+
+The "default classify" column is a release build on a quiet host. Under load, or on a debug build,
+the default 5 ms pair budget can also cut a pair (`incomplete: true`, fewer classes); the sentinels
+run at `--pair-timeout-ms 1000`, where nothing is cut.
+
+| fixture | shape | default classify | `HermiT` unsat |
+|---|---|---|---|
+| `im1` | `≤` on the parent through `∀U⁻.≤1R` | A G | A G P Q |
+| `joint_le` | two blocked children violate a `≤1` together | B G | A1 A2 B G P Q |
+| `joint_cl` | two blocked children violate one clause together | B1 G | A1 B1 G P Q |
+| `d2` | depth-2 body centred at the grandparent | A G | A G P Q |
+| `eb2` | parent edges with different role sets | A G | A G P P1 Q |
+| `gp4a`, `gp4b` | equality block, depth-3 body | (none) | Q |
+| `gp4_abox` | `gp4a` + `Q(a)` | consistent | inconsistent |
+
+The `#[ignore]`d sentinels assert `HermiT`'s answers and fail on main (v0.7.0 and
+`36261cd2`). Each `_ctl` fixture has no unsatisfiable class, and `gp4_abox_ctl` is consistent,
+which those tests assert. Earlier shapes are pinned elsewhere: `inv1t`, `ch2`, `ch3`, `ch2_trans` and
+`par1t` in `nonsimple_regime_cli.rs`, and `pair2_abox` and the consistency sentinels in
+`wedge_consistency_blocks_cli.rs`. More shapes, with `HermiT` oracles, are in the #661 review
+sweeps (`cx1`, `cx2`, `inv1`, `par1`, `tr`, `eb1`, `d2_named`, `chain1`, `chain2`, `v_mark`).
+
+## Signals
+
+- `completeness_guaranteed: false` on every file where this can happen; `trusted_sat_refutations`
+  counts the trusted wedge `Sat` decisions. Neither says *which* answer rests on an
+  unvalidated model: the correct controls carry the same flags and similar counts.
+- `relies_on_trusted_consistency: true` on a `consistent: true` taken from the consistency wedge.
+- Not `incomplete`: nothing was cut.
+
+## Workarounds
+
+Measured on v0.7.0 (release, quiet host) over the seven classify sentinels and the six controls:
+- `RUSTDL_CLASSIFY_VERIFY_REFUTATIONS=1` or `RUSTDL_UNSAT_VIA_LABELS=0`, **with a pair budget**
+  (`--pair-timeout-ms 1000`): `HermiT`'s set on all seven, and the controls stay clean. At the
+  default 5 ms pair budget both are cut on most of them (`incomplete: true`, still missing classes).
+- `RUSTDL_WEDGE_CONSISTENCY=0` for `consistent` (no deadline; it may not finish on hard inputs,
+  wine #490).
+
+## Why it is not fixed
+
+Validating every block at every `Sat` exit (HermiT's validated blocking) is the known fix.
+Measured on step-2 and review prototypes (the step-2 plan and review in the #661
+comments):
+- re-deciding each flagged exit on the main tableau runs past 150 CPU-s on galen (about 11 s at the
+  defaults);
+- equality blocking runs past 120 s on galen and `ore_ont_15108`;
+- in a 200-file sample, 9 files had invalid models; 6 of them were adjudicated, with 0 changed answers.
+
+The next step is a default-off validator (`RUSTDL_WEDGE_BLOCK_VALIDATE`) that counts invalid and
+unvalidatable `Sat`s, plus a pool census with it on.

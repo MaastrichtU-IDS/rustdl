@@ -17857,6 +17857,58 @@ mod tests {
         );
     }
 
+    /// #680 N2′ (the cost left after #683): every witness on this chain has an individual
+    /// (a nominal) as its parent, so the nominal-parent guard refuses every pair-blocking
+    /// candidate for it. The scan used to walk the whole parent-role bucket to refuse each
+    /// one: O(bucket) per scan, quadratic in the chain (5.4–7.6 CPU-s against 1.3 with the
+    /// guard off at 8,000 individuals). It now returns at once when the blocked node's own
+    /// parent carries a nominal, so the per-candidate refusals stay linear.
+    #[test]
+    fn a_witness_under_a_nominal_parent_does_not_walk_the_bucket() {
+        use owl_dl_tableau::hyper::HyperResult;
+        let mut src = String::from(
+            "Prefix(:=<http://x.org/f#>)\nOntology(<http://x.org/f>\n\
+             Declaration(Class(:S)) Declaration(Class(:T)) Declaration(Class(:U))\n\
+             Declaration(Class(:Fn)) Declaration(ObjectProperty(:p))\n\
+             Declaration(ObjectProperty(:q))\n\
+             SubClassOf(:S ObjectSomeValuesFrom(:p :T))\n\
+             SubClassOf(:T ObjectSomeValuesFrom(:q :U))\n\
+             SubClassOf(:U ObjectAllValuesFrom(ObjectInverseOf(:q) \
+             ObjectAllValuesFrom(ObjectInverseOf(:p) :Fn)))\n\
+             SubClassOf(:Fn ObjectMaxCardinality(1 :p))\n",
+        );
+        let n = 200;
+        for k in 0..n {
+            let _ = std::fmt::Write::write_fmt(
+                &mut src,
+                format_args!("Declaration(NamedIndividual(:i{k})) ClassAssertion(:S :i{k})\n"),
+            );
+            if k + 1 < n {
+                let _ = std::fmt::Write::write_fmt(
+                    &mut src,
+                    format_args!("ObjectPropertyAssertion(:p :i{k} :i{})\n", k + 1),
+                );
+            }
+        }
+        src.push(')');
+        let internal = parse_internal_lib(&src);
+        let cache = ConsistencyCache::build(&wedge_input(&internal));
+        let mut engine = cache.build_seeded_engine();
+        assert_eq!(engine.decide(HYPER_WEDGE_DEPTH), HyperResult::Sat);
+        let stats = engine.stats();
+        assert!(
+            stats.nominal_parent_scan_skips >= 150,
+            "{} scans skipped",
+            stats.nominal_parent_scan_skips
+        );
+        assert!(
+            stats.nominal_parent_refusals <= 4 * n,
+            "{} candidates refused one by one ({} scans skipped)",
+            stats.nominal_parent_refusals,
+            stats.nominal_parent_scan_skips
+        );
+    }
+
     /// #686 / #690 review: the #680 S1 runaway the fixpoint cascade exposes. On each
     /// file (`HermiT`: consistent) the wedge refuses the blocks main's guard took and
     /// generates until its deadline, so its own verdict is `Stalled`, which is sound.

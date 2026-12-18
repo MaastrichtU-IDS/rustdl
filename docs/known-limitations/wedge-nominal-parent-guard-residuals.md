@@ -7,7 +7,8 @@ pair block under a nominal parent. It also changes two merge rules:
 
 Three residuals were found in review. None is a wrong answer: each is a stall or a cost, and each is
 signalled (`unknown`, `incomplete`, `consistency_undetermined`). `=0` restores main's behaviour on all
-three. S2 is fixed (#680) and N2′'s strip is fixed (#683); S1 remains. S1 has a fixture but no test
+three. S2 is fixed (#680), N2′'s strip is fixed (#683) and its remaining cost by the scan skip
+(#680); S1 remains. S1 has a fixture but no test
 (see below).
 
 ## S1: a new wedge stall (`unknown` where main says `consistent`)
@@ -79,3 +80,16 @@ three. S2 is fixed (#680) and N2′'s strip is fixed (#683); S1 remains. S1 has 
   nodes' neighbours, and 16,000 answers `consistent` (wedge `Sat`). The guard still costs 2.3–3.6×
   main on this chain (2,000: 0.34 vs 0.15; 8,000: 4.0–4.7 vs 1.3; 16,000: 10.4–13.0 vs 2.6–4.6),
   and both arms grow superlinearly. No natural input shows it.
+- **Remaining cost fixed** (#680, the nominal-parent scan skip). A profile of the 8,000 chain
+  (perf, user space, main 36261cd2) put 63% of the guard-on time in `blocked_scan` and about 27% more
+  in its callers' helpers. Every witness on the chain has an individual (a nominal) as its parent, so
+  `parent_carries_nominal(np, mp)` refused every candidate, and each scan walked the whole
+  parent-role bucket to refuse them one by one: O(bucket) per scan, quadratic overall. The scan now
+  returns `None` at once when the blocked node's own parent carries a nominal. That is the walk's
+  only possible result there, so the answer cannot change; it is counted in
+  `SearchStats::nominal_parent_scan_skips`.
+  - `consistent`, user CPU-s, 3 interleaved reps: 8,000: 5.4–7.6 → 0.32–0.40 (guard off 1.2–1.35);
+    16,000: 16.0 → 0.88 (guard off 5.4). The guard-on arm is now below the guard-off arm.
+  - **Test:** `a_witness_under_a_nominal_parent_does_not_walk_the_bucket` (200-individual chain: at
+    least 150 skipped scans, at most 4 candidates refused per individual). With the early return
+    removed it fails at 20,011 refusals.

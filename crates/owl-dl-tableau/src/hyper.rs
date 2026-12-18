@@ -901,6 +901,10 @@ impl DepSetSnapshot {
 pub struct SearchStats {
     /// #675: blocks refused because a pair parent carries a nominal.
     pub nominal_parent_refusals: u64,
+    /// #680 N2′: pair-blocking scans skipped whole because the blocked node's own parent
+    /// carries a nominal, so every candidate would be refused (counted per scan, not per
+    /// candidate; `nominal_parent_refusals` counts only the candidates a scan walks).
+    pub nominal_parent_scan_skips: u64,
     /// #675: nodes pruned by merges into a nominal-carrying node (#683: counted per
     /// node, including the children of nodes merged into the pruned subtree).
     pub pruned_subtrees: u64,
@@ -4162,6 +4166,16 @@ impl<'c> HyperEngine<'c> {
             // puts its nominal on `m`).
             let guard = self.nominal_guard && self.resolve(n) == n;
             self.stats.block_eligible += 1;
+            // #680 N2′: with `n`'s own parent carrying a nominal, `parent_carries_nominal(np,
+            // mp)` below holds for every candidate `mp`, so the walk cannot find a blocker.
+            // Return at once: the same `None`, without walking the bucket. That walk is
+            // O(bucket) per scan, and quadratic on a chain of individuals whose witnesses
+            // share a parent role. `np` is read under `&self` here and in the loop, so the
+            // check cannot change between the two.
+            if self.nominal_parent_guard && self.node_carries_nominal(self.resolve(np)) {
+                self.stats.nominal_parent_scan_skips += 1;
+                return None;
+            }
             // Iterate the candidate bucket in place (no per-call clone — the
             // immutable borrow of `block_index` coexists with the immutable
             // borrows of `nodes`; `stats` is written only after the loop, so no

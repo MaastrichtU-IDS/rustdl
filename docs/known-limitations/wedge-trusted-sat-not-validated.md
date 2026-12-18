@@ -87,7 +87,7 @@ comments):
 At every top-level wedge `Sat` (classify's wedge and the consistency wedge) the flag checks the
 graph's pair blocks and adds `wedge_block_validation` to `classify --json` and `consistent --json`:
 `sat_exits`, `validated`, `invalid`, `unvalidatable`, `truncated`, `not_star_exits`,
-`back_readable_exits`. It decides nothing: on the fixtures no answer and no other field changes (pinned
+`back_readable_exits`, and on `classify` `flagged_sat_classes`, the classes it answered satisfiable from a label-cache wedge `Sat` whose exit was flagged. It decides nothing: on the fixtures no answer and no other field changes (pinned
 in `wedge_block_validation_cli.rs`), and off the field is absent and the output is main's. Its cost
 does move deadline cuts: 3.4x CPU on `ore_ont_12698` (19 to 66 s single-threaded), where two runs
 with it on also differ from each other, as budget-truncated runs do. The check is in
@@ -98,7 +98,9 @@ with it on also differ from each other, as budget-truncated runs do. The check i
   read with the blocked node's parent's labels). The graph is not a model. That does not make the
   answer wrong: the controls' graphs are invalid too.
 - **unvalidatable**: any block, equality blocks included, when some clause body reaches past a node's
-  neighbours or has no match plan (`gp4a`, `d2`, transitive and chain roles), in a pool with nominal
+  neighbours or has no match plan (`gp4a`, `d2`, transitive and chain roles), or (unless a block is
+  found invalid) some head puts an `∃`/`≥`/`≤` on a variable other than the centre (`x1`, `x2`:
+  `P ⊑ ∀R.∃R⁻.K` read at the parent), in a pool with nominal
   classes, or under single blocking; and per block: different parent-edge role sets, a merged-away or
   pruned blocker or parent, an edge outside the tree, a `≤` the copy may push onto the parent (`im1`),
   or the check's step budget running out (`truncated`).

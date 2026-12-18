@@ -5483,6 +5483,11 @@ pub(crate) enum LabelOracle {
         /// [`Self::NoVerdict`]; otherwise classify keeps it and reports
         /// `wedge_abox_blind`.
         abox_blind: bool,
+        /// #661: with `RUSTDL_WEDGE_BLOCK_VALIDATE=1`, the check counted this `Sat`'s exit
+        /// invalid or unvalidatable (its graph is not shown to be a model). Diagnostic
+        /// only: classify lists the classes it answers satisfiable from such an oracle in
+        /// `wedge_block_validation.flagged_sat_classes`. Always `false` with the flag off.
+        block_flagged: bool,
     },
     /// C is unsatisfiable (every model omits C). Orchestrator returns
     /// `true` for every (C, D) — unsat classes vacuously subsume all.
@@ -7598,6 +7603,9 @@ impl HyperCache {
         match result {
             HyperResult::Unsat => LabelOracle::Unsat,
             HyperResult::Sat => {
+                let block_flagged = engine
+                    .last_block_verdict()
+                    .is_some_and(|v| v != owl_dl_tableau::hyper::BlockExitVerdict::Validated);
                 engine
                     .satisfiability_labels(self.fresh_q)
                     .map_or(LabelOracle::NoVerdict, |v| {
@@ -7631,6 +7639,7 @@ impl HyperCache {
                                         labels: all.into_iter().collect(),
                                         derived_sups,
                                         abox_blind: true,
+                                        block_flagged,
                                     };
                                 }
                                 _ => {}
@@ -7640,6 +7649,7 @@ impl HyperCache {
                             labels: v.into_iter().collect(),
                             derived_sups,
                             abox_blind,
+                            block_flagged,
                         }
                     })
             }

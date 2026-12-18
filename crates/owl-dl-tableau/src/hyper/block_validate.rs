@@ -32,7 +32,10 @@
 //! - a clause body that is not a star, or a clause with no match plan (`gp4a`, `d2`, `tr`:
 //!   a body that reaches past the parent sees a pair that differs higher up);
 //! - a pool with nominal classes (a nominal node is shared, so the graph is not a tree);
-//! - single blocking (`double_blocking` off).
+//! - single blocking (`double_blocking` off);
+//! - an `∃`/`≥`/`≤` head on a variable other than `X` (`x1`, `x2`): a clause centred on the
+//!   parent that constrains the child's own neighbourhood, which neither rule reads. Here
+//!   (A) and (B) still run first, and a block they find invalid makes the exit invalid.
 //!
 //! And per block: different parent-edge role sets (`eb2`), a merged-away or pruned blocker or
 //! parent, a node or blocker with an edge outside its parent and children, a blocker chain
@@ -73,9 +76,15 @@ pub enum BlockExitVerdict {
 pub(super) struct ValidateIndex {
     /// The clause count it was built for (clauses can be appended at replay).
     pub(super) nclauses: usize,
-    /// Some clause body has a role atom between two non-`X` variables, or some clause has
-    /// no match plan: no exit holding a block is validatable.
+    /// Some clause body has a role atom between two non-`X` variables or an equality, or
+    /// some clause has no match plan: no exit holding a block is validatable.
     pub(super) not_star: bool,
+    /// Some head puts an `∃`/`≥`/`≤` on a variable other than `X`: a clause centred on a
+    /// blocked node's parent that constrains the child's own neighbourhood (`P ⊑ ∀R.∃R⁻.K`,
+    /// `x1`/`x2`). Rule A reads the child only through its labels and rule B re-matches only
+    /// clauses centred at the blocker, so neither sees it (#751 review): an exit holding any
+    /// block, equality blocks included, is unvalidatable unless (A) or (B) finds it invalid.
+    pub(super) neighbour_head: bool,
     /// Clauses with a body class atom `c(v)`, `v ≠ X`, by `c`.
     body_nx: HashMap<ClassId, Vec<usize>>,
     /// Clauses with a qualified `≤` head over `c`, by `c`.
@@ -91,6 +100,7 @@ pub(super) struct ValidateIndex {
 /// A per-exit step budget.
 struct Budget {
     steps: u64,
+    limit: u64,
     hit: bool,
 }
 
@@ -98,7 +108,7 @@ impl Budget {
     /// One step; `false` once the budget is spent.
     fn step(&mut self) -> bool {
         self.steps += 1;
-        if self.steps > VALIDATE_STEP_BUDGET {
+        if self.steps > self.limit {
             self.hit = true;
         }
         !self.hit
@@ -122,6 +132,7 @@ impl ValidateIndex {
         let mut ix = ValidateIndex {
             nclauses,
             not_star: false,
+            neighbour_head: false,
             body_nx: HashMap::new(),
             head_amq: HashMap::new(),
             head_par: HashMap::new(),
@@ -144,6 +155,12 @@ impl ValidateIndex {
                 }
             }
             for a in &cl.head {
+                if let Atom::Exists(_, _, v) | Atom::AtLeast(_, _, _, v) | Atom::AtMost(_, _, _, v) =
+                    *a
+                    && v != X
+                {
+                    ix.neighbour_head = true;
+                }
                 match *a {
                     Atom::AtMost(_, q, _, _) => {
                         ix.back_readable = true;
@@ -388,20 +405,21 @@ impl HyperEngine<'_> {
         let (Some(np), Some(nr)) = (ln.parent, ln.parent_role) else {
             return Ok(None);
         };
-        let order = self.nodes.hdr(n.index()).order;
+        // The node itself, not `Nodes::hdr`: a header is synced only before the engine's
+        // own scans, and this runs under `&self` after the last write (#751 review).
+        let order = ln.order;
         let fits = |m: HNode| -> bool {
             if m.index() >= self.nodes.len() {
                 return false;
             }
-            let hm = self.nodes.hdr(m.index());
             let lm = &self.nodes[m.index()];
-            hm.order < order
+            lm.order < order
                 && !self
                     .probe_floor
                     .is_some_and(|f| n.index() >= f && m.index() < f)
                 && !(self.nominal_parent_guard && lm.pruned)
                 && lm.parent_role == Some(nr)
-                && hm.parent.is_some_and(|mp| {
+                && lm.parent.is_some_and(|mp| {
                     subset_sorted(&ln.labels, &lm.labels)
                         && subset_sorted(
                             &self.nodes[np.index()].labels,
@@ -459,13 +477,20 @@ impl HyperEngine<'_> {
 
     /// Check every pair block of the final graph (see the module doc). Read-only.
     pub(super) fn validate_blocks(&self, ix: &ValidateIndex) -> BlockExitVerdict {
+        self.validate_blocks_with(ix, VALIDATE_STEP_BUDGET)
+    }
+
+    /// [`Self::validate_blocks`] with a step budget of `limit`.
+    fn validate_blocks_with(&self, ix: &ValidateIndex, limit: u64) -> BlockExitVerdict {
         let mut budget = Budget {
             steps: 0,
+            limit,
             hit: false,
         };
         let static_unvalidatable =
             ix.not_star || !self.double_blocking || self.nominals.is_some_and(|(_, c)| c > 0);
         let mut unvalidatable = false;
+        let mut any_block = false;
         let mut blocks: Vec<Block> = Vec::new();
         for i in 0..self.nodes.len() {
             let n = HNode(u32::try_from(i).expect("node count fits u32"));
@@ -485,6 +510,7 @@ impl HyperEngine<'_> {
             let Some(mut m) = found else {
                 continue;
             };
+            any_block = true;
             if static_unvalidatable {
                 return BlockExitVerdict::Unvalidatable { truncated: false };
             }
@@ -649,7 +675,7 @@ impl HyperEngine<'_> {
         }
         if invalid {
             BlockExitVerdict::Invalid
-        } else if unvalidatable {
+        } else if unvalidatable || (ix.neighbour_head && any_block) {
             BlockExitVerdict::Unvalidatable { truncated: false }
         } else {
             BlockExitVerdict::Validated
@@ -669,7 +695,8 @@ impl HyperEngine<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Atom, BlockExitVerdict, DlClause, HyperEngine, HyperResult, X};
+    use super::super::{Atom, BlockExitVerdict, DlClause, HNode, HyperEngine, HyperResult, X};
+    use super::{Budget, ValidateIndex};
     use owl_dl_core::clause::Var;
     use owl_dl_core::ir::{ClassId, Role, RoleId};
 
@@ -822,5 +849,183 @@ mod tests {
         let mut e = engine(&clauses);
         assert_eq!(e.decide(64), HyperResult::Sat);
         assert_eq!(e.validate_blocks_now(), BlockExitVerdict::Validated);
+    }
+
+    /// The first pair block of the final graph, as the check finds it: `(n, np, m, mp)`.
+    fn first_block(e: &HyperEngine<'_>) -> (HNode, HNode, HNode, HNode) {
+        let mut budget = Budget {
+            steps: 0,
+            limit: u64::MAX,
+            hit: false,
+        };
+        for i in 0..e.nodes.len() {
+            let n = HNode(u32::try_from(i).expect("node index fits u32"));
+            if e.resolve_ro(n) != n || e.nodes[i].pruned {
+                continue;
+            }
+            if let Ok(Some(m)) = e.blocker_ro(n, &mut budget) {
+                let np = e.nodes[i].parent.expect("a blocked node has a parent");
+                let mp = e.nodes[m.index()].parent.expect("a blocker has a parent");
+                return (n, np, m, mp);
+            }
+        }
+        panic!("no pair block in the graph");
+    }
+
+    /// `pair2` with nothing reading a T-child's class, decided: one non-equality block that
+    /// the check validates (`a_block_no_clause_can_read_is_validated`). The hand-built
+    /// tests below change one thing about that block.
+    fn validated_engine(clauses: &[DlClause]) -> HyperEngine<'_> {
+        let mut e = engine(clauses);
+        assert_eq!(e.decide(64), HyperResult::Sat);
+        assert_eq!(e.validate_blocks_now(), BlockExitVerdict::Validated);
+        e
+    }
+
+    const UNVALIDATABLE: BlockExitVerdict = BlockExitVerdict::Unvalidatable { truncated: false };
+
+    /// EDGE: the blocked node hangs from its parent by more roles than the blocker does, so
+    /// the copy's edge is not the blocker's.
+    #[test]
+    fn a_block_whose_edge_roles_differ_is_unvalidatable() {
+        let clauses = pair2(false);
+        let mut e = validated_engine(&clauses);
+        let (n, np, ..) = first_block(&e);
+        e.nodes[np.index()].edges.push((role(1), n));
+        assert_eq!(e.validate_blocks_now(), UNVALIDATABLE);
+    }
+
+    /// TREE: the blocked node has an edge to a node that is neither its parent nor its
+    /// child, so the graph around it is not a tree.
+    #[test]
+    fn a_block_with_an_edge_outside_the_tree_is_unvalidatable() {
+        let clauses = pair2(false);
+        let mut e = validated_engine(&clauses);
+        let (n, np, ..) = first_block(&e);
+        assert_ne!(np, HNode(0));
+        e.nodes[n.index()].edges.push((role(1), HNode(0)));
+        assert_eq!(e.validate_blocks_now(), UNVALIDATABLE);
+    }
+
+    /// DEAD: the blocker's parent was pruned, so its labels are not the graph's.
+    #[test]
+    fn a_block_with_a_pruned_blocker_parent_is_unvalidatable() {
+        let clauses = pair2(false);
+        let mut e = validated_engine(&clauses);
+        let (.., mp) = first_block(&e);
+        e.nodes[mp.index()].pruned = true;
+        assert_eq!(e.validate_blocks_now(), UNVALIDATABLE);
+    }
+
+    /// A budget hit counts as unvalidatable and truncated, never as a verdict: with no
+    /// budget, (A)'s match gives up on `pair2`'s invalid block.
+    #[test]
+    fn a_check_out_of_budget_is_truncated_not_valid() {
+        let clauses = pair2(true);
+        let mut e = engine(&clauses);
+        assert_eq!(e.decide(64), HyperResult::Sat);
+        let ix = ValidateIndex::build(&e);
+        assert_eq!(
+            e.validate_blocks_with(&ix, 0),
+            BlockExitVerdict::Unvalidatable { truncated: true }
+        );
+    }
+
+    /// A clause the matcher has no plan for (a head-only atom in its body) never fires, so
+    /// the graph may violate it: any block is unvalidatable.
+    #[test]
+    fn a_clause_with_no_match_plan_makes_any_block_unvalidatable() {
+        let mut clauses = pair2(false);
+        clauses.push(DlClause {
+            body: vec![Atom::Class(cls(7), X), Atom::AtLeast(role(2), None, 1, X)],
+            head: vec![Atom::Class(cls(8), X)],
+        });
+        let mut e = engine(&clauses);
+        assert_eq!(e.decide(64), HyperResult::Sat);
+        assert!(e.match_plan(clauses.len() - 1).is_none());
+        assert_eq!(e.validate_blocks_now(), UNVALIDATABLE);
+    }
+
+    /// `P ⊑ ∀R.∃R⁻.K` read at the parent (`x1`, #751 review): an `∃` head on the child
+    /// variable makes the exit unvalidatable even where (A) and (B) find nothing.
+    #[test]
+    fn an_exists_head_on_a_neighbour_makes_any_block_unvalidatable() {
+        let mut clauses = pair2(false);
+        // `R(X, Y) ∧ P(X) → ∃R⁻.K(Y)` (K = 8).
+        clauses.push(DlClause {
+            body: vec![Atom::Role(role(0), X, Y), Atom::Class(cls(1), X)],
+            head: vec![Atom::Exists(role(0).flip(), cls(8), Y)],
+        });
+        let mut e = engine(&clauses);
+        assert_eq!(e.decide(64), HyperResult::Sat);
+        assert_eq!(e.validate_blocks_now(), UNVALIDATABLE);
+    }
+
+    /// F2 on a graph with merges: `≤1 R` folds four R-successors into one. The engine leaves
+    /// each merged-away node pointing at the survivor, so one is routed through another
+    /// (`a → c → b`, a union-find state `resolve` would compress by path halving). Reading
+    /// through it must not compress it.
+    #[test]
+    fn a_validation_leaves_merged_nodes_unchanged() {
+        let c = |body: Vec<Atom>, head: Vec<Atom>| DlClause { body, head };
+        let q = || vec![Atom::Class(cls(0), X)];
+        let mut clauses: Vec<DlClause> = (1..=4)
+            .map(|k| c(q(), vec![Atom::Exists(role(0), cls(k), X)]))
+            .collect();
+        clauses.push(c(q(), vec![Atom::AtMost(role(0), None, 1, X)]));
+        let mut e = engine(&clauses);
+        assert_eq!(e.decide(64), HyperResult::Sat);
+        let rep = |i: usize| e.representative[i].get();
+        let merged: Vec<usize> = (0..e.representative.len())
+            .filter(|&i| rep(i).index() != i)
+            .collect();
+        let (a, c2) = merged
+            .iter()
+            .flat_map(|&a| merged.iter().map(move |&c| (a, c)))
+            .find(|&(a, c)| a != c && rep(a) == rep(c))
+            .expect("precondition: two nodes merged into one survivor");
+        e.representative[a].set(HNode(u32::try_from(c2).expect("node index fits u32")));
+        let before = fingerprint(&e);
+        let _ = e.validate_blocks_now();
+        assert_eq!(fingerprint(&e), before);
+    }
+
+    /// The label-index path of the blocker lookup (#613 B4; release builds take it from
+    /// `LABEL_INDEX_MIN` candidates, debug builds always) finds the same blocker for every
+    /// node as the parent-role bucket scan.
+    #[test]
+    fn the_label_index_finds_the_bucket_scans_blocker() {
+        let clauses = pair2(false);
+        let mut e = engine(&clauses);
+        e.label_index_min = 0;
+        assert_eq!(e.decide(64), HyperResult::Sat);
+        assert!(
+            e.label_index.is_some(),
+            "precondition: the label index was built"
+        );
+        // The witness cache answers first; without it, the lookup takes the index path.
+        e.block_witness_on = false;
+        let lookup = |e: &HyperEngine<'_>| -> Vec<Option<HNode>> {
+            let mut budget = Budget {
+                steps: 0,
+                limit: u64::MAX,
+                hit: false,
+            };
+            (0..e.nodes.len())
+                .map(|i| {
+                    e.blocker_ro(
+                        HNode(u32::try_from(i).expect("node index fits u32")),
+                        &mut budget,
+                    )
+                    .expect("an unlimited budget")
+                })
+                .collect()
+        };
+        let indexed = lookup(&e);
+        assert!(indexed.iter().any(Option::is_some), "precondition: a block");
+        let saved = e.label_index.take();
+        let scanned = lookup(&e);
+        e.label_index = saved;
+        assert_eq!(indexed, scanned);
     }
 }

@@ -280,6 +280,10 @@ const WRONG: &[(&str, &str, Expect)] = &[
     ("wedge_block_validation", "gp4a", Expect::Unvalidatable),
     ("wedge_block_validation", "gp4b", Expect::Unvalidatable),
     ("wedge_block_validation", "gp4_abox", Expect::Unvalidatable),
+    // #751 review (Fable): a clause centred on the blocked node's parent with an `∃`/`≥`
+    // head on the child (`P ⊑ ∀R.∃R⁻.K`, `≥1 R⁻.K`); HermiT: `Q ≡ ⊥`.
+    ("wedge_block_validation", "x1", Expect::Unvalidatable),
+    ("wedge_block_validation", "x2", Expect::Unvalidatable),
 ];
 
 /// Controls with no unsatisfiable class (`HermiT`). Their wedge graphs can hold invalid
@@ -298,6 +302,7 @@ const CONTROLS_ALL: &[&str] = &[
     "par1_ctl",
     "eb1_ctl",
     "tr_ctl",
+    "x1_ctl",
 ];
 
 /// `rustdl <cmd> --json [extra] <dir>/<name>.ofn` with `env` on top of the defaults.
@@ -427,4 +432,68 @@ fn the_controls_hold_with_the_block_check_on() {
         assert_eq!(v["consistent"], true, "{name}: {v}");
         assert_eq!(unsat(&v), BTreeSet::new(), "{name}: {v}");
     }
+}
+
+/// Per answer: `(fixture dir, file, classes HermiT finds unsatisfiable that default classify
+/// reports satisfiable)`. `gp4_abox`'s wrong answer is `consistent: true`, pinned by
+/// `the_consistency_wedge_exit_is_checked`.
+const WRONG_CLASSES: &[(&str, &str, &[&str])] = &[
+    ("wedge_block_validation", "pair2", &["Q"]),
+    ("wedge_block_validation", "v_mark", &["Q"]),
+    ("wedge_block_validation", "chain1", &["Q"]),
+    ("wedge_block_validation", "chain2", &["Q"]),
+    ("wedge_block_validation", "chain2_ctl", &["Q"]),
+    ("wedge_block_validation", "cx1", &["A", "P", "Q"]),
+    ("wedge_block_validation", "cx2", &["A", "P", "Q"]),
+    ("wedge_block_validation", "d2_named", &["P", "Q"]),
+    ("wedge_block_validation", "par1", &["Q"]),
+    ("wedge_block_validation", "tr", &["P", "Q"]),
+    (
+        "wedge_block_validation",
+        "joint_le",
+        &["A1", "A2", "P", "Q"],
+    ),
+    ("wedge_block_validation", "joint_cl", &["A1", "P", "Q"]),
+    ("tableau_parent_eq", "inv1", &["P", "Q"]),
+    ("nonsimple_tableau", "inv1t", &["P", "Q"]),
+    ("nonsimple_tableau", "par1t", &["Q"]),
+    ("nonsimple_tableau", "ch2", &["P", "Q"]),
+    ("nonsimple_tableau", "ch3", &["P", "Q"]),
+    ("nonsimple_tableau", "ch2_trans", &["P", "Q"]),
+    ("wedge_block_validation", "eb1", &["P", "Q"]),
+    ("wedge_block_validation", "eb2", &["P", "P1", "Q"]),
+    ("wedge_block_validation", "im1", &["P", "Q"]),
+    ("wedge_block_validation", "d2", &["P", "Q"]),
+    ("wedge_block_validation", "gp4a", &["Q"]),
+    ("wedge_block_validation", "gp4b", &["Q"]),
+    ("wedge_block_validation", "x1", &["Q"]),
+    ("wedge_block_validation", "x2", &["Q"]),
+];
+
+/// Per answer, not per file (#751 review): every class classify wrongly reports
+/// satisfiable is answered from a label-cache wedge `Sat` whose own exit the check flagged,
+/// so it is listed in `flagged_sat_classes`.
+#[test]
+fn each_wrongly_satisfiable_class_is_answered_from_a_flagged_exit() {
+    let mut bad = Vec::new();
+    for &(dir, name, classes) in WRONG_CLASSES {
+        let v = json_in(dir, "classify", PAIR_MS, name, ON);
+        let flagged: BTreeSet<&str> = v["wedge_block_validation"]["flagged_sat_classes"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{name}: no flagged_sat_classes: {v}"))
+            .iter()
+            .filter_map(serde_json::Value::as_str)
+            .collect();
+        for c in classes {
+            let iri = format!("http://ex/#{c}");
+            assert!(
+                !unsat(&v).contains(*c),
+                "{name}: {c} is now unsat; update the table"
+            );
+            if !flagged.contains(iri.as_str()) {
+                bad.push(format!("{name} {c}"));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "not traced to a flagged exit: {bad:?}");
 }

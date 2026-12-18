@@ -1045,6 +1045,10 @@ pub struct ClassificationStats {
     /// `wedge_unsat_probe_hits` and `tableau_unsat_calls` it sums to the class count
     /// on that driver.
     pub wedge_sat_probe_hits: usize,
+    /// #661: with `RUSTDL_WEDGE_BLOCK_VALIDATE=1`, the classes (IRIs) whose
+    /// satisfiability classify took from a label-cache wedge `Sat` the block check
+    /// counted invalid or unvalidatable. Diagnostic only; empty with the flag off.
+    pub wedge_block_flagged_sat_classes: Vec<String>,
     /// True iff the entire ontology fits inside the EL fragment
     /// our saturation engine is complete for — in that case the
     /// tableau is never invoked and saturation's `no` answer is
@@ -5686,7 +5690,18 @@ fn classify_top_down_internal_impl(
         match by {
             ProbeBy::Saturation => stats.saturation_unsat_hits += 1,
             ProbeBy::WedgeUnsat => stats.wedge_unsat_probe_hits += 1,
-            ProbeBy::WedgeSat => stats.wedge_sat_probe_hits += 1,
+            ProbeBy::WedgeSat => {
+                stats.wedge_sat_probe_hits += 1;
+                if let Some(crate::LabelOracle::Sat {
+                    block_flagged: true,
+                    ..
+                }) = label_cache.get(i)
+                {
+                    stats
+                        .wedge_block_flagged_sat_classes
+                        .push(reported.iris()[i].clone());
+                }
+            }
             ProbeBy::Tableau => stats.tableau_unsat_calls += 1,
         }
         if !is_sat {
@@ -8025,6 +8040,7 @@ Ontology(<http://rustdl.test/test>\n\
             labels: std::collections::HashSet::new(),
             derived_sups: vec![c],
             abox_blind: false,
+            block_flagged: false,
         };
         let mut stats = ClassificationStats::default();
         inject_backfold_derived_sups(
@@ -8094,6 +8110,7 @@ Ontology(<http://rustdl.test/test>\n\
             labels: std::collections::HashSet::new(),
             derived_sups: vec![c],
             abox_blind: false,
+            block_flagged: false,
         };
         let mut stats = ClassificationStats::default();
         inject_backfold_derived_sups(
@@ -8147,6 +8164,7 @@ Ontology(<http://rustdl.test/test>\n\
             labels: std::collections::HashSet::new(),
             derived_sups: vec![c],
             abox_blind: false,
+            block_flagged: false,
         };
         let mut stats = ClassificationStats::default();
         inject_backfold_derived_sups(

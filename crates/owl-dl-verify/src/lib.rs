@@ -220,9 +220,9 @@ impl VerifiedModel {
     /// - **Check `dropped` did not grow.** If converting `added` drops an
     ///   axiom, that axiom never makes it into `added` at all, so it is
     ///   invisible to this method — a `Verified` verdict says nothing about
-    ///   it. The caller, not this method, must check
-    ///   `InternalOntology::dropped` did not grow before trusting a
-    ///   `Verified` result.
+    ///   it. The caller, not this method, must check that converting `added` raised
+    ///   none of [`conversion_gaps`]'s signals (`dropped` grew, a universal role read as
+    ///   ordinary, `data_case_split_risk`) before trusting a `Verified` result.
     /// - **The positives half is conditional.** "Reported positives hold by
     ///   monotonicity" presupposes they were correct in the first place. This
     ///   method is a completeness instrument for the EDIT, not a fresh
@@ -475,6 +475,17 @@ pub fn build_model(
 /// weight in general — it is NOT true under `still_holds_after`, which
 /// checks ADDED axioms against an EXISTING model whose hierarchy does not
 /// yet contain the new `sub ⊑ sup`.
+///
+/// # Conversion gaps (#744)
+///
+/// The model is checked against `internal`, the CONVERTED ontology. When conversion
+/// reports that `internal` is weaker than its source ([`conversion_gaps`]: dropped
+/// axioms, a universal role read as ordinary, a data range that may need a case
+/// split), a model of `internal` need not be a model of the source, so those reasons
+/// are recorded as unresolved here and the verdict can never be `Verified`. Before
+/// #744 only the CLI's `verify-el` folded them in, so a library caller got `Verified`
+/// on `DataPropertyRange(p, integer[3,5])` with `A ⊑ ∃p.{4.5}`, where `A` is
+/// unsatisfiable and the classification misses it.
 pub fn verify(
     model: FiniteModel,
     internal: &InternalOntology,
@@ -482,7 +493,7 @@ pub fn verify(
 ) -> (Verdict, Option<VerifiedModel>) {
     let domain_size = model.domain_size();
     let mut violations: Vec<Violation> = Vec::new();
-    let mut unresolved: Vec<UnresolvedReason> = Vec::new();
+    let mut unresolved: Vec<UnresolvedReason> = conversion_gaps(internal);
 
     for (index, ax) in internal.axioms.iter().enumerate() {
         if deadline.is_some_and(|dl| Instant::now() >= dl) {
@@ -541,6 +552,27 @@ pub fn verify(
         },
         Some(VerifiedModel(model)),
     )
+}
+
+/// The reasons, read off the converted ontology, why a model of `internal` may not be
+/// a model of the ontology it was converted from (#744). Empty when conversion kept
+/// everything it was given. [`verify`] records these as unresolved, so no caller can
+/// get `Verified` over a weakened conversion; the CLI's `verify-el` reports the same
+/// reasons from its own conversion.
+#[must_use]
+pub fn conversion_gaps(internal: &InternalOntology) -> Vec<UnresolvedReason> {
+    let mut reasons = Vec::new();
+    let count = internal.dropped.total();
+    if count > 0 {
+        reasons.push(UnresolvedReason::AxiomsDroppedAtConversion { count });
+    }
+    if owl_dl_core::top_bottom_roles::universal_role_ordinary(internal) {
+        reasons.push(UnresolvedReason::UniversalRoleReadAsOrdinary);
+    }
+    if owl_dl_core::convert::data_case_split_risk(internal) {
+        reasons.push(UnresolvedReason::DataKeyNeedsCaseSplit);
+    }
+    reasons
 }
 
 /// Renders every witness element's label into one comma-joined string, for

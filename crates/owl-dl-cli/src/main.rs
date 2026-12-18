@@ -2048,7 +2048,10 @@ fn fold_data_case_split(verdict: owl_dl_verify::Verdict, flagged: bool) -> owl_d
     )
 }
 
-/// Add `reason` to a verdict: a `Verified` becomes `Unresolved`.
+/// Add `reason` to a verdict: a `Verified` becomes `Unresolved`. A reason the verdict
+/// already carries is not added again: since #744 `owl_dl_verify::verify` records the
+/// conversion gaps itself, and this fold (fed by the CLI's own conversion) keeps them
+/// even if the two conversions ever disagreed.
 fn fold_unresolved(
     verdict: owl_dl_verify::Verdict,
     reason: owl_dl_verify::UnresolvedReason,
@@ -2064,7 +2067,9 @@ fn fold_unresolved(
             violations,
             mut unresolved,
         } => {
-            unresolved.push(reason);
+            if !unresolved.contains(&reason) {
+                unresolved.push(reason);
+            }
             Verdict::Violated {
                 domain_size,
                 violations,
@@ -2075,7 +2080,9 @@ fn fold_unresolved(
             domain_size,
             mut reasons,
         } => {
-            reasons.push(reason);
+            if !reasons.contains(&reason) {
+                reasons.push(reason);
+            }
             Verdict::Unresolved {
                 domain_size,
                 reasons,
@@ -5132,6 +5139,35 @@ mod fold_build_reasons_tests {
             fold_build_reasons(violated(2), Vec::new()),
             Verdict::Violated { .. }
         ));
+    }
+
+    /// #744: `owl_dl_verify::verify` now records the conversion gaps itself, so the
+    /// CLI's folds must not list one twice; a reason it lacks is still added.
+    #[test]
+    fn a_conversion_fold_does_not_duplicate_a_reason_verify_recorded() {
+        let gap = UnresolvedReason::DataKeyNeedsCaseSplit;
+        let from_verify = Verdict::Unresolved {
+            domain_size: 5,
+            reasons: vec![gap.clone()],
+        };
+        match super::fold_data_case_split(from_verify, true) {
+            Verdict::Unresolved { reasons, .. } => assert_eq!(reasons, vec![gap.clone()]),
+            other => panic!("{other:?}"),
+        }
+        match super::fold_data_case_split(violated(1), true) {
+            Verdict::Violated { unresolved, .. } => assert_eq!(unresolved, vec![gap.clone()]),
+            other => panic!("{other:?}"),
+        }
+        match super::fold_data_case_split(
+            Verdict::Verified {
+                axioms_checked: 3,
+                domain_size: 5,
+            },
+            true,
+        ) {
+            Verdict::Unresolved { reasons, .. } => assert_eq!(reasons, vec![gap]),
+            other => panic!("{other:?}"),
+        }
     }
 }
 

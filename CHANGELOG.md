@@ -6,6 +6,20 @@ All notable changes to rustdl are documented here. Format is based on
 
 ## [Unreleased]
 
+### Added
+- **`owl_dl_verify::conversion_gaps`** (#744): the reasons, read off a converted ontology,
+  why a model of it may not be a model of its source: `AxiomsDroppedAtConversion`,
+  `UniversalRoleReadAsOrdinary` and `DataKeyNeedsCaseSplit`.
+
+### Fixed
+- **`owl_dl_verify::verify` no longer says `Verified` where conversion dropped or weakened
+  the input (#744).** It now returns `Unresolved` with the conversion-gap reasons, as the
+  CLI's `verify-el` already did. Before, a library caller got `Verified` on
+  `DataPropertyRange(p, integer[3,5])` with `A ⊑ ∃p.{4.5}`, where `A` is unsatisfiable and
+  the classification misses it (`data_case_split_risk`). A `Violated` keeps its violations
+  and carries the reasons as unresolved rows. `verify-el` output is unchanged: its folds no
+  longer add a reason the verdict already carries.
+
 ## [0.7.0] — 2026-12-17
 
 ### Breaking

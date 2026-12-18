@@ -1,0 +1,8 @@
+Prefix(:=<http://ex.org/>)
+Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
+Ontology(<http://ex.org/d4>
+Declaration(Class(:A))
+Declaration(DataProperty(:p))
+DataPropertyRange(:p DatatypeRestriction(xsd:integer xsd:minInclusive "3"^^xsd:integer xsd:maxInclusive "5"^^xsd:integer))
+SubClassOf(:A DataHasValue(:p "4.5"^^xsd:decimal))
+)

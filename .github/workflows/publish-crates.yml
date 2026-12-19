@@ -77,7 +77,15 @@ env:
   VER_CMD: "cargo metadata --no-deps --format-version 1"
 
 jobs:
+  ci-gate:
+    # Refuse to release a commit whose required CI checks did not pass (ci-gate.yml).
+    uses: ./.github/workflows/ci-gate.yml
+    permissions:
+      checks: read
+      contents: read
+
   preflight:
+    needs: ci-gate
     name: Pre-flight (no credentials)
     runs-on: ubuntu-latest
     outputs:

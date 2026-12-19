@@ -12,7 +12,15 @@ permissions:
   contents: read
 
 jobs:
+  ci-gate:
+    # Refuse to release a commit whose required CI checks did not pass (ci-gate.yml).
+    uses: ./.github/workflows/ci-gate.yml
+    permissions:
+      checks: read
+      contents: read
+
   build-cli:
+    needs: ci-gate
     name: Build rustdl ${{ matrix.target }}
     runs-on: ${{ matrix.os }}
     strategy:

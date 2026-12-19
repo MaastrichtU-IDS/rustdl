@@ -105,7 +105,21 @@ with it on also differ from each other, as budget-truncated runs do. The check i
   classes, or under single blocking; and per block: different parent-edge role sets, a merged-away or
   pruned blocker or parent, an edge outside the tree, a `≤` the copy may push onto the parent (`im1`),
   or the check's step budget running out (`truncated`).
-- **validated**: every block passed. The claim holds only as far as the local check does.
+- **validated**: every block passed, and every clause holds at every node no block covers. The
+  claim holds only as far as the local check does.
+
+**The completeness half (after #751, `late1`).** The wedge does not expand a node that was blocked
+when its `∃` fired and is no longer blocked at the end (its labels, or its parent's, grew past its
+blocker): the #376 re-fire of a blocked skip runs only on pools with nominals. Such a graph can hold
+no block at all and still not be a model. With the #671 encoding every `late1` clause is a star,
+so #751's check read all 86 exits as validated, and `P`, `PM`, `Q`, `X` (unsat for `HermiT`) went
+unflagged. The check now also re-matches every clause at every live node that is neither blocked
+nor under a blocked node, its blocked children read with their blockers' labels (a binding through
+one is left to the block rules). A binding whose head atoms all fail makes the exit **invalid**.
+This runs at every exit, blocks or not. A clause with no match plan makes every exit
+**unvalidatable**, and the matching counts against the step budget. Cost, single-threaded user CPU,
+median of 3: `galen` 11.5 s off, 13.6 s with #751's check, 16.3 s with both; `ore_ont_1734` 28.4,
+39.2 and 45.4 s. Neither file gains an invalid exit. The engine defect itself is filed separately.
 
 On the fixtures above, every wrong answer has an exit counted invalid or unvalidatable. The check
 takes `&self` and writes nothing: no union-find path halving, no matcher counters, no statistics

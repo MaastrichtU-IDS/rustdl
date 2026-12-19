@@ -273,6 +273,9 @@ const WRONG: &[(&str, &str, Expect)] = &[
     ("nonsimple_tableau", "ch2", Expect::Invalid),
     ("nonsimple_tableau", "ch3", Expect::Invalid),
     ("nonsimple_tableau", "ch2_trans", Expect::Invalid),
+    // #661 (#674 scoping): with the #671 encoding every clause is a star, and the graph
+    // holds no block; an unblocked node was never expanded (the completeness check).
+    ("nonsimple_tableau", "late1", Expect::Invalid),
     ("wedge_block_validation", "eb1", Expect::Unvalidatable),
     ("wedge_block_validation", "eb2", Expect::Unvalidatable),
     ("wedge_block_validation", "im1", Expect::Unvalidatable),
@@ -460,6 +463,7 @@ const WRONG_CLASSES: &[(&str, &str, &[&str])] = &[
     ("nonsimple_tableau", "ch2", &["P", "Q"]),
     ("nonsimple_tableau", "ch3", &["P", "Q"]),
     ("nonsimple_tableau", "ch2_trans", &["P", "Q"]),
+    ("nonsimple_tableau", "late1", &["P", "PM", "Q", "X"]),
     ("wedge_block_validation", "eb1", &["P", "Q"]),
     ("wedge_block_validation", "eb2", &["P", "P1", "Q"]),
     ("wedge_block_validation", "im1", &["P", "Q"]),

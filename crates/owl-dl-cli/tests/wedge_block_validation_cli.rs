@@ -273,6 +273,15 @@ const WRONG: &[(&str, &str, Expect)] = &[
     ("nonsimple_tableau", "ch2", Expect::Invalid),
     ("nonsimple_tableau", "ch3", Expect::Invalid),
     ("nonsimple_tableau", "ch2_trans", Expect::Invalid),
+    // #661 (#674 scoping): with the #671 encoding every clause is a star, and the graph
+    // holds no block; an unblocked node was never expanded (the completeness check).
+    ("nonsimple_tableau", "late1", Expect::Invalid),
+    // #753 review (Fable): `late1_enc` variants whose unexpanded node sits under a blocker
+    // that itself sits under a blocked node (`vA2_min`: `G2 ⊑ ≥2 r.PM`; `vA_min`; `vB_inv`).
+    // HermiT: `G2 P PM Q X` unsat.
+    ("wedge_block_validation", "vA2_min", Expect::Invalid),
+    ("wedge_block_validation", "vA_min", Expect::Invalid),
+    ("wedge_block_validation", "vB_inv", Expect::Invalid),
     ("wedge_block_validation", "eb1", Expect::Unvalidatable),
     ("wedge_block_validation", "eb2", Expect::Unvalidatable),
     ("wedge_block_validation", "im1", Expect::Unvalidatable),
@@ -460,6 +469,10 @@ const WRONG_CLASSES: &[(&str, &str, &[&str])] = &[
     ("nonsimple_tableau", "ch2", &["P", "Q"]),
     ("nonsimple_tableau", "ch3", &["P", "Q"]),
     ("nonsimple_tableau", "ch2_trans", &["P", "Q"]),
+    ("nonsimple_tableau", "late1", &["P", "PM", "Q", "X"]),
+    ("wedge_block_validation", "vA2_min", &["P", "PM", "Q", "X"]),
+    ("wedge_block_validation", "vA_min", &["P", "PM", "Q", "X"]),
+    ("wedge_block_validation", "vB_inv", &["P", "PM", "Q", "X"]),
     ("wedge_block_validation", "eb1", &["P", "Q"]),
     ("wedge_block_validation", "eb2", &["P", "P1", "Q"]),
     ("wedge_block_validation", "im1", &["P", "Q"]),
@@ -496,4 +509,16 @@ fn each_wrongly_satisfiable_class_is_answered_from_a_flagged_exit() {
         }
     }
     assert!(bad.is_empty(), "not traced to a flagged exit: {bad:?}");
+}
+
+/// An invalid exit is not a wrong answer (#753 review, F5): `late1_ctl` drops the axiom that
+/// makes `late1`'s classes unsatisfiable, so `HermiT` finds no unsatisfiable class, and
+/// neither does rustdl. Its wedge graphs still hold the unexpanded node (#754), so the check
+/// counts invalid exits and flags classes whose answer is right.
+#[test]
+fn late1_ctl_is_invalid_but_right() {
+    let v = json_in("nonsimple_tableau", "classify", PAIR_MS, "late1_ctl", ON);
+    assert_eq!(v["consistent"], true, "{v}");
+    assert_eq!(unsat(&v), BTreeSet::new(), "{v}");
+    assert!(count(&v, "invalid") > 0, "{v}");
 }

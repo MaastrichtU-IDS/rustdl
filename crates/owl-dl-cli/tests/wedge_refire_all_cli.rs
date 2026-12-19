@@ -8,7 +8,10 @@
 //! | `nonsimple_tableau/late1` | role chains; a 31-step `u` ladder delivers `U0` late | G2 P PM Q X |
 //! | `late1_enc` | `late1` through the #671 encoding, chains dropped: plain ALCI | G2 P PM Q X |
 //! | `vA_min`, `vB_inv` | `late1_enc` variants (#753 review) | G2 P PM Q X |
-//! | `advR` | `vA_min` with the ladder's generator on a role range (`rc ⊑ r`, `range(rc) ⊑ ∃u.L0`): role-triggered (#757 review) | G2 P PM Q X |
+//! | `advR` | `vA_min` with the ladder's generator on a role range (`rc ⊑ r`, `range(rc) ⊑ ∃u.L0`) (#757 review) | G2 P PM Q X |
+//!
+//! No fixture here pins the wider wake-up (every event incident to a re-fired node, #757
+//! review F1): each passes with a labels-only wake-up too, `advR` included.
 //!
 //! `RUSTDL_WEDGE_REFIRE_ALL=1` (default off) records and re-fires those skips on every pool.
 //! With it, classify gives `HermiT`'s answer; without it, the default keeps main's answer

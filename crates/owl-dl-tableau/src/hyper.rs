@@ -4624,10 +4624,11 @@ impl<'c> HyperEngine<'c> {
                     continue;
                 }
                 if self.refire_all {
-                    // #754 review F1: every event that can fire a generator at `n`, as
+                    // #754 review F1: every event incident to `n`, as
                     // `seed_worklist_from_graph` pushes them: its creation (empty-body
                     // clauses), its labels, its edges both ways (role-triggered clauses,
-                    // and those anchored at a neighbour with the head on `n`).
+                    // and those anchored at a neighbour with the head on `n`). A clause
+                    // rooted further away (a sibling, the head two hops off) is not woken.
                     self.push_node_events(n);
                 } else {
                     for c in self.nodes[n.index()].labels.clone() {
@@ -4645,8 +4646,8 @@ impl<'c> HyperEngine<'c> {
         r
     }
 
-    /// #754: queue every event that can fire a clause at or around `n`: its creation, its
-    /// labels, and its edges in both directions.
+    /// #754: queue every event incident to `n`: its creation, its labels, and its edges in
+    /// both directions.
     fn push_node_events(&mut self, n: HNode) {
         let i = n.index();
         if !self.indexes.empty_body.is_empty() || !self.extra_indexes.empty_body.is_empty() {

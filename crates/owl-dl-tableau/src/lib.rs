@@ -9353,9 +9353,10 @@ pub fn wedge_nn_guard_enabled() -> bool {
 /// loop), on every pool, not only on pools with nominals (`RUSTDL_WEDGE_NN_GUARD`). Without
 /// it, a node blocked when its `∃`/`≥` fires and unblocked later (its labels, or its
 /// parent's, grew past its blocker) is never expanded on a nominal-free pool, and the
-/// wedge's `Sat` rests on a graph that is not a model (`late1`, `vA2_min`: classify reads
-/// `P`, `PM`, `Q`, `X` satisfiable, `HermiT` unsat). A re-fired node gets every event that
-/// can fire a clause at or around it (creation, labels, edges both ways). The re-fire runs
+/// wedge's `Sat` rests on a graph that is not a model (`late1`, `vA_min`: classify reads
+/// `P`, `PM`, `Q`, `X` satisfiable, `HermiT` unsat). A re-fired node gets every event
+/// incident to it (creation, labels, edges both ways); a clause rooted further away (a
+/// sibling, with the head two hops off) is not woken. The re-fire runs
 /// in the #137 net only, so the flag does nothing with `RUSTDL_RESEED_VERIFY=0` or with the
 /// non-incremental fixpoint (`RUSTDL_HYPER_INCREMENTAL_FIXPOINT=0`). Known gap: a skip
 /// record consumed inside a branch is not restored when that branch backtracks; the net's

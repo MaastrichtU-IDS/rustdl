@@ -1,0 +1,52 @@
+# #363 F: the mutant registry. One row per stored mutant patch; checked by
+# scripts/mutants/check_registry.py (CI: mutant registry). Part 1 is the skeleton: killed_by,
+# verdict, reason and reviewer are '-' until the kill matrix (part 2/3) fills them.
+# The recorded MD1/MD4 detection figures (docs/assurance/query-surface-ledger.md) predate the
+# #363 rebase, which widened both plants; MD4's split-risk arm now under-flags (see its header).
+# base: the first token of the patch's `# base:` line.
+# killed_by: CI-net | default-tests | local-laws | gen-detect | none.
+# verdict (survivors only): equivalent | unreachable-on-fixtures | survived.
+patch	id	base	layer	expect	killed_by	verdict	reason	reviewer
+scripts/mutants/M1.patch	M1	0090dc9f820acbbc31133fb2041df46643de5e67	consistency surface (classify inconsistency pre-check)	L4@all_unsat	-	-	-	-
+scripts/mutants/M10.patch	M10	bbbf05c9241a71eb2575ba7f32ffc5f9a14722fc	disjoint surface	L5@inconsistent_small	-	-	-	-
+scripts/mutants/M11.patch	M11	bbbf05c9241a71eb2575ba7f32ffc5f9a14722fc	individuals surface	L11@individuals_three	-	-	-	-
+scripts/mutants/M12.patch	M12	0090dc9f820acbbc31133fb2041df46643de5e67	classify --saturation-only JSON output (STRUCTURAL: classify unions the saturation, so no engine fault can break L8)	L8@pizza,L8@disjoint_up	-	-	-	-
+scripts/mutants/M13.patch	M13	2f1b21485e355bca1e4620db2f06795de589c7a2	conversion (n-ary operands, #538); consistent / classify see it, instance / instances-expr / realize do not	U1k@nary_duplicate_538,L5@nary_duplicate_538	-	-	-	-
+scripts/mutants/M3.patch	M3	0090dc9f820acbbc31133fb2041df46643de5e67	wedge clausifier (owl-dl-core clause.rs)	R1@neg_disjunct_forall	-	-	-	-
+scripts/mutants/M4.patch	M4	0090dc9f820acbbc31133fb2041df46643de5e67	expression surface (sat-expr/subclass-expr/instances-expr)	L6@neg_disjunct_forall,L6@pizza	-	-	-	-
+scripts/mutants/M5.patch	M5	0090dc9f820acbbc31133fb2041df46643de5e67	disjoint surface	L7@disjoint_up	-	-	-	-
+scripts/mutants/M6.patch	M6	bbbf05c9241a71eb2575ba7f32ffc5f9a14722fc	realize surface	L10@realize_disjunction	-	-	-	-
+scripts/mutants/M7.patch	M7	bbbf05c9241a71eb2575ba7f32ffc5f9a14722fc	classify unsat probe	L3@pizza	-	-	-	-
+scripts/mutants/M8a.patch	M8a	bbbf05c9241a71eb2575ba7f32ffc5f9a14722fc	EL saturator, shared by every surface	none (stale: re-derive in part 2)	-	-	-	-
+scripts/mutants/M8b.patch	M8b	0090dc9f820acbbc31133fb2041df46643de5e67	conversion (D4 data axioms), shared by every surface	U1@functional_data_min1	-	-	-	-
+scripts/mutants/M9.patch	M9	0090dc9f820acbbc31133fb2041df46643de5e67	classify JSON output	L2@pizza,L2@disjoint_up	-	-	-	-
+scripts/mutants/ME1.patch	ME1	a5a2e0636f0624f40dbc24f558e2d83c38be37cc	classify per-pair deadline (tableau fall-through)	none	-	-	-	-
+scripts/mutants/ME2.patch	ME2	a5a2e0636f0624f40dbc24f558e2d83c38be37cc	EL saturation entry points (owl-dl-saturation), process-global state	none	-	-	-	-
+scripts/gen/mutants/M13.patch	M13	5b12e5580a17cf7b48b81bb027da48222d0bb1cd	tableau, apply_max (max_witnesses): the main-tableau ≤n count	gen-polarity detect, cases 0-499 (criterion in the fuzz plan)	-	-	-	-
+scripts/gen/mutants/M14.patch	M14	5b12e5580a17cf7b48b81bb027da48222d0bb1cd	hypertableau wedge, distinct_role_succ: the ≤n count over predecessor edges	gen-polarity detect, cases 0-499 (criterion in the fuzz plan)	-	-	-	-
+scripts/gen/mutants/MC1.patch	MC1	0c57c710	gen data_count profile	-	-	-	-	-
+scripts/gen/mutants/MC2a.patch	MC2a	bbbf05c9241a71eb2575ba7f32ffc5f9a14722fc	gen data_count profile	-	-	-	-	-
+scripts/gen/mutants/MC2b.patch	MC2b	0c57c710	gen data_count profile	-	-	-	-	-
+scripts/gen/mutants/MC3a.patch	MC3a	bbbf05c9241a71eb2575ba7f32ffc5f9a14722fc	gen data_count profile	-	-	-	-	-
+scripts/gen/mutants/MC3b.patch	MC3b	0c57c710	gen data_count profile	-	-	-	-	-
+scripts/gen/mutants/MC4.patch	MC4	0c57c710	gen data_count profile	-	-	-	-	-
+scripts/gen/mutants/MC5.patch	MC5	0c57c710	gen data_count profile	-	-	-	-	-
+scripts/gen/mutants/MC6.patch	MC6	0c57c710	gen data_count profile	-	-	-	-	-
+scripts/gen/mutants/MC8.patch	MC8	0c57c710	gen data_count profile	-	-	-	-	-
+scripts/gen/mutants/MD1.patch	MD1	bbbf05c9241a71eb2575ba7f32ffc5f9a14722fc	gen data_range profile	-	-	-	-	-
+scripts/gen/mutants/MD2.patch	MD2	d822991876e7ac3b1399da0e918fb8d4e930ef26	gen data_range profile	-	-	-	-	-
+scripts/gen/mutants/MD3.patch	MD3	d822991876e7ac3b1399da0e918fb8d4e930ef26	gen data_range profile	-	-	-	-	-
+scripts/gen/mutants/MD4.patch	MD4	bbbf05c9241a71eb2575ba7f32ffc5f9a14722fc	gen data_range profile	-	-	-	-	-
+scripts/gen/mutants/MN0.patch	MN0	49f7a703	gen wedge_nominal profile	-	-	-	-	-
+scripts/gen/mutants/MN1.patch	MN1	49f7a703	gen wedge_nominal profile	-	-	-	-	-
+scripts/gen/mutants/MN2.patch	MN2	49f7a703	gen wedge_nominal profile	-	-	-	-	-
+scripts/gen/mutants/MN3.patch	MN3	49f7a703	gen wedge_nominal profile	-	-	-	-	-
+scripts/gen/mutants/MN4.patch	MN4	bbbf05c9241a71eb2575ba7f32ffc5f9a14722fc	gen wedge_nominal profile	-	-	-	-	-
+scripts/gen/mutants/MU1.patch	MU1	ac7ff1ee5df1ea7ef93678b1028db67ca7f1e3a9	owl-dl-core top_bottom_roles.rs (#624 folds): FoldCtx::non_empty: every atomic class counts as non-empty (the told-instance licence check is gone), so ∃u.C folds to ⊤ for any C	-	-	-	-	-
+scripts/gen/mutants/MU2.patch	MU2	ac7ff1ee5df1ea7ef93678b1028db67ca7f1e3a9	owl-dl-core top_bottom_roles.rs (#624 folds): FoldCtx::fold_of: ∀u.X folds to ⊥ for any filler, not only ⊥ or ¬X with X non-empty	-	-	-	-	-
+scripts/gen/mutants/MU3.patch	MU3	ac7ff1ee5df1ea7ef93678b1028db67ca7f1e3a9	owl-dl-core top_bottom_roles.rs (#624 folds): FoldCtx::non_empty: a class with no told instance is licensed by any other class's told instance (the licence taken from an unrelated class)	-	-	-	-	-
+scripts/gen/mutants/MZ1.patch	MZ1	460ebf70dcb8db1ae41845e4e16b04354997e472	gen data_zero profile	-	-	-	-	-
+scripts/gen/mutants/MZ2a.patch	MZ2a	460ebf70dcb8db1ae41845e4e16b04354997e472	gen data_zero profile	-	-	-	-	-
+scripts/gen/mutants/MZ2b.patch	MZ2b	460ebf70dcb8db1ae41845e4e16b04354997e472	gen data_zero profile	-	-	-	-	-
+scripts/gen/mutants/MZ3.patch	MZ3	460ebf70dcb8db1ae41845e4e16b04354997e472	gen data_zero profile	-	-	-	-	-
+scripts/gen/mutants/MZ5.patch	MZ5	460ebf70dcb8db1ae41845e4e16b04354997e472	gen data_zero profile	-	-	-	-	-

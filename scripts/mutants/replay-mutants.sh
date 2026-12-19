@@ -5,7 +5,8 @@
 # base commit it was written against, the layer, what it re-opens, the env it runs
 # under, and the expected detector (`LAW@ontology`, or `none`). The patches are DATA:
 # they are never applied in this tree, and nothing here is built by CI or by
-# `cargo test`. Run by hand, on a quiet host.
+# `cargo test`. Run by hand, on a quiet host. CI only checks that every patch here and in
+# scripts/gen/mutants has a row in registry.tsv and still applies (check_registry.py).
 #
 # For the control and for each mutant, in a scratch worktree of HEAD:
 #   git apply (a patch that does not apply is STALE, never caught/uncaught)

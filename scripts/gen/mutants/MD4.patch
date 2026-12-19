@@ -1,16 +1,19 @@
 # MD4 (data_range profile): decimal_as_int always None, so a whole decimal never equals an integer: cross-type misses and false unsat (decimal enumeration against an integer range).
-# base: d822991876e7ac3b1399da0e918fb8d4e930ef26
+# base: bbbf05c9241a71eb2575ba7f32ffc5f9a14722fc
+# rebased: from d822991876e7ac3b1399da0e918fb8d4e930ef26 (#363 part 1, 3-way): planted in whole_decimal, so #641's int_set_holds_decimal path never holds a whole decimal either. This FLIPS the split-risk "meets" arm (K::Int vs K::DecPts, convert.rs ~5909): the old plant over-flagged (its None met every integer key), the new one under-flags, so an MD4 miss can now land in the certified tier; the recorded MD4 figures predate this
 diff --git a/crates/owl-dl-core/src/convert.rs b/crates/owl-dl-core/src/convert.rs
-index 5134326e..d8facf90 100644
+index f8ee3580..17fd241e 100644
 --- a/crates/owl-dl-core/src/convert.rs
 +++ b/crates/owl-dl-core/src/convert.rs
-@@ -5451,6 +5451,9 @@ fn int_as_decimal(v: i64) -> Option<Decimal> {
- /// The integer value of a whole decimal (`12.0` IS the integer `12`), or `None`
- /// for a fractional decimal or one outside `i64`.
- fn decimal_as_int(d: &Decimal) -> Option<i64> {
+@@ -7261,6 +7261,11 @@ enum WholeDecimal {
+ }
+ 
+ fn whole_decimal(d: &Decimal) -> WholeDecimal {
++    // MD4 MUTANT: a whole decimal never equals an integer (`decimal_as_int` always `None`,
++    // and since #641 `int_set_holds_decimal` never holds one either).
 +    if d.negative || !d.negative {
-+        return None;
++        return WholeDecimal::Fractional;
 +    }
      if !d.frac.is_empty() {
-         return None;
+         return WholeDecimal::Fractional;
      }

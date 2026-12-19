@@ -164,6 +164,17 @@ jobs:
           python3 scripts/soundness-net/check.py --bin target/ci-net/rustdl
           --real-dir "$RUNNER_TEMP/soundness-net-real" --jobs 4 --mode defaults
 
+  mutant-registry:
+    # #363 F: every stored mutant patch has a registry row and still applies to this tree.
+    # A patch that no longer applies is stale (it can be neither caught nor uncaught), so it
+    # fails here instead of rotting. No build: `git apply --check` per patch, seconds.
+    name: mutant registry
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+      - run: python3 scripts/mutants/check_registry.py
+
   soundness-diff:
     name: closure-diff soundness net (manual)
     if: github.event_name == 'workflow_dispatch'

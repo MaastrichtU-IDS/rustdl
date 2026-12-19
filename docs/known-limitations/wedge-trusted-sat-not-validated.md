@@ -116,7 +116,8 @@ blocker): the #376 re-fire of a blocked skip runs only on pools with nominals. S
 no block at all and still not be a model. With the #671 encoding every `late1` clause is a star,
 so #751's check read all 86 exits as validated, and `P`, `PM`, `Q`, `X` (unsat for `HermiT`) went
 unflagged (#754 is the engine defect). The check now also re-matches every clause at every node of
-the unravelling: the roots, every unblocked child of such a node, and for a blocked child the end
+the unravelling: the roots (live unblocked nodes with no live parent: none, a pruned one that
+spared a nominal-carrying child, or one merged into the node itself), every unblocked child of such a node, and for a blocked child the end
 of its blocker chain, wherever it sits (a blocker can sit under another blocked node: `vA2_min`,
 `vA_min`, `vB_inv`). A node's children include those of the nodes merged into it, since a merge
 leaves them on the absorbed node (`mrg_lateh_d1`). Blocked children are read with their blockers'

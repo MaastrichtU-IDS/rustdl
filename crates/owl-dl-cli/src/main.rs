@@ -1152,6 +1152,43 @@ fn warn_if_complex_disjoint_unverified(unverified: usize, surface: &str) {
     }
 }
 
+/// #752: `diagnose`'s unsatisfiable-class list is not guaranteed complete (`report` shows the
+/// same caveat in its HTML):
+/// the classification under it trusts the wedge's `Sat`, which is not validated as a model
+/// (#661, #674), or the input is outside the fragment where rustdl's answer is proven
+/// complete. Every class listed is unsatisfiable; one not listed may be too. Before #752
+/// `diagnose` said nothing, and `report` said "No problems found".
+fn warn_if_unsat_list_incomplete(d: &owl_dl_reasoner::Diagnosis, surface: &str) {
+    if !d.unsat_list_may_be_incomplete() {
+        return;
+    }
+    let mut why = Vec::new();
+    if d.trusted_sat_refutations > 0 {
+        why.push(format!(
+            "{} verdict(s) rest on the hypertableau's Sat, which is not validated as a model \
+             (trusted_sat_refutations, #661)",
+            d.trusted_sat_refutations
+        ));
+    }
+    if d.unencoded_chain_block_sats > 0 {
+        why.push(format!(
+            "{} main-tableau model(s) rested on a pair block where the role-chain encoding \
+             fell back (unencoded_chain_block_sats, #712)",
+            d.unencoded_chain_block_sats
+        ));
+    }
+    if why.is_empty() {
+        why.push("the classification under it is not guaranteed complete".to_string());
+    }
+    eprintln!(
+        "\n⚠  NOT GUARANTEED COMPLETE: {surface}'s list of unsatisfiable classes may be \
+         missing some (#752): {}. Every class listed is unsatisfiable; a class not listed may \
+         be unsatisfiable too. `rustdl classify --json` reports the same signals \
+         (completeness_guaranteed, trusted_sat_refutations).",
+        why.join("; ")
+    );
+}
+
 /// #722 stage 3b: the string-language check budget cut some products (a datatype clash
 /// may be missing; never a false one).
 fn warn_if_string_check_incomplete(cut: u64, surface: &str) {
@@ -4139,6 +4176,15 @@ fn run() -> Result<()> {
             } else {
                 println!("# consistency: consistent{}", over_converted(&dropped));
             }
+            // #752: classify's completeness signals, which the unsat list inherits.
+            if d.unsat_list_may_be_incomplete() {
+                println!(
+                    "# completeness: NOT guaranteed, unsatisfiable classes may be missing \
+                     (trusted-Sat refutations: {}, unencoded-chain block Sats: {})",
+                    d.trusted_sat_refutations, d.unencoded_chain_block_sats
+                );
+            }
+            warn_if_unsat_list_incomplete(&d, "diagnose");
             note_trusted_wedge_consistency("diagnose", d.relies_on_trusted_consistency);
             warn_if_complex_disjoint_unverified(d.complex_disjoint_unverified, "diagnose");
             if d.all_unsat.is_empty() {

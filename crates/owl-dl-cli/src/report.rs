@@ -71,6 +71,12 @@ pub(crate) struct Report {
     pub(crate) data_case_split_risk: bool,
     /// #613: the diagnosis's `complex_disjoint_unverified`. Rendered as a banner.
     pub(crate) complex_disjoint_unverified: usize,
+    /// #752: the diagnosis's `unsat_list_may_be_incomplete()`: the ontology is consistent
+    /// and its unsatisfiable-class list is not guaranteed complete. Rendered as a banner, and
+    /// the "No problems found" heading and the footer carry the caveat.
+    pub(crate) unsat_list_may_be_incomplete: bool,
+    /// #752: the diagnosis's `trusted_sat_refutations`, named in the banner.
+    pub(crate) trusted_sat_refutations: usize,
 }
 
 /// #625: the justification heading claims minimality only when it is guaranteed.
@@ -260,6 +266,16 @@ pub(crate) fn render_html(
             report.complex_disjoint_unverified
         ));
     }
+    if report.unsat_list_may_be_incomplete {
+        h.push_str(&format!(
+            "<p style=\"border:1px solid #b45309;padding:.6em\"><strong>Not guaranteed \
+             complete:</strong> the classification under this report is not guaranteed complete \
+             ({} verdict(s) rest on the hypertableau's Sat, which is not validated as a model; \
+             #661, #752), so an unsatisfiable class may be missing below. Every class shown is \
+             unsatisfiable.</p>",
+            report.trusted_sat_refutations
+        ));
+    }
     if report.data_case_split_risk {
         h.push_str(
             "<p style=\"border:1px solid #b45309;padding:.6em\"><strong>Data ranges:</strong> \
@@ -281,6 +297,14 @@ pub(crate) fn render_html(
         h.push_str("</div><div class=\"block fix\"><div class=\"h\">How to fix (minimal repairs — remove one set)</div>");
         h.push_str(&repairs_html(&sec.repairs, pm, labels));
         h.push_str("</div>");
+    } else if report.n_unsat == 0 && report.unsat_list_may_be_incomplete {
+        // #752: no "No problems found" over a list that may be missing classes.
+        h.push_str(&format!(
+            "<h2>No unsatisfiable class found</h2><p>None of the {} classes was found \
+             unsatisfiable and the ontology is consistent, but this is not guaranteed complete \
+             (see above): a class may still be unsatisfiable.</p>",
+            report.class_count
+        ));
     } else if report.n_unsat == 0 {
         h.push_str(&format!(
             "<h2>No problems found</h2><p>All {} classes are satisfiable and the ontology is consistent.</p>",
@@ -355,8 +379,13 @@ pub(crate) fn render_html(
     } else {
         ""
     };
+    let unsat_list = if report.unsat_list_may_be_incomplete {
+        " The list of unsatisfiable classes is not guaranteed complete (see above)."
+    } else {
+        ""
+    };
     h.push_str(&format!(
-        "<p class=\"foot\">Sound by construction: every justification and repair is verified against the reasoner{over}. {completeness}. Self-contained HTML, no external resources. This report is read-only — it never modifies the ontology.</p>"
+        "<p class=\"foot\">Sound by construction: every justification and repair is verified against the reasoner{over}. {completeness}.{unsat_list} Self-contained HTML, no external resources. This report is read-only — it never modifies the ontology.</p>"
     ));
     h.push_str("</body></html>");
     h
@@ -421,6 +450,8 @@ pub(crate) fn build_report(
             universal_role_ordinary,
             data_case_split_risk,
             complex_disjoint_unverified: diag.complex_disjoint_unverified,
+            unsat_list_may_be_incomplete: false,
+            trusted_sat_refutations: 0,
         });
     }
 
@@ -488,6 +519,8 @@ pub(crate) fn build_report(
         universal_role_ordinary,
         data_case_split_risk,
         complex_disjoint_unverified: diag.complex_disjoint_unverified,
+        unsat_list_may_be_incomplete: diag.unsat_list_may_be_incomplete(),
+        trusted_sat_refutations: diag.trusted_sat_refutations,
     })
 }
 
@@ -543,6 +576,8 @@ mod render_tests {
             universal_role_ordinary: false,
             data_case_split_risk: false,
             complex_disjoint_unverified: 0,
+            unsat_list_may_be_incomplete: false,
+            trusted_sat_refutations: 0,
         }
     }
 
@@ -656,6 +691,36 @@ mod render_tests {
         let html = render_html(&report, &prefixes(), None);
         assert!(html.contains("Incomplete:"), "banner on a give-up");
         assert!(html.contains("RUSTDL_MAX_NODES"));
+    }
+
+    /// #752: a consistent ontology whose unsat list is not guaranteed complete gets a
+    /// banner, no "No problems found", and a footer caveat; a guaranteed one gets none.
+    #[test]
+    fn an_unsat_list_not_guaranteed_complete_carries_the_caveat() {
+        let quiet = render_html(&coherent_report(), &prefixes(), None);
+        assert!(quiet.contains("No problems found"));
+        assert!(!quiet.contains("Not guaranteed"));
+        assert!(!quiet.contains("not guaranteed complete"));
+        let report = Report {
+            unsat_list_may_be_incomplete: true,
+            trusted_sat_refutations: 4,
+            ..coherent_report()
+        };
+        let html = render_html(&report, &prefixes(), None);
+        assert!(!html.contains("No problems found"), "{html}");
+        assert!(
+            html.contains("<strong>Not guaranteed complete:</strong>"),
+            "{html}"
+        );
+        assert!(html.contains("4 verdict(s)"), "{html}");
+        assert!(
+            html.contains(
+                "Sound by construction: every justification and repair is verified against \
+                 the reasoner. minimal repairs complete. The list of unsatisfiable classes is \
+                 not guaranteed complete"
+            ),
+            "{html}"
+        );
     }
 
     #[test]

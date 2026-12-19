@@ -360,6 +360,12 @@ fn expected() -> Vec<FlagRow> {
             owl_dl_tableau::wedge_nn_guard_enabled,
             true,
         ),
+        // OFF: #661 stage 2, a diagnostic block check; default-on is a later decision.
+        (
+            "RUSTDL_WEDGE_BLOCK_VALIDATE",
+            owl_dl_tableau::wedge_block_validate_enabled,
+            false,
+        ),
         (
             "RUSTDL_WEDGE_GENERATE_LAST",
             owl_dl_tableau::wedge_generate_last_enabled,

@@ -9228,6 +9228,92 @@ pub fn wedge_nominal_block_guard_enabled() -> bool {
     std::env::var_os("RUSTDL_WEDGE_NOMINAL_BLOCK_GUARD").is_none_or(|v| v != "0")
 }
 
+/// #661 `RUSTDL_WEDGE_BLOCK_VALIDATE` (default OFF, `=1` turns it on): at every
+/// top-level hypertableau `Sat` (classify's wedge and the consistency wedge), check the
+/// graph's pair blocks against the clauses and count the exit as validated, invalid or
+/// unvalidatable ([`wedge_block_validation`]). A diagnostic: it reads the final graph and
+/// decides nothing. Its CPU (3.4x on `ore_ont_12698`, +15% on galen) can move a
+/// deadline cut, so on a budget-truncated input a run with it on may differ from one
+/// without, as two runs of one binary can; where nothing is cut, no answer changes. See `hyper/block_validate.rs` for what each verdict means; an exit
+/// counted *validated* is only as good as that local check, and *invalid* means the graph
+/// is not a model, not that the answer taken from it is wrong.
+#[must_use]
+pub fn wedge_block_validate_enabled() -> bool {
+    std::env::var_os("RUSTDL_WEDGE_BLOCK_VALIDATE").is_some_and(|v| v == "1")
+}
+
+/// #661: process-wide counts of [`wedge_block_validate_enabled`]'s verdicts. The CLI runs
+/// one command per process and reports them.
+static WEDGE_BLOCK_COUNTS: [std::sync::atomic::AtomicU64; 7] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 7];
+
+/// #661: the verdicts of `RUSTDL_WEDGE_BLOCK_VALIDATE` over this process, cumulative.
+/// All zero with the flag off.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct WedgeBlockValidation {
+    /// Top-level wedge `Sat`s checked.
+    pub sat_exits: u64,
+    /// Exits whose blocks all passed the local check (including exits with no block).
+    pub validated: u64,
+    /// Exits with a block whose unravelling violates a clause: the graph is not a model.
+    pub invalid: u64,
+    /// Exits with a block the check cannot decide (counted once, whatever the cause).
+    pub unvalidatable: u64,
+    /// Of `unvalidatable`, exits where the check's step budget ran out.
+    pub truncated: u64,
+    /// Exits checked under a clause set with a body that is not a star (or a clause with
+    /// no match plan), where no exit holding a block is validatable.
+    pub not_star_exits: u64,
+    /// Exits checked under a clause set with a clause that reads a neighbour's class or
+    /// counts neighbours (Fable's static bit: without one, and with star bodies, no subset
+    /// block can be invalid).
+    pub back_readable_exits: u64,
+}
+
+/// #661: [`WedgeBlockValidation`] so far.
+#[must_use]
+pub fn wedge_block_validation() -> WedgeBlockValidation {
+    use std::sync::atomic::Ordering::Relaxed;
+    let c = |i: usize| WEDGE_BLOCK_COUNTS[i].load(Relaxed);
+    WedgeBlockValidation {
+        sat_exits: c(0),
+        validated: c(1),
+        invalid: c(2),
+        unvalidatable: c(3),
+        truncated: c(4),
+        not_star_exits: c(5),
+        back_readable_exits: c(6),
+    }
+}
+
+pub(crate) fn note_wedge_block_verdict(
+    v: hyper::BlockExitVerdict,
+    not_star: bool,
+    back_readable: bool,
+) {
+    use std::sync::atomic::Ordering::Relaxed;
+    let bump = |i: usize| {
+        WEDGE_BLOCK_COUNTS[i].fetch_add(1, Relaxed);
+    };
+    bump(0);
+    match v {
+        hyper::BlockExitVerdict::Validated => bump(1),
+        hyper::BlockExitVerdict::Invalid => bump(2),
+        hyper::BlockExitVerdict::Unvalidatable { truncated } => {
+            bump(3);
+            if truncated {
+                bump(4);
+            }
+        }
+    }
+    if not_star {
+        bump(5);
+    }
+    if back_readable {
+        bump(6);
+    }
+}
+
 /// #675 `RUSTDL_WEDGE_NOMINAL_PARENT_GUARD` (default ON, `=0` reverts): the wedge's pair
 /// blocking refuses a block when either pair's parent (resolved through merges) carries
 /// a nominal. The pair condition compares parents by subset, so a parent that is a

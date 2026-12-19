@@ -32,6 +32,9 @@ use smallvec::{SmallVec, smallvec};
 use std::collections::HashMap;
 use std::time::Instant;
 
+mod block_validate;
+pub use block_validate::BlockExitVerdict;
+
 /// A match binding: the body's non-`X` successor variables mapped to
 /// graph nodes, sorted by variable. `X` is implicit (always the match
 /// root), so an empty binding is a body on `X` only. Bodies are trees
@@ -1216,6 +1219,15 @@ pub struct HyperEngine<'c> {
     /// #675 `RUSTDL_WEDGE_NOMINAL_PARENT_GUARD`, cached: refuse a block under a nominal
     /// parent, and prune on a merge into a nominal (see `merge_with_cause`).
     nominal_parent_guard: bool,
+    /// #661 `RUSTDL_WEDGE_BLOCK_VALIDATE` (default OFF), cached: check the pair blocks at
+    /// every top-level `Sat` and count the verdict ([`crate::wedge_block_validation`]).
+    /// Diagnostic only: it decides nothing (its cost can move a deadline cut).
+    block_validate: bool,
+    /// The clause-set facts `block_validate` reads, built at the first check and again
+    /// when clauses were appended.
+    block_validate_index: Option<std::sync::Arc<block_validate::ValidateIndex>>,
+    /// The verdict at the last top-level `Sat` under `block_validate`.
+    last_block_verdict: Option<BlockExitVerdict>,
     /// `RUSTDL_WEDGE_NN_GUARD` (#376): see `nn_counted`.
     nn_guard: bool,
     /// `RUSTDL_WEDGE_GENERATE_LAST` (#465 B): on a pool with nominals, a Horn
@@ -2426,6 +2438,9 @@ impl<'c> HyperEngine<'c> {
             double_blocking: false,
             nominal_guard: crate::wedge_nominal_block_guard_enabled(),
             nominal_parent_guard: crate::wedge_nominal_parent_guard_enabled(),
+            block_validate: crate::wedge_block_validate_enabled(),
+            block_validate_index: None,
+            last_block_verdict: None,
             nn_guard: crate::wedge_nn_guard_enabled(),
             generate_last: crate::wedge_generate_last_enabled(),
             nominal_gen_first: crate::wedge_nominal_gen_first_enabled(),
@@ -2553,6 +2568,9 @@ impl<'c> HyperEngine<'c> {
             double_blocking: false,
             nominal_guard: crate::wedge_nominal_block_guard_enabled(),
             nominal_parent_guard: crate::wedge_nominal_parent_guard_enabled(),
+            block_validate: crate::wedge_block_validate_enabled(),
+            block_validate_index: None,
+            last_block_verdict: None,
             nn_guard: crate::wedge_nn_guard_enabled(),
             generate_last: crate::wedge_generate_last_enabled(),
             nominal_gen_first: crate::wedge_nominal_gen_first_enabled(),
@@ -5674,6 +5692,9 @@ impl<'c> HyperEngine<'c> {
             double_blocking: false,
             nominal_guard: crate::wedge_nominal_block_guard_enabled(),
             nominal_parent_guard: crate::wedge_nominal_parent_guard_enabled(),
+            block_validate: crate::wedge_block_validate_enabled(),
+            block_validate_index: None,
+            last_block_verdict: None,
             nn_guard: crate::wedge_nn_guard_enabled(),
             generate_last: crate::wedge_generate_last_enabled(),
             nominal_gen_first: crate::wedge_nominal_gen_first_enabled(),
@@ -5923,7 +5944,41 @@ impl<'c> HyperEngine<'c> {
             self.stats.prune_backstop_stalls += 1;
             return HyperResult::Stalled;
         }
+        if r == HyperResult::Sat && self.solve_nesting == 0 && self.block_validate {
+            self.record_block_validation();
+        }
         r
+    }
+
+    /// #661 `RUSTDL_WEDGE_BLOCK_VALIDATE`: check this top-level `Sat`'s pair blocks and
+    /// count the verdict. The check itself ([`Self::validate_blocks`]) takes `&self`; only
+    /// the clause-set index is (re)built here.
+    fn record_block_validation(&mut self) {
+        let n = self.num_clauses();
+        let ix = match &self.block_validate_index {
+            Some(ix) if ix.nclauses == n => std::sync::Arc::clone(ix),
+            _ => {
+                let ix = std::sync::Arc::new(block_validate::ValidateIndex::build(self));
+                self.block_validate_index = Some(std::sync::Arc::clone(&ix));
+                ix
+            }
+        };
+        let verdict = self.validate_blocks(&ix);
+        self.last_block_verdict = Some(verdict);
+        crate::note_wedge_block_verdict(verdict, ix.not_star, ix.back_readable);
+    }
+
+    /// #661: the verdict of `RUSTDL_WEDGE_BLOCK_VALIDATE` at the last top-level `Sat` of
+    /// this engine, `None` with the flag off or before any `Sat`.
+    #[must_use]
+    pub fn last_block_verdict(&self) -> Option<BlockExitVerdict> {
+        self.last_block_verdict
+    }
+
+    /// #661 test support: run the block check on the current graph without recording it.
+    #[cfg(test)]
+    fn validate_blocks_now(&self) -> BlockExitVerdict {
+        self.validate_blocks(&block_validate::ValidateIndex::build(self))
     }
 
     fn solve_inner(&mut self, depth: usize) -> HyperResult {

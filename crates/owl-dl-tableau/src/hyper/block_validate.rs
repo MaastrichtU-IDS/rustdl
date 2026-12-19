@@ -571,19 +571,19 @@ impl HyperEngine<'_> {
                 return BlockExitVerdict::Unvalidatable { truncated: false };
             }
             // Chase a blocker that is itself blocked: the unravelling uses the last one.
-            // `hops` counts the blockers met, the first included.
-            let mut hops = 1;
-            while hops <= hop_limit {
+            // `chain` holds the blockers met, the first included; past `hop_limit` of them
+            // the chain is cut.
+            let mut chain: SmallVec<[HNode; 4]> = SmallVec::new();
+            chain.push(m);
+            while chain.len() <= hop_limit {
                 let Ok(next) = self.blocker_ro(m, &mut budget) else {
                     return BlockExitVerdict::Unvalidatable { truncated: true };
                 };
                 let Some(next) = next else { break };
-                hops += 1;
-                if hops <= hop_limit {
-                    m = next;
-                }
+                chain.push(next);
+                m = next;
             }
-            if hops > hop_limit {
+            if chain.len() > hop_limit {
                 unvalidatable = true;
                 chain_cut = true;
                 continue;
@@ -870,6 +870,31 @@ impl HyperEngine<'_> {
                     }
                     *unread = true;
                 }
+            }
+        }
+        // Safety net (#753 approval): a live, unblocked node the walk never reached, with no
+        // blocked or pruned ancestor, is a hole in the walk (a parent cycle with no root
+        // would be one). It cannot be called checked, so the exit is unvalidatable.
+        for i in 0..n_nodes {
+            if seen[i] || !live(i) || blocked_by[i] != u32::MAX {
+                continue;
+            }
+            let mut a = i;
+            let mut covered = false;
+            for _ in 0..n_nodes {
+                if !budget.step() {
+                    return Err(());
+                }
+                let Some(p) = self.nodes[a].parent else { break };
+                a = self.resolve_ro(p).index();
+                if blocked_by[a] != u32::MAX || self.nodes[a].pruned {
+                    covered = true;
+                    break;
+                }
+            }
+            if !covered {
+                *unread = true;
+                break;
             }
         }
         Ok(true)
@@ -1456,5 +1481,37 @@ mod tests {
             e.validate_blocks_hops(&ix, VALIDATE_STEP_BUDGET, 0),
             UNVALIDATABLE
         );
+    }
+
+    /// #753 approval: the hop-limit boundary. The `pair2` block's chain holds one blocker:
+    /// a limit of 1 reads it, a limit of 0 cuts it.
+    #[test]
+    fn a_one_blocker_chain_passes_at_limit_one_and_is_cut_at_zero() {
+        let clauses = pair2(false);
+        let e = validated_engine(&clauses);
+        let ix = ValidateIndex::build(&e);
+        assert_eq!(
+            e.validate_blocks_hops(&ix, VALIDATE_STEP_BUDGET, 1),
+            BlockExitVerdict::Validated
+        );
+        assert_eq!(
+            e.validate_blocks_hops(&ix, VALIDATE_STEP_BUDGET, 0),
+            UNVALIDATABLE
+        );
+    }
+
+    /// #753 approval, the walk's safety net: a parent cycle with no root (hand-built: the
+    /// root's parent set to its own child) leaves live nodes the walk never reaches, with no
+    /// blocked or pruned ancestor. The exit is unvalidatable, not vacuously validated.
+    #[test]
+    fn a_node_the_walk_cannot_reach_makes_the_exit_unvalidatable() {
+        let clauses = at_least_root();
+        let mut e = engine(&clauses);
+        assert_eq!(e.decide(64), HyperResult::Sat);
+        assert_eq!(e.validate_blocks_now(), BlockExitVerdict::Validated);
+        let root = HNode(0);
+        let k = e.nodes[root.index()].kids[0];
+        e.nodes[root.index()].parent = Some(k);
+        assert_eq!(e.validate_blocks_now(), UNVALIDATABLE);
     }
 }

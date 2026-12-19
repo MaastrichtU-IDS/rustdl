@@ -31,11 +31,12 @@
 //!   expand a node that was blocked when its `∃` fired and is no longer blocked at the end
 //!   (#754), so a graph can hold no block at all and still not be a model. A binding whose
 //!   head atoms all fail is **invalid**, unless a head atom reads a copy's own neighbourhood
-//!   (an `∃`/`≥`/`≤` on a copy-bound variable, a role or `≈` atom touching one), which is
-//!   `neighbour_head`'s. This runs at every exit, blocks or not; a clause with no match plan
-//!   makes every exit **unvalidatable**, and its matching counts against the step budget.
-//!   Known gap, false-invalid direction only: the children of a node merged into another are
-//!   not read as copies through the survivor (#753 review, F3).
+//!   (an `∃`/`≥`/`≤` on a copy-bound variable, a role or `≈` atom touching one): that makes
+//!   the exit **unvalidatable**. A node's children include those of the nodes merged into it
+//!   (a merge leaves them on the absorbed node). A blocker chain past the hop limit makes the
+//!   exit unvalidatable and skips this half. This runs at every exit, blocks or not; a clause
+//!   with no match plan makes every exit **unvalidatable**, and its matching counts against
+//!   the step budget.
 //!
 //! Head atoms are evaluated per atom against the model, not the wedge's bookkeeping: a `≤`
 //! by its count, an `∃`/`≥` over successors and predecessors, `≈` by the union-find.
@@ -437,6 +438,8 @@ impl HyperEngine<'_> {
         let (Some(np), Some(nr)) = (ln.parent, ln.parent_role) else {
             return Ok(None);
         };
+        // A parent merged away since: its survivor's labels are the model's (#753 review, N1).
+        let np = self.resolve_ro(np);
         // The node itself, not `Nodes::hdr`: a header is synced only before the engine's
         // own scans, and this runs under `&self` after the last write (#751 review).
         let order = ln.order;
@@ -455,7 +458,7 @@ impl HyperEngine<'_> {
                     subset_sorted(&ln.labels, &lm.labels)
                         && subset_sorted(
                             &self.nodes[np.index()].labels,
-                            &self.nodes[mp.index()].labels,
+                            &self.nodes[self.resolve_ro(mp).index()].labels,
                         )
                 })
         };
@@ -526,6 +529,9 @@ impl HyperEngine<'_> {
         let mut blocks: Vec<Block> = Vec::new();
         // Each blocked node and the node it is read as (the end of its blocker chain).
         let mut blocked_pairs: Vec<(usize, u32)> = Vec::new();
+        // A blocker chain longer than the hop limit: its end is unknown, so the unravelling
+        // is too, and the completeness half is not run (#753 review, N6).
+        let mut chain_cut = false;
         for i in 0..self.nodes.len() {
             let n = HNode(u32::try_from(i).expect("node count fits u32"));
             if self.resolve_ro(n) != n || self.nodes[i].pruned {
@@ -557,10 +563,14 @@ impl HyperEngine<'_> {
                 let Some(next) = next else { break };
                 hops += 1;
                 if hops > 64 {
-                    unvalidatable = true;
                     break;
                 }
                 m = next;
+            }
+            if hops > 64 {
+                unvalidatable = true;
+                chain_cut = true;
+                continue;
             }
             blocked_pairs.push((i, m.0));
             let Some(mp) = self.nodes[m.index()].parent else {
@@ -708,14 +718,15 @@ impl HyperEngine<'_> {
                 break;
             }
         }
-        if !invalid {
+        if !invalid && !chain_cut {
             // The node each blocked node is read as, or `u32::MAX`.
             let mut blocked_by: Vec<u32> = vec![u32::MAX; self.nodes.len()];
             for &(i, m) in &blocked_pairs {
                 blocked_by[i] = m;
             }
-            match self.check_unblocked_complete(ix, &blocked_by, &mut budget) {
-                Ok(true) => {}
+            let mut unread = false;
+            match self.check_unblocked_complete(ix, &blocked_by, &mut budget, &mut unread) {
+                Ok(true) => unvalidatable |= unread,
                 Ok(false) => invalid = true,
                 Err(()) => return self.exit_after_cut(false, budget.hit),
             }
@@ -736,11 +747,13 @@ impl HyperEngine<'_> {
     /// blocker, so an unblocked node can end without its successors, in a graph that may
     /// hold no block at all. `Ok(false)`: a binding whose head atoms all fail (not a
     /// model). `Err`: a clause without a plan or the budget ran out (unvalidatable).
+    /// `unread`: a failure left unread because it reads a copy's neighbourhood.
     fn check_unblocked_complete(
         &self,
         ix: &ValidateIndex,
         blocked_by: &[u32],
         budget: &mut Budget,
+        unread: &mut bool,
     ) -> Result<bool, ()> {
         if ix.unplanned {
             return Err(());
@@ -766,7 +779,14 @@ impl HyperEngine<'_> {
             let n = HNode(u32::try_from(i).expect("node count fits u32"));
             let d = &self.nodes[i];
             let mut ov: Overlay<'_> = SmallVec::new();
-            for &k in &d.kids {
+            // A merge leaves the absorbed nodes' children on them (`prune_from` walks both
+            // lists too): they are the survivor's children in the model (#753 review, N1).
+            let kids = d.kids.iter().chain(
+                d.absorbed
+                    .iter()
+                    .flat_map(|&a| self.nodes[a.index()].kids.iter()),
+            );
+            for &k in kids {
                 let k = self.resolve_ro(k);
                 let ki = k.index();
                 let next = if blocked_by[ki] == u32::MAX {
@@ -803,9 +823,9 @@ impl HyperEngine<'_> {
                     // A head atom that reads a copy's own neighbourhood (an `∃`/`≥`/`≤` on a
                     // copy-bound variable, a role or `≈` atom touching one) cannot be read
                     // off the blocked child: the copy's neighbours are its blocker's. Such a
-                    // clause is `neighbour_head`'s (#753 review, F2); any other failure,
-                    // class atoms on a copy included (read with the blocker's labels), is a
-                    // violation.
+                    // failure makes the exit unvalidatable (#753 review, F2 and N3); any
+                    // other failure, class atoms on a copy included (read with the
+                    // blocker's labels), is a violation.
                     let copy = |v: Var| {
                         resolve_var(v, n, b).is_some_and(|t| {
                             let t = self.resolve_ro(t);
@@ -822,6 +842,7 @@ impl HyperEngine<'_> {
                     if !unreadable {
                         return Ok(false);
                     }
+                    *unread = true;
                 }
             }
         }
@@ -1282,5 +1303,59 @@ mod tests {
             e.validate_blocks_with(&ix, 100),
             BlockExitVerdict::Validated
         );
+    }
+
+    /// #753 review N2: a class head that fails only because a copy (read with its blocker's
+    /// labels) satisfies the body is a violation, not a copy's neighbourhood. The root
+    /// `A` has an `r`-child `k` (`B`) and an `s`-child `g` (`E`); `k` is read as a copy of
+    /// `g` with `B`, `C` added, so `R(X, Y) ∧ C(Y) → D(X)` fires at the root and fails.
+    #[test]
+    fn a_class_head_failing_through_a_copy_is_invalid() {
+        let clauses = vec![
+            DlClause {
+                body: vec![Atom::Class(cls(0), X)],
+                head: vec![Atom::AtLeast(role(0), Some(cls(1)), 1, X)],
+            },
+            DlClause {
+                body: vec![Atom::Class(cls(0), X)],
+                head: vec![Atom::AtLeast(role(1), Some(cls(4)), 1, X)],
+            },
+            DlClause {
+                body: vec![Atom::Role(role(0), X, Y), Atom::Class(cls(2), Y)],
+                head: vec![Atom::Class(cls(3), X)],
+            },
+        ];
+        let mut e = engine(&clauses);
+        assert_eq!(e.decide(64), HyperResult::Sat);
+        let root = HNode(0);
+        let kids = e.nodes[root.index()].kids.clone();
+        assert_eq!(kids.len(), 2, "{kids:?}");
+        let has =
+            |e: &HyperEngine<'_>, n: HNode, c: u32| e.nodes[n.index()].labels.contains(&cls(c));
+        let k = *kids.iter().find(|&&n| has(&e, n, 1)).expect("the r-child");
+        let g = *kids.iter().find(|&&n| has(&e, n, 4)).expect("the s-child");
+        let ix = ValidateIndex::build(&e);
+        let mut blocked_by = vec![u32::MAX; e.nodes.len()];
+        let run = |e: &HyperEngine<'_>, blocked_by: &[u32]| {
+            let mut budget = Budget {
+                steps: 0,
+                limit: 10_000,
+                hit: false,
+            };
+            let mut unread = false;
+            let r = e.check_unblocked_complete(&ix, blocked_by, &mut budget, &mut unread);
+            (r, unread)
+        };
+        assert_eq!(
+            run(&e, &blocked_by),
+            (Ok(true), false),
+            "the real graph is a model"
+        );
+        let labels = &mut e.nodes[g.index()].labels;
+        labels.extend([cls(1), cls(2)]);
+        labels.sort_unstable();
+        labels.dedup();
+        blocked_by[k.index()] = g.0;
+        assert_eq!(run(&e, &blocked_by), (Ok(false), false));
     }
 }

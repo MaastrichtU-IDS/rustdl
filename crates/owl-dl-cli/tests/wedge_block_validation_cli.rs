@@ -276,12 +276,17 @@ const WRONG: &[(&str, &str, Expect)] = &[
     // #661 (#674 scoping): with the #671 encoding every clause is a star, and the graph
     // holds no block; an unblocked node was never expanded (the completeness check).
     ("nonsimple_tableau", "late1", Expect::Invalid),
-    // #753 review (Fable): `late1_enc` variants whose unexpanded node sits under a blocker
-    // that itself sits under a blocked node (`vA2_min`: `G2 ⊑ ≥2 r.PM`; `vA_min`; `vB_inv`).
-    // HermiT: `G2 P PM Q X` unsat.
+    // #753 review (Fable): `late1_enc` variants (HermiT: `G2 P PM Q X` unsat). Only
+    // `vA2_min` (`G2 ⊑ ≥2 r.PM`) pins the blocker walk: its unexpanded node sits under a
+    // blocker that itself sits under a blocked node. `vA_min` and `vB_inv` are flagged
+    // without it.
     ("wedge_block_validation", "vA2_min", Expect::Invalid),
     ("wedge_block_validation", "vA_min", Expect::Invalid),
     ("wedge_block_validation", "vB_inv", Expect::Invalid),
+    // #753 re-review N1 (Fable's `m_vA_min_G2PM_lateH_d1`): the unexpanded node hangs off a
+    // node that was merged into another, so it is a child of the survivor only through the
+    // absorbed node's `kids`.
+    ("wedge_block_validation", "mrg_lateh_d1", Expect::Invalid),
     ("wedge_block_validation", "eb1", Expect::Unvalidatable),
     ("wedge_block_validation", "eb2", Expect::Unvalidatable),
     ("wedge_block_validation", "im1", Expect::Unvalidatable),
@@ -470,6 +475,11 @@ const WRONG_CLASSES: &[(&str, &str, &[&str])] = &[
     ("nonsimple_tableau", "ch3", &["P", "Q"]),
     ("nonsimple_tableau", "ch2_trans", &["P", "Q"]),
     ("nonsimple_tableau", "late1", &["P", "PM", "Q", "X"]),
+    (
+        "wedge_block_validation",
+        "mrg_lateh_d1",
+        &["P", "PM", "Q", "X"],
+    ),
     ("wedge_block_validation", "vA2_min", &["P", "PM", "Q", "X"]),
     ("wedge_block_validation", "vA_min", &["P", "PM", "Q", "X"]),
     ("wedge_block_validation", "vB_inv", &["P", "PM", "Q", "X"]),
@@ -514,11 +524,22 @@ fn each_wrongly_satisfiable_class_is_answered_from_a_flagged_exit() {
 /// An invalid exit is not a wrong answer (#753 review, F5): `late1_ctl` drops the axiom that
 /// makes `late1`'s classes unsatisfiable, so `HermiT` finds no unsatisfiable class, and
 /// neither does rustdl. Its wedge graphs still hold the unexpanded node (#754), so the check
-/// counts invalid exits and flags classes whose answer is right.
+/// counts invalid exits and flags classes whose answer is right: `late1`'s `P`, `PM`, `Q`,
+/// `X`, flagged here only through the completeness half (#753 re-review, N4).
 #[test]
 fn late1_ctl_is_invalid_but_right() {
     let v = json_in("nonsimple_tableau", "classify", PAIR_MS, "late1_ctl", ON);
     assert_eq!(v["consistent"], true, "{v}");
     assert_eq!(unsat(&v), BTreeSet::new(), "{v}");
     assert!(count(&v, "invalid") > 0, "{v}");
+    let flagged: BTreeSet<&str> = v["wedge_block_validation"]["flagged_sat_classes"]
+        .as_array()
+        .unwrap_or_else(|| panic!("no flagged_sat_classes: {v}"))
+        .iter()
+        .filter_map(serde_json::Value::as_str)
+        .collect();
+    for c in ["P", "PM", "Q", "X"] {
+        let iri = format!("http://ex/#{c}");
+        assert!(flagged.contains(iri.as_str()), "{c} not flagged: {v}");
+    }
 }

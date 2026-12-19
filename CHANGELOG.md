@@ -19,18 +19,19 @@ All notable changes to rustdl are documented here. Format is based on
   `validated`, `invalid`, `unvalidatable`, `truncated`, `not_star_exits`, `back_readable_exits`;
   on `classify`, `flagged_sat_classes`: the classes answered satisfiable from a flagged exit). Off,
   the output is main's. On, it decides nothing, but its cost can move a deadline cut on a
-  budget-truncated input: with the completeness half below, about +40–50% CPU on `galen` and
-  +57–60% on `ore_ont_1734` (single-threaded); `ore_ont_12698` (3.4x with the block rules
+  budget-truncated input: with the completeness half below, about +41% CPU on `galen` and
+  +70% on `ore_ont_1734` (single-threaded, median of 3); `ore_ont_12698` (3.4x with the block rules
   alone) is not re-measured. On every known wrong answer
-  of this kind (31 fixtures), each wrongly satisfiable class is listed in `flagged_sat_classes`, and
+  of this kind (32 fixtures), each wrongly satisfiable class is listed in `flagged_sat_classes`, and
   `gp4_abox`'s wrong `consistent` rests on an exit counted unvalidatable. The check also
-  re-matches every clause at every node no block covers, at every exit, since the wedge can
+  re-matches every clause at every node of the unravelling, at every exit, since the wedge can
   end with a node it never expanded (`late1`: a node blocked when its `∃` fired, unblocked
   later; with the #671 encoding the graph holds no block and every exit had read
-  `validated`). It walks the unravelling (a blocker can sit under another blocked node) and
-  leaves to `neighbour_head` only a failing head atom that reads a copy's own neighbourhood.
-  That half costs `galen` 13.6 → 16.3 s and `ore_ont_1734` 39.2 → 45.4 s over the block check
-  alone (11.5 s and 28.4 s with the flag off). See
+  `validated`). It walks the unravelling (a blocker can sit under another blocked node; a
+  merged node's children are the survivor's), and a failing head atom that reads a copy's own
+  neighbourhood makes the exit unvalidatable.
+  With both halves, `galen` takes 15.8 s against 11.2 s off, and `ore_ont_1734` 47.1 s against
+  27.8 s (#751's check alone: 13.6 s and 39.2 s). Neither file gains an invalid exit. See
   `docs/known-limitations/wedge-trusted-sat-not-validated.md`.
 - **`owl_dl_verify::conversion_gaps`** (#744): the reasons, read off a converted ontology,
   why a model of it may not be a model of its source: `AxiomsDroppedAtConversion`,

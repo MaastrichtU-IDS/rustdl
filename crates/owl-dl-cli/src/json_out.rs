@@ -229,8 +229,8 @@ pub(crate) struct ClassifyJson {
     /// #661 `RUSTDL_WEDGE_BLOCK_VALIDATE=1` only (absent otherwise): the verdicts of the
     /// diagnostic block check at every top-level hypertableau `Sat` of this run (classify's
     /// wedge and the consistency wedge). `invalid` exits held a block whose unravelling
-    /// violates a clause, or a node no block covers that a clause fails at (a node the wedge
-    /// never expanded, `late1`), so the graph the `Sat` came from is not a model;
+    /// violates a clause, or a node of the unravelling that a clause fails at (a node the
+    /// wedge never expanded, `late1`), so the graph the `Sat` came from is not a model;
     /// `unvalidatable` exits held a block or a clause the local check cannot decide (`truncated` of them ran out of the
     /// check's step budget). A diagnostic, not part of `incomplete` (nothing was cut) and
     /// not of `completeness_guaranteed`: it decides nothing (its cost can move a deadline cut on a
@@ -529,8 +529,8 @@ pub(crate) struct ConsistentJson {
     /// #661 `RUSTDL_WEDGE_BLOCK_VALIDATE=1` only (absent otherwise): the verdicts of the
     /// diagnostic block check at every top-level hypertableau `Sat` of this run (classify's
     /// wedge and the consistency wedge). `invalid` exits held a block whose unravelling
-    /// violates a clause, or a node no block covers that a clause fails at (a node the wedge
-    /// never expanded, `late1`), so the graph the `Sat` came from is not a model;
+    /// violates a clause, or a node of the unravelling that a clause fails at (a node the
+    /// wedge never expanded, `late1`), so the graph the `Sat` came from is not a model;
     /// `unvalidatable` exits held a block or a clause the local check cannot decide (`truncated` of them ran out of the
     /// check's step budget). A diagnostic, not part of `incomplete` (nothing was cut) and
     /// not of `completeness_guaranteed`: it decides nothing (its cost can move a deadline cut on a

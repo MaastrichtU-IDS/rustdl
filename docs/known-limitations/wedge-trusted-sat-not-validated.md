@@ -90,7 +90,7 @@ graph's pair blocks and adds `wedge_block_validation` to `classify --json` and `
 `back_readable_exits`, and on `classify` `flagged_sat_classes`, the classes it answered satisfiable from a label-cache wedge `Sat` whose exit was flagged. It decides nothing: on the fixtures no answer and no other field changes (pinned
 in `wedge_block_validation_cli.rs`), and off the field is absent and the output is main's. Its cost
 does move deadline cuts. With both halves (below), single-threaded user CPU, median of 3: `galen`
-+40–50% (11.3–11.5 → 15.8–16.3 s), `ore_ont_1734` +57–60% (28.4 → 45.4 s). `ore_ont_12698` took 3.4x with
++41% (11.2 → 15.8 s), `ore_ont_1734` +70% (27.8 → 47.1 s). `ore_ont_12698` took 3.4x with
 the block rules alone (19 to 66 s, and two runs with it on differed, as budget-truncated runs do);
 it is not re-measured with the completeness half. The #661 census (`s2/census`) predates that
 half. The check is in
@@ -107,7 +107,7 @@ half. The check is in
   classes, or under single blocking; and per block: different parent-edge role sets, a merged-away or
   pruned blocker or parent, an edge outside the tree, a `≤` the copy may push onto the parent (`im1`),
   or the check's step budget running out (`truncated`).
-- **validated**: every block passed, and every clause holds at every node no block covers. The
+- **validated**: every block passed, and every clause holds at every node of the unravelling. The
   claim holds only as far as the local check does.
 
 **The completeness half (after #751, `late1`).** The wedge does not expand a node that was blocked
@@ -118,17 +118,20 @@ so #751's check read all 86 exits as validated, and `P`, `PM`, `Q`, `X` (unsat f
 unflagged (#754 is the engine defect). The check now also re-matches every clause at every node of
 the unravelling: the roots, every unblocked child of such a node, and for a blocked child the end
 of its blocker chain, wherever it sits (a blocker can sit under another blocked node: `vA2_min`,
-`vA_min`, `vB_inv`). Blocked children are read with their blockers' labels. A binding whose head
-atoms all fail makes the exit **invalid**, unless a head atom reads a copy's own neighbourhood (an
-`∃`/`≥`/`≤` on a copy-bound variable, or a role or `≈` atom touching one), which is left to
-`neighbour_head`. Known gap, false-invalid direction only: the children of a node merged into
-another are not read as copies through the survivor. An invalid exit is not a wrong answer:
+`vA_min`, `vB_inv`). A node's children include those of the nodes merged into it, since a merge
+leaves them on the absorbed node (`mrg_lateh_d1`). Blocked children are read with their blockers'
+labels. A binding whose head atoms all fail makes the exit **invalid**, unless a head atom reads a
+copy's own neighbourhood (an `∃`/`≥`/`≤` on a copy-bound variable, or a role or `≈` atom touching
+one): that makes the exit **unvalidatable**. A blocker chain past the hop limit makes the exit
+unvalidatable and skips this half. An invalid exit is not a wrong answer:
 `late1_ctl` (no unsat class for `HermiT`, and none in rustdl) has invalid exits too, pinned by
 `late1_ctl_is_invalid_but_right`.
 This runs at every exit, blocks or not. A clause with no match plan makes every exit
 **unvalidatable**, and the matching counts against the step budget. Cost, single-threaded user CPU,
-median of 3: `galen` 11.5 s off, 13.6 s with #751's check, 16.3 s with both; `ore_ont_1734` 28.4,
-39.2 and 45.4 s. Neither file gains an invalid exit. The engine defect itself is filed separately.
+median of 3: `galen` 11.2 s off, 13.6 s with #751's check, 15.8 s with both; `ore_ont_1734` 27.8,
+39.2 and 47.1 s. Neither file gains an invalid exit. On `galen` (budget-truncated) one of three
+runs with the check on returned one more entailed row (`Femur ⊑ BodySpace`, in the classified
+reference), as a moved deadline cut can. The engine defect itself is filed separately.
 
 On the fixtures above, every wrong answer has an exit counted invalid or unvalidatable. The check
 takes `&self` and writes nothing: no union-find path halving, no matcher counters, no statistics

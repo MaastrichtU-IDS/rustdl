@@ -14,7 +14,8 @@ name: Publish crates
 # feature branch, or a tag not starting with `v`, cannot publish — the publish
 # job is refused at the environment, before any credential is minted.
 #
-# CONSEQUENCE: `preflight` is the ONLY guard. Nothing reads its summary before
+# CONSEQUENCE: apart from `ci-gate` (which only checks that CI passed on the
+# commit, #756), `preflight` is the ONLY guard. Nothing reads its summary before
 # the publish job starts, so every check there must FAIL the job rather than
 # merely report. Keep it that way. To add an approval pause later, attach
 # required reviewers to the `crates-io` environment — no workflow change needed.
@@ -77,7 +78,15 @@ env:
   VER_CMD: "cargo metadata --no-deps --format-version 1"
 
 jobs:
+  ci-gate:
+    # Refuse to release a commit whose required CI checks did not pass (ci-gate.yml).
+    uses: ./.github/workflows/ci-gate.yml
+    permissions:
+      checks: read
+      contents: read
+
   preflight:
+    needs: ci-gate
     name: Pre-flight (no credentials)
     runs-on: ubuntu-latest
     outputs:

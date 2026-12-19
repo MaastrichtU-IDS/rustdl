@@ -470,7 +470,26 @@ fn diagnose_does_not_report_coherence_after_a_cut_unsat_probe() {
         "{}",
         control.stdout
     );
-    assert!(control.stderr.is_empty(), "{}", control.stderr);
+    // No give-up. The input is not pure EL, so since #752 the one stderr line is the
+    // unsat list's completeness warning (`diagnose_completeness_cli.rs`), not a give-up.
+    assert!(
+        !control.stderr.contains("hit the node cap"),
+        "{}",
+        control.stderr
+    );
+    assert_eq!(
+        control.stderr.trim().lines().count(),
+        1,
+        "only #752's warning: {}",
+        control.stderr
+    );
+    assert!(
+        control
+            .stderr
+            .contains("NOT GUARANTEED COMPLETE: diagnose's list"),
+        "{}",
+        control.stderr
+    );
 }
 
 /// The guard fix end to end. The decision itself is also unit-tested in

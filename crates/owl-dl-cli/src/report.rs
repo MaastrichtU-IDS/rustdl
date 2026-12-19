@@ -71,6 +71,71 @@ pub(crate) struct Report {
     pub(crate) data_case_split_risk: bool,
     /// #613: the diagnosis's `complex_disjoint_unverified`. Rendered as a banner.
     pub(crate) complex_disjoint_unverified: usize,
+    /// #752: the diagnosis's `unsat_list_may_be_incomplete()`: the ontology is consistent
+    /// and its unsatisfiable-class list is not guaranteed complete. Rendered as a banner, and
+    /// the "No problems found" heading and the footer carry the caveat.
+    pub(crate) unsat_list_may_be_incomplete: bool,
+    /// #752: why the unsat list is not guaranteed complete ([`unsat_list_reasons`]: the
+    /// diagnosis's `trusted_sat_refutations`, `unencoded_chain_block_sats`, trusted consistency,
+    /// give-ups and unverified complex disjointness, with their counts), named in the banner.
+    /// Empty when it is.
+    pub(crate) unsat_list_reasons: Vec<String>,
+}
+
+/// #752: the known reasons a diagnosis's unsatisfiable-class list is not guaranteed complete,
+/// as plain text, shared by `diagnose`'s stderr warning and `report`'s banner. Falls back to
+/// the generic reason (the input is outside the fragment where the answer is proven
+/// complete) only when no specific signal is set. Empty when the list is guaranteed.
+pub(crate) fn unsat_list_reasons(d: &owl_dl_reasoner::Diagnosis) -> Vec<String> {
+    if !d.unsat_list_may_be_incomplete() {
+        return Vec::new();
+    }
+    let mut why = Vec::new();
+    if d.trusted_sat_refutations > 0 {
+        why.push(format!(
+            "{} verdict(s) rest on the hypertableau's Sat, which is not validated as a model \
+             (trusted_sat_refutations, #661)",
+            d.trusted_sat_refutations
+        ));
+    }
+    if d.unencoded_chain_block_sats > 0 {
+        why.push(format!(
+            "{} main-tableau model(s) rested on a pair block where the role-chain encoding \
+             fell back (unencoded_chain_block_sats, #712)",
+            d.unencoded_chain_block_sats
+        ));
+    }
+    if d.relies_on_trusted_consistency {
+        why.push(
+            "consistency rests on the consistency wedge's model alone, which is not proven \
+             (relies_on_trusted_consistency, #429)"
+                .to_string(),
+        );
+    }
+    if d.consistency_gave_up {
+        why.push("the consistency check gave up (#396)".to_string());
+    }
+    if d.unsat_probes_cut > 0 {
+        why.push(format!(
+            "{} unsatisfiability check(s) were cut (#396)",
+            d.unsat_probes_cut
+        ));
+    }
+    if d.complex_disjoint_unverified > 0 {
+        why.push(format!(
+            "{} verdict(s) rest on a run without the complex disjointness encodings \
+             (complex_disjoint_unverified, #613)",
+            d.complex_disjoint_unverified
+        ));
+    }
+    if why.is_empty() {
+        why.push(
+            "the input is outside the fragment where rustdl's answer is proven complete \
+             (pure EL, nothing cut, dropped or trusted)"
+                .to_string(),
+        );
+    }
+    why
 }
 
 /// #625: the justification heading claims minimality only when it is guaranteed.
@@ -260,6 +325,15 @@ pub(crate) fn render_html(
             report.complex_disjoint_unverified
         ));
     }
+    if report.unsat_list_may_be_incomplete {
+        h.push_str(&format!(
+            "<p style=\"border:1px solid #b45309;padding:.6em\"><strong>Not guaranteed \
+             complete:</strong> the list of unsatisfiable classes is not guaranteed complete \
+             (#752): {}. An unsatisfiable class may be missing below; every class shown is \
+             unsatisfiable.</p>",
+            html_escape(&report.unsat_list_reasons.join("; "))
+        ));
+    }
     if report.data_case_split_risk {
         h.push_str(
             "<p style=\"border:1px solid #b45309;padding:.6em\"><strong>Data ranges:</strong> \
@@ -281,6 +355,14 @@ pub(crate) fn render_html(
         h.push_str("</div><div class=\"block fix\"><div class=\"h\">How to fix (minimal repairs — remove one set)</div>");
         h.push_str(&repairs_html(&sec.repairs, pm, labels));
         h.push_str("</div>");
+    } else if report.n_unsat == 0 && report.unsat_list_may_be_incomplete {
+        // #752: no "No problems found" over a list that may be missing classes.
+        h.push_str(&format!(
+            "<h2>No unsatisfiable class found</h2><p>None of the {} classes was found \
+             unsatisfiable and the ontology is consistent, but this is not guaranteed complete \
+             (see above): a class may still be unsatisfiable.</p>",
+            report.class_count
+        ));
     } else if report.n_unsat == 0 {
         h.push_str(&format!(
             "<h2>No problems found</h2><p>All {} classes are satisfiable and the ontology is consistent.</p>",
@@ -355,8 +437,13 @@ pub(crate) fn render_html(
     } else {
         ""
     };
+    let unsat_list = if report.unsat_list_may_be_incomplete {
+        " The list of unsatisfiable classes is not guaranteed complete (see above)."
+    } else {
+        ""
+    };
     h.push_str(&format!(
-        "<p class=\"foot\">Sound by construction: every justification and repair is verified against the reasoner{over}. {completeness}. Self-contained HTML, no external resources. This report is read-only — it never modifies the ontology.</p>"
+        "<p class=\"foot\">Sound by construction: every justification and repair is verified against the reasoner{over}. {completeness}.{unsat_list} Self-contained HTML, no external resources. This report is read-only — it never modifies the ontology.</p>"
     ));
     h.push_str("</body></html>");
     h
@@ -421,6 +508,8 @@ pub(crate) fn build_report(
             universal_role_ordinary,
             data_case_split_risk,
             complex_disjoint_unverified: diag.complex_disjoint_unverified,
+            unsat_list_may_be_incomplete: false,
+            unsat_list_reasons: Vec::new(),
         });
     }
 
@@ -488,6 +577,8 @@ pub(crate) fn build_report(
         universal_role_ordinary,
         data_case_split_risk,
         complex_disjoint_unverified: diag.complex_disjoint_unverified,
+        unsat_list_may_be_incomplete: diag.unsat_list_may_be_incomplete(),
+        unsat_list_reasons: unsat_list_reasons(&diag),
     })
 }
 
@@ -543,6 +634,8 @@ mod render_tests {
             universal_role_ordinary: false,
             data_case_split_risk: false,
             complex_disjoint_unverified: 0,
+            unsat_list_may_be_incomplete: false,
+            unsat_list_reasons: Vec::new(),
         }
     }
 
@@ -656,6 +749,98 @@ mod render_tests {
         let html = render_html(&report, &prefixes(), None);
         assert!(html.contains("Incomplete:"), "banner on a give-up");
         assert!(html.contains("RUSTDL_MAX_NODES"));
+    }
+
+    /// #752: a consistent ontology whose unsat list is not guaranteed complete gets a
+    /// banner, no "No problems found", and a footer caveat; a guaranteed one gets none.
+    #[test]
+    fn an_unsat_list_not_guaranteed_complete_carries_the_caveat() {
+        let quiet = render_html(&coherent_report(), &prefixes(), None);
+        assert!(quiet.contains("No problems found"));
+        assert!(!quiet.contains("Not guaranteed"));
+        assert!(!quiet.contains("not guaranteed complete"));
+        let report = Report {
+            unsat_list_may_be_incomplete: true,
+            unsat_list_reasons: vec!["4 verdict(s) rest on <the> wedge".to_string()],
+            ..coherent_report()
+        };
+        let html = render_html(&report, &prefixes(), None);
+        assert!(!html.contains("No problems found"), "{html}");
+        assert!(
+            html.contains("<strong>Not guaranteed complete:</strong>"),
+            "{html}"
+        );
+        assert!(
+            html.contains("(#752): 4 verdict(s) rest on &lt;the&gt; wedge."),
+            "the reasons, escaped: {html}"
+        );
+        assert!(
+            html.contains(
+                "Sound by construction: every justification and repair is verified against \
+                 the reasoner. minimal repairs complete. The list of unsatisfiable classes is \
+                 not guaranteed complete"
+            ),
+            "{html}"
+        );
+    }
+
+    /// #752: the reasons name each signal that is set, and fall back to the generic one only
+    /// when none is (a trusted consistency alone does not read "0 verdict(s)").
+    #[test]
+    fn the_unsat_list_reasons_name_each_signal() {
+        let d = owl_dl_reasoner::Diagnosis {
+            consistent: true,
+            roots: Vec::new(),
+            derived: Vec::new(),
+            all_unsat: Vec::new(),
+            root_derives: std::collections::BTreeMap::new(),
+            incomplete: false,
+            consistency_gave_up: false,
+            unsat_probes_cut: 0,
+            relies_on_trusted_consistency: false,
+            no_verdict: false,
+            complex_disjoint_unverified: 0,
+            completeness_guaranteed: true,
+            trusted_sat_refutations: 0,
+            unencoded_chain_block_sats: 0,
+        };
+        assert!(unsat_list_reasons(&d).is_empty());
+        let generic = owl_dl_reasoner::Diagnosis {
+            completeness_guaranteed: false,
+            ..d.clone()
+        };
+        let r = unsat_list_reasons(&generic);
+        assert_eq!(r.len(), 1);
+        assert!(r[0].contains("outside the fragment"), "{r:?}");
+        let all = owl_dl_reasoner::Diagnosis {
+            completeness_guaranteed: false,
+            relies_on_trusted_consistency: true,
+            consistency_gave_up: true,
+            unsat_probes_cut: 2,
+            complex_disjoint_unverified: 3,
+            unencoded_chain_block_sats: 4,
+            ..d.clone()
+        };
+        let r = unsat_list_reasons(&all).join("; ");
+        for want in [
+            "relies_on_trusted_consistency",
+            "consistency check gave up",
+            "2 unsatisfiability check(s)",
+            "3 verdict(s) rest on a run without the complex",
+            "4 main-tableau model(s)",
+        ] {
+            assert!(r.contains(want), "{want}: {r}");
+        }
+        assert!(
+            !r.contains("outside the fragment") && !r.contains("hypertableau"),
+            "{r}"
+        );
+        let inconsistent = owl_dl_reasoner::Diagnosis {
+            consistent: false,
+            completeness_guaranteed: false,
+            ..d
+        };
+        assert!(unsat_list_reasons(&inconsistent).is_empty());
     }
 
     #[test]

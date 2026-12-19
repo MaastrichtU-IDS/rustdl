@@ -1306,6 +1306,21 @@ pub struct ClassificationStats {
 }
 
 impl ClassificationStats {
+    /// The classes and pairs decided on a wedge `Sat` without the main tableau
+    /// (`trust_sat`): `hyper_refuted_pairs + label_cache_pruned +
+    /// snapshot_replay_not_subsumed + wedge_sat_probe_hits`, the `trusted_sat_refutations`
+    /// field of `classify --json`. An exposure count, not a miss count: the wedge's `Sat`
+    /// is not validated as a model (#661), so a class counted here may be unsatisfiable
+    /// and a pair counted here may be subsumed; only `completeness_guaranteed()` covers
+    /// them.
+    #[must_use]
+    pub fn trusted_sat_refutations(&self) -> usize {
+        self.hyper_refuted_pairs
+            + self.label_cache_pruned
+            + self.snapshot_replay_not_subsumed
+            + self.wedge_sat_probe_hits
+    }
+
     /// #558: store the trusted consistency wedge's gaps, masked to 0 when
     /// consistency does not rest on that wedge (set `relies_on_trusted_consistency`
     /// first).

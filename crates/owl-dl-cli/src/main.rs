@@ -1152,6 +1152,26 @@ fn warn_if_complex_disjoint_unverified(unverified: usize, surface: &str) {
     }
 }
 
+/// #752: `diagnose`'s unsatisfiable-class list is not guaranteed complete (`report` shows the
+/// same caveat in its HTML):
+/// the classification under it trusts the wedge's `Sat`, which is not validated as a model
+/// (#661, #674), or the input is outside the fragment where rustdl's answer is proven
+/// complete. Every class listed is unsatisfiable; one not listed may be too. Before #752
+/// `diagnose` said nothing, and `report` said "No problems found".
+fn warn_if_unsat_list_incomplete(d: &owl_dl_reasoner::Diagnosis, surface: &str) {
+    let why = report::unsat_list_reasons(d);
+    if why.is_empty() {
+        return;
+    }
+    eprintln!(
+        "\n⚠  NOT GUARANTEED COMPLETE: {surface}'s list of unsatisfiable classes may be \
+         missing some (#752): {}. Every class listed is unsatisfiable; a class not listed may \
+         be unsatisfiable too. `rustdl classify --json` reports the same signals \
+         (completeness_guaranteed, trusted_sat_refutations).",
+        why.join("; ")
+    );
+}
+
 /// #722 stage 3b: the string-language check budget cut some products (a datatype clash
 /// may be missing; never a false one).
 fn warn_if_string_check_incomplete(cut: u64, surface: &str) {
@@ -4139,6 +4159,15 @@ fn run() -> Result<()> {
             } else {
                 println!("# consistency: consistent{}", over_converted(&dropped));
             }
+            // #752: classify's completeness signals, which the unsat list inherits.
+            if d.unsat_list_may_be_incomplete() {
+                println!(
+                    "# completeness: NOT guaranteed, unsatisfiable classes may be missing \
+                     (trusted-Sat refutations: {}, unencoded-chain block Sats: {})",
+                    d.trusted_sat_refutations, d.unencoded_chain_block_sats
+                );
+            }
+            warn_if_unsat_list_incomplete(&d, "diagnose");
             note_trusted_wedge_consistency("diagnose", d.relies_on_trusted_consistency);
             warn_if_complex_disjoint_unverified(d.complex_disjoint_unverified, "diagnose");
             if d.all_unsat.is_empty() {
@@ -4146,6 +4175,12 @@ fn run() -> Result<()> {
                     println!(
                         "# coherent: no unsatisfiable class found ({} check(s) gave up)",
                         d.unsat_probes_cut
+                    );
+                } else if d.unsat_list_may_be_incomplete() {
+                    // #752: not a coherence claim; the list is not guaranteed complete.
+                    println!(
+                        "# no unsatisfiable class found (not guaranteed complete){}",
+                        over_converted(&dropped)
                     );
                 } else {
                     println!(

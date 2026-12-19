@@ -601,15 +601,41 @@ def justify_all(path, query, max=10):
     return [list(j) for j in r.justifications]
 
 
+class CompletenessNotGuaranteedWarning(UserWarning):
+    """Emitted by `diagnose` and `debug` (#752) when the ontology is consistent and its
+    list of unsatisfiable classes is not guaranteed complete: the classification under
+    it trusts the hypertableau's `Sat`, which is not validated as a model (#661, #674),
+    or the input is outside the fragment (pure EL, nothing cut, dropped or trusted)
+    where rustdl's answer is proven complete. Every class returned is unsatisfiable;
+    one not returned may be too. `classify(path).completeness_guaranteed` reports the
+    same signal. Not an `IncompleteQueryWarning`: nothing was cut.
+
+    Silence with the standard `warnings` module."""
+
+
 def diagnose(path):
     """(consistent, root_unsat_iris, [(derived_iri, [root_iri, ...]), ...]).
     Emits `IncompleteQueryWarning` when a reasoner check under it gave up: a
     class's unsatisfiability check (unsatisfiable classes may be missing), or
     the consistency check of an all-classes-unsatisfiable ontology
     (`consistent` is not witnessed). Emits `TrustedConsistencyWarning` (#429)
-    when `consistent` rests on the consistency wedge's model alone."""
-    consistent, roots, derived, incomplete, trusted, cd_unverified = _diagnose_native(path)
+    when `consistent` rests on the consistency wedge's model alone, and
+    `CompletenessNotGuaranteedWarning` (#752) when the list of unsatisfiable
+    classes is not guaranteed complete."""
+    (
+        consistent, roots, derived, incomplete, trusted, cd_unverified,
+        may_be_incomplete, trusted_sat_refutations, chain_sats,
+    ) = _diagnose_native(path)
     _warn_if_trusted_wedge_consistency("diagnose", trusted)
+    if may_be_incomplete:
+        _warnings.warn(
+            "diagnose: the list of unsatisfiable classes is not guaranteed complete "
+            f"(trusted-Sat refutations: {trusted_sat_refutations}, unencoded-chain block "
+            f"Sats: {chain_sats}; #752): an unsatisfiable class may be missing. Every "
+            "class returned is unsatisfiable (see CompletenessNotGuaranteedWarning).",
+            CompletenessNotGuaranteedWarning,
+            stacklevel=2,
+        )
     _warn_if_complex_disjoint_unverified("diagnose", cd_unverified)
     if incomplete:
         _warnings.warn(
@@ -1623,8 +1649,10 @@ def debug(path):
     derived=[Derived...], inconsistency=None). Inconsistent → consistent=False, empties,
     inconsistency=Inconsistency(...). Read-only; sound by construction. Emits
     `IncompleteQueryWarning` when a reasoner check under it gave up (#396), through
-    `diagnose`, `justify` and `repair`, and `DroppedAxiomsWarning` /
-    `UniversalRoleWarning` / `DataCaseSplitWarning` once, after them (#597, #589)."""
+    `diagnose`, `justify` and `repair`, `CompletenessNotGuaranteedWarning` (#752) through
+    `diagnose` when the unsatisfiable-class list is not guaranteed complete, and
+    `DroppedAxiomsWarning` / `UniversalRoleWarning` / `DataCaseSplitWarning` once, after
+    them (#597, #589)."""
     _take_conversion_notes()
     seen = []
 
@@ -1878,6 +1906,7 @@ __all__ = [
     "StructuralGapWarning",
     "TrustedConsistencyWarning",
     "ConsistencyUndeterminedWarning",
+    "CompletenessNotGuaranteedWarning",
     "classify",
     "classify_bytes",
     "is_consistent",

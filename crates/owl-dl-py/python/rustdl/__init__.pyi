@@ -262,6 +262,14 @@ class TrustedConsistencyWarning(UserWarning):
     (#739) when their consistency decision rests on it. Not an
     `IncompleteQueryWarning`: nothing was cut."""
 
+class CompletenessNotGuaranteedWarning(UserWarning):
+    """Emitted by `diagnose` and `debug` (#752) when the ontology is consistent and its
+    list of unsatisfiable classes is not guaranteed complete (the classification under
+    it trusts the hypertableau's unvalidated `Sat`, #661, or the input is outside the
+    fragment where the answer is proven complete). Every class returned is
+    unsatisfiable; one not returned may be too. Not an `IncompleteQueryWarning`:
+    nothing was cut."""
+
 class DroppedAxiomsWarning(UserWarning):
     """Conversion dropped axioms it could not represent, so the engine reasoned over
     a strictly weaker KB: what the answer entails holds, but an entailment may be
@@ -720,7 +728,8 @@ def diagnose(path: str) -> tuple[bool, list[str], list[tuple[str, list[str]]]]:
     """(consistent, root_unsat_iris, [(derived_iri, [root_iri, ...]), ...]).
     Emits `IncompleteQueryWarning` when a reasoner check under it gave up
     (a class's unsatisfiability check, or the consistency check of an
-    all-classes-unsatisfiable ontology)."""
+    all-classes-unsatisfiable ontology), and `CompletenessNotGuaranteedWarning`
+    (#752) when the list of unsatisfiable classes is not guaranteed complete."""
     ...
 
 def repair(path: str, query: list[str], max: int = 10) -> list[list[str]]:
@@ -781,5 +790,6 @@ def prepare_bytes(data: bytes, *, format: str) -> PreparedOntology:
 
 def debug(path: str) -> Diagnosis:
     """One-call ontology diagnosis: consistency + root/derived unsat +
-    per-root justifications + repairs."""
+    per-root justifications + repairs. Emits `diagnose`'s warnings, including
+    `CompletenessNotGuaranteedWarning` (#752)."""
     ...

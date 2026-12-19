@@ -865,3 +865,54 @@ fn the_per_query_retry_answers_the_guard_miss() {
     assert_eq!(v["unencoded_chain_block_sats"], 0, "{v}");
     assert!(!err.contains(NOTE), "{err}");
 }
+
+/// #674 stage 0: the fallbacks the per-query retry does not rescue. `sc_lp3`: the minimised
+/// automata still hit the state cap. `oc_lp3`: the encoding would pass
+/// `RUSTDL_NONSIMPLE_MAX_AXIOMS` (`output_cap`), which is not retried. `HermiT` (the `.her`
+/// files): `P`, `Q`, `X` unsat. Known miss, #674; flip when fixed (and un-ignore
+/// `the_retry_fallbacks_match_hermit`): today `sat-expr` reads `P` and `Q` sat, counted in
+/// `unencoded_chain_block_sats` and noted, with `completeness_guaranteed: false`; `X` is
+/// unsat. `classify` misses `P` and `Q` too, signalled only by `completeness_guaranteed:
+/// false` and `trusted_sat_refutations` (the wedge's trusted `Sat` answers first, so its
+/// count reads 0; #752 for `diagnose`).
+#[test]
+fn the_retry_fallbacks_are_counted_known_misses() {
+    for f in ["sc_lp3", "oc_lp3"] {
+        for c in ["P", "Q"] {
+            let (v, err) = sat_expr_json(f, &format!("http://ex/#{c}"), &[], 120);
+            assert_eq!(v["satisfiable"], true, "{f} {c}: known miss (#674): {v}");
+            assert!(
+                v["unencoded_chain_block_sats"].as_u64().unwrap() >= 1,
+                "{f} {c}: {v}"
+            );
+            assert_eq!(v["completeness_guaranteed"], false, "{f} {c}: {v}");
+            assert!(err.contains(NOTE), "{f} {c}: {err}");
+        }
+        let (v, _) = sat_expr_json(f, "http://ex/#X", &[], 120);
+        assert_eq!(v["satisfiable"], false, "{f} X: {v}");
+        let v = cli_json(&["classify", "--json", &fixture(f)], &[], 120);
+        assert_eq!(
+            v["unsatisfiable"],
+            serde_json::json!(["http://ex/#X"]),
+            "{f}: {v}"
+        );
+        assert_eq!(v["completeness_guaranteed"], false, "{f}: {v}");
+        assert!(
+            v["trusted_sat_refutations"].as_u64().unwrap() > 0,
+            "{f}: {v}"
+        );
+    }
+}
+
+/// #674's sentinel: `HermiT`'s answer on the retry fallbacks (`P`, `Q`, `X` unsat). Fails
+/// today (`the_retry_fallbacks_are_counted_known_misses`); a pass is a finding.
+#[test]
+#[ignore = "known miss, #674: sc_lp3 and oc_lp3 read P and Q sat"]
+fn the_retry_fallbacks_match_hermit() {
+    for f in ["sc_lp3", "oc_lp3"] {
+        for c in ["P", "Q", "X"] {
+            let (v, _) = sat_expr_json(f, &format!("http://ex/#{c}"), &[], 120);
+            assert_eq!(v["satisfiable"], false, "{f} {c}: {v}");
+        }
+    }
+}

@@ -66,6 +66,39 @@ pub struct Diagnosis {
     /// missing. Separate from `incomplete`. See
     /// `ClassificationStats::complex_disjoint_unverified`.
     pub complex_disjoint_unverified: usize,
+    /// #752: the unsatisfiable-class list is provably complete. `true` only when the
+    /// classification underneath is (`Classification::completeness_guaranteed`: the
+    /// pure-EL fragment, nothing cut, dropped or trusted) and nothing under the diagnosis
+    /// weakened it: no consistency give-up, no trusted consistency, no complex-disjointness
+    /// verdict left unverified and no `Sat` counted in `unencoded_chain_block_sats`. `false`
+    /// means an unsatisfiable class may be missing from `roots`/`derived` (never a false
+    /// one): the classification trusts the wedge's `Sat`, which is not validated as a model
+    /// (#661, #674). **Except on an inconsistent ontology**, where it is `true` (`consistent:
+    /// false` is a proof, and there is no list to be incomplete) while `classify --json` reads
+    /// `completeness_guaranteed: false`. Separate from `incomplete`, which means only "a check
+    /// gave up".
+    pub completeness_guaranteed: bool,
+    /// #752: the classification's `trusted_sat_refutations` (classes and pairs decided on a
+    /// wedge `Sat` without the main tableau; `ClassificationStats::trusted_sat_refutations`).
+    /// An exposure count, not a miss count: `completeness_guaranteed` is the signal. 0 on an
+    /// inconsistent ontology.
+    pub trusted_sat_refutations: usize,
+    /// #752 / #712: main-tableau `Sat`s during this diagnosis that rested on a pair block
+    /// in a context whose role chains the #671 encoding does not cover (the increase of the
+    /// process-wide `unencoded_chain_block_sats()` over the call, so a query running
+    /// concurrently on another thread can add to it). Non-zero voids
+    /// `completeness_guaranteed`.
+    pub unencoded_chain_block_sats: u64,
+}
+
+impl Diagnosis {
+    /// #752: the ontology is consistent and the unsatisfiable-class list is not
+    /// guaranteed complete (`!completeness_guaranteed`), so an unsatisfiable class may be
+    /// missing from it. What `rustdl diagnose` and `report` warn on.
+    #[must_use]
+    pub fn unsat_list_may_be_incomplete(&self) -> bool {
+        self.consistent && !self.completeness_guaranteed
+    }
 }
 
 /// An empty `Diagnosis` for an ontology found inconsistent (caller justifies the
@@ -83,6 +116,9 @@ fn inconsistent_diagnosis() -> Diagnosis {
         relies_on_trusted_consistency: false,
         no_verdict: false,
         complex_disjoint_unverified: 0,
+        completeness_guaranteed: true,
+        trusted_sat_refutations: 0,
+        unencoded_chain_block_sats: 0,
     }
 }
 
@@ -109,6 +145,8 @@ fn inconsistent_diagnosis() -> Diagnosis {
 pub fn diagnose<A: ForIRI>(onto: &SetOntology<A>) -> Result<Diagnosis, ReasonError> {
     // #699: diagnosis justifies and rebuilds the input's axioms; sized, or refused.
     crate::on_input_stack(owl_dl_core::nesting::nesting_depth(onto), || {
+        // #752: the #712 count over this diagnosis (process-wide, read before and after).
+        let chain_sats_before = crate::unencoded_chain_block_sats();
         // Single conversion, shared by the pre-check and the classifier.
         let internal = owl_dl_core::convert::convert_ontology(onto)?;
 
@@ -180,6 +218,15 @@ pub fn diagnose<A: ForIRI>(onto: &SetOntology<A>) -> Result<Diagnosis, ReasonErr
         // No deadline here, so a cut pair is an unsat probe that tripped the node cap
         // and was reported satisfiable (#218): an unsatisfiable class may be missing.
         let unsat_probes_cut = classification.stats().timed_out_pairs;
+        // #752: classify's completeness signals, which the unsat list inherits.
+        let unencoded_chain_block_sats =
+            crate::unencoded_chain_block_sats().saturating_sub(chain_sats_before);
+        let completeness_guaranteed = classification.completeness_guaranteed()
+            && !consistency_gave_up
+            && !trusted
+            && cd_unverified == 0
+            && unencoded_chain_block_sats == 0;
+        let trusted_sat_refutations = classification.stats().trusted_sat_refutations();
         let gave_up = Diagnosis {
             incomplete: consistency_gave_up || unsat_probes_cut > 0,
             consistency_gave_up,
@@ -187,6 +234,9 @@ pub fn diagnose<A: ForIRI>(onto: &SetOntology<A>) -> Result<Diagnosis, ReasonErr
             relies_on_trusted_consistency: trusted,
             no_verdict,
             complex_disjoint_unverified: cd_unverified,
+            completeness_guaranteed,
+            trusted_sat_refutations,
+            unencoded_chain_block_sats,
             ..inconsistent_diagnosis()
         };
 
@@ -210,6 +260,9 @@ pub fn diagnose<A: ForIRI>(onto: &SetOntology<A>) -> Result<Diagnosis, ReasonErr
             relies_on_trusted_consistency: trusted,
             no_verdict,
             complex_disjoint_unverified: cd_unverified,
+            completeness_guaranteed,
+            trusted_sat_refutations,
+            unencoded_chain_block_sats,
             ..partition(&unsat, &edges)
         })
     })
@@ -392,6 +445,9 @@ fn partition(unsat: &BTreeSet<String>, edges: &BTreeMap<String, BTreeSet<String>
         relies_on_trusted_consistency: false,
         no_verdict: false,
         complex_disjoint_unverified: 0,
+        completeness_guaranteed: true,
+        trusted_sat_refutations: 0,
+        unencoded_chain_block_sats: 0,
     }
 }
 

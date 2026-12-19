@@ -12,7 +12,15 @@ permissions:
   contents: read
 
 jobs:
+  ci-gate:
+    # Refuse to release a commit whose required CI checks did not pass (ci-gate.yml).
+    uses: ./.github/workflows/ci-gate.yml
+    permissions:
+      checks: read
+      contents: read
+
   build-cli:
+    needs: ci-gate
     name: Build rustdl ${{ matrix.target }}
     runs-on: ${{ matrix.os }}
     strategy:
@@ -226,6 +234,9 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add protege/update.properties
           git commit -m "chore(protege): update.properties -> ${GITHUB_REF_NAME#v} [skip ci]"
-          # rebase-and-retry once in case main advanced while the release ran
+          # rebase-and-retry once in case main advanced while the release ran.
+          # Since main got branch protection with required checks (2026-12-19), this
+          # bot push is refused (github-actions[bot] is not an admin); it is non-fatal,
+          # and RELEASE-PROCESS step 2 bumps update.properties by hand anyway.
           git push origin HEAD:main || { git pull --rebase origin main && git push origin HEAD:main; } || \
             echo "::warning::could not push update.properties (non-fatal); update it manually"

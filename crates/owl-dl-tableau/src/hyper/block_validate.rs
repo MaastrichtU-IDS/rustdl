@@ -24,13 +24,18 @@
 //!   with the copies read in, the exit is **unvalidatable** (the entry's origin is not
 //!   recorded, so it cannot be called a violation).
 //!
-//! - **Completeness** (`late1`, after #751). Every clause holds at every live node that is
-//!   neither blocked nor under a blocked node, its blocked children read with their blockers'
-//!   labels. The wedge does not expand a node that was blocked when its `∃` fired and is no
-//!   longer blocked at the end, so a graph can hold no block at all and still not be a model.
-//!   A binding whose head atoms all fail is **invalid**. This runs at every exit, blocks or
-//!   not; a clause with no match plan makes every exit **unvalidatable**, and its matching
-//!   counts against the step budget.
+//! - **Completeness** (`late1`, after #751). Every clause holds at every node of the
+//!   unravelling: the roots, every unblocked child of such a node, and for a blocked child
+//!   the end of its blocker chain, wherever that sits (`vA2_min`: a blocker under another
+//!   blocked node). Blocked children are read with their blockers' labels. The wedge does not
+//!   expand a node that was blocked when its `∃` fired and is no longer blocked at the end
+//!   (#754), so a graph can hold no block at all and still not be a model. A binding whose
+//!   head atoms all fail is **invalid**, unless a head atom reads a copy's own neighbourhood
+//!   (an `∃`/`≥`/`≤` on a copy-bound variable, a role or `≈` atom touching one), which is
+//!   `neighbour_head`'s. This runs at every exit, blocks or not; a clause with no match plan
+//!   makes every exit **unvalidatable**, and its matching counts against the step budget.
+//!   Known gap, false-invalid direction only: the children of a node merged into another are
+//!   not read as copies through the survivor (#753 review, F3).
 //!
 //! Head atoms are evaluated per atom against the model, not the wedge's bookkeeping: a `≤`
 //! by its count, an `∃`/`≥` over successors and predecessors, `≈` by the union-find.
@@ -724,9 +729,9 @@ impl HyperEngine<'_> {
         }
     }
 
-    /// #661 (`late1`): every clause holds at every live node that is neither blocked nor
-    /// under a blocked node, its blocked children read with their blockers' labels (the
-    /// unravelling's copies; a binding through one is left to rules A and B). The wedge skips generating at a node that is blocked when it
+    /// #661 (`late1`): every clause holds at every node of the unravelling (see the module
+    /// doc), its blocked children read with their blockers' labels (the unravelling's
+    /// copies). The wedge skips generating at a node that is blocked when it
     /// is visited and does not come back when the node's labels later grow past its
     /// blocker, so an unblocked node can end without its successors, in a graph that may
     /// hold no block at all. `Ok(false)`: a binding whose head atoms all fail (not a
@@ -741,57 +746,41 @@ impl HyperEngine<'_> {
             return Err(());
         }
         let n_nodes = self.nodes.len();
-        // 0 unknown, 1 kept, 2 discarded (blocked, or under a blocked node).
-        let mut state: Vec<u8> = vec![0; n_nodes];
-        let mut chain: Vec<usize> = Vec::new();
-        let mut cand: Vec<usize> = Vec::new();
-        for i in 0..n_nodes {
+        let live = |i: usize| {
             let n = HNode(u32::try_from(i).expect("node count fits u32"));
-            if self.resolve_ro(n) != n || self.nodes[i].pruned {
-                continue;
-            }
-            // Walk up to a node of known state (parents bounded by the node count).
-            chain.clear();
-            let mut j = i;
-            let verdict = loop {
-                if state[j] != 0 {
-                    break state[j];
-                }
-                if blocked_by[j] != u32::MAX {
-                    break 2;
-                }
-                chain.push(j);
-                match self.nodes[j].parent {
-                    Some(p) => {
-                        let p = self.resolve_ro(p).index();
-                        if chain.len() > n_nodes || p == j {
-                            break 1;
-                        }
-                        j = p;
-                    }
-                    None => break 1,
-                }
-            };
-            for &k in &chain {
-                state[k] = verdict;
-            }
-            if blocked_by[i] != u32::MAX {
-                state[i] = 2;
-            }
-            if state[i] != 1 {
-                continue;
-            }
+            self.resolve_ro(n) == n && !self.nodes[i].pruned
+        };
+        // The unravelling's nodes (#753 review, F1): the roots, every unblocked child of a
+        // kept node, and for a blocked child the end of its blocker chain, wherever that
+        // sits. A blocker can sit under another blocked node (`vA2_min`), so "not under a
+        // blocked node" is not the reachable set.
+        let mut seen = vec![false; n_nodes];
+        let mut stack: Vec<usize> = (0..n_nodes)
+            .filter(|&i| live(i) && self.nodes[i].parent.is_none() && blocked_by[i] == u32::MAX)
+            .collect();
+        for &i in &stack {
+            seen[i] = true;
+        }
+        let mut cand: Vec<usize> = Vec::new();
+        while let Some(i) = stack.pop() {
+            let n = HNode(u32::try_from(i).expect("node count fits u32"));
             let d = &self.nodes[i];
-            let ov: Overlay<'_> = d
-                .kids
-                .iter()
-                .map(|&k| self.resolve_ro(k))
-                .filter(|k| blocked_by[k.index()] != u32::MAX)
-                .map(|k| {
-                    let m = blocked_by[k.index()] as usize;
-                    (k, self.nodes[m].labels.as_slice())
-                })
-                .collect();
+            let mut ov: Overlay<'_> = SmallVec::new();
+            for &k in &d.kids {
+                let k = self.resolve_ro(k);
+                let ki = k.index();
+                let next = if blocked_by[ki] == u32::MAX {
+                    ki
+                } else {
+                    let m = blocked_by[ki] as usize;
+                    ov.push((k, self.nodes[m].labels.as_slice()));
+                    m
+                };
+                if next < n_nodes && !seen[next] && live(next) {
+                    seen[next] = true;
+                    stack.push(next);
+                }
+            }
             cand.clear();
             cand.extend(ix.unanchored.iter().copied());
             for c in &d.labels {
@@ -807,17 +796,32 @@ impl HyperEngine<'_> {
                     return Err(());
                 };
                 let head = &self.clause(ci).head;
-                // A binding through a blocked child reads the unravelling's copy, whose
-                // own neighbours are not the child's: rules A and B own those.
-                let through = |b: &Binding| {
-                    b.iter()
-                        .any(|&(_, u)| ov.iter().any(|(o, _)| *o == self.resolve_ro(u)))
-                };
-                if bs
-                    .iter()
-                    .any(|b| !through(b) && !head.iter().any(|a| self.head_holds_ov(&ov, a, n, b)))
-                {
-                    return Ok(false);
+                for b in &bs {
+                    if head.iter().any(|a| self.head_holds_ov(&ov, a, n, b)) {
+                        continue;
+                    }
+                    // A head atom that reads a copy's own neighbourhood (an `∃`/`≥`/`≤` on a
+                    // copy-bound variable, a role or `≈` atom touching one) cannot be read
+                    // off the blocked child: the copy's neighbours are its blocker's. Such a
+                    // clause is `neighbour_head`'s (#753 review, F2); any other failure,
+                    // class atoms on a copy included (read with the blocker's labels), is a
+                    // violation.
+                    let copy = |v: Var| {
+                        resolve_var(v, n, b).is_some_and(|t| {
+                            let t = self.resolve_ro(t);
+                            ov.iter().any(|(o, _)| *o == t)
+                        })
+                    };
+                    let unreadable = head.iter().any(|a| match *a {
+                        Atom::Exists(_, _, v)
+                        | Atom::AtLeast(_, _, _, v)
+                        | Atom::AtMost(_, _, _, v) => copy(v),
+                        Atom::Role(_, u, v) | Atom::Equal(u, v) => copy(u) || copy(v),
+                        Atom::Class(..) => false,
+                    });
+                    if !unreadable {
+                        return Ok(false);
+                    }
                 }
             }
         }
@@ -1228,5 +1232,55 @@ mod tests {
             assert_eq!(e.decide(64), HyperResult::Sat, "{head:?}");
             assert_eq!(e.validate_blocks_now(), UNVALIDATABLE, "{head:?}");
         }
+    }
+
+    /// `A ⊑ ≥2 R.B` on the root, nothing else: the graph the engine builds is complete.
+    fn at_least_root() -> Vec<DlClause> {
+        vec![DlClause {
+            body: vec![Atom::Class(cls(0), X)],
+            head: vec![Atom::AtLeast(role(0), Some(cls(1)), 2, X)],
+        }]
+    }
+
+    /// #753's completeness half: a `≥` head whose successors are gone, in a graph with no
+    /// block at all (the #754 shape: a node left unexpanded), is invalid.
+    #[test]
+    fn an_unexpanded_at_least_head_is_invalid_without_any_block() {
+        let clauses = at_least_root();
+        let mut e = engine(&clauses);
+        assert_eq!(e.decide(64), HyperResult::Sat);
+        assert_eq!(e.validate_blocks_now(), BlockExitVerdict::Validated);
+        // Unexpand the root: drop its successors, as if its generation had been skipped.
+        let root = HNode(0);
+        let kids = std::mem::take(&mut e.nodes[root.index()].kids);
+        e.nodes[root.index()].edges.clear();
+        for k in kids {
+            e.nodes[k.index()].preds.clear();
+            e.nodes[k.index()].parent = None;
+            e.nodes[k.index()].pruned = true;
+        }
+        assert_eq!(e.validate_blocks_now(), BlockExitVerdict::Invalid);
+    }
+
+    /// The completeness half counts against the step budget: on a one-node graph the block
+    /// scan takes no step, so a zero budget can only run out in the new loop.
+    #[test]
+    fn the_completeness_check_runs_out_of_budget_as_truncated() {
+        let clauses = vec![DlClause {
+            body: vec![Atom::Class(cls(0), X)],
+            head: vec![Atom::Class(cls(1), X)],
+        }];
+        let mut e = engine(&clauses);
+        assert_eq!(e.decide(64), HyperResult::Sat);
+        assert_eq!(e.nodes.len(), 1, "a one-node graph");
+        let ix = ValidateIndex::build(&e);
+        assert_eq!(
+            e.validate_blocks_with(&ix, 0),
+            BlockExitVerdict::Unvalidatable { truncated: true }
+        );
+        assert_eq!(
+            e.validate_blocks_with(&ix, 100),
+            BlockExitVerdict::Validated
+        );
     }
 }

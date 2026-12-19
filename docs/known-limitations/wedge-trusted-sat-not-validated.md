@@ -89,9 +89,11 @@ graph's pair blocks and adds `wedge_block_validation` to `classify --json` and `
 `sat_exits`, `validated`, `invalid`, `unvalidatable`, `truncated`, `not_star_exits`,
 `back_readable_exits`, and on `classify` `flagged_sat_classes`, the classes it answered satisfiable from a label-cache wedge `Sat` whose exit was flagged. It decides nothing: on the fixtures no answer and no other field changes (pinned
 in `wedge_block_validation_cli.rs`), and off the field is absent and the output is main's. Its cost
-does move deadline cuts: +36% CPU on `ore_ont_1734` (29.8 to 40.5 s single-threaded, median of 3,
-all exits validated), 3.4x on `ore_ont_12698` (19 to 66 s single-threaded), where two runs
-with it on also differ from each other, as budget-truncated runs do. The check is in
+does move deadline cuts. With both halves (below), single-threaded user CPU, median of 3: `galen`
++40–50% (11.3–11.5 → 15.8–16.3 s), `ore_ont_1734` +57–60% (28.4 → 45.4 s). `ore_ont_12698` took 3.4x with
+the block rules alone (19 to 66 s, and two runs with it on differed, as budget-truncated runs do);
+it is not re-measured with the completeness half. The #661 census (`s2/census`) predates that
+half. The check is in
 `crates/owl-dl-tableau/src/hyper/block_validate.rs`:
 
 - **invalid**: a block whose unravelling violates a clause, found with the parent as centre (all of
@@ -113,9 +115,16 @@ when its `∃` fired and is no longer blocked at the end (its labels, or its par
 blocker): the #376 re-fire of a blocked skip runs only on pools with nominals. Such a graph can hold
 no block at all and still not be a model. With the #671 encoding every `late1` clause is a star,
 so #751's check read all 86 exits as validated, and `P`, `PM`, `Q`, `X` (unsat for `HermiT`) went
-unflagged. The check now also re-matches every clause at every live node that is neither blocked
-nor under a blocked node, its blocked children read with their blockers' labels (a binding through
-one is left to the block rules). A binding whose head atoms all fail makes the exit **invalid**.
+unflagged (#754 is the engine defect). The check now also re-matches every clause at every node of
+the unravelling: the roots, every unblocked child of such a node, and for a blocked child the end
+of its blocker chain, wherever it sits (a blocker can sit under another blocked node: `vA2_min`,
+`vA_min`, `vB_inv`). Blocked children are read with their blockers' labels. A binding whose head
+atoms all fail makes the exit **invalid**, unless a head atom reads a copy's own neighbourhood (an
+`∃`/`≥`/`≤` on a copy-bound variable, or a role or `≈` atom touching one), which is left to
+`neighbour_head`. Known gap, false-invalid direction only: the children of a node merged into
+another are not read as copies through the survivor. An invalid exit is not a wrong answer:
+`late1_ctl` (no unsat class for `HermiT`, and none in rustdl) has invalid exits too, pinned by
+`late1_ctl_is_invalid_but_right`.
 This runs at every exit, blocks or not. A clause with no match plan makes every exit
 **unvalidatable**, and the matching counts against the step budget. Cost, single-threaded user CPU,
 median of 3: `galen` 11.5 s off, 13.6 s with #751's check, 16.3 s with both; `ore_ont_1734` 28.4,

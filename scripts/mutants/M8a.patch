@@ -7,6 +7,7 @@
 # reopens: #114: a non-atomic GCI domain head discarded
 # env: -
 # expect: none
+# expect-note: likely stale, to re-derive in part 2: since the rebase the saturator's domain-heads-lossy check (owl-dl-saturation lib.rs ~5869-5880) catches exactly this revert
 diff --git a/crates/owl-dl-saturation/src/lib.rs b/crates/owl-dl-saturation/src/lib.rs
 index 62545084..9e5d8666 100644
 --- a/crates/owl-dl-saturation/src/lib.rs

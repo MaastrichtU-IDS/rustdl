@@ -1,6 +1,9 @@
 # #363 F: the mutant registry. One row per stored mutant patch; checked by
 # scripts/mutants/check_registry.py (CI: mutant registry). Part 1 is the skeleton: killed_by,
 # verdict, reason and reviewer are '-' until the kill matrix (part 2/3) fills them.
+# The recorded MD1/MD4 detection figures (docs/assurance/query-surface-ledger.md) predate the
+# #363 rebase, which widened both plants; MD4's split-risk arm now under-flags (see its header).
+# base: the first token of the patch's `# base:` line.
 # killed_by: CI-net | default-tests | local-laws | gen-detect | none.
 # verdict (survivors only): equivalent | unreachable-on-fixtures | survived.
 patch	id	base	layer	expect	killed_by	verdict	reason	reviewer
@@ -14,7 +17,7 @@ scripts/mutants/M4.patch	M4	0090dc9f820acbbc31133fb2041df46643de5e67	expression 
 scripts/mutants/M5.patch	M5	0090dc9f820acbbc31133fb2041df46643de5e67	disjoint surface	L7@disjoint_up	-	-	-	-
 scripts/mutants/M6.patch	M6	bbbf05c9241a71eb2575ba7f32ffc5f9a14722fc	realize surface	L10@realize_disjunction	-	-	-	-
 scripts/mutants/M7.patch	M7	bbbf05c9241a71eb2575ba7f32ffc5f9a14722fc	classify unsat probe	L3@pizza	-	-	-	-
-scripts/mutants/M8a.patch	M8a	bbbf05c9241a71eb2575ba7f32ffc5f9a14722fc	EL saturator, shared by every surface	none	-	-	-	-
+scripts/mutants/M8a.patch	M8a	bbbf05c9241a71eb2575ba7f32ffc5f9a14722fc	EL saturator, shared by every surface	none (stale: re-derive in part 2)	-	-	-	-
 scripts/mutants/M8b.patch	M8b	0090dc9f820acbbc31133fb2041df46643de5e67	conversion (D4 data axioms), shared by every surface	U1@functional_data_min1	-	-	-	-
 scripts/mutants/M9.patch	M9	0090dc9f820acbbc31133fb2041df46643de5e67	classify JSON output	L2@pizza,L2@disjoint_up	-	-	-	-
 scripts/mutants/ME1.patch	ME1	a5a2e0636f0624f40dbc24f558e2d83c38be37cc	classify per-pair deadline (tableau fall-through)	none	-	-	-	-

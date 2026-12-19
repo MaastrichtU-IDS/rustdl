@@ -149,6 +149,13 @@ class IRIs.
 the only evidence is the consistency wedge's model, which is not proven complete
 (#392, #401). Nothing was cut, so it is not an `IncompleteQueryWarning`.
 
+`diagnose` and `debug` emit `CompletenessNotGuaranteedWarning` (#752) when the
+ontology is consistent and the list of unsatisfiable classes is not guaranteed
+complete: every class returned is unsatisfiable, but one not returned may be too.
+That is every consistent ontology outside the fragment where
+`Classification.completeness_guaranteed` is `True` (pure EL, nothing cut, dropped
+or trusted).
+
 `is_class_satisfiable`, `is_subclass_of` (#428), `is_instance_of`,
 `instances_of`, `same_individuals`, `different_individuals`,
 the `class_expression_*` queries, `object_property_values`,

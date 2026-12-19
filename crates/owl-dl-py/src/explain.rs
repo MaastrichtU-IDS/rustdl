@@ -156,11 +156,14 @@ pub(crate) fn justify_all<'py>(
 
 /// Root/derived unsatisfiability partition:
 /// `(consistent, roots, [(derived_iri, [root_iri, ...]), ...], incomplete,
-/// relies_on_trusted_consistency)` (the last is #429's).
+/// relies_on_trusted_consistency, complex_disjoint_unverified,
+/// unsat_list_may_be_incomplete, trusted_sat_refutations, unencoded_chain_block_sats)`
+/// (`relies_on_trusted_consistency` is #429's, the last three #752's).
 /// `incomplete` (#396): the consistency check of an all-classes-unsatisfiable
 /// ontology gave up (`consistent` is not witnessed), or a class's
 /// unsatisfiability check hit the node cap (unsatisfiable classes may be
-/// missing).
+/// missing). `unsat_list_may_be_incomplete` (#752): consistent, and the unsat list is
+/// not guaranteed complete (`Diagnosis::completeness_guaranteed` is false).
 #[pyfunction]
 #[allow(clippy::type_complexity)]
 pub(crate) fn diagnose(
@@ -172,9 +175,13 @@ pub(crate) fn diagnose(
     bool,
     bool,
     usize,
+    bool,
+    usize,
+    u64,
 )> {
     let onto = load::load_path_noted(path)?;
     let d = owl_dl_reasoner::diagnose(&onto).map_err(reason_error_to_py)?;
+    let may_be_incomplete = d.unsat_list_may_be_incomplete();
     let derived = d.derived.into_iter().map(|dc| (dc.iri, dc.roots)).collect();
     Ok((
         d.consistent,
@@ -183,6 +190,9 @@ pub(crate) fn diagnose(
         d.incomplete,
         d.relies_on_trusted_consistency,
         d.complex_disjoint_unverified,
+        may_be_incomplete,
+        d.trusted_sat_refutations,
+        d.unencoded_chain_block_sats,
     ))
 }
 

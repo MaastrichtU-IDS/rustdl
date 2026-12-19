@@ -56,11 +56,20 @@ regime admits chains. All four rows above then read `unsat`, as HermiT does, and
 
 The historical gate still runs, with the same wrong `sat`, when:
 
-- the encoding does not apply (`rustdl nonsimple-report` prints `encodable=` other than `yes`:
-  a state or output cap, a non-regular RBox, a decomposed chain it cannot read back, or
-  `out_of_profile`: a non-simple role in a cardinality restriction other than `≥ 1`, functional
-  and inverse functional included, in `ObjectHasSelf`, `DisjointObjectProperties`, asymmetry or
-  irreflexivity);
+- the analysis falls back (`rustdl nonsimple-report` prints `encodable=` other than `yes`: the
+  state cap, a non-regular RBox, a decomposed chain it cannot read back, or `out_of_profile`: a
+  non-simple role in a cardinality restriction other than `≥ 1`, functional and inverse
+  functional included, in `ObjectHasSelf`, `DisjointObjectProperties`, asymmetry or
+  irreflexivity). The state cap has three triggers (`crates/owl-dl-core/src/nonsimple.rs`):
+  one role's ε-free automaton over `RUSTDL_NONSIMPLE_MAX_ROLE_STATES` (default 128), all of
+  them over `RUSTDL_NONSIMPLE_MAX_STATES` (default 4,096, both signs of an inverse pair
+  counted), or the ε-NFA built on the way over its hard bound, 16 × the per-role cap and at
+  least 1,024 (2,048 at the defaults);
+- the analysis succeeds but the encoding would add more than `RUSTDL_NONSIMPLE_MAX_AXIOMS`
+  (default 250,000) axioms (`output_cap`; the output is states × fillers). **`nonsimple-report`
+  still prints `encodable=yes` here**: it reports the analysis, and the output cap is decided
+  later, when the encoding is built. Only `RUSTDL_TRACE=1` on the command that reasons shows it,
+  as `wedge: nonsimple encoding Fallback(OutputCap)` (`oc_lp3`, below);
 - a query interns a `∀` or `≤` over a non-simple role after preparation (a "late unencoded
   reader", e.g. `property_values` for a role with no probe family): that query runs unencoded
   and `RUSTDL_TRACE=1` prints `tableau: late unencoded reader, this query runs unencoded (#671)`.
@@ -114,6 +123,49 @@ means no `Sat` used a block. Pinned in `crates/owl-dl-cli/tests/tableau_parent_e
 (`uc1`, `uc1a`, `ml2t`, `ml2t_sup`, `lp1`, `lp2`, `lp4` and their `cap_`/control variants,
 `cap_lp3`).
 
+### Fallbacks the per-query retry does not rescue (#674 stage 0)
+
+The retry below covers a state-cap fallback whose minimised automata fit. Two fallbacks stay
+unencoded on every surface, with the wrong `sat` above. Both are pinned as counted known misses
+in `crates/owl-dl-cli/tests/tableau_parent_eq_cli.rs`
+(`the_retry_fallbacks_are_counted_known_misses`, with the `#[ignore]`d `HermiT` sentinel
+`the_retry_fallbacks_match_hermit`):
+
+| fixture | fallback | `sat-expr` `P`, `Q` | `X` | `classify` | `HermiT` |
+|---|---|---|---|---|---|
+| `sc_lp3` (`lp3` plus 400 transitive sub-roles of `t2` and 400 `X ⊑ ∀t2.D_k`) | the state cap, after the retry (`state_cap=true … retry=minimised`) | **sat**, `unencoded_chain_block_sats: 1` | unsat | `[X]`, `trusted_sat_refutations: 404` | P, Q, X unsat |
+| `oc_lp3` (`lp3` plus 100 transitive sub-roles of `t2` and 2,600 `X ⊑ ∀t2.D_k`) | `output_cap` (`nonsimple-report`: `encodable=yes`) | **sat**, `unencoded_chain_block_sats: 1` | unsat | `[X]`, `trusted_sat_refutations: 2,604` | P, Q, X unsat |
+
+With `RUSTDL_NONSIMPLE_MAX_ROLE_STATES=500`, `sc_lp3`'s analysis succeeds
+(`max_role_states=405 … encodable=yes`) and the encoding falls back on `output_cap` instead.
+
+**What signals it, per surface:**
+- `sat-expr`, `subclass-expr`: `unencoded_chain_block_sats ≥ 1` and `completeness_guaranteed:
+  false` in `--json`, and the #712 stderr note.
+- `sat`, `subclass`, `explain`: these have no `--json`, so the #712 stderr note is their only
+  signal.
+- Python `is_class_satisfiable` and `is_subclass_of`: no warning; only the process-wide
+  `rustdl.unencoded_chain_block_sats()` counter rises.
+- `classify`: `unencoded_chain_block_sats: 0` (the wedge's trusted `Sat` answers first), so
+  only `completeness_guaranteed: false` and `trusted_sat_refutations > 0`. `diagnose` and
+  `report` carry the same two since #752, as a stderr warning, a `# completeness:` header line
+  and an HTML banner.
+- `justify unsat P` (or `Q`) on `sc_lp3` returns a correct justification (7 and 8 axioms) while
+  `sat` reads the class satisfiable: the justifier finds the entailment, the satisfiability
+  probe does not.
+
+**Real files.** In the 1,920-file ORE pool, `ore_ont_1194`, `2738` and `2874` fall back on
+`output_cap` on every surface; the retry does not rescue them (#719's digest pass). None is known
+to give a counted wrong `Sat`: `classify` times out at 150 s on all three (no answer), and
+`consistent` decides `2738` and `2874` at the defaults (`consistent: true`, not trusted,
+`unencoded_chain_block_sats: 0`; 56 and 61 CPU-s, 2026-12-19). With the cap lifted
+(`RUSTDL_NONSIMPLE_MAX_AXIOMS=20000000`) the encoding of `2738` adds 770,730 axioms and that of
+`2874` 1,026,452 (3–4× the cap), and `consistent` then times out at 150 s on `2738` (the #674
+scoping review's traced runs timed out too on `2874`, and on `1194` before its encoding was
+reported). So extending the retry to `output_cap` and to the minimised
+per-role cap (#674's option O1) is not funded: on `2738` it turns an answered `consistent`
+into a timeout, and its only known gain is the constructed fixtures above.
+
 ### State-cap fallbacks on the per-query surfaces (#674)
 
 Where main's analysis falls back on the state cap, the CLI's `sat`, `subclass`, `explain`,
@@ -134,10 +186,22 @@ So on those surfaces the `late1` class reads unsat, uncounted, where it read a c
 and `cap_lp9_12`'s `Q`, the #712 guard hole above. The hole itself is unchanged with the
 encoding off.
 
+The scope is held by the CLI's per-query commands above, by `property-hierarchy`, and, around
+their consistency decision, by the reasoner's property-hierarchy functions (#736) and its
+property disjointness and materialization functions (#739: the property half of `disjoint` and
+`realize --properties`); see `owl_dl_core::nonsimple::per_query_scope`.
 The scope is not taken by `classify`, `realize`, `instances`, `prove`, Python's other
 functions, or library callers. Their analysis is main's, byte for byte: in the pool, the plain
 and per-query encodings differ on those six files only. Under `RUSTDL_NONSIMPLE_REPORT=1`, a
 retried analysis's report line ends in ` retry=minimised`.
+
+**A surface without the retry can disagree with one that has it.** `cap_lp3_abox` (`cap_lp3`
+plus `ClassAssertion(:Q :i)`; `HermiT`: inconsistent): `consistent` holds the scope, encodes and
+says `inconsistent`. `realize` does not: it takes the consistency wedge's model and types `i` as
+`Q` only, as if the ontology were consistent, signalled by `relies_on_trusted_consistency:
+true` and its stderr note. `instances` of `P` (or `X`, `Z`, `D`) answers nothing where the
+inconsistent ontology entails `i`, signalled only by the #712 note; `instances` of `Q` answers
+`i`, which is entailed either way, with no note.
 
 **Why `classify` and `realize` keep the fallback: residual B.** Encoded, `ro`'s `classify`
 loses its completeness signals, with the same content (49 rows, 0 unsat) and 0.21 → 1.5 CPU-s:
@@ -164,7 +228,9 @@ states, including the 64 pool files that encode on main with them; galen and win
 `classify` still misses some of these unsat classes at the defaults (#661): its unsat probe
 trusts the wedge's label model, and the wedge's own pair blocking has the same defect. On the
 `nonsimple_tableau` fixtures `par1t` misses `Q`, and `inv1t`, `ch2`, `ch3` and `ch2_trans` miss
-`P` and `Q`. It withholds `completeness_guaranteed` there, and with `RUSTDL_UNSAT_VIA_LABELS=0`
+`P` and `Q`. `late1` (`tableau_parent_eq`, encoded) lists only `G2` and misses `P`, `PM`, `Q` and
+`X` (`HermiT`), and there #751's `RUSTDL_WEDGE_BLOCK_VALIDATE=1` validates all 86 wedge `Sat`
+exits and flags nothing (the #674 scoping review; routed to #661). It withholds `completeness_guaranteed` there, and with `RUSTDL_UNSAT_VIA_LABELS=0`
 (or the wedge off, or `RUSTDL_CLASSIFY_VERIFY_REFUTATIONS=1`) it gives `HermiT`'s set. `consistent`
 had the same residual: with an individual typed with the unsat `Q`, `inv1t`, `ch2`, `ch3` and
 `ch2_trans` read `consistent` on the consistency wedge's model, with

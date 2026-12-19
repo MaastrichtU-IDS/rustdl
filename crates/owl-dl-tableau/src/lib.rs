@@ -9351,6 +9351,26 @@ pub fn wedge_nn_guard_enabled() -> bool {
     std::env::var_os("RUSTDL_WEDGE_NN_GUARD").is_none_or(|v| v != "0")
 }
 
+/// #754 `RUSTDL_WEDGE_REFIRE_ALL` (default OFF, `=1` turns it on): record a generation the
+/// wedge skipped because its node was blocked, and re-fire it in the #137 net (#376's
+/// loop), on every pool, not only on pools with nominals (`RUSTDL_WEDGE_NN_GUARD`). Without
+/// it, a node blocked when its `∃`/`≥` fires and unblocked later (its labels, or its
+/// parent's, grew past its blocker) is never expanded on a nominal-free pool, and the
+/// wedge's `Sat` rests on a graph that is not a model (`late1`, `vA_min`: classify reads
+/// `P`, `PM`, `Q`, `X` satisfiable, `HermiT` unsat). A re-fired node gets every event
+/// incident to it (creation, labels, edges both ways); a clause rooted further away (a
+/// sibling, with the head two hops off) is not woken. The re-fire runs
+/// in the #137 net only, so the flag does nothing with `RUSTDL_RESEED_VERIFY=0` or with the
+/// non-incremental fixpoint (`RUSTDL_HYPER_INCREMENTAL_FIXPOINT=0`). Known gap: a skip
+/// record consumed inside a branch is not restored when that branch backtracks; the net's
+/// full re-seed still reaches the node, but the #667 D′ scoped net (`probe_net_scope`)
+/// re-seeds only the nodes a probe changed. Default-off until the 1,920-file sweep and the
+/// MISSED net (#754's scoping).
+#[must_use]
+pub fn wedge_refire_all_enabled() -> bool {
+    std::env::var_os("RUSTDL_WEDGE_REFIRE_ALL").is_some_and(|v| v == "1")
+}
+
 /// #465 B `RUSTDL_WEDGE_GENERATE_LAST` (default ON, `=0` reverts): on a pool with
 /// nominals, the wedge fires a Horn clause that generates (`∃` / `≥n` head) only once
 /// its event worklist is empty, so a node bound to a nominal merges into the

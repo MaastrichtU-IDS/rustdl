@@ -11,6 +11,19 @@ All notable changes to rustdl are documented here. Format is based on
   `wedge_block_flagged_sat_classes`** (#661: the classes classify answered satisfiable from a
   wedge `Sat` whose exit `RUSTDL_WEDGE_BLOCK_VALIDATE=1` flagged; empty with the flag off). A
   struct literal without `..Default::default()` no longer compiles.
+- **`owl_dl_reasoner::Diagnosis` gained the public fields `completeness_guaranteed`,
+  `trusted_sat_refutations` and `unencoded_chain_block_sats`** (#752); a struct literal or an
+  exhaustive destructuring pattern no longer compiles. New `Diagnosis::unsat_list_may_be_incomplete()`
+  and `ClassificationStats::trusted_sat_refutations()` (the `classify --json` field's sum).
+- **Python: the native tuple of `diagnose` ends with `unsat_list_may_be_incomplete`,
+  `trusted_sat_refutations` and `unencoded_chain_block_sats`** (#752). The public wrapper is
+  unchanged; it warns on the first.
+- **`rustdl diagnose`'s text output changes format** (#752). When the ontology is consistent and
+  the unsatisfiable-class list is not guaranteed complete, a new line `# completeness: NOT
+  guaranteed, unsatisfiable classes may be missing (trusted-Sat refutations: N,
+  unencoded-chain block Sats: M)` follows `# consistency:`. With no unsatisfiable class found,
+  the line then reads `# no unsatisfiable class found (not guaranteed complete)` instead of
+  `# coherent: no unsatisfiable classes`. A script that parses either line needs updating.
 
 ### Added
 - **`RUSTDL_WEDGE_BLOCK_VALIDATE=1`, a diagnostic check of the wedge's pair blocks (#661, default
@@ -46,8 +59,34 @@ All notable changes to rustdl are documented here. Format is based on
   `trusted_sat_refutations` and `relies_on_trusted_consistency`, and `#[ignore]`d `HermiT`
   sentinels in `wedge_block_validation_cli.rs` (`im1`, `joint_le`, `joint_cl`, `d2`, `eb2`,
   `gp4a`, `gp4b`, `gp4_abox`), with their controls. No behaviour change.
+- **#674: the fallbacks #719's per-query retry does not rescue still give a counted wrong `sat`.**
+  `sc_lp3` (the minimised automata still hit the state cap) and `oc_lp3` (`output_cap`, which
+  is not retried; `nonsimple-report` still says `encodable=yes`) read `P` and `Q` satisfiable on
+  `sat-expr`, with `unencoded_chain_block_sats: 1` (`HermiT`: `P`, `Q`, `X` unsat); `classify`
+  misses them with only `completeness_guaranteed: false` and `trusted_sat_refutations` set.
+  Pinned as known misses in `tableau_parent_eq_cli.rs` with an `#[ignore]`d `HermiT` sentinel;
+  `docs/known-limitations/tableau-blocking-outside-regime.md` now lists the state cap's three
+  triggers, the per-surface signals, the retry's scope, `realize`'s and `instances`' answers on
+  `cap_lp3_abox`, and why the 3 pool files on `output_cap` (`ore_ont_1194`, `2738`, `2874`) do
+  not fund extending the retry.
 
 ### Fixed
+- **`diagnose` and `report` say when their list of unsatisfiable classes is not guaranteed
+  complete (#752).** They took `classify`'s unsatisfiable set, where the wedge's trusted `Sat`
+  answers first (#661, #674), and dropped its completeness signals: on `par1t` (`HermiT`: `Q`
+  unsat) `diagnose` printed `# coherent: no unsatisfiable classes` with an empty stderr and exit
+  0, and `report` said "No problems found … Sound by construction". Now `Diagnosis` carries
+  `completeness_guaranteed` (classify's, voided too by a consistency give-up or trust, an
+  unverified complex disjointness or an unencoded-chain block `Sat`), `trusted_sat_refutations`
+  and `unencoded_chain_block_sats`. When the ontology is consistent and the list is not
+  guaranteed complete, `rustdl diagnose` prints a `⚠  NOT GUARANTEED COMPLETE` stderr warning and
+  a `# completeness: NOT guaranteed …` line after its consistency line (and no longer claims
+  `# coherent` on an empty list), each naming the known reasons (trusted-Sat refutations,
+  unencoded-chain block `Sat`s, trusted consistency, give-ups, unverified complex
+  disjointness); `report`'s HTML gets a banner with the same reasons, "No unsatisfiable class
+  found" in place of "No problems found", and a footer caveat; Python `diagnose` and `debug` emit the new `CompletenessNotGuaranteedWarning`. That is every
+  consistent ontology outside the fragment where `classify --json` reads
+  `completeness_guaranteed: true` (pure EL, nothing cut, dropped or trusted). No answer changes.
 - **`owl_dl_verify::verify` no longer says `Verified` where conversion dropped or weakened
   the input (#744).** It now returns `Unresolved` with the conversion-gap reasons, as the
   CLI's `verify-el` already did. Before, a library caller got `Verified` on

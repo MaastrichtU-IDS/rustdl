@@ -17,6 +17,15 @@ hierarchy misses no subsumption. Every public surface reads that one predicate:
 - **CLI:** the `completeness_guaranteed` field of `classify --json`;
 - **Python:** the `Classification.completeness_guaranteed` property.
 
+`diagnose` and `report` take `classify`'s unsatisfiable set, so they inherit the predicate
+(#752): `Diagnosis::completeness_guaranteed` is it, also voided by a consistency give-up or
+trust, an unverified complex disjointness or an unencoded-chain block `Sat` under the
+diagnosis; except on an inconsistent ontology, where it is `true` (the verdict is a proof and
+there is no list) while `classify` reads `false`. `rustdl diagnose` warns on stderr and prints a `# completeness:` header line,
+`report` shows a banner and a footer caveat, and Python `diagnose`/`debug` emit
+`CompletenessNotGuaranteedWarning`, whenever the ontology is consistent and it is `false`
+(`crates/owl-dl-cli/tests/diagnose_completeness_cli.rs`).
+
 `false` means completeness is not guaranteed. It does not mean the hierarchy is
 incomplete. Answers stay sound either way: a reported subsumption is entailed
 whether or not the guarantee holds.

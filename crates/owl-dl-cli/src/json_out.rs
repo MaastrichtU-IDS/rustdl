@@ -130,10 +130,7 @@ pub(crate) fn conversion_block_for_roles(
 ///
 /// or ask `subclass` per pair.
 pub(crate) fn trusted_sat_risk(stats: &owl_dl_reasoner::ClassificationStats) -> usize {
-    stats.hyper_refuted_pairs
-        + stats.label_cache_pruned
-        + stats.snapshot_replay_not_subsumed
-        + stats.wedge_sat_probe_hits
+    stats.trusted_sat_refutations()
 }
 
 // `struct_excessive_bools`: each bool is a field of the published JSON schema,

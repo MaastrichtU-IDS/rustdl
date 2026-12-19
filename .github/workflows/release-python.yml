@@ -10,7 +10,15 @@ permissions:
   contents: read
 
 jobs:
+  ci-gate:
+    # Refuse to release a commit whose required CI checks did not pass (ci-gate.yml).
+    uses: ./.github/workflows/ci-gate.yml
+    permissions:
+      checks: read
+      contents: read
+
   build-wheels:
+    needs: ci-gate
     name: Build wheels for ${{ matrix.os }} / ${{ matrix.arch }}
     runs-on: ${{ matrix.os }}
     strategy:
@@ -84,6 +92,7 @@ jobs:
           if-no-files-found: error
 
   build-sdist:
+    needs: ci-gate
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6

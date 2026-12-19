@@ -1230,6 +1230,9 @@ pub struct HyperEngine<'c> {
     last_block_verdict: Option<BlockExitVerdict>,
     /// `RUSTDL_WEDGE_NN_GUARD` (#376): see `nn_counted`.
     nn_guard: bool,
+    /// #754 `RUSTDL_WEDGE_REFIRE_ALL`: record and re-fire blocked generation skips on every
+    /// pool, not only under `nn_guard` (which `is_blocked` turns off without nominals).
+    refire_all: bool,
     /// `RUSTDL_WEDGE_GENERATE_LAST` (#465 B): on a pool with nominals, a Horn
     /// clause whose head generates (`∃` / `≥n`) is not fired when its trigger
     /// pops. It waits in `pending_gen` until the worklist is empty, so a node's
@@ -2442,6 +2445,7 @@ impl<'c> HyperEngine<'c> {
             block_validate_index: None,
             last_block_verdict: None,
             nn_guard: crate::wedge_nn_guard_enabled(),
+            refire_all: crate::wedge_refire_all_enabled(),
             generate_last: crate::wedge_generate_last_enabled(),
             nominal_gen_first: crate::wedge_nominal_gen_first_enabled(),
             nominal_implying: None,
@@ -2572,6 +2576,7 @@ impl<'c> HyperEngine<'c> {
             block_validate_index: None,
             last_block_verdict: None,
             nn_guard: crate::wedge_nn_guard_enabled(),
+            refire_all: crate::wedge_refire_all_enabled(),
             generate_last: crate::wedge_generate_last_enabled(),
             nominal_gen_first: crate::wedge_nominal_gen_first_enabled(),
             nominal_implying: None,
@@ -4601,7 +4606,10 @@ impl<'c> HyperEngine<'c> {
         // trips that guard, so the loop keeps its own baseline and pass count.
         let refire_base = self.churn_base();
         let mut passes = 0usize;
-        while self.nn_guard && matches!(r, HyperResult::Sat) && !self.blocked_gen.is_empty() {
+        while (self.nn_guard || self.refire_all)
+            && matches!(r, HyperResult::Sat)
+            && !self.blocked_gen.is_empty()
+        {
             passes += 1;
             if self.refire_bound_hit(refire_base, passes) {
                 r = HyperResult::Stalled;
@@ -4631,7 +4639,7 @@ impl<'c> HyperEngine<'c> {
 
     /// #376: record that `n`'s generation was skipped because it was blocked.
     fn note_blocked_gen(&mut self, n: HNode) {
-        if !self.nn_guard {
+        if !self.nn_guard && !self.refire_all {
             return;
         }
         let i = n.index();
@@ -5696,6 +5704,7 @@ impl<'c> HyperEngine<'c> {
             block_validate_index: None,
             last_block_verdict: None,
             nn_guard: crate::wedge_nn_guard_enabled(),
+            refire_all: crate::wedge_refire_all_enabled(),
             generate_last: crate::wedge_generate_last_enabled(),
             nominal_gen_first: crate::wedge_nominal_gen_first_enabled(),
             nominal_implying: None,

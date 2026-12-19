@@ -9348,6 +9348,19 @@ pub fn wedge_nn_guard_enabled() -> bool {
     std::env::var_os("RUSTDL_WEDGE_NN_GUARD").is_none_or(|v| v != "0")
 }
 
+/// #754 `RUSTDL_WEDGE_REFIRE_ALL` (default OFF, `=1` turns it on): record a generation the
+/// wedge skipped because its node was blocked, and re-fire it in the #137 net (#376's
+/// loop), on every pool, not only on pools with nominals (`RUSTDL_WEDGE_NN_GUARD`). Without
+/// it, a node blocked when its `∃`/`≥` fires and unblocked later (its labels, or its
+/// parent's, grew past its blocker) is never expanded on a nominal-free pool, and the
+/// wedge's `Sat` rests on a graph that is not a model (`late1`, `vA2_min`: classify reads
+/// `P`, `PM`, `Q`, `X` satisfiable, `HermiT` unsat). Default-off until the 1,920-file
+/// sweep and the MISSED net (#754's scoping).
+#[must_use]
+pub fn wedge_refire_all_enabled() -> bool {
+    std::env::var_os("RUSTDL_WEDGE_REFIRE_ALL").is_some_and(|v| v == "1")
+}
+
 /// #465 B `RUSTDL_WEDGE_GENERATE_LAST` (default ON, `=0` reverts): on a pool with
 /// nominals, the wedge fires a Horn clause that generates (`∃` / `≥n` head) only once
 /// its event worklist is empty, so a node bound to a nominal merges into the

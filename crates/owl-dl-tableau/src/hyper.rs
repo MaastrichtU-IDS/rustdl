@@ -4623,8 +4623,16 @@ impl<'c> HyperEngine<'c> {
                 if n.index() >= self.nodes.len() || self.resolve(n) != n {
                     continue;
                 }
-                for c in self.nodes[n.index()].labels.clone() {
-                    self.worklist.push(Event::Label(n, c));
+                if self.refire_all {
+                    // #754 review F1: every event that can fire a generator at `n`, as
+                    // `seed_worklist_from_graph` pushes them: its creation (empty-body
+                    // clauses), its labels, its edges both ways (role-triggered clauses,
+                    // and those anchored at a neighbour with the head on `n`).
+                    self.push_node_events(n);
+                } else {
+                    for c in self.nodes[n.index()].labels.clone() {
+                        self.worklist.push(Event::Label(n, c));
+                    }
                 }
             }
             r = self.horn_fixpoint(max_iters);
@@ -4635,6 +4643,25 @@ impl<'c> HyperEngine<'c> {
             }
         }
         r
+    }
+
+    /// #754: queue every event that can fire a clause at or around `n`: its creation, its
+    /// labels, and its edges in both directions.
+    fn push_node_events(&mut self, n: HNode) {
+        let i = n.index();
+        if !self.indexes.empty_body.is_empty() || !self.extra_indexes.empty_body.is_empty() {
+            self.worklist.push(Event::NodeNew(n));
+        }
+        for c in self.nodes[i].labels.clone() {
+            self.worklist.push(Event::Label(n, c));
+        }
+        for (r, m) in self.nodes[i].edges.clone() {
+            self.worklist.push(Event::Edge(n, r, m));
+        }
+        for (r, s) in self.nodes[i].preds.clone() {
+            let s = self.resolve(s);
+            self.worklist.push(Event::Edge(s, r, n));
+        }
     }
 
     /// #376: record that `n`'s generation was skipped because it was blocked.

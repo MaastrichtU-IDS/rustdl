@@ -1,0 +1,102 @@
+//! #754: the wedge does not expand a node that was blocked when its `∃`/`≥` fired and is
+//! unblocked later, on a pool without nominals (#376's re-fire of a blocked skip runs only
+//! under `RUSTDL_WEDGE_NN_GUARD`, which is inert without nominals). The wedge's `Sat` then
+//! rests on a graph that is not a model, and classify trusts it.
+//!
+//! | fixture | shape | `HermiT` unsat |
+//! |---|---|---|
+//! | `nonsimple_tableau/late1` | role chains; a 31-step `u` ladder delivers `U0` late | G2 P PM Q X |
+//! | `late1_enc` | `late1` through the #671 encoding, chains dropped: plain ALCI | G2 P PM Q X |
+//! | `vA_min`, `vB_inv` | `late1_enc` variants (#753 review) | G2 P PM Q X |
+//! | `advR` | `vA_min` with the ladder's generator on a role range (`rc ⊑ r`, `range(rc) ⊑ ∃u.L0`) (#757 review) | G2 P PM Q X |
+//!
+//! No fixture here pins the wider wake-up (every event incident to a re-fired node, #757
+//! review F1): each passes with a labels-only wake-up too, `advR` included.
+//!
+//! `RUSTDL_WEDGE_REFIRE_ALL=1` (default off) records and re-fires those skips on every pool.
+//! With it, classify gives `HermiT`'s answer; without it, the default keeps main's answer
+//! (`G2` only), pinned here so a change to the default is seen. The helper removes every
+//! inherited `RUSTDL_*`.
+#![allow(clippy::unwrap_used)]
+
+use std::collections::BTreeSet;
+use std::process::Command;
+
+fn classify(dir: &str, name: &str, env: &[(&str, &str)]) -> serde_json::Value {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_rustdl"));
+    for (k, _) in std::env::vars() {
+        if k.starts_with("RUSTDL_") {
+            c.env_remove(k);
+        }
+    }
+    let path = format!(
+        "{}/tests/fixtures/{dir}/{name}.ofn",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let out = c
+        .args(["classify", "--json", "--pair-timeout-ms", "1000", &path])
+        .envs(env.iter().copied())
+        .output()
+        .unwrap();
+    serde_json::from_slice(&out.stdout)
+        .unwrap_or_else(|e| panic!("{name}: {e}: {}", String::from_utf8_lossy(&out.stderr)))
+}
+
+fn unsat(v: &serde_json::Value) -> BTreeSet<String> {
+    v["unsatisfiable"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| {
+            let s = c.as_str().unwrap();
+            s.rsplit('#').next().unwrap_or(s).to_string()
+        })
+        .collect()
+}
+
+fn set(names: &[&str]) -> BTreeSet<String> {
+    names.iter().map(|s| (*s).to_string()).collect()
+}
+
+const FIXTURES: &[(&str, &str)] = &[
+    ("nonsimple_tableau", "late1"),
+    ("wedge_refire", "late1_enc"),
+    ("wedge_refire", "vA_min"),
+    ("wedge_refire", "advR"),
+    ("wedge_refire", "vB_inv"),
+];
+
+const ON: &[(&str, &str)] = &[("RUSTDL_WEDGE_REFIRE_ALL", "1")];
+
+/// With the flag on, every fixture matches `HermiT`.
+#[test]
+fn refire_all_matches_hermit() {
+    for &(dir, name) in FIXTURES {
+        let v = classify(dir, name, ON);
+        assert_eq!(v["consistent"], true, "{name}: {v}");
+        assert_eq!(unsat(&v), set(&["G2", "P", "PM", "Q", "X"]), "{name}: {v}");
+    }
+}
+
+/// Default off: main's answer, the miss, signalled only by the generic trusted-`Sat`
+/// signals. When the default flips, this test flips with it.
+#[test]
+fn the_default_keeps_the_miss_and_signals_it() {
+    for &(dir, name) in FIXTURES {
+        let v = classify(dir, name, &[]);
+        assert_eq!(unsat(&v), set(&["G2"]), "{name}: {v}");
+        assert_eq!(v["completeness_guaranteed"], false, "{name}: {v}");
+        assert!(
+            v["trusted_sat_refutations"].as_u64().unwrap() > 0,
+            "{name}: {v}"
+        );
+    }
+}
+
+/// `late1_ctl` (no unsatisfiable class for `HermiT`) keeps its answer with the flag on.
+#[test]
+fn refire_all_keeps_the_control() {
+    let v = classify("nonsimple_tableau", "late1_ctl", ON);
+    assert_eq!(v["consistent"], true, "{v}");
+    assert_eq!(unsat(&v), BTreeSet::new(), "{v}");
+}

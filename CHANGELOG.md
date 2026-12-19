@@ -26,6 +26,19 @@ All notable changes to rustdl are documented here. Format is based on
   `# coherent: no unsatisfiable classes`. A script that parses either line needs updating.
 
 ### Added
+- **`RUSTDL_WEDGE_REFIRE_ALL=1` (default off): the wedge re-fires a generation it skipped at a
+  blocked node, on every pool (#754).** The wedge skips an `∃`/`≥` at a node blocked when it
+  fires, and recorded the skip for #376's re-fire only on pools with nominals. A node unblocked
+  later (its labels, or its parent's, grew past its blocker) was never expanded, so the wedge's
+  `Sat` could rest on a graph that is not a model, and classify trusted it: on `late1` and four
+  variants, `P`, `PM`, `Q`, `X` come out satisfiable (`HermiT`: unsat). With the flag on they
+  match `HermiT`. Off, the output is main's, byte for byte on the fixtures and in content on
+  `galen`. On, `galen` keeps its answers; its CPU was within noise of flag-off before the
+  wake-up below was widened, and is not measured at this head (the flip sweep will). A woken
+  node gets every event incident to it (creation, labels, edges both ways); no fixture needs
+  more than its labels. The flag does nothing with `RUSTDL_RESEED_VERIFY=0` or the non-incremental
+  fixpoint. The default flip waits for the 1,920-file sweep and the
+  MISSED net.
 - **`RUSTDL_WEDGE_BLOCK_VALIDATE=1`, a diagnostic check of the wedge's pair blocks (#661, default
   off).** At every top-level hypertableau `Sat` it checks locally whether the graph's blocks unravel
   into a model, and `classify --json`/`consistent --json` gain `wedge_block_validation` (`sat_exits`,

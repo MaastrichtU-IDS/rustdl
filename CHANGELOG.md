@@ -18,6 +18,12 @@ All notable changes to rustdl are documented here. Format is based on
 - **Python: the native tuple of `diagnose` ends with `unsat_list_may_be_incomplete`,
   `trusted_sat_refutations` and `unencoded_chain_block_sats`** (#752). The public wrapper is
   unchanged; it warns on the first.
+- **`rustdl diagnose`'s text output changes format** (#752). When the ontology is consistent and
+  the unsatisfiable-class list is not guaranteed complete, a new line `# completeness: NOT
+  guaranteed, unsatisfiable classes may be missing (trusted-Sat refutations: N,
+  unencoded-chain block Sats: M)` follows `# consistency:`. With no unsatisfiable class found,
+  the line then reads `# no unsatisfiable class found (not guaranteed complete)` instead of
+  `# coherent: no unsatisfiable classes`. A script that parses either line needs updating.
 
 ### Added
 - **`RUSTDL_WEDGE_BLOCK_VALIDATE=1`, a diagnostic check of the wedge's pair blocks (#661, default
@@ -64,9 +70,11 @@ All notable changes to rustdl are documented here. Format is based on
   unverified complex disjointness or an unencoded-chain block `Sat`), `trusted_sat_refutations`
   and `unencoded_chain_block_sats`. When the ontology is consistent and the list is not
   guaranteed complete, `rustdl diagnose` prints a `⚠  NOT GUARANTEED COMPLETE` stderr warning and
-  a `# completeness: NOT guaranteed …` line after its consistency line; `report`'s HTML gets a
-  banner, "No unsatisfiable class found" in place of "No problems found", and a footer caveat;
-  Python `diagnose` and `debug` emit the new `CompletenessNotGuaranteedWarning`. That is every
+  a `# completeness: NOT guaranteed …` line after its consistency line (and no longer claims
+  `# coherent` on an empty list), each naming the known reasons (trusted-Sat refutations,
+  unencoded-chain block `Sat`s, trusted consistency, give-ups, unverified complex
+  disjointness); `report`'s HTML gets a banner with the same reasons, "No unsatisfiable class
+  found" in place of "No problems found", and a footer caveat; Python `diagnose` and `debug` emit the new `CompletenessNotGuaranteedWarning`. That is every
   consistent ontology outside the fragment where `classify --json` reads
   `completeness_guaranteed: true` (pure EL, nothing cut, dropped or trusted). No answer changes.
 - **`owl_dl_verify::verify` no longer says `Verified` where conversion dropped or weakened

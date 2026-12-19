@@ -17,13 +17,18 @@ struct Run {
 
 /// Runs the binary with no inherited `RUSTDL_*` settings.
 fn run(args: &[&str]) -> Run {
+    run_env(args, &[])
+}
+
+/// [`run`] plus `env`.
+fn run_env(args: &[&str], env: &[(&str, &str)]) -> Run {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_rustdl"));
     for (key, _) in std::env::vars_os() {
         if key.to_string_lossy().starts_with("RUSTDL_") {
             cmd.env_remove(key);
         }
     }
-    let out = cmd.args(args).output().unwrap();
+    let out = cmd.envs(env.iter().copied()).args(args).output().unwrap();
     Run {
         code: out.status.code().unwrap_or(-1),
         stdout: String::from_utf8(out.stdout).unwrap(),
@@ -88,9 +93,20 @@ fn diagnose_and_report_warn_on_par1t() {
     assert!(
         r.stdout
             .lines()
-            .any(|l| l == "# coherent: no unsatisfiable classes"),
+            .any(|l| l == "# no unsatisfiable class found (not guaranteed complete)"),
         "known miss (#661), now signalled: {}",
         r.stdout
+    );
+    assert!(
+        !r.stdout.contains("# coherent"),
+        "no coherence claim: {}",
+        r.stdout
+    );
+    assert!(
+        r.stderr
+            .contains("verdict(s) rest on the hypertableau's Sat"),
+        "{}",
+        r.stderr
     );
     let html = report(&path);
     assert!(html.contains(BANNER), "{html}");
@@ -114,6 +130,48 @@ fn diagnose_and_report_warn_on_cap_lp3() {
     let html = report(&path);
     assert!(html.contains(BANNER), "{html}");
     assert!(html.contains(FOOT), "{html}");
+}
+
+/// The reasons name the signals that are set, not only trusted-Sat refutations. With the
+/// wedge off, `cap_lp3`'s main tableau decides unencoded (#712): `trusted_sat_refutations`
+/// is 0 and the chain-block count names the gap. `#429`'s fixture (an `ABox` the consistency
+/// wedge alone takes as consistent) names the trusted consistency, in `diagnose` and in
+/// `report`'s banner.
+#[test]
+fn the_warning_names_each_known_reason() {
+    let path = cli_fixture("tableau_parent_eq/cap_lp3.ofn");
+    let r = run_env(&["diagnose", &path], &[("RUSTDL_HYPERTABLEAU", "0")]);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    assert!(
+        r.stdout
+            .contains("(trusted-Sat refutations: 0, unencoded-chain block Sats: ")
+    );
+    assert!(
+        r.stderr
+            .contains("rested on a pair block where the role-chain encoding fell back"),
+        "{}",
+        r.stderr
+    );
+    assert!(!r.stderr.contains("0 verdict(s)"), "{}", r.stderr);
+
+    let trusted =
+        std::env::temp_dir().join(format!("rustdl-752-trusted-{}.ofn", std::process::id()));
+    std::fs::write(
+        &trusted,
+        "Prefix(:=<http://ex/#>)\nOntology(<http://ex/trusted752>\n  Declaration(Class(:A)) \
+         Declaration(Class(:B)) Declaration(Class(:C)) Declaration(Class(:D)) \
+         Declaration(ObjectProperty(:r))\n  SubClassOf(:A ObjectUnionOf(:C :D)) \
+         SubClassOf(:C :B) SubClassOf(:D :B)\n  ClassAssertion(:A :a) \
+         ObjectPropertyAssertion(:r :a :b))\n",
+    )
+    .unwrap();
+    let tp = trusted.to_str().unwrap().to_string();
+    let r = run(&["diagnose", &tp]);
+    let html = report(&tp);
+    let _ = std::fs::remove_file(&trusted);
+    let reason = "relies_on_trusted_consistency, #429";
+    assert!(r.stderr.contains(reason), "{}", r.stderr);
+    assert!(html.contains(reason), "{html}");
 }
 
 /// Control: a pure-EL ontology whose classification is guaranteed complete gets no

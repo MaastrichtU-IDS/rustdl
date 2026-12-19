@@ -73,8 +73,10 @@ pub struct Diagnosis {
     /// verdict left unverified and no `Sat` counted in `unencoded_chain_block_sats`. `false`
     /// means an unsatisfiable class may be missing from `roots`/`derived` (never a false
     /// one): the classification trusts the wedge's `Sat`, which is not validated as a model
-    /// (#661, #674). `true` on an inconsistent ontology, whose verdict is a proof. Separate
-    /// from `incomplete`, which means only "a check gave up".
+    /// (#661, #674). **Except on an inconsistent ontology**, where it is `true` (`consistent:
+    /// false` is a proof, and there is no list to be incomplete) while `classify --json` reads
+    /// `completeness_guaranteed: false`. Separate from `incomplete`, which means only "a check
+    /// gave up".
     pub completeness_guaranteed: bool,
     /// #752: the classification's `trusted_sat_refutations` (classes and pairs decided on a
     /// wedge `Sat` without the main tableau; `ClassificationStats::trusted_sat_refutations`).

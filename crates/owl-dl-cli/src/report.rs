@@ -75,8 +75,67 @@ pub(crate) struct Report {
     /// and its unsatisfiable-class list is not guaranteed complete. Rendered as a banner, and
     /// the "No problems found" heading and the footer carry the caveat.
     pub(crate) unsat_list_may_be_incomplete: bool,
-    /// #752: the diagnosis's `trusted_sat_refutations`, named in the banner.
-    pub(crate) trusted_sat_refutations: usize,
+    /// #752: why the unsat list is not guaranteed complete ([`unsat_list_reasons`]: the
+    /// diagnosis's `trusted_sat_refutations`, `unencoded_chain_block_sats`, trusted consistency,
+    /// give-ups and unverified complex disjointness, with their counts), named in the banner.
+    /// Empty when it is.
+    pub(crate) unsat_list_reasons: Vec<String>,
+}
+
+/// #752: the known reasons a diagnosis's unsatisfiable-class list is not guaranteed complete,
+/// as plain text, shared by `diagnose`'s stderr warning and `report`'s banner. Falls back to
+/// the generic reason (the input is outside the fragment where the answer is proven
+/// complete) only when no specific signal is set. Empty when the list is guaranteed.
+pub(crate) fn unsat_list_reasons(d: &owl_dl_reasoner::Diagnosis) -> Vec<String> {
+    if !d.unsat_list_may_be_incomplete() {
+        return Vec::new();
+    }
+    let mut why = Vec::new();
+    if d.trusted_sat_refutations > 0 {
+        why.push(format!(
+            "{} verdict(s) rest on the hypertableau's Sat, which is not validated as a model \
+             (trusted_sat_refutations, #661)",
+            d.trusted_sat_refutations
+        ));
+    }
+    if d.unencoded_chain_block_sats > 0 {
+        why.push(format!(
+            "{} main-tableau model(s) rested on a pair block where the role-chain encoding \
+             fell back (unencoded_chain_block_sats, #712)",
+            d.unencoded_chain_block_sats
+        ));
+    }
+    if d.relies_on_trusted_consistency {
+        why.push(
+            "consistency rests on the consistency wedge's model alone, which is not proven \
+             (relies_on_trusted_consistency, #429)"
+                .to_string(),
+        );
+    }
+    if d.consistency_gave_up {
+        why.push("the consistency check gave up (#396)".to_string());
+    }
+    if d.unsat_probes_cut > 0 {
+        why.push(format!(
+            "{} unsatisfiability check(s) were cut (#396)",
+            d.unsat_probes_cut
+        ));
+    }
+    if d.complex_disjoint_unverified > 0 {
+        why.push(format!(
+            "{} verdict(s) rest on a run without the complex disjointness encodings \
+             (complex_disjoint_unverified, #613)",
+            d.complex_disjoint_unverified
+        ));
+    }
+    if why.is_empty() {
+        why.push(
+            "the input is outside the fragment where rustdl's answer is proven complete \
+             (pure EL, nothing cut, dropped or trusted)"
+                .to_string(),
+        );
+    }
+    why
 }
 
 /// #625: the justification heading claims minimality only when it is guaranteed.
@@ -269,11 +328,10 @@ pub(crate) fn render_html(
     if report.unsat_list_may_be_incomplete {
         h.push_str(&format!(
             "<p style=\"border:1px solid #b45309;padding:.6em\"><strong>Not guaranteed \
-             complete:</strong> the classification under this report is not guaranteed complete \
-             ({} verdict(s) rest on the hypertableau's Sat, which is not validated as a model; \
-             #661, #752), so an unsatisfiable class may be missing below. Every class shown is \
+             complete:</strong> the list of unsatisfiable classes is not guaranteed complete \
+             (#752): {}. An unsatisfiable class may be missing below; every class shown is \
              unsatisfiable.</p>",
-            report.trusted_sat_refutations
+            html_escape(&report.unsat_list_reasons.join("; "))
         ));
     }
     if report.data_case_split_risk {
@@ -451,7 +509,7 @@ pub(crate) fn build_report(
             data_case_split_risk,
             complex_disjoint_unverified: diag.complex_disjoint_unverified,
             unsat_list_may_be_incomplete: false,
-            trusted_sat_refutations: 0,
+            unsat_list_reasons: Vec::new(),
         });
     }
 
@@ -520,7 +578,7 @@ pub(crate) fn build_report(
         data_case_split_risk,
         complex_disjoint_unverified: diag.complex_disjoint_unverified,
         unsat_list_may_be_incomplete: diag.unsat_list_may_be_incomplete(),
-        trusted_sat_refutations: diag.trusted_sat_refutations,
+        unsat_list_reasons: unsat_list_reasons(&diag),
     })
 }
 
@@ -577,7 +635,7 @@ mod render_tests {
             data_case_split_risk: false,
             complex_disjoint_unverified: 0,
             unsat_list_may_be_incomplete: false,
-            trusted_sat_refutations: 0,
+            unsat_list_reasons: Vec::new(),
         }
     }
 
@@ -703,7 +761,7 @@ mod render_tests {
         assert!(!quiet.contains("not guaranteed complete"));
         let report = Report {
             unsat_list_may_be_incomplete: true,
-            trusted_sat_refutations: 4,
+            unsat_list_reasons: vec!["4 verdict(s) rest on <the> wedge".to_string()],
             ..coherent_report()
         };
         let html = render_html(&report, &prefixes(), None);
@@ -712,7 +770,10 @@ mod render_tests {
             html.contains("<strong>Not guaranteed complete:</strong>"),
             "{html}"
         );
-        assert!(html.contains("4 verdict(s)"), "{html}");
+        assert!(
+            html.contains("(#752): 4 verdict(s) rest on &lt;the&gt; wedge."),
+            "the reasons, escaped: {html}"
+        );
         assert!(
             html.contains(
                 "Sound by construction: every justification and repair is verified against \
@@ -721,6 +782,65 @@ mod render_tests {
             ),
             "{html}"
         );
+    }
+
+    /// #752: the reasons name each signal that is set, and fall back to the generic one only
+    /// when none is (a trusted consistency alone does not read "0 verdict(s)").
+    #[test]
+    fn the_unsat_list_reasons_name_each_signal() {
+        let d = owl_dl_reasoner::Diagnosis {
+            consistent: true,
+            roots: Vec::new(),
+            derived: Vec::new(),
+            all_unsat: Vec::new(),
+            root_derives: std::collections::BTreeMap::new(),
+            incomplete: false,
+            consistency_gave_up: false,
+            unsat_probes_cut: 0,
+            relies_on_trusted_consistency: false,
+            no_verdict: false,
+            complex_disjoint_unverified: 0,
+            completeness_guaranteed: true,
+            trusted_sat_refutations: 0,
+            unencoded_chain_block_sats: 0,
+        };
+        assert!(unsat_list_reasons(&d).is_empty());
+        let generic = owl_dl_reasoner::Diagnosis {
+            completeness_guaranteed: false,
+            ..d.clone()
+        };
+        let r = unsat_list_reasons(&generic);
+        assert_eq!(r.len(), 1);
+        assert!(r[0].contains("outside the fragment"), "{r:?}");
+        let all = owl_dl_reasoner::Diagnosis {
+            completeness_guaranteed: false,
+            relies_on_trusted_consistency: true,
+            consistency_gave_up: true,
+            unsat_probes_cut: 2,
+            complex_disjoint_unverified: 3,
+            unencoded_chain_block_sats: 4,
+            ..d.clone()
+        };
+        let r = unsat_list_reasons(&all).join("; ");
+        for want in [
+            "relies_on_trusted_consistency",
+            "consistency check gave up",
+            "2 unsatisfiability check(s)",
+            "3 verdict(s) rest on a run without the complex",
+            "4 main-tableau model(s)",
+        ] {
+            assert!(r.contains(want), "{want}: {r}");
+        }
+        assert!(
+            !r.contains("outside the fragment") && !r.contains("hypertableau"),
+            "{r}"
+        );
+        let inconsistent = owl_dl_reasoner::Diagnosis {
+            consistent: false,
+            completeness_guaranteed: false,
+            ..d
+        };
+        assert!(unsat_list_reasons(&inconsistent).is_empty());
     }
 
     #[test]

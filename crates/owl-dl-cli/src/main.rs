@@ -1159,26 +1159,9 @@ fn warn_if_complex_disjoint_unverified(unverified: usize, surface: &str) {
 /// complete. Every class listed is unsatisfiable; one not listed may be too. Before #752
 /// `diagnose` said nothing, and `report` said "No problems found".
 fn warn_if_unsat_list_incomplete(d: &owl_dl_reasoner::Diagnosis, surface: &str) {
-    if !d.unsat_list_may_be_incomplete() {
-        return;
-    }
-    let mut why = Vec::new();
-    if d.trusted_sat_refutations > 0 {
-        why.push(format!(
-            "{} verdict(s) rest on the hypertableau's Sat, which is not validated as a model \
-             (trusted_sat_refutations, #661)",
-            d.trusted_sat_refutations
-        ));
-    }
-    if d.unencoded_chain_block_sats > 0 {
-        why.push(format!(
-            "{} main-tableau model(s) rested on a pair block where the role-chain encoding \
-             fell back (unencoded_chain_block_sats, #712)",
-            d.unencoded_chain_block_sats
-        ));
-    }
+    let why = report::unsat_list_reasons(d);
     if why.is_empty() {
-        why.push("the classification under it is not guaranteed complete".to_string());
+        return;
     }
     eprintln!(
         "\n⚠  NOT GUARANTEED COMPLETE: {surface}'s list of unsatisfiable classes may be \
@@ -4192,6 +4175,12 @@ fn run() -> Result<()> {
                     println!(
                         "# coherent: no unsatisfiable class found ({} check(s) gave up)",
                         d.unsat_probes_cut
+                    );
+                } else if d.unsat_list_may_be_incomplete() {
+                    // #752: not a coherence claim; the list is not guaranteed complete.
+                    println!(
+                        "# no unsatisfiable class found (not guaranteed complete){}",
+                        over_converted(&dropped)
                     );
                 } else {
                     println!(

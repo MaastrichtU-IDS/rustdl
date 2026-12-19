@@ -3,7 +3,9 @@ name: CI gate
 # Reusable check, called first by every release workflow (release-cli.yml,
 # release-python.yml, publish-crates.yml). It refuses to release a commit unless
 # the checks that main's branch protection requires have passed ON THAT COMMIT:
-# the soundness net and build & test on Linux and Windows. Without it, a tag on a
+# the soundness net and build & test on Linux and Windows. ("On that commit" means
+# check runs attached to its SHA: a main push, the nightly, or a PR whose head it
+# was.) Without it, a tag on a
 # commit whose CI was red (or never ran) would build and publish anyway, and the
 # crates.io publish cannot be undone (#363 audit, AC7).
 #
@@ -11,7 +13,8 @@ name: CI gate
 # CI is still running, so the gate WAITS for the checks (up to 120 min) instead of
 # failing on "pending". It fails on any failed/cancelled required check, or if a
 # check never appears. A macOS-only failure does not block (macOS is not a
-# required check since #747).
+# required check since #747). The newest run of each check counts, so a failed
+# nightly or manual CI run on the tagged commit also blocks until it is re-run green.
 
 on:
   workflow_call:
@@ -36,18 +39,21 @@ jobs:
           required=("soundness net" "build & test (ubuntu-latest)" "build & test (windows-latest)")
           deadline=$(( $(date +%s) + 120*60 ))
           while :; do
-            # Newest run per check name (a re-run adds an entry with a higher id).
-            runs=$(gh api "repos/$REPO/commits/$SHA/check-runs?per_page=100" \
-                     --jq '.check_runs | group_by(.name) | map(max_by(.id)) | .[]
-                           | [.name, .status, (.conclusion // "")] | @tsv')
             pending=0
             for name in "${required[@]}"; do
-              line=$(printf '%s\n' "$runs" | awk -F'\t' -v n="$name" '$1==n')
+              # Only this check's runs, newest first (filter=latest drops superseded
+              # re-runs); querying per name keeps the 100-per-page cap irrelevant.
+              enc=$(jq -rn --arg n "$name" '$n|@uri')
+              if ! line=$(gh api "repos/$REPO/commits/$SHA/check-runs?check_name=$enc&filter=latest&per_page=100" \
+                            --jq '.check_runs | max_by(.id) // empty | [.status, (.conclusion // "")] | @tsv'); then
+                # A transient API error must not fail the release; retry until the deadline.
+                echo "api error for '$name'; retrying"; pending=1; continue
+              fi
               if [ -z "$line" ]; then
                 echo "missing: $name"; pending=1; continue
               fi
-              status=$(printf '%s' "$line" | cut -f2)
-              concl=$(printf '%s' "$line" | cut -f3)
+              status=$(printf '%s' "$line" | cut -f1)
+              concl=$(printf '%s' "$line" | cut -f2)
               if [ "$status" != "completed" ]; then
                 echo "pending: $name ($status)"; pending=1
               elif [ "$concl" != "success" ]; then

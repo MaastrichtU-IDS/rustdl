@@ -206,4 +206,11 @@ built before the bump. Match the `binary_sha` recorded in the baseline JSON.
    the performance numbers: v0.4.18 removed `direct` rows for unsatisfiable subjects
    (pizza 314 → 188 rows), which matters more to a downstream parser than any speedup.
 5. Paste the corpus report block into the notes.
-6. Commit, tag `v<version>`, push both.
+6. Commit, tag `v<version>`, push both. Tag a commit on `main` (normally the release PR's
+   squash-merge commit). Every release workflow starts with `ci-gate` (#756): it waits up to
+   120 min for `soundness net` and Linux and Windows `build & test` on the tagged commit,
+   and refuses to build or publish if any is red, cancelled or never appears. So a commit
+   with no CI run (a `[skip ci]` commit, or a branch commit that was never a PR head or a
+   main push) cannot be released, and a failed nightly or manual CI run on the tagged
+   commit blocks until it is re-run green. A `workflow_dispatch` dry run is gated the same
+   way on the head of the selected ref.

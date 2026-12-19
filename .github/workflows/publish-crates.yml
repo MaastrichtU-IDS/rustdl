@@ -14,7 +14,8 @@ name: Publish crates
 # feature branch, or a tag not starting with `v`, cannot publish — the publish
 # job is refused at the environment, before any credential is minted.
 #
-# CONSEQUENCE: `preflight` is the ONLY guard. Nothing reads its summary before
+# CONSEQUENCE: apart from `ci-gate` (which only checks that CI passed on the
+# commit, #756), `preflight` is the ONLY guard. Nothing reads its summary before
 # the publish job starts, so every check there must FAIL the job rather than
 # merely report. Keep it that way. To add an approval pause later, attach
 # required reviewers to the `crates-io` environment — no workflow change needed.

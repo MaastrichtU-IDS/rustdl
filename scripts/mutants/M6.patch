@@ -1,26 +1,27 @@
 # rustdl package F-lite mutant (#363). DATA: never applied in the tree, never built by
 # CI or cargo test. Replay: scripts/mutants/replay-mutants.sh M6
 # id: M6
-# base: 0090dc9f820acbbc31133fb2041df46643de5e67
+# base: bbbf05c9241a71eb2575ba7f32ffc5f9a14722fc
+# rebased: from 0090dc9f820acbbc31133fb2041df46643de5e67 (#363 part 1, 3-way): same fault; the probe now returns InstanceProbe
 # layer: realize surface
 # reopens: the pseudo-model prune inverted: a witness-model type is published
 # env: -
 # expect: L10@realize_disjunction
 diff --git a/crates/owl-dl-reasoner/src/realize.rs b/crates/owl-dl-reasoner/src/realize.rs
-index 88c352ea..edc3c3bb 100644
+index bbe50cc1..764e2202 100644
 --- a/crates/owl-dl-reasoner/src/realize.rs
 +++ b/crates/owl-dl-reasoner/src/realize.rs
-@@ -415,10 +415,11 @@ fn instance_check_reporting(
-             return Ok((true, false));
-         }
+@@ -708,10 +708,11 @@ fn instance_check_reporting(
+     if told.iter().any(|&t| closure.contains(t, class_id)) {
+         return Ok(InstanceProbe::decided(true));
      }
 +    // F-LITE MUTANT M6: the pseudo-model prune inverted (a witness type is published).
      if let Some(bt) = base_types
 -        && !bt.contains(&class_id)
 +        && bt.contains(&class_id)
      {
--        return Ok((false, false));
-+        return Ok((true, false));
+-        return Ok(InstanceProbe::decided(false));
++        return Ok(InstanceProbe::decided(true));
      }
      // KB ⊨ C(a) iff `{a} ⊓ ¬C` is unsatisfiable.
      let build = move |pool: &mut ConceptPool| {

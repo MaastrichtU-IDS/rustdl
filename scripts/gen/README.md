@@ -128,7 +128,7 @@ Built after #589 Step 1 (#639), which made every surface report `data_case_split
 - **Report columns:** `tiers_by_stratum` (scored, certified, certified without split risk), `classify_exposed_miss_reasons`, `certificate_conflicts` and `hermit_superset`.
 - **`detect` counts a promotion**: a miss the control exposes but the mutant certifies (MD1). Before, it compared (kind, witness) only and missed this. It also lists every detecting case, not only the 20-case sample.
 
-**Mutants** (`mutants/MD1.patch` … `MD4.patch`, base d8229918):
+**Mutants** (`mutants/MD1.patch` … `MD4.patch`, base d8229918; MD1 and MD4 rebased to bbbf05c9, #363):
 - MD1: `data_case_split_risk` always false (certifies the #589 misses);
 - MD2: `OrdRange::subset` and `FloatRange::subset` ignore bound openness (false DKey edges);
 - MD3: `IntInterval::capacity` one too small (false unsat under counting);
@@ -190,7 +190,7 @@ Built after #645 (#647), which counts an unqualified `≥n d` against `d`'s filt
   - Tags apply only to `ent` motifs: on an inconsistency motif every miss on a listed arm, and on a TBox motif only misses whose witness is made of motif classes.
   - The report gives, per tag: cases, certified cases, hits by arm and tier, and the certifiable denominator. Those counts are what a fix must drive to zero, and the tagged cases are its regression control.
 
-**Mutants** (`mutants/MC*.patch`, base 0c57c710): MC1, MC2a/b, MC3a/b, MC4, MC5, MC6 and MC8. Their headers say what each breaks. MC2a/b and MC8 can only be detected as exposed misses: a disjoint pair sets `data_case_split_risk`, and MC8 makes classify trust the wedge.
+**Mutants** (`mutants/MC*.patch`, base 0c57c710; MC2a and MC3a rebased to bbbf05c9, #363): MC1, MC2a/b, MC3a/b, MC4, MC5, MC6 and MC8. Their headers say what each breaks. MC2a/b and MC8 can only be detected as exposed misses: a disjoint pair sets `data_case_split_risk`, and MC8 makes classify trust the wedge.
 
 ## String-facet fuzz (profile `data_string`, `run.py run --realize --sat`)
 
@@ -285,7 +285,7 @@ Built after #630 (49f7a703), which fires nominal-target generators first in the 
       - in 432, `Reflexive(r1)` with `Domain(r1) ⊑ C8` makes everything `C3 ⊓ ¬C4`, so `r0(a0, a0)` puts a0 in C6, and `C3 ⊓ C6 ⊑ ⊥`;
       - in 473, `r0(a0, a0)` meets `Asymmetric(r0)`.
 
-**Mutants** (`mutants/MN*.patch`, base 49f7a703), detecting cases out of 300:
+**Mutants** (`mutants/MN*.patch`, base 49f7a703; MN4 rebased to bbbf05c9, #363), detecting cases out of 300:
 
 | mutant | detected | how |
 |---|---|---|

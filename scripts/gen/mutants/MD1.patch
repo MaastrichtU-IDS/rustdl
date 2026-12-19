@@ -1,16 +1,22 @@
 # MD1 (data_range profile): data_case_split_risk always false. The #589 signal is gone, so a cover-motif miss is certified: a guaranteed-tier finding (also the reachability proof for that tier).
-# base: d822991876e7ac3b1399da0e918fb8d4e930ef26
+# base: bbbf05c9241a71eb2575ba7f32ffc5f9a14722fc
+# rebased: from d822991876e7ac3b1399da0e918fb8d4e930ef26 (#363 part 1, 3-way): same fault; data_case_split_risk now also ORs the #651 risks, all forced false
 diff --git a/crates/owl-dl-core/src/convert.rs b/crates/owl-dl-core/src/convert.rs
-index 5134326e..35b257d4 100644
+index f8ee3580..11c4d986 100644
 --- a/crates/owl-dl-core/src/convert.rs
 +++ b/crates/owl-dl-core/src/convert.rs
-@@ -4564,7 +4564,8 @@ fn seed_dkey_subsumptions(out: &mut InternalOntology) {
- /// that reports `dropped` voids its completeness claim on it.
+@@ -5582,7 +5582,13 @@ fn capacity_admits(filter: Option<&SplitKey<'_>>, fspace: u16, v: &CapValue) ->
+ /// whose membership no told edge decides.
  #[must_use]
  pub fn data_case_split_risk(out: &InternalOntology) -> bool {
--    out.dkey_split_risk_keys > 0
-+    let _ = out.dkey_split_risk_keys;
+-    out.dkey_split_risk_keys > 0 || disjoint_data_value_risk(out) || uncounted_filter_risk(out)
++    // MD1 MUTANT: data_case_split_risk always false.
++    let _ = (
++        out.dkey_split_risk_keys,
++        disjoint_data_value_risk(out),
++        uncounted_filter_risk(out),
++    );
 +    false
  }
  
- /// #589: the typed `DKey` buckets of one ontology, as `seed_dkey_subsumptions` built them.
+ /// #651: a data filter the main tableau cannot count against (a `plain:` or `lang:`

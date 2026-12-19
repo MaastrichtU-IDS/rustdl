@@ -1,15 +1,21 @@
 # MC2a (data_count profile): the #645 shared-value check's integer path never matches: c_disj_* ent misses on integer values (exposed: any disjoint pair sets data_case_split_risk).
-# base: 0c57c710 (#647 merged)
+# base: bbbf05c9241a71eb2575ba7f32ffc5f9a14722fc
+# rebased: from 0c57c710 (#647 merged) (#363 part 1, 3-way): the integer entries dropped from numbers(), which since #645 (C) also holds decimals; integer-decimal matches are lost too
 diff --git a/crates/owl-dl-tableau/src/lib.rs b/crates/owl-dl-tableau/src/lib.rs
-index ba422e5a..8f8fc3e4 100644
+index 5cee715b..dce22225 100644
 --- a/crates/owl-dl-tableau/src/lib.rs
 +++ b/crates/owl-dl-tableau/src/lib.rs
-@@ -3710,7 +3710,7 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
-                 };
-                 let (di, ei) = (int_values(d), int_values(e));
-                 for (a, da) in &di {
--                    if let Some((_, db)) = ei.iter().find(|(b, _)| b == a) {
-+                    if let Some((_, db)) = ei.iter().find(|(b, _)| b == a && b != a) {
-                         return Some(crate::deps::union(da, db));
-                     }
-                 }
+@@ -4841,10 +4841,9 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
+             // point and set buckets, as before (C).
+             let cross_bucket = crate::disjoint_value_cross_bucket_enabled();
+             let numbers = |top: RoleId| -> Vec<(Decimal, crate::graph::DepSet)> {
+-                let mut v = keyed(&int_by_role, top, hierarchy, |r| r.min.map(int_as_decimal));
+-                v.extend(keyed(&int_set_by_role, top, hierarchy, |r| {
+-                    set_member(r).map(int_as_decimal)
+-                }));
++                // MC2a MUTANT: the #645 shared-value check's integer path never matches.
++                let _ = (&int_by_role, &int_set_by_role, int_as_decimal);
++                let mut v: Vec<(Decimal, crate::graph::DepSet)> = Vec::new();
+                 if cross_bucket {
+                     v.extend(keyed(&decimal_by_role, top, hierarchy, dense_point));
+                     v.extend(keyed(&decimal_set_by_role, top, hierarchy, set_member));

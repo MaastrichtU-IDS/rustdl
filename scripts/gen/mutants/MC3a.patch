@@ -1,15 +1,21 @@
 # MC3a (data_count profile): the shared-value integer path matches any two single values: c_disj_* ctl spec-FPs on integers.
-# base: 0c57c710 (#647 merged)
+# base: bbbf05c9241a71eb2575ba7f32ffc5f9a14722fc
+# rebased: from 0c57c710 (#647 merged) (#363 part 1, 3-way): the number clash (integers, and with the default cross-bucket also decimals, since #645 (C)) matches any two single values
 diff --git a/crates/owl-dl-tableau/src/lib.rs b/crates/owl-dl-tableau/src/lib.rs
-index ba422e5a..36ffe78b 100644
+index 5cee715b..6386ca50 100644
 --- a/crates/owl-dl-tableau/src/lib.rs
 +++ b/crates/owl-dl-tableau/src/lib.rs
-@@ -3710,7 +3710,7 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
+@@ -4877,7 +4877,12 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
+                 let (Role::Named(d), Role::Named(e)) = (r1, r2) else {
+                     continue;
                  };
-                 let (di, ei) = (int_values(d), int_values(e));
-                 for (a, da) in &di {
--                    if let Some((_, db)) = ei.iter().find(|(b, _)| b == a) {
-+                    if let Some((_, db)) = ei.iter().find(|(b, _)| b == a || b != a) {
-                         return Some(crate::deps::union(da, db));
-                     }
-                 }
+-                let mut cross = clash(&numbers(d), &numbers(e));
++                // MC3a MUTANT: the shared-value number path matches any two single values.
++                let (nd, ne) = (numbers(d), numbers(e));
++                let mut cross = nd
++                    .first()
++                    .zip(ne.first())
++                    .map(|((_, da), (_, db))| crate::deps::union(da, db));
+                 if cross_bucket {
+                     cross = cross
+                         .or_else(|| {

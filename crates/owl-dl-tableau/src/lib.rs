@@ -9253,11 +9253,14 @@ static WEDGE_BLOCK_COUNTS: [std::sync::atomic::AtomicU64; 7] =
 pub struct WedgeBlockValidation {
     /// Top-level wedge `Sat`s checked.
     pub sat_exits: u64,
-    /// Exits whose blocks all passed the local check (including exits with no block).
+    /// Exits whose blocks all passed the local check and whose unravelled nodes all satisfy
+    /// every clause (#753; an exit with no block is checked too).
     pub validated: u64,
-    /// Exits with a block whose unravelling violates a clause: the graph is not a model.
+    /// Exits with a block whose unravelling violates a clause, or a node of the unravelling
+    /// a clause fails at (an unexpanded node, #754): the graph is not a model.
     pub invalid: u64,
-    /// Exits with a block the check cannot decide (counted once, whatever the cause).
+    /// Exits with a block or a clause the check cannot decide (counted once, whatever the
+    /// cause).
     pub unvalidatable: u64,
     /// Of `unvalidatable`, exits where the check's step budget ran out.
     pub truncated: u64,

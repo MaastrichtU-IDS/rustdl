@@ -5987,8 +5987,8 @@ impl<'c> HyperEngine<'c> {
         r
     }
 
-    /// #661 `RUSTDL_WEDGE_BLOCK_VALIDATE`: check this top-level `Sat`'s pair blocks and
-    /// count the verdict. The check itself ([`Self::validate_blocks`]) takes `&self`; only
+    /// #661 `RUSTDL_WEDGE_BLOCK_VALIDATE`: check this top-level `Sat`'s pair blocks and the
+    /// completeness of its unravelled nodes (#753), and count the verdict. The check itself ([`Self::validate_blocks`]) takes `&self`; only
     /// the clause-set index is (re)built here.
     fn record_block_validation(&mut self) {
         let n = self.num_clauses();

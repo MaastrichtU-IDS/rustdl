@@ -1,5 +1,5 @@
 //! #540: the per-query surfaces must not claim completeness when conversion
-//! dropped an axiom. `xsd:dateTimeStamp` is an unsupported data range, so each
+//! dropped an axiom. `xsd:gYear` is an unsupported data range, so each
 //! axiom that mentions it is dropped and the rest is pure EL. Before the fix
 //! `subclass-expr` / `instances-expr` / `sat-expr --json` reported
 //! `completeness_guaranteed: true` and `explain` said "closure is complete"
@@ -37,7 +37,7 @@ const UNSAT: &str = "SubClassOf(:C DataSomeValuesFrom(:p RANGE))
 SubClassOf(DataSomeValuesFrom(:p RANGE) owl:Nothing)
 )";
 
-const DROPPED: &str = "xsd:dateTimeStamp";
+const DROPPED: &str = "xsd:gYear";
 const KEPT: &str = "xsd:string";
 
 struct Fixture(PathBuf);

@@ -270,7 +270,7 @@ fn the_classification_delegates_to_its_stats() {
 }
 
 /// #540: the expression queries read the same condition 7 as `classify`. Each
-/// ontology is pure EL once the axioms on the unsupported `xsd:dateTimeStamp` are
+/// ontology is pure EL once the axioms on the unsupported `xsd:gYear` are
 /// dropped, so the answer comes off a complete fast path over a weaker KB. Before
 /// the fix all three reported `completeness_guaranteed() == true` with the
 /// entailment missed. The `xsd:string` control drops nothing, derives the
@@ -299,7 +299,7 @@ fn a_dropped_axiom_voids_the_expression_query_guarantee() {
     let unsat = "SubClassOf(:C DataSomeValuesFrom(:p RANGE))\n\
                  SubClassOf(DataSomeValuesFrom(:p RANGE) owl:Nothing)\n";
 
-    for (range, dropped) in [("xsd:dateTimeStamp", true), ("xsd:string", false)] {
+    for (range, dropped) in [("xsd:gYear", true), ("xsd:string", false)] {
         let onto = parse(sub, range);
         assert_eq!(
             owl_dl_reasoner::dropped_axioms(&onto).unwrap().is_empty(),

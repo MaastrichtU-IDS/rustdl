@@ -339,6 +339,20 @@ const DKEY_DECIMAL_TAG: &str = "dec:";
 const DKEY_DATE_TAG: &str = "date:";
 const DKEY_DATETIME_TAG: &str = "dt:";
 
+// ── #760: `xsd:dateTimeStamp` ───────────────────────────────────────────────
+//
+// The `xsd:dateTime` values with a timezone. ONE key, `S`, for the bare datatype; a
+// restriction `dateTimeStamp[f]` lowers to `S ⊓ dt[f]` (the two types share their
+// order). The `dt:` bucket holds only timezone-less values, so `S` is related to its keys
+// by `seed_datetimestamp`: `S ⊑ dt:*`, `S` disjoint from every enumeration key and from
+// every range key no timezoned value fits in (`excludes_timezoned`), and `S` in the
+// dateTime family. Not in the counting map: `S` is infinite.
+const DKEY_DTS_TAG: &str = "dts:";
+
+fn dts_dkey_iri() -> String {
+    format!("{DKEY_IRI_PREFIX}{DKEY_DTS_TAG}*")
+}
+
 /// First-class data-property lowering. **Default ON** — set
 /// `RUSTDL_DATA_PROPERTIES=0` to opt out. (Like Konclude/HermiT, an OWL 2 DL
 /// reasoner reasons about data properties by default. Flipped ON after the
@@ -1199,6 +1213,11 @@ fn data_range_dkey<A: ForIRI>(
             let role = Role::named(vocab.intern_role(dp_iri));
             return Some((role, pool.bot()));
         }
+        // #760: `xsd:dateTimeStamp`, bare, restricted, or as a member of an intersection.
+        if let Some(filler) = datetimestamp_filler(dr, dp_iri, vocab, pool) {
+            let role = Role::named(vocab.intern_role(dp_iri));
+            return Some((role, filler));
+        }
         let iri = if let Some(r) = crate::data_axioms::parse_integer_range(dr) {
             dkey_iri(r)
         } else if let Some(r) = crate::data_axioms::parse_xsd_float_range(dr) {
@@ -1244,6 +1263,124 @@ fn data_range_dkey<A: ForIRI>(
         let dkey_class = vocab.intern_class(&iri);
         Some((role, pool.atomic(dkey_class)))
     })
+}
+
+/// #760: the filler of a data range built on `xsd:dateTimeStamp`, or `None` when `dr`
+/// is not one or a part does not lower (the caller then drops the axiom):
+///
+/// * bare `xsd:dateTimeStamp` → `S`;
+/// * `xsd:dateTimeStamp[f]` → `S ⊓ dt[f]` (`⊥` when `f` is empty);
+/// * `DataIntersectionOf` with a member `xsd:dateTimeStamp` or its complement → the
+///   conjunction of the members' fillers, a `DataComplementOf(r)` member giving
+///   `¬filler(r)`.
+///
+/// Each part is exact, so the conjunction is: intersection is conjunction on the value
+/// node, and a complement is the negated key there, as in the `∃`/`∀` complement arms.
+fn datetimestamp_filler<A: ForIRI>(
+    dr: &DataRange<A>,
+    dp_iri: &str,
+    vocab: &mut Vocabulary,
+    pool: &mut ConceptPool,
+) -> Option<ConceptId> {
+    let dts = |vocab: &mut Vocabulary, pool: &mut ConceptPool| {
+        let c = vocab.intern_class(&dts_dkey_iri());
+        pool.atomic(c)
+    };
+    if crate::data_axioms::is_bare_datetimestamp(dr) {
+        return Some(dts(vocab, pool));
+    }
+    if let Some(r) = crate::data_axioms::parse_datetimestamp_facets(dr) {
+        if r.is_empty() {
+            return Some(pool.bot());
+        }
+        let s = dts(vocab, pool);
+        let k = pool.atomic(vocab.intern_class(&ord_dkey_iri(DKEY_DATETIME_TAG, &r, datetime_key)));
+        return Some(pool.and([s, k]));
+    }
+    let DataRange::DataIntersectionOf(members) = dr else {
+        return None;
+    };
+    let mentions_dts = |m: &DataRange<A>| match m {
+        DataRange::DataComplementOf(inner) => crate::data_axioms::is_bare_datetimestamp(inner),
+        m => crate::data_axioms::is_bare_datetimestamp(m),
+    };
+    if !members.iter().any(mentions_dts) {
+        return None;
+    }
+    let mut parts = Vec::with_capacity(members.len());
+    for m in members {
+        if crate::data_axioms::is_bare_datetimestamp(m) {
+            parts.push(dts(vocab, pool));
+            continue;
+        }
+        let part = if let DataRange::DataComplementOf(inner) = m {
+            let (_, f) = data_range_dkey(inner, dp_iri, vocab, pool)?;
+            pool.not(f)
+        } else {
+            data_range_dkey(m, dp_iri, vocab, pool)?.1
+        };
+        parts.push(part);
+    }
+    Some(pool.and(parts))
+}
+
+/// The `dropped` label recorded when `xsd:dateTimeStamp` meets `xsd:dateTime` ranges
+/// whose combination it does not decide (see [`seed_datetimestamp`]).
+pub const DTS_RANGE_COMBINATION_LABEL: &str =
+    "xsd:dateTimeStamp: approximated (combinations of bounded dateTime ranges)";
+
+/// #760: relate the `xsd:dateTimeStamp` key `S`, when one is interned, to the
+/// timezone-less `xsd:dateTime` keys, and return it:
+///
+/// * `S ⊑ dt:*` for the unbounded range key (`dateTimeStamp ⊆ dateTime`);
+/// * `S` disjoint from every range key [`excludes_timezoned`] (both bounds, at most 28h
+///   apart: points and literal values included) and from every enumeration key (their
+///   members are timezone-less literals).
+///
+/// Each edge is exact for the pair. What pairwise edges cannot say is that `S` meets
+/// two keys only where the two overlap, so `S ⊓ [a, ∞) ⊓ (−∞, b]` is empty when
+/// `b − a ≤ 28h` while each pair is not. Whenever `S` sits next to a range key that
+/// admits timezoned values and some other bounded range key, a combination like that is
+/// possible, and [`DTS_RANGE_COMBINATION_LABEL`] is recorded (D10: never a silent miss).
+///
+/// [`excludes_timezoned`]: crate::data_axioms::excludes_timezoned
+fn seed_datetimestamp(
+    out: &mut InternalOntology,
+    dt_dkeys: &[(ClassId, OrdRange<DateTimeKey>)],
+) -> Option<ClassId> {
+    let dts_iri = dts_dkey_iri();
+    let s = out
+        .vocabulary
+        .classes()
+        .find_map(|(cid, iri)| (iri == dts_iri).then_some(cid))?;
+    let cs = out.concepts.atomic(s);
+    let mut admitting = 0usize;
+    let mut bounded = 0usize;
+    for (k, r) in dt_dkeys {
+        let ck = out.concepts.atomic(*k);
+        if r.min.is_none() && r.max.is_none() {
+            out.axioms.push(Axiom::SubClassOf { sub: cs, sup: ck });
+        } else if crate::data_axioms::excludes_timezoned(r) {
+            out.axioms.push(Axiom::DisjointClasses(vec![cs, ck]));
+            bounded += 1;
+        } else {
+            admitting += 1;
+            bounded += 1;
+        }
+    }
+    let oneofs: Vec<ClassId> = out
+        .vocabulary
+        .classes()
+        .filter_map(|(cid, iri)| parse_datetime_oneof_iri(iri).map(|_| cid))
+        .collect();
+    for k in oneofs {
+        let ck = out.concepts.atomic(k);
+        out.axioms.push(Axiom::DisjointClasses(vec![cs, ck]));
+    }
+    if admitting >= 1 && bounded >= 2 {
+        out.dropped.record(DTS_RANGE_COMBINATION_LABEL.to_string());
+    }
+    Some(s)
 }
 
 /// Intern the synthetic integer `DKey(range)` filler class and return the
@@ -1594,7 +1731,13 @@ pub fn convert_class_expression<A: ForIRI>(
                     };
                 }
                 match data_range_dkey(dr, dp.0.as_ref(), vocab, pool) {
-                    Some((role, filler)) => Ok(pool.some(role, filler)),
+                    Some((role, filler)) => {
+                        let some = pool.some(role, filler);
+                        Ok(match datetime_shadow(dr, 1, dp.0.as_ref(), vocab, pool) {
+                            Some(shadow) => pool.and([some, shadow]),
+                            None => some,
+                        })
+                    }
                     None => Err(ConversionError::UnsupportedDataRange),
                 }
             }
@@ -1675,7 +1818,8 @@ pub fn convert_class_expression<A: ForIRI>(
                 // per-operator oracle split, and why this must not be a partial flatten.
                 let flat = flatten_union_of_oneofs(dr);
                 let dr = flat.as_ref().unwrap_or(dr);
-                lower_inter_data_cardinality(*n, dp, dr, vocab, pool, true, false)
+                lower_dts_data_cardinality(*n, dp, dr, vocab, pool, true, false)
+                    .or_else(|_| lower_inter_data_cardinality(*n, dp, dr, vocab, pool, true, false))
                     .or_else(|_| lower_int_data_cardinality(*n, dp, dr, vocab, pool, true, false))
                     .or_else(|_| lower_str_data_cardinality(*n, dp, dr, vocab, pool, true, false))
                     .or_else(|_| lower_bool_data_cardinality(*n, dp, dr, vocab, pool, true, false))
@@ -1714,7 +1858,8 @@ pub fn convert_class_expression<A: ForIRI>(
                 // per-operator oracle split, and why this must not be a partial flatten.
                 let flat = flatten_union_of_oneofs(dr);
                 let dr = flat.as_ref().unwrap_or(dr);
-                lower_inter_data_cardinality(*n, dp, dr, vocab, pool, false, true)
+                lower_dts_data_cardinality(*n, dp, dr, vocab, pool, false, true)
+                    .or_else(|_| lower_inter_data_cardinality(*n, dp, dr, vocab, pool, false, true))
                     .or_else(|_| lower_int_data_cardinality(*n, dp, dr, vocab, pool, false, true))
                     .or_else(|_| lower_str_data_cardinality(*n, dp, dr, vocab, pool, false, true))
                     .or_else(|_| lower_bool_data_cardinality(*n, dp, dr, vocab, pool, false, true))
@@ -1753,7 +1898,8 @@ pub fn convert_class_expression<A: ForIRI>(
                 // per-operator oracle split, and why this must not be a partial flatten.
                 let flat = flatten_union_of_oneofs(dr);
                 let dr = flat.as_ref().unwrap_or(dr);
-                lower_inter_data_cardinality(*n, dp, dr, vocab, pool, true, true)
+                lower_dts_data_cardinality(*n, dp, dr, vocab, pool, true, true)
+                    .or_else(|_| lower_inter_data_cardinality(*n, dp, dr, vocab, pool, true, true))
                     .or_else(|_| lower_int_data_cardinality(*n, dp, dr, vocab, pool, true, true))
                     .or_else(|_| lower_str_data_cardinality(*n, dp, dr, vocab, pool, true, true))
                     .or_else(|_| lower_bool_data_cardinality(*n, dp, dr, vocab, pool, true, true))
@@ -2071,6 +2217,77 @@ fn lower_datetime_data_cardinality<A: ForIRI>(
         }
         (false, false) => unreachable!("at least one of min/max requested"),
     }
+}
+
+/// #760: a qualified data cardinality over an `xsd:dateTimeStamp` range (see
+/// [`datetimestamp_filler`]). Its key is not in the tableau's counting map, so the count
+/// is the ordinary object one (`≥n` makes distinct successors, `≤n` merges them), which is
+/// exact: every non-empty `xsd:dateTimeStamp` range is infinite.
+fn lower_dts_data_cardinality<A: ForIRI>(
+    n: u32,
+    dp: &horned_owl::model::DataProperty<A>,
+    dr: &DataRange<A>,
+    vocab: &mut Vocabulary,
+    pool: &mut ConceptPool,
+    want_min: bool,
+    want_max: bool,
+) -> Result<ConceptId, ConversionError> {
+    let filler = datetimestamp_filler(dr, dp.0.as_ref(), vocab, pool)
+        .ok_or(ConversionError::UnsupportedDataRange)?;
+    let role = Role::named(vocab.intern_role(dp.0.as_ref()));
+    let shadow = if want_min {
+        datetime_shadow(dr, n, dp.0.as_ref(), vocab, pool)
+    } else {
+        None
+    };
+    let lowered = match (want_min, want_max) {
+        (true, false) => pool.min(n, role, filler),
+        (false, true) => pool.max(n, role, filler),
+        (true, true) => {
+            let lo = pool.min(n, role, filler);
+            let hi = pool.max(n, role, filler);
+            pool.and([lo, hi])
+        }
+        (false, false) => unreachable!("at least one of min/max requested"),
+    };
+    Ok(match shadow {
+        Some(shadow) => pool.and([lowered, shadow]),
+        None => lowered,
+    })
+}
+
+/// #760: `≥n p.dateTime`, the entailed shadow of `≥n p.R` for a range `R` that lies
+/// inside `xsd:dateTimeStamp` (bare, restricted, or an intersection with it as a
+/// member), else `None`. Conjoining it adds no model constraint (every `R` value is a
+/// `dateTime`), but it gives the tableau's concrete-domain check, which counts only the
+/// `DKey`s it maps and not `S`, a demand to count: without it `∃p.S ⊓ ≤0 p.dateTime`
+/// stayed satisfiable. Added only when the ontology has a qualified data cardinality
+/// ([`datatype_prescan`]), the only thing that counts it: elsewhere the extra
+/// `dateTime` key would meet the other `dateTime` keys and raise
+/// `data_case_split_risk` for nothing.
+///
+fn datetime_shadow<A: ForIRI>(
+    dr: &DataRange<A>,
+    n: u32,
+    dp_iri: &str,
+    vocab: &mut Vocabulary,
+    pool: &mut ConceptPool,
+) -> Option<ConceptId> {
+    let inside = crate::data_axioms::is_bare_datetimestamp(dr)
+        || crate::data_axioms::parse_datetimestamp_facets(dr).is_some()
+        || matches!(dr, DataRange::DataIntersectionOf(ms)
+            if ms.iter().any(crate::data_axioms::is_bare_datetimestamp));
+    if !inside || n == 0 || !DTS_SHADOW.get() {
+        return None;
+    }
+    let top = OrdRange::<DateTimeKey>::unbounded();
+    let key = pool.atomic(vocab.intern_class(&ord_dkey_iri(DKEY_DATETIME_TAG, &top, datetime_key)));
+    let role = Role::named(vocab.intern_role(dp_iri));
+    Some(if n == 1 {
+        pool.some(role, key)
+    } else {
+        pool.min(n, role, key)
+    })
 }
 
 // ── Numeric-oneof data cardinality lowering ────────────────────────────────
@@ -3122,6 +3339,14 @@ fn convert_hash_sort_enabled() -> bool {
 }
 
 thread_local! {
+    /// #760: whether [`datetime_shadow`] adds its demand (see there).
+    static DTS_SHADOW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// #759: whether the ontology being converted mentions a
+    /// [`PARTIAL_NON_MAP_DATATYPES`] member (see [`record_partial_datatype_use`]).
+    static PARTIAL_DATATYPE_SEEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Review F1: datatypes defined through a [`PARTIAL_NON_MAP_DATATYPES`] member.
+    static PARTIAL_ALIASES: std::cell::RefCell<PartialAliases> =
+        std::cell::RefCell::new(PartialAliases::new());
     /// The deadline [`convert_ontology_with_deadline`] polls, and whether it fired.
     /// Thread-local so the heavy passes keep their signatures; conversion runs on
     /// one thread.
@@ -3269,7 +3494,16 @@ fn convert_ontology_inner<A: ForIRI>(
     // #722 PR2a: relations between string-language keys charge one budget per
     // conversion, on the thread that runs it (conversion is sequential).
     crate::string_lang::begin_conversion();
-    let mut out = convert_ontology_body(src)?;
+    // #760: on for this ontology's conversion only, so a later conversion on the thread
+    // (a query's class expression) never sees a stale value.
+    let (cardinality, partial) = datatype_prescan(src);
+    DTS_SHADOW.set(cardinality);
+    PARTIAL_DATATYPE_SEEN.set(partial);
+    let body = convert_ontology_body(src);
+    DTS_SHADOW.set(false);
+    PARTIAL_DATATYPE_SEEN.set(false);
+    PARTIAL_ALIASES.set(PartialAliases::new());
+    let mut out = body?;
     if crate::string_lang::conversion_was_cut() {
         out.dropped
             .record(crate::string_lang::STRING_LANG_DROP_KIND.to_string());
@@ -3389,12 +3623,16 @@ fn convert_ontology_body<A: ForIRI>(
         if let (Some(rw), Some(defs)) = (&pre, &facet_rewrite) {
             if let Some(exact) = apply_facet_rewrite(&ac.component, rw, &mut out, salvage) {
                 defs.kept(rw, exact);
+                record_partial_datatype_use(&ac.component, &mut out.dropped);
                 continue;
             }
             defs.taint(&rw.referenced);
         }
         match convert_component(&ac.component, &mut out.vocabulary, &mut out.concepts) {
-            Ok(Some(axiom)) => out.axioms.push(axiom),
+            Ok(Some(axiom)) => {
+                out.axioms.push(axiom);
+                record_partial_datatype_use(&ac.component, &mut out.dropped);
+            }
             Ok(None) => {} // benign: metadata / annotation / declaration — no reasoning content
             Err(e) => {
                 if let Some(defs) = &facet_rewrite {
@@ -3405,6 +3643,7 @@ fn convert_ontology_body<A: ForIRI>(
                             apply_facet_rewrite(&ac.component, &rw, &mut out, salvage)
                         {
                             defs.kept(&rw, exact);
+                            record_partial_datatype_use(&ac.component, &mut out.dropped);
                             continue;
                         }
                         defs.taint(&rw.referenced);
@@ -3631,6 +3870,185 @@ fn convert_ontology_body<A: ForIRI>(
     out.axioms.sort();
     Ok(out)
 }
+
+/// #759: datatypes outside the OWL 2 datatype map (Structural Specification §4) that
+/// conversion still keeps and reasons with, each with the `dropped` label every axiom
+/// using it gets, so an answer that rests on one is never certified (D10). Every other
+/// non-map datatype (`xsd:time`, the `g*` types, `xsd:duration`, `rdf:XMLLiteral`,
+/// `xsd:anySimpleType`, …) fails conversion and is dropped.
+///
+/// * `xsd:date`: ranges, facets, enumerations and literals get `DKey`s ordered among
+///   themselves, but it is in no datatype family, so it is disjoint from another
+///   datatype only where one data range combines them (`DataIntersectionOf(xsd:date
+///   xsd:integer)` is empty), never across ranges (`HermiT` rejects `xsd:date`, so no
+///   oracle adjudicates such a clash; see `seed_cross_bucket_disjoint`).
+/// * `rdf:langString` (review of #761): reserved vocabulary, not in the map, so an input
+///   using it is not OWL 2 DL and the Direct Semantics gives no answer. rustdl reasons with
+///   the RDF 1.1 value space (pairs of a string and a non-empty language tag; RDF 1.1
+///   Concepts §3.3, RDF 1.1 Semantics §7), which `HermiT` does not.
+///   Language-tagged literals themselves are `rdf:PlainLiteral` values, in the map, and
+///   are not counted.
+const PARTIAL_NON_MAP_DATATYPES: &[(&str, &str)] = &[
+    (
+        "http://www.w3.org/2001/XMLSchema#date",
+        "approximated (xsd:date: outside the OWL 2 datatype map, cross-datatype disjointness \
+         only within a single data range)",
+    ),
+    (
+        "http://www.w3.org/1999/02/22-rdf-syntax-ns#langString",
+        "approximated (rdf:langString: outside the OWL 2 datatype map; RDF 1.1 value space \
+         assumed)",
+    ),
+];
+
+/// The index in [`PARTIAL_NON_MAP_DATATYPES`] of `iri`, if it is a member.
+fn partial_member(iri: &str) -> Option<usize> {
+    PARTIAL_NON_MAP_DATATYPES
+        .iter()
+        .position(|(m, _)| *m == iri)
+}
+
+/// The [`PARTIAL_NON_MAP_DATATYPES`] members `iri` stands for: itself if a member, and
+/// (review F1) every member its `DatatypeDefinition` mentions, directly or through
+/// another definition: `DatatypeDefinition(:myDate xsd:date)` makes every use of
+/// `:myDate` a use of `xsd:date`.
+fn partial_members_of(iri: &str, out: &mut std::collections::BTreeSet<usize>) {
+    out.extend(partial_member(iri));
+    PARTIAL_ALIASES.with_borrow(|a| {
+        if let Some(ms) = a.get(iri) {
+            out.extend(ms.iter().copied());
+        }
+    });
+}
+
+/// #759: the [`PARTIAL_NON_MAP_DATATYPES`] members a component uses, as a data range or
+/// as a literal's datatype, in any position.
+fn partial_non_map_datatypes<A: ForIRI>(c: &Component<A>) -> std::collections::BTreeSet<usize> {
+    use horned_owl::model::Datatype;
+    use horned_owl::visitor::immutable::{Visit, Walk};
+    struct Find(std::collections::BTreeSet<usize>);
+    impl<A: ForIRI> Visit<A> for Find {
+        fn visit_datatype(&mut self, dt: &Datatype<A>) {
+            partial_members_of(dt.0.as_ref(), &mut self.0);
+        }
+        fn visit_literal(&mut self, l: &Literal<A>) {
+            if let Literal::Datatype { datatype_iri, .. } = l {
+                partial_members_of(datatype_iri.as_ref(), &mut self.0);
+            }
+        }
+    }
+    let mut walk = Walk::new(Find(std::collections::BTreeSet::new()));
+    walk.component(c);
+    walk.into_visit().0
+}
+
+/// #759 (D10): a kept axiom over a partially supported non-map datatype is reasoned
+/// with a weaker or assumed semantics, so it is counted in `dropped` as approximated,
+/// once per such datatype it uses. Before this, `xsd:date` with `xsd:integer` on one
+/// property left a class satisfiable with `dropped` empty and `completeness_guaranteed`
+/// true.
+fn record_partial_datatype_use<A: ForIRI>(c: &Component<A>, dropped: &mut crate::DroppedAxioms) {
+    // The per-component walk runs only when the pre-scan found a mention at all.
+    if !PARTIAL_DATATYPE_SEEN.get() {
+        return;
+    }
+    for i in partial_non_map_datatypes(c) {
+        let label = PARTIAL_NON_MAP_DATATYPES[i].1;
+        dropped.record(format!("{}: {label}", component_kind(c)));
+    }
+}
+
+/// One walk over the source for #759/#760. Returns whether it has a qualified data
+/// cardinality (a `DataMinCardinality`, `DataMaxCardinality` or `DataExactCardinality` in
+/// any position), and whether it mentions a [`PARTIAL_NON_MAP_DATATYPES`] member.
+fn datatype_prescan<A: ForIRI>(src: &SetOntology<A>) -> (bool, bool) {
+    use horned_owl::model::Datatype;
+    use horned_owl::visitor::immutable::{Visit, Walk};
+    struct Find(bool, bool);
+    impl<A: ForIRI> Visit<A> for Find {
+        fn visit_class_expression(&mut self, ce: &ClassExpression<A>) {
+            self.0 |= matches!(
+                ce,
+                ClassExpression::DataMinCardinality { .. }
+                    | ClassExpression::DataMaxCardinality { .. }
+                    | ClassExpression::DataExactCardinality { .. }
+            );
+        }
+        fn visit_datatype(&mut self, dt: &Datatype<A>) {
+            self.1 |= partial_member(dt.0.as_ref()).is_some();
+        }
+        fn visit_literal(&mut self, l: &Literal<A>) {
+            if let Literal::Datatype { datatype_iri, .. } = l {
+                self.1 |= partial_member(datatype_iri.as_ref()).is_some();
+            }
+        }
+    }
+    let mut walk = Walk::new(Find(false, false));
+    for c in src {
+        walk.annotated_component(c);
+    }
+    let f = walk.into_visit();
+    if f.1 {
+        PARTIAL_ALIASES.set(partial_aliases(src));
+    }
+    (f.0, f.1)
+}
+
+/// Review F1: for each datatype whose `DatatypeDefinition` mentions a
+/// [`PARTIAL_NON_MAP_DATATYPES`] member, transitively, the members it stands for (a
+/// fixpoint over the definitions; cycles terminate because the sets only grow).
+fn partial_aliases<A: ForIRI>(src: &SetOntology<A>) -> PartialAliases {
+    use horned_owl::model::Datatype;
+    use horned_owl::visitor::immutable::{Visit, Walk};
+    struct Mentions(std::collections::HashSet<String>);
+    impl<A: ForIRI> Visit<A> for Mentions {
+        fn visit_datatype(&mut self, dt: &Datatype<A>) {
+            self.0.insert(dt.0.as_ref().to_string());
+        }
+        fn visit_literal(&mut self, l: &Literal<A>) {
+            if let Literal::Datatype { datatype_iri, .. } = l {
+                self.0.insert(datatype_iri.as_ref().to_string());
+            }
+        }
+    }
+    let defs: Vec<(String, std::collections::HashSet<String>)> = src
+        .iter()
+        .filter_map(|ac| match &ac.component {
+            Component::DatatypeDefinition(d) => {
+                let mut walk = Walk::new(Mentions(std::collections::HashSet::new()));
+                walk.data_range(&d.range);
+                Some((d.kind.0.as_ref().to_string(), walk.into_visit().0))
+            }
+            _ => None,
+        })
+        .collect();
+    let mut aliases = PartialAliases::new();
+    loop {
+        let mut changed = false;
+        for (kind, mentions) in &defs {
+            let mut found: std::collections::BTreeSet<usize> = std::collections::BTreeSet::new();
+            for m in mentions {
+                found.extend(partial_member(m));
+                if let Some(ms) = aliases.get(m) {
+                    found.extend(ms.iter().copied());
+                }
+            }
+            if found.is_empty() {
+                continue;
+            }
+            let entry = aliases.entry(kind.clone()).or_default();
+            let before = entry.len();
+            entry.extend(found);
+            changed |= entry.len() != before;
+        }
+        if !changed {
+            return aliases;
+        }
+    }
+}
+
+/// Defined datatype IRI → the [`PARTIAL_NON_MAP_DATATYPES`] indices it stands for.
+type PartialAliases = std::collections::HashMap<String, std::collections::BTreeSet<usize>>;
 
 /// The IRIs the source uses as data properties, in ANY position: declarations, data
 /// axioms, and data restrictions inside class expressions (`DataSomeValuesFrom`,
@@ -4471,6 +4889,8 @@ fn seed_dkey_subsumptions(out: &mut InternalOntology) {
     seed_bucket(out, &dec_dkeys, OrdRange::subset);
     seed_bucket(out, &date_dkeys, OrdRange::subset);
     seed_bucket(out, &dt_dkeys, OrdRange::subset);
+    // #760: before `dt_dkeys` is read for the families below, which `dts_key` joins.
+    let dts_key = seed_datetimestamp(out, &dt_dkeys);
     if dkey_str_size_index_enabled() {
         seed_str_bucket_indexed(out, &str_dkeys);
     } else {
@@ -4692,10 +5112,16 @@ fn seed_dkey_subsumptions(out: &mut InternalOntology) {
         numeric.extend(&dec_o);
         let string: Vec<ClassId> = str_dkeys.iter().map(|(c, _)| *c).collect();
         // Language-tagged VALUES only. A bare `rdf:langString` range (the `Top` key) is
-        // left out: HermiT and Konclude both read it OWL-2-style as containing plain
-        // strings, so `Range(p, rdf:langString)` with a plain string value is
-        // satisfiable for them. The uncontested direction, a string range against a
-        // language-tagged value, still clashes.
+        // left out. `rdf:langString` is not in the OWL 2 datatype map, so an input using it
+        // is not OWL 2 DL and the Direct Semantics gives no answer. By RDF 1.1 (Concepts
+        // §3.3, Semantics §7) its values all carry a non-empty language tag, so it is
+        // disjoint from `xsd:string`; `HermiT` reads it as holding plain strings
+        // (`docs/assurance/oracle-defects.md`, *Limits that are not defects*). The `TBox`
+        // clash is not claimed here. The literal pre-check does find `Range(p,
+        // rdf:langString)` against `"abc"` inconsistent, the RDF 1.1 answer. Every axiom
+        // using `rdf:langString` is counted in `dropped` as approximated (#759 pattern), so
+        // neither answer is certified. A string range against a language-tagged value
+        // still clashes.
         let lang: Vec<ClassId> = lang_dkeys
             .iter()
             .filter(|(_, r)| !matches!(r, crate::data_axioms::LangSet::Top))
@@ -4703,6 +5129,8 @@ fn seed_dkey_subsumptions(out: &mut InternalOntology) {
             .collect();
         let mut datetime: Vec<ClassId> = dt_dkeys.iter().map(|(c, _)| *c).collect();
         datetime.extend(&dt_o);
+        // #760: `xsd:dateTimeStamp ⊆ xsd:dateTime`, so its key is in the family too.
+        datetime.extend(dts_key);
         // #314: `xsd:boolean` and `xsd:anyURI` reuse the `StrSet` encoding but are
         // their own families. Unlike bare `rdf:langString`, a bare `xsd:anyURI`
         // range is disjoint from plain strings for `HermiT` too, so no key is left out.
@@ -4720,6 +5148,27 @@ fn seed_dkey_subsumptions(out: &mut InternalOntology) {
             {
                 let ck = out.concepts.atomic(k);
                 out.axioms.push(Axiom::DisjointClasses(vec![cp, ck]));
+            }
+        }
+        // #759 survey: a bare `rdf:langString` range is left out of the `langstring`
+        // family (see above), which also left it overlapping `xsd:integer`, so
+        // `Range(p, rdf:langString)`, `Range(p, xsd:integer)`, `C ⊑ ∃p.rdfs:Literal` kept
+        // `C` satisfiable and certified (`HermiT`: unsat). On RDF 1.1's reading and on
+        // `HermiT`'s alike it holds only strings, so like `P` it is disjoint from the
+        // non-text families.
+        for (t, _) in lang_dkeys
+            .iter()
+            .filter(|(_, r)| matches!(r, crate::data_axioms::LangSet::Top))
+        {
+            let ct = out.concepts.atomic(*t);
+            for &k in numeric
+                .iter()
+                .chain(&datetime)
+                .chain(&boolean)
+                .chain(&any_uri)
+            {
+                let ck = out.concepts.atomic(k);
+                out.axioms.push(Axiom::DisjointClasses(vec![ct, ck]));
             }
         }
         seed_family_disjoint(
@@ -5600,10 +6049,16 @@ fn uncounted_filter_risk(out: &InternalOntology) -> bool {
         ConceptExpr::Atomic(id) => Some(out.vocabulary.class_iri(*id)),
         _ => None,
     };
+    // #760: the `xsd:dateTimeStamp` key `S` has no counting range either, alone or in
+    // the conjunction a restricted or intersected `dateTimeStamp` lowers to.
+    let dts = dts_dkey_iri();
+    let is_dts = |c: ConceptId| key_iri(c).is_some_and(|iri| iri == dts);
     let uncounted = |f: ConceptId| match out.concepts.get(f) {
         ConceptExpr::Not(inner) => key_iri(*inner).is_some_and(is_dkey_iri),
-        ConceptExpr::Atomic(_) => key_iri(f)
-            .is_some_and(|iri| iri == plain_dkey_iri() || parse_lang_dkey_iri(iri).is_some()),
+        ConceptExpr::Atomic(_) => key_iri(f).is_some_and(|iri| {
+            iri == plain_dkey_iri() || parse_lang_dkey_iri(iri).is_some() || iri == dts
+        }),
+        ConceptExpr::And(args) => args.iter().any(|a| is_dts(*a)),
         _ => false,
     };
     let mut filtered: HashSet<RoleId> = HashSet::new();
@@ -6048,8 +6503,9 @@ fn count_dkey_split_risks(
     dt.extend(b.dt_oneof.iter().map(|(c, s)| (*c, K::DtPts(s))));
     scan_ordered(&dt, datetime_hull, &told, &mut flagged);
     // Strings and language-tagged strings, with `rdf:PlainLiteral` over both. A bare
-    // `rdf:langString` (`LangSet::Top`) joins the string space too: `HermiT` and Konclude
-    // read it as holding plain strings (see the family-disjointness note above), and
+    // `rdf:langString` (`LangSet::Top`) joins the string space too: `HermiT` reads it as
+    // holding plain strings (RDF 1.1 does not; the type is outside the OWL 2 map, see the
+    // family-disjointness note above), and
     // no `str ⊑ lang` edge is seeded, so `hasValue(d,"a")` against `∃d.rdf:langString`
     // is a miss relative to them. Undecided `Str`/`Lang` pairs count as meeting.
     let mut text: Vec<(ClassId, K<'_>)> = b.str.iter().map(|(c, s)| (*c, K::Str(s))).collect();

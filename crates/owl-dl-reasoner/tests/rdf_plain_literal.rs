@@ -201,11 +201,34 @@ fn a_typed_plain_literal_without_an_at_sign_drops_visibly() {
 
 /// `HermiT` reads a bare `rdf:langString` range as admitting plain strings, and
 /// #315 keeps that key out of the langString family, so a plain string typed
-/// `rdf:PlainLiteral` stays satisfiable under it.
+/// `rdf:PlainLiteral` stays satisfiable under it. `rdf:langString` is outside the
+/// OWL 2 datatype map (#761), so the range axiom, and only it, is reported as
+/// approximated; the `rdf:PlainLiteral` literal is not.
 #[test]
 fn a_bare_lang_string_range_admits_a_typed_plain_string() {
-    assert!(c_satisfiable(
+    let o = onto(
         "DataPropertyRange(:p rdf:langString) \
-         SubClassOf(:C DataHasValue(:p \"x@\"^^rdf:PlainLiteral))"
-    ));
+         SubClassOf(:C DataHasValue(:p \"x@\"^^rdf:PlainLiteral))",
+    );
+    let dropped = dropped_axioms(&o).unwrap();
+    let kinds: Vec<(String, u64)> = dropped
+        .by_kind()
+        .iter()
+        .map(|(k, n)| (k.clone(), *n))
+        .collect();
+    assert_eq!(
+        kinds,
+        [(LANG_STRING_RANGE_APPROXIMATED.to_string(), 1)],
+        "{dropped:?}"
+    );
+    let unsat = classify_top_down_with_timeout(&o, Duration::from_secs(10))
+        .expect("classify")
+        .unsatisfiable_classes()
+        .contains(&C);
+    assert!(!unsat);
+    assert!(is_class_satisfiable(&o, C).unwrap());
 }
+
+/// The `dropped` kind of a `DataPropertyRange` over `rdf:langString` (#761).
+const LANG_STRING_RANGE_APPROXIMATED: &str = "DataPropertyRange: approximated (rdf:langString: \
+     outside the OWL 2 datatype map; RDF 1.1 value space assumed)";

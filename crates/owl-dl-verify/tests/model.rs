@@ -1050,12 +1050,44 @@ fn piecewise_construction_cannot_certify_reuse() {
     assert!(matches!(verdict, Verdict::Verified { .. }), "{verdict:?}");
     assert!(certificate.is_none());
 
-    let (mut built, reasons) = owl_dl_verify::build_model(&internal, &bounds).expect("build");
-    assert!(reasons.is_empty());
-    assert!(
-        built
-            .close_chains_and_transitivity(&internal, &bounds)
-            .is_empty()
-    );
-    assert!(owl_dl_verify::verify(built, &internal, None).1.is_none());
+    // Start clean each time so one method cannot mask a missing reset in another.
+    // CHAIN still satisfies every axiom after each call, isolating reuse eligibility.
+    for method in [
+        "intern",
+        "with_hierarchy",
+        "expand",
+        "expand_from_axioms",
+        "close_chains_and_transitivity",
+    ] {
+        let (mut built, reasons) = owl_dl_verify::build_model(&internal, &bounds).expect("build");
+        assert!(reasons.is_empty(), "{method}: {reasons:?}");
+        match method {
+            "intern" => {
+                built.intern(Vec::new());
+            }
+            "with_hierarchy" => built = built.with_hierarchy(build_role_hierarchy(&internal)),
+            "expand" => assert!(
+                built
+                    .expand(&internal, &subs, &facts, &eff, &bounds)
+                    .is_empty()
+            ),
+            "expand_from_axioms" => assert!(
+                built
+                    .expand_from_axioms(&internal, &subs, &eff, &bounds)
+                    .is_empty()
+            ),
+            "close_chains_and_transitivity" => assert!(
+                built
+                    .close_chains_and_transitivity(&internal, &bounds)
+                    .is_empty()
+            ),
+            _ => unreachable!(),
+        }
+        let (verdict, certificate) = owl_dl_verify::verify(built, &internal, None);
+        assert!(
+            matches!(verdict, Verdict::Verified { .. }),
+            "{method}: {verdict:?}"
+        );
+        assert!(certificate.is_none(), "{method} left the model reusable");
+    }
 }

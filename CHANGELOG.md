@@ -26,6 +26,7 @@ All notable changes to rustdl are documented here. Format is based on
   `# coherent: no unsatisfiable classes`. A script that parses either line needs updating.
 
 ### Added
+- `rustdl verify-el --max-rounds N` overrides the model construction round limit. Reaching the limit returns `unresolved` (exit 3). The default remains 8 rounds (#781).
 - **`xsd:dateTimeStamp` is reasoned with (#760).** It is in the OWL 2 datatype map (§4.7) and
   was dropped as `unsupported data range`. Now the bare type is one key `S`, a facet restriction
   is `S ⊓ dateTime[facets]`, and `S ⊑ xsd:dateTime`. `S` is disjoint from the other datatype

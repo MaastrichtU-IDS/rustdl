@@ -591,6 +591,10 @@ struct Nodes {
     /// #613 part B: the lowest node index written since it was last reset to `None`
     /// (the blocking memo's validity check).
     low_water: Option<usize>,
+    /// #680 S1: a write stamp, bumped by every write, push and clear, and by the
+    /// engine on a restore and a merge, never lowered. Two reads under the same stamp
+    /// see the same graph (see `HyperEngine::block_epoch_memo`).
+    writes: u64,
 }
 
 /// #613 B4: the shortest candidate scan (parent-role bucket, or node count under
@@ -604,6 +608,23 @@ struct NodeHdr {
     labels_len: u32,
     parent: Option<HNode>,
     label_sig: u64,
+}
+
+/// #680 S1: one node's entry in the `is_blocked` graph-stamp memo: the scan's answer,
+/// the inputs it was computed under besides the graph (`Nodes::writes`), and the
+/// counters it bumped, which a hit bumps again.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct BlockEpochEntry {
+    /// `Nodes::writes + 1` when scanned; 0 is never valid.
+    stamp: u64,
+    probe_floor: Option<usize>,
+    nominal_guard: bool,
+    nn_guard: bool,
+    blocked: bool,
+    /// The scan's increments of `block_eligible`, `nominal_parent_scan_skips`,
+    /// `block_compares`, `nn_guard_checks`, `nn_guard_refusals`,
+    /// `nominal_parent_refusals` and `blocks_fired`, in that order.
+    deltas: [u64; 7],
 }
 
 impl NodeHdr {
@@ -623,6 +644,7 @@ impl Nodes {
     }
 
     fn push(&mut self, n: HyperNode) {
+        self.writes += 1;
         self.hdr.push(NodeHdr::of(&n));
         self.is_dirty.push(false);
         self.v.push(std::rc::Rc::new(n));
@@ -632,6 +654,7 @@ impl Nodes {
         self.v.clear();
         // Everything is rewritten from here: no memo survives.
         self.low_water = Some(0);
+        self.writes += 1;
         self.hdr.clear();
         self.dirty.clear();
         self.is_dirty.clear();
@@ -650,6 +673,7 @@ impl Nodes {
 
     #[inline]
     fn mark(&mut self, i: usize) {
+        self.writes += 1;
         if self.low_water.is_none_or(|w| i < w) {
             self.low_water = Some(i);
         }
@@ -698,6 +722,7 @@ impl Nodes {
             dirty: Vec::new(),
             is_dirty: vec![false; self.is_dirty.len()],
             low_water: None,
+            writes: self.writes,
         }
     }
 }
@@ -1005,6 +1030,10 @@ pub struct SearchStats {
     pub blocks_fired: u64,
     /// #613 part B (B2): `is_blocked` answered `true` from the witness cache.
     pub block_witness_hits: u64,
+    /// #680 S1: `is_blocked` answers replayed from the graph-stamp memo
+    /// (`HyperEngine::block_epoch_memo`): the graph had not changed since the same
+    /// node was last scanned, so the scan would repeat itself.
+    pub block_epoch_hits: u64,
     /// #613 part B (B3): `is_blocked` answered `false` from the memo.
     pub block_memo_hits: u64,
     /// #376: would-be blocks checked by the nominal-witness guard.
@@ -1300,6 +1329,11 @@ pub struct HyperEngine<'c> {
     block_witness: Vec<u32>,
     /// B3: the last node found not blocked, with `merges_done` at the time.
     block_memo: Option<(HNode, u64)>,
+    /// #680 S1: the graph-stamp memo of [`Self::is_blocked`] (see
+    /// `block_epoch_memo`). On by default; tests turn it off for parity runs.
+    block_epoch_on: bool,
+    /// #680 S1: per node, the last uncached scan's answer under its graph stamp.
+    block_epoch: Vec<BlockEpochEntry>,
     /// #613 B4: [`crate::wedge_block_label_index_enabled`].
     block_label_index_on: bool,
     /// #613 B4: the shortest scan that uses the label index ([`LABEL_INDEX_MIN`];
@@ -2468,6 +2502,8 @@ impl<'c> HyperEngine<'c> {
             block_memo_on: crate::wedge_block_memo_enabled(),
             block_witness: Vec::new(),
             block_memo: None,
+            block_epoch_on: true,
+            block_epoch: Vec::new(),
             block_label_index_on: crate::wedge_block_label_index_enabled(),
             label_index_min: if cfg!(debug_assertions) {
                 0
@@ -2599,6 +2635,8 @@ impl<'c> HyperEngine<'c> {
             block_memo_on: crate::wedge_block_memo_enabled(),
             block_witness: Vec::new(),
             block_memo: None,
+            block_epoch_on: true,
+            block_epoch: Vec::new(),
             block_label_index_on: crate::wedge_block_label_index_enabled(),
             label_index_min: if cfg!(debug_assertions) {
                 0
@@ -3986,6 +4024,9 @@ impl<'c> HyperEngine<'c> {
             }
             return answer;
         }
+        if !cacheable && self.block_epoch_on {
+            return self.block_epoch_memo(n, ln_order);
+        }
         let blocker = self.blocked_scan(n, ln_order);
         if cacheable {
             match blocker {
@@ -4091,6 +4132,102 @@ impl<'c> HyperEngine<'c> {
                 &self.nodes[np.index()].labels,
                 &self.nodes[mp.index()].labels,
             )
+    }
+
+    /// The counters [`Self::blocked_scan`] bumps, in `BlockEpochEntry::deltas` order.
+    fn block_scan_counters(&self) -> [u64; 7] {
+        let s = &self.stats;
+        [
+            s.block_eligible,
+            s.nominal_parent_scan_skips,
+            s.block_compares,
+            s.nn_guard_checks,
+            s.nn_guard_refusals,
+            s.nominal_parent_refusals,
+            s.blocks_fired,
+        ]
+    }
+
+    /// #680 S1: [`Self::is_blocked`] where the B2/B3 caches do not apply (a nominal
+    /// guard or a possible `≤` on a nominal): the scan, or its answer replayed when
+    /// nothing it reads has changed since it last ran for `n`.
+    ///
+    /// The scan is a pure function of the graph (labels, edges, `at_most`, parents,
+    /// parent roles, `pruned`, the merge union-find and the parent-role buckets) and
+    /// of `probe_floor`, `nominal_guard` and `nn_guard`. Every graph write goes
+    /// through `Nodes` (`IndexMut`, `iter_mut`, `push`, `clear`), which bumps
+    /// `Nodes::writes`; a merge bumps it too, and a restore sets it past every stamp
+    /// issued so far. The buckets and the label index change only with a node push or
+    /// a label write, and `nn_possible` and `visible_nominals` are functions of the
+    /// graph. So an entry whose stamp and flags match was scanned on this very graph,
+    /// and its answer is the scan's. The label index changes which candidates are
+    /// walked, never the blocker found (#613 B4).
+    ///
+    /// A hit bumps the scan's counters by what the scan bumped: `nn_guard_refusals`
+    /// feeds the #564 merge-churn guard, and the others keep the trace identical, so
+    /// the search takes the same decisions with the memo on or off.
+    ///
+    /// Why it pays (S1, `S1_k900183`): a fixpoint pass that builds nothing re-fires
+    /// every generating clause from the graph, and each asks `is_blocked` again of an
+    /// unchanged graph. Under the #675 nominal-parent guard most candidates are refused
+    /// and the rest go through `nn_counted`, whose `≤` counts walk a nominal's ever
+    /// longer edge lists, so each repeated scan cost more as the decide went on.
+    fn block_epoch_memo(&mut self, n: HNode, ln_order: u32) -> bool {
+        let i = n.index();
+        let stamp = self.nodes.writes + 1;
+        let key = (self.probe_floor, self.nominal_guard, self.nn_guard);
+        if let Some(e) = self.block_epoch.get(i).copied()
+            && e.stamp == stamp
+            && (e.probe_floor, e.nominal_guard, e.nn_guard) == key
+        {
+            #[cfg(debug_assertions)]
+            {
+                // Shadow: the scan must agree, counters included. It runs on a copy of
+                // the stats, so debug and release builds take the same decisions.
+                let saved = self.stats.clone();
+                let before = self.block_scan_counters();
+                let scanned = self.blocked_scan(n, ln_order).is_some();
+                let after = self.block_scan_counters();
+                self.stats = saved;
+                let deltas: Vec<u64> = after.iter().zip(before).map(|(a, b)| a - b).collect();
+                debug_assert_eq!(
+                    (scanned, deltas.as_slice()),
+                    (e.blocked, &e.deltas[..]),
+                    "#680 S1: the graph-stamp memo disagrees with the scan at {n:?}"
+                );
+            }
+            self.stats.block_epoch_hits += 1;
+            self.stats.block_eligible += e.deltas[0];
+            self.stats.nominal_parent_scan_skips += e.deltas[1];
+            self.stats.block_compares += e.deltas[2];
+            self.stats.nn_guard_checks += e.deltas[3];
+            self.stats.nn_guard_refusals += e.deltas[4];
+            self.stats.nominal_parent_refusals += e.deltas[5];
+            self.stats.blocks_fired += e.deltas[6];
+            return e.blocked;
+        }
+        let before = self.block_scan_counters();
+        let blocked = self.blocked_scan(n, ln_order).is_some();
+        let after = self.block_scan_counters();
+        // The scan writes no node (it reads the graph and the stats only; building
+        // the label index touches neither), so the stamp it ran under still holds.
+        debug_assert_eq!(self.nodes.writes + 1, stamp, "#680 S1: the scan wrote the graph");
+        if self.block_epoch.len() <= i {
+            self.block_epoch.resize(i + 1, BlockEpochEntry::default());
+        }
+        let mut deltas = [0u64; 7];
+        for (d, (a, b)) in deltas.iter_mut().zip(after.iter().zip(before)) {
+            *d = a - b;
+        }
+        self.block_epoch[i] = BlockEpochEntry {
+            stamp,
+            probe_floor: key.0,
+            nominal_guard: key.1,
+            nn_guard: key.2,
+            blocked,
+            deltas,
+        };
+        blocked
     }
 
     /// The blocking scan behind [`Self::is_blocked`]: the first blocker found, if any.
@@ -5215,13 +5352,15 @@ impl<'c> HyperEngine<'c> {
         // compares per `is_blocked` call can be read against the node count.
         if std::env::var_os("RUSTDL_TRACE_BLOCK_STATS").is_some() {
             eprintln!(
-                "block-stats: nodes={} calls={} compares={} fired={} witness_hits={} memo_hits={} indexed={}",
+                "block-stats: nodes={} calls={} compares={} fired={} witness_hits={} memo_hits={} \
+                 epoch_hits={} indexed={}",
                 self.nodes.len(),
                 self.stats.is_blocked_calls,
                 self.stats.block_compares,
                 self.stats.blocks_fired,
                 self.stats.block_witness_hits,
                 self.stats.block_memo_hits,
+                self.stats.block_epoch_hits,
                 self.label_index.is_some(),
             );
         }
@@ -5755,6 +5894,8 @@ impl<'c> HyperEngine<'c> {
             block_memo_on: crate::wedge_block_memo_enabled(),
             block_witness: Vec::new(),
             block_memo: None,
+            block_epoch_on: true,
+            block_epoch: Vec::new(),
             block_label_index_on: crate::wedge_block_label_index_enabled(),
             label_index_min: if cfg!(debug_assertions) {
                 0
@@ -6537,7 +6678,11 @@ impl<'c> HyperEngine<'c> {
     }
 
     fn restore(&mut self, saved: Snapshot) {
+        // #680 S1: the restored graph gets a stamp no earlier state had (the saved
+        // one is older than any stamp issued since), so no epoch memo survives.
+        let stamp = self.nodes.writes + 1;
         self.nodes = saved.nodes;
+        self.nodes.writes = stamp;
         // #613 part B: the memo names a state this restore abandons.
         self.block_memo = None;
         // #613 B4: take the abandoned branch's label-index entries back out (labels
@@ -7512,6 +7657,8 @@ impl<'c> HyperEngine<'c> {
         // #683: `s_i` absorbs `s_j` and everything merged into it. `s_j`'s own list
         // stays, so a prune of `s_j` below still reaches those nodes' children.
         self.representative[s_j.index()].set(s_i);
+        // #680 S1: a merge changes what `resolve` returns: a new graph stamp.
+        self.nodes.writes += 1;
         let mut gone = self.nodes[s_j.index()].absorbed.clone();
         gone.push(s_j);
         self.nodes[s_i.index()].absorbed.extend(gone);

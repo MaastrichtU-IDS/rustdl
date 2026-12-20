@@ -1107,6 +1107,12 @@ fn role_is_bot(iri: &str, sig: &HashSet<String>) -> bool {
     iri != owl_dl_core::top_bottom_roles::OWL_TOP_OBJECT_PROPERTY && !sig.contains(iri)
 }
 
+/// Data-side twin of [`role_is_bot`]: `owl:topDataProperty` is the universal
+/// data role, so it stays non-empty outside the seed signature too.
+fn data_role_is_bot(iri: &str, sig: &HashSet<String>) -> bool {
+    iri != owl_dl_core::top_bottom_roles::OWL_TOP_DATA_PROPERTY && !sig.contains(iri)
+}
+
 /// Is `ce` provably ⊥ ("equivalent to owl:Nothing") under ⊥-locality w.r.t.
 /// `sig`? External class names (∉ `sig`) and external user-defined roles map to ⊥/empty.
 /// Returns `true` only when provably ⊥; unknown constructs return `false`.
@@ -1133,10 +1139,10 @@ fn ce_is_bot<A: ForIRI>(ce: &ClassExpression<A>, sig: &HashSet<String>) -> bool 
             }
             CE::ObjectOneOf(inds) => inds.is_empty(),
             CE::DataSomeValuesFrom { dp, .. } | CE::DataHasValue { dp, .. } => {
-                !sig.contains(dp.0.as_ref())
+                data_role_is_bot(dp.0.as_ref(), sig)
             }
             CE::DataMinCardinality { n, dp, .. } | CE::DataExactCardinality { n, dp, .. } => {
-                *n >= 1 && !sig.contains(dp.0.as_ref())
+                *n >= 1 && data_role_is_bot(dp.0.as_ref(), sig)
             }
             _ => false,
         }
@@ -1165,7 +1171,7 @@ fn ce_is_top<A: ForIRI>(ce: &ClassExpression<A>, sig: &HashSet<String>) -> bool 
                 *n == 0 && (role_is_bot(ope_iri(ope), sig) || ce_is_bot(bce, sig))
             }
             CE::DataAllValuesFrom { dp, .. } | CE::DataMaxCardinality { dp, .. } => {
-                !sig.contains(dp.0.as_ref())
+                data_role_is_bot(dp.0.as_ref(), sig)
             }
             _ => false,
         }
@@ -1206,16 +1212,16 @@ fn is_bot_local<A: ForIRI>(c: &Component<A>, sig: &HashSet<String>) -> bool {
         C::SubObjectPropertyOf(a) => sub_ope_is_bot(&a.sub, sig),
         C::ObjectPropertyDomain(a) => role_is_bot(ope_iri(&a.ope), sig) || ce_is_top(&a.ce, sig),
         C::ObjectPropertyRange(a) => role_is_bot(ope_iri(&a.ope), sig) || ce_is_top(&a.ce, sig),
-        C::DataPropertyDomain(a) => !sig.contains(dp_iri(&a.dp)) || ce_is_top(&a.ce, sig),
+        C::DataPropertyDomain(a) => data_role_is_bot(dp_iri(&a.dp), sig) || ce_is_top(&a.ce, sig),
         C::FunctionalObjectProperty(a) => role_is_bot(ope_iri(&a.0), sig),
         C::InverseFunctionalObjectProperty(a) => role_is_bot(ope_iri(&a.0), sig),
         C::TransitiveObjectProperty(a) => role_is_bot(ope_iri(&a.0), sig),
         C::SymmetricObjectProperty(a) => role_is_bot(ope_iri(&a.0), sig),
         C::AsymmetricObjectProperty(a) => role_is_bot(ope_iri(&a.0), sig),
         C::IrreflexiveObjectProperty(a) => role_is_bot(ope_iri(&a.0), sig),
-        C::FunctionalDataProperty(a) => !sig.contains(dp_iri(&a.0)),
-        C::DataPropertyRange(a) => !sig.contains(dp_iri(&a.dp)),
-        C::SubDataPropertyOf(a) => !sig.contains(dp_iri(&a.sub)),
+        C::FunctionalDataProperty(a) => data_role_is_bot(dp_iri(&a.0), sig),
+        C::DataPropertyRange(a) => data_role_is_bot(dp_iri(&a.dp), sig),
+        C::SubDataPropertyOf(a) => data_role_is_bot(dp_iri(&a.sub), sig),
         C::InverseObjectProperties(a) => {
             role_is_bot(op_iri(&a.0), sig) && role_is_bot(op_iri(&a.1), sig)
         }
@@ -1223,8 +1229,13 @@ fn is_bot_local<A: ForIRI>(c: &Component<A>, sig: &HashSet<String>) -> bool {
         C::DisjointObjectProperties(a) => {
             a.0.iter().filter(|p| !role_is_bot(ope_iri(p), sig)).count() <= 1
         }
-        C::EquivalentDataProperties(a) => a.0.iter().all(|p| !sig.contains(dp_iri(p))),
-        C::DisjointDataProperties(a) => a.0.iter().filter(|p| sig.contains(dp_iri(p))).count() <= 1,
+        C::EquivalentDataProperties(a) => a.0.iter().all(|p| data_role_is_bot(dp_iri(p), sig)),
+        C::DisjointDataProperties(a) => {
+            a.0.iter()
+                .filter(|p| !data_role_is_bot(dp_iri(p), sig))
+                .count()
+                <= 1
+        }
         // ReflexiveObjectProperty (⊤ ⊑ ∃R.Self), ABox assertions, HasKey,
         // DisjointUnion, datatype defs, and anything else: NOT provably local.
         _ => false,
@@ -2542,13 +2553,28 @@ fn universal_role_module_controls() {
         (axioms, module)
     };
     // These three modules contain exactly the logical axioms of the source.
-    for src in [
-        include_str!("../../owl-dl-bench/fixtures/10_disjoint_clash_unsat.ofn"),
-        include_str!("../../owl-dl-bench/fixtures/26_pizza_disjoint_unsat.ofn"),
-        include_str!("../../owl-dl-bench/fixtures/61_transitive_role_propagation_unsat.ofn"),
+    let hdr = "Prefix(:=<http://rustdl.test/>) Prefix(owl:=<http://www.w3.org/2002/07/owl#>)";
+    for body in [
+        "Declaration(Class(:A)) Declaration(Class(:B)) Declaration(Class(:Test))
+         DisjointClasses(:A :B)
+         EquivalentClasses(:Test ObjectIntersectionOf(:A :B))",
+        "Declaration(Class(:Veg)) Declaration(Class(:Meat)) Declaration(Class(:Test))
+         Declaration(ObjectProperty(:hasTopping))
+         DisjointClasses(:Veg :Meat)
+         EquivalentClasses(:Test ObjectIntersectionOf(
+             ObjectAllValuesFrom(:hasTopping :Veg) ObjectSomeValuesFrom(:hasTopping :Meat)))",
+        "Declaration(Class(:Test)) Declaration(Class(:A)) Declaration(ObjectProperty(:r))
+         Declaration(NamedIndividual(:a)) Declaration(NamedIndividual(:b))
+         Declaration(NamedIndividual(:c))
+         TransitiveObjectProperty(:r)
+         ObjectPropertyAssertion(:r :a :b) ObjectPropertyAssertion(:r :b :c)
+         ClassAssertion(:A :c)
+         ClassAssertion(ObjectAllValuesFrom(:r ObjectComplementOf(:A)) :a)
+         EquivalentClasses(:Test ObjectOneOf(:a))",
     ] {
+        let src = format!("{hdr} Ontology({body})");
         assert!(!src.contains("topObjectProperty"));
-        let (axioms, module) = extract(src, &["http://rustdl.test/Test"]);
+        let (axioms, module) = extract(&src, &["http://rustdl.test/Test"]);
         assert!(!axioms.is_empty());
         assert_eq!(module, axioms);
     }
@@ -2566,4 +2592,137 @@ fn universal_role_module_controls() {
     // The unrelated X ⊑ Y must stay out even when the universal role is retained.
     assert!(!module.contains(&axioms[0]) && !module.contains(&axioms[1]));
     assert_eq!(module.len(), 1);
+}
+
+/// One row per `role_is_bot` / `data_role_is_bot` arm of `is_bot_local`. `{R}` is
+/// replaced by `owl:topObjectProperty`, `ObjectInverseOf(owl:topObjectProperty)` (rows that allow
+/// an expression) and an ordinary external role `:r`. Seed signature: C, D, s, p.
+#[test]
+fn universal_role_is_bot_local_per_arm() {
+    use horned_owl::io::{ParserConfiguration, ofn::reader::read};
+    use horned_owl::model::RcStr;
+    let local = |axiom: &str| {
+        let src = format!(
+            "Prefix(:=<http://ex/#>) Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+             Prefix(rdfs:=<http://www.w3.org/2000/01/rdf-schema#>)
+             Ontology(Declaration(Class(:C)) Declaration(Class(:D)) Declaration(Class(:X))
+             Declaration(ObjectProperty(:r)) Declaration(ObjectProperty(:s))
+             Declaration(ObjectProperty(:t)) Declaration(DataProperty(:p))
+             Declaration(DataProperty(:q)) {axiom})"
+        );
+        let (ontology, _): (SetOntology<RcStr>, _) =
+            read(&mut src.as_bytes(), ParserConfiguration::default()).expect("parse");
+        let (_, axioms) = logical_axioms(&ontology);
+        assert_eq!(axioms.len(), 1, "{axiom}");
+        let sig: HashSet<String> = ["C", "D", "s", "p"]
+            .iter()
+            .map(|n| format!("http://ex/#{n}"))
+            .collect();
+        is_bot_local(&axioms[0], &sig)
+    };
+    const U: &str = "owl:topObjectProperty";
+    const INV_U: &str = "ObjectInverseOf(owl:topObjectProperty)";
+    // (axiom template, U-shaped expected local, ordinary-external-role expected local,
+    //  whether `{R}` may be an inverse expression)
+    let obj: &[(&str, bool, bool, bool)] = &[
+        (
+            "SubClassOf(ObjectSomeValuesFrom({R} :X) :D)",
+            true,
+            true,
+            true,
+        ),
+        (
+            "SubClassOf(ObjectSomeValuesFrom({R} :C) :D)",
+            false,
+            true,
+            true,
+        ),
+        (
+            "SubClassOf(ObjectMinCardinality(1 {R} :C) :D)",
+            false,
+            true,
+            true,
+        ),
+        (
+            "SubClassOf(ObjectMinCardinality(1 {R} :X) :D)",
+            true,
+            true,
+            true,
+        ),
+        (
+            "SubClassOf(:C ObjectMaxCardinality(0 {R} :C))",
+            false,
+            true,
+            true,
+        ),
+        (
+            "SubClassOf(:C ObjectAllValuesFrom({R} :D))",
+            false,
+            true,
+            true,
+        ),
+        ("SubClassOf(ObjectHasValue({R} :a) :D)", false, true, true),
+        ("SubClassOf(ObjectHasSelf({R}) :D)", false, true, true),
+        ("ObjectPropertyDomain({R} :C)", false, true, true),
+        ("ObjectPropertyRange({R} :C)", false, true, true),
+        ("SubObjectPropertyOf({R} :s)", false, true, true),
+        (
+            "SubObjectPropertyOf(ObjectPropertyChain({R} :s) :s)",
+            false,
+            true,
+            true,
+        ),
+        (
+            "SubObjectPropertyOf(ObjectPropertyChain({R} {R}) :s)",
+            false,
+            true,
+            true,
+        ),
+        ("EquivalentObjectProperties({R} :t)", false, true, true),
+        ("InverseObjectProperties({R} :t)", false, true, false),
+        ("DisjointObjectProperties({R} :t)", true, true, true),
+        ("DisjointObjectProperties({R} :s)", false, true, true),
+        ("FunctionalObjectProperty({R})", false, true, true),
+        ("InverseFunctionalObjectProperty({R})", false, true, true),
+        ("TransitiveObjectProperty({R})", false, true, false),
+        ("SymmetricObjectProperty({R})", false, true, false),
+        ("IrreflexiveObjectProperty({R})", false, true, true),
+        ("AsymmetricObjectProperty({R})", false, true, true),
+    ];
+    // Collect every mismatch so a failure names all the rows that broke.
+    let mut bad = Vec::new();
+    let mut check = |label: &str, tpl: &str, role: &str, want: bool| {
+        if local(&tpl.replace("{R}", role)) != want {
+            bad.push(format!("{label}: {tpl} (want local={want})"));
+        }
+    };
+    for &(tpl, want_u, want_r, inv_ok) in obj {
+        check("U", tpl, U, want_u);
+        check("r", tpl, ":r", want_r);
+        if inv_ok {
+            check("Inv(U)", tpl, INV_U, want_u);
+        }
+    }
+    // Data side: owl:topDataProperty is universal, owl:bottomDataProperty stays empty.
+    const TOP_DP: &str = "owl:topDataProperty";
+    let data: &[(&str, bool, bool)] = &[
+        (
+            "SubClassOf(DataSomeValuesFrom({R} rdfs:Literal) :D)",
+            false,
+            true,
+        ),
+        ("DataPropertyDomain({R} :C)", false, true),
+        ("SubDataPropertyOf({R} :q)", false, true),
+        ("FunctionalDataProperty({R})", false, true),
+        ("DisjointDataProperties({R} :p)", false, true),
+    ];
+    for &(tpl, want_top, want_q) in data {
+        check("topDP", tpl, TOP_DP, want_top);
+        check("q", tpl, ":q", want_q);
+    }
+    assert!(bad.is_empty(), "mismatched rows:\n{}", bad.join("\n"));
+    assert!(
+        local("FunctionalDataProperty(owl:bottomDataProperty)"),
+        "owl:bottomDataProperty stays empty"
+    );
 }

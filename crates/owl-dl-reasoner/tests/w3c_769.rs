@@ -56,6 +56,8 @@ fn new_feature_rational_002() {
 fn webont_miscellaneous_203() {
     let src = include_str!("fixtures/w3c769/misc-203.ofn");
     check(src, false);
+    // Normalize checkout line endings before editing the multiline literal.
+    let src = src.replace("\r\n", "\n");
     // Match surrounding whitespace. The attribute orders still differ.
     check(
         &src.replace("\"<br>", "\"\n<br>")

@@ -33,6 +33,8 @@ COLUMNS = [
     "patch", "id", "base", "layer", "expect", "killed_by", "measured_at", "verdict", "reason",
     "reviewer",
 ]
+# The legend in registry.tsv: killed_by is '-' (unmeasured) or comma-joined tokens from KILLERS.
+KILLERS = {"CI-net-full", "CI-net-defaults", "default-tests", "laws", "gen-detect", "none"}
 
 
 def header_field(text: str, name: str) -> str | None:
@@ -65,6 +67,13 @@ def main() -> int:
             errors.append(f"{row['patch']}: measured_at must be '-' or a full commit sha")
         if (row["measured_at"] == "-") != (row["killed_by"] == "-"):
             errors.append(f"{row['patch']}: killed_by and measured_at must be set together")
+        if row["killed_by"] != "-":
+            tokens = row["killed_by"].split(",")
+            bad = [t for t in tokens if t not in KILLERS]
+            if bad or ("none" in tokens and len(tokens) > 1):
+                errors.append(f"{row['patch']}: killed_by {row['killed_by']!r} is not in the legend")
+            if row["reason"] == "-":
+                errors.append(f"{row['patch']}: a measured row needs a reason")
         rows.append(row)
     seen: dict[str, dict] = {}
     for r in rows:

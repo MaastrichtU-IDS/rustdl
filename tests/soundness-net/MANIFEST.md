@@ -234,7 +234,8 @@ Every check here was run once, with the result shown. A net that cannot fail pro
     universal-role input.
   - **MD1** (`data_case_split_risk` always false): outside its own round it adds 10 unsignalled
     misses, on 363z data-split fixtures. Rebased (#758) and re-run at 08cbe209 against a control
-    at the same base: 7 unsignalled misses, on 4 g363d fixtures.
+    at the same base, it adds no new miss: it removes the signal on 7 facts, on 4 g363d
+    fixtures, that the control already misses.
   - **The full kill matrix** for the stored mutants is in `scripts/mutants/registry.tsv`
     (#363 part 2a).
 

@@ -4,8 +4,10 @@
 # docs/assurance/query-surface-ledger.md). The other gen rows stay '-' until part 3.
 # A row's killed_by and reason describe the code at measured_at, not at base.
 # base: the first token of the patch's `# base:` line.
-# killed_by: CI-net-full | CI-net-defaults | default-tests | laws | gen-detect | none (comma-joined).
-# A CI-net-defaults kill rests on a budget cut, so it depends on host timing.
+# killed_by: CI-net-full | CI-net-defaults | default-tests | laws | gen-detect (comma-joined), or none.
+# A measured row (killed_by set) needs a reason; the checker enforces both.
+# Every CI-net-* value was measured with the ci-net profile on the coder host (3 jobs on 3 cores),
+# not on the CI runner. A CI-net-defaults kill rests on budget cuts: it depends on host timing.
 # verdict (survivors only): equivalent | unreachable-on-fixtures | survived; '-' until part 2b
 # has run the default tests.
 patch	id	base	layer	expect	killed_by	measured_at	verdict	reason	reviewer
@@ -13,16 +15,16 @@ scripts/mutants/M1.patch	M1	0090dc9f820acbbc31133fb2041df46643de5e67	consistency
 scripts/mutants/M10.patch	M10	bbbf05c9241a71eb2575ba7f32ffc5f9a14722fc	disjoint surface	L5@inconsistent_small	none	08cbe20987368814de5f8e12e1d8945371c83633	-	off-surface (disjoint): as M5; default tests in part 2b	-
 scripts/mutants/M11.patch	M11	bbbf05c9241a71eb2575ba7f32ffc5f9a14722fc	individuals surface	L11@individuals_three	none	08cbe20987368814de5f8e12e1d8945371c83633	-	off-surface (individuals): as M5; default tests in part 2b	-
 scripts/mutants/M12.patch	M12	0090dc9f820acbbc31133fb2041df46643de5e67	classify --saturation-only JSON output (STRUCTURAL: classify unions the saturation, so no engine fault can break L8)	L8@pizza,L8@disjoint_up	none	08cbe20987368814de5f8e12e1d8945371c83633	-	off-surface (classify --saturation-only): as M5; default tests in part 2b	-
-scripts/mutants/M13.patch	M13	2f1b21485e355bca1e4620db2f06795de589c7a2	conversion (n-ary operands, #538); consistent / classify see it, instance / instances-expr / realize do not	U1k@nary_duplicate_538,L5@nary_duplicate_538	CI-net-full	08cbe20987368814de5f8e12e1d8945371c83633	-	5 FPs on laws-nary_duplicate_538	-
-scripts/mutants/M3.patch	M3	0090dc9f820acbbc31133fb2041df46643de5e67	wedge clausifier (owl-dl-core clause.rs)	R1@neg_disjunct_forall	CI-net-full	08cbe20987368814de5f8e12e1d8945371c83633	-	5 signalled misses (c708-anylat_abx and others)	-
-scripts/mutants/M4.patch	M4	0090dc9f820acbbc31133fb2041df46643de5e67	expression surface (sat-expr/subclass-expr/instances-expr)	L6@neg_disjunct_forall,L6@pizza	CI-net-full	08cbe20987368814de5f8e12e1d8945371c83633	-	501 FAILs, 30 unsignalled misses (perpair goes through the expression probe)	-
-scripts/mutants/M5.patch	M5	0090dc9f820acbbc31133fb2041df46643de5e67	disjoint surface	L7@disjoint_up	none	08cbe20987368814de5f8e12e1d8945371c83633	-	off-surface (disjoint): the net runs classify, consistent, realize and perpair only; default tests in part 2b	-
+scripts/mutants/M13.patch	M13	2f1b21485e355bca1e4620db2f06795de589c7a2	conversion (n-ary operands, #538); consistent / classify see it, instance / instances-expr / realize do not	U1k@nary_duplicate_538,L5@nary_duplicate_538	CI-net-full	08cbe20987368814de5f8e12e1d8945371c83633	-	5 FPs on laws-nary_duplicate_538 (KB, one per surface: classify, consistent, prophier, sat-expr, subclass-expr)	-
+scripts/mutants/M3.patch	M3	0090dc9f820acbbc31133fb2041df46643de5e67	wedge clausifier (owl-dl-core clause.rs)	R1@neg_disjunct_forall	CI-net-full	08cbe20987368814de5f8e12e1d8945371c83633	-	5 signalled misses: c708-anylat_abx on classify, consistent, prophier and realize (4), plus laws-neg_disjunct_forall classify (1)	-
+scripts/mutants/M4.patch	M4	0090dc9f820acbbc31133fb2041df46643de5e67	expression surface (sat-expr/subclass-expr/instances-expr)	L6@neg_disjunct_forall,L6@pizza	CI-net-full	08cbe20987368814de5f8e12e1d8945371c83633	-	501 FAILs, all on the net's subclass-expr surface (sub|...), 30 of them unsignalled misses; 0 on perpair	-
+scripts/mutants/M5.patch	M5	0090dc9f820acbbc31133fb2041df46643de5e67	disjoint surface	L7@disjoint_up	none	08cbe20987368814de5f8e12e1d8945371c83633	-	off-surface (disjoint): the net runs classify, consistent, realize, perpair, prophier, sat-expr and subclass-expr, none of which reaches it; default tests in part 2b	-
 scripts/mutants/M6.patch	M6	bbbf05c9241a71eb2575ba7f32ffc5f9a14722fc	realize surface	L10@realize_disjunction	CI-net-full	08cbe20987368814de5f8e12e1d8945371c83633	-	462 realize type FPs	-
-scripts/mutants/M7.patch	M7	bbbf05c9241a71eb2575ba7f32ffc5f9a14722fc	classify unsat probe	L3@pizza	CI-net-defaults	08cbe20987368814de5f8e12e1d8945371c83633	-	full: 0; defaults: 113 perpair unsat FPs (depends on a cut, so on host timing)	-
-scripts/mutants/M8a.patch	M8a	bbbf05c9241a71eb2575ba7f32ffc5f9a14722fc	EL saturator, shared by every surface	none (stale: re-derive in part 2)	CI-net-full	08cbe20987368814de5f8e12e1d8945371c83633	-	2 unsignalled misses: laws-gci_domain_nonatomic classify and perpair	-
-scripts/mutants/M8b.patch	M8b	0090dc9f820acbbc31133fb2041df46643de5e67	conversion (D4 data axioms), shared by every surface	U1@functional_data_min1	CI-net-full	08cbe20987368814de5f8e12e1d8945371c83633	-	8 unsat FPs on g363c/d data fixtures	-
+scripts/mutants/M7.patch	M7	bbbf05c9241a71eb2575ba7f32ffc5f9a14722fc	classify unsat probe	L3@pizza	CI-net-defaults	08cbe20987368814de5f8e12e1d8945371c83633	-	full: 0; defaults (budget-dependent): 113 FPs = 71 classify unsat + 41 perpair unsat + 1 perpair KB; reproduced serially 3/3 on a363n-case-00001 perpair	-
+scripts/mutants/M8a.patch	M8a	bbbf05c9241a71eb2575ba7f32ffc5f9a14722fc	EL saturator, shared by every surface	none (stale: re-derive in part 2)	CI-net-full	08cbe20987368814de5f8e12e1d8945371c83633	-	2 unsignalled misses on laws-gci_domain_nonatomic: classify and subclass-expr	-
+scripts/mutants/M8b.patch	M8b	0090dc9f820acbbc31133fb2041df46643de5e67	conversion (D4 data axioms), shared by every surface	U1@functional_data_min1	CI-net-full	08cbe20987368814de5f8e12e1d8945371c83633	-	8 unsat FPs: g363c 1, g363d 3, h722s 1, laws-functional_data_min1 3 (classify 6, sat-expr 2)	-
 scripts/mutants/M9.patch	M9	0090dc9f820acbbc31133fb2041df46643de5e67	classify JSON output	L2@pizza,L2@disjoint_up	CI-net-full	08cbe20987368814de5f8e12e1d8945371c83633	-	244311 classify pair FPs (equivalence groups)	-
-scripts/mutants/ME1.patch	ME1	a5a2e0636f0624f40dbc24f558e2d83c38be37cc	classify per-pair deadline (tableau fall-through)	none	CI-net-defaults	08cbe20987368814de5f8e12e1d8945371c83633	-	full: 0; defaults: 6821 classify pair FPs (depends on a cut, so on host timing)	-
+scripts/mutants/ME1.patch	ME1	a5a2e0636f0624f40dbc24f558e2d83c38be37cc	classify per-pair deadline (tableau fall-through)	none	CI-net-defaults	08cbe20987368814de5f8e12e1d8945371c83633	-	full: 0; defaults (budget-dependent): 6821 FPs = 6483 perpair pair + 338 classify pair; reproduced serially 3/3 on a363n-case-00001 perpair (23-45 FAILs per run)	-
 scripts/mutants/ME2.patch	ME2	a5a2e0636f0624f40dbc24f558e2d83c38be37cc	EL saturation entry points (owl-dl-saturation), process-global state	none	none	08cbe20987368814de5f8e12e1d8945371c83633	-	unreachable from the one-process-per-call CLI; default tests in part 2b	-
 scripts/gen/mutants/M13.patch	M13	5b12e5580a17cf7b48b81bb027da48222d0bb1cd	tableau, apply_max (max_witnesses): the main-tableau ≤n count	gen-polarity detect, cases 0-499 (criterion in the fuzz plan)	-	-	-	-	-
 scripts/gen/mutants/M14.patch	M14	5b12e5580a17cf7b48b81bb027da48222d0bb1cd	hypertableau wedge, distinct_role_succ: the ≤n count over predecessor edges	gen-polarity detect, cases 0-499 (criterion in the fuzz plan)	-	-	-	-	-
@@ -35,10 +37,10 @@ scripts/gen/mutants/MC4.patch	MC4	0c57c710	gen data_count profile	-	-	-	-	-	-
 scripts/gen/mutants/MC5.patch	MC5	0c57c710	gen data_count profile	-	-	-	-	-	-
 scripts/gen/mutants/MC6.patch	MC6	0c57c710	gen data_count profile	-	-	-	-	-	-
 scripts/gen/mutants/MC8.patch	MC8	0c57c710	gen data_count profile	-	-	-	-	-	-
-scripts/gen/mutants/MD1.patch	MD1	bbbf05c9241a71eb2575ba7f32ffc5f9a14722fc	gen data_range profile	-	CI-net-full,gen-detect	08cbe20987368814de5f8e12e1d8945371c83633	-	net: 7 unsignalled misses on 4 g363d fixtures; gen data_range: 19/500 (all finding)	-
+scripts/gen/mutants/MD1.patch	MD1	bbbf05c9241a71eb2575ba7f32ffc5f9a14722fc	gen data_range profile	-	CI-net-full,gen-detect	08cbe20987368814de5f8e12e1d8945371c83633	-	net: no new miss; it removes the signal on 7 facts (4 g363d fixtures) the control already misses (frozen misses lose their signal); gen data_range: 19/500 (all finding)	-
 scripts/gen/mutants/MD2.patch	MD2	d822991876e7ac3b1399da0e918fb8d4e930ef26	gen data_range profile	-	-	-	-	-	-
 scripts/gen/mutants/MD3.patch	MD3	d822991876e7ac3b1399da0e918fb8d4e930ef26	gen data_range profile	-	-	-	-	-	-
-scripts/gen/mutants/MD4.patch	MD4	bbbf05c9241a71eb2575ba7f32ffc5f9a14722fc	gen data_range profile	-	CI-net-full,gen-detect	08cbe20987368814de5f8e12e1d8945371c83633	-	net: 31 unsat FPs + 5 unsignalled misses; gen data_range: 25/500 (20 finding, 5 exposed)	-
+scripts/gen/mutants/MD4.patch	MD4	bbbf05c9241a71eb2575ba7f32ffc5f9a14722fc	gen data_range profile	-	CI-net-full,gen-detect	08cbe20987368814de5f8e12e1d8945371c83633	-	net: 31 FPs (26 unsat, 5 pair) + 5 unsignalled misses, all g363d; gen data_range: 25/500 (20 finding, 5 exposed)	-
 scripts/gen/mutants/MN0.patch	MN0	49f7a703	gen wedge_nominal profile	-	-	-	-	-	-
 scripts/gen/mutants/MN1.patch	MN1	49f7a703	gen wedge_nominal profile	-	-	-	-	-	-
 scripts/gen/mutants/MN2.patch	MN2	49f7a703	gen wedge_nominal profile	-	-	-	-	-	-

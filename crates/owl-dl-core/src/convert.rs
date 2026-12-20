@@ -6,6 +6,9 @@
 //!   [`convert_ontology`]) — this file.
 //! - Day 12: reverse conversion + round-trip proptest (still to come).
 
+mod data_values;
+mod keys;
+
 use horned_owl::model::{
     AnnotatedComponent, Class, DataRange, Literal, SubObjectPropertyExpression,
 };
@@ -1183,6 +1186,11 @@ fn data_range_dkey<A: ForIRI>(
                 DataIntersectionDkey::Empty => (role, pool.bot()),
             });
         }
+        if matches!(dr, DataRange::Datatype(dt) if dt.0.as_ref() == "http://www.w3.org/2002/07/owl#real")
+        {
+            let role = Role::named(vocab.intern_role(dp_iri));
+            return Some((role, pool.atomic(vocab.intern_class(data_values::REAL))));
+        }
         // #314: `rdfs:Literal` is the top data range. Every `p`-successor is a data
         // value, so `∃p.rdfs:Literal` is `∃p.⊤`, `∀p.rdfs:Literal` is `∀p.⊤`, and
         // its complement is empty. Exact, so no DKey is needed.
@@ -1465,6 +1473,9 @@ fn data_point_some<A: ForIRI>(
             vocab,
             pool,
         ))
+    } else if let Some(iri) = data_values::extra_point(l) {
+        let filler = pool.atomic(vocab.intern_class(&iri));
+        Some(pool.some(Role::named(vocab.intern_role(dp_iri)), filler))
     } else if let Some((lex, tag)) = exact_lang_literal(l) {
         // Issue #72. Must come BEFORE the `xsd:string` arm — not because the
         // arms could both match (they cannot: `exact_string_literal` rejects
@@ -1685,6 +1696,19 @@ pub fn convert_class_expression<A: ForIRI>(
                         }
                         DataIntersectionDkey::Empty => Ok(pool.bot()),
                     };
+                }
+                // #769: an existential over a mixed enumeration containing infinity
+                // is a disjunction of has-value demands. Require every member.
+                if data_properties_enabled()
+                    && let DataRange::DataOneOf(lits) = dr
+                    && lits.iter().any(|l| data_values::infinity(l).is_some())
+                {
+                    let points = lits
+                        .iter()
+                        .map(|l| data_point_some(dp.0.as_ref(), l, vocab, pool))
+                        .collect::<Option<Vec<_>>>()
+                        .ok_or(ConversionError::UnsupportedDataRange)?;
+                    return Ok(pool.or(points));
                 }
                 // DataUnionOf: lower to a class-level disjunction
                 // `∃p.DKey(r1) ⊔ ∃p.DKey(r2) ⊔ ...` — EXACT for the ∃ direction.
@@ -3082,7 +3106,7 @@ pub fn convert_component<A: ForIRI>(
         | C::DataPropertyAssertion(_)
         | C::NegativeDataPropertyAssertion(_) => Err(ConversionError::UnsupportedDataRange),
 
-        // ── HasKey: advanced feature, deferred ──────────────────────────
+        // Ontology-level string keys are handled in keys::lower. Report other keys.
         C::HasKey(_) => Err(ConversionError::UnsupportedAxiom { kind: "HasKey" }),
 
         // ── SWRL rules: not supported, and RECORDED as dropped (#557) ──
@@ -3602,6 +3626,7 @@ fn convert_ontology_body<A: ForIRI>(
     let facet_rewrite = (crate::string_facets::string_facet_weakening_enabled()
         && data_properties_enabled())
     .then(|| crate::string_facets::Definitions::collect(components.iter().map(|c| &c.component)));
+    let keys_lowered = keys::lower(&components, &mut out);
     let mut definitions: Vec<&Component<A>> = Vec::new();
     for (i, ac) in components.into_iter().enumerate() {
         // At `i == 0` this repeats the check before the sort; harmless, and it
@@ -3627,6 +3652,9 @@ fn convert_ontology_body<A: ForIRI>(
                 continue;
             }
             defs.taint(&rw.referenced);
+        }
+        if keys_lowered && matches!(ac.component, Component::HasKey(_)) {
+            continue;
         }
         match convert_component(&ac.component, &mut out.vocabulary, &mut out.concepts) {
             Ok(Some(axiom)) => {
@@ -5100,8 +5128,22 @@ fn seed_dkey_subsumptions(out: &mut InternalOntology) {
             out.axioms.push(Axiom::SubClassOf { sub, sup });
         }
     }
+    let (xml, extra_numeric) = data_values::seed(
+        out,
+        comp,
+        int_dkeys
+            .iter()
+            .map(|(id, _)| *id)
+            .chain(dec_dkeys.iter().map(|(id, _)| *id))
+            .chain(int_o.iter().chain(&dec_o).copied()),
+        float_dkeys
+            .iter()
+            .chain(&double_dkeys)
+            .map(|(id, _)| *id)
+            .chain(float_o.iter().chain(&double_o).copied()),
+    );
     if dkey_family_disjoint_enabled() {
-        let mut numeric: Vec<ClassId> = Vec::new();
+        let mut numeric = extra_numeric;
         numeric.extend(int_dkeys.iter().map(|(c, _)| *c));
         numeric.extend(float_dkeys.iter().map(|(c, _)| *c));
         numeric.extend(double_dkeys.iter().map(|(c, _)| *c));
@@ -5175,6 +5217,7 @@ fn seed_dkey_subsumptions(out: &mut InternalOntology) {
             out,
             &[
                 ("numeric", numeric),
+                ("xml", xml),
                 ("string", string),
                 ("langstring", lang),
                 ("datetime", datetime),

@@ -2162,10 +2162,41 @@ pub(crate) fn parse_xsd_double_oneof<A: ForIRI>(dr: &DataRange<A>) -> Option<BTr
     })
 }
 
-/// Parse a `DataOneOf` whose members are ALL `xsd:decimal`-typed literals
-/// into a `BTreeSet<Decimal>` (capacity = |distinct values|).
-/// Normalized lexical form ensures e.g. `"1.5"` and `"1.50"` dedup to one
-/// element. Any member that fails `parse_decimal` → `None`.
+/// #769: exact terminating rational literals in the signed 64-bit lexical
+/// subset. Long division in u128 leaves room for 10 times any remainder.
+/// A reduced denominator dividing a power of ten needs at most 63 places.
+fn terminating_decimal(s: &str) -> Option<Decimal> {
+    let (num, den) = s.split_once('/')?;
+    let num = num.trim_ascii_end().parse::<i64>().ok()?;
+    let den = den.trim_ascii_start();
+    if !den.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let den = u128::from(den.parse::<u64>().ok()?);
+    if den == 0 {
+        return None;
+    }
+    let mag = u128::from(num.unsigned_abs());
+    let mut rem = mag % den;
+    let mut digits = String::new();
+    while rem != 0 {
+        if digits.len() >= 63 {
+            return None;
+        }
+        rem *= 10;
+        digits.push(char::from(b'0' + u8::try_from(rem / den).ok()?));
+        rem %= den;
+    }
+    parse_decimal(&format!(
+        "{}{}.{}",
+        if num < 0 { "-" } else { "" },
+        mag / den,
+        digits
+    ))
+}
+
+/// Decimal enumerations may include exactly representable rational values.
+/// Reject the entire enumeration if even one member would require rounding.
 pub(crate) fn parse_decimal_oneof<A: ForIRI>(dr: &DataRange<A>) -> Option<BTreeSet<Decimal>> {
     match dr {
         DataRange::DataOneOf(lits) if !lits.is_empty() => {
@@ -2177,6 +2208,12 @@ pub(crate) fn parse_decimal_oneof<A: ForIRI>(dr: &DataRange<A>) -> Option<BTreeS
                         datatype_iri,
                     } if datatype_iri.as_ref() == "http://www.w3.org/2001/XMLSchema#decimal" => {
                         parse_decimal(literal)?
+                    }
+                    Literal::Datatype {
+                        literal,
+                        datatype_iri,
+                    } if datatype_iri.as_ref() == "http://www.w3.org/2002/07/owl#rational" => {
+                        terminating_decimal(literal)?
                     }
                     _ => return None,
                 };

@@ -8106,13 +8106,12 @@ pub fn consistency_data_counting_verify_ms() -> u64 {
 ///
 /// Neither is visible to the wedge, so the gates below treat both as data counting.
 ///
-/// #722 stage 3b: `conj`, the roles whose value nodes may carry a string-key conjunction
-/// the wedge cannot see (`string_conjunction_roles`): at least 3 distinct string keys
-/// that are languages or finite sets of at least two strings among the fillers of the
-/// roles hierarchy-connected to it, or one such key there while the ontology negates a
-/// string key (`{a,b}` with `¬{a}` and `¬{b}` is empty, pairwise nothing is). The wedge knows only the
-/// seeded pairwise disjointness of keys, so a demand on such a role is counted by the
-/// main tableau's per-node check ([`owl_dl_tableau`] `string_value_clash`).
+/// #722 stage 3b and #767. The wedge sees seeded pairwise disjointness
+/// and subsumption. Three distinct non-singleton keys on hierarchy-connected
+/// roles may overlap pairwise with no common value. With a negated key even
+/// one non-singleton can require the tableau, e.g. {a,b} with ¬{a} and ¬{b}.
+/// Route demands on these `conj` roles to the main tableau for a per-node
+/// check, computing the candidates separately for strings and integers.
 struct DataCountRoles {
     counting: std::collections::HashSet<owl_dl_core::ir::RoleId>,
     disjoint: std::collections::HashSet<owl_dl_core::ir::RoleId>,
@@ -8120,44 +8119,36 @@ struct DataCountRoles {
 }
 
 /// The `conj` roles of [`DataCountRoles`].
-fn string_conjunction_roles(
+/// Run separately per datatype. The classifier returns None for unrelated keys,
+/// Some(false) for singletons and Some(true) for sets or languages that may
+/// require several constraints to rule out all their members.
+fn value_conjunction_roles(
+    classify: impl Fn(&owl_dl_datatypes::CardRange) -> Option<bool>,
     internal: &InternalOntology,
     dkey_ranges: &std::collections::HashMap<owl_dl_core::ir::ClassId, owl_dl_datatypes::CardRange>,
 ) -> std::collections::HashSet<owl_dl_core::ir::RoleId> {
     use owl_dl_core::ir::{ClassId, RoleId};
     use std::collections::{BTreeSet, HashMap, HashSet};
     let mut out: HashSet<RoleId> = HashSet::new();
-    // A key that can take part in a conjunction the wedge misses: a language, or a finite
-    // set of at least two strings. A conjunction with a singleton `{a}` is empty iff
-    // some other key excludes `a`, which is pairwise: the seeded disjointness (and
-    // subsumption, for a negated key) the wedge sees decides it. So singletons, the keys
-    // of `hasValue` and of asserted literals, never make a role a `conj` role.
-    let proper = |id: &ClassId| match dkey_ranges.get(id) {
-        Some(owl_dl_datatypes::CardRange::Str(owl_dl_datatypes::StrRange::Set(m)))
-            if m.len() >= 2 =>
-        {
-            Some(false)
-        }
-        Some(owl_dl_datatypes::CardRange::Str(r)) if r.ctx().is_some() => Some(true),
-        _ => None,
-    };
-    if !dkey_ranges
-        .values()
-        .any(|r| matches!(r, owl_dl_datatypes::CardRange::Str(s) if s.is_proper()))
-    {
+    if !dkey_ranges.values().any(|r| classify(r) == Some(true)) {
         return out;
     }
+    // A positive singleton {a} from hasValue or an asserted literal is
+    // impossible exactly when another key excludes a. Pairwise disjointness
+    // (or subsumption for a negated key) suffices. Singletons therefore do
+    // not count towards the threshold, but their negations still matter.
+    let proper = |id: &ClassId| dkey_ranges.get(id).and_then(&classify) == Some(true);
     let pool = &internal.concepts;
-    // The proper string keys of a filler: an atom, or the atoms (and negated atoms) of a
+    // The non-singleton keys of a filler: an atom, or the atoms (and negated atoms) of a
     // conjunction.
     let keys_of = |f: ConceptId, acc: &mut BTreeSet<ClassId>| {
         let mut one = |c: ConceptId| match pool.get(c) {
-            ConceptExpr::Atomic(id) if proper(id).is_some() => {
+            ConceptExpr::Atomic(id) if proper(id) => {
                 acc.insert(*id);
             }
             ConceptExpr::Not(inner) => {
                 if let ConceptExpr::Atomic(id) = pool.get(*inner)
-                    && proper(id).is_some()
+                    && proper(id)
                 {
                     acc.insert(*id);
                 }
@@ -8174,13 +8165,20 @@ fn string_conjunction_roles(
     for e in pool.iter_exprs() {
         match e {
             ConceptExpr::Not(inner) => {
-                // Any non-`Top` string key, singletons too: `K1 ∩ K2 = {a}` with `¬{a}`.
-                if let ConceptExpr::Atomic(id) = pool.get(*inner)
-                    && matches!(dkey_ranges.get(id),
-                        Some(owl_dl_datatypes::CardRange::Str(r)) if r.is_proper())
-                {
-                    negated = true;
-                }
+                // Any non-`Top` key, singletons too: `K1 ∩ K2 = {a}` with `¬{a}`.
+                // NegativeDataPropertyAssertion is still ¬∃p.{v} here.
+                // NNF will place the exclusion on each p witness.
+                let key = match pool.get(*inner) {
+                    ConceptExpr::Some(_, filler) => {
+                        let ConceptExpr::Atomic(id) = pool.get(*filler) else {
+                            continue;
+                        };
+                        dkey_ranges.get(id).filter(|r| r.integer_point().is_some())
+                    }
+                    ConceptExpr::Atomic(id) => dkey_ranges.get(id),
+                    _ => None,
+                };
+                negated |= key.and_then(&classify).is_some();
             }
             ConceptExpr::Some(Role::Named(r), f)
             | ConceptExpr::All(Role::Named(r), f)
@@ -8248,6 +8246,9 @@ fn string_conjunction_roles(
             .or_default()
             .extend(per_role[r].iter().copied());
     }
+    // Three non-singleton sets can overlap pairwise with no common value.
+    // With exclusions even one set may need checking, e.g. {2,3} ∩ ¬{2} ∩ ¬{3}.
+    // A positive singleton only needs the pairwise checks already in the wedge.
     let hot: HashSet<RoleId> = comp
         .iter()
         .filter(|(_, ks)| ks.len() >= 3 || (negated && !ks.is_empty()))
@@ -8381,11 +8382,30 @@ impl DataCountRoles {
             }
         }
         close_down(&mut disjoint);
-        let conj = if string_lang_count_enabled() {
-            string_conjunction_roles(internal, dkey_ranges)
-        } else {
-            std::collections::HashSet::new()
-        };
+        use owl_dl_datatypes::{CardRange, FiniteSet, StrRange};
+        let mut conj = std::collections::HashSet::new();
+        if owl_dl_datatypes::integer_enum_clash_enabled() {
+            conj.extend(value_conjunction_roles(
+                |r| match r {
+                    CardRange::IntSet(FiniteSet::Set(m)) => Some(m.len() >= 2),
+                    r if r.integer_point().is_some() => Some(false),
+                    _ => None,
+                },
+                internal,
+                dkey_ranges,
+            ));
+        }
+        if string_lang_count_enabled() {
+            conj.extend(value_conjunction_roles(
+                |r| match r {
+                    CardRange::Str(StrRange::Set(m)) => Some(m.len() >= 2),
+                    CardRange::Str(s) if s.ctx().is_some() => Some(true),
+                    _ => None,
+                },
+                internal,
+                dkey_ranges,
+            ));
+        }
         Self {
             counting,
             disjoint,
@@ -8410,7 +8430,7 @@ impl DataCountRoles {
             _ => false,
         };
         match c {
-            // #722 stage 3b: a demand on a string-conjunction role.
+            // #722 stage 3b: a demand on a role needing a value conjunction check.
             ConceptExpr::Some(Role::Named(r), _) | ConceptExpr::Min(_, Role::Named(r), _)
                 if self.conj.contains(r) =>
             {
@@ -10647,6 +10667,18 @@ pub struct QueryStats {
     /// (`RUSTDL_STRING_CHECK_WORK`) cut while answering, each a clash the datatype check
     /// may have missed. Voids [`Self::completeness_guaranteed`]; not `incomplete`.
     pub string_check_incomplete: u64,
+    /// #674: main-tableau `Sat`s this call added to the process-global
+    /// [`unencoded_chain_block_sats`] (#712): models that rested on a pair block in a
+    /// context whose role chains the #671 encoding did not cover. Such a model is not
+    /// proven, so a "satisfiable" / "not subsumed" / "consistent" may be a miss. Not
+    /// `incomplete` (nothing was cut). For a negative verdict (the only kind this can make a
+    /// miss), [`Self::completeness_guaranteed`] is already `false` whenever this can be
+    /// non-zero: it requires [`Self::pure_el_mode`], which never runs the tableau. Set by
+    /// [`is_class_satisfiable_with_stats`], [`is_subclass_of_with_stats`] and
+    /// [`is_consistent_with_stats`] as a delta of the global counter around the call,
+    /// so a query running concurrently on another thread can add to it (an
+    /// over-report, never an under-report).
+    pub unencoded_chain_block_sats: u64,
 }
 
 impl QueryStats {
@@ -10674,6 +10706,26 @@ impl QueryStats {
             && !self.consistency_undetermined
             && !self.relies_on_trusted_consistency
     }
+}
+
+/// #674: run `f` and count the main-tableau `Sat`s it added to the process-global
+/// [`unencoded_chain_block_sats`] (#712). A query running concurrently on another thread
+/// can add to the delta: an over-report, never an under-report.
+pub(crate) fn with_chain_block_delta<T>(f: impl FnOnce() -> T) -> (T, u64) {
+    let before = unencoded_chain_block_sats();
+    let r = f();
+    (r, unencoded_chain_block_sats().saturating_sub(before))
+}
+
+/// #674: [`with_chain_block_delta`] for the `_with_stats` entry points.
+fn stats_with_chain_blocks<T>(
+    f: impl FnOnce() -> Result<(T, QueryStats), ReasonError>,
+) -> Result<(T, QueryStats), ReasonError> {
+    let (r, n) = with_chain_block_delta(f);
+    r.map(|(v, mut stats)| {
+        stats.unencoded_chain_block_sats = n;
+        (v, stats)
+    })
 }
 
 /// #699: run `f`, an entry point's body that copies, hashes or rebuilds the horned-owl input
@@ -10928,8 +10980,10 @@ pub fn is_class_satisfiable_with_stats<A: ForIRI>(
     ontology: &SetOntology<A>,
     class_iri: &str,
 ) -> Result<(bool, QueryStats), ReasonError> {
-    let internal = convert_ontology(ontology)?;
-    is_class_satisfiable_internal_full(internal, class_iri)
+    stats_with_chain_blocks(|| {
+        let internal = convert_ontology(ontology)?;
+        is_class_satisfiable_internal_full(internal, class_iri)
+    })
 }
 
 fn is_class_satisfiable_internal_full(
@@ -11183,6 +11237,7 @@ fn is_class_satisfiable_keeping_inner(
         return Ok((
             false,
             QueryStats {
+                unencoded_chain_block_sats: 0,
                 answered_by_saturation: true,
                 pure_el_mode: pure_el,
                 incomplete: false,
@@ -11205,6 +11260,7 @@ fn is_class_satisfiable_keeping_inner(
         return Ok((
             true,
             QueryStats {
+                unencoded_chain_block_sats: 0,
                 answered_by_saturation: true,
                 pure_el_mode: true,
                 incomplete: false,
@@ -11235,6 +11291,7 @@ fn is_class_satisfiable_keeping_inner(
     Ok((
         sat,
         QueryStats {
+            unencoded_chain_block_sats: 0,
             answered_by_saturation: false,
             pure_el_mode: false,
             incomplete: cut,
@@ -11300,8 +11357,10 @@ pub fn is_consistent_internal(internal: InternalOntology) -> Result<bool, Reason
 pub fn is_consistent_with_stats<A: ForIRI>(
     ontology: &SetOntology<A>,
 ) -> Result<(bool, QueryStats), ReasonError> {
-    let internal = convert_ontology(ontology)?;
-    is_consistent_internal_full(internal)
+    stats_with_chain_blocks(|| {
+        let internal = convert_ontology(ontology)?;
+        is_consistent_internal_full(internal)
+    })
 }
 
 /// Deadline-bearing [`is_consistent`] (#74). `Ok(None)` means the budget expired
@@ -11855,6 +11914,7 @@ fn is_consistent_internal_full_inner(
         return Ok((
             false,
             QueryStats {
+                unencoded_chain_block_sats: 0,
                 answered_by_saturation: true,
                 pure_el_mode: false,
                 incomplete: false,
@@ -11881,6 +11941,7 @@ fn is_consistent_internal_full_inner(
         return Ok((
             consistent,
             QueryStats {
+                unencoded_chain_block_sats: 0,
                 answered_by_saturation: true,
                 pure_el_mode: true,
                 incomplete: false,
@@ -11923,6 +11984,7 @@ fn is_consistent_internal_full_inner(
         return Ok((
             false,
             QueryStats {
+                unencoded_chain_block_sats: 0,
                 answered_by_saturation: true,
                 pure_el_mode: false,
                 incomplete: false,
@@ -11948,6 +12010,7 @@ fn is_consistent_internal_full_inner(
         return Ok((
             false,
             QueryStats {
+                unencoded_chain_block_sats: 0,
                 answered_by_saturation: false,
                 pure_el_mode: false,
                 incomplete: false,
@@ -11984,6 +12047,7 @@ fn is_consistent_internal_full_inner(
             return Ok((
                 false,
                 QueryStats {
+                    unencoded_chain_block_sats: 0,
                     answered_by_saturation: false,
                     pure_el_mode: false,
                     incomplete: false,
@@ -12015,6 +12079,7 @@ fn is_consistent_internal_full_inner(
             return Ok((
                 consistent,
                 QueryStats {
+                    unencoded_chain_block_sats: 0,
                     answered_by_saturation: false,
                     pure_el_mode: false,
                     incomplete: gave_up,
@@ -12044,6 +12109,7 @@ fn is_consistent_internal_full_inner(
             return Ok((
                 true,
                 QueryStats {
+                    unencoded_chain_block_sats: 0,
                     answered_by_saturation: false,
                     pure_el_mode: false,
                     incomplete: false,
@@ -12154,6 +12220,7 @@ fn is_consistent_internal_full_inner(
     Ok((
         consistent,
         QueryStats {
+            unencoded_chain_block_sats: 0,
             answered_by_saturation: false,
             pure_el_mode: false,
             incomplete,
@@ -12526,8 +12593,10 @@ pub fn is_subclass_of_with_stats<A: ForIRI>(
     sub_iri: &str,
     super_iri: &str,
 ) -> Result<(bool, QueryStats), ReasonError> {
-    let internal = convert_ontology(ontology)?;
-    is_subclass_of_internal_full(internal, sub_iri, super_iri)
+    stats_with_chain_blocks(|| {
+        let internal = convert_ontology(ontology)?;
+        is_subclass_of_internal_full(internal, sub_iri, super_iri)
+    })
 }
 
 /// Saturation-only counterpart of [`is_subclass_of`]. Skips the
@@ -12721,6 +12790,7 @@ fn is_subclass_of_keeping_inner(
     };
     let pure_el = classify::is_pure_el(&internal);
     let sat_stats = QueryStats {
+        unencoded_chain_block_sats: 0,
         answered_by_saturation: true,
         pure_el_mode: pure_el,
         incomplete: false,
@@ -12784,6 +12854,7 @@ fn is_subclass_of_keeping_inner(
         return Ok((
             true,
             QueryStats {
+                unencoded_chain_block_sats: 0,
                 answered_by_saturation: false,
                 pure_el_mode: false,
                 incomplete: false,
@@ -12820,6 +12891,7 @@ fn is_subclass_of_keeping_inner(
     Ok((
         !sat,
         QueryStats {
+            unencoded_chain_block_sats: 0,
             answered_by_saturation: false,
             pure_el_mode: false,
             incomplete: cut,
@@ -17486,6 +17558,7 @@ pub fn prove_entailment_rcstr(
 // (the #395 contract: one field per give-up cause), not a state machine.
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ProveFlags {
     /// A reasoner check gave up (#402): the top-level check (the result is
     /// [`ProveEntailmentResult::Unknown`]), or the justification fallback (its
@@ -17511,6 +17584,13 @@ pub struct ProveFlags {
     /// [`ProveEntailmentResult::Unknown`]) or a justification-search oracle.
     /// `incomplete` is set too.
     pub no_verdict: bool,
+    /// #674: main-tableau `Sat`s this call added to the process-global
+    /// [`unencoded_chain_block_sats`] (#712): models that rested on a pair block in a context
+    /// whose role chains the #671 encoding did not cover, so a
+    /// [`ProveEntailmentResult::NotEntailed`] may be a miss. A delta of the global counter
+    /// around the call (a query running concurrently on another thread can add to it: an
+    /// over-report). Separate from `incomplete`.
+    pub unencoded_chain_block_sats: u64,
 }
 
 /// [`prove_entailment_rcstr`] plus its [`ProveFlags`].
@@ -17519,6 +17599,25 @@ pub struct ProveFlags {
 /// Propagates `ReasonError`; [`ReasonError::UnknownClass`] for a class IRI not
 /// in the ontology, as [`prove_entailment`] (#409).
 pub fn prove_entailment_rcstr_reporting(
+    ontology: &horned_owl::ontology::set::SetOntology<horned_owl::model::RcStr>,
+    sub_iri: &str,
+    sup_iri: &str,
+) -> Result<(ProveEntailmentResult, ProveFlags), ReasonError> {
+    let (r, n) = with_chain_block_delta(|| {
+        prove_entailment_rcstr_reporting_unwrapped(ontology, sub_iri, sup_iri)
+    });
+    r.map(|(result, flags)| {
+        (
+            result,
+            ProveFlags {
+                unencoded_chain_block_sats: n,
+                ..flags
+            },
+        )
+    })
+}
+
+fn prove_entailment_rcstr_reporting_unwrapped(
     ontology: &horned_owl::ontology::set::SetOntology<horned_owl::model::RcStr>,
     sub_iri: &str,
     sup_iri: &str,

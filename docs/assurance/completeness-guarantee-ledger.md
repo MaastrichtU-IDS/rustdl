@@ -24,7 +24,9 @@ diagnosis; except on an inconsistent ontology, where it is `true` (the verdict i
 there is no list) while `classify` reads `false`. `rustdl diagnose` warns on stderr and prints a `# completeness:` header line,
 `report` shows a banner and a footer caveat, and Python `diagnose`/`debug` emit
 `CompletenessNotGuaranteedWarning`, whenever the ontology is consistent and it is `false`
-(`crates/owl-dl-cli/tests/diagnose_completeness_cli.rs`).
+(`crates/owl-dl-cli/tests/diagnose_completeness_cli.rs`). Python's per-query functions emit the same warning class
+for a different, per-call cause: the answer rested on an unencoded-chain block `Sat` (#674,
+`crates/owl-dl-py/tests/python/test_unencoded_chain_blocks.py`).
 
 `false` means completeness is not guaranteed. It does not mean the hierarchy is
 incomplete. Answers stay sound either way: a reported subsumption is entailed

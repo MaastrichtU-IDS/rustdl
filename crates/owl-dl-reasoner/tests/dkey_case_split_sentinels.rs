@@ -468,7 +468,6 @@ SubClassOf(DataSomeValuesFrom(:d xsd:nonNegativeInteger) :E)
 
 /// float bounds with no `f32` between them: an empty range. `HermiT`: `C` unsatisfiable.
 #[test]
-#[ignore = "#589: needs an emptiness check on the range, not a case split"]
 fn em_float() {
     c_is_unsat(
         r#"Prefix(:=<http://ex.org/t#>)

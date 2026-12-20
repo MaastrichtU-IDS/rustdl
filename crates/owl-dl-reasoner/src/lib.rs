@@ -2087,8 +2087,8 @@ const MIN_FALLBACK_STACK: usize = 2 * 1024 * 1024;
 ///    nothing changes: same threads, same stack.
 /// 2. If it fails, the thread count shrinks by a quarter at a time ([`shrink_threads`])
 ///    down to 1, at the full stack. The first count that builds with more than one
-///    thread is discarded for the next smaller one, to leave the reasoning room in the
-///    address space (if that smaller one then fails, the larger is rebuilt).
+///    thread is discarded for half of it, to leave the reasoning room in the address
+///    space (if that smaller pool then fails, the larger is rebuilt).
 ///    Each failed attempt joins the workers it started first
 ///    ([`build_pool_or_clean_up`]), so the next one starts clean.
 /// 3. Then one thread with the stack halved down to [`MIN_FALLBACK_STACK`]. A smaller
@@ -2142,9 +2142,10 @@ fn build_reasoner_pool<P, E: std::fmt::Display>(
             Ok(p) if threads > 1 => {
                 // Headroom: the largest pool that fits leaves the reasoning itself next to
                 // no address space (wine at `ulimit -v 400000` thrashed in mmap with 3-4
-                // workers and finished with 2), so take one rung fewer.
+                // workers and finished with 2; one rung fewer was not enough), so take
+                // half of it.
                 discard(p);
-                let fewer = shrink_threads(threads);
+                let fewer = (threads / 2).max(1);
                 match build(Some(fewer), stack) {
                     Ok(q) => {
                         report(fewer, stack, &last_err);
@@ -23757,11 +23758,11 @@ mod reasoner_pool_tests {
                 (Some(6), 32 * MIB),
                 (Some(4), 32 * MIB),
                 (Some(3), 32 * MIB),
-                // Headroom: the first count that fits is traded for one rung fewer.
-                (Some(2), 32 * MIB),
+                // Headroom: the first count that fits is traded for half of it.
+                (Some(1), 32 * MIB),
             ]
         );
-        assert_eq!(got, Some((Some(2), 32 * MIB)));
+        assert_eq!(got, Some((Some(1), 32 * MIB)));
     }
 
     #[test]
@@ -23772,7 +23773,7 @@ mod reasoner_pool_tests {
             [
                 (None, 32 * MIB),
                 (Some(3), 32 * MIB),
-                (Some(2), 32 * MIB),
+                (Some(1), 32 * MIB),
                 (Some(3), 32 * MIB)
             ]
         );
@@ -23820,5 +23821,15 @@ mod reasoner_pool_tests {
         assert_eq!(super::shrink_threads(7), 5);
         assert_eq!(super::shrink_threads(4), 3);
         assert_eq!(super::shrink_threads(1), 0);
+    }
+
+    #[test]
+    fn a_large_first_fit_is_halved() {
+        let (tried, got) = schedule(16, |n, _| matches!(n, Some(k) if k <= 12));
+        assert_eq!(
+            tried,
+            [(None, 32 * MIB), (Some(12), 32 * MIB), (Some(6), 32 * MIB)]
+        );
+        assert_eq!(got, Some((Some(6), 32 * MIB)));
     }
 }

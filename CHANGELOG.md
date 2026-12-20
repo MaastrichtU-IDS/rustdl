@@ -125,7 +125,7 @@ All notable changes to rustdl are documented here. Format is based on
   101, and Python raised `PanicException` for that call and every later one in the process. The
   reasoner now runs its parallel loops on a private pool. If that pool cannot be built, the
   workers the failed attempt started are joined first, and it is retried with a quarter fewer
-  threads at a time down to one; the first count that fits is traded for one rung fewer, to
+  threads at a time down to one; the first count that fits is traded for half of it, to
   leave the reasoning room. Then it tries one thread with a stack halved down to 2 MiB. Near
   the limit those smaller-stack rungs are reached even where one 32 MiB thread would fit
   (at `ulimit -v` 90–100 MB the pool lands on 8–16 MiB stacks). A line on stderr says what it runs

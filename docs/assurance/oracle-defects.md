@@ -26,7 +26,7 @@ shows a peer is wrong.
   the entry says so.
 
 **Status.** Michel reports that km reported the previously confirmed defects upstream.
-For the later float entries H8–H10, upstream status is unknown.
+For the later datatype entries H8–H11, upstream status is unknown.
 No upstream link is recorded in this repo. Do not post upstream from here. H6 is a candidate, not a
 confirmed defect.
 
@@ -58,6 +58,7 @@ A claim marked *unverified* has no record behind it.
 | H8 | HermiT | strict float bounds at either outer infinity | accepts empty ranges | reproduced locally |
 | H9 | HermiT | `"+INF"^^xsd:float` | malformed literal error | reproduced locally |
 | H10 | HermiT | `{INF} ∩ (> INF)` | accepts an impossible witness | reproduced locally |
+| H11 | HermiT | opposite assertions on integer 3 and decimal 3.0 | accepts inconsistent ontology | reproduced locally |
 
 Not defects, but often mistaken for one: see *Limits that are not defects* at the end.
 
@@ -568,6 +569,30 @@ Replacing both occurrences of `INF` with `2` correctly gives
 `minInclusive` correctly gives satisfiable. Switching to `maxExclusive`
 at `INF` correctly gives inconsistent. For singleton intersections, compare
 the sole value against the bound directly and keep the finite control.
+
+### H11. Opposite assertions on integer and decimal aliases
+
+The #790 review found this case. With HermiT 1.4.5.456 from ROBOT v1.9.11
+on Java 21, run the following from the repository root with ROBOT on the classpath.
+
+```sh
+java -cp robot.jar org.semanticweb.HermiT.cli.CommandLine -k scripts/gen/fixtures/hermit-h11-integer-decimal.ofn
+```
+
+```ofn
+DataPropertyAssertion(:p :i "3"^^xsd:integer)
+NegativeDataPropertyAssertion(:p :i "3.0"^^xsd:decimal)
+```
+
+HermiT reports that owl:Thing is satisfiable. The ontology is inconsistent.
+The integer value space is a subset of the decimal value space. Both literals
+denote 3, so the second assertion forbids the very pair that the first requires.
+
+Changing the negative literal to `"3"^^xsd:integer` produces
+`InconsistentOntologyException`. Changing it to `"4.0"^^xsd:decimal`
+leaves owl:Thing satisfiable, as expected. For this shape, compare the exact
+numeric values before treating HermiT's consistency verdict as a reference.
+Upstream status is unknown.
 
 ## Limits that are not defects
 

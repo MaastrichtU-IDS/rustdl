@@ -5,20 +5,24 @@ use horned_owl::io::{ParserConfiguration, ofn::reader::read};
 use horned_owl::model::RcStr;
 use horned_owl::ontology::set::SetOntology;
 
-fn consistent(body: &str) -> bool {
+fn ontology(body: &str) -> SetOntology<RcStr> {
     let source = format!(
         "Prefix(:=<http://example.org/>)
         Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
         Ontology(Declaration(DataProperty(:p)) Declaration(DataProperty(:q))
         Declaration(Class(:A)) Declaration(NamedIndividual(:a))
-        ClassAssertion(:A :a) {body})"
+        Declaration(Class(:B)) {body})"
     );
     let (ontology, _): (SetOntology<RcStr>, _) = read(
         &mut std::io::Cursor::new(source),
         ParserConfiguration::default(),
     )
     .unwrap();
-    owl_dl_reasoner::is_consistent(&ontology).unwrap()
+    ontology
+}
+
+fn consistent(body: &str) -> bool {
+    owl_dl_reasoner::is_consistent(&ontology(&format!("ClassAssertion(:A :a) {body}"))).unwrap()
 }
 
 const LEFT: &str =
@@ -84,4 +88,23 @@ fn one_clashing_branch_does_not_rule_out_an_alternative() {
     assert!(consistent(&format!("{LEFT} {DEMAND} {choice}")));
     let blocked = choice.replace("\"2\"", "\"3\"");
     assert!(!consistent(&format!("{LEFT} {DEMAND} {blocked}")));
+}
+
+#[test]
+fn classify_and_pair_queries_respect_integer_exclusions() {
+    const A: &str = "http://example.org/A";
+    const B: &str = "http://example.org/B";
+    let some = r#"DataSomeValuesFrom(:p DataComplementOf(DataOneOf("3"^^xsd:integer)))"#;
+    for (other, blocked) in [(RIGHT, true), ("", false)] {
+        let onto = ontology(&format!("{LEFT} {other} SubClassOf(:A {some})"));
+        let result =
+            owl_dl_reasoner::classify_with_timeout(&onto, std::time::Duration::from_secs(5))
+                .unwrap();
+        assert_eq!(result.unsatisfiable_classes().contains(&A), blocked);
+        // B is unconstrained. Only an empty A entails A ⊑ B here.
+        assert_eq!(
+            owl_dl_reasoner::is_subclass_of(&onto, A, B).unwrap(),
+            blocked
+        );
+    }
 }

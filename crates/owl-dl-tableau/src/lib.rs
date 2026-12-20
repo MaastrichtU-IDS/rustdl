@@ -713,10 +713,11 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
         ranges: HashMap<ClassId, owl_dl_datatypes::CardRange>,
     ) -> &mut Self {
         self.dkey_ranges = ranges;
-        self.int_value_keys = self
-            .dkey_ranges
-            .values()
-            .any(|r| matches!(r, owl_dl_datatypes::CardRange::IntSet(_)));
+        self.int_value_keys = owl_dl_datatypes::integer_enum_clash_enabled()
+            && self
+                .dkey_ranges
+                .values()
+                .any(|r| matches!(r, owl_dl_datatypes::CardRange::IntSet(_)));
         // `RUSTDL_STRING_LANG_COUNT=0` also turns the per-node check off, so it reverts
         // to stage 2 (no conjunction check, `Set`-only keys included).
         self.str_value_keys = owl_dl_datatypes::string_lang_count_enabled()
@@ -10236,4 +10237,33 @@ mod stale_witness_486 {
 #[must_use]
 pub fn dprime_scoped_net_enabled() -> bool {
     std::env::var_os("RUSTDL_DPRIME_SCOPED_NET").is_none_or(|v| v != "0")
+}
+
+#[test]
+fn three_integer_sets_need_a_common_value_on_one_node() {
+    use owl_dl_datatypes::{CardRange, FiniteSet};
+    let mut pool = ConceptPool::new();
+    let keys = [0, 1, 2].map(ClassId::new);
+    let [a, b, c] = keys.map(|id| pool.atomic(id));
+    let mut ctx = TableauContext::new(&pool);
+    ctx.set_dkey_ranges(
+        keys.into_iter()
+            .zip([[2, 3], [3, 4], [2, 4]])
+            .map(|(key, values)| {
+                (
+                    key,
+                    CardRange::IntSet(FiniteSet::Set(values.into_iter().collect())),
+                )
+            })
+            .collect(),
+    );
+    for (x, y, z) in [(a, b, c), (b, c, a), (c, a, b)] {
+        let node = ctx.new_node();
+        ctx.add_label(node, x);
+        ctx.add_label(node, y);
+        assert!(ctx.clash_deps_at(node).is_none());
+        ctx.add_label(node, z);
+        assert!(ctx.integer_value_clash(node).is_some());
+        assert!(ctx.clash_deps_at(node).is_some());
+    }
 }

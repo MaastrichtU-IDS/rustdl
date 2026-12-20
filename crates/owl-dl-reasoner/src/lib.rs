@@ -7849,8 +7849,12 @@ pub fn consistency_data_counting_verify_ms() -> u64 {
 ///
 /// Neither is visible to the wedge, so the gates below treat both as data counting.
 ///
-/// #722, #767: `conj` contains roles whose string or integer value constraints
-/// may need a conjunction check beyond the wedge's pairwise key relations.
+/// #722 stage 3b and #767. The wedge sees seeded pairwise disjointness
+/// and subsumption. Three distinct non-singleton keys on hierarchy-connected
+/// roles may overlap pairwise with no common value. With a negated key even
+/// one non-singleton can require the tableau, e.g. {a,b} with ¬{a} and ¬{b}.
+/// Route demands on these `conj` roles to the main tableau for a per-node
+/// check, computing the candidates separately for strings and integers.
 struct DataCountRoles {
     counting: std::collections::HashSet<owl_dl_core::ir::RoleId>,
     disjoint: std::collections::HashSet<owl_dl_core::ir::RoleId>,
@@ -7872,6 +7876,10 @@ fn value_conjunction_roles(
     if !dkey_ranges.values().any(|r| classify(r) == Some(true)) {
         return out;
     }
+    // A positive singleton {a} from hasValue or an asserted literal is
+    // impossible exactly when another key excludes a. Pairwise disjointness
+    // (or subsumption for a negated key) suffices. Singletons therefore do
+    // not count towards the threshold, but their negations still matter.
     let proper = |id: &ClassId| dkey_ranges.get(id).and_then(&classify) == Some(true);
     let pool = &internal.concepts;
     // The non-singleton keys of a filler: an atom, or the atoms (and negated atoms) of a
@@ -8110,14 +8118,17 @@ impl DataCountRoles {
         }
         close_down(&mut disjoint);
         use owl_dl_datatypes::{CardRange, FiniteSet, StrRange};
-        let mut conj = value_conjunction_roles(
-            |r| match r {
-                CardRange::IntSet(FiniteSet::Set(m)) => Some(m.len() >= 2),
-                _ => None,
-            },
-            internal,
-            dkey_ranges,
-        );
+        let mut conj = std::collections::HashSet::new();
+        if owl_dl_datatypes::integer_enum_clash_enabled() {
+            conj.extend(value_conjunction_roles(
+                |r| match r {
+                    CardRange::IntSet(FiniteSet::Set(m)) => Some(m.len() >= 2),
+                    _ => None,
+                },
+                internal,
+                dkey_ranges,
+            ));
+        }
         if string_lang_count_enabled() {
             conj.extend(value_conjunction_roles(
                 |r| match r {

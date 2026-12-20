@@ -67,12 +67,9 @@ pair. rustdl merely omits `owl:Thing` from classification OUTPUT — a reporting
 `Bounds::max_elements = 50_000`, all reporting violations on the order of the domain size
 (25,369 / 20,292 / 54,304 / 92,573) with `BoundTripped` in their own reasons.
 
-A truncated model cannot witness most axioms, so the violations are artifacts of the cut. This is
-an asymmetry in `owl-dl-cli`'s `fold_build_reasons`: its `Verified` arm downgrades to
-`Unresolved` whenever build reasons are non-empty (the arm that stops a false all-clear), while
-its `Violated` arm appends the reasons and KEEPS the verdict. Correct for a complete model with a
-minor residual; wrong for `BoundTripped`, where the model is known-incomplete by construction. A
-truncated model should exit 3, not 2.
+Truncation can remove witnesses and create apparent violations. The verifier's
+`fold_build_reasons` now downgrades those violations to `Unresolved` (exit 3).
+A localized gap still preserves a violation. Any build gap prevents certification.
 
 ## F1 — conjunctive `∃`-body plus a GCI over the conjunction
 

@@ -30,6 +30,7 @@ All notable changes to rustdl are documented here. Format is based on
   `# coherent: no unsatisfiable classes`. A script that parses either line needs updating.
 
 ### Added
+- `rustdl verify-el --max-rounds N` overrides the model construction round limit. Reaching the limit returns `unresolved` (exit 3). The default remains 8 rounds (#781).
 - **A per-query answer that rested on an unencoded-chain block is now flagged per call (#674).**
   #712 counted, process-wide, the main-tableau `Sat`s that rested on a pair block where the
   #671 encoding of role chains fell back; only the CLI's stderr note and `sat-expr` /

@@ -780,6 +780,13 @@ impl<T: Ord + Clone + PointMultiplicity> ValueRange for DenseInterval<T> {
 // Finite-set / equality domain: xsd:string + DataOneOf enumerations
 // ─────────────────────────────────────────────────────────────────────
 
+/// #767. Set `RUSTDL_INTEGER_ENUM_CLASH=0` to disable both integer
+/// conjunction routing and the tableau's per-witness check.
+#[must_use]
+pub fn integer_enum_clash_enabled() -> bool {
+    std::env::var_os("RUSTDL_INTEGER_ENUM_CLASH").is_none_or(|v| v != "0")
+}
+
 /// An equality-typed (non-ordered) value set: `Top` (the whole datatype, e.g.
 /// every `xsd:string`) or a finite enumeration. Capacity is infinite for `Top`,
 /// the cardinality for a `Set`.

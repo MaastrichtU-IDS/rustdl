@@ -980,6 +980,12 @@ fn expected() -> Vec<FlagRow> {
             owl_dl_reasoner::consistency_data_counting_verify_enabled,
             true,
         ),
+        // #767. The same switch controls routing and the per-node scan.
+        (
+            "RUSTDL_INTEGER_ENUM_CLASH",
+            owl_dl_datatypes::integer_enum_clash_enabled,
+            true,
+        ),
         // #722 stage 3b: string-language keys enter the tableau's datatype check.
         (
             "RUSTDL_STRING_LANG_COUNT",

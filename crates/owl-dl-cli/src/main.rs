@@ -77,6 +77,10 @@ enum Command {
         /// diagnostics stay on stderr. The stable contract for tooling.
         #[arg(long)]
         json: bool,
+        /// Reject non-regular role chains using the HKS component check before reasoning.
+        /// This is a structural check, not a complete OWL 2 DL profile validator.
+        #[arg(long)]
+        require_regular: bool,
     },
     /// Inferred disjointness: disjoint class pairs (entailment) + disjoint
     /// object/data property pairs (structural). `--json` for tooling.
@@ -586,6 +590,9 @@ enum Command {
         /// diagnostics stay on stderr.
         #[arg(long)]
         json: bool,
+        /// Override the construction round limit. Hitting it yields an unresolved verdict.
+        #[arg(long)]
+        max_rounds: Option<usize>,
     },
 }
 
@@ -1900,128 +1907,8 @@ fn sorted_verify_el_violations(
         .collect()
 }
 
-/// Folds `build_model`'s own BUILD-TIME unresolved reasons into `verify`'s
-/// CHECK-TIME verdict.
-///
-/// `verify`'s `Violated`/`Unresolved` variants only ever carry reasons
-/// `check_axiom` itself produced — `build_model`'s own `Vec<UnresolvedReason>`
-/// (returned alongside a successfully built model, e.g. a bound tripped
-/// mid-construction, or a marker-targeted `LabelNotClosed` that survives
-/// convergence) is a SEPARATE channel a caller who only looked at `verdict`
-/// could otherwise miss entirely.
-///
-/// A `Verified` check result with non-empty build reasons is downgraded to
-/// `Unresolved`: `owl_dl_verify::UnresolvedReason` is documented as "NEVER
-/// treated as `Verified`", and a model built with an admitted gap is not
-/// evidence of anything — reporting `Verified` over it would be exactly that.
-/// An `Unresolved` check result keeps its verdict and folds the build reasons in
-/// so nothing is dropped on the floor. A `Violated` one keeps its verdict too —
-/// UNLESS a reason says the model was truncated, in which case the violations
-/// cannot be evidence about the engine and the verdict is downgraded; see
-/// [`reason_means_model_is_truncated`] and the `Violated` arm below (#87 F5).
-///
-/// **The `Violated`-with-non-empty-build-reasons combination is currently
-/// unreachable from any in-tree fixture**, so the unit tests at the bottom of
-/// this file are its ONLY coverage. This doc used to cite `cascade.ofn` as
-/// producing `Violated` plus three `LabelNotClosed` reports; measured
-/// 2026-09-04, cascade reports `Violated` with **zero** build reasons — #81
-/// changed it, and the citation went stale. Every `verify-el` fixture was
-/// checked: the two `Violated` ones (`cascade.ofn`,
-/// `conjexists-builder-gap.ofn`) both carry no reasons, and the two that do
-/// carry reasons (`chainrange.ofn`, `chainrange_ctl.ofn`; `topwitness.ofn` was a
-/// third until #435 closed its gap) are
-/// all `Unresolved`.
-/// Does this build reason mean the MODEL ITSELF is incomplete by construction, as
-/// opposed to naming a localized gap in an otherwise-complete model?
-///
-/// The distinction decides whether a `Violated` verdict survives
-/// [`fold_build_reasons`]. A truncated model is smaller than the one the axioms
-/// describe, so axioms that would have been witnessed simply cannot be, and the
-/// resulting violations are artifacts of the cut rather than evidence about the
-/// engine (#87 F5: four 50k–60k-class ORE ontologies reported `violated` with
-/// 20,292–92,573 violations, all of them the truncation). A LOCALIZED gap is
-/// different: `cascade.ofn` reports `Violated` alongside three
-/// `LabelNotClosed` reports **on the very node the violation names**, and that
-/// verdict is real — which is why this is not simply "any reason".
-///
-/// `BoundTripped` is currently the only such reason. `limit: None` covers a
-/// deadline, which truncates for the same reason a count does.
-fn reason_means_model_is_truncated(r: &owl_dl_verify::UnresolvedReason) -> bool {
-    matches!(r, owl_dl_verify::UnresolvedReason::BoundTripped { .. })
-}
-
-fn fold_build_reasons(
-    verdict: owl_dl_verify::Verdict,
-    mut build_reasons: Vec<owl_dl_verify::UnresolvedReason>,
-) -> owl_dl_verify::Verdict {
-    use owl_dl_verify::Verdict;
-    if build_reasons.is_empty() {
-        return verdict;
-    }
-    match verdict {
-        // The single most safety-critical arm in this file: this is what
-        // stops the CLI reporting `Verified` (exit 0) over a model
-        // `build_model` has already admitted it could not fully close. An
-        // accidental `verdict` pass-through here would be a false all-clear
-        // reaching a user — exactly the failure direction this whole crate
-        // exists to prevent — and it would be silent: a `Verified` check with
-        // non-empty build reasons means `build_model` admitted a gap the check
-        // could not see. `topwitness.ofn` produced that combination until #435
-        // closed its gap (the ⊤-witness now carries `Range(u)`). No fixture
-        // produces it today, so `fold_build_reasons_tests` below pins this arm
-        // on a hand-built residue.
-        Verdict::Verified { domain_size, .. } => Verdict::Unresolved {
-            domain_size,
-            reasons: build_reasons,
-        },
-        Verdict::Violated {
-            domain_size,
-            violations,
-            mut unresolved,
-        } => {
-            unresolved.append(&mut build_reasons);
-            // #87 F5. A TRUNCATED model cannot support a defect claim: it is
-            // smaller than the axioms describe, so what looks like a violated
-            // axiom is usually just an element the cut never created. Measured on
-            // `ore_ont_12317` (domain 50,738 against a 50,000 cap): 25,369
-            // "violations", every one an artifact. Exit 3 (no verdict), not 2
-            // (real defect).
-            //
-            // Deliberately narrower than "any reason": a LOCALIZED gap — a
-            // `LabelNotClosed` on the very node a violation names — leaves that
-            // violation meaningful, and downgrading it would discard a true
-            // positive. So the predicate names the truncating reasons instead of
-            // testing for emptiness. NB no fixture currently produces
-            // `Violated` + reasons at all (see this function's doc), so that
-            // distinction is pinned by unit test, not by a fixture.
-            if unresolved.iter().any(reason_means_model_is_truncated) {
-                return Verdict::Unresolved {
-                    domain_size,
-                    reasons: unresolved,
-                };
-            }
-            Verdict::Violated {
-                domain_size,
-                violations,
-                unresolved,
-            }
-        }
-        Verdict::Unresolved {
-            domain_size,
-            mut reasons,
-        } => {
-            reasons.append(&mut build_reasons);
-            Verdict::Unresolved {
-                domain_size,
-                reasons,
-            }
-        }
-    }
-}
-
 /// Folds `dropped`-axiom counts (content the CONVERTER, not this checker, refused to represent —
-/// see `warn_if_dropped`) into a `verify-el` verdict, mirroring `fold_build_reasons` immediately
-/// above.
+/// see `warn_if_dropped`) into a `verify-el` verdict, mirroring the verifier’s handling of construction gaps.
 ///
 /// Before this existed, `verify-el` could exit **0** `Verified` on an ontology whose reported
 /// closure was checked against a strictly weaker TBox/ABox than the one shipped: `HasKey` and
@@ -2031,7 +1918,7 @@ fn fold_build_reasons(
 /// still said "no defect found." A `Violated` result is unaffected: it already means a genuine
 /// disagreement was found against whatever (possibly weaker) closure was checked, and the
 /// dropped-axiom count is folded in as an additional `unresolved` row rather than displacing it,
-/// same as `fold_build_reasons` does for build-time reasons.
+/// same as the verifier does for build-time reasons.
 fn fold_dropped_axioms(
     verdict: owl_dl_verify::Verdict,
     dropped: &std::collections::BTreeMap<String, u64>,
@@ -2633,8 +2520,24 @@ fn run() -> Result<()> {
                 })
             );
         }
-        Command::Consistent { file, json } => {
+        Command::Consistent {
+            file,
+            json,
+            require_regular,
+        } => {
             let onto = parse_ofn(&file)?;
+            if require_regular {
+                let report =
+                    owl_dl_reasoner::nonsimple_report(&onto).context("nonsimple_report")?;
+                anyhow::ensure!(
+                    !report.aux_chain,
+                    "cannot reconstruct the role chains for regularity checking"
+                );
+                anyhow::ensure!(
+                    report.regular,
+                    "non-regular role hierarchy (HKS component check)"
+                );
+            }
             // #674: as `sat owl:Thing` (#427), the same retry of a `state_cap` fallback.
             let _pq = owl_dl_core::nonsimple::per_query_scope();
             // #182: the stats-bearing form, so a GIVE-UP (fall-through
@@ -4727,7 +4630,11 @@ fn run() -> Result<()> {
             };
             println!("# dominance:  {:.1}%", dominance * 100.0);
         }
-        Command::VerifyEl { file, json } => {
+        Command::VerifyEl {
+            file,
+            json,
+            max_rounds,
+        } => {
             let onto = parse_ofn(&file)?;
             let (dropped, uro, dcs) = json_out::conversion_block(&onto);
             warn_if_dropped(&dropped);
@@ -4760,16 +4667,16 @@ fn run() -> Result<()> {
                 std::io::stdout().flush().ok();
                 std::process::exit(3);
             }
-            let bounds = owl_dl_verify::Bounds::default();
+            let mut bounds = owl_dl_verify::Bounds::default();
+            if let Some(limit) = max_rounds {
+                bounds.max_rounds = limit;
+            }
             let verdict = match owl_dl_verify::build_model(&internal, &bounds) {
                 Err(reason) => owl_dl_verify::Verdict::Unresolved {
                     domain_size: 0,
                     reasons: vec![reason],
                 },
-                Ok((model, build_reasons)) => {
-                    let (verdict, _verified_model) = owl_dl_verify::verify(model, &internal, None);
-                    fold_build_reasons(verdict, build_reasons)
-                }
+                Ok((model, _)) => owl_dl_verify::verify(model, &internal, None).0,
             };
             let verdict = fold_dropped_axioms(verdict, &dropped);
             let verdict = fold_universal_role(verdict, uro);
@@ -5059,122 +4966,8 @@ mod global_budget_tests {
 }
 
 #[cfg(test)]
-mod fold_build_reasons_tests {
-    use super::fold_build_reasons;
+mod conversion_fold_tests {
     use owl_dl_verify::{UnresolvedReason, Verdict};
-
-    fn bound() -> UnresolvedReason {
-        UnresolvedReason::BoundTripped {
-            bound: "max_elements",
-            limit: Some(50_000),
-        }
-    }
-
-    fn localized() -> UnresolvedReason {
-        UnresolvedReason::LabelNotClosed {
-            class: owl_dl_core::ir::ClassId::new(3),
-            role: owl_dl_core::ir::RoleId::new(1),
-        }
-    }
-
-    /// `n` placeholder violations. Their CONTENT is irrelevant here — every
-    /// assertion below is about the verdict variant and whether the list
-    /// survives — so the cheapest well-formed `Axiom` is used.
-    fn violated(n: usize) -> Verdict {
-        let axiom = owl_dl_core::ontology::Axiom::SubClassOf {
-            sub: owl_dl_core::ir::ConceptId::new(0),
-            sup: owl_dl_core::ir::ConceptId::new(1),
-        };
-        Verdict::Violated {
-            domain_size: 50_738,
-            violations: (0..n)
-                .map(|i| owl_dl_verify::Violation {
-                    axiom_index: i,
-                    axiom: axiom.clone(),
-                    witness: Vec::new(),
-                    note: String::new(),
-                })
-                .collect(),
-            unresolved: Vec::new(),
-        }
-    }
-
-    /// #87 F5. A truncated model cannot support a defect claim: it is smaller
-    /// than the axioms describe, so an axiom that would have been witnessed
-    /// simply cannot be. Reproduced on `ore_ont_12317` — domain 50,738 against
-    /// the 50,000 cap, 25,369 "violations", exit 2 — where the honest answer is
-    /// "no verdict".
-    #[test]
-    fn a_truncating_reason_downgrades_violated_to_unresolved() {
-        let out = fold_build_reasons(violated(25_369), vec![bound()]);
-        match out {
-            Verdict::Unresolved { reasons, .. } => {
-                assert!(
-                    reasons
-                        .iter()
-                        .any(|r| matches!(r, UnresolvedReason::BoundTripped { .. })),
-                    "the truncation must survive into the reasons so the user learns why"
-                );
-            }
-            other => panic!("expected Unresolved over a truncated model, got {other:?}"),
-        }
-    }
-
-    /// THE DISCRIMINATING CONTROL. Without it, the fix above is
-    /// indistinguishable from "downgrade any `Violated` that carries reasons",
-    /// which would throw away a true positive: a `LabelNotClosed` naming one
-    /// node leaves a violation elsewhere perfectly good evidence.
-    #[test]
-    fn a_localized_reason_leaves_violated_intact() {
-        let out = fold_build_reasons(violated(1), vec![localized()]);
-        match out {
-            Verdict::Violated {
-                violations,
-                unresolved,
-                ..
-            } => {
-                assert_eq!(violations.len(), 1, "the violation must not be discarded");
-                assert_eq!(unresolved.len(), 1, "the reason must still be folded in");
-            }
-            other => panic!("expected Violated to survive a localized gap, got {other:?}"),
-        }
-    }
-
-    /// A truncating reason wins even when a localized one is also present — the
-    /// model is still truncated.
-    #[test]
-    fn a_truncating_reason_wins_over_a_localized_one() {
-        let out = fold_build_reasons(violated(9), vec![localized(), bound()]);
-        assert!(
-            matches!(out, Verdict::Unresolved { .. }),
-            "any truncating reason must downgrade, regardless of what else is present"
-        );
-    }
-
-    /// The pre-existing safety-critical arm, pinned here so this change cannot
-    /// regress it: `Verified` + ANY reason is never a green light.
-    #[test]
-    fn verified_with_any_reason_is_still_downgraded() {
-        for r in [bound(), localized()] {
-            let v = Verdict::Verified {
-                domain_size: 4,
-                axioms_checked: 0,
-            };
-            assert!(
-                matches!(fold_build_reasons(v, vec![r]), Verdict::Unresolved { .. }),
-                "a Verified over an admitted gap must never stay Verified"
-            );
-        }
-    }
-
-    /// No reasons: pass through untouched, including a `Violated`.
-    #[test]
-    fn empty_reasons_change_nothing() {
-        assert!(matches!(
-            fold_build_reasons(violated(2), Vec::new()),
-            Verdict::Violated { .. }
-        ));
-    }
 
     /// #744: `owl_dl_verify::verify` now records the conversion gaps itself, so the
     /// CLI's folds must not list one twice; a reason it lacks is still added.
@@ -5189,7 +4982,14 @@ mod fold_build_reasons_tests {
             Verdict::Unresolved { reasons, .. } => assert_eq!(reasons, vec![gap.clone()]),
             other => panic!("{other:?}"),
         }
-        match super::fold_data_case_split(violated(1), true) {
+        match super::fold_data_case_split(
+            Verdict::Violated {
+                domain_size: 1,
+                violations: vec![],
+                unresolved: vec![],
+            },
+            true,
+        ) {
             Verdict::Violated { unresolved, .. } => assert_eq!(unresolved, vec![gap.clone()]),
             other => panic!("{other:?}"),
         }

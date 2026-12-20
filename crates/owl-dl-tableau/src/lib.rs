@@ -321,6 +321,8 @@ pub struct TableauContext<'pool, 'tbox, 'hier> {
     /// #722 stage 3b: the range map holds a non-`Top` string key (`Set` or `Lang`), so
     /// [`Self::string_value_clash`] can clash. False ⇒ that check returns at once.
     str_value_keys: bool,
+    /// #767: skip integer value checks unless integer enumerations occur.
+    int_value_keys: bool,
     dkey_guarded_rules: HashMap<ClassId, Vec<(RoleId, ConceptId)>>,
     /// #645: the named roles with a told data `∀` (a role rule: a data range or an
     /// absorbed `G ⊑ ∀p.D`). An unqualified `≥n r` / `∃r.⊤` meets a data filter at a
@@ -521,6 +523,7 @@ impl<'pool> TableauContext<'pool, 'static, 'static> {
             dkey_ranges: HashMap::new(),
             dkey_unguarded_rules: HashMap::new(),
             str_value_keys: false,
+            int_value_keys: false,
             dkey_guarded_rules: HashMap::new(),
             dkey_roles: HashSet::new(),
             anywhere_blocking: anywhere_blocking_enabled(),
@@ -595,6 +598,7 @@ impl<'pool, 'tbox> TableauContext<'pool, 'tbox, 'static> {
             dkey_ranges: HashMap::new(),
             dkey_unguarded_rules: HashMap::new(),
             str_value_keys: false,
+            int_value_keys: false,
             dkey_guarded_rules: HashMap::new(),
             dkey_roles: HashSet::new(),
             anywhere_blocking: anywhere_blocking_enabled(),
@@ -674,6 +678,7 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
             dkey_ranges: HashMap::new(),
             dkey_unguarded_rules: HashMap::new(),
             str_value_keys: false,
+            int_value_keys: false,
             dkey_guarded_rules: HashMap::new(),
             dkey_roles: HashSet::new(),
             anywhere_blocking: anywhere_blocking_enabled(),
@@ -708,6 +713,11 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
         ranges: HashMap<ClassId, owl_dl_datatypes::CardRange>,
     ) -> &mut Self {
         self.dkey_ranges = ranges;
+        self.int_value_keys = owl_dl_datatypes::integer_enum_clash_enabled()
+            && self
+                .dkey_ranges
+                .values()
+                .any(|r| matches!(r, owl_dl_datatypes::CardRange::IntSet(_)));
         // `RUSTDL_STRING_LANG_COUNT=0` also turns the per-node check off, so it reverts
         // to stage 2 (no conjunction check, `Set`-only keys included).
         self.str_value_keys = owl_dl_datatypes::string_lang_count_enabled()
@@ -3868,6 +3878,57 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
         // misses clashes, never false-clashes).
         self.concrete_domain_clash(node)
             .or_else(|| self.string_value_clash(node))
+            .or_else(|| self.integer_value_clash(node))
+    }
+
+    /// #767: all integer enumeration labels on this witness constrain one value.
+    /// Try the smallest positive set against every label, without copying sets.
+    /// Negative labels alone cannot exhaust the integer domain.
+    fn integer_value_clash(&self, node: NodeId) -> Option<crate::graph::DepSet> {
+        use owl_dl_datatypes::{CardRange, FiniteSet};
+        if !self.int_value_keys {
+            return None;
+        }
+        let n = self.graph.node(node);
+        let mut constraints = Vec::new();
+        let mut exclusions = Vec::new();
+        for (i, &c) in n.labels().iter().enumerate() {
+            let (key, positive) = match self.pool.get(c) {
+                ConceptExpr::Atomic(_) => (c, true),
+                ConceptExpr::Not(inner) => (*inner, false),
+                _ => continue,
+            };
+            let Some(range) = self.dkey_range_of(key) else {
+                continue;
+            };
+            if let CardRange::IntSet(FiniteSet::Set(set)) = range {
+                constraints.push((set, positive, i));
+            } else if !positive && let Some(value) = range.integer_point() {
+                // A negated decimal singleton or assertion point constrains
+                // this same witness. Keep its label dependency for backjumping.
+                exclusions.push((value, i));
+            }
+        }
+        let (candidates, _, _) = constraints
+            .iter()
+            .filter(|(_, positive, _)| *positive)
+            .min_by_key(|(set, _, _)| set.len())?;
+        if candidates.iter().any(|v| {
+            !exclusions.iter().any(|(x, _)| x == v)
+                && constraints
+                    .iter()
+                    .all(|(set, positive, _)| set.contains(v) == *positive)
+        }) {
+            return None;
+        }
+        let mut deps = crate::graph::DepSet::new();
+        for (_, _, i) in constraints {
+            deps = crate::deps::union(&deps, &n.label_deps[i]);
+        }
+        for (_, i) in exclusions {
+            deps = crate::deps::union(&deps, &n.label_deps[i]);
+        }
+        Some(deps)
     }
 
     /// #722 stage 3b (B2): whether one string value can carry all of `node`'s string
@@ -9376,7 +9437,14 @@ pub fn wedge_nn_guard_enabled() -> bool {
 /// wedge's `Sat` rests on a graph that is not a model (`late1`, `vA_min`: classify reads
 /// `P`, `PM`, `Q`, `X` satisfiable, `HermiT` unsat). A re-fired node gets every event
 /// incident to it (creation, labels, edges both ways); a clause rooted further away (a
-/// sibling, with the head two hops off) is not woken. The re-fire runs
+/// sibling, with the head two hops off) is not woken. A recorded node still blocked (or
+/// pruned) when the loop reaches it is not woken: it stays recorded for a later pass
+/// (`SearchStats::refire_skipped`; s759 measured +22–34% CPU on a tail of ORE files when
+/// every recorded node was re-pushed each pass). Its events are no longer re-pushed while
+/// it stays blocked. On a pool with nominals the extra `is_blocked` checks can add
+/// NN-guard refusals (`SearchStats::nn_guard_refusals`), which feed the #564/#620 churn
+/// stop, so a deadline-free decide can stop on churn earlier (`Stalled`, sound, counted in
+/// `merge_churn_stops`). The re-fire runs
 /// in the #137 net only, so the flag does nothing with `RUSTDL_RESEED_VERIFY=0` or with the
 /// non-incremental fixpoint (`RUSTDL_HYPER_INCREMENTAL_FIXPOINT=0`). Known gap: a skip
 /// record consumed inside a branch is not restored when that branch backtracks; the net's
@@ -10205,4 +10273,33 @@ mod stale_witness_486 {
 #[must_use]
 pub fn dprime_scoped_net_enabled() -> bool {
     std::env::var_os("RUSTDL_DPRIME_SCOPED_NET").is_none_or(|v| v != "0")
+}
+
+#[test]
+fn three_integer_sets_need_a_common_value_on_one_node() {
+    use owl_dl_datatypes::{CardRange, FiniteSet};
+    let mut pool = ConceptPool::new();
+    let keys = [0, 1, 2].map(ClassId::new);
+    let [a, b, c] = keys.map(|id| pool.atomic(id));
+    let mut ctx = TableauContext::new(&pool);
+    ctx.set_dkey_ranges(
+        keys.into_iter()
+            .zip([[2, 3], [3, 4], [2, 4]])
+            .map(|(key, values)| {
+                (
+                    key,
+                    CardRange::IntSet(FiniteSet::Set(values.into_iter().collect())),
+                )
+            })
+            .collect(),
+    );
+    for (x, y, z) in [(a, b, c), (b, c, a), (c, a, b)] {
+        let node = ctx.new_node();
+        ctx.add_label(node, x);
+        ctx.add_label(node, y);
+        assert!(ctx.clash_deps_at(node).is_none());
+        ctx.add_label(node, z);
+        assert!(ctx.integer_value_clash(node).is_some());
+        assert!(ctx.clash_deps_at(node).is_some());
+    }
 }

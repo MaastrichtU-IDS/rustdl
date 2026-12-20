@@ -1951,6 +1951,10 @@ pub(crate) struct ProveJson {
     /// `"not-entailed"` may be wrong. Empty when nothing was dropped. Added without a
     /// `schema_version` bump.
     pub(crate) dropped: BTreeMap<String, u64>,
+    /// #674: main-tableau models this run rested on a pair block in a context whose role
+    /// chains the #671 encoding did not cover (#712): `entailed: false` may then be a miss.
+    /// The process-global count, as in `sat-expr --json`; the stderr note says the same.
+    pub(crate) unencoded_chain_block_sats: u64,
 }
 
 #[derive(Serialize)]
@@ -2493,6 +2497,7 @@ pub(crate) fn build_prove_json(
     pm: &PrefixMapping,
 ) -> Result<ProveJson> {
     let verdict = |entailed: bool, status: &str| ProveJson {
+        unencoded_chain_block_sats: owl_dl_reasoner::unencoded_chain_block_sats(),
         schema_version: SCHEMA_VERSION,
         universal_role_ordinary: owl_dl_core::top_bottom_roles::universal_role_ordinary(internal),
         data_case_split_risk: owl_dl_core::convert::data_case_split_risk(internal),
@@ -2523,6 +2528,7 @@ pub(crate) fn build_prove_json(
                 &build,
             )?;
             ProveJson {
+                unencoded_chain_block_sats: owl_dl_reasoner::unencoded_chain_block_sats(),
                 has_proof: true,
                 proof_complete: Some(proof_is_complete(&proof)),
                 proof_uses_non_source_axioms: Some(proof_uses_non_source(&proof)),
@@ -2531,6 +2537,7 @@ pub(crate) fn build_prove_json(
             }
         }
         ProveEntailmentResult::JustificationFallback(j) => ProveJson {
+            unencoded_chain_block_sats: owl_dl_reasoner::unencoded_chain_block_sats(),
             justification_fallback: Some(axioms_to_ofn_doc(&j.axioms, pm)),
             justification_minimal: Some(j.minimal_guaranteed),
             ..verdict(true, "entailed")

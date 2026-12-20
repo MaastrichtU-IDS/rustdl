@@ -1,0 +1,9 @@
+# Oracle defect in HermiT 1.4.5.456. See docs/assurance/oracle-defects.md H11.
+Prefix(:=<http://ex.org/>)
+Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
+Ontology(
+  Declaration(DataProperty(:p))
+  Declaration(NamedIndividual(:i))
+  DataPropertyAssertion(:p :i "3"^^xsd:integer)
+  NegativeDataPropertyAssertion(:p :i "3.0"^^xsd:decimal)
+)

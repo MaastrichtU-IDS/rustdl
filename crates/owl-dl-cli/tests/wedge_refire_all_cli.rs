@@ -100,3 +100,32 @@ fn refire_all_keeps_the_control() {
     assert_eq!(v["consistent"], true, "{v}");
     assert_eq!(unsat(&v), BTreeSet::new(), "{v}");
 }
+
+/// #754: a second ladder leaves a strict subset block. Until classification
+/// recovers the entailments, the validator must flag each missed class.
+#[test]
+fn stacked_delivery_is_detected_even_with_refiring() {
+    let v = classify(
+        "wedge_refire",
+        "stacked",
+        &[
+            ("RUSTDL_WEDGE_REFIRE_ALL", "1"),
+            ("RUSTDL_WEDGE_BLOCK_VALIDATE", "1"),
+        ],
+    );
+    assert_eq!(v["consistent"], true);
+    assert_eq!(v["incomplete"], false);
+    let expected = set(&["G2", "P", "PM", "Q", "X"]);
+    let found = unsat(&v);
+    assert!(found.contains("G2") && found.is_subset(&expected), "{v}");
+    if found != expected {
+        assert_eq!(v["completeness_guaranteed"], false);
+        let validation = &v["wedge_block_validation"];
+        assert!(validation["invalid"].as_u64().unwrap() > 0);
+        let flagged = validation["flagged_sat_classes"].as_array().unwrap();
+        for name in expected.difference(&found) {
+            let iri = format!("http://ex/#{name}");
+            assert!(flagged.iter().any(|c| c == &iri), "unflagged {name}: {v}");
+        }
+    }
+}

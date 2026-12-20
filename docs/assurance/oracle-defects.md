@@ -513,8 +513,10 @@ A defect **candidate**, not confirmed: the argument below rests on one inference
   - Konclude is not cited: it has no working control here. It says consistent even with an
     integer value (`rv761d` L3c).
   - rustdl counts every axiom using `rdf:langString` in `dropped` as `approximated
-    (rdf:langString: …; RDF 1.1 value space assumed)`, so neither answer is certified. Whether
-    to keep the RDF 1.1 answer is Michel's call.
+    (rdf:langString: …; RDF 1.1 value space assumed)`, so rustdl's answer is not certified.
+  - Decision (Michel, 2026-12-20): keep the RDF 1.1 reading, flagged as approximated. It is the
+    only reading a specification gives for `rdf:langString`; HermiT's plain-string reading has
+    no specification behind it. Revisit if real ontologies hit it.
   - Source: the #761 review (Fable) and its delta check, 2026-12-20.
 
 - **One instant written with two timezone offsets is two values, and HermiT counts it right.**

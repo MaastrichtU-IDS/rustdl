@@ -916,3 +916,43 @@ fn the_retry_fallbacks_match_hermit() {
         }
     }
 }
+
+/// #674: `prove --json` carries the #712 count. On `sc_lp3` (the retry still falls back) P is
+/// a known, counted miss (`HermiT`: unsat): `entailed: false` used to come with every JSON flag
+/// clean, the signal only on stderr.
+#[test]
+fn prove_json_carries_the_unencoded_chain_count() {
+    let path = fixture("sc_lp3");
+    let v = cli_json(
+        &[
+            "prove",
+            "--json",
+            &path,
+            "http://ex/#P",
+            "http://www.w3.org/2002/07/owl#Nothing",
+        ],
+        &[],
+        120,
+    );
+    assert_eq!(
+        v["entailed"], false,
+        "the known sc_lp3 miss; if this flips, update #674: {v}"
+    );
+    assert!(
+        v["unencoded_chain_block_sats"].as_u64().unwrap() >= 1,
+        "{v}"
+    );
+    let path = fixture("lp2");
+    let v = cli_json(
+        &[
+            "prove",
+            "--json",
+            &path,
+            "http://ex/#Q",
+            "http://www.w3.org/2002/07/owl#Nothing",
+        ],
+        &[],
+        120,
+    );
+    assert_eq!(v["unencoded_chain_block_sats"], 0, "{v}");
+}

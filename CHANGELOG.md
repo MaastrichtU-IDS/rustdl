@@ -7,6 +7,10 @@ All notable changes to rustdl are documented here. Format is based on
 ## [Unreleased]
 
 ### Breaking
+- **`owl_dl_reasoner::ProveFlags` gained the public field `unencoded_chain_block_sats` and is
+  now `#[non_exhaustive]`** (#674), as `InstanceFlags` is. Code outside the crate can no longer
+  build it with a struct literal (start from `ProveFlags::default()` and set fields) or
+  destructure it exhaustively.
 - **`owl_dl_reasoner::ClassificationStats` gained the public field
   `wedge_block_flagged_sat_classes`** (#661: the classes classify answered satisfiable from a
   wedge `Sat` whose exit `RUSTDL_WEDGE_BLOCK_VALIDATE=1` flagged; empty with the flag off). A
@@ -26,6 +30,24 @@ All notable changes to rustdl are documented here. Format is based on
   `# coherent: no unsatisfiable classes`. A script that parses either line needs updating.
 
 ### Added
+- **A per-query answer that rested on an unencoded-chain block is now flagged per call (#674).**
+  #712 counted, process-wide, the main-tableau `Sat`s that rested on a pair block where the
+  #671 encoding of role chains fell back; only the CLI's stderr note and `sat-expr` /
+  `subclass-expr --json` showed it per query. Now:
+  - library: `QueryStats::unencoded_chain_block_sats` (the `_with_stats` functions),
+    `ProveFlags::unencoded_chain_block_sats` (`prove_entailment_rcstr_reporting`),
+    `InstanceFlags::unencoded_chain_block_sats` (`is_instance_of_reporting[_internal]`,
+    `instances_of_reporting[_internal]`), and `CeVerdict::unencoded_chain_block_sats()` /
+    `CeInstances::unencoded_chain_block_sats()`, each a delta of the global counter around the
+    call (a concurrent query on another thread can add to it). `completeness_guaranteed` is
+    unchanged: it is already `false` wherever the tableau ran;
+  - Python: every per-query function (24, all but `classify`, `classify_bytes`,
+    `materialize_inferred_subclass_axioms`, `diagnose`, `justify`, `justify_all`, `repair` and
+    `conversion_notes`) emits `CompletenessNotGuaranteedWarning` (naming #712) when the call
+    added to `rustdl.unencoded_chain_block_sats()`;
+  - `prove --json`: a new `unencoded_chain_block_sats` field.
+  On `sc_lp3` (a state-cap fallback the retry does not rescue) `is_class_satisfiable(P)` reads
+  satisfiable (`HermiT`: unsat); it used to reach a library or Python caller with every flag clean.
 - **`xsd:dateTimeStamp` is reasoned with (#760).** It is in the OWL 2 datatype map (§4.7) and
   was dropped as `unsupported data range`. Now the bare type is one key `S`, a facet restriction
   is `S ⊓ dateTime[facets]`, and `S ⊑ xsd:dateTime`. `S` is disjoint from the other datatype

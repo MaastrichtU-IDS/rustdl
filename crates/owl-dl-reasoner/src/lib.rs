@@ -10394,9 +10394,9 @@ pub struct QueryStats {
     /// [`unencoded_chain_block_sats`] (#712): models that rested on a pair block in a
     /// context whose role chains the #671 encoding did not cover. Such a model is not
     /// proven, so a "satisfiable" / "not subsumed" / "consistent" may be a miss. Not
-    /// `incomplete` (nothing was cut). [`Self::completeness_guaranteed`] is already `false`
-    /// whenever this can be non-zero: it requires [`Self::pure_el_mode`], which never runs
-    /// the tableau. Set by
+    /// `incomplete` (nothing was cut). For a negative verdict (the only kind this can make a
+    /// miss), [`Self::completeness_guaranteed`] is already `false` whenever this can be
+    /// non-zero: it requires [`Self::pure_el_mode`], which never runs the tableau. Set by
     /// [`is_class_satisfiable_with_stats`], [`is_subclass_of_with_stats`] and
     /// [`is_consistent_with_stats`] as a delta of the global counter around the call,
     /// so a query running concurrently on another thread can add to it (an
@@ -17279,6 +17279,7 @@ pub fn prove_entailment_rcstr(
 // (the #395 contract: one field per give-up cause), not a state machine.
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ProveFlags {
     /// A reasoner check gave up (#402): the top-level check (the result is
     /// [`ProveEntailmentResult::Unknown`]), or the justification fallback (its

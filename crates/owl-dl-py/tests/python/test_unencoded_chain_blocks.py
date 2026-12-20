@@ -109,10 +109,39 @@ WATCHED = [
     "class_expression_entailed_subclass", "class_expression_instances",
     "materialize_inferred_class_assertions", "materialize_inferred_property_assertions",
     "materialize_inferred_data_property_assertions", "materialize_existential_successors",
+    "materialize_inferred_subobjectproperty_axioms",
+    "materialize_inferred_subdataproperty_axioms",
 ]
+# Not per-query: whole-ontology passes with their own completeness signals (`classify`'s
+# `completeness_guaranteed`, `diagnose`'s #752 warning) or no reasoning verdict.
+EXEMPT = {
+    "classify", "classify_bytes", "conversion_notes", "materialize_inferred_subclass_axioms",
+    "justify", "justify_all", "diagnose", "repair",
+}
+
+
+def test_every_native_is_watched_or_exempt():
+    natives = {
+        k[1:-len("_native")]
+        for k in vars(rustdl)
+        # `_native` itself is the extension module, not a query.
+        if k.startswith("_") and k.endswith("_native") and k != "_native"
+        and not k.startswith("__")
+    }
+    assert natives == set(WATCHED) | EXEMPT, (
+        sorted(natives - set(WATCHED) - EXEMPT),
+        sorted((set(WATCHED) | EXEMPT) - natives),
+    )
+    assert not set(WATCHED) & EXEMPT
 
 
 @pytest.mark.parametrize("name", WATCHED)
 def test_every_per_query_native_is_watched(name):
     native = getattr(rustdl, f"_{name}_native")
     assert getattr(native, "_rustdl_watches_chain_blocks", False), name
+
+
+@pytest.mark.parametrize("name", sorted(EXEMPT))
+def test_exempt_natives_are_not_watched(name):
+    native = getattr(rustdl, f"_{name}_native")
+    assert not getattr(native, "_rustdl_watches_chain_blocks", False), name

@@ -7,8 +7,10 @@ All notable changes to rustdl are documented here. Format is based on
 ## [Unreleased]
 
 ### Breaking
-- **`owl_dl_reasoner::ProveFlags` gained the public field `unencoded_chain_block_sats`** (#674);
-  a struct literal without `..Default::default()` no longer compiles.
+- **`owl_dl_reasoner::ProveFlags` gained the public field `unencoded_chain_block_sats` and is
+  now `#[non_exhaustive]`** (#674), as `InstanceFlags` is. Code outside the crate can no longer
+  build it with a struct literal (start from `ProveFlags::default()` and set fields) or
+  destructure it exhaustively.
 - **`owl_dl_reasoner::ClassificationStats` gained the public field
   `wedge_block_flagged_sat_classes`** (#661: the classes classify answered satisfiable from a
   wedge `Sat` whose exit `RUSTDL_WEDGE_BLOCK_VALIDATE=1` flagged; empty with the flag off). A
@@ -39,8 +41,10 @@ All notable changes to rustdl are documented here. Format is based on
     `CeInstances::unencoded_chain_block_sats()`, each a delta of the global counter around the
     call (a concurrent query on another thread can add to it). `completeness_guaranteed` is
     unchanged: it is already `false` wherever the tableau ran;
-  - Python: every per-query function emits `CompletenessNotGuaranteedWarning` (naming #712)
-    when the call added to `rustdl.unencoded_chain_block_sats()`;
+  - Python: every per-query function (24, all but `classify`, `classify_bytes`,
+    `materialize_inferred_subclass_axioms`, `diagnose`, `justify`, `justify_all`, `repair` and
+    `conversion_notes`) emits `CompletenessNotGuaranteedWarning` (naming #712) when the call
+    added to `rustdl.unencoded_chain_block_sats()`;
   - `prove --json`: a new `unencoded_chain_block_sats` field.
   On `sc_lp3` (a state-cap fallback the retry does not rescue) `is_class_satisfiable(P)` reads
   satisfiable (`HermiT`: unsat); it used to reach a library or Python caller with every flag clean.

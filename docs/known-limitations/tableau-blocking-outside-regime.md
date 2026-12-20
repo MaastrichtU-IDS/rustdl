@@ -144,7 +144,8 @@ With `RUSTDL_NONSIMPLE_MAX_ROLE_STATES=500`, `sc_lp3`'s analysis succeeds
   false` in `--json`, and the #712 stderr note.
 - `sat`, `subclass`, `explain`: these have no `--json`, so the #712 stderr note is their only
   signal.
-- Python `is_class_satisfiable` and `is_subclass_of` (and every other per-query function):
+- Python `is_class_satisfiable` and `is_subclass_of` (and the 22 other per-query functions,
+  listed in `crates/owl-dl-py/tests/python/test_unencoded_chain_blocks.py`):
   a `CompletenessNotGuaranteedWarning` naming #712 since #674 (a per-call delta of the process-wide
   `rustdl.unencoded_chain_block_sats()` counter). Before, only the counter rose.
 - Library: `QueryStats::unencoded_chain_block_sats` (from the `_with_stats` functions),

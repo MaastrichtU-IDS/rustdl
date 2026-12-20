@@ -273,7 +273,8 @@ class CompletenessNotGuaranteedWarning(UserWarning):
     #674: also emitted by every per-query function (`is_consistent`,
     `is_class_satisfiable`, `is_subclass_of`, `is_instance_of`, `instances_of`,
     `class_expression_*`, `realize`, the hierarchy, disjointness, property-value and
-    `materialize_*` calls) when the call added to `unencoded_chain_block_sats()`
+    `materialize_*` calls except `materialize_inferred_subclass_axioms`; 24 in all, listed
+    in `tests/python/test_unencoded_chain_blocks.py`) when the call added to `unencoded_chain_block_sats()`
     (#712): a main-tableau model rested on a pair block in a context whose role chains
     the #671 encoding did not cover. The model is not proven, so a "satisfiable", a
     "not entailed", a missing instance or a "consistent" may be a miss.

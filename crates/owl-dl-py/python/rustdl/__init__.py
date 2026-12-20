@@ -106,6 +106,36 @@ def _watch_chain_blocks(native, name):
     return watched
 
 
+# #674: every per-query native is rebound here, before any wrapper below captures it
+# (`_structural`, `_structural_decided`), and reports a #712 count through
+# CompletenessNotGuaranteedWarning. tests/python/test_unencoded_chain_blocks.py pins the
+# set: every `_*_native` is either watched or listed as exempt there.
+_is_consistent_native = _watch_chain_blocks(_is_consistent_native, "is_consistent")
+_is_class_satisfiable_native = _watch_chain_blocks(_is_class_satisfiable_native, "is_class_satisfiable")
+_is_subclass_of_native = _watch_chain_blocks(_is_subclass_of_native, "is_subclass_of")
+_is_instance_of_native = _watch_chain_blocks(_is_instance_of_native, "is_instance_of")
+_instances_of_native = _watch_chain_blocks(_instances_of_native, "instances_of")
+_realize_native = _watch_chain_blocks(_realize_native, "realize")
+_disjoint_classes_native = _watch_chain_blocks(_disjoint_classes_native, "disjoint_classes")
+_disjoint_object_properties_native = _watch_chain_blocks(_disjoint_object_properties_native, "disjoint_object_properties")
+_disjoint_data_properties_native = _watch_chain_blocks(_disjoint_data_properties_native, "disjoint_data_properties")
+_object_property_hierarchy_native = _watch_chain_blocks(_object_property_hierarchy_native, "object_property_hierarchy")
+_data_property_hierarchy_native = _watch_chain_blocks(_data_property_hierarchy_native, "data_property_hierarchy")
+_same_individuals_native = _watch_chain_blocks(_same_individuals_native, "same_individuals")
+_different_individuals_native = _watch_chain_blocks(_different_individuals_native, "different_individuals")
+_object_property_values_native = _watch_chain_blocks(_object_property_values_native, "object_property_values")
+_data_property_values_native = _watch_chain_blocks(_data_property_values_native, "data_property_values")
+_class_expression_satisfiable_native = _watch_chain_blocks(_class_expression_satisfiable_native, "class_expression_satisfiable")
+_class_expression_entailed_subclass_native = _watch_chain_blocks(_class_expression_entailed_subclass_native, "class_expression_entailed_subclass")
+_class_expression_instances_native = _watch_chain_blocks(_class_expression_instances_native, "class_expression_instances")
+_materialize_inferred_class_assertions_native = _watch_chain_blocks(_materialize_inferred_class_assertions_native, "materialize_inferred_class_assertions")
+_materialize_inferred_property_assertions_native = _watch_chain_blocks(_materialize_inferred_property_assertions_native, "materialize_inferred_property_assertions")
+_materialize_inferred_data_property_assertions_native = _watch_chain_blocks(_materialize_inferred_data_property_assertions_native, "materialize_inferred_data_property_assertions")
+_materialize_existential_successors_native = _watch_chain_blocks(_materialize_existential_successors_native, "materialize_existential_successors")
+_materialize_inferred_subobjectproperty_axioms_native = _watch_chain_blocks(_materialize_inferred_subobjectproperty_axioms_native, "materialize_inferred_subobjectproperty_axioms")
+_materialize_inferred_subdataproperty_axioms_native = _watch_chain_blocks(_materialize_inferred_subdataproperty_axioms_native, "materialize_inferred_subdataproperty_axioms")
+
+
 def _subclasses_of(self: "Classification", cls: str) -> list[str]:
     """All classes D in the ontology with D ⊑ cls (reflexive + proper).
 
@@ -645,7 +675,8 @@ class CompletenessNotGuaranteedWarning(UserWarning):
     #674: also emitted by every per-query function (`is_consistent`,
     `is_class_satisfiable`, `is_subclass_of`, `is_instance_of`, `instances_of`,
     `class_expression_*`, `realize`, the hierarchy, disjointness, property-value and
-    `materialize_*` calls) when the call added to `unencoded_chain_block_sats()`
+    `materialize_*` calls except `materialize_inferred_subclass_axioms`; 24 in all, listed
+    in `tests/python/test_unencoded_chain_blocks.py`) when the call added to `unencoded_chain_block_sats()`
     (#712): a main-tableau model rested on a pair block in a context whose role chains
     the #671 encoding did not cover. The model is not proven, so a "satisfiable", a
     "not entailed", a missing instance or a "consistent" may be a miss.
@@ -1002,31 +1033,6 @@ def _warn_if_consistency_undetermined(name: str, undetermined: bool) -> None:
             ConsistencyUndeterminedWarning,
             stacklevel=3,
         )
-
-
-# #674: every native query below reports a #712 count through IncompleteQueryWarning.
-_is_consistent_native = _watch_chain_blocks(_is_consistent_native, "is_consistent")
-_is_class_satisfiable_native = _watch_chain_blocks(_is_class_satisfiable_native, "is_class_satisfiable")
-_is_subclass_of_native = _watch_chain_blocks(_is_subclass_of_native, "is_subclass_of")
-_is_instance_of_native = _watch_chain_blocks(_is_instance_of_native, "is_instance_of")
-_instances_of_native = _watch_chain_blocks(_instances_of_native, "instances_of")
-_realize_native = _watch_chain_blocks(_realize_native, "realize")
-_disjoint_classes_native = _watch_chain_blocks(_disjoint_classes_native, "disjoint_classes")
-_disjoint_object_properties_native = _watch_chain_blocks(_disjoint_object_properties_native, "disjoint_object_properties")
-_disjoint_data_properties_native = _watch_chain_blocks(_disjoint_data_properties_native, "disjoint_data_properties")
-_object_property_hierarchy_native = _watch_chain_blocks(_object_property_hierarchy_native, "object_property_hierarchy")
-_data_property_hierarchy_native = _watch_chain_blocks(_data_property_hierarchy_native, "data_property_hierarchy")
-_same_individuals_native = _watch_chain_blocks(_same_individuals_native, "same_individuals")
-_different_individuals_native = _watch_chain_blocks(_different_individuals_native, "different_individuals")
-_object_property_values_native = _watch_chain_blocks(_object_property_values_native, "object_property_values")
-_data_property_values_native = _watch_chain_blocks(_data_property_values_native, "data_property_values")
-_class_expression_satisfiable_native = _watch_chain_blocks(_class_expression_satisfiable_native, "class_expression_satisfiable")
-_class_expression_entailed_subclass_native = _watch_chain_blocks(_class_expression_entailed_subclass_native, "class_expression_entailed_subclass")
-_class_expression_instances_native = _watch_chain_blocks(_class_expression_instances_native, "class_expression_instances")
-_materialize_inferred_class_assertions_native = _watch_chain_blocks(_materialize_inferred_class_assertions_native, "materialize_inferred_class_assertions")
-_materialize_inferred_property_assertions_native = _watch_chain_blocks(_materialize_inferred_property_assertions_native, "materialize_inferred_property_assertions")
-_materialize_inferred_data_property_assertions_native = _watch_chain_blocks(_materialize_inferred_data_property_assertions_native, "materialize_inferred_data_property_assertions")
-_materialize_existential_successors_native = _watch_chain_blocks(_materialize_existential_successors_native, "materialize_existential_successors")
 
 
 def is_class_satisfiable(path, class_iri):

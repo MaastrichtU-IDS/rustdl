@@ -40,9 +40,9 @@ impl CeVerdict {
     /// #674: main-tableau `Sat`s this query added to the process-global
     /// [`crate::unencoded_chain_block_sats`] (#712): models that rested on a pair block in a
     /// context whose role chains the #671 encoding did not cover, so a "satisfiable" / "not
-    /// entailed" / missing member may be a miss. [`Self::completeness_guaranteed`] is already
-    /// `false` whenever this can be non-zero (it requires the saturation fast path, which never
-    /// runs the tableau). A delta of the global counter around the call: a query running
+    /// entailed" / missing member may be a miss. For a negative verdict (the only kind this
+    /// can make a miss), [`Self::completeness_guaranteed`] is already `false` whenever this can
+    /// be non-zero (it requires the saturation fast path, which never runs the tableau). A delta of the global counter around the call: a query running
     /// concurrently on another thread can add to it (an over-report).
     #[must_use]
     pub fn unencoded_chain_block_sats(&self) -> u64 {
@@ -201,9 +201,9 @@ impl CeInstances {
     /// #674: main-tableau `Sat`s this query added to the process-global
     /// [`crate::unencoded_chain_block_sats`] (#712): models that rested on a pair block in a
     /// context whose role chains the #671 encoding did not cover, so a "satisfiable" / "not
-    /// entailed" / missing member may be a miss. [`Self::completeness_guaranteed`] is already
-    /// `false` whenever this can be non-zero (it requires the saturation fast path, which never
-    /// runs the tableau). A delta of the global counter around the call: a query running
+    /// entailed" / missing member may be a miss. For a negative verdict (the only kind this
+    /// can make a miss), [`Self::completeness_guaranteed`] is already `false` whenever this can
+    /// be non-zero (it requires the saturation fast path, which never runs the tableau). A delta of the global counter around the call: a query running
     /// concurrently on another thread can add to it (an over-report).
     #[must_use]
     pub fn unencoded_chain_block_sats(&self) -> u64 {

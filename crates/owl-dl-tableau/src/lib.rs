@@ -9362,7 +9362,11 @@ pub fn wedge_nn_guard_enabled() -> bool {
 /// sibling, with the head two hops off) is not woken. A recorded node still blocked (or
 /// pruned) when the loop reaches it is not woken: it stays recorded for a later pass
 /// (`SearchStats::refire_skipped`; s759 measured +22–34% CPU on a tail of ORE files when
-/// every recorded node was re-pushed each pass). The re-fire runs
+/// every recorded node was re-pushed each pass). Its events are no longer re-pushed while
+/// it stays blocked. On a pool with nominals the extra `is_blocked` checks can add
+/// NN-guard refusals (`SearchStats::nn_guard_refusals`), which feed the #564/#620 churn
+/// stop, so a deadline-free decide can stop on churn earlier (`Stalled`, sound, counted in
+/// `merge_churn_stops`). The re-fire runs
 /// in the #137 net only, so the flag does nothing with `RUSTDL_RESEED_VERIFY=0` or with the
 /// non-incremental fixpoint (`RUSTDL_HYPER_INCREMENTAL_FIXPOINT=0`). Known gap: a skip
 /// record consumed inside a branch is not restored when that branch backtracks; the net's

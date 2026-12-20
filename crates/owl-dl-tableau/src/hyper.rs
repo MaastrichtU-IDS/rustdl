@@ -11737,9 +11737,9 @@ mod tests {
                 .with_reseed_verify(true);
             eng.refire_all = refire_all;
             let v = eng.decide(64);
-            (v, eng.stats.clone())
+            (v, eng.stats.clone(), eng.blocked_gen.len())
         };
-        let (v_on, on) = run(true);
+        let (v_on, on, recorded) = run(true);
         assert_eq!(v_on, HyperResult::Sat);
         assert!(
             on.blocks_fired > 0,
@@ -11747,7 +11747,12 @@ mod tests {
         );
         assert!(on.refire_skipped > 0, "the skip fired: {on:?}");
         assert_eq!(on.refire_done, 0, "nothing unblocks here: {on:?}");
-        let (v_off, off) = run(false);
+        // #778 review F1: a skipped node stays recorded (the loop re-records `kept`), so a
+        // later pass or net wakes it once it unblocks. Dropping the record loses that
+        // wake-up; on the CLI fixtures and canaries the next net's full re-seed happens to
+        // recover it, so only this pins it.
+        assert!(recorded > 0, "the skipped node stays recorded: {on:?}");
+        let (v_off, off, _) = run(false);
         assert_eq!(v_off, HyperResult::Sat);
         assert_eq!(
             (off.refire_skipped, off.refire_done),

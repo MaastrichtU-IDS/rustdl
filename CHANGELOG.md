@@ -145,6 +145,15 @@ All notable changes to rustdl are documented here. Format is based on
   chain of individuals. It now returns at once, with the same answer. `consistent` on an
   8,000-individual prune chain: 5.4–7.6 → 0.32–0.40 CPU-s. New stat:
   `SearchStats::nominal_parent_scan_skips`.
+- **`RUSTDL_WEDGE_REFIRE_ALL=1` re-fires only nodes that have unblocked (#754, default still
+  off).** Each pass of the #376 re-fire loop re-pushed every event of every recorded node,
+  and almost all were still blocked or pruned, so they only skipped their generation again
+  (`ore_ont_15108`: 2,293,504 such re-pushes against 1,154 real re-fires). A still-blocked
+  node now stays recorded and is checked again on the next pass. Flag-on cost against
+  flag-off, median of 5 interleaved reps: `ore_ont_15108` +24% → +4%, `ore_ont_1734` +23% →
+  +2%, `galen` +2% → +2%. Answers are unchanged (the `late1` fixtures still give `HermiT`'s
+  `G2 P PM Q X`), and flag-off output is byte-identical to main. New stats:
+  `SearchStats::refire_done`, `SearchStats::refire_skipped`.
 
 ## [0.7.0] — 2026-12-17
 

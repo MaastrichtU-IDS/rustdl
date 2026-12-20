@@ -114,7 +114,11 @@ fn adjacent_exclusive_float_bounds_are_empty() {
              xsd:minExclusive \"1.0\"^^xsd:{dt} xsd:maxExclusive \"1.0000001\"^^xsd:{dt})))"
         )
     };
-    assert_eq!(count(&range("float")), 1);
+    assert_eq!(
+        count(&range("float")),
+        0,
+        "#766 lowers the empty range to ⊥"
+    );
     assert_eq!(count(&range("double")), 0);
 }
 

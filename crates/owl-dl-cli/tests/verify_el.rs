@@ -373,10 +373,7 @@ fn json_violated_has_the_expected_shape() {
 }
 
 /// #435 closed `topwitness.ofn`'s residue (the ⊤-witness carries `Range(u)`), so
-/// it now verifies end to end: exit 0 on both surfaces. This test used to run
-/// `fold_build_reasons`' `Verified -> Unresolved` downgrade through the binary on
-/// that residue. No fixture produces the combination any more, so the downgrade arm
-/// is pinned on a hand-built residue in `main.rs`'s `fold_build_reasons` unit tests.
+/// it now verifies end to end on both surfaces.
 #[test]
 fn topwitness_verifies_once_the_witness_carries_its_range() {
     let out = rustdl()
@@ -402,4 +399,36 @@ fn topwitness_verifies_once_the_witness_carries_its_range() {
     assert_eq!(json_out.status.code(), Some(0));
     let v: serde_json::Value = serde_json::from_slice(&json_out.stdout).expect("valid JSON");
     assert_eq!(v["verdict"], "verified");
+}
+
+#[test]
+fn construction_round_limit_is_unresolved_at_the_cli() {
+    let file = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../owl-dl-verify/tests/fixtures/label-closure-range-sub.ofn"
+    );
+    let out = rustdl()
+        .args(["verify-el", file, "--json", "--max-rounds", "1"])
+        .output()
+        .unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(out.status.code(), Some(3), "{v}");
+    assert_eq!(v["verdict"], "unresolved");
+    assert!(v["domain_size"].as_u64().unwrap() > 0);
+    assert!(
+        v["unresolved"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r.as_str().unwrap().contains("max_rounds")),
+        "{v}"
+    );
+    assert!(
+        rustdl()
+            .args(["verify-el", file])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
 }

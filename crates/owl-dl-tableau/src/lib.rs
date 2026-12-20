@@ -4505,6 +4505,8 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
                 }
             }
         }
+        let mut real_filters = Vec::new();
+        let mut real_demands = Vec::new();
         for &(role, filler, kind, count, dep_label) in &items {
             // Data-property roles are never inverse; skip inverse roles.
             let rid = match role {
@@ -4512,6 +4514,15 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
                 Role::Inverse(_) => continue,
             };
             match self.dkey_range_of(filler) {
+                Some(CardRange::Real) => {
+                    // #769: only the family is known. A real witness need
+                    // not be decimal, and a maximum alone demands no value.
+                    if kind == 1 {
+                        real_filters.push((rid, dep_label));
+                    } else if matches!(kind, 0 | 2) && count > 0 {
+                        real_demands.push((rid, dep_label));
+                    }
+                }
                 Some(CardRange::Int(iv)) => {
                     add_set(&mut int_by_role, rid, iv, kind, count, dep_label);
                 }
@@ -5016,6 +5027,12 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
                 }
             }
             let (mut filters, mut demands): (Marks, Marks) = (Vec::new(), Vec::new());
+            for (rid, deps) in real_filters {
+                filters.push((rid, Fam::Num, deps.clone()));
+            }
+            for (rid, deps) in real_demands {
+                demands.push((rid, Fam::Num, deps.clone()));
+            }
             mark(&int_by_role, Fam::Num, &mut filters, &mut demands);
             mark(&int_set_by_role, Fam::Num, &mut filters, &mut demands);
             mark(&int_union_by_role, Fam::Num, &mut filters, &mut demands);
@@ -9420,7 +9437,14 @@ pub fn wedge_nn_guard_enabled() -> bool {
 /// wedge's `Sat` rests on a graph that is not a model (`late1`, `vA_min`: classify reads
 /// `P`, `PM`, `Q`, `X` satisfiable, `HermiT` unsat). A re-fired node gets every event
 /// incident to it (creation, labels, edges both ways); a clause rooted further away (a
-/// sibling, with the head two hops off) is not woken. The re-fire runs
+/// sibling, with the head two hops off) is not woken. A recorded node still blocked (or
+/// pruned) when the loop reaches it is not woken: it stays recorded for a later pass
+/// (`SearchStats::refire_skipped`; s759 measured +22–34% CPU on a tail of ORE files when
+/// every recorded node was re-pushed each pass). Its events are no longer re-pushed while
+/// it stays blocked. On a pool with nominals the extra `is_blocked` checks can add
+/// NN-guard refusals (`SearchStats::nn_guard_refusals`), which feed the #564/#620 churn
+/// stop, so a deadline-free decide can stop on churn earlier (`Stalled`, sound, counted in
+/// `merge_churn_stops`). The re-fire runs
 /// in the #137 net only, so the flag does nothing with `RUSTDL_RESEED_VERIFY=0` or with the
 /// non-incremental fixpoint (`RUSTDL_HYPER_INCREMENTAL_FIXPOINT=0`). Known gap: a skip
 /// record consumed inside a branch is not restored when that branch backtracks; the net's

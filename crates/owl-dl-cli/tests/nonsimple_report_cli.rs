@@ -162,3 +162,42 @@ fn strip_timings(v: &mut serde_json::Value) {
         _ => {}
     }
 }
+
+#[test]
+fn regularity_is_an_opt_in_precondition_not_an_inconsistency() {
+    // W3C-DL-Ext S1: B < P ≤ A < Q ≤ B. Neither chain alone is cyclic.
+    let gap = Fixture::new(
+        "rgap",
+        "SubObjectPropertyOf(:P :A)
+        SubObjectPropertyOf(:Q :B)
+        SubObjectPropertyOf(ObjectPropertyChain(:C :B :C) :P)
+        SubObjectPropertyOf(ObjectPropertyChain(:A :D) :Q)",
+    );
+    let normal = run(&["consistent", "--json", gap.path()], &[]);
+    assert!(normal.status.success());
+    assert!(
+        serde_json::from_slice::<serde_json::Value>(&normal.stdout).unwrap()["consistent"] == true
+    );
+    let strict = run(
+        &["consistent", "--require-regular", "--json", gap.path()],
+        &[],
+    );
+    assert!(!strict.status.success());
+    assert!(strict.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&strict.stderr).contains("non-regular role hierarchy"));
+    for (tag, body) in [
+        ("recursive", LREC3),
+        (
+            "eqtrans",
+            "SubObjectPropertyOf(:r :s)
+        SubObjectPropertyOf(:s :r) SubObjectPropertyOf(ObjectPropertyChain(:r :r) :s)",
+        ),
+    ] {
+        let f = Fixture::new(tag, body);
+        assert!(
+            run(&["consistent", "--require-regular", f.path()], &[])
+                .status
+                .success()
+        );
+    }
+}

@@ -57,6 +57,9 @@ pub enum CardSat {
 /// datatype's value space, so no `≤n` over one can constrain another's values.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CardRange {
+    /// Bare `owl:real` participates in family checks. Its values include
+    /// irrationals, so it cannot share the decimal counting interval.
+    Real,
     /// `xsd:integer` and its subtypes (discrete interval).
     Int(IntInterval),
     /// `xsd:string` / `DataOneOf`-of-strings, and string-language keys (#722 stage 3b):
@@ -138,7 +141,8 @@ impl CardRange {
             | CardRange::DoubleSet(_)
             | CardRange::Bool(_)
             | CardRange::Uri(_)
-            | CardRange::IntUnion(_) => None,
+            | CardRange::IntUnion(_)
+            | CardRange::Real => None,
         }
     }
 
@@ -161,7 +165,8 @@ impl CardRange {
             | CardRange::DoubleSet(_)
             | CardRange::Bool(_)
             | CardRange::Uri(_)
-            | CardRange::IntUnion(_) => None,
+            | CardRange::IntUnion(_)
+            | CardRange::Real => None,
         }
     }
 
@@ -184,7 +189,8 @@ impl CardRange {
             | CardRange::DoubleSet(_)
             | CardRange::Bool(_)
             | CardRange::Uri(_)
-            | CardRange::IntUnion(_) => None,
+            | CardRange::IntUnion(_)
+            | CardRange::Real => None,
         }
     }
 
@@ -207,7 +213,8 @@ impl CardRange {
             | CardRange::DoubleSet(_)
             | CardRange::Bool(_)
             | CardRange::Uri(_)
-            | CardRange::IntUnion(_) => None,
+            | CardRange::IntUnion(_)
+            | CardRange::Real => None,
         }
     }
 
@@ -230,7 +237,8 @@ impl CardRange {
             | CardRange::DoubleSet(_)
             | CardRange::Bool(_)
             | CardRange::Uri(_)
-            | CardRange::IntUnion(_) => None,
+            | CardRange::IntUnion(_)
+            | CardRange::Real => None,
         }
     }
 
@@ -253,7 +261,8 @@ impl CardRange {
             | CardRange::DoubleSet(_)
             | CardRange::Bool(_)
             | CardRange::Uri(_)
-            | CardRange::IntUnion(_) => None,
+            | CardRange::IntUnion(_)
+            | CardRange::Real => None,
         }
     }
 

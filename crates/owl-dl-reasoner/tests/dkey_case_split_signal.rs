@@ -451,7 +451,7 @@ SubClassOf(:C DataSomeValuesFrom(:d DatatypeRestriction(xsd:integer xsd:minInclu
 
 /// float bounds with no `f32` between them: an empty range (`em_float.ofn`, Fable review of #589; `HermiT` derives the entailment).
 #[test]
-fn em_float_voids_the_guarantee() {
+fn em_float_lowers_to_bottom_without_case_split() {
     let src = r#"Prefix(:=<http://ex.org/t#>)
 Prefix(rdf:=<http://www.w3.org/1999/02/22-rdf-syntax-ns#>)
 Prefix(rdfs:=<http://www.w3.org/2000/01/rdf-schema#>)
@@ -461,7 +461,7 @@ Ontology(<http://ex.org/t>
 Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(Class(:C)) Declaration(Class(:E)) Declaration(Class(:F)) Declaration(NamedIndividual(:a))
 SubClassOf(:C DataSomeValuesFrom(:d DatatypeRestriction(xsd:float xsd:minExclusive "1.0"^^xsd:float xsd:maxExclusive "1.0000001"^^xsd:float)))
 )"#;
-    assert_eq!(flagged(src), (true, false), "em_float");
+    assert!(!flagged(src).0, "empty IEEE interval needs no case split");
 }
 
 /// an empty decimal range (`(1.0, 1.0]`) (`dec_empty.ofn`, Fable review of #589; `HermiT` derives the entailment).

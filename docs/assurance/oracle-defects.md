@@ -496,6 +496,19 @@ A defect **candidate**, not confirmed: the argument below rests on one inference
 
 ---
 
+### H7. Midnight rollover and sub-millisecond dateTime identity (#773)
+
+The #773 review found two HermiT identity discrepancies under a functional
+data property. HermiT distinguished `2026-01-01T24:00:00` from the following
+midnight despite treating the facet bounds as equal. Konclude agreed with
+the rollover. HermiT also accepted two distinct fractions (`.5Z` and
+`.5000001Z`) on the same second. Keep the fractional digits beyond
+milliseconds. Trailing zeroes alone do not change the value.
+
+See [XSD dateTime](https://www.w3.org/TR/xmlschema11-2/#dateTime),
+[OWL 2 §4.7](https://www.w3.org/TR/owl2-syntax/#Time_Instants) and
+`crates/owl-dl-reasoner/tests/datetime_lexical.rs`.
+
 ## Limits that are not defects
 
 - **A bare `rdf:langString` range: HermiT and rustdl diverge on an input that is not OWL 2
@@ -548,6 +561,14 @@ A defect **candidate**, not confirmed: the argument below rests on one inference
   does report equivalence when it holds. The two classes are not equivalent; rustdl's old answer
   was the FP.
   - Source: `docs/claude-md-history.md` (search "FP FOUND AND FIXED 2026-08-01").
+
+### XMLLiteral oracle availability (#774)
+
+In the #774 review, HermiT through ROBOT failed during XMLLiteral initialization
+because the classpath lacked `axiom-impl.jar`. This is a tooling failure and
+supplies no verdict. Konclude also failed the nesting and equivalent empty-tag
+controls on that host. Use the paired serialization and structure tests in
+`w3c_769.rs` and record the classpath when repeating this comparison.
 
 ## Adding an entry
 

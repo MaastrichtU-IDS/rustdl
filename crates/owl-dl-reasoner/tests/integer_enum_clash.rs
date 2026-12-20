@@ -94,17 +94,30 @@ fn one_clashing_branch_does_not_rule_out_an_alternative() {
 fn classify_and_pair_queries_respect_integer_exclusions() {
     const A: &str = "http://example.org/A";
     const B: &str = "http://example.org/B";
-    let some = r#"DataSomeValuesFrom(:p DataComplementOf(DataOneOf("3"^^xsd:integer)))"#;
-    for (other, blocked) in [(RIGHT, true), ("", false)] {
+    for (literal, other, blocked) in [
+        (r#""3"^^xsd:integer"#, RIGHT, true),
+        (r#""3"^^xsd:integer"#, "", false),
+        (r#""3.0"^^xsd:decimal"#, RIGHT, true),
+        (r#""3.0"^^xsd:decimal"#, "", false),
+        // Float and double have value spaces disjoint from the integers.
+        (r#""3.0"^^xsd:float"#, RIGHT, false),
+        (r#""3.0"^^xsd:double"#, RIGHT, false),
+    ] {
+        let some = format!("DataSomeValuesFrom(:p DataComplementOf(DataOneOf({literal})))");
         let onto = ontology(&format!("{LEFT} {other} SubClassOf(:A {some})"));
         let result =
             owl_dl_reasoner::classify_with_timeout(&onto, std::time::Duration::from_secs(5))
                 .unwrap();
-        assert_eq!(result.unsatisfiable_classes().contains(&A), blocked);
+        assert_eq!(
+            result.unsatisfiable_classes().contains(&A),
+            blocked,
+            "{literal} {other}"
+        );
         // B is unconstrained. Only an empty A entails A ⊑ B here.
         assert_eq!(
             owl_dl_reasoner::is_subclass_of(&onto, A, B).unwrap(),
-            blocked
+            blocked,
+            "{literal} {other}"
         );
     }
 }
@@ -139,6 +152,10 @@ fn a_negative_assertion_excludes_the_forced_integer() {
     assert!(!consistent(&format!("{forced} {ban}")));
     let decimal = r#"NegativeDataPropertyAssertion(:p :a "3.00"^^xsd:decimal)"#;
     assert!(!consistent(&format!("{forced} {decimal}")));
+    assert!(consistent(&format!(
+        "{forced} {}",
+        decimal.replace("decimal", "float")
+    )));
     assert!(consistent(&format!(
         "{forced} {}",
         decimal.replace("3.00", "3.01")

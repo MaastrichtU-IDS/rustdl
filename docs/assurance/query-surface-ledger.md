@@ -1810,17 +1810,24 @@ rows) and `subclass-expr` (`sub|…` rows).
 ### Part 2b: the net's survivors against the default tests (2026-12-20)
 
 **Method.** Same base (08cbe209), debug `cargo test` as CI runs it, cores 40–42. Predictions were
-declared before any build. Data: `~/rustdl/sweeps/assurance/363/part2b/`. Cost: about 0.9
-core-hours (0.57 measured, plus at most 0.34 for the laws runs). The full-workspace suite costs
+declared before any build. Data: `~/rustdl/sweeps/assurance/363/part2b/`. Cost: about 1.0
+core-hours (0.61 measured, 0.03 clippy, at most 0.34 for the laws runs). The full-workspace suite costs
 about 1.5–2 core-hours per mutant, so each survivor was bounded by **static reachability**
 instead:
 - each mutated line is reached only through one entry point;
 - every test target that calls that entry point, or runs the CLI command that does, was run;
 - a failure counts as a kill only if the same test passes on the control.
 
+The reach sets cover the cargo tests. **pytest** (`python-ci.yml`, every PR) also calls
+`disjoint_classes`, from four files: `test_queries`, `test_dropped_signals`,
+`test_dropped_warning` and `test_dkey_code_classes_hidden`. They were not run. Read by hand,
+none of them can kill M5: they check that a told pair is present, or check a warning or a
+hidden key, never that an upward pair is absent. pytest cannot reach M12, which sits in the
+CLI's `main.rs`.
+
 | mutant | entry point | tests run | result | prediction |
 |---|---|---|---|---|
-| M5 | `disjoint_classes` (CLI `disjoint`; owl-dl-py, which CI excludes) | reasoner lib + 11 targets, CLI 12 targets | **all pass** | **failed** (predicted killed) |
+| M5 | `disjoint_classes` (CLI `disjoint`; owl-dl-py through pytest, by inspection) | reasoner lib + 11 targets, CLI 12 targets | **all pass** | **failed** (predicted killed) |
 | M10 | `disjoint_classes` / property surfaces | reasoner lib + 5 targets | killed: `disjoint_oracle::disjoint_classes_errors_on_inconsistent` | held |
 | M11 | `different_individuals` | reasoner lib + 3 targets | killed: `individuals_oracle::different_individuals_soundness` | held |
 | M12 | `classify --saturation-only --json` in `main.rs` | the bin's unit tests + the 9 CLI targets that pass `--saturation-only` | **all pass** | **failed** (predicted an uncertain kill) |
@@ -1830,24 +1837,31 @@ instead:
 **Instrument checks.**
 - **Laws:** the same laws command on M5 with `--only disjoint_up` reports `L7@disjoint_up`, and
   nothing on the control. So the M8a zero is read from an instrument that fires.
-- **One CLI test cannot pass here:** `property_hierarchy_consistency_cli::lp3_tbox_is_inconsistent`
-  fails 3/3 on the control and 3/3 on M5. Its 2,000 ms consistency budget runs out in a debug
-  build on this host. CI passes it. It is not counted.
+- **One CLI failure is not counted:** `property_hierarchy_consistency_cli::lp3_tbox_is_inconsistent`.
+  It runs only `property-hierarchy` and `consistent`, never `disjoint`, so it cannot reach M5.
+  It is in M5's reach set only because its file runs `disjoint` elsewhere. It also fails 3/3
+  on the control. Its 2,000 ms consistency budget runs out in a debug build at `nice 19`, on
+  3 cores with a host load of about 7. CI passes it.
 
 **Two CI coverage gaps, closed in the same PR (#764).** Before #764, no CI job caught these two
 faults. Each new test was checked in a debug build, as CI runs it: it fails on its mutant and
 passes on the control.
 - **M5, an FP on the `disjoint` surface.** Told disjointness is pushed up to a superclass. The
   laws caught it, but the laws are not in CI. New test:
-  `disjoint_oracle::disjoint_classes_does_not_propagate_up_a_told_subclass`. On
-  `DisjointClasses(:C :B) SubClassOf(:C :A)`, `(B,C)` must be present and `(A,B)` absent.
+  `disjoint_oracle::disjoint_classes_does_not_propagate_up_a_told_subclass`. It checks both
+  orientations: on `DisjointClasses(:C :B) SubClassOf(:C :A)` and on
+  `DisjointClasses(:C :A) SubClassOf(:C :B)`, the told pair must be present and `(A,B)` absent.
+  The mutant has two arms, one per member's subclasses. With only the first orientation, a
+  variant keeping only the `sub_classes(cj)` arm passed. The mirrored case fails on that
+  variant, on the full M5 and not on the control.
 - **M12, a corrupted `--saturation-only --json` hierarchy.** Seven tests ran this exact command
   without checking the edge set. New test:
   `saturation_only_cli::saturation_only_json_edges_are_directed_and_acyclic`. On `C ⊑ F ⊑ G`,
   there must be no 2-cycle, and the edge set must be exactly `[C, F]`, `[F, G]` as
   `[sub, super]`.
 
-**Overall (parts 2a and 2b, 17 mutants at 08cbe209):**
+**Overall (parts 2a and 2b, 17 mutants).** All measurements are at 08cbe209, except the kills of
+M5 and M12 by the new tests, which were measured at #764's head (3c67b141 plus the tests).
 - **Caught by the soundness net:** 12.
 - **Caught by the default tests:** 3 before #764 (M10, M11, ME2), 5 with it (plus M5 and M12).
 - **Caught by nothing in CI:** 2 before #764, none after it.

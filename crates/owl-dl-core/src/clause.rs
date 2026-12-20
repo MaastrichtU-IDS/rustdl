@@ -1430,6 +1430,50 @@ fn build_inverse_canon(axioms: &[Axiom]) -> HashMap<RoleId, Role> {
     m
 }
 
+/// #765: if D(y) implies R(y,y) and R is functional, then an R-predecessor
+/// in D must be the node itself: R(y,x) and R(y,y) force x = y. Materialise
+/// D(x) before anywhere blocking can suppress the predecessor's generation.
+/// Keep the original existential. Only single-premise, single-head self rules
+/// with the same variable in body and head supply this implication.
+fn add_functional_self_consequences(c: &mut Clausifier, axioms: &[Axiom]) {
+    let loops: std::collections::HashSet<_> = c
+        .clauses
+        .iter()
+        .filter_map(|cl| match (cl.body.as_slice(), cl.head.as_slice()) {
+            ([Atom::Class(class, var)], [Atom::Role(role, from, to)])
+                if var == from && from == to =>
+            {
+                Some((*class, role.role_id()))
+            }
+            _ => None,
+        })
+        .collect();
+    if loops.is_empty() {
+        return;
+    }
+    let functional: std::collections::HashSet<_> = axioms
+        .iter()
+        .filter_map(|ax| match ax {
+            Axiom::FunctionalRole(r) => Some(c.canon_role(*r)),
+            Axiom::InverseFunctionalRole(r) => Some(c.canon_role(r.flip())),
+            _ => None,
+        })
+        .collect();
+    let mut extra = Vec::new();
+    for cl in &c.clauses {
+        if let [Atom::Exists(r, d, x)] = cl.head.as_slice()
+            && loops.contains(&(*d, r.role_id()))
+            && functional.contains(&r.flip())
+        {
+            extra.push(DlClause {
+                body: cl.body.clone(),
+                head: vec![Atom::Class(*d, *x)],
+            });
+        }
+    }
+    c.clauses.extend(extra);
+}
+
 /// Clausify and also return the coverage [`ClauseStats`].
 #[must_use]
 pub fn clausify_with_stats(internal: &InternalOntology) -> (Vec<DlClause>, ClauseStats) {
@@ -1466,6 +1510,7 @@ pub fn clausify_with_stats(internal: &InternalOntology) -> (Vec<DlClause>, Claus
     for ax in &normalized {
         c.clausify_axiom(ax);
     }
+    add_functional_self_consequences(&mut c, &normalized);
     let reflexive = reflexive_role_ids(&normalized, &c);
     if !reflexive.is_empty() {
         apply_reflexive_roles(&mut c, &reflexive);

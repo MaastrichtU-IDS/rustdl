@@ -540,6 +540,10 @@ endpoint and HermiT correctly reports satisfiable. As a finite control,
 See [XSD 1.1 float](https://www.w3.org/TR/xmlschema11-2/#float) and
 [OWL 2 floating-point numbers](https://www.w3.org/TR/owl2-syntax/#Floating-Point_Numbers).
 
+**rustdl on H8 (v0.7.x, main at 8dc30c02).** rustdl also answers `consistent: true` here, but it reports the restriction in `dropped` (`ClassAssertion: unsupported data range`) and `completeness_guaranteed: false`, so its miss is signalled. HermiT and rustdl agreeing on H8 is therefore **not** evidence that "consistent" is right.
+
+**Impact on the net (#363).** No fixture in `tests/soundness-net/` uses an infinite float bound today. If one is added with HermiT as the oracle (tier A or H), HermiT's "consistent" would be a false negative oracle, and a correct rustdl "inconsistent" would score as an FP. Adjudicate infinite strict bounds by hand.
+
 ### H9. Explicit plus sign on positive float infinity
 
 ```ofn
@@ -551,6 +555,10 @@ HermiT throws `MalformedLiteralException` (exit 1). The ontology is consistent.
 `INF` to positive infinity. Removing just the plus sign gives HermiT's
 satisfiable verdict. Keep the original spelling for lexical tests and classify
 the exception as a peer failure. It provides no consistency verdict.
+
+**rustdl.** rustdl accepts `"+INF"` and answers `consistent: true`, which is correct.
+
+**Impact on the net (#363).** A HermiT exception yields no oracle row. `scripts/gen/oracle.py` must treat it as a peer failure, not as "consistent".
 
 ### H10. Positive infinity as a witness strictly above itself
 
@@ -569,6 +577,10 @@ Replacing both occurrences of `INF` with `2` correctly gives
 `minInclusive` correctly gives satisfiable. Switching to `maxExclusive`
 at `INF` correctly gives inconsistent. For singleton intersections, compare
 the sole value against the bound directly and keep the finite control.
+
+**rustdl.** As for H8, rustdl answers `consistent: true` with the restriction in `dropped` and `completeness_guaranteed: false`: a signalled miss, not a contrast.
+
+**Impact on the net (#363).** As for H8.
 
 ### H11. Opposite assertions on integer and decimal aliases
 
@@ -592,6 +604,10 @@ Changing the negative literal to `"3"^^xsd:integer` produces
 `InconsistentOntologyException`. Changing it to `"4.0"^^xsd:decimal`
 leaves owl:Thing satisfiable, as expected. For this shape, compare the exact
 numeric values before treating HermiT's consistency verdict as a reference.
+
+**rustdl.** rustdl answers `consistent: false`, which is correct, on main before and after #790. This is a true contrast: HermiT is wrong and rustdl is right.
+
+**Impact on the net (#363).** Integer/decimal shapes are already adjudicated with HermiT, because Konclude is wrong there (K5). For this shape that guard is not enough: a HermiT-only oracle row for a NegativeDataPropertyAssertion across integer/decimal aliases would score rustdl's correct answer as an FP. Compare the values by hand.
 Upstream status is unknown.
 
 ## Limits that are not defects

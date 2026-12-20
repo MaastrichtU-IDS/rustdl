@@ -1163,7 +1163,7 @@ impl<T: Ord + Clone> OrdRange<T> {
     /// Tighten the lower bound to the more restrictive of the existing
     /// bound and `(val, incl)` (larger value tighter; at equality
     /// exclusive beats inclusive). Symmetric to [`OrdRange::tighten_max`].
-    fn tighten_min(&mut self, val: T, incl: bool) {
+    pub(crate) fn tighten_min(&mut self, val: T, incl: bool) {
         let tighter = match &self.min {
             None => true,
             Some(e) => val > *e || (val == *e && !incl && self.min_incl),
@@ -1174,7 +1174,7 @@ impl<T: Ord + Clone> OrdRange<T> {
         }
     }
 
-    fn tighten_max(&mut self, val: T, incl: bool) {
+    pub(crate) fn tighten_max(&mut self, val: T, incl: bool) {
         let tighter = match &self.max {
             None => true,
             Some(e) => val < *e || (val == *e && !incl && self.max_incl),
@@ -1272,8 +1272,8 @@ impl PartialOrd for Decimal {
 /// is chronological for timezone-free dates (the only kind we accept).
 pub type DateKey = (i64, u8, u8);
 /// Component key for `xsd:dateTime`: `(year, month, day, hour, min, sec)`.
-/// Integer-second, timezone-free only (fractional seconds / any `Z`/offset
-/// are dropped at parse — sound under-approx).
+/// Whole seconds without a zone. Fractional and zoned values use separate
+/// keys for points and facets in conversion (#768).
 pub type DateTimeKey = (i64, u8, u8, u8, u8, u8);
 
 /// Parse an `xsd:decimal` lexical literal into a normalized [`Decimal`].
@@ -1335,28 +1335,95 @@ pub(crate) fn parse_date(s: &str) -> Option<DateKey> {
     Some((if neg { -y } else { y }, mo, d))
 }
 
-/// Parse an `xsd:dateTime` lexical literal `(-?)YYYY-MM-DDThh:mm:ss` into a
-/// [`DateTimeKey`]. DROPS anything with fractional seconds (a `'.'` in the
-/// time) or a timezone (`Z`/offset) — the sound first cut handles the
-/// integer-second, timezone-free form by tuple comparison.
+/// Keep the existing totally ordered bucket for whole seconds without a zone.
+/// Conversion handles other points and facets separately (#768).
 pub(crate) fn parse_datetime(s: &str) -> Option<DateTimeKey> {
-    let (date_s, time_s) = s.split_once('T')?;
-    let (y, mo, d) = parse_date(date_s)?;
-    // Reject fractional seconds and any tz suffix outright.
-    if time_s.bytes().any(|b| !(b.is_ascii_digit() || b == b':')) {
+    let (key, fraction, zone) = datetime_parts(s)?;
+    (fraction.is_empty() && zone.is_none()).then_some(key)
+}
+
+/// Gregorian components, exact fractional digits and signed offset in minutes.
+/// A missing timezone is distinct from UTC. Only a zero time can use hour 24.
+pub(crate) fn datetime_parts(s: &str) -> Option<(DateTimeKey, &str, Option<i16>)> {
+    fn pair(s: &str) -> Option<u8> {
+        (s.len() == 2 && s.bytes().all(|b| b.is_ascii_digit())).then(|| s.parse().ok())?
+    }
+    let (date, time) = s.split_once('T')?;
+    let (year_digits, rest) = date.strip_prefix('-').unwrap_or(date).split_once('-')?;
+    if year_digits.len() < 4
+        || !year_digits.bytes().all(|b| b.is_ascii_digit())
+        || (year_digits.len() > 4 && year_digits.starts_with('0'))
+    {
         return None;
     }
-    let mut it = time_s.split(':');
-    let h: u8 = it.next()?.parse().ok()?;
-    let mi: u8 = it.next()?.parse().ok()?;
-    let sec: u8 = it.next()?.parse().ok()?;
-    if it.next().is_some() {
+    let mut year: i64 = year_digits.parse().ok()?;
+    if date.starts_with('-') {
+        if year == 0 {
+            return None;
+        }
+        year = -year;
+    }
+    let (month_digits, day_digits) = rest.split_once('-')?;
+    let (mut month, mut day) = (pair(month_digits)?, pair(day_digits)?);
+    let last = days_in_month(year, month)?;
+    if day == 0 || day > last {
         return None;
     }
-    if h > 23 || mi > 59 || sec > 59 {
+    let (clock, zone) = if let Some(t) = time.strip_suffix('Z') {
+        (t, Some(0))
+    } else if let Some(i) = time.find(['+', '-']) {
+        let (t, suffix) = time.split_at(i);
+        let (hours, mins) = suffix.get(1..)?.split_once(':')?;
+        let (hours, mins) = (pair(hours)?, pair(mins)?);
+        if hours > 14 || mins > 59 || (hours == 14 && mins != 0) {
+            return None;
+        }
+        let offset = i16::from(hours) * 60 + i16::from(mins);
+        (
+            t,
+            Some(if suffix.starts_with('-') {
+                -offset
+            } else {
+                offset
+            }),
+        )
+    } else {
+        (time, None)
+    };
+    let (clock, fraction) = match clock.split_once('.') {
+        Some((t, f)) if !f.is_empty() && f.bytes().all(|b| b.is_ascii_digit()) => {
+            (t, f.trim_end_matches('0'))
+        }
+        Some(_) => return None,
+        None => (clock, ""),
+    };
+    let mut fields = clock.split(':');
+    let (mut hour, mi, sec) = (
+        pair(fields.next()?)?,
+        pair(fields.next()?)?,
+        pair(fields.next()?)?,
+    );
+    if fields.next().is_some() || hour > 24 || mi > 59 || sec > 59 {
         return None;
     }
-    Some((y, mo, d, h, mi, sec))
+    if hour == 24 {
+        if mi != 0 || sec != 0 || !fraction.is_empty() {
+            return None;
+        }
+        hour = 0;
+        if day < last {
+            day += 1;
+        } else {
+            day = 1;
+            if month < 12 {
+                month += 1;
+            } else {
+                month = 1;
+                year = year.checked_add(1)?;
+            }
+        }
+    }
+    Some(((year, month, day, hour, mi, sec), fraction, zone))
 }
 
 /// `xsd:integer` or a type derived from it (#323): its values are integers, hence
@@ -1432,7 +1499,7 @@ fn parse_ord_range<A: ForIRI, T: Ord + Clone>(
 
 const XSD_DECIMAL: &str = "http://www.w3.org/2001/XMLSchema#decimal";
 const XSD_DATE: &str = "http://www.w3.org/2001/XMLSchema#date";
-const XSD_DATETIME: &str = "http://www.w3.org/2001/XMLSchema#dateTime";
+pub(crate) const XSD_DATETIME: &str = "http://www.w3.org/2001/XMLSchema#dateTime";
 
 /// #760: `xsd:dateTimeStamp`, the `xsd:dateTime` values that carry a timezone offset.
 pub(crate) const XSD_DATETIMESTAMP: &str = "http://www.w3.org/2001/XMLSchema#dateTimeStamp";
@@ -1459,19 +1526,23 @@ pub(crate) fn parse_datetimestamp_facets<A: ForIRI>(
     }
 }
 
-/// Seconds since 0000-03-01 (proleptic Gregorian) of a timezone-less `xsd:dateTime`
-/// key, or `None` when its day does not exist in its month (such a key is never
-/// reasoned about here). Days by Howard Hinnant's `days_from_civil`.
-fn datetime_seconds(k: &DateTimeKey) -> Option<i128> {
-    let &(year, month, day, hour, minute, second) = k;
+fn days_in_month(year: i64, month: u8) -> Option<u8> {
     let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
-    let days_in_month = match month {
+    Some(match month {
         1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
         4 | 6 | 9 | 11 => 30,
         2 if leap => 29,
         2 => 28,
         _ => return None,
-    };
+    })
+}
+
+/// Seconds since 0000-03-01 (proleptic Gregorian) of a timezone-less `xsd:dateTime`
+/// key, or `None` when its day does not exist in its month (such a key is never
+/// reasoned about here). Days by Howard Hinnant's `days_from_civil`.
+pub(crate) fn datetime_seconds(k: &DateTimeKey) -> Option<i128> {
+    let &(year, month, day, hour, minute, second) = k;
+    let days_in_month = days_in_month(year, month)?;
     if day == 0 || day > days_in_month {
         return None;
     }

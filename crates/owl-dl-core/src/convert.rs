@@ -6,6 +6,8 @@
 //!   [`convert_ontology`]) — this file.
 //! - Day 12: reverse conversion + round-trip proptest (still to come).
 
+mod datetime;
+
 use horned_owl::model::{
     AnnotatedComponent, Class, DataRange, Literal, SubObjectPropertyExpression,
 };
@@ -1232,6 +1234,11 @@ fn data_range_dkey<A: ForIRI>(
             ord_dkey_iri(DKEY_DATE_TAG, &r, date_key)
         } else if let Some(r) = crate::data_axioms::parse_datetime_range(dr) {
             ord_dkey_iri(DKEY_DATETIME_TAG, &r, datetime_key)
+        } else if let Some(r) = datetime::restriction(dr) {
+            if r.is_empty() {
+                return Some((Role::named(vocab.intern_role(dp_iri)), pool.bot()));
+            }
+            r.iri()
         } else if let Some(s) = crate::data_axioms::parse_string_range(dr) {
             str_dkey_iri(&s)
         } else if let Some(s) = crate::data_axioms::parse_lang_range(dr) {
@@ -1465,6 +1472,9 @@ fn data_point_some<A: ForIRI>(
             vocab,
             pool,
         ))
+    } else if let Some(iri) = datetime::point(l) {
+        let filler = pool.atomic(vocab.intern_class(&iri));
+        Some(pool.some(Role::named(vocab.intern_role(dp_iri)), filler))
     } else if let Some((lex, tag)) = exact_lang_literal(l) {
         // Issue #72. Must come BEFORE the `xsd:string` arm — not because the
         // arms could both match (they cannot: `exact_string_literal` rejects
@@ -2555,7 +2565,7 @@ fn date_literal_value<A: ForIRI>(l: &Literal<A>) -> Option<DateKey> {
 }
 
 /// Phase D8: extract an `xsd:dateTime`-typed literal as a [`DateTimeKey`].
-/// Fractional seconds / timezones are dropped by `parse_datetime`.
+/// Fractional or zoned points use `datetime::point` separately (#768).
 fn datetime_literal_value<A: ForIRI>(l: &Literal<A>) -> Option<DateTimeKey> {
     match l {
         Literal::Datatype {
@@ -4987,6 +4997,7 @@ fn seed_dkey_subsumptions(out: &mut InternalOntology) {
     seed_disjoint_bucket(out, &dec_dkeys, OrdRange::disjoint, comp);
     seed_disjoint_bucket(out, &date_dkeys, OrdRange::disjoint, comp);
     seed_disjoint_bucket(out, &dt_dkeys, OrdRange::disjoint, comp);
+    let extended_dt = datetime::seed(out, &dt_dkeys, dts_key, comp);
     seed_disjoint_bucket_coded(
         out,
         &str_dkeys,
@@ -5131,6 +5142,7 @@ fn seed_dkey_subsumptions(out: &mut InternalOntology) {
         datetime.extend(&dt_o);
         // #760: `xsd:dateTimeStamp ⊆ xsd:dateTime`, so its key is in the family too.
         datetime.extend(dts_key);
+        datetime.extend(extended_dt);
         // #314: `xsd:boolean` and `xsd:anyURI` reuse the `StrSet` encoding but are
         // their own families. Unlike bare `rdf:langString`, a bare `xsd:anyURI`
         // range is disjoint from plain strings for `HermiT` too, so no key is left out.

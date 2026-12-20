@@ -13785,7 +13785,9 @@ fn build_dkey_range_map(
         if !owl_dl_core::is_dkey_iri(iri) {
             continue;
         }
-        if let Some((min, max)) = owl_dl_core::decode_integer_dkey(iri) {
+        if owl_dl_core::convert::is_real_dkey(iri) {
+            map.insert(class_id, owl_dl_datatypes::CardRange::Real);
+        } else if let Some((min, max)) = owl_dl_core::decode_integer_dkey(iri) {
             map.insert(
                 class_id,
                 owl_dl_datatypes::CardRange::Int(owl_dl_datatypes::IntInterval { min, max }),
@@ -18696,6 +18698,7 @@ Prefix(owl:=<http://www.w3.org/2002/07/owl#>)\n";
                 CardRange::DateTimeSet(x) => x.capacity(),
                 CardRange::Bool(x) => x.capacity(),
                 CardRange::IntUnion(x) => x.capacity(),
+                CardRange::Real => None,
             }
         }
         let ranges = [

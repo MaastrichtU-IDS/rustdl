@@ -562,6 +562,14 @@ See [XSD dateTime](https://www.w3.org/TR/xmlschema11-2/#dateTime),
   was the FP.
   - Source: `docs/claude-md-history.md` (search "FP FOUND AND FIXED 2026-08-01").
 
+### XMLLiteral oracle availability (#774)
+
+In the #774 review, HermiT through ROBOT failed during XMLLiteral initialization
+because the classpath lacked `axiom-impl.jar`. This is a tooling failure and
+supplies no verdict. Konclude also failed the nesting and equivalent empty-tag
+controls on that host. Use the paired serialization and structure tests in
+`w3c_769.rs` and record the classpath when repeating this comparison.
+
 ## Adding an entry
 
 Give the oracle and version, the shape, a minimal inline example (stored as a fixture where

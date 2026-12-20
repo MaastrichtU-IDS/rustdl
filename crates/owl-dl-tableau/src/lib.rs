@@ -4444,6 +4444,8 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
                 }
             }
         }
+        let mut real_filters = Vec::new();
+        let mut real_demands = Vec::new();
         for &(role, filler, kind, count, dep_label) in &items {
             // Data-property roles are never inverse; skip inverse roles.
             let rid = match role {
@@ -4451,6 +4453,15 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
                 Role::Inverse(_) => continue,
             };
             match self.dkey_range_of(filler) {
+                Some(CardRange::Real) => {
+                    // #769: only the family is known. A real witness need
+                    // not be decimal, and a maximum alone demands no value.
+                    if kind == 1 {
+                        real_filters.push((rid, dep_label));
+                    } else if matches!(kind, 0 | 2) && count > 0 {
+                        real_demands.push((rid, dep_label));
+                    }
+                }
                 Some(CardRange::Int(iv)) => {
                     add_set(&mut int_by_role, rid, iv, kind, count, dep_label);
                 }
@@ -4955,6 +4966,12 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
                 }
             }
             let (mut filters, mut demands): (Marks, Marks) = (Vec::new(), Vec::new());
+            for (rid, deps) in real_filters {
+                filters.push((rid, Fam::Num, deps.clone()));
+            }
+            for (rid, deps) in real_demands {
+                demands.push((rid, Fam::Num, deps.clone()));
+            }
             mark(&int_by_role, Fam::Num, &mut filters, &mut demands);
             mark(&int_set_by_role, Fam::Num, &mut filters, &mut demands);
             mark(&int_union_by_role, Fam::Num, &mut filters, &mut demands);

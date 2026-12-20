@@ -155,15 +155,8 @@ fn classification_matches_oracle(internal: &InternalOntology, oracle: &Oracle) -
 /// trivially, but `refused` distinguishes it in the acceptance log from a
 /// verdict that came out of an actual completed check.
 ///
-/// `build_model`'s own `Vec<UnresolvedReason>` (returned alongside a
-/// successfully built model) is returned too, separately from `verdict` —
-/// `verify`'s `Violated`/`Unresolved` variants only ever carry CHECK-time
-/// unresolved rows (from `check_axiom` itself), never these BUILD-time ones,
-/// so a caller who only looked at `verdict` could see a clean `Violated` and
-/// never learn the model it was checked against had already flagged a gap
-/// during construction (see `cascade.ofn` in the acceptance log below: `Violated`
-/// there is not concealing an admitted build-time gap on the same node —
-/// logging both channels together is what proves that, rather than asserting it).
+/// Keep the construction reasons separately for diagnostics. The verdict
+/// already includes them, along with conversion and axiom-checking gaps.
 fn verify_fixture(internal: &InternalOntology) -> (Verdict, bool, Vec<UnresolvedReason>) {
     match owl_dl_verify::build_model(internal, &Bounds::default()) {
         Ok((model, build_reasons)) => {

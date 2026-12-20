@@ -6,6 +6,8 @@
 //!   [`convert_ontology`]) — this file.
 //! - Day 12: reverse conversion + round-trip proptest (still to come).
 
+mod datetime;
+
 use horned_owl::model::{
     AnnotatedComponent, Class, DataRange, Literal, SubObjectPropertyExpression,
 };
@@ -18,10 +20,14 @@ use crate::Vocabulary;
 use crate::data_axioms::{
     DataIntersectionDkey, DateKey, DateTimeKey, Decimal, FloatRange, IntSet, IntegerRange, LangSet,
     OrdRange, RangeBucket, StrSet, exact_lang_literal, exact_string_literal,
-    parse_data_intersection_dkey, parse_date, parse_datetime, parse_decimal,
+    float_range_holds_nothing, parse_data_intersection_dkey, parse_date, parse_datetime,
+    parse_decimal,
 };
 use crate::ir::{ClassId, ConceptExpr, ConceptId, IndividualId, Role};
 use crate::ontology::{Axiom, InternalOntology, SubRolePath};
+
+mod data_values;
+mod keys;
 
 /// IRI namespace for synthetic *data-key* (`DKey`) classes. These are
 /// opaque atomic fillers introduced when lowering `xsd:integer`-typed
@@ -228,6 +234,12 @@ pub fn has_signed_zero_split(internal: &InternalOntology) -> bool {
 #[must_use]
 pub fn is_dkey_iri(iri: &str) -> bool {
     iri.starts_with(DKEY_IRI_PREFIX)
+}
+
+/// Whether this key denotes the entire `owl:real` value space.
+#[must_use]
+pub fn is_real_dkey(iri: &str) -> bool {
+    iri == data_values::REAL
 }
 
 /// Public single-point decode of an INTEGER `DKey` IRI into its inclusive
@@ -1183,6 +1195,11 @@ fn data_range_dkey<A: ForIRI>(
                 DataIntersectionDkey::Empty => (role, pool.bot()),
             });
         }
+        if matches!(dr, DataRange::Datatype(dt) if dt.0.as_ref() == "http://www.w3.org/2002/07/owl#real")
+        {
+            let role = Role::named(vocab.intern_role(dp_iri));
+            return Some((role, pool.atomic(vocab.intern_class(data_values::REAL))));
+        }
         // #314: `rdfs:Literal` is the top data range. Every `p`-successor is a data
         // value, so `∃p.rdfs:Literal` is `∃p.⊤`, `∀p.rdfs:Literal` is `∀p.⊤`, and
         // its complement is empty. Exact, so no DKey is needed.
@@ -1221,9 +1238,15 @@ fn data_range_dkey<A: ForIRI>(
         let iri = if let Some(r) = crate::data_axioms::parse_integer_range(dr) {
             dkey_iri(r)
         } else if let Some(r) = crate::data_axioms::parse_xsd_float_range(dr) {
+            if float_range_holds_nothing(r, true) {
+                return Some((Role::named(vocab.intern_role(dp_iri)), pool.bot()));
+            }
             // xsd:float: f32-precision — same-f32 lexicals → same DKey IRI.
             float_dkey_iri(r)
         } else if let Some(r) = crate::data_axioms::parse_xsd_double_range(dr) {
+            if float_range_holds_nothing(r, false) {
+                return Some((Role::named(vocab.intern_role(dp_iri)), pool.bot()));
+            }
             // xsd:double: f64-precision — separate bucket from xsd:float.
             double_dkey_iri(r)
         } else if let Some(r) = crate::data_axioms::parse_decimal_range(dr) {
@@ -1232,6 +1255,11 @@ fn data_range_dkey<A: ForIRI>(
             ord_dkey_iri(DKEY_DATE_TAG, &r, date_key)
         } else if let Some(r) = crate::data_axioms::parse_datetime_range(dr) {
             ord_dkey_iri(DKEY_DATETIME_TAG, &r, datetime_key)
+        } else if let Some(r) = datetime::restriction(dr) {
+            if r.is_empty() {
+                return Some((Role::named(vocab.intern_role(dp_iri)), pool.bot()));
+            }
+            r.iri()
         } else if let Some(s) = crate::data_axioms::parse_string_range(dr) {
             str_dkey_iri(&s)
         } else if let Some(s) = crate::data_axioms::parse_lang_range(dr) {
@@ -1438,6 +1466,9 @@ fn data_point_some<A: ForIRI>(
             vocab,
             pool,
         ))
+    } else if let Some(iri) = data_values::extra_point(l) {
+        let filler = pool.atomic(vocab.intern_class(&iri));
+        Some(pool.some(Role::named(vocab.intern_role(dp_iri)), filler))
     } else if let Some(v) = decimal_literal_value(l) {
         Some(lower_ord_data_to_some(
             &OrdRange::point(v),
@@ -1465,6 +1496,9 @@ fn data_point_some<A: ForIRI>(
             vocab,
             pool,
         ))
+    } else if let Some(iri) = datetime::point(l) {
+        let filler = pool.atomic(vocab.intern_class(&iri));
+        Some(pool.some(Role::named(vocab.intern_role(dp_iri)), filler))
     } else if let Some((lex, tag)) = exact_lang_literal(l) {
         // Issue #72. Must come BEFORE the `xsd:string` arm — not because the
         // arms could both match (they cannot: `exact_string_literal` rejects
@@ -1685,6 +1719,19 @@ pub fn convert_class_expression<A: ForIRI>(
                         }
                         DataIntersectionDkey::Empty => Ok(pool.bot()),
                     };
+                }
+                // #769: an existential over a mixed enumeration containing infinity
+                // is a disjunction of has-value demands. Require every member.
+                if data_properties_enabled()
+                    && let DataRange::DataOneOf(lits) = dr
+                    && lits.iter().any(|l| data_values::infinity(l).is_some())
+                {
+                    let points = lits
+                        .iter()
+                        .map(|l| data_point_some(dp.0.as_ref(), l, vocab, pool))
+                        .collect::<Option<Vec<_>>>()
+                        .ok_or(ConversionError::UnsupportedDataRange)?;
+                    return Ok(pool.or(points));
                 }
                 // DataUnionOf: lower to a class-level disjunction
                 // `∃p.DKey(r1) ⊔ ∃p.DKey(r2) ⊔ ...` — EXACT for the ∃ direction.
@@ -2555,7 +2602,7 @@ fn date_literal_value<A: ForIRI>(l: &Literal<A>) -> Option<DateKey> {
 }
 
 /// Phase D8: extract an `xsd:dateTime`-typed literal as a [`DateTimeKey`].
-/// Fractional seconds / timezones are dropped by `parse_datetime`.
+/// Fractional or zoned points use `datetime::point` separately (#768).
 fn datetime_literal_value<A: ForIRI>(l: &Literal<A>) -> Option<DateTimeKey> {
     match l {
         Literal::Datatype {
@@ -3082,7 +3129,7 @@ pub fn convert_component<A: ForIRI>(
         | C::DataPropertyAssertion(_)
         | C::NegativeDataPropertyAssertion(_) => Err(ConversionError::UnsupportedDataRange),
 
-        // ── HasKey: advanced feature, deferred ──────────────────────────
+        // Ontology-level string keys are handled in keys::lower. Report other keys.
         C::HasKey(_) => Err(ConversionError::UnsupportedAxiom { kind: "HasKey" }),
 
         // ── SWRL rules: not supported, and RECORDED as dropped (#557) ──
@@ -3602,6 +3649,7 @@ fn convert_ontology_body<A: ForIRI>(
     let facet_rewrite = (crate::string_facets::string_facet_weakening_enabled()
         && data_properties_enabled())
     .then(|| crate::string_facets::Definitions::collect(components.iter().map(|c| &c.component)));
+    let keys_lowered = keys::lower(&components, &mut out);
     let mut definitions: Vec<&Component<A>> = Vec::new();
     for (i, ac) in components.into_iter().enumerate() {
         // At `i == 0` this repeats the check before the sort; harmless, and it
@@ -3627,6 +3675,9 @@ fn convert_ontology_body<A: ForIRI>(
                 continue;
             }
             defs.taint(&rw.referenced);
+        }
+        if keys_lowered && matches!(ac.component, Component::HasKey(_)) {
+            continue;
         }
         match convert_component(&ac.component, &mut out.vocabulary, &mut out.concepts) {
             Ok(Some(axiom)) => {
@@ -4987,6 +5038,8 @@ fn seed_dkey_subsumptions(out: &mut InternalOntology) {
     seed_disjoint_bucket(out, &dec_dkeys, OrdRange::disjoint, comp);
     seed_disjoint_bucket(out, &date_dkeys, OrdRange::disjoint, comp);
     seed_disjoint_bucket(out, &dt_dkeys, OrdRange::disjoint, comp);
+    let (extended_dt, extended_ranges) =
+        datetime::seed(out, &dt_dkeys, &dt_oneof_dkeys, dts_key, comp);
     seed_disjoint_bucket_coded(
         out,
         &str_dkeys,
@@ -5100,8 +5153,22 @@ fn seed_dkey_subsumptions(out: &mut InternalOntology) {
             out.axioms.push(Axiom::SubClassOf { sub, sup });
         }
     }
+    let (xml, extra_numeric) = data_values::seed(
+        out,
+        comp,
+        int_dkeys
+            .iter()
+            .map(|(id, _)| *id)
+            .chain(dec_dkeys.iter().map(|(id, _)| *id))
+            .chain(int_o.iter().chain(&dec_o).copied()),
+        float_dkeys
+            .iter()
+            .chain(&double_dkeys)
+            .map(|(id, _)| *id)
+            .chain(float_o.iter().chain(&double_o).copied()),
+    );
     if dkey_family_disjoint_enabled() {
-        let mut numeric: Vec<ClassId> = Vec::new();
+        let mut numeric = extra_numeric;
         numeric.extend(int_dkeys.iter().map(|(c, _)| *c));
         numeric.extend(float_dkeys.iter().map(|(c, _)| *c));
         numeric.extend(double_dkeys.iter().map(|(c, _)| *c));
@@ -5131,6 +5198,7 @@ fn seed_dkey_subsumptions(out: &mut InternalOntology) {
         datetime.extend(&dt_o);
         // #760: `xsd:dateTimeStamp ⊆ xsd:dateTime`, so its key is in the family too.
         datetime.extend(dts_key);
+        datetime.extend(extended_dt);
         // #314: `xsd:boolean` and `xsd:anyURI` reuse the `StrSet` encoding but are
         // their own families. Unlike bare `rdf:langString`, a bare `xsd:anyURI`
         // range is disjoint from plain strings for `HermiT` too, so no key is left out.
@@ -5175,6 +5243,7 @@ fn seed_dkey_subsumptions(out: &mut InternalOntology) {
             out,
             &[
                 ("numeric", numeric),
+                ("xml", xml),
                 ("string", string),
                 ("langstring", lang),
                 ("datetime", datetime),
@@ -5390,7 +5459,8 @@ fn seed_dkey_subsumptions(out: &mut InternalOntology) {
     } else {
         seeded_from
     };
-    out.dkey_split_risk_keys = count_dkey_split_risks(out, seeded_from, &buckets);
+    out.dkey_split_risk_keys =
+        count_dkey_split_risks(out, seeded_from, &buckets, &extended_ranges, dts_key);
 }
 
 /// #645: `RUSTDL_DKEY_CAPACITY_FOLD` (default **ON**, `=0` reverts): fold a data count
@@ -6396,32 +6466,6 @@ impl SplitKey<'_> {
     }
 }
 
-/// #589: an IEEE range with no representable value: crossed bounds, or exclusive bounds
-/// with nothing between them in the type's precision (`float(1.0, 1.0000001)` holds no
-/// `f32`). The bounds of an `xsd:float` range are `f32` values widened to `f64`.
-fn float_range_holds_nothing(r: FloatRange, single: bool) -> bool {
-    if r.is_empty() {
-        return true;
-    }
-    let (Some(lo), Some(hi)) = (r.min, r.max) else {
-        return false;
-    };
-    #[allow(clippy::cast_possible_truncation)]
-    let (lo, hi) = if single {
-        let (l, h) = (lo as f32, hi as f32);
-        (
-            f64::from(if r.min_incl { l } else { l.next_up() }),
-            f64::from(if r.max_incl { h } else { h.next_down() }),
-        )
-    } else {
-        (
-            if r.min_incl { lo } else { lo.next_up() },
-            if r.max_incl { hi } else { hi.next_down() },
-        )
-    };
-    lo > hi
-}
-
 /// #589: count the `DKey` classes that may need reasoning by cases. A key `K` is
 /// counted when it is not a single value and some other key `K'` of the same value
 /// space may meet it while no `K ⊑ K'` edge was seeded. "Seeded", not semantic
@@ -6436,9 +6480,11 @@ fn float_range_holds_nothing(r: FloatRange, single: bool) -> bool {
 /// cover on another property, or ranges against asserted literals, no longer count. It
 /// still over-flags, and it never changes an answer, only the certificate.
 fn count_dkey_split_risks(
-    out: &InternalOntology,
+    out: &mut InternalOntology,
     seeded_from: usize,
     b: &SplitBuckets<'_>,
+    extended: &[ClassId],
+    stamp: Option<ClassId>,
 ) -> usize {
     use SplitKey as K;
     let ids: std::collections::HashSet<ClassId> = [
@@ -6524,17 +6570,18 @@ fn count_dkey_split_risks(
         let space: Vec<(ClassId, K<'_>)> = bucket.iter().map(|(c, s)| (*c, K::Str(s))).collect();
         scan_text(&space, &told, &mut flagged);
     }
-    if flagged.is_empty() {
+    if flagged.is_empty() && extended.is_empty() {
         return 0;
     }
     // D: keep only the flagged keys a split can matter for (`SplitRelevance`). A filter
     // on the set above, so it never counts a key the scans did not.
     let keys = split_key_index(b);
     let relevance = SplitRelevance::build(out, seeded_from, &keys, &told);
-    flagged
-        .iter()
-        .filter(|k| relevance.counts(**k, &keys))
-        .count()
+    flagged.retain(|k| relevance.counts(*k, &keys));
+    if !extended.is_empty() {
+        datetime::flag_combinations(out, &relevance, b, extended, stamp, &mut flagged);
+    }
+    flagged.len()
 }
 
 /// #589 D: the value spaces a key's values may lie in, one bit each. Two keys whose sets
@@ -10892,6 +10939,17 @@ mod tests {
             }
         };
         for (decoder, _) in &all {
+            for suffix in [
+                "real",
+                "infinity:float:negative",
+                "infinity:double:positive",
+                "xml:45",
+            ] {
+                assert!(
+                    !probe(decoder, &format!("{DKEY_IRI_PREFIX}{suffix}")),
+                    "{decoder}: {suffix}"
+                );
+            }
             for (bucket, iri) in &all {
                 let accepted = probe(decoder, iri);
                 // ONE deliberate off-diagonal cell, and only one: `iset` is a

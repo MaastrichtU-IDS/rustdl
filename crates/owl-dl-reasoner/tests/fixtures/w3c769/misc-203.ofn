@@ -1,0 +1,32 @@
+Prefix(:=<urn:unnamed:ontology#ont449603562619132>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Prefix(rdf:=<http://www.w3.org/1999/02/22-rdf-syntax-ns#>)
+Prefix(xml:=<http://www.w3.org/XML/1998/namespace>)
+Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
+Prefix(rdfs:=<http://www.w3.org/2000/01/rdf-schema#>)
+
+
+Ontology(<urn:unnamed:ontology#ont449603562619132>
+
+Declaration(DataProperty(<http://www.w3.org/2002/03owlt/miscellaneous/inconsistent203#fp>))
+############################
+#   Data Properties
+############################
+
+# Data Property: <http://www.w3.org/2002/03owlt/miscellaneous/inconsistent203#fp> (<http://www.w3.org/2002/03owlt/miscellaneous/inconsistent203#fp>)
+
+FunctionalDataProperty(<http://www.w3.org/2002/03owlt/miscellaneous/inconsistent203#fp>)
+
+
+
+
+ClassAssertion(owl:Thing _:genid2147489260)
+DataPropertyAssertion(<http://www.w3.org/2002/03owlt/miscellaneous/inconsistent203#fp> _:genid2147489260 "
+<br></br>
+<img src=\"vn.png\" alt=\"Venn diagram\" longdesc=\"vn.html\" title=\"Venn\"></img>
+
+"^^rdf:XMLLiteral)
+DataPropertyAssertion(<http://www.w3.org/2002/03owlt/miscellaneous/inconsistent203#fp> _:genid2147489260 "<br></br>
+<img src=\"vn.png\" title=\"Venn\" alt=\"Venn diagram\" longdesc=\"vn.html\"></img>
+"^^rdf:XMLLiteral)
+)

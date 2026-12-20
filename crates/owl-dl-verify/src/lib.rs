@@ -426,15 +426,20 @@ pub fn build_model(
             model::inject_conjunction(&mut working, &subs, &eff, y, r);
         }
     };
+    model.reusable_build = reasons.is_empty();
     model.build_reasons.clone_from(&reasons);
     Ok((model, reasons))
 }
 
 /// Checks `model` against every axiom in `internal.axioms`, in order, and
-/// returns a verdict plus — **only** when that verdict is `Verified` — the
-/// model wrapped as a [`VerifiedModel`].
+/// combining the axiom verdict with construction reasons retained by [`build_model`].
+/// Any construction gap prevents a verified verdict. Only an unmodified model
+/// from a clean [`build_model`] run can also yield a [`VerifiedModel`]. Models
+/// assembled step by step can satisfy all axioms while skipping convergence
+/// and classification checks. They yield no certificate even on `Verified`.
+/// The caller must pass the original ontology with its original intern tables.
 ///
-/// # `Some(VerifiedModel)` iff `Verified`, and why that is not "iff no violations"
+/// # Why a reusable model requires full verification
 ///
 /// `VerifiedModel::still_holds_after` (Task 11) derives its entire soundness
 /// argument from the model having been checked, in full, against the
@@ -548,12 +553,18 @@ pub fn verify(
         }
     };
     let verdict = fold_build_reasons(checked, std::mem::take(&mut model.build_reasons));
-    let reusable = matches!(verdict, Verdict::Verified { .. }).then(|| VerifiedModel(model));
+    let reusable = (model.reusable_build && matches!(verdict, Verdict::Verified { .. }))
+        .then(|| VerifiedModel(model));
     (verdict, reusable)
 }
 
-/// A truncated model can produce spurious violations (#87 F5). A localized
-/// gap leaves a violation meaningful. Either kind prevents certification.
+/// Even if every axiom holds, an unresolved build cannot certify the
+/// classification. In particular, a run delta can invalidate negative answers.
+/// Truncation can also manufacture violations by cutting off witnesses. In
+/// #87 F5 four ORE inputs hit the 50,000 element limit and produced 20,292
+/// to 92,573 apparent violations each. Report those as unresolved (exit 3).
+/// A localized label gap can coexist with a genuine violation, so preserve
+/// those violations (exit 2) and report the gap alongside them.
 fn fold_build_reasons(verdict: Verdict, mut build: Vec<UnresolvedReason>) -> Verdict {
     if build.is_empty() {
         return verdict;

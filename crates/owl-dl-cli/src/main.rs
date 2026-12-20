@@ -586,6 +586,9 @@ enum Command {
         /// diagnostics stay on stderr.
         #[arg(long)]
         json: bool,
+        /// Override the construction round limit. Hitting it yields an unresolved verdict.
+        #[arg(long)]
+        max_rounds: Option<usize>,
     },
 }
 
@@ -4607,7 +4610,11 @@ fn run() -> Result<()> {
             };
             println!("# dominance:  {:.1}%", dominance * 100.0);
         }
-        Command::VerifyEl { file, json } => {
+        Command::VerifyEl {
+            file,
+            json,
+            max_rounds,
+        } => {
             let onto = parse_ofn(&file)?;
             let (dropped, uro, dcs) = json_out::conversion_block(&onto);
             warn_if_dropped(&dropped);
@@ -4640,7 +4647,10 @@ fn run() -> Result<()> {
                 std::io::stdout().flush().ok();
                 std::process::exit(3);
             }
-            let bounds = owl_dl_verify::Bounds::default();
+            let mut bounds = owl_dl_verify::Bounds::default();
+            if let Some(limit) = max_rounds {
+                bounds.max_rounds = limit;
+            }
             let verdict = match owl_dl_verify::build_model(&internal, &bounds) {
                 Err(reason) => owl_dl_verify::Verdict::Unresolved {
                     domain_size: 0,

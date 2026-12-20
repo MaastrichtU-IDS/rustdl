@@ -193,6 +193,7 @@ enum PushOutcome {
 #[derive(Debug, Default)]
 pub struct FiniteModel {
     // Keep construction gaps attached even if the caller discards the diagnostic list.
+    pub(super) reusable_build: bool,
     pub(super) build_reasons: Vec<UnresolvedReason>,
     labels: Vec<Box<[ClassId]>>,
     label_ix: HashMap<Box<[ClassId]>, Element>,
@@ -223,6 +224,7 @@ pub struct FiniteModel {
 impl FiniteModel {
     /// Interns `label` (which MUST be sorted ascending) and returns its element.
     pub fn intern(&mut self, label: Vec<ClassId>) -> Element {
+        self.reusable_build = false;
         debug_assert!(
             label.windows(2).all(|w| w[0] <= w[1]),
             "label must be sorted"
@@ -423,6 +425,7 @@ impl FiniteModel {
     /// obviously-correct test seam.
     #[cfg(any(test, feature = "test-mutations"))]
     pub fn test_only_remove_from_label(&mut self, e: Element, c: ClassId) {
+        self.reusable_build = false;
         if let Some(slot) = self.labels.get_mut(e.index() as usize) {
             let mut retained: Vec<ClassId> = slot.iter().copied().filter(|&x| x != c).collect();
             retained.sort_unstable_by_key(|k| k.index());
@@ -453,6 +456,7 @@ impl FiniteModel {
     /// those two arms for the full argument.
     #[cfg(any(test, feature = "test-mutations"))]
     pub fn test_only_remove_edge(&mut self, r: RoleId, from: Element, to: Element) {
+        self.reusable_build = false;
         if let Some(bucket) = self.edges.get_mut(r.index() as usize) {
             bucket.retain(|&(f, t)| (f, t) != (from, to));
         }
@@ -462,6 +466,7 @@ impl FiniteModel {
     /// to answer sub-role inclusion on demand.
     #[must_use]
     pub fn with_hierarchy(mut self, h: RoleHierarchy) -> Self {
+        self.reusable_build = false;
         self.hierarchy = Some(h);
         self
     }
@@ -566,6 +571,7 @@ impl FiniteModel {
         eff: &HashMap<RoleId, Vec<ClassId>>,
         bounds: &Bounds,
     ) -> Vec<UnresolvedReason> {
+        self.reusable_build = false;
         let mut by_sub: HashMap<ClassId, Vec<(RoleId, ClassId)>> = HashMap::new();
         for &(s, r, t) in facts {
             by_sub.entry(s).or_default().push((r, t));
@@ -676,6 +682,7 @@ impl FiniteModel {
         eff: &HashMap<RoleId, Vec<ClassId>>,
         bounds: &Bounds,
     ) -> Vec<UnresolvedReason> {
+        self.reusable_build = false;
         // (antecedent atoms, consequent concept) pairs, from both axiom shapes.
         let mut rules: Vec<(Vec<ClassId>, ConceptId)> = Vec::new();
         for ax in &internal.axioms {
@@ -921,6 +928,7 @@ impl FiniteModel {
         internal: &InternalOntology,
         bounds: &Bounds,
     ) -> Vec<UnresolvedReason> {
+        self.reusable_build = false;
         let mut rules: Vec<(RoleId, RoleId, RoleId)> = Vec::new();
         for ax in &internal.axioms {
             match ax {

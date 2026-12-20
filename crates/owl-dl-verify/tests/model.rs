@@ -235,7 +235,7 @@ fn a_as_a_class_and_a_as_a_u_successor_are_distinct_elements() {
 //
 // The report-only contract later lived on `topwitness.ofn`, until #435 closed
 // that gap too; the CLI's downgrade arm is now pinned on a hand-built residue
-// (`owl-dl-cli`'s `fold_build_reasons` unit tests).
+// (`owl-dl-verify`'s `fold_build_reasons` unit tests).
 const AND_WRAPPED_NESTED_RANGE: &str = r"Prefix(:=<http://ex.org/>)
 Ontology(<http://ex.org/andwrapped>
 Declaration(Class(:A)) Declaration(Class(:B)) Declaration(Class(:C)) Declaration(Class(:F))
@@ -643,7 +643,7 @@ fn two_rounds_suffice_for_label_closure_range_sub() {
 // only non-trivial row and which the pre-fix engine missed entirely.
 //
 // The report-only contract — that a genuine unclosable gap is surfaced rather
-// than silently dropped — is pinned on a hand-built residue in `owl-dl-cli`'s
+// than silently dropped — is pinned on a hand-built residue in `owl-dl-verify`'s
 // `fold_build_reasons` unit tests, since #435 closed `topwitness.ofn`'s gap too.
 #[test]
 fn cascade_converges_in_one_round_with_no_residual() {
@@ -944,16 +944,7 @@ fn conjunctive_trigger_is_insufficient_at_one_round() {
     );
 }
 
-// --- `Verified` check + non-empty build-time `reasons` ---------------------
-//
-// `owl-dl-cli`'s `fold_build_reasons` downgrades a `Verified` CHECK result to
-// `Unresolved` whenever `build_model`'s own BUILD-time `reasons` are non-empty,
-// so the CLI never reports exit 0 over an admitted, unclosed gap. This test is
-// what establishes that combination is REACHABLE at all; `crates/owl-dl-cli/
-// tests/verify_el.rs`'s `build_reasons_downgrade_a_verified_check_to_unresolved_
-// and_exit_three` is what proves the CLI acts on it.
-//
-// THE VEHICLE WAS REPLACED, AND WHY MATTERS MORE THAN WHAT.
+// --- Historical label closure regressions ---
 // This used to read `markerresidue.ofn`, whose residue came from a SATURATOR
 // DEFECT: nested existential bodies were lowered without folding the role's
 // `ObjectPropertyRange`, so a fact targeted a bare Tseitin marker whose label
@@ -972,9 +963,7 @@ fn conjunctive_trigger_is_insufficient_at_one_round() {
 // `markerresidue.ofn` again (#81): a residue that rests on an engine defect is not
 // durable.
 //
-// No fixture now produces `Verified` with non-empty build reasons, so the CLI's
-// downgrade arm is pinned on a hand-built residue in `owl-dl-cli`'s
-// `fold_build_reasons` unit tests. This test pins the closure.
+// The CLI regression uses an explicit round limit to exercise truncation.
 #[test]
 fn topwitness_closes_its_label_once_the_witness_carries_its_range() {
     let ofn = std::fs::read_to_string("tests/fixtures/topwitness.ofn").expect("fixture");
@@ -1038,4 +1027,35 @@ fn a_derived_top_super_labels_the_top_witness() {
     }
     let (verdict, _) = owl_dl_verify::verify(m, &internal, None);
     assert!(matches!(verdict, Verdict::Verified { .. }), "{verdict:?}");
+}
+
+#[test]
+fn piecewise_construction_cannot_certify_reuse() {
+    let internal = load(CHAIN);
+    let bounds = Bounds::default();
+    let (subs, facts, _) = owl_dl_saturation::saturate_with_exists_facts(&internal);
+    let h = build_role_hierarchy(&internal);
+    let eff = effective_ranges(&internal, &h);
+    let mut m = FiniteModel::seed(&internal, &subs, &facts).with_hierarchy(h);
+    assert!(m.expand(&internal, &subs, &facts, &eff, &bounds).is_empty());
+    assert!(
+        m.expand_from_axioms(&internal, &subs, &eff, &bounds)
+            .is_empty()
+    );
+    assert!(
+        m.close_chains_and_transitivity(&internal, &bounds)
+            .is_empty()
+    );
+    let (verdict, certificate) = owl_dl_verify::verify(m, &internal, None);
+    assert!(matches!(verdict, Verdict::Verified { .. }), "{verdict:?}");
+    assert!(certificate.is_none());
+
+    let (mut built, reasons) = owl_dl_verify::build_model(&internal, &bounds).expect("build");
+    assert!(reasons.is_empty());
+    assert!(
+        built
+            .close_chains_and_transitivity(&internal, &bounds)
+            .is_empty()
+    );
+    assert!(owl_dl_verify::verify(built, &internal, None).1.is_none());
 }

@@ -1,5 +1,12 @@
 # Stacked late delivery under wedge re-firing (#754, #661)
 
+**Status:** Open. Reproduced on `06b9261` with re-firing both off and on.
+
+A default `classify --json` run signals the miss only through the generic
+`completeness_guaranteed: false`. To identify individual missed classes in
+`wedge_block_validation.flagged_sat_classes`, enable `RUSTDL_WEDGE_BLOCK_VALIDATE=1`.
+The `incomplete` field tracks resource limits and can vary with timing.
+
 The second delivery is lost at a **strict subset block**. Re-firing only helps
 when a skipped generator becomes unblocked. Changing the default of
 `RUSTDL_WEDGE_REFIRE_ALL` would leave this miss in place.
@@ -11,6 +18,7 @@ From the repository root, using the CLI built from `06b9261` and HermiT
 
 ```sh
 f=crates/owl-dl-cli/tests/fixtures/wedge_refire/stacked.ofn
+rustdl classify --json "$f"
 RUSTDL_WEDGE_REFIRE_ALL=1 RUSTDL_WEDGE_BLOCK_VALIDATE=1 \
   rustdl classify --json --pair-timeout-ms 1000 "$f"
 java -cp robot.jar org.semanticweb.HermiT.cli.CommandLine -U "$PWD/$f"

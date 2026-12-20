@@ -9,14 +9,14 @@
 //! | `late1_enc` | `late1` through the #671 encoding, chains dropped: plain ALCI | G2 P PM Q X |
 //! | `vA_min`, `vB_inv` | `late1_enc` variants (#753 review) | G2 P PM Q X |
 //! | `advR` | `vA_min` with the ladder's generator on a role range (`rc ⊑ r`, `range(rc) ⊑ ∃u.L0`) (#757 review) | G2 P PM Q X |
+//! | `stacked` | `vA_min` with a second four-edge ladder and a strict subset block (#661) | G2 P PM Q X |
 //!
-//! No fixture here pins the wider wake-up (every event incident to a re-fired node, #757
-//! review F1): each passes with a labels-only wake-up too, `advR` included.
-//!
-//! `RUSTDL_WEDGE_REFIRE_ALL=1` (default off) records and re-fires those skips on every pool.
-//! With it, classify gives `HermiT`'s answer; without it, the default keeps main's answer
-//! (`G2` only), pinned here so a change to the default is seen. The helper removes every
-//! inherited `RUSTDL_*`.
+//! `RUSTDL_WEDGE_REFIRE_ALL=1` (default off) records and re-fires skipped generators.
+//! The five single-delivery fixtures match `HermiT` with it on and report only `G2`
+//! with it off. A labels-only wake-up also passes those five, including `advR` (#757).
+//! On `stacked`, re-firing alone still misses P, PM, Q and X. The diagnostic test
+//! enables block validation to check the per-class flags while the miss persists.
+//! The helper removes every inherited `RUSTDL_*` variable.
 #![allow(clippy::unwrap_used)]
 
 use std::collections::BTreeSet;
@@ -68,7 +68,7 @@ const FIXTURES: &[(&str, &str)] = &[
 
 const ON: &[(&str, &str)] = &[("RUSTDL_WEDGE_REFIRE_ALL", "1")];
 
-/// With the flag on, every fixture matches `HermiT`.
+/// With the flag on, the single-delivery fixtures match `HermiT`.
 #[test]
 fn refire_all_matches_hermit() {
     for &(dir, name) in FIXTURES {
@@ -101,7 +101,7 @@ fn refire_all_keeps_the_control() {
     assert_eq!(unsat(&v), BTreeSet::new(), "{v}");
 }
 
-/// #754: a second ladder leaves a strict subset block. Until classification
+/// A second delivery (#754) leaves a strict subset block (#661). Until classification
 /// recovers the entailments, the validator must flag each missed class.
 #[test]
 fn stacked_delivery_is_detected_even_with_refiring() {
@@ -114,7 +114,6 @@ fn stacked_delivery_is_detected_even_with_refiring() {
         ],
     );
     assert_eq!(v["consistent"], true);
-    assert_eq!(v["incomplete"], false);
     let expected = set(&["G2", "P", "PM", "Q", "X"]);
     let found = unsat(&v);
     assert!(found.contains("G2") && found.is_subset(&expected), "{v}");

@@ -344,8 +344,9 @@ fn d3_date_literals_are_reported_and_other_axioms_are_not() {
 
 // ── Found by the #759 survey: a bare `rdf:langString` range ─────────────────────
 
-/// Negatives: a bare `rdf:langString` range still overlaps `xsd:string` (`HermiT` and
-/// Konclude read it as holding plain strings) and holds language-tagged values.
+/// Pins today's behaviour, not a verdict: a bare `rdf:langString` range is not claimed
+/// disjoint from `xsd:string` in the `TBox` (RDF 1.1 says it is; `HermiT` and Konclude read
+/// it as holding plain strings, oracle-defects H7), and it holds language-tagged values.
 #[test]
 fn l1_bare_langstring_still_meets_strings() {
     let c = classify(&format!(
@@ -369,5 +370,69 @@ fn l2_bare_langstring_is_disjoint_from_non_text_families() {
             "DataPropertyRange(:p rdf:langString) SubClassOf(:C DataSomeValuesFrom(:p {other}))"
         ));
         assert_eq!(unsat(&c), ["C"], "{other}");
+    }
+}
+
+// ── Review of #761 (Fable): F1 and F3 ──────────────────────────────────────────
+
+/// F1: `xsd:date` through a `DatatypeDefinition` alias (X1, X1b, B17) counts as `xsd:date`.
+/// Before, each was satisfiable with `dropped` empty and certified.
+#[test]
+fn d4_a_date_alias_is_reported() {
+    for (what, body) in [
+        (
+            "X1",
+            "Declaration(Datatype(:myDate)) DatatypeDefinition(:myDate xsd:date) \
+             DataPropertyRange(:p :myDate) DataPropertyRange(:p xsd:integer) \
+             SubClassOf(:C DataSomeValuesFrom(:p rdfs:Literal))",
+        ),
+        (
+            "X1b",
+            r#"Declaration(Datatype(:myDate)) DatatypeDefinition(:myDate DatatypeRestriction(xsd:date xsd:minInclusive "2020-01-01"^^xsd:date))
+            DataPropertyRange(:p :myDate) DataPropertyRange(:p xsd:integer)
+            SubClassOf(:C DataSomeValuesFrom(:p rdfs:Literal))"#,
+        ),
+        (
+            "B17",
+            "Declaration(Datatype(:myDate)) DatatypeDefinition(:myDate xsd:date) \
+             SubClassOf(:C ObjectIntersectionOf(DataSomeValuesFrom(:p :myDate) \
+             DataAllValuesFrom(:p xsd:integer)))",
+        ),
+        (
+            "alias of an alias",
+            "Declaration(Datatype(:a)) Declaration(Datatype(:b)) \
+             DatatypeDefinition(:a xsd:date) DatatypeDefinition(:b :a) \
+             DataPropertyRange(:p :b) DataPropertyRange(:p xsd:integer) \
+             SubClassOf(:C DataSomeValuesFrom(:p rdfs:Literal))",
+        ),
+    ] {
+        let c = classify(body);
+        assert!(!c.completeness_guaranteed(), "{what}: certified");
+        assert!(
+            dropped_keys(&c)
+                .iter()
+                .any(|k| k.contains(DATE_LABEL) || k.contains("unsupported")),
+            "{what}: {:?}",
+            c.stats().dropped
+        );
+    }
+}
+
+/// F3 (`HermiT`-adjudicated in the review): exclusive bounds, a year boundary, and 1900
+/// (not a leap year) on both sides of the 28h rule.
+#[test]
+fn p10_the_28h_rule_at_boundaries() {
+    let c = classify(
+        r#"SubClassOf(:C DataSomeValuesFrom(:p DataIntersectionOf(xsd:dateTimeStamp DatatypeRestriction(xsd:dateTime xsd:minExclusive "2020-01-01T00:00:00"^^xsd:dateTime xsd:maxExclusive "2020-01-02T04:00:00"^^xsd:dateTime))))"#,
+    );
+    assert_eq!(unsat(&c), ["C"], "A04b exclusive 28h");
+    for (what, min, max, empty) in [
+        ("A05b", "2019-12-31T10:00:00", "2020-01-01T14:00:00", true),
+        ("A07", "1900-02-28T00:00:00", "1900-03-01T04:00:00", true),
+        ("A07b", "1900-02-28T00:00:00", "1900-03-01T04:00:01", false),
+    ] {
+        let c = classify(&dts_and_dt_range(min, max));
+        let want: &[&str] = if empty { &["C"] } else { &[] };
+        assert_eq!(unsat(&c), want, "{what}");
     }
 }

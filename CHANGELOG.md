@@ -103,13 +103,14 @@ All notable changes to rustdl are documented here. Format is based on
   disjointness)`, so `dropped_axioms` / `DroppedAxiomsWarning` report it and the answer is no
   longer certified. Answers do not change. Every other datatype outside the map (`xsd:time`,
   the `g*` types, the durations, `xsd:anySimpleType`, `xsd:QName`, …) was already dropped and
-  reported; the survey is in `docs/datatype-coverage.md`.
+  reported; the survey is in `docs/datatype-coverage.md`. A datatype defined through
+  `xsd:date` (`DatatypeDefinition(:d xsd:date)`, transitively) counts as `xsd:date`.
 - **A bare `rdf:langString` range is disjoint from non-text datatypes.** Found by the #759 survey:
   `DataPropertyRange(p rdf:langString)` + `DataPropertyRange(p xsd:integer)` + `C ⊑ ∃p.rdfs:Literal`
-  left `C` satisfiable with `completeness_guaranteed` true (`HermiT`: unsat). The bare range was
-  left out of the language-string family so it could still meet plain strings (as `HermiT` and
-  Konclude read it); it is now disjoint, like `rdf:PlainLiteral`, from the numeric, temporal,
-  boolean and `anyURI` keys, and still meets `xsd:string`.
+  left `C` satisfiable with `completeness_guaranteed` true (`HermiT`: unsat). The bare range is
+  now disjoint, like `rdf:PlainLiteral`, from the numeric, temporal, boolean and `anyURI` keys.
+  It is still not claimed disjoint from `xsd:string`: RDF 1.1 says it is, but `HermiT` and
+  Konclude read it as holding plain strings (`docs/assurance/oracle-defects.md` H7).
 - **`diagnose` and `report` say when their list of unsatisfiable classes is not guaranteed
   complete (#752).** They took `classify`'s unsatisfiable set, where the wedge's trusted `Sat`
   answers first (#661, #674), and dropped its completeness signals: on `par1t` (`HermiT`: `Q`

@@ -219,7 +219,9 @@ the recognized preprocessing patterns, `HasKey`, SWRL rules, and `Import`
 declarations, which are never resolved) are dropped rather
 than raising an error: reasoning proceeds over the rest, a sound
 under-approximation. Every query then emits `DroppedAxiomsWarning` (#597), and
-`dropped_axioms(path)` reports their kinds and counts. Role
+`dropped_axioms(path)` reports their kinds and counts. An axiom kept in a weaker form
+is counted too, under an `approximated (…)` kind: every axiom using `xsd:date`, which is
+outside the OWL 2 datatype map and has no disjointness from other datatypes (#759). Role
 chains longer than 2 are supported (decomposed into length-2 chains).
 
 See the [project documentation](https://github.com/MaastrichtU-IDS/rustdl) for

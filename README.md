@@ -48,10 +48,12 @@ with first-class data properties.
   `NegativeObjectPropertyAssertion`, `SameIndividual`, `DifferentIndividuals`;
   consistency via an ABox-saturation pre-check + clash-pattern checks.
 - **Data properties are first-class** (default-on) — data-property axioms lower to
-  the object fragment; concrete domains cover integer / float / decimal / date /
-  dateTime / string value-membership, faceted ranges, `DataOneOf`, flat
+  the object fragment; concrete domains cover integer / float / decimal / dateTime /
+  dateTimeStamp / string value-membership, faceted ranges, `DataOneOf`, flat
   `DataUnionOf` / `DataIntersectionOf` / `DataComplementOf`, and bounded data
-  cardinality.
+  cardinality. `xsd:date`, outside the OWL 2 datatype map, is kept only in part, and every
+  axiom using it is reported in `dropped`.
+  [`docs/datatype-coverage.md`](docs/datatype-coverage.md) lists what each datatype gets.
 
 **Inferred queries beyond classification** (reasoner API + CLI `--json` + Python):
 object/data **property hierarchy**, **property values**, **same / different

@@ -498,6 +498,25 @@ A defect **candidate**, not confirmed: the argument below rests on one inference
 
 ## Limits that are not defects
 
+- **A bare `rdf:langString` range: HermiT and rustdl diverge on an input that is not OWL 2
+  DL.**
+  - Example: `rv761/L3_lang_abox_plain.ofn` from the #761 review, `DataPropertyRange(:p
+    rdf:langString)` plus `DataPropertyAssertion(:p :i "abc")`. HermiT says consistent and
+    rustdl says inconsistent.
+  - `rdf:langString` is reserved vocabulary and not in the OWL 2 datatype map (the map has
+    `rdf:PlainLiteral`). So the input is not OWL 2 DL, and the Direct Semantics gives no
+    answer. Neither verdict is a defect.
+  - rustdl assumes the RDF 1.1 value space. That space is pairs of a string and a non-empty
+    language tag (RDF 1.1 Concepts §3.3, RDF 1.1 Semantics §7), and it is disjoint from
+    `xsd:string`, which `"abc"` belongs to. HermiT reads the type like `rdf:PlainLiteral`, which
+    holds plain strings.
+  - Konclude is not cited: it has no working control here. It says consistent even with an
+    integer value (`rv761d` L3c).
+  - rustdl counts every axiom using `rdf:langString` in `dropped` as `approximated
+    (rdf:langString: …; RDF 1.1 value space assumed)`, so neither answer is certified. Whether
+    to keep the RDF 1.1 answer is Michel's call.
+  - Source: the #761 review (Fable) and its delta check, 2026-12-20.
+
 - **One instant written with two timezone offsets is two values, and HermiT counts it right.**
   - Per OWL 2 §4.7, `"2020-01-01T00:00:00Z"` and `"2020-01-01T01:00:00+01:00"` are "equal, but not
     identical", so a count sees two values.

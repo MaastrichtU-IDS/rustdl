@@ -512,7 +512,8 @@ ClassAssertion(DataMinCardinality(1 :d DataOneOf("-0.0"^^xsd:double)) :a)"#,
 
 /// `HermiT`: inconsistent; rustdl reads consistent but with a caveat
 /// (`data_case_split_risk`: a language-tagged count, a `plain:` or complement filter) or
-/// a dropped axiom (`dateTimeStamp`, `owl:real`, a mixed union range).
+/// a dropped axiom (`owl:real`, a mixed union range), or (#760) an `xsd:dateTimeStamp` filter,
+/// which has no counting range.
 const SIGNALLED: &[(&str, &str)] = &[
     (
         "f05",

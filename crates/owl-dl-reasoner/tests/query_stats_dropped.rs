@@ -3,7 +3,7 @@
 //! The count is stamped once per query entry point, so every early return carries
 //! it: the built-in `owl:Thing` / `owl:Nothing` shortcuts and the tautologies are the
 //! rows a per-literal approach would miss (a `QueryStats::default()` reads 0, which
-//! would read as "nothing dropped"). `xsd:dateTimeStamp` is unsupported, so the two
+//! would read as "nothing dropped"). `xsd:gYear` is unsupported, so the two
 //! axioms that mention it are dropped and the rest is pure EL; the `xsd:string`
 //! control drops nothing.
 #![allow(clippy::unwrap_used)]
@@ -34,7 +34,7 @@ fn onto(range: &str) -> SetOntology<RcStr> {
 
 #[test]
 fn every_single_query_path_reports_the_drop() {
-    for (range, want) in [("xsd:dateTimeStamp", 2), ("xsd:string", 0)] {
+    for (range, want) in [("xsd:gYear", 2), ("xsd:string", 0)] {
         let o = onto(range);
         assert_eq!(
             owl_dl_reasoner::dropped_axioms(&o).unwrap().total(),
@@ -69,7 +69,7 @@ fn every_single_query_path_reports_the_drop() {
 #[test]
 fn the_shared_predicate_reads_the_drop() {
     let (holds, stats) =
-        owl_dl_reasoner::is_subclass_of_with_stats(&onto("xsd:dateTimeStamp"), C, E).unwrap();
+        owl_dl_reasoner::is_subclass_of_with_stats(&onto("xsd:gYear"), C, E).unwrap();
     assert!(!holds, "precondition: C ⊑ E is missed");
     assert!(stats.pure_el_mode, "precondition: the pure-EL fast path");
     assert!(

@@ -7909,11 +7909,19 @@ fn value_conjunction_roles(
         match e {
             ConceptExpr::Not(inner) => {
                 // Any non-`Top` key, singletons too: `K1 ∩ K2 = {a}` with `¬{a}`.
-                if let ConceptExpr::Atomic(id) = pool.get(*inner)
-                    && dkey_ranges.get(id).and_then(&classify).is_some()
-                {
-                    negated = true;
-                }
+                // NegativeDataPropertyAssertion is still ¬∃p.{v} here.
+                // NNF will place the exclusion on each p witness.
+                let key = match pool.get(*inner) {
+                    ConceptExpr::Some(_, filler) => {
+                        let ConceptExpr::Atomic(id) = pool.get(*filler) else {
+                            continue;
+                        };
+                        dkey_ranges.get(id).filter(|r| r.integer_point().is_some())
+                    }
+                    ConceptExpr::Atomic(id) => dkey_ranges.get(id),
+                    _ => None,
+                };
+                negated |= key.and_then(&classify).is_some();
             }
             ConceptExpr::Some(Role::Named(r), f)
             | ConceptExpr::All(Role::Named(r), f)
@@ -8123,6 +8131,7 @@ impl DataCountRoles {
             conj.extend(value_conjunction_roles(
                 |r| match r {
                     CardRange::IntSet(FiniteSet::Set(m)) => Some(m.len() >= 2),
+                    r if r.integer_point().is_some() => Some(false),
                     _ => None,
                 },
                 internal,

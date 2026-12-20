@@ -102,6 +102,23 @@ pub enum CardRange {
 }
 
 impl CardRange {
+    /// A singleton numeric key with an exactly representable integer value.
+    /// Negative assertions use interval points. Decimal enumerations can
+    /// denote the same point, including through trailing fractional zeros.
+    #[must_use]
+    pub fn integer_point(&self) -> Option<i64> {
+        match self {
+            Self::Int(i) if i.min == i.max => i.min,
+            Self::Decimal(d) if d.min_incl && d.max_incl && d.min == d.max => {
+                owl_dl_core::data_axioms::decimal_as_i64(d.min.as_ref()?)
+            }
+            Self::DecimalSet(FiniteSet::Set(set)) if set.len() == 1 => {
+                owl_dl_core::data_axioms::decimal_as_i64(set.first()?)
+            }
+            _ => None,
+        }
+    }
+
     /// The range as an [`IntInterval`] if this is the integer bucket.
     #[must_use]
     pub fn as_int(&self) -> Option<IntInterval> {

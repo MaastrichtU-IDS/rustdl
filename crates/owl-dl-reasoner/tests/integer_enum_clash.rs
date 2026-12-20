@@ -108,3 +108,57 @@ fn classify_and_pair_queries_respect_integer_exclusions() {
         );
     }
 }
+
+#[test]
+fn decimal_alias_excludes_the_only_common_integer() {
+    let demand = |v| {
+        format!(
+            r#"ClassAssertion(DataSomeValuesFrom(:p DataComplementOf(DataOneOf("{v}"^^xsd:decimal))) :a)"#
+        )
+    };
+    for value in ["3.0", "03.000", "+3"] {
+        assert!(
+            !consistent(&format!("{LEFT} {RIGHT} {}", demand(value))),
+            "{value}"
+        );
+    }
+    for value in ["3.01", "2.0", "-3.0", "9223372036854775808.0"] {
+        assert!(
+            consistent(&format!("{LEFT} {RIGHT} {}", demand(value))),
+            "{value}"
+        );
+    }
+    assert!(consistent(&format!("{LEFT} {}", demand("3.0"))));
+}
+
+#[test]
+fn a_negative_assertion_excludes_the_forced_integer() {
+    let exists = "ClassAssertion(DataSomeValuesFrom(:p xsd:integer) :a)";
+    let ban = r#"NegativeDataPropertyAssertion(:p :a "3"^^xsd:integer)"#;
+    let forced = format!("{LEFT} {RIGHT} {exists}");
+    assert!(!consistent(&format!("{forced} {ban}")));
+    let decimal = r#"NegativeDataPropertyAssertion(:p :a "3.00"^^xsd:decimal)"#;
+    assert!(!consistent(&format!("{forced} {decimal}")));
+    assert!(consistent(&format!(
+        "{forced} {}",
+        decimal.replace("3.00", "3.01")
+    )));
+    assert!(!consistent(&format!(
+        "{forced} SubDataPropertyOf(:p :q) {}",
+        ban.replace(":p", ":q")
+    )));
+    assert!(consistent(&format!(
+        "{forced} SubDataPropertyOf(:q :p) {}",
+        ban.replace(":p", ":q")
+    )));
+    assert!(consistent(&format!("{LEFT} {RIGHT} {ban}")));
+    assert!(consistent(&format!("{forced} {}", ban.replace(":p", ":q"))));
+    assert!(consistent(&format!(
+        "{forced} {}",
+        ban.replace("\"3\"", "\"2\"")
+    )));
+    assert!(consistent(&format!(
+        "{forced} Declaration(NamedIndividual(:b)) {}",
+        ban.replace(":a", ":b")
+    )));
+}

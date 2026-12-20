@@ -3891,14 +3891,22 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
         }
         let n = self.graph.node(node);
         let mut constraints = Vec::new();
+        let mut exclusions = Vec::new();
         for (i, &c) in n.labels().iter().enumerate() {
             let (key, positive) = match self.pool.get(c) {
                 ConceptExpr::Atomic(_) => (c, true),
                 ConceptExpr::Not(inner) => (*inner, false),
                 _ => continue,
             };
-            if let Some(CardRange::IntSet(FiniteSet::Set(set))) = self.dkey_range_of(key) {
+            let Some(range) = self.dkey_range_of(key) else {
+                continue;
+            };
+            if let CardRange::IntSet(FiniteSet::Set(set)) = range {
                 constraints.push((set, positive, i));
+            } else if !positive && let Some(value) = range.integer_point() {
+                // A negated decimal singleton or assertion point constrains
+                // this same witness. Keep its label dependency for backjumping.
+                exclusions.push((value, i));
             }
         }
         let (candidates, _, _) = constraints
@@ -3906,14 +3914,18 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
             .filter(|(_, positive, _)| *positive)
             .min_by_key(|(set, _, _)| set.len())?;
         if candidates.iter().any(|v| {
-            constraints
-                .iter()
-                .all(|(set, positive, _)| set.contains(v) == *positive)
+            !exclusions.iter().any(|(x, _)| x == v)
+                && constraints
+                    .iter()
+                    .all(|(set, positive, _)| set.contains(v) == *positive)
         }) {
             return None;
         }
         let mut deps = crate::graph::DepSet::new();
         for (_, _, i) in constraints {
+            deps = crate::deps::union(&deps, &n.label_deps[i]);
+        }
+        for (_, i) in exclusions {
             deps = crate::deps::union(&deps, &n.label_deps[i]);
         }
         Some(deps)

@@ -228,9 +228,10 @@ fn every_frozen_el_guaranteed_case_matches_the_oracle() {
         let (problems, certified) = check(e);
         (e.case.clone(), problems, certified)
     };
-    // The first case runs serially: `classify` installs rayon's global pool with the
-    // reasoner's large worker stacks (`ensure_rayon_pool`), which a `par_iter` issued
-    // first would pre-empt with the default-stack pool.
+    // The first case runs serially, a habit from when `classify` installed rayon's
+    // global pool and a `par_iter` issued first would have pre-empted it with the
+    // default-stack pool. Since #775 the reasoner uses a private pool, so the order
+    // no longer matters.
     let mut results: Vec<(String, Vec<String>, bool)> = vec![run(&expected[0])];
     results.extend(expected[1..].par_iter().map(run).collect::<Vec<_>>());
     let certified = results.iter().filter(|(_, _, c)| *c).count();

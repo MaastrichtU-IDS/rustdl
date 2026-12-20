@@ -1703,6 +1703,17 @@ fn decide_pairs_until_cut<F>(pairs: &[(&str, &str)], decide: F) -> Result<PairVe
 where
     F: Fn(&str, &str) -> Result<PairVerdict, ReasonError> + Sync,
 {
+    crate::in_reasoner_pool(|| decide_pairs_until_cut_here(pairs, &decide))
+}
+
+/// [`decide_pairs_until_cut`] on the current rayon pool (the unit test pins one thread).
+fn decide_pairs_until_cut_here<F>(
+    pairs: &[(&str, &str)],
+    decide: F,
+) -> Result<PairVerdicts, ReasonError>
+where
+    F: Fn(&str, &str) -> Result<PairVerdict, ReasonError> + Sync,
+{
     let cut = std::sync::atomic::AtomicBool::new(false);
     pairs
         .par_iter()
@@ -1822,34 +1833,38 @@ pub fn realize_saturation_only_internal(
     let closure = saturate(internal);
     let told_index = ToldIndex::build(internal);
 
-    let per_individual: Vec<IndivResult> = individual_iris
-        .par_iter()
-        .enumerate()
-        .map(|(idx, _iri)| {
-            let individual_id =
-                IndividualId::new(u32::try_from(idx).expect("individual count fits in u32"));
-            let mut types: Vec<&str> = Vec::new();
-            for (class_idx, class_iri) in &satisfiable {
-                let class_id = ClassId::new(u32::try_from(*class_idx).expect("class fits in u32"));
-                if instance_check_closure_only(&closure, class_id, told_index.of(individual_id)) {
-                    types.push(class_iri);
+    let per_individual: Vec<IndivResult> = crate::in_reasoner_pool(|| {
+        individual_iris
+            .par_iter()
+            .enumerate()
+            .map(|(idx, _iri)| {
+                let individual_id =
+                    IndividualId::new(u32::try_from(idx).expect("individual count fits in u32"));
+                let mut types: Vec<&str> = Vec::new();
+                for (class_idx, class_iri) in &satisfiable {
+                    let class_id =
+                        ClassId::new(u32::try_from(*class_idx).expect("class fits in u32"));
+                    if instance_check_closure_only(&closure, class_id, told_index.of(individual_id))
+                    {
+                        types.push(class_iri);
+                    }
                 }
-            }
-            let leaves: Vec<String> = types
-                .iter()
-                .filter(|&&cls| {
-                    !types.iter().any(|&other| {
-                        other != cls
-                            && hierarchy.is_subclass(other, cls)
-                            && !hierarchy.is_subclass(cls, other)
+                let leaves: Vec<String> = types
+                    .iter()
+                    .filter(|&&cls| {
+                        !types.iter().any(|&other| {
+                            other != cls
+                                && hierarchy.is_subclass(other, cls)
+                                && !hierarchy.is_subclass(cls, other)
+                        })
                     })
-                })
-                .map(|s| (*s).to_owned())
-                .collect();
-            let types_owned: Vec<String> = types.into_iter().map(str::to_owned).collect();
-            (types_owned, leaves)
-        })
-        .collect();
+                    .map(|s| (*s).to_owned())
+                    .collect();
+                let types_owned: Vec<String> = types.into_iter().map(str::to_owned).collect();
+                (types_owned, leaves)
+            })
+            .collect()
+    });
     let mut entailed_types: HashMap<String, Vec<String>> = HashMap::new();
     let mut most_specific_types: HashMap<String, Vec<String>> = HashMap::new();
     let mut named_individual_iris: Vec<String> = Vec::new();
@@ -2438,60 +2453,66 @@ fn realize_tableau_internal_until(
     // `prepared.decide_with_deadline` / `decide_raw`). Parallelise the outer loop with rayon; the
     // hierarchy / closure / prepared snapshot is shared read-only.
     let told_index = ToldIndex::build(internal);
-    let per_individual: Result<Vec<IndivResultReporting>, ReasonError> = individual_iris
-        .par_iter()
-        .enumerate()
-        .map(|(idx, _iri)| {
-            let individual_id =
-                IndividualId::new(u32::try_from(idx).expect("individual count fits in u32"));
-            let base_types = base_model.as_ref().and_then(|m| m.get(idx));
-            let mut types: Vec<&str> = Vec::new();
-            // Any cut probe for this individual makes its type set possibly short.
-            let mut cuts = RowCuts::default();
-            for (class_idx, class_iri) in &satisfiable {
-                if expired() {
-                    cuts.cut = true;
-                    break;
-                }
-                let class_id = ClassId::new(u32::try_from(*class_idx).expect("class fits in u32"));
-                let pair_deadline = pair_deadline_ms
-                    .map(|ms| std::time::Instant::now() + std::time::Duration::from_millis(ms));
-                let pair_deadline = match (pair_deadline, deadline) {
-                    (Some(p), Some(d)) => Some(p.min(d)),
-                    (p, d) => p.or(d),
-                };
-                let probe = instance_check_reporting(
-                    &closure,
-                    &prepared,
-                    class_id,
-                    individual_id,
-                    told_index.of(individual_id),
-                    pair_deadline,
-                    base_types,
-                )?;
-                // #510: `probe.depth_capped` was read on this rayon worker right after
-                // its own probe (`instance_check_reporting`), so it is this probe's.
-                cuts.record(probe);
-                if probe.is_instance {
-                    types.push(class_iri);
-                }
-            }
-            // Filter to Hasse leaves under the classification relation.
-            let leaves: Vec<String> = types
-                .iter()
-                .filter(|&&cls| {
-                    !types.iter().any(|&other| {
-                        other != cls
-                            && hierarchy.is_subclass(other, cls)
-                            && !hierarchy.is_subclass(cls, other)
-                    })
+    let per_individual: Result<Vec<IndivResultReporting>, ReasonError> =
+        crate::in_reasoner_pool(|| {
+            individual_iris
+                .par_iter()
+                .enumerate()
+                .map(|(idx, _iri)| {
+                    let individual_id = IndividualId::new(
+                        u32::try_from(idx).expect("individual count fits in u32"),
+                    );
+                    let base_types = base_model.as_ref().and_then(|m| m.get(idx));
+                    let mut types: Vec<&str> = Vec::new();
+                    // Any cut probe for this individual makes its type set possibly short.
+                    let mut cuts = RowCuts::default();
+                    for (class_idx, class_iri) in &satisfiable {
+                        if expired() {
+                            cuts.cut = true;
+                            break;
+                        }
+                        let class_id =
+                            ClassId::new(u32::try_from(*class_idx).expect("class fits in u32"));
+                        let pair_deadline = pair_deadline_ms.map(|ms| {
+                            std::time::Instant::now() + std::time::Duration::from_millis(ms)
+                        });
+                        let pair_deadline = match (pair_deadline, deadline) {
+                            (Some(p), Some(d)) => Some(p.min(d)),
+                            (p, d) => p.or(d),
+                        };
+                        let probe = instance_check_reporting(
+                            &closure,
+                            &prepared,
+                            class_id,
+                            individual_id,
+                            told_index.of(individual_id),
+                            pair_deadline,
+                            base_types,
+                        )?;
+                        // #510: `probe.depth_capped` was read on this rayon worker right after
+                        // its own probe (`instance_check_reporting`), so it is this probe's.
+                        cuts.record(probe);
+                        if probe.is_instance {
+                            types.push(class_iri);
+                        }
+                    }
+                    // Filter to Hasse leaves under the classification relation.
+                    let leaves: Vec<String> = types
+                        .iter()
+                        .filter(|&&cls| {
+                            !types.iter().any(|&other| {
+                                other != cls
+                                    && hierarchy.is_subclass(other, cls)
+                                    && !hierarchy.is_subclass(cls, other)
+                            })
+                        })
+                        .map(|s| (*s).to_owned())
+                        .collect();
+                    let types_owned: Vec<String> = types.into_iter().map(str::to_owned).collect();
+                    Ok((types_owned, leaves, cuts))
                 })
-                .map(|s| (*s).to_owned())
-                .collect();
-            let types_owned: Vec<String> = types.into_iter().map(str::to_owned).collect();
-            Ok((types_owned, leaves, cuts))
-        })
-        .collect();
+                .collect()
+        });
     let per_individual = per_individual?;
     if expired() {
         return Ok(realize_cut());
@@ -2930,7 +2951,7 @@ Prefix(owl:=<http://www.w3.org/2002/07/owl#>)\n";
             .expect("pool");
         let verdicts = pool
             .install(|| {
-                decide_pairs_until_cut(&pairs, |_, _| {
+                decide_pairs_until_cut_here(&pairs, |_, _| {
                     let call = calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     Ok(if call == 0 { Cut } else { Refuted })
                 })

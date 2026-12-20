@@ -94,6 +94,18 @@ All notable changes to rustdl are documented here. Format is based on
   not fund extending the retry.
 
 ### Fixed
+- **`classify` and `realize` no longer panic when the worker pool does not fit an
+  address-space limit (#775).** The reasoner set up rayon's global pool (one worker per CPU,
+  32 MiB stack each) and ignored a failure. Under `ulimit -v` / `RLIMIT_AS` on a many-core host
+  the workers did not fit, rayon allows only one attempt at its global pool, and the first
+  parallel loop panicked with "The global thread pool has not been initialized": the CLI exited
+  101, and Python raised `PanicException` for that call and every later one in the process. The
+  reasoner now runs its parallel loops on a private pool. If that pool cannot be built, it is
+  retried with half the threads down to one, then with one thread and a stack halved down to
+  2 MiB, and a line on stderr says what it runs with. When the pool builds at the first
+  attempt, the thread count (`RAYON_NUM_THREADS`, else one per CPU) and stack size are as
+  before. `realize`'s parallel loops ran on rayon's global pool, which had the 32 MiB stack only
+  if a classify call had set it up first; they now always run on the reasoner's pool.
 - **Axioms using `xsd:date` are reported in `dropped` (#759).** `xsd:date` is outside the OWL 2
   datatype map; rustdl keeps it with an order among its own values but no disjointness from any
   other datatype, so `DataPropertyRange(p xsd:date)` + `DataPropertyRange(p xsd:integer)` +

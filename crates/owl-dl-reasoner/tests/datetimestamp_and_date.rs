@@ -17,8 +17,10 @@ use std::time::Duration;
 
 const NS: &str = "http://example.org/t#";
 
-const DATE_LABEL: &str =
-    "approximated (xsd:date: outside the OWL 2 datatype map, no cross-datatype disjointness)";
+const DATE_LABEL: &str = "approximated (xsd:date: outside the OWL 2 datatype map, \
+                          cross-datatype disjointness only within a single data range)";
+const LANG_LABEL: &str = "approximated (rdf:langString: outside the OWL 2 datatype map; \
+                          RDF 1.1 value space assumed)";
 const DTS_COMBINATION: &str =
     "xsd:dateTimeStamp: approximated (combinations of bounded dateTime ranges)";
 
@@ -344,9 +346,10 @@ fn d3_date_literals_are_reported_and_other_axioms_are_not() {
 
 // ── Found by the #759 survey: a bare `rdf:langString` range ─────────────────────
 
-/// Pins today's behaviour, not a verdict: a bare `rdf:langString` range is not claimed
-/// disjoint from `xsd:string` in the `TBox` (RDF 1.1 says it is; `HermiT` and Konclude read
-/// it as holding plain strings, oracle-defects H7), and it holds language-tagged values.
+/// Pins today's behaviour, not a verdict: `rdf:langString` is outside the OWL 2 datatype
+/// map, so no OWL 2 answer exists. A bare range is not claimed disjoint from `xsd:string`
+/// in the `TBox` (RDF 1.1 says it is; `HermiT` reads it as holding plain strings), and it
+/// holds language-tagged values.
 #[test]
 fn l1_bare_langstring_still_meets_strings() {
     let c = classify(&format!(
@@ -405,13 +408,29 @@ fn d4_a_date_alias_is_reported() {
              DataPropertyRange(:p :b) DataPropertyRange(:p xsd:integer) \
              SubClassOf(:C DataSomeValuesFrom(:p rdfs:Literal))",
         ),
+        (
+            "c6 complement",
+            "Declaration(Datatype(:a)) DatatypeDefinition(:a DataComplementOf(xsd:date)) \
+             DataPropertyRange(:p :a) DataPropertyRange(:p xsd:integer) \
+             SubClassOf(:C DataSomeValuesFrom(:p rdfs:Literal))",
+        ),
+        (
+            "c7 literal only",
+            r#"Declaration(Datatype(:a)) DatatypeDefinition(:a DataOneOf("2020-01-01"^^xsd:date))
+            DataPropertyRange(:p :a) DataPropertyRange(:p xsd:integer)
+            SubClassOf(:C DataSomeValuesFrom(:p rdfs:Literal))"#,
+        ),
+        (
+            "c8 use before definition",
+            "DataPropertyRange(:p :a) DataPropertyRange(:p xsd:integer) \
+             SubClassOf(:C DataSomeValuesFrom(:p rdfs:Literal)) \
+             DatatypeDefinition(:a xsd:date) Declaration(Datatype(:a))",
+        ),
     ] {
         let c = classify(body);
         assert!(!c.completeness_guaranteed(), "{what}: certified");
         assert!(
-            dropped_keys(&c)
-                .iter()
-                .any(|k| k.contains(DATE_LABEL) || k.contains("unsupported")),
+            dropped_keys(&c).iter().any(|k| k.contains(DATE_LABEL)),
             "{what}: {:?}",
             c.stats().dropped
         );
@@ -435,4 +454,43 @@ fn p10_the_28h_rule_at_boundaries() {
         let want: &[&str] = if empty { &["C"] } else { &[] };
         assert_eq!(unsat(&c), want, "{what}");
     }
+}
+
+// ── Delta review of #761: `rdf:langString` is outside the map too ───────────────
+
+/// Every axiom using `rdf:langString`, directly or through an alias, is counted as
+/// approximated, so its answers are never certified. The answers themselves are
+/// unchanged: `C` stays unsat against `xsd:integer` (as `HermiT` says) and the `ABox`
+/// `"abc"` stays inconsistent (RDF 1.1; `HermiT` says consistent).
+#[test]
+fn l3_langstring_is_reported_as_approximated() {
+    let direct = format!(
+        "DataPropertyRange(:p rdf:langString) DataPropertyRange(:p xsd:integer) {SOME_LIT}"
+    );
+    let alias = format!(
+        "Declaration(Datatype(:a)) DatatypeDefinition(:a rdf:langString) \
+         DataPropertyRange(:p :a) DataPropertyRange(:p xsd:integer) {SOME_LIT}"
+    );
+    for (what, body) in [("direct", direct), ("alias", alias)] {
+        let c = classify(&body);
+        assert_eq!(unsat(&c), ["C"], "{what}");
+        assert!(!c.completeness_guaranteed(), "{what}: certified");
+        assert!(
+            dropped_keys(&c).contains(&format!("DataPropertyRange: {LANG_LABEL}")),
+            "{what}: {:?}",
+            c.stats().dropped
+        );
+    }
+    let (ok, stats) = owl_dl_reasoner::is_consistent_with_stats(&onto(
+        r#"DataPropertyRange(:p rdf:langString) DataPropertyAssertion(:p :i "abc")"#,
+    ))
+    .expect("consistency");
+    assert!(!ok, "RDF 1.1 answer changed");
+    assert!(
+        stats.dropped_axioms > 0,
+        "inconsistent with nothing reported"
+    );
+    // A language-tagged literal is an `rdf:PlainLiteral` value, in the map: not counted.
+    let c = classify(r#"SubClassOf(:C DataHasValue(:p "a"@en))"#);
+    assert!(c.stats().dropped.is_empty(), "{:?}", c.stats().dropped);
 }

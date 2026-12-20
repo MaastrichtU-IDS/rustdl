@@ -3345,8 +3345,8 @@ thread_local! {
     /// [`PARTIAL_NON_MAP_DATATYPES`] member (see [`record_partial_datatype_use`]).
     static PARTIAL_DATATYPE_SEEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Review F1: datatypes defined through a [`PARTIAL_NON_MAP_DATATYPES`] member.
-    static PARTIAL_ALIASES: std::cell::RefCell<std::collections::HashSet<String>> =
-        std::cell::RefCell::new(std::collections::HashSet::new());
+    static PARTIAL_ALIASES: std::cell::RefCell<PartialAliases> =
+        std::cell::RefCell::new(PartialAliases::new());
     /// The deadline [`convert_ontology_with_deadline`] polls, and whether it fired.
     /// Thread-local so the heavy passes keep their signatures; conversion runs on
     /// one thread.
@@ -3502,7 +3502,7 @@ fn convert_ontology_inner<A: ForIRI>(
     let body = convert_ontology_body(src);
     DTS_SHADOW.set(false);
     PARTIAL_DATATYPE_SEEN.set(false);
-    PARTIAL_ALIASES.set(std::collections::HashSet::new());
+    PARTIAL_ALIASES.set(PartialAliases::new());
     let mut out = body?;
     if crate::string_lang::conversion_was_cut() {
         out.dropped
@@ -3872,61 +3872,95 @@ fn convert_ontology_body<A: ForIRI>(
 }
 
 /// #759: datatypes outside the OWL 2 datatype map (Structural Specification §4) that
-/// conversion still keeps and reasons with, but only in part. Today that is `xsd:date`
-/// alone: its ranges, facets, enumerations and literals get `DKey`s ordered among
-/// themselves, but it is in no datatype family, so it is never disjoint from
-/// `xsd:integer`, `xsd:string`, `xsd:dateTime` or any other datatype (`HermiT` rejects
-/// `xsd:date`, so no oracle can adjudicate such a clash; see `seed_cross_bucket_disjoint`).
-/// Every other non-map datatype (`xsd:time`, the `g*` types, `xsd:duration`,
-/// `rdf:XMLLiteral`, `xsd:anySimpleType`, …) fails conversion and is dropped.
-const PARTIAL_NON_MAP_DATATYPES: &[&str] = &["http://www.w3.org/2001/XMLSchema#date"];
+/// conversion still keeps and reasons with, each with the `dropped` label every axiom
+/// using it gets, so an answer that rests on one is never certified (D10). Every other
+/// non-map datatype (`xsd:time`, the `g*` types, `xsd:duration`, `rdf:XMLLiteral`,
+/// `xsd:anySimpleType`, …) fails conversion and is dropped.
+///
+/// * `xsd:date`: ranges, facets, enumerations and literals get `DKey`s ordered among
+///   themselves, but it is in no datatype family, so it is disjoint from another
+///   datatype only where one data range combines them (`DataIntersectionOf(xsd:date
+///   xsd:integer)` is empty), never across ranges (`HermiT` rejects `xsd:date`, so no
+///   oracle adjudicates such a clash; see `seed_cross_bucket_disjoint`).
+/// * `rdf:langString` (review of #761): reserved vocabulary, not in the map, so an input
+///   using it is not OWL 2 DL and the Direct Semantics gives no answer. rustdl reasons with
+///   the RDF 1.1 value space (pairs of a string and a non-empty language tag; RDF 1.1
+///   Concepts §3.3, RDF 1.1 Semantics §7), which `HermiT` does not.
+///   Language-tagged literals themselves are `rdf:PlainLiteral` values, in the map, and
+///   are not counted.
+const PARTIAL_NON_MAP_DATATYPES: &[(&str, &str)] = &[
+    (
+        "http://www.w3.org/2001/XMLSchema#date",
+        "approximated (xsd:date: outside the OWL 2 datatype map, cross-datatype disjointness \
+         only within a single data range)",
+    ),
+    (
+        "http://www.w3.org/1999/02/22-rdf-syntax-ns#langString",
+        "approximated (rdf:langString: outside the OWL 2 datatype map; RDF 1.1 value space \
+         assumed)",
+    ),
+];
 
-/// The `dropped` label of a kept axiom that uses a [`PARTIAL_NON_MAP_DATATYPES`] member.
-pub const PARTIAL_DATATYPE_LABEL: &str =
-    "approximated (xsd:date: outside the OWL 2 datatype map, no cross-datatype disjointness)";
+/// The index in [`PARTIAL_NON_MAP_DATATYPES`] of `iri`, if it is a member.
+fn partial_member(iri: &str) -> Option<usize> {
+    PARTIAL_NON_MAP_DATATYPES
+        .iter()
+        .position(|(m, _)| *m == iri)
+}
 
-/// #759: whether a component mentions a [`PARTIAL_NON_MAP_DATATYPES`] member, as a data
-/// range or as a literal's datatype, in any position.
-fn partial_non_map_datatype<A: ForIRI>(c: &Component<A>) -> bool {
+/// The [`PARTIAL_NON_MAP_DATATYPES`] members `iri` stands for: itself if a member, and
+/// (review F1) every member its `DatatypeDefinition` mentions, directly or through
+/// another definition: `DatatypeDefinition(:myDate xsd:date)` makes every use of
+/// `:myDate` a use of `xsd:date`.
+fn partial_members_of(iri: &str, out: &mut std::collections::BTreeSet<usize>) {
+    out.extend(partial_member(iri));
+    PARTIAL_ALIASES.with_borrow(|a| {
+        if let Some(ms) = a.get(iri) {
+            out.extend(ms.iter().copied());
+        }
+    });
+}
+
+/// #759: the [`PARTIAL_NON_MAP_DATATYPES`] members a component uses, as a data range or
+/// as a literal's datatype, in any position.
+fn partial_non_map_datatypes<A: ForIRI>(c: &Component<A>) -> std::collections::BTreeSet<usize> {
     use horned_owl::model::Datatype;
     use horned_owl::visitor::immutable::{Visit, Walk};
-    struct Find(bool);
+    struct Find(std::collections::BTreeSet<usize>);
     impl<A: ForIRI> Visit<A> for Find {
         fn visit_datatype(&mut self, dt: &Datatype<A>) {
-            self.0 |= is_partial_datatype(dt.0.as_ref());
+            partial_members_of(dt.0.as_ref(), &mut self.0);
         }
         fn visit_literal(&mut self, l: &Literal<A>) {
             if let Literal::Datatype { datatype_iri, .. } = l {
-                self.0 |= is_partial_datatype(datatype_iri.as_ref());
+                partial_members_of(datatype_iri.as_ref(), &mut self.0);
             }
         }
     }
-    let mut walk = Walk::new(Find(false));
+    let mut walk = Walk::new(Find(std::collections::BTreeSet::new()));
     walk.component(c);
     walk.into_visit().0
 }
 
-/// A [`PARTIAL_NON_MAP_DATATYPES`] member, or (review F1) a datatype whose
-/// `DatatypeDefinition` mentions one, directly or through another definition:
-/// `DatatypeDefinition(:myDate xsd:date)` makes every use of `:myDate` a use of `xsd:date`.
-fn is_partial_datatype(iri: &str) -> bool {
-    PARTIAL_NON_MAP_DATATYPES.contains(&iri) || PARTIAL_ALIASES.with_borrow(|a| a.contains(iri))
-}
-
 /// #759 (D10): a kept axiom over a partially supported non-map datatype is reasoned
-/// with a weaker semantics than the input's, so it is counted in `dropped` as
-/// approximated. Before this, `xsd:date` with `xsd:integer` on one property left a class
-/// satisfiable with `dropped` empty and `completeness_guaranteed` true.
+/// with a weaker or assumed semantics, so it is counted in `dropped` as approximated,
+/// once per such datatype it uses. Before this, `xsd:date` with `xsd:integer` on one
+/// property left a class satisfiable with `dropped` empty and `completeness_guaranteed`
+/// true.
 fn record_partial_datatype_use<A: ForIRI>(c: &Component<A>, dropped: &mut crate::DroppedAxioms) {
     // The per-component walk runs only when the pre-scan found a mention at all.
-    if PARTIAL_DATATYPE_SEEN.get() && partial_non_map_datatype(c) {
-        dropped.record(format!("{}: {PARTIAL_DATATYPE_LABEL}", component_kind(c)));
+    if !PARTIAL_DATATYPE_SEEN.get() {
+        return;
+    }
+    for i in partial_non_map_datatypes(c) {
+        let label = PARTIAL_NON_MAP_DATATYPES[i].1;
+        dropped.record(format!("{}: {label}", component_kind(c)));
     }
 }
 
 /// One walk over the source for #759/#760. Returns whether it has a qualified data
-/// cardinality, and whether it mentions a [`PARTIAL_NON_MAP_DATATYPES`] member. A qualified data cardinality is a
-/// `DataMinCardinality`, `DataMaxCardinality` or `DataExactCardinality` in any position.
+/// cardinality (a `DataMinCardinality`, `DataMaxCardinality` or `DataExactCardinality` in
+/// any position), and whether it mentions a [`PARTIAL_NON_MAP_DATATYPES`] member.
 fn datatype_prescan<A: ForIRI>(src: &SetOntology<A>) -> (bool, bool) {
     use horned_owl::model::Datatype;
     use horned_owl::visitor::immutable::{Visit, Walk};
@@ -3941,11 +3975,11 @@ fn datatype_prescan<A: ForIRI>(src: &SetOntology<A>) -> (bool, bool) {
             );
         }
         fn visit_datatype(&mut self, dt: &Datatype<A>) {
-            self.1 |= PARTIAL_NON_MAP_DATATYPES.contains(&dt.0.as_ref());
+            self.1 |= partial_member(dt.0.as_ref()).is_some();
         }
         fn visit_literal(&mut self, l: &Literal<A>) {
             if let Literal::Datatype { datatype_iri, .. } = l {
-                self.1 |= PARTIAL_NON_MAP_DATATYPES.contains(&datatype_iri.as_ref());
+                self.1 |= partial_member(datatype_iri.as_ref()).is_some();
             }
         }
     }
@@ -3960,9 +3994,10 @@ fn datatype_prescan<A: ForIRI>(src: &SetOntology<A>) -> (bool, bool) {
     (f.0, f.1)
 }
 
-/// Review F1: the datatypes whose `DatatypeDefinition` mentions a
-/// [`PARTIAL_NON_MAP_DATATYPES`] member, transitively (a fixpoint over the definitions).
-fn partial_aliases<A: ForIRI>(src: &SetOntology<A>) -> std::collections::HashSet<String> {
+/// Review F1: for each datatype whose `DatatypeDefinition` mentions a
+/// [`PARTIAL_NON_MAP_DATATYPES`] member, transitively, the members it stands for (a
+/// fixpoint over the definitions; cycles terminate because the sets only grow).
+fn partial_aliases<A: ForIRI>(src: &SetOntology<A>) -> PartialAliases {
     use horned_owl::model::Datatype;
     use horned_owl::visitor::immutable::{Visit, Walk};
     struct Mentions(std::collections::HashSet<String>);
@@ -3987,23 +4022,33 @@ fn partial_aliases<A: ForIRI>(src: &SetOntology<A>) -> std::collections::HashSet
             _ => None,
         })
         .collect();
-    let mut aliases = std::collections::HashSet::new();
+    let mut aliases = PartialAliases::new();
     loop {
-        let before = aliases.len();
+        let mut changed = false;
         for (kind, mentions) in &defs {
-            if !aliases.contains(kind)
-                && mentions
-                    .iter()
-                    .any(|m| PARTIAL_NON_MAP_DATATYPES.contains(&m.as_str()) || aliases.contains(m))
-            {
-                aliases.insert(kind.clone());
+            let mut found: std::collections::BTreeSet<usize> = std::collections::BTreeSet::new();
+            for m in mentions {
+                found.extend(partial_member(m));
+                if let Some(ms) = aliases.get(m) {
+                    found.extend(ms.iter().copied());
+                }
             }
+            if found.is_empty() {
+                continue;
+            }
+            let entry = aliases.entry(kind.clone()).or_default();
+            let before = entry.len();
+            entry.extend(found);
+            changed |= entry.len() != before;
         }
-        if aliases.len() == before {
+        if !changed {
             return aliases;
         }
     }
 }
+
+/// Defined datatype IRI → the [`PARTIAL_NON_MAP_DATATYPES`] indices it stands for.
+type PartialAliases = std::collections::HashMap<String, std::collections::BTreeSet<usize>>;
 
 /// The IRIs the source uses as data properties, in ANY position: declarations, data
 /// axioms, and data restrictions inside class expressions (`DataSomeValuesFrom`,
@@ -5067,13 +5112,16 @@ fn seed_dkey_subsumptions(out: &mut InternalOntology) {
         numeric.extend(&dec_o);
         let string: Vec<ClassId> = str_dkeys.iter().map(|(c, _)| *c).collect();
         // Language-tagged VALUES only. A bare `rdf:langString` range (the `Top` key) is
-        // left out. By RDF 1.1 its values all carry a non-empty language tag, so it is
-        // disjoint from `xsd:string`; `HermiT` and Konclude instead read it as holding
-        // plain strings (`docs/assurance/oracle-defects.md`, H7). With no oracle for the
-        // TBox clash, rustdl does not claim it here (a miss, never certified). The ABox
-        // literal pre-check does decide `Range(p, rdf:langString)` against `"abc"`
-        // inconsistent, which is right by RDF 1.1. A string range against a
-        // language-tagged value still clashes.
+        // left out. `rdf:langString` is not in the OWL 2 datatype map, so an input using it
+        // is not OWL 2 DL and the Direct Semantics gives no answer. By RDF 1.1 (Concepts
+        // §3.3, Semantics §7) its values all carry a non-empty language tag, so it is
+        // disjoint from `xsd:string`; `HermiT` reads it as holding plain strings
+        // (`docs/assurance/oracle-defects.md`, *Limits that are not defects*). The `TBox`
+        // clash is not claimed here. The literal pre-check does find `Range(p,
+        // rdf:langString)` against `"abc"` inconsistent, the RDF 1.1 answer. Every axiom
+        // using `rdf:langString` is counted in `dropped` as approximated (#759 pattern), so
+        // neither answer is certified. A string range against a language-tagged value
+        // still clashes.
         let lang: Vec<ClassId> = lang_dkeys
             .iter()
             .filter(|(_, r)| !matches!(r, crate::data_axioms::LangSet::Top))
@@ -5105,8 +5153,8 @@ fn seed_dkey_subsumptions(out: &mut InternalOntology) {
         // #759 survey: a bare `rdf:langString` range is left out of the `langstring`
         // family (see above), which also left it overlapping `xsd:integer`, so
         // `Range(p, rdf:langString)`, `Range(p, xsd:integer)`, `C ⊑ ∃p.rdfs:Literal` kept
-        // `C` satisfiable and certified (`HermiT`: unsat). On RDF 1.1's reading and on the
-        // oracles' alike it holds only strings, so like `P` it is disjoint from the
+        // `C` satisfiable and certified (`HermiT`: unsat). On RDF 1.1's reading and on
+        // `HermiT`'s alike it holds only strings, so like `P` it is disjoint from the
         // non-text families.
         for (t, _) in lang_dkeys
             .iter()
@@ -6455,9 +6503,9 @@ fn count_dkey_split_risks(
     dt.extend(b.dt_oneof.iter().map(|(c, s)| (*c, K::DtPts(s))));
     scan_ordered(&dt, datetime_hull, &told, &mut flagged);
     // Strings and language-tagged strings, with `rdf:PlainLiteral` over both. A bare
-    // `rdf:langString` (`LangSet::Top`) joins the string space too: `HermiT` and Konclude
-    // read it as holding plain strings (wrongly by RDF 1.1, see the family-disjointness
-    // note above and oracle-defects H7), and
+    // `rdf:langString` (`LangSet::Top`) joins the string space too: `HermiT` reads it as
+    // holding plain strings (RDF 1.1 does not; the type is outside the OWL 2 map, see the
+    // family-disjointness note above), and
     // no `str ⊑ lang` edge is seeded, so `hasValue(d,"a")` against `∃d.rdf:langString`
     // is a miss relative to them. Undecided `Str`/`Lang` pairs count as meeting.
     let mut text: Vec<(ClassId, K<'_>)> = b.str.iter().map(|(c, s)| (*c, K::Str(s))).collect();

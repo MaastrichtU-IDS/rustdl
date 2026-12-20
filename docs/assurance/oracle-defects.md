@@ -53,7 +53,6 @@ A claim marked *unverified* has no record behind it.
 | H4 | HermiT | the derived string types | incomplete (*unverified detail*) | reported upstream (km) |
 | H5 | HermiT CLI | parse failures and exceptions exit 0 | empty or missing taxonomy | reported upstream (km) |
 | H6 | HermiT | `≥2` over a timezone-less one-instant `dateTime` range | satisfiable (**candidate**) | candidate; not confirmed |
-| H7 | HermiT (and Konclude) | a bare `rdf:langString` range read as holding plain strings | wrong `consistent` / missed disjointness | noted; upstream status not recorded |
 
 Not defects, but often mistaken for one: see *Limits that are not defects* at the end.
 
@@ -495,37 +494,28 @@ A defect **candidate**, not confirmed: the argument below rests on one inference
 - **Found.** #741, 2026-12-16 (`i742/hermit-ctl2.out`); the §4.7 reading is the manager's.
   Status: candidate. Whether km's upstream report covers it is not recorded.
 
-### H7. A bare `rdf:langString` range holds plain strings: HermiT says consistent
-
-- **Example** (`rv761/L3_lang_abox_plain.ofn` from the #761 review; `b2/B15` is the same shape
-  with `"abc"^^xsd:string`):
-  ```
-  DataPropertyRange(:p rdf:langString)
-  DataPropertyAssertion(:p :i "abc")
-  ```
-- **Wrong vs right.** HermiT: consistent. Right: inconsistent.
-  - In RDF 1.1 (Concepts §3.3, §5.1) a plain literal `"abc"` *is* `"abc"^^xsd:string`.
-  - The value space of `rdf:langString` is pairs of a string and a **non-empty** language tag.
-  - No string is such a pair, so the two value spaces are disjoint, and `"abc"` cannot be a
-    `p`-value. `rdf:langString` is not in the OWL 2 datatype map (OWL 2 has `rdf:PlainLiteral`,
-    whose value space does hold plain strings), so the RDF 1.1 definition is the only one that
-    applies.
-  - HermiT, and Konclude by the earlier family notes, read `rdf:langString` like
-    `rdf:PlainLiteral`. That gives a wrong `consistent` here, and it misses
-    `Range(p, rdf:langString) ⊓ Range(p, xsd:string)` making `∃p` unsatisfiable.
-- **rustdl.** It answers inconsistent on main and on #761, through the literal pre-check
-  (`dt_family`, `data_axioms.rs`), which is right. In the TBox, conversion keeps the bare
-  `rdf:langString` key out of the `langstring` family, so it does not claim
-  `langString ⊓ xsd:string = ∅`. That is a miss on this reading, and it is not certified.
-  Comments at the family seeding in `convert.rs` say so.
-- **Guard.** `datetimestamp_and_date.rs::l1_bare_langstring_still_meets_strings` pins the TBox
-  behaviour (not a verdict).
-- **Found.** The #761 review (Fable), 2026-12-20. The semantic argument is the manager's.
-  Whether km's upstream report covers it is not recorded.
-
 ---
 
 ## Limits that are not defects
+
+- **A bare `rdf:langString` range: HermiT and rustdl diverge on an input that is not OWL 2
+  DL.**
+  - Example: `rv761/L3_lang_abox_plain.ofn` from the #761 review, `DataPropertyRange(:p
+    rdf:langString)` plus `DataPropertyAssertion(:p :i "abc")`. HermiT says consistent and
+    rustdl says inconsistent.
+  - `rdf:langString` is reserved vocabulary and not in the OWL 2 datatype map (the map has
+    `rdf:PlainLiteral`). So the input is not OWL 2 DL, and the Direct Semantics gives no
+    answer. Neither verdict is a defect.
+  - rustdl assumes the RDF 1.1 value space. That space is pairs of a string and a non-empty
+    language tag (RDF 1.1 Concepts §3.3, RDF 1.1 Semantics §7), and it is disjoint from
+    `xsd:string`, which `"abc"` belongs to. HermiT reads the type like `rdf:PlainLiteral`, which
+    holds plain strings.
+  - Konclude is not cited: it has no working control here. It says consistent even with an
+    integer value (`rv761d` L3c).
+  - rustdl counts every axiom using `rdf:langString` in `dropped` as `approximated
+    (rdf:langString: …; RDF 1.1 value space assumed)`, so neither answer is certified. Whether
+    to keep the RDF 1.1 answer is Michel's call.
+  - Source: the #761 review (Fable) and its delta check, 2026-12-20.
 
 - **One instant written with two timezone offsets is two values, and HermiT counts it right.**
   - Per OWL 2 §4.7, `"2020-01-01T00:00:00Z"` and `"2020-01-01T01:00:00+01:00"` are "equal, but not

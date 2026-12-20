@@ -99,8 +99,8 @@ All notable changes to rustdl are documented here. Format is based on
   other datatype, so `DataPropertyRange(p xsd:date)` + `DataPropertyRange(p xsd:integer)` +
   `C ⊑ ∃p.rdfs:Literal` left `C` satisfiable with `dropped` empty and `completeness_guaranteed`
   true. Every kept axiom that uses `xsd:date` (as a data range or a literal's datatype) is now
-  counted as `<kind>: approximated (xsd:date: outside the OWL 2 datatype map, no cross-datatype
-  disjointness)`, so `dropped_axioms` / `DroppedAxiomsWarning` report it and the answer is no
+  counted as `<kind>: approximated (xsd:date: outside the OWL 2 datatype map, cross-datatype
+  disjointness only within a single data range)`, so `dropped_axioms` / `DroppedAxiomsWarning` report it and the answer is no
   longer certified. Answers do not change. Every other datatype outside the map (`xsd:time`,
   the `g*` types, the durations, `xsd:anySimpleType`, `xsd:QName`, …) was already dropped and
   reported; the survey is in `docs/datatype-coverage.md`. A datatype defined through
@@ -109,8 +109,11 @@ All notable changes to rustdl are documented here. Format is based on
   `DataPropertyRange(p rdf:langString)` + `DataPropertyRange(p xsd:integer)` + `C ⊑ ∃p.rdfs:Literal`
   left `C` satisfiable with `completeness_guaranteed` true (`HermiT`: unsat). The bare range is
   now disjoint, like `rdf:PlainLiteral`, from the numeric, temporal, boolean and `anyURI` keys.
-  It is still not claimed disjoint from `xsd:string`: RDF 1.1 says it is, but `HermiT` and
-  Konclude read it as holding plain strings (`docs/assurance/oracle-defects.md` H7).
+  `rdf:langString` is reserved vocabulary outside the OWL 2 datatype map, so such an input is
+  not OWL 2 DL. rustdl assumes the RDF 1.1 value space (Concepts §3.3, Semantics §7), on which
+  `HermiT` diverges (it reads plain strings in), and every axiom using `rdf:langString` is now
+  counted in `dropped` as `approximated (rdf:langString: …; RDF 1.1 value space assumed)`, so
+  no answer resting on it is certified. Answers are unchanged.
 - **`diagnose` and `report` say when their list of unsatisfiable classes is not guaranteed
   complete (#752).** They took `classify`'s unsatisfiable set, where the wedge's trusted `Sat`
   answers first (#661, #674), and dropped its completeness signals: on `par1t` (`HermiT`: `Q`

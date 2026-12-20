@@ -26,6 +26,21 @@ All notable changes to rustdl are documented here. Format is based on
   `# coherent: no unsatisfiable classes`. A script that parses either line needs updating.
 
 ### Added
+- **A per-query answer that rested on an unencoded-chain block is now flagged per call (#674).**
+  #712 counted, process-wide, the main-tableau `Sat`s that rested on a pair block where the
+  #671 encoding of role chains fell back; only the CLI's stderr note and `sat-expr` /
+  `subclass-expr --json` showed it per query. Now:
+  - library: `QueryStats::unencoded_chain_block_sats` (the `_with_stats` functions),
+    `InstanceFlags::unencoded_chain_block_sats` (`is_instance_of_reporting`,
+    `instances_of_reporting`), and `CeVerdict::unencoded_chain_block_sats()` /
+    `CeInstances::unencoded_chain_block_sats()`, each a delta of the global counter around the
+    call (a concurrent query on another thread can add to it). A non-zero count voids
+    `completeness_guaranteed`;
+  - Python: every per-query function emits `IncompleteQueryWarning` (naming #712) when the call
+    added to `rustdl.unencoded_chain_block_sats()`;
+  - `prove --json`: a new `unencoded_chain_block_sats` field.
+  On `sc_lp3` (a state-cap fallback the retry does not rescue) `is_class_satisfiable(P)` reads
+  satisfiable (`HermiT`: unsat); it used to reach a library or Python caller with every flag clean.
 - **`xsd:dateTimeStamp` is reasoned with (#760).** It is in the OWL 2 datatype map (§4.7) and
   was dropped as `unsupported data range`. Now the bare type is one key `S`, a facet restriction
   is `S ⊓ dateTime[facets]`, and `S ⊑ xsd:dateTime`. `S` is disjoint from the other datatype

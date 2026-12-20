@@ -74,6 +74,35 @@ from ._results import (
 from . import examples as examples
 
 
+def _watch_chain_blocks(native, name):
+    """#674: wrap a native query so that, when the call added to the process-global
+    `unencoded_chain_block_sats` (#712), it emits `IncompleteQueryWarning`. Such a
+    main-tableau model rested on a pair block in a context whose role chains the #671
+    encoding did not cover, so it is not proven: a "satisfiable", a "not entailed", a
+    missing instance or a "consistent" may be a miss. The count is a delta around the
+    call; a query running concurrently on another thread can add to it (an
+    over-report, never an under-report)."""
+
+    @_functools.wraps(native)
+    def watched(*args, **kwargs):
+        before = unencoded_chain_block_sats()
+        result = native(*args, **kwargs)
+        n = unencoded_chain_block_sats() - before
+        if n > 0:
+            _warnings.warn(
+                f"{name}: {n} main-tableau model(s) rested on a pair block in a "
+                "context whose role chains the #671 encoding did not cover (#712); "
+                "such a model is not proven, so a negative answer (satisfiable, not "
+                "entailed, not an instance) or a \"consistent\" may be a miss. See "
+                "docs/known-limitations/tableau-blocking-outside-regime.md.",
+                IncompleteQueryWarning,
+                stacklevel=3,
+            )
+        return result
+
+    return watched
+
+
 def _subclasses_of(self: "Classification", cls: str) -> list[str]:
     """All classes D in the ontology with D ⊑ cls (reflexive + proper).
 
@@ -325,6 +354,14 @@ class IncompleteQueryWarning(UserWarning):
     deadline-free probe, with no time limit) may. When a deadline or the node cap cut
     an `is_instance_of` probe after it had hit that limit (#510 C: early abandon off,
     or a loaded host), the message says both remedies may help.
+
+    #674: also raised by every per-query function (`is_consistent`,
+    `is_class_satisfiable`, `is_subclass_of`, `is_instance_of`, `instances_of`,
+    `class_expression_*`, `realize`, the hierarchy, disjointness, property-value and
+    `materialize_*` calls) when the call added to `unencoded_chain_block_sats()` (#712):
+    a main-tableau model rested on a pair block in a context whose role chains the
+    #671 encoding did not cover. The model is not proven, so a "satisfiable", a "not
+    entailed", a missing instance or a "consistent" may be a miss.
 
     Silence with the standard `warnings` module."""
 
@@ -962,6 +999,31 @@ def _warn_if_consistency_undetermined(name: str, undetermined: bool) -> None:
             ConsistencyUndeterminedWarning,
             stacklevel=3,
         )
+
+
+# #674: every native query below reports a #712 count through IncompleteQueryWarning.
+_is_consistent_native = _watch_chain_blocks(_is_consistent_native, "is_consistent")
+_is_class_satisfiable_native = _watch_chain_blocks(_is_class_satisfiable_native, "is_class_satisfiable")
+_is_subclass_of_native = _watch_chain_blocks(_is_subclass_of_native, "is_subclass_of")
+_is_instance_of_native = _watch_chain_blocks(_is_instance_of_native, "is_instance_of")
+_instances_of_native = _watch_chain_blocks(_instances_of_native, "instances_of")
+_realize_native = _watch_chain_blocks(_realize_native, "realize")
+_disjoint_classes_native = _watch_chain_blocks(_disjoint_classes_native, "disjoint_classes")
+_disjoint_object_properties_native = _watch_chain_blocks(_disjoint_object_properties_native, "disjoint_object_properties")
+_disjoint_data_properties_native = _watch_chain_blocks(_disjoint_data_properties_native, "disjoint_data_properties")
+_object_property_hierarchy_native = _watch_chain_blocks(_object_property_hierarchy_native, "object_property_hierarchy")
+_data_property_hierarchy_native = _watch_chain_blocks(_data_property_hierarchy_native, "data_property_hierarchy")
+_same_individuals_native = _watch_chain_blocks(_same_individuals_native, "same_individuals")
+_different_individuals_native = _watch_chain_blocks(_different_individuals_native, "different_individuals")
+_object_property_values_native = _watch_chain_blocks(_object_property_values_native, "object_property_values")
+_data_property_values_native = _watch_chain_blocks(_data_property_values_native, "data_property_values")
+_class_expression_satisfiable_native = _watch_chain_blocks(_class_expression_satisfiable_native, "class_expression_satisfiable")
+_class_expression_entailed_subclass_native = _watch_chain_blocks(_class_expression_entailed_subclass_native, "class_expression_entailed_subclass")
+_class_expression_instances_native = _watch_chain_blocks(_class_expression_instances_native, "class_expression_instances")
+_materialize_inferred_class_assertions_native = _watch_chain_blocks(_materialize_inferred_class_assertions_native, "materialize_inferred_class_assertions")
+_materialize_inferred_property_assertions_native = _watch_chain_blocks(_materialize_inferred_property_assertions_native, "materialize_inferred_property_assertions")
+_materialize_inferred_data_property_assertions_native = _watch_chain_blocks(_materialize_inferred_data_property_assertions_native, "materialize_inferred_data_property_assertions")
+_materialize_existential_successors_native = _watch_chain_blocks(_materialize_existential_successors_native, "materialize_existential_successors")
 
 
 def is_class_satisfiable(path, class_iri):

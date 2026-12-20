@@ -229,7 +229,16 @@ class IncompleteQueryWarning(UserWarning):
     larger node cap does not help there, and `RUSTDL_REALIZE_PAIR_TIMEOUT_MS=0` (the
     deadline-free probe, with no time limit) may. When a deadline or the node cap cut
     an `is_instance_of` probe after it had hit that limit (#510 C: early abandon off,
-    or a loaded host), the message says both remedies may help."""
+    or a loaded host), the message says both remedies may help.
+
+    #674: also raised by every per-query function (`is_consistent`,
+    `is_class_satisfiable`, `is_subclass_of`, `is_instance_of`, `instances_of`,
+    `class_expression_*`, `realize`, the hierarchy, disjointness, property-value and
+    `materialize_*` calls) when the call added to `unencoded_chain_block_sats()` (#712):
+    a main-tableau model rested on a pair block in a context whose role chains the
+    #671 encoding did not cover. The model is not proven, so a "satisfiable", a "not
+    entailed", a missing instance or a "consistent" may be a miss.
+    """
 
 class DirectTypesUnverifiedWarning(UserWarning):
     """Emitted by `realize` when two most-specific types of an individual could

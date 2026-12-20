@@ -10390,6 +10390,16 @@ pub struct QueryStats {
     /// (`RUSTDL_STRING_CHECK_WORK`) cut while answering, each a clash the datatype check
     /// may have missed. Voids [`Self::completeness_guaranteed`]; not `incomplete`.
     pub string_check_incomplete: u64,
+    /// #674: main-tableau `Sat`s this call added to the process-global
+    /// [`unencoded_chain_block_sats`] (#712): models that rested on a pair block in a
+    /// context whose role chains the #671 encoding did not cover. Such a model is not
+    /// proven, so a "satisfiable" / "not subsumed" / "consistent" may be a miss. Voids
+    /// [`Self::completeness_guaranteed`]; not `incomplete` (nothing was cut). Set by
+    /// [`is_class_satisfiable_with_stats`], [`is_subclass_of_with_stats`] and
+    /// [`is_consistent_with_stats`] as a delta of the global counter around the call,
+    /// so a query running concurrently on another thread can add to it (an
+    /// over-report, never an under-report).
+    pub unencoded_chain_block_sats: u64,
 }
 
 impl QueryStats {
@@ -10414,9 +10424,30 @@ impl QueryStats {
             && !self.data_case_split_risk
             && self.nonsimple_out_of_profile == 0
             && self.string_check_incomplete == 0
+            && self.unencoded_chain_block_sats == 0
             && !self.consistency_undetermined
             && !self.relies_on_trusted_consistency
     }
+}
+
+/// #674: run `f` and count the main-tableau `Sat`s it added to the process-global
+/// [`unencoded_chain_block_sats`] (#712). A query running concurrently on another thread
+/// can add to the delta: an over-report, never an under-report.
+pub(crate) fn with_chain_block_delta<T>(f: impl FnOnce() -> T) -> (T, u64) {
+    let before = unencoded_chain_block_sats();
+    let r = f();
+    (r, unencoded_chain_block_sats().saturating_sub(before))
+}
+
+/// #674: [`with_chain_block_delta`] for the `_with_stats` entry points.
+fn stats_with_chain_blocks<T>(
+    f: impl FnOnce() -> Result<(T, QueryStats), ReasonError>,
+) -> Result<(T, QueryStats), ReasonError> {
+    let (r, n) = with_chain_block_delta(f);
+    r.map(|(v, mut stats)| {
+        stats.unencoded_chain_block_sats = n;
+        (v, stats)
+    })
 }
 
 /// #699: run `f`, an entry point's body that copies, hashes or rebuilds the horned-owl input
@@ -10671,8 +10702,10 @@ pub fn is_class_satisfiable_with_stats<A: ForIRI>(
     ontology: &SetOntology<A>,
     class_iri: &str,
 ) -> Result<(bool, QueryStats), ReasonError> {
-    let internal = convert_ontology(ontology)?;
-    is_class_satisfiable_internal_full(internal, class_iri)
+    stats_with_chain_blocks(|| {
+        let internal = convert_ontology(ontology)?;
+        is_class_satisfiable_internal_full(internal, class_iri)
+    })
 }
 
 fn is_class_satisfiable_internal_full(
@@ -10926,6 +10959,7 @@ fn is_class_satisfiable_keeping_inner(
         return Ok((
             false,
             QueryStats {
+                unencoded_chain_block_sats: 0,
                 answered_by_saturation: true,
                 pure_el_mode: pure_el,
                 incomplete: false,
@@ -10948,6 +10982,7 @@ fn is_class_satisfiable_keeping_inner(
         return Ok((
             true,
             QueryStats {
+                unencoded_chain_block_sats: 0,
                 answered_by_saturation: true,
                 pure_el_mode: true,
                 incomplete: false,
@@ -10978,6 +11013,7 @@ fn is_class_satisfiable_keeping_inner(
     Ok((
         sat,
         QueryStats {
+            unencoded_chain_block_sats: 0,
             answered_by_saturation: false,
             pure_el_mode: false,
             incomplete: cut,
@@ -11043,8 +11079,10 @@ pub fn is_consistent_internal(internal: InternalOntology) -> Result<bool, Reason
 pub fn is_consistent_with_stats<A: ForIRI>(
     ontology: &SetOntology<A>,
 ) -> Result<(bool, QueryStats), ReasonError> {
-    let internal = convert_ontology(ontology)?;
-    is_consistent_internal_full(internal)
+    stats_with_chain_blocks(|| {
+        let internal = convert_ontology(ontology)?;
+        is_consistent_internal_full(internal)
+    })
 }
 
 /// Deadline-bearing [`is_consistent`] (#74). `Ok(None)` means the budget expired
@@ -11598,6 +11636,7 @@ fn is_consistent_internal_full_inner(
         return Ok((
             false,
             QueryStats {
+                unencoded_chain_block_sats: 0,
                 answered_by_saturation: true,
                 pure_el_mode: false,
                 incomplete: false,
@@ -11624,6 +11663,7 @@ fn is_consistent_internal_full_inner(
         return Ok((
             consistent,
             QueryStats {
+                unencoded_chain_block_sats: 0,
                 answered_by_saturation: true,
                 pure_el_mode: true,
                 incomplete: false,
@@ -11666,6 +11706,7 @@ fn is_consistent_internal_full_inner(
         return Ok((
             false,
             QueryStats {
+                unencoded_chain_block_sats: 0,
                 answered_by_saturation: true,
                 pure_el_mode: false,
                 incomplete: false,
@@ -11691,6 +11732,7 @@ fn is_consistent_internal_full_inner(
         return Ok((
             false,
             QueryStats {
+                unencoded_chain_block_sats: 0,
                 answered_by_saturation: false,
                 pure_el_mode: false,
                 incomplete: false,
@@ -11727,6 +11769,7 @@ fn is_consistent_internal_full_inner(
             return Ok((
                 false,
                 QueryStats {
+                    unencoded_chain_block_sats: 0,
                     answered_by_saturation: false,
                     pure_el_mode: false,
                     incomplete: false,
@@ -11758,6 +11801,7 @@ fn is_consistent_internal_full_inner(
             return Ok((
                 consistent,
                 QueryStats {
+                    unencoded_chain_block_sats: 0,
                     answered_by_saturation: false,
                     pure_el_mode: false,
                     incomplete: gave_up,
@@ -11787,6 +11831,7 @@ fn is_consistent_internal_full_inner(
             return Ok((
                 true,
                 QueryStats {
+                    unencoded_chain_block_sats: 0,
                     answered_by_saturation: false,
                     pure_el_mode: false,
                     incomplete: false,
@@ -11897,6 +11942,7 @@ fn is_consistent_internal_full_inner(
     Ok((
         consistent,
         QueryStats {
+            unencoded_chain_block_sats: 0,
             answered_by_saturation: false,
             pure_el_mode: false,
             incomplete,
@@ -12269,8 +12315,10 @@ pub fn is_subclass_of_with_stats<A: ForIRI>(
     sub_iri: &str,
     super_iri: &str,
 ) -> Result<(bool, QueryStats), ReasonError> {
-    let internal = convert_ontology(ontology)?;
-    is_subclass_of_internal_full(internal, sub_iri, super_iri)
+    stats_with_chain_blocks(|| {
+        let internal = convert_ontology(ontology)?;
+        is_subclass_of_internal_full(internal, sub_iri, super_iri)
+    })
 }
 
 /// Saturation-only counterpart of [`is_subclass_of`]. Skips the
@@ -12464,6 +12512,7 @@ fn is_subclass_of_keeping_inner(
     };
     let pure_el = classify::is_pure_el(&internal);
     let sat_stats = QueryStats {
+        unencoded_chain_block_sats: 0,
         answered_by_saturation: true,
         pure_el_mode: pure_el,
         incomplete: false,
@@ -12527,6 +12576,7 @@ fn is_subclass_of_keeping_inner(
         return Ok((
             true,
             QueryStats {
+                unencoded_chain_block_sats: 0,
                 answered_by_saturation: false,
                 pure_el_mode: false,
                 incomplete: false,
@@ -12563,6 +12613,7 @@ fn is_subclass_of_keeping_inner(
     Ok((
         !sat,
         QueryStats {
+            unencoded_chain_block_sats: 0,
             answered_by_saturation: false,
             pure_el_mode: false,
             incomplete: cut,

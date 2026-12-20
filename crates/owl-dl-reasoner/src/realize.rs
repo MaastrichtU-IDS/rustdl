@@ -301,6 +301,13 @@ pub struct InstanceFlags {
     /// (`RUSTDL_STRING_CHECK_WORK`) cut. A cut loses a clash and never invents one, so a
     /// "not an instance" may be a miss. Not `incomplete` (#574).
     pub string_check_incomplete: u64,
+    /// #674: main-tableau `Sat`s this query added to the process-global
+    /// [`crate::unencoded_chain_block_sats`] (#712): models that rested on a pair block in a
+    /// context whose role chains the #671 encoding did not cover, so a "not an instance" may
+    /// be a miss. Set by [`is_instance_of_reporting`] and [`instances_of_reporting`] as a
+    /// delta of the global counter around the call (a query running concurrently on another
+    /// thread can add to it: an over-report).
+    pub unencoded_chain_block_sats: u64,
 }
 
 /// #510: the single instance query's deep retry after a decision-depth cut
@@ -348,16 +355,27 @@ pub fn is_instance_of_reporting<A: ForIRI>(
     class_iri: &str,
     individual_iri: &str,
 ) -> Result<(bool, InstanceFlags), ReasonError> {
-    let internal = convert_ontology(ontology)?;
-    let (r, sci) = crate::with_string_check_scope(|| {
-        is_instance_of_reporting_internal(&internal, class_iri, individual_iri)
+    let (r, chain_block_sats) = crate::with_chain_block_delta(|| {
+        let internal = convert_ontology(ontology)?;
+        let (r, sci) = crate::with_string_check_scope(|| {
+            is_instance_of_reporting_internal(&internal, class_iri, individual_iri)
+        });
+        r.map(|(holds, flags)| {
+            let flags = InstanceFlags {
+                string_check_incomplete: sci,
+                ..flags
+            };
+            (holds, flags)
+        })
     });
-    r.map(|(holds, flags)| {
-        let flags = InstanceFlags {
-            string_check_incomplete: sci,
-            ..flags
-        };
-        (holds, flags)
+    r.map(|(v, flags)| {
+        (
+            v,
+            InstanceFlags {
+                unencoded_chain_block_sats: chain_block_sats,
+                ..flags
+            },
+        )
     })
 }
 
@@ -539,6 +557,7 @@ fn instance_reporting(
     Ok((
         holds,
         InstanceFlags {
+            unencoded_chain_block_sats: 0,
             incomplete: probe.cut,
             consistency_undetermined: lazy.undetermined,
             complex_disjoint_unverified: lazy.complex_disjoint_unverified,
@@ -1029,15 +1048,27 @@ pub fn instances_of_reporting<A: ForIRI>(
     ontology: &SetOntology<A>,
     class_iri: &str,
 ) -> Result<(Vec<String>, InstanceFlags), ReasonError> {
-    let internal = convert_ontology(ontology)?;
-    let (r, sci) =
-        crate::with_string_check_scope(|| instances_of_reporting_internal(&internal, class_iri));
-    r.map(|(members, flags)| {
-        let flags = InstanceFlags {
-            string_check_incomplete: sci,
-            ..flags
-        };
-        (members, flags)
+    let (r, chain_block_sats) = crate::with_chain_block_delta(|| {
+        let internal = convert_ontology(ontology)?;
+        let (r, sci) = crate::with_string_check_scope(|| {
+            instances_of_reporting_internal(&internal, class_iri)
+        });
+        r.map(|(members, flags)| {
+            let flags = InstanceFlags {
+                string_check_incomplete: sci,
+                ..flags
+            };
+            (members, flags)
+        })
+    });
+    r.map(|(v, flags)| {
+        (
+            v,
+            InstanceFlags {
+                unencoded_chain_block_sats: chain_block_sats,
+                ..flags
+            },
+        )
     })
 }
 
@@ -1156,6 +1187,7 @@ pub fn instances_of_reporting_internal(
     Ok((
         out,
         InstanceFlags {
+            unencoded_chain_block_sats: 0,
             incomplete,
             consistency_undetermined: lazy.undetermined,
             complex_disjoint_unverified: lazy.complex_disjoint_unverified,

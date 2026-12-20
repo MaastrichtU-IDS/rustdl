@@ -34,3 +34,62 @@ def test_a_consistent_on_an_unencoded_chain_block_is_flagged(tmp_path, monkeypat
         assert rustdl.is_consistent(str(p)) is True
     assert rustdl.unencoded_chain_block_sats() > before
     assert any(issubclass(w.category, rustdl.TrustedConsistencyWarning) for w in caught)
+
+
+# #674: the per-query functions warn per call. `sc_lp3` falls back even after the #719 retry
+# (its minimised automaton still exceeds the state cap), so P reads satisfiable there, a
+# known miss (HermiT: unsat) that used to reach Python with no warning. The control `lp3`
+# encodes and answers P unsat, with no warning.
+import pathlib
+
+SC_LP3 = (
+    pathlib.Path(__file__).resolve().parents[3]
+    / "owl-dl-cli" / "tests" / "fixtures" / "tableau_parent_eq" / "sc_lp3.ofn"
+)
+LP3 = """Prefix(:=<http://ex/#>)
+Ontology(<http://ex/lp3>
+SubObjectPropertyOf(ObjectPropertyChain(:a :r) :t)
+SubObjectPropertyOf(ObjectPropertyChain(:t :r) :t2)
+SubClassOf(:Q ObjectSomeValuesFrom(:b :P))
+SubClassOf(:P ObjectSomeValuesFrom(:r :X))
+SubClassOf(:X ObjectSomeValuesFrom(:r :Z))
+SubClassOf(:X ObjectSomeValuesFrom(:a :P))
+SubClassOf(:X ObjectAllValuesFrom(:t2 :D))
+DisjointClasses(:Z :D)
+Declaration(Class(:Q)) Declaration(Class(:P)) Declaration(Class(:X)) Declaration(Class(:Z))
+Declaration(Class(:D)) Declaration(ObjectProperty(:a)) Declaration(ObjectProperty(:b))
+Declaration(ObjectProperty(:r)) Declaration(ObjectProperty(:t)) Declaration(ObjectProperty(:t2))
+)
+"""
+P = "http://ex/#P"
+NOTHING = "http://www.w3.org/2002/07/owl#Nothing"
+
+
+def _chain_block_warnings(caught):
+    return [
+        w for w in caught
+        if issubclass(w.category, rustdl.IncompleteQueryWarning) and "#712" in str(w.message)
+    ]
+
+
+def test_a_per_query_sat_on_an_unencoded_chain_block_warns():
+    path = str(SC_LP3)
+    for call, expected in (
+        (lambda: rustdl.is_class_satisfiable(path, P), True),
+        (lambda: rustdl.is_subclass_of(path, P, NOTHING), False),
+        (lambda: rustdl.class_expression_satisfiable(path, f"<{P}>"), True),
+    ):
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            # The known sc_lp3 miss (HermiT: P unsat); if this flips, update #674.
+            assert call() is expected
+        assert _chain_block_warnings(caught), [str(w.message) for w in caught]
+
+
+def test_an_encoded_context_does_not_warn(tmp_path):
+    p = tmp_path / "lp3.ofn"
+    p.write_text(LP3)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        assert rustdl.is_class_satisfiable(str(p), P) is False
+    assert not _chain_block_warnings(caught), [str(w.message) for w in caught]

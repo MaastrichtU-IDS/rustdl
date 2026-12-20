@@ -156,9 +156,10 @@ impl Key {
 pub(super) fn seed(
     out: &mut InternalOntology,
     local: &[(ClassId, OrdRange<DateTimeKey>)],
+    enumerations: &super::OneofBucket<DateTimeKey>,
     stamp: Option<ClassId>,
     comp: Option<&super::DkeyComponents>,
-) -> Vec<ClassId> {
+) -> (Vec<ClassId>, Vec<ClassId>) {
     let extended: Vec<_> = out
         .vocabulary
         .classes()
@@ -168,7 +169,7 @@ pub(super) fn seed(
         })
         .collect();
     if extended.is_empty() {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     }
     let mut existing = Vec::new();
     for (id, r) in local {
@@ -220,5 +221,93 @@ pub(super) fn seed(
             }
         }
     }
-    extended.into_iter().map(|(id, _)| id).collect()
+    // dto: members are local whole seconds. A zoned point has no local
+    // projection, even when its instant matches the written wall time.
+    let contains = |key: &Key, t: &DateTimeKey| {
+        datetime_seconds(t).is_some_and(|s| key.local.contains(&(s, String::new())))
+    };
+    super::seed_range_oneof_disjoint(out, &extended, enumerations, contains, comp);
+    super::seed_range_oneof_subsumptions(out, &extended, enumerations, contains, |_, _| None);
+    let ranges = extended
+        .iter()
+        .filter_map(|(id, k)| {
+            let local_point =
+                k.utc.is_empty() && k.local.min.is_some() && k.local.min == k.local.max;
+            (k.offset.is_none() && !local_point).then_some(*id)
+        })
+        .collect();
+    (extended.into_iter().map(|(id, _)| id).collect(), ranges)
+}
+
+/// Two interval projections need not have a common witness even when every
+/// pair intersects. Include the stamp filter and old ranges in the same
+/// role component. A point pins the witness and cannot itself need a split.
+pub(super) fn flag_combinations(
+    out: &mut InternalOntology,
+    roles: &super::SplitRelevance,
+    buckets: &super::SplitBuckets<'_>,
+    extended: &[ClassId],
+    stamp: Option<ClassId>,
+    flagged: &mut std::collections::HashSet<ClassId>,
+) {
+    let mut ids = extended.to_vec();
+    ids.extend(
+        buckets
+            .dt
+            .iter()
+            .filter_map(|(id, r)| (r.min != r.max).then_some(*id)),
+    );
+    ids.extend(
+        buckets
+            .dt_oneof
+            .iter()
+            .filter_map(|(id, s)| (s.len() > 1).then_some(*id)),
+    );
+    if ids.len() < 2 {
+        return;
+    }
+    ids.extend(stamp);
+    let mut groups = std::collections::HashMap::<usize, Vec<ClassId>>::new();
+    let mut unknown = Vec::new();
+    for id in ids {
+        if let Some(cs) = roles.occurs.get(&id)
+            && !roles.unanchored.contains(&id)
+        {
+            for c in cs {
+                groups.entry(*c).or_default().push(id);
+            }
+        } else {
+            unknown.push(id);
+        }
+    }
+    let new: std::collections::HashSet<_> = extended.iter().copied().collect();
+    let mut mixed = false;
+    let mut stamped = false;
+    // Unanchored keys may meet every component, including each other.
+    for group in groups
+        .values()
+        .map(Vec::as_slice)
+        .chain(std::iter::once(&[][..]))
+    {
+        let keys = group.iter().chain(&unknown);
+        if !keys.clone().any(|id| new.contains(id)) {
+            continue;
+        }
+        let has_stamp = stamp.is_some_and(|s| keys.clone().any(|id| *id == s));
+        let ranges = group.len() + unknown.len() - usize::from(has_stamp);
+        if ranges >= 2 {
+            flagged.extend(keys.copied().filter(|id| Some(*id) != stamp));
+            stamped |= has_stamp;
+            mixed |= ranges >= 3;
+        }
+    }
+    if stamped {
+        out.dropped
+            .record(super::DTS_RANGE_COMBINATION_LABEL.to_string());
+    }
+    if mixed {
+        out.dropped.record(
+            "xsd:dateTime: approximated (combinations of fractional or zoned ranges)".to_string(),
+        );
+    }
 }

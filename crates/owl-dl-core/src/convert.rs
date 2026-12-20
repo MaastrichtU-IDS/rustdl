@@ -4997,7 +4997,8 @@ fn seed_dkey_subsumptions(out: &mut InternalOntology) {
     seed_disjoint_bucket(out, &dec_dkeys, OrdRange::disjoint, comp);
     seed_disjoint_bucket(out, &date_dkeys, OrdRange::disjoint, comp);
     seed_disjoint_bucket(out, &dt_dkeys, OrdRange::disjoint, comp);
-    let extended_dt = datetime::seed(out, &dt_dkeys, dts_key, comp);
+    let (extended_dt, extended_ranges) =
+        datetime::seed(out, &dt_dkeys, &dt_oneof_dkeys, dts_key, comp);
     seed_disjoint_bucket_coded(
         out,
         &str_dkeys,
@@ -5402,7 +5403,8 @@ fn seed_dkey_subsumptions(out: &mut InternalOntology) {
     } else {
         seeded_from
     };
-    out.dkey_split_risk_keys = count_dkey_split_risks(out, seeded_from, &buckets);
+    out.dkey_split_risk_keys =
+        count_dkey_split_risks(out, seeded_from, &buckets, &extended_ranges, dts_key);
 }
 
 /// #645: `RUSTDL_DKEY_CAPACITY_FOLD` (default **ON**, `=0` reverts): fold a data count
@@ -6448,9 +6450,11 @@ fn float_range_holds_nothing(r: FloatRange, single: bool) -> bool {
 /// cover on another property, or ranges against asserted literals, no longer count. It
 /// still over-flags, and it never changes an answer, only the certificate.
 fn count_dkey_split_risks(
-    out: &InternalOntology,
+    out: &mut InternalOntology,
     seeded_from: usize,
     b: &SplitBuckets<'_>,
+    extended: &[ClassId],
+    stamp: Option<ClassId>,
 ) -> usize {
     use SplitKey as K;
     let ids: std::collections::HashSet<ClassId> = [
@@ -6536,17 +6540,18 @@ fn count_dkey_split_risks(
         let space: Vec<(ClassId, K<'_>)> = bucket.iter().map(|(c, s)| (*c, K::Str(s))).collect();
         scan_text(&space, &told, &mut flagged);
     }
-    if flagged.is_empty() {
+    if flagged.is_empty() && extended.is_empty() {
         return 0;
     }
     // D: keep only the flagged keys a split can matter for (`SplitRelevance`). A filter
     // on the set above, so it never counts a key the scans did not.
     let keys = split_key_index(b);
     let relevance = SplitRelevance::build(out, seeded_from, &keys, &told);
-    flagged
-        .iter()
-        .filter(|k| relevance.counts(**k, &keys))
-        .count()
+    flagged.retain(|k| relevance.counts(*k, &keys));
+    if !extended.is_empty() {
+        datetime::flag_combinations(out, &relevance, b, extended, stamp, &mut flagged);
+    }
+    flagged.len()
 }
 
 /// #589 D: the value spaces a key's values may lie in, one bit each. Two keys whose sets

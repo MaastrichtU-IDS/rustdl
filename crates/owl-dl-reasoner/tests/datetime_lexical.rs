@@ -150,3 +150,88 @@ fn zoned_and_local_points_meet_datetimestamp_differently() {
         assertion(&format!("{local}Z"))
     )));
 }
+
+#[test]
+fn old_enumerations_exclude_zoned_and_fractional_points() {
+    let range = r#"DataPropertyRange(:p DataOneOf("2026-01-01T00:00:00"^^xsd:dateTime "2026-01-01T00:00:01"^^xsd:dateTime))"#;
+    for (suffix, ok) in [("", true), ("Z", false), (".5", false)] {
+        let value = format!("2026-01-01T00:00:00{suffix}");
+        assert_eq!(consistent(&format!("{range} {}", assertion(&value))), ok);
+        assert_eq!(
+            consistent(&format!(
+                r#"{range} SubClassOf(:A DataHasValue(:p "{value}"^^xsd:dateTime))"#
+            )),
+            ok
+        );
+    }
+}
+
+#[test]
+fn mixed_three_way_intersection_is_signalled() {
+    let bounds = r#"DataPropertyRange(:p DatatypeRestriction(xsd:dateTime xsd:minInclusive "2026-01-01T00:00:00.5"^^xsd:dateTime))
+ DataPropertyRange(:p DatatypeRestriction(xsd:dateTime xsd:maxInclusive "2026-01-01T20:00:00"^^xsd:dateTime))"#;
+    for filler in [
+        "xsd:dateTimeStamp",
+        r#"DatatypeRestriction(xsd:dateTime xsd:minInclusive "2026-01-01T00:00:00Z"^^xsd:dateTime xsd:maxInclusive "2026-01-01T20:00:00Z"^^xsd:dateTime)"#,
+    ] {
+        for (p, hierarchy) in [
+            (":p", ""),
+            (
+                ":q",
+                "Declaration(DataProperty(:q)) SubDataPropertyOf(:q :p)",
+            ),
+        ] {
+            let onto = ontology(&format!(
+                "{bounds} {hierarchy} SubClassOf(:A DataSomeValuesFrom({p} {filler}))"
+            ));
+            let ir = owl_dl_core::InternalOntology::try_from(&onto).expect("convert");
+            assert!(!ir.dropped.is_empty(), "{p} {filler}");
+            let result = owl_dl_reasoner::classify_top_down_with_timeout(
+                &onto,
+                std::time::Duration::from_secs(10),
+            )
+            .expect("classify");
+            assert!(!result.completeness_guaranteed());
+        }
+    }
+}
+
+#[test]
+fn fractional_cover_reports_split_risk() {
+    let interval = |lo: &str, hi: &str| {
+        format!(
+            r#"DatatypeRestriction(xsd:dateTime xsd:minInclusive "2026-01-01T00:00:0{lo}"^^xsd:dateTime xsd:maxInclusive "2026-01-01T00:00:0{hi}"^^xsd:dateTime)"#
+        )
+    };
+    let onto = ontology(&format!(
+        "SubClassOf(:A DataSomeValuesFrom(:p {})) SubClassOf(:A DataAllValuesFrom(:p DataComplementOf({}))) SubClassOf(:A DataAllValuesFrom(:p DataComplementOf({})))",
+        interval("0.5", "1.5"),
+        interval("0.5", "1.2"),
+        interval("1.1", "1.5")
+    ));
+    let ir = owl_dl_core::InternalOntology::try_from(&onto).expect("convert");
+    assert!(owl_dl_core::convert::data_case_split_risk(&ir));
+}
+
+#[test]
+fn separate_properties_do_not_trigger_combination_warning() {
+    let onto = ontology(
+        r#"Declaration(DataProperty(:q)) Declaration(DataProperty(:r))
+    DataPropertyRange(:p DatatypeRestriction(xsd:dateTime xsd:minInclusive "2026-01-01T00:00:00.5"^^xsd:dateTime))
+    DataPropertyRange(:q DatatypeRestriction(xsd:dateTime xsd:maxInclusive "2026-01-01T20:00:00"^^xsd:dateTime))
+    DataPropertyRange(:r xsd:dateTimeStamp)"#,
+    );
+    let ir = owl_dl_core::InternalOntology::try_from(&onto).expect("convert");
+    assert!(ir.dropped.is_empty());
+    assert!(!owl_dl_core::convert::data_case_split_risk(&ir));
+}
+
+#[test]
+fn enumeration_excludes_zoned_class_filler_without_an_instance() {
+    let onto = ontology(
+        r#"Declaration(Class(:C))
+ DataPropertyRange(:p DataOneOf("2026-01-01T00:00:00"^^xsd:dateTime))
+ SubClassOf(:C DataHasValue(:p "2026-01-01T00:00:00Z"^^xsd:dateTime))"#,
+    );
+    assert!(!owl_dl_reasoner::is_class_satisfiable(&onto, "http://example.org/C").expect("sat"));
+}

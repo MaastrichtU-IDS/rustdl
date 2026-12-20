@@ -1735,3 +1735,74 @@ positives.
 - run 1: `REPORT-full.md`, `full/`, `abox-*`;
 - run 2: `rerun/REPORT-rerun.md`, `rerun/diff.json`;
 - the harness copy: `harness/`.
+
+## Mutant kill matrix against the soundness net (#363 F part 2a, 2026-12-20)
+
+**Method.** Every stored mutant applies to main since #758, so each is measured at one base:
+08cbe209. Each mutant is that base plus the patch, and the control is that base.
+- **Builds:** 18 `--profile ci-net` builds, made in sequence in one worktree. The control was
+  rebuilt last with an identical sha256, and every mutant's sha256 differs from it.
+- **Net passes:** `check.py --mode full` ran on every arm; `--mode defaults` only on full-mode
+  survivors whose fault sits on a net surface (M7 and ME1).
+- **Where:** everything ran on the coder host with 3 jobs on 3 cores, not on the CI runner.
+- **Kill:** a FAIL the control lacks.
+- **Gen re-run:** MD1 and MD4 were also re-run on the data_range gen round (500 cases, the oracle
+  cache, the control at the same base).
+- **Predictions:** declared before any run (`part2-plan.md`). Data:
+  `~/rustdl/sweeps/assurance/363/part2a/`. Cost: 5.7 core-hours.
+
+**Deviation from the plan.** The plan said the control must be green, or stop. The control's full
+pass was rc=1, with one FAIL: `r-ro perpair`, a timeout at the 120 s call cap. I rechecked it
+serially and it passed in 191 CPU-s, with this command:
+
+`taskset -c 40 check.py --bin rustdl-control0 --real-dir real --jobs 1 --mode full --only r-ro`
+
+I then wrote the exclusion rule. It came after seeing the control and before any mutant ran: the
+control's `r-ro perpair` timeout is excluded, and a mutant's timeout FAIL counts only if it
+reproduces serially. That item timed out on all 18 arms in full mode, so `r-ro perpair` is
+**unmeasured in full mode on every arm**. No mutant had any other timeout.
+
+**The premise that failed.** The plan's predictions assumed the net runs four surfaces: classify,
+consistent, realize and perpair. It runs seven: those four, plus `prophier`, `sat-expr` (`sat|…`
+rows) and `subclass-expr` (`sub|…` rows).
+
+| mutant | net full | net defaults | killed_by | prediction |
+|---|---|---|---|---|
+| M1 | 1 FP: `laws-all_unsat` classify KB (false inconsistency) | | CI-net-full | uncertain → killed |
+| M3 | 5 signalled misses: `c708-anylat_abx` on classify, consistent, prophier and realize (4); `laws-neg_disjunct_forall` classify (1) | | CI-net-full | kill held; predicted FPs, so the kind failed |
+| M4 | 501 FAILs, all on subclass-expr (30 unsignalled misses); 0 on perpair | | CI-net-full | **failed**: predicted off-surface, under the four-surface premise |
+| M5 | 0 | – | none | held (off-surface) |
+| M6 | 462 realize type FPs | | CI-net-full | held |
+| M7 | 0 | 113 FPs: 71 classify unsat, 41 perpair unsat, 1 perpair KB | CI-net-defaults | uncertain → killed |
+| M8a | 2 unsignalled misses on `laws-gci_domain_nonatomic` (classify, subclass-expr) | | CI-net-full | uncertain → killed |
+| M8b | 8 unsat FPs: g363c 1, g363d 3, h722s 1, `laws-functional_data_min1` 3 | | CI-net-full | held |
+| M9 | 244,311 classify/perpair pair FPs | | CI-net-full | held |
+| M10 | 0 | – | none | held (off-surface) |
+| M11 | 0 | – | none | held (off-surface) |
+| M12 | 0 | – | none | held (off-surface) |
+| M13 | 5 KB FPs on `laws-nary_duplicate_538` (5 surfaces) | | CI-net-full | uncertain → killed |
+| ME1 | 0 | 6,821 pair FPs: 6,483 perpair, 338 classify | CI-net-defaults | uncertain → killed |
+| ME2 | 0 | – | none | held (unreachable from the CLI) |
+| MD1 | 7 FAILs on 4 g363d fixtures: no new miss, the signal is removed from facts the control already misses | | CI-net-full | **failed**: predicted ≥ 10 |
+| MD4 | 31 FPs (26 unsat, 5 pair), 5 unsignalled misses, all g363d | | CI-net-full | held |
+
+**Gen re-derivation (data_range, 500 cases).**
+- **MD1:** 19 cases detected, all in the finding tier (15 pair and 13 unsat misses). The old round
+  had 20, one of them a budget cut. The prediction (≥ 20) **failed**: on this profile, forcing the
+  #651 risks false adds nothing.
+- **MD4:** 25 cases detected (20 finding, 5 exposed); the old round had 19 (14, 5). The counts
+  held, but the predicted mechanism **failed**. Its exposed misses are not promoted. The gain is
+  unsat, sat and saturation-only FPs (12 each, up from 5), because an integer key now never holds
+  a whole decimal.
+
+**What this says.**
+- **Deterministic kills:** 10, in full mode (M1, M3, M4, M6, M8a, M8b, M9, M13, MD1, MD4).
+- **Budget-dependent kills:** 2 (M7, ME1). Each rests on a single defaults run on the coder host,
+  with 3 jobs on 3 cores, and the counts vary. Both reproduced serially 3/3 on
+  `a363n-case-00001` perpair: M7 had 2 FAILs per run; ME1 had 23, 45 and 23. The control had 0,
+  3/3. Neither was measured on the CI runner.
+- **Survivors:** the 5 survivors (M5, M10, M11, M12, ME2) break things none of the seven surfaces
+  reach: `disjoint`, `individuals`, `--saturation-only`, and the library's process-global state.
+  Part 2b runs their default tests.
+- **The net's laws fixtures** carry some or all of the kill for seven mutants: M1, M8a and M13
+  entirely; M8b (3 of 8); M3 (1 of 5); M4 (5 of 501); and M9 (10 of 244,318).

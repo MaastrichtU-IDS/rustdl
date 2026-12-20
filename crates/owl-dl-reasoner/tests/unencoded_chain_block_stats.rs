@@ -57,6 +57,9 @@ fn sc_lp3() -> String {
         "/../owl-dl-cli/tests/fixtures/tableau_parent_eq/sc_lp3.ofn"
     ))
     .unwrap()
+    // A Windows checkout may give the fixture CRLF line endings (git `autocrlf`); the
+    // `ClassAssertion` insertion below matches on `\n)\n`.
+    .replace("\r\n", "\n")
 }
 
 fn class(iri: &str) -> ClassExpression<RcStr> {

@@ -7,7 +7,7 @@
 # reopens: #114: a non-atomic GCI domain head discarded
 # env: -
 # expect: none
-# expect-note: the laws expectation is not re-measured yet (part 2b). At 08cbe209 the soundness net kills it (2 unsignalled misses on laws-gci_domain_nonatomic), and the saturator's domain-heads-lossy check (lib.rs ~5869-5880) records the revert
+# expect-note: re-measured at 08cbe209 (#363 part 2b): the laws still catch nothing (`none` holds); the soundness net kills it (2 unsignalled misses on laws-gci_domain_nonatomic)
 diff --git a/crates/owl-dl-saturation/src/lib.rs b/crates/owl-dl-saturation/src/lib.rs
 index 62545084..9e5d8666 100644
 --- a/crates/owl-dl-saturation/src/lib.rs

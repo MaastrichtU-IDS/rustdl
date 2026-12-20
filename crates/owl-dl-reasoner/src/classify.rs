@@ -1493,6 +1493,27 @@ impl Classification {
         self.unsatisfiable_idxs.contains(&i) || self.entailed.row_contains(i, j)
     }
 
+    /// exp/777 (experiment branch only, not for merge): the satisfiable supers of
+    /// class index `i` (reflexive entry included), ascending. `None` when `i` is
+    /// unsatisfiable (its row is elided).
+    #[must_use]
+    pub fn exp777_row(&self, i: usize) -> Option<Vec<u32>> {
+        if self.unsatisfiable_idxs.contains(&i) {
+            return None;
+        }
+        Some(match &self.entailed {
+            EntailmentMatrix::Dense(rows) => rows[i]
+                .ones()
+                .map(|j| u32::try_from(j).expect("class index fits u32"))
+                .collect(),
+            EntailmentMatrix::Sparse(rows) => {
+                let mut r = rows[i].clone();
+                r.sort_unstable();
+                r
+            }
+        })
+    }
+
     /// True iff `sub ⊑ sup` is entailed by the ontology.
     /// Returns `false` if either IRI is not a declared class
     /// (callers wanting a hard error should use

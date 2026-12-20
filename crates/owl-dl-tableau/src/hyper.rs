@@ -926,6 +926,13 @@ pub struct SearchStats {
     /// #683: nodes visited by link strips (#680's N2′ chain: about the pruned count,
     /// not the node count per merge).
     pub strip_visits: u64,
+    /// #754 `RUSTDL_WEDGE_REFIRE_ALL`: recorded blocked-generation skips the #376 re-fire
+    /// loop woke (the node is no longer blocked, so its incident events were re-pushed).
+    pub refire_done: u64,
+    /// #754: recorded skips the re-fire loop passed over because the node is still
+    /// blocked (or pruned). They stay recorded for a later pass; re-pushing their events
+    /// only re-skipped the generation, and was most of the flag's cost (s759).
+    pub refire_skipped: u64,
     /// Disjuncts asserted across the whole search (decisions made).
     pub branches_taken: u64,
     /// #533: NOT set by `decide`. Classify's wedge cache sets it after a `Sat` when
@@ -4616,6 +4623,8 @@ impl<'c> HyperEngine<'c> {
                 break;
             }
             let mark = self.graph_fingerprint();
+            let mut kept = Vec::new();
+            let mut woke = 0usize;
             for n in std::mem::take(&mut self.blocked_gen) {
                 if let Some(b) = self.blocked_gen_mark.get_mut(n.index()) {
                     *b = false;
@@ -4624,6 +4633,16 @@ impl<'c> HyperEngine<'c> {
                     continue;
                 }
                 if self.refire_all {
+                    // #754 (cheaper re-fire): a node still blocked (or pruned) would only
+                    // skip its generation again, so wake it only once it has unblocked.
+                    // It stays recorded: a later pass, or a later net, re-checks it.
+                    if self.is_blocked(n) {
+                        self.stats.refire_skipped += 1;
+                        kept.push(n);
+                        continue;
+                    }
+                    self.stats.refire_done += 1;
+                    woke += 1;
                     // #754 review F1: every event incident to `n`, as
                     // `seed_worklist_from_graph` pushes them: its creation (empty-body
                     // clauses), its labels, its edges both ways (role-triggered clauses,
@@ -4635,6 +4654,14 @@ impl<'c> HyperEngine<'c> {
                         self.worklist.push(Event::Label(n, c));
                     }
                 }
+            }
+            for n in kept {
+                self.note_blocked_gen(n);
+            }
+            if self.refire_all && woke == 0 {
+                // Nothing woke (every recorded node is still blocked): nothing was
+                // queued, so the graph cannot change.
+                break;
             }
             r = self.horn_fixpoint(max_iters);
             if self.graph_fingerprint() == mark
@@ -5215,7 +5242,7 @@ impl<'c> HyperEngine<'c> {
         // compares per `is_blocked` call can be read against the node count.
         if std::env::var_os("RUSTDL_TRACE_BLOCK_STATS").is_some() {
             eprintln!(
-                "block-stats: nodes={} calls={} compares={} fired={} witness_hits={} memo_hits={} indexed={}",
+                "block-stats: nodes={} calls={} compares={} fired={} witness_hits={} memo_hits={} indexed={} refire_done={} refire_skipped={}",
                 self.nodes.len(),
                 self.stats.is_blocked_calls,
                 self.stats.block_compares,
@@ -5223,6 +5250,8 @@ impl<'c> HyperEngine<'c> {
                 self.stats.block_witness_hits,
                 self.stats.block_memo_hits,
                 self.label_index.is_some(),
+                self.stats.refire_done,
+                self.stats.refire_skipped,
             );
         }
         verdict
@@ -11689,6 +11718,42 @@ mod tests {
                 "parked in the non-incremental drain (net={net})"
             );
         }
+    }
+
+    /// #754 (cheaper re-fire): under `RUSTDL_WEDGE_REFIRE_ALL` the net's re-fire loop
+    /// passes over a recorded node that is still blocked (it would only skip its
+    /// generation again) instead of re-pushing its events. `A ⊑ ∃r.A`: the root's chain
+    /// ends in a node blocked for good, so every re-fire is a skip.
+    #[test]
+    fn refire_all_skips_a_still_blocked_node() {
+        let r = Role::Named(RoleId::new(0));
+        let clauses = vec![DlClause {
+            body: vec![Atom::Class(cls(0), X)],
+            head: vec![Atom::Exists(r, cls(0), X)],
+        }];
+        let run = |refire_all: bool| {
+            let mut eng = HyperEngine::new(&clauses, cls(0))
+                .with_incremental_fixpoint()
+                .with_reseed_verify(true);
+            eng.refire_all = refire_all;
+            let v = eng.decide(64);
+            (v, eng.stats.clone())
+        };
+        let (v_on, on) = run(true);
+        assert_eq!(v_on, HyperResult::Sat);
+        assert!(
+            on.blocks_fired > 0,
+            "precondition: a node is blocked: {on:?}"
+        );
+        assert!(on.refire_skipped > 0, "the skip fired: {on:?}");
+        assert_eq!(on.refire_done, 0, "nothing unblocks here: {on:?}");
+        let (v_off, off) = run(false);
+        assert_eq!(v_off, HyperResult::Sat);
+        assert_eq!(
+            (off.refire_skipped, off.refire_done),
+            (0, 0),
+            "no re-fire loop without the flag on a pool without nominals"
+        );
     }
 
     /// #480 T8: a nominal disjunction that only a per-pair extra clause carries

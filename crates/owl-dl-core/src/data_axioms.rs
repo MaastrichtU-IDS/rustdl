@@ -1434,6 +1434,74 @@ const XSD_DECIMAL: &str = "http://www.w3.org/2001/XMLSchema#decimal";
 const XSD_DATE: &str = "http://www.w3.org/2001/XMLSchema#date";
 const XSD_DATETIME: &str = "http://www.w3.org/2001/XMLSchema#dateTime";
 
+/// #760: `xsd:dateTimeStamp`, the `xsd:dateTime` values that carry a timezone offset.
+pub(crate) const XSD_DATETIMESTAMP: &str = "http://www.w3.org/2001/XMLSchema#dateTimeStamp";
+
+/// #760: the bare datatype `xsd:dateTimeStamp`.
+pub(crate) fn is_bare_datetimestamp<A: ForIRI>(dr: &DataRange<A>) -> bool {
+    matches!(dr, DataRange::Datatype(dt) if dt.0.as_ref() == XSD_DATETIMESTAMP)
+}
+
+/// #760: `xsd:dateTimeStamp` restricted by order facets, read as the `xsd:dateTime`
+/// range those facets cut out (the caller conjoins it with `xsd:dateTimeStamp`: the two
+/// types share their order, so `dateTimeStamp[f] = dateTimeStamp ∩ dateTime[f]`). Only
+/// timezone-less `xsd:dateTime` facet values parse, as for `xsd:dateTime` itself; a
+/// timezoned bound (every `xsd:dateTimeStamp` literal has one) gives `None`, so the
+/// axiom is dropped and recorded.
+pub(crate) fn parse_datetimestamp_facets<A: ForIRI>(
+    dr: &DataRange<A>,
+) -> Option<OrdRange<DateTimeKey>> {
+    match dr {
+        DataRange::DatatypeRestriction(dt, facets) if dt.0.as_ref() == XSD_DATETIMESTAMP => {
+            parse_ord_facets(facets, |iri| iri == XSD_DATETIME, parse_datetime)
+        }
+        _ => None,
+    }
+}
+
+/// Seconds since 0000-03-01 (proleptic Gregorian) of a timezone-less `xsd:dateTime`
+/// key, or `None` when its day does not exist in its month (such a key is never
+/// reasoned about here). Days by Howard Hinnant's `days_from_civil`.
+fn datetime_seconds(k: &DateTimeKey) -> Option<i128> {
+    let &(year, month, day, hour, minute, second) = k;
+    let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+    let days_in_month = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return None,
+    };
+    if day == 0 || day > days_in_month {
+        return None;
+    }
+    let shifted = i128::from(year) - i128::from(month <= 2);
+    let era = shifted.div_euclid(400);
+    let yoe = shifted.rem_euclid(400);
+    let m = i128::from(month);
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + i128::from(day) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe;
+    Some(days * 86_400 + i128::from(hour) * 3_600 + i128::from(minute) * 60 + i128::from(second))
+}
+
+/// #760: whether the timezone-less `xsd:dateTime` range `r` holds no timezoned value,
+/// i.e. is disjoint from `xsd:dateTimeStamp`. By XML Schema's order on `dateTime`
+/// (OWL 2 §4.7), a timezone-less `t` is below a timezoned `u` only when `t + 14h < u`,
+/// and above it only when `u < t − 14h` (never equal). So `[a, b]` (inclusive or not)
+/// holds a timezoned value iff `b − a > 28h`. A range open on either side holds one.
+/// `HermiT` agrees at the boundary (28h empty, 28h + 1s not).
+pub(crate) fn excludes_timezoned(r: &OrdRange<DateTimeKey>) -> bool {
+    const SPAN: i128 = 28 * 3_600;
+    match (&r.min, &r.max) {
+        (Some(a), Some(b)) => match (datetime_seconds(a), datetime_seconds(b)) {
+            (Some(a), Some(b)) => b - a <= SPAN,
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
 /// Phase D8: parse an `xsd:decimal` `DataRange` into an exact range.
 pub(crate) fn parse_decimal_range<A: ForIRI>(dr: &DataRange<A>) -> Option<OrdRange<Decimal>> {
     parse_ord_range(

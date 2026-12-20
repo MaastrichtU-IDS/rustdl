@@ -26,6 +26,16 @@ All notable changes to rustdl are documented here. Format is based on
   `# coherent: no unsatisfiable classes`. A script that parses either line needs updating.
 
 ### Added
+- **`xsd:dateTimeStamp` is reasoned with (#760).** It is in the OWL 2 datatype map (§4.7) and
+  was dropped as `unsupported data range`. Now the bare type is one key `S`, a facet restriction
+  is `S ⊓ dateTime[facets]`, and `S ⊑ xsd:dateTime`. `S` is disjoint from the other datatype
+  families (the reporter's `dateTimeStamp` + `integer` range now makes `C` unsatisfiable), from
+  timezone-less enumerations and literals, and from every timezone-less range at most 28h wide
+  (XML Schema's ±14h order; `HermiT` agrees at 28h and 28h + 1s). A combination of ranges it
+  does not decide is recorded in `dropped` as `xsd:dateTimeStamp: approximated (combinations of
+  bounded dateTime ranges)`. A `dateTimeStamp` literal always has a timezone and is dropped and
+  reported, as a timezoned `xsd:dateTime` literal is. `docs/datatype-coverage.md` lists every
+  datatype's behaviour.
 - **`RUSTDL_WEDGE_REFIRE_ALL=1` (default off): the wedge re-fires a generation it skipped at a
   blocked node, on every pool (#754).** The wedge skips an `∃`/`≥` at a node blocked when it
   fires, and recorded the skip for #376's re-fire only on pools with nominals. A node unblocked
@@ -84,6 +94,22 @@ All notable changes to rustdl are documented here. Format is based on
   not fund extending the retry.
 
 ### Fixed
+- **Axioms using `xsd:date` are reported in `dropped` (#759).** `xsd:date` is outside the OWL 2
+  datatype map; rustdl keeps it with an order among its own values but no disjointness from any
+  other datatype, so `DataPropertyRange(p xsd:date)` + `DataPropertyRange(p xsd:integer)` +
+  `C ⊑ ∃p.rdfs:Literal` left `C` satisfiable with `dropped` empty and `completeness_guaranteed`
+  true. Every kept axiom that uses `xsd:date` (as a data range or a literal's datatype) is now
+  counted as `<kind>: approximated (xsd:date: outside the OWL 2 datatype map, no cross-datatype
+  disjointness)`, so `dropped_axioms` / `DroppedAxiomsWarning` report it and the answer is no
+  longer certified. Answers do not change. Every other datatype outside the map (`xsd:time`,
+  the `g*` types, the durations, `xsd:anySimpleType`, `xsd:QName`, …) was already dropped and
+  reported; the survey is in `docs/datatype-coverage.md`.
+- **A bare `rdf:langString` range is disjoint from non-text datatypes.** Found by the #759 survey:
+  `DataPropertyRange(p rdf:langString)` + `DataPropertyRange(p xsd:integer)` + `C ⊑ ∃p.rdfs:Literal`
+  left `C` satisfiable with `completeness_guaranteed` true (`HermiT`: unsat). The bare range was
+  left out of the language-string family so it could still meet plain strings (as `HermiT` and
+  Konclude read it); it is now disjoint, like `rdf:PlainLiteral`, from the numeric, temporal,
+  boolean and `anyURI` keys, and still meets `xsd:string`.
 - **`diagnose` and `report` say when their list of unsatisfiable classes is not guaranteed
   complete (#752).** They took `classify`'s unsatisfiable set, where the wedge's trusted `Sat`
   answers first (#661, #674), and dropped its completeness signals: on `par1t` (`HermiT`: `Q`

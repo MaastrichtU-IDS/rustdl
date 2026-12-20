@@ -3,7 +3,7 @@
 (`DroppedAxiomsWarning`), so a Python caller can tell a complete "no" from one over
 a lossy conversion.
 
-`xsd:dateTimeStamp` is an unsupported data range, so every axiom that mentions it
+`xsd:gYear` is an unsupported data range, so every axiom that mentions it
 is dropped and the rest is pure EL; `xsd:string` drops nothing. The query-side
 case puts the unsupported range in the QUERY, on an ontology that drops nothing.
 """
@@ -54,7 +54,7 @@ def _call(fn, *args):
 
 
 def test_input_side_drop_is_reported(tmp_path):
-    path = _write(tmp_path, "drop.ofn", BODY, "xsd:dateTimeStamp")
+    path = _write(tmp_path, "drop.ofn", BODY, "xsd:gYear")
     assert rustdl.dropped_axioms(path), "precondition: the input drops axioms"
 
     v, w = _call(rustdl.class_expression_entailed_subclass_result, path, ":C", ":E")
@@ -68,7 +68,7 @@ def test_input_side_drop_is_reported(tmp_path):
     v, w = _call(rustdl.class_expression_satisfiable_result, path, ":C")
     assert v.completeness_guaranteed is False and v.dropped and w
 
-    ipath = _write(tmp_path, "drop-inst.ofn", INST, "xsd:dateTimeStamp")
+    ipath = _write(tmp_path, "drop-inst.ofn", INST, "xsd:gYear")
     r, w = _call(rustdl.class_expression_instances_result, ipath, ":E")
     assert isinstance(r, rustdl.ClassExpressionInstances)
     assert r.individuals == (), "precondition: a : E is missed"
@@ -107,7 +107,7 @@ def test_query_side_drop_is_reported(tmp_path):
     """The binding must read the PROBED conversion's drops, not the input's."""
     path = _write(tmp_path, "clean.ofn", BODY)
     assert rustdl.dropped_axioms(path) == {}, "precondition: the input drops nothing"
-    x = ":p some xsd:dateTimeStamp"
+    x = ":p some xsd:gYear"
     v, w = _call(rustdl.class_expression_entailed_subclass_result, path, x, x)
     assert v.holds is False, "precondition: X ⊑ X is missed"
     assert v.dropped, "the query expression's own drop"
@@ -147,12 +147,12 @@ def test_result_is_a_read_only_mapping(tmp_path):
 def test_results_are_immutable_and_hashable(tmp_path):
     """#596 review: `dropped` was a mutable dict, so a "frozen" result could still be
     changed through it, and no result could be hashed."""
-    path = _write(tmp_path, "drop.ofn", BODY, "xsd:dateTimeStamp")
+    path = _write(tmp_path, "drop.ofn", BODY, "xsd:gYear")
     v = rustdl.class_expression_satisfiable_result(path, ":C")
     assert isinstance(v.dropped, tuple) and v.dropped
     assert all(isinstance(p, tuple) for p in v.dropped)
     assert hash(v) == hash(rustdl.class_expression_satisfiable_result(path, ":C"))
-    ipath = _write(tmp_path, "drop-inst.ofn", INST, "xsd:dateTimeStamp")
+    ipath = _write(tmp_path, "drop-inst.ofn", INST, "xsd:gYear")
     r = rustdl.class_expression_instances_result(ipath, ":E")
     assert isinstance(r.individuals, tuple) and isinstance(r.dropped, tuple)
     hash(r)

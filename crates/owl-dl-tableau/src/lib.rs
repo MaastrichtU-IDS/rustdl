@@ -321,6 +321,8 @@ pub struct TableauContext<'pool, 'tbox, 'hier> {
     /// #722 stage 3b: the range map holds a non-`Top` string key (`Set` or `Lang`), so
     /// [`Self::string_value_clash`] can clash. False ⇒ that check returns at once.
     str_value_keys: bool,
+    /// #767: skip integer value checks unless integer enumerations occur.
+    int_value_keys: bool,
     dkey_guarded_rules: HashMap<ClassId, Vec<(RoleId, ConceptId)>>,
     /// #645: the named roles with a told data `∀` (a role rule: a data range or an
     /// absorbed `G ⊑ ∀p.D`). An unqualified `≥n r` / `∃r.⊤` meets a data filter at a
@@ -521,6 +523,7 @@ impl<'pool> TableauContext<'pool, 'static, 'static> {
             dkey_ranges: HashMap::new(),
             dkey_unguarded_rules: HashMap::new(),
             str_value_keys: false,
+            int_value_keys: false,
             dkey_guarded_rules: HashMap::new(),
             dkey_roles: HashSet::new(),
             anywhere_blocking: anywhere_blocking_enabled(),
@@ -595,6 +598,7 @@ impl<'pool, 'tbox> TableauContext<'pool, 'tbox, 'static> {
             dkey_ranges: HashMap::new(),
             dkey_unguarded_rules: HashMap::new(),
             str_value_keys: false,
+            int_value_keys: false,
             dkey_guarded_rules: HashMap::new(),
             dkey_roles: HashSet::new(),
             anywhere_blocking: anywhere_blocking_enabled(),
@@ -674,6 +678,7 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
             dkey_ranges: HashMap::new(),
             dkey_unguarded_rules: HashMap::new(),
             str_value_keys: false,
+            int_value_keys: false,
             dkey_guarded_rules: HashMap::new(),
             dkey_roles: HashSet::new(),
             anywhere_blocking: anywhere_blocking_enabled(),
@@ -708,6 +713,10 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
         ranges: HashMap<ClassId, owl_dl_datatypes::CardRange>,
     ) -> &mut Self {
         self.dkey_ranges = ranges;
+        self.int_value_keys = self
+            .dkey_ranges
+            .values()
+            .any(|r| matches!(r, owl_dl_datatypes::CardRange::IntSet(_)));
         // `RUSTDL_STRING_LANG_COUNT=0` also turns the per-node check off, so it reverts
         // to stage 2 (no conjunction check, `Set`-only keys included).
         self.str_value_keys = owl_dl_datatypes::string_lang_count_enabled()
@@ -3868,6 +3877,45 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
         // misses clashes, never false-clashes).
         self.concrete_domain_clash(node)
             .or_else(|| self.string_value_clash(node))
+            .or_else(|| self.integer_value_clash(node))
+    }
+
+    /// #767: all integer enumeration labels on this witness constrain one value.
+    /// Try the smallest positive set against every label, without copying sets.
+    /// Negative labels alone cannot exhaust the integer domain.
+    fn integer_value_clash(&self, node: NodeId) -> Option<crate::graph::DepSet> {
+        use owl_dl_datatypes::{CardRange, FiniteSet};
+        if !self.int_value_keys {
+            return None;
+        }
+        let n = self.graph.node(node);
+        let mut constraints = Vec::new();
+        for (i, &c) in n.labels().iter().enumerate() {
+            let (key, positive) = match self.pool.get(c) {
+                ConceptExpr::Atomic(_) => (c, true),
+                ConceptExpr::Not(inner) => (*inner, false),
+                _ => continue,
+            };
+            if let Some(CardRange::IntSet(FiniteSet::Set(set))) = self.dkey_range_of(key) {
+                constraints.push((set, positive, i));
+            }
+        }
+        let (candidates, _, _) = constraints
+            .iter()
+            .filter(|(_, positive, _)| *positive)
+            .min_by_key(|(set, _, _)| set.len())?;
+        if candidates.iter().any(|v| {
+            constraints
+                .iter()
+                .all(|(set, positive, _)| set.contains(v) == *positive)
+        }) {
+            return None;
+        }
+        let mut deps = crate::graph::DepSet::new();
+        for (_, _, i) in constraints {
+            deps = crate::deps::union(&deps, &n.label_deps[i]);
+        }
+        Some(deps)
     }
 
     /// #722 stage 3b (B2): whether one string value can carry all of `node`'s string

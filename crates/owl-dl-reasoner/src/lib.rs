@@ -7849,13 +7849,8 @@ pub fn consistency_data_counting_verify_ms() -> u64 {
 ///
 /// Neither is visible to the wedge, so the gates below treat both as data counting.
 ///
-/// #722 stage 3b: `conj`, the roles whose value nodes may carry a string-key conjunction
-/// the wedge cannot see (`string_conjunction_roles`): at least 3 distinct string keys
-/// that are languages or finite sets of at least two strings among the fillers of the
-/// roles hierarchy-connected to it, or one such key there while the ontology negates a
-/// string key (`{a,b}` with `¬{a}` and `¬{b}` is empty, pairwise nothing is). The wedge knows only the
-/// seeded pairwise disjointness of keys, so a demand on such a role is counted by the
-/// main tableau's per-node check ([`owl_dl_tableau`] `string_value_clash`).
+/// #722, #767: `conj` contains roles whose string or integer value constraints
+/// may need a conjunction check beyond the wedge's pairwise key relations.
 struct DataCountRoles {
     counting: std::collections::HashSet<owl_dl_core::ir::RoleId>,
     disjoint: std::collections::HashSet<owl_dl_core::ir::RoleId>,
@@ -7863,44 +7858,32 @@ struct DataCountRoles {
 }
 
 /// The `conj` roles of [`DataCountRoles`].
-fn string_conjunction_roles(
+/// Run separately per datatype. The classifier returns None for unrelated keys,
+/// Some(false) for singletons and Some(true) for sets or languages that may
+/// require several constraints to rule out all their members.
+fn value_conjunction_roles(
+    classify: impl Fn(&owl_dl_datatypes::CardRange) -> Option<bool>,
     internal: &InternalOntology,
     dkey_ranges: &std::collections::HashMap<owl_dl_core::ir::ClassId, owl_dl_datatypes::CardRange>,
 ) -> std::collections::HashSet<owl_dl_core::ir::RoleId> {
     use owl_dl_core::ir::{ClassId, RoleId};
     use std::collections::{BTreeSet, HashMap, HashSet};
     let mut out: HashSet<RoleId> = HashSet::new();
-    // A key that can take part in a conjunction the wedge misses: a language, or a finite
-    // set of at least two strings. A conjunction with a singleton `{a}` is empty iff
-    // some other key excludes `a`, which is pairwise: the seeded disjointness (and
-    // subsumption, for a negated key) the wedge sees decides it. So singletons, the keys
-    // of `hasValue` and of asserted literals, never make a role a `conj` role.
-    let proper = |id: &ClassId| match dkey_ranges.get(id) {
-        Some(owl_dl_datatypes::CardRange::Str(owl_dl_datatypes::StrRange::Set(m)))
-            if m.len() >= 2 =>
-        {
-            Some(false)
-        }
-        Some(owl_dl_datatypes::CardRange::Str(r)) if r.ctx().is_some() => Some(true),
-        _ => None,
-    };
-    if !dkey_ranges
-        .values()
-        .any(|r| matches!(r, owl_dl_datatypes::CardRange::Str(s) if s.is_proper()))
-    {
+    if !dkey_ranges.values().any(|r| classify(r) == Some(true)) {
         return out;
     }
+    let proper = |id: &ClassId| dkey_ranges.get(id).and_then(&classify) == Some(true);
     let pool = &internal.concepts;
-    // The proper string keys of a filler: an atom, or the atoms (and negated atoms) of a
+    // The non-singleton keys of a filler: an atom, or the atoms (and negated atoms) of a
     // conjunction.
     let keys_of = |f: ConceptId, acc: &mut BTreeSet<ClassId>| {
         let mut one = |c: ConceptId| match pool.get(c) {
-            ConceptExpr::Atomic(id) if proper(id).is_some() => {
+            ConceptExpr::Atomic(id) if proper(id) => {
                 acc.insert(*id);
             }
             ConceptExpr::Not(inner) => {
                 if let ConceptExpr::Atomic(id) = pool.get(*inner)
-                    && proper(id).is_some()
+                    && proper(id)
                 {
                     acc.insert(*id);
                 }
@@ -7917,10 +7900,9 @@ fn string_conjunction_roles(
     for e in pool.iter_exprs() {
         match e {
             ConceptExpr::Not(inner) => {
-                // Any non-`Top` string key, singletons too: `K1 ∩ K2 = {a}` with `¬{a}`.
+                // Any non-`Top` key, singletons too: `K1 ∩ K2 = {a}` with `¬{a}`.
                 if let ConceptExpr::Atomic(id) = pool.get(*inner)
-                    && matches!(dkey_ranges.get(id),
-                        Some(owl_dl_datatypes::CardRange::Str(r)) if r.is_proper())
+                    && dkey_ranges.get(id).and_then(&classify).is_some()
                 {
                     negated = true;
                 }
@@ -7991,6 +7973,9 @@ fn string_conjunction_roles(
             .or_default()
             .extend(per_role[r].iter().copied());
     }
+    // Three non-singleton sets can overlap pairwise with no common value.
+    // With exclusions even one set may need checking, e.g. {2,3} ∩ ¬{2} ∩ ¬{3}.
+    // A positive singleton only needs the pairwise checks already in the wedge.
     let hot: HashSet<RoleId> = comp
         .iter()
         .filter(|(_, ks)| ks.len() >= 3 || (negated && !ks.is_empty()))
@@ -8124,11 +8109,26 @@ impl DataCountRoles {
             }
         }
         close_down(&mut disjoint);
-        let conj = if string_lang_count_enabled() {
-            string_conjunction_roles(internal, dkey_ranges)
-        } else {
-            std::collections::HashSet::new()
-        };
+        use owl_dl_datatypes::{CardRange, FiniteSet, StrRange};
+        let mut conj = value_conjunction_roles(
+            |r| match r {
+                CardRange::IntSet(FiniteSet::Set(m)) => Some(m.len() >= 2),
+                _ => None,
+            },
+            internal,
+            dkey_ranges,
+        );
+        if string_lang_count_enabled() {
+            conj.extend(value_conjunction_roles(
+                |r| match r {
+                    CardRange::Str(StrRange::Set(m)) => Some(m.len() >= 2),
+                    CardRange::Str(s) if s.ctx().is_some() => Some(true),
+                    _ => None,
+                },
+                internal,
+                dkey_ranges,
+            ));
+        }
         Self {
             counting,
             disjoint,
@@ -8153,7 +8153,7 @@ impl DataCountRoles {
             _ => false,
         };
         match c {
-            // #722 stage 3b: a demand on a string-conjunction role.
+            // #722 stage 3b: a demand on a role needing a value conjunction check.
             ConceptExpr::Some(Role::Named(r), _) | ConceptExpr::Min(_, Role::Named(r), _)
                 if self.conj.contains(r) =>
             {

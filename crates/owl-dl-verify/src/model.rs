@@ -192,6 +192,8 @@ enum PushOutcome {
 /// ```
 #[derive(Debug, Default)]
 pub struct FiniteModel {
+    // Keep construction gaps attached even if the caller discards the diagnostic list.
+    pub(super) build_reasons: Vec<UnresolvedReason>,
     labels: Vec<Box<[ClassId]>>,
     label_ix: HashMap<Box<[ClassId]>, Element>,
     /// Indexed by `RoleId`; holds edges of the DECLARED role only. Sub-role

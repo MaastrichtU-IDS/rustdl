@@ -316,6 +316,9 @@ fn render_incremental_witness(model: &FiniteModel, witness: &[Element]) -> Strin
 
 /// Builds the finite model checked against the ontology's axioms.
 ///
+/// The returned reasons are also retained by the model for [`verify`].
+/// A model satisfying every axiom may still disagree with the reported classification.
+///
 /// Despite the module doc's original framing, this model is **not proven canonical** — see
 /// `docs/known-limitations/verify-two-expansion-paths-split-a-witness.md`.
 ///
@@ -346,7 +349,7 @@ pub fn build_model(
     let mut reasons: Vec<UnresolvedReason> = Vec::new();
     let mut round = 0usize;
 
-    loop {
+    let mut model = loop {
         let (subs, facts, _) = owl_dl_saturation::saturate_with_exists_facts(&working);
         let h = model::build_role_hierarchy(&working);
         if let Some(chain_super) = model::chain_range_out_of_profile(&working, &h) {
@@ -408,7 +411,7 @@ pub fn build_model(
             // keep it.
             reasons.extend(step);
             reasons.extend(run_deltas(internal, &first_subs, &subs));
-            return Ok((m, reasons));
+            break m;
         }
         round += 1;
         if round >= bounds.max_rounds {
@@ -417,12 +420,14 @@ pub fn build_model(
                 limit: Some(bounds.max_rounds),
             });
             reasons.extend(step);
-            return Ok((m, reasons));
+            break m;
         }
         for (y, r) in pending {
             model::inject_conjunction(&mut working, &subs, &eff, y, r);
         }
-    }
+    };
+    model.build_reasons.clone_from(&reasons);
+    Ok((model, reasons))
 }
 
 /// Checks `model` against every axiom in `internal.axioms`, in order, and
@@ -487,7 +492,7 @@ pub fn build_model(
 /// on `DataPropertyRange(p, integer[3,5])` with `A ⊑ ∃p.{4.5}`, where `A` is
 /// unsatisfiable and the classification misses it.
 pub fn verify(
-    model: FiniteModel,
+    mut model: FiniteModel,
     internal: &InternalOntology,
     deadline: Option<Instant>,
 ) -> (Verdict, Option<VerifiedModel>) {
@@ -525,33 +530,72 @@ pub fn verify(
         }
     }
 
-    if !violations.is_empty() {
-        return (
-            Verdict::Violated {
-                domain_size,
-                violations,
-                unresolved,
-            },
-            None,
-        );
+    let checked = if !violations.is_empty() {
+        Verdict::Violated {
+            domain_size,
+            violations,
+            unresolved,
+        }
+    } else if !unresolved.is_empty() {
+        Verdict::Unresolved {
+            domain_size,
+            reasons: unresolved,
+        }
+    } else {
+        Verdict::Verified {
+            axioms_checked: internal.axioms.len(),
+            domain_size,
+        }
+    };
+    let verdict = fold_build_reasons(checked, std::mem::take(&mut model.build_reasons));
+    let reusable = matches!(verdict, Verdict::Verified { .. }).then(|| VerifiedModel(model));
+    (verdict, reusable)
+}
+
+/// A truncated model can produce spurious violations (#87 F5). A localized
+/// gap leaves a violation meaningful. Either kind prevents certification.
+fn fold_build_reasons(verdict: Verdict, mut build: Vec<UnresolvedReason>) -> Verdict {
+    if build.is_empty() {
+        return verdict;
     }
-    if !unresolved.is_empty() {
-        return (
+    match verdict {
+        Verdict::Verified { domain_size, .. } => Verdict::Unresolved {
+            domain_size,
+            reasons: build,
+        },
+        Verdict::Unresolved {
+            domain_size,
+            mut reasons,
+        } => {
+            reasons.append(&mut build);
             Verdict::Unresolved {
                 domain_size,
-                reasons: unresolved,
-            },
-            None,
-        );
-    }
-    let axioms_checked = internal.axioms.len();
-    (
-        Verdict::Verified {
-            axioms_checked,
+                reasons,
+            }
+        }
+        Verdict::Violated {
             domain_size,
-        },
-        Some(VerifiedModel(model)),
-    )
+            violations,
+            mut unresolved,
+        } => {
+            unresolved.append(&mut build);
+            if unresolved
+                .iter()
+                .any(|r| matches!(r, UnresolvedReason::BoundTripped { .. }))
+            {
+                Verdict::Unresolved {
+                    domain_size,
+                    reasons: unresolved,
+                }
+            } else {
+                Verdict::Violated {
+                    domain_size,
+                    violations,
+                    unresolved,
+                }
+            }
+        }
+    }
 }
 
 /// The reasons, read off the converted ontology, why a model of `internal` may not be
@@ -659,4 +703,144 @@ fn run_deltas(
         .filter(|(c, _)| first.is_unsatisfiable(*c) != final_.is_unsatisfiable(*c))
         .map(|(c, _)| UnresolvedReason::RunDelta { class: c })
         .collect()
+}
+
+#[cfg(test)]
+mod fold_build_reasons_tests {
+    use super::{UnresolvedReason, Verdict, fold_build_reasons};
+
+    // The historical RunDelta fixture now saturates correctly. Inject the
+    // diagnostic on a clean model to isolate the certificate decision.
+    #[test]
+    fn run_delta_blocks_reuse_even_when_all_axioms_hold() {
+        let mut internal = super::InternalOntology::new();
+        let class = internal.vocabulary.intern_class("urn:test:A");
+        let (mut model, reasons) =
+            super::build_model(&internal, &super::Bounds::default()).expect("builds");
+        assert!(reasons.is_empty());
+        let delta = UnresolvedReason::RunDelta { class };
+        model.build_reasons.push(delta.clone());
+        let (verdict, reusable) = super::verify(model, &internal, None);
+        assert!(reusable.is_none());
+        assert!(matches!(verdict, Verdict::Unresolved { reasons, .. } if reasons == [delta]));
+    }
+
+    fn bound() -> UnresolvedReason {
+        UnresolvedReason::BoundTripped {
+            bound: "max_elements",
+            limit: Some(50_000),
+        }
+    }
+
+    fn localized() -> UnresolvedReason {
+        UnresolvedReason::LabelNotClosed {
+            class: owl_dl_core::ir::ClassId::new(3),
+            role: owl_dl_core::ir::RoleId::new(1),
+        }
+    }
+
+    /// `n` placeholder violations. Their CONTENT is irrelevant here — every
+    /// assertion below is about the verdict variant and whether the list
+    /// survives — so the cheapest well-formed `Axiom` is used.
+    fn violated(n: usize) -> Verdict {
+        let axiom = owl_dl_core::ontology::Axiom::SubClassOf {
+            sub: owl_dl_core::ir::ConceptId::new(0),
+            sup: owl_dl_core::ir::ConceptId::new(1),
+        };
+        Verdict::Violated {
+            domain_size: 50_738,
+            violations: (0..n)
+                .map(|i| super::Violation {
+                    axiom_index: i,
+                    axiom: axiom.clone(),
+                    witness: Vec::new(),
+                    note: String::new(),
+                })
+                .collect(),
+            unresolved: Vec::new(),
+        }
+    }
+
+    /// #87 F5. A truncated model cannot support a defect claim: it is smaller
+    /// than the axioms describe, so an axiom that would have been witnessed
+    /// simply cannot be. Reproduced on `ore_ont_12317` — domain 50,738 against
+    /// the 50,000 cap, 25,369 "violations", exit 2 — where the honest answer is
+    /// "no verdict".
+    #[test]
+    fn a_truncating_reason_downgrades_violated_to_unresolved() {
+        let out = fold_build_reasons(violated(25_369), vec![bound()]);
+        match out {
+            Verdict::Unresolved { reasons, .. } => {
+                assert!(
+                    reasons
+                        .iter()
+                        .any(|r| matches!(r, UnresolvedReason::BoundTripped { .. })),
+                    "the truncation must survive into the reasons so the user learns why"
+                );
+            }
+            other => panic!("expected Unresolved over a truncated model, got {other:?}"),
+        }
+    }
+
+    /// THE DISCRIMINATING CONTROL. Without it, the fix above is
+    /// indistinguishable from "downgrade any `Violated` that carries reasons",
+    /// which would throw away a true positive: a `LabelNotClosed` naming one
+    /// node leaves a violation elsewhere perfectly good evidence.
+    #[test]
+    fn a_localized_reason_leaves_violated_intact() {
+        let out = fold_build_reasons(violated(1), vec![localized()]);
+        match out {
+            Verdict::Violated {
+                violations,
+                unresolved,
+                ..
+            } => {
+                assert_eq!(violations.len(), 1, "the violation must not be discarded");
+                assert_eq!(unresolved.len(), 1, "the reason must still be folded in");
+            }
+            other => panic!("expected Violated to survive a localized gap, got {other:?}"),
+        }
+    }
+
+    /// A truncating reason wins even when a localized one is also present — the
+    /// model is still truncated.
+    #[test]
+    fn a_truncating_reason_wins_over_a_localized_one() {
+        let out = fold_build_reasons(violated(9), vec![localized(), bound()]);
+        assert!(
+            matches!(out, Verdict::Unresolved { .. }),
+            "any truncating reason must downgrade, regardless of what else is present"
+        );
+    }
+
+    /// The pre-existing safety-critical arm, pinned here so this change cannot
+    /// regress it: `Verified` + ANY reason is never a green light.
+    #[test]
+    fn verified_with_any_reason_is_still_downgraded() {
+        for r in [
+            bound(),
+            localized(),
+            UnresolvedReason::RunDelta {
+                class: owl_dl_core::ir::ClassId::new(0),
+            },
+        ] {
+            let v = Verdict::Verified {
+                domain_size: 4,
+                axioms_checked: 0,
+            };
+            assert!(
+                matches!(fold_build_reasons(v, vec![r]), Verdict::Unresolved { .. }),
+                "a Verified over an admitted gap must never stay Verified"
+            );
+        }
+    }
+
+    /// No reasons: pass through untouched, including a `Violated`.
+    #[test]
+    fn empty_reasons_change_nothing() {
+        assert!(matches!(
+            fold_build_reasons(violated(2), Vec::new()),
+            Verdict::Violated { .. }
+        ));
+    }
 }

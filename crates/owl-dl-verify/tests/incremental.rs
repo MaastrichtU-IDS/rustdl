@@ -219,3 +219,42 @@ fn added_subobjectpropertyof_the_old_model_does_not_satisfy_is_violated() {
         ),
     }
 }
+
+#[test]
+fn incomplete_build_cannot_certify_reuse() {
+    let internal = common::load(
+        r"Prefix(:=<http://ex.org/>)
+Ontology(
+Declaration(Class(:A))
+Declaration(ObjectProperty(:p))
+SubClassOf(:A ObjectSomeValuesFrom(:p ObjectSomeValuesFrom(:p :A)))
+)",
+    );
+    // One round creates the nested witness and satisfies the axiom, but
+    // the builder needs another round to establish convergence.
+    let _ = verified_model(&internal);
+    let bounds = Bounds {
+        max_rounds: 1,
+        ..Bounds::default()
+    };
+    let (model, reasons) = owl_dl_verify::build_model(&internal, &bounds).expect("builds");
+    assert!(
+        matches!(
+            reasons.as_slice(),
+            [UnresolvedReason::BoundTripped {
+                bound: "max_rounds",
+                ..
+            }]
+        ),
+        "{reasons:?}"
+    );
+    let (verdict, reusable) = verify(model, &internal, None);
+    assert!(
+        reusable.is_none(),
+        "issued a certificate despite {reasons:?}"
+    );
+    assert!(
+        matches!(&verdict, Verdict::Unresolved { reasons: actual, .. } if actual == &reasons),
+        "{verdict:?}"
+    );
+}

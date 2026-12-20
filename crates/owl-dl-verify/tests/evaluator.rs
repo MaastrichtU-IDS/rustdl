@@ -1280,8 +1280,7 @@ fn verify_returns_verified_and_some_model_on_a_healthy_ontology() {
     }
     assert!(
         model_out.is_some(),
-        "Verified must hand back Some(VerifiedModel) — that is the only \
-         verdict allowed to"
+        "a clean, unmodified build must yield a certificate after verification"
     );
 }
 

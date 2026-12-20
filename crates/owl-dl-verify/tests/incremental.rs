@@ -54,7 +54,7 @@ fn verified_model(internal: &InternalOntology) -> (owl_dl_verify::VerifiedModel,
         "base ontology must verify cleanly: {verdict:?}"
     );
     (
-        model_out.expect("Verified always hands back Some(VerifiedModel)"),
+        model_out.expect("a clean, unmodified build must yield a certificate after verification"),
         domain_size,
     )
 }

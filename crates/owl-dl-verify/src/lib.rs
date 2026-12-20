@@ -131,13 +131,13 @@ pub struct Violation {
 
 /// The outcome of checking a model against every axiom in its ontology.
 ///
-/// `domain_size` is on ALL THREE variants: `verify` consumes the model by
-/// value, so a caller has no other way to recover it once a verdict comes
-/// back. `Violated` OUTRANKS `Unresolved` — a run that produces both is
-/// reported `Violated` — but it still carries its own `unresolved` rows, so
-/// coverage is never hidden behind a violation: a caller can see both "I
-/// found a violation" and "N axiom forms I could not judge" from the one
-/// verdict.
+/// Every verdict carries the domain size because [`verify`] consumes the model.
+/// A violation normally takes precedence and retains any unresolved reasons.
+/// If construction hit a bound, missing witnesses can cause spurious violations,
+/// so [`verify`] reports `Unresolved` instead.
+///
+/// A `Verified` verdict alone does not establish eligibility for reuse.
+/// Check the [`VerifiedModel`] returned alongside the verdict.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Verdict {
     Verified {
@@ -155,9 +155,9 @@ pub enum Verdict {
     },
 }
 
-/// Type-state witness that a [`FiniteModel`] was checked against its own
-/// ontology by [`verify`] and found to satisfy every axiom `check_axiom`
-/// could judge (see [`Verdict::Verified`]).
+/// Evidence that [`build_model`] completed without unresolved reasons and
+/// [`verify`] checked every axiom on the unmodified model. The caller must
+/// supply the original ontology to both functions.
 ///
 /// The inner `FiniteModel` is a PRIVATE tuple field, so nothing outside this
 /// module can construct a `VerifiedModel` other than by going through

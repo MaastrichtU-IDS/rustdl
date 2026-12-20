@@ -1974,7 +1974,6 @@ fn reasoner_pool() -> Option<&'static rayon::ThreadPool> {
             build_reasoner_pool(
                 rayon_stack_bytes(),
                 default_rayon_threads,
-                address_space_threads,
                 build_pool_or_clean_up,
             )
         })
@@ -2040,48 +2039,13 @@ fn default_rayon_threads() -> usize {
         .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, std::num::NonZero::get))
 }
 
-/// An upper bound on how many workers with `stack`-byte stacks fit in the address space
-/// still free under `RLIMIT_AS` (its soft limit minus the current `VmSize`), or `None`
-/// when there is no limit or it cannot be read. Linux only (`/proc/self`). It counts
-/// stacks only, so it can overshoot (malloc arenas and the reasoning itself need room
-/// too) but not undershoot; the halving from there finds the count that fits. It only
-/// saves the attempts between the default count and this bound.
-fn address_space_threads(stack: usize) -> Option<usize> {
-    #[cfg(target_os = "linux")]
-    {
-        let limits = std::fs::read_to_string("/proc/self/limits").ok()?;
-        let line = limits
-            .lines()
-            .find(|l| l.starts_with("Max address space"))?;
-        // "Max address space   <soft>   <hard>   bytes"
-        let soft: usize = line
-            .trim_start_matches("Max address space")
-            .split_whitespace()
-            .next()?
-            .parse()
-            .ok()?;
-        let status = std::fs::read_to_string("/proc/self/status").ok()?;
-        let vm_kib: usize = status
-            .lines()
-            .find_map(|l| l.strip_prefix("VmSize:"))?
-            .split_whitespace()
-            .next()?
-            .parse()
-            .ok()?;
-        Some(soft.saturating_sub(vm_kib * 1024) / stack.max(1))
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = stack;
-        None
-    }
-}
-
 /// The next, smaller thread count [`build_reasoner_pool`] tries: a quarter fewer (one
 /// fewer below four), down to 0. Steps of a quarter rather than halving land closer to
-/// what fits: an attempt costs only some thread spawns, and the capacity left after a
-/// failed attempt is noisy (each worker's malloc arena is reserved when it first
-/// allocates, racing the spawns of the others).
+/// what fits: an attempt costs only some thread spawns, and what fits is noisy (each
+/// worker's malloc arena, up to 64 MiB of address space, is reserved when it first
+/// allocates, racing the spawns of the others). A cap computed up front from
+/// `RLIMIT_AS` was tried and measured worse: it counts the arenas a failed attempt left
+/// behind as used, though later workers reuse them, and so skips counts that fit.
 fn shrink_threads(n: usize) -> usize {
     if n >= 4 {
         n * 3 / 4
@@ -2098,11 +2062,8 @@ const MIN_FALLBACK_STACK: usize = 2 * 1024 * 1024;
 /// 1. The first attempt passes no thread count, so rayon picks it exactly as it did for
 ///    the old global pool (`RAYON_NUM_THREADS`, else one per CPU). When this succeeds
 ///    nothing changes: same threads, same stack.
-/// 2. If it fails, the next attempt is capped by the stacks that fit in the free address
-///    space under `RLIMIT_AS` ([`address_space_threads`], when that is known and below
-///    the default count; else a quarter below the default), and from there the thread
-///    count shrinks by a quarter at a time ([`shrink_threads`]) down to 1, at the full
-///    stack.
+/// 2. If it fails, the thread count shrinks by a quarter at a time ([`shrink_threads`])
+///    down to 1, at the full stack.
 ///    Each failed attempt joins the workers it started first
 ///    ([`build_pool_or_clean_up`]), so the next one starts clean.
 /// 3. Then one thread with the stack halved down to [`MIN_FALLBACK_STACK`]. A smaller
@@ -2116,18 +2077,13 @@ const MIN_FALLBACK_STACK: usize = 2 * 1024 * 1024;
 fn build_reasoner_pool<P, E: std::fmt::Display>(
     stack: usize,
     default_threads: impl FnOnce() -> usize,
-    fitting_threads: impl FnOnce(usize) -> Option<usize>,
     mut build: impl FnMut(Option<usize>, usize) -> Result<P, E>,
 ) -> Option<P> {
     let mut last_err = match build(None, stack) {
         Ok(p) => return Some(p),
         Err(e) => e.to_string(),
     };
-    let default = default_threads();
-    let mut n = match fitting_threads(stack) {
-        Some(fit) if fit < default => fit.max(1),
-        _ => shrink_threads(default),
-    };
+    let mut n = shrink_threads(default_threads());
     let mut attempts: Vec<(usize, usize)> = Vec::new();
     while n >= 1 {
         attempts.push((n, stack));
@@ -23575,14 +23531,12 @@ mod reasoner_pool_tests {
     /// the attempts made plus the one that succeeded.
     fn schedule(
         default_threads: usize,
-        fit: Option<usize>,
         ok: impl Fn(Option<usize>, usize) -> bool,
     ) -> (Vec<Attempt>, Option<Attempt>) {
         let mut tried = Vec::new();
         let got = build_reasoner_pool(
             32 * MIB,
             || default_threads,
-            |_| fit,
             |n, stack| {
                 tried.push((n, stack));
                 if ok(n, stack) {
@@ -23597,14 +23551,14 @@ mod reasoner_pool_tests {
 
     #[test]
     fn a_pool_that_builds_is_built_once_with_rayons_default_thread_count() {
-        let (tried, got) = schedule(16, None, |_, _| true);
+        let (tried, got) = schedule(16, |_, _| true);
         assert_eq!(tried, [(None, 32 * MIB)]);
         assert_eq!(got, Some((None, 32 * MIB)));
     }
 
     #[test]
     fn threads_shrink_at_the_full_stack_before_the_stack_does() {
-        let (tried, got) = schedule(16, None, |n, _| n == Some(2));
+        let (tried, got) = schedule(16, |n, _| n == Some(2));
         assert_eq!(
             tried,
             [
@@ -23622,7 +23576,7 @@ mod reasoner_pool_tests {
 
     #[test]
     fn one_thread_then_smaller_stacks_then_none() {
-        let (tried, got) = schedule(4, None, |_, _| false);
+        let (tried, got) = schedule(4, |_, _| false);
         assert_eq!(
             tried,
             [
@@ -23637,18 +23591,5 @@ mod reasoner_pool_tests {
             ]
         );
         assert_eq!(got, None);
-    }
-
-    #[test]
-    fn the_first_retry_is_sized_from_the_free_address_space() {
-        let (tried, got) = schedule(64, Some(5), |n, _| n == Some(5));
-        assert_eq!(tried, [(None, 32 * MIB), (Some(5), 32 * MIB)]);
-        assert_eq!(got, Some((Some(5), 32 * MIB)));
-        // A fit at or above the default count says nothing: shrink from the default.
-        let (tried, _) = schedule(8, Some(100), |n, _| n == Some(6));
-        assert_eq!(tried, [(None, 32 * MIB), (Some(6), 32 * MIB)]);
-        // A fit of zero still tries one thread.
-        let (tried, _) = schedule(8, Some(0), |n, _| n == Some(1));
-        assert_eq!(tried, [(None, 32 * MIB), (Some(1), 32 * MIB)]);
     }
 }

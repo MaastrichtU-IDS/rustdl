@@ -101,10 +101,8 @@ All notable changes to rustdl are documented here. Format is based on
   parallel loop panicked with "The global thread pool has not been initialized": the CLI exited
   101, and Python raised `PanicException` for that call and every later one in the process. The
   reasoner now runs its parallel loops on a private pool. If that pool cannot be built, the
-  workers the failed attempt started are joined first, and it is retried with at most as many
-  threads as there are stacks that fit in the free address space under the limit (or a
-  quarter fewer, when the limit is not known), shrinking by a quarter at a time down to one,
-  then with one thread and a stack halved down to 2 MiB. A line on stderr says what it runs
+  workers the failed attempt started are joined first, and it is retried with a quarter fewer
+  threads at a time down to one, then with one thread and a stack halved down to 2 MiB. A line on stderr says what it runs
   with. If not even that builds, the loops run sequentially
   on the calling thread. When the pool builds at the first attempt, the thread count
   (`RAYON_NUM_THREADS`, else one per CPU) and the stack size are as before.

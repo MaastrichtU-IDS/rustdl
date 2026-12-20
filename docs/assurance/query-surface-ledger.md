@@ -1735,3 +1735,56 @@ positives.
 - run 1: `REPORT-full.md`, `full/`, `abox-*`;
 - run 2: `rerun/REPORT-rerun.md`, `rerun/diff.json`;
 - the harness copy: `harness/`.
+
+## Mutant kill matrix against the CI soundness net (#363 F part 2a, 2026-12-20)
+
+**Method.** Every stored mutant applies to main since #758, so each is measured at one base:
+08cbe209. Each mutant is that base plus the patch, and the control is that base. There are 18
+`--profile ci-net` builds, made in sequence in one worktree. The control was rebuilt last with an
+identical sha256, and every mutant's sha256 differs from it.
+- `check.py --mode full` on every arm. `--mode defaults` only on full-mode survivors whose fault
+  is on a net surface.
+- A kill is a FAIL the control lacks.
+- The control's one full-mode FAIL is `r-ro perpair`: a timeout at the 120 s call cap under
+  3-job contention. It passes serially on one core in 191 CPU-s, so it is excluded.
+- MD1 and MD4 were also re-run on the data_range round (500 cases, the oracle cache, the control
+  at the same base).
+- Predictions were declared before any run. Data: `~/rustdl/sweeps/assurance/363/part2a/`.
+- Cost: 5.7 core-hours.
+
+| mutant | net full | net defaults | killed_by | prediction |
+|---|---|---|---|---|
+| M1 | 1 FP (`laws-all_unsat`, false inconsistency) | | CI-net-full | uncertain → killed |
+| M3 | 5 signalled misses (c708) | | CI-net-full | kill held; predicted FPs, so the kind failed |
+| M4 | 501 FAILs, 30 unsignalled misses | | CI-net-full | **failed**: predicted off-surface, but perpair uses the expression probe |
+| M5 | 0 | – | none | held (off-surface) |
+| M6 | 462 realize type FPs | | CI-net-full | held |
+| M7 | 0 | 113 perpair unsat FPs | CI-net-defaults | uncertain → killed |
+| M8a | 2 unsignalled misses (`laws-gci_domain_nonatomic`) | | CI-net-full | uncertain → killed |
+| M8b | 8 unsat FPs (g363c/d) | | CI-net-full | held |
+| M9 | 244,311 classify FPs | | CI-net-full | held |
+| M10 | 0 | – | none | held (off-surface) |
+| M11 | 0 | – | none | held (off-surface) |
+| M12 | 0 | – | none | held (off-surface) |
+| M13 | 5 FPs (`laws-nary_duplicate_538`) | | CI-net-full | uncertain → killed |
+| ME1 | 0 | 6,821 classify FPs | CI-net-defaults | uncertain → killed |
+| ME2 | 0 | – | none | held (unreachable from the CLI) |
+| MD1 | 7 unsignalled misses (4 g363d fixtures) | | CI-net-full | **failed**: predicted ≥ 10 |
+| MD4 | 31 unsat FPs, 5 unsignalled misses | | CI-net-full | held |
+
+**Gen re-derivation, data_range, 500 cases.**
+- **MD1:** 19 cases detected, all in the finding tier (15 pair and 13 unsat misses). The old round
+  had 20, one of them a budget cut. The prediction (≥ 20) **failed**: on this profile, forcing the
+  #651 risks false adds nothing.
+- **MD4:** 25 cases detected (20 finding, 5 exposed); the old round had 19 (14, 5). The
+  predicted counts held, but the predicted mechanism **failed**. Its exposed misses are not
+  promoted. The gain is unsat, sat and saturation-only FPs (12 each, up from 5), because an
+  integer key now never holds a whole decimal.
+
+**What this says.** The net kills 12 of the 17 mutants. The 5 survivors (M5, M10, M11, M12,
+ME2) break surfaces the net never runs: `disjoint`, `individuals`, `--saturation-only`, and the
+library's process-global state. Part 2b runs their default tests.
+- The two defaults-mode kills (M7, ME1) rest on budget cuts, so they depend on host timing. The
+  CI runner cuts less than this host, so these kills are weaker evidence than the full-mode
+  ones.
+- The net's laws fixtures carry four of the kills (M1, M8a, M13, and part of M4's).

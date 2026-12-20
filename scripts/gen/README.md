@@ -134,7 +134,7 @@ Built after #589 Step 1 (#639), which made every surface report `data_case_split
 - MD3: `IntInterval::capacity` one too small (false unsat under counting);
 - MD4: a whole decimal never equals an integer. At d8229918 the plant was `decimal_as_int` always `None`; rebased by #363 it sits in `whole_decimal`, which also reaches #641's `int_set_holds_decimal` and flips the split-risk "meets" arm from over-flagging to under-flagging (an MD4 miss can now be certified).
 
-The MD1 and MD4 figures recorded in `docs/assurance/query-surface-ledger.md` (the MD table) predate the #363 rebase, which widened both plants (MD1 also forces the #651 risks false): re-derive them before citing.
+The MD table's figures in `docs/assurance/query-surface-ledger.md` predate the #363 rebase, which widened MD1 and MD4. Re-derived at 08cbe209 (#363 part 2a, same 500 cases and oracle cache, control at the same base): MD1 detects 19/500 (all finding; 15 pair and 13 unsat misses), and MD4 25/500 (20 finding, 5 exposed). MD4's gain is unsat/sat FPs (12, from 5), not certified misses: its exposed misses stay exposed.
 
 ## Signed-zero fuzz (profile `data_zero`, `run.py run --realize --sat`)
 

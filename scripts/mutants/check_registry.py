@@ -29,7 +29,10 @@ import sys
 from pathlib import Path
 
 DIRS = ("scripts/mutants", "scripts/gen/mutants")
-COLUMNS = ["patch", "id", "base", "layer", "expect", "killed_by", "verdict", "reason", "reviewer"]
+COLUMNS = [
+    "patch", "id", "base", "layer", "expect", "killed_by", "measured_at", "verdict", "reason",
+    "reviewer",
+]
 
 
 def header_field(text: str, name: str) -> str | None:
@@ -57,7 +60,12 @@ def main() -> int:
         if len(cells) != len(COLUMNS):
             errors.append(f"registry data row {n}: {len(cells)} columns, want {len(COLUMNS)}")
             continue
-        rows.append(dict(zip(COLUMNS, cells)))
+        row = dict(zip(COLUMNS, cells))
+        if row["measured_at"] != "-" and not re.fullmatch(r"[0-9a-f]{40}", row["measured_at"]):
+            errors.append(f"{row['patch']}: measured_at must be '-' or a full commit sha")
+        if (row["measured_at"] == "-") != (row["killed_by"] == "-"):
+            errors.append(f"{row['patch']}: killed_by and measured_at must be set together")
+        rows.append(row)
     seen: dict[str, dict] = {}
     for r in rows:
         if r["patch"] in seen:

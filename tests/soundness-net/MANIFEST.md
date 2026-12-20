@@ -233,7 +233,10 @@ Every check here was run once, with the result shown. A net that cannot fail pro
     green. On every other fixture it adds nothing, because the mutation only fires on
     universal-role input.
   - **MD1** (`data_case_split_risk` always false): outside its own round it adds 10 unsignalled
-    misses, on 363z data-split fixtures.
+    misses, on 363z data-split fixtures. Rebased (#758) and re-run at 08cbe209 against a control
+    at the same base: 7 unsignalled misses, on 4 g363d fixtures.
+  - **The full kill matrix** for the stored mutants is in `scripts/mutants/registry.tsv`
+    (#363 part 2a).
 
 ## Determinism and budgets
 

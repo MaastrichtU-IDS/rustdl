@@ -1045,7 +1045,8 @@ impl FloatRange {
         result
     }
 
-    /// True iff the range contains no float value.
+    /// Checks endpoint order alone. Use `float_range_holds_nothing` to also
+    /// detect adjacent exclusive endpoints at the datatype’s precision.
     /// A range `[a, b]`/`(a, b]`/etc. is empty when `a > b`, or when
     /// `a == b` and at least one endpoint is exclusive (the open interval
     /// `(v, v)` contains nothing).
@@ -1059,6 +1060,32 @@ impl FloatRange {
             _ => false, // unbounded end → non-empty
         }
     }
+}
+
+/// #589: an IEEE range with no representable value: crossed bounds, or exclusive bounds
+/// with nothing between them in the type's precision (`float(1.0, 1.0000001)` holds no
+/// `f32`). The bounds of an `xsd:float` range are `f32` values widened to `f64`.
+pub(crate) fn float_range_holds_nothing(r: FloatRange, single: bool) -> bool {
+    if r.is_empty() {
+        return true;
+    }
+    let (Some(lo), Some(hi)) = (r.min, r.max) else {
+        return false;
+    };
+    #[allow(clippy::cast_possible_truncation)]
+    let (lo, hi) = if single {
+        let (l, h) = (lo as f32, hi as f32);
+        (
+            f64::from(if r.min_incl { l } else { l.next_up() }),
+            f64::from(if r.max_incl { h } else { h.next_down() }),
+        )
+    } else {
+        (
+            if r.min_incl { lo } else { lo.next_up() },
+            if r.max_incl { hi } else { hi.next_down() },
+        )
+    };
+    lo > hi
 }
 
 /// Phase D8 (2026-06-09): a totally-ordered range with EXPLICIT
@@ -3187,7 +3214,8 @@ fn fold_same_bucket(members: Vec<RangeBucket>) -> Option<DataIntersectionDkey> {
             // Check for emptiness.
             let empty = match &result {
                 RangeBucket::Integer(r) => r.is_empty(),
-                RangeBucket::Float(r) | RangeBucket::Double(r) => r.is_empty(),
+                RangeBucket::Float(r) => float_range_holds_nothing(*r, true),
+                RangeBucket::Double(r) => float_range_holds_nothing(*r, false),
                 RangeBucket::Decimal(r) => r.is_empty(),
                 RangeBucket::Date(r) => r.is_empty(),
                 RangeBucket::DateTime(r) => r.is_empty(),

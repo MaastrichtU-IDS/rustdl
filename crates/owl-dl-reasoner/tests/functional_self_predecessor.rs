@@ -1,0 +1,83 @@
+//! #765: a blocked sibling may never generate the predecessor that would
+//! force it into the self class. Exercise the default classifier directly.
+#![allow(clippy::unwrap_used)]
+
+use horned_owl::io::{ParserConfiguration, ofn::reader::read};
+use horned_owl::model::RcStr;
+use horned_owl::ontology::set::SetOntology;
+
+fn unsat(body: &str) -> Vec<String> {
+    let source = format!(
+        "Prefix(:=<http://ex.org/>)\nOntology(
+        Declaration(Class(:A)) Declaration(Class(:B))
+        Declaration(Class(:D)) Declaration(Class(:E))
+        Declaration(ObjectProperty(:r)) Declaration(ObjectProperty(:ri))
+        Declaration(ObjectProperty(:s)) Declaration(ObjectProperty(:q))
+        {body})"
+    );
+    let (ontology, _): (SetOntology<RcStr>, _) = read(
+        &mut std::io::Cursor::new(source),
+        ParserConfiguration::default(),
+    )
+    .unwrap();
+    let result = owl_dl_reasoner::classify(&ontology).unwrap();
+    assert!(!result.stats().inconsistent);
+    let mut names: Vec<_> = result
+        .unsatisfiable_classes()
+        .into_iter()
+        .map(|iri| iri.strip_prefix("http://ex.org/").unwrap().to_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+const W0760: &str = "
+    InverseObjectProperties(:r :ri)
+    FunctionalObjectProperty(:r)
+    SubClassOf(:B ObjectSomeValuesFrom(:ri :D))
+    SubClassOf(:D ObjectHasSelf(:r))
+    SubClassOf(:E ObjectMinCardinality(2 :ri :B))";
+
+#[test]
+fn distinct_self_predecessors_cannot_share_a_target() {
+    // Every B is a D and can only point to itself via r.
+    assert_eq!(unsat(W0760), ["E"]);
+}
+
+#[test]
+fn forced_filler_type_exceeds_qualified_maximum() {
+    // w0724: E implies A, so B has incompatible bounds. A requires B.
+    let body = "
+        InverseObjectProperties(:r :ri)
+        FunctionalObjectProperty(:r)
+        SubClassOf(:A ObjectSomeValuesFrom(:s :B))
+        SubClassOf(:A ObjectHasSelf(:r))
+        SubClassOf(:B ObjectMinCardinality(2 :q :E))
+        SubClassOf(:B ObjectMaxCardinality(1 :q :A))
+        SubClassOf(:E ObjectSomeValuesFrom(:ri :A))";
+    assert_eq!(unsat(body), ["A", "B", "E"]);
+    assert!(unsat(&body.replace("FunctionalObjectProperty(:r)", "")).is_empty());
+}
+
+#[test]
+fn no_forced_identity_without_the_matching_self_loop() {
+    for replacement in ["ObjectHasSelf(:s)", "ObjectUnionOf(ObjectHasSelf(:r) :A)"] {
+        assert!(unsat(&W0760.replace("ObjectHasSelf(:r)", replacement)).is_empty());
+    }
+}
+
+#[test]
+fn functionality_must_have_the_right_direction() {
+    // A functional outgoing edge to a self-looping D does not imply D.
+    let body = "
+        FunctionalObjectProperty(:r)
+        SubClassOf(:D ObjectHasSelf(:r))
+        SubClassOf(:B ObjectSomeValuesFrom(:r :D))
+        DisjointClasses(:B :D)";
+    assert!(unsat(body).is_empty());
+    let inverse = body.replace(
+        "FunctionalObjectProperty",
+        "InverseFunctionalObjectProperty",
+    );
+    assert_eq!(unsat(&inverse), ["B"]);
+}

@@ -156,6 +156,11 @@ That is every consistent ontology outside the fragment where
 `Classification.completeness_guaranteed` is `True` (pure EL, nothing cut, dropped
 or trusted).
 
+The per-query functions emit it too (#674) when the call's answer rested on a
+main-tableau model the reasoner did not prove (a pair block where role chains were
+not encoded, #712; `rustdl.unencoded_chain_block_sats()` counts them process-wide).
+A "satisfiable", "not entailed", missing instance or "consistent" may then be a miss.
+
 `is_class_satisfiable`, `is_subclass_of` (#428), `is_instance_of`,
 `instances_of`, `same_individuals`, `different_individuals`,
 the `class_expression_*` queries, `object_property_values`,

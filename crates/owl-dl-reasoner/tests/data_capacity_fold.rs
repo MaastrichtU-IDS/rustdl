@@ -1091,18 +1091,6 @@ SubClassOf(:X DataMinCardinality(2 :d DataOneOf("1"^^xsd:int)))"#,
         entailed: "X<A X<B X<C X<Nothing",
     },
     Case {
-        name: "q/dt_24",
-        body: r#"Declaration(Class(:C)) Declaration(Class(:X)) Declaration(Class(:A)) Declaration(Class(:B))
-Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:d1)) Declaration(DataProperty(:d2))
-Declaration(ObjectProperty(:r))
-DataPropertyRange(:d DataOneOf("2020-01-01T24:00:00"^^xsd:dateTime "2020-01-02T00:00:00"^^xsd:dateTime "2020-01-03T00:00:00"^^xsd:dateTime))
-SubClassOf(:C DataMinCardinality(2 :d))
-SubClassOf(:X DataMinCardinality(3 :d))"#,
-        consistent: true,
-        classes: "A B C X",
-        entailed: "",
-    },
-    Case {
         name: "q/dt_pt",
         body: r#"Declaration(Class(:C)) Declaration(Class(:X)) Declaration(Class(:A)) Declaration(Class(:B))
 Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:d1)) Declaration(DataProperty(:d2))
@@ -1879,3 +1867,22 @@ SubClassOf(:X ObjectIntersectionOf(DataHasValue(:d "0.0"^^xsd:double) DataSomeVa
         entailed: "",
     },
 ];
+
+// #768: the recorded HermiT closure for q/dt_24 was empty. XML Schema 1.1
+// §3.3.7.2 maps endOfDayFrag to midnight of the next day, leaving two
+// distinct values. Keep the full closure and satisfiability checks here.
+#[test]
+fn midnight_aliases_count_once() {
+    check(&Case {
+        name: "q/dt_24",
+        body: r#"Declaration(Class(:C)) Declaration(Class(:X)) Declaration(Class(:A)) Declaration(Class(:B))
+Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:d1)) Declaration(DataProperty(:d2))
+Declaration(ObjectProperty(:r))
+DataPropertyRange(:d DataOneOf("2020-01-01T24:00:00"^^xsd:dateTime "2020-01-02T00:00:00"^^xsd:dateTime "2020-01-03T00:00:00"^^xsd:dateTime))
+SubClassOf(:C DataMinCardinality(2 :d))
+SubClassOf(:X DataMinCardinality(3 :d))"#,
+        consistent: true,
+        classes: "A B C X",
+        entailed: "X<A X<B X<C X<Nothing",
+    });
+}

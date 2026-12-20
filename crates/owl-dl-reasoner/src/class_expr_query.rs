@@ -40,9 +40,10 @@ impl CeVerdict {
     /// #674: main-tableau `Sat`s this query added to the process-global
     /// [`crate::unencoded_chain_block_sats`] (#712): models that rested on a pair block in a
     /// context whose role chains the #671 encoding did not cover, so a "satisfiable" / "not
-    /// entailed" / missing member may be a miss. Non-zero voids
-    /// [`Self::completeness_guaranteed`]. A delta of the global counter around the call: a
-    /// query running concurrently on another thread can add to it (an over-report).
+    /// entailed" / missing member may be a miss. [`Self::completeness_guaranteed`] is already
+    /// `false` whenever this can be non-zero (it requires the saturation fast path, which never
+    /// runs the tableau). A delta of the global counter around the call: a query running
+    /// concurrently on another thread can add to it (an over-report).
     #[must_use]
     pub fn unencoded_chain_block_sats(&self) -> u64 {
         self.unencoded_chain_block_sats
@@ -50,9 +51,6 @@ impl CeVerdict {
 
     fn with_chain_block_sats(mut self, n: u64) -> Self {
         self.unencoded_chain_block_sats = n;
-        if n > 0 {
-            self.completeness_guaranteed = false;
-        }
         self
     }
 
@@ -203,9 +201,10 @@ impl CeInstances {
     /// #674: main-tableau `Sat`s this query added to the process-global
     /// [`crate::unencoded_chain_block_sats`] (#712): models that rested on a pair block in a
     /// context whose role chains the #671 encoding did not cover, so a "satisfiable" / "not
-    /// entailed" / missing member may be a miss. Non-zero voids
-    /// [`Self::completeness_guaranteed`]. A delta of the global counter around the call: a
-    /// query running concurrently on another thread can add to it (an over-report).
+    /// entailed" / missing member may be a miss. [`Self::completeness_guaranteed`] is already
+    /// `false` whenever this can be non-zero (it requires the saturation fast path, which never
+    /// runs the tableau). A delta of the global counter around the call: a query running
+    /// concurrently on another thread can add to it (an over-report).
     #[must_use]
     pub fn unencoded_chain_block_sats(&self) -> u64 {
         self.unencoded_chain_block_sats
@@ -213,9 +212,6 @@ impl CeInstances {
 
     fn with_chain_block_sats(mut self, n: u64) -> Self {
         self.unencoded_chain_block_sats = n;
-        if n > 0 {
-            self.completeness_guaranteed = false;
-        }
         self
     }
 

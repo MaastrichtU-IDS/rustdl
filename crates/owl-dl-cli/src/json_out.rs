@@ -1950,11 +1950,11 @@ pub(crate) struct ProveJson {
     /// other surfaces. A proof that needs a dropped axiom is missing and
     /// `"not-entailed"` may be wrong. Empty when nothing was dropped. Added without a
     /// `schema_version` bump.
+    pub(crate) dropped: BTreeMap<String, u64>,
     /// #674: main-tableau models this run rested on a pair block in a context whose role
     /// chains the #671 encoding did not cover (#712): `entailed: false` may then be a miss.
     /// The process-global count, as in `sat-expr --json`; the stderr note says the same.
     pub(crate) unencoded_chain_block_sats: u64,
-    pub(crate) dropped: BTreeMap<String, u64>,
 }
 
 #[derive(Serialize)]

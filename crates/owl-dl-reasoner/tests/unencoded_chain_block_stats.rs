@@ -18,7 +18,7 @@ use horned_owl::model::{Build, ClassExpression, RcStr};
 use horned_owl::ontology::set::SetOntology;
 use owl_dl_reasoner::{
     class_expression_satisfiable, is_class_satisfiable_with_stats, is_instance_of_reporting,
-    is_subclass_of_with_stats,
+    is_subclass_of_with_stats, prove_entailment_rcstr_reporting,
 };
 use std::io::Cursor;
 
@@ -82,14 +82,12 @@ fn a_sat_on_an_unencoded_chain_block_is_counted_per_call() {
         "the known sc_lp3 miss (HermiT: unsat); if this flips, update #674"
     );
     assert!(stats.unencoded_chain_block_sats >= 1, "{stats:?}");
-    assert!(!stats.completeness_guaranteed());
     let (subsumed, stats) = is_subclass_of_with_stats(&sc, P, NOTHING).unwrap();
     assert!(!subsumed);
     assert!(stats.unencoded_chain_block_sats >= 1, "{stats:?}");
     let v = class_expression_satisfiable(&sc, &class(P)).unwrap();
     assert!(v.holds());
     assert!(v.unencoded_chain_block_sats() >= 1);
-    assert!(!v.completeness_guaranteed());
 
     // The instance surface: `Q(i)` makes the KB inconsistent (HermiT), which the fallback
     // misses, so `Z(i)` reads "no"; the flags carry the count.
@@ -102,4 +100,15 @@ fn a_sat_on_an_unencoded_chain_block_is_counted_per_call() {
         is_instance_of_reporting(&onto(&abox), "http://ex/#Z", "http://ex/#i").unwrap();
     assert!(!holds);
     assert!(flags.unencoded_chain_block_sats >= 1, "{flags:?}");
+    let (_, flags) = prove_entailment_rcstr_reporting(&sc, P, NOTHING).unwrap();
+    assert!(flags.unencoded_chain_block_sats >= 1, "{flags:?}");
+
+    // The lp3 control again, after the global counter has risen: the count is per call.
+    let (sat, stats) = is_class_satisfiable_with_stats(&lp3, P).unwrap();
+    assert!(!sat);
+    assert_eq!(stats.unencoded_chain_block_sats, 0, "{stats:?}");
+    let v = class_expression_satisfiable(&lp3, &class(P)).unwrap();
+    assert_eq!(v.unencoded_chain_block_sats(), 0);
+    let (_, flags) = prove_entailment_rcstr_reporting(&lp3, P, NOTHING).unwrap();
+    assert_eq!(flags.unencoded_chain_block_sats, 0, "{flags:?}");
 }

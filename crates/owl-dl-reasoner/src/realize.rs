@@ -304,9 +304,12 @@ pub struct InstanceFlags {
     /// #674: main-tableau `Sat`s this query added to the process-global
     /// [`crate::unencoded_chain_block_sats`] (#712): models that rested on a pair block in a
     /// context whose role chains the #671 encoding did not cover, so a "not an instance" may
-    /// be a miss. Set by [`is_instance_of_reporting`] and [`instances_of_reporting`] as a
-    /// delta of the global counter around the call (a query running concurrently on another
-    /// thread can add to it: an over-report).
+    /// be a miss. Set by [`is_instance_of_reporting_internal`] and
+    /// [`instances_of_reporting_internal`] (so by their public `_reporting` forms and
+    /// `class_expression_instances`) as a delta of the global counter around the call (a query
+    /// running concurrently on another thread can add to it: an over-report). The other
+    /// functions returning `InstanceFlags` (the saturation-only and justification paths) leave
+    /// it 0, which there means "not measured".
     pub unencoded_chain_block_sats: u64,
 }
 
@@ -355,27 +358,16 @@ pub fn is_instance_of_reporting<A: ForIRI>(
     class_iri: &str,
     individual_iri: &str,
 ) -> Result<(bool, InstanceFlags), ReasonError> {
-    let (r, chain_block_sats) = crate::with_chain_block_delta(|| {
-        let internal = convert_ontology(ontology)?;
-        let (r, sci) = crate::with_string_check_scope(|| {
-            is_instance_of_reporting_internal(&internal, class_iri, individual_iri)
-        });
-        r.map(|(holds, flags)| {
-            let flags = InstanceFlags {
-                string_check_incomplete: sci,
-                ..flags
-            };
-            (holds, flags)
-        })
+    let internal = convert_ontology(ontology)?;
+    let (r, sci) = crate::with_string_check_scope(|| {
+        is_instance_of_reporting_internal(&internal, class_iri, individual_iri)
     });
-    r.map(|(v, flags)| {
-        (
-            v,
-            InstanceFlags {
-                unencoded_chain_block_sats: chain_block_sats,
-                ..flags
-            },
-        )
+    r.map(|(holds, flags)| {
+        let flags = InstanceFlags {
+            string_check_incomplete: sci,
+            ..flags
+        };
+        (holds, flags)
     })
 }
 
@@ -450,6 +442,25 @@ fn resolve_instance_class(
 ///
 /// See [`ReasonError`].
 pub fn is_instance_of_reporting_internal(
+    internal: &InternalOntology,
+    class_iri: &str,
+    individual_iri: &str,
+) -> Result<(bool, InstanceFlags), ReasonError> {
+    let (r, n) = crate::with_chain_block_delta(|| {
+        is_instance_of_reporting_internal_unwrapped(internal, class_iri, individual_iri)
+    });
+    r.map(|(v, flags)| {
+        (
+            v,
+            InstanceFlags {
+                unencoded_chain_block_sats: n,
+                ..flags
+            },
+        )
+    })
+}
+
+fn is_instance_of_reporting_internal_unwrapped(
     internal: &InternalOntology,
     class_iri: &str,
     individual_iri: &str,
@@ -1048,27 +1059,15 @@ pub fn instances_of_reporting<A: ForIRI>(
     ontology: &SetOntology<A>,
     class_iri: &str,
 ) -> Result<(Vec<String>, InstanceFlags), ReasonError> {
-    let (r, chain_block_sats) = crate::with_chain_block_delta(|| {
-        let internal = convert_ontology(ontology)?;
-        let (r, sci) = crate::with_string_check_scope(|| {
-            instances_of_reporting_internal(&internal, class_iri)
-        });
-        r.map(|(members, flags)| {
-            let flags = InstanceFlags {
-                string_check_incomplete: sci,
-                ..flags
-            };
-            (members, flags)
-        })
-    });
-    r.map(|(v, flags)| {
-        (
-            v,
-            InstanceFlags {
-                unencoded_chain_block_sats: chain_block_sats,
-                ..flags
-            },
-        )
+    let internal = convert_ontology(ontology)?;
+    let (r, sci) =
+        crate::with_string_check_scope(|| instances_of_reporting_internal(&internal, class_iri));
+    r.map(|(members, flags)| {
+        let flags = InstanceFlags {
+            string_check_incomplete: sci,
+            ..flags
+        };
+        (members, flags)
     })
 }
 
@@ -1100,6 +1099,24 @@ pub fn instances_of_internal(
 ///
 /// See [`ReasonError`].
 pub fn instances_of_reporting_internal(
+    internal: &InternalOntology,
+    class_iri: &str,
+) -> Result<(Vec<String>, InstanceFlags), ReasonError> {
+    let (r, n) = crate::with_chain_block_delta(|| {
+        instances_of_reporting_internal_unwrapped(internal, class_iri)
+    });
+    r.map(|(v, flags)| {
+        (
+            v,
+            InstanceFlags {
+                unencoded_chain_block_sats: n,
+                ..flags
+            },
+        )
+    })
+}
+
+fn instances_of_reporting_internal_unwrapped(
     internal: &InternalOntology,
     class_iri: &str,
 ) -> Result<(Vec<String>, InstanceFlags), ReasonError> {

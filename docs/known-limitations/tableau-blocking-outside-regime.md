@@ -145,13 +145,14 @@ With `RUSTDL_NONSIMPLE_MAX_ROLE_STATES=500`, `sc_lp3`'s analysis succeeds
 - `sat`, `subclass`, `explain`: these have no `--json`, so the #712 stderr note is their only
   signal.
 - Python `is_class_satisfiable` and `is_subclass_of` (and every other per-query function):
-  an `IncompleteQueryWarning` naming #712 since #674 (a per-call delta of the process-wide
+  a `CompletenessNotGuaranteedWarning` naming #712 since #674 (a per-call delta of the process-wide
   `rustdl.unencoded_chain_block_sats()` counter). Before, only the counter rose.
 - Library: `QueryStats::unencoded_chain_block_sats` (from the `_with_stats` functions),
+  `ProveFlags::unencoded_chain_block_sats` (`prove_entailment_rcstr_reporting`),
   `CeVerdict::unencoded_chain_block_sats`, `CeInstances::unencoded_chain_block_sats` and
-  `InstanceFlags::unencoded_chain_block_sats` (from the `_reporting` functions), per call since
-  #674; a non-zero count voids `completeness_guaranteed`. A function without a stats or flags
-  result (`is_class_satisfiable`, `instances_of`) has only the global counter.
+  `InstanceFlags::unencoded_chain_block_sats` (from the instance `_reporting` functions), per
+  call since #674. A function without a stats or flags result (`is_class_satisfiable`,
+  `instances_of`, `realize`) has only the global counter.
 - `prove --json`: `unencoded_chain_block_sats` since #674 (the process-global count).
 - `classify`: `unencoded_chain_block_sats: 0` (the wedge's trusted `Sat` answers first), so
   only `completeness_guaranteed: false` and `trusted_sat_refutations > 0`. `diagnose` and

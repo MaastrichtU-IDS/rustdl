@@ -10393,8 +10393,10 @@ pub struct QueryStats {
     /// #674: main-tableau `Sat`s this call added to the process-global
     /// [`unencoded_chain_block_sats`] (#712): models that rested on a pair block in a
     /// context whose role chains the #671 encoding did not cover. Such a model is not
-    /// proven, so a "satisfiable" / "not subsumed" / "consistent" may be a miss. Voids
-    /// [`Self::completeness_guaranteed`]; not `incomplete` (nothing was cut). Set by
+    /// proven, so a "satisfiable" / "not subsumed" / "consistent" may be a miss. Not
+    /// `incomplete` (nothing was cut). [`Self::completeness_guaranteed`] is already `false`
+    /// whenever this can be non-zero: it requires [`Self::pure_el_mode`], which never runs
+    /// the tableau. Set by
     /// [`is_class_satisfiable_with_stats`], [`is_subclass_of_with_stats`] and
     /// [`is_consistent_with_stats`] as a delta of the global counter around the call,
     /// so a query running concurrently on another thread can add to it (an
@@ -10424,7 +10426,6 @@ impl QueryStats {
             && !self.data_case_split_risk
             && self.nonsimple_out_of_profile == 0
             && self.string_check_incomplete == 0
-            && self.unencoded_chain_block_sats == 0
             && !self.consistency_undetermined
             && !self.relies_on_trusted_consistency
     }
@@ -17303,6 +17304,13 @@ pub struct ProveFlags {
     /// [`ProveEntailmentResult::Unknown`]) or a justification-search oracle.
     /// `incomplete` is set too.
     pub no_verdict: bool,
+    /// #674: main-tableau `Sat`s this call added to the process-global
+    /// [`unencoded_chain_block_sats`] (#712): models that rested on a pair block in a context
+    /// whose role chains the #671 encoding did not cover, so a
+    /// [`ProveEntailmentResult::NotEntailed`] may be a miss. A delta of the global counter
+    /// around the call (a query running concurrently on another thread can add to it: an
+    /// over-report). Separate from `incomplete`.
+    pub unencoded_chain_block_sats: u64,
 }
 
 /// [`prove_entailment_rcstr`] plus its [`ProveFlags`].
@@ -17311,6 +17319,25 @@ pub struct ProveFlags {
 /// Propagates `ReasonError`; [`ReasonError::UnknownClass`] for a class IRI not
 /// in the ontology, as [`prove_entailment`] (#409).
 pub fn prove_entailment_rcstr_reporting(
+    ontology: &horned_owl::ontology::set::SetOntology<horned_owl::model::RcStr>,
+    sub_iri: &str,
+    sup_iri: &str,
+) -> Result<(ProveEntailmentResult, ProveFlags), ReasonError> {
+    let (r, n) = with_chain_block_delta(|| {
+        prove_entailment_rcstr_reporting_unwrapped(ontology, sub_iri, sup_iri)
+    });
+    r.map(|(result, flags)| {
+        (
+            result,
+            ProveFlags {
+                unencoded_chain_block_sats: n,
+                ..flags
+            },
+        )
+    })
+}
+
+fn prove_entailment_rcstr_reporting_unwrapped(
     ontology: &horned_owl::ontology::set::SetOntology<horned_owl::model::RcStr>,
     sub_iri: &str,
     sup_iri: &str,

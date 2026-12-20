@@ -76,7 +76,7 @@ from . import examples as examples
 
 def _watch_chain_blocks(native, name):
     """#674: wrap a native query so that, when the call added to the process-global
-    `unencoded_chain_block_sats` (#712), it emits `IncompleteQueryWarning`. Such a
+    `unencoded_chain_block_sats` (#712), it emits `CompletenessNotGuaranteedWarning`. Such a
     main-tableau model rested on a pair block in a context whose role chains the #671
     encoding did not cover, so it is not proven: a "satisfiable", a "not entailed", a
     missing instance or a "consistent" may be a miss. The count is a delta around the
@@ -95,11 +95,14 @@ def _watch_chain_blocks(native, name):
                 "such a model is not proven, so a negative answer (satisfiable, not "
                 "entailed, not an instance) or a \"consistent\" may be a miss. See "
                 "docs/known-limitations/tableau-blocking-outside-regime.md.",
-                IncompleteQueryWarning,
+                CompletenessNotGuaranteedWarning,
                 stacklevel=3,
             )
         return result
 
+    # #674: pinned by tests/python/test_unencoded_chain_blocks.py, so a native the
+    # rebinding block below misses is caught.
+    watched._rustdl_watches_chain_blocks = True
     return watched
 
 
@@ -354,14 +357,6 @@ class IncompleteQueryWarning(UserWarning):
     deadline-free probe, with no time limit) may. When a deadline or the node cap cut
     an `is_instance_of` probe after it had hit that limit (#510 C: early abandon off,
     or a loaded host), the message says both remedies may help.
-
-    #674: also raised by every per-query function (`is_consistent`,
-    `is_class_satisfiable`, `is_subclass_of`, `is_instance_of`, `instances_of`,
-    `class_expression_*`, `realize`, the hierarchy, disjointness, property-value and
-    `materialize_*` calls) when the call added to `unencoded_chain_block_sats()` (#712):
-    a main-tableau model rested on a pair block in a context whose role chains the
-    #671 encoding did not cover. The model is not proven, so a "satisfiable", a "not
-    entailed", a missing instance or a "consistent" may be a miss.
 
     Silence with the standard `warnings` module."""
 
@@ -646,6 +641,14 @@ class CompletenessNotGuaranteedWarning(UserWarning):
     where rustdl's answer is proven complete. Every class returned is unsatisfiable;
     one not returned may be too. `classify(path).completeness_guaranteed` reports the
     same signal. Not an `IncompleteQueryWarning`: nothing was cut.
+
+    #674: also emitted by every per-query function (`is_consistent`,
+    `is_class_satisfiable`, `is_subclass_of`, `is_instance_of`, `instances_of`,
+    `class_expression_*`, `realize`, the hierarchy, disjointness, property-value and
+    `materialize_*` calls) when the call added to `unencoded_chain_block_sats()`
+    (#712): a main-tableau model rested on a pair block in a context whose role chains
+    the #671 encoding did not cover. The model is not proven, so a "satisfiable", a
+    "not entailed", a missing instance or a "consistent" may be a miss.
 
     Silence with the standard `warnings` module."""
 

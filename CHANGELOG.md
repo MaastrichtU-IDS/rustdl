@@ -7,6 +7,8 @@ All notable changes to rustdl are documented here. Format is based on
 ## [Unreleased]
 
 ### Breaking
+- **`owl_dl_reasoner::ProveFlags` gained the public field `unencoded_chain_block_sats`** (#674);
+  a struct literal without `..Default::default()` no longer compiles.
 - **`owl_dl_reasoner::ClassificationStats` gained the public field
   `wedge_block_flagged_sat_classes`** (#661: the classes classify answered satisfiable from a
   wedge `Sat` whose exit `RUSTDL_WEDGE_BLOCK_VALIDATE=1` flagged; empty with the flag off). A
@@ -31,13 +33,14 @@ All notable changes to rustdl are documented here. Format is based on
   #671 encoding of role chains fell back; only the CLI's stderr note and `sat-expr` /
   `subclass-expr --json` showed it per query. Now:
   - library: `QueryStats::unencoded_chain_block_sats` (the `_with_stats` functions),
-    `InstanceFlags::unencoded_chain_block_sats` (`is_instance_of_reporting`,
-    `instances_of_reporting`), and `CeVerdict::unencoded_chain_block_sats()` /
+    `ProveFlags::unencoded_chain_block_sats` (`prove_entailment_rcstr_reporting`),
+    `InstanceFlags::unencoded_chain_block_sats` (`is_instance_of_reporting[_internal]`,
+    `instances_of_reporting[_internal]`), and `CeVerdict::unencoded_chain_block_sats()` /
     `CeInstances::unencoded_chain_block_sats()`, each a delta of the global counter around the
-    call (a concurrent query on another thread can add to it). A non-zero count voids
-    `completeness_guaranteed`;
-  - Python: every per-query function emits `IncompleteQueryWarning` (naming #712) when the call
-    added to `rustdl.unencoded_chain_block_sats()`;
+    call (a concurrent query on another thread can add to it). `completeness_guaranteed` is
+    unchanged: it is already `false` wherever the tableau ran;
+  - Python: every per-query function emits `CompletenessNotGuaranteedWarning` (naming #712)
+    when the call added to `rustdl.unencoded_chain_block_sats()`;
   - `prove --json`: a new `unencoded_chain_block_sats` field.
   On `sc_lp3` (a state-cap fallback the retry does not rescue) `is_class_satisfiable(P)` reads
   satisfiable (`HermiT`: unsat); it used to reach a library or Python caller with every flag clean.

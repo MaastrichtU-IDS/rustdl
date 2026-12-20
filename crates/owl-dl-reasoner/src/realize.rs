@@ -301,6 +301,16 @@ pub struct InstanceFlags {
     /// (`RUSTDL_STRING_CHECK_WORK`) cut. A cut loses a clash and never invents one, so a
     /// "not an instance" may be a miss. Not `incomplete` (#574).
     pub string_check_incomplete: u64,
+    /// #674: main-tableau `Sat`s this query added to the process-global
+    /// [`crate::unencoded_chain_block_sats`] (#712): models that rested on a pair block in a
+    /// context whose role chains the #671 encoding did not cover, so a "not an instance" may
+    /// be a miss. Set by [`is_instance_of_reporting_internal`] and
+    /// [`instances_of_reporting_internal`] (so by their public `_reporting` forms and
+    /// `class_expression_instances`) as a delta of the global counter around the call (a query
+    /// running concurrently on another thread can add to it: an over-report). The other
+    /// functions returning `InstanceFlags` (the saturation-only and justification paths) leave
+    /// it 0, which there means "not measured".
+    pub unencoded_chain_block_sats: u64,
 }
 
 /// #510: the single instance query's deep retry after a decision-depth cut
@@ -436,6 +446,25 @@ pub fn is_instance_of_reporting_internal(
     class_iri: &str,
     individual_iri: &str,
 ) -> Result<(bool, InstanceFlags), ReasonError> {
+    let (r, n) = crate::with_chain_block_delta(|| {
+        is_instance_of_reporting_internal_unwrapped(internal, class_iri, individual_iri)
+    });
+    r.map(|(v, flags)| {
+        (
+            v,
+            InstanceFlags {
+                unencoded_chain_block_sats: n,
+                ..flags
+            },
+        )
+    })
+}
+
+fn is_instance_of_reporting_internal_unwrapped(
+    internal: &InternalOntology,
+    class_iri: &str,
+    individual_iri: &str,
+) -> Result<(bool, InstanceFlags), ReasonError> {
     instance_reporting(internal, class_iri, individual_iri, DepthFallback::On)
 }
 
@@ -539,6 +568,7 @@ fn instance_reporting(
     Ok((
         holds,
         InstanceFlags {
+            unencoded_chain_block_sats: 0,
             incomplete: probe.cut,
             consistency_undetermined: lazy.undetermined,
             complex_disjoint_unverified: lazy.complex_disjoint_unverified,
@@ -1072,6 +1102,24 @@ pub fn instances_of_reporting_internal(
     internal: &InternalOntology,
     class_iri: &str,
 ) -> Result<(Vec<String>, InstanceFlags), ReasonError> {
+    let (r, n) = crate::with_chain_block_delta(|| {
+        instances_of_reporting_internal_unwrapped(internal, class_iri)
+    });
+    r.map(|(v, flags)| {
+        (
+            v,
+            InstanceFlags {
+                unencoded_chain_block_sats: n,
+                ..flags
+            },
+        )
+    })
+}
+
+fn instances_of_reporting_internal_unwrapped(
+    internal: &InternalOntology,
+    class_iri: &str,
+) -> Result<(Vec<String>, InstanceFlags), ReasonError> {
     let class_id = match resolve_instance_class(internal, class_iri)? {
         InstanceClass::Named(id) => id,
         InstanceClass::Probed(probed, probe) => {
@@ -1156,6 +1204,7 @@ pub fn instances_of_reporting_internal(
     Ok((
         out,
         InstanceFlags {
+            unencoded_chain_block_sats: 0,
             incomplete,
             consistency_undetermined: lazy.undetermined,
             complex_disjoint_unverified: lazy.complex_disjoint_unverified,

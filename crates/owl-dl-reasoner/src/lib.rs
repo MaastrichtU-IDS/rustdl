@@ -1964,19 +1964,65 @@ fn rayon_stack_bytes() -> usize {
 /// `PanicException` in Python for this and every later call. A private pool can be
 /// retried, so [`build_reasoner_pool`] tries again with fewer threads.
 ///
-/// `None` only when not even a one-thread pool could be built.
+/// `None` only when not even a one-thread pool could be built; the parallel loops then
+/// run sequentially on the calling thread ([`par_map_collect`]).
+static REASONER_POOL: std::sync::OnceLock<Option<rayon::ThreadPool>> = std::sync::OnceLock::new();
+
 fn reasoner_pool() -> Option<&'static rayon::ThreadPool> {
-    static POOL: std::sync::OnceLock<Option<rayon::ThreadPool>> = std::sync::OnceLock::new();
-    POOL.get_or_init(|| {
-        build_reasoner_pool(rayon_stack_bytes(), default_rayon_threads, |n, stack| {
-            let mut b = rayon::ThreadPoolBuilder::new().stack_size(stack);
-            if let Some(n) = n {
-                b = b.num_threads(n);
-            }
-            b.build()
+    REASONER_POOL
+        .get_or_init(|| {
+            build_reasoner_pool(
+                rayon_stack_bytes(),
+                default_rayon_threads,
+                address_space_threads,
+                build_pool_or_clean_up,
+            )
         })
-    })
-    .as_ref()
+        .as_ref()
+}
+
+/// One pool build. Rayon's own spawner detaches its workers, so after a failed build the
+/// workers it had started (and their stacks) were still mapped while the next, smaller
+/// attempt ran, and the retries overshot: at `ulimit -v 400000` with 64 threads the old
+/// ladder usually ended on one thread although four fit. This spawner keeps the join
+/// handles and, when the build fails, joins the workers (rayon terminates them) before
+/// returning, so each retry starts with that address space free again. On success the
+/// handles are dropped, which detaches the workers exactly like rayon's default spawner.
+fn build_pool_or_clean_up(
+    threads: Option<usize>,
+    stack: usize,
+) -> Result<rayon::ThreadPool, rayon::ThreadPoolBuildError> {
+    let handles = std::sync::Mutex::new(Vec::new());
+    let mut builder = rayon::ThreadPoolBuilder::new()
+        .stack_size(stack)
+        .spawn_handler(|worker| {
+            let mut b = std::thread::Builder::new();
+            if let Some(name) = worker.name() {
+                b = b.name(name.to_owned());
+            }
+            if let Some(size) = worker.stack_size() {
+                b = b.stack_size(size);
+            }
+            let handle = b.spawn(|| worker.run())?;
+            handles
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(handle);
+            Ok(())
+        });
+    if let Some(n) = threads {
+        builder = builder.num_threads(n);
+    }
+    let built = builder.build();
+    if built.is_err() {
+        let handles = handles
+            .into_inner()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for h in handles {
+            let _ = h.join();
+        }
+    }
+    built
 }
 
 /// The thread count rayon picks when none is given: `RAYON_NUM_THREADS` (or the
@@ -1994,6 +2040,56 @@ fn default_rayon_threads() -> usize {
         .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, std::num::NonZero::get))
 }
 
+/// An upper bound on how many workers with `stack`-byte stacks fit in the address space
+/// still free under `RLIMIT_AS` (its soft limit minus the current `VmSize`), or `None`
+/// when there is no limit or it cannot be read. Linux only (`/proc/self`). It counts
+/// stacks only, so it can overshoot (malloc arenas and the reasoning itself need room
+/// too) but not undershoot; the halving from there finds the count that fits. It only
+/// saves the attempts between the default count and this bound.
+fn address_space_threads(stack: usize) -> Option<usize> {
+    #[cfg(target_os = "linux")]
+    {
+        let limits = std::fs::read_to_string("/proc/self/limits").ok()?;
+        let line = limits
+            .lines()
+            .find(|l| l.starts_with("Max address space"))?;
+        // "Max address space   <soft>   <hard>   bytes"
+        let soft: usize = line
+            .trim_start_matches("Max address space")
+            .split_whitespace()
+            .next()?
+            .parse()
+            .ok()?;
+        let status = std::fs::read_to_string("/proc/self/status").ok()?;
+        let vm_kib: usize = status
+            .lines()
+            .find_map(|l| l.strip_prefix("VmSize:"))?
+            .split_whitespace()
+            .next()?
+            .parse()
+            .ok()?;
+        Some(soft.saturating_sub(vm_kib * 1024) / stack.max(1))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = stack;
+        None
+    }
+}
+
+/// The next, smaller thread count [`build_reasoner_pool`] tries: a quarter fewer (one
+/// fewer below four), down to 0. Steps of a quarter rather than halving land closer to
+/// what fits: an attempt costs only some thread spawns, and the capacity left after a
+/// failed attempt is noisy (each worker's malloc arena is reserved when it first
+/// allocates, racing the spawns of the others).
+fn shrink_threads(n: usize) -> usize {
+    if n >= 4 {
+        n * 3 / 4
+    } else {
+        n.saturating_sub(1)
+    }
+}
+
 /// Smallest worker stack [`build_reasoner_pool`] falls back to (rayon's own default).
 const MIN_FALLBACK_STACK: usize = 2 * 1024 * 1024;
 
@@ -2002,28 +2098,40 @@ const MIN_FALLBACK_STACK: usize = 2 * 1024 * 1024;
 /// 1. The first attempt passes no thread count, so rayon picks it exactly as it did for
 ///    the old global pool (`RAYON_NUM_THREADS`, else one per CPU). When this succeeds
 ///    nothing changes: same threads, same stack.
-/// 2. Then the thread count is halved down to 1, at the full stack.
+/// 2. If it fails, the next attempt is capped by the stacks that fit in the free address
+///    space under `RLIMIT_AS` ([`address_space_threads`], when that is known and below
+///    the default count; else a quarter below the default), and from there the thread
+///    count shrinks by a quarter at a time ([`shrink_threads`]) down to 1, at the full
+///    stack.
+///    Each failed attempt joins the workers it started first
+///    ([`build_pool_or_clean_up`]), so the next one starts clean.
 /// 3. Then one thread with the stack halved down to [`MIN_FALLBACK_STACK`]. A smaller
 ///    stack is safe here: the wedge's `solve` recursion grows onto the heap through
 ///    `stacker::maybe_grow` when the stack runs low, and the tableau search depth is
-///    capped ([`MAX_SEARCH_DEPTH`]) to fit the default stack. It is only reached when not
-///    even one full-stack thread fits in the address space.
+///    capped ([`MAX_SEARCH_DEPTH`]) to fit the default stack (pinned by
+///    `owl-dl-cli/tests/rayon_small_stack_cli.rs`). It is only reached when not even one full-stack
+///    thread fits in the address space.
 ///
 /// `build(threads, stack)` builds one candidate; `threads == None` means rayon's default.
 fn build_reasoner_pool<P, E: std::fmt::Display>(
     stack: usize,
     default_threads: impl FnOnce() -> usize,
+    fitting_threads: impl FnOnce(usize) -> Option<usize>,
     mut build: impl FnMut(Option<usize>, usize) -> Result<P, E>,
 ) -> Option<P> {
     let mut last_err = match build(None, stack) {
         Ok(p) => return Some(p),
         Err(e) => e.to_string(),
     };
+    let default = default_threads();
+    let mut n = match fitting_threads(stack) {
+        Some(fit) if fit < default => fit.max(1),
+        _ => shrink_threads(default),
+    };
     let mut attempts: Vec<(usize, usize)> = Vec::new();
-    let mut n = default_threads() / 2;
     while n >= 1 {
         attempts.push((n, stack));
-        n /= 2;
+        n = shrink_threads(n);
     }
     let mut s = stack / 2;
     while s >= MIN_FALLBACK_STACK {
@@ -2043,19 +2151,51 @@ fn build_reasoner_pool<P, E: std::fmt::Display>(
             Err(e) => last_err = e.to_string(),
         }
     }
-    eprintln!("rustdl: could not start any worker pool ({last_err})");
+    eprintln!(
+        "rustdl: could not start any worker pool ({last_err}); running sequentially on the \
+         calling thread"
+    );
     None
 }
 
-/// Run `op` — which contains the parallel iterators — on the reasoner's pool, so they
-/// get its large worker stack (#147) and never depend on rayon's global pool (#775).
+/// Map `f` over `items` and collect: in parallel on the reasoner's pool, so the work gets
+/// its large worker stack (#147) and never depends on rayon's global pool (#775).
 ///
-/// A nested call from one of the pool's own workers runs `op` where it is. A call from
-/// another rayon pool (an embedding application's, or the global pool a test's
-/// `par_iter` set up) is moved onto the reasoner pool too, so it gets the large stack;
-/// before #775 it ran on the caller's pool, whose stack rayon defaults to 2 MiB. If no
-/// pool could be built at all, `op` runs where it is and its parallel iterators use
-/// rayon's global pool, which is the pre-#775 behaviour.
+/// A nested call from one of the pool's own workers runs its parallel iterator there. A
+/// call from another rayon pool (an embedding application's, or the global pool a test's
+/// `par_iter` set up) is moved onto the reasoner pool too, so it gets the large stack. If
+/// no pool could be built at all, the loop runs sequentially on the calling thread: it
+/// never touches rayon's global pool, so it cannot panic for want of one. Results are the
+/// same either way (verdicts do not depend on the thread count).
+pub(crate) fn par_map_collect<I, R, C, F>(items: I, f: F) -> C
+where
+    I: rayon::iter::IntoParallelIterator
+        + IntoIterator<Item = <I as rayon::iter::IntoParallelIterator>::Item>
+        + Send,
+    F: Fn(<I as rayon::iter::IntoParallelIterator>::Item) -> R + Sync + Send,
+    R: Send,
+    C: rayon::iter::FromParallelIterator<R> + FromIterator<R> + Send,
+{
+    use rayon::iter::ParallelIterator;
+    match reasoner_pool() {
+        Some(pool) if pool.current_thread_index().is_none() => {
+            pool.install(|| items.into_par_iter().map(f).collect())
+        }
+        Some(_) => items.into_par_iter().map(f).collect(),
+        None => items.into_iter().map(f).collect(),
+    }
+}
+
+/// Whether the parallel loops run on the reasoner pool (`false`: sequentially, see
+/// [`par_map_collect`]).
+pub(crate) fn reasoner_pool_available() -> bool {
+    reasoner_pool().is_some()
+}
+
+/// Run `op`, which holds parallel iterators, on the reasoner pool (in place when already
+/// on one of its workers). Callers must check [`reasoner_pool_available`] first and take
+/// a sequential path when it is `false`: `op` would otherwise fall back to rayon's global
+/// pool.
 pub(crate) fn in_reasoner_pool<R: Send>(op: impl FnOnce() -> R + Send) -> R {
     match reasoner_pool() {
         Some(pool) if pool.current_thread_index().is_none() => pool.install(op),
@@ -2064,11 +2204,14 @@ pub(crate) fn in_reasoner_pool<R: Send>(op: impl FnOnce() -> R + Send) -> R {
 }
 
 /// Run `op` on every thread of the reasoner pool, from anywhere (nested calls included).
-/// Returns no results when there is no reasoner pool.
+/// Returns no results when the pool was never built (nothing ran on it) or could not be.
 pub(crate) fn broadcast_reasoner_pool<R: Send>(
     op: impl Fn(rayon::BroadcastContext<'_>) -> R + Sync,
 ) -> Vec<R> {
-    reasoner_pool().map_or_else(Vec::new, |pool| pool.broadcast(op))
+    match REASONER_POOL.get() {
+        Some(Some(pool)) => pool.broadcast(op),
+        _ => Vec::new(),
+    }
 }
 
 const HYPER_WEDGE_DEPTH: usize = 256;
@@ -23432,12 +23575,14 @@ mod reasoner_pool_tests {
     /// the attempts made plus the one that succeeded.
     fn schedule(
         default_threads: usize,
+        fit: Option<usize>,
         ok: impl Fn(Option<usize>, usize) -> bool,
     ) -> (Vec<Attempt>, Option<Attempt>) {
         let mut tried = Vec::new();
         let got = build_reasoner_pool(
             32 * MIB,
             || default_threads,
+            |_| fit,
             |n, stack| {
                 tried.push((n, stack));
                 if ok(n, stack) {
@@ -23452,21 +23597,24 @@ mod reasoner_pool_tests {
 
     #[test]
     fn a_pool_that_builds_is_built_once_with_rayons_default_thread_count() {
-        let (tried, got) = schedule(16, |_, _| true);
+        let (tried, got) = schedule(16, None, |_, _| true);
         assert_eq!(tried, [(None, 32 * MIB)]);
         assert_eq!(got, Some((None, 32 * MIB)));
     }
 
     #[test]
-    fn threads_halve_at_the_full_stack_before_the_stack_shrinks() {
-        let (tried, got) = schedule(16, |n, _| n == Some(2));
+    fn threads_shrink_at_the_full_stack_before_the_stack_does() {
+        let (tried, got) = schedule(16, None, |n, _| n == Some(2));
         assert_eq!(
             tried,
             [
                 (None, 32 * MIB),
-                (Some(8), 32 * MIB),
+                (Some(12), 32 * MIB),
+                (Some(9), 32 * MIB),
+                (Some(6), 32 * MIB),
                 (Some(4), 32 * MIB),
-                (Some(2), 32 * MIB)
+                (Some(3), 32 * MIB),
+                (Some(2), 32 * MIB),
             ]
         );
         assert_eq!(got, Some((Some(2), 32 * MIB)));
@@ -23474,11 +23622,12 @@ mod reasoner_pool_tests {
 
     #[test]
     fn one_thread_then_smaller_stacks_then_none() {
-        let (tried, got) = schedule(4, |_, _| false);
+        let (tried, got) = schedule(4, None, |_, _| false);
         assert_eq!(
             tried,
             [
                 (None, 32 * MIB),
+                (Some(3), 32 * MIB),
                 (Some(2), 32 * MIB),
                 (Some(1), 32 * MIB),
                 (Some(1), 16 * MIB),
@@ -23488,5 +23637,18 @@ mod reasoner_pool_tests {
             ]
         );
         assert_eq!(got, None);
+    }
+
+    #[test]
+    fn the_first_retry_is_sized_from_the_free_address_space() {
+        let (tried, got) = schedule(64, Some(5), |n, _| n == Some(5));
+        assert_eq!(tried, [(None, 32 * MIB), (Some(5), 32 * MIB)]);
+        assert_eq!(got, Some((Some(5), 32 * MIB)));
+        // A fit at or above the default count says nothing: shrink from the default.
+        let (tried, _) = schedule(8, Some(100), |n, _| n == Some(6));
+        assert_eq!(tried, [(None, 32 * MIB), (Some(6), 32 * MIB)]);
+        // A fit of zero still tries one thread.
+        let (tried, _) = schedule(8, Some(0), |n, _| n == Some(1));
+        assert_eq!(tried, [(None, 32 * MIB), (Some(1), 32 * MIB)]);
     }
 }

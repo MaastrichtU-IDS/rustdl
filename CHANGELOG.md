@@ -100,12 +100,19 @@ All notable changes to rustdl are documented here. Format is based on
   the workers did not fit, rayon allows only one attempt at its global pool, and the first
   parallel loop panicked with "The global thread pool has not been initialized": the CLI exited
   101, and Python raised `PanicException` for that call and every later one in the process. The
-  reasoner now runs its parallel loops on a private pool. If that pool cannot be built, it is
-  retried with half the threads down to one, then with one thread and a stack halved down to
-  2 MiB, and a line on stderr says what it runs with. When the pool builds at the first
-  attempt, the thread count (`RAYON_NUM_THREADS`, else one per CPU) and stack size are as
-  before. `realize`'s parallel loops ran on rayon's global pool, which had the 32 MiB stack only
-  if a classify call had set it up first; they now always run on the reasoner's pool.
+  reasoner now runs its parallel loops on a private pool. If that pool cannot be built, the
+  workers the failed attempt started are joined first, and it is retried with at most as many
+  threads as there are stacks that fit in the free address space under the limit (or a
+  quarter fewer, when the limit is not known), shrinking by a quarter at a time down to one,
+  then with one thread and a stack halved down to 2 MiB. A line on stderr says what it runs
+  with. If not even that builds, the loops run sequentially
+  on the calling thread. When the pool builds at the first attempt, the thread count
+  (`RAYON_NUM_THREADS`, else one per CPU) and the stack size are as before.
+  **Embedders:** rustdl no longer runs its loops on rayon's global pool, so a global pool that
+  an embedding application configured (`build_global`, its thread count or stack size) is no
+  longer used for rustdl's work; `RAYON_NUM_THREADS` still sets rustdl's thread count.
+  `realize`'s parallel loops ran on the global pool, which had the 32 MiB stack only if a
+  classify call had set it up first; they now always run on the reasoner's pool.
 - **Axioms using `xsd:date` are reported in `dropped` (#759).** `xsd:date` is outside the OWL 2
   datatype map; rustdl keeps it with an order among its own values but no disjointness from any
   other datatype, so `DataPropertyRange(p xsd:date)` + `DataPropertyRange(p xsd:integer)` +

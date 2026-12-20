@@ -1560,6 +1560,9 @@ enum PairVerdict {
 /// Ordered `(sub, sup)` verdicts for co-listed most-specific types.
 type PairVerdicts = HashMap<(String, String), PairVerdict>;
 
+/// One decided `(sub, sup)` pair of [`PairVerdicts`].
+type DecidedPair = ((String, String), PairVerdict);
+
 /// The hierarchy proves `x ≡ y`. Co-leaves are never strictly ordered by it, so a
 /// co-leaf pair is either proven equivalent or decided in neither direction.
 fn hierarchy_equivalent(hierarchy: &crate::Classification, x: &str, y: &str) -> bool {
@@ -1703,7 +1706,16 @@ fn decide_pairs_until_cut<F>(pairs: &[(&str, &str)], decide: F) -> Result<PairVe
 where
     F: Fn(&str, &str) -> Result<PairVerdict, ReasonError> + Sync,
 {
-    crate::in_reasoner_pool(|| decide_pairs_until_cut_here(pairs, &decide))
+    if crate::reasoner_pool_available() {
+        crate::in_reasoner_pool(|| decide_pairs_until_cut_here(pairs, &decide))
+    } else {
+        // No worker pool could be built (#775): the same loop, sequentially.
+        let cut = std::sync::atomic::AtomicBool::new(false);
+        pairs
+            .iter()
+            .filter_map(|&(x, y)| decide_one_pair(&cut, &decide, x, y))
+            .collect()
+    }
 }
 
 /// [`decide_pairs_until_cut`] on the current rayon pool (the unit test pins one thread).
@@ -1717,17 +1729,28 @@ where
     let cut = std::sync::atomic::AtomicBool::new(false);
     pairs
         .par_iter()
-        .filter_map(|&(x, y)| {
-            if cut.load(std::sync::atomic::Ordering::Relaxed) {
-                return None;
-            }
-            let d = decide(x, y);
-            if matches!(d, Ok(PairVerdict::Cut)) {
-                cut.store(true, std::sync::atomic::Ordering::Relaxed);
-            }
-            Some(d.map(|d| ((x.to_owned(), y.to_owned()), d)))
-        })
+        .filter_map(|&(x, y)| decide_one_pair(&cut, &decide, x, y))
         .collect()
+}
+
+/// One step of [`decide_pairs_until_cut`]: `None` once some check was cut.
+fn decide_one_pair<F>(
+    cut: &std::sync::atomic::AtomicBool,
+    decide: &F,
+    x: &str,
+    y: &str,
+) -> Option<Result<DecidedPair, ReasonError>>
+where
+    F: Fn(&str, &str) -> Result<PairVerdict, ReasonError>,
+{
+    if cut.load(std::sync::atomic::Ordering::Relaxed) {
+        return None;
+    }
+    let d = decide(x, y);
+    if matches!(d, Ok(PairVerdict::Cut)) {
+        cut.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+    Some(d.map(|d| ((x.to_owned(), y.to_owned()), d)))
 }
 
 /// Realize every declared individual: compute entailed types and the
@@ -1833,38 +1856,31 @@ pub fn realize_saturation_only_internal(
     let closure = saturate(internal);
     let told_index = ToldIndex::build(internal);
 
-    let per_individual: Vec<IndivResult> = crate::in_reasoner_pool(|| {
-        individual_iris
-            .par_iter()
-            .enumerate()
-            .map(|(idx, _iri)| {
-                let individual_id =
-                    IndividualId::new(u32::try_from(idx).expect("individual count fits in u32"));
-                let mut types: Vec<&str> = Vec::new();
-                for (class_idx, class_iri) in &satisfiable {
-                    let class_id =
-                        ClassId::new(u32::try_from(*class_idx).expect("class fits in u32"));
-                    if instance_check_closure_only(&closure, class_id, told_index.of(individual_id))
-                    {
-                        types.push(class_iri);
-                    }
+    let per_individual: Vec<IndivResult> =
+        crate::par_map_collect(0..individual_iris.len(), |idx| {
+            let individual_id =
+                IndividualId::new(u32::try_from(idx).expect("individual count fits in u32"));
+            let mut types: Vec<&str> = Vec::new();
+            for (class_idx, class_iri) in &satisfiable {
+                let class_id = ClassId::new(u32::try_from(*class_idx).expect("class fits in u32"));
+                if instance_check_closure_only(&closure, class_id, told_index.of(individual_id)) {
+                    types.push(class_iri);
                 }
-                let leaves: Vec<String> = types
-                    .iter()
-                    .filter(|&&cls| {
-                        !types.iter().any(|&other| {
-                            other != cls
-                                && hierarchy.is_subclass(other, cls)
-                                && !hierarchy.is_subclass(cls, other)
-                        })
+            }
+            let leaves: Vec<String> = types
+                .iter()
+                .filter(|&&cls| {
+                    !types.iter().any(|&other| {
+                        other != cls
+                            && hierarchy.is_subclass(other, cls)
+                            && !hierarchy.is_subclass(cls, other)
                     })
-                    .map(|s| (*s).to_owned())
-                    .collect();
-                let types_owned: Vec<String> = types.into_iter().map(str::to_owned).collect();
-                (types_owned, leaves)
-            })
-            .collect()
-    });
+                })
+                .map(|s| (*s).to_owned())
+                .collect();
+            let types_owned: Vec<String> = types.into_iter().map(str::to_owned).collect();
+            (types_owned, leaves)
+        });
     let mut entailed_types: HashMap<String, Vec<String>> = HashMap::new();
     let mut most_specific_types: HashMap<String, Vec<String>> = HashMap::new();
     let mut named_individual_iris: Vec<String> = Vec::new();
@@ -2454,64 +2470,55 @@ fn realize_tableau_internal_until(
     // hierarchy / closure / prepared snapshot is shared read-only.
     let told_index = ToldIndex::build(internal);
     let per_individual: Result<Vec<IndivResultReporting>, ReasonError> =
-        crate::in_reasoner_pool(|| {
-            individual_iris
-                .par_iter()
-                .enumerate()
-                .map(|(idx, _iri)| {
-                    let individual_id = IndividualId::new(
-                        u32::try_from(idx).expect("individual count fits in u32"),
-                    );
-                    let base_types = base_model.as_ref().and_then(|m| m.get(idx));
-                    let mut types: Vec<&str> = Vec::new();
-                    // Any cut probe for this individual makes its type set possibly short.
-                    let mut cuts = RowCuts::default();
-                    for (class_idx, class_iri) in &satisfiable {
-                        if expired() {
-                            cuts.cut = true;
-                            break;
-                        }
-                        let class_id =
-                            ClassId::new(u32::try_from(*class_idx).expect("class fits in u32"));
-                        let pair_deadline = pair_deadline_ms.map(|ms| {
-                            std::time::Instant::now() + std::time::Duration::from_millis(ms)
-                        });
-                        let pair_deadline = match (pair_deadline, deadline) {
-                            (Some(p), Some(d)) => Some(p.min(d)),
-                            (p, d) => p.or(d),
-                        };
-                        let probe = instance_check_reporting(
-                            &closure,
-                            &prepared,
-                            class_id,
-                            individual_id,
-                            told_index.of(individual_id),
-                            pair_deadline,
-                            base_types,
-                        )?;
-                        // #510: `probe.depth_capped` was read on this rayon worker right after
-                        // its own probe (`instance_check_reporting`), so it is this probe's.
-                        cuts.record(probe);
-                        if probe.is_instance {
-                            types.push(class_iri);
-                        }
-                    }
-                    // Filter to Hasse leaves under the classification relation.
-                    let leaves: Vec<String> = types
-                        .iter()
-                        .filter(|&&cls| {
-                            !types.iter().any(|&other| {
-                                other != cls
-                                    && hierarchy.is_subclass(other, cls)
-                                    && !hierarchy.is_subclass(cls, other)
-                            })
-                        })
-                        .map(|s| (*s).to_owned())
-                        .collect();
-                    let types_owned: Vec<String> = types.into_iter().map(str::to_owned).collect();
-                    Ok((types_owned, leaves, cuts))
+        crate::par_map_collect(0..individual_iris.len(), |idx| {
+            let individual_id =
+                IndividualId::new(u32::try_from(idx).expect("individual count fits in u32"));
+            let base_types = base_model.as_ref().and_then(|m| m.get(idx));
+            let mut types: Vec<&str> = Vec::new();
+            // Any cut probe for this individual makes its type set possibly short.
+            let mut cuts = RowCuts::default();
+            for (class_idx, class_iri) in &satisfiable {
+                if expired() {
+                    cuts.cut = true;
+                    break;
+                }
+                let class_id = ClassId::new(u32::try_from(*class_idx).expect("class fits in u32"));
+                let pair_deadline = pair_deadline_ms
+                    .map(|ms| std::time::Instant::now() + std::time::Duration::from_millis(ms));
+                let pair_deadline = match (pair_deadline, deadline) {
+                    (Some(p), Some(d)) => Some(p.min(d)),
+                    (p, d) => p.or(d),
+                };
+                let probe = instance_check_reporting(
+                    &closure,
+                    &prepared,
+                    class_id,
+                    individual_id,
+                    told_index.of(individual_id),
+                    pair_deadline,
+                    base_types,
+                )?;
+                // #510: `probe.depth_capped` was read on this rayon worker right after
+                // its own probe (`instance_check_reporting`), so it is this probe's.
+                cuts.record(probe);
+                if probe.is_instance {
+                    types.push(class_iri);
+                }
+            }
+            // Filter to Hasse leaves under the classification relation.
+            let leaves: Vec<String> = types
+                .iter()
+                .filter(|&&cls| {
+                    !types.iter().any(|&other| {
+                        other != cls
+                            && hierarchy.is_subclass(other, cls)
+                            && !hierarchy.is_subclass(cls, other)
+                    })
                 })
-                .collect()
+                .map(|s| (*s).to_owned())
+                .collect();
+            let types_owned: Vec<String> = types.into_iter().map(str::to_owned).collect();
+            Ok((types_owned, leaves, cuts))
         });
     let per_individual = per_individual?;
     if expired() {

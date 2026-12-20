@@ -1806,3 +1806,48 @@ rows) and `subclass-expr` (`sub|…` rows).
   Part 2b runs their default tests.
 - **The net's laws fixtures** carry some or all of the kill for seven mutants: M1, M8a and M13
   entirely; M8b (3 of 8); M3 (1 of 5); M4 (5 of 501); and M9 (10 of 244,318).
+
+### Part 2b: the net's survivors against the default tests (2026-12-20)
+
+**Method.** Same base (08cbe209), debug `cargo test` as CI runs it, cores 40–42. Predictions were
+declared before any build. Data: `~/rustdl/sweeps/assurance/363/part2b/`. Cost: about 0.9
+core-hours (0.57 measured, plus at most 0.34 for the laws runs). The full-workspace suite costs
+about 1.5–2 core-hours per mutant, so each survivor was bounded by **static reachability**
+instead:
+- each mutated line is reached only through one entry point;
+- every test target that calls that entry point, or runs the CLI command that does, was run;
+- a failure counts as a kill only if the same test passes on the control.
+
+| mutant | entry point | tests run | result | prediction |
+|---|---|---|---|---|
+| M5 | `disjoint_classes` (CLI `disjoint`; owl-dl-py, which CI excludes) | reasoner lib + 11 targets, CLI 12 targets | **all pass** | **failed** (predicted killed) |
+| M10 | `disjoint_classes` / property surfaces | reasoner lib + 5 targets | killed: `disjoint_oracle::disjoint_classes_errors_on_inconsistent` | held |
+| M11 | `different_individuals` | reasoner lib + 3 targets | killed: `individuals_oracle::different_individuals_soundness` | held |
+| M12 | `classify --saturation-only --json` in `main.rs` | the bin's unit tests + the 9 CLI targets that pass `--saturation-only` | **all pass** | **failed** (predicted an uncertain kill) |
+| ME2 | `saturate` / `saturate_with_deadline` | full `owl-dl-saturation --all-targets` | killed: 17 unit tests (the control passes all 136) | held |
+| M8a laws | – | `cross-command-laws.py --quick --hermit`, control vs mutant | nothing caught: `none` holds | held |
+
+**Instrument checks.**
+- **Laws:** the same laws command on M5 with `--only disjoint_up` reports `L7@disjoint_up`, and
+  nothing on the control. So the M8a zero is read from an instrument that fires.
+- **One CLI test cannot pass here:** `property_hierarchy_consistency_cli::lp3_tbox_is_inconsistent`
+  fails 3/3 on the control and 3/3 on M5. Its 2,000 ms consistency budget runs out in a debug
+  build on this host. CI passes it. It is not counted.
+
+**Two CI coverage gaps.** No CI job catches these faults.
+- **M5, an FP on the `disjoint` surface.** Told disjointness is pushed up to a superclass. The
+  laws catch it, but the laws are not in CI.
+  - Cheapest test: a negative canary in `crates/owl-dl-reasoner/tests/disjoint_oracle.rs`. On
+    `DisjointClasses(:C :B) SubClassOf(:C :A)`, assert that `(A,B)` is absent and `(B,C)` is
+    present. It is one debug test in a target CI already builds.
+- **M12, a corrupted `--saturation-only --json` hierarchy.** Seven tests run this exact command
+  without checking the edge set.
+  - Cheapest test: in `crates/owl-dl-cli/tests/saturation_only_cli.rs`, assert that
+    `direct_subsumptions` never holds both `(a,b)` and `(b,a)`. Mutual subsumers are an
+    equivalence group, never two edges. Better still, assert that it equals the edge set of a
+    small told hierarchy.
+
+**Overall (parts 2a and 2b, 17 mutants at 08cbe209):**
+- **Caught by the soundness net:** 12.
+- **Caught by the default tests:** 3 (M10, M11, ME2).
+- **Caught by nothing in CI:** 2 (M5, M12).

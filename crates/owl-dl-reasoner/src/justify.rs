@@ -2489,3 +2489,30 @@ mod module_depth_cut_tests {
         }
     }
 }
+
+#[test]
+#[ignore = "known universal role locality defect, pending the #777 experiment"]
+fn universal_role_survives_bottom_locality_substitution() {
+    use horned_owl::io::{ParserConfiguration, ofn::reader::read};
+    use horned_owl::model::RcStr;
+    let local = |role: &str| {
+        let src = format!(
+            "Prefix(:=<http://ex/#>) Ontology(
+            Declaration(Class(:C)) Declaration(Class(:D)) Declaration(ObjectProperty(:r))
+            SubClassOf(ObjectSomeValuesFrom({role} :C) :D))"
+        );
+        let (ontology, _): (SetOntology<RcStr>, _) =
+            read(&mut src.as_bytes(), ParserConfiguration::default()).expect("parse");
+        let (_, axioms) = logical_axioms(&ontology);
+        assert_eq!(axioms.len(), 1);
+        let sig = HashSet::from(["http://ex/#C".to_owned(), "http://ex/#D".to_owned()]);
+        is_bot_local(&axioms[0], &sig)
+    };
+    assert!(
+        local(":r"),
+        "an ordinary out-of-signature role becomes empty"
+    );
+    // On a one-element domain with C nonempty and D empty, ∃U.C is
+    // the whole domain. The axiom can therefore be false after substitution.
+    assert!(!local("owl:topObjectProperty"), "U remains universal");
+}

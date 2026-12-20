@@ -233,6 +233,12 @@ pub fn is_dkey_iri(iri: &str) -> bool {
     iri.starts_with(DKEY_IRI_PREFIX)
 }
 
+/// Whether this key denotes the entire `owl:real` value space.
+#[must_use]
+pub fn is_real_dkey(iri: &str) -> bool {
+    iri == data_values::REAL
+}
+
 /// Public single-point decode of an INTEGER `DKey` IRI into its inclusive
 /// `(min, max)` bounds (`None` = unbounded on that side). Returns `None`
 /// for any non-integer-bucket or malformed `DKey` IRI. Primitive bounds

@@ -87,3 +87,27 @@ fn unsupported_inputs_stay_visible() {
         assert_eq!(ir.dropped.total(), 1, "{src}");
     }
 }
+
+#[test]
+fn real_filter_applies_to_subproperties_without_forcing_decimal_membership() {
+    let source = |demand: &str| {
+        format!(
+            "
+        Prefix(:=<http://example.org/>)
+        Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+        Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
+        Ontology(Declaration(DataProperty(:d)) Declaration(DataProperty(:p))
+          Declaration(NamedIndividual(:a)) SubDataPropertyOf(:d :p)
+          DataPropertyRange(:p owl:real) ClassAssertion({demand} :a))"
+        )
+    };
+    check(&source("DataMinCardinality(2 :d xsd:double)"), false);
+    check(&source("DataMinCardinality(2 :d xsd:integer)"), true);
+    check(&source("DataMaxCardinality(0 :d xsd:double)"), true);
+    check(
+        &source(
+            "ObjectIntersectionOf(DataSomeValuesFrom(:d owl:real) DataMaxCardinality(0 :d xsd:decimal))",
+        ),
+        true,
+    );
+}

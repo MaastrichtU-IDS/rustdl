@@ -540,7 +540,7 @@ endpoint and HermiT correctly reports satisfiable. As a finite control,
 See [XSD 1.1 float](https://www.w3.org/TR/xmlschema11-2/#float) and
 [OWL 2 floating-point numbers](https://www.w3.org/TR/owl2-syntax/#Floating-Point_Numbers).
 
-**rustdl on H8 (v0.7.x, main at 8dc30c02).** rustdl also answers `consistent: true` here, but it reports the restriction in `dropped` (`ClassAssertion: unsupported data range`) and `completeness_guaranteed: false`, so its miss is signalled. HermiT and rustdl agreeing on H8 is therefore **not** evidence that "consistent" is right.
+**rustdl on H8 (main at 8dc30c02).** rustdl also answers `consistent: true` here, but it reports the restriction in `dropped` (`ClassAssertion: unsupported data range`) and `completeness_guaranteed: false`, so its miss is signalled. HermiT and rustdl agreeing on H8 is therefore **not** evidence that "consistent" is right.
 
 **Impact on the net (#363).** No fixture in `tests/soundness-net/` uses an infinite float bound today. If one is added with HermiT as the oracle (tier A or H), HermiT's "consistent" would be a false negative oracle, and a correct rustdl "inconsistent" would score as an FP. Adjudicate infinite strict bounds by hand.
 

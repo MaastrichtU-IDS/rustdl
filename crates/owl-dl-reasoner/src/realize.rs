@@ -1749,8 +1749,10 @@ fn verify_co_leaf_pairs(
 /// checks (`ore_ont_7342` 11.7 → 116 CPU-s, with the field still set).
 ///
 /// Checks already running when the cut lands still finish, so with several threads
-/// the set of decided pairs after a cut can vary between runs. That can change the
-/// output only by a dropped type, and only when the field is set either way.
+/// the set of decided pairs after a cut can vary between runs. The sequential path (no
+/// worker pool could be built, #775) decides exactly the pairs before the first cut, in
+/// order, while the parallel one may also have decided later pairs. Either way that can
+/// change the output only by a dropped type, and only when the field is set either way.
 fn decide_pairs_until_cut<F>(pairs: &[(&str, &str)], decide: F) -> Result<PairVerdicts, ReasonError>
 where
     F: Fn(&str, &str) -> Result<PairVerdict, ReasonError> + Sync,

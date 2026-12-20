@@ -25,16 +25,38 @@ SubClassOf(:C :D)
 const LIMIT_KIB: u32 = 400_000;
 
 fn classify_under_limit(threads: &str, file: &std::path::Path) -> Output {
-    Command::new("sh")
-        .arg("-c")
-        .arg(format!("ulimit -v {LIMIT_KIB} && exec \"$0\" \"$@\""))
-        .arg(env!("CARGO_BIN_EXE_rustdl"))
-        .args(["classify", "--json", "--pair-timeout-ms", "10000"])
-        .arg(file)
-        .env("RAYON_NUM_THREADS", threads)
-        .env_remove("RUSTDL_RAYON_STACK_MB")
-        .output()
-        .unwrap()
+    output_within_120_s(
+        Command::new("sh")
+            .arg("-c")
+            .arg(format!("ulimit -v {LIMIT_KIB} && exec \"$0\" \"$@\""))
+            .arg(env!("CARGO_BIN_EXE_rustdl"))
+            .args(["classify", "--json", "--pair-timeout-ms", "10000"])
+            .arg(file)
+            .env("RAYON_NUM_THREADS", threads)
+            .env_remove("RUSTDL_RAYON_STACK_MB"),
+    )
+}
+
+/// Runs `cmd` with its output captured, killing it and failing after 120 s, so a hang
+/// (a deadlocked pool) fails the test instead of the CI job.
+fn output_within_120_s(cmd: &mut std::process::Command) -> std::process::Output {
+    use std::process::Stdio;
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+    while child.try_wait().unwrap().is_none() {
+        if std::time::Instant::now() > deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("the child ran for over 120 s and was killed");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    child.wait_with_output().unwrap()
 }
 
 fn assert_a_below_d(o: &Output, what: &str) {

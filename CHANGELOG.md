@@ -135,11 +135,14 @@ All notable changes to rustdl are documented here. Format is based on
   panic, not every failure near the limit: with little address space left a process can
   still abort in an ordinary allocation (exit 134, seen at 81–85 MB), because of glibc's
   per-thread malloc arenas; `MALLOC_ARENA_MAX=1` avoids that.
-  **Embedders:** rustdl no longer runs its loops on rayon's global pool, so a global pool that
-  an embedding application configured (`build_global`, its thread count or stack size) is no
-  longer used for rustdl's work; `RAYON_NUM_THREADS` still sets rustdl's thread count.
-  `realize`'s parallel loops ran on the global pool, which had the 32 MiB stack only if a
-  classify call had set it up first; they now always run on the reasoner's pool.
+  **Embedders:** a call from a thread outside rayon runs rustdl's loops on rustdl's own pool,
+  not on rayon's global pool, so a global pool an embedding application configured
+  (`build_global`, its thread count or stack size) is no longer used for such calls;
+  `RAYON_NUM_THREADS` still sets rustdl's thread count. A call made from inside a rayon pool
+  (`install`, `par_iter`, `join`) still runs its loops on that pool, with that pool's stack
+  size, as before. `realize`'s parallel loops ran on the global pool, which had the 32 MiB
+  stack only if a classify call had set it up first; called from outside rayon, they now
+  run on the reasoner's pool.
 - **Axioms using `xsd:date` are reported in `dropped` (#759).** `xsd:date` is outside the OWL 2
   datatype map; rustdl keeps it with an order among its own values but no disjointness from any
   other datatype, so `DataPropertyRange(p xsd:date)` + `DataPropertyRange(p xsd:integer)` +

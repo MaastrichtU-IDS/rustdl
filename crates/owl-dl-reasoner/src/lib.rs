@@ -2071,7 +2071,7 @@ fn default_rayon_threads() -> usize {
 /// behind as used, though later workers reuse them, and so skips counts that fit.
 fn shrink_threads(n: usize) -> usize {
     if n >= 4 {
-        n * 3 / 4
+        n / 4 * 3 + n % 4 * 3 / 4
     } else {
         n.saturating_sub(1)
     }
@@ -2127,8 +2127,11 @@ fn build_reasoner_pool<P, E: std::fmt::Display>(
         attempts.push((1, s));
         s /= 2;
     }
+    // Best effort: a closed or full stderr must not turn a fallback into a panic.
     let report = |threads: usize, stack: usize, why: &str| {
-        eprintln!(
+        use std::io::Write as _;
+        let _ = writeln!(
+            std::io::stderr(),
             "rustdl: could not start the default worker pool ({why}); running with \
              {threads} thread(s) and a {} MiB stack instead",
             stack >> 20
@@ -2166,22 +2169,51 @@ fn build_reasoner_pool<P, E: std::fmt::Display>(
             Err(e) => last_err = e.to_string(),
         }
     }
-    eprintln!(
-        "rustdl: could not start any worker pool ({last_err}); running sequentially on the \
-         calling thread"
-    );
+    {
+        use std::io::Write as _;
+        let _ = writeln!(
+            std::io::stderr(),
+            "rustdl: could not start any worker pool ({last_err}); running sequentially on \
+             the calling thread"
+        );
+    }
     None
 }
 
-/// Map `f` over `items` and collect: in parallel on the reasoner's pool, so the work gets
-/// its large worker stack (#147) and never depends on rayon's global pool (#775).
+/// Where a parallel loop runs.
+enum LoopPlace {
+    /// On the calling thread's own rayon pool: the caller is already a rayon worker.
+    InPlace,
+    /// On the reasoner pool, from a thread outside any rayon pool.
+    Install(&'static rayon::ThreadPool),
+    /// Sequentially on the calling thread: no pool could be built.
+    Sequential,
+}
+
+/// Where the reasoner runs a parallel loop started on this thread (#775).
 ///
-/// A nested call from one of the pool's own workers runs its parallel iterator there. A
-/// call from another rayon pool (an embedding application's, or the global pool a test's
-/// `par_iter` set up) is moved onto the reasoner pool too, so it gets the large stack. If
-/// no pool could be built at all, the loop runs sequentially on the calling thread: it
-/// never touches rayon's global pool, so it cannot panic for want of one. Results are the
-/// same either way (verdicts do not depend on the thread count).
+/// A call from a thread outside rayon goes to the reasoner pool (32 MiB stacks, #147).
+/// A call from a rayon worker runs its loop in place, on that worker's own pool, as it
+/// did before #775: on the reasoner pool that is a nested call; on another pool (an
+/// embedding application's, or the global pool a test's `par_iter` set up) the caller's
+/// pool and its stack size apply. Moving such a call onto the reasoner pool would be
+/// wrong: `install` from a foreign worker makes it wait by running other jobs of its own
+/// pool, and a job that blocks on something the waiting caller holds (a mutex taken
+/// before calling classify, say) then deadlocks.
+fn loop_place() -> LoopPlace {
+    if rayon::current_thread_index().is_some() {
+        return LoopPlace::InPlace;
+    }
+    match reasoner_pool() {
+        Some(pool) => LoopPlace::Install(pool),
+        None => LoopPlace::Sequential,
+    }
+}
+
+/// Map `f` over `items` and collect, in parallel where [`loop_place`] says. If no pool
+/// could be built at all, the loop runs sequentially on the calling thread: it never
+/// touches rayon's global pool, so it cannot panic for want of one. Results are the same
+/// either way (verdicts do not depend on the thread count).
 pub(crate) fn par_map_collect<I, R, C, F>(items: I, f: F) -> C
 where
     I: rayon::iter::IntoParallelIterator
@@ -2192,33 +2224,35 @@ where
     C: rayon::iter::FromParallelIterator<R> + FromIterator<R> + Send,
 {
     use rayon::iter::ParallelIterator;
-    match reasoner_pool() {
-        Some(pool) if pool.current_thread_index().is_none() => {
-            pool.install(|| items.into_par_iter().map(f).collect())
-        }
-        Some(_) => items.into_par_iter().map(f).collect(),
-        None => items.into_iter().map(f).collect(),
+    match loop_place() {
+        LoopPlace::InPlace => items.into_par_iter().map(f).collect(),
+        LoopPlace::Install(pool) => pool.install(|| items.into_par_iter().map(f).collect()),
+        LoopPlace::Sequential => items.into_iter().map(f).collect(),
     }
 }
 
-/// Run `op`, which holds parallel iterators, on the reasoner pool (in place when already
-/// on one of its workers). `None`, without running `op`, when no pool could be built: the
-/// caller then takes its sequential path, so `op`'s iterators can never fall back to
-/// rayon's global pool (#775).
+/// Run `op`, which holds parallel iterators, where [`loop_place`] says. `None`, without
+/// running `op`, when the caller is outside rayon and no pool could be built: the caller
+/// then takes its sequential path, so `op`'s iterators never fall back to rayon's global
+/// pool (#775).
 pub(crate) fn in_reasoner_pool<R: Send>(op: impl FnOnce() -> R + Send) -> Option<R> {
-    let pool = reasoner_pool()?;
-    Some(if pool.current_thread_index().is_none() {
-        pool.install(op)
-    } else {
-        op()
-    })
+    match loop_place() {
+        LoopPlace::InPlace => Some(op()),
+        LoopPlace::Install(pool) => Some(pool.install(op)),
+        LoopPlace::Sequential => None,
+    }
 }
 
-/// Run `op` on every thread of the reasoner pool, from anywhere (nested calls included).
-/// Returns no results when the pool was never built (nothing ran on it) or could not be.
+/// Run `op` on every thread of the pool the parallel loops started here run on: the
+/// caller's own pool on a rayon worker (as before #775; a cross-pool broadcast would wait
+/// the way [`loop_place`] describes), else the reasoner pool. Returns no results when the
+/// reasoner pool was never built (nothing ran on it) or could not be.
 pub(crate) fn broadcast_reasoner_pool<R: Send>(
     op: impl Fn(rayon::BroadcastContext<'_>) -> R + Sync,
 ) -> Vec<R> {
+    if rayon::current_thread_index().is_some() {
+        return rayon::broadcast(op);
+    }
     match REASONER_POOL.get() {
         Some(Some(pool)) => pool.broadcast(op),
         _ => Vec::new(),
@@ -23777,5 +23811,14 @@ mod reasoner_pool_tests {
             ]
         );
         assert_eq!(got, None);
+    }
+
+    #[test]
+    fn shrinking_a_huge_thread_count_does_not_overflow() {
+        assert_eq!(super::shrink_threads(usize::MAX), usize::MAX / 4 * 3 + 2);
+        assert_eq!(super::shrink_threads(16), 12);
+        assert_eq!(super::shrink_threads(7), 5);
+        assert_eq!(super::shrink_threads(4), 3);
+        assert_eq!(super::shrink_threads(1), 0);
     }
 }

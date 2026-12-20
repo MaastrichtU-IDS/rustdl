@@ -54,21 +54,21 @@ fn child_classifies_twice_under_the_limit() {
 #[test]
 fn classify_twice_when_the_pool_does_not_fit_the_address_space() {
     let exe = std::env::current_exe().unwrap();
-    let o = std::process::Command::new("sh")
-        .arg("-c")
-        .arg(format!("ulimit -v {LIMIT_KIB} && exec \"$0\" \"$@\""))
-        .arg(exe)
-        .args([
-            "--exact",
-            "child_classifies_twice_under_the_limit",
-            "--nocapture",
-            "--test-threads=1",
-        ])
-        .env(CHILD_ENV, "1")
-        .env("RAYON_NUM_THREADS", "64")
-        .env_remove("RUSTDL_RAYON_STACK_MB")
-        .output()
-        .unwrap();
+    let o = output_within_120_s(
+        std::process::Command::new("sh")
+            .arg("-c")
+            .arg(format!("ulimit -v {LIMIT_KIB} && exec \"$0\" \"$@\""))
+            .arg(exe)
+            .args([
+                "--exact",
+                "child_classifies_twice_under_the_limit",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(CHILD_ENV, "1")
+            .env("RAYON_NUM_THREADS", "64")
+            .env_remove("RUSTDL_RAYON_STACK_MB"),
+    );
     let stdout = String::from_utf8_lossy(&o.stdout);
     let stderr = String::from_utf8_lossy(&o.stderr);
     assert!(
@@ -80,4 +80,26 @@ fn classify_twice_when_the_pool_does_not_fit_the_address_space() {
         stderr.contains("could not start the default worker pool"),
         "the limit must actually force a retry, or this test proves nothing: {stderr}"
     );
+}
+
+/// Runs `cmd` with its output captured, killing it and failing after 120 s, so a hang
+/// (a deadlocked pool) fails the test instead of the CI job.
+fn output_within_120_s(cmd: &mut std::process::Command) -> std::process::Output {
+    use std::process::Stdio;
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+    while child.try_wait().unwrap().is_none() {
+        if std::time::Instant::now() > deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("the child ran for over 120 s and was killed");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    child.wait_with_output().unwrap()
 }

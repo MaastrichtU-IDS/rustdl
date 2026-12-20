@@ -94,17 +94,88 @@ fn one_clashing_branch_does_not_rule_out_an_alternative() {
 fn classify_and_pair_queries_respect_integer_exclusions() {
     const A: &str = "http://example.org/A";
     const B: &str = "http://example.org/B";
-    let some = r#"DataSomeValuesFrom(:p DataComplementOf(DataOneOf("3"^^xsd:integer)))"#;
-    for (other, blocked) in [(RIGHT, true), ("", false)] {
+    for (literal, other, blocked) in [
+        (r#""3"^^xsd:integer"#, RIGHT, true),
+        (r#""3"^^xsd:integer"#, "", false),
+        (r#""3.0"^^xsd:decimal"#, RIGHT, true),
+        (r#""3.0"^^xsd:decimal"#, "", false),
+        // Float and double have value spaces disjoint from the integers.
+        (r#""3.0"^^xsd:float"#, RIGHT, false),
+        (r#""3.0"^^xsd:double"#, RIGHT, false),
+    ] {
+        let some = format!("DataSomeValuesFrom(:p DataComplementOf(DataOneOf({literal})))");
         let onto = ontology(&format!("{LEFT} {other} SubClassOf(:A {some})"));
         let result =
             owl_dl_reasoner::classify_with_timeout(&onto, std::time::Duration::from_secs(5))
                 .unwrap();
-        assert_eq!(result.unsatisfiable_classes().contains(&A), blocked);
+        assert_eq!(
+            result.unsatisfiable_classes().contains(&A),
+            blocked,
+            "{literal} {other}"
+        );
         // B is unconstrained. Only an empty A entails A ⊑ B here.
         assert_eq!(
             owl_dl_reasoner::is_subclass_of(&onto, A, B).unwrap(),
-            blocked
+            blocked,
+            "{literal} {other}"
         );
     }
+}
+
+#[test]
+fn decimal_alias_excludes_the_only_common_integer() {
+    let demand = |v| {
+        format!(
+            r#"ClassAssertion(DataSomeValuesFrom(:p DataComplementOf(DataOneOf("{v}"^^xsd:decimal))) :a)"#
+        )
+    };
+    for value in ["3.0", "03.000", "+3"] {
+        assert!(
+            !consistent(&format!("{LEFT} {RIGHT} {}", demand(value))),
+            "{value}"
+        );
+    }
+    for value in ["3.01", "2.0", "-3.0", "9223372036854775808.0"] {
+        assert!(
+            consistent(&format!("{LEFT} {RIGHT} {}", demand(value))),
+            "{value}"
+        );
+    }
+    assert!(consistent(&format!("{LEFT} {}", demand("3.0"))));
+}
+
+#[test]
+fn a_negative_assertion_excludes_the_forced_integer() {
+    let exists = "ClassAssertion(DataSomeValuesFrom(:p xsd:integer) :a)";
+    let ban = r#"NegativeDataPropertyAssertion(:p :a "3"^^xsd:integer)"#;
+    let forced = format!("{LEFT} {RIGHT} {exists}");
+    assert!(!consistent(&format!("{forced} {ban}")));
+    let decimal = r#"NegativeDataPropertyAssertion(:p :a "3.00"^^xsd:decimal)"#;
+    assert!(!consistent(&format!("{forced} {decimal}")));
+    assert!(consistent(&format!(
+        "{forced} {}",
+        decimal.replace("decimal", "float")
+    )));
+    assert!(consistent(&format!(
+        "{forced} {}",
+        decimal.replace("3.00", "3.01")
+    )));
+    assert!(!consistent(&format!(
+        "{forced} SubDataPropertyOf(:p :q) {}",
+        ban.replace(":p", ":q")
+    )));
+    assert!(consistent(&format!(
+        "{forced} SubDataPropertyOf(:q :p) {}",
+        ban.replace(":p", ":q")
+    )));
+    assert!(consistent(&format!("{LEFT} {RIGHT} {ban}")));
+    assert!(consistent(&format!("{forced} {}", ban.replace(":p", ":q"))));
+    assert!(consistent(&format!(
+        "{forced} {}",
+        ban.replace("\"3\"", "\"2\"")
+    )));
+    assert!(consistent(&format!(
+        "{forced} Declaration(NamedIndividual(:b)) {}",
+        ban.replace(":a", ":b")
+    )));
 }

@@ -25,7 +25,8 @@ shows a peer is wrong.
   HermiT 1.4.3 (`docs/2026-08-03-max-body-vars.md`); where a source does not name its version,
   the entry says so.
 
-**Status.** Michel reports that every confirmed defect here has been reported upstream by "km".
+**Status.** Michel reports that km reported the previously confirmed defects upstream.
+For the later float entries H8–H10, upstream status is unknown.
 No upstream link is recorded in this repo. Do not post upstream from here. H6 is a candidate, not a
 confirmed defect.
 
@@ -53,6 +54,10 @@ A claim marked *unverified* has no record behind it.
 | H4 | HermiT | the derived string types | incomplete (*unverified detail*) | reported upstream (km) |
 | H5 | HermiT CLI | parse failures and exceptions exit 0 | empty or missing taxonomy | reported upstream (km) |
 | H6 | HermiT | `≥2` over a timezone-less one-instant `dateTime` range | satisfiable (**candidate**) | candidate; not confirmed |
+| H7 | HermiT | midnight and fractional seconds | incorrect dateTime identity | see #773 |
+| H8 | HermiT | strict float bounds at either outer infinity | accepts empty ranges | reproduced locally |
+| H9 | HermiT | `"+INF"^^xsd:float` | malformed literal error | reproduced locally |
+| H10 | HermiT | `{INF} ∩ (> INF)` | accepts an impossible witness | reproduced locally |
 
 Not defects, but often mistaken for one: see *Limits that are not defects* at the end.
 
@@ -508,6 +513,61 @@ milliseconds. Trailing zeroes alone do not change the value.
 See [XSD dateTime](https://www.w3.org/TR/xmlschema11-2/#dateTime),
 [OWL 2 §4.7](https://www.w3.org/TR/owl2-syntax/#Time_Instants) and
 `crates/owl-dl-reasoner/tests/datetime_lexical.rs`.
+
+### H8. Strict float facets beyond the endpoints
+
+**Reproduction for H8–H10.** During the RustDL datatype review on 2026-12-20,
+we ran HermiT 1.4.5.456 from ROBOT v1.9.11 on Java 21 with
+`java -cp robot.jar org.semanticweb.HermiT.cli.CommandLine -k FILE.ofn`.
+The examples use a forced data witness to distinguish an empty range from
+an unused property. Files are in [scripts/gen/fixtures](../../scripts/gen/fixtures/).
+The results apply to the tested spellings and version. Upstream status is unknown.
+
+```ofn
+ClassAssertion(DataSomeValuesFrom(:p
+  DatatypeRestriction(xsd:float xsd:minExclusive "INF"^^xsd:float)) :a)
+```
+
+HermiT reports satisfiable for this case and for the symmetric
+`xsd:maxExclusive "-INF"^^xsd:float`. Both are inconsistent. No float lies
+strictly above positive infinity or below negative infinity. NaN cannot
+satisfy an ordered comparison. Changing each bound to inclusive admits its
+endpoint and HermiT correctly reports satisfiable. As a finite control,
+`minExclusive "3.4028235E38"^^xsd:float` admits positive infinity.
+
+**Guard.** Check endpoint inclusivity directly before accepting a peer witness.
+See [XSD 1.1 float](https://www.w3.org/TR/xmlschema11-2/#float) and
+[OWL 2 floating-point numbers](https://www.w3.org/TR/owl2-syntax/#Floating-Point_Numbers).
+
+### H9. Explicit plus sign on positive float infinity
+
+```ofn
+ClassAssertion(DataSomeValuesFrom(:p DataOneOf("+INF"^^xsd:float)) :a)
+```
+
+HermiT throws `MalformedLiteralException` (exit 1). The ontology is consistent.
+[XSD 1.1](https://www.w3.org/TR/xmlschema11-2/#float) maps both `+INF` and
+`INF` to positive infinity. Removing just the plus sign gives HermiT's
+satisfiable verdict. Keep the original spelling for lexical tests and classify
+the exception as a peer failure. It provides no consistency verdict.
+
+### H10. Positive infinity as a witness strictly above itself
+
+```ofn
+ClassAssertion(DataSomeValuesFrom(:p DataIntersectionOf(
+  DataOneOf("INF"^^xsd:float)
+  DatatypeRestriction(xsd:float xsd:minExclusive "INF"^^xsd:float))) :a)
+```
+
+HermiT reports satisfiable. The singleton forces the very endpoint excluded
+by the strict facet, so the ontology is inconsistent. This isolates an explicit
+witness for the H8 discrepancy. It does not establish a separate root cause.
+
+Replacing both occurrences of `INF` with `2` correctly gives
+`InconsistentOntologyException`. Keeping `INF` and switching to
+`minInclusive` correctly gives satisfiable. Switching to `maxExclusive`
+at `INF` correctly gives inconsistent. For singleton intersections, compare
+the sole value against the bound directly and keep the finite control.
 
 ## Limits that are not defects
 

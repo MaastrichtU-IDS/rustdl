@@ -81,3 +81,32 @@ fn functionality_must_have_the_right_direction() {
     );
     assert_eq!(unsat(&inverse), ["B"]);
 }
+
+#[test]
+fn a_folded_sibling_cannot_hide_a_second_forced_merge() {
+    for body in [
+        W0760.replace(
+            "SubClassOf(:D ObjectHasSelf",
+            "Declaration(Class(:F)) SubClassOf(:D :F) SubClassOf(:F ObjectHasSelf",
+        ),
+        W0760.replace(
+            "SubClassOf(:D ObjectHasSelf(:r))",
+            "SubObjectPropertyOf(:s :r) SubClassOf(:D ObjectHasSelf(:s))",
+        ),
+        W0760.replace(
+            "FunctionalObjectProperty(:r)",
+            "SubClassOf(owl:Thing ObjectMaxCardinality(1 :r))",
+        ),
+        W0760.replace(
+            "ObjectSomeValuesFrom(:ri :D)",
+            "ObjectMinCardinality(1 :ri :D)",
+        ),
+    ] {
+        assert_eq!(unsat(&body), ["E"], "{body}");
+        let single = body.replace(
+            "ObjectMinCardinality(2 :ri :B)",
+            "ObjectMinCardinality(1 :ri :B)",
+        );
+        assert!(unsat(&single).is_empty(), "{single}");
+    }
+}

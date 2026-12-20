@@ -1,0 +1,36 @@
+Prefix(:=<urn:unnamed:ontology#ont449603562618903>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Prefix(rdf:=<http://www.w3.org/1999/02/22-rdf-syntax-ns#>)
+Prefix(xml:=<http://www.w3.org/XML/1998/namespace>)
+Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
+Prefix(rdfs:=<http://www.w3.org/2000/01/rdf-schema#>)
+
+
+Ontology(<urn:unnamed:ontology#ont449603562618903>
+
+Declaration(Class(<http://example.org/A>))
+Declaration(DataProperty(<http://example.org/dp>))
+Declaration(NamedIndividual(<http://example.org/a>))
+
+
+############################
+#   Classes
+############################
+
+# Class: <http://example.org/A> (<http://example.org/A>)
+
+SubClassOf(<http://example.org/A> DataSomeValuesFrom(<http://example.org/dp> DataOneOf("-INF"^^xsd:float "0"^^xsd:integer)))
+SubClassOf(<http://example.org/A> DataAllValuesFrom(<http://example.org/dp> owl:real))
+
+
+############################
+#   Named Individuals
+############################
+
+# Individual: <http://example.org/a> (<http://example.org/a>)
+
+ClassAssertion(<http://example.org/A> <http://example.org/a>)
+NegativeDataPropertyAssertion(<http://example.org/dp> <http://example.org/a> "0"^^xsd:unsignedInt)
+
+
+)

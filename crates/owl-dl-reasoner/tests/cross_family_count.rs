@@ -350,6 +350,11 @@ SubClassOf(:C ObjectIntersectionOf(DataAllValuesFrom(:d rdfs:Literal) ObjectComp
 /// `HermiT`: inconsistent, and decided.
 const INCONSISTENT: &[(&str, &str)] = &[
     (
+        "f27",
+        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(ObjectProperty(:r)) Declaration(Class(:C)) Declaration(Class(:D)) Declaration(Class(:G)) Declaration(NamedIndividual(:a))
+DataPropertyRange(:d owl:real) ClassAssertion(DataMinCardinality(2 :d DataOneOf("1.0"^^xsd:float "2.0"^^xsd:float)) :a)"#,
+    ),
+    (
         "f02",
         r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(ObjectProperty(:r)) Declaration(Class(:C)) Declaration(Class(:D)) Declaration(Class(:G)) Declaration(NamedIndividual(:a))
 DataPropertyRange(:d xsd:float) ClassAssertion(DataMinCardinality(2 :d DataOneOf("1"^^xsd:integer "2"^^xsd:integer)) :a)"#,
@@ -512,7 +517,7 @@ ClassAssertion(DataMinCardinality(1 :d DataOneOf("-0.0"^^xsd:double)) :a)"#,
 
 /// `HermiT`: inconsistent; rustdl reads consistent but with a caveat
 /// (`data_case_split_risk`: a language-tagged count, a `plain:` or complement filter) or
-/// a dropped axiom (`owl:real`, a mixed union range), or (#760) an `xsd:dateTimeStamp` filter,
+/// a dropped axiom (a mixed union range), or (#760) an `xsd:dateTimeStamp` filter,
 /// which has no counting range.
 const SIGNALLED: &[(&str, &str)] = &[
     (
@@ -534,11 +539,6 @@ DataPropertyRange(:d DataComplementOf(xsd:boolean)) ClassAssertion(DataMinCardin
         "f25",
         r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(ObjectProperty(:r)) Declaration(Class(:C)) Declaration(Class(:D)) Declaration(Class(:G)) Declaration(NamedIndividual(:a))
 DataPropertyRange(:d xsd:dateTimeStamp) ClassAssertion(DataMinCardinality(2 :d DataOneOf("1"^^xsd:integer "2"^^xsd:integer)) :a)"#,
-    ),
-    (
-        "f27",
-        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(ObjectProperty(:r)) Declaration(Class(:C)) Declaration(Class(:D)) Declaration(Class(:G)) Declaration(NamedIndividual(:a))
-DataPropertyRange(:d owl:real) ClassAssertion(DataMinCardinality(2 :d DataOneOf("1.0"^^xsd:float "2.0"^^xsd:float)) :a)"#,
     ),
     (
         "f30b",

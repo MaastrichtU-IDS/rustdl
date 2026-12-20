@@ -95,6 +95,45 @@ fn iri(local: &str) -> String {
     format!("{T}{local}")
 }
 
+/// #363 F (mutant M12): `classify --saturation-only --json` lists each direct edge once, as
+/// `[sub, super]`. Mutual subsumers form an equivalence group, so the list never holds both
+/// `(a, b)` and `(b, a)`. Before this test no CI job checked the edge set of this output.
+#[test]
+fn saturation_only_json_edges_are_directed_and_acyclic() {
+    let f = Fixture::new(
+        "edges",
+        "Declaration(Class(:C)) Declaration(Class(:F)) Declaration(Class(:G))\n\
+         SubClassOf(:C :F) SubClassOf(:F :G)",
+    );
+    let (code, out, err) = run(&["classify", "--saturation-only", "--json", f.path()]);
+    assert_eq!(code, 0, "{err}");
+    let v = json(&out);
+    let edges: Vec<(String, String)> = v["direct_subsumptions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| {
+            (
+                e[0].as_str().unwrap().to_owned(),
+                e[1].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    for (a, b) in &edges {
+        assert!(
+            !edges.contains(&(b.clone(), a.clone())),
+            "2-cycle ({a}, {b}) in direct_subsumptions: {edges:?}"
+        );
+    }
+    let mut sorted = edges.clone();
+    sorted.sort();
+    assert_eq!(
+        sorted,
+        vec![(iri("C"), iri("F")), (iri("F"), iri("G"))],
+        "direct edges, [sub, super]"
+    );
+}
+
 #[test]
 fn pure_el_saturation_only_classify_is_unflagged() {
     let f = Fixture::new("pure-el", PURE_EL);

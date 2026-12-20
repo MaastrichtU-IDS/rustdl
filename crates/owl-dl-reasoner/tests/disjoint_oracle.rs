@@ -71,6 +71,36 @@ fn disjoint_classes_inherits_through_subclass() {
     );
 }
 
+/// #363 F (mutant M5): told disjointness is inherited DOWN a told subclass, never UP. From
+/// `DisjointClasses(C, B)` and `C ⊑ A`, `A` and `B` are not disjoint (`A ⊓ B ⊓ ¬C` is
+/// satisfiable), so `(A, B)` must not be reported. Before this test no CI job caught a
+/// mutant that propagated told disjointness up (part 2b of #363).
+#[test]
+fn disjoint_classes_does_not_propagate_up_a_told_subclass() {
+    let o = onto(
+        r"Prefix(:=<http://ex/#>)
+          Ontology(<http://ex/>
+            Declaration(Class(:A)) Declaration(Class(:B)) Declaration(Class(:C))
+            DisjointClasses(:C :B) SubClassOf(:C :A))",
+    );
+    let r = disjoint_classes(&o, None).unwrap();
+    let has = |x: &str, y: &str| {
+        r.pairs()
+            .iter()
+            .any(|(a, b)| (a == x && b == y) || (a == y && b == x))
+    };
+    assert!(
+        has("http://ex/#B", "http://ex/#C"),
+        "told pair present: {:?}",
+        r.pairs()
+    );
+    assert!(
+        !has("http://ex/#A", "http://ex/#B"),
+        "FP: a superclass of a told-disjoint class reported disjoint: {:?}",
+        r.pairs()
+    );
+}
+
 #[test]
 fn disjoint_classes_errors_on_inconsistent() {
     let o = onto(

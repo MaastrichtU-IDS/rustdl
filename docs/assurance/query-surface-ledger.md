@@ -1834,20 +1834,20 @@ instead:
   fails 3/3 on the control and 3/3 on M5. Its 2,000 ms consistency budget runs out in a debug
   build on this host. CI passes it. It is not counted.
 
-**Two CI coverage gaps.** No CI job catches these faults.
+**Two CI coverage gaps, closed in the same PR (#764).** Before #764, no CI job caught these two
+faults. Each new test was checked in a debug build, as CI runs it: it fails on its mutant and
+passes on the control.
 - **M5, an FP on the `disjoint` surface.** Told disjointness is pushed up to a superclass. The
-  laws catch it, but the laws are not in CI.
-  - Cheapest test: a negative canary in `crates/owl-dl-reasoner/tests/disjoint_oracle.rs`. On
-    `DisjointClasses(:C :B) SubClassOf(:C :A)`, assert that `(A,B)` is absent and `(B,C)` is
-    present. It is one debug test in a target CI already builds.
-- **M12, a corrupted `--saturation-only --json` hierarchy.** Seven tests run this exact command
-  without checking the edge set.
-  - Cheapest test: in `crates/owl-dl-cli/tests/saturation_only_cli.rs`, assert that
-    `direct_subsumptions` never holds both `(a,b)` and `(b,a)`. Mutual subsumers are an
-    equivalence group, never two edges. Better still, assert that it equals the edge set of a
-    small told hierarchy.
+  laws caught it, but the laws are not in CI. New test:
+  `disjoint_oracle::disjoint_classes_does_not_propagate_up_a_told_subclass`. On
+  `DisjointClasses(:C :B) SubClassOf(:C :A)`, `(B,C)` must be present and `(A,B)` absent.
+- **M12, a corrupted `--saturation-only --json` hierarchy.** Seven tests ran this exact command
+  without checking the edge set. New test:
+  `saturation_only_cli::saturation_only_json_edges_are_directed_and_acyclic`. On `C ⊑ F ⊑ G`,
+  there must be no 2-cycle, and the edge set must be exactly `[C, F]`, `[F, G]` as
+  `[sub, super]`.
 
 **Overall (parts 2a and 2b, 17 mutants at 08cbe209):**
 - **Caught by the soundness net:** 12.
-- **Caught by the default tests:** 3 (M10, M11, ME2).
-- **Caught by nothing in CI:** 2 (M5, M12).
+- **Caught by the default tests:** 3 before #764 (M10, M11, ME2), 5 with it (plus M5 and M12).
+- **Caught by nothing in CI:** 2 before #764, none after it.

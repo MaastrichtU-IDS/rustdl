@@ -30,6 +30,12 @@ All notable changes to rustdl are documented here. Format is based on
   `# coherent: no unsatisfiable classes`. A script that parses either line needs updating.
 
 ### Added
+- **`prove`, `instance`, `instances` and `instances-expr` (and Python's `is_instance_of`,
+  `instances_of`, `class_expression_instances`) take the #719 per-query state-cap retry
+  (#674)**, as `sat` and `subclass` do. On `cap_lp3` plus `Q(i)` (inconsistent, `HermiT`) they
+  answered "no" / nothing, and `prove P ⊑ ⊥` `entailed: false`, where `consistent` said
+  inconsistent; now they agree. In the ORE pool this changes the analysis on the six files the
+  retry rescues only (`ore_ont_1066`, `3794`, `7646`, `11196`, `11553`, `15695`).
 - **A per-query answer that rested on an unencoded-chain block is now flagged per call (#674).**
   #712 counted, process-wide, the main-tableau `Sat`s that rested on a pair block where the
   #671 encoding of role chains fell back; only the CLI's stderr note and `sat-expr` /

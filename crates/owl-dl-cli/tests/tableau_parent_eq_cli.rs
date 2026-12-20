@@ -956,3 +956,51 @@ fn prove_json_carries_the_unencoded_chain_count() {
     );
     assert_eq!(v["unencoded_chain_block_sats"], 0, "{v}");
 }
+
+/// #674: `prove`, `instance`, `instances` and `instances-expr` hold the per-query scope, so
+/// `cap_lp3`'s state cap is retried with minimised automata there too, as on `sat`. P ⊑ ⊥
+/// is then proved, and with `Q(i)` (Q unsat, `HermiT`) the KB is found inconsistent instead of
+/// answering `Z(i)` "no".
+#[test]
+fn the_instance_and_prove_surfaces_take_the_state_cap_retry() {
+    let path = fixture("cap_lp3");
+    let v = cli_json(
+        &[
+            "prove",
+            "--json",
+            &path,
+            "http://ex/#P",
+            "http://www.w3.org/2002/07/owl#Nothing",
+        ],
+        &[],
+        120,
+    );
+    assert_eq!(v["entailed"], true, "{v}");
+    assert_eq!(v["unencoded_chain_block_sats"], 0, "{v}");
+    let abox = std::env::temp_dir().join(format!(
+        "rustdl-674-cap-lp3-abox-{}.ofn",
+        std::process::id()
+    ));
+    // `.replace`: a Windows checkout may give the fixture CRLF line endings.
+    let src = std::fs::read_to_string(&path)
+        .unwrap()
+        .replace("\r\n", "\n")
+        .replacen(
+            "\n)\n",
+            "\nDeclaration(NamedIndividual(:i)) ClassAssertion(:Q :i)\n)\n",
+            1,
+        );
+    std::fs::write(&abox, src).unwrap();
+    let a = abox.to_str().unwrap();
+    for args in [
+        vec!["instance", a, "http://ex/#Z", "http://ex/#i"],
+        vec!["instances", a, "http://ex/#Z"],
+        vec!["instances-expr", "--json", a, "<http://ex/#Z>"],
+    ] {
+        let (code, out, err) = run_bounded(&args, &[], 120);
+        assert_eq!(code, Some(1), "{args:?}: {out} {err}");
+        assert!(err.contains("inconsistent"), "{args:?}: {err}");
+        assert!(!err.contains(NOTE), "{args:?}: {err}");
+    }
+    let _ = std::fs::remove_file(&abox);
+}

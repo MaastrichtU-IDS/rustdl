@@ -178,9 +178,11 @@ into a timeout, and its only known gain is the constructed fixtures above.
 ### State-cap fallbacks on the per-query surfaces (#674)
 
 Where main's analysis falls back on the state cap, the CLI's `sat`, `subclass`, `explain`,
-`sat-expr`, `subclass-expr` and `consistent`, and Python's `is_consistent`,
-`is_class_satisfiable`, `is_subclass_of`, `class_expression_satisfiable` and
-`class_expression_entailed_subclass` (with their `_result` forms), retry it
+`sat-expr`, `subclass-expr`, `consistent`, `prove`, `instance`, `instances` and
+`instances-expr`, and Python's `is_consistent`, `is_class_satisfiable`, `is_subclass_of`,
+`is_instance_of`, `instances_of`, `class_expression_satisfiable`,
+`class_expression_entailed_subclass` and `class_expression_instances` (with their `_result`
+forms), retry it
 (`owl_dl_core::nonsimple::per_query_scope`):
 - each component's automaton is minimised as it is built, before anything copies it (the
   ε-free automaton or its minimal DFA, whichever is smaller; same language);
@@ -199,7 +201,7 @@ The scope is held by the CLI's per-query commands above, by `property-hierarchy`
 their consistency decision, by the reasoner's property-hierarchy functions (#736) and its
 property disjointness and materialization functions (#739: the property half of `disjoint` and
 `realize --properties`); see `owl_dl_core::nonsimple::per_query_scope`.
-The scope is not taken by `classify`, `realize`, `instances`, `prove`, Python's other
+The scope is not taken by `classify`, `realize`, Python's other
 functions, or library callers. Their analysis is main's, byte for byte: in the pool, the plain
 and per-query encodings differ on those six files only. Under `RUSTDL_NONSIMPLE_REPORT=1`, a
 retried analysis's report line ends in ` retry=minimised`.
@@ -208,9 +210,11 @@ retried analysis's report line ends in ` retry=minimised`.
 plus `ClassAssertion(:Q :i)`; `HermiT`: inconsistent): `consistent` holds the scope, encodes and
 says `inconsistent`. `realize` does not: it takes the consistency wedge's model and types `i` as
 `Q` only, as if the ontology were consistent, signalled by `relies_on_trusted_consistency:
-true` and its stderr note. `instances` of `P` (or `X`, `Z`, `D`) answers nothing where the
-inconsistent ontology entails `i`, signalled only by the #712 note; `instances` of `Q` answers
-`i`, which is entailed either way, with no note.
+true` and its stderr note. Before #674's scope change, `instances`, `instance` and
+`instances-expr` of `P` (or `X`, `Z`, `D`) answered nothing (or "no") where the inconsistent
+ontology entails `i`, signalled only by the #712 note, and `prove P ⊑ ⊥` answered `entailed:
+false`. They now hold the scope and report the inconsistency (`instance`, `instances`) or prove
+it.
 
 **Why `classify` and `realize` keep the fallback: residual B.** Encoded, `ro`'s `classify`
 loses its completeness signals, with the same content (49 rows, 0 unsat) and 0.21 → 1.5 CPU-s:

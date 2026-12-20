@@ -3135,6 +3135,8 @@ fn run() -> Result<()> {
                     .context("is_instance_of_saturation_only")?
             } else {
                 let _cap = owl_dl_reasoner::single_query_node_cap();
+                // #674: a `state_cap` fallback retries with minimised automata for this one query.
+                let _pq = owl_dl_core::nonsimple::per_query_scope();
                 let (verdict, flags) = is_instance_of_reporting(&onto, &class_iri, &individual_iri)
                     .context("is_instance_of_reporting")?;
                 // `(true, cut)` is a proved membership; only a "no" is in doubt.
@@ -3197,6 +3199,8 @@ fn run() -> Result<()> {
             // One query, like `instance`: the single-query node cap (package 2),
             // so `instance C a` and `instances C` cannot disagree on the cap.
             let _cap = owl_dl_reasoner::single_query_node_cap();
+            // #674: a `state_cap` fallback retries with minimised automata for this one query.
+            let _pq = owl_dl_core::nonsimple::per_query_scope();
             let (members, flags) = if saturation_only {
                 (
                     instances_of_saturation_only(&onto, &class_iri)
@@ -3337,6 +3341,8 @@ fn run() -> Result<()> {
             let ce = parse_ce(&pm, &ce)?;
             // One query, like `instances`: the single-query node cap (package 2).
             let _cap = owl_dl_reasoner::single_query_node_cap();
+            // #674: a `state_cap` fallback retries with minimised automata for this one query.
+            let _pq = owl_dl_core::nonsimple::per_query_scope();
             let r = expr_query(&onto, || {
                 owl_dl_reasoner::class_expression_instances(&onto, &ce)
                     .context("class_expression_instances")
@@ -3887,6 +3893,8 @@ fn run() -> Result<()> {
             // A single query, like `subclass` / `explain`: the 500k query cap
             // (#402). It covers the justification fallback too (thread-local).
             let _cap = owl_dl_reasoner::single_query_node_cap();
+            // #674: a `state_cap` fallback retries with minimised automata for this one query.
+            let _pq = owl_dl_core::nonsimple::per_query_scope();
             let (result, flags) =
                 prove_entailment_rcstr_reporting(&onto, &sub, &sup).context("prove_entailment")?;
             let incomplete = flags.incomplete;

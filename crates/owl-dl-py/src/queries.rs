@@ -152,6 +152,8 @@ pub(crate) fn is_instance_of(
 ) -> PyResult<(bool, bool, bool, bool, bool, bool, bool, u64)> {
     let ontology = load::load_path_noted(path)?;
     let _cap = owl_dl_reasoner::single_query_node_cap();
+    // #674: the state-cap retry, as on the CLI's `instance` / `instances`.
+    let _pq = owl_dl_core::nonsimple::per_query_scope();
     let (holds, flags) =
         owl_dl_reasoner::is_instance_of_reporting(&ontology, class_iri, individual_iri)
             .map_err(reason_error_to_py)?;
@@ -184,6 +186,8 @@ pub(crate) fn instances_of(
 ) -> PyResult<(Vec<String>, bool, bool, bool, bool, u64)> {
     let ontology = load::load_path_noted(path)?;
     let _cap = owl_dl_reasoner::single_query_node_cap();
+    // #674: the state-cap retry, as on the CLI's `instance` / `instances`.
+    let _pq = owl_dl_core::nonsimple::per_query_scope();
     let (members, flags) = owl_dl_reasoner::instances_of_reporting(&ontology, class_iri)
         .map_err(reason_error_to_py)?;
     Ok((
@@ -604,6 +608,8 @@ pub(crate) fn class_expression_instances<'py>(
 ) -> PyResult<Bound<'py, pyo3::types::PyDict>> {
     let (o, pm) = load::load_path_with_pm(path)?;
     let _cap = owl_dl_reasoner::single_query_node_cap();
+    // #674: the state-cap retry, as on the CLI's `instance` / `instances`.
+    let _pq = owl_dl_core::nonsimple::per_query_scope();
     let build: horned_owl::model::Build<horned_owl::model::RcStr> = horned_owl::model::Build::new();
     let ce = parse_ce(ce, &pm, &build)?;
     let r = owl_dl_reasoner::class_expression_instances(&o, &ce).map_err(reason_error_to_py)?;

@@ -77,6 +77,10 @@ enum Command {
         /// diagnostics stay on stderr. The stable contract for tooling.
         #[arg(long)]
         json: bool,
+        /// Reject non-regular role chains using the HKS component check before reasoning.
+        /// This is a structural check, not a complete OWL 2 DL profile validator.
+        #[arg(long)]
+        require_regular: bool,
     },
     /// Inferred disjointness: disjoint class pairs (entailment) + disjoint
     /// object/data property pairs (structural). `--json` for tooling.
@@ -2516,8 +2520,24 @@ fn run() -> Result<()> {
                 })
             );
         }
-        Command::Consistent { file, json } => {
+        Command::Consistent {
+            file,
+            json,
+            require_regular,
+        } => {
             let onto = parse_ofn(&file)?;
+            if require_regular {
+                let report =
+                    owl_dl_reasoner::nonsimple_report(&onto).context("nonsimple_report")?;
+                anyhow::ensure!(
+                    !report.aux_chain,
+                    "cannot reconstruct the role chains for regularity checking"
+                );
+                anyhow::ensure!(
+                    report.regular,
+                    "non-regular role hierarchy (HKS component check)"
+                );
+            }
             // #674: as `sat owl:Thing` (#427), the same retry of a `state_cap` fallback.
             let _pq = owl_dl_core::nonsimple::per_query_scope();
             // #182: the stats-bearing form, so a GIVE-UP (fall-through

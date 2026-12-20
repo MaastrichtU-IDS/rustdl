@@ -47,7 +47,7 @@ fn new_feature_keys_002() {
 fn new_feature_rational_002() {
     let src = include_str!("fixtures/w3c769/rational-002.ofn");
     check(src, false);
-    check(&src.replace("1/2", "4 / 8"), false);
+    check(&src.replace("1/2", "4/8"), false);
     check(&src.replace("1/2", "3/4"), true);
     check(&src.replace("Cardinality(2", "Cardinality(1"), true);
 }
@@ -79,11 +79,13 @@ fn unsupported_inputs_stay_visible() {
     let keys = include_str!("fixtures/w3c769/keys-002.ofn");
     let xml = include_str!("fixtures/w3c769/misc-204.ofn");
     for src in [
+        rational.replace("1/2", "4 / 8"),
         rational.replace("1/2", "1/3"),
         rational.replace("1/2", "1/0"),
         keys.replace("HasKey(owl:Thing", "HasKey(owl:Nothing"),
         xml.replace("<b>Bad!</b>", "<b>Bad!</i>"),
         xml.replace("Good!", "<!--comment-->"),
+        xml.replace("Good!", "a<![CDATA[b]]>"),
     ] {
         let ir = owl_dl_core::InternalOntology::try_from(&parse(&src)).expect("convert");
         assert_eq!(ir.dropped.total(), 1, "{src}");
@@ -112,4 +114,108 @@ fn real_filter_applies_to_subproperties_without_forcing_decimal_membership() {
         ),
         true,
     );
+}
+
+fn numeric(body: &str) -> String {
+    format!(
+        "Prefix(:=<urn:test#>) Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
+ Ontology(Declaration(DataProperty(:p)) Declaration(NamedIndividual(:a)) {body})"
+    )
+}
+
+#[test]
+fn infinity_entails_its_ieee_type() {
+    for ty in ["float", "double"] {
+        let onto = parse(&numeric(&format!(
+            r#"Declaration(Class(:C)) Declaration(Class(:D))
+ SubClassOf(:C DataHasValue(:p "INF"^^xsd:{ty}))
+ EquivalentClasses(:D DataSomeValuesFrom(:p xsd:{ty}))"#
+        )));
+        assert!(
+            owl_dl_reasoner::is_subclass_of(&onto, "urn:test#C", "urn:test#D").expect("subclass")
+        );
+    }
+}
+
+#[test]
+fn infinity_meets_numeric_constraints() {
+    for ty in ["float", "double"] {
+        for (restriction, expected) in [
+            (
+                r#"FunctionalDataProperty(:p) DataPropertyAssertion(:p :a "1.0"^^xsd:TYPE)"#,
+                false,
+            ),
+            (
+                r#"FunctionalDataProperty(:p) DataPropertyAssertion(:p :a "-INF"^^xsd:TYPE)"#,
+                true,
+            ),
+            ("DataPropertyRange(:p xsd:integer)", false),
+            ("DataPropertyRange(:p xsd:TYPE)", true),
+            (r#"DataPropertyRange(:p DataOneOf("1.0"^^xsd:TYPE))"#, false),
+            (
+                r#"DataPropertyRange(:p DatatypeRestriction(xsd:TYPE xsd:minInclusive "0"^^xsd:TYPE))"#,
+                false,
+            ),
+            (
+                r#"DataPropertyRange(:p DatatypeRestriction(xsd:TYPE xsd:maxInclusive "0"^^xsd:TYPE))"#,
+                true,
+            ),
+            (
+                "ClassAssertion(DataAllValuesFrom(:p DataComplementOf(xsd:TYPE)) :a)",
+                false,
+            ),
+            (
+                r#"ClassAssertion(DataMaxCardinality(1 :p) :a) DataPropertyAssertion(:p :a "1"^^xsd:integer)"#,
+                false,
+            ),
+        ] {
+            check(
+                &numeric(
+                    &format!(r#"{restriction} DataPropertyAssertion(:p :a "-INF"^^xsd:TYPE)"#)
+                        .replace("TYPE", ty),
+                ),
+                expected,
+            );
+        }
+    }
+}
+
+#[test]
+fn keys_do_not_identify_anonymous_or_unsupported_subjects() {
+    let src = include_str!("fixtures/w3c769/keys-002.ofn");
+    for source in [
+        src.replace(
+            "DataPropertyAssertion(<http://example.org/hasSSN> <http://example.org/Peter>",
+            "DataPropertyAssertion(<http://example.org/hasSSN> _:anon",
+        )
+        .replace(
+            "DifferentIndividuals(<http://example.org/Peter>",
+            "DifferentIndividuals(_:anon",
+        ),
+        src.replacen("\"123-45-6789\"", "\"123-45-6789\"@en", 1),
+        src.replace(
+            "HasKey(owl:Thing () (",
+            "Declaration(DataProperty(<urn:other>)) HasKey(owl:Thing () (<urn:other> ",
+        ),
+    ] {
+        let onto = parse(&source);
+        let ir = owl_dl_core::InternalOntology::try_from(&onto).expect("convert");
+        assert!(!ir.dropped.is_empty(), "{source}");
+        assert!(owl_dl_reasoner::is_consistent(&onto).expect("consistent"));
+    }
+}
+
+#[test]
+fn equivalent_xml_serializations_are_one_value() {
+    let src = include_str!("fixtures/w3c769/misc-204.ofn");
+    for (a, b) in [
+        ("<b/>", "<b></b>"),
+        ("a&amp;b", "a&#38;b"),
+        ("<b x='1' y='2'/>", "<b y='2' x='1'/>"),
+    ] {
+        check(
+            &src.replace("<b>Bad!</b>", a).replace("<b>Good!</b>", b),
+            true,
+        );
+    }
 }

@@ -498,6 +498,15 @@ A defect **candidate**, not confirmed: the argument below rests on one inference
 
 ## Limits that are not defects
 
+### XMLLiteral oracle availability (#774)
+
+In the #774 review, HermiT through ROBOT failed during XMLLiteral initialization
+because the classpath lacked `axiom-impl.jar`. This is a tooling failure and
+supplies no verdict. Konclude also failed the nesting and equivalent empty-tag
+controls on that host. Use the paired serialization and structure tests in
+`w3c_769.rs` and record the classpath when repeating this comparison.
+
+
 - **A bare `rdf:langString` range: HermiT and rustdl diverge on an input that is not OWL 2
   DL.**
   - Example: `rv761/L3_lang_abox_plain.ofn` from the #761 review, `DataPropertyRange(:p

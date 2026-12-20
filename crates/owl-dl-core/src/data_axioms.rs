@@ -2167,8 +2167,7 @@ pub(crate) fn parse_xsd_double_oneof<A: ForIRI>(dr: &DataRange<A>) -> Option<BTr
 /// A reduced denominator dividing a power of ten needs at most 63 places.
 fn terminating_decimal(s: &str) -> Option<Decimal> {
     let (num, den) = s.split_once('/')?;
-    let num = num.trim_ascii_end().parse::<i64>().ok()?;
-    let den = den.trim_ascii_start();
+    let num = num.parse::<i64>().ok()?;
     if !den.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }

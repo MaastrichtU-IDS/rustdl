@@ -6,9 +6,6 @@
 //!   [`convert_ontology`]) — this file.
 //! - Day 12: reverse conversion + round-trip proptest (still to come).
 
-mod data_values;
-mod keys;
-
 use horned_owl::model::{
     AnnotatedComponent, Class, DataRange, Literal, SubObjectPropertyExpression,
 };
@@ -25,6 +22,9 @@ use crate::data_axioms::{
 };
 use crate::ir::{ClassId, ConceptExpr, ConceptId, IndividualId, Role};
 use crate::ontology::{Axiom, InternalOntology, SubRolePath};
+
+mod data_values;
+mod keys;
 
 /// IRI namespace for synthetic *data-key* (`DKey`) classes. These are
 /// opaque atomic fillers introduced when lowering `xsd:integer`-typed
@@ -1452,6 +1452,9 @@ fn data_point_some<A: ForIRI>(
             vocab,
             pool,
         ))
+    } else if let Some(iri) = data_values::extra_point(l) {
+        let filler = pool.atomic(vocab.intern_class(&iri));
+        Some(pool.some(Role::named(vocab.intern_role(dp_iri)), filler))
     } else if let Some(v) = decimal_literal_value(l) {
         Some(lower_ord_data_to_some(
             &OrdRange::point(v),
@@ -1479,9 +1482,6 @@ fn data_point_some<A: ForIRI>(
             vocab,
             pool,
         ))
-    } else if let Some(iri) = data_values::extra_point(l) {
-        let filler = pool.atomic(vocab.intern_class(&iri));
-        Some(pool.some(Role::named(vocab.intern_role(dp_iri)), filler))
     } else if let Some((lex, tag)) = exact_lang_literal(l) {
         // Issue #72. Must come BEFORE the `xsd:string` arm — not because the
         // arms could both match (they cannot: `exact_string_literal` rejects
@@ -10941,6 +10941,17 @@ mod tests {
             }
         };
         for (decoder, _) in &all {
+            for suffix in [
+                "real",
+                "infinity:float:negative",
+                "infinity:double:positive",
+                "xml:45",
+            ] {
+                assert!(
+                    !probe(decoder, &format!("{DKEY_IRI_PREFIX}{suffix}")),
+                    "{decoder}: {suffix}"
+                );
+            }
             for (bucket, iri) in &all {
                 let accepted = probe(decoder, iri);
                 // ONE deliberate off-diagonal cell, and only one: `iset` is a

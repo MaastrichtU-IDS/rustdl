@@ -35,8 +35,19 @@ pub(super) fn infinity(l: &Literal<impl ForIRI>) -> Option<String> {
 /// namespaces, comments and processing instructions outside this subset.
 /// The parser disables DTDs by default. Traverse iteratively.
 fn xml_key(s: &str) -> Option<String> {
+    // roxmltree merges CDATA with adjacent text, losing DOM node identity.
+    if s.contains("<![CDATA[") {
+        return None;
+    }
     let wrapped = format!("<root>{s}</root>");
-    let doc = roxmltree::Document::parse(&wrapped).ok()?;
+    let doc = roxmltree::Document::parse_with_options(
+        &wrapped,
+        roxmltree::ParsingOptions {
+            nodes_limit: 100_000,
+            ..Default::default()
+        },
+    )
+    .ok()?;
     let mut key = String::new();
     for node in doc.root_element().descendants() {
         if node.is_text() {
@@ -92,8 +103,8 @@ pub(super) fn extra_point(l: &Literal<impl ForIRI>) -> Option<String> {
 pub(super) fn seed(
     out: &mut InternalOntology,
     comp: Option<&DkeyComponents>,
-    exact: impl Iterator<Item = ClassId>,
-    ieee: impl Iterator<Item = ClassId>,
+    exact: impl Iterator<Item = ClassId> + Clone,
+    ieee: impl Iterator<Item = ClassId> + Clone,
 ) -> (Vec<ClassId>, Vec<ClassId>) {
     let mut xml = Vec::new();
     let mut infinities = Vec::new();
@@ -113,6 +124,27 @@ pub(super) fn seed(
     super::seed_disjoint_bucket_coded(out, &xml, ClassId::ne, comp, Some(|id| Some(*id)));
     super::seed_disjoint_bucket(out, &infinities, ClassId::ne, comp);
     let mut numeric: Vec<_> = infinities.into_iter().map(|(id, _)| id).collect();
+    // A finite enumeration cannot contain an infinity. For intervals only
+    // the matching IEEE datatype can contain the point, even when unbounded.
+    for &point in &numeric {
+        let (decode, value): (fn(&str) -> Option<super::FloatRange>, f64) =
+            match out.vocabulary.class_iri(point).strip_prefix(INF) {
+                Some("float:negative") => (super::parse_float_dkey_iri, f64::NEG_INFINITY),
+                Some("float:positive") => (super::parse_float_dkey_iri, f64::INFINITY),
+                Some("double:negative") => (super::parse_double_dkey_iri, f64::NEG_INFINITY),
+                Some("double:positive") => (super::parse_double_dkey_iri, f64::INFINITY),
+                _ => continue,
+            };
+        let sub = out.concepts.atomic(point);
+        for id in exact.clone().chain(ieee.clone()) {
+            let sup = out.concepts.atomic(id);
+            if decode(out.vocabulary.class_iri(id)).is_some_and(|range| range.contains(value)) {
+                out.axioms.push(Axiom::SubClassOf { sub, sup });
+            } else {
+                out.axioms.push(Axiom::DisjointClasses(vec![sub, sup]));
+            }
+        }
+    }
     if let Some(id) = real {
         let sup = out.concepts.atomic(id);
         for id in exact {

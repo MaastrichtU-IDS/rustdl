@@ -1,10 +1,16 @@
-//! #775: when the worker pool does not fit the address space, its last fallback rung is
-//! one worker with a stack halved down to 2 MiB. This pins that the deepest search the
+//! #775: when the worker pool does not fit the address space, its last fallback rungs are
+//! one worker with a stack halved down to 2 MiB. This guards that the deepest search the
 //! reasoner runs on a worker still fits in 2 MiB: the main tableau's decision depth is
 //! capped at `MAX_SEARCH_DEPTH` (256), and `X ⊑ (A₀ ⊔ B₀) ⊓ … ⊓ (Aₙ₋₁ ⊔ Bₙ₋₁)` drives
 //! `X`'s unsat probe (run on a pool worker) to `n` decision levels: past the cap at
 //! `n = 276`, just under it at `n = 255`. A stack overflow would abort the process
 //! (exit 134) instead of answering.
+//!
+//! A guard, not a discriminating test: it passes on the pre-#775 binary too, and a debug
+//! build also completes `n = 276` on 1 MiB worker stacks (the smallest
+//! `RUSTDL_RAYON_STACK_MB` allows), so no stack size reachable here makes it fail.
+//! Linux only, like the other #775 tests.
+#![cfg(target_os = "linux")]
 #![allow(clippy::unwrap_used)]
 
 use std::fmt::Write as _;
@@ -61,6 +67,7 @@ fn a_probe_cut_at_the_depth_limit_fits_a_2_mib_worker_stack() {
 #[test]
 fn a_probe_decided_just_under_the_depth_limit_fits_a_2_mib_worker_stack() {
     let (_, json) = classify_on_2_mib_workers(255);
+    // No `incomplete` check: on a slow runner a deadline could cut a pair, which says
+    // nothing about the stack. Exit 0 (no overflow) and no depth cut are the point.
     assert_eq!(json["depth_capped_pairs"], 0, "{json}");
-    assert_eq!(json["incomplete"], false, "{json}");
 }

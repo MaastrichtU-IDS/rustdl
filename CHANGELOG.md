@@ -102,10 +102,16 @@ All notable changes to rustdl are documented here. Format is based on
   101, and Python raised `PanicException` for that call and every later one in the process. The
   reasoner now runs its parallel loops on a private pool. If that pool cannot be built, the
   workers the failed attempt started are joined first, and it is retried with a quarter fewer
-  threads at a time down to one, then with one thread and a stack halved down to 2 MiB. A line on stderr says what it runs
+  threads at a time down to one; the first count that fits is traded for one rung fewer, to
+  leave the reasoning room. Then it tries one thread with a stack halved down to 2 MiB. Near
+  the limit those smaller-stack rungs are reached even where one 32 MiB thread would fit
+  (at `ulimit -v` 90–100 MB the pool lands on 8–16 MiB stacks). A line on stderr says what it runs
   with. If not even that builds, the loops run sequentially
   on the calling thread. When the pool builds at the first attempt, the thread count
-  (`RAYON_NUM_THREADS`, else one per CPU) and the stack size are as before.
+  (`RAYON_NUM_THREADS`, else one per CPU) and the stack size are as before. This removes the
+  panic, not every failure near the limit: with little address space left a process can
+  still abort in an ordinary allocation (exit 134, seen at 81–85 MB), because of glibc's
+  per-thread malloc arenas; `MALLOC_ARENA_MAX=1` avoids that.
   **Embedders:** rustdl no longer runs its loops on rayon's global pool, so a global pool that
   an embedding application configured (`build_global`, its thread count or stack size) is no
   longer used for rustdl's work; `RAYON_NUM_THREADS` still sets rustdl's thread count.

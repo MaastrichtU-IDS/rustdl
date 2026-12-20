@@ -1706,16 +1706,14 @@ fn decide_pairs_until_cut<F>(pairs: &[(&str, &str)], decide: F) -> Result<PairVe
 where
     F: Fn(&str, &str) -> Result<PairVerdict, ReasonError> + Sync,
 {
-    if crate::reasoner_pool_available() {
-        crate::in_reasoner_pool(|| decide_pairs_until_cut_here(pairs, &decide))
-    } else {
+    crate::in_reasoner_pool(|| decide_pairs_until_cut_here(pairs, &decide)).unwrap_or_else(|| {
         // No worker pool could be built (#775): the same loop, sequentially.
         let cut = std::sync::atomic::AtomicBool::new(false);
         pairs
             .iter()
             .filter_map(|&(x, y)| decide_one_pair(&cut, &decide, x, y))
             .collect()
-    }
+    })
 }
 
 /// [`decide_pairs_until_cut`] on the current rayon pool (the unit test pins one thread).

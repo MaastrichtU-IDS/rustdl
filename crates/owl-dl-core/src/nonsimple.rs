@@ -111,6 +111,24 @@ pub fn regime_enabled() -> bool {
     std::env::var_os("RUSTDL_NONSIMPLE_REGIME").is_none_or(|v| v != "0")
 }
 
+/// `RUSTDL_NONSIMPLE_STATE_CAP_RETRY` (**default on**; `=0` turns it off; #674): inside
+/// [`per_query_scope`], retry a `state_cap` fallback with minimised automata. Off, no surface
+/// retries: `prove`, `instance`, `instances` and `instances-expr` answer as before #791, and
+/// `sat`, `subclass` and the other scoped surfaces as before #719. The switch for a deployment
+/// that cannot afford the retry's cost (on `ore_ont_1066`, peak RSS 0.47 → 1.38 GB).
+#[must_use]
+pub fn state_cap_retry_enabled() -> bool {
+    std::env::var_os("RUSTDL_NONSIMPLE_STATE_CAP_RETRY").is_none_or(|v| v != "0")
+}
+
+/// #674 (Codex's review of #791): the bound on the states of the automata the minimised retry
+/// builds for components the encoding never reads. They are not rewritten, so they do not count
+/// toward `total_cap`, but they are held in memory; past this the retry fails as `state_cap`.
+#[must_use]
+pub(crate) fn unread_state_cap(total_cap: usize) -> usize {
+    total_cap.saturating_mul(64)
+}
+
 fn env_usize(key: &str, default: usize) -> usize {
     std::env::var(key)
         .ok()
@@ -936,7 +954,12 @@ impl RBoxAnalysis {
             // #674: a per-query surface retries a `state_cap` fallback with minimised automata,
             // counting only the components the encoding reads. Everything else, and every
             // surface outside the scope, keeps the analysis above unchanged.
-            if out.state_cap && role_cap > 0 && total_cap > 0 && per_query_scope_active() {
+            if out.state_cap
+                && role_cap > 0
+                && total_cap > 0
+                && per_query_scope_active()
+                && state_cap_retry_enabled()
+            {
                 let read = read_components(o, &out.components, &inv);
                 out.build_minimised(&inv, &read, role_cap, total_cap);
             }
@@ -979,8 +1002,10 @@ impl RBoxAnalysis {
     /// minimised as it is built, before anything copies it, so nothing is built unminimised
     /// past `hard`. Only components in `read` count toward the caps; an unread one (never
     /// rewritten, e.g. `cap_lp3`'s 2,100 unused transitive roles) still needs an automaton under
-    /// the ε bound, but adds nothing to the counts. Any automaton with the same language encodes correctly, since
-    /// letters are read through the hierarchy at match time.
+    /// the ε bound, but adds nothing to the read counts; the unread automata together are held
+    /// to [`unread_state_cap`] (64 × `total_cap`), so the retry's automata stay bounded. Any
+    /// automaton with the same language encodes correctly, since letters are read through the
+    /// hierarchy at match time.
     fn build_minimised(&mut self, inv: &[Comp], read: &[bool], role_cap: usize, total_cap: usize) {
         self.automata.clear();
         self.total_states = 0;
@@ -990,6 +1015,8 @@ impl RBoxAnalysis {
         let nc = self.components.len();
         let mut memo: Vec<Option<ENfa>> = vec![None; nc];
         let hard = role_cap.saturating_mul(16).max(1024);
+        let unread_cap = unread_state_cap(total_cap);
+        let mut unread_states = 0usize;
         for (c, &is_read) in read.iter().enumerate() {
             if !self.non_simple[c] {
                 continue;
@@ -1001,7 +1028,13 @@ impl RBoxAnalysis {
                 return;
             };
             if !is_read {
-                self.automata.insert(id(c), e.eliminate());
+                let nfa = e.eliminate();
+                unread_states += nfa.num_states as usize;
+                if unread_states > unread_cap {
+                    self.state_cap = true;
+                    return;
+                }
+                self.automata.insert(id(c), nfa);
                 continue;
             }
             let nfa = e.eliminate();

@@ -492,6 +492,11 @@ return empty for now.
 for a specific binary; `-Drustdl.timeout.seconds=…` / `RUSTDL_TIMEOUT_SECONDS`
 (default 600) for the per-call timeout.
 
+For experimental persistent class hierarchy updates, use
+`-Drustdl.incremental=true` with a binary supporting `incremental --jsonl`.
+The default remains one-shot classification. See the [plugin guide](docs/protege-plugin.md#incremental-class-hierarchy)
+for buffering, recovery and limitations.
+
 Requires Protégé 5.6.x (Java 11+). Build-from-source and the full contract:
 [`protege/README.md`](protege/README.md), [`docs/protege-plugin.md`](docs/protege-plugin.md).
 

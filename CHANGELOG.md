@@ -30,6 +30,8 @@ All notable changes to rustdl are documented here. Format is based on
   `# coherent: no unsatisfiable classes`. A script that parses either line needs updating.
 
 ### Added
+- Protégé users can opt into persistent class hierarchy updates with
+  `-Drustdl.incremental=true` (#777). The default remains off.
 - Experimental `rustdl incremental --jsonl` (#777) keeps a classification
   session alive across revision-checked edits. It accepts flattened OWL
   Functional Syntax and returns snapshots, taxonomy patches and reuse statistics.
@@ -150,6 +152,9 @@ All notable changes to rustdl are documented here. Format is based on
   not fund extending the retry.
 
 ### Fixed
+- **#765** Default classification now detects the w0724 qualified maximum clash
+  through told subclass and subproperty paths, global unqualified maximum one,
+  minimum one, and their combination. No blocking switch changes.
 - **Nested Rust classifications preserve their consistency signals (#792).**
   When a Rayon worker runs another classification while waiting, the outer
   call keeps its own incomplete and trusted-wedge flags. D′ cleanup on a worker
@@ -182,8 +187,9 @@ All notable changes to rustdl are documented here. Format is based on
   run on the reasoner's pool.
 - **Functional self-loop predecessors (#765).** The wedge now rejects a sibling
   merged into its parent as a blocker for a distinct witness. This recovers the
-  unsatisfiable class in four w0760 rewrites. The w0724 rewrites remain open.
-  Set `RUSTDL_WEDGE_FOLDED_SIBLING=0` to restore the previous behaviour.
+  unsatisfiable class in four w0760 rewrites. See the w0724 follow-up above.
+  Set `RUSTDL_WEDGE_FOLDED_SIBLING=0` to disable the sibling guard. The
+  independent functional self-loop inference still applies.
 - **Axioms using `xsd:date` are reported in `dropped` (#759).** `xsd:date` is outside the OWL 2
   datatype map; rustdl keeps it with an order among its own values but no disjointness from any
   other datatype, so `DataPropertyRange(p xsd:date)` + `DataPropertyRange(p xsd:integer)` +

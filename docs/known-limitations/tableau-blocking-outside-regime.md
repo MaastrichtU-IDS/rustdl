@@ -155,6 +155,8 @@ With `RUSTDL_NONSIMPLE_MAX_ROLE_STATES=500`, `sc_lp3`'s analysis succeeds
   call since #674. A function without a stats or flags result (`is_class_satisfiable`,
   `instances_of`, `realize`) has only the global counter.
 - `prove --json`: `unencoded_chain_block_sats` since #674 (the process-global count).
+- `instances-expr --json`: `unencoded_chain_block_sats` since #791 (the per-call
+  `CeInstances` count).
 - `classify`: `unencoded_chain_block_sats: 0` (the wedge's trusted `Sat` answers first), so
   only `completeness_guaranteed: false` and `trusted_sat_refutations > 0`. `diagnose` and
   `report` carry the same two since #752, as a stderr warning, a `# completeness:` header line
@@ -178,9 +180,11 @@ into a timeout, and its only known gain is the constructed fixtures above.
 ### State-cap fallbacks on the per-query surfaces (#674)
 
 Where main's analysis falls back on the state cap, the CLI's `sat`, `subclass`, `explain`,
-`sat-expr`, `subclass-expr` and `consistent`, and Python's `is_consistent`,
-`is_class_satisfiable`, `is_subclass_of`, `class_expression_satisfiable` and
-`class_expression_entailed_subclass` (with their `_result` forms), retry it
+`sat-expr`, `subclass-expr`, `consistent`, `prove`, `instance`, `instances` and
+`instances-expr`, and Python's `is_consistent`, `is_class_satisfiable`, `is_subclass_of`,
+`is_instance_of`, `instances_of`, `class_expression_satisfiable`,
+`class_expression_entailed_subclass` and `class_expression_instances` (with their `_result`
+forms), retry it
 (`owl_dl_core::nonsimple::per_query_scope`):
 - each component's automaton is minimised as it is built, before anything copies it (the
   ε-free automaton or its minimal DFA, whichever is smaller; same language);
@@ -199,7 +203,7 @@ The scope is held by the CLI's per-query commands above, by `property-hierarchy`
 their consistency decision, by the reasoner's property-hierarchy functions (#736) and its
 property disjointness and materialization functions (#739: the property half of `disjoint` and
 `realize --properties`); see `owl_dl_core::nonsimple::per_query_scope`.
-The scope is not taken by `classify`, `realize`, `instances`, `prove`, Python's other
+The scope is not taken by `classify`, `realize`, Python's other
 functions, or library callers. Their analysis is main's, byte for byte: in the pool, the plain
 and per-query encodings differ on those six files only. Under `RUSTDL_NONSIMPLE_REPORT=1`, a
 retried analysis's report line ends in ` retry=minimised`.
@@ -208,9 +212,52 @@ retried analysis's report line ends in ` retry=minimised`.
 plus `ClassAssertion(:Q :i)`; `HermiT`: inconsistent): `consistent` holds the scope, encodes and
 says `inconsistent`. `realize` does not: it takes the consistency wedge's model and types `i` as
 `Q` only, as if the ontology were consistent, signalled by `relies_on_trusted_consistency:
-true` and its stderr note. `instances` of `P` (or `X`, `Z`, `D`) answers nothing where the
-inconsistent ontology entails `i`, signalled only by the #712 note; `instances` of `Q` answers
-`i`, which is entailed either way, with no note.
+true` and its stderr note. Before #674's scope change, `instances`, `instance` and
+`instances-expr` of `P` (or `X`, `Z`, `D`) answered nothing (or "no") where the inconsistent
+ontology entails `i`, signalled only by the #712 note, and `prove P ⊑ ⊥` answered `entailed:
+false`. They now hold the scope and report the inconsistency (`instance`, `instances`) or prove
+it.
+
+**What the retry costs, and how to turn it off (#791).** The retry adds no tableau search, but
+when it succeeds the encoding applies, and the encoded ontology costs more to prepare and
+search. On `ore_ont_1066` (39,096 added axioms, 5,571 state classes):
+- `instances` of a told class: 43 → 58 CPU-s (median of 3), peak RSS 0.47 → 1.38 GB;
+- `prove C ⊑ ⊥`, which answered under a 60 s cap before, now passes it; at 300 s it answers
+  `not-entailed` in 63 CPU-s.
+
+The automata themselves are small: the minimised analysis on 1066 has 209 states and runs
+before the 11 s mark in both arms. The bounds:
+- each component's ε-automaton is capped at `max(16 × role_cap, 1024)` states;
+- the read automata are capped by `RUSTDL_NONSIMPLE_MAX_ROLE_STATES` and
+  `RUSTDL_NONSIMPLE_MAX_STATES`;
+- the unread ones together are capped at 64 × the total cap (262,144 at the defaults; #791);
+- the encoding's output is capped by `RUSTDL_NONSIMPLE_MAX_AXIOMS` (250,000).
+
+Past any of these the retry fails and the query keeps main's unencoded fallback. The search
+that follows runs under the query's existing deadlines and node caps.
+
+**A failed retry is not itself signalled.** #712 counts only main-tableau `Sat`s that rested on
+a pair block in an unencoded context. It does not count analyses that fell back. So a query
+whose answer needed no such block says nothing, and only `RUSTDL_NONSIMPLE_REPORT=1` shows the
+fallback (`state_cap=true`).
+
+The unread cap scales with `RUSTDL_NONSIMPLE_MAX_STATES`. At `=64` (unread cap 4,096), `cap_lp3`'s
+roughly 8,400 unread states exceed it, so the retry falls back where #719's uncapped retry
+encoded:
+- `sat Q` reads `sat`, a miss (`HermiT`: unsat), with the #712 note;
+- `sat Z` reads `sat`, which is right, with no note.
+
+`tableau_parent_eq_cli.rs::a_retry_past_the_unread_cap_is_flagged_where_it_misses` pins both.
+At the default caps (unread cap 262,144) `cap_lp3` encodes.
+
+There is no memory guard: the RSS goes to the encoded ontology's preparation and search, not
+to the automata, and no portable guard can cap a process's RSS from inside a library call. A
+query's wall time is likewise not bounded by one deadline across preparation and search, as
+before #791.
+
+`RUSTDL_NONSIMPLE_STATE_CAP_RETRY=0` turns the retry off everywhere:
+- `prove`, `instance`, `instances` and `instances-expr` answer as before #791;
+- `sat`, `subclass` and the other scoped surfaces answer as before #719.
 
 **Why `classify` and `realize` keep the fallback: residual B.** Encoded, `ro`'s `classify`
 loses its completeness signals, with the same content (49 rows, 0 unsat) and 0.21 → 1.5 CPU-s:

@@ -10,6 +10,8 @@ applies and `Q` is unsat, uncounted.
 import pathlib
 import warnings
 
+import pytest
+
 import rustdl
 
 CAP_LP3 = (
@@ -45,3 +47,54 @@ def test_with_the_encoding_off_the_miss_is_counted(monkeypatch):
         warnings.simplefilter("ignore")
         assert rustdl.is_class_satisfiable(str(CAP_LP3), Q) is True
     assert rustdl.unencoded_chain_block_sats() > before
+
+
+def _cap_lp3_with(tmp_path, extra):
+    # `cap_lp3` plus `extra` before its closing parenthesis (CRLF-safe).
+    src = CAP_LP3.read_text().replace("\r\n", "\n")
+    out = src.replace("\n)\n", "\n" + extra + "\n)\n", 1)
+    assert extra in out
+    path = tmp_path / "cap_lp3_abox.ofn"
+    path.write_text(out)
+    return str(path)
+
+
+Z = "http://ex/#Z"
+QI = "Declaration(NamedIndividual(:i)) ClassAssertion(:Q :i)"
+
+
+def test_the_instance_functions_take_the_retry(monkeypatch, tmp_path):
+    # #791: `Q(i)` with Q unsat (HermiT) makes the KB inconsistent; with the retry the three
+    # instance functions find that, instead of answering "no" / nothing.
+    monkeypatch.delenv("RUSTDL_NONSIMPLE_STATE_CAP_RETRY", raising=False)
+    path = _cap_lp3_with(tmp_path, QI)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        with pytest.raises(rustdl.RustdlError, match="inconsistent"):
+            rustdl.is_instance_of(path, Z, "http://ex/#i")
+        with pytest.raises(rustdl.RustdlError, match="inconsistent"):
+            rustdl.instances_of(path, Z)
+        with pytest.raises(rustdl.RustdlError, match="inconsistent"):
+            rustdl.class_expression_instances(path, "<http://ex/#Z>")
+
+
+def test_the_instance_functions_answer_a_consistent_abox(monkeypatch, tmp_path):
+    monkeypatch.delenv("RUSTDL_NONSIMPLE_STATE_CAP_RETRY", raising=False)
+    path = _cap_lp3_with(tmp_path, "Declaration(NamedIndividual(:k)) ClassAssertion(:Z :k)")
+    before = rustdl.unencoded_chain_block_sats()
+    assert rustdl.is_instance_of(path, Z, "http://ex/#k") is True
+    assert rustdl.instances_of(path, Z) == ["http://ex/#k"]
+    assert rustdl.class_expression_instances(path, "<http://ex/#Z>") == ["http://ex/#k"]
+    assert rustdl.unencoded_chain_block_sats() == before
+
+
+def test_the_retry_switch_restores_mains_answers(monkeypatch, tmp_path):
+    # `RUSTDL_NONSIMPLE_STATE_CAP_RETRY=0`: main's miss again, counted by #712 and warned.
+    monkeypatch.setenv("RUSTDL_NONSIMPLE_STATE_CAP_RETRY", "0")
+    path = _cap_lp3_with(tmp_path, QI)
+    with pytest.warns(rustdl.CompletenessNotGuaranteedWarning):
+        assert rustdl.is_instance_of(path, Z, "http://ex/#i") is False
+    with pytest.warns(rustdl.CompletenessNotGuaranteedWarning):
+        assert rustdl.instances_of(path, Z) == []
+    with pytest.warns(rustdl.CompletenessNotGuaranteedWarning):
+        assert rustdl.class_expression_instances(path, "<http://ex/#Z>") == []

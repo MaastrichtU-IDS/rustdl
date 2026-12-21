@@ -34,6 +34,21 @@ All notable changes to rustdl are documented here. Format is based on
   `owl_dl_reasoner::session::ElSession` API (#777).
   It reclassifies affected pure EL modules on additions and reports a fresh
   rebuild for removals, changes of fragment or type, and other unsafe edits.
+- **`prove`, `instance`, `instances` and `instances-expr` (and Python's `is_instance_of`,
+  `instances_of`, `class_expression_instances`) take the #719 per-query state-cap retry
+  (#674)**, as `sat` and `subclass` do. On `cap_lp3` plus `Q(i)` (inconsistent, `HermiT`) they
+  answered "no" / nothing, and `prove P ⊑ ⊥` `entailed: false`, where `consistent` said
+  inconsistent; now they agree. In the ORE pool this changes the analysis on the six files the
+  retry rescues only (`ore_ont_1066`, `3794`, `7646`, `11196`, `11553`, `15695`).
+  - **Cost:** on `ore_ont_1066`, `instances` takes 43 → 58 CPU-s and peak RSS rises 0.47 →
+    1.38 GB. One `prove` there that answered within a 60 s cap now passes it (it answers in
+    63 CPU-s).
+  - **Bounds:** the automata the retry keeps for unread roles are now capped together. There
+    is no memory guard: the memory goes to the encoded ontology, not the automata.
+  - **Off switch:** `RUSTDL_NONSIMPLE_STATE_CAP_RETRY=0` (new, default on) turns the retry off
+    on every surface, `sat` and `subclass` included.
+  - `instances-expr --json` gains `unencoded_chain_block_sats` (the per-call count).
+  - See `docs/known-limitations/tableau-blocking-outside-regime.md`.
 - `rustdl verify-el --max-rounds N` overrides the model construction round limit. Reaching the limit returns `unresolved` (exit 3). The default remains 8 rounds (#781).
 - **A per-query answer that rested on an unencoded-chain block is now flagged per call (#674).**
   #712 counted, process-wide, the main-tableau `Sat`s that rested on a pair block where the
@@ -121,6 +136,10 @@ All notable changes to rustdl are documented here. Format is based on
   not fund extending the retry.
 
 ### Fixed
+- **Nested Rust classifications preserve their consistency signals (#792).**
+  When a Rayon worker runs another classification while waiting, the outer
+  call keeps its own incomplete and trusted-wedge flags. D′ cleanup on a worker
+  also avoids waiting for queued sibling jobs that need a lock the caller holds.
 - **`classify` and `realize` no longer panic when the worker pool does not fit an
   address-space limit (#775).** The reasoner set up rayon's global pool (one worker per CPU,
   32 MiB stack each) and ignored a failure. Under `ulimit -v` / `RLIMIT_AS` on a many-core host

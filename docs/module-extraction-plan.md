@@ -1,5 +1,11 @@
 # Module extraction — implementation plan
 
+> **Historical proposal.** Do not use the class-only partition in
+> `owl-dl-core/src/locality.rs` to skip classification pairs. The argument
+> below includes role IRIs, which that implementation ignores. For example,
+> `A ⊑ ∃r.⊤` and `∃r.⊤ ⊑ B` put A and B in distinct class components
+> while entailing `A ⊑ B`. See #777 for the separate module extraction work.
+
 Drafted 2026-05-26. Mirrors the [`moms-plan.md`](moms-plan.md) /
 [`model-caching-plan.md`](model-caching-plan.md) format. Multi-
 session scope; this file tracks the design.

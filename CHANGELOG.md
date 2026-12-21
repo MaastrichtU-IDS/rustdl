@@ -30,6 +30,21 @@ All notable changes to rustdl are documented here. Format is based on
   `# coherent: no unsatisfiable classes`. A script that parses either line needs updating.
 
 ### Added
+- **`prove`, `instance`, `instances` and `instances-expr` (and Python's `is_instance_of`,
+  `instances_of`, `class_expression_instances`) take the #719 per-query state-cap retry
+  (#674)**, as `sat` and `subclass` do. On `cap_lp3` plus `Q(i)` (inconsistent, `HermiT`) they
+  answered "no" / nothing, and `prove P ⊑ ⊥` `entailed: false`, where `consistent` said
+  inconsistent; now they agree. In the ORE pool this changes the analysis on the six files the
+  retry rescues only (`ore_ont_1066`, `3794`, `7646`, `11196`, `11553`, `15695`).
+  - **Cost:** on `ore_ont_1066`, `instances` takes 43 → 58 CPU-s and peak RSS rises 0.47 →
+    1.38 GB. One `prove` there that answered within a 60 s cap now passes it (it answers in
+    63 CPU-s).
+  - **Bounds:** the automata the retry keeps for unread roles are now capped together. There
+    is no memory guard: the memory goes to the encoded ontology, not the automata.
+  - **Off switch:** `RUSTDL_NONSIMPLE_STATE_CAP_RETRY=0` (new, default on) turns the retry off
+    on every surface, `sat` and `subclass` included.
+  - `instances-expr --json` gains `unencoded_chain_block_sats` (the per-call count).
+  - See `docs/known-limitations/tableau-blocking-outside-regime.md`.
 - `rustdl verify-el --max-rounds N` overrides the model construction round limit. Reaching the limit returns `unresolved` (exit 3). The default remains 8 rounds (#781).
 - **A per-query answer that rested on an unencoded-chain block is now flagged per call (#674).**
   #712 counted, process-wide, the main-tableau `Sat`s that rested on a pair block where the

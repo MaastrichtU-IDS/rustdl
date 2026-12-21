@@ -1049,6 +1049,12 @@ pub(crate) struct InstancesExprJson {
     /// deadline or node cap does not set it. #493: a stall of the #369 lazy consistency
     /// check's own probe (after a positive answer) sets it with `consistency_undetermined`.
     pub(crate) no_verdict: bool,
+    /// #712 (#674, Codex's review of #791): main-tableau `Sat`s during this query that rested
+    /// on a pair block where the #671 encoding of role chains fell back
+    /// (`CeInstances::unencoded_chain_block_sats`, a per-call delta). Non-zero: a member may be
+    /// missing (the stderr note says the same); 0 excludes only that failure mode. Added
+    /// without a `schema_version` bump.
+    pub(crate) unencoded_chain_block_sats: u64,
     pub(crate) instances: Vec<String>,
     /// #543: the ontology uses a universal role (`owl:topObjectProperty`, a property
     /// above it, or `owl:topDataProperty` outside the super-property position) where its
@@ -1117,6 +1123,7 @@ pub(crate) fn build_instances_expr_json(r: &owl_dl_reasoner::CeInstances) -> Ins
         completeness_guaranteed: r.completeness_guaranteed(),
         consistency_undetermined: r.consistency_undetermined(),
         no_verdict: r.no_verdict(),
+        unencoded_chain_block_sats: r.unencoded_chain_block_sats(),
         instances,
     }
 }

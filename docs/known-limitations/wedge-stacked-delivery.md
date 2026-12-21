@@ -1,0 +1,75 @@
+# Stacked late delivery under wedge re-firing (#754, #661)
+
+**Status:** Open. Reproduced on `06b9261` with re-firing both off and on.
+
+A default `classify --json` run signals the miss only through the generic
+`completeness_guaranteed: false`. To identify individual missed classes in
+`wedge_block_validation.flagged_sat_classes`, enable `RUSTDL_WEDGE_BLOCK_VALIDATE=1`.
+The `incomplete` field tracks resource limits and can vary with timing.
+
+The second delivery is lost at a **strict subset block**. Re-firing only helps
+when a skipped generator becomes unblocked. Changing the default of
+`RUSTDL_WEDGE_REFIRE_ALL` would leave this miss in place.
+
+## Reproduce
+
+From the repository root, using the CLI built from `06b9261` and HermiT
+1.4.5.456 in ROBOT v1.9.11, run
+
+```sh
+f=crates/owl-dl-cli/tests/fixtures/wedge_refire/stacked.ofn
+rustdl classify --json "$f"
+RUSTDL_WEDGE_REFIRE_ALL=1 RUSTDL_WEDGE_BLOCK_VALIDATE=1 \
+  rustdl classify --json --pair-timeout-ms 1000 "$f"
+java -cp robot.jar org.semanticweb.HermiT.cli.CommandLine -U "$PWD/$f"
+```
+
+HermiT reports G2, P, PM, Q and X unsatisfiable. RustDL finds G2.
+The validator reports four invalid exits and flags P, PM, Q and X.
+The run completed with `incomplete=false` and `completeness_guaranteed=false`.
+
+## Where the copy fails
+
+The fixture replaces the direct U0 → ∃r.W in `vA_min` with a four-edge k
+ladder. Each U0 generates K0, then K1, K2 and K3. K3 sends T3 to its
+parent. T3 sends T2 back, T2 sends T1 back and T1 sends T0 back.
+T0 entails Late2, which generates the original r-successor W.
+Every model of the new axioms therefore satisfies the original demand.
+
+On the traced run, K1 at node 80 blocked on node 41. Their label sets
+were {K1} and {K1,T2}. The corresponding parents 79 and 40 carried
+{K0} and {K0,T1}. Both subset tests pass. Reading the blocker at
+the new parent violates `T2 ⊑ ∀k⁻.T1`. The validator detected exactly
+this clause in check B (blocker as centre) on all four invalid exits.
+Node numbers are diagnostic and can change with ordering.
+
+## Controlled comparisons
+
+These are independent reconstructions. The original 34 variants from
+the review host were unavailable. For each of `vA_min`, `vB_inv`,
+`late1_enc` and `advR`, replace the U0 demand as above, preserving its
+original role direction. Vary the number of k edges from 1 through 9,
+starting the return at the last K node. HermiT gave the same five
+unsatisfiable classes on all 36. With stock re-firing, lengths 1 and 2
+passed on all four bases. Every longer ladder missed four classes.
+
+For the diagnostic edits below, disable both `RUSTDL_WEDGE_BLOCK_WITNESS`
+and `RUSTDL_WEDGE_BLOCK_MEMO` with `=0` so every decision uses the scan.
+Apply each change separately in `owl-dl-tableau/src/hyper.rs`, with
+re-firing enabled unless indicated. No experiment switches ship here.
+
+| Intervention | Exact matches out of 36 |
+|---|---:|
+| Unchanged scan with caches off | 8 |
+| In reseed_pass replace push_node_events(n) with seed_worklist_from_graph() for every wake | 8 |
+| Refuse merged-away candidates in blocked_scan_with | 8 |
+| Require equal parent labels in the pair scan | 36 |
+| Require equal child labels in the pair scan | 36 |
+| Require equal parent labels, re-firing off | 36 |
+
+The full replay control only changes what happens after a wake. It
+does not rule out a separate two-hop wake-up defect elsewhere. For
+this family the validator and the equality controls point to #661.
+Keep re-firing opt-in. Before considering a stronger blocking rule,
+measure its effect on cyclic inputs, termination and cost, and keep
+the scan, cached witness and validator consistent.

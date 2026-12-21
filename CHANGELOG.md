@@ -30,6 +30,9 @@ All notable changes to rustdl are documented here. Format is based on
   `# coherent: no unsatisfiable classes`. A script that parses either line needs updating.
 
 ### Added
+- Experimental `rustdl incremental --jsonl` (#777) keeps a classification
+  session alive across revision-checked edits. It accepts flattened OWL
+  Functional Syntax and returns snapshots, taxonomy patches and reuse statistics.
 - Rust callers can opt into the experimental, unstable
   `owl_dl_reasoner::session::ElSession` API (#777).
   `apply` can reclassify affected modules on mixed edits, including eligible

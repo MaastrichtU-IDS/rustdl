@@ -957,40 +957,74 @@ fn prove_json_carries_the_unencoded_chain_count() {
     assert_eq!(v["unencoded_chain_block_sats"], 0, "{v}");
 }
 
-/// #674: `prove`, `instance`, `instances` and `instances-expr` hold the per-query scope, so
-/// `cap_lp3`'s state cap is retried with minimised automata there too, as on `sat`. P ⊑ ⊥
-/// is then proved, and with `Q(i)` (Q unsat, `HermiT`) the KB is found inconsistent instead of
-/// answering `Z(i)` "no".
-#[test]
-fn the_instance_and_prove_surfaces_take_the_state_cap_retry() {
-    let path = fixture("cap_lp3");
-    let v = cli_json(
-        &[
-            "prove",
-            "--json",
-            &path,
-            "http://ex/#P",
-            "http://www.w3.org/2002/07/owl#Nothing",
-        ],
-        &[],
-        120,
-    );
-    assert_eq!(v["entailed"], true, "{v}");
-    assert_eq!(v["unencoded_chain_block_sats"], 0, "{v}");
-    let abox = std::env::temp_dir().join(format!(
-        "rustdl-674-cap-lp3-abox-{}.ofn",
+/// `cap_lp3` plus `extra` before its closing parenthesis, in a per-test temp file.
+fn cap_lp3_with(tag: &str, extra: &str) -> std::path::PathBuf {
+    let path = std::env::temp_dir().join(format!(
+        "rustdl-674-cap-lp3-{tag}-{}.ofn",
         std::process::id()
     ));
     // `.replace`: a Windows checkout may give the fixture CRLF line endings.
-    let src = std::fs::read_to_string(&path)
+    let src = std::fs::read_to_string(fixture("cap_lp3"))
         .unwrap()
         .replace("\r\n", "\n")
-        .replacen(
-            "\n)\n",
-            "\nDeclaration(NamedIndividual(:i)) ClassAssertion(:Q :i)\n)\n",
-            1,
-        );
-    std::fs::write(&abox, src).unwrap();
+        .replacen("\n)\n", &format!("\n{extra}\n)\n"), 1);
+    assert!(src.contains(extra), "the insertion point is gone");
+    std::fs::write(&path, src).unwrap();
+    path
+}
+
+const BOT: &str = "http://www.w3.org/2002/07/owl#Nothing";
+/// #791: `RUSTDL_NONSIMPLE_STATE_CAP_RETRY=0` turns the per-query state-cap retry off.
+const NO_RETRY: (&str, &str) = ("RUSTDL_NONSIMPLE_STATE_CAP_RETRY", "0");
+
+fn prove_json(path: &str, sub: &str, env: &[(&str, &str)]) -> (Option<i32>, serde_json::Value) {
+    let (code, out, err) = run_bounded(&["prove", "--json", path, sub, BOT], env, 120);
+    let v =
+        serde_json::from_str(&out).unwrap_or_else(|e| panic!("{sub} {env:?}: {e}: {out} {err}"));
+    (code, v)
+}
+
+/// #674: `prove`, `instance`, `instances` and `instances-expr` hold the per-query scope, so
+/// `cap_lp3`'s state cap is retried with minimised automata there too, as on `sat`. P ⊑ ⊥
+/// is then proved, and with `Q(i)` (Q unsat, `HermiT`) the KB is found inconsistent instead of
+/// answering `Z(i)` "no". Codex's review of #791 asked for the controls below.
+#[test]
+fn the_instance_and_prove_surfaces_take_the_state_cap_retry() {
+    let path = fixture("cap_lp3");
+    // The retry proves P ⊑ ⊥, and nothing was cut on the way.
+    let (code, v) = prove_json(&path, "http://ex/#P", &[]);
+    assert_eq!(code, Some(0), "{v}");
+    assert_eq!(v["entailed"], true, "{v}");
+    assert_eq!(v["unencoded_chain_block_sats"], 0, "{v}");
+    for k in ["incomplete", "no_verdict", "kb_inconsistent"] {
+        assert_eq!(v[k], false, "{k}: {v}");
+    }
+    // Negative control: Z is satisfiable (`HermiT`), so the retry must not prove Z ⊑ ⊥.
+    let (code, v) = prove_json(&path, "http://ex/#Z", &[]);
+    assert_eq!(code, Some(0), "{v}");
+    assert_eq!(v["entailed"], false, "{v}");
+    assert_eq!(v["unencoded_chain_block_sats"], 0, "{v}");
+    assert_eq!(v["incomplete"], false, "{v}");
+    // A retry that fails too (role cap 1) leaves main's miss, and #712 counts it.
+    let (code, v) = prove_json(
+        &path,
+        "http://ex/#P",
+        &[("RUSTDL_NONSIMPLE_MAX_ROLE_STATES", "1")],
+    );
+    assert_eq!(code, Some(0), "{v}");
+    assert_eq!(v["entailed"], false, "{v}");
+    assert_eq!(v["unencoded_chain_block_sats"], 1, "{v}");
+    assert_eq!(v["incomplete"], false, "{v}");
+    // A search cut is a give-up, not an answer.
+    let (code, v) = prove_json(&path, "http://ex/#P", &[("RUSTDL_QUERY_MAX_NODES", "1")]);
+    assert_eq!(code, Some(3), "{v}");
+    assert_eq!(v["incomplete"], true, "{v}");
+    assert_eq!(v["entailed"], false, "{v}");
+
+    let abox = cap_lp3_with(
+        "q",
+        "Declaration(NamedIndividual(:i)) ClassAssertion(:Q :i)",
+    );
     let a = abox.to_str().unwrap();
     for args in [
         vec!["instance", a, "http://ex/#Z", "http://ex/#i"],
@@ -1002,5 +1036,67 @@ fn the_instance_and_prove_surfaces_take_the_state_cap_retry() {
         assert!(err.contains("inconsistent"), "{args:?}: {err}");
         assert!(!err.contains(NOTE), "{args:?}: {err}");
     }
+    let _ = std::fs::remove_file(&abox);
+
+    // A consistent ABox: `Z(k)` is a member, `D(k)` is not (Z and D are disjoint).
+    let abox = cap_lp3_with(
+        "z",
+        "Declaration(NamedIndividual(:k)) ClassAssertion(:Z :k)",
+    );
+    let a = abox.to_str().unwrap();
+    let (code, out, err) = run_bounded(&["instance", a, "http://ex/#Z", "http://ex/#k"], &[], 120);
+    assert_eq!(code, Some(0), "{out} {err}");
+    assert!(out.trim_end().ends_with("yes"), "{out}");
+    let (code, out, err) = run_bounded(&["instance", a, "http://ex/#D", "http://ex/#k"], &[], 120);
+    assert_eq!(code, Some(0), "{out} {err}");
+    assert!(out.trim_end().ends_with("no"), "{out}");
+    let (code, out, err) = run_bounded(&["instances", a, "http://ex/#Z"], &[], 120);
+    assert_eq!((code, out.trim()), (Some(0), "http://ex/#k"), "{err}");
+    let v = cli_json(&["instances-expr", "--json", a, "<http://ex/#Z>"], &[], 120);
+    assert_eq!(v["instances"], serde_json::json!(["http://ex/#k"]), "{v}");
+    assert_eq!(v["unencoded_chain_block_sats"], 0, "{v}");
+    assert_eq!(v["incomplete"], false, "{v}");
+    let _ = std::fs::remove_file(&abox);
+}
+
+/// #791: `RUSTDL_NONSIMPLE_STATE_CAP_RETRY=0` restores main's answers on the four surfaces: P ⊑ ⊥
+/// is the known miss again (counted by #712), and with `Q(i)` the instance surfaces answer
+/// "no" / nothing, with the #712 note and, on `instances-expr --json`, a non-zero count.
+#[test]
+fn the_state_cap_retry_switch_restores_mains_answers() {
+    let path = fixture("cap_lp3");
+    let (code, v) = prove_json(&path, "http://ex/#P", &[NO_RETRY]);
+    assert_eq!(code, Some(0), "{v}");
+    assert_eq!(v["entailed"], false, "{v}");
+    assert!(
+        v["unencoded_chain_block_sats"].as_u64().unwrap() >= 1,
+        "{v}"
+    );
+    let abox = cap_lp3_with(
+        "off",
+        "Declaration(NamedIndividual(:i)) ClassAssertion(:Q :i)",
+    );
+    let a = abox.to_str().unwrap();
+    let (code, out, err) = run_bounded(
+        &["instance", a, "http://ex/#Z", "http://ex/#i"],
+        &[NO_RETRY],
+        120,
+    );
+    assert_eq!(code, Some(0), "{out} {err}");
+    assert!(out.trim_end().ends_with("no"), "{out}");
+    assert!(err.contains(NOTE), "{err}");
+    let (code, out, err) = run_bounded(&["instances", a, "http://ex/#Z"], &[NO_RETRY], 120);
+    assert_eq!((code, out.trim()), (Some(0), ""), "{err}");
+    assert!(err.contains(NOTE), "{err}");
+    let v = cli_json(
+        &["instances-expr", "--json", a, "<http://ex/#Z>"],
+        &[NO_RETRY],
+        120,
+    );
+    assert_eq!(v["instances"], serde_json::json!([]), "{v}");
+    assert!(
+        v["unencoded_chain_block_sats"].as_u64().unwrap() >= 1,
+        "{v}"
+    );
     let _ = std::fs::remove_file(&abox);
 }

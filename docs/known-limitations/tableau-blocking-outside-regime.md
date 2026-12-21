@@ -155,6 +155,8 @@ With `RUSTDL_NONSIMPLE_MAX_ROLE_STATES=500`, `sc_lp3`'s analysis succeeds
   call since #674. A function without a stats or flags result (`is_class_satisfiable`,
   `instances_of`, `realize`) has only the global counter.
 - `prove --json`: `unencoded_chain_block_sats` since #674 (the process-global count).
+- `instances-expr --json`: `unencoded_chain_block_sats` since #791 (the per-call
+  `CeInstances` count).
 - `classify`: `unencoded_chain_block_sats: 0` (the wedge's trusted `Sat` answers first), so
   only `completeness_guaranteed: false` and `trusted_sat_refutations > 0`. `diagnose` and
   `report` carry the same two since #752, as a stderr warning, a `# completeness:` header line
@@ -215,6 +217,33 @@ true` and its stderr note. Before #674's scope change, `instances`, `instance` a
 ontology entails `i`, signalled only by the #712 note, and `prove P ⊑ ⊥` answered `entailed:
 false`. They now hold the scope and report the inconsistency (`instance`, `instances`) or prove
 it.
+
+**What the retry costs, and how to turn it off (#791).** The retry adds no tableau search, but
+when it succeeds the encoding applies, and the encoded ontology costs more to prepare and
+search. On `ore_ont_1066` (39,096 added axioms, 5,571 state classes):
+- `instances` of a told class: 43 → 58 CPU-s (median of 3), peak RSS 0.47 → 1.38 GB;
+- `prove C ⊑ ⊥`, which answered under a 60 s cap before, now passes it; at 300 s it answers
+  `not-entailed` in 63 CPU-s.
+
+The automata themselves are small: the minimised analysis on 1066 has 209 states and runs
+before the 11 s mark in both arms. The bounds:
+- each component's ε-automaton is capped at `max(16 × role_cap, 1024)` states;
+- the read automata are capped by `RUSTDL_NONSIMPLE_MAX_ROLE_STATES` and
+  `RUSTDL_NONSIMPLE_MAX_STATES`;
+- the unread ones together are capped at 64 × the total cap (262,144 at the defaults; #791);
+- the encoding's output is capped by `RUSTDL_NONSIMPLE_MAX_AXIOMS` (250,000).
+
+Past any of these the retry fails and the query keeps main's fallback, with the #712 count. The
+search that follows runs under the query's existing deadlines and node caps.
+
+There is no memory guard: the RSS goes to the encoded ontology's preparation and search, not
+to the automata, and no portable guard can cap a process's RSS from inside a library call. A
+query's wall time is likewise not bounded by one deadline across preparation and search, as
+before #791.
+
+`RUSTDL_NONSIMPLE_STATE_CAP_RETRY=0` turns the retry off everywhere:
+- `prove`, `instance`, `instances` and `instances-expr` answer as before #791;
+- `sat`, `subclass` and the other scoped surfaces answer as before #719.
 
 **Why `classify` and `realize` keep the fallback: residual B.** Encoded, `ro`'s `classify`
 loses its completeness signals, with the same content (49 rows, 0 unsat) and 0.21 → 1.5 CPU-s:

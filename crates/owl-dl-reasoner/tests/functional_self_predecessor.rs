@@ -61,10 +61,8 @@ fn forced_filler_type_exceeds_qualified_maximum() {
     assert!(unsat(&body.replace("FunctionalObjectProperty(:r)", "")).is_empty());
 }
 
-// #765: HermiT finds all three classes empty for each rewrite. Run all
-// variants before reporting failures so partial progress is visible.
+// #765: HermiT confirms all 16 combinations and their single-witness controls.
 #[test]
-#[ignore = "#765: classify still misses w0724 rewrites"]
 fn w0724_rewrites_preserve_the_qualified_maximum_clash() {
     let rewrites = [
         (
@@ -84,25 +82,26 @@ fn w0724_rewrites_preserve_the_qualified_maximum_clash() {
             "ObjectMinCardinality(1 ",
         ),
     ];
-    let mut combined = W0724.to_owned();
-    let mut cases = Vec::new();
-    for (name, from, to) in rewrites {
-        assert!(combined.contains(from));
-        cases.push((name, W0724.replace(from, to)));
-        combined = combined.replace(from, to);
-    }
-    cases.push(("combined", combined));
-    let mut failures = Vec::new();
-    for (name, mut body) in cases {
+    for mask in 0..(1 << rewrites.len()) {
+        let mut body = W0724.to_owned();
+        let mut applied = Vec::new();
+        for (index, (name, from, to)) in rewrites.iter().enumerate() {
+            if mask & (1 << index) != 0 {
+                assert!(body.contains(from));
+                body = body.replace(from, to);
+                applied.push(name);
+            }
+        }
         if body.contains("ObjectHasSelf(:t)") {
             body.push_str(" Declaration(ObjectProperty(:t)) SubObjectPropertyOf(:t :r)");
         }
-        let actual = unsat(&body);
-        if actual != ["A", "B", "E"] {
-            failures.push((name, actual));
-        }
+        assert_eq!(unsat(&body), ["A", "B", "E"], "{applied:?}");
+        let single = body.replace(
+            "ObjectMinCardinality(2 :q :E)",
+            "ObjectMinCardinality(1 :q :E)",
+        );
+        assert!(unsat(&single).is_empty(), "{applied:?}");
     }
-    assert!(failures.is_empty(), "expected A, B, E. Got {failures:?}");
 }
 
 #[test]
@@ -131,6 +130,14 @@ fn functionality_must_have_the_right_direction() {
 #[test]
 fn a_folded_sibling_cannot_hide_a_second_forced_merge() {
     for body in [
+        // Keep exercising the actual sibling guard. The two-premise
+        // antecedent is outside the clausifier's unary implication rule.
+        W0760.replace(
+            "SubClassOf(:D ObjectHasSelf(:r))",
+            "SubClassOf(:D :A) SubClassOf(:D :E2)
+             Declaration(Class(:E2))
+             SubClassOf(ObjectIntersectionOf(:A :E2) ObjectHasSelf(:r))",
+        ),
         W0760.replace(
             "SubClassOf(:D ObjectHasSelf",
             "Declaration(Class(:F)) SubClassOf(:D :F) SubClassOf(:F ObjectHasSelf",
@@ -154,5 +161,31 @@ fn a_folded_sibling_cannot_hide_a_second_forced_merge() {
             "ObjectMinCardinality(1 :ri :B)",
         );
         assert!(unsat(&single).is_empty(), "{single}");
+    }
+}
+
+#[test]
+fn scoped_bounds_and_reversed_implications_do_not_force_identity() {
+    // All four controls admit an E outside A with an A predecessor.
+    for (from, to) in [
+        (
+            "FunctionalObjectProperty(:r)",
+            "SubClassOf(:D ObjectMaxCardinality(1 :r))",
+        ),
+        (
+            "FunctionalObjectProperty(:r)",
+            "SubClassOf(owl:Thing ObjectMaxCardinality(1 :r :D))",
+        ),
+        (
+            "SubClassOf(:A ObjectHasSelf(:r))",
+            "SubClassOf(:D :A) SubClassOf(:D ObjectHasSelf(:r))",
+        ),
+        (
+            "ObjectHasSelf(:r))",
+            "ObjectHasSelf(:s)) SubObjectPropertyOf(:r :s)",
+        ),
+    ] {
+        let control = W0724.replace(from, to);
+        assert!(unsat(&control).is_empty(), "{control}");
     }
 }

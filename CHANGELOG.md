@@ -32,6 +32,8 @@ All notable changes to rustdl are documented here. Format is based on
 ### Added
 - Rust callers can opt into the experimental, unstable
   `owl_dl_reasoner::session::ElSession` API (#777).
+  Eligible additions now convert only the new batch, retaining whole-revision
+  conversion for bases with cross-axiom dependencies outside the supported subset.
   It reclassifies affected pure EL modules on additions and reports a fresh
   rebuild for removals, changes of fragment or type, and other unsafe edits.
 - **`prove`, `instance`, `instances` and `instances-expr` (and Python's `is_instance_of`,

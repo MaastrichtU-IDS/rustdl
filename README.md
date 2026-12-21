@@ -190,11 +190,24 @@ let hierarchy = session.classification();
 assert!(hierarchy.is_subclass("urn:A", "urn:B"));
 ```
 
-On GO-basic, the [single-core review benchmark](https://github.com/MaastrichtU-IDS/rustdl/pull/796#issuecomment-7907895833)
-measured a median of **1.79 CPU seconds per update** across 49 edits,
-about 65% of the roughly 2.75 seconds for fresh classification. Milestone 1
-converts the entire revision on each update to check the lowered fragment
-and conversion gaps. Incremental conversion is planned for milestone 2.
+Milestone 2 converts just the addition batch when the base uses the
+class language below, optionally with fixed named role inclusions,
+binary role chains and transitivity over ordinary named roles. It checks
+types across the full session and classifies the affected module as before.
+Other bases (including data restrictions and symmetric roles) retain
+whole-revision conversion. A local update can therefore still include a
+full conversion. No numeric converter IDs are shared across revisions.
+
+To compare both conversion paths on the same 50 edits, set
+`RUSTDL_SESSION_OFN` to an absolute path to a clean EL functional-syntax
+ontology and run the following commands. The first checks each result
+against fresh classification. The second reports median update wall time,
+excluding parsing, initial classification and the fresh comparison.
+
+```sh
+cargo test --release -p owl-dl-reasoner --lib corpus_differential -- --ignored --nocapture
+cargo test --release -p owl-dl-reasoner --lib corpus_conversion_comparison -- --ignored --nocapture
+```
 
 For clean pure EL inputs the session can reuse rows outside affected
 bottom-locality modules. A term declaration, label and subclass axiom can

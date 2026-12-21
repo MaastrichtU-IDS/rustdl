@@ -4162,7 +4162,8 @@ fn literal_to_dj_key<A: ForIRI>(l: &Literal<A>) -> Option<DjLiteralKey> {
 /// a non-empty fraction (`1.5` is not an `xsd:integer` value) or a magnitude
 /// outside `i64`. `None` => the value is not counted against an integer range
 /// (a sound under-count — never a false-fire).
-fn decimal_as_i64(d: &Decimal) -> Option<i64> {
+#[must_use]
+pub fn decimal_as_i64(d: &Decimal) -> Option<i64> {
     if !d.frac.is_empty() {
         return None;
     }

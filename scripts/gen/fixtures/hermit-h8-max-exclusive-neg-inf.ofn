@@ -1,0 +1,5 @@
+# Oracle defect in HermiT 1.4.5.456. See docs/assurance/oracle-defects.md H8.
+Prefix(:=<http://ex.org/>)
+Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
+Ontology(Declaration(DataProperty(:p)) Declaration(NamedIndividual(:a))
+ClassAssertion(DataSomeValuesFrom(:p DatatypeRestriction(xsd:float xsd:maxExclusive "-INF"^^xsd:float)) :a))

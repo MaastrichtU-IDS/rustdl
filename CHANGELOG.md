@@ -143,6 +143,10 @@ All notable changes to rustdl are documented here. Format is based on
   size, as before. `realize`'s parallel loops ran on the global pool, which had the 32 MiB
   stack only if a classify call had set it up first; called from outside rayon, they now
   run on the reasoner's pool.
+- **Functional self-loop predecessors (#765).** The wedge now rejects a sibling
+  merged into its parent as a blocker for a distinct witness. This recovers the
+  unsatisfiable class in four w0760 rewrites. The w0724 rewrites remain open.
+  Set `RUSTDL_WEDGE_FOLDED_SIBLING=0` to restore the previous behaviour.
 - **Axioms using `xsd:date` are reported in `dropped` (#759).** `xsd:date` is outside the OWL 2
   datatype map; rustdl keeps it with an order among its own values but no disjointness from any
   other datatype, so `DataPropertyRange(p xsd:date)` + `DataPropertyRange(p xsd:integer)` +

@@ -44,19 +44,65 @@ fn distinct_self_predecessors_cannot_share_a_target() {
     assert_eq!(unsat(W0760), ["E"]);
 }
 
+const W0724: &str = "
+    InverseObjectProperties(:r :ri)
+    FunctionalObjectProperty(:r)
+    SubClassOf(:A ObjectSomeValuesFrom(:s :B))
+    SubClassOf(:A ObjectHasSelf(:r))
+    SubClassOf(:B ObjectMinCardinality(2 :q :E))
+    SubClassOf(:B ObjectMaxCardinality(1 :q :A))
+    SubClassOf(:E ObjectSomeValuesFrom(:ri :A))";
+
 #[test]
 fn forced_filler_type_exceeds_qualified_maximum() {
     // w0724: E implies A, so B has incompatible bounds. A requires B.
-    let body = "
-        InverseObjectProperties(:r :ri)
-        FunctionalObjectProperty(:r)
-        SubClassOf(:A ObjectSomeValuesFrom(:s :B))
-        SubClassOf(:A ObjectHasSelf(:r))
-        SubClassOf(:B ObjectMinCardinality(2 :q :E))
-        SubClassOf(:B ObjectMaxCardinality(1 :q :A))
-        SubClassOf(:E ObjectSomeValuesFrom(:ri :A))";
+    let body = W0724;
     assert_eq!(unsat(body), ["A", "B", "E"]);
     assert!(unsat(&body.replace("FunctionalObjectProperty(:r)", "")).is_empty());
+}
+
+// #765: HermiT finds all three classes empty for each rewrite. Run all
+// variants before reporting failures so partial progress is visible.
+#[test]
+#[ignore = "#765: classify still misses w0724 rewrites"]
+fn w0724_rewrites_preserve_the_qualified_maximum_clash() {
+    let rewrites = [
+        (
+            "told loop",
+            "SubClassOf(:A ObjectHasSelf(:r))",
+            "Declaration(Class(:F)) SubClassOf(:A :F) SubClassOf(:F ObjectHasSelf(:r))",
+        ),
+        ("sub-role loop", "ObjectHasSelf(:r)", "ObjectHasSelf(:t)"),
+        (
+            "global maximum",
+            "FunctionalObjectProperty(:r)",
+            "SubClassOf(owl:Thing ObjectMaxCardinality(1 :r))",
+        ),
+        (
+            "minimum one",
+            "ObjectSomeValuesFrom(",
+            "ObjectMinCardinality(1 ",
+        ),
+    ];
+    let mut combined = W0724.to_owned();
+    let mut cases = Vec::new();
+    for (name, from, to) in rewrites {
+        assert!(combined.contains(from));
+        cases.push((name, W0724.replace(from, to)));
+        combined = combined.replace(from, to);
+    }
+    cases.push(("combined", combined));
+    let mut failures = Vec::new();
+    for (name, mut body) in cases {
+        if body.contains("ObjectHasSelf(:t)") {
+            body.push_str(" Declaration(ObjectProperty(:t)) SubObjectPropertyOf(:t :r)");
+        }
+        let actual = unsat(&body);
+        if actual != ["A", "B", "E"] {
+            failures.push((name, actual));
+        }
+    }
+    assert!(failures.is_empty(), "expected A, B, E. Got {failures:?}");
 }
 
 #[test]
@@ -80,4 +126,33 @@ fn functionality_must_have_the_right_direction() {
         "InverseFunctionalObjectProperty",
     );
     assert_eq!(unsat(&inverse), ["B"]);
+}
+
+#[test]
+fn a_folded_sibling_cannot_hide_a_second_forced_merge() {
+    for body in [
+        W0760.replace(
+            "SubClassOf(:D ObjectHasSelf",
+            "Declaration(Class(:F)) SubClassOf(:D :F) SubClassOf(:F ObjectHasSelf",
+        ),
+        W0760.replace(
+            "SubClassOf(:D ObjectHasSelf(:r))",
+            "SubObjectPropertyOf(:s :r) SubClassOf(:D ObjectHasSelf(:s))",
+        ),
+        W0760.replace(
+            "FunctionalObjectProperty(:r)",
+            "SubClassOf(owl:Thing ObjectMaxCardinality(1 :r))",
+        ),
+        W0760.replace(
+            "ObjectSomeValuesFrom(:ri :D)",
+            "ObjectMinCardinality(1 :ri :D)",
+        ),
+    ] {
+        assert_eq!(unsat(&body), ["E"], "{body}");
+        let single = body.replace(
+            "ObjectMinCardinality(2 :ri :B)",
+            "ObjectMinCardinality(1 :ri :B)",
+        );
+        assert!(unsat(&single).is_empty(), "{single}");
+    }
 }

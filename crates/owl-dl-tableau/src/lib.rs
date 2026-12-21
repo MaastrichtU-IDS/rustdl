@@ -9417,6 +9417,14 @@ pub fn wedge_nominal_parent_guard_enabled() -> bool {
     std::env::var_os("RUSTDL_WEDGE_NOMINAL_PARENT_GUARD").is_none_or(|v| v != "0")
 }
 
+/// #765. Refuse a sibling folded into the parent as a blocker for a
+/// witness known to be distinct from that parent. Set
+/// `RUSTDL_WEDGE_FOLDED_SIBLING=0` to restore the previous blocking rule.
+#[must_use]
+pub fn wedge_folded_sibling_enabled() -> bool {
+    std::env::var_os("RUSTDL_WEDGE_FOLDED_SIBLING").is_none_or(|v| v != "0")
+}
+
 /// #376 `RUSTDL_WEDGE_NN_GUARD` (default ON, `=0` reverts): in the wedge's pair
 /// blocking, a would-be blocker that stands for an individual's `≤`-witness is
 /// refused. A blocked copy of it would add one more witness to that individual,

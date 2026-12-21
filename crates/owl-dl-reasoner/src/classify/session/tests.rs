@@ -681,10 +681,10 @@ fn retire_middle_position_and_remap_unsatisfiable_rows() {
 #[test]
 fn unsupported_removal_and_global_mixed_update_rebuild() {
     let mut s = base();
-    let eq = ontology("EquivalentClasses(:D :E)");
-    s.add(&eq).expect("new equivalence");
+    let eq = ontology("SubObjectPropertyOf(:r :s)");
+    s.add(&eq).expect("role inclusion");
     assert_eq!(
-        s.apply(&Onto::new(), &eq).expect("remove equivalence"),
+        s.apply(&Onto::new(), &eq).expect("remove role inclusion"),
         Update::Fresh(Rebuild::Removal)
     );
     assert_eq!(
@@ -751,21 +751,20 @@ fn global_rule_survives_edge_removals() {
 }
 
 #[test]
-fn cumulative_removals_rebuild_once_then_resume() {
+fn cumulative_removals_compact_once_then_resume() {
     let mut s = base();
     s.check_fresh = false;
     let edge = ontology("SubClassOf(:A :B)");
     let empty = Onto::new();
     for n in 1..=4098 {
         let update = s.apply(&empty, &edge).expect("remove");
-        if n == 4097 {
-            assert_eq!(update, Update::Fresh(Rebuild::Removal));
-        } else {
-            assert!(
-                matches!(update, Update::Local { .. }),
-                "removal {n}: {update:?}"
-            );
-        }
+        require_local(update);
+        // Reusing the same names keeps key_count constant. Only the
+        // retirement threshold can regenerate the index here.
+        assert_eq!(
+            s.index.as_ref().expect("index").retirement_count(),
+            n % 4097
+        );
         if n >= 4096 {
             s.assert_fresh();
         }
@@ -773,5 +772,210 @@ fn cumulative_removals_rebuild_once_then_resume() {
             s.add(&edge).expect("restore"),
             Update::Local { .. }
         ));
+    }
+}
+
+#[test]
+fn logical_edits_after_compaction() {
+    rotate(600, "mixed");
+}
+
+#[test]
+fn one_global_equivalence_trigger_forces_rebuild() {
+    let mut s = base();
+    let global = ontology("EquivalentClasses(:A owl:Thing)");
+    s.add(&global).expect("add");
+    assert_eq!(
+        s.apply(&Onto::new(), &global).expect("remove"),
+        Update::Fresh(Rebuild::Removal)
+    );
+}
+
+#[test]
+#[ignore = "session-only peak RSS, set RUSTDL_SESSION_OFN to GO-basic"]
+fn corpus_index_rss() {
+    let count = std::env::var("RUSTDL_SESSION_STEPS")
+        .map_or(10_000, |n| n.parse::<usize>().expect("steps"));
+    let mut s = ElSession::new(corpus()).expect("session");
+    let keys = |s: &ElSession| s.index.as_ref().expect("index").key_count();
+    let initial = keys(&s);
+    let mut peak = initial;
+    let mut compactions = 0;
+    let mut previous = Onto::new();
+    let start = std::time::Instant::now();
+    for step in 0..count {
+        let next = ontology(&format!("EquivalentClasses(:L{step} :R{step})"));
+        let before = keys(&s);
+        let change = s.apply(&next, &previous).expect("rotate equivalence");
+        assert!(matches!(change, Update::Local { .. }));
+        let after = keys(&s);
+        peak = peak.max(after);
+        compactions += usize::from(after < before);
+        previous = next;
+    }
+    eprintln!(
+        "{count} steps in {:?}, keys initial={initial} peak={peak} final={} compactions={compactions}",
+        start.elapsed(),
+        keys(&s)
+    );
+}
+
+fn require_local(u: Update) {
+    assert!(matches!(u, Update::Local { .. }), "{u:?}");
+}
+
+#[test]
+fn remove_each_class_shape() {
+    // Keep the conclusion declared. A stale entailment must not be hidden
+    // by the retirement of either endpoint.
+    for (rule, support) in [
+        ("EquivalentClasses(:D :E :F)", "SubClassOf(:A :F)"),
+        (
+            "SubClassOf(ObjectIntersectionOf(:B :C) :D)",
+            "SubClassOf(:A :B) SubClassOf(:A :C)",
+        ),
+        (
+            "SubClassOf(ObjectSomeValuesFrom(:r :B) :D)",
+            "SubClassOf(:A ObjectSomeValuesFrom(:r :B))",
+        ),
+        (
+            "EquivalentClasses(:D ObjectIntersectionOf(:F ObjectSomeValuesFrom(:r :B)))",
+            "SubClassOf(:A :F) SubClassOf(:A ObjectSomeValuesFrom(:r :B))",
+        ),
+    ] {
+        let d = ontology(rule);
+        let mut source = base().source;
+        edit_source(&mut source, &d, &Onto::new());
+        edit_source(
+            &mut source,
+            &ontology(&format!("Declaration(Class(:D)) {support}")),
+            &Onto::new(),
+        );
+        let mut s = ElSession::new(source).expect("session");
+        s.check_fresh = true;
+        assert!(
+            s.result.is_subclass("urn:session:A", "urn:session:D"),
+            "{rule}"
+        );
+        require_local(s.apply(&Onto::new(), &d).expect("remove"));
+        assert!(
+            !s.result.is_subclass("urn:session:A", "urn:session:D"),
+            "{rule}"
+        );
+        s.index.as_ref().expect("index").check_links();
+    }
+}
+
+#[test]
+fn disjoint_supports_are_unlinked_one_occurrence_at_a_time() {
+    let mut s = base();
+    let plain = ontology("DisjointClasses(:K :B :C)");
+    let tagged = ontology(r#"DisjointClasses(Annotation(rdfs:label "copy") :K :B :C)"#);
+    s.add(&plain).expect("first");
+    s.add(&tagged).expect("second");
+    require_local(s.apply(&Onto::new(), &tagged).expect("one remains"));
+    assert_eq!(
+        s.result.unsatisfiable_classes(),
+        ["urn:session:A", "urn:session:B"]
+    );
+    s.index.as_ref().expect("index").check_links();
+    require_local(s.apply(&Onto::new(), &plain).expect("remove last"));
+    assert!(s.result.unsatisfiable_classes().is_empty());
+}
+
+fn rotate(steps: usize, mode: &str) {
+    let mut s = base();
+    let source = s.source.clone();
+    let empty = Onto::new();
+    let mut previous = Onto::new();
+    let keys = |s: &ElSession| s.index.as_ref().expect("index").key_count();
+    let start = keys(&s);
+    let mut peak = start;
+    let mut drops = 0;
+    for step in 0..steps {
+        let name = if mode == "reuse" { step % 2 } else { step };
+        let text = match mode {
+            "metadata" => format!(r#"AnnotationAssertion(:prop{name} :A "label")"#),
+            "mixed" => match step % 5 {
+                0 => format!("EquivalentClasses(:D{name} :B)"),
+                1 => format!("DisjointClasses(:B :C :D{name})"),
+                2 => format!("SubClassOf(ObjectIntersectionOf(:A :B) :D{name})"),
+                3 => format!("SubClassOf(ObjectSomeValuesFrom(:r :B) :D{name})"),
+                _ => format!("EquivalentClasses(:D{name} ObjectIntersectionOf(:B :C))"),
+            },
+            _ => format!("SubClassOf(:Leaf{name} :B)"),
+        };
+        let delta = ontology(&text);
+        let before = keys(&s);
+        let u = if mode == "metadata" || (mode == "mixed" && step % 2 == 0) {
+            let mut next = source.clone();
+            edit_source(&mut next, &delta, &empty);
+            s.replace(next)
+        } else {
+            s.apply(&delta, &previous)
+        }
+        .expect("edit");
+        require_local(u);
+        let current = keys(&s);
+        peak = peak.max(current);
+        drops += usize::from(current < before);
+        s.index.as_ref().expect("index").check_links();
+        previous = delta;
+    }
+    // This small ontology has at most two new live names at a time.
+    assert!(peak <= start + 4 + 256, "{mode}: {peak}");
+    if mode != "reuse" {
+        assert!(drops > 0);
+    }
+    eprintln!(
+        "{mode} keys initial={start} peak={peak} final={} drops={drops}",
+        keys(&s)
+    );
+}
+
+#[test]
+fn metadata_alone_triggers_compaction() {
+    rotate(300, "metadata");
+}
+
+#[test]
+#[ignore = "40,000 committed edits with full comparisons"]
+fn long_index_sequences() {
+    for mode in ["metadata", "logical", "reuse", "mixed"] {
+        rotate(10000, mode);
+    }
+}
+
+#[test]
+#[ignore = "sample native class removals from RUSTDL_SESSION_OFN"]
+fn corpus_class_removals() {
+    let source = corpus();
+    let mut s = ElSession::new(source.clone()).expect("session");
+    assert!(s.index.is_some(), "expected clean EL base");
+    s.check_fresh = true;
+    let mut groups = std::collections::BTreeMap::new();
+    for a in &source {
+        let kind = match &a.component {
+            Component::EquivalentClasses(_) => "equivalence",
+            Component::DisjointClasses(_) => "disjointness",
+            Component::SubClassOf(a) if !matches!(a.sub, Ce::Class(_)) => "complex",
+            _ => continue,
+        };
+        groups.entry(kind).or_insert(Vec::new()).push(a.clone());
+    }
+    for (name, mut group) in groups {
+        group.sort_unstable();
+        for ax in group.into_iter().take(3) {
+            let mut del = Onto::new();
+            del.insert(ax);
+            let u = s.apply(&Onto::new(), &del).expect("delete");
+            eprintln!("native {name} {u:?}");
+            if let Some(ix) = s.index.as_ref() {
+                ix.check_links();
+            }
+            let v = s.replace(source.clone()).expect("restore");
+            eprintln!("restore {name} {v:?}");
+            assert!(s.source.i() == source.i());
+        }
     }
 }

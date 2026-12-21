@@ -232,18 +232,28 @@ Both paths retain the new metadata and check entity types. Snapshot
 comparison skips matching individual annotation assertions by identity.
 It still scans them for type conflicts.
 
-On a base eligible for batch conversion, the session can retract a
-`SubClassOf` axiom with a named left side and a single non-global trigger.
-It checks both removed and added triggers against the old signatures,
+On a base eligible for batch conversion, the session can retract
+`SubClassOf` and `EquivalentClasses` axioms in the supported class
+language, including intersections and existential restrictions. It also
+handles `DisjointClasses` between named classes. Each deleted occurrence
+must have at least one trigger and none may be global. The session checks
+every alternative trigger against the old signatures. For a conjunction,
+all its symbols must be present in the same signature. The session
 then extracts the affected modules from the revised ontology. Rows can
 lose entailments, equivalence groups can split, and empty classes can
 become satisfiable. Removing the last declaration and logical use of a
 class retires its row. Query by IRI because row positions may change.
 
-Other logical removals rebuild, including removal of equivalences or role
-axioms. The session conservatively remembers entity types until a rebuild.
-It periodically rebuilds after more than the larger of 4,096 and the
-current logical rule count in subclass or class declaration removals.
+Role changes and other unsupported logical removals still rebuild.
+The session remembers entity types conservatively until it compacts its
+locality index. Compaction retains the classified rows and regenerates
+the index and signatures from the committed revision. It runs when
+the combined symbol and type map entry count has grown by more than
+25% or 256 entries, whichever is larger, since the last index build.
+It also runs after more logical or class declaration removals than
+the larger of 4,096 and the current rule count. These limits control
+retained history. They do not cap live ontology size or process memory.
+If the new index exceeds its limits the next edit rebuilds.
 Other rebuild reasons include a change of entity type or fragment,
 conversion gaps, global edits and modules larger than half the logical axioms. The index also declines
 reuse above 16 million retained signature entries or nesting depth 128.
@@ -257,6 +267,8 @@ functional-syntax paths. The mixed test uses only the first input.
 ```sh
 cargo test --release -p owl-dl-reasoner --lib corpus_snapshots -- --ignored --nocapture
 cargo test --release -p owl-dl-reasoner --lib corpus_mixed -- --ignored --nocapture
+cargo test --release -p owl-dl-reasoner --lib corpus_class_removals -- --ignored --nocapture
+cargo test --release -p owl-dl-reasoner --lib long_index_sequences -- --ignored --nocapture
 ```
 
 ## Build & test

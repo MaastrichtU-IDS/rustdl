@@ -229,6 +229,7 @@ pub(super) struct Index {
     types: EntityTypes,
     rules: Vec<Rule>,
     retirements: usize,
+    compaction_limit: usize,
     watch: Vec<Vec<(usize, usize)>>,
     globals: Vec<usize>,
     declarations: HashMap<usize, Vec<Comp>>,
@@ -388,13 +389,18 @@ impl Index {
     // Deleting an occurrence must unlink only that occurrence. Two annotated
     // axioms may have the same logical component. Keep the rule array dense
     // and repair every reference to the rule moved into the vacant slot.
-    fn unlink(&mut self, sym: usize, c: &Comp) -> Result<(), Rebuild> {
-        let slot = self.watch[sym]
+    fn unlink(&mut self, sym: usize, c: &Comp) -> Result<Vec<Vec<usize>>, Rebuild> {
+        let id = self.watch[sym]
             .iter()
-            .position(|&(id, _)| self.rules[id].component == *c)
-            .ok_or(Rebuild::Removal)?;
-        let (id, _) = self.watch[sym].swap_remove(slot);
-        self.rules.swap_remove(id);
+            .find(|&&(id, _)| self.rules[id].component == *c)
+            .ok_or(Rebuild::Removal)?
+            .0;
+        let removed = self.rules.swap_remove(id);
+        for term in &removed.terms {
+            for &key in term {
+                self.watch[key].retain(|&(i, _)| i != id);
+            }
+        }
         let last = self.rules.len();
         if let Some(moved) = self.rules.get(id) {
             for term in &moved.terms {
@@ -414,7 +420,7 @@ impl Index {
                 }
             }
         }
-        Ok(())
+        Ok(removed.terms)
     }
 
     pub(super) fn retract(&mut self, deleted: &[&Comp]) -> Result<Retraction, Rebuild> {
@@ -422,21 +428,23 @@ impl Index {
         for &c in deleted {
             use Component as C;
             match c {
-                C::SubClassOf(a) if matches!(&a.sub, CE::Class(_)) => {
-                    // Only one named, non-global trigger. More complex
-                    // removals, including top and vacuous rules, rebuild.
+                C::SubClassOf(_) | C::EquivalentClasses(_) | C::DisjointClasses(_) => {
                     let terms = triggers(c);
-                    let [term] = terms.as_slice() else {
+                    if terms.is_empty() || terms.iter().any(Vec::is_empty) {
                         return Err(Rebuild::Removal);
-                    };
-                    let [name] = term.as_slice() else {
-                        return Err(Rebuild::Removal);
-                    };
-                    let sym = self.symbol(name);
-                    self.unlink(sym, c)?;
+                    }
+                    // Find one occurrence by any trigger, then unlink all its terms.
+                    // A global term would also require editing the empty module.
+                    let sym = self.symbol(&terms[0][0]);
                     change.logical = true;
                     change.dirty.resize(self.watch.len(), false);
-                    change.dirty[sym] = true;
+                    for term in self.unlink(sym, c)? {
+                        if let [s] = term.as_slice() {
+                            change.dirty[*s] = true;
+                        } else {
+                            change.conjunctions.push(term);
+                        }
+                    }
                     for name in crate::justify::component_entities(c) {
                         change.candidates.insert(self.symbol(&name));
                     }
@@ -460,9 +468,6 @@ impl Index {
             }
             // Symbols and conservative type history survive until rebuild.
             self.retirements += 1;
-            if self.retirements > self.rules.len().max(4096) {
-                return Err(Rebuild::Removal);
-            }
         }
         Ok(change)
     }
@@ -512,5 +517,45 @@ impl Index {
             }
         }
         Ok(())
+    }
+}
+
+impl Index {
+    // Deletion counts alone miss new annotation properties in successive
+    // snapshots. Include both interned symbols and source-level types.
+    pub(super) fn key_count(&self) -> usize {
+        self.symbols.len() + self.types.seen.len()
+    }
+
+    pub(super) fn set_compaction_limit(&mut self) {
+        let live = self.key_count();
+        self.compaction_limit = live.saturating_add((live / 4).max(256));
+    }
+
+    pub(super) fn needs_compaction(&self) -> bool {
+        self.key_count() > self.compaction_limit || self.retirements > self.rules.len().max(4096)
+    }
+}
+#[cfg(test)]
+impl Index {
+    pub(super) fn retirement_count(&self) -> usize {
+        self.retirements
+    }
+
+    pub(super) fn check_links(&self) {
+        let mut expected = vec![Vec::<(usize, usize)>::new(); self.watch.len()];
+        for (id, rule) in self.rules.iter().enumerate() {
+            for (t, term) in rule.terms.iter().enumerate() {
+                for &s in term {
+                    expected[s].push((id, t));
+                }
+            }
+        }
+        for (e, w) in expected.iter_mut().zip(&self.watch) {
+            e.sort_unstable();
+            let mut got = w.clone();
+            got.sort_unstable();
+            assert_eq!(*e, got);
+        }
     }
 }

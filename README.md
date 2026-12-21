@@ -416,6 +416,64 @@ Any run that hits a bound prints a prominent `INCOMPLETE` warning to stderr.
 Diagnostics: `RUSTDL_TRACE=1` (one stderr line per search/branch decision);
 `RUSTDL_COUNTERS=1` with `--features counters` (per-rule call counts).
 
+### Persistent incremental classification (experimental JSONL v1)
+
+Run `rustdl incremental --jsonl` with one client per process. Send one
+UTF-8 JSON object per line on stdin (maximum 256 MiB excluding the LF).
+Persistence is in memory only. The service writes no session state to disk.
+Read the flushed response on stdout before sending the next request.
+Diagnostics use stderr. EOF ends the session. For example, send these lines
+in order.
+
+```jsonl
+{"op":"init","functional_syntax":"Ontology(SubClassOf(<urn:A> <urn:B>) SubClassOf(<urn:X> <urn:Y>))"}
+{"op":"apply","base_revision":1,"additions":"Ontology(SubClassOf(<urn:C> <urn:B>))","removals":"Ontology()"}
+{"op":"stats"}
+{"op":"replace","base_revision":2,"functional_syntax":"Ontology(SubClassOf(<urn:X> <urn:Y>))"}
+{"op":"classify"}
+```
+
+Supply complete OWL Functional Syntax documents, including their own
+prefixes. Flatten imports first. The service rejects import declarations
+and does not resolve them. Use `Ontology()` for an empty batch.
+
+- `init` creates revision 1 and returns a full snapshot. Start another
+  process for a different session.
+- `apply` removes exact annotated occurrences, then adds the supplied
+  components. `replace` takes the entire new snapshot. Both require the
+  current `base_revision` and return a patch. Successful writes advance
+  once, including no-ops.
+- `classify` returns the full current taxonomy. Pass the immediately
+  preceding `base_revision` to replay the last patch. Other bases return
+  a full snapshot. `stats` returns the last receipt without taxonomy rows.
+  Neither read advances the revision.
+
+Check `schema_version` (1) and `status` first. An `error` response includes
+an error message and the unchanged revision (null before initialization).
+On a stale write, read the current snapshot and reconcile before retrying.
+After process or pipe failure, restart from a known complete source snapshot.
+Revision numbers are local to one process.
+
+On `ok`, a null top-level `base_revision` on a taxonomy response means
+replace the whole taxonomy. For a patch, validate the base against your
+cached revision, remove `retired` IRIs, then replace each supplied entry
+in `rows`. Keys are class IRIs, values are arrays of transitive superclass
+IRIs including self. `added` lists new classes. Replace `unsatisfiable`
+and all status fields even for an empty patch. Unsatisfiable subjects
+have empty rows and implicitly entail every live class. Recompute derived
+views such as direct parents. Publish the new revision atomically.
+
+Check `inconsistent`, `consistency_undetermined`, `dropped` (count) and
+`completeness_guaranteed` before interpreting missing edges. An accepted
+request can still have incomplete reasoning. The `receipt` is null until
+the first edit. It reports the update route, rebuild reason when applicable,
+row counts, batch conversion, compaction and session update time in
+`elapsed_ms`, excluding parsing and response construction. For fresh updates
+`receipt.update.reason` is one of `Removal`, `NoCleanBase`, `Fragment`,
+`Conversion`, `EntityType`, `Unsupported`, `Global`, `LargeModule`, `Module` or
+`Other`. Treat unknown reasons and update kinds (including `other`) as
+diagnostics only. Always use the response status and taxonomy flags.
+
 ## Protégé plugin
 
 rustdl runs as a Protégé Desktop reasoner.

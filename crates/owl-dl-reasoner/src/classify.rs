@@ -2191,14 +2191,40 @@ pub(crate) fn classify_internal_with_timeout(
     internal: &InternalOntology,
     per_pair_timeout: Option<std::time::Duration>,
 ) -> Result<Classification, ReasonError> {
-    crate::take_consistency_undetermined();
-    crate::take_consistency_trusted_wedge();
-    crate::take_consistency_wedge_report();
-    crate::take_consistency_trusted_gaps();
-    // #722 stage 3b: the string products this run's range maps cut (nesting-safe).
-    let (c, sci) = crate::with_string_check_scope(|| {
+    with_classify_stats(internal, || {
         classify_internal_with_timeout_impl(internal, per_pair_timeout)
-    });
+    })
+}
+
+/// Both drivers collect the same per-call consistency signals, including
+/// when the classifier returns early.
+fn with_classify_stats(
+    internal: &InternalOntology,
+    classify: impl FnOnce() -> Result<Classification, ReasonError>,
+) -> Result<Classification, ReasonError> {
+    // #792: while waiting for parallel work, a rayon worker can run another
+    // classify on the same thread. Restore the caller even on error or unwind.
+    struct Saved {
+        undetermined: bool,
+        trusted: bool,
+        report: crate::ConsistencyWedgeReport,
+        gaps: (usize, usize),
+    }
+    impl Drop for Saved {
+        fn drop(&mut self) {
+            crate::CONSISTENCY_UNDETERMINED.set(self.undetermined);
+            crate::CONSISTENCY_TRUSTED_WEDGE.set(self.trusted);
+            crate::CONSISTENCY_WEDGE_REPORT.set(self.report);
+            crate::CONSISTENCY_TRUSTED_GAPS.set(self.gaps);
+        }
+    }
+    let _saved = Saved {
+        undetermined: crate::take_consistency_undetermined(),
+        trusted: crate::take_consistency_trusted_wedge(),
+        report: crate::take_consistency_wedge_report(),
+        gaps: crate::take_consistency_trusted_gaps(),
+    };
+    let (c, sci) = crate::with_string_check_scope(classify);
     let mut c = c?;
     c.stats.dropped = internal.dropped.clone();
     c.stats.universal_role_ordinary =
@@ -4937,38 +4963,9 @@ pub(crate) fn classify_top_down_internal_capturing(
             }
         }
     }
-    crate::take_consistency_undetermined();
-    crate::take_consistency_trusted_wedge();
-    crate::take_consistency_wedge_report();
-    crate::take_consistency_trusted_gaps();
-    // #722 stage 3b: the string products this run's range maps cut (nesting-safe).
-    let (c, sci) = crate::with_string_check_scope(|| {
+    with_classify_stats(internal, || {
         classify_top_down_internal_impl(internal, per_pair_timeout, global_deadline, capture)
-    });
-    let mut c = c?;
-    c.stats.dropped = internal.dropped.clone();
-    c.stats.universal_role_ordinary =
-        owl_dl_core::top_bottom_roles::universal_role_ordinary(internal);
-    c.stats.data_case_split_risk = owl_dl_core::convert::data_case_split_risk(internal);
-    c.stats.nonsimple_out_of_profile = internal.nonsimple_out_of_profile;
-    c.stats.collapsed_operands = internal.collapsed_operands;
-    // #446: a consistency-probe give-up is kept apart from the pre-check routes' flag
-    // so that a probe verdict cannot clear a route's give-up.
-    // A proven inconsistency is decided, whatever route gave up on the way (#564),
-    // as `relies_on_trusted_consistency` is masked below.
-    c.stats.consistency_undetermined = (crate::take_consistency_undetermined()
-        || c.stats.consistency_probe_gave_up)
-        && !c.stats.inconsistent;
-    c.stats.relies_on_trusted_consistency =
-        crate::take_consistency_trusted_wedge() && !c.stats.inconsistent;
-    c.stats.string_check_incomplete = sci;
-    let wedge = crate::take_consistency_wedge_report();
-    c.stats.consistency_wedge_stalled = wedge.stalled;
-    c.stats.consistency_wedge_merge_churn_stops = wedge.merge_churn_stops;
-    c.stats.stalled_wedge_fallback = wedge.fallback;
-    c.stats
-        .set_consistency_wedge_gaps(crate::take_consistency_trusted_gaps());
-    Ok(c)
+    })
 }
 
 /// The body of [`classify_top_down_internal`]. Separated for the same reason as
@@ -7206,6 +7203,58 @@ mod tests {
         let (ontology, _prefixes) =
             read(&mut reader, ParserConfiguration::default()).expect("fixture parses");
         ontology
+    }
+
+    /// #792: while the outer classification still owns its pre-check signals,
+    /// run a second classification on the same worker. Broadcast forces that
+    /// interleaving without depending on which side of a join gets stolen.
+    #[test]
+    fn reentrant_classify_keeps_consistency_signals() {
+        const SRC: &str = "Prefix(:=<http://ex/>) Ontology(
+            Declaration(Class(:A)) Declaration(Class(:B)) SubClassOf(:A :B))";
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(2)
+            .stack_size(32 * 1024 * 1024)
+            .build()
+            .expect("two workers");
+        pool.install(|| {
+            let internal = convert_ontology(&parse(SRC)).expect("convert");
+            let caller = std::thread::current().id();
+            for naive in [false, true] {
+                let outer = with_classify_stats(&internal, || {
+                    let result = classify_top_down_internal_impl(&internal, None, None, None)?;
+                    // Model a cut and a trusted, incomplete consistency wedge.
+                    // No clock or process-wide configuration is involved.
+                    crate::mark_consistency_undetermined();
+                    crate::mark_consistency_trusted_wedge();
+                    crate::note_consistency_trusted_gaps((2, 3));
+                    crate::update_consistency_wedge_report(|r| r.merge_churn_stops = 4);
+                    let workers = rayon::broadcast(|_| {
+                        if std::thread::current().id() != caller {
+                            return false;
+                        }
+                        let inner = if naive {
+                            classify_n2(&parse(SRC))
+                        } else {
+                            classify(&parse(SRC))
+                        }
+                        .expect("inner classification");
+                        assert!(!inner.stats.consistency_undetermined);
+                        assert!(!inner.stats.relies_on_trusted_consistency);
+                        assert_eq!(inner.stats.consistency_wedge_clauses_deferred, 0);
+                        assert_eq!(inner.stats.consistency_wedge_merge_churn_stops, 0);
+                        true
+                    });
+                    assert_eq!(workers.iter().filter(|&&ran| ran).count(), 1);
+                    Ok(result)
+                })
+                .expect("outer classification");
+                assert!(outer.stats.consistency_undetermined);
+                assert!(outer.stats.relies_on_trusted_consistency);
+                assert_eq!(outer.stats.consistency_wedge_clauses_deferred, 3);
+                assert_eq!(outer.stats.consistency_wedge_merge_churn_stops, 4);
+            }
+        });
     }
 
     // ───────────────────────────────────────────────────────────────────────

@@ -117,6 +117,10 @@ All notable changes to rustdl are documented here. Format is based on
   not fund extending the retry.
 
 ### Fixed
+- **Nested Rust classifications preserve their consistency signals (#792).**
+  When a Rayon worker runs another classification while waiting, the outer
+  call keeps its own incomplete and trusted-wedge flags. D′ cleanup on a worker
+  also avoids waiting for queued sibling jobs that need a lock the caller holds.
 - **`classify` and `realize` no longer panic when the worker pool does not fit an
   address-space limit (#775).** The reasoner set up rayon's global pool (one worker per CPU,
   32 MiB stack each) and ignored a failure. Under `ulimit -v` / `RLIMIT_AS` on a many-core host

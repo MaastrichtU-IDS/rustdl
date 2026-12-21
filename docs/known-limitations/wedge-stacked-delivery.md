@@ -32,6 +32,25 @@ the blocker. A cached negative decision must therefore be invalidated
 even by a write to the child itself. The default subset rule keeps its
 existing cache behaviour.
 
+### Known misses with the guard enabled
+
+The backwards check in `forces_parent_label` depends on the shape of the
+lowered clause. The 43/43 result covers the tested pattern. It does not
+establish completeness for stacked delivery. The [#794 review](https://github.com/MaastrichtU-IDS/rustdl/pull/794#issuecomment-7912394944)
+reports four variants of the return rung `T2 ⊑ ∀k⁻.T1` with the same five
+unsatisfiable classes under HermiT (`G2 P PM Q X`).
+
+- `T2 ⊓ K1 ⊑ ∀k⁻.T1`
+- `T2 ⊑ ∀k⁻.(T1 ⊔ Z)`
+- `T2 ⊑ ∃k⁻.T1 ⊓ ≤1 k⁻`
+- `K0 ⊓ ∃k.T2 ⊑ T1`
+
+These are fixture-specific variants. The formulas need not be equivalent
+in isolation. Each still misses `P PM Q X` with the guard on. The CLI test
+`known_miss_stacked_conjunctive_return_is_signalled` constructs the first
+variant from `stacked.ofn` and checks that validation flags all four
+classes with both switches enabled.
+
 ### Consistency verification
 
 The consistency check still considers ordinary subset candidates on
@@ -63,6 +82,13 @@ Its pool has no nominals, so generators fired immediately while label
 events were still queued. Re-firing repeatedly revisited the expanding
 graph. With the guard on, the existing generate-last queue now applies
 to these pools too, subject to the same merge and re-match safeguards.
+
+The same scheduling change recovers the 13 single-delivery fixtures in
+the review with re-firing off. Removing the equal-child rule still leaves
+43/43 passing. The unit test
+`scoped_parent_guard_distinguishes_unrelated_roles_and_equal_children`
+isolates the blocking decision from scheduling. An unrelated role permits
+a strict subset block, but equal children require equal parents.
 
 On `ore_ont_12698.owl`, generation was already deferred. The same
 four successors kept appearing one level deeper. Generating the next
@@ -129,8 +155,12 @@ Node numbers are diagnostic and can change with ordering.
 
 ## Controlled comparisons
 
-These are independent reconstructions. The original 34 variants from
-the review host were unavailable. For each of `vA_min`, `vB_inv`,
+The [independent review](https://github.com/MaastrichtU-IDS/rustdl/pull/794#issuecomment-7912394944)
+checked the review host's 152 HermiT-adjudicated canaries. The guard
+matched 152/152, compared with 100–124 with it off. The host also holds
+the original variants. The 36 cases below are separate reconstructions.
+
+For each of `vA_min`, `vB_inv`,
 `late1_enc` and `advR`, replace the U0 demand as above, preserving its
 original role direction. Vary the number of k edges from 1 through 9,
 starting the return at the last K node. HermiT gave the same five

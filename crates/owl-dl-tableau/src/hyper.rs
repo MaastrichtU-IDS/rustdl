@@ -15942,6 +15942,45 @@ mod block_cache_parity_tests {
         );
     }
 
+    /// #754: isolate parent equality from generation order. A surplus
+    /// label only matters if its return rule reads the generating role.
+    #[test]
+    fn scoped_parent_guard_distinguishes_unrelated_roles_and_equal_children() {
+        let edge = Role::Named(RoleId::new(0));
+        let unrelated = Role::Named(RoleId::new(1));
+        let [seed, common, trigger, delivered] = [0, 1, 2, 3].map(ClassId::new);
+        let clauses = [DlClause {
+            body: vec![Atom::Role(unrelated, X, 1), Atom::Class(trigger, 1)],
+            head: vec![Atom::Class(delivered, X)],
+        }];
+        let mut engine = HyperEngine::new(&clauses, seed).with_double_blocking();
+        engine.equal_parent_labels = true;
+        let older = engine.new_node();
+        engine.add_label(older, seed, DepSet::EMPTY);
+        engine.add_label(older, delivered, DepSet::EMPTY);
+        let mut child_of = |parent| {
+            let node = engine.new_node();
+            engine.set_parent(node, parent);
+            engine.nodes[node.index()].parent_role = Some(edge);
+            if let Some(ix) = engine.block_index.as_mut() {
+                ix.entry(edge).or_default().push(node);
+            }
+            engine.add_label(node, common, DepSet::EMPTY);
+            node
+        };
+        let blocker = child_of(older);
+        let child = child_of(HNode(0));
+        engine.add_label(blocker, trigger, DepSet::EMPTY);
+        assert!(engine.is_blocked(child), "unrelated role cannot deliver");
+        engine.add_label(child, trigger, DepSet::EMPTY);
+        assert!(
+            !engine.is_blocked(child),
+            "equal children require equal parents"
+        );
+        engine.add_label(HNode(0), delivered, DepSet::EMPTY);
+        assert!(engine.is_blocked(child), "both pairs now match");
+    }
+
     /// #754: growing the child consumes a backwards trigger, then consumes
     /// the last surplus label. Both the negative memo and the positive
     /// witness must agree with the scan across these transitions.

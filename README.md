@@ -181,6 +181,7 @@ let (delta, _): (SetOntology<RcStr>, _) = read_ofn(
     &mut std::io::Cursor::new("Ontology(SubClassOf(<urn:A> <urn:B>))"),
     ParserConfiguration::default(),
 )?;
+let base = session.revision();
 match session.add(&delta)? {
     Update::Local { subjects, axioms } => println!("{subjects} rows from {axioms} axioms"),
     Update::Fresh(reason) => println!("Rebuilt because of {reason:?}"),
@@ -188,7 +189,34 @@ match session.add(&delta)? {
 }
 let hierarchy = session.classification();
 assert!(hierarchy.is_subclass("urn:A", "urn:B"));
+let patch = session.taxonomy(Some(base));
+assert_eq!(patch.base_revision, Some(base));
+if let Some(r) = session.last_receipt() {
+    println!("{} reused, {} reclassified, {} changed", r.reused, r.reclassified, r.changed);
+}
 ```
+
+The initial revision is 1. Each successful transaction, including a no-op,
+advances it once. Errors preserve the previous revision, receipt and patch.
+Revision numbers are local to a session. Start with `taxonomy(None)` and
+request a new full snapshot after reconnecting. The session keeps only the
+last transition. Passing any base other than its immediate predecessor
+returns a full snapshot with `base_revision == None`.
+
+For a full snapshot, discard the previous taxonomy. For a patch, check the
+base revision, remove the `retired` IRIs and replace each supplied row in
+full. Rows use IRIs and contain all named superclasses including self.
+Unsatisfiable classes have empty rows and implicitly entail every live
+class. Always replace the unsatisfiable set and status flags, even for an
+empty patch. Recompute derived views such as direct parents and equivalence
+groups from the updated relation. An incomplete result can omit true edges.
+The borrowed response must be consumed or copied before the next edit.
+
+The receipt counts reused and reclassified live subjects separately from
+changed rows. A redundant edit can require classification yet change no
+answers. A fresh rebuild has zero reuse and compares both classifications
+by IRI to produce its patch. Elapsed time includes the update and any
+snapshot comparison, excluding parsing and response construction.
 
 Milestone 2 converts just the addition batch when the base uses the
 class language below, optionally with named role inclusions,

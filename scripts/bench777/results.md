@@ -1,6 +1,8 @@
 # Full-snapshot comparison on 21 December 2026
 
-RustDL PR #802 (1c27840), Kobayashi-Marust 2.1.0 and ELK 0.6.0 via ROBOT 1.9.11. The harness is at 0579826 on the local benchmark branch. See the [replay instructions](README.md) for setup, source material and the comparison contract.
+RustDL PR #802 (1c27840), Kobayashi-Marust 2.1.0 and ELK 0.6.0 via ROBOT 1.9.11. The harness and raw measurements are in [PR #805](https://github.com/MaastrichtU-IDS/rustdl/pull/805). See the [replay instructions](README.md) for setup, source material and the comparison contract.
+
+I built `rustdl-802` from 1c27840 with Cargo’s `--release` profile for the native `aarch64-apple-darwin` target. RustDL uses the macOS system allocator on this target. The mimalloc override applies only to musl builds. Compare CPU times only with the build target and allocator held constant.
 
 I used macOS on Apple silicon, OpenJDK 21.0.12 and Python 3.15.2. Each engine was configured for one worker. The machine was shared, without CPU pinning. I ran no other local builds or tests concurrently. The replay order was RustDL/KM/ELK, KM/ELK/RustDL, then ELK/RustDL/KM. Each repetition started a new session and a separate cold worker at every revision. Each request carried a full snapshot, including the ORE edits. This measures client-visible response time, including process startup on cold calls and the adapter’s taxonomy traversal for ELK.
 
@@ -8,7 +10,7 @@ I used macOS on Apple silicon, OpenJDK 21.0.12 and Python 3.15.2. Each engine wa
 
 Update and fresh columns are pooled medians for the same target revisions, excluding the initial load. The three individual medians show run-to-run variation. CPU includes initialization through shutdown for a full persistent sequence. Peak RSS is the highest session worker measurement across three runs. JVM overhead is included.
 
-| Workload | Engine | Update ms | Median ms per run | Fresh ms | Session CPU s | Peak MiB |
+| Workload | Engine (ELK via ROBOT/OWLAPI, full taxonomy walk) | Update ms | Median ms per run | Fresh ms (includes process or JVM startup) | Session CPU s | Peak MiB |
 |---|---|---:|---|---:|---:|---:|
 | GO-basic | RustDL | 624.852 | 614.218, 624.852, 649.815 | 1044.496 | 2.980 | 1465.0 |
 | GO-basic | KM | 1338.434 | 1321.143, 1331.918, 1352.881 | 1464.695 | 5.240 | 1272.4 |
@@ -19,6 +21,8 @@ Update and fresh columns are pooled medians for the same target revisions, exclu
 | ORE 9612 | RustDL | 12.986 | 12.918, 13.018, 12.986 | 53.665 | 0.193 | 115.8 |
 | ORE 9612 | KM | 15.587 | 15.496, 15.266, 15.752 | 56.788 | 0.145 | 91.0 |
 | ORE 9612 | ELK | 171.160 | 163.984, 179.507, 169.071 | 831.376 | 5.045 | 793.4 |
+
+Sub-millisecond updates on ORE 10309 are sensitive to wall-clock noise on this shared, unpinned host. Ratios between those timings are unreliable.
 
 ## RustDL transitions
 

@@ -194,6 +194,7 @@ fn build_index(source: &Onto, c: &Classification) -> Option<Index> {
         }
         index.signatures.push(sig);
     }
+    index.set_compaction_limit();
     Some(index)
 }
 
@@ -257,7 +258,8 @@ impl ElSession {
     }
 
     /// Apply exact source removals first, then additions. On independent EL
-    /// bases, named-left subclass removals can reuse unaffected modules.
+    /// bases, subclass, equivalence and named disjointness removals can reuse
+    /// unaffected modules when their triggers are non-global.
     /// Other logical removals rebuild. No partial result is exposed.
     ///
     /// # Errors
@@ -353,6 +355,13 @@ impl ElSession {
                     #[cfg(test)]
                     if incremental {
                         self.delta_updates += 1;
+                    }
+                    if index.needs_compaction() {
+                        // The rows are already committed. Drop the old symbol space
+                        // before allocating a new one. If the optional index no
+                        // longer fits, the next edit uses the no-clean-base path.
+                        self.index = None;
+                        self.index = build_index(&self.source, &self.result);
                     }
                     return Ok(update);
                 }

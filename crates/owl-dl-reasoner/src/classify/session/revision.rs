@@ -62,6 +62,9 @@ impl ElSession {
 #[derive(Default)]
 pub(super) struct Retraction {
     pub(super) logical: bool,
+    // A deleted rule fires if any one term was fully present. Keep the
+    // singletons in dirty and the remaining conjunctions intact.
+    pub(super) conjunctions: Vec<Vec<usize>>,
     pub(super) dirty: Vec<bool>,
     pub(super) candidates: HashSet<usize>,
     pub(super) gone: HashSet<usize>,
@@ -73,6 +76,10 @@ impl Retraction {
     // either lose a previously fired rule or fire an added one.
     pub(super) fn affected(&self, index: &Index, first: usize, sig: &[usize]) -> bool {
         (self.logical && sig.iter().any(|&s| self.dirty[s]))
+            || self
+                .conjunctions
+                .iter()
+                .any(|term| term.iter().all(|sym| sig.binary_search(sym).is_ok()))
             || index.affected(first + self.skip, sig)
     }
 

@@ -1,0 +1,40 @@
+adv1_conj flag 0 refire 0 MISS:P,PM,Q,X inc=False cg=False
+adv1_conj flag 0 refire 1 MISS:P,PM,Q,X inc=False cg=False
+adv1_conj flag 1 refire 0 OK inc=False cg=False
+adv1_conj flag 1 refire 1 OK inc=False cg=False
+adv2_disj flag 0 refire 0 FP:Z MISS:P,PM,Q,X,owl:Nothing inc=False cg=False
+adv2_disj flag 0 refire 1 FP:Z MISS:P,PM,Q,X,owl:Nothing inc=False cg=False
+adv2_disj flag 1 refire 0 FP:Z MISS:owl:Nothing inc=False cg=False
+adv2_disj flag 1 refire 1 FP:Z MISS:owl:Nothing inc=False cg=False
+adv2b_disj flag 0 refire 0 MISS:P,PM,Q,X inc=False cg=False
+adv2b_disj flag 0 refire 1 MISS:P,PM,Q,X inc=False cg=False
+adv2b_disj flag 1 refire 0 OK inc=False cg=False
+adv2b_disj flag 1 refire 1 OK inc=False cg=False
+adv3_atmost flag 0 refire 0 MISS:P,PM,Q,X inc=False cg=False
+adv3_atmost flag 0 refire 1 MISS:P,PM,Q,X inc=False cg=False
+adv3_atmost flag 1 refire 0 OK inc=False cg=False
+adv3_atmost flag 1 refire 1 OK inc=False cg=False
+adv4_superrole flag 0 refire 0 MISS:P,PM,Q,X inc=False cg=False
+adv4_superrole flag 0 refire 1 MISS:P,PM,Q,X inc=False cg=False
+adv4_superrole flag 1 refire 0 OK inc=False cg=False
+adv4_superrole flag 1 refire 1 OK inc=False cg=False
+adv5_invname flag 0 refire 0 MISS:P,PM,Q,X inc=False cg=False
+adv5_invname flag 0 refire 1 MISS:P,PM,Q,X inc=False cg=False
+adv5_invname flag 1 refire 0 OK inc=False cg=False
+adv5_invname flag 1 refire 1 OK inc=False cg=False
+adv6_exleft flag 0 refire 0 MISS:P,PM,Q,X inc=False cg=False
+adv6_exleft flag 0 refire 1 MISS:P,PM,Q,X inc=False cg=False
+adv6_exleft flag 1 refire 0 OK inc=False cg=False
+adv6_exleft flag 1 refire 1 OK inc=False cg=False
+adv7_parentconj flag 0 refire 0 MISS:P,PM,Q,X inc=False cg=False
+adv7_parentconj flag 0 refire 1 MISS:P,PM,Q,X inc=False cg=False
+adv7_parentconj flag 1 refire 0 OK inc=False cg=False
+adv7_parentconj flag 1 refire 1 OK inc=False cg=False
+stacked flag 0 refire 0 MISS:P,PM,Q,X inc=False cg=False
+stacked flag 0 refire 1 MISS:P,PM,Q,X inc=False cg=False
+stacked flag 1 refire 0 OK inc=False cg=False
+stacked flag 1 refire 1 OK inc=False cg=False
+TOTAL flag 0 refire 0 0/9 fp_files=1
+TOTAL flag 0 refire 1 0/9 fp_files=1
+TOTAL flag 1 refire 0 8/9 fp_files=1
+TOTAL flag 1 refire 1 8/9 fp_files=1

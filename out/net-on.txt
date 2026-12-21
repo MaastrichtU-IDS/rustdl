@@ -1,0 +1,8 @@
+FAIL: g363n-case-00292	classify	error	timeout after 120s (hang)
+FAIL: g363u-case-00604	classify	error	timeout after 120s (hang)
+FAIL: c708-cap_inv1t	classify	KB	stale known row (MISS, freeze): it no longer occurs; remove it from known.tsv
+FAIL: c708-cap_inv1t	realize	KB	stale known row (MISS, freeze): it no longer occurs; remove it from known.tsv
+soundness-net (full): 669 fixtures, 3462 surface runs; 33 frozen as certified
+FP 0, MISS signalled 115, MISS unsignalled 0, covered by known.tsv 115
+FAIL 4, warnings 0
+Green means: nothing in this fixture set got worse. It is not a proof of FP=0.

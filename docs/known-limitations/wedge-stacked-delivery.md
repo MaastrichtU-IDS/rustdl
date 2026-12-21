@@ -11,6 +11,116 @@ The second delivery is lost at a **strict subset block**. Re-firing only helps
 when a skipped generator becomes unblocked. Changing the default of
 `RUSTDL_WEDGE_REFIRE_ALL` would leave this miss in place.
 
+## Experimental scoped parent equality
+
+Both `RUSTDL_WEDGE_EQUAL_PARENT_LABELS` and `RUSTDL_WEDGE_REFIRE_ALL`
+default off. The first flag now narrows the original equality experiment.
+The scan, witness recheck and read-only validator start with the usual
+label inclusions and matching generating role. If the parents differ,
+the guard applies two rules.
+
+- Equal child labels require equal parent labels.
+- When the blocker has extra labels, reject the block if a surplus class
+  would send a missing fact to the parent over the generating edge.
+  The check covers a direct Horn rule with one class and one role in the
+  body and a class on the opposite endpoint in the head. The destination
+  must be present on the blocker's parent. Role matching uses the hierarchy
+  available to the engine.
+
+When the child gains a surplus class, that class no longer distinguishes
+the blocker. A cached negative decision must therefore be invalidated
+even by a write to the child itself. The default subset rule keeps its
+existing cache behaviour.
+
+### Known misses with the guard enabled
+
+The backwards check in `forces_parent_label` depends on the shape of the
+lowered clause. The 43/43 result covers the tested pattern. It does not
+establish completeness for stacked delivery. The [#794 review](https://github.com/MaastrichtU-IDS/rustdl/pull/794#issuecomment-7912394944)
+reports four variants of the return rung `T2 ⊑ ∀k⁻.T1` with the same five
+unsatisfiable classes under HermiT (`G2 P PM Q X`).
+
+- `T2 ⊓ K1 ⊑ ∀k⁻.T1`
+- `T2 ⊑ ∀k⁻.(T1 ⊔ Z)`
+- `T2 ⊑ ∃k⁻.T1 ⊓ ≤1 k⁻`
+- `K0 ⊓ ∃k.T2 ⊑ T1`
+
+These are fixture-specific variants. The formulas need not be equivalent
+in isolation. Each still misses `P PM Q X` with the guard on. The CLI test
+`known_miss_stacked_conjunctive_return_is_signalled` constructs the first
+variant from `stacked.ofn` and checks that validation flags all four
+classes with both switches enabled.
+
+### Consistency verification
+
+The consistency check still considers ordinary subset candidates on
+the finished graph, even if the scoped rule refused them during
+generation. Otherwise a stricter rule can silently remove a reason
+to ask the main tableau to verify a wedge SAT. This happened on ORE
+10874, 16535, 3313 and 5184. The extra candidates have unequal parent
+labels, so the first such candidate immediately triggers verification.
+The check uses the existing deadline. A give-up retains the trust flag.
+
+A final scan alone misses transient obligations. In `pair2_abox_ctl`,
+one T-successor has already chosen a disjunct that sends B back to
+its parent. The other has not. The guard refuses to reuse the first
+successor. Once the second branch catches up, the final graph no
+longer exposes that difference.
+
+If a blocking scan encounters a direct backwards obligation and finds
+no blocker, remember the need for verification for this decision.
+The signal survives backtracking conservatively and resets on the next
+decision. Diagnostic scans do not set it. It requests the same bounded
+main-tableau check and cannot authorize a block or establish consistency.
+
+### Generation order under the guard
+
+Two ORE inputs exposed different ways to expand a path before the
+labels needed for blocking arrive. In the first scoped prototype,
+`ore_ont_541.owl` exceeded 90 seconds only with re-firing enabled.
+Its pool has no nominals, so generators fired immediately while label
+events were still queued. Re-firing repeatedly revisited the expanding
+graph. With the guard on, the existing generate-last queue now applies
+to these pools too, subject to the same merge and re-match safeguards.
+
+The same scheduling change recovers the 13 single-delivery fixtures in
+the review with re-firing off. Removing the equal-child rule still leaves
+43/43 passing. The unit test
+`scoped_parent_guard_distinguishes_unrelated_roles_and_equal_children`
+isolates the blocking decision from scheduling. An unrelated role permits
+a strict subset block, but equal children require equal parents.
+
+On `ore_ont_12698.owl`, generation was already deferred. The same
+four successors kept appearing one level deeper. Generating the next
+step first kept the parent one delivery behind an earlier blocker.
+The queue now processes nominal targets first, then ordinary requests,
+then existential requests that repeat the incoming signed role and
+target a class already on the source. It keeps FIFO order within each
+priority and rechecks every request when drained. The priority changes
+neither the blocking predicate nor the conditions for reporting SAT.
+
+The regression `scoped_blocking_drains_sibling_delivery_before_repeating`
+models this with four clauses. A generates an r-successor in A and an
+s-successor in B. B sends C back over s, and C sends D back over r.
+Processing the side branch before repeating r lets the parent receive
+D in time. Restoring ordinary priority for the repeated step exhausts
+the test's 512-event budget.
+
+With the guard enabled and the other defaults unchanged, both ORE
+inputs now complete with re-firing off and on. To reproduce, use one
+Rayon thread and `classify --json --pair-timeout-ms 1000`. Both settings
+match HermiT on all 43 fixtures below and validate all 4,305 SAT exits,
+including the satisfiable `late1_ctl` control. This evidence does not
+establish soundness or termination on arbitrary inputs. Keep both
+experimental flags off in ordinary use.
+
+Run `python3 scripts/check-wedge-754.py BASE HEAD robot.jar` with release
+binaries from main and this branch. Each output row gives the fixture,
+re-firing bit, arm and outcome. Rows marked `exits` report the total,
+validated and invalid SAT exits. The script compares complete JSON for
+the unset and explicit-off arms against the base, and uses a three-second
+wall limit per classification. The scan arm disables both blocking caches.
+
 ## Reproduce
 
 From the repository root, using the CLI built from `06b9261` and HermiT
@@ -45,8 +155,12 @@ Node numbers are diagnostic and can change with ordering.
 
 ## Controlled comparisons
 
-These are independent reconstructions. The original 34 variants from
-the review host were unavailable. For each of `vA_min`, `vB_inv`,
+The [independent review](https://github.com/MaastrichtU-IDS/rustdl/pull/794#issuecomment-7912394944)
+checked the review host's 152 HermiT-adjudicated canaries. The guard
+matched 152/152, compared with 100–124 with it off. The host also holds
+the original variants. The 36 cases below are separate reconstructions.
+
+For each of `vA_min`, `vB_inv`,
 `late1_enc` and `advR`, replace the U0 demand as above, preserving its
 original role direction. Vary the number of k edges from 1 through 9,
 starting the return at the last K node. HermiT gave the same five

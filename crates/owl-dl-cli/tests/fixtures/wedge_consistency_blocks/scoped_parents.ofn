@@ -1,0 +1,8 @@
+Prefix(:=<http://ex/#>)
+Ontology(
+ClassAssertion(:Root :a)
+SubClassOf(:Root ObjectSomeValuesFrom(:p :A))
+SubClassOf(:Root ObjectSomeValuesFrom(:q :B))
+SubClassOf(:A :B)
+SubClassOf(:B ObjectSomeValuesFrom(:r :C))
+)

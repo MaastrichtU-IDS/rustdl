@@ -185,7 +185,14 @@ thread_local! {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct HNode(u32);
 
-/// #465 B: the deferred generating clauses, `(clause, node)`, oldest first, each
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GenPriority {
+    Nominal,
+    Ordinary,
+    Repeating,
+}
+
+/// #465 B: the deferred generating clauses, `(clause, node)`, FIFO per priority, each
 /// queued at most once.
 ///
 /// A drain re-matches the whole body at the node, so one entry covers every
@@ -194,12 +201,14 @@ pub struct HNode(u32);
 /// drain re-enumerated all N bindings with an O(N) witness scan: N³ where the
 /// eager order was N² (Fable review of #483).
 ///
-/// #570: entries pushed with `first` (a generator whose target is a nominal, see
+/// #570: entries with nominal priority (a generator whose target is a nominal, see
 /// [`HyperEngine::gen_first`]) wait in a queue of their own that drains before the
 /// others, so a node merges into its nominal's node before it builds its other
-/// successors.
+/// successors. With scoped blocking, repeated existential steps go
+/// after ordinary work so sibling consequences can reach the parent.
 #[derive(Debug, Clone, Default)]
 struct PendingGen {
+    repeating: std::collections::VecDeque<(usize, HNode)>,
     first: std::collections::VecDeque<(usize, HNode)>,
     queue: std::collections::VecDeque<(usize, HNode)>,
     queued: std::collections::HashSet<(usize, HNode)>,
@@ -207,19 +216,19 @@ struct PendingGen {
 
 impl PendingGen {
     /// Queues `(ci, node)` unless it is already waiting; `false` if it was.
-    fn push(&mut self, ci: usize, node: HNode, first: bool) -> bool {
+    fn push(&mut self, ci: usize, node: HNode, priority: GenPriority) -> bool {
         let fresh = self.queued.insert((ci, node));
         if fresh {
-            if first {
-                self.first.push_back((ci, node));
-            } else {
-                self.queue.push_back((ci, node));
+            match priority {
+                GenPriority::Nominal => self.first.push_back((ci, node)),
+                GenPriority::Ordinary => self.queue.push_back((ci, node)),
+                GenPriority::Repeating => self.repeating.push_back((ci, node)),
             }
         }
         fresh
     }
 
-    /// The oldest `first` entry, else the oldest other one. It may be queued again
+    /// The oldest entry at the highest nonempty priority. It may be queued again
     /// from here on: a trigger that arrives after this point is not covered by the
     /// coming re-match.
     fn pop_front(&mut self) -> Option<(usize, HNode)> {
@@ -242,7 +251,10 @@ impl PendingGen {
                 return Some(e);
             }
         }
-        let e = self.queue.pop_front()?;
+        let e = self
+            .queue
+            .pop_front()
+            .or_else(|| self.repeating.pop_front())?;
         self.queued.remove(&e);
         Some(e)
     }
@@ -250,15 +262,19 @@ impl PendingGen {
     fn clear(&mut self) {
         self.first.clear();
         self.queue.clear();
+        self.repeating.clear();
         self.queued.clear();
     }
 
     fn is_empty(&self) -> bool {
-        self.first.is_empty() && self.queue.is_empty()
+        self.first.is_empty() && self.queue.is_empty() && self.repeating.is_empty()
     }
 
     fn iter(&self) -> impl Iterator<Item = &(usize, HNode)> {
-        self.first.iter().chain(self.queue.iter())
+        self.first
+            .iter()
+            .chain(self.queue.iter())
+            .chain(self.repeating.iter())
     }
 }
 
@@ -1213,12 +1229,9 @@ pub struct HyperEngine<'c> {
     /// `≥2 ⊓ ≤1` unsat). Captured by save/restore.
     neq: Vec<(HNode, HNode)>,
     /// HF2-double-blocking flag (opt-in via [`with_double_blocking`]).
-    /// When `true`, [`is_blocked`] uses the Motik/Shearer/Horrocks 2009
-    /// §3.4 pair-blocking variant — `L(n) = L(m)` *and*
-    /// `L(parent(n)) = L(parent(m))` *and* equal incoming-edge role —
-    /// instead of anywhere blocking's subset check. Required for `Sat`-
-    /// soundness with inverse roles; without it, `RUSTDL_HYPERTABLEAU_TRUST_SAT`
-    /// is corpus-only safe (see SIO finding).
+    /// Match the incoming role and check both child and parent labels.
+    /// The default inclusion tests are weaker than pairwise equality
+    /// (Motik/Shearer/Horrocks 2009 §3.4). See #661 and #754.
     double_blocking: bool,
     /// `RUSTDL_WEDGE_NOMINAL_BLOCK_GUARD` (#361): see `is_blocked`. Cleared at the
     /// first blocking check when no nominal is visible.
@@ -1229,6 +1242,12 @@ pub struct HyperEngine<'c> {
     /// #765 `RUSTDL_WEDGE_FOLDED_SIBLING` (default ON): reject a sibling
     /// folded into the parent as a blocker for a distinct witness.
     folded_sibling_guard: bool,
+    /// #754: scope parent equality in all three pair-block checks.
+    equal_parent_labels: bool,
+    /// #661: remember a backwards obligation seen by a real blocking
+    /// scan. Later labels can erase it. Conservative across backtracking
+    /// within one decision, never used to decide a block or infer a clash.
+    saw_backwards_obligation: bool,
     /// #661 `RUSTDL_WEDGE_BLOCK_VALIDATE` (default OFF), cached: check the pair blocks at
     /// every top-level `Sat` and count the verdict ([`crate::wedge_block_validation`]).
     /// Diagnostic only: it decides nothing (its cost can move a deadline cut).
@@ -1243,8 +1262,8 @@ pub struct HyperEngine<'c> {
     /// #754 `RUSTDL_WEDGE_REFIRE_ALL`: record and re-fire blocked generation skips on every
     /// pool, not only under `nn_guard` (which `is_blocked` turns off without nominals).
     refire_all: bool,
-    /// `RUSTDL_WEDGE_GENERATE_LAST` (#465 B): on a pool with nominals, a Horn
-    /// clause whose head generates (`∃` / `≥n`) is not fired when its trigger
+    /// `RUSTDL_WEDGE_GENERATE_LAST` (#465 B): on a nominal pool or under
+    /// scoped pair blocking, a Horn clause whose head generates (`∃` / `≥n`) is not fired when its trigger
     /// pops. It waits in `pending_gen` until the worklist is empty, so a node's
     /// nominal label is merged before the node builds successors. See
     /// [`Self::fire_deferred_gen`].
@@ -1269,7 +1288,7 @@ pub struct HyperEngine<'c> {
     refire_bound: bool,
     /// #620: [`REFIRE_PASS_CAP`]; a field so a test can lower it.
     refire_pass_cap: usize,
-    /// #465 B: deferred generating clauses `(clause, node)`, oldest first.
+    /// #465 B: deferred generating clauses `(clause, node)`, FIFO per priority.
     pending_gen: PendingGen,
     /// #465 B: set while a deferred clause fires, so it generates now.
     draining_gen: bool,
@@ -2452,6 +2471,8 @@ impl<'c> HyperEngine<'c> {
             nominal_guard: crate::wedge_nominal_block_guard_enabled(),
             nominal_parent_guard: crate::wedge_nominal_parent_guard_enabled(),
             folded_sibling_guard: crate::wedge_folded_sibling_enabled(),
+            saw_backwards_obligation: false,
+            equal_parent_labels: crate::wedge_equal_parent_labels_enabled(),
             block_validate: crate::wedge_block_validate_enabled(),
             block_validate_index: None,
             last_block_verdict: None,
@@ -2584,6 +2605,8 @@ impl<'c> HyperEngine<'c> {
             nominal_guard: crate::wedge_nominal_block_guard_enabled(),
             nominal_parent_guard: crate::wedge_nominal_parent_guard_enabled(),
             folded_sibling_guard: crate::wedge_folded_sibling_enabled(),
+            saw_backwards_obligation: false,
+            equal_parent_labels: crate::wedge_equal_parent_labels_enabled(),
             block_validate: crate::wedge_block_validate_enabled(),
             block_validate_index: None,
             last_block_verdict: None,
@@ -2756,10 +2779,9 @@ impl<'c> HyperEngine<'c> {
         self.disjoint_pairs.is_empty() && self.extra_indexes.disjoint_pairs.is_empty()
     }
 
-    /// Opt into HF2 double-blocking — the SROIQ-sound blocking
-    /// condition required for `Sat` soundness with inverse roles. Off
-    /// by default (preserves existing-test calibration); the production
-    /// HF5 wedge enables it via `RUSTDL_HYPER_DOUBLE_BLOCK`.
+    /// Opt into HF2 pair blocking. The production HF5 wedge enables
+    /// this via `RUSTDL_HYPER_DOUBLE_BLOCK`. Label inclusion can still
+    /// miss obligations along inverse roles (#661).
     #[must_use]
     pub fn with_double_blocking(mut self) -> Self {
         self.double_blocking = true;
@@ -3170,6 +3192,86 @@ impl<'c> HyperEngine<'c> {
     /// #675: whether either pair parent, resolved through merges, carries a nominal.
     fn parent_carries_nominal(&self, np: HNode, mp: HNode) -> bool {
         self.node_carries_nominal(self.resolve(np)) || self.node_carries_nominal(self.resolve(mp))
+    }
+
+    /// #754: callers have established child label inclusion. For equal
+    /// children require equal parents, since a second delivery can still
+    /// arrive. For strict inclusion check only direct backwards obligations
+    /// from surplus blocker labels. This is a guard, not a model certificate.
+    fn parent_labels_match(
+        &self,
+        n: HNode,
+        m: HNode,
+        parent: &[ClassId],
+        candidate: &[ClassId],
+        obligation: &mut bool,
+    ) -> bool {
+        if !subset_sorted(parent, candidate) {
+            return false;
+        }
+        if !self.equal_parent_labels || parent.len() == candidate.len() {
+            return true;
+        }
+        let child = &self.nodes[n.index()];
+        let blocker = &self.nodes[m.index()];
+        if child.labels.len() == blocker.labels.len() {
+            return false;
+        }
+        let Some(edge) = child.parent_role else {
+            return false;
+        };
+        for &surplus in &blocker.labels {
+            if child.has(surplus) {
+                continue;
+            }
+            let key = surplus.index() as usize;
+            // A class atom may be indexed at either endpoint, in the
+            // shared base or in a per-query clause delta.
+            for (base, delta) in [
+                (&self.indexes.x_trigger, &self.extra_indexes.x_trigger),
+                (&self.indexes.succ_trigger, &self.extra_indexes.succ_trigger),
+            ] {
+                let extra = ClauseIndexDelta::trigger_pos(delta, key).map(|i| &delta[i].1);
+                for &ci in base.get(key).into_iter().chain(extra).flatten() {
+                    if self.forces_parent_label(ci, edge, parent, candidate) {
+                        *obligation = true;
+                        return false;
+                    }
+                }
+            }
+        }
+        true
+    }
+
+    /// Does C(child) and the generating edge imply D(parent) where only
+    /// the blocker's parent has D? Check the signed role in body order.
+    fn forces_parent_label(
+        &self,
+        ci: usize,
+        edge: Role,
+        parent: &[ClassId],
+        candidate: &[ClassId],
+    ) -> bool {
+        let clause = self.clause(ci);
+        let [Atom::Class(dst, target)] = clause.head.as_slice() else {
+            return false;
+        };
+        let ([Atom::Class(_, source), Atom::Role(required, from, to)]
+        | [Atom::Role(required, from, to), Atom::Class(_, source)]) = clause.body.as_slice()
+        else {
+            return false;
+        };
+        if source == target || parent.contains(dst) || !candidate.contains(dst) {
+            return false;
+        }
+        let role = if from == source && to == target {
+            edge.flip()
+        } else if to == source && from == target {
+            edge
+        } else {
+            return false;
+        };
+        role_matches(role, *required, self.sub_roles.as_ref())
     }
 
     /// #765: a generated sibling may already have merged into the parent.
@@ -3827,10 +3929,25 @@ impl<'c> HyperEngine<'c> {
         self.stats.merge_churn_stops
     }
 
+    /// #661, #754: keep the consistency safety check at least as broad
+    /// as the ordinary subset rule, even when generation refused a pair.
+    /// A newly admitted candidate necessarily has unequal parent labels,
+    /// so it triggers rechecking immediately. All other candidates retain
+    /// their order. If a backwards obligation prevented a block earlier
+    /// in this decision, verify even if the labels have since caught up.
+    /// Otherwise use one scan under the existing deadline. Neither path
+    /// authorizes blocking or changes the validator's predicate.
+    pub fn needs_consistency_recheck(&mut self, deadline: Option<Instant>) -> Option<bool> {
+        if self.saw_backwards_obligation {
+            return Some(true);
+        }
+        self.scan_non_equality::<true>(deadline)
+    }
+
     /// #661: whether the graph holds a block that is not an *equality* block. Call it
     /// only after a `Sat`, on the graph that `Sat` left.
     ///
-    /// Pair-blocking here is a *subset* condition, `L(n) ⊆ L(m)` and `L(np) ⊆ L(mp)`
+    /// Default pair-blocking is a *subset* condition, `L(n) ⊆ L(m)` and `L(np) ⊆ L(mp)`
     /// (see `blocked_scan_with`). Unravelling a blocked node into a copy of its blocker
     /// gives the copy the blocker's surplus labels, and a clause that reads them across
     /// the edge (`R(x,y) ∧ B(y) → X(x)` from `∃R.B ⊑ X`, an inverse `∀`, a `≤` on the
@@ -3863,6 +3980,13 @@ impl<'c> HyperEngine<'c> {
     ///   blocks on node labels alone, and a parentless node is skipped here, so a block
     ///   that never compared parents is not reported.
     pub fn has_non_equality_block(&mut self, deadline: Option<Instant>) -> Option<bool> {
+        self.scan_non_equality::<false>(deadline)
+    }
+
+    fn scan_non_equality<const RECHECK: bool>(
+        &mut self,
+        deadline: Option<Instant>,
+    ) -> Option<bool> {
         let saved = self.stats.clone();
         self.nodes.sync();
         let guard_inert = !self.nominal_guard || self.nominals.is_none_or(|(_, c)| c == 0);
@@ -3888,7 +4012,8 @@ impl<'c> HyperEngine<'c> {
                 .filter(|&w| w != u32::MAX)
                 .map(HNode)
                 .filter(|&w| self.witness_still_blocks(n, w, order));
-            let Some(m) = witness.or_else(|| self.blocked_scan(n, order)) else {
+            let Some(m) = witness.or_else(|| self.blocked_scan::<RECHECK>(n, order, &mut false))
+            else {
                 continue;
             };
             let mp = self.nodes[m.index()].parent.unwrap_or(m);
@@ -4014,7 +4139,9 @@ impl<'c> HyperEngine<'c> {
                 // Shadow: the full scan must agree. It runs without touching the
                 // stats, so debug and release builds take the same decisions.
                 let saved = self.stats.clone();
-                let scanned = self.blocked_scan(n, ln_order).is_some();
+                let scanned = self
+                    .blocked_scan::<false>(n, ln_order, &mut false)
+                    .is_some();
                 self.stats = saved;
                 debug_assert_eq!(
                     scanned, answer,
@@ -4023,7 +4150,11 @@ impl<'c> HyperEngine<'c> {
             }
             return answer;
         }
-        let blocker = self.blocked_scan(n, ln_order);
+        let mut obligation = false;
+        let blocker = self.blocked_scan::<false>(n, ln_order, &mut obligation);
+        if blocker.is_none() && obligation {
+            self.saw_backwards_obligation = true;
+        }
         if cacheable {
             match blocker {
                 Some(m) if self.block_witness_on => {
@@ -4049,8 +4180,9 @@ impl<'c> HyperEngine<'c> {
     /// * B3, the memo: `n` was found not blocked and since then no node ordered
     ///   before it was written (`Nodes::low_water`), no merge happened and no branch
     ///   was restored (which clears the memo). A blocker and its parent are both
-    ///   older than `n`, and `n`'s or its parent's labels growing can only make it
-    ///   harder to block, so the answer is still `false`.
+    ///   older than `n`. Under ordinary inclusion, growing `n` only makes
+    ///   blocking harder. With #754 it can consume a surplus trigger, so
+    ///   a write to `n` itself must also invalidate the negative memo.
     /// * B2, the witness: the node that last blocked `n`, re-checked with the same
     ///   predicate the scan applies to each candidate. If it still holds, the scan
     ///   would also find a blocker, so the answer is `true`.
@@ -4060,7 +4192,10 @@ impl<'c> HyperEngine<'c> {
         let pair_eligible = self.double_blocking && self.nodes.hdr(n.index()).parent.is_some();
         if self.block_memo_on
             && self.block_memo == Some((n, self.merges_done))
-            && self.nodes.low_water.is_none_or(|w| w >= n.index())
+            && self
+                .nodes
+                .low_water
+                .is_none_or(|w| w > n.index() || (!self.equal_parent_labels && w == n.index()))
         {
             self.stats.block_memo_hits += 1;
             if pair_eligible {
@@ -4125,25 +4260,33 @@ impl<'c> HyperEngine<'c> {
             && lm.parent_role == ln.parent_role
             && !self.folded_sibling(n, m, np, mp)
             && subset_sorted(&ln.labels, &lm.labels)
-            && subset_sorted(
+            && self.parent_labels_match(
+                n,
+                m,
                 &self.nodes[np.index()].labels,
                 &self.nodes[mp.index()].labels,
+                &mut false,
             )
     }
 
     /// The blocking scan behind [`Self::is_blocked`]: the first blocker found, if any.
-    fn blocked_scan(&mut self, n: HNode, ln_order: u32) -> Option<HNode> {
+    fn blocked_scan<const RECHECK: bool>(
+        &mut self,
+        n: HNode,
+        ln_order: u32,
+        obligation: &mut bool,
+    ) -> Option<HNode> {
         let indexed = self.block_label_index_on && self.wants_label_index(n);
         if indexed {
             self.ensure_label_index();
         }
-        let found = self.blocked_scan_with(n, ln_order, indexed);
+        let found = self.blocked_scan_with::<RECHECK>(n, ln_order, indexed, obligation);
         #[cfg(debug_assertions)]
         if indexed {
             // Shadow (#613 B4): the indexed scan must return the very node the full
             // scan returns. Re-run without the index, stats untouched.
             let saved = self.stats.clone();
-            let full = self.blocked_scan_with(n, ln_order, false);
+            let full = self.blocked_scan_with::<RECHECK>(n, ln_order, false, &mut false);
             self.stats = saved;
             debug_assert_eq!(
                 found, full,
@@ -4206,10 +4349,16 @@ impl<'c> HyperEngine<'c> {
     /// `n`, restricted to the bucket (pair blocking): the same nodes as the bucket
     /// scan's that can pass the subset test, in the same (ascending) order, so the
     /// first that passes is the same node.
-    fn blocked_scan_with(&mut self, n: HNode, ln_order: u32, indexed: bool) -> Option<HNode> {
+    fn blocked_scan_with<const RECHECK: bool>(
+        &mut self,
+        n: HNode,
+        ln_order: u32,
+        indexed: bool,
+        obligation: &mut bool,
+    ) -> Option<HNode> {
         if self.double_blocking {
-            // HF2 double-blocking (Motik et al. §3.4): require equal
-            // labels + equal parent labels + equal incoming-edge role.
+            // HF2 pair blocking uses label inclusion at both endpoints
+            // and equal incoming roles. #754 can tighten the parent check.
             // The root is never blocked (no parent). Performance:
             // iterate only same-parent-role nodes via `block_index`
             // (O(bucket) vs O(n) for the full scan).
@@ -4332,18 +4481,26 @@ impl<'c> HyperEngine<'c> {
                         );
                         continue;
                     }
-                    // Anywhere pair-blocking, with
-                    // *subset* semantics — the blocker is "at least as
-                    // rich" as the blocked. NOT the published condition
-                    // (that is label equality) and not `Sat`-sound with
-                    // back-propagation clauses; see #661.
+                    // The child still uses inclusion, even with equal parent
+                    // labels. Surplus child labels can invalidate a Sat under
+                    // back-propagation (#661).
                     if subset_sorted(
                         &self.nodes[n.index()].labels,
                         &self.nodes[m_hnode.index()].labels,
-                    ) && subset_sorted(
-                        &self.nodes[np.index()].labels,
-                        &self.nodes[mp.index()].labels,
-                    ) && !(guard && self.node_has_visible_nominal(m_hnode))
+                    ) && (if RECHECK {
+                        subset_sorted(
+                            &self.nodes[np.index()].labels,
+                            &self.nodes[mp.index()].labels,
+                        )
+                    } else {
+                        self.parent_labels_match(
+                            n,
+                            m_hnode,
+                            &self.nodes[np.index()].labels,
+                            &self.nodes[mp.index()].labels,
+                            obligation,
+                        )
+                    }) && !(guard && self.node_has_visible_nominal(m_hnode))
                     {
                         // #376: a would-be blocker that stands for an individual's
                         // `≤`-witness is refused (see `nn_counted`).
@@ -5220,6 +5377,7 @@ impl<'c> HyperEngine<'c> {
         deadline: Option<Instant>,
     ) -> HyperResult {
         self.stats = SearchStats::default();
+        self.saw_backwards_obligation = false;
         self.init_depth = max_depth;
         self.deadline = deadline;
         // A truncation flag belongs to the decide that set it.
@@ -5295,6 +5453,7 @@ impl<'c> HyperEngine<'c> {
     /// [`Self::decide_with_deadline`] does, without seeding the worklist.
     fn reset_for_decide(&mut self, max_depth: usize, deadline: Option<Instant>) {
         self.stats = SearchStats::default();
+        self.saw_backwards_obligation = false;
         self.init_depth = max_depth;
         self.deadline = deadline;
         self.match_deadline_hit.set(false);
@@ -5792,6 +5951,8 @@ impl<'c> HyperEngine<'c> {
             nominal_guard: crate::wedge_nominal_block_guard_enabled(),
             nominal_parent_guard: crate::wedge_nominal_parent_guard_enabled(),
             folded_sibling_guard: crate::wedge_folded_sibling_enabled(),
+            saw_backwards_obligation: false,
+            equal_parent_labels: crate::wedge_equal_parent_labels_enabled(),
             block_validate: crate::wedge_block_validate_enabled(),
             block_validate_index: None,
             last_block_verdict: None,
@@ -6520,8 +6681,8 @@ impl<'c> HyperEngine<'c> {
             // `next_deferred_gen` (pinned by `a_parked_nominal_generator_comes_out_first`);
             // this copy is reachable only from a full search leaf, which no unit test builds.
             while let Some((ci, n)) = self.parked.pop_front() {
-                let first = self.gen_first(ci);
-                self.pending_gen.push(ci, n, first);
+                let priority = self.gen_priority(ci, n);
+                self.pending_gen.push(ci, n, priority);
             }
             return self.solve(depth);
         }
@@ -7807,12 +7968,14 @@ impl<'c> HyperEngine<'c> {
     /// node. Since the merge keeps the new node, each round can rebuild them,
     /// which ran until the deadline (#465's case 01976, #473's case 00939).
     /// Deferred, the node merges first and then finds `a`'s successors as
-    /// witnesses. Without nominals no merge can arrive this way, so nothing is
-    /// deferred and the search is unchanged.
+    /// witnesses. With scoped pair blocking (#754) a queued label can also
+    /// change a block without a nominal merge. Drain labels before generating
+    /// there too, so re-firing does not keep expanding a partial label set.
     fn defers_generation(&self, ci: usize) -> bool {
         self.generate_last
             && !self.draining_gen
-            && self.nominals.is_some_and(|(_, count)| count > 0)
+            && (self.nominals.is_some_and(|(_, count)| count > 0)
+                || (self.double_blocking && self.equal_parent_labels))
             // The drain re-matches at the representative, which is complete only if
             // a merge carries the absorbed node's preds over; it does under either
             // flag (both default ON).
@@ -7821,6 +7984,26 @@ impl<'c> HyperEngine<'c> {
                 self.clause(ci).head.first(),
                 Some(Atom::Exists(..) | Atom::AtLeast(..))
             )
+    }
+
+    /// #754: give other generators a chance to deliver labels before
+    /// extending a path through the same signed role to a class already
+    /// on the source (ORE 12698). This is only an ordering hint. The
+    /// drain re-matches the body and checks witnesses and blocking anew.
+    fn gen_priority(&mut self, ci: usize, node: HNode) -> GenPriority {
+        if self.gen_first(ci) {
+            return GenPriority::Nominal;
+        }
+        if self.double_blocking
+            && self.equal_parent_labels
+            && let Some(Atom::Exists(role, filler, X)) = self.clause(ci).head.first()
+        {
+            let source = &self.nodes[self.resolve_ro(node).index()];
+            if source.parent_role == Some(*role) && source.has(*filler) {
+                return GenPriority::Repeating;
+            }
+        }
+        GenPriority::Ordinary
     }
 
     /// #570: whether deferred generating clause `ci` jumps the queue: its head is
@@ -7941,8 +8124,8 @@ impl<'c> HyperEngine<'c> {
     fn next_deferred_gen(&mut self) -> Option<(usize, HNode)> {
         if !self.parking_allowed() {
             while let Some((ci, n)) = self.parked.pop_front() {
-                let first = self.gen_first(ci);
-                self.pending_gen.push(ci, n, first);
+                let priority = self.gen_priority(ci, n);
+                self.pending_gen.push(ci, n, priority);
             }
             return self.pending_gen.pop_front();
         }
@@ -7952,8 +8135,8 @@ impl<'c> HyperEngine<'c> {
                     // #570: this priority (and `still.push`'s below) only orders the
                     // re-tests inside `parked`; every exit from `parked` recomputes it,
                     // so no test can observe it.
-                    let first = self.gen_first(ci);
-                    if self.parked.push(ci, node, first) {
+                    let priority = self.gen_priority(ci, node);
+                    if self.parked.push(ci, node, priority) {
                         self.stats.gen_parked += 1;
                     }
                     continue;
@@ -7967,12 +8150,12 @@ impl<'c> HyperEngine<'c> {
             let mut moved = false;
             while let Some((ci, node)) = self.parked.pop_front() {
                 self.stats.park_retests += 1;
-                let first = self.gen_first(ci);
+                let priority = self.gen_priority(ci, node);
                 if self.awaits_nominal_disjunction(node) {
-                    still.push(ci, node, first);
+                    still.push(ci, node, priority);
                 } else {
                     self.stats.gen_unparked += 1;
-                    self.pending_gen.push(ci, node, first);
+                    self.pending_gen.push(ci, node, priority);
                     moved = true;
                 }
             }
@@ -8095,8 +8278,8 @@ impl<'c> HyperEngine<'c> {
             return FireOutcome::NoChange;
         }
         if self.defers_generation(ci) {
-            let first = self.gen_first(ci);
-            if self.pending_gen.push(ci, node, first) {
+            let priority = self.gen_priority(ci, node);
+            if self.pending_gen.push(ci, node, priority) {
                 self.stats.gen_deferred += 1;
             }
             return FireOutcome::NoChange;
@@ -15272,6 +15455,73 @@ mod tests {
         assert_eq!(st.partition_deadline_cuts, 0, "{st:?}");
     }
 
+    /// #754: A repeats down r. Its s-successor delivers C, which in
+    /// turn delivers D to the r-parent. Expanding r first at every step
+    /// leaves the frontier one delivery behind its potential blockers.
+    /// No nominals, no deadline, and a fixed event budget.
+    #[test]
+    fn scoped_blocking_drains_sibling_delivery_before_repeating() {
+        let repeat = Role::Named(RoleId::new(0));
+        let side = Role::Named(RoleId::new(1));
+        let [seed, witness, delivered, returned] = [0, 1, 2, 3].map(cls);
+        let clauses = [
+            DlClause {
+                body: vec![Atom::Class(seed, X)],
+                head: vec![Atom::Exists(repeat, seed, X)],
+            },
+            DlClause {
+                body: vec![Atom::Class(seed, X)],
+                head: vec![Atom::Exists(side, witness, X)],
+            },
+            DlClause {
+                body: vec![Atom::Class(witness, X), Atom::Role(side.flip(), X, 1)],
+                head: vec![Atom::Class(delivered, 1)],
+            },
+            DlClause {
+                body: vec![Atom::Class(delivered, X), Atom::Role(repeat.flip(), X, 1)],
+                head: vec![Atom::Class(returned, 1)],
+            },
+        ];
+        for caches in [false, true] {
+            let mut engine = HyperEngine::new(&clauses, seed).with_double_blocking();
+            engine.inverse_func_merge = true;
+            engine.block_memo_on = caches;
+            engine.block_witness_on = caches;
+            assert!(!engine.defers_generation(0));
+            engine.equal_parent_labels = true;
+            assert!(engine.defers_generation(0));
+            assert_eq!(engine.run(512), HyperResult::Sat);
+            assert!(engine.pending_gen.is_empty());
+            assert!(engine.nodes[0].has(returned));
+            assert!(engine.node_count() <= 10, "{} nodes", engine.node_count());
+        }
+    }
+
+    /// Repeating steps must survive queue cloning and deduplication.
+    /// The nominal-first rule (#570) still takes precedence.
+    #[test]
+    fn deferred_repetitions_stay_queued_until_drained() {
+        let mut pending = PendingGen::default();
+        let node = HNode(1);
+        assert!(pending.push(0, node, GenPriority::Repeating));
+        assert!(pending.push(1, node, GenPriority::Ordinary));
+        assert!(pending.push(2, node, GenPriority::Nominal));
+        assert!(!pending.push(0, node, GenPriority::Ordinary));
+        let mut restored = pending.clone();
+        pending.clear();
+        assert!(pending.is_empty());
+        assert_eq!(
+            restored.iter().copied().collect::<Vec<_>>(),
+            [(2, node), (1, node), (0, node)]
+        );
+        for ci in [2, 1, 0] {
+            assert!(!restored.is_empty());
+            assert_eq!(restored.pop_front(), Some((ci, node)));
+        }
+        assert!(restored.is_empty());
+        assert!(restored.push(0, node, GenPriority::Repeating));
+    }
+
     /// #570 coverage of the parked pushes (Fable review of #630). A generator that
     /// parks keeps a priority inside `parked`, and every way out of `parked`
     /// recomputes it: the not-allowed drain and the unpark branch of
@@ -15286,8 +15536,8 @@ mod tests {
         let clauses = reversed_r_cycle_clauses();
         // Clause 0 is `B ⊑ ∃r.A` (ordinary), clause 1 `B ⊑ ∃s⁻.{a}` (nominal).
         let load = |eng: &mut HyperEngine<'_>| {
-            eng.parked.push(0, HNode(0), false);
-            eng.parked.push(1, HNode(0), false);
+            eng.parked.push(0, HNode(0), GenPriority::Ordinary);
+            eng.parked.push(1, HNode(0), GenPriority::Ordinary);
         };
         // Parking not allowed: the drain moves both to `pending_gen`.
         let mut eng = reversed_r_cycle_engine(&clauses);
@@ -15690,6 +15940,115 @@ mod block_cache_parity_tests {
             merged_with_hits > 0,
             "no run merged nodes while a cache answered ({runs} runs)"
         );
+    }
+
+    /// #754: isolate parent equality from generation order. A surplus
+    /// label only matters if its return rule reads the generating role.
+    #[test]
+    fn scoped_parent_guard_distinguishes_unrelated_roles_and_equal_children() {
+        let edge = Role::Named(RoleId::new(0));
+        let unrelated = Role::Named(RoleId::new(1));
+        let [seed, common, trigger, delivered] = [0, 1, 2, 3].map(ClassId::new);
+        let clauses = [DlClause {
+            body: vec![Atom::Role(unrelated, X, 1), Atom::Class(trigger, 1)],
+            head: vec![Atom::Class(delivered, X)],
+        }];
+        let mut engine = HyperEngine::new(&clauses, seed).with_double_blocking();
+        engine.equal_parent_labels = true;
+        let older = engine.new_node();
+        engine.add_label(older, seed, DepSet::EMPTY);
+        engine.add_label(older, delivered, DepSet::EMPTY);
+        let mut child_of = |parent| {
+            let node = engine.new_node();
+            engine.set_parent(node, parent);
+            engine.nodes[node.index()].parent_role = Some(edge);
+            if let Some(ix) = engine.block_index.as_mut() {
+                ix.entry(edge).or_default().push(node);
+            }
+            engine.add_label(node, common, DepSet::EMPTY);
+            node
+        };
+        let blocker = child_of(older);
+        let child = child_of(HNode(0));
+        engine.add_label(blocker, trigger, DepSet::EMPTY);
+        assert!(engine.is_blocked(child), "unrelated role cannot deliver");
+        engine.add_label(child, trigger, DepSet::EMPTY);
+        assert!(
+            !engine.is_blocked(child),
+            "equal children require equal parents"
+        );
+        engine.add_label(HNode(0), delivered, DepSet::EMPTY);
+        assert!(engine.is_blocked(child), "both pairs now match");
+    }
+
+    /// #754: growing the child consumes a backwards trigger, then consumes
+    /// the last surplus label. Both the negative memo and the positive
+    /// witness must agree with the scan across these transitions.
+    #[test]
+    fn scoped_parent_guard_rechecks_after_child_growth() {
+        let role = Role::Named(RoleId::new(0));
+        let [seed, common, trigger, spare, delivered] = [0, 1, 2, 3, 4].map(ClassId::new);
+        for body in [
+            vec![Atom::Role(role, X, 1), Atom::Class(trigger, 1)],
+            vec![Atom::Class(trigger, X), Atom::Role(role.flip(), X, 1)],
+        ] {
+            let target = if matches!(body[0], Atom::Role(..)) {
+                X
+            } else {
+                1
+            };
+            let clauses = [DlClause {
+                body,
+                head: vec![Atom::Class(delivered, target)],
+            }];
+            let mut engine = HyperEngine::new(&clauses, seed).with_double_blocking();
+            engine.equal_parent_labels = true;
+            let older_parent = engine.new_node();
+            engine.add_label(older_parent, seed, DepSet::EMPTY);
+            engine.add_label(older_parent, delivered, DepSet::EMPTY);
+            let mut make_child = |parent| {
+                let child = engine.new_node();
+                engine.set_parent(child, parent);
+                engine.nodes[child.index()].parent_role = Some(role);
+                if let Some(ix) = engine.block_index.as_mut() {
+                    ix.entry(role).or_default().push(child);
+                }
+                engine.add_label(child, common, DepSet::EMPTY);
+                child
+            };
+            let blocker = make_child(older_parent);
+            let child = make_child(HNode(0));
+            engine.add_label(blocker, trigger, DepSet::EMPTY);
+            engine.add_label(blocker, spare, DepSet::EMPTY);
+            assert!(!engine.is_blocked(child));
+            assert!(!engine.is_blocked(child));
+            assert_eq!(engine.stats.block_memo_hits, 1);
+            engine.add_label(child, trigger, DepSet::EMPTY);
+            assert!(
+                engine.is_blocked(child),
+                "only an unrelated surplus remains"
+            );
+            assert!(engine.is_blocked(child));
+            assert_eq!(engine.stats.block_witness_hits, 1);
+            engine.add_label(child, spare, DepSet::EMPTY);
+            assert!(
+                !engine.is_blocked(child),
+                "equal children require equal parents"
+            );
+            assert_eq!(engine.has_non_equality_block(None), Some(false));
+            assert_eq!(engine.needs_consistency_recheck(None), Some(true));
+            assert!(
+                !engine.is_blocked(child),
+                "the recheck must not permit generation to block"
+            );
+            engine.add_label(HNode(0), delivered, DepSet::EMPTY);
+            assert!(engine.is_blocked(child), "equal parents allow the block");
+            // With both pairs now equal, only the history can trigger a check.
+            assert_eq!(engine.scan_non_equality::<true>(None), Some(false));
+            assert_eq!(engine.needs_consistency_recheck(None), Some(true));
+            assert_eq!(engine.decide(8), HyperResult::Sat);
+            assert_eq!(engine.needs_consistency_recheck(None), Some(false));
+        }
     }
 
     /// B3 across a restore: "not blocked" in a branch does not survive going back

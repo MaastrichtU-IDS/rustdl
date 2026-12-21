@@ -164,6 +164,43 @@ consistency / instance queries live in the same crate; see
 `cargo run -p owl-dl-reasoner --example embed_classify`. For the command-line
 tool instead, see [CLI](#cli).
 
+#### Incremental EL classification (opt-in Rust API)
+
+For an in-memory sequence of edits, start with the resolved ontology above
+and supply each batch as a `SetOntology<RcStr>`. Keep the reasoner settings
+fixed for the life of the session.
+
+```rust
+use rustdl::session::{ElSession, Update};
+
+let mut session = ElSession::new(onto)?;
+let (delta, _): (SetOntology<RcStr>, _) = read_ofn(
+    &mut std::io::Cursor::new("Ontology(SubClassOf(<urn:A> <urn:B>))"),
+    ParserConfiguration::default(),
+)?;
+match session.add(&delta)? {
+    Update::Local { subjects, axioms } => println!("{subjects} rows from {axioms} axioms"),
+    Update::Fresh(reason) => println!("Rebuilt because of {reason:?}"),
+}
+let hierarchy = session.classification();
+assert!(hierarchy.is_subclass("urn:A", "urn:B"));
+```
+
+The session rechecks the full conversion on each edit. For clean pure EL
+inputs it can reuse rows outside the affected bottom-locality modules.
+Supported additions include declarations and subclass, equivalence and
+disjointness axioms over names, intersections and existential restrictions
+on named roles. New names can enter with the batch. Individual declarations
+are supported. Assertions that leave pure EL trigger a fresh run.
+
+`session.apply(&additions, &removals)` removes exact annotated components
+before adding the batch. A removal always rebuilds. Other rebuild reasons
+include a change of entity type or fragment, conversion gaps, global edits
+and modules larger than half the logical axioms. The index also declines
+reuse above 16 million retained signature entries or nesting depth 128.
+Use the returned hierarchy's completeness and consistency signals even
+after a rebuild. A failed edit leaves the previous answers available.
+
 ## Build & test
 
 ```sh

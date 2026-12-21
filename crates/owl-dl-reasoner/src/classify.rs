@@ -12,6 +12,8 @@
 //! Phase 6's consequence-based saturation engine is the planned
 //! acceleration.
 
+pub mod session;
+
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 

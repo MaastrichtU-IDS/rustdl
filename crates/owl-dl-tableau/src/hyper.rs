@@ -1226,6 +1226,9 @@ pub struct HyperEngine<'c> {
     /// #675 `RUSTDL_WEDGE_NOMINAL_PARENT_GUARD`, cached: refuse a block under a nominal
     /// parent, and prune on a merge into a nominal (see `merge_with_cause`).
     nominal_parent_guard: bool,
+    /// #765 `RUSTDL_WEDGE_FOLDED_SIBLING` (default ON): reject a sibling
+    /// folded into the parent as a blocker for a distinct witness.
+    folded_sibling_guard: bool,
     /// #661 `RUSTDL_WEDGE_BLOCK_VALIDATE` (default OFF), cached: check the pair blocks at
     /// every top-level `Sat` and count the verdict ([`crate::wedge_block_validation`]).
     /// Diagnostic only: it decides nothing (its cost can move a deadline cut).
@@ -2448,6 +2451,7 @@ impl<'c> HyperEngine<'c> {
             double_blocking: false,
             nominal_guard: crate::wedge_nominal_block_guard_enabled(),
             nominal_parent_guard: crate::wedge_nominal_parent_guard_enabled(),
+            folded_sibling_guard: crate::wedge_folded_sibling_enabled(),
             block_validate: crate::wedge_block_validate_enabled(),
             block_validate_index: None,
             last_block_verdict: None,
@@ -2579,6 +2583,7 @@ impl<'c> HyperEngine<'c> {
             double_blocking: false,
             nominal_guard: crate::wedge_nominal_block_guard_enabled(),
             nominal_parent_guard: crate::wedge_nominal_parent_guard_enabled(),
+            folded_sibling_guard: crate::wedge_folded_sibling_enabled(),
             block_validate: crate::wedge_block_validate_enabled(),
             block_validate_index: None,
             last_block_verdict: None,
@@ -3167,13 +3172,38 @@ impl<'c> HyperEngine<'c> {
         self.node_carries_nominal(self.resolve(np)) || self.node_carries_nominal(self.resolve(mp))
     }
 
+    /// #765: a generated sibling may already have merged into the parent.
+    /// Its old labels then hide the equality on which its expansion relied.
+    /// Reusing it for an explicitly distinct witness can suppress a forced
+    /// merge and the resulting clash. Keep #680's other ghost blocks.
+    /// Shared with the read-only validator, so avoid path compression here.
+    fn folded_sibling(&self, n: HNode, m: HNode, np: HNode, mp: HNode) -> bool {
+        if !self.folded_sibling_guard
+            || np != mp
+            || self.neq.is_empty()
+            || self.representative[m.index()].get() == m
+        {
+            return false;
+        }
+        let parent = self.resolve_ro(np);
+        if self.resolve_ro(m) != parent {
+            return false;
+        }
+        let child = self.resolve_ro(n);
+        self.neq.iter().any(|&(a, b)| {
+            let pair = (self.resolve_ro(a), self.resolve_ro(b));
+            pair == (child, parent) || pair == (parent, child)
+        })
+    }
+
     /// #675: whether `m` may not serve as a blocker: it was pruned, or it was merged away
     /// while the engine has nominal classes. A merged-away node's labels are stale. With
     /// nominals that can hide an inconsistency even when its representative carries no
     /// nominal (#681 review: `R_c169`, `R_d17`) or is itself pruned
     /// (`G_ghost_pruned_rep_L5`), so every merged-away candidate is refused there.
     ///
-    /// #680: in a pool with no nominal class a merged-away node blocks as it did before
+    /// #680: apart from the separate #765 folded sibling check, in a pool
+    /// with no nominal class a merged-away node blocks as it did before
     /// #676. Refusing them there (as #676 did) cost galen classify 2.4× (11.3 → 27 CPU-s,
     /// 369,000 refusals); its stale-label blocks are sound misses at worst (as before
     /// #676), not wrong answers.
@@ -4093,6 +4123,7 @@ impl<'c> HyperEngine<'c> {
         // created; `restore` moves the buckets with the nodes.
         ln.parent_role.is_some()
             && lm.parent_role == ln.parent_role
+            && !self.folded_sibling(n, m, np, mp)
             && subset_sorted(&ln.labels, &lm.labels)
             && subset_sorted(
                 &self.nodes[np.index()].labels,
@@ -4322,6 +4353,9 @@ impl<'c> HyperEngine<'c> {
                                 nn_refusals += 1;
                                 continue;
                             }
+                        }
+                        if self.folded_sibling(n, m_hnode, np, mp) {
+                            continue;
                         }
                         blocker = Some(m_hnode);
                         break;
@@ -5757,6 +5791,7 @@ impl<'c> HyperEngine<'c> {
             double_blocking: false,
             nominal_guard: crate::wedge_nominal_block_guard_enabled(),
             nominal_parent_guard: crate::wedge_nominal_parent_guard_enabled(),
+            folded_sibling_guard: crate::wedge_folded_sibling_enabled(),
             block_validate: crate::wedge_block_validate_enabled(),
             block_validate_index: None,
             last_block_verdict: None,

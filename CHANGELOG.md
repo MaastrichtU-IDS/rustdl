@@ -117,6 +117,10 @@ All notable changes to rustdl are documented here. Format is based on
   not fund extending the retry.
 
 ### Fixed
+- **Functional self-loop predecessors (#765).** The wedge now rejects a sibling
+  merged into its parent as a blocker for a distinct witness. This recovers the
+  unsatisfiable class in four w0760 rewrites. The w0724 rewrites remain open.
+  Set `RUSTDL_WEDGE_FOLDED_SIBLING=0` to restore the previous behaviour.
 - **Axioms using `xsd:date` are reported in `dropped` (#759).** `xsd:date` is outside the OWL 2
   datatype map; rustdl keeps it with an order among its own values but no disjointness from any
   other datatype, so `DataPropertyRange(p xsd:date)` + `DataPropertyRange(p xsd:integer)` +

@@ -203,7 +203,7 @@ fn scoped_bounds_and_reversed_implications_do_not_force_identity() {
 }
 
 #[test]
-fn scoped_maximum_must_hold_at_the_loop_node() {
+fn scoped_maximum_and_domain_premise_must_hold_at_the_loop_node() {
     // #804 review p6 and n18 (both positive). Preserve the declarations
     // and order from the original files, which differ only in the maximum.
     let p6 = "Prefix(:=<http://ex.org/>)
@@ -229,6 +229,31 @@ SubClassOf(:E ObjectSomeValuesFrom(:ri :A))
     for (name, source) in [("p6", p6), ("n18", n18.as_str())] {
         let got = unsat_source(source);
         if got != ["A", "B", "E"] {
+            failures.push((name, got));
+        }
+    }
+    // An incoming s edge or a vacuous lower bound does not establish
+    // membership in the domain of s. A bound on D ⊑ A need not hold on A.
+    let edge = "ObjectSomeValuesFrom(:s :B)";
+    for (name, source) in [
+        (
+            "incoming s edge",
+            n18.replace(edge, "ObjectSomeValuesFrom(ObjectInverseOf(:s) :B)"),
+        ),
+        (
+            "maximum on subclass",
+            p6.replace(
+                "SubClassOf(:A ObjectMaxCardinality(1 :r))",
+                "SubClassOf(:D :A) SubClassOf(:D ObjectMaxCardinality(1 :r))",
+            ),
+        ),
+        (
+            "zero minimum",
+            n18.replace(edge, "ObjectMinCardinality(0 :s :B)"),
+        ),
+    ] {
+        let got = unsat_source(&source);
+        if !got.is_empty() {
             failures.push((name, got));
         }
     }

@@ -4556,7 +4556,7 @@ thread_local! {
     /// every tableau of its map, on any thread, so the driver that built the map reads
     /// every cut from it. Read by [`with_string_check_scope`], and emptied when its
     /// outermost scope on this thread exits. A map built outside any scope (a gate's
-    /// throwaway map) stays here until then; at most 64 are kept.
+    /// throwaway map) stays here until then. Only unscoped registrations are capped.
     static STR_CHECKS: std::cell::RefCell<Vec<std::sync::Arc<owl_dl_datatypes::StrCheck>>> =
         const { std::cell::RefCell::new(Vec::new()) };
     /// The nesting depth of [`with_string_check_scope`] on this thread.
@@ -4575,8 +4575,9 @@ fn register_str_check_in(
     if v.iter().any(|c| std::sync::Arc::ptr_eq(c, &ctx)) {
         return;
     }
-    // A long-lived thread that never drains keeps only the recent contexts.
-    if v.len() >= 64 {
+    // Bound throwaway contexts on long-lived threads. A live scope must
+    // retain every context: a worker may record a cut even after re-entry.
+    if v.len() >= 64 && STR_CHECK_DEPTH.with(|depth| depth.get() == 0) {
         v.remove(0);
     }
     v.push(ctx);
@@ -4592,36 +4593,39 @@ fn register_str_check_in(
 /// A cut loses a clash, never invents one, so a non-zero count voids
 /// `completeness_guaranteed`; it is not `incomplete` (#574).
 pub(crate) fn with_string_check_scope<R>(f: impl FnOnce() -> R) -> (R, u64) {
-    /// Leaves the depth and, at the outermost scope, the registry as before entry
-    /// (empty), even if `f` unwinds.
-    struct Depth;
-    impl Drop for Depth {
+    struct Scope {
+        saved: Vec<std::sync::Arc<owl_dl_datatypes::StrCheck>>,
+    }
+    impl Drop for Scope {
         fn drop(&mut self) {
-            let d = STR_CHECK_DEPTH.with(|c| {
-                let d = c.get().saturating_sub(1);
-                c.set(d);
-                d
+            let outermost = STR_CHECK_DEPTH.with(|depth| {
+                depth.set(depth.get() - 1);
+                depth.get() == 0
             });
-            if d == 0 {
-                STR_CHECKS.with(|v| v.borrow_mut().clear());
-            }
+            STR_CHECKS.with(|checks| {
+                let mut current = checks.borrow_mut();
+                if outermost {
+                    current.clear();
+                } else {
+                    // Preserve both the live parent and any nested query
+                    // contexts, including on unwind. Cuts deduplicate by key.
+                    self.saved.append(&mut current);
+                    *current = std::mem::take(&mut self.saved);
+                }
+            });
         }
     }
-    let saved = STR_CHECKS.with(|v| std::mem::take(&mut *v.borrow_mut()));
+    let saved = STR_CHECKS.take();
     STR_CHECK_DEPTH.with(|c| c.set(c.get() + 1));
-    let depth = Depth;
+    let _scope = Scope { saved };
     let r = f();
-    let mine = STR_CHECKS.with(|v| std::mem::take(&mut *v.borrow_mut()));
-    let keys: std::collections::HashSet<String> =
-        mine.iter().flat_map(|c| c.capped_keys()).collect();
-    STR_CHECKS.with(|v| {
-        let mut v = v.borrow_mut();
-        *v = saved;
-        for c in mine {
-            register_str_check_in(&mut v, c);
-        }
+    let keys: std::collections::HashSet<String> = STR_CHECKS.with(|checks| {
+        checks
+            .borrow()
+            .iter()
+            .flat_map(|c| c.capped_keys())
+            .collect()
     });
-    drop(depth);
     (r, keys.len() as u64)
 }
 
@@ -10111,18 +10115,17 @@ std::thread_local! {
 }
 
 /// RAII guard: suppress early-abandon on this thread while held.
-struct EarlyAbandonSuppression;
+struct EarlyAbandonSuppression(bool);
 
 impl EarlyAbandonSuppression {
     fn new() -> Self {
-        SUPPRESS_EARLY_ABANDON.with(|c| c.set(true));
-        Self
+        Self(SUPPRESS_EARLY_ABANDON.with(|c| c.replace(true)))
     }
 }
 
 impl Drop for EarlyAbandonSuppression {
     fn drop(&mut self) {
-        SUPPRESS_EARLY_ABANDON.with(|c| c.set(false));
+        SUPPRESS_EARLY_ABANDON.with(|c| c.set(self.0));
     }
 }
 
@@ -17831,6 +17834,37 @@ mod tests {
         owl_dl_core::convert::convert_ontology(&parse(src)).expect("fixture converts")
     }
 
+    #[test]
+    fn nested_scopes_keep_the_outer_string_cut() {
+        use owl_dl_datatypes::{StrCheck, StrRange, ValueRange};
+        let ((), cuts) = with_string_check_scope(|| {
+            let outer = StrCheck::new(1);
+            register_str_check(&outer);
+            for _ in 0..65 {
+                let ((), nested) =
+                    with_string_check_scope(|| register_str_check(&StrCheck::new(1)));
+                assert_eq!(nested, 0);
+            }
+            // [a-z]{2} needs more than one unit. Cut AFTER the nested
+            // calls so even an eager snapshot of the outer count would fail.
+            let set = owl_dl_core::decode_string_dkey("urn:rustdl-dkey:str:~0-*.5b612d7a5d7b327d")
+                .expect("language key");
+            assert_eq!(StrRange::from_strset(set, &outer).capacity(), None);
+            assert_eq!(outer.incomplete(), 1);
+        });
+        assert_eq!(cuts, 1);
+    }
+
+    #[test]
+    fn nested_scopes_restore_early_abandon_suppression() {
+        assert!(!early_abandon_suppressed());
+        let outer = EarlyAbandonSuppression::new();
+        drop(EarlyAbandonSuppression::new());
+        assert!(early_abandon_suppressed());
+        drop(outer);
+        assert!(!early_abandon_suppressed());
+    }
+
     /// #792: the remote worker's engine owns its clauses through asynchronous
     /// cleanup. Both workers must release the cache while the pool is still live.
     #[test]
@@ -17855,7 +17889,24 @@ mod tests {
                 });
             });
             assert_eq!(std::sync::Arc::strong_count(&src.cache), 3);
-            std::sync::Arc::downgrade(&src.cache)
+            // Pin the peer inside a non-Rayon wait. A synchronous broadcast
+            // in Drop cannot finish until that peer is released. The timeout
+            // only bounds a broken implementation.
+            let cache = std::sync::Arc::downgrade(&src.cache);
+            let (started, ready) = std::sync::mpsc::channel();
+            let (release, blocked) = std::sync::mpsc::channel();
+            let limit = std::time::Duration::from_secs(30);
+            rayon::spawn(move || {
+                let _ = started.send(());
+                let _ = blocked.recv_timeout(limit);
+            });
+            ready.recv_timeout(limit).expect("peer started");
+            drop(src);
+            assert_eq!(cache.strong_count(), 1, "peer still owns the cache");
+            release
+                .send(())
+                .expect("cleanup returned before peer release");
+            cache
         });
         let start = std::time::Instant::now();
         while cache.strong_count() != 0 {

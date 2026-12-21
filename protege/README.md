@@ -24,3 +24,5 @@ Drop the release jar (which bundles all four platform binaries) into Protégé's
 
 - `rustdl.bin` / `RUSTDL_BIN` — path to a rustdl binary (default: the bundled one)
 - `rustdl.timeout.seconds` / `RUSTDL_TIMEOUT_SECONDS` — per-call timeout (default 600)
+- `-Drustdl.incremental=true` — experimental persistent hierarchy updates,
+  off by default. See [the adapter contract](../docs/protege-plugin.md#incremental-class-hierarchy).

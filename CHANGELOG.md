@@ -30,13 +30,24 @@ All notable changes to rustdl are documented here. Format is based on
   `# coherent: no unsatisfiable classes`. A script that parses either line needs updating.
 
 ### Added
+- Protégé users can opt into persistent class hierarchy updates with
+  `-Drustdl.incremental=true` (#777). The default remains off.
+- Experimental `rustdl incremental --jsonl` (#777) keeps a classification
+  session alive across revision-checked edits. It accepts flattened OWL
+  Functional Syntax and returns snapshots, taxonomy patches and reuse statistics.
 - Rust callers can opt into the experimental, unstable
   `owl_dl_reasoner::session::ElSession` API (#777).
   `apply` can reclassify affected modules on mixed edits, including eligible
-  subclass, equivalence and named disjointness removals. `replace` accepts
-  a complete snapshot. Periodic locality index compaction now reclaims
+  subclass, equivalence and named disjointness removals. Bases eligible
+  for batch conversion also support local additions and removals of named
+  role inclusions, binary chains and transitivity on ordinary named roles.
+  `replace` accepts a complete snapshot. Periodic locality index compaction now reclaims
   retired symbols and type history without reclassifying the ontology.
   Other logical removals and unsafe edits still trigger fresh classification.
+  `revision()`, `last_receipt()` and `taxonomy(base)` expose session-local
+  revisions, reuse counts and changed superclass rows. Missing or stale
+  bases return a full snapshot. Failed edits preserve the last receipt.
+  Clients recompute equivalence groups and direct parents from the patched rows.
   Eligible additions now convert only the new batch, retaining whole-revision
   conversion for bases with cross-axiom dependencies outside the supported subset.
 - **`prove`, `instance`, `instances` and `instances-expr` (and Python's `is_instance_of`,

@@ -5,6 +5,9 @@
 //! The caller supplies the resolved import closure and keeps engine settings
 //! fixed for the session. Source annotations participate in edit identity.
 mod locality;
+mod receipt;
+use receipt::Changes;
+pub use receipt::{Receipt, Taxonomy};
 mod revision;
 use revision::Retraction;
 
@@ -37,7 +40,7 @@ pub enum Rebuild {
     Conversion,
     /// An IRI occurs in incompatible entity positions.
     EntityType,
-    /// Outside the milestone-one addition language.
+    /// Unsupported addition, including role edits on bases requiring full conversion.
     Unsupported,
     /// A trigger fires even in the module of the empty signature.
     Global,
@@ -66,6 +69,8 @@ pub enum Update {
 /// A private source revision and its public named-class taxonomy.
 /// No session state is built by ordinary classification.
 pub struct ElSession {
+    last: Option<Receipt>,
+    changes: Changes,
     source: Onto,
     result: Classification,
     index: Option<Index>,
@@ -141,8 +146,8 @@ fn allowed(c: &Comp) -> bool {
 // A clean EL classification alone is insufficient: e.g. a previously bare
 // symmetric role may become observable through a new existential. Restrict
 // the base to the same component-local class language as the delta plus
-// fixed named inclusions, binary chains and transitivity. Binary chains need
-// no synthetic intermediate roles. These declarations cannot introduce
+// ordinary named inclusions, binary chains and transitivity. Binary chains need
+// no synthetic intermediate roles. These role axioms cannot introduce
 // new class names or interact with number restrictions, range, data, keys,
 // or inverse readers here. Never extend this whitelist from is_pure_el alone.
 fn independent(c: &Comp) -> bool {
@@ -207,6 +212,8 @@ impl ElSession {
         let internal = convert_ontology(&source)?;
         let (result, index) = Self::fresh(&source, &internal)?;
         Ok(Self {
+            last: None,
+            changes: Changes::default(),
             source,
             result,
             index,
@@ -260,17 +267,27 @@ impl ElSession {
     /// Apply exact source removals first, then additions. On independent EL
     /// bases, subclass, equivalence and named disjointness removals can reuse
     /// unaffected modules when their triggers are non-global.
+    /// Named role inclusions, binary chains and transitivity over ordinary
+    /// named roles can also be added and removed locally on those bases.
     /// Other logical removals rebuild. No partial result is exposed.
     ///
     /// # Errors
     /// A conversion or reasoning error rolls back the source delta.
     pub fn apply(&mut self, additions: &Onto, removals: &Onto) -> Result<Update, ReasonError> {
+        let start = self.begin_edit()?;
         let depth = owl_dl_core::nesting::nesting_depth(additions)
             .max(owl_dl_core::nesting::nesting_depth(removals));
-        owl_dl_core::nesting::with_stack_for_depth(depth, || self.commit(additions, removals))
+        owl_dl_core::nesting::with_stack_for_depth(depth, || {
+            self.commit(additions, removals, start)
+        })
     }
 
-    fn commit(&mut self, additions: &Onto, removals: &Onto) -> Result<Update, ReasonError> {
+    fn commit(
+        &mut self,
+        additions: &Onto,
+        removals: &Onto,
+        start: std::time::Instant,
+    ) -> Result<Update, ReasonError> {
         let removed: Vec<_> = removals
             .iter()
             .filter_map(|a| self.source.take(a))
@@ -283,7 +300,7 @@ impl ElSession {
             }
         }
         let deleted: Vec<_> = removed.iter().map(|a| &a.component).collect();
-        let outcome = self.advance(&added, &deleted);
+        let outcome = self.advance(&added, &deleted, start);
         if outcome.is_err() {
             for a in added {
                 self.source.remove(a);
@@ -299,13 +316,33 @@ impl ElSession {
         outcome
     }
 
+    fn begin_edit(&self) -> Result<std::time::Instant, ReasonError> {
+        // Never allow a wrapped revision to match a stale client.
+        self.revision()
+            .checked_add(1)
+            .ok_or(ReasonError::NoVerdict)?;
+        Ok(std::time::Instant::now())
+    }
+
     fn advance(
         &mut self,
         added: &[&horned_owl::model::AnnotatedComponent<RcStr>],
         deleted: &[&Comp],
+        start: std::time::Instant,
     ) -> Result<Update, ReasonError> {
+        // A role edit requires independent lowering on both sides. A full
+        // conversion alone cannot justify reusing rows from a richer base.
+        let mut adds_role = false;
         let supported = added.iter().all(|a| {
-            owl_dl_core::nesting::component_depth(&a.component) <= 128 && allowed(&a.component)
+            let c = &a.component;
+            if owl_dl_core::nesting::component_depth(c) > 128 {
+                return false;
+            }
+            if allowed(c) {
+                return true;
+            }
+            adds_role = true;
+            independent(c)
         });
         // Only use a clean, independently lowered delta. On any uncertainty
         // ask the full converter for the authoritative diagnosis and errors.
@@ -331,7 +368,7 @@ impl ElSession {
             Rebuild::Removal
         } else if let Err(reason) = eligible(&internal) {
             reason
-        } else if !supported {
+        } else if !supported || (adds_role && !incremental) {
             Rebuild::Unsupported
         } else if let Some(index) = &mut self.index {
             let attempt = (|| {
@@ -351,18 +388,21 @@ impl ElSession {
                 )
             })();
             match attempt {
-                Ok(update) => {
+                Ok((update, mut diff)) => {
+                    diff.batch_conversion = incremental;
                     #[cfg(test)]
                     if incremental {
                         self.delta_updates += 1;
                     }
                     if index.needs_compaction() {
+                        diff.compacted = true;
                         // The rows are already committed. Drop the old symbol space
                         // before allocating a new one. If the optional index no
                         // longer fits, the next edit uses the no-clean-base path.
                         self.index = None;
                         self.index = build_index(&self.source, &self.result);
                     }
+                    self.publish(update, diff, start);
                     return Ok(update);
                 }
                 Err(reason) => reason,
@@ -379,8 +419,13 @@ impl ElSession {
         } else {
             internal
         };
-        (self.result, self.index) = Self::fresh(&self.source, &internal)?;
-        Ok(Update::Fresh(reason))
+        let (next, index) = Self::fresh(&self.source, &internal)?;
+        let diff = Changes::rebuilt(&self.result, &next);
+        self.result = next;
+        self.index = index;
+        let update = Update::Fresh(reason);
+        self.publish(update, diff, start);
+        Ok(update)
     }
 }
 
@@ -391,7 +436,7 @@ fn update_rows(
     internal: &InternalOntology,
     incremental: bool,
     change: &Retraction,
-) -> Result<Update, Rebuild> {
+) -> Result<(Update, Changes), Rebuild> {
     let mut scratch = Scratch::default();
     if index.type_conflict() {
         return Err(Rebuild::EntityType);
@@ -449,12 +494,32 @@ fn update_rows(
             build.class(name.as_str()),
         )));
     }
+    // Count surviving untouched subjects once, even when some retired
+    // names also triggered module extraction. Capture IRIs before compaction.
+    let mut diff = Changes {
+        reused: old_len
+            - change.gone.len()
+            - affected
+                .iter()
+                .filter(|&&i| i < old_len && !change.gone.contains(&i))
+                .count(),
+        retired: change
+            .gone
+            .iter()
+            .map(|&i| result.classes[i].clone())
+            .collect(),
+        added: new.clone(),
+        ..Changes::default()
+    };
     if affected.is_empty() {
         change.compact(index, result);
-        return Ok(Update::Local {
-            subjects: 0,
-            axioms: 0,
-        });
+        return Ok((
+            Update::Local {
+                subjects: 0,
+                axioms: 0,
+            },
+            diff,
+        ));
     }
     index.include(&mut module, &axioms, &symbols);
     let part = super::classify(&module).map_err(|_| Rebuild::Module)?;
@@ -505,6 +570,13 @@ fn update_rows(
             {
                 return Err(Rebuild::Module);
             }
+            if !change.gone.contains(&i) && (i >= old_len || was_unsat != unsat || rows[i] != row) {
+                diff.changed.push(if i < old_len {
+                    result.classes[i].clone()
+                } else {
+                    new[i - old_len].clone()
+                });
+            }
             changes.push((i, unsat, row));
         }
     }
@@ -534,10 +606,13 @@ fn update_rows(
     result.direct_index.take();
     result.stats = part.stats;
     change.compact(index, result);
-    Ok(Update::Local {
-        subjects: affected.len(),
-        axioms: axioms.len(),
-    })
+    Ok((
+        Update::Local {
+            subjects: affected.len(),
+            axioms: axioms.len(),
+        },
+        diff,
+    ))
 }
 
 #[cfg(test)]

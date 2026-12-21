@@ -181,6 +181,7 @@ let (delta, _): (SetOntology<RcStr>, _) = read_ofn(
     &mut std::io::Cursor::new("Ontology(SubClassOf(<urn:A> <urn:B>))"),
     ParserConfiguration::default(),
 )?;
+let base = session.revision();
 match session.add(&delta)? {
     Update::Local { subjects, axioms } => println!("{subjects} rows from {axioms} axioms"),
     Update::Fresh(reason) => println!("Rebuilt because of {reason:?}"),
@@ -188,10 +189,37 @@ match session.add(&delta)? {
 }
 let hierarchy = session.classification();
 assert!(hierarchy.is_subclass("urn:A", "urn:B"));
+let patch = session.taxonomy(Some(base));
+assert_eq!(patch.base_revision, Some(base));
+if let Some(r) = session.last_receipt() {
+    println!("{} reused, {} reclassified, {} changed", r.reused, r.reclassified, r.changed);
+}
 ```
 
+The initial revision is 1. Each successful transaction, including a no-op,
+advances it once. Errors preserve the previous revision, receipt and patch.
+Revision numbers are local to a session. Start with `taxonomy(None)` and
+request a new full snapshot after reconnecting. The session keeps only the
+last transition. Passing any base other than its immediate predecessor
+returns a full snapshot with `base_revision == None`.
+
+For a full snapshot, discard the previous taxonomy. For a patch, check the
+base revision, remove the `retired` IRIs and replace each supplied row in
+full. Rows use IRIs and contain all named superclasses including self.
+Unsatisfiable classes have empty rows and implicitly entail every live
+class. Always replace the unsatisfiable set and status flags, even for an
+empty patch. Recompute derived views such as direct parents and equivalence
+groups from the updated relation. An incomplete result can omit true edges.
+The borrowed response must be consumed or copied before the next edit.
+
+The receipt counts reused and reclassified live subjects separately from
+changed rows. A redundant edit can require classification yet change no
+answers. A fresh rebuild has zero reuse and compares both classifications
+by IRI to produce its patch. Elapsed time includes the update and any
+snapshot comparison, excluding parsing and response construction.
+
 Milestone 2 converts just the addition batch when the base uses the
-class language below, optionally with fixed named role inclusions,
+class language below, optionally with named role inclusions,
 binary role chains and transitivity over ordinary named roles. It checks
 types across the full session and classifies the affected module as before.
 Bases with domain, range, data restrictions, inverse or symmetric role
@@ -244,7 +272,19 @@ lose entailments, equivalence groups can split, and empty classes can
 become satisfiable. Removing the last declaration and logical use of a
 class retires its row. Query by IRI because row positions may change.
 
-Role changes and other unsupported logical removals still rebuild.
+On the same bases, additions and removals of named role inclusions,
+binary role chains and transitivity can stay local. For `r ⊑ t` and
+transitivity of `r`, the session checks for `r` in each old signature.
+For `r ∘ s ⊑ t`, both roles must occur in that signature. The session
+recomputes affected modules after applying the entire batch, so a new
+class axiom can activate a previously unused chain.
+
+Role edits on bases requiring full conversion still rebuild. So do
+changes to domains, ranges, inverse roles, longer chains, inclusions
+involving the top or bottom role, and removal of a role declaration.
+The existing half-ontology module limit applies to role edits too.
+Other unsupported logical removals still rebuild.
+
 The session remembers entity types conservatively until it compacts its
 locality index. Compaction retains the classified rows and regenerates
 the index and signatures from the committed revision. It runs when
@@ -376,6 +416,64 @@ Any run that hits a bound prints a prominent `INCOMPLETE` warning to stderr.
 Diagnostics: `RUSTDL_TRACE=1` (one stderr line per search/branch decision);
 `RUSTDL_COUNTERS=1` with `--features counters` (per-rule call counts).
 
+### Persistent incremental classification (experimental JSONL v1)
+
+Run `rustdl incremental --jsonl` with one client per process. Send one
+UTF-8 JSON object per line on stdin (maximum 256 MiB excluding the LF).
+Persistence is in memory only. The service writes no session state to disk.
+Read the flushed response on stdout before sending the next request.
+Diagnostics use stderr. EOF ends the session. For example, send these lines
+in order.
+
+```jsonl
+{"op":"init","functional_syntax":"Ontology(SubClassOf(<urn:A> <urn:B>) SubClassOf(<urn:X> <urn:Y>))"}
+{"op":"apply","base_revision":1,"additions":"Ontology(SubClassOf(<urn:C> <urn:B>))","removals":"Ontology()"}
+{"op":"stats"}
+{"op":"replace","base_revision":2,"functional_syntax":"Ontology(SubClassOf(<urn:X> <urn:Y>))"}
+{"op":"classify"}
+```
+
+Supply complete OWL Functional Syntax documents, including their own
+prefixes. Flatten imports first. The service rejects import declarations
+and does not resolve them. Use `Ontology()` for an empty batch.
+
+- `init` creates revision 1 and returns a full snapshot. Start another
+  process for a different session.
+- `apply` removes exact annotated occurrences, then adds the supplied
+  components. `replace` takes the entire new snapshot. Both require the
+  current `base_revision` and return a patch. Successful writes advance
+  once, including no-ops.
+- `classify` returns the full current taxonomy. Pass the immediately
+  preceding `base_revision` to replay the last patch. Other bases return
+  a full snapshot. `stats` returns the last receipt without taxonomy rows.
+  Neither read advances the revision.
+
+Check `schema_version` (1) and `status` first. An `error` response includes
+an error message and the unchanged revision (null before initialization).
+On a stale write, read the current snapshot and reconcile before retrying.
+After process or pipe failure, restart from a known complete source snapshot.
+Revision numbers are local to one process.
+
+On `ok`, a null top-level `base_revision` on a taxonomy response means
+replace the whole taxonomy. For a patch, validate the base against your
+cached revision, remove `retired` IRIs, then replace each supplied entry
+in `rows`. Keys are class IRIs, values are arrays of transitive superclass
+IRIs including self. `added` lists new classes. Replace `unsatisfiable`
+and all status fields even for an empty patch. Unsatisfiable subjects
+have empty rows and implicitly entail every live class. Recompute derived
+views such as direct parents. Publish the new revision atomically.
+
+Check `inconsistent`, `consistency_undetermined`, `dropped` (count) and
+`completeness_guaranteed` before interpreting missing edges. An accepted
+request can still have incomplete reasoning. The `receipt` is null until
+the first edit. It reports the update route, rebuild reason when applicable,
+row counts, batch conversion, compaction and session update time in
+`elapsed_ms`, excluding parsing and response construction. For fresh updates
+`receipt.update.reason` is one of `Removal`, `NoCleanBase`, `Fragment`,
+`Conversion`, `EntityType`, `Unsupported`, `Global`, `LargeModule`, `Module` or
+`Other`. Treat unknown reasons and update kinds (including `other`) as
+diagnostics only. Always use the response status and taxonomy flags.
+
 ## Protégé plugin
 
 rustdl runs as a Protégé Desktop reasoner.
@@ -393,6 +491,11 @@ return empty for now.
 **Config** (JVM system property, else env var): `-Drustdl.bin=…` / `RUSTDL_BIN`
 for a specific binary; `-Drustdl.timeout.seconds=…` / `RUSTDL_TIMEOUT_SECONDS`
 (default 600) for the per-call timeout.
+
+For experimental persistent class hierarchy updates, use
+`-Drustdl.incremental=true` with a binary supporting `incremental --jsonl`.
+The default remains one-shot classification. See the [plugin guide](docs/protege-plugin.md#incremental-class-hierarchy)
+for buffering, recovery and limitations.
 
 Requires Protégé 5.6.x (Java 11+). Build-from-source and the full contract:
 [`protege/README.md`](protege/README.md), [`docs/protege-plugin.md`](docs/protege-plugin.md).

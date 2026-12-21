@@ -321,6 +321,8 @@ pub struct TableauContext<'pool, 'tbox, 'hier> {
     /// #722 stage 3b: the range map holds a non-`Top` string key (`Set` or `Lang`), so
     /// [`Self::string_value_clash`] can clash. False ⇒ that check returns at once.
     str_value_keys: bool,
+    /// #767: skip integer value checks unless integer enumerations occur.
+    int_value_keys: bool,
     dkey_guarded_rules: HashMap<ClassId, Vec<(RoleId, ConceptId)>>,
     /// #645: the named roles with a told data `∀` (a role rule: a data range or an
     /// absorbed `G ⊑ ∀p.D`). An unqualified `≥n r` / `∃r.⊤` meets a data filter at a
@@ -521,6 +523,7 @@ impl<'pool> TableauContext<'pool, 'static, 'static> {
             dkey_ranges: HashMap::new(),
             dkey_unguarded_rules: HashMap::new(),
             str_value_keys: false,
+            int_value_keys: false,
             dkey_guarded_rules: HashMap::new(),
             dkey_roles: HashSet::new(),
             anywhere_blocking: anywhere_blocking_enabled(),
@@ -595,6 +598,7 @@ impl<'pool, 'tbox> TableauContext<'pool, 'tbox, 'static> {
             dkey_ranges: HashMap::new(),
             dkey_unguarded_rules: HashMap::new(),
             str_value_keys: false,
+            int_value_keys: false,
             dkey_guarded_rules: HashMap::new(),
             dkey_roles: HashSet::new(),
             anywhere_blocking: anywhere_blocking_enabled(),
@@ -674,6 +678,7 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
             dkey_ranges: HashMap::new(),
             dkey_unguarded_rules: HashMap::new(),
             str_value_keys: false,
+            int_value_keys: false,
             dkey_guarded_rules: HashMap::new(),
             dkey_roles: HashSet::new(),
             anywhere_blocking: anywhere_blocking_enabled(),
@@ -708,6 +713,11 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
         ranges: HashMap<ClassId, owl_dl_datatypes::CardRange>,
     ) -> &mut Self {
         self.dkey_ranges = ranges;
+        self.int_value_keys = owl_dl_datatypes::integer_enum_clash_enabled()
+            && self
+                .dkey_ranges
+                .values()
+                .any(|r| matches!(r, owl_dl_datatypes::CardRange::IntSet(_)));
         // `RUSTDL_STRING_LANG_COUNT=0` also turns the per-node check off, so it reverts
         // to stage 2 (no conjunction check, `Set`-only keys included).
         self.str_value_keys = owl_dl_datatypes::string_lang_count_enabled()
@@ -3868,6 +3878,57 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
         // misses clashes, never false-clashes).
         self.concrete_domain_clash(node)
             .or_else(|| self.string_value_clash(node))
+            .or_else(|| self.integer_value_clash(node))
+    }
+
+    /// #767: all integer enumeration labels on this witness constrain one value.
+    /// Try the smallest positive set against every label, without copying sets.
+    /// Negative labels alone cannot exhaust the integer domain.
+    fn integer_value_clash(&self, node: NodeId) -> Option<crate::graph::DepSet> {
+        use owl_dl_datatypes::{CardRange, FiniteSet};
+        if !self.int_value_keys {
+            return None;
+        }
+        let n = self.graph.node(node);
+        let mut constraints = Vec::new();
+        let mut exclusions = Vec::new();
+        for (i, &c) in n.labels().iter().enumerate() {
+            let (key, positive) = match self.pool.get(c) {
+                ConceptExpr::Atomic(_) => (c, true),
+                ConceptExpr::Not(inner) => (*inner, false),
+                _ => continue,
+            };
+            let Some(range) = self.dkey_range_of(key) else {
+                continue;
+            };
+            if let CardRange::IntSet(FiniteSet::Set(set)) = range {
+                constraints.push((set, positive, i));
+            } else if !positive && let Some(value) = range.integer_point() {
+                // A negated decimal singleton or assertion point constrains
+                // this same witness. Keep its label dependency for backjumping.
+                exclusions.push((value, i));
+            }
+        }
+        let (candidates, _, _) = constraints
+            .iter()
+            .filter(|(_, positive, _)| *positive)
+            .min_by_key(|(set, _, _)| set.len())?;
+        if candidates.iter().any(|v| {
+            !exclusions.iter().any(|(x, _)| x == v)
+                && constraints
+                    .iter()
+                    .all(|(set, positive, _)| set.contains(v) == *positive)
+        }) {
+            return None;
+        }
+        let mut deps = crate::graph::DepSet::new();
+        for (_, _, i) in constraints {
+            deps = crate::deps::union(&deps, &n.label_deps[i]);
+        }
+        for (_, i) in exclusions {
+            deps = crate::deps::union(&deps, &n.label_deps[i]);
+        }
+        Some(deps)
     }
 
     /// #722 stage 3b (B2): whether one string value can carry all of `node`'s string
@@ -9356,6 +9417,14 @@ pub fn wedge_nominal_parent_guard_enabled() -> bool {
     std::env::var_os("RUSTDL_WEDGE_NOMINAL_PARENT_GUARD").is_none_or(|v| v != "0")
 }
 
+/// #765. Refuse a sibling folded into the parent as a blocker for a
+/// witness known to be distinct from that parent. Set
+/// `RUSTDL_WEDGE_FOLDED_SIBLING=0` to restore the previous blocking rule.
+#[must_use]
+pub fn wedge_folded_sibling_enabled() -> bool {
+    std::env::var_os("RUSTDL_WEDGE_FOLDED_SIBLING").is_none_or(|v| v != "0")
+}
+
 /// #376 `RUSTDL_WEDGE_NN_GUARD` (default ON, `=0` reverts): in the wedge's pair
 /// blocking, a would-be blocker that stands for an individual's `≤`-witness is
 /// refused. A blocked copy of it would add one more witness to that individual,
@@ -10212,4 +10281,33 @@ mod stale_witness_486 {
 #[must_use]
 pub fn dprime_scoped_net_enabled() -> bool {
     std::env::var_os("RUSTDL_DPRIME_SCOPED_NET").is_none_or(|v| v != "0")
+}
+
+#[test]
+fn three_integer_sets_need_a_common_value_on_one_node() {
+    use owl_dl_datatypes::{CardRange, FiniteSet};
+    let mut pool = ConceptPool::new();
+    let keys = [0, 1, 2].map(ClassId::new);
+    let [a, b, c] = keys.map(|id| pool.atomic(id));
+    let mut ctx = TableauContext::new(&pool);
+    ctx.set_dkey_ranges(
+        keys.into_iter()
+            .zip([[2, 3], [3, 4], [2, 4]])
+            .map(|(key, values)| {
+                (
+                    key,
+                    CardRange::IntSet(FiniteSet::Set(values.into_iter().collect())),
+                )
+            })
+            .collect(),
+    );
+    for (x, y, z) in [(a, b, c), (b, c, a), (c, a, b)] {
+        let node = ctx.new_node();
+        ctx.add_label(node, x);
+        ctx.add_label(node, y);
+        assert!(ctx.clash_deps_at(node).is_none());
+        ctx.add_label(node, z);
+        assert!(ctx.integer_value_clash(node).is_some());
+        assert!(ctx.clash_deps_at(node).is_some());
+    }
 }

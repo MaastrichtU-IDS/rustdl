@@ -228,11 +228,15 @@ fn every_frozen_el_guaranteed_case_matches_the_oracle() {
         let (problems, certified) = check(e);
         (e.case.clone(), problems, certified)
     };
-    // The first case runs serially: `classify` installs rayon's global pool with the
-    // reasoner's large worker stacks (`ensure_rayon_pool`), which a `par_iter` issued
-    // first would pre-empt with the default-stack pool.
+    // `classify` called from a rayon worker runs its loops on the caller's pool (#775),
+    // so the cases run on a pool with the reasoner's 32 MiB worker stacks. (Before
+    // #775 the first, serial case installed rayon's global pool with those stacks.)
+    let pool = rayon::ThreadPoolBuilder::new()
+        .stack_size(32 * 1024 * 1024)
+        .build()
+        .expect("pool");
     let mut results: Vec<(String, Vec<String>, bool)> = vec![run(&expected[0])];
-    results.extend(expected[1..].par_iter().map(run).collect::<Vec<_>>());
+    results.extend(pool.install(|| expected[1..].par_iter().map(run).collect::<Vec<_>>()));
     let certified = results.iter().filter(|(_, _, c)| *c).count();
     let failing: Vec<String> = results
         .iter()

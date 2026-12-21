@@ -239,7 +239,7 @@ impl ValidateIndex {
 
 impl HyperEngine<'_> {
     /// [`Self::resolve`] without path halving: walks the union-find and writes nothing.
-    fn resolve_ro(&self, n: HNode) -> HNode {
+    pub(super) fn resolve_ro(&self, n: HNode) -> HNode {
         let mut r = n;
         loop {
             let p = self.representative[r.index()].get();
@@ -444,6 +444,7 @@ impl HyperEngine<'_> {
             return Ok(None);
         };
         // A parent merged away since: its survivor's labels are the model's (#753 review, N1).
+        let original_parent = np;
         let np = self.resolve_ro(np);
         // The node itself, not `Nodes::hdr`: a header is synced only before the engine's
         // own scans, and this runs under `&self` after the last write (#751 review).
@@ -460,7 +461,8 @@ impl HyperEngine<'_> {
                 && !(self.nominal_parent_guard && lm.pruned)
                 && lm.parent_role == Some(nr)
                 && lm.parent.is_some_and(|mp| {
-                    subset_sorted(&ln.labels, &lm.labels)
+                    !self.folded_sibling(n, m, original_parent, mp)
+                        && subset_sorted(&ln.labels, &lm.labels)
                         && subset_sorted(
                             &self.nodes[np.index()].labels,
                             &self.nodes[self.resolve_ro(mp).index()].labels,

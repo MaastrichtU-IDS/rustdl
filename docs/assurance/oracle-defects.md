@@ -25,7 +25,8 @@ shows a peer is wrong.
   HermiT 1.4.3 (`docs/2026-08-03-max-body-vars.md`); where a source does not name its version,
   the entry says so.
 
-**Status.** Michel reports that every confirmed defect here has been reported upstream by "km".
+**Status.** Michel reports that km reported the previously confirmed defects upstream.
+For the later datatype entries H8–H11, upstream status is unknown.
 No upstream link is recorded in this repo. Do not post upstream from here. H6 is a candidate, not a
 confirmed defect.
 
@@ -53,6 +54,11 @@ A claim marked *unverified* has no record behind it.
 | H4 | HermiT | the derived string types | incomplete (*unverified detail*) | reported upstream (km) |
 | H5 | HermiT CLI | parse failures and exceptions exit 0 | empty or missing taxonomy | reported upstream (km) |
 | H6 | HermiT | `≥2` over a timezone-less one-instant `dateTime` range | satisfiable (**candidate**) | candidate; not confirmed |
+| H7 | HermiT | midnight and fractional seconds | incorrect dateTime identity | see #773 |
+| H8 | HermiT | strict float bounds at either outer infinity | accepts empty ranges | reproduced locally |
+| H9 | HermiT | `"+INF"^^xsd:float` | malformed literal error | reproduced locally |
+| H10 | HermiT | `{INF} ∩ (> INF)` | accepts an impossible witness | reproduced locally |
+| H11 | HermiT | opposite assertions on integer 3 and decimal 3.0 | accepts inconsistent ontology | reproduced locally |
 
 Not defects, but often mistaken for one: see *Limits that are not defects* at the end.
 
@@ -508,6 +514,101 @@ milliseconds. Trailing zeroes alone do not change the value.
 See [XSD dateTime](https://www.w3.org/TR/xmlschema11-2/#dateTime),
 [OWL 2 §4.7](https://www.w3.org/TR/owl2-syntax/#Time_Instants) and
 `crates/owl-dl-reasoner/tests/datetime_lexical.rs`.
+
+### H8. Strict float facets beyond the endpoints
+
+**Reproduction for H8–H10.** During the RustDL datatype review on 2026-12-20,
+we ran HermiT 1.4.5.456 from ROBOT v1.9.11 on Java 21 with
+`java -cp robot.jar org.semanticweb.HermiT.cli.CommandLine -k FILE.ofn`.
+The examples use a forced data witness to distinguish an empty range from
+an unused property. Files are in [scripts/gen/fixtures](../../scripts/gen/fixtures/).
+The results apply to the tested spellings and version. Upstream status is unknown.
+
+```ofn
+ClassAssertion(DataSomeValuesFrom(:p
+  DatatypeRestriction(xsd:float xsd:minExclusive "INF"^^xsd:float)) :a)
+```
+
+HermiT reports satisfiable for this case and for the symmetric
+`xsd:maxExclusive "-INF"^^xsd:float`. Both are inconsistent. No float lies
+strictly above positive infinity or below negative infinity. NaN cannot
+satisfy an ordered comparison. Changing each bound to inclusive admits its
+endpoint and HermiT correctly reports satisfiable. As a finite control,
+`minExclusive "3.4028235E38"^^xsd:float` admits positive infinity.
+
+**Guard.** Check endpoint inclusivity directly before accepting a peer witness.
+See [XSD 1.1 float](https://www.w3.org/TR/xmlschema11-2/#float) and
+[OWL 2 floating-point numbers](https://www.w3.org/TR/owl2-syntax/#Floating-Point_Numbers).
+
+**rustdl on H8 (main at 8dc30c02).** rustdl also answers `consistent: true` here, but it reports the restriction in `dropped` (`ClassAssertion: unsupported data range`) and `completeness_guaranteed: false`, so its miss is signalled. HermiT and rustdl agreeing on H8 is therefore **not** evidence that "consistent" is right.
+
+**Impact on the net (#363).** No fixture in `tests/soundness-net/` uses an infinite float bound today. If one is added with HermiT as the oracle (tier A or H), HermiT's "consistent" would be a false negative oracle, and a correct rustdl "inconsistent" would score as an FP. Adjudicate infinite strict bounds by hand.
+
+### H9. Explicit plus sign on positive float infinity
+
+```ofn
+ClassAssertion(DataSomeValuesFrom(:p DataOneOf("+INF"^^xsd:float)) :a)
+```
+
+HermiT throws `MalformedLiteralException` (exit 1). The ontology is consistent.
+[XSD 1.1](https://www.w3.org/TR/xmlschema11-2/#float) maps both `+INF` and
+`INF` to positive infinity. Removing just the plus sign gives HermiT's
+satisfiable verdict. Keep the original spelling for lexical tests and classify
+the exception as a peer failure. It provides no consistency verdict.
+
+**rustdl.** rustdl accepts `"+INF"` and answers `consistent: true`, which is correct.
+
+**Impact on the net (#363).** A HermiT exception yields no oracle row. `scripts/gen/oracle.py` must treat it as a peer failure, not as "consistent".
+
+### H10. Positive infinity as a witness strictly above itself
+
+```ofn
+ClassAssertion(DataSomeValuesFrom(:p DataIntersectionOf(
+  DataOneOf("INF"^^xsd:float)
+  DatatypeRestriction(xsd:float xsd:minExclusive "INF"^^xsd:float))) :a)
+```
+
+HermiT reports satisfiable. The singleton forces the very endpoint excluded
+by the strict facet, so the ontology is inconsistent. This isolates an explicit
+witness for the H8 discrepancy. It does not establish a separate root cause.
+
+Replacing both occurrences of `INF` with `2` correctly gives
+`InconsistentOntologyException`. Keeping `INF` and switching to
+`minInclusive` correctly gives satisfiable. Switching to `maxExclusive`
+at `INF` correctly gives inconsistent. For singleton intersections, compare
+the sole value against the bound directly and keep the finite control.
+
+**rustdl.** As for H8, rustdl answers `consistent: true` with the restriction in `dropped` and `completeness_guaranteed: false`: a signalled miss, not a contrast.
+
+**Impact on the net (#363).** As for H8.
+
+### H11. Opposite assertions on integer and decimal aliases
+
+The #790 review found this case. With HermiT 1.4.5.456 from ROBOT v1.9.11
+on Java 21, run the following from the repository root with ROBOT on the classpath.
+
+```sh
+java -cp robot.jar org.semanticweb.HermiT.cli.CommandLine -k scripts/gen/fixtures/hermit-h11-integer-decimal.ofn
+```
+
+```ofn
+DataPropertyAssertion(:p :i "3"^^xsd:integer)
+NegativeDataPropertyAssertion(:p :i "3.0"^^xsd:decimal)
+```
+
+HermiT reports that owl:Thing is satisfiable. The ontology is inconsistent.
+The integer value space is a subset of the decimal value space. Both literals
+denote 3, so the second assertion forbids the very pair that the first requires.
+
+Changing the negative literal to `"3"^^xsd:integer` produces
+`InconsistentOntologyException`. Changing it to `"4.0"^^xsd:decimal`
+leaves owl:Thing satisfiable, as expected. For this shape, compare the exact
+numeric values before treating HermiT's consistency verdict as a reference.
+
+**rustdl.** rustdl answers `consistent: false`, which is correct, on main before and after #790. This is a true contrast: HermiT is wrong and rustdl is right.
+
+**Impact on the net (#363).** Integer/decimal shapes are already adjudicated with HermiT, because Konclude is wrong there (K5). For this shape that guard is not enough: a HermiT-only oracle row for a NegativeDataPropertyAssertion across integer/decimal aliases would score rustdl's correct answer as an FP. Compare the values by hand.
+Upstream status is unknown.
 
 ## Limits that are not defects
 

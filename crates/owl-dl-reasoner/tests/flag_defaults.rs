@@ -356,6 +356,11 @@ fn expected() -> Vec<FlagRow> {
             true,
         ),
         (
+            "RUSTDL_WEDGE_FOLDED_SIBLING",
+            owl_dl_tableau::wedge_folded_sibling_enabled,
+            true,
+        ),
+        (
             "RUSTDL_WEDGE_NN_GUARD",
             owl_dl_tableau::wedge_nn_guard_enabled,
             true,
@@ -973,6 +978,12 @@ fn expected() -> Vec<FlagRow> {
         (
             "RUSTDL_CONSISTENCY_DATA_COUNTING_VERIFY",
             owl_dl_reasoner::consistency_data_counting_verify_enabled,
+            true,
+        ),
+        // #767. The same switch controls routing and the per-node scan.
+        (
+            "RUSTDL_INTEGER_ENUM_CLASH",
+            owl_dl_datatypes::integer_enum_clash_enabled,
             true,
         ),
         // #722 stage 3b: string-language keys enter the tableau's datatype check.

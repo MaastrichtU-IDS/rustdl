@@ -36,6 +36,7 @@ All notable changes to rustdl are documented here. Format is based on
   answered "no" / nothing, and `prove P ⊑ ⊥` `entailed: false`, where `consistent` said
   inconsistent; now they agree. In the ORE pool this changes the analysis on the six files the
   retry rescues only (`ore_ont_1066`, `3794`, `7646`, `11196`, `11553`, `15695`).
+- `rustdl verify-el --max-rounds N` overrides the model construction round limit. Reaching the limit returns `unresolved` (exit 3). The default remains 8 rounds (#781).
 - **A per-query answer that rested on an unencoded-chain block is now flagged per call (#674).**
   #712 counted, process-wide, the main-tableau `Sat`s that rested on a pair block where the
   #671 encoding of role chains fell back; only the CLI's stderr note and `sat-expr` /
@@ -122,6 +123,36 @@ All notable changes to rustdl are documented here. Format is based on
   not fund extending the retry.
 
 ### Fixed
+- **`classify` and `realize` no longer panic when the worker pool does not fit an
+  address-space limit (#775).** The reasoner set up rayon's global pool (one worker per CPU,
+  32 MiB stack each) and ignored a failure. Under `ulimit -v` / `RLIMIT_AS` on a many-core host
+  the workers did not fit, rayon allows only one attempt at its global pool, and the first
+  parallel loop panicked with "The global thread pool has not been initialized": the CLI exited
+  101, and Python raised `PanicException` for that call and every later one in the process. The
+  reasoner now runs its parallel loops on a private pool. If that pool cannot be built, the
+  workers the failed attempt started are joined first, and it is retried with a quarter fewer
+  threads at a time down to one; the first count that fits is traded for half of it, to
+  leave the reasoning room. Then it tries one thread with a stack halved down to 2 MiB. Near
+  the limit those smaller-stack rungs are reached even where one 32 MiB thread would fit
+  (at `ulimit -v` 90–100 MB the pool lands on 8–16 MiB stacks). A line on stderr says what it runs
+  with. If not even that builds, the loops run sequentially
+  on the calling thread. When the pool builds at the first attempt, the thread count
+  (`RAYON_NUM_THREADS`, else one per CPU) and the stack size are as before. This removes the
+  panic, not every failure near the limit: with little address space left a process can
+  still abort in an ordinary allocation (exit 134, seen at 81–85 MB), because of glibc's
+  per-thread malloc arenas; `MALLOC_ARENA_MAX=1` avoids that.
+  **Embedders:** a call from a thread outside rayon runs rustdl's loops on rustdl's own pool,
+  not on rayon's global pool, so a global pool an embedding application configured
+  (`build_global`, its thread count or stack size) is no longer used for such calls;
+  `RAYON_NUM_THREADS` still sets rustdl's thread count. A call made from inside a rayon pool
+  (`install`, `par_iter`, `join`) still runs its loops on that pool, with that pool's stack
+  size, as before. `realize`'s parallel loops ran on the global pool, which had the 32 MiB
+  stack only if a classify call had set it up first; called from outside rayon, they now
+  run on the reasoner's pool.
+- **Functional self-loop predecessors (#765).** The wedge now rejects a sibling
+  merged into its parent as a blocker for a distinct witness. This recovers the
+  unsatisfiable class in four w0760 rewrites. The w0724 rewrites remain open.
+  Set `RUSTDL_WEDGE_FOLDED_SIBLING=0` to restore the previous behaviour.
 - **Axioms using `xsd:date` are reported in `dropped` (#759).** `xsd:date` is outside the OWL 2
   datatype map; rustdl keeps it with an order among its own values but no disjointness from any
   other datatype, so `DataPropertyRange(p xsd:date)` + `DataPropertyRange(p xsd:integer)` +

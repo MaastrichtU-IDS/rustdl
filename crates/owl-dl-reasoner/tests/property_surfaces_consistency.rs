@@ -207,6 +207,9 @@ fn every_surface_errors_on_every_wedge_only_inconsistency() {
 #[test]
 fn lp3_tbox_is_inconsistent_on_every_surface() {
     let _g = lock();
+    // Debug builds can exceed the property deadline. Bound the search by live nodes.
+    let _ms = SetEnvGuard::set("RUSTDL_PROPERTY_CONSISTENCY_MS", "0");
+    let _cap = owl_dl_tableau::NodeCapOverride::enter(Some(50_000));
     for (name, r) in all(&lp3_tbox()) {
         assert!(matches!(r, Err(ReasonError::Inconsistent)), "{name}: {r:?}");
         assert!(
@@ -222,6 +225,9 @@ fn lp3_tbox_is_inconsistent_on_every_surface() {
 #[test]
 fn an_unencoded_chain_block_is_trusted_on_every_surface() {
     let _g = lock();
+    // Debug builds can exceed the property deadline. Bound the search by live nodes.
+    let _ms = SetEnvGuard::set("RUSTDL_PROPERTY_CONSISTENCY_MS", "0");
+    let _cap = owl_dl_tableau::NodeCapOverride::enter(Some(50_000));
     let _e = SetEnvGuard::set("RUSTDL_NONSIMPLE_ENCODE", "0");
     for (name, r) in all(&lp3_tbox()) {
         let (_, s) = r.unwrap_or_else(|e| panic!("{name}: {e:?}"));

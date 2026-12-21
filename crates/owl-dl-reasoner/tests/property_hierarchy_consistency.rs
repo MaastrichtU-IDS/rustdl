@@ -320,6 +320,9 @@ fn lp3_tbox() -> SetOntology<RcStr> {
 #[test]
 fn lp3_tbox_is_inconsistent_on_every_property_hierarchy_function() {
     let _g = lock();
+    // Debug builds can exceed the property deadline. Bound the search by live nodes.
+    let _ms = SetEnvGuard::set("RUSTDL_PROPERTY_CONSISTENCY_MS", "0");
+    let _cap = owl_dl_tableau::NodeCapOverride::enter(Some(50_000));
     let o = lp3_tbox();
     assert!(matches!(
         classify_property_hierarchies(&o),
@@ -341,6 +344,9 @@ fn lp3_tbox_is_inconsistent_on_every_property_hierarchy_function() {
 #[test]
 fn an_unencoded_chain_block_is_trusted_and_counted() {
     let _g = lock();
+    // Debug builds can exceed the property deadline. Bound the search by live nodes.
+    let _ms = SetEnvGuard::set("RUSTDL_PROPERTY_CONSISTENCY_MS", "0");
+    let _cap = owl_dl_tableau::NodeCapOverride::enter(Some(50_000));
     let _e = SetEnvGuard::set("RUSTDL_NONSIMPLE_ENCODE", "0");
     let o = lp3_tbox();
     let h = classify_property_hierarchies(&o).expect("trusted, not decided");
@@ -526,6 +532,9 @@ fn the_flag_off_keeps_the_light_check_on_single_side_functions() {
 fn the_functions_scope_nests_inside_a_callers() {
     use owl_dl_core::nonsimple::{per_query_scope, per_query_scope_active};
     let _g = lock();
+    // Debug builds can exceed the property deadline. Bound the search by live nodes.
+    let _ms = SetEnvGuard::set("RUSTDL_PROPERTY_CONSISTENCY_MS", "0");
+    let _cap = owl_dl_tableau::NodeCapOverride::enter(Some(50_000));
     assert!(!per_query_scope_active());
     let mut kbs: Vec<SetOntology<RcStr>> = CONSISTENT
         .iter()

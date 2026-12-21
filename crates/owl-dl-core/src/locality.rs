@@ -1,43 +1,20 @@
-//! Signature-based locality analysis — Phase 1 scaffolding.
+//! Connected components of the class co-occurrence graph.
 //!
-//! See [`docs/module-extraction-plan.md`](../../docs/module-extraction-plan.md)
-//! for the design. This module ships the data structure and
-//! computation; integration with the classify orchestrator lands
-//! in Phase 2.
-//!
-//! ## Theorem (sound under-approximation of non-subsumption)
-//!
-//! Let `sig(C)` be the connected component of `C` in the
-//! co-occurrence graph of class IRIs mentioned in `TBox` axioms.
-//! If `sig(A) ≠ sig(B)` and `B ≢ ⊤`, then `A ⊑ B` is not
-//! entailed by the ontology — assuming `A` is satisfiable.
-//!
-//! Proof sketch: pick a model `M` of the KB with `A`-non-empty.
-//! Construct `M'` from `M` by removing every individual from
-//! every class in `sig(B) ∖ sig(A)` and from every role-IRI in
-//! `sig(B) ∖ sig(A)`. By construction `M'` still satisfies every
-//! axiom (because every axiom only touches IRIs from one
-//! connected component, and the IRIs we changed all belong to
-//! components other than `sig(A)`'s). In `M'`, `A` is still
-//! non-empty (its component wasn't touched) but `B` is empty.
-//! Hence `A ⊑ B` does not hold.
+//! This partition ignores roles. It cannot establish non-subsumption
+//! or disjointness and must never be used to prune classification pairs.
+//! For example, `A ⊑ ∃r.⊤` and `∃r.⊤ ⊑ B` entail `A ⊑ B` even though
+//! the two named classes occur in separate components. A model with
+//! domain {x,y}, r = {(x,x)} and A = B = {x} also shows that A can be
+//! nonempty while B is a proper subset of the domain.
 
 use std::collections::HashSet;
 
 use crate::ir::{ClassId, ConceptExpr, ConceptId, ConceptPool};
 use crate::ontology::Axiom;
 
-/// Per-class component assignment. `component_of[C]` returns the
-/// id of the connected component `C` belongs to in the
-/// co-occurrence graph. Two classes are guaranteed
-/// non-subsumed (in either direction) if they have distinct
-/// component ids and neither is `⊤`/`⊥`.
+/// Each class maps to a component ID. Unmentioned classes form singletons.
 #[derive(Clone, Debug, Default)]
 pub struct LocalityPartition {
-    /// `component_of[i]` = component id of class with `index() == i`.
-    /// `u32::MAX` means "class not mentioned in any `TBox` axiom" —
-    /// such a class forms its own degenerate singleton component
-    /// for the purposes of the disjointness check.
     component_of: Vec<u32>,
 }
 
@@ -68,20 +45,16 @@ impl LocalityPartition {
 
     /// Component id for `c`. Classes not mentioned in any axiom
     /// keep their own index as their component (each is its own
-    /// singleton), which is the correct semantic for the
-    /// disjointness check.
+    /// singleton).
     #[must_use]
     pub fn component(&self, c: ClassId) -> u32 {
         let idx = c.index() as usize;
         self.component_of.get(idx).copied().unwrap_or(c.index())
     }
 
-    /// True iff `a` and `b` belong to different connected
-    /// components — sufficient to conclude `a ⋢ b` (and `b ⋢ a`)
-    /// modulo the `⊤` / `⊥` special cases the caller must handle
-    /// upstream.
+    /// Compare structural component IDs. This gives no semantic guarantee.
     #[must_use]
-    pub fn definitely_disjoint(&self, a: ClassId, b: ClassId) -> bool {
+    pub fn in_different_components(&self, a: ClassId, b: ClassId) -> bool {
         self.component(a) != self.component(b)
     }
 
@@ -231,6 +204,29 @@ mod tests {
     use super::*;
     use crate::ir::ConceptPool;
 
+    #[test]
+    fn a_shared_role_can_imply_subsumption_across_components() {
+        let mut pool = ConceptPool::new();
+        let a = ClassId::new(0);
+        let b = ClassId::new(1);
+        let top = pool.top();
+        let role = crate::ir::Role::Named(crate::ir::RoleId::new(0));
+        let bridge = pool.some(role, top);
+        let axioms = [
+            Axiom::SubClassOf {
+                sub: pool.atomic(a),
+                sup: bridge,
+            },
+            Axiom::SubClassOf {
+                sub: bridge,
+                sup: pool.atomic(b),
+            },
+        ];
+        let partition = LocalityPartition::build(&axioms, &pool, 2);
+        // Transitivity gives A ⊑ B through the shared expression.
+        assert!(partition.in_different_components(a, b));
+    }
+
     /// Two disjoint `SubClassOf` chains form two components.
     #[test]
     fn two_disjoint_chains_have_distinct_components() {
@@ -248,12 +244,12 @@ mod tests {
             Axiom::SubClassOf { sub: c_e, sup: d_e },
         ];
         let p = LocalityPartition::build(&axioms, &pool, 4);
-        assert!(!p.definitely_disjoint(a, b));
-        assert!(!p.definitely_disjoint(c, d));
-        assert!(p.definitely_disjoint(a, c));
-        assert!(p.definitely_disjoint(a, d));
-        assert!(p.definitely_disjoint(b, c));
-        assert!(p.definitely_disjoint(b, d));
+        assert!(!p.in_different_components(a, b));
+        assert!(!p.in_different_components(c, d));
+        assert!(p.in_different_components(a, c));
+        assert!(p.in_different_components(a, d));
+        assert!(p.in_different_components(b, c));
+        assert!(p.in_different_components(b, d));
         assert_eq!(p.num_components(), 2);
     }
 
@@ -277,7 +273,7 @@ mod tests {
         ];
         let p = LocalityPartition::build(&axioms, &pool, 4);
         assert_eq!(p.num_components(), 1);
-        assert!(!p.definitely_disjoint(a, d));
+        assert!(!p.in_different_components(a, d));
     }
 
     /// Classes that don't appear in any axiom keep their own
@@ -292,9 +288,9 @@ mod tests {
         let b_e = pool.atomic(b);
         let axioms = vec![Axiom::SubClassOf { sub: a_e, sup: b_e }];
         let p = LocalityPartition::build(&axioms, &pool, 3);
-        assert!(!p.definitely_disjoint(a, b));
-        assert!(p.definitely_disjoint(a, isolated));
-        assert!(p.definitely_disjoint(b, isolated));
+        assert!(!p.in_different_components(a, b));
+        assert!(p.in_different_components(a, isolated));
+        assert!(p.in_different_components(b, isolated));
     }
 
     /// Deeply-nested concept expressions are walked recursively.
@@ -318,7 +314,7 @@ mod tests {
         }];
         let p = LocalityPartition::build(&axioms, &pool, 3);
         assert_eq!(p.num_components(), 1);
-        assert!(!p.definitely_disjoint(a, b));
-        assert!(!p.definitely_disjoint(a, c));
+        assert!(!p.in_different_components(a, b));
+        assert!(!p.in_different_components(a, c));
     }
 }

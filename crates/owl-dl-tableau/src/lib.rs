@@ -9417,6 +9417,13 @@ pub fn wedge_nominal_parent_guard_enabled() -> bool {
     std::env::var_os("RUSTDL_WEDGE_NOMINAL_PARENT_GUARD").is_none_or(|v| v != "0")
 }
 
+/// #754, #661: opt in to equal parent labels in wedge pair blocking.
+/// Child labels still use inclusion. Independent of re-firing.
+#[must_use]
+pub fn wedge_equal_parent_labels_enabled() -> bool {
+    std::env::var_os("RUSTDL_WEDGE_EQUAL_PARENT_LABELS").is_some_and(|v| v == "1")
+}
+
 /// #765. Refuse a sibling folded into the parent as a blocker for a
 /// witness known to be distinct from that parent. Set
 /// `RUSTDL_WEDGE_FOLDED_SIBLING=0` to restore the previous blocking rule.

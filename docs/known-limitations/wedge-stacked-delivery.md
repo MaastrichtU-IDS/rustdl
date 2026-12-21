@@ -11,6 +11,24 @@ The second delivery is lost at a **strict subset block**. Re-firing only helps
 when a skipped generator becomes unblocked. Changing the default of
 `RUSTDL_WEDGE_REFIRE_ALL` would leave this miss in place.
 
+## Experimental parent equality
+
+`RUSTDL_WEDGE_EQUAL_PARENT_LABELS=1` requires equal parent label sets
+in the scan, cached witness check and validator. Child labels still use
+inclusion. The switch defaults off. Keep it off for ordinary use.
+
+On the 36 reconstructed ladders below and the seven existing fixtures,
+parent equality alone recovered the HermiT unsatisfiable sets. Enabling
+re-firing as well caused the satisfiable `late1_ctl` to exceed a 30-second
+wall limit. Equality alone also caused a severe slowdown on galen.
+Neither timeout establishes nontermination.
+
+Run `python3 scripts/check-wedge-754.py BASE HEAD robot.jar` with release
+binaries from main and this branch. Each output row gives the fixture,
+re-firing bit, arm and outcome. The script compares complete JSON for
+the unset and explicit-off arms against the base, and uses a three-second
+wall limit per classification. The scan arm disables both blocking caches.
+
 ## Reproduce
 
 From the repository root, using the CLI built from `06b9261` and HermiT

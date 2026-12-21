@@ -1229,6 +1229,8 @@ pub struct HyperEngine<'c> {
     /// #765 `RUSTDL_WEDGE_FOLDED_SIBLING` (default ON): reject a sibling
     /// folded into the parent as a blocker for a distinct witness.
     folded_sibling_guard: bool,
+    /// #754: require parent label equality in all three pair-block checks.
+    equal_parent_labels: bool,
     /// #661 `RUSTDL_WEDGE_BLOCK_VALIDATE` (default OFF), cached: check the pair blocks at
     /// every top-level `Sat` and count the verdict ([`crate::wedge_block_validation`]).
     /// Diagnostic only: it decides nothing (its cost can move a deadline cut).
@@ -2452,6 +2454,7 @@ impl<'c> HyperEngine<'c> {
             nominal_guard: crate::wedge_nominal_block_guard_enabled(),
             nominal_parent_guard: crate::wedge_nominal_parent_guard_enabled(),
             folded_sibling_guard: crate::wedge_folded_sibling_enabled(),
+            equal_parent_labels: crate::wedge_equal_parent_labels_enabled(),
             block_validate: crate::wedge_block_validate_enabled(),
             block_validate_index: None,
             last_block_verdict: None,
@@ -2584,6 +2587,7 @@ impl<'c> HyperEngine<'c> {
             nominal_guard: crate::wedge_nominal_block_guard_enabled(),
             nominal_parent_guard: crate::wedge_nominal_parent_guard_enabled(),
             folded_sibling_guard: crate::wedge_folded_sibling_enabled(),
+            equal_parent_labels: crate::wedge_equal_parent_labels_enabled(),
             block_validate: crate::wedge_block_validate_enabled(),
             block_validate_index: None,
             last_block_verdict: None,
@@ -3170,6 +3174,16 @@ impl<'c> HyperEngine<'c> {
     /// #675: whether either pair parent, resolved through merges, carries a nominal.
     fn parent_carries_nominal(&self, np: HNode, mp: HNode) -> bool {
         self.node_carries_nominal(self.resolve(np)) || self.node_carries_nominal(self.resolve(mp))
+    }
+
+    /// #754: surplus parent labels can hide a second late delivery.
+    /// Keep the scan, cached witness and read-only validator in agreement.
+    fn parent_labels_match(&self, parent: &[ClassId], candidate: &[ClassId]) -> bool {
+        if self.equal_parent_labels {
+            parent == candidate
+        } else {
+            subset_sorted(parent, candidate)
+        }
     }
 
     /// #765: a generated sibling may already have merged into the parent.
@@ -3830,7 +3844,7 @@ impl<'c> HyperEngine<'c> {
     /// #661: whether the graph holds a block that is not an *equality* block. Call it
     /// only after a `Sat`, on the graph that `Sat` left.
     ///
-    /// Pair-blocking here is a *subset* condition, `L(n) ⊆ L(m)` and `L(np) ⊆ L(mp)`
+    /// Default pair-blocking is a *subset* condition, `L(n) ⊆ L(m)` and `L(np) ⊆ L(mp)`
     /// (see `blocked_scan_with`). Unravelling a blocked node into a copy of its blocker
     /// gives the copy the blocker's surplus labels, and a clause that reads them across
     /// the edge (`R(x,y) ∧ B(y) → X(x)` from `∃R.B ⊑ X`, an inverse `∀`, a `≤` on the
@@ -4125,7 +4139,7 @@ impl<'c> HyperEngine<'c> {
             && lm.parent_role == ln.parent_role
             && !self.folded_sibling(n, m, np, mp)
             && subset_sorted(&ln.labels, &lm.labels)
-            && subset_sorted(
+            && self.parent_labels_match(
                 &self.nodes[np.index()].labels,
                 &self.nodes[mp.index()].labels,
             )
@@ -4332,15 +4346,13 @@ impl<'c> HyperEngine<'c> {
                         );
                         continue;
                     }
-                    // Anywhere pair-blocking, with
-                    // *subset* semantics — the blocker is "at least as
-                    // rich" as the blocked. NOT the published condition
-                    // (that is label equality) and not `Sat`-sound with
-                    // back-propagation clauses; see #661.
+                    // The child still uses inclusion, even with equal parent
+                    // labels. Surplus child labels can invalidate a Sat under
+                    // back-propagation (#661).
                     if subset_sorted(
                         &self.nodes[n.index()].labels,
                         &self.nodes[m_hnode.index()].labels,
-                    ) && subset_sorted(
+                    ) && self.parent_labels_match(
                         &self.nodes[np.index()].labels,
                         &self.nodes[mp.index()].labels,
                     ) && !(guard && self.node_has_visible_nominal(m_hnode))
@@ -5792,6 +5804,7 @@ impl<'c> HyperEngine<'c> {
             nominal_guard: crate::wedge_nominal_block_guard_enabled(),
             nominal_parent_guard: crate::wedge_nominal_parent_guard_enabled(),
             folded_sibling_guard: crate::wedge_folded_sibling_enabled(),
+            equal_parent_labels: crate::wedge_equal_parent_labels_enabled(),
             block_validate: crate::wedge_block_validate_enabled(),
             block_validate_index: None,
             last_block_verdict: None,

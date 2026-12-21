@@ -463,7 +463,7 @@ impl HyperEngine<'_> {
                 && lm.parent.is_some_and(|mp| {
                     !self.folded_sibling(n, m, original_parent, mp)
                         && subset_sorted(&ln.labels, &lm.labels)
-                        && subset_sorted(
+                        && self.parent_labels_match(
                             &self.nodes[np.index()].labels,
                             &self.nodes[self.resolve_ro(mp).index()].labels,
                         )

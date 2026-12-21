@@ -12,7 +12,7 @@
 //! | `stacked` | `vA_min` with a second four-edge ladder and a strict subset block (#661) | G2 P PM Q X |
 //!
 //! `RUSTDL_WEDGE_REFIRE_ALL=1` (default off) records and re-fires skipped generators.
-//! The five single-delivery fixtures match `HermiT` with it on and report only `G2`
+//! With default blocking, the five single-delivery fixtures match `HermiT` with it on and report only `G2`
 //! with it off. A labels-only wake-up also passes those five, including `advR` (#757).
 //! On `stacked`, re-firing alone still misses P, PM, Q and X. The diagnostic test
 //! enables block validation to check the per-class flags while the miss persists.
@@ -126,5 +126,27 @@ fn stacked_delivery_is_detected_even_with_refiring() {
             let iri = format!("http://ex/#{name}");
             assert!(flagged.iter().any(|c| c == &iri), "unflagged {name}: {v}");
         }
+    }
+}
+
+/// #754, #661: the stricter parent check alone recovers both deliveries.
+/// Check the cached and uncached paths against the same `HermiT` results.
+#[test]
+fn equal_parent_labels_recover_stacked_delivery() {
+    for caches in ["1", "0"] {
+        let flags = [
+            ("RUSTDL_WEDGE_EQUAL_PARENT_LABELS", "1"),
+            ("RUSTDL_WEDGE_BLOCK_WITNESS", caches),
+            ("RUSTDL_WEDGE_BLOCK_MEMO", caches),
+            ("RUSTDL_WEDGE_BLOCK_VALIDATE", "1"),
+        ];
+        for &(dir, name) in FIXTURES.iter().chain(&[("wedge_refire", "stacked")]) {
+            let v = classify(dir, name, &flags);
+            assert_eq!(v["consistent"], true, "{name}: {v}");
+            assert_eq!(unsat(&v), set(&["G2", "P", "PM", "Q", "X"]), "{name}: {v}");
+        }
+        let control = classify("nonsimple_tableau", "late1_ctl", &flags);
+        assert_eq!(control["consistent"], true);
+        assert!(unsat(&control).is_empty());
     }
 }

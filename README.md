@@ -426,6 +426,7 @@ Diagnostics use stderr. EOF ends the session. For example, send these lines
 in order.
 
 For repeated full snapshots, opt in with `rustdl incremental --jsonl --reuse-syntax`.
+Syntax reuse applies only to whitelisted axiom kinds. Other kinds trigger a full parse.
 The first input is fully parsed. On `replace`, the service compares complete
 Functional Syntax blocks byte for byte and parses the header and changed
 blocks on both sides. A successful `apply` clears the cached text. A rejected

@@ -66,6 +66,9 @@ enum Command {
         /// Read one JSON request per line and flush one response per request.
         #[arg(long, required = true)]
         jsonl: bool,
+        /// Cache the last eligible Functional Syntax snapshot for replace requests.
+        #[arg(long)]
+        reuse_syntax: bool,
     },
     /// Diagnostic (layer 2 of the pure-EL guard): what the EL lowering drops or weakens
     /// on an input the saturation fast path certifies complete. Empty `classify` and
@@ -2493,7 +2496,7 @@ fn run() -> Result<()> {
     };
 
     match command {
-        Command::Incremental { .. } => incremental::run()?,
+        Command::Incremental { reuse_syntax, .. } => incremental::run(reuse_syntax)?,
         Command::Unlowered { file } => {
             let onto = parse_ofn(&file)?;
             let found =

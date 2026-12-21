@@ -26,8 +26,16 @@ struct Client {
 
 impl Client {
     fn open() -> Self {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_rustdl"))
-            .args(["incremental", "--jsonl"])
+        Self::with_reuse(false)
+    }
+
+    fn with_reuse(enabled: bool) -> Self {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_rustdl"));
+        cmd.args(["incremental", "--jsonl"]);
+        if enabled {
+            cmd.arg("--reuse-syntax");
+        }
+        let mut child = cmd
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -269,6 +277,30 @@ fn corpus_jsonl() {
         c.check(
             json!({"op":"replace","base_revision":c.revision,"functional_syntax":text}),
             from,
+        );
+    }
+    c.close();
+}
+
+#[test]
+fn syntax_reuse_over_live_pipe() {
+    let mut c = Client::with_reuse(true);
+    let initial = "Ontology(SubClassOf(<urn:A> <urn:B>))";
+    c.check(
+        json!({"op":"init","functional_syntax":initial}),
+        parse(initial),
+    );
+    for next in [
+        "Ontology(SubClassOf(<urn:A> <urn:B>) SubClassOf(<urn:B> owl:Nothing))",
+        initial,
+        "Ontology()",
+    ] {
+        let bad=c.send(&json!({"op":"replace","base_revision":c.revision,"functional_syntax":"Ontology(Import(<urn:bad>))"}).to_string());
+        assert_eq!(bad["status"], "error");
+        assert_eq!(bad["revision"], c.revision);
+        c.check(
+            json!({"op":"replace","base_revision":c.revision,"functional_syntax":next}),
+            parse(next),
         );
     }
     c.close();

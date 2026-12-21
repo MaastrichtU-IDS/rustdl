@@ -194,9 +194,16 @@ Milestone 2 converts just the addition batch when the base uses the
 class language below, optionally with fixed named role inclusions,
 binary role chains and transitivity over ordinary named roles. It checks
 types across the full session and classifies the affected module as before.
-Other bases (including data restrictions and symmetric roles) retain
-whole-revision conversion. A local update can therefore still include a
-full conversion. No numeric converter IDs are shared across revisions.
+Bases with domain, range, data restrictions, inverse or symmetric role
+axioms still require full conversion on every update, even when only a
+local module is reclassified. No numeric converter IDs are shared across
+revisions.
+
+On GO-basic, the [single-core review benchmark](https://github.com/MaastrichtU-IDS/rustdl/pull/797#issuecomment-7914486135)
+measured about 3.1 CPU seconds per fresh classification and 1.77 seconds
+per update with milestone 1's full conversion. With batch conversion,
+the same host took about **2.1 ms of wall time per update**. These
+measurements cover small additions. Larger affected modules cost more.
 
 To compare both conversion paths on the same 50 edits, set
 `RUSTDL_SESSION_OFN` to an absolute path to a clean EL functional-syntax

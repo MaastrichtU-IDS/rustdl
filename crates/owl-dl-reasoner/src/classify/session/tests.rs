@@ -6,8 +6,20 @@ impl ElSession {
     // Test-only differential switch. Compare by IRI, never by the two
     // classifiers' potentially different report positions.
     pub(super) fn assert_fresh(&self) {
-        let fresh = crate::classify(&self.source).expect("fresh");
         let got = self.classification();
+        // Every reusable revision, including one built by converting just
+        // the batch, must still be a valid base for the next update.
+        if self.index.is_some() {
+            let full = convert_ontology(&self.source).expect("convert committed revision");
+            eligible(&full).expect("reusable revision must remain eligible");
+            let reported = ReportedClasses::collect(&full);
+            assert_eq!(
+                reported.iris.iter().collect::<HashSet<_>>(),
+                got.classes.iter().collect::<HashSet<_>>(),
+                "reported class vocabulary drifted"
+            );
+        }
+        let fresh = crate::classify(&self.source).expect("fresh");
         assert_eq!(got.classes.len(), fresh.classes.len());
         assert_eq!(got.stats.inconsistent, fresh.stats.inconsistent);
         assert_eq!(

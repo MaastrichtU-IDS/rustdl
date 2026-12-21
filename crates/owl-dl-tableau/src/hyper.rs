@@ -1244,6 +1244,10 @@ pub struct HyperEngine<'c> {
     folded_sibling_guard: bool,
     /// #754: scope parent equality in all three pair-block checks.
     equal_parent_labels: bool,
+    /// #661: remember a backwards obligation seen by a real blocking
+    /// scan. Later labels can erase it. Conservative across backtracking
+    /// within one decision, never used to decide a block or infer a clash.
+    saw_backwards_obligation: bool,
     /// #661 `RUSTDL_WEDGE_BLOCK_VALIDATE` (default OFF), cached: check the pair blocks at
     /// every top-level `Sat` and count the verdict ([`crate::wedge_block_validation`]).
     /// Diagnostic only: it decides nothing (its cost can move a deadline cut).
@@ -2467,6 +2471,7 @@ impl<'c> HyperEngine<'c> {
             nominal_guard: crate::wedge_nominal_block_guard_enabled(),
             nominal_parent_guard: crate::wedge_nominal_parent_guard_enabled(),
             folded_sibling_guard: crate::wedge_folded_sibling_enabled(),
+            saw_backwards_obligation: false,
             equal_parent_labels: crate::wedge_equal_parent_labels_enabled(),
             block_validate: crate::wedge_block_validate_enabled(),
             block_validate_index: None,
@@ -2600,6 +2605,7 @@ impl<'c> HyperEngine<'c> {
             nominal_guard: crate::wedge_nominal_block_guard_enabled(),
             nominal_parent_guard: crate::wedge_nominal_parent_guard_enabled(),
             folded_sibling_guard: crate::wedge_folded_sibling_enabled(),
+            saw_backwards_obligation: false,
             equal_parent_labels: crate::wedge_equal_parent_labels_enabled(),
             block_validate: crate::wedge_block_validate_enabled(),
             block_validate_index: None,
@@ -3198,6 +3204,7 @@ impl<'c> HyperEngine<'c> {
         m: HNode,
         parent: &[ClassId],
         candidate: &[ClassId],
+        obligation: &mut bool,
     ) -> bool {
         if !subset_sorted(parent, candidate) {
             return false;
@@ -3227,6 +3234,7 @@ impl<'c> HyperEngine<'c> {
                 let extra = ClauseIndexDelta::trigger_pos(delta, key).map(|i| &delta[i].1);
                 for &ci in base.get(key).into_iter().chain(extra).flatten() {
                     if self.forces_parent_label(ci, edge, parent, candidate) {
+                        *obligation = true;
                         return false;
                     }
                 }
@@ -3925,9 +3933,14 @@ impl<'c> HyperEngine<'c> {
     /// as the ordinary subset rule, even when generation refused a pair.
     /// A newly admitted candidate necessarily has unequal parent labels,
     /// so it triggers rechecking immediately. All other candidates retain
-    /// their order. This takes one scan under the existing deadline and
-    /// never authorizes blocking or changes the validator's predicate.
+    /// their order. If a backwards obligation prevented a block earlier
+    /// in this decision, verify even if the labels have since caught up.
+    /// Otherwise use one scan under the existing deadline. Neither path
+    /// authorizes blocking or changes the validator's predicate.
     pub fn needs_consistency_recheck(&mut self, deadline: Option<Instant>) -> Option<bool> {
+        if self.saw_backwards_obligation {
+            return Some(true);
+        }
         self.scan_non_equality::<true>(deadline)
     }
 
@@ -3999,7 +4012,8 @@ impl<'c> HyperEngine<'c> {
                 .filter(|&w| w != u32::MAX)
                 .map(HNode)
                 .filter(|&w| self.witness_still_blocks(n, w, order));
-            let Some(m) = witness.or_else(|| self.blocked_scan::<RECHECK>(n, order)) else {
+            let Some(m) = witness.or_else(|| self.blocked_scan::<RECHECK>(n, order, &mut false))
+            else {
                 continue;
             };
             let mp = self.nodes[m.index()].parent.unwrap_or(m);
@@ -4125,7 +4139,9 @@ impl<'c> HyperEngine<'c> {
                 // Shadow: the full scan must agree. It runs without touching the
                 // stats, so debug and release builds take the same decisions.
                 let saved = self.stats.clone();
-                let scanned = self.blocked_scan::<false>(n, ln_order).is_some();
+                let scanned = self
+                    .blocked_scan::<false>(n, ln_order, &mut false)
+                    .is_some();
                 self.stats = saved;
                 debug_assert_eq!(
                     scanned, answer,
@@ -4134,7 +4150,11 @@ impl<'c> HyperEngine<'c> {
             }
             return answer;
         }
-        let blocker = self.blocked_scan::<false>(n, ln_order);
+        let mut obligation = false;
+        let blocker = self.blocked_scan::<false>(n, ln_order, &mut obligation);
+        if blocker.is_none() && obligation {
+            self.saw_backwards_obligation = true;
+        }
         if cacheable {
             match blocker {
                 Some(m) if self.block_witness_on => {
@@ -4245,22 +4265,28 @@ impl<'c> HyperEngine<'c> {
                 m,
                 &self.nodes[np.index()].labels,
                 &self.nodes[mp.index()].labels,
+                &mut false,
             )
     }
 
     /// The blocking scan behind [`Self::is_blocked`]: the first blocker found, if any.
-    fn blocked_scan<const RECHECK: bool>(&mut self, n: HNode, ln_order: u32) -> Option<HNode> {
+    fn blocked_scan<const RECHECK: bool>(
+        &mut self,
+        n: HNode,
+        ln_order: u32,
+        obligation: &mut bool,
+    ) -> Option<HNode> {
         let indexed = self.block_label_index_on && self.wants_label_index(n);
         if indexed {
             self.ensure_label_index();
         }
-        let found = self.blocked_scan_with::<RECHECK>(n, ln_order, indexed);
+        let found = self.blocked_scan_with::<RECHECK>(n, ln_order, indexed, obligation);
         #[cfg(debug_assertions)]
         if indexed {
             // Shadow (#613 B4): the indexed scan must return the very node the full
             // scan returns. Re-run without the index, stats untouched.
             let saved = self.stats.clone();
-            let full = self.blocked_scan_with::<RECHECK>(n, ln_order, false);
+            let full = self.blocked_scan_with::<RECHECK>(n, ln_order, false, &mut false);
             self.stats = saved;
             debug_assert_eq!(
                 found, full,
@@ -4328,6 +4354,7 @@ impl<'c> HyperEngine<'c> {
         n: HNode,
         ln_order: u32,
         indexed: bool,
+        obligation: &mut bool,
     ) -> Option<HNode> {
         if self.double_blocking {
             // HF2 pair blocking uses label inclusion at both endpoints
@@ -4471,6 +4498,7 @@ impl<'c> HyperEngine<'c> {
                             m_hnode,
                             &self.nodes[np.index()].labels,
                             &self.nodes[mp.index()].labels,
+                            obligation,
                         )
                     }) && !(guard && self.node_has_visible_nominal(m_hnode))
                     {
@@ -5349,6 +5377,7 @@ impl<'c> HyperEngine<'c> {
         deadline: Option<Instant>,
     ) -> HyperResult {
         self.stats = SearchStats::default();
+        self.saw_backwards_obligation = false;
         self.init_depth = max_depth;
         self.deadline = deadline;
         // A truncation flag belongs to the decide that set it.
@@ -5424,6 +5453,7 @@ impl<'c> HyperEngine<'c> {
     /// [`Self::decide_with_deadline`] does, without seeding the worklist.
     fn reset_for_decide(&mut self, max_depth: usize, deadline: Option<Instant>) {
         self.stats = SearchStats::default();
+        self.saw_backwards_obligation = false;
         self.init_depth = max_depth;
         self.deadline = deadline;
         self.match_deadline_hit.set(false);
@@ -5921,6 +5951,7 @@ impl<'c> HyperEngine<'c> {
             nominal_guard: crate::wedge_nominal_block_guard_enabled(),
             nominal_parent_guard: crate::wedge_nominal_parent_guard_enabled(),
             folded_sibling_guard: crate::wedge_folded_sibling_enabled(),
+            saw_backwards_obligation: false,
             equal_parent_labels: crate::wedge_equal_parent_labels_enabled(),
             block_validate: crate::wedge_block_validate_enabled(),
             block_validate_index: None,
@@ -15973,6 +16004,11 @@ mod block_cache_parity_tests {
             );
             engine.add_label(HNode(0), delivered, DepSet::EMPTY);
             assert!(engine.is_blocked(child), "equal parents allow the block");
+            // With both pairs now equal, only the history can trigger a check.
+            assert_eq!(engine.scan_non_equality::<true>(None), Some(false));
+            assert_eq!(engine.needs_consistency_recheck(None), Some(true));
+            assert_eq!(engine.decide(8), HyperResult::Sat);
+            assert_eq!(engine.needs_consistency_recheck(None), Some(false));
         }
     }
 

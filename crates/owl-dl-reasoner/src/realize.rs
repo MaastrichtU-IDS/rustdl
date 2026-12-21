@@ -1306,7 +1306,9 @@ pub struct WitnessPruneReasons {
     pub inverse_functional_max_off: bool,
     /// #661: the consistency-wedge witness may admit a non-equality block
     /// under the ordinary subset rule (`HyperEngine::needs_consistency_recheck`),
-    /// even if scoped generation refused that candidate. Its unravelling
+    /// or scoped generation encountered a backwards obligation and could
+    /// not block. This conservative signal can outlive that obligation.
+    /// The witness's unravelling
     /// need not be a model, so the witness may be a wrong model. Kept as the witness, as
     /// before #661's check, and reported here.
     pub wedge_model_non_equality_block: bool,

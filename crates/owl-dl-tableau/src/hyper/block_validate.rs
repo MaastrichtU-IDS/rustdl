@@ -468,6 +468,7 @@ impl HyperEngine<'_> {
                             m,
                             &self.nodes[np.index()].labels,
                             &self.nodes[self.resolve_ro(mp).index()].labels,
+                            &mut false,
                         )
                 })
         };

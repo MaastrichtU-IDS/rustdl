@@ -42,9 +42,17 @@ to ask the main tableau to verify a wedge SAT. This happened on ORE
 labels, so the first such candidate immediately triggers verification.
 The check uses the existing deadline. A give-up retains the trust flag.
 
-This is a conservative trigger for verification. It does not authorize
-a block, replay the default search, or guarantee a separate check when
-the finished graph has no such candidate.
+A final scan alone misses transient obligations. In `pair2_abox_ctl`,
+one T-successor has already chosen a disjunct that sends B back to
+its parent. The other has not. The guard refuses to reuse the first
+successor. Once the second branch catches up, the final graph no
+longer exposes that difference.
+
+If a blocking scan encounters a direct backwards obligation and finds
+no blocker, remember the need for verification for this decision.
+The signal survives backtracking conservatively and resets on the next
+decision. Diagnostic scans do not set it. It requests the same bounded
+main-tableau check and cannot authorize a block or establish consistency.
 
 ### Generation order under the guard
 

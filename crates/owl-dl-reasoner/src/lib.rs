@@ -7956,7 +7956,8 @@ pub fn wedge_consistency_enabled() -> bool {
 /// The consistency wedge's `Sat` is not trusted when its graph holds a block that is
 /// not an equality block ([`owl_dl_tableau::hyper::HyperEngine::needs_consistency_recheck`]).
 /// Under scoped blocking (#754) this includes a non-equality candidate
-/// the ordinary subset rule would accept on the finished graph.
+/// the ordinary subset rule would accept on the finished graph, or
+/// a backwards obligation that prevented blocking during this decision.
 /// The wedge's pair-blocking is a subset condition, and unravelling such a block can
 /// violate a clause that reads the blocker's surplus labels across the edge, so the
 /// graph need not be a model: `consistent` answered `true` on KBs `HermiT` finds
@@ -8028,14 +8029,14 @@ pub const UNENCODED_CHAIN_STRICT_DEFAULT_MS: u64 = 2_000;
 /// 0.54 s (2026-12-11 census, 200 files).
 pub const WEDGE_BLOCK_VERIFY_DEFAULT_MS: u64 = 2_000;
 
-/// #661: consistency-wedge `Sat`s not trusted because their graph held a non-equality
-/// block ([`wedge_consistency_verify_blocks_enabled`]). Process-wide, like
+/// #661: consistency-wedge `Sat`s sent for an independent blocking check
+/// ([`wedge_consistency_verify_blocks_enabled`]). Process-wide, like
 /// [`DPRIME_COUNTERS`]: the CLI runs one command per process and reports it.
 static CONSISTENCY_WEDGE_BLOCKS_REVERIFIED: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(0);
 
-/// #661: how many consistency-wedge `Sat`s this process did not trust because their
-/// graph held a non-equality block, and so decided again on the main tableau (see
+/// #661: how many consistency-wedge `Sat`s this process sent for a bounded
+/// main-tableau check because of a possible block or transient obligation (see
 /// [`wedge_consistency_verify_blocks_enabled`]). Cumulative over the process.
 #[must_use]
 pub fn consistency_wedge_blocks_reverified() -> u64 {
@@ -8963,7 +8964,7 @@ pub(crate) struct ConsistencyCache {
     /// #571: wedge fixpoints the merge-churn guard stopped, over every engine this
     /// cache ran. Diagnostic.
     merge_churn_stops: std::sync::atomic::AtomicU64,
-    /// #661: this cache's `Sat`s not trusted for a non-equality block.
+    /// #661: this cache's `Sat`s sent for a blocking recheck.
     blocks_rejected: std::sync::atomic::AtomicU64,
 }
 
@@ -9146,7 +9147,7 @@ impl ConsistencyCache {
         self.decide_inner(deadline, false).0
     }
 
-    /// [`Self::decide`], except that a `Sat` whose graph holds a non-equality block
+    /// [`Self::decide`], except that a `Sat` requiring a blocking recheck
     /// (#661, [`wedge_consistency_verify_blocks_enabled`]) comes back as `(Stalled,
     /// true)`, counted: the caller decides it on the main tableau, and keeps the wedge's
     /// `Sat` if that gives up. Every other verdict comes back as `(verdict, false)`.
@@ -9176,8 +9177,8 @@ impl ConsistencyCache {
         (verdict, false)
     }
 
-    /// #661: whether `verdict` is a `Sat` whose graph holds a non-equality block, a graph
-    /// that need not be a model ([`wedge_consistency_verify_blocks_enabled`]). With
+    /// #661: whether `verdict` is a `Sat` needing a blocking recheck
+    /// ([`wedge_consistency_verify_blocks_enabled`]). With
     /// `count`, a rejection is counted on the cache and process-wide (it is decided
     /// again on the main tableau).
     fn untrusted_sat(
@@ -9210,7 +9211,7 @@ impl ConsistencyCache {
             CONSISTENCY_WEDGE_BLOCKS_REVERIFIED.fetch_add(1, Relaxed);
             if std::env::var_os("RUSTDL_TRACE").is_some() {
                 eprintln!(
-                    "consistency wedge: Sat graph may admit a non-equality block (#661) — \
+                    "consistency wedge: Sat needs a blocking recheck (#661) — \
                      deciding on the main tableau"
                 );
             }
@@ -9218,7 +9219,7 @@ impl ConsistencyCache {
         rejected
     }
 
-    /// #661: `Sat`s of this cache not trusted for a non-equality block.
+    /// #661: `Sat`s of this cache sent for a blocking recheck.
     pub(crate) fn blocks_rejected(&self) -> u64 {
         self.blocks_rejected
             .load(std::sync::atomic::Ordering::Relaxed)
@@ -9242,7 +9243,7 @@ impl ConsistencyCache {
     /// [`Self::decide_checked`], also returning the model on `Sat` (#430): the same
     /// engine, the same configuration (the step cap lifted under a deadline), and the
     /// same extraction as [`Self::base_model_types`]. `None` on `Unsat` and `Stalled`. A
-    /// `Sat` rejected for a non-equality block comes back as `Stalled` (#661), and
+    /// `Sat` requiring a blocking recheck comes back as `Stalled` (#661), and
     /// [`Self::blocks_rejected`] says so.
     pub(crate) fn decide_capturing(
         &self,
@@ -9356,7 +9357,7 @@ impl ConsistencyCache {
         use owl_dl_tableau::hyper::HyperResult;
         let mut engine = self.build_seeded_engine();
         let verdict = engine.decide_with_deadline(HYPER_WEDGE_DEPTH, deadline);
-        // #661: a graph with a non-equality block need not be a model. It is still the
+        // #661: a potential block or transient obligation flags the graph. It remains the
         // witness, as before the check, and says so (`wedge_model_non_equality_block`).
         // Not counted: the consistency check that decides it counts it.
         let rejected = self.untrusted_sat(verdict, &mut engine, false);
@@ -15083,7 +15084,7 @@ impl PreparedOntology {
     }
 
     /// #661: decide consistency on the main tableau after the consistency wedge's `Sat`
-    /// was not trusted for a non-equality block. Bounded by
+    /// was sent for a blocking recheck. Bounded by
     /// [`wedge_block_verify_ms`] and `deadline`, at full effort, with no
     /// `ABox`-components retry. `Some(consistent)`, or `None` on a give-up (the
     /// deadline, the node cap, `NoVerdict`). A verdict, or a give-up on the check's own

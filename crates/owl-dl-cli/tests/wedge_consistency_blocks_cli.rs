@@ -281,3 +281,39 @@ fn scoped_generation_keeps_the_consistency_recheck() {
     );
     assert_eq!(v["consistency_wedge_blocks_reverified"], 0, "{v}");
 }
+
+/// A T-successor can lack its sibling's disjunct until later in the
+/// decision. At SAT both branches have caught up, and the final scan
+/// alone cannot see the earlier obligation.
+#[test]
+fn scoped_pair2_keeps_transient_verification_trigger() {
+    let path = fixture("pair2_abox_ctl");
+    for refire in ["0", "1"] {
+        for cache in ["0", "1"] {
+            let flags = [
+                ("RUSTDL_WEDGE_EQUAL_PARENT_LABELS", "1"),
+                ("RUSTDL_WEDGE_REFIRE_ALL", refire),
+                ("RUSTDL_WEDGE_BLOCK_WITNESS", cache),
+                ("RUSTDL_WEDGE_BLOCK_MEMO", cache),
+            ];
+            for cmd in ["consistent", "classify", "realize"] {
+                let v = json_env(&[cmd, "--json", &path], &flags);
+                if cmd != "realize" {
+                    assert_eq!(v["consistent"], true, "{cmd}: {v}");
+                }
+                assert_eq!(v["relies_on_trusted_consistency"], false, "{cmd}: {v}");
+                assert_eq!(v["consistency_wedge_blocks_reverified"], 1, "{cmd}: {v}");
+            }
+        }
+    }
+    for option in [
+        "RUSTDL_WEDGE_BLOCK_VERIFY_MS",
+        "RUSTDL_WEDGE_CONSISTENCY_VERIFY_BLOCKS",
+    ] {
+        let v = json_env(
+            &["consistent", "--json", &path],
+            &[("RUSTDL_WEDGE_EQUAL_PARENT_LABELS", "1"), (option, "0")],
+        );
+        assert_eq!(v["relies_on_trusted_consistency"], true, "{option}: {v}");
+    }
+}

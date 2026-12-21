@@ -23,6 +23,7 @@ impl ElSession {
     /// Conversion or classification failure keeps the last committed source
     /// and answers. A subsequent edit may need to rebuild the index.
     pub fn replace(&mut self, next: Onto) -> Result<Update, ReasonError> {
+        let start = self.begin_edit()?;
         let depth = owl_dl_core::nesting::nesting_depth(&next)
             .max(owl_dl_core::nesting::nesting_depth(&self.source));
         owl_dl_core::nesting::with_stack_for_depth(depth, || {
@@ -45,7 +46,7 @@ impl ElSession {
                 .map(|a| &a.component)
                 .collect();
             let added: Vec<_> = additions.iter().collect();
-            let outcome = self.advance(&added, &deleted);
+            let outcome = self.advance(&added, &deleted, start);
             if outcome.is_err() {
                 self.source = old;
                 self.index = None;

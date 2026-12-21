@@ -552,6 +552,10 @@ impl Index {
 }
 #[cfg(test)]
 impl Index {
+    pub(super) fn retirement_count(&self) -> usize {
+        self.retirements
+    }
+
     pub(super) fn check_links(&self) {
         let mut expected = vec![Vec::<(usize, usize)>::new(); self.watch.len()];
         for (id, rule) in self.rules.iter().enumerate() {

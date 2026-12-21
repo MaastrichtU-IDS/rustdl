@@ -34,6 +34,8 @@ pub struct Receipt {
 }
 
 /// A full named taxonomy or a patch against exactly one preceding revision.
+/// A false completeness_guaranteed includes cut cases. Unlike classify --json,
+/// there is no separate incomplete flag. Only Receipt::update carries the rebuild reason.
 /// All identifiers are IRIs. Replace complete rows, then recompute derived
 /// views (equivalence and direct parents) from the resulting relation.
 #[derive(Debug)]

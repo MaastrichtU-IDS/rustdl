@@ -42,6 +42,12 @@ impl ElSession {
             a.sort_unstable();
             b.sort_unstable();
             assert_eq!(a, b, "equivalence {name}");
+            // Compare by IRI and prime the lazy index for the next edit.
+            let mut a = got.direct_subsumers(name);
+            let mut b = fresh.direct_subsumers(name);
+            a.sort_unstable();
+            b.sort_unstable();
+            assert_eq!(a, b, "direct subsumers of {name}");
         }
     }
 }
@@ -689,4 +695,83 @@ fn unsupported_removal_and_global_mixed_update_rebuild() {
         .expect("global"),
         Update::Fresh(Rebuild::Global)
     );
+}
+
+#[test]
+fn direct_subsumers_after_declaration_only_retirement() {
+    // No logical trigger fires, so only compaction can invalidate the cache.
+    let mut source = base().source;
+    let decl = ontology("Declaration(Class(:AA))");
+    edit_source(&mut source, &decl, &Onto::new());
+    let mut s = ElSession::new(source).expect("session");
+    s.check_fresh = true;
+    s.assert_fresh();
+    assert_eq!(
+        s.apply(&Onto::new(), &decl).expect("retire"),
+        Update::Local {
+            subjects: 0,
+            axioms: 0
+        }
+    );
+}
+
+#[test]
+fn global_rule_survives_edge_removals() {
+    let global = ontology("SubClassOf(owl:Thing :G)");
+    let mut source = global.clone();
+    let edges: Vec<_> = (0..8)
+        .map(|i| ontology(&format!("SubClassOf(:L{i} :R{i})")))
+        .collect();
+    for edge in &edges {
+        edit_source(&mut source, edge, &Onto::new());
+    }
+    let mut s = ElSession::new(source).expect("session");
+    s.check_fresh = true;
+    // Force the global rule into the last slot regardless of set iteration
+    // order, so the very first swap_remove must repair its reference.
+    let mut ix = Index::default();
+    for ax in edges.iter().chain([&global]).flat_map(|o| o.iter()) {
+        ix.add(&ax.component);
+    }
+    let mut scratch = Scratch::default();
+    for name in s.result.classes() {
+        let sig = ix.extract(Some(name), &mut scratch);
+        ix.signatures.push(sig);
+    }
+    s.index = Some(ix);
+    for edge in &edges[..7] {
+        let update = s.apply(&Onto::new(), edge).expect("delete edge");
+        assert!(matches!(update, Update::Local { .. }), "{update:?}");
+        assert!(s.result.is_subclass("urn:session:L7", "urn:session:G"));
+    }
+    assert_eq!(
+        s.apply(&Onto::new(), &global).expect("remove global"),
+        Update::Fresh(Rebuild::Removal)
+    );
+}
+
+#[test]
+fn cumulative_removals_rebuild_once_then_resume() {
+    let mut s = base();
+    s.check_fresh = false;
+    let edge = ontology("SubClassOf(:A :B)");
+    let empty = Onto::new();
+    for n in 1..=4098 {
+        let update = s.apply(&empty, &edge).expect("remove");
+        if n == 4097 {
+            assert_eq!(update, Update::Fresh(Rebuild::Removal));
+        } else {
+            assert!(
+                matches!(update, Update::Local { .. }),
+                "removal {n}: {update:?}"
+            );
+        }
+        if n >= 4096 {
+            s.assert_fresh();
+        }
+        assert!(matches!(
+            s.add(&edge).expect("restore"),
+            Update::Local { .. }
+        ));
+    }
 }

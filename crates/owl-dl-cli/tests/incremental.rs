@@ -10,11 +10,15 @@ use horned_owl::{
 use owl_dl_reasoner::session::ElSession;
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
-use std::process::{Child, ChildStdout, Command, Stdio};
+use std::process::{ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::mpsc;
+use std::time::Duration;
 
 type Onto = SetOntology<RcStr>;
 struct Client {
-    child: Child,
+    input: Option<ChildStdin>,
+    cancel: mpsc::Sender<()>,
+    watchdog: Option<std::thread::JoinHandle<bool>>,
     out: BufReader<ChildStdout>,
     revision: u64,
     rows: serde_json::Map<String, Value>,
@@ -29,8 +33,32 @@ impl Client {
             .spawn()
             .expect("spawn");
         let out = BufReader::new(child.stdout.take().expect("stdout"));
+        let input = child.stdin.take();
+        // Own the process outside the test thread so blocked pipe reads,
+        // writes and shutdown are all bounded. Always reap on panic.
+        let (cancel, rx) = mpsc::channel();
+        let watchdog = std::thread::spawn(move || {
+            let deadline = std::time::Instant::now() + Duration::from_secs(150);
+            loop {
+                if let Ok(Some(status)) = child.try_wait() {
+                    return status.success();
+                }
+                if std::time::Instant::now() >= deadline
+                    || !matches!(
+                        rx.recv_timeout(Duration::from_millis(50)),
+                        Err(mpsc::RecvTimeoutError::Timeout)
+                    )
+                {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return false;
+                }
+            }
+        });
         Self {
-            child,
+            input,
+            cancel,
+            watchdog: Some(watchdog),
             out,
             revision: 0,
             rows: serde_json::Map::new(),
@@ -38,7 +66,7 @@ impl Client {
     }
 
     fn send(&mut self, line: &str) -> Value {
-        writeln!(self.child.stdin.as_mut().expect("stdin"), "{line}").expect("write");
+        writeln!(self.input.as_mut().expect("stdin"), "{line}").expect("write");
         let mut response = String::new();
         self.out.read_line(&mut response).expect("reply");
         let msg: Value = serde_json::from_str(&response).expect("one JSON object");
@@ -98,9 +126,25 @@ impl Client {
         assert_eq!(msg["dropped"], full.dropped);
     }
     fn close(mut self) {
-        drop(self.child.stdin.take());
-        assert!(self.child.wait().expect("wait").success());
+        drop(self.input.take());
+        assert!(
+            self.watchdog
+                .take()
+                .expect("watchdog")
+                .join()
+                .expect("wait"),
+            "server failed or timed out"
+        );
         assert!(self.out.fill_buf().expect("EOF").is_empty());
+    }
+}
+
+impl Drop for Client {
+    fn drop(&mut self) {
+        if let Some(thread) = self.watchdog.take() {
+            let _ = self.cancel.send(());
+            let _ = thread.join();
+        }
     }
 }
 

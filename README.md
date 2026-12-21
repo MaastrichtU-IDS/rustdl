@@ -419,7 +419,8 @@ Diagnostics: `RUSTDL_TRACE=1` (one stderr line per search/branch decision);
 ### Persistent incremental classification (experimental JSONL v1)
 
 Run `rustdl incremental --jsonl` with one client per process. Send one
-UTF-8 JSON object per line on stdin (maximum 256 MiB including the newline).
+UTF-8 JSON object per line on stdin (maximum 256 MiB excluding the LF).
+Persistence is in memory only. The service writes no session state to disk.
 Read the flushed response on stdout before sending the next request.
 Diagnostics use stderr. EOF ends the session. For example, send these lines
 in order.
@@ -467,7 +468,11 @@ Check `inconsistent`, `consistency_undetermined`, `dropped` (count) and
 request can still have incomplete reasoning. The `receipt` is null until
 the first edit. It reports the update route, rebuild reason when applicable,
 row counts, batch conversion, compaction and session update time in
-`elapsed_ms`, excluding parsing and response construction.
+`elapsed_ms`, excluding parsing and response construction. For fresh updates
+`receipt.update.reason` is one of `Removal`, `NoCleanBase`, `Fragment`,
+`Conversion`, `EntityType`, `Unsupported`, `Global`, `LargeModule`, `Module` or
+`Other`. Treat unknown reasons and update kinds (including `other`) as
+diagnostics only. Always use the response status and taxonomy flags.
 
 ## Protégé plugin
 

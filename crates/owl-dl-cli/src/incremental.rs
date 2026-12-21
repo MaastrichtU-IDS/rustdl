@@ -5,7 +5,7 @@ use horned_owl::{
     model::{Component, RcStr},
     ontology::set::SetOntology,
 };
-use owl_dl_reasoner::session::{ElSession, Receipt, Update};
+use owl_dl_reasoner::session::{ElSession, Rebuild, Receipt, Update};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::io::{self, BufRead, Read, Write};
@@ -46,12 +46,27 @@ fn parse(text: &str) -> Result<SetOntology<RcStr>> {
     Ok(source)
 }
 
+fn reason_name(reason: Rebuild) -> &'static str {
+    match reason {
+        Rebuild::Removal => "Removal",
+        Rebuild::NoCleanBase => "NoCleanBase",
+        Rebuild::Fragment => "Fragment",
+        Rebuild::Conversion => "Conversion",
+        Rebuild::EntityType => "EntityType",
+        Rebuild::Unsupported => "Unsupported",
+        Rebuild::Global => "Global",
+        Rebuild::LargeModule => "LargeModule",
+        Rebuild::Module => "Module",
+        _ => "Other",
+    }
+}
+
 fn receipt(r: &Receipt) -> Value {
     let route = match r.update {
         Update::Local { subjects, axioms } => {
             json!({"kind":"local","subjects":subjects,"axioms":axioms})
         }
-        Update::Fresh(reason) => json!({"kind":"fresh","reason":format!("{reason:?}")}),
+        Update::Fresh(reason) => json!({"kind":"fresh","reason":reason_name(reason)}),
         _ => json!({"kind":"other"}),
     };
     json!({
@@ -150,6 +165,17 @@ fn respond(
     Ok(())
 }
 
+fn oversized(line: &[u8], limit: u64) -> bool {
+    line.strip_suffix(b"\n").unwrap_or(line).len() as u64 > limit
+}
+
+#[test]
+fn payload_limit_excludes_lf() {
+    assert!(!oversized(b"abc\n", 3));
+    assert!(!oversized(b"abc", 3));
+    assert!(oversized(b"abcd", 3));
+}
+
 pub(super) fn run() -> Result<()> {
     let mut input = io::stdin().lock();
     let mut out = io::BufWriter::new(io::stdout().lock());
@@ -163,7 +189,7 @@ pub(super) fn run() -> Result<()> {
         if size == 0 {
             return Ok(());
         }
-        let result = if line.len() as u64 > MAX_LINE {
+        let result = if oversized(&line, MAX_LINE) {
             if !line.ends_with(b"\n") {
                 input.skip_until(b'\n')?;
             }

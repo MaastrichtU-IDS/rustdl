@@ -42,6 +42,7 @@ All notable changes to rustdl are documented here. Format is based on
   `revision()`, `last_receipt()` and `taxonomy(base)` expose session-local
   revisions, reuse counts and changed superclass rows. Missing or stale
   bases return a full snapshot. Failed edits preserve the last receipt.
+  Clients recompute equivalence groups and direct parents from the patched rows.
   Eligible additions now convert only the new batch, retaining whole-revision
   conversion for bases with cross-axiom dependencies outside the supported subset.
 - **`prove`, `instance`, `instances` and `instances-expr` (and Python's `is_instance_of`,

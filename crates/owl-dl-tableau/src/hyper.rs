@@ -1213,12 +1213,9 @@ pub struct HyperEngine<'c> {
     /// `≥2 ⊓ ≤1` unsat). Captured by save/restore.
     neq: Vec<(HNode, HNode)>,
     /// HF2-double-blocking flag (opt-in via [`with_double_blocking`]).
-    /// When `true`, [`is_blocked`] uses the Motik/Shearer/Horrocks 2009
-    /// §3.4 pair-blocking variant — `L(n) = L(m)` *and*
-    /// `L(parent(n)) = L(parent(m))` *and* equal incoming-edge role —
-    /// instead of anywhere blocking's subset check. Required for `Sat`-
-    /// soundness with inverse roles; without it, `RUSTDL_HYPERTABLEAU_TRUST_SAT`
-    /// is corpus-only safe (see SIO finding).
+    /// Match the incoming role and check both child and parent labels.
+    /// The default inclusion tests are weaker than pairwise equality
+    /// (Motik/Shearer/Horrocks 2009 §3.4). See #661 and #754.
     double_blocking: bool,
     /// `RUSTDL_WEDGE_NOMINAL_BLOCK_GUARD` (#361): see `is_blocked`. Cleared at the
     /// first blocking check when no nominal is visible.
@@ -1229,7 +1226,7 @@ pub struct HyperEngine<'c> {
     /// #765 `RUSTDL_WEDGE_FOLDED_SIBLING` (default ON): reject a sibling
     /// folded into the parent as a blocker for a distinct witness.
     folded_sibling_guard: bool,
-    /// #754: require parent label equality in all three pair-block checks.
+    /// #754: scope parent equality in all three pair-block checks.
     equal_parent_labels: bool,
     /// #661 `RUSTDL_WEDGE_BLOCK_VALIDATE` (default OFF), cached: check the pair blocks at
     /// every top-level `Sat` and count the verdict ([`crate::wedge_block_validation`]).
@@ -2760,10 +2757,9 @@ impl<'c> HyperEngine<'c> {
         self.disjoint_pairs.is_empty() && self.extra_indexes.disjoint_pairs.is_empty()
     }
 
-    /// Opt into HF2 double-blocking — the SROIQ-sound blocking
-    /// condition required for `Sat` soundness with inverse roles. Off
-    /// by default (preserves existing-test calibration); the production
-    /// HF5 wedge enables it via `RUSTDL_HYPER_DOUBLE_BLOCK`.
+    /// Opt into HF2 pair blocking. The production HF5 wedge enables
+    /// this via `RUSTDL_HYPER_DOUBLE_BLOCK`. Label inclusion can still
+    /// miss obligations along inverse roles (#661).
     #[must_use]
     pub fn with_double_blocking(mut self) -> Self {
         self.double_blocking = true;
@@ -3176,14 +3172,82 @@ impl<'c> HyperEngine<'c> {
         self.node_carries_nominal(self.resolve(np)) || self.node_carries_nominal(self.resolve(mp))
     }
 
-    /// #754: surplus parent labels can hide a second late delivery.
-    /// Keep the scan, cached witness and read-only validator in agreement.
-    fn parent_labels_match(&self, parent: &[ClassId], candidate: &[ClassId]) -> bool {
-        if self.equal_parent_labels {
-            parent == candidate
-        } else {
-            subset_sorted(parent, candidate)
+    /// #754: callers have established child label inclusion. For equal
+    /// children require equal parents, since a second delivery can still
+    /// arrive. For strict inclusion check only direct backwards obligations
+    /// from surplus blocker labels. This is a guard, not a model certificate.
+    fn parent_labels_match(
+        &self,
+        n: HNode,
+        m: HNode,
+        parent: &[ClassId],
+        candidate: &[ClassId],
+    ) -> bool {
+        if !subset_sorted(parent, candidate) {
+            return false;
         }
+        if !self.equal_parent_labels || parent.len() == candidate.len() {
+            return true;
+        }
+        let child = &self.nodes[n.index()];
+        let blocker = &self.nodes[m.index()];
+        if child.labels.len() == blocker.labels.len() {
+            return false;
+        }
+        let Some(edge) = child.parent_role else {
+            return false;
+        };
+        for &surplus in &blocker.labels {
+            if child.has(surplus) {
+                continue;
+            }
+            let key = surplus.index() as usize;
+            // A class atom may be indexed at either endpoint, in the
+            // shared base or in a per-query clause delta.
+            for (base, delta) in [
+                (&self.indexes.x_trigger, &self.extra_indexes.x_trigger),
+                (&self.indexes.succ_trigger, &self.extra_indexes.succ_trigger),
+            ] {
+                let extra = ClauseIndexDelta::trigger_pos(delta, key).map(|i| &delta[i].1);
+                for &ci in base.get(key).into_iter().chain(extra).flatten() {
+                    if self.forces_parent_label(ci, edge, parent, candidate) {
+                        return false;
+                    }
+                }
+            }
+        }
+        true
+    }
+
+    /// Does C(child) and the generating edge imply D(parent) where only
+    /// the blocker's parent has D? Check the signed role in body order.
+    fn forces_parent_label(
+        &self,
+        ci: usize,
+        edge: Role,
+        parent: &[ClassId],
+        candidate: &[ClassId],
+    ) -> bool {
+        let clause = self.clause(ci);
+        let [Atom::Class(dst, target)] = clause.head.as_slice() else {
+            return false;
+        };
+        let ([Atom::Class(_, source), Atom::Role(required, from, to)]
+        | [Atom::Role(required, from, to), Atom::Class(_, source)]) = clause.body.as_slice()
+        else {
+            return false;
+        };
+        if source == target || parent.contains(dst) || !candidate.contains(dst) {
+            return false;
+        }
+        let role = if from == source && to == target {
+            edge.flip()
+        } else if to == source && from == target {
+            edge
+        } else {
+            return false;
+        };
+        role_matches(role, *required, self.sub_roles.as_ref())
     }
 
     /// #765: a generated sibling may already have merged into the parent.
@@ -4063,8 +4127,9 @@ impl<'c> HyperEngine<'c> {
     /// * B3, the memo: `n` was found not blocked and since then no node ordered
     ///   before it was written (`Nodes::low_water`), no merge happened and no branch
     ///   was restored (which clears the memo). A blocker and its parent are both
-    ///   older than `n`, and `n`'s or its parent's labels growing can only make it
-    ///   harder to block, so the answer is still `false`.
+    ///   older than `n`. Under ordinary inclusion, growing `n` only makes
+    ///   blocking harder. With #754 it can consume a surplus trigger, so
+    ///   a write to `n` itself must also invalidate the negative memo.
     /// * B2, the witness: the node that last blocked `n`, re-checked with the same
     ///   predicate the scan applies to each candidate. If it still holds, the scan
     ///   would also find a blocker, so the answer is `true`.
@@ -4074,7 +4139,10 @@ impl<'c> HyperEngine<'c> {
         let pair_eligible = self.double_blocking && self.nodes.hdr(n.index()).parent.is_some();
         if self.block_memo_on
             && self.block_memo == Some((n, self.merges_done))
-            && self.nodes.low_water.is_none_or(|w| w >= n.index())
+            && self
+                .nodes
+                .low_water
+                .is_none_or(|w| w > n.index() || (!self.equal_parent_labels && w == n.index()))
         {
             self.stats.block_memo_hits += 1;
             if pair_eligible {
@@ -4140,6 +4208,8 @@ impl<'c> HyperEngine<'c> {
             && !self.folded_sibling(n, m, np, mp)
             && subset_sorted(&ln.labels, &lm.labels)
             && self.parent_labels_match(
+                n,
+                m,
                 &self.nodes[np.index()].labels,
                 &self.nodes[mp.index()].labels,
             )
@@ -4222,8 +4292,8 @@ impl<'c> HyperEngine<'c> {
     /// first that passes is the same node.
     fn blocked_scan_with(&mut self, n: HNode, ln_order: u32, indexed: bool) -> Option<HNode> {
         if self.double_blocking {
-            // HF2 double-blocking (Motik et al. §3.4): require equal
-            // labels + equal parent labels + equal incoming-edge role.
+            // HF2 pair blocking uses label inclusion at both endpoints
+            // and equal incoming roles. #754 can tighten the parent check.
             // The root is never blocked (no parent). Performance:
             // iterate only same-parent-role nodes via `block_index`
             // (O(bucket) vs O(n) for the full scan).
@@ -4353,6 +4423,8 @@ impl<'c> HyperEngine<'c> {
                         &self.nodes[n.index()].labels,
                         &self.nodes[m_hnode.index()].labels,
                     ) && self.parent_labels_match(
+                        n,
+                        m_hnode,
                         &self.nodes[np.index()].labels,
                         &self.nodes[mp.index()].labels,
                     ) && !(guard && self.node_has_visible_nominal(m_hnode))
@@ -15703,6 +15775,65 @@ mod block_cache_parity_tests {
             merged_with_hits > 0,
             "no run merged nodes while a cache answered ({runs} runs)"
         );
+    }
+
+    /// #754: growing the child consumes a backwards trigger, then consumes
+    /// the last surplus label. Both the negative memo and the positive
+    /// witness must agree with the scan across these transitions.
+    #[test]
+    fn scoped_parent_guard_rechecks_after_child_growth() {
+        let role = Role::Named(RoleId::new(0));
+        let [seed, common, trigger, spare, delivered] = [0, 1, 2, 3, 4].map(ClassId::new);
+        for body in [
+            vec![Atom::Role(role, X, 1), Atom::Class(trigger, 1)],
+            vec![Atom::Class(trigger, X), Atom::Role(role.flip(), X, 1)],
+        ] {
+            let target = if matches!(body[0], Atom::Role(..)) {
+                X
+            } else {
+                1
+            };
+            let clauses = [DlClause {
+                body,
+                head: vec![Atom::Class(delivered, target)],
+            }];
+            let mut engine = HyperEngine::new(&clauses, seed).with_double_blocking();
+            engine.equal_parent_labels = true;
+            let older_parent = engine.new_node();
+            engine.add_label(older_parent, seed, DepSet::EMPTY);
+            engine.add_label(older_parent, delivered, DepSet::EMPTY);
+            let mut make_child = |parent| {
+                let child = engine.new_node();
+                engine.set_parent(child, parent);
+                engine.nodes[child.index()].parent_role = Some(role);
+                if let Some(ix) = engine.block_index.as_mut() {
+                    ix.entry(role).or_default().push(child);
+                }
+                engine.add_label(child, common, DepSet::EMPTY);
+                child
+            };
+            let blocker = make_child(older_parent);
+            let child = make_child(HNode(0));
+            engine.add_label(blocker, trigger, DepSet::EMPTY);
+            engine.add_label(blocker, spare, DepSet::EMPTY);
+            assert!(!engine.is_blocked(child));
+            assert!(!engine.is_blocked(child));
+            assert_eq!(engine.stats.block_memo_hits, 1);
+            engine.add_label(child, trigger, DepSet::EMPTY);
+            assert!(
+                engine.is_blocked(child),
+                "only an unrelated surplus remains"
+            );
+            assert!(engine.is_blocked(child));
+            assert_eq!(engine.stats.block_witness_hits, 1);
+            engine.add_label(child, spare, DepSet::EMPTY);
+            assert!(
+                !engine.is_blocked(child),
+                "equal children require equal parents"
+            );
+            engine.add_label(HNode(0), delivered, DepSet::EMPTY);
+            assert!(engine.is_blocked(child), "equal parents allow the block");
+        }
     }
 
     /// B3 across a restore: "not blocked" in a branch does not survive going back

@@ -11,21 +11,46 @@ The second delivery is lost at a **strict subset block**. Re-firing only helps
 when a skipped generator becomes unblocked. Changing the default of
 `RUSTDL_WEDGE_REFIRE_ALL` would leave this miss in place.
 
-## Experimental parent equality
+## Experimental scoped parent equality
 
-`RUSTDL_WEDGE_EQUAL_PARENT_LABELS=1` requires equal parent label sets
-in the scan, cached witness check and validator. Child labels still use
-inclusion. The switch defaults off. Keep it off for ordinary use.
+Both `RUSTDL_WEDGE_EQUAL_PARENT_LABELS` and `RUSTDL_WEDGE_REFIRE_ALL`
+default off. The first flag now narrows the original equality experiment.
+The scan, witness recheck and read-only validator start with the usual
+label inclusions and matching generating role. If the parents differ,
+the guard applies two rules.
 
-On the 36 reconstructed ladders below and the seven existing fixtures,
-parent equality alone recovered the HermiT unsatisfiable sets. Enabling
-re-firing as well caused the satisfiable `late1_ctl` to exceed a 30-second
-wall limit. Equality alone also caused a severe slowdown on galen.
-Neither timeout establishes nontermination.
+- Equal child labels require equal parent labels.
+- When the blocker has extra labels, reject the block if a surplus class
+  would send a missing fact to the parent over the generating edge.
+  The check covers a direct Horn rule with one class and one role in the
+  body and a class on the opposite endpoint in the head. The destination
+  must be present on the blocker's parent. Role matching uses the hierarchy
+  available to the engine.
+
+When the child gains a surplus class, that class no longer distinguishes
+the blocker. A cached negative decision must therefore be invalidated
+even by a write to the child itself. The default subset rule keeps its
+existing cache behaviour.
+
+Requiring parent equality everywhere made galen expensive and, with
+re-firing, timed out on the satisfiable `late1_ctl` control. The scoped
+guard matches HermiT on all 43 fixtures with re-firing either off or on.
+With re-firing off the validator still rejects three SAT exits on
+`late1_ctl` (P, PM, Q). With both switches on it validates all 4,305 exits
+in this suite. This evidence does not establish soundness for arbitrary
+clauses or termination on other inputs.
+
+Keep both flags off in ordinary use. On the ORE 2015 classification
+sample, `ore_ont_12698.owl` completed at defaults but exceeded 90 seconds
+with the guard alone, with re-firing as well, and with the guard alone
+and both blocking caches disabled. Reproduce with one Rayon thread and
+`classify --json --pair-timeout-ms 1000`. The external timeout does not
+establish nontermination.
 
 Run `python3 scripts/check-wedge-754.py BASE HEAD robot.jar` with release
 binaries from main and this branch. Each output row gives the fixture,
-re-firing bit, arm and outcome. The script compares complete JSON for
+re-firing bit, arm and outcome. Rows marked `exits` report the total,
+validated and invalid SAT exits. The script compares complete JSON for
 the unset and explicit-off arms against the base, and uses a three-second
 wall limit per classification. The scan arm disables both blocking caches.
 

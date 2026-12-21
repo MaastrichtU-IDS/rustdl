@@ -69,6 +69,9 @@ def compare(args, path):
                 base = result
             if arm in ("default", "off"):
                 assert result == base, (path, arm, refire)
+            if arm == "validate":
+                check = result["wedge_block_validation"]
+                print(path.stem, refire, "exits", check["sat_exits"], check["validated"], check["invalid"])
             actual = sorted(x.split("#")[-1] for x in result["unsatisfiable"])
             print(path.stem, refire, arm, "match" if result["consistent"] and actual == expected else "miss")
 

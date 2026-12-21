@@ -132,21 +132,30 @@ fn stacked_delivery_is_detected_even_with_refiring() {
 /// #754, #661: the stricter parent check alone recovers both deliveries.
 /// Check the cached and uncached paths against the same `HermiT` results.
 #[test]
-fn equal_parent_labels_recover_stacked_delivery() {
-    for caches in ["1", "0"] {
-        let flags = [
-            ("RUSTDL_WEDGE_EQUAL_PARENT_LABELS", "1"),
-            ("RUSTDL_WEDGE_BLOCK_WITNESS", caches),
-            ("RUSTDL_WEDGE_BLOCK_MEMO", caches),
-            ("RUSTDL_WEDGE_BLOCK_VALIDATE", "1"),
-        ];
-        for &(dir, name) in FIXTURES.iter().chain(&[("wedge_refire", "stacked")]) {
-            let v = classify(dir, name, &flags);
-            assert_eq!(v["consistent"], true, "{name}: {v}");
-            assert_eq!(unsat(&v), set(&["G2", "P", "PM", "Q", "X"]), "{name}: {v}");
+fn scoped_parent_guard_recovers_stacked_delivery() {
+    for refire in ["0", "1"] {
+        for caches in ["1", "0"] {
+            let flags = [
+                ("RUSTDL_WEDGE_EQUAL_PARENT_LABELS", "1"),
+                ("RUSTDL_WEDGE_REFIRE_ALL", refire),
+                ("RUSTDL_WEDGE_BLOCK_WITNESS", caches),
+                ("RUSTDL_WEDGE_BLOCK_MEMO", caches),
+                ("RUSTDL_WEDGE_BLOCK_VALIDATE", "1"),
+            ];
+            for &(dir, name) in FIXTURES.iter().chain(&[("wedge_refire", "stacked")]) {
+                let v = classify(dir, name, &flags);
+                if refire == "1" {
+                    assert_eq!(v["wedge_block_validation"]["invalid"], 0, "{name}: {v}");
+                }
+                assert_eq!(v["consistent"], true, "{name}: {v}");
+                assert_eq!(unsat(&v), set(&["G2", "P", "PM", "Q", "X"]), "{name}: {v}");
+            }
+            let control = classify("nonsimple_tableau", "late1_ctl", &flags);
+            if refire == "1" {
+                assert_eq!(control["wedge_block_validation"]["invalid"], 0);
+            }
+            assert_eq!(control["consistent"], true);
+            assert!(unsat(&control).is_empty());
         }
-        let control = classify("nonsimple_tableau", "late1_ctl", &flags);
-        assert_eq!(control["consistent"], true);
-        assert!(unsat(&control).is_empty());
     }
 }

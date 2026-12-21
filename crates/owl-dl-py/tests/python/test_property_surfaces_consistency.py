@@ -111,8 +111,10 @@ CASES = [(n, s) for n in INCONSISTENT for s in PAYLOADS] + [("lp3_tbox", s) for 
 
 @pytest.mark.parametrize(("case", "suffix"), CASES)
 @pytest.mark.parametrize("surface", SURFACES)
-def test_an_inconsistent_kb_raises_on_every_surface(tmp_path, case, suffix, surface):
+def test_an_inconsistent_kb_raises_on_every_surface(tmp_path, case, suffix, surface, monkeypatch):
     if case == "lp3_tbox":
+        # Keep the tableau's live-node cap and remove the wall-clock cutoff.
+        monkeypatch.setenv("RUSTDL_PROPERTY_CONSISTENCY_MS", "0")
         path = _lp3(tmp_path, PAYLOADS[suffix])
     else:
         path = _write(tmp_path, case, INCONSISTENT[case], PAYLOADS[suffix])

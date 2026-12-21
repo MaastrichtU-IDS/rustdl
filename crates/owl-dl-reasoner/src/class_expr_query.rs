@@ -33,9 +33,27 @@ pub struct CeVerdict {
     data_case_split_risk: bool,
     complex_disjoint_unverified: usize,
     string_check_incomplete: u64,
+    unencoded_chain_block_sats: u64,
 }
 
 impl CeVerdict {
+    /// #674: main-tableau `Sat`s this query added to the process-global
+    /// [`crate::unencoded_chain_block_sats`] (#712): models that rested on a pair block in a
+    /// context whose role chains the #671 encoding did not cover, so a "satisfiable" / "not
+    /// entailed" / missing member may be a miss. For a negative verdict (the only kind this
+    /// can make a miss), [`Self::completeness_guaranteed`] is already `false` whenever this can
+    /// be non-zero (it requires the saturation fast path, which never runs the tableau). A delta of the global counter around the call: a query running
+    /// concurrently on another thread can add to it (an over-report).
+    #[must_use]
+    pub fn unencoded_chain_block_sats(&self) -> u64 {
+        self.unencoded_chain_block_sats
+    }
+
+    fn with_chain_block_sats(mut self, n: u64) -> Self {
+        self.unencoded_chain_block_sats = n;
+        self
+    }
+
     /// #722 stage 3b: string-language products the `RUSTDL_STRING_CHECK_WORK` budget cut,
     /// summed over the query and its lazy consistency check (#369). A cut loses a clash
     /// and never invents one, so "satisfiable" / "not entailed" may be a miss. Non-zero
@@ -76,6 +94,7 @@ impl CeVerdict {
             data_case_split_risk,
             complex_disjoint_unverified: 0,
             string_check_incomplete: 0,
+            unencoded_chain_block_sats: 0,
         }
     }
 
@@ -175,9 +194,27 @@ pub struct CeInstances {
     data_case_split_risk: bool,
     complex_disjoint_unverified: bool,
     string_check_incomplete: u64,
+    unencoded_chain_block_sats: u64,
 }
 
 impl CeInstances {
+    /// #674: main-tableau `Sat`s this query added to the process-global
+    /// [`crate::unencoded_chain_block_sats`] (#712): models that rested on a pair block in a
+    /// context whose role chains the #671 encoding did not cover, so a "satisfiable" / "not
+    /// entailed" / missing member may be a miss. For a negative verdict (the only kind this
+    /// can make a miss), [`Self::completeness_guaranteed`] is already `false` whenever this can
+    /// be non-zero (it requires the saturation fast path, which never runs the tableau). A delta of the global counter around the call: a query running
+    /// concurrently on another thread can add to it (an over-report).
+    #[must_use]
+    pub fn unencoded_chain_block_sats(&self) -> u64 {
+        self.unencoded_chain_block_sats
+    }
+
+    fn with_chain_block_sats(mut self, n: u64) -> Self {
+        self.unencoded_chain_block_sats = n;
+        self
+    }
+
     /// #722 stage 3b: as [`crate::InstanceFlags::string_check_incomplete`]. Non-zero
     /// voids [`Self::completeness_guaranteed`].
     #[must_use]
@@ -398,6 +435,14 @@ pub fn class_expression_satisfiable<A: ForIRI>(
     onto: &SetOntology<A>,
     ce: &ClassExpression<A>,
 ) -> Result<CeVerdict, ReasonError> {
+    let (r, n) = crate::with_chain_block_delta(|| class_expression_satisfiable_unwrapped(onto, ce));
+    r.map(|v| v.with_chain_block_sats(n))
+}
+
+fn class_expression_satisfiable_unwrapped<A: ForIRI>(
+    onto: &SetOntology<A>,
+    ce: &ClassExpression<A>,
+) -> Result<CeVerdict, ReasonError> {
     // #699: the probe copies the input (derived `Clone`, recursive); sized, or refused.
     let depth = owl_dl_core::nesting::nesting_depth(onto)
         .max(owl_dl_core::nesting::class_expression_depth(ce));
@@ -454,6 +499,7 @@ pub fn class_expression_satisfiable<A: ForIRI>(
             complex_disjoint_unverified: stats.complex_disjoint_unverified
                 + usize::from(lazy.complex_disjoint_unverified),
             string_check_incomplete,
+            unencoded_chain_block_sats: 0,
         })
     })
 }
@@ -464,6 +510,17 @@ pub fn class_expression_satisfiable<A: ForIRI>(
 /// # Errors
 /// As [`class_expression_satisfiable`].
 pub fn class_expression_entailed_subclass<A: ForIRI>(
+    onto: &SetOntology<A>,
+    sub_ce: &ClassExpression<A>,
+    sup_ce: &ClassExpression<A>,
+) -> Result<CeVerdict, ReasonError> {
+    let (r, n) = crate::with_chain_block_delta(|| {
+        class_expression_entailed_subclass_unwrapped(onto, sub_ce, sup_ce)
+    });
+    r.map(|v| v.with_chain_block_sats(n))
+}
+
+fn class_expression_entailed_subclass_unwrapped<A: ForIRI>(
     onto: &SetOntology<A>,
     sub_ce: &ClassExpression<A>,
     sup_ce: &ClassExpression<A>,
@@ -523,6 +580,7 @@ pub fn class_expression_entailed_subclass<A: ForIRI>(
             complex_disjoint_unverified: stats.complex_disjoint_unverified
                 + usize::from(lazy.complex_disjoint_unverified),
             string_check_incomplete,
+            unencoded_chain_block_sats: 0,
         })
     })
 }
@@ -534,6 +592,14 @@ pub fn class_expression_entailed_subclass<A: ForIRI>(
 /// # Errors
 /// As [`class_expression_satisfiable`].
 pub fn class_expression_instances<A: ForIRI>(
+    onto: &SetOntology<A>,
+    ce: &ClassExpression<A>,
+) -> Result<CeInstances, ReasonError> {
+    let (r, n) = crate::with_chain_block_delta(|| class_expression_instances_unwrapped(onto, ce));
+    r.map(|v| v.with_chain_block_sats(n))
+}
+
+fn class_expression_instances_unwrapped<A: ForIRI>(
     onto: &SetOntology<A>,
     ce: &ClassExpression<A>,
 ) -> Result<CeInstances, ReasonError> {
@@ -586,6 +652,7 @@ pub fn class_expression_instances<A: ForIRI>(
             data_case_split_risk: dcs,
             complex_disjoint_unverified: flags.complex_disjoint_unverified,
             string_check_incomplete: sci,
+            unencoded_chain_block_sats: 0,
         })
     })
 }

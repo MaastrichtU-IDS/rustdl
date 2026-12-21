@@ -233,8 +233,22 @@ before the 11 s mark in both arms. The bounds:
 - the unread ones together are capped at 64 × the total cap (262,144 at the defaults; #791);
 - the encoding's output is capped by `RUSTDL_NONSIMPLE_MAX_AXIOMS` (250,000).
 
-Past any of these the retry fails and the query keeps main's fallback, with the #712 count. The
-search that follows runs under the query's existing deadlines and node caps.
+Past any of these the retry fails and the query keeps main's unencoded fallback. The search
+that follows runs under the query's existing deadlines and node caps.
+
+**A failed retry is not itself signalled.** #712 counts only main-tableau `Sat`s that rested on
+a pair block in an unencoded context. It does not count analyses that fell back. So a query
+whose answer needed no such block says nothing, and only `RUSTDL_NONSIMPLE_REPORT=1` shows the
+fallback (`state_cap=true`).
+
+The unread cap scales with `RUSTDL_NONSIMPLE_MAX_STATES`. At `=64` (unread cap 4,096), `cap_lp3`'s
+roughly 8,400 unread states exceed it, so the retry falls back where #719's uncapped retry
+encoded:
+- `sat Q` reads `sat`, a miss (`HermiT`: unsat), with the #712 note;
+- `sat Z` reads `sat`, which is right, with no note.
+
+`tableau_parent_eq_cli.rs::a_retry_past_the_unread_cap_is_flagged_where_it_misses` pins both.
+At the default caps (unread cap 262,144) `cap_lp3` encodes.
 
 There is no memory guard: the RSS goes to the encoded ontology's preparation and search, not
 to the automata, and no portable guard can cap a process's RSS from inside a library call. A

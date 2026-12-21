@@ -1059,6 +1059,25 @@ fn the_instance_and_prove_surfaces_take_the_state_cap_retry() {
     let _ = std::fs::remove_file(&abox);
 }
 
+/// #791 (Codex's delta review): the cap on the retry's unread automata is 64 × the total cap,
+/// so `RUSTDL_NONSIMPLE_MAX_STATES=64` (4,096) is below `cap_lp3`'s ~8,400 unread states and
+/// the retry falls back, where main's (uncapped) retry encoded. `sat Q` then reads `sat`, a
+/// miss (`HermiT`: unsat), and must carry the #712 note. `sat Z` (sat, rightly) falls back too
+/// but says nothing: #712 counts blocked models in an unencoded context, not failed analyses.
+#[test]
+fn a_retry_past_the_unread_cap_is_flagged_where_it_misses() {
+    let path = fixture("cap_lp3");
+    let (code, out, err) = run_bounded(&["sat", &path, "http://ex/#Q"], &[], 120);
+    assert_eq!((code, out.trim()), (Some(0), "unsat"), "{err}");
+    let small = [("RUSTDL_NONSIMPLE_MAX_STATES", "64")];
+    let (code, out, err) = run_bounded(&["sat", &path, "http://ex/#Q"], &small, 120);
+    assert_eq!((code, out.trim()), (Some(0), "sat"), "{err}");
+    assert!(err.contains(NOTE), "{err}");
+    let (code, out, err) = run_bounded(&["sat", &path, "http://ex/#Z"], &small, 120);
+    assert_eq!((code, out.trim()), (Some(0), "sat"), "{err}");
+    assert!(!err.contains(NOTE), "{err}");
+}
+
 /// #791: `RUSTDL_NONSIMPLE_STATE_CAP_RETRY=0` restores main's answers on the four surfaces: P ⊑ ⊥
 /// is the known miss again (counted by #712), and with `Q(i)` the instance surfaces answer
 /// "no" / nothing, with the #712 note and, on `instances-expr --json`, a non-zero count.

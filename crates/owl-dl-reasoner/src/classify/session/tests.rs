@@ -87,6 +87,10 @@ fn retain_rows_across_equivalence_and_signature_growth() {
 fn rebuild_boundaries() {
     for (delta, reason) in [
         ("Declaration(ObjectProperty(:A))", Rebuild::EntityType),
+        (
+            "DisjointClasses(ObjectSomeValuesFrom(:r :A) :B)",
+            Rebuild::Fragment,
+        ),
         ("SubClassOf(:B ObjectUnionOf(:U :W))", Rebuild::Fragment),
         ("SubClassOf(owl:Thing :A)", Rebuild::Global),
         ("SubClassOf(:Z :A)", Rebuild::LargeModule),
@@ -119,16 +123,23 @@ fn sequence(source: Onto, check: bool) {
     names.sort_unstable();
     let mut local = 0;
     for step in 0..50 {
-        let a = &names[(step * 137 + 3) % names.len()];
-        let b = &names[(step * 71 + 4) % names.len()];
-        // Each pair commits a fresh leaf then changes an existing row
-        // reachable from it, so stale signatures fail on later steps.
-        let batch = step / 2;
-        let delta = if step % 2 == 0 {
-            format!("SubClassOf(:leaf{batch} <{a}>)")
-        } else {
-            let parent = &names[((step - 1) * 137 + 3) % names.len()];
-            format!("SubClassOf(<{parent}> <{b}>)")
+        // First change an existing parent of a newly committed leaf.
+        // Then arrange for a prior witness to match only the SECOND
+        // trigger of a new equivalence. Disjointness must reach both.
+        let batch = step / 5;
+        let a = &names[(batch * 137 + 3) % names.len()];
+        let b = &names[(batch * 71 + 4) % names.len()];
+        let c = &names[(batch * 43 + 7) % names.len()];
+        let delta = match step % 5 {
+            0 => format!("SubClassOf(:leaf{batch} <{a}>)"),
+            1 => format!("SubClassOf(<{a}> <{c}>)"),
+            2 => format!(
+                "SubClassOf(:w{batch} <{a}>) SubClassOf(:w{batch} ObjectSomeValuesFrom(:r{batch} <{b}>))"
+            ),
+            3 => format!(
+                "EquivalentClasses(:def{batch} ObjectIntersectionOf(<{a}> ObjectSomeValuesFrom(:r{batch} <{b}>)))"
+            ),
+            _ => format!("DisjointClasses(:def{batch} <{a}>)"),
         };
         let update = s.add(&ontology(&delta)).expect("commit");
         if matches!(update, Update::Local { .. }) {
@@ -240,5 +251,67 @@ fn source_type_change_survives_lowering() {
     assert_eq!(
         s.add(&ontology("Declaration(Class(:tag))")).expect("add"),
         Update::Fresh(Rebuild::EntityType)
+    );
+}
+
+#[test]
+fn labelled_term_batch_stays_local() {
+    let mut s = base();
+    let delta = ontology(
+        r#"<urn:terms>
+        Declaration(Class(:Term))
+        Declaration(DataProperty(:dp))
+        Declaration(AnnotationProperty(:note))
+        AnnotationAssertion(rdfs:label :Term "new term")
+        SubClassOf(:Term :A)"#,
+    );
+    let update = s.add(&delta).expect("add term");
+    assert!(matches!(update, Update::Local { .. }), "{update:?}");
+    assert!(s.result.is_subclass("urn:session:Term", "urn:session:C"));
+}
+
+#[test]
+fn data_existential_survives_local_updates() {
+    let mut s = ElSession::new(ontology(
+        "Declaration(DataProperty(:dp))
+        SubClassOf(:A DataSomeValuesFrom(:dp xsd:string))
+        SubClassOf(:P :Q) SubClassOf(:Q :R) SubClassOf(:R :S)
+        SubClassOf(:T :U) SubClassOf(:V :W)",
+    ))
+    .expect("session");
+    s.check_fresh = true;
+    for delta in [
+        "SubClassOf(:B :A)",
+        "SubClassOf(:A :C)",
+        "SubClassOf(:D :B)",
+    ] {
+        let update = s.add(&ontology(delta)).expect("add");
+        assert!(matches!(update, Update::Local { .. }), "{update:?}");
+        assert!(s.result.completeness_guaranteed());
+    }
+    assert!(s.result.is_subclass("urn:session:D", "urn:session:C"));
+}
+
+#[test]
+fn new_name_makes_existing_class_empty() {
+    let mut s = base();
+    let update = s
+        .add(&ontology("SubClassOf(:A :N) DisjointClasses(:N :B)"))
+        .expect("add");
+    assert!(matches!(update, Update::Local { .. }), "{update:?}");
+    assert_eq!(s.result.unsatisfiable_classes(), ["urn:session:A"]);
+}
+
+#[test]
+fn inconsistent_revision_cannot_supply_reusable_rows() {
+    let mut s = base();
+    let update = s
+        .add(&ontology("SubClassOf(owl:Thing owl:Nothing)"))
+        .expect("add");
+    assert_eq!(update, Update::Fresh(Rebuild::Global));
+    assert!(s.result.stats().inconsistent);
+    assert_eq!(
+        s.add(&ontology("SubClassOf(:N :B)")).expect("add"),
+        Update::Fresh(Rebuild::NoCleanBase)
     );
 }

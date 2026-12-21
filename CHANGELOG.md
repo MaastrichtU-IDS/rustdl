@@ -30,7 +30,8 @@ All notable changes to rustdl are documented here. Format is based on
   `# coherent: no unsatisfiable classes`. A script that parses either line needs updating.
 
 ### Added
-- Rust callers can opt into `owl_dl_reasoner::session::ElSession` (#777).
+- Rust callers can opt into the experimental, unstable
+  `owl_dl_reasoner::session::ElSession` API (#777).
   It reclassifies affected pure EL modules on additions and reports a fresh
   rebuild for removals, changes of fragment or type, and other unsafe edits.
 - `rustdl verify-el --max-rounds N` overrides the model construction round limit. Reaching the limit returns `unresolved` (exit 3). The default remains 8 rounds (#781).

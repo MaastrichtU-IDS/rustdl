@@ -1,4 +1,5 @@
 //! Opt-in, in-memory EL classification for a sequence of committed revisions.
+//! Experimental API. Types and update policies may change between releases.
 //! Additions reuse unchanged bottom-locality modules. Other edits use the
 //! regular classifier, including its uncertainty and dropped-axiom reporting.
 //! The caller supplies the resolved import closure and keeps engine settings
@@ -22,6 +23,7 @@ type Comp = Component<RcStr>;
 
 /// Reason a committed edit used fresh classification.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Rebuild {
     /// At least one source component was removed.
     Removal,
@@ -45,6 +47,7 @@ pub enum Rebuild {
 
 /// How a revision was classified.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Update {
     /// Full classification, with the reason reuse was declined.
     Fresh(Rebuild),
@@ -57,6 +60,7 @@ pub enum Update {
     },
 }
 
+/// Experimental Rust API with an unstable interface.
 /// A private source revision and its public named-class taxonomy.
 /// No session state is built by ordinary classification.
 pub struct ElSession {
@@ -121,12 +125,11 @@ fn allowed(c: &Comp) -> bool {
         }
     }
     match c {
-        Component::DeclareClass(_)
-        | Component::DeclareNamedIndividual(_)
-        | Component::DeclareObjectProperty(_) => true,
+        // Metadata and declarations still enter the source and type index.
+        c if !crate::justify::is_logical(c) => true,
         Component::SubClassOf(a) => el(&a.sub) && el(&a.sup),
         Component::EquivalentClasses(a) => a.0.iter().all(el),
-        Component::DisjointClasses(a) => a.0.iter().all(el),
+        Component::DisjointClasses(a) => a.0.iter().all(|x| matches!(x, Ce::Class(_))),
         _ => false,
     }
 }

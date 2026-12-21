@@ -32,6 +32,20 @@ the blocker. A cached negative decision must therefore be invalidated
 even by a write to the child itself. The default subset rule keeps its
 existing cache behaviour.
 
+### Consistency verification
+
+The consistency check still considers ordinary subset candidates on
+the finished graph, even if the scoped rule refused them during
+generation. Otherwise a stricter rule can silently remove a reason
+to ask the main tableau to verify a wedge SAT. This happened on ORE
+10874, 16535, 3313 and 5184. The extra candidates have unequal parent
+labels, so the first such candidate immediately triggers verification.
+The check uses the existing deadline. A give-up retains the trust flag.
+
+This is a conservative trigger for verification. It does not authorize
+a block, replay the default search, or guarantee a separate check when
+the finished graph has no such candidate.
+
 ### Generation order under the guard
 
 Two ORE inputs exposed different ways to expand a path before the

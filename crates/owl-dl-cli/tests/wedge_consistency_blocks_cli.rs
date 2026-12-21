@@ -242,3 +242,42 @@ fn a_main_tableau_sat_outside_the_regime_verifies_nothing() {
         }
     }
 }
+
+/// #794: both r-children are C, but only one parent carries A.
+/// The scoped rule refuses the block. The ordinary subset candidate
+/// must still trigger the independent check, even with caches disabled.
+#[test]
+fn scoped_generation_keeps_the_consistency_recheck() {
+    let path = fixture("scoped_parents");
+    for refire in ["0", "1"] {
+        for cache in ["0", "1"] {
+            let flags = [
+                ("RUSTDL_WEDGE_EQUAL_PARENT_LABELS", "1"),
+                ("RUSTDL_WEDGE_REFIRE_ALL", refire),
+                ("RUSTDL_WEDGE_BLOCK_WITNESS", cache),
+                ("RUSTDL_WEDGE_BLOCK_MEMO", cache),
+            ];
+            for cmd in ["consistent", "classify"] {
+                let v = json_env(&[cmd, "--json", &path], &flags);
+                assert_eq!(v["consistent"], true, "{cmd}: {v}");
+                assert_eq!(v["relies_on_trusted_consistency"], false, "{cmd}: {v}");
+                assert_eq!(v["consistency_wedge_blocks_reverified"], 1, "{cmd}: {v}");
+            }
+        }
+    }
+    // A check with no time to decide must retain the trust flag.
+    let v = json_env(
+        &["consistent", "--json", &path],
+        &[
+            ("RUSTDL_WEDGE_EQUAL_PARENT_LABELS", "1"),
+            ("RUSTDL_WEDGE_BLOCK_VERIFY_MS", "0"),
+        ],
+    );
+    assert_eq!(v["relies_on_trusted_consistency"], true, "{v}");
+    let ctl = fixture("equality_blocks_only");
+    let v = json_env(
+        &["consistent", "--json", &ctl],
+        &[("RUSTDL_WEDGE_EQUAL_PARENT_LABELS", "1")],
+    );
+    assert_eq!(v["consistency_wedge_blocks_reverified"], 0, "{v}");
+}

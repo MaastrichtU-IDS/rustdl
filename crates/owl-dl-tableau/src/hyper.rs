@@ -3921,6 +3921,16 @@ impl<'c> HyperEngine<'c> {
         self.stats.merge_churn_stops
     }
 
+    /// #661, #754: keep the consistency safety check at least as broad
+    /// as the ordinary subset rule, even when generation refused a pair.
+    /// A newly admitted candidate necessarily has unequal parent labels,
+    /// so it triggers rechecking immediately. All other candidates retain
+    /// their order. This takes one scan under the existing deadline and
+    /// never authorizes blocking or changes the validator's predicate.
+    pub fn needs_consistency_recheck(&mut self, deadline: Option<Instant>) -> Option<bool> {
+        self.scan_non_equality::<true>(deadline)
+    }
+
     /// #661: whether the graph holds a block that is not an *equality* block. Call it
     /// only after a `Sat`, on the graph that `Sat` left.
     ///
@@ -3957,6 +3967,13 @@ impl<'c> HyperEngine<'c> {
     ///   blocks on node labels alone, and a parentless node is skipped here, so a block
     ///   that never compared parents is not reported.
     pub fn has_non_equality_block(&mut self, deadline: Option<Instant>) -> Option<bool> {
+        self.scan_non_equality::<false>(deadline)
+    }
+
+    fn scan_non_equality<const RECHECK: bool>(
+        &mut self,
+        deadline: Option<Instant>,
+    ) -> Option<bool> {
         let saved = self.stats.clone();
         self.nodes.sync();
         let guard_inert = !self.nominal_guard || self.nominals.is_none_or(|(_, c)| c == 0);
@@ -3982,7 +3999,7 @@ impl<'c> HyperEngine<'c> {
                 .filter(|&w| w != u32::MAX)
                 .map(HNode)
                 .filter(|&w| self.witness_still_blocks(n, w, order));
-            let Some(m) = witness.or_else(|| self.blocked_scan(n, order)) else {
+            let Some(m) = witness.or_else(|| self.blocked_scan::<RECHECK>(n, order)) else {
                 continue;
             };
             let mp = self.nodes[m.index()].parent.unwrap_or(m);
@@ -4108,7 +4125,7 @@ impl<'c> HyperEngine<'c> {
                 // Shadow: the full scan must agree. It runs without touching the
                 // stats, so debug and release builds take the same decisions.
                 let saved = self.stats.clone();
-                let scanned = self.blocked_scan(n, ln_order).is_some();
+                let scanned = self.blocked_scan::<false>(n, ln_order).is_some();
                 self.stats = saved;
                 debug_assert_eq!(
                     scanned, answer,
@@ -4117,7 +4134,7 @@ impl<'c> HyperEngine<'c> {
             }
             return answer;
         }
-        let blocker = self.blocked_scan(n, ln_order);
+        let blocker = self.blocked_scan::<false>(n, ln_order);
         if cacheable {
             match blocker {
                 Some(m) if self.block_witness_on => {
@@ -4232,18 +4249,18 @@ impl<'c> HyperEngine<'c> {
     }
 
     /// The blocking scan behind [`Self::is_blocked`]: the first blocker found, if any.
-    fn blocked_scan(&mut self, n: HNode, ln_order: u32) -> Option<HNode> {
+    fn blocked_scan<const RECHECK: bool>(&mut self, n: HNode, ln_order: u32) -> Option<HNode> {
         let indexed = self.block_label_index_on && self.wants_label_index(n);
         if indexed {
             self.ensure_label_index();
         }
-        let found = self.blocked_scan_with(n, ln_order, indexed);
+        let found = self.blocked_scan_with::<RECHECK>(n, ln_order, indexed);
         #[cfg(debug_assertions)]
         if indexed {
             // Shadow (#613 B4): the indexed scan must return the very node the full
             // scan returns. Re-run without the index, stats untouched.
             let saved = self.stats.clone();
-            let full = self.blocked_scan_with(n, ln_order, false);
+            let full = self.blocked_scan_with::<RECHECK>(n, ln_order, false);
             self.stats = saved;
             debug_assert_eq!(
                 found, full,
@@ -4306,7 +4323,12 @@ impl<'c> HyperEngine<'c> {
     /// `n`, restricted to the bucket (pair blocking): the same nodes as the bucket
     /// scan's that can pass the subset test, in the same (ascending) order, so the
     /// first that passes is the same node.
-    fn blocked_scan_with(&mut self, n: HNode, ln_order: u32, indexed: bool) -> Option<HNode> {
+    fn blocked_scan_with<const RECHECK: bool>(
+        &mut self,
+        n: HNode,
+        ln_order: u32,
+        indexed: bool,
+    ) -> Option<HNode> {
         if self.double_blocking {
             // HF2 pair blocking uses label inclusion at both endpoints
             // and equal incoming roles. #754 can tighten the parent check.
@@ -4438,12 +4460,19 @@ impl<'c> HyperEngine<'c> {
                     if subset_sorted(
                         &self.nodes[n.index()].labels,
                         &self.nodes[m_hnode.index()].labels,
-                    ) && self.parent_labels_match(
-                        n,
-                        m_hnode,
-                        &self.nodes[np.index()].labels,
-                        &self.nodes[mp.index()].labels,
-                    ) && !(guard && self.node_has_visible_nominal(m_hnode))
+                    ) && (if RECHECK {
+                        subset_sorted(
+                            &self.nodes[np.index()].labels,
+                            &self.nodes[mp.index()].labels,
+                        )
+                    } else {
+                        self.parent_labels_match(
+                            n,
+                            m_hnode,
+                            &self.nodes[np.index()].labels,
+                            &self.nodes[mp.index()].labels,
+                        )
+                    }) && !(guard && self.node_has_visible_nominal(m_hnode))
                     {
                         // #376: a would-be blocker that stands for an individual's
                         // `≤`-witness is refused (see `nn_counted`).
@@ -15935,6 +15964,12 @@ mod block_cache_parity_tests {
             assert!(
                 !engine.is_blocked(child),
                 "equal children require equal parents"
+            );
+            assert_eq!(engine.has_non_equality_block(None), Some(false));
+            assert_eq!(engine.needs_consistency_recheck(None), Some(true));
+            assert!(
+                !engine.is_blocked(child),
+                "the recheck must not permit generation to block"
             );
             engine.add_label(HNode(0), delivered, DepSet::EMPTY);
             assert!(engine.is_blocked(child), "equal parents allow the block");

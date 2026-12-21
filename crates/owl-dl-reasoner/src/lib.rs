@@ -7953,7 +7953,9 @@ pub fn wedge_consistency_enabled() -> bool {
 /// `RUSTDL_WEDGE_CONSISTENCY_VERIFY_BLOCKS` (#661): **default ON**, `=0` reverts.
 ///
 /// The consistency wedge's `Sat` is not trusted when its graph holds a block that is
-/// not an equality block ([`owl_dl_tableau::hyper::HyperEngine::has_non_equality_block`]).
+/// not an equality block ([`owl_dl_tableau::hyper::HyperEngine::needs_consistency_recheck`]).
+/// Under scoped blocking (#754) this includes a non-equality candidate
+/// the ordinary subset rule would accept on the finished graph.
 /// The wedge's pair-blocking is a subset condition, and unravelling such a block can
 /// violate a clause that reads the blocker's surplus labels across the edge, so the
 /// graph need not be a model: `consistent` answered `true` on KBs `HermiT` finds
@@ -9192,7 +9194,7 @@ impl ConsistencyCache {
             && {
                 let deadline = std::time::Instant::now()
                     + std::time::Duration::from_millis(wedge_block_verify_ms());
-                let found = engine.has_non_equality_block(Some(deadline));
+                let found = engine.needs_consistency_recheck(Some(deadline));
                 if found.is_none() && std::env::var_os("RUSTDL_TRACE").is_some() {
                     eprintln!(
                         "consistency wedge: the non-equality-block scan ran out of its \
@@ -9207,7 +9209,7 @@ impl ConsistencyCache {
             CONSISTENCY_WEDGE_BLOCKS_REVERIFIED.fetch_add(1, Relaxed);
             if std::env::var_os("RUSTDL_TRACE").is_some() {
                 eprintln!(
-                    "consistency wedge: Sat graph has a non-equality block (#661) — \
+                    "consistency wedge: Sat graph may admit a non-equality block (#661) — \
                      deciding on the main tableau"
                 );
             }

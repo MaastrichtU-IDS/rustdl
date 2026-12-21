@@ -15,6 +15,10 @@ fn unsat(body: &str) -> Vec<String> {
         Declaration(ObjectProperty(:s)) Declaration(ObjectProperty(:q))
         {body})"
     );
+    unsat_source(&source)
+}
+
+fn unsat_source(source: &str) -> Vec<String> {
     let (ontology, _): (SetOntology<RcStr>, _) = read(
         &mut std::io::Cursor::new(source),
         ParserConfiguration::default(),
@@ -82,6 +86,7 @@ fn w0724_rewrites_preserve_the_qualified_maximum_clash() {
             "ObjectMinCardinality(1 ",
         ),
     ];
+    let mut failures = Vec::new();
     for mask in 0..(1 << rewrites.len()) {
         let mut body = W0724.to_owned();
         let mut applied = Vec::new();
@@ -95,13 +100,20 @@ fn w0724_rewrites_preserve_the_qualified_maximum_clash() {
         if body.contains("ObjectHasSelf(:t)") {
             body.push_str(" Declaration(ObjectProperty(:t)) SubObjectPropertyOf(:t :r)");
         }
-        assert_eq!(unsat(&body), ["A", "B", "E"], "{applied:?}");
+        let got = unsat(&body);
+        if got != ["A", "B", "E"] {
+            failures.push(format!("mask {mask} {applied:?}: {got:?}"));
+        }
         let single = body.replace(
             "ObjectMinCardinality(2 :q :E)",
             "ObjectMinCardinality(1 :q :E)",
         );
-        assert!(unsat(&single).is_empty(), "{applied:?}");
+        let got = unsat(&single);
+        if !got.is_empty() {
+            failures.push(format!("control {mask} {applied:?}: {got:?}"));
+        }
     }
+    assert!(failures.is_empty(), "{failures:?}");
 }
 
 #[test]
@@ -187,5 +199,105 @@ fn scoped_bounds_and_reversed_implications_do_not_force_identity() {
     ] {
         let control = W0724.replace(from, to);
         assert!(unsat(&control).is_empty(), "{control}");
+    }
+}
+
+#[test]
+fn scoped_maximum_and_domain_premise_must_hold_at_the_loop_node() {
+    // #804 review p6 and n18 (both positive). Preserve the declarations
+    // and order from the original files, which differ only in the maximum.
+    let p6 = "Prefix(:=<http://ex.org/>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Ontology(
+Declaration(Class(:A)) Declaration(Class(:B)) Declaration(Class(:D)) Declaration(Class(:E)) Declaration(Class(:F))
+Declaration(ObjectProperty(:r)) Declaration(ObjectProperty(:ri)) Declaration(ObjectProperty(:s)) Declaration(ObjectProperty(:q))
+Declaration(ObjectProperty(:t)) Declaration(ObjectProperty(:u))
+InverseObjectProperties(:r :ri)
+SubClassOf(:A ObjectMaxCardinality(1 :r))
+SubClassOf(:A ObjectSomeValuesFrom(:s :B))
+SubClassOf(:A ObjectHasSelf(:r))
+SubClassOf(:B ObjectMinCardinality(2 :q :E))
+SubClassOf(:B ObjectMaxCardinality(1 :q :A))
+SubClassOf(:E ObjectSomeValuesFrom(:ri :A))
+)
+";
+    let n18 = p6.replace(
+        "SubClassOf(:A ObjectMaxCardinality",
+        "ObjectPropertyDomain(:s ObjectMaxCardinality",
+    );
+    let mut failures = Vec::new();
+    for (name, source) in [("p6", p6), ("n18", n18.as_str())] {
+        let got = unsat_source(source);
+        if got != ["A", "B", "E"] {
+            failures.push((name, got));
+        }
+    }
+    // An incoming s edge or a vacuous lower bound does not establish
+    // membership in the domain of s. A bound on D ⊑ A need not hold on A.
+    let edge = "ObjectSomeValuesFrom(:s :B)";
+    for (name, source) in [
+        (
+            "incoming s edge",
+            n18.replace(edge, "ObjectSomeValuesFrom(ObjectInverseOf(:s) :B)"),
+        ),
+        (
+            "maximum on subclass",
+            p6.replace(
+                "SubClassOf(:A ObjectMaxCardinality(1 :r))",
+                "SubClassOf(:D :A) SubClassOf(:D ObjectMaxCardinality(1 :r))",
+            ),
+        ),
+        (
+            "zero minimum",
+            n18.replace(edge, "ObjectMinCardinality(0 :s :B)"),
+        ),
+    ] {
+        let got = unsat_source(&source);
+        if !got.is_empty() {
+            failures.push((name, got));
+        }
+    }
+    for (scope, clash) in [
+        ("SubClassOf(:A ObjectMaxCardinality(1 :r))", true),
+        ("ObjectPropertyDomain(:s ObjectMaxCardinality(1 :r))", true),
+        ("SubClassOf(:E ObjectMaxCardinality(1 :r))", false),
+        ("ObjectPropertyDomain(:q ObjectMaxCardinality(1 :r))", false),
+        ("ObjectPropertyRange(:s ObjectMaxCardinality(1 :r))", false),
+        ("SubClassOf(:A ObjectMaxCardinality(1 :r :A))", false),
+        ("SubClassOf(:A ObjectMaxCardinality(2 :r))", false),
+        (
+            "SubClassOf(:A ObjectUnionOf(:D ObjectMaxCardinality(1 :r)))",
+            false,
+        ),
+        (
+            "SubClassOf(ObjectIntersectionOf(:A :D) ObjectMaxCardinality(1 :r))",
+            false,
+        ),
+    ] {
+        let body = W0724.replace("FunctionalObjectProperty(:r)", scope);
+        let got = unsat(&body);
+        if (clash && got != ["A", "B", "E"]) || (!clash && !got.is_empty()) {
+            failures.push((scope, got));
+        }
+    }
+    assert!(failures.is_empty(), "{failures:?}");
+}
+
+#[test]
+fn positive_minimum_supplies_a_predecessor_but_zero_does_not() {
+    let source = W0724.replace(
+        "FunctionalObjectProperty(:r)",
+        "SubClassOf(:A ObjectMaxCardinality(1 :r))",
+    );
+    for (n, expected) in [
+        (0, vec![]),
+        (1, vec!["A", "B", "E"]),
+        (2, vec!["A", "B", "E"]),
+    ] {
+        let body = source.replace(
+            "ObjectSomeValuesFrom(:ri :A)",
+            &format!("ObjectMinCardinality({n} :ri :A)"),
+        );
+        assert_eq!(unsat(&body), expected, "{n}");
     }
 }

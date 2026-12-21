@@ -156,6 +156,9 @@ All notable changes to rustdl are documented here. Format is based on
   not fund extending the retry.
 
 ### Fixed
+- Classification now recognizes functional self-predecessors when the
+  witness class itself guarantees the maximum, including via an outgoing
+  edge and its domain restriction (#765).
 - **#765** Default classification now detects the w0724 qualified maximum clash
   through told subclass and subproperty paths, global unqualified maximum one,
   minimum one, and their combination. No blocking switch changes.

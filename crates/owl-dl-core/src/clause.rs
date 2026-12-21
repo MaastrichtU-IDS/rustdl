@@ -1452,11 +1452,12 @@ fn self_role_inclusions(axioms: &[Axiom], c: &Clausifier) -> Vec<(RoleId, RoleId
         .collect()
 }
 
-/// #765: if D(y) implies R(y,y) and R is functional, then an R-predecessor
-/// in D must be the node itself: R(y,x) and R(y,y) force x = y. Materialise
-/// D(x) before anywhere blocking can suppress the predecessor's generation.
-/// Keep the original existential. Only single-premise, single-head self rules
-/// with the same variable in body and head supply this implication.
+/// #765: a positive lower bound on R⁻.D supplies a witness y with D(y)
+/// and R(y,x). If D entails both Self(R) and ≤1 R at y, R(y,y) forces
+/// x = y. Emit D(x) with the original generating clause's premises before
+/// blocking can suppress that witness. Keep the original lower bound.
+/// Self facts follow unary subclass and simple subproperty inclusions.
+/// A scoped maximum must be proved at the witness, never at the target.
 fn add_functional_self_consequences(c: &mut Clausifier, axioms: &[Axiom]) {
     let mut loops: std::collections::HashSet<_> = c
         .clauses
@@ -1481,13 +1482,42 @@ fn add_functional_self_consequences(c: &mut Clausifier, axioms: &[Axiom]) {
             _ => None,
         })
         .collect();
-    // Only an unconditional, unqualified upper bound is functionality.
+    let mut scoped = std::collections::HashSet::new();
+    let mut domains = HashMap::<_, Vec<_>>::new();
     for cl in &c.clauses {
-        if let ([], [Atom::AtMost(r, None, 1, X)]) = (cl.body.as_slice(), cl.head.as_slice()) {
-            functional.insert(*r);
+        let [Atom::AtMost(role, None, 1, node)] = cl.head.as_slice() else {
+            continue;
+        };
+        match cl.body.as_slice() {
+            [] => {
+                functional.insert(*role);
+            }
+            [Atom::Class(class, source)] if node == source => {
+                scoped.insert((*class, *role));
+            }
+            [Atom::Role(outgoing, source, target)] if node == source && source != target => {
+                domains.entry(*outgoing).or_default().push(*role);
+            }
+            _ => {}
         }
     }
-    if functional.is_empty() {
+    // Discharge the domain premise S(y,z) only if the witness class
+    // itself requires such an outgoing edge. Neither a range nor an
+    // existential on the opposite endpoint proves this premise.
+    if !domains.is_empty() {
+        for cl in &c.clauses {
+            if let (
+                [Atom::Class(class, source)],
+                [Atom::Exists(outgoing, _, node) | Atom::AtLeast(outgoing, _, 1.., node)],
+            ) = (cl.body.as_slice(), cl.head.as_slice())
+                && node == source
+                && let Some(roles) = domains.get(outgoing)
+            {
+                scoped.extend(roles.iter().map(|&role| (*class, role)));
+            }
+        }
+    }
+    if functional.is_empty() && scoped.is_empty() {
         return;
     }
     // D ⊑ F and F ⊑ Self(t) imply D ⊑ Self(t). Close only the
@@ -1521,9 +1551,9 @@ fn add_functional_self_consequences(c: &mut Clausifier, axioms: &[Axiom]) {
 
     let mut extra = Vec::new();
     for cl in &c.clauses {
-        if let [Atom::Exists(r, d, x) | Atom::AtLeast(r, Some(d), 1, x)] = cl.head.as_slice()
+        if let [Atom::Exists(r, d, x) | Atom::AtLeast(r, Some(d), 1.., x)] = cl.head.as_slice()
             && loops.contains(&(*d, r.role_id()))
-            && functional.contains(&r.flip())
+            && (functional.contains(&r.flip()) || scoped.contains(&(*d, r.flip())))
         {
             extra.push(DlClause {
                 body: cl.body.clone(),

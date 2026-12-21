@@ -32,20 +32,39 @@ the blocker. A cached negative decision must therefore be invalidated
 even by a write to the child itself. The default subset rule keeps its
 existing cache behaviour.
 
-Requiring parent equality everywhere made galen expensive and, with
-re-firing, timed out on the satisfiable `late1_ctl` control. The scoped
-guard matches HermiT on all 43 fixtures with re-firing either off or on.
-With re-firing off the validator still rejects three SAT exits on
-`late1_ctl` (P, PM, Q). With both switches on it validates all 4,305 exits
-in this suite. This evidence does not establish soundness for arbitrary
-clauses or termination on other inputs.
+### Generation order under the guard
 
-Keep both flags off in ordinary use. On the ORE 2015 classification
-sample, `ore_ont_12698.owl` completed at defaults but exceeded 90 seconds
-with the guard alone, with re-firing as well, and with the guard alone
-and both blocking caches disabled. Reproduce with one Rayon thread and
-`classify --json --pair-timeout-ms 1000`. The external timeout does not
-establish nontermination.
+Two ORE inputs exposed different ways to expand a path before the
+labels needed for blocking arrive. In the first scoped prototype,
+`ore_ont_541.owl` exceeded 90 seconds only with re-firing enabled.
+Its pool has no nominals, so generators fired immediately while label
+events were still queued. Re-firing repeatedly revisited the expanding
+graph. With the guard on, the existing generate-last queue now applies
+to these pools too, subject to the same merge and re-match safeguards.
+
+On `ore_ont_12698.owl`, generation was already deferred. The same
+four successors kept appearing one level deeper. Generating the next
+step first kept the parent one delivery behind an earlier blocker.
+The queue now processes nominal targets first, then ordinary requests,
+then existential requests that repeat the incoming signed role and
+target a class already on the source. It keeps FIFO order within each
+priority and rechecks every request when drained. The priority changes
+neither the blocking predicate nor the conditions for reporting SAT.
+
+The regression `scoped_blocking_drains_sibling_delivery_before_repeating`
+models this with four clauses. A generates an r-successor in A and an
+s-successor in B. B sends C back over s, and C sends D back over r.
+Processing the side branch before repeating r lets the parent receive
+D in time. Restoring ordinary priority for the repeated step exhausts
+the test's 512-event budget.
+
+With the guard enabled and the other defaults unchanged, both ORE
+inputs now complete with re-firing off and on. To reproduce, use one
+Rayon thread and `classify --json --pair-timeout-ms 1000`. Both settings
+match HermiT on all 43 fixtures below and validate all 4,305 SAT exits,
+including the satisfiable `late1_ctl` control. This evidence does not
+establish soundness or termination on arbitrary inputs. Keep both
+experimental flags off in ordinary use.
 
 Run `python3 scripts/check-wedge-754.py BASE HEAD robot.jar` with release
 binaries from main and this branch. Each output row gives the fixture,

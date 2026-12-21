@@ -34,6 +34,8 @@ All notable changes to rustdl are documented here. Format is based on
   `owl_dl_reasoner::session::ElSession` API (#777).
   It reclassifies affected pure EL modules on additions and reports a fresh
   rebuild for removals, changes of fragment or type, and other unsafe edits.
+  Eligible additions now convert only the new batch, retaining whole-revision
+  conversion for bases with cross-axiom dependencies outside the supported subset.
 - **`prove`, `instance`, `instances` and `instances-expr` (and Python's `is_instance_of`,
   `instances_of`, `class_expression_instances`) take the #719 per-query state-cap retry
   (#674)**, as `sat` and `subclass` do. On `cap_lp3` plus `Q(i)` (inconsistent, `HermiT`) they

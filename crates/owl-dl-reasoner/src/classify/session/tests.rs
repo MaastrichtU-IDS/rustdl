@@ -6,8 +6,20 @@ impl ElSession {
     // Test-only differential switch. Compare by IRI, never by the two
     // classifiers' potentially different report positions.
     pub(super) fn assert_fresh(&self) {
-        let fresh = crate::classify(&self.source).expect("fresh");
         let got = self.classification();
+        // Every reusable revision, including one built by converting just
+        // the batch, must still be a valid base for the next update.
+        if self.index.is_some() {
+            let full = convert_ontology(&self.source).expect("convert committed revision");
+            eligible(&full).expect("reusable revision must remain eligible");
+            let reported = ReportedClasses::collect(&full);
+            assert_eq!(
+                reported.iris.iter().collect::<HashSet<_>>(),
+                got.classes.iter().collect::<HashSet<_>>(),
+                "reported class vocabulary drifted"
+            );
+        }
+        let fresh = crate::classify(&self.source).expect("fresh");
         assert_eq!(got.classes.len(), fresh.classes.len());
         assert_eq!(got.stats.inconsistent, fresh.stats.inconsistent);
         assert_eq!(
@@ -112,6 +124,11 @@ fn rebuild_boundaries() {
 }
 
 fn sequence(source: Onto, check: bool) {
+    let local = run_sequence(source, check, false);
+    assert!(local >= 25, "only {local} local updates");
+}
+
+fn run_sequence(source: Onto, check: bool, force_full: bool) -> usize {
     let mut s = ElSession::new(source).expect("session");
     s.check_fresh = check;
     assert!(
@@ -122,6 +139,7 @@ fn sequence(source: Onto, check: bool) {
     let mut names = s.result.classes.clone();
     names.sort_unstable();
     let mut local = 0;
+    let mut elapsed = Vec::new();
     for step in 0..50 {
         // First change an existing parent of a newly committed leaf.
         // Then arrange for a prior witness to match only the SECOND
@@ -141,13 +159,39 @@ fn sequence(source: Onto, check: bool) {
             ),
             _ => format!("DisjointClasses(:def{batch} <{a}>)"),
         };
-        let update = s.add(&ontology(&delta)).expect("commit");
+        let additions = ontology(&delta);
+        if force_full && let Some(ix) = &mut s.index {
+            ix.requires_full_conversion = true;
+        }
+        let start = std::time::Instant::now();
+        let update = s.add(&additions).expect("commit");
+        elapsed.push(start.elapsed());
         if matches!(update, Update::Local { .. }) {
             local += 1;
         }
         eprintln!("step {step} {update:?}");
     }
-    assert!(local >= 25, "only {local} local updates");
+    eprintln!("delta conversions {}", s.delta_updates);
+    if !check {
+        elapsed.sort_unstable();
+        let median = (elapsed[24] + elapsed[25]) / 2;
+        eprintln!("force_full={force_full} median={median:?}");
+    }
+    local
+}
+
+#[test]
+#[ignore = "differential only, no minimum locality rate on arbitrary EL inputs"]
+fn corpus_differential() {
+    run_sequence(corpus(), true, false);
+}
+
+#[test]
+#[ignore = "compare full and incremental conversion on RUSTDL_SESSION_OFN"]
+fn corpus_conversion_comparison() {
+    for full in [true, false] {
+        run_sequence(corpus(), false, full);
+    }
 }
 
 #[test]
@@ -314,4 +358,97 @@ fn inconsistent_revision_cannot_supply_reusable_rows() {
         s.add(&ontology("SubClassOf(:N :B)")).expect("add"),
         Update::Fresh(Rebuild::NoCleanBase)
     );
+}
+
+#[test]
+fn newly_read_symmetric_role_requires_full_conversion() {
+    // The declaration alone is eligible with the bare-role gate. The
+    // isolated addition is also EL, but their union needs the tableau.
+    let mut source = base().source;
+    for a in &ontology("SymmetricObjectProperty(:r)") {
+        source.insert(a.clone());
+    }
+    let mut s = ElSession::new(source).expect("bare role");
+    s.check_fresh = true;
+    let d = ontology("SubClassOf(:A ObjectSomeValuesFrom(:r :C))");
+    assert!(eligible(&convert_ontology(&d).expect("session test")).is_ok());
+    assert_eq!(
+        s.add(&d).expect("session test"),
+        Update::Fresh(Rebuild::Fragment)
+    );
+    assert_eq!(s.delta_updates, 0);
+}
+
+#[test]
+fn delta_respects_types_across_revisions() {
+    let mut s = base();
+    s.add(&ontology("Declaration(DataProperty(:p))"))
+        .expect("session test");
+    assert_eq!(s.delta_updates, 1);
+    let change = ontology("SubClassOf(:N ObjectSomeValuesFrom(:p :C))");
+    assert_eq!(
+        s.add(&change).expect("session test"),
+        Update::Fresh(Rebuild::EntityType)
+    );
+    assert_eq!(s.delta_updates, 1);
+}
+
+#[test]
+fn delta_role_inclusions_and_transitivity() {
+    let mut source = base().source;
+    for a in &ontology(
+        "TransitiveObjectProperty(:r) SubObjectPropertyOf(:s :r)
+        SubClassOf(:M ObjectSomeValuesFrom(:s :N))
+        SubClassOf(ObjectSomeValuesFrom(:r :C) :Goal)",
+    ) {
+        source.insert(a.clone());
+    }
+    let mut s = ElSession::new(source).expect("session test");
+    s.check_fresh = true;
+    s.add(&ontology("SubClassOf(:N ObjectSomeValuesFrom(:r :C))"))
+        .expect("session test");
+    assert!(s.result.is_subclass("urn:session:M", "urn:session:Goal"));
+    assert_eq!(s.delta_updates, 1);
+}
+
+#[test]
+fn fallback_classifies_the_entire_revision_then_resumes() {
+    let mut s = base();
+    assert_eq!(
+        s.add(&ontology("SubClassOf(:Z :A)")).expect("session test"),
+        Update::Fresh(Rebuild::LargeModule)
+    );
+    assert!(s.result.is_subclass("urn:session:U", "urn:session:C"));
+    s.add(&ontology("SubClassOf(:Leaf :Q)"))
+        .expect("session test");
+    assert_eq!(s.delta_updates, 1);
+}
+
+#[test]
+fn collapsed_delta_invalidates_reuse() {
+    let mut s = base();
+    assert_eq!(
+        s.add(&ontology("DisjointClasses(:A :A)"))
+            .expect("session test"),
+        Update::Fresh(Rebuild::Conversion)
+    );
+    assert!(s.index.is_none());
+}
+
+#[test]
+fn existing_binary_chain_reads_new_edge() {
+    let mut source = base().source;
+    for a in &ontology(
+        "SubObjectPropertyOf(ObjectPropertyChain(:r :s) :t)
+        SubClassOf(:M ObjectSomeValuesFrom(:r :N))
+        SubClassOf(ObjectSomeValuesFrom(:t :C) :Goal)",
+    ) {
+        source.insert(a.clone());
+    }
+    let mut s = ElSession::new(source).expect("session");
+    s.check_fresh = true;
+    s.add(&ontology("SubClassOf(:N ObjectSomeValuesFrom(:s :C))"))
+        .expect("add");
+    assert!(s.result.is_subclass("urn:session:M", "urn:session:Goal"));
+    assert_eq!(s.delta_updates, 1);
 }

@@ -224,6 +224,7 @@ impl horned_owl::visitor::immutable::Visit<RcStr> for EntityTypes {
 /// Session-local symbols never refer to a particular lowering's integer IDs.
 #[derive(Default)]
 pub(super) struct Index {
+    pub(super) requires_full_conversion: bool,
     symbols: HashMap<String, usize>,
     types: EntityTypes,
     rules: Vec<Rule>,
@@ -254,6 +255,7 @@ impl Index {
 
     pub(super) fn add(&mut self, component: &Comp) {
         use horned_owl::visitor::immutable::Walk;
+        self.requires_full_conversion |= !super::independent(component);
         let mut walk = Walk::new(std::mem::take(&mut self.types));
         walk.component(component);
         self.types = walk.into_visit();

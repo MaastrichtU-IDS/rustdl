@@ -69,6 +69,8 @@ pub struct ElSession {
     index: Option<Index>,
     #[cfg(test)]
     check_fresh: bool,
+    #[cfg(test)]
+    delta_updates: usize,
 }
 
 fn eligible(o: &InternalOntology) -> Result<(), Rebuild> {
@@ -134,6 +136,34 @@ fn allowed(c: &Comp) -> bool {
     }
 }
 
+// A clean EL classification alone is insufficient: e.g. a previously bare
+// symmetric role may become observable through a new existential. Restrict
+// the base to the same component-local class language as the delta plus
+// fixed named inclusions, binary chains and transitivity. Binary chains need
+// no synthetic intermediate roles. These declarations cannot introduce
+// new class names or interact with number restrictions, range, data, keys,
+// or inverse readers here. Never extend this whitelist from is_pure_el alone.
+fn independent(c: &Comp) -> bool {
+    use ObjectPropertyExpression::ObjectProperty as Named;
+    use horned_owl::model::SubObjectPropertyExpression as Sub;
+    let ordinary = |r: &ObjectPropertyExpression<RcStr>| {
+        matches!(r, Named(p) if !matches!(p.0.as_ref(),
+            owl_dl_core::top_bottom_roles::OWL_TOP_OBJECT_PROPERTY |
+            owl_dl_core::top_bottom_roles::OWL_BOTTOM_OBJECT_PROPERTY))
+    };
+    match c {
+        Component::TransitiveObjectProperty(a) => ordinary(&a.0),
+        Component::SubObjectPropertyOf(a) => {
+            ordinary(&a.sup)
+                && match &a.sub {
+                    Sub::ObjectPropertyExpression(r) => ordinary(r),
+                    Sub::ObjectPropertyChain(rs) => rs.len() == 2 && rs.iter().all(ordinary),
+                }
+        }
+        _ => allowed(c),
+    }
+}
+
 // Bound retained signatures even for dense taxonomies. Fresh classification
 // remains available when this optional accelerator would cost too much.
 const MAX_ENTRIES: usize = 16_000_000;
@@ -179,6 +209,8 @@ impl ElSession {
             index,
             #[cfg(test)]
             check_fresh: false,
+            #[cfg(test)]
+            delta_updates: 0,
         })
     }
 
@@ -266,24 +298,49 @@ impl ElSession {
         added: &[&horned_owl::model::AnnotatedComponent<RcStr>],
         removing: bool,
     ) -> Result<Update, ReasonError> {
-        // Recheck the whole lowering, including derived axioms. No numeric
-        // class or role ID from the conversion survives a revision boundary.
-        let internal = convert_ontology(&self.source)?;
+        let supported = !removing
+            && added.iter().all(|a| {
+                owl_dl_core::nesting::component_depth(&a.component) <= 128 && allowed(&a.component)
+            });
+        // Only use a clean, independently lowered delta. On any uncertainty
+        // ask the full converter for the authoritative diagnosis and errors.
+        let delta = self
+            .index
+            .as_ref()
+            .filter(|ix| supported && !ix.requires_full_conversion)
+            .and_then(|_| {
+                let mut batch = Onto::new();
+                for a in added {
+                    batch.insert((*a).clone());
+                }
+                convert_ontology(&batch)
+                    .ok()
+                    .filter(|o| eligible(o).is_ok())
+            });
+        let incremental = delta.is_some();
+        let internal = match delta {
+            Some(part) => part,
+            None => convert_ontology(&self.source)?,
+        };
         let reason = if removing {
             Rebuild::Removal
         } else if let Err(reason) = eligible(&internal) {
             reason
-        } else if !added.iter().all(|a| {
-            owl_dl_core::nesting::component_depth(&a.component) <= 128 && allowed(&a.component)
-        }) {
+        } else if !supported {
             Rebuild::Unsupported
         } else if let Some(index) = &mut self.index {
             let first = index.len();
             for a in added {
                 index.add(&a.component);
             }
-            match update_rows(index, &mut self.result, first, &internal) {
-                Ok(update) => return Ok(update),
+            match update_rows(index, &mut self.result, first, &internal, incremental) {
+                Ok(update) => {
+                    #[cfg(test)]
+                    if incremental {
+                        self.delta_updates += 1;
+                    }
+                    return Ok(update);
+                }
                 Err(reason) => reason,
             }
         } else {
@@ -292,6 +349,12 @@ impl ElSession {
         // A failed fresh run must discard any provisional index extension.
         // The committed taxonomy is still valid; the next edit rebuilds.
         self.index = None;
+        // Never classify just the batch when a locality guard declines reuse.
+        let internal = if incremental {
+            convert_ontology(&self.source)?
+        } else {
+            internal
+        };
         (self.result, self.index) = Self::fresh(&self.source, &internal)?;
         Ok(Update::Fresh(reason))
     }
@@ -302,6 +365,7 @@ fn update_rows(
     result: &mut Classification,
     first: usize,
     internal: &InternalOntology,
+    incremental: bool,
 ) -> Result<Update, Rebuild> {
     let mut scratch = Scratch::default();
     if index.type_conflict() {
@@ -318,7 +382,9 @@ fn update_rows(
         .into_iter()
         .filter(|s| !result.index.contains_key(s))
         .collect();
-    if old_len + new.len() != reported.ids.len() {
+    // With additive component-local conversion the reportable vocabulary
+    // is the union by IRI. The batch omits untouched old classes by design.
+    if !incremental && old_len + new.len() != reported.ids.len() {
         return Err(Rebuild::Module);
     }
     let mut affected: Vec<_> = index

@@ -1,0 +1,127 @@
+
+⚠  INCOMPLETE: 1 class pair(s) hit the 5 ms per-pair timeout and were recorded as 'not subsumed'.
+   The classification is SOUND (no false subsumptions) but may be missing real ones. Re-run with `--pair-timeout-ms 0 --global-timeout-ms 0` for the complete (unbounded) result.
+
+⚠  NOT GUARANTEED COMPLETE: some classify wedge models touch a nominal while an ABox fact did not apply in them, so a subsumption or an unsatisfiable class that depends on an individual's facts may be missing (#533). RUSTDL_CLASSIFY_WEDGE_ABOX_DEMOTE=1 decides those classes on the main tableau, at a time cost.
+note: classify took the ontology as consistent on the consistency wedge's model alone; the wedge is not proven complete and no main-tableau model was built. If that model is wrong the ontology is inconsistent and every class is unsatisfiable (`rustdl consistent` reports the same trust).
+pizza.ofn base 1 0.38 0.06
+
+⚠  INCOMPLETE: 5 class pair(s) hit the 5 ms per-pair timeout and were recorded as 'not subsumed'.
+   The classification is SOUND (no false subsumptions) but may be missing real ones. Re-run with `--pair-timeout-ms 0 --global-timeout-ms 0` for the complete (unbounded) result.
+
+⚠  NOT GUARANTEED COMPLETE: some classify wedge models touch a nominal while an ABox fact did not apply in them, so a subsumption or an unsatisfiable class that depends on an individual's facts may be missing (#533). RUSTDL_CLASSIFY_WEDGE_ABOX_DEMOTE=1 decides those classes on the main tableau, at a time cost.
+note: classify took the ontology as consistent on the consistency wedge's model alone; the wedge is not proven complete and no main-tableau model was built. If that model is wrong the ontology is inconsistent and every class is unsatisfiable (`rustdl consistent` reports the same trust).
+pizza.ofn head 1 0.43 0.04
+
+⚠  INCOMPLETE: 4 class pair(s) hit the 5 ms per-pair timeout and were recorded as 'not subsumed'.
+   The classification is SOUND (no false subsumptions) but may be missing real ones. Re-run with `--pair-timeout-ms 0 --global-timeout-ms 0` for the complete (unbounded) result.
+
+⚠  NOT GUARANTEED COMPLETE: some classify wedge models touch a nominal while an ABox fact did not apply in them, so a subsumption or an unsatisfiable class that depends on an individual's facts may be missing (#533). RUSTDL_CLASSIFY_WEDGE_ABOX_DEMOTE=1 decides those classes on the main tableau, at a time cost.
+note: classify took the ontology as consistent on the consistency wedge's model alone; the wedge is not proven complete and no main-tableau model was built. If that model is wrong the ontology is inconsistent and every class is unsatisfiable (`rustdl consistent` reports the same trust).
+pizza.ofn head 2 0.43 0.08
+
+⚠  INCOMPLETE: 1 class pair(s) hit the 5 ms per-pair timeout and were recorded as 'not subsumed'.
+   The classification is SOUND (no false subsumptions) but may be missing real ones. Re-run with `--pair-timeout-ms 0 --global-timeout-ms 0` for the complete (unbounded) result.
+
+⚠  NOT GUARANTEED COMPLETE: some classify wedge models touch a nominal while an ABox fact did not apply in them, so a subsumption or an unsatisfiable class that depends on an individual's facts may be missing (#533). RUSTDL_CLASSIFY_WEDGE_ABOX_DEMOTE=1 decides those classes on the main tableau, at a time cost.
+note: classify took the ontology as consistent on the consistency wedge's model alone; the wedge is not proven complete and no main-tableau model was built. If that model is wrong the ontology is inconsistent and every class is unsatisfiable (`rustdl consistent` reports the same trust).
+pizza.ofn base 2 0.39 0.05
+
+⚠  INCOMPLETE: 4 class pair(s) hit the 5 ms per-pair timeout and were recorded as 'not subsumed'.
+   The classification is SOUND (no false subsumptions) but may be missing real ones. Re-run with `--pair-timeout-ms 0 --global-timeout-ms 0` for the complete (unbounded) result.
+
+⚠  NOT GUARANTEED COMPLETE: some classify wedge models touch a nominal while an ABox fact did not apply in them, so a subsumption or an unsatisfiable class that depends on an individual's facts may be missing (#533). RUSTDL_CLASSIFY_WEDGE_ABOX_DEMOTE=1 decides those classes on the main tableau, at a time cost.
+note: classify took the ontology as consistent on the consistency wedge's model alone; the wedge is not proven complete and no main-tableau model was built. If that model is wrong the ontology is inconsistent and every class is unsatisfiable (`rustdl consistent` reports the same trust).
+pizza.ofn base 3 0.38 0.09
+
+⚠  INCOMPLETE: 1 class pair(s) hit the 5 ms per-pair timeout and were recorded as 'not subsumed'.
+   The classification is SOUND (no false subsumptions) but may be missing real ones. Re-run with `--pair-timeout-ms 0 --global-timeout-ms 0` for the complete (unbounded) result.
+
+⚠  NOT GUARANTEED COMPLETE: some classify wedge models touch a nominal while an ABox fact did not apply in them, so a subsumption or an unsatisfiable class that depends on an individual's facts may be missing (#533). RUSTDL_CLASSIFY_WEDGE_ABOX_DEMOTE=1 decides those classes on the main tableau, at a time cost.
+note: classify took the ontology as consistent on the consistency wedge's model alone; the wedge is not proven complete and no main-tableau model was built. If that model is wrong the ontology is inconsistent and every class is unsatisfiable (`rustdl consistent` reports the same trust).
+pizza.ofn head 3 0.34 0.07
+
+⚠  INCOMPLETE: 3 class pair(s) hit the 5 ms per-pair timeout and were recorded as 'not subsumed'.
+   The classification is SOUND (no false subsumptions) but may be missing real ones. Re-run with `--pair-timeout-ms 0 --global-timeout-ms 0` for the complete (unbounded) result.
+
+⚠  NOT GUARANTEED COMPLETE: some classify wedge models touch a nominal while an ABox fact did not apply in them, so a subsumption or an unsatisfiable class that depends on an individual's facts may be missing (#533). RUSTDL_CLASSIFY_WEDGE_ABOX_DEMOTE=1 decides those classes on the main tableau, at a time cost.
+note: classify took the ontology as consistent on the consistency wedge's model alone; the wedge is not proven complete and no main-tableau model was built. If that model is wrong the ontology is inconsistent and every class is unsatisfiable (`rustdl consistent` reports the same trust).
+wine.ofn base 1 2.69 0.13
+
+⚠  INCOMPLETE: 12 class pair(s) hit the 5 ms per-pair timeout and were recorded as 'not subsumed'.
+   The classification is SOUND (no false subsumptions) but may be missing real ones. Re-run with `--pair-timeout-ms 0 --global-timeout-ms 0` for the complete (unbounded) result.
+
+⚠  NOT GUARANTEED COMPLETE: some classify wedge models touch a nominal while an ABox fact did not apply in them, so a subsumption or an unsatisfiable class that depends on an individual's facts may be missing (#533). RUSTDL_CLASSIFY_WEDGE_ABOX_DEMOTE=1 decides those classes on the main tableau, at a time cost.
+note: classify took the ontology as consistent on the consistency wedge's model alone; the wedge is not proven complete and no main-tableau model was built. If that model is wrong the ontology is inconsistent and every class is unsatisfiable (`rustdl consistent` reports the same trust).
+wine.ofn head 1 2.43 0.13
+
+⚠  INCOMPLETE: 8 class pair(s) hit the 5 ms per-pair timeout and were recorded as 'not subsumed'.
+   The classification is SOUND (no false subsumptions) but may be missing real ones. Re-run with `--pair-timeout-ms 0 --global-timeout-ms 0` for the complete (unbounded) result.
+
+⚠  NOT GUARANTEED COMPLETE: some classify wedge models touch a nominal while an ABox fact did not apply in them, so a subsumption or an unsatisfiable class that depends on an individual's facts may be missing (#533). RUSTDL_CLASSIFY_WEDGE_ABOX_DEMOTE=1 decides those classes on the main tableau, at a time cost.
+note: classify took the ontology as consistent on the consistency wedge's model alone; the wedge is not proven complete and no main-tableau model was built. If that model is wrong the ontology is inconsistent and every class is unsatisfiable (`rustdl consistent` reports the same trust).
+wine.ofn head 2 2.33 0.15
+
+⚠  INCOMPLETE: 6 class pair(s) hit the 5 ms per-pair timeout and were recorded as 'not subsumed'.
+   The classification is SOUND (no false subsumptions) but may be missing real ones. Re-run with `--pair-timeout-ms 0 --global-timeout-ms 0` for the complete (unbounded) result.
+
+⚠  NOT GUARANTEED COMPLETE: some classify wedge models touch a nominal while an ABox fact did not apply in them, so a subsumption or an unsatisfiable class that depends on an individual's facts may be missing (#533). RUSTDL_CLASSIFY_WEDGE_ABOX_DEMOTE=1 decides those classes on the main tableau, at a time cost.
+note: classify took the ontology as consistent on the consistency wedge's model alone; the wedge is not proven complete and no main-tableau model was built. If that model is wrong the ontology is inconsistent and every class is unsatisfiable (`rustdl consistent` reports the same trust).
+wine.ofn base 2 2.32 0.12
+
+⚠  INCOMPLETE: 8 class pair(s) hit the 5 ms per-pair timeout and were recorded as 'not subsumed'.
+   The classification is SOUND (no false subsumptions) but may be missing real ones. Re-run with `--pair-timeout-ms 0 --global-timeout-ms 0` for the complete (unbounded) result.
+
+⚠  NOT GUARANTEED COMPLETE: some classify wedge models touch a nominal while an ABox fact did not apply in them, so a subsumption or an unsatisfiable class that depends on an individual's facts may be missing (#533). RUSTDL_CLASSIFY_WEDGE_ABOX_DEMOTE=1 decides those classes on the main tableau, at a time cost.
+note: classify took the ontology as consistent on the consistency wedge's model alone; the wedge is not proven complete and no main-tableau model was built. If that model is wrong the ontology is inconsistent and every class is unsatisfiable (`rustdl consistent` reports the same trust).
+wine.ofn base 3 2.33 0.11
+
+⚠  INCOMPLETE: 3 class pair(s) hit the 5 ms per-pair timeout and were recorded as 'not subsumed'.
+   The classification is SOUND (no false subsumptions) but may be missing real ones. Re-run with `--pair-timeout-ms 0 --global-timeout-ms 0` for the complete (unbounded) result.
+
+⚠  NOT GUARANTEED COMPLETE: some classify wedge models touch a nominal while an ABox fact did not apply in them, so a subsumption or an unsatisfiable class that depends on an individual's facts may be missing (#533). RUSTDL_CLASSIFY_WEDGE_ABOX_DEMOTE=1 decides those classes on the main tableau, at a time cost.
+note: classify took the ontology as consistent on the consistency wedge's model alone; the wedge is not proven complete and no main-tableau model was built. If that model is wrong the ontology is inconsistent and every class is unsatisfiable (`rustdl consistent` reports the same trust).
+wine.ofn head 3 2.28 0.10
+
+⚠  INCOMPLETE: 4 class pair(s) hit the 5 ms per-pair timeout and were recorded as 'not subsumed'.
+   The classification is SOUND (no false subsumptions) but may be missing real ones. Re-run with `--pair-timeout-ms 0 --global-timeout-ms 0` for the complete (unbounded) result.
+
+⚠  NOT GUARANTEED COMPLETE: the wedge ran without its role-hierarchy matching (Layer A is off: RUSTDL_CLASSIFY_ROLE_HIERARCHY=0, or the role closure exceeded RUSTDL_CLASSIFY_ROLE_HIERARCHY_MAX_CLOSURE), so entailments that need sub-role, inverse or symmetric reasoning may be missing. Raising the cap trades time for them.
+galen.ofn base 1 12.79 0.50
+
+⚠  INCOMPLETE: 4 class pair(s) hit the 5 ms per-pair timeout and were recorded as 'not subsumed'.
+   The classification is SOUND (no false subsumptions) but may be missing real ones. Re-run with `--pair-timeout-ms 0 --global-timeout-ms 0` for the complete (unbounded) result.
+
+⚠  NOT GUARANTEED COMPLETE: the wedge ran without its role-hierarchy matching (Layer A is off: RUSTDL_CLASSIFY_ROLE_HIERARCHY=0, or the role closure exceeded RUSTDL_CLASSIFY_ROLE_HIERARCHY_MAX_CLOSURE), so entailments that need sub-role, inverse or symmetric reasoning may be missing. Raising the cap trades time for them.
+galen.ofn head 1 12.93 0.66
+
+⚠  INCOMPLETE: 4 class pair(s) hit the 5 ms per-pair timeout and were recorded as 'not subsumed'.
+   The classification is SOUND (no false subsumptions) but may be missing real ones. Re-run with `--pair-timeout-ms 0 --global-timeout-ms 0` for the complete (unbounded) result.
+
+⚠  NOT GUARANTEED COMPLETE: the wedge ran without its role-hierarchy matching (Layer A is off: RUSTDL_CLASSIFY_ROLE_HIERARCHY=0, or the role closure exceeded RUSTDL_CLASSIFY_ROLE_HIERARCHY_MAX_CLOSURE), so entailments that need sub-role, inverse or symmetric reasoning may be missing. Raising the cap trades time for them.
+galen.ofn head 2 12.50 0.44
+
+⚠  INCOMPLETE: 4 class pair(s) hit the 5 ms per-pair timeout and were recorded as 'not subsumed'.
+   The classification is SOUND (no false subsumptions) but may be missing real ones. Re-run with `--pair-timeout-ms 0 --global-timeout-ms 0` for the complete (unbounded) result.
+
+⚠  NOT GUARANTEED COMPLETE: the wedge ran without its role-hierarchy matching (Layer A is off: RUSTDL_CLASSIFY_ROLE_HIERARCHY=0, or the role closure exceeded RUSTDL_CLASSIFY_ROLE_HIERARCHY_MAX_CLOSURE), so entailments that need sub-role, inverse or symmetric reasoning may be missing. Raising the cap trades time for them.
+galen.ofn base 2 12.31 0.52
+
+⚠  INCOMPLETE: 4 class pair(s) hit the 5 ms per-pair timeout and were recorded as 'not subsumed'.
+   The classification is SOUND (no false subsumptions) but may be missing real ones. Re-run with `--pair-timeout-ms 0 --global-timeout-ms 0` for the complete (unbounded) result.
+
+⚠  NOT GUARANTEED COMPLETE: the wedge ran without its role-hierarchy matching (Layer A is off: RUSTDL_CLASSIFY_ROLE_HIERARCHY=0, or the role closure exceeded RUSTDL_CLASSIFY_ROLE_HIERARCHY_MAX_CLOSURE), so entailments that need sub-role, inverse or symmetric reasoning may be missing. Raising the cap trades time for them.
+galen.ofn base 3 12.50 0.47
+
+⚠  INCOMPLETE: 4 class pair(s) hit the 5 ms per-pair timeout and were recorded as 'not subsumed'.
+   The classification is SOUND (no false subsumptions) but may be missing real ones. Re-run with `--pair-timeout-ms 0 --global-timeout-ms 0` for the complete (unbounded) result.
+
+⚠  NOT GUARANTEED COMPLETE: the wedge ran without its role-hierarchy matching (Layer A is off: RUSTDL_CLASSIFY_ROLE_HIERARCHY=0, or the role closure exceeded RUSTDL_CLASSIFY_ROLE_HIERARCHY_MAX_CLOSURE), so entailments that need sub-role, inverse or symmetric reasoning may be missing. Raising the cap trades time for them.
+galen.ofn head 3 12.09 0.53
+ore_ont_15108.owl base 1 27.81 0.25
+ore_ont_15108.owl head 1 28.35 0.26
+ore_ont_15108.owl head 2 26.43 0.31
+ore_ont_15108.owl base 2 16.95 0.25
+ore_ont_15108.owl base 3 26.01 0.25
+ore_ont_15108.owl head 3 26.75 0.26
+DONE

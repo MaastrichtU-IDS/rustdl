@@ -1,0 +1,602 @@
+vA_min1 0 base miss
+vA_min1 0 default miss
+vA_min1 0 off miss
+vA_min1 0 on match
+vA_min1 0 exits 94 94 0
+vA_min1 0 validate match
+vA_min1 0 scan match
+vA_min1 1 base match
+vA_min1 1 default match
+vA_min1 1 off match
+vA_min1 1 on match
+vA_min1 1 exits 94 94 0
+vA_min1 1 validate match
+vA_min1 1 scan match
+vA_min2 0 base miss
+vA_min2 0 default miss
+vA_min2 0 off miss
+vA_min2 0 on match
+vA_min2 0 exits 96 96 0
+vA_min2 0 validate match
+vA_min2 0 scan match
+vA_min2 1 base match
+vA_min2 1 default match
+vA_min2 1 off match
+vA_min2 1 on match
+vA_min2 1 exits 96 96 0
+vA_min2 1 validate match
+vA_min2 1 scan match
+vA_min3 0 base miss
+vA_min3 0 default miss
+vA_min3 0 off miss
+vA_min3 0 on match
+vA_min3 0 exits 98 98 0
+vA_min3 0 validate match
+vA_min3 0 scan match
+vA_min3 1 base miss
+vA_min3 1 default miss
+vA_min3 1 off miss
+vA_min3 1 on match
+vA_min3 1 exits 98 98 0
+vA_min3 1 validate match
+vA_min3 1 scan match
+vA_min4 0 base miss
+vA_min4 0 default miss
+vA_min4 0 off miss
+vA_min4 0 on match
+vA_min4 0 exits 100 100 0
+vA_min4 0 validate match
+vA_min4 0 scan match
+vA_min4 1 base miss
+vA_min4 1 default miss
+vA_min4 1 off miss
+vA_min4 1 on match
+vA_min4 1 exits 100 100 0
+vA_min4 1 validate match
+vA_min4 1 scan match
+vA_min5 0 base miss
+vA_min5 0 default miss
+vA_min5 0 off miss
+vA_min5 0 on match
+vA_min5 0 exits 102 102 0
+vA_min5 0 validate match
+vA_min5 0 scan match
+vA_min5 1 base miss
+vA_min5 1 default miss
+vA_min5 1 off miss
+vA_min5 1 on match
+vA_min5 1 exits 102 102 0
+vA_min5 1 validate match
+vA_min5 1 scan match
+vA_min6 0 base miss
+vA_min6 0 default miss
+vA_min6 0 off miss
+vA_min6 0 on match
+vA_min6 0 exits 104 104 0
+vA_min6 0 validate match
+vA_min6 0 scan match
+vA_min6 1 base miss
+vA_min6 1 default miss
+vA_min6 1 off miss
+vA_min6 1 on match
+vA_min6 1 exits 104 104 0
+vA_min6 1 validate match
+vA_min6 1 scan match
+vA_min7 0 base miss
+vA_min7 0 default miss
+vA_min7 0 off miss
+vA_min7 0 on match
+vA_min7 0 exits 106 106 0
+vA_min7 0 validate match
+vA_min7 0 scan match
+vA_min7 1 base miss
+vA_min7 1 default miss
+vA_min7 1 off miss
+vA_min7 1 on match
+vA_min7 1 exits 106 106 0
+vA_min7 1 validate match
+vA_min7 1 scan match
+vA_min8 0 base miss
+vA_min8 0 default miss
+vA_min8 0 off miss
+vA_min8 0 on match
+vA_min8 0 exits 108 108 0
+vA_min8 0 validate match
+vA_min8 0 scan match
+vA_min8 1 base miss
+vA_min8 1 default miss
+vA_min8 1 off miss
+vA_min8 1 on match
+vA_min8 1 exits 108 108 0
+vA_min8 1 validate match
+vA_min8 1 scan match
+vA_min9 0 base miss
+vA_min9 0 default miss
+vA_min9 0 off miss
+vA_min9 0 on match
+vA_min9 0 exits 110 110 0
+vA_min9 0 validate match
+vA_min9 0 scan match
+vA_min9 1 base miss
+vA_min9 1 default miss
+vA_min9 1 off miss
+vA_min9 1 on match
+vA_min9 1 exits 110 110 0
+vA_min9 1 validate match
+vA_min9 1 scan match
+vB_inv1 0 base miss
+vB_inv1 0 default miss
+vB_inv1 0 off miss
+vB_inv1 0 on match
+vB_inv1 0 exits 94 94 0
+vB_inv1 0 validate match
+vB_inv1 0 scan match
+vB_inv1 1 base match
+vB_inv1 1 default match
+vB_inv1 1 off match
+vB_inv1 1 on match
+vB_inv1 1 exits 94 94 0
+vB_inv1 1 validate match
+vB_inv1 1 scan match
+vB_inv2 0 base miss
+vB_inv2 0 default miss
+vB_inv2 0 off miss
+vB_inv2 0 on match
+vB_inv2 0 exits 96 96 0
+vB_inv2 0 validate match
+vB_inv2 0 scan match
+vB_inv2 1 base match
+vB_inv2 1 default match
+vB_inv2 1 off match
+vB_inv2 1 on match
+vB_inv2 1 exits 96 96 0
+vB_inv2 1 validate match
+vB_inv2 1 scan match
+vB_inv3 0 base miss
+vB_inv3 0 default miss
+vB_inv3 0 off miss
+vB_inv3 0 on match
+vB_inv3 0 exits 98 98 0
+vB_inv3 0 validate match
+vB_inv3 0 scan match
+vB_inv3 1 base miss
+vB_inv3 1 default miss
+vB_inv3 1 off miss
+vB_inv3 1 on match
+vB_inv3 1 exits 98 98 0
+vB_inv3 1 validate match
+vB_inv3 1 scan match
+vB_inv4 0 base miss
+vB_inv4 0 default miss
+vB_inv4 0 off miss
+vB_inv4 0 on match
+vB_inv4 0 exits 100 100 0
+vB_inv4 0 validate match
+vB_inv4 0 scan match
+vB_inv4 1 base miss
+vB_inv4 1 default miss
+vB_inv4 1 off miss
+vB_inv4 1 on match
+vB_inv4 1 exits 100 100 0
+vB_inv4 1 validate match
+vB_inv4 1 scan match
+vB_inv5 0 base miss
+vB_inv5 0 default miss
+vB_inv5 0 off miss
+vB_inv5 0 on match
+vB_inv5 0 exits 102 102 0
+vB_inv5 0 validate match
+vB_inv5 0 scan match
+vB_inv5 1 base miss
+vB_inv5 1 default miss
+vB_inv5 1 off miss
+vB_inv5 1 on match
+vB_inv5 1 exits 102 102 0
+vB_inv5 1 validate match
+vB_inv5 1 scan match
+vB_inv6 0 base miss
+vB_inv6 0 default miss
+vB_inv6 0 off miss
+vB_inv6 0 on match
+vB_inv6 0 exits 104 104 0
+vB_inv6 0 validate match
+vB_inv6 0 scan match
+vB_inv6 1 base miss
+vB_inv6 1 default miss
+vB_inv6 1 off miss
+vB_inv6 1 on match
+vB_inv6 1 exits 104 104 0
+vB_inv6 1 validate match
+vB_inv6 1 scan match
+vB_inv7 0 base miss
+vB_inv7 0 default miss
+vB_inv7 0 off miss
+vB_inv7 0 on match
+vB_inv7 0 exits 106 106 0
+vB_inv7 0 validate match
+vB_inv7 0 scan match
+vB_inv7 1 base miss
+vB_inv7 1 default miss
+vB_inv7 1 off miss
+vB_inv7 1 on match
+vB_inv7 1 exits 106 106 0
+vB_inv7 1 validate match
+vB_inv7 1 scan match
+vB_inv8 0 base miss
+vB_inv8 0 default miss
+vB_inv8 0 off miss
+vB_inv8 0 on match
+vB_inv8 0 exits 108 108 0
+vB_inv8 0 validate match
+vB_inv8 0 scan match
+vB_inv8 1 base miss
+vB_inv8 1 default miss
+vB_inv8 1 off miss
+vB_inv8 1 on match
+vB_inv8 1 exits 108 108 0
+vB_inv8 1 validate match
+vB_inv8 1 scan match
+vB_inv9 0 base miss
+vB_inv9 0 default miss
+vB_inv9 0 off miss
+vB_inv9 0 on match
+vB_inv9 0 exits 110 110 0
+vB_inv9 0 validate match
+vB_inv9 0 scan match
+vB_inv9 1 base miss
+vB_inv9 1 default miss
+vB_inv9 1 off miss
+vB_inv9 1 on match
+vB_inv9 1 exits 110 110 0
+vB_inv9 1 validate match
+vB_inv9 1 scan match
+late1_enc1 0 base miss
+late1_enc1 0 default miss
+late1_enc1 0 off miss
+late1_enc1 0 on match
+late1_enc1 0 exits 94 94 0
+late1_enc1 0 validate match
+late1_enc1 0 scan match
+late1_enc1 1 base match
+late1_enc1 1 default match
+late1_enc1 1 off match
+late1_enc1 1 on match
+late1_enc1 1 exits 94 94 0
+late1_enc1 1 validate match
+late1_enc1 1 scan match
+late1_enc2 0 base miss
+late1_enc2 0 default miss
+late1_enc2 0 off miss
+late1_enc2 0 on match
+late1_enc2 0 exits 96 96 0
+late1_enc2 0 validate match
+late1_enc2 0 scan match
+late1_enc2 1 base match
+late1_enc2 1 default match
+late1_enc2 1 off match
+late1_enc2 1 on match
+late1_enc2 1 exits 96 96 0
+late1_enc2 1 validate match
+late1_enc2 1 scan match
+late1_enc3 0 base miss
+late1_enc3 0 default miss
+late1_enc3 0 off miss
+late1_enc3 0 on match
+late1_enc3 0 exits 98 98 0
+late1_enc3 0 validate match
+late1_enc3 0 scan match
+late1_enc3 1 base miss
+late1_enc3 1 default miss
+late1_enc3 1 off miss
+late1_enc3 1 on match
+late1_enc3 1 exits 98 98 0
+late1_enc3 1 validate match
+late1_enc3 1 scan match
+late1_enc4 0 base miss
+late1_enc4 0 default miss
+late1_enc4 0 off miss
+late1_enc4 0 on match
+late1_enc4 0 exits 100 100 0
+late1_enc4 0 validate match
+late1_enc4 0 scan match
+late1_enc4 1 base miss
+late1_enc4 1 default miss
+late1_enc4 1 off miss
+late1_enc4 1 on match
+late1_enc4 1 exits 100 100 0
+late1_enc4 1 validate match
+late1_enc4 1 scan match
+late1_enc5 0 base miss
+late1_enc5 0 default miss
+late1_enc5 0 off miss
+late1_enc5 0 on match
+late1_enc5 0 exits 102 102 0
+late1_enc5 0 validate match
+late1_enc5 0 scan match
+late1_enc5 1 base miss
+late1_enc5 1 default miss
+late1_enc5 1 off miss
+late1_enc5 1 on match
+late1_enc5 1 exits 102 102 0
+late1_enc5 1 validate match
+late1_enc5 1 scan match
+late1_enc6 0 base miss
+late1_enc6 0 default miss
+late1_enc6 0 off miss
+late1_enc6 0 on match
+late1_enc6 0 exits 104 104 0
+late1_enc6 0 validate match
+late1_enc6 0 scan match
+late1_enc6 1 base miss
+late1_enc6 1 default miss
+late1_enc6 1 off miss
+late1_enc6 1 on match
+late1_enc6 1 exits 104 104 0
+late1_enc6 1 validate match
+late1_enc6 1 scan match
+late1_enc7 0 base miss
+late1_enc7 0 default miss
+late1_enc7 0 off miss
+late1_enc7 0 on match
+late1_enc7 0 exits 106 106 0
+late1_enc7 0 validate match
+late1_enc7 0 scan match
+late1_enc7 1 base miss
+late1_enc7 1 default miss
+late1_enc7 1 off miss
+late1_enc7 1 on match
+late1_enc7 1 exits 106 106 0
+late1_enc7 1 validate match
+late1_enc7 1 scan match
+late1_enc8 0 base miss
+late1_enc8 0 default miss
+late1_enc8 0 off miss
+late1_enc8 0 on match
+late1_enc8 0 exits 108 108 0
+late1_enc8 0 validate match
+late1_enc8 0 scan match
+late1_enc8 1 base miss
+late1_enc8 1 default miss
+late1_enc8 1 off miss
+late1_enc8 1 on match
+late1_enc8 1 exits 108 108 0
+late1_enc8 1 validate match
+late1_enc8 1 scan match
+late1_enc9 0 base miss
+late1_enc9 0 default miss
+late1_enc9 0 off miss
+late1_enc9 0 on match
+late1_enc9 0 exits 110 110 0
+late1_enc9 0 validate match
+late1_enc9 0 scan match
+late1_enc9 1 base miss
+late1_enc9 1 default miss
+late1_enc9 1 off miss
+late1_enc9 1 on match
+late1_enc9 1 exits 110 110 0
+late1_enc9 1 validate match
+late1_enc9 1 scan match
+advR1 0 base miss
+advR1 0 default miss
+advR1 0 off miss
+advR1 0 on match
+advR1 0 exits 94 94 0
+advR1 0 validate match
+advR1 0 scan match
+advR1 1 base match
+advR1 1 default match
+advR1 1 off match
+advR1 1 on match
+advR1 1 exits 94 94 0
+advR1 1 validate match
+advR1 1 scan match
+advR2 0 base miss
+advR2 0 default miss
+advR2 0 off miss
+advR2 0 on match
+advR2 0 exits 96 96 0
+advR2 0 validate match
+advR2 0 scan match
+advR2 1 base match
+advR2 1 default match
+advR2 1 off match
+advR2 1 on match
+advR2 1 exits 96 96 0
+advR2 1 validate match
+advR2 1 scan match
+advR3 0 base miss
+advR3 0 default miss
+advR3 0 off miss
+advR3 0 on match
+advR3 0 exits 98 98 0
+advR3 0 validate match
+advR3 0 scan match
+advR3 1 base miss
+advR3 1 default miss
+advR3 1 off miss
+advR3 1 on match
+advR3 1 exits 98 98 0
+advR3 1 validate match
+advR3 1 scan match
+advR4 0 base miss
+advR4 0 default miss
+advR4 0 off miss
+advR4 0 on match
+advR4 0 exits 100 100 0
+advR4 0 validate match
+advR4 0 scan match
+advR4 1 base miss
+advR4 1 default miss
+advR4 1 off miss
+advR4 1 on match
+advR4 1 exits 100 100 0
+advR4 1 validate match
+advR4 1 scan match
+advR5 0 base miss
+advR5 0 default miss
+advR5 0 off miss
+advR5 0 on match
+advR5 0 exits 102 102 0
+advR5 0 validate match
+advR5 0 scan match
+advR5 1 base miss
+advR5 1 default miss
+advR5 1 off miss
+advR5 1 on match
+advR5 1 exits 102 102 0
+advR5 1 validate match
+advR5 1 scan match
+advR6 0 base miss
+advR6 0 default miss
+advR6 0 off miss
+advR6 0 on match
+advR6 0 exits 104 104 0
+advR6 0 validate match
+advR6 0 scan match
+advR6 1 base miss
+advR6 1 default miss
+advR6 1 off miss
+advR6 1 on match
+advR6 1 exits 104 104 0
+advR6 1 validate match
+advR6 1 scan match
+advR7 0 base miss
+advR7 0 default miss
+advR7 0 off miss
+advR7 0 on match
+advR7 0 exits 106 106 0
+advR7 0 validate match
+advR7 0 scan match
+advR7 1 base miss
+advR7 1 default miss
+advR7 1 off miss
+advR7 1 on match
+advR7 1 exits 106 106 0
+advR7 1 validate match
+advR7 1 scan match
+advR8 0 base miss
+advR8 0 default miss
+advR8 0 off miss
+advR8 0 on match
+advR8 0 exits 108 108 0
+advR8 0 validate match
+advR8 0 scan match
+advR8 1 base miss
+advR8 1 default miss
+advR8 1 off miss
+advR8 1 on match
+advR8 1 exits 108 108 0
+advR8 1 validate match
+advR8 1 scan match
+advR9 0 base miss
+advR9 0 default miss
+advR9 0 off miss
+advR9 0 on match
+advR9 0 exits 110 110 0
+advR9 0 validate match
+advR9 0 scan match
+advR9 1 base miss
+advR9 1 default miss
+advR9 1 off miss
+advR9 1 on match
+advR9 1 exits 110 110 0
+advR9 1 validate match
+advR9 1 scan match
+advR 0 base miss
+advR 0 default miss
+advR 0 off miss
+advR 0 on match
+advR 0 exits 91 91 0
+advR 0 validate match
+advR 0 scan match
+advR 1 base match
+advR 1 default match
+advR 1 off match
+advR 1 on match
+advR 1 exits 91 91 0
+advR 1 validate match
+advR 1 scan match
+late1_enc 0 base miss
+late1_enc 0 default miss
+late1_enc 0 off miss
+late1_enc 0 on match
+late1_enc 0 exits 91 91 0
+late1_enc 0 validate match
+late1_enc 0 scan match
+late1_enc 1 base match
+late1_enc 1 default match
+late1_enc 1 off match
+late1_enc 1 on match
+late1_enc 1 exits 91 91 0
+late1_enc 1 validate match
+late1_enc 1 scan match
+stacked 0 base miss
+stacked 0 default miss
+stacked 0 off miss
+stacked 0 on match
+stacked 0 exits 100 100 0
+stacked 0 validate match
+stacked 0 scan match
+stacked 1 base miss
+stacked 1 default miss
+stacked 1 off miss
+stacked 1 on match
+stacked 1 exits 100 100 0
+stacked 1 validate match
+stacked 1 scan match
+vA_min 0 base miss
+vA_min 0 default miss
+vA_min 0 off miss
+vA_min 0 on match
+vA_min 0 exits 91 91 0
+vA_min 0 validate match
+vA_min 0 scan match
+vA_min 1 base match
+vA_min 1 default match
+vA_min 1 off match
+vA_min 1 on match
+vA_min 1 exits 91 91 0
+vA_min 1 validate match
+vA_min 1 scan match
+vB_inv 0 base miss
+vB_inv 0 default miss
+vB_inv 0 off miss
+vB_inv 0 on match
+vB_inv 0 exits 91 91 0
+vB_inv 0 validate match
+vB_inv 0 scan match
+vB_inv 1 base match
+vB_inv 1 default match
+vB_inv 1 off match
+vB_inv 1 on match
+vB_inv 1 exits 91 91 0
+vB_inv 1 validate match
+vB_inv 1 scan match
+late1 0 base miss
+late1 0 default miss
+late1 0 off miss
+late1 0 on match
+late1 0 exits 82 82 0
+late1 0 validate match
+late1 0 scan match
+late1 1 base match
+late1 1 default match
+late1 1 off match
+late1 1 on match
+late1 1 exits 82 82 0
+late1 1 validate match
+late1 1 scan match
+late1_ctl 0 base match
+late1_ctl 0 default match
+late1_ctl 0 off match
+late1_ctl 0 on match
+late1_ctl 0 exits 87 87 0
+late1_ctl 0 validate match
+late1_ctl 0 scan match
+late1_ctl 1 base match
+late1_ctl 1 default match
+late1_ctl 1 off match
+late1_ctl 1 on match
+late1_ctl 1 exits 87 87 0
+late1_ctl 1 validate match
+late1_ctl 1 scan match

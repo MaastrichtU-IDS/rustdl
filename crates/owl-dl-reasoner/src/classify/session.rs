@@ -141,8 +141,8 @@ fn allowed(c: &Comp) -> bool {
 // A clean EL classification alone is insufficient: e.g. a previously bare
 // symmetric role may become observable through a new existential. Restrict
 // the base to the same component-local class language as the delta plus
-// fixed named inclusions, binary chains and transitivity. Binary chains need
-// no synthetic intermediate roles. These declarations cannot introduce
+// ordinary named inclusions, binary chains and transitivity. Binary chains need
+// no synthetic intermediate roles. These role axioms cannot introduce
 // new class names or interact with number restrictions, range, data, keys,
 // or inverse readers here. Never extend this whitelist from is_pure_el alone.
 fn independent(c: &Comp) -> bool {
@@ -260,6 +260,8 @@ impl ElSession {
     /// Apply exact source removals first, then additions. On independent EL
     /// bases, subclass, equivalence and named disjointness removals can reuse
     /// unaffected modules when their triggers are non-global.
+    /// Named role inclusions, binary chains and transitivity over ordinary
+    /// named roles can also be added and removed locally on those bases.
     /// Other logical removals rebuild. No partial result is exposed.
     ///
     /// # Errors
@@ -304,8 +306,19 @@ impl ElSession {
         added: &[&horned_owl::model::AnnotatedComponent<RcStr>],
         deleted: &[&Comp],
     ) -> Result<Update, ReasonError> {
+        // A role edit requires independent lowering on both sides. A full
+        // conversion alone cannot justify reusing rows from a richer base.
+        let mut adds_role = false;
         let supported = added.iter().all(|a| {
-            owl_dl_core::nesting::component_depth(&a.component) <= 128 && allowed(&a.component)
+            let c = &a.component;
+            if owl_dl_core::nesting::component_depth(c) > 128 {
+                return false;
+            }
+            if allowed(c) {
+                return true;
+            }
+            adds_role = true;
+            independent(c)
         });
         // Only use a clean, independently lowered delta. On any uncertainty
         // ask the full converter for the authoritative diagnosis and errors.
@@ -331,7 +344,7 @@ impl ElSession {
             Rebuild::Removal
         } else if let Err(reason) = eligible(&internal) {
             reason
-        } else if !supported {
+        } else if !supported || (adds_role && !incremental) {
             Rebuild::Unsupported
         } else if let Some(index) = &mut self.index {
             let attempt = (|| {

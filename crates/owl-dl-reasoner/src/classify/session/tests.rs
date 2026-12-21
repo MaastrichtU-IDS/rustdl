@@ -636,7 +636,7 @@ fn annotated_support_and_class_retirement() {
 }
 
 #[test]
-fn snapshot_tracks_metadata_types_and_rebuilds_on_role_removal() {
+fn snapshot_tracks_metadata_types_and_unused_roles() {
     let mut s = base();
     let mut next = s.source.clone();
     let conflict = ontology(r#"AnnotationAssertion(:A :B "label")"#);
@@ -647,10 +647,13 @@ fn snapshot_tracks_metadata_types_and_rebuilds_on_role_removal() {
     );
     let mut s = base();
     let role = ontology("TransitiveObjectProperty(:r)");
-    s.add(&role).expect("add role");
+    require_local(s.add(&role).expect("add role"));
     assert_eq!(
         s.apply(&Onto::new(), &role).expect("remove role"),
-        Update::Fresh(Rebuild::Removal)
+        Update::Local {
+            subjects: 0,
+            axioms: 0
+        }
     );
 }
 
@@ -675,10 +678,10 @@ fn retire_middle_position_and_remap_unsatisfiable_rows() {
 #[test]
 fn unsupported_removal_and_global_mixed_update_rebuild() {
     let mut s = base();
-    let eq = ontology("SubObjectPropertyOf(:r :s)");
-    s.add(&eq).expect("role inclusion");
+    let eq = ontology("Declaration(ObjectProperty(:r))");
+    s.add(&eq).expect("role declaration");
     assert_eq!(
-        s.apply(&Onto::new(), &eq).expect("remove role inclusion"),
+        s.apply(&Onto::new(), &eq).expect("remove role declaration"),
         Update::Fresh(Rebuild::Removal)
     );
     assert_eq!(
@@ -849,6 +852,17 @@ fn long_index_sequences() {
 #[test]
 #[ignore = "sample native class removals from RUSTDL_SESSION_OFN"]
 fn corpus_class_removals() {
+    sample_removals(false);
+}
+
+#[test]
+#[ignore = "sample native role changes from RUSTDL_SESSION_OFN"]
+fn corpus_role_changes() {
+    sample_removals(true);
+}
+
+fn sample_removals(roles: bool) {
+    use horned_owl::model::SubObjectPropertyExpression as Sub;
     let source = corpus();
     let mut s = ElSession::new(source.clone()).expect("session");
     assert!(s.index.is_some(), "expected clean EL base");
@@ -856,6 +870,16 @@ fn corpus_class_removals() {
     let mut groups = std::collections::BTreeMap::new();
     for a in &source {
         let kind = match &a.component {
+            Component::SubObjectPropertyOf(x) if roles && independent(&a.component) => {
+                match x.sub {
+                    Sub::ObjectPropertyChain(_) => "chain",
+                    Sub::ObjectPropertyExpression(_) => "inclusion",
+                }
+            }
+            Component::TransitiveObjectProperty(_) if roles && independent(&a.component) => {
+                "transitive"
+            }
+            _ if roles => continue,
             Component::EquivalentClasses(_) => "equivalence",
             Component::DisjointClasses(_) => "disjointness",
             Component::SubClassOf(a) if !matches!(a.sub, Ce::Class(_)) => "complex",
@@ -878,4 +902,157 @@ fn corpus_class_removals() {
             assert!(s.source.i() == source.i());
         }
     }
+}
+
+#[test]
+fn role_changes_toggle_unsatisfiability() {
+    for (edit, edge, goal) in [
+        (
+            "SubObjectPropertyOf(:r :t)",
+            "",
+            "ObjectSomeValuesFrom(:t :N)",
+        ),
+        (
+            "TransitiveObjectProperty(:r)",
+            "SubClassOf(:N ObjectSomeValuesFrom(:r :O))",
+            "ObjectSomeValuesFrom(:r :O)",
+        ),
+        (
+            "SubObjectPropertyOf(ObjectPropertyChain(:r :s) :t)",
+            "SubClassOf(:N ObjectSomeValuesFrom(:s :O))",
+            "ObjectSomeValuesFrom(:t :O)",
+        ),
+        (
+            "SubObjectPropertyOf(ObjectPropertyChain(:r :r) :t)",
+            "SubClassOf(:N ObjectSomeValuesFrom(:r :O))",
+            "ObjectSomeValuesFrom(:t :O)",
+        ),
+    ] {
+        let mut s = base();
+        require_local(
+            s.add(&ontology(&format!(
+                "SubClassOf(:M ObjectSomeValuesFrom(:r :N)) {edge}
+             SubClassOf({goal} :Goal) DisjointClasses(:M :Goal)"
+            )))
+            .expect("setup"),
+        );
+        let delta = ontology(edit);
+        for _ in 0..10 {
+            require_local(s.add(&delta).expect("activate"));
+            assert_eq!(s.result.unsatisfiable_classes(), ["urn:session:M"]);
+            require_local(s.apply(&Onto::new(), &delta).expect("deactivate"));
+            assert!(s.result.unsatisfiable_classes().is_empty());
+            s.index.as_ref().expect("index").check_links();
+        }
+    }
+}
+
+#[test]
+fn cyclic_roles_and_annotated_alternate_support() {
+    let mut s = base();
+    let plain = ontology("SubObjectPropertyOf(:r :t)");
+    let tagged = ontology(r#"SubObjectPropertyOf(Annotation(rdfs:label "copy") :r :t)"#);
+    let path = ontology("SubObjectPropertyOf(:s :t)");
+    require_local(
+        s.add(&ontology(
+            "SubClassOf(:M ObjectSomeValuesFrom(:r :N))
+         SubClassOf(ObjectSomeValuesFrom(:t :N) :Goal)
+         SubObjectPropertyOf(:r :s) SubObjectPropertyOf(:s :r)",
+        ))
+        .expect("setup"),
+    );
+    for support in [&plain, &tagged, &path] {
+        require_local(s.add(support).expect("support"));
+    }
+    for support in [&tagged, &plain] {
+        require_local(s.apply(&Onto::new(), support).expect("alternate path"));
+        assert!(s.result.is_subclass("urn:session:M", "urn:session:Goal"));
+        s.index.as_ref().expect("index").check_links();
+    }
+    require_local(s.apply(&Onto::new(), &path).expect("cycle alone"));
+    assert!(!s.result.is_subclass("urn:session:M", "urn:session:Goal"));
+}
+
+#[test]
+fn mixed_role_and_class_changes_recompute_signatures() {
+    let mut s = base();
+    require_local(
+        s.add(&ontology(
+            "SubClassOf(:M ObjectSomeValuesFrom(:r :N))
+         SubClassOf(ObjectSomeValuesFrom(:t :O) :Goal)",
+        ))
+        .expect("setup"),
+    );
+    let chain = ontology("SubObjectPropertyOf(ObjectPropertyChain(:r :s) :t)");
+    // The old signature only has r. A later class edit must fire the chain.
+    assert_eq!(
+        s.add(&chain).expect("dormant"),
+        Update::Local {
+            subjects: 0,
+            axioms: 0
+        }
+    );
+    let edge = ontology("SubClassOf(:N ObjectSomeValuesFrom(:s :O))");
+    let direct = ontology(
+        "SubClassOf(:N ObjectSomeValuesFrom(:p :O))
+        SubObjectPropertyOf(ObjectPropertyChain(:r :p) :t)",
+    );
+    for _ in 0..10 {
+        require_local(s.add(&edge).expect("wake chain"));
+        assert!(s.result.is_subclass("urn:session:M", "urn:session:Goal"));
+        let mut next = s.source.clone();
+        edit_source(&mut next, &direct, &edge);
+        require_local(s.replace(next).expect("swap paths"));
+        assert!(s.result.is_subclass("urn:session:M", "urn:session:Goal"));
+        require_local(s.apply(&Onto::new(), &direct).expect("remove path"));
+        assert!(!s.result.is_subclass("urn:session:M", "urn:session:Goal"));
+        s.index.as_ref().expect("index").check_links();
+    }
+}
+
+#[test]
+fn role_edits_keep_conversion_and_size_guards() {
+    for text in [
+        "ObjectPropertyDomain(:r :A)",
+        "ObjectPropertyRange(:r :B)",
+        "SubObjectPropertyOf(ObjectInverseOf(:r) :s)",
+        "SubObjectPropertyOf(:r owl:topObjectProperty)",
+        "SubObjectPropertyOf(owl:bottomObjectProperty :s)",
+        "SubObjectPropertyOf(ObjectPropertyChain(:r :s :t) :u)",
+        "SubObjectPropertyOf(:A :s)",
+    ] {
+        let mut s = base();
+        let delta = ontology(text);
+        assert!(
+            matches!(s.add(&delta).expect("add"), Update::Fresh(_)),
+            "{text}"
+        );
+        assert!(
+            matches!(
+                s.apply(&Onto::new(), &delta).expect("remove"),
+                Update::Fresh(_)
+            ),
+            "{text}"
+        );
+    }
+    let mut s = base();
+    s.add(&ontology("ObjectPropertyDomain(:r :B)"))
+        .expect("domain");
+    let role = ontology("SubObjectPropertyOf(:s :r)");
+    assert!(matches!(s.add(&role).expect("full base"), Update::Fresh(_)));
+    assert_eq!(
+        s.apply(&Onto::new(), &role).expect("retract"),
+        Update::Fresh(Rebuild::Removal)
+    );
+    let mut s =
+        ElSession::new(ontology("SubClassOf(:M ObjectSomeValuesFrom(:s :N))")).expect("small");
+    s.check_fresh = true;
+    assert_eq!(
+        s.add(&role).expect("large"),
+        Update::Fresh(Rebuild::LargeModule)
+    );
+    assert_eq!(
+        s.apply(&Onto::new(), &role).expect("large"),
+        Update::Fresh(Rebuild::LargeModule)
+    );
 }

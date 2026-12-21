@@ -191,7 +191,7 @@ assert!(hierarchy.is_subclass("urn:A", "urn:B"));
 ```
 
 Milestone 2 converts just the addition batch when the base uses the
-class language below, optionally with fixed named role inclusions,
+class language below, optionally with named role inclusions,
 binary role chains and transitivity over ordinary named roles. It checks
 types across the full session and classifies the affected module as before.
 Bases with domain, range, data restrictions, inverse or symmetric role
@@ -244,7 +244,19 @@ lose entailments, equivalence groups can split, and empty classes can
 become satisfiable. Removing the last declaration and logical use of a
 class retires its row. Query by IRI because row positions may change.
 
-Role changes and other unsupported logical removals still rebuild.
+On the same bases, additions and removals of named role inclusions,
+binary role chains and transitivity can stay local. For `r ⊑ t` and
+transitivity of `r`, the session checks for `r` in each old signature.
+For `r ∘ s ⊑ t`, both roles must occur in that signature. The session
+recomputes affected modules after applying the entire batch, so a new
+class axiom can activate a previously unused chain.
+
+Role edits on bases requiring full conversion still rebuild. So do
+changes to domains, ranges, inverse roles, longer chains, inclusions
+involving the top or bottom role, and removal of a role declaration.
+The existing half-ontology module limit applies to role edits too.
+Other unsupported logical removals still rebuild.
+
 The session remembers entity types conservatively until it compacts its
 locality index. Compaction retains the classified rows and regenerates
 the index and signatures from the committed revision. It runs when

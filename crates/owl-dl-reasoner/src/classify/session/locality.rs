@@ -428,7 +428,14 @@ impl Index {
         for &c in deleted {
             use Component as C;
             match c {
-                C::SubClassOf(_) | C::EquivalentClasses(_) | C::DisjointClasses(_) => {
+                C::SubClassOf(_)
+                | C::EquivalentClasses(_)
+                | C::DisjointClasses(_)
+                | C::SubObjectPropertyOf(_)
+                | C::TransitiveObjectProperty(_) => {
+                    // advance only retracts from an independently convertible
+                    // base. Role triggers use the sub-role, both chain members
+                    // (deduplicated), or the transitive role itself.
                     let terms = triggers(c);
                     if terms.is_empty() || terms.iter().any(Vec::is_empty) {
                         return Err(Rebuild::Removal);
@@ -445,8 +452,15 @@ impl Index {
                             change.conjunctions.push(term);
                         }
                     }
-                    for name in crate::justify::component_entities(c) {
-                        change.candidates.insert(self.symbol(&name));
+                    // Role-only edits cannot retire class rows. Avoid scanning
+                    // the entire rule set for live class names on that path.
+                    if !matches!(
+                        c,
+                        C::SubObjectPropertyOf(_) | C::TransitiveObjectProperty(_)
+                    ) {
+                        for name in crate::justify::component_entities(c) {
+                            change.candidates.insert(self.symbol(&name));
+                        }
                     }
                 }
                 C::DeclareClass(d) => {

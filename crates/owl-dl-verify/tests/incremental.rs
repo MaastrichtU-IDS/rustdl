@@ -59,6 +59,76 @@ fn verified_model(internal: &InternalOntology) -> (owl_dl_verify::VerifiedModel,
     )
 }
 
+// #363 / #777. A retained witness can justify reusing an answer while the
+// edit itself still has to be replayed on the next fresh classification.
+#[test]
+fn unchanged_hierarchy_edit_matters_after_a_later_addition() {
+    const NAMES: [&str; 3] = ["http://ex.org/A", "http://ex.org/B", "http://ex.org/C"];
+    const FIRST: &str = "SubClassOf(ObjectIntersectionOf(:A :B) :C)";
+    const SECOND: &str = "SubClassOf(:A :B)";
+
+    fn snapshot(edits: &str) -> InternalOntology {
+        common::load(&format!(
+            "Prefix(:=<http://ex.org/>)
+Ontology(
+Declaration(Class(:A))
+Declaration(Class(:B))
+Declaration(Class(:C))
+{edits}
+)"
+        ))
+    }
+
+    // Compare every named pair by IRI across independently interned snapshots.
+    fn hierarchy(ontology: &InternalOntology) -> [[bool; 3]; 3] {
+        let result = owl_dl_reasoner::classify_internal(ontology).expect("classify");
+        assert!(result.completeness_guaranteed());
+        assert!(result.undecided_pairs().is_empty());
+        assert!(result.unsatisfiable_classes().is_empty());
+        NAMES.map(|sub| NAMES.map(|sup| result.is_subclass(sub, sup)))
+    }
+
+    let mut retained = snapshot("");
+    let base = hierarchy(&retained);
+    let (model, _) = verified_model(&retained);
+    let [a, b, c] = NAMES.map(|iri| {
+        let id = retained.vocabulary.class_id(iri).expect("declared");
+        retained.concepts.atomic(id)
+    });
+
+    // No original element belongs to both A and B.
+    let first = Axiom::SubClassOf {
+        sub: retained.concepts.and([a, b]),
+        sup: c,
+    };
+    let verdict = model.still_holds_after(&retained.concepts, std::slice::from_ref(&first), None);
+    assert!(
+        matches!(
+            verdict,
+            Verdict::Verified {
+                axioms_checked: 1,
+                ..
+            }
+        ),
+        "{verdict:?}"
+    );
+    retained.axioms.push(first);
+    assert_eq!(base, hierarchy(&snapshot(FIRST)));
+
+    // The old witness fails. Only fresh reasoning determines the new answers.
+    let second = Axiom::SubClassOf { sub: a, sup: b };
+    let verdict = model.still_holds_after(&retained.concepts, std::slice::from_ref(&second), None);
+    assert!(matches!(verdict, Verdict::Violated { .. }), "{verdict:?}");
+    retained.axioms.push(second);
+    let fresh = hierarchy(&snapshot(&format!("{FIRST}\n{SECOND}")));
+    assert_eq!(hierarchy(&retained), fresh);
+    assert!(fresh[0][1] && fresh[0][2], "A must now imply both B and C");
+    assert!(
+        !hierarchy(&snapshot(SECOND))[0][2],
+        "dropping the first addition loses A ⊑ C"
+    );
+}
+
 #[test]
 fn delta_that_holds_in_the_model_is_verified() {
     let mut internal = common::load(SUBCLASS_FIXTURE);

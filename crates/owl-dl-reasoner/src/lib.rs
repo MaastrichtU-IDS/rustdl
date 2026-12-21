@@ -44,6 +44,7 @@ mod abox_check;
 pub mod abox_saturation;
 mod class_expr_query;
 mod classify;
+pub use classify::session;
 mod complex_disjoint;
 pub mod diagnose;
 mod disjointness;

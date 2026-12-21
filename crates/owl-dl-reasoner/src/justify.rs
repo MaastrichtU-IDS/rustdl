@@ -910,7 +910,7 @@ pub fn logical_axioms<A: ForIRI>(onto: &SetOntology<A>) -> (Vec<Component<A>>, V
 
 /// A logical axiom can affect entailment and may appear in a justification;
 /// declarations / annotations / ontology metadata cannot.
-fn is_logical<A: ForIRI>(c: &Component<A>) -> bool {
+pub(crate) fn is_logical<A: ForIRI>(c: &Component<A>) -> bool {
     !matches!(
         c,
         Component::OntologyID(_)

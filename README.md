@@ -164,6 +164,55 @@ consistency / instance queries live in the same crate; see
 `cargo run -p owl-dl-reasoner --example embed_classify`. For the command-line
 tool instead, see [CLI](#cli).
 
+#### Incremental EL classification (experimental Rust API)
+
+This opt-in API is unstable. Callers should handle future update outcomes
+and rebuild reasons.
+
+For an in-memory sequence of edits, start with the resolved ontology above
+and supply each batch as a `SetOntology<RcStr>`. Keep the reasoner settings
+fixed for the life of the session.
+
+```rust
+use rustdl::session::{ElSession, Update};
+
+let mut session = ElSession::new(onto)?;
+let (delta, _): (SetOntology<RcStr>, _) = read_ofn(
+    &mut std::io::Cursor::new("Ontology(SubClassOf(<urn:A> <urn:B>))"),
+    ParserConfiguration::default(),
+)?;
+match session.add(&delta)? {
+    Update::Local { subjects, axioms } => println!("{subjects} rows from {axioms} axioms"),
+    Update::Fresh(reason) => println!("Rebuilt because of {reason:?}"),
+    _ => println!("Revision committed"),
+}
+let hierarchy = session.classification();
+assert!(hierarchy.is_subclass("urn:A", "urn:B"));
+```
+
+On GO-basic, the [single-core review benchmark](https://github.com/MaastrichtU-IDS/rustdl/pull/796#issuecomment-7907895833)
+measured a median of **1.79 CPU seconds per update** across 49 edits,
+about 65% of the roughly 2.75 seconds for fresh classification. Milestone 1
+converts the entire revision on each update to check the lowered fragment
+and conversion gaps. Incremental conversion is planned for milestone 2.
+
+For clean pure EL inputs the session can reuse rows outside affected
+bottom-locality modules. A term declaration, label and subclass axiom can
+arrive together. Subclass and equivalence edits can use intersections and
+existential restrictions on named roles. Only disjointness between named
+classes is eligible for local updates. For example,
+`DisjointClasses(ObjectSomeValuesFrom(:r :A) :B)` returns
+`Fresh(Fragment)`. New names and individual declarations can join the
+session. Assertions that leave pure EL trigger a fresh run.
+
+`session.apply(&additions, &removals)` removes exact annotated components
+before adding the batch. A removal always rebuilds. Other rebuild reasons
+include a change of entity type or fragment, conversion gaps, global edits
+and modules larger than half the logical axioms. The index also declines
+reuse above 16 million retained signature entries or nesting depth 128.
+Use the returned hierarchy's completeness and consistency signals even
+after a rebuild. A failed edit leaves the previous answers available.
+
 ## Build & test
 
 ```sh

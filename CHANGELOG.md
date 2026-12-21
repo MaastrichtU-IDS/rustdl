@@ -30,6 +30,10 @@ All notable changes to rustdl are documented here. Format is based on
   `# coherent: no unsatisfiable classes`. A script that parses either line needs updating.
 
 ### Added
+- Rust callers can opt into the experimental, unstable
+  `owl_dl_reasoner::session::ElSession` API (#777).
+  It reclassifies affected pure EL modules on additions and reports a fresh
+  rebuild for removals, changes of fragment or type, and other unsafe edits.
 - **`prove`, `instance`, `instances` and `instances-expr` (and Python's `is_instance_of`,
   `instances_of`, `class_expression_instances`) take the #719 per-query state-cap retry
   (#674)**, as `sat` and `subclass` do. On `cap_lp3` plus `Q(i)` (inconsistent, `HermiT`) they

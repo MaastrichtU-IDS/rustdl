@@ -1,0 +1,448 @@
+//! Opt-in, in-memory EL classification for a sequence of committed revisions.
+//! Experimental API. Types and update policies may change between releases.
+//! Additions reuse unchanged bottom-locality modules. Other edits use the
+//! regular classifier, including its uncertainty and dropped-axiom reporting.
+//! The caller supplies the resolved import closure and keeps engine settings
+//! fixed for the session. Source annotations participate in edit identity.
+mod locality;
+
+use super::{
+    Classification, EntailmentMatrix, InternalOntology, ReasonError, ReportedClasses,
+    classify_top_down_internal, convert_ontology, is_pure_el,
+};
+use horned_owl::model::{
+    Build, ClassExpression as Ce, Component, DeclareClass, MutableOntology,
+    ObjectPropertyExpression, RcStr,
+};
+use horned_owl::ontology::set::SetOntology;
+use locality::{Index, Scratch};
+use std::collections::{HashMap, HashSet};
+
+type Onto = SetOntology<RcStr>;
+type Comp = Component<RcStr>;
+
+/// Reason a committed edit used fresh classification.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Rebuild {
+    /// At least one source component was removed.
+    Removal,
+    /// The previous classification or index could not support reuse.
+    NoCleanBase,
+    /// The fully lowered revision is outside the pure EL fragment.
+    Fragment,
+    /// Conversion dropped or approximated input.
+    Conversion,
+    /// An IRI occurs in incompatible entity positions.
+    EntityType,
+    /// Outside the milestone-one addition language.
+    Unsupported,
+    /// A trigger fires even in the module of the empty signature.
+    Global,
+    /// More than half the logical axioms would be reclassified.
+    LargeModule,
+    /// Module classification failed a completeness or signature check.
+    Module,
+}
+
+/// How a revision was classified.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Update {
+    /// Full classification, with the reason reuse was declined.
+    Fresh(Rebuild),
+    /// Only the indicated subject rows were replaced.
+    Local {
+        /// Includes newly introduced subjects.
+        subjects: usize,
+        /// Logical axioms in the union of their modules.
+        axioms: usize,
+    },
+}
+
+/// Experimental Rust API with an unstable interface.
+/// A private source revision and its public named-class taxonomy.
+/// No session state is built by ordinary classification.
+pub struct ElSession {
+    source: Onto,
+    result: Classification,
+    index: Option<Index>,
+    #[cfg(test)]
+    check_fresh: bool,
+}
+
+fn eligible(o: &InternalOntology) -> Result<(), Rebuild> {
+    if !o.dropped.is_empty()
+        || o.universal_role_folds != 0
+        || o.nonsimple_out_of_profile != 0
+        || o.dkey_split_risk_keys != 0
+        || !o.collapsed_operands.is_empty()
+        || !o.capacity_folds.is_empty()
+        || o.complex_disjoint.is_some()
+    {
+        return Err(Rebuild::Conversion);
+    }
+    if !is_pure_el(o) {
+        return Err(Rebuild::Fragment);
+    }
+    let v = &o.vocabulary;
+    if v.classes()
+        .any(|(_, s)| v.role_id(s).is_some() || v.individual_id(s).is_some())
+        || v.roles().any(|(_, s)| v.individual_id(s).is_some())
+    {
+        return Err(Rebuild::EntityType);
+    }
+    Ok(())
+}
+
+fn clean(c: &Classification) -> bool {
+    let stats = c.stats();
+    stats.pure_el_mode
+        && !stats.inconsistent
+        && c.completeness_guaranteed()
+        && stats.dropped.is_empty()
+        && !stats.consistency_undetermined
+        && !stats.universal_role_ordinary
+        && !stats.data_case_split_risk
+}
+
+fn allowed(c: &Comp) -> bool {
+    fn el(x: &Ce<RcStr>) -> bool {
+        match x {
+            Ce::Class(_) => true,
+            Ce::ObjectIntersectionOf(xs) => xs.iter().all(el),
+            Ce::ObjectSomeValuesFrom {
+                ope: ObjectPropertyExpression::ObjectProperty(r),
+                bce,
+            } => {
+                !matches!(
+                    r.0.as_ref(),
+                    owl_dl_core::top_bottom_roles::OWL_TOP_OBJECT_PROPERTY
+                        | owl_dl_core::top_bottom_roles::OWL_BOTTOM_OBJECT_PROPERTY
+                ) && el(bce)
+            }
+            _ => false,
+        }
+    }
+    match c {
+        // Metadata and declarations still enter the source and type index.
+        c if !crate::justify::is_logical(c) => true,
+        Component::SubClassOf(a) => el(&a.sub) && el(&a.sup),
+        Component::EquivalentClasses(a) => a.0.iter().all(el),
+        Component::DisjointClasses(a) => a.0.iter().all(|x| matches!(x, Ce::Class(_))),
+        _ => false,
+    }
+}
+
+// Bound retained signatures even for dense taxonomies. Fresh classification
+// remains available when this optional accelerator would cost too much.
+const MAX_ENTRIES: usize = 16_000_000;
+fn build_index(source: &Onto, c: &Classification) -> Option<Index> {
+    if !clean(c) {
+        return None;
+    }
+    let mut index = Index::default();
+    for ax in source {
+        // Deep inputs retain the ordinary stack-protected classifier.
+        if owl_dl_core::nesting::component_depth(&ax.component) > 128 {
+            return None;
+        }
+        index.add(&ax.component);
+    }
+    if index.type_conflict() {
+        return None;
+    }
+    let mut scratch = Scratch::default();
+    let mut entries = 0;
+    for name in c.classes() {
+        let sig = index.extract(Some(name), &mut scratch);
+        entries += sig.len();
+        if entries > MAX_ENTRIES {
+            return None;
+        }
+        index.signatures.push(sig);
+    }
+    Some(index)
+}
+
+impl ElSession {
+    /// Classify the initial revision. Ineligible inputs retain a fresh result.
+    ///
+    /// # Errors
+    /// Returns the ordinary conversion or reasoning error.
+    pub fn new(source: Onto) -> Result<Self, ReasonError> {
+        let internal = convert_ontology(&source)?;
+        let (result, index) = Self::fresh(&source, &internal)?;
+        Ok(Self {
+            source,
+            result,
+            index,
+            #[cfg(test)]
+            check_fresh: false,
+        })
+    }
+
+    fn fresh(
+        source: &Onto,
+        internal: &InternalOntology,
+    ) -> Result<(Classification, Option<Index>), ReasonError> {
+        let mut result = classify_top_down_internal(internal, None, None)?;
+        let index = eligible(internal)
+            .ok()
+            .and_then(|()| build_index(source, &result));
+        if index.is_some() && matches!(result.entailed, EntailmentMatrix::Dense(_)) {
+            result.entailed = EntailmentMatrix::Sparse(
+                (0..result.classes.len())
+                    .map(|i| {
+                        result
+                            .entailed
+                            .row_ascending(i)
+                            .into_iter()
+                            .map(|j| u32::try_from(j).expect("class index"))
+                            .collect()
+                    })
+                    .collect(),
+            );
+        }
+        Ok((result, index))
+    }
+
+    /// The committed taxonomy. After a local update the work counters are
+    /// those of the module run. Query methods cover the entire revision.
+    #[must_use]
+    pub fn classification(&self) -> &Classification {
+        &self.result
+    }
+
+    /// Add a batch to the current revision, including any new declarations.
+    ///
+    /// # Errors
+    /// A conversion or reasoning error leaves the old revision committed.
+    pub fn add(&mut self, additions: &Onto) -> Result<Update, ReasonError> {
+        self.apply(additions, &Onto::new())
+    }
+
+    /// Apply exact source removals first, then additions. Any removal
+    /// request forces a rebuild. No old result is exposed mid-update.
+    ///
+    /// # Errors
+    /// A conversion or reasoning error rolls back the source delta.
+    pub fn apply(&mut self, additions: &Onto, removals: &Onto) -> Result<Update, ReasonError> {
+        let depth = owl_dl_core::nesting::nesting_depth(additions)
+            .max(owl_dl_core::nesting::nesting_depth(removals));
+        owl_dl_core::nesting::with_stack_for_depth(depth, || self.commit(additions, removals))
+    }
+
+    fn commit(&mut self, additions: &Onto, removals: &Onto) -> Result<Update, ReasonError> {
+        let removed: Vec<_> = removals
+            .iter()
+            .filter_map(|a| self.source.take(a))
+            .collect();
+        let mut added = Vec::new();
+        for a in additions {
+            if !self.source.i().contains(a) {
+                self.source.insert(a.clone());
+                added.push(a);
+            }
+        }
+        let outcome = self.advance(&added, removals.iter().next().is_some());
+        if outcome.is_err() {
+            for a in added {
+                self.source.remove(a);
+            }
+            for a in removed {
+                self.source.insert(a);
+            }
+        }
+        #[cfg(test)]
+        if self.check_fresh && outcome.is_ok() {
+            self.assert_fresh();
+        }
+        outcome
+    }
+
+    fn advance(
+        &mut self,
+        added: &[&horned_owl::model::AnnotatedComponent<RcStr>],
+        removing: bool,
+    ) -> Result<Update, ReasonError> {
+        // Recheck the whole lowering, including derived axioms. No numeric
+        // class or role ID from the conversion survives a revision boundary.
+        let internal = convert_ontology(&self.source)?;
+        let reason = if removing {
+            Rebuild::Removal
+        } else if let Err(reason) = eligible(&internal) {
+            reason
+        } else if !added.iter().all(|a| {
+            owl_dl_core::nesting::component_depth(&a.component) <= 128 && allowed(&a.component)
+        }) {
+            Rebuild::Unsupported
+        } else if let Some(index) = &mut self.index {
+            let first = index.len();
+            for a in added {
+                index.add(&a.component);
+            }
+            match update_rows(index, &mut self.result, first, &internal) {
+                Ok(update) => return Ok(update),
+                Err(reason) => reason,
+            }
+        } else {
+            Rebuild::NoCleanBase
+        };
+        // A failed fresh run must discard any provisional index extension.
+        // The committed taxonomy is still valid; the next edit rebuilds.
+        self.index = None;
+        (self.result, self.index) = Self::fresh(&self.source, &internal)?;
+        Ok(Update::Fresh(reason))
+    }
+}
+
+fn update_rows(
+    index: &mut Index,
+    result: &mut Classification,
+    first: usize,
+    internal: &InternalOntology,
+) -> Result<Update, Rebuild> {
+    let mut scratch = Scratch::default();
+    if index.type_conflict() {
+        return Err(Rebuild::EntityType);
+    }
+    let empty = index.extract(None, &mut scratch);
+    if index.affected(first, &empty) {
+        return Err(Rebuild::Global);
+    }
+    let reported = ReportedClasses::collect(internal);
+    let old_len = result.classes.len();
+    let new: Vec<_> = reported
+        .iris
+        .into_iter()
+        .filter(|s| !result.index.contains_key(s))
+        .collect();
+    if old_len + new.len() != reported.ids.len() {
+        return Err(Rebuild::Module);
+    }
+    let mut affected: Vec<_> = index
+        .signatures
+        .iter()
+        .enumerate()
+        .filter_map(|(i, sig)| index.affected(first, sig).then_some(i))
+        .collect();
+    affected.extend(old_len..old_len + new.len());
+
+    // Extract each new single-subject fixed point separately. Their union
+    // suffices for every affected row and preserves the next edit's index.
+    let mut module = Onto::new();
+    let mut axioms = HashSet::new();
+    let mut symbols = HashSet::new();
+    let mut signatures = Vec::new();
+    let build = Build::new_rc();
+    let mut entries: usize = index.signatures.iter().map(Vec::len).sum();
+    for &i in &affected {
+        let name = if i < old_len {
+            &result.classes[i]
+        } else {
+            &new[i - old_len]
+        };
+        let sig = index.extract(Some(name), &mut scratch);
+        entries += sig.len();
+        if i < old_len {
+            entries -= index.signatures[i].len();
+        }
+        axioms.extend(scratch.axioms.iter().copied());
+        if axioms.len() * 2 > index.len() || entries > MAX_ENTRIES {
+            return Err(Rebuild::LargeModule);
+        }
+        symbols.extend(sig.iter().copied());
+        signatures.push(sig);
+        module.insert(Component::DeclareClass(DeclareClass(
+            build.class(name.as_str()),
+        )));
+    }
+    if affected.is_empty() {
+        return Ok(Update::Local {
+            subjects: 0,
+            axioms: 0,
+        });
+    }
+    index.include(&mut module, &axioms, &symbols);
+    let part = super::classify(&module).map_err(|_| Rebuild::Module)?;
+    if !clean(&part) {
+        return Err(Rebuild::Module);
+    }
+    let extra: HashMap<_, _> = new
+        .iter()
+        .enumerate()
+        .map(|(i, n)| (n, i + old_len))
+        .collect();
+    let map: Vec<_> = part
+        .classes
+        .iter()
+        .map(|name| {
+            result
+                .index
+                .get(name)
+                .or_else(|| extra.get(name))
+                .copied()
+                .ok_or(Rebuild::Module)
+        })
+        .collect::<Result<_, _>>()?;
+    let EntailmentMatrix::Sparse(rows) = &mut result.entailed else {
+        return Err(Rebuild::Module);
+    };
+    let mut changes = Vec::new();
+    for (pos, &i) in map.iter().enumerate() {
+        let unsat = part.unsatisfiable_idxs.contains(&pos);
+        let mut row = Vec::new();
+        if !unsat {
+            for j in part.entailed.row_ascending(pos) {
+                row.push(u32::try_from(map[j]).map_err(|_| Rebuild::Module)?);
+            }
+            row.sort_unstable();
+        }
+        let was_unsat = result.unsatisfiable_idxs.contains(&i);
+        if affected.binary_search(&i).is_err() {
+            // Incidental classes are never overwritten by partial rows.
+            if was_unsat != unsat || rows[i] != row {
+                return Err(Rebuild::Module);
+            }
+        } else {
+            if i < old_len
+                && !unsat
+                && (was_unsat || rows[i].iter().any(|j| row.binary_search(j).is_err()))
+            {
+                return Err(Rebuild::Module);
+            }
+            changes.push((i, unsat, row));
+        }
+    }
+    if changes.len() != affected.len() {
+        return Err(Rebuild::Module);
+    }
+
+    // No fallible work after this point. Invalidate the transitive reduction
+    // even if the change only introduced an equivalence or an empty class.
+    for name in new {
+        result.index.insert(name.clone(), result.classes.len());
+        result.classes.push(name);
+        rows.push(Vec::new());
+        index.signatures.push(Vec::new());
+    }
+    for (i, sig) in affected.iter().zip(signatures) {
+        index.signatures[*i] = sig;
+    }
+    for (i, unsat, row) in changes {
+        rows[i] = row;
+        if unsat {
+            result.unsatisfiable_idxs.insert(i);
+        }
+    }
+    result.direct_index.take();
+    result.stats = part.stats;
+    Ok(Update::Local {
+        subjects: affected.len(),
+        axioms: axioms.len(),
+    })
+}
+
+#[cfg(test)]
+mod tests;

@@ -10,6 +10,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::io::{self, BufRead, Read, Write};
 
+mod snapshot;
+use snapshot::Snapshot;
+
 const MAX_LINE: u64 = 256 << 20;
 
 #[derive(Deserialize)]
@@ -77,50 +80,88 @@ fn receipt(r: &Receipt) -> Value {
     })
 }
 
-fn edit(session: &mut ElSession, request: Request) -> Result<Option<u64>> {
-    let base = match request {
-        Request::Apply { base_revision, .. } | Request::Replace { base_revision, .. } => {
-            base_revision
-        }
-        Request::Classify { base_revision } => return Ok(base_revision),
-        Request::Init { .. } => anyhow::bail!("already initialized"),
-        Request::Stats {} => return Ok(None),
-    };
-    ensure!(base == session.revision(), "stale base_revision");
-    match request {
-        Request::Apply {
-            additions,
-            removals,
-            ..
-        } => {
-            let add = parse(&additions)?;
-            let del = parse(&removals)?;
-            session.apply(&add, &del)?;
-        }
-        Request::Replace {
-            functional_syntax, ..
-        } => {
-            session.replace(parse(&functional_syntax)?)?;
-        }
-        _ => unreachable!(),
-    }
-    Ok(Some(base))
+struct Service {
+    reuse: bool,
+    state: Option<ElSession>,
+    previous: Option<Snapshot>,
 }
 
-// Keep parsing and transaction errors separate from output failures. Once a
-// commit succeeds a broken pipe must terminate the service, never emit a
-// second error frame suggesting that the edit rolled back.
-fn transact(state: &mut Option<ElSession>, line: &[u8]) -> Result<(bool, Option<u64>)> {
-    let request = serde_json::from_slice(line)?;
-    if let Some(session) = state {
-        let stats = matches!(request, Request::Stats {});
-        Ok((stats, edit(session, request)?))
-    } else {
-        let Request::Init { functional_syntax } = request else {
-            anyhow::bail!("init required");
+impl Service {
+    fn new(reuse: bool) -> Self {
+        Self {
+            reuse,
+            state: None,
+            previous: None,
+        }
+    }
+
+    fn edit(
+        session: &mut ElSession,
+        request: Request,
+        reuse: bool,
+        previous: &mut Option<Snapshot>,
+    ) -> Result<Option<u64>> {
+        let base = match request {
+            Request::Apply { base_revision, .. } | Request::Replace { base_revision, .. } => {
+                base_revision
+            }
+            Request::Classify { base_revision } => return Ok(base_revision),
+            Request::Init { .. } => anyhow::bail!("already initialized"),
+            Request::Stats {} => return Ok(None),
         };
-        *state = Some(ElSession::new(parse(&functional_syntax)?)?);
-        Ok((false, None))
+        ensure!(base == session.revision(), "stale base_revision");
+        match request {
+            Request::Apply {
+                additions,
+                removals,
+                ..
+            } => {
+                let add = parse(&additions)?;
+                let del = parse(&removals)?;
+                session.apply(&add, &del)?;
+                *previous = None;
+            }
+            Request::Replace {
+                functional_syntax, ..
+            } => {
+                if reuse {
+                    *previous = snapshot::replace(session, previous.as_ref(), functional_syntax)?;
+                } else {
+                    session.replace(parse(&functional_syntax)?)?;
+                }
+            }
+            _ => unreachable!(),
+        }
+        Ok(Some(base))
+    }
+
+    // Keep parsing and transaction errors separate from output failures. Once a
+    // commit succeeds a broken pipe must terminate the service, never emit a
+    // second error frame suggesting that the edit rolled back.
+    fn transact(&mut self, line: &[u8]) -> Result<(bool, Option<u64>)> {
+        let request = serde_json::from_slice(line)?;
+        if let Some(session) = &mut self.state {
+            let stats = matches!(request, Request::Stats {});
+            Ok((
+                stats,
+                Self::edit(session, request, self.reuse, &mut self.previous)?,
+            ))
+        } else {
+            let Request::Init { functional_syntax } = request else {
+                anyhow::bail!("init required");
+            };
+            let source = parse(&functional_syntax)?;
+            let next = if self.reuse {
+                Snapshot::scan(functional_syntax)
+                    .ok()
+                    .filter(|s| s.unique(&source))
+            } else {
+                None
+            };
+            self.state = Some(ElSession::new(source)?);
+            self.previous = next;
+            Ok((false, None))
+        }
     }
 }
 
@@ -176,10 +217,10 @@ fn payload_limit_excludes_lf() {
     assert!(oversized(b"abcd", 3));
 }
 
-pub(super) fn run() -> Result<()> {
+pub(super) fn run(reuse: bool) -> Result<()> {
     let mut input = io::stdin().lock();
     let mut out = io::BufWriter::new(io::stdout().lock());
-    let mut state = None;
+    let mut service = Service::new(reuse);
     loop {
         let mut line = Vec::new();
         let size = input
@@ -195,16 +236,21 @@ pub(super) fn run() -> Result<()> {
             }
             Err(anyhow::anyhow!("request exceeds 256 MiB"))
         } else {
-            transact(&mut state, &line)
+            service.transact(&line)
         };
         match result {
             Ok((stats, base)) => {
-                respond(&mut out, state.as_ref().expect("initialized"), stats, base)?;
+                respond(
+                    &mut out,
+                    service.state.as_ref().expect("initialized"),
+                    stats,
+                    base,
+                )?;
             }
             Err(error) => serde_json::to_writer(
                 &mut out,
                 &json!({
-                    "schema_version":1,"status":"error","revision":state.as_ref().map(ElSession::revision),
+                    "schema_version":1,"status":"error","revision":service.state.as_ref().map(ElSession::revision),
                     "error":error.to_string()
                 }),
             )?,

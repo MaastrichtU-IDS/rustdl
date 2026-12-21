@@ -425,6 +425,19 @@ Read the flushed response on stdout before sending the next request.
 Diagnostics use stderr. EOF ends the session. For example, send these lines
 in order.
 
+For repeated full snapshots, opt in with `rustdl incremental --jsonl --reuse-syntax`.
+The first input is fully parsed. On `replace`, the service compares complete
+Functional Syntax blocks byte for byte and parses the header and changed
+blocks on both sides. A successful `apply` clears the cached text. A rejected
+request preserves the previous revision and cache.
+
+The cache holds at most one source (up to 96 MiB and 250,000 blocks).
+Changes to the prefix section, ambiguous duplicates, blank node syntax,
+unsupported constructs and large edits can trigger a full parse. The
+ordinary import rejection and 256 MiB request limit still apply. The
+receipt's update kind describes reasoning reuse independently of parsing.
+Callers that already have exact edits can continue using `apply`.
+
 ```jsonl
 {"op":"init","functional_syntax":"Ontology(SubClassOf(<urn:A> <urn:B>) SubClassOf(<urn:X> <urn:Y>))"}
 {"op":"apply","base_revision":1,"additions":"Ontology(SubClassOf(<urn:C> <urn:B>))","removals":"Ontology()"}

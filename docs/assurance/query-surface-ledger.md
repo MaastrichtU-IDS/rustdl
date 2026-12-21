@@ -1865,3 +1865,39 @@ M5 and M12 by the new tests, which were measured at #764's head (3c67b141 plus t
 - **Caught by the soundness net:** 12.
 - **Caught by the default tests:** 3 before #764 (M10, M11, ME2), 5 with it (plus M5 and M12).
 - **Caught by nothing in CI:** 2 before #764, none after it.
+
+### Part 3C: the 26 gen mutants against CI (2026-12-21)
+
+**Method.** Part 2a's and 2b's, at one base: 4ff6f3e1. All 26 `scripts/gen/mutants` patches apply there (every one but MD1 and MD4, which part 2a measured).
+- **Builds:** 26 incremental `--profile ci-net` builds plus a cold control, each pinned by sha256. The worktree was reverted and checked clean after each.
+- **Net passes:** `check.py --mode full` on all 26; `--mode defaults` on the full-mode survivors; debug `cargo test` (as CI runs it) on the defaults survivors, bounded by static reachability as in part 2b.
+- **Kill rule:** a FAIL the control lacks. The control's `r-ro perpair` timeout at the 120 s call cap is excluded again: it is the control's only FAIL, as in part 2a. A timeout FAIL counts only if it reproduces serially.
+- **Re-cost gate:** the control's net-full CPU against part 2a's: 602 vs 618 CPU-s, so it passed.
+- **Predictions** were declared before any run. Data: `~/rustdl/sweeps/assurance/363/part3c/`. Cost: about 8.7 core-hours (builds 2.9, net full 4.7, net defaults 0.8, serial recheck 0.1, tests 0.3).
+- **Scope:** CI only (variant C), so the registry's gen-detect column is not re-measured. The net now has 669 fixtures, including the gen-case rounds (`g363c`, `g363d`, `g363n`, `g363u`, `g363z`, `a363n`, `h722s`).
+
+| group | killed by net full | survived net full and defaults; killed by the default tests |
+|---|---|---|
+| data_count (9) | MC1, MC3a, MC3b, MC5, MC6, MC8 | MC2a, MC2b (`unqualified_count_disjoint_dp`), MC4 (its case-split caveat tests) |
+| data_range (2) | MD2, MD3 | – |
+| data_zero (5) | MZ1, MZ3 | MZ2a, MZ2b, MZ5 (`signed_zero`) |
+| wedge_nominal (5) | MN0, MN2, MN3, MN4; MN1 by a reproduced hang | – |
+| #624 folds (3) | MU1, MU2, MU3 | – |
+| polarity (2) | M13, M14 | – |
+
+The registry rows give the FAIL counts and fixture families per mutant, and the exact test names for the default-test kills.
+
+- **MN1, a timing-shaped kill that is real.** Its only FAIL is `g363n-case-00261` classify timing out at the 120 s cap. Rerun serially (`--jobs 1`, core 40), the mutant hung twice, and the control passed it in 0.3 s.
+- **MN3** also had an `r-sio` timeout. It was not counted and not rechecked, because MISS rows kill MN3 anyway.
+- **Net defaults killed no full-mode survivor.**
+- **pytest** was not run on the six default-test kills; the cargo tests already catch them.
+
+**Predictions.**
+- **Failed:** the net kills at most 5 of the 16 data mutants. It killed 10. The prediction came from the #363 audit's "the net is inert on datatype work", which predates the gen-case rounds in the net.
+- **Held:** at least 5 of the 10 others are killed (10 of 10).
+- **Held:** net defaults adds no kill.
+- **Held:** the default tests catch at least half of the survivors (6 of 6).
+- **Failed:** a CI-gap list of 2 to 8 mutants. It is empty.
+- **Half failed:** at most 2 timing kills, none reproducing. There was one, MN1, and it reproduces.
+
+**Overall (parts 2a, 2b and 3C: all 43 stored mutants).** Every stored mutant is caught by CI: 32 by the soundness net in full mode, 11 by the default tests. Part 3C needed no new test. This counts the 43 stored mutants only; it is not a proof that the net or the tests are FP-free.

@@ -42,6 +42,12 @@ impl ElSession {
             a.sort_unstable();
             b.sort_unstable();
             assert_eq!(a, b, "equivalence {name}");
+            // Compare by IRI and prime the lazy index for the next edit.
+            let mut a = got.direct_subsumers(name);
+            let mut b = fresh.direct_subsumers(name);
+            a.sort_unstable();
+            b.sort_unstable();
+            assert_eq!(a, b, "direct subsumers of {name}");
         }
     }
 }
@@ -118,7 +124,10 @@ fn rebuild_boundaries() {
     assert_eq!(
         s.apply(&Onto::new(), &ontology("SubClassOf(:A :B)"))
             .expect("remove"),
-        Update::Fresh(Rebuild::Removal)
+        Update::Local {
+            subjects: 1,
+            axioms: 0
+        }
     );
     assert!(!s.result.is_subclass("urn:session:A", "urn:session:C"));
 }
@@ -269,6 +278,10 @@ fn failed_revision_preserves_committed_answers() {
         s.add(&ontology("SubClassOf(:Leaf :A)")).expect("next edit"),
         Update::Local { .. }
     ));
+    let before = s.source.clone();
+    assert!(s.replace(deep).is_err());
+    assert!(s.source.i() == before.i());
+    s.assert_fresh();
 }
 
 #[test]
@@ -451,4 +464,314 @@ fn existing_binary_chain_reads_new_edge() {
         .expect("add");
     assert!(s.result.is_subclass("urn:session:M", "urn:session:Goal"));
     assert_eq!(s.delta_updates, 1);
+}
+
+fn edit_source(source: &mut Onto, add: &Onto, del: &Onto) {
+    for a in del {
+        source.remove(a);
+    }
+    for a in add {
+        source.insert(a.clone());
+    }
+}
+
+#[test]
+#[ignore = "RUSTDL_SESSION_OFN and RUSTDL_SESSION_NEXT are consecutive EL snapshots"]
+fn corpus_snapshots() {
+    let from = corpus();
+    let mut file = BufReader::new(
+        std::fs::File::open(std::env::var("RUSTDL_SESSION_NEXT").expect("next")).expect("file"),
+    );
+    let to: Onto = read(&mut file, ParserConfiguration::default())
+        .expect("parse")
+        .0;
+    let difference = |a: &Onto, b: &Onto| {
+        let mut d = Onto::new();
+        for ax in a {
+            if !b.i().contains(ax) {
+                d.insert(ax.clone());
+            }
+        }
+        d
+    };
+    for source in [&from, &to] {
+        let start = std::time::Instant::now();
+        let full = crate::classify(source).expect("baseline");
+        eprintln!(
+            "fresh {:?} classes {}",
+            start.elapsed(),
+            full.classes().len()
+        );
+    }
+    let add = difference(&to, &from);
+    let del = difference(&from, &to);
+    let mut s = ElSession::new(from.clone()).expect("session");
+    for (dest, plus, minus) in [(&to, &add, &del), (&from, &del, &add)] {
+        let now = std::time::Instant::now();
+        let update = s.apply(plus, minus).expect("apply");
+        eprintln!("apply {:?} {update:?}", now.elapsed());
+        assert!(s.source.i() == dest.i());
+        s.assert_fresh();
+    }
+    for dest in [to, from] {
+        let now = std::time::Instant::now();
+        let update = s.replace(dest).expect("replace");
+        eprintln!("replace {:?} {update:?}", now.elapsed());
+        s.assert_fresh();
+    }
+}
+
+fn mixed(mut source: Onto) {
+    let mut s = ElSession::new(source.clone()).expect("session");
+    assert!(s.index.is_some(), "expected clean EL base");
+    s.check_fresh = true;
+    let mut edges: Vec<_> = source
+        .iter()
+        .filter(
+            |ax| matches!(&ax.component,Component::SubClassOf(a) if matches!(a.sub,Ce::Class(_))),
+        )
+        .cloned()
+        .collect();
+    edges.sort_unstable();
+    let mut names = s.result.classes.clone();
+    names.sort_unstable();
+    let mut local = 0;
+    let mut removed_local = 0;
+    assert!(!names.is_empty());
+    for i in 0..10 {
+        let a = &names[(i * 71 + 3) % names.len()];
+        let b = &names[(i * 137 + 4) % names.len()];
+        let mut edge = Onto::new();
+        if !edges.is_empty() {
+            edge.insert(edges[i * edges.len() / 10].clone());
+        }
+        let left = ontology(&format!("SubClassOf(:tmp{i} <{a}>)"));
+        let right = ontology(&format!("SubClassOf(:tmp{i} <{b}>)"));
+        let empty = Onto::new();
+        let mut both = left.clone();
+        edit_source(&mut both, &right, &empty);
+        for (n, (add, del)) in [
+            (&left, &edge),
+            (&right, &left),
+            (&edge, &empty),
+            (&left, &empty),
+            (&empty, &both),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            edit_source(&mut source, add, del);
+            let u = if (n + i) % 2 == 0 {
+                s.apply(add, del)
+            } else {
+                s.replace(source.clone())
+            }
+            .expect("mixed");
+            assert!(s.source.i() == source.i());
+            if matches!(u, Update::Local { .. }) {
+                local += 1;
+                if del.iter().next().is_some() {
+                    removed_local += 1;
+                }
+            }
+        }
+    }
+    eprintln!("mixed local {local}/50 with deletions {removed_local}");
+}
+
+#[test]
+fn mixed_edits() {
+    mixed(base().source);
+}
+
+#[test]
+#[ignore = "set RUSTDL_SESSION_OFN to an EL ontology"]
+fn corpus_mixed() {
+    mixed(corpus());
+}
+
+#[test]
+fn deletion_splits_equivalence_and_preserves_alternate_support() {
+    let mut s = base();
+    let reverse = ontology("SubClassOf(:C :B)");
+    s.add(&reverse).expect("cycle");
+    assert!(s.result.is_subclass("urn:session:C", "urn:session:B"));
+    let _ = s.result.direct_subsumers("urn:session:A");
+    let edit = s
+        .apply(&ontology("SubClassOf(:A :C)"), &reverse)
+        .expect("split");
+    assert!(matches!(edit, Update::Local { .. }));
+    assert!(!s.result.is_subclass("urn:session:C", "urn:session:B"));
+    s.apply(&Onto::new(), &ontology("SubClassOf(:B :C)"))
+        .expect("remove path");
+    assert_eq!(
+        s.result.direct_subsumers("urn:session:A"),
+        ["urn:session:B", "urn:session:C"]
+    );
+}
+
+#[test]
+fn retraction_restores_satisfiability() {
+    let mut s = base();
+    s.add(&ontology("SubClassOf(:A :P) DisjointClasses(:B :P)"))
+        .expect("clash");
+    assert_eq!(s.result.unsatisfiable_classes(), ["urn:session:A"]);
+    let edit = s
+        .apply(&Onto::new(), &ontology("SubClassOf(:A :P)"))
+        .expect("repair");
+    assert!(matches!(edit, Update::Local { .. }));
+    assert!(s.result.unsatisfiable_classes().is_empty());
+}
+
+#[test]
+fn annotated_support_and_class_retirement() {
+    let mut s = base();
+    let plain = ontology("SubClassOf(:N :B)");
+    let tagged = ontology(r#"SubClassOf(Annotation(rdfs:label "test") :N :B)"#);
+    s.add(&plain).expect("plain");
+    s.add(&tagged).expect("tagged");
+    s.apply(&Onto::new(), &tagged).expect("one support");
+    assert!(s.result.is_subclass("urn:session:N", "urn:session:C"));
+    let decl = ontology("Declaration(Class(:N))");
+    s.apply(&decl, &plain).expect("still declared");
+    assert!(s.result.index.contains_key("urn:session:N"));
+    s.apply(&Onto::new(), &decl).expect("retire");
+    assert!(!s.result.index.contains_key("urn:session:N"));
+    s.add(&plain).expect("reintroduce");
+    assert!(s.result.is_subclass("urn:session:N", "urn:session:C"));
+}
+
+#[test]
+fn snapshot_tracks_metadata_types_and_rebuilds_on_role_removal() {
+    let mut s = base();
+    let mut next = s.source.clone();
+    let conflict = ontology(r#"AnnotationAssertion(:A :B "label")"#);
+    edit_source(&mut next, &conflict, &Onto::new());
+    assert_eq!(
+        s.replace(next).expect("type conflict"),
+        Update::Fresh(Rebuild::EntityType)
+    );
+    let mut s = base();
+    let role = ontology("TransitiveObjectProperty(:r)");
+    s.add(&role).expect("add role");
+    assert_eq!(
+        s.apply(&Onto::new(), &role).expect("remove role"),
+        Update::Fresh(Rebuild::Removal)
+    );
+}
+
+#[test]
+fn retire_middle_position_and_remap_unsatisfiable_rows() {
+    let mut s = base();
+    let delta = ontology("Declaration(Class(:Unused)) SubClassOf(:Dead owl:Nothing)");
+    s.add(&delta).expect("extend");
+    let mut next = s.source.clone();
+    edit_source(
+        &mut next,
+        &ontology("SubClassOf(:After :B)"),
+        &ontology("Declaration(Class(:Unused)) SubClassOf(:V :W) SubClassOf(:U :V)"),
+    );
+    let u = s.replace(next).expect("snapshot");
+    assert!(matches!(u, Update::Local { .. }));
+    assert_eq!(s.result.unsatisfiable_classes(), ["urn:session:Dead"]);
+    assert!(!s.result.index.contains_key("urn:session:V"));
+    assert!(s.result.is_subclass("urn:session:After", "urn:session:C"));
+}
+
+#[test]
+fn unsupported_removal_and_global_mixed_update_rebuild() {
+    let mut s = base();
+    let eq = ontology("EquivalentClasses(:D :E)");
+    s.add(&eq).expect("new equivalence");
+    assert_eq!(
+        s.apply(&Onto::new(), &eq).expect("remove equivalence"),
+        Update::Fresh(Rebuild::Removal)
+    );
+    assert_eq!(
+        s.apply(
+            &ontology("SubClassOf(owl:Thing :New)"),
+            &ontology("SubClassOf(:B :C)")
+        )
+        .expect("global"),
+        Update::Fresh(Rebuild::Global)
+    );
+}
+
+#[test]
+fn direct_subsumers_after_declaration_only_retirement() {
+    // No logical trigger fires, so only compaction can invalidate the cache.
+    let mut source = base().source;
+    let decl = ontology("Declaration(Class(:AA))");
+    edit_source(&mut source, &decl, &Onto::new());
+    let mut s = ElSession::new(source).expect("session");
+    s.check_fresh = true;
+    s.assert_fresh();
+    assert_eq!(
+        s.apply(&Onto::new(), &decl).expect("retire"),
+        Update::Local {
+            subjects: 0,
+            axioms: 0
+        }
+    );
+}
+
+#[test]
+fn global_rule_survives_edge_removals() {
+    let global = ontology("SubClassOf(owl:Thing :G)");
+    let mut source = global.clone();
+    let edges: Vec<_> = (0..8)
+        .map(|i| ontology(&format!("SubClassOf(:L{i} :R{i})")))
+        .collect();
+    for edge in &edges {
+        edit_source(&mut source, edge, &Onto::new());
+    }
+    let mut s = ElSession::new(source).expect("session");
+    s.check_fresh = true;
+    // Force the global rule into the last slot regardless of set iteration
+    // order, so the very first swap_remove must repair its reference.
+    let mut ix = Index::default();
+    for ax in edges.iter().chain([&global]).flat_map(|o| o.iter()) {
+        ix.add(&ax.component);
+    }
+    let mut scratch = Scratch::default();
+    for name in s.result.classes() {
+        let sig = ix.extract(Some(name), &mut scratch);
+        ix.signatures.push(sig);
+    }
+    s.index = Some(ix);
+    for edge in &edges[..7] {
+        let update = s.apply(&Onto::new(), edge).expect("delete edge");
+        assert!(matches!(update, Update::Local { .. }), "{update:?}");
+        assert!(s.result.is_subclass("urn:session:L7", "urn:session:G"));
+    }
+    assert_eq!(
+        s.apply(&Onto::new(), &global).expect("remove global"),
+        Update::Fresh(Rebuild::Removal)
+    );
+}
+
+#[test]
+fn cumulative_removals_rebuild_once_then_resume() {
+    let mut s = base();
+    s.check_fresh = false;
+    let edge = ontology("SubClassOf(:A :B)");
+    let empty = Onto::new();
+    for n in 1..=4098 {
+        let update = s.apply(&empty, &edge).expect("remove");
+        if n == 4097 {
+            assert_eq!(update, Update::Fresh(Rebuild::Removal));
+        } else {
+            assert!(
+                matches!(update, Update::Local { .. }),
+                "removal {n}: {update:?}"
+            );
+        }
+        if n >= 4096 {
+            s.assert_fresh();
+        }
+        assert!(matches!(
+            s.add(&edge).expect("restore"),
+            Update::Local { .. }
+        ));
+    }
 }

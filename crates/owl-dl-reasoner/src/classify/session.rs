@@ -1,10 +1,12 @@
 //! Opt-in, in-memory EL classification for a sequence of committed revisions.
 //! Experimental API. Types and update policies may change between releases.
-//! Additions reuse unchanged bottom-locality modules. Other edits use the
+//! Eligible edits reuse unchanged bottom-locality modules. Other edits use the
 //! regular classifier, including its uncertainty and dropped-axiom reporting.
 //! The caller supplies the resolved import closure and keeps engine settings
 //! fixed for the session. Source annotations participate in edit identity.
 mod locality;
+mod revision;
+use revision::Retraction;
 
 use super::{
     Classification, EntailmentMatrix, InternalOntology, ReasonError, ReportedClasses,
@@ -25,7 +27,7 @@ type Comp = Component<RcStr>;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Rebuild {
-    /// At least one source component was removed.
+    /// A removal could not use the incremental path.
     Removal,
     /// The previous classification or index could not support reuse.
     NoCleanBase,
@@ -51,9 +53,9 @@ pub enum Rebuild {
 pub enum Update {
     /// Full classification, with the reason reuse was declined.
     Fresh(Rebuild),
-    /// Only the indicated subject rows were replaced.
+    /// Only affected rows were reclassified. Retired names are also removed.
     Local {
-        /// Includes newly introduced subjects.
+        /// Work count including new subjects and any recomputed before retirement.
         subjects: usize,
         /// Logical axioms in the union of their modules.
         axioms: usize,
@@ -254,8 +256,9 @@ impl ElSession {
         self.apply(additions, &Onto::new())
     }
 
-    /// Apply exact source removals first, then additions. Any removal
-    /// request forces a rebuild. No old result is exposed mid-update.
+    /// Apply exact source removals first, then additions. On independent EL
+    /// bases, named-left subclass removals can reuse unaffected modules.
+    /// Other logical removals rebuild. No partial result is exposed.
     ///
     /// # Errors
     /// A conversion or reasoning error rolls back the source delta.
@@ -277,7 +280,8 @@ impl ElSession {
                 added.push(a);
             }
         }
-        let outcome = self.advance(&added, removals.iter().next().is_some());
+        let deleted: Vec<_> = removed.iter().map(|a| &a.component).collect();
+        let outcome = self.advance(&added, &deleted);
         if outcome.is_err() {
             for a in added {
                 self.source.remove(a);
@@ -296,12 +300,11 @@ impl ElSession {
     fn advance(
         &mut self,
         added: &[&horned_owl::model::AnnotatedComponent<RcStr>],
-        removing: bool,
+        deleted: &[&Comp],
     ) -> Result<Update, ReasonError> {
-        let supported = !removing
-            && added.iter().all(|a| {
-                owl_dl_core::nesting::component_depth(&a.component) <= 128 && allowed(&a.component)
-            });
+        let supported = added.iter().all(|a| {
+            owl_dl_core::nesting::component_depth(&a.component) <= 128 && allowed(&a.component)
+        });
         // Only use a clean, independently lowered delta. On any uncertainty
         // ask the full converter for the authoritative diagnosis and errors.
         let delta = self
@@ -322,18 +325,30 @@ impl ElSession {
             Some(part) => part,
             None => convert_ontology(&self.source)?,
         };
-        let reason = if removing {
+        let reason = if !deleted.is_empty() && !incremental {
             Rebuild::Removal
         } else if let Err(reason) = eligible(&internal) {
             reason
         } else if !supported {
             Rebuild::Unsupported
         } else if let Some(index) = &mut self.index {
-            let first = index.len();
-            for a in added {
-                index.add(&a.component);
-            }
-            match update_rows(index, &mut self.result, first, &internal, incremental) {
+            let attempt = (|| {
+                let mut change = index.retract(deleted)?;
+                let first = index.len();
+                for a in added {
+                    index.add(&a.component);
+                }
+                index.finish_retraction(&mut change, first, &self.result)?;
+                update_rows(
+                    index,
+                    &mut self.result,
+                    first,
+                    &internal,
+                    incremental,
+                    &change,
+                )
+            })();
+            match attempt {
                 Ok(update) => {
                     #[cfg(test)]
                     if incremental {
@@ -366,13 +381,14 @@ fn update_rows(
     first: usize,
     internal: &InternalOntology,
     incremental: bool,
+    change: &Retraction,
 ) -> Result<Update, Rebuild> {
     let mut scratch = Scratch::default();
     if index.type_conflict() {
         return Err(Rebuild::EntityType);
     }
     let empty = index.extract(None, &mut scratch);
-    if index.affected(first, &empty) {
+    if change.affected(index, first, &empty) {
         return Err(Rebuild::Global);
     }
     let reported = ReportedClasses::collect(internal);
@@ -382,8 +398,8 @@ fn update_rows(
         .into_iter()
         .filter(|s| !result.index.contains_key(s))
         .collect();
-    // With additive component-local conversion the reportable vocabulary
-    // is the union by IRI. The batch omits untouched old classes by design.
+    // The batch omits untouched classes. Append new names by IRI and
+    // keep the old positions stable until retirement after the row checks.
     if !incremental && old_len + new.len() != reported.ids.len() {
         return Err(Rebuild::Module);
     }
@@ -391,7 +407,7 @@ fn update_rows(
         .signatures
         .iter()
         .enumerate()
-        .filter_map(|(i, sig)| index.affected(first, sig).then_some(i))
+        .filter_map(|(i, sig)| change.affected(index, first, sig).then_some(i))
         .collect();
     affected.extend(old_len..old_len + new.len());
 
@@ -425,6 +441,7 @@ fn update_rows(
         )));
     }
     if affected.is_empty() {
+        change.compact(index, result);
         return Ok(Update::Local {
             subjects: 0,
             axioms: 0,
@@ -472,7 +489,8 @@ fn update_rows(
                 return Err(Rebuild::Module);
             }
         } else {
-            if i < old_len
+            if !change.logical
+                && i < old_len
                 && !unsat
                 && (was_unsat || rows[i].iter().any(|j| row.binary_search(j).is_err()))
             {
@@ -500,10 +518,13 @@ fn update_rows(
         rows[i] = row;
         if unsat {
             result.unsatisfiable_idxs.insert(i);
+        } else {
+            result.unsatisfiable_idxs.remove(&i);
         }
     }
     result.direct_index.take();
     result.stats = part.stats;
+    change.compact(index, result);
     Ok(Update::Local {
         subjects: affected.len(),
         axioms: axioms.len(),

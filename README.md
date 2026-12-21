@@ -226,12 +226,38 @@ classes is eligible for local updates. For example,
 session. Assertions that leave pure EL trigger a fresh run.
 
 `session.apply(&additions, &removals)` removes exact annotated components
-before adding the batch. A removal always rebuilds. Other rebuild reasons
-include a change of entity type or fragment, conversion gaps, global edits
-and modules larger than half the logical axioms. The index also declines
+before adding the batch. For a new release, `session.replace(next)?` takes
+ownership of the complete resolved snapshot and computes the changes.
+Both paths retain the new metadata and check entity types. Snapshot
+comparison skips matching individual annotation assertions by identity.
+It still scans them for type conflicts.
+
+On a base eligible for batch conversion, the session can retract a
+`SubClassOf` axiom with a named left side and a single non-global trigger.
+It checks both removed and added triggers against the old signatures,
+then extracts the affected modules from the revised ontology. Rows can
+lose entailments, equivalence groups can split, and empty classes can
+become satisfiable. Removing the last declaration and logical use of a
+class retires its row. Query by IRI because row positions may change.
+
+Other logical removals rebuild, including removal of equivalences or role
+axioms. The session conservatively remembers entity types until a rebuild.
+It periodically rebuilds after more than the larger of 4,096 and the
+current logical rule count in subclass or class declaration removals.
+Other rebuild reasons include a change of entity type or fragment,
+conversion gaps, global edits and modules larger than half the logical axioms. The index also declines
 reuse above 16 million retained signature entries or nesting depth 128.
 Use the returned hierarchy's completeness and consistency signals even
 after a rebuild. A failed edit leaves the previous answers available.
+
+To compare explicit edits and snapshot replacement in both directions,
+set `RUSTDL_SESSION_OFN` and `RUSTDL_SESSION_NEXT` to two absolute
+functional-syntax paths. The mixed test uses only the first input.
+
+```sh
+cargo test --release -p owl-dl-reasoner --lib corpus_snapshots -- --ignored --nocapture
+cargo test --release -p owl-dl-reasoner --lib corpus_mixed -- --ignored --nocapture
+```
 
 ## Build & test
 

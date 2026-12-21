@@ -32,14 +32,21 @@ stay sound (no false answers, some may be missed).
 Enable the experimental adapter with the JVM property
 `-Drustdl.incremental=true` before creating the reasoner. It is off by
 default. Use a matching rustdl binary with `incremental --jsonl` support.
-One reasoner owns one process and closes it on disposal.
+One reasoner owns one process and closes it on disposal. Always dispose
+the reasoner. A Java cleaner provides best-effort cleanup only after the
+worker becomes unreachable.
 
 The initial hierarchy uses a flattened snapshot. Buffering reasoners
 expose edits at `flush()`, and non-buffering reasoners expose them on
 change delivery. The next hierarchy request sends the effective additions
 and removals since the last classification. A duplicate axiom supported
 by another import stays in force. Several flushes can coalesce before a
-query. Java still scans the imports closure and rebuilds the direct hierarchy
+query. A flush records the effective membership of edited axioms after
+OWLAPI processes its pending changes. Import and ontology identity changes
+can still require a full closure snapshot. Classification uses a separate
+lock so a flush or disposal need not wait for the worker reply. If a flush
+arrives during classification, the query catches up before returning.
+Java still scans the captured snapshot and rebuilds the direct hierarchy
 and equivalence indices from cached transitive rows. Large hierarchies need
 memory in both the JVM and the native process.
 

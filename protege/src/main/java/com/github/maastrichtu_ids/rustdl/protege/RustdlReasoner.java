@@ -21,7 +21,15 @@ public class RustdlReasoner extends OWLReasonerBase {
     private Set<OWLClass> snapshotClasses;
     private boolean useSession;
     private volatile IncrementalClassifier worker;
-    private boolean disposed;
+    private volatile boolean disposed;
+    // Only classification callers take this lock. Neither flush nor disposal
+    // can queue behind a native call (or vice versa on the OWLAPI monitor).
+    private final Object computation = new Object();
+    private final Object pendingLock = new Object();
+    private Map<OWLAxiom, Boolean> pending = new HashMap<>();
+    private Set<OWLAxiom> replacement;
+    private volatile boolean dirty;
+    private volatile boolean computing;
     private volatile IncrementalClassifier inFlight;
 
     IncrementalClassifier workerForTest() { return worker; }
@@ -38,42 +46,91 @@ public class RustdlReasoner extends OWLReasonerBase {
         useSession = axioms.stream().noneMatch(a -> a instanceof OWLIndividualAxiom
             || !a.getAnonymousIndividuals().isEmpty());
         if (!useSession) stopWorker();
-        snapshotClasses = new HashSet<>(getRootOntology().getClassesInSignature(
-            org.semanticweb.owlapi.model.parameters.Imports.INCLUDED));
+        snapshotClasses = new HashSet<>();
+        for (OWLAxiom ax : axioms) snapshotClasses.addAll(ax.getClassesInSignature());
     }
 
-    @Override public synchronized void flush() {
-        super.flush();
-        if (incremental && !disposed) {
-            // OWLReasonerBase can omit annotation-only differences. Compare
-            // the effective closure, including duplicate support via imports.
-            Set<OWLAxiom> next = closure();
-            if (!next.equals(snapshot)) {
-                capture(next);
-                invalidate();
+    @Override public void flush() {
+        if (!incremental) {
+            super.flush();
+            return;
+        }
+        // OWLAPI 4.5.29 OWLReasonerBase.handleRawOntologyChanges invokes
+        // flush() on delivery in NON_BUFFERING mode. Capture raw changes
+        // before super.flush normalizes away axiom annotations.
+        synchronized (this) {
+            List<OWLOntologyChange> changes = getPendingChanges();
+            super.flush();
+            if (disposed || changes.isEmpty()) return;
+            Map<OWLAxiom, Boolean> edits = new HashMap<>();
+            Set<OWLAxiom> reset = null;
+            for (OWLOntologyChange change : changes) {
+                if (!change.isAxiomChange()) {
+                    // Import graph and ontology identity changes can affect
+                    // arbitrary axioms and require a complete closure.
+                    reset = closure();
+                    break;
+                }
+                OWLAxiom ax = change.getAxiom();
+                edits.put(ax, getRootOntology().containsAxiom(ax,
+                    org.semanticweb.owlapi.model.parameters.Imports.INCLUDED,
+                    org.semanticweb.owlapi.model.parameters.AxiomAnnotations.CONSIDER_AXIOM_ANNOTATIONS));
+            }
+            synchronized (pendingLock) {
+                if (reset != null) {
+                    replacement = reset;
+                    pending.clear();
+                }
+                pending.putAll(edits);
+                dirty = true;
             }
         }
     }
 
-    private void stopWorker() {
-        if (worker != null) worker.close();
-        worker = null;
+    private void drainChanges() {
+        Map<OWLAxiom, Boolean> edits;
+        Set<OWLAxiom> next;
+        synchronized (pendingLock) {
+            next = replacement;
+            replacement = null;
+            edits = pending;
+            pending = new HashMap<>();
+            dirty = false;
+        }
+        if (next == null) next = new HashSet<>(snapshot);
+        for (Map.Entry<OWLAxiom, Boolean> entry : edits.entrySet()) {
+            if (entry.getValue()) next.add(entry.getKey());
+            else next.remove(entry.getKey());
+        }
+        if (!next.equals(snapshot)) {
+            capture(next);
+            invalidate();
+        }
     }
 
-    @Override public synchronized void dispose() {
-        disposed = true;
-        stopWorker();
-        snapshot = null;
-        snapshotClasses = null;
+    private void stopWorker() {
+        IncrementalClassifier active = worker;
+        worker = null;
+        if (active != null) active.close();
+    }
+
+    @Override public void dispose() {
+        if (incremental) {
+            disposed = true;
+            interrupt();
+            stopWorker();
+        }
         super.dispose();
     }
 
     private void tryIncremental() {
         try {
-            if (worker == null) worker = new IncrementalClassifier();
-            inFlight = worker;
-            RustdlJson.ClassifyJson result = worker.classify(snapshot, snapshotClasses, timeoutSec);
-            if (worker.cancelled()) throw new ReasonerInterruptedException();
+            IncrementalClassifier active = worker;
+            if (active == null) worker = active = new IncrementalClassifier();
+            inFlight = active;
+            if (disposed) throw new ReasonerInterruptedException();
+            RustdlJson.ClassifyJson result = active.classify(snapshot, snapshotClasses, timeoutSec);
+            if (disposed || active.cancelled()) throw new ReasonerInterruptedException();
             classifyResult = result;
         } catch (InterruptedException ex) {
             stopWorker();
@@ -83,7 +140,7 @@ public class RustdlReasoner extends OWLReasonerBase {
             stopWorker();
             throw new TimeOutException();
         } catch (Exception ex) {
-            boolean cancelled = worker != null && worker.cancelled();
+            boolean cancelled = disposed || (inFlight != null && inFlight.cancelled());
             stopWorker();
             if (cancelled) throw new ReasonerInterruptedException();
             LOG.warning("Incremental classification unavailable, using fresh classification: " + ex);
@@ -211,6 +268,7 @@ public class RustdlReasoner extends OWLReasonerBase {
             InferenceType.DATA_PROPERTY_ASSERTIONS);
     }
     @Override public boolean isPrecomputed(InferenceType type) {
+        if (incremental && (dirty || computing || disposed)) return false;
         if (type == InferenceType.CLASS_HIERARCHY) return classifyResult != null;
         if (type == InferenceType.CLASS_ASSERTIONS) return realizeResult != null;
         if (type == InferenceType.OBJECT_PROPERTY_HIERARCHY || type == InferenceType.DATA_PROPERTY_HIERARCHY) {
@@ -225,8 +283,29 @@ public class RustdlReasoner extends OWLReasonerBase {
         }
         return true; // unsupported types are trivially "precomputed" (empty)
     }
-    @Override public synchronized void precomputeInferences(InferenceType... types) {
-        if (disposed) throw new IllegalStateException("reasoner disposed");
+    @Override public void precomputeInferences(InferenceType... types) {
+        if (!incremental) {
+            compute(types);
+            return;
+        }
+        synchronized (computation) {
+            computing = true;
+            try {
+                do {
+                    if (disposed) throw new IllegalStateException("reasoner disposed");
+                    if (dirty) drainChanges();
+                    compute(types);
+                    if (disposed) throw new ReasonerInterruptedException();
+                    // A concurrent flush may have advanced the buffered snapshot.
+                    // Bring the worker forward before returning to the query.
+                } while (dirty);
+            } finally {
+                computing = false;
+            }
+        }
+    }
+
+    private void compute(InferenceType... types) {
         Set<InferenceType> req = new HashSet<>(Arrays.asList(types));
         boolean wantHierarchy = req.contains(InferenceType.CLASS_HIERARCHY);
         boolean wantAssertions = req.contains(InferenceType.CLASS_ASSERTIONS);
@@ -315,9 +394,9 @@ public class RustdlReasoner extends OWLReasonerBase {
                     LOG.warning(w);
                 }
             }
-        } catch (TimeOutException | ReasonerInterruptedException e) {
-            throw e;
         } catch (Exception e) {
+            if (incremental && (e instanceof TimeOutException || e instanceof ReasonerInterruptedException))
+                throw (RuntimeException) e;
             throw new ReasonerInternalException("rustdl precompute failed: " + e.getMessage(), e);
         } finally {
             if (ofn != null) try { Files.deleteIfExists(ofn); } catch (Exception ignored) {}
@@ -564,30 +643,30 @@ public class RustdlReasoner extends OWLReasonerBase {
 
     /** Ensure classify ran (lazy precompute for a supported query issued before precomputeInferences). */
     private void ensureClassified() {
-        if (classifyResult == null) precomputeInferences(InferenceType.CLASS_HIERARCHY);
+        if (!isPrecomputed(InferenceType.CLASS_HIERARCHY)) precomputeInferences(InferenceType.CLASS_HIERARCHY);
     }
     private void ensureRealized() {
-        if (realizeResult == null) precomputeInferences(InferenceType.CLASS_ASSERTIONS);
+        if (!isPrecomputed(InferenceType.CLASS_ASSERTIONS)) precomputeInferences(InferenceType.CLASS_ASSERTIONS);
     }
     /** Ensure the property hierarchy ran (lazy precompute). */
     private void ensurePropHier() {
-        if (propHierResult == null) precomputeInferences(InferenceType.OBJECT_PROPERTY_HIERARCHY);
+        if (!isPrecomputed(InferenceType.OBJECT_PROPERTY_HIERARCHY)) precomputeInferences(InferenceType.OBJECT_PROPERTY_HIERARCHY);
     }
     /** Ensure disjointness ran (lazy precompute). */
     private void ensureDisjoint() {
-        if (disjointResult == null) precomputeInferences(InferenceType.DISJOINT_CLASSES);
+        if (!isPrecomputed(InferenceType.DISJOINT_CLASSES)) precomputeInferences(InferenceType.DISJOINT_CLASSES);
     }
     /** Ensure same/different individuals ran (lazy precompute). */
     private void ensureIndividuals() {
-        if (individualsResult == null) precomputeInferences(InferenceType.SAME_INDIVIDUAL);
+        if (!isPrecomputed(InferenceType.SAME_INDIVIDUAL)) precomputeInferences(InferenceType.SAME_INDIVIDUAL);
     }
     /** Ensure object/data property values ran (lazy precompute). */
     private void ensurePropValues() {
-        if (propValuesResult == null) precomputeInferences(InferenceType.OBJECT_PROPERTY_ASSERTIONS);
+        if (!isPrecomputed(InferenceType.OBJECT_PROPERTY_ASSERTIONS)) precomputeInferences(InferenceType.OBJECT_PROPERTY_ASSERTIONS);
     }
 
     @Override protected void handleChanges(Set<OWLAxiom> added, Set<OWLAxiom> removed) {
-        invalidate();
+        if (!incremental) invalidate();
     }
 
     private void invalidate() {

@@ -3,6 +3,7 @@ package com.github.maastrichtu_ids.rustdl.protege;
 import java.io.*;
 import java.nio.file.*;
 import java.util.*;
+import java.util.concurrent.*;
 import org.junit.*;
 import org.semanticweb.owlapi.apibinding.OWLManager;
 import org.semanticweb.owlapi.model.*;
@@ -138,6 +139,56 @@ public class IncrementalClassifierTest {
             assertTrue(live.isConsistent());
             assertEquals(1, live.workerForTest().revision());
         } finally { live.dispose(); }
+    }
+
+    @Test public void flushAndDisposeDoNotWaitForClassification() throws Exception {
+        Assume.assumeNotNull(RustdlBinary.configuredOverride());
+        for (boolean disposing : new boolean[]{false, true}) {
+            OWLOntologyManager manager = OWLManager.createOWLOntologyManager();
+            OWLOntology o = manager.createOntology();
+            OWLClass a = cls("A"), b = cls("B"), c = cls("C");
+            manager.addAxiom(o, df.getOWLSubClassOfAxiom(a,b));
+            RustdlReasoner live = create(o,true,true);
+            ExecutorService threads = Executors.newFixedThreadPool(2);
+            CountDownLatch sent = new CountDownLatch(1);
+            CountDownLatch resume = new CountDownLatch(1);
+            try {
+                assertTrue(live.isConsistent());
+                live.workerForTest().afterWriteForTest = () -> {
+                    sent.countDown();
+                    try { resume.await(); }
+                    catch (InterruptedException ex) { Thread.currentThread().interrupt(); }
+                };
+                OWLAxiom edge = df.getOWLSubClassOfAxiom(b,c);
+                manager.addAxiom(o, edge);
+                live.flush();
+                Future<Boolean> query = threads.submit(() -> live.getSuperClasses(a,false).containsEntity(c));
+                assertTrue(sent.await(10, TimeUnit.SECONDS));
+                threads.submit(() -> {
+                    if (disposing) live.dispose();
+                    else {
+                        manager.removeAxiom(o,edge);
+                        live.flush();
+                    }
+                }).get(5, TimeUnit.SECONDS);
+                resume.countDown();
+                if (disposing) {
+                    try {
+                        query.get(10, TimeUnit.SECONDS);
+                        fail("disposed worker published an answer");
+                    } catch (ExecutionException ex) {
+                        assertTrue(ex.getCause() instanceof ReasonerInterruptedException);
+                    }
+                } else {
+                    assertFalse(query.get(10, TimeUnit.SECONDS));
+                    assertEquals(3,live.workerForTest().revision());
+                }
+            } finally {
+                resume.countDown();
+                threads.shutdownNow();
+                live.dispose();
+            }
+        }
     }
 
     private void compare(RustdlReasoner live, OWLOntology o) {

@@ -10,9 +10,12 @@ import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.concurrent.*;
 
-/** One child and one committed transitive taxonomy per reasoner. Called under the reasoner lock. */
+/** One child and one committed transitive taxonomy per reasoner. Serialized by the computation lock. */
 final class IncrementalClassifier implements AutoCloseable {
+    private static final java.lang.ref.Cleaner CLEANER = java.lang.ref.Cleaner.create();
+    private final java.lang.ref.Cleaner.Cleanable cleanup;
     private final Process process;
+    Runnable afterWriteForTest;
     private final BufferedWriter input;
     private final BufferedReader output;
     private final ExecutorService io = Executors.newSingleThreadExecutor(task -> {
@@ -29,6 +32,14 @@ final class IncrementalClassifier implements AutoCloseable {
     IncrementalClassifier() throws IOException {
         process = new ProcessBuilder(RustdlBinary.resolve().toString(), "incremental", "--jsonl")
             .redirectError(ProcessBuilder.Redirect.INHERIT).start();
+        // Capture resources only. A reference back to the classifier would
+        // keep the cleaner's referent alive indefinitely.
+        Process child = process;
+        ExecutorService executor = io;
+        cleanup = CLEANER.register(this, () -> {
+            child.destroyForcibly();
+            executor.shutdownNow();
+        });
         input = new BufferedWriter(new OutputStreamWriter(process.getOutputStream(), StandardCharsets.UTF_8));
         output = new BufferedReader(new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8));
     }
@@ -43,8 +54,7 @@ final class IncrementalClassifier implements AutoCloseable {
     }
 
     @Override public void close() {
-        process.destroyForcibly();
-        io.shutdownNow();
+        cleanup.clean();
     }
 
     private static String render(Set<OWLAxiom> axioms) throws Exception {
@@ -82,6 +92,7 @@ final class IncrementalClassifier implements AutoCloseable {
             JSON.toJson(request, input);
             input.write('\n');
             input.flush();
+            if (afterWriteForTest != null) afterWriteForTest.run();
             String line = output.readLine();
             if (line == null) throw new EOFException("incremental process exited");
             return JsonParser.parseString(line).getAsJsonObject();

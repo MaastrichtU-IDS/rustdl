@@ -2244,22 +2244,6 @@ pub(crate) fn in_reasoner_pool<R: Send>(op: impl FnOnce() -> R + Send) -> Option
     }
 }
 
-/// Run `op` on every thread of the pool the parallel loops started here run on: the
-/// caller's own pool on a rayon worker (as before #775; a cross-pool broadcast would wait
-/// the way [`loop_place`] describes), else the reasoner pool. Returns no results when the
-/// reasoner pool was never built (nothing ran on it) or could not be.
-pub(crate) fn broadcast_reasoner_pool<R: Send>(
-    op: impl Fn(rayon::BroadcastContext<'_>) -> R + Sync,
-) -> Vec<R> {
-    if rayon::current_thread_index().is_some() {
-        return rayon::broadcast(op);
-    }
-    match REASONER_POOL.get() {
-        Some(Some(pool)) => pool.broadcast(op),
-        _ => Vec::new(),
-    }
-}
-
 const HYPER_WEDGE_DEPTH: usize = 256;
 
 /// Depth schedule for the classify per-pair **iterative-deepening** wedge
@@ -4556,12 +4540,12 @@ thread_local! {
     /// Set when a route of [`classify_inconsistency_precheck`] is skipped or gives
     /// up. The classify entry points clear it before the run and move it into
     /// `ClassificationStats::consistency_undetermined` after, so every one of
-    /// their return paths reports it. The pre-check runs on the calling thread.
+    /// their return paths reports it. Nested calls restore the outer values
+    /// on return. The pre-check runs on the calling thread.
     static CONSISTENCY_UNDETERMINED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Read and clear the flag [`classify_inconsistency_precheck`] sets when a route
-/// is skipped or gives up.
+/// Record a skipped or inconclusive consistency route.
 pub(crate) fn mark_consistency_undetermined() {
     CONSISTENCY_UNDETERMINED.with(|f| f.set(true));
 }
@@ -4572,7 +4556,7 @@ thread_local! {
     /// every tableau of its map, on any thread, so the driver that built the map reads
     /// every cut from it. Read by [`with_string_check_scope`], and emptied when its
     /// outermost scope on this thread exits. A map built outside any scope (a gate's
-    /// throwaway map) stays here until then; at most 64 are kept.
+    /// throwaway map) stays here until then. Only unscoped registrations are capped.
     static STR_CHECKS: std::cell::RefCell<Vec<std::sync::Arc<owl_dl_datatypes::StrCheck>>> =
         const { std::cell::RefCell::new(Vec::new()) };
     /// The nesting depth of [`with_string_check_scope`] on this thread.
@@ -4591,8 +4575,9 @@ fn register_str_check_in(
     if v.iter().any(|c| std::sync::Arc::ptr_eq(c, &ctx)) {
         return;
     }
-    // A long-lived thread that never drains keeps only the recent contexts.
-    if v.len() >= 64 {
+    // Bound throwaway contexts on long-lived threads. A live scope must
+    // retain every context: a worker may record a cut even after re-entry.
+    if v.len() >= 64 && STR_CHECK_DEPTH.with(|depth| depth.get() == 0) {
         v.remove(0);
     }
     v.push(ctx);
@@ -4608,36 +4593,39 @@ fn register_str_check_in(
 /// A cut loses a clash, never invents one, so a non-zero count voids
 /// `completeness_guaranteed`; it is not `incomplete` (#574).
 pub(crate) fn with_string_check_scope<R>(f: impl FnOnce() -> R) -> (R, u64) {
-    /// Leaves the depth and, at the outermost scope, the registry as before entry
-    /// (empty), even if `f` unwinds.
-    struct Depth;
-    impl Drop for Depth {
+    struct Scope {
+        saved: Vec<std::sync::Arc<owl_dl_datatypes::StrCheck>>,
+    }
+    impl Drop for Scope {
         fn drop(&mut self) {
-            let d = STR_CHECK_DEPTH.with(|c| {
-                let d = c.get().saturating_sub(1);
-                c.set(d);
-                d
+            let outermost = STR_CHECK_DEPTH.with(|depth| {
+                depth.set(depth.get() - 1);
+                depth.get() == 0
             });
-            if d == 0 {
-                STR_CHECKS.with(|v| v.borrow_mut().clear());
-            }
+            STR_CHECKS.with(|checks| {
+                let mut current = checks.borrow_mut();
+                if outermost {
+                    current.clear();
+                } else {
+                    // Preserve both the live parent and any nested query
+                    // contexts, including on unwind. Cuts deduplicate by key.
+                    self.saved.append(&mut current);
+                    *current = std::mem::take(&mut self.saved);
+                }
+            });
         }
     }
-    let saved = STR_CHECKS.with(|v| std::mem::take(&mut *v.borrow_mut()));
+    let saved = STR_CHECKS.take();
     STR_CHECK_DEPTH.with(|c| c.set(c.get() + 1));
-    let depth = Depth;
+    let _scope = Scope { saved };
     let r = f();
-    let mine = STR_CHECKS.with(|v| std::mem::take(&mut *v.borrow_mut()));
-    let keys: std::collections::HashSet<String> =
-        mine.iter().flat_map(|c| c.capped_keys()).collect();
-    STR_CHECKS.with(|v| {
-        let mut v = v.borrow_mut();
-        *v = saved;
-        for c in mine {
-            register_str_check_in(&mut v, c);
-        }
+    let keys: std::collections::HashSet<String> = STR_CHECKS.with(|checks| {
+        checks
+            .borrow()
+            .iter()
+            .flat_map(|c| c.capped_keys())
+            .collect()
     });
-    drop(depth);
     (r, keys.len() as u64)
 }
 
@@ -6040,21 +6028,19 @@ fn env_u64(key: &str, default: u64) -> u64 {
 
 /// #667 D' prototype: the inputs for the full-`ABox` base, kept by a classify
 /// `HyperCache` whose wedge can be blind; the base itself is built on the first blind
-/// model that touches an individual with facts (`DPrime::get`), and freed with the cache.
+/// model that touches an individual with facts (`DPrime::get`). Remote engines
+/// keep their own cache references until eviction.
 struct DPrime {
     input: owl_dl_core::nonsimple::Encoded<'static>,
     built: std::sync::OnceLock<Option<DPrimeSrc>>,
 }
 
-/// The built base: a `ConsistencyCache` of the whole KB plus `N_d ∧ d → ⊥` markers. Owned
-/// through a raw pointer because the per-thread engines borrow its clauses; freed in
-/// `Drop` once every engine built on it has been evicted (else leaked, never freed early).
+/// The built base: a `ConsistencyCache` of the whole KB plus `N_d ∧ d → ⊥` markers.
+/// The cache is immutable, shared with each worker that built a base engine.
 struct DPrimeSrc {
-    cache: &'static ConsistencyCache,
-    raw: *mut ConsistencyCache,
+    cache: std::sync::Arc<ConsistencyCache>,
     id: u64,
     marker_base: u32,
-    live_engines: std::sync::atomic::AtomicUsize,
     /// Per individual, from the saturated base: its labels and whether its node is linked
     /// (an edge, a predecessor or a merge). `None` when the base is unusable.
     summary: std::sync::OnceLock<Option<Vec<BaseSummary>>>,
@@ -6064,18 +6050,18 @@ struct DPrimeSrc {
     in_negative: Vec<bool>,
 }
 
-// SAFETY (prototype): `raw` is only freed in `Drop`, after the engines that borrow it are
-// gone; the cache itself is immutable once built.
-#[allow(unsafe_code)]
-unsafe impl Send for DPrimeSrc {}
-#[allow(unsafe_code)]
-unsafe impl Sync for DPrimeSrc {}
-
 /// Per individual in the D' base: its named labels and whether its node is linked.
 type BaseSummary = (Vec<owl_dl_core::ir::ClassId>, bool);
 
-/// Per thread: `(DPrimeSrc id, base engine or None when the base is unusable)`.
-type DPrimeEngines = Vec<(u64, Option<owl_dl_tableau::hyper::HyperEngine<'static>>)>;
+/// The engine borrows the cache. Fields drop in declaration order, so the
+/// worker retains the cache through engine destruction, including at thread exit.
+struct DPrimeWorker {
+    id: u64,
+    engine: Option<owl_dl_tableau::hyper::HyperEngine<'static>>,
+    _cache: std::sync::Arc<ConsistencyCache>,
+}
+
+type DPrimeEngines = Vec<DPrimeWorker>;
 
 thread_local! {
     static DPRIME_ENGINES: std::cell::RefCell<DPrimeEngines> =
@@ -6155,16 +6141,10 @@ impl DPrimeSrc {
             }
         }
         dprime_bump(0);
-        let raw = Box::into_raw(Box::new(cache));
-        #[allow(unsafe_code)]
-        // SAFETY: `raw` comes from `Box::into_raw` and is freed only in `Drop`.
-        let cache: &'static ConsistencyCache = unsafe { &*raw };
         Some(Self {
-            cache,
-            raw,
+            cache: std::sync::Arc::new(cache),
             id: DPRIME_NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             marker_base,
-            live_engines: std::sync::atomic::AtomicUsize::new(0),
             summary: std::sync::OnceLock::new(),
             in_negative,
         })
@@ -6186,7 +6166,7 @@ impl DPrimeSrc {
         DPRIME_ENGINES.with(|cell| {
             let mut v = cell.borrow_mut();
             let pos = self.ensure_base(&mut v);
-            let engine = v[pos].1.as_mut()?;
+            let engine = v[pos].engine.as_mut()?;
             dprime_bump(4);
             let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 engine.probe_root(cs, HYPER_WEDGE_DEPTH, steps)
@@ -6194,9 +6174,7 @@ impl DPrimeSrc {
             let (r, labels) = match out {
                 Ok(x) => x,
                 Err(e) => {
-                    v[pos].1 = None;
-                    self.live_engines
-                        .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+                    v[pos].engine = None;
                     std::panic::resume_unwind(e);
                 }
             };
@@ -6214,10 +6192,15 @@ impl DPrimeSrc {
     /// This thread's saturated base engine (its index in the thread-local list).
     fn ensure_base(&self, v: &mut DPrimeEngines) -> usize {
         use owl_dl_tableau::hyper::HyperResult;
-        if let Some(p) = v.iter().position(|(id, _)| *id == self.id) {
+        if let Some(p) = v.iter().position(|worker| worker.id == self.id) {
             return p;
         }
-        let mut e = self.cache.build_seeded_engine();
+        let cache = std::sync::Arc::clone(&self.cache);
+        #[allow(unsafe_code)]
+        // SAFETY: the Arc allocation is stable and immutable. The engine is
+        // used only in this thread-local entry, which owns this Arc and drops
+        // the engine first. Until insertion, the local Arc outlives the engine.
+        let mut e = unsafe { &*std::sync::Arc::as_ptr(&cache) }.build_seeded_engine();
         // #675: the base runs without the nominal-parent guard and its merge rule. Its
         // `Sat` certifies nothing, an `Unsat` is sound either way, and the merge rule
         // keeps individuals live, which made the open-disjunction gate below drop the
@@ -6231,11 +6214,11 @@ impl DPrimeSrc {
         let ok = base == HyperResult::Sat
             && !e.individual_has_open_disjunction(self.cache.num_individuals as usize);
         dprime_bump(if ok { 2 } else { 3 });
-        if ok {
-            self.live_engines
-                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        }
-        v.push((self.id, ok.then_some(e)));
+        v.push(DPrimeWorker {
+            id: self.id,
+            engine: ok.then_some(e),
+            _cache: cache,
+        });
         v.len() - 1
     }
 
@@ -6246,7 +6229,7 @@ impl DPrimeSrc {
                 DPRIME_ENGINES.with(|cell| {
                     let mut v = cell.borrow_mut();
                     let pos = self.ensure_base(&mut v);
-                    let e = v[pos].1.as_ref()?;
+                    let e = v[pos].engine.as_ref()?;
                     // Only named classes and nominals mean the same in both
                     // clausifications; this one's auxiliaries are dropped.
                     let limit = self.cache.num_classes + self.cache.num_individuals;
@@ -6297,32 +6280,26 @@ impl DPrimeSrc {
             })
     }
 
-    fn evict_here(id: u64) -> usize {
-        DPRIME_ENGINES.with(|cell| {
-            let mut v = cell.borrow_mut();
-            let before = v.iter().filter(|(i, e)| *i == id && e.is_some()).count();
-            v.retain(|(i, _)| *i != id);
-            before
-        })
+    fn evict_here(id: u64) {
+        DPRIME_ENGINES.with(|cell| cell.borrow_mut().retain(|worker| worker.id != id));
     }
 }
 
 impl Drop for DPrimeSrc {
     fn drop(&mut self) {
         let id = self.id;
-        let mut freed = Self::evict_here(id);
-        // Classify runs its probes on the reasoner pool: evict there too.
-        let counts = broadcast_reasoner_pool(|_| Self::evict_here(id));
-        freed += counts.iter().sum::<usize>();
-        let live = self.live_engines.load(std::sync::atomic::Ordering::SeqCst);
-        if freed >= live {
-            #[allow(unsafe_code)]
-            // SAFETY: every engine borrowing the cache has been dropped (counted above).
-            unsafe {
-                drop(Box::from_raw(self.raw));
-            }
+        Self::evict_here(id);
+        if std::sync::Arc::strong_count(&self.cache) == 1 {
+            return;
         }
-        // Otherwise an engine on some other thread may still borrow it: leak.
+        // #792: a synchronous broadcast on a rayon worker also runs queued
+        // siblings, which can wait for a lock held by this classify caller.
+        // Each remote engine owns a cache reference until it is evicted.
+        if rayon::current_thread_index().is_some() {
+            rayon::spawn_broadcast(move |_| Self::evict_here(id));
+        } else if let Some(Some(pool)) = REASONER_POOL.get() {
+            pool.broadcast(|_| Self::evict_here(id));
+        }
     }
 }
 
@@ -10138,18 +10115,17 @@ std::thread_local! {
 }
 
 /// RAII guard: suppress early-abandon on this thread while held.
-struct EarlyAbandonSuppression;
+struct EarlyAbandonSuppression(bool);
 
 impl EarlyAbandonSuppression {
     fn new() -> Self {
-        SUPPRESS_EARLY_ABANDON.with(|c| c.set(true));
-        Self
+        Self(SUPPRESS_EARLY_ABANDON.with(|c| c.replace(true)))
     }
 }
 
 impl Drop for EarlyAbandonSuppression {
     fn drop(&mut self) {
-        SUPPRESS_EARLY_ABANDON.with(|c| c.set(false));
+        SUPPRESS_EARLY_ABANDON.with(|c| c.set(self.0));
     }
 }
 
@@ -17856,6 +17832,90 @@ mod tests {
 
     fn parse_internal_lib(src: &str) -> InternalOntology {
         owl_dl_core::convert::convert_ontology(&parse(src)).expect("fixture converts")
+    }
+
+    #[test]
+    fn nested_scopes_keep_the_outer_string_cut() {
+        use owl_dl_datatypes::{StrCheck, StrRange, ValueRange};
+        let ((), cuts) = with_string_check_scope(|| {
+            let outer = StrCheck::new(1);
+            register_str_check(&outer);
+            for _ in 0..65 {
+                let ((), nested) =
+                    with_string_check_scope(|| register_str_check(&StrCheck::new(1)));
+                assert_eq!(nested, 0);
+            }
+            // [a-z]{2} needs more than one unit. Cut AFTER the nested
+            // calls so even an eager snapshot of the outer count would fail.
+            let set = owl_dl_core::decode_string_dkey("urn:rustdl-dkey:str:~0-*.5b612d7a5d7b327d")
+                .expect("language key");
+            assert_eq!(StrRange::from_strset(set, &outer).capacity(), None);
+            assert_eq!(outer.incomplete(), 1);
+        });
+        assert_eq!(cuts, 1);
+    }
+
+    #[test]
+    fn nested_scopes_restore_early_abandon_suppression() {
+        assert!(!early_abandon_suppressed());
+        let outer = EarlyAbandonSuppression::new();
+        drop(EarlyAbandonSuppression::new());
+        assert!(early_abandon_suppressed());
+        drop(outer);
+        assert!(!early_abandon_suppressed());
+    }
+
+    /// #792: the remote worker's engine owns its clauses through asynchronous
+    /// cleanup. Both workers must release the cache while the pool is still live.
+    #[test]
+    fn dprime_workers_release_their_cache_after_classification() {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(2)
+            .stack_size(32 * 1024 * 1024)
+            .build()
+            .expect("two workers");
+        let cache = pool.install(|| {
+            let internal = parse_internal_lib(
+                "Prefix(:=<http://ex/>) Ontology(Declaration(Class(:A))
+                 Declaration(NamedIndividual(:a)) ClassAssertion(:A :a))",
+            );
+            let src = DPrimeSrc::build(&owl_dl_core::nonsimple::Encoded::disabled(&internal))
+                .expect("small base");
+            rayon::broadcast(|_| {
+                DPRIME_ENGINES.with(|cell| {
+                    let mut engines = cell.borrow_mut();
+                    let pos = src.ensure_base(&mut engines);
+                    assert!(engines[pos].engine.is_some());
+                });
+            });
+            assert_eq!(std::sync::Arc::strong_count(&src.cache), 3);
+            // Pin the peer inside a non-Rayon wait. A synchronous broadcast
+            // in Drop cannot finish until that peer is released. The timeout
+            // only bounds a broken implementation.
+            let cache = std::sync::Arc::downgrade(&src.cache);
+            let (started, ready) = std::sync::mpsc::channel();
+            let (release, blocked) = std::sync::mpsc::channel();
+            let limit = std::time::Duration::from_secs(30);
+            rayon::spawn(move || {
+                let _ = started.send(());
+                let _ = blocked.recv_timeout(limit);
+            });
+            ready.recv_timeout(limit).expect("peer started");
+            drop(src);
+            assert_eq!(cache.strong_count(), 1, "peer still owns the cache");
+            release
+                .send(())
+                .expect("cleanup returned before peer release");
+            cache
+        });
+        let start = std::time::Instant::now();
+        while cache.strong_count() != 0 {
+            assert!(
+                start.elapsed().as_secs() < 30,
+                "D′ cache retained by an idle worker"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
     }
 
     /// #457 residual 2: with no individual, the prepared route runs the bounded

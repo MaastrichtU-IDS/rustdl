@@ -27,16 +27,45 @@ SubClassOf(:C :D)
 )
 ";
 
-fn classify_holds_a_below_d() -> bool {
+// #792: the inverse-functional property forces E into D through the ABox.
+// This inference needs D′ (#667), so the join exercises its cleanup path.
+const WITH_DPRIME: &str = "Prefix(:=<http://example.org/775#>)
+Ontology(
+Declaration(Class(:D)) Declaration(Class(:E))
+Declaration(ObjectProperty(:t))
+Declaration(NamedIndividual(:a1)) Declaration(NamedIndividual(:a4))
+InverseFunctionalObjectProperty(:t)
+SubClassOf(:E ObjectHasValue(:t :a4))
+ClassAssertion(:D :a1)
+ObjectPropertyAssertion(:t :a1 :a4)
+)
+";
+
+fn classify_holds(src: &str, sub: &str) -> bool {
     let (onto, _): (SetOntology<RcStr>, _) =
-        read_ofn(&mut Cursor::new(ONTOLOGY), ParserConfiguration::default()).unwrap();
+        read_ofn(&mut Cursor::new(src), ParserConfiguration::default()).unwrap();
     owl_dl_reasoner::classify_with_budget(&onto, Some(Duration::from_secs(30)), None)
         .unwrap()
-        .is_subclass("http://example.org/775#A", "http://example.org/775#D")
+        .is_subclass(sub, "http://example.org/775#D")
 }
 
 #[test]
 fn classify_inside_a_foreign_pool_join_under_a_shared_mutex_completes() {
+    check_join(ONTOLOGY, "http://example.org/775#A");
+}
+
+#[test]
+fn dprime_cleanup_does_not_run_a_sibling_waiting_for_the_callers_mutex() {
+    let bases = || owl_dl_reasoner::DPRIME_COUNTERS[0].load(std::sync::atomic::Ordering::Relaxed);
+    let before = bases();
+    check_join(WITH_DPRIME, "http://example.org/775#E");
+    assert!(
+        bases() >= before + 2,
+        "both branches must exercise D′ cleanup"
+    );
+}
+
+fn check_join(src: &'static str, sub: &'static str) {
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         let lock = Mutex::new(());
@@ -49,11 +78,11 @@ fn classify_inside_a_foreign_pool_join_under_a_shared_mutex_completes() {
             rayon::join(
                 || {
                     let _held = lock.lock().unwrap();
-                    classify_holds_a_below_d()
+                    classify_holds(src, sub)
                 },
                 || {
                     let _held = lock.lock().unwrap();
-                    classify_holds_a_below_d()
+                    classify_holds(src, sub)
                 },
             )
         });

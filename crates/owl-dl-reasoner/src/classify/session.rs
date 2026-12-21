@@ -40,7 +40,7 @@ pub enum Rebuild {
     Conversion,
     /// An IRI occurs in incompatible entity positions.
     EntityType,
-    /// Outside the milestone-one addition language.
+    /// Unsupported addition, including role edits on bases requiring full conversion.
     Unsupported,
     /// A trigger fires even in the module of the empty signature.
     Global,

@@ -1,0 +1,380 @@
+//! Indexed bottom-locality extraction adapted from the #777 pilot.
+//! A trigger is a sufficient set of names for retaining an axiom. We
+//! over-include unknown constructs. Built-ins keep their fixed meaning.
+use super::Comp;
+use horned_owl::model::{
+    ClassExpression as CE, Component, ObjectPropertyExpression, RcStr, SubObjectPropertyExpression,
+};
+use std::collections::HashMap;
+
+const TOP_OP: &str = "http://www.w3.org/2002/07/owl#topObjectProperty";
+const BOT_OP: &str = "http://www.w3.org/2002/07/owl#bottomObjectProperty";
+const TOP_DP: &str = "http://www.w3.org/2002/07/owl#topDataProperty";
+const BOT_DP: &str = "http://www.w3.org/2002/07/owl#bottomDataProperty";
+const THING: &str = "http://www.w3.org/2002/07/owl#Thing";
+const NOTHING: &str = "http://www.w3.org/2002/07/owl#Nothing";
+fn always_in(iri: &str) -> bool {
+    iri == TOP_OP || iri == BOT_OP || iri == TOP_DP || iri == BOT_DP || iri == THING
+}
+
+/// A monotone DNF over IRIs: the expression is NOT provably ⊥ under ⊥-locality
+/// w.r.t. Σ iff some conjunct's IRIs are all in Σ. `vec![vec![]]` = always
+/// non-⊥; `vec![]` = always ⊥. Conservative: anything not understood is "true".
+type Dnf = Vec<Vec<String>>;
+fn d_true() -> Dnf {
+    vec![vec![]]
+}
+fn d_sym(s: &str) -> Dnf {
+    if always_in(s) {
+        d_true()
+    } else {
+        vec![vec![s.to_string()]]
+    }
+}
+fn d_and(a: &Dnf, b: &Dnf) -> Dnf {
+    let mut out = Vec::new();
+    for x in a {
+        for y in b {
+            let mut z = x.clone();
+            z.extend(y.iter().cloned());
+            z.sort();
+            z.dedup();
+            out.push(z);
+            if out.len() > 64 {
+                return d_true(); // cap: conservative
+            }
+        }
+    }
+    out
+}
+fn ope_iri(o: &ObjectPropertyExpression<RcStr>) -> &str {
+    match o {
+        ObjectPropertyExpression::ObjectProperty(p)
+        | ObjectPropertyExpression::InverseObjectProperty(p) => p.0.as_ref(),
+    }
+}
+fn nonbot(ce: &CE<RcStr>) -> Dnf {
+    match ce {
+        CE::Class(c) => {
+            let iri: &str = c.0.as_ref();
+            if iri == NOTHING { vec![] } else { d_sym(iri) }
+        }
+        CE::ObjectIntersectionOf(cs) => {
+            let mut acc = d_true();
+            for c in cs {
+                acc = d_and(&acc, &nonbot(c));
+            }
+            acc
+        }
+        CE::ObjectUnionOf(cs) => {
+            let mut acc = Vec::new();
+            for c in cs {
+                acc.extend(nonbot(c));
+            }
+            if acc.len() > 64 { d_true() } else { acc }
+        }
+        CE::ObjectSomeValuesFrom { ope, bce } => d_and(&d_sym(ope_iri(ope)), &nonbot(bce)),
+        CE::ObjectHasValue { ope, .. } | CE::ObjectHasSelf(ope) => d_sym(ope_iri(ope)),
+        CE::ObjectMinCardinality { n, ope, bce } | CE::ObjectExactCardinality { n, ope, bce } => {
+            if *n >= 1 {
+                d_and(&d_sym(ope_iri(ope)), &nonbot(bce))
+            } else {
+                d_true()
+            }
+        }
+        CE::DataSomeValuesFrom { dp, .. } | CE::DataHasValue { dp, .. } => d_sym(dp.0.as_ref()),
+        CE::DataMinCardinality { n, dp, .. } | CE::DataExactCardinality { n, dp, .. } => {
+            if *n >= 1 {
+                d_sym(dp.0.as_ref())
+            } else {
+                d_true()
+            }
+        }
+        _ => d_true(),
+    }
+}
+fn is_thing(ce: &CE<RcStr>) -> bool {
+    matches!(ce, CE::Class(c) if { let i: &str = c.0.as_ref(); i == THING })
+}
+/// Keep the axiom as soon as every name of any one trigger is present.
+fn triggers(c: &Comp) -> Dnf {
+    use Component as C;
+    let one = |s: &str| d_sym(s);
+    match c {
+        C::SubClassOf(a) => {
+            if is_thing(&a.sup) {
+                vec![]
+            } else {
+                nonbot(&a.sub)
+            }
+        }
+        C::EquivalentClasses(a) => {
+            let mut acc = Vec::new();
+            for x in &a.0 {
+                acc.extend(nonbot(x));
+            }
+            acc
+        }
+        C::DisjointClasses(a) => {
+            let ds: Vec<Dnf> = a.0.iter().map(nonbot).collect();
+            let mut acc = Vec::new();
+            if ds.len() <= 12 {
+                for i in 0..ds.len() {
+                    for j in i + 1..ds.len() {
+                        acc.extend(d_and(&ds[i], &ds[j]));
+                    }
+                }
+            } else {
+                for d in ds {
+                    acc.extend(d);
+                }
+            }
+            acc
+        }
+        C::SubObjectPropertyOf(a) => match &a.sub {
+            SubObjectPropertyExpression::ObjectPropertyExpression(o) => one(ope_iri(o)),
+            SubObjectPropertyExpression::ObjectPropertyChain(ch) => {
+                let mut acc = d_true();
+                for o in ch {
+                    acc = d_and(&acc, &one(ope_iri(o)));
+                }
+                acc
+            }
+        },
+        C::ObjectPropertyDomain(a) => {
+            if is_thing(&a.ce) {
+                vec![]
+            } else {
+                one(ope_iri(&a.ope))
+            }
+        }
+        C::ObjectPropertyRange(a) => {
+            if is_thing(&a.ce) {
+                vec![]
+            } else {
+                one(ope_iri(&a.ope))
+            }
+        }
+        C::DataPropertyDomain(a) => {
+            if is_thing(&a.ce) {
+                vec![]
+            } else {
+                one(a.dp.0.as_ref())
+            }
+        }
+        C::FunctionalObjectProperty(a) => one(ope_iri(&a.0)),
+        C::InverseFunctionalObjectProperty(a) => one(ope_iri(&a.0)),
+        C::TransitiveObjectProperty(a) => one(ope_iri(&a.0)),
+        C::SymmetricObjectProperty(a) => one(ope_iri(&a.0)),
+        C::AsymmetricObjectProperty(a) => one(ope_iri(&a.0)),
+        C::IrreflexiveObjectProperty(a) => one(ope_iri(&a.0)),
+        C::FunctionalDataProperty(a) => one(a.0.0.as_ref()),
+        C::DataPropertyRange(a) => one(a.dp.0.as_ref()),
+        C::SubDataPropertyOf(a) => one(a.sub.0.as_ref()),
+        C::InverseObjectProperties(a) => {
+            let mut acc = one(a.0.0.as_ref());
+            acc.extend(one(a.1.0.as_ref()));
+            acc
+        }
+        C::EquivalentObjectProperties(a) => a.0.iter().flat_map(|p| one(ope_iri(p))).collect(),
+        C::DisjointObjectProperties(a) => a.0.iter().flat_map(|p| one(ope_iri(p))).collect(),
+        C::EquivalentDataProperties(a) => a.0.iter().flat_map(|p| one(p.0.as_ref())).collect(),
+        C::DisjointDataProperties(a) => a.0.iter().flat_map(|p| one(p.0.as_ref())).collect(),
+        _ => d_true(), // ABox, HasKey, DisjointUnion, reflexive, datatype defs, rules: global
+    }
+}
+
+struct Rule {
+    component: Comp,
+    entities: Vec<usize>,
+    terms: Vec<Vec<usize>>,
+}
+
+// A fresh lowering may erase a declaration or use one role vocabulary
+// for data and object properties. Check source-level types as well.
+#[derive(Default)]
+struct EntityTypes {
+    seen: HashMap<String, &'static str>,
+    conflict: bool,
+}
+
+macro_rules! record_kind {
+    ($method:ident, $kind:ident) => {
+        fn $method(&mut self, entity: &horned_owl::model::$kind<RcStr>) {
+            let iri: &str = entity.0.as_ref();
+            let kind = stringify!($kind);
+            if let Some(old) = self.seen.get(iri) {
+                self.conflict |= *old != kind;
+            } else {
+                self.seen.insert(iri.to_owned(), kind);
+            }
+        }
+    };
+}
+
+impl horned_owl::visitor::immutable::Visit<RcStr> for EntityTypes {
+    record_kind!(visit_class, Class);
+    record_kind!(visit_named_individual, NamedIndividual);
+    record_kind!(visit_object_property, ObjectProperty);
+    record_kind!(visit_data_property, DataProperty);
+    record_kind!(visit_annotation_property, AnnotationProperty);
+    record_kind!(visit_datatype, Datatype);
+}
+
+/// Session-local symbols never refer to a particular lowering's integer IDs.
+#[derive(Default)]
+pub(super) struct Index {
+    symbols: HashMap<String, usize>,
+    types: EntityTypes,
+    rules: Vec<Rule>,
+    watch: Vec<Vec<(usize, usize)>>,
+    globals: Vec<usize>,
+    declarations: HashMap<usize, Vec<Comp>>,
+    pub(super) signatures: Vec<Vec<usize>>,
+}
+
+impl Index {
+    pub(super) fn len(&self) -> usize {
+        self.rules.len()
+    }
+
+    fn symbol(&mut self, name: &str) -> usize {
+        if let Some(&id) = self.symbols.get(name) {
+            return id;
+        }
+        let id = self.watch.len();
+        self.watch.push(Vec::new());
+        self.symbols.insert(name.to_owned(), id);
+        id
+    }
+
+    pub(super) fn type_conflict(&self) -> bool {
+        self.types.conflict
+    }
+
+    pub(super) fn add(&mut self, component: &Comp) {
+        use horned_owl::visitor::immutable::Walk;
+        let mut walk = Walk::new(std::mem::take(&mut self.types));
+        walk.component(component);
+        self.types = walk.into_visit();
+        use Component as C;
+        let decl: Option<&str> = match component {
+            C::DeclareClass(d) => Some(d.0.0.as_ref()),
+            C::DeclareObjectProperty(d) => Some(d.0.0.as_ref()),
+            C::DeclareNamedIndividual(d) => Some(d.0.0.as_ref()),
+            _ => None,
+        };
+        if let Some(name) = decl {
+            let id = self.symbol(name);
+            self.declarations
+                .entry(id)
+                .or_default()
+                .push(component.clone());
+            return;
+        }
+        if !crate::justify::is_logical(component) {
+            return;
+        }
+        let entities = crate::justify::component_entities(component)
+            .iter()
+            .map(|n| self.symbol(n))
+            .collect();
+        let id = self.rules.len();
+        let mut terms = Vec::new();
+        for term in triggers(component) {
+            if term.is_empty() {
+                self.globals.push(id);
+            }
+            let mut ids = Vec::new();
+            for name in term {
+                let sym = self.symbol(&name);
+                self.watch[sym].push((id, terms.len()));
+                ids.push(sym);
+            }
+            terms.push(ids);
+        }
+        self.rules.push(Rule {
+            component: component.clone(),
+            entities,
+            terms,
+        });
+    }
+
+    // Until the first delta axiom fires the old module is unchanged, even
+    // for a batch. Test each delta trigger against the old fixed point.
+    pub(super) fn affected(&self, first: usize, signature: &[usize]) -> bool {
+        self.rules[first..].iter().any(|rule| {
+            rule.terms
+                .iter()
+                .any(|term| term.iter().all(|sym| signature.binary_search(sym).is_ok()))
+        })
+    }
+
+    pub(super) fn include(
+        &self,
+        module: &mut super::Onto,
+        axioms: &std::collections::HashSet<usize>,
+        symbols: &std::collections::HashSet<usize>,
+    ) {
+        use horned_owl::model::MutableOntology;
+        for &idx in axioms {
+            module.insert(self.rules[idx].component.clone());
+        }
+        for sym in symbols {
+            if let Some(decls) = self.declarations.get(sym) {
+                for decl in decls {
+                    module.insert(decl.clone());
+                }
+            }
+        }
+    }
+
+    pub(super) fn extract(&mut self, subject: Option<&str>, scratch: &mut Scratch) -> Vec<usize> {
+        if let Some(name) = subject {
+            scratch.queue.push(self.symbol(name));
+        }
+        scratch.seen.resize(self.watch.len(), false);
+        scratch.fired.resize(self.rules.len(), false);
+        scratch.axioms.clear();
+        for &id in &self.globals {
+            scratch.fire(id, &self.rules[id]);
+        }
+        let mut signature = Vec::new();
+        while let Some(sym) = scratch.queue.pop() {
+            if scratch.seen[sym] {
+                continue;
+            }
+            scratch.seen[sym] = true;
+            signature.push(sym);
+            for &(id, t) in &self.watch[sym] {
+                let rule = &self.rules[id];
+                if !scratch.fired[id] && rule.terms[t].iter().all(|&s| scratch.seen[s]) {
+                    scratch.fire(id, rule);
+                }
+            }
+        }
+        for &s in &signature {
+            scratch.seen[s] = false;
+        }
+        for &id in &scratch.axioms {
+            scratch.fired[id] = false;
+        }
+        signature.sort_unstable();
+        signature
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Scratch {
+    seen: Vec<bool>,
+    fired: Vec<bool>,
+    queue: Vec<usize>,
+    pub(super) axioms: Vec<usize>,
+}
+impl Scratch {
+    fn fire(&mut self, id: usize, rule: &Rule) {
+        self.fired[id] = true;
+        self.axioms.push(id);
+        self.queue.extend_from_slice(&rule.entities);
+    }
+}

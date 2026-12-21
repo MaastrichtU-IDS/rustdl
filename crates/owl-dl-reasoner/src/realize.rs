@@ -1609,6 +1609,9 @@ enum PairVerdict {
 /// Ordered `(sub, sup)` verdicts for co-listed most-specific types.
 type PairVerdicts = HashMap<(String, String), PairVerdict>;
 
+/// One decided `(sub, sup)` pair of [`PairVerdicts`].
+type DecidedPair = ((String, String), PairVerdict);
+
 /// The hierarchy proves `x ≡ y`. Co-leaves are never strictly ordered by it, so a
 /// co-leaf pair is either proven equivalent or decided in neither direction.
 fn hierarchy_equivalent(hierarchy: &crate::Classification, x: &str, y: &str) -> bool {
@@ -1746,26 +1749,57 @@ fn verify_co_leaf_pairs(
 /// checks (`ore_ont_7342` 11.7 → 116 CPU-s, with the field still set).
 ///
 /// Checks already running when the cut lands still finish, so with several threads
-/// the set of decided pairs after a cut can vary between runs. That can change the
-/// output only by a dropped type, and only when the field is set either way.
+/// the set of decided pairs after a cut can vary between runs. The sequential path (no
+/// worker pool could be built, #775) decides exactly the pairs before the first cut, in
+/// order, while the parallel one may also have decided later pairs. Either way that can
+/// change the output only by a dropped type, and only when the field is set either way.
 fn decide_pairs_until_cut<F>(pairs: &[(&str, &str)], decide: F) -> Result<PairVerdicts, ReasonError>
+where
+    F: Fn(&str, &str) -> Result<PairVerdict, ReasonError> + Sync,
+{
+    crate::in_reasoner_pool(|| decide_pairs_until_cut_here(pairs, &decide)).unwrap_or_else(|| {
+        // No worker pool could be built (#775): the same loop, sequentially.
+        let cut = std::sync::atomic::AtomicBool::new(false);
+        pairs
+            .iter()
+            .filter_map(|&(x, y)| decide_one_pair(&cut, &decide, x, y))
+            .collect()
+    })
+}
+
+/// [`decide_pairs_until_cut`] on the current rayon pool (the unit test pins one thread).
+fn decide_pairs_until_cut_here<F>(
+    pairs: &[(&str, &str)],
+    decide: F,
+) -> Result<PairVerdicts, ReasonError>
 where
     F: Fn(&str, &str) -> Result<PairVerdict, ReasonError> + Sync,
 {
     let cut = std::sync::atomic::AtomicBool::new(false);
     pairs
         .par_iter()
-        .filter_map(|&(x, y)| {
-            if cut.load(std::sync::atomic::Ordering::Relaxed) {
-                return None;
-            }
-            let d = decide(x, y);
-            if matches!(d, Ok(PairVerdict::Cut)) {
-                cut.store(true, std::sync::atomic::Ordering::Relaxed);
-            }
-            Some(d.map(|d| ((x.to_owned(), y.to_owned()), d)))
-        })
+        .filter_map(|&(x, y)| decide_one_pair(&cut, &decide, x, y))
         .collect()
+}
+
+/// One step of [`decide_pairs_until_cut`]: `None` once some check was cut.
+fn decide_one_pair<F>(
+    cut: &std::sync::atomic::AtomicBool,
+    decide: &F,
+    x: &str,
+    y: &str,
+) -> Option<Result<DecidedPair, ReasonError>>
+where
+    F: Fn(&str, &str) -> Result<PairVerdict, ReasonError>,
+{
+    if cut.load(std::sync::atomic::Ordering::Relaxed) {
+        return None;
+    }
+    let d = decide(x, y);
+    if matches!(d, Ok(PairVerdict::Cut)) {
+        cut.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+    Some(d.map(|d| ((x.to_owned(), y.to_owned()), d)))
 }
 
 /// Realize every declared individual: compute entailed types and the
@@ -1871,10 +1905,8 @@ pub fn realize_saturation_only_internal(
     let closure = saturate(internal);
     let told_index = ToldIndex::build(internal);
 
-    let per_individual: Vec<IndivResult> = individual_iris
-        .par_iter()
-        .enumerate()
-        .map(|(idx, _iri)| {
+    let per_individual: Vec<IndivResult> =
+        crate::par_map_collect(0..individual_iris.len(), |idx| {
             let individual_id =
                 IndividualId::new(u32::try_from(idx).expect("individual count fits in u32"));
             let mut types: Vec<&str> = Vec::new();
@@ -1897,8 +1929,7 @@ pub fn realize_saturation_only_internal(
                 .collect();
             let types_owned: Vec<String> = types.into_iter().map(str::to_owned).collect();
             (types_owned, leaves)
-        })
-        .collect();
+        });
     let mut entailed_types: HashMap<String, Vec<String>> = HashMap::new();
     let mut most_specific_types: HashMap<String, Vec<String>> = HashMap::new();
     let mut named_individual_iris: Vec<String> = Vec::new();
@@ -2487,10 +2518,8 @@ fn realize_tableau_internal_until(
     // `prepared.decide_with_deadline` / `decide_raw`). Parallelise the outer loop with rayon; the
     // hierarchy / closure / prepared snapshot is shared read-only.
     let told_index = ToldIndex::build(internal);
-    let per_individual: Result<Vec<IndivResultReporting>, ReasonError> = individual_iris
-        .par_iter()
-        .enumerate()
-        .map(|(idx, _iri)| {
+    let per_individual: Result<Vec<IndivResultReporting>, ReasonError> =
+        crate::par_map_collect(0..individual_iris.len(), |idx| {
             let individual_id =
                 IndividualId::new(u32::try_from(idx).expect("individual count fits in u32"));
             let base_types = base_model.as_ref().and_then(|m| m.get(idx));
@@ -2539,8 +2568,7 @@ fn realize_tableau_internal_until(
                 .collect();
             let types_owned: Vec<String> = types.into_iter().map(str::to_owned).collect();
             Ok((types_owned, leaves, cuts))
-        })
-        .collect();
+        });
     let per_individual = per_individual?;
     if expired() {
         return Ok(realize_cut());
@@ -2979,7 +3007,7 @@ Prefix(owl:=<http://www.w3.org/2002/07/owl#>)\n";
             .expect("pool");
         let verdicts = pool
             .install(|| {
-                decide_pairs_until_cut(&pairs, |_, _| {
+                decide_pairs_until_cut_here(&pairs, |_, _| {
                     let call = calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     Ok(if call == 0 { Cut } else { Refuted })
                 })

@@ -1,7 +1,8 @@
 # #363 F: the mutant registry. One row per stored mutant patch; checked by
 # scripts/mutants/check_registry.py (CI: mutant registry). Part 2a (2026-12-20) measured the
 # 15 scripts/mutants and MD1/MD4 at measured_at (one base, one control; data in
-# docs/assurance/query-surface-ledger.md). The other gen rows stay '-' until part 3.
+# docs/assurance/query-surface-ledger.md). Part 3C (2026-12-21) measured the other 26 gen rows the
+# same way at 4ff6f3e1 (CI only: their gen-detect column is not re-measured).
 # A row's killed_by and reason describe the code at measured_at, not at base.
 # base: the first token of the patch's `# base:` line.
 # killed_by: CI-net-full | CI-net-defaults | default-tests | laws | gen-detect (comma-joined), or none.
@@ -27,31 +28,31 @@ scripts/mutants/M8b.patch	M8b	0090dc9f820acbbc31133fb2041df46643de5e67	conversio
 scripts/mutants/M9.patch	M9	0090dc9f820acbbc31133fb2041df46643de5e67	classify JSON output	L2@pizza,L2@disjoint_up	CI-net-full	08cbe20987368814de5f8e12e1d8945371c83633	-	244311 classify pair FPs (equivalence groups)	-
 scripts/mutants/ME1.patch	ME1	a5a2e0636f0624f40dbc24f558e2d83c38be37cc	classify per-pair deadline (tableau fall-through)	none	CI-net-defaults	08cbe20987368814de5f8e12e1d8945371c83633	-	full: 0; defaults (budget-dependent): 6821 FPs = 6483 perpair pair + 338 classify pair; reproduced serially 3/3 on a363n-case-00001 perpair (23-45 FAILs per run)	-
 scripts/mutants/ME2.patch	ME2	a5a2e0636f0624f40dbc24f558e2d83c38be37cc	EL saturation entry points (owl-dl-saturation), process-global state	none	default-tests	08cbe20987368814de5f8e12e1d8945371c83633	-	off the net's seven surfaces; killed by 17 owl-dl-saturation unit tests (e.g. tests::b1_forced_to_bot; the control passes all 136)	-
-scripts/gen/mutants/M13.patch	M13	5b12e5580a17cf7b48b81bb027da48222d0bb1cd	tableau, apply_max (max_witnesses): the main-tableau ≤n count	gen-polarity detect, cases 0-499 (criterion in the fuzz plan)	-	-	-	-	-
-scripts/gen/mutants/M14.patch	M14	5b12e5580a17cf7b48b81bb027da48222d0bb1cd	hypertableau wedge, distinct_role_succ: the ≤n count over predecessor edges	gen-polarity detect, cases 0-499 (criterion in the fuzz plan)	-	-	-	-	-
-scripts/gen/mutants/MC1.patch	MC1	0c57c710	gen data_count profile	-	-	-	-	-	-
-scripts/gen/mutants/MC2a.patch	MC2a	bbbf05c9241a71eb2575ba7f32ffc5f9a14722fc	gen data_count profile	-	-	-	-	-	-
-scripts/gen/mutants/MC2b.patch	MC2b	0c57c710	gen data_count profile	-	-	-	-	-	-
-scripts/gen/mutants/MC3a.patch	MC3a	bbbf05c9241a71eb2575ba7f32ffc5f9a14722fc	gen data_count profile	-	-	-	-	-	-
-scripts/gen/mutants/MC3b.patch	MC3b	0c57c710	gen data_count profile	-	-	-	-	-	-
-scripts/gen/mutants/MC4.patch	MC4	0c57c710	gen data_count profile	-	-	-	-	-	-
-scripts/gen/mutants/MC5.patch	MC5	0c57c710	gen data_count profile	-	-	-	-	-	-
-scripts/gen/mutants/MC6.patch	MC6	0c57c710	gen data_count profile	-	-	-	-	-	-
-scripts/gen/mutants/MC8.patch	MC8	0c57c710	gen data_count profile	-	-	-	-	-	-
+scripts/gen/mutants/M13.patch	M13	5b12e5580a17cf7b48b81bb027da48222d0bb1cd	tableau, apply_max (max_witnesses): the main-tableau ≤n count	gen-polarity detect, cases 0-499 (criterion in the fuzz plan)	CI-net-full	4ff6f3e175cc35d2c713cfd18504810cdacf3583	-	34 FP and 22 MISS-signalled rows on 23 fixtures (a363n 22, r-pizza)	-
+scripts/gen/mutants/M14.patch	M14	5b12e5580a17cf7b48b81bb027da48222d0bb1cd	hypertableau wedge, distinct_role_succ: the ≤n count over predecessor edges	gen-polarity detect, cases 0-499 (criterion in the fuzz plan)	CI-net-full	4ff6f3e175cc35d2c713cfd18504810cdacf3583	-	79 MISS-signalled rows and 1 FP on 36 fixtures (a363n 27, g363n 3, c708 5, g363u 1)	-
+scripts/gen/mutants/MC1.patch	MC1	0c57c710	gen data_count profile	-	CI-net-full	4ff6f3e175cc35d2c713cfd18504810cdacf3583	-	8 MISS-signalled rows on 4 fixtures (h722s 3, g363c 1) the control passes	-
+scripts/gen/mutants/MC2a.patch	MC2a	bbbf05c9241a71eb2575ba7f32ffc5f9a14722fc	gen data_count profile	-	default-tests	4ff6f3e175cc35d2c713cfd18504810cdacf3583	-	survives the net (full and defaults); killed by owl-dl-reasoner unqualified_count_disjoint_dp::an_unqualified_count_and_a_shared_disjoint_value_are_unsat, ::the_abox_forms_are_inconsistent_on_the_default_path and unqualified_count_disjoint_dp_main_tableau::the_abox_forms_are_inconsistent_on_the_main_tableau (pass on the control)	-
+scripts/gen/mutants/MC2b.patch	MC2b	0c57c710	gen data_count profile	-	default-tests	4ff6f3e175cc35d2c713cfd18504810cdacf3583	-	survives the net (full and defaults); killed by owl-dl-reasoner unqualified_count_disjoint_dp::an_unqualified_count_and_a_shared_disjoint_value_are_unsat (passes on the control)	-
+scripts/gen/mutants/MC3a.patch	MC3a	bbbf05c9241a71eb2575ba7f32ffc5f9a14722fc	gen data_count profile	-	CI-net-full	4ff6f3e175cc35d2c713cfd18504810cdacf3583	-	19 FP rows on 10 g363c fixtures	-
+scripts/gen/mutants/MC3b.patch	MC3b	0c57c710	gen data_count profile	-	CI-net-full	4ff6f3e175cc35d2c713cfd18504810cdacf3583	-	43 FP rows on 20 g363c fixtures	-
+scripts/gen/mutants/MC4.patch	MC4	0c57c710	gen data_count profile	-	default-tests	4ff6f3e175cc35d2c713cfd18504810cdacf3583	-	survives the net (full and defaults); killed by owl-dl-reasoner unqualified_count_disjoint_dp::residuals_are_not_certified and ::undecided_abox_forms_are_never_determined_consistent (the case-split caveat is missing; pass on the control)	-
+scripts/gen/mutants/MC5.patch	MC5	0c57c710	gen data_count profile	-	CI-net-full	4ff6f3e175cc35d2c713cfd18504810cdacf3583	-	47 FP rows on 27 fixtures (g363c 23, h722s 4)	-
+scripts/gen/mutants/MC6.patch	MC6	0c57c710	gen data_count profile	-	CI-net-full	4ff6f3e175cc35d2c713cfd18504810cdacf3583	-	84 FP rows on 25 fixtures (g363c 16, g363z 9)	-
+scripts/gen/mutants/MC8.patch	MC8	0c57c710	gen data_count profile	-	CI-net-full	4ff6f3e175cc35d2c713cfd18504810cdacf3583	-	5 MISS-signalled rows on 5 h722s fixtures	-
 scripts/gen/mutants/MD1.patch	MD1	bbbf05c9241a71eb2575ba7f32ffc5f9a14722fc	gen data_range profile	-	CI-net-full,gen-detect	08cbe20987368814de5f8e12e1d8945371c83633	-	net: no new miss; it removes the signal on 7 facts (4 g363d fixtures) the control already misses (frozen misses lose their signal); gen data_range: 19/500 (all finding)	-
-scripts/gen/mutants/MD2.patch	MD2	d822991876e7ac3b1399da0e918fb8d4e930ef26	gen data_range profile	-	-	-	-	-	-
-scripts/gen/mutants/MD3.patch	MD3	d822991876e7ac3b1399da0e918fb8d4e930ef26	gen data_range profile	-	-	-	-	-	-
+scripts/gen/mutants/MD2.patch	MD2	d822991876e7ac3b1399da0e918fb8d4e930ef26	gen data_range profile	-	CI-net-full	4ff6f3e175cc35d2c713cfd18504810cdacf3583	-	12 FP rows on 11 fixtures (g363z 10, g363d 1)	-
+scripts/gen/mutants/MD3.patch	MD3	d822991876e7ac3b1399da0e918fb8d4e930ef26	gen data_range profile	-	CI-net-full	4ff6f3e175cc35d2c713cfd18504810cdacf3583	-	134 FP rows on 39 fixtures (g363c 26, g363d 7, g363n 4, g363z 1, r-wine)	-
 scripts/gen/mutants/MD4.patch	MD4	bbbf05c9241a71eb2575ba7f32ffc5f9a14722fc	gen data_range profile	-	CI-net-full,gen-detect	08cbe20987368814de5f8e12e1d8945371c83633	-	net: 31 FPs (26 unsat, 5 pair) + 5 unsignalled misses, all g363d; gen data_range: 25/500 (20 finding, 5 exposed)	-
-scripts/gen/mutants/MN0.patch	MN0	49f7a703	gen wedge_nominal profile	-	-	-	-	-	-
-scripts/gen/mutants/MN1.patch	MN1	49f7a703	gen wedge_nominal profile	-	-	-	-	-	-
-scripts/gen/mutants/MN2.patch	MN2	49f7a703	gen wedge_nominal profile	-	-	-	-	-	-
-scripts/gen/mutants/MN3.patch	MN3	49f7a703	gen wedge_nominal profile	-	-	-	-	-	-
-scripts/gen/mutants/MN4.patch	MN4	bbbf05c9241a71eb2575ba7f32ffc5f9a14722fc	gen wedge_nominal profile	-	-	-	-	-	-
-scripts/gen/mutants/MU1.patch	MU1	ac7ff1ee5df1ea7ef93678b1028db67ca7f1e3a9	owl-dl-core top_bottom_roles.rs (#624 folds): FoldCtx::non_empty: every atomic class counts as non-empty (the told-instance licence check is gone), so ∃u.C folds to ⊤ for any C	-	-	-	-	-	-
-scripts/gen/mutants/MU2.patch	MU2	ac7ff1ee5df1ea7ef93678b1028db67ca7f1e3a9	owl-dl-core top_bottom_roles.rs (#624 folds): FoldCtx::fold_of: ∀u.X folds to ⊥ for any filler, not only ⊥ or ¬X with X non-empty	-	-	-	-	-	-
-scripts/gen/mutants/MU3.patch	MU3	ac7ff1ee5df1ea7ef93678b1028db67ca7f1e3a9	owl-dl-core top_bottom_roles.rs (#624 folds): FoldCtx::non_empty: a class with no told instance is licensed by any other class's told instance (the licence taken from an unrelated class)	-	-	-	-	-	-
-scripts/gen/mutants/MZ1.patch	MZ1	460ebf70dcb8db1ae41845e4e16b04354997e472	gen data_zero profile	-	-	-	-	-	-
-scripts/gen/mutants/MZ2a.patch	MZ2a	460ebf70dcb8db1ae41845e4e16b04354997e472	gen data_zero profile	-	-	-	-	-	-
-scripts/gen/mutants/MZ2b.patch	MZ2b	460ebf70dcb8db1ae41845e4e16b04354997e472	gen data_zero profile	-	-	-	-	-	-
-scripts/gen/mutants/MZ3.patch	MZ3	460ebf70dcb8db1ae41845e4e16b04354997e472	gen data_zero profile	-	-	-	-	-	-
-scripts/gen/mutants/MZ5.patch	MZ5	460ebf70dcb8db1ae41845e4e16b04354997e472	gen data_zero profile	-	-	-	-	-	-
+scripts/gen/mutants/MN0.patch	MN0	49f7a703	gen wedge_nominal profile	-	CI-net-full	4ff6f3e175cc35d2c713cfd18504810cdacf3583	-	139 MISS-signalled rows on 56 fixtures (a363n 41, g363n 14, g363u 1)	-
+scripts/gen/mutants/MN1.patch	MN1	49f7a703	gen wedge_nominal profile	-	CI-net-full	4ff6f3e175cc35d2c713cfd18504810cdacf3583	-	a hang: g363n-case-00261 classify times out at the 120 s call cap; reproduced serially twice (--jobs 1, one core), the control passes it in 0.3 s. Its only kill, so timing-dependent in kind but reproducible	-
+scripts/gen/mutants/MN2.patch	MN2	49f7a703	gen wedge_nominal profile	-	CI-net-full	4ff6f3e175cc35d2c713cfd18504810cdacf3583	-	164 FP rows on 27 fixtures (g363n 19, g363u 4, r-pizza, r-wine, r-ro, a laws fixture)	-
+scripts/gen/mutants/MN3.patch	MN3	49f7a703	gen wedge_nominal profile	-	CI-net-full	4ff6f3e175cc35d2c713cfd18504810cdacf3583	-	58 MISS-signalled rows on 31 fixtures (a363n 27, g363n 4); also an r-sio timeout, not counted	-
+scripts/gen/mutants/MN4.patch	MN4	bbbf05c9241a71eb2575ba7f32ffc5f9a14722fc	gen wedge_nominal profile	-	CI-net-full	4ff6f3e175cc35d2c713cfd18504810cdacf3583	-	54 MISS-signalled rows on 27 a363n fixtures	-
+scripts/gen/mutants/MU1.patch	MU1	ac7ff1ee5df1ea7ef93678b1028db67ca7f1e3a9	owl-dl-core top_bottom_roles.rs (#624 folds): FoldCtx::non_empty: every atomic class counts as non-empty (the told-instance licence check is gone), so ∃u.C folds to ⊤ for any C	-	CI-net-full	4ff6f3e175cc35d2c713cfd18504810cdacf3583	-	155 FP rows on 31 g363u fixtures	-
+scripts/gen/mutants/MU2.patch	MU2	ac7ff1ee5df1ea7ef93678b1028db67ca7f1e3a9	owl-dl-core top_bottom_roles.rs (#624 folds): FoldCtx::fold_of: ∀u.X folds to ⊥ for any filler, not only ⊥ or ¬X with X non-empty	-	CI-net-full	4ff6f3e175cc35d2c713cfd18504810cdacf3583	-	44 FP rows on 11 g363u fixtures	-
+scripts/gen/mutants/MU3.patch	MU3	ac7ff1ee5df1ea7ef93678b1028db67ca7f1e3a9	owl-dl-core top_bottom_roles.rs (#624 folds): FoldCtx::non_empty: a class with no told instance is licensed by any other class's told instance (the licence taken from an unrelated class)	-	CI-net-full	4ff6f3e175cc35d2c713cfd18504810cdacf3583	-	47 FP rows on 12 g363u fixtures	-
+scripts/gen/mutants/MZ1.patch	MZ1	460ebf70dcb8db1ae41845e4e16b04354997e472	gen data_zero profile	-	CI-net-full	4ff6f3e175cc35d2c713cfd18504810cdacf3583	-	76 FP rows on 30 g363z fixtures	-
+scripts/gen/mutants/MZ2a.patch	MZ2a	460ebf70dcb8db1ae41845e4e16b04354997e472	gen data_zero profile	-	default-tests	4ff6f3e175cc35d2c713cfd18504810cdacf3583	-	survives the net (full and defaults); killed by 4 owl-dl-reasoner signed_zero tests (e.g. distinct_zeros_do_not_clash; pass on the control)	-
+scripts/gen/mutants/MZ2b.patch	MZ2b	460ebf70dcb8db1ae41845e4e16b04354997e472	gen data_zero profile	-	default-tests	4ff6f3e175cc35d2c713cfd18504810cdacf3583	-	survives the net (full and defaults); killed by owl-dl-reasoner signed_zero::functional_with_both_zeros_is_inconsistent (passes on the control)	-
+scripts/gen/mutants/MZ3.patch	MZ3	460ebf70dcb8db1ae41845e4e16b04354997e472	gen data_zero profile	-	CI-net-full	4ff6f3e175cc35d2c713cfd18504810cdacf3583	-	56 FP rows on 9 g363z fixtures	-
+scripts/gen/mutants/MZ5.patch	MZ5	460ebf70dcb8db1ae41845e4e16b04354997e472	gen data_zero profile	-	default-tests	4ff6f3e175cc35d2c713cfd18504810cdacf3583	-	survives the net (full and defaults); killed by owl-dl-reasoner signed_zero::the_guarantee_is_withheld_on_every_surface and ::the_signed_zero_gate_alone_withholds_the_guarantee (pass on the control)	-

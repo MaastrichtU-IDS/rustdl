@@ -16,6 +16,81 @@ public class RustdlReasoner extends OWLReasonerBase {
     private final OWLDataFactory df;
     private final long timeoutSec;
     private final long pairTimeoutMs;
+    private final boolean incremental;
+    private Set<OWLAxiom> snapshot;
+    private Set<OWLClass> snapshotClasses;
+    private boolean useSession;
+    private volatile IncrementalClassifier worker;
+    private boolean disposed;
+    private volatile IncrementalClassifier inFlight;
+
+    IncrementalClassifier workerForTest() { return worker; }
+
+    private Set<OWLAxiom> closure() {
+        return new HashSet<>(getRootOntology().getAxioms(
+            org.semanticweb.owlapi.model.parameters.Imports.INCLUDED));
+    }
+
+    private void capture(Set<OWLAxiom> axioms) {
+        snapshot = axioms;
+        // Anonymous identifiers are scoped to one document. Keep instance
+        // assertions and anonymous individuals on the snapshot path.
+        useSession = axioms.stream().noneMatch(a -> a instanceof OWLIndividualAxiom
+            || !a.getAnonymousIndividuals().isEmpty());
+        if (!useSession) stopWorker();
+        snapshotClasses = new HashSet<>(getRootOntology().getClassesInSignature(
+            org.semanticweb.owlapi.model.parameters.Imports.INCLUDED));
+    }
+
+    @Override public synchronized void flush() {
+        super.flush();
+        if (incremental && !disposed) {
+            // OWLReasonerBase can omit annotation-only differences. Compare
+            // the effective closure, including duplicate support via imports.
+            Set<OWLAxiom> next = closure();
+            if (!next.equals(snapshot)) {
+                capture(next);
+                invalidate();
+            }
+        }
+    }
+
+    private void stopWorker() {
+        if (worker != null) worker.close();
+        worker = null;
+    }
+
+    @Override public synchronized void dispose() {
+        disposed = true;
+        stopWorker();
+        snapshot = null;
+        snapshotClasses = null;
+        super.dispose();
+    }
+
+    private void tryIncremental() {
+        try {
+            if (worker == null) worker = new IncrementalClassifier();
+            inFlight = worker;
+            RustdlJson.ClassifyJson result = worker.classify(snapshot, snapshotClasses, timeoutSec);
+            if (worker.cancelled()) throw new ReasonerInterruptedException();
+            classifyResult = result;
+        } catch (InterruptedException ex) {
+            stopWorker();
+            Thread.currentThread().interrupt();
+            throw new ReasonerInterruptedException();
+        } catch (java.util.concurrent.TimeoutException ex) {
+            stopWorker();
+            throw new TimeOutException();
+        } catch (Exception ex) {
+            boolean cancelled = worker != null && worker.cancelled();
+            stopWorker();
+            if (cancelled) throw new ReasonerInterruptedException();
+            LOG.warning("Incremental classification unavailable, using fresh classification: " + ex);
+        } finally {
+            inFlight = null;
+        }
+    }
 
     // Cache, populated by precompute (or injected in tests).
     private RustdlJson.ClassifyJson classifyResult;
@@ -64,6 +139,8 @@ public class RustdlReasoner extends OWLReasonerBase {
         this.df = rootOntology.getOWLOntologyManager().getOWLDataFactory();
         this.timeoutSec = resolveTimeout(config);
         this.pairTimeoutMs = resolvePairTimeoutMs();
+        incremental = Boolean.getBoolean("rustdl.incremental");
+        if (incremental) capture(closure());
     }
 
     /** Test seam: inject canned results, skip the subprocess. */
@@ -148,7 +225,8 @@ public class RustdlReasoner extends OWLReasonerBase {
         }
         return true; // unsupported types are trivially "precomputed" (empty)
     }
-    @Override public void precomputeInferences(InferenceType... types) {
+    @Override public synchronized void precomputeInferences(InferenceType... types) {
+        if (disposed) throw new IllegalStateException("reasoner disposed");
         Set<InferenceType> req = new HashSet<>(Arrays.asList(types));
         boolean wantHierarchy = req.contains(InferenceType.CLASS_HIERARCHY);
         boolean wantAssertions = req.contains(InferenceType.CLASS_ASSERTIONS);
@@ -163,8 +241,14 @@ public class RustdlReasoner extends OWLReasonerBase {
         if (!wantHierarchy && !wantAssertions && !wantAnyNew) return;
         Path ofn = null;
         try {
+            if (useSession && classifyResult == null) {
+                tryIncremental();
+                if (classifyResult != null) rebuildIndices();
+            }
+            if (incremental && classifyResult != null && !wantAssertions && !wantAnyNew) return;
             ofn = Files.createTempFile("rustdl-", ".ofn");
-            FlattenedOntology.writeOfn(getRootOntology(), ofn);
+            if (incremental) FlattenedOntology.writeOfn(snapshot, ofn);
+            else FlattenedOntology.writeOfn(getRootOntology(), ofn);
             // Classify runs whenever ANY type is requested: realize's consistency gate
             // below (and the 4 new subprocesses' gates further down) need classifyResult,
             // and rustdl's realize/property-hierarchy/disjoint/individuals/property-values
@@ -231,6 +315,8 @@ public class RustdlReasoner extends OWLReasonerBase {
                     LOG.warning(w);
                 }
             }
+        } catch (TimeOutException | ReasonerInterruptedException e) {
+            throw e;
         } catch (Exception e) {
             throw new ReasonerInternalException("rustdl precompute failed: " + e.getMessage(), e);
         } finally {
@@ -501,7 +587,10 @@ public class RustdlReasoner extends OWLReasonerBase {
     }
 
     @Override protected void handleChanges(Set<OWLAxiom> added, Set<OWLAxiom> removed) {
-        // BUFFERING: an edit invalidates the cache; next query re-runs the subprocess.
+        invalidate();
+    }
+
+    private void invalidate() {
         classifyResult = null;
         realizeResult = null;
         propHierResult = null;
@@ -539,7 +628,7 @@ public class RustdlReasoner extends OWLReasonerBase {
             directSubs.computeIfAbsent(sup, k -> new HashSet<>()).add(sub);
         }
         // collect every named class mentioned anywhere (signature + JSON), minus Thing/Nothing
-        allNamed.addAll(getRootOntology().getClassesInSignature(org.semanticweb.owlapi.model.parameters.Imports.INCLUDED));
+        allNamed.addAll(incremental ? snapshotClasses : getRootOntology().getClassesInSignature(org.semanticweb.owlapi.model.parameters.Imports.INCLUDED));
         for (String iri : orEmpty(classifyResult.unsatisfiable)) allNamed.add(clazz(iri));
         for (List<String> g : orEmpty(classifyResult.equivalent_groups)) for (String iri : g) allNamed.add(clazz(iri));
         for (List<String> e : orEmpty(classifyResult.direct_subsumptions)) { allNamed.add(clazz(e.get(0))); allNamed.add(clazz(e.get(1))); }
@@ -875,7 +964,10 @@ public class RustdlReasoner extends OWLReasonerBase {
     }
 
     // ---- interrupt / precompute misc ----
-    @Override public void interrupt() { /* subprocess is bounded by timeout; nothing to interrupt mid-call */ }
+    @Override public void interrupt() {
+        IncrementalClassifier active = inFlight;
+        if (active != null) active.cancel();
+    }
 
     // ---- object/data property hierarchy (cache-backed) ----
     @Override public Node<OWLObjectPropertyExpression> getTopObjectPropertyNode() { return objTopNode(); }

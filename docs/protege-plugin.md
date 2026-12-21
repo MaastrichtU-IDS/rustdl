@@ -27,6 +27,32 @@ this is the one remaining empty stub. An `incomplete` result from any
 subprocess (some hard pairs hit the per-pair budget) is logged; results
 stay sound (no false answers, some may be missed).
 
+## Incremental class hierarchy
+
+Enable the experimental adapter with the JVM property
+`-Drustdl.incremental=true` before creating the reasoner. It is off by
+default. Use a matching rustdl binary with `incremental --jsonl` support.
+One reasoner owns one process and closes it on disposal.
+
+The initial hierarchy uses a flattened snapshot. Buffering reasoners
+expose edits at `flush()`, and non-buffering reasoners expose them on
+change delivery. The next hierarchy request sends the effective additions
+and removals since the last classification. A duplicate axiom supported
+by another import stays in force. Several flushes can coalesce before a
+query. Java still scans the imports closure and rebuilds the direct hierarchy
+and equivalence indices from cached transitive rows. Large hierarchies need
+memory in both the JVM and the native process.
+
+The adapter checks revision numbers, row membership, class vocabulary and
+status before accepting a patch. RustDL can reclassify the complete input
+internally. The adapter uses the existing one-shot path for individual
+assertions, anonymous individuals, uncertain or inconsistent replies,
+invalid responses and lost connections. This preserves existing diagnostic
+warnings. A later edit can initialize a new session. Interrupts and
+timeouts discard the child and surface an error. The process timeout covers
+the JSON exchange. The separate per-pair option applies only to one-shot
+classification. Other inference types continue using their existing commands.
+
 ## Explaining inferences
 
 The plugin also backs Protégé's explanation surface, so a computed hierarchy

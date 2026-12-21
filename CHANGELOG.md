@@ -30,6 +30,8 @@ All notable changes to rustdl are documented here. Format is based on
   `# coherent: no unsatisfiable classes`. A script that parses either line needs updating.
 
 ### Added
+- Protégé users can opt into persistent class hierarchy updates with
+  `-Drustdl.incremental=true` (#777). The default remains off.
 - Experimental `rustdl incremental --jsonl` (#777) keeps a classification
   session alive across revision-checked edits. It accepts flattened OWL
   Functional Syntax and returns snapshots, taxonomy patches and reuse statistics.

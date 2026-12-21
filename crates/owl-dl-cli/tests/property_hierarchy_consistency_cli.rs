@@ -68,10 +68,15 @@ fn lp3_tbox_is_inconsistent() {
         env!("CARGO_MANIFEST_DIR"),
         "/tests/fixtures/prophier/lp3_tbox.ofn"
     );
-    let (code, _, stderr) = run(&["property-hierarchy", "--json", path], &[]);
+    // Keep a live-node budget independent of debug build speed.
+    let limits = [
+        ("RUSTDL_PROPERTY_CONSISTENCY_MS", "0"),
+        ("RUSTDL_MAX_NODES", "50000"),
+    ];
+    let (code, _, stderr) = run(&["property-hierarchy", "--json", path], &limits);
     assert_eq!(code, 1, "{stderr}");
     assert!(stderr.contains("ontology is inconsistent"), "{stderr}");
-    let (_, stdout, stderr) = run(&["consistent", "--json", path], &[]);
+    let (_, stdout, stderr) = run(&["consistent", "--json", path], &limits);
     assert_eq!(json(&stdout)["consistent"], false, "control: {stderr}");
 }
 

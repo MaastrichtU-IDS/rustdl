@@ -1900,4 +1900,4 @@ The registry rows give the FAIL counts and fixture families per mutant, and the 
 - **Failed:** a CI-gap list of 2 to 8 mutants. It is empty.
 - **Half failed:** at most 2 timing kills, none reproducing. There was one, MN1, and it reproduces.
 
-**Overall (parts 2a, 2b and 3C: all 43 stored mutants).** Every stored mutant is caught by CI: 32 by the soundness net in full mode, 11 by the default tests. Part 3C needed no new test.
+**Overall (parts 2a, 2b and 3C: all 43 stored mutants).** Every stored mutant is caught by CI: 32 by the soundness net in full mode, 11 by the default tests. Part 3C needed no new test. This counts the 43 stored mutants only; it is not a proof that the net or the tests are FP-free.

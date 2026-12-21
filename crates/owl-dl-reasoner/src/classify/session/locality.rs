@@ -228,6 +228,7 @@ pub(super) struct Index {
     symbols: HashMap<String, usize>,
     types: EntityTypes,
     rules: Vec<Rule>,
+    retirements: usize,
     watch: Vec<Vec<(usize, usize)>>,
     globals: Vec<usize>,
     declarations: HashMap<usize, Vec<Comp>>,
@@ -378,5 +379,138 @@ impl Scratch {
         self.fired[id] = true;
         self.axioms.push(id);
         self.queue.extend_from_slice(&rule.entities);
+    }
+}
+
+use super::{Classification, Rebuild, Retraction};
+
+impl Index {
+    // Deleting an occurrence must unlink only that occurrence. Two annotated
+    // axioms may have the same logical component. Keep the rule array dense
+    // and repair every reference to the rule moved into the vacant slot.
+    fn unlink(&mut self, sym: usize, c: &Comp) -> Result<(), Rebuild> {
+        let slot = self.watch[sym]
+            .iter()
+            .position(|&(id, _)| self.rules[id].component == *c)
+            .ok_or(Rebuild::Removal)?;
+        let (id, _) = self.watch[sym].swap_remove(slot);
+        self.rules.swap_remove(id);
+        let last = self.rules.len();
+        if let Some(moved) = self.rules.get(id) {
+            for term in &moved.terms {
+                if term.is_empty() {
+                    for old in &mut self.globals {
+                        if *old == last {
+                            *old = id;
+                        }
+                    }
+                }
+                for &key in term {
+                    for (old, _) in &mut self.watch[key] {
+                        if *old == last {
+                            *old = id;
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn retract(&mut self, deleted: &[&Comp]) -> Result<Retraction, Rebuild> {
+        let mut change = Retraction::default();
+        for &c in deleted {
+            use Component as C;
+            match c {
+                C::SubClassOf(a) if matches!(&a.sub, CE::Class(_)) => {
+                    // Only one named, non-global trigger. More complex
+                    // removals, including top and vacuous rules, rebuild.
+                    let terms = triggers(c);
+                    let [term] = terms.as_slice() else {
+                        return Err(Rebuild::Removal);
+                    };
+                    let [name] = term.as_slice() else {
+                        return Err(Rebuild::Removal);
+                    };
+                    let sym = self.symbol(name);
+                    self.unlink(sym, c)?;
+                    change.logical = true;
+                    change.dirty.resize(self.watch.len(), false);
+                    change.dirty[sym] = true;
+                    for name in crate::justify::component_entities(c) {
+                        change.candidates.insert(self.symbol(&name));
+                    }
+                }
+                C::DeclareClass(d) => {
+                    let sym = self.symbol(d.0.0.as_ref());
+                    let decls = self.declarations.get_mut(&sym).ok_or(Rebuild::Removal)?;
+                    let pos = decls.iter().position(|x| x == c).ok_or(Rebuild::Removal)?;
+                    decls.swap_remove(pos);
+                    if decls.is_empty() {
+                        self.declarations.remove(&sym);
+                    }
+                    change.candidates.insert(sym);
+                }
+                C::AnnotationAssertion(_)
+                | C::DeclareAnnotationProperty(_)
+                | C::OntologyAnnotation(_)
+                | C::OntologyID(_)
+                | C::DocIRI(_) => continue,
+                _ => return Err(Rebuild::Removal),
+            }
+            // Symbols and conservative type history survive until rebuild.
+            self.retirements += 1;
+            if self.retirements > self.rules.len().max(4096) {
+                return Err(Rebuild::Removal);
+            }
+        }
+        Ok(change)
+    }
+
+    pub(super) fn finish_retraction(
+        &self,
+        change: &mut Retraction,
+        first: usize,
+        result: &Classification,
+    ) -> Result<(), Rebuild> {
+        if self.type_conflict() {
+            return Err(Rebuild::EntityType);
+        }
+        if change.logical {
+            change.dirty.resize(self.watch.len(), false);
+            // A single signature scan suffices for all named triggers in a
+            // large release. Keep the full conjunction test for other terms.
+            for (offset, rule) in self.rules[first..].iter().enumerate() {
+                if rule.terms.iter().any(|t| t.len() != 1) {
+                    break;
+                }
+                change.skip = offset + 1;
+                for t in &rule.terms {
+                    change.dirty[t[0]] = true;
+                }
+            }
+        }
+        change
+            .candidates
+            .retain(|id| !self.declarations.contains_key(id));
+        if change.candidates.is_empty() {
+            return Ok(());
+        }
+        // A missing declaration alone never retires a still referenced name.
+        let mut live = vec![false; self.watch.len()];
+        for rule in &self.rules {
+            for &id in &rule.entities {
+                live[id] = true;
+            }
+        }
+        for (i, name) in result.classes.iter().enumerate() {
+            if let Some(id) = self.symbols.get(name)
+                && change.candidates.contains(id)
+                && !live[*id]
+            {
+                change.gone.insert(i);
+            }
+        }
+        Ok(())
     }
 }

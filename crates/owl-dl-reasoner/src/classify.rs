@@ -18,7 +18,6 @@ use std::time::Instant;
 use fixedbitset::FixedBitSet;
 use horned_owl::model::ForIRI;
 use horned_owl::ontology::set::SetOntology;
-use rayon::prelude::*;
 
 use owl_dl_core::convert::convert_ontology;
 use owl_dl_core::{
@@ -1796,7 +1795,6 @@ impl Classification {
 /// (e.g. an unsupported role chain) aborts classification with that
 /// error — partial results are not surfaced.
 pub fn classify<A: ForIRI>(ontology: &SetOntology<A>) -> Result<Classification, ReasonError> {
-    crate::ensure_rayon_pool();
     let internal = convert_ontology(ontology)?;
     classify_top_down_internal(&internal, None, None)
 }
@@ -2023,7 +2021,6 @@ pub fn classify_with_budget<A: ForIRI>(
     per_pair_timeout: Option<std::time::Duration>,
     global_budget: Option<std::time::Duration>,
 ) -> Result<Classification, ReasonError> {
-    crate::ensure_rayon_pool();
     let t0 = Instant::now();
     // #162: in hard mode conversion is held to the budget too. A cut conversion
     // is a subset of the axioms, so the answer stays sound; the deadline has then
@@ -2087,7 +2084,6 @@ fn mark_conversion_cut(c: &mut Classification) {
 ///
 /// See [`ReasonError`].
 pub fn classify_n2<A: ForIRI>(ontology: &SetOntology<A>) -> Result<Classification, ReasonError> {
-    crate::ensure_rayon_pool();
     let internal = convert_ontology(ontology)?;
     classify_internal(&internal)
 }
@@ -2102,7 +2098,6 @@ pub fn classify_n2_with_timeout<A: ForIRI>(
     ontology: &SetOntology<A>,
     per_pair_timeout: std::time::Duration,
 ) -> Result<Classification, ReasonError> {
-    crate::ensure_rayon_pool();
     let internal = convert_ontology(ontology)?;
     classify_internal_with_timeout(&internal, Some(per_pair_timeout))
 }
@@ -2425,9 +2420,8 @@ fn classify_internal_with_timeout_impl(
         ..ClassificationStats::default()
     };
     let cut_probes = std::sync::Mutex::new(Vec::new());
-    let unsat_probe_results: Result<Vec<(usize, bool, bool)>, ReasonError> = (0..n)
-        .into_par_iter()
-        .map(|i| {
+    let unsat_probe_results: Result<Vec<(usize, bool, bool)>, ReasonError> =
+        crate::par_map_collect(0..n, |i| {
             let class_id = reported.class_id(i);
             if closure.is_unsatisfiable(class_id) {
                 Ok((i, false, true))
@@ -2470,8 +2464,7 @@ fn classify_internal_with_timeout_impl(
                     }
                 }
             }
-        })
-        .collect();
+        });
     let unsat_probe_results = unsat_probe_results?;
     flag_cut_probes(cut_probes, &mut stats);
     let mut unsatisfiable_idxs: HashSet<usize> = HashSet::new();
@@ -2509,9 +2502,8 @@ fn classify_internal_with_timeout_impl(
             work.push((i, j));
         }
     }
-    let pair_results: Result<Vec<PairResult>, ReasonError> = work
-        .par_iter()
-        .map(|&(i, j)| {
+    let pair_results: Result<Vec<PairResult>, ReasonError> =
+        crate::par_map_collect(&work, |&(i, j)| {
             let sub_class = reported.class_id(i);
             let super_class = reported.class_id(j);
             if closure.contains(sub_class, super_class) {
@@ -2556,8 +2548,7 @@ fn classify_internal_with_timeout_impl(
                     }
                 }
             }
-        })
-        .collect();
+        });
     for (i, j, is_entailed, used_saturation, timed_out, depth_capped, no_verdict) in pair_results? {
         if timed_out {
             stats.timed_out_pairs += 1;
@@ -4488,7 +4479,6 @@ pub fn classify_top_down_with_timeout<A: ForIRI>(
     ontology: &SetOntology<A>,
     per_pair_timeout: std::time::Duration,
 ) -> Result<Classification, ReasonError> {
-    crate::ensure_rayon_pool();
     let internal = convert_ontology(ontology)?;
     classify_top_down_internal(&internal, Some(per_pair_timeout), None)
 }
@@ -5449,47 +5439,44 @@ fn classify_top_down_internal_impl(
             }
             v
         };
-        (0..n)
-            .into_par_iter()
-            .map(|i| {
-                // Already decided by the escalation probe, at a budget whose VERDICT is
-                // valid here — skip the rebuild. See the probe block for why a verdict
-                // carries over and a timed-out `NoVerdict` does not (a #533 demotion is
-                // carried over: it is final).
-                if let Some(Some(r)) = reuse.get(i) {
-                    return r.clone();
-                }
-                // Skip entirely once the global deadline has passed: there is no
-                // point paying for a per-class wedge call that will instant-timeout
-                // anyway. `NoVerdict` is sound — it makes the unsat-probe and
-                // tier-walk fall through to the already-gd-bounded probe path.
-                if lc_deadline.is_some_and(|gd| Instant::now() >= gd) {
-                    return crate::LabelOracle::NoVerdict;
-                }
-                let class_id = reported.class_id(i);
-                // Effective deadline: earlier of the global deadline and the
-                // per-class cache budget. When global_deadline is None, this
-                // reproduces the pre-fix behaviour exactly.
-                let deadline = effective_deadline(lc_deadline, per_class_cache_dur);
-                // Per-class timing is recorded ONLY while dumping (diagnostic).
-                // Counting classes where `labels == closure` is not the same
-                // question as what fraction of the phase's WALL those classes
-                // consume, and the cheap-to-certify classes may well be the
-                // cheap-to-build ones — in which case certifying them buys far
-                // less than their headcount suggests.
-                if label_times.is_empty() {
-                    prepared.classify_labels(class_id, deadline)
-                } else {
-                    let t = Instant::now();
-                    let o = prepared.classify_labels(class_id, deadline);
-                    label_times[i].store(
-                        u64::try_from(t.elapsed().as_micros()).unwrap_or(u64::MAX),
-                        std::sync::atomic::Ordering::Relaxed,
-                    );
-                    o
-                }
-            })
-            .collect()
+        crate::par_map_collect(0..n, |i| {
+            // Already decided by the escalation probe, at a budget whose VERDICT is
+            // valid here — skip the rebuild. See the probe block for why a verdict
+            // carries over and a timed-out `NoVerdict` does not (a #533 demotion is
+            // carried over: it is final).
+            if let Some(Some(r)) = reuse.get(i) {
+                return r.clone();
+            }
+            // Skip entirely once the global deadline has passed: there is no
+            // point paying for a per-class wedge call that will instant-timeout
+            // anyway. `NoVerdict` is sound — it makes the unsat-probe and
+            // tier-walk fall through to the already-gd-bounded probe path.
+            if lc_deadline.is_some_and(|gd| Instant::now() >= gd) {
+                return crate::LabelOracle::NoVerdict;
+            }
+            let class_id = reported.class_id(i);
+            // Effective deadline: earlier of the global deadline and the
+            // per-class cache budget. When global_deadline is None, this
+            // reproduces the pre-fix behaviour exactly.
+            let deadline = effective_deadline(lc_deadline, per_class_cache_dur);
+            // Per-class timing is recorded ONLY while dumping (diagnostic).
+            // Counting classes where `labels == closure` is not the same
+            // question as what fraction of the phase's WALL those classes
+            // consume, and the cheap-to-certify classes may well be the
+            // cheap-to-build ones — in which case certifying them buys far
+            // less than their headcount suggests.
+            if label_times.is_empty() {
+                prepared.classify_labels(class_id, deadline)
+            } else {
+                let t = Instant::now();
+                let o = prepared.classify_labels(class_id, deadline);
+                label_times[i].store(
+                    u64::try_from(t.elapsed().as_micros()).unwrap_or(u64::MAX),
+                    std::sync::atomic::Ordering::Relaxed,
+                );
+                o
+            }
+        })
     } else {
         vec![crate::LabelOracle::NoVerdict; n]
     };
@@ -5550,9 +5537,8 @@ fn classify_top_down_internal_impl(
                 .push((i, labels));
         }
     };
-    let unsat_probe_results: Result<Vec<(usize, bool, ProbeBy)>, ReasonError> = (0..n)
-        .into_par_iter()
-        .map(|i| {
+    let unsat_probe_results: Result<Vec<(usize, bool, ProbeBy)>, ReasonError> =
+        crate::par_map_collect(0..n, |i| {
             let class_id = reported.class_id(i);
             if closure.is_unsatisfiable(class_id) {
                 return Ok((i, false, ProbeBy::Saturation));
@@ -5572,7 +5558,9 @@ fn classify_top_down_internal_impl(
             // is a trusted verdict that `trusted_sat_refutations` must see).
             if crate::unsat_via_labels_enabled() {
                 match label_cache.get(i) {
-                    Some(crate::LabelOracle::Unsat) => return Ok((i, false, ProbeBy::WedgeUnsat)),
+                    Some(crate::LabelOracle::Unsat) => {
+                        return Ok((i, false, ProbeBy::WedgeUnsat));
+                    }
                     Some(crate::LabelOracle::Sat { .. }) => {
                         // Concrete-domain verify: the wedge has no `card_sat`
                         // and does not materialise DKey cardinality, so it
@@ -5696,8 +5684,7 @@ fn classify_top_down_internal_impl(
                 }
                 Ok((i, verdict.unwrap_or(true), ProbeBy::Tableau))
             }
-        })
-        .collect();
+        });
     let unsat_probe_results = unsat_probe_results?;
     flag_cut_probes(cut_probes, &mut stats);
     let mut unsatisfiable_idxs: HashSet<usize> = HashSet::new();
@@ -5878,9 +5865,8 @@ fn classify_top_down_internal_impl(
         // + `top_level` as of tier entry and returns its
         // `direct_parents` + a stats delta. Parallel since none of
         // them read or write each other's slot.
-        let tier_results: Result<Vec<(usize, Vec<usize>, ClassificationStats)>, ReasonError> = tier
-            .par_iter()
-            .map(|&c| {
+        let tier_results: Result<Vec<(usize, Vec<usize>, ClassificationStats)>, ReasonError> =
+            crate::par_map_collect(tier, |&c| {
                 let mut local_stats = ClassificationStats::default();
                 let parents = find_direct_parents_top_down(
                     c,
@@ -5898,8 +5884,7 @@ fn classify_top_down_internal_impl(
                     &mut local_stats,
                 )?;
                 Ok((c, parents, local_stats))
-            })
-            .collect();
+            });
         let tier_results = tier_results?;
         // Serial merge of the tier's results into the global state.
         for (c, parents, sd) in tier_results {
@@ -6070,9 +6055,8 @@ fn classify_top_down_internal_impl(
                 !closure.contains(cand_id, sup_id)
             })
             .collect();
-        let probe_results: Vec<(usize, bool, ClassificationStats)> = candidates
-            .par_iter()
-            .map(|&cand| {
+        let probe_results: Vec<(usize, bool, ClassificationStats)> =
+            crate::par_map_collect(&candidates, |&cand| {
                 let cand_id = reported.class_id(cand);
                 let mut local_stats = ClassificationStats::default();
                 // Phase 7 label-heuristic gate — same logic as the tier
@@ -6197,8 +6181,7 @@ fn classify_top_down_internal_impl(
                     }
                 };
                 (cand, subsumed, local_stats)
-            })
-            .collect();
+            });
         for (cand, subsumed, sd) in probe_results {
             fold_probe_stats(&mut stats, sd);
             if subsumed && !direct_supers[cand].contains(&sup) {
@@ -6290,9 +6273,8 @@ fn classify_top_down_internal_impl(
                     .map(|c| (c, sup)),
             );
         }
-        let probe_results: Vec<(usize, usize, bool, ClassificationStats)> = todo
-            .par_iter()
-            .map(|&(cand, sup)| {
+        let probe_results: Vec<(usize, usize, bool, ClassificationStats)> =
+            crate::par_map_collect(&todo, |&(cand, sup)| {
                 let cand_id = reported.class_id(cand);
                 let sup_id = reported.class_id(sup);
                 let mut local_stats = ClassificationStats::default();
@@ -6315,8 +6297,7 @@ fn classify_top_down_internal_impl(
                 .flatten()
                 .unwrap_or(false);
                 (cand, sup, subsumed, local_stats)
-            })
-            .collect();
+            });
         for (cand, sup, subsumed, sd) in probe_results {
             fold_probe_stats(&mut stats, sd);
             if subsumed && !direct_supers[cand].contains(&sup) {

@@ -926,6 +926,13 @@ pub struct SearchStats {
     /// #683: nodes visited by link strips (#680's N2′ chain: about the pruned count,
     /// not the node count per merge).
     pub strip_visits: u64,
+    /// #754 `RUSTDL_WEDGE_REFIRE_ALL`: recorded blocked-generation skips the #376 re-fire
+    /// loop woke (the node is no longer blocked, so its incident events were re-pushed).
+    pub refire_done: u64,
+    /// #754: recorded skips the re-fire loop passed over because the node is still
+    /// blocked (or pruned). They stay recorded for a later pass; re-pushing their events
+    /// only re-skipped the generation, and was most of the flag's cost (s759).
+    pub refire_skipped: u64,
     /// Disjuncts asserted across the whole search (decisions made).
     pub branches_taken: u64,
     /// #533: NOT set by `decide`. Classify's wedge cache sets it after a `Sat` when
@@ -1219,6 +1226,9 @@ pub struct HyperEngine<'c> {
     /// #675 `RUSTDL_WEDGE_NOMINAL_PARENT_GUARD`, cached: refuse a block under a nominal
     /// parent, and prune on a merge into a nominal (see `merge_with_cause`).
     nominal_parent_guard: bool,
+    /// #765 `RUSTDL_WEDGE_FOLDED_SIBLING` (default ON): reject a sibling
+    /// folded into the parent as a blocker for a distinct witness.
+    folded_sibling_guard: bool,
     /// #661 `RUSTDL_WEDGE_BLOCK_VALIDATE` (default OFF), cached: check the pair blocks at
     /// every top-level `Sat` and count the verdict ([`crate::wedge_block_validation`]).
     /// Diagnostic only: it decides nothing (its cost can move a deadline cut).
@@ -2441,6 +2451,7 @@ impl<'c> HyperEngine<'c> {
             double_blocking: false,
             nominal_guard: crate::wedge_nominal_block_guard_enabled(),
             nominal_parent_guard: crate::wedge_nominal_parent_guard_enabled(),
+            folded_sibling_guard: crate::wedge_folded_sibling_enabled(),
             block_validate: crate::wedge_block_validate_enabled(),
             block_validate_index: None,
             last_block_verdict: None,
@@ -2572,6 +2583,7 @@ impl<'c> HyperEngine<'c> {
             double_blocking: false,
             nominal_guard: crate::wedge_nominal_block_guard_enabled(),
             nominal_parent_guard: crate::wedge_nominal_parent_guard_enabled(),
+            folded_sibling_guard: crate::wedge_folded_sibling_enabled(),
             block_validate: crate::wedge_block_validate_enabled(),
             block_validate_index: None,
             last_block_verdict: None,
@@ -3160,13 +3172,38 @@ impl<'c> HyperEngine<'c> {
         self.node_carries_nominal(self.resolve(np)) || self.node_carries_nominal(self.resolve(mp))
     }
 
+    /// #765: a generated sibling may already have merged into the parent.
+    /// Its old labels then hide the equality on which its expansion relied.
+    /// Reusing it for an explicitly distinct witness can suppress a forced
+    /// merge and the resulting clash. Keep #680's other ghost blocks.
+    /// Shared with the read-only validator, so avoid path compression here.
+    fn folded_sibling(&self, n: HNode, m: HNode, np: HNode, mp: HNode) -> bool {
+        if !self.folded_sibling_guard
+            || np != mp
+            || self.neq.is_empty()
+            || self.representative[m.index()].get() == m
+        {
+            return false;
+        }
+        let parent = self.resolve_ro(np);
+        if self.resolve_ro(m) != parent {
+            return false;
+        }
+        let child = self.resolve_ro(n);
+        self.neq.iter().any(|&(a, b)| {
+            let pair = (self.resolve_ro(a), self.resolve_ro(b));
+            pair == (child, parent) || pair == (parent, child)
+        })
+    }
+
     /// #675: whether `m` may not serve as a blocker: it was pruned, or it was merged away
     /// while the engine has nominal classes. A merged-away node's labels are stale. With
     /// nominals that can hide an inconsistency even when its representative carries no
     /// nominal (#681 review: `R_c169`, `R_d17`) or is itself pruned
     /// (`G_ghost_pruned_rep_L5`), so every merged-away candidate is refused there.
     ///
-    /// #680: in a pool with no nominal class a merged-away node blocks as it did before
+    /// #680: apart from the separate #765 folded sibling check, in a pool
+    /// with no nominal class a merged-away node blocks as it did before
     /// #676. Refusing them there (as #676 did) cost galen classify 2.4× (11.3 → 27 CPU-s,
     /// 369,000 refusals); its stale-label blocks are sound misses at worst (as before
     /// #676), not wrong answers.
@@ -4086,6 +4123,7 @@ impl<'c> HyperEngine<'c> {
         // created; `restore` moves the buckets with the nodes.
         ln.parent_role.is_some()
             && lm.parent_role == ln.parent_role
+            && !self.folded_sibling(n, m, np, mp)
             && subset_sorted(&ln.labels, &lm.labels)
             && subset_sorted(
                 &self.nodes[np.index()].labels,
@@ -4315,6 +4353,9 @@ impl<'c> HyperEngine<'c> {
                                 nn_refusals += 1;
                                 continue;
                             }
+                        }
+                        if self.folded_sibling(n, m_hnode, np, mp) {
+                            continue;
                         }
                         blocker = Some(m_hnode);
                         break;
@@ -4616,6 +4657,8 @@ impl<'c> HyperEngine<'c> {
                 break;
             }
             let mark = self.graph_fingerprint();
+            let mut kept = Vec::new();
+            let mut woke = 0usize;
             for n in std::mem::take(&mut self.blocked_gen) {
                 if let Some(b) = self.blocked_gen_mark.get_mut(n.index()) {
                     *b = false;
@@ -4624,6 +4667,16 @@ impl<'c> HyperEngine<'c> {
                     continue;
                 }
                 if self.refire_all {
+                    // #754 (cheaper re-fire): a node still blocked (or pruned) would only
+                    // skip its generation again, so wake it only once it has unblocked.
+                    // It stays recorded: a later pass, or a later net, re-checks it.
+                    if self.is_blocked(n) {
+                        self.stats.refire_skipped += 1;
+                        kept.push(n);
+                        continue;
+                    }
+                    self.stats.refire_done += 1;
+                    woke += 1;
                     // #754 review F1: every event incident to `n`, as
                     // `seed_worklist_from_graph` pushes them: its creation (empty-body
                     // clauses), its labels, its edges both ways (role-triggered clauses,
@@ -4635,6 +4688,14 @@ impl<'c> HyperEngine<'c> {
                         self.worklist.push(Event::Label(n, c));
                     }
                 }
+            }
+            for n in kept {
+                self.note_blocked_gen(n);
+            }
+            if self.refire_all && woke == 0 {
+                // Nothing woke (every recorded node is still blocked): nothing was
+                // queued, so the graph cannot change.
+                break;
             }
             r = self.horn_fixpoint(max_iters);
             if self.graph_fingerprint() == mark
@@ -5215,7 +5276,7 @@ impl<'c> HyperEngine<'c> {
         // compares per `is_blocked` call can be read against the node count.
         if std::env::var_os("RUSTDL_TRACE_BLOCK_STATS").is_some() {
             eprintln!(
-                "block-stats: nodes={} calls={} compares={} fired={} witness_hits={} memo_hits={} indexed={}",
+                "block-stats: nodes={} calls={} compares={} fired={} witness_hits={} memo_hits={} indexed={} refire_done={} refire_skipped={}",
                 self.nodes.len(),
                 self.stats.is_blocked_calls,
                 self.stats.block_compares,
@@ -5223,6 +5284,8 @@ impl<'c> HyperEngine<'c> {
                 self.stats.block_witness_hits,
                 self.stats.block_memo_hits,
                 self.label_index.is_some(),
+                self.stats.refire_done,
+                self.stats.refire_skipped,
             );
         }
         verdict
@@ -5728,6 +5791,7 @@ impl<'c> HyperEngine<'c> {
             double_blocking: false,
             nominal_guard: crate::wedge_nominal_block_guard_enabled(),
             nominal_parent_guard: crate::wedge_nominal_parent_guard_enabled(),
+            folded_sibling_guard: crate::wedge_folded_sibling_enabled(),
             block_validate: crate::wedge_block_validate_enabled(),
             block_validate_index: None,
             last_block_verdict: None,
@@ -11689,6 +11753,47 @@ mod tests {
                 "parked in the non-incremental drain (net={net})"
             );
         }
+    }
+
+    /// #754 (cheaper re-fire): under `RUSTDL_WEDGE_REFIRE_ALL` the net's re-fire loop
+    /// passes over a recorded node that is still blocked (it would only skip its
+    /// generation again) instead of re-pushing its events. `A ⊑ ∃r.A`: the root's chain
+    /// ends in a node blocked for good, so every re-fire is a skip.
+    #[test]
+    fn refire_all_skips_a_still_blocked_node() {
+        let r = Role::Named(RoleId::new(0));
+        let clauses = vec![DlClause {
+            body: vec![Atom::Class(cls(0), X)],
+            head: vec![Atom::Exists(r, cls(0), X)],
+        }];
+        let run = |refire_all: bool| {
+            let mut eng = HyperEngine::new(&clauses, cls(0))
+                .with_incremental_fixpoint()
+                .with_reseed_verify(true);
+            eng.refire_all = refire_all;
+            let v = eng.decide(64);
+            (v, eng.stats.clone(), eng.blocked_gen.len())
+        };
+        let (v_on, on, recorded) = run(true);
+        assert_eq!(v_on, HyperResult::Sat);
+        assert!(
+            on.blocks_fired > 0,
+            "precondition: a node is blocked: {on:?}"
+        );
+        assert!(on.refire_skipped > 0, "the skip fired: {on:?}");
+        assert_eq!(on.refire_done, 0, "nothing unblocks here: {on:?}");
+        // #778 review F1: a skipped node stays recorded (the loop re-records `kept`), so a
+        // later pass or net wakes it once it unblocks. Dropping the record loses that
+        // wake-up; on the CLI fixtures and canaries the next net's full re-seed happens to
+        // recover it, so only this pins it.
+        assert!(recorded > 0, "the skipped node stays recorded: {on:?}");
+        let (v_off, off, _) = run(false);
+        assert_eq!(v_off, HyperResult::Sat);
+        assert_eq!(
+            (off.refire_skipped, off.refire_done),
+            (0, 0),
+            "no re-fire loop without the flag on a pool without nominals"
+        );
     }
 
     /// #480 T8: a nominal disjunction that only a per-pair extra clause carries

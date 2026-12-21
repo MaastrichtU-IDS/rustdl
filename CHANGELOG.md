@@ -147,8 +147,8 @@ All notable changes to rustdl are documented here. Format is based on
   not fund extending the retry.
 
 ### Fixed
-- The experimental parent-label guard now checks conjunctive and disjunctive
-  returns and functional reverse witnesses in stacked deliveries (#754, #661).
+- The experimental parent-label guard covers the four reviewed rewrites
+  of the return rule in stacked deliveries (#754, #661).
   Both the guard and re-firing remain off by default.
 - **Nested Rust classifications preserve their consistency signals (#792).**
   When a Rayon worker runs another classification while waiting, the outer

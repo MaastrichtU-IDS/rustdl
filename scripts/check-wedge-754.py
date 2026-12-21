@@ -91,7 +91,7 @@ def compare(args, path):
                 if arm in ("base", "default", "off"):
                     raise
                 print(path.stem, refire, arm, "timeout")
-                continue
+                raise
             if arm == "base":
                 base = result
             if arm in ("default", "off"):
@@ -100,7 +100,10 @@ def compare(args, path):
                 check = result["wedge_block_validation"]
                 print(path.stem, refire, "exits", check["sat_exits"], check["validated"], check["invalid"])
             actual = sorted(x.split("#")[-1] for x in result["unsatisfiable"])
-            print(path.stem, refire, arm, "match" if result["consistent"] and actual == expected else "miss")
+            matched = result["consistent"] and actual == expected
+            print(path.stem, refire, arm, "match" if matched else "miss")
+            if arm in ("on", "validate", "scan") and not matched:
+                raise SystemExit(f"{path.stem} refire={refire} {arm}: expected {expected}, got {actual}, consistent={result['consistent']}")
 
 
 if __name__ == "__main__":

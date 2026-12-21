@@ -24,7 +24,7 @@ the guard applies two rules.
   could deliver a missing fact already present on the older parent.
   Match a single generating edge in either direction under the role hierarchy.
   Check class premises against the blocker and the shared parent labels.
-  For a disjunction of named classes, a choice on the older parent matters
+  For an indexed disjunction of named classes, a choice on the older parent matters
   only if the younger parent has no disjunct yet. An existential on the
   reverse edge can also deliver its filler when the same trigger imposes
   an unqualified maximum of one on that role. The guard refuses reuse and
@@ -53,6 +53,28 @@ these variants from `stacked.ofn`. The disjunctive example includes
 `Z`, and HermiT finds all classes satisfiable. The test keeps that case
 as a control. Run `scripts/check-wedge-754.py` with `--rewrites` to
 compare the four pairs across multiple ladder shapes and depths.
+
+### Known misses
+
+The four reviewed rewrites pass, but equivalent disjunctions can still
+miss P, PM, Q and X with the guard on. HermiT reports all five including
+G2. With K0 disjoint from Z, the following give only G2 in the review:
+
+- n2b: `∃k.T2 ⊑ T1 ⊔ Z`
+- n2: `K0 ⊓ ∃k.T2 ⊑ T1 ⊔ Z`
+- n1 and n1b: `T2 ⊓ K1 ⊑ ∀k⁻.(T1 ⊔ Z)` in either conjunct order.
+
+The non-Horn scan uses the first X class atom as its index. It can miss
+a surplus label on another variable or later in the body, or a rule with
+no such index. The reverse witness check requires the same trigger,
+identical role and an unqualified maximum of one. It does not cover a
+superclass bound (`Mx ⊑ ≤1 k⁻`), `InverseFunctionalObjectProperty(:k)`
+or a qualified bound (`≤1 k⁻.K`).
+
+With both flags on, `g363n-case-00292` and `g363u-case-00604` timed out
+at 120 seconds in the review net. This predates #807 (see #808).
+The review measured 7.78 versus 7.14 CPU seconds on galen with the guard
+enabled (about 9% above base). Both flags remain off by default.
 
 ### Consistency verification
 

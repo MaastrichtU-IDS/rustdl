@@ -33,8 +33,10 @@ All notable changes to rustdl are documented here. Format is based on
 - Rust callers can opt into the experimental, unstable
   `owl_dl_reasoner::session::ElSession` API (#777).
   `apply` can reclassify affected modules on mixed edits, including eligible
-  subclass, equivalence and named disjointness removals. `replace` accepts
-  a complete snapshot. Periodic locality index compaction now reclaims
+  subclass, equivalence and named disjointness removals. Bases eligible
+  for batch conversion also support local additions and removals of named
+  role inclusions, binary chains and transitivity on ordinary named roles.
+  `replace` accepts a complete snapshot. Periodic locality index compaction now reclaims
   retired symbols and type history without reclassifying the ontology.
   Other logical removals and unsafe edits still trigger fresh classification.
   Eligible additions now convert only the new batch, retaining whole-revision

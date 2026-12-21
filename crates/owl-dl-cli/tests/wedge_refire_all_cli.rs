@@ -139,6 +139,63 @@ fn stacked_delivery_is_detected_even_with_refiring() {
     }
 }
 
+/// Original #794 review fixtures (6da694d). Only the three return rules
+/// and their side conditions differ from stacked.ofn. Preserve axiom order.
+#[test]
+fn three_rewritten_returns_match_hermit() {
+    let source = include_str!("fixtures/wedge_refire/stacked.ofn").replace("\r\n", "\n");
+    let original = "SubClassOf(:T3 ObjectAllValuesFrom(ObjectInverseOf(:k) :T2))
+SubClassOf(:T2 ObjectAllValuesFrom(ObjectInverseOf(:k) :T1))
+SubClassOf(:T1 ObjectAllValuesFrom(ObjectInverseOf(:k) :T0))
+";
+    assert_eq!(source.matches(original).count(), 1);
+    let path = std::env::temp_dir().join(format!("rustdl-754-review-{}.ofn", std::process::id()));
+    for (name, rules) in [
+        ("adv1_conj", "SubClassOf(ObjectIntersectionOf(:T3 :K2) ObjectAllValuesFrom(ObjectInverseOf(:k) :T2))
+SubClassOf(ObjectIntersectionOf(:T2 :K1) ObjectAllValuesFrom(ObjectInverseOf(:k) :T1))
+SubClassOf(ObjectIntersectionOf(:T1 :K0) ObjectAllValuesFrom(ObjectInverseOf(:k) :T0))
+"),
+        ("adv2b_disj", "SubClassOf(:T3 ObjectAllValuesFrom(ObjectInverseOf(:k) ObjectUnionOf(:T2 :Z)))
+SubClassOf(:T2 ObjectAllValuesFrom(ObjectInverseOf(:k) ObjectUnionOf(:T1 :Z)))
+SubClassOf(:T1 ObjectAllValuesFrom(ObjectInverseOf(:k) ObjectUnionOf(:T0 :Z)))
+Declaration(Class(:Z))
+DisjointClasses(:Z :K0)
+DisjointClasses(:Z :K1)
+DisjointClasses(:Z :U0)
+"),
+        ("adv3_atmost", "SubClassOf(:T3 ObjectIntersectionOf(ObjectSomeValuesFrom(ObjectInverseOf(:k) :T2) ObjectMaxCardinality(1 ObjectInverseOf(:k))))
+SubClassOf(:T2 ObjectIntersectionOf(ObjectSomeValuesFrom(ObjectInverseOf(:k) :T1) ObjectMaxCardinality(1 ObjectInverseOf(:k))))
+SubClassOf(:T1 ObjectIntersectionOf(ObjectSomeValuesFrom(ObjectInverseOf(:k) :T0) ObjectMaxCardinality(1 ObjectInverseOf(:k))))
+"),
+        ("adv7_parentconj", "SubClassOf(ObjectIntersectionOf(:K1 ObjectSomeValuesFrom(:k :T3)) :T2)
+SubClassOf(ObjectIntersectionOf(:K0 ObjectSomeValuesFrom(:k :T2)) :T1)
+SubClassOf(ObjectIntersectionOf(:U0 ObjectSomeValuesFrom(:k :T1)) :T0)
+"),
+        ("adv2_disj", "SubClassOf(:T3 ObjectAllValuesFrom(ObjectInverseOf(:k) ObjectUnionOf(:T2 :Z)))
+SubClassOf(:T2 ObjectAllValuesFrom(ObjectInverseOf(:k) ObjectUnionOf(:T1 :Z)))
+SubClassOf(:T1 ObjectAllValuesFrom(ObjectInverseOf(:k) ObjectUnionOf(:T0 :Z)))
+Declaration(Class(:Z))
+SubClassOf(:Z <http://www.w3.org/2002/07/owl#Nothing>)
+"),
+    ] {
+        let mut expected = set(&["G2", "P", "PM", "Q", "X"]);
+        if name == "adv2_disj" {
+            // This variant makes Z itself empty.
+            expected.insert("Z".to_owned());
+        }
+        std::fs::write(&path, source.replace(original, rules)).unwrap();
+        for refire in ["0", "1"] {
+            let v = classify_path(&path, &[
+                ("RUSTDL_WEDGE_EQUAL_PARENT_LABELS", "1"),
+                ("RUSTDL_WEDGE_REFIRE_ALL", refire),
+            ]);
+            assert_eq!(v["consistent"], true, "{name} refire={refire}");
+            assert_eq!(unsat(&v), expected, "{name} refire={refire}");
+        }
+    }
+    std::fs::remove_file(path).unwrap();
+}
+
 /// #754, #661: only the constrained return rules empty all five classes.
 /// Check their satisfiable controls under both cache and refire settings.
 #[test]

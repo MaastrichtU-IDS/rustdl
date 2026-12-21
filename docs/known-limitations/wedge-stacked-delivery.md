@@ -159,9 +159,15 @@ Node numbers are diagnostic and can change with ordering.
 ## Controlled comparisons
 
 The [independent review](https://github.com/MaastrichtU-IDS/rustdl/pull/794#issuecomment-7912394944)
-checked the review host's 152 HermiT-adjudicated canaries. The guard
-matched 152/152, compared with 100–124 with it off. The host also holds
-the original variants. The 36 cases below are separate reconstructions.
+checked 152 HermiT-adjudicated canaries. On the same files (fixture
+commit `6da694d`), the extended guard matched 152/152 at both re-firing
+settings. With the guard off, 100 matched without re-firing and 124 with it.
+The 36 cases below are separate reconstructions.
+
+`three_rewritten_returns_match_hermit` replaces three successive return
+rules in `stacked.ofn` with the original review variants. It includes
+both disjunctive versions. One makes Z empty and the other only excludes
+Z from the relevant parents. Only the first adds Z to the unsatisfiable set.
 
 For each of `vA_min`, `vB_inv`,
 `late1_enc` and `advR`, replace the U0 demand as above, preserving its

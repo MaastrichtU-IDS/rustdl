@@ -30,6 +30,8 @@ All notable changes to rustdl are documented here. Format is based on
   `# coherent: no unsatisfiable classes`. A script that parses either line needs updating.
 
 ### Added
+- Protégé users can opt into persistent class hierarchy updates with
+  `-Drustdl.incremental=true` (#777). The default remains off.
 - Experimental `rustdl incremental --jsonl --reuse-syntax` (#777) can reuse
   unchanged Functional Syntax blocks across full snapshots. Disabled by
   default. `ElSession::source()` exposes the committed annotated source

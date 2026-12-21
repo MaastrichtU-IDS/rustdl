@@ -139,40 +139,65 @@ fn stacked_delivery_is_detected_even_with_refiring() {
     }
 }
 
-/// #754, #661: known miss. `HermiT` still finds all five empty classes
-/// when the return rule has a second premise. Retire this sentinel when
-/// the guard covers that shape and require the complete answer instead.
+/// #754, #661: only the constrained return rules empty all five classes.
+/// Check their satisfiable controls under both cache and refire settings.
 #[test]
-fn known_miss_stacked_conjunctive_return_is_signalled() {
+fn stacked_return_obligations_and_controls() {
     let source = include_str!("fixtures/wedge_refire/stacked.ofn");
     let rung = "SubClassOf(:T2 ObjectAllValuesFrom(ObjectInverseOf(:k) :T1))";
     assert_eq!(source.matches(rung).count(), 1);
-    let rewritten = source.replace(
-        rung,
-        "SubClassOf(ObjectIntersectionOf(:T2 :K1) ObjectAllValuesFrom(ObjectInverseOf(:k) :T1))",
-    );
-    let path =
-        std::env::temp_dir().join(format!("rustdl-754-conjunction-{}.ofn", std::process::id()));
-    std::fs::write(&path, rewritten).unwrap();
-    let v = classify_path(
-        &path,
-        &[
-            ("RUSTDL_WEDGE_EQUAL_PARENT_LABELS", "1"),
-            ("RUSTDL_WEDGE_REFIRE_ALL", "1"),
-            ("RUSTDL_WEDGE_BLOCK_VALIDATE", "1"),
-        ],
-    );
-    std::fs::remove_file(path).unwrap();
-    assert_eq!(v["consistent"], true);
-    assert_eq!(unsat(&v), set(&["G2"]), "known miss changed: {v}");
-    assert_eq!(v["completeness_guaranteed"], false);
-    let flagged = v["wedge_block_validation"]["flagged_sat_classes"]
-        .as_array()
-        .unwrap();
-    for name in ["P", "PM", "Q", "X"] {
-        let iri = format!("http://ex/#{name}");
-        assert!(flagged.iter().any(|c| c == &iri), "unflagged {name}: {v}");
+    let path = std::env::temp_dir().join(format!("rustdl-754-returns-{}.ofn", std::process::id()));
+    for (positive, from, to) in [
+        (
+            "SubClassOf(ObjectIntersectionOf(:T2 :K1) ObjectAllValuesFrom(ObjectInverseOf(:k) :T1))",
+            ":K1",
+            ":Z",
+        ),
+        (
+            "DisjointClasses(:K0 :Z) SubClassOf(:T2 ObjectAllValuesFrom(ObjectInverseOf(:k) ObjectUnionOf(:T1 :Z)))",
+            "DisjointClasses(:K0 :Z) ",
+            "",
+        ),
+        (
+            "SubClassOf(:T2 ObjectIntersectionOf(ObjectSomeValuesFrom(ObjectInverseOf(:k) :T1) ObjectMaxCardinality(1 ObjectInverseOf(:k))))",
+            "Cardinality(1",
+            "Cardinality(2",
+        ),
+        (
+            "SubClassOf(ObjectIntersectionOf(:K0 ObjectSomeValuesFrom(:k :T2)) :T1)",
+            ":K0",
+            ":Z",
+        ),
+    ] {
+        for (replacement, expected) in [
+            (positive.to_owned(), set(&["G2", "P", "PM", "Q", "X"])),
+            (positive.replace(from, to), set(&[])),
+        ] {
+            let text = source.replace(rung, &format!("Declaration(Class(:Z)) {replacement}"));
+            std::fs::write(&path, text).unwrap();
+            for refire in ["0", "1"] {
+                for caches in ["0", "1"] {
+                    let v = classify_path(
+                        &path,
+                        &[
+                            ("RUSTDL_WEDGE_EQUAL_PARENT_LABELS", "1"),
+                            ("RUSTDL_WEDGE_REFIRE_ALL", refire),
+                            ("RUSTDL_WEDGE_BLOCK_VALIDATE", "1"),
+                            ("RUSTDL_WEDGE_BLOCK_WITNESS", caches),
+                            ("RUSTDL_WEDGE_BLOCK_MEMO", caches),
+                        ],
+                    );
+                    assert_eq!(v["consistent"], true);
+                    assert_eq!(
+                        unsat(&v),
+                        expected,
+                        "{replacement} refire={refire} caches={caches}"
+                    );
+                }
+            }
+        }
     }
+    std::fs::remove_file(path).unwrap();
 }
 
 /// #754, #661: the scoped guard and generation schedule recover both deliveries.

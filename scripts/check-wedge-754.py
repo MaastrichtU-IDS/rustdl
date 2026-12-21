@@ -36,6 +36,33 @@ def cases(directory):
         yield FIXTURES / "nonsimple_tableau" / f"{name}.ofn"
 
 
+def rewrites(directory):
+    """Four bases × five depths × four positive/negative return pairs."""
+    rung = "SubClassOf(:T2 ObjectAllValuesFrom(ObjectInverseOf(:k) :T1))"
+    returns = {
+        "child": "SubClassOf(ObjectIntersectionOf(:T2 :K1) ObjectAllValuesFrom(ObjectInverseOf(:k) :T1))",
+        "choice": "DisjointClasses(:K0 :Z) SubClassOf(:T2 ObjectAllValuesFrom(ObjectInverseOf(:k) ObjectUnionOf(:T1 :Z)))",
+        "unique": "SubClassOf(:T2 ObjectIntersectionOf(ObjectSomeValuesFrom(ObjectInverseOf(:k) :T1) ObjectMaxCardinality(1 ObjectInverseOf(:k))))",
+        "parent": "SubClassOf(ObjectIntersectionOf(:K0 ObjectSomeValuesFrom(:k :T2)) :T1)",
+    }
+    controls = {
+        "child": returns["child"].replace(":K1", ":Z"),
+        "choice": returns["choice"].replace("DisjointClasses(:K0 :Z) ", ""),
+        "unique": returns["unique"].replace("Cardinality(1", "Cardinality(2"),
+        "parent": returns["parent"].replace(":K0", ":Z"),
+    }
+    for path in cases(directory):
+        if path.parent != directory or path.stem[-1] not in "45678":
+            continue
+        source = path.read_text()
+        assert source.count(rung) == 1
+        for suffix, variants in [("", returns), ("_ctl", controls)]:
+            for key, expr in variants.items():
+                target = directory / f"{path.stem}_{key}{suffix}.ofn"
+                target.write_text(source.replace(rung, "Declaration(Class(:Z)) " + expr))
+                yield target
+
+
 def compare(args, path):
     output = subprocess.check_output(
         ["java", "-cp", args.robot, "org.semanticweb.HermiT.cli.CommandLine", "-U", path.resolve()],
@@ -43,7 +70,7 @@ def compare(args, path):
     ).splitlines()
     assert "owl:Nothing" in output[1]
     expected = sorted(re.split("[:#]", x.strip().rstrip(">"))[-1] for x in output[2:] if x.strip())
-    assert expected == ([] if path.stem == "late1_ctl" else ["G2", "P", "PM", "Q", "X"])
+    assert expected == ([] if path.stem.endswith("_ctl") else ["G2", "P", "PM", "Q", "X"])
     for refire in ("0", "1"):
         for arm in ("base", "default", "off", "on", "validate", "scan"):
             env = {k: v for k, v in os.environ.items() if not k.startswith("RUSTDL_")}
@@ -80,7 +107,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for arg in ("base", "head", "robot"):
         parser.add_argument(arg)
+    parser.add_argument("--rewrites", action="store_true", help="run the 160 return variants instead")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
-        for fixture in cases(Path(tmp)):
+        for fixture in (rewrites if args.rewrites else cases)(Path(tmp)):
             compare(args, fixture)

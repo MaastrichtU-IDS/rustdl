@@ -21,22 +21,24 @@ the guard applies two rules.
 
 - Equal child labels require equal parent labels.
 - When the blocker has extra labels, reject the block if a surplus class
-  would send a missing fact to the parent over the generating edge.
-  The check covers a direct Horn rule with one class and one role in the
-  body and a class on the opposite endpoint in the head. The destination
-  must be present on the blocker's parent. Role matching uses the hierarchy
-  available to the engine.
+  could deliver a missing fact already present on the older parent.
+  Match a single generating edge in either direction under the role hierarchy.
+  Check class premises against the blocker and the shared parent labels.
+  For a disjunction of named classes, a choice on the older parent matters
+  only if the younger parent has no disjunct yet. An existential on the
+  reverse edge can also deliver its filler when the same trigger imposes
+  an unqualified maximum of one on that role. The guard refuses reuse and
+  leaves inference and branch selection to the normal rules.
 
 When the child gains a surplus class, that class no longer distinguishes
 the blocker. A cached negative decision must therefore be invalidated
 even by a write to the child itself. The default subset rule keeps its
 existing cache behaviour.
 
-### Known misses with the guard enabled
+### Return rules covered by the prototype
 
-The backwards check in `forces_parent_label` depends on the shape of the
-lowered clause. The 43/43 result covers the tested pattern. It does not
-establish completeness for stacked delivery. The [#794 review](https://github.com/MaastrichtU-IDS/rustdl/pull/794#issuecomment-7912394944)
+The guard still depends on the lowered clauses. Multi-edge joins and
+indirect proofs of functionality remain outside this check. The [#794 review](https://github.com/MaastrichtU-IDS/rustdl/pull/794#issuecomment-7912394944)
 reports four variants of the return rung `T2 ⊑ ∀k⁻.T1` with the same five
 unsatisfiable classes under HermiT (`G2 P PM Q X`).
 
@@ -45,11 +47,12 @@ unsatisfiable classes under HermiT (`G2 P PM Q X`).
 - `T2 ⊑ ∃k⁻.T1 ⊓ ≤1 k⁻`
 - `K0 ⊓ ∃k.T2 ⊑ T1`
 
-These are fixture-specific variants. The formulas need not be equivalent
-in isolation. Each still misses `P PM Q X` with the guard on. The CLI test
-`known_miss_stacked_conjunctive_return_is_signalled` constructs the first
-variant from `stacked.ofn` and checks that validation flags all four
-classes with both switches enabled.
+The CLI test `stacked_return_obligations_and_controls` reconstructs
+these variants from `stacked.ofn`. The disjunctive example includes
+`DisjointClasses(:K0 :Z)`. Without that constraint the parent may choose
+`Z`, and HermiT finds all classes satisfiable. The test keeps that case
+as a control. Run `scripts/check-wedge-754.py` with `--rewrites` to
+compare the four pairs across multiple ladder shapes and depths.
 
 ### Consistency verification
 
@@ -67,7 +70,7 @@ its parent. The other has not. The guard refuses to reuse the first
 successor. Once the second branch catches up, the final graph no
 longer exposes that difference.
 
-If a blocking scan encounters a direct backwards obligation and finds
+If a blocking scan encounters a possible backwards obligation and finds
 no blocker, remember the need for verification for this decision.
 The signal survives backtracking conservatively and resets on the next
 decision. Diagnostic scans do not set it. It requests the same bounded

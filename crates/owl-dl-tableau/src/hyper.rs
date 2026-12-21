@@ -3196,7 +3196,7 @@ impl<'c> HyperEngine<'c> {
 
     /// #754: callers have established child label inclusion. For equal
     /// children require equal parents, since a second delivery can still
-    /// arrive. For strict inclusion check only direct backwards obligations
+    /// arrive. For strict inclusion check possible backwards obligations
     /// from surplus blocker labels. This is a guard, not a model certificate.
     fn parent_labels_match(
         &self,
@@ -3233,45 +3233,121 @@ impl<'c> HyperEngine<'c> {
             ] {
                 let extra = ClauseIndexDelta::trigger_pos(delta, key).map(|i| &delta[i].1);
                 for &ci in base.get(key).into_iter().chain(extra).flatten() {
-                    if self.forces_parent_label(ci, edge, parent, candidate) {
+                    if self.may_deliver_parent_label(ci, edge, surplus, blocker, parent, candidate)
+                    {
                         *obligation = true;
                         return false;
                     }
                 }
             }
         }
+        // Non-Horn clauses bypass the ordinary trigger lists. Check
+        // their child anchors once per candidate, not per surplus label.
+        for &(ci, anchor) in self
+            .indexes
+            .nonhorn
+            .iter()
+            .chain(&self.extra_indexes.nonhorn)
+        {
+            if let Some(label) = anchor
+                && blocker.has(label)
+                && !child.has(label)
+                && self.may_deliver_parent_label(ci, edge, label, blocker, parent, candidate)
+            {
+                *obligation = true;
+                return false;
+            }
+        }
         true
     }
 
-    /// Does C(child) and the generating edge imply D(parent) where only
-    /// the blocker's parent has D? Check the signed role in body order.
-    fn forces_parent_label(
+    /// #754: test a possible transfer on the candidate pair, binding
+    /// the two variables by the signed generating edge. A disjunct that
+    /// the older parent chose need not be forced. Refusing the block
+    /// leaves that choice to the ordinary calculus, never adds a label.
+    fn may_deliver_parent_label(
         &self,
         ci: usize,
         edge: Role,
+        surplus: ClassId,
+        blocker: &HyperNode,
         parent: &[ClassId],
         candidate: &[ClassId],
     ) -> bool {
         let clause = self.clause(ci);
-        let [Atom::Class(dst, target)] = clause.head.as_slice() else {
+        let missing = |label: &ClassId| !parent.contains(label) && candidate.contains(label);
+        if let [Atom::Exists(role, filler, var) | Atom::AtLeast(role, Some(filler), 1.., var)] =
+            clause.head.as_slice()
+        {
+            // The parent is already a successor along the reverse edge.
+            // A matching maximum forces the existential witness to be it.
+            return missing(filler)
+                && role_matches(edge.flip(), *role, self.sub_roles.as_ref())
+                && matches!(clause.body.as_slice(), [Atom::Class(label, v)] if *label == surplus && v == var)
+                && self.has_return_maximum(surplus, *role);
+        }
+        let Some(Atom::Class(_, target)) = clause.head.first() else {
             return false;
         };
-        let ([Atom::Class(_, source), Atom::Role(required, from, to)]
-        | [Atom::Role(required, from, to), Atom::Class(_, source)]) = clause.body.as_slice()
-        else {
-            return false;
-        };
-        if source == target || parent.contains(dst) || !candidate.contains(dst) {
+        let mut chosen = false;
+        for head in &clause.head {
+            let Atom::Class(label, var) = head else {
+                return false;
+            };
+            if var != target || parent.contains(label) {
+                return false;
+            }
+            chosen |= missing(label);
+        }
+        if !chosen {
             return false;
         }
-        let role = if from == source && to == target {
-            edge.flip()
-        } else if to == source && from == target {
-            edge
+        let Some((required, from, to)) = clause.body.iter().find_map(|a| match a {
+            Atom::Role(role, from, to) => Some((*role, *from, *to)),
+            _ => None,
+        }) else {
+            return false;
+        };
+        let (source, actual) = if to == *target && from != to {
+            (from, edge.flip())
+        } else if from == *target && from != to {
+            (to, edge)
         } else {
             return false;
         };
-        role_matches(role, *required, self.sub_roles.as_ref())
+        if !role_matches(actual, required, self.sub_roles.as_ref()) {
+            return false;
+        }
+        let mut trigger = false;
+        for atom in &clause.body {
+            match atom {
+                Atom::Class(label, v) if *v == source && blocker.has(*label) => {
+                    trigger |= *label == surplus;
+                }
+                Atom::Class(label, v) if v == target && parent.contains(label) => {}
+                Atom::Role(r, a, b) if (*r, *a, *b) == (required, from, to) => {}
+                _ => return false,
+            }
+        }
+        trigger
+    }
+
+    fn has_return_maximum(&self, trigger: ClassId, role: Role) -> bool {
+        let key = trigger.index() as usize;
+        let delta = &self.extra_indexes.x_trigger;
+        let extra = ClauseIndexDelta::trigger_pos(delta, key).map(|i| &delta[i].1);
+        self.indexes
+            .x_trigger
+            .get(key)
+            .into_iter()
+            .chain(extra)
+            .flatten()
+            .any(|&ci| {
+                let cl = self.clause(ci);
+                matches!((cl.body.as_slice(), cl.head.as_slice()),
+                ([Atom::Class(label, v)], [Atom::AtMost(r, None, 1, w)])
+                    if *label == trigger && v == w && *r == role)
+            })
     }
 
     /// #765: a generated sibling may already have merged into the parent.

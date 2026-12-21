@@ -362,6 +362,11 @@ fn expected() -> Vec<FlagRow> {
             true,
         ),
         (
+            "RUSTDL_WEDGE_EQUAL_PARENT_LABELS",
+            owl_dl_tableau::wedge_equal_parent_labels_enabled,
+            false,
+        ),
+        (
             "RUSTDL_WEDGE_FOLDED_SIBLING",
             owl_dl_tableau::wedge_folded_sibling_enabled,
             true,

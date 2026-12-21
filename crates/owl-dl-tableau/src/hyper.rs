@@ -185,7 +185,14 @@ thread_local! {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct HNode(u32);
 
-/// #465 B: the deferred generating clauses, `(clause, node)`, oldest first, each
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GenPriority {
+    Nominal,
+    Ordinary,
+    Repeating,
+}
+
+/// #465 B: the deferred generating clauses, `(clause, node)`, FIFO per priority, each
 /// queued at most once.
 ///
 /// A drain re-matches the whole body at the node, so one entry covers every
@@ -194,12 +201,14 @@ pub struct HNode(u32);
 /// drain re-enumerated all N bindings with an O(N) witness scan: N³ where the
 /// eager order was N² (Fable review of #483).
 ///
-/// #570: entries pushed with `first` (a generator whose target is a nominal, see
+/// #570: entries with nominal priority (a generator whose target is a nominal, see
 /// [`HyperEngine::gen_first`]) wait in a queue of their own that drains before the
 /// others, so a node merges into its nominal's node before it builds its other
-/// successors.
+/// successors. With scoped blocking, repeated existential steps go
+/// after ordinary work so sibling consequences can reach the parent.
 #[derive(Debug, Clone, Default)]
 struct PendingGen {
+    repeating: std::collections::VecDeque<(usize, HNode)>,
     first: std::collections::VecDeque<(usize, HNode)>,
     queue: std::collections::VecDeque<(usize, HNode)>,
     queued: std::collections::HashSet<(usize, HNode)>,
@@ -207,19 +216,19 @@ struct PendingGen {
 
 impl PendingGen {
     /// Queues `(ci, node)` unless it is already waiting; `false` if it was.
-    fn push(&mut self, ci: usize, node: HNode, first: bool) -> bool {
+    fn push(&mut self, ci: usize, node: HNode, priority: GenPriority) -> bool {
         let fresh = self.queued.insert((ci, node));
         if fresh {
-            if first {
-                self.first.push_back((ci, node));
-            } else {
-                self.queue.push_back((ci, node));
+            match priority {
+                GenPriority::Nominal => self.first.push_back((ci, node)),
+                GenPriority::Ordinary => self.queue.push_back((ci, node)),
+                GenPriority::Repeating => self.repeating.push_back((ci, node)),
             }
         }
         fresh
     }
 
-    /// The oldest `first` entry, else the oldest other one. It may be queued again
+    /// The oldest entry at the highest nonempty priority. It may be queued again
     /// from here on: a trigger that arrives after this point is not covered by the
     /// coming re-match.
     fn pop_front(&mut self) -> Option<(usize, HNode)> {
@@ -242,7 +251,10 @@ impl PendingGen {
                 return Some(e);
             }
         }
-        let e = self.queue.pop_front()?;
+        let e = self
+            .queue
+            .pop_front()
+            .or_else(|| self.repeating.pop_front())?;
         self.queued.remove(&e);
         Some(e)
     }
@@ -250,15 +262,19 @@ impl PendingGen {
     fn clear(&mut self) {
         self.first.clear();
         self.queue.clear();
+        self.repeating.clear();
         self.queued.clear();
     }
 
     fn is_empty(&self) -> bool {
-        self.first.is_empty() && self.queue.is_empty()
+        self.first.is_empty() && self.queue.is_empty() && self.repeating.is_empty()
     }
 
     fn iter(&self) -> impl Iterator<Item = &(usize, HNode)> {
-        self.first.iter().chain(self.queue.iter())
+        self.first
+            .iter()
+            .chain(self.queue.iter())
+            .chain(self.repeating.iter())
     }
 }
 
@@ -1242,8 +1258,8 @@ pub struct HyperEngine<'c> {
     /// #754 `RUSTDL_WEDGE_REFIRE_ALL`: record and re-fire blocked generation skips on every
     /// pool, not only under `nn_guard` (which `is_blocked` turns off without nominals).
     refire_all: bool,
-    /// `RUSTDL_WEDGE_GENERATE_LAST` (#465 B): on a pool with nominals, a Horn
-    /// clause whose head generates (`∃` / `≥n`) is not fired when its trigger
+    /// `RUSTDL_WEDGE_GENERATE_LAST` (#465 B): on a nominal pool or under
+    /// scoped pair blocking, a Horn clause whose head generates (`∃` / `≥n`) is not fired when its trigger
     /// pops. It waits in `pending_gen` until the worklist is empty, so a node's
     /// nominal label is merged before the node builds successors. See
     /// [`Self::fire_deferred_gen`].
@@ -1268,7 +1284,7 @@ pub struct HyperEngine<'c> {
     refire_bound: bool,
     /// #620: [`REFIRE_PASS_CAP`]; a field so a test can lower it.
     refire_pass_cap: usize,
-    /// #465 B: deferred generating clauses `(clause, node)`, oldest first.
+    /// #465 B: deferred generating clauses `(clause, node)`, FIFO per priority.
     pending_gen: PendingGen,
     /// #465 B: set while a deferred clause fires, so it generates now.
     draining_gen: bool,
@@ -6605,8 +6621,8 @@ impl<'c> HyperEngine<'c> {
             // `next_deferred_gen` (pinned by `a_parked_nominal_generator_comes_out_first`);
             // this copy is reachable only from a full search leaf, which no unit test builds.
             while let Some((ci, n)) = self.parked.pop_front() {
-                let first = self.gen_first(ci);
-                self.pending_gen.push(ci, n, first);
+                let priority = self.gen_priority(ci, n);
+                self.pending_gen.push(ci, n, priority);
             }
             return self.solve(depth);
         }
@@ -7892,12 +7908,14 @@ impl<'c> HyperEngine<'c> {
     /// node. Since the merge keeps the new node, each round can rebuild them,
     /// which ran until the deadline (#465's case 01976, #473's case 00939).
     /// Deferred, the node merges first and then finds `a`'s successors as
-    /// witnesses. Without nominals no merge can arrive this way, so nothing is
-    /// deferred and the search is unchanged.
+    /// witnesses. With scoped pair blocking (#754) a queued label can also
+    /// change a block without a nominal merge. Drain labels before generating
+    /// there too, so re-firing does not keep expanding a partial label set.
     fn defers_generation(&self, ci: usize) -> bool {
         self.generate_last
             && !self.draining_gen
-            && self.nominals.is_some_and(|(_, count)| count > 0)
+            && (self.nominals.is_some_and(|(_, count)| count > 0)
+                || (self.double_blocking && self.equal_parent_labels))
             // The drain re-matches at the representative, which is complete only if
             // a merge carries the absorbed node's preds over; it does under either
             // flag (both default ON).
@@ -7906,6 +7924,26 @@ impl<'c> HyperEngine<'c> {
                 self.clause(ci).head.first(),
                 Some(Atom::Exists(..) | Atom::AtLeast(..))
             )
+    }
+
+    /// #754: give other generators a chance to deliver labels before
+    /// extending a path through the same signed role to a class already
+    /// on the source (ORE 12698). This is only an ordering hint. The
+    /// drain re-matches the body and checks witnesses and blocking anew.
+    fn gen_priority(&mut self, ci: usize, node: HNode) -> GenPriority {
+        if self.gen_first(ci) {
+            return GenPriority::Nominal;
+        }
+        if self.double_blocking
+            && self.equal_parent_labels
+            && let Some(Atom::Exists(role, filler, X)) = self.clause(ci).head.first()
+        {
+            let source = &self.nodes[self.resolve_ro(node).index()];
+            if source.parent_role == Some(*role) && source.has(*filler) {
+                return GenPriority::Repeating;
+            }
+        }
+        GenPriority::Ordinary
     }
 
     /// #570: whether deferred generating clause `ci` jumps the queue: its head is
@@ -8026,8 +8064,8 @@ impl<'c> HyperEngine<'c> {
     fn next_deferred_gen(&mut self) -> Option<(usize, HNode)> {
         if !self.parking_allowed() {
             while let Some((ci, n)) = self.parked.pop_front() {
-                let first = self.gen_first(ci);
-                self.pending_gen.push(ci, n, first);
+                let priority = self.gen_priority(ci, n);
+                self.pending_gen.push(ci, n, priority);
             }
             return self.pending_gen.pop_front();
         }
@@ -8037,8 +8075,8 @@ impl<'c> HyperEngine<'c> {
                     // #570: this priority (and `still.push`'s below) only orders the
                     // re-tests inside `parked`; every exit from `parked` recomputes it,
                     // so no test can observe it.
-                    let first = self.gen_first(ci);
-                    if self.parked.push(ci, node, first) {
+                    let priority = self.gen_priority(ci, node);
+                    if self.parked.push(ci, node, priority) {
                         self.stats.gen_parked += 1;
                     }
                     continue;
@@ -8052,12 +8090,12 @@ impl<'c> HyperEngine<'c> {
             let mut moved = false;
             while let Some((ci, node)) = self.parked.pop_front() {
                 self.stats.park_retests += 1;
-                let first = self.gen_first(ci);
+                let priority = self.gen_priority(ci, node);
                 if self.awaits_nominal_disjunction(node) {
-                    still.push(ci, node, first);
+                    still.push(ci, node, priority);
                 } else {
                     self.stats.gen_unparked += 1;
-                    self.pending_gen.push(ci, node, first);
+                    self.pending_gen.push(ci, node, priority);
                     moved = true;
                 }
             }
@@ -8180,8 +8218,8 @@ impl<'c> HyperEngine<'c> {
             return FireOutcome::NoChange;
         }
         if self.defers_generation(ci) {
-            let first = self.gen_first(ci);
-            if self.pending_gen.push(ci, node, first) {
+            let priority = self.gen_priority(ci, node);
+            if self.pending_gen.push(ci, node, priority) {
                 self.stats.gen_deferred += 1;
             }
             return FireOutcome::NoChange;
@@ -15357,6 +15395,73 @@ mod tests {
         assert_eq!(st.partition_deadline_cuts, 0, "{st:?}");
     }
 
+    /// #754: A repeats down r. Its s-successor delivers C, which in
+    /// turn delivers D to the r-parent. Expanding r first at every step
+    /// leaves the frontier one delivery behind its potential blockers.
+    /// No nominals, no deadline, and a fixed event budget.
+    #[test]
+    fn scoped_blocking_drains_sibling_delivery_before_repeating() {
+        let repeat = Role::Named(RoleId::new(0));
+        let side = Role::Named(RoleId::new(1));
+        let [seed, witness, delivered, returned] = [0, 1, 2, 3].map(cls);
+        let clauses = [
+            DlClause {
+                body: vec![Atom::Class(seed, X)],
+                head: vec![Atom::Exists(repeat, seed, X)],
+            },
+            DlClause {
+                body: vec![Atom::Class(seed, X)],
+                head: vec![Atom::Exists(side, witness, X)],
+            },
+            DlClause {
+                body: vec![Atom::Class(witness, X), Atom::Role(side.flip(), X, 1)],
+                head: vec![Atom::Class(delivered, 1)],
+            },
+            DlClause {
+                body: vec![Atom::Class(delivered, X), Atom::Role(repeat.flip(), X, 1)],
+                head: vec![Atom::Class(returned, 1)],
+            },
+        ];
+        for caches in [false, true] {
+            let mut engine = HyperEngine::new(&clauses, seed).with_double_blocking();
+            engine.inverse_func_merge = true;
+            engine.block_memo_on = caches;
+            engine.block_witness_on = caches;
+            assert!(!engine.defers_generation(0));
+            engine.equal_parent_labels = true;
+            assert!(engine.defers_generation(0));
+            assert_eq!(engine.run(512), HyperResult::Sat);
+            assert!(engine.pending_gen.is_empty());
+            assert!(engine.nodes[0].has(returned));
+            assert!(engine.node_count() <= 10, "{} nodes", engine.node_count());
+        }
+    }
+
+    /// Repeating steps must survive queue cloning and deduplication.
+    /// The nominal-first rule (#570) still takes precedence.
+    #[test]
+    fn deferred_repetitions_stay_queued_until_drained() {
+        let mut pending = PendingGen::default();
+        let node = HNode(1);
+        assert!(pending.push(0, node, GenPriority::Repeating));
+        assert!(pending.push(1, node, GenPriority::Ordinary));
+        assert!(pending.push(2, node, GenPriority::Nominal));
+        assert!(!pending.push(0, node, GenPriority::Ordinary));
+        let mut restored = pending.clone();
+        pending.clear();
+        assert!(pending.is_empty());
+        assert_eq!(
+            restored.iter().copied().collect::<Vec<_>>(),
+            [(2, node), (1, node), (0, node)]
+        );
+        for ci in [2, 1, 0] {
+            assert!(!restored.is_empty());
+            assert_eq!(restored.pop_front(), Some((ci, node)));
+        }
+        assert!(restored.is_empty());
+        assert!(restored.push(0, node, GenPriority::Repeating));
+    }
+
     /// #570 coverage of the parked pushes (Fable review of #630). A generator that
     /// parks keeps a priority inside `parked`, and every way out of `parked`
     /// recomputes it: the not-allowed drain and the unpark branch of
@@ -15371,8 +15476,8 @@ mod tests {
         let clauses = reversed_r_cycle_clauses();
         // Clause 0 is `B ⊑ ∃r.A` (ordinary), clause 1 `B ⊑ ∃s⁻.{a}` (nominal).
         let load = |eng: &mut HyperEngine<'_>| {
-            eng.parked.push(0, HNode(0), false);
-            eng.parked.push(1, HNode(0), false);
+            eng.parked.push(0, HNode(0), GenPriority::Ordinary);
+            eng.parked.push(1, HNode(0), GenPriority::Ordinary);
         };
         // Parking not allowed: the drain moves both to `pending_gen`.
         let mut eng = reversed_r_cycle_engine(&clauses);

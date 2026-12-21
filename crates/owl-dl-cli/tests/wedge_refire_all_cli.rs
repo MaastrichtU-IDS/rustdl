@@ -144,16 +144,14 @@ fn scoped_parent_guard_recovers_stacked_delivery() {
             ];
             for &(dir, name) in FIXTURES.iter().chain(&[("wedge_refire", "stacked")]) {
                 let v = classify(dir, name, &flags);
-                if refire == "1" {
-                    assert_eq!(v["wedge_block_validation"]["invalid"], 0, "{name}: {v}");
-                }
+                assert_eq!(v["wedge_block_validation"]["invalid"], 0, "{name}: {v}");
                 assert_eq!(v["consistent"], true, "{name}: {v}");
                 assert_eq!(unsat(&v), set(&["G2", "P", "PM", "Q", "X"]), "{name}: {v}");
             }
             let control = classify("nonsimple_tableau", "late1_ctl", &flags);
-            if refire == "1" {
-                assert_eq!(control["wedge_block_validation"]["invalid"], 0);
-            }
+            let validation = &control["wedge_block_validation"];
+            assert!(validation["sat_exits"].as_u64().unwrap() > 0);
+            assert_eq!(validation["validated"], validation["sat_exits"]);
             assert_eq!(control["consistent"], true);
             assert!(unsat(&control).is_empty());
         }

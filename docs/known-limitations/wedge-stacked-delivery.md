@@ -78,8 +78,9 @@ then have the same labels as older nodes but a less informative parent.
 
 The opt-in guard counts comparisons of equal children with strictly
 different, subset-related parent labels in scans that find no blocker.
-At 128 such comparisons per decision, the next Horn event returns
-`Stalled` for fallback. The count survives branch restoration and resets
+Once the graph has more nodes than logical clauses and the decision
+has accumulated at least 128 such comparisons, the next Horn event
+returns `Stalled` for fallback. The count survives branch restoration and resets
 for a fresh decision. Successful scans and validation do not contribute.
 This work limit can also interrupt a finite search. It neither proves
 nontermination nor permits a weaker block.

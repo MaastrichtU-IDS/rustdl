@@ -4745,7 +4745,12 @@ impl<'c> HyperEngine<'c> {
             // of this decision, never accept a weaker block. This is a work
             // limit, not a proof of divergence or a logical verdict.
             const PARENT_REFUSAL_BUDGET: u64 = 128;
-            if self.equal_parent_labels && self.unequal_parent_pairs >= PARENT_REFUSAL_BUDGET {
+            // Large finite inputs (SIO) also accumulate refusals. Only
+            // intervene once the graph outgrows the logical rule set.
+            if self.equal_parent_labels
+                && self.unequal_parent_pairs >= PARENT_REFUSAL_BUDGET
+                && self.nodes.len() > self.num_clauses()
+            {
                 return HyperResult::Stalled;
             }
             if steps > max_iters && !self.deadline_bounds_fixpoint() {

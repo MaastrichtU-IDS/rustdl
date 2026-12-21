@@ -72,7 +72,18 @@ superclass bound (`Mx ⊑ ≤1 k⁻`), `InverseFunctionalObjectProperty(:k)`
 or a qualified bound (`≤1 k⁻.K`).
 
 With both flags on, `g363n-case-00292` and `g363u-case-00604` timed out
-at 120 seconds in the review net. This predates #807 (see #808).
+at 120 seconds in the review net before the #808 safeguard. Generating
+a witness can enrich a node after the blocking scan. The next node can
+then have the same labels as older nodes but a less informative parent.
+
+The opt-in guard counts comparisons of equal children with strictly
+different, subset-related parent labels in scans that find no blocker.
+At 128 such comparisons per decision, the next Horn event returns
+`Stalled` for fallback. The count survives branch restoration and resets
+for a fresh decision. Successful scans and validation do not contribute.
+This work limit can also interrupt a finite search. It neither proves
+nontermination nor permits a weaker block.
+
 The review measured 7.78 versus 7.14 CPU seconds on galen with the guard
 enabled (about 9% above base). Both flags remain off by default.
 

@@ -147,6 +147,10 @@ All notable changes to rustdl are documented here. Format is based on
   not fund extending the retry.
 
 ### Fixed
+- With the experimental parent-label guard enabled, repeated failed blocking
+  scans can now yield `Stalled` before recursive generation exhausts the
+  event budget (#808). Both reported classifications finish with unbounded
+  timeouts. The guard remains off by default.
 - The experimental parent-label guard covers the four reviewed rewrites
   of the return rule in stacked deliveries (#754, #661).
   Both the guard and re-firing remain off by default.

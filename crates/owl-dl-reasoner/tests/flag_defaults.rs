@@ -133,6 +133,12 @@ fn expected() -> Vec<FlagRow> {
             owl_dl_core::told_definition_match::told_match_conjunct_supers_enabled as fn() -> bool,
             true,
         ),
+        // #674 (#791): the per-query state-cap retry; `=0` restores the pre-#719/#791 answers.
+        (
+            "RUSTDL_NONSIMPLE_STATE_CAP_RETRY",
+            owl_dl_core::nonsimple::state_cap_retry_enabled as fn() -> bool,
+            true,
+        ),
         // #692: opt-in since the review of #705; the saturator lever below is the default.
         (
             "RUSTDL_NONSIMPLE_DROP",

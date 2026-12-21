@@ -646,6 +646,28 @@ fn the_per_query_retry_counts_only_read_roles() {
     );
 }
 
+/// #674 (Codex's review of #791): the unread automata the retry keeps are bounded together, at
+/// `unread_state_cap(total_cap)` = 64 × 8 = 512 states here. 128 unused transitive roles hold
+/// 512 (each role and its inverse, 2 states each) and the retry succeeds; 129 hold 516 and it
+/// falls back as `state_cap`, as without the scope. The read role is the same in both.
+#[test]
+fn the_per_query_retry_bounds_the_unread_automata() {
+    for (unused, fits) in [(128, true), (129, false)] {
+        let mut body =
+            String::from("TransitiveObjectProperty(:t) SubClassOf(:A ObjectAllValuesFrom(:t :B)) ");
+        for i in 0..unused {
+            write!(body, "TransitiveObjectProperty(:u{i}) ").expect("writing to a String");
+        }
+        let (o, _) = analyse(&body);
+        let _scope = per_query_scope();
+        let retried = RBoxAnalysis::build_with_caps(&o, 64, 8);
+        let want = if fits { None } else { Some(Fallback::StateCap) };
+        assert_eq!(retried.fallback(), want, "{unused} unused roles");
+    }
+    // After the behaviour, so a lifted cap fails on the 129 case, not on this line.
+    assert_eq!(unread_state_cap(8), 512);
+}
+
 /// The property test above only says something on regular `RBoxes` with automata; this pins that
 /// its generator reaches them (a test that only ever assumes away proves nothing).
 #[test]

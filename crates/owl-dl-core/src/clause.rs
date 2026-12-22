@@ -1430,13 +1430,36 @@ fn build_inverse_canon(axioms: &[Axiom]) -> HashMap<RoleId, Role> {
     m
 }
 
-/// #765: if D(y) implies R(y,y) and R is functional, then an R-predecessor
-/// in D must be the node itself: R(y,x) and R(y,y) force x = y. Materialise
-/// D(x) before anywhere blocking can suppress the predecessor's generation.
-/// Keep the original existential. Only single-premise, single-head self rules
-/// with the same variable in body and head supply this implication.
+/// A self edge propagates to super-roles. Direction is immaterial for
+/// loops only: R(x,x) iff inverse(R)(x,x). Chains are not simple inclusions.
+fn self_role_inclusions(axioms: &[Axiom], c: &Clausifier) -> Vec<(RoleId, RoleId)> {
+    axioms
+        .iter()
+        .flat_map(|ax| match ax {
+            Axiom::SubObjectPropertyOf {
+                sub: crate::ontology::SubRolePath::Role(sub),
+                sup,
+            } => vec![(c.canon_role(*sub).role_id(), c.canon_role(*sup).role_id())],
+            Axiom::EquivalentObjectProperties(roles) => {
+                let ids: Vec<RoleId> = roles.iter().map(|r| c.canon_role(*r).role_id()).collect();
+                ids.iter()
+                    .flat_map(|&a| ids.iter().map(move |&b| (a, b)))
+                    .filter(|(a, b)| a != b)
+                    .collect()
+            }
+            _ => Vec::new(),
+        })
+        .collect()
+}
+
+/// #765: a positive lower bound on R⁻.D supplies a witness y with D(y)
+/// and R(y,x). If D entails both Self(R) and ≤1 R at y, R(y,y) forces
+/// x = y. Emit D(x) with the original generating clause's premises before
+/// blocking can suppress that witness. Keep the original lower bound.
+/// Self facts follow unary subclass and simple subproperty inclusions.
+/// A scoped maximum must be proved at the witness, never at the target.
 fn add_functional_self_consequences(c: &mut Clausifier, axioms: &[Axiom]) {
-    let loops: std::collections::HashSet<_> = c
+    let mut loops: std::collections::HashSet<_> = c
         .clauses
         .iter()
         .filter_map(|cl| match (cl.body.as_slice(), cl.head.as_slice()) {
@@ -1451,7 +1474,7 @@ fn add_functional_self_consequences(c: &mut Clausifier, axioms: &[Axiom]) {
     if loops.is_empty() {
         return;
     }
-    let functional: std::collections::HashSet<_> = axioms
+    let mut functional: std::collections::HashSet<_> = axioms
         .iter()
         .filter_map(|ax| match ax {
             Axiom::FunctionalRole(r) => Some(c.canon_role(*r)),
@@ -1459,11 +1482,78 @@ fn add_functional_self_consequences(c: &mut Clausifier, axioms: &[Axiom]) {
             _ => None,
         })
         .collect();
+    let mut scoped = std::collections::HashSet::new();
+    let mut domains = HashMap::<_, Vec<_>>::new();
+    for cl in &c.clauses {
+        let [Atom::AtMost(role, None, 1, node)] = cl.head.as_slice() else {
+            continue;
+        };
+        match cl.body.as_slice() {
+            [] => {
+                functional.insert(*role);
+            }
+            [Atom::Class(class, source)] if node == source => {
+                scoped.insert((*class, *role));
+            }
+            [Atom::Role(outgoing, source, target)] if node == source && source != target => {
+                domains.entry(*outgoing).or_default().push(*role);
+            }
+            _ => {}
+        }
+    }
+    // Discharge the domain premise S(y,z) only if the witness class
+    // itself requires such an outgoing edge. Neither a range nor an
+    // existential on the opposite endpoint proves this premise.
+    if !domains.is_empty() {
+        for cl in &c.clauses {
+            if let (
+                [Atom::Class(class, source)],
+                [Atom::Exists(outgoing, _, node) | Atom::AtLeast(outgoing, _, 1.., node)],
+            ) = (cl.body.as_slice(), cl.head.as_slice())
+                && node == source
+                && let Some(roles) = domains.get(outgoing)
+            {
+                scoped.extend(roles.iter().map(|&role| (*class, role)));
+            }
+        }
+    }
+    if functional.is_empty() && scoped.is_empty() {
+        return;
+    }
+    // D ⊑ F and F ⊑ Self(t) imply D ⊑ Self(t). Close only the
+    // loop facts, never the full class or role hierarchy.
+    let mut subclasses = HashMap::<_, Vec<_>>::new();
+    for cl in &c.clauses {
+        if let ([Atom::Class(d, x)], [Atom::Class(f, y)]) = (cl.body.as_slice(), cl.head.as_slice())
+            && x == y
+        {
+            subclasses.entry(*f).or_default().push(*d);
+        }
+    }
+    let mut supers = HashMap::<_, Vec<_>>::new();
+    for (sub, sup) in self_role_inclusions(axioms, c) {
+        supers.entry(sub).or_default().push(sup);
+    }
+    let mut pending: Vec<_> = loops.iter().copied().collect();
+    while let Some((class, role)) = pending.pop() {
+        let consequences = subclasses
+            .get(&class)
+            .into_iter()
+            .flatten()
+            .map(|&d| (d, role))
+            .chain(supers.get(&role).into_iter().flatten().map(|&r| (class, r)));
+        for fact in consequences {
+            if loops.insert(fact) {
+                pending.push(fact);
+            }
+        }
+    }
+
     let mut extra = Vec::new();
     for cl in &c.clauses {
-        if let [Atom::Exists(r, d, x)] = cl.head.as_slice()
+        if let [Atom::Exists(r, d, x) | Atom::AtLeast(r, Some(d), 1.., x)] = cl.head.as_slice()
             && loops.contains(&(*d, r.role_id()))
-            && functional.contains(&r.flip())
+            && (functional.contains(&r.flip()) || scoped.contains(&(*d, r.flip())))
         {
             extra.push(DlClause {
                 body: cl.body.clone(),
@@ -1782,23 +1872,7 @@ fn reflexive_role_ids(axioms: &[Axiom], c: &Clausifier) -> std::collections::Has
     if set.is_empty() {
         return set;
     }
-    let edges: Vec<(RoleId, RoleId)> = axioms
-        .iter()
-        .flat_map(|ax| match ax {
-            Axiom::SubObjectPropertyOf {
-                sub: crate::ontology::SubRolePath::Role(sub),
-                sup,
-            } => vec![(c.canon_role(*sub).role_id(), c.canon_role(*sup).role_id())],
-            Axiom::EquivalentObjectProperties(roles) => {
-                let ids: Vec<RoleId> = roles.iter().map(|r| c.canon_role(*r).role_id()).collect();
-                ids.iter()
-                    .flat_map(|&a| ids.iter().map(move |&b| (a, b)))
-                    .filter(|(a, b)| a != b)
-                    .collect()
-            }
-            _ => Vec::new(),
-        })
-        .collect();
+    let edges = self_role_inclusions(axioms, c);
     loop {
         let before = set.len();
         for &(sub, sup) in &edges {

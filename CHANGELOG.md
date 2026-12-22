@@ -6,6 +6,8 @@ All notable changes to rustdl are documented here. Format is based on
 
 ## [Unreleased]
 
+## [0.8.0] — 2026-12-22
+
 ### Breaking
 - **`owl_dl_reasoner::ProveFlags` gained the public field `unencoded_chain_block_sats` and is
   now `#[non_exhaustive]`** (#674), as `InstanceFlags` is. Code outside the crate can no longer

@@ -302,3 +302,69 @@ fn scoped_parent_guard_recovers_stacked_delivery() {
         }
     }
 }
+
+/// #808: disable pair and global timeouts and use an external watchdog to
+/// cut a hung process short. Other budgets can still mark a run incomplete
+/// under load, so check the named class answers from the net.
+#[test]
+fn parent_guard_finishes_recursive_generators() {
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+
+    for (name, sub) in [("g363n-case-00292", "C6"), ("g363u-case-00604", "C3")] {
+        for refire in ["0", "1"] {
+            let path = format!(
+                "{}/../../tests/soundness-net/cases/{name}.ofn",
+                env!("CARGO_MANIFEST_DIR")
+            );
+            let mut cmd = Command::new(env!("CARGO_BIN_EXE_rustdl"));
+            for (key, _) in std::env::vars() {
+                if key.starts_with("RUSTDL_") {
+                    cmd.env_remove(key);
+                }
+            }
+            let mut child = cmd
+                .args([
+                    "classify",
+                    "--json",
+                    "--pair-timeout-ms",
+                    "0",
+                    "--global-timeout-ms",
+                    "0",
+                ])
+                .arg(path)
+                .env("RAYON_NUM_THREADS", "1")
+                .env("RUSTDL_WEDGE_EQUAL_PARENT_LABELS", "1")
+                .env("RUSTDL_WEDGE_REFIRE_ALL", refire)
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let start = Instant::now();
+            while child.try_wait().unwrap().is_none() {
+                if start.elapsed() > Duration::from_secs(30) {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    panic!("{name} refire={refire} exceeded 30 seconds");
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            let out = child.wait_with_output().unwrap();
+            assert!(out.status.success(), "{name} refire={refire}");
+            let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+            assert_eq!(v["consistent"], true);
+            assert_eq!(v["unsatisfiable"], serde_json::json!([]));
+            // The universal case also has edges into both Thing equivalents.
+            let expected = serde_json::json!([
+                format!("http://gen.rustdl/o#{sub}"),
+                "http://gen.rustdl/o#C0"
+            ]);
+            assert!(
+                v["direct_subsumptions"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&expected),
+                "{name} refire={refire}"
+            );
+        }
+    }
+}

@@ -21,50 +21,81 @@ the guard applies two rules.
 
 - Equal child labels require equal parent labels.
 - When the blocker has extra labels, reject the block if a surplus class
-  would send a missing fact to the parent over the generating edge.
-  The following checks only refuse a block. They never add a fact or
-  select a disjunct.
-
-For a rule with one role atom, match its direction using the role
-hierarchy. Evaluate class premises on the copied child (the blocker)
-and the actual parent. At least one child premise must use a surplus
-label. If all head alternatives are classes on the parent, check whether
-the blocker's parent satisfies one while the actual parent satisfies none.
-A separate index by body class finds these disjunctions without putting
-them in Horn event dispatch.
-
-For two rules with the same single class premise C, check whether C
-requires both an existential witness in D and an unqualified maximum of
-one. The witness role and the reverse generating edge must both fall under
-the bounded role. Then the existing parent and witness must coincide.
-Reject the block when the blocker's parent has D but the actual parent
-lacks it. The two rules may come from different clause indexes.
+  could deliver a missing fact already present on the older parent.
+  Match a single generating edge in either direction under the role hierarchy.
+  Check class premises against the blocker and the shared parent labels.
+  For an indexed disjunction of named classes, a choice on the older parent matters
+  only if the younger parent has no disjunct yet. An existential on the
+  reverse edge can also deliver its filler when the same trigger imposes
+  an unqualified maximum of one on a role that covers both the reverse
+  edge and the witness role. The guard refuses reuse and
+  leaves inference and branch selection to the normal rules.
 
 When the child gains a surplus class, that class no longer distinguishes
 the blocker. A cached negative decision must therefore be invalidated
 even by a write to the child itself. The default subset rule keeps its
 existing cache behaviour.
 
-### Stacked return rules
+### Return rules covered by the prototype
 
-The [#794 review](https://github.com/MaastrichtU-IDS/rustdl/pull/794#issuecomment-7912394944)
-reported four variants of the rung `T2 ⊑ ∀k⁻.T1`. The test
-`scoped_guard_handles_stacked_returns` rewrites `stacked.ofn` and compares
-the exact set of unsatisfiable classes with HermiT. With the guard on,
-all four variants give `G2 P PM Q X` and all four controls give the empty
-set. The test crosses re-firing on and off with both blocking caches on
-and off. Each run also checks consistency and zero invalid exits.
+The guard still depends on the lowered clauses. Multi-edge joins and
+indirect proofs of functionality remain outside this check. The [#794 review](https://github.com/MaastrichtU-IDS/rustdl/pull/794#issuecomment-7912394944)
+reports four variants of the return rung `T2 ⊑ ∀k⁻.T1` with the same five
+unsatisfiable classes under HermiT (`G2 P PM Q X`).
 
-| Return rule | Control |
-|---|---|
-| T2 ⊓ K1 ⊑ ∀k⁻.T1 | Replace K1 by K0 |
-| K0 ⊓ ∃k.T2 ⊑ T1 | Use T2 ⊑ ∀k.T1, reversing the original return direction |
-| T2 ⊑ ∀k⁻.(T1 ⊔ Z), with fresh Z disjoint from K0 | Remove the disjointness |
-| T2 ⊑ ∃k⁻.T1 ⊓ ≤1 k⁻ | Raise the bound to two |
+- `T2 ⊓ K1 ⊑ ∀k⁻.T1`
+- `T2 ⊑ ∀k⁻.(T1 ⊔ Z)`
+- `T2 ⊑ ∃k⁻.T1 ⊓ ≤1 k⁻`
+- `K0 ⊓ ∃k.T2 ⊑ T1`
 
-These checks cover the stated clause shapes. They do not establish a
-general model construction for subset blocking. Rules involving multiple
-edges, mixed heads or qualified bounds need separate arguments.
+The CLI test `stacked_return_obligations_and_controls` reconstructs
+these variants from `stacked.ofn`. The disjunctive example includes
+`DisjointClasses(:K0 :Z)`. Without that constraint the parent may choose
+`Z`, and HermiT finds all classes satisfiable. The test keeps that case
+as a control. Run `scripts/check-wedge-754.py` with `--rewrites` to
+compare eight return rules and their controls on four bases at five
+depths, for 320 cases.
+
+### Disjunctions without a surplus anchor on X
+
+The ordinary non-Horn index uses the first class atom on X to filter
+branch choices. That atom can be absent, belong to the parent or already
+hold on both children. The scoped blocking check needs to find a surplus
+child label wherever it occurs in the body. It now looks up candidate
+rules by every body class, in both the base and query delta. The existing
+matcher then checks the signed edge, the premises on their respective
+endpoints and the alternatives already present on the actual parent.
+Refusing a block leaves the disjunctive choice open.
+
+With K0 disjoint from Z these rewrites of the same rung must recover
+G2, P, PM, Q and X. Removing the disjointness makes every named class
+satisfiable in each control.
+
+- n2b uses `∃k.T2 ⊑ T1 ⊔ Z` with no class anchor on the parent.
+- n2 uses `K0 ⊓ ∃k.T2 ⊑ T1 ⊔ Z` with the anchor on the parent.
+- n1 and n1b use `T2 ⊓ K1 ⊑ ∀k⁻.(T1 ⊔ Z)` in both conjunct orders.
+
+### A common bound on two signed roles
+
+The witness role and reverse edge can be different subproperties of
+one bounded role. In the stacked fixture, let k and witness both be
+subproperties of bound. Replace the return rung by
+`T2 ⊑ ∃witness⁻.T1 ⊓ ≤1 bound⁻`. Both neighbours count at the T2 node,
+so the parent must carry T1. Reversing only the k inclusion breaks this
+argument. HermiT finds all five empty classes in the first case and none
+in the reversed control.
+
+### Remaining limitations
+
+The reverse witness check requires the same trigger for generation
+and the unqualified maximum. It does not cover a superclass bound
+(`Mx ⊑ ≤1 k⁻`), `InverseFunctionalObjectProperty(:k)` or a qualified
+bound (`≤1 k⁻.K`).
+
+With both flags on, `g363n-case-00292` and `g363u-case-00604` timed out
+at 120 seconds in the review net. This predates #807 (see #808).
+The review measured 7.78 versus 7.14 CPU seconds on galen with the guard
+enabled (about 9% above base). Both flags remain off by default.
 
 ### Consistency verification
 
@@ -82,7 +113,7 @@ its parent. The other has not. The guard refuses to reuse the first
 successor. Once the second branch catches up, the final graph no
 longer exposes that difference.
 
-If a blocking scan encounters a direct backwards obligation and finds
+If a blocking scan encounters a possible backwards obligation and finds
 no blocker, remember the need for verification for this decision.
 The signal survives backtracking conservatively and resets on the next
 decision. Diagnostic scans do not set it. It requests the same bounded
@@ -171,9 +202,15 @@ Node numbers are diagnostic and can change with ordering.
 ## Controlled comparisons
 
 The [independent review](https://github.com/MaastrichtU-IDS/rustdl/pull/794#issuecomment-7912394944)
-checked the review host's 152 HermiT-adjudicated canaries. The guard
-matched 152/152, compared with 100–124 with it off. The host also holds
-the original variants. The 36 cases below are separate reconstructions.
+checked 152 HermiT-adjudicated canaries. On the same files (fixture
+commit `6da694d`), the extended guard matched 152/152 at both re-firing
+settings. With the guard off, 100 matched without re-firing and 124 with it.
+The 36 cases below are separate reconstructions.
+
+`three_rewritten_returns_match_hermit` replaces three successive return
+rules in `stacked.ofn` with the original review variants. It includes
+both disjunctive versions. One makes Z empty and the other only excludes
+Z from the relevant parents. Only the first adds Z to the unsatisfiable set.
 
 For each of `vA_min`, `vB_inv`,
 `late1_enc` and `advR`, replace the U0 demand as above, preserving its

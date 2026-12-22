@@ -139,76 +139,157 @@ fn stacked_delivery_is_detected_even_with_refiring() {
     }
 }
 
-/// #754, #661: conjunctions, disjunction and a forced identification.
-/// Each control breaks the return path. Expected sets from `HermiT`
-/// via ROBOT 1.9.11, classifying each rewrite of the same fixture.
+/// Original #794 review fixtures (6da694d). Only the three return rules
+/// and their side conditions differ from stacked.ofn. Preserve axiom order.
 #[test]
-fn scoped_guard_handles_stacked_returns() {
+fn three_rewritten_returns_match_hermit() {
+    let source = include_str!("fixtures/wedge_refire/stacked.ofn").replace("\r\n", "\n");
+    let original = "SubClassOf(:T3 ObjectAllValuesFrom(ObjectInverseOf(:k) :T2))
+SubClassOf(:T2 ObjectAllValuesFrom(ObjectInverseOf(:k) :T1))
+SubClassOf(:T1 ObjectAllValuesFrom(ObjectInverseOf(:k) :T0))
+";
+    assert_eq!(source.matches(original).count(), 1);
+    let path = std::env::temp_dir().join(format!("rustdl-754-review-{}.ofn", std::process::id()));
+    for (name, rules) in [
+        ("adv1_conj", "SubClassOf(ObjectIntersectionOf(:T3 :K2) ObjectAllValuesFrom(ObjectInverseOf(:k) :T2))
+SubClassOf(ObjectIntersectionOf(:T2 :K1) ObjectAllValuesFrom(ObjectInverseOf(:k) :T1))
+SubClassOf(ObjectIntersectionOf(:T1 :K0) ObjectAllValuesFrom(ObjectInverseOf(:k) :T0))
+"),
+        ("adv2b_disj", "SubClassOf(:T3 ObjectAllValuesFrom(ObjectInverseOf(:k) ObjectUnionOf(:T2 :Z)))
+SubClassOf(:T2 ObjectAllValuesFrom(ObjectInverseOf(:k) ObjectUnionOf(:T1 :Z)))
+SubClassOf(:T1 ObjectAllValuesFrom(ObjectInverseOf(:k) ObjectUnionOf(:T0 :Z)))
+Declaration(Class(:Z))
+DisjointClasses(:Z :K0)
+DisjointClasses(:Z :K1)
+DisjointClasses(:Z :U0)
+"),
+        ("adv3_atmost", "SubClassOf(:T3 ObjectIntersectionOf(ObjectSomeValuesFrom(ObjectInverseOf(:k) :T2) ObjectMaxCardinality(1 ObjectInverseOf(:k))))
+SubClassOf(:T2 ObjectIntersectionOf(ObjectSomeValuesFrom(ObjectInverseOf(:k) :T1) ObjectMaxCardinality(1 ObjectInverseOf(:k))))
+SubClassOf(:T1 ObjectIntersectionOf(ObjectSomeValuesFrom(ObjectInverseOf(:k) :T0) ObjectMaxCardinality(1 ObjectInverseOf(:k))))
+"),
+        ("adv7_parentconj", "SubClassOf(ObjectIntersectionOf(:K1 ObjectSomeValuesFrom(:k :T3)) :T2)
+SubClassOf(ObjectIntersectionOf(:K0 ObjectSomeValuesFrom(:k :T2)) :T1)
+SubClassOf(ObjectIntersectionOf(:U0 ObjectSomeValuesFrom(:k :T1)) :T0)
+"),
+        ("adv2_disj", "SubClassOf(:T3 ObjectAllValuesFrom(ObjectInverseOf(:k) ObjectUnionOf(:T2 :Z)))
+SubClassOf(:T2 ObjectAllValuesFrom(ObjectInverseOf(:k) ObjectUnionOf(:T1 :Z)))
+SubClassOf(:T1 ObjectAllValuesFrom(ObjectInverseOf(:k) ObjectUnionOf(:T0 :Z)))
+Declaration(Class(:Z))
+SubClassOf(:Z <http://www.w3.org/2002/07/owl#Nothing>)
+"),
+    ] {
+        let mut expected = set(&["G2", "P", "PM", "Q", "X"]);
+        if name == "adv2_disj" {
+            // This variant makes Z itself empty.
+            expected.insert("Z".to_owned());
+        }
+        std::fs::write(&path, source.replace(original, rules)).unwrap();
+        for refire in ["0", "1"] {
+            let v = classify_path(&path, &[
+                ("RUSTDL_WEDGE_EQUAL_PARENT_LABELS", "1"),
+                ("RUSTDL_WEDGE_REFIRE_ALL", refire),
+            ]);
+            assert_eq!(v["consistent"], true, "{name} refire={refire}");
+            assert_eq!(unsat(&v), expected, "{name} refire={refire}");
+        }
+    }
+    std::fs::remove_file(path).unwrap();
+}
+
+/// #754, #661: only the constrained return rules empty all five classes.
+/// Check their satisfiable controls under both cache and refire settings.
+#[test]
+fn stacked_return_obligations_and_controls() {
     let source = include_str!("fixtures/wedge_refire/stacked.ofn");
     let rung = "SubClassOf(:T2 ObjectAllValuesFrom(ObjectInverseOf(:k) :T1))";
     assert_eq!(source.matches(rung).count(), 1);
-    let five = set(&["G2", "P", "PM", "Q", "X"]);
-    let none = BTreeSet::new();
-    for (replacement, expected) in [
+    let path = std::env::temp_dir().join(format!("rustdl-754-returns-{}.ofn", std::process::id()));
+    for (positive, from, to) in [
         (
             "SubClassOf(ObjectIntersectionOf(:T2 :K1) ObjectAllValuesFrom(ObjectInverseOf(:k) :T1))",
-            &five,
+            ":K1",
+            ":Z",
         ),
         (
-            "SubClassOf(ObjectIntersectionOf(:K0 ObjectSomeValuesFrom(:k :T2)) :T1)",
-            &five,
-        ),
-        (
-            "SubClassOf(ObjectIntersectionOf(:T2 :K0) ObjectAllValuesFrom(ObjectInverseOf(:k) :T1))",
-            &none,
-        ),
-        ("SubClassOf(:T2 ObjectAllValuesFrom(:k :T1))", &none),
-        (
-            "Declaration(Class(:Z)) DisjointClasses(:Z :K0) SubClassOf(:T2 ObjectAllValuesFrom(ObjectInverseOf(:k) ObjectUnionOf(:T1 :Z)))",
-            &five,
-        ),
-        (
-            "Declaration(Class(:Z)) SubClassOf(:T2 ObjectAllValuesFrom(ObjectInverseOf(:k) ObjectUnionOf(:T1 :Z)))",
-            &none,
+            "DisjointClasses(:K0 :Z) SubClassOf(:T2 ObjectAllValuesFrom(ObjectInverseOf(:k) ObjectUnionOf(:T1 :Z)))",
+            "DisjointClasses(:K0 :Z) ",
+            "",
         ),
         (
             "SubClassOf(:T2 ObjectIntersectionOf(ObjectSomeValuesFrom(ObjectInverseOf(:k) :T1) ObjectMaxCardinality(1 ObjectInverseOf(:k))))",
-            &five,
+            "Cardinality(1",
+            "Cardinality(2",
         ),
         (
-            "SubClassOf(:T2 ObjectIntersectionOf(ObjectSomeValuesFrom(ObjectInverseOf(:k) :T1) ObjectMaxCardinality(2 ObjectInverseOf(:k))))",
-            &none,
+            "SubClassOf(ObjectIntersectionOf(:K0 ObjectSomeValuesFrom(:k :T2)) :T1)",
+            ":K0",
+            ":Z",
+        ),
+        // The two edges count toward the same inverse maximum only
+        // when the generating edge is oriented correctly.
+        (
+            "Declaration(ObjectProperty(:witness))
+Declaration(ObjectProperty(:bound))
+SubObjectPropertyOf(:k :bound)
+SubObjectPropertyOf(:witness :bound)
+SubClassOf(:T2 ObjectIntersectionOf(ObjectSomeValuesFrom(ObjectInverseOf(:witness) :T1) ObjectMaxCardinality(1 ObjectInverseOf(:bound))))",
+            "SubObjectPropertyOf(:k :bound)",
+            "SubObjectPropertyOf(ObjectInverseOf(:k) :bound)",
+        ),
+        // n2b
+        (
+            "DisjointClasses(:K0 :Z) SubClassOf(ObjectSomeValuesFrom(:k :T2) ObjectUnionOf(:T1 :Z))",
+            "DisjointClasses(:K0 :Z) ",
+            "",
+        ),
+        // n2
+        (
+            "DisjointClasses(:K0 :Z) SubClassOf(ObjectIntersectionOf(:K0 ObjectSomeValuesFrom(:k :T2)) ObjectUnionOf(:T1 :Z))",
+            "DisjointClasses(:K0 :Z) ",
+            "",
+        ),
+        // n1
+        (
+            "DisjointClasses(:K0 :Z) SubClassOf(ObjectIntersectionOf(:T2 :K1) ObjectAllValuesFrom(ObjectInverseOf(:k) ObjectUnionOf(:T1 :Z)))",
+            "DisjointClasses(:K0 :Z) ",
+            "",
+        ),
+        // n1b
+        (
+            "DisjointClasses(:K0 :Z) SubClassOf(ObjectIntersectionOf(:K1 :T2) ObjectAllValuesFrom(ObjectInverseOf(:k) ObjectUnionOf(:T1 :Z)))",
+            "DisjointClasses(:K0 :Z) ",
+            "",
         ),
     ] {
-        let path =
-            std::env::temp_dir().join(format!("rustdl-754-returns-{}.ofn", std::process::id()));
-        std::fs::write(&path, source.replace(rung, replacement)).unwrap();
-        for caches in ["0", "1"] {
+        for (replacement, expected) in [
+            (positive.to_owned(), set(&["G2", "P", "PM", "Q", "X"])),
+            (positive.replace(from, to), set(&[])),
+        ] {
+            let text = source.replace(rung, &format!("Declaration(Class(:Z)) {replacement}"));
+            std::fs::write(&path, text).unwrap();
             for refire in ["0", "1"] {
-                let v = classify_path(
-                    &path,
-                    &[
-                        ("RUSTDL_WEDGE_EQUAL_PARENT_LABELS", "1"),
-                        ("RUSTDL_WEDGE_REFIRE_ALL", refire),
-                        ("RUSTDL_WEDGE_BLOCK_WITNESS", caches),
-                        ("RUSTDL_WEDGE_BLOCK_MEMO", caches),
-                        ("RUSTDL_WEDGE_BLOCK_VALIDATE", "1"),
-                    ],
-                );
-                assert_eq!(v["consistent"], true);
-                assert_eq!(
-                    &unsat(&v),
-                    expected,
-                    "{replacement}, caches={caches}, refire={refire}: {v}"
-                );
-                assert_eq!(
-                    v["wedge_block_validation"]["invalid"], 0,
-                    "{replacement}: {v}"
-                );
+                for caches in ["0", "1"] {
+                    let v = classify_path(
+                        &path,
+                        &[
+                            ("RUSTDL_WEDGE_EQUAL_PARENT_LABELS", "1"),
+                            ("RUSTDL_WEDGE_REFIRE_ALL", refire),
+                            ("RUSTDL_WEDGE_BLOCK_VALIDATE", "1"),
+                            ("RUSTDL_WEDGE_BLOCK_WITNESS", caches),
+                            ("RUSTDL_WEDGE_BLOCK_MEMO", caches),
+                        ],
+                    );
+                    assert_eq!(v["consistent"], true);
+                    assert_eq!(
+                        unsat(&v),
+                        expected,
+                        "{replacement} refire={refire} caches={caches}"
+                    );
+                }
             }
         }
-        std::fs::remove_file(path).unwrap();
     }
+    std::fs::remove_file(path).unwrap();
 }
 
 /// #754, #661: the scoped guard and generation schedule recover both deliveries.

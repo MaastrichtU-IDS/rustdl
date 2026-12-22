@@ -3255,7 +3255,8 @@ impl<'c> HyperEngine<'c> {
             ] {
                 let extra = ClauseIndexDelta::trigger_pos(delta, key).map(|i| &delta[i].1);
                 for &ci in base.get(key).into_iter().chain(extra).flatten() {
-                    if self.forces_parent_label(ci, edge, child, blocker, parent, candidate) {
+                    if self.may_deliver_parent_label(ci, edge, surplus, blocker, parent, candidate)
+                    {
                         *obligation = true;
                         return false;
                     }
@@ -3267,7 +3268,9 @@ impl<'c> HyperEngine<'c> {
             ] {
                 if let Some(ids) = choices.get(&surplus) {
                     for &ci in ids {
-                        if self.forces_parent_label(ci, edge, child, blocker, parent, candidate) {
+                        if self
+                            .may_deliver_parent_label(ci, edge, surplus, blocker, parent, candidate)
+                        {
                             *obligation = true;
                             return false;
                         }
@@ -3278,98 +3281,94 @@ impl<'c> HyperEngine<'c> {
         true
     }
 
-    /// Would copying the blocker's labels along this edge deliver a
-    /// missing class to the actual parent? Keep the two endpoints distinct.
-    /// The trigger index alone does not say where a surplus class occurs.
-    fn forces_parent_label(
+    /// #754: test a possible transfer on the candidate pair, binding
+    /// the two variables by the signed generating edge. A disjunct that
+    /// the older parent chose need not be forced. Refusing the block
+    /// leaves that choice to the ordinary calculus, never adds a label.
+    fn may_deliver_parent_label(
         &self,
         ci: usize,
         edge: Role,
-        child: &HyperNode,
+        surplus: ClassId,
         blocker: &HyperNode,
         parent: &[ClassId],
         candidate: &[ClassId],
     ) -> bool {
         let clause = self.clause(ci);
-        // C forces a witness and an unqualified maximum of one on a
-        // common super-role. The reverse generating edge already fills
-        // that slot, so the witness must be the parent. Read the rules,
-        // independent of which one fired first or which index owns it.
-        if let ([Atom::Class(c, X)], [Atom::Exists(r, dst, X)]) =
-            (clause.body.as_slice(), clause.head.as_slice())
+        let missing = |label: &ClassId| !parent.contains(label) && candidate.contains(label);
+        if let [Atom::Exists(role, filler, var) | Atom::AtLeast(role, Some(filler), 1.., var)] =
+            clause.head.as_slice()
         {
-            if child.has(*c) || !blocker.has(*c) || parent.contains(dst) || !candidate.contains(dst)
-            {
-                return false;
-            }
-            let key = c.index() as usize;
-            let extra = &self.extra_indexes.x_trigger;
-            let delta = ClauseIndexDelta::trigger_pos(extra, key).map(|i| &extra[i].1);
-            return self
-                .indexes
-                .x_trigger
-                .get(key)
-                .into_iter()
-                .chain(delta)
-                .flatten()
-                .any(|&bound| {
-                    let other = self.clause(bound);
-                    matches!(other.head.as_slice(), [Atom::AtMost(limit, None, 1, X)]
-                    if other.body == clause.body
-                        && role_matches(edge.flip(), *limit, self.sub_roles.as_ref())
-                        && role_matches(*r, *limit, self.sub_roles.as_ref()))
-                });
+            // The reverse edge and the witness must both count toward
+            // the same maximum, possibly on a common super-role.
+            return missing(filler)
+                && matches!(clause.body.as_slice(), [Atom::Class(label, v)] if *label == surplus && v == var)
+                && self.has_return_maximum(surplus, edge.flip(), *role);
         }
         let Some(Atom::Class(_, target)) = clause.head.first() else {
             return false;
         };
-        // A disjunction requires some alternative, never a particular
-        // one. Reject this copy only if the actual parent has none.
-        let mut covered = false;
+        let mut chosen = false;
         for head in &clause.head {
-            let Atom::Class(dst, v) = head else {
+            let Atom::Class(label, var) = head else {
                 return false;
             };
-            if v != target || parent.contains(dst) {
+            if var != target || parent.contains(label) {
                 return false;
             }
-            covered |= candidate.contains(dst);
+            chosen |= missing(label);
         }
-        if !covered {
+        if !chosen {
             return false;
         }
-        let mut roles = clause.body.iter().filter_map(|atom| match atom {
-            Atom::Role(r, from, to) => Some((*r, *from, *to)),
+        let Some((required, from, to)) = clause.body.iter().find_map(|a| match a {
+            Atom::Role(role, from, to) => Some((*role, *from, *to)),
             _ => None,
-        });
-        let Some((required, from, to)) = roles.next() else {
+        }) else {
             return false;
         };
-        if roles.next().is_some() || from == to {
-            return false;
-        }
-        let (source, role) = if to == *target {
+        let (source, actual) = if to == *target && from != to {
             (from, edge.flip())
-        } else if from == *target {
+        } else if from == *target && from != to {
             (to, edge)
         } else {
             return false;
         };
-        if !role_matches(role, required, self.sub_roles.as_ref()) {
+        if !role_matches(actual, required, self.sub_roles.as_ref()) {
             return false;
         }
-        let mut uses_surplus = false;
+        let mut trigger = false;
         for atom in &clause.body {
             match atom {
-                Atom::Role(..) => {}
-                Atom::Class(c, v) if *v == source && blocker.has(*c) => {
-                    uses_surplus |= !child.has(*c);
+                Atom::Class(label, v) if *v == source && blocker.has(*label) => {
+                    trigger |= *label == surplus;
                 }
-                Atom::Class(c, v) if v == target && parent.contains(c) => {}
+                Atom::Class(label, v) if v == target && parent.contains(label) => {}
+                Atom::Role(r, a, b) if (*r, *a, *b) == (required, from, to) => {}
                 _ => return false,
             }
         }
-        uses_surplus
+        trigger
+    }
+
+    fn has_return_maximum(&self, trigger: ClassId, reverse: Role, witness: Role) -> bool {
+        let key = trigger.index() as usize;
+        let delta = &self.extra_indexes.x_trigger;
+        let extra = ClauseIndexDelta::trigger_pos(delta, key).map(|i| &delta[i].1);
+        self.indexes
+            .x_trigger
+            .get(key)
+            .into_iter()
+            .chain(extra)
+            .flatten()
+            .any(|&ci| {
+                let cl = self.clause(ci);
+                matches!((cl.body.as_slice(), cl.head.as_slice()),
+                ([Atom::Class(label, v)], [Atom::AtMost(r, None, 1, w)])
+                    if *label == trigger && v == w
+                        && role_matches(reverse, *r, self.sub_roles.as_ref())
+                        && role_matches(witness, *r, self.sub_roles.as_ref()))
+            })
     }
 
     /// #765: a generated sibling may already have merged into the parent.
@@ -16086,7 +16085,7 @@ mod block_cache_parity_tests {
         let [seed, trigger, dst, alt] = [0, 1, 2, 3].map(ClassId::new);
         let edge = Role::Named(RoleId::new(0));
         let rejects = |base: &[DlClause], extra: &[DlClause], parent: &[ClassId]| {
-            let mut e = HyperEngine::new_with_prebuilt_extras(
+            let e = HyperEngine::new_with_prebuilt_extras(
                 base,
                 extra,
                 seed,
@@ -16094,6 +16093,10 @@ mod block_cache_parity_tests {
                 std::sync::Arc::new(build_disjoint_pairs(base)),
                 build_clause_index_delta(base.len(), extra, None),
             );
+            let mut roles = owl_dl_core::role_hierarchy::RoleHierarchyBuilder::with_roles(4);
+            roles.add_sub_role(RoleId::new(0), RoleId::new(2));
+            roles.add_sub_role(RoleId::new(1), RoleId::new(2));
+            let mut e = e.with_sub_roles_keep_index(roles.build());
             e.equal_parent_labels = true;
             let child = e.new_node();
             let blocker = e.new_node();
@@ -16122,6 +16125,12 @@ mod block_cache_parity_tests {
         };
         let witness = unary(Atom::Exists(edge.flip(), dst, X));
         let bound = unary(Atom::AtMost(edge.flip(), None, 1, X));
+        let sibling = unary(Atom::Exists(Role::Inverse(RoleId::new(1)), dst, X));
+        let shared = unary(Atom::AtMost(Role::Inverse(RoleId::new(2)), None, 1, X));
+        assert!(rejects(&sibling, &shared, &[seed]));
+        assert!(!rejects(&sibling, &bound, &[seed]));
+        let unrelated = unary(Atom::Exists(Role::Inverse(RoleId::new(3)), dst, X));
+        assert!(!rejects(&unrelated, &shared, &[seed]));
         assert!(rejects(&witness, &bound, &[seed]));
         assert!(rejects(&bound, &witness, &[seed]));
         assert!(!rejects(&witness, &bound, &[seed, dst]));
@@ -16155,13 +16164,12 @@ mod block_cache_parity_tests {
             head: vec![Atom::Class(dst, X)],
         }];
         let mut engine = HyperEngine::new(&clauses, seed).with_double_blocking();
-        let child = engine.new_node();
         let blocker = engine.new_node();
         let check = |e: &HyperEngine<'_>, edge, parent: &[ClassId]| {
-            e.forces_parent_label(
+            e.may_deliver_parent_label(
                 0,
                 edge,
-                &e.nodes[child.index()],
+                trigger,
                 &e.nodes[blocker.index()],
                 parent,
                 &[guard, dst],
@@ -16174,10 +16182,6 @@ mod block_cache_parity_tests {
         assert!(!check(&engine, role.flip(), &[guard]));
         assert!(check(&engine, role, &[guard]));
         assert!(!check(&engine, role, &[guard, dst]));
-        engine.add_label(child, other, DepSet::EMPTY);
-        assert!(check(&engine, role, &[guard]));
-        engine.add_label(child, trigger, DepSet::EMPTY);
-        assert!(!check(&engine, role, &[guard]));
     }
 
     /// #754: growing the child consumes a backwards trigger, then consumes

@@ -7,9 +7,12 @@ All notable changes to rustdl are documented here. Format is based on
 ## [Unreleased]
 
 ### Fixed
-- The experimental `RUSTDL_WEDGE_EQUAL_PARENT_LABELS` guard now catches
-  four stacked late-delivery cases involving conjunctions, disjunction
-  and inverse cardinality (#754, #661). Defaults are unchanged.
+- The experimental parent-label guard now finds disjunctive returns
+  triggered on either endpoint or later in a conjunction. It also checks
+  inverse witnesses bounded by a shared super-role (#754, #661).
+- The experimental parent-label guard (`RUSTDL_WEDGE_EQUAL_PARENT_LABELS`, default off) now
+  covers the four reviewed rewrites of the return rule in stacked deliveries (#754, #661).
+  Both the guard and re-firing remain off by default.
 
 ## [0.8.0] — 2026-12-22
 

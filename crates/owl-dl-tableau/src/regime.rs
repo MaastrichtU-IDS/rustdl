@@ -199,6 +199,8 @@ pub(crate) struct ContextRegime {
     /// Pair blocking is not proven to give a model there (`late1`, `cap_lp3`), so every
     /// block in such a context is noted (`TableauContext::note_block`).
     pub(crate) unencoded_chains: bool,
+    /// #674: signed first legs of proper chains when encoding falls back.
+    pub(crate) chain_prefixes: Vec<Role>,
     rel: std::cell::RefCell<HashMap<Role, Arc<Vec<ConceptId>>>>,
 }
 
@@ -227,6 +229,24 @@ impl ContextRegime {
         // the context's builder allowed it (`chain_edge_filter`, off on out-of-profile
         // input).
         let unencoded_chains = !encoded && !ctx.chains().is_empty();
+        let mut chain_prefixes = Vec::new();
+        // Preserve the explicit opt-outs and the separate late-reader path.
+        // For r s ⊑ t, an incoming r can start the chain, and an incoming
+        // inverse s can start its mirror. A pure transitivity axiom adds
+        // no distinct second role and is outside this guard's scope.
+        if unencoded_chains
+            && ns.is_none()
+            && owl_dl_core::nonsimple::encode_enabled()
+            && owl_dl_core::nonsimple::state_cap_retry_enabled()
+        {
+            for &(first, last, sup) in ctx.chains() {
+                if first != sup || last != sup {
+                    chain_prefixes.extend([first, last.flip()]);
+                }
+            }
+            chain_prefixes.sort_unstable();
+            chain_prefixes.dedup();
+        }
         let chain_sup =
             (edge_eq && !encoded && ctx.chain_edge_filter() && !ctx.chains().is_empty()).then(
                 || {
@@ -246,6 +266,7 @@ impl ContextRegime {
             edge_eq,
             chain_sup,
             unencoded_chains,
+            chain_prefixes,
             encoding: if encoded {
                 ContextEncoding::Encoded
             } else if late_unencoded {

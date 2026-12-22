@@ -1,13 +1,11 @@
 Prefix(:=<http://ex/#>)
 Ontology(<http://ex/lp3>
-# #674 stage 0, a known miss: `lp3` (`a∘r ⊑ t`, `t∘r ⊑ t2` under `X ⊑ ∀t2.D`; the `late1`
+# #674 fallback regression: `lp3` (`a∘r ⊑ t`, `t∘r ⊑ t2` under `X ⊑ ∀t2.D`; the `late1`
 # class) plus 100 transitive sub-roles of `t2` and 2,600 `X ⊑ ∀t2.D_k`. The automata are under
 # the state caps (`nonsimple-report` reads `encodable=yes`), but the encoding would add more
 # than `RUSTDL_NONSIMPLE_MAX_AXIOMS` (250,000) axioms, so it falls back on `output_cap`, which
-# the per-query retry does not cover. HermiT (oc_lp3.her): P, Q and X unsat. rustdl's
-# per-query surfaces read P and Q sat, counted in `unencoded_chain_block_sats`; `classify`
-# misses them too, signalled only by `completeness_guaranteed: false` and
-# `trusted_sat_refutations`.
+# the per-query retry does not cover. HermiT (oc_lp3.her): P, Q and X unsat. The tableau now checks the
+# incoming chain prefix. The classification wedge still misses P and Q (#661).
 Declaration(Class(:Q)) Declaration(Class(:P)) Declaration(Class(:X)) Declaration(Class(:Z)) Declaration(Class(:D))
 Declaration(ObjectProperty(:a)) Declaration(ObjectProperty(:b)) Declaration(ObjectProperty(:r)) Declaration(ObjectProperty(:t)) Declaration(ObjectProperty(:t2))
 SubObjectPropertyOf(ObjectPropertyChain(:a :r) :t)

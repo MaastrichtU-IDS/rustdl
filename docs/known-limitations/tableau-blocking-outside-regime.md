@@ -1,4 +1,4 @@
-# Tableau pair-blocking outside the #664 regime: a wrong `sat` with no signal
+# Tableau pair-blocking outside the #664 regime
 
 **Status: per-pair surfaces fixed by default when the encoding applies; classify residual open
 (#661).** Scope of #664 step A. The chain half is fixed by two flags (#671 PR 4), both on by
@@ -54,7 +54,7 @@ regime admits chains. All four rows above then read `unsat`, as HermiT does, and
 `PM` is found with the encoding alone too, so at default flags. The report line gains
 `encoded=true lift=…`.
 
-The historical gate still runs, with the same wrong `sat`, when:
+The following cases can still use unencoded blocking. The chain-prefix check below covers some of them.
 
 - the analysis falls back (`rustdl nonsimple-report` prints `encodable=` other than `yes`: the
   state cap, a non-regular RBox, a decomposed chain it cannot read back, or `out_of_profile`: a
@@ -81,7 +81,7 @@ fresh node once chains were present: the chain rule puts the chains' `sup` roles
 node's parent edge (`ro`: a fresh node's edge `{r363}`, every blocker's
 `{r99, r363, r365, r99⁻, r365⁻}`), and `ro`'s per-query `sat` ran to its deadline.
 
-**What runs now.** A main-tableau query in such a context runs main's rule first, unchanged,
+**What runs now.** A main-tableau query in such a context tries strict edge comparison first,
 under `RUSTDL_UNENCODED_CHAIN_STRICT_MS` (default 2,000). If it decides, that is the answer.
 Only if it gives up (the budget, the node cap or the depth cap, with the caller's own deadline
 still open) does a fresh context rerun it with a relaxed comparison on the chains' `sup` roles
@@ -123,23 +123,38 @@ means no `Sat` used a block. Pinned in `crates/owl-dl-cli/tests/tableau_parent_e
 (`uc1`, `uc1a`, `ml2t`, `ml2t_sup`, `lp1`, `lp2`, `lp4` and their `cap_`/control variants,
 `cap_lp3`).
 
-### Fallbacks the per-query retry does not rescue (#674 stage 0)
+### Chain prefixes when encoding falls back (#674)
 
-The retry below covers a state-cap fallback whose minimised automata fit. Two fallbacks stay
-unencoded on every surface, with the wrong `sat` above. Both are pinned as counted known misses
-in `crates/owl-dl-cli/tests/tableau_parent_eq_cli.rs`
-(`the_retry_fallbacks_are_counted_known_misses`, with the `#[ignore]`d `HermiT` sentinel
-`the_retry_fallbacks_match_hermit`):
+For `a ∘ r ⊑ t` and `t ∘ r ⊑ t2`, a node can have an incoming `t` from
+above its parent. Reusing an earlier node without that incoming edge can skip
+the next `r` edge. Then the source's `∀t2.D` never reaches a successor
+labelled `Z`, hiding the clash with `DisjointClasses(:Z :D)`.
+
+Before accepting a pair block, the main tableau checks each first leg of
+a binary chain and its mirror. An incoming role present only at the proposed
+blocked node rules out that blocker. Both ancestor and anywhere searches
+use the check, including when there are no inverse restrictions. Each context
+keeps at most two signed roles per chain and scans live incident edges.
+No encoding budget changes. A refusal can make the search expand more nodes.
+
+This check runs on unencoded input with encoding and retry enabled. It skips
+pure transitivity rules and the separate late-reader path. It compares role
+presence only. Equal incoming roles can have sources with different labels,
+so a surviving block still carries the #712 signal. The separate classification
+wedge can still miss P and Q (#661).
+
+`tableau_parent_eq_cli.rs::the_retry_fallbacks_match_hermit` checks both
+fallbacks at the defaults, including the satisfiable Z control.
 
 | fixture | fallback | `sat-expr` `P`, `Q` | `X` | `classify` | `HermiT` |
 |---|---|---|---|---|---|
-| `sc_lp3` (`lp3` plus 400 transitive sub-roles of `t2` and 400 `X ⊑ ∀t2.D_k`) | the state cap, after the retry (`state_cap=true … retry=minimised`) | **sat**, `unencoded_chain_block_sats: 1` | unsat | `[X]`, `trusted_sat_refutations: 404` | P, Q, X unsat |
-| `oc_lp3` (`lp3` plus 100 transitive sub-roles of `t2` and 2,600 `X ⊑ ∀t2.D_k`) | `output_cap` (`nonsimple-report`: `encodable=yes`) | **sat**, `unencoded_chain_block_sats: 1` | unsat | `[X]`, `trusted_sat_refutations: 2,604` | P, Q, X unsat |
+| `sc_lp3` (`lp3` plus 400 transitive sub-roles of `t2` and 400 `X ⊑ ∀t2.D_k`) | the state cap, after the retry (`state_cap=true … retry=minimised`) | unsat | unsat | `[X]`, `trusted_sat_refutations: 404` | P, Q, X unsat |
+| `oc_lp3` (`lp3` plus 100 transitive sub-roles of `t2` and 2,600 `X ⊑ ∀t2.D_k`) | `output_cap` (`nonsimple-report`: `encodable=yes`) | unsat | unsat | `[X]`, `trusted_sat_refutations: 2,604` | P, Q, X unsat |
 
 With `RUSTDL_NONSIMPLE_MAX_ROLE_STATES=500`, `sc_lp3`'s analysis succeeds
 (`max_role_states=405 … encodable=yes`) and the encoding falls back on `output_cap` instead.
 
-**What signals it, per surface:**
+**Signals for remaining unencoded blocks**
 - `sat-expr`, `subclass-expr`: `unencoded_chain_block_sats ≥ 1` and `completeness_guaranteed:
   false` in `--json`, and the #712 stderr note.
 - `sat`, `subclass`, `explain`: these have no `--json`, so the #712 stderr note is their only
@@ -161,10 +176,6 @@ With `RUSTDL_NONSIMPLE_MAX_ROLE_STATES=500`, `sc_lp3`'s analysis succeeds
   only `completeness_guaranteed: false` and `trusted_sat_refutations > 0`. `diagnose` and
   `report` carry the same two since #752, as a stderr warning, a `# completeness:` header line
   and an HTML banner.
-- `justify unsat P` (or `Q`) on `sc_lp3` returns a correct justification (7 and 8 axioms) while
-  `sat` reads the class satisfiable: the justifier finds the entailment, the satisfiability
-  probe does not.
-
 **Real files.** In the 1,920-file ORE pool, `ore_ont_1194`, `2738` and `2874` fall back on
 `output_cap` on every surface; the retry does not rescue them (#719's digest pass). None is known
 to give a counted wrong `Sat`: `classify` times out at 150 s on all three (no answer), and
@@ -241,21 +252,19 @@ a pair block in an unencoded context. It does not count analyses that fell back.
 whose answer needed no such block says nothing, and only `RUSTDL_NONSIMPLE_REPORT=1` shows the
 fallback (`state_cap=true`).
 
-The unread cap scales with `RUSTDL_NONSIMPLE_MAX_STATES`. At `=64` (unread cap 4,096), `cap_lp3`'s
-roughly 8,400 unread states exceed it, so the retry falls back where #719's uncapped retry
-encoded:
-- `sat Q` reads `sat`, a miss (`HermiT`: unsat), with the #712 note;
-- `sat Z` reads `sat`, which is right, with no note.
-
-`tableau_parent_eq_cli.rs::a_retry_past_the_unread_cap_is_flagged_where_it_misses` pins both.
-At the default caps (unread cap 262,144) `cap_lp3` encodes.
+At `RUSTDL_NONSIMPLE_MAX_STATES=64`, the 8,400 unread states in `cap_lp3`
+exceed the 4,096 unread-state budget. With 65,537 unrelated transitive roles
+the same happens at the default budget of 262,144. The fallback now answers
+`unsat` for Q and `sat` for Z in both cases. The CLI test
+`a_retry_past_the_unread_cap_still_checks_the_chain_prefix` also forces
+a total cap of 1, too small even for the reader.
 
 There is no memory guard: the RSS goes to the encoded ontology's preparation and search, not
 to the automata, and no portable guard can cap a process's RSS from inside a library call. A
 query's wall time is likewise not bounded by one deadline across preparation and search, as
 before #791.
 
-`RUSTDL_NONSIMPLE_STATE_CAP_RETRY=0` turns the retry off everywhere:
+`RUSTDL_NONSIMPLE_STATE_CAP_RETRY=0` disables both the retry and the fallback prefix check.
 - `prove`, `instance`, `instances` and `instances-expr` answer as before #791;
 - `sat`, `subclass` and the other scoped surfaces answer as before #719.
 

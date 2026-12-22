@@ -6,6 +6,11 @@ All notable changes to rustdl are documented here. Format is based on
 
 ## [Unreleased]
 
+### Fixed
+- The experimental parent-label guard (`RUSTDL_WEDGE_EQUAL_PARENT_LABELS`, default off) now
+  covers the four reviewed rewrites of the return rule in stacked deliveries (#754, #661).
+  Both the guard and re-firing remain off by default.
+
 ## [0.8.0] — 2026-12-22
 
 ### Breaking

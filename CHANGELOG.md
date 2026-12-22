@@ -6,6 +6,11 @@ All notable changes to rustdl are documented here. Format is based on
 
 ## [Unreleased]
 
+### Fixed
+- The experimental `RUSTDL_WEDGE_EQUAL_PARENT_LABELS` guard now catches
+  four stacked late-delivery cases involving conjunctions, disjunction
+  and inverse cardinality (#754, #661). Defaults are unchanged.
+
 ## [0.8.0] — 2026-12-22
 
 ### Breaking

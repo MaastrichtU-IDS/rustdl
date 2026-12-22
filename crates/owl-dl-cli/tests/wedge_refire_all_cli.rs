@@ -139,39 +139,75 @@ fn stacked_delivery_is_detected_even_with_refiring() {
     }
 }
 
-/// #754, #661: known miss. `HermiT` still finds all five empty classes
-/// when the return rule has a second premise. Retire this sentinel when
-/// the guard covers that shape and require the complete answer instead.
+/// #754, #661: conjunctions, disjunction and a forced identification.
+/// Each control breaks the return path. Expected sets from `HermiT`
+/// via ROBOT 1.9.11, classifying each rewrite of the same fixture.
 #[test]
-fn known_miss_stacked_conjunctive_return_is_signalled() {
+fn scoped_guard_handles_stacked_returns() {
     let source = include_str!("fixtures/wedge_refire/stacked.ofn");
     let rung = "SubClassOf(:T2 ObjectAllValuesFrom(ObjectInverseOf(:k) :T1))";
     assert_eq!(source.matches(rung).count(), 1);
-    let rewritten = source.replace(
-        rung,
-        "SubClassOf(ObjectIntersectionOf(:T2 :K1) ObjectAllValuesFrom(ObjectInverseOf(:k) :T1))",
-    );
-    let path =
-        std::env::temp_dir().join(format!("rustdl-754-conjunction-{}.ofn", std::process::id()));
-    std::fs::write(&path, rewritten).unwrap();
-    let v = classify_path(
-        &path,
-        &[
-            ("RUSTDL_WEDGE_EQUAL_PARENT_LABELS", "1"),
-            ("RUSTDL_WEDGE_REFIRE_ALL", "1"),
-            ("RUSTDL_WEDGE_BLOCK_VALIDATE", "1"),
-        ],
-    );
-    std::fs::remove_file(path).unwrap();
-    assert_eq!(v["consistent"], true);
-    assert_eq!(unsat(&v), set(&["G2"]), "known miss changed: {v}");
-    assert_eq!(v["completeness_guaranteed"], false);
-    let flagged = v["wedge_block_validation"]["flagged_sat_classes"]
-        .as_array()
-        .unwrap();
-    for name in ["P", "PM", "Q", "X"] {
-        let iri = format!("http://ex/#{name}");
-        assert!(flagged.iter().any(|c| c == &iri), "unflagged {name}: {v}");
+    let five = set(&["G2", "P", "PM", "Q", "X"]);
+    let none = BTreeSet::new();
+    for (replacement, expected) in [
+        (
+            "SubClassOf(ObjectIntersectionOf(:T2 :K1) ObjectAllValuesFrom(ObjectInverseOf(:k) :T1))",
+            &five,
+        ),
+        (
+            "SubClassOf(ObjectIntersectionOf(:K0 ObjectSomeValuesFrom(:k :T2)) :T1)",
+            &five,
+        ),
+        (
+            "SubClassOf(ObjectIntersectionOf(:T2 :K0) ObjectAllValuesFrom(ObjectInverseOf(:k) :T1))",
+            &none,
+        ),
+        ("SubClassOf(:T2 ObjectAllValuesFrom(:k :T1))", &none),
+        (
+            "Declaration(Class(:Z)) DisjointClasses(:Z :K0) SubClassOf(:T2 ObjectAllValuesFrom(ObjectInverseOf(:k) ObjectUnionOf(:T1 :Z)))",
+            &five,
+        ),
+        (
+            "Declaration(Class(:Z)) SubClassOf(:T2 ObjectAllValuesFrom(ObjectInverseOf(:k) ObjectUnionOf(:T1 :Z)))",
+            &none,
+        ),
+        (
+            "SubClassOf(:T2 ObjectIntersectionOf(ObjectSomeValuesFrom(ObjectInverseOf(:k) :T1) ObjectMaxCardinality(1 ObjectInverseOf(:k))))",
+            &five,
+        ),
+        (
+            "SubClassOf(:T2 ObjectIntersectionOf(ObjectSomeValuesFrom(ObjectInverseOf(:k) :T1) ObjectMaxCardinality(2 ObjectInverseOf(:k))))",
+            &none,
+        ),
+    ] {
+        let path =
+            std::env::temp_dir().join(format!("rustdl-754-returns-{}.ofn", std::process::id()));
+        std::fs::write(&path, source.replace(rung, replacement)).unwrap();
+        for caches in ["0", "1"] {
+            for refire in ["0", "1"] {
+                let v = classify_path(
+                    &path,
+                    &[
+                        ("RUSTDL_WEDGE_EQUAL_PARENT_LABELS", "1"),
+                        ("RUSTDL_WEDGE_REFIRE_ALL", refire),
+                        ("RUSTDL_WEDGE_BLOCK_WITNESS", caches),
+                        ("RUSTDL_WEDGE_BLOCK_MEMO", caches),
+                        ("RUSTDL_WEDGE_BLOCK_VALIDATE", "1"),
+                    ],
+                );
+                assert_eq!(v["consistent"], true);
+                assert_eq!(
+                    &unsat(&v),
+                    expected,
+                    "{replacement}, caches={caches}, refire={refire}: {v}"
+                );
+                assert_eq!(
+                    v["wedge_block_validation"]["invalid"], 0,
+                    "{replacement}: {v}"
+                );
+            }
+        }
+        std::fs::remove_file(path).unwrap();
     }
 }
 

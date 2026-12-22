@@ -1688,6 +1688,9 @@ pub struct ClauseIndexes {
     /// only this list instead of every clause at every node. Ascending order ⇒
     /// the MRV first-found tie-break is identical to the old full scan.
     nonhorn: Vec<(usize, Option<ClassId>)>,
+    // #754: keep disjunctions out of Horn event dispatch. Only edge
+    // returns with class alternatives can participate in the scoped guard.
+    return_choices: hashbrown::HashMap<ClassId, SmallVec<[usize; 1]>>,
     /// What [`HyperEngine::compute_visible_nominals`] reads from these base
     /// clauses, computed once and shared by every engine built on this index.
     /// Classify builds an engine per class and per pair, so scanning every
@@ -1966,6 +1969,9 @@ pub struct ClauseIndexDelta {
     pos_first_target_trigger: Vec<(usize, Vec<usize>)>,
     empty_body: Vec<usize>,
     nonhorn: Vec<(usize, Option<ClassId>)>,
+    // #754: keep disjunctions out of Horn event dispatch. Only edge
+    // returns with class alternatives can participate in the scoped guard.
+    return_choices: hashbrown::HashMap<ClassId, SmallVec<[usize; 1]>>,
     /// Pairwise disjointness contributed by the extra clauses (the per-pair
     /// `¬sup` clash pair; advisor B4 — consulted alongside the shared base
     /// set, never cloned into it).
@@ -2002,6 +2008,7 @@ impl ClauseIndexDelta {
 trait ClauseIndexSink {
     fn push_match_plan(&mut self, ci: usize, plan: Option<ClauseMatchPlan>);
     fn push_nonhorn(&mut self, ci: usize, anchor: Option<ClassId>);
+    fn push_return_choice(&mut self, c: ClassId, ci: usize);
     fn push_empty_body(&mut self, ci: usize);
     fn push_x_trigger(&mut self, key: usize, ci: usize);
     fn push_succ_trigger(&mut self, key: usize, ci: usize);
@@ -2053,6 +2060,9 @@ impl ClauseIndexSink for ClauseIndexes {
     fn push_nonhorn(&mut self, ci: usize, anchor: Option<ClassId>) {
         self.nonhorn.push((ci, anchor));
     }
+    fn push_return_choice(&mut self, c: ClassId, ci: usize) {
+        self.return_choices.entry(c).or_default().push(ci);
+    }
     fn push_empty_body(&mut self, ci: usize) {
         self.empty_body.push(ci);
     }
@@ -2087,6 +2097,9 @@ impl ClauseIndexSink for ClauseIndexDelta {
     }
     fn push_nonhorn(&mut self, ci: usize, anchor: Option<ClassId>) {
         self.nonhorn.push((ci, anchor));
+    }
+    fn push_return_choice(&mut self, c: ClassId, ci: usize) {
+        self.return_choices.entry(c).or_default().push(ci);
     }
     fn push_empty_body(&mut self, ci: usize) {
         self.empty_body.push(ci);
@@ -2137,6 +2150,15 @@ fn index_one_clause<S: ClauseIndexSink>(
             _ => None,
         });
         sink.push_nonhorn(ci, anchor);
+        if cl.head.iter().all(|atom| matches!(atom, Atom::Class(..)))
+            && cl.body.iter().any(|atom| matches!(atom, Atom::Role(..)))
+        {
+            for atom in &cl.body {
+                if let Atom::Class(c, _) = atom {
+                    sink.push_return_choice(*c, ci);
+                }
+            }
+        }
         return;
     }
     if cl.body.is_empty() {
@@ -3233,9 +3255,22 @@ impl<'c> HyperEngine<'c> {
             ] {
                 let extra = ClauseIndexDelta::trigger_pos(delta, key).map(|i| &delta[i].1);
                 for &ci in base.get(key).into_iter().chain(extra).flatten() {
-                    if self.forces_parent_label(ci, edge, parent, candidate) {
+                    if self.forces_parent_label(ci, edge, child, blocker, parent, candidate) {
                         *obligation = true;
                         return false;
+                    }
+                }
+            }
+            for choices in [
+                &self.indexes.return_choices,
+                &self.extra_indexes.return_choices,
+            ] {
+                if let Some(ids) = choices.get(&surplus) {
+                    for &ci in ids {
+                        if self.forces_parent_label(ci, edge, child, blocker, parent, candidate) {
+                            *obligation = true;
+                            return false;
+                        }
                     }
                 }
             }
@@ -3243,35 +3278,98 @@ impl<'c> HyperEngine<'c> {
         true
     }
 
-    /// Does C(child) and the generating edge imply D(parent) where only
-    /// the blocker's parent has D? Check the signed role in body order.
+    /// Would copying the blocker's labels along this edge deliver a
+    /// missing class to the actual parent? Keep the two endpoints distinct.
+    /// The trigger index alone does not say where a surplus class occurs.
     fn forces_parent_label(
         &self,
         ci: usize,
         edge: Role,
+        child: &HyperNode,
+        blocker: &HyperNode,
         parent: &[ClassId],
         candidate: &[ClassId],
     ) -> bool {
         let clause = self.clause(ci);
-        let [Atom::Class(dst, target)] = clause.head.as_slice() else {
+        // C forces a witness and an unqualified maximum of one on a
+        // common super-role. The reverse generating edge already fills
+        // that slot, so the witness must be the parent. Read the rules,
+        // independent of which one fired first or which index owns it.
+        if let ([Atom::Class(c, X)], [Atom::Exists(r, dst, X)]) =
+            (clause.body.as_slice(), clause.head.as_slice())
+        {
+            if child.has(*c) || !blocker.has(*c) || parent.contains(dst) || !candidate.contains(dst)
+            {
+                return false;
+            }
+            let key = c.index() as usize;
+            let extra = &self.extra_indexes.x_trigger;
+            let delta = ClauseIndexDelta::trigger_pos(extra, key).map(|i| &extra[i].1);
+            return self
+                .indexes
+                .x_trigger
+                .get(key)
+                .into_iter()
+                .chain(delta)
+                .flatten()
+                .any(|&bound| {
+                    let other = self.clause(bound);
+                    matches!(other.head.as_slice(), [Atom::AtMost(limit, None, 1, X)]
+                    if other.body == clause.body
+                        && role_matches(edge.flip(), *limit, self.sub_roles.as_ref())
+                        && role_matches(*r, *limit, self.sub_roles.as_ref()))
+                });
+        }
+        let Some(Atom::Class(_, target)) = clause.head.first() else {
             return false;
         };
-        let ([Atom::Class(_, source), Atom::Role(required, from, to)]
-        | [Atom::Role(required, from, to), Atom::Class(_, source)]) = clause.body.as_slice()
-        else {
-            return false;
-        };
-        if source == target || parent.contains(dst) || !candidate.contains(dst) {
+        // A disjunction requires some alternative, never a particular
+        // one. Reject this copy only if the actual parent has none.
+        let mut covered = false;
+        for head in &clause.head {
+            let Atom::Class(dst, v) = head else {
+                return false;
+            };
+            if v != target || parent.contains(dst) {
+                return false;
+            }
+            covered |= candidate.contains(dst);
+        }
+        if !covered {
             return false;
         }
-        let role = if from == source && to == target {
-            edge.flip()
-        } else if to == source && from == target {
-            edge
+        let mut roles = clause.body.iter().filter_map(|atom| match atom {
+            Atom::Role(r, from, to) => Some((*r, *from, *to)),
+            _ => None,
+        });
+        let Some((required, from, to)) = roles.next() else {
+            return false;
+        };
+        if roles.next().is_some() || from == to {
+            return false;
+        }
+        let (source, role) = if to == *target {
+            (from, edge.flip())
+        } else if from == *target {
+            (to, edge)
         } else {
             return false;
         };
-        role_matches(role, *required, self.sub_roles.as_ref())
+        if !role_matches(role, required, self.sub_roles.as_ref()) {
+            return false;
+        }
+        let mut uses_surplus = false;
+        for atom in &clause.body {
+            match atom {
+                Atom::Role(..) => {}
+                Atom::Class(c, v) if *v == source && blocker.has(*c) => {
+                    uses_surplus |= !child.has(*c);
+                }
+                Atom::Class(c, v) if v == target && parent.contains(c) => {}
+                _ => return false,
+            }
+        }
+        uses_surplus
     }
 
     /// #765: a generated sibling may already have merged into the parent.
@@ -15979,6 +16077,107 @@ mod block_cache_parity_tests {
         );
         engine.add_label(HNode(0), delivered, DepSet::EMPTY);
         assert!(engine.is_blocked(child), "both pairs now match");
+    }
+
+    /// Exercise the blocking decision itself. A wrong rejection can
+    /// leave the final ontology answer unchanged and still cost a search.
+    #[test]
+    fn scoped_returns_respect_alternatives_and_inverse_limits_across_indexes() {
+        let [seed, trigger, dst, alt] = [0, 1, 2, 3].map(ClassId::new);
+        let edge = Role::Named(RoleId::new(0));
+        let rejects = |base: &[DlClause], extra: &[DlClause], parent: &[ClassId]| {
+            let mut e = HyperEngine::new_with_prebuilt_extras(
+                base,
+                extra,
+                seed,
+                std::sync::Arc::new(build_clause_indexes(base, None)),
+                std::sync::Arc::new(build_disjoint_pairs(base)),
+                build_clause_index_delta(base.len(), extra, None),
+            );
+            e.equal_parent_labels = true;
+            let child = e.new_node();
+            let blocker = e.new_node();
+            e.nodes[child.index()].parent_role = Some(edge);
+            e.add_label(blocker, trigger, DepSet::EMPTY);
+            let mut obligation = false;
+            let allowed =
+                e.parent_labels_match(child, blocker, parent, &[seed, dst, alt], &mut obligation);
+            assert_eq!(obligation, !allowed);
+            obligation
+        };
+        let choice = [DlClause {
+            body: vec![Atom::Role(edge, X, 1), Atom::Class(trigger, 1)],
+            head: vec![Atom::Class(dst, X), Atom::Class(alt, X)],
+        }];
+        assert!(rejects(&[], &choice, &[seed]));
+        assert!(rejects(&choice, &[], &[seed]));
+        assert!(!rejects(&[], &choice, &[seed, alt]));
+        assert!(!rejects(&choice, &[], &[seed, dst]));
+
+        let unary = |head| {
+            [DlClause {
+                body: vec![Atom::Class(trigger, X)],
+                head: vec![head],
+            }]
+        };
+        let witness = unary(Atom::Exists(edge.flip(), dst, X));
+        let bound = unary(Atom::AtMost(edge.flip(), None, 1, X));
+        assert!(rejects(&witness, &bound, &[seed]));
+        assert!(rejects(&bound, &witness, &[seed]));
+        assert!(!rejects(&witness, &bound, &[seed, dst]));
+        assert!(!rejects(
+            &unary(Atom::Exists(edge, dst, X)),
+            &bound,
+            &[seed]
+        ));
+        for limit in [
+            Atom::AtMost(edge, None, 1, X),
+            Atom::AtMost(edge.flip(), Some(alt), 1, X),
+            Atom::AtMost(edge.flip(), None, 2, X),
+        ] {
+            assert!(!rejects(&witness, &unary(limit), &[seed]));
+        }
+    }
+
+    /// #661 / #754: the copy gets the blocker's child labels but keeps
+    /// its own parent. A surplus on the older parent cannot meet a premise.
+    #[test]
+    fn conjunctive_return_checks_both_endpoints_and_the_signed_role() {
+        let role = Role::Named(RoleId::new(0));
+        let [seed, trigger, other, guard, dst] = [0, 1, 2, 3, 4].map(ClassId::new);
+        let clauses = [DlClause {
+            body: vec![
+                Atom::Class(guard, X),
+                Atom::Class(other, 1),
+                Atom::Role(role, X, 1),
+                Atom::Class(trigger, 1),
+            ],
+            head: vec![Atom::Class(dst, X)],
+        }];
+        let mut engine = HyperEngine::new(&clauses, seed).with_double_blocking();
+        let child = engine.new_node();
+        let blocker = engine.new_node();
+        let check = |e: &HyperEngine<'_>, edge, parent: &[ClassId]| {
+            e.forces_parent_label(
+                0,
+                edge,
+                &e.nodes[child.index()],
+                &e.nodes[blocker.index()],
+                parent,
+                &[guard, dst],
+            )
+        };
+        engine.add_label(blocker, trigger, DepSet::EMPTY);
+        assert!(!check(&engine, role, &[guard]));
+        engine.add_label(blocker, other, DepSet::EMPTY);
+        assert!(!check(&engine, role, &[]));
+        assert!(!check(&engine, role.flip(), &[guard]));
+        assert!(check(&engine, role, &[guard]));
+        assert!(!check(&engine, role, &[guard, dst]));
+        engine.add_label(child, other, DepSet::EMPTY);
+        assert!(check(&engine, role, &[guard]));
+        engine.add_label(child, trigger, DepSet::EMPTY);
+        assert!(!check(&engine, role, &[guard]));
     }
 
     /// #754: growing the child consumes a backwards trigger, then consumes

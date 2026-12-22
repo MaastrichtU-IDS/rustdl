@@ -22,34 +22,49 @@ the guard applies two rules.
 - Equal child labels require equal parent labels.
 - When the blocker has extra labels, reject the block if a surplus class
   would send a missing fact to the parent over the generating edge.
-  The check covers a direct Horn rule with one class and one role in the
-  body and a class on the opposite endpoint in the head. The destination
-  must be present on the blocker's parent. Role matching uses the hierarchy
-  available to the engine.
+  The following checks only refuse a block. They never add a fact or
+  select a disjunct.
+
+For a rule with one role atom, match its direction using the role
+hierarchy. Evaluate class premises on the copied child (the blocker)
+and the actual parent. At least one child premise must use a surplus
+label. If all head alternatives are classes on the parent, check whether
+the blocker's parent satisfies one while the actual parent satisfies none.
+A separate index by body class finds these disjunctions without putting
+them in Horn event dispatch.
+
+For two rules with the same single class premise C, check whether C
+requires both an existential witness in D and an unqualified maximum of
+one. The witness role and the reverse generating edge must both fall under
+the bounded role. Then the existing parent and witness must coincide.
+Reject the block when the blocker's parent has D but the actual parent
+lacks it. The two rules may come from different clause indexes.
 
 When the child gains a surplus class, that class no longer distinguishes
 the blocker. A cached negative decision must therefore be invalidated
 even by a write to the child itself. The default subset rule keeps its
 existing cache behaviour.
 
-### Known misses with the guard enabled
+### Stacked return rules
 
-The backwards check in `forces_parent_label` depends on the shape of the
-lowered clause. The 43/43 result covers the tested pattern. It does not
-establish completeness for stacked delivery. The [#794 review](https://github.com/MaastrichtU-IDS/rustdl/pull/794#issuecomment-7912394944)
-reports four variants of the return rung `T2 ⊑ ∀k⁻.T1` with the same five
-unsatisfiable classes under HermiT (`G2 P PM Q X`).
+The [#794 review](https://github.com/MaastrichtU-IDS/rustdl/pull/794#issuecomment-7912394944)
+reported four variants of the rung `T2 ⊑ ∀k⁻.T1`. The test
+`scoped_guard_handles_stacked_returns` rewrites `stacked.ofn` and compares
+the exact set of unsatisfiable classes with HermiT. With the guard on,
+all four variants give `G2 P PM Q X` and all four controls give the empty
+set. The test crosses re-firing on and off with both blocking caches on
+and off. Each run also checks consistency and zero invalid exits.
 
-- `T2 ⊓ K1 ⊑ ∀k⁻.T1`
-- `T2 ⊑ ∀k⁻.(T1 ⊔ Z)`
-- `T2 ⊑ ∃k⁻.T1 ⊓ ≤1 k⁻`
-- `K0 ⊓ ∃k.T2 ⊑ T1`
+| Return rule | Control |
+|---|---|
+| T2 ⊓ K1 ⊑ ∀k⁻.T1 | Replace K1 by K0 |
+| K0 ⊓ ∃k.T2 ⊑ T1 | Use T2 ⊑ ∀k.T1, reversing the original return direction |
+| T2 ⊑ ∀k⁻.(T1 ⊔ Z), with fresh Z disjoint from K0 | Remove the disjointness |
+| T2 ⊑ ∃k⁻.T1 ⊓ ≤1 k⁻ | Raise the bound to two |
 
-These are fixture-specific variants. The formulas need not be equivalent
-in isolation. Each still misses `P PM Q X` with the guard on. The CLI test
-`known_miss_stacked_conjunctive_return_is_signalled` constructs the first
-variant from `stacked.ofn` and checks that validation flags all four
-classes with both switches enabled.
+These checks cover the stated clause shapes. They do not establish a
+general model construction for subset blocking. Rules involving multiple
+edges, mixed heads or qualified bounds need separate arguments.
 
 ### Consistency verification
 

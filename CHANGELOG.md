@@ -159,6 +159,9 @@ All notable changes to rustdl are documented here. Format is based on
 - Classification now recognizes functional self-predecessors when the
   witness class itself guarantees the maximum, including via an outgoing
   edge and its domain restriction (#765).
+- Classification also checks inherited witness requirements, directed
+  subproperty paths, inverse ranges and typed return edges when proving
+  a common maximum of one (#765).
 - **#765** Default classification now detects the w0724 qualified maximum clash
   through told subclass and subproperty paths, global unqualified maximum one,
   minimum one, and their combination. No blocking switch changes.

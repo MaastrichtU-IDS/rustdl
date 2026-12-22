@@ -44,6 +44,7 @@ use owl_dl_reasoner::{
     render_proof_with_defs,
 };
 
+mod incremental;
 mod json_out;
 mod report;
 
@@ -60,6 +61,15 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum Command {
+    /// Serve one experimental incremental classification session on stdin/stdout.
+    Incremental {
+        /// Read one JSON request per line and flush one response per request.
+        #[arg(long, required = true)]
+        jsonl: bool,
+        /// Cache the last eligible Functional Syntax snapshot for replace requests.
+        #[arg(long)]
+        reuse_syntax: bool,
+    },
     /// Diagnostic (layer 2 of the pure-EL guard): what the EL lowering drops or weakens
     /// on an input the saturation fast path certifies complete. Empty `classify` and
     /// `realize` lists mean the certification is backed by the rules the saturator got.
@@ -2486,6 +2496,7 @@ fn run() -> Result<()> {
     };
 
     match command {
+        Command::Incremental { reuse_syntax, .. } => incremental::run(reuse_syntax)?,
         Command::Unlowered { file } => {
             let onto = parse_ofn(&file)?;
             let found =

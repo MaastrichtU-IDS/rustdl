@@ -249,6 +249,13 @@ impl ElSession {
         Ok((result, index))
     }
 
+    /// Exact committed source, including declarations and annotations.
+    /// Use this to validate a proposed delta against the current revision.
+    #[must_use]
+    pub fn source(&self) -> &SetOntology<RcStr> {
+        &self.source
+    }
+
     /// The committed taxonomy. After a local update the work counters are
     /// those of the module run. Query methods cover the entire revision.
     #[must_use]

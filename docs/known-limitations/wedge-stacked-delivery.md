@@ -76,14 +76,48 @@ at 120 seconds in the review net before the #808 safeguard. Generating
 a witness can enrich a node after the blocking scan. The next node can
 then have the same labels as older nodes but a less informative parent.
 
-The opt-in guard counts comparisons of equal children with strictly
-different, subset-related parent labels in scans that find no blocker.
-Once the graph has more nodes than logical clauses and the decision
-has accumulated at least 128 such comparisons, the next Horn event
-returns `Stalled` for fallback. The count survives branch restoration and resets
-for a fresh decision. Successful scans and validation do not contribute.
-This work limit can also interrupt a finite search. It neither proves
-nontermination nor permits a weaker block.
+### Recursive growth safeguard (#808)
+
+Count a failed scan once if it refused at least one equal child because
+the current parent's labels were a strict subset of the older parent's.
+A successful scan costs nothing, regardless of earlier refusals. Cache
+hits, shadow scans and validation also cost nothing. The count survives
+branch restoration and resets for a fresh decision.
+
+Let N be the number of logical clauses, including the query delta. The
+next Horn event yields `Stalled` for fallback only when the graph has
+more than N nodes and at least `max(128, N)` scans have failed this way.
+The node condition protects finite searches such as SIO. The minimum
+allows small recursive cases to make progress. This work limit can still
+interrupt a finite search. It neither proves divergence nor relaxes a block.
+
+The original #810 comparison counter could consume 128 units in a single
+wide scan. On `ore_ont_15108`, review found 434 additional stalls and
+a timeout beyond 600 seconds with a 1000 ms pair budget. Counting scans
+alone at a fixed 128 still lost 434 trusted results locally. With the
+cutoff disabled, a trace reached 256 refused scans within one decision
+on a pool of over 4,100 clauses. This motivated scaling by clause count.
+
+Guard-on release runs against #807 (`58e774b`), one Rayon thread,
+re-firing off, alternating binaries. Times are median CPU seconds on
+the same Linux host. The 15108 input was the ORE 2015 sample file and
+10908 was converted to functional syntax with ROBOT 1.9.8.
+
+| Input | Pair timeout | Runs per build | #807 | Revised #810 |
+|---|---|---:|---:|---:|
+| ore_ont_15108 | default | 3 | 3.353 | 3.360 |
+| ore_ont_15108 | 1000 ms | 3 | 3.192 | 3.244 |
+| ore-10908-sroiq | default | 7 | 0.654 | 0.672 |
+| ore-10908-sroiq | 1000 ms | 7 | 0.664 | 0.641 |
+
+Parsed JSON matched across both builds and budgets for each input.
+All runs reported `incomplete: false`. This comparison checks for
+regressions against #807 and does not establish logical completeness.
+
+The finite regression builds 131 clauses and 131 nodes. It checks that
+a scan across 128 older candidates costs one unit and that pending Horn
+consequences still fire at the node boundary. Adding one node checks
+both sides of the scaled allowance.
 
 The review measured 7.78 versus 7.14 CPU seconds on galen with the guard
 enabled (about 9% above base). Both flags remain off by default.

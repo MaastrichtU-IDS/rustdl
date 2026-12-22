@@ -396,9 +396,11 @@ mod tests {
 
     #[test]
     fn exact_skip_preserves_group_size_and_resumes_after_an_edit() {
-        let group = (0..32)
-            .map(|n| format!("SubClassOf(<urn:A{n}> <urn:B>)"))
-            .collect::<String>();
+        use std::fmt::Write as _;
+        let mut group = String::new();
+        for n in 0..32 {
+            write!(group, "SubClassOf(<urn:A{n}> <urn:B>)").expect("write to string");
+        }
         let text = format!("Ontology({group}Declaration(Class(<urn:C>)))");
         let prior = Snapshot::scan(text.clone()).expect("valid layout");
         let same = Layout::with_prior(&text, Some(&prior)).expect("unchanged");

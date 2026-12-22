@@ -87,6 +87,9 @@ in the reversed control.
 
 ### Remaining limitations
 
+The guard checks one generating edge. It does not cover joins across
+multiple edges.
+
 The reverse witness check requires the same trigger for generation
 and the unqualified maximum. It does not cover a superclass bound
 (`Mx ⊑ ≤1 k⁻`), `InverseFunctionalObjectProperty(:k)` or a qualified

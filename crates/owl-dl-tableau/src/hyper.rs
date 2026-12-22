@@ -16177,7 +16177,7 @@ mod block_cache_parity_tests {
     fn scoped_returns_respect_alternatives_and_inverse_limits_across_indexes() {
         let [seed, trigger, dst, alt] = [0, 1, 2, 3].map(ClassId::new);
         let edge = Role::Named(RoleId::new(0));
-        let rejects = |base: &[DlClause], extra: &[DlClause], parent: &[ClassId]| {
+        let rejects_on = |role, base: &[DlClause], extra: &[DlClause], parent: &[ClassId]| {
             let e = HyperEngine::new_with_prebuilt_extras(
                 base,
                 extra,
@@ -16193,7 +16193,7 @@ mod block_cache_parity_tests {
             e.equal_parent_labels = true;
             let child = e.new_node();
             let blocker = e.new_node();
-            e.nodes[child.index()].parent_role = Some(edge);
+            e.nodes[child.index()].parent_role = Some(role);
             e.add_label(blocker, trigger, DepSet::EMPTY);
             let mut obligation = false;
             let mut refused = false;
@@ -16212,6 +16212,9 @@ mod block_cache_parity_tests {
             assert_eq!(obligation, !allowed);
             obligation
         };
+        let rejects = |base: &[DlClause], extra: &[DlClause], parent: &[ClassId]| {
+            rejects_on(edge, base, extra, parent)
+        };
         let choice = [DlClause {
             body: vec![Atom::Role(edge, X, 1), Atom::Class(trigger, 1)],
             head: vec![Atom::Class(dst, X), Atom::Class(alt, X)],
@@ -16220,6 +16223,12 @@ mod block_cache_parity_tests {
         assert!(rejects(&choice, &[], &[seed]));
         assert!(!rejects(&[], &choice, &[seed, alt]));
         assert!(!rejects(&choice, &[], &[seed, dst]));
+
+        // The surplus trigger is the second class atom, after the parent premise.
+        let mut second = choice;
+        second[0].body.insert(0, Atom::Class(seed, X));
+        assert!(rejects(&second, &[], &[seed]));
+        assert!(rejects(&[], &second, &[seed]));
 
         let unary = |head| {
             [DlClause {
@@ -16232,6 +16241,10 @@ mod block_cache_parity_tests {
         let sibling = unary(Atom::Exists(Role::Inverse(RoleId::new(1)), dst, X));
         let shared = unary(Atom::AtMost(Role::Inverse(RoleId::new(2)), None, 1, X));
         assert!(rejects(&sibling, &shared, &[seed]));
+        // The witness still counts toward role 2's bound, but the reverse
+        // of a generating edge on role 3 does not.
+        let outside = Role::Named(RoleId::new(3));
+        assert!(!rejects_on(outside, &sibling, &shared, &[seed]));
         assert!(!rejects(&sibling, &bound, &[seed]));
         let unrelated = unary(Atom::Exists(Role::Inverse(RoleId::new(3)), dst, X));
         assert!(!rejects(&unrelated, &shared, &[seed]));

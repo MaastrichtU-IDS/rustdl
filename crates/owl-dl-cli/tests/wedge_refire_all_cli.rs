@@ -196,23 +196,6 @@ SubClassOf(:Z <http://www.w3.org/2002/07/owl#Nothing>)
     std::fs::remove_file(path).unwrap();
 }
 
-/// Known miss n2b (#754). `HermiT` also finds P, PM, Q and X empty.
-/// Replace the partial expectation when the unanchored return is handled.
-#[test]
-fn known_miss_n2b_unanchored_disjunction() {
-    let source = include_str!("fixtures/wedge_refire/stacked.ofn");
-    let rung = "SubClassOf(:T2 ObjectAllValuesFrom(ObjectInverseOf(:k) :T1))";
-    assert_eq!(source.matches(rung).count(), 1);
-    let path = std::env::temp_dir().join(format!("rustdl-754-n2b-{}.ofn", std::process::id()));
-    let rules = "Declaration(Class(:Z)) DisjointClasses(:K0 :Z)
-SubClassOf(ObjectSomeValuesFrom(:k :T2) ObjectUnionOf(:T1 :Z))";
-    std::fs::write(&path, source.replace(rung, rules)).unwrap();
-    let v = classify_path(&path, &[("RUSTDL_WEDGE_EQUAL_PARENT_LABELS", "1")]);
-    std::fs::remove_file(path).unwrap();
-    assert_eq!(v["consistent"], true);
-    assert_eq!(unsat(&v), set(&["G2"]));
-}
-
 /// #754, #661: only the constrained return rules empty all five classes.
 /// Check their satisfiable controls under both cache and refire settings.
 #[test]
@@ -241,6 +224,41 @@ fn stacked_return_obligations_and_controls() {
             "SubClassOf(ObjectIntersectionOf(:K0 ObjectSomeValuesFrom(:k :T2)) :T1)",
             ":K0",
             ":Z",
+        ),
+        // The two edges count toward the same inverse maximum only
+        // when the generating edge is oriented correctly.
+        (
+            "Declaration(ObjectProperty(:witness))
+Declaration(ObjectProperty(:bound))
+SubObjectPropertyOf(:k :bound)
+SubObjectPropertyOf(:witness :bound)
+SubClassOf(:T2 ObjectIntersectionOf(ObjectSomeValuesFrom(ObjectInverseOf(:witness) :T1) ObjectMaxCardinality(1 ObjectInverseOf(:bound))))",
+            "SubObjectPropertyOf(:k :bound)",
+            "SubObjectPropertyOf(ObjectInverseOf(:k) :bound)",
+        ),
+        // n2b
+        (
+            "DisjointClasses(:K0 :Z) SubClassOf(ObjectSomeValuesFrom(:k :T2) ObjectUnionOf(:T1 :Z))",
+            "DisjointClasses(:K0 :Z) ",
+            "",
+        ),
+        // n2
+        (
+            "DisjointClasses(:K0 :Z) SubClassOf(ObjectIntersectionOf(:K0 ObjectSomeValuesFrom(:k :T2)) ObjectUnionOf(:T1 :Z))",
+            "DisjointClasses(:K0 :Z) ",
+            "",
+        ),
+        // n1
+        (
+            "DisjointClasses(:K0 :Z) SubClassOf(ObjectIntersectionOf(:T2 :K1) ObjectAllValuesFrom(ObjectInverseOf(:k) ObjectUnionOf(:T1 :Z)))",
+            "DisjointClasses(:K0 :Z) ",
+            "",
+        ),
+        // n1b
+        (
+            "DisjointClasses(:K0 :Z) SubClassOf(ObjectIntersectionOf(:K1 :T2) ObjectAllValuesFrom(ObjectInverseOf(:k) ObjectUnionOf(:T1 :Z)))",
+            "DisjointClasses(:K0 :Z) ",
+            "",
         ),
     ] {
         for (replacement, expected) in [

@@ -37,17 +37,22 @@ def cases(directory):
 
 
 def rewrites(directory):
-    """Four bases × five depths × four positive/negative return pairs."""
+    """Four bases × five depths × eight positive/negative return pairs."""
     rung = "SubClassOf(:T2 ObjectAllValuesFrom(ObjectInverseOf(:k) :T1))"
     returns = {
         "child": "SubClassOf(ObjectIntersectionOf(:T2 :K1) ObjectAllValuesFrom(ObjectInverseOf(:k) :T1))",
         "choice": "DisjointClasses(:K0 :Z) SubClassOf(:T2 ObjectAllValuesFrom(ObjectInverseOf(:k) ObjectUnionOf(:T1 :Z)))",
         "unique": "SubClassOf(:T2 ObjectIntersectionOf(ObjectSomeValuesFrom(ObjectInverseOf(:k) :T1) ObjectMaxCardinality(1 ObjectInverseOf(:k))))",
         "parent": "SubClassOf(ObjectIntersectionOf(:K0 ObjectSomeValuesFrom(:k :T2)) :T1)",
+        "n2b": "DisjointClasses(:K0 :Z) SubClassOf(ObjectSomeValuesFrom(:k :T2) ObjectUnionOf(:T1 :Z))",
+        "n2": "DisjointClasses(:K0 :Z) SubClassOf(ObjectIntersectionOf(:K0 ObjectSomeValuesFrom(:k :T2)) ObjectUnionOf(:T1 :Z))",
+        "n1": "DisjointClasses(:K0 :Z) SubClassOf(ObjectIntersectionOf(:T2 :K1) ObjectAllValuesFrom(ObjectInverseOf(:k) ObjectUnionOf(:T1 :Z)))",
+        "n1b": "DisjointClasses(:K0 :Z) SubClassOf(ObjectIntersectionOf(:K1 :T2) ObjectAllValuesFrom(ObjectInverseOf(:k) ObjectUnionOf(:T1 :Z)))",
     }
     controls = {
         "child": returns["child"].replace(":K1", ":Z"),
-        "choice": returns["choice"].replace("DisjointClasses(:K0 :Z) ", ""),
+        **{key: returns[key].replace("DisjointClasses(:K0 :Z) ", "")
+           for key in ("choice", "n1", "n1b", "n2", "n2b")},
         "unique": returns["unique"].replace("Cardinality(1", "Cardinality(2"),
         "parent": returns["parent"].replace(":K0", ":Z"),
     }
@@ -110,7 +115,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for arg in ("base", "head", "robot"):
         parser.add_argument(arg)
-    parser.add_argument("--rewrites", action="store_true", help="run the 160 return variants instead")
+    parser.add_argument("--rewrites", action="store_true", help="run the 320 return variants instead")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
         for fixture in (rewrites if args.rewrites else cases)(Path(tmp)):

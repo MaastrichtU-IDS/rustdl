@@ -11,6 +11,9 @@ All notable changes to rustdl are documented here. Format is based on
   checks incoming chain prefixes before reusing a node. This corrects false
   satisfiability answers on the `lp3` fallbacks (#674). The classification
   wedge is unchanged.
+- The experimental parent-label guard now finds disjunctive returns
+  triggered on either endpoint or later in a conjunction. It also checks
+  inverse witnesses bounded by a shared super-role (#754, #661).
 - With the experimental parent-label guard enabled, repeated failed blocking
   scans can now yield `Stalled` before recursive generation exhausts the
   event budget (#808). Both reported classifications finish with unbounded

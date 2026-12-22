@@ -22,6 +22,10 @@ struct Layout {
     header: usize,
     records: usize,
     blocks: Vec<Range<usize>>,
+    // Record counts per block, needed when skipping the lexical scan.
+    sizes: Vec<u8>,
+    // Transient old/new block pairs, removed before committing.
+    hits: Vec<(usize, usize)>,
 }
 
 pub(super) struct Snapshot {
@@ -38,14 +42,15 @@ pub(super) fn replace(
     old: Option<&Snapshot>,
     text: String,
 ) -> AnyResult<Option<Snapshot>> {
-    let next = match Snapshot::scan(text) {
+    let mut next = match Snapshot::with_prior(text, old) {
         Ok(next) => next,
         Err(text) => {
             session.replace(parse(&text)?)?;
             return Ok(None);
         }
     };
-    if let Some((add, del)) = old.and_then(|s| s.delta(&next, session)) {
+    let hits = std::mem::take(&mut next.layout.hits);
+    if let Some((add, del)) = old.and_then(|s| s.delta(&next, session, &hits)) {
         session.apply(&add, &del)?;
         #[cfg(test)]
         let next = Snapshot {
@@ -107,7 +112,11 @@ fn end(b: &[u8], mut i: usize) -> Option<usize> {
 
 impl Snapshot {
     pub(super) fn scan(text: String) -> Result<Self, String> {
-        match Layout::scan(&text) {
+        Self::with_prior(text, None)
+    }
+
+    fn with_prior(text: String, prior: Option<&Self>) -> Result<Self, String> {
+        match Layout::with_prior(&text, prior) {
             Some(layout) => Ok(Self {
                 text,
                 layout,
@@ -137,17 +146,40 @@ impl Snapshot {
         (Layout::scan(&text)?.records == source.iter().count()).then_some(source)
     }
 
-    fn delta(&self, next: &Self, session: &ElSession) -> Option<(Source, Source)> {
+    fn delta(
+        &self,
+        next: &Self,
+        session: &ElSession,
+        hits: &[(usize, usize)],
+    ) -> Option<(Source, Source)> {
         if self.text[..self.layout.prefixes] != next.text[..next.layout.prefixes] {
             return None;
         }
-        let mut positions = HashSet::with_capacity(self.layout.blocks.len());
-        positions.extend(self.blocks());
+        let mut positions = HashSet::new();
+        let mut pending = Vec::new();
+        let mut used = vec![false; self.layout.blocks.len()];
+        let mut same = vec![false; next.layout.blocks.len()];
+        for &(a, b) in hits {
+            if std::mem::replace(&mut used[a], true) {
+                return None;
+            }
+            same[b] = true;
+        }
+        positions.extend(
+            self.blocks()
+                .zip(used)
+                .filter_map(|(r, u)| (!u).then_some(r)),
+        );
+        pending.extend(
+            next.blocks()
+                .zip(same)
+                .filter_map(|(r, u)| (!u).then_some(r)),
+        );
         // Avoid parsing two large fragments on an unrelated replacement.
         let budget = usize::midpoint(self.text.len(), next.text.len()) + 4096;
         let mut removed = String::new();
         let mut added = String::new();
-        for s in next.blocks() {
+        for s in pending {
             if !positions.remove(s) {
                 if added.len() + s.len() > budget {
                     return None;
@@ -186,6 +218,9 @@ impl Snapshot {
 
 impl Layout {
     fn scan(text: &str) -> Option<Self> {
+        Self::with_prior(text, None)
+    }
+    fn with_prior(text: &str, prior: Option<&Snapshot>) -> Option<Self> {
         if text.len() > MAX_BYTES || text.contains("_:") {
             return None;
         }
@@ -213,9 +248,56 @@ impl Layout {
         }
         let header = i;
         let mut blocks = Vec::new();
+        let mut cursor = 0;
+        let mut sizes = Vec::new();
+        let mut hits = Vec::new();
+        // An anchor only selects a candidate. Always compare every byte
+        // through its closing parenthesis from a known record boundary.
+        // Bound speculative comparisons even for long, near-identical runs.
+        let mut remaining = b.len().saturating_mul(2);
+        let mut anchors = std::collections::HashMap::new();
+        if let Some(s) = prior {
+            for (idx, r) in s.layout.blocks.iter().enumerate() {
+                if let Some(key) = s.text.as_bytes().get(r.start..r.start + 64) {
+                    anchors.insert(key, idx);
+                }
+            }
+        }
         let mut start = i;
-        let mut count = 0;
+        let mut count = 0u8;
         while *b.get(i)? != b')' {
+            if count == 0
+                && let Some(s) = prior
+            {
+                let old = &s.layout.blocks;
+                let mut matches = |&n: &usize| {
+                    old.get(n).is_some_and(|r| {
+                        if r.len() > remaining {
+                            return false;
+                        }
+                        remaining -= r.len();
+                        b[i..].starts_with(&s.text.as_bytes()[r.clone()])
+                    })
+                };
+                if let Some(n) = Some(cursor)
+                    .filter(&mut matches)
+                    .or_else(|| anchors.get(b.get(i..i + 64)?).copied().filter(matches))
+                {
+                    if blocks.len() >= MAX_BLOCKS {
+                        return None;
+                    }
+                    let stop = i + old[n].len();
+                    let size = s.layout.sizes[n];
+                    hits.push((n, blocks.len()));
+                    blocks.push(i..stop);
+                    sizes.push(size);
+                    records += usize::from(size);
+                    cursor = n + 1;
+                    i = space(b, stop);
+                    start = i;
+                    continue;
+                }
+            }
             let name = i;
             while b.get(i).is_some_and(u8::is_ascii_alphabetic) {
                 i += 1;
@@ -248,6 +330,7 @@ impl Layout {
                     return None;
                 }
                 blocks.push(start..stop);
+                sizes.push(count);
                 start = i;
                 count = 0;
             }
@@ -257,6 +340,8 @@ impl Layout {
             header,
             records,
             blocks,
+            sizes,
+            hits,
         })
     }
 }
@@ -307,6 +392,37 @@ mod tests {
         assert_eq!(a.completeness_guaranteed, b.completeness_guaranteed);
         assert_eq!(a.dropped, b.dropped);
         service.previous.as_ref().is_some_and(|s| s.reused)
+    }
+
+    #[test]
+    fn exact_skip_preserves_group_size_and_resumes_after_an_edit() {
+        let group = (0..32)
+            .map(|n| format!("SubClassOf(<urn:A{n}> <urn:B>)"))
+            .collect::<String>();
+        let text = format!("Ontology({group}Declaration(Class(<urn:C>)))");
+        let prior = Snapshot::scan(text.clone()).expect("valid layout");
+        let same = Layout::with_prior(&text, Some(&prior)).expect("unchanged");
+        assert_eq!(same.hits, [(0, 0), (1, 1)]);
+        assert_eq!(same.records, 33);
+        let edited = text.replace("A31", "D31");
+        let changed = Layout::with_prior(&edited, Some(&prior)).expect("changed last record");
+        assert!(!changed.hits.contains(&(0, 0)));
+        assert_eq!(changed.records, 33);
+        let mut service = start(&text);
+        check(&mut service, &edited, true);
+        check(&mut service, &text, true);
+    }
+
+    #[test]
+    fn shared_anchor_reordering_and_duplicate_recovery() {
+        let name = "a".repeat(90);
+        let block = |id| format!("Declaration(Class(<urn:{name}{id}>))");
+        let (a, b, c) = (block(1), block(2), block(3));
+        let mut s = start(&format!("Ontology({a}{b}{c})"));
+        check(&mut s, &format!("Ontology({c}{a}{b})"), true);
+        check(&mut s, &format!("Ontology({c}{c}{a}{b})"), false);
+        check(&mut s, &format!("Ontology({a}{b})"), false);
+        check(&mut s, &format!("Ontology({b}{c})"), true);
     }
 
     #[test]

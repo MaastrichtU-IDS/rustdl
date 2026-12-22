@@ -242,6 +242,8 @@ All notable changes to rustdl are documented here. Format is based on
   longer add a reason the verdict already carries.
 
 ### Performance
+- Under `incremental --jsonl --reuse-syntax`, skip scanning unchanged
+  Functional Syntax blocks after an exact byte comparison (#777).
 - **The wedge no longer walks every blocking candidate for a node whose parent is an
   individual (#680 N2′).** With the nominal-parent guard on (the default), such a node can
   never be pair-blocked, but the scan refused each candidate in turn, which is quadratic on a

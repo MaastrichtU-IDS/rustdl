@@ -429,7 +429,9 @@ For repeated full snapshots, opt in with `rustdl incremental --jsonl --reuse-syn
 Syntax reuse applies only to whitelisted axiom kinds. Other kinds trigger a full parse.
 The first input is fully parsed. On `replace`, the service compares complete
 Functional Syntax blocks byte for byte and parses the header and changed
-blocks on both sides. A successful `apply` clears the cached text. A rejected
+blocks on both sides. The scanner tries the next previously parsed block,
+then uses a 64-byte lookup to find moved blocks. Both paths require an
+exact byte match of the entire block. A successful `apply` clears the cached text. A rejected
 request preserves the previous revision and cache.
 
 The cache holds at most one source (up to 96 MiB and 250,000 blocks).

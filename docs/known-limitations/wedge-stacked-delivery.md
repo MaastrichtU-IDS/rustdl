@@ -27,7 +27,8 @@ the guard applies two rules.
   For an indexed disjunction of named classes, a choice on the older parent matters
   only if the younger parent has no disjunct yet. An existential on the
   reverse edge can also deliver its filler when the same trigger imposes
-  an unqualified maximum of one on that role. The guard refuses reuse and
+  an unqualified maximum of one on a role that covers both the reverse
+  edge and the witness role. The guard refuses reuse and
   leaves inference and branch selection to the normal rules.
 
 When the child gains a surplus class, that class no longer distinguishes
@@ -52,24 +53,47 @@ these variants from `stacked.ofn`. The disjunctive example includes
 `DisjointClasses(:K0 :Z)`. Without that constraint the parent may choose
 `Z`, and HermiT finds all classes satisfiable. The test keeps that case
 as a control. Run `scripts/check-wedge-754.py` with `--rewrites` to
-compare the four pairs across multiple ladder shapes and depths.
+compare eight return rules and their controls on four bases at five
+depths, for 320 cases.
 
-### Known misses
+### Disjunctions without a surplus anchor on X
 
-The four reviewed rewrites pass, but equivalent disjunctions can still
-miss P, PM, Q and X with the guard on. HermiT reports all five including
-G2. With K0 disjoint from Z, the following give only G2 in the review:
+The ordinary non-Horn index uses the first class atom on X to filter
+branch choices. That atom can be absent, belong to the parent or already
+hold on both children. The scoped blocking check needs to find a surplus
+child label wherever it occurs in the body. It now looks up candidate
+rules by every body class, in both the base and query delta. The existing
+matcher then checks the signed edge, the premises on their respective
+endpoints and the alternatives already present on the actual parent.
+Refusing a block leaves the disjunctive choice open.
 
-- n2b: `∃k.T2 ⊑ T1 ⊔ Z`
-- n2: `K0 ⊓ ∃k.T2 ⊑ T1 ⊔ Z`
-- n1 and n1b: `T2 ⊓ K1 ⊑ ∀k⁻.(T1 ⊔ Z)` in either conjunct order.
+With K0 disjoint from Z these rewrites of the same rung must recover
+G2, P, PM, Q and X. Removing the disjointness makes every named class
+satisfiable in each control.
 
-The non-Horn scan uses the first X class atom as its index. It can miss
-a surplus label on another variable or later in the body, or a rule with
-no such index. The reverse witness check requires the same trigger,
-identical role and an unqualified maximum of one. It does not cover a
-superclass bound (`Mx ⊑ ≤1 k⁻`), `InverseFunctionalObjectProperty(:k)`
-or a qualified bound (`≤1 k⁻.K`).
+- n2b uses `∃k.T2 ⊑ T1 ⊔ Z` with no class anchor on the parent.
+- n2 uses `K0 ⊓ ∃k.T2 ⊑ T1 ⊔ Z` with the anchor on the parent.
+- n1 and n1b use `T2 ⊓ K1 ⊑ ∀k⁻.(T1 ⊔ Z)` in both conjunct orders.
+
+### A common bound on two signed roles
+
+The witness role and reverse edge can be different subproperties of
+one bounded role. In the stacked fixture, let k and witness both be
+subproperties of bound. Replace the return rung by
+`T2 ⊑ ∃witness⁻.T1 ⊓ ≤1 bound⁻`. Both neighbours count at the T2 node,
+so the parent must carry T1. Reversing only the k inclusion breaks this
+argument. HermiT finds all five empty classes in the first case and none
+in the reversed control.
+
+### Remaining limitations
+
+The guard checks one generating edge. It does not cover joins across
+multiple edges.
+
+The reverse witness check requires the same trigger for generation
+and the unqualified maximum. It does not cover a superclass bound
+(`Mx ⊑ ≤1 k⁻`), `InverseFunctionalObjectProperty(:k)` or a qualified
+bound (`≤1 k⁻.K`).
 
 With both flags on, `g363n-case-00292` and `g363u-case-00604` timed out
 at 120 seconds in the review net before the #808 safeguard. Generating

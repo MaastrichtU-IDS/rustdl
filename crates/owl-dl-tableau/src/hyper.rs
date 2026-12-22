@@ -1690,6 +1690,9 @@ pub struct ClauseIndexes {
     /// only this list instead of every clause at every node. Ascending order ⇒
     /// the MRV first-found tie-break is identical to the old full scan.
     nonhorn: Vec<(usize, Option<ClassId>)>,
+    // #754: keep disjunctions out of Horn event dispatch. Only edge
+    // returns with class alternatives can participate in the scoped guard.
+    return_choices: hashbrown::HashMap<ClassId, SmallVec<[usize; 1]>>,
     /// What [`HyperEngine::compute_visible_nominals`] reads from these base
     /// clauses, computed once and shared by every engine built on this index.
     /// Classify builds an engine per class and per pair, so scanning every
@@ -1968,6 +1971,9 @@ pub struct ClauseIndexDelta {
     pos_first_target_trigger: Vec<(usize, Vec<usize>)>,
     empty_body: Vec<usize>,
     nonhorn: Vec<(usize, Option<ClassId>)>,
+    // #754: keep disjunctions out of Horn event dispatch. Only edge
+    // returns with class alternatives can participate in the scoped guard.
+    return_choices: hashbrown::HashMap<ClassId, SmallVec<[usize; 1]>>,
     /// Pairwise disjointness contributed by the extra clauses (the per-pair
     /// `¬sup` clash pair; advisor B4 — consulted alongside the shared base
     /// set, never cloned into it).
@@ -2004,6 +2010,7 @@ impl ClauseIndexDelta {
 trait ClauseIndexSink {
     fn push_match_plan(&mut self, ci: usize, plan: Option<ClauseMatchPlan>);
     fn push_nonhorn(&mut self, ci: usize, anchor: Option<ClassId>);
+    fn push_return_choice(&mut self, c: ClassId, ci: usize);
     fn push_empty_body(&mut self, ci: usize);
     fn push_x_trigger(&mut self, key: usize, ci: usize);
     fn push_succ_trigger(&mut self, key: usize, ci: usize);
@@ -2055,6 +2062,9 @@ impl ClauseIndexSink for ClauseIndexes {
     fn push_nonhorn(&mut self, ci: usize, anchor: Option<ClassId>) {
         self.nonhorn.push((ci, anchor));
     }
+    fn push_return_choice(&mut self, c: ClassId, ci: usize) {
+        self.return_choices.entry(c).or_default().push(ci);
+    }
     fn push_empty_body(&mut self, ci: usize) {
         self.empty_body.push(ci);
     }
@@ -2089,6 +2099,9 @@ impl ClauseIndexSink for ClauseIndexDelta {
     }
     fn push_nonhorn(&mut self, ci: usize, anchor: Option<ClassId>) {
         self.nonhorn.push((ci, anchor));
+    }
+    fn push_return_choice(&mut self, c: ClassId, ci: usize) {
+        self.return_choices.entry(c).or_default().push(ci);
     }
     fn push_empty_body(&mut self, ci: usize) {
         self.empty_body.push(ci);
@@ -2139,6 +2152,15 @@ fn index_one_clause<S: ClauseIndexSink>(
             _ => None,
         });
         sink.push_nonhorn(ci, anchor);
+        if cl.head.iter().all(|atom| matches!(atom, Atom::Class(..)))
+            && cl.body.iter().any(|atom| matches!(atom, Atom::Role(..)))
+        {
+            for atom in &cl.body {
+                if let Atom::Class(c, _) = atom {
+                    sink.push_return_choice(*c, ci);
+                }
+            }
+        }
         return;
     }
     if cl.body.is_empty() {
@@ -3200,7 +3222,7 @@ impl<'c> HyperEngine<'c> {
 
     /// #754: callers have established child label inclusion. For equal
     /// children require equal parents, since a second delivery can still
-    /// arrive. For strict inclusion check possible backwards obligations
+    /// arrive. For strict inclusion check only direct backwards obligations
     /// from surplus blocker labels. This is a guard, not a model certificate.
     fn parent_labels_match(
         &self,
@@ -3246,22 +3268,20 @@ impl<'c> HyperEngine<'c> {
                     }
                 }
             }
-        }
-        // Non-Horn clauses bypass the ordinary trigger lists. Check
-        // their child anchors once per candidate, not per surplus label.
-        for &(ci, anchor) in self
-            .indexes
-            .nonhorn
-            .iter()
-            .chain(&self.extra_indexes.nonhorn)
-        {
-            if let Some(label) = anchor
-                && blocker.has(label)
-                && !child.has(label)
-                && self.may_deliver_parent_label(ci, edge, label, blocker, parent, candidate)
-            {
-                *obligation = true;
-                return false;
+            for choices in [
+                &self.indexes.return_choices,
+                &self.extra_indexes.return_choices,
+            ] {
+                if let Some(ids) = choices.get(&surplus) {
+                    for &ci in ids {
+                        if self
+                            .may_deliver_parent_label(ci, edge, surplus, blocker, parent, candidate)
+                        {
+                            *obligation = true;
+                            return false;
+                        }
+                    }
+                }
             }
         }
         true
@@ -3285,12 +3305,11 @@ impl<'c> HyperEngine<'c> {
         if let [Atom::Exists(role, filler, var) | Atom::AtLeast(role, Some(filler), 1.., var)] =
             clause.head.as_slice()
         {
-            // The parent is already a successor along the reverse edge.
-            // A matching maximum forces the existential witness to be it.
+            // The reverse edge and the witness must both count toward
+            // the same maximum, possibly on a common super-role.
             return missing(filler)
-                && role_matches(edge.flip(), *role, self.sub_roles.as_ref())
                 && matches!(clause.body.as_slice(), [Atom::Class(label, v)] if *label == surplus && v == var)
-                && self.has_return_maximum(surplus, *role);
+                && self.has_return_maximum(surplus, edge.flip(), *role);
         }
         let Some(Atom::Class(_, target)) = clause.head.first() else {
             return false;
@@ -3338,7 +3357,7 @@ impl<'c> HyperEngine<'c> {
         trigger
     }
 
-    fn has_return_maximum(&self, trigger: ClassId, role: Role) -> bool {
+    fn has_return_maximum(&self, trigger: ClassId, reverse: Role, witness: Role) -> bool {
         let key = trigger.index() as usize;
         let delta = &self.extra_indexes.x_trigger;
         let extra = ClauseIndexDelta::trigger_pos(delta, key).map(|i| &delta[i].1);
@@ -3352,7 +3371,9 @@ impl<'c> HyperEngine<'c> {
                 let cl = self.clause(ci);
                 matches!((cl.body.as_slice(), cl.head.as_slice()),
                 ([Atom::Class(label, v)], [Atom::AtMost(r, None, 1, w)])
-                    if *label == trigger && v == w && *r == role)
+                    if *label == trigger && v == w
+                        && role_matches(reverse, *r, self.sub_roles.as_ref())
+                        && role_matches(witness, *r, self.sub_roles.as_ref()))
             })
     }
 
@@ -16148,6 +16169,136 @@ mod block_cache_parity_tests {
         );
         engine.add_label(HNode(0), delivered, DepSet::EMPTY);
         assert!(engine.is_blocked(child), "both pairs now match");
+    }
+
+    /// Exercise the blocking decision itself. A wrong rejection can
+    /// leave the final ontology answer unchanged and still cost a search.
+    #[test]
+    fn scoped_returns_respect_alternatives_and_inverse_limits_across_indexes() {
+        let [seed, trigger, dst, alt] = [0, 1, 2, 3].map(ClassId::new);
+        let edge = Role::Named(RoleId::new(0));
+        let rejects_on = |role, base: &[DlClause], extra: &[DlClause], parent: &[ClassId]| {
+            let e = HyperEngine::new_with_prebuilt_extras(
+                base,
+                extra,
+                seed,
+                std::sync::Arc::new(build_clause_indexes(base, None)),
+                std::sync::Arc::new(build_disjoint_pairs(base)),
+                build_clause_index_delta(base.len(), extra, None),
+            );
+            let mut roles = owl_dl_core::role_hierarchy::RoleHierarchyBuilder::with_roles(4);
+            roles.add_sub_role(RoleId::new(0), RoleId::new(2));
+            roles.add_sub_role(RoleId::new(1), RoleId::new(2));
+            let mut e = e.with_sub_roles_keep_index(roles.build());
+            e.equal_parent_labels = true;
+            let child = e.new_node();
+            let blocker = e.new_node();
+            e.nodes[child.index()].parent_role = Some(role);
+            e.add_label(blocker, trigger, DepSet::EMPTY);
+            let mut obligation = false;
+            let mut refused = false;
+            let allowed = e.parent_labels_match(
+                child,
+                blocker,
+                parent,
+                &[seed, dst, alt],
+                &mut obligation,
+                &mut refused,
+            );
+            assert!(
+                !refused,
+                "a surplus label must not count as an equal-child refusal"
+            );
+            assert_eq!(obligation, !allowed);
+            obligation
+        };
+        let rejects = |base: &[DlClause], extra: &[DlClause], parent: &[ClassId]| {
+            rejects_on(edge, base, extra, parent)
+        };
+        let choice = [DlClause {
+            body: vec![Atom::Role(edge, X, 1), Atom::Class(trigger, 1)],
+            head: vec![Atom::Class(dst, X), Atom::Class(alt, X)],
+        }];
+        assert!(rejects(&[], &choice, &[seed]));
+        assert!(rejects(&choice, &[], &[seed]));
+        assert!(!rejects(&[], &choice, &[seed, alt]));
+        assert!(!rejects(&choice, &[], &[seed, dst]));
+
+        // The surplus trigger is the second class atom, after the parent premise.
+        let mut second = choice;
+        second[0].body.insert(0, Atom::Class(seed, X));
+        assert!(rejects(&second, &[], &[seed]));
+        assert!(rejects(&[], &second, &[seed]));
+
+        let unary = |head| {
+            [DlClause {
+                body: vec![Atom::Class(trigger, X)],
+                head: vec![head],
+            }]
+        };
+        let witness = unary(Atom::Exists(edge.flip(), dst, X));
+        let bound = unary(Atom::AtMost(edge.flip(), None, 1, X));
+        let sibling = unary(Atom::Exists(Role::Inverse(RoleId::new(1)), dst, X));
+        let shared = unary(Atom::AtMost(Role::Inverse(RoleId::new(2)), None, 1, X));
+        assert!(rejects(&sibling, &shared, &[seed]));
+        // The witness still counts toward role 2's bound, but the reverse
+        // of a generating edge on role 3 does not.
+        let outside = Role::Named(RoleId::new(3));
+        assert!(!rejects_on(outside, &sibling, &shared, &[seed]));
+        assert!(!rejects(&sibling, &bound, &[seed]));
+        let unrelated = unary(Atom::Exists(Role::Inverse(RoleId::new(3)), dst, X));
+        assert!(!rejects(&unrelated, &shared, &[seed]));
+        assert!(rejects(&witness, &bound, &[seed]));
+        assert!(rejects(&bound, &witness, &[seed]));
+        assert!(!rejects(&witness, &bound, &[seed, dst]));
+        assert!(!rejects(
+            &unary(Atom::Exists(edge, dst, X)),
+            &bound,
+            &[seed]
+        ));
+        for limit in [
+            Atom::AtMost(edge, None, 1, X),
+            Atom::AtMost(edge.flip(), Some(alt), 1, X),
+            Atom::AtMost(edge.flip(), None, 2, X),
+        ] {
+            assert!(!rejects(&witness, &unary(limit), &[seed]));
+        }
+    }
+
+    /// #661 / #754: the copy gets the blocker's child labels but keeps
+    /// its own parent. A surplus on the older parent cannot meet a premise.
+    #[test]
+    fn conjunctive_return_checks_both_endpoints_and_the_signed_role() {
+        let role = Role::Named(RoleId::new(0));
+        let [seed, trigger, other, guard, dst] = [0, 1, 2, 3, 4].map(ClassId::new);
+        let clauses = [DlClause {
+            body: vec![
+                Atom::Class(guard, X),
+                Atom::Class(other, 1),
+                Atom::Role(role, X, 1),
+                Atom::Class(trigger, 1),
+            ],
+            head: vec![Atom::Class(dst, X)],
+        }];
+        let mut engine = HyperEngine::new(&clauses, seed).with_double_blocking();
+        let blocker = engine.new_node();
+        let check = |e: &HyperEngine<'_>, edge, parent: &[ClassId]| {
+            e.may_deliver_parent_label(
+                0,
+                edge,
+                trigger,
+                &e.nodes[blocker.index()],
+                parent,
+                &[guard, dst],
+            )
+        };
+        engine.add_label(blocker, trigger, DepSet::EMPTY);
+        assert!(!check(&engine, role, &[guard]));
+        engine.add_label(blocker, other, DepSet::EMPTY);
+        assert!(!check(&engine, role, &[]));
+        assert!(!check(&engine, role.flip(), &[guard]));
+        assert!(check(&engine, role, &[guard]));
+        assert!(!check(&engine, role, &[guard, dst]));
     }
 
     /// #754: growing the child consumes a backwards trigger, then consumes

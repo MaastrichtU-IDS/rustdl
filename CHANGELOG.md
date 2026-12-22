@@ -147,8 +147,8 @@ All notable changes to rustdl are documented here. Format is based on
   `Sat` could rest on a graph that is not a model, and classify trusted it: on `late1` and four
   variants, `P`, `PM`, `Q`, `X` come out satisfiable (`HermiT`: unsat). With the flag on they
   match `HermiT`. Off, the output is main's, byte for byte on the fixtures and in content on
-  `galen`. On, `galen` keeps its answers; its CPU was within noise of flag-off before the
-  wake-up below was widened, and is not measured at this head (the flip sweep will). A woken
+  `galen`. On, `galen` keeps its answers; its CPU after the wake-up below was widened is
+  about +2% against flag-off (#778; see Performance). A woken
   node gets every event incident to it (creation, labels, edges both ways); no fixture needs
   more than its labels. The flag does nothing with `RUSTDL_RESEED_VERIFY=0` or the non-incremental
   fixpoint. The default flip waits for the 1,920-file sweep and the

@@ -1036,6 +1036,34 @@ fn mirrored_chain_prefix_prevents_a_false_sat_at_the_state_cap() {
     }
 }
 
+// #674: W reaches Z via a r r r. Only the positive fixtures make Z
+// disjoint from D, which the universal on t3 requires at the endpoint.
+fn check_nested_prefix(name: &str) {
+    let env = [("RUSTDL_NONSIMPLE_MAX_STATES", "1")];
+    for (suffix, expected) in [("", "unsat"), ("_ctl", "sat")] {
+        let path = fixture(&format!("{name}{suffix}"));
+        for class in ["P", "Q", "W", "Y"] {
+            let iri = format!("http://ex/#{class}");
+            let (code, out, err) = run_bounded(&["sat", &path, &iri], &env, 120);
+            assert_eq!(
+                (code, out.trim()),
+                (Some(0), expected),
+                "{path} {iri}: {err}"
+            );
+        }
+    }
+}
+
+#[test]
+fn right_nested_prefix_at_the_state_cap() {
+    check_nested_prefix("c08_rnest");
+}
+
+#[test]
+fn middle_nested_prefix_at_the_state_cap() {
+    check_nested_prefix("c08c_midnest");
+}
+
 /// #674: at 64 the unused automata exceed the #791 budget. At 1 even
 /// the reader cannot fit. In either case the tableau must check the prefix.
 #[test]

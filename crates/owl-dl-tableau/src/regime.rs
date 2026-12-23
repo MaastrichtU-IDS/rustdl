@@ -204,6 +204,10 @@ pub(crate) struct ContextRegime {
     pub(crate) unencoded_chains: bool,
     /// #674: signed first legs of proper chains when encoding falls back.
     pub(crate) chain_prefixes: Vec<Role>,
+    /// First legs whose remaining leg can itself be supplied by a proper chain.
+    pub(crate) parent_prefixes: Vec<Role>,
+    /// First legs followed by at least three edges after expansion.
+    pub(crate) grandparent_prefixes: Vec<Role>,
     rel: std::cell::RefCell<HashMap<Role, Arc<Vec<ConceptId>>>>,
 }
 
@@ -233,6 +237,8 @@ impl ContextRegime {
         // input).
         let unencoded_chains = !encoded && !ctx.chains().is_empty();
         let mut chain_prefixes = Vec::new();
+        let mut parent_prefixes = Vec::new();
+        let mut grandparent_prefixes = Vec::new();
         // Preserve the explicit opt-outs and the separate late-reader path.
         // For r s ⊑ t, an incoming r can start the chain, and an incoming
         // inverse s can start its mirror. A pure transitivity axiom adds
@@ -253,6 +259,7 @@ impl ContextRegime {
                 .copied()
                 .filter(|&(first, last, sup)| first != sup || last != sup)
                 .collect();
+            let mut reached = Vec::new();
             while !pending.is_empty() && !readers.is_empty() {
                 let mut next = Vec::new();
                 pending.retain(|&(first, last, sup)| {
@@ -261,6 +268,7 @@ impl ContextRegime {
                         .any(|&r| ctx.edge_satisfies(sup, r) || ctx.edge_satisfies(sup.flip(), r))
                     {
                         chain_prefixes.extend([first, last.flip()]);
+                        reached.push((first, last, sup));
                         next.extend([first, last]);
                         false
                     } else {
@@ -269,8 +277,35 @@ impl ContextRegime {
                 });
                 readers = next;
             }
+            // For a ∘ (b ∘ c), a can end at the parent. With a
+            // three-edge tail it can end at the grandparent (c08_rnest).
+            // Two bounded passes also handle recursive chains.
+            let supplied = |role, producers: &[Role]| {
+                producers
+                    .iter()
+                    .any(|&t| ctx.edge_satisfies(t, role) || ctx.edge_satisfies(t.flip(), role))
+            };
+            let pairs: Vec<_> = reached.iter().map(|&(_, _, t)| t).collect();
+            let triples: Vec<_> = reached
+                .iter()
+                .filter_map(|&(a, b, t)| (supplied(a, &pairs) || supplied(b, &pairs)).then_some(t))
+                .collect();
+            for (a, b, _) in reached {
+                for (prefix, tail) in [(a, b), (b.flip(), a.flip())] {
+                    if supplied(tail, &pairs) {
+                        parent_prefixes.push(prefix);
+                        if supplied(tail, &triples) {
+                            grandparent_prefixes.push(prefix);
+                        }
+                    }
+                }
+            }
+            grandparent_prefixes.sort_unstable();
+            grandparent_prefixes.dedup();
             chain_prefixes.sort_unstable();
             chain_prefixes.dedup();
+            parent_prefixes.sort_unstable();
+            parent_prefixes.dedup();
         }
         let chain_sup =
             (edge_eq && !encoded && ctx.chain_edge_filter() && !ctx.chains().is_empty()).then(
@@ -292,6 +327,8 @@ impl ContextRegime {
             chain_sup,
             unencoded_chains,
             chain_prefixes,
+            parent_prefixes,
+            grandparent_prefixes,
             encoding: if encoded {
                 ContextEncoding::Encoded
             } else if late_unencoded {

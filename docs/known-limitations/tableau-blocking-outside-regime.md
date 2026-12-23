@@ -142,16 +142,27 @@ read, no clash) hit the live-node cap at about 3.8 CPU-s and 500 MB and
 returned no verdict. The cut is signalled, not a wrong answer.
 An incoming role present only at the proposed
 blocked node rules out that blocker. Both ancestor and anywhere searches
-use the check, including when there are no inverse restrictions. Each context
-keeps at most two signed roles per chain and scans live incident edges.
-No encoding budget changes. A refusal can make the search expand more nodes.
+use the check, including when there are no inverse restrictions.
+
+For nested chains the same one-sided comparison applies to the parents
+when the remaining leg can span two edges, and to the grandparents when
+it can span three. In `c08c_midnest`, the derived `u` edge ends at Y, the
+parent of W, before the two-edge suffix `v`. In `c08_rnest`, the `a` edge
+ends at P, the grandparent of W, before the three-edge suffix `v`.
+Both now match HermiT at the defaults and at
+`RUSTDL_NONSIMPLE_MAX_STATES=1`. The CLI tests also check the satisfiable
+controls without disjointness.
+
+At each of these three depths the context keeps at most two signed roles
+per reader-reachable chain. The check scans live incident edges and only
+refuses reuse. It adds no labels or clashes and changes no encoding
+budget. A refusal can make the search expand more nodes.
 
 Both `RUSTDL_NONSIMPLE_ENCODE=0` and `RUSTDL_NONSIMPLE_STATE_CAP_RETRY=0`
 disable this check. It runs only on unencoded input and skips
 pure transitivity rules and the separate late-reader path. It compares role
 presence only. Known misses from the #815 review remain under #674.
-In right- and middle-nested chains (`c08_rnest`, `c08c_midnest`) the prefix
-can end at the parent. Equal roles can come from sources with different
+Equal roles can come from sources with different
 labels (`c09_diffsrc`, `c12_sibling`), and a transitive prefix can hide
 a requirement (`c11_trans_prefix`). A surviving block still carries the
 #712 signal. The separate classification

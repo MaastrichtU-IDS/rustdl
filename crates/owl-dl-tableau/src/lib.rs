@@ -1984,11 +1984,22 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
     /// why every `Sat` of such a context is counted ([`Self::note_block`]).
     #[allow(clippy::similar_names)]
     fn edges_block(&self, y: NodeId, yp: NodeId, x: NodeId, xp: NodeId) -> bool {
-        if self
-            .regime_state()
-            .chain_prefixes
-            .iter()
-            .any(|&prefix| self.has_chain_prefix(y, prefix) && !self.has_chain_prefix(x, prefix))
+        let state = self.regime_state();
+        let missing = |node, blocker, prefix| {
+            self.has_chain_prefix(node, prefix) && !self.has_chain_prefix(blocker, prefix)
+        };
+        if state.chain_prefixes.iter().any(|&r| missing(y, x, r))
+            || state.parent_prefixes.iter().any(|&r| missing(yp, xp, r))
+            || state.grandparent_prefixes.iter().any(|&r| {
+                self.graph.blocking(yp).parent.is_some_and(|yg| {
+                    self.has_chain_prefix(yg, r)
+                        && !self
+                            .graph
+                            .blocking(xp)
+                            .parent
+                            .is_some_and(|xg| self.has_chain_prefix(xg, r))
+                })
+            })
         {
             return false;
         }
@@ -7415,6 +7426,29 @@ mod tests {
     }
 
     #[test]
+    fn nested_prefix_checks_the_mirrored_parent_edge_only_for_a_reader() {
+        let mut pool = ConceptPool::new();
+        let [a, b, t, u, v] = [0, 1, 2, 3, 4].map(RoleId::new);
+        let c = pool.atomic(ClassId::new(0));
+        pool.all(Role::Inverse(u), c);
+        for (sup, read) in [(u, true), (v, false)] {
+            let mut ctx = TableauContext::new(&pool);
+            ctx.declare_chain_axiom(Role::Named(b), Role::Named(b), Role::Inverse(t));
+            ctx.declare_chain_axiom(Role::Named(t), Role::Named(a), Role::Named(sup));
+            let root = ctx.new_node();
+            let x = ctx.new_successor(root, b);
+            let y = ctx.new_successor(x, b);
+            let source = ctx.new_node();
+            // The mirror starts with a⁻ at y's parent x. The blocker x
+            // has no matching prefix at its parent root.
+            ctx.add_edge(x, a, source);
+            assert_eq!(ctx.is_blocked(y), !read);
+            ctx.add_edge(root, a, source);
+            assert!(ctx.is_blocked(y));
+        }
+    }
+
+    #[test]
     fn chain_prefixes_follow_nested_readers_but_ignore_unread_fanout() {
         let mut pool = ConceptPool::new();
         let [r, a, t, u, b, v] = [0, 1, 2, 3, 4, 5].map(|i| Role::Named(RoleId::new(i)));
@@ -7428,6 +7462,9 @@ mod tests {
         let mut expected = vec![a, t, r.flip()];
         expected.sort_unstable();
         assert_eq!(ctx.regime_state().chain_prefixes, expected);
+        // Only the mirror of t ∘ r has a derived second leg.
+        assert_eq!(ctx.regime_state().parent_prefixes, [r.flip()]);
+        assert!(ctx.regime_state().grandparent_prefixes.is_empty());
     }
 
     #[test]

@@ -361,10 +361,11 @@ fn expected() -> Vec<FlagRow> {
             owl_dl_tableau::wedge_nominal_parent_guard_enabled,
             true,
         ),
+        // ON since the 01843433 two-arm sweep (#754): 1,768 ORE files identical, 0 MISSED, 0 FP.
         (
             "RUSTDL_WEDGE_EQUAL_PARENT_LABELS",
             owl_dl_tableau::wedge_equal_parent_labels_enabled,
-            false,
+            true,
         ),
         (
             "RUSTDL_WEDGE_FOLDED_SIBLING",

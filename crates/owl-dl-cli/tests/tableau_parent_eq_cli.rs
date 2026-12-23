@@ -880,8 +880,8 @@ fn the_retry_fallbacks_match_hermit() {
         let v = cli_json(&["classify", "--json", &fixture(f)], &[], 120);
         assert_eq!(
             v["unsatisfiable"],
-            serde_json::json!(["http://ex/#X"]),
-            "{f}: {v}"
+            serde_json::json!(["http://ex/#P", "http://ex/#X"]),
+            "{f}: classify still misses Q (#674): {v}"
         );
         assert_eq!(v["completeness_guaranteed"], false, "{f}: {v}");
         assert!(

@@ -80,8 +80,9 @@ def compare(args, path):
         for arm in ("base", "default", "off", "on", "validate", "scan"):
             env = {k: v for k, v in os.environ.items() if not k.startswith("RUSTDL_")}
             env["RUSTDL_WEDGE_REFIRE_ALL"] = refire
-            if arm not in ("base", "default"):
-                env["RUSTDL_WEDGE_EQUAL_PARENT_LABELS"] = "0" if arm == "off" else "1"
+            # The guard is on by default, so "base" and "off" turn it off explicitly.
+            if arm != "default":
+                env["RUSTDL_WEDGE_EQUAL_PARENT_LABELS"] = "0" if arm in ("base", "off") else "1"
             if arm == "scan":
                 env.update(RUSTDL_WEDGE_BLOCK_WITNESS="0", RUSTDL_WEDGE_BLOCK_MEMO="0")
             if arm == "validate":
@@ -93,13 +94,13 @@ def compare(args, path):
                     env=env, timeout=3,
                 ))
             except subprocess.TimeoutExpired:
-                if arm in ("base", "default", "off"):
+                if arm in ("base", "off"):
                     raise
                 print(path.stem, refire, arm, "timeout")
                 raise
             if arm == "base":
                 base = result
-            if arm in ("default", "off"):
+            if arm == "off":
                 assert result == base, (path, arm, refire)
             if arm == "validate":
                 check = result["wedge_block_validation"]
@@ -107,7 +108,7 @@ def compare(args, path):
             actual = sorted(x.split("#")[-1] for x in result["unsatisfiable"])
             matched = result["consistent"] and actual == expected
             print(path.stem, refire, arm, "match" if matched else "miss")
-            if arm in ("on", "validate", "scan") and not matched:
+            if arm in ("default", "on", "validate", "scan") and not matched:
                 raise SystemExit(f"{path.stem} refire={refire} {arm}: expected {expected}, got {actual}, consistent={result['consistent']}")
 
 

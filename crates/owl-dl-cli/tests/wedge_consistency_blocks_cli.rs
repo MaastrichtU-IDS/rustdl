@@ -70,13 +70,19 @@ fn first_line(out: &Output) -> String {
         .to_string()
 }
 
-/// `pair2_abox` is inconsistent on every surface, and the graph that used to be trusted is
-/// counted as re-verified.
+/// `pair2_abox` is inconsistent on every surface. With the parent-label guard off (#754) the
+/// wedge still builds the graph that used to be trusted, and it is counted as re-verified;
+/// with the guard on, the default, the wedge finds the clash itself.
 #[test]
 fn a_wedge_graph_with_a_subset_block_is_not_trusted_for_consistency() {
     let path = fixture("pair2_abox");
     let v = json(&["consistent", "--json", &path]);
     assert_eq!(v["consistent"], false, "consistent: {v}");
+    let v = json_env(
+        &["consistent", "--json", &path],
+        &[("RUSTDL_WEDGE_EQUAL_PARENT_LABELS", "0")],
+    );
+    assert_eq!(v["consistent"], false, "consistent, guard off: {v}");
     assert!(
         v["consistency_wedge_blocks_reverified"].as_u64().unwrap() >= 1,
         "consistent: {v}"

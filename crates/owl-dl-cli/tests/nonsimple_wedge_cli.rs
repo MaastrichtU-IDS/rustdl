@@ -221,11 +221,9 @@ fn classify(file: &str, env: &[(&str, &str)]) -> (bool, Vec<String>) {
 }
 
 /// With the flag on, default `classify` against `HermiT` on the original files: never an unsat
-/// class `HermiT` does not have, and the same consistency. The `ch2` family keeps a declared
-/// residual (B2, #661): the wedge's `Sat` on `P` and `Q` is trusted. With the flag off the
-/// same fixtures miss `P` and `X` instead; neither arm has a false positive. The cause is the
-/// wedge's subset blocking (#661): Fable's #682 review switched it to equal-label blocking and
-/// the encoded wedge then found all four. `P` and `Q` are missed by the tableau too (PR 4).
+/// class `HermiT` does not have, and the same consistency. The `ch2` family missed `P` and `Q`
+/// through the wedge's subset blocking (B2, #661) until the parent-label guard went on by
+/// default (#754); it now matches `HermiT`.
 #[test]
 fn classify_with_the_encoding_has_no_false_positive() {
     // (name, body, HermiT's unsat classes, the flag-on result: residual misses removed).
@@ -233,8 +231,13 @@ fn classify_with_the_encoding_has_no_false_positive() {
     let ch2t = ch2(CH2_TRANS_RBOX);
     let cases: [(&str, &str, &[&str], &[&str]); 5] = [
         ("fw2", FW2, &["G"], &["G"]),
-        ("ch2", &ch2b, &["G2", "P", "Q", "X"], &["G2", "X"]),
-        ("ch2_trans", &ch2t, &["G2", "P", "Q", "X"], &["G2", "X"]),
+        ("ch2", &ch2b, &["G2", "P", "Q", "X"], &["G2", "P", "Q", "X"]),
+        (
+            "ch2_trans",
+            &ch2t,
+            &["G2", "P", "Q", "X"],
+            &["G2", "P", "Q", "X"],
+        ),
         ("symtrans", SYMTRANS, &["A", "A2"], &["A", "A2"]),
         ("lrec3", LREC3, &["A"], &["A"]),
     ];

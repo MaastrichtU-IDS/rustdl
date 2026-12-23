@@ -576,3 +576,42 @@ fn self_edge_does_not_discharge_an_unrelated_qualifier() {
     let body = scoped_w0724("SubClassOf(ObjectSomeValuesFrom(:r :D) ObjectMaxCardinality(1 :r))");
     assert!(unsat(&body).is_empty());
 }
+
+#[test]
+fn domain_maximum_must_be_unqualified_and_one() {
+    for bound in ["2 :r", "1 :r :A"] {
+        let body = scoped_w0724(&format!(
+            "ObjectPropertyDomain(:s ObjectMaxCardinality({bound}))"
+        ));
+        assert!(unsat(&body).is_empty(), "{bound}");
+    }
+}
+
+#[test]
+fn qualified_domain_maximum_must_be_unqualified_and_one() {
+    for bound in ["2 :r", "1 :r :A"] {
+        let body = scoped_w0724(&format!(
+            "SubClassOf(ObjectSomeValuesFrom(:s :B) ObjectMaxCardinality({bound}))"
+        ));
+        assert!(unsat(&body).is_empty(), "{bound}");
+    }
+}
+
+#[test]
+fn return_to_a_strict_superclass_does_not_force_the_witness_type() {
+    let body = scoped_w0724(
+        "SubClassOf(:A :D) SubClassOf(:A ObjectMaxCardinality(1 :r))
+         SubClassOf(:B ObjectHasSelf(:s))",
+    )
+    .replace("ObjectHasSelf(:r)", "ObjectSomeValuesFrom(:r :D)");
+    assert!(unsat(&body).is_empty());
+}
+
+#[test]
+fn inherited_typed_return_needs_no_unrelated_loop() {
+    let body = scoped_w0724("SubClassOf(:A :D) SubClassOf(:A ObjectMaxCardinality(1 :r))").replace(
+        "SubClassOf(:A ObjectHasSelf(:r))",
+        "SubClassOf(:D ObjectSomeValuesFrom(:r :A))",
+    );
+    assert_eq!(unsat(&body), ["A", "B", "D", "E"]);
+}

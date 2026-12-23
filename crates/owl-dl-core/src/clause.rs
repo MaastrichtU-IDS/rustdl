@@ -1497,15 +1497,35 @@ fn reachable<T: Copy + Eq + std::hash::Hash>(start: T, graph: &HashMap<T, Vec<T>
 /// One is x via inverse(R). The other is y itself or a required D successor.
 /// Keep the original generator and copy all its premises.
 fn add_functional_self_consequences(clausifier: &mut Clausifier, axioms: &[Axiom]) {
-    let has_return = |cl: &DlClause| match (cl.body.as_slice(), cl.head.as_slice()) {
-        ([Atom::Class(_, node)], [Atom::Role(_, left, right)]) => node == left && left == right,
-        (
-            [Atom::Class(class, node)],
-            [Atom::Exists(_, filler, source) | Atom::AtLeast(_, Some(filler), 1.., source)],
-        ) => class == filler && node == source,
-        _ => false,
-    };
-    if !clausifier.clauses.iter().any(has_return) {
+    // A ⊑ D and D ⊑ ∃r.A can supply a return without a direct A loop.
+    // Only the reachability check below can establish that inheritance.
+    let mut inheritance = false;
+    let mut typed_edge = false;
+    let has_return =
+        clausifier
+            .clauses
+            .iter()
+            .any(|cl| match (cl.body.as_slice(), cl.head.as_slice()) {
+                ([Atom::Class(_, node)], [Atom::Role(_, left, right)]) => {
+                    node == left && left == right
+                }
+                ([Atom::Class(_, node)], [Atom::Class(_, target)]) => {
+                    inheritance |= node == target;
+                    inheritance && typed_edge
+                }
+                (
+                    [Atom::Class(class, node)],
+                    [
+                        Atom::Exists(_, filler, source)
+                        | Atom::AtLeast(_, Some(filler), 1.., source),
+                    ],
+                ) => {
+                    typed_edge |= node == source;
+                    node == source && (class == filler || inheritance)
+                }
+                _ => false,
+            });
+    if !has_return {
         return;
     }
     let mut functional: HashSet<_> = axioms
@@ -1606,6 +1626,9 @@ fn add_functional_self_consequences(clausifier: &mut Clausifier, axioms: &[Axiom
         else {
             continue;
         };
+        if cl.body.contains(&Atom::Class(*class, *source)) {
+            continue;
+        }
         let target = targets.entry(*role).or_insert_with(|| {
             let mut candidates = reachable(role.flip(), &roles);
             candidates.retain(|r| bound_roles.contains(r));
@@ -2295,6 +2318,51 @@ mod tests {
                 n == 1
             );
         }
+    }
+
+    #[test]
+    fn one_edge_cannot_discharge_a_chain_domain() {
+        for (sub, expected) in [("ObjectPropertyChain(:s :s)", false), (":s", true)] {
+            let src = format!(
+                "{HEADER}Ontology(
+                SubObjectPropertyOf({sub} :u)
+                ObjectPropertyDomain(:u ObjectMaxCardinality(1 :r))
+                SubClassOf(:A ObjectSomeValuesFrom(:s :B))
+                SubClassOf(:A ObjectHasSelf(:r))
+                SubClassOf(:E ObjectSomeValuesFrom(ObjectInverseOf(:r) :A)))"
+            );
+            let (onto, _): (SetOntology<RcStr>, _) =
+                read(&mut Cursor::new(src), ParserConfiguration::default()).expect("parse");
+            let internal = convert_ontology(&onto).expect("convert");
+            let class = |iri| Atom::Class(internal.vocabulary.class_id(iri).expect("class"), X);
+            let consequence = DlClause {
+                body: vec![class("http://x/E")],
+                head: vec![class("http://x/A")],
+            };
+            assert_eq!(
+                clausify(&internal).contains(&consequence),
+                expected,
+                "{sub}"
+            );
+        }
+    }
+
+    #[test]
+    fn functional_return_does_not_repeat_a_body_atom() {
+        let (clauses, _) = clausify_ofn(&format!(
+            "{HEADER}Ontology(
+            FunctionalObjectProperty(:r)
+            SubClassOf(:A ObjectHasSelf(:r))
+            SubClassOf(:A ObjectSomeValuesFrom(ObjectInverseOf(:r) :A)))"
+        ));
+        assert!(
+            clauses
+                .iter()
+                .any(|cl| matches!(cl.head.as_slice(), [Atom::Exists(..)]))
+        );
+        assert!(!clauses.iter().any(
+            |cl| matches!(cl.head.as_slice(), [atom @ Atom::Class(..)] if cl.body.contains(atom))
+        ));
     }
 
     fn clausify_ofn(src: &str) -> (Vec<DlClause>, ClauseStats) {

@@ -1250,6 +1250,9 @@ pub struct HyperEngine<'c> {
     saw_backwards_obligation: bool,
     /// #808: failed scans with at least one equal-child parent mismatch this decision.
     refused_parent_scans: usize,
+    // Opt-in only on the fresh, deadline-bounded consistency retry.
+    branch_scan_retry: bool,
+    branch_scan_cut: bool,
     /// #661 `RUSTDL_WEDGE_BLOCK_VALIDATE` (default OFF), cached: check the pair blocks at
     /// every top-level `Sat` and count the verdict ([`crate::wedge_block_validation`]).
     /// Diagnostic only: it decides nothing (its cost can move a deadline cut).
@@ -2497,6 +2500,8 @@ impl<'c> HyperEngine<'c> {
             folded_sibling_guard: crate::wedge_folded_sibling_enabled(),
             saw_backwards_obligation: false,
             refused_parent_scans: 0,
+            branch_scan_retry: false,
+            branch_scan_cut: false,
             equal_parent_labels: crate::wedge_equal_parent_labels_enabled(),
             block_validate: crate::wedge_block_validate_enabled(),
             block_validate_index: None,
@@ -2632,6 +2637,8 @@ impl<'c> HyperEngine<'c> {
             folded_sibling_guard: crate::wedge_folded_sibling_enabled(),
             saw_backwards_obligation: false,
             refused_parent_scans: 0,
+            branch_scan_retry: false,
+            branch_scan_cut: false,
             equal_parent_labels: crate::wedge_equal_parent_labels_enabled(),
             block_validate: crate::wedge_block_validate_enabled(),
             block_validate_index: None,
@@ -4720,6 +4727,36 @@ impl<'c> HyperEngine<'c> {
         self.horn_fixpoint(max_iters)
     }
 
+    /// Did the decision exhaust the guarded scan limit after branching?
+    /// A pure Horn runaway is not a candidate for a deeper search.
+    #[must_use]
+    pub fn branch_scan_cut(&self) -> bool {
+        self.branch_scan_cut
+    }
+
+    /// #754: allow a bounded second pass for wide branching consistency
+    /// graphs. The original limit still applies within each Horn drain.
+    /// No scan can authorize a block that the ordinary pass would reject.
+    #[must_use]
+    pub fn with_branch_scan_retry(mut self) -> Self {
+        self.branch_scan_retry = true;
+        self
+    }
+
+    fn parent_scan_limit(&self) -> usize {
+        let allowance = self.num_clauses().max(128);
+        if self.branch_scan_retry && self.deadline.is_some() {
+            // At most eight drains' worth across the whole search, including
+            // failed branches. Never reset on restore or admit a runaway
+            // within a single drain.
+            allowance
+                .saturating_mul(8)
+                .min(self.refused_parent_scans.saturating_add(allowance))
+        } else {
+            allowance
+        }
+    }
+
     /// Saturate under the Horn fragment by a semi-naive event drain:
     /// re-seed the worklist from the current graph, then process each
     /// derivation event by firing only the clauses it newly enables.
@@ -4746,6 +4783,7 @@ impl<'c> HyperEngine<'c> {
         if !self.incremental_fixpoint {
             self.seed_worklist_from_graph();
         }
+        let scan_limit = self.parent_scan_limit();
         let mut steps = 0usize;
         let churn_base = self.churn_base();
         let mut next_check = if self.fixpoint_adaptive_stride {
@@ -4773,11 +4811,11 @@ impl<'c> HyperEngine<'c> {
             // Finite inputs can need many scans (ORE 15108) or many
             // clauses before the graph grows (SIO). Allow one failed scan
             // per logical clause, with a floor for small recursive pools.
-            const MIN_PARENT_SCANS: usize = 128;
             if self.equal_parent_labels
-                && self.refused_parent_scans >= MIN_PARENT_SCANS.max(self.num_clauses())
+                && self.refused_parent_scans >= scan_limit
                 && self.nodes.len() > self.num_clauses()
             {
+                self.branch_scan_cut |= self.stats.branches_taken > 0;
                 return HyperResult::Stalled;
             }
             if steps > max_iters && !self.deadline_bounds_fixpoint() {
@@ -5523,6 +5561,7 @@ impl<'c> HyperEngine<'c> {
         self.stats = SearchStats::default();
         self.saw_backwards_obligation = false;
         self.refused_parent_scans = 0;
+        self.branch_scan_cut = false;
         self.init_depth = max_depth;
         self.deadline = deadline;
         // A truncation flag belongs to the decide that set it.
@@ -5600,6 +5639,7 @@ impl<'c> HyperEngine<'c> {
         self.stats = SearchStats::default();
         self.saw_backwards_obligation = false;
         self.refused_parent_scans = 0;
+        self.branch_scan_cut = false;
         self.init_depth = max_depth;
         self.deadline = deadline;
         self.match_deadline_hit.set(false);
@@ -6099,6 +6139,8 @@ impl<'c> HyperEngine<'c> {
             folded_sibling_guard: crate::wedge_folded_sibling_enabled(),
             saw_backwards_obligation: false,
             refused_parent_scans: 0,
+            branch_scan_retry: false,
+            branch_scan_cut: false,
             equal_parent_labels: crate::wedge_equal_parent_labels_enabled(),
             block_validate: crate::wedge_block_validate_enabled(),
             block_validate_index: None,
@@ -16348,6 +16390,21 @@ mod block_cache_parity_tests {
             assert_eq!(engine.horn_fixpoint(FIXPOINT_ITERS), expected);
             if expected == HyperResult::Sat {
                 assert!(engine.nodes[0].has(ClassId::new(133)));
+            } else {
+                assert!(!engine.branch_scan_cut(), "pure Horn cut");
+                engine.stats.branches_taken = 1;
+                engine.seed_worklist_from_graph();
+                assert_eq!(engine.horn_fixpoint(FIXPOINT_ITERS), HyperResult::Stalled);
+                assert!(engine.branch_scan_cut());
+                let mut retry = engine.with_branch_scan_retry();
+                assert_eq!(retry.parent_scan_limit(), scans, "no deadline");
+                retry.deadline =
+                    Some(std::time::Instant::now() + std::time::Duration::from_secs(30));
+                assert_eq!(retry.parent_scan_limit(), scans * 2);
+                assert!(!retry.is_blocked(child), "retry must still refuse");
+                retry.refused_parent_scans = scans * 8;
+                retry.seed_worklist_from_graph();
+                assert_eq!(retry.horn_fixpoint(FIXPOINT_ITERS), HyperResult::Stalled);
             }
         }
     }

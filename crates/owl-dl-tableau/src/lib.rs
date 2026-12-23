@@ -7376,8 +7376,10 @@ mod tests {
 
     #[test]
     fn chain_prefix_from_above_the_parent_prevents_reuse_in_either_direction() {
-        let pool = ConceptPool::new();
+        let mut pool = ConceptPool::new();
         let [r, t, u] = [0, 1, 2].map(RoleId::new);
+        let a = pool.atomic(ClassId::new(0));
+        pool.all(Role::Named(u), a);
         for mirrored in [false, true] {
             let mut ctx = TableauContext::new(&pool);
             if mirrored {
@@ -7397,6 +7399,35 @@ mod tests {
             ctx.add_edge(root, t, x);
             assert!(ctx.is_blocked(y));
         }
+
+        // The mirror of r ∘ t ⊑ u starts with inverse t, stored as y → w.
+        let mut ctx = TableauContext::new(&pool);
+        ctx.declare_chain_axiom(Role::Named(r), Role::Named(t), Role::Named(u));
+        let root = ctx.new_node();
+        let x = ctx.new_successor(root, r);
+        let y = ctx.new_successor(x, r);
+        let w = ctx.new_node();
+        assert!(ctx.is_blocked(y));
+        ctx.add_edge(y, t, w);
+        assert!(!ctx.is_blocked(y));
+        ctx.add_edge(x, t, w);
+        assert!(ctx.is_blocked(y));
+    }
+
+    #[test]
+    fn chain_prefixes_follow_nested_readers_but_ignore_unread_fanout() {
+        let mut pool = ConceptPool::new();
+        let [r, a, t, u, b, v] = [0, 1, 2, 3, 4, 5].map(|i| Role::Named(RoleId::new(i)));
+        let c = pool.atomic(ClassId::new(0));
+        pool.max(1, u.flip(), c);
+        pool.some(v, c);
+        let mut ctx = TableauContext::new(&pool);
+        ctx.declare_chain_axiom(a, r, t);
+        ctx.declare_chain_axiom(t, r, u);
+        ctx.declare_chain_axiom(b, r, v);
+        let mut expected = vec![a, t, r.flip()];
+        expected.sort_unstable();
+        assert_eq!(ctx.regime_state().chain_prefixes, expected);
     }
 
     #[test]

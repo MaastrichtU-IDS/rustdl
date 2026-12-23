@@ -130,17 +130,27 @@ above its parent. Reusing an earlier node without that incoming edge can skip
 the next `r` edge. Then the source's `∀t2.D` never reaches a successor
 labelled `Z`, hiding the clash with `DisjointClasses(:Z :D)`.
 
-Before accepting a pair block, the main tableau checks each first leg of
-a binary chain and its mirror. An incoming role present only at the proposed
+The main tableau starts from universal and maximum restrictions and role
+rules in the prepared ontology and query. It follows signed subroles and
+both legs of contributing chains backwards, including intermediate chains
+whose results only feed another chain. For each such chain it checks the
+first leg and its mirror before accepting a pair block. Unread chains can
+otherwise force factorial expansion under ancestor blocking (the `fan8_rd`
+case in #815). An incoming role present only at the proposed
 blocked node rules out that blocker. Both ancestor and anywhere searches
 use the check, including when there are no inverse restrictions. Each context
 keeps at most two signed roles per chain and scans live incident edges.
 No encoding budget changes. A refusal can make the search expand more nodes.
 
-This check runs on unencoded input with encoding and retry enabled. It skips
+Both `RUSTDL_NONSIMPLE_ENCODE=0` and `RUSTDL_NONSIMPLE_STATE_CAP_RETRY=0`
+disable this check. It runs only on unencoded input and skips
 pure transitivity rules and the separate late-reader path. It compares role
-presence only. Equal incoming roles can have sources with different labels,
-so a surviving block still carries the #712 signal. The separate classification
+presence only. Known misses from the #815 review remain under #674.
+In right- and middle-nested chains (`c08_rnest`, `c08c_midnest`) the prefix
+can end at the parent. Equal roles can come from sources with different
+labels (`c09_diffsrc`, `c12_sibling`), and a transitive prefix can hide
+a requirement (`c11_trans_prefix`). A surviving block still carries the
+#712 signal. The separate classification
 wedge can still miss P and Q (#661).
 
 `tableau_parent_eq_cli.rs::the_retry_fallbacks_match_hermit` checks both

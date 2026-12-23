@@ -1025,6 +1025,17 @@ fn the_instance_and_prove_surfaces_take_the_state_cap_retry() {
     let _ = std::fs::remove_file(&abox);
 }
 
+/// #815: only the mirrored chain's outgoing edge exposes the missed clash.
+#[test]
+fn mirrored_chain_prefix_prevents_a_false_sat_at_the_state_cap() {
+    let path = fixture("c02_mirror");
+    let env = [("RUSTDL_NONSIMPLE_MAX_STATES", "1")];
+    for iri in ["http://ex/#P", "http://ex/#Q", "http://ex/#X"] {
+        let (code, out, err) = run_bounded(&["sat", &path, iri], &env, 120);
+        assert_eq!((code, out.trim()), (Some(0), "unsat"), "{iri}: {err}");
+    }
+}
+
 /// #674: at 64 the unused automata exceed the #791 budget. At 1 even
 /// the reader cannot fit. In either case the tableau must check the prefix.
 #[test]

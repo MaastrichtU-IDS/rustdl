@@ -7,8 +7,8 @@ import warnings
 import rustdl
 
 # `par1t` (crates/owl-dl-cli/tests/fixtures/nonsimple_tableau): HermiT says `Q` is unsat;
-# rustdl's classification misses it on the wedge's trusted `Sat` (#661). Known miss: the
-# empty root list pins today's answer.
+# rustdl finds it with the parent-label guard (#754), but the list still rests on trusted
+# `Sat`s, so the warning stays.
 PAR1T = """Prefix(:=<http://ex/#>)
 Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
 Ontology(<http://ex/cx>
@@ -47,7 +47,8 @@ def test_diagnose_warns_when_the_unsat_list_is_not_guaranteed(tmp_path):
     p.write_text(PAR1T)
     (consistent, roots, derived), found = _caught(lambda: rustdl.diagnose(str(p)))
     assert consistent is True
-    assert roots == [] and derived == []  # known miss (#661), now signalled
+    # HermiT's answer, found since the parent-label guard is on by default (#754).
+    assert roots == ["http://ex/#Q"] and derived == []
     assert len(found) == 1, [str(w.message) for w in found]
     assert "not guaranteed complete" in str(found[0].message)
     d, found = _caught(lambda: rustdl.debug(str(p)))

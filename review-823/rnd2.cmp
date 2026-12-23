@@ -1,0 +1,86 @@
+204 hermit-n/a
+17 ('cap1', 'base:FP', 'head:FP')
+34 ('cap1', 'base:miss+note', 'head:miss+note')
+10 ('cap1', 'base:miss+note', 'head:ok')
+2705 ('cap1', 'base:ok', 'head:ok')
+18 ('def', 'base:FP', 'head:FP')
+2748 ('def', 'base:ok', 'head:ok')
+n4823006.ofn C0 cap1 sat base=unsat head=unsat
+n4823006.ofn C0 def sat base=unsat head=unsat
+n4823006.ofn C1 cap1 sat base=unsat head=unsat
+n4823006.ofn C1 def sat base=unsat head=unsat
+n4823006.ofn C2 cap1 sat base=unsat head=unsat
+n4823006.ofn C2 def sat base=unsat head=unsat
+n4823006.ofn C3 cap1 sat base=unsat head=unsat
+n4823006.ofn C3 def sat base=unsat head=unsat
+n4823006.ofn C4 cap1 sat base=unsat head=unsat
+n4823006.ofn C4 def sat base=unsat head=unsat
+n4823006.ofn C5 cap1 sat base=unsat head=unsat
+n4823006.ofn C5 def sat base=unsat head=unsat
+n4823009.ofn C0 cap1 unsat base=sat* head=unsat
+n4823009.ofn C1 cap1 unsat base=sat* head=unsat
+n4823009.ofn C2 cap1 unsat base=sat* head=unsat
+n4823117.ofn C0 cap1 unsat base=sat* head=sat*
+n4823117.ofn C1 cap1 unsat base=sat* head=sat*
+n4823117.ofn C2 cap1 unsat base=sat* head=sat*
+n4823117.ofn C3 cap1 unsat base=sat* head=sat*
+n4823137.ofn C4 def sat base=unsat head=unsat
+n4823165.ofn C0 cap1 unsat base=sat* head=sat*
+n4823165.ofn C1 cap1 unsat base=sat* head=sat*
+n4823165.ofn C2 cap1 unsat base=sat* head=sat*
+n4823165.ofn C3 cap1 unsat base=sat* head=sat*
+n4823165.ofn C4 cap1 unsat base=sat* head=sat*
+n4823165.ofn C5 cap1 unsat base=sat* head=sat*
+n4823239.ofn C0 cap1 unsat base=sat* head=sat*
+n4823239.ofn C1 cap1 unsat base=sat* head=unsat
+n4823239.ofn C2 cap1 unsat base=sat* head=sat*
+n4823239.ofn C3 cap1 unsat base=sat* head=unsat
+n4823239.ofn C4 cap1 unsat base=sat* head=sat*
+n4823247.ofn C0 cap1 sat base=unsat head=unsat
+n4823247.ofn C0 def sat base=unsat head=unsat
+n4823247.ofn C1 cap1 sat base=unsat head=unsat
+n4823247.ofn C1 def sat base=unsat head=unsat
+n4823247.ofn C2 cap1 sat base=unsat head=unsat
+n4823247.ofn C2 def sat base=unsat head=unsat
+n4823247.ofn C3 cap1 sat base=unsat head=unsat
+n4823247.ofn C3 def sat base=unsat head=unsat
+n4823247.ofn C4 cap1 sat base=unsat head=unsat
+n4823247.ofn C4 def sat base=unsat head=unsat
+n4823273.ofn C0 cap1 unsat base=sat* head=sat*
+n4823273.ofn C1 cap1 unsat base=sat* head=sat*
+n4823273.ofn C2 cap1 unsat base=sat* head=sat*
+n4823273.ofn C3 cap1 unsat base=sat* head=sat*
+n4823273.ofn C4 cap1 unsat base=sat* head=sat*
+n4823273.ofn C5 cap1 unsat base=sat* head=sat*
+n4823292.ofn C2 cap1 unsat base=sat* head=sat*
+n4823331.ofn C0 cap1 sat base=unsat head=unsat
+n4823331.ofn C0 def sat base=unsat head=unsat
+n4823331.ofn C1 cap1 sat base=unsat head=unsat
+n4823331.ofn C1 def sat base=unsat head=unsat
+n4823331.ofn C2 cap1 sat base=unsat head=unsat
+n4823331.ofn C2 def sat base=unsat head=unsat
+n4823331.ofn C3 cap1 sat base=unsat head=unsat
+n4823331.ofn C3 def sat base=unsat head=unsat
+n4823331.ofn C4 cap1 sat base=unsat head=unsat
+n4823331.ofn C4 def sat base=unsat head=unsat
+n4823331.ofn C5 cap1 sat base=unsat head=unsat
+n4823331.ofn C5 def sat base=unsat head=unsat
+n4823344.ofn C0 cap1 unsat base=sat* head=sat*
+n4823344.ofn C1 cap1 unsat base=sat* head=sat*
+n4823344.ofn C2 cap1 unsat base=sat* head=sat*
+n4823344.ofn C3 cap1 unsat base=sat* head=sat*
+n4823344.ofn C4 cap1 unsat base=sat* head=sat*
+n4823357.ofn C4 cap1 unsat base=sat* head=unsat
+n4823534.ofn C0 cap1 unsat base=sat* head=unsat
+n4823534.ofn C2 cap1 unsat base=sat* head=unsat
+n4823534.ofn C3 cap1 unsat base=sat* head=unsat
+n4823534.ofn C4 cap1 unsat base=sat* head=unsat
+n4823538.ofn C0 cap1 unsat base=sat* head=sat*
+n4823538.ofn C1 cap1 unsat base=sat* head=sat*
+n4823538.ofn C2 cap1 unsat base=sat* head=sat*
+n4823538.ofn C3 cap1 unsat base=sat* head=sat*
+n4823538.ofn C4 cap1 unsat base=sat* head=sat*
+n4823538.ofn C5 cap1 unsat base=sat* head=sat*
+n4823591.ofn C0 cap1 unsat base=sat* head=sat*
+n4823591.ofn C2 cap1 unsat base=sat* head=sat*
+n4823591.ofn C3 cap1 unsat base=sat* head=sat*

@@ -1,0 +1,12 @@
+Prefix(:=<http://ex/#>)
+Ontology(<http://ex/c>
+Declaration(Class(:A))
+Declaration(Class(:B))
+Declaration(Class(:E))
+SubObjectPropertyOf(ObjectPropertyChain(:r0 :r0) :r1)
+SubObjectPropertyOf(ObjectPropertyChain(:r0 :r1) :r2)
+SubObjectPropertyOf(ObjectPropertyChain(ObjectInverseOf(:r2) :r0) :r3)
+SubClassOf(:A ObjectSomeValuesFrom(:r0 ObjectSomeValuesFrom(:r0 ObjectSomeValuesFrom(:r0 :B))))
+SubClassOf(:A ObjectAllValuesFrom(:r2 :E))
+DisjointClasses(:B :E)
+)

@@ -3087,6 +3087,16 @@ pub(crate) fn classify_defined_sweep_enabled() -> bool {
     std::env::var_os("RUSTDL_CLASSIFY_DEFINED_SWEEP").is_some_and(|v| v == "1")
 }
 
+// #820. Experimental, default OFF. Switching one phase leaves the other alone.
+fn classify_cpu_labels_enabled() -> bool {
+    std::env::var_os("RUSTDL_CLASSIFY_CPU_LABELS").is_some_and(|v| v == "1")
+}
+
+// #820. Experimental, default OFF. Switching one phase leaves the other alone.
+fn classify_cpu_pairs_enabled() -> bool {
+    std::env::var_os("RUSTDL_CLASSIFY_CPU_PAIRS").is_some_and(|v| v == "1")
+}
+
 /// Label-cache back-fold: when ON, `classify_labels` runs the sound,
 /// branch-free `∃`-composition rule [`HyperEngine::backfold_derived`] over the
 /// per-class `sat` graph, carries the entailed defined-`∃` names out in
@@ -7347,7 +7357,7 @@ impl HyperCache {
         // — see `ID_SHALLOW_BUDGET_MS` for the measurement that forces this.
         // The final level always gets the caller's own deadline, so it is
         // exactly today's search at a deeper cap.
-        let started = std::time::Instant::now();
+        let started = owl_dl_tableau::probe_clock::now();
         let shallow = crate::id_shallow_deadline(started, deadline, crate::id_shallow_budget_ms());
         let last = schedule.len() - 1;
         // ADAPTIVE SHUTOFF. The per-pair shallow budget bounds the tax on ONE
@@ -7380,7 +7390,7 @@ impl HyperCache {
                 break;
             }
             // Was this level cut by the SHALLOW budget rather than by its own cap?
-            let shallow_spent = shallow.is_some_and(|d| std::time::Instant::now() >= d);
+            let shallow_spent = shallow.is_some_and(owl_dl_tableau::probe_clock::expired);
             if crate::id_cap_was_not_binding(
                 shallow_spent,
                 level.1.diverged,
@@ -7391,7 +7401,7 @@ impl HyperCache {
             }
             // The CALLER's deadline bounds the LOOP: never start a level after
             // it passes, so deepening cannot multiply the per-pair budget.
-            if deadline.is_some_and(|dl| std::time::Instant::now() >= dl) {
+            if deadline.is_some_and(owl_dl_tableau::probe_clock::expired) {
                 break;
             }
             // Once the shallow budget is spent, jump straight to the final
@@ -7421,11 +7431,11 @@ impl HyperCache {
                 // miss the shallow phase ran until `shallow` (or until it fell
                 // through earlier), and the final level's own wall is work the
                 // flag-OFF path would have done anyway.
+                let elapsed = owl_dl_tableau::probe_clock::now().saturating_duration_since(started);
                 let spent = shallow
-                    .map_or_else(
-                        || started.elapsed(),
-                        |d| d.saturating_duration_since(started).min(started.elapsed()),
-                    )
+                    .map_or(elapsed, |d| {
+                        d.saturating_duration_since(started).min(elapsed)
+                    })
                     .as_micros();
                 self.id_shallow_waste_us
                     .fetch_add(u64::try_from(spent).unwrap_or(u64::MAX), Relaxed);
@@ -10467,7 +10477,7 @@ fn search_iterative_deepening(
     // `schedule` is non-empty by construction (the compiled default is, and a
     // malformed override is rejected wholesale in `tableau_depth_schedule`).
     let last = schedule.len() - 1;
-    let started = std::time::Instant::now();
+    let started = owl_dl_tableau::probe_clock::now();
     // Reuse the wedge's shallow-budget arithmetic verbatim: `min(budget_ms,
     // remaining / DIVISOR)`, so at least (DIVISOR-1)/DIVISOR of the caller's
     // budget always reaches the final level — the only one that can decide a
@@ -10505,7 +10515,7 @@ fn search_iterative_deepening(
         // The CALLER's deadline bounds the LOOP: never start a level after it
         // passes, so deepening cannot multiply the per-probe budget. Restore it
         // first so `deadline_reached()` reports against the right instant.
-        if std::time::Instant::now() >= deadline {
+        if owl_dl_tableau::probe_clock::expired(deadline) {
             ctx.set_deadline(deadline);
             ctx.check_deadline();
             break v;
@@ -10513,7 +10523,7 @@ fn search_iterative_deepening(
         // Once the shallow budget is spent, jump straight to the final level:
         // every intermediate level would return `DepthLimit` on its first
         // deadline check anyway, after paying a full re-descent for nothing.
-        i = if std::time::Instant::now() >= shallow {
+        i = if owl_dl_tableau::probe_clock::expired(shallow) {
             last
         } else {
             i + 1
@@ -10535,7 +10545,7 @@ fn search_iterative_deepening(
             // level's own wall is work the flag-OFF path would have done anyway.
             let spent = shallow
                 .saturating_duration_since(started)
-                .min(started.elapsed())
+                .min(owl_dl_tableau::probe_clock::now().saturating_duration_since(started))
                 .as_micros();
             budget
                 .waste_us
@@ -13837,7 +13847,14 @@ pub(crate) enum QueryConsistency {
     Undetermined,
 }
 
+// Read once per preparation, outside the per-pair loop.
+struct ProbeClocks {
+    cpu_pairs: bool,
+    cpu_labels: bool,
+}
+
 pub(crate) struct PreparedOntology {
+    clocks: ProbeClocks,
     /// #139 adaptive stall-tail gauge; see [`StallTailGauge`]. Runtime state
     /// with interior mutability, deliberately NOT part of the snapshot
     /// semantics of the surrounding fields.
@@ -14932,6 +14949,10 @@ impl PreparedOntology {
         let abox = collect_abox(&mut internal, npa_encoded.as_deref());
         let tbox_individuals = tbox_only_individuals(&internal.concepts, &abox);
         let prepared = Self {
+            clocks: ProbeClocks {
+                cpu_pairs: classify_cpu_pairs_enabled(),
+                cpu_labels: classify_cpu_labels_enabled(),
+            },
             stall_gauge: StallTailGauge::default(),
             prune_gauge: PruneVerifyGauge::default(),
             pool: internal.concepts,
@@ -17019,7 +17040,7 @@ where
     // caller already treats soundly (unsat probe → satisfiable; subsumption
     // probe → not-subsumed).
     if let Some(d) = deadline
-        && std::time::Instant::now() >= d
+        && owl_dl_tableau::probe_clock::expired(d)
     {
         return Ok(None);
     }
@@ -17149,7 +17170,8 @@ where
             continue;
         }
         let strict_until = strict.then(|| {
-            let s = std::time::Instant::now() + std::time::Duration::from_millis(strict_ms);
+            let s =
+                owl_dl_tableau::probe_clock::now() + std::time::Duration::from_millis(strict_ms);
             let s = deadline.map_or(s, |d| d.min(s));
             ctx.set_deadline(s);
             s
@@ -17301,7 +17323,7 @@ where
                 outcome,
                 owl_dl_tableau::SearchVerdict::Sat | owl_dl_tableau::SearchVerdict::Unsat(_)
             )
-            && deadline.is_none_or(|d| std::time::Instant::now() < d)
+            && deadline.is_none_or(|d| !owl_dl_tableau::probe_clock::expired(d))
         {
             if std::env::var_os("RUSTDL_TRACE").is_some() {
                 eprintln!(
@@ -23573,6 +23595,16 @@ mod internal_flag_defaults {
                 "RUSTDL_CONSISTENCY_COMPONENTS",
                 super::consistency_components_enabled,
                 true,
+            ),
+            (
+                "RUSTDL_CLASSIFY_CPU_PAIRS",
+                super::classify_cpu_pairs_enabled,
+                false,
+            ),
+            (
+                "RUSTDL_CLASSIFY_CPU_LABELS",
+                super::classify_cpu_labels_enabled,
+                false,
             ),
             // The 2026-08-17 incident: documented OFF, shipping ON since 0.4.10.
             (

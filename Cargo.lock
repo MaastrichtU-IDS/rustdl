@@ -987,6 +987,7 @@ dependencies = [
  "bumpalo",
  "hashbrown 0.15.5",
  "horned-owl",
+ "libc",
  "owl-dl-core",
  "owl-dl-datatypes",
  "owl-dl-saturation",

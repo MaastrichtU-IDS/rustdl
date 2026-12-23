@@ -65,6 +65,12 @@ All notable changes to rustdl are documented here. Format is based on
   comparison of #774. Not an API change; noted for packagers and `cargo-deny` users.
 
 ### Added
+- Two experimental classification switches use thread CPU time on Linux and
+  macOS (#820). `RUSTDL_CLASSIFY_CPU_PAIRS=1` applies to local pair and
+  satisfiability probes, including the defined-superclass and same-tier
+  sweeps. `RUSTDL_CLASSIFY_CPU_LABELS=1` separately covers per-class label
+  cache builds. Both default off. Global and aggregate deadlines still use
+  wall time. See [probe clocks](docs/classify-probe-clocks.md).
 - **`RUSTDL_WEDGE_EQUAL_PARENT_LABELS=1` (new, default off) tightens the wedge's pair blocking
   (#794, refs #754, #661).** Equal child labels then require equal parents, and a block is
   refused when a surplus blocker label would imply a missing fact on the parent through the

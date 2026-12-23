@@ -46,6 +46,8 @@ mod counters;
 mod deps;
 mod graph;
 pub mod hyper;
+#[doc(hidden)]
+pub mod probe_clock;
 mod regime;
 pub mod replay;
 mod rules;
@@ -1098,7 +1100,7 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
     #[doc(hidden)]
     pub fn check_deadline(&mut self) -> bool {
         if let Some(d) = self.deadline
-            && std::time::Instant::now() >= d
+            && crate::probe_clock::expired(d)
         {
             self.deadline_hit = true;
             return true;

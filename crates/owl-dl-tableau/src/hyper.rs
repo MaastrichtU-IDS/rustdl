@@ -4097,7 +4097,7 @@ impl<'c> HyperEngine<'c> {
             self.block_witness_on && guard_inert && !(self.nn_guard && self.nn_possible_now());
         let mut found = Some(false);
         for i in 0..self.nodes.len() {
-            if i % 256 == 0 && deadline.is_some_and(|d| Instant::now() >= d) {
+            if i % 256 == 0 && deadline.is_some_and(crate::probe_clock::expired) {
                 found = None;
                 break;
             }
@@ -4986,7 +4986,7 @@ impl<'c> HyperEngine<'c> {
             }
             r = self.horn_fixpoint(max_iters);
             if self.graph_fingerprint() == mark
-                || self.deadline.is_some_and(|dl| Instant::now() >= dl)
+                || self.deadline.is_some_and(crate::probe_clock::expired)
             {
                 break;
             }
@@ -5106,7 +5106,7 @@ impl<'c> HyperEngine<'c> {
             }
         };
         let now = Instant::now();
-        if now >= dl {
+        if crate::probe_clock::expired_at(dl, now) {
             return true;
         }
         if self.fixpoint_adaptive_stride {
@@ -6388,7 +6388,7 @@ impl<'c> HyperEngine<'c> {
             }
         }
         if let Some(dl) = self.deadline
-            && Instant::now() >= dl
+            && crate::probe_clock::expired(dl)
         {
             return HyperResult::Stalled;
         }
@@ -7748,7 +7748,7 @@ impl<'c> HyperEngine<'c> {
         if self
             .partition_steps
             .is_multiple_of(PARTITION_DEADLINE_STRIDE)
-            && Instant::now() >= dl
+            && crate::probe_clock::expired(dl)
         {
             self.partition_deadline_hit = true;
             self.stats.partition_deadline_cuts += 1;
@@ -8704,7 +8704,7 @@ impl<'c> HyperEngine<'c> {
             {
                 let k = self.match_steps.get().wrapping_add(1);
                 self.match_steps.set(k);
-                if k.is_multiple_of(MATCH_DEADLINE_STRIDE) && Instant::now() >= dl {
+                if k.is_multiple_of(MATCH_DEADLINE_STRIDE) && crate::probe_clock::expired(dl) {
                     self.match_deadline_hit.set(true);
                 }
                 if self.match_deadline_hit.get() {
@@ -9374,7 +9374,7 @@ impl<'c> HyperEngine<'c> {
         let Some(dl) = self.deadline else {
             return false;
         };
-        if Instant::now() >= dl {
+        if crate::probe_clock::expired(dl) {
             self.match_deadline_hit.set(true);
         }
         self.match_deadline_hit.get()

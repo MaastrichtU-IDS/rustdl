@@ -26,6 +26,7 @@ use owl_dl_core::{
     Axiom, ConceptExpr, ConceptId, ConceptPool, InternalOntology, Role, RoleId, SubRolePath,
 };
 use owl_dl_saturation::saturate;
+use owl_dl_tableau::probe_clock::Budget;
 
 use crate::{PreparedOntology, ReasonError};
 
@@ -2005,8 +2006,9 @@ mod prep_bounding_tests {
 }
 
 /// Classify with BOTH a per-pair tableau deadline and a global wall-clock
-/// budget — the recommended bounded entry point. Each probe is cut at
-/// `min(per_pair, remaining global)` (see [`effective_deadline`]); `per_pair`
+/// budget — the recommended bounded entry point. Each probe stops at the first limit
+/// reached. `RUSTDL_CLASSIFY_CPU_PAIRS=1` measures local allowances in thread
+/// CPU time on Linux and macOS. The global limit always uses wall time. `per_pair`
 /// bounds any single pair, `global_budget` bounds the total wall so the run
 /// can't grow with the pair count. Either may be `None` (that bound absent;
 /// both `None` ⇒ the unbounded top-down classify).
@@ -2454,7 +2456,8 @@ fn classify_internal_with_timeout_impl(
             if closure.is_unsatisfiable(class_id) {
                 Ok((i, false, true))
             } else if let Some(timeout) = unsat_probe_budget(per_pair_timeout) {
-                let deadline = Instant::now() + timeout;
+                let budget = Budget::start(prepared.clocks.cpu_pairs, None, Some(timeout));
+                let deadline = budget.deadline().expect("bounded pair");
                 // A timed-out unsat probe defaults to "satisfiable" —
                 // sound, since assuming sat can never cause a false
                 // subsumption later. But the class may be unsat, so the cut is
@@ -2551,12 +2554,9 @@ fn classify_internal_with_timeout_impl(
                     r => Ok((i, j, !r?, false, false, false, false)),
                 },
                 Some(timeout) => {
-                    // Cooperative deadline: the tableau's search loop
-                    // checks `Instant::now()` against this deadline on
-                    // every recursion and bails out if exceeded. No
-                    // extra threads, no cancellation race — the rayon
-                    // worker stays bound to this single decide call.
-                    let deadline = Instant::now() + timeout;
+                    // The Rayon worker stays bound to this synchronous decide call.
+                    let budget = Budget::start(prepared.clocks.cpu_pairs, None, Some(timeout));
+                    let deadline = budget.deadline().expect("bounded pair");
                     // #462: `Err(NoVerdict)` on this budgeted probe is the routine
                     // depth-cap cut (#288); it used to abort this driver. #475: a
                     // stalled probe is counted in `no_verdict_pairs` instead (the
@@ -4812,18 +4812,6 @@ fn dump_label_cache(
     }
 }
 
-fn effective_deadline(
-    global: Option<Instant>,
-    per_pair: Option<std::time::Duration>,
-) -> Option<Instant> {
-    match (global, per_pair) {
-        (Some(gd), Some(t)) => Some(gd.min(Instant::now() + t)),
-        (Some(gd), None) => Some(gd),
-        (None, Some(t)) => Some(Instant::now() + t),
-        (None, None) => None,
-    }
-}
-
 pub(crate) fn classify_top_down_internal(
     internal: &InternalOntology,
     per_pair_timeout: Option<std::time::Duration>,
@@ -5284,7 +5272,7 @@ fn classify_top_down_internal_impl(
         //
         // Global-deadline cap: if a global wall-clock budget is active, each
         // per-class label deadline is capped at `global_deadline` via
-        // `effective_deadline`. This ensures `classify_with_global_deadline`
+        // `Budget::start`. This ensures `classify_with_global_deadline`
         // actually returns near its promised deadline even when many label
         // classes stall (e.g. wine). The per-pair budget is still deliberately
         // NOT used here — the Phase-8 independence is preserved.
@@ -5366,8 +5354,11 @@ fn classify_top_down_internal_impl(
                 // #533: raw, so a demoted `Sat` is a finished build, not a failing one.
                 // A settled demotion is reused as the final `NoVerdict` it is, which
                 // also keeps the class from being built and counted again.
-                let r = prepared
-                    .classify_labels_raw(id, effective_deadline(global_deadline, Some(small_dur)));
+                let r = {
+                    let budget =
+                        Budget::start(prepared.clocks.cpu_labels, global_deadline, Some(small_dur));
+                    prepared.classify_labels_raw(id, budget.deadline())
+                };
                 if matches!(r, crate::LabelOracle::NoVerdict) {
                     failing = Some(i);
                     break;
@@ -5389,10 +5380,14 @@ fn classify_top_down_internal_impl(
                     // 1000 ms; deciding at 2× removes the knife-edge without changing what
                     // gets applied on success.
                     let decide_dur = probe_dur.saturating_mul(2);
-                    let rescued = prepared.classify_labels_raw(
-                        id,
-                        effective_deadline(global_deadline, Some(decide_dur)),
-                    );
+                    let rescued = {
+                        let budget = Budget::start(
+                            prepared.clocks.cpu_labels,
+                            global_deadline,
+                            Some(decide_dur),
+                        );
+                        prepared.classify_labels_raw(id, budget.deadline())
+                    };
                     let rescued_nv = matches!(rescued, crate::LabelOracle::NoVerdict);
                     if !rescued_nv {
                         // Escalating, and this class is now decided — carry it over too.
@@ -5419,7 +5414,7 @@ fn classify_top_down_internal_impl(
         // The per-class budget above bounds ONE class; it cannot bound a phase
         // that costs `n × per-class` with n up to 8,025. Folded into the same
         // `Option<Instant>` the global deadline already flows through, so the
-        // skip-check and `effective_deadline` both see the tighter of the two and
+        // skip-check and `Budget::start` both see the tighter of the two and
         // the unset path is bit-identical to before. See `label_cache_total_ms`.
         let lc_deadline = match crate::label_cache_total_ms() {
             Some(ms) => {
@@ -5457,7 +5452,9 @@ fn classify_top_down_internal_impl(
             // Effective deadline: earlier of the global deadline and the
             // per-class cache budget. When global_deadline is None, this
             // reproduces the pre-fix behaviour exactly.
-            let deadline = effective_deadline(lc_deadline, per_class_cache_dur);
+            let budget =
+                Budget::start(prepared.clocks.cpu_labels, lc_deadline, per_class_cache_dur);
+            let deadline = budget.deadline();
             // Per-class timing is recorded ONLY while dumping (diagnostic).
             // Counting classes where `labels == closure` is not the same
             // question as what fraction of the phase's WALL those classes
@@ -5619,14 +5616,17 @@ fn classify_top_down_internal_impl(
                     Some(crate::LabelOracle::NoVerdict) | None => {}
                 }
             }
-            // Use effective_deadline so that a global wall-clock budget
+            // Use Budget::start so that a global wall-clock budget
             // bounds the unsat probe just as it bounds pair probes. The per-class
             // budget is additionally capped by `RUSTDL_UNSAT_PROBE_MS` (inert when
             // unset) so this phase cannot starve `tier_walk` — see
             // `unsat_probe_budget`.
-            if let Some(deadline) =
-                effective_deadline(global_deadline, unsat_probe_budget(per_pair_timeout))
-            {
+            let budget = Budget::start(
+                prepared.clocks.cpu_pairs,
+                global_deadline,
+                unsat_probe_budget(per_pair_timeout),
+            );
+            if let Some(deadline) = budget.deadline() {
                 // Robustness: a `NoVerdict` (tableau internal cap, hit
                 // on large workloads like SIO) is treated as "possibly
                 // satisfiable" — the class survives the unsat probe,
@@ -6948,9 +6948,10 @@ fn subsumes_via_tableau(
     // MISSED on GALEN, 27 on notgalen all traced to this).
     // Compute effective deadline for the wedge: honours both the
     // per-pair timeout and any global wall-clock deadline.
-    let hyper_deadline = effective_deadline(global_deadline, per_pair_timeout);
+    let wedge_budget = Budget::start(prepared.clocks.cpu_pairs, global_deadline, per_pair_timeout);
     let wedge_start = Instant::now();
-    let (verdict, abox_blind) = prepared.hyper_decide_blind(sub, sup, hyper_deadline);
+    let (verdict, abox_blind) = prepared.hyper_decide_blind(sub, sup, wedge_budget.deadline());
+    drop(wedge_budget);
     let wedge_elapsed_ms = u64::try_from(wedge_start.elapsed().as_millis()).unwrap_or(u64::MAX);
     // ─── BEGIN report-position ↔ ClassId conversion boundary ─────────────
     // Genuinely id space, and it never leaves it: `pairs_per_sub` is a
@@ -7083,9 +7084,10 @@ fn subsumes_via_tableau(
         let not_super = pool.not(super_concept);
         pool.and(vec![sub_concept, not_super])
     };
-    // Use effective_deadline so that a global wall-clock budget bounds the
+    // Start a fresh allowance for the main tableau. The global wall deadline bounds the
     // tableau probe even when per_pair_timeout is None (global-only mode).
-    match effective_deadline(global_deadline, per_pair_timeout) {
+    let budget = Budget::start(prepared.clocks.cpu_pairs, global_deadline, per_pair_timeout);
+    match budget.deadline() {
         None => {
             let sat = match prepared.decide_classify_raw(build) {
                 Ok(Some(sat)) => sat,
@@ -7210,6 +7212,40 @@ mod tests {
     /// #792: while the outer classification still owns its pre-check signals,
     /// run a second classification on the same worker. Broadcast forces that
     /// interleaving without depending on which side of a join gets stolen.
+    #[test]
+    fn cpu_pair_budget_counts_both_local_and_global_cuts() {
+        use std::time::Duration;
+        let internal = convert_ontology(&parse(
+            "Prefix(:=<http://t/>) Ontology(Declaration(Class(:A)) Declaration(Class(:B)))",
+        ))
+        .expect("convert");
+        let reported = ReportedClasses::collect(&internal);
+        let mut prepared = PreparedOntology::from_internal(internal).expect("prepare");
+        prepared.clocks.cpu_pairs = true;
+        for (local, global) in [
+            (Duration::ZERO, None),
+            (Duration::from_secs(60), Some(Instant::now())),
+        ] {
+            let mut stats = ClassificationStats::default();
+            let verdict = subsumes_via_tableau(
+                &prepared,
+                &reported,
+                reported.class_id(0),
+                reported.class_id(1),
+                Some(local),
+                global,
+                false,
+                &HashSet::new(),
+                &mut stats,
+            )
+            .expect("probe");
+            assert_eq!(verdict, None);
+            assert_eq!(stats.timed_out_pairs, 1);
+            assert_eq!(stats.timed_out_pair_ids, [(0, 1)]);
+            assert_eq!(stats.depth_capped_pairs, 0);
+        }
+    }
+
     #[test]
     fn reentrant_classify_keeps_consistency_signals() {
         const SRC: &str = "Prefix(:=<http://ex/>) Ontology(

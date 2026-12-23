@@ -870,7 +870,7 @@ impl Frame {
                 // No caller does that today; the assertion keeps it that way.
                 if ctx.deadline_reached() && self.early_return.is_none() {
                     debug_assert!(
-                        ctx.deadline.is_some_and(|d| std::time::Instant::now() >= d),
+                        ctx.deadline.is_some_and(crate::probe_clock::expired),
                         "stale deadline_hit: the flag is set but the current deadline has not \
                          passed (clear_deadline_hit before searching under a new deadline)"
                     );

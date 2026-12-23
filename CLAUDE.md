@@ -95,7 +95,8 @@ observable.
 - **Run `./scripts/run-soundness-diff.sh` locally before merging any change to the fragment
   gates (`is_pure_el` / `saturator_complete_fragment`), unsat derivation in `owl-dl-saturation`,
   or conversion/normalization in `owl-dl-core`.** ~4 min. Grep `^\[fp0\]` for the VERIFIED
-  manifest. `alehif-test` and `notgalen` fixtures are unobtainable; those 2 failures are expected.
+  manifest. Restore the required `alehif-test` and `notgalen` pairs with
+  `python3 scripts/restore-ore-fixtures.py ORE_ZIP ROBOT_JAR` (see `docs/real-ontology-corpus.md`).
 - **The curated corpus is inert for most narrow fixes**, and especially for DKey/datatype work
   (`datatype_value_membership.rs` says so). A green net there shows non-regression only. The
   evidence is negatives-first canaries plus a Konclude ∪ HermiT adjudication (for

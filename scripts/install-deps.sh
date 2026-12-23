@@ -22,8 +22,8 @@ TOOLCHAIN="$HOME/.rustup/toolchains/1.95.0-x86_64-unknown-linux-gnu/bin"
 # Layout: ~/rustdl/{peers,corpus/ore-run} (see ~/rustdl/README.md on the coder host), falling
 # back to the older ~/peers and ~/data/ore-run.
 RUSTDL_HOME=${RUSTDL_HOME:-$HOME/rustdl}
-PEERS=${PEERS:-$(for d in "$RUSTDL_HOME/peers" "$HOME/peers"; do [ -d "$d" ] && { echo "$d"; break; }; done)}
-ORE_RUN=${ORE_RUN:-$(for d in "$RUSTDL_HOME/corpus/ore-run" "$HOME/data/ore-run"; do [ -d "$d" ] && { echo "$d"; break; }; done)}
+PEERS=${PEERS:-$(for d in "$RUSTDL_HOME/peers" "$HOME/peers"; do if [ -d "$d" ]; then echo "$d"; break; fi; done)}
+ORE_RUN=${ORE_RUN:-$(for d in "$RUSTDL_HOME/corpus/ore-run" "$HOME/data/ore-run"; do if [ -d "$d" ]; then echo "$d"; break; fi; done)}
 ORE_RUN=${ORE_RUN:-$RUSTDL_HOME/corpus/ore-run}
 JDK_HOME=${JDK_HOME:-$(ls -d "$PEERS"/jdk-17* "$HOME"/bench/jdk-17* 2>/dev/null | head -1 || true)}
 KONCLUDE_DIR=${KONCLUDE_DIR:-$(ls -d "$PEERS"/Konclude-* 2>/dev/null | head -1 || true)}
@@ -153,4 +153,4 @@ printf '  %-8s %s\n' bc "$(command -v bc || echo MISSING)"
 printf '  %-8s %s\n' perf "$(perf --version 2>&1 || echo MISSING)"
 printf '  %-8s %s\n' maturin "$(maturin --version 2>&1 || echo MISSING)"
 printf '  %-8s %s\n' konclude "$("$BIN/konclude" -h 2>&1 | grep -m1 -o 'Version v[^ ]*' || echo MISSING)"
-echo "Not obtainable anywhere (net reports them as the 2 expected failures): alehif-test, notgalen."
+echo "For alehif-test and notgalen run python3 scripts/restore-ore-fixtures.py ORE_ZIP ROBOT_JAR (docs/real-ontology-corpus.md)."

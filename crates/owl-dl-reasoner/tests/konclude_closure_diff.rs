@@ -69,9 +69,15 @@ fn require(label: &str, input: &Path, truth: &Path) {
     }
     if !missing.is_empty() {
         eprintln!("[fp0] {label}: NOT VERIFIED (fixture absent — see error below)");
+        let recovery = match label {
+            "alehif-test" | "notgalen" => {
+                "python3 scripts/restore-ore-fixtures.py ORE_ZIP ROBOT_JAR (see docs/real-ontology-corpus.md)"
+            }
+            _ => "./scripts/fetch-real-ontologies.sh",
+        };
         panic!(
             "[fp0] REQUIRED fixture `{label}` is missing:\n{}\n\
-             Fetch it with: ./scripts/fetch-real-ontologies.sh",
+             Fetch it with: {recovery}",
             missing.join("\n")
         );
     }

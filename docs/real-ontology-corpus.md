@@ -69,6 +69,42 @@ the converted OFN, picking up any upstream updates. Downloads go
 through whatever `HTTP(S)_PROXY` is set in the environment, which on
 the lab's machines points at `proxy.unimaas.nl:3128`.
 
+## Recover alehif-test and notgalen
+
+These two required closure tests use the [ORE 2015 sample](https://doi.org/10.5281/zenodo.18578).
+The archive stores Functional Syntax under an `.owl` extension. Copying
+the bytes directly preserves the original axiom order.
+
+| Fixture | Member under `pool_sample/files/` | Declared classes | Expected closure pairs |
+|---|---|---:|---:|
+| alehif-test | ore_ont_3640.owl | 167 | 247 |
+| notgalen | ore_ont_1016.owl | 3,087 | 32,739 |
+
+Run from the repository root with Python 3.9+ and Java on PATH (tested
+with JDK 21). Use a new download directory or pass existing files directly.
+
+```sh
+cache=$(mktemp -d)
+curl -fL https://zenodo.org/records/18578/files/ore2015_sample.zip -o "$cache/ore2015_sample.zip"
+curl -fL https://github.com/ontodev/robot/releases/download/v1.9.11/robot.jar -o "$cache/robot.jar"
+python3 scripts/restore-ore-fixtures.py "$cache/ore2015_sample.zip" "$cache/robot.jar"
+./scripts/run-soundness-diff.sh
+```
+
+The first argument also accepts an extracted `pool_sample/files` directory.
+The script checks SHA-256 pins for both members and the standalone jar,
+then uses ROBOT 1.9.11 with bundled HermiT and the same subclass and
+equivalence generators as `docker/robot/classify-oracle.sh`. The legacy
+test names mention Konclude. These regenerated references use HermiT
+and reproduce the historical closure counts. Check the two `[fp0]` lines
+for the counts above and zero FP, MISSED, unsat_FP and unsat_MISSED.
+
+Each pair is written to gitignored `ontologies/external/` as
+`NAME.ofn` and `NAME-classified.owx`. Pass `--replace` to regenerate
+both pairs, or `--output DIR` to compare against existing references
+without overwriting them. Both classifications finish before installation.
+The full gate also requires the other corpus fixtures.
+
 ## Caveat: data-property stripping
 
 > **Caveat — data property handling has changed (Phase D1, 2026-06-02):**

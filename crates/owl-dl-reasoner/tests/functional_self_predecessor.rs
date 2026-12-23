@@ -498,3 +498,81 @@ fn witness_scope_and_edge_rewrites() {
     }
     assert!(failures.is_empty(), "{failures:?}");
 }
+
+fn scoped_w0724(bound: &str) -> String {
+    W0724.replace("FunctionalObjectProperty(:r)", bound)
+}
+
+#[test]
+fn inherited_bound_cannot_cross_a_shared_superclass() {
+    // A and D can share a superclass without A inheriting D's bound.
+    let body = scoped_w0724(
+        "Declaration(Class(:C)) SubClassOf(:A :C) SubClassOf(:D :C)
+         SubClassOf(:D ObjectMaxCardinality(1 :r))",
+    );
+    assert!(unsat(&body).is_empty());
+}
+
+#[test]
+fn typed_return_requires_the_directed_role_and_the_witness_type() {
+    // An unrelated loop keeps the return prefilter open even for the wrong filler.
+    let base =
+        scoped_w0724("SubClassOf(:A ObjectMaxCardinality(1 :r)) SubClassOf(:D ObjectHasSelf(:s))");
+    for edge in [
+        "ObjectSomeValuesFrom(:ri :A)",
+        "ObjectSomeValuesFrom(:s :A)",
+        "ObjectSomeValuesFrom(:r :D)",
+    ] {
+        let body = base.replace("ObjectHasSelf(:r)", edge);
+        assert!(unsat(&body).is_empty(), "{edge}");
+    }
+}
+
+#[test]
+fn qualified_domain_requires_one_edge_with_both_premises() {
+    // A has s.B and t.D. Neither edge proves s.D, even though A has both.
+    let body = scoped_w0724(
+        "Declaration(ObjectProperty(:t))
+         SubClassOf(:A ObjectSomeValuesFrom(:t :D))
+         SubClassOf(ObjectSomeValuesFrom(:s :D) ObjectMaxCardinality(1 :r))",
+    );
+    assert!(unsat(&body).is_empty());
+}
+
+#[test]
+fn inherited_edge_must_entail_the_directed_domain_role() {
+    let base = scoped_w0724(
+        "Declaration(ObjectProperty(:t)) SubClassOf(:A :D)
+         ObjectPropertyDomain(:t ObjectMaxCardinality(1 :r))",
+    )
+    .replace(
+        "SubClassOf(:A ObjectSomeValuesFrom(:s :B))",
+        "SubClassOf(:D ObjectSomeValuesFrom(:s :B))",
+    );
+    for inclusion in [
+        "SubObjectPropertyOf(:t :s)",
+        "SubObjectPropertyOf(ObjectInverseOf(:s) :t)",
+    ] {
+        assert!(
+            unsat(&format!("{base} {inclusion}")).is_empty(),
+            "{inclusion}"
+        );
+    }
+}
+
+#[test]
+fn return_and_bound_must_match_the_generating_edge() {
+    // The global candidate set contains r via D. At A only s is bounded.
+    let body = scoped_w0724(
+        "SubClassOf(:D ObjectMaxCardinality(1 :r))
+         SubClassOf(:A ObjectMaxCardinality(1 :s))",
+    )
+    .replace("ObjectHasSelf(:r)", "ObjectHasSelf(:s)");
+    assert!(unsat(&body).is_empty());
+}
+
+#[test]
+fn self_edge_does_not_discharge_an_unrelated_qualifier() {
+    let body = scoped_w0724("SubClassOf(ObjectSomeValuesFrom(:r :D) ObjectMaxCardinality(1 :r))");
+    assert!(unsat(&body).is_empty());
+}

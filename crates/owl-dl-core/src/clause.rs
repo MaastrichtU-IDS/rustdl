@@ -2263,6 +2263,40 @@ mod tests {
     use horned_owl::ontology::set::SetOntology;
     use std::io::Cursor;
 
+    // Normalisation can remove a zero minimum before the rewrite sees it.
+    // Pin the positive-edge premise on the actual clause shapes.
+    #[test]
+    fn zero_minimum_cannot_discharge_a_witness_domain() {
+        let [a, b, e] = [0, 1, 2].map(ClassId::new);
+        let [r, s] = [0, 1].map(|i| Role::Named(RoleId::new(i)));
+        for n in [0, 1] {
+            let mut c = Clausifier::new(
+                ConceptPool::new(),
+                3,
+                3,
+                HashMap::new(),
+                std::collections::HashSet::new(),
+                false,
+            );
+            let rule = |body, head| DlClause {
+                body: vec![body],
+                head: vec![head],
+            };
+            c.clauses = vec![
+                rule(Atom::Class(e, X), Atom::Exists(r.flip(), a, X)),
+                rule(Atom::Class(a, X), Atom::Role(r, X, X)),
+                rule(Atom::Class(a, X), Atom::AtLeast(s, Some(b), n, X)),
+                rule(Atom::Role(s, X, X + 1), Atom::AtMost(r, None, 1, X)),
+            ];
+            add_functional_self_consequences(&mut c, &[]);
+            assert_eq!(
+                c.clauses
+                    .contains(&rule(Atom::Class(e, X), Atom::Class(a, X))),
+                n == 1
+            );
+        }
+    }
+
     fn clausify_ofn(src: &str) -> (Vec<DlClause>, ClauseStats) {
         let mut reader = Cursor::new(src);
         let (onto, _): (SetOntology<RcStr>, _) =

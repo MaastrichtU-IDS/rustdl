@@ -6,6 +6,16 @@ All notable changes to rustdl are documented here. Format is based on
 
 ## [Unreleased]
 
+### Changed
+- **The wedge's parent-label guard is on by default (#754, #661).** `classify` now finds the
+  unsatisfiable classes of the stacked and late-delivery shapes that it used to miss with
+  only the generic trusted-`Sat` signals. On the 1,920-file ORE sample, all 1,768 files that
+  finish with the guard on and off have identical answers, and total CPU is 2.4% lower. galen
+  classifies faster, completes, and gains `Femur ⊑ BodySpace`. A few inputs are slower, the
+  worst about 1.8 times (`ore_ont_6020`), and `ore_ont_8460` now reports `incomplete` with the
+  same answers. `RUSTDL_WEDGE_EQUAL_PARENT_LABELS=0` restores the old behaviour. Known gaps
+  are in `docs/known-limitations/wedge-stacked-delivery.md`.
+
 ### Fixed
 - When role-chain encoding exceeds its state or output cap, the tableau
   checks incoming chain prefixes before reusing a node. This corrects false
@@ -14,16 +24,15 @@ All notable changes to rustdl are documented here. Format is based on
 - Classification also checks inherited witness requirements, directed
   subproperty paths, inverse ranges and typed return edges when proving
   a common maximum of one (#765).
-- The experimental parent-label guard now finds disjunctive returns
+- The parent-label guard now finds disjunctive returns
   triggered on either endpoint or later in a conjunction. It also checks
   inverse witnesses bounded by a shared super-role (#754, #661).
-- With the experimental parent-label guard enabled, repeated failed blocking
+- With the parent-label guard enabled, repeated failed blocking
   scans can now yield `Stalled` before recursive generation exhausts the
   event budget (#808). Both reported classifications finish with unbounded
-  timeouts. The guard remains off by default.
-- The experimental parent-label guard (`RUSTDL_WEDGE_EQUAL_PARENT_LABELS`, default off) now
-  covers the four reviewed rewrites of the return rule in stacked deliveries (#754, #661).
-  Both the guard and re-firing remain off by default.
+  timeouts.
+- The parent-label guard (`RUSTDL_WEDGE_EQUAL_PARENT_LABELS`) now covers the four reviewed
+  rewrites of the return rule in stacked deliveries (#754, #661).
 
 ### Performance
 - Under `incremental --jsonl --reuse-syntax`, skip scanning unchanged

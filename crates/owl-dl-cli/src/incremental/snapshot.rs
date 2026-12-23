@@ -18,7 +18,6 @@ const MAX_BYTES: usize = 96 << 20;
 const MAX_BLOCKS: usize = 250_000;
 
 struct Layout {
-    prefixes: usize,
     header: usize,
     records: usize,
     blocks: Vec<Range<usize>>,
@@ -152,7 +151,7 @@ impl Snapshot {
         session: &ElSession,
         hits: &[(usize, usize)],
     ) -> Option<(Source, Source)> {
-        if self.text[..self.layout.prefixes] != next.text[..next.layout.prefixes] {
+        if self.text[..self.layout.header] != next.text[..next.layout.header] {
             return None;
         }
         let mut positions = HashSet::new();
@@ -229,7 +228,6 @@ impl Layout {
         while b[i..].starts_with(b"Prefix(") {
             i = space(b, end(b, i + 7)?);
         }
-        let prefixes = i;
         if !b[i..].starts_with(b"Ontology(") {
             return None;
         }
@@ -259,6 +257,8 @@ impl Layout {
         if let Some(s) = prior {
             for (idx, r) in s.layout.blocks.iter().enumerate() {
                 if let Some(key) = s.text.as_bytes().get(r.start..r.start + 64) {
+                    // A collision keeps only the last candidate. Missing an
+                    // earlier match costs a scan, never a false hit.
                     anchors.insert(key, idx);
                 }
             }
@@ -336,7 +336,6 @@ impl Layout {
             }
         }
         (space(b, i + 1) == b.len()).then_some(Self {
-            prefixes,
             header,
             records,
             blocks,
@@ -428,6 +427,48 @@ mod tests {
     }
 
     #[test]
+    fn header_only_changes_match_a_full_parse() {
+        let base = r#"Ontology(<urn:o> <urn:v1> Annotation(rdfs:label "one") Declaration(Class(<urn:A>)))"#;
+        for next in [
+            base.replace("urn:o", "urn:p"),
+            base.replace("v1", "v2"),
+            base.replace("one", "two"),
+        ] {
+            let mut s = start(base);
+            check(&mut s, &next, false);
+            check(&mut s, &next, true);
+        }
+        let mut s = start(base);
+        let import = base.replace("Annotation(", "Import(<urn:other>) Annotation(");
+        assert!(parse(&import).is_err());
+        assert!(
+            s.transact(
+                json!({"op":"replace","base_revision":1,"functional_syntax":import})
+                    .to_string()
+                    .as_bytes()
+            )
+            .is_err()
+        );
+        assert_eq!(s.state.as_ref().expect("session").revision(), 1);
+        check(&mut s, base, true);
+    }
+
+    #[test]
+    fn moved_block_keeps_exact_bounds_and_rejects_an_edited_tail() {
+        let stem = "x".repeat(80);
+        let block = |id| format!("Declaration(Class(<urn:{stem}{id}>))");
+        let (a, b) = (block(1), "Declaration(Class(<urn:B>))");
+        let prior = Snapshot::scan(format!("Ontology({a}{b})")).expect("layout");
+        let moved = format!("Ontology({b}{a})");
+        let scan = Layout::with_prior(&moved, Some(&prior)).expect("moved layout");
+        assert!(scan.hits.contains(&(0, 1)));
+        assert_eq!(&moved[scan.blocks[1].clone()], a);
+        let edited = format!("Ontology({b}{})", block(2));
+        let scan = Layout::with_prior(&edited, Some(&prior)).expect("edited layout");
+        assert!(!scan.hits.contains(&(0, 1)));
+    }
+
+    #[test]
     fn lexical_boundaries_and_exact_metadata() {
         let base = r#"Prefix(:=<urn:ex:>)
 Ontology(<urn:example> <urn:v1>
@@ -446,9 +487,9 @@ SubClassOf(:B # unmatched ) in comment
             .replace("first", "second")
             .replace("α", "β")
             .replace(":B <urn:x#D>", ":E <urn:x#D>");
-        check(&mut s, &changed, true);
+        check(&mut s, &changed, false);
         let crlf = changed.replace('\n', "\r\n");
-        check(&mut s, &crlf.replacen("\r\n", "\n", 1), true);
+        check(&mut s, &crlf.replacen("\r\n", "\n", 1), false);
         // A byte change before Ontology( invalidates the prefix environment.
         check(&mut s, &crlf, false);
         check(&mut s, base, false);
@@ -596,7 +637,12 @@ SubClassOf(:B # unmatched ) in comment
         assert!(paths.len() > 1);
         let mut s = start(&std::fs::read_to_string(&paths[0]).expect("first"));
         for p in paths.iter().skip(1).chain(paths.iter().rev().skip(1)) {
-            check(&mut s, &std::fs::read_to_string(p).expect("release"), true);
+            let text = std::fs::read_to_string(p).expect("release");
+            let prior = s.previous.as_ref().expect("previous release");
+            let layout = Layout::scan(&text).expect("compatible release");
+            let unchanged = prior.text[..prior.layout.header] == text[..layout.header];
+            check(&mut s, &text, unchanged);
+            check(&mut s, &text, true);
         }
     }
 }

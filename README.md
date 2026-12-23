@@ -435,7 +435,8 @@ exact byte match of the entire block. A successful `apply` clears the cached tex
 request preserves the previous revision and cache.
 
 The cache holds at most one source (up to 96 MiB and 250,000 blocks).
-Changes to the prefix section, ambiguous duplicates, blank node syntax,
+Any header change (prefixes, ontology or version IRI, ontology annotations,
+or header whitespace) forces a full parse. Ambiguous duplicates, blank node syntax,
 unsupported constructs and large edits can trigger a full parse. The
 ordinary import rejection and 256 MiB request limit still apply. The
 receipt's update kind describes reasoning reuse independently of parsing.

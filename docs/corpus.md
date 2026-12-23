@@ -12,7 +12,7 @@ fixture is not "neutral", it can be the worst data point (see
 |---|---|---|---|---|
 | galen | ontologies/external/galen.ofn | ontologies/external/galen-classified.owx | EL+ | large EL |
 | notgalen | ontologies/external/notgalen.ofn | ontologies/external/notgalen-classified.owx | EL+ | |
-| alehif-test | ontologies/alehif-test.ofn | ontologies/external/alehif-test-classified.owx | ALCHIF | ∀ |
+| alehif-test | ontologies/external/alehif-test.ofn | ontologies/external/alehif-test-classified.owx | ALCHIF | ∀ |
 | ore-10908-sroiq | ontologies/external/ore-10908-sroiq-classified.owx | (self) | SROIQ | |
 | ore-15672-shoin | ontologies/external/ore-15672-shoin-classified.owx | (self) | SHOIN | disjunction-heavy |
 | sio | ontologies/real/sio.ofn | ontologies/real/konclude-input/sio-classified.owx | SROIQ | disjunction-heavy |

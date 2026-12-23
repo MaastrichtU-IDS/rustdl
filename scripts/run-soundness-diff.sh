@@ -2,7 +2,7 @@
 # Run the full closure-diff soundness net (all corpus + ORE fixtures).
 #
 # This is rustdl's FP=0 gate: each test diffs the classification closure against a
-# committed Konclude/HermiT oracle (`ontologies/**/*-classified.owx`) and asserts
+# local Konclude/HermiT oracle (`ontologies/**/*-classified.owx`) and asserts
 # FP=0. The tests are `#[ignore]`d because the fixtures are large and gitignored;
 # this script is the sanctioned entrypoint.
 #
@@ -12,9 +12,9 @@
 # owl-dl-core. The CI job of the same name is `workflow_dispatch`-only and its
 # fixtures are never provisioned, so CI being green does NOT imply FP=0.
 #
-# Fixtures: `./scripts/fetch-real-ontologies.sh`. A missing REQUIRED fixture now
-# FAILS with the path and that hint (it used to pass silently — of 22 fixture
-# blocks, 9 could skip while still reporting `ok`).
+# For alehif-test and notgalen run python3 scripts/restore-ore-fixtures.py
+# ORE_ZIP ROBOT_JAR from the repo root. See docs/real-ontology-corpus.md
+# for sources and the remaining corpus. Missing required fixtures fail.
 #
 # Coverage report: every test prints one `[fp0]` line saying what it verified, so
 #   ./scripts/run-soundness-diff.sh 2>&1 | grep '^\[fp0\]'

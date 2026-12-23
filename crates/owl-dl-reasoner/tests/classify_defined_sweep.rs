@@ -19,8 +19,8 @@
 //! The *recovery* itself — the label prune firing on a TRUE subsumption — is a
 //! large-scale wedge-model-incompleteness phenomenon; the wedge is complete on
 //! tiny inputs, so a small synthetic finds `X ⊑ D` even flag-OFF. The recovery
-//! is measured on the real ORE `ore_ont_15167` (MISSED 42→34, FP=0; see
-//! `docs/ore-sweep-2026-07-01.md`) and by the `#[ignore]`d fixture test below.
+//! was measured on the real ORE `ore_ont_15167` (MISSED 42→34, FP=0; see
+//! `docs/ore-sweep-2026-07-01.md`) before the default path also recovered this pair.
 
 #![allow(clippy::unwrap_used, clippy::doc_markdown)]
 
@@ -132,10 +132,9 @@ fn defined_sweep_flag_off_default_unchanged() {
     );
 }
 
-/// Recovery isolation on the real ORE `ore_ont_15167` (MONDIAL): flag OFF misses
-/// the complement-defined `AdministrativeArea ⊑ EncompassedArea`
-/// (`EncompassedArea ≡ LargeArea ⊓ ¬Continent ⊓ ¬Sea`) via the label prune; flag
-/// ON recovers it. `#[ignore]`d + skip-if-absent (the ORE corpus is gitignored),
+/// Both modes now find AdministrativeArea ⊑ EncompassedArea on MONDIAL.
+/// Check that VERIFY still bypasses label pruning on this real fixture.
+/// Ignored and skipped if absent (the ORE corpus is gitignored),
 /// mirroring the `konclude_closure_diff.rs` fixture tests. Run locally with the
 /// fixture placed at `ontologies/real/ore_ont_15167.owx`:
 ///   `cargo test -p owl-dl-reasoner --test classify_defined_sweep -- --ignored`
@@ -162,22 +161,33 @@ fn defined_sweep_recovers_15167_on_real_fixture() {
     let _serial = ENV_MUTEX
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    {
+    let _cache = SetEnvGuard::set("RUSTDL_LABEL_CACHE_TIMEOUT_MS", "0");
+    let onto = load_owx();
+    let classify_arm = |arm: &str| {
+        let c = owl_dl_reasoner::classify_with_timeout(&onto, std::time::Duration::from_secs(60))
+            .expect("classify 15167");
+        assert_eq!(
+            c.stats().timed_out_pairs,
+            0,
+            "15167 {arm}: budget-truncated, cannot compare sweep modes"
+        );
+        c
+    };
+    let off = {
         let _flag = SetEnvGuard::remove("RUSTDL_CLASSIFY_DEFINED_SWEEP");
-        let c = owl_dl_reasoner::classify(&load_owx()).expect("classify off");
-        assert!(
-            !has(&c, SUB, SUP),
-            "flag OFF: 15167 misses the label-pruned pair"
-        );
-    }
-    {
+        classify_arm("off")
+    };
+    let on = {
         let _flag = SetEnvGuard::set("RUSTDL_CLASSIFY_DEFINED_SWEEP", "1");
-        let c =
-            owl_dl_reasoner::classify_with_timeout(&load_owx(), std::time::Duration::from_secs(60))
-                .expect("classify on");
+        classify_arm("on")
+    };
+    for (arm, c) in [("off", &off), ("on", &on)] {
         assert!(
-            has(&c, SUB, SUP),
-            "flag ON: 15167 recovers AdministrativeArea ⊑ EncompassedArea"
+            has(c, SUB, SUP),
+            "{arm}: missing AdministrativeArea ⊑ EncompassedArea"
         );
     }
+    // VERIFY counts each label bypass as a miss. Pin the path without
+    // requiring the default classifier to lose a genuine entailment.
+    assert!(on.stats().label_cache_misses > off.stats().label_cache_misses);
 }

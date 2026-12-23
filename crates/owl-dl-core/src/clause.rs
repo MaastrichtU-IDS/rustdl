@@ -33,7 +33,7 @@
 use crate::ir::{ClassId, ConceptExpr, ConceptId, ConceptPool, Role, RoleId};
 use crate::normalize::nnf_axioms;
 use crate::ontology::{Axiom, InternalOntology};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// A clause variable. `X` (0) is the central individual; 1.. are
 /// successors introduced by role atoms.
@@ -1452,116 +1452,229 @@ fn self_role_inclusions(axioms: &[Axiom], c: &Clausifier) -> Vec<(RoleId, RoleId
         .collect()
 }
 
-/// #765: a positive lower bound on R⁻.D supplies a witness y with D(y)
-/// and R(y,x). If D entails both Self(R) and ≤1 R at y, R(y,y) forces
-/// x = y. Emit D(x) with the original generating clause's premises before
-/// blocking can suppress that witness. Keep the original lower bound.
-/// Self facts follow unary subclass and simple subproperty inclusions.
-/// A scoped maximum must be proved at the witness, never at the target.
-fn add_functional_self_consequences(c: &mut Clausifier, axioms: &[Axiom]) {
-    let mut loops: std::collections::HashSet<_> = c
-        .clauses
-        .iter()
-        .filter_map(|cl| match (cl.body.as_slice(), cl.head.as_slice()) {
-            ([Atom::Class(class, var)], [Atom::Role(role, from, to)])
-                if var == from && from == to =>
-            {
-                Some((*class, role.role_id()))
-            }
-            _ => None,
-        })
-        .collect();
-    if loops.is_empty() {
-        return;
-    }
-    let mut functional: std::collections::HashSet<_> = axioms
-        .iter()
-        .filter_map(|ax| match ax {
-            Axiom::FunctionalRole(r) => Some(c.canon_role(*r)),
-            Axiom::InverseFunctionalRole(r) => Some(c.canon_role(r.flip())),
-            _ => None,
-        })
-        .collect();
-    let mut scoped = std::collections::HashSet::new();
-    let mut domains = HashMap::<_, Vec<_>>::new();
-    for cl in &c.clauses {
-        let [Atom::AtMost(role, None, 1, node)] = cl.head.as_slice() else {
-            continue;
-        };
-        match cl.body.as_slice() {
-            [] => {
-                functional.insert(*role);
-            }
-            [Atom::Class(class, source)] if node == source => {
-                scoped.insert((*class, *role));
-            }
-            [Atom::Role(outgoing, source, target)] if node == source && source != target => {
-                domains.entry(*outgoing).or_default().push(*role);
+/// Directed simple inclusions. Inverting both ends preserves inclusion.
+/// A chain cannot justify lifting a single edge.
+fn witness_roles(c: &Clausifier, axioms: &[Axiom]) -> HashMap<Role, Vec<Role>> {
+    let mut supers = HashMap::<_, Vec<_>>::new();
+    let mut include = |sub, sup| {
+        let (a, b) = (c.canon_role(sub), c.canon_role(sup));
+        supers.entry(a).or_default().push(b);
+        supers.entry(a.flip()).or_default().push(b.flip());
+    };
+    for ax in axioms {
+        match ax {
+            Axiom::SubObjectPropertyOf {
+                sub: crate::ontology::SubRolePath::Role(sub),
+                sup,
+            } => include(*sub, *sup),
+            Axiom::EquivalentObjectProperties(roles) => {
+                for pair in roles.windows(2) {
+                    include(pair[0], pair[1]);
+                    include(pair[1], pair[0]);
+                }
             }
             _ => {}
         }
     }
-    // Discharge the domain premise S(y,z) only if the witness class
-    // itself requires such an outgoing edge. Neither a range nor an
-    // existential on the opposite endpoint proves this premise.
-    if !domains.is_empty() {
-        for cl in &c.clauses {
-            if let (
-                [Atom::Class(class, source)],
-                [Atom::Exists(outgoing, _, node) | Atom::AtLeast(outgoing, _, 1.., node)],
-            ) = (cl.body.as_slice(), cl.head.as_slice())
-                && node == source
-                && let Some(roles) = domains.get(outgoing)
-            {
-                scoped.extend(roles.iter().map(|&role| (*class, role)));
+    supers
+}
+
+fn reachable<T: Copy + Eq + std::hash::Hash>(start: T, graph: &HashMap<T, Vec<T>>) -> HashSet<T> {
+    let mut seen = HashSet::from([start]);
+    let mut pending = vec![start];
+    while let Some(node) = pending.pop() {
+        for &next in graph.get(&node).into_iter().flatten() {
+            if seen.insert(next) {
+                pending.push(next);
             }
         }
     }
-    if functional.is_empty() && scoped.is_empty() {
+    seen
+}
+
+/// #765: for a generated R(x,y) with D(y), prove D(x) only if two
+/// successors of y coincide under a common unqualified maximum of one.
+/// One is x via inverse(R). The other is y itself or a required D successor.
+/// Keep the original generator and copy all its premises.
+fn add_functional_self_consequences(clausifier: &mut Clausifier, axioms: &[Axiom]) {
+    // A ⊑ D and D ⊑ ∃r.A can supply a return without a direct A loop.
+    // Only the reachability check below can establish that inheritance.
+    let mut inheritance = false;
+    let mut typed_edge = false;
+    let has_return =
+        clausifier
+            .clauses
+            .iter()
+            .any(|cl| match (cl.body.as_slice(), cl.head.as_slice()) {
+                ([Atom::Class(_, node)], [Atom::Role(_, left, right)]) => {
+                    node == left && left == right
+                }
+                ([Atom::Class(_, node)], [Atom::Class(_, target)]) => {
+                    inheritance |= node == target;
+                    inheritance && typed_edge
+                }
+                (
+                    [Atom::Class(class, node)],
+                    [
+                        Atom::Exists(_, filler, source)
+                        | Atom::AtLeast(_, Some(filler), 1.., source),
+                    ],
+                ) => {
+                    typed_edge |= node == source;
+                    node == source && (class == filler || inheritance)
+                }
+                _ => false,
+            });
+    if !has_return {
         return;
     }
-    // D ⊑ F and F ⊑ Self(t) imply D ⊑ Self(t). Close only the
-    // loop facts, never the full class or role hierarchy.
-    let mut subclasses = HashMap::<_, Vec<_>>::new();
-    for cl in &c.clauses {
-        if let ([Atom::Class(d, x)], [Atom::Class(f, y)]) = (cl.body.as_slice(), cl.head.as_slice())
-            && x == y
-        {
-            subclasses.entry(*f).or_default().push(*d);
-        }
-    }
-    let mut supers = HashMap::<_, Vec<_>>::new();
-    for (sub, sup) in self_role_inclusions(axioms, c) {
-        supers.entry(sub).or_default().push(sup);
-    }
-    let mut pending: Vec<_> = loops.iter().copied().collect();
-    while let Some((class, role)) = pending.pop() {
-        let consequences = subclasses
-            .get(&class)
-            .into_iter()
-            .flatten()
-            .map(|&d| (d, role))
-            .chain(supers.get(&role).into_iter().flatten().map(|&r| (class, r)));
-        for fact in consequences {
-            if loops.insert(fact) {
-                pending.push(fact);
+    let mut functional: HashSet<_> = axioms
+        .iter()
+        .filter_map(|ax| match ax {
+            Axiom::FunctionalRole(role) => Some(clausifier.canon_role(*role)),
+            Axiom::InverseFunctionalRole(role) => Some(clausifier.canon_role(role.flip())),
+            _ => None,
+        })
+        .collect();
+    let mut classes = HashMap::<_, Vec<_>>::new();
+    let mut edges = HashMap::<_, Vec<_>>::new();
+    let mut scoped = HashMap::<_, Vec<_>>::new();
+    let mut domains = HashMap::<_, Vec<_>>::new();
+    for cl in &clausifier.clauses {
+        match (cl.body.as_slice(), cl.head.as_slice()) {
+            ([Atom::Class(class, source)], [Atom::Class(filler_class, target_node)])
+                if source == target_node =>
+            {
+                classes.entry(*class).or_default().push(*filler_class);
             }
+            ([Atom::Class(class, source)], [Atom::Role(role, left, right)])
+                if source == left && left == right =>
+            {
+                edges
+                    .entry(*class)
+                    .or_default()
+                    .extend([(*role, None, true), (role.flip(), None, true)]);
+            }
+            ([Atom::Class(class, source)], [Atom::Exists(role, filler_class, target_node)])
+                if source == target_node =>
+            {
+                edges
+                    .entry(*class)
+                    .or_default()
+                    .push((*role, Some(*filler_class), false));
+            }
+            (
+                [Atom::Class(class, source)],
+                [Atom::AtLeast(role, filler_class, 1.., target_node)],
+            ) if source == target_node => {
+                edges
+                    .entry(*class)
+                    .or_default()
+                    .push((*role, *filler_class, false));
+            }
+            ([], [Atom::AtMost(role, None, 1, _)]) => {
+                functional.insert(*role);
+            }
+            ([Atom::Class(class, source)], [Atom::AtMost(role, None, 1, target_node)])
+                if source == target_node =>
+            {
+                scoped.entry(*class).or_default().push(*role);
+            }
+            (
+                [Atom::Role(edge_role, source, target_node)],
+                [Atom::AtMost(role, None, 1, bound_node)],
+            ) if source != target_node && (bound_node == source || bound_node == target_node) => {
+                let outward = if bound_node == source {
+                    *edge_role
+                } else {
+                    edge_role.flip()
+                };
+                domains.entry(outward).or_default().push((None, *role));
+            }
+            (
+                [
+                    Atom::Role(edge_role, source, target_node),
+                    Atom::Class(filler_class, member),
+                ],
+                [Atom::AtMost(role, None, 1, bound_node)],
+            ) if source != target_node && bound_node == source && member == target_node => {
+                domains
+                    .entry(*edge_role)
+                    .or_default()
+                    .push((Some(*filler_class), *role));
+            }
+            _ => {}
         }
     }
-
+    if functional.is_empty() && scoped.is_empty() && domains.is_empty() {
+        return;
+    }
+    let roles = witness_roles(clausifier, axioms);
+    // Only traverse class paths for roles that could have a usable maximum.
+    let bound_roles: HashSet<_> = functional
+        .iter()
+        .copied()
+        .chain(scoped.values().flatten().copied())
+        .chain(domains.values().flatten().map(|&(_, bound)| bound))
+        .collect();
+    let mut targets = HashMap::new();
+    let mut proven = HashMap::new();
     let mut extra = Vec::new();
-    for cl in &c.clauses {
-        if let [Atom::Exists(r, d, x) | Atom::AtLeast(r, Some(d), 1.., x)] = cl.head.as_slice()
-            && loops.contains(&(*d, r.role_id()))
-            && (functional.contains(&r.flip()) || scoped.contains(&(*d, r.flip())))
-        {
+    for cl in &clausifier.clauses {
+        let [Atom::Exists(role, class, source) | Atom::AtLeast(role, Some(class), 1.., source)] =
+            cl.head.as_slice()
+        else {
+            continue;
+        };
+        if cl.body.contains(&Atom::Class(*class, *source)) {
+            continue;
+        }
+        let target = targets.entry(*role).or_insert_with(|| {
+            let mut candidates = reachable(role.flip(), &roles);
+            candidates.retain(|r| bound_roles.contains(r));
+            candidates
+        });
+        if target.is_empty() {
+            continue;
+        }
+        if *proven.entry((*class, *role)).or_insert_with(|| {
+            let types = reachable(*class, &classes);
+
+            let mut bounds: HashSet<_> = types
+                .iter()
+                .filter_map(|t| scoped.get(t))
+                .flatten()
+                .copied()
+                .collect();
+            let mut returns = HashSet::new();
+            for &(edge, filler, is_loop) in types.iter().filter_map(|t| edges.get(t)).flatten() {
+                for sup in reachable(edge, &roles) {
+                    if (is_loop || filler == Some(*class)) && target.contains(&sup) {
+                        returns.insert(sup);
+                    }
+                    for &(required, bound) in domains.get(&sup).into_iter().flatten() {
+                        if required.is_none()
+                            || required == filler
+                            || (is_loop
+                                && required
+                                    .is_some_and(|filler_class| types.contains(&filler_class)))
+                        {
+                            bounds.insert(bound);
+                        }
+                    }
+                }
+            }
+            returns
+                .iter()
+                .any(|edge_role| functional.contains(edge_role) || bounds.contains(edge_role))
+        }) {
             extra.push(DlClause {
                 body: cl.body.clone(),
-                head: vec![Atom::Class(*d, *x)],
+                head: vec![Atom::Class(*class, *source)],
             });
         }
     }
-    c.clauses.extend(extra);
+    clausifier.clauses.extend(extra);
 }
 
 /// Clausify and also return the coverage [`ClauseStats`].
@@ -2172,6 +2285,85 @@ mod tests {
     use horned_owl::model::RcStr;
     use horned_owl::ontology::set::SetOntology;
     use std::io::Cursor;
+
+    // Normalisation can remove a zero minimum before the rewrite sees it.
+    // Pin the positive-edge premise on the actual clause shapes.
+    #[test]
+    fn zero_minimum_cannot_discharge_a_witness_domain() {
+        let [a, b, e] = [0, 1, 2].map(ClassId::new);
+        let [r, s] = [0, 1].map(|i| Role::Named(RoleId::new(i)));
+        for n in [0, 1] {
+            let mut c = Clausifier::new(
+                ConceptPool::new(),
+                3,
+                3,
+                HashMap::new(),
+                std::collections::HashSet::new(),
+                false,
+            );
+            let rule = |body, head| DlClause {
+                body: vec![body],
+                head: vec![head],
+            };
+            c.clauses = vec![
+                rule(Atom::Class(e, X), Atom::Exists(r.flip(), a, X)),
+                rule(Atom::Class(a, X), Atom::Role(r, X, X)),
+                rule(Atom::Class(a, X), Atom::AtLeast(s, Some(b), n, X)),
+                rule(Atom::Role(s, X, X + 1), Atom::AtMost(r, None, 1, X)),
+            ];
+            add_functional_self_consequences(&mut c, &[]);
+            assert_eq!(
+                c.clauses
+                    .contains(&rule(Atom::Class(e, X), Atom::Class(a, X))),
+                n == 1
+            );
+        }
+    }
+
+    #[test]
+    fn one_edge_cannot_discharge_a_chain_domain() {
+        for (sub, expected) in [("ObjectPropertyChain(:s :s)", false), (":s", true)] {
+            let src = format!(
+                "{HEADER}Ontology(
+                SubObjectPropertyOf({sub} :u)
+                ObjectPropertyDomain(:u ObjectMaxCardinality(1 :r))
+                SubClassOf(:A ObjectSomeValuesFrom(:s :B))
+                SubClassOf(:A ObjectHasSelf(:r))
+                SubClassOf(:E ObjectSomeValuesFrom(ObjectInverseOf(:r) :A)))"
+            );
+            let (onto, _): (SetOntology<RcStr>, _) =
+                read(&mut Cursor::new(src), ParserConfiguration::default()).expect("parse");
+            let internal = convert_ontology(&onto).expect("convert");
+            let class = |iri| Atom::Class(internal.vocabulary.class_id(iri).expect("class"), X);
+            let consequence = DlClause {
+                body: vec![class("http://x/E")],
+                head: vec![class("http://x/A")],
+            };
+            assert_eq!(
+                clausify(&internal).contains(&consequence),
+                expected,
+                "{sub}"
+            );
+        }
+    }
+
+    #[test]
+    fn functional_return_does_not_repeat_a_body_atom() {
+        let (clauses, _) = clausify_ofn(&format!(
+            "{HEADER}Ontology(
+            FunctionalObjectProperty(:r)
+            SubClassOf(:A ObjectHasSelf(:r))
+            SubClassOf(:A ObjectSomeValuesFrom(ObjectInverseOf(:r) :A)))"
+        ));
+        assert!(
+            clauses
+                .iter()
+                .any(|cl| matches!(cl.head.as_slice(), [Atom::Exists(..)]))
+        );
+        assert!(!clauses.iter().any(
+            |cl| matches!(cl.head.as_slice(), [atom @ Atom::Class(..)] if cl.body.contains(atom))
+        ));
+    }
 
     fn clausify_ofn(src: &str) -> (Vec<DlClause>, ClauseStats) {
         let mut reader = Cursor::new(src);

@@ -3015,7 +3015,31 @@ fn probe_says_inconsistent(
     // Past every admission test: layers 2-3 are about to run.
     stats.consistency_probe_admitted = true;
     // (2) Wedge consistency route — the cheap one `is_consistent` tries first.
-    match prepared.consistency_wedge(Some(std::time::Instant::now() + budget)) {
+    let mut verdict = prepared.consistency_wedge(Some(std::time::Instant::now() + budget));
+    // A short probe may stall before reproducing the precheck's candidate.
+    // Keep the fresh search (a clash wins), then spend the usual layer-3
+    // budget on #661. Trusting an earlier candidate cannot settle this probe.
+    if !counting
+        && verdict == Some(owl_dl_tableau::hyper::HyperResult::Stalled)
+        && prepared
+            .consistency
+            .as_ref()
+            .is_some_and(|c| c.retry_candidate.get().is_some())
+    {
+        let verified = prepared.block_verify(Some(std::time::Instant::now() + budget));
+        if verified.is_none() {
+            stats.consistency_probe_gave_up = true;
+            crate::mark_consistency_trusted_wedge();
+            crate::note_consistency_trusted_gaps(prepared.consistency_wedge_gaps());
+            return false;
+        }
+        verdict = Some(if verified == Some(false) {
+            owl_dl_tableau::hyper::HyperResult::Unsat
+        } else {
+            owl_dl_tableau::hyper::HyperResult::Sat
+        });
+    }
+    match verdict {
         Some(owl_dl_tableau::hyper::HyperResult::Unsat) => {
             stats.consistency_probe_gave_up = false;
             return true;
@@ -5191,6 +5215,9 @@ fn classify_top_down_internal_impl(
     // #354: individual equalities the KB forces, added as `SameIndividual` so the
     // classify wedge sees them. The closure above is over the ontology without
     // them, so it is handed over only when none were added.
+    let retry_candidate = wedge_cache
+        .as_ref()
+        .is_some_and(|c| c.retry_candidate.get().is_some());
     let derived = crate::derive_nominal_same(internal, wedge_cache, global_deadline);
     let (prep_internal, prep_closure) = if derived.pairs.is_empty() {
         (internal.clone(), Some(closure.clone()))
@@ -5215,6 +5242,14 @@ fn classify_top_down_internal_impl(
             "from_internal",
         ));
     };
+    // Only the unchanged clone uses the very same wedge input as the
+    // precheck. Carry the need for a #661 recheck, never its outcome.
+    if retry_candidate
+        && derived.pairs.is_empty()
+        && let Some(cache) = &prepared.consistency
+    {
+        let _ = cache.retry_candidate.set(());
+    }
     crate::rss_probe::probe("after_prepared");
 
     // Sound ABox-driven inconsistency pre-check. If it fires, return
@@ -7277,6 +7312,47 @@ EquivalentClasses(:C5 ObjectAllValuesFrom(:r1 ObjectUnionOf(:C5 :C2)))
 SubClassOf(:C2 ObjectSomeValuesFrom(:r0 ObjectHasSelf(ObjectInverseOf(:r1))))
 EquivalentClasses(:C1 ObjectSomeValuesFrom(:r0 :C4))
 )";
+
+    #[test]
+    fn guarded_retry_candidate_still_needs_block_verification() {
+        let internal = owl_dl_core::convert::convert_ontology(&parse(
+            "Ontology(ClassAssertion(<urn:A> <urn:a>))",
+        ))
+        .expect("convert");
+        let reported = ReportedClasses::collect(&internal);
+        for check in [Some(false), None] {
+            let prepared = PreparedOntology::from_internal(internal.clone()).expect("prepare");
+            let cache = prepared.consistency.as_ref().expect("seeded wedge");
+            cache.retry_candidate.set(()).expect("fresh candidate");
+            // Force a fresh wedge timeout, and script the #661 recheck.
+            prepared
+                .block_verify
+                .set(check)
+                .expect("fresh verification");
+            let result = with_classify_stats(&internal, || {
+                let mut result = classify_top_down_internal_impl(&internal, None, None, None)?;
+                let stats = &mut result.stats;
+                stats.inconsistent = probe_says_inconsistent(
+                    &internal,
+                    &prepared,
+                    &reported,
+                    &HashSet::new(),
+                    reported.len(),
+                    stats,
+                    true,
+                    std::time::Duration::ZERO,
+                );
+                Ok(result)
+            })
+            .expect("classification");
+            let stats = result.stats;
+            assert!(stats.consistency_probe_admitted);
+            assert_eq!(stats.consistency_probe_gave_up, check.is_none());
+            assert_eq!(stats.consistency_undetermined, check.is_none());
+            assert_eq!(stats.inconsistent, check == Some(false));
+            assert_eq!(stats.relies_on_trusted_consistency, check.is_none());
+        }
+    }
 
     #[test]
     fn a_later_probe_outcome_replaces_an_earlier_one() {

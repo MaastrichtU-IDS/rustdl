@@ -1036,7 +1036,7 @@ fn mirrored_chain_prefix_prevents_a_false_sat_at_the_state_cap() {
     }
 }
 
-// #674: W reaches Z via a r r r. Only the positive fixtures make Z
+// #674: W reaches Z via a r r r or its mirror. Only the positive fixtures make Z
 // disjoint from D, which the universal on t3 requires at the endpoint.
 fn check_nested_prefix(name: &str) {
     let env = [("RUSTDL_NONSIMPLE_MAX_STATES", "1")];
@@ -1062,6 +1062,46 @@ fn right_nested_prefix_at_the_state_cap() {
 #[test]
 fn middle_nested_prefix_at_the_state_cap() {
     check_nested_prefix("c08c_midnest");
+}
+
+#[test]
+fn nested_tail_with_a_derived_first_leg_at_the_state_cap() {
+    check_nested_prefix("n01_rnest_ur");
+}
+
+#[test]
+fn mirrored_grandparent_prefix_at_the_state_cap() {
+    check_nested_prefix("n05_mirror_rnest");
+}
+
+#[test]
+fn regular_recursive_tail_still_checks_nested_prefixes() {
+    check_nested_prefix("n03_rec_right");
+}
+
+// #823: inverse roles make the hierarchy irregular. Each generated child
+// can refresh its parent's prefix and prevent reuse indefinitely.
+#[test]
+fn irregular_nested_prefix_terminates_with_the_unencoded_warning() {
+    let path = fixture("g055min");
+    let (code, out, err) = run_bounded(&["sat", &path, "http://ex/#C0"], &[], 20);
+    assert_eq!((code, out.trim()), (Some(0), "sat"), "{err}");
+    assert!(err.contains(NOTE), "{err}");
+}
+
+// #674: P and Q require a clash beyond the two extra ancestor levels.
+#[test]
+fn four_edge_tail_miss_is_signalled_at_the_state_cap() {
+    let path = fixture("n02_tail4_right");
+    for iri in ["http://ex/#P", "http://ex/#Q"] {
+        let args = ["sat", &path, iri];
+        let (code, out, err) = run_bounded(&args, &[], 20);
+        assert_eq!((code, out.trim()), (Some(0), "unsat"), "{iri}: {err}");
+        let env = [("RUSTDL_NONSIMPLE_MAX_STATES", "1")];
+        let (code, out, err) = run_bounded(&args, &env, 20);
+        assert_eq!((code, out.trim()), (Some(0), "sat"), "{iri}: {err}");
+        assert!(err.contains(NOTE), "{iri}: {err}");
+    }
 }
 
 /// #674: at 64 the unused automata exceed the #791 budget. At 1 even

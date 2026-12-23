@@ -50,6 +50,7 @@ pub struct BlockingProfile {
     base_len: usize,
     /// A role chain (or a lowered `TransitiveRole`) is declared.
     chains: bool,
+    irregular_chains: bool,
     /// Some restriction or role rule can read a parent edge backwards.
     inverse_reading: bool,
     /// Concepts read by a restriction or role rule on each role.
@@ -76,12 +77,19 @@ impl BlockingProfile {
         Self {
             base_len,
             chains: !ctx.chains().is_empty(),
+            irregular_chains: false,
             inverse_reading,
             by_role,
             readers,
             num_roles,
             rel_cache: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// #823: an irregular role can supply its own tail. Comparing ancestors
+    /// can then prevent blocking indefinitely. Keep the #815 node check.
+    pub fn disable_nested_prefixes(&mut self) {
+        self.irregular_chains = true;
     }
 
     /// Pool concepts below this index are covered.
@@ -268,7 +276,9 @@ impl ContextRegime {
                         .any(|&r| ctx.edge_satisfies(sup, r) || ctx.edge_satisfies(sup.flip(), r))
                     {
                         chain_prefixes.extend([first, last.flip()]);
-                        reached.push((first, last, sup));
+                        if !profile.irregular_chains {
+                            reached.push((first, last, sup));
+                        }
                         next.extend([first, last]);
                         false
                     } else {
@@ -279,7 +289,7 @@ impl ContextRegime {
             }
             // For a ∘ (b ∘ c), a can end at the parent. With a
             // three-edge tail it can end at the grandparent (c08_rnest).
-            // Two bounded passes also handle recursive chains.
+            // Two passes terminate even with recursion. They do not prove completeness.
             let supplied = |role, producers: &[Role]| {
                 producers
                     .iter()

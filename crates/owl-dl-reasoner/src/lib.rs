@@ -14062,6 +14062,7 @@ pub(crate) struct PreparedOntology {
 pub(crate) struct BlockingProfileCell {
     profile: std::sync::OnceLock<std::sync::Arc<owl_dl_tableau::BlockingProfile>>,
     nonsimple: Option<NonSimpleTableau>,
+    irregular_chains: bool,
     /// #712: the input restricts a non-simple role outside OWL 2 DL
     /// (`InternalOntology::nonsimple_out_of_profile > 0`), so a merge can give an edge a
     /// chain-`sup` role: no strict-first rerun and no chain-`sup` edge filter.
@@ -14079,19 +14080,30 @@ pub(crate) struct NonSimpleTableau {
 }
 
 impl BlockingProfileCell {
-    fn with_nonsimple(nonsimple: Option<NonSimpleTableau>, out_of_profile: bool) -> Self {
+    fn with_nonsimple(
+        nonsimple: Option<NonSimpleTableau>,
+        out_of_profile: bool,
+        irregular_chains: bool,
+    ) -> Self {
         Self {
             profile: std::sync::OnceLock::new(),
             nonsimple,
+            irregular_chains,
             out_of_profile,
         }
     }
 
     pub(crate) fn get_or_init(
         &self,
-        f: impl FnOnce() -> std::sync::Arc<owl_dl_tableau::BlockingProfile>,
+        f: impl FnOnce() -> owl_dl_tableau::BlockingProfile,
     ) -> &std::sync::Arc<owl_dl_tableau::BlockingProfile> {
-        self.profile.get_or_init(f)
+        self.profile.get_or_init(|| {
+            let mut profile = f();
+            if self.irregular_chains {
+                profile.disable_nested_prefixes();
+            }
+            std::sync::Arc::new(profile)
+        })
     }
 
     fn nonsimple(&self) -> Option<&NonSimpleTableau> {
@@ -14950,6 +14962,7 @@ impl PreparedOntology {
         let out_of_profile = internal.nonsimple_out_of_profile > 0;
         // #671 PR 4: the tableau reads the same encoded copy as the wedges.
         let num_roles = internal.vocabulary.num_roles();
+        let irregular_chains = wedge_in.analysis().is_some_and(|a| !a.regular);
         let nonsimple = match tableau_encoding(wedge_in, &axioms, num_roles) {
             Some((encoded, ns)) => {
                 internal = encoded;
@@ -15022,7 +15035,11 @@ impl PreparedOntology {
             query_cd_unverified: std::sync::atomic::AtomicBool::new(false),
             block_verify: std::sync::OnceLock::new(),
             tableau_id: TableauIdBudget::default(),
-            blocking_profile: BlockingProfileCell::with_nonsimple(nonsimple, out_of_profile),
+            blocking_profile: BlockingProfileCell::with_nonsimple(
+                nonsimple,
+                out_of_profile,
+                irregular_chains,
+            ),
         };
         prepared.report_blocking_regime();
         Ok(Some(prepared))
@@ -15072,10 +15089,7 @@ impl PreparedOntology {
             for &(body, comp) in &self.complements {
                 ctx.set_complement(body, comp);
             }
-            std::sync::Arc::new(owl_dl_tableau::BlockingProfile::build(
-                &ctx,
-                self.pool.len(),
-            ))
+            owl_dl_tableau::BlockingProfile::build(&ctx, self.pool.len())
         })
     }
 
@@ -17189,9 +17203,7 @@ where
         // query uses anywhere blocking on every path (`RUSTDL_REGIME_ANYWHERE_BLOCKING`),
         // unless `RUSTDL_ANYWHERE_BLOCKING` fixes the mode.
         let profile = blocking_profile
-            .get_or_init(|| {
-                std::sync::Arc::new(owl_dl_tableau::BlockingProfile::build(&ctx, base_len))
-            })
+            .get_or_init(|| owl_dl_tableau::BlockingProfile::build(&ctx, base_len))
             .clone();
         ctx.set_blocking_profile(profile);
         // #712: a strict run only where the rerun's filter could change blocking.

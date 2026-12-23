@@ -628,6 +628,31 @@ be D, contradicting disjointness. P requires an X and Q requires a P.
 Removing disjointness restores satisfiability. Exclude these three HermiT
 answers when counting false positives.
 
+### H13. A nested chain role also used inversely in another inclusion (#823)
+
+HermiT handles the plain nested chain in this control. It misses the
+clash when another inclusion uses the inverse of the derived non-simple
+role. See `review-823/h13/min3_inv.ofn` on branch `fixtures/codex-823`.
+
+```text
+SubObjectPropertyOf(ObjectPropertyChain(:r0 :r0) :r1)
+SubObjectPropertyOf(ObjectPropertyChain(:r0 :r1) :r2)
+SubObjectPropertyOf(ObjectPropertyChain(ObjectInverseOf(:r2) :r0) :r3)
+SubClassOf(:A ObjectSomeValuesFrom(:r0 ObjectSomeValuesFrom(:r0 ObjectSomeValuesFrom(:r0 :B))))
+SubClassOf(:A ObjectAllValuesFrom(:r2 :E))
+DisjointClasses(:B :E)
+```
+
+The last two r0 steps imply r1. The first step followed by r1 implies
+r2, so the B endpoint must also be E. Hence A is unsatisfiable.
+HermiT via ROBOT 1.9.11 reports no unsatisfiable classes. Removing only
+the third axiom makes it report A unsatisfiable. That axiom cannot undo
+the clash. Konclude confirmed the defect in the #823 review.
+
+In the same directory, HermiT misses C0–C4 in `g815324.ofn` and C3 in
+`g815530.ofn`. Adding the entailed r0 ∘ r0 ∘ r0 ⊑ r2 alone suffices in
+both cases (`g815324_plus.ofn` and `g815530_plus3only.ofn`).
+
 ## Limits that are not defects
 
 - **A bare `rdf:langString` range: HermiT and rustdl diverge on an input that is not OWL 2

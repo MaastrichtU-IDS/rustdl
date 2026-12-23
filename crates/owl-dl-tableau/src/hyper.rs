@@ -11432,6 +11432,8 @@ mod tests {
         // `first` queue would fire it before the hook is consulted. The #620 bounds
         // are pinned on the order that needs them, so the fixture runs without #570.
         e.nominal_gen_first = false;
+        // #754's guard defers generators too, which also removes the churn.
+        e.equal_parent_labels = false;
         e
     }
 
@@ -15974,6 +15976,7 @@ mod tests {
             engine.inverse_func_merge = true;
             engine.block_memo_on = caches;
             engine.block_witness_on = caches;
+            engine.equal_parent_labels = false;
             assert!(!engine.defers_generation(0));
             engine.equal_parent_labels = true;
             assert!(engine.defers_generation(0));
@@ -16082,6 +16085,8 @@ mod tests {
         // how the witness chain grows; the #580 stall stop is pinned on the order it
         // was written for, so the fixture runs without #570.
         eng.nominal_gen_first = false;
+        // Nor #754's guard: with it the chain blocks and ends `Sat`, with no stall to stop.
+        eng.equal_parent_labels = false;
         eng
     }
 
@@ -16350,8 +16355,10 @@ mod block_cache_parity_tests {
         double: bool,
         mrv: bool,
         (lazy, caches): (bool, bool),
+        guard: bool,
     ) -> (Run, SearchStats) {
         let mut e = HyperEngine::new(clauses, root).with_incremental_fixpoint();
+        e.equal_parent_labels = guard;
         if double {
             e = e.with_double_blocking();
         }
@@ -16400,9 +16407,9 @@ mod block_cache_parity_tests {
             for root in 0..k {
                 for (double, mrv) in [(true, true), (true, false), (false, true), (false, false)] {
                     let root = ClassId::new(root);
-                    let (off, _) = run(&clauses, root, double, mrv, (false, false));
-                    let (on, st) = run(&clauses, root, double, mrv, (true, true));
-                    let (caches_only, _) = run(&clauses, root, double, mrv, (false, true));
+                    let (off, _) = run(&clauses, root, double, mrv, (false, false), false);
+                    let (on, st) = run(&clauses, root, double, mrv, (true, true), false);
+                    let (caches_only, _) = run(&clauses, root, double, mrv, (false, true), false);
                     let what = format!("seed {seed} root {root:?} double {double} mrv {mrv}");
                     assert_eq!(caches_only, off, "B2+B3: {what}: {clauses:?}");
                     assert_eq!(
@@ -16426,6 +16433,35 @@ mod block_cache_parity_tests {
         assert!(
             merged_with_hits > 0,
             "no run merged nodes while a cache answered ({runs} runs)"
+        );
+    }
+
+    /// The same sweep with #754's parent-label guard on, the default. The guard's work limit
+    /// (#808) counts failed scans and a cache hit is not a scan, so the caches can let a run
+    /// finish that stalls without them. They must never change a decided answer or cost one.
+    #[test]
+    fn under_the_parent_guard_the_caches_only_avoid_stalls() {
+        let (mut decided, mut rescued) = (0u64, 0u64);
+        for seed in 0..120u64 {
+            let k = 6 + u32::try_from(seed % 5).expect("fits");
+            let clauses = random_clauses(seed, k);
+            for root in 0..k {
+                for mrv in [true, false] {
+                    let root = ClassId::new(root);
+                    let (off, _) = run(&clauses, root, true, mrv, (false, false), true);
+                    let (on, _) = run(&clauses, root, true, mrv, (true, true), true);
+                    if off.result == HyperResult::Stalled {
+                        rescued += u64::from(on.result != HyperResult::Stalled);
+                    } else {
+                        assert_eq!(on.result, off.result, "seed {seed} root {root:?} mrv {mrv}");
+                        decided += 1;
+                    }
+                }
+            }
+        }
+        assert!(
+            decided > 0 && rescued > 0,
+            "{decided} decided, {rescued} rescued"
         );
     }
 

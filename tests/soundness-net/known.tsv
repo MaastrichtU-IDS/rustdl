@@ -3,8 +3,6 @@
 # `HANG`: a timeout an open issue covers (`#N` only).
 # A stale `freeze` row fails the net until it is removed; a stale `#N` row warns.
 case	surface	item	kind	ref	note
-c708-cap_inv1t	classify	KB	MISS	freeze	trusted_sat_refutations,relies_on_trusted_consistency,unencoded_chain_block_sats,not-certified
-c708-cap_inv1t	realize	KB	MISS	freeze	witness_prune_active,witness_prune_may_drop,relies_on_trusted_consistency,unencoded_chain_block_sats
 g363c-case-00045	classify	pair|http://gen.rustdl/o#C2|http://gen.rustdl/o#C4	MISS	freeze	trusted_sat_refutations,dropped,data_case_split_risk,not-certified
 g363c-case-00045	classify	pair|http://gen.rustdl/o#C5|http://gen.rustdl/o#C4	MISS	freeze	trusted_sat_refutations,dropped,data_case_split_risk,not-certified
 g363c-case-00049	classify	unsat|http://gen.rustdl/o#C3	MISS	freeze	trusted_sat_refutations,dropped,data_case_split_risk,not-certified

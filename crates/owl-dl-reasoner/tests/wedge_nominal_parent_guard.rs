@@ -35,6 +35,10 @@ const FLAG: &str = "RUSTDL_WEDGE_NOMINAL_PARENT_GUARD";
 /// that show what the #675 guard does on its own turn it off.
 const VERIFY_BLOCKS: &str = "RUSTDL_WEDGE_CONSISTENCY_VERIFY_BLOCKS";
 
+/// #754's guard (default on) refuses the same blocks and more, so the arms without the
+/// #675 guard turn it off too.
+const PARENT_LABELS: &str = "RUSTDL_WEDGE_EQUAL_PARENT_LABELS";
+
 struct SetEnvGuard {
     key: &'static str,
     prior: Option<std::ffi::OsString>,
@@ -73,8 +77,8 @@ fn parse(src: &str) -> SetOntology<RcStr> {
 }
 
 /// `(consistent, the answer is the consistency wedge's own trusted Sat)`, at the defaults
-/// (`on`), or (`!on`) with the guard and #661's block check both `=0`: what the wedge
-/// answered before either.
+/// (`on`), or (`!on`) with the guard, #754's guard and #661's block check all `=0`: what the
+/// wedge answered before any of them.
 fn consistency(src: &str, on: bool) -> (bool, bool) {
     consistency_with(src, on, on)
 }
@@ -85,6 +89,7 @@ fn consistency_with(src: &str, guard: bool, verify_blocks: bool) -> (bool, bool)
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let _flag = SetEnvGuard::set(FLAG, if guard { None } else { Some("0") });
+    let _labels = SetEnvGuard::set(PARENT_LABELS, if guard { None } else { Some("0") });
     let _blocks = SetEnvGuard::set(VERIFY_BLOCKS, if verify_blocks { None } else { Some("0") });
     let (consistent, stats) = owl_dl_reasoner::is_consistent_with_stats(&parse(src)).unwrap();
     (consistent, stats.relies_on_trusted_consistency)
@@ -96,6 +101,7 @@ fn unsat(src: &str, on: bool) -> Vec<String> {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let _flag = SetEnvGuard::set(FLAG, if on { None } else { Some("0") });
+    let _labels = SetEnvGuard::set(PARENT_LABELS, if on { None } else { Some("0") });
     let c = owl_dl_reasoner::classify(&parse(src)).unwrap();
     let mut v: Vec<String> = c
         .unsatisfiable_classes()
@@ -238,10 +244,16 @@ fn the_merge_controls_stay_consistent() {
         "parent_merges_into_nominal_ctl",
         include_str!("fixtures/issue675/parent_merges_into_nominal_ctl.ofn"),
     );
-    wedge_sat(
-        "nn_parent_ctl",
-        include_str!("fixtures/issue675/nn_parent_ctl.ofn"),
-    );
+    // #754's guard refuses this wedge graph's blocks. The wedge then gives up and the main
+    // tableau proves consistency, so the answer no longer rests on a trusted `Sat`.
+    let src = include_str!("fixtures/issue675/nn_parent_ctl.ofn");
+    for verify_blocks in [true, false] {
+        assert_eq!(
+            consistency_with(src, true, verify_blocks),
+            (true, false),
+            "nn_parent_ctl: consistent, and proven"
+        );
+    }
 }
 
 // ---------------------------------------------------------------- termination
@@ -561,7 +573,8 @@ fn a_finite_abox_that_prunes_is_not_churn() {
 
 /// #680 control: with `RUSTDL_WEDGE_CHURN_COUNTS_PRUNES=0` the cycle runs to the wedge's
 /// deadline again (shortened here to 500 ms), so the flag is what ends it. The
-/// answer is the same either way: the stop only ever returns `Stalled`.
+/// answer is the same either way: the stop only ever returns `Stalled`. The parent-label
+/// guard (#754) ends the cycle by itself, so it is off here.
 #[test]
 fn s2_cycle_runs_to_the_deadline_when_prunes_do_not_count() {
     let src = include_str!("fixtures/issue675/S2_prune_regenerate_cycle_min.ofn");
@@ -569,6 +582,7 @@ fn s2_cycle_runs_to_the_deadline_when_prunes_do_not_count() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let _p = SetEnvGuard::set("RUSTDL_WEDGE_CHURN_COUNTS_PRUNES", Some("0"));
+    let _labels = SetEnvGuard::set(PARENT_LABELS, Some("0"));
     let _f = SetEnvGuard::set("RUSTDL_CONSISTENCY_FALLBACK_MS", Some("500"));
     let stats = owl_dl_reasoner::classify(&parse(src)).unwrap().stats();
     assert!(

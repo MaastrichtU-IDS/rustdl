@@ -1,8 +1,11 @@
 # Stacked late delivery under wedge re-firing (#754, #661)
 
-**Status:** Open. Reproduced on `06b9261` with re-firing both off and on.
+**Status:** Fixed at the defaults for the shapes below: `RUSTDL_WEDGE_EQUAL_PARENT_LABELS`
+is on by default. Open for the shapes under *Remaining limitations*. The rest of this
+section describes the behaviour with the guard off (`=0`), as reproduced on `06b9261`
+with re-firing both off and on.
 
-A default `classify --json` run signals the miss only through the generic
+A `classify --json` run signals the miss only through the generic
 `completeness_guaranteed: false`. To identify individual missed classes in
 `wedge_block_validation.flagged_sat_classes`, enable `RUSTDL_WEDGE_BLOCK_VALIDATE=1`.
 The `incomplete` field tracks resource limits and can vary with timing.
@@ -11,10 +14,10 @@ The second delivery is lost at a **strict subset block**. Re-firing only helps
 when a skipped generator becomes unblocked. Changing the default of
 `RUSTDL_WEDGE_REFIRE_ALL` would leave this miss in place.
 
-## Experimental scoped parent equality
+## Scoped parent equality
 
-Both `RUSTDL_WEDGE_EQUAL_PARENT_LABELS` and `RUSTDL_WEDGE_REFIRE_ALL`
-default off. The first flag now narrows the original equality experiment.
+`RUSTDL_WEDGE_EQUAL_PARENT_LABELS` defaults on; `RUSTDL_WEDGE_REFIRE_ALL`
+defaults off. The first flag narrows the original equality experiment.
 The scan, witness recheck and read-only validator start with the usual
 label inclusions and matching generating role. If the parents differ,
 the guard applies two rules.
@@ -36,7 +39,7 @@ the blocker. A cached negative decision must therefore be invalidated
 even by a write to the child itself. The default subset rule keeps its
 existing cache behaviour.
 
-### Return rules covered by the prototype
+### Return rules covered
 
 The guard still depends on the lowered clauses. Multi-edge joins and
 indirect proofs of functionality remain outside this check. The [#794 review](https://github.com/MaastrichtU-IDS/rustdl/pull/794#issuecomment-7912394944)
@@ -144,7 +147,25 @@ consequences still fire at the node boundary. Adding one node checks
 both sides of the scaled allowance.
 
 The review measured 7.78 versus 7.14 CPU seconds on galen with the guard
-enabled (about 9% above base). Both flags remain off by default.
+enabled (about 9% above base).
+
+### Default-on measurement (2026-12-23)
+
+Guard on against guard off on `01843433` (after the #816 cost fixes), one
+thread, 60 s wall cap, the 1,920-file ORE 2015 sample.
+
+- All 1,768 files that both arms finish have identical content. The release
+  verdict gate passes, and the MISSED net has 0 MISSED and 0 FP on both arms.
+- Total CPU is 2.4% lower with the guard; the median ratio is 1.000. galen goes
+  from 13.1 to 8.8 CPU-s, is no longer `incomplete`, and gains `Femur ⊑ BodySpace`,
+  which Konclude confirms.
+- On the 75 review fixtures (wedge_refire, #807, #814), HermiT matches rise from
+  31 to 64. The 11 left are the limitations listed above.
+
+Known costs of the default: `ore_ont_6020` takes 10.3 instead of 5.7 CPU-s and
+`ore_ont_9890` 14.5 instead of 8.8. `ore_ont_8460` becomes `incomplete` with the same
+answers (four pairs reach the 5 ms pair timeout). `ore_ont_8911` peaks at 270 MB
+instead of 104 MB and now sets `relies_on_trusted_consistency`.
 
 ### Consistency verification
 

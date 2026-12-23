@@ -84,17 +84,16 @@ fn report(path: &str) -> String {
     r.stdout
 }
 
-/// `par1t` (#661's wedge miss): `HermiT` says `Q` is unsat; diagnose finds nothing.
-/// Known miss, #661: the stdout below pins today's answer; flip it when fixed.
+/// `par1t`: `HermiT` says `Q` is unsat. The parent-label guard (#754, default on) finds it.
+/// The answer still rests on trusted `Sat`s, so the warnings stay.
 #[test]
 fn diagnose_and_report_warn_on_par1t() {
     let path = cli_fixture("nonsimple_tableau/par1t.ofn");
     let r = assert_diagnose_warns(&path);
     assert!(
-        r.stdout
-            .lines()
-            .any(|l| l == "# no unsatisfiable class found (not guaranteed complete)"),
-        "known miss (#661), now signalled: {}",
+        r.stdout.contains("# unsatisfiable: 1  (1 root, 0 derived)")
+            && r.stdout.contains("ROOT  http://ex/#Q"),
+        "{}",
         r.stdout
     );
     assert!(
@@ -112,20 +111,20 @@ fn diagnose_and_report_warn_on_par1t() {
     assert!(html.contains(BANNER), "{html}");
     assert!(html.contains(FOOT), "{html}");
     assert!(!html.contains("No problems found"), "{html}");
-    assert!(html.contains("No unsatisfiable class found"), "{html}");
 }
 
-/// `cap_lp3` (#674's state-cap shape): `HermiT` says `P`, `Q`, `X`; diagnose lists `X`.
+/// `cap_lp3` (#674's state-cap shape): `HermiT` says `P`, `Q`, `X`; diagnose lists `P`, `X`.
 /// Known miss, #674: the count pins today's answer; flip it when fixed.
 #[test]
 fn diagnose_and_report_warn_on_cap_lp3() {
     let path = cli_fixture("tableau_parent_eq/cap_lp3.ofn");
     let r = assert_diagnose_warns(&path);
     assert!(
-        r.stdout.contains("# unsatisfiable: 1  (1 root, 0 derived)"),
+        r.stdout.contains("# unsatisfiable: 2  (2 root, 0 derived)"),
         "known miss (#674), now signalled: {}",
         r.stdout
     );
+    assert!(r.stdout.contains("ROOT  http://ex/#P"), "{}", r.stdout);
     assert!(r.stdout.contains("ROOT  http://ex/#X"), "{}", r.stdout);
     let html = report(&path);
     assert!(html.contains(BANNER), "{html}");

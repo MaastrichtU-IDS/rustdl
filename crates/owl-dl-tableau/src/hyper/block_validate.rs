@@ -990,7 +990,10 @@ mod tests {
     }
 
     fn engine(clauses: &[DlClause]) -> HyperEngine<'_> {
-        HyperEngine::new(clauses, cls(0)).with_double_blocking()
+        let mut e = HyperEngine::new(clauses, cls(0)).with_double_blocking();
+        // The check is tested on the subset blocks #754's guard (default on) refuses.
+        e.equal_parent_labels = false;
+        e
     }
 
     /// Everything the check could touch, raw: labels, edges, predecessors, `≤` lists,

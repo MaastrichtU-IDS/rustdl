@@ -613,7 +613,9 @@ Upstream status is unknown.
 
 ### H12. Universal over the inverse of a declared inverse (#815)
 
-In `review-815/can/c04c_t2_inverse_reader.ofn` on `fixtures/codex-815`,
+In `review-815/can/c04c_t2_inverse_reader.ofn` (git ref
+`refs/archive/heads/fixtures/codex-815`; fetch with
+`git fetch origin refs/archive/heads/fixtures/codex-815`),
 HermiT reports no unsatisfiable class. The control `c01_lp3.ofn` uses
 `∀t2.D` directly and HermiT reports P, Q and X unsatisfiable.
 Declaring `InverseObjectProperties(:t2 :t2i)` and spelling the restriction

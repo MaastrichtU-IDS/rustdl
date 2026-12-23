@@ -136,7 +136,11 @@ both legs of contributing chains backwards, including intermediate chains
 whose results only feed another chain. For each such chain it checks the
 first leg and its mirror before accepting a pair block. Unread chains can
 otherwise force factorial expansion under ancestor blocking (the `fan8_rd`
-case in #815). An incoming role present only at the proposed
+case in #815). When every chain is read and the answer is satisfiable, that
+growth remains: in the #815 delta review a `readsat_8` fan (all eight chains
+read, no clash) hit the live-node cap at about 3.8 CPU-s and 500 MB and
+returned no verdict. The cut is signalled, not a wrong answer.
+An incoming role present only at the proposed
 blocked node rules out that blocker. Both ancestor and anywhere searches
 use the check, including when there are no inverse restrictions. Each context
 keeps at most two signed roles per chain and scans live incident edges.

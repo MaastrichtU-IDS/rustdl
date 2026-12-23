@@ -54,6 +54,8 @@ pub struct BlockingProfile {
     inverse_reading: bool,
     /// Concepts read by a restriction or role rule on each role.
     by_role: ByRole,
+    /// Roles that can consume a materialised chain edge.
+    readers: Vec<Role>,
     /// Every role id the edge views range over.
     num_roles: u32,
     /// `Rel` for one edge view (the child's view of its parent), over `by_role`.
@@ -65,7 +67,7 @@ impl BlockingProfile {
     /// scanning pool concepts `0..base_len`.
     #[must_use]
     pub fn build(ctx: &TableauContext<'_, '_, '_>, base_len: usize) -> Self {
-        let (by_role, generates_inverse) = scan(ctx, 0, base_len);
+        let (by_role, generates_inverse, readers) = scan(ctx, 0, base_len);
         let mut num_roles = ctx.hierarchy_num_roles();
         for r in by_role.keys() {
             num_roles = num_roles.max(r.role_id().index() + 1);
@@ -76,6 +78,7 @@ impl BlockingProfile {
             chains: !ctx.chains().is_empty(),
             inverse_reading,
             by_role,
+            readers,
             num_roles,
             rel_cache: Mutex::new(HashMap::new()),
         }
@@ -199,13 +202,15 @@ pub(crate) struct ContextRegime {
     /// Pair blocking is not proven to give a model there (`late1`, `cap_lp3`), so every
     /// block in such a context is noted (`TableauContext::note_block`).
     pub(crate) unencoded_chains: bool,
+    /// #674: signed first legs of proper chains when encoding falls back.
+    pub(crate) chain_prefixes: Vec<Role>,
     rel: std::cell::RefCell<HashMap<Role, Arc<Vec<ConceptId>>>>,
 }
 
 impl ContextRegime {
     pub(crate) fn new(ctx: &TableauContext<'_, '_, '_>, profile: Arc<BlockingProfile>) -> Self {
         let len = ctx.pool().len();
-        let (extra, generates_inverse) = scan(ctx, profile.base_len.min(len), len);
+        let (extra, generates_inverse, mut readers) = scan(ctx, profile.base_len.min(len), len);
         let inverse_reading = profile.inverse_reading
             || generates_inverse
             || reads_inverse(ctx, &extra, profile.num_roles().max(max_role(&extra)));
@@ -227,6 +232,46 @@ impl ContextRegime {
         // the context's builder allowed it (`chain_edge_filter`, off on out-of-profile
         // input).
         let unencoded_chains = !encoded && !ctx.chains().is_empty();
+        let mut chain_prefixes = Vec::new();
+        // Preserve the explicit opt-outs and the separate late-reader path.
+        // For r s ⊑ t, an incoming r can start the chain, and an incoming
+        // inverse s can start its mirror. A pure transitivity axiom adds
+        // no distinct second role and is outside this guard's scope.
+        if unencoded_chains
+            && ns.is_none()
+            && owl_dl_core::nonsimple::encode_enabled()
+            && owl_dl_core::nonsimple::state_cap_retry_enabled()
+        {
+            // Work backwards from readers in both the prepared pool and the
+            // query. A derived edge can itself supply either leg of another
+            // chain. Keep both orientations, including signed super-roles.
+            // Remove each reached chain once so recursive chains terminate.
+            readers.extend_from_slice(&profile.readers);
+            let mut pending: Vec<_> = ctx
+                .chains()
+                .iter()
+                .copied()
+                .filter(|&(first, last, sup)| first != sup || last != sup)
+                .collect();
+            while !pending.is_empty() && !readers.is_empty() {
+                let mut next = Vec::new();
+                pending.retain(|&(first, last, sup)| {
+                    if readers
+                        .iter()
+                        .any(|&r| ctx.edge_satisfies(sup, r) || ctx.edge_satisfies(sup.flip(), r))
+                    {
+                        chain_prefixes.extend([first, last.flip()]);
+                        next.extend([first, last]);
+                        false
+                    } else {
+                        true
+                    }
+                });
+                readers = next;
+            }
+            chain_prefixes.sort_unstable();
+            chain_prefixes.dedup();
+        }
         let chain_sup =
             (edge_eq && !encoded && ctx.chain_edge_filter() && !ctx.chains().is_empty()).then(
                 || {
@@ -246,6 +291,7 @@ impl ContextRegime {
             edge_eq,
             chain_sup,
             unencoded_chains,
+            chain_prefixes,
             encoding: if encoded {
                 ContextEncoding::Encoded
             } else if late_unencoded {
@@ -308,7 +354,8 @@ fn max_role(by_role: &ByRole) -> u32 {
 /// Collect `role → concepts read` for pool concepts `from..to`, and whether some
 /// generating restriction (`∃`/`≥`) runs on an inverse role (it creates predecessors,
 /// whose parent edge is read through the named role).
-fn scan(ctx: &TableauContext<'_, '_, '_>, from: usize, to: usize) -> (ByRole, bool) {
+fn scan(ctx: &TableauContext<'_, '_, '_>, from: usize, to: usize) -> (ByRole, bool, Vec<Role>) {
+    let mut readers = Vec::new();
     let mut by_role: ByRole = HashMap::new();
     let mut generates_inverse = false;
     let pool = ctx.pool();
@@ -319,6 +366,9 @@ fn scan(ctx: &TableauContext<'_, '_, '_>, from: usize, to: usize) -> (ByRole, bo
             ConceptExpr::All(r, c) | ConceptExpr::Max(_, r, c) => (*r, *c, false),
             _ => continue,
         };
+        if !generating && !ctx.chains().is_empty() {
+            readers.push(r);
+        }
         generates_inverse |= generating && r.is_inverse();
         let v = by_role.entry(r).or_default();
         v.push(c);
@@ -331,13 +381,16 @@ fn scan(ctx: &TableauContext<'_, '_, '_>, from: usize, to: usize) -> (ByRole, bo
         && let Some(t) = ctx.tbox()
     {
         for rule in &t.role_rules {
+            readers.push(rule.role);
             by_role
                 .entry(rule.role)
                 .or_default()
                 .push(rule.target_label);
         }
     }
-    (by_role, generates_inverse)
+    readers.sort_unstable();
+    readers.dedup();
+    (by_role, generates_inverse, readers)
 }
 
 /// Some restriction role in `by_role` is satisfied by an inverse edge view.

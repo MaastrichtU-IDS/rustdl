@@ -39,10 +39,8 @@ def test_a_consistent_on_an_unencoded_chain_block_is_flagged(tmp_path, monkeypat
     assert any(issubclass(w.category, rustdl.TrustedConsistencyWarning) for w in caught)
 
 
-# #674: the per-query functions warn per call. `sc_lp3` falls back even after the #719 retry
-# (its minimised automaton still exceeds the state cap), so P reads satisfiable there, a
-# known miss (HermiT: unsat) that used to reach Python with no warning. The control `lp3`
-# encodes and answers P unsat, with no warning.
+# #674: the state-cap fallback checks the prefix. With the disjointness
+# removed a satisfiable recursive model still carries the #712 warning.
 
 SC_LP3 = (
     pathlib.Path(__file__).resolve().parents[3]
@@ -75,8 +73,16 @@ def _chain_block_warnings(caught):
     ]
 
 
-def test_a_per_query_sat_on_an_unencoded_chain_block_warns():
-    path = str(SC_LP3)
+def test_a_per_query_sat_on_an_unencoded_chain_block_warns(tmp_path):
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        assert rustdl.is_class_satisfiable(str(SC_LP3), P) is False
+        assert rustdl.is_subclass_of(str(SC_LP3), P, NOTHING) is True
+        assert rustdl.class_expression_satisfiable(str(SC_LP3), f"<{P}>") is False
+    assert not _chain_block_warnings(caught)
+    control = tmp_path / "sc_control.ofn"
+    control.write_text(SC_LP3.read_text().replace("DisjointClasses(:Z :D)", ""))
+    path = str(control)
     for call, expected in (
         (lambda: rustdl.is_class_satisfiable(path, P), True),
         (lambda: rustdl.is_subclass_of(path, P, NOTHING), False),
@@ -84,7 +90,6 @@ def test_a_per_query_sat_on_an_unencoded_chain_block_warns():
     ):
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
-            # The known sc_lp3 miss (HermiT: P unsat); if this flips, update #674.
             assert call() is expected
         assert _chain_block_warnings(caught), [str(w.message) for w in caught]
 

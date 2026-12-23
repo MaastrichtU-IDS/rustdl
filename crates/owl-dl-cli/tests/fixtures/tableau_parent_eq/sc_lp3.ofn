@@ -1,13 +1,12 @@
 Prefix(:=<http://ex/#>)
 Ontology(<http://ex/lp3>
-# #674 stage 0, a known miss: `lp3` (`a∘r ⊑ t`, `t∘r ⊑ t2` under `X ⊑ ∀t2.D`; the `late1`
+# #674 fallback regression: `lp3` (`a∘r ⊑ t`, `t∘r ⊑ t2` under `X ⊑ ∀t2.D`; the `late1`
 # class) plus 400 transitive sub-roles `s_k ⊑ t2` and 400 `X ⊑ ∀t2.D_k`. Main's analysis
 # falls back on the state cap, and so does #674's per-query retry: the minimised automata
 # still hit the state cap (the report line reads `state_cap=true … retry=minimised`). With `RUSTDL_NONSIMPLE_MAX_ROLE_STATES=500` the plain build reads
 # `max_role_states=405 … encodable=yes`, and the encoding then falls back on `output_cap`.
-# HermiT (sc_lp3.her): P, Q and X unsat. rustdl's per-query surfaces read P and Q sat,
-# counted in `unencoded_chain_block_sats`; `classify` misses them too, signalled only by
-# `completeness_guaranteed: false` and `trusted_sat_refutations`.
+# HermiT (sc_lp3.her): P, Q and X unsat. The tableau now checks the
+# incoming chain prefix. The classification wedge still misses P and Q (#661).
 Declaration(Class(:Q)) Declaration(Class(:P)) Declaration(Class(:X)) Declaration(Class(:Z)) Declaration(Class(:D))
 Declaration(ObjectProperty(:a)) Declaration(ObjectProperty(:b)) Declaration(ObjectProperty(:r)) Declaration(ObjectProperty(:t)) Declaration(ObjectProperty(:t2))
 SubObjectPropertyOf(ObjectPropertyChain(:a :r) :t)

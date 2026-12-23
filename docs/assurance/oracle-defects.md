@@ -59,6 +59,7 @@ A claim marked *unverified* has no record behind it.
 | H9 | HermiT | `"+INF"^^xsd:float` | malformed literal error | reproduced locally |
 | H10 | HermiT | `{INF} ∩ (> INF)` | accepts an impossible witness | reproduced locally |
 | H11 | HermiT | opposite assertions on integer 3 and decimal 3.0 | accepts inconsistent ontology | reproduced locally |
+| H12 | HermiT | universal over the inverse of a declared inverse (#815) | misses three unsatisfiable classes | reproduced locally |
 
 Not defects, but often mistaken for one: see *Limits that are not defects* at the end.
 
@@ -609,6 +610,23 @@ numeric values before treating HermiT's consistency verdict as a reference.
 
 **Impact on the net (#363).** Integer/decimal shapes are already adjudicated with HermiT, because Konclude is wrong there (K5). For this shape that guard is not enough: a HermiT-only oracle row for a NegativeDataPropertyAssertion across integer/decimal aliases would score rustdl's correct answer as an FP. Compare the values by hand.
 Upstream status is unknown.
+
+### H12. Universal over the inverse of a declared inverse (#815)
+
+In `review-815/can/c04c_t2_inverse_reader.ofn` (git ref
+`refs/archive/heads/fixtures/codex-815`; fetch with
+`git fetch origin refs/archive/heads/fixtures/codex-815`),
+HermiT reports no unsatisfiable class. The control `c01_lp3.ofn` uses
+`∀t2.D` directly and HermiT reports P, Q and X unsatisfiable.
+Declaring `InverseObjectProperties(:t2 :t2i)` and spelling the restriction
+`∀(t2i)⁻.D` preserves its meaning. Konclude (Fable's review) and rustdl
+report all three unsatisfiable in both forms.
+
+Every X forces an a-edge to P, then r to X and r to Z. The inclusions
+a ∘ r ⊑ t and t ∘ r ⊑ t2 force a t2-edge to that Z, which must therefore
+be D, contradicting disjointness. P requires an X and Q requires a P.
+Removing disjointness restores satisfiability. Exclude these three HermiT
+answers when counting false positives.
 
 ## Limits that are not defects
 

@@ -7,6 +7,10 @@ All notable changes to rustdl are documented here. Format is based on
 ## [Unreleased]
 
 ### Fixed
+- When role-chain encoding exceeds its state or output cap, the tableau
+  checks incoming chain prefixes before reusing a node. This corrects false
+  satisfiability answers on the `lp3` fallbacks (#674). The classification
+  wedge is unchanged.
 - Classification also checks inherited witness requirements, directed
   subproperty paths, inverse ranges and typed return edges when proving
   a common maximum of one (#765).
@@ -20,6 +24,10 @@ All notable changes to rustdl are documented here. Format is based on
 - The experimental parent-label guard (`RUSTDL_WEDGE_EQUAL_PARENT_LABELS`, default off) now
   covers the four reviewed rewrites of the return rule in stacked deliveries (#754, #661).
   Both the guard and re-firing remain off by default.
+
+### Performance
+- Under `incremental --jsonl --reuse-syntax`, skip scanning unchanged
+  Functional Syntax blocks after an exact byte comparison (#777).
 
 ## [0.8.0] — 2026-12-22
 

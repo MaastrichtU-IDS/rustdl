@@ -11,6 +11,9 @@ All notable changes to rustdl are documented here. Format is based on
   checks incoming chain prefixes before reusing a node. This corrects false
   satisfiability answers on the `lp3` fallbacks (#674). The classification
   wedge is unchanged.
+- Classification also checks inherited witness requirements, directed
+  subproperty paths, inverse ranges and typed return edges when proving
+  a common maximum of one (#765).
 - The experimental parent-label guard now finds disjunctive returns
   triggered on either endpoint or later in a conjunction. It also checks
   inverse witnesses bounded by a shared super-role (#754, #661).

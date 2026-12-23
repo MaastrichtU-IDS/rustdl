@@ -301,3 +301,317 @@ fn positive_minimum_supplies_a_predecessor_but_zero_does_not() {
         assert_eq!(unsat(&body), expected, "{n}");
     }
 }
+
+/// #765: prove both successor edges and their common maximum at the witness.
+/// Each control weakens or reverses just the premise under test.
+#[test]
+fn witness_scope_and_edge_rewrites() {
+    let base = W0724.replace(
+        "FunctionalObjectProperty(:r)",
+        "Declaration(ObjectProperty(:t))",
+    );
+    let domain = "ObjectPropertyDomain(:s ObjectMaxCardinality(1 :r))";
+    let max = "SubClassOf(:A ObjectMaxCardinality(1 :r))";
+    let edge = "SubClassOf(:A ObjectSomeValuesFrom(:s :B))";
+    let inverse = "ObjectPropertyRange(ObjectInverseOf(:s) ObjectMaxCardinality(1 :r))";
+    let mut failures = Vec::new();
+    for (name, bound, from, to, clash) in [
+        (
+            "superclass",
+            "SubClassOf(:D ObjectMaxCardinality(1 :r))",
+            "",
+            "SubClassOf(:A :D)",
+            true,
+        ),
+        (
+            "subclass",
+            "SubClassOf(:D ObjectMaxCardinality(1 :r))",
+            "",
+            "SubClassOf(:D :A)",
+            false,
+        ),
+        (
+            "super-role",
+            "SubClassOf(:A ObjectMaxCardinality(1 :t))",
+            "",
+            "SubObjectPropertyOf(:r :t)",
+            true,
+        ),
+        (
+            "sub-role",
+            "SubClassOf(:A ObjectMaxCardinality(1 :t))",
+            "",
+            "SubObjectPropertyOf(:t :r)",
+            false,
+        ),
+        (
+            "inverse maximum",
+            "SubClassOf(:A ObjectMaxCardinality(1 :t))",
+            "",
+            "SubObjectPropertyOf(ObjectInverseOf(:r) :t)",
+            false,
+        ),
+        (
+            "conjunctive filler",
+            max,
+            ":ri :A",
+            ":ri ObjectIntersectionOf(:A :D)",
+            true,
+        ),
+        (
+            "disjunctive filler",
+            max,
+            ":ri :A",
+            ":ri ObjectUnionOf(:A :D)",
+            false,
+        ),
+        (
+            "typed return",
+            max,
+            "ObjectHasSelf(:r)",
+            "ObjectSomeValuesFrom(:r :A)",
+            true,
+        ),
+        (
+            "wrong return",
+            max,
+            "ObjectHasSelf(:r)",
+            "ObjectSomeValuesFrom(:r :D)",
+            false,
+        ),
+        ("inverse range", inverse, "", "", true),
+        (
+            "inverse range minimum",
+            inverse,
+            "ObjectSomeValuesFrom(:s :B)",
+            "ObjectMinCardinality(1 :s :B)",
+            true,
+        ),
+        (
+            "wrong range",
+            inverse,
+            "ObjectSomeValuesFrom(:s :B)",
+            "ObjectSomeValuesFrom(ObjectInverseOf(:s) :B)",
+            false,
+        ),
+        (
+            "qualified domain",
+            "SubClassOf(ObjectSomeValuesFrom(:s :B) ObjectMaxCardinality(1 :r))",
+            "",
+            "",
+            true,
+        ),
+        (
+            "wrong qualifier",
+            "SubClassOf(ObjectSomeValuesFrom(:s :D) ObjectMaxCardinality(1 :r))",
+            "",
+            "",
+            false,
+        ),
+        (
+            "edge inclusion",
+            "ObjectPropertyDomain(:t ObjectMaxCardinality(1 :r))",
+            "",
+            "SubObjectPropertyOf(:s :t)",
+            true,
+        ),
+        (
+            "reversed inclusion",
+            "ObjectPropertyDomain(:t ObjectMaxCardinality(1 :r))",
+            "",
+            "SubObjectPropertyOf(:t :s)",
+            false,
+        ),
+        (
+            "inherited edge",
+            domain,
+            edge,
+            "SubClassOf(:A :D) SubClassOf(:D ObjectSomeValuesFrom(:s :B))",
+            true,
+        ),
+        (
+            "non-inherited edge",
+            domain,
+            edge,
+            "SubClassOf(:D :A) SubClassOf(:D ObjectSomeValuesFrom(:s :B))",
+            false,
+        ),
+        (
+            "loop domain",
+            "ObjectPropertyDomain(:r ObjectMaxCardinality(1 :r))",
+            "",
+            "",
+            true,
+        ),
+        (
+            "loop range",
+            "ObjectPropertyRange(:r ObjectMaxCardinality(1 :r))",
+            "",
+            "",
+            true,
+        ),
+        (
+            "inverse loop domain",
+            "ObjectPropertyDomain(:ri ObjectMaxCardinality(1 :r))",
+            "",
+            "",
+            true,
+        ),
+        (
+            "inverse loop range",
+            "ObjectPropertyRange(:ri ObjectMaxCardinality(1 :r))",
+            "",
+            "",
+            true,
+        ),
+        (
+            "loop super-role",
+            "ObjectPropertyDomain(:t ObjectMaxCardinality(1 :r))",
+            "",
+            "SubObjectPropertyOf(:r :t)",
+            true,
+        ),
+        (
+            "loop inverse super-role",
+            "ObjectPropertyRange(:t ObjectMaxCardinality(1 :r))",
+            "",
+            "SubObjectPropertyOf(:ri :t)",
+            true,
+        ),
+    ] {
+        let body = if from.is_empty() {
+            format!("{base} {to}")
+        } else {
+            assert!(base.contains(from));
+            base.replace(from, to)
+        };
+        let got = unsat(&format!("{body} {bound}"));
+        // D also requires a successor in the empty class B in this case.
+        let expected: &[&str] = match (name, clash) {
+            ("inherited edge", _) => &["A", "B", "D", "E"],
+            (_, true) => &["A", "B", "E"],
+            (_, false) => &[],
+        };
+        if got != expected {
+            failures.push((name, got));
+        }
+    }
+    assert!(failures.is_empty(), "{failures:?}");
+}
+
+fn scoped_w0724(bound: &str) -> String {
+    W0724.replace("FunctionalObjectProperty(:r)", bound)
+}
+
+#[test]
+fn inherited_bound_cannot_cross_a_shared_superclass() {
+    // A and D can share a superclass without A inheriting D's bound.
+    let body = scoped_w0724(
+        "Declaration(Class(:C)) SubClassOf(:A :C) SubClassOf(:D :C)
+         SubClassOf(:D ObjectMaxCardinality(1 :r))",
+    );
+    assert!(unsat(&body).is_empty());
+}
+
+#[test]
+fn typed_return_requires_the_directed_role_and_the_witness_type() {
+    // An unrelated loop keeps the return prefilter open even for the wrong filler.
+    let base =
+        scoped_w0724("SubClassOf(:A ObjectMaxCardinality(1 :r)) SubClassOf(:D ObjectHasSelf(:s))");
+    for edge in [
+        "ObjectSomeValuesFrom(:ri :A)",
+        "ObjectSomeValuesFrom(:s :A)",
+        "ObjectSomeValuesFrom(:r :D)",
+    ] {
+        let body = base.replace("ObjectHasSelf(:r)", edge);
+        assert!(unsat(&body).is_empty(), "{edge}");
+    }
+}
+
+#[test]
+fn qualified_domain_requires_one_edge_with_both_premises() {
+    // A has s.B and t.D. Neither edge proves s.D, even though A has both.
+    let body = scoped_w0724(
+        "Declaration(ObjectProperty(:t))
+         SubClassOf(:A ObjectSomeValuesFrom(:t :D))
+         SubClassOf(ObjectSomeValuesFrom(:s :D) ObjectMaxCardinality(1 :r))",
+    );
+    assert!(unsat(&body).is_empty());
+}
+
+#[test]
+fn inherited_edge_must_entail_the_directed_domain_role() {
+    let base = scoped_w0724(
+        "Declaration(ObjectProperty(:t)) SubClassOf(:A :D)
+         ObjectPropertyDomain(:t ObjectMaxCardinality(1 :r))",
+    )
+    .replace(
+        "SubClassOf(:A ObjectSomeValuesFrom(:s :B))",
+        "SubClassOf(:D ObjectSomeValuesFrom(:s :B))",
+    );
+    for inclusion in [
+        "SubObjectPropertyOf(:t :s)",
+        "SubObjectPropertyOf(ObjectInverseOf(:s) :t)",
+    ] {
+        assert!(
+            unsat(&format!("{base} {inclusion}")).is_empty(),
+            "{inclusion}"
+        );
+    }
+}
+
+#[test]
+fn return_and_bound_must_match_the_generating_edge() {
+    // The global candidate set contains r via D. At A only s is bounded.
+    let body = scoped_w0724(
+        "SubClassOf(:D ObjectMaxCardinality(1 :r))
+         SubClassOf(:A ObjectMaxCardinality(1 :s))",
+    )
+    .replace("ObjectHasSelf(:r)", "ObjectHasSelf(:s)");
+    assert!(unsat(&body).is_empty());
+}
+
+#[test]
+fn self_edge_does_not_discharge_an_unrelated_qualifier() {
+    let body = scoped_w0724("SubClassOf(ObjectSomeValuesFrom(:r :D) ObjectMaxCardinality(1 :r))");
+    assert!(unsat(&body).is_empty());
+}
+
+#[test]
+fn domain_maximum_must_be_unqualified_and_one() {
+    for bound in ["2 :r", "1 :r :A"] {
+        let body = scoped_w0724(&format!(
+            "ObjectPropertyDomain(:s ObjectMaxCardinality({bound}))"
+        ));
+        assert!(unsat(&body).is_empty(), "{bound}");
+    }
+}
+
+#[test]
+fn qualified_domain_maximum_must_be_unqualified_and_one() {
+    for bound in ["2 :r", "1 :r :A"] {
+        let body = scoped_w0724(&format!(
+            "SubClassOf(ObjectSomeValuesFrom(:s :B) ObjectMaxCardinality({bound}))"
+        ));
+        assert!(unsat(&body).is_empty(), "{bound}");
+    }
+}
+
+#[test]
+fn return_to_a_strict_superclass_does_not_force_the_witness_type() {
+    let body = scoped_w0724(
+        "SubClassOf(:A :D) SubClassOf(:A ObjectMaxCardinality(1 :r))
+         SubClassOf(:B ObjectHasSelf(:s))",
+    )
+    .replace("ObjectHasSelf(:r)", "ObjectSomeValuesFrom(:r :D)");
+    assert!(unsat(&body).is_empty());
+}
+
+#[test]
+fn inherited_typed_return_needs_no_unrelated_loop() {
+    let body = scoped_w0724("SubClassOf(:A :D) SubClassOf(:A ObjectMaxCardinality(1 :r))").replace(
+        "SubClassOf(:A ObjectHasSelf(:r))",
+        "SubClassOf(:D ObjectSomeValuesFrom(:r :A))",
+    );
+    assert_eq!(unsat(&body), ["A", "B", "D", "E"]);
+}

@@ -8966,6 +8966,11 @@ pub(crate) struct ConsistencyCache {
     merge_churn_stops: std::sync::atomic::AtomicU64,
     /// #661: this cache's `Sat`s sent for a blocking recheck.
     blocks_rejected: std::sync::atomic::AtomicU64,
+    /// The deeper guarded pass found a candidate requiring #661 verification.
+    /// Never a consistency verdict, and only valid for this exact input.
+    retry_candidate: std::sync::OnceLock<()>,
+    #[cfg(test)]
+    force_initial_scan_cut: bool,
 }
 
 impl ConsistencyCache {
@@ -9071,6 +9076,9 @@ impl ConsistencyCache {
             deferred_clauses,
             merge_churn_stops: std::sync::atomic::AtomicU64::new(0),
             blocks_rejected: std::sync::atomic::AtomicU64::new(0),
+            retry_candidate: std::sync::OnceLock::new(),
+            #[cfg(test)]
+            force_initial_scan_cut: false,
         }
     }
 
@@ -9163,18 +9171,78 @@ impl ConsistencyCache {
         deadline: Option<std::time::Instant>,
         check_blocks: bool,
     ) -> (owl_dl_tableau::hyper::HyperResult, bool) {
+        let (verdict, rejected, _) = self.run_seeded(deadline, check_blocks, false, false);
+        (verdict, rejected)
+    }
+
+    fn run_seeded(
+        &self,
+        deadline: Option<std::time::Instant>,
+        check_blocks: bool,
+        capture: bool,
+        retry: bool,
+    ) -> (
+        owl_dl_tableau::hyper::HyperResult,
+        bool,
+        Option<WedgeWitness>,
+    ) {
+        use owl_dl_tableau::hyper::HyperResult;
         let mut engine = self.build_seeded_engine();
-        // Consistency verdict only: `base_model_types` (realize's witness) keeps
-        // the step cap. See `with_deadline_bounded_fixpoint`.
         if owl_dl_tableau::seeded_fixpoint_uncapped_enabled() {
             engine = engine.with_deadline_bounded_fixpoint();
         }
-        let verdict = engine.decide_with_deadline(HYPER_WEDGE_DEPTH, deadline);
+        let depth = if retry {
+            engine = engine.with_branch_scan_retry();
+            HYPER_WEDGE_DEPTH * 4
+        } else {
+            HYPER_WEDGE_DEPTH
+        };
+        let verdict = engine.decide_with_deadline(depth, deadline);
+        let scan_cut = engine.branch_scan_cut();
+        // Inject just the first outcome. The retry must rebuild and solve
+        // the actual seed, with the caller's original deadline.
+        #[cfg(test)]
+        let (verdict, scan_cut) = if self.force_initial_scan_cut && !retry {
+            (HyperResult::Stalled, true)
+        } else {
+            (verdict, scan_cut)
+        };
         self.note_churn(&engine);
-        if check_blocks && self.untrusted_sat(verdict, &mut engine, true) {
-            return (owl_dl_tableau::hyper::HyperResult::Stalled, true);
+        // #754: on a wide ABox, independent choices can consume the scan
+        // allowance before the search reaches a leaf (8911). Retry once
+        // from the original seed on a larger stack, sharing the initial
+        // deadline. Never retry a rejected Sat or an unchecked query.
+        if check_blocks
+            && !retry
+            && verdict == HyperResult::Stalled
+            && scan_cut
+            && deadline.is_some_and(|d| d > std::time::Instant::now())
+        {
+            drop(engine);
+            return std::thread::scope(|scope| {
+                std::thread::Builder::new()
+                    .stack_size(64 * 1024 * 1024)
+                    .spawn_scoped(scope, || self.run_seeded(deadline, true, capture, true))
+                    .map_or((HyperResult::Stalled, false, None), |worker| {
+                        worker.join().expect("guarded consistency retry")
+                    })
+            });
         }
-        (verdict, false)
+        let rejected = check_blocks && self.untrusted_sat(verdict, &mut engine, true);
+        if retry && rejected {
+            let _ = self.retry_candidate.set(());
+        }
+        let witness = (capture && verdict == HyperResult::Sat)
+            .then(|| self.witness_of_sat(&engine, rejected));
+        (
+            if rejected {
+                HyperResult::Stalled
+            } else {
+                verdict
+            },
+            rejected,
+            witness,
+        )
     }
 
     /// #661: whether `verdict` is a `Sat` needing a blocking recheck
@@ -9249,23 +9317,7 @@ impl ConsistencyCache {
         &self,
         deadline: Option<std::time::Instant>,
     ) -> (owl_dl_tableau::hyper::HyperResult, Option<WedgeWitness>) {
-        use owl_dl_tableau::hyper::HyperResult;
-        let mut engine = self.build_seeded_engine();
-        if owl_dl_tableau::seeded_fixpoint_uncapped_enabled() {
-            engine = engine.with_deadline_bounded_fixpoint();
-        }
-        let verdict = engine.decide_with_deadline(HYPER_WEDGE_DEPTH, deadline);
-        self.note_churn(&engine);
-        // #661: a rejected `Sat` still yields its graph as realize's witness, as before
-        // the check, flagged `wedge_model_non_equality_block` (Fable's #708 review: without
-        // it realize did not finish on `ore_ont_16750`).
-        let rejected = self.untrusted_sat(verdict, &mut engine, true);
-        let witness = (verdict == HyperResult::Sat).then(|| self.witness_of_sat(&engine, rejected));
-        let verdict = if rejected {
-            HyperResult::Stalled
-        } else {
-            verdict
-        };
+        let (verdict, _, witness) = self.run_seeded(deadline, true, true, false);
         (verdict, witness)
     }
 
@@ -19092,6 +19144,20 @@ Prefix(owl:=<http://www.w3.org/2002/07/owl#>)\n";
             cap_types[b.index() as usize].contains(&h),
             "b : H via r(b,c), c : G, and r.G below H"
         );
+    }
+
+    #[test]
+    fn checked_branch_scan_cut_retries_the_seed_and_captures_the_model() {
+        use owl_dl_tableau::hyper::HyperResult;
+        let input = parse_internal_lib("Ontology(ClassAssertion(<urn:A> <urn:a>))");
+        let mut cache = ConsistencyCache::build(&wedge_input(&input));
+        cache.force_initial_scan_cut = true;
+        let deadline = Some(std::time::Instant::now() + std::time::Duration::from_secs(30));
+        assert_eq!(cache.decide_inner(deadline, false).0, HyperResult::Stalled);
+        assert_eq!(cache.decide_checked(None).0, HyperResult::Stalled);
+        let (verdict, witness) = cache.decide_capturing(deadline);
+        assert_eq!(verdict, HyperResult::Sat);
+        assert!(witness.is_some());
     }
 
     /// #430: a `Stalled` decide hands back no model (its labels are a partial

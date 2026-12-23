@@ -132,15 +132,41 @@ fn diagnose_and_report_warn_on_cap_lp3() {
     assert!(html.contains(FOOT), "{html}");
 }
 
-/// The reasons name the signals that are set, not only trusted-Sat refutations. With the
-/// wedge off, `cap_lp3`'s main tableau decides unencoded (#712): `trusted_sat_refutations`
-/// is 0 and the chain-block count names the gap. `#429`'s fixture (an `ABox` the consistency
-/// wedge alone takes as consistent) names the trusted consistency, in `diagnose` and in
-/// `report`'s banner.
+/// #815: the main tableau now finds the full clash without a surviving block.
+/// Removing disjointness leaves a recursive model, so #712 still has to warn.
+/// The #429 fixture separately checks the trusted consistency warning.
 #[test]
 fn the_warning_names_each_known_reason() {
     let path = cli_fixture("tableau_parent_eq/cap_lp3.ofn");
-    let r = run_env(&["diagnose", &path], &[("RUSTDL_HYPERTABLEAU", "0")]);
+    let env = [("RUSTDL_HYPERTABLEAU", "0")];
+    let fixed = run_env(&["diagnose", &path], &env);
+    assert_eq!(fixed.code, 0, "{}", fixed.stderr);
+    for marker in [
+        "# unsatisfiable: 3 ",
+        "ROOT  http://ex/#P",
+        "DERIVED http://ex/#Q",
+        "ROOT  http://ex/#X",
+        "unencoded-chain block Sats: 0)",
+    ] {
+        assert!(fixed.stdout.contains(marker), "{}", fixed.stdout);
+    }
+    assert!(
+        !fixed.stderr.contains("rested on a pair block"),
+        "{}",
+        fixed.stderr
+    );
+
+    let control =
+        std::env::temp_dir().join(format!("rustdl-815-control-{}.ofn", std::process::id()));
+    let source = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&control, source.replace("DisjointClasses(:Z :D)", "")).unwrap();
+    let r = run_env(&["diagnose", control.to_str().unwrap()], &env);
+    let _ = std::fs::remove_file(control);
+    assert!(
+        r.stdout.contains("# no unsatisfiable class found"),
+        "{}",
+        r.stdout
+    );
     assert_eq!(r.code, 0, "{}", r.stderr);
     assert!(
         r.stdout

@@ -5,7 +5,8 @@
 //!
 //! `sc_lp3` is `lp3` plus 400 transitive sub-roles of `t2`. Its automaton exceeds the state cap,
 //! so it falls back (a library call holds no per-query scope, so there is no #719 retry either).
-//! `HermiT`: P, Q and X unsat. rustdl reads P satisfiable there, counted. The control `lp3`
+//! `HermiT`: P, Q and X unsat. the prefix guard now finds the clash. Removing the disjointness
+//! gives a satisfiable control with a counted block. The control `lp3`
 //! encodes and answers P unsat, with nothing counted.
 //!
 //! One test, run in order: the counter is process-global, so a concurrent test in this
@@ -77,13 +78,16 @@ fn a_sat_on_an_unencoded_chain_block_is_counted_per_call() {
     assert!(!v.holds());
     assert_eq!(v.unencoded_chain_block_sats(), 0);
 
-    // sc_lp3: the known, signalled miss. Every per-query result now carries the count.
-    let sc = onto(&sc_lp3());
+    let original = onto(&sc_lp3());
+    let (sat, stats) = is_class_satisfiable_with_stats(&original, P).unwrap();
+    assert!(!sat, "the chain prefix forces D on a Z successor");
+    assert_eq!(stats.unencoded_chain_block_sats, 0);
+    // Keep the recursive model and remove only the clash. Surviving
+    // unencoded blocks must still raise the count on each surface.
+    let control = sc_lp3().replace("DisjointClasses(:Z :D)", "");
+    let sc = onto(&control);
     let (sat, stats) = is_class_satisfiable_with_stats(&sc, P).unwrap();
-    assert!(
-        sat,
-        "the known sc_lp3 miss (HermiT: unsat); if this flips, update #674"
-    );
+    assert!(sat);
     assert!(stats.unencoded_chain_block_sats >= 1, "{stats:?}");
     let (subsumed, stats) = is_subclass_of_with_stats(&sc, P, NOTHING).unwrap();
     assert!(!subsumed);
@@ -92,9 +96,8 @@ fn a_sat_on_an_unencoded_chain_block_is_counted_per_call() {
     assert!(v.holds());
     assert!(v.unencoded_chain_block_sats() >= 1);
 
-    // The instance surface: `Q(i)` makes the KB inconsistent (HermiT), which the fallback
-    // misses, so `Z(i)` reads "no"; the flags carry the count.
-    let abox = sc_lp3().replacen(
+    // Q(i) is consistent in the control and does not entail Z(i).
+    let abox = control.replacen(
         "\n)\n",
         "\nDeclaration(NamedIndividual(:i)) ClassAssertion(:Q :i)\n)\n",
         1,

@@ -7,6 +7,10 @@ All notable changes to rustdl are documented here. Format is based on
 ## [Unreleased]
 
 ### Fixed
+- When role-chain encoding exceeds its state or output cap, the tableau
+  checks incoming chain prefixes before reusing a node. This corrects false
+  satisfiability answers on the `lp3` fallbacks (#674). The classification
+  wedge is unchanged.
 - Classification also checks inherited witness requirements, directed
   subproperty paths, inverse ranges and typed return edges when proving
   a common maximum of one (#765).

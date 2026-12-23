@@ -140,18 +140,53 @@ case in #815). When every chain is read and the answer is satisfiable, that
 growth remains: in the #815 delta review a `readsat_8` fan (all eight chains
 read, no clash) hit the live-node cap at about 3.8 CPU-s and 500 MB and
 returned no verdict. The cut is signalled, not a wrong answer.
+
+The nested guard also increases the cost of satisfiable fans when every
+chain feeds a reader. The #823 review measured the following CPU seconds
+for Q at state cap 1 against 01843433. Files are in `review-823/fan/`
+on the `fixtures/codex-823` branch. The tri cases use default blocking.
+The rn case disables anywhere blocking and the hypertableau.
+
+| Input | Base | Nested guard |
+|---|---:|---:|
+| `tri6_all` | 0.02 | 1.00 |
+| `tri8_all` | 0.04 | 5.5 |
+| `tri12_all` | 0.04 | no answer within 60 s |
+| `rn8_all` | 0.02 (sat) | 6.7 (unknown at the node cap, 496 MB) |
+
 An incoming role present only at the proposed
 blocked node rules out that blocker. Both ancestor and anywhere searches
-use the check, including when there are no inverse restrictions. Each context
-keeps at most two signed roles per chain and scans live incident edges.
-No encoding budget changes. A refusal can make the search expand more nodes.
+use the check, including when there are no inverse restrictions.
+
+On an irregular hierarchy the reasoner keeps the node check alone.
+In `g055min` an inverse pair lets a role supply its own tail. Each new
+child can renew the prefix mismatch and prevent blocking indefinitely.
+The node-only fallback still signals #712.
+
+For regular nested chains the same one-sided comparison applies to the parents
+when the remaining leg can span two edges, and to the grandparents when
+it can span three. In `c08c_midnest`, the derived `u` edge ends at Y, the
+parent of W, before the two-edge suffix `v`. In `c08_rnest`, the `a` edge
+ends at P, the grandparent of W, before the three-edge suffix `v`.
+Both now match HermiT at the defaults and at
+`RUSTDL_NONSIMPLE_MAX_STATES=1`. The CLI tests also check the satisfiable
+controls without disjointness.
+
+A non-recursive suffix of four or more edges can still escape the
+comparison. At cap 1, `n02_tail4_right` returns sat with #712 for P and Q.
+Both are unsatisfiable, as the default encoding confirms. The CLI test
+`four_edge_tail_miss_is_signalled_at_the_state_cap` pins both outcomes.
+
+At each of these three depths the context keeps at most two signed roles
+per reader-reachable chain. The check scans live incident edges and only
+refuses reuse. It adds no labels or clashes and changes no encoding
+budget. A refusal can make the search expand more nodes.
 
 Both `RUSTDL_NONSIMPLE_ENCODE=0` and `RUSTDL_NONSIMPLE_STATE_CAP_RETRY=0`
 disable this check. It runs only on unencoded input and skips
 pure transitivity rules and the separate late-reader path. It compares role
 presence only. Known misses from the #815 review remain under #674.
-In right- and middle-nested chains (`c08_rnest`, `c08c_midnest`) the prefix
-can end at the parent. Equal roles can come from sources with different
+Equal roles can come from sources with different
 labels (`c09_diffsrc`, `c12_sibling`), and a transitive prefix can hide
 a requirement (`c11_trans_prefix`). A surviving block still carries the
 #712 signal. The separate classification

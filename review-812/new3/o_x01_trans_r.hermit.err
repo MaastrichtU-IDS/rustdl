@@ -1,0 +1,7 @@
+Exception in thread "main" java.lang.IllegalArgumentException: Non-simple property '<http://ex.org/r>' or its inverse appears in the Self restriction 'ObjectHasSelf(<http://ex.org/r>)'.
+	at org.semanticweb.HermiT.structural.ObjectPropertyInclusionManager.rewriteAxioms(ObjectPropertyInclusionManager.java:130)
+	at org.semanticweb.HermiT.structural.OWLClausification.preprocessAndClausify(OWLClausification.java:161)
+	at org.semanticweb.HermiT.Reasoner.loadOntology(Reasoner.java:211)
+	at org.semanticweb.HermiT.Reasoner.<init>(Reasoner.java:202)
+	at org.semanticweb.HermiT.Reasoner.<init>(Reasoner.java:176)
+	at org.semanticweb.HermiT.cli.CommandLine.main(CommandLine.java:381)

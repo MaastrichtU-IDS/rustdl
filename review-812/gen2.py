@@ -1,0 +1,66 @@
+import sys, os
+sys.argv=[sys.argv[0],"new2"]
+exec(open("gen812.py").read().split("P, N, Q =")[0])
+HEAD = HEAD + "Declaration(ObjectProperty(:rj)) Declaration(ObjectProperty(:rk)) Declaration(NamedIndividual(:a)) Declaration(NamedIndividual(:b)) Declaration(Class(:G2))\n"
+def raw(name, *ax):
+    open(os.path.join(OUT, name+".ofn"), "w").write(HEAD + "\n".join(ax) + "\n)\n")
+NA="ObjectOneOf(:a)"; NB="ObjectOneOf(:b)"
+AMPN=["SubClassOf(:B ObjectMinCardinality(2 :q :E))"]
+# nominals
+raw("n01_nominal_self_max", S(NA, slf("r")), S(NA, mx(1,"r")), S(":E", some("ri",NA)), *AMPN)
+raw("n02_nominal_other_ind", S(NB, slf("r")), S(NB, mx(1,"r")), S(":E", some("ri",NA)), *AMPN)
+raw("n03_nominal_pair_filler", S(NA, slf("r")), S(NA, mx(1,"r")), S(":E", some("ri","ObjectOneOf(:a :b)")), *AMPN)
+raw("n04_nominal_assert_self", f"ClassAssertion({slf('r')} :a)", f"ClassAssertion({mx(1,'r')} :a)", S(":E", some("ri",NA)), *AMPN)
+raw("n05_nominal_assert_other", f"ClassAssertion({slf('r')} :b)", f"ClassAssertion({mx(1,'r')} :b)", S(":E", some("ri",NA)), *AMPN)
+raw("n06_assert_max_not_global", f"ClassAssertion({mx(1,'r')} :a)", SELF, WIT, *AMP)
+raw("n07_assert_self_not_global", f"ClassAssertion({slf('r')} :a)", "ClassAssertion(:A :a)", MAX, WIT, *AMP)
+raw("n08_assert_typed_not_global", f"ClassAssertion({some('r',':A')} :a)", "ClassAssertion(:A :a)", MAX, WIT, *AMP)
+raw("n09_hasvalue_typed", S(":A", "ObjectHasValue(:r :a)"), "ClassAssertion(:A :a)", MAX, WIT, *AMP)
+raw("n10_hasvalue_typed_no_type", S(":A", "ObjectHasValue(:r :a)"), MAX, WIT, *AMP)
+# reflexive / symmetric
+raw("y01_reflexive_r", "ReflexiveObjectProperty(:r)", MAX, WIT, *AMP)
+raw("y02_reflexive_r_max_ri", "ReflexiveObjectProperty(:r)", S(":A", mx(1,"ri")), WIT, *AMP)
+raw("y03_reflexive_other", "ReflexiveObjectProperty(:t)", MAX, WIT, *AMP)
+raw("y04_symmetric_forward", "SymmetricObjectProperty(:r)", SELF, MAX, S(":E", some("r",":A")), *AMP)
+raw("y05_symmetric_other", "SymmetricObjectProperty(:t)", SELF, MAX, S(":E", some("r",":A")), *AMP)
+raw("y06_selfinverse_decl", "InverseObjectProperties(:v :v)", S(":A", slf("v")), S(":A", mx(1,"v")), S(":E", some("v",":A")), *AMP)
+# inverse-canon tangles
+raw("k01_two_inverse_names_P", "InverseObjectProperties(:r :rj)", "InverseObjectProperties(:ri :rk)", S(":A", slf("rk")), MAX, S(":E", some("rj",":A")), *AMP)
+raw("k02_rk_is_forward_N", "InverseObjectProperties(:r :rj)", "InverseObjectProperties(:ri :rk)", SELF, MAX, S(":E", some("rk",":A")), *AMP)
+raw("k03_max_rk_P", "InverseObjectProperties(:r :rj)", "InverseObjectProperties(:ri :rk)", SELF, S(":A", mx(1,"rk")), S(":E", some("rj",":A")), *AMP)
+raw("k04_max_rj_N", "InverseObjectProperties(:r :rj)", "InverseObjectProperties(:ri :rk)", SELF, S(":A", mx(1,"rj")), S(":E", some("rj",":A")), *AMP)
+raw("k05_equiv_r_invt_max_t_N", "EquivalentObjectProperties(:r ObjectInverseOf(:t))", SELF, S(":A", mx(1,"t")), WIT, *AMP)
+raw("k06_equiv_r_invt_max_ti_P", "EquivalentObjectProperties(:r ObjectInverseOf(:t))", SELF, S(":A", mx(1,"ti")), WIT, *AMP)
+raw("k07_sub_invr_t_max_t_N", "SubObjectPropertyOf(ObjectInverseOf(:r) :t)", SELF, S(":A", mx(1,"t")), WIT, *AMP)
+raw("k08_sub_invr_t_max_ti_P", "SubObjectPropertyOf(ObjectInverseOf(:r) :t)", SELF, S(":A", mx(1,"ti")), WIT, *AMP)
+raw("k09_typed_rk_return_N", "InverseObjectProperties(:r :rj)", "InverseObjectProperties(:ri :rk)", MAX, S(":A", some("rj",":A")), WIT, *AMP)
+raw("k10_typed_rk_return_P", "InverseObjectProperties(:r :rj)", "InverseObjectProperties(:ri :rk)", MAX, S(":A", some("rk",":A")), WIT, *AMP)
+raw("k11_equiv3_roles_P", "EquivalentObjectProperties(:t :u :r)", SELF, S(":A", mx(1,"t")), WIT, *AMP)
+raw("k12_equiv3_roles_inv_N", "EquivalentObjectProperties(:t :u :r)", SELF, S(":A", mx(1,"ti")), WIT, *AMP)
+# two sub-roles under one bounded super-role
+raw("m01_two_subroles_super_bound_P", sub("r","t"), sub("u","t"), S(":A", some("u",":A")), S(":A", mx(1,"t")), WIT, *AMP)
+raw("m02_two_subroles_bound_u_N", sub("r","t"), sub("u","t"), S(":A", some("u",":A")), S(":A", mx(1,"u")), WIT, *AMP)
+raw("m03_two_subroles_bound_r_N", sub("r","t"), sub("u","t"), S(":A", some("u",":A")), MAX, WIT, *AMP)
+raw("m04_two_subroles_ui_N", sub("r","t"), sub("ui","t"), S(":A", some("u",":A")), S(":A", mx(1,"t")), WIT, *AMP)
+raw("m05_loop_u_super_bound_P", sub("r","t"), sub("u","t"), S(":A", slf("u")), S(":A", mx(1,"t")), WIT, *AMP)
+raw("m06_loop_ui_super_bound_P", sub("r","t"), sub("ui","t"), S(":A", slf("u")), S(":A", mx(1,"t")), WIT, *AMP)
+raw("m07_loop_u_r_sub_ti_N", sub("r","ti"), sub("u","t"), S(":A", slf("u")), S(":A", mx(1,"t")), WIT, *AMP)
+# multi-variable generator body: E ⊑ ∀s.∃ri.A  => E ⊑ ∀s.A
+GEN=S(":E", f"ObjectAllValuesFrom(:s {some('ri',':A')})")
+raw("v01_forall_gen_P", SELF, MAX, GEN, S(":G", AND(":E", some("s","ObjectComplementOf(:A)"))))
+raw("v02_forall_gen_other_role_N", SELF, MAX, GEN, S(":G", AND(":E", some("u","ObjectComplementOf(:A)"))))
+raw("v03_forall_gen_inverse_N", SELF, MAX, GEN, S(":G", AND(":E", some("si","ObjectComplementOf(:A)"))))
+raw("v04_forall_gen_at_x_N", SELF, MAX, GEN, S(":G", AND(":E", "ObjectComplementOf(:A)", some("s"))))
+raw("v05_conj_body_gen_N", SELF, MAX, S(AND(":E",":D"), some("ri",":A")), S(":G", AND(":E", "ObjectComplementOf(:A)")))
+raw("v06_conj_body_gen_P", SELF, MAX, S(AND(":E",":D"), some("ri",":A")), S(":G", AND(":E", ":D", "ObjectComplementOf(:A)")))
+raw("v07_exists_body_gen_P", SELF, MAX, S(some("s",":D"), some("ri",":A")), S(":G", AND(some("s",":D"), "ObjectComplementOf(:A)")))
+raw("v08_exists_body_gen_N", SELF, MAX, S(some("s",":D"), some("ri",":A")), S(":G", AND(some("s",":F"), "ObjectComplementOf(:A)")))
+raw("v09_domain_gen_P", SELF, MAX, dom("s", some("ri",":A")), S(":G", AND(some("s"), "ObjectComplementOf(:A)")))
+raw("v10_range_gen_N", SELF, MAX, rng("s", some("ri",":A")), S(":G", AND(some("s"), "ObjectComplementOf(:A)")))
+raw("v11_range_gen_P", SELF, MAX, rng("s", some("ri",":A")), S(":G", some("s", "ObjectComplementOf(:A)")))
+# row-only FP probes (no amplifier): head should give exactly the entailed E ⊑ A
+raw("w01_rows_P", SELF, S(":A",":D"), S(":D", mx(1,"r")), WIT)
+raw("w02_rows_N_subclass", SELF, S(":D",":A"), S(":D", mx(1,"r")), WIT)
+raw("w03_rows_typed_N_other", MAX, S(":A", some("r",":F")), WIT)
+raw("w04_rows_typed_super_filler", MAX, S(":A",":D"), S(":A", some("r",":D")), WIT)
+print(len(os.listdir(OUT)))

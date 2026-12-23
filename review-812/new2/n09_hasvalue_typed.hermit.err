@@ -1,0 +1,7 @@
+Exception in thread "main" org.semanticweb.owlapi.reasoner.InconsistentOntologyException: Inconsistent ontology
+	at org.semanticweb.HermiT.Reasoner.throwInconsistentOntologyExceptionIfNecessary(Reasoner.java:2311)
+	at org.semanticweb.HermiT.Reasoner.checkPreConditions(Reasoner.java:2303)
+	at org.semanticweb.HermiT.Reasoner.getHierarchyNode(Reasoner.java:949)
+	at org.semanticweb.HermiT.Reasoner.getEquivalentClasses(Reasoner.java:832)
+	at org.semanticweb.HermiT.cli.EquivalentsAction.run(EquivalentsAction.java:27)
+	at org.semanticweb.HermiT.cli.CommandLine.main(CommandLine.java:404)

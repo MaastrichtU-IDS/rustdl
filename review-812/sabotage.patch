@@ -1,0 +1,194 @@
+diff --git a/crates/owl-dl-core/src/clause.rs b/crates/owl-dl-core/src/clause.rs
+index 8a57f83a..c813de44 100644
+--- a/crates/owl-dl-core/src/clause.rs
++++ b/crates/owl-dl-core/src/clause.rs
+@@ -1497,6 +1497,7 @@ fn reachable<T: Copy + Eq + std::hash::Hash>(start: T, graph: &HashMap<T, Vec<T>
+ /// One is x via inverse(R). The other is y itself or a required D successor.
+ /// Keep the original generator and copy all its premises.
+ fn add_functional_self_consequences(clausifier: &mut Clausifier, axioms: &[Axiom]) {
++    let sab: u32 = std::env::var("RUSTDL_SAB").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+     let has_return = |cl: &DlClause| match (cl.body.as_slice(), cl.head.as_slice()) {
+         ([Atom::Class(_, node)], [Atom::Role(_, left, right)]) => node == left && left == right,
+         (
+@@ -1545,8 +1546,8 @@ fn add_functional_self_consequences(clausifier: &mut Clausifier, axioms: &[Axiom
+             }
+             (
+                 [Atom::Class(class, source)],
+-                [Atom::AtLeast(role, filler_class, 1.., target_node)],
+-            ) if source == target_node => {
++                [Atom::AtLeast(role, filler_class, n, target_node)],
++            ) if source == target_node && (*n >= 1 || sab == 7) => {
+                 edges
+                     .entry(*class)
+                     .or_default()
+@@ -1555,16 +1556,22 @@ fn add_functional_self_consequences(clausifier: &mut Clausifier, axioms: &[Axiom
+             ([], [Atom::AtMost(role, None, 1, _)]) => {
+                 functional.insert(*role);
+             }
+-            ([Atom::Class(class, source)], [Atom::AtMost(role, None, 1, target_node)])
+-                if source == target_node =>
++            ([Atom::Class(class, source)], [Atom::AtMost(role, q, n, target_node)])
++                if source == target_node
++                    && (q.is_none() || sab == 4 || sab == 41)
++                    && (*n == 1 || ((sab == 5 || sab == 51) && *n == 2)) =>
+             {
+                 scoped.entry(*class).or_default().push(*role);
+             }
+             (
+                 [Atom::Role(edge_role, source, target_node)],
+-                [Atom::AtMost(role, None, 1, bound_node)],
+-            ) if source != target_node && (bound_node == source || bound_node == target_node) => {
+-                let outward = if bound_node == source {
++                [Atom::AtMost(role, q, n, bound_node)],
++            ) if source != target_node
++                && (bound_node == source || bound_node == target_node)
++                && (q.is_none() || sab == 4 || sab == 42)
++                && (*n == 1 || ((sab == 5 || sab == 52) && *n == 2)) =>
++            {
++                let outward = if bound_node == source || sab == 8 {
+                     *edge_role
+                 } else {
+                     edge_role.flip()
+@@ -1576,8 +1583,13 @@ fn add_functional_self_consequences(clausifier: &mut Clausifier, axioms: &[Axiom
+                     Atom::Role(edge_role, source, target_node),
+                     Atom::Class(filler_class, member),
+                 ],
+-                [Atom::AtMost(role, None, 1, bound_node)],
+-            ) if source != target_node && bound_node == source && member == target_node => {
++                [Atom::AtMost(role, q, n, bound_node)],
++            ) if source != target_node
++                && bound_node == source
++                && member == target_node
++                && (q.is_none() || sab == 4 || sab == 43)
++                && (*n == 1 || ((sab == 5 || sab == 53) && *n == 2)) =>
++            {
+                 domains
+                     .entry(*edge_role)
+                     .or_default()
+@@ -1589,7 +1601,35 @@ fn add_functional_self_consequences(clausifier: &mut Clausifier, axioms: &[Axiom
+     if functional.is_empty() && scoped.is_empty() && domains.is_empty() {
+         return;
+     }
+-    let roles = witness_roles(clausifier, axioms);
++    let mut roles = witness_roles(clausifier, axioms);
++    if sab == 13 {
++        for ax in axioms {
++            if let Axiom::SubObjectPropertyOf {
++                sub: crate::ontology::SubRolePath::Chain(chain),
++                sup,
++            } = ax
++            {
++                for r in chain {
++                    let (a, b) = (clausifier.canon_role(*r), clausifier.canon_role(*sup));
++                    roles.entry(a).or_default().push(b);
++                    roles.entry(a.flip()).or_default().push(b.flip());
++                }
++            }
++        }
++    }
++    let mut rev_roles = HashMap::<Role, Vec<Role>>::new();
++    for (k, vs) in &roles {
++        for v in vs {
++            rev_roles.entry(*v).or_default().push(*k);
++        }
++    }
++    let mut rev_classes = HashMap::<ClassId, Vec<ClassId>>::new();
++    for (k, vs) in &classes {
++        for v in vs {
++            rev_classes.entry(*v).or_default().push(*k);
++        }
++    }
++    let all_edge_classes: Vec<ClassId> = edges.keys().copied().collect();
+     // Only traverse class paths for roles that could have a usable maximum.
+     let bound_roles: HashSet<_> = functional
+         .iter()
+@@ -1607,7 +1647,14 @@ fn add_functional_self_consequences(clausifier: &mut Clausifier, axioms: &[Axiom
+             continue;
+         };
+         let target = targets.entry(*role).or_insert_with(|| {
+-            let mut candidates = reachable(role.flip(), &roles);
++            let mut candidates = reachable(role.flip(), if sab == 2 { &rev_roles } else { &roles });
++            if sab == 3 {
++                let flipped: Vec<Role> = candidates.iter().map(|r| r.flip()).collect();
++                candidates.extend(flipped);
++            }
++            if sab == 15 {
++                candidates = bound_roles.clone();
++            }
+             candidates.retain(|r| bound_roles.contains(r));
+             candidates
+         });
+@@ -1615,7 +1662,12 @@ fn add_functional_self_consequences(clausifier: &mut Clausifier, axioms: &[Axiom
+             continue;
+         }
+         if *proven.entry((*class, *role)).or_insert_with(|| {
+-            let types = reachable(*class, &classes);
++            let types = reachable(*class, if sab == 1 { &rev_classes } else { &classes });
++            let edge_types: HashSet<ClassId> = if sab == 11 {
++                all_edge_classes.iter().copied().collect()
++            } else {
++                types.clone()
++            };
+ 
+             let mut bounds: HashSet<_> = types
+                 .iter()
+@@ -1624,13 +1676,20 @@ fn add_functional_self_consequences(clausifier: &mut Clausifier, axioms: &[Axiom
+                 .copied()
+                 .collect();
+             let mut returns = HashSet::new();
+-            for &(edge, filler, is_loop) in types.iter().filter_map(|t| edges.get(t)).flatten() {
+-                for sup in reachable(edge, &roles) {
+-                    if (is_loop || filler == Some(*class)) && target.contains(&sup) {
++            for &(edge, filler, is_loop) in edge_types.iter().filter_map(|t| edges.get(t)).flatten()
++            {
++                for sup in reachable(edge, if sab == 10 { &rev_roles } else { &roles }) {
++                    if (is_loop
++                        || filler == Some(*class)
++                        || (sab == 6 && filler.is_some())
++                        || (sab == 14 && filler.is_some_and(|f| types.contains(&f))))
++                        && target.contains(&sup)
++                    {
+                         returns.insert(sup);
+                     }
+                     for &(required, bound) in domains.get(&sup).into_iter().flatten() {
+                         if required.is_none()
++                            || sab == 9
+                             || required == filler
+                             || (is_loop
+                                 && required
+@@ -1641,9 +1700,9 @@ fn add_functional_self_consequences(clausifier: &mut Clausifier, axioms: &[Axiom
+                     }
+                 }
+             }
+-            returns
+-                .iter()
+-                .any(|edge_role| functional.contains(edge_role) || bounds.contains(edge_role))
++            returns.iter().any(|edge_role| {
++                sab == 12 || functional.contains(edge_role) || bounds.contains(edge_role)
++            })
+         }) {
+             extra.push(DlClause {
+                 body: cl.body.clone(),
+@@ -1690,7 +1749,22 @@ pub fn clausify_with_stats(internal: &InternalOntology) -> (Vec<DlClause>, Claus
+     for ax in &normalized {
+         c.clausify_axiom(ax);
+     }
++    let before = c.clauses.len();
+     add_functional_self_consequences(&mut c, &normalized);
++    if std::env::var("RUSTDL_SAB_PRINT").is_ok() {
++        for cl in &c.clauses[before..] {
++            eprintln!("EXTRA {cl:?}");
++            for at in cl.body.iter().chain(cl.head.iter()) {
++                if let Atom::Class(id, _) = at {
++                    for (cid, iri) in internal.vocabulary.classes() {
++                        if cid == *id {
++                            eprintln!("  {id:?} = {iri}");
++                        }
++                    }
++                }
++            }
++        }
++    }
+     let reflexive = reflexive_role_ids(&normalized, &c);
+     if !reflexive.is_empty() {
+         apply_reflexive_roles(&mut c, &reflexive);

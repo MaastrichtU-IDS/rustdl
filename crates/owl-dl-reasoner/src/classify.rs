@@ -3018,7 +3018,7 @@ fn probe_says_inconsistent(
     let mut verdict = prepared.consistency_wedge(Some(std::time::Instant::now() + budget));
     // A short probe may stall before reproducing the precheck's candidate.
     // Keep the fresh search (a clash wins), then spend the usual layer-3
-    // budget on #661. A give-up retains the explicitly trusted candidate.
+    // budget on #661. Trusting an earlier candidate cannot settle this probe.
     if !counting
         && verdict == Some(owl_dl_tableau::hyper::HyperResult::Stalled)
         && prepared
@@ -3026,13 +3026,18 @@ fn probe_says_inconsistent(
             .as_ref()
             .is_some_and(|c| c.retry_candidate.get().is_some())
     {
-        verdict = Some(
-            if prepared.block_verify(Some(std::time::Instant::now() + budget)) == Some(false) {
-                owl_dl_tableau::hyper::HyperResult::Unsat
-            } else {
-                owl_dl_tableau::hyper::HyperResult::Sat
-            },
-        );
+        let verified = prepared.block_verify(Some(std::time::Instant::now() + budget));
+        if verified.is_none() {
+            stats.consistency_probe_gave_up = true;
+            crate::mark_consistency_trusted_wedge();
+            crate::note_consistency_trusted_gaps(prepared.consistency_wedge_gaps());
+            return false;
+        }
+        verdict = Some(if verified == Some(false) {
+            owl_dl_tableau::hyper::HyperResult::Unsat
+        } else {
+            owl_dl_tableau::hyper::HyperResult::Sat
+        });
     }
     match verdict {
         Some(owl_dl_tableau::hyper::HyperResult::Unsat) => {
@@ -7324,22 +7329,28 @@ EquivalentClasses(:C1 ObjectSomeValuesFrom(:r0 :C4))
                 .block_verify
                 .set(check)
                 .expect("fresh verification");
-            let mut stats = ClassificationStats::default();
-            crate::clear_consistency_trusted_wedge();
-            let clash = probe_says_inconsistent(
-                &internal,
-                &prepared,
-                &reported,
-                &HashSet::new(),
-                reported.len(),
-                &mut stats,
-                true,
-                std::time::Duration::ZERO,
-            );
+            let result = with_classify_stats(&internal, || {
+                let mut result = classify_top_down_internal_impl(&internal, None, None, None)?;
+                let stats = &mut result.stats;
+                stats.inconsistent = probe_says_inconsistent(
+                    &internal,
+                    &prepared,
+                    &reported,
+                    &HashSet::new(),
+                    reported.len(),
+                    stats,
+                    true,
+                    std::time::Duration::ZERO,
+                );
+                Ok(result)
+            })
+            .expect("classification");
+            let stats = result.stats;
             assert!(stats.consistency_probe_admitted);
-            assert!(!stats.consistency_probe_gave_up);
-            assert_eq!(clash, check == Some(false));
-            assert_eq!(crate::take_consistency_trusted_wedge(), check.is_none());
+            assert_eq!(stats.consistency_probe_gave_up, check.is_none());
+            assert_eq!(stats.consistency_undetermined, check.is_none());
+            assert_eq!(stats.inconsistent, check == Some(false));
+            assert_eq!(stats.relies_on_trusted_consistency, check.is_none());
         }
     }
 

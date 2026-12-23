@@ -13302,6 +13302,98 @@ mod tests {
     }
 
     #[test]
+    fn filler_proof_tracks_the_existential_across_backtracking() {
+        let r = Role::Named(RoleId::new(0));
+        let clauses = [DlClause {
+            body: vec![Atom::Class(cls(1), X)],
+            head: vec![Atom::Class(cls(2), X)],
+        }];
+        let mut e = HyperEngine::new(&clauses, cls(0));
+        e.equal_parent_labels = true;
+        e.saw_backwards_obligation = true;
+        let before = e.save();
+        let decision = DepSet::singleton(3);
+        e.fire_exists(HNode(0), r, cls(1), decision);
+        assert!(e.nodes[1].has(cls(2)));
+        assert_eq!(e.nodes[1].deps_of(cls(2)), decision);
+        e.restore(before);
+        assert_eq!(e.nodes.len(), 1);
+        // Reuse the same node slot on the alternative branch.
+        e.fire_exists(HNode(0), r, cls(3), DepSet::EMPTY);
+        assert!(!e.nodes[1].has(cls(2)));
+    }
+
+    #[test]
+    fn backjump_retracts_the_existential_and_its_proof() {
+        let r = Role::Named(RoleId::new(0));
+        let clauses = [
+            DlClause {
+                body: vec![Atom::Class(cls(0), X)],
+                head: vec![Atom::Exists(r, cls(1), X), Atom::Class(cls(3), X)],
+            },
+            DlClause {
+                body: vec![Atom::Class(cls(1), X)],
+                head: vec![Atom::Class(cls(2), X)],
+            },
+            DlClause {
+                body: vec![Atom::Class(cls(2), X)],
+                head: vec![],
+            },
+        ];
+        let mut e = HyperEngine::new(&clauses, cls(0));
+        e.reset_for_decide(64, None);
+        e.equal_parent_labels = true;
+        e.saw_backwards_obligation = true;
+        e.seed_worklist_from_graph();
+        assert_eq!(e.solve(64), HyperResult::Sat);
+        assert!(e.stats.restores > 0);
+        assert_eq!(e.nodes.len(), 1);
+        assert!(e.nodes[0].edges.is_empty());
+        assert!(e.nodes[0].has(cls(3)));
+        assert!(!e.nodes[0].has(cls(2)));
+    }
+
+    #[test]
+    fn ranking_rechecks_visible_and_counted_nominal_witnesses() {
+        let role = Role::Named(RoleId::new(0));
+        for counted in [false, true] {
+            let mut engine = HyperEngine::new(&[], cls(0))
+                .with_double_blocking()
+                .with_nominals(10, 1);
+            engine.equal_parent_labels = true;
+            engine.block_witness_on = true;
+            engine.nominal_guard = true;
+            engine.nn_guard = true;
+            let witness = engine.new_node();
+            let child = engine.new_node();
+            for node in [witness, child] {
+                engine.set_parent(node, HNode(0));
+                engine.nodes[node.index()].parent_role = Some(role);
+                engine.add_label(node, cls(1), DepSet::EMPTY);
+            }
+            engine.block_witness.resize(engine.nodes.len(), u32::MAX);
+            engine.block_witness[child.index()] = witness.0;
+            assert!(engine.still_blocked_for_ranking(child, &mut Vec::new()));
+            if counted {
+                let nominal = engine.new_node();
+                engine.nodes[witness.index()].edges.push((role, nominal));
+                engine.nodes[nominal.index()].preds.push((role, witness));
+                engine.nodes[nominal.index()]
+                    .at_most
+                    .push((role.flip(), None, 1));
+                engine.add_label(nominal, cls(10), DepSet::EMPTY);
+                assert!(engine.nn_counted(witness));
+            } else {
+                engine.add_label(witness, cls(10), DepSet::EMPTY);
+            }
+            assert!(
+                !engine.still_blocked_for_ranking(child, &mut Vec::new()),
+                "counted={counted}"
+            );
+        }
+    }
+
+    #[test]
     fn filler_proof_requires_signed_edge_and_deterministic_head() {
         let r = Role::Named(RoleId::new(0));
         let clauses = [

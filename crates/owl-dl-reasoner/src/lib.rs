@@ -8969,6 +8969,8 @@ pub(crate) struct ConsistencyCache {
     /// The deeper guarded pass found a candidate requiring #661 verification.
     /// Never a consistency verdict, and only valid for this exact input.
     retry_candidate: std::sync::OnceLock<()>,
+    #[cfg(test)]
+    force_initial_scan_cut: bool,
 }
 
 impl ConsistencyCache {
@@ -9075,6 +9077,8 @@ impl ConsistencyCache {
             merge_churn_stops: std::sync::atomic::AtomicU64::new(0),
             blocks_rejected: std::sync::atomic::AtomicU64::new(0),
             retry_candidate: std::sync::OnceLock::new(),
+            #[cfg(test)]
+            force_initial_scan_cut: false,
         }
     }
 
@@ -9194,6 +9198,15 @@ impl ConsistencyCache {
             HYPER_WEDGE_DEPTH
         };
         let verdict = engine.decide_with_deadline(depth, deadline);
+        let scan_cut = engine.branch_scan_cut();
+        // Inject just the first outcome. The retry must rebuild and solve
+        // the actual seed, with the caller's original deadline.
+        #[cfg(test)]
+        let (verdict, scan_cut) = if self.force_initial_scan_cut && !retry {
+            (HyperResult::Stalled, true)
+        } else {
+            (verdict, scan_cut)
+        };
         self.note_churn(&engine);
         // #754: on a wide ABox, independent choices can consume the scan
         // allowance before the search reaches a leaf (8911). Retry once
@@ -9202,7 +9215,7 @@ impl ConsistencyCache {
         if check_blocks
             && !retry
             && verdict == HyperResult::Stalled
-            && engine.branch_scan_cut()
+            && scan_cut
             && deadline.is_some_and(|d| d > std::time::Instant::now())
         {
             drop(engine);
@@ -19131,6 +19144,20 @@ Prefix(owl:=<http://www.w3.org/2002/07/owl#>)\n";
             cap_types[b.index() as usize].contains(&h),
             "b : H via r(b,c), c : G, and r.G below H"
         );
+    }
+
+    #[test]
+    fn checked_branch_scan_cut_retries_the_seed_and_captures_the_model() {
+        use owl_dl_tableau::hyper::HyperResult;
+        let input = parse_internal_lib("Ontology(ClassAssertion(<urn:A> <urn:a>))");
+        let mut cache = ConsistencyCache::build(&wedge_input(&input));
+        cache.force_initial_scan_cut = true;
+        let deadline = Some(std::time::Instant::now() + std::time::Duration::from_secs(30));
+        assert_eq!(cache.decide_inner(deadline, false).0, HyperResult::Stalled);
+        assert_eq!(cache.decide_checked(None).0, HyperResult::Stalled);
+        let (verdict, witness) = cache.decide_capturing(deadline);
+        assert_eq!(verdict, HyperResult::Sat);
+        assert!(witness.is_some());
     }
 
     /// #430: a `Stalled` decide hands back no model (its labels are a partial

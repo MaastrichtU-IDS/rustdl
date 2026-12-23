@@ -11,8 +11,11 @@
 //! | `advR` | `vA_min` with the ladder's generator on a role range (`rc ⊑ r`, `range(rc) ⊑ ∃u.L0`) (#757 review) | G2 P PM Q X |
 //! | `stacked` | `vA_min` with a second four-edge ladder and a strict subset block (#661) | G2 P PM Q X |
 //!
+//! The defaults match `HermiT` on all six: `RUSTDL_WEDGE_EQUAL_PARENT_LABELS` (default on)
+//! refuses the blocks behind the misses. The tests of re-firing below turn that guard off.
+//!
 //! `RUSTDL_WEDGE_REFIRE_ALL=1` (default off) records and re-fires skipped generators.
-//! With default blocking, the five single-delivery fixtures match `HermiT` with it on and report only `G2`
+//! With the guard off, the five single-delivery fixtures match `HermiT` with it on and report only `G2`
 //! with it off. A labels-only wake-up also passes those five, including `advR` (#757).
 //! On `stacked`, re-firing alone still misses P, PM, Q and X. The diagnostic test
 //! enables block validation to check the per-class flags while the miss persists.
@@ -76,9 +79,13 @@ const FIXTURES: &[(&str, &str)] = &[
     ("wedge_refire", "vB_inv"),
 ];
 
-const ON: &[(&str, &str)] = &[("RUSTDL_WEDGE_REFIRE_ALL", "1")];
+/// Re-firing alone: the parent-label guard would recover these answers by itself.
+const ON: &[(&str, &str)] = &[
+    ("RUSTDL_WEDGE_EQUAL_PARENT_LABELS", "0"),
+    ("RUSTDL_WEDGE_REFIRE_ALL", "1"),
+];
 
-/// With the flag on, the single-delivery fixtures match `HermiT`.
+/// With re-firing on and the guard off, the single-delivery fixtures match `HermiT`.
 #[test]
 fn refire_all_matches_hermit() {
     for &(dir, name) in FIXTURES {
@@ -88,12 +95,25 @@ fn refire_all_matches_hermit() {
     }
 }
 
-/// Default off: main's answer, the miss, signalled only by the generic trusted-`Sat`
-/// signals. When the default flips, this test flips with it.
+/// The defaults recover every delivery, `stacked` included, and keep the control (#754).
 #[test]
-fn the_default_keeps_the_miss_and_signals_it() {
-    for &(dir, name) in FIXTURES {
+fn the_default_matches_hermit() {
+    for &(dir, name) in FIXTURES.iter().chain(&[("wedge_refire", "stacked")]) {
         let v = classify(dir, name, &[]);
+        assert_eq!(v["consistent"], true, "{name}: {v}");
+        assert_eq!(unsat(&v), set(&["G2", "P", "PM", "Q", "X"]), "{name}: {v}");
+    }
+    let v = classify("nonsimple_tableau", "late1_ctl", &[]);
+    assert_eq!(v["consistent"], true, "{v}");
+    assert_eq!(unsat(&v), BTreeSet::new(), "{v}");
+}
+
+/// The opt-out restores the old answer: the miss, signalled only by the generic
+/// trusted-`Sat` signals.
+#[test]
+fn the_guard_opt_out_restores_the_miss_and_signals_it() {
+    for &(dir, name) in FIXTURES {
+        let v = classify(dir, name, &[("RUSTDL_WEDGE_EQUAL_PARENT_LABELS", "0")]);
         assert_eq!(unsat(&v), set(&["G2"]), "{name}: {v}");
         assert_eq!(v["completeness_guaranteed"], false, "{name}: {v}");
         assert!(
@@ -111,14 +131,15 @@ fn refire_all_keeps_the_control() {
     assert_eq!(unsat(&v), BTreeSet::new(), "{v}");
 }
 
-/// A second delivery (#754) leaves a strict subset block (#661). Until classification
-/// recovers the entailments, the validator must flag each missed class.
+/// With the guard off, a second delivery (#754) leaves a strict subset block (#661).
+/// The validator must flag each class that re-firing alone still misses.
 #[test]
 fn stacked_delivery_is_detected_even_with_refiring() {
     let v = classify(
         "wedge_refire",
         "stacked",
         &[
+            ("RUSTDL_WEDGE_EQUAL_PARENT_LABELS", "0"),
             ("RUSTDL_WEDGE_REFIRE_ALL", "1"),
             ("RUSTDL_WEDGE_BLOCK_VALIDATE", "1"),
         ],

@@ -25,10 +25,11 @@ fn diag_file(rel: &str) -> Diagnosis {
 }
 
 #[test]
-fn a_coherent_list_from_trusted_sats_is_not_guaranteed() {
+fn a_list_resting_on_trusted_sats_is_not_guaranteed() {
     let d = diag_file("owl-dl-cli/tests/fixtures/nonsimple_tableau/par1t.ofn");
     assert!(d.consistent);
-    assert!(d.all_unsat.is_empty(), "known miss (#661): {d:?}");
+    // HermiT's answer, found since the parent-label guard is on by default (#754).
+    assert_eq!(d.all_unsat, ["http://ex/#Q"], "{d:?}");
     assert!(!d.completeness_guaranteed, "{d:?}");
     assert!(d.trusted_sat_refutations > 0, "{d:?}");
     assert!(d.unsat_list_may_be_incomplete());
@@ -38,7 +39,11 @@ fn a_coherent_list_from_trusted_sats_is_not_guaranteed() {
 fn a_partition_from_trusted_sats_is_not_guaranteed() {
     let d = diag_file("owl-dl-cli/tests/fixtures/tableau_parent_eq/cap_lp3.ofn");
     assert!(d.consistent);
-    assert_eq!(d.all_unsat, ["http://ex/#X"], "known miss (#674): {d:?}");
+    assert_eq!(
+        d.all_unsat,
+        ["http://ex/#P", "http://ex/#X"],
+        "HermiT also has Q, a known miss (#674): {d:?}"
+    );
     assert!(!d.completeness_guaranteed, "{d:?}");
     assert!(d.trusted_sat_refutations > 0, "{d:?}");
     assert!(d.unsat_list_may_be_incomplete());

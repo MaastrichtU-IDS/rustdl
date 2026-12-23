@@ -30,14 +30,14 @@ mkdir -p "$OUT"
 # changes, the fetch now fails: re-pin on purpose and regenerate the oracles
 # (scripts/konclude-oracle.sh). The soundness-net CI job uses the same pins
 # (tests/soundness-net/real.tsv).
-#   sio:    the v1.61 release (versionIRI). Its serialisation differs from the pre-2026-12
-#           "latest" download, so regenerate konclude-input/sio-classified.owx after
-#           re-fetching.
+#   sio:    the 1.64 release, pinned to a commit of its repo: every versioned
+#           semanticscience.org URL redirects to the latest release. Regenerate
+#           konclude-input/sio-classified.owx after re-fetching.
 #   ro:     the 2026-09-04 release PURL.
 #   family: the Manchester server is unreliable (503s), so a Wayback snapshot is primary.
 #   sulo, go-basic: no versioned URL resolves; pinned by sha256 only (0.2.14; 2026-07-26).
 SOURCES=(
-    "sio|https://semanticscience.org/ontology/sio/v1.61/sio-release.owl|sio.owl|a7025c9bc510749a9ff72858298228797396e92b5063f3b21f9c93d08a26e425"
+    "sio|https://raw.githubusercontent.com/MaastrichtU-IDS/semanticscience/36eb02dd700c79c9f39a372a8851c3cec2625fec/ontology/sio/release/sio-release.owl|sio.owl|b06eed118ff809099c1e3772f6b83958264d031a496619f62bf0b0b0b9f6ffce"
     "sulo|https://w3id.org/sulo/sulo.ttl|sulo.ttl|433c83980ff2c37f241f8150d5525b84caeed9fa87825ff30341716c93c25a5e"
     "family|https://web.archive.org/web/20260312112433id_/http://www.cs.man.ac.uk/~stevensr/ontology/family.rdf.owl|family.rdf.owl|2caff4a8fa89547401c56cde66d4892c8580f684e7e83182e16edfb8a9fab715|https://www.cs.man.ac.uk/~stevensr/ontology/family.rdf.owl"
     # Pizza v2.0 pinned to a commit: protege.stanford.edu is unreachable from some

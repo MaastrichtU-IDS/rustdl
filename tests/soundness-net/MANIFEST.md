@@ -56,8 +56,11 @@ Konclude and HermiT ran once, when the fixtures were exported (`scripts/soundnes
   classes the raw file merely references are listed in `unscored_classes`.
 - **ro.** Konclude fails on the ROBOT OFN conversion ("hierarchy omits declared classes") but
   reads the raw `ro.owl`, so ro's peers read the raw bytes.
-- **sio.** The pin is the v1.61 release, whose bytes differ from the pre-2026-12 "latest"
-  download. `konclude-input/sio-classified.owx` must be regenerated from the pinned bytes.
+- **sio.** The pin is the 1.64 release, by commit of the `semanticscience` repo. Do not pin a
+  `semanticscience.org/ontology/sio/v…` URL: they all redirect to the latest release, which is
+  how the previous pin (1.62, fetched as v1.61) stopped resolving on 2026-12-23. The oracle
+  was regenerated from the 1.64 bytes; its classes and closure (1,585 and 8,904) are those of
+  1.62. `konclude-input/sio-classified.owx` must be regenerated from the pinned bytes.
 - **family.** The Manchester server returns 503s, so a Wayback snapshot is the primary URL.
 
 ## Tier H: string facets, one oracle

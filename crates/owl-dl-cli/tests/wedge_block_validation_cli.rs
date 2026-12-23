@@ -153,8 +153,9 @@ fn d2_matches_hermit() {
     assert_hermit("d2");
 }
 
+/// The parent edges carry different role sets after a derived edge. An `#[ignore]`d sentinel
+/// (#661) until the parent-label guard went on by default (#754).
 #[test]
-#[ignore = "#661: eb2, the parent edges carry different role sets after a derived edge; the wedge's Sat is trusted"]
 fn eb2_matches_hermit() {
     assert_hermit("eb2");
 }
@@ -349,7 +350,15 @@ fn json_in(
     })
 }
 
-const ON: &[(&str, &str)] = &[("RUSTDL_WEDGE_BLOCK_VALIDATE", "1")];
+/// The parent-label guard (#754, default on) refuses most of the blocks the check is tested
+/// on, so the tests of the check itself turn the guard off to keep the wrong graphs.
+const GUARD_OFF: &[(&str, &str)] = &[("RUSTDL_WEDGE_EQUAL_PARENT_LABELS", "0")];
+const ON: &[(&str, &str)] = &[
+    ("RUSTDL_WEDGE_EQUAL_PARENT_LABELS", "0"),
+    ("RUSTDL_WEDGE_BLOCK_VALIDATE", "1"),
+];
+/// The check at the default blocking.
+const ON_DEFAULT_BLOCKING: &[(&str, &str)] = &[("RUSTDL_WEDGE_BLOCK_VALIDATE", "1")];
 const PAIR_MS: &[&str] = &["--pair-timeout-ms", SENTINEL_PAIR_MS];
 
 fn count(v: &serde_json::Value, key: &str) -> u64 {
@@ -422,18 +431,20 @@ fn the_block_check_changes_no_output_but_its_own_field() {
     for (dir, name) in names {
         for cmd in ["classify", "consistent"] {
             let extra: &[&str] = if cmd == "classify" { PAIR_MS } else { &[] };
-            let off = json_in(dir, cmd, extra, name, &[]);
-            assert!(
-                off.get("wedge_block_validation").is_none(),
-                "{cmd} {name}: {off}"
-            );
-            let mut on = json_in(dir, cmd, extra, name, ON);
-            assert!(
-                on.get("wedge_block_validation").is_some(),
-                "{cmd} {name}: {on}"
-            );
-            on.as_object_mut().unwrap().remove("wedge_block_validation");
-            assert_eq!(on, off, "{cmd} {name}: the flag changed the output");
+            for (off_env, on_env) in [(GUARD_OFF, ON), (&[][..], ON_DEFAULT_BLOCKING)] {
+                let off = json_in(dir, cmd, extra, name, off_env);
+                assert!(
+                    off.get("wedge_block_validation").is_none(),
+                    "{cmd} {name}: {off}"
+                );
+                let mut on = json_in(dir, cmd, extra, name, on_env);
+                assert!(
+                    on.get("wedge_block_validation").is_some(),
+                    "{cmd} {name}: {on}"
+                );
+                on.as_object_mut().unwrap().remove("wedge_block_validation");
+                assert_eq!(on, off, "{cmd} {name}: the flag changed the output");
+            }
         }
     }
 }
@@ -442,14 +453,16 @@ fn the_block_check_changes_no_output_but_its_own_field() {
 #[test]
 fn the_controls_hold_with_the_block_check_on() {
     for name in CONTROLS_ALL {
-        let v = json_in("wedge_block_validation", "classify", PAIR_MS, name, ON);
-        assert_eq!(v["consistent"], true, "{name}: {v}");
-        assert_eq!(unsat(&v), BTreeSet::new(), "{name}: {v}");
+        for env in [ON, ON_DEFAULT_BLOCKING] {
+            let v = json_in("wedge_block_validation", "classify", PAIR_MS, name, env);
+            assert_eq!(v["consistent"], true, "{name}: {v}");
+            assert_eq!(unsat(&v), BTreeSet::new(), "{name}: {v}");
+        }
     }
 }
 
-/// Per answer: `(fixture dir, file, classes HermiT finds unsatisfiable that default classify
-/// reports satisfiable)`. `gp4_abox`'s wrong answer is `consistent: true`, pinned by
+/// Per answer: `(fixture dir, file, classes HermiT finds unsatisfiable that classify reports
+/// satisfiable with the parent-label guard off)`. [`STILL_WRONG`] has the default's misses. `gp4_abox`'s wrong answer is `consistent: true`, pinned by
 /// `the_consistency_wedge_exit_is_checked`.
 const WRONG_CLASSES: &[(&str, &str, &[&str])] = &[
     ("wedge_block_validation", "pair2", &["Q"]),
@@ -519,6 +532,45 @@ fn each_wrongly_satisfiable_class_is_answered_from_a_flagged_exit() {
         }
     }
     assert!(bad.is_empty(), "not traced to a flagged exit: {bad:?}");
+}
+
+/// What the defaults still miss of [`WRONG_CLASSES`] (`HermiT`), with the guard on (#754).
+const STILL_WRONG: &[(&str, &[&str])] = &[
+    ("cx1", &["P", "Q"]),
+    ("cx2", &["P", "Q"]),
+    ("joint_le", &["P", "Q"]),
+    ("joint_cl", &["P", "Q"]),
+    ("eb1", &["Q"]),
+    ("im1", &["Q"]),
+    ("d2", &["Q"]),
+    ("gp4a", &["Q"]),
+    ("gp4b", &["Q"]),
+];
+
+/// At the default blocking, every class of [`WRONG_CLASSES`] is found except [`STILL_WRONG`],
+/// and each of those is answered from an exit the check flags. A class that starts reading
+/// unsat is a fix: take it out of the table.
+#[test]
+fn the_default_guard_finds_the_rest_and_the_check_flags_what_is_left() {
+    for &(dir, name, classes) in WRONG_CLASSES {
+        let left = STILL_WRONG
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map_or(&[][..], |(_, c)| *c);
+        let v = json_in(dir, "classify", PAIR_MS, name, ON_DEFAULT_BLOCKING);
+        let found = unsat(&v);
+        let flagged = v["wedge_block_validation"]["flagged_sat_classes"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{name}: no flagged_sat_classes: {v}"));
+        for c in classes {
+            assert_eq!(found.contains(*c), !left.contains(c), "{name} {c}: {v}");
+            if left.contains(c) {
+                let iri = format!("http://ex/#{c}");
+                assert!(flagged.iter().any(|f| f == &iri), "{name} {c}: {v}");
+                assert_eq!(v["completeness_guaranteed"], false, "{name}: {v}");
+            }
+        }
+    }
 }
 
 /// An invalid exit is not a wrong answer (#753 review, F5): `late1_ctl` drops the axiom that

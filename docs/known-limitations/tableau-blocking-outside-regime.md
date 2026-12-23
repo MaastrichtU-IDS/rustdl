@@ -140,18 +140,27 @@ case in #815). When every chain is read and the answer is satisfiable, that
 growth remains: in the #815 delta review a `readsat_8` fan (all eight chains
 read, no clash) hit the live-node cap at about 3.8 CPU-s and 500 MB and
 returned no verdict. The cut is signalled, not a wrong answer.
-An incoming role present only at the proposed
-blocked node rules out that blocker. Both ancestor and anywhere searches
-use the check, including when there are no inverse restrictions. Each context
-keeps at most two signed roles per chain and scans live incident edges.
+
+An incoming role present only at the proposed blocked node rules out that
+blocker. A nested second leg can leave an earlier prefix unfinished on the
+path to that node. For each orientation of a chain feeding a reader, the
+tableau also compares the parents if the second leg can be derived by a
+proper chain. It compares the grandparents if that derivation can itself
+end in a derived leg. On the path `W → P → Y → W → Z` this catches the
+incoming `u` at Y for `(a ∘ r) ∘ (r ∘ r)` (`c08c_midnest`) and the incoming
+`a` at P for `a ∘ (r ∘ (r ∘ r))` (`c08_rnest`) before blocking the second W.
+The comparison stops there even for deeper or recursive chains.
+
+Both ancestor and anywhere searches use the check, including when there
+are no inverse restrictions. Each context keeps at most two signed roles
+per chain per level and scans live incident edges.
 No encoding budget changes. A refusal can make the search expand more nodes.
 
 Both `RUSTDL_NONSIMPLE_ENCODE=0` and `RUSTDL_NONSIMPLE_STATE_CAP_RETRY=0`
 disable this check. It runs only on unencoded input and skips
 pure transitivity rules and the separate late-reader path. It compares role
 presence only. Known misses from the #815 review remain under #674.
-In right- and middle-nested chains (`c08_rnest`, `c08c_midnest`) the prefix
-can end at the parent. Equal roles can come from sources with different
+Equal roles can come from sources with different
 labels (`c09_diffsrc`, `c12_sibling`), and a transitive prefix can hide
 a requirement (`c11_trans_prefix`). A surviving block still carries the
 #712 signal. The separate classification

@@ -1984,13 +1984,27 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
     /// why every `Sat` of such a context is counted ([`Self::note_block`]).
     #[allow(clippy::similar_names)]
     fn edges_block(&self, y: NodeId, yp: NodeId, x: NodeId, xp: NodeId) -> bool {
-        if self
-            .regime_state()
-            .chain_prefixes
-            .iter()
-            .any(|&prefix| self.has_chain_prefix(y, prefix) && !self.has_chain_prefix(x, prefix))
-        {
+        let state = self.regime_state();
+        let missing = |roles: &[Role], node, blocker| {
+            roles.iter().any(|&role| {
+                self.has_chain_prefix(node, role) && !self.has_chain_prefix(blocker, role)
+            })
+        };
+        if missing(&state.chain_prefixes, y, x) || missing(&state.parent_prefixes, yp, xp) {
             return false;
+        }
+        // A right-nested suffix can still be unfinished when the parent
+        // comparison has moved past the prefix (#674, c08_rnest).
+        if !state.grandparent_prefixes.is_empty()
+            && let Some(from) = self.graph.blocking(yp).parent
+        {
+            let other = self.graph.blocking(xp).parent;
+            if state.grandparent_prefixes.iter().any(|&role| {
+                self.has_chain_prefix(from, role)
+                    && other.is_none_or(|n| !self.has_chain_prefix(n, role))
+            }) {
+                return false;
+            }
         }
         if !self.edge_eq_blocking() {
             return true;
@@ -7428,6 +7442,28 @@ mod tests {
         let mut expected = vec![a, t, r.flip()];
         expected.sort_unstable();
         assert_eq!(ctx.regime_state().chain_prefixes, expected);
+    }
+
+    #[test]
+    fn nested_prefixes_only_follow_the_remaining_leg_of_a_read_chain() {
+        let mut pool = ConceptPool::new();
+        let [a, r, u, v, t, b, unread] = [0, 1, 2, 3, 4, 5, 6].map(|i| Role::Named(RoleId::new(i)));
+        let c = pool.atomic(ClassId::new(0));
+        pool.all(t, c);
+        for mirrored in [false, true] {
+            let mut ctx = TableauContext::new(&pool);
+            for (first, last, sup) in [(r, r, u), (r, u, v), (a, v, t), (b, v, unread)] {
+                if mirrored {
+                    ctx.declare_chain_axiom(last.flip(), first.flip(), sup.flip());
+                } else {
+                    ctx.declare_chain_axiom(first, last, sup);
+                }
+            }
+            let state = ctx.regime_state();
+            // b also precedes v but its result has no reader.
+            assert_eq!(state.parent_prefixes, [a, r]);
+            assert_eq!(state.grandparent_prefixes, [a]);
+        }
     }
 
     #[test]

@@ -204,6 +204,10 @@ pub(crate) struct ContextRegime {
     pub(crate) unencoded_chains: bool,
     /// #674: signed first legs of proper chains when encoding falls back.
     pub(crate) chain_prefixes: Vec<Role>,
+    /// Prefixes whose remaining leg can itself expand by one or two
+    /// further right-nested chains, respectively.
+    pub(crate) parent_prefixes: Vec<Role>,
+    pub(crate) grandparent_prefixes: Vec<Role>,
     rel: std::cell::RefCell<HashMap<Role, Arc<Vec<ConceptId>>>>,
 }
 
@@ -233,6 +237,8 @@ impl ContextRegime {
         // input).
         let unencoded_chains = !encoded && !ctx.chains().is_empty();
         let mut chain_prefixes = Vec::new();
+        let mut parent_prefixes = Vec::new();
+        let mut grandparent_prefixes = Vec::new();
         // Preserve the explicit opt-outs and the separate late-reader path.
         // For r s ⊑ t, an incoming r can start the chain, and an incoming
         // inverse s can start its mirror. A pure transitivity axiom adds
@@ -253,6 +259,7 @@ impl ContextRegime {
                 .copied()
                 .filter(|&(first, last, sup)| first != sup || last != sup)
                 .collect();
+            let mut reached = Vec::new();
             while !pending.is_empty() && !readers.is_empty() {
                 let mut next = Vec::new();
                 pending.retain(|&(first, last, sup)| {
@@ -260,7 +267,8 @@ impl ContextRegime {
                         .iter()
                         .any(|&r| ctx.edge_satisfies(sup, r) || ctx.edge_satisfies(sup.flip(), r))
                     {
-                        chain_prefixes.extend([first, last.flip()]);
+                        reached.push((first, last, sup));
+                        reached.push((last.flip(), first.flip(), sup.flip()));
                         next.extend([first, last]);
                         false
                     } else {
@@ -269,8 +277,30 @@ impl ContextRegime {
                 });
                 readers = next;
             }
-            chain_prefixes.sort_unstable();
-            chain_prefixes.dedup();
+            // For a ∘ (b ∘ c), a can end at the parent of the node
+            // about to supply c. For a ∘ (b ∘ (c ∘ d)) it can end one
+            // level earlier still. Only follow the remaining leg, in
+            // either orientation. Bound the depth even for recursive rules.
+            let mut derived: Vec<_> = reached.iter().map(|&(_, _, sup)| sup).collect();
+            chain_prefixes.extend(reached.iter().map(|&(first, _, _)| first));
+            for prefixes in [&mut parent_prefixes, &mut grandparent_prefixes] {
+                let mut next = Vec::new();
+                for &(first, last, sup) in &reached {
+                    if derived.iter().any(|&role| ctx.edge_satisfies(role, last)) {
+                        prefixes.push(first);
+                        next.push(sup);
+                    }
+                }
+                derived = next;
+            }
+            for roles in [
+                &mut chain_prefixes,
+                &mut parent_prefixes,
+                &mut grandparent_prefixes,
+            ] {
+                roles.sort_unstable();
+                roles.dedup();
+            }
         }
         let chain_sup =
             (edge_eq && !encoded && ctx.chain_edge_filter() && !ctx.chains().is_empty()).then(
@@ -292,6 +322,8 @@ impl ContextRegime {
             chain_sup,
             unencoded_chains,
             chain_prefixes,
+            parent_prefixes,
+            grandparent_prefixes,
             encoding: if encoded {
                 ContextEncoding::Encoded
             } else if late_unencoded {

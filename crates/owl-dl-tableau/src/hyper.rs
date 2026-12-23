@@ -1376,9 +1376,9 @@ pub struct HyperEngine<'c> {
     reseed_deferred: bool,
     /// Back-off schedule for intermediate-frame re-seeds under `reseed_at_leaf`:
     /// frames skip the net while `reseed_skip_left > 0`, then one frame runs it.
-    /// A re-seed that recovers facts resets `reseed_interval` to 1 (every frame);
-    /// one that finds nothing doubles it, up to `RESEED_MAX_INTERVAL`. Reset per
-    /// `decide`.
+    /// A useful pruning signal resets the interval to one frame (see
+    /// `reseed_needs_retry`), otherwise it doubles up to `RESEED_MAX_INTERVAL`.
+    /// Reset per `decide`.
     reseed_interval: u32,
     reseed_skip_left: u32,
     /// Set by `run_reseed_net` when the re-seed found something the incremental
@@ -4889,6 +4889,18 @@ impl<'c> HyperEngine<'c> {
         self.incremental_fixpoint && self.reseed_verify && !self.reseed_verify_active
     }
 
+    /// #754: a change to a parent can release generators throughout the
+    /// frontier. On 4903 a successful re-seed then finds more witnesses
+    /// after almost every branch. That is work to keep, but poor evidence
+    /// that another full graph replay one frame later will prune anything.
+    /// After a guarded refusal, accelerate only for an actual clash.
+    /// A changed graph still requires a leaf check. Preserve `reseed_net_hit`.
+    fn reseed_needs_retry(&self, result: HyperResult) -> bool {
+        let guarded = self.equal_parent_labels
+            && (self.refused_parent_scans > 0 || self.saw_backwards_obligation);
+        self.reseed_net_hit && (!guarded || matches!(result, HyperResult::Unsat))
+    }
+
     /// One pass of the #137 net: re-seed from the graph and re-drain. Returns
     /// the drain's verdict and whether the graph changed.
     fn run_reseed_net(&mut self, max_iters: usize) -> (HyperResult, bool) {
@@ -6438,7 +6450,7 @@ impl<'c> HyperEngine<'c> {
                 // Learn only from a re-seed that ran: the drain can return
                 // `Unsat`/`Stalled` first, which says nothing about the net.
                 if self.reseed_net_ran {
-                    self.reseed_interval = if self.reseed_net_hit {
+                    self.reseed_interval = if self.reseed_needs_retry(fixpoint) {
                         1
                     } else {
                         (self.reseed_interval * 2).min(RESEED_MAX_INTERVAL)
@@ -6760,8 +6772,8 @@ impl<'c> HyperEngine<'c> {
         // Intermediate frames also re-seed, on the back-off schedule in this
         // function's head: a clash the net finds near the root prunes the whole
         // subtree below it, which is what keeps small nominal-heavy searches
-        // (`ore_ont_2182`, `16481`, `6272`) fast, while searches that never
-        // recover anything (`ore_ont_4903`, `8911`) back off to rare re-seeds.
+        // (`ore_ont_2182`, `16481`, `6272`) fast. Guarded searches can back
+        // off even when a non-clashing replay adds witnesses (#754).
         // This leaf re-seed is the guarantee; the schedule is only pruning.
         // A deadline that cut `find_open_disjunction` or `find_open_at_most`
         // short (the scans above, or the match enumeration inside them) may
@@ -6780,7 +6792,7 @@ impl<'c> HyperEngine<'c> {
             } else if matches!(r, HyperResult::Unsat) {
                 self.note_reseed_clash_only();
             }
-            if self.reseed_net_hit {
+            if self.reseed_needs_retry(r) {
                 self.reseed_interval = 1;
                 self.reseed_skip_left = 0;
             }
@@ -13197,6 +13209,23 @@ mod tests {
             HyperResult::Unsat,
             "≤1 R merging two disjoint nominal successors must stay Unsat"
         );
+    }
+
+    #[test]
+    fn guarded_reseed_keeps_recovered_work_but_only_accelerates_on_clash() {
+        let mut engine = HyperEngine::new(&[], cls(0)).with_double_blocking();
+        engine.equal_parent_labels = true;
+        engine.reseed_net_hit = true;
+        assert!(engine.reseed_needs_retry(HyperResult::Sat));
+        engine.refused_parent_scans = 1;
+        assert!(!engine.reseed_needs_retry(HyperResult::Sat));
+        assert!(engine.reseed_needs_retry(HyperResult::Unsat));
+        engine.refused_parent_scans = 0;
+        engine.saw_backwards_obligation = true;
+        assert!(!engine.reseed_needs_retry(HyperResult::Sat));
+        assert!(engine.reseed_needs_retry(HyperResult::Unsat));
+        engine.equal_parent_labels = false;
+        assert!(engine.reseed_needs_retry(HyperResult::Sat));
     }
 
     #[test]

@@ -4265,7 +4265,9 @@ impl<'c> HyperEngine<'c> {
         if blocker.is_none() && obligation {
             self.saw_backwards_obligation = true;
         }
-        if cacheable {
+        // The extra witnesses are only hints for disjunction ranking.
+        // Generation retains the original cache gate and refusal accounting.
+        if cacheable || (self.equal_parent_labels && self.double_blocking && blocker.is_some()) {
             match blocker {
                 Some(m) if self.block_witness_on => {
                     let i = n.index();
@@ -6974,6 +6976,40 @@ impl<'c> HyperEngine<'c> {
                 (Atom::Class(a, _), Atom::Class(b, _)) if pairs.contains(&(a.index(), b.index())))
     }
 
+    // #754: wide graphs can revisit the same blocked nodes on every
+    // disjunction branch. A positive proof lets us skip even matching
+    // their disjunctions. Never reuse a negative result here. Ranking
+    // runs outside the fixpoint and re-fire churn windows, so the count
+    // of rejected candidates before a valid witness is immaterial.
+    fn still_blocked_for_ranking(&mut self, n: HNode, counted: &mut Vec<Option<bool>>) -> bool {
+        if !self.equal_parent_labels || !self.block_witness_on || !self.double_blocking {
+            return false;
+        }
+        let Some(&m) = self.block_witness.get(n.index()) else {
+            return false;
+        };
+        if m == u32::MAX {
+            return false;
+        }
+        self.nodes.sync();
+        let m = HNode(m);
+        if self.witness_still_blocks(n, m, self.nodes.hdr(n.index()).order)
+            && !(self.nominal_guard && self.resolve(n) == n && self.node_has_visible_nominal(m))
+        {
+            // The graph is fixed for this scan. Multiple children can
+            // share the same witness, even when nominal counting is live.
+            if self.nn_guard && self.nn_possible_now() {
+                counted.resize(self.nodes.len(), None);
+                if *counted[m.index()].get_or_insert_with(|| self.nn_counted(m)) {
+                    return false;
+                }
+            }
+            self.stats.block_witness_hits += 1;
+            return true;
+        }
+        false
+    }
+
     fn find_open_disjunction(&mut self) -> Option<(usize, HNode, Binding)> {
         if self.mrv_ordering {
             // ((viable, live), candidate)
@@ -6985,11 +7021,15 @@ impl<'c> HyperEngine<'c> {
             let lazy = self.block_lazy_check;
             // Owned, so the lazy `is_blocked` (`&mut self`) can run inside the scan.
             let extra_nonhorn = self.extra_indexes.nonhorn.clone();
+            let mut counted = Vec::new();
             'node: for idx in 0..self.nodes.len() {
                 if self.open_scan_deadline_passed(idx) {
                     return None;
                 }
                 let node = HNode(u32::try_from(idx).expect("fits u32"));
+                if lazy && self.still_blocked_for_ranking(node, &mut counted) {
+                    continue;
+                }
                 if !lazy && self.is_blocked(node) {
                     continue;
                 }
@@ -8966,9 +9006,91 @@ impl<'c> HyperEngine<'c> {
         FireOutcome::Changed
     }
 
+    // #754: A cyclic existential can propagate a different label back on
+    // every turn. Prove a bounded prefix of these consequences from the
+    // filler alone, so that blocking sees them before extending the path.
+    // No graph labels or branch choices participate in this derivation.
+    fn filler_consequences(&self, seed: ClassId, depth: usize, fuel: &mut usize) -> Vec<ClassId> {
+        let mut labels = vec![seed];
+        let mut pos = 0;
+        while pos < labels.len() && *fuel > 0 {
+            let label = labels[pos];
+            pos += 1;
+            let Some(ids) = self.indexes.x_trigger.get(label.index() as usize) else {
+                continue;
+            };
+            for &ci in ids {
+                if *fuel == 0 {
+                    return labels;
+                }
+                *fuel -= 1;
+                let rule = self.clause(ci);
+                if !rule
+                    .body
+                    .iter()
+                    .all(|trigger| matches!(trigger, Atom::Class(class_id, X) if labels.contains(class_id)))
+                {
+                    continue;
+                }
+                match rule.head.as_slice() {
+                    [Atom::Class(class_id, X)] if !labels.contains(class_id) => {
+                        labels.push(*class_id);
+                    }
+                    [Atom::Exists(role, class_id, X)] if depth > 0 => {
+                        for child in self.filler_consequences(*class_id, depth - 1, fuel) {
+                            let key = child.index() as usize;
+                            for index in [&self.indexes.x_trigger, &self.indexes.succ_trigger] {
+                                for &j in index.get(key).into_iter().flatten() {
+                                    if *fuel == 0 {
+                                        return labels;
+                                    }
+                                    *fuel -= 1;
+                                    let cl = self.clause(j);
+                                    let [Atom::Class(out, target)] = cl.head.as_slice() else {
+                                        continue;
+                                    };
+                                    let ([
+                                        Atom::Class(trigger, source),
+                                        Atom::Role(edge, from, to),
+                                    ]
+                                    | [
+                                        Atom::Role(edge, from, to),
+                                        Atom::Class(trigger, source),
+                                    ]) = cl.body.as_slice()
+                                    else {
+                                        continue;
+                                    };
+                                    if *trigger != child || source == target || labels.contains(out)
+                                    {
+                                        continue;
+                                    }
+                                    if (target == from
+                                        && source == to
+                                        && role_matches(*role, *edge, self.sub_roles.as_ref()))
+                                        || (target == to
+                                            && source == from
+                                            && role_matches(
+                                                role.flip(),
+                                                *edge,
+                                                self.sub_roles.as_ref(),
+                                            ))
+                                    {
+                                        labels.push(*out);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        labels
+    }
+
     /// `∃role.cls` at `src`: reuse an existing role-successor that
     /// already carries `cls`; otherwise (if `src` isn't blocked)
-    /// create a fresh successor seeded with `cls`.
+    /// create trigger fresh successor seeded with `cls`.
     fn fire_exists(&mut self, src: HNode, role: Role, cls: ClassId, deps: DepSet) -> FireOutcome {
         // Witness reuse: any role-matching successor already in cls.
         // Resolve-on-read (advisor §4): a folded witness is read via its
@@ -9006,6 +9128,15 @@ impl<'c> HyperEngine<'c> {
         self.worklist.push(Event::Edge(src, role, succ));
         // The seed label inherits the ∃'s body dep-set.
         self.add_label(succ, cls, deps);
+        // Only after a refused return. Each proof starts from the new
+        // witness's own seed, so inherits exactly the existential's deps.
+        // Limit both recursion and trigger visits. Exhaustion simply
+        // leaves further propagation to the ordinary worklist.
+        if self.equal_parent_labels && self.saw_backwards_obligation {
+            for c in self.filler_consequences(cls, 5, &mut 8192) {
+                self.add_label(succ, c, deps);
+            }
+        }
         FireOutcome::Changed
     }
 
@@ -13069,6 +13200,66 @@ mod tests {
     }
 
     #[test]
+    fn guarded_cycle_closes_after_backward_propagation() {
+        // Each node on A -> B -> C -> A eventually carries all three
+        // markers. At the frontier its parent still lacks the third one.
+        let r = Role::Named(RoleId::new(0));
+        let mut clauses = vec![];
+        for i in 0..3 {
+            clauses.push(DlClause {
+                body: vec![Atom::Class(cls(i), X)],
+                head: vec![Atom::Exists(r, cls((i + 1) % 3), X)],
+            });
+            let marker = cls(i + 3);
+            clauses.push(DlClause {
+                body: vec![Atom::Class(cls(i), X)],
+                head: vec![Atom::Class(marker, X)],
+            });
+            clauses.push(DlClause {
+                body: vec![Atom::Class(marker, X), Atom::Role(r.flip(), X, 1)],
+                head: vec![Atom::Class(marker, 1)],
+            });
+        }
+        let mut engine = HyperEngine::new(&clauses, cls(0)).with_double_blocking();
+        engine.equal_parent_labels = true;
+        assert_eq!(engine.run(1024), HyperResult::Sat);
+        assert!(engine.saw_backwards_obligation);
+        assert!(engine.node_count() < 12);
+        for i in 3..6 {
+            assert!(engine.root_labels().contains(&cls(i)));
+        }
+    }
+
+    #[test]
+    fn filler_proof_requires_signed_edge_and_deterministic_head() {
+        let r = Role::Named(RoleId::new(0));
+        let clauses = [
+            DlClause {
+                body: vec![Atom::Class(cls(0), X)],
+                head: vec![Atom::Exists(r, cls(1), X)],
+            },
+            DlClause {
+                body: vec![Atom::Class(cls(1), 1), Atom::Role(r, X, 1)],
+                head: vec![Atom::Class(cls(2), X)],
+            },
+            DlClause {
+                body: vec![Atom::Class(cls(1), 1), Atom::Role(r.flip(), X, 1)],
+                head: vec![Atom::Class(cls(3), X)],
+            },
+            DlClause {
+                body: vec![Atom::Class(cls(1), 1), Atom::Role(r, X, 1)],
+                head: vec![Atom::Class(cls(4), X), Atom::Class(cls(5), X)],
+            },
+        ];
+        let engine = HyperEngine::new(&clauses, cls(0));
+        assert_eq!(
+            engine.filler_consequences(cls(0), 1, &mut 100),
+            [cls(0), cls(2)]
+        );
+        assert_eq!(engine.filler_consequences(cls(0), 1, &mut 0), [cls(0)]);
+    }
+
+    #[test]
     fn cyclic_existential_terminates_via_blocking() {
         // A(x)→∃R.A(x). Naively infinite; anywhere blocking caps it.
         let r = Role::Named(RoleId::new(0));
@@ -16350,7 +16541,9 @@ mod block_cache_parity_tests {
             );
             assert!(engine.is_blocked(child));
             assert_eq!(engine.stats.block_witness_hits, 1);
+            assert!(engine.still_blocked_for_ranking(child, &mut Vec::new()));
             engine.add_label(child, spare, DepSet::EMPTY);
+            assert!(!engine.still_blocked_for_ranking(child, &mut Vec::new()));
             assert!(
                 !engine.is_blocked(child),
                 "equal children require equal parents"

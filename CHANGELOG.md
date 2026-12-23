@@ -6,6 +6,24 @@ All notable changes to rustdl are documented here. Format is based on
 
 ## [Unreleased]
 
+### Fixed
+- The experimental parent-label guard now finds disjunctive returns
+  triggered on either endpoint or later in a conjunction. It also checks
+  inverse witnesses bounded by a shared super-role (#754, #661).
+- With the experimental parent-label guard enabled, repeated failed blocking
+  scans can now yield `Stalled` before recursive generation exhausts the
+  event budget (#808). Both reported classifications finish with unbounded
+  timeouts. The guard remains off by default.
+- The experimental parent-label guard (`RUSTDL_WEDGE_EQUAL_PARENT_LABELS`, default off) now
+  covers the four reviewed rewrites of the return rule in stacked deliveries (#754, #661).
+  Both the guard and re-firing remain off by default.
+
+### Performance
+- Under `incremental --jsonl --reuse-syntax`, skip scanning unchanged
+  Functional Syntax blocks after an exact byte comparison (#777).
+
+## [0.8.0] — 2026-12-22
+
 ### Breaking
 - **`owl_dl_reasoner::ProveFlags` gained the public field `unencoded_chain_block_sats` and is
   now `#[non_exhaustive]`** (#674), as `InstanceFlags` is. Code outside the crate can no longer
@@ -29,7 +47,47 @@ All notable changes to rustdl are documented here. Format is based on
   the line then reads `# no unsatisfiable class found (not guaranteed complete)` instead of
   `# coherent: no unsatisfiable classes`. A script that parses either line needs updating.
 
+- **`owl_dl_datatypes::CardRange` gained the variant `Real`** (#774: a bare `owl:real` range, so
+  that it takes part in the datatype-family checks). `CardRange` is not `#[non_exhaustive]`, so
+  an exhaustive `match` outside the crate no longer compiles. `CardRange::integer_point()` is new
+  (#790).
+- **`owl_dl_tableau::SearchStats` gained the public fields `nominal_parent_scan_skips`
+  (#680 N2′), `refire_done` and `refire_skipped` (#754).** A struct literal without
+  `..Default::default()` no longer compiles.
+- **`owl_dl_core::locality`: `definitely_disjoint` is renamed `in_different_components`**
+  (#785), on the partition type of the class-only locality extractor. The old name claimed
+  non-subsumption, which the partition cannot show (`A ⊑ ∃r.⊤` and `∃r.⊤ ⊑ B` entail `A ⊑ B`
+  across two components). Only the name and docs change; the repository has no production caller.
+- **New dependency:** `roxmltree` 0.21 (MIT/Apache-2.0) in `owl-dl-core`, for the XML-literal
+  comparison of #774. Not an API change; noted for packagers and `cargo-deny` users.
+
 ### Added
+- **`RUSTDL_WEDGE_EQUAL_PARENT_LABELS=1` (new, default off) tightens the wedge's pair blocking
+  (#794, refs #754, #661).** Equal child labels then require equal parents, and a block is
+  refused when a surplus blocker label would imply a missing fact on the parent through the
+  generating edge. It covers direct one-class, one-role Horn bodies and a class head on the
+  opposite endpoint; more complex clauses are outside the guard. With it on, the
+  stacked-delivery fixtures (`late1` and variants) change their answers. Off, the output is
+  main's. **Known limits:** equivalent disjunctive rewrites can still miss `P`, `PM`, `Q`, `X`
+  (the follow-up #807 is still open), and two soundness-net fixtures do not finish with the
+  guard on (#808). Do not turn it on in production.
+- `rustdl consistent --require-regular` checks the HKS role-chain regularity condition before
+  reasoning (#776). A cycle is a structural error on stderr and no consistency verdict is
+  printed; the default command is unchanged. It checks regularity only, not the wider OWL 2 DL
+  profile.
+- **`xsd:dateTime` midnight rollover, fractional seconds and offset-aware restrictions are
+  handled (#773, fixes #768).** `24:00:00` rolls to the next day, fractional digits are kept
+  exactly, absent time zone is distinct from UTC, and facets compare with the ±14-hour rule.
+  Both W3C inputs of #768 now give `inconsistent` with nothing dropped. Zoned or fractional
+  `DataOneOf` enumerations and qualified cardinalities stay outside it. The `q/dt_24` fixture's
+  recorded `HermiT` closure is kept as a documented discrepancy.
+- **Five W3C consistency cases for data keys, numeric values and XML literals now give
+  `inconsistent` (#774, fixes #769).** Single data-property keys on `owl:Thing` in
+  assertion-only ontologies derive equality; `owl:real` with infinity points and the IEEE and
+  exact numeric buckets; terminating rational enumerations (a non-terminating value or
+  whitespace inside a rational literal is reported as unsupported); and XML literals compared
+  with `roxmltree` (unqualified names and optional `xml:*` attributes; general namespaces,
+  comments and CDATA stay unsupported and are reported).
 - Protégé users can opt into persistent class hierarchy updates with
   `-Drustdl.incremental=true` (#777). The default remains off.
 - Experimental `rustdl incremental --jsonl --reuse-syntax` (#777) can reuse
@@ -54,9 +112,9 @@ All notable changes to rustdl are documented here. Format is based on
   Clients recompute equivalence groups and direct parents from the patched rows.
   Eligible additions now convert only the new batch, retaining whole-revision
   conversion for bases with cross-axiom dependencies outside the supported subset.
-- **`prove`, `instance`, `instances` and `instances-expr` (and Python's `is_instance_of`,
-  `instances_of`, `class_expression_instances`) take the #719 per-query state-cap retry
-  (#674)**, as `sat` and `subclass` do. On `cap_lp3` plus `Q(i)` (inconsistent, `HermiT`) they
+- **Default change: `prove`, `instance`, `instances` and `instances-expr` (and Python's
+  `is_instance_of`, `instances_of`, `class_expression_instances`) take the #719 per-query
+  state-cap retry (#674)**, as `sat` and `subclass` do. On `cap_lp3` plus `Q(i)` (inconsistent, `HermiT`) they
   answered "no" / nothing, and `prove P ⊑ ⊥` `entailed: false`, where `consistent` said
   inconsistent; now they agree. In the ORE pool this changes the analysis on the six files the
   retry rescues only (`ore_ont_1066`, `3794`, `7646`, `11196`, `11553`, `15695`).
@@ -105,8 +163,8 @@ All notable changes to rustdl are documented here. Format is based on
   `Sat` could rest on a graph that is not a model, and classify trusted it: on `late1` and four
   variants, `P`, `PM`, `Q`, `X` come out satisfiable (`HermiT`: unsat). With the flag on they
   match `HermiT`. Off, the output is main's, byte for byte on the fixtures and in content on
-  `galen`. On, `galen` keeps its answers; its CPU was within noise of flag-off before the
-  wake-up below was widened, and is not measured at this head (the flip sweep will). A woken
+  `galen`. On, `galen` keeps its answers; its CPU after the wake-up below was widened is
+  about +2% against flag-off (#778; see Performance). A woken
   node gets every event incident to it (creation, labels, edges both ways); no fixture needs
   more than its labels. The flag does nothing with `RUSTDL_RESEED_VERIFY=0` or the non-incremental
   fixpoint. The default flip waits for the 1,920-file sweep and the
@@ -135,7 +193,50 @@ All notable changes to rustdl are documented here. Format is based on
   why a model of it may not be a model of its source: `AxiomsDroppedAtConversion`,
   `UniversalRoleReadAsOrdinary` and `DataKeyNeedsCaseSplit`.
 
+### Changed
+Default behaviour that differs from 0.7.0, each with its switch:
+- **State-cap retry for `prove` and the instance commands** (#791): on by default; see its
+  entry under Added. `RUSTDL_NONSIMPLE_STATE_CAP_RETRY=0` turns it off on every surface.
+- **Integer enumeration clash (#772, #790; fixes #767).** Integer `DataOneOf` restrictions
+  and exclusions (universal, existential and negated) are now checked together on each witness, with their
+  dependencies kept for backtracking, and cases the pairwise reasoning cannot settle go to the
+  tableau. A witness constrained to `{2,3}` and `{3,4}` can only be `3`; excluding `3` by a
+  decimal singleton alias (`"3.0"^^xsd:decimal`) or a negative assertion now clashes. Both W3C
+  inputs of #767 give `inconsistent`. `classify` covers unsatisfiable classes and
+  inconsistency; it can still omit a subsumption between satisfiable classes that
+  `is_subclass_of` proves. General datatype case splitting stays open (#589).
+  `RUSTDL_INTEGER_ENUM_CLASH=0` disables the check and the routing.
+- **w0724/w0760 functional self-loop inference (#765).** Default `classify` now finds the
+  unsatisfiable classes of the reported witnesses and their rewrites (`A`, `B`, `E` on w0724;
+  `E` on w0760), as `sat` and `HermiT` do. Three parts. #770: a matching inverse existential
+  forces the predecessor's class when `D ⊑ Self(r)` and `r` is functional. #804 and #809: self
+  facts propagate down unary subclass and up simple role inclusions, and an unqualified
+  maximum of one, a qualified minimum of one, a told subclass or sub-role loop, and a
+  maximum scoped to the witness class (or its domain premise, when that class guarantees the
+  outgoing edge) are recognised; #809 covers the scoped cases. **No switch**: the inference is
+  in clausification. It is a sufficient condition, not all w0724 equivalents. See Known issues.
+- **Folded-sibling blocker guard (#788).** The wedge rejects a sibling already merged into
+  its parent as the blocker of a distinct witness, which recovers the unsatisfiable class in
+  four w0760 rewrites. `RUSTDL_WEDGE_FOLDED_SIBLING=0` disables it.
+- **Universal role in locality modules (#786).** `owl:topObjectProperty` and its inverse
+  keep their fixed interpretation in bottom-locality modules, so `∃U.C ⊑ D` stays in a module
+  seeded with `C` and `D`. Modules, and the signature expansion behind them, can grow, and
+  `justify --all` finds the justifications that go through the universal role (17 of 24 review
+  canaries were silently missed). No switch.
+
 ### Known issues
+- **#808: with `RUSTDL_WEDGE_EQUAL_PARENT_LABELS=1` (#794, default off), `classify` does not
+  finish on `g363n-case-00292` and `g363u-case-00604`** (a 120 s timeout in the soundness net).
+  Whether it is non-termination or a slow run is open. The default is unaffected; this blocks
+  turning the guard on by default. Draft PRs #807 and #810 are not part of this release.
+- **#765: only the reported witnesses and their listed rewrites are fixed.** Equivalent
+  rewrites of w0724/w0760 outside the sufficient conditions above can still be missed
+  by default `classify`, always with `completeness_guaranteed: false`; `sat` and `HermiT` answer.
+- **#754: the stacked late-delivery miss stays open** (`P`, `PM`, `Q`, `X` read satisfiable;
+  `HermiT`: unsat). #789 traced it to subset blocking, not a missed re-fire, so
+  `RUSTDL_WEDGE_REFIRE_ALL` does not repair it. It is signalled, not certified.
+- **#777 is experimental.** `ElSession`, `rustdl incremental` and Protégé's
+  `-Drustdl.incremental` have no stability promise. Edits outside the supported subset rebuild.
 - **#661 (classify half): the wedge's trusted `Sat` is not validated as a model.** This includes
   equality blocks when a clause body reaches past the parent (`gp4a`), which #708's consistency
   check does not re-decide (`gp4_abox` reads `consistent: true` with
@@ -156,12 +257,6 @@ All notable changes to rustdl are documented here. Format is based on
   not fund extending the retry.
 
 ### Fixed
-- Classification now recognizes functional self-predecessors when the
-  witness class itself guarantees the maximum, including via an outgoing
-  edge and its domain restriction (#765).
-- **#765** Default classification now detects the w0724 qualified maximum clash
-  through told subclass and subproperty paths, global unqualified maximum one,
-  minimum one, and their combination. No blocking switch changes.
 - **Nested Rust classifications preserve their consistency signals (#792).**
   When a Rayon worker runs another classification while waiting, the outer
   call keeps its own incomplete and trusted-wedge flags. D′ cleanup on a worker
@@ -192,11 +287,11 @@ All notable changes to rustdl are documented here. Format is based on
   size, as before. `realize`'s parallel loops ran on the global pool, which had the 32 MiB
   stack only if a classify call had set it up first; called from outside rayon, they now
   run on the reasoner's pool.
-- **Functional self-loop predecessors (#765).** The wedge now rejects a sibling
-  merged into its parent as a blocker for a distinct witness. This recovers the
-  unsatisfiable class in four w0760 rewrites. See the w0724 follow-up above.
-  Set `RUSTDL_WEDGE_FOLDED_SIBLING=0` to disable the sibling guard. The
-  independent functional self-loop inference still applies.
+- **Empty intervals between adjacent OWL `float` and `double` values are detected (#771,
+  fixes #766).** A float strictly between `0` and the smallest positive subnormal was accepted;
+  conversion now maps such restrictions to bottom, including after folding
+  `DataIntersectionOf`. W3C consistency matches go 253 → 254 of 266 (`Datatype-Float-Discrete-001`).
+  `NaN` and infinite facet bounds stay unsupported and are reported as dropped.
 - **Axioms using `xsd:date` are reported in `dropped` (#759).** `xsd:date` is outside the OWL 2
   datatype map; rustdl keeps it with an order among its own values but no disjointness from any
   other datatype, so `DataPropertyRange(p xsd:date)` + `DataPropertyRange(p xsd:integer)` +
@@ -242,8 +337,6 @@ All notable changes to rustdl are documented here. Format is based on
   longer add a reason the verdict already carries.
 
 ### Performance
-- Under `incremental --jsonl --reuse-syntax`, skip scanning unchanged
-  Functional Syntax blocks after an exact byte comparison (#777).
 - **The wedge no longer walks every blocking candidate for a node whose parent is an
   individual (#680 N2′).** With the nominal-parent guard on (the default), such a node can
   never be pair-blocked, but the scan refused each candidate in turn, which is quadratic on a

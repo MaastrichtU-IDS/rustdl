@@ -1250,6 +1250,9 @@ pub struct HyperEngine<'c> {
     saw_backwards_obligation: bool,
     /// #808: failed scans with at least one equal-child parent mismatch this decision.
     refused_parent_scans: usize,
+    // Opt-in only on the fresh, deadline-bounded consistency retry.
+    branch_scan_retry: bool,
+    branch_scan_cut: bool,
     /// #661 `RUSTDL_WEDGE_BLOCK_VALIDATE` (default OFF), cached: check the pair blocks at
     /// every top-level `Sat` and count the verdict ([`crate::wedge_block_validation`]).
     /// Diagnostic only: it decides nothing (its cost can move a deadline cut).
@@ -1376,9 +1379,9 @@ pub struct HyperEngine<'c> {
     reseed_deferred: bool,
     /// Back-off schedule for intermediate-frame re-seeds under `reseed_at_leaf`:
     /// frames skip the net while `reseed_skip_left > 0`, then one frame runs it.
-    /// A re-seed that recovers facts resets `reseed_interval` to 1 (every frame);
-    /// one that finds nothing doubles it, up to `RESEED_MAX_INTERVAL`. Reset per
-    /// `decide`.
+    /// A useful pruning signal resets the interval to one frame (see
+    /// `reseed_needs_retry`), otherwise it doubles up to `RESEED_MAX_INTERVAL`.
+    /// Reset per `decide`.
     reseed_interval: u32,
     reseed_skip_left: u32,
     /// Set by `run_reseed_net` when the re-seed found something the incremental
@@ -2497,6 +2500,8 @@ impl<'c> HyperEngine<'c> {
             folded_sibling_guard: crate::wedge_folded_sibling_enabled(),
             saw_backwards_obligation: false,
             refused_parent_scans: 0,
+            branch_scan_retry: false,
+            branch_scan_cut: false,
             equal_parent_labels: crate::wedge_equal_parent_labels_enabled(),
             block_validate: crate::wedge_block_validate_enabled(),
             block_validate_index: None,
@@ -2632,6 +2637,8 @@ impl<'c> HyperEngine<'c> {
             folded_sibling_guard: crate::wedge_folded_sibling_enabled(),
             saw_backwards_obligation: false,
             refused_parent_scans: 0,
+            branch_scan_retry: false,
+            branch_scan_cut: false,
             equal_parent_labels: crate::wedge_equal_parent_labels_enabled(),
             block_validate: crate::wedge_block_validate_enabled(),
             block_validate_index: None,
@@ -4265,7 +4272,9 @@ impl<'c> HyperEngine<'c> {
         if blocker.is_none() && obligation {
             self.saw_backwards_obligation = true;
         }
-        if cacheable {
+        // The extra witnesses are only hints for disjunction ranking.
+        // Generation retains the original cache gate and refusal accounting.
+        if cacheable || (self.equal_parent_labels && self.double_blocking && blocker.is_some()) {
             match blocker {
                 Some(m) if self.block_witness_on => {
                     let i = n.index();
@@ -4718,6 +4727,36 @@ impl<'c> HyperEngine<'c> {
         self.horn_fixpoint(max_iters)
     }
 
+    /// Did the decision exhaust the guarded scan limit after branching?
+    /// A pure Horn runaway is not a candidate for a deeper search.
+    #[must_use]
+    pub fn branch_scan_cut(&self) -> bool {
+        self.branch_scan_cut
+    }
+
+    /// #754: allow a bounded second pass for wide branching consistency
+    /// graphs. The original limit still applies within each Horn drain.
+    /// No scan can authorize a block that the ordinary pass would reject.
+    #[must_use]
+    pub fn with_branch_scan_retry(mut self) -> Self {
+        self.branch_scan_retry = true;
+        self
+    }
+
+    fn parent_scan_limit(&self) -> usize {
+        let allowance = self.num_clauses().max(128);
+        if self.branch_scan_retry && self.deadline.is_some() {
+            // At most eight drains' worth across the whole search, including
+            // failed branches. Never reset on restore or admit a runaway
+            // within a single drain.
+            allowance
+                .saturating_mul(8)
+                .min(self.refused_parent_scans.saturating_add(allowance))
+        } else {
+            allowance
+        }
+    }
+
     /// Saturate under the Horn fragment by a semi-naive event drain:
     /// re-seed the worklist from the current graph, then process each
     /// derivation event by firing only the clauses it newly enables.
@@ -4744,6 +4783,7 @@ impl<'c> HyperEngine<'c> {
         if !self.incremental_fixpoint {
             self.seed_worklist_from_graph();
         }
+        let scan_limit = self.parent_scan_limit();
         let mut steps = 0usize;
         let churn_base = self.churn_base();
         let mut next_check = if self.fixpoint_adaptive_stride {
@@ -4771,11 +4811,11 @@ impl<'c> HyperEngine<'c> {
             // Finite inputs can need many scans (ORE 15108) or many
             // clauses before the graph grows (SIO). Allow one failed scan
             // per logical clause, with a floor for small recursive pools.
-            const MIN_PARENT_SCANS: usize = 128;
             if self.equal_parent_labels
-                && self.refused_parent_scans >= MIN_PARENT_SCANS.max(self.num_clauses())
+                && self.refused_parent_scans >= scan_limit
                 && self.nodes.len() > self.num_clauses()
             {
+                self.branch_scan_cut |= self.stats.branches_taken > 0;
                 return HyperResult::Stalled;
             }
             if steps > max_iters && !self.deadline_bounds_fixpoint() {
@@ -4885,6 +4925,18 @@ impl<'c> HyperEngine<'c> {
     /// enabled, and not already inside a net re-drain.
     fn reseed_net_due(&self) -> bool {
         self.incremental_fixpoint && self.reseed_verify && !self.reseed_verify_active
+    }
+
+    /// #754: a change to a parent can release generators throughout the
+    /// frontier. On 4903 a successful re-seed then finds more witnesses
+    /// after almost every branch. That is work to keep, but poor evidence
+    /// that another full graph replay one frame later will prune anything.
+    /// After a guarded refusal, accelerate only for an actual clash.
+    /// A changed graph still requires a leaf check. Preserve `reseed_net_hit`.
+    fn reseed_needs_retry(&self, result: HyperResult) -> bool {
+        let guarded = self.equal_parent_labels
+            && (self.refused_parent_scans > 0 || self.saw_backwards_obligation);
+        self.reseed_net_hit && (!guarded || matches!(result, HyperResult::Unsat))
     }
 
     /// One pass of the #137 net: re-seed from the graph and re-drain. Returns
@@ -5509,6 +5561,7 @@ impl<'c> HyperEngine<'c> {
         self.stats = SearchStats::default();
         self.saw_backwards_obligation = false;
         self.refused_parent_scans = 0;
+        self.branch_scan_cut = false;
         self.init_depth = max_depth;
         self.deadline = deadline;
         // A truncation flag belongs to the decide that set it.
@@ -5586,6 +5639,7 @@ impl<'c> HyperEngine<'c> {
         self.stats = SearchStats::default();
         self.saw_backwards_obligation = false;
         self.refused_parent_scans = 0;
+        self.branch_scan_cut = false;
         self.init_depth = max_depth;
         self.deadline = deadline;
         self.match_deadline_hit.set(false);
@@ -6085,6 +6139,8 @@ impl<'c> HyperEngine<'c> {
             folded_sibling_guard: crate::wedge_folded_sibling_enabled(),
             saw_backwards_obligation: false,
             refused_parent_scans: 0,
+            branch_scan_retry: false,
+            branch_scan_cut: false,
             equal_parent_labels: crate::wedge_equal_parent_labels_enabled(),
             block_validate: crate::wedge_block_validate_enabled(),
             block_validate_index: None,
@@ -6436,7 +6492,7 @@ impl<'c> HyperEngine<'c> {
                 // Learn only from a re-seed that ran: the drain can return
                 // `Unsat`/`Stalled` first, which says nothing about the net.
                 if self.reseed_net_ran {
-                    self.reseed_interval = if self.reseed_net_hit {
+                    self.reseed_interval = if self.reseed_needs_retry(fixpoint) {
                         1
                     } else {
                         (self.reseed_interval * 2).min(RESEED_MAX_INTERVAL)
@@ -6758,8 +6814,8 @@ impl<'c> HyperEngine<'c> {
         // Intermediate frames also re-seed, on the back-off schedule in this
         // function's head: a clash the net finds near the root prunes the whole
         // subtree below it, which is what keeps small nominal-heavy searches
-        // (`ore_ont_2182`, `16481`, `6272`) fast, while searches that never
-        // recover anything (`ore_ont_4903`, `8911`) back off to rare re-seeds.
+        // (`ore_ont_2182`, `16481`, `6272`) fast. Guarded searches can back
+        // off even when a non-clashing replay adds witnesses (#754).
         // This leaf re-seed is the guarantee; the schedule is only pruning.
         // A deadline that cut `find_open_disjunction` or `find_open_at_most`
         // short (the scans above, or the match enumeration inside them) may
@@ -6778,7 +6834,7 @@ impl<'c> HyperEngine<'c> {
             } else if matches!(r, HyperResult::Unsat) {
                 self.note_reseed_clash_only();
             }
-            if self.reseed_net_hit {
+            if self.reseed_needs_retry(r) {
                 self.reseed_interval = 1;
                 self.reseed_skip_left = 0;
             }
@@ -6974,6 +7030,40 @@ impl<'c> HyperEngine<'c> {
                 (Atom::Class(a, _), Atom::Class(b, _)) if pairs.contains(&(a.index(), b.index())))
     }
 
+    // #754: wide graphs can revisit the same blocked nodes on every
+    // disjunction branch. A positive proof lets us skip even matching
+    // their disjunctions. Never reuse a negative result here. Ranking
+    // runs outside the fixpoint and re-fire churn windows, so the count
+    // of rejected candidates before a valid witness is immaterial.
+    fn still_blocked_for_ranking(&mut self, n: HNode, counted: &mut Vec<Option<bool>>) -> bool {
+        if !self.equal_parent_labels || !self.block_witness_on || !self.double_blocking {
+            return false;
+        }
+        let Some(&m) = self.block_witness.get(n.index()) else {
+            return false;
+        };
+        if m == u32::MAX {
+            return false;
+        }
+        self.nodes.sync();
+        let m = HNode(m);
+        if self.witness_still_blocks(n, m, self.nodes.hdr(n.index()).order)
+            && !(self.nominal_guard && self.resolve(n) == n && self.node_has_visible_nominal(m))
+        {
+            // The graph is fixed for this scan. Multiple children can
+            // share the same witness, even when nominal counting is live.
+            if self.nn_guard && self.nn_possible_now() {
+                counted.resize(self.nodes.len(), None);
+                if *counted[m.index()].get_or_insert_with(|| self.nn_counted(m)) {
+                    return false;
+                }
+            }
+            self.stats.block_witness_hits += 1;
+            return true;
+        }
+        false
+    }
+
     fn find_open_disjunction(&mut self) -> Option<(usize, HNode, Binding)> {
         if self.mrv_ordering {
             // ((viable, live), candidate)
@@ -6985,11 +7075,15 @@ impl<'c> HyperEngine<'c> {
             let lazy = self.block_lazy_check;
             // Owned, so the lazy `is_blocked` (`&mut self`) can run inside the scan.
             let extra_nonhorn = self.extra_indexes.nonhorn.clone();
+            let mut counted = Vec::new();
             'node: for idx in 0..self.nodes.len() {
                 if self.open_scan_deadline_passed(idx) {
                     return None;
                 }
                 let node = HNode(u32::try_from(idx).expect("fits u32"));
+                if lazy && self.still_blocked_for_ranking(node, &mut counted) {
+                    continue;
+                }
                 if !lazy && self.is_blocked(node) {
                     continue;
                 }
@@ -8966,9 +9060,91 @@ impl<'c> HyperEngine<'c> {
         FireOutcome::Changed
     }
 
+    // #754: A cyclic existential can propagate a different label back on
+    // every turn. Prove a bounded prefix of these consequences from the
+    // filler alone, so that blocking sees them before extending the path.
+    // No graph labels or branch choices participate in this derivation.
+    fn filler_consequences(&self, seed: ClassId, depth: usize, fuel: &mut usize) -> Vec<ClassId> {
+        let mut labels = vec![seed];
+        let mut pos = 0;
+        while pos < labels.len() && *fuel > 0 {
+            let label = labels[pos];
+            pos += 1;
+            let Some(ids) = self.indexes.x_trigger.get(label.index() as usize) else {
+                continue;
+            };
+            for &ci in ids {
+                if *fuel == 0 {
+                    return labels;
+                }
+                *fuel -= 1;
+                let rule = self.clause(ci);
+                if !rule
+                    .body
+                    .iter()
+                    .all(|trigger| matches!(trigger, Atom::Class(class_id, X) if labels.contains(class_id)))
+                {
+                    continue;
+                }
+                match rule.head.as_slice() {
+                    [Atom::Class(class_id, X)] if !labels.contains(class_id) => {
+                        labels.push(*class_id);
+                    }
+                    [Atom::Exists(role, class_id, X)] if depth > 0 => {
+                        for child in self.filler_consequences(*class_id, depth - 1, fuel) {
+                            let key = child.index() as usize;
+                            for index in [&self.indexes.x_trigger, &self.indexes.succ_trigger] {
+                                for &j in index.get(key).into_iter().flatten() {
+                                    if *fuel == 0 {
+                                        return labels;
+                                    }
+                                    *fuel -= 1;
+                                    let cl = self.clause(j);
+                                    let [Atom::Class(out, target)] = cl.head.as_slice() else {
+                                        continue;
+                                    };
+                                    let ([
+                                        Atom::Class(trigger, source),
+                                        Atom::Role(edge, from, to),
+                                    ]
+                                    | [
+                                        Atom::Role(edge, from, to),
+                                        Atom::Class(trigger, source),
+                                    ]) = cl.body.as_slice()
+                                    else {
+                                        continue;
+                                    };
+                                    if *trigger != child || source == target || labels.contains(out)
+                                    {
+                                        continue;
+                                    }
+                                    if (target == from
+                                        && source == to
+                                        && role_matches(*role, *edge, self.sub_roles.as_ref()))
+                                        || (target == to
+                                            && source == from
+                                            && role_matches(
+                                                role.flip(),
+                                                *edge,
+                                                self.sub_roles.as_ref(),
+                                            ))
+                                    {
+                                        labels.push(*out);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        labels
+    }
+
     /// `∃role.cls` at `src`: reuse an existing role-successor that
     /// already carries `cls`; otherwise (if `src` isn't blocked)
-    /// create a fresh successor seeded with `cls`.
+    /// create trigger fresh successor seeded with `cls`.
     fn fire_exists(&mut self, src: HNode, role: Role, cls: ClassId, deps: DepSet) -> FireOutcome {
         // Witness reuse: any role-matching successor already in cls.
         // Resolve-on-read (advisor §4): a folded witness is read via its
@@ -9006,6 +9182,15 @@ impl<'c> HyperEngine<'c> {
         self.worklist.push(Event::Edge(src, role, succ));
         // The seed label inherits the ∃'s body dep-set.
         self.add_label(succ, cls, deps);
+        // Only after a refused return. Each proof starts from the new
+        // witness's own seed, so inherits exactly the existential's deps.
+        // Limit both recursion and trigger visits. Exhaustion simply
+        // leaves further propagation to the ordinary worklist.
+        if self.equal_parent_labels && self.saw_backwards_obligation {
+            for c in self.filler_consequences(cls, 5, &mut 8192) {
+                self.add_label(succ, c, deps);
+            }
+        }
         FireOutcome::Changed
     }
 
@@ -13069,6 +13254,175 @@ mod tests {
     }
 
     #[test]
+    fn guarded_reseed_keeps_recovered_work_but_only_accelerates_on_clash() {
+        let mut engine = HyperEngine::new(&[], cls(0)).with_double_blocking();
+        engine.equal_parent_labels = true;
+        engine.reseed_net_hit = true;
+        assert!(engine.reseed_needs_retry(HyperResult::Sat));
+        engine.refused_parent_scans = 1;
+        assert!(!engine.reseed_needs_retry(HyperResult::Sat));
+        assert!(engine.reseed_needs_retry(HyperResult::Unsat));
+        engine.refused_parent_scans = 0;
+        engine.saw_backwards_obligation = true;
+        assert!(!engine.reseed_needs_retry(HyperResult::Sat));
+        assert!(engine.reseed_needs_retry(HyperResult::Unsat));
+        engine.equal_parent_labels = false;
+        assert!(engine.reseed_needs_retry(HyperResult::Sat));
+    }
+
+    #[test]
+    fn guarded_cycle_closes_after_backward_propagation() {
+        // Each node on A -> B -> C -> A eventually carries all three
+        // markers. At the frontier its parent still lacks the third one.
+        let r = Role::Named(RoleId::new(0));
+        let mut clauses = vec![];
+        for i in 0..3 {
+            clauses.push(DlClause {
+                body: vec![Atom::Class(cls(i), X)],
+                head: vec![Atom::Exists(r, cls((i + 1) % 3), X)],
+            });
+            let marker = cls(i + 3);
+            clauses.push(DlClause {
+                body: vec![Atom::Class(cls(i), X)],
+                head: vec![Atom::Class(marker, X)],
+            });
+            clauses.push(DlClause {
+                body: vec![Atom::Class(marker, X), Atom::Role(r.flip(), X, 1)],
+                head: vec![Atom::Class(marker, 1)],
+            });
+        }
+        let mut engine = HyperEngine::new(&clauses, cls(0)).with_double_blocking();
+        engine.equal_parent_labels = true;
+        assert_eq!(engine.run(1024), HyperResult::Sat);
+        assert!(engine.saw_backwards_obligation);
+        assert!(engine.node_count() < 12);
+        for i in 3..6 {
+            assert!(engine.root_labels().contains(&cls(i)));
+        }
+    }
+
+    #[test]
+    fn filler_proof_tracks_the_existential_across_backtracking() {
+        let r = Role::Named(RoleId::new(0));
+        let clauses = [DlClause {
+            body: vec![Atom::Class(cls(1), X)],
+            head: vec![Atom::Class(cls(2), X)],
+        }];
+        let mut e = HyperEngine::new(&clauses, cls(0));
+        e.equal_parent_labels = true;
+        e.saw_backwards_obligation = true;
+        let before = e.save();
+        let decision = DepSet::singleton(3);
+        e.fire_exists(HNode(0), r, cls(1), decision);
+        assert!(e.nodes[1].has(cls(2)));
+        assert_eq!(e.nodes[1].deps_of(cls(2)), decision);
+        e.restore(before);
+        assert_eq!(e.nodes.len(), 1);
+        // Reuse the same node slot on the alternative branch.
+        e.fire_exists(HNode(0), r, cls(3), DepSet::EMPTY);
+        assert!(!e.nodes[1].has(cls(2)));
+    }
+
+    #[test]
+    fn backjump_retracts_the_existential_and_its_proof() {
+        let r = Role::Named(RoleId::new(0));
+        let clauses = [
+            DlClause {
+                body: vec![Atom::Class(cls(0), X)],
+                head: vec![Atom::Exists(r, cls(1), X), Atom::Class(cls(3), X)],
+            },
+            DlClause {
+                body: vec![Atom::Class(cls(1), X)],
+                head: vec![Atom::Class(cls(2), X)],
+            },
+            DlClause {
+                body: vec![Atom::Class(cls(2), X)],
+                head: vec![],
+            },
+        ];
+        let mut e = HyperEngine::new(&clauses, cls(0));
+        e.reset_for_decide(64, None);
+        e.equal_parent_labels = true;
+        e.saw_backwards_obligation = true;
+        e.seed_worklist_from_graph();
+        assert_eq!(e.solve(64), HyperResult::Sat);
+        assert!(e.stats.restores > 0);
+        assert_eq!(e.nodes.len(), 1);
+        assert!(e.nodes[0].edges.is_empty());
+        assert!(e.nodes[0].has(cls(3)));
+        assert!(!e.nodes[0].has(cls(2)));
+    }
+
+    #[test]
+    fn ranking_rechecks_visible_and_counted_nominal_witnesses() {
+        let role = Role::Named(RoleId::new(0));
+        for counted in [false, true] {
+            let mut engine = HyperEngine::new(&[], cls(0))
+                .with_double_blocking()
+                .with_nominals(10, 1);
+            engine.equal_parent_labels = true;
+            engine.block_witness_on = true;
+            engine.nominal_guard = true;
+            engine.nn_guard = true;
+            let witness = engine.new_node();
+            let child = engine.new_node();
+            for node in [witness, child] {
+                engine.set_parent(node, HNode(0));
+                engine.nodes[node.index()].parent_role = Some(role);
+                engine.add_label(node, cls(1), DepSet::EMPTY);
+            }
+            engine.block_witness.resize(engine.nodes.len(), u32::MAX);
+            engine.block_witness[child.index()] = witness.0;
+            assert!(engine.still_blocked_for_ranking(child, &mut Vec::new()));
+            if counted {
+                let nominal = engine.new_node();
+                engine.nodes[witness.index()].edges.push((role, nominal));
+                engine.nodes[nominal.index()].preds.push((role, witness));
+                engine.nodes[nominal.index()]
+                    .at_most
+                    .push((role.flip(), None, 1));
+                engine.add_label(nominal, cls(10), DepSet::EMPTY);
+                assert!(engine.nn_counted(witness));
+            } else {
+                engine.add_label(witness, cls(10), DepSet::EMPTY);
+            }
+            assert!(
+                !engine.still_blocked_for_ranking(child, &mut Vec::new()),
+                "counted={counted}"
+            );
+        }
+    }
+
+    #[test]
+    fn filler_proof_requires_signed_edge_and_deterministic_head() {
+        let r = Role::Named(RoleId::new(0));
+        let clauses = [
+            DlClause {
+                body: vec![Atom::Class(cls(0), X)],
+                head: vec![Atom::Exists(r, cls(1), X)],
+            },
+            DlClause {
+                body: vec![Atom::Class(cls(1), 1), Atom::Role(r, X, 1)],
+                head: vec![Atom::Class(cls(2), X)],
+            },
+            DlClause {
+                body: vec![Atom::Class(cls(1), 1), Atom::Role(r.flip(), X, 1)],
+                head: vec![Atom::Class(cls(3), X)],
+            },
+            DlClause {
+                body: vec![Atom::Class(cls(1), 1), Atom::Role(r, X, 1)],
+                head: vec![Atom::Class(cls(4), X), Atom::Class(cls(5), X)],
+            },
+        ];
+        let engine = HyperEngine::new(&clauses, cls(0));
+        assert_eq!(
+            engine.filler_consequences(cls(0), 1, &mut 100),
+            [cls(0), cls(2)]
+        );
+        assert_eq!(engine.filler_consequences(cls(0), 1, &mut 0), [cls(0)]);
+    }
+
+    #[test]
     fn cyclic_existential_terminates_via_blocking() {
         // A(x)→∃R.A(x). Naively infinite; anywhere blocking caps it.
         let r = Role::Named(RoleId::new(0));
@@ -16128,6 +16482,21 @@ mod block_cache_parity_tests {
             assert_eq!(engine.horn_fixpoint(FIXPOINT_ITERS), expected);
             if expected == HyperResult::Sat {
                 assert!(engine.nodes[0].has(ClassId::new(133)));
+            } else {
+                assert!(!engine.branch_scan_cut(), "pure Horn cut");
+                engine.stats.branches_taken = 1;
+                engine.seed_worklist_from_graph();
+                assert_eq!(engine.horn_fixpoint(FIXPOINT_ITERS), HyperResult::Stalled);
+                assert!(engine.branch_scan_cut());
+                let mut retry = engine.with_branch_scan_retry();
+                assert_eq!(retry.parent_scan_limit(), scans, "no deadline");
+                retry.deadline =
+                    Some(std::time::Instant::now() + std::time::Duration::from_secs(30));
+                assert_eq!(retry.parent_scan_limit(), scans * 2);
+                assert!(!retry.is_blocked(child), "retry must still refuse");
+                retry.refused_parent_scans = scans * 8;
+                retry.seed_worklist_from_graph();
+                assert_eq!(retry.horn_fixpoint(FIXPOINT_ITERS), HyperResult::Stalled);
             }
         }
     }
@@ -16350,7 +16719,9 @@ mod block_cache_parity_tests {
             );
             assert!(engine.is_blocked(child));
             assert_eq!(engine.stats.block_witness_hits, 1);
+            assert!(engine.still_blocked_for_ranking(child, &mut Vec::new()));
             engine.add_label(child, spare, DepSet::EMPTY);
+            assert!(!engine.still_blocked_for_ranking(child, &mut Vec::new()));
             assert!(
                 !engine.is_blocked(child),
                 "equal children require equal parents"

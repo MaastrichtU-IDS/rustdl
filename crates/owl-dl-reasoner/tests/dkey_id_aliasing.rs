@@ -443,6 +443,13 @@ fn classify_top_down_agrees_with_direct_query() {
     }
 }
 
+fn classify_for_comparison(
+    onto: &SetOntology<RcStr>,
+) -> Result<owl_dl_reasoner::Classification, owl_dl_reasoner::ReasonError> {
+    // Even classify() with no pair deadline caps the defined-superclass sweep at 200 ms.
+    owl_dl_reasoner::classify_with_timeout(onto, Duration::from_secs(10))
+}
+
 /// Oracle 2 — the INERT-DECLARATION property, and the one that generalises.
 ///
 /// `Declaration(Class(:C))` for a `C` the ontology already mentions entails
@@ -475,6 +482,18 @@ fn assert_inert_declarations_are_inert(
 
     let bare_cls = classifier(bare).expect("classify bare");
     let declared_cls = classifier(&declared).expect("classify declared");
+
+    // Same predicate as classify --json's incomplete. completeness_guaranteed()
+    // also depends on the fragment and would reject a finished pizza run.
+    for (arm, cls) in [("bare", &bare_cls), ("declared", &declared_cls)] {
+        let cuts = cls.stats().timed_out_pairs;
+        assert_eq!(
+            cuts,
+            0,
+            "[{label}/{arm}] budget-truncated, not an aliasing defect: {cuts} cut(s), first undecided pair {:?}",
+            cls.undecided_pairs().first()
+        );
+    }
 
     let mut bare_names: Vec<String> = bare_cls.classes().iter().map(|s| (*s).clone()).collect();
     let mut declared_names: Vec<String> = declared_cls
@@ -525,19 +544,33 @@ fn assert_inert_declarations_are_inert(
     );
 }
 
+// Two equally truncated runs could otherwise pass the equality check.
+#[test]
+#[should_panic(expected = "budget-truncated, not an aliasing defect")]
+fn inert_declarations_reject_truncated_runs() {
+    let onto = parse(
+        "SubClassOf(:A :P)
+         SubClassOf(:A ObjectUnionOf(:B :C))
+         EquivalentClasses(:D ObjectIntersectionOf(:P ObjectUnionOf(:B :C)))",
+    );
+    assert_inert_declarations_are_inert("forced cut", &onto, |onto| {
+        owl_dl_reasoner::classify_with_timeout(onto, Duration::ZERO)
+    });
+}
+
 #[test]
 fn inert_declarations_do_not_change_the_hierarchy_el() {
-    assert_inert_declarations_are_inert("EL", &parse(EL_BODY), owl_dl_reasoner::classify);
+    assert_inert_declarations_are_inert("EL", &parse(EL_BODY), classify_for_comparison);
 }
 
 #[test]
 fn inert_declarations_do_not_change_the_hierarchy_hybrid() {
-    assert_inert_declarations_are_inert("hybrid", &parse(HYBRID_BODY), owl_dl_reasoner::classify);
+    assert_inert_declarations_are_inert("hybrid", &parse(HYBRID_BODY), classify_for_comparison);
 }
 
 #[test]
 fn inert_declarations_do_not_change_the_hierarchy_unsat() {
-    assert_inert_declarations_are_inert("unsat", &parse(UNSAT_BODY), owl_dl_reasoner::classify);
+    assert_inert_declarations_are_inert("unsat", &parse(UNSAT_BODY), classify_for_comparison);
 }
 
 /// Same three fixtures through `classify_saturation_only`, i.e. through
@@ -558,29 +591,10 @@ fn inert_declarations_do_not_change_the_saturation_only_hierarchy() {
     }
 }
 
-/// The corpus oracle — a LATENT-HAZARD CANARY, not a reproducer. Read this
-/// before trusting it.
-///
-/// `bench-corpus/pizza.ofn` genuinely exhibits the hazard in its ID LAYOUT:
-/// five user classes (`pro/ContainedRole`, `pro/DevelopmentRole`,
-/// `pro/OnTopPositionRole`, `pro/PersistingRole`, `sulo/Collection`) are
-/// interned ABOVE its first `DKey` at id 87 (12 `DKey`s, last user class at 95,
-/// 104 class ids). So pre-fix those five report positions did read `DKey` rows.
-///
-/// But it produces NO OBSERVABLE DELTA, measured: all five are
-/// hierarchy-isolated (zero reported subsumers, zero reported subclasses) and
-/// pizza's unsatisfiable set is empty, so the rows they misread were empty
-/// too. A full hierarchy + unsat dump over `pizza.ofn`, `mie.ofn` and
-/// `paper5.ofn` is BYTE-IDENTICAL between `c1f44d8` and the fixed tree (377
-/// lines, validated against a sentinel fixture that does differ). This test
-/// therefore passes both pre- and post-fix and CANNOT currently fail on this
-/// bug class — same practical status as `mie.ofn`, for a different reason
-/// (hazard present but inert, vs hazard absent).
-///
-/// It is kept because it is nearly free (~0.4 s) and because the day pizza's
-/// aliased classes gain a hierarchy edge, or an unsatisfiable class appears
-/// anywhere in it, this becomes a live oracle on a real ontology with no test
-/// change needed. The fixtures above are what actually holds the line today.
+/// Five user classes in `bench-corpus/pizza.ofn` are interned above the first
+/// `DKey`. The original bug happened to read empty rows for isolated classes,
+/// but aliasing every lookup in `ReportedClasses::class_id` to its report
+/// position produces ten spurious differences on this corpus.
 ///
 /// Deliberately the inert-declaration oracle and not the `is_subclass_of`
 /// cross-check: the latter's n² of fresh tableau probes does not finish on
@@ -596,7 +610,29 @@ fn inert_declarations_do_not_change_the_saturation_only_hierarchy() {
 /// the gate only hid it from debug CI.
 #[test]
 fn inert_declarations_do_not_change_the_hierarchy_pizza() {
-    assert_inert_declarations_are_inert("pizza", &corpus("pizza.ofn"), owl_dl_reasoner::classify);
+    // Disable the adaptive label deadline only in this test. Mutating the
+    // process environment alongside other libtest threads would be unsafe.
+    const CACHE: &str = "RUSTDL_LABEL_CACHE_TIMEOUT_MS";
+    if std::env::var_os(CACHE).as_deref() != Some(std::ffi::OsStr::new("0")) {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "inert_declarations_do_not_change_the_hierarchy_pizza",
+                "--nocapture",
+            ])
+            .env(CACHE, "0")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("pizza comparison passed"),
+            "{stdout}{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+    assert_inert_declarations_are_inert("pizza", &corpus("pizza.ofn"), classify_for_comparison);
+    println!("pizza comparison passed");
 }
 
 /// The same canary through the saturation-only entry point.

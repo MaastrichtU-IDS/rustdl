@@ -1701,6 +1701,9 @@ pub struct ClauseIndexes {
     /// Classify builds an engine per class and per pair, so scanning every
     /// clause per engine was quadratic on large ontologies.
     nominal_scan: std::sync::OnceLock<NominalScan>,
+    /// Validator facts for exactly the immutable indexed prefix. Excludes the
+    /// representative Q-clause, whose actual head varies between engines.
+    validation: std::sync::OnceLock<std::sync::Arc<block_validate::ValidateIndex>>,
     /// #570: [`NominalImplying`] over the `built_len` indexed clauses, for the
     /// nominal range in the key. Computed once and shared like `nominal_scan`.
     nominal_implying: std::sync::OnceLock<NominalImplying>,
@@ -6409,7 +6412,7 @@ impl<'c> HyperEngine<'c> {
         let ix = match &self.block_validate_index {
             Some(ix) if ix.nclauses == n => std::sync::Arc::clone(ix),
             _ => {
-                let ix = std::sync::Arc::new(block_validate::ValidateIndex::build(self));
+                let ix = block_validate::ValidateIndex::for_engine(self);
                 self.block_validate_index = Some(std::sync::Arc::clone(&ix));
                 ix
             }

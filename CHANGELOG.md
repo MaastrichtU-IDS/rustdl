@@ -6,7 +6,18 @@ All notable changes to rustdl are documented here. Format is based on
 
 ## [Unreleased]
 
+### Added
+- **`RUSTDL_WEDGE_RECHECK_FLAGGED=1`, an optional recheck for `classify` (#754, #765, off by
+  default).** It validates the wedge's satisfiable class answers and decides each flagged class
+  again on the main tableau. This finds the remaining known unsatisfiable classes of #754 and
+  #765. `RUSTDL_WEDGE_RECHECK_MS` sets the time limit per class (default 50, 0 for none). A
+  recheck that runs out of time keeps the old answer and sets `incomplete`. It does not find
+  missed subsumptions between satisfiable classes. See
+  `docs/known-limitations/wedge-trusted-sat-not-validated.md`.
+
 ### Changed
+- `RUSTDL_WEDGE_BLOCK_VALIDATE=1` shares its clause index between probes and costs much less on
+  large ontologies, with the same verdicts (#754, #765).
 - **The wedge's parent-label guard is on by default (#754, #661).** `classify` now finds the
   unsatisfiable classes of the stacked and late-delivery shapes that it used to miss with
   only the generic trusted-`Sat` signals. On the 1,920-file ORE sample, all 1,768 files that

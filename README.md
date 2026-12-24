@@ -344,8 +344,15 @@ by the parser). These counts withhold `completeness_guaranteed` even if
 reasoning finished within budget. The CLI warns on stderr and Python emits
 `DroppedAxiomsWarning`. Check declarations and imported vocabulary before
 relying on a missing entailment. Syntax errors can still prevent loading.
-These diagnostics cannot detect every loss. For example, the reader may
-treat logical triples on the ontology IRI as ontology annotations (#853).
+
+Even after an apparently complete read, rustdl checks ontology annotations
+for logical predicates (#853). For a named ontology it can recover named
+subclass and disjointness axioms, individual equality and inequality, and
+assertions of declared object and data properties with matching values.
+Ambiguous cases, including anonymous headers without a recoverable subject,
+appear under `RDF/XML: unresolved logical ontology annotations` and prevent
+a completeness guarantee. This check sees only what reaches the ontology.
+A logical triple discarded from an RDF list cell can still escape detection.
 
 ## CLI
 

@@ -543,3 +543,14 @@ def test_relative_namespace(fixtures_dir, kind, suffix):
     result = rustdl.classify_bytes(path.read_bytes(), format="owx")
     assert result.unsatisfiable == [f"http://ex.org/o{suffix}A"]
     assert not rustdl.class_expression_satisfiable(str(path), "pr:A")
+
+
+def test_logical_ontology_annotations(fixtures_dir):
+    base = fixtures_dir / "rdf-header"
+    result = rustdl.classify_bytes((base / "sub.rdf").read_bytes(), format="rdf-xml")
+    assert result.is_subclass("http://e/o", "http://e/o#B")
+    key = "RDF/XML: unresolved logical ontology annotations"
+    with pytest.warns(rustdl.DroppedAxiomsWarning, match=key):
+        partial = rustdl.classify(str(base / "unclear.rdf"))
+    assert not partial.completeness_guaranteed
+    assert dict(partial.dropped)[key] == 1

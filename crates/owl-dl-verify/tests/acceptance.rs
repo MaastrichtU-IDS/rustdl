@@ -603,3 +603,13 @@ fn conversion_gaps_reads_the_conversion_signals() {
         );
     }
 }
+
+/// #840: the CLI now stops at the fragment gate. Exercise the independent
+/// builder refusal directly so it remains covered for library callers.
+#[test]
+fn builder_refuses_an_uncovered_chain_range() {
+    assert!(matches!(
+        owl_dl_verify::build_model(&load_fixture("chainrange"), &Bounds::default()),
+        Err(owl_dl_verify::UnresolvedReason::ChainRangeOutOfProfile { .. })
+    ));
+}

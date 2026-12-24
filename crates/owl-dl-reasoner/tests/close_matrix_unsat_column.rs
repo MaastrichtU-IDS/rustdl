@@ -1,7 +1,9 @@
 //! #448 (Fable's PR review): the transitive closure of the classification matrix
 //! panicked ("index out of bounds: the len is 0") when a satisfiable row held an
 //! unsat column. The top-down driver's closure seed records a told unsat super of a
-//! class whose own unsat probe was cut; with the wedge off, a node cap does that.
+//! class whose own unsat probe was cut. With the wedge off, a node cap does that.
+//! #842 propagates emptiness before reduction. The matrix-level tests in
+//! classify.rs still exercise closure on a raw row with an unsat column.
 //!
 //! In its own file because `RUSTDL_MAX_NODES` is read once per process and
 //! `RUSTDL_HYPERTABLEAU` is read per call: both must be set before the first
@@ -26,7 +28,7 @@ ObjectAllValuesFrom(:r ObjectComplementOf(:C))))\n)\n";
 
 #[test]
 #[allow(unsafe_code)]
-fn an_unsat_column_in_a_satisfiable_row_does_not_break_the_closure() {
+fn a_capped_probe_inherits_unsatisfiability_from_a_told_superclass() {
     // SAFETY: set_var is unsafe under edition 2024; this binary has one test.
     unsafe {
         std::env::set_var("RUSTDL_HYPERTABLEAU", "0");
@@ -39,15 +41,13 @@ fn an_unsat_column_in_a_satisfiable_row_does_not_break_the_closure() {
     let (a, b) = ("http://ex.org/A", "http://ex.org/B");
     let unsat = c.unsatisfiable_classes();
     assert!(unsat.contains(&b), "B is unsat: {unsat:?}");
-    assert!(
-        !unsat.contains(&a),
-        "precondition: the node cap must stop A's probe (else this test is vacuous)"
-    );
+    // The node cap must still stop A's own probe.
     assert!(
         c.undecided_pairs().contains(&(a, a)),
         "{:?}",
         c.undecided_pairs()
     );
-    // The told (sound) A ⊑ B survives the closure.
+    // A ⊑ B and B ⊑ ⊥ prove A ⊑ ⊥ independently of that probe.
+    assert!(unsat.contains(&a), "A inherits B's emptiness: {unsat:?}");
     assert!(c.is_subclass(a, b));
 }

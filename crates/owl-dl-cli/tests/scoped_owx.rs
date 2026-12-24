@@ -61,3 +61,19 @@ fn nested_base_applies_to_role_domain() {
     }
     classify("role-root", &[], &[]);
 }
+
+#[test]
+fn nested_base_scheme_collision_and_unicode_prefix_in_one_document() {
+    let v: serde_json::Value =
+        serde_json::from_str(&run("combined", "classify", &["--json"])).unwrap();
+    assert_eq!(
+        v["unsatisfiable"],
+        serde_json::json!(["https://ex.org/local/A"])
+    );
+    assert_eq!(
+        v["direct_subsumptions"],
+        serde_json::json!([["http://prefix.org/A", "http://ex.org/B"]])
+    );
+    assert_eq!(v["dropped"], serde_json::json!({}));
+    assert_eq!(v["completeness_guaranteed"], true);
+}

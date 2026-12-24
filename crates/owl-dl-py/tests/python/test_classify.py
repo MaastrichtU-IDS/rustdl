@@ -499,3 +499,21 @@ def test_scoped_xml_base(fixtures_dir):
     path = str(base / "miss-nested.owx")
     assert rustdl.classify(path).unsatisfiable == ["http://ex.org/sub#A"]
     assert not rustdl.class_expression_satisfiable(path, "<http://ex.org/sub#A>")
+
+
+def test_absolute_iri_with_matching_prefix(fixtures_dir):
+    base = fixtures_dir / "owx-absolute"
+    result = rustdl.classify_bytes((base / "fp-collision.owx").read_bytes(), format="owx")
+    assert result.unsatisfiable == []
+    assert result.is_subclass("urn:example:A", "http://ex.org/B")
+    path = str(base / "miss-collision.owx")
+    assert rustdl.classify(path).unsatisfiable == ["urn:example:A"]
+    assert not rustdl.class_expression_satisfiable(path, "u:A")
+
+
+@pytest.mark.parametrize(("fixture", "prefix"), [("accent", "éa"), ("japan", "猫aa"), ("single", "é")])
+def test_unicode_prefix_query(fixtures_dir, fixture, prefix):
+    path = fixtures_dir / "owx-unicode" / f"{fixture}-miss-short.owx"
+    result = rustdl.classify_bytes(path.read_bytes(), format="owx")
+    assert result.unsatisfiable == ["http://ex.org/u/A"]
+    assert not rustdl.class_expression_satisfiable(str(path), f"{prefix}:A")

@@ -7,6 +7,12 @@ All notable changes to rustdl are documented here. Format is based on
 ## [Unreleased]
 
 ### Fixed
+- OWL/XML abbreviated IRIs with Unicode prefixes now refer to the declared
+  namespace. A prefix such as `éa` could previously select `é`, changing
+  entailments or consistency. A single `é` could cause a panic (#851).
+- Preserve absolute OWL/XML IRIs when their scheme matches a declared prefix.
+  For example, declaring a prefix named `urn` could redirect axioms about
+  `urn:example:A` to a different entity and produce false inconsistency (#849).
 - Resolve nested `xml:base` declarations in OWL/XML before assigning class and
   property IRIs. Previously a local axiom could apply to a different entity,
   causing both false and missed unsatisfiability even in certified EL results.

@@ -1646,6 +1646,7 @@ pub struct ClauseIndexes {
     /// body partition + `eval_order` out of the matcher hot loop (the body is
     /// immutable, so this is the same value every `(clause, node)` call).
     match_plans: Vec<Option<ClauseMatchPlan>>,
+    guarded_paths: GuardedPaths,
     /// By class index: clauses with that class as an `X`-body atom.
     pub x_trigger: Vec<Vec<usize>>,
     /// By class index: clauses with that class as a successor-body atom.
@@ -1896,6 +1897,35 @@ struct ClauseMatchPlan {
     filters: SmallVec<[usize; 2]>,
 }
 
+/// #661: for a linear body A(x) ∧ r(x,y) ∧ s(y,z) ∧ …, the
+/// node at z may still have work to do for x. Index each prefix
+/// by its last two signed generating roles. Store only a clause ID
+/// and length per prefix, reusing the plan for the path and labels.
+#[derive(Debug, Default, Clone)]
+struct GuardedPaths(hashbrown::HashMap<(Role, Role), Vec<(usize, usize)>>);
+
+impl GuardedPaths {
+    fn insert(&mut self, ci: usize, plan: &ClauseMatchPlan) {
+        if plan.x_classes.is_empty() || plan.order.len() < 2 || !plan.filters.is_empty() {
+            return;
+        }
+        let mut var = X;
+        for &idx in &plan.order {
+            let (_, from, to) = plan.role_atoms[idx];
+            if from != var {
+                return; // A branching body needs a different check.
+            }
+            var = to;
+        }
+        // Include the endpoint: blocking there can suppress a pending
+        // disjunction whose alternatives would each trigger a clash.
+        for (i, pair) in plan.order.windows(2).enumerate() {
+            let key = (plan.role_atoms[pair[0]].0, plan.role_atoms[pair[1]].0);
+            self.0.entry(key).or_default().push((ci, i + 2));
+        }
+    }
+}
+
 /// Precompute one clause's [`ClauseMatchPlan`], or `None` if its body shape is
 /// unsupported (mirrors the inline classification `match_body` used to do per
 /// call): an equality body atom is unsupported, and a non-tree role-atom
@@ -1968,6 +1998,7 @@ pub struct ClauseIndexDelta {
     base_len: usize,
     /// Match plan per extra clause, indexed by `ci - base_len`.
     match_plans: Vec<Option<ClauseMatchPlan>>,
+    guarded_paths: GuardedPaths,
     /// `(key, clause ids)` pairs, one entry per distinct trigger key.
     x_trigger: Vec<(usize, Vec<usize>)>,
     succ_trigger: Vec<(usize, Vec<usize>)>,
@@ -2063,6 +2094,9 @@ impl ClauseIndexSink for ClauseIndexes {
             ci,
             "match plans are pushed in clause order"
         );
+        if let Some(p) = &plan {
+            self.guarded_paths.insert(ci, p);
+        }
         self.match_plans.push(plan);
     }
     fn push_nonhorn(&mut self, ci: usize, anchor: Option<ClassId>) {
@@ -2101,6 +2135,9 @@ impl ClauseIndexSink for ClauseIndexDelta {
             ci,
             "extra match plans are pushed in clause order from base_len"
         );
+        if let Some(p) = &plan {
+            self.guarded_paths.insert(ci, p);
+        }
         self.match_plans.push(plan);
     }
     fn push_nonhorn(&mut self, ci: usize, anchor: Option<ClassId>) {
@@ -4069,11 +4106,9 @@ impl<'c> HyperEngine<'c> {
     /// block, where node labels, parent labels, the roles on the parent edge and the
     /// parent's `at_most` list are all equal, gives the copy nothing its blocker's
     /// neighbourhood did not already satisfy, but only for clauses that read a node and
-    /// its direct neighbours. A clause body that reaches past the parent breaks that:
-    /// in `gp4a`/`gp4_abox` (#661) a depth-3 body sees an equality pair differ at the
-    /// grandparent, the graph is not a model, and this returns `Some(false)`. So
-    /// `Some(false)` means "no subset block", not "the graph is a model"; the depth-2 and
-    /// transitive shapes (`d2`, `tr`) are outside the claim as well.
+    /// its direct neighbours. Generation now checks guarded linear paths
+    /// (#661), but this independent scan does not certify deeper bodies
+    /// or transitive edges. `Some(false)` means "no subset block".
     ///
     /// Every live, unpruned node with a parent is checked with the scan's own predicate
     /// on the final labels: its cached blocker (`block_witness`) first, where the scan is
@@ -4344,6 +4379,51 @@ impl<'c> HyperEngine<'c> {
         Some(true)
     }
 
+    /// Pair blocking already compares the immediate parents. Beyond
+    /// them, refuse reuse if a matching tree path starts at a guarded
+    /// ancestor of n but the same obligation is absent above m. Read
+    /// live labels, since a cached witness can predate an ancestor write.
+    fn preserves_guarded_paths(&self, n: HNode, np: HNode, mp: HNode) -> bool {
+        let base = &self.indexes.guarded_paths.0;
+        let extra = &self.extra_indexes.guarded_paths.0;
+        if base.is_empty() && extra.is_empty() {
+            return true;
+        }
+        let parent = &self.nodes[np.index()];
+        let (Some(first), Some(last), Some(root)) = (
+            parent.parent_role,
+            self.nodes[n.index()].parent_role,
+            parent.parent,
+        ) else {
+            return true;
+        };
+        let key = (first, last);
+        let other = &self.nodes[mp.index()];
+        let peer = other.parent.filter(|_| other.parent_role == Some(first));
+        let step = |node: HNode, role| {
+            let child = &self.nodes[node.index()];
+            child.parent.filter(|_| child.parent_role == Some(role))
+        };
+        'prefix: for &(ci, len) in base.get(&key).into_iter().chain(extra.get(&key)).flatten() {
+            let plan = self.match_plan(ci).expect("indexed linear plan");
+            let mut source = root;
+            let mut candidate = peer;
+            for &idx in plan.order[..len - 2].iter().rev() {
+                let role = plan.role_atoms[idx].0;
+                let Some(next) = step(source, role) else {
+                    continue 'prefix;
+                };
+                source = next;
+                candidate = candidate.and_then(|k| step(k, role));
+            }
+            let guarded = |k: HNode| plan.x_classes.iter().all(|&a| self.nodes[k.index()].has(a));
+            if guarded(source) && !candidate.is_some_and(guarded) {
+                return false;
+            }
+        }
+        true
+    }
+
     /// B2: whether `m` still blocks `n` under the scan's per-candidate predicate, with
     /// the nominal guard and the nn guard off (the caller's gate).
     fn witness_still_blocks(&self, n: HNode, m: HNode, ln_order: u32) -> bool {
@@ -4381,6 +4461,7 @@ impl<'c> HyperEngine<'c> {
         ln.parent_role.is_some()
             && lm.parent_role == ln.parent_role
             && !self.folded_sibling(n, m, np, mp)
+            && self.preserves_guarded_paths(n, np, mp)
             && subset_sorted(&ln.labels, &lm.labels)
             && self.parent_labels_match(
                 n,
@@ -4639,6 +4720,10 @@ impl<'c> HyperEngine<'c> {
                             }
                         }
                         if self.folded_sibling(n, m_hnode, np, mp) {
+                            continue;
+                        }
+                        // Keep the independent consistency scan on its broader predicate.
+                        if !RECHECK && !self.preserves_guarded_paths(n, np, mp) {
                             continue;
                         }
                         blocker = Some(m_hnode);
@@ -16542,6 +16627,62 @@ mod block_cache_parity_tests {
                 retry.seed_worklist_from_graph();
                 assert_eq!(retry.horn_fixpoint(FIXPOINT_ITERS), HyperResult::Stalled);
             }
+        }
+    }
+
+    #[test]
+    fn guarded_paths_recheck_cached_witness_after_ancestor_writes() {
+        let [seed, common, guard_one, guard_two] = [0, 1, 2, 3].map(ClassId::new);
+        let r = Role::Named(RoleId::new(0));
+        let s = Role::Inverse(RoleId::new(1));
+        let clauses = [DlClause {
+            body: vec![
+                Atom::Class(guard_one, X),
+                Atom::Class(guard_two, X),
+                Atom::Role(r, X, 1),
+                Atom::Role(s, 1, 2),
+                Atom::Class(common, 2),
+            ],
+            head: vec![],
+        }];
+        for split in 0..=1 {
+            let (base, extra) = clauses.split_at(split);
+            let mut engine = HyperEngine::new_with_prebuilt_extras(
+                base,
+                extra,
+                seed,
+                std::sync::Arc::new(build_clause_indexes(base, None)),
+                std::sync::Arc::new(build_disjoint_pairs(base)),
+                build_clause_index_delta(base.len(), extra, None),
+            )
+            .with_double_blocking();
+            engine.block_witness_on = true;
+            let other = engine.new_node();
+            let mut path = |mut parent| {
+                for edge in [r, s] {
+                    let child = engine.new_node();
+                    engine.set_parent(child, parent);
+                    engine.nodes[child.index()].parent_role = Some(edge);
+                    if let Some(ix) = engine.block_index.as_mut() {
+                        ix.entry(edge).or_default().push(child);
+                    }
+                    engine.add_label(child, common, DepSet::EMPTY);
+                    parent = child;
+                }
+                parent
+            };
+            let blocker = path(HNode(0));
+            let child = path(other);
+            assert!(engine.is_blocked(child));
+            assert_eq!(engine.block_witness[child.index()], blocker.0);
+            engine.add_label(other, guard_one, DepSet::EMPTY);
+            assert!(engine.is_blocked(child), "partial guard");
+            engine.add_label(other, guard_two, DepSet::EMPTY);
+            assert!(!engine.is_blocked(child), "cached witness lacks the guard");
+            for label in [guard_one, guard_two] {
+                engine.add_label(HNode(0), label, DepSet::EMPTY);
+            }
+            assert!(engine.is_blocked(child), "same obligation on both paths");
         }
     }
 

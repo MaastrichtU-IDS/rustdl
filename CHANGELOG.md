@@ -10,6 +10,9 @@ All notable changes to rustdl are documented here. Format is based on
 - Resolve nested `xml:base` declarations in OWL/XML before assigning class and
   property IRIs. Previously a local axiom could apply to a different entity,
   causing both false and missed unsatisfiability even in certified EL results.
+- `DisjointUnion` now enforces coverage of the domain for `owl:Thing` and
+  emptiness of every member for `owl:Nothing`, including when duplicate
+  operands collapse to a single member.
 - `classify` and `consistent` retry stalled probes with the previous blocking rules
   and a fresh budget when the joint parent guard refused a block (#842).
 - Disconnected property chains no longer consume the encoder’s state budget.

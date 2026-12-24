@@ -212,6 +212,8 @@ pub(crate) struct ContextRegime {
     pub(crate) unencoded_chains: bool,
     /// #674: signed first legs of proper chains when encoding falls back.
     pub(crate) chain_prefixes: Vec<Role>,
+    /// Regular chains whose signed head can be read from the prefix source.
+    pub(crate) prefix_heads: Vec<(Role, Role)>,
     /// First legs whose remaining leg can itself be supplied by a proper chain.
     pub(crate) parent_prefixes: Vec<Role>,
     /// First legs followed by at least three edges after expansion.
@@ -245,6 +247,7 @@ impl ContextRegime {
         // input).
         let unencoded_chains = !encoded && !ctx.chains().is_empty();
         let mut chain_prefixes = Vec::new();
+        let mut prefix_heads = Vec::new();
         let mut parent_prefixes = Vec::new();
         let mut grandparent_prefixes = Vec::new();
         // Preserve the explicit opt-outs and the separate late-reader path.
@@ -268,6 +271,9 @@ impl ContextRegime {
                 .filter(|&(first, last, sup)| first != sup || last != sup)
                 .collect();
             let mut reached = Vec::new();
+            // Only the first frontier contains actual readers. Later ones
+            // describe chain legs, which impose no source label by themselves.
+            let mut direct = true;
             while !pending.is_empty() && !readers.is_empty() {
                 let mut next = Vec::new();
                 pending.retain(|&(first, last, sup)| {
@@ -278,6 +284,13 @@ impl ContextRegime {
                         chain_prefixes.extend([first, last.flip()]);
                         if !profile.irregular_chains {
                             reached.push((first, last, sup));
+                            if direct {
+                                for (prefix, head) in [(first, sup), (last.flip(), sup.flip())] {
+                                    if readers.iter().any(|&r| ctx.edge_satisfies(head, r)) {
+                                        prefix_heads.push((prefix, head));
+                                    }
+                                }
+                            }
                         }
                         next.extend([first, last]);
                         false
@@ -285,6 +298,7 @@ impl ContextRegime {
                         true
                     }
                 });
+                direct = false;
                 readers = next;
             }
             // For a ∘ (b ∘ c), a can end at the parent. With a
@@ -337,6 +351,7 @@ impl ContextRegime {
             chain_sup,
             unencoded_chains,
             chain_prefixes,
+            prefix_heads,
             parent_prefixes,
             grandparent_prefixes,
             encoding: if encoded {

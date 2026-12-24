@@ -1946,16 +1946,59 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
         v
     }
 
-    /// #674: a materialised chain prefix can originate above the parent.
-    /// When only y has the prefix, reusing x may skip the second leg.
-    /// Compare presence only. Matching roles do not prove the sources
-    /// impose the same restrictions, so #712 still counts a surviving block.
-    fn has_chain_prefix(&self, node: NodeId, prefix: Role) -> bool {
+    /// Live sources of a materialised prefix, in either orientation.
+    fn prefix_sources(&self, node: NodeId, prefix: Role) -> impl Iterator<Item = NodeId> + '_ {
         let n = self.graph.node(node);
-        n.in_edges.iter().any(|&(r, w)| {
-            self.edge_satisfies(Role::Named(r), prefix) && self.live_neighbour(w).is_some()
-        }) || n.edges.iter().any(|&(r, w)| {
-            self.edge_satisfies(Role::Inverse(r), prefix) && self.live_neighbour(w).is_some()
+        n.in_edges
+            .iter()
+            .map(|&(r, w)| (Role::Named(r), w))
+            .chain(n.edges.iter().map(|&(r, w)| (Role::Inverse(r), w)))
+            .filter(move |&(r, _)| self.edge_satisfies(r, prefix))
+            .filter_map(|(_, w)| self.live_neighbour(w))
+    }
+
+    fn has_chain_prefix(&self, node: NodeId, prefix: Role) -> bool {
+        self.prefix_sources(node, prefix).next().is_some()
+    }
+
+    fn reads_chain_head(&self, label: ConceptId, head: Role) -> bool {
+        match self.pool.get(label) {
+            ConceptExpr::All(r, _) | ConceptExpr::Max(_, r, _) => self.edge_satisfies(head, *r),
+            // Absorption turns A ⊑ ∀t.D into a role rule. Its
+            // source carries A, possibly derived via a sibling.
+            ConceptExpr::Atomic(c) => self.tbox().is_some_and(|t| {
+                if t.guarded_role_rules_by_guard.is_empty() && t.unguarded_role_rules.is_empty() {
+                    // Hand-built TBoxes can lack the finalized index.
+                    return t.role_rules.iter().any(|rule| {
+                        rule.guard == Some(*c) && self.edge_satisfies(head, rule.role)
+                    });
+                }
+                t.guarded_role_rules_by_guard.get(c).is_some_and(|rules| {
+                    rules
+                        .iter()
+                        .any(|rule| self.edge_satisfies(head, rule.role))
+                })
+            }),
+            _ => false,
+        }
+    }
+
+    /// #674: equal prefix roles need not carry the same obligations. For
+    /// a ∘ b ⊑ t, a source reading t can constrain the skipped b successor.
+    fn missing_source_reader(
+        &self,
+        node: NodeId,
+        blocker: NodeId,
+        prefix: Role,
+        head: Role,
+    ) -> bool {
+        self.prefix_sources(node, prefix).any(|source| {
+            self.graph.node(source).labels.iter().any(|&label| {
+                self.reads_chain_head(label, head)
+                    && !self
+                        .prefix_sources(blocker, prefix)
+                        .any(|other| self.graph.node(other).labels.contains(&label))
+            })
         })
     }
 
@@ -2000,6 +2043,10 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
                             .is_some_and(|xg| self.has_chain_prefix(xg, r))
                 })
             })
+            || state
+                .prefix_heads
+                .iter()
+                .any(|&(prefix, head)| self.missing_source_reader(y, x, prefix, head))
         {
             return false;
         }
@@ -7423,6 +7470,37 @@ mod tests {
         assert!(!ctx.is_blocked(y));
         ctx.add_edge(x, t, w);
         assert!(ctx.is_blocked(y));
+    }
+
+    #[test]
+    fn chain_prefix_compares_only_readers_on_live_sources_in_both_directions() {
+        let mut pool = ConceptPool::new();
+        let [r, t, u] = [0, 1, 2].map(RoleId::new);
+        let a = pool.atomic(ClassId::new(0));
+        let all = pool.all(Role::Named(u), a);
+        let max = pool.max(1, Role::Inverse(u), a);
+        for (inverse, reader) in [(false, all), (true, max)] {
+            let mut ctx = TableauContext::new(&pool);
+            ctx.declare_chain_axiom(Role::Named(t), Role::Named(r), Role::Named(u));
+            let root = ctx.new_node();
+            let x = ctx.new_successor(root, r);
+            let y = ctx.new_successor(x, r);
+            let old = ctx.new_node();
+            let new = ctx.new_node();
+            if inverse {
+                ctx.add_edge(x, r, old);
+                ctx.add_edge(y, r, new);
+            } else {
+                ctx.add_edge(old, t, x);
+                ctx.add_edge(new, t, y);
+            }
+            ctx.add_label(new, a);
+            assert!(ctx.is_blocked(y));
+            ctx.add_label(new, reader);
+            assert!(!ctx.is_blocked(y));
+            ctx.add_label(old, reader);
+            assert!(ctx.is_blocked(y));
+        }
     }
 
     #[test]

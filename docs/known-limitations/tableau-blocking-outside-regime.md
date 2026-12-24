@@ -184,12 +184,27 @@ budget. A refusal can make the search expand more nodes.
 
 Both `RUSTDL_NONSIMPLE_ENCODE=0` and `RUSTDL_NONSIMPLE_STATE_CAP_RETRY=0`
 disable this check. It runs only on unencoded input and skips
-pure transitivity rules and the separate late-reader path. It compares role
-presence only. Known misses from the #815 review remain under #674.
-Equal roles can come from sources with different
-labels (`c09_diffsrc`, `c12_sibling`), and a transitive prefix can hide
-a requirement (`c11_trans_prefix`). A surviving block still carries the
-#712 signal. The separate classification
+pure transitivity rules and the separate late-reader path.
+
+On regular hierarchies the node check also compares the obligations of
+live prefix sources. For `t ∘ r ⊑ t2`, two incoming `t` edges can have
+different sources. If one source carries `∀t2.D`, the next `r` successor
+must be D. Reusing a blocker whose sources lack that restriction can
+skip the clash. The same applies to a maximum cardinality and to a
+universal absorbed into a guarded role rule.
+
+For each such label on a source of the proposed blocked node, some
+source of the blocker on the same signed prefix must have that label.
+This includes the mirrored chain. In `c09_diffsrc` the guard is X.
+In `c12_sibling` the sibling acquires guard E through the g chain.
+In `c11_trans_prefix` a transitive role supplies the prefix of a proper
+chain. All three now match HermiT at the defaults and at state cap 1.
+
+This test covers direct readers of the chain head at the node only.
+It does not compare the identity or number of sources, or require a
+single source to carry all matching labels. Parent and grandparent
+checks still compare role presence only. A surviving block still carries
+the #712 signal. The separate classification
 wedge can still miss P and Q (#661).
 
 `tableau_parent_eq_cli.rs::the_retry_fallbacks_match_hermit` checks both

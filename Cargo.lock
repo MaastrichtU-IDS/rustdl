@@ -905,6 +905,8 @@ dependencies = [
  "hashbrown 0.15.5",
  "horned-owl",
  "owl-dl-strings",
+ "oxrdf",
+ "oxrdfio",
  "proptest",
  "roxmltree",
  "smallvec",

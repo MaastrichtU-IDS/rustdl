@@ -6,6 +6,15 @@ All notable changes to rustdl are documented here. Format is based on
 
 ## [Unreleased]
 
+### Fixed
+- `classify` finds more unsatisfiable classes at the defaults: those where two copied children
+  together break a maximum of one, or complete a disjointness at their parent (#661, #837). This
+  includes the five variants of #765 listed as known misses in 0.8.1.
+
+### Performance
+- Building the EL rules no longer scans every universal restriction for each subclass axiom
+  (#674, #832).
+
 ## [0.8.1] — 2026-12-24
 
 Compared with 0.8.0 on the 1,920-file ORE sample: the same 1,770 files finish, with the same

@@ -607,11 +607,7 @@ fn each_wrongly_satisfiable_class_is_answered_from_a_flagged_exit() {
 }
 
 /// What the defaults still miss of [`WRONG_CLASSES`] (`HermiT`), with the guard on (#754).
-const STILL_WRONG: &[(&str, &[&str])] = &[
-    ("cx2", &["P", "Q"]),
-    ("eb1", &["Q"]),
-    ("im1", &["Q"]),
-];
+const STILL_WRONG: &[(&str, &[&str])] = &[("cx2", &["P", "Q"]), ("eb1", &["Q"]), ("im1", &["Q"])];
 
 /// At the default blocking, every class of [`WRONG_CLASSES`] is found except [`STILL_WRONG`],
 /// and each of those is answered from an exit the check flags. A class that starts reading
@@ -660,4 +656,47 @@ fn late1_ctl_is_invalid_but_right() {
         let iri = format!("http://ex/#{c}");
         assert!(flagged.contains(iri.as_str()), "{c} not flagged: {v}");
     }
+}
+
+/// Positive rules on a recursive binary tree must not multiply the
+/// branches before both disjuncts have established C ⊑ W.
+#[test]
+fn guarded_positive_paths_keep_the_recursive_subsumption() {
+    let path = std::env::temp_dir().join(format!("guarded-tree-{}.ofn", std::process::id()));
+    for depth in 3..=7 {
+        let reach = (0..depth).fold(":D".to_owned(), |f, _| {
+            format!("ObjectSomeValuesFrom(:r {f})")
+        });
+        let src = format!(
+            "Prefix(:=<http://ex/#>) Ontology(
+            SubClassOf(:C ObjectSomeValuesFrom(:r ObjectIntersectionOf(:C :H)))
+            SubClassOf(:C ObjectSomeValuesFrom(:r ObjectIntersectionOf(:C :G)))
+            SubClassOf(:C ObjectUnionOf(:X :Y))
+            SubClassOf(ObjectIntersectionOf(:G {reach}) :B)
+            SubClassOf(ObjectSomeValuesFrom(:r :X) :W)
+            SubClassOf(ObjectSomeValuesFrom(:r :Y) :W))"
+        );
+        std::fs::write(&path, src).unwrap();
+        let v = json_path("classify", PAIR_MS, path.to_str().unwrap());
+        assert_eq!(v["incomplete"], false, "depth {depth}: {v}");
+        assert_eq!(
+            v["direct_subsumptions"],
+            serde_json::json!([["http://ex/#C", "http://ex/#W"]]),
+            "depth {depth}"
+        );
+    }
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn guarded_positive_paths_keep_t8648084_subsumption() {
+    let v = json_args("classify", PAIR_MS, "t8648084");
+    assert_eq!(v["incomplete"], false, "{v}");
+    assert!(
+        v["direct_subsumptions"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!(["http://ex/#C1", "http://ex/#C0"])),
+        "{v}"
+    );
 }

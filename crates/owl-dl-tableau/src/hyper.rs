@@ -2050,6 +2050,7 @@ impl ClauseIndexDelta {
 /// shape contributes.
 trait ClauseIndexSink {
     fn push_match_plan(&mut self, ci: usize, plan: Option<ClauseMatchPlan>);
+    fn push_guarded_path(&mut self, ci: usize, plan: &ClauseMatchPlan);
     fn push_joint_reader(&mut self, role: Role, ci: usize, var: Var);
     fn push_nonhorn(&mut self, ci: usize, anchor: Option<ClassId>);
     fn push_return_choice(&mut self, c: ClassId, ci: usize);
@@ -2093,6 +2094,9 @@ impl ClauseIndexes {
 }
 
 impl ClauseIndexSink for ClauseIndexes {
+    fn push_guarded_path(&mut self, ci: usize, plan: &ClauseMatchPlan) {
+        self.guarded_paths.insert(ci, plan);
+    }
     fn push_joint_reader(&mut self, role: Role, ci: usize, var: Var) {
         self.joint_readers.entry(role).or_default().push((ci, var));
     }
@@ -2102,9 +2106,6 @@ impl ClauseIndexSink for ClauseIndexes {
             ci,
             "match plans are pushed in clause order"
         );
-        if let Some(p) = &plan {
-            self.guarded_paths.insert(ci, p);
-        }
         self.match_plans.push(plan);
     }
     fn push_nonhorn(&mut self, ci: usize, anchor: Option<ClassId>) {
@@ -2137,6 +2138,9 @@ impl ClauseIndexSink for ClauseIndexes {
 }
 
 impl ClauseIndexSink for ClauseIndexDelta {
+    fn push_guarded_path(&mut self, ci: usize, plan: &ClauseMatchPlan) {
+        self.guarded_paths.insert(ci, plan);
+    }
     fn push_joint_reader(&mut self, role: Role, ci: usize, var: Var) {
         self.joint_readers.entry(role).or_default().push((ci, var));
     }
@@ -2146,9 +2150,6 @@ impl ClauseIndexSink for ClauseIndexDelta {
             ci,
             "extra match plans are pushed in clause order from base_len"
         );
-        if let Some(p) = &plan {
-            self.guarded_paths.insert(ci, p);
-        }
         self.match_plans.push(plan);
     }
     fn push_nonhorn(&mut self, ci: usize, anchor: Option<ClassId>) {
@@ -2213,6 +2214,14 @@ fn index_one_clause<S: ClauseIndexSink>(
                 }
             }
         }
+    }
+    // Only a denial can clash directly at the end of the path. Tracking
+    // every positive rule duplicates recursive subtrees even for a rule
+    // whose premise can never fire (the #661 two-child regression).
+    if cl.head.is_empty()
+        && let Some(p) = &plan
+    {
+        sink.push_guarded_path(ci, p);
     }
     sink.push_match_plan(ci, plan);
     if !cl.is_horn() {
@@ -4486,6 +4495,9 @@ impl<'c> HyperEngine<'c> {
     /// ancestor of n but the same obligation is absent above m. Read
     /// live labels, since a cached witness can predate an ancestor write.
     fn preserves_guarded_paths(&self, n: HNode, np: HNode, mp: HNode) -> bool {
+        if !self.equal_parent_labels {
+            return true;
+        }
         let base = &self.indexes.guarded_paths.0;
         let extra = &self.extra_indexes.guarded_paths.0;
         if base.is_empty() && extra.is_empty() {
@@ -4826,6 +4838,8 @@ impl<'c> HyperEngine<'c> {
                         }
                         // Keep the independent consistency scan on its broader predicate.
                         if !RECHECK && !self.preserves_guarded_paths(n, np, mp) {
+                            // Share #808's per-failed-scan budget across candidates.
+                            *refused = true;
                             continue;
                         }
                         blocker = Some(m_hnode);
@@ -16781,6 +16795,7 @@ mod block_cache_parity_tests {
             assert!(engine.is_blocked(child), "partial guard");
             engine.add_label(other, guard_two, DepSet::EMPTY);
             assert!(!engine.is_blocked(child), "cached witness lacks the guard");
+            assert_eq!(engine.refused_parent_scans, 1, "charge one failed scan");
             for label in [guard_one, guard_two] {
                 engine.add_label(HNode(0), label, DepSet::EMPTY);
             }

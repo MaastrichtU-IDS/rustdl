@@ -22,12 +22,20 @@ In `gp4a` the two nodes and their parents have equal labels. Only one grandparen
 has both guard labels. Blocking can skip the disjunction at the end of the path,
 hiding the fact that both alternatives clash.
 
-For a linear clause body with class tests on its starting variable, generation
+With the equal-parent guard enabled, generation checks linear clauses with
+an empty head (a clash) and class tests on the starting variable. It
 indexes every prefix of length at least two by its last two signed roles. It
 checks matching prefixes up the generating tree, including the full path.
 If the starting node has all the guard labels and the corresponding path above
 the blocker lacks them or is missing, generation refuses that blocker. A cached
 blocker must pass the same check with the current labels. The check adds no facts.
+
+A failed scan counts once toward the #808 limit, even if several candidates
+failed the path check. Reaching the limit stalls the wedge. Positive rules
+are excluded because following their guards can duplicate recursive subtrees
+even when the rule never fires. The default match plan admits eight variables
+(`MAX_BODY_VARS`), so one linear path can span at most seven edges. From
+depth eight the guard cannot compare the whole original path.
 
 The regression tests cover depths 2–6 with and without `Q(a)` and with one
 guard removed. The check uses exact generating roles. It does not validate

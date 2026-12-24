@@ -10,6 +10,11 @@ All notable changes to rustdl are documented here. Format is based on
 - Chain-derived property ranges no longer cause silent misses in `classify`, `sat`,
   `subclass` and `explain`. When the last role lacks a required range, the reasoner
   consults the tableau and withholds the EL completeness guarantee (#840).
+- `classify` and `consistent` retry stalled probes with the previous blocking rules
+  and a fresh budget when the joint parent guard refused a block (#842).
+- Disconnected property chains no longer consume the encoder’s state budget.
+  This lets default `classify` find empty classes and `consistent` detect inconsistent
+  assertions previously missed after fallback (#674, #835).
 - `classify` finds more unsatisfiable classes at the defaults: those where two copied children
   together break a maximum of one, or complete a disjointness at their parent (#661, #837). This
   includes the five variants of #765 listed as known misses in 0.8.1.

@@ -1,7 +1,6 @@
 //! #752: `Diagnosis` carries classify's completeness signals. Pins each path that builds
 //! one: the coherent early return (`par1t`), the partition (`cap_lp3`, the EL control) and
-//! `inconsistent_diagnosis()`. Answers are as today: `par1t`'s `Q` and `cap_lp3`'s `P`, `Q`
-//! are `HermiT`-unsat known misses (#661, #674), now signalled.
+//! `inconsistent_diagnosis()`. Trusted answers remain signalled.
 #![allow(clippy::unwrap_used)]
 
 use horned_owl::io::ParserConfiguration;
@@ -41,8 +40,8 @@ fn a_partition_from_trusted_sats_is_not_guaranteed() {
     assert!(d.consistent);
     assert_eq!(
         d.all_unsat,
-        ["http://ex/#P", "http://ex/#X"],
-        "HermiT also has Q, a known miss (#674): {d:?}"
+        ["http://ex/#P", "http://ex/#Q", "http://ex/#X"],
+        "{d:?}"
     );
     assert!(!d.completeness_guaranteed, "{d:?}");
     assert!(d.trusted_sat_refutations > 0, "{d:?}");

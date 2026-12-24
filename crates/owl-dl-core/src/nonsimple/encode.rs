@@ -315,7 +315,7 @@ pub fn negative_assertion_filler(
 /// Encode `o` with the default caps.
 #[must_use]
 pub fn encode(o: InternalOntology) -> Encoded<'static> {
-    let analysis = RBoxAnalysis::build(&o);
+    let analysis = RBoxAnalysis::for_encoding(&o);
     encode_with(o, analysis)
 }
 
@@ -331,7 +331,7 @@ pub fn encode_with(o: InternalOntology, analysis: RBoxAnalysis) -> Encoded<'stat
 /// `o` unless the encoding applied, so a caller pays for a copy only then.
 #[must_use]
 pub fn encode_ref(o: &InternalOntology, output_cap: usize) -> Encoded<'_> {
-    let analysis = RBoxAnalysis::build(o);
+    let analysis = RBoxAnalysis::for_encoding(o);
     let (marker, parts) = encode_parts(o, &analysis, output_cap);
     assemble(
         Cow::Borrowed(o),
@@ -651,7 +651,7 @@ impl<'a> Encoder<'a> {
         self.a
             .automata
             .get(&c)
-            .expect("Applied: every non-simple component has an automaton")
+            .expect("Applied: every reader has an automaton")
     }
 
     /// The exhaustive axiom match (m1): a new axiom kind fails to compile here.

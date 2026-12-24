@@ -758,14 +758,8 @@ fn the_blockers_own_exists_must_not_rest_on_an_extra_chain_role() {
     }
 }
 
-/// #712 (G3) and #674: `cap_lp3` reaches past the parent pair with fully equal edges and no
-/// inverse (`a∘r ⊑ t`, `t∘r ⊑ t2` under `X ⊑ ∀t2.D`; the `late1` class). `HermiT`: `Q` unsat.
-/// Main's analysis falls back on the state cap: in `cap_lp3` 2,100 unused transitive roles pass
-/// the total cap, and in `cap_lp3_hier` a chain of 130 transitive roles under `t` passes the role
-/// cap unminimised. Unencoded, rustdl read `Q` `sat`, which #712 counts and notes. #674's
-/// per-query retry minimises the automata and counts only read roles, so the per-query
-/// surfaces encode both and read `Q` unsat, uncounted. With the encoding off the counted `sat`
-/// is unchanged.
+/// Disconnected transitive roles no longer consume the state budget.
+/// The connected hierarchy still needs the minimised per-query retry.
 #[test]
 fn a_per_query_state_cap_retry_answers_the_late1_class() {
     for f in ["cap_lp3", "cap_lp3_hier"] {
@@ -776,15 +770,27 @@ fn a_per_query_state_cap_retry_answers_the_late1_class() {
         let report = [("RUSTDL_NONSIMPLE_REPORT", "1")];
         let (code, out, err) = run_bounded(&["sat", &fixture(f), "http://ex/#Q"], &report, 60);
         assert_eq!((code, out.trim()), (Some(0), "unsat"), "{f} sat: {err}");
+        let retry = f == "cap_lp3_hier";
+        let suffix = if retry {
+            " state_cap=false encodable=yes retry=minimised"
+        } else {
+            " state_cap=false encodable=yes"
+        };
         assert!(
-            err.lines().any(|l| l.starts_with("nonsimple: ")
-                && l.ends_with(" state_cap=false encodable=yes retry=minimised")),
-            "{f}: the report line names the retry: {err}"
+            err.lines()
+                .any(|l| l.starts_with("nonsimple: ") && l.ends_with(suffix)),
+            "{f}: {err}"
         );
-        // Outside the scope (`nonsimple-report`) the line is main's: a cap, no retry.
         let (code, out, err) = run_bounded(&["nonsimple-report", &fixture(f)], &report, 60);
         assert_eq!(code, Some(0), "{f} nonsimple-report: {err}");
-        assert!(out.contains("encodable=state_cap"), "{f}: {out}");
+        assert!(
+            out.contains(if retry {
+                "encodable=state_cap"
+            } else {
+                "encodable=yes"
+            }),
+            "{f}: {out}"
+        );
         assert!(
             !out.contains("retry=") && !err.contains("retry="),
             "{f}: {out}{err}"
@@ -947,7 +953,7 @@ fn prove_json(path: &str, sub: &str, env: &[(&str, &str)]) -> (Option<i32>, serd
 }
 
 /// #674: `prove`, `instance`, `instances` and `instances-expr` hold the per-query scope, so
-/// `cap_lp3`'s state cap is retried with minimised automata there too, as on `sat`. P ⊑ ⊥
+/// `cap_lp3` skips the disconnected roles there too, as on `sat`. P ⊑ ⊥
 /// is then proved, and with `Q(i)` (Q unsat, `HermiT`) the KB is found inconsistent instead of
 /// answering `Z(i)` "no". Codex's review of #791 asked for the controls below.
 #[test]
@@ -1137,10 +1143,9 @@ fn four_edge_tail_miss_is_signalled_at_the_state_cap() {
     }
 }
 
-/// #674: at 64 the unused automata exceed the #791 budget. At 1 even
-/// the reader cannot fit. In either case the tableau must check the prefix.
+/// At 64 the reader fits. At 1 the tableau must still check the prefix.
 #[test]
-fn a_retry_past_the_unread_cap_still_checks_the_chain_prefix() {
+fn the_chain_prefix_still_protects_a_reader_over_budget() {
     let path = fixture("cap_lp3");
     for cap in ["64", "1"] {
         let env = [("RUSTDL_NONSIMPLE_MAX_STATES", cap)];
@@ -1196,4 +1201,57 @@ fn the_state_cap_retry_switch_restores_mains_answers() {
         "{v}"
     );
     let _ = std::fs::remove_file(&abox);
+}
+
+// #674: twelve disconnected doubling chains exhaust even the retry's
+// construction bound if built. HermiT finds Q empty in all six originals.
+// Removing the disjointness makes Q satisfiable, including with Q(i).
+#[test]
+fn disconnected_chains_do_not_change_sat_or_consistency() {
+    use std::fmt::Write as _;
+    let mut extra = String::from("Declaration(ObjectProperty(:zz0))\n");
+    for i in 0..12 {
+        writeln!(extra, "Declaration(ObjectProperty(:zz{}))", i + 1).unwrap();
+        writeln!(
+            extra,
+            "SubObjectPropertyOf(ObjectPropertyChain(:zz{i} :zz{i}) :zz{})",
+            i + 1
+        )
+        .unwrap();
+    }
+    for name in [
+        "c08_rnest",
+        "c08c_midnest",
+        "c09_diffsrc",
+        "c11_trans_prefix",
+        "c12_sibling",
+        "n02_tail4_right",
+    ] {
+        let src = std::fs::read_to_string(fixture(name)).unwrap();
+        let base = src.trim_end().strip_suffix(')').unwrap();
+        assert!(base.contains("DisjointClasses(:Z :D)"));
+        let path = std::env::temp_dir().join(format!("unread-{name}-{}.ofn", std::process::id()));
+        let file = path.to_str().unwrap();
+        for control in [false, true] {
+            let mut input = format!("{base}\n{extra}");
+            if control {
+                input = input.replace("DisjointClasses(:Z :D)", "");
+            }
+            std::fs::write(file, format!("{input})\n")).unwrap();
+            let (code, out, err) = run_bounded(&["sat", file, "http://ex/#Q"], &[], 20);
+            let want = if control { "sat" } else { "unsat" };
+            assert_eq!((code, out.trim()), (Some(0), want), "{name}: {err}");
+            assert!(!err.contains(NOTE), "{name}: {err}");
+            std::fs::write(
+                file,
+                format!("{input}Declaration(NamedIndividual(:i)) ClassAssertion(:Q :i)\n)\n"),
+            )
+            .unwrap();
+            for cmd in ["consistent", "classify"] {
+                let v = cli_json(&[cmd, "--json", file], &[], 20);
+                assert_eq!(v["consistent"], control, "{name} {cmd}: {v}");
+            }
+        }
+        std::fs::remove_file(path).unwrap();
+    }
 }

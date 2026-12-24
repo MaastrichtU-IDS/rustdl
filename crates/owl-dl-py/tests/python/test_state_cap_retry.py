@@ -2,10 +2,9 @@
 it with minimised automata, as the CLI's `sat`/`subclass`/`sat-expr`/... do.
 
 `cap_lp3` is lp3 (`a∘r ⊑ t`, `t∘r ⊑ t2`, `∀t2.D`; the `late1` class) plus 2,100 unused
-transitive roles, which push the plain analysis over the total state cap. HermiT: `Q`, `P`
-and `X` are unsat. Unencoded (main's fallback, and still `classify`'s), `Q` reads `sat` on a
-pair block that #712 counts in `unencoded_chain_block_sats()`. With the retry, the encoding
-applies and `Q` is unsat, uncounted.
+transitive roles. Reader filtering skips these before the retry is needed.
+HermiT finds Q, P and X unsatisfiable. Turning off state-cap recovery
+restores the unencoded path and its counted miss.
 """
 import pathlib
 import warnings

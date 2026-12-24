@@ -901,7 +901,7 @@ pub fn nonsimple_report<A: horned_owl::model::ForIRI>(
     ontology: &horned_owl::ontology::set::SetOntology<A>,
 ) -> Result<owl_dl_core::nonsimple::NonSimpleReport, ReasonError> {
     let internal = owl_dl_core::convert::convert_ontology(ontology)?;
-    Ok(owl_dl_core::nonsimple::RBoxAnalysis::build(&internal).report())
+    Ok(owl_dl_core::nonsimple::RBoxAnalysis::for_encoding(&internal).report())
 }
 
 /// #671 PR 2: the automaton encoding of `ontology` (or, with `raw`, its plain conversion)
@@ -14836,7 +14836,7 @@ impl PreparedOntology {
         // line in ` retry=minimised` (printed here, not by `NonSimpleReport`, whose all-`pub`
         // fields are public API).
         if owl_dl_core::nonsimple::report_enabled() {
-            let a = owl_dl_core::nonsimple::RBoxAnalysis::build(&internal);
+            let a = owl_dl_core::nonsimple::RBoxAnalysis::for_encoding(&internal);
             let marker = if a.minimised { " retry=minimised" } else { "" };
             eprintln!("{}{marker}", a.report());
         }

@@ -8,18 +8,15 @@
 //! nevertheless certified the closure complete (`pure-EL`), so every path trusted it:
 //! wrong answer, `incomplete: false` — the D10 shape.
 //!
-//! The fix is a SET-level gate rejection (`has_composed_chain_range`), not a saturator
+//! The fix is a SET-level gate rejection (`has_uncovered_chain_range`), not a saturator
 //! fix: the tableau proves these shapes (verified via `sat-expr` before writing this),
-//! so de-certifying routes the pair to an engine that gets it right. The predicate was
-//! mapped empirically first — single chains, SELF-recursive chains, composed+DOMAIN,
-//! and composed supers in ∃-LHS positions are all complete in the saturator and MUST
-//! stay on the fast path (ORE census: naive "any composition" would de-certify 16% of
-//! the pool including corpus-verified `ro`; the narrowed predicate hits 2.2%).
+//! so de-certifying routes the pair to an engine that gets it right. #840 extends
+//! the check to single chains assembled across multiple axioms.
 //!
 //! # Mutation guard
 //!
 //! The positives below hold ONLY because the gate rejects: stub
-//! `has_composed_chain_range` to `false` and the orchestrator trusts the saturator's
+//! `has_uncovered_chain_range` to `false` and the orchestrator trusts the saturator's
 //! closure again, flipping `composed_chain_range_is_derived` to `no`. Verified.
 //!
 //! # What this file does NOT cover
@@ -97,10 +94,7 @@ fn negative_control_no_range_no_entailment() {
     );
 }
 
-/// The admitted shapes must KEEP working — they are complete in the saturator and
-/// the census says over-rejecting them costs 16% of the ORE pool its fast path.
-/// These assert the ANSWER stays right; the fast-path routing itself is asserted
-/// in the CLI banner test (`composed_chain_fragment.rs`, owl-dl-cli).
+/// Keep the original entailments even when #840 changes the route.
 #[test]
 fn admitted_shapes_still_derive() {
     // single chain + range (#84's case)

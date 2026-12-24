@@ -2828,24 +2828,44 @@ pub fn convert_component<A: ForIRI>(
             Ok(Some(Axiom::DisjointClasses(ids)))
         }
         C::DisjointUnion(ax) => {
-            // A built-in as the union's class still interns an ordinary twin here
-            // (#427 follow-up): `Twin ≡ ⊔members` plus the disjointness, a sound
-            // weakening that loses the covering of ⊤ / the emptiness of the members.
-            let class = intern_class_decl(&ax.0, vocab);
+            // DisjointUnion stores a ClassId. Interning a built-in there
+            // creates an ordinary class disconnected from structural ⊤/⊥.
+            let iri: &str = ax.0.0.as_ref();
+            let class = (!is_builtin_class_iri(iri)).then(|| intern_class_decl(&ax.0, vocab));
             let mut members = Vec::with_capacity(ax.1.len());
             for ce in &ax.1 {
                 members.push(ce_or_skip!(convert_class_expression(ce, vocab, pool)));
             }
-            // #538: a one-member union (`DisjointUnion(D C C)` after `canonical`) still
-            // says `D ≡ C`, so it is NOT dropped; it is lowered to that equivalence, over
-            // the same class `D` as above (so a built-in `D` keeps #427's ordinary twin).
-            if let [member] = members[..] {
-                return Ok(Some(Axiom::EquivalentClasses(vec![
-                    pool.atomic(class),
-                    member,
-                ])));
+            if let Some(class) = class {
+                // #538: one member after set canonicalization still gives D ≡ C.
+                if let [member] = members[..] {
+                    return Ok(Some(Axiom::EquivalentClasses(vec![
+                        pool.atomic(class),
+                        member,
+                    ])));
+                }
+                return Ok(Some(Axiom::DisjointUnion { class, members }));
             }
-            Ok(Some(Axiom::DisjointUnion { class, members }))
+            if iri == OWL_NOTHING_IRI {
+                // Every member is empty, hence already pairwise disjoint.
+                members.push(pool.bot());
+                return Ok(Some(Axiom::EquivalentClasses(members)));
+            }
+            // A partition of ⊤ requires coverage and pairwise disjointness.
+            // Keep both in one GCI so convert_component preserves one source
+            // axiom. Check pairs before simplifying the union: structurally
+            // different members may have normalized to the same concept.
+            let mut constraints = vec![pool.or(members.iter().copied())];
+            for (i, &left) in members.iter().enumerate() {
+                for &right in &members[..i] {
+                    let overlap = pool.and([left, right]);
+                    constraints.push(pool.not(overlap));
+                }
+            }
+            Ok(Some(Axiom::SubClassOf {
+                sub: pool.top(),
+                sup: pool.and(constraints),
+            }))
         }
 
         // ── RBox ────────────────────────────────────────────────────────

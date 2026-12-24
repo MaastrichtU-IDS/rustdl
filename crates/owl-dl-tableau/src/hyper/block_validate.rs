@@ -66,6 +66,7 @@ use super::{
 };
 use smallvec::SmallVec;
 use std::collections::HashMap;
+use std::sync::Arc;
 
 /// Steps (candidate blockers compared plus candidate bindings enumerated) one exit's check
 /// may take before it gives up and counts the exit as unvalidatable and truncated.
@@ -95,6 +96,9 @@ pub enum BlockExitVerdict {
 #[derive(Debug)]
 #[allow(clippy::struct_excessive_bools)] // independent per-clause-set facts, not a state
 pub(super) struct ValidateIndex {
+    /// Shared prefix, if this index holds only the remaining clause ids.
+    /// The four boolean summaries always describe the combined clause set.
+    prefix: Option<Arc<Self>>,
     /// The clause count it was built for (clauses can be appended at replay).
     pub(super) nclauses: usize,
     /// Some clause body has a role atom between two non-`X` variables or an equality, or
@@ -155,9 +159,45 @@ struct Block {
 }
 
 impl ValidateIndex {
+    /// Like the nominal scan, share only the clauses used to build `ClauseIndexes`.
+    /// Both the tail of the dense slice and sparse extras are probe-specific.
+    pub(super) fn for_engine(engine: &HyperEngine<'_>) -> Arc<Self> {
+        let end = engine.num_clauses();
+        let built = engine.indexes.built_len;
+        if built == 0 || built > engine.clauses.len() {
+            return Arc::new(Self::build(engine));
+        }
+        let base = engine
+            .indexes
+            .validation
+            .get_or_init(|| Arc::new(Self::range(engine, 0..built)));
+        if built == end {
+            return Arc::clone(base);
+        }
+        let mut tail = Self::range(engine, built..end);
+        tail.not_star |= base.not_star;
+        tail.neighbour_head |= base.neighbour_head;
+        tail.back_readable |= base.back_readable;
+        tail.unplanned |= base.unplanned;
+        tail.prefix = Some(Arc::clone(base));
+        Arc::new(tail)
+    }
+
+    fn parts(&self) -> impl Iterator<Item = &Self> {
+        self.prefix
+            .as_deref()
+            .into_iter()
+            .chain(std::iter::once(self))
+    }
+
     pub(super) fn build(engine: &HyperEngine<'_>) -> Self {
-        let nclauses = engine.num_clauses();
+        Self::range(engine, 0..engine.num_clauses())
+    }
+
+    fn range(engine: &HyperEngine<'_>, ids: std::ops::Range<usize>) -> Self {
+        let nclauses = ids.end;
         let mut ix = ValidateIndex {
+            prefix: None,
             nclauses,
             not_star: false,
             neighbour_head: false,
@@ -169,7 +209,7 @@ impl ValidateIndex {
             unanchored: Vec::new(),
             unplanned: false,
         };
-        for ci in 0..nclauses {
+        for ci in ids {
             let cl = engine.clause(ci);
             match engine.match_plan(ci) {
                 None => {
@@ -652,11 +692,13 @@ impl HyperEngine<'_> {
                 let mut cand: Vec<usize> = surplus
                     .iter()
                     .flat_map(|c| {
-                        ix.body_nx
-                            .get(c)
-                            .into_iter()
-                            .flatten()
-                            .chain(ix.head_amq.get(c).into_iter().flatten())
+                        ix.parts().flat_map(move |part| {
+                            part.body_nx
+                                .get(c)
+                                .into_iter()
+                                .flatten()
+                                .chain(part.head_amq.get(c).into_iter().flatten())
+                        })
                     })
                     .copied()
                     .collect();
@@ -717,7 +759,10 @@ impl HyperEngine<'_> {
                 let ovb: Overlay<'_> = smallvec::smallvec![(mp, lnp.as_slice())];
                 let mut cand: Vec<usize> = extra
                     .iter()
-                    .flat_map(|c| ix.head_par.get(c).into_iter().flatten())
+                    .flat_map(|c| {
+                        ix.parts()
+                            .flat_map(move |part| part.head_par.get(c).into_iter().flatten())
+                    })
                     .copied()
                     .collect();
                 cand.sort_unstable();
@@ -834,10 +879,16 @@ impl HyperEngine<'_> {
                 }
             }
             cand.clear();
-            cand.extend(ix.unanchored.iter().copied());
+            // The step budget observes this order. Concatenate each bucket
+            // separately, exactly as if all clause ids were indexed together.
+            for part in ix.parts() {
+                cand.extend(part.unanchored.iter().copied());
+            }
             for c in &d.labels {
-                if let Some(v) = ix.by_anchor.get(c) {
-                    cand.extend(v.iter().copied());
+                for part in ix.parts() {
+                    if let Some(v) = part.by_anchor.get(c) {
+                        cand.extend(v.iter().copied());
+                    }
                 }
             }
             for &ci in &cand {
@@ -994,6 +1045,92 @@ mod tests {
         // The check is tested on the subset blocks #754's guard (default on) refuses.
         e.equal_parent_labels = false;
         e
+    }
+
+    #[test]
+    fn shared_prefix_matches_full_validation_at_each_cut() {
+        use super::super::{build_clause_index_delta, build_clause_indexes, build_disjoint_pairs};
+        use std::sync::Arc;
+
+        // Both probes start with the same five clauses. Only one suffix
+        // reads the surplus label on the blocked child.
+        let clauses = pair2(true);
+        let base = &clauses[..5];
+        let indexes = Arc::new(build_clause_indexes(base, None));
+        let pairs = Arc::new(build_disjoint_pairs(base));
+        assert!(indexes.validation.get().is_none());
+        for reads in [false, true, false] {
+            let all = pair2(reads);
+            let extra = &all[base.len()..];
+            let mut e = HyperEngine::new_with_prebuilt_extras(
+                base,
+                extra,
+                cls(0),
+                Arc::clone(&indexes),
+                Arc::clone(&pairs),
+                build_clause_index_delta(base.len(), extra, None),
+            )
+            .with_double_blocking();
+            e.equal_parent_labels = false;
+            e.enable_block_validation();
+            assert_eq!(e.decide(64), HyperResult::Sat);
+            let expected = if reads {
+                BlockExitVerdict::Invalid
+            } else {
+                BlockExitVerdict::Validated
+            };
+            assert_eq!(e.last_block_verdict(), Some(expected));
+            let shared = e.block_validate_index.as_ref().expect("recorded index");
+            assert!(Arc::ptr_eq(
+                shared.prefix.as_ref().expect("prefix"),
+                indexes.validation.get().expect("shared index")
+            ));
+            let flat = ValidateIndex::build(&e);
+            for limit in 0..=128 {
+                assert_eq!(
+                    e.validate_blocks_with(shared, limit),
+                    e.validate_blocks_with(&flat, limit),
+                    "reads={reads} limit={limit}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn dense_probe_heads_are_never_shared() {
+        use super::super::{build_clause_indexes, build_disjoint_pairs, index_extra_clause};
+        use std::sync::Arc;
+
+        let base = &pair2(false)[..1];
+        let mut indexes = build_clause_indexes(base, None);
+        let probe = |head| DlClause {
+            body: vec![Atom::Class(cls(0), X)],
+            head: vec![head],
+        };
+        index_extra_clause(
+            &mut indexes,
+            base.len(),
+            &probe(Atom::Class(cls(1), X)),
+            None,
+        );
+        let indexes = Arc::new(indexes);
+        for reads in [true, false] {
+            let mut clauses = base.to_vec();
+            clauses.push(probe(if reads {
+                Atom::AtMost(role(0), Some(cls(2)), 1, X)
+            } else {
+                Atom::Class(cls(1), X)
+            }));
+            let e = HyperEngine::new_with_prebuilt(
+                &clauses,
+                cls(0),
+                Arc::clone(&indexes),
+                Arc::new(build_disjoint_pairs(&clauses)),
+            );
+            let ix = ValidateIndex::for_engine(&e);
+            assert_eq!(ix.back_readable, reads);
+            assert_eq!(ix.head_amq.contains_key(&cls(2)), reads);
+        }
     }
 
     /// Everything the check could touch, raw: labels, edges, predecessors, `≤` lists,

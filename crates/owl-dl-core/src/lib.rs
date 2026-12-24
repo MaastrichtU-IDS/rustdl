@@ -28,6 +28,7 @@ pub mod ontology;
 pub mod owx;
 pub mod parse_limits;
 pub mod provenance;
+pub mod rdf;
 pub mod residual_absorbability;
 pub mod residual_trigger;
 pub mod role_hierarchy;

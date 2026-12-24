@@ -1,0 +1,366 @@
+//! RDF/XML input shared by the CLI, Python bindings and benchmark runner.
+//! Report unmapped content identified by the RDF reader.
+
+use horned_owl::error::HornedError;
+use horned_owl::io::RDFParserConfiguration;
+use horned_owl::io::rdf::reader::{self, ConcreteRcRDFOntology};
+use horned_owl::model::{
+    Annotation, AnnotationSet, AnnotationValue, Build, Component, ForIRI, Literal, MutableOntology,
+    OntologyAnnotation, RcStr,
+};
+use horned_owl::ontology::set::SetOntology;
+use oxrdf::vocab::rdf;
+use oxrdf::{BlankNode, NamedNodeRef, NamedOrBlankNode, Term, Triple};
+use oxrdfio::{RdfFormat, RdfParser, RdfSerializer};
+use std::collections::{HashMap, HashSet};
+
+/// Read RDF/XML, retrying an incomplete parse with private list spines.
+/// Preserve partial reads, carrying any remaining uncertainty into conversion.
+pub fn read_rdf_xml(src: &[u8]) -> Result<SetOntology<RcStr>, HornedError> {
+    let (mut ontology, mut rest): (ConcreteRcRDFOntology, _) =
+        reader::read(&mut &src[..], RDFParserConfiguration::default())?;
+    if rest.is_complete() {
+        return Ok(ontology.into());
+    }
+    // A failed optional repair must not turn a usable parse into an error.
+    let config = RDFParserConfiguration {
+        format: Some(RdfFormat::NTriples),
+        ..Default::default()
+    };
+    if let Ok(Some(bytes)) = retry_graph(src)
+        && let Ok(repaired) = reader::read(&mut bytes.as_slice(), config)
+    {
+        (ontology, rest) = repaired;
+    }
+    let mut result: SetOntology<RcStr> = ontology.into();
+    // The parser has already collapsed some structures, so count those
+    // separately rather than guessing how many source triples they represent.
+    let triples = rest.simple.len()
+        + rest
+            .bnode
+            .iter()
+            .map(|b| b.vec_triple().len())
+            .sum::<usize>();
+    let structures = rest.bnode_seq.len()
+        + rest.class_expression.len()
+        + rest.object_property_expression.len()
+        + rest.data_range.len()
+        + rest.atom.len()
+        + rest.ann_map.len();
+    let b = Build::new_rc();
+    for (iri, count) in [(TRIPLES, triples), (STRUCTURES, structures)] {
+        if count > 0 {
+            result.insert(OntologyAnnotation(Annotation {
+                ap: b.annotation_property(iri),
+                av: AnnotationValue::Literal(Literal::Simple {
+                    literal: count.to_string(),
+                }),
+                ann: AnnotationSet::default(),
+            }));
+        }
+    }
+    Ok(result)
+}
+
+// SetOntology has no sidecar. Carry diagnostics as nonlogical ontology
+// annotations so they survive cloning and repeated conversion without global
+// state. A source using these reserved IRIs can only *withhold* a guarantee.
+const TRIPLES: &str = "urn:rustdl:parse:unmapped-triples";
+const STRUCTURES: &str = "urn:rustdl:parse:unmapped-structures";
+
+pub(crate) fn diagnostic<A: ForIRI>(component: &Component<A>) -> Option<(&'static str, u32)> {
+    let Component::OntologyAnnotation(a) = component else {
+        return None;
+    };
+    let kind = match a.0.ap.0.as_ref() {
+        TRIPLES => "RDF/XML: unmapped triples",
+        STRUCTURES => "RDF/XML: unmapped structures",
+        _ => return None,
+    };
+    let AnnotationValue::Literal(Literal::Simple { literal }) = &a.0.av else {
+        return None;
+    };
+    Some((kind, literal.parse().unwrap_or(u32::MAX)))
+}
+
+// Infer only undeclared string metadata on explicitly declared schema
+// subjects. Inspect the entire graph, including triples already consumed.
+fn restore_annotation_declarations(triples: &mut Vec<Triple>) -> bool {
+    let mut schema = HashSet::new();
+    let mut excluded = HashSet::new();
+    for t in triples.iter() {
+        if let NamedOrBlankNode::NamedNode(n) = &t.subject {
+            excluded.insert(n);
+        }
+        if let Term::NamedNode(n) = &t.object {
+            excluded.insert(n);
+            if t.predicate == rdf::TYPE && schema_type(n.as_str()) {
+                schema.insert(&t.subject);
+            }
+        }
+    }
+    // Punning or a class assertion makes the subject ambiguous.
+    for t in triples.iter().filter(|t| t.predicate == rdf::TYPE) {
+        if !matches!(&t.object, Term::NamedNode(n) if schema_type(n.as_str())
+            || n.as_str() == "http://www.w3.org/1999/02/22-rdf-syntax-ns#Property"
+            || matches!(n.as_str().strip_prefix("http://www.w3.org/2002/07/owl#"),
+                Some("TransitiveProperty" | "SymmetricProperty" | "AsymmetricProperty" |
+                "ReflexiveProperty" | "IrreflexiveProperty" | "FunctionalProperty" | "InverseFunctionalProperty")))
+        {
+            schema.remove(&t.subject);
+        }
+    }
+    let mut candidates = HashSet::new();
+    for t in triples.iter() {
+        let p = &t.predicate;
+        if excluded.contains(p) {
+            continue;
+        }
+        if !matches!(t.subject, NamedOrBlankNode::NamedNode(_))
+            || !schema.contains(&t.subject)
+            || !matches!(&t.object, Term::Literal(l) if l.datatype() == oxrdf::vocab::xsd::STRING || l.language().is_some())
+            || [
+                "http://www.w3.org/1999/02/22-rdf-syntax-ns#",
+                "http://www.w3.org/2000/01/rdf-schema#",
+                "http://www.w3.org/2002/07/owl#",
+                "http://www.w3.org/2001/XMLSchema#",
+            ]
+            .iter()
+            .any(|ns| p.as_str().starts_with(ns))
+        {
+            excluded.insert(p);
+            candidates.remove(p);
+        } else {
+            candidates.insert(p);
+        }
+    }
+    let additions: Vec<_> = candidates
+        .into_iter()
+        .map(|p| {
+            Triple::new(
+                p.clone(),
+                rdf::TYPE,
+                NamedNodeRef::new_unchecked("http://www.w3.org/2002/07/owl#AnnotationProperty"),
+            )
+        })
+        .collect();
+    if additions.is_empty() {
+        return false;
+    }
+    triples.extend(additions);
+    true
+}
+
+fn schema_type(iri: &str) -> bool {
+    matches!(
+        iri.strip_prefix("http://www.w3.org/2002/07/owl#"),
+        Some("Class" | "Ontology" | "ObjectProperty" | "DatatypeProperty" | "AnnotationProperty")
+    ) || iri == "http://www.w3.org/2000/01/rdf-schema#Datatype"
+}
+
+fn list_predicate(iri: &str) -> bool {
+    matches!(
+        iri.strip_prefix("http://www.w3.org/2002/07/owl#"),
+        Some(
+            "intersectionOf"
+                | "unionOf"
+                | "oneOf"
+                | "disjointUnionOf"
+                | "members"
+                | "distinctMembers"
+                | "propertyChainAxiom"
+                | "hasKey"
+        )
+    )
+}
+
+type Cells = HashMap<BlankNode, Vec<usize>>;
+
+// Validate before changing any reference. Keep indices so members retain
+// their original identities, including anonymous individuals.
+fn spine<'a>(
+    mut id: &'a BlankNode,
+    cells: &Cells,
+    graph: &'a [Triple],
+    limit: usize,
+) -> Option<Vec<usize>> {
+    let mut path = Vec::new();
+    let mut visited = HashSet::new();
+    loop {
+        if path.len() == limit || !visited.insert(id) {
+            return None;
+        }
+        let (mut first, mut rest) = (None, None);
+        for &i in cells.get(id)? {
+            let triple = &graph[i];
+            if triple.predicate == rdf::FIRST && first.is_none() {
+                first = Some(i);
+            } else if triple.predicate == rdf::REST && rest.is_none() {
+                rest = Some(&triple.object);
+            } else if !(triple.predicate == rdf::TYPE
+                && matches!(&triple.object, Term::NamedNode(n) if *n == rdf::LIST))
+            {
+                return None;
+            }
+        }
+        path.push(first?);
+        match rest? {
+            Term::NamedNode(end) if *end == rdf::NIL => return Some(path),
+            Term::BlankNode(next) => id = next,
+            _ => return None,
+        }
+    }
+}
+
+// Index reified axioms by the complete triple, not just the shared target.
+fn annotation_targets(cells: &Cells, graph: &[Triple]) -> HashMap<Triple, Vec<usize>> {
+    let mut targets = HashMap::<Triple, Vec<usize>>::new();
+    for indices in cells.values() {
+        let (mut source, mut property, mut target) = (None, None, None);
+        for &i in indices {
+            let t = &graph[i];
+            match t.predicate.as_str() {
+                "http://www.w3.org/2002/07/owl#annotatedSource" => source = Some(&t.object),
+                "http://www.w3.org/2002/07/owl#annotatedProperty" => property = Some(&t.object),
+                "http://www.w3.org/2002/07/owl#annotatedTarget" => target = Some(i),
+                _ => {}
+            }
+        }
+        if let (Some(s), Some(Term::NamedNode(p)), Some(i)) = (source, property, target)
+            && list_predicate(p.as_str())
+            && let Ok(subject) = NamedOrBlankNode::try_from(s.clone())
+        {
+            targets
+                .entry(Triple::new(subject, p.clone(), graph[i].object.clone()))
+                .or_default()
+                .push(i);
+        }
+    }
+    targets
+}
+
+// horned-owl 7 consumes a collection on first use (retrieve_to_seq).
+// Copy only the first/rest spine for subsequent OWL references. In particular
+// never copy a member: it may be an anonymous individual or a restriction.
+fn retry_graph(src: &[u8]) -> Result<Option<Vec<u8>>, HornedError> {
+    let mut triples = Vec::<Triple>::new();
+    let mut cells = HashMap::<BlankNode, Vec<usize>>::new();
+    let mut seen = HashSet::new();
+    let mut repeats = Vec::new();
+    for quad in RdfParser::from_format(RdfFormat::RdfXml).for_reader(src) {
+        let t: Triple = quad
+            .map_err(|e| HornedError::invalid(e.to_string()))?
+            .into();
+        if let NamedOrBlankNode::BlankNode(id) = &t.subject {
+            cells.entry(id.clone()).or_default().push(triples.len());
+        }
+        if let Term::BlankNode(id) = &t.object
+            && list_predicate(t.predicate.as_str())
+            && !seen.insert(id.clone())
+        {
+            repeats.push((triples.len(), id.clone()));
+        }
+        triples.push(t);
+    }
+    let mut changed = restore_annotation_declarations(&mut triples);
+    if !repeats.is_empty() {
+        let mut targets = annotation_targets(&cells, &triples);
+        let mut remaining = triples.len().saturating_mul(4).max(1024);
+        let mut invalid = HashSet::new();
+        for (index, head) in repeats {
+            if invalid.contains(&head) {
+                continue;
+            }
+            let Some(path) = spine(&head, &cells, &triples, remaining) else {
+                invalid.insert(head);
+                continue;
+            };
+            remaining -= path.len();
+            let mut tail = Term::from(rdf::NIL);
+            for i in path.into_iter().rev() {
+                let fresh = BlankNode::default();
+                triples.push(Triple::new(
+                    fresh.clone(),
+                    rdf::FIRST,
+                    triples[i].object.clone(),
+                ));
+                triples.push(Triple::new(fresh.clone(), rdf::REST, tail));
+                tail = fresh.into();
+            }
+            if let Some(indices) = targets.remove(&triples[index]) {
+                for i in indices {
+                    triples[i].object = tail.clone();
+                }
+            }
+            triples[index].object = tail;
+            changed = true;
+        }
+    }
+    if !changed {
+        return Ok(None);
+    }
+    let mut out = RdfSerializer::from_format(RdfFormat::NTriples).for_writer(Vec::new());
+    for triple in &triples {
+        out.serialize_triple(triple)?;
+    }
+    Ok(Some(out.finish()?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_list_predicate_gets_distinct_heads_and_preserves_members() -> Result<(), HornedError> {
+        for name in [
+            "unionOf",
+            "oneOf",
+            "disjointUnionOf",
+            "members",
+            "distinctMembers",
+            "hasKey",
+        ] {
+            let xml = format!(
+                r#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:owl="http://www.w3.org/2002/07/owl#">
+                <rdf:Description rdf:about="urn:a"><owl:{name} rdf:nodeID="head"/></rdf:Description>
+                <rdf:Description rdf:about="urn:b"><owl:{name} rdf:nodeID="head"/></rdf:Description>
+                <rdf:List rdf:nodeID="head"><rdf:first rdf:nodeID="member"/><rdf:rest rdf:resource="http://www.w3.org/1999/02/22-rdf-syntax-ns#nil"/></rdf:List>
+                </rdf:RDF>"#
+            );
+            let graph = retry_graph(xml.as_bytes())?
+                .ok_or_else(|| HornedError::invalid(format!("no repair for {name}")))?;
+            let triples = RdfParser::from_format(RdfFormat::NTriples)
+                .for_reader(graph.as_slice())
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| HornedError::invalid(e.to_string()))?;
+            let heads: HashSet<_> = triples
+                .iter()
+                .filter(|t| t.predicate.as_str().ends_with(name))
+                .map(|t| &t.object)
+                .collect();
+            assert_eq!(heads.len(), 2, "{name}");
+            let members: Vec<_> = triples
+                .iter()
+                .filter(|t| t.predicate == rdf::FIRST)
+                .map(|t| &t.object)
+                .collect();
+            assert_eq!(members.len(), 2);
+            assert_eq!(members[0], members[1]);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn cycle_and_copy_limit_are_independent() {
+        let id = BlankNode::default();
+        let mut graph = vec![
+            Triple::new(id.clone(), rdf::FIRST, rdf::NIL),
+            Triple::new(id.clone(), rdf::REST, id.clone()),
+        ];
+        let cells = HashMap::from([(id.clone(), vec![0, 1])]);
+        assert!(spine(&id, &cells, &graph, 16).is_none());
+        graph[1].object = rdf::NIL.into();
+        assert!(spine(&id, &cells, &graph, 0).is_none());
+        assert_eq!(spine(&id, &cells, &graph, 1), Some(vec![0]));
+    }
+}

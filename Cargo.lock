@@ -906,6 +906,8 @@ dependencies = [
  "horned-owl",
  "owl-dl-strings",
  "oxiri",
+ "oxrdf",
+ "oxrdfio",
  "proptest",
  "roxmltree",
  "smallvec",

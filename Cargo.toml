@@ -55,6 +55,8 @@ rustdl = { path = "crates/rustdl", version = "0.8.1" }
 oxiri = "0.2"
 roxmltree = "0.21"
 horned-owl = { version = "7.0", default-features = false }
+oxrdf = "0.3.4"
+oxrdfio = "0.2.6"
 
 hashbrown = "0.15"
 smallvec = { version = "1.13", features = ["const_generics", "union"] }

@@ -14,6 +14,8 @@ categories.workspace = true
 [dependencies]
 horned-owl.workspace = true
 oxiri.workspace = true
+oxrdf.workspace = true
+oxrdfio.workspace = true
 roxmltree.workspace = true
 hashbrown.workspace = true
 smallvec.workspace = true

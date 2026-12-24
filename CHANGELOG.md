@@ -7,6 +7,9 @@ All notable changes to rustdl are documented here. Format is based on
 ## [Unreleased]
 
 ### Fixed
+- Recover shared OWL lists in RDF/XML. Partial reads still load. Parser-reported
+  unmapped triples and structures appear in `dropped`, trigger warnings and prevent
+  a completeness guarantee (#843).
 - OWL/XML readers resolve relative prefix namespaces against explicit
   `xml:base` values before expanding abbreviated IRIs. This keeps class
   and property references aligned with their full IRIs (#854).

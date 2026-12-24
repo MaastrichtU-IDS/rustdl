@@ -971,8 +971,9 @@ def _warn_if_dropped(name: str, dropped, stacklevel: int = 3) -> None:
     pairs = sorted(dropped.items()) if isinstance(dropped, dict) else list(dropped)
     if pairs:
         kinds = ", ".join(f"{k} ×{n}" for k, n in pairs)
+        unit = "item(s)" if any(k.startswith("RDF/XML:") for k, _ in pairs) else "axiom(s)"
         _warnings.warn(
-            f"{name}: {sum(n for _, n in pairs)} axiom(s) not understood and dropped "
+            f"{name}: {sum(n for _, n in pairs)} {unit} not understood and dropped "
             f"({kinds}); the answer is computed over a weaker ontology, so an "
             "entailment may be missing (see DroppedAxiomsWarning).",
             DroppedAxiomsWarning,

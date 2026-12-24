@@ -490,6 +490,24 @@ def test_complex_disjoint_unverified_is_its_own_signal(tmp_path, monkeypatch):
     assert not any("#613" in str(w.message) for w in rec)
 
 
+def test_unmapped_rdf_does_not_certify_partial_ontology(tmp_path):
+    data = b"""<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+        xmlns:rdfs="http://www.w3.org/2000/01/rdf-schema#"
+        xmlns:owl="http://www.w3.org/2002/07/owl#">
+      <owl:Class rdf:about="http://ex/X">
+        <rdfs:subClassOf rdf:nodeID="missing"/>
+      </owl:Class>
+    </rdf:RDF>"""
+    with pytest.warns(rustdl.DroppedAxiomsWarning, match="RDF/XML: unmapped triples"):
+        result = rustdl.classify_bytes(data, format="rdf-xml")
+    assert result.completeness_guaranteed is False
+    assert dict(result.dropped)["RDF/XML: unmapped triples"] == 1
+    path = tmp_path / "partial.rdf"
+    path.write_bytes(data)
+    with pytest.warns(rustdl.DroppedAxiomsWarning, match="RDF/XML: unmapped triples"):
+        rustdl.class_expression_satisfiable(str(path), "<http://ex/X>")
+
+
 def test_scoped_xml_base(fixtures_dir):
     base = fixtures_dir / "owx-base"
     result = rustdl.classify_bytes((base / "fp-nested.owx").read_bytes(), format="owx")

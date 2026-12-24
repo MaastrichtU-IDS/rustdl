@@ -40,7 +40,9 @@ result = rustdl.classify(pizza())
 
 print(f"{len(result.classes)} classes, {len(result.unsatisfiable)} unsatisfiable, "
       f"complete={result.complete}")
-# -> 88 classes, 0 unsatisfiable, complete=True
+# -> 92 classes, 0 unsatisfiable, complete=True
+# complete tracks timeouts. The two imports remain unresolved, so
+# result.completeness_guaranteed is False.
 
 # Query the computed hierarchy
 print(result.is_subclass(PIZZA_NS + "BoxedPizza", PIZZA_NS + "Pizza"))
@@ -69,7 +71,7 @@ is the namespace, so a class IRI is the namespace plus the local name.
 
 | helper | ontology | classes | notes |
 |---|---|---|---|
-| `pizza()` / `PIZZA_NS` | ontostart pizza | 88 | SULO-aligned pizza-making ontology; classifies instantly + complete |
+| `pizza()` / `PIZZA_NS` | ontostart pizza | 92 | SULO-aligned pizza-making ontology |
 | `sulo()` / `SULO_NS` | SULO (Simple Upper-Level Ontology) | 17 | tiny; classifies in milliseconds |
 | `sio()` / `SIO_NS` | SIO (Semanticscience Integrated Ontology) | ~1600 | realistic larger workload; takes tens of seconds. Class IRIs are numeric codes, e.g. `SIO_NS + "SIO_000006"` ("process") |
 

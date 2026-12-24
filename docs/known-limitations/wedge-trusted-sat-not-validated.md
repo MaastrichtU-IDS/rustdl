@@ -125,6 +125,24 @@ retry checks class emptiness only. It does not revisit pair refutations
 from the flagged graph or certify completeness. On `n7_qualmax`, for
 example, four of nine flagged classes are empty and five are satisfiable.
 
+## Known misses at the defaults (#754 and #765)
+
+With the recheck off, `classify` still reports some unsatisfiable classes of these
+shapes as satisfiable. Each miss is signalled with `completeness_guaranteed: false` and a
+non-zero `trusted_sat_refutations`. `rustdl sat` and the recheck find them all.
+
+- **Stacked delivery (#754):** 11 of the 70 adversarial cases from the #807 and #814
+  reviews. They need a maximum on a superclass, a qualified maximum, an
+  inverse-functional role, an indirect class implication, or a return over several edges.
+- **Functional self-predecessors (#765):** the clash of `w0724` when
+  - the role is reflexive or symmetric instead of having an explicit self-loop;
+  - the maximum of one comes from a universal over an inverse role;
+  - the `r`-successor is in a subclass of the class, or in an equivalent conjunction.
+
+The cases and HermiT's answers are on branch `fixtures/codex-754`, in
+`recheck-754-765/`. The recheck stays off by default. On the 34 ORE files measured in
+#827 it changed no answer, and most files with flagged classes became `incomplete`.
+
 ## Diagnostic: `RUSTDL_WEDGE_BLOCK_VALIDATE=1` (default off)
 
 At every top-level wedge `Sat` (classify's wedge and the consistency wedge) the flag checks the

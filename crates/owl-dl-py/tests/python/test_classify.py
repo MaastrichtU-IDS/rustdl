@@ -488,3 +488,11 @@ def test_complex_disjoint_unverified_is_its_own_signal(tmp_path, monkeypatch):
     assert r.complex_disjoint_unverified == 0
     assert "http://ex.org/D" in r.unsatisfiable
     assert not any("#613" in str(w.message) for w in rec)
+
+
+@pytest.mark.parametrize(("fixture", "prefix"), [("accent", "éa"), ("japan", "猫aa"), ("single", "é")])
+def test_unicode_prefix_query(fixtures_dir, fixture, prefix):
+    path = fixtures_dir / "owx-unicode" / f"{fixture}-miss-short.owx"
+    result = rustdl.classify_bytes(path.read_bytes(), format="owx")
+    assert result.unsatisfiable == ["http://ex.org/u/A"]
+    assert not rustdl.class_expression_satisfiable(str(path), f"{prefix}:A")

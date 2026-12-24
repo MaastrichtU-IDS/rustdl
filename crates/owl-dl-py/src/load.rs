@@ -5,10 +5,10 @@ use horned_owl::curie::PrefixMapping;
 use horned_owl::io::ParserConfiguration;
 use horned_owl::io::ofn::reader::read as read_ofn;
 use horned_owl::io::omn::reader::read as read_omn;
-use horned_owl::io::owx::reader::read as read_owx;
 use horned_owl::io::rdf::reader::{ConcreteRcRDFOntology, read as read_rdf};
 use horned_owl::model::RcStr;
 use horned_owl::ontology::set::SetOntology;
+use owl_dl_core::owx::read_owx;
 use pyo3::PyResult;
 use std::io::Cursor;
 use std::path::Path;
@@ -141,7 +141,7 @@ fn parse_with_format_pm_here(
     let cfg = ParserConfiguration::default();
     let result = match format {
         "ofn" => read_ofn(&mut reader, cfg).map(|(o, pm): (SetOntology<RcStr>, _)| (o, pm)),
-        "owx" => read_owx(&mut reader, cfg).map(|(o, pm): (SetOntology<RcStr>, _)| (o, pm)),
+        "owx" => read_owx(src).map(|(o, pm): (SetOntology<RcStr>, _)| (o, pm)),
         // rdf::reader::read exposes no PrefixMapping; use the default (empty) one.
         "rdf-xml" | "rdf" => read_rdf(&mut reader, cfg.into())
             .map(|(o, _): (ConcreteRcRDFOntology, _)| (o.into(), PrefixMapping::default())),
@@ -235,7 +235,7 @@ fn parse_with_format_here(src: &str, format: &str) -> PyResult<SetOntology<RcStr
     let cfg = ParserConfiguration::default();
     let result = match format {
         "ofn" => read_ofn(&mut reader, cfg).map(|(o, _): (SetOntology<RcStr>, _)| o),
-        "owx" => read_owx(&mut reader, cfg).map(|(o, _): (SetOntology<RcStr>, _)| o),
+        "owx" => read_owx(src).map(|(o, _): (SetOntology<RcStr>, _)| o),
         // rdf::reader::read returns ConcreteRDFOntology; convert via the
         // From<ConcreteRDFOntology> impl that horned-owl provides for SetOntology.
         "rdf-xml" | "rdf" => {

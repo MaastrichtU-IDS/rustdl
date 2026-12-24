@@ -6566,6 +6566,7 @@ fn classify_top_down_internal_impl(
     //    transitively closed via BFS over `direct_supers`.
     let t_matrix = Instant::now();
     let mut entailed = EntailmentMatrix::new(n);
+    let mut empty_super = false;
     // Reused BFS-visited buffer with per-row generation stamps: `visited_gen[j]
     // == gen` means "visited this row". Bumping `gen` resets it in O(1), avoiding
     // the O(n²) `vec![false; n]`-per-class allocation (fatal on 55k-class onts).
@@ -6582,6 +6583,7 @@ fn classify_top_down_internal_impl(
         for j_id in closure.subsumers_of(i_id) {
             if let Some(j) = reported.report_pos(j_id) {
                 entailed.insert(i, j);
+                empty_super |= !unsatisfiable_idxs.is_empty() && unsatisfiable_idxs.contains(&j);
             }
         }
         // BFS over direct_supers starting from `i` to pick up the
@@ -6636,14 +6638,17 @@ fn classify_top_down_internal_impl(
                 Err(e) => return Err(e),
             }
         }
-        if stats.wedge_changed > 0 {
-            close_unsatisfiable(
-                &mut entailed,
-                &mut unsatisfiable_idxs,
-                n,
-                required_by(internal, &reported),
-            );
-        }
+    }
+    // A bounded probe can prove P empty but stall on C even when the
+    // saturation seed already proves C ⊑ P. Reduction drops empty columns,
+    // so propagate that proof before the edge disappears (#842).
+    if stats.wedge_changed > 0 || empty_super {
+        let requirements = if stats.wedge_changed > 0 {
+            required_by(internal, &reported)
+        } else {
+            HashMap::new()
+        };
+        close_unsatisfiable(&mut entailed, &mut unsatisfiable_idxs, n, requirements);
     }
 
     stats.matrix_wall_ms = elapsed_ms(t_matrix);

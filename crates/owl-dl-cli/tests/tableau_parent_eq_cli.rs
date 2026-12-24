@@ -1036,6 +1036,39 @@ fn mirrored_chain_prefix_prevents_a_false_sat_at_the_state_cap() {
     }
 }
 
+// #674, review-815/can.hermit. Each control omits disjointness.
+fn check_prefix_sources(name: &str, classes: &[&str]) {
+    for env in [&[][..], &[("RUSTDL_NONSIMPLE_MAX_STATES", "1")][..]] {
+        for (suffix, expected) in [("", "unsat"), ("_ctl", "sat")] {
+            let path = fixture(&format!("{name}{suffix}"));
+            for class in classes {
+                let iri = format!("http://ex/#{class}");
+                let (code, out, err) = run_bounded(&["sat", &path, &iri], env, 120);
+                assert_eq!(
+                    (code, out.trim()),
+                    (Some(0), expected),
+                    "{path} {iri} {env:?} {err}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn different_prefix_sources_preserve_the_universal() {
+    check_prefix_sources("c09_diffsrc", &["P", "Q", "W", "X"]);
+}
+
+#[test]
+fn sibling_prefix_preserves_the_derived_guard() {
+    check_prefix_sources("c12_sibling", &["P", "Q", "X"]);
+}
+
+#[test]
+fn transitive_prefix_preserves_the_source_reader() {
+    check_prefix_sources("c11_trans_prefix", &["P", "Q", "X"]);
+}
+
 // #674: W reaches Z via a r r r or its mirror. Only the positive fixtures make Z
 // disjoint from D, which the universal on t3 requires at the endpoint.
 fn check_nested_prefix(name: &str) {

@@ -8,7 +8,13 @@ fn classify(name: &str, recheck: bool, cap: bool) -> Value {
         cmd.env_remove(key);
     }
     if recheck {
-        cmd.env("RUSTDL_WEDGE_RECHECK_FLAGGED", "1");
+        cmd.env("RUSTDL_WEDGE_RECHECK_FLAGGED", "1")
+            .env("RAYON_NUM_THREADS", "2");
+        if name == "n7_qualmax" {
+            // Keep the initial probe cap independent of the deep retries.
+            cmd.env("RUSTDL_UNSAT_PROBE_MS", "1")
+                .env("RUSTDL_WEDGE_RECHECK_MS", "1000");
+        }
     }
     if cap {
         cmd.env("RUSTDL_QUERY_MAX_NODES", "1");

@@ -4744,6 +4744,31 @@ fn flag_cut_probes(cut: std::sync::Mutex<Vec<CutProbe>>, stats: &mut Classificat
     }
 }
 
+/// Independent of the initial unsat probe and pair budgets. Zero removes
+/// only the per-class limit, never the global classification deadline.
+fn wedge_recheck_budget() -> Option<std::time::Duration> {
+    let ms = std::env::var("RUSTDL_WEDGE_RECHECK_MS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(50);
+    (ms != 0).then(|| std::time::Duration::from_millis(ms))
+}
+
+fn recheck_class(
+    prepared: &PreparedOntology,
+    id: owl_dl_core::ClassId,
+    global_deadline: Option<Instant>,
+    budget: Option<std::time::Duration>,
+) -> Result<Option<bool>, ReasonError> {
+    let _cap = crate::single_query_node_cap();
+    let query = |pool: &mut ConceptPool| pool.atomic(id);
+    match effective_deadline(global_deadline, budget) {
+        Some(d) if Instant::now() >= d => Ok(None),
+        Some(d) => prepared.decide_deep_with_deadline(d, query),
+        None => prepared.decide_query_raw(query).map(|r| r.0),
+    }
+}
+
 /// The per-class budget the unsat probe should use: the pair budget, capped by
 /// [`unsat_probe_cap`] when set.
 fn unsat_probe_budget(per_pair: Option<std::time::Duration>) -> Option<std::time::Duration> {
@@ -6510,18 +6535,17 @@ fn classify_top_down_internal_impl(
     // Keep the hierarchy evidence from the original walk, including edges to
     // newly empty classes. Close downwards before inconsistency and reduction.
     if !stats.wedge_block_flagged_sat_classes.is_empty() && crate::wedge_recheck_flagged_enabled() {
-        let _cap = crate::single_query_node_cap();
-        for iri in &stats.wedge_block_flagged_sat_classes {
-            let i = index[iri];
-            let id = reported.class_id(i);
-            let query = |pool: &mut ConceptPool| pool.atomic(id);
-            let deadline =
-                effective_deadline(global_deadline, unsat_probe_budget(per_pair_timeout));
-            let result = match deadline {
-                Some(d) if Instant::now() >= d => Ok(None),
-                Some(d) => prepared.decide_deep_with_deadline(d, query),
-                None => prepared.decide_query_raw(query).map(|r| r.0),
-            };
+        let budget = wedge_recheck_budget();
+        // Start each clock on its worker. Node cap overrides are thread-local.
+        // Apply verdicts in report order only after all readers finish.
+        let results: Vec<_> =
+            crate::par_map_collect(&stats.wedge_block_flagged_sat_classes, |iri| {
+                let i = index[iri];
+                let result =
+                    recheck_class(&prepared, reported.class_id(i), global_deadline, budget);
+                (i, result)
+            });
+        for (i, result) in results {
             stats.wedge_rechecked += 1;
             match result {
                 Ok(Some(false)) => {
@@ -7369,6 +7393,26 @@ EquivalentClasses(:C5 ObjectAllValuesFrom(:r1 ObjectUnionOf(:C5 :C2)))
 SubClassOf(:C2 ObjectSomeValuesFrom(:r0 ObjectHasSelf(ObjectInverseOf(:r1))))
 EquivalentClasses(:C1 ObjectSomeValuesFrom(:r0 :C4))
 )";
+
+    #[test]
+    fn wedge_recheck_respects_expired_global_even_without_local_limit() {
+        let internal =
+            owl_dl_core::convert::convert_ontology(&parse("Ontology(Declaration(Class(<urn:A>)))"))
+                .expect("convert");
+        let id = ReportedClasses::collect(&internal).class_id(0);
+        let prepared = PreparedOntology::from_internal(internal).expect("prepare");
+        let expired = Some(Instant::now());
+        for local in [None, Some(std::time::Duration::from_secs(1))] {
+            assert_eq!(
+                recheck_class(&prepared, id, expired, local).expect("cut"),
+                None
+            );
+            assert_eq!(
+                recheck_class(&prepared, id, None, local).expect("decide"),
+                Some(true)
+            );
+        }
+    }
 
     #[test]
     fn guarded_retry_candidate_still_needs_block_verification() {

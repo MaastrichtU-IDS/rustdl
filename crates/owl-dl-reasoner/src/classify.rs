@@ -1052,7 +1052,7 @@ pub struct ClassificationStats {
     pub wedge_block_flagged_sat_classes: Vec<String>,
     /// Flagged class answers tried again by the main tableau.
     pub wedge_rechecked: usize,
-    /// Direct rechecks that established unsatisfiability, excluding propagated subclasses.
+    /// Direct rechecks that established unsatisfiability, excluding classes inferred empty by propagation.
     pub wedge_changed: usize,
     /// Rechecks without a verdict. Each records an incomplete unsat probe.
     pub wedge_undecided: usize,
@@ -4926,10 +4926,75 @@ fn classification_cut(stats: &ClassificationStats) -> bool {
     stats.timed_out_pairs > 0 || stats.prep_timed_out || stats.consistency_undetermined
 }
 
-fn close_unsatisfiable(entailed: &mut EntailmentMatrix, unsat: &mut HashSet<usize>, n: usize) {
+/// If C requires a D witness, an empty D implies an empty C. This is
+/// *not* a subsumption edge. Read only positive requirements from the
+/// converted axioms, never edges or labels of a candidate model.
+fn required_by(
+    internal: &InternalOntology,
+    reported: &ReportedClasses,
+) -> HashMap<usize, Vec<usize>> {
+    let pool = &internal.concepts;
+    let position = |id| match pool.get(id) {
+        ConceptExpr::Atomic(c) => reported.report_pos(*c),
+        _ => None,
+    };
+    let mut users = HashMap::<usize, Vec<usize>>::new();
+    let mut add = |sub, sup| {
+        let Some(source) = position(sub) else { return };
+        let mut pending = vec![sup];
+        while let Some(id) = pending.pop() {
+            match pool.get(id) {
+                ConceptExpr::And(parts) => pending.extend(parts.iter().copied()),
+                ConceptExpr::Some(_, filler) | ConceptExpr::Min(1.., _, filler) => {
+                    if let Some(target) = position(*filler) {
+                        users.entry(target).or_default().push(source);
+                    }
+                }
+                _ => {}
+            }
+        }
+    };
+    for ax in &internal.axioms {
+        match ax {
+            Axiom::SubClassOf { sub, sup } => add(*sub, *sup),
+            Axiom::EquivalentClasses(members) => {
+                // Named peers are already related by the hierarchy.
+                if let Some(&name) = members.iter().find(|&&id| position(id).is_some()) {
+                    for &sup in members {
+                        add(name, sup);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    users
+}
+
+fn close_unsatisfiable(
+    entailed: &mut EntailmentMatrix,
+    unsat: &mut HashSet<usize>,
+    n: usize,
+    mut requirements: HashMap<usize, Vec<usize>>,
+) {
     // `i ⊑ j` and `j` unsatisfiable make `i` unsatisfiable: close that, so a pair
     // united from one run and an unsat class from the other agree.
+    // A newly empty subclass can itself be a required filler (#754, #765).
+    let mut pending: Vec<_> = requirements
+        .keys()
+        .filter(|i| unsat.contains(i))
+        .copied()
+        .collect();
     loop {
+        while let Some(filler) = pending.pop() {
+            if let Some(sources) = requirements.remove(&filler) {
+                for source in sources {
+                    if unsat.insert(source) {
+                        pending.push(source);
+                    }
+                }
+            }
+        }
         let newly: Vec<usize> = (0..n)
             .filter(|i| !unsat.contains(i))
             .filter(|&i| {
@@ -4941,6 +5006,9 @@ fn close_unsatisfiable(entailed: &mut EntailmentMatrix, unsat: &mut HashSet<usiz
             .collect();
         if newly.is_empty() {
             break;
+        }
+        if !requirements.is_empty() {
+            pending.extend(newly.iter().copied());
         }
         unsat.extend(newly);
     }
@@ -4989,7 +5057,12 @@ fn merge_complex_disjoint_tiers(w: Classification, f: Classification) -> Classif
             }
         }
     }
-    close_unsatisfiable(&mut base.entailed, &mut base.unsatisfiable_idxs, n);
+    close_unsatisfiable(
+        &mut base.entailed,
+        &mut base.unsatisfiable_idxs,
+        n,
+        HashMap::new(),
+    );
     base.stats.complex_disjoint_unverified = unverified;
     base.direct_index = std::sync::OnceLock::new();
     // Rows were just edited; only the closure below may re-establish transitivity.
@@ -6564,7 +6637,12 @@ fn classify_top_down_internal_impl(
             }
         }
         if stats.wedge_changed > 0 {
-            close_unsatisfiable(&mut entailed, &mut unsatisfiable_idxs, n);
+            close_unsatisfiable(
+                &mut entailed,
+                &mut unsatisfiable_idxs,
+                n,
+                required_by(internal, &reported),
+            );
         }
     }
 
@@ -9928,7 +10006,12 @@ mod complex_disjoint_merge_tests {
     fn newly_empty_super_closes_subclasses_and_equivalences() {
         let mut c = cls(5, &[(0, 1), (1, 2), (2, 1), (2, 3)], &[], 0);
         c.unsatisfiable_idxs.insert(3);
-        close_unsatisfiable(&mut c.entailed, &mut c.unsatisfiable_idxs, 5);
+        close_unsatisfiable(
+            &mut c.entailed,
+            &mut c.unsatisfiable_idxs,
+            5,
+            HashMap::new(),
+        );
         assert_eq!(c.equivalent_classes("C3"), ["C0", "C1", "C2", "C3"]);
         assert!(c.is_subclass("C0", "C4"));
         assert!(!c.is_subclass("C4", "C0"));

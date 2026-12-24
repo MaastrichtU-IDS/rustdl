@@ -1,6 +1,8 @@
 //! RDF/XML input shared by the CLI, Python bindings and benchmark runner.
 //! Report unmapped content identified by the RDF reader.
 
+mod header;
+
 use horned_owl::error::HornedError;
 use horned_owl::io::RDFParserConfiguration;
 use horned_owl::io::rdf::reader::{self, ConcreteRcRDFOntology};
@@ -19,20 +21,19 @@ use std::collections::{HashMap, HashSet};
 pub fn read_rdf_xml(src: &[u8]) -> Result<SetOntology<RcStr>, HornedError> {
     let (mut ontology, mut rest): (ConcreteRcRDFOntology, _) =
         reader::read(&mut &src[..], RDFParserConfiguration::default())?;
-    if rest.is_complete() {
-        return Ok(ontology.into());
-    }
     // A failed optional repair must not turn a usable parse into an error.
     let config = RDFParserConfiguration {
         format: Some(RdfFormat::NTriples),
         ..Default::default()
     };
-    if let Ok(Some(bytes)) = retry_graph(src)
+    if !rest.is_complete()
+        && let Ok(Some(bytes)) = retry_graph(src)
         && let Ok(repaired) = reader::read(&mut bytes.as_slice(), config)
     {
         (ontology, rest) = repaired;
     }
     let mut result: SetOntology<RcStr> = ontology.into();
+    let unresolved = header::recover(&mut result);
     // The parser has already collapsed some structures, so count those
     // separately rather than guessing how many source triples they represent.
     let triples = rest.simple.len()
@@ -48,7 +49,11 @@ pub fn read_rdf_xml(src: &[u8]) -> Result<SetOntology<RcStr>, HornedError> {
         + rest.atom.len()
         + rest.ann_map.len();
     let b = Build::new_rc();
-    for (iri, count) in [(TRIPLES, triples), (STRUCTURES, structures)] {
+    for (iri, count) in [
+        (TRIPLES, triples),
+        (STRUCTURES, structures),
+        (HEADER, unresolved),
+    ] {
         if count > 0 {
             result.insert(OntologyAnnotation(Annotation {
                 ap: b.annotation_property(iri),
@@ -65,6 +70,7 @@ pub fn read_rdf_xml(src: &[u8]) -> Result<SetOntology<RcStr>, HornedError> {
 // SetOntology has no sidecar. Carry diagnostics as nonlogical ontology
 // annotations so they survive cloning and repeated conversion without global
 // state. A source using these reserved IRIs can only *withhold* a guarantee.
+const HEADER: &str = "urn:rustdl:parse:logical-header";
 const TRIPLES: &str = "urn:rustdl:parse:unmapped-triples";
 const STRUCTURES: &str = "urn:rustdl:parse:unmapped-structures";
 
@@ -73,6 +79,7 @@ pub(crate) fn diagnostic<A: ForIRI>(component: &Component<A>) -> Option<(&'stati
         return None;
     };
     let kind = match a.0.ap.0.as_ref() {
+        HEADER => "RDF/XML: unresolved logical ontology annotations",
         TRIPLES => "RDF/XML: unmapped triples",
         STRUCTURES => "RDF/XML: unmapped structures",
         _ => return None,

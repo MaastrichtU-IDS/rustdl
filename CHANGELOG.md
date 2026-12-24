@@ -7,6 +7,8 @@ All notable changes to rustdl are documented here. Format is based on
 ## [Unreleased]
 
 ### Fixed
+- `classify` and `consistent` retry stalled probes with the previous blocking rules
+  and a fresh budget when the joint parent guard refused a block (#842).
 - `classify` finds more unsatisfiable classes at the defaults: those where two copied children
   together break a maximum of one, or complete a disjointness at their parent (#661, #837). This
   includes the five variants of #765 listed as known misses in 0.8.1.

@@ -10,6 +10,12 @@ All notable changes to rustdl are documented here. Format is based on
 - OWL/XML readers resolve relative prefix namespaces against explicit
   `xml:base` values before expanding abbreviated IRIs. This keeps class
   and property references aligned with their full IRIs (#854).
+- Chain-derived property ranges no longer cause silent misses in `classify`, `sat`,
+  `subclass` and `explain`. When the last role lacks a required range, the reasoner
+  consults the tableau and withholds the EL completeness guarantee (#840).
+  Composed chains whose last roles cover every required range can now qualify
+  for pure EL. On inputs that lose certification, individual queries can become
+  much slower. By default `sat` and `subclass` have no time limit.
 - `DisjointUnion` now enforces coverage of the domain for `owl:Thing` and
   emptiness of every member for `owl:Nothing`, including when duplicate
   operands collapse to a single member.

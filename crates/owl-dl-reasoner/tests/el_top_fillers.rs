@@ -3,9 +3,9 @@
 //! reported with `completeness_guaranteed: true` (the D10 shape); the reproducers are
 //! the generated net's (`el_guaranteed`, seed 20261106), Konclude and `HermiT` agreeing.
 //!
-//! Every positive case asserts the subsumption on BOTH surfaces (classify, which
-//! takes the pure-EL saturation path, and the per-pair `is_subclass_of`), and that
-//! the file is pure EL with the guarantee on, so a pass is a pass under the claim.
+//! Every positive case checks classification and the per-pair query. All except
+//! the uncovered chain range (#840) also require pure-EL certification. That
+//! case exercises the saturator independently of the fragment gate.
 //! The negative cases are FP controls; they already hold on main and are kept as
 //! controls (a sabotage that over-derives turns them red).
 #![allow(clippy::unwrap_used)]
@@ -189,13 +189,21 @@ fn nested_top_fact_carries_the_inner_range() {
 /// `s`-successor under the `r` edge (#84's chain range).
 #[test]
 fn nested_top_fact_carries_the_chain_range() {
-    derives(
+    let o = onto(
         "SubObjectPropertyOf(ObjectPropertyChain(:r :s) :t) ObjectPropertyRange(:t :F)
          SubClassOf(:X ObjectSomeValuesFrom(:r ObjectSomeValuesFrom(:s owl:Thing)))
          SubClassOf(ObjectSomeValuesFrom(:r ObjectSomeValuesFrom(:s :F)) :W)",
-        "X",
-        "W",
     );
+    // The syntactically nested fact still exercises #84's range fold.
+    // #840 withholds certification because s lacks its own range.
+    let (x, w) = (iri("X"), iri("W"));
+    let saturated = owl_dl_reasoner::classify_saturation_only(&o).unwrap();
+    assert!(saturated.is_subclass(&x, &w));
+    let c = owl_dl_reasoner::classify(&o).unwrap();
+    assert_ne!(c.stats().fragment, FragmentClassification::PureEl);
+    assert!(!c.stats().completeness_guaranteed());
+    assert!(c.is_subclass(&x, &w));
+    assert!(owl_dl_reasoner::is_subclass_of(&o, &x, &w).unwrap());
 }
 
 /// An And-LHS operand `∃r.⊤` used to drop the whole conjunctive trigger.

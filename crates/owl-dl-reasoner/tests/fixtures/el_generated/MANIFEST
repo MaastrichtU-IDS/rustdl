@@ -7,7 +7,9 @@ Oracle:          Konclude v0.7.0-1138 and HermiT (robot.jar), agreement only
 Certified:       `certified` per case = classify's `completeness_guaranteed` in run
                  fix435b (rustdl 5f325194, #439's head, merged as 6ae07d54), the build
                  the fixture was frozen against;
-                 the test fails if a certified case stops being certified.
+                 the test pins 13 uncovered chain ranges as no longer certified
+                 (#840, UNCOVERED in el_generated_guard.rs). It still checks
+                 all 300 answers in both directions. Other exits fail.
 Selection:       all 101 cases the source run bucketed `finding`, then a
                  stratified sample of the other `agree` cases (round-robin over motifs,
                  random.Random(20261106)), 300 cases in all.

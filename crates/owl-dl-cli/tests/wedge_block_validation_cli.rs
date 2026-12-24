@@ -9,6 +9,7 @@
 //!
 //! | fixture | shape | `HermiT` unsat |
 //! |---|---|---|
+//! | `cx2` | a witness on a functional role forced onto the predecessor | A B G P Q |
 //! | `im1` | a `≤` reaches the parent through `∀U⁻.≤1R` (an `at_most`, not a label) | A G P Q |
 //! | `joint_le` | two blocked children of one parent violate a `≤1` only together | A1 A2 B G P Q |
 //! | `joint_cl` | two blocked children violate one clause with two successor variables | A1 B1 G P Q |
@@ -94,6 +95,9 @@ fn set(names: &[&str]) -> BTreeSet<String> {
 /// `HermiT`'s unsatisfiable classes for each classify sentinel.
 const SENTINELS: &[(&str, &[&str])] = &[
     ("im1", &["A", "G", "P", "Q"]),
+    ("cx2", &["A", "B", "G", "P", "Q"]),
+    ("im1_wide", &["A", "G", "P", "Q"]),
+    ("cx2_wide", &["A", "B", "G", "P", "Q"]),
     ("joint_le", &["A1", "A2", "B", "G", "P", "Q"]),
     ("joint_cl", &["A1", "B1", "G", "P", "Q"]),
     ("d2", &["A", "G", "P", "Q"]),
@@ -130,7 +134,39 @@ fn assert_hermit(name: &str) {
 }
 
 #[test]
-#[ignore = "#661: im1, a `≤` on the parent (`∀U⁻.≤1R`) read through a subset block; the wedge's Sat is trusted"]
+fn cx2_matches_hermit() {
+    assert_hermit("cx2");
+}
+
+/// Four U-witnesses allow an equal blocker to be blocked in turn.
+#[test]
+fn parent_obligations_survive_blocker_chains() {
+    assert_hermit("im1_wide");
+    assert_hermit("cx2_wide");
+}
+
+/// No clash without both role inclusions, or when the witnesses
+/// can merge. The original controls drop the maximum or functionality.
+#[test]
+fn parent_obligation_controls_stay_satisfiable_without_cuts() {
+    for name in [
+        "im1_ctl",
+        "cx2_ctl",
+        "im1_merge_ctl",
+        "cx2_merge_ctl",
+        "im1_no_inverse_ctl",
+        "im1_no_subrole_ctl",
+        "im1_wide_ctl",
+        "cx2_wide_ctl",
+    ] {
+        let v = json_args("classify", PAIR_MS, name);
+        assert_eq!(v["incomplete"], false, "{name}");
+        assert_eq!(v["consistent"], true, "{name}");
+        assert!(unsat(&v).is_empty(), "{name}: {v}");
+    }
+}
+
+#[test]
 fn im1_matches_hermit() {
     assert_hermit("im1");
 }
@@ -537,11 +573,9 @@ fn each_wrongly_satisfiable_class_is_answered_from_a_flagged_exit() {
 /// What the defaults still miss of [`WRONG_CLASSES`] (`HermiT`), with the guard on (#754).
 const STILL_WRONG: &[(&str, &[&str])] = &[
     ("cx1", &["P", "Q"]),
-    ("cx2", &["P", "Q"]),
     ("joint_le", &["P", "Q"]),
     ("joint_cl", &["P", "Q"]),
     ("eb1", &["Q"]),
-    ("im1", &["Q"]),
     ("d2", &["Q"]),
     ("gp4a", &["Q"]),
     ("gp4b", &["Q"]),

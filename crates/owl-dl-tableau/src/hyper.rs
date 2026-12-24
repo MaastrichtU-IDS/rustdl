@@ -1696,6 +1696,8 @@ pub struct ClauseIndexes {
     // #754: keep disjunctions out of Horn event dispatch. Only edge
     // returns with class alternatives can participate in the scoped guard.
     return_choices: hashbrown::HashMap<ClassId, SmallVec<[usize; 1]>>,
+    /// #661: signed parent-to-child role -> (clause, parent variable).
+    parent_constraints: hashbrown::HashMap<Role, SmallVec<[(usize, Var); 1]>>,
     /// What [`HyperEngine::compute_visible_nominals`] reads from these base
     /// clauses, computed once and shared by every engine built on this index.
     /// Classify builds an engine per class and per pair, so scanning every
@@ -1980,6 +1982,8 @@ pub struct ClauseIndexDelta {
     // #754: keep disjunctions out of Horn event dispatch. Only edge
     // returns with class alternatives can participate in the scoped guard.
     return_choices: hashbrown::HashMap<ClassId, SmallVec<[usize; 1]>>,
+    /// #661: signed parent-to-child role -> (clause, parent variable).
+    parent_constraints: hashbrown::HashMap<Role, SmallVec<[(usize, Var); 1]>>,
     /// Pairwise disjointness contributed by the extra clauses (the per-pair
     /// `¬sup` clash pair; advisor B4 — consulted alongside the shared base
     /// set, never cloned into it).
@@ -2017,6 +2021,7 @@ trait ClauseIndexSink {
     fn push_match_plan(&mut self, ci: usize, plan: Option<ClauseMatchPlan>);
     fn push_nonhorn(&mut self, ci: usize, anchor: Option<ClassId>);
     fn push_return_choice(&mut self, c: ClassId, ci: usize);
+    fn push_parent_constraint(&mut self, edge: Role, ci: usize, target: Var);
     fn push_empty_body(&mut self, ci: usize);
     fn push_x_trigger(&mut self, key: usize, ci: usize);
     fn push_succ_trigger(&mut self, key: usize, ci: usize);
@@ -2068,6 +2073,12 @@ impl ClauseIndexSink for ClauseIndexes {
     fn push_nonhorn(&mut self, ci: usize, anchor: Option<ClassId>) {
         self.nonhorn.push((ci, anchor));
     }
+    fn push_parent_constraint(&mut self, edge: Role, ci: usize, target: Var) {
+        self.parent_constraints
+            .entry(edge)
+            .or_default()
+            .push((ci, target));
+    }
     fn push_return_choice(&mut self, c: ClassId, ci: usize) {
         self.return_choices.entry(c).or_default().push(ci);
     }
@@ -2105,6 +2116,12 @@ impl ClauseIndexSink for ClauseIndexDelta {
     }
     fn push_nonhorn(&mut self, ci: usize, anchor: Option<ClassId>) {
         self.nonhorn.push((ci, anchor));
+    }
+    fn push_parent_constraint(&mut self, edge: Role, ci: usize, target: Var) {
+        self.parent_constraints
+            .entry(edge)
+            .or_default()
+            .push((ci, target));
     }
     fn push_return_choice(&mut self, c: ClassId, ci: usize) {
         self.return_choices.entry(c).or_default().push(ci);
@@ -2148,7 +2165,33 @@ fn index_one_clause<S: ClauseIndexSink>(
     // Per-clause match plan for ALL clauses (by global clause id) — `match_body`
     // fires on both Horn (`fire_clause`) and non-Horn (`find_open_disjunction`)
     // clauses, so this is not gated on `is_horn`.
-    sink.push_match_plan(ci, build_clause_match_plan(cl));
+    let plan = build_clause_match_plan(cl);
+    // A one-edge body can read the child in either direction. Orient
+    // the key from the head variable (parent) towards the trigger.
+    if let [
+        Atom::AtMost(_, _, _, target)
+        | Atom::Exists(_, _, target)
+        | Atom::AtLeast(_, Some(_), 1.., target),
+    ] = cl.head.as_slice()
+        && let Some(p) = &plan
+        && let &[(role, from, to)] = p.role_atoms.as_slice()
+        && from != to
+        && (*target == from || *target == to)
+        && p.other_classes.iter().all(|&(_, v)| v == from || v == to)
+        && cl
+            .body
+            .iter()
+            .any(|a| matches!(a, Atom::Class(_, v) if v != target))
+    {
+        let edge = if from == *target { role } else { role.flip() };
+        sink.push_parent_constraint(edge, ci, *target);
+        if let Some(h) = sym {
+            for sub in h.signed_sub_roles(edge).filter(|&r| r != edge) {
+                sink.push_parent_constraint(sub, ci, *target);
+            }
+        }
+    }
+    sink.push_match_plan(ci, plan);
     if !cl.is_horn() {
         // Record the disjunctive clause with its first X-class anchor (or
         // `None`) so `find_open_disjunction` scans only this list and skips
@@ -3230,10 +3273,82 @@ impl<'c> HyperEngine<'c> {
         self.node_carries_nominal(self.resolve(np)) || self.node_carries_nominal(self.resolve(mp))
     }
 
+    /// #661: the child copy may trigger a maximum or a witness at its
+    /// parent even when parent class labels agree. An equal blocker can
+    /// itself be blocked on a strict superset, so compare the obligations
+    /// on both parents before accepting equality. Never assert a head.
+    fn missing_parent_constraint(&self, child: &HyperNode, blocker: &HyperNode) -> bool {
+        let base = &self.indexes.parent_constraints;
+        let extra = &self.extra_indexes.parent_constraints;
+        if base.is_empty() && extra.is_empty() {
+            return false;
+        }
+        let (Some(np), Some(mp), Some(edge)) = (child.parent, blocker.parent, child.parent_role)
+        else {
+            return false;
+        };
+        if np == mp {
+            return false;
+        }
+        let home = &self.nodes[np.index()];
+        let peer = &self.nodes[mp.index()];
+        for &(ci, target) in base
+            .get(&edge)
+            .into_iter()
+            .chain(extra.get(&edge))
+            .flatten()
+        {
+            let rule = self.clause(ci);
+            // The parent premises must hold and the child must still
+            // lack at least one premise that a copy could supply.
+            if rule
+                .body
+                .iter()
+                .any(|a| matches!(*a, Atom::Class(c, v) if v == target && !home.has(c)))
+                || !rule
+                    .body
+                    .iter()
+                    .any(|a| matches!(*a, Atom::Class(c, v) if v != target && !child.has(c)))
+            {
+                continue;
+            }
+            match rule.head[0] {
+                Atom::AtMost(r, q, k, _) => {
+                    let bound = (r, q, k);
+                    if !home.at_most.contains(&bound) && peer.at_most.contains(&bound) {
+                        return true;
+                    }
+                }
+                Atom::Exists(role, filler, _) | Atom::AtLeast(role, Some(filler), 1.., _) => {
+                    // A required witness can be forced onto the parent's
+                    // predecessor by a common functional super-role.
+                    // Inspect only that generating edge, never all siblings.
+                    let competes = |node: &HyperNode| {
+                        let (Some(source), Some(incoming)) = (node.parent, node.parent_role) else {
+                            return false;
+                        };
+                        !self.nodes[source.index()].has(filler)
+                            && node.at_most.iter().any(|&(r, q, k)| {
+                                k == 1
+                                    && q.is_none()
+                                    && role_matches(incoming.flip(), r, self.sub_roles.as_ref())
+                                    && role_matches(role, r, self.sub_roles.as_ref())
+                            })
+                    };
+                    if competes(home) && !competes(peer) {
+                        return true;
+                    }
+                }
+                _ => unreachable!("indexed parent constraint"),
+            }
+        }
+        false
+    }
+
     /// #754: callers have established child label inclusion. For equal
     /// children require equal parents, since a second delivery can still
-    /// arrive. For strict inclusion check only direct backwards obligations
-    /// from surplus blocker labels. This is a guard, not a model certificate.
+    /// arrive. Check parent constraints even for equal labels. Strict
+    /// inclusion can also transfer class labels back to the parent.
     fn parent_labels_match(
         &self,
         n: HNode,
@@ -3246,11 +3361,18 @@ impl<'c> HyperEngine<'c> {
         if !subset_sorted(parent, candidate) {
             return false;
         }
-        if !self.equal_parent_labels || parent.len() == candidate.len() {
+        if !self.equal_parent_labels {
             return true;
         }
         let child = &self.nodes[n.index()];
         let blocker = &self.nodes[m.index()];
+        if self.missing_parent_constraint(child, blocker) {
+            *obligation = true;
+            return false;
+        }
+        if parent.len() == candidate.len() {
+            return true;
+        }
         if child.labels.len() == blocker.labels.len() {
             *refused = true;
             return false;
@@ -16541,6 +16663,89 @@ mod block_cache_parity_tests {
                 retry.refused_parent_scans = scans * 8;
                 retry.seed_worklist_from_graph();
                 assert_eq!(retry.horn_fixpoint(FIXPOINT_ITERS), HyperResult::Stalled);
+            }
+        }
+    }
+
+    #[test]
+    fn parent_constraints_recheck_cached_blocks_in_both_indexes() {
+        let [seed, common, trigger, premise, filler] = [0, 1, 2, 3, 4].map(ClassId::new);
+        let edge = Role::Inverse(RoleId::new(0));
+        let broader = Role::Named(RoleId::new(1));
+        let back = Role::Named(RoleId::new(2));
+        let witness = Role::Named(RoleId::new(3));
+        let counted = Role::Named(RoleId::new(4));
+        for head in [
+            Atom::AtMost(counted, None, 1, 1),
+            Atom::Exists(witness, filler, 1),
+            Atom::AtLeast(witness, Some(filler), 1, 1),
+        ] {
+            // The clause starts at the child. Its head is on the other
+            // endpoint, reached by walking the generating edge backwards.
+            let clauses = [DlClause {
+                body: vec![
+                    Atom::Role(broader.flip(), X, 1),
+                    Atom::Class(trigger, X),
+                    Atom::Class(premise, 1),
+                ],
+                head: vec![head],
+            }];
+            for split in 0..=1 {
+                let (base, extra) = clauses.split_at(split);
+                let mut roles = owl_dl_core::role_hierarchy::RoleHierarchyBuilder::with_roles(5);
+                roles.add_signed_sub_role(edge, broader);
+                roles.add_signed_sub_role(back, counted);
+                roles.add_signed_sub_role(witness, counted);
+                let hierarchy = roles.build();
+                let mut engine = HyperEngine::new_with_prebuilt_extras(
+                    base,
+                    extra,
+                    seed,
+                    std::sync::Arc::new(build_clause_indexes(base, Some(&hierarchy))),
+                    std::sync::Arc::new(build_disjoint_pairs(base)),
+                    build_clause_index_delta(base.len(), extra, Some(&hierarchy)),
+                )
+                .with_sub_roles_keep_index(hierarchy)
+                .with_double_blocking();
+                engine.equal_parent_labels = true;
+                engine.block_witness_on = true;
+                let older = engine.new_node();
+                let parent = engine.new_node();
+                engine.set_parent(parent, HNode(0));
+                engine.nodes[parent.index()].parent_role = Some(back.flip());
+                let mut child_of = |p| {
+                    let child = engine.new_node();
+                    engine.set_parent(child, p);
+                    engine.nodes[child.index()].parent_role = Some(edge);
+                    if let Some(ix) = engine.block_index.as_mut() {
+                        ix.entry(edge).or_default().push(child);
+                    }
+                    engine.add_label(child, common, DepSet::EMPTY);
+                    child
+                };
+                let blocker = child_of(older);
+                let child = child_of(parent);
+                engine.add_label(blocker, trigger, DepSet::EMPTY);
+                let maximum = matches!(head, Atom::AtMost(..));
+                let owner = if maximum { older } else { parent };
+                engine.nodes[owner.index()].at_most.push((counted, None, 1));
+                assert!(engine.is_blocked(child), "missing parent premise");
+                assert_eq!(engine.block_witness[child.index()], blocker.0);
+                for node in [older, parent] {
+                    engine.add_label(node, premise, DepSet::EMPTY);
+                }
+                assert!(
+                    !engine.is_blocked(child),
+                    "stale cached witness for {head:?}"
+                );
+                if maximum {
+                    engine.nodes[parent.index()]
+                        .at_most
+                        .push((counted, None, 1));
+                } else {
+                    engine.add_label(HNode(0), filler, DepSet::EMPTY);
+                }
+                assert!(engine.is_blocked(child), "obligation met for {head:?}");
             }
         }
     }

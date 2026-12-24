@@ -506,3 +506,14 @@ def test_unmapped_rdf_does_not_certify_partial_ontology(tmp_path):
     path.write_bytes(data)
     with pytest.warns(rustdl.DroppedAxiomsWarning, match="RDF/XML: unmapped triples"):
         rustdl.class_expression_satisfiable(str(path), "<http://ex/X>")
+
+
+def test_logical_ontology_annotations(fixtures_dir):
+    base = fixtures_dir / "rdf-header"
+    result = rustdl.classify_bytes((base / "sub.rdf").read_bytes(), format="rdf-xml")
+    assert result.is_subclass("http://e/o", "http://e/o#B")
+    key = "RDF/XML: unresolved logical ontology annotations"
+    with pytest.warns(rustdl.DroppedAxiomsWarning, match=key):
+        partial = rustdl.classify(str(base / "unclear.rdf"))
+    assert not partial.completeness_guaranteed
+    assert dict(partial.dropped)[key] == 1

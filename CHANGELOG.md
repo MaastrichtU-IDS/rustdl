@@ -7,6 +7,9 @@ All notable changes to rustdl are documented here. Format is based on
 ## [Unreleased]
 
 ### Fixed
+- Recover logical RDF/XML assertions on the ontology IRI that the parser
+  read as annotations. Count unresolved candidates in `dropped` and withhold
+  the completeness guarantee (#853).
 - Recover shared OWL lists in RDF/XML. Partial reads still load. Parser-reported
   unmapped triples and structures appear in `dropped`, trigger warnings and prevent
   a completeness guarantee (#843).

@@ -3,10 +3,25 @@ use serde_json::{Value, json};
 use std::process::Command;
 
 fn classify(name: &str, recheck: bool, cap: bool) -> Value {
+    run_classify(name, recheck, cap, &[])
+}
+
+// Preserve the flagged graph for the hierarchy and budget tests.
+fn flagged_conj_ret(recheck: bool, cap: bool) -> Value {
+    run_classify(
+        "conj_ret",
+        recheck,
+        cap,
+        &[("RUSTDL_WEDGE_EQUAL_PARENT_LABELS", "0")],
+    )
+}
+
+fn run_classify(name: &str, recheck: bool, cap: bool, env: &[(&str, &str)]) -> Value {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_rustdl"));
     for (key, _) in std::env::vars().filter(|(k, _)| k.starts_with("RUSTDL_")) {
         cmd.env_remove(key);
     }
+    cmd.envs(env.iter().copied());
     if recheck {
         // A debug worker can spend more than 50 ms on a single retry.
         // Test the answers independently of load and force cuts by node count.
@@ -53,8 +68,19 @@ fn stacked_delivery_754_recovers_four_classes() {
 }
 
 #[test]
+fn qualified_maximum_detects_conj_ret_without_recheck() {
+    let result = classify("conj_ret", false, false);
+    assert_eq!(result["incomplete"], false);
+    assert_eq!(
+        result["unsatisfiable"],
+        json!(["http://ex.org/A", "http://ex.org/B", "http://ex.org/E"])
+    );
+    assert_eq!(result["direct_subsumptions"], json!([]));
+}
+
+#[test]
 fn folded_sibling_765_rebuilds_hierarchy() {
-    let result = classify("conj_ret", true, false);
+    let result = flagged_conj_ret(true, false);
     assert_eq!(
         result["unsatisfiable"],
         json!(["http://ex.org/A", "http://ex.org/B", "http://ex.org/E"])
@@ -89,10 +115,10 @@ fn flagged_qualified_max_witnesses_can_be_satisfiable() {
 
 #[test]
 fn capped_recheck_preserves_answers_and_marks_incomplete() {
-    let plain = classify("conj_ret", false, true);
+    let plain = flagged_conj_ret(false, true);
     assert!(plain.get("wedge_block_validation").is_none());
     assert_eq!(plain["incomplete"], false);
-    let cut = classify("conj_ret", true, true);
+    let cut = flagged_conj_ret(true, true);
     assert_eq!(cut["incomplete"], true);
     for key in ["unsatisfiable", "equivalent_groups", "direct_subsumptions"] {
         assert_eq!(cut[key], plain[key]);

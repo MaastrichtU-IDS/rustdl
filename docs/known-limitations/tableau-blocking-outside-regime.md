@@ -255,6 +255,26 @@ reported). So extending the retry to `output_cap` and to the minimised
 per-role cap (#674's option O1) is not funded: on `2738` it turns an answered `consistent`
 into a timeout, and its only known gain is the constructed fixtures above.
 
+### Which automata count toward the caps (#674)
+
+The encoder and `nonsimple-report` start from every role in a pooled concept,
+domain, range or positive or negative property assertion. They keep both
+signs and follow inclusions from super-role to sub-role and chains from
+head to every leg until nothing changes. Equivalences and inverse pairs
+are already represented by signed components. These are all the ways
+another role can contribute to a requested automaton. Disconnected
+components need no automaton, even on a minimised retry. Regularity,
+nullability, simplicity and profile checks still cover the whole ontology.
+Library callers needing arbitrary role languages can use `RBoxAnalysis::build`.
+
+`cap_lp3` now encodes in 15 states without its 2,100 disconnected transitive
+roles. Adding twelve unrelated chains of the form `zᵢ ∘ zᵢ ⊑ zᵢ₊₁` also
+leaves the answers unchanged on `c08_rnest`, `c08c_midnest`, `c09_diffsrc`,
+`c11_trans_prefix`, `c12_sibling` and `n02_tail4_right`. Q is empty and
+asserting Q(i) makes each ontology inconsistent. Removing the disjointness
+makes the controls consistent. A cap on the reader itself can still cause
+the four-edge miss described above.
+
 ### State-cap fallbacks on the per-query surfaces (#674)
 
 Where main's analysis falls back on the state cap, the CLI's `sat`, `subclass`, `explain`,
@@ -271,9 +291,10 @@ forms), retry it
 On `ro`, the plain automata reach 107,607 states, 13,817 in the largest role; minimised they
 are 1,076, 73 in the largest. In the 1,920-file ORE pool the six files main sends to the
 state cap all encode this way: `ore_ont_1066`, `11196`, `11553`, `15695`, `3794`, `7646`.
+Three more hit the output cap (`1194`, `2738`, `2874`), for nine fallbacks in total.
 
 So on those surfaces the `late1` class reads unsat, uncounted, where it read a counted `sat`:
-`cap_lp3`, `cap_lp3_hier` (a 130-role transitive chain under `t`, cured only by minimising),
+`cap_lp3_hier` (a 130-role transitive chain under `t`, cured only by minimising),
 and `cap_lp9_12`'s `Q`, the #712 guard hole above. The hole itself is unchanged with the
 encoding off.
 
@@ -282,19 +303,18 @@ their consistency decision, by the reasoner's property-hierarchy functions (#736
 property disjointness and materialization functions (#739: the property half of `disjoint` and
 `realize --properties`); see `owl_dl_core::nonsimple::per_query_scope`.
 The scope is not taken by `classify`, `realize`, Python's other
-functions, or library callers. Their analysis is main's, byte for byte: in the pool, the plain
-and per-query encodings differ on those six files only. Under `RUSTDL_NONSIMPLE_REPORT=1`, a
+functions, or library callers. They skip disconnected components but do not
+retry with minimised automata. Under `RUSTDL_NONSIMPLE_REPORT=1`, a
 retried analysis's report line ends in ` retry=minimised`.
 
-**A surface without the retry can disagree with one that has it.** `cap_lp3_abox` (`cap_lp3`
-plus `ClassAssertion(:Q :i)`; `HermiT`: inconsistent): `consistent` holds the scope, encodes and
-says `inconsistent`. `realize` does not: it takes the consistency wedge's model and types `i` as
-`Q` only, as if the ontology were consistent, signalled by `relies_on_trusted_consistency:
-true` and its stderr note. Before #674's scope change, `instances`, `instance` and
-`instances-expr` of `P` (or `X`, `Z`, `D`) answered nothing (or "no") where the inconsistent
-ontology entails `i`, signalled only by the #712 note, and `prove P ⊑ ⊥` answered `entailed:
-false`. They now hold the scope and report the inconsistency (`instance`, `instances`) or prove
-it.
+**A surface without the retry can disagree with one that has it.** Add
+`Declaration(NamedIndividual(:i)) ClassAssertion(:Q :i)` to `cap_lp3_hier`.
+Q is empty, so the ontology is inconsistent. `consistent` retries with minimised
+automata and reports the inconsistency. Default `classify` does not retry and
+reports a consistent ontology. The per-query commands `instance`, `instances`
+and `instances-expr` detect the inconsistency. With
+`RUSTDL_NONSIMPLE_STATE_CAP_RETRY=0`, asking whether Z holds for i instead
+returns “no” with the #712 warning, and `prove` misses P ⊑ ⊥.
 
 **What the retry costs, and how to turn it off (#791).** The retry adds no tableau search, but
 when it succeeds the encoding applies, and the encoded ontology costs more to prepare and
@@ -308,7 +328,7 @@ before the 11 s mark in both arms. The bounds:
 - each component's ε-automaton is capped at `max(16 × role_cap, 1024)` states;
 - the read automata are capped by `RUSTDL_NONSIMPLE_MAX_ROLE_STATES` and
   `RUSTDL_NONSIMPLE_MAX_STATES`;
-- the unread ones together are capped at 64 × the total cap (262,144 at the defaults; #791);
+- retained indirect dependencies together are capped at 64 × the total cap (262,144 at the defaults; #791);
 - the encoding's output is capped by `RUSTDL_NONSIMPLE_MAX_AXIOMS` (250,000).
 
 Past any of these the retry fails and the query keeps main's unencoded fallback. The search
@@ -319,19 +339,12 @@ a pair block in an unencoded context. It does not count analyses that fell back.
 whose answer needed no such block says nothing, and only `RUSTDL_NONSIMPLE_REPORT=1` shows the
 fallback (`state_cap=true`).
 
-At `RUSTDL_NONSIMPLE_MAX_STATES=64`, the 8,400 unread states in `cap_lp3`
-exceed the 4,096 unread-state budget. With 65,537 unrelated transitive roles
-the same happens at the default budget of 262,144. The fallback now answers
-`unsat` for Q and `sat` for Z in both cases. The CLI test
-`a_retry_past_the_unread_cap_still_checks_the_chain_prefix` also forces
-a total cap of 1, too small even for the reader.
-
 There is no memory guard: the RSS goes to the encoded ontology's preparation and search, not
 to the automata, and no portable guard can cap a process's RSS from inside a library call. A
 query's wall time is likewise not bounded by one deadline across preparation and search, as
 before #791.
 
-`RUSTDL_NONSIMPLE_STATE_CAP_RETRY=0` disables both the retry and the fallback prefix check.
+`RUSTDL_NONSIMPLE_STATE_CAP_RETRY=0` disables reader filtering, the retry and the fallback prefix check.
 - `prove`, `instance`, `instances` and `instances-expr` answer as before #791;
 - `sat`, `subclass` and the other scoped surfaces answer as before #719.
 
@@ -342,9 +355,9 @@ loses its completeness signals, with the same content (49 rows, 0 unsat) and 0.2
 
 The encoded regime's per-pair search is slower than the unencoded one: `slow55` `sat C3` takes
 1.9 s at the default and 0.07 s with `RUSTDL_NONSIMPLE_REGIME=0`. Until that is fixed, these
-surfaces run main's fallback: unencoded, with #712's count. There, `classify` on `cap_lp3` and
-`cap_lp3_hier` still misses `Q` and `P` (`HermiT`: unsat), as on main. The miss is reported only
-as `trusted_sat_refutations` > 0 and `completeness_guaranteed: false`.
+surfaces still fall back when the reachable roles exceed the state cap.
+On `cap_lp3_hier`, default `classify` finds P and X but misses Q. It reports
+`trusted_sat_refutations` > 0 and `completeness_guaranteed: false`.
 
 **Cost on the per-query surfaces:**
 - `ro`'s `sat-expr RO_0002532`: 2.2 → 1.1 CPU-s;

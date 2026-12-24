@@ -3,8 +3,7 @@
 //! `Sat` answers first (#661, #674), and dropped its completeness signals: `par1t` read
 //! "# coherent: no unsatisfiable classes" with an empty stderr and `report` said "No
 //! problems found … Sound by construction" (`HermiT`: `Q` unsat), and `cap_lp3` listed `X`
-//! only (`HermiT`: `P`, `Q`, `X`). Signal plumbing only: the answers are unchanged, and the
-//! misses are pinned here as they are today.
+//! only (`HermiT`: `P`, `Q`, `X`). The warnings remain even when those classes are found.
 #![allow(clippy::unwrap_used)]
 
 use std::process::Command;
@@ -113,15 +112,15 @@ fn diagnose_and_report_warn_on_par1t() {
     assert!(!html.contains("No problems found"), "{html}");
 }
 
-/// `cap_lp3` (#674's state-cap shape): `HermiT` says `P`, `Q`, `X`; diagnose lists `P`, `X`.
-/// Known miss, #674: the count pins today's answer; flip it when fixed.
+/// Disconnected transitive roles no longer hide Q. Trusted Sat warnings remain.
 #[test]
 fn diagnose_and_report_warn_on_cap_lp3() {
     let path = cli_fixture("tableau_parent_eq/cap_lp3.ofn");
     let r = assert_diagnose_warns(&path);
     assert!(
-        r.stdout.contains("# unsatisfiable: 2  (2 root, 0 derived)"),
-        "known miss (#674), now signalled: {}",
+        r.stdout.contains("# unsatisfiable: 3  (2 root, 1 derived)")
+            && r.stdout.contains("DERIVED http://ex/#Q"),
+        "{}",
         r.stdout
     );
     assert!(r.stdout.contains("ROOT  http://ex/#P"), "{}", r.stdout);
@@ -137,8 +136,7 @@ fn diagnose_and_report_warn_on_cap_lp3() {
 #[test]
 fn the_warning_names_each_known_reason() {
     let path = cli_fixture("tableau_parent_eq/cap_lp3.ofn");
-    let env = [("RUSTDL_HYPERTABLEAU", "0")];
-    let fixed = run_env(&["diagnose", &path], &env);
+    let fixed = run_env(&["diagnose", &path], &[("RUSTDL_HYPERTABLEAU", "0")]);
     assert_eq!(fixed.code, 0, "{}", fixed.stderr);
     for marker in [
         "# unsatisfiable: 3 ",
@@ -159,6 +157,11 @@ fn the_warning_names_each_known_reason() {
         std::env::temp_dir().join(format!("rustdl-815-control-{}.ofn", std::process::id()));
     let source = std::fs::read_to_string(&path).unwrap();
     std::fs::write(&control, source.replace("DisjointClasses(:Z :D)", "")).unwrap();
+    // Force fallback on the reader itself, independently of unused roles.
+    let env = [
+        ("RUSTDL_HYPERTABLEAU", "0"),
+        ("RUSTDL_NONSIMPLE_MAX_STATES", "1"),
+    ];
     let r = run_env(&["diagnose", control.to_str().unwrap()], &env);
     let _ = std::fs::remove_file(control);
     assert!(

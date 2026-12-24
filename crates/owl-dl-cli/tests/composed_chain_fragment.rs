@@ -1,21 +1,13 @@
-//! #108 routing pin: composed-chain-plus-range ontologies must LEAVE the pure-EL
-//! fast path (the saturator is incomplete there), and the admitted chain shapes
-//! must STAY on it (de-certifying them costs the fast path on 16% of ORE for
-//! nothing — the narrowed predicate hits 2.2%).
-//!
-//! The answer-level assertions live in `owl-dl-reasoner/tests/composed_chain_range.rs`;
-//! this file pins only the ROUTING via the `# fragment:` banner line, because a
-//! correct answer via an unintended path would mask a routing regression until a
-//! slower fixture surfaced it.
+//! #108 and #840. Pin both the answers and the routing for chain ranges.
 #![allow(clippy::unwrap_used)]
 
 use std::process::Command;
 
-fn fragment_of(body: &str) -> String {
+fn run(body: &str, command: &str, args: &[&str]) -> String {
     let ofn = format!(
         "Prefix(:=<http://ex.org/>)\nOntology(<http://ex.org/p>\n\
-Declaration(Class(:A)) Declaration(Class(:C)) Declaration(Class(:D)) Declaration(Class(:F))\n\
-Declaration(ObjectProperty(:t)) Declaration(ObjectProperty(:u)) Declaration(ObjectProperty(:v))\n\
+Declaration(Class(:M)) Declaration(Class(:Z)) Declaration(Class(:Hit)) Declaration(Class(:A)) Declaration(Class(:C)) Declaration(Class(:D)) Declaration(Class(:E)) Declaration(Class(:F))\n\
+Declaration(ObjectProperty(:a)) Declaration(ObjectProperty(:t)) Declaration(ObjectProperty(:u)) Declaration(ObjectProperty(:v))\n\
 Declaration(ObjectProperty(:r)) Declaration(ObjectProperty(:s))\n{body}\n)\n"
     );
     // std-only temp file: the workspace has no `tempfile` dep and one test does
@@ -28,12 +20,18 @@ Declaration(ObjectProperty(:r)) Declaration(ObjectProperty(:s))\n{body}\n)\n"
     ));
     std::fs::write(&path, ofn).expect("write fixture");
     let out = Command::new(env!("CARGO_BIN_EXE_rustdl"))
-        .arg("classify")
+        .arg(command)
         .arg(&path)
+        .args(args)
         .output()
         .expect("run rustdl");
     let _ = std::fs::remove_file(&path);
-    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{command}: {body}: {out:?}");
+    String::from_utf8(out.stdout).unwrap()
+}
+
+fn fragment_of(body: &str) -> String {
+    let text = run(body, "classify", &[]);
     text.lines()
         .find(|l| l.starts_with("# fragment:"))
         .expect("banner has a fragment line")
@@ -63,13 +61,13 @@ fn composed_chain_with_range_leaves_the_fast_path() {
 
 #[test]
 fn admitted_chain_shapes_stay_on_the_fast_path() {
-    // single chain + range (#84's completed case)
+    // The last leg independently carries the head range.
     assert_eq!(
         fragment_of(&format!(
-            "SubObjectPropertyOf(ObjectPropertyChain(:t :u) :r)\nObjectPropertyRange(:r :F)\n{NEST}"
+            "SubObjectPropertyOf(ObjectPropertyChain(:t :u) :r)\nObjectPropertyRange(:r :F)\nObjectPropertyRange(:u :F)\n{NEST}"
         )),
         "pure-EL",
-        "single-chain range is #84-complete and must keep the fast path"
+        "covered chain must keep the fast path"
     );
     // composed chains WITHOUT any range
     assert_eq!(
@@ -91,4 +89,121 @@ fn admitted_chain_shapes_stay_on_the_fast_path() {
         "pure-EL",
         "the domain side of the fold is complete and must keep the fast path"
     );
+}
+
+const PATH: &str = "SubClassOf(:A ObjectSomeValuesFrom(:a :M))
+SubClassOf(:M ObjectSomeValuesFrom(:r :Z))";
+const A: &str = "http://ex.org/A";
+const HIT: &str = "http://ex.org/Hit";
+const CHAIN: &str = "SubObjectPropertyOf(ObjectPropertyChain(:a :r) :t)";
+const RANGE: &str = "ObjectPropertyRange(:t :D)";
+
+fn classify(body: &str) -> serde_json::Value {
+    serde_json::from_str(&run(
+        body,
+        "classify",
+        &["--json", "--pair-timeout-ms", "0"],
+    ))
+    .unwrap()
+}
+
+#[test]
+fn last_role_must_cover_every_head_range() {
+    // E is covered, but the missing D still makes A empty.
+    let body = format!(
+        "{PATH} {CHAIN} {RANGE}
+        ObjectPropertyRange(:t :E) ObjectPropertyRange(:r :E)
+        DisjointClasses(:Z :D)"
+    );
+    let h = classify(&body);
+    assert_eq!(h["completeness_guaranteed"], false);
+    assert_eq!(h["unsatisfiable"], serde_json::json!([A]));
+    assert_eq!(run(&body, "sat", &[A]).trim(), "unsat");
+}
+
+#[test]
+fn covered_composed_chain_stays_on_the_fast_path() {
+    let body = format!(
+        "SubObjectPropertyOf(ObjectPropertyChain(:t :u) :r)
+        SubObjectPropertyOf(ObjectPropertyChain(:r :v) :s)
+        ObjectPropertyRange(:s :F) ObjectPropertyRange(:v :F) {NEST}"
+    );
+    assert_eq!(fragment_of(&body), "pure-EL");
+    assert_eq!(classify(&body)["completeness_guaranteed"], true);
+}
+
+#[test]
+fn chain_range_across_two_axioms_requires_tableau() {
+    for (legs, range, extra) in [
+        (":a :r", RANGE, ""),
+        (
+            ":a :r",
+            "ObjectPropertyRange(:u :D)",
+            "SubObjectPropertyOf(:t :u)",
+        ),
+        (
+            ":a :r",
+            "ObjectPropertyRange(:u :D)",
+            "EquivalentObjectProperties(:t :u)",
+        ),
+        (":u :r", RANGE, "SubObjectPropertyOf(:a :u)"),
+        (":a :u", RANGE, "SubObjectPropertyOf(:r :u)"),
+        (":a :r", RANGE, "TransitiveObjectProperty(:a)"),
+        (":a :r", RANGE, "TransitiveObjectProperty(:r)"),
+        (
+            ":a :r",
+            "ObjectPropertyRange(ObjectInverseOf(:u) :D)",
+            "InverseObjectProperties(:t :u)",
+        ),
+        (":a :r", RANGE, "ObjectPropertyRange(:r :Z)"),
+        (
+            ":a :r",
+            RANGE,
+            "ObjectPropertyRange(ObjectInverseOf(:r) :D)",
+        ),
+    ] {
+        let body = format!(
+            "{PATH}\nSubObjectPropertyOf(ObjectPropertyChain({legs}) :t)\n{range}\n{extra}\nDisjointClasses(:Z :D)"
+        );
+        let h = classify(&body);
+        assert_eq!(h["completeness_guaranteed"], false, "{body}");
+        assert_eq!(h["unsatisfiable"], serde_json::json!([A]), "{body}");
+        assert_eq!(run(&body, "sat", &[A]).trim(), "unsat", "{body}");
+    }
+}
+
+#[test]
+fn chain_range_subsumption_reaches_every_query_surface() {
+    let body = format!(
+        "{PATH}\n{CHAIN}\n{RANGE}\nSubClassOf(ObjectSomeValuesFrom(:a ObjectSomeValuesFrom(:r :D)) :Hit)"
+    );
+    let h = classify(&body);
+    assert_eq!(h["direct_subsumptions"], serde_json::json!([[A, HIT]]));
+    assert_eq!(h["completeness_guaranteed"], false);
+    assert_eq!(run(&body, "subclass", &[A, HIT]).trim(), "yes");
+    assert!(run(&body, "explain", &[A, HIT]).contains("yes — answered by tableau"));
+    let control = body.replace(RANGE, "");
+    assert_eq!(run(&control, "subclass", &[A, HIT]).trim(), "no");
+}
+
+#[test]
+fn last_leg_range_and_chain_controls() {
+    let base = format!("{PATH}\nDisjointClasses(:Z :D)");
+    for rules in [
+        format!("{CHAIN} ObjectPropertyRange(:r :D)"),
+        format!("{CHAIN} {RANGE} SubObjectPropertyOf(:r :u) ObjectPropertyRange(:u :D)"),
+        format!("{CHAIN} {RANGE} EquivalentObjectProperties(:r :u) SubObjectPropertyOf(:u :t)"),
+        format!("TransitiveObjectProperty(:r) SubObjectPropertyOf(:r :t) {RANGE}"),
+    ] {
+        let body = format!("{base}\n{rules}");
+        assert_eq!(fragment_of(&body), "pure-EL", "{body}");
+        assert_eq!(run(&body, "sat", &[A]).trim(), "unsat", "{body}");
+    }
+    let universal = format!("{base}\n{CHAIN}\nSubClassOf(owl:Thing ObjectAllValuesFrom(:t :D))");
+    assert_eq!(run(&universal, "sat", &[A]).trim(), "unsat");
+    let abox =
+        format!("{base}\n{CHAIN}\n{RANGE}\nDeclaration(NamedIndividual(:i)) ClassAssertion(:A :i)");
+    assert_eq!(run(&abox, "consistent", &[]).trim(), "inconsistent");
+    let reversed = format!("{base}\n{CHAIN}\nObjectPropertyRange(ObjectInverseOf(:t) :D)");
+    assert_eq!(run(&reversed, "sat", &[A]).trim(), "sat");
 }

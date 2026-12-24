@@ -52,10 +52,8 @@ fn violated_fixture() -> &'static str {
     )
 }
 
-/// A fixture `build_model` REFUSES outright (`Err(ChainRangeOutOfProfile)`),
-/// never reaching `verify`'s check loop at all — the other, harder-to-reach
-/// way to land on `Unresolved` besides the fragment gate.
-fn build_refused_fixture() -> &'static str {
+/// #840 rejects this shape before the verifier builds a model.
+fn uncovered_chain_fixture() -> &'static str {
     concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../owl-dl-verify/tests/fixtures/chainrange.ofn"
@@ -151,10 +149,10 @@ fn violated_exits_two() {
 }
 
 #[test]
-fn build_refusal_is_unresolved_and_exits_three() {
+fn uncovered_chain_is_out_of_scope_and_exits_three() {
     let out = rustdl()
         .arg("verify-el")
-        .arg(build_refused_fixture())
+        .arg(uncovered_chain_fixture())
         .output()
         .unwrap();
     assert_eq!(
@@ -169,8 +167,8 @@ fn build_refusal_is_unresolved_and_exits_three() {
         "expected an unresolved: line, got {stdout:?}"
     );
     assert!(
-        stdout.contains("ChainRangeOutOfProfile"),
-        "the build-time refusal reason must be surfaced, not swallowed: {stdout:?}"
+        stdout.contains("not pure-EL"),
+        "the shared fragment gate must reject the uncovered range before model construction: {stdout:?}"
     );
 }
 

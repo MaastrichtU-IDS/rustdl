@@ -7,6 +7,9 @@ All notable changes to rustdl are documented here. Format is based on
 ## [Unreleased]
 
 ### Fixed
+- Preserve absolute OWL/XML IRIs when their scheme matches a declared prefix.
+  For example, declaring a prefix named `urn` could redirect axioms about
+  `urn:example:A` to a different entity and produce false inconsistency (#849).
 - `DisjointUnion` now enforces coverage of the domain for `owl:Thing` and
   emptiness of every member for `owl:Nothing`, including when duplicate
   operands collapse to a single member.

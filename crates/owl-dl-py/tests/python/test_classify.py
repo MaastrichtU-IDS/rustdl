@@ -488,3 +488,13 @@ def test_complex_disjoint_unverified_is_its_own_signal(tmp_path, monkeypatch):
     assert r.complex_disjoint_unverified == 0
     assert "http://ex.org/D" in r.unsatisfiable
     assert not any("#613" in str(w.message) for w in rec)
+
+
+def test_absolute_iri_with_matching_prefix(fixtures_dir):
+    base = fixtures_dir / "owx-absolute"
+    result = rustdl.classify_bytes((base / "fp-collision.owx").read_bytes(), format="owx")
+    assert result.unsatisfiable == []
+    assert result.is_subclass("urn:example:A", "http://ex.org/B")
+    path = str(base / "miss-collision.owx")
+    assert rustdl.classify(path).unsatisfiable == ["urn:example:A"]
+    assert not rustdl.class_expression_satisfiable(path, "u:A")

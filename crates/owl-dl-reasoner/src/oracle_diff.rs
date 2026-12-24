@@ -3,13 +3,12 @@
 //! and the `owl-dl-bench matrix` harness so both use one canonical alignment.
 
 use crate::Classification;
-use horned_owl::io::ParserConfiguration;
-use horned_owl::io::owx::reader::read as read_owx;
 use horned_owl::model::{ClassExpression, Component, EquivalentClasses, RcStr, SubClassOf};
 use horned_owl::ontology::set::SetOntology;
+use owl_dl_core::owx::read_owx;
 use std::collections::{BTreeMap, BTreeSet};
+#[cfg(test)]
 use std::fs::File;
-use std::io::BufReader;
 use std::path::Path;
 
 const OWL_THING: &str = "http://www.w3.org/2002/07/owl#Thing";
@@ -61,10 +60,9 @@ pub struct OwxVerdict {
 /// bidirectional edges so they're properly included in the closure.
 pub fn read_owx_verdict(path: &Path) -> anyhow::Result<OwxVerdict> {
     use anyhow::Context;
-    let file = File::open(path).with_context(|| format!("open {}", path.display()))?;
-    let mut reader = BufReader::new(file);
-    let (onto, _): (SetOntology<RcStr>, _) = read_owx(&mut reader, ParserConfiguration::default())
-        .map_err(|e| anyhow::anyhow!("parse {}: {e}", path.display()))?;
+    let src = std::fs::read_to_string(path).with_context(|| format!("open {}", path.display()))?;
+    let (onto, _): (SetOntology<RcStr>, _) =
+        read_owx(&src).map_err(|e| anyhow::anyhow!("parse {}: {e}", path.display()))?;
     let mut edges = BTreeSet::new();
     let mut unsat = BTreeSet::new();
     let mut thing_equiv = BTreeSet::new();

@@ -10,6 +10,9 @@ All notable changes to rustdl are documented here. Format is based on
 - Chain-derived property ranges no longer cause silent misses in `classify`, `sat`,
   `subclass` and `explain`. When the last role lacks a required range, the reasoner
   consults the tableau and withholds the EL completeness guarantee (#840).
+  Composed chains whose last roles cover every required range can now qualify
+  for pure EL. On inputs that lose certification, individual queries can become
+  much slower. By default `sat` and `subclass` have no time limit.
 - `classify` and `consistent` retry stalled probes with the previous blocking rules
   and a fresh budget when the joint parent guard refused a block (#842).
 - Disconnected property chains no longer consume the encoder’s state budget.

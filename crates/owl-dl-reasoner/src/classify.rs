@@ -3171,6 +3171,9 @@ fn classify_inconsistent(
 /// inclusions. Never propagate down a chain: its last edge in isolation
 /// need not satisfy the head range. Converted long chains are checked one
 /// link at a time. Transitivity alone trivially satisfies the condition.
+/// Inverse and symmetric declarations, flipped roles and domains on
+/// inverse roles are handled defensively. The two fragment gates already
+/// exclude the uses that could affect this test today.
 fn has_uncovered_chain_range(internal: &InternalOntology) -> bool {
     if !internal.axioms.iter().any(|ax| {
         matches!(

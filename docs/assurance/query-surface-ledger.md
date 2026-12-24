@@ -601,7 +601,7 @@ Measured 2026-11-03 on 21b1986e: seed 20261106, N = 1000.
 
 | | result |
 |---|---|
-| `completeness_guaranteed` | **998 of 1000** scored cases (99.8%); 100% on motif-free cases. Both exceptions (cases 64, 731) are the pre-declared `has_composed_chain_range` (#108) exit |
+| `completeness_guaranteed` | **998 of 1000** scored cases (99.8%); 100% on motif-free cases. Both exceptions (cases 64, 731) are the pre-declared #108 exit (now `has_uncovered_chain_range`, #840) |
 | buckets | 899 clean, **101 finding**; no peer disagreement, peer failure, rustdl failure or invalid case |
 | findings | all guaranteed-tier misses (146 pairs and 50 unsat classes over the 101 cases); **0 FP** |
 | control-vs-control | 0 of 500 differ |
@@ -1120,7 +1120,7 @@ sides.
 | R3.3 | `is_subclass` vs `direct_subsumers` + `equivalent_classes` | 4000 (also on the 15 given-up runs) | 3999 | – | **1, reproduced (below)** |
 | R4 | `--global-timeout-ms` 1, 5, 25 and `--pair-timeout-ms 1` vs full | 3984 each | 3984 each | 16 | 0 |
 | R5.1 | a must-leave-PureEl token, yet `# fragment: pure-EL` | 2721 | 2721 | – | 0 |
-| R5.2 | an `el_guaranteed` case reports PureEl | 1000 | 998 | – | 2: the #108 composed-chain-range exit, as pre-declared |
+| R5.2 | an `el_guaranteed` case reports PureEl | 1000 | 998 | – | 2: the pre-declared #108 exit (now `has_uncovered_chain_range`, #840) |
 | R5.3 | text output vs JSON output | 3984 | 3984 | 16 | 0 |
 
 **R2 is not "default ⊆ reference".** R2.3, the FP check, runs on every completed run, given-up

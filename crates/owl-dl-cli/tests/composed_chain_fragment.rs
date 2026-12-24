@@ -6,7 +6,7 @@ use std::process::Command;
 fn run(body: &str, command: &str, args: &[&str]) -> String {
     let ofn = format!(
         "Prefix(:=<http://ex.org/>)\nOntology(<http://ex.org/p>\n\
-Declaration(Class(:M)) Declaration(Class(:Z)) Declaration(Class(:Hit)) Declaration(Class(:A)) Declaration(Class(:C)) Declaration(Class(:D)) Declaration(Class(:F))\n\
+Declaration(Class(:M)) Declaration(Class(:Z)) Declaration(Class(:Hit)) Declaration(Class(:A)) Declaration(Class(:C)) Declaration(Class(:D)) Declaration(Class(:E)) Declaration(Class(:F))\n\
 Declaration(ObjectProperty(:a)) Declaration(ObjectProperty(:t)) Declaration(ObjectProperty(:u)) Declaration(ObjectProperty(:v))\n\
 Declaration(ObjectProperty(:r)) Declaration(ObjectProperty(:s))\n{body}\n)\n"
     );
@@ -99,7 +99,37 @@ const CHAIN: &str = "SubObjectPropertyOf(ObjectPropertyChain(:a :r) :t)";
 const RANGE: &str = "ObjectPropertyRange(:t :D)";
 
 fn classify(body: &str) -> serde_json::Value {
-    serde_json::from_str(&run(body, "classify", &["--json"])).unwrap()
+    serde_json::from_str(&run(
+        body,
+        "classify",
+        &["--json", "--pair-timeout-ms", "0"],
+    ))
+    .unwrap()
+}
+
+#[test]
+fn last_role_must_cover_every_head_range() {
+    // E is covered, but the missing D still makes A empty.
+    let body = format!(
+        "{PATH} {CHAIN} {RANGE}
+        ObjectPropertyRange(:t :E) ObjectPropertyRange(:r :E)
+        DisjointClasses(:Z :D)"
+    );
+    let h = classify(&body);
+    assert_eq!(h["completeness_guaranteed"], false);
+    assert_eq!(h["unsatisfiable"], serde_json::json!([A]));
+    assert_eq!(run(&body, "sat", &[A]).trim(), "unsat");
+}
+
+#[test]
+fn covered_composed_chain_stays_on_the_fast_path() {
+    let body = format!(
+        "SubObjectPropertyOf(ObjectPropertyChain(:t :u) :r)
+        SubObjectPropertyOf(ObjectPropertyChain(:r :v) :s)
+        ObjectPropertyRange(:s :F) ObjectPropertyRange(:v :F) {NEST}"
+    );
+    assert_eq!(fragment_of(&body), "pure-EL");
+    assert_eq!(classify(&body)["completeness_guaranteed"], true);
 }
 
 #[test]

@@ -137,15 +137,38 @@ fn im1_matches_hermit() {
 }
 
 #[test]
-#[ignore = "#661: joint_le, two blocked children violate a `≤1` only together; the wedge's Sat is trusted"]
 fn joint_le_matches_hermit() {
     assert_hermit("joint_le");
 }
 
 #[test]
-#[ignore = "#661: joint_cl, two blocked children violate one two-successor clause together; the wedge's Sat is trusted"]
 fn joint_cl_matches_hermit() {
     assert_hermit("joint_cl");
+}
+
+/// Four distinct A1 witnesses allow an equal child to be blocked in
+/// turn. The maximum control permits all five witnesses. The denial
+/// control tests for G2 instead of G on the incoming edge.
+#[test]
+fn joint_readers_cover_blocker_chains_and_satisfiable_controls() {
+    for name in ["joint_le", "joint_cl"] {
+        let want = SENTINELS.iter().find(|(n, _)| *n == name).unwrap().1;
+        for suffix in ["_wide", "_ctl", "_wide_ctl"] {
+            let case = format!("{name}{suffix}");
+            let result = json_args("classify", PAIR_MS, &case);
+            assert_eq!(result["incomplete"], false, "{case}");
+            assert_eq!(result["consistent"], true, "{case}");
+            assert_eq!(
+                unsat(&result),
+                if suffix == "_wide" {
+                    set(want)
+                } else {
+                    set(&[])
+                },
+                "{case}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -585,10 +608,7 @@ fn each_wrongly_satisfiable_class_is_answered_from_a_flagged_exit() {
 
 /// What the defaults still miss of [`WRONG_CLASSES`] (`HermiT`), with the guard on (#754).
 const STILL_WRONG: &[(&str, &[&str])] = &[
-    ("cx1", &["P", "Q"]),
     ("cx2", &["P", "Q"]),
-    ("joint_le", &["P", "Q"]),
-    ("joint_cl", &["P", "Q"]),
     ("eb1", &["Q"]),
     ("im1", &["Q"]),
 ];

@@ -4604,6 +4604,41 @@ fn collect_el_rules_with_provenance(
     (rules, tseitin, total_classes, Some(trace))
 }
 
+/// SP-B2b: for direct K ⊑ L, add ∀R.K ⊑ ∀R.L when both keys exist.
+/// Saturation supplies transitivity. Only the original edges participate here.
+fn add_forall_monotonicity_edges(
+    direct: &mut Vec<AtomicSubsumption>,
+    keys: &HashMap<(RoleId, ClassId), ClassId>,
+) {
+    if keys.is_empty() || direct.is_empty() {
+        return;
+    }
+    // A chain encoding can introduce many thousands of universal keys. Group
+    // them once, preserving the old scan's encounter order within each filler.
+    let mut by_filler: HashMap<ClassId, Vec<(RoleId, ClassId)>> = HashMap::new();
+    for (&(role, filler), &key) in keys {
+        by_filler.entry(filler).or_default().push((role, key));
+    }
+
+    let mut edges = Vec::new();
+    for &AtomicSubsumption { sub, sup } in direct.iter() {
+        if sub == sup {
+            continue;
+        }
+        if let Some(bucket) = by_filler.get(&sub) {
+            for &(role, source) in bucket {
+                if let Some(&target) = keys.get(&(role, sup)) {
+                    edges.push(AtomicSubsumption {
+                        sub: source,
+                        sup: target,
+                    });
+                }
+            }
+        }
+    }
+    direct.extend(edges);
+}
+
 fn collect_el_rules(
     internal: &InternalOntology,
     role_super: &HashMap<RoleId, HashSet<RoleId>>,
@@ -4850,34 +4885,10 @@ fn collect_el_rules(
         }
     }
 
-    // SP-B2b: monotonicity edges `ForallAtomicKey(R,K) ⊑ ForallAtomicKey(R,L)` for
-    // every DIRECT told `K ⊑ L` where both `(R,K)` and `(R,L)` are keys (`∀R.K ⊑
-    // ∀R.L`, sound for non-inverse `R`). Direct edges suffice — the saturator's
-    // subsumer transitivity closes chains (`BlandFish⊑Fish⊑Seafood`). Connect
-    // existing keys only (the target marker must be a defined-class body atom to
-    // matter). Sound (told ⊆ entailment); FP=0 by construction.
-    if !tseitin.forall_atomic_key_by_role.is_empty() {
-        let keys = tseitin.forall_atomic_key_by_role.clone();
-        let told_direct: Vec<(ClassId, ClassId)> = rules
-            .atomic_subsumptions
-            .iter()
-            .map(|s| (s.sub, s.sup))
-            .collect();
-        let mut edges: Vec<AtomicSubsumption> = Vec::new();
-        for (k, l) in told_direct {
-            if k == l {
-                continue;
-            }
-            for (&(r, kk), &kc) in &keys {
-                if kk == k
-                    && let Some(&lc) = keys.get(&(r, l))
-                {
-                    edges.push(AtomicSubsumption { sub: kc, sup: lc });
-                }
-            }
-        }
-        rules.atomic_subsumptions.extend(edges);
-    }
+    add_forall_monotonicity_edges(
+        &mut rules.atomic_subsumptions,
+        &tseitin.forall_atomic_key_by_role,
+    );
     if sat_forall_keys_enabled() {
         let mut keys: Vec<((RoleId, ClassId), ClassId)> = tseitin
             .forall_atomic_key_by_role
@@ -10648,6 +10659,61 @@ Ontology(<http://rustdl.test/test>\n\
             subs.is_unsatisfiable(class(&internal, "X")),
             "B2a: both X⊓A and X⊓B unsat ⟹ X ⊑ ⊥"
         );
+    }
+
+    #[test]
+    fn forall_index_matches_ordered_scan_with_repeated_edges_and_multiple_roles() {
+        let c = ClassId::new;
+        let r = RoleId::new;
+        let keys = HashMap::from([
+            ((r(0), c(0)), c(10)),
+            ((r(0), c(1)), c(11)),
+            ((r(1), c(0)), c(12)),
+            ((r(1), c(1)), c(13)),
+            ((r(2), c(0)), c(14)), // no matching target on this role
+            ((r(3), c(1)), c(15)),
+        ]);
+        let mut direct: Vec<_> = [(0, 1), (0, 0), (2, 1), (0, 1)]
+            .into_iter()
+            .map(|(sub, sup)| AtomicSubsumption {
+                sub: c(sub),
+                sup: c(sup),
+            })
+            .collect();
+        let mut expected = Vec::new();
+        for edge in &direct {
+            for (&(role, filler), &source) in &keys {
+                if edge.sub != edge.sup
+                    && filler == edge.sub
+                    && let Some(&target) = keys.get(&(role, edge.sup))
+                {
+                    expected.push((source, target));
+                }
+            }
+        }
+        assert_eq!(expected.len(), 4);
+        let start = direct.len();
+        add_forall_monotonicity_edges(&mut direct, &keys);
+        assert!(direct[start..].iter().map(|e| (e.sub, e.sup)).eq(expected));
+    }
+
+    #[test]
+    fn forall_index_does_not_feed_generated_edges_back_into_the_join() {
+        let c = ClassId::new;
+        let role = RoleId::new(0);
+        let keys = HashMap::from([
+            ((role, c(0)), c(2)),
+            ((role, c(1)), c(3)),
+            ((role, c(2)), c(4)),
+            ((role, c(3)), c(5)),
+        ]);
+        let mut edges = vec![AtomicSubsumption {
+            sub: c(0),
+            sup: c(1),
+        }];
+        add_forall_monotonicity_edges(&mut edges, &keys);
+        assert_eq!(edges.len(), 2);
+        assert_eq!((edges[1].sub, edges[1].sup), (c(2), c(3)));
     }
 
     /// SP-B2b differentiator: the wine/food Course hierarchy via `ForallAtomicKey`.

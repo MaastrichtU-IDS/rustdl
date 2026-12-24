@@ -3500,7 +3500,10 @@ impl<'c> HyperEngine<'c> {
             *refused = true;
             return false;
         }
-        if self.missing_parent_constraint(child, blocker) {
+        if let Some(hit) = &self.guard_refused
+            && self.missing_parent_constraint(child, blocker)
+        {
+            hit.set(true);
             *obligation = true;
             return false;
         }
@@ -16876,6 +16879,13 @@ mod block_cache_parity_tests {
                     !engine.is_blocked(child),
                     "stale cached witness for {head:?}"
                 );
+                // Compare the same graph with the retry policy. A fresh engine
+                // would not inherit the guarded scan's negative memo.
+                engine.block_memo = None;
+                let hit = engine.guard_refused.take().expect("guarded probe");
+                assert!(hit.get(), "refusal must enable the shared retry");
+                assert!(engine.is_blocked(child), "pre-#837 blocking");
+                engine.guard_refused = Some(hit);
                 if maximum {
                     engine.nodes[parent.index()]
                         .at_most

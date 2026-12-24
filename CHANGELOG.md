@@ -6,12 +6,24 @@ All notable changes to rustdl are documented here. Format is based on
 
 ## [Unreleased]
 
+## [0.8.1] — 2026-12-24
+
+Compared with 0.8.0 on the 1,920-file ORE sample: the same 1,770 files finish, with the same
+answers apart from run-to-run variation on one time-limited file (`ore_ont_1509`). Total CPU is
+about 2% lower; galen takes about 9 s instead of 12 s.
+
+### Breaking
+- **`owl_dl_reasoner::ClassificationStats` gained the public fields `wedge_rechecked`,
+  `wedge_changed` and `wedge_undecided`** (#827). A struct literal without
+  `..Default::default()` no longer compiles.
+
 ### Added
 - **`RUSTDL_WEDGE_RECHECK_FLAGGED=1`, an optional recheck for `classify` (#754, #765, off by
   default).** It validates the wedge's satisfiable class answers and decides each flagged class
   again on the main tableau. This finds the remaining known unsatisfiable classes of #754 and
   #765. `RUSTDL_WEDGE_RECHECK_MS` sets the time limit per class (default 50, 0 for none). A
-  recheck that runs out of time keeps the old answer and sets `incomplete`. It does not find
+  recheck that runs out of time keeps the old answer and sets `incomplete`. A class that needs
+  an instance of a class found empty is reported empty too (#829). The recheck does not find
   missed subsumptions between satisfiable classes. See
   `docs/known-limitations/wedge-trusted-sat-not-validated.md`.
 
@@ -23,15 +35,19 @@ All notable changes to rustdl are documented here. Format is based on
   only the generic trusted-`Sat` signals. On the 1,920-file ORE sample, all 1,768 files that
   finish with the guard on and off have identical answers, and total CPU is 2.4% lower. galen
   classifies faster, completes, and gains `Femur ⊑ BodySpace`. A few inputs are slower, the
-  worst about 1.8 times (`ore_ont_6020`), and `ore_ont_8460` now reports `incomplete` with the
-  same answers. `RUSTDL_WEDGE_EQUAL_PARENT_LABELS=0` restores the old behaviour. Known gaps
-  are in `docs/known-limitations/wedge-stacked-delivery.md`.
+  worst about 1.8 times (`ore_ont_6020`; `ore_ont_9890` 1.6 times), and a few time-limited files
+  such as `ore_ont_8460` now report `incomplete` with the same answers.
+  `RUSTDL_WEDGE_EQUAL_PARENT_LABELS=0` restores the old behaviour. Known gaps are in `docs/known-limitations/wedge-stacked-delivery.md`.
 
 ### Fixed
 - When role-chain encoding exceeds its state or output cap, the tableau
   checks incoming chain prefixes before reusing a node. This corrects false
   satisfiability answers on the `lp3` fallbacks (#674). The classification
   wedge is unchanged.
+- On the same fallback, the tableau also checks right- and middle-nested chain prefixes (#823)
+  and restrictions on the source of a chain edge (#830). `sat`, `subclass` and `explain` no
+  longer give false satisfiability answers on those shapes. Rarer shapes are still missed and
+  keep their warning (#674).
 - Classification also checks inherited witness requirements, directed
   subproperty paths, inverse ranges and typed return edges when proving
   a common maximum of one (#765).

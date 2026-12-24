@@ -7,8 +7,8 @@ All notable changes to rustdl are documented here. Format is based on
 ## [Unreleased]
 
 ### Fixed
-- Recover shared OWL lists in RDF/XML. Partial reads still load, but unresolved
-  triples and structures now appear in `dropped`, trigger warnings and prevent
+- Recover shared OWL lists in RDF/XML. Partial reads still load. Parser-reported
+  unmapped triples and structures appear in `dropped`, trigger warnings and prevent
   a completeness guarantee (#843).
 - Chain-derived property ranges no longer cause silent misses in `classify`, `sat`,
   `subclass` and `explain`. When the last role lacks a required range, the reasoner

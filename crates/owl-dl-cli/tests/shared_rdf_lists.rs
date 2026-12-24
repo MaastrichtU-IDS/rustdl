@@ -224,3 +224,96 @@ fn disconnected_restriction_is_reported_as_a_structure() {
     let json = partial(&document(false, false, extra));
     assert_eq!(json["dropped"]["RDF/XML: unmapped structures"], 1);
 }
+
+#[test]
+fn annotation_follows_only_its_chain() {
+    for role in ["t", "u"] {
+        let extra = format!(
+            r##"<owl:Axiom>
+          <owl:annotatedSource rdf:resource="#{role}"/>
+          <owl:annotatedProperty rdf:resource="http://www.w3.org/2002/07/owl#propertyChainAxiom"/>
+          <owl:annotatedTarget rdf:nodeID="l"/>
+          <rdfs:label>chain</rdfs:label></owl:Axiom>"##
+        );
+        pairs(
+            &classify(&document(true, true, &extra)),
+            &[("X", "C"), ("X", "D")],
+        );
+    }
+}
+
+#[test]
+fn ordinary_reuse_with_typed_cells() {
+    use std::fmt::Write;
+    for (length, uses) in [(50, 5), (20, 6), (10, 7)] {
+        let mut extra = String::new();
+        for i in 0..length {
+            let next = if i + 1 == length {
+                r#"rdf:resource="http://www.w3.org/1999/02/22-rdf-syntax-ns#nil""#.to_string()
+            } else {
+                format!(r#"rdf:nodeID="a{}""#, i + 1)
+            };
+            write!(extra, r##"<owl:Class rdf:about="#C{i}"/><rdf:List rdf:nodeID="a{i}"><rdf:first rdf:resource="#C{i}"/><rdf:rest {next}/></rdf:List>"##).unwrap();
+        }
+        for i in 0..uses {
+            write!(extra, r##"<owl:Class rdf:about="#T{i}"><rdfs:subClassOf><owl:Class><owl:intersectionOf rdf:nodeID="a0"/></owl:Class></rdfs:subClassOf></owl:Class>"##).unwrap();
+        }
+        let v = classify(&document(true, false, &extra));
+        assert_eq!(
+            v["direct_subsumptions"].as_array().unwrap().len(),
+            length * uses + 4
+        );
+    }
+}
+
+#[test]
+fn invalid_list_does_not_cancel_other_repairs() {
+    let extra = r##"<owl:Class rdf:about="#Z" xmlns:e="http://e/">
+       <e:note>metadata</e:note>
+       <rdfs:subClassOf><owl:Class><owl:intersectionOf rdf:nodeID="bad"/></owl:Class></rdfs:subClassOf>
+       <rdfs:subClassOf><owl:Class><owl:unionOf rdf:nodeID="bad"/></owl:Class></rdfs:subClassOf>
+       </owl:Class><rdf:Description rdf:nodeID="bad"><rdf:first rdf:resource="#A"/>
+       <rdf:rest rdf:nodeID="bad"/></rdf:Description>"##;
+    let v = partial(&document(true, false, extra));
+    pairs(&v, &[("X", "A"), ("X", "B"), ("Y", "A"), ("Y", "B")]);
+    let control = partial(&document(
+        true,
+        false,
+        &extra.replace("<e:note>metadata</e:note>", ""),
+    ));
+    assert_eq!(v["dropped"], control["dropped"]);
+}
+
+#[test]
+fn metadata_inference_requires_an_unambiguous_predicate_and_literal() {
+    let note = r##"<owl:Class rdf:about="#X" xmlns:e="http://e/"><e:p>1</e:p></owl:Class>"##;
+    classify(&document(false, false, note));
+    for evidence in [
+        r#"<owl:Class rdf:about="http://e/p"/>"#,
+        r##"<owl:Class rdf:about="#X"><rdfs:seeAlso rdf:resource="http://e/p"/></owl:Class>"##,
+    ] {
+        partial(&document(false, false, &format!("{note}{evidence}")));
+    }
+    partial(&document(
+        false,
+        false,
+        &note.replace(
+            "<e:p>",
+            r#"<e:p rdf:datatype="http://www.w3.org/2001/XMLSchema#integer">"#,
+        ),
+    ));
+}
+
+#[test]
+fn json_consistent_and_realize_warn_about_leftovers() {
+    for cmd in ["consistent", "realize"] {
+        let out = run(&document(false, false, DANGLING), cmd, &["--json"]);
+        assert!(out.status.success(), "{out:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("RDF/XML: unmapped"),
+            "{out:?}"
+        );
+        let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(v["dropped"]["RDF/XML: unmapped triples"], 1);
+    }
+}

@@ -241,6 +241,11 @@ fn run_classify(ontology: &SetOntology<RcStr>) -> Result<()> {
     let h = classify(ontology).context("classify")?;
     let elapsed = start.elapsed();
     let stats = h.stats();
+    println!(
+        "completeness_guaranteed={} dropped={:?}",
+        h.completeness_guaranteed(),
+        stats.dropped.by_kind()
+    );
     println!("classes: {}", h.classes().len());
     println!(
         "subsumption: saturation={} tableau={}",
@@ -281,6 +286,11 @@ fn run_classify_repeated(ontology: &SetOntology<RcStr>, repeats: usize) -> Resul
     let max = *times.last().expect("repeats >= 2 ⇒ times non-empty");
     let h = first.expect("first present after success loop");
     let stats = h.stats();
+    println!(
+        "completeness_guaranteed={} dropped={:?}",
+        h.completeness_guaranteed(),
+        stats.dropped.by_kind()
+    );
     println!("classes: {}", h.classes().len());
     println!(
         "subsumption: saturation={} tableau={}",
@@ -442,6 +452,12 @@ fn run_corpus(dir: &Path, quiet: bool, repeats: usize, pair_timeout_ms: Option<u
                 Ok(h) => {
                     times.push(start.elapsed());
                     if first_stats.is_none() {
+                        eprintln!(
+                            "{} completeness_guaranteed={} dropped={:?}",
+                            path.display(),
+                            h.completeness_guaranteed(),
+                            h.stats().dropped.by_kind()
+                        );
                         first_stats = Some(h.stats());
                         classes_len = h.classes().len();
                     }

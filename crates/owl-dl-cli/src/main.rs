@@ -912,8 +912,8 @@ fn run_classify(args: &ClassifyArgs, after_parse: impl FnOnce() -> bool) -> Resu
     // ruinous when it does not: `ore_ont_868` spends 42 s of a 92 s
     // classify in conversion, so paying it twice was ~46% of the wall.
     let dropped = h.stats().dropped.by_kind().clone();
-    if *json && dropped.keys().any(|k| k.starts_with("RDF/XML:")) {
-        warn_if_dropped(&dropped);
+    if *json {
+        warn_rdf_json(&dropped);
     }
     if *json {
         println!(
@@ -1631,6 +1631,12 @@ fn warn_structural_gaps(what: &str, gaps: &[String]) {
 }
 
 // Unmapped triples and parser structures are not one-to-one with OWL axioms.
+fn warn_rdf_json(dropped: &std::collections::BTreeMap<String, u64>) {
+    if dropped.keys().any(|k| k.starts_with("RDF/XML:")) {
+        warn_if_dropped(dropped);
+    }
+}
+
 fn drop_unit(dropped: &std::collections::BTreeMap<String, u64>) -> &'static str {
     if dropped.keys().any(|k| k.starts_with("RDF/XML:")) {
         "item(s)"
@@ -2574,6 +2580,7 @@ fn run() -> Result<()> {
                 Err(owl_dl_reasoner::ReasonError::NoVerdict) if json => {
                     let (dropped, uro, dcs) = json_out::conversion_block(&onto);
                     let oop = json_out::nonsimple_out_of_profile(&onto);
+                    warn_rdf_json(&dropped);
                     println!(
                         "{}",
                         serde_json::to_string_pretty(&json_out::build_consistent_json(
@@ -2604,6 +2611,7 @@ fn run() -> Result<()> {
             // vs. reasoning; accepted trade-off.
             let (dropped, uro, dcs) = json_out::conversion_block(&onto);
             if json {
+                warn_rdf_json(&dropped);
                 println!(
                     "{}",
                     serde_json::to_string_pretty(&json_out::build_consistent_json(
@@ -3322,6 +3330,7 @@ fn run() -> Result<()> {
                         "note: --properties has no effect under --json in schema v1 (see issue #45)"
                     );
                 }
+                warn_rdf_json(&dropped);
                 println!(
                     "{}",
                     serde_json::to_string_pretty(&json_out::build_realize_json(

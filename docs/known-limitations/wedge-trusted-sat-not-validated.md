@@ -103,8 +103,11 @@ deadline still applies, including to classes waiting for a worker.
 all 39 on ORE 3562 and both on ORE 5253. That narrow majority is sensitive
 to machine load. No retry changed an answer on those seven inputs.
 
-An unsatisfiable result propagates to known subclasses and
-equivalent classes before the hierarchy is reported. A cut leaves the
+When a retry proves a class empty, classification propagates emptiness
+to known subclasses, equivalent classes and classes requiring an instance
+of an empty named filler (`∃R.D` or `≥n R.D` for positive n). It repeats
+these steps until no further class becomes empty. A universal restriction
+alone requires no witness. A cut leaves the
 original answer in place unless other evidence proves it unsatisfiable.
 It sets `incomplete: true`.
 
@@ -114,7 +117,7 @@ With the switch on, `classify --json` adds three counts inside
 | Field | Classes counted |
 | --- | --- |
 | `rechecked` | All flagged class probes, including cuts |
-| `changed` | Direct unsatisfiable verdicts, excluding additional subclasses inferred by propagation |
+| `changed` | Direct unsatisfiable verdicts, excluding classes inferred empty by propagation |
 | `undecided` | Probes that ran out of budget or returned no verdict |
 
 **Limit.** A satisfiable class can still be missing a subsumption. The

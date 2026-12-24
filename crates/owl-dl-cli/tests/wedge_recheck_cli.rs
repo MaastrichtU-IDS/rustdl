@@ -1,4 +1,4 @@
-//! `HermiT` answers from fixtures/codex-754, recheck-754-765/hermit.tsv.
+//! `HermiT` answers for `n7_qualmax` and `conj_ret` from fixtures/codex-754, recheck-754-765/hermit.tsv.
 use serde_json::{Value, json};
 use std::process::Command;
 
@@ -101,4 +101,59 @@ fn capped_recheck_preserves_answers_and_marks_incomplete() {
     assert_eq!(v["rechecked"], 3);
     assert_eq!(v["undecided"], 3);
     assert_eq!(v["changed"], 0);
+}
+
+// #827 review, issuecomment-8026011350. The regular layered version
+// establishes emptiness even for this irregular role hierarchy.
+#[test]
+fn n5823414_empty_fillers_recover_c3_and_c5() {
+    let result = classify("n5823414", true, false);
+    assert_eq!(result["wedge_block_validation"]["changed"], 4);
+    assert_eq!(
+        result["unsatisfiable"],
+        json!([
+            "http://ex/#C0",
+            "http://ex/#C1",
+            "http://ex/#C2",
+            "http://ex/#C3",
+            "http://ex/#C4",
+            "http://ex/#C5"
+        ])
+    );
+    let plain = classify("n5823414", false, false);
+    assert!(plain.get("wedge_block_validation").is_none());
+    assert_eq!(plain["unsatisfiable"], json!([]));
+}
+
+#[test]
+fn n5823414_satisfiable_filler_cycle_stays_open() {
+    let result = classify("n5823414_ctl", true, false);
+    assert_eq!(result["wedge_block_validation"]["rechecked"], 6);
+    assert_eq!(result["wedge_block_validation"]["changed"], 0);
+    assert_eq!(result["wedge_block_validation"]["undecided"], 0);
+    assert_eq!(result["unsatisfiable"], json!([]));
+}
+
+#[test]
+fn n5823414_three_existentials_then_subclass_then_positive_minimum() {
+    // D0 -> D1 -> D2 -> C3. D3 is below D0 and D4 requires two D3s.
+    // Free (minimum zero) and Optional (universal) need no witness.
+    let result = classify("n5823414_chain", true, false);
+    assert_eq!(result["wedge_block_validation"]["changed"], 4);
+    assert_eq!(
+        result["unsatisfiable"],
+        json!([
+            "http://ex/#C0",
+            "http://ex/#C1",
+            "http://ex/#C2",
+            "http://ex/#C3",
+            "http://ex/#C4",
+            "http://ex/#C5",
+            "http://ex/#D0",
+            "http://ex/#D1",
+            "http://ex/#D2",
+            "http://ex/#D3",
+            "http://ex/#D4"
+        ])
+    );
 }

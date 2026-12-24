@@ -653,6 +653,23 @@ In the same directory, HermiT misses C0–C4 in `g815324.ofn` and C3 in
 `g815530.ofn`. Adding the entailed r0 ∘ r0 ∘ r0 ⊑ r2 alone suffices in
 both cases (`g815324_plus.ofn` and `g815530_plus3only.ofn`).
 
+A second small example, found in the #829 review, needs no nested existential:
+
+```text
+SubObjectPropertyOf(ObjectPropertyChain(:r ObjectInverseOf(:r)) :p1)
+SubObjectPropertyOf(ObjectPropertyChain(:p1 :r) :q2)
+SubObjectPropertyOf(ObjectInverseOf(:q2) :p2)
+SubClassOf(:A ObjectSomeValuesFrom(:r :B))
+SubClassOf(:B ObjectAllValuesFrom(:p2 :C))
+DisjointClasses(:A :C)
+```
+
+Take x in A with an r-successor y in B. Then p1(x,x), q2(x,y) and p2(y,x),
+so x is in C and A is unsatisfiable. HermiT finds A satisfiable. KM 1.7.0,
+Konclude and rustdl find it unsatisfiable. With
+`InverseObjectProperties(:p2 :q2)` in place of the third axiom, HermiT
+finds it too.
+
 ## Limits that are not defects
 
 - **A bare `rdf:langString` range: HermiT and rustdl diverge on an input that is not OWL 2

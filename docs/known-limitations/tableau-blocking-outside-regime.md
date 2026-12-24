@@ -162,6 +162,9 @@ On an irregular hierarchy the reasoner keeps the node check alone.
 In `g055min` an inverse pair lets a role supply its own tail. Each new
 child can renew the prefix mismatch and prevent blocking indefinitely.
 The node-only fallback still signals #712.
+A known miss is `n5823117` (axioms in #674): C2 and C3 are unsatisfiable, but `sat`
+and the class recheck both answer satisfiable, with the #712 signal. KM 1.7.0 and
+HermiT find them on a regular, weaker version of the ontology (#829 review).
 
 For regular nested chains the same one-sided comparison applies to the parents
 when the remaining leg can span two edges, and to the grandparents when

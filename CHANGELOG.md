@@ -7,6 +7,8 @@ All notable changes to rustdl are documented here. Format is based on
 ## [Unreleased]
 
 ### Fixed
+- `classify` and `consistent` retry stalled probes with the previous blocking rules
+  and a fresh budget when the joint parent guard refused a block (#842).
 - Disconnected property chains no longer consume the encoder’s state budget.
   This lets default `classify` find empty classes and `consistent` detect inconsistent
   assertions previously missed after fallback (#674, #835).

@@ -1050,6 +1050,12 @@ pub struct ClassificationStats {
     /// satisfiability classify took from a label-cache wedge `Sat` the block check
     /// counted invalid or unvalidatable. Diagnostic only; empty with the flag off.
     pub wedge_block_flagged_sat_classes: Vec<String>,
+    /// Flagged class answers tried again by the main tableau.
+    pub wedge_rechecked: usize,
+    /// Direct rechecks that established unsatisfiability, excluding propagated subclasses.
+    pub wedge_changed: usize,
+    /// Rechecks without a verdict. Each records an incomplete unsat probe.
+    pub wedge_undecided: usize,
     /// True iff the entire ontology fits inside the EL fragment
     /// our saturation engine is complete for — in that case the
     /// tableau is never invoked and saturation's `no` answer is
@@ -2610,7 +2616,12 @@ fn classify_internal_with_timeout_impl(
         false,
         probe_budget(),
     ) {
-        return Ok(classify_inconsistent(classes, index, stats.fragment));
+        let mut result = classify_inconsistent(classes, index, stats.fragment);
+        if stats.wedge_rechecked > 0 {
+            stats.inconsistent = true;
+            result.stats = stats;
+        }
+        return Ok(result);
     }
     apply_test_cuts(&mut entailed, &mut stats, &classes, &unsatisfiable_idxs);
     stats.wedge_merge_churn_stops = prepared.wedge_merge_churn_stops();
@@ -4733,6 +4744,31 @@ fn flag_cut_probes(cut: std::sync::Mutex<Vec<CutProbe>>, stats: &mut Classificat
     }
 }
 
+/// Independent of the initial unsat probe and pair budgets. Zero removes
+/// only the per-class limit, never the global classification deadline.
+fn wedge_recheck_budget() -> Option<std::time::Duration> {
+    let ms = std::env::var("RUSTDL_WEDGE_RECHECK_MS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(50);
+    (ms != 0).then(|| std::time::Duration::from_millis(ms))
+}
+
+fn recheck_class(
+    prepared: &PreparedOntology,
+    id: owl_dl_core::ClassId,
+    global_deadline: Option<Instant>,
+    budget: Option<std::time::Duration>,
+) -> Result<Option<bool>, ReasonError> {
+    let _cap = crate::single_query_node_cap();
+    let query = |pool: &mut ConceptPool| pool.atomic(id);
+    match effective_deadline(global_deadline, budget) {
+        Some(d) if Instant::now() >= d => Ok(None),
+        Some(d) => prepared.decide_deep_with_deadline(d, query),
+        None => prepared.decide_query_raw(query).map(|r| r.0),
+    }
+}
+
 /// The per-class budget the unsat probe should use: the pair budget, capped by
 /// [`unsat_probe_cap`] when set.
 fn unsat_probe_budget(per_pair: Option<std::time::Duration>) -> Option<std::time::Duration> {
@@ -4890,6 +4926,32 @@ fn classification_cut(stats: &ClassificationStats) -> bool {
     stats.timed_out_pairs > 0 || stats.prep_timed_out || stats.consistency_undetermined
 }
 
+fn close_unsatisfiable(entailed: &mut EntailmentMatrix, unsat: &mut HashSet<usize>, n: usize) {
+    // `i ⊑ j` and `j` unsatisfiable make `i` unsatisfiable: close that, so a pair
+    // united from one run and an unsat class from the other agree.
+    loop {
+        let newly: Vec<usize> = (0..n)
+            .filter(|i| !unsat.contains(i))
+            .filter(|&i| {
+                entailed
+                    .row_ascending(i)
+                    .into_iter()
+                    .any(|j| j != i && unsat.contains(&j))
+            })
+            .collect();
+        if newly.is_empty() {
+            break;
+        }
+        unsat.extend(newly);
+    }
+    // Unsatisfiable rows are elided (the `entails` invariant).
+    for &i in unsat.iter() {
+        for j in entailed.row_ascending(i) {
+            entailed.remove(i, j);
+        }
+    }
+}
+
 /// #613: combine the weaker run `w` (no complex-disjointness fallback) with the full
 /// run `f`. Both runs' positives are sound for the ontology: `f`'s because its clause
 /// set is the ontology's, `w`'s because its clause set is weaker (a subset of the
@@ -4927,29 +4989,7 @@ fn merge_complex_disjoint_tiers(w: Classification, f: Classification) -> Classif
             }
         }
     }
-    // `i ⊑ j` and `j` unsatisfiable make `i` unsatisfiable: close that, so a pair
-    // united from one run and an unsat class from the other agree.
-    loop {
-        let newly: Vec<usize> = (0..n)
-            .filter(|i| !base.unsatisfiable_idxs.contains(i))
-            .filter(|&i| {
-                base.entailed
-                    .row_ascending(i)
-                    .into_iter()
-                    .any(|j| j != i && base.unsatisfiable_idxs.contains(&j))
-            })
-            .collect();
-        if newly.is_empty() {
-            break;
-        }
-        base.unsatisfiable_idxs.extend(newly);
-    }
-    // Unsatisfiable rows are elided (the `entails` invariant).
-    for &i in &base.unsatisfiable_idxs.clone() {
-        for j in base.entailed.row_ascending(i) {
-            base.entailed.remove(i, j);
-        }
-    }
+    close_unsatisfiable(&mut base.entailed, &mut base.unsatisfiable_idxs, n);
     base.stats.complex_disjoint_unverified = unverified;
     base.direct_index = std::sync::OnceLock::new();
     // Rows were just edited; only the closure below may re-establish transitivity.
@@ -6492,6 +6532,42 @@ fn classify_top_down_internal_impl(
         }
     }
 
+    // Keep the hierarchy evidence from the original walk, including edges to
+    // newly empty classes. Close downwards before inconsistency and reduction.
+    if !stats.wedge_block_flagged_sat_classes.is_empty() && crate::wedge_recheck_flagged_enabled() {
+        let budget = wedge_recheck_budget();
+        // Start each clock on its worker. Node cap overrides are thread-local.
+        // Apply verdicts in report order only after all readers finish.
+        let results: Vec<_> =
+            crate::par_map_collect(&stats.wedge_block_flagged_sat_classes, |iri| {
+                let i = index[iri];
+                let result =
+                    recheck_class(&prepared, reported.class_id(i), global_deadline, budget);
+                (i, result)
+            });
+        for (i, result) in results {
+            stats.wedge_rechecked += 1;
+            match result {
+                Ok(Some(false)) => {
+                    stats.wedge_changed += 1;
+                    unsatisfiable_idxs.insert(i);
+                }
+                Ok(Some(true)) => {}
+                Ok(None) | Err(ReasonError::NoVerdict) => {
+                    stats.wedge_undecided += 1;
+                    stats.timed_out_pairs += 1;
+                    stats.cut_unsat_probes += 1;
+                    let c = u32::try_from(i).expect("class index fits in u32");
+                    stats.timed_out_pair_ids.push((c, c));
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        if stats.wedge_changed > 0 {
+            close_unsatisfiable(&mut entailed, &mut unsatisfiable_idxs, n);
+        }
+    }
+
     stats.matrix_wall_ms = elapsed_ms(t_matrix);
 
     let _ = top_level; // currently informational only
@@ -6533,7 +6609,12 @@ fn classify_top_down_internal_impl(
         false,
         probe_budget(),
     ) {
-        return Ok(classify_inconsistent(classes, index, stats.fragment));
+        let mut result = classify_inconsistent(classes, index, stats.fragment);
+        if stats.wedge_rechecked > 0 {
+            stats.inconsistent = true;
+            result.stats = stats;
+        }
+        return Ok(result);
     }
     apply_test_cuts(&mut entailed, &mut stats, &classes, &unsatisfiable_idxs);
     stats.wedge_merge_churn_stops = prepared.wedge_merge_churn_stops();
@@ -7312,6 +7393,26 @@ EquivalentClasses(:C5 ObjectAllValuesFrom(:r1 ObjectUnionOf(:C5 :C2)))
 SubClassOf(:C2 ObjectSomeValuesFrom(:r0 ObjectHasSelf(ObjectInverseOf(:r1))))
 EquivalentClasses(:C1 ObjectSomeValuesFrom(:r0 :C4))
 )";
+
+    #[test]
+    fn wedge_recheck_respects_expired_global_even_without_local_limit() {
+        let internal =
+            owl_dl_core::convert::convert_ontology(&parse("Ontology(Declaration(Class(<urn:A>)))"))
+                .expect("convert");
+        let id = ReportedClasses::collect(&internal).class_id(0);
+        let prepared = PreparedOntology::from_internal(internal).expect("prepare");
+        let expired = Some(Instant::now());
+        for local in [None, Some(std::time::Duration::from_secs(1))] {
+            assert_eq!(
+                recheck_class(&prepared, id, expired, local).expect("cut"),
+                None
+            );
+            assert_eq!(
+                recheck_class(&prepared, id, None, local).expect("decide"),
+                Some(true)
+            );
+        }
+    }
 
     #[test]
     fn guarded_retry_candidate_still_needs_block_verification() {
@@ -9821,6 +9922,17 @@ mod complex_disjoint_merge_tests {
             direct_index: std::sync::OnceLock::new(),
             skip_covered_supers: false,
         }
+    }
+
+    #[test]
+    fn newly_empty_super_closes_subclasses_and_equivalences() {
+        let mut c = cls(5, &[(0, 1), (1, 2), (2, 1), (2, 3)], &[], 0);
+        c.unsatisfiable_idxs.insert(3);
+        close_unsatisfiable(&mut c.entailed, &mut c.unsatisfiable_idxs, 5);
+        assert_eq!(c.equivalent_classes("C3"), ["C0", "C1", "C2", "C3"]);
+        assert!(c.is_subclass("C0", "C4"));
+        assert!(!c.is_subclass("C4", "C0"));
+        assert!(c.entailed.row_ascending(0).is_empty());
     }
 
     /// #688 review: `directs_of` must stay linear on a wide antichain. Equal

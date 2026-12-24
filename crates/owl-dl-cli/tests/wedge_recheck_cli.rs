@@ -1,0 +1,104 @@
+//! `HermiT` answers from fixtures/codex-754, recheck-754-765/hermit.tsv.
+use serde_json::{Value, json};
+use std::process::Command;
+
+fn classify(name: &str, recheck: bool, cap: bool) -> Value {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_rustdl"));
+    for (key, _) in std::env::vars().filter(|(k, _)| k.starts_with("RUSTDL_")) {
+        cmd.env_remove(key);
+    }
+    if recheck {
+        // A debug worker can spend more than 50 ms on a single retry.
+        // Test the answers independently of load and force cuts by node count.
+        cmd.env("RUSTDL_WEDGE_RECHECK_FLAGGED", "1")
+            .env("RAYON_NUM_THREADS", "2")
+            .env("RUSTDL_WEDGE_RECHECK_MS", "1000");
+        if name == "n7_qualmax" {
+            cmd.env("RUSTDL_UNSAT_PROBE_MS", "1");
+        }
+    }
+    if cap {
+        cmd.env("RUSTDL_QUERY_MAX_NODES", "1");
+    }
+    let file = format!(
+        "{}/tests/fixtures/wedge_recheck/{name}.ofn",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let out = cmd
+        .args(["classify", "--json", "--pair-timeout-ms", "1000", &file])
+        .output()
+        .expect("run rustdl");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    serde_json::from_slice(&out.stdout).expect("classify JSON")
+}
+
+#[test]
+fn stacked_delivery_754_recovers_four_classes() {
+    let result = classify("n7_qualmax", true, false);
+    assert_eq!(
+        result["unsatisfiable"],
+        json!([
+            "http://ex/#G2",
+            "http://ex/#P",
+            "http://ex/#PM",
+            "http://ex/#Q",
+            "http://ex/#X"
+        ])
+    );
+    assert_eq!(result["wedge_block_validation"]["changed"], 4);
+}
+
+#[test]
+fn folded_sibling_765_rebuilds_hierarchy() {
+    let result = classify("conj_ret", true, false);
+    assert_eq!(
+        result["unsatisfiable"],
+        json!(["http://ex.org/A", "http://ex.org/B", "http://ex.org/E"])
+    );
+    // A's old direct supers G and K no longer belong in the satisfiable DAG.
+    assert_eq!(result["direct_subsumptions"], json!([]));
+    assert_eq!(result["wedge_block_validation"]["changed"], 3);
+}
+
+#[test]
+fn flagged_qualified_max_witnesses_can_be_satisfiable() {
+    let result = classify("n7_qualmax", true, false);
+    let v = &result["wedge_block_validation"];
+    assert_eq!(v["rechecked"], 9);
+    assert_eq!(v["undecided"], 0);
+    for name in ["K0", "K1", "K2", "T2", "T3"] {
+        let iri = json!(format!("http://ex/#{name}"));
+        assert!(
+            v["flagged_sat_classes"]
+                .as_array()
+                .expect("flagged classes")
+                .contains(&iri)
+        );
+        assert!(
+            !result["unsatisfiable"]
+                .as_array()
+                .expect("unsatisfiable classes")
+                .contains(&iri)
+        );
+    }
+}
+
+#[test]
+fn capped_recheck_preserves_answers_and_marks_incomplete() {
+    let plain = classify("conj_ret", false, true);
+    assert!(plain.get("wedge_block_validation").is_none());
+    assert_eq!(plain["incomplete"], false);
+    let cut = classify("conj_ret", true, true);
+    assert_eq!(cut["incomplete"], true);
+    for key in ["unsatisfiable", "equivalent_groups", "direct_subsumptions"] {
+        assert_eq!(cut[key], plain[key]);
+    }
+    let v = &cut["wedge_block_validation"];
+    assert_eq!(v["rechecked"], 3);
+    assert_eq!(v["undecided"], 3);
+    assert_eq!(v["changed"], 0);
+}

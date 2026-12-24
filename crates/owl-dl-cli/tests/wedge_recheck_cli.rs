@@ -8,12 +8,13 @@ fn classify(name: &str, recheck: bool, cap: bool) -> Value {
         cmd.env_remove(key);
     }
     if recheck {
+        // A debug worker can spend more than 50 ms on a single retry.
+        // Test the answers independently of load and force cuts by node count.
         cmd.env("RUSTDL_WEDGE_RECHECK_FLAGGED", "1")
-            .env("RAYON_NUM_THREADS", "2");
+            .env("RAYON_NUM_THREADS", "2")
+            .env("RUSTDL_WEDGE_RECHECK_MS", "1000");
         if name == "n7_qualmax" {
-            // Keep the initial probe cap independent of the deep retries.
-            cmd.env("RUSTDL_UNSAT_PROBE_MS", "1")
-                .env("RUSTDL_WEDGE_RECHECK_MS", "1000");
+            cmd.env("RUSTDL_UNSAT_PROBE_MS", "1");
         }
     }
     if cap {

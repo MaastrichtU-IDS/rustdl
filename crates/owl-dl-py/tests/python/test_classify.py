@@ -488,3 +488,19 @@ def test_complex_disjoint_unverified_is_its_own_signal(tmp_path, monkeypatch):
     assert r.complex_disjoint_unverified == 0
     assert "http://ex.org/D" in r.unsatisfiable
     assert not any("#613" in str(w.message) for w in rec)
+
+
+def test_unmapped_rdf_does_not_certify_partial_ontology(tmp_path):
+    data = b"""<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+        xmlns:rdfs="http://www.w3.org/2000/01/rdf-schema#"
+        xmlns:owl="http://www.w3.org/2002/07/owl#">
+      <owl:Class rdf:about="http://ex/X">
+        <rdfs:subClassOf rdf:nodeID="missing"/>
+      </owl:Class>
+    </rdf:RDF>"""
+    with pytest.raises(rustdl.ParseError, match="incomplete RDF/XML parse"):
+        rustdl.classify_bytes(data, format="rdf-xml")
+    path = tmp_path / "partial.rdf"
+    path.write_bytes(data)
+    with pytest.raises(rustdl.ParseError, match="incomplete RDF/XML parse"):
+        rustdl.class_expression_satisfiable(str(path), "<http://ex/X>")

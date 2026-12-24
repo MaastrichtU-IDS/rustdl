@@ -1,0 +1,167 @@
+//! `HermiT` gives the same hierarchy for shared and duplicated list heads.
+//! Check both consumers: the one lost by the raw reader can vary by run.
+#![allow(clippy::unwrap_used)]
+use serde_json::Value;
+use std::process::{Command, Output};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+const NS: &str = "http://gen.rustdl/o#";
+const DANGLING: &str =
+    r##"<owl:Class rdf:about="#X"><rdfs:subClassOf rdf:nodeID="missing"/></owl:Class>"##;
+
+fn document(shared: bool, chain: bool, extra: &str) -> String {
+    let (a, b) = if chain { ("r", "s") } else { ("A", "B") };
+    let list = |id: &str| {
+        format!(
+            r##"
+<rdf:Description rdf:nodeID="{id}">
+  <rdf:first rdf:resource="#{a}"/>
+  <rdf:rest><rdf:Description>
+    <rdf:first rdf:resource="#{b}"/>
+    <rdf:rest rdf:resource="http://www.w3.org/1999/02/22-rdf-syntax-ns#nil"/>
+  </rdf:Description></rdf:rest>
+</rdf:Description>"##
+        )
+    };
+    let second = if shared { "l" } else { "m" };
+    let axioms = if chain {
+        format!(
+            r##"
+<owl:ObjectProperty rdf:about="#r"/>
+<owl:ObjectProperty rdf:about="#s"/>
+<owl:Class rdf:about="#C"/>
+<owl:Class rdf:about="#D"/>
+<owl:Class rdf:about="#X"><rdfs:subClassOf><owl:Restriction>
+  <owl:onProperty rdf:resource="#r"/>
+  <owl:someValuesFrom><owl:Restriction>
+    <owl:onProperty rdf:resource="#s"/>
+    <owl:someValuesFrom rdf:resource="#Y"/>
+  </owl:Restriction></owl:someValuesFrom>
+</owl:Restriction></rdfs:subClassOf></owl:Class>
+<owl:ObjectProperty rdf:about="#t"><owl:propertyChainAxiom rdf:nodeID="l"/><rdfs:domain rdf:resource="#C"/></owl:ObjectProperty>
+<owl:ObjectProperty rdf:about="#u"><owl:propertyChainAxiom rdf:nodeID="{second}"/><rdfs:domain rdf:resource="#D"/></owl:ObjectProperty>"##
+        )
+    } else {
+        format!(
+            r##"
+<owl:Class rdf:about="#A"/>
+<owl:Class rdf:about="#B"/>
+<owl:Class rdf:about="#X"><rdfs:subClassOf><owl:Class><owl:intersectionOf rdf:nodeID="l"/></owl:Class></rdfs:subClassOf></owl:Class>
+<owl:Class rdf:about="#Y"><rdfs:subClassOf><owl:Class><owl:intersectionOf rdf:nodeID="{second}"/></owl:Class></rdfs:subClassOf></owl:Class>"##
+        )
+    };
+    format!(
+        r##"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+  xmlns:rdfs="http://www.w3.org/2000/01/rdf-schema#"
+  xmlns:owl="http://www.w3.org/2002/07/owl#" xml:base="http://gen.rustdl/o">
+<owl:Ontology rdf:about="http://gen.rustdl/o"/>
+<owl:Class rdf:about="#Y"/>
+{}{}
+{axioms}
+{extra}
+</rdf:RDF>"##,
+        list("l"),
+        if shared { String::new() } else { list("m") }
+    )
+}
+
+fn run(xml: &str, cmd: &str, args: &[&str]) -> Output {
+    static N: AtomicUsize = AtomicUsize::new(0);
+    let file = std::env::temp_dir().join(format!(
+        "rustdl-lists-{}-{}.rdf",
+        std::process::id(),
+        N.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::write(&file, xml).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_rustdl"))
+        .arg(cmd)
+        .arg(&file)
+        .args(args)
+        .output()
+        .unwrap();
+    std::fs::remove_file(file).unwrap();
+    out
+}
+
+fn classify(xml: &str) -> Value {
+    let out = run(xml, "classify", &["--json"]);
+    assert!(out.status.success(), "{out:?}");
+    let json: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(json["completeness_guaranteed"], true);
+    assert_eq!(json["incomplete"], false);
+    assert_eq!(json["consistent"], true);
+    json
+}
+
+fn pairs(json: &Value, expected: &[(&str, &str)]) {
+    let actual = json["direct_subsumptions"].as_array().unwrap();
+    assert_eq!(actual.len(), expected.len(), "{actual:?}");
+    for (a, b) in expected {
+        assert!(actual.contains(&serde_json::json!([format!("{NS}{a}"), format!("{NS}{b}")])));
+    }
+}
+
+#[test]
+fn shared_intersection_keeps_both_subclass_axioms() {
+    for shared in [false, true] {
+        pairs(
+            &classify(&document(shared, false, "")),
+            &[("X", "A"), ("X", "B"), ("Y", "A"), ("Y", "B")],
+        );
+    }
+}
+
+#[test]
+fn shared_disjoint_intersection_empties_both_classes() {
+    for shared in [false, true] {
+        let xml = document(
+            shared,
+            false,
+            r##"<owl:Class rdf:about="#A"><owl:disjointWith rdf:resource="#B"/></owl:Class>"##,
+        );
+        let json = classify(&xml);
+        let bot = json["unsatisfiable"].as_array().unwrap();
+        assert_eq!(bot.len(), 2);
+        for c in ["X", "Y"] {
+            let iri = format!("{NS}{c}");
+            assert!(bot.contains(&Value::String(iri.clone())));
+            let out = run(&xml, "sat", &[&iri]);
+            assert_eq!(out.stdout, b"unsat\n");
+        }
+    }
+}
+
+#[test]
+fn shared_property_chain_keeps_both_domains() {
+    for shared in [false, true] {
+        let xml = document(shared, true, "");
+        pairs(&classify(&xml), &[("X", "C"), ("X", "D")]);
+        for c in ["C", "D"] {
+            let args = [&*format!("{NS}X"), &*format!("{NS}{c}")];
+            assert_eq!(run(&xml, "subclass", &args).stdout, b"yes\n");
+            let out = run(&xml, "explain", &args);
+            assert!(
+                String::from_utf8_lossy(&out.stdout).contains(" : yes"),
+                "{out:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn incomplete_rdf_is_rejected_even_after_list_recovery() {
+    for shared in [false, true] {
+        let xml = document(shared, false, DANGLING);
+        for out in [
+            run(&xml, "classify", &["--json"]),
+            run(&xml, "subclass", &[&format!("{NS}X"), &format!("{NS}A")]),
+        ] {
+            assert!(!out.status.success(), "{out:?}");
+            assert!(
+                String::from_utf8_lossy(&out.stderr).contains("incomplete RDF/XML parse"),
+                "{out:?}"
+            );
+            assert!(out.stdout.is_empty());
+        }
+    }
+}

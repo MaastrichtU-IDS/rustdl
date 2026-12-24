@@ -158,13 +158,24 @@ An incoming role present only at the proposed
 blocked node rules out that blocker. Both ancestor and anywhere searches
 use the check, including when there are no inverse restrictions.
 
-On an irregular hierarchy the reasoner keeps the node check alone.
-In `g055min` an inverse pair lets a role supply its own tail. Each new
-child can renew the prefix mismatch and prevent blocking indefinitely.
-The node-only fallback still signals #712.
-A known miss is `n5823117` (axioms in #674): C2 and C3 are unsatisfiable, but `sat`
-and the class recheck both answer satisfiable, with the #712 signal. KM 1.7.0 and
-HermiT find them on a regular, weaker version of the ontology (#829 review).
+On an irregular hierarchy the reasoner still checks materialised prefixes
+at the node. It avoids materialised ancestor checks because in `g055min`
+an inverse pair lets each new child renew the mismatch indefinitely.
+
+For a nested prefix supplied by a two-edge chain, the irregular fallback
+also checks the two **generating roles** leading into the parent (for a
+tail of at least two edges) or grandparent (at least three). It considers
+both orientations of chains feeding a universal or maximum. A match on
+the blocked side alone rules out that blocker. Expanding a child cannot
+change the roles that created its ancestors. This bounded check misses
+paths supplied only by other edges, so the #712 warning still applies.
+
+In `n5823117` five consecutive `r2` steps from C2 suffice. The first
+two supply `r3` and hence `r4`. The next three supply `r5`, so `r6`
+reaches a C3 witness required to be C4, disjoint with C3. C3 and C4 in
+turn require C2. Both `sat` and the opt-in class recheck now find all
+three empty classes. HermiT confirms them even with the inverse axiom
+removed, making the role hierarchy regular.
 
 For regular nested chains the same one-sided comparison applies to the parents
 when the remaining leg can span two edges, and to the grandparents when

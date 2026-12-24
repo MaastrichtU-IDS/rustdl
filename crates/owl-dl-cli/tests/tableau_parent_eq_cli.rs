@@ -1112,6 +1112,55 @@ fn regular_recursive_tail_still_checks_nested_prefixes() {
     check_nested_prefix("n03_rec_right");
 }
 
+// Five r2 edges force r6 (two edges for r4, three for r5). From C2
+// the last witness is both C3 and C4. C3 and C4 each require C2.
+#[test]
+fn irregular_tree_prefix_preserves_the_five_edge_clash() {
+    let path = fixture("n5823117");
+    for env in [&[][..], &[ANCESTOR][..]] {
+        for class in ["C2", "C3", "C4"] {
+            let iri = format!("http://ex/#{class}");
+            let (code, out, err) = run_bounded(&["sat", &path, &iri], env, 20);
+            assert_eq!(
+                (code, out.as_str()),
+                (Some(0), "unsat"),
+                "{class} {env:?}: {err}"
+            );
+        }
+    }
+}
+
+#[test]
+fn irregular_tree_prefix_recheck_recovers_c2_and_c3() {
+    let path = fixture("n5823117");
+    let (code, out, err) = run_bounded(
+        &["classify", "--json", "--pair-timeout-ms", "1000", &path],
+        &[
+            ("RUSTDL_WEDGE_RECHECK_FLAGGED", "1"),
+            ("RUSTDL_WEDGE_RECHECK_MS", "1000"),
+        ],
+        20,
+    );
+    assert_eq!(code, Some(0), "{err}");
+    let result: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(result["wedge_block_validation"]["changed"], 2);
+    assert_eq!(
+        result["unsatisfiable"],
+        serde_json::json!(["http://ex/#C2", "http://ex/#C3", "http://ex/#C4"])
+    );
+}
+
+// Without C3 ⊑ ∃r2.C2 the r1 cycle remains, but the r2 path stops.
+#[test]
+fn irregular_tree_prefix_allows_a_satisfiable_cycle() {
+    let path = fixture("n5823117_ctl");
+    for iri in ["http://ex/#C2", "http://ex/#C3"] {
+        let (code, out, err) = run_bounded(&["sat", &path, iri], &[], 20);
+        assert_eq!((code, out.as_str()), (Some(0), "sat"), "{iri}: {err}");
+        assert!(err.contains(NOTE), "{err}");
+    }
+}
+
 // #823: inverse roles make the hierarchy irregular. Each generated child
 // can refresh its parent's prefix and prevent reuse indefinitely.
 #[test]

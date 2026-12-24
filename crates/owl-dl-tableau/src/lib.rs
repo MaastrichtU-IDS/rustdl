@@ -1961,6 +1961,17 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
         self.prefix_sources(node, prefix).next().is_some()
     }
 
+    /// #674: match only the two creating edges ending at this ancestor.
+    /// Unlike materialised edges, these cannot change when a child expands
+    /// (the irregular g055min loop). No graph search or chain recursion.
+    fn has_tree_prefix(&self, node: NodeId, first: Role, last: Role) -> bool {
+        let n = self.graph.blocking(node);
+        n.parent_role.is_some_and(|r| self.edge_satisfies(r, last))
+            && n.parent
+                .and_then(|p| self.graph.blocking(p).parent_role)
+                .is_some_and(|r| self.edge_satisfies(r, first))
+    }
+
     fn reads_chain_head(&self, label: ConceptId, head: Role) -> bool {
         match self.pool.get(label) {
             ConceptExpr::All(r, _) | ConceptExpr::Max(_, r, _) => self.edge_satisfies(head, *r),
@@ -2032,6 +2043,13 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
             self.has_chain_prefix(node, prefix) && !self.has_chain_prefix(blocker, prefix)
         };
         if state.chain_prefixes.iter().any(|&r| missing(y, x, r))
+            || state.tree_prefixes.iter().any(|&(first, last, deep)| {
+                let matches = |n| self.has_tree_prefix(n, first, last);
+                (matches(yp) && !matches(xp))
+                    || (deep
+                        && self.graph.blocking(yp).parent.is_some_and(matches)
+                        && !self.graph.blocking(xp).parent.is_some_and(matches))
+            })
             || state.parent_prefixes.iter().any(|&r| missing(yp, xp, r))
             || state.grandparent_prefixes.iter().any(|&r| {
                 self.graph.blocking(yp).parent.is_some_and(|yg| {
@@ -7500,6 +7518,39 @@ mod tests {
             assert!(!ctx.is_blocked(y));
             ctx.add_label(old, reader);
             assert!(ctx.is_blocked(y));
+        }
+    }
+
+    #[test]
+    fn irregular_prefix_uses_only_reader_reachable_creating_edges() {
+        let mut pool = ConceptPool::new();
+        let [a, b, p, q, head, unread] = [0, 1, 2, 3, 4, 5].map(|i| Role::Named(RoleId::new(i)));
+        let c = pool.atomic(ClassId::new(0));
+        pool.all(head.flip(), c);
+        for (sup, read) in [(head, true), (unread, false)] {
+            let mut ctx = TableauContext::new(&pool);
+            ctx.declare_chain_axiom(a, b, p);
+            ctx.declare_chain_axiom(b, a, q);
+            ctx.declare_chain_axiom(p, q, sup);
+            let mut profile = ctx.build_blocking_profile();
+            profile.disable_nested_prefixes();
+            ctx.set_blocking_profile(std::sync::Arc::new(profile));
+            let state = ctx.regime_state();
+            assert!(state.parent_prefixes.is_empty());
+            assert!(state.grandparent_prefixes.is_empty());
+            assert!(state.prefix_heads.is_empty());
+            let pair = (a.flip(), b.flip(), false);
+            assert_eq!(state.tree_prefixes.contains(&pair), read);
+            assert_eq!(state.tree_prefixes.contains(&(a, b, false)), read);
+
+            let root = ctx.new_node();
+            let mid = ctx.new_predecessor(root, a.role_id());
+            let end = ctx.new_predecessor(mid, b.role_id());
+            assert!(ctx.has_tree_prefix(end, pair.0, pair.1));
+            // An identical path through added edges is not a generating path.
+            let other = ctx.new_node();
+            ctx.add_edge(other, b.role_id(), mid);
+            assert!(!ctx.has_tree_prefix(other, pair.0, pair.1));
         }
     }
 

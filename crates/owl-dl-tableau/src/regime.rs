@@ -86,8 +86,8 @@ impl BlockingProfile {
         }
     }
 
-    /// #823: an irregular role can supply its own tail. Comparing ancestors
-    /// can then prevent blocking indefinitely. Keep the #815 node check.
+    /// An irregular role can supply its own tail. Disable materialised
+    /// ancestor checks there and compare only bounded generating paths.
     pub fn disable_nested_prefixes(&mut self) {
         self.irregular_chains = true;
     }
@@ -218,6 +218,9 @@ pub(crate) struct ContextRegime {
     pub(crate) parent_prefixes: Vec<Role>,
     /// First legs followed by at least three edges after expansion.
     pub(crate) grandparent_prefixes: Vec<Role>,
+    /// Irregular chains only. Two generating roles supplying a nested
+    /// prefix, and whether its tail also reaches past the grandparent.
+    pub(crate) tree_prefixes: Vec<(Role, Role, bool)>,
     rel: std::cell::RefCell<HashMap<Role, Arc<Vec<ConceptId>>>>,
 }
 
@@ -249,6 +252,7 @@ impl ContextRegime {
         let mut chain_prefixes = Vec::new();
         let mut prefix_heads = Vec::new();
         let mut parent_prefixes = Vec::new();
+        let mut tree_prefixes = Vec::new();
         let mut grandparent_prefixes = Vec::new();
         // Preserve the explicit opt-outs and the separate late-reader path.
         // For r s ⊑ t, an incoming r can start the chain, and an incoming
@@ -282,13 +286,11 @@ impl ContextRegime {
                         .any(|&r| ctx.edge_satisfies(sup, r) || ctx.edge_satisfies(sup.flip(), r))
                     {
                         chain_prefixes.extend([first, last.flip()]);
-                        if !profile.irregular_chains {
-                            reached.push((first, last, sup));
-                            if direct {
-                                for (prefix, head) in [(first, sup), (last.flip(), sup.flip())] {
-                                    if readers.iter().any(|&r| ctx.edge_satisfies(head, r)) {
-                                        prefix_heads.push((prefix, head));
-                                    }
+                        reached.push((first, last, sup));
+                        if direct && !profile.irregular_chains {
+                            for (prefix, head) in [(first, sup), (last.flip(), sup.flip())] {
+                                if readers.iter().any(|&r| ctx.edge_satisfies(head, r)) {
+                                    prefix_heads.push((prefix, head));
                                 }
                             }
                         }
@@ -314,7 +316,7 @@ impl ContextRegime {
                 .iter()
                 .filter_map(|&(a, b, t)| (supplied(a, &pairs) || supplied(b, &pairs)).then_some(t))
                 .collect();
-            for (a, b, _) in reached {
+            for &(a, b, _) in &reached {
                 for (prefix, tail) in [(a, b), (b.flip(), a.flip())] {
                     if supplied(tail, &pairs) {
                         parent_prefixes.push(prefix);
@@ -323,6 +325,27 @@ impl ContextRegime {
                         }
                     }
                 }
+            }
+            if profile.irregular_chains {
+                // #674: a ∘ b ⊑ p can supply the first leg of p ∘ tail.
+                // Keep only these two-step witnesses, never the materialised
+                // p edge that a newly expanded child could keep refreshing.
+                for (a, b, head) in reached {
+                    for (left, right, t) in [(a, b, head), (b.flip(), a.flip(), head.flip())] {
+                        let supplies = |&p: &Role| ctx.edge_satisfies(t, p);
+                        if parent_prefixes.iter().any(supplies) {
+                            tree_prefixes.push((
+                                left,
+                                right,
+                                grandparent_prefixes.iter().any(supplies),
+                            ));
+                        }
+                    }
+                }
+                tree_prefixes.sort_unstable();
+                tree_prefixes.dedup();
+                parent_prefixes.clear();
+                grandparent_prefixes.clear();
             }
             grandparent_prefixes.sort_unstable();
             grandparent_prefixes.dedup();
@@ -353,6 +376,7 @@ impl ContextRegime {
             chain_prefixes,
             prefix_heads,
             parent_prefixes,
+            tree_prefixes,
             grandparent_prefixes,
             encoding: if encoded {
                 ContextEncoding::Encoded

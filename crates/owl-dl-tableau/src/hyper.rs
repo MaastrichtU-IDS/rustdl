@@ -6419,6 +6419,11 @@ impl<'c> HyperEngine<'c> {
         crate::note_wedge_block_verdict(verdict, ix.not_star, ix.back_readable);
     }
 
+    /// Validate this engine's top-level Sat exits for a classify label probe.
+    pub fn enable_block_validation(&mut self) {
+        self.block_validate = true;
+    }
+
     /// #661: the verdict of `RUSTDL_WEDGE_BLOCK_VALIDATE` at the last top-level `Sat` of
     /// this engine, `None` with the flag off or before any `Sat`.
     #[must_use]

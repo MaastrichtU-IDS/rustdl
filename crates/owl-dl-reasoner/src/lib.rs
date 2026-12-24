@@ -901,7 +901,7 @@ pub fn nonsimple_report<A: horned_owl::model::ForIRI>(
     ontology: &horned_owl::ontology::set::SetOntology<A>,
 ) -> Result<owl_dl_core::nonsimple::NonSimpleReport, ReasonError> {
     let internal = owl_dl_core::convert::convert_ontology(ontology)?;
-    Ok(owl_dl_core::nonsimple::RBoxAnalysis::build(&internal).report())
+    Ok(owl_dl_core::nonsimple::RBoxAnalysis::for_encoding(&internal).report())
 }
 
 /// #671 PR 2: the automaton encoding of `ontology` (or, with `raw`, its plain conversion)
@@ -7524,90 +7524,97 @@ impl HyperCache {
         }
         // Old-path storage (flag OFF): the full clone + append lives here so it
         // outlives the engine borrow.
-        let full_clauses: Vec<DlClause>;
-        let mut engine = if self.amortize_idx {
-            // Amortized path (default): share the base clause slice + the
-            // pre-built base indexes/disjoint pairs (O(1) Arc bumps) and build
-            // only the O(#extras) sparse index delta for the appended clauses.
-            // The delta goes through the SAME per-clause routine as the base
-            // build (`index_one_clause`), so a clause shape can never index
-            // differently between base and delta (advisor B1). The extras all
-            // have class-only bodies, so the hierarchy argument is irrelevant
-            // to them; pass the same gate as the base build for consistency.
-            let idx_hier = if self.layer_a {
-                Some(&self.sub_roles)
-            } else {
-                None
-            };
-            let delta = owl_dl_tableau::hyper::build_clause_index_delta(
-                self.clauses.len(),
-                &extras,
-                idx_hier,
-            );
-            HyperEngine::new_with_prebuilt_extras(
-                &self.clauses,
-                &extras,
-                self.fresh_q,
-                std::sync::Arc::clone(&self.base_indexes),
-                std::sync::Arc::clone(&self.base_disjoint_pairs),
-                delta,
-            )
-        } else {
-            // Old path (`RUSTDL_CLASSIFY_AMORTIZE_IDX=0`): clone the full base
-            // clause vector, append the per-pair clauses, and rebuild the
-            // whole index in `HyperEngine::new` — kept intact for A/B.
-            let mut clauses = self.clauses.clone();
-            clauses.extend(extras.iter().cloned());
-            full_clauses = clauses;
-            HyperEngine::new(&full_clauses, self.fresh_q)
-        };
-        if crate::incremental_fixpoint_enabled() {
-            engine = engine.with_incremental_fixpoint();
-        }
-        if crate::semantic_branching_enabled() {
-            engine = engine.with_semantic_branching();
-        }
-        // Thread the role hierarchy in when SP1.1 is enabled (default OFF) so
-        // inverse + symmetric domain/range fire on generated successors. On
-        // the amortized path the shared base index was already built
-        // hierarchy-aware in `build` (matched gate) and the extras have no
-        // role-body atoms, so `with_sub_roles_keep_index` suffices; the old
-        // path rebuilds the per-pair index with the hierarchy exactly as
-        // before (`with_sub_roles`).
-        if self.layer_a {
-            engine = if self.amortize_idx {
-                engine.with_sub_roles_keep_index(self.sub_roles.clone())
-            } else {
-                engine.with_sub_roles(self.sub_roles.clone())
-            };
-        }
-        if hyper_double_block_enabled() {
-            engine = engine.with_double_blocking();
-        }
-        if let Some((st, ct)) = self.nominal_range {
-            engine = engine
-                .with_nominals(st, ct)
-                .with_seeded_nominals(&self.tbox_seed_nominals);
-        }
-        if hyper_precise_card_deps_enabled() {
-            engine = engine.with_precise_card_deps();
-        }
-        if hyper_mrv_ordering_enabled() {
-            engine = engine.with_mrv_ordering();
-        }
-        if let Some(p) = &self.tautology_pairs {
-            engine = engine.with_tautology_skip(p.clone());
-        }
-        if let Some(sat) = self.sat_lookahead.clone() {
-            engine = engine.with_sat_lookahead(sat);
-        }
-        if crate::adaptive_budget_enabled() {
-            engine = engine.with_adaptive_budget();
-        }
-        if crate::hyper_shadow_dep_probe_enabled() {
-            engine = engine.with_shadow_dep_probe(true);
-        }
-        let result = engine.decide_with_deadline(depth, deadline);
+        let full_clauses = std::cell::LazyCell::new(|| {
+            let mut owned = self.clauses.clone();
+            owned.extend(extras.iter().cloned());
+            owned
+        });
+        let (result, engine) = owl_dl_tableau::hyper::HyperEngine::probe_with_fallback(
+            || {
+                let mut engine = if self.amortize_idx {
+                    // Amortized path (default): share the base clause slice + the
+                    // pre-built base indexes/disjoint pairs (O(1) Arc bumps) and build
+                    // only the O(#extras) sparse index delta for the appended clauses.
+                    // The delta goes through the SAME per-clause routine as the base
+                    // build (`index_one_clause`), so a clause shape can never index
+                    // differently between base and delta (advisor B1). The extras all
+                    // have class-only bodies, so the hierarchy argument is irrelevant
+                    // to them; pass the same gate as the base build for consistency.
+                    let idx_hier = if self.layer_a {
+                        Some(&self.sub_roles)
+                    } else {
+                        None
+                    };
+                    let delta = owl_dl_tableau::hyper::build_clause_index_delta(
+                        self.clauses.len(),
+                        &extras,
+                        idx_hier,
+                    );
+                    HyperEngine::new_with_prebuilt_extras(
+                        &self.clauses,
+                        &extras,
+                        self.fresh_q,
+                        std::sync::Arc::clone(&self.base_indexes),
+                        std::sync::Arc::clone(&self.base_disjoint_pairs),
+                        delta,
+                    )
+                } else {
+                    // Old path (`RUSTDL_CLASSIFY_AMORTIZE_IDX=0`): clone the full base
+                    // clause vector, append the per-pair clauses, and rebuild the
+                    // whole index in `HyperEngine::new` — kept intact for A/B.
+                    HyperEngine::new(&full_clauses, self.fresh_q)
+                };
+                if crate::incremental_fixpoint_enabled() {
+                    engine = engine.with_incremental_fixpoint();
+                }
+                if crate::semantic_branching_enabled() {
+                    engine = engine.with_semantic_branching();
+                }
+                // Thread the role hierarchy in when SP1.1 is enabled (default OFF) so
+                // inverse + symmetric domain/range fire on generated successors. On
+                // the amortized path the shared base index was already built
+                // hierarchy-aware in `build` (matched gate) and the extras have no
+                // role-body atoms, so `with_sub_roles_keep_index` suffices; the old
+                // path rebuilds the per-pair index with the hierarchy exactly as
+                // before (`with_sub_roles`).
+                if self.layer_a {
+                    engine = if self.amortize_idx {
+                        engine.with_sub_roles_keep_index(self.sub_roles.clone())
+                    } else {
+                        engine.with_sub_roles(self.sub_roles.clone())
+                    };
+                }
+                if hyper_double_block_enabled() {
+                    engine = engine.with_double_blocking();
+                }
+                if let Some((st, ct)) = self.nominal_range {
+                    engine = engine
+                        .with_nominals(st, ct)
+                        .with_seeded_nominals(&self.tbox_seed_nominals);
+                }
+                if hyper_precise_card_deps_enabled() {
+                    engine = engine.with_precise_card_deps();
+                }
+                if hyper_mrv_ordering_enabled() {
+                    engine = engine.with_mrv_ordering();
+                }
+                if let Some(p) = &self.tautology_pairs {
+                    engine = engine.with_tautology_skip(p.clone());
+                }
+                if let Some(sat) = self.sat_lookahead.clone() {
+                    engine = engine.with_sat_lookahead(sat);
+                }
+                if crate::adaptive_budget_enabled() {
+                    engine = engine.with_adaptive_budget();
+                }
+                if crate::hyper_shadow_dep_probe_enabled() {
+                    engine = engine.with_shadow_dep_probe(true);
+                }
+                engine
+            },
+            depth,
+            deadline,
+        );
         self.note_churn(&engine);
         let mut stats = engine.stats();
         stats.abox_blind =
@@ -7647,43 +7654,49 @@ impl HyperCache {
                 });
             }
         }
-        let mut engine = HyperEngine::new(&clauses, self.fresh_q);
-        if crate::incremental_fixpoint_enabled() {
-            engine = engine.with_incremental_fixpoint();
-        }
-        if crate::semantic_branching_enabled() {
-            engine = engine.with_semantic_branching();
-        }
-        if self.layer_a {
-            engine = engine.with_sub_roles(self.sub_roles.clone());
-        }
-        if hyper_double_block_enabled() {
-            engine = engine.with_double_blocking();
-        }
-        if let Some((st, ct)) = self.nominal_range {
-            engine = engine
-                .with_nominals(st, ct)
-                .with_seeded_nominals(&self.tbox_seed_nominals);
-        }
-        if hyper_precise_card_deps_enabled() {
-            engine = engine.with_precise_card_deps();
-        }
-        if hyper_mrv_ordering_enabled() {
-            engine = engine.with_mrv_ordering();
-        }
-        if let Some(p) = &self.tautology_pairs {
-            engine = engine.with_tautology_skip(p.clone());
-        }
-        if let Some(sat) = self.sat_lookahead.clone() {
-            engine = engine.with_sat_lookahead(sat);
-        }
-        if crate::adaptive_budget_enabled() {
-            engine = engine.with_adaptive_budget();
-        }
-        if crate::hyper_shadow_dep_probe_enabled() {
-            engine = engine.with_shadow_dep_probe(true);
-        }
-        let result = engine.decide_with_deadline(depth, deadline);
+        let (result, engine) = owl_dl_tableau::hyper::HyperEngine::probe_with_fallback(
+            || {
+                let mut engine = HyperEngine::new(&clauses, self.fresh_q);
+                if crate::incremental_fixpoint_enabled() {
+                    engine = engine.with_incremental_fixpoint();
+                }
+                if crate::semantic_branching_enabled() {
+                    engine = engine.with_semantic_branching();
+                }
+                if self.layer_a {
+                    engine = engine.with_sub_roles(self.sub_roles.clone());
+                }
+                if hyper_double_block_enabled() {
+                    engine = engine.with_double_blocking();
+                }
+                if let Some((st, ct)) = self.nominal_range {
+                    engine = engine
+                        .with_nominals(st, ct)
+                        .with_seeded_nominals(&self.tbox_seed_nominals);
+                }
+                if hyper_precise_card_deps_enabled() {
+                    engine = engine.with_precise_card_deps();
+                }
+                if hyper_mrv_ordering_enabled() {
+                    engine = engine.with_mrv_ordering();
+                }
+                if let Some(p) = &self.tautology_pairs {
+                    engine = engine.with_tautology_skip(p.clone());
+                }
+                if let Some(sat) = self.sat_lookahead.clone() {
+                    engine = engine.with_sat_lookahead(sat);
+                }
+                if crate::adaptive_budget_enabled() {
+                    engine = engine.with_adaptive_budget();
+                }
+                if crate::hyper_shadow_dep_probe_enabled() {
+                    engine = engine.with_shadow_dep_probe(true);
+                }
+                engine
+            },
+            depth,
+            deadline,
+        );
         self.note_churn(&engine);
         (result, engine.stats())
     }
@@ -7788,95 +7801,102 @@ impl HyperCache {
         //
         // Old-path storage (flag OFF): the full clone + append lives here so it
         // outlives the engine borrow.
-        let full_clauses: Vec<DlClause>;
-        let mut engine = if crate::classify_labels_amortize_enabled() {
-            mark_label_engine_path(true);
-            // The extras all have class-only bodies (Q → D, Q → ∃R.D, and the
-            // ⊥-headed value-disjoint clashes), so the hierarchy argument is
-            // irrelevant to them; pass the same gate as the base build for
-            // consistency with `decide_with_stats`.
-            let idx_hier = if self.layer_a {
-                Some(&self.sub_roles)
-            } else {
-                None
-            };
-            let delta = owl_dl_tableau::hyper::build_clause_index_delta(
-                self.clauses.len(),
-                &extras,
-                idx_hier,
-            );
-            let mut e = HyperEngine::new_with_prebuilt_extras(
-                &self.clauses,
-                &extras,
-                self.fresh_q,
-                std::sync::Arc::clone(&self.base_indexes),
-                std::sync::Arc::clone(&self.base_disjoint_pairs),
-                delta,
-            );
-            if self.layer_a {
-                e = e.with_sub_roles_keep_index(self.sub_roles.clone());
-            }
-            e
-        } else {
-            mark_label_engine_path(false);
+        let full_clauses = std::cell::LazyCell::new(|| {
             let mut owned = self.clauses.clone();
             owned.extend(extras.iter().cloned());
-            full_clauses = owned;
-            if self.sat_seed.is_some()
-                || self.exists_seed.is_some()
-                || self.value_disjoint.is_some()
-            {
-                let mut e = HyperEngine::new(&full_clauses, self.fresh_q);
-                if self.layer_a {
-                    e = e.with_sub_roles(self.sub_roles.clone());
+            owned
+        });
+        let (result, engine) = owl_dl_tableau::hyper::HyperEngine::probe_with_fallback(
+            || {
+                let mut engine = if crate::classify_labels_amortize_enabled() {
+                    mark_label_engine_path(true);
+                    // The extras all have class-only bodies (Q → D, Q → ∃R.D, and the
+                    // ⊥-headed value-disjoint clashes), so the hierarchy argument is
+                    // irrelevant to them; pass the same gate as the base build for
+                    // consistency with `decide_with_stats`.
+                    let idx_hier = if self.layer_a {
+                        Some(&self.sub_roles)
+                    } else {
+                        None
+                    };
+                    let delta = owl_dl_tableau::hyper::build_clause_index_delta(
+                        self.clauses.len(),
+                        &extras,
+                        idx_hier,
+                    );
+                    let mut e = HyperEngine::new_with_prebuilt_extras(
+                        &self.clauses,
+                        &extras,
+                        self.fresh_q,
+                        std::sync::Arc::clone(&self.base_indexes),
+                        std::sync::Arc::clone(&self.base_disjoint_pairs),
+                        delta,
+                    );
+                    if self.layer_a {
+                        e = e.with_sub_roles_keep_index(self.sub_roles.clone());
+                    }
+                    e
+                } else {
+                    mark_label_engine_path(false);
+                    if self.sat_seed.is_some()
+                        || self.exists_seed.is_some()
+                        || self.value_disjoint.is_some()
+                    {
+                        let mut e = HyperEngine::new(&full_clauses, self.fresh_q);
+                        if self.layer_a {
+                            e = e.with_sub_roles(self.sub_roles.clone());
+                        }
+                        e
+                    } else {
+                        let mut e = HyperEngine::new_with_prebuilt(
+                            &full_clauses,
+                            self.fresh_q,
+                            std::sync::Arc::clone(&self.base_indexes),
+                            std::sync::Arc::clone(&self.base_disjoint_pairs),
+                        );
+                        if self.layer_a {
+                            e = e.with_sub_roles_keep_index(self.sub_roles.clone());
+                        }
+                        e
+                    }
+                };
+                if crate::incremental_fixpoint_enabled() {
+                    engine = engine.with_incremental_fixpoint();
                 }
-                e
-            } else {
-                let mut e = HyperEngine::new_with_prebuilt(
-                    &full_clauses,
-                    self.fresh_q,
-                    std::sync::Arc::clone(&self.base_indexes),
-                    std::sync::Arc::clone(&self.base_disjoint_pairs),
-                );
-                if self.layer_a {
-                    e = e.with_sub_roles_keep_index(self.sub_roles.clone());
+                if crate::semantic_branching_enabled() {
+                    engine = engine.with_semantic_branching();
                 }
-                e
-            }
-        };
-        if crate::incremental_fixpoint_enabled() {
-            engine = engine.with_incremental_fixpoint();
-        }
-        if crate::semantic_branching_enabled() {
-            engine = engine.with_semantic_branching();
-        }
-        if hyper_double_block_enabled() {
-            engine = engine.with_double_blocking();
-        }
-        if let Some((st, ct)) = self.nominal_range {
-            engine = engine
-                .with_nominals(st, ct)
-                .with_seeded_nominals(&self.tbox_seed_nominals);
-        }
-        if hyper_precise_card_deps_enabled() {
-            engine = engine.with_precise_card_deps();
-        }
-        if hyper_mrv_ordering_enabled() {
-            engine = engine.with_mrv_ordering();
-        }
-        if let Some(p) = &self.tautology_pairs {
-            engine = engine.with_tautology_skip(p.clone());
-        }
-        if let Some(sat) = self.sat_lookahead.clone() {
-            engine = engine.with_sat_lookahead(sat);
-        }
-        if crate::adaptive_budget_enabled() {
-            engine = engine.with_adaptive_budget();
-        }
-        if self.recheck_flagged {
-            engine.enable_block_validation();
-        }
-        let result = engine.decide_with_deadline(HYPER_WEDGE_DEPTH, deadline);
+                if hyper_double_block_enabled() {
+                    engine = engine.with_double_blocking();
+                }
+                if let Some((st, ct)) = self.nominal_range {
+                    engine = engine
+                        .with_nominals(st, ct)
+                        .with_seeded_nominals(&self.tbox_seed_nominals);
+                }
+                if hyper_precise_card_deps_enabled() {
+                    engine = engine.with_precise_card_deps();
+                }
+                if hyper_mrv_ordering_enabled() {
+                    engine = engine.with_mrv_ordering();
+                }
+                if let Some(p) = &self.tautology_pairs {
+                    engine = engine.with_tautology_skip(p.clone());
+                }
+                if let Some(sat) = self.sat_lookahead.clone() {
+                    engine = engine.with_sat_lookahead(sat);
+                }
+                if crate::adaptive_budget_enabled() {
+                    engine = engine.with_adaptive_budget();
+                }
+                if self.recheck_flagged {
+                    engine.enable_block_validation();
+                }
+                engine
+            },
+            HYPER_WEDGE_DEPTH,
+            deadline,
+        );
         self.note_churn(&engine);
         match result {
             HyperResult::Unsat => LabelOracle::Unsat,
@@ -9195,17 +9215,25 @@ impl ConsistencyCache {
         Option<WedgeWitness>,
     ) {
         use owl_dl_tableau::hyper::HyperResult;
-        let mut engine = self.build_seeded_engine();
-        if owl_dl_tableau::seeded_fixpoint_uncapped_enabled() {
-            engine = engine.with_deadline_bounded_fixpoint();
-        }
         let depth = if retry {
-            engine = engine.with_branch_scan_retry();
             HYPER_WEDGE_DEPTH * 4
         } else {
             HYPER_WEDGE_DEPTH
         };
-        let verdict = engine.decide_with_deadline(depth, deadline);
+        let (verdict, mut engine) = owl_dl_tableau::hyper::HyperEngine::probe_with_fallback(
+            || {
+                let mut engine = self.build_seeded_engine();
+                if owl_dl_tableau::seeded_fixpoint_uncapped_enabled() {
+                    engine = engine.with_deadline_bounded_fixpoint();
+                }
+                if retry {
+                    engine = engine.with_branch_scan_retry();
+                }
+                engine
+            },
+            depth,
+            deadline,
+        );
         let scan_cut = engine.branch_scan_cut();
         // Inject just the first outcome. The retry must rebuild and solve
         // the actual seed, with the caller's original deadline.
@@ -14836,7 +14864,7 @@ impl PreparedOntology {
         // line in ` retry=minimised` (printed here, not by `NonSimpleReport`, whose all-`pub`
         // fields are public API).
         if owl_dl_core::nonsimple::report_enabled() {
-            let a = owl_dl_core::nonsimple::RBoxAnalysis::build(&internal);
+            let a = owl_dl_core::nonsimple::RBoxAnalysis::for_encoding(&internal);
             let marker = if a.minimised { " retry=minimised" } else { "" };
             eprintln!("{}{marker}", a.report());
         }

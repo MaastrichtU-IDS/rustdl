@@ -1244,6 +1244,9 @@ pub struct HyperEngine<'c> {
     folded_sibling_guard: bool,
     /// #754: scope parent equality in all three pair-block checks.
     equal_parent_labels: bool,
+    // None disables post-#837 guards. Otherwise record whether they affected
+    // this search, including cached blocker checks through &self.
+    guard_refused: Option<std::cell::Cell<bool>>,
     /// #661: remember a backwards obligation seen by a real blocking
     /// scan. Later labels can erase it. Conservative across backtracking
     /// within one decision, never used to decide a block or infer a clash.
@@ -2541,6 +2544,34 @@ fn is_diverging(db: u64, dr: u64, depth_saturated: bool) -> bool {
 }
 
 impl<'c> HyperEngine<'c> {
+    /// Run a fresh probe with the pre-#837 blocking rules only if a newer
+    /// guard intervened and the search stalled. Give it the same time slice
+    /// and depth, with fresh counters. Return the winning graph for label,
+    /// validation, witness and trust handling by the original caller.
+    pub fn probe_with_fallback(
+        build: impl Fn() -> Self,
+        depth: usize,
+        deadline: Option<Instant>,
+    ) -> (HyperResult, Self) {
+        let budget = deadline.map(|end| end.saturating_duration_since(Instant::now()));
+        let mut engine = build();
+        let result = engine.decide_with_deadline(depth, deadline);
+        if result != HyperResult::Stalled
+            || !engine
+                .guard_refused
+                .as_ref()
+                .is_some_and(std::cell::Cell::get)
+        {
+            return (result, engine);
+        }
+        drop(engine);
+        let retry_deadline = budget.map(|slice| Instant::now() + slice);
+        let mut retry = build();
+        retry.guard_refused = None;
+        let result = retry.decide_with_deadline(depth, retry_deadline);
+        (result, retry)
+    }
+
     /// Build an engine for `clauses` seeded with a single root node
     /// labelled `root`.
     #[must_use]
@@ -2580,6 +2611,7 @@ impl<'c> HyperEngine<'c> {
             refused_parent_scans: 0,
             branch_scan_retry: false,
             branch_scan_cut: false,
+            guard_refused: Some(std::cell::Cell::new(false)),
             equal_parent_labels: crate::wedge_equal_parent_labels_enabled(),
             block_validate: crate::wedge_block_validate_enabled(),
             block_validate_index: None,
@@ -2717,6 +2749,7 @@ impl<'c> HyperEngine<'c> {
             refused_parent_scans: 0,
             branch_scan_retry: false,
             branch_scan_cut: false,
+            guard_refused: Some(std::cell::Cell::new(false)),
             equal_parent_labels: crate::wedge_equal_parent_labels_enabled(),
             block_validate: crate::wedge_block_validate_enabled(),
             block_validate_index: None,
@@ -3392,7 +3425,10 @@ impl<'c> HyperEngine<'c> {
         }
         let child = &self.nodes[n.index()];
         let blocker = &self.nodes[m.index()];
-        if self.joint_reader(child, blocker) {
+        if let Some(hit) = &self.guard_refused
+            && self.joint_reader(child, blocker)
+        {
+            hit.set(true);
             *refused = true;
             return false;
         }
@@ -5764,6 +5800,9 @@ impl<'c> HyperEngine<'c> {
     ) -> HyperResult {
         self.stats = SearchStats::default();
         self.saw_backwards_obligation = false;
+        if let Some(hit) = &self.guard_refused {
+            hit.set(false);
+        }
         self.refused_parent_scans = 0;
         self.branch_scan_cut = false;
         self.init_depth = max_depth;
@@ -6345,6 +6384,7 @@ impl<'c> HyperEngine<'c> {
             refused_parent_scans: 0,
             branch_scan_retry: false,
             branch_scan_cut: false,
+            guard_refused: Some(std::cell::Cell::new(false)),
             equal_parent_labels: crate::wedge_equal_parent_labels_enabled(),
             block_validate: crate::wedge_block_validate_enabled(),
             block_validate_index: None,

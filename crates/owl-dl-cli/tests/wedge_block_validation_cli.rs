@@ -700,3 +700,30 @@ fn guarded_positive_paths_keep_t8648084_subsumption() {
         "{v}"
     );
 }
+
+// #842: joint reader refusals exhaust the guarded search before it can
+// close both branches of D. Allow headroom for debug builds.
+#[test]
+fn stalled_joint_guard_retries_with_original_blocking() {
+    let v = json_args("classify", PAIR_MS, "le3_b4_uns");
+    assert!(unsat(&v).contains("C"), "{v}");
+    assert_eq!(v["incomplete"], false);
+    let abox = json("consistent", "le3_b4_abu");
+    assert_eq!(abox["consistent"], false, "{abox}");
+}
+
+// The default budget can prove P empty before C, or neither. In every
+// case the explicit C ⊑ P must survive the hierarchy reduction.
+#[test]
+fn bounded_probes_keep_subclasses_of_empty_classes() {
+    let v = json("classify", "pig_k7_h6_sub");
+    let empty = unsat(&v);
+    assert!(
+        empty.contains("C")
+            || v["direct_subsumptions"]
+                .as_array()
+                .unwrap()
+                .contains(&serde_json::json!(["http://ex/#C", "http://ex/#P"])),
+        "{v}"
+    );
+}

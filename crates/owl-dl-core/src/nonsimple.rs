@@ -35,7 +35,7 @@
 //!    the right side of a chain of nullable roles. A transition over a nullable letter gets a
 //!    parallel `ε`, so `r∘s ⊑ t` with `Reflexive(s)` gives `r` a word of `t`.
 //! 7. **Caps and profile.** More than [`max_role_states`] states for one role or
-//!    [`max_total_states`] in all (both signs of an inverse pair counted, since the encoding can use
+//!    [`max_total_states`] across retained components (both signs of an inverse pair counted, since the encoding can use
 //!    both) is [`Fallback::StateCap`]. A non-simple role in a cardinality
 //!    restriction other than `≥ 1` (functional and inverse functional included), in
 //!    `ObjectHasSelf`, `DisjointObjectProperties`, asymmetry or irreflexivity is
@@ -78,7 +78,7 @@ pub fn max_role_states() -> usize {
     env_usize("RUSTDL_NONSIMPLE_MAX_ROLE_STATES", 128)
 }
 
-/// Total state cap over every non-simple component, both signs of an inverse pair counted:
+/// Total state cap over retained non-simple components, counting both signs of an inverse pair:
 /// `RUSTDL_NONSIMPLE_MAX_STATES`, default 4,096.
 #[must_use]
 pub fn max_total_states() -> usize {
@@ -752,9 +752,10 @@ pub struct RBoxAnalysis {
     /// Uses of a non-simple role outside the profile (axioms and concepts, counted once each),
     /// including those conversion dropped (#692).
     pub out_of_profile: usize,
-    /// The automaton per non-simple component (both signs), when regular and under the caps.
+    /// Both signs of each non-simple component when regular and under the caps.
+    /// [`Self::for_encoding`] may omit components outside the reader closure.
     pub automata: HashMap<Comp, Nfa>,
-    /// States over every non-simple component, both signs of an inverse pair counted.
+    /// States charged to the budget, counting both signs of each inverse pair.
     pub total_states: usize,
     /// The largest automaton.
     pub max_states: usize,
@@ -778,8 +779,30 @@ impl RBoxAnalysis {
 
     /// Analyse `o` with explicit caps.
     #[must_use]
-    #[allow(clippy::too_many_lines)]
     pub fn build_with_caps(o: &InternalOntology, role_cap: usize, total_cap: usize) -> Self {
+        Self::analyse(o, role_cap, total_cap, false)
+    }
+
+    /// Build only automata reachable from this ontology's encoding. Use
+    /// [`Self::build`] for language queries on arbitrary roles. Preserve the
+    /// explicit opt-out from state-cap recovery.
+    #[must_use]
+    pub fn for_encoding(o: &InternalOntology) -> Self {
+        Self::analyse(
+            o,
+            max_role_states(),
+            max_total_states(),
+            state_cap_retry_enabled(),
+        )
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn analyse(
+        o: &InternalOntology,
+        role_cap: usize,
+        total_cap: usize,
+        for_encoding: bool,
+    ) -> Self {
         let num_roles = o.vocabulary.num_roles();
         let aux: Vec<bool> = (0..num_roles)
             .map(|i| {
@@ -950,7 +973,12 @@ impl RBoxAnalysis {
             role_components: pairs_all.len(),
         };
         if regular {
-            out.build_automata(&inv, role_cap, total_cap);
+            let needed = if for_encoding && out.non_simple_roles > 0 && out.fallback().is_none() {
+                out.reader_closure(o, &inv)
+            } else {
+                out.non_simple.clone()
+            };
+            out.build_automata(&inv, &needed, role_cap, total_cap);
             // #674: a per-query surface retries a `state_cap` fallback with minimised automata,
             // counting only the components the encoding reads. Everything else, and every
             // surface outside the scope, keeps the analysis above unchanged.
@@ -961,19 +989,48 @@ impl RBoxAnalysis {
                 && state_cap_retry_enabled()
             {
                 let read = read_components(o, &out.components, &inv);
-                out.build_minimised(&inv, &read, role_cap, total_cap);
+                out.build_minimised(&inv, &needed, &read, role_cap, total_cap);
             }
         }
         out
     }
 
-    fn build_automata(&mut self, inv: &[Comp], role_cap: usize, total_cap: usize) {
+    /// #674: the encoder requests NFAs only for `read_components`. Follow
+    /// every way a role can contribute to one of their languages: inclusions
+    /// backwards, chain heads to all legs, and inverse at every step (also
+    /// covers mirrored chains). SCCs already identify equivalent roles.
+    /// Compute this after the full regularity, nullability and profile checks.
+    fn reader_closure(&self, o: &InternalOntology, inv: &[Comp]) -> Vec<bool> {
+        let mut needed = read_components(o, &self.components, inv);
+        let mut inputs = vec![Vec::new(); needed.len()];
+        for (sub, sups) in self.sups.iter().enumerate() {
+            for &sup in sups {
+                inputs[sup as usize].push(id(sub));
+            }
+        }
+        for (legs, head) in &self.chains {
+            inputs[*head as usize].extend_from_slice(legs);
+        }
+        let mut pending: Vec<_> = (0..needed.len()).filter(|&c| needed[c]).collect();
+        while let Some(c) = pending.pop() {
+            for &dep in inputs[c].iter().chain([&inv[c]]) {
+                let i = dep as usize;
+                if !needed[i] {
+                    needed[i] = true;
+                    pending.push(i);
+                }
+            }
+        }
+        needed
+    }
+
+    fn build_automata(&mut self, inv: &[Comp], needed: &[bool], role_cap: usize, total_cap: usize) {
         let nc = self.components.len();
         let mut memo: Vec<Option<ENfa>> = vec![None; nc];
         // The ε-NFA bound: copies can grow before elimination trims them.
         let hard = role_cap.saturating_mul(16).max(1024);
-        for c in 0..nc {
-            if !self.non_simple[c] {
+        for (c, &keep) in needed.iter().enumerate() {
+            if !keep || !self.non_simple[c] {
                 continue;
             }
             let Some(e) = self.enfa(id(c), inv, &mut memo, &mut Vec::new(), hard, false) else {
@@ -998,15 +1055,22 @@ impl RBoxAnalysis {
         }
     }
 
-    /// #674, the per-query retry of a `state_cap` fallback: every component's automaton is
+    /// #674, the per-query retry of a `state_cap` fallback: each retained automaton is
     /// minimised as it is built, before anything copies it, so nothing is built unminimised
-    /// past `hard`. Only components in `read` count toward the caps; an unread one (never
-    /// rewritten, e.g. `cap_lp3`'s 2,100 unused transitive roles) still needs an automaton under
+    /// past `hard`. Only components in `read` count toward the caps; an indirect dependency
+    /// embedded in a reader still needs an automaton under
     /// the ε bound, but adds nothing to the read counts; the unread automata together are held
     /// to [`unread_state_cap`] (64 × `total_cap`), so the retry's automata stay bounded. Any
     /// automaton with the same language encodes correctly, since letters are read through the
     /// hierarchy at match time.
-    fn build_minimised(&mut self, inv: &[Comp], read: &[bool], role_cap: usize, total_cap: usize) {
+    fn build_minimised(
+        &mut self,
+        inv: &[Comp],
+        needed: &[bool],
+        read: &[bool],
+        role_cap: usize,
+        total_cap: usize,
+    ) {
         self.automata.clear();
         self.total_states = 0;
         self.max_states = 0;
@@ -1018,10 +1082,10 @@ impl RBoxAnalysis {
         let unread_cap = unread_state_cap(total_cap);
         let mut unread_states = 0usize;
         for (c, &is_read) in read.iter().enumerate() {
-            if !self.non_simple[c] {
+            if !needed[c] || !self.non_simple[c] {
                 continue;
             }
-            // Every non-simple component still gets an automaton (the encoder's contract), so
+            // Every retained non-simple component still gets an automaton, so
             // one that cannot be built under `hard` fails the analysis, read or not.
             let Some(e) = self.enfa(id(c), inv, &mut memo, &mut Vec::new(), hard, true) else {
                 self.state_cap = true;

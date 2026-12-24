@@ -540,7 +540,7 @@ proptest! {
         let mut m = a.clone();
         let nc = m.components.len();
         let inv: Vec<Comp> = (0..nc).map(|c| m.components.inverse(id(c))).collect();
-        m.build_minimised(&inv, &vec![true; nc], 64, 4096);
+        m.build_minimised(&inv, &vec![true; nc], &vec![true; nc], 64, 4096);
         prop_assert!(m.minimised && !m.state_cap);
         let refl: Vec<Comp> = refl.iter().map(|&r| m.components.of(r)).collect();
         let w = reference(&m, &refl);
@@ -617,6 +617,35 @@ fn the_per_query_scope_retries_a_state_cap_fallback_minimised() {
     let fits = RBoxAnalysis::build_with_caps(&o, 64, 4096);
     assert!(!fits.minimised);
     assert_eq!(fits.automata, plain.automata);
+}
+
+#[test]
+fn retry_skips_a_disconnected_chain_even_past_the_construction_bound() {
+    let mut body = String::new();
+    for i in 0..20 {
+        writeln!(
+            body,
+            "TransitiveObjectProperty(:h{i}) SubObjectPropertyOf(:h{i} :h{})",
+            i + 1
+        )
+        .expect("writing to a String");
+    }
+    body += "SubClassOf(:A ObjectAllValuesFrom(:h20 :B)) ";
+    for i in 0..12 {
+        writeln!(
+            body,
+            "SubObjectPropertyOf(ObjectPropertyChain(:u{i} :u{i}) :u{})",
+            i + 1
+        )
+        .expect("writing to a String");
+    }
+    let (o, _) = analyse(&body);
+    let _scope = per_query_scope();
+    assert!(RBoxAnalysis::build_with_caps(&o, 8, 4096).state_cap);
+    let scoped = RBoxAnalysis::analyse(&o, 8, 4096, true);
+    assert!(scoped.minimised && !scoped.state_cap);
+    assert!(scoped.automata.contains_key(&named(&o, &scoped, "h20")));
+    assert!(!scoped.automata.contains_key(&named(&o, &scoped, "u12")));
 }
 
 /// #674: the retry counts only the components the encoding reads. 40 unused transitive roles
@@ -756,7 +785,7 @@ fn minimising_can_grow_a_component_but_keeps_its_language() {
     let mut m = a.clone();
     let nc = m.components.len();
     let inv: Vec<Comp> = (0..nc).map(|c| m.components.inverse(id(c))).collect();
-    m.build_minimised(&inv, &vec![true; nc], 64, 4096);
+    m.build_minimised(&inv, &vec![true; nc], &vec![true; nc], 64, 4096);
     assert!(m.minimised && !m.state_cap);
     let refl: Vec<Comp> = refl.iter().map(|&r| m.components.of(r)).collect();
     let w = reference(&m, &refl);
@@ -770,4 +799,44 @@ fn minimising_can_grow_a_component_but_keeps_its_language() {
             );
         }
     }
+}
+
+#[test]
+fn encoding_keeps_indirect_signed_inputs_and_skips_disconnected_roles() {
+    let (o, full) = analyse(
+        "SubObjectPropertyOf(ObjectPropertyChain(:a :b) :pair)
+         SubObjectPropertyOf(ObjectPropertyChain(:pair :c) :path)
+         InverseObjectProperties(:path :back)
+         SubObjectPropertyOf(:back :reader)
+         SubClassOf(:A ObjectAllValuesFrom(:reader :B))
+         TransitiveObjectProperty(:unused)",
+    );
+    let scoped = RBoxAnalysis::for_encoding(&o);
+    assert_eq!(scoped.fallback(), None);
+    assert_eq!(scoped.non_simple, full.non_simple);
+    for role in ["pair", "path", "reader"] {
+        let c = named(&o, &full, role);
+        for sign in [c, full.components.inverse(c)] {
+            assert_eq!(scoped.automata[&sign], full.automata[&sign], "{role}");
+        }
+    }
+    let unused = named(&o, &full, "unused");
+    for sign in [unused, full.components.inverse(unused)] {
+        assert!(full.automata.contains_key(&sign));
+        assert!(!scoped.automata.contains_key(&sign));
+    }
+}
+
+#[test]
+fn encoding_preserves_domain_range_and_assertion_readers() {
+    let (o, full) = analyse(
+        "TransitiveObjectProperty(:d) ObjectPropertyDomain(:d :D)
+         TransitiveObjectProperty(:r) ObjectPropertyRange(:r :R)
+         TransitiveObjectProperty(:p) ObjectPropertyAssertion(:p :x :y)
+         TransitiveObjectProperty(:n) NegativeObjectPropertyAssertion(:n :x :y)",
+    );
+    let scoped = RBoxAnalysis::for_encoding(&o);
+    assert_eq!(scoped.fallback(), None);
+    assert_eq!(scoped.automata.len(), 8);
+    assert_eq!(scoped.automata, full.automata);
 }

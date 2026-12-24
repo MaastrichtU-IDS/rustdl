@@ -327,6 +327,12 @@ the entire RDF graph before reasoning. When OWL expressions share a collection,
 the reader can consume its list on the first use. Rustdl retries an incomplete
 parse with separate list cells, preserving the original members and their order.
 
+The retry also recognizes undeclared Dublin Core `dc:identifier` annotations
+when all values are strings on declared schema entities or the ontology.
+An explicit named individual as a subject or any occurrence of the predicate
+IRI as a subject or object prevents this inference. The reader retries with
+the annotation declaration and still checks for unmapped triples.
+
 If RDF content remains unmapped, loading fails with an `incomplete RDF/XML parse`
 error. Even an undeclared annotation property can cause this error. Check that
 properties have explicit declarations, especially when those declarations come

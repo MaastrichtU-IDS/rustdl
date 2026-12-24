@@ -165,3 +165,39 @@ fn incomplete_rdf_is_rejected_even_after_list_recovery() {
         }
     }
 }
+
+#[test]
+fn schema_identifiers_survive_strict_rdf_loading() {
+    // The pinned SIO document has plain, undeclared dc:identifier annotations.
+    let identifier = r##"<owl:Class rdf:about="#X" xmlns:dc="http://purl.org/dc/elements/1.1/">
+        <dc:identifier>X</dc:identifier></owl:Class>
+        <owl:Ontology rdf:about="http://gen.rustdl/o" xmlns:dc="http://purl.org/dc/elements/1.1/">
+        <dc:identifier>example.owl</dc:identifier></owl:Ontology>
+        <rdfs:Datatype rdf:about="#D" xmlns:dc="http://purl.org/dc/elements/1.1/">
+        <dc:identifier>D</dc:identifier></rdfs:Datatype>"##;
+    for shared in [false, true] {
+        let xml = document(shared, false, identifier);
+        pairs(
+            &classify(&xml),
+            &[("X", "A"), ("X", "B"), ("Y", "A"), ("Y", "B")],
+        );
+        // Even a single logical leftover must prevent a completeness claim.
+        let xml = document(shared, false, &format!("{identifier}{DANGLING}"));
+        let out = run(&xml, "classify", &["--json"]);
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stderr).contains("incomplete RDF/XML parse"));
+    }
+
+    // An ambiguous subject or property cannot be rescued as metadata.
+    for extra in [
+        r##"<owl:NamedIndividual rdf:about="#X"/>"##,
+        r##"<owl:Class rdf:about="#A"><rdfs:subClassOf><owl:Restriction>
+            <owl:onProperty rdf:resource="http://purl.org/dc/elements/1.1/identifier"/>
+            <owl:hasValue>X</owl:hasValue>
+        </owl:Restriction></rdfs:subClassOf></owl:Class>"##,
+    ] {
+        let xml = document(false, false, &format!("{identifier}{extra}"));
+        let out = run(&xml, "classify", &["--json"]);
+        assert!(!out.status.success(), "{out:?}");
+    }
+}

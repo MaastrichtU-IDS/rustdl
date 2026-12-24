@@ -7,7 +7,7 @@ use horned_owl::io::rdf::reader::{self, ConcreteRcRDFOntology};
 use horned_owl::model::RcStr;
 use horned_owl::ontology::set::SetOntology;
 use oxrdf::vocab::rdf;
-use oxrdf::{BlankNode, NamedOrBlankNode, Term, Triple};
+use oxrdf::{BlankNode, NamedNodeRef, NamedOrBlankNode, Term, Triple};
 use oxrdfio::{RdfFormat, RdfParser, RdfSerializer};
 use std::collections::{HashMap, HashSet};
 
@@ -21,7 +21,7 @@ pub fn read_rdf_xml(src: &[u8]) -> Result<SetOntology<RcStr>, HornedError> {
     }
     drop(ontology);
     drop(rest);
-    if let Some(bytes) = separate_lists(src)? {
+    if let Some(bytes) = retry_graph(src)? {
         let config = RDFParserConfiguration {
             format: Some(RdfFormat::NTriples),
             ..Default::default()
@@ -35,6 +35,71 @@ pub fn read_rdf_xml(src: &[u8]) -> Result<SetOntology<RcStr>, HornedError> {
     Err(HornedError::invalid(
         "incomplete RDF/XML parse: unmapped RDF content may contain logical axioms; try OWL Functional Syntax",
     ))
+}
+
+const DC_IDENTIFIER: NamedNodeRef<'_> =
+    NamedNodeRef::new_unchecked("http://purl.org/dc/elements/1.1/identifier");
+
+// SIO uses undeclared dc:identifier on the ontology and its schema.
+// Supply the annotation declaration only for that unambiguous graph shape.
+// Inspect even triples the first parse consumed, including ontology annotations.
+fn restore_identifier_declaration(triples: &mut Vec<Triple>) -> bool {
+    let mut subjects = HashSet::new();
+    let mut individuals = HashSet::new();
+    for t in triples.iter() {
+        // Any mention in a declaration, restriction, key, etc. rules out recovery.
+        if matches!(&t.subject, NamedOrBlankNode::NamedNode(n) if *n == DC_IDENTIFIER)
+            || matches!(&t.object, Term::NamedNode(n) if *n == DC_IDENTIFIER)
+        {
+            return false;
+        }
+        if t.predicate == rdf::TYPE
+            && matches!(&t.object, Term::NamedNode(n) if n.as_str() == "http://www.w3.org/2002/07/owl#NamedIndividual")
+        {
+            individuals.insert(&t.subject);
+        }
+        if t.predicate == DC_IDENTIFIER {
+            let (NamedOrBlankNode::NamedNode(subject), Term::Literal(value)) =
+                (&t.subject, &t.object)
+            else {
+                return false;
+            };
+            if value.datatype() != oxrdf::vocab::xsd::STRING {
+                return false;
+            }
+            subjects.insert(subject);
+        }
+    }
+    if subjects.is_empty() {
+        return false;
+    }
+    for t in triples.iter().filter(|t| t.predicate == rdf::TYPE) {
+        let (NamedOrBlankNode::NamedNode(subject), Term::NamedNode(kind)) = (&t.subject, &t.object)
+        else {
+            continue;
+        };
+        match kind.as_str().strip_prefix("http://www.w3.org/2002/07/owl#") {
+            _ if individuals.contains(&t.subject) => {}
+            Some(
+                "Class" | "Ontology" | "ObjectProperty" | "DatatypeProperty" | "AnnotationProperty",
+            ) => {
+                subjects.remove(subject);
+            }
+            _ if kind.as_str() == "http://www.w3.org/2000/01/rdf-schema#Datatype" => {
+                subjects.remove(subject);
+            }
+            _ => {}
+        }
+    }
+    if !subjects.is_empty() {
+        return false;
+    }
+    triples.push(Triple::new(
+        DC_IDENTIFIER,
+        rdf::TYPE,
+        NamedNodeRef::new_unchecked("http://www.w3.org/2002/07/owl#AnnotationProperty"),
+    ));
+    true
 }
 
 fn list_predicate(iri: &str) -> bool {
@@ -57,7 +122,7 @@ fn list_predicate(iri: &str) -> bool {
 // horned-owl 7 consumes a collection on first use (retrieve_to_seq).
 // Copy only the first/rest spine for subsequent OWL references. In particular
 // never copy a member: it may be an anonymous individual or a restriction.
-fn separate_lists(src: &[u8]) -> Result<Option<Vec<u8>>, HornedError> {
+fn retry_graph(src: &[u8]) -> Result<Option<Vec<u8>>, HornedError> {
     let mut triples = Vec::<Triple>::new();
     let mut cells = HashMap::<BlankNode, Vec<usize>>::new();
     let mut seen = HashSet::new();
@@ -77,7 +142,7 @@ fn separate_lists(src: &[u8]) -> Result<Option<Vec<u8>>, HornedError> {
         }
         triples.push(t);
     }
-    if repeats.is_empty() {
+    if !restore_identifier_declaration(&mut triples) && repeats.is_empty() {
         return Ok(None);
     }
     // Bound the retry even for cyclic or very widely shared lists.

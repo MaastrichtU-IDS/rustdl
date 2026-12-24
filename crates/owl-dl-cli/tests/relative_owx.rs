@@ -1,4 +1,4 @@
-//! #854: HermiT comparisons for relative namespaces and both controls.
+//! #854: `HermiT` comparisons for relative namespaces and both controls.
 #![allow(clippy::unwrap_used)]
 use serde_json::{Value, json};
 use std::path::Path;

@@ -488,3 +488,14 @@ def test_complex_disjoint_unverified_is_its_own_signal(tmp_path, monkeypatch):
     assert r.complex_disjoint_unverified == 0
     assert "http://ex.org/D" in r.unsatisfiable
     assert not any("#613" in str(w.message) for w in rec)
+
+
+def test_scoped_xml_base(fixtures_dir):
+    base = fixtures_dir / "owx-base"
+    result = rustdl.classify_bytes((base / "fp-nested.owx").read_bytes(), format="owx")
+    assert result.unsatisfiable == []
+    assert result.is_subclass("http://ex.org/sub#A", "http://ex.org/B")
+    assert not result.is_subclass("http://ex.org/root#A", "http://ex.org/B")
+    path = str(base / "miss-nested.owx")
+    assert rustdl.classify(path).unsatisfiable == ["http://ex.org/sub#A"]
+    assert not rustdl.class_expression_satisfiable(path, "<http://ex.org/sub#A>")

@@ -52,6 +52,7 @@ owl-dl-verify = { path = "crates/owl-dl-verify", version = "0.8.1" }
 owl-dl-reasoner = { path = "crates/owl-dl-reasoner", version = "0.8.1" }
 rustdl = { path = "crates/rustdl", version = "0.8.1" }
 
+oxiri = "0.2"
 roxmltree = "0.21"
 horned-owl = { version = "7.0", default-features = false }
 

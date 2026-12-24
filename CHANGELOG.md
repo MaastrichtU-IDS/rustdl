@@ -7,6 +7,9 @@ All notable changes to rustdl are documented here. Format is based on
 ## [Unreleased]
 
 ### Fixed
+- Resolve nested `xml:base` declarations in OWL/XML before assigning class and
+  property IRIs. Previously a local axiom could apply to a different entity,
+  causing both false and missed unsatisfiability even in certified EL results.
 - `classify` and `consistent` retry stalled probes with the previous blocking rules
   and a fresh budget when the joint parent guard refused a block (#842).
 - Disconnected property chains no longer consume the encoder’s state budget.

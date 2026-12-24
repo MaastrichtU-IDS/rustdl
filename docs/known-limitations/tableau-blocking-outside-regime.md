@@ -291,6 +291,7 @@ forms), retry it
 On `ro`, the plain automata reach 107,607 states, 13,817 in the largest role; minimised they
 are 1,076, 73 in the largest. In the 1,920-file ORE pool the six files main sends to the
 state cap all encode this way: `ore_ont_1066`, `11196`, `11553`, `15695`, `3794`, `7646`.
+Three more hit the output cap (`1194`, `2738`, `2874`), for nine fallbacks in total.
 
 So on those surfaces the `late1` class reads unsat, uncounted, where it read a counted `sat`:
 `cap_lp3_hier` (a 130-role transitive chain under `t`, cured only by minimising),
@@ -305,6 +306,15 @@ The scope is not taken by `classify`, `realize`, Python's other
 functions, or library callers. They skip disconnected components but do not
 retry with minimised automata. Under `RUSTDL_NONSIMPLE_REPORT=1`, a
 retried analysis's report line ends in ` retry=minimised`.
+
+**A surface without the retry can disagree with one that has it.** Add
+`Declaration(NamedIndividual(:i)) ClassAssertion(:Q :i)` to `cap_lp3_hier`.
+Q is empty, so the ontology is inconsistent. `consistent` retries with minimised
+automata and reports the inconsistency. Default `classify` does not retry and
+reports a consistent ontology. The per-query commands `instance`, `instances`
+and `instances-expr` detect the inconsistency. With
+`RUSTDL_NONSIMPLE_STATE_CAP_RETRY=0`, asking whether Z holds for i instead
+returns “no” with the #712 warning, and `prove` misses P ⊑ ⊥.
 
 **What the retry costs, and how to turn it off (#791).** The retry adds no tableau search, but
 when it succeeds the encoding applies, and the encoded ontology costs more to prepare and

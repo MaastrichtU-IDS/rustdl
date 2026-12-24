@@ -35,7 +35,7 @@
 //!    the right side of a chain of nullable roles. A transition over a nullable letter gets a
 //!    parallel `ε`, so `r∘s ⊑ t` with `Reflexive(s)` gives `r` a word of `t`.
 //! 7. **Caps and profile.** More than [`max_role_states`] states for one role or
-//!    [`max_total_states`] in all (both signs of an inverse pair counted, since the encoding can use
+//!    [`max_total_states`] across retained components (both signs of an inverse pair counted, since the encoding can use
 //!    both) is [`Fallback::StateCap`]. A non-simple role in a cardinality
 //!    restriction other than `≥ 1` (functional and inverse functional included), in
 //!    `ObjectHasSelf`, `DisjointObjectProperties`, asymmetry or irreflexivity is
@@ -78,7 +78,7 @@ pub fn max_role_states() -> usize {
     env_usize("RUSTDL_NONSIMPLE_MAX_ROLE_STATES", 128)
 }
 
-/// Total state cap over every non-simple component, both signs of an inverse pair counted:
+/// Total state cap over retained non-simple components, counting both signs of an inverse pair:
 /// `RUSTDL_NONSIMPLE_MAX_STATES`, default 4,096.
 #[must_use]
 pub fn max_total_states() -> usize {

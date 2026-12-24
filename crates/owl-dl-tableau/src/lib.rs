@@ -9611,7 +9611,8 @@ pub fn wedge_nominal_parent_guard_enabled() -> bool {
 
 /// #754, #661: scoped parent equality in wedge pair blocking, default ON.
 /// Equal children require equal parents. For strict child inclusion,
-/// check direct backwards obligations. Independent of re-firing. Set
+/// check direct backwards obligations. Both cases guard joint parent
+/// constraints (qualified ≤1 and multi-neighbour denials). Set
 /// `RUSTDL_WEDGE_EQUAL_PARENT_LABELS=0` to turn it off.
 #[must_use]
 pub fn wedge_equal_parent_labels_enabled() -> bool {

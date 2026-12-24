@@ -10,6 +10,8 @@ All notable changes to rustdl are documented here. Format is based on
 - RDF/XML readers recover shared OWL lists and reject unresolved RDF content
   before reasoning. The Python pizza and SIO examples now declare the properties
   needed to parse offline. Pizza exposes 92 classes, up from 88.
+- `classify` and `consistent` retry stalled probes with the previous blocking rules
+  and a fresh budget when the joint parent guard refused a block (#842).
 - Disconnected property chains no longer consume the encoder’s state budget.
   This lets default `classify` find empty classes and `consistent` detect inconsistent
   assertions previously missed after fallback (#674, #835).

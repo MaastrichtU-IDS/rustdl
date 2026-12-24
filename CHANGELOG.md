@@ -7,6 +7,9 @@ All notable changes to rustdl are documented here. Format is based on
 ## [Unreleased]
 
 ### Fixed
+- OWL/XML readers resolve relative prefix namespaces against explicit
+  `xml:base` values before expanding abbreviated IRIs. This keeps class
+  and property references aligned with their full IRIs (#854).
 - `DisjointUnion` now enforces coverage of the domain for `owl:Thing` and
   emptiness of every member for `owl:Nothing`, including when duplicate
   operands collapse to a single member.

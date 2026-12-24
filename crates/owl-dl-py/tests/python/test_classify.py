@@ -488,3 +488,11 @@ def test_complex_disjoint_unverified_is_its_own_signal(tmp_path, monkeypatch):
     assert r.complex_disjoint_unverified == 0
     assert "http://ex.org/D" in r.unsatisfiable
     assert not any("#613" in str(w.message) for w in rec)
+
+
+@pytest.mark.parametrize("kind,suffix", [("hash", "#"), ("q", "?"), ("rel", "/u/"), ("empty", "/")])
+def test_relative_namespace(fixtures_dir, kind, suffix):
+    path = fixtures_dir / "owx-relative" / f"{kind}-miss-relative.owx"
+    result = rustdl.classify_bytes(path.read_bytes(), format="owx")
+    assert result.unsatisfiable == [f"http://ex.org/o{suffix}A"]
+    assert not rustdl.class_expression_satisfiable(str(path), "pr:A")

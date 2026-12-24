@@ -27,10 +27,10 @@ use horned_owl::io::ParserConfiguration;
 use horned_owl::io::ofn::reader::read as read_ofn;
 use horned_owl::io::omn::AsManchester;
 use horned_owl::io::omn::reader::read as read_omn;
-use horned_owl::io::owx::reader::read as read_owx;
 use horned_owl::io::rdf::reader::{ConcreteRcRDFOntology, read as read_rdf};
 use horned_owl::model::{AnnotationSubject, AnnotationValue, Component, RcStr};
 use horned_owl::ontology::set::SetOntology;
+use owl_dl_core::owx::read_owx;
 use owl_dl_reasoner::justify::{Entailment, JustifyOutcome, Verdict};
 use owl_dl_reasoner::{
     Classification, Realization, classify_n2, classify_n2_with_timeout, classify_saturation_only,
@@ -699,10 +699,10 @@ fn parse_ofn(path: &Path) -> Result<SetOntology<RcStr>> {
         .and_then(|s| s.to_str())
         .map(str::to_ascii_lowercase);
     let format = detect_format(&src, ext.as_deref());
-    let mut reader = std::io::Cursor::new(src);
+    let mut reader = std::io::Cursor::new(&src);
     let cfg = ParserConfiguration::default();
     let ontology: SetOntology<RcStr> = match format {
-        OntFormat::Owx => read_owx(&mut reader, cfg)
+        OntFormat::Owx => read_owx(&src)
             .map(|(o, _)| o)
             .map_err(|e| parse_error("OWX", path, &e))?,
         OntFormat::RdfXml => read_rdf(&mut reader, cfg.into())
@@ -756,10 +756,10 @@ fn parse_ofn_with_pm(path: &Path) -> Result<(SetOntology<RcStr>, PrefixMapping)>
         .and_then(|s| s.to_str())
         .map(str::to_ascii_lowercase);
     let format = detect_format(&src, ext.as_deref());
-    let mut reader = std::io::Cursor::new(src);
+    let mut reader = std::io::Cursor::new(&src);
     let cfg = ParserConfiguration::default();
     let parsed = match format {
-        OntFormat::Owx => read_owx(&mut reader, cfg).map_err(|e| parse_error("OWX", path, &e)),
+        OntFormat::Owx => read_owx(&src).map_err(|e| parse_error("OWX", path, &e)),
         OntFormat::RdfXml => read_rdf(&mut reader, cfg.into())
             .map(|(o, _incomplete): (ConcreteRcRDFOntology, _)| {
                 (o.into(), PrefixMapping::default())

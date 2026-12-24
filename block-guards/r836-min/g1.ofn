@@ -1,0 +1,11 @@
+Prefix(:=<http://ex/#>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Ontology(<http://ex/g1>
+Declaration(Class(:C)) Declaration(Class(:G)) Declaration(Class(:H)) Declaration(Class(:D)) Declaration(Class(:B)) Declaration(Class(:X)) Declaration(Class(:Y)) Declaration(Class(:Z))
+SubClassOf(:C ObjectSomeValuesFrom(:r ObjectIntersectionOf(:C :H)))
+SubClassOf(:C ObjectSomeValuesFrom(:r ObjectIntersectionOf(:C :G)))
+SubClassOf(:C ObjectUnionOf(:X :Y))
+SubClassOf(:X :Z)
+SubClassOf(:Y :Z)
+SubClassOf(ObjectIntersectionOf(:G ObjectSomeValuesFrom(:r ObjectSomeValuesFrom(:r ObjectSomeValuesFrom(:r ObjectSomeValuesFrom(:r :D))))) :B)
+)

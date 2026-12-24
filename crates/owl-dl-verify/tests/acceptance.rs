@@ -424,7 +424,7 @@ fn the_detection_set_has_not_silently_gone_vacuous() {
 ///
 /// BEFORE the #108 fix, rustdl's classification missed `C ⊑ D` while certifying
 /// itself complete (pure-EL) — a genuine detection. The fix de-certifies
-/// composed-chain-plus-range ontologies (`has_composed_chain_range`), so
+/// this uncovered chain range (`has_uncovered_chain_range`, #840), so
 /// `classify_internal` now routes to the hybrid path and derives the entailment:
 /// rustdl AGREES with the `HermiT` oracle here.
 ///
@@ -602,4 +602,14 @@ fn conversion_gaps_reads_the_conversion_signals() {
             "{control}"
         );
     }
+}
+
+/// #840: the CLI now stops at the fragment gate. Exercise the independent
+/// builder refusal directly so it remains covered for library callers.
+#[test]
+fn builder_refuses_an_uncovered_chain_range() {
+    assert!(matches!(
+        owl_dl_verify::build_model(&load_fixture("chainrange"), &Bounds::default()),
+        Err(owl_dl_verify::UnresolvedReason::ChainRangeOutOfProfile { .. })
+    ));
 }

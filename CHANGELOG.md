@@ -7,6 +7,9 @@ All notable changes to rustdl are documented here. Format is based on
 ## [Unreleased]
 
 ### Fixed
+- `DisjointUnion` now enforces coverage of the domain for `owl:Thing` and
+  emptiness of every member for `owl:Nothing`, including when duplicate
+  operands collapse to a single member.
 - Disconnected property chains no longer consume the encoder’s state budget.
   This lets default `classify` find empty classes and `consistent` detect inconsistent
   assertions previously missed after fallback (#674, #835).

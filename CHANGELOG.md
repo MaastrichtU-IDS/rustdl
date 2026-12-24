@@ -7,6 +7,9 @@ All notable changes to rustdl are documented here. Format is based on
 ## [Unreleased]
 
 ### Fixed
+- OWL/XML readers resolve relative prefix namespaces against explicit
+  `xml:base` values before expanding abbreviated IRIs. This keeps class
+  and property references aligned with their full IRIs (#854).
 - OWL/XML abbreviated IRIs with Unicode prefixes now refer to the declared
   namespace. A prefix such as `éa` could previously select `é`, changing
   entailments or consistency. A single `é` could cause a panic (#851).

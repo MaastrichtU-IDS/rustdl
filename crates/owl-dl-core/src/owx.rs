@@ -200,10 +200,23 @@ fn normalize(src: &str) -> Result<(Cow<'_, str>, OriginalNames), HornedError> {
             |range: Range<usize>, field: &str, value: &str| -> Result<(), HornedError> {
                 match field {
                     "IRI" | "Import" | "datatypeIRI" | "facet" => {
-                        if let Some((_, base)) = scopes.last()
-                            && Iri::parse(value).is_err()
-                        {
+                        if Iri::parse(value).is_ok() {
+                            return Ok(());
+                        }
+                        // horned-owl applies the root base to entity references,
+                        // but stores Prefix/@IRI verbatim (#854). Resolve the
+                        // namespace before appending any abbreviated local name.
+                        if let Some((_, base)) = scopes.last() {
                             replace(range, base.resolve(value).map_err(invalid)?.as_str())?;
+                        } else if field == "IRI"
+                            && node.has_tag_name("Prefix")
+                            && let Some(base) = root.attribute(XML_BASE)
+                        {
+                            let iri = Iri::parse(base)
+                                .map_err(invalid)?
+                                .resolve(value)
+                                .map_err(invalid)?;
+                            replace(range, iri.as_str())?;
                         }
                     }
                     "name" if node.has_tag_name("Prefix") => {
@@ -385,6 +398,44 @@ mod unicode_tests {
           <Declaration><Class abbreviatedIRI="p:猫"/></Declaration>
         </Ontology>"#;
         assert!(matches!(normalize(xml)?.0, Cow::Borrowed(_)));
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod relative_tests {
+    use super::*;
+
+    #[test]
+    fn only_namespace_values_change() -> Result<(), HornedError> {
+        let xml = r#"<Ontology xmlns="http://www.w3.org/2002/07/owl#" xml:base="https://ex.org/x/base">
+            <Prefix name="p" IRI='../p/?a=1&amp;b=&apos;'/>
+            <Prefix name="q" IRI="urn:q:"/>
+            <Literal>IRI='../p/?a=1&amp;b=&apos;'</Literal>
+        </Ontology>"#;
+        assert_eq!(
+            normalize(xml)?.0,
+            xml.replacen("../p/", "https://ex.org/p/", 1)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn no_explicit_base_keeps_original_input() -> Result<(), HornedError> {
+        let xml = r##"<Ontology ontologyIRI="urn:o"><Prefix name="p" IRI="#"/></Ontology>"##;
+        assert!(matches!(normalize(xml)?.0, Cow::Borrowed(_)));
+        Ok(())
+    }
+
+    #[test]
+    fn default_namespace_in_query_map() -> Result<(), HornedError> {
+        let (_, map) = read_owx(
+            r#"<Ontology xmlns="http://www.w3.org/2002/07/owl#" xml:base="https://ex.org/x/base"><Prefix name="" IRI="../p/"/></Ontology>"#,
+        )?;
+        assert_eq!(
+            map.expand_curie_string(":A").as_deref().ok(),
+            Some("https://ex.org/p/A")
+        );
         Ok(())
     }
 }

@@ -31,7 +31,13 @@ the blocker lacks them or is missing, generation refuses that blocker. A cached
 blocker must pass the same check with the current labels. The check adds no facts.
 
 A failed scan counts once toward the #808 limit, even if several candidates
-failed the path check. Reaching the limit stalls the wedge. Positive rules
+failed the path check. At the limit the wedge stalls. If a path refusal
+contributed, the probe retries with fresh counters and the same time slice,
+keeping the joint reader guard. A stall with a joint refusal allows one
+final attempt with both guards disabled. This costs up to three slices.
+When a path refusal contributed to a proof of emptiness, classification
+also propagates emptiness through required fillers and subclasses before
+reducing the hierarchy. Positive rules
 are excluded because following their guards can duplicate recursive subtrees
 even when the rule never fires. The default match plan admits eight variables
 (`MAX_BODY_VARS`), so one linear path can span at most seven edges. From
@@ -68,7 +74,7 @@ run at `--pair-timeout-ms 1000`, where nothing is cut.
 | `gp4a`, `gp4b` | equality block, depth-3 body | Q | Q |
 | `gp4_abox` | `gp4a` + `Q(a)` | inconsistent | inconsistent |
 
-The remaining ignored sentinels are `im1`, `joint_le` and `joint_cl`.
+The remaining ignored sentinel is `im1`.
 Each `_ctl` fixture has no unsatisfiable class, and `gp4_abox_ctl` is consistent,
 which those tests assert. Earlier shapes are pinned elsewhere: `inv1t`, `ch2`, `ch3`, `ch2_trans` and
 `par1t` in `nonsimple_regime_cli.rs`, and `pair2_abox` and the consistency sentinels in

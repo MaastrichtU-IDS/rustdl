@@ -4816,7 +4816,7 @@ fn dump_label_cache(
                 }
                 out.push('\n');
             }
-            crate::LabelOracle::Unsat => {
+            crate::LabelOracle::Unsat { .. } => {
                 let _ = writeln!(out, "{i} unsat");
             }
             crate::LabelOracle::NoVerdict => {
@@ -5688,7 +5688,7 @@ fn classify_top_down_internal_impl(
             // is a trusted verdict that `trusted_sat_refutations` must see).
             if crate::unsat_via_labels_enabled() {
                 match label_cache.get(i) {
-                    Some(crate::LabelOracle::Unsat) => {
+                    Some(crate::LabelOracle::Unsat { .. }) => {
                         return Ok((i, false, ProbeBy::WedgeUnsat));
                     }
                     Some(crate::LabelOracle::Sat { .. }) => {
@@ -6286,7 +6286,7 @@ fn classify_top_down_internal_impl(
                                 false
                             }
                         }
-                        Some(crate::LabelOracle::Unsat) => {
+                        Some(crate::LabelOracle::Unsat { .. }) => {
                             // cand is unsatisfiable: vacuously subsumed.
                             true
                         }
@@ -6625,8 +6625,17 @@ fn classify_top_down_internal_impl(
     // A bounded probe can prove P empty but stall on C even when the
     // saturation seed already proves C ⊑ P. Reduction drops empty columns,
     // so propagate that proof before the edge disappears (#842).
-    if stats.wedge_changed > 0 || empty_super {
-        let requirements = if stats.wedge_changed > 0 {
+    // A newly proven empty filler can disappear from the pair walk
+    // (m1233). Reuse the recheck closure only when a guarded path
+    // contributed to a proof, without changing unrelated classifications.
+    let path_proof = unsatisfiable_idxs.iter().any(|&i| {
+        matches!(
+            label_cache.get(i),
+            Some(crate::LabelOracle::Unsat { path_refused: true })
+        )
+    });
+    if stats.wedge_changed > 0 || empty_super || path_proof {
+        let requirements = if stats.wedge_changed > 0 || path_proof {
             required_by(internal, &reported)
         } else {
             HashMap::new()
@@ -6912,7 +6921,7 @@ fn find_direct_parents_top_down(
                         false
                     }
                 }
-                Some(crate::LabelOracle::Unsat) => {
+                Some(crate::LabelOracle::Unsat { .. }) => {
                     // C is unsatisfiable: vacuously subsumes every D.
                     true
                 }

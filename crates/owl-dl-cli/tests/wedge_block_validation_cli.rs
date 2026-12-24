@@ -727,3 +727,23 @@ fn bounded_probes_keep_subclasses_of_empty_classes() {
         "{v}"
     );
 }
+
+#[test]
+fn path_stall_preserves_joint_reader_answers() {
+    let v = json("consistent", "836_abox");
+    assert_eq!(v["consistent"], false, "{v}");
+    let v = json("classify", "836_classify");
+    assert!(unsat(&v).contains("j_Q"), "{v}");
+}
+
+#[test]
+fn empty_required_filler_survives_skipped_pairs() {
+    let v = json("classify", "m1233");
+    assert_eq!(
+        unsat(&v),
+        ["C0", "C1", "C2", "C3"]
+            .map(String::from)
+            .into_iter()
+            .collect()
+    );
+}

@@ -6407,11 +6407,62 @@ impl Drop for HyperCache {
     }
 }
 
+/// For an unencoded p ∘ q ⊑ t read by ∀ or ≤, retain the two-edge
+/// prefixes a ∘ b ⊑ p when q is itself chain-derived. Include the
+/// mirrored rule and signed subroles. No recursive chain expansion.
+fn nested_reader_prefixes(
+    enc: &owl_dl_core::nonsimple::Encoded<'_>,
+    roles: &RoleHierarchy,
+) -> Vec<(Role, Role)> {
+    if !matches!(enc.marker(), owl_dl_core::nonsimple::Marker::Fallback(_)) {
+        return Vec::new();
+    }
+    let input = enc.ontology();
+    let readers: Vec<_> = input
+        .concepts
+        .iter_exprs()
+        .filter_map(|expr| match expr {
+            ConceptExpr::All(r, _) | ConceptExpr::Max(_, r, _) => Some(*r),
+            _ => None,
+        })
+        .collect();
+    if readers.is_empty() {
+        return Vec::new();
+    }
+    let mut chains = Vec::new();
+    for ax in &input.axioms {
+        if let Axiom::SubObjectPropertyOf {
+            sub: SubRolePath::Chain(path),
+            sup,
+        } = ax
+            && let &[a, b] = path.as_slice()
+        {
+            chains.extend([(a, b, *sup), (b.flip(), a.flip(), sup.flip())]);
+        }
+    }
+    let mut prefixes = Vec::new();
+    for &(p, q, head) in &chains {
+        if readers.iter().any(|&r| roles.is_signed_sub(head, r))
+            && chains.iter().any(|&(_, _, t)| roles.is_signed_sub(t, q))
+        {
+            for &(a, b, t) in &chains {
+                if roles.is_signed_sub(t, p) {
+                    prefixes.push((a, b));
+                }
+            }
+        }
+    }
+    prefixes.sort_unstable();
+    prefixes.dedup();
+    prefixes
+}
+
 // Independent settings pinned once for all probes over the same clause set.
 #[allow(clippy::struct_excessive_bools)]
 pub(crate) struct HyperCache {
     /// Validate classify label probes even when process-wide diagnostics are off.
     recheck_flagged: bool,
+    reader_prefixes: Vec<(Role, Role)>,
     /// Adaptive shutoff for the iterative-deepening shallow phase: cumulative
     /// MICROSECONDS this classify has spent in shallow phases that did **not**
     /// decide their pair. Once it reaches [`ID_SHALLOW_WASTE_BUDGET_MS`] the
@@ -7161,6 +7212,7 @@ impl HyperCache {
             sup_neg,
             fresh_q,
             recheck_flagged: wedge_recheck_flagged_enabled(),
+            reader_prefixes: nested_reader_prefixes(enc, &sub_roles),
             base_indexes,
             deferred_clauses,
             base_disjoint_pairs,
@@ -7582,7 +7634,9 @@ impl HyperCache {
             };
         }
         if hyper_double_block_enabled() {
-            engine = engine.with_double_blocking();
+            engine = engine
+                .with_double_blocking()
+                .with_reader_prefixes(&self.reader_prefixes, &self.sub_roles);
         }
         if let Some((st, ct)) = self.nominal_range {
             engine = engine
@@ -7658,7 +7712,9 @@ impl HyperCache {
             engine = engine.with_sub_roles(self.sub_roles.clone());
         }
         if hyper_double_block_enabled() {
-            engine = engine.with_double_blocking();
+            engine = engine
+                .with_double_blocking()
+                .with_reader_prefixes(&self.reader_prefixes, &self.sub_roles);
         }
         if let Some((st, ct)) = self.nominal_range {
             engine = engine
@@ -7851,7 +7907,9 @@ impl HyperCache {
             engine = engine.with_semantic_branching();
         }
         if hyper_double_block_enabled() {
-            engine = engine.with_double_blocking();
+            engine = engine
+                .with_double_blocking()
+                .with_reader_prefixes(&self.reader_prefixes, &self.sub_roles);
         }
         if let Some((st, ct)) = self.nominal_range {
             engine = engine
@@ -17908,6 +17966,34 @@ mod tests {
 
     fn parse_internal_lib(src: &str) -> InternalOntology {
         owl_dl_core::convert::convert_ontology(&parse(src)).expect("fixture converts")
+    }
+
+    #[test]
+    fn wedge_prefixes_follow_only_the_read_orientation() {
+        let input = parse_internal_lib(
+            "Prefix(:=<http://ex/#>) Ontology(
+             Declaration(Class(:A))
+             Declaration(ObjectProperty(:a)) Declaration(ObjectProperty(:b))
+             Declaration(ObjectProperty(:p)) Declaration(ObjectProperty(:q))
+             Declaration(ObjectProperty(:t)) Declaration(ObjectProperty(:u))
+             SubObjectPropertyOf(ObjectPropertyChain(:a :a) :p)
+             SubObjectPropertyOf(ObjectPropertyChain(:a :b) :q)
+             SubObjectPropertyOf(ObjectPropertyChain(:p :q) :t)
+             SubObjectPropertyOf(ObjectInverseOf(:t) :u)
+             SubClassOf(:A ObjectAllValuesFrom(:u :A)))",
+        );
+        let role = |name| Role::Named(input.vocabulary.role_id(name).expect("declared role"));
+        let a = role("http://ex/#a");
+        let b = role("http://ex/#b");
+        let hierarchy = build_role_hierarchy(&input);
+        // Only the inverse of t is read via u. Its prefix is q⁻, not p.
+        let fallback = owl_dl_core::nonsimple::encode_ref(&input, 0);
+        assert_eq!(
+            nested_reader_prefixes(&fallback, &hierarchy),
+            vec![(b.flip(), a.flip())]
+        );
+        let encoded = owl_dl_core::nonsimple::encode_ref(&input, usize::MAX);
+        assert!(nested_reader_prefixes(&encoded, &hierarchy).is_empty());
     }
 
     #[test]

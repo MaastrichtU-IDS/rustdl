@@ -1136,6 +1136,8 @@ fn irregular_tree_prefix_recheck_recovers_c2_and_c3() {
     let (code, out, err) = run_bounded(
         &["classify", "--json", "--pair-timeout-ms", "1000", &path],
         &[
+            // Exercise recovery independently of the wedge prefix guard.
+            ("RUSTDL_HYPER_DOUBLE_BLOCK", "0"),
             ("RUSTDL_WEDGE_RECHECK_FLAGGED", "1"),
             ("RUSTDL_WEDGE_RECHECK_MS", "1000"),
         ],
@@ -1245,4 +1247,39 @@ fn the_state_cap_retry_switch_restores_mains_answers() {
         "{v}"
     );
     let _ = std::fs::remove_file(&abox);
+}
+
+fn classify_nested_chain(name: &str) -> serde_json::Value {
+    // Keep the 5 ms production budget out of debug-build timing. The
+    // subprocess bound still catches a guard that prevents termination.
+    let path = fixture(name);
+    let (code, out, err) = run_bounded(
+        &["classify", "--json", "--pair-timeout-ms", "1000", &path],
+        &[],
+        20,
+    );
+    assert_eq!(code, Some(0), "{name}: {err}");
+    let result: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(result["incomplete"], false, "{name}: {err}");
+    result
+}
+
+#[test]
+fn wedge_preserves_the_five_edge_clash_without_rechecking() {
+    assert_eq!(
+        classify_nested_chain("n5823117")["unsatisfiable"],
+        serde_json::json!(["http://ex/#C2", "http://ex/#C3", "http://ex/#C4"])
+    );
+    assert_eq!(
+        classify_nested_chain("n5823117_ctl")["unsatisfiable"],
+        serde_json::json!(["http://ex/#C4"])
+    );
+}
+
+#[test]
+fn wedge_irregular_cycle_still_blocks_without_a_nested_reader() {
+    assert_eq!(
+        classify_nested_chain("g055min")["unsatisfiable"],
+        serde_json::json!([])
+    );
 }

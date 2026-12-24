@@ -1233,6 +1233,7 @@ pub struct HyperEngine<'c> {
     /// The default inclusion tests are weaker than pairwise equality
     /// (Motik/Shearer/Horrocks 2009 §3.4). See #661 and #754.
     double_blocking: bool,
+    reader_prefixes: Option<(&'c [(Role, Role)], &'c RoleHierarchy)>,
     /// `RUSTDL_WEDGE_NOMINAL_BLOCK_GUARD` (#361): see `is_blocked`. Cleared at the
     /// first blocking check when no nominal is visible.
     nominal_guard: bool,
@@ -2498,6 +2499,7 @@ impl<'c> HyperEngine<'c> {
             nominals: None,
             clash_deps: DepSet::EMPTY,
             double_blocking: false,
+            reader_prefixes: None,
             nominal_guard: crate::wedge_nominal_block_guard_enabled(),
             nominal_parent_guard: crate::wedge_nominal_parent_guard_enabled(),
             folded_sibling_guard: crate::wedge_folded_sibling_enabled(),
@@ -2635,6 +2637,7 @@ impl<'c> HyperEngine<'c> {
             nominals: None,
             clash_deps: DepSet::EMPTY,
             double_blocking: false,
+            reader_prefixes: None,
             nominal_guard: crate::wedge_nominal_block_guard_enabled(),
             nominal_parent_guard: crate::wedge_nominal_parent_guard_enabled(),
             folded_sibling_guard: crate::wedge_folded_sibling_enabled(),
@@ -2823,6 +2826,56 @@ impl<'c> HyperEngine<'c> {
         self.double_blocking = true;
         self.block_index = Some(std::collections::HashMap::new());
         self
+    }
+
+    /// Preserve two-edge prefixes feeding nested, unencoded chain readers.
+    #[must_use]
+    pub fn with_reader_prefixes(
+        mut self,
+        prefixes: &'c [(Role, Role)],
+        roles: &'c RoleHierarchy,
+    ) -> Self {
+        self.reader_prefixes = (!prefixes.is_empty()).then_some((prefixes, roles));
+        self
+    }
+
+    /// #674: the first two edges of a five-edge obligation can end at
+    /// the grandparent before expansion of the last edge. Only compare
+    /// immutable generating roles. Derived edges may be refreshed by
+    /// each new child and keep defeating blocking indefinitely.
+    fn preserves_reader_prefixes(&self, n: HNode, m: HNode) -> bool {
+        let Some((prefixes, roles)) = self.reader_prefixes else {
+            return true;
+        };
+        let incoming = |node: HNode| {
+            let child = &self.nodes[node.index()];
+            Some((child.parent?, child.parent_role?))
+        };
+        let mut candidate = Some(m);
+        let mut current = n;
+        for _ in 0..3 {
+            let Some((parent, last)) = incoming(current) else {
+                break;
+            };
+            let Some((_, first)) = incoming(parent) else {
+                break;
+            };
+            let other = candidate.and_then(incoming);
+            for &(a, b) in prefixes {
+                if roles.is_signed_sub(last, b)
+                    && roles.is_signed_sub(first, a)
+                    && !other.is_some_and(|(p, y)| {
+                        roles.is_signed_sub(y, b)
+                            && incoming(p).is_some_and(|(_, x)| roles.is_signed_sub(x, a))
+                    })
+                {
+                    return false;
+                }
+            }
+            current = parent;
+            candidate = other.map(|(p, _)| p);
+        }
+        true
     }
 
     /// Let a deadline, rather than the `max_iters` step cap, bound each
@@ -4381,6 +4434,7 @@ impl<'c> HyperEngine<'c> {
         ln.parent_role.is_some()
             && lm.parent_role == ln.parent_role
             && !self.folded_sibling(n, m, np, mp)
+            && self.preserves_reader_prefixes(n, m)
             && subset_sorted(&ln.labels, &lm.labels)
             && self.parent_labels_match(
                 n,
@@ -4639,6 +4693,9 @@ impl<'c> HyperEngine<'c> {
                             }
                         }
                         if self.folded_sibling(n, m_hnode, np, mp) {
+                            continue;
+                        }
+                        if !self.preserves_reader_prefixes(n, m_hnode) {
                             continue;
                         }
                         blocker = Some(m_hnode);
@@ -6137,6 +6194,7 @@ impl<'c> HyperEngine<'c> {
             nominals: None,
             clash_deps: DepSet::EMPTY,
             double_blocking: false,
+            reader_prefixes: None,
             nominal_guard: crate::wedge_nominal_block_guard_enabled(),
             nominal_parent_guard: crate::wedge_nominal_parent_guard_enabled(),
             folded_sibling_guard: crate::wedge_folded_sibling_enabled(),

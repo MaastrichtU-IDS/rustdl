@@ -913,6 +913,9 @@ fn run_classify(args: &ClassifyArgs, after_parse: impl FnOnce() -> bool) -> Resu
     // classify in conversion, so paying it twice was ~46% of the wall.
     let dropped = h.stats().dropped.by_kind().clone();
     if *json {
+        if dropped.keys().any(|k| k.starts_with("RDF/XML:")) {
+            warn_if_dropped(&dropped);
+        }
         println!(
             "{}",
             serde_json::to_string_pretty(&json_out::build_classify_json(&h, dropped))?
@@ -1627,6 +1630,15 @@ fn warn_structural_gaps(what: &str, gaps: &[String]) {
     }
 }
 
+// Unmapped triples and parser structures are not one-to-one with OWL axioms.
+fn drop_unit(dropped: &std::collections::BTreeMap<String, u64>) -> &'static str {
+    if dropped.keys().any(|k| k.starts_with("RDF/XML:")) {
+        "item(s)"
+    } else {
+        "axiom(s)"
+    }
+}
+
 /// Print a stderr warning if any axioms were dropped during conversion
 /// (unsupported constructs — see `owl_dl_reasoner::dropped_axioms`). Those
 /// axioms are simply absent from reasoning, so the result is a sound
@@ -1657,8 +1669,9 @@ fn warn_if_dropped(dropped: &std::collections::BTreeMap<String, u64>) {
         .iter()
         .map(|(kind, count)| format!("{kind} ×{count}"))
         .collect();
+    let unit = drop_unit(dropped);
     eprintln!(
-        "warning: {total} axiom(s) not understood and dropped ({}); results are a sound \
+        "warning: {total} {unit} not understood and dropped ({}); results are a sound \
          under-approximation",
         kinds.join(", ")
     );
@@ -1680,8 +1693,9 @@ fn warn_if_dropped_explaining(
         .iter()
         .map(|(kind, count)| format!("{kind} ×{count}"))
         .collect();
+    let unit = drop_unit(dropped);
     eprintln!(
-        "warning: {total} axiom(s) not understood and dropped ({}); the explanation is computed \
+        "warning: {total} {unit} not understood and dropped ({}); the explanation is computed \
          over a weaker ontology, so {consequence}",
         kinds.join(", ")
     );

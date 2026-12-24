@@ -498,9 +498,11 @@ def test_unmapped_rdf_does_not_certify_partial_ontology(tmp_path):
         <rdfs:subClassOf rdf:nodeID="missing"/>
       </owl:Class>
     </rdf:RDF>"""
-    with pytest.raises(rustdl.ParseError, match="incomplete RDF/XML parse"):
-        rustdl.classify_bytes(data, format="rdf-xml")
+    with pytest.warns(rustdl.DroppedAxiomsWarning, match="RDF/XML: unmapped triples"):
+        result = rustdl.classify_bytes(data, format="rdf-xml")
+    assert result.completeness_guaranteed is False
+    assert dict(result.dropped)["RDF/XML: unmapped triples"] == 1
     path = tmp_path / "partial.rdf"
     path.write_bytes(data)
-    with pytest.raises(rustdl.ParseError, match="incomplete RDF/XML parse"):
+    with pytest.warns(rustdl.DroppedAxiomsWarning, match="RDF/XML: unmapped triples"):
         rustdl.class_expression_satisfiable(str(path), "<http://ex/X>")

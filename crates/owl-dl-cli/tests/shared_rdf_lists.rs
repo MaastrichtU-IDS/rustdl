@@ -148,33 +148,50 @@ fn shared_property_chain_keeps_both_domains() {
     }
 }
 
-#[test]
-fn incomplete_rdf_is_rejected_even_after_list_recovery() {
-    for shared in [false, true] {
-        let xml = document(shared, false, DANGLING);
-        for out in [
-            run(&xml, "classify", &["--json"]),
-            run(&xml, "subclass", &[&format!("{NS}X"), &format!("{NS}A")]),
-        ] {
-            assert!(!out.status.success(), "{out:?}");
-            assert!(
-                String::from_utf8_lossy(&out.stderr).contains("incomplete RDF/XML parse"),
-                "{out:?}"
-            );
-            assert!(out.stdout.is_empty());
-        }
-    }
+fn partial(xml: &str) -> Value {
+    let out = run(xml, "classify", &["--json"]);
+    assert!(out.status.success(), "{out:?}");
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("RDF/XML: unmapped"),
+        "{out:?}"
+    );
+    let json: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(json["completeness_guaranteed"], false);
+    assert_eq!(json["incomplete"], false);
+    json
 }
 
 #[test]
-fn schema_identifiers_survive_strict_rdf_loading() {
-    // The pinned SIO document has plain, undeclared dc:identifier annotations.
-    let identifier = r##"<owl:Class rdf:about="#X" xmlns:dc="http://purl.org/dc/elements/1.1/">
+fn incomplete_rdf_preserves_answers_and_counts_unmapped_triples() {
+    for shared in [false, true] {
+        let xml = document(shared, false, DANGLING);
+        let json = partial(&xml);
+        assert_eq!(json["dropped"]["RDF/XML: unmapped triples"], 1);
+        pairs(&json, &[("X", "A"), ("X", "B"), ("Y", "A"), ("Y", "B")]);
+        let out = run(&xml, "subclass", &[&format!("{NS}X"), &format!("{NS}A")]);
+        assert_eq!(out.stdout, b"yes\n");
+        assert!(String::from_utf8_lossy(&out.stderr).contains("RDF/XML: unmapped"));
+    }
+    let xml = document(
+        false,
+        false,
+        &format!("{DANGLING}{}", DANGLING.replace("missing", "other")),
+    );
+    assert_eq!(partial(&xml)["dropped"]["RDF/XML: unmapped triples"], 2);
+}
+
+#[test]
+fn undeclared_string_metadata_on_schema_entities() {
+    let identifier = r##"<owl:Class rdf:about="#X" xmlns:dc="http://example.org/metadata/">
         <dc:identifier>X</dc:identifier></owl:Class>
-        <owl:Ontology rdf:about="http://gen.rustdl/o" xmlns:dc="http://purl.org/dc/elements/1.1/">
+        <owl:Ontology rdf:about="http://gen.rustdl/o" xmlns:dc="http://example.org/metadata/">
         <dc:identifier>example.owl</dc:identifier></owl:Ontology>
-        <rdfs:Datatype rdf:about="#D" xmlns:dc="http://purl.org/dc/elements/1.1/">
-        <dc:identifier>D</dc:identifier></rdfs:Datatype>"##;
+        <rdfs:Datatype rdf:about="#D" xmlns:dc="http://example.org/metadata/">
+        <dc:identifier>D</dc:identifier></rdfs:Datatype>
+        <owl:ObjectProperty rdf:about="#prop" xmlns:dc="http://example.org/metadata/">
+        <rdf:type rdf:resource="http://www.w3.org/2002/07/owl#SymmetricProperty"/>
+        <rdf:type rdf:resource="http://www.w3.org/1999/02/22-rdf-syntax-ns#Property"/>
+        <dc:identifier xml:lang="en">prop</dc:identifier></owl:ObjectProperty>"##;
     for shared in [false, true] {
         let xml = document(shared, false, identifier);
         pairs(
@@ -183,21 +200,27 @@ fn schema_identifiers_survive_strict_rdf_loading() {
         );
         // Even a single logical leftover must prevent a completeness claim.
         let xml = document(shared, false, &format!("{identifier}{DANGLING}"));
-        let out = run(&xml, "classify", &["--json"]);
-        assert!(!out.status.success());
-        assert!(String::from_utf8_lossy(&out.stderr).contains("incomplete RDF/XML parse"));
+        assert_eq!(partial(&xml)["dropped"]["RDF/XML: unmapped triples"], 1);
     }
 
     // An ambiguous subject or property cannot be rescued as metadata.
     for extra in [
         r##"<owl:NamedIndividual rdf:about="#X"/>"##,
         r##"<owl:Class rdf:about="#A"><rdfs:subClassOf><owl:Restriction>
-            <owl:onProperty rdf:resource="http://purl.org/dc/elements/1.1/identifier"/>
+            <owl:onProperty rdf:resource="http://example.org/metadata/identifier"/>
             <owl:hasValue>X</owl:hasValue>
         </owl:Restriction></rdfs:subClassOf></owl:Class>"##,
     ] {
         let xml = document(false, false, &format!("{identifier}{extra}"));
-        let out = run(&xml, "classify", &["--json"]);
-        assert!(!out.status.success(), "{out:?}");
+        partial(&xml);
     }
+}
+
+#[test]
+fn disconnected_restriction_is_reported_as_a_structure() {
+    let extra = r##"<owl:ObjectProperty rdf:about="#p"/>
+      <owl:Restriction><owl:onProperty rdf:resource="#p"/>
+      <owl:someValuesFrom rdf:resource="#A"/></owl:Restriction>"##;
+    let json = partial(&document(false, false, extra));
+    assert_eq!(json["dropped"]["RDF/XML: unmapped structures"], 1);
 }

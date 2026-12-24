@@ -3657,6 +3657,10 @@ fn convert_ontology_body<A: ForIRI>(
         if i % 1024 == 0 && conversion_cut() {
             break;
         }
+        if let Some((kind, count)) = crate::rdf::diagnostic(&ac.component) {
+            out.dropped.record_count(kind.to_owned(), count);
+            continue;
+        }
         // #722 PR2a (D10 guard): a component that mentions a defined datatype is
         // converted through its substitution, never on its own, so a definition counts as
         // fully used only if every use went through here. Defensive: no conversion is

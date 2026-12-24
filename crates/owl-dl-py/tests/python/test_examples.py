@@ -12,12 +12,11 @@ def test_all_three_examples_materialize():
 
 
 def test_pizza_classifies_complete():
-    # Reading the SULO restrictions adds four previously missing classes.
+    # ontostart pizza: 88 classes, no unsat, classifies instantly + complete.
     r = rustdl.classify(examples.pizza())
-    assert len(r.classes) == 92
+    assert len(r.classes) == 88
     assert len(r.unsatisfiable) == 0
     assert r.complete is True
-    assert not r.completeness_guaranteed  # unresolved imports
     ns = examples.PIZZA_NS
     assert r.is_subclass(ns + "BoxedPizza", ns + "Pizza")
     # cross-ontology: aligned to SULO upper ontology

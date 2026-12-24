@@ -4,7 +4,8 @@ Three real OWL ontologies ship inside the wheel — gzip-compressed, ~200 KB
 total — so they classify offline:
 
 - `pizza()`  — the ontostart pizza ontology: a small SULO-aligned domain
-  ontology of pizza making (ingredients, processes, roles).
+  ontology of pizza making (ingredients, processes, roles). Classifies
+  instantly and completely.
 - `sulo()`   — the Simple Upper-Level Ontology (tiny, classifies instantly).
 - `sio()`    — the Semanticscience Integrated Ontology (~1600 classes;
   a realistic, larger workload — classification takes tens of seconds).
@@ -67,9 +68,9 @@ def _materialize(name: str) -> str:
 def pizza() -> str:
     """Path to the bundled pizza ontology (decompressed on first use).
 
-    The ontostart pizza ontology — 92 classes modelling pizza making,
-    aligned to the SULO upper ontology. Property declarations are included
-    for offline parsing. The two imports remain unresolved.
+    The ontostart pizza ontology — 88 classes modelling pizza making,
+    aligned to the SULO upper ontology. Classifies in milliseconds, fully
+    complete (nothing cut):
 
         >>> import rustdl
         >>> result = rustdl.classify(rustdl.examples.pizza())

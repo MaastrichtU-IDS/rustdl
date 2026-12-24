@@ -322,23 +322,24 @@ cargo test --workspace
 
 ## RDF/XML input
 
-The CLI, Python bindings and benchmark runner check that the reader accounted for
-the entire RDF graph before reasoning. When OWL expressions share a collection,
-the reader can consume its list on the first use. Rustdl retries an incomplete
-parse with separate list cells, preserving the original members and their order.
-
-The retry also recognizes undeclared Dublin Core `dc:identifier` annotations
-when all values are strings on declared schema entities or the ontology.
-An explicit named individual as a subject or any occurrence of the predicate
-IRI as a subject or object prevents this inference. The reader retries with
-the annotation declaration and still checks for unmapped triples.
-
-If RDF content remains unmapped, loading fails with an `incomplete RDF/XML parse`
-error. Even an undeclared annotation property can cause this error. Check that
-properties have explicit declarations, especially when those declarations come
-from an import. Alternatively, supply OWL Functional Syntax from a complete
-source. The retry handles blank-node lists with one `rdf:first` and one
+When two OWL expressions share an RDF collection, the parser can consume
+the list on its first use. On a partial read, the CLI, Python bindings and
+benchmark runner retry with separate list cells, preserving the members and
+their order. The retry handles blank nodes with one `rdf:first` and one
 `rdf:rest` per cell and copies at most one cell per original graph triple.
+
+The retry can also supply missing annotation declarations for plain or
+language-tagged strings on declared schema entities or the ontology. It checks
+the whole graph. For example, a predicate used in a restriction or on a
+declared individual is ineligible, as are reserved RDF, RDFS, OWL and XSD terms.
+
+If content remains unmapped, rustdl reasons over the axioms it could read.
+Check `dropped` for `RDF/XML: unmapped triples` and, separately, `RDF/XML:
+unmapped structures` (such as disconnected expressions already assembled
+by the parser). These counts withhold `completeness_guaranteed` even if
+reasoning finished within budget. The CLI warns on stderr and Python emits
+`DroppedAxiomsWarning`. Check declarations and imported vocabulary before
+relying on a missing entailment. Syntax errors can still prevent loading.
 
 ## CLI
 

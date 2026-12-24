@@ -4531,6 +4531,9 @@ impl<'c> HyperEngine<'c> {
     /// ancestor of n but the same obligation is absent above m. Read
     /// live labels, since a cached witness can predate an ancestor write.
     fn preserves_guarded_paths(&self, n: HNode, np: HNode, mp: HNode) -> bool {
+        let Some(hit) = &self.guard_refused else {
+            return true;
+        };
         if !self.equal_parent_labels {
             return true;
         }
@@ -4568,6 +4571,7 @@ impl<'c> HyperEngine<'c> {
             }
             let guarded = |k: HNode| plan.x_classes.iter().all(|&a| self.nodes[k.index()].has(a));
             if guarded(source) && !candidate.is_some_and(guarded) {
+                hit.set(true);
                 return false;
             }
         }
@@ -16836,6 +16840,13 @@ mod block_cache_parity_tests {
             engine.add_label(other, guard_two, DepSet::EMPTY);
             assert!(!engine.is_blocked(child), "cached witness lacks the guard");
             assert_eq!(engine.refused_parent_scans, 1, "charge one failed scan");
+            // Compare the same graph with the retry policy. A fresh engine
+            // would not inherit the guarded scan's negative memo.
+            engine.block_memo = None;
+            let hit = engine.guard_refused.take().expect("guarded probe");
+            assert!(hit.get(), "refusal must enable the shared retry");
+            assert!(engine.is_blocked(child), "pre-#837 blocking");
+            engine.guard_refused = Some(hit);
             for label in [guard_one, guard_two] {
                 engine.add_label(HNode(0), label, DepSet::EMPTY);
             }

@@ -198,12 +198,15 @@ enum Query {
     Label,
     Parents,
     Retry,
+    Local,
+    #[cfg(test)]
+    Replay,
 }
 
 pub(super) struct Source {
     selection: Option<search::Index>,
     verification: Option<verify::Index>,
-    solvers: [std::sync::Mutex<Option<search::Search>>; 4],
+    solvers: [std::sync::Mutex<Option<search::Search>>; 6],
     pub(super) parent_retry: bool,
     relaxed: AtomicUsize,
     recovered: AtomicUsize,
@@ -488,6 +491,18 @@ impl Source {
         )
     }
 
+    // One row-level search can refute many parent candidates. Use
+    // separate solver slots for the larger domains, retaining clauses
+    // between rows but never retaining exclusions as permanent facts.
+    pub(super) fn local_row(
+        &self,
+        id: ClassId,
+        end: Instant,
+        keep: impl Fn(ClassId) -> bool,
+    ) -> Option<HashSet<ClassId>> {
+        self.try_witness(id, Some(end), Some(&keep), Query::Local)
+    }
+
     fn try_witness(
         &self,
         id: ClassId,
@@ -734,6 +749,105 @@ mod tests {
         assert!(s.check_parents(a, end, false, |id| id != c).is_some());
         let row = s.cached(a).unwrap();
         assert!(row.contains(&a) && !row.contains(&b) && !row.contains(&c));
+    }
+
+    #[test]
+    #[ignore = "requires RUSTDL_ORE_DIR and RUSTDL_PAIR_TRACES with traced walk logs"]
+    fn replay_local_refutations_with_full_checker() {
+        use std::{collections::BTreeMap, fs, path::PathBuf};
+        let files = PathBuf::from(std::env::var_os("RUSTDL_ORE_DIR").unwrap());
+        let traces = PathBuf::from(std::env::var_os("RUSTDL_PAIR_TRACES").unwrap());
+        for id in ["11196", "11553"] {
+            let path = files.join(format!("ore_ont_{id}.owl"));
+            let mut s = source(&fs::read_to_string(path).unwrap()).unwrap();
+            s.verification = None;
+            let mut rows = BTreeMap::new();
+            for line in fs::read_to_string(traces.join(format!("{id}-1.log")))
+                .unwrap()
+                .lines()
+            {
+                if let Some(pair) = line.strip_prefix("LOCAL\t") {
+                    let (a, b) = pair.split_once('\t').unwrap();
+                    let get = |name: &str| s.ids[&s.names.m[&format!("<{name}>")]];
+                    rows.entry(get(a))
+                        .or_insert_with(HashSet::new)
+                        .insert(get(b));
+                }
+            }
+            let total: usize = rows.values().map(HashSet::len).sum();
+            assert!(total > 0);
+            let end = Instant::now() + Duration::from_secs(60);
+            for _ in 0..3 {
+                for (&a, targets) in &mut rows {
+                    if targets.is_empty() {
+                        continue;
+                    }
+                    assert!(Instant::now() < end);
+                    if let Some(row) = s.local_row(a, end, |b| !targets.contains(&b)) {
+                        targets.retain(|d| row.contains(d));
+                    }
+                }
+            }
+            // The original row may also have inherited evidence from
+            // smaller domains. Retry individual targets on fresh solvers.
+            for (&a, targets) in &mut rows {
+                targets.retain(|&d| {
+                    for mode in [Query::Label, Query::Parents, Query::Replay] {
+                        assert!(Instant::now() < end);
+                        for solver in &s.solvers {
+                            solver.lock().unwrap().take();
+                        }
+                        if s.try_witness(a, Some(end), Some(&|b| b != d), mode)
+                            .is_some_and(|row| !row.contains(&d))
+                        {
+                            return false;
+                        }
+                    }
+                    let name = |x: ClassId| &s.names.v[s.roots[x.index() as usize].unwrap()];
+                    println!("unresolved {} {}", name(a), name(d));
+                    true
+                });
+            }
+            let remaining: usize = rows.values().map(HashSet::len).sum();
+            println!("REPLAY {id} total={total} remaining={remaining}");
+            assert_eq!(remaining, 0);
+        }
+    }
+
+    #[test]
+    fn local_row_reuses_verified_evidence_without_leaking_exclusions() {
+        let s = fixture(
+            "SubClassOf(:A ObjectMinCardinality(4 :r :B))
+            SubClassOf(:A ObjectUnionOf(:D :E)) SubClassOf(:A :F)",
+        )
+        .unwrap();
+        let [a, b, d, e, f] = ["A", "B", "D", "E", "F"].map(|v| s.ids[&key(&s, v)]);
+        let end = Instant::now() + Duration::from_secs(5);
+        assert!(s.check_parents(a, end, false, |_| true).is_none());
+        let first = s.local_row(a, end, |id| id != d).unwrap();
+        assert!(first.contains(&e) && first.contains(&f) && !first.contains(&d));
+        assert!(s.cached(b).is_some());
+        let second = s.local_row(a, end, |id| id != e).unwrap();
+        assert!(second.contains(&a) && second.contains(&f));
+        assert!(!second.contains(&d) && !second.contains(&e));
+        assert!(s.reused.load(Ordering::Relaxed) > 0);
+    }
+
+    #[test]
+    fn local_row_expiry_and_domain_exhaustion_publish_nothing() {
+        let s = fixture(
+            "SubClassOf(:A ObjectMinCardinality(5 :r :B))
+            SubClassOf(:D ObjectMinCardinality(7 :r :B))",
+        )
+        .unwrap();
+        let [a, d] = ["A", "D"].map(|v| s.ids[&key(&s, v)]);
+        assert!(s.local_row(a, Instant::now(), |_| true).is_none());
+        assert!(s.cached(a).is_none());
+        let end = Instant::now() + Duration::from_secs(5);
+        assert!(s.local_row(d, end, |_| true).is_none());
+        assert!(s.cached(d).is_none());
+        assert!(s.local_row(a, end, |_| true).unwrap().contains(&a));
+        assert!(s.witness(d, Some(end)).is_some());
     }
 
     #[test]

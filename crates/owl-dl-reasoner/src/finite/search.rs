@@ -501,12 +501,22 @@ pub(super) fn find_with_limit(
         .collect();
     source.select.record(start);
     // Keep distinct domain sizes in distinct solver slots.
-    let schedule: &[(usize, usize, u64)] = if query != Query::Label {
+    let schedule: &[(usize, usize, u64)] = if query == Query::Local {
+        &[(4, 4, 50), (5, 6, 100)]
+    } else if query != Query::Label {
         &[(3, 3, 18)]
     } else if proven.is_some() {
         &[(0, 2, 12), (3, 3, 13)]
     } else {
         &[(0, 2, 100), (1, 10, 450), (2, 16, 1450)]
+    };
+    #[cfg(test)]
+    let schedule: &[(usize, usize, u64)] = if query == Query::Replay {
+        // Fresh slots only. Allow more time to reconstruct certificates
+        // originally found via other rows, forcing a single exclusion.
+        &[(4, 4, 1500), (5, 6, 2500), (1, 10, 3000)]
+    } else {
+        schedule
     };
     for &(index, d, ms) in schedule {
         let slot = &source.solvers[index];
@@ -594,7 +604,7 @@ pub(super) fn find_with_limit(
         let phase_start = Instant::now();
         let mut solved = s.b.solve_limited(&assumptions);
         let mut relaxed = false;
-        if query == Query::Retry {
+        if matches!(query, Query::Retry | Query::Local) {
             // The core only suggests which optional exclusion to relax.
             // Keep the entire required prefix, at least one exclusion and
             // the original deadline. No negative result escapes this search.
@@ -612,12 +622,14 @@ pub(super) fn find_with_limit(
                     break;
                 };
                 assumptions.remove(base_len + offset);
-                source.relaxed.fetch_add(1, Relaxed);
-                relaxed = true;
+                if query == Query::Retry {
+                    source.relaxed.fetch_add(1, Relaxed);
+                    relaxed = true;
+                }
                 solved = s.b.solve_limited(&assumptions);
             }
         }
-        if query == Query::Label
+        if matches!(query, Query::Label | Query::Local)
             && solved == lbool::FALSE
             && assumptions.len() > base_len
             && Instant::now() < until

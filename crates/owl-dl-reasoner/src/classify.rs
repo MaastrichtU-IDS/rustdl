@@ -6263,7 +6263,12 @@ fn classify_top_down_internal_impl(
     }
     let short_first =
         walk && finite.is_some() && std::env::var("RUSTDL_WALK_ORDER").as_deref() == Ok("1");
+    let local_source = finite.filter(|_| {
+        walk && global_deadline.is_some()
+            && std::env::var("RUSTDL_LOCAL_PROBE").as_deref() == Ok("1")
+    });
     let walk_budget = WalkBudget {
+        trace: std::env::var_os("RUSTDL_TRACE_PAIRS").is_some(),
         shared: per_pair_timeout.is_some()
             && std::env::var("RUSTDL_SHARED_PAIR_BUDGET").as_deref() == Ok("1"),
         timing: std::env::var_os("RUSTDL_TIMING").is_some(),
@@ -6325,6 +6330,8 @@ fn classify_top_down_internal_impl(
                     verify_prunes,
                     &walk_stops,
                     &walk_budget,
+                    local_source,
+                    &candidate,
                     &mut local_stats,
                 )?;
                 Ok((c, parents, local_stats))
@@ -7128,6 +7135,10 @@ fn inject_backfold_derived_sups(
 
 #[derive(Default)]
 struct WalkBudget {
+    trace: bool,
+    local_us: std::sync::atomic::AtomicUsize,
+    local_rows: std::sync::atomic::AtomicUsize,
+    local_refuted: std::sync::atomic::AtomicUsize,
     shared: bool,
     timing: bool,
     wedge_us: std::sync::atomic::AtomicUsize,
@@ -7138,6 +7149,12 @@ struct WalkBudget {
 }
 impl WalkBudget {
     fn report(self) {
+        eprintln!(
+            "LOCAL_PROBE rows={} refuted={} total_us={}",
+            self.local_rows.into_inner(),
+            self.local_refuted.into_inner(),
+            self.local_us.into_inner()
+        );
         eprintln!(
             "PAIR_COST shared={} wedge_calls={} wedge_us={} fallback_calls={} fallback_us={} expired={}",
             self.shared,
@@ -7181,6 +7198,8 @@ fn find_direct_parents_top_down(
     verify_prunes: bool,
     walk_stops: &[std::sync::atomic::AtomicUsize; 2],
     walk_budget: &WalkBudget,
+    local_source: Option<&crate::finite::Source>,
+    candidate: &dyn Fn(usize, owl_dl_core::ClassId) -> bool,
     stats: &mut ClassificationStats,
 ) -> Result<Vec<usize>, ReasonError> {
     let c_id = reported.class_id(c);
@@ -7197,6 +7216,52 @@ fn find_direct_parents_top_down(
         stats.timed_out_pair_ids.push((cu, cu));
         return Ok(Vec::new());
     }
+    // Lazily prepare one checked row on the first otherwise unresolved
+    // candidate. Cache failure as well so a hard root cannot trigger a
+    // fresh model search at every step of its walk.
+    let local = std::cell::OnceCell::new();
+    let locally_refuted = |d: owl_dl_core::ClassId| {
+        let (Some(source), Some(end)) = (local_source, global_deadline) else {
+            return false;
+        };
+        let row = local.get_or_init(|| {
+            use std::sync::atomic::Ordering::Relaxed;
+            let start = Instant::now();
+            let prior = source.cached(c_id);
+            let initial = match &label_cache[c] {
+                crate::LabelOracle::Finite(row) => Some(row),
+                _ => None,
+            };
+            let remaining = |id| {
+                candidate(c, id)
+                    && prior.as_ref().is_none_or(|old| old.contains(&id))
+                    && initial.is_none_or(|old| old.contains(&id))
+            };
+            // Cap preparation at 30 pair allowances and 150 ms. Without
+            // a known row the frontier may include an entire subtree.
+            let count = initial.or(prior.as_ref()).map_or(30, |row| {
+                row.iter().filter(|&&id| remaining(id)).take(30).count()
+            });
+            if count == 0 {
+                return prior;
+            }
+            let cap = std::time::Duration::from_millis(150);
+            let budget = per_pair_timeout.map_or(cap, |t| {
+                t.saturating_mul(u32::try_from(count).unwrap_or(30))
+                    .min(cap)
+            });
+            let result = source.local_row(c_id, end.min(start + budget), |id| !remaining(id));
+            if walk_budget.timing {
+                walk_budget.local_rows.fetch_add(1, Relaxed);
+                walk_budget.local_us.fetch_add(
+                    usize::try_from(start.elapsed().as_micros()).unwrap_or(usize::MAX),
+                    Relaxed,
+                );
+            }
+            result.or(prior)
+        });
+        row.as_ref().is_some_and(|labels| !labels.contains(&d))
+    };
     let mut frontier: Vec<usize> = top_level.to_vec();
     // Phase 6: dedupe the walk. Dense subsumer lattices (e.g. GALEN's
     // 2748-class hierarchy) reach the same candidate via many parent
@@ -7240,6 +7305,20 @@ fn find_direct_parents_top_down(
             // before paying for `subsumes_via_tableau`.
             match label_cache.get(c) {
                 Some(crate::LabelOracle::Finite(labels)) if !labels.contains(&d_id) => {
+                    stats.finite_pruned += 1;
+                    false
+                }
+                Some(crate::LabelOracle::Finite(_) | crate::LabelOracle::NoVerdict)
+                    if locally_refuted(d_id) =>
+                {
+                    if walk_budget.trace {
+                        eprintln!("LOCAL\t{}\t{}", reported.iris[c], reported.iris[d]);
+                    }
+                    if walk_budget.timing {
+                        walk_budget
+                            .local_refuted
+                            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    }
                     stats.finite_pruned += 1;
                     false
                 }
@@ -7457,6 +7536,11 @@ fn subsumes_via_tableau(
     use std::sync::atomic::Ordering::Relaxed;
     // The top-down walk can share a single absolute deadline across
     // snapshot replay, wedge and fallback. Sweeps keep their own budgets.
+    if walk.is_some_and(|w| w.trace)
+        && let (Some(i), Some(j)) = (reported.report_pos(sub), reported.report_pos(sup))
+    {
+        eprintln!("PAIR\t{}\t{}", reported.iris[i], reported.iris[j]);
+    }
     let shared = walk.is_some_and(|w| w.shared);
     let global_deadline = if shared {
         effective_deadline(global_deadline, per_pair_timeout)

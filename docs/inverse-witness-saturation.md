@@ -551,3 +551,84 @@ before the walk. The enabled arm returned 234 additional links.
 HermiT confirmed all 234. Both arms returned them and agreed at
 15 s, still incomplete. All 24 stress pairs agreed at 5 s, with 17
 complete in both arms. The four 15 s follow-up pairs also agreed.
+
+## Local countermodels during the hierarchy walk
+
+Enable `RUSTDL_LOCAL_PROBE=1` with finite labels, coverage, the walk
+and a global deadline. This option is off by default. For an unresolved
+pair in a finite or unknown row, first retrieve the latest verified
+evidence for the source class. Seek a model excluding the unresolved
+earlier-tier candidates together at element zero. Skip known saturation
+consequences and exclusions already witnessed. Try four elements for
+up to 50 ms, then six for up to 100 ms. Each domain has its own reusable
+solver. The query-local assumptions can be relaxed on conflicts, then
+dropped back to the required prefix. Neither conflicts nor finite
+search failure can certify a subsumption.
+
+The first such pair initializes a row cache, including on failure.
+Search time is capped by the global deadline, 150 ms and up to 30
+pair allowances when configured. For a known row the allowance count
+is also capped by the number of remaining candidates. This is a shared
+row preparation cost in addition to the ordinary pair budget. Each
+verified model can narrow the source row and other classes on any
+domain element. A missing class in the intersection of verified rows
+has a counterexample. Every unresolved candidate still uses the
+ordinary probe while time remains.
+
+`RUSTDL_TIMING=1` reports local search rows, refuted pairs and elapsed
+microseconds. `RUSTDL_TRACE_PAIRS=1` additionally emits tab-separated
+`LOCAL` (new refutation) and `PAIR` (ordinary walk probe) records with
+both class IRIs. The trace is optional and can be large.
+
+### Matched local inference experiment
+
+Same single-binary 100 s global and 5 ms pair protocol, shared pair
+budget enabled in both arms. Both emitted pair traces. Only the local
+probe flag varied. Build and test activity overlapped. The measured
+binary predates tests, an equivalent candidate-filter refactor and a
+diagnostic correction separating local solves from parent retries.
+
+| ORE | Baseline probe timeouts | Those refuted locally | All local refutations | Remaining probe timeouts | Total markers off | On |
+|---|---:|---:|---:|---:|---:|---:|
+| 1066 | 10602 | 8874 | 41174 | 6913 | 14589 | 8671 |
+| 11196 | 3712 | 3217 | 11075 | 2765 | 17895 | 16711 |
+| 11553 | 3779 | 2751 | 6389 | 2853 | 21805 | 20735 |
+| 15695 | 3199 | see below | 49452 | 1771 | 19601 | 16720 |
+
+On 15695 seven of 3206 baseline probes returned verdicts. The traces
+identify 3172 of the 3206 as locally refuted in the other run but
+do not identify the seven individually. The other inputs had zero
+ordinary probe verdicts in both arms. On 11196 and 11553 the enabled
+walk reached every pair in the baseline trace. Local models refuted
+5968 of those 7491 pairs. Additional pairs reached later in the walk
+also contribute to the last four columns. Local preparation took
+4.85 s for 313 rows on 11196 and 5.42 s for 248 rows on 11553.
+
+The four hierarchy closures, empty classes and consistency statuses
+agreed. All four stayed incomplete. The seven links on 15695 and all
+67 inverse-path links on 1066 were retained. No explicit trusted SAT
+refutations were recorded on the four inputs. Summed elapsed times
+were 401.25 and 401.24 s. These are negative decisions on individual
+pairs, not additional positive hierarchy links.
+
+### Replay and differential checks
+
+To reconstruct countermodels, set `RUSTDL_ORE_DIR` to the input
+directory, `RUSTDL_PAIR_TRACES` to a directory with `11196-1.log` and
+`11553-1.log` from the enabled arm, and enable indexed selection and
+compact SAT. Run the ignored `replay_local_refutations_with_full_checker`
+release test. It starts with a new source, disables indexed verification
+and checks every source axiom. Single-target retries can use more time
+than live probes. All 11075 and 6389 local refutations respectively
+were reproduced. HermiT independently confirmed all 6389 on 11553.
+Its 11196 batch exhausted the Java heap. It confirmed the one pair
+requiring an extended replay individually. The external check did
+not cover all local refutations on 11196, 1066 or 15695.
+
+At 3 s, 179/181 original pairs agreed, 147 complete in both arms.
+On 7361 the enabled run added 332 links and on 9835 it missed 49.
+Both arms expired during initial preparation on both inputs. HermiT
+confirmed all 381 links and both arms returned them at 15 s, still
+incomplete. At 5 s all 24 stress pairs agreed (16 complete in both).
+In separate traced 3 s and 15 s runs on 5260 and 7712, HermiT
+confirmed all 362 distinct trusted SAT refutations counted per input.

@@ -12,6 +12,7 @@ keywords.workspace = true
 categories.workspace = true
 
 [dependencies]
+batsat = "0.6.0"
 anyhow.workspace = true
 hashbrown.workspace = true
 owl-dl-core.workspace = true

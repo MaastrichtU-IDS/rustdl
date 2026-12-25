@@ -1,0 +1,474 @@
+//! Bounded candidate construction only. Search incompleteness can never
+//! establish unsatisfiability, and every candidate goes through verify.
+use super::{ClassId, Duration, Expr, HashMap, HashSet, Instant, Names, Source, verify::Model};
+use batsat::{Callbacks, Lit, Solver, SolverInterface, lbool};
+use std::sync::atomic::Ordering::Relaxed;
+struct Deadline(Instant);
+impl Callbacks for Deadline {
+    fn stop(&self) -> bool {
+        Instant::now() >= self.0
+    }
+}
+pub(super) struct Search {
+    encoded: Vec<bool>,
+    encoded_count: usize,
+    fresh_cost: Duration,
+    queries: usize,
+    b: Solver<Deadline>,
+    yes: Lit,
+    vars: HashMap<(usize, usize, usize), Lit>,
+    n: usize,
+    cnf: usize,
+    end: Instant,
+    cut: bool,
+}
+// Rebuild when fewer than half of the requested axioms are present,
+// or the accumulated solver carries more than twice the useful axioms.
+fn useful(overlap: usize, requested: usize, stored: usize) -> bool {
+    2 * overlap >= requested.max(stored)
+}
+fn overpriced(solve: Duration, initial: Duration) -> bool {
+    solve > initial.saturating_mul(2).max(Duration::from_micros(500))
+}
+impl Search {
+    fn var(&mut self) -> Lit {
+        Lit::new(self.b.new_var_default(), true)
+    }
+    fn add(&mut self, mut x: Vec<Lit>) {
+        self.cnf += 1;
+        if self.cnf > 2_000_000 || self.cnf.is_multiple_of(1024) && Instant::now() >= self.end {
+            self.cut = true;
+        }
+        if self.cut {
+            return;
+        }
+        self.b.add_clause_reuse(&mut x);
+    }
+    fn atom(&mut self, r: usize, i: usize, j: usize) -> Lit {
+        if let Some(&v) = self.vars.get(&(r, i, j)) {
+            return v;
+        }
+        let v = self.var();
+        self.vars.insert((r, i, j), v);
+        v
+    }
+    fn and(&mut self, mut a: Vec<Lit>) -> Lit {
+        if a.contains(&!self.yes) {
+            return !self.yes;
+        }
+        a.retain(|v| *v != self.yes);
+        if a.is_empty() {
+            return self.yes;
+        }
+        if a.len() == 1 {
+            return a[0];
+        }
+        let x = self.var();
+        for l in &mut a {
+            self.add(vec![!x, *l]);
+            *l = !*l;
+        }
+        a.push(x);
+        self.add(a);
+        x
+    }
+    fn or(&mut self, a: Vec<Lit>) -> Lit {
+        !self.and(a.into_iter().map(|x| !x).collect())
+    }
+    fn edge(&mut self, n: &Names, r: usize, i: usize, j: usize) -> Lit {
+        if n.v[r] == "owl:topObjectProperty" {
+            self.yes
+        } else {
+            self.atom(r, i, j)
+        }
+    }
+    fn exp(&mut self, names: &Names, expr: &Expr, i: usize) -> Lit {
+        if self.cut {
+            return !self.yes;
+        }
+        let args = &expr.a;
+        let op = names.v[expr.t].as_str();
+        match op {
+            "owl:Nothing" => !self.yes,
+            "owl:Thing" => self.yes,
+            "ObjectComplementOf" => !self.exp(names, &args[0], i),
+            "ObjectIntersectionOf" | "ObjectUnionOf" => {
+                let terms = args.iter().map(|x| self.exp(names, x, i)).collect();
+                if op == "ObjectUnionOf" {
+                    self.or(terms)
+                } else {
+                    self.and(terms)
+                }
+            }
+            "ObjectSomeValuesFrom" | "ObjectMaxCardinality" | "ObjectMinCardinality" => {
+                let off = usize::from(op != "ObjectSomeValuesFrom");
+                assert_eq!(args.len(), off + 2);
+                let threshold = if off == 0 {
+                    1
+                } else {
+                    names.v[args[0].t]
+                        .parse::<usize>()
+                        .expect("source cardinality")
+                        + usize::from(op == "ObjectMaxCardinality")
+                };
+                // dp[count] means at least count distinct domain elements seen so far
+                // satisfy both the edge and its filler. Include j == i and
+                // allow the very same j in other existential restrictions.
+                let mut dp = vec![!self.yes; threshold + 1];
+                dp[0] = self.yes;
+                for j in 0..self.n {
+                    let edge = self.edge(names, args[off].t, i, j);
+                    let filler = self.exp(names, &args[off + 1], j);
+                    let witness = self.and(vec![edge, filler]);
+                    for count in (1..=threshold).rev() {
+                        let t = self.and(vec![witness, dp[count - 1]]);
+                        dp[count] = self.or(vec![dp[count], t]);
+                    }
+                }
+                if op == "ObjectMaxCardinality" {
+                    !dp[threshold]
+                } else {
+                    dp[threshold]
+                }
+            }
+            _ => {
+                assert!(op.starts_with('<') && args.is_empty(), "{op}");
+                self.atom(expr.t, i, self.n)
+            }
+        }
+    }
+    fn ax(&mut self, names: &Names, axiom: &Expr) {
+        let args = &axiom.a;
+        let op = names.v[axiom.t].as_str();
+        let size = self.n;
+        if op == "ClassAssertion" {
+            let l = self.exp(names, &args[0], 1.min(size - 1));
+            self.add(vec![l]);
+            return;
+        }
+        for i in 0..size {
+            if self.cut {
+                return;
+            }
+            match op {
+                "SubClassOf" | "EquivalentClasses" | "DisjointClasses" => {
+                    let terms: Vec<_> = args
+                        .iter()
+                        .map(|premise| self.exp(names, premise, i))
+                        .collect();
+                    for j in 1..terms.len() {
+                        if op == "DisjointClasses" {
+                            for k in 0..j {
+                                self.add(vec![!terms[k], !terms[j]]);
+                            }
+                        } else {
+                            self.add(vec![!terms[0], terms[j]]);
+                            if op == "EquivalentClasses" {
+                                self.add(vec![terms[0], !terms[j]]);
+                            }
+                        }
+                    }
+                }
+                "IrreflexiveObjectProperty" => {
+                    let role = self.edge(names, args[0].t, i, i);
+                    self.add(vec![!role]);
+                }
+                _ => {
+                    for j in 0..size {
+                        let role = args[0].t;
+                        let chain = names.v[role] == "ObjectPropertyChain";
+                        if op == "TransitiveObjectProperty" || chain {
+                            let (left, right, target) = if chain {
+                                assert_eq!(args[0].a.len(), 2);
+                                (args[0].a[0].t, args[0].a[1].t, args[1].t)
+                            } else {
+                                (role, role, role)
+                            };
+                            let implied = self.edge(names, target, i, j);
+                            for k in 0..size {
+                                let premise = self.edge(names, left, i, k);
+                                let consequence = self.edge(names, right, k, j);
+                                self.add(vec![!premise, !consequence, implied]);
+                            }
+                            continue;
+                        }
+                        let premise = self.edge(names, role, i, j);
+                        let consequence = match op {
+                            "SubObjectPropertyOf" | "EquivalentObjectProperties" => {
+                                self.edge(names, args[1].t, i, j)
+                            }
+                            "InverseObjectProperties" => self.edge(names, args[1].t, j, i),
+                            "SymmetricObjectProperty" => self.edge(names, role, j, i),
+                            "ObjectPropertyDomain" | "ObjectPropertyRange" => self.exp(
+                                names,
+                                &args[1],
+                                if op == "ObjectPropertyDomain" { i } else { j },
+                            ),
+                            _ => panic!("{op}"),
+                        };
+                        self.add(vec![!premise, consequence]);
+                        if op == "InverseObjectProperties" || op == "EquivalentObjectProperties" {
+                            self.add(vec![premise, !consequence]);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+// Cheap reachability in a one-element abstraction. Omitting an axiom here
+// cannot license an answer. The checker uses the entire original document.
+fn possible(e: &Expr, n: &Names, on: &[bool]) -> bool {
+    let a = &e.a;
+    match n.v[e.t].as_str() {
+        "owl:Nothing" => false,
+        "owl:Thing" | "ObjectComplementOf" | "ObjectMaxCardinality" => true,
+        "ObjectIntersectionOf" => a.iter().all(|v| possible(v, n, on)),
+        "ObjectUnionOf" => a.iter().any(|v| possible(v, n, on)),
+        "ObjectSomeValuesFrom" => on[a[0].t] && possible(&a[1], n, on),
+        "ObjectMinCardinality" => n.v[a[0].t] == "0" || on[a[1].t] && possible(&a[2], n, on),
+        _ => on[e.t],
+    }
+}
+fn mark(e: &Expr, n: &Names, on: &mut [bool]) {
+    match n.v[e.t].as_str() {
+        "ObjectComplementOf" | "ObjectMaxCardinality" | "owl:Nothing" => (),
+        "ObjectMinCardinality" => {
+            for v in &e.a[1..] {
+                mark(v, n, on);
+            }
+        }
+        _ if e.a.is_empty() => on[e.t] = true,
+        _ => {
+            for v in &e.a {
+                mark(v, n, on);
+            }
+        }
+    }
+}
+
+pub(super) fn find(source: &Source, root: usize, end: Instant) -> Option<HashSet<ClassId>> {
+    let n = &source.names;
+    let axs = &source.axioms;
+    let mut on = vec![false; n.v.len()];
+    on[root] = true;
+    let start = Instant::now();
+    let mut active = vec![false; axs.len()];
+    loop {
+        if Instant::now() >= end {
+            source.select.record(start);
+            return None;
+        }
+        let old = on.clone();
+        for (i, e) in axs.iter().enumerate() {
+            if i % 512 == 0 && Instant::now() >= end {
+                source.select.record(start);
+                return None;
+            }
+            if active[i] {
+                continue;
+            }
+            let a = &e.a;
+            let op = n.v[e.t].as_str();
+            let enabled = match op {
+                "SubClassOf" => possible(&a[0], n, &on),
+                "EquivalentClasses" => a.iter().any(|v| possible(v, n, &on)),
+                "ObjectPropertyDomain" | "ObjectPropertyRange" => on[a[0].t],
+                "DisjointClasses" => a.iter().filter(|v| possible(v, n, &on)).count() >= 2,
+                _ => true,
+            };
+            if enabled {
+                active[i] = true;
+                match op {
+                    "ClassAssertion" => mark(&a[0], n, &mut on),
+                    "SubClassOf" | "ObjectPropertyDomain" | "ObjectPropertyRange" => {
+                        mark(&a[1], n, &mut on);
+                    }
+                    "DisjointClasses" => (),
+                    _ => {
+                        for v in a {
+                            mark(v, n, &mut on);
+                        }
+                    }
+                }
+            }
+        }
+        if on == old {
+            break;
+        }
+    }
+
+    let relevant: Vec<_> = active
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &flag)| flag.then_some(i))
+        .collect();
+    source.select.record(start);
+    for (slot, (d, ms)) in source.solvers.iter().zip([(2, 100), (10, 450), (16, 1450)]) {
+        if Instant::now() >= end {
+            return None;
+        }
+        let phase_start = Instant::now();
+        let until = end.min(Instant::now() + Duration::from_millis(ms));
+        // A pool belongs to one parsed source. Lease by domain size so
+        // concurrent queries cannot mutate a live solver or share assumptions.
+        let prior = slot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        let prior = prior.filter(|old| {
+            if !source.adaptive {
+                return true;
+            }
+            let overlap = relevant.iter().filter(|&&i| old.encoded[i]).count();
+            let keep = useful(overlap, relevant.len(), old.encoded_count);
+            if !keep {
+                source.overlap_resets.fetch_add(1, Relaxed);
+            }
+            keep
+        });
+        let mut s = if let Some(mut old) = prior {
+            source.reused.fetch_add(1, Relaxed);
+            old.end = until;
+            old.b.cb_mut().0 = until;
+            old
+        } else {
+            let mut b = Solver::new(batsat::SolverOpts::default(), Deadline(until));
+            let yes = Lit::new(b.new_var_default(), true);
+            let mut fresh = Search {
+                end: until,
+                cut: false,
+                b,
+                yes,
+                vars: HashMap::new(),
+                n: d,
+                cnf: 0,
+                encoded: vec![false; axs.len()],
+                encoded_count: 0,
+                fresh_cost: Duration::ZERO,
+                queries: 0,
+            };
+            fresh.add(vec![yes]);
+            fresh
+        };
+        // Every persistent constraint is an original axiom or a definition.
+        // Old axioms may restrict the heuristic search. Failure never proves UNSAT.
+        let mut appended = 0;
+        let mut retained = 0;
+        for &i in &relevant {
+            if s.encoded[i] {
+                retained += 1;
+                continue;
+            }
+            s.ax(n, &axs[i]);
+            if s.cut {
+                break;
+            }
+            s.encoded[i] = true;
+            appended += 1;
+        }
+        s.encoded_count += appended;
+        source.appended.fetch_add(appended, Relaxed);
+        source.retained.fetch_add(retained, Relaxed);
+        if s.cut {
+            // Never pool a partially emitted definition.
+            source.encode.record(phase_start);
+            continue;
+        }
+        let mut assumptions = vec![s.atom(root, 0, d)];
+        for (&(t, _, j), &v) in &s.vars {
+            if j == d && !on[t] {
+                assumptions.push(!v);
+            }
+        }
+        assumptions[1..].sort_unstable_by_key(|lit| lit.var().idx());
+        source.encode.record(phase_start);
+        if Instant::now() >= until {
+            continue;
+        }
+        let encode_duration = phase_start.elapsed();
+        let phase_start = Instant::now();
+        let solved = s.b.solve_limited(&assumptions);
+        source.solve.record(phase_start);
+        let solve_duration = phase_start.elapsed();
+        if s.queries == 0 {
+            s.fresh_cost = encode_duration + solve_duration;
+        }
+        let retire = source.adaptive && overpriced(solve_duration, s.fresh_cost);
+        if retire {
+            source.cost_resets.fetch_add(1, Relaxed);
+        }
+        s.queries += 1;
+        // Bound accumulated clauses, assumptions and learned state.
+        let release = |state: Search| {
+            if !retire
+                && state.queries < 64
+                && state.cnf < 500_000
+                && state.b.is_ok()
+                && solved != lbool::UNDEF
+            {
+                *slot
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(state);
+            }
+        };
+        if solved != lbool::TRUE {
+            release(s);
+            continue;
+        }
+        let decode_start = Instant::now();
+        let mut model = Model {
+            size: d,
+            classes: HashMap::new(),
+            edges: HashMap::new(),
+            individuals: HashMap::new(),
+        };
+        for ax in axs {
+            if n.v[ax.t] == "ClassAssertion" {
+                model.individuals.insert(ax.a[1].t, 1);
+            }
+        }
+        for (&(name, i, j), &lit) in &s.vars {
+            if s.b.value_lit(lit) == lbool::TRUE {
+                if j == d {
+                    *model.classes.entry(name).or_default() |= 1 << i;
+                } else {
+                    *model.edges.entry((name, i)).or_default() |= 1 << j;
+                }
+            }
+        }
+        release(s);
+        source.decode.record(decode_start);
+        if let Some(labels) = model.check(source, root, end) {
+            return Some(labels);
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn adaptive_boundaries() {
+        assert!(useful(5, 10, 7));
+        assert!(!useful(4, 10, 7));
+        assert!(!useful(5, 5, 11));
+        assert!(!overpriced(
+            Duration::from_micros(500),
+            Duration::from_micros(50)
+        ));
+        assert!(overpriced(
+            Duration::from_micros(501),
+            Duration::from_micros(50)
+        ));
+        assert!(!overpriced(
+            Duration::from_millis(8),
+            Duration::from_millis(4)
+        ));
+        assert!(overpriced(
+            Duration::from_millis(9),
+            Duration::from_millis(4)
+        ));
+    }
+}

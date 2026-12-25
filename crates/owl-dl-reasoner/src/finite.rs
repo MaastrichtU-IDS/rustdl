@@ -1,0 +1,787 @@
+//! Optional finite witnesses for label probes. Only the evaluator can promote a
+//! candidate to a cache entry. Both paths use the original parsed axioms, before
+//! the DL compiler introduces names or drops unsupported axioms.
+use horned_owl::{
+    model::{
+        ClassExpression as CE, Component as C, ForIRI, Individual, ObjectPropertyExpression as OP,
+        SubObjectPropertyExpression as SP,
+    },
+    ontology::set::SetOntology,
+};
+use owl_dl_core::{ClassId, InternalOntology};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::atomic::{AtomicUsize, Ordering},
+    time::{Duration, Instant},
+};
+mod search;
+mod verify;
+const OWL: &str = "http://www.w3.org/2002/07/owl#";
+
+#[derive(Debug)]
+struct Expr {
+    t: usize,
+    a: Vec<Expr>,
+}
+#[derive(Default)]
+struct Names {
+    v: Vec<String>,
+    m: HashMap<String, usize>,
+}
+impl Names {
+    fn id(&mut self, s: &str) -> usize {
+        if let Some(&v) = self.m.get(s) {
+            return v;
+        }
+        let i = self.v.len();
+        self.v.push(s.into());
+        self.m.insert(s.into(), i);
+        i
+    }
+    fn term(&mut self, s: &str, a: Vec<Expr>) -> Expr {
+        Expr { t: self.id(s), a }
+    }
+    fn name(&mut self, s: &str) -> Expr {
+        self.term(&format!("<{s}>"), vec![])
+    }
+    fn role(&mut self, s: &str) -> Option<Expr> {
+        match s.strip_prefix(OWL) {
+            Some("topObjectProperty") => Some(self.term("owl:topObjectProperty", vec![])),
+            Some(_) => None,
+            None => Some(self.name(s)),
+        }
+    }
+    fn prop<A: ForIRI>(&mut self, p: &OP<A>) -> Option<Expr> {
+        match p {
+            OP::ObjectProperty(x) => self.role(x.0.as_ref()),
+            OP::InverseObjectProperty(_) => None,
+        }
+    }
+    fn class<A: ForIRI>(&mut self, c: &CE<A>, depth: u8) -> Option<Expr> {
+        if depth > 16 {
+            return None;
+        }
+        let next = depth + 1;
+        let (tag, args) = match c {
+            CE::Class(x) => {
+                return match x.0.as_ref().strip_prefix(OWL) {
+                    Some("Nothing") => Some(self.term("owl:Nothing", vec![])),
+                    Some("Thing") => Some(self.term("owl:Thing", vec![])),
+                    Some(_) => None,
+                    None => Some(self.name(x.0.as_ref())),
+                };
+            }
+            CE::ObjectSomeValuesFrom { ope, bce } => (
+                "ObjectSomeValuesFrom",
+                vec![self.prop(ope)?, self.class(bce, next)?],
+            ),
+            CE::ObjectMinCardinality { n, ope, bce } | CE::ObjectMaxCardinality { n, ope, bce }
+                if *n <= 16 =>
+            {
+                (
+                    if matches!(c, CE::ObjectMinCardinality { .. }) {
+                        "ObjectMinCardinality"
+                    } else {
+                        "ObjectMaxCardinality"
+                    },
+                    vec![
+                        self.term(&n.to_string(), vec![]),
+                        self.prop(ope)?,
+                        self.class(bce, next)?,
+                    ],
+                )
+            }
+            CE::ObjectComplementOf(b) => ("ObjectComplementOf", vec![self.class(b, next)?]),
+            CE::ObjectIntersectionOf(xs) | CE::ObjectUnionOf(xs) if !xs.is_empty() => (
+                if matches!(c, CE::ObjectIntersectionOf(_)) {
+                    "ObjectIntersectionOf"
+                } else {
+                    "ObjectUnionOf"
+                },
+                xs.iter()
+                    .map(|x| self.class(x, next))
+                    .collect::<Option<_>>()?,
+            ),
+            _ => return None,
+        };
+        Some(self.term(tag, args))
+    }
+    fn axiom<A: ForIRI>(&mut self, c: &C<A>) -> Option<Expr> {
+        let (tag, args) = match c {
+            C::SubClassOf(x) => (
+                "SubClassOf",
+                vec![self.class(&x.sub, 0)?, self.class(&x.sup, 0)?],
+            ),
+            C::EquivalentClasses(x) if x.0.len() >= 2 => (
+                "EquivalentClasses",
+                x.0.iter()
+                    .map(|y| self.class(y, 0))
+                    .collect::<Option<_>>()?,
+            ),
+            C::DisjointClasses(x) if (2..=64).contains(&x.0.len()) => (
+                "DisjointClasses",
+                x.0.iter()
+                    .map(|y| self.class(y, 0))
+                    .collect::<Option<_>>()?,
+            ),
+            C::ClassAssertion(x) => {
+                let Individual::Named(i) = &x.i else {
+                    return None;
+                };
+                (
+                    "ClassAssertion",
+                    vec![self.class(&x.ce, 0)?, self.name(i.0.as_ref())],
+                )
+            }
+            C::SubObjectPropertyOf(x) => {
+                let sub = match &x.sub {
+                    SP::ObjectPropertyExpression(v) => self.prop(v)?,
+                    SP::ObjectPropertyChain(v) if v.len() == 2 => {
+                        let pair = vec![self.prop(&v[0])?, self.prop(&v[1])?];
+                        self.term("ObjectPropertyChain", pair)
+                    }
+                    SP::ObjectPropertyChain(_) => return None,
+                };
+                ("SubObjectPropertyOf", vec![sub, self.prop(&x.sup)?])
+            }
+            C::InverseObjectProperties(x) => (
+                "InverseObjectProperties",
+                vec![self.role(x.0.0.as_ref())?, self.role(x.1.0.as_ref())?],
+            ),
+            C::EquivalentObjectProperties(x) if x.0.len() == 2 => (
+                "EquivalentObjectProperties",
+                vec![self.prop(&x.0[0])?, self.prop(&x.0[1])?],
+            ),
+            C::ObjectPropertyDomain(x) => (
+                "ObjectPropertyDomain",
+                vec![self.prop(&x.ope)?, self.class(&x.ce, 0)?],
+            ),
+            C::ObjectPropertyRange(x) => (
+                "ObjectPropertyRange",
+                vec![self.prop(&x.ope)?, self.class(&x.ce, 0)?],
+            ),
+            C::TransitiveObjectProperty(x) => ("TransitiveObjectProperty", vec![self.prop(&x.0)?]),
+            C::SymmetricObjectProperty(x) => ("SymmetricObjectProperty", vec![self.prop(&x.0)?]),
+            C::IrreflexiveObjectProperty(x) => {
+                ("IrreflexiveObjectProperty", vec![self.prop(&x.0)?])
+            }
+            _ => return None,
+        };
+        Some(self.term(tag, args))
+    }
+}
+#[derive(Default)]
+struct Timer {
+    us: AtomicUsize,
+    peak: AtomicUsize,
+    calls: AtomicUsize,
+}
+impl Timer {
+    fn record(&self, start: Instant) {
+        let us = usize::try_from(start.elapsed().as_micros()).unwrap_or(usize::MAX);
+        self.us.fetch_add(us, Ordering::Relaxed);
+        self.peak.fetch_max(us, Ordering::Relaxed);
+        self.calls.fetch_add(1, Ordering::Relaxed);
+    }
+}
+#[derive(Default)]
+struct Evidence {
+    // Each remaining member co-occurs with the key in every retained
+    // witness. Absence refutes a pair. Presence never proves it.
+    rows: HashMap<ClassId, HashSet<ClassId>>,
+    entries: usize,
+    elements: usize,
+    updates: usize,
+}
+pub(super) struct Source {
+    solvers: [std::sync::Mutex<Option<search::Search>>; 3],
+    adaptive: bool,
+    overlap_resets: AtomicUsize,
+    cost_resets: AtomicUsize,
+    reused: AtomicUsize,
+    appended: AtomicUsize,
+    retained: AtomicUsize,
+    decode: Timer,
+    evidence: std::sync::Mutex<Evidence>,
+    hits: AtomicUsize,
+    wedge: Timer,
+    retry: Timer,
+    select: Timer,
+    encode: Timer,
+    solve: Timer,
+    verify: Timer,
+    publish: Timer,
+    names: Names,
+    axioms: Vec<Expr>,
+    ids: HashMap<usize, ClassId>,
+    roots: Vec<Option<usize>>,
+    pub(super) attempts: AtomicUsize,
+    pub(super) checked: AtomicUsize,
+    running: AtomicUsize,
+}
+fn trigger<A: ForIRI>(c: &C<A>) -> bool {
+    let some = |x: &CE<A>| matches!(x, CE::ObjectSomeValuesFrom { .. });
+    match c {
+        C::EquivalentClasses(x) => {
+            x.0.iter().any(some)
+                && x.0
+                    .iter()
+                    .any(|e| matches!(e,CE::ObjectComplementOf(y) if some(y)))
+        }
+        C::SubClassOf(x) => {
+            matches!(&x.sub,CE::Class(t) if t.0.as_ref().strip_prefix(OWL)==Some("Thing"))
+                && matches!(&x.sup,CE::ObjectUnionOf(v) if v.len()>=2 && v.iter().all(some))
+        }
+        _ => false,
+    }
+}
+impl Source {
+    pub(super) fn build<A: ForIRI>(
+        o: &SetOntology<A>,
+        ir: &InternalOntology,
+        deadline: Option<Instant>,
+    ) -> Option<Self> {
+        if !o.iter().any(|x| trigger(&x.component)) {
+            return None;
+        }
+        let mut names = Names::default();
+        let mut axioms = vec![];
+        let mut parts: Vec<_> = o.iter().map(|x| &x.component).collect();
+        parts.sort_unstable();
+        for c in parts {
+            if axioms.len() % 512 == 0 && deadline.is_some_and(|d| Instant::now() >= d) {
+                return None;
+            }
+            match c {
+                C::OntologyID(_)
+                | C::DocIRI(_)
+                | C::DeclareClass(_)
+                | C::DeclareObjectProperty(_)
+                | C::DeclareNamedIndividual(_)
+                | C::DeclareAnnotationProperty(_)
+                | C::AnnotationAssertion(_)
+                | C::OntologyAnnotation(_) => (),
+                _ => axioms.push(names.axiom(c)?),
+            }
+        }
+        let mut roots = vec![None; ir.vocabulary.num_classes()];
+        let mut ids = HashMap::new();
+        for (id, iri) in ir.vocabulary.classes() {
+            if iri.starts_with(OWL) {
+                return None;
+            }
+            let key = names.name(iri).t;
+            roots[id.index() as usize] = Some(key);
+            ids.insert(key, id);
+        }
+        Some(Self {
+            names,
+            axioms,
+            roots,
+            ids,
+            attempts: AtomicUsize::new(0),
+            checked: AtomicUsize::new(0),
+            running: AtomicUsize::new(0),
+            solvers: std::array::from_fn(|_| std::sync::Mutex::default()),
+            adaptive: std::env::var("RUSTDL_ADAPTIVE_SAT").as_deref() != Ok("0"),
+            overlap_resets: AtomicUsize::new(0),
+            cost_resets: AtomicUsize::new(0),
+            reused: AtomicUsize::new(0),
+            appended: AtomicUsize::new(0),
+            retained: AtomicUsize::new(0),
+            decode: Timer::default(),
+            evidence: std::sync::Mutex::default(),
+            hits: AtomicUsize::new(0),
+            wedge: Timer::default(),
+            retry: Timer::default(),
+            select: Timer::default(),
+            encode: Timer::default(),
+            solve: Timer::default(),
+            verify: Timer::default(),
+            publish: Timer::default(),
+        })
+    }
+    pub(super) fn report(&self) {
+        let e = self
+            .evidence
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        eprintln!(
+            "EVIDENCE elements={} classes={} updates={} hits={}",
+            e.elements,
+            e.rows.len(),
+            e.updates,
+            self.hits.load(Ordering::Relaxed)
+        );
+        eprintln!(
+            "INCREMENTAL overlap_resets={} cost_resets={} reused={} appended={} retained={}",
+            self.overlap_resets.load(Ordering::Relaxed),
+            self.cost_resets.load(Ordering::Relaxed),
+            self.reused.load(Ordering::Relaxed),
+            self.appended.load(Ordering::Relaxed),
+            self.retained.load(Ordering::Relaxed)
+        );
+        for (name, t) in [
+            ("decode", &self.decode),
+            ("wedge", &self.wedge),
+            ("retry", &self.retry),
+            ("select", &self.select),
+            ("encode", &self.encode),
+            ("solve", &self.solve),
+            ("verify", &self.verify),
+            ("publish", &self.publish),
+        ] {
+            eprintln!(
+                "FINITE phase={name} calls={} total_us={} max_us={}",
+                t.calls.load(Ordering::Relaxed),
+                t.us.load(Ordering::Relaxed),
+                t.peak.load(Ordering::Relaxed)
+            );
+        }
+    }
+    pub(super) fn cached(&self, id: ClassId) -> Option<HashSet<ClassId>> {
+        self.evidence
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .rows
+            .get(&id)
+            .cloned()
+    }
+    pub(super) fn probe(
+        &self,
+        class_id: ClassId,
+        deadline: Option<Instant>,
+        reserve_hierarchy: bool,
+        mut wedge: impl FnMut(Option<Instant>) -> crate::LabelOracle,
+    ) -> crate::LabelOracle {
+        if let Some(row) = self.cached(class_id) {
+            self.hits.fetch_add(1, Ordering::Relaxed);
+            return crate::LabelOracle::Finite(row);
+        }
+        let start = Instant::now();
+        // Reserve part of the existing budget for a checked witness. On
+        // failure, avoid spending the entire phase on one global-budget retry.
+        let first = Instant::now() + Duration::from_millis(2);
+        if deadline.is_some_and(|d| d <= first) {
+            let r = wedge(deadline);
+            self.wedge.record(start);
+            return r;
+        }
+        let answer = wedge(Some(first));
+        self.wedge.record(start);
+        if !matches!(answer, crate::LabelOracle::NoVerdict) {
+            return answer;
+        }
+        if let Some(labels) = self.witness(class_id, deadline) {
+            return crate::LabelOracle::Finite(labels);
+        }
+        if deadline.is_some_and(|d| Instant::now() >= d) {
+            answer
+        } else {
+            let start = Instant::now();
+            let retry_end = if reserve_hierarchy {
+                deadline.map(|d| d.min(start + Duration::from_millis(5)))
+            } else {
+                deadline
+            };
+            let r = wedge(retry_end);
+            self.retry.record(start);
+            r
+        }
+    }
+    fn witness(&self, id: ClassId, limit: Option<Instant>) -> Option<HashSet<ClassId>> {
+        let root = self.roots.get(id.index() as usize).copied().flatten()?;
+        if self.running.fetch_add(1, Ordering::Relaxed) >= 2 {
+            self.running.fetch_sub(1, Ordering::Relaxed);
+            return None;
+        }
+        let end = Instant::now() + Duration::from_secs(2);
+        let end = limit.map_or(end, |x| x.min(end));
+        self.attempts.fetch_add(1, Ordering::Relaxed);
+        let r = search::find(self, root, end);
+        self.running.fetch_sub(1, Ordering::Relaxed);
+        if r.is_some() {
+            self.checked.fetch_add(1, Ordering::Relaxed);
+        }
+        r
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+    use horned_owl::{io::ofn::reader::read, model::RcStr};
+    use owl_dl_core::convert::convert_ontology;
+    use std::io::Cursor;
+    use verify::Model;
+    const CHOICE: &str = "SubClassOf(owl:Thing ObjectUnionOf(ObjectSomeValuesFrom(:r :B) ObjectSomeValuesFrom(:s :C)))";
+    fn source(text: &str) -> Option<Source> {
+        let (o, _): (SetOntology<RcStr>, _) =
+            read(&mut Cursor::new(text), Default::default()).unwrap();
+        let ir = convert_ontology(&o).unwrap();
+        Source::build(&o, &ir, None)
+    }
+    fn fixture(extra: &str) -> Option<Source> {
+        source(&format!(
+            "Prefix(:=<http://ex/>) Prefix(owl:=<http://www.w3.org/2002/07/owl#>) Ontology(Declaration(Class(:A)) {CHOICE} {extra})"
+        ))
+    }
+    fn key(s: &Source, name: &str) -> usize {
+        s.names.m[&format!("<http://ex/{name}>")]
+    }
+    #[test]
+    fn label_probe_preserves_answers_and_retries_only_on_failure() {
+        use crate::LabelOracle::{Finite, NoVerdict, Unsat};
+        let s = fixture("DisjointClasses(:A :B)").unwrap();
+        let a = s.ids[&key(&s, "A")];
+        let b = s.ids[&key(&s, "B")];
+        assert!(matches!(s.probe(a, None, false, |_| Unsat), Unsat));
+        assert_eq!(s.attempts.load(Ordering::Relaxed), 0);
+        let mut calls = 0;
+        let answer = s.probe(a, None, false, |_| {
+            calls += 1;
+            NoVerdict
+        });
+        assert!(matches!(answer,Finite(labels) if labels.contains(&a) && !labels.contains(&b)));
+        assert_eq!(calls, 1);
+        let s = fixture("SubClassOf(:A owl:Nothing)").unwrap();
+        let a = s.ids[&key(&s, "A")];
+        let mut limits = Vec::new();
+        let answer = s.probe(a, None, false, |limit| {
+            limits.push(limit);
+            if limit.is_some() { NoVerdict } else { Unsat }
+        });
+        assert!(matches!(answer, Unsat));
+        assert_eq!(limits.len(), 2);
+        assert!(limits[0].is_some() && limits[1].is_none());
+        assert_eq!(s.checked.load(Ordering::Relaxed), 0);
+        let mut calls = 0;
+        let outer = Instant::now() + Duration::from_secs(5);
+        let answer = s.probe(a, Some(outer), true, |end| {
+            calls += 1;
+            assert!(end.unwrap() <= Instant::now() + Duration::from_millis(5));
+            NoVerdict
+        });
+        assert!(matches!(answer, NoVerdict));
+        assert_eq!(calls, 2);
+    }
+    #[test]
+    fn nonroot_and_repeated_membership_refute_independently() {
+        let s = fixture("SubClassOf(:A :B)").unwrap();
+        let (a, b, c, r) = (key(&s, "A"), key(&s, "B"), key(&s, "C"), key(&s, "r"));
+        let mut m = Model {
+            size: 3,
+            classes: HashMap::from([(a, 1), (b, 7), (c, 6)]),
+            edges: HashMap::from([((r, 0), 1), ((r, 1), 2)]),
+            individuals: HashMap::new(),
+        };
+        let end = Instant::now() + Duration::from_secs(2);
+        // Missing the final element's existential invalidates the entire model.
+        assert!(m.check(&s, a, end).is_none());
+        for k in [a, b, c] {
+            assert!(s.cached(s.ids[&k]).is_none());
+        }
+        m.edges.insert((r, 2), 4);
+        assert_eq!(
+            m.check(&s, a, end),
+            Some(HashSet::from([s.ids[&a], s.ids[&b]]))
+        );
+        assert_eq!(s.cached(s.ids[&b]), Some(HashSet::from([s.ids[&b]])));
+        let reply = s.probe(s.ids[&c], None, false, |_| unreachable!());
+        assert!(
+            matches!(reply,crate::LabelOracle::Finite(row) if row==HashSet::from([s.ids[&b],s.ids[&c]]))
+        );
+        // A second checked interpretation separates C from B.
+        m.classes.insert(b, 3);
+        m.edges.insert((key(&s, "s"), 2), 4);
+        assert!(m.check(&s, a, end).is_some());
+        assert_eq!(s.cached(s.ids[&c]), Some(HashSet::from([s.ids[&c]])));
+        assert_eq!(s.attempts.load(Ordering::Relaxed), 0);
+    }
+    #[test]
+    fn solver_reuse_scopes_root_and_negative_assumptions() {
+        let s = fixture("DisjointClasses(:A :B) SubClassOf(:D :A) SubClassOf(:D :B)").unwrap();
+        let id = |name| s.ids[&key(&s, name)];
+        let a = id("A");
+        let b = id("B");
+        let d = id("D");
+        // D is impossible. Neither that failed assumption nor the other
+        // root's negative assumptions may constrain the next query.
+        for (root, absent) in [(a, b), (b, a), (a, b)] {
+            let row = s.witness(root, None).unwrap();
+            assert!(row.contains(&root) && !row.contains(&absent));
+            assert!(s.witness(d, None).is_none());
+        }
+        assert!(s.reused.load(Ordering::Relaxed) >= 3);
+        assert!(s.retained.load(Ordering::Relaxed) > 0);
+        assert!(s.cached(d).is_none());
+        assert!(s.witness(a, Some(Instant::now())).is_none());
+        assert!(s.witness(b, None).is_some());
+    }
+
+    #[test]
+    fn solver_rollover_and_parallel_leases_preserve_disjointness() {
+        let s = fixture("DisjointClasses(:A :B)").unwrap();
+        let a = s.ids[&key(&s, "A")];
+        let b = s.ids[&key(&s, "B")];
+        std::thread::scope(|scope| {
+            for (root, absent) in [(a, b), (b, a)] {
+                let source = &s;
+                scope.spawn(move || {
+                    for _ in 0..70 {
+                        let row = source.witness(root, None).unwrap();
+                        assert!(row.contains(&root) && !row.contains(&absent));
+                    }
+                });
+            }
+        });
+        assert_eq!(s.checked.load(Ordering::Relaxed), 140);
+    }
+
+    #[test]
+    fn checks_every_element_and_root() {
+        let s =
+            fixture("DisjointClasses(:A :B) SubClassOf(:A ObjectMaxCardinality(1 :r owl:Thing))")
+                .unwrap();
+        let root = key(&s, "A");
+        let r = key(&s, "r");
+        let mut m = Model {
+            size: 2,
+            classes: HashMap::from([(root, 1), (key(&s, "B"), 2)]),
+            edges: HashMap::from([((r, 0), 2), ((r, 1), 2)]),
+            individuals: HashMap::new(),
+        };
+        let check = |m: &Model| m.check(&s, root, Instant::now() + Duration::from_secs(1));
+        assert_eq!(check(&m), Some(HashSet::from([s.ids[&root]])));
+        m.edges.remove(&(r, 1));
+        assert!(check(&m).is_none());
+        m.edges.insert((r, 1), 2);
+        m.edges.insert((r, 0), 3);
+        assert!(check(&m).is_none());
+        m.edges.insert((r, 0), 2);
+        m.classes.insert(root, 3);
+        assert!(check(&m).is_none());
+        m.classes.remove(&root);
+        assert!(check(&m).is_none());
+    }
+    #[test]
+    fn unsupported_or_missing_trigger_disables_search() {
+        assert!(fixture("FunctionalObjectProperty(:r)").is_none());
+        assert!(fixture("SubClassOf(:A ObjectAllValuesFrom(:r :B))").is_none());
+        assert!(source("Ontology(Declaration(Class(<http://ex/A>)))").is_none());
+    }
+    #[test]
+    fn failure_or_expiry_gives_no_verdict() {
+        let s = fixture("SubClassOf(:A owl:Nothing)").unwrap();
+        let a = s.ids[&key(&s, "A")];
+        assert!(s.witness(a, None).is_none());
+        let s = fixture("SubClassOf(:A :B)").unwrap();
+        let a = s.ids[&key(&s, "A")];
+        assert!(s.witness(a, Some(Instant::now())).is_none());
+        let labels = s.witness(a, None).unwrap();
+        assert!(labels.contains(&a) && labels.contains(&s.ids[&key(&s, "B")]));
+    }
+    #[test]
+    fn checks_role_closure_and_individual() {
+        let s=fixture("SubObjectPropertyOf(ObjectPropertyChain(:r :r) :t) InverseObjectProperties(:t :u) ClassAssertion(:B :i)").unwrap();
+        let root = key(&s, "A");
+        let mut m = Model {
+            size: 2,
+            classes: HashMap::from([(root, 1), (key(&s, "B"), 2)]),
+            edges: HashMap::from([
+                ((key(&s, "r"), 0), 2),
+                ((key(&s, "r"), 1), 2),
+                ((key(&s, "t"), 0), 2),
+                ((key(&s, "t"), 1), 2),
+                ((key(&s, "u"), 1), 3),
+            ]),
+            individuals: HashMap::from([(key(&s, "i"), 1)]),
+        };
+        let check = |m: &Model| m.check(&s, root, Instant::now() + Duration::from_secs(1));
+        assert!(check(&m).is_some());
+        m.individuals.insert(key(&s, "i"), 0);
+        assert!(check(&m).is_none());
+        m.individuals.insert(key(&s, "i"), 1);
+        m.edges.remove(&(key(&s, "u"), 1));
+        assert!(check(&m).is_none());
+        m.edges.remove(&(key(&s, "t"), 0));
+        m.edges.remove(&(key(&s, "t"), 1));
+        assert!(check(&m).is_none());
+    }
+    /// Same class order, selector, assumptions, domains and checker. Alternate
+    /// the first arm to limit ordering effects. Bypass the label-cache shortcut.
+    #[test]
+    #[ignore = "requires RUSTDL_FINITE_FIXTURES with the four ORE inputs and stalled.tsv"]
+    fn fixed_query_comparison() {
+        use std::{fs, path::PathBuf};
+        let base = PathBuf::from(std::env::var_os("RUSTDL_FINITE_FIXTURES").unwrap());
+        let rows = fs::read_to_string(base.join("stalled.tsv")).unwrap();
+        let mut count = 0;
+        for id in ["1066", "11196", "11553", "15695"] {
+            let text = fs::read_to_string(base.join(format!("inputs/ore_ont_{id}.owl"))).unwrap();
+            let arms = [source(&text).unwrap(), source(&text).unwrap()];
+            for row in rows.lines() {
+                let mut fields = row.split_whitespace();
+                if fields.next() != Some(id) {
+                    continue;
+                }
+                let iri = fields.next().unwrap();
+                for arm in [count % 2, 1 - count % 2] {
+                    let s = &arms[arm];
+                    let class = s.ids[&s.names.m[&format!("<{iri}>")]];
+                    let enc = s.encode.us.load(Ordering::Relaxed);
+                    let solve = s.solve.us.load(Ordering::Relaxed);
+                    let t = Instant::now();
+                    let result = s.witness(class, None);
+                    if arm == 0 {
+                        for solver in &s.solvers {
+                            solver.lock().unwrap().take();
+                        }
+                    }
+                    let wall = t.elapsed().as_micros();
+                    assert!(result.as_ref().is_none_or(|r| r.contains(&class)));
+                    println!(
+                        "FIXED,{id},{iri},{arm},{},{wall},{},{}",
+                        result.is_some(),
+                        s.encode.us.load(Ordering::Relaxed) - enc,
+                        s.solve.us.load(Ordering::Relaxed) - solve
+                    );
+                }
+                count += 1;
+            }
+        }
+        assert_eq!(count, 166);
+    }
+    /// Replay external, independently checked interpretations without invoking SAT.
+    #[test]
+    #[ignore = "requires RUSTDL_FINITE_FIXTURES with the four ORE inputs and OWLAPI-checked models"]
+    fn replay_owlapi_models() {
+        use std::{fs, path::PathBuf};
+        let base = PathBuf::from(std::env::var_os("RUSTDL_FINITE_FIXTURES").unwrap());
+        let rows = fs::read_to_string(base.join("stalled.tsv")).unwrap();
+        let mut count = 0;
+        for id in ["1066", "11196", "11553", "15695"] {
+            let s =
+                source(&fs::read_to_string(base.join(format!("inputs/ore_ont_{id}.owl"))).unwrap())
+                    .unwrap();
+            for row in rows.lines() {
+                let mut fields = row.split_whitespace();
+                if fields.next() != Some(id) {
+                    continue;
+                }
+                let iri = fields.next().unwrap();
+                let root = s.names.m[&format!("<{iri}>")];
+                let path = base.join(format!(
+                    "extended/{id}-{}.model",
+                    iri.rsplit('/').next().unwrap()
+                ));
+                let mut data = fs::read_to_string(&path).unwrap_or_default();
+                if data.trim().is_empty() {
+                    data = fs::read_to_string(path.with_extension("retry.model")).unwrap();
+                }
+                let mut m = Model {
+                    size: 0,
+                    classes: HashMap::new(),
+                    edges: HashMap::new(),
+                    individuals: HashMap::new(),
+                };
+                for line in data.lines() {
+                    let v: Vec<_> = line.split_whitespace().collect();
+                    match v.as_slice() {
+                        ["N", n] => m.size = n.parse().unwrap(),
+                        ["C", c, i] => {
+                            *m.classes.entry(s.names.m[*c]).or_default() |=
+                                1 << i.parse::<usize>().unwrap()
+                        }
+                        ["R", r, i, j] => {
+                            *m.edges
+                                .entry((s.names.m[*r], i.parse().unwrap()))
+                                .or_default() |= 1 << j.parse::<usize>().unwrap()
+                        }
+                        ["I", name, i] => {
+                            m.individuals.insert(s.names.m[*name], i.parse().unwrap());
+                        }
+                        _ => panic!("invalid fixture {line}"),
+                    }
+                }
+                let end = Instant::now() + Duration::from_secs(5);
+                assert!(m.check(&s, root, end).is_some(), "{id} {iri}");
+                m.classes.remove(&root);
+                assert!(m.check(&s, root, end).is_none());
+                count += 1;
+            }
+        }
+        assert_eq!(count, 166);
+    }
+
+    #[test]
+    #[ignore = "requires RUSTDL_MISS_DIR with original ontologies and HermiT query TSVs"]
+    fn targeted_gaps() {
+        let base = std::path::PathBuf::from(std::env::var_os("RUSTDL_MISS_DIR").unwrap());
+        for id in ["11196", "1066"] {
+            let text = std::fs::read(base.join(format!("ore_ont_{id}.owl"))).unwrap();
+            let (o, _): (SetOntology<RcStr>, _) =
+                read(&mut Cursor::new(text), Default::default()).unwrap();
+            let ir = convert_ontology(&o).unwrap();
+            let map: HashMap<_, _> = ir
+                .vocabulary
+                .classes()
+                .map(|(k, v)| (v.to_owned(), k))
+                .collect();
+            let closure = owl_dl_saturation::saturate(&ir);
+            let prep = crate::PreparedOntology::from_internal_with_deadline(
+                ir,
+                None,
+                Some(closure.clone()),
+            )
+            .unwrap()
+            .unwrap();
+            let rows = std::fs::read_to_string(base.join(format!("hermit{id}.tsv"))).unwrap();
+            for ms in [5, 100, 1000] {
+                for line in rows.lines() {
+                    let mut fields = line.split_whitespace();
+                    let a = fields.next().unwrap();
+                    let b = fields.next().unwrap();
+                    let sub = map[a];
+                    let sup = map.get(b).copied();
+                    let early = sup.map_or_else(
+                        || closure.is_unsatisfiable(sub),
+                        |k| closure.contains(sub, k),
+                    );
+                    let start = Instant::now();
+                    let limit = start + Duration::from_millis(ms);
+                    let wedge = if let Some(k) = sup {
+                        format!("{:?}", prep.hyper_decide_blind(sub, k, Some(limit)).0)
+                    } else {
+                        match prep.classify_labels(sub, Some(limit)) {
+                            crate::LabelOracle::Unsat => "Unsat",
+                            crate::LabelOracle::NoVerdict => "Unknown",
+                            _ => "Sat",
+                        }
+                        .to_owned()
+                    };
+                    let wu = start.elapsed().as_micros();
+                    let start = Instant::now();
+                    let main = prep.decide_classify_with_deadline(
+                        start + Duration::from_millis(ms),
+                        move |pool| {
+                            let c = pool.atomic(sub);
+                            if let Some(k) = sup {
+                                let d = pool.atomic(k);
+                                let neg = pool.not(d);
+                                pool.and(vec![c, neg])
+                            } else {
+                                c
+                            }
+                        },
+                    );
+                    println!(
+                        "GAP,{id},{a},{b},{ms},{early},{wedge},{wu},{main:?},{}",
+                        start.elapsed().as_micros()
+                    );
+                }
+            }
+        }
+    }
+}

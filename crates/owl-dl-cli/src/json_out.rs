@@ -192,6 +192,12 @@ pub(crate) struct ClassifyJson {
     /// unsatisfiable and a pair counted here may be subsumed. Nothing in the output
     /// says which; only `completeness_guaranteed: false` covers them.
     pub(crate) trusted_sat_refutations: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) finite_attempts: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) finite_verified: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) finite_pruned: Option<usize>,
     /// The inconsistency pre-check reached no verdict: a route gave up (since
     /// #571 a `Stalled` consistency wedge counts only if the main-tableau
     /// fallback after it gave up too), or was
@@ -1217,6 +1223,9 @@ pub(crate) fn build_classify_json(
         wedge_block_validation: wedge_block_validation_json(Some(&stats)),
         unencoded_chain_block_sats: owl_dl_reasoner::unencoded_chain_block_sats(),
         trusted_sat_refutations: trusted_sat_risk(&stats),
+        finite_attempts: (stats.finite_attempts > 0).then_some(stats.finite_attempts),
+        finite_verified: (stats.finite_attempts > 0).then_some(stats.finite_verified),
+        finite_pruned: (stats.finite_attempts > 0).then_some(stats.finite_pruned),
         completeness_guaranteed: h.completeness_guaranteed(),
         wedge_hierarchy_blind: stats.wedge_hierarchy_blind,
         string_check_incomplete: stats.string_check_incomplete,
@@ -1270,6 +1279,9 @@ pub(crate) fn parse_timed_out_classify_json() -> ClassifyJson {
         )),
         unencoded_chain_block_sats: 0,
         trusted_sat_refutations: 0,
+        finite_attempts: None,
+        finite_verified: None,
+        finite_pruned: None,
         completeness_guaranteed: false,
         wedge_hierarchy_blind: false,
         string_check_incomplete: 0,

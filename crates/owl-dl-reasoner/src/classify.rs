@@ -86,6 +86,15 @@ struct ReportedClasses {
 }
 
 impl ReportedClasses {
+    // Debugging only. Emit one event for each contribution to trusted_sat_refutations.
+    fn audit(&self, route: &str, sub: owl_dl_core::ClassId, sup: Option<owl_dl_core::ClassId>) {
+        static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if *ENABLED.get_or_init(|| std::env::var("RUSTDL_AUDIT_TRUST").as_deref() == Ok("1")) {
+            let iri = |id| self.report_pos(id).map_or("?", |i| self.iris[i].as_str());
+            eprintln!("TRUST\t{route}\t{}\t{}", iri(sub), sup.map_or("-", iri));
+        }
+    }
+
     /// Walk the whole class-id space once, recording the reportable classes
     /// and both directions of the mapping.
     fn collect(internal: &InternalOntology) -> Self {
@@ -751,6 +760,8 @@ pub fn analyze_fragment(internal: &InternalOntology) -> FragmentClassification {
 /// #568: which engine decided a class in the top-down driver's unsat probe.
 #[derive(Debug, Clone, Copy)]
 enum ProbeBy {
+    BudgetCut,
+    Finite,
     /// The EL saturator's closure (`C ⊑ ⊥`).
     Saturation,
     /// The label cache's wedge `Unsat`: sound in any fragment.
@@ -771,6 +782,12 @@ enum ProbeBy {
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, Default)]
 pub struct ClassificationStats {
+    /// Per-class finite-model calls across the source ontology's tiers.
+    pub finite_attempts: usize,
+    /// Successful checks of complete finite interpretations, including root membership.
+    pub finite_verified: usize,
+    /// Pair checks ruled out directly by checked countermodels.
+    pub finite_pruned: usize,
     /// Whether the gated classify consistency probe was ADMITTED (its layers
     /// actually ran) on this call. Diagnostic, and load-bearing for testing:
     /// admission is what `RUSTDL_CLASSIFY_PROBE_ON_INCOMPLETE` changes, and on a
@@ -1804,7 +1821,7 @@ impl Classification {
 /// error — partial results are not surfaced.
 pub fn classify<A: ForIRI>(ontology: &SetOntology<A>) -> Result<Classification, ReasonError> {
     let internal = convert_ontology(ontology)?;
-    classify_top_down_internal(&internal, None, None)
+    classify_source(ontology, &internal, None, None)
 }
 
 /// Like [`classify`] but each pairwise tableau query is bounded by
@@ -1820,7 +1837,7 @@ pub fn classify_with_timeout<A: ForIRI>(
     per_pair_timeout: std::time::Duration,
 ) -> Result<Classification, ReasonError> {
     let internal = convert_ontology(ontology)?;
-    classify_top_down_internal(&internal, Some(per_pair_timeout), None)
+    classify_source(ontology, &internal, Some(per_pair_timeout), None)
 }
 
 /// Classify under a single GLOBAL wall-clock budget: the whole run shares
@@ -1841,7 +1858,12 @@ pub fn classify_with_global_deadline<A: ForIRI>(
 ) -> Result<Classification, ReasonError> {
     let t0 = Instant::now();
     let internal = convert_ontology(ontology)?;
-    classify_top_down_internal(&internal, None, Some(budget_origin(t0, budget) + budget))
+    classify_source(
+        ontology,
+        &internal,
+        None,
+        Some(budget_origin(t0, budget) + budget),
+    )
 }
 
 /// Where a global budget's clock starts.
@@ -2054,7 +2076,11 @@ pub fn classify_with_budget<A: ForIRI>(
         }
         None => (None, false),
     };
-    let mut c = classify_top_down_internal(&internal, per_pair_timeout, global_deadline)?;
+    let mut c = if conversion_cut {
+        classify_top_down_internal(&internal, per_pair_timeout, global_deadline)
+    } else {
+        classify_source(ontology, &internal, per_pair_timeout, global_deadline)
+    }?;
     c.stats.prep_unbounded_budget_spent = budget_spent;
     if conversion_cut {
         mark_conversion_cut(&mut c);
@@ -2296,6 +2322,7 @@ fn fold_probe_stats(stats: &mut ClassificationStats, sd: ClassificationStats) {
     stats.snapshot_replay_aborts += sd.snapshot_replay_aborts;
     stats.snapshot_cache_falls_through += sd.snapshot_cache_falls_through;
     stats.label_cache_pruned += sd.label_cache_pruned;
+    stats.finite_pruned += sd.finite_pruned;
     stats.label_cache_prunes_verified += sd.label_cache_prunes_verified;
     stats.label_cache_pass_through += sd.label_cache_pass_through;
     stats.label_cache_misses += sd.label_cache_misses;
@@ -4512,7 +4539,7 @@ pub fn classify_top_down<A: ForIRI>(
     ontology: &SetOntology<A>,
 ) -> Result<Classification, ReasonError> {
     let internal = convert_ontology(ontology)?;
-    classify_top_down_internal(&internal, None, None)
+    classify_source(ontology, &internal, None, None)
 }
 
 /// Top-down classifier with an optional per-pair tableau timeout
@@ -4526,7 +4553,7 @@ pub fn classify_top_down_with_timeout<A: ForIRI>(
     per_pair_timeout: std::time::Duration,
 ) -> Result<Classification, ReasonError> {
     let internal = convert_ontology(ontology)?;
-    classify_top_down_internal(&internal, Some(per_pair_timeout), None)
+    classify_source(ontology, &internal, Some(per_pair_timeout), None)
 }
 
 /// Returns true iff the ontology contains any `ABox` axiom. Cheap
@@ -4803,7 +4830,7 @@ fn dump_label_cache(
     let mut out = String::new();
     for (i, o) in cache.iter().enumerate() {
         match o {
-            crate::LabelOracle::Sat { labels, .. } => {
+            crate::LabelOracle::Sat { labels, .. } | crate::LabelOracle::Finite(labels) => {
                 let mut ids: Vec<u32> = labels
                     .iter()
                     .copied()
@@ -4867,21 +4894,47 @@ fn effective_deadline(
     }
 }
 
+fn classify_source<A: ForIRI>(
+    ontology: &SetOntology<A>,
+    internal: &InternalOntology,
+    pair: Option<std::time::Duration>,
+    deadline: Option<Instant>,
+) -> Result<Classification, ReasonError> {
+    let finite = if std::env::var("RUSTDL_FINITE_LABELS").as_deref() == Ok("1")
+        && crate::label_heuristic_enabled()
+    {
+        crate::finite::Source::build(ontology, internal, deadline)
+    } else {
+        None
+    };
+    let mut result = run_tiers(internal, pair, deadline, finite.as_ref())?;
+    if let Some(source) = finite {
+        if std::env::var_os("RUSTDL_TIMING").is_some() {
+            source.report();
+        }
+        result.stats.finite_attempts = source.attempts.into_inner();
+        result.stats.finite_verified = source.checked.into_inner();
+    }
+    Ok(result)
+}
 pub(crate) fn classify_top_down_internal(
     internal: &InternalOntology,
     per_pair_timeout: Option<std::time::Duration>,
     global_deadline: Option<Instant>,
 ) -> Result<Classification, ReasonError> {
+    run_tiers(internal, per_pair_timeout, global_deadline, None)
+}
+fn run_tiers(
+    internal: &InternalOntology,
+    per_pair_timeout: Option<std::time::Duration>,
+    global_deadline: Option<Instant>,
+    finite: Option<&crate::finite::Source>,
+) -> Result<Classification, ReasonError> {
     let Some((weak, full)) = crate::complex_disjoint::tiers(internal) else {
-        return classify_top_down_internal_capturing(
-            internal,
-            per_pair_timeout,
-            global_deadline,
-            None,
-        );
+        return run_capturing(finite, internal, per_pair_timeout, global_deadline, None);
     };
     // #613: the weaker clause set first, with the caller's budgets: main's answers.
-    let w = classify_top_down_internal_capturing(&weak, per_pair_timeout, global_deadline, None)?;
+    let w = run_capturing(finite, &weak, per_pair_timeout, global_deadline, None)?;
     if w.stats.inconsistent {
         return Ok(w);
     }
@@ -4893,9 +4946,7 @@ pub(crate) fn classify_top_down_internal(
     };
     // A full tier that fails (an internal limit) must not discard the weaker
     // tier's answer: keep it, counted.
-    if let Ok(f) =
-        classify_top_down_internal_capturing(&full, per_pair_timeout, Some(f_deadline), None)
-    {
+    if let Ok(f) = run_capturing(finite, &full, per_pair_timeout, Some(f_deadline), None) {
         return Ok(merge_complex_disjoint_tiers(w, f));
     }
     let mut w = w;
@@ -5068,6 +5119,15 @@ pub(crate) fn classify_top_down_internal_capturing(
     global_deadline: Option<Instant>,
     capture: Option<&mut Option<crate::WedgeWitness>>,
 ) -> Result<Classification, ReasonError> {
+    run_capturing(None, internal, per_pair_timeout, global_deadline, capture)
+}
+fn run_capturing(
+    finite: Option<&crate::finite::Source>,
+    internal: &InternalOntology,
+    per_pair_timeout: Option<std::time::Duration>,
+    global_deadline: Option<Instant>,
+    capture: Option<&mut Option<crate::WedgeWitness>>,
+) -> Result<Classification, ReasonError> {
     // Opt-in census diagnostic for the CB Horn-ELHI gate (milestone 1 —
     // deliberately the gate's ONLY caller; nothing dispatches on it). stderr,
     // unbuffered, printed BEFORE any classification work so a `timeout`-killed
@@ -5086,7 +5146,13 @@ pub(crate) fn classify_top_down_internal_capturing(
         }
     }
     with_classify_stats(internal, || {
-        classify_top_down_internal_impl(internal, per_pair_timeout, global_deadline, capture)
+        classify_top_down_internal_impl(
+            internal,
+            per_pair_timeout,
+            global_deadline,
+            capture,
+            finite,
+        )
     })
 }
 
@@ -5098,6 +5164,7 @@ fn classify_top_down_internal_impl(
     per_pair_timeout: Option<std::time::Duration>,
     global_deadline: Option<Instant>,
     capture: Option<&mut Option<crate::WedgeWitness>>,
+    finite: Option<&crate::finite::Source>,
 ) -> Result<Classification, ReasonError> {
     // Phase 2a recon: top-level classify wall, used to derive
     // tier_walk_wall_ms = total - (label_cache + snapshot_build + replay).
@@ -5170,7 +5237,17 @@ fn classify_top_down_internal_impl(
         _ => None,
     };
     let t_saturate = Instant::now();
+    let mut seed = None;
     let (closure, sat_aborted) = match prep_deadline {
+        Some(d)
+            if finite.is_some()
+                && crate::hyper_sat_seed_enabled()
+                && std::env::var("RUSTDL_SHARE_SEED").as_deref() != Ok("0") =>
+        {
+            let (closure, facts) = owl_dl_saturation::saturate_for_seed(internal, d);
+            seed = facts;
+            (closure, seed.is_none())
+        }
         None => (saturate(internal), false),
         Some(_) => owl_dl_saturation::saturate_with_deadline(internal, prep_deadline),
     };
@@ -5314,20 +5391,27 @@ fn classify_top_down_internal_impl(
     let retry_candidate = wedge_cache
         .as_ref()
         .is_some_and(|c| c.retry_candidate.get().is_some());
+    let derivation_start = Instant::now();
     let derived = crate::derive_nominal_same(internal, wedge_cache, global_deadline);
+    let derivation_ms = elapsed_ms(derivation_start);
+    let clone_start = Instant::now();
     let (prep_internal, prep_closure) = if derived.pairs.is_empty() {
         (internal.clone(), Some(closure.clone()))
     } else {
         (crate::with_derived_same(internal, &derived.pairs), None)
     };
+    let clone_ms = elapsed_ms(clone_start);
     let t_prepare = Instant::now();
-    let Some(prepared) = PreparedOntology::from_internal_with_deadline(
+    let Some(prepared) = PreparedOntology::from_internal_prep(
         prep_internal,
         prep_deadline,
         // Hand over the closure computed above instead of re-saturating: the
         // same fixpoint over the same unmutated ontology. `sat_aborted` returns
         // early above, so this closure is complete.
         prep_closure,
+        seed.filter(|_| derived.pairs.is_empty()),
+        true,
+        true,
     )?
     else {
         return Ok(classify_prep_timeout(
@@ -5393,6 +5477,28 @@ fn classify_top_down_internal_impl(
     // Disabled via `RUSTDL_LABEL_HEURISTIC=0`: every slot becomes
     // `NoVerdict`, so the walk falls through to the wedge/tableau
     // path uniformly (used by tests that exercise the wedge directly).
+    // On eligible runs use 45% for labels, 15% for remaining class
+    // probes, and leave the final 40% for hierarchy work. Unused time
+    // flows forward. Do not truncate unbounded classifications.
+    let now = Instant::now();
+    let cutoff = |percent| {
+        global_deadline.map(|d| {
+            if finite.is_some() {
+                now + d.saturating_duration_since(now) / 100 * percent
+            } else {
+                d
+            }
+        })
+    };
+    let labels_end = cutoff(45);
+    let probes_end = cutoff(60);
+    let mut recycled = 0usize;
+    if std::env::var_os("RUSTDL_TIMING").is_some() {
+        eprintln!(
+            "PREP saturation_ms={saturate_ms} precheck_ms={precheck_ms} derive_ms={derivation_ms} clone_ms={clone_ms} prepared_ms={prepare_ms} stats_ms={}",
+            elapsed_ms(t_prepare).saturating_sub(prepare_ms)
+        );
+    }
     let label_cache_start = Instant::now();
     // Empty unless `RUSTDL_DUMP_LABELS` is set; emptiness is the "off" test
     // inside the parallel map, so the non-diagnostic path pays one length check
@@ -5405,7 +5511,7 @@ fn classify_top_down_internal_impl(
         } else {
             Vec::new()
         };
-    let label_cache: Vec<crate::LabelOracle> = if crate::label_heuristic_enabled() {
+    let mut label_cache: Vec<crate::LabelOracle> = if crate::label_heuristic_enabled() {
         // Phase 8: cache-build deadline is independent of per_pair_timeout.
         // The per-pair budget (typically 200 ms) is too tight for the ~5%
         // SROIQ classes that need a few hundred ms of wedge satisfiability;
@@ -5414,7 +5520,7 @@ fn classify_top_down_internal_impl(
         // `RUSTDL_LABEL_CACHE_TIMEOUT_MS=0` for unbounded.
         //
         // Global-deadline cap: if a global wall-clock budget is active, each
-        // per-class label deadline is capped at `global_deadline` via
+        // per-class label deadline is capped at `labels_end` via
         // `effective_deadline`. This ensures `classify_with_global_deadline`
         // actually returns near its promised deadline even when many label
         // classes stall (e.g. wine). The per-pair budget is still deliberately
@@ -5430,7 +5536,7 @@ fn classify_top_down_internal_impl(
         let cache_ms = crate::label_cache_ms_for_run(
             n,
             per_pair_timeout,
-            global_deadline.is_some(),
+            labels_end.is_some(),
             crate::label_cache_env_override(),
             crate::unbounded_label_cache_enabled(),
         );
@@ -5498,7 +5604,7 @@ fn classify_top_down_internal_impl(
                 // A settled demotion is reused as the final `NoVerdict` it is, which
                 // also keeps the class from being built and counted again.
                 let r = prepared
-                    .classify_labels_raw(id, effective_deadline(global_deadline, Some(small_dur)));
+                    .classify_labels_raw(id, effective_deadline(labels_end, Some(small_dur)));
                 if matches!(r, crate::LabelOracle::NoVerdict) {
                     failing = Some(i);
                     break;
@@ -5520,10 +5626,8 @@ fn classify_top_down_internal_impl(
                     // 1000 ms; deciding at 2× removes the knife-edge without changing what
                     // gets applied on success.
                     let decide_dur = probe_dur.saturating_mul(2);
-                    let rescued = prepared.classify_labels_raw(
-                        id,
-                        effective_deadline(global_deadline, Some(decide_dur)),
-                    );
+                    let rescued = prepared
+                        .classify_labels_raw(id, effective_deadline(labels_end, Some(decide_dur)));
                     let rescued_nv = matches!(rescued, crate::LabelOracle::NoVerdict);
                     if !rescued_nv {
                         // Escalating, and this class is now decided — carry it over too.
@@ -5555,9 +5659,9 @@ fn classify_top_down_internal_impl(
         let lc_deadline = match crate::label_cache_total_ms() {
             Some(ms) => {
                 let pd = label_cache_start + std::time::Duration::from_millis(ms);
-                Some(global_deadline.map_or(pd, |gd| gd.min(pd)))
+                Some(labels_end.map_or(pd, |gd| gd.min(pd)))
             }
-            None => global_deadline,
+            None => labels_end,
         };
         // Sparse index into the probe's results: `None` for the vast majority.
         let reuse: Vec<Option<crate::LabelOracle>> = if probe_reuse.is_empty() {
@@ -5586,7 +5690,7 @@ fn classify_top_down_internal_impl(
             }
             let class_id = reported.class_id(i);
             // Effective deadline: earlier of the global deadline and the
-            // per-class cache budget. When global_deadline is None, this
+            // per-class cache budget. When labels_end is None, this
             // reproduces the pre-fix behaviour exactly.
             let deadline = effective_deadline(lc_deadline, per_class_cache_dur);
             // Per-class timing is recorded ONLY while dumping (diagnostic).
@@ -5595,11 +5699,19 @@ fn classify_top_down_internal_impl(
             // consume, and the cheap-to-certify classes may well be the
             // cheap-to-build ones — in which case certifying them buys far
             // less than their headcount suggests.
+            let probe = || {
+                let Some(source) = finite else {
+                    return prepared.classify_labels(class_id, deadline);
+                };
+                source.probe(class_id, deadline, global_deadline.is_some(), |limit| {
+                    prepared.classify_labels(class_id, limit)
+                })
+            };
             if label_times.is_empty() {
-                prepared.classify_labels(class_id, deadline)
+                probe()
             } else {
                 let t = Instant::now();
-                let o = prepared.classify_labels(class_id, deadline);
+                let o = probe();
                 label_times[i].store(
                     u64::try_from(t.elapsed().as_micros()).unwrap_or(u64::MAX),
                     std::sync::atomic::Ordering::Relaxed,
@@ -5610,6 +5722,20 @@ fn classify_top_down_internal_impl(
     } else {
         vec![crate::LabelOracle::NoVerdict; n]
     };
+    // Refresh earlier probes after the parallel join, including classes
+    // that did not get a probe before the label cutoff.
+    if let Some(source) = finite {
+        for (i, entry) in label_cache.iter_mut().enumerate() {
+            if !matches!(entry, crate::LabelOracle::Unsat)
+                && let Some(row) = source.cached(reported.class_id(i))
+            {
+                if !matches!(entry, crate::LabelOracle::Finite(_)) {
+                    recycled += 1;
+                }
+                *entry = crate::LabelOracle::Finite(row);
+            }
+        }
+    }
     stats.label_cache_build_wall_ms =
         u64::try_from(label_cache_start.elapsed().as_millis()).unwrap_or(u64::MAX);
     // Diagnostic-only: dump each class's pseudo-model root labels so the
@@ -5688,6 +5814,7 @@ fn classify_top_down_internal_impl(
             // is a trusted verdict that `trusted_sat_refutations` must see).
             if crate::unsat_via_labels_enabled() {
                 match label_cache.get(i) {
+                    Some(crate::LabelOracle::Finite(_)) => return Ok((i, true, ProbeBy::Finite)),
                     Some(crate::LabelOracle::Unsat) => {
                         return Ok((i, false, ProbeBy::WedgeUnsat));
                     }
@@ -5756,8 +5883,12 @@ fn classify_top_down_internal_impl(
             // unset) so this phase cannot starve `tier_walk` — see
             // `unsat_probe_budget`.
             if let Some(deadline) =
-                effective_deadline(global_deadline, unsat_probe_budget(per_pair_timeout))
+                effective_deadline(probes_end, unsat_probe_budget(per_pair_timeout))
             {
+                if finite.is_some() && Instant::now() >= deadline {
+                    record_cut_probe(&cut_probes, i, false);
+                    return Ok((i, true, ProbeBy::BudgetCut));
+                }
                 // Robustness: a `NoVerdict` (tableau internal cap, hit
                 // on large workloads like SIO) is treated as "possibly
                 // satisfiable" — the class survives the unsat probe,
@@ -5823,6 +5954,7 @@ fn classify_top_down_internal_impl(
             ProbeBy::Saturation => stats.saturation_unsat_hits += 1,
             ProbeBy::WedgeUnsat => stats.wedge_unsat_probe_hits += 1,
             ProbeBy::WedgeSat => {
+                reported.audit("class", reported.class_id(i), None);
                 stats.wedge_sat_probe_hits += 1;
                 if let Some(crate::LabelOracle::Sat {
                     block_flagged: true,
@@ -5834,6 +5966,7 @@ fn classify_top_down_internal_impl(
                         .push(reported.iris()[i].clone());
                 }
             }
+            ProbeBy::Finite | ProbeBy::BudgetCut => {}
             ProbeBy::Tableau => stats.tableau_unsat_calls += 1,
         }
         if !is_sat {
@@ -5989,6 +6122,8 @@ fn classify_top_down_internal_impl(
     // budgeted (`PruneVerifyGauge`): a prune the gauge stops paying for stays
     // trusted and is counted in `trusted_sat_refutations`.
     let verify_prunes = verify_trusted_sat;
+    let walk_left =
+        global_deadline.map(|d| d.saturating_duration_since(Instant::now()).as_millis());
     let t_tier_walk = Instant::now();
     for tier in &tiers {
         // Each tier member walks the snapshot of `direct_children`
@@ -6040,6 +6175,7 @@ fn classify_top_down_internal_impl(
             stats.hyper_refuted_fast_flipped_pairs += sd.hyper_refuted_fast_flipped_pairs;
             stats.counting_verified_pairs += sd.counting_verified_pairs;
             stats.label_cache_pruned += sd.label_cache_pruned;
+            stats.finite_pruned += sd.finite_pruned;
             stats.label_cache_prunes_verified += sd.label_cache_prunes_verified;
             stats.label_cache_pass_through += sd.label_cache_pass_through;
             stats.label_cache_misses += sd.label_cache_misses;
@@ -6227,7 +6363,14 @@ fn classify_top_down_internal_impl(
                     .unwrap_or(false)
                 } else {
                     match label_cache.get(cand) {
-                        Some(crate::LabelOracle::Sat { labels, .. }) => {
+                        Some(crate::LabelOracle::Finite(labels)) if !labels.contains(&sup_id) => {
+                            local_stats.finite_pruned += 1;
+                            false
+                        }
+                        Some(
+                            crate::LabelOracle::Sat { labels, .. }
+                            | crate::LabelOracle::Finite(labels),
+                        ) => {
                             if labels.contains(&sup_id) {
                                 // sup_id ∈ labels: might be coincidence of
                                 // model; verify via subsumes_via_tableau.
@@ -6282,6 +6425,7 @@ fn classify_top_down_internal_impl(
                             } else {
                                 // sup_id ∉ labels: sound non-subsumption
                                 // WHEN THE COMPLETION IS COMPLETE (in fragment).
+                                reported.audit("sweep", cand_id, Some(sup_id));
                                 local_stats.label_cache_pruned += 1;
                                 false
                             }
@@ -6369,7 +6513,10 @@ fn classify_top_down_internal_impl(
             if unsatisfiable_idxs.contains(&cand) || has_tableau_labels.contains(&cand) {
                 continue;
             }
-            if let Some(crate::LabelOracle::Sat { labels, .. }) = label_cache.get(cand) {
+            if let Some(
+                crate::LabelOracle::Sat { labels, .. } | crate::LabelOracle::Finite(labels),
+            ) = label_cache.get(cand)
+            {
                 add_candidates(cand, &mut labels.iter().copied());
             }
         }
@@ -6655,6 +6802,18 @@ fn classify_top_down_internal_impl(
     // `tier_walk_wall_ms` concealed (`ore_ont_1028`: 7198 ms reported for an
     // 80 ms tier walk).
     let total_wall = elapsed_ms(classify_start);
+    if std::env::var_os("RUSTDL_TIMING").is_some() {
+        eprintln!(
+            "PHASES recycled={recycled} before_labels_ms={} labels_ms={} probes_ms={} walk_left_ms={} walk_ms={} sweeps_ms={} matrix_ms={} total_ms={total_wall}",
+            label_cache_start.duration_since(classify_start).as_millis(),
+            stats.label_cache_build_wall_ms,
+            stats.unsat_probe_wall_ms,
+            walk_left.unwrap_or_default(),
+            stats.tier_walk_wall_ms,
+            stats.sweep_wall_ms,
+            stats.matrix_wall_ms
+        );
+    }
     stats.unattributed_wall_ms = total_wall
         .saturating_sub(stats.saturate_wall_ms)
         .saturating_sub(stats.precheck_wall_ms)
@@ -6849,7 +7008,13 @@ fn find_direct_parents_top_down(
             // Phase 7: per-class label heuristic — check the cache
             // before paying for `subsumes_via_tableau`.
             match label_cache.get(c) {
-                Some(crate::LabelOracle::Sat { labels, .. }) => {
+                Some(crate::LabelOracle::Finite(labels)) if !labels.contains(&d_id) => {
+                    stats.finite_pruned += 1;
+                    false
+                }
+                Some(
+                    crate::LabelOracle::Sat { labels, .. } | crate::LabelOracle::Finite(labels),
+                ) => {
                     if labels.contains(&d_id) {
                         // D ∈ C's labels: might be coincidence-of-model;
                         // verify via the existing per-pair path.
@@ -6908,6 +7073,7 @@ fn find_direct_parents_top_down(
                         // D ∉ C's labels: this completion graph is a
                         // counterexample model. Sound non-subsumption
                         // WHEN THE COMPLETION IS COMPLETE (in fragment).
+                        reported.audit("walk", c_id, Some(d_id));
                         stats.label_cache_pruned += 1;
                         false
                     }
@@ -7091,6 +7257,7 @@ fn subsumes_via_tableau(
                 owl_dl_tableau::ReplayVerdict::NotSubsumed
                     if trust_sat && crate::hyper_trust_sat_enabled() =>
                 {
+                    reported.audit("snapshot", sub, Some(sup));
                     stats.snapshot_replay_not_subsumed += 1;
                     return Ok(Some(false));
                 }
@@ -7190,6 +7357,7 @@ fn subsumes_via_tableau(
                         // #533: trusted anyway; classify reports `wedge_abox_blind`.
                         prepared.note_abox_blind_pair(false);
                     }
+                    reported.audit("hyper", sub, Some(sup));
                     stats.hyper_refuted_pairs += 1;
                     return Ok(Some(false));
                 } else {
@@ -7406,7 +7574,8 @@ mod tests {
             let caller = std::thread::current().id();
             for naive in [false, true] {
                 let outer = with_classify_stats(&internal, || {
-                    let result = classify_top_down_internal_impl(&internal, None, None, None)?;
+                    let result =
+                        classify_top_down_internal_impl(&internal, None, None, None, None)?;
                     // Model a cut and a trusted, incomplete consistency wedge.
                     // No clock or process-wide configuration is involved.
                     crate::mark_consistency_undetermined();
@@ -7497,7 +7666,8 @@ EquivalentClasses(:C1 ObjectSomeValuesFrom(:r0 :C4))
                 .set(check)
                 .expect("fresh verification");
             let result = with_classify_stats(&internal, || {
-                let mut result = classify_top_down_internal_impl(&internal, None, None, None)?;
+                let mut result =
+                    classify_top_down_internal_impl(&internal, None, None, None, None)?;
                 let stats = &mut result.stats;
                 stats.inconsistent = probe_says_inconsistent(
                     &internal,

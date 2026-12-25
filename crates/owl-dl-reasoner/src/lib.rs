@@ -44,6 +44,7 @@ mod abox_check;
 pub mod abox_saturation;
 mod class_expr_query;
 mod classify;
+mod finite;
 pub use classify::session;
 mod complex_disjoint;
 pub mod diagnose;
@@ -5743,6 +5744,9 @@ pub(crate) enum HyperVerdict {
 /// `docs/superpowers/specs/2026-06-02-per-class-label-heuristic-design.md`.
 #[derive(Debug, Clone)]
 pub(crate) enum LabelOracle {
+    /// Root of a checked finite model of the complete source. Membership is
+    /// only a candidate, absence is a counterexample. No positive read-off.
+    Finite(std::collections::HashSet<owl_dl_core::ClassId>),
     /// C is satisfiable; root-node labels are the candidate subsumer
     /// set. `D ∈ labels` → verify via per-pair test; `D ∉ labels` →
     /// sound non-subsumption (this completion graph is a counterexample).
@@ -6764,6 +6768,13 @@ impl HyperCache {
     /// Clausify the wedge input (#671: [`wedge_input`]) and pre-compute the `¬sup` expansions
     /// once.
     pub(crate) fn build(enc: &owl_dl_core::nonsimple::Encoded<'_>) -> Self {
+        Self::build_seeded(enc, None)
+    }
+
+    fn build_seeded(
+        enc: &owl_dl_core::nonsimple::Encoded<'_>,
+        shared: Option<(&owl_dl_saturation::Subsumers, owl_dl_saturation::SeedFacts)>,
+    ) -> Self {
         use owl_dl_core::ir::ClassId;
         let internal = enc.ontology();
         // #608: read before `push_nominal_abox_axioms` interns `{x}` for `ABox` individuals.
@@ -6852,39 +6863,86 @@ impl HyperCache {
             use owl_dl_core::ir::Role;
             let n_named = internal.vocabulary.num_classes();
             let n_named_u32 = u32::try_from(n_named).unwrap_or(u32::MAX);
-            let (subs, facts, nom_to_ind) =
-                owl_dl_saturation::saturate_with_exists_facts(&seed_input(enc, &internal));
-            // Named subsumer table (unchanged from SP2).
-            let named: Vec<Vec<ClassId>> = (0..n_named)
-                .map(|ci| {
-                    let c = ClassId::new(u32::try_from(ci).unwrap_or(u32::MAX));
-                    subs.subsumers_of(c)
-                        .into_iter()
-                        .filter(|&d| d != c && (d.index() as usize) < n_named)
-                        .collect()
-                })
-                .collect();
-            // ∃-seed table: translate derived ∃-facts for the wedge.
-            // Named target → direct ClassId; NomKey(a) → ClassId(n_named + a.index());
-            // Tseitin/DKey → drop (sound under-approximation).
-            // Synthetic subjects (si >= n_named) are also dropped.
-            let mut exists: Vec<Vec<(Role, ClassId)>> = vec![Vec::new(); n_named];
-            for (s, r, tgt) in facts {
-                let si = s.index() as usize;
-                if si >= n_named {
-                    continue; // synthetic subject — skip
-                }
-                let translated = if (tgt.index() as usize) < n_named {
-                    Some(tgt)
-                } else if let Some(&ind) = nom_to_ind.get(&tgt) {
-                    Some(ClassId::new(n_named_u32 + ind.index()))
-                } else {
-                    None // Tseitin / DKey — drop
-                };
-                if let Some(t) = translated {
-                    exists[si].push((Role::named(r), t));
-                }
+            let input = seed_input(enc, &internal);
+            // Temporary ABox GCIs and bounds are append-only and have been
+            // truncated above. Reject even unused extra pool entries.
+            let shared = shared.filter(|_| {
+                matches!(input, std::borrow::Cow::Borrowed(_))
+                    && internal.concepts.len() == enc.ontology().concepts.len()
+                    && internal.axioms.len() == enc.ontology().axioms.len()
+            });
+            if std::env::var_os("RUSTDL_TIMING").is_some() {
+                eprintln!(
+                    "SEED shared={} marker={:?} extra_concepts={}",
+                    usize::from(shared.is_some()),
+                    enc.marker(),
+                    internal
+                        .concepts
+                        .len()
+                        .saturating_sub(enc.ontology().concepts.len())
+                );
             }
+            // Internal synthetic IDs need not be stable across runs. Keep
+            // nominal mapping and facts together until translated, then compare
+            // exactly the two ordered tables consumed by the wedge.
+            let project =
+                |subs: &owl_dl_saturation::Subsumers,
+                 (facts, nom_to_ind): owl_dl_saturation::SeedFacts| {
+                    // Named subsumer table (unchanged from SP2).
+                    let named: Vec<Vec<ClassId>> = (0..n_named)
+                        .map(|ci| {
+                            let c = ClassId::new(u32::try_from(ci).unwrap_or(u32::MAX));
+                            subs.subsumers_of(c)
+                                .into_iter()
+                                .filter(|&d| d != c && (d.index() as usize) < n_named)
+                                .collect()
+                        })
+                        .collect();
+                    // ∃-seed table: translate derived ∃-facts for the wedge.
+                    // Named target → direct ClassId; NomKey(a) → ClassId(n_named + a.index());
+                    // Tseitin/DKey → drop (sound under-approximation).
+                    // Synthetic subjects (si >= n_named) are also dropped.
+                    let mut exists: Vec<Vec<(Role, ClassId)>> = vec![Vec::new(); n_named];
+                    for (s, r, tgt) in facts {
+                        let si = s.index() as usize;
+                        if si >= n_named {
+                            continue; // synthetic subject — skip
+                        }
+                        let translated = if (tgt.index() as usize) < n_named {
+                            Some(tgt)
+                        } else if let Some(&ind) = nom_to_ind.get(&tgt) {
+                            Some(ClassId::new(n_named_u32 + ind.index()))
+                        } else {
+                            None // Tseitin / DKey — drop
+                        };
+                        if let Some(t) = translated {
+                            exists[si].push((Role::named(r), t));
+                        }
+                    }
+                    (named, exists)
+                };
+            let rebuild = || {
+                let (closure, facts, nom) = owl_dl_saturation::saturate_with_exists_facts(&input);
+                project(&closure, (facts, nom))
+            };
+            let (named, exists) = if let Some((closure, seed)) = shared {
+                let projected = project(closure, seed);
+                if std::env::var("RUSTDL_SEED_CHECK").as_deref() == Ok("1") {
+                    let reference = rebuild();
+                    assert!(reference.0 == projected.0, "named subsumer seeds differ");
+                    assert!(
+                        reference.1 == projected.1,
+                        "translated existential seeds differ"
+                    );
+                    eprintln!(
+                        "SEED_CHECK matched classes={n_named} edges={}",
+                        projected.1.iter().map(Vec::len).sum::<usize>()
+                    );
+                }
+                projected
+            } else {
+                rebuild()
+            };
             (Some(named), Some(exists))
         } else {
             (None, None)
@@ -11633,6 +11691,7 @@ fn is_consistent_internal_with(
                 internal,
                 deadline,
                 Some(closure),
+                None,
                 false,
                 wedge,
             )? {
@@ -14839,7 +14898,7 @@ impl PreparedOntology {
         deadline: Option<std::time::Instant>,
         precomputed_closure: Option<owl_dl_saturation::Subsumers>,
     ) -> Result<Option<Self>, ReasonError> {
-        Self::from_internal_prep(internal, deadline, precomputed_closure, true, true)
+        Self::from_internal_prep(internal, deadline, precomputed_closure, None, true, true)
     }
 
     /// [`Self::from_internal_with_deadline`]; with `hyper_wedge` false the classify
@@ -14851,11 +14910,20 @@ impl PreparedOntology {
         mut internal: InternalOntology,
         deadline: Option<std::time::Instant>,
         precomputed_closure: Option<owl_dl_saturation::Subsumers>,
+        seed: Option<owl_dl_saturation::SeedFacts>,
         hyper_wedge: bool,
         consistency_wedge: bool,
     ) -> Result<Option<Self>, ReasonError> {
         // One-liner so each boundary below is a single readable line. `None` ⇒
         // constant-false (the closure is inlined and the branch folds away).
+        let timing = std::env::var_os("RUSTDL_TIMING").is_some();
+        let mut tick = std::time::Instant::now();
+        let mut phase = |name: &str| {
+            if timing {
+                eprintln!("PREP_DETAIL {name}_us={}", tick.elapsed().as_micros());
+                tick = std::time::Instant::now();
+            }
+        };
         let expired = || deadline.is_some_and(|d| std::time::Instant::now() >= d);
         if expired() {
             return Ok(None);
@@ -14903,11 +14971,13 @@ impl PreparedOntology {
         } else {
             Some(owl_dl_saturation::saturate(&internal))
         };
+        phase("vocabulary_closure");
         let told = owl_dl_core::told::build_told_tables(&internal);
         let axioms = internal.axioms.clone();
         // Concrete-domain solver (P2): decode the synthetic DKey filler
         // classes into a ClassId → CardRange map while the vocabulary is
         // available. Pure; consumed by the (not-yet-armed) P3 clash rule.
+        phase("told");
         let dkey_ranges = build_dkey_range_map(&internal);
         let data_counting_classes = build_data_counting_classes(&internal, &dkey_ranges);
         let nominal_bounded = build_nominal_bounded_classes(&internal);
@@ -14920,9 +14990,18 @@ impl PreparedOntology {
             return Ok(None);
         }
         // #671 PR 3: one wedge input for the classify wedge, D′ and the consistency wedge.
+        phase("counting");
         let wedge_in = wedge_input(&internal);
-        let hyper = (hyper_wedge && hyper_wedge_enabled())
-            .then(|| HyperCache::build(&wedge_in).with_dprime(&wedge_in));
+        phase("wedge_input");
+        let hyper = (hyper_wedge && hyper_wedge_enabled()).then(|| {
+            // A borrowed wedge is exactly the original, including class
+            // numbering. Never share across a rewritten or chain-dropped IR.
+            let shared = closure
+                .as_ref()
+                .zip(seed)
+                .filter(|_| std::ptr::eq(wedge_in.ontology(), &raw const internal));
+            HyperCache::build_seeded(&wedge_in, shared).with_dprime(&wedge_in)
+        });
         if expired() {
             return Ok(None);
         }
@@ -14932,6 +15011,7 @@ impl PreparedOntology {
         // byte-identical). Built from the un-mutated `internal`,
         // before the absorb/NNF passes below consume it — so every
         // nominal/role id is matched-by-construction with the clause set.
+        phase("hyper");
         let consistency = (consistency_wedge
             && wedge_consistency_enabled()
             && internal_has_individuals(&internal))
@@ -14959,6 +15039,7 @@ impl PreparedOntology {
         // ontology, iff `RUSTDL_SNAPSHOT_CAPTURE` is ON. The cache's
         // `clausify_with_stats` + `BackPropRisk::classify_ontology`
         // run on a separate clone (mirrors HyperCache::build).
+        phase("consistency");
         let snapshot_cache = snapshot_capture_enabled().then(|| SnapshotCache::build(&wedge_in));
         // Phase 3a recon: per-class BackPropRisk classifier counts.
         // Pure diagnostic — does not change the snapshot cache gate
@@ -14995,6 +15076,7 @@ impl PreparedOntology {
         }
         // #712: the chain-`sup` edge filter runs only in profile (see
         // `TableauContext::set_chain_edge_filter`). Read before `internal` is replaced.
+        phase("snapshot");
         let out_of_profile = internal.nonsimple_out_of_profile > 0;
         // #671 PR 4: the tableau reads the same encoded copy as the wedges.
         let num_roles = internal.vocabulary.num_roles();
@@ -15013,6 +15095,7 @@ impl PreparedOntology {
             );
         }
         let npa_encoded = nonsimple.as_ref().map(|ns| ns.roles.clone());
+        phase("encoding");
         expand_role_characteristics(&mut internal);
         let hierarchy = build_role_hierarchy(&internal);
         let inverse_pairs = collect_inverse_pairs(&internal);
@@ -15022,8 +15105,11 @@ impl PreparedOntology {
         if expired() {
             return Ok(None);
         }
+        phase("roles");
         let normalized = nnf_axioms(&mut internal);
+        phase("nnf");
         let tbox = absorb(&normalized, &mut internal.concepts);
+        phase("absorb");
         // Ensure `⊥` is interned — `apply_max` flags inequality
         // clashes by adding `Bot` to the offending node's label set,
         // and looks up the canonical id via `pool.bot_id()`. Cheap
@@ -21370,6 +21456,7 @@ Prefix(owl:=<http://www.w3.org/2002/07/owl#>)\n";
                 labels.len(),
                 derived_sups.len()
             ),
+            LabelOracle::Finite(_) => "Finite".to_owned(),
             LabelOracle::Unsat => "Unsat".to_owned(),
             LabelOracle::NoVerdict => "NoVerdict".to_owned(),
         }

@@ -443,6 +443,33 @@ pub fn saturate_with_deadline(
     let Some(deadline) = deadline else {
         return (saturate(internal), false);
     };
+    let (closure, aborted, _) = bounded_fixpoint(internal, deadline, false);
+    (closure, aborted)
+}
+
+/// Sorted existential facts and their own nominal-key mapping from one completed fixpoint.
+pub type SeedFacts = (
+    Vec<(ClassId, RoleId, ClassId)>,
+    std::collections::HashMap<ClassId, IndividualId>,
+);
+
+/// Like `saturate_with_deadline` but export seed facts only on completion.
+/// An aborted closure must still be reported as incomplete.
+#[must_use]
+pub fn saturate_for_seed(
+    internal: &InternalOntology,
+    deadline: std::time::Instant,
+) -> (Subsumers, Option<SeedFacts>) {
+    let (closure, _, seed) = bounded_fixpoint(internal, deadline, true);
+    (closure, seed)
+}
+
+fn bounded_fixpoint(
+    internal: &InternalOntology,
+    deadline: std::time::Instant,
+    export: bool,
+) -> (Subsumers, bool, Option<SeedFacts>) {
+    let setup_start = std::time::Instant::now();
     let n = internal.vocabulary.num_classes();
     let role_super_map = build_role_super(internal);
     let (rules, tseitin, num_total_classes, maybe_trace) =
@@ -458,8 +485,23 @@ pub fn saturate_with_deadline(
         maybe_trace,
     );
     engine.seed(internal);
+    let run_start = std::time::Instant::now();
     let aborted = engine.run_until(deadline);
-    (engine.subsumers, aborted)
+    if std::env::var_os("RUSTDL_TIMING").is_some() {
+        eprintln!(
+            "SATURATION initial_setup_us={} initial_worklist_us={} initial_facts={}",
+            run_start.duration_since(setup_start).as_micros(),
+            run_start.elapsed().as_micros(),
+            engine.seen_facts.len()
+        );
+    }
+
+    let seed = (export && !aborted).then(|| {
+        let mut facts: Vec<_> = engine.seen_facts.into_iter().collect();
+        facts.sort_unstable_by_key(|&(s, r, t)| (s.index(), r.index(), t.index()));
+        (facts, engine.rules.nominal_to_ind)
+    });
+    (engine.subsumers, aborted, seed)
 }
 
 /// Like [`saturate`] but also returns every derived existential fact
@@ -479,6 +521,7 @@ pub fn saturate_with_exists_facts(
     Vec<(ClassId, RoleId, ClassId)>,
     std::collections::HashMap<ClassId, IndividualId>,
 ) {
+    let setup_start = std::time::Instant::now();
     let n = internal.vocabulary.num_classes();
     let role_super_map = build_role_super(internal);
     let (rules, tseitin, num_total_classes, maybe_trace) =
@@ -494,7 +537,17 @@ pub fn saturate_with_exists_facts(
         maybe_trace,
     );
     engine.seed(internal);
+    let run_start = std::time::Instant::now();
     engine.run();
+    if std::env::var_os("RUSTDL_TIMING").is_some() {
+        eprintln!(
+            "SATURATION seed_setup_us={} seed_worklist_us={} seed_facts={}",
+            run_start.duration_since(setup_start).as_micros(),
+            run_start.elapsed().as_micros(),
+            engine.seen_facts.len()
+        );
+    }
+
     let mut facts: Vec<(ClassId, RoleId, ClassId)> = engine.seen_facts.iter().copied().collect();
     facts.sort_unstable_by_key(|&(s, r, t)| (s.index(), r.index(), t.index()));
     let nom = engine.rules.nominal_to_ind.clone();
@@ -8571,6 +8624,7 @@ Prefix(owl:=<http://www.w3.org/2002/07/owl#>)\n";
         let past = std::time::Instant::now()
             .checked_sub(std::time::Duration::from_secs(1))
             .expect("monotonic clock is at least 1 s past its origin");
+        assert!(saturate_for_seed(&internal, past).1.is_none());
         let (partial, aborted) = saturate_with_deadline(&internal, Some(past));
         assert!(
             aborted,
@@ -8599,6 +8653,25 @@ Prefix(owl:=<http://www.w3.org/2002/07/owl#>)\n";
 
     /// A GENEROUS deadline must reach the same fixpoint as the unbounded run:
     /// bounding is not allowed to lose entailments when the budget suffices.
+    #[test]
+    fn bounded_seed_matches_fresh_named_edges() {
+        let ir = parse_internal(
+            "Ontology(SubClassOf(<urn:A> ObjectSomeValuesFrom(<urn:r> <urn:B>)) SubClassOf(<urn:B> <urn:C>))",
+        );
+        let (closure, seed) = saturate_for_seed(
+            &ir,
+            std::time::Instant::now() + std::time::Duration::from_secs(5),
+        );
+        let (facts, nom) = seed.expect("complete");
+        let (reference, edges, individuals) = saturate_with_exists_facts(&ir);
+        assert!(!facts.is_empty());
+        assert_eq!(facts, edges);
+        assert_eq!(nom, individuals);
+        assert_eq!(
+            closure_rows(&closure, universe(&ir)),
+            closure_rows(&reference, universe(&ir))
+        );
+    }
     #[test]
     fn generous_deadline_reaches_the_complete_fixpoint() {
         let internal = parse_internal(&top_broadcast_chain(40, 10));

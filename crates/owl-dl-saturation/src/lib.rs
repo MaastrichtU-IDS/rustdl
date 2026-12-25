@@ -63,6 +63,7 @@
 pub mod proof;
 pub mod seed_sat;
 pub mod unlowered;
+mod witness;
 pub use unlowered::Unlowered;
 
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -486,7 +487,8 @@ fn bounded_fixpoint(
     );
     engine.seed(internal);
     let run_start = std::time::Instant::now();
-    let aborted = engine.run_until(deadline);
+    let aborted =
+        engine.run_until(deadline) || witness::extend(internal, &mut engine, Some(deadline));
     if std::env::var_os("RUSTDL_TIMING").is_some() {
         eprintln!(
             "SATURATION initial_setup_us={} initial_worklist_us={} initial_facts={}",
@@ -539,6 +541,7 @@ pub fn saturate_with_exists_facts(
     engine.seed(internal);
     let run_start = std::time::Instant::now();
     engine.run();
+    witness::extend(internal, &mut engine, None);
     if std::env::var_os("RUSTDL_TIMING").is_some() {
         eprintln!(
             "SATURATION seed_setup_us={} seed_worklist_us={} seed_facts={}",
@@ -797,6 +800,9 @@ pub fn saturate_with_config(
     );
     engine.seed(internal);
     engine.run();
+    if !cfg.record_proofs {
+        witness::extend(internal, &mut engine, None);
+    }
     let trace = engine.proof_trace;
     (engine.subsumers, trace)
 }
@@ -8535,14 +8541,14 @@ mod tests {
     use owl_dl_core::convert::convert_ontology;
     use std::io::Cursor;
 
-    fn parse_internal(src: &str) -> InternalOntology {
+    pub(super) fn parse_internal(src: &str) -> InternalOntology {
         let mut reader = Cursor::new(src);
         let (onto, _): (SetOntology<RcStr>, _) =
             read(&mut reader, ParserConfiguration::default()).expect("ofn parses");
         convert_ontology(&onto).expect("conversion")
     }
 
-    const HEADER: &str = "\
+    pub(super) const HEADER: &str = "\
 Prefix(:=<http://rustdl.test/>)\n\
 Prefix(owl:=<http://www.w3.org/2002/07/owl#>)\n";
 
@@ -8569,7 +8575,35 @@ Prefix(owl:=<http://www.w3.org/2002/07/owl#>)\n";
         assert_eq!(named, [ind("a"), ind("d")].into_iter().collect());
     }
 
-    fn class(internal: &InternalOntology, local: &str) -> ClassId {
+    #[test]
+    #[ignore = "external ORE file and query list via WITNESS_MANIFEST"]
+    fn witness_manifest() {
+        let manifest = std::env::var("WITNESS_MANIFEST").unwrap();
+        let expected = std::env::var("WITNESS_EXPECT").as_deref() != Ok("0");
+        let mut mismatches = 0;
+        let mut checked = 0;
+        for l in std::fs::read_to_string(manifest).unwrap().lines() {
+            let (path, queries) = l.split_once('\t').unwrap();
+            let o = parse_internal(&std::fs::read_to_string(path).unwrap());
+            let sat = saturate(&o);
+            let cid = |s: &str| o.vocabulary.class_id(s).unwrap();
+            for pair in std::fs::read_to_string(queries).unwrap().lines() {
+                let (x, y) = pair.split_once('\t').unwrap();
+                let ok = if y == "-" {
+                    sat.is_unsatisfiable(cid(x))
+                } else {
+                    sat.contains(cid(x), cid(y))
+                };
+                eprintln!("QUERY\t{path}\t{x}\t{y}\t{ok}");
+                checked += 1;
+                mismatches += usize::from(ok != expected);
+            }
+        }
+        assert!(checked > 0);
+        assert_eq!(mismatches, 0);
+    }
+
+    pub(super) fn class(internal: &InternalOntology, local: &str) -> ClassId {
         internal
             .vocabulary
             .class_id(&format!("http://rustdl.test/{local}"))

@@ -1256,6 +1256,8 @@ pub struct HyperEngine<'c> {
     /// Candidates the guarded path check refused in this attempt, over
     /// scans, cached witnesses and branches (see [`PATH_REFUSAL_LIMIT`]).
     path_refused: Option<std::cell::Cell<usize>>,
+    /// See [`Self::dropped_time`].
+    dropped_time: std::time::Duration,
     /// #661: remember a backwards obligation seen by a real blocking
     /// scan. Later labels can erase it. Conservative across backtracking
     /// within one decision, never used to decide a block or infer a clash.
@@ -2668,18 +2670,31 @@ impl<'c> HyperEngine<'c> {
         depth: usize,
         deadline: Option<Instant>,
     ) -> (HyperResult, Self) {
-        let budget = deadline.map(|end| end.saturating_duration_since(Instant::now()));
+        let start = Instant::now();
+        let budget = deadline.map(|end| end.saturating_duration_since(start));
+        let mut dropped_time = std::time::Duration::ZERO;
         let mut engine = build();
         let mut result = engine.decide_with_deadline(depth, deadline);
         while result == HyperResult::Stalled
             && let Some(guards) = engine.weaker_guards()
         {
             drop(engine);
+            dropped_time = start.elapsed();
             engine = build();
             engine.set_block_guards(guards);
             result = engine.decide_with_deadline(depth, budget.map(|slice| Instant::now() + slice));
         }
+        engine.dropped_time = dropped_time;
         (result, engine)
+    }
+
+    /// The time [`Self::probe_with_fallback`] spent on attempts it dropped
+    /// because of a blocking guard. A caller with more work under the same
+    /// deadline should extend the deadline by it, or the guard takes that time
+    /// from the rest.
+    #[must_use]
+    pub fn dropped_time(&self) -> std::time::Duration {
+        self.dropped_time
     }
 
     /// Build an engine for `clauses` seeded with a single root node
@@ -2723,6 +2738,7 @@ impl<'c> HyperEngine<'c> {
             branch_scan_cut: false,
             joint_refused: Some(std::cell::Cell::new(false)),
             path_refused: Some(std::cell::Cell::new(0)),
+            dropped_time: std::time::Duration::ZERO,
             equal_parent_labels: crate::wedge_equal_parent_labels_enabled(),
             block_validate: crate::wedge_block_validate_enabled(),
             block_validate_index: None,
@@ -2862,6 +2878,7 @@ impl<'c> HyperEngine<'c> {
             branch_scan_cut: false,
             joint_refused: Some(std::cell::Cell::new(false)),
             path_refused: Some(std::cell::Cell::new(0)),
+            dropped_time: std::time::Duration::ZERO,
             equal_parent_labels: crate::wedge_equal_parent_labels_enabled(),
             block_validate: crate::wedge_block_validate_enabled(),
             block_validate_index: None,
@@ -6538,6 +6555,7 @@ impl<'c> HyperEngine<'c> {
             branch_scan_cut: false,
             joint_refused: Some(std::cell::Cell::new(false)),
             path_refused: Some(std::cell::Cell::new(0)),
+            dropped_time: std::time::Duration::ZERO,
             equal_parent_labels: crate::wedge_equal_parent_labels_enabled(),
             block_validate: crate::wedge_block_validate_enabled(),
             block_validate_index: None,

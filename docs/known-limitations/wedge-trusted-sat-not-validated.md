@@ -38,6 +38,8 @@ ontology. At either limit the wedge stalls. If a path refusal
 contributed, the probe retries with fresh counters and the same time slice,
 keeping the joint reader guard. A stall with a joint refusal allows one
 final attempt with both guards disabled. This costs up to three slices.
+Iterative deepening credits the time of dropped attempts to the pair's deadline,
+so that the deeper levels keep the time they had without the guards.
 Classify's shared `ABox` base (#667) saturates under a step budget, not a
 time slice, and follows the same order with a separate base for each step. A base
 that is unusable, or a probe that stalls, moves on to the base with weaker guards.

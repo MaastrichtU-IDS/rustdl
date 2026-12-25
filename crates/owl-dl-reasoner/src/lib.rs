@@ -7440,10 +7440,19 @@ impl HyperCache {
         let shallow_skipped =
             waste_budget_us != 0 && self.id_shallow_waste_us.load(Relaxed) >= waste_budget_us;
         let start = if shallow_skipped { last } else { 0 };
-        let level_deadline = |i: usize| if i == last { deadline } else { shallow };
+        let level_deadline =
+            |i: usize, credit| if i == last { deadline } else { shallow }.map(|d| d + credit);
         // `schedule` is non-empty by construction (compiled default is, and a
         // malformed override is rejected wholesale in `depth_schedule`).
-        let mut level = self.decide_with_stats(sub, sup, schedule[start], level_deadline(start));
+        // Time spent on attempts dropped because of a blocking guard is
+        // credited to every deadline here, so that the guard does not take it from
+        // the deeper levels (#836). A level drops at most two attempts, each
+        // within its slice, so this stays bounded.
+        let mut credit = std::time::Duration::ZERO;
+        let (result, stats, dropped) =
+            self.decide_level(sub, sup, schedule[start], level_deadline(start, credit));
+        let mut level = (result, stats);
+        credit += dropped;
         let mut trace = DeepeningTrace {
             levels_run: 1,
             final_depth: schedule[start],
@@ -7456,7 +7465,7 @@ impl HyperCache {
                 break;
             }
             // Was this level cut by the SHALLOW budget rather than by its own cap?
-            let shallow_spent = shallow.is_some_and(|d| std::time::Instant::now() >= d);
+            let shallow_spent = shallow.is_some_and(|d| std::time::Instant::now() >= d + credit);
             if crate::id_cap_was_not_binding(
                 shallow_spent,
                 level.1.diverged,
@@ -7467,7 +7476,7 @@ impl HyperCache {
             }
             // The CALLER's deadline bounds the LOOP: never start a level after
             // it passes, so deepening cannot multiply the per-pair budget.
-            if deadline.is_some_and(|dl| std::time::Instant::now() >= dl) {
+            if deadline.is_some_and(|dl| std::time::Instant::now() >= dl + credit) {
                 break;
             }
             // Once the shallow budget is spent, jump straight to the final
@@ -7475,7 +7484,10 @@ impl HyperCache {
             // first deadline check anyway, after paying a full per-pair engine
             // build for nothing.
             i = if shallow_spent { last } else { i + 1 };
-            level = self.decide_with_stats(sub, sup, schedule[i], level_deadline(i));
+            let (result, stats, dropped) =
+                self.decide_level(sub, sup, schedule[i], level_deadline(i, credit));
+            level = (result, stats);
+            credit += dropped;
             trace.levels_run += 1;
             trace.final_depth = schedule[i];
         }
@@ -7527,6 +7539,23 @@ impl HyperCache {
     ) -> (
         owl_dl_tableau::hyper::HyperResult,
         owl_dl_tableau::hyper::SearchStats,
+    ) {
+        let (result, stats, _) = self.decide_level(sub, sup, depth, deadline);
+        (result, stats)
+    }
+
+    /// [`Self::decide_with_stats`], plus the time spent on attempts dropped because
+    /// of a blocking guard.
+    fn decide_level(
+        &self,
+        sub: owl_dl_core::ir::ClassId,
+        sup: owl_dl_core::ir::ClassId,
+        depth: usize,
+        deadline: Option<std::time::Instant>,
+    ) -> (
+        owl_dl_tableau::hyper::HyperResult,
+        owl_dl_tableau::hyper::SearchStats,
+        std::time::Duration,
     ) {
         use owl_dl_core::clause::{Atom, DlClause, X};
         use owl_dl_tableau::hyper::HyperEngine;
@@ -7691,7 +7720,7 @@ impl HyperCache {
         stats.abox_blind =
             result == owl_dl_tableau::hyper::HyperResult::Sat && self.sat_is_abox_blind(&engine);
         stats.dprime_relevant = stats.abox_blind && self.dprime_for(&engine).is_some();
-        (result, stats)
+        (result, stats, engine.dropped_time())
     }
 
     /// Diagnostic: wedge satisfiability of `c` ALONE (no `¬sup`), returning the
@@ -19219,6 +19248,22 @@ Prefix(owl:=<http://www.w3.org/2002/07/owl#>)\n";
         assert_eq!(alone, HyperResult::Stalled, "the guard must matter here");
         assert_eq!(guarded.weaker_guards(), Some(BlockGuards::JointOnly));
         assert_eq!(cache.distinct_clashes(b, c, None), HyperResult::Unsat);
+        // The dropped attempt is reported, so a caller can credit its deadline.
+        let probe = |internal: &InternalOntology| {
+            let cache = ConsistencyCache::build(&wedge_input(internal));
+            let build = || cache.build_seeded_engine();
+            let (_, engine) = owl_dl_tableau::hyper::HyperEngine::probe_with_fallback(
+                build,
+                HYPER_WEDGE_DEPTH,
+                None,
+            );
+            engine.dropped_time()
+        };
+        assert!(!probe(&internal).is_zero());
+        let plain = parse_internal_lib(
+            "Prefix(:=<http://ex/#>) Ontology(ClassAssertion(:A :a) SubClassOf(:A :B))",
+        );
+        assert!(probe(&plain).is_zero(), "nothing was dropped");
     }
 
     /// #836: nor does one that stalls realize's witness model.

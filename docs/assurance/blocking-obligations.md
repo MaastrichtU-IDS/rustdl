@@ -1,0 +1,268 @@
+# When does a blocked completion graph give a model?
+
+Part C of [#363](https://github.com/MaastrichtU-IDS/rustdl/issues/363), audited at
+[`783a841`](https://github.com/MaastrichtU-IDS/rustdl/tree/783a841ef414422a83a9fea839afc79fd51c63f0)
+(0.8.2). This covers the main tableau and the hypertableau used as a shortcut
+(the wedge). It is a proof plan with one restricted lemma and executable
+counterexamples. No general model theorem has been established for either engine.
+
+**The first open question for a reviewer is what can observe a replacement.**
+Even identical labels on a child and its parent can hide a constraint at the
+grandparent. Conversely, an incomplete model check can flag a satisfiable
+input. The [examples](#counterexamples-and-controls) distinguish those cases.
+
+## Reference procedure and claim
+
+For the common SHOIQ fragment, compare the main engine with Horrocks and
+Sattler's [tableau procedure](https://staff.cs.manchester.ac.uk/~sattler/publications/shoiq.pdf)
+(pair blocking, safe neighbours, pruning and nominal introduction). For the
+wedge use Motik, Shearer and Horrocks' [hypertableau procedure](https://arxiv.org/pdf/1401.3485)
+for SHOIQ+, in particular the path interpretation in Lemma 6, termination in
+Lemma 7 and the decision procedure in Theorem 1. These references include
+restrictions on the inputs, transformations, rule applications and merges.
+A RustDL route needs a correspondence for each of those steps. Neither
+reference by itself covers arbitrary OWL property chains, RustDL's subset
+tests or its bounded searches. Running with the wedge disabled still uses
+main-tableau blocking.
+
+Let $F$ be the original ontology with the query assumption added. For a class
+test add $C(a)$, for a subsumption test add $(C \sqcap \neg D)(a)$, using a fresh
+individual $a$. For consistency add nothing. Write $T$ for the prepared
+problem and $G$ for a final branch.
+
+1. **Model direction.** To justify a definitive `Sat`, construct an
+   interpretation $U(G)$ satisfying $T$, then project it to a model of $F$.
+   This requires preserving the query and all relevant source axioms.
+   A dropped restriction can break the projection even with perfect blocking.
+2. **Refutation direction.** To conclude `Unsat`, require that a model of $F$
+   would give a model of $T$, each expansion preserves at least one satisfiable
+   alternative, and every alternative closes by a justified clash. A bad copy
+   refutes that proposed witness only. A refusal to block creates work.
+   Neither can close the branch.
+3. **Termination.** Separately prove that fair expansion, merging, pruning and
+   reactivation cannot regenerate work indefinitely. Earlier blockers order
+   the links in one finite graph. They give no bound on successive graphs.
+   A stall, cap or timeout supplies neither a clash nor a model.
+
+For a classification that reuses a single witness to reject multiple
+subsumptions, the projected witness must falsify **each** rejected inclusion.
+Absence of a label in a partial graph is insufficient. See the
+[completeness ledger](completeness-guarantee-ledger.md) and
+[query ledger](query-surface-ledger.md) for what callers actually receive.
+
+## The replacement obligation
+
+Let $y$ with parent $p$ be blocked by $x$ with parent $q$. Write $L$ for
+labels and $E$ for all effective directed roles on an edge, including inverse
+and hierarchy consequences. The generating role alone can omit derived edges.
+Work modulo merges, retaining disequalities. In the proposed unravelling
+each anonymous occurrence has its own path identity. The occurrence replacing
+$y$ takes its expansion from $x$ and has $p$ as its predecessor.
+Named individuals must retain their interpretation across all paths.
+
+The target for **every** lowered clause $B \to H$ and assignment $s$ is
+
+$$
+U(G),s \models B \quad\Longrightarrow\quad U(G),s \models H.
+$$
+
+An empty head prohibits the body. A disjunctive head needs a satisfied
+alternative. For a number restriction count the distinct **domain elements**
+in $\{v \mid (u,v) \in R^{U(G)}, v \in C^{U(G)}\}$, including a qualifying
+predecessor. Two paths using one template may supply two witnesses. Two
+names for the same element supply one. Apply these tests after replacing
+**all** affected siblings together.
+
+For example, the main regime strengthens parent inclusion by requiring
+
+$$
+L(p) \cap \mathrm{Rel}(E) = L(q) \cap \mathrm{Rel}(E).
+$$
+
+For a fixed unary test in this set, this equality preserves the result of a
+membership lookup when exchanging parents. To preserve its *semantic* truth,
+one still needs the link between labels and the interpretation. To preserve
+a whole rule, one must also show that all its other tests transfer. A rule
+reading the grandparent is a concrete reason this last step can fail.
+
+### A sufficient condition for a restricted fragment
+
+Consider a nonempty rooted forest with finitely many child slots per node,
+unary predicates and directed edge predicates only. Allow inverse readings.
+Exclude shared individuals, equality between paths, self edges, edges outside
+the tree and role composition. Fix the unary interpretation and complete edge
+types, including negative information as required by the clauses. Assume
+each slot selects a live expansion template (follow a finite blocker chain
+if necessary), and that the root assertions hold.
+
+Restrict clauses to a centre and its immediate neighbours. Each other
+variable is bound by an edge to the centre. Heads inspect only these
+unary and edge facts, identities within the star, or qualified counts and
+existentials **at the centre** with unary fillers. For every reachable
+pair of actual predecessor context and expansion template, including the
+root case, form the star with its actual incoming edge and one distinct
+occurrence per child slot. Use the selected children's types simultaneously.
+
+**Lemma.** If every such star satisfies every clause for every local binding,
+the path unravelling satisfies the clauses.
+
+**Proof.** Take any occurrence and any binding making a body true there.
+The edge atoms put every other variable in its star. Map each neighbour
+to its slot or to the predecessor, preserving repeated bindings. This is a
+bijection on neighbours, preserving edge directions, unary truth and hence
+every qualified count. The local head holds by hypothesis and transfers
+back along that bijection. This works at arbitrary finite depth, including
+the root, so no finite depth cutoff is needed. A denial cannot have such a
+binding. Together with the root assertions this gives a model of the stated
+fragment.
+
+The proof assumes exhaustive local checking. To use it for an implementation,
+show that the concrete walk covers every reachable context, that the matcher
+examines all relevant bindings and that the chosen types agree across adjoining
+stars. A head demanding a successor of a neighbour can already escape the
+argument. [The validator](../../crates/owl-dl-tableau/src/hyper/block_validate.rs)
+has its own supported cases and budgets. Its `validated` count does not
+discharge these premises for arbitrary input.
+
+## Implementation obligations
+
+**Covered** below means a named regression exercises a specific condition.
+**Open** names a missing argument. **Counterexample** identifies a concrete
+failure of a stronger claim. Test names are searchable in the linked modules
+or the [CLI integration tests](../../crates/owl-dl-cli/tests).
+The obligations apply to the graph used to answer the query, including retries.
+
+### Main tableau
+
+Read [the context and blocker scans](../../crates/owl-dl-tableau/src/lib.rs),
+[the regime computation](../../crates/owl-dl-tableau/src/regime.rs) and
+[generating rules](../../crates/owl-dl-tableau/src/rules.rs) together.
+
+| ID and operation | Required invariant and implementation | Evidence and remaining work |
+|---|---|---|
+| M1. Ancestor or anywhere lookup | Require a well-founded candidate order, compatible generating roles, $L(y) \subseteq L(x)$ and $L(p) \subseteq L(q)$. A signature can reject a candidate but cannot establish inclusion. Check both `is_blocked_ancestor` and `is_blocked_anywhere`. | Covered by `anywhere_blocks_non_ancestor_earlier_node` and `pair_blocking_requires_parent_subset_too`. Open for arbitrary changes of representative and order after merges. |
+| M2. Parent substitution | `ContextRegime::new` uses the parent flag, inverse reading and either no chains or an active encoding with gate lift. In that regime `parents_block` also requires equality on the concepts tested through the edge, including relevant counting complements. `edges_block` separately checks role sets when the flag and inverse reading are active, subject to M4. | `regime_does_not_block_when_parents_differ_on_a_read_concept` and `regime_blocks_when_parents_differ_only_on_an_unread_concept` cover both directions. Open obligation to enumerate every possible reader after query extension. |
+| M3. Suspension and witnesses | In the regime a node below a direct block cannot supply an independent expansion. `suspended` excludes suspended blockers. `blocked_witness` protects nominal and guarded witnesses, with a tree-child exception. Prove any counted witness survives copying, retaining required distinctness. | `regime_refuses_a_suspended_blocker` and `a_nominal_never_counts_a_blocked_witness_in_every_mode`. Open for the general interaction of nominal sharing, merges and the tree-child exception. |
+| M4. Chain encoding and fallback | Show that each non-simple reader is simulated by state labels, including late query concepts. An unencoded reader disables that lift. On eligible unencoded searches `edges_block` can accept one-sided coverage of chain superroles with extra witness checks. Prefix guards inspect bounded contexts. | `the_per_pair_surfaces_match_hermit_at_the_defaults` covers encoded cases. Counterexample to general fallback completeness in `four_edge_tail_miss_is_signalled_at_the_state_cap`. See [#674](../known-limitations/tableau-blocking-outside-regime.md). |
+| M5. Deferred work | `generation_waits` defers generation around unresolved choices. `note_blocked_skip` keeps skipped work eligible on later incremental passes. Show that every live, newly unblocked generator has a witness or runs again even if only a distant blocker changed. | `late_requirements_and_indirect_inverses_in_every_mode` and `blocking_verdicts_follow_the_trail_across_generations` cover examples. Open for arbitrary rollback and scheduling. |
+
+### Hypertableau wedge
+
+In [HyperEngine](../../crates/owl-dl-tableau/src/hyper.rs), the default
+double-blocking scan considers earlier candidates with the same generating
+role. It starts with inclusion at both endpoints. Equal labels are a special
+case. Setting `RUSTDL_HYPER_DOUBLE_BLOCK=0` removes the parent comparison, so any
+argument relying on it must exclude that configuration.
+
+| ID and operation | Required invariant and implementation | Evidence and remaining work |
+|---|---|---|
+| W1. Backward propagation | A surplus label on $x$ must neither enable an unmet consequence at $p$ nor depend on a fact present only at $q$. Under the default scoped guard, `parent_labels_match` requires equal parents for equal children. For strict inclusion it checks selected direct return rules via `may_deliver_parent_label`. | `stacked_return_obligations_and_controls` covers the [return variants](../known-limitations/wedge-stacked-delivery.md). Counterexample for non-label information in `im1`. |
+| W2. Joint observation | Evaluate all copies at $p$ together. `joint_reader` can veto a candidate even before the equal-parent fast path for selected qualified maxima of one and multi-neighbour denials. | `joint_readers_cover_blocker_chains_and_satisfiable_controls` and `copies_of_one_parent_are_read_together`. Open for arbitrary bounds, repeated variables and joins extending beyond one edge. |
+| W3. Identity and pruning | Preserve nominal uniqueness, counted witnesses and explicit differences after merges. Check `dead_blocker`, `prune_from`, `folded_sibling` and nominal visibility. A sibling merged into the parent cannot model a child known distinct from it. | `folded_sibling_765_rebuilds_hierarchy` and `a_merged_away_blocker_is_refused_only_in_a_nominal_pool`. Other merged candidates can still block without nominals. Their stale labels need a separate justification. |
+| W4. Generation and rollback | Empty queues must imply every reachable existential and minimum has distinct qualifying witnesses. `note_blocked_gen` records skips with the nominal witness guard or opt-in `RUSTDL_WEDGE_REFIRE_ALL`. General re-firing defaults off. Restore consumed work or show that re-seeding covers it. | `an_unexpanded_at_least_head_is_invalid_without_any_block` and `stacked_delivery_is_detected_even_with_refiring`. A still-blocked node never wakes up. The scoped re-seed after backtracking is a separate open case described at `wedge_refire_all_enabled`. |
+| W5. Lookup and undo | `blocked_scan_with`, `witness_still_blocks` and the read-only walk must agree on eligibility. An index must retain eligible candidates in order. Invalidate stale positive and negative decisions on growth, merge and restore. Preserve refusal side effects used by retry selection. | `the_label_index_changes_no_run`, `scoped_parent_guard_rechecks_after_child_growth`, `a_restore_drops_the_not_blocked_memo`. Open for all reachable mutation sequences. Parity with a faulty scan preserves the fault. |
+| W6. Retry and publication | `probe_with_fallback` can rebuild after a joint-guard refusal and stall, with that guard disabled and a fresh slice. Use the winning graph for proof, validation and trust decisions. The first run's stronger checks cannot justify the retry. | `stalled_joint_guard_retries_with_original_blocking` and [the reasoner test](../../crates/owl-dl-reasoner/src/classify.rs) `guarded_retry_candidate_still_needs_block_verification`. A successful retry still owes W1–W5. |
+| W7. Depth and exit validation | Check every reachable centre, including when no final block remains. A body spanning multiple hops can distinguish equal pairs. Either carry its outstanding obligations through the boundary or check the larger context. | `a_deep_body_makes_any_block_unvalidatable` and `a_check_out_of_budget_is_truncated_not_valid`. Counterexamples in `d2` and `gp4a`. |
+
+### What the signals establish
+
+- `unencoded_chain_block_sats` counts main-tableau satisfiable exits exposed
+  to unencoded chain blocking. A discarded branch can contribute. A zero
+  count says nothing about wedge exits.
+- `RUSTDL_WEDGE_BLOCK_VALIDATE=1` enables a diagnostic. An invalid proposed
+  model can coexist with a different genuine model. An unsupported shape
+  (`unvalidatable`) or exhausted budget (`truncated`) leaves the question open.
+  A validated exit addresses the local checks that ran. For the separate
+  class recheck see [wedge trust](../known-limitations/wedge-trusted-sat-not-validated.md).
+- A consistency recheck targeting non-equality blocks can miss equality
+  blocks. Inspect `relies_on_trusted_consistency` on `consistent`.
+  On `classify`, `incomplete: false` alone does not establish
+  `completeness_guaranteed: true`. The latter concerns the hierarchy.
+
+## Counterexamples and controls
+
+These are hand derivations from the committed
+[wedge inputs](../../crates/owl-dl-cli/tests/fixtures/wedge_block_validation).
+The observations below use the 0.8.2 CLI with validation enabled and a
+1,000 ms pair budget on classification. The five ignored assertions in
+[the integration suite](../../crates/owl-dl-cli/tests/wedge_block_validation_cli.rs)
+also failed when run separately. Their HermiT expectations are stored
+in the suite. No live HermiT run is required to reproduce the comparison.
+
+| Input | Semantic consequence | Observed answer |
+|---|---|---|
+| `im1`, `d2` | A, G, P and Q are empty | Only A, G and P reported empty |
+| `gp4a`, reordered `gp4b` | Q is empty | No empty class reported |
+| `gp4_abox` | Inconsistent | `consistent: true`, `relies_on_trusted_consistency: true` |
+| `gp4_ctl`, `gp4_abox_ctl` | Q can be inhabited | No empty class, respectively consistent |
+
+All four wrong class results had `incomplete: false` and
+`completeness_guaranteed: false`. Both ABox runs had one unvalidatable
+exit. The diagnostic alone cannot distinguish the two answers.
+
+**W1 and W7.** In both `im1` and `d2`, any A has a W-successor in D1 or D2.
+Either alternative entails B at the A node. A G requires a Z-successor P
+with a U-successor A, hence B. In `d2` this exact two-edge pattern is
+forbidden at G. In `im1` the B successor instead imposes at most one
+R-successor on P via inverse U. P has an R1-successor E and its incoming
+Z from G gives it an inverse-Z successor G. Both roles imply R. Disjointness
+of E and G forces distinct successors, contradicting the maximum.
+Thus G is empty in either case. Propagate emptiness through the required
+successors of A, P and Q in turn. This also supplies a check independent
+of a proposed blocking repair.
+
+**W7 even under pair equality.** In `gp4a`, Q requires a G1-and-G2 witness.
+G1 forces three T steps through M and N to D1 or D2. Both outcomes are
+forbidden at the starting witness. Q is therefore empty, and asserting
+Q(a) makes the ABox inconsistent. In the control the witness needs only
+G1. Interpret G2 as empty and use a D1 endpoint for both required paths.
+The H branch permits the same M and N labels in a different context.
+Equating the final pair cannot communicate the earlier prohibition.
+
+**W2 positive regression.** In `joint_le`, every P needs disjoint A1 and A2
+successors via U, both necessarily B by the W alternatives. A G needs a
+T-predecessor P and imposes at most one U-successor in B there. Neither
+copy alone exceeds the bound. Together they rule out G, hence B and
+both A classes, then P and Q. The current default finds all six and
+`joint_le_ctl` returns no empty class.
+
+**M4 under a forced cap.** In
+[`n02_tail4_right`](../../crates/owl-dl-cli/tests/fixtures/tableau_parent_eq/n02_tail4_right.ofn),
+each W requires an a-edge to P followed by four r-edges to Z. The inclusions
+compose that path to t4, whose universal at W forces D at the endpoint.
+D and Z are disjoint. Thus W, C, Y, P and Q are empty. The CLI test checks
+P and Q. At defaults both are unsatisfiable. With
+`RUSTDL_NONSIMPLE_MAX_STATES=1` both return `sat` with a warning.
+This distinguishes a signalled fallback miss from a default answer.
+
+## Reproduction and review
+
+Run from the repository root with default environment settings.
+
+```sh
+cargo test --profile ci-net -p owl-dl-tableau --lib
+cargo test --profile ci-net -p owl-dl-reasoner --lib guarded_retry_candidate_still_needs_block_verification
+cargo test --profile ci-net -p owl-dl-cli \
+  --test tableau_parent_eq_cli --test nonsimple_regime_cli \
+  --test wedge_block_validation_cli --test wedge_consistency_blocks_cli \
+  --test wedge_refire_all_cli --test wedge_recheck_cli
+```
+
+The following separate command is **expected to fail on 0.8.2**. It runs
+the five semantic assertions, including the two orderings of the same input.
+The last two commands expose the diagnostics on the equality-block example.
+
+```sh
+cargo test --profile ci-net -p owl-dl-cli --test wedge_block_validation_cli -- --ignored
+fixtures=crates/owl-dl-cli/tests/fixtures/wedge_block_validation
+RUSTDL_WEDGE_BLOCK_VALIDATE=1 target/ci-net/rustdl classify "$fixtures/gp4a.ofn" --json --pair-timeout-ms 1000
+RUSTDL_WEDGE_BLOCK_VALIDATE=1 target/ci-net/rustdl consistent "$fixtures/gp4_abox.ofn" --json
+```
+
+For each change to blocking, identify the affected IDs and the first rule
+that can distinguish the copy. Give a failing input and a satisfiable control,
+then show that the intended route ran. Check the answer as well as the trust
+fields, and repeat after a merge or rollback when the guard reads mutable
+state. When a sentinel starts passing, move it into the active suite with its
+control. Keep the general obligation open until its assumptions have been
+proved or enforced on every applicable exit.

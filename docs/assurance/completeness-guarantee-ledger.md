@@ -6,6 +6,9 @@ that claim rests on, and where each condition is reported and tested.
 
 Checked against `main` at `42457595` (31 October 2026).
 
+For the model assumptions behind tableau and wedge answers, see the
+[blocking obligations](blocking-obligations.md).
+
 ## The claim
 
 `ClassificationStats::completeness_guaranteed()` (in

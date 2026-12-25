@@ -248,7 +248,7 @@ fn mark(e: &Expr, n: &Names, on: &mut [bool]) {
 }
 
 pub(super) fn find(source: &Source, root: usize, end: Instant) -> Option<HashSet<ClassId>> {
-    find_with_limit(source, root, end, None)
+    find_with_limit(source, root, end, None, false)
 }
 
 pub(super) fn find_with_limit(
@@ -256,6 +256,7 @@ pub(super) fn find_with_limit(
     root: usize,
     end: Instant,
     proven: Option<&dyn Fn(ClassId) -> bool>,
+    parents_only: bool,
 ) -> Option<HashSet<ClassId>> {
     let n = &source.names;
     let axs = &source.axioms;
@@ -314,7 +315,9 @@ pub(super) fn find_with_limit(
         .collect();
     source.select.record(start);
     // Keep distinct domain sizes in distinct solver slots.
-    let schedule: &[(usize, usize, u64)] = if proven.is_some() {
+    let schedule: &[(usize, usize, u64)] = if parents_only {
+        &[(3, 3, 18)]
+    } else if proven.is_some() {
         &[(0, 2, 12), (3, 3, 13)]
     } else {
         &[(0, 2, 100), (1, 10, 450), (2, 16, 1450)]
@@ -422,7 +425,11 @@ pub(super) fn find_with_limit(
         let encode_duration = phase_start.elapsed();
         let phase_start = Instant::now();
         let mut solved = s.b.solve_limited(&assumptions);
-        if solved == lbool::FALSE && assumptions.len() > base_len && Instant::now() < until {
+        if !parents_only
+            && solved == lbool::FALSE
+            && assumptions.len() > base_len
+            && Instant::now() < until
+        {
             solved = s.b.solve_limited(&assumptions[..base_len]);
         }
         source.solve.record(phase_start);

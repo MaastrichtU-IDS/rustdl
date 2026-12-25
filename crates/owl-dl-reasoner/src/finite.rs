@@ -403,7 +403,7 @@ impl Source {
             return crate::LabelOracle::Finite(row);
         }
         let limit = end.min(Instant::now() + Duration::from_millis(25));
-        if let Some(row) = self.try_witness(id, Some(limit), Some(&proven)) {
+        if let Some(row) = self.try_witness(id, Some(limit), Some(&proven), false) {
             return crate::LabelOracle::Finite(row);
         }
         let start = Instant::now();
@@ -416,13 +416,26 @@ impl Source {
     }
 
     fn witness(&self, id: ClassId, limit: Option<Instant>) -> Option<HashSet<ClassId>> {
-        self.try_witness(id, limit, None)
+        self.try_witness(id, limit, None, false)
     }
+    // Exclusions are query-local. An unsuccessful group check contributes
+    // no evidence, including when a parent is genuinely entailed.
+    pub(super) fn check_parents(
+        &self,
+        id: ClassId,
+        end: Instant,
+        keep: impl Fn(ClassId) -> bool,
+    ) -> Option<HashSet<ClassId>> {
+        let limit = end.min(Instant::now() + Duration::from_millis(18));
+        self.try_witness(id, Some(limit), Some(&keep), true)
+    }
+
     fn try_witness(
         &self,
         id: ClassId,
         limit: Option<Instant>,
         proven: Option<&dyn Fn(ClassId) -> bool>,
+        parents_only: bool,
     ) -> Option<HashSet<ClassId>> {
         let root = self.roots.get(id.index() as usize).copied().flatten()?;
         if self.running.fetch_add(1, Ordering::Relaxed) >= 2 {
@@ -433,7 +446,7 @@ impl Source {
         let end = limit.map_or(end, |x| x.min(end));
         self.attempts.fetch_add(1, Ordering::Relaxed);
         let r = if let Some(known) = proven {
-            search::find_with_limit(self, root, end, Some(known))
+            search::find_with_limit(self, root, end, Some(known), parents_only)
         } else {
             search::find(self, root, end)
         };
@@ -485,6 +498,40 @@ mod tests {
         let reply = s.cover_probe(b, limit, |d| d == b, |_| unreachable!());
         assert!(matches!(reply,Finite(row) if row.contains(&b) && !row.contains(&c)));
         assert_eq!(s.checked.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn parent_group_exclusions_are_local_and_failure_publishes_nothing() {
+        let s = fixture("SubClassOf(:A :B) DisjointClasses(:A :C)").unwrap();
+        let a = s.ids[&key(&s, "A")];
+        let b = s.ids[&key(&s, "B")];
+        let c = s.ids[&key(&s, "C")];
+        let end = Instant::now() + Duration::from_secs(5);
+        // Asking to exclude B is impossible. Neither exclusion is evidence.
+        assert!(s.check_parents(a, end, |id| id != b && id != c).is_none());
+        assert!(s.cached(a).is_none());
+        assert_eq!(s.checked.load(Ordering::Relaxed), 0);
+        let row = s.check_parents(a, end, |id| id != c).unwrap();
+        assert!(row.contains(&a) && row.contains(&b) && !row.contains(&c));
+        // Reusing the solver must not carry the negative C assumption.
+        let row = s.check_parents(c, end, |id| id != a).unwrap();
+        assert!(row.contains(&c) && !row.contains(&a));
+        assert_eq!(s.checked.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    fn parent_group_failure_on_a_disjunction_proves_neither_disjunct() {
+        let s = fixture("SubClassOf(:A ObjectUnionOf(:B :C))").unwrap();
+        let a = s.ids[&key(&s, "A")];
+        let b = s.ids[&key(&s, "B")];
+        let c = s.ids[&key(&s, "C")];
+        let end = Instant::now() + Duration::from_secs(5);
+        assert!(s.check_parents(a, end, |id| id != b && id != c).is_none());
+        assert!(s.cached(a).is_none());
+        assert!(s.check_parents(a, end, |id| id != b).is_some());
+        assert!(s.check_parents(a, end, |id| id != c).is_some());
+        let row = s.cached(a).unwrap();
+        assert!(row.contains(&a) && !row.contains(&b) && !row.contains(&c));
     }
 
     #[test]

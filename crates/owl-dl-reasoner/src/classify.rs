@@ -6140,9 +6140,76 @@ fn classify_top_down_internal_impl(
         global_deadline.map(|d| d.saturating_duration_since(Instant::now()).as_millis());
     let t_tier_walk = Instant::now();
     let pre_walk_cuts = stats.timed_out_pairs;
-    // The verified row is an upper bound on the possible named supers.
-    // Saturation is a lower bound. If they meet, no parent search remains,
-    // even if the global deadline expires before this tier is scheduled.
+    let walk = cover && std::env::var("RUSTDL_FINITE_WALK").as_deref() == Ok("1");
+    // Tiers are strictly increasing in saturation count. A walk can only
+    // encounter a previously placed, nonempty class. This test is local
+    // to placement. It never certifies later sweeps or class satisfiability.
+    let candidate = |c: usize, d: owl_dl_core::ClassId| {
+        reported.report_pos(d).is_some_and(|j| {
+            subsumer_counts[j] < subsumer_counts[c] && !unsatisfiable_idxs.contains(&j)
+        }) && !closure.contains(reported.class_id(c), d)
+    };
+    let mut groups = 0usize;
+    let mut verified = 0usize;
+    let mut narrowed = 0usize;
+    let mut early = 0usize;
+    if walk && let (Some(source), Some(end)) = (finite, global_deadline) {
+        let until = t_tier_walk + end.saturating_duration_since(t_tier_walk) * 2 / 5;
+        // Visit cheap general roots first. Try a three-element joint
+        // countermodel before spending separate pair budgets on a row.
+        for &c in &order {
+            if Instant::now() >= until {
+                break;
+            }
+            let id = reported.class_id(c);
+            if let crate::LabelOracle::Finite(labels) = &label_cache[c] {
+                if !labels.iter().any(|&d| candidate(c, d)) {
+                    continue;
+                }
+            } else if !matches!(label_cache[c], crate::LabelOracle::NoVerdict) {
+                continue;
+            }
+            if subsumer_counts[c] == subsumer_counts[order[0]] {
+                continue;
+            }
+            let prior = source.cached(id);
+            if prior
+                .as_ref()
+                .is_some_and(|row| !row.iter().any(|&d| candidate(c, d)))
+            {
+                continue;
+            }
+            groups += 1;
+            if let Some(mut row) = source.check_parents(id, until, |d| {
+                !candidate(c, d) || prior.as_ref().is_some_and(|old| !old.contains(&d))
+            }) {
+                verified += 1;
+                if let crate::LabelOracle::Finite(old) = &label_cache[c] {
+                    row.retain(|d| old.contains(d));
+                }
+                label_cache[c] = crate::LabelOracle::Finite(row);
+            }
+        }
+        // Every element in a verified model may also narrow another row.
+        // Never replace a wedge verdict or widen a locally retained row.
+        for (c, entry) in label_cache.iter_mut().enumerate() {
+            if matches!(
+                entry,
+                crate::LabelOracle::Finite(_) | crate::LabelOracle::NoVerdict
+            ) && let Some(mut row) = source.cached(reported.class_id(c))
+            {
+                if let crate::LabelOracle::Finite(old) = entry {
+                    row.retain(|d| old.contains(d));
+                    if row.len() == old.len() {
+                        continue;
+                    }
+                }
+                narrowed += 1;
+                *entry = crate::LabelOracle::Finite(row);
+            }
+        }
+    }
+    let group_ms = elapsed_ms(t_tier_walk);
     let mut exact = 0usize;
     let mut finite_rows = 0usize;
     let mut covered = Vec::new();
@@ -6150,15 +6217,28 @@ fn classify_top_down_internal_impl(
         for (c, entry) in label_cache.iter().enumerate() {
             let done = if let crate::LabelOracle::Finite(labels) = entry {
                 finite_rows += 1;
-                labels
+                if labels
                     .iter()
                     .all(|&d| closure.contains(reported.class_id(c), d))
+                {
+                    exact += 1;
+                    true
+                } else if walk && labels.iter().all(|&d| !candidate(c, d)) {
+                    early += 1;
+                    true
+                } else {
+                    false
+                }
             } else {
                 false
             };
-            exact += usize::from(done);
             covered.push(done);
         }
+    }
+    if walk && std::env::var_os("RUSTDL_TIMING").is_some() {
+        eprintln!(
+            "PARENTS groups={groups} verified={verified} narrowed={narrowed} earlier_only={early} group_ms={group_ms}"
+        );
     }
     for tier in &tiers {
         // Each tier member walks the snapshot of `direct_children`
@@ -7625,6 +7705,29 @@ mod tests {
         let (ontology, _prefixes) =
             read(&mut reader, ParserConfiguration::default()).expect("fixture parses");
         ontology
+    }
+
+    #[test]
+    fn bounded_walk_retains_a_parent_entailed_by_both_disjuncts() {
+        let o = parse("Prefix(:=<http://example.org/>)
+            Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+            Ontology(
+                SubClassOf(owl:Thing ObjectUnionOf(ObjectSomeValuesFrom(:r :X) ObjectSomeValuesFrom(:s :Y)))
+                SubClassOf(:A :Base)
+                SubClassOf(:A ObjectUnionOf(:Left :Right))
+                SubClassOf(:Left :Parent)
+                SubClassOf(:Right :Parent)
+                DisjointClasses(:Left :Right)
+                DisjointClasses(:Parent :Other)
+            )");
+        let result = classify_with_global_deadline(&o, std::time::Duration::from_secs(10))
+            .expect("bounded classification");
+        let a = "http://example.org/A";
+        assert!(result.is_subclass(a, "http://example.org/Parent"));
+        assert!(result.is_subclass(a, "http://example.org/Base"));
+        for name in ["Left", "Right", "Other"] {
+            assert!(!result.is_subclass(a, &format!("http://example.org/{name}")));
+        }
     }
 
     #[test]

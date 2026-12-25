@@ -194,7 +194,7 @@ struct Evidence {
     updates: usize,
 }
 pub(super) struct Source {
-    solvers: [std::sync::Mutex<Option<search::Search>>; 3],
+    solvers: [std::sync::Mutex<Option<search::Search>>; 4],
     adaptive: bool,
     overlap_resets: AtomicUsize,
     cost_resets: AtomicUsize,
@@ -389,7 +389,41 @@ impl Source {
             r
         }
     }
+    // On large, time-bounded classifications prefer a broad set of cheap
+    // checked models. Failure, including domain exhaustion, is inconclusive.
+    pub(super) fn cover_probe(
+        &self,
+        id: ClassId,
+        end: Instant,
+        proven: impl Fn(ClassId) -> bool,
+        wedge: impl FnOnce(Instant) -> crate::LabelOracle,
+    ) -> crate::LabelOracle {
+        if let Some(row) = self.cached(id) {
+            self.hits.fetch_add(1, Ordering::Relaxed);
+            return crate::LabelOracle::Finite(row);
+        }
+        let limit = end.min(Instant::now() + Duration::from_millis(25));
+        if let Some(row) = self.try_witness(id, Some(limit), Some(&proven)) {
+            return crate::LabelOracle::Finite(row);
+        }
+        let start = Instant::now();
+        if start >= end {
+            return crate::LabelOracle::NoVerdict;
+        }
+        let result = wedge(end.min(start + Duration::from_millis(2)));
+        self.wedge.record(start);
+        result
+    }
+
     fn witness(&self, id: ClassId, limit: Option<Instant>) -> Option<HashSet<ClassId>> {
+        self.try_witness(id, limit, None)
+    }
+    fn try_witness(
+        &self,
+        id: ClassId,
+        limit: Option<Instant>,
+        proven: Option<&dyn Fn(ClassId) -> bool>,
+    ) -> Option<HashSet<ClassId>> {
         let root = self.roots.get(id.index() as usize).copied().flatten()?;
         if self.running.fetch_add(1, Ordering::Relaxed) >= 2 {
             self.running.fetch_sub(1, Ordering::Relaxed);
@@ -398,7 +432,11 @@ impl Source {
         let end = Instant::now() + Duration::from_secs(2);
         let end = limit.map_or(end, |x| x.min(end));
         self.attempts.fetch_add(1, Ordering::Relaxed);
-        let r = search::find(self, root, end);
+        let r = if let Some(known) = proven {
+            search::find_with_limit(self, root, end, Some(known))
+        } else {
+            search::find(self, root, end)
+        };
         self.running.fetch_sub(1, Ordering::Relaxed);
         if r.is_some() {
             self.checked.fetch_add(1, Ordering::Relaxed);
@@ -430,6 +468,47 @@ mod tests {
     fn key(s: &Source, name: &str) -> usize {
         s.names.m[&format!("<http://ex/{name}>")]
     }
+    #[test]
+    fn coverage_requires_a_checked_witness_and_reuses_it() {
+        use crate::LabelOracle::{Finite, NoVerdict};
+        let s = fixture("SubClassOf(:A :B) DisjointClasses(:B :C)").unwrap();
+        let (a, b, c) = (
+            s.ids[&key(&s, "A")],
+            s.ids[&key(&s, "B")],
+            s.ids[&key(&s, "C")],
+        );
+        let limit = Instant::now() + Duration::from_secs(5);
+        let answer = s.cover_probe(a, limit, |d| d == a, |_| NoVerdict);
+        assert!(
+            matches!(answer,Finite(row) if row.contains(&a) && row.contains(&b) && !row.contains(&c))
+        );
+        let reply = s.cover_probe(b, limit, |d| d == b, |_| unreachable!());
+        assert!(matches!(reply,Finite(row) if row.contains(&b) && !row.contains(&c)));
+        assert_eq!(s.checked.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn small_domains_are_not_a_satisfiability_bound() {
+        use crate::LabelOracle::NoVerdict;
+        let s = fixture("SubClassOf(:A ObjectMinCardinality(4 :r :B))").unwrap();
+        let a = s.ids[&key(&s, "A")];
+        let limit = Instant::now() + Duration::from_secs(5);
+        let mut fallback = false;
+        let result = s.cover_probe(
+            a,
+            limit,
+            |d| d == a,
+            |end| {
+                assert!(end <= limit);
+                fallback = true;
+                NoVerdict
+            },
+        );
+        assert!(fallback && matches!(result, NoVerdict));
+        assert!(s.cached(a).is_none());
+        assert!(s.witness(a, Some(limit)).is_some());
+    }
+
     #[test]
     fn label_probe_preserves_answers_and_retries_only_on_failure() {
         use crate::LabelOracle::{Finite, NoVerdict, Unsat};

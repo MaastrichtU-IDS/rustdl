@@ -5490,6 +5490,9 @@ fn classify_top_down_internal_impl(
             }
         })
     };
+    let cover = finite.is_some()
+        && global_deadline.is_some()
+        && std::env::var("RUSTDL_FINITE_COVER").as_deref() == Ok("1");
     let labels_end = cutoff(45);
     let probes_end = cutoff(60);
     let mut recycled = 0usize;
@@ -5703,6 +5706,17 @@ fn classify_top_down_internal_impl(
                 let Some(source) = finite else {
                     return prepared.classify_labels(class_id, deadline);
                 };
+                if cover && let Some(end) = deadline {
+                    if closure.is_unsatisfiable(class_id) {
+                        return crate::LabelOracle::Unsat;
+                    }
+                    return source.cover_probe(
+                        class_id,
+                        end,
+                        |d| closure.contains(class_id, d),
+                        |limit| prepared.classify_labels(class_id, Some(limit)),
+                    );
+                }
                 source.probe(class_id, deadline, global_deadline.is_some(), |limit| {
                     prepared.classify_labels(class_id, limit)
                 })
@@ -6125,6 +6139,27 @@ fn classify_top_down_internal_impl(
     let walk_left =
         global_deadline.map(|d| d.saturating_duration_since(Instant::now()).as_millis());
     let t_tier_walk = Instant::now();
+    let pre_walk_cuts = stats.timed_out_pairs;
+    // The verified row is an upper bound on the possible named supers.
+    // Saturation is a lower bound. If they meet, no parent search remains,
+    // even if the global deadline expires before this tier is scheduled.
+    let mut exact = 0usize;
+    let mut finite_rows = 0usize;
+    let mut covered = Vec::new();
+    if cover {
+        for (c, entry) in label_cache.iter().enumerate() {
+            let done = if let crate::LabelOracle::Finite(labels) = entry {
+                finite_rows += 1;
+                labels
+                    .iter()
+                    .all(|&d| closure.contains(reported.class_id(c), d))
+            } else {
+                false
+            };
+            exact += usize::from(done);
+            covered.push(done);
+        }
+    }
     for tier in &tiers {
         // Each tier member walks the snapshot of `direct_children`
         // + `top_level` as of tier entry and returns its
@@ -6133,6 +6168,26 @@ fn classify_top_down_internal_impl(
         let tier_results: Result<Vec<(usize, Vec<usize>, ClassificationStats)>, ReasonError> =
             crate::par_map_collect(tier, |&c| {
                 let mut local_stats = ClassificationStats::default();
+                if covered.get(c).copied().unwrap_or(false) {
+                    // Preserve placement for later tiers. Same-tier members
+                    // (including equivalent classes) enter via the matrix.
+                    let id = reported.class_id(c);
+                    let accepted: Vec<_> = closure
+                        .subsumers_of(id)
+                        .into_iter()
+                        .filter_map(|d| reported.report_pos(d))
+                        .filter(|&d| {
+                            subsumer_counts[d] < subsumer_counts[c]
+                                && !unsatisfiable_idxs.contains(&d)
+                        })
+                        .collect();
+                    local_stats.saturation_subsumption_hits = accepted.len();
+                    return Ok((
+                        c,
+                        most_specific(&accepted, &reported, &closure, &direct_supers),
+                        local_stats,
+                    ));
+                }
                 let parents = find_direct_parents_top_down(
                     c,
                     &reported,
@@ -6205,6 +6260,13 @@ fn classify_top_down_internal_impl(
         }
     }
     stats.tier_walk_wall_ms = elapsed_ms(t_tier_walk);
+    if finite.is_some() && std::env::var_os("RUSTDL_TIMING").is_some() {
+        eprintln!(
+            "COVER enabled={} finite_rows={finite_rows} exact={exact} pre_walk_cuts={pre_walk_cuts} walk_cuts={}",
+            usize::from(cover),
+            stats.timed_out_pairs - pre_walk_cuts
+        );
+    }
 
     // Defined-sup sweep: same-tier inferred subsumptions are missed by
     // the parallel walk above ("two same-tier classes don't see each
@@ -7114,7 +7176,16 @@ fn find_direct_parents_top_down(
     // candidate that has a strict descendant also in `accepted`.
     // `visited` guarantees `accepted` has no duplicates, so we skip
     // the final HashSet-dedup ceremony that the pre-Phase-6 path used.
-    let direct_parents: Vec<usize> = accepted
+    Ok(most_specific(&accepted, reported, closure, direct_supers))
+}
+
+fn most_specific(
+    accepted: &[usize],
+    reported: &ReportedClasses,
+    closure: &owl_dl_saturation::Subsumers,
+    direct_supers: &[Vec<usize>],
+) -> Vec<usize> {
+    accepted
         .iter()
         .copied()
         .filter(|&d| {
@@ -7124,8 +7195,7 @@ fn find_direct_parents_top_down(
                         || direct_supers[e].contains(&d))
             })
         })
-        .collect();
-    Ok(direct_parents)
+        .collect()
 }
 
 /// Phase 0 bound-the-tail exploration (diagnostic): record the main-tableau
@@ -7555,6 +7625,33 @@ mod tests {
         let (ontology, _prefixes) =
             read(&mut reader, ParserConfiguration::default()).expect("fixture parses");
         ontology
+    }
+
+    #[test]
+    fn bounded_coverage_preserves_a_diamond_equivalence_and_unrelated_class() {
+        let o = parse("Prefix(:=<http://ex/>) Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+            Ontology(
+                SubClassOf(owl:Thing ObjectUnionOf(ObjectSomeValuesFrom(:r :X) ObjectSomeValuesFrom(:s :Y)))
+                SubClassOf(:A :B) SubClassOf(:A :C)
+                SubClassOf(:B :D) SubClassOf(:C :D)
+                EquivalentClasses(:A :Alias)
+                DisjointClasses(:A :Other)
+            )");
+        let result = classify_with_global_deadline(&o, std::time::Duration::from_secs(10))
+            .expect("bounded classification");
+        for sub in ["A", "Alias"] {
+            let iri = format!("http://ex/{sub}");
+            for sup in ["A", "Alias", "B", "C", "D"] {
+                assert!(result.is_subclass(&iri, &format!("http://ex/{sup}")));
+            }
+            assert!(!result.is_subclass(&iri, "http://ex/Other"));
+            // Every model requires a successor in X or Y. Neither class
+            // is required at the root, even if a small model reuses it.
+            assert!(!result.is_subclass(&iri, "http://ex/X"));
+            assert!(!result.is_subclass(&iri, "http://ex/Y"));
+        }
+        assert!(!result.is_subclass("http://ex/B", "http://ex/C"));
+        assert!(!result.is_subclass("http://ex/C", "http://ex/B"));
     }
 
     /// #792: while the outer classification still owns its pre-check signals,

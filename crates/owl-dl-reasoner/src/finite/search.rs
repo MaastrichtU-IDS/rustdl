@@ -248,6 +248,15 @@ fn mark(e: &Expr, n: &Names, on: &mut [bool]) {
 }
 
 pub(super) fn find(source: &Source, root: usize, end: Instant) -> Option<HashSet<ClassId>> {
+    find_with_limit(source, root, end, None)
+}
+
+pub(super) fn find_with_limit(
+    source: &Source,
+    root: usize,
+    end: Instant,
+    proven: Option<&dyn Fn(ClassId) -> bool>,
+) -> Option<HashSet<ClassId>> {
     let n = &source.names;
     let axs = &source.axioms;
     let mut on = vec![false; n.v.len()];
@@ -304,7 +313,14 @@ pub(super) fn find(source: &Source, root: usize, end: Instant) -> Option<HashSet
         .filter_map(|(i, &flag)| flag.then_some(i))
         .collect();
     source.select.record(start);
-    for (slot, (d, ms)) in source.solvers.iter().zip([(2, 100), (10, 450), (16, 1450)]) {
+    // Keep distinct domain sizes in distinct solver slots.
+    let schedule: &[(usize, usize, u64)] = if proven.is_some() {
+        &[(0, 2, 12), (3, 3, 13)]
+    } else {
+        &[(0, 2, 100), (1, 10, 450), (2, 16, 1450)]
+    };
+    for &(index, d, ms) in schedule {
+        let slot = &source.solvers[index];
         if Instant::now() >= end {
             return None;
         }
@@ -382,13 +398,33 @@ pub(super) fn find(source: &Source, root: usize, end: Instant) -> Option<HashSet
             }
         }
         assumptions[1..].sort_unstable_by_key(|lit| lit.var().idx());
+        // Seek a model that refutes all unresolved named candidates at once.
+        // These are assumptions for element zero in this solve only. If
+        // infeasible, retain the original unrestricted witness search.
+        let base_len = assumptions.len();
+        if let Some(known) = proven {
+            for (&(t, i, j), &v) in &s.vars {
+                if i == 0
+                    && j == d
+                    && t != root
+                    && on[t]
+                    && source.ids.get(&t).is_some_and(|&id| !known(id))
+                {
+                    assumptions.push(!v);
+                }
+            }
+            assumptions[base_len..].sort_unstable_by_key(|lit| lit.var().idx());
+        }
         source.encode.record(phase_start);
         if Instant::now() >= until {
             continue;
         }
         let encode_duration = phase_start.elapsed();
         let phase_start = Instant::now();
-        let solved = s.b.solve_limited(&assumptions);
+        let mut solved = s.b.solve_limited(&assumptions);
+        if solved == lbool::FALSE && assumptions.len() > base_len && Instant::now() < until {
+            solved = s.b.solve_limited(&assumptions[..base_len]);
+        }
         source.solve.record(phase_start);
         let solve_duration = phase_start.elapsed();
         if s.queries == 0 {

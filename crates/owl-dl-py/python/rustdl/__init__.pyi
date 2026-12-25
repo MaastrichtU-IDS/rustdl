@@ -65,8 +65,9 @@ class Classification:
         """`(axioms, vacuous)`: n-ary axioms that repeated an operand, and those
         of them left with one operand (#538). The operands are a set (OWL 2
         Structural Specification §2.1): `DisjointClasses(:C :C)` says nothing.
-        Never counted against `completeness_guaranteed`; the same counts as
-        `classify --json`'s `collapsed_operands`."""
+        The same counts as in `classify --json`'s `collapsed_operands`. A repeated
+        class in `DisjointClasses` or `DisjointUnion` makes `completeness_guaranteed`
+        false, since some reasoners read it as empty (#775)."""
         ...
     @property
     def prep_timed_out(self) -> bool:
@@ -188,7 +189,8 @@ class Classification:
     def matrix_closure_added_pairs(self) -> int:
         """How many pairs the transitive closure of the recorded relation added
         (#448, `RUSTDL_CLASSIFY_CLOSE_MATRIX`, default on): pairs recorded
-        "not subsumed" that recorded subsumptions imply. Each is sound; `complete`
+        "not subsumed" that recorded subsumptions imply, and pairs that follow from an
+        edge reversed between two singleton classes (#775). Each is sound; `complete`
         is unchanged. 0 when the closure is off (`=0`)."""
         ...
     def is_subclass(self, sub: str, sup: str) -> bool:

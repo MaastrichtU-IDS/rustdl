@@ -12,6 +12,7 @@
 //! Phase 6's consequence-based saturation engine is the planned
 //! acceleration.
 
+mod path_domains;
 pub mod session;
 
 use std::collections::{HashMap, HashSet};
@@ -1093,9 +1094,10 @@ pub struct ClassificationStats {
     /// in the EL closure (sound by construction). Added directly, no tableau.
     pub defined_sub_sweep_recovered: usize,
     /// #448 (`RUSTDL_CLASSIFY_CLOSE_MATRIX`): subsumptions added by closing the
-    /// recorded relation transitively. Non-zero only where a pair was recorded "not
+    /// recorded relation transitively. Non-zero where a pair was recorded "not
     /// subsumed" (a cut, or a trusted wedge `Sat`) while a chain through it was
-    /// recorded; every added pair follows from recorded, sound ones. Diagnostic.
+    /// recorded, or where an edge reversed between two singleton classes (#775) has
+    /// consequences; every added pair follows from recorded, sound ones. Diagnostic.
     pub matrix_closure_added_pairs: usize,
     /// #564: classify-wedge fixpoints the merge-churn guard stopped
     /// (`RUSTDL_WEDGE_MERGE_CHURN_GUARD`): each built nodes only to merge them away
@@ -1379,6 +1381,10 @@ impl ClassificationStats {
     ///     role, and `RUSTDL_NONSIMPLE_DROP=1` drops the axioms, so with the rest pure EL
     ///     (a transitive role) the gate would otherwise certify a run that missed them.
     ///
+    /// 16. no `DisjointClasses` or `DisjointUnion` axiom repeated a class (#775,
+    ///     `collapsed_operands.class_disjointness`). The operands are a set (#538), so
+    ///     nothing is missed under rustdl's reading; a list reader finds that class empty.
+    ///
     /// `docs/assurance/completeness-guarantee-ledger.md` records each condition
     /// with its source issue, the CLI/Python field that reports it and the test
     /// that pins it, plus the signals deliberately left out. A new completeness
@@ -1422,6 +1428,9 @@ impl ClassificationStats {
             && self.derived_same_undecided == 0
             && !self.consistency_undetermined
             && self.dropped.is_empty()
+            // Other readers can retain a duplicate as a self-disjointness
+            // constraint. Keep #538 semantics but withhold the certificate.
+            && self.collapsed_operands.class_disjointness == 0
             && self.nonsimple_out_of_profile == 0
             && !self.relies_on_trusted_consistency
             && (!self.universal_role_ordinary || self.inconsistent)
@@ -1455,6 +1464,59 @@ impl Classification {
     /// value now, at construction.
     fn mark_rows_transitive(&mut self) {
         self.skip_covered_supers = fast_direct_skip_enabled();
+    }
+
+    fn finish_hierarchy(
+        &mut self,
+        internal: &InternalOntology,
+        reported: &ReportedClasses,
+        prepared: &PreparedOntology,
+        deadline: Option<std::time::Instant>,
+    ) {
+        // A cut pair cannot invalidate positive proofs on other paths.
+        // A new inclusion between singleton classes must be reversed too.
+        let paths = prepared.wedge_hierarchy_blind()
+            && crate::classify_role_hierarchy_enabled()
+            && path_domains::infer(self, internal, reported, &prepared.hierarchy, deadline);
+        self.reverse_singleton_edges(internal);
+        self.close_matrix();
+        if paths {
+            path_domains::propagate_empty(self, internal, reported);
+        }
+    }
+
+    /// If B ≡ {b} and A ≡ {a}, B ⊑ A entails b=a. Reverse only
+    /// proven edges between inhabited singletons. Ordinary subclasses
+    /// of A may be empty. The usual closure carries these edges through
+    /// intermediate classes and down to their descendants.
+    fn reverse_singleton_edges(&mut self, internal: &InternalOntology) {
+        let mut singletons = HashSet::new();
+        for ax in &internal.axioms {
+            let Axiom::EquivalentClasses(xs) = ax else {
+                continue;
+            };
+            if !xs
+                .iter()
+                .any(|x| matches!(internal.concepts.get(*x), ConceptExpr::Nominal(_)))
+            {
+                continue;
+            }
+            for x in xs {
+                if let ConceptExpr::Atomic(id) = internal.concepts.get(*x)
+                    && let Some(&i) = self.index.get(internal.vocabulary.class_iri(*id))
+                    && !self.unsatisfiable_idxs.contains(&i)
+                {
+                    singletons.insert(i);
+                }
+            }
+        }
+        for &i in &singletons {
+            for j in self.entailed.row_ascending(i) {
+                if i != j && singletons.contains(&j) {
+                    self.entailed.insert(j, i);
+                }
+            }
+        }
     }
 
     /// #448: make the matrix transitive, so `is_subclass` agrees with the hierarchy
@@ -2636,7 +2698,7 @@ fn classify_internal_with_timeout_impl(
         direct_index: std::sync::OnceLock::new(),
         skip_covered_supers: false,
     };
-    c.close_matrix();
+    c.finish_hierarchy(internal, &reported, &prepared, None);
     Ok(c)
 }
 
@@ -6714,7 +6776,7 @@ fn classify_top_down_internal_impl(
         direct_index: std::sync::OnceLock::new(),
         skip_covered_supers: false,
     };
-    c.close_matrix();
+    c.finish_hierarchy(internal, &reported, &prepared, global_deadline);
     Ok(c)
 }
 

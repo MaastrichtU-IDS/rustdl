@@ -7,6 +7,29 @@ All notable changes to rustdl are documented here. Format is based on
 ## [Unreleased]
 
 ### Fixed
+- Recover named domains and ranges from required property paths when the signed
+  role hierarchy exceeds the classification limit (#775).
+- RDF/XML input that declares a property as both an annotation and a data property is now
+  reported in `dropped`, and `classify` withholds its completeness guarantee. Literal values of
+  such a property are read as annotations; since 0.8.1 this could silently hide an
+  inconsistency (#775, #862).
+- `classify` finds the missing subsumptions between classes that are each equivalent to a
+  single individual: if `{b} ⊑ {a}`, the two are equal (#775, #863).
+- `rdf:XMLLiteral` values are recognised as distinct from text and the XML Schema types, so a
+  plain or language-tagged value outside an `rdf:XMLLiteral` range is a contradiction (#775, #864).
+- The union of `xsd:dateTime` and `xsd:dateTimeStamp` is read as `xsd:dateTime` instead of
+  being dropped (#775, #865).
+- A class that needs an `owl:rational` value of a property whose range lists only strings is
+  now unsatisfiable (#775, #866).
+- `classify` no longer guarantees completeness when a `DisjointClasses` or `DisjointUnion`
+  axiom repeats a class. The operands are still read as a set (#538), but some reasoners read
+  the repeat as making that class empty. `collapsed_operands.class_disjointness` counts these
+  axioms (#775, #867).
+- `classify` and `consistent` find more unsatisfiable classes and inconsistent ontologies at the
+  defaults: a node is no longer reused when its parent has obligations that the parent of
+  the node it is compared with lacks (#661, #839). This check has its own limit and its own
+  place in the fallback after a stall, and classes that require a class it finds
+  unsatisfiable are reported too.
 - Preserve extra assertions on RDF/XML list cells. Count unmapped statements
   in `dropped` and withhold the completeness guarantee (#853).
 - `classify` and `consistent` no longer reuse a blocking node whose ancestors lack a
@@ -17,11 +40,8 @@ All notable changes to rustdl are documented here. Format is based on
   Every probe that a guard can stall, including the shared `ABox` base and the
   derived-equality and `realize` witness probes, falls back to the previous blocking rules.
   No such retry runs past the overall limit (`--global-timeout-ms`, or a bounded query's own).
-- `classify` and `consistent` also no longer reuse a blocking node where that hides a
-  maximum that a child puts on its parent, or a witness that a maximum of one forces
-  onto the parent's predecessor (`im1` and `cx2` in #661, #839). This check has its own
-  limit and its own place in the fallback, and classes that require a class it finds
-  unsatisfiable are reported too.
+- Infer common types for enumerated individuals from asserted property
+  domains and ranges, including inverse assertions (#775).
 
 ## [0.8.2] — 2026-12-25
 

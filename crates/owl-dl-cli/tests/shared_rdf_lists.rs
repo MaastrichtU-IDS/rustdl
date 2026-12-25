@@ -317,3 +317,56 @@ fn json_consistent_and_realize_warn_about_leftovers() {
         assert_eq!(v["dropped"]["RDF/XML: unmapped triples"], 1);
     }
 }
+
+#[test]
+fn list_cell_class_assertions_survive_stitching() {
+    for shared in [false, true] {
+        for marker in ["<rdf:rest>", "<rdf:rest rdf:resource="] {
+            let xml = document(shared, false, "").replacen(
+                marker,
+                &format!(
+                    r#"<rdf:type rdf:resource="http://www.w3.org/2002/07/owl#Nothing"/>{marker}"#
+                ),
+                1,
+            );
+            let out = run(&xml, "classify", &["--json"]);
+            assert!(out.status.success(), "{out:?}");
+            let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+            assert_eq!(v["consistent"], false, "{shared} {marker}");
+            assert_eq!(v["dropped"], serde_json::json!({}));
+        }
+    }
+}
+
+#[test]
+fn list_cell_is_not_the_intersection_it_encodes() {
+    for shared in [false, true] {
+        let xml = document(shared, false, "").replacen(
+            "<rdf:rest>",
+            r##"<owl:equivalentClass rdf:resource="#B"/><rdf:rest>"##,
+            1,
+        );
+        let v = partial(&xml);
+        assert_eq!(v["dropped"]["RDF/XML: unmapped triples"], 1);
+        pairs(&v, &[("X", "A"), ("X", "B"), ("Y", "A"), ("Y", "B")]);
+        let typed = document(shared, false, "").replace("<rdf:rest>", r#"<rdf:type rdf:resource="http://www.w3.org/1999/02/22-rdf-syntax-ns#List"/><rdf:rest>"#);
+        classify(&typed);
+    }
+}
+
+#[test]
+fn list_cell_object_property_assertion_enforces_domain() {
+    let extra = r##"<owl:ObjectProperty rdf:about="#p">
+       <rdfs:domain rdf:resource="http://www.w3.org/2002/07/owl#Nothing"/>
+    </owl:ObjectProperty>"##;
+    let xml = document(false, false, extra).replacen(
+        "<rdf:rest>",
+        r##"<e:p xmlns:e="http://gen.rustdl/o#" rdf:resource="#z"/><rdf:rest>"##,
+        1,
+    );
+    let out = run(&xml, "classify", &["--json"]);
+    assert!(out.status.success(), "{out:?}");
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["consistent"], false);
+    assert_eq!(v["dropped"], serde_json::json!({}));
+}

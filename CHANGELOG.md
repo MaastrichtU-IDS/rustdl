@@ -7,6 +7,8 @@ All notable changes to rustdl are documented here. Format is based on
 ## [Unreleased]
 
 ### Fixed
+- Preserve extra assertions on RDF/XML list cells. Count unmapped statements
+  in `dropped` and withhold the completeness guarantee (#853).
 - Recover logical RDF/XML assertions on the ontology IRI that the parser
   read as annotations. Count unresolved candidates in `dropped` and withhold
   the completeness guarantee (#853).

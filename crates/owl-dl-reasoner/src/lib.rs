@@ -7424,7 +7424,7 @@ impl HyperCache {
         sub: owl_dl_core::ir::ClassId,
         sup: owl_dl_core::ir::ClassId,
         deadline: Option<std::time::Instant>,
-    ) -> (HyperVerdict, bool) {
+    ) -> (HyperVerdict, bool, bool) {
         use owl_dl_tableau::hyper::HyperResult;
         let (result, stats) = if crate::iterative_deepening_enabled() {
             self.decide_iterative_deepening(sub, sup, deadline)
@@ -7450,11 +7450,15 @@ impl HyperCache {
             let marker = owl_dl_core::ir::ClassId::new(dp.marker_base + sup.index());
             if let Some((HyperResult::Unsat, _)) = dp.probe(&[sub, marker], self.hard_deadline) {
                 dprime_bump(5);
-                return (HyperVerdict::Subsumed, false);
+                return (HyperVerdict::Subsumed, false, false);
             }
             dprime_bump(6);
         }
-        (verdict, stats.abox_blind)
+        (
+            verdict,
+            stats.abox_blind,
+            result == HyperResult::Stalled && stats.deadline_cut,
+        )
     }
 
     /// Iterative-deepening driver for the classify per-pair oracle
@@ -7592,6 +7596,9 @@ impl HyperCache {
             // The CALLER's deadline bounds the LOOP: never start a level after
             // it passes, so deepening cannot multiply the per-pair budget.
             if owl_dl_tableau::hyper::past(credited(deadline, credit, hard)) {
+                // The caller's budget prevented another level. An
+                // intermediate shallow timeout alone does not count.
+                level.1.deadline_cut = true;
                 break;
             }
             // Once the shallow budget is spent, jump straight to the final
@@ -15693,6 +15700,7 @@ impl PreparedOntology {
         self.hyper_decide_blind(sub, sup, deadline).0
     }
 
+    /// Also returns whether the final stall was a deadline cut (#872).
     /// [`Self::hyper_decide`], plus whether a `NotSubsumed` came from an
     /// `ABox`-blind wedge model (#533). The caller decides whether it trusts the
     /// verdict, so it counts the model ([`Self::note_abox_blind_pair`]).
@@ -15701,10 +15709,10 @@ impl PreparedOntology {
         sub: owl_dl_core::ir::ClassId,
         sup: owl_dl_core::ir::ClassId,
         deadline: Option<std::time::Instant>,
-    ) -> (HyperVerdict, bool) {
+    ) -> (HyperVerdict, bool, bool) {
         self.hyper
             .as_ref()
-            .map_or((HyperVerdict::NoWedge, false), |hc| {
+            .map_or((HyperVerdict::NoWedge, false, false), |hc| {
                 hc.decide_blind(sub, sup, deadline)
             })
     }

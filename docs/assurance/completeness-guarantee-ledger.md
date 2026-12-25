@@ -155,6 +155,7 @@ completeness". Considered and rejected: reporting the give-up as
 
 | Signal | Why it is not a separate condition |
 |---|---|
+| `recovered_wedge_timeouts` (#872) | Rust, CLI JSON and Python count pairs the main tableau decided after the wedge ran out of time. On such inputs the result can vary with timing. The pairs have verdicts, so this diagnostic leaves `incomplete`, Python `complete` and the guarantee unchanged. When the count is positive, the `wedge_hierarchy_blind` warning mentions the variation. |
 | `prep_timed_out`, `conversion_timed_out` | Covered by condition 2: `classify_prep_timeout` bumps `timed_out_pairs` and forces `fragment = OutOfFragment`. |
 | `parse_timed_out` (CLI only) | Nothing was read. `parse_timed_out_classify_json` in `json_out.rs` sets `completeness_guaranteed: false` directly, pinned by `parse_deadline.rs`. |
 | `trusted_sat_refutations` | Excluded by composition, not by the predicate: a PureEl classification is answered by the saturator and never consults the wedge's trusted `Sat`, for a pair or for a class. If PureEl ever routes pairs or unsat probes through the wedge, this needs a condition. Since #568 the count covers every classify channel that trusts a wedge `Sat` (per-pair refutations, label-cache prunes, snapshot replays, and classes taken as satisfiable from their label) and exempts no fragment, so it reads non-zero on `Horn` too; it is 0 on PureEl by construction, pinned by `nn_cascade.rs` `issue_568_pure_el_reads_zero_trusted_sat`. The consistency wedge's `Sat` is the other trust site, and it is condition 8. |

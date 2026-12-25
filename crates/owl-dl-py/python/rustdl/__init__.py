@@ -285,7 +285,13 @@ def _warn_if_incomplete(result: "Classification") -> "Classification":
             "off: RUSTDL_CLASSIFY_ROLE_HIERARCHY=0, or the role closure exceeded "
             "RUSTDL_CLASSIFY_ROLE_HIERARCHY_MAX_CLOSURE), so entailments that need "
             "sub-role, inverse or symmetric reasoning may be missing. It is still "
-            "sound (no false subsumptions); check result.wedge_hierarchy_blind.",
+            "sound (no false subsumptions); check result.wedge_hierarchy_blind."
+            + (
+                " The main tableau decided pairs after the wedge ran out of time. "
+                "The result can vary between runs."
+                if result.recovered_wedge_timeouts > 0
+                else ""
+            ),
             IncompleteClassificationWarning,
             stacklevel=3,
         )

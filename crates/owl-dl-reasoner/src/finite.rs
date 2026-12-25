@@ -594,7 +594,7 @@ mod tests {
         let ir = convert_ontology(&o).unwrap();
         Source::build(&o, &ir, None)
     }
-    fn fixture(extra: &str) -> Option<Source> {
+    pub(super) fn fixture(extra: &str) -> Option<Source> {
         source(&format!(
             "Prefix(:=<http://ex/>) Prefix(owl:=<http://www.w3.org/2002/07/owl#>) Ontology(Declaration(Class(:A)) {CHOICE} {extra})"
         ))
@@ -1422,29 +1422,88 @@ mod tests {
             }
         }
     }
+    fn residual_groups(
+        s: &Source,
+        id: &str,
+    ) -> std::collections::BTreeMap<String, HashSet<ClassId>> {
+        use std::{fs, path::PathBuf};
+        let traces = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../scripts/ore-modules");
+        let mut groups = std::collections::BTreeMap::<String, HashSet<ClassId>>::new();
+        for line in fs::read_to_string(traces.join(format!("{id}.residual.tsv")))
+            .unwrap()
+            .lines()
+        {
+            let mut fields = line
+                .split('\t')
+                .map(|iri| iri.replace("obo:", "http://purl.obolibrary.org/obo/"));
+            let row = groups.entry(fields.next().unwrap()).or_default();
+            for target in fields {
+                assert!(row.insert(s.ids[&s.names.m[&format!("<{target}>")]]));
+            }
+        }
+        groups
+    }
+
+    // Timings are observations. Require a checked countermodel for each
+    // target at least once, without making every short trial a CI gate.
+    #[test]
+    #[ignore = "requires ORE 11196 and release-mode SAT budgets"]
+    fn replay_dense_roots() {
+        let path = std::path::PathBuf::from(std::env::var_os("RUSTDL_ORE_DIR").unwrap())
+            .join("ore_ont_11196.owl");
+        let mut s = source(&std::fs::read_to_string(path).unwrap()).unwrap();
+        s.verification = None;
+        s.compact = true;
+        let mut rows: Vec<_> = residual_groups(&s, "11196")
+            .into_iter()
+            .filter(|(_, r)| r.len() >= 90)
+            .collect();
+        assert_eq!(
+            rows.iter().map(|(_, r)| r.len()).collect::<Vec<_>>(),
+            [106, 95]
+        );
+        let mut solved = HashSet::new();
+        for ms in [400, 350, 300] {
+            for reverse in [false, true] {
+                if reverse {
+                    rows.reverse();
+                }
+                for (root, targets) in &rows {
+                    // Retain the solver pool but require fresh certificates.
+                    *s.evidence.lock().unwrap() = Evidence::default();
+                    let class = s.ids[&s.names.m[&format!("<{root}>")]];
+                    let start = Instant::now();
+                    let result = s.large_row(class, start + Duration::from_millis(ms), |b| {
+                        !targets.contains(&b)
+                    });
+                    let count = result.map_or(0, |row| targets.difference(&row).count());
+                    println!(
+                        "DENSE {root} ms={ms} reverse={reverse} checked={count} elapsed_ms={}",
+                        start.elapsed().as_millis()
+                    );
+                    if count == targets.len() {
+                        solved.insert(class);
+                    }
+                }
+                if reverse {
+                    rows.reverse();
+                }
+            }
+        }
+        assert_eq!(solved.len(), 2);
+    }
+
     #[test]
     #[ignore = "requires ORE sources and fixed walk residuals"]
     fn profile_large_rows() {
         use std::{fs, path::PathBuf};
         let files = PathBuf::from(std::env::var_os("RUSTDL_ORE_DIR").unwrap());
-        let traces = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../scripts/ore-modules");
+
         for (id, expected) in [("11196", 249), ("11553", 373)] {
             let path = files.join(format!("ore_ont_{id}.owl"));
             let mut s = source(&fs::read_to_string(path).unwrap()).unwrap();
             s.verification = None;
-            let mut groups = std::collections::BTreeMap::<String, HashSet<ClassId>>::new();
-            for line in fs::read_to_string(traces.join(format!("{id}.residual.tsv")))
-                .unwrap()
-                .lines()
-            {
-                let mut fields = line
-                    .split('\t')
-                    .map(|iri| iri.replace("obo:", "http://purl.obolibrary.org/obo/"));
-                let row = groups.entry(fields.next().unwrap()).or_default();
-                for target in fields {
-                    assert!(row.insert(s.ids[&s.names.m[&format!("<{target}>")]]));
-                }
-            }
+            let groups = residual_groups(&s, id);
             let mut unresolved = 0;
             let mut total = 0;
             for (root, targets) in groups {

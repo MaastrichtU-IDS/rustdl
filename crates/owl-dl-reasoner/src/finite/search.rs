@@ -169,6 +169,24 @@ impl Search {
         self.scratch = buf;
     }
 
+    // Order the non-root elements by a prefix of their class labels.
+    // These are search restrictions, never consequences of the ontology.
+    // In particular, element 1 can be pinned by an assertion. Failure
+    // under this order is inconclusive and this solver must stay private.
+    fn order_elements(&mut self, labels: &[usize]) {
+        for i in 1..self.n - 1 {
+            let mut equal = self.yes;
+            for &name in labels {
+                let left = self.atom(name, i, self.n);
+                let right = self.atom(name, i + 1, self.n);
+                self.short([!equal, left, !right]);
+                // Under equal, 01 is forbidden. Only 10 breaks the tie.
+                let differs = self.and(vec![left, !right]);
+                equal = self.and(vec![equal, !differs]);
+            }
+        }
+    }
+
     fn atom(&mut self, r: usize, i: usize, j: usize) -> Lit {
         let index = self.vars.index(r, i, j, self.n);
         let v = self.vars.literals[index];
@@ -567,6 +585,62 @@ impl Index {
         Some(state)
     }
 }
+// Multiple demands on the same role leave many interchangeable
+// successor assignments. Try the ordered search first in this case.
+fn repeated_role(source: &Source, relevant: &[usize], root: usize) -> bool {
+    let mut roles = HashSet::new();
+    relevant.iter().any(|&i| {
+        let ax = &source.axioms[i];
+        source.names.v[ax.t] == "SubClassOf"
+            && ax.a[0].t == root
+            && source.names.v[ax.a[1].t] == "ObjectSomeValuesFrom"
+            && !roles.insert(ax.a[1].a[0].t)
+    })
+}
+
+// Pick a deterministic vocabulary for the ordering, starting with the
+// root and following positive inclusions. This is only a priority list.
+fn order_labels(source: &Source, relevant: &[usize], root: usize, end: Instant) -> Vec<usize> {
+    fn collect(n: &Names, expr: &Expr, labels: &mut Vec<usize>) {
+        if labels.len() >= 64 {
+            return;
+        }
+        match n.v[expr.t].as_str() {
+            "ObjectIntersectionOf" => {
+                for arg in &expr.a {
+                    collect(n, arg, labels);
+                }
+            }
+            "ObjectSomeValuesFrom" => collect(n, &expr.a[1], labels),
+            iri if iri.starts_with('<') && !labels.contains(&expr.t) => labels.push(expr.t),
+            _ => {}
+        }
+    }
+    let mut labels = vec![root];
+    let n = &source.names;
+    loop {
+        let before = labels.len();
+        for &index in relevant {
+            if labels.len() >= 64 || Instant::now() >= end {
+                return labels;
+            }
+            let ax = &source.axioms[index];
+            match n.v[ax.t].as_str() {
+                "SubClassOf" if labels.contains(&ax.a[0].t) => collect(n, &ax.a[1], &mut labels),
+                "EquivalentClasses" if ax.a.iter().any(|a| labels.contains(&a.t)) => {
+                    for arg in &ax.a {
+                        collect(n, arg, &mut labels);
+                    }
+                }
+                _ => {}
+            }
+        }
+        if before == labels.len() {
+            return labels;
+        }
+    }
+}
+
 pub(super) fn find(source: &Source, root: usize, end: Instant) -> Option<HashSet<ClassId>> {
     find_with_limit(source, root, end, None, Query::Label)
 }
@@ -600,9 +674,8 @@ pub(super) fn find_with_limit(
     let schedule: &[(usize, u64)] = if query == Query::Local {
         &[(4, 50), (6, 100)]
     } else if query == Query::Large {
-        // Keep a cheap first attempt, then spend the remaining allowance
-        // on one larger domain. Avoid retaining two intermediate CNFs.
-        &[(8, 145), (12, 255)]
+        // The last slot is only used for dense rows.
+        &[(8, 145), (12, 255), (12, 400)]
     } else if query != Query::Label {
         &[(3, 18)]
     } else if proven.is_some() {
@@ -623,7 +696,15 @@ pub(super) fn find_with_limit(
         Query::Module(size) => &[(size, 150_000)],
         _ => schedule,
     };
-    for &(d, ms) in schedule {
+    let mut dense = false;
+    let mut order_first = false;
+    for (attempt, &(d, ms)) in schedule.iter().enumerate() {
+        let portfolio = query == Query::Large && dense;
+        if query == Query::Large && attempt == 2 && !portfolio {
+            break;
+        }
+        let ordered = portfolio && (order_first == (attempt == 1));
+        let ms = if portfolio && attempt == 1 { 260 } else { ms };
         let slot = &source.solvers[d];
         if Instant::now() >= end {
             return None;
@@ -632,10 +713,15 @@ pub(super) fn find_with_limit(
         let until = end.min(Instant::now() + Duration::from_millis(ms));
         // A pool belongs to one parsed source. Lease by domain size so
         // concurrent queries cannot mutate a live solver or share assumptions.
-        let prior = slot
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
+        // Fresh encodings give both attempts stable variable order,
+        // independent of earlier rows and their learned clauses.
+        let prior = if portfolio {
+            None
+        } else {
+            slot.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take()
+        };
         let prior = prior.filter(|old| {
             if !source.adaptive {
                 return true;
@@ -676,6 +762,10 @@ pub(super) fn find_with_limit(
             s.encoded[i] = true;
             appended += 1;
         }
+        if ordered && !s.cut {
+            let labels = order_labels(source, &relevant, root, until);
+            s.order_elements(&labels);
+        }
         source.clauses.fetch_add(s.cnf - before, Relaxed);
         s.encoded_count += appended;
         source.appended.fetch_add(appended, Relaxed);
@@ -685,6 +775,17 @@ pub(super) fn find_with_limit(
             source.encode.record(phase_start);
             continue;
         }
+        // For expensive encodings keep most of the existing row budget
+        // for two independent attempts on the larger domain.
+        let until = if query == Query::Large && d == 8 && s.cnf >= 150_000 {
+            dense = true;
+            order_first = repeated_role(source, &relevant, root);
+            s.end = until.min(phase_start + Duration::from_millis(40));
+            s.b.cb_mut().0 = s.end;
+            s.end
+        } else {
+            until
+        };
         let assumption_start = Instant::now();
         let root_lit = s.atom(root, 0, d);
         let (mut assumptions, base_len) = if let Some(classes) = &s.classes {
@@ -757,7 +858,8 @@ pub(super) fn find_with_limit(
         s.queries += 1;
         // Bound accumulated clauses, assumptions and learned state.
         let release = |state: Search| {
-            if !retire
+            if !portfolio
+                && !retire
                 && state.queries < 64
                 && state.cnf < 500_000
                 && state.b.is_ok()
@@ -961,6 +1063,62 @@ mod tests {
         assert_ne!(value, state.exists(&names, 1, &first, 0));
         assert_ne!(value, state.exists(&names, 0, &second, 0));
         assert_ne!(value, state.exists(&names, 0, &first, 1));
+    }
+
+    #[test]
+    fn ordering_ignores_root_and_only_breaks_ties_on_equal_prefixes() {
+        let mut state = Search::new(3, 0, Instant::now() + Duration::from_secs(5), true);
+        state.order_elements(&[4, 5]);
+        for bits in 0..64 {
+            let mut fixed = vec![];
+            for element in 0..3 {
+                for col in 0..2 {
+                    let lit = state.atom(4 + col, element, 3);
+                    fixed.push(if bits & (2 << (element * 2)) >> col == 0 {
+                        !lit
+                    } else {
+                        lit
+                    });
+                }
+            }
+            let left = (bits >> 2) & 3;
+            let right = (bits >> 4) & 3;
+            let result = state.b.solve_limited(&fixed);
+            assert_eq!(
+                result,
+                if left >= right {
+                    lbool::TRUE
+                } else {
+                    lbool::FALSE
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn pinned_element_can_block_ordering_without_blocking_ordinary_retry() {
+        let mut source = super::super::tests::fixture(
+            "SubClassOf(:A ObjectMinCardinality(9 :r :A))
+             SubClassOf(:A ObjectSomeValuesFrom(:r :B))
+             SubClassOf(:A ObjectSomeValuesFrom(:r :C))
+             ClassAssertion(ObjectComplementOf(:A) :fixed)",
+        )
+        .expect("supported fixture");
+        let root = source.names.m["<http://ex/A>"];
+        let relevant: Vec<_> = (0..source.axioms.len()).collect();
+        assert!(repeated_role(&source, &relevant, root));
+        // Simulate a large leased solver without generating padding axioms.
+        source.adaptive = false;
+        let end = Instant::now() + Duration::from_secs(3);
+        let mut seed = Search::new(8, source.axioms.len(), end, true);
+        seed.cnf = 150_000;
+        *source.solvers[8].lock().expect("slot") = Some(seed);
+        // Element 1 is not A. Ordering by A first therefore rules out
+        // every A after it, yet nine A elements are required.
+        let class = source.ids[&root];
+        assert!(source.large_row(class, end, |_| true).is_some());
+        assert!(source.cached(class).is_some());
+        assert!(source.solvers[12].lock().expect("slot").is_none());
     }
 
     #[test]

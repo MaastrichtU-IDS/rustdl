@@ -711,8 +711,8 @@ Two independent opt-in switches extend the preceding experiment.
   and whether expansion reached its cap.
 * `RUSTDL_LARGE_PROBE=1` extends the deadline-bounded local finite walk.
   On the first candidate left open after a small row, try a single
-  additional row search with 8 and 12 elements (145 and 255 ms
-  respectively). The budget is capped at 400 ms and the
+  additional row search with 8 and 12 elements (normally 145 and 255 ms,
+  with a separate schedule for dense encodings described below). The budget is capped at 400 ms and the
   remaining global time. With a known row the per-pair allowance times
   its remaining candidate count also bounds this search. The existing
   4- and 6-element row retains its own budget. Neither switch changes
@@ -897,3 +897,69 @@ Both builds recovered all of them at 15 s and remained incomplete.
 A separate HermiT audit confirmed the 90 and 95 distinct trusted
 refutations logged on 5260 and 7712 across the 3 s and 15 s runs.
 HermiT independently confirmed all 890 additions on 7361.
+
+### Dense 11196 rows and query ordering
+
+The 8-element solver can grow through reuse. If its encoding contains
+at least 150,000 clauses, limit its remaining solve time to what is left
+of 40 ms from the start of this attempt. Encoding may already have used
+that much. Try fresh 12-element solvers in two orders, giving the first
+up to 260 ms and the second the remaining row allowance. All attempts
+share the original global and per-row limits. Smaller encodings retain
+the previous schedule. These cutoffs are empirical.
+
+One solver orders non-root elements by a descending lexicographic
+comparison over at most 64 class labels. It starts with the queried
+class and follows positive named inclusions, intersections and existential
+fillers in source order after canonical sorting. The other solver uses
+ordinary search. Direct existential requirements sharing a role select
+ordered search first. No ontology or class identifiers drive this choice.
+Both solvers start with a fresh variable order and neither is pooled.
+Ordering can exclude valid assignments, especially if an assertion pins
+element 1. Only a verified model counts. Failure cannot establish a
+positive link. An exhaustive two-label test checks all 64 interpretations
+on three elements, including both values of each root label.
+
+Compared with 9bf91efc, two paired repetitions of the
+[direct replay](../scripts/ore-modules/README.md#query-order-and-deadline-check)
+alternated which build ran first. Each root had four trials per budget.
+Counts below require verification of the entire row.
+
+| Root | Pairs | Previous 300 / 350 / 400 ms | Revised 300 / 350 / 400 ms | Revised elapsed |
+| --- | ---: | --- | --- | --- |
+| UBERON_0001999 | 106 | 0 / 0 / 0 | 4 / 4 / 4 | 143–167 ms |
+| UBERON_0010956 | 95 | 1 / 1 / 4 | 4 / 4 / 4 | 236–290 ms |
+
+Load still matters. Three separate 622-pair replays during concurrent
+work each verified 526 within row budgets, leaving UBERON_0010956 and
+one other pair open. Two full replays verified all 5,632, including the
+201 targeted pairs within the normal budgets. Extended retries accounted
+for 531 and 62 pairs, with total runtimes of 53.12 and 20.37 seconds.
+
+Both 100 s matched comparisons recovered all 201 targeted non-subsumptions
+in the live walk, up from 95 in each baseline run. The two builds used
+the preceding finite walk flags, including large probes, and one Rayon
+thread per process. Four inputs ran concurrently in the first comparison
+and two in the repeat. Processes shared the host with other work.
+
+| Run | ORE | Fixed local exclusions | Timeout markers | Peak RSS (MiB) |
+| --- | --- | ---: | ---: | ---: |
+| First | 1066 | — | 2,606 → 2,400 | 806 → 1,053 |
+| First | 11196 | 2,589 → 2,696 | 14,056 → 14,166 | 1,205 → 1,337 |
+| First | 11553 | 2,790 → 2,792 | 18,527 → 18,706 | 942 → 1,073 |
+| First | 15695 | — | 24,546 → 23,380 | 6,140 → 6,147 |
+| Repeat | 11196 | 2,583 → 2,689 | 14,520 → 14,558 | 1,292 → 1,435 |
+| Repeat | 11553 | 2,799 → 2,795 | 18,623 → 18,777 | 954 → 1,119 |
+
+Coverage on the 622-pair subset rose from 487 to 595 and from 488 to
+594. The additional construction cost raised peak memory and both target
+timeout counts. All named closures, empty classes and consistency statuses
+agreed. Classifications remained incomplete. Keep large probes opt-in.
+
+The 3 s broader comparison matched on 180/181, with both builds finished
+on 153. All 24 stress inputs matched at 5 s, with both finished on 17.
+On 7361 both builds exhausted the deadline during preparation before any
+finite probe. The new run lacked 3,221 closure links at 3 s. Both recovered
+all of them at 15 s, still incomplete. HermiT independently confirmed
+all 3,221 links. HermiT also confirmed 108 distinct
+trusted refutations on 5260 and 104 on 7712 in the separate audit.

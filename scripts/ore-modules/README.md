@@ -181,3 +181,22 @@ caches and allocator overhead. Compare process peak RSS separately.
 
 Use the same subset for timed local coverage with
 `python3 scripts/ore-modules/coverage.py --residual 11553 before.log after.log`.
+
+### Query order and deadline check
+
+The two largest 11196 residual groups are UBERON_0001999 (106 targets)
+and UBERON_0010956 (95). Run from the repository root with the original
+ontology in `RUSTDL_ORE_DIR`.
+
+```bash
+RUSTDL_FINITE_INDEX=1 RUST_MIN_STACK=33554432 \
+cargo test --locked --release -p owl-dl-reasoner --lib \
+  replay_dense_roots -- --ignored --nocapture
+```
+
+This calls large probes directly with 400, 350 and 300 ms budgets in
+both root orders. It retains solver slots but clears all checked evidence
+between trials. The DENSE lines count exclusions verified against the
+full source without the verification index. The test requires at least
+one full verified row per root. Use the individual trial counts to
+measure sensitivity, since wall time varies with load.

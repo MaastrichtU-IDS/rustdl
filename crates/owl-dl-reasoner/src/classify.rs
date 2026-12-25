@@ -12,6 +12,7 @@
 //! Phase 6's consequence-based saturation engine is the planned
 //! acceleration.
 
+mod path_domains;
 pub mod session;
 
 use std::collections::{HashMap, HashSet};
@@ -2636,6 +2637,12 @@ fn classify_internal_with_timeout_impl(
         direct_index: std::sync::OnceLock::new(),
         skip_covered_supers: false,
     };
+    if prepared.wedge_hierarchy_blind()
+        && crate::classify_role_hierarchy_enabled()
+        && !classification_cut(&c.stats)
+    {
+        path_domains::infer(&mut c, internal, &reported, &prepared.hierarchy, None);
+    }
     c.close_matrix();
     Ok(c)
 }
@@ -6712,6 +6719,18 @@ fn classify_top_down_internal_impl(
         direct_index: std::sync::OnceLock::new(),
         skip_covered_supers: false,
     };
+    if prepared.wedge_hierarchy_blind()
+        && crate::classify_role_hierarchy_enabled()
+        && !classification_cut(&c.stats)
+    {
+        path_domains::infer(
+            &mut c,
+            internal,
+            &reported,
+            &prepared.hierarchy,
+            global_deadline,
+        );
+    }
     c.close_matrix();
     Ok(c)
 }

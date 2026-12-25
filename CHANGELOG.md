@@ -7,6 +7,8 @@ All notable changes to rustdl are documented here. Format is based on
 ## [Unreleased]
 
 ### Fixed
+- Recover named domains and ranges from required property paths when the signed
+  role hierarchy exceeds the classification limit (#775).
 - Preserve extra assertions on RDF/XML list cells. Count unmapped statements
   in `dropped` and withhold the completeness guarantee (#853).
 - `classify` and `consistent` no longer reuse a blocking node whose ancestors lack a

@@ -1549,7 +1549,7 @@ pub fn hyper_subsumption_probe<A: horned_owl::model::ForIRI>(
                 engine
             };
             let (result, engine) =
-                HyperEngine::probe_with_fallback(build, max_depth, deadline, None);
+                HyperEngine::probe_with_fallback(build, max_depth, deadline, deadline);
             let stats = engine.stats();
             let wall_ms = start.elapsed().as_secs_f64() * 1000.0;
 

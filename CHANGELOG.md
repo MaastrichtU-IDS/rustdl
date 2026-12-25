@@ -6,6 +6,16 @@ All notable changes to rustdl are documented here. Format is based on
 
 ## [Unreleased]
 
+### Fixed
+- `classify` and `consistent` no longer reuse a blocking node whose ancestors lack a
+  guard that a clash rule on a linear role path needs, so they find more unsatisfiable
+  classes and inconsistent ontologies at the defaults (#661, #836). Where that
+  check contributed to a result, `classify` also reports a class as unsatisfiable when it
+  requires a filler, or one conjunct of a filler, that is unsatisfiable.
+  Every probe that a guard can stall, including the shared `ABox` base and the
+  derived-equality and `realize` witness probes, falls back to the previous blocking rules.
+  No such retry runs past the overall limit (`--global-timeout-ms`, or a bounded query's own).
+
 ## [0.8.2] — 2026-12-25
 
 Correctness fixes, mostly in reading OWL/XML and RDF/XML. Two changes to be aware of:
@@ -63,14 +73,6 @@ queries can be much slower on some ontologies with property chains (#840).
   operands collapse to a single member.
 - `classify` and `consistent` retry stalled probes with the previous blocking rules
   and a fresh budget when the joint parent guard refused a block (#842).
-- `classify` and `consistent` no longer reuse a blocking node whose ancestors lack a
-  guard that a clash rule on a linear role path needs, so they find more unsatisfiable
-  classes and inconsistent ontologies at the defaults (#661, #836). Where that
-  check contributed to a result, `classify` also reports a class as unsatisfiable when it
-  requires a filler, or one conjunct of a filler, that is unsatisfiable.
-  Every probe that a guard can stall, including the shared `ABox` base and the
-  derived-equality and `realize` witness probes, falls back to the previous blocking rules.
-  No such retry runs past the overall limit (`--global-timeout-ms`, or a bounded query's own).
 - Disconnected property chains no longer consume the encoder’s state budget.
   This lets default `classify` find empty classes and `consistent` detect inconsistent
   assertions previously missed after fallback (#674, #835).

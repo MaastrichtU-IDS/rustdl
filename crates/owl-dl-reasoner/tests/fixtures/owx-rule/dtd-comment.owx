@@ -1,0 +1,1 @@
+<!DOCTYPE Ontology [<!-- <!ENTITY amp "Z"> -->]><Ontology xmlns="http://www.w3.org/2002/07/owl#"><SubClassOf><Class IRI="http://e/A&#38;B"/><Class IRI="http://e/AZB"/></SubClassOf></Ontology>

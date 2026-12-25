@@ -725,6 +725,10 @@ pub(super) fn find_with_limit(
         &[(8, 145), (12, 255), (12, 400)]
     } else if let Query::Focus(size) = query {
         &[(size, 550)]
+    } else if query == Query::Frontier {
+        // A fresh domain changes the search order. Use the second
+        // even after a bounded conflict on the first.
+        &[(13, 400), (15, 1100)]
     } else if query == Query::Regroup {
         &[(11, 330)]
     } else if query == Query::ParentWitness {
@@ -770,8 +774,11 @@ pub(super) fn find_with_limit(
         } else {
             d
         };
-        let private =
-            portfolio || matches!(query, Query::Focus(_) | Query::Rescue | Query::Regroup);
+        let private = portfolio
+            || matches!(
+                query,
+                Query::Focus(_) | Query::Rescue | Query::Regroup | Query::Frontier
+            );
         let ordered = portfolio && (order_first == (attempt == 1));
         // Keep the shorter portfolio unchanged when the caller supplied
         // only the standard row budget. An extended row can spend its

@@ -290,3 +290,31 @@ test changes before compiling the baseline. A failing process stops at
 its first incomplete source. Compare whole-process passes, since a
 failure can leave later sources or orders untested. The script exits
 nonzero for any candidate failure, including a missing test.
+
+## Replaying large groups of undecided parents
+
+The 11196.frontier.tsv file records the 31 pairs at UBERON_2001950
+and 22 at UBERON_2001749 that timed out together in two separate
+walks at e2ed0f2. Both groups are separate from the 154 priority pairs.
+The original UBERON_2001950 exclusion against Status remains in the
+priority manifest. Run both checks on traces produced with
+`RUSTDL_TRACE_PAIRS=1` and `RUSTDL_TRACE_EVIDENCE=1`.
+
+```sh
+python3 scripts/ore-modules/coverage.py --frontier --evidence --require-all \
+  11196 before.log after.log --repeat repeat.log
+python3 scripts/ore-modules/coverage.py --gaps --evidence --require-all \
+  11196 before.log after.log --repeat repeat.log
+```
+
+To test each group independently of the hierarchy walk, set
+`RUSTDL_ORE_DIR` to the directory containing ore_ont_11196.owl and run
+
+```sh
+RUSTDL_FINITE_INDEX=1 RUSTDL_VERIFY_INDEX=1 RUSTDL_COMPACT_SAT=1 \
+  RUST_MIN_STACK=33554432 cargo test --release --locked -p owl-dl-reasoner \
+  --lib --features mimalloc-tests replay_frontier_groups -- --ignored --nocapture
+```
+
+The test clears shared evidence between groups and checks all requested
+exclusions. Its wall-clock limits make it sensitive to machine load.

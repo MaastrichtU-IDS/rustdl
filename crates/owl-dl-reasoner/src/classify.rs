@@ -5719,7 +5719,16 @@ fn classify_top_down_internal_impl(
                         class_id,
                         end,
                         |d| closure.contains(class_id, d),
-                        |limit| prepared.classify_labels(class_id, Some(limit)),
+                        |limit| {
+                            // On large walks leave room for group searches.
+                            // The class probe can revisit an undecided label.
+                            let limit = if large_walk {
+                                limit.min(Instant::now() + std::time::Duration::from_millis(1))
+                            } else {
+                                limit
+                            };
+                            prepared.classify_labels(class_id, Some(limit))
+                        },
                     );
                 }
                 source.probe(class_id, deadline, global_deadline.is_some(), |limit| {
@@ -5776,6 +5785,15 @@ fn classify_top_down_internal_impl(
     crate::rss_probe::probe("after_label_cache");
 
     let t_unsat_probe = Instant::now();
+    // In a large finite walk use early label completion for grouping
+    // instead of spending all the saved time on individual class probes.
+    let probes_end = probes_end.map(|limit| {
+        if large_walk {
+            limit.min(t_unsat_probe + limit.saturating_duration_since(now) / 5)
+        } else {
+            limit
+        }
+    });
     // #584 item 1: `RUSTDL_CLASSIFY_VERIFY_REFUTATIONS` verifies the trusted wedge
     // `Sat` verdicts on every fragment the wedge serves, i.e. everything but
     // `PureEl` (answered by the saturator, no wedge). It used to exempt `Horn` on the
@@ -6250,9 +6268,13 @@ fn classify_top_down_internal_impl(
             groups += 1;
             let keep = |d| !candidate(c, d) || prior.as_ref().is_some_and(|old| !old.contains(&d));
             let result = if constrained && retry && prior.is_none() {
-                // A size-three failure without a model often needs
-                // more elements. Keep at least one requested exclusion.
-                source.parent_witness(id, until, keep)
+                // The label pass already searched sizes two and three
+                // on many of these roots. Try six before repeating them.
+                source.parent_witness(
+                    id,
+                    until.min(Instant::now() + std::time::Duration::from_millis(16)),
+                    keep,
+                )
             } else if constrained && retry {
                 source.local_row(
                     id,
@@ -6303,7 +6325,8 @@ fn classify_top_down_internal_impl(
             if Instant::now() >= until {
                 break;
             }
-            if attempt(c, false) && source.parent_retry {
+            // Try the larger domain first when retries are enabled.
+            if attempt(c, source.parent_retry) && source.parent_retry {
                 pending.push(c);
             }
         }
@@ -6311,7 +6334,7 @@ fn classify_top_down_internal_impl(
             if Instant::now() >= until {
                 break;
             }
-            attempt(c, true);
+            attempt(c, false);
         }
         narrowed = refresh_rows(source, &mut label_cache);
     }
@@ -7502,6 +7525,11 @@ fn find_direct_parents_top_down(
         }
         false
     };
+    // Collect only candidates that survived all local model checks.
+    // Once the known ancestors have been traversed, try the surviving
+    // frontier together before paying for individual tableau calls.
+    let mut defer = walk_budget.focus == FocusPolicy::Extended && local_source.is_some();
+    let mut pending: Vec<usize> = Vec::new();
     let mut frontier: Vec<usize> = top_level.to_vec();
     // Phase 6: dedupe the walk. Dense subsumer lattices (e.g. GALEN's
     // 2748-class hierarchy) reach the same candidate via many parent
@@ -7513,7 +7541,50 @@ fn find_direct_parents_top_down(
     // (`docs/phase5-downstream-probe.md`).
     let mut visited: Vec<bool> = vec![false; n];
     let mut accepted: Vec<usize> = Vec::new();
-    while let Some(d) = frontier.pop() {
+    loop {
+        if frontier.is_empty() && !pending.is_empty() {
+            defer = false;
+            if pending.len() >= 8
+                && let (Some(source), Some(end)) = (local_source, global_deadline)
+                && Instant::now() < end
+            {
+                let targets = pending.iter().map(|&j| reported.class_id(j)).collect();
+                let start = Instant::now();
+                let count = pending.len();
+                if let Some(labels) = source.check_frontier(c_id, end, &targets) {
+                    pending.retain(|&j| {
+                        if labels.contains(&reported.class_id(j)) {
+                            return true;
+                        }
+                        if walk_budget.trace {
+                            eprintln!("LOCAL\t{}\t{}", reported.iris[c], reported.iris[j]);
+                        }
+                        false
+                    });
+                    stats.finite_pruned += count - pending.len();
+                    if walk_budget.timing {
+                        walk_budget
+                            .local_refuted
+                            .fetch_add(count - pending.len(), std::sync::atomic::Ordering::Relaxed);
+                    }
+                }
+                if walk_budget.timing {
+                    eprintln!(
+                        "FRONTIER_BATCH root={} count={count} left={} ms={}",
+                        reported.iris[c],
+                        pending.len(),
+                        start.elapsed().as_millis()
+                    );
+                }
+            }
+            // Restore every unresolved candidate in discovery order.
+            // New children of confirmed parents follow the normal walk.
+            for j in pending.drain(..).rev() {
+                visited[j] = false;
+                frontier.push(j);
+            }
+        }
+        let Some(d) = frontier.pop() else { break };
         if d == c || visited[d] {
             continue;
         }
@@ -7561,6 +7632,10 @@ fn find_direct_parents_top_down(
                     }
                     stats.finite_pruned += 1;
                     false
+                }
+                Some(crate::LabelOracle::Finite(_) | crate::LabelOracle::NoVerdict) if defer => {
+                    pending.push(d);
+                    continue;
                 }
                 Some(
                     crate::LabelOracle::Sat { labels, .. } | crate::LabelOracle::Finite(labels),
@@ -8283,6 +8358,68 @@ EquivalentClasses(:C5 ObjectAllValuesFrom(:r1 ObjectUnionOf(:C5 :C2)))
 SubClassOf(:C2 ObjectSomeValuesFrom(:r0 ObjectHasSelf(ObjectInverseOf(:r1))))
 EquivalentClasses(:C1 ObjectSomeValuesFrom(:r0 :C4))
 )";
+
+    #[test]
+    fn failed_frontier_batch_restores_candidates_and_visits_children() {
+        let mut text = String::from("Prefix(:=<http://ex/>) Prefix(owl:=<http://www.w3.org/2002/07/owl#>) Ontology(
+            SubClassOf(owl:Thing ObjectUnionOf(ObjectSomeValuesFrom(:r :B) ObjectSomeValuesFrom(:s :C)))
+            SubClassOf(:A :Child) SubClassOf(:Child :P0)");
+        for i in 1..8 {
+            text.push_str(&format!(" SubClassOf(:A :P{i})"));
+        }
+        let ontology = parse(&format!("{text})"));
+        let internal = owl_dl_core::convert::convert_ontology(&ontology).unwrap();
+        let reported = ReportedClasses::collect(&internal);
+        let mut source = crate::finite::Source::build(&ontology, &internal, None).unwrap();
+        source.large_cap = None;
+        // Simulate an incomplete initial closure. All eight parents are
+        // entailed, so a grouped exclusion cannot produce a countermodel.
+        let mut empty = internal.clone();
+        empty.axioms.clear();
+        let closure = owl_dl_saturation::saturate(&empty);
+        let prepared = PreparedOntology::from_internal(internal).unwrap();
+        let pos = |name: &str| {
+            reported
+                .iris
+                .iter()
+                .position(|v| v == &format!("http://ex/{name}"))
+                .unwrap()
+        };
+        let n = reported.len();
+        let parents: Vec<_> = (0..8).map(|i| pos(&format!("P{i}"))).collect();
+        let mut supers = vec![vec![]; n];
+        let mut children = vec![vec![]; n];
+        supers[pos("Child")].push(parents[0]);
+        children[parents[0]].push(pos("Child"));
+        let mut stats = ClassificationStats::default();
+        let result = find_direct_parents_top_down(
+            pos("A"),
+            &reported,
+            &closure,
+            &prepared,
+            &supers,
+            &children,
+            &parents,
+            None,
+            Some(Instant::now() + std::time::Duration::from_secs(5)),
+            &vec![crate::LabelOracle::NoVerdict; n],
+            &HashSet::new(),
+            false,
+            &[const { std::sync::atomic::AtomicUsize::new(0) }; 2],
+            &WalkBudget {
+                focus: FocusPolicy::Extended,
+                ..WalkBudget::default()
+            },
+            Some(&source),
+            &|_, _| true,
+            &mut stats,
+        )
+        .unwrap();
+        assert_eq!(stats.timed_out_pairs, 0);
+        assert!(result.contains(&pos("Child")));
+        assert!(parents[1..].iter().all(|p| result.contains(p)));
+        assert_eq!(stats.label_cache_misses, 9);
+    }
 
     #[test]
     fn shared_walk_deadline_records_one_cut_and_preserves_live_fallback() {

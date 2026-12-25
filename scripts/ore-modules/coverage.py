@@ -3,14 +3,20 @@ import argparse
 from pathlib import Path
 
 
-def manifest(ontology, residual=False, gaps=False):
+def manifest(ontology, residual=False, gaps=False, frontier=False):
     def iri(name):
         return name.replace("obo:", "http://purl.obolibrary.org/obo/", 1)
 
     pairs = set()
-    suffix = ".gaps.tsv" if gaps else ".residual.tsv" if residual else ".tsv"
+    suffix = ".tsv"
+    if frontier:
+        suffix = ".frontier.tsv"
+    elif gaps:
+        suffix = ".gaps.tsv"
+    elif residual:
+        suffix = ".residual.tsv"
     for line in Path(__file__).with_name(ontology + suffix).read_text().splitlines():
-        root, *targets = line.split("\t")[0 if residual or gaps else 2:]
+        root, *targets = line.split("\t")[0 if residual or gaps or frontier else 2:]
         pairs.update((iri(root), iri(target)) for target in targets)
     return pairs
 
@@ -57,8 +63,11 @@ if __name__ == "__main__":
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--gaps", action="store_true", help="use the fixed 154-pair subset")
     group.add_argument("--residual", action="store_true", help="use the fixed 622-pair subset")
+    group.add_argument("--frontier", action="store_true", help="check the two 11196 frontier groups")
     args = parser.parse_args()
-    pairs = manifest(args.ontology, args.residual, args.gaps)
+    if args.frontier and args.ontology != "11196":
+        parser.error("--frontier requires ontology 11196")
+    pairs = manifest(args.ontology, args.residual, args.gaps, args.frontier)
     old = checked(args.before, pairs, args.evidence)
     new = checked(args.after, pairs, args.evidence)
     print(f"{args.ontology} pairs={len(pairs)} before={len(old)} after={len(new)} "

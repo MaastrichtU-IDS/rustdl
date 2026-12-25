@@ -1528,3 +1528,100 @@ reached a consistency verdict at 15 s. Both agreed at 30 s. These
 reruns remained incomplete. HermiT also verified all 961 and 962
 distinct candidate refutations on 1066, and 112 on 5260 and 109 on
 7712 in the separate 3 s and 15 s audits.
+
+### Stabilizing large groups of parents after e2ed0f2
+
+On 11196 the 31 pair timeouts at UBERON_2001950 were distinct from
+its priority exclusion against Status. A second root, UBERON_2001749,
+had 22 timeouts together. None of the 53 pairs were in the 5,632-pair
+module suite. The two rows are now in
+`scripts/ore-modules/11196.frontier.tsv`. The module README gives
+commands to replay them and to check both trace manifests.
+
+In a diagnostic search over the original ontology, a size-15 model
+excluded all 31 targets in 341 ms. None of the other tested sizes
+(4, 6, 8 through 14 and 16) did that within 550 ms per search.
+Size 13 excluded the other 22 in 142 ms. These are observations
+about solver performance. They give no lower bound on model size.
+
+In the extended walk, candidates left after local model checks wait
+until the known parents have been traversed. For eight or more
+remaining candidates the solver requests all exclusions together in
+fresh domains of 13 and then 15 elements, allowing up to 400 and
+1,100 ms within the global deadline. Only a verified model can
+remove candidates. Unresolved candidates return to the ordinary
+walk in discovery order, including traversal of children when the
+tableau proves a parent. No timeout records are erased. The
+`FRONTIER_BATCH` trace reports the original and remaining counts.
+
+In the timed large-model mode the fallback wedge label attempt now
+gets at most 1 ms. The class probe phase ends at the earlier of the
+existing 51% cutoff and 10.2% of the post-preparation budget after
+labels finish. For roots without witnesses in a constrained walk
+with retries enabled, try size six for up to 16 ms before repeating
+the smaller search. The scheduler uses no class or ontology IDs.
+
+Baseline e2ed0f2 and the candidate used identical input hashes and
+release flags with one Rayon worker per process. Four matched pairs
+ran concurrently at 100 s. The target repeats and first 60 s runs
+overlapped the broader evaluation. The other repeats overlapped the
+second 60 s runs. The last two 60 s comparisons ran without the
+broader suite, reversing target order for the last comparison. The
+first of these overlapped a test build. Values run from baseline to
+candidate. Individual timeouts count unresolved pair probes. A
+frontier cut can still leave an entire subtree unvisited when this
+count is zero.
+
+| Budget | ORE | Unvisited roots | Pair timeouts | All markers | Peak MiB |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 100 s | 1066 | 0 → 0 | 137 → 143 | 748 → 767 | 359 → 367 |
+| 100 s | 11196 | 7,202 → 6,994 | 23 → 27 | 10,427 → 10,389 | 369 → 371 |
+| 100 s | 11553 | 8,434 → 8,249 | 1 → 0 | 17,104 → 16,985 | 304 → 311 |
+| 100 s | 15695 | 6,909 → 4,764 | 4 → 0 | 6,916 → 4,768 | 3,784 → 3,830 |
+| 100 s repeat | 11196 | 7,360 → 7,049 | 32 → 0 | 10,584 → 10,445 | 369 → 392 |
+| 100 s repeat | 11553 | 8,442 → 8,267 | 1 → 18 | 17,124 → 17,025 | 302 → 316 |
+| 60 s | 11196 | 8,393 → 8,348 | 23 → 0 | 12,283 → 11,805 | 390 → 368 |
+| 60 s | 11553 | 8,644 → 8,443 | 1 → 0 | 17,590 → 17,235 | 312 → 308 |
+| 60 s repeat | 11196 | 8,508 → 8,422 | 32 → 0 | 12,083 → 11,870 | 390 → 367 |
+| 60 s repeat | 11553 | 8,684 → 8,450 | 1 → 0 | 17,617 → 17,237 | 292 → 311 |
+| 100 s repeat | 1066 | 0 → 0 | 135 → 130 | 746 → 688 | 363 → 323 |
+| 100 s repeat | 15695 | 4,133 → 4,071 | 1 → 0 | 4,140 → 4,075 | 3,791 → 3,819 |
+| 60 s additional | 11196 | 8,074 → 7,680 | 23 → 0 | 11,493 → 11,128 | 392 → 366 |
+| 60 s additional | 11553 | 8,599 → 8,385 | 1 → 0 | 17,488 → 17,173 | 287 → 311 |
+| 60 s reversed | 11196 | 8,036 → 7,555 | 23 → 0 | 11,416 → 10,963 | 392 → 393 |
+| 60 s reversed | 11553 | 8,583 → 8,373 | 1 → 0 | 17,440 → 17,154 | 318 → 322 |
+
+All matched runs agreed on named closure, empty classes and consistency
+status. They remained incomplete. All six target comparisons retained
+82/82 and 72/72 priority exclusions and all 5,632 module pairs. All six
+verified the 31 additional exclusions at UBERON_2001950 plus Status.
+The baseline missed the 31 in one run at each deadline. The new group
+search recovered them in 1,237 ms at 100 s and 1,188 ms at 60 s. In the
+other four runs they already had evidence. The 22 additional exclusions
+at UBERON_2001749 had evidence in five runs. The second 60 s run ended
+without evidence for that group. In separate direct replays with eight
+concurrent processes over three rounds, 24/24 trials verified both groups.
+
+Unvisited roots decreased on both targets in every comparison. Across
+four 60 s runs they decreased by 1,006 on 11196 and 859 on 11553.
+Individual pair timeouts summed to 105 versus zero at 60 s. At 100 s,
+27 on UBERON_2001843 and 18 on UBERON_0003210 remained in different
+runs. Individual pair timeouts rose on 11553 in the repeat and on
+11196 in the first run. On 1066 the first run added 19 total timeout
+markers and the repeat removed 58. Peak memory on 15695 rose by
+46 and 28 MiB.
+
+The release suites passed 464 reasoner, 131 saturation and 445 core
+library tests. A walk test with an incomplete initial closure checks
+that all eight entailed parents go back to individual checks after a
+failed group and the walk reaches a child. The private-solver tests
+cover expired deadlines and impossible exclusions. All four module
+controls, seven inverse-path reductions, 67 original conclusions and
+indexed checks passed. The separate replay verified 5,632 pairs in
+13.59 s, including 95 extended retries.
+
+The 3 s broader differential agreed on all 181 inputs. Both builds
+finished on 153. The 5 s stress differential agreed on all 24, with
+21 finished on both sides. HermiT verified the 961 and 962 distinct
+candidate refutations in the two 1066 runs and all 109 on 5260 and
+114 on 7712 in the separate 3 s and 15 s audits.

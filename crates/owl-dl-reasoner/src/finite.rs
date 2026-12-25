@@ -205,6 +205,7 @@ enum Query {
     Class,
     ParentWitness,
     Regroup,
+    Frontier,
     #[cfg(test)]
     Replay,
     #[cfg(test)]
@@ -612,6 +613,22 @@ impl Source {
         keep: impl Fn(ClassId) -> bool,
     ) -> Option<HashSet<ClassId>> {
         self.try_witness(id, Some(end), Some(&keep), Query::Regroup)
+    }
+
+    // Each search uses a fresh encoding. Request exactly the unresolved
+    // exclusions together, preserving the root and all inactive-name constraints.
+    pub(super) fn check_frontier(
+        &self,
+        id: ClassId,
+        end: Instant,
+        targets: &HashSet<ClassId>,
+    ) -> Option<HashSet<ClassId>> {
+        self.try_witness(
+            id,
+            Some(end),
+            Some(&|d| !targets.contains(&d)),
+            Query::Frontier,
+        )
     }
 
     pub(super) fn class_witness(&self, id: ClassId, end: Instant) -> bool {
@@ -1150,6 +1167,54 @@ mod tests {
         assert!(row.contains(&c) && row.contains(&b) && !row.contains(&d));
         assert!(source.parent_witness(d, end, |_| true).is_none());
         assert!(source.cached(d).is_none());
+    }
+
+    #[test]
+    fn frontier_requires_verified_exclusions_and_drops_private_solvers() {
+        let s = fixture("SubClassOf(:A :B) SubClassOf(:A ObjectUnionOf(:C :D))").unwrap();
+        let [a, b, c, d] = ["A", "B", "C", "D"].map(|v| s.ids[&key(&s, v)]);
+        let end = Instant::now() + Duration::from_secs(3);
+        assert!(
+            s.check_frontier(a, Instant::now(), &HashSet::from([c]))
+                .is_none()
+        );
+        for group in [HashSet::from([b]), HashSet::from([c, d])] {
+            assert!(s.check_frontier(a, end, &group).is_none());
+            assert!(s.cached(a).is_none());
+        }
+        let row = s.check_frontier(a, end, &HashSet::from([c])).unwrap();
+        assert!(row.contains(&b) && row.contains(&d) && !row.contains(&c));
+        for size in [13, 15] {
+            assert!(s.solvers[size].lock().unwrap().is_none());
+        }
+    }
+
+    #[test]
+    #[ignore = "requires ORE 11196 and release-mode SAT budgets"]
+    fn replay_frontier_groups() {
+        let path = std::path::PathBuf::from(std::env::var_os("RUSTDL_ORE_DIR").unwrap())
+            .join("ore_ont_11196.owl");
+        let mut s = source(&std::fs::read_to_string(path).unwrap()).unwrap();
+        s.compact = true;
+        let groups = residual_groups(&s, "11196", "frontier");
+        assert_eq!(
+            groups.values().map(HashSet::len).collect::<Vec<_>>(),
+            [22, 31]
+        );
+        for (root, targets) in groups {
+            *s.evidence.lock().unwrap() = Evidence::default();
+            let class = s.ids[&s.names.m[&format!("<{root}>")]];
+            let start = Instant::now();
+            let row = s
+                .check_frontier(class, start + Duration::from_secs(2), &targets)
+                .unwrap();
+            assert!(row.contains(&class) && row.is_disjoint(&targets));
+            println!(
+                "FRONTIER {root} verified={} ms={}",
+                targets.len(),
+                start.elapsed().as_millis()
+            );
+        }
     }
 
     #[test]

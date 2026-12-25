@@ -1521,31 +1521,34 @@ pub fn hyper_subsumption_probe<A: horned_owl::model::ForIRI>(
 
             let deadline = per_pair_timeout.map(|t| std::time::Instant::now() + t);
             let start = std::time::Instant::now();
-            let mut engine = HyperEngine::new(&clauses, q)
-                .with_sub_roles(sub_role_hierarchy.clone())
-                .with_nominals(num_classes, num_individuals);
-            if hyper_double_block_enabled() {
-                engine = engine.with_double_blocking();
-            }
-            if hyper_precise_card_deps_enabled() {
-                engine = engine.with_precise_card_deps();
-            }
-            if hyper_mrv_ordering_enabled() {
-                engine = engine.with_mrv_ordering();
-            }
-            if let Some(sat) = probe_sat_lookahead.clone() {
-                engine = engine.with_sat_lookahead(sat);
-            }
-            if crate::adaptive_budget_enabled() {
-                engine = engine.with_adaptive_budget();
-            }
-            if crate::incremental_fixpoint_enabled() {
-                engine = engine.with_incremental_fixpoint();
-            }
-            if crate::semantic_branching_enabled() {
-                engine = engine.with_semantic_branching();
-            }
-            let result = engine.decide_with_deadline(max_depth, deadline);
+            let build = || {
+                let mut engine = HyperEngine::new(&clauses, q)
+                    .with_sub_roles(sub_role_hierarchy.clone())
+                    .with_nominals(num_classes, num_individuals);
+                if hyper_double_block_enabled() {
+                    engine = engine.with_double_blocking();
+                }
+                if hyper_precise_card_deps_enabled() {
+                    engine = engine.with_precise_card_deps();
+                }
+                if hyper_mrv_ordering_enabled() {
+                    engine = engine.with_mrv_ordering();
+                }
+                if let Some(sat) = probe_sat_lookahead.clone() {
+                    engine = engine.with_sat_lookahead(sat);
+                }
+                if crate::adaptive_budget_enabled() {
+                    engine = engine.with_adaptive_budget();
+                }
+                if crate::incremental_fixpoint_enabled() {
+                    engine = engine.with_incremental_fixpoint();
+                }
+                if crate::semantic_branching_enabled() {
+                    engine = engine.with_semantic_branching();
+                }
+                engine
+            };
+            let (result, engine) = HyperEngine::probe_with_fallback(build, max_depth, deadline);
             let stats = engine.stats();
             let wall_ms = start.elapsed().as_secs_f64() * 1000.0;
 
@@ -1666,28 +1669,31 @@ pub fn seed_probe<A: horned_owl::model::ForIRI>(
             n_seeded += 1;
         }
     }
-    let mut engine = HyperEngine::new(&clauses, cache.fresh_q);
-    if let Some((st, ct)) = cache.nominal_range {
-        engine = engine.with_nominals(st, ct);
-    }
-    if hyper_double_block_enabled() {
-        engine = engine.with_double_blocking();
-    }
-    if hyper_precise_card_deps_enabled() {
-        engine = engine.with_precise_card_deps();
-    }
-    if hyper_mrv_ordering_enabled() {
-        engine = engine.with_mrv_ordering();
-    }
-    if crate::incremental_fixpoint_enabled() {
-        engine = engine.with_incremental_fixpoint();
-    }
-    if crate::semantic_branching_enabled() {
-        engine = engine.with_semantic_branching();
-    }
+    let build = || {
+        let mut engine = HyperEngine::new(&clauses, cache.fresh_q);
+        if let Some((st, ct)) = cache.nominal_range {
+            engine = engine.with_nominals(st, ct);
+        }
+        if hyper_double_block_enabled() {
+            engine = engine.with_double_blocking();
+        }
+        if hyper_precise_card_deps_enabled() {
+            engine = engine.with_precise_card_deps();
+        }
+        if hyper_mrv_ordering_enabled() {
+            engine = engine.with_mrv_ordering();
+        }
+        if crate::incremental_fixpoint_enabled() {
+            engine = engine.with_incremental_fixpoint();
+        }
+        if crate::semantic_branching_enabled() {
+            engine = engine.with_semantic_branching();
+        }
+        engine
+    };
     let deadline = timeout.map(|t| std::time::Instant::now() + t);
     let start = std::time::Instant::now();
-    let result = engine.decide_with_deadline(depth, deadline);
+    let (result, engine) = HyperEngine::probe_with_fallback(build, depth, deadline);
     let wall_ms = start.elapsed().as_secs_f64() * 1000.0;
     Ok(Some((result, engine.stats(), wall_ms, n_seeded)))
 }
@@ -1831,29 +1837,32 @@ pub fn precompletion_probe<A: horned_owl::model::ForIRI>(
     }
 
     // Build engine with full index rebuild (seed clauses must be indexed).
-    let mut engine = HyperEngine::new(&clauses, cache.fresh_q);
-    if let Some((st, ct)) = cache.nominal_range {
-        engine = engine.with_nominals(st, ct);
-    }
-    if hyper_double_block_enabled() {
-        engine = engine.with_double_blocking();
-    }
-    if hyper_precise_card_deps_enabled() {
-        engine = engine.with_precise_card_deps();
-    }
-    if hyper_mrv_ordering_enabled() {
-        engine = engine.with_mrv_ordering();
-    }
-    if crate::incremental_fixpoint_enabled() {
-        engine = engine.with_incremental_fixpoint();
-    }
-    if crate::semantic_branching_enabled() {
-        engine = engine.with_semantic_branching();
-    }
+    let build = || {
+        let mut engine = HyperEngine::new(&clauses, cache.fresh_q);
+        if let Some((st, ct)) = cache.nominal_range {
+            engine = engine.with_nominals(st, ct);
+        }
+        if hyper_double_block_enabled() {
+            engine = engine.with_double_blocking();
+        }
+        if hyper_precise_card_deps_enabled() {
+            engine = engine.with_precise_card_deps();
+        }
+        if hyper_mrv_ordering_enabled() {
+            engine = engine.with_mrv_ordering();
+        }
+        if crate::incremental_fixpoint_enabled() {
+            engine = engine.with_incremental_fixpoint();
+        }
+        if crate::semantic_branching_enabled() {
+            engine = engine.with_semantic_branching();
+        }
+        engine
+    };
 
     let deadline = timeout.map(|t| std::time::Instant::now() + t);
     let start = std::time::Instant::now();
-    let result = engine.decide_with_deadline(depth, deadline);
+    let (result, engine) = HyperEngine::probe_with_fallback(build, depth, deadline);
     let wall_ms = start.elapsed().as_secs_f64() * 1000.0;
     Ok(Some((result, engine.stats(), wall_ms, n_exists_seeded)))
 }
@@ -6008,6 +6017,7 @@ fn nominal_reach(
 /// #667 D' prototype: process-wide counters, printed on `RUSTDL_DPRIME_STATS`.
 /// In order: bases built, too big, base saturated, base unusable, probes, pairs
 /// subsumed, pairs kept, models gated out, probe `Sat`, probe `Unsat`, probe stalled.
+/// A fallback to weaker blocking guards counts as another base and another probe.
 pub static DPRIME_COUNTERS: [std::sync::atomic::AtomicU64; 11] =
     [const { std::sync::atomic::AtomicU64::new(0) }; 11];
 
@@ -6058,8 +6068,19 @@ type BaseSummary = (Vec<owl_dl_core::ir::ClassId>, bool);
 /// worker retains the cache through engine destruction, including at thread exit.
 struct DPrimeWorker {
     id: u64,
+    /// At most one per [`owl_dl_tableau::hyper::BlockGuards`], built on demand.
+    bases: Vec<DPrimeBase>,
+    cache: std::sync::Arc<ConsistencyCache>,
+}
+
+/// One saturated base. A blocking guard makes the graph larger, so the fixed
+/// step budget can run out on a base, or on a probe, that fits without it (#836).
+struct DPrimeBase {
+    guards: owl_dl_tableau::hyper::BlockGuards,
+    /// `None` when the base is unusable.
     engine: Option<owl_dl_tableau::hyper::HyperEngine<'static>>,
-    _cache: std::sync::Arc<ConsistencyCache>,
+    /// What to fall back to if this base, or a probe on it, gives no answer.
+    weaker: Option<owl_dl_tableau::hyper::BlockGuards>,
 }
 
 type DPrimeEngines = Vec<DPrimeWorker>;
@@ -6166,61 +6187,61 @@ impl DPrimeSrc {
         let steps = env_u64("RUSTDL_DPRIME_PROBE_STEPS", 2_000);
         DPRIME_ENGINES.with(|cell| {
             let mut v = cell.borrow_mut();
-            let pos = self.ensure_base(&mut v);
-            let engine = v[pos].engine.as_mut()?;
-            dprime_bump(4);
-            let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                engine.probe_root(cs, HYPER_WEDGE_DEPTH, steps)
-            }));
-            let (r, labels) = match out {
-                Ok(x) => x,
-                Err(e) => {
-                    v[pos].engine = None;
-                    std::panic::resume_unwind(e);
+            let worker = self.worker(&mut v);
+            let mut at = worker.usable_base(owl_dl_tableau::hyper::BlockGuards::All)?;
+            let (r, labels) = loop {
+                let base = &mut worker.bases[at];
+                let engine = base.engine.as_mut()?;
+                dprime_bump(4);
+                let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    engine.probe_root(cs, HYPER_WEDGE_DEPTH, steps)
+                }));
+                let out = match out {
+                    Ok(x) => x,
+                    Err(e) => {
+                        base.engine = None;
+                        base.weaker = None;
+                        std::panic::resume_unwind(e);
+                    }
+                };
+                dprime_bump(match out.0 {
+                    HyperResult::Sat => 8,
+                    HyperResult::Unsat => 9,
+                    HyperResult::Stalled => 10,
+                });
+                // Undo a refusal in this probe or in the base under it,
+                // the path check first.
+                let weaker = engine.weaker_guards().into_iter().chain(base.weaker).min();
+                match weaker {
+                    Some(guards) if out.0 == HyperResult::Stalled => {
+                        let Some(next) = worker.usable_base(guards) else {
+                            break out;
+                        };
+                        at = next;
+                    }
+                    _ => break out,
                 }
             };
-            dprime_bump(match r {
-                HyperResult::Sat => 8,
-                HyperResult::Unsat => 9,
-                HyperResult::Stalled => 10,
-            });
             let limit = self.cache.num_classes + self.cache.num_individuals;
             let labels = labels.into_iter().filter(|l| l.index() < limit).collect();
             Some((r, labels))
         })
     }
 
-    /// This thread's saturated base engine (its index in the thread-local list).
-    fn ensure_base(&self, v: &mut DPrimeEngines) -> usize {
-        use owl_dl_tableau::hyper::HyperResult;
-        if let Some(p) = v.iter().position(|worker| worker.id == self.id) {
-            return p;
-        }
-        let cache = std::sync::Arc::clone(&self.cache);
-        #[allow(unsafe_code)]
-        // SAFETY: the Arc allocation is stable and immutable. The engine is
-        // used only in this thread-local entry, which owns this Arc and drops
-        // the engine first. Until insertion, the local Arc outlives the engine.
-        let mut e = unsafe { &*std::sync::Arc::as_ptr(&cache) }.build_seeded_engine();
-        // #675: the base runs without the nominal-parent guard and its merge rule. Its
-        // `Sat` certifies nothing, an `Unsat` is sound either way, and the merge rule
-        // keeps individuals live, which made the open-disjunction gate below drop the
-        // base on ABoxes main's D′ used.
-        e.set_nominal_parent_guard(false);
-        let base = e.saturate_base(env_u64("RUSTDL_DPRIME_BASE_STEPS", 1_000));
-        // A base with an open disjunction on an individual leaves the ABox's case
-        // analysis to every probe, which the step budget does not bound in time (each
-        // frame costs O(base)): such an ABox is excluded, and its blind models stay
-        // signalled (#667, Michel's option 1).
-        let ok = base == HyperResult::Sat
-            && !e.individual_has_open_disjunction(self.cache.num_individuals as usize);
-        dprime_bump(if ok { 2 } else { 3 });
-        v.push(DPrimeWorker {
-            id: self.id,
-            engine: ok.then_some(e),
-            _cache: cache,
-        });
-        v.len() - 1
+    /// This thread's bases, in the thread-local list.
+    fn worker<'v>(&self, v: &'v mut DPrimeEngines) -> &'v mut DPrimeWorker {
+        let pos = v
+            .iter()
+            .position(|worker| worker.id == self.id)
+            .unwrap_or_else(|| {
+                v.push(DPrimeWorker {
+                    id: self.id,
+                    bases: Vec::new(),
+                    cache: std::sync::Arc::clone(&self.cache),
+                });
+                v.len() - 1
+            });
+        &mut v[pos]
     }
 
     /// Per-individual base summary (built from this thread's base on first use).
@@ -6229,8 +6250,9 @@ impl DPrimeSrc {
             .get_or_init(|| {
                 DPRIME_ENGINES.with(|cell| {
                     let mut v = cell.borrow_mut();
-                    let pos = self.ensure_base(&mut v);
-                    let e = v[pos].engine.as_ref()?;
+                    let worker = self.worker(&mut v);
+                    let at = worker.usable_base(owl_dl_tableau::hyper::BlockGuards::All)?;
+                    let e = worker.bases[at].engine.as_ref()?;
                     // Only named classes and nominals mean the same in both
                     // clausifications; this one's auxiliaries are dropped.
                     let limit = self.cache.num_classes + self.cache.num_individuals;
@@ -6283,6 +6305,55 @@ impl DPrimeSrc {
 
     fn evict_here(id: u64) {
         DPRIME_ENGINES.with(|cell| cell.borrow_mut().retain(|worker| worker.id != id));
+    }
+}
+
+impl DPrimeWorker {
+    /// The first usable base with `guards` or, where a guard refused a block in
+    /// an unusable one, with weaker guards.
+    fn usable_base(&mut self, mut guards: owl_dl_tableau::hyper::BlockGuards) -> Option<usize> {
+        loop {
+            let at = self.base(guards);
+            if self.bases[at].engine.is_some() {
+                return Some(at);
+            }
+            guards = self.bases[at].weaker?;
+        }
+    }
+
+    /// The base with exactly `guards`, saturated on first use.
+    fn base(&mut self, guards: owl_dl_tableau::hyper::BlockGuards) -> usize {
+        use owl_dl_tableau::hyper::HyperResult;
+        if let Some(at) = self.bases.iter().position(|b| b.guards == guards) {
+            return at;
+        }
+        #[allow(unsafe_code)]
+        // SAFETY: the Arc allocation is stable and immutable. The engine is
+        // stored only in this worker, which owns the Arc and drops `bases`
+        // before it.
+        let mut e = unsafe { &*std::sync::Arc::as_ptr(&self.cache) }.build_seeded_engine();
+        // #675: the base runs without the nominal-parent guard and its merge rule. Its
+        // `Sat` certifies nothing, an `Unsat` is sound either way, and the merge rule
+        // keeps individuals live, which made the open-disjunction gate below drop the
+        // base on ABoxes main's D′ used.
+        e.set_nominal_parent_guard(false);
+        e.set_block_guards(guards);
+        let base = e.saturate_base(env_u64("RUSTDL_DPRIME_BASE_STEPS", 1_000));
+        // A base with an open disjunction on an individual leaves the ABox's case
+        // analysis to every probe, which the step budget does not bound in time (each
+        // frame costs O(base)): such an ABox is excluded, and its blind models stay
+        // signalled (#667, Michel's option 1).
+        let ok = base == HyperResult::Sat
+            && !e.individual_has_open_disjunction(self.cache.num_individuals as usize);
+        dprime_bump(if ok { 2 } else { 3 });
+        // An `Unsat` holds under any blocking rule.
+        let weaker = e.weaker_guards().filter(|_| base != HyperResult::Unsat);
+        self.bases.push(DPrimeBase {
+            guards,
+            engine: ok.then_some(e),
+            weaker,
+        });
+        self.bases.len() - 1
     }
 }
 
@@ -9416,11 +9487,15 @@ impl ConsistencyCache {
             ],
             head: vec![],
         });
-        let mut engine = self.build_seeded_engine_over(&clauses);
-        if owl_dl_tableau::seeded_fixpoint_uncapped_enabled() {
-            engine = engine.with_deadline_bounded_fixpoint();
-        }
-        engine.decide_with_deadline(HYPER_WEDGE_DEPTH, deadline)
+        let build = || {
+            let mut engine = self.build_seeded_engine_over(&clauses);
+            if owl_dl_tableau::seeded_fixpoint_uncapped_enabled() {
+                engine = engine.with_deadline_bounded_fixpoint();
+            }
+            engine
+        };
+        owl_dl_tableau::hyper::HyperEngine::probe_with_fallback(build, HYPER_WEDGE_DEPTH, deadline)
+            .0
     }
 
     /// One `ABox` witness model → each individual's COMPLETE atomic-class type
@@ -9449,8 +9524,11 @@ impl ConsistencyCache {
         deadline: Option<std::time::Instant>,
     ) -> Option<WedgeWitness> {
         use owl_dl_tableau::hyper::HyperResult;
-        let mut engine = self.build_seeded_engine();
-        let verdict = engine.decide_with_deadline(HYPER_WEDGE_DEPTH, deadline);
+        let (verdict, mut engine) = owl_dl_tableau::hyper::HyperEngine::probe_with_fallback(
+            || self.build_seeded_engine(),
+            HYPER_WEDGE_DEPTH,
+            deadline,
+        );
         // #661: a potential block or transient obligation flags the graph. It remains the
         // witness, as before the check, and says so (`wedge_model_non_equality_block`).
         // Not counted: the consistency check that decides it counts it.
@@ -17994,8 +18072,9 @@ mod tests {
             rayon::broadcast(|_| {
                 DPRIME_ENGINES.with(|cell| {
                     let mut engines = cell.borrow_mut();
-                    let pos = src.ensure_base(&mut engines);
-                    assert!(engines[pos].engine.is_some());
+                    let worker = src.worker(&mut engines);
+                    let guards = owl_dl_tableau::hyper::BlockGuards::All;
+                    assert!(worker.usable_base(guards).is_some());
                 });
             });
             assert_eq!(std::sync::Arc::strong_count(&src.cache), 3);
@@ -19102,6 +19181,57 @@ Prefix(owl:=<http://www.w3.org/2002/07/owl#>)\n";
                 .expect("decide succeeds"),
             Some(false)
         );
+    }
+
+    /// A recursive guarded part (z) next to facts it has nothing to do with.
+    /// With the path check the unrelated cycle uses up the refusal allowance.
+    fn unrelated_guarded_cycle(facts: &str) -> InternalOntology {
+        let end = (0..6).fold(":D".to_string(), |c, _| {
+            format!("ObjectSomeValuesFrom(:r {c})")
+        });
+        let arms = [0, 1, 2, 3]
+            .map(|i| {
+                format!("SubClassOf(:C ObjectSomeValuesFrom(:r ObjectIntersectionOf(:C :G{i})))")
+            })
+            .join(" ");
+        parse_internal_lib(&format!(
+            "Prefix(:=<http://ex/#>) Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+             Ontology({facts} ClassAssertion(:C :z) {arms}
+             SubClassOf(ObjectIntersectionOf(:G0 {end}) owl:Nothing))"
+        ))
+    }
+
+    /// #836: a guard that stalls the derived-equality probe costs no answer.
+    #[test]
+    fn distinct_clashes_falls_back_when_a_guard_stalls_it() {
+        use owl_dl_tableau::hyper::{BlockGuards, HyperResult};
+        let internal = unrelated_guarded_cycle(
+            "ObjectPropertyAssertion(:p :a :b) ObjectPropertyAssertion(:p :a :c)
+             ClassAssertion(ObjectUnionOf(:E :F) :a)
+             SubClassOf(:E ObjectMaxCardinality(1 :p))
+             SubClassOf(:F ObjectMaxCardinality(1 :p))",
+        );
+        let id = |n: &str| internal.vocabulary.individual_id(n).expect("declared");
+        let (b, c) = (id("http://ex/#b"), id("http://ex/#c"));
+        let cache = ConsistencyCache::build(&wedge_input(&internal));
+        let mut guarded = cache.build_seeded_engine();
+        let alone = guarded.decide_with_deadline(HYPER_WEDGE_DEPTH, None);
+        assert_eq!(alone, HyperResult::Stalled, "the guard must matter here");
+        assert_eq!(guarded.weaker_guards(), Some(BlockGuards::JointOnly));
+        assert_eq!(cache.distinct_clashes(b, c, None), HyperResult::Unsat);
+    }
+
+    /// #836: nor does one that stalls realize's witness model.
+    #[test]
+    fn base_model_types_falls_back_when_a_guard_stalls_it() {
+        let internal = unrelated_guarded_cycle("ClassAssertion(:A :a) SubClassOf(:A :B)");
+        let a = internal.vocabulary.individual_id("http://ex/#a");
+        let b = internal.vocabulary.class_id("http://ex/#B");
+        let (types, _) = PreparedOntology::from_internal(internal)
+            .expect("prepares")
+            .realize_base_model_types(None)
+            .expect("a witness model");
+        assert!(types[a.expect("a").index() as usize].contains(&b.expect("B")));
     }
 
     /// Task 2 Step 1 (RED): `realize_base_model_types` returns one `ABox`

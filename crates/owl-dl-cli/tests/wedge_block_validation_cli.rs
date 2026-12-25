@@ -757,3 +757,15 @@ fn empty_conjunct_of_a_required_filler_empties_the_class() {
     assert_eq!(v["incomplete"], false, "{v}");
     assert_eq!(unsat(&v), set(&["C0", "C1", "C2", "C3", "Q0", "Q1"]), "{v}");
 }
+
+/// An unrelated recursive guarded part must not cost X, which is empty only
+/// through a's facts (`HermiT` agrees). In the first file the guard
+/// refusals use up the step budget of the shared `ABox` base, in the second that
+/// of X's own probe on it (#836).
+#[test]
+fn an_unrelated_guarded_cycle_keeps_abox_dependent_emptiness() {
+    for name in ["836_dprime_base", "836_dprime_probe"] {
+        let v = json_args("classify", PAIR_MS, name);
+        assert_eq!(unsat(&v), set(&["X"]), "{name}: {v}");
+    }
+}

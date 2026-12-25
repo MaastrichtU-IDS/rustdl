@@ -23,6 +23,8 @@ All notable changes to rustdl are documented here. Format is based on
   classes and inconsistent ontologies at the defaults (#661, #836). Where that
   check contributed to a result, `classify` also reports a class as unsatisfiable when it
   requires a filler, or one conjunct of a filler, that is unsatisfiable.
+  Every probe that a guard can stall, including the shared `ABox` base and the
+  derived-equality and `realize` witness probes, falls back to the previous blocking rules.
 - Disconnected property chains no longer consume the encoder’s state budget.
   This lets default `classify` find empty classes and `consistent` detect inconsistent
   assertions previously missed after fallback (#674, #835).

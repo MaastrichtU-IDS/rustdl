@@ -188,14 +188,15 @@ fn from_unquoted<'a>(text: &'a str, end: &[u8]) -> Option<&'a str> {
 fn skip_misc(mut text: &str) -> &str {
     loop {
         text = text.trim_ascii_start();
-        let end = if text.starts_with("<!--") {
-            "-->"
+        // `<!--->` does not end a comment: its end is looked for after `<!--`.
+        let (start, end) = if text.starts_with("<!--") {
+            (4, "-->")
         } else if text.starts_with("<?") {
-            "?>"
+            (2, "?>")
         } else {
             return text;
         };
-        text = text[2..].split_once(end).map_or("", |(_, rest)| rest);
+        text = text[start..].split_once(end).map_or("", |(_, rest)| rest);
     }
 }
 
@@ -902,17 +903,22 @@ fn edit<'s>(
     };
     let mut after_root_tag = 0;
     let mut scopes = Scopes::new();
+    // Total length of the bases in `scopes`, which grows with depth times length.
+    let mut held = 0;
+    let len = |base: &Option<String>| base.as_ref().map_or(0, String::len);
     // Visit in source order. End offsets restore the parent scope even for
     // empty elements and siblings. Copy all unrelated XML verbatim.
     for node in root.descendants().filter(Node::is_element) {
         let range = node.range();
-        while scopes.last().is_some_and(|(end, _)| *end <= range.start) {
-            scopes.pop();
+        while let Some((_, base)) = scopes.pop_if(|(end, _)| *end <= range.start) {
+            held -= len(&base);
         }
         if node != root
             && let Some(value) = node.attribute(XML_BASE)
         {
             let base = inner_base(value, base_in_scope(&scopes, names.root_base));
+            held += len(&base);
+            check_size(held, limit)?;
             scopes.push((range.end, base));
         }
         let base = base_in_scope(&scopes, names.root_base);
@@ -1720,6 +1726,14 @@ mod decoding_tests {
             assert!(matches!(normalize(&xml).unwrap().0, Cow::Borrowed(_)));
             assert_eq!(classes(&xml), ["urn:A"]);
         }
+        // `<!--->` starts a comment and does not end it, before and in a DTD.
+        let hidden = "<!ENTITY x 'A'><!ENTITY a 'http://e/&#38;x;'>";
+        for dtd in [
+            format!("<!---> c --><!DOCTYPE Ontology [{hidden}]>"),
+            format!("<!DOCTYPE Ontology [<!---> c -->{hidden}<!-- c -->]>"),
+        ] {
+            assert!(error(&declare(&dtd, "", "&a;")).contains("character reference to"));
+        }
         // A real one after a byte order mark, XML declaration and comment.
         let dtd = "\u{feff}<?xml version=\"1.0\"?>\n<!-- ' -->\n<!DOCTYPE Ontology SYSTEM \"a>[b\" [<!ENTITY a \"urn:A\">] >";
         let xml = declare(dtd, "", "&a;");
@@ -1876,6 +1890,13 @@ mod decoding_tests {
             r#"<Annotation><AnnotationProperty IRI="p"/><Literal/></Annotation>"#.repeat(500)
         );
         assert!(error(&xml).contains("expands to more than"));
+        // Bases held for open elements count too, but not those of siblings.
+        let base = format!(r#"<Ontology {OWL_NS} xml:base="http://{long}">"#);
+        let (open, close) = (r#"<Annotation xml:base="a/">"#, "</Annotation>");
+        let nested = |inner: String| format!("{base}{inner}</Ontology>");
+        let deep = nested(open.repeat(300) + &close.repeat(300));
+        assert!(error(&deep).contains("expands to more than"));
+        assert!(normalize(&nested(format!("{open}{close}").repeat(300))).is_ok());
         // Nested entities, within the nesting that roxmltree allows.
         let mut dtd = "<!ENTITY e0 'xxxxxxxxxx'>".to_owned();
         for i in 1..9 {

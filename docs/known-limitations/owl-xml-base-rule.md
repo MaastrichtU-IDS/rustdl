@@ -42,5 +42,14 @@ their standard meaning. An external DTD is never read. A reference to an entity 
 such a file declares, or to an external entity, is an error. So is an attribute value
 that takes `<` from an entity.
 
+## Other limits
+
+Text that is not well-formed XML is an error. This includes raw control characters in a
+literal, which the OWL API can write although XML does not allow them. Remove or replace
+the character first.
+
+`IRI=":z"` is read as an abbreviated IRI when a default prefix is declared, as horned-owl
+does. The OWL API can write this for an IRI that is the ontology IRI followed by `:z`.
+
 A document that grows past 64 MiB and past 100 times its own size, through entities or
 long nested bases, is an error too.

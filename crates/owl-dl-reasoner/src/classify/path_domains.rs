@@ -62,19 +62,94 @@ pub(super) fn infer(
     reported: &ReportedClasses,
     hierarchy: &RoleHierarchy,
     deadline: Option<Instant>,
-) {
+) -> bool {
     let position = |x| match ontology.concepts.get(x) {
         ConceptExpr::Atomic(id) => reported.report_pos(*id),
         _ => None,
     };
     if deadline.is_some_and(|end| Instant::now() >= end) {
-        return;
+        return false;
     }
     let edges = requirements(ontology, position);
     if edges.is_empty() {
-        return;
+        return false;
     }
-    let _ = join(result, ontology, hierarchy, &edges, position, deadline);
+    let mut budget = Budget {
+        remaining: ontology.axioms.len().saturating_mul(32),
+        deadline,
+    };
+    let _ = join(result, ontology, hierarchy, &edges, position, &mut budget);
+    true
+}
+
+// Once the matrix is closed, a subclass may now inherit two distinct
+// members of one disjoint set. Index memberships rather than expanding
+// a large DisjointClasses axiom to a quadratic list of pairs.
+pub(super) fn propagate_empty(
+    result: &mut Classification,
+    ontology: &InternalOntology,
+    reported: &ReportedClasses,
+) {
+    let n = result.classes.len();
+    let mut groups = HashMap::<usize, Vec<usize>>::new();
+    let mut last_seen = Vec::new();
+    for ax in &ontology.axioms {
+        let (Axiom::DisjointClasses(xs) | Axiom::DisjointUnion { members: xs, .. }) = ax else {
+            continue;
+        };
+        let group = last_seen.len();
+        last_seen.push(None);
+        for &x in xs {
+            if let ConceptExpr::Atomic(id) = ontology.concepts.get(x)
+                && let Some(i) = reported.report_pos(*id)
+            {
+                let memberships = groups.entry(i).or_default();
+                if memberships.last() != Some(&group) {
+                    memberships.push(group);
+                }
+            }
+        }
+    }
+    if !groups.is_empty() {
+        for i in 0..n {
+            if result
+                .entailed
+                .row_ascending(i)
+                .into_iter()
+                .flat_map(|j| groups.get(&j).into_iter().flatten())
+                .any(|&group| last_seen[group].replace(i) == Some(i))
+            {
+                result.unsatisfiable_idxs.insert(i);
+            }
+        }
+    }
+    // Includes newly reached empty domains and required empty fillers.
+    // Elide empty rows only after propagating through their subclasses.
+    if !result.unsatisfiable_idxs.is_empty() {
+        super::close_unsatisfiable(
+            &mut result.entailed,
+            &mut result.unsatisfiable_idxs,
+            n,
+            super::required_by(ontology, reported),
+        );
+    }
+}
+
+struct Budget {
+    remaining: usize,
+    deadline: Option<Instant>,
+}
+
+impl Budget {
+    fn step(&mut self) -> Option<()> {
+        self.remaining = self.remaining.checked_sub(1)?;
+        if self.remaining.is_multiple_of(1024)
+            && self.deadline.is_some_and(|end| Instant::now() >= end)
+        {
+            return None;
+        }
+        Some(())
+    }
 }
 
 // None means the work allowance or the caller's deadline ran out.
@@ -85,19 +160,11 @@ fn join(
     hierarchy: &RoleHierarchy,
     edges: &Requirements,
     position: impl Fn(ConceptId) -> Option<usize>,
-    deadline: Option<Instant>,
+    budget: &mut Budget,
 ) -> Option<()> {
     let mut domains = HashMap::<Role, Vec<usize>>::new();
     // Bound the optional joins on wide hierarchies. Exhaustion leaves
     // the existing hierarchy warning intact and never licenses an edge.
-    let mut remaining = ontology.axioms.len().saturating_mul(32);
-    let mut step = || {
-        remaining = remaining.checked_sub(1)?;
-        if remaining.is_multiple_of(1024) && deadline.is_some_and(|end| Instant::now() >= end) {
-            return None;
-        }
-        Some(())
-    };
     for ax in &ontology.axioms {
         let (r, target) = match ax {
             Axiom::ObjectPropertyDomain { role, domain } => (*role, *domain),
@@ -107,14 +174,11 @@ fn join(
         let Some(domain) = position(target) else {
             continue;
         };
-        if result.unsatisfiable_idxs.contains(&domain) {
-            continue;
-        }
         for sub in hierarchy.signed_sub_roles(r) {
-            step()?;
+            budget.step()?;
             domains.entry(sub).or_default().push(domain);
             for &(source, _) in edges.get(&sub).into_iter().flatten() {
-                step()?;
+                budget.step()?;
                 if !result.unsatisfiable_idxs.contains(&source) {
                     result.entailed.insert(source, domain);
                 }
@@ -135,9 +199,9 @@ fn join(
                 continue;
             };
             for left in hierarchy.signed_sub_roles(first) {
-                step()?;
+                budget.step()?;
                 for &(source, filler) in edges.get(&left).into_iter().flatten() {
-                    step()?;
+                    budget.step()?;
                     let Some(filler) = filler else { continue };
                     if result.unsatisfiable_idxs.contains(&source)
                         || result.unsatisfiable_idxs.contains(&filler)
@@ -145,12 +209,12 @@ fn join(
                         continue;
                     }
                     'witness: for right in hierarchy.signed_sub_roles(second) {
-                        step()?;
+                        budget.step()?;
                         for &(required, _) in edges.get(&right).into_iter().flatten() {
-                            step()?;
+                            budget.step()?;
                             if filler == required || result.entails(filler, required) {
                                 for &domain in targets {
-                                    step()?;
+                                    budget.step()?;
                                     result.entailed.insert(source, domain);
                                 }
                                 break 'witness;
@@ -162,4 +226,77 @@ fn join(
         }
     }
     Some(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use horned_owl::io::{ParserConfiguration, ofn::reader::read};
+    use horned_owl::model::RcStr;
+    use horned_owl::ontology::set::SetOntology;
+
+    #[test]
+    fn allowance_retains_only_completed_proofs() {
+        let text = "Prefix(:=<http://e/>) Ontology(
+            SubClassOf(:A ObjectSomeValuesFrom(:r :C))
+            SubClassOf(:B ObjectSomeValuesFrom(:r :C))
+            ObjectPropertyDomain(:r :D))";
+        let (o, _): (SetOntology<RcStr>, _) = read(
+            &mut std::io::Cursor::new(text),
+            ParserConfiguration::default(),
+        )
+        .expect("parse");
+        let internal = super::super::convert_ontology(&o).expect("convert");
+        let mut h = crate::classify(&o).expect("classify");
+        let reported = ReportedClasses::collect(&internal);
+        let prepared =
+            super::super::PreparedOntology::from_internal(internal.clone()).expect("prepare");
+        let position = |x| match internal.concepts.get(x) {
+            ConceptExpr::Atomic(id) => reported.report_pos(*id),
+            _ => None,
+        };
+        let edges = requirements(&internal, position);
+        let domain = h.index["http://e/D"];
+        let sources = [h.index["http://e/A"], h.index["http://e/B"]];
+        for i in sources {
+            h.entailed.remove(i, domain);
+        }
+        // One role and one of its two requirements fit.
+        let mut budget = Budget {
+            remaining: 2,
+            deadline: None,
+        };
+        assert!(
+            join(
+                &mut h,
+                &internal,
+                &prepared.hierarchy,
+                &edges,
+                position,
+                &mut budget
+            )
+            .is_none()
+        );
+        assert_eq!(
+            sources
+                .into_iter()
+                .filter(|&i| h.entails(i, domain))
+                .count(),
+            1
+        );
+        assert!(!infer(
+            &mut h,
+            &internal,
+            &reported,
+            &prepared.hierarchy,
+            Some(Instant::now())
+        ));
+        assert_eq!(
+            sources
+                .into_iter()
+                .filter(|&i| h.entails(i, domain))
+                .count(),
+            1
+        );
+    }
 }

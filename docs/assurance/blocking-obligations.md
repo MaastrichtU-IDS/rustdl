@@ -1,8 +1,8 @@
 # When does a blocked completion graph give a model?
 
 Part C of [#363](https://github.com/MaastrichtU-IDS/rustdl/issues/363), audited at
-[`783a841`](https://github.com/MaastrichtU-IDS/rustdl/tree/783a841ef414422a83a9fea839afc79fd51c63f0)
-(0.8.2). This covers the main tableau and the hypertableau used as a shortcut
+[`08daed4`](https://github.com/MaastrichtU-IDS/rustdl/tree/08daed4c3bfa8ad49450c8673f3f7c40788d6fe1)
+(post-0.8.2). This covers the main tableau and the hypertableau used as a shortcut
 (the wedge). It is a proof plan with one restricted lemma and executable
 counterexamples. No general model theorem has been established for either engine.
 
@@ -156,13 +156,13 @@ argument relying on it must exclude that configuration.
 
 | ID and operation | Required invariant and implementation | Evidence and remaining work |
 |---|---|---|
-| W1. Backward propagation | A surplus label on $x$ must neither enable an unmet consequence at $p$ nor depend on a fact present only at $q$. Under the default scoped guard, `parent_labels_match` requires equal parents for equal children. For strict inclusion it checks selected direct return rules via `may_deliver_parent_label`. | `stacked_return_obligations_and_controls` covers the [return variants](../known-limitations/wedge-stacked-delivery.md). Counterexample for non-label information in `im1`. |
+| W1. Backward propagation | A surplus label on $x$ must neither enable an unmet consequence at $p$ nor depend on a fact present only at $q$. Under the default scoped guard, `parent_labels_match` requires equal parents for equal children. For strict inclusion it checks selected direct return rules via `may_deliver_parent_label`. | `stacked_return_obligations_and_controls` covers the [return variants](../known-limitations/wedge-stacked-delivery.md). `missing_parent_constraint` checks selected obligations even with equal parent labels (`im1_matches_hermit`). Arbitrary parent constraints remain open. |
 | W2. Joint observation | Evaluate all copies at $p$ together. `joint_reader` can veto a candidate even before the equal-parent fast path for selected qualified maxima of one and multi-neighbour denials. | `joint_readers_cover_blocker_chains_and_satisfiable_controls` and `copies_of_one_parent_are_read_together`. Open for arbitrary bounds, repeated variables and joins extending beyond one edge. |
 | W3. Identity and pruning | Preserve nominal uniqueness, counted witnesses and explicit differences after merges. Check `dead_blocker`, `prune_from`, `folded_sibling` and nominal visibility. A sibling merged into the parent cannot model a child known distinct from it. | `folded_sibling_765_rebuilds_hierarchy` and `a_merged_away_blocker_is_refused_only_in_a_nominal_pool`. Other merged candidates can still block without nominals. Their stale labels need a separate justification. |
 | W4. Generation and rollback | Empty queues must imply every reachable existential and minimum has distinct qualifying witnesses. `note_blocked_gen` records skips with the nominal witness guard or opt-in `RUSTDL_WEDGE_REFIRE_ALL`. General re-firing defaults off. Restore consumed work or show that re-seeding covers it. | `an_unexpanded_at_least_head_is_invalid_without_any_block` and `stacked_delivery_is_detected_even_with_refiring`. A still-blocked node never wakes up. The scoped re-seed after backtracking is a separate open case described at `wedge_refire_all_enabled`. |
 | W5. Lookup and undo | `blocked_scan_with`, `witness_still_blocks` and the read-only walk must agree on eligibility. An index must retain eligible candidates in order. Invalidate stale positive and negative decisions on growth, merge and restore. Preserve refusal side effects used by retry selection. | `the_label_index_changes_no_run`, `scoped_parent_guard_rechecks_after_child_growth`, `a_restore_drops_the_not_blocked_memo`. Open for all reachable mutation sequences. Parity with a faulty scan preserves the fault. |
-| W6. Retry and publication | `probe_with_fallback` can rebuild after a joint-guard refusal and stall, with that guard disabled and a fresh slice. Use the winning graph for proof, validation and trust decisions. The first run's stronger checks cannot justify the retry. | `stalled_joint_guard_retries_with_original_blocking` and [the reasoner test](../../crates/owl-dl-reasoner/src/classify.rs) `guarded_retry_candidate_still_needs_block_verification`. A successful retry still owes W1–W5. |
-| W7. Depth and exit validation | Check every reachable centre, including when no final block remains. A body spanning multiple hops can distinguish equal pairs. Either carry its outstanding obligations through the boundary or check the larger context. | `a_deep_body_makes_any_block_unvalidatable` and `a_check_out_of_budget_is_truncated_not_valid`. Counterexamples in `d2` and `gp4a`. |
+| W6. Retry and publication | `probe_with_fallback` rebuilds after a stall with refusals. At each guarded probe, including shared ABox, derived equality and realization, `weaker_guards` drops the more frequent of path and parent refusals first (parent on ties), preserving the independent guard. A remaining refusing guard can go next, then joint if it refused. With only joint refusals the retry goes straight to baseline. Each fresh graph gets a new slice capped by the overall deadline. Only the winning attempt supplies proof, validation and trust. | `guarded_retries_drop_one_active_guard_at_a_time`, `no_retry_runs_past_the_hard_deadline` and [the reasoner test](../../crates/owl-dl-reasoner/src/classify.rs) `guarded_retry_candidate_still_needs_block_verification`. A successful retry still owes W1–W5. |
+| W7. Depth and exit validation | Check every reachable centre, including when no final block remains. A body spanning multiple hops can distinguish equal pairs. Either carry its outstanding obligations through the boundary or check the larger context. | `a_deep_body_makes_any_block_unvalidatable` and `a_check_out_of_budget_is_truncated_not_valid`. `preserves_guarded_paths` compares indexed linear paths. `gp4a_matches_hermit` and `d2_matches_hermit` pass. General branching bodies remain open. |
 
 ### What the signals establish
 
@@ -179,26 +179,23 @@ argument relying on it must exclude that configuration.
   On `classify`, `incomplete: false` alone does not establish
   `completeness_guaranteed: true`. The latter concerns the hierarchy.
 
-## Counterexamples and controls
+## Worked examples and controls
 
 These are hand derivations from the committed
 [wedge inputs](../../crates/owl-dl-cli/tests/fixtures/wedge_block_validation).
-The observations below use the 0.8.2 CLI with validation enabled and a
-1,000 ms pair budget on classification. The five ignored assertions in
-[the integration suite](../../crates/owl-dl-cli/tests/wedge_block_validation_cli.rs)
-also failed when run separately. Their HermiT expectations are stored
-in the suite. No live HermiT run is required to reproduce the comparison.
+At the audited commit, the CLI with validation enabled and a 1,000 ms
+classification pair budget agrees with the HermiT expectations in
+[the active suite](../../crates/owl-dl-cli/tests/wedge_block_validation_cli.rs).
 
 | Input | Semantic consequence | Observed answer |
 |---|---|---|
-| `im1`, `d2` | A, G, P and Q are empty | Only A, G and P reported empty |
-| `gp4a`, reordered `gp4b` | Q is empty | No empty class reported |
-| `gp4_abox` | Inconsistent | `consistent: true`, `relies_on_trusted_consistency: true` |
+| `im1`, `d2` | A, G, P and Q are empty | All four reported empty |
+| `gp4a`, reordered `gp4b` | Q is empty | Q reported empty |
+| `gp4_abox` | Inconsistent | `consistent: false`, no trusted consistency |
 | `gp4_ctl`, `gp4_abox_ctl` | Q can be inhabited | No empty class, respectively consistent |
 
-All four wrong class results had `incomplete: false` and
-`completeness_guaranteed: false`. Both ABox runs had one unvalidatable
-exit. The diagnostic alone cannot distinguish the two answers.
+The ABox control still has one unvalidatable exit and relies on trusted
+consistency. The positive case has no satisfiable exit to validate.
 
 **W1 and W7.** In both `im1` and `d2`, any A has a W-successor in D1 or D2.
 Either alternative entails B at the A node. A G requires a Z-successor P
@@ -211,13 +208,13 @@ Thus G is empty in either case. Propagate emptiness through the required
 successors of A, P and Q in turn. This also supplies a check independent
 of a proposed blocking repair.
 
-**W7 even under pair equality.** In `gp4a`, Q requires a G1-and-G2 witness.
+**W7 solved example under pair equality.** In `gp4a`, Q requires a G1-and-G2 witness.
 G1 forces three T steps through M and N to D1 or D2. Both outcomes are
 forbidden at the starting witness. Q is therefore empty, and asserting
 Q(a) makes the ABox inconsistent. In the control the witness needs only
 G1. Interpret G2 as empty and use a D1 endpoint for both required paths.
 The H branch permits the same M and N labels in a different context.
-Equating the final pair cannot communicate the earlier prohibition.
+Equating the final pair cannot communicate the earlier prohibition. The path guard checks the earlier ancestor labels before permitting reuse, so the G1-only context cannot stand in for the one requiring both labels.
 
 **W2 positive regression.** In `joint_le`, every P needs disjoint A1 and A2
 successors via U, both necessarily B by the W alternatives. A G needs a
@@ -248,14 +245,14 @@ cargo test --profile ci-net -p owl-dl-cli \
   --test wedge_refire_all_cli --test wedge_recheck_cli
 ```
 
-The following separate command is **expected to fail on 0.8.2**. It runs
-the five semantic assertions, including the two orderings of the same input.
-The last two commands expose the diagnostics on the equality-block example.
+All five former sentinels run in the active suite above. To inspect the
+answers and trust fields directly, run
 
 ```sh
-cargo test --profile ci-net -p owl-dl-cli --test wedge_block_validation_cli -- --ignored
 fixtures=crates/owl-dl-cli/tests/fixtures/wedge_block_validation
-RUSTDL_WEDGE_BLOCK_VALIDATE=1 target/ci-net/rustdl classify "$fixtures/gp4a.ofn" --json --pair-timeout-ms 1000
+for case in im1 d2 gp4a gp4b gp4_ctl; do
+  RUSTDL_WEDGE_BLOCK_VALIDATE=1 target/ci-net/rustdl classify "$fixtures/$case.ofn" --json --pair-timeout-ms 1000
+done
 RUSTDL_WEDGE_BLOCK_VALIDATE=1 target/ci-net/rustdl consistent "$fixtures/gp4_abox.ofn" --json
 ```
 

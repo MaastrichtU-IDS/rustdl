@@ -35,8 +35,15 @@ All notable changes to rustdl are documented here. Format is based on
   entities are expanded.
 - OWL/XML input must now be well-formed XML. Duplicate attributes, undeclared
   namespace prefixes, `--` in comments, control characters and text after the root
-  element are errors. Some used to be ignored. An element or namespace declaration
-  that comes from a DTD entity is also an error; the element used to be skipped.
+  element are errors. Some used to be ignored.
+- OWL/XML: DTD entities and character references now have the same meaning
+  everywhere. A declaration inside a comment could redefine `&amp;` and so change
+  an IRI, and elements from an entity, or whose namespace was written with a
+  reference, were skipped without a warning. DTD features that would be read wrongly
+  are errors that name the feature, such as attribute defaults and parameter entity
+  references; see `docs/known-limitations/owl-xml-base-rule.md`.
+- OWL/XML: without an `xml:base`, `datatypeIRI="#T"` is appended to the ontology IRI
+  like other references, even if the document declares a default prefix.
 - Chain-derived property ranges no longer cause silent misses in `classify`, `sat`,
   `subclass` and `explain`. When the last role lacks a required range, the reasoner
   consults the tableau and withholds the EL completeness guarantee (#840).

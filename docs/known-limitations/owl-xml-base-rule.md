@@ -18,5 +18,22 @@ writer shortens an IRI by cutting the base off as a string. With base
 - The OWL API can also give a reference the IRI that the same text had under an earlier
   base in the document. We do not follow it (`owx-rule/entity-iri.owx`).
 
-An element that comes from a DTD entity, and a namespace declaration that uses one, are
-errors.
+## DTDs
+
+Internal general entities, as Protégé and the OWL API write them, work everywhere: in
+values, in namespace declarations and around whole elements. The XML parser used here
+(roxmltree) does not process some other DTD features as the XML specification says.
+Reading on would give a wrong IRI, so these are errors that begin with
+`unsupported DTD feature`:
+
+- a parameter entity reference (`%name;`) outside comments and processing instructions;
+- an `ATTLIST` with a default or `#FIXED` value, or with a type other than `CDATA`;
+- in an entity declaration, a character reference to `&`, `<` or a carriage return
+  (`&#38;`, `&#60;`, `&#13;`). Write `&amp;` or `&lt;` instead;
+- an internal entity declared again after an external one of the same name;
+- `>` inside a quoted string in an `ELEMENT` or `NOTATION` declaration.
+
+A redeclaration of `amp`, `lt`, `gt`, `quot` or `apos` is ignored, since these always have
+their standard meaning. An external DTD is never read. A reference to an entity that only
+such a file declares, or to an external entity, is an error. So is an attribute value
+that takes `<` from an entity.

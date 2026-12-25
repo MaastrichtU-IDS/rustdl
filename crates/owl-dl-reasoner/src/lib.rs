@@ -19330,6 +19330,33 @@ Prefix(owl:=<http://www.w3.org/2002/07/owl#>)\n";
         ))
     }
 
+    // Seed one of po00096's classification queries. The first #808 cut
+    // occurs on a deep branch. Restoring each smaller sibling used to
+    // reopen the scan budget and take over 300 branches before retrying.
+    #[test]
+    fn parent_scan_cut_retries_without_exploring_every_sibling() {
+        use owl_dl_tableau::hyper::{BlockGuards, HyperEngine, HyperResult};
+        let source = include_str!("../tests/fixtures/po00096.ofn");
+        let internal = parse_internal_lib(&format!(
+            "{} ClassAssertion(:C0 :a))",
+            source
+                .trim_end()
+                .strip_suffix(')')
+                .expect("ontology closing parenthesis")
+        ));
+        let cache = ConsistencyCache::build(&wedge_input(&internal));
+        let build = || cache.build_seeded_engine();
+        let mut guarded = build();
+        let result = guarded.decide(HYPER_WEDGE_DEPTH);
+        assert_eq!(result, HyperResult::Stalled);
+        assert_eq!(guarded.weaker_guards(), Some(BlockGuards::WithoutParent));
+        assert!(guarded.branch_scan_cut());
+        let branches = guarded.stats().branches_taken;
+        assert!((1..64).contains(&branches), "{branches} branches");
+        let (answer, _) = HyperEngine::probe_with_fallback(build, HYPER_WEDGE_DEPTH, None, None);
+        assert_eq!(answer, HyperResult::Sat);
+    }
+
     // #839: an inverse universal on this cycle repeatedly adds a
     // maximum to an earlier node. The scan budget must stop expansion
     // without waiting for a deadline, then keep the joint reader active.

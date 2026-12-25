@@ -7360,6 +7360,15 @@ impl<'c> HyperEngine<'c> {
                     }
                     HyperResult::Stalled => {
                         self.restore(saved);
+                        // #839: after a refused parent expansion has exhausted
+                        // the scan budget, restoring a smaller graph can reopen
+                        // the growth gate in every sibling (po00096). Bubble up
+                        // the stall so the shared fallback can retry instead.
+                        if self.branch_scan_cut
+                            && self.parent_refused.as_ref().is_some_and(|n| n.get() > 0)
+                        {
+                            return HyperResult::Stalled;
+                        }
                         any_stalled = true;
                     }
                 }

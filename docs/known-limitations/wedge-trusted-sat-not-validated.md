@@ -48,6 +48,13 @@ order:
 4. the joint check only;
 5. pre-#837 blocking, if only the joint check refused.
 
+The parent limit counts pairs of a node and a refused blocker. A pair counts again
+only if the node has gained no class since, so a finite expansion that is refused
+the same 256 blockers after each of 64 steps stays below it. One that needs more
+than 16,384 different pairs is still cut off, even if it would end in a clash. The
+path limit counts every refusal. In both cases a weaker attempt can then answer
+`Sat`, which is trusted: the class is missed and `incomplete` stays `false`.
+
 Attempt 3 finds what a check can find alone when the two stalled attempt 1
 together (`839_parent_and_path_stall`). An attempt that answers `Sat` ends the
 order, so a class that only a later one would find is missed. A probe costs at
@@ -60,7 +67,21 @@ so that the deeper levels keep the time they had without the guards, but never p
 the overall limit.
 Classify's shared `ABox` base (#667) saturates under a step budget, not a
 time slice, and follows the same order with a separate base for each step. A base
-that is unusable, or a probe that stalls, moves on to the base with weaker guards.
+that is unusable, or a probe that stalls, moves on to the base with weaker guards,
+chosen from what the guards refused in the base and in the probe together.
+
+Limits that a stalled guard can still exceed:
+
+- a limit on one probe is a slice, so up to five slices can run where the
+  overall limit allows it. This holds for the pair budget, for the consistency wedge's
+  own budget, for each derived-equality candidate
+  (`RUSTDL_CLASSIFY_DERIVED_SAME_MS`) and for the witness model that `realize`
+  builds (`RUSTDL_PSEUDO_MODEL_WITNESS_MS`). Without an overall limit nothing else
+  bounds them, so each can take up to four slices more than its setting;
+- the overall limit itself is checked before a retry, not before the first attempt.
+  That one runs to the deadline its caller passed;
+- a D' base and probe have a step budget for each stage, so up to five of each.
+
 The index is also keyed by a guard class, so denials whose guard is on no
 ancestor cost nothing, and two children of one node need no check.
 Denials that share their guard, their length and their last two roles and differ

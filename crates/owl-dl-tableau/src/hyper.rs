@@ -125,7 +125,8 @@ const OPEN_SCAN_DEADLINE_STRIDE: usize = 64;
 const PATH_REFUSAL_LIMIT: usize = 4_096;
 
 /// The same limit for the parent obligation check (#839). These refusals are
-/// cheaper than a path walk, and 4,096 cut off proofs that 8,192 finished.
+/// cheaper than a path walk, and 4,096 cut off proofs that 8,192 finished. A pair
+/// counts again only if the blocked node has no new class since the last time.
 const PARENT_REFUSAL_LIMIT: usize = 16_384;
 
 /// Stride for the `horn_fixpoint` wall-clock probe. Most drain-loop events are
@@ -1278,6 +1279,12 @@ pub struct HyperEngine<'c> {
     block_guards: BlockGuards,
     /// The same for the parent obligation check (see [`PARENT_REFUSAL_LIMIT`]).
     parent_refused: Option<std::cell::Cell<usize>>,
+    /// How many classes a node had when the parent check last refused it this
+    /// blocker. If it has more now, the refusal led to progress and is not counted
+    /// again: a finite expansion must not reach the limit by rescanning.
+    parent_refused_at: std::cell::RefCell<hashbrown::HashMap<(HNode, HNode), usize>>,
+    /// A debug shadow scan is running: record no parent refusal.
+    shadow_scan: bool,
     /// See [`Self::dropped_time`].
     dropped_time: std::time::Duration,
     /// #661: remember a backwards obligation seen by a real blocking
@@ -2066,7 +2073,15 @@ type Maximum = (Role, Option<ClassId>, u32);
 #[derive(Debug, Default, Clone)]
 struct ParentObligations {
     maxima: hashbrown::HashMap<(Role, Maximum), Premises>,
-    witnesses: hashbrown::HashMap<Role, Vec<(Role, Witnesses)>>,
+    witnesses: hashbrown::HashMap<Role, WitnessRoles>,
+}
+
+/// The rules that demand a witness over one edge, by the role of the witness.
+#[derive(Debug, Default, Clone)]
+struct WitnessRoles {
+    rules: Vec<(Role, Witnesses)>,
+    /// The position in `rules`.
+    at: hashbrown::HashMap<Role, usize>,
 }
 
 /// The rules that demand a witness on one role.
@@ -2110,14 +2125,12 @@ impl ParentObligations {
             }
             Atom::Exists(role, filler, target) | Atom::AtLeast(role, Some(filler), _, target) => {
                 let by_role = self.witnesses.entry(edge).or_default();
-                let at = by_role
-                    .iter()
-                    .position(|(r, _)| *r == role)
-                    .unwrap_or_else(|| {
-                        by_role.push((role, Witnesses::default()));
-                        by_role.len() - 1
-                    });
-                let rules = &mut by_role[at].1;
+                let WitnessRoles { rules, at } = by_role;
+                let at = *at.entry(role).or_insert_with(|| {
+                    rules.push((role, Witnesses::default()));
+                    rules.len() - 1
+                });
+                let rules = &mut rules[at].1;
                 rules.all.insert(ci, cl, target);
                 let same_filler = rules.by_filler.entry(filler).or_default();
                 same_filler.insert(ci, cl, target);
@@ -2796,6 +2809,64 @@ pub enum BlockGuards {
     Neither,
 }
 
+impl BlockGuards {
+    /// The guards to try after an attempt with these stalled on `refusals`, or
+    /// `None` when no guard refused a block, so that a retry would repeat it.
+    ///
+    /// Of the path and parent checks, first drop the one that refused more
+    /// candidates (the parent check on ties), since the other may hold an
+    /// independent proof. If that one stalls the retry, swap the two, since
+    /// the dropped one may have stalled only together with it. Without a refusal of its
+    /// own it has nothing to add: the swap would repeat the first attempt.
+    /// The joint reader goes last.
+    #[must_use]
+    pub fn weaker(self, refusals: GuardRefusals) -> Option<Self> {
+        let GuardRefusals {
+            path,
+            parent,
+            joint,
+        } = refusals;
+        if refusals.path_or_parent() {
+            return Some(match self {
+                Self::All if path == 0 => Self::WithoutParentLast,
+                Self::All if parent == 0 => Self::WithoutPathLast,
+                Self::All if parent >= path => Self::WithoutParent,
+                Self::All => Self::WithoutPath,
+                Self::WithoutParent => Self::WithoutPathLast,
+                Self::WithoutPath => Self::WithoutParentLast,
+                _ => Self::JointOnly,
+            });
+        }
+        joint.then_some(Self::Neither)
+    }
+}
+
+/// Refusals of the droppable guards in one attempt.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct GuardRefusals {
+    path: usize,
+    parent: usize,
+    joint: bool,
+}
+
+impl GuardRefusals {
+    /// Those of an attempt that began on a graph built with `base`'s refusals.
+    #[must_use]
+    pub fn on(self, base: Self) -> Self {
+        Self {
+            path: self.path + base.path,
+            parent: self.parent + base.parent,
+            joint: self.joint || base.joint,
+        }
+    }
+
+    /// Whether the path check or the parent obligation check refused a block.
+    #[must_use]
+    pub fn path_or_parent(self) -> bool {
+        self.path + self.parent > 0
+    }
+}
+
 impl<'c> HyperEngine<'c> {
     /// Choose the droppable guards. Set them before the engine runs, and build a
     /// fresh engine to weaken them: the graph keeps what the old guards expanded.
@@ -2814,37 +2885,19 @@ impl<'c> HyperEngine<'c> {
 
     /// The guards to retry a stalled run with, or `None` when no guard
     /// refused a block, so that a retry would repeat the same run.
-    ///
-    /// Of the path and parent checks, first drop the one that refused more
-    /// candidates (the parent check on ties), since the other may hold an
-    /// independent proof. If that one stalls the retry, swap the two, since
-    /// the dropped one may have stalled only together with it. Without a refusal of its
-    /// own it has nothing to add: the swap would repeat the first attempt.
-    /// The joint reader goes last.
     #[must_use]
     pub fn weaker_guards(&self) -> Option<BlockGuards> {
-        use BlockGuards::{All, JointOnly, Neither, WithoutParentLast, WithoutPathLast};
-        use BlockGuards::{WithoutParent, WithoutPath};
-        let (path, parent) = (self.path_refusals(), self.parent_refusals());
-        if path + parent > 0 {
-            return Some(match self.block_guards {
-                All if path == 0 => WithoutParentLast,
-                All if parent == 0 => WithoutPathLast,
-                All if parent >= path => WithoutParent,
-                All => WithoutPath,
-                WithoutParent => WithoutPathLast,
-                WithoutPath => WithoutParentLast,
-                _ => JointOnly,
-            });
-        }
-        let joint = self.joint_refused.as_ref();
-        joint.is_some_and(std::cell::Cell::get).then_some(Neither)
+        self.block_guards.weaker(self.guard_refusals())
     }
 
-    /// Whether the path check or the parent obligation check affected this search,
-    /// including cached witnesses.
-    pub fn path_or_parent_refused(&self) -> bool {
-        self.path_refusals() + self.parent_refusals() > 0
+    /// What the droppable guards refused in this attempt, cached witnesses included.
+    #[must_use]
+    pub fn guard_refusals(&self) -> GuardRefusals {
+        GuardRefusals {
+            path: self.path_refusals(),
+            parent: self.parent_refusals(),
+            joint: (self.joint_refused.as_ref()).is_some_and(std::cell::Cell::get),
+        }
     }
 
     fn parent_refusals(&self) -> usize {
@@ -2939,6 +2992,8 @@ impl<'c> HyperEngine<'c> {
             path_refused: Some(std::cell::Cell::new(0)),
             block_guards: BlockGuards::All,
             parent_refused: Some(std::cell::Cell::new(0)),
+            parent_refused_at: std::cell::RefCell::default(),
+            shadow_scan: false,
             dropped_time: std::time::Duration::ZERO,
             equal_parent_labels: crate::wedge_equal_parent_labels_enabled(),
             block_validate: crate::wedge_block_validate_enabled(),
@@ -3083,6 +3138,8 @@ impl<'c> HyperEngine<'c> {
             path_refused: Some(std::cell::Cell::new(0)),
             block_guards: BlockGuards::All,
             parent_refused: Some(std::cell::Cell::new(0)),
+            parent_refused_at: std::cell::RefCell::default(),
+            shadow_scan: false,
             dropped_time: std::time::Duration::ZERO,
             equal_parent_labels: crate::wedge_equal_parent_labels_enabled(),
             block_validate: crate::wedge_block_validate_enabled(),
@@ -3747,8 +3804,12 @@ impl<'c> HyperEngine<'c> {
         };
         let owes = self.equal_parent_labels
             && self.missing_parent_constraint(&self.nodes[n.index()], &self.nodes[m.index()]);
-        if owes {
-            hit.set(hit.get() + 1);
+        if owes && !self.shadow_scan {
+            let labels = self.nodes[n.index()].labels.len();
+            let last = self.parent_refused_at.borrow_mut().insert((n, m), labels);
+            if last.is_none_or(|last| labels <= last) {
+                hit.set(hit.get() + 1);
+            }
         }
         owes
     }
@@ -3801,9 +3862,19 @@ impl<'c> HyperEngine<'c> {
         if base.is_empty() && extra.is_empty() {
             return false;
         }
+        // Many maxima: do not walk one list for each entry of the other.
+        let many = home.at_most.len() > 16;
+        let set: hashbrown::HashSet<&Maximum> = home.at_most.iter().filter(|_| many).collect();
+        let has = |bound| {
+            if many {
+                set.contains(bound)
+            } else {
+                home.at_most.contains(bound)
+            }
+        };
         peer.at_most
             .iter()
-            .filter(|bound| !home.at_most.contains(bound))
+            .filter(|bound| !has(bound))
             .any(|&bound| {
                 [base, extra]
                     .into_iter()
@@ -3861,7 +3932,7 @@ impl<'c> HyperEngine<'c> {
         [base, extra]
             .into_iter()
             .filter_map(|ix| ix.get(&edge))
-            .flatten()
+            .flat_map(|by_role| &by_role.rules)
             .inspect(|_| note_guard_work())
             .filter(|(witness, _)| forces(&here, *witness))
             .any(|(witness, rules)| {
@@ -4913,16 +4984,14 @@ impl<'c> HyperEngine<'c> {
                 // stats or the guard refusals, so debug and release builds take
                 // the same decisions.
                 let saved = self.stats.clone();
-                let refusals = (
-                    self.path_refused.clone(),
-                    self.parent_refused.clone(),
-                    self.joint_refused.clone(),
-                );
+                let refusals = (self.path_refused.clone(), self.joint_refused.clone());
+                self.shadow_scan = true;
                 let scanned = self
                     .blocked_scan::<false>(n, ln_order, &mut false, &mut false)
                     .is_some();
                 self.stats = saved;
-                (self.path_refused, self.parent_refused, self.joint_refused) = refusals;
+                self.shadow_scan = false;
+                (self.path_refused, self.joint_refused) = refusals;
                 debug_assert_eq!(
                     scanned, answer,
                     "#613 part B: the blocking cache disagrees with the scan at {n:?}"
@@ -5147,15 +5216,13 @@ impl<'c> HyperEngine<'c> {
             // scan returns. Re-run without the index, stats and guard refusals
             // untouched.
             let saved = self.stats.clone();
-            let refusals = (
-                self.path_refused.clone(),
-                self.parent_refused.clone(),
-                self.joint_refused.clone(),
-            );
+            let refusals = (self.path_refused.clone(), self.joint_refused.clone());
+            self.shadow_scan = true;
             let full =
                 self.blocked_scan_with::<RECHECK>(n, ln_order, false, &mut false, &mut false);
             self.stats = saved;
-            (self.path_refused, self.parent_refused, self.joint_refused) = refusals;
+            self.shadow_scan = false;
+            (self.path_refused, self.joint_refused) = refusals;
             debug_assert_eq!(
                 found, full,
                 "#613 B4: the label index changed the blocker of {n:?}"
@@ -6411,6 +6478,7 @@ impl<'c> HyperEngine<'c> {
         {
             hit.set(0);
         }
+        self.parent_refused_at.get_mut().clear();
     }
 
     /// #667 D' prototype: reset the per-decide state exactly as
@@ -6932,6 +7000,8 @@ impl<'c> HyperEngine<'c> {
             path_refused: Some(std::cell::Cell::new(0)),
             block_guards: BlockGuards::All,
             parent_refused: Some(std::cell::Cell::new(0)),
+            parent_refused_at: std::cell::RefCell::default(),
+            shadow_scan: false,
             dropped_time: std::time::Duration::ZERO,
             equal_parent_labels: crate::wedge_equal_parent_labels_enabled(),
             block_validate: crate::wedge_block_validate_enabled(),
@@ -18226,6 +18296,107 @@ mod block_cache_parity_tests {
         assert_eq!(verdict, HyperResult::Sat);
         assert!(engine.parent_refused.is_none(), "answered without it");
         assert!(engine.path_refused.is_some(), "but with the path check");
+    }
+
+    /// #839: a refused pair counts again only if the blocked node has gained
+    /// nothing. A finite expansion under many candidates must not reach the limit
+    /// by rescanning them after each step.
+    #[test]
+    fn a_parent_refusal_after_progress_is_not_counted_again() {
+        let role = Role::Named(RoleId::new(0));
+        let counted = Role::Named(RoleId::new(1));
+        let (common, end) = (ClassId::new(1), ClassId::new(2));
+        let clauses = [DlClause {
+            body: vec![Atom::Role(role, X, 1), Atom::Class(end, 1)],
+            head: vec![Atom::AtMost(counted, None, 1, X)],
+        }];
+        let mut engine = HyperEngine::new(&clauses, ClassId::new(0)).with_double_blocking();
+        engine.equal_parent_labels = true;
+        for _ in 0..10 {
+            let older = chain(&mut engine, HNode(0), &[role; 2], common);
+            for class in 10..20 {
+                engine.add_label(older, ClassId::new(class), DepSet::EMPTY);
+            }
+            let above = engine.nodes[older.index()].parent.expect("parent");
+            engine.nodes[above.index()].at_most.push((counted, None, 1));
+        }
+        let start = engine.new_node();
+        let child = chain(&mut engine, start, &[role; 2], common);
+        for class in 10..20 {
+            assert!(!engine.is_blocked(child));
+            assert_eq!(engine.parent_refusals(), 10, "progress before {class}");
+            engine.add_label(child, ClassId::new(class), DepSet::EMPTY);
+        }
+        for counted in [10, 20] {
+            assert!(!engine.is_blocked(child));
+            assert_eq!(engine.parent_refusals(), counted, "no progress");
+            engine.block_memo = None;
+        }
+        engine.reset_guard_refusals();
+        engine.add_label(child, ClassId::new(20), DepSet::EMPTY);
+        for older in 0..engine.nodes.len() {
+            if engine.nodes[older].labels.len() > 10 && older != child.index() {
+                let older = HNode(u32::try_from(older).expect("small"));
+                engine.add_label(older, ClassId::new(20), DepSet::EMPTY);
+            }
+        }
+        assert!(!engine.is_blocked(child));
+        assert_eq!(engine.parent_refusals(), 10, "a new attempt starts afresh");
+    }
+
+    /// #839: the next stage follows from the refusals of the base and of the probe
+    /// on it together, not from the weaker of two choices.
+    #[test]
+    fn refusals_of_base_and_probe_choose_one_stage() {
+        use BlockGuards::{All, JointOnly, Neither, WithoutParentLast, WithoutPath};
+        let refusals = |path, parent, joint| GuardRefusals {
+            path,
+            parent,
+            joint,
+        };
+        for (base, probe, next) in [
+            // One refused in each: both may hold a proof.
+            (refusals(0, 10, false), refusals(100, 0, false), WithoutPath),
+            // Different preferences: the more frequent of the sums goes.
+            (refusals(1, 10, false), refusals(100, 1, false), WithoutPath),
+            (
+                refusals(0, 10, true),
+                refusals(0, 0, false),
+                WithoutParentLast,
+            ),
+            (refusals(0, 0, true), refusals(0, 0, false), Neither),
+        ] {
+            assert_eq!(All.weaker(probe.on(base)), Some(next));
+            assert_eq!(All.weaker(base.on(probe)), Some(next));
+        }
+        let both = refusals(1, 1, true);
+        assert_eq!(WithoutParentLast.weaker(both), Some(JointOnly));
+    }
+
+    /// #839: 200,000 rules that demand a witness on a role of their own each. A
+    /// linear search for the role takes minutes here.
+    #[test]
+    fn many_witness_roles_are_indexed_once_each() {
+        let edge = Role::Named(RoleId::new(0));
+        let mut index = ParentObligations::default();
+        let rule = |i: u32| DlClause {
+            body: vec![Atom::Role(edge, 1, X), Atom::Class(ClassId::new(i), X)],
+            head: vec![Atom::Exists(
+                Role::Named(RoleId::new(i)),
+                ClassId::new(i),
+                1,
+            )],
+        };
+        let n = 200_000;
+        for i in (0..n).chain(0..3) {
+            index.insert(edge, i as usize, &rule(i));
+        }
+        let by_role = &index.witnesses[&edge];
+        assert_eq!(by_role.rules.len(), n as usize);
+        for (role, rules) in &by_role.rules[..5] {
+            let twice = role.role_id().index() < 3;
+            assert_eq!(rules.all.free.len(), if twice { 2 } else { 1 });
+        }
     }
 
     /// #839: a cached witness that the labels or the path check already rule out

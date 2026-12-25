@@ -6110,11 +6110,22 @@ struct DPrimeBase {
     guards: owl_dl_tableau::hyper::BlockGuards,
     /// `None` when the base is unusable.
     engine: Option<owl_dl_tableau::hyper::HyperEngine<'static>>,
-    /// What to fall back to if this base, or a probe on it, gives no answer.
-    weaker: Option<owl_dl_tableau::hyper::BlockGuards>,
+    /// What the guards refused in the base itself. A probe on it that gives no
+    /// answer adds its own to choose what to fall back to.
+    refusals: owl_dl_tableau::hyper::GuardRefusals,
 }
 
 type DPrimeEngines = Vec<DPrimeWorker>;
+
+/// What a probe on the D' base found.
+struct DPrimeAnswer {
+    result: owl_dl_tableau::hyper::HyperResult,
+    /// On `Sat`, the root's named labels.
+    labels: Vec<owl_dl_core::ir::ClassId>,
+    /// Whether the path or parent check refused a block in the probe or its base
+    /// ([`LabelOracle::Unsat`]).
+    guard_refused: bool,
+}
 
 thread_local! {
     static DPRIME_ENGINES: std::cell::RefCell<DPrimeEngines> =
@@ -6212,17 +6223,14 @@ impl DPrimeSrc {
         &self,
         cs: &[owl_dl_core::ir::ClassId],
         hard: Option<std::time::Instant>,
-    ) -> Option<(
-        owl_dl_tableau::hyper::HyperResult,
-        Vec<owl_dl_core::ir::ClassId>,
-    )> {
+    ) -> Option<DPrimeAnswer> {
         use owl_dl_tableau::hyper::HyperResult;
         let steps = env_u64("RUSTDL_DPRIME_PROBE_STEPS", 2_000);
         DPRIME_ENGINES.with(|cell| {
             let mut v = cell.borrow_mut();
             let worker = self.worker(&mut v);
             let mut at = worker.usable_base(owl_dl_tableau::hyper::BlockGuards::All, hard)?;
-            let (r, labels) = loop {
+            let ((r, labels), refusals) = loop {
                 let base = &mut worker.bases[at];
                 let engine = base.engine.as_mut()?;
                 dprime_bump(4);
@@ -6233,7 +6241,7 @@ impl DPrimeSrc {
                     Ok(x) => x,
                     Err(e) => {
                         base.engine = None;
-                        base.weaker = None;
+                        base.refusals = owl_dl_tableau::hyper::GuardRefusals::default();
                         std::panic::resume_unwind(e);
                     }
                 };
@@ -6244,20 +6252,24 @@ impl DPrimeSrc {
                 });
                 // Undo a refusal in this probe or in the base under it,
                 // keeping the joint reader until the last attempt.
-                let weaker = engine.weaker_guards().into_iter().chain(base.weaker).min();
-                match weaker {
+                let refusals = engine.guard_refusals().on(base.refusals);
+                match base.guards.weaker(refusals) {
                     Some(guards) if out.0 == HyperResult::Stalled => {
                         let Some(next) = worker.usable_base(guards, hard) else {
-                            break out;
+                            break (out, refusals);
                         };
                         at = next;
                     }
-                    _ => break out,
+                    _ => break (out, refusals),
                 }
             };
             let limit = self.cache.num_classes + self.cache.num_individuals;
             let labels = labels.into_iter().filter(|l| l.index() < limit).collect();
-            Some((r, labels))
+            Some(DPrimeAnswer {
+                result: r,
+                labels,
+                guard_refused: refusals.path_or_parent(),
+            })
         })
     }
 
@@ -6358,7 +6370,7 @@ impl DPrimeWorker {
             if self.bases[at].engine.is_some() {
                 return Some(at);
             }
-            guards = self.bases[at].weaker?;
+            guards = guards.weaker(self.bases[at].refusals)?;
         }
     }
 
@@ -6368,7 +6380,7 @@ impl DPrimeWorker {
         guards: owl_dl_tableau::hyper::BlockGuards,
         hard: Option<std::time::Instant>,
     ) -> usize {
-        use owl_dl_tableau::hyper::HyperResult;
+        use owl_dl_tableau::hyper::{GuardRefusals, HyperResult};
         if let Some(at) = self.bases.iter().position(|b| b.guards == guards) {
             return at;
         }
@@ -6391,12 +6403,16 @@ impl DPrimeWorker {
         let ok = base == HyperResult::Sat
             && !e.individual_has_open_disjunction(self.cache.num_individuals as usize);
         dprime_bump(if ok { 2 } else { 3 });
-        // An `Unsat` holds under any blocking rule.
-        let weaker = e.weaker_guards().filter(|_| base != HyperResult::Unsat);
+        // An `Unsat` holds under any blocking rule, so nothing to fall back to.
+        let refusals = if base == HyperResult::Unsat {
+            GuardRefusals::default()
+        } else {
+            e.guard_refusals()
+        };
         self.bases.push(DPrimeBase {
             guards,
             engine: ok.then_some(e),
-            weaker,
+            refusals,
         });
         self.bases.len() - 1
     }
@@ -7448,7 +7464,8 @@ impl HyperCache {
             && let Some(dp) = self.dprime.as_ref().and_then(DPrime::get)
         {
             let marker = owl_dl_core::ir::ClassId::new(dp.marker_base + sup.index());
-            if let Some((HyperResult::Unsat, _)) = dp.probe(&[sub, marker], self.hard_deadline) {
+            let probed = dp.probe(&[sub, marker], self.hard_deadline);
+            if probed.is_some_and(|p| p.result == HyperResult::Unsat) {
                 dprime_bump(5);
                 return (HyperVerdict::Subsumed, false, false);
             }
@@ -8125,7 +8142,7 @@ impl HyperCache {
         self.note_churn(&engine);
         match result {
             HyperResult::Unsat => LabelOracle::Unsat {
-                guard_refused: engine.path_or_parent_refused(),
+                guard_refused: engine.guard_refusals().path_or_parent(),
             },
             HyperResult::Sat => {
                 let block_flagged = engine
@@ -8151,12 +8168,18 @@ impl HyperCache {
                         let abox_blind = self.sat_is_abox_blind(&engine);
                         if abox_blind && let Some(dp) = self.dprime_for(&engine) {
                             match dp.probe(&[c], self.hard_deadline) {
-                                Some((HyperResult::Unsat, _)) => {
-                                    return LabelOracle::Unsat {
-                                        guard_refused: false,
-                                    };
+                                Some(DPrimeAnswer {
+                                    result: HyperResult::Unsat,
+                                    guard_refused,
+                                    ..
+                                }) => {
+                                    return LabelOracle::Unsat { guard_refused };
                                 }
-                                Some((HyperResult::Sat, labels)) => {
+                                Some(DPrimeAnswer {
+                                    result: HyperResult::Sat,
+                                    labels,
+                                    ..
+                                }) => {
                                     // Not certified: the union only widens the
                                     // candidates (fewer prunes), and the model stays
                                     // reported as blind.
@@ -18303,6 +18326,36 @@ mod tests {
             );
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
+    }
+
+    /// #839: the parent check refused a block in the `ABox` base, and in X's probe
+    /// the path check refuses until the steps run out. Only the parent check finds X
+    /// empty, so it must get an attempt without the path check. Chosen from the base
+    /// alone, the next attempt would drop the parent check for good.
+    #[test]
+    fn a_dprime_retry_counts_the_refusals_of_base_and_probe_together() {
+        use owl_dl_tableau::hyper::{BlockGuards, HyperResult};
+        let internal = parse_internal_lib(include_str!(
+            "../../owl-dl-cli/tests/fixtures/wedge_block_validation/839_dprime_stage.ofn"
+        ));
+        let x = internal.vocabulary.class_id("http://ex/#X").expect("X");
+        let src = DPrimeSrc::build(&owl_dl_core::nonsimple::Encoded::disabled(&internal))
+            .expect("small base");
+        let answer = src.probe(&[x], None).expect("a usable base");
+        let stages: Vec<_> = DPRIME_ENGINES.with(|cell| {
+            let mut engines = cell.borrow_mut();
+            let bases = &src.worker(&mut engines).bases;
+            bases
+                .iter()
+                .map(|b| (b.guards, b.refusals.path_or_parent()))
+                .collect()
+        });
+        assert_eq!(answer.result, HyperResult::Unsat, "{stages:?}");
+        assert!(answer.guard_refused);
+        assert_eq!(
+            stages,
+            [(BlockGuards::All, true), (BlockGuards::WithoutPath, true)]
+        );
     }
 
     /// #457 residual 2: with no individual, the prepared route runs the bounded

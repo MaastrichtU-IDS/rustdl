@@ -118,6 +118,12 @@ const PARTITION_DEADLINE_STRIDE: u64 = 64;
 /// [`HyperEngine::open_scan_deadline_passed`].
 const OPEN_SCAN_DEADLINE_STRIDE: usize = 64;
 
+/// How many blockers the guarded path check (#661) may refuse in one attempt
+/// before `horn_fixpoint` stalls it. The probe then retries without that check.
+/// Needed besides the #808 scan limit, which applies only once the graph has
+/// more nodes than the ontology has clauses.
+const PATH_REFUSAL_LIMIT: usize = 4_096;
+
 /// Stride for the `horn_fixpoint` wall-clock probe. Most drain-loop events are
 /// cheap, so the clock read must be amortized; 256 keeps the check well under 1%
 /// of loop cost while bounding overshoot to ~256 events.
@@ -1244,10 +1250,12 @@ pub struct HyperEngine<'c> {
     folded_sibling_guard: bool,
     /// #754: scope parent equality in all three pair-block checks.
     equal_parent_labels: bool,
-    // None disables this guard for a retry. Each flag also records
+    // None disables this guard for a retry. Each cell also records
     // refusals on cached witnesses checked through &self.
     joint_refused: Option<std::cell::Cell<bool>>,
-    path_refused: Option<std::cell::Cell<bool>>,
+    /// Candidates the guarded path check refused in this attempt, over
+    /// scans, cached witnesses and branches (see [`PATH_REFUSAL_LIMIT`]).
+    path_refused: Option<std::cell::Cell<usize>>,
     /// #661: remember a backwards obligation seen by a real blocking
     /// scan. Later labels can erase it. Conservative across backtracking
     /// within one decision, never used to decide a block or infer a clash.
@@ -2547,7 +2555,11 @@ fn is_diverging(db: u64, dr: u64, depth_saturated: bool) -> bool {
 impl<'c> HyperEngine<'c> {
     /// Whether a guarded path affected this search, including cached witnesses.
     pub fn path_guard_refused(&self) -> bool {
-        self.path_refused.as_ref().is_some_and(std::cell::Cell::get)
+        self.path_refusals() > 0
+    }
+
+    fn path_refusals(&self) -> usize {
+        self.path_refused.as_ref().map_or(0, std::cell::Cell::get)
     }
 
     /// On a stall, undo a path refusal first so that the joint reader
@@ -2623,7 +2635,7 @@ impl<'c> HyperEngine<'c> {
             branch_scan_retry: false,
             branch_scan_cut: false,
             joint_refused: Some(std::cell::Cell::new(false)),
-            path_refused: Some(std::cell::Cell::new(false)),
+            path_refused: Some(std::cell::Cell::new(0)),
             equal_parent_labels: crate::wedge_equal_parent_labels_enabled(),
             block_validate: crate::wedge_block_validate_enabled(),
             block_validate_index: None,
@@ -2762,7 +2774,7 @@ impl<'c> HyperEngine<'c> {
             branch_scan_retry: false,
             branch_scan_cut: false,
             joint_refused: Some(std::cell::Cell::new(false)),
-            path_refused: Some(std::cell::Cell::new(false)),
+            path_refused: Some(std::cell::Cell::new(0)),
             equal_parent_labels: crate::wedge_equal_parent_labels_enabled(),
             block_validate: crate::wedge_block_validate_enabled(),
             block_validate_index: None,
@@ -4446,12 +4458,15 @@ impl<'c> HyperEngine<'c> {
             #[cfg(debug_assertions)]
             {
                 // Shadow: the full scan must agree. It runs without touching the
-                // stats, so debug and release builds take the same decisions.
+                // stats or the path refusal count, so debug and release builds
+                // take the same decisions.
                 let saved = self.stats.clone();
+                let refusals = self.path_refused.clone();
                 let scanned = self
                     .blocked_scan::<false>(n, ln_order, &mut false, &mut false)
                     .is_some();
                 self.stats = saved;
+                self.path_refused = refusals;
                 debug_assert_eq!(
                     scanned, answer,
                     "#613 part B: the blocking cache disagrees with the scan at {n:?}"
@@ -4584,7 +4599,7 @@ impl<'c> HyperEngine<'c> {
             }
             let guarded = |k: HNode| plan.x_classes.iter().all(|&a| self.nodes[k.index()].has(a));
             if guarded(source) && !candidate.is_some_and(guarded) {
-                hit.set(true);
+                hit.set(hit.get() + 1);
                 return false;
             }
         }
@@ -4656,11 +4671,14 @@ impl<'c> HyperEngine<'c> {
         #[cfg(debug_assertions)]
         if indexed {
             // Shadow (#613 B4): the indexed scan must return the very node the full
-            // scan returns. Re-run without the index, stats untouched.
+            // scan returns. Re-run without the index, stats and path refusal
+            // count untouched.
             let saved = self.stats.clone();
+            let refusals = self.path_refused.clone();
             let full =
                 self.blocked_scan_with::<RECHECK>(n, ln_order, false, &mut false, &mut false);
             self.stats = saved;
+            self.path_refused = refusals;
             debug_assert_eq!(
                 found, full,
                 "#613 B4: the label index changed the blocker of {n:?}"
@@ -5073,6 +5091,12 @@ impl<'c> HyperEngine<'c> {
                 && self.nodes.len() > self.num_clauses()
             {
                 self.branch_scan_cut |= self.stats.branches_taken > 0;
+                return HyperResult::Stalled;
+            }
+            // #836: the limit above also waits for the graph to outgrow the
+            // clause set, so a few hundred unrelated axioms switch it off.
+            // Path refusals have a limit of their own.
+            if self.path_refusals() >= PATH_REFUSAL_LIMIT {
                 return HyperResult::Stalled;
             }
             if steps > max_iters && !self.deadline_bounds_fixpoint() {
@@ -5817,11 +5841,11 @@ impl<'c> HyperEngine<'c> {
     ) -> HyperResult {
         self.stats = SearchStats::default();
         self.saw_backwards_obligation = false;
-        for hit in [&self.joint_refused, &self.path_refused]
-            .into_iter()
-            .flatten()
-        {
+        if let Some(hit) = &self.joint_refused {
             hit.set(false);
+        }
+        if let Some(hit) = &self.path_refused {
+            hit.set(0);
         }
         self.refused_parent_scans = 0;
         self.branch_scan_cut = false;
@@ -5901,6 +5925,9 @@ impl<'c> HyperEngine<'c> {
     fn reset_for_decide(&mut self, max_depth: usize, deadline: Option<Instant>) {
         self.stats = SearchStats::default();
         self.saw_backwards_obligation = false;
+        if let Some(hit) = &self.path_refused {
+            hit.set(0);
+        }
         self.refused_parent_scans = 0;
         self.branch_scan_cut = false;
         self.init_depth = max_depth;
@@ -6405,7 +6432,7 @@ impl<'c> HyperEngine<'c> {
             branch_scan_retry: false,
             branch_scan_cut: false,
             joint_refused: Some(std::cell::Cell::new(false)),
-            path_refused: Some(std::cell::Cell::new(false)),
+            path_refused: Some(std::cell::Cell::new(0)),
             equal_parent_labels: crate::wedge_equal_parent_labels_enabled(),
             block_validate: crate::wedge_block_validate_enabled(),
             block_validate_index: None,
@@ -16807,6 +16834,116 @@ mod block_cache_parity_tests {
         }
     }
 
+    /// The core of `836v2_slow`: C has three C successors, two of them guarded
+    /// by a depth-4 denial, and a choice whose branches both add W to the
+    /// parent. The unrelated classes keep the clause count above the node
+    /// count, where the #808 limit does not apply.
+    fn guarded_cycle_with_unrelated_clauses() -> Vec<DlClause> {
+        let [cycle, end, left, right, above] = [0, 1, 2, 3, 4].map(ClassId::new);
+        let role = Role::Named(RoleId::new(0));
+        let rule = |body, head| DlClause { body, head };
+        let mut clauses = vec![
+            rule(
+                vec![Atom::Class(cycle, X)],
+                vec![Atom::Class(left, X), Atom::Class(right, X)],
+            ),
+            rule(
+                vec![Atom::Role(role, X, 1), Atom::Class(left, 1)],
+                vec![Atom::Class(above, X)],
+            ),
+            rule(
+                vec![Atom::Role(role, X, 1), Atom::Class(right, 1)],
+                vec![Atom::Class(above, X)],
+            ),
+        ];
+        for i in 0..3 {
+            // `filler` stands for C and `guard`.
+            let [filler, guard] = [5 + i, 8 + i].map(ClassId::new);
+            clauses.push(rule(
+                vec![Atom::Class(cycle, X)],
+                vec![Atom::Exists(role, filler, X)],
+            ));
+            for part in [cycle, guard] {
+                clauses.push(rule(
+                    vec![Atom::Class(filler, X)],
+                    vec![Atom::Class(part, X)],
+                ));
+            }
+            if i < 2 {
+                let mut body = vec![Atom::Class(guard, X), Atom::Class(end, 4)];
+                body.extend((0..4).map(|v| Atom::Role(role, v, v + 1)));
+                clauses.push(rule(body, vec![]));
+            }
+        }
+        clauses.extend((0..2000).map(|i| {
+            rule(
+                vec![Atom::Class(ClassId::new(11 + i), X)],
+                vec![Atom::Class(ClassId::new(12 + i), X)],
+            )
+        }));
+        clauses
+    }
+
+    /// #836: path refusals must stall the attempt while the #808 limit is still
+    /// off, and the retry must then answer. Counts refusals, not time. The step
+    /// budget only makes the test end if the limit is lost.
+    #[test]
+    fn path_refusals_are_limited_below_the_clause_count() {
+        let clauses = guarded_cycle_with_unrelated_clauses();
+        let build = || {
+            let mut engine = HyperEngine::new(&clauses, ClassId::new(0))
+                .with_double_blocking()
+                .with_incremental_fixpoint();
+            engine.equal_parent_labels = true;
+            engine.step_budget = Some(100_000);
+            engine
+        };
+        let mut engine = build();
+        assert_eq!(engine.decide(64), HyperResult::Stalled);
+        assert!(
+            engine.nodes.len() < engine.num_clauses(),
+            "#808 does not apply"
+        );
+        let refusals = engine.path_refusals();
+        // One event can scan on for a while after reaching the limit.
+        assert!(
+            (PATH_REFUSAL_LIMIT..2 * PATH_REFUSAL_LIMIT).contains(&refusals),
+            "{refusals} path refusals"
+        );
+        let (verdict, engine) = HyperEngine::probe_with_fallback(build, 64, None);
+        assert_eq!(verdict, HyperResult::Sat);
+        assert!(
+            !engine.path_guard_refused(),
+            "answered without the path guard"
+        );
+    }
+
+    /// Each decide starts with the full allowance, also on an engine that is
+    /// reused, as the D' base is for every probe.
+    #[test]
+    fn each_attempt_gets_its_own_path_refusal_allowance() {
+        let [a, b] = [0, 1].map(ClassId::new);
+        let clauses = [DlClause {
+            body: vec![Atom::Class(a, X)],
+            head: vec![Atom::Class(b, X)],
+        }];
+        let spend = |engine: &HyperEngine<'_>| {
+            let count = engine.path_refused.as_ref().expect("path guard");
+            count.set(PATH_REFUSAL_LIMIT);
+        };
+        let mut engine = HyperEngine::new(&clauses, a);
+        spend(&engine);
+        assert_eq!(engine.decide(64), HyperResult::Sat);
+        spend(&engine);
+        assert_eq!(engine.saturate_base(1000), HyperResult::Sat);
+        spend(&engine);
+        assert_eq!(engine.probe_root(&[a], 64, 1000).0, HyperResult::Sat);
+        // The allowance is really what the three calls above restored.
+        spend(&engine);
+        engine.seed_worklist_from_graph();
+        assert_eq!(engine.horn_fixpoint(FIXPOINT_ITERS), HyperResult::Stalled);
+    }
+
     #[test]
     fn guarded_paths_recheck_cached_witness_after_ancestor_writes() {
         let [seed, common, guard_one, guard_two] = [0, 1, 2, 3].map(ClassId::new);
@@ -16844,6 +16981,9 @@ mod block_cache_parity_tests {
             )
             .with_double_blocking();
             engine.block_witness_on = true;
+            // Scan through the label index in one of the two runs.
+            engine.block_label_index_on = split == 1;
+            engine.label_index_min = 1;
             let other = engine.new_node();
             let mut path = |mut parent| {
                 for edge in [r, s] {
@@ -16867,11 +17007,17 @@ mod block_cache_parity_tests {
             engine.add_label(other, guard_two, DepSet::EMPTY);
             assert!(!engine.is_blocked(child), "cached witness lacks the guard");
             assert_eq!(engine.refused_parent_scans, 1, "charge one failed scan");
+            // One refusal for the cached witness, one in the scan. Neither
+            // debug check may count: not the one behind a cached answer, nor
+            // the full scan behind the label index.
+            assert_eq!(engine.path_refusals(), 2);
+            assert!(!engine.is_blocked(child), "answered by the memo");
+            assert_eq!(engine.path_refusals(), 2);
             // Compare the same graph with the retry policy. A fresh engine
             // would not inherit the guarded scan's negative memo.
             engine.block_memo = None;
             let hit = engine.path_refused.take().expect("guarded probe");
-            assert!(hit.get(), "refusal must enable the shared retry");
+            assert!(hit.get() > 0, "refusal must enable the shared retry");
             assert!(engine.is_blocked(child), "pre-#837 blocking");
             engine.path_refused = Some(hit);
             for label in [guard_one, guard_two] {

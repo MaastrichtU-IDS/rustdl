@@ -3529,6 +3529,8 @@ fn emit_subdataprop_transitivity(
 /// certain about classifies to `None` ⇒ never flagged.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum DtFamily {
+    /// RDF XML values are disjoint from text and XML Schema values.
+    Xml,
     /// `xsd:string` and its lexical restrictions (token, Name, …).
     TextPlain,
     /// `rdf:langString` — language-tagged; **disjoint** from `xsd:string`.
@@ -3552,6 +3554,9 @@ enum DtFamily {
 fn dt_family(iri: &str) -> Option<DtFamily> {
     const XSD: &str = "http://www.w3.org/2001/XMLSchema#";
     const RDF_LANGSTRING: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#langString";
+    if iri == "http://www.w3.org/1999/02/22-rdf-syntax-ns#XMLLiteral" {
+        return Some(DtFamily::Xml);
+    }
     if iri == RDF_LANGSTRING {
         return Some(DtFamily::LangString);
     }

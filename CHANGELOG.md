@@ -6,6 +6,11 @@ All notable changes to rustdl are documented here. Format is based on
 
 ## [Unreleased]
 
+### Added
+- Rust, `classify --json` and Python report `recovered_wedge_timeouts`, the number of pairs
+  the main tableau decided after the wedge ran out of time. On such inputs the result can
+  vary with timing. This diagnostic leaves completeness flags unchanged (#872).
+
 ### Fixed
 - Recover named domains and ranges from required property paths when the signed
   role hierarchy exceeds the classification limit (#775).

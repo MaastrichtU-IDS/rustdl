@@ -934,7 +934,11 @@ impl DepSetSnapshot {
 /// says nothing about hypertableau branching (see
 /// `docs/hypertableau-scoping.md` §H2b).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools)] // Independent observations, several can hold in one search.
 pub struct SearchStats {
+    /// This attempt stopped at a wall-clock deadline (#872). A depth,
+    /// step or divergence stop alone does not set this flag.
+    pub deadline_cut: bool,
     /// #675: blocks refused because a pair parent carries a nominal.
     pub nominal_parent_refusals: u64,
     /// #680 N2′: pair-blocking scans skipped whole because the blocked node's own parent
@@ -1196,6 +1200,9 @@ pub struct HyperEngine<'c> {
     /// as a trusted `Sat` — FP-safe but silently incomplete, which this codebase
     /// treats as worse than a DNF.
     match_deadline_hit: std::cell::Cell<bool>,
+    // Match scans borrow &self. Their existing stop bit also covers a
+    // step cap, so keep the clock signal separate.
+    match_clock_cut: std::cell::Cell<bool>,
     /// Stride counter for the match-enumeration deadline probe.
     match_steps: std::cell::Cell<u64>,
     /// #569: stride counter for the `≤n` partition-enumeration deadline probe.
@@ -2907,6 +2914,7 @@ impl<'c> HyperEngine<'c> {
             init_depth: 0,
             deadline: None,
             match_deadline_hit: std::cell::Cell::new(false),
+            match_clock_cut: std::cell::Cell::new(false),
             match_steps: std::cell::Cell::new(0),
             partition_steps: 0,
             partition_deadline_hit: false,
@@ -3050,6 +3058,7 @@ impl<'c> HyperEngine<'c> {
             init_depth: 0,
             deadline: None,
             match_deadline_hit: std::cell::Cell::new(false),
+            match_clock_cut: std::cell::Cell::new(false),
             match_steps: std::cell::Cell::new(0),
             partition_steps: 0,
             partition_deadline_hit: false,
@@ -4826,7 +4835,9 @@ impl<'c> HyperEngine<'c> {
     /// Search instrumentation from the last [`decide`] call.
     #[must_use]
     pub fn stats(&self) -> SearchStats {
-        self.stats.clone()
+        let mut stats = self.stats.clone();
+        stats.deadline_cut |= self.match_clock_cut.get() || self.partition_deadline_hit;
+        stats
     }
 
     /// True iff every clause is Horn (≤1 head atom). H1 only
@@ -5609,6 +5620,7 @@ impl<'c> HyperEngine<'c> {
             // `next_check` steps (see `fixpoint_deadline_passed` for the stride).
             if steps >= next_check {
                 if self.fixpoint_deadline_passed() {
+                    self.stats.deadline_cut = true;
                     return HyperResult::Stalled;
                 }
                 next_check = steps
@@ -6321,6 +6333,7 @@ impl<'c> HyperEngine<'c> {
         self.deadline = deadline;
         // A truncation flag belongs to the decide that set it.
         self.match_deadline_hit.set(false);
+        self.match_clock_cut.set(false);
         self.match_steps.set(0);
         self.partition_steps = 0;
         self.partition_deadline_hit = false;
@@ -6411,6 +6424,7 @@ impl<'c> HyperEngine<'c> {
         self.init_depth = max_depth;
         self.deadline = deadline;
         self.match_deadline_hit.set(false);
+        self.match_clock_cut.set(false);
         self.match_steps.set(0);
         self.partition_steps = 0;
         self.partition_deadline_hit = false;
@@ -6893,6 +6907,7 @@ impl<'c> HyperEngine<'c> {
             init_depth: 0,
             deadline: None,
             match_deadline_hit: std::cell::Cell::new(false),
+            match_clock_cut: std::cell::Cell::new(false),
             match_steps: std::cell::Cell::new(0),
             partition_steps: 0,
             partition_deadline_hit: false,
@@ -7229,6 +7244,7 @@ impl<'c> HyperEngine<'c> {
         if let Some(dl) = self.deadline
             && Instant::now() >= dl
         {
+            self.stats.deadline_cut = true;
             return HyperResult::Stalled;
         }
         if self.adaptive_budget {
@@ -9582,6 +9598,7 @@ impl<'c> HyperEngine<'c> {
                 let k = self.match_steps.get().wrapping_add(1);
                 self.match_steps.set(k);
                 if k.is_multiple_of(MATCH_DEADLINE_STRIDE) && Instant::now() >= dl {
+                    self.match_clock_cut.set(true);
                     self.match_deadline_hit.set(true);
                 }
                 if self.match_deadline_hit.get() {
@@ -10343,6 +10360,7 @@ impl<'c> HyperEngine<'c> {
             return false;
         };
         if Instant::now() >= dl {
+            self.match_clock_cut.set(true);
             self.match_deadline_hit.set(true);
         }
         self.match_deadline_hit.get()
@@ -13544,6 +13562,18 @@ mod tests {
         };
         assert_eq!(run(true), HyperResult::Stalled);
         assert_ne!(run(false), HyperResult::Stalled);
+    }
+
+    #[test]
+    fn wedge_deadline_flag_is_per_attempt() {
+        let mut engine = HyperEngine::new(&[], cls(0));
+        assert_eq!(
+            engine.decide_with_deadline(64, Some(Instant::now())),
+            HyperResult::Stalled
+        );
+        assert!(engine.stats().deadline_cut);
+        assert_eq!(engine.decide_with_deadline(64, None), HyperResult::Sat);
+        assert!(!engine.stats().deadline_cut);
     }
 
     /// The stride's three moves, driven directly: a window over

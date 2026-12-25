@@ -83,6 +83,9 @@ fn direct(r: &owl_dl_reasoner::Realization) -> Vec<String> {
 #[test]
 fn two_unrelated_types_are_checked_and_refuted() {
     let _l = lock();
+    // This test requires two decisions even if a busy runner preempts a
+    // worker. The separate cap test exercises the undecided path.
+    let _unbounded = SetEnv::new("RUSTDL_REALIZE_PAIR_TIMEOUT_MS", "0");
     let r = owl_dl_reasoner::realize(&parse(&format!("{OFF_FRAGMENT}\n{TWO_TYPES}"))).unwrap();
     assert_eq!(direct(&r), ["http://ex.org/X", "http://ex.org/Y"]);
     assert!(

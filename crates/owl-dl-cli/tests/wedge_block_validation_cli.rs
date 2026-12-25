@@ -747,3 +747,13 @@ fn empty_required_filler_survives_skipped_pairs() {
             .collect()
     );
 }
+
+/// `HermiT` finds these six classes empty. C2 needs a C3 ⊓ G1 witness and C3
+/// is empty. Only the closure over required fillers finds C2, whose own probe
+/// answers satisfiable (#836).
+#[test]
+fn empty_conjunct_of_a_required_filler_empties_the_class() {
+    let v = json_args("classify", PAIR_MS, "gp00623");
+    assert_eq!(v["incomplete"], false, "{v}");
+    assert_eq!(unsat(&v), set(&["C0", "C1", "C2", "C3", "Q0", "Q1"]), "{v}");
+}

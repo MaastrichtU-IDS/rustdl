@@ -31,13 +31,17 @@ the blocker lacks them or is missing, generation refuses that blocker. A cached
 blocker must pass the same check with the current labels. The check adds no facts.
 
 A failed scan counts once toward the #808 limit, even if several candidates
-failed the path check. At the limit the wedge stalls. If a path refusal
+failed the path check. That limit applies only once the graph has more nodes
+than the ontology has clauses, so each refused candidate also counts toward a
+limit of 4,096 per attempt (`PATH_REFUSAL_LIMIT`), whatever the size of the
+ontology. At either limit the wedge stalls. If a path refusal
 contributed, the probe retries with fresh counters and the same time slice,
 keeping the joint reader guard. A stall with a joint refusal allows one
 final attempt with both guards disabled. This costs up to three slices.
 When a path refusal contributed to a proof of emptiness, classification
-also propagates emptiness through required fillers and subclasses before
-reducing the hierarchy. Positive rules
+also propagates emptiness through required fillers (each conjunct of a
+conjunctive filler included) and subclasses before reducing the hierarchy.
+Positive rules
 are excluded because following their guards can duplicate recursive subtrees
 even when the rule never fires. The default match plan admits eight variables
 (`MAX_BODY_VARS`), so one linear path can span at most seven edges. From

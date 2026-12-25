@@ -4924,12 +4924,19 @@ fn required_by(
     let mut users = HashMap::<usize, Vec<usize>>::new();
     let mut add = |sub, sup| {
         let Some(source) = position(sub) else { return };
-        let mut pending = vec![sup];
-        while let Some(id) = pending.pop() {
+        // Inside a filler every conjunct needs the same witness, so a name
+        // there is required too. At the top it is an ordinary superclass.
+        let mut pending = vec![(sup, false)];
+        while let Some((id, in_filler)) = pending.pop() {
             match pool.get(id) {
-                ConceptExpr::And(parts) => pending.extend(parts.iter().copied()),
+                ConceptExpr::And(parts) => {
+                    pending.extend(parts.iter().map(|&part| (part, in_filler)));
+                }
                 ConceptExpr::Some(_, filler) | ConceptExpr::Min(1.., _, filler) => {
-                    if let Some(target) = position(*filler) {
+                    pending.push((*filler, true));
+                }
+                _ if in_filler => {
+                    if let Some(target) = position(id) {
                         users.entry(target).or_default().push(source);
                     }
                 }
@@ -7396,6 +7403,29 @@ mod tests {
         let (ontology, _prefixes) =
             read(&mut reader, ParserConfiguration::default()).expect("fixture parses");
         ontology
+    }
+
+    /// #836: every conjunct of a required filler needs the same witness, at
+    /// any depth. A union, a universal and a zero minimum require none.
+    #[test]
+    fn required_fillers_include_each_conjunct() {
+        const SRC: &str = "Prefix(:=<http://ex/>) Ontology(
+            SubClassOf(:S ObjectSomeValuesFrom(:r ObjectIntersectionOf(:A :B
+                ObjectMinCardinality(2 :r ObjectIntersectionOf(:C :D)))))
+            SubClassOf(:S ObjectSomeValuesFrom(:r ObjectIntersectionOf(:A
+                ObjectUnionOf(:U1 :U2) ObjectAllValuesFrom(:r :V)
+                ObjectMinCardinality(0 :r :Z) ObjectComplementOf(:N))))
+            SubClassOf(:S ObjectIntersectionOf(:P :Q)))";
+        let internal = convert_ontology(&parse(SRC)).expect("convert");
+        let reported = ReportedClasses::collect(&internal);
+        let pos = |name: &str| {
+            let iri = format!("http://ex/{name}");
+            reported.iris.iter().position(|i| *i == iri).expect(name)
+        };
+        let users = required_by(&internal, &reported);
+        let required: BTreeSet<usize> = users.keys().copied().collect();
+        assert_eq!(required, ["A", "B", "C", "D"].map(pos).into());
+        assert!(users.values().flatten().all(|&user| user == pos("S")));
     }
 
     /// #792: while the outer classification still owns its pre-check signals,

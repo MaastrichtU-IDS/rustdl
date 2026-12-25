@@ -18,6 +18,11 @@ All notable changes to rustdl are documented here. Format is based on
   operands collapse to a single member.
 - `classify` and `consistent` retry stalled probes with the previous blocking rules
   and a fresh budget when the joint parent guard refused a block (#842).
+- `classify` and `consistent` no longer reuse a blocking node whose ancestors lack a
+  guard that a clash rule on a linear role path needs, so they find more unsatisfiable
+  classes and inconsistent ontologies at the defaults (#661, #836). Where that
+  check contributed to a result, `classify` also reports a class as unsatisfiable when it
+  requires a filler, or one conjunct of a filler, that is unsatisfiable.
 - Disconnected property chains no longer consume the encoder’s state budget.
   This lets default `classify` find empty classes and `consistent` detect inconsistent
   assertions previously missed after fallback (#674, #835).

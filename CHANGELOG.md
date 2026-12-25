@@ -12,6 +12,8 @@ All notable changes to rustdl are documented here. Format is based on
   vary with timing. This diagnostic leaves completeness flags unchanged (#872).
 
 ### Fixed
+- Recover named domains and ranges from required property paths when the signed
+  role hierarchy exceeds the classification limit (#775).
 - RDF/XML input that declares a property as both an annotation and a data property is now
   reported in `dropped`, and `classify` withholds its completeness guarantee. Literal values of
   such a property are read as annotations; since 0.8.1 this could silently hide an
@@ -41,6 +43,8 @@ All notable changes to rustdl are documented here. Format is based on
   Every probe that a guard can stall, including the shared `ABox` base and the
   derived-equality and `realize` witness probes, falls back to the previous blocking rules.
   No such retry runs past the overall limit (`--global-timeout-ms`, or a bounded query's own).
+- Infer common types for enumerated individuals from asserted property
+  domains and ranges, including inverse assertions (#775).
 
 ## [0.8.2] — 2026-12-25
 

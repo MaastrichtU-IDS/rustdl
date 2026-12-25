@@ -227,6 +227,9 @@ impl Paths<'_> {
         let mut out = Vec::new();
         let mut steps = 0usize;
         let mut cache = LeafCache::default();
+        // The inverse leg depends only on the edge role in this frozen
+        // closure. Keep the seen-fact test specific to the current root.
+        let mut loops = vec![None; self.reverse.len()];
         for (k, indices) in e.facts_by_sub.iter().enumerate() {
             let x = ClassId::new(u32::try_from(k).expect("id fits u32"));
             if indices.is_empty() || e.is_unsat_class(x) {
@@ -242,11 +245,19 @@ impl Paths<'_> {
                 if changed.is_some_and(|row| !row[k] && !row[f.target.index() as usize]) {
                     continue;
                 }
-                for &(a, b, c) in &e.rules.chain_axioms {
-                    if e.is_sub_role(f.role, a)
-                        && self.reverse[f.role.index() as usize].contains(&b)
-                        && !e.seen_facts.contains(&(x, c, x))
-                    {
+                let role = f.role.index() as usize;
+                let heads = loops[role].get_or_insert_with(|| {
+                    e.rules
+                        .chain_axioms
+                        .iter()
+                        .filter_map(|&(a, b, c)| {
+                            (e.is_sub_role(f.role, a) && self.reverse[role].contains(&b))
+                                .then_some(c)
+                        })
+                        .collect::<Vec<_>>()
+                });
+                for &c in heads.iter() {
+                    if !e.seen_facts.contains(&(x, c, x)) {
                         root.edges.push((c, x));
                     }
                 }

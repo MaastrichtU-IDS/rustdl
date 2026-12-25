@@ -18,6 +18,9 @@ impl Callbacks for Deadline {
 #[derive(Default)]
 struct Atoms {
     offsets: Vec<[usize; 2]>,
+    // Decode only names with allocated pages. A punned name has
+    // separate class and role pages but must be visited just once.
+    used: Vec<usize>,
     literals: Vec<Lit>,
 }
 
@@ -25,6 +28,9 @@ impl Atoms {
     fn index(&mut self, name: usize, i: usize, j: usize, size: usize) -> usize {
         if name >= self.offsets.len() {
             self.offsets.resize(name + 1, [usize::MAX; 2]);
+        }
+        if self.offsets[name] == [usize::MAX; 2] {
+            self.used.push(name);
         }
         let class = j == size;
         let base = &mut self.offsets[name][usize::from(class)];
@@ -37,29 +43,27 @@ impl Atoms {
     }
 
     fn iter(&self, size: usize) -> impl Iterator<Item = (usize, usize, usize, Lit)> + Clone + '_ {
-        self.offsets
-            .iter()
-            .enumerate()
-            .flat_map(move |(name, offsets)| {
-                offsets
-                    .iter()
-                    .enumerate()
-                    .filter(|&(_, &base)| base != usize::MAX)
-                    .flat_map(move |(kind, &base)| {
-                        let len = if kind == 1 { size } else { size * size };
-                        self.literals[base..base + len]
-                            .iter()
-                            .enumerate()
-                            .filter_map(move |(k, &v)| {
-                                let (i, j) = if kind == 1 {
-                                    (k, size)
-                                } else {
-                                    (k / size, k % size)
-                                };
-                                (v != Lit::UNDEF).then_some((name, i, j, v))
-                            })
-                    })
-            })
+        self.used.iter().flat_map(move |&name| {
+            let offsets = &self.offsets[name];
+            offsets
+                .iter()
+                .enumerate()
+                .filter(|&(_, &base)| base != usize::MAX)
+                .flat_map(move |(kind, &base)| {
+                    let len = if kind == 1 { size } else { size * size };
+                    self.literals[base..base + len]
+                        .iter()
+                        .enumerate()
+                        .filter_map(move |(k, &v)| {
+                            let (i, j) = if kind == 1 {
+                                (k, size)
+                            } else {
+                                (k / size, k % size)
+                            };
+                            (v != Lit::UNDEF).then_some((name, i, j, v))
+                        })
+                })
+        })
     }
 }
 
@@ -472,11 +476,31 @@ fn mark(e: &Expr, n: &Names, on: &mut [bool], notify: &mut impl FnMut(usize)) {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Selection {
     on: Vec<bool>,
-    active: Vec<bool>,
+    active: Vec<u64>,
 }
 impl Selection {
+    fn contains(&self, index: usize) -> bool {
+        self.active[index / 64] & (1u64 << (index % 64)) != 0
+    }
+
+    // Preserve source order (hence variable order) without testing every
+    // axiom in the source for each root.
+    fn indices(&self) -> impl Iterator<Item = usize> + '_ {
+        self.active.iter().enumerate().flat_map(|(word, &bits)| {
+            let mut left = bits;
+            std::iter::from_fn(move || {
+                if left == 0 {
+                    return None;
+                }
+                let bit = left.trailing_zeros() as usize;
+                left &= left - 1;
+                Some(word * 64 + bit)
+            })
+        })
+    }
+
     fn consider(&mut self, n: &Names, i: usize, e: &Expr, notify: &mut impl FnMut(usize)) {
-        if self.active[i] {
+        if self.contains(i) {
             return;
         }
         let a = &e.a;
@@ -489,7 +513,7 @@ impl Selection {
             _ => true,
         };
         if enabled {
-            self.active[i] = true;
+            self.active[i / 64] |= 1u64 << (i % 64);
             match op {
                 "ClassAssertion" => mark(&a[0], n, &mut self.on, notify),
                 "SubClassOf" | "ObjectPropertyDomain" | "ObjectPropertyRange" => {
@@ -507,7 +531,7 @@ impl Selection {
     fn scan(n: &Names, axs: &[Expr], root: Option<usize>, end: Option<Instant>) -> Option<Self> {
         let mut state = Self {
             on: vec![false; n.v.len()],
-            active: vec![false; axs.len()],
+            active: vec![0; axs.len().div_ceil(64)],
         };
         if let Some(t) = root {
             state.on[t] = true;
@@ -551,7 +575,7 @@ impl Index {
             if i % 512 == 0 && end.is_some_and(|d| Instant::now() >= d) {
                 return None;
             }
-            if base.active[i] {
+            if base.contains(i) {
                 continue;
             }
             let guard = match n.v[e.t].as_str() {
@@ -667,15 +691,12 @@ pub(super) fn find_with_limit(
         Some(index) => index.query(n, axs, root, end),
         None => Selection::scan(n, axs, Some(root), Some(end)),
     };
-    let Some(Selection { on, active }) = selected else {
+    let Some(selected) = selected else {
         source.select.record(start);
         return None;
     };
-    let relevant: Vec<_> = active
-        .iter()
-        .enumerate()
-        .filter_map(|(i, &flag)| flag.then_some(i))
-        .collect();
+    let relevant: Vec<_> = selected.indices().collect();
+    let on = selected.on;
     source.select.record(start);
     // Keep distinct domain sizes in distinct solver slots.
     let schedule: &[(usize, u64)] = if query == Query::Local {
@@ -685,10 +706,14 @@ pub(super) fn find_with_limit(
         &[(8, 145), (12, 255), (12, 400)]
     } else if let Query::Focus(size) = query {
         &[(size, 550)]
+    } else if query == Query::ParentWitness {
+        &[(6, 30)]
     } else if query == Query::Class {
         &[(4, 4)]
     } else if query == Query::Rescue {
-        &[(9, 205), (10, 215), (13, 235), (12, 240)]
+        // Vary the domain before repeating size 12. All attempts
+        // share the walk deadline and use a fresh solver.
+        &[(9, 205), (10, 215), (14, 400), (13, 235), (12, 240)]
     } else if query != Query::Label {
         &[(3, 18)]
     } else if proven.is_some() {
@@ -870,7 +895,10 @@ pub(super) fn find_with_limit(
         let phase_start = Instant::now();
         let mut solved = s.b.solve_limited(&assumptions);
         let mut relaxed = false;
-        if matches!(query, Query::Retry | Query::Local | Query::Large) {
+        if matches!(
+            query,
+            Query::Retry | Query::Local | Query::Large | Query::ParentWitness
+        ) {
             // The core only suggests which optional exclusion to relax.
             // Keep the entire required prefix, at least one exclusion and
             // the original deadline. No negative result escapes this search.
@@ -938,10 +966,8 @@ pub(super) fn find_with_limit(
             edges: HashMap::new(),
             individuals: HashMap::new(),
         };
-        for ax in axs {
-            if n.v[ax.t] == "ClassAssertion" {
-                model.individuals.insert(ax.a[1].t, 1);
-            }
+        for &individual in &source.asserted_individuals {
+            model.individuals.insert(individual, 1);
         }
         for (name, i, j, lit) in s.vars.iter(d) {
             if s.b.value_lit(lit) == lbool::TRUE {
@@ -1056,20 +1082,18 @@ pub(super) fn compare_selection(s: &Source, stride: usize) {
 pub(super) fn profile_encoding(source: &Source, root: usize) {
     let end = Instant::now() + Duration::from_secs(30);
     let active = Selection::scan(&source.names, &source.axioms, Some(root), Some(end))
-        .expect("selection must finish before profiling")
-        .active;
+        .expect("selection must finish before profiling");
     for size in [8, 12] {
         let start = Instant::now();
-        let mut state = Search::new(size, active.len(), end, true);
-        for (index, selected) in active.iter().enumerate() {
-            if *selected {
-                state.ax(&source.names, &source.axioms[index]);
-            }
+        let mut state = Search::new(size, source.axioms.len(), end, true);
+        for index in active.indices() {
+            state.ax(&source.names, &source.axioms[index]);
         }
         assert!(!state.cut);
         let elapsed = start.elapsed().as_micros();
         // Capacity of atom indexing only, excluding SAT state and definition caches.
-        let bytes = state.vars.literals.capacity() * std::mem::size_of::<Lit>()
+        let bytes = state.vars.used.capacity() * std::mem::size_of::<usize>()
+            + state.vars.literals.capacity() * std::mem::size_of::<Lit>()
             + state.vars.offsets.capacity() * std::mem::size_of::<[usize; 2]>();
         println!(
             "ENCODE {} {size} {} {elapsed} {bytes}",
@@ -1081,6 +1105,30 @@ pub(super) fn profile_encoding(source: &Source, root: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn sparse_selection_preserves_source_order_and_partial_words() {
+        let names = Names {
+            v: vec!["DisjointClasses".into(), "<A>".into(), "<B>".into()],
+            ..Names::default()
+        };
+        let mut selected = Selection {
+            on: vec![true; 3],
+            active: vec![0; 4],
+        };
+        let ax = Expr {
+            t: 0,
+            a: vec![Expr { t: 1, a: vec![] }, Expr { t: 2, a: vec![] }],
+        };
+        for id in [195, 64, 63, 0, 192, 63] {
+            selected.consider(&names, id, &ax, &mut |_| unreachable!());
+        }
+        assert_eq!(
+            selected.indices().collect::<Vec<_>>(),
+            [0, 63, 64, 192, 195]
+        );
+        assert!(!selected.contains(65));
+    }
+
     #[test]
     fn page_coordinates_and_arities_do_not_alias() {
         for size in [2, 8, 12, 16] {

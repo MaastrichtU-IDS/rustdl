@@ -6196,7 +6196,21 @@ fn classify_top_down_internal_impl(
     if walk && let (Some(source), Some(end)) = (finite, global_deadline) {
         let constrained = large_walk && pre_walk_cuts > 0;
         let remaining = end.saturating_duration_since(t_tier_walk);
-        let until = t_tier_walk + remaining * 2 / 5;
+        // Cheap grouped rows have high yield when there is already
+        // a checked model for most classes. Otherwise reserve enough
+        // time for difficult roots even on shorter runs.
+        let witnessed = label_cache
+            .iter()
+            .filter(|label| matches!(label, crate::LabelOracle::Finite(_)))
+            .count();
+        let share = if large_walk && witnessed * 4 > label_cache.len() * 3 {
+            65
+        } else if constrained {
+            48
+        } else {
+            40
+        };
+        let until = t_tier_walk + remaining * share / 100;
         // When class probes ran out of time, first narrow rows that
         // already have witnesses. Stable ties preserve generality order.
         // This reorders SAT work only, never hierarchy placement.
@@ -6232,7 +6246,11 @@ fn classify_top_down_internal_impl(
             }
             groups += 1;
             let keep = |d| !candidate(c, d) || prior.as_ref().is_some_and(|old| !old.contains(&d));
-            let result = if constrained && retry {
+            let result = if constrained && retry && prior.is_none() {
+                // A size-three failure without a model often needs
+                // more elements. Keep at least one requested exclusion.
+                source.parent_witness(id, until, keep)
+            } else if constrained && retry {
                 source.local_row(
                     id,
                     until.min(Instant::now() + std::time::Duration::from_millis(10)),
@@ -6261,7 +6279,7 @@ fn classify_top_down_internal_impl(
             }
         }
         // Few remaining exclusions are the cheapest rows to finish.
-        // The size-three group already failed, so retry on size four.
+        // Retry witnessed roots on size four before probing unknowns.
         if constrained && Instant::now() < until {
             failed.sort_by_cached_key(|&c| {
                 source.cached(reported.class_id(c)).map_or(usize::MAX, |r| {

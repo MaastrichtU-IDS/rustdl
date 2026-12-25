@@ -1267,3 +1267,86 @@ refutations in the separate audits of 5260 and 7712.
 On 1066 the candidate reached more trusted checks. HermiT verified
 980/980 and 962/962 distinct candidate refutations, including 972
 and 952 absent from the respective baseline traces.
+
+### Reducing unvisited roots after b211a7c
+
+The finite search iterates set bits in source order when collecting
+active axioms. Model decoding visits only allocated names, keeping
+class and role pages separate. The source records individuals from
+class assertions once. Inverse-role saturation memoizes applicable
+self-loop chain heads per role within each frozen scan. It still checks
+each root independently before adding a fact.
+
+In a timed large walk, the grouping budget is now 65% of the remaining
+walk time if more than three quarters of label rows have verified finite
+models. Otherwise it is 48% after pre-walk cuts and 40% without them.
+Unused time flows forward. A failed parent group without a cached model
+can retry with six elements for up to 30 ms. The verifier still checks
+the original axioms. No search failure counts as an entailment.
+
+In a contended pilot, one failed root (UBERON_0009865) left 61 priority
+pairs unresolved. A separate probe found a verified size-14 model in
+172 ms. The private root rescue now includes a size-14 attempt capped
+at 400 ms after sizes 9 and 10. The global deadline still applies.
+No scheduling decision uses the source name or a class identifier.
+
+The comparison uses b211a7c as baseline with the same compact allocator,
+finite walk and inference settings, one Rayon worker per process and
+identical input hashes within each pair. The initial four matched pairs
+ran concurrently. The target repeats and the first short comparison
+overlapped the broader evaluation. The other two repeats overlapped
+the second short comparison. Counts compare baseline to candidate.
+
+| Budget | ORE | Unvisited roots | Pair timeouts | All markers | Peak MiB |
+|---|---|---:|---:|---:|---:|
+| 100 s | 1066 | 0 → 0 | 145 → 145 | 769 → 779 | 434 → 419 |
+| 100 s | 11196 | 8,353 → 8,096 | 152 → 136 | 11,713 → 11,438 | 644 → 634 |
+| 100 s | 11553 | 8,760 → 8,597 | 33 → 37 | 17,472 → 17,306 | 421 → 420 |
+| 100 s | 15695 | 10,964 → 8,155 | 5 → 2 | 10,974 → 8,160 | 4,564 → 4,530 |
+
+| Budget | ORE | Unvisited roots | Pair timeouts | All markers | Peak MiB |
+|---|---|---:|---:|---:|---:|
+| 100 s | 1066 | 0 → 0 | 145 → 145 | 769 → 779 | 434 → 419 |
+| 100 s | 11196 | 8,353 → 8,096 | 152 → 136 | 11,713 → 11,438 | 644 → 634 |
+| 100 s | 11553 | 8,760 → 8,597 | 33 → 37 | 17,472 → 17,306 | 421 → 420 |
+| 100 s | 15695 | 10,964 → 8,155 | 5 → 2 | 10,974 → 8,160 | 4,564 → 4,530 |
+| 100 s repeat | 11196 | 8,532 → 8,271 | 162 → 135 | 11,912 → 11,621 | 645 → 647 |
+| 100 s repeat | 11553 | 8,783 → 8,611 | 54 → 49 | 17,517 → 17,342 | 418 → 406 |
+| 60 s | 11196 | 9,384 → 9,127 | 23 → 23 | 14,131 → 13,778 | 646 → 647 |
+| 60 s | 11553 | 8,878 → 8,863 | 4 → 4 | 17,869 → 17,847 | 407 → 414 |
+| 60 s repeat | 11196 | 9,282 → 9,075 | 54 → 32 | 13,789 → 13,462 | 645 → 647 |
+| 60 s repeat | 11553 | 8,863 → 8,830 | 22 → 9 | 17,867 → 17,808 | 416 → 427 |
+| 100 s repeat | 1066 | 0 → 0 | 138 → 118 | 760 → 726 | 411 → 419 |
+| 100 s repeat | 15695 | 9,294 → 6,537 | 1 → 1 | 9,299 → 6,543 | 4,590 → 4,569 |
+
+All matched runs agreed on named closure, empty classes and consistency
+status. They remained incomplete. All four candidate runs on the target
+pair of ontologies covered 82/82 and 72/72 priority exclusions. This is
+observed coverage under the tested schedules. The first run added ten
+markers on 1066 and four individual timeouts on 11553. Neither increase
+recurred. The shorter runs reached only 15 and 33 additional roots on
+11553.
+
+On 15695 the first run reduced decoding from 5.02 to 1.06 seconds
+across 38,485 and 42,411 calls respectively. Axiom selection took
+5.65 and 6.01 seconds for 44,512 and 55,229 calls. Label construction
+fell from 21.18 to 17.64 seconds. The grouping pass verified 15,382
+rows compared with 10,771. Preparation still consumed 40.36 seconds
+before label construction.
+
+The release suites passed 461 reasoner, 129 saturation and 445 core
+library tests. The indexed selection matched the scan on 512 sampled
+roots of 15695. The indexed verifier comparison, all four reduced
+examples and all 67 inverse-path conclusions passed. The separate
+full-source replay verified 5,632/5,632 pairs in 13.75 seconds,
+including 95 extended retries.
+
+At 3 s the broader set agreed on 180/181 inputs, with 153 finished on
+both sides. On 7361 the candidate added 194 links during a preparation
+timeout. At 5 s the stress set agreed on 23/24, with 21 finished on
+both sides. On 10019 the candidate added two links and lost one.
+Neither difference involved a finite attempt. HermiT confirmed all
+197 disputed links. Both builds recovered them and agreed at 15 s,
+still incomplete. HermiT also verified all 961 distinct candidate
+refutations in each 1066 run and 111/111 and 110/110 distinct
+refutations in the separate 5260 and 7712 audits.

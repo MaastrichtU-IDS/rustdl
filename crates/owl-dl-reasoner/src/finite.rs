@@ -203,6 +203,7 @@ enum Query {
     Focus(usize),
     Rescue,
     Class,
+    ParentWitness,
     #[cfg(test)]
     Replay,
     #[cfg(test)]
@@ -245,6 +246,7 @@ pub(super) struct Source {
     publish: Timer,
     names: Names,
     axioms: Vec<Expr>,
+    asserted_individuals: Vec<usize>,
     ids: HashMap<usize, ClassId>,
     roots: Vec<Option<usize>>,
     pub(super) attempts: AtomicUsize,
@@ -316,7 +318,14 @@ impl Source {
         } else {
             None
         };
+        // Decode the same individual assignments for every candidate.
+        let asserted_individuals = axioms
+            .iter()
+            .filter(|ax| names.v[ax.t] == "ClassAssertion")
+            .map(|ax| ax.a[1].t)
+            .collect();
         Some(Self {
+            asserted_individuals,
             verification,
             selection,
             names,
@@ -584,6 +593,15 @@ impl Source {
             self.large_verified.fetch_add(1, Ordering::Relaxed);
         }
         row
+    }
+
+    pub(super) fn parent_witness(
+        &self,
+        id: ClassId,
+        end: Instant,
+        keep: impl Fn(ClassId) -> bool,
+    ) -> Option<HashSet<ClassId>> {
+        self.try_witness(id, Some(end), Some(&keep), Query::ParentWitness)
     }
 
     pub(super) fn class_witness(&self, id: ClassId, end: Instant) -> bool {
@@ -1095,9 +1113,33 @@ mod tests {
         assert!(source.rescue_row(x, end).unwrap().contains(&x));
         assert!(source.rescue_row(y, end).is_none());
         assert!(source.cached(y).is_none());
-        for size in [9, 10, 12, 13] {
+        for size in [9, 10, 12, 13, 14] {
             assert!(source.solvers[size].lock().unwrap().is_none());
         }
+    }
+
+    #[test]
+    fn private_rescue_can_verify_a_fourteen_element_witness() {
+        let source = fixture("SubClassOf(:A ObjectMinCardinality(14 :r :B))").unwrap();
+        let a = source.ids[&key(&source, "A")];
+        let end = Instant::now() + Duration::from_secs(3);
+        assert!(source.rescue_row(a, end).unwrap().contains(&a));
+        assert!(source.cached(a).is_some());
+        assert!(source.solvers[14].lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn parent_witness_requires_a_model_and_keeps_exclusions_temporary() {
+        let source = fixture("SubClassOf(:A ObjectMinCardinality(6 :r :B)) SubClassOf(:A :C) SubClassOf(:D ObjectMinCardinality(7 :r :B))").unwrap();
+        let [a, b, c, d] = ["A", "B", "C", "D"].map(|v| source.ids[&key(&source, v)]);
+        let end = Instant::now() + Duration::from_secs(3);
+        assert!(source.parent_witness(a, Instant::now(), |_| true).is_none());
+        assert!(source.parent_witness(a, end, |id| id != c).is_none());
+        assert!(source.cached(a).is_none());
+        let row = source.parent_witness(a, end, |id| id != d).unwrap();
+        assert!(row.contains(&c) && row.contains(&b) && !row.contains(&d));
+        assert!(source.parent_witness(d, end, |_| true).is_none());
+        assert!(source.cached(d).is_none());
     }
 
     #[test]

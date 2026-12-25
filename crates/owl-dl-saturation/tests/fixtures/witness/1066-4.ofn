@@ -1,0 +1,10 @@
+Prefix(:=<http://purl.obolibrary.org/obo/>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Ontology(
+EquivalentClasses(:UBERON_0004377 ObjectIntersectionOf(:UBERON_0001438 ObjectSomeValuesFrom(:BSPO_0000125 :UBERON_0004769)))
+EquivalentClasses(:UBERON_0013749 ObjectIntersectionOf(:UBERON_0001438 ObjectSomeValuesFrom(:BFO_0000050 :UBERON_0001438)))
+InverseObjectProperties(:BSPO_0000124 :BSPO_0000125)
+SubObjectPropertyOf(:BSPO_0000124 :BFO_0000050)
+SubObjectPropertyOf(:BSPO_0000125 :BFO_0000050)
+TransitiveObjectProperty(:BFO_0000050)
+)

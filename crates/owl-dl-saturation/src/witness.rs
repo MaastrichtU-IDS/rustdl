@@ -19,11 +19,19 @@ struct Delta {
     clash: bool,
 }
 
+#[derive(Default)]
+struct LeafCache {
+    rows: HashMap<(ClassId, Vec<ClassId>), Delta>,
+    words: usize,
+    hits: usize,
+}
+
 struct Paths<'a> {
     e: &'a WorklistEngine,
     reverse: Vec<Vec<RoleId>>,
     heads: HashMap<Edge, Vec<ClassId>>,
     back: HashMap<(ClassId, RoleId), Vec<ClassId>>,
+    joins: HashMap<(RoleId, RoleId), Vec<RoleId>>,
     chains: HashMap<(RoleId, RoleId), Vec<RoleId>>,
 }
 
@@ -74,10 +82,11 @@ impl Paths<'_> {
         for j in 0..self.reverse[r.index() as usize].len() {
             self.fire(self.reverse[r.index() as usize][j], x, &mut h);
         }
-        let mut joins = HashMap::new();
+        // The chain join depends only on the two roles. Compute it once
+        // across all roots, including the common empty result.
         for &idx in &e.facts_by_sub[x.index() as usize] {
             let f = e.facts[idx];
-            let roles = joins.entry(f.role).or_insert_with(|| {
+            let roles = self.joins.entry((r, f.role)).or_insert_with(|| {
                 let mut v = Vec::new();
                 for &(a, b, c) in &e.rules.chain_axioms {
                     if e.is_sub_role(f.role, b) && self.reverse[r.index() as usize].contains(&a) {
@@ -89,8 +98,8 @@ impl Paths<'_> {
                 }
                 v
             });
-            for &p in roles.iter() {
-                self.fire(p, f.target, &mut h);
+            for j in 0..roles.len() {
+                self.fire(self.joins[&(r, f.role)][j], f.target, &mut h);
             }
         }
         h.sort_unstable_by_key(|c| c.index());
@@ -177,10 +186,43 @@ impl Paths<'_> {
         }
     }
 
+    // A leaf starts with no extra outgoing edges. Its local closure
+    // depends only on its filler and the full incoming label sequence.
+    // The parent and its edge are deliberately applied *after* lookup.
+    fn leaf(
+        &mut self,
+        cache: &mut LeafCache,
+        y: ClassId,
+        d: &mut Delta,
+        x: ClassId,
+        r: RoleId,
+        parent: &mut Delta,
+    ) {
+        if d.labels.is_empty() {
+            return;
+        }
+        let key = (y, std::mem::take(&mut d.labels));
+        if let Some(closed) = cache.rows.get(&key) {
+            cache.hits += 1;
+            self.roll(x, r, closed, parent);
+            return;
+        }
+        d.labels.clone_from(&key.1);
+        self.close(y, d);
+        self.roll(x, r, d, parent);
+        // Cap retained vectors as well as the number of entries.
+        let cost = key.1.capacity() + d.labels.capacity() + 2 * d.edges.capacity();
+        if cache.rows.len() < 65536 && cache.words + cost <= 2_000_000 {
+            cache.words += cost;
+            cache.rows.insert(key, std::mem::take(d));
+        }
+    }
+
     fn scan(&mut self, deadline: Option<Instant>) -> Option<Vec<(ClassId, Delta)>> {
         let e = self.e;
         let mut out = Vec::new();
         let mut steps = 0usize;
+        let mut cache = LeafCache::default();
         for (k, indices) in e.facts_by_sub.iter().enumerate() {
             let x = ClassId::new(u32::try_from(k).expect("id fits u32"));
             if indices.is_empty() || e.is_unsat_class(x) {
@@ -203,8 +245,7 @@ impl Paths<'_> {
                 }
                 let mut d = Delta::default();
                 self.context(x, f.role, &mut d.labels);
-                self.close(f.target, &mut d);
-                self.roll(x, f.role, &d, &mut root);
+                self.leaf(&mut cache, f.target, &mut d, x, f.role, &mut root);
                 if root.clash {
                     break;
                 }
@@ -241,9 +282,8 @@ impl Paths<'_> {
                         continue;
                     }
                     self.context(m, g.role, &mut leaf.labels);
-                    self.close(g.target, &mut leaf);
                     let mut mid = Delta::default();
-                    self.roll(m, g.role, &leaf, &mut mid);
+                    self.leaf(&mut cache, g.target, &mut leaf, m, g.role, &mut mid);
                     if mid.clash {
                         root.clash = true;
                         break;
@@ -259,6 +299,14 @@ impl Paths<'_> {
                     out.push((x, root));
                 }
             }
+        }
+        if std::env::var_os("RUSTDL_TIMING").is_some() {
+            eprintln!(
+                "WITNESS paths={steps} cached={} cache_hits={} joins={}",
+                cache.rows.len(),
+                cache.hits,
+                self.joins.len()
+            );
         }
         Some(out)
     }
@@ -277,6 +325,9 @@ pub(super) fn extend(
 
 fn apply(o: &InternalOntology, e: &mut WorklistEngine, deadline: Option<Instant>) -> bool {
     let start = Instant::now();
+    if deadline.is_some_and(|t| start >= t) {
+        return true;
+    }
     let signed = build_signed_role_hierarchy(o);
     let mut reverse = vec![Vec::new(); o.vocabulary.num_roles()];
     for i in 0..reverse.len() {
@@ -292,6 +343,7 @@ fn apply(o: &InternalOntology, e: &mut WorklistEngine, deadline: Option<Instant>
         reverse,
         heads: HashMap::new(),
         back: HashMap::new(),
+        joins: HashMap::new(),
         chains: HashMap::new(),
     };
     let Some(rows) = paths.scan(deadline) else {
@@ -301,6 +353,9 @@ fn apply(o: &InternalOntology, e: &mut WorklistEngine, deadline: Option<Instant>
     let n = rows.len();
     drop(paths);
     for (x, d) in rows {
+        if deadline.is_some_and(|t| Instant::now() >= t) {
+            return true;
+        }
         if d.clash {
             e.enqueue_unsat(x);
             continue;
@@ -339,6 +394,82 @@ mod tests {
         build_run_engine_with_reserved,
         tests::{HEADER, class, parse_internal},
     };
+
+    fn check_queries(path: &std::path::Path, queries: &[(&str, &str)]) {
+        let o = parse_internal(&std::fs::read_to_string(path).expect("fixture"));
+        let (mut e, _) = build_run_engine_with_reserved(&o);
+        let id = |s: &str| {
+            o.vocabulary
+                .class_id(&format!("http://purl.obolibrary.org/obo/{s}"))
+                .expect("query class")
+        };
+        assert!(!apply(&o, &mut e, None));
+        for &(sub, sup) in queries {
+            if sup == "-" {
+                assert!(e.is_unsat_class(id(sub)), "{path:?} {sub}");
+            } else {
+                assert!(
+                    e.subsumers.contains(id(sub), id(sup)),
+                    "{path:?} {sub} <= {sup}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn seven_inverse_path_reductions() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/witness");
+        let rows = include_str!("../tests/fixtures/witness/reduced.tsv");
+        assert_eq!(rows.lines().count(), 7);
+        for row in rows.lines() {
+            let (file, query) = row.split_once('\t').unwrap();
+            check_queries(&dir.join(file), &[query.split_once('\t').unwrap()]);
+        }
+    }
+
+    #[test]
+    #[ignore = "set RUSTDL_ORE_DIR to the directory containing the two original ORE files"]
+    fn all_inverse_path_gaps() {
+        let dir = std::path::PathBuf::from(std::env::var_os("RUSTDL_ORE_DIR").unwrap());
+        for (i, count) in [("1066", 66), ("11196", 1)] {
+            let rows: Vec<_> = include_str!("../tests/fixtures/witness/full.tsv")
+                .lines()
+                .filter_map(|row| row.split_once('\t'))
+                .filter(|(file, _)| *file == i)
+                .map(|(_, q)| q.split_once('\t').unwrap())
+                .collect();
+            assert_eq!(rows.len(), count);
+            check_queries(&dir.join(format!("ore_ont_{i}.owl")), &rows);
+        }
+    }
+
+    #[test]
+    fn identical_leaf_contexts_still_roll_up_through_their_own_roles() {
+        let o = parse_internal(&format!(
+            "{HEADER}Ontology(
+            SubObjectPropertyOf(:r :common)
+            SubObjectPropertyOf(:s :common)
+            InverseObjectProperties(:common :back)
+            SubClassOf(:A :Base)
+            SubClassOf(:B :Base)
+            SubClassOf(:A ObjectSomeValuesFrom(:r :Y))
+            SubClassOf(:B ObjectSomeValuesFrom(:s :Y))
+            SubClassOf(ObjectSomeValuesFrom(:back :Base) :P)
+            SubClassOf(ObjectSomeValuesFrom(:r :P) :First)
+            SubClassOf(ObjectSomeValuesFrom(:s :P) :Second)
+        )"
+        ));
+        let c = |s| class(&o, s);
+        let (mut e, _) = build_run_engine_with_reserved(&o);
+        assert!(apply(&o, &mut e, Some(std::time::Instant::now())));
+        assert!(!e.subsumers.contains(c("A"), c("First")));
+        assert!(!apply(&o, &mut e, None));
+        assert!(e.subsumers.contains(c("A"), c("First")));
+        assert!(e.subsumers.contains(c("B"), c("Second")));
+        assert!(!e.subsumers.contains(c("A"), c("Second")));
+        assert!(!e.subsumers.contains(c("B"), c("First")));
+        assert!(!e.subsumers.contains(c("Y"), c("P")));
+    }
 
     #[test]
     fn inverse_labels_never_escape_or_merge_distinct_obligations() {

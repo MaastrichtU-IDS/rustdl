@@ -6768,13 +6768,14 @@ impl HyperCache {
     /// Clausify the wedge input (#671: [`wedge_input`]) and pre-compute the `¬sup` expansions
     /// once.
     pub(crate) fn build(enc: &owl_dl_core::nonsimple::Encoded<'_>) -> Self {
-        Self::build_seeded(enc, None)
+        Self::build_seeded(enc, None, None).expect("unbounded cache build")
     }
 
     fn build_seeded(
         enc: &owl_dl_core::nonsimple::Encoded<'_>,
         shared: Option<(&owl_dl_saturation::Subsumers, owl_dl_saturation::SeedFacts)>,
-    ) -> Self {
+        deadline: Option<std::time::Instant>,
+    ) -> Option<Self> {
         use owl_dl_core::ir::ClassId;
         let internal = enc.ontology();
         // #608: read before `push_nominal_abox_axioms` interns `{x}` for `ABox` individuals.
@@ -6922,13 +6923,28 @@ impl HyperCache {
                     (named, exists)
                 };
             let rebuild = || {
-                let (closure, facts, nom) = owl_dl_saturation::saturate_with_exists_facts(&input);
-                project(&closure, (facts, nom))
+                // Rewritten and filtered inputs cannot reuse the original seed.
+                // Discard the whole cache if the second worklist is interrupted.
+                if let Some(end) = deadline {
+                    if std::time::Instant::now() >= end {
+                        return None;
+                    }
+                    let (closure, facts) = owl_dl_saturation::saturate_for_seed(&input, end);
+                    let seed = facts?;
+                    if std::time::Instant::now() >= end {
+                        return None;
+                    }
+                    Some(project(&closure, seed))
+                } else {
+                    let (closure, facts, nom) =
+                        owl_dl_saturation::saturate_with_exists_facts(&input);
+                    Some(project(&closure, (facts, nom)))
+                }
             };
             let (named, exists) = if let Some((closure, seed)) = shared {
                 let projected = project(closure, seed);
                 if std::env::var("RUSTDL_SEED_CHECK").as_deref() == Ok("1") {
-                    let reference = rebuild();
+                    let reference = rebuild()?;
                     assert!(reference.0 == projected.0, "named subsumer seeds differ");
                     assert!(
                         reference.1 == projected.1,
@@ -6941,7 +6957,7 @@ impl HyperCache {
                 }
                 projected
             } else {
-                rebuild()
+                rebuild()?
             };
             (Some(named), Some(exists))
         } else {
@@ -7200,7 +7216,7 @@ impl HyperCache {
         } else {
             unaccounted.len() as u64
         };
-        Self {
+        Some(Self {
             nominal_range,
             abox_blind_ids,
             abox_unfed,
@@ -7231,7 +7247,7 @@ impl HyperCache {
             tautology_pairs,
             defined_exists_bodies,
             defined_body_by_genus,
-        }
+        })
     }
 
     /// Test accessors for the adaptive-shutoff accumulator. Canaries drive the
@@ -14993,15 +15009,23 @@ impl PreparedOntology {
         phase("counting");
         let wedge_in = wedge_input(&internal);
         phase("wedge_input");
-        let hyper = (hyper_wedge && hyper_wedge_enabled()).then(|| {
+        let hyper = if hyper_wedge && hyper_wedge_enabled() {
             // A borrowed wedge is exactly the original, including class
             // numbering. Never share across a rewritten or chain-dropped IR.
             let shared = closure
                 .as_ref()
                 .zip(seed)
                 .filter(|_| std::ptr::eq(wedge_in.ontology(), &raw const internal));
-            HyperCache::build_seeded(&wedge_in, shared).with_dprime(&wedge_in)
-        });
+            let Some(cache) = HyperCache::build_seeded(&wedge_in, shared, deadline) else {
+                return Ok(None);
+            };
+            if expired() {
+                return Ok(None);
+            }
+            Some(cache.with_dprime(&wedge_in))
+        } else {
+            None
+        };
         if expired() {
             return Ok(None);
         }
@@ -21312,6 +21336,24 @@ Prefix(owl:=<http://www.w3.org/2002/07/owl#>)\n";
             None => unsafe { std::env::remove_var("RUSTDL_SAT_SEED") },
         }
         cache
+    }
+
+    #[test]
+    fn bounded_seed_rebuild_discards_expired_input_and_matches_unbounded_when_complete() {
+        let _lock = test_env_lock();
+        if !crate::hyper_sat_seed_enabled() {
+            return;
+        }
+        let internal = build_chain_abc();
+        let enc = wedge_input(&internal);
+        let now = std::time::Instant::now();
+        assert!(HyperCache::build_seeded(&enc, None, Some(now)).is_none());
+        let generous = now + std::time::Duration::from_secs(60);
+        let bounded = HyperCache::build_seeded(&enc, None, Some(generous)).expect("completed");
+        let reference = HyperCache::build(&enc);
+        assert!(bounded.sat_seed.is_some());
+        assert_eq!(bounded.sat_seed, reference.sat_seed);
+        assert_eq!(bounded.exists_seed, reference.exists_seed);
     }
 
     /// Flag-off ⇒ `sat_seed` is `None` (no table built, zero `saturate` cost).

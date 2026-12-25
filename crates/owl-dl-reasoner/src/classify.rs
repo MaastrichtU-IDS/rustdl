@@ -1422,6 +1422,9 @@ impl ClassificationStats {
             && self.derived_same_undecided == 0
             && !self.consistency_undetermined
             && self.dropped.is_empty()
+            // Other readers can retain a duplicate as a self-disjointness
+            // constraint. Keep #538 semantics but withhold the certificate.
+            && self.collapsed_operands.vacuous_classes == 0
             && self.nonsimple_out_of_profile == 0
             && !self.relies_on_trusted_consistency
             && (!self.universal_role_ordinary || self.inconsistent)

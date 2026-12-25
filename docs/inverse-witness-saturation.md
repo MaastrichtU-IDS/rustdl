@@ -187,3 +187,60 @@ walk was inactive. HermiT confirmed all eleven. Both inputs agreed at
 new walk in the original sample, compared with 21 stress inputs.
 At 15 seconds those two original pairs still agreed, with timeout markers
 falling from 4924 to 3311 and from 4923 to 3303 respectively.
+
+## Indexed selection for finite queries
+
+Set `RUSTDL_FINITE_INDEX=1` with finite labels to enable the index.
+It is off by default. Construction first saturates the one-element
+abstraction without a query root. Every guard is monotone in the marked
+names. When an additional name becomes marked, only guards mentioning
+that name can change. A query copies the two base bitmaps and follows
+these dependencies until no new names are marked. Iterating the active
+bitmap preserves the original SAT input order. No root-specific marks
+survive the query. The independent model checker still evaluates the
+entire source ontology.
+
+The `indexed_selection` tests compare both bitmaps, including axioms
+that add no names. Run the corpus test with `RUSTDL_ORE_DIR` pointing
+to the directory containing `ore_ont_15695.owl` and pass
+`-- --include-ignored --nocapture` to the filtered release test.
+Every 64th class (512 roots) matched. The scan took 4.07 s and the
+indexed queries took 76.6 ms in total, excluding index construction,
+emission of the ordered list, solving and verification.
+
+### Matched index experiment
+
+The 100 s coverage protocol above used a single binary with the walk
+enabled in both arms. Only the index flag varied. The binary predates
+test-only additions. Compilation, tests and a discarded batch overlapped
+part of this single run. Treat the results as progress under a deadline.
+
+| ORE | Markers off | Markers on | Verified models off | Verified models on |
+|---|---:|---:|---:|---:|
+| 1066 | 10224 | 9586 | 10786 | 12047 |
+| 11196 | 20449 | 19021 | 4453 | 5603 |
+| 11553 | 20471 | 20184 | 2387 | 2552 |
+| 15695 | 58825 | 54085 | 2226 | 5288 |
+| Total | 109969 | 102876 | 19852 | 25490 |
+
+All four retained the same hierarchy closure, unsatisfiable classes
+and consistency status. All remained incomplete, with consistency
+undetermined on 15695. Summed elapsed times were 401.10 and 401.12 s.
+HermiT confirmed the only explicit trusted SAT event, in the indexed
+1066 run, by finding CL_0005012 satisfiable outside CL_0002371.
+
+On 15695 the selection timer (including list emission) fell from
+19.08 s for 2376 calls to 0.83 s for 5296. Time before label probes
+was 41.91 vs 41.85 s, including initial saturation of 35.77 vs 35.68 s.
+Verification grew from 12.81 s for 2365 calls to 29.20 s for 5342,
+roughly 5.4 ms per call in both arms.
+
+The 3 s ORE sample agreed on 179/181 pairs (149 complete in both arms).
+Both arms expired during initial saturation on 11695 and 7361. The
+indexed arm omitted 9 and 116 links respectively. HermiT confirmed all
+125 entailments. At 15 s both arms restored all 125 and agreed, though
+still incomplete. The 5 s stress sample agreed on 24/24 pairs (17
+complete in both arms). Finite queries ran in the indexed arm on just
+two original inputs and 21 stress inputs. At 15 s the two originals,
+5260 and 7712, agreed with markers falling from 2655 to 2205 and
+2648 to 2204 respectively.

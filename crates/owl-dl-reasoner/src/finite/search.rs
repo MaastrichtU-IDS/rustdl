@@ -230,23 +230,144 @@ fn possible(e: &Expr, n: &Names, on: &[bool]) -> bool {
         _ => on[e.t],
     }
 }
-fn mark(e: &Expr, n: &Names, on: &mut [bool]) {
+fn mark(e: &Expr, n: &Names, on: &mut [bool], notify: &mut impl FnMut(usize)) {
     match n.v[e.t].as_str() {
         "ObjectComplementOf" | "ObjectMaxCardinality" | "owl:Nothing" => (),
         "ObjectMinCardinality" => {
             for v in &e.a[1..] {
-                mark(v, n, on);
+                mark(v, n, on, notify);
             }
         }
-        _ if e.a.is_empty() => on[e.t] = true,
+        _ if e.a.is_empty() => {
+            if !on[e.t] {
+                on[e.t] = true;
+                notify(e.t);
+            }
+        }
         _ => {
             for v in &e.a {
-                mark(v, n, on);
+                mark(v, n, on, notify);
             }
         }
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Selection {
+    on: Vec<bool>,
+    active: Vec<bool>,
+}
+impl Selection {
+    fn consider(&mut self, n: &Names, i: usize, e: &Expr, notify: &mut impl FnMut(usize)) {
+        if self.active[i] {
+            return;
+        }
+        let a = &e.a;
+        let op = n.v[e.t].as_str();
+        let enabled = match op {
+            "SubClassOf" => possible(&a[0], n, &self.on),
+            "EquivalentClasses" => a.iter().any(|v| possible(v, n, &self.on)),
+            "ObjectPropertyDomain" | "ObjectPropertyRange" => self.on[a[0].t],
+            "DisjointClasses" => a.iter().filter(|v| possible(v, n, &self.on)).count() >= 2,
+            _ => true,
+        };
+        if enabled {
+            self.active[i] = true;
+            match op {
+                "ClassAssertion" => mark(&a[0], n, &mut self.on, notify),
+                "SubClassOf" | "ObjectPropertyDomain" | "ObjectPropertyRange" => {
+                    mark(&a[1], n, &mut self.on, notify);
+                }
+                "DisjointClasses" => (),
+                _ => {
+                    for v in a {
+                        mark(v, n, &mut self.on, notify);
+                    }
+                }
+            }
+        }
+    }
+    fn scan(n: &Names, axs: &[Expr], root: Option<usize>, end: Option<Instant>) -> Option<Self> {
+        let mut state = Self {
+            on: vec![false; n.v.len()],
+            active: vec![false; axs.len()],
+        };
+        if let Some(t) = root {
+            state.on[t] = true;
+        }
+        loop {
+            let mut changed = false;
+            for (i, e) in axs.iter().enumerate() {
+                if i % 512 == 0 && end.is_some_and(|d| Instant::now() >= d) {
+                    return None;
+                }
+                state.consider(n, i, e, &mut |_| changed = true);
+            }
+            if !changed {
+                return Some(state);
+            }
+        }
+    }
+}
+
+// All guards are monotone in on. Start with the least fixed point without
+// a query, then revisit every inactive guard mentioning a newly marked term.
+// Keep the original axiom order when passing the resulting bitmap to SAT.
+pub(super) struct Index {
+    base: Selection,
+    watchers: Vec<Vec<usize>>,
+}
+impl Index {
+    pub(super) fn build(n: &Names, axs: &[Expr], end: Option<Instant>) -> Option<Self> {
+        fn watch(e: &Expr, i: usize, watchers: &mut [Vec<usize>]) {
+            let bucket = &mut watchers[e.t];
+            if bucket.last() != Some(&i) {
+                bucket.push(i);
+            }
+            for arg in &e.a {
+                watch(arg, i, watchers);
+            }
+        }
+        let base = Selection::scan(n, axs, None, end)?;
+        let mut watchers = vec![vec![]; n.v.len()];
+        for (i, e) in axs.iter().enumerate() {
+            if i % 512 == 0 && end.is_some_and(|d| Instant::now() >= d) {
+                return None;
+            }
+            if base.active[i] {
+                continue;
+            }
+            let guard = match n.v[e.t].as_str() {
+                "SubClassOf" | "ObjectPropertyDomain" | "ObjectPropertyRange" => &e.a[..1],
+                _ => &e.a[..],
+            };
+            for arg in guard {
+                watch(arg, i, &mut watchers);
+            }
+        }
+        Some(Self { base, watchers })
+    }
+    fn query(&self, n: &Names, axs: &[Expr], root: usize, end: Instant) -> Option<Selection> {
+        if Instant::now() >= end {
+            return None;
+        }
+        let mut state = self.base.clone();
+        let mut pending = Vec::new();
+        if !state.on[root] {
+            state.on[root] = true;
+            pending.push(root);
+        }
+        while let Some(t) = pending.pop() {
+            for (j, &i) in self.watchers[t].iter().enumerate() {
+                if j % 512 == 0 && Instant::now() >= end {
+                    return None;
+                }
+                state.consider(n, i, &axs[i], &mut |v| pending.push(v));
+            }
+        }
+        Some(state)
+    }
+}
 pub(super) fn find(source: &Source, root: usize, end: Instant) -> Option<HashSet<ClassId>> {
     find_with_limit(source, root, end, None, false)
 }
@@ -260,54 +381,16 @@ pub(super) fn find_with_limit(
 ) -> Option<HashSet<ClassId>> {
     let n = &source.names;
     let axs = &source.axioms;
-    let mut on = vec![false; n.v.len()];
-    on[root] = true;
-    let start = Instant::now();
-    let mut active = vec![false; axs.len()];
-    loop {
-        if Instant::now() >= end {
-            source.select.record(start);
-            return None;
-        }
-        let old = on.clone();
-        for (i, e) in axs.iter().enumerate() {
-            if i % 512 == 0 && Instant::now() >= end {
-                source.select.record(start);
-                return None;
-            }
-            if active[i] {
-                continue;
-            }
-            let a = &e.a;
-            let op = n.v[e.t].as_str();
-            let enabled = match op {
-                "SubClassOf" => possible(&a[0], n, &on),
-                "EquivalentClasses" => a.iter().any(|v| possible(v, n, &on)),
-                "ObjectPropertyDomain" | "ObjectPropertyRange" => on[a[0].t],
-                "DisjointClasses" => a.iter().filter(|v| possible(v, n, &on)).count() >= 2,
-                _ => true,
-            };
-            if enabled {
-                active[i] = true;
-                match op {
-                    "ClassAssertion" => mark(&a[0], n, &mut on),
-                    "SubClassOf" | "ObjectPropertyDomain" | "ObjectPropertyRange" => {
-                        mark(&a[1], n, &mut on);
-                    }
-                    "DisjointClasses" => (),
-                    _ => {
-                        for v in a {
-                            mark(v, n, &mut on);
-                        }
-                    }
-                }
-            }
-        }
-        if on == old {
-            break;
-        }
-    }
 
+    let start = Instant::now();
+    let selected = match &source.selection {
+        Some(index) => index.query(n, axs, root, end),
+        None => Selection::scan(n, axs, Some(root), Some(end)),
+    };
+    let Some(Selection { on, active }) = selected else {
+        source.select.record(start);
+        return None;
+    };
     let relevant: Vec<_> = active
         .iter()
         .enumerate()
@@ -487,6 +570,31 @@ pub(super) fn find_with_limit(
         }
     }
     None
+}
+
+#[cfg(test)]
+pub(super) fn compare_selection(s: &Source, stride: usize) {
+    let n = &s.names;
+    let axs = &s.axioms;
+    let end = Instant::now() + Duration::from_secs(30);
+    let index = Index::build(n, axs, Some(end)).expect("build index");
+    assert!(Index::build(n, axs, Some(Instant::now())).is_none());
+    let mut count = 0;
+    let mut scan = Duration::ZERO;
+    let mut indexed = Duration::ZERO;
+    for &root in s.roots.iter().flatten().step_by(stride) {
+        let start = Instant::now();
+        let expected = Selection::scan(n, axs, Some(root), Some(end)).expect("scan");
+        scan += start.elapsed();
+        let start = Instant::now();
+        let actual = index.query(n, axs, root, end).expect("query");
+        indexed += start.elapsed();
+        assert!(expected == actual, "selection differs for {}", n.v[root]);
+        assert!(index.query(n, axs, root, Instant::now()).is_none());
+        count += 1;
+    }
+    assert!(count > 0);
+    println!("compared {count} roots, scan {scan:?}, indexed {indexed:?}");
 }
 
 #[cfg(test)]

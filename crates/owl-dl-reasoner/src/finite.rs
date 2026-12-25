@@ -194,6 +194,7 @@ struct Evidence {
     updates: usize,
 }
 pub(super) struct Source {
+    selection: Option<search::Index>,
     solvers: [std::sync::Mutex<Option<search::Search>>; 4],
     adaptive: bool,
     overlap_resets: AtomicUsize,
@@ -274,7 +275,13 @@ impl Source {
             roots[id.index() as usize] = Some(key);
             ids.insert(key, id);
         }
+        let selection = if std::env::var("RUSTDL_FINITE_INDEX").as_deref() == Ok("1") {
+            Some(search::Index::build(&names, &axioms, deadline)?)
+        } else {
+            None
+        };
         Some(Self {
+            selection,
             names,
             axioms,
             roots,
@@ -480,6 +487,32 @@ mod tests {
     }
     fn key(s: &Source, name: &str) -> usize {
         s.names.m[&format!("<http://ex/{name}>")]
+    }
+    #[test]
+    fn indexed_selection_matches_scan_across_roots() {
+        let s = fixture(
+            "ClassAssertion(:K :i)
+         SubClassOf(:A ObjectSomeValuesFrom(:p :D))
+         ObjectPropertyDomain(:p :E) ObjectPropertyRange(:p :F)
+         EquivalentClasses(:G ObjectIntersectionOf(:E :F))
+         SubClassOf(ObjectSomeValuesFrom(:p :G) :H)
+         SubClassOf(ObjectMinCardinality(1 :p :D) :J)
+         SubClassOf(ObjectUnionOf(:J :Z) :A)
+         DisjointClasses(:K :J :H)
+         SubClassOf(ObjectComplementOf(:A) :Y)
+         SubClassOf(ObjectMaxCardinality(1 :q :H) :M)
+         SubClassOf(ObjectMinCardinality(0 :q :G) :L)",
+        )
+        .unwrap();
+        search::compare_selection(&s, 1);
+    }
+    #[test]
+    #[ignore = "requires RUSTDL_ORE_DIR with ore_ont_15695.owl"]
+    fn indexed_selection_15695() {
+        let path = std::path::PathBuf::from(std::env::var_os("RUSTDL_ORE_DIR").unwrap())
+            .join("ore_ont_15695.owl");
+        let s = source(&std::fs::read_to_string(path).unwrap()).unwrap();
+        search::compare_selection(&s, 64);
     }
     #[test]
     fn coverage_requires_a_checked_witness_and_reuses_it() {

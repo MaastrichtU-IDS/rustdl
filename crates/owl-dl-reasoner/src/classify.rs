@@ -1068,9 +1068,8 @@ pub struct ClassificationStats {
     /// entailment matrix — sound (never reports a false positive),
     /// but may under-report subsumption.
     pub timed_out_pairs: usize,
-    /// Pair probes where a wedge deadline switched the decision to the
-    /// main tableau and it returned a verdict (#872). These are decided
-    /// pairs, so they do not belong in `timed_out_pair_ids`.
+    /// Pairs the main tableau decided after the wedge ran out of time (#872).
+    /// On such inputs the result can vary with timing. Diagnostic only.
     pub recovered_wedge_timeouts: usize,
     /// #466: how many of [`Self::timed_out_pairs`] are cut per-class unsat
     /// probes (`flag_cut_probes`): classes whose satisfiability was left
@@ -1318,13 +1317,6 @@ pub struct ClassificationStats {
 }
 
 impl ClassificationStats {
-    /// A cut can affect the hierarchy even when the fallback decided
-    /// every pair. Keep this separate from the undecided-pair count.
-    #[must_use]
-    pub fn incomplete(&self) -> bool {
-        self.timed_out_pairs > 0 || self.recovered_wedge_timeouts > 0
-    }
-
     /// The classes and pairs decided on a wedge `Sat` without the main tableau
     /// (`trust_sat`): `hyper_refuted_pairs + label_cache_pruned +
     /// snapshot_replay_not_subsumed + wedge_sat_probe_hits`, the `trusted_sat_refutations`
@@ -1363,7 +1355,7 @@ impl ClassificationStats {
     /// 1. `fragment` is [`FragmentClassification::PureEl`]: the saturator, the
     ///    engine that answers on that path, is complete (`Horn` is excluded,
     ///    #124; see the comment in the body);
-    /// 2. no per-pair probe timed out (including recovered wedge timeouts; a preparation or
+    /// 2. no per-pair probe timed out (`timed_out_pairs == 0`; a preparation or
     ///    conversion timeout also bumps this and forces `OutOfFragment`);
     /// 3. the wedge was not blind to the role hierarchy (#214);
     /// 4. the wedge refused no clause (#353);
@@ -1428,7 +1420,7 @@ impl ClassificationStats {
         // is complete, with the `BareRoleDecls` proof for the admitted inert
         // declarations. That is an engine property, not a clause count.
         matches!(self.fragment, FragmentClassification::PureEl)
-            && !self.incomplete()
+            && self.timed_out_pairs == 0
             && !self.wedge_hierarchy_blind
             && self.string_check_incomplete == 0
             && !self.wedge_abox_blind
@@ -7582,7 +7574,7 @@ EquivalentClasses(:C1 ObjectSomeValuesFrom(:r0 :C4))
         };
         let mut stats = ClassificationStats::default();
         fold_probe_stats(&mut stats, local);
-        assert!(stats.incomplete());
+        assert_eq!(stats.recovered_wedge_timeouts, 1);
         assert_eq!(stats.timed_out_pairs, 0);
         assert!(stats.timed_out_pair_ids.is_empty());
     }

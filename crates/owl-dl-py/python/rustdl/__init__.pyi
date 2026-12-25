@@ -44,8 +44,8 @@ class Classification:
         ...
     @property
     def recovered_wedge_timeouts(self) -> int:
-        """Pair probes decided by the fallback tableau after a wedge deadline.
-        These set `complete` to false without raising `timed_out_pairs`."""
+        """Pairs the main tableau decided after the wedge ran out of time.
+        On such inputs the result can vary with timing. Diagnostic only."""
         ...
     @property
     def complete(self) -> bool:

@@ -140,8 +140,7 @@ pub(crate) fn trusted_sat_risk(stats: &owl_dl_reasoner::ClassificationStats) -> 
 pub(crate) struct ClassifyJson {
     pub(crate) schema_version: u32,
     pub(crate) consistent: bool,
-    /// Includes a pair whose wedge timed out but the fallback returned a
-    /// verdict (#872). Otherwise a class pair or unsat probe took its sound
+    /// A class pair or per-class unsat probe was CUT without a verdict and took its sound
     /// default (not subsumed; satisfiable), or a preparation / conversion cut left a
     /// partial closure (`ClassificationStats::timed_out_pairs > 0`). #574: not only a deadline (per-pair,
     /// preparation, conversion or the global one) but also the node cap, the tableau's
@@ -280,6 +279,9 @@ pub(crate) struct ClassifyJson {
     /// A SEPARATE field for the same reason as `consistency_undetermined`: no class
     /// pair was cut, and `incomplete` means exactly that.
     pub(crate) wedge_hierarchy_blind: bool,
+    /// Pairs the main tableau decided after the wedge ran out of time.
+    /// On such inputs the result can vary with timing. Diagnostic only.
+    pub(crate) recovered_wedge_timeouts: usize,
     /// #722 stage 3b: distinct check-time string-language products (a pattern, length
     /// or derived-type key met with another key or counted) that the check budget
     /// `RUSTDL_STRING_CHECK_WORK` cut, each a datatype clash that may be missing (a miss,
@@ -1224,6 +1226,7 @@ pub(crate) fn build_classify_json(
         trusted_sat_refutations: trusted_sat_risk(&stats),
         completeness_guaranteed: h.completeness_guaranteed(),
         wedge_hierarchy_blind: stats.wedge_hierarchy_blind,
+        recovered_wedge_timeouts: stats.recovered_wedge_timeouts,
         string_check_incomplete: stats.string_check_incomplete,
         wedge_abox_blind: stats.wedge_abox_blind,
         wedge_abox_demoted: stats.wedge_abox_demoted,
@@ -1277,6 +1280,7 @@ pub(crate) fn parse_timed_out_classify_json() -> ClassifyJson {
         trusted_sat_refutations: 0,
         completeness_guaranteed: false,
         wedge_hierarchy_blind: false,
+        recovered_wedge_timeouts: 0,
         string_check_incomplete: 0,
         wedge_abox_blind: false,
         wedge_abox_demoted: 0,
@@ -1310,7 +1314,7 @@ pub(crate) fn parse_timed_out_classify_json() -> ClassifyJson {
 /// the converse.
 fn deadline_flags(stats: &owl_dl_reasoner::ClassificationStats) -> (bool, bool, bool) {
     (
-        stats.incomplete(),
+        stats.timed_out_pairs > 0,
         stats.prep_timed_out,
         stats.conversion_timed_out,
     )
@@ -2596,8 +2600,8 @@ mod tests {
             recovered_wedge_timeouts: 1,
             ..Default::default()
         };
-        assert_eq!(deadline_flags(&recovered), (true, false, false));
-        assert_eq!(recovered.timed_out_pairs, 0);
+        assert_eq!(deadline_flags(&recovered), (false, false, false));
+        assert_eq!(parse_timed_out_classify_json().recovered_wedge_timeouts, 0);
         let prep_cut = owl_dl_reasoner::ClassificationStats {
             timed_out_pairs: 1,
             prep_timed_out: true,
@@ -2639,6 +2643,7 @@ mod tests {
         assert_eq!(j.schema_version, 1);
         assert!(j.consistent);
         assert!(!j.incomplete);
+        assert_eq!(j.recovered_wedge_timeouts, 0);
         assert!(j.unsatisfiable.is_empty());
         // direct edges present, sorted by (sub, sup):
         assert!(

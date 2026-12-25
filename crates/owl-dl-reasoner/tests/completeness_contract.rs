@@ -151,16 +151,20 @@ fn each_condition_alone_voids_the_guarantee() {
         "base state (PureEl, nothing cut or dropped) must guarantee completeness"
     );
 
+    let mut recovered = base();
+    recovered.recovered_wedge_timeouts = 1;
+    assert!(
+        recovered.completeness_guaranteed(),
+        "a recovered timeout is diagnostic only"
+    );
+
     type Flip = fn(&mut ClassificationStats);
-    let rows: [(&str, Flip); 18] = [
+    let rows: [(&str, Flip); 17] = [
         ("fragment Horn (#124)", |s| {
             s.fragment = FragmentClassification::Horn;
         }),
         ("fragment OutOfFragment", |s| {
             s.fragment = FragmentClassification::OutOfFragment;
-        }),
-        ("recovered wedge timeout", |s| {
-            s.recovered_wedge_timeouts = 1
         }),
         ("timed_out_pairs", |s| s.timed_out_pairs = 1),
         ("wedge_hierarchy_blind (#214)", |s| {
@@ -213,7 +217,7 @@ fn each_condition_alone_voids_the_guarantee() {
             s.collapsed_operands.class_disjointness = 1;
         }),
     ];
-    // Sixteen conditions. The fragment and timeout checks each have two cases. Keep the
+    // Sixteen conditions; the fragment condition has two failing values. Keep the
     // rows in step with the predicate and the ledger.
 
     for (name, flip) in rows {

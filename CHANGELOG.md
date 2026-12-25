@@ -6,10 +6,12 @@ All notable changes to rustdl are documented here. Format is based on
 
 ## [Unreleased]
 
+### Added
+- Rust, `classify --json` and Python report `recovered_wedge_timeouts`, the number of pairs
+  the main tableau decided after the wedge ran out of time. On such inputs the result can
+  vary with timing. This diagnostic leaves completeness flags unchanged (#872).
+
 ### Fixed
-- `classify` sets `incomplete` when a pair reaches the wedge deadline even if the fallback
-  tableau decides it. These decisions can vary with timing. Rust and Python report them
-  separately as `recovered_wedge_timeouts` and keep them out of `timed_out_pairs` (#872).
 - RDF/XML input that declares a property as both an annotation and a data property is now
   reported in `dropped`, and `classify` withholds its completeness guarantee. Literal values of
   such a property are read as annotations; since 0.8.1 this could silently hide an

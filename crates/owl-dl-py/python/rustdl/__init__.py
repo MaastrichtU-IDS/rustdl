@@ -206,13 +206,6 @@ class IncompleteClassificationWarning(UserWarning):
 
 
 def _warn_if_incomplete(result: "Classification") -> "Classification":
-    if recovered := getattr(result, "recovered_wedge_timeouts", 0):
-        _warnings.warn(
-            f"{recovered} pair probe(s) reached the wedge deadline. The fallback "
-            "tableau decided them, but the hierarchy can vary with timing.",
-            IncompleteClassificationWarning,
-            stacklevel=3,
-        )
     n = result.timed_out_pairs
     if result.conversion_timed_out:
         # #162: a cut conversion is also a cut preparation, counted as one
@@ -292,7 +285,13 @@ def _warn_if_incomplete(result: "Classification") -> "Classification":
             "off: RUSTDL_CLASSIFY_ROLE_HIERARCHY=0, or the role closure exceeded "
             "RUSTDL_CLASSIFY_ROLE_HIERARCHY_MAX_CLOSURE), so entailments that need "
             "sub-role, inverse or symmetric reasoning may be missing. It is still "
-            "sound (no false subsumptions); check result.wedge_hierarchy_blind.",
+            "sound (no false subsumptions); check result.wedge_hierarchy_blind."
+            + (
+                " The main tableau decided pairs after the wedge ran out of time. "
+                "The result can vary between runs."
+                if result.recovered_wedge_timeouts > 0
+                else ""
+            ),
             IncompleteClassificationWarning,
             stacklevel=3,
         )

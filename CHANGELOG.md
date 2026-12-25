@@ -17,6 +17,11 @@ All notable changes to rustdl are documented here. Format is based on
   Every probe that a guard can stall, including the shared `ABox` base and the
   derived-equality and `realize` witness probes, falls back to the previous blocking rules.
   No such retry runs past the overall limit (`--global-timeout-ms`, or a bounded query's own).
+- `classify` and `consistent` also no longer reuse a blocking node where that hides a
+  maximum that a child puts on its parent, or a witness that a maximum of one forces
+  onto the parent's predecessor (`im1` and `cx2` in #661, #839). This check has its own
+  limit and its own place in the fallback, and classes that require a class it finds
+  unsatisfiable are reported too.
 
 ## [0.8.2] — 2026-12-25
 

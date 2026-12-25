@@ -823,3 +823,36 @@ fn cyclic_parent_maximum_stays_consistent() {
     assert_eq!(v["consistent"], true, "{v}");
     assert_eq!(v["incomplete"], false, "{v}");
 }
+
+/// The same with a ring on which the parent obligation check refuses for ever
+/// (#839): in the shared `ABox` base, and in X's own probe on it.
+#[test]
+fn an_unrelated_obligation_ring_keeps_abox_dependent_emptiness() {
+    for name in ["839_dprime_base", "839_dprime_probe"] {
+        let v = json_args("classify", PAIR_MS, name);
+        assert_eq!(unsat(&v), set(&["X"]), "{name}: {v}");
+    }
+}
+
+/// With all checks on, the parent and the path check both refuse until the
+/// limit. Without the parent check the path check still stalls, and without both
+/// oQ0 reads satisfiable. Only the attempt with the parent check alone
+/// finds it (`HermiT` agrees).
+#[test]
+fn the_parent_check_gets_an_attempt_without_the_path_check() {
+    let v = json_args("classify", PAIR_MS, "839_parent_and_path_stall");
+    assert!(unsat(&v).contains("oQ0"), "{v}");
+}
+
+/// Only the parent check finds oP0 empty. C0 needs an oP0 witness, and X0 a C0
+/// one, but their own probes stall on an unrelated cycle and answer without the
+/// check. The closure over required fillers finds them (`HermiT` agrees).
+#[test]
+fn an_emptiness_found_by_the_parent_check_spreads_to_requiring_classes() {
+    let v = json_args("classify", PAIR_MS, "839_required_filler");
+    assert_eq!(
+        unsat(&v),
+        set(&["C0", "X0", "oA0", "oG0", "oP0", "oQ0"]),
+        "{v}"
+    );
+}

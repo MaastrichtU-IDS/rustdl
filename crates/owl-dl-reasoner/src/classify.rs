@@ -6634,16 +6634,18 @@ fn classify_top_down_internal_impl(
     // saturation seed already proves C ⊑ P. Reduction drops empty columns,
     // so propagate that proof before the edge disappears (#842).
     // A newly proven empty filler can disappear from the pair walk
-    // (m1233). Reuse the recheck closure only when a guarded path
+    // (m1233). Reuse the recheck closure only when the path or parent check
     // contributed to a proof, without changing unrelated classifications.
-    let path_proof = unsatisfiable_idxs.iter().any(|&i| {
+    let guard_proof = unsatisfiable_idxs.iter().any(|&i| {
         matches!(
             label_cache.get(i),
-            Some(crate::LabelOracle::Unsat { path_refused: true })
+            Some(crate::LabelOracle::Unsat {
+                guard_refused: true
+            })
         )
     });
-    if stats.wedge_changed > 0 || empty_super || path_proof {
-        let requirements = if stats.wedge_changed > 0 || path_proof {
+    if stats.wedge_changed > 0 || empty_super || guard_proof {
+        let requirements = if stats.wedge_changed > 0 || guard_proof {
             required_by(internal, &reported)
         } else {
             HashMap::new()

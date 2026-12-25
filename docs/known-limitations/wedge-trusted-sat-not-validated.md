@@ -34,14 +34,24 @@ A failed scan counts once toward the #808 limit, even if several candidates
 failed the path check. That limit applies only once the graph has more nodes
 than the ontology has clauses, so each refused candidate also counts toward a
 limit of 4,096 per attempt (`PATH_REFUSAL_LIMIT`), whatever the size of the
-ontology. At either limit the wedge stalls. Failed scans due to a parent
-obligation also count once toward #808 and retain the backward obligation.
-On a stall, retry with fresh counters and the same time slice. Drop the
-guard that refused more candidates (parent obligations first on ties),
-keeping the other guard and the joint reader. If the remaining path or
-parent guard also refuses a block and the search stalls, retry with the
-joint reader alone. A stall involving only joint refusals permits a final
-attempt with pre-#837 blocking. This costs up to four slices.
+ontology. A refusal by the parent obligation check (below) counts the same way,
+toward #808 and toward a limit of its own (`PARENT_REFUSAL_LIMIT`, 16,384). At
+any of these limits the wedge stalls. A stall to which a refusal contributed is
+retried with fresh counters and the same time slice under weaker guards, in this
+order:
+
+1. path, parent and joint reader checks;
+2. without the one of path and parent that refused more candidates (parent on
+   ties), since the other may hold an independent proof;
+3. if the other then refused as well, the two swapped. Skipped if only one of them
+   had refused in attempt 1, which the swap would repeat;
+4. the joint check only;
+5. pre-#837 blocking, if only the joint check refused.
+
+Attempt 3 finds what a check can find alone when the two stalled attempt 1
+together (`839_parent_and_path_stall`). An attempt that answers `Sat` ends the
+order, so a class that only a later one would find is missed. A probe costs at
+most five slices, and only where the guards refuse without end one after another.
 A slice is an effort limit; where the caller also has an overall limit (classify's
 global timeout, a bounded consistency query's own), every attempt ends there and
 none starts after it.
@@ -56,7 +66,7 @@ ancestor cost nothing, and two children of one node need no check.
 Denials that share their guard, their length and their last two roles and differ
 only in an earlier role are still walked one by one (3,000 of them: 2.3 s before
 this check, 3.1 s with it).
-When a path refusal contributed to a proof of emptiness, classification
+When a path or parent refusal contributed to a proof of emptiness, classification
 also propagates emptiness through required fillers (each conjunct of a
 conjunctive filler included) and subclasses before reducing the hierarchy.
 Positive rules

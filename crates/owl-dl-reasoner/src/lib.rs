@@ -5812,7 +5812,7 @@ pub(crate) enum LabelOracle {
     },
     /// C is unsatisfiable (every model omits C). Orchestrator returns
     /// `true` for every (C, D) — unsat classes vacuously subsume all.
-    Unsat { path_refused: bool },
+    Unsat { guard_refused: bool },
     /// Deadline elapsed; no labels recorded. Orchestrator falls through
     /// to the existing per-pair path (sound by existing contract).
     NoVerdict,
@@ -8057,7 +8057,7 @@ impl HyperCache {
         self.note_churn(&engine);
         match result {
             HyperResult::Unsat => LabelOracle::Unsat {
-                path_refused: engine.path_guard_refused(),
+                guard_refused: engine.path_or_parent_refused(),
             },
             HyperResult::Sat => {
                 let block_flagged = engine
@@ -8085,7 +8085,7 @@ impl HyperCache {
                             match dp.probe(&[c], self.hard_deadline) {
                                 Some((HyperResult::Unsat, _)) => {
                                     return LabelOracle::Unsat {
-                                        path_refused: false,
+                                        guard_refused: false,
                                     };
                                 }
                                 Some((HyperResult::Sat, labels)) => {
@@ -19336,46 +19336,71 @@ Prefix(owl:=<http://www.w3.org/2002/07/owl#>)\n";
     #[test]
     fn parent_obligation_cycle_has_a_bounded_retry() {
         use owl_dl_tableau::hyper::{BlockGuards, HyperEngine, HyperResult};
-        let internal = parse_internal_lib(
-            "Prefix(:=<http://ex/#>) Ontology(
-             SubClassOf(:C1 ObjectSomeValuesFrom(:r :C2))
-             SubClassOf(:C2 ObjectSomeValuesFrom(:r :C3))
-             SubClassOf(:C3 ObjectSomeValuesFrom(:r :C1))
-             SubClassOf(:C2 ObjectAllValuesFrom(ObjectInverseOf(:r) ObjectAllValuesFrom(ObjectInverseOf(:r) :B)))
-             SubClassOf(:C1 ObjectAllValuesFrom(ObjectInverseOf(:r) ObjectAllValuesFrom(ObjectInverseOf(:r) :B)))
-             SubClassOf(:C3 ObjectAllValuesFrom(ObjectInverseOf(:r) ObjectAllValuesFrom(ObjectInverseOf(:r) :B)))
-             SubClassOf(:B ObjectAllValuesFrom(ObjectInverseOf(:r) ObjectMaxCardinality(1 :z)))
-             ClassAssertion(:C1 :a))",
-        );
+        let internal = unrelated_obligation_ring("");
         let cache = ConsistencyCache::build(&wedge_input(&internal));
         let build = || cache.build_seeded_engine();
         let mut guarded = build();
         assert_eq!(guarded.decide(HYPER_WEDGE_DEPTH), HyperResult::Stalled);
         assert!(guarded.node_count() < 512, "{} nodes", guarded.node_count());
-        assert_eq!(guarded.weaker_guards(), Some(BlockGuards::WithoutParent));
+        assert_eq!(
+            guarded.weaker_guards(),
+            Some(BlockGuards::WithoutParentLast)
+        );
         let (result, retry) =
             HyperEngine::probe_with_fallback(build, HYPER_WEDGE_DEPTH, None, None);
         assert_eq!(result, HyperResult::Sat);
         assert!(retry.node_count() < 64, "{} nodes", retry.node_count());
     }
 
+    /// The same with a ring on which the parent obligation check refuses.
+    fn unrelated_obligation_ring(facts: &str) -> InternalOntology {
+        let ring = [("C1", "C2"), ("C2", "C3"), ("C3", "C1")]
+            .map(|(here, next)| {
+                format!(
+                    "SubClassOf(:{here} ObjectSomeValuesFrom(:r :{next}))
+                     SubClassOf(:{here} ObjectAllValuesFrom(ObjectInverseOf(:r)
+                       ObjectAllValuesFrom(ObjectInverseOf(:r) :L)))"
+                )
+            })
+            .join(" ");
+        parse_internal_lib(&format!(
+            "Prefix(:=<http://ex/#>)
+             Ontology({facts} ClassAssertion(:C1 :i) {ring}
+             SubClassOf(:L ObjectAllValuesFrom(ObjectInverseOf(:r) ObjectMaxCardinality(1 :z))))"
+        ))
+    }
+
     /// #836: a guard that stalls the derived-equality probe costs no answer.
     #[test]
     fn distinct_clashes_falls_back_when_a_guard_stalls_it() {
-        use owl_dl_tableau::hyper::{BlockGuards, HyperResult};
-        let internal = unrelated_guarded_cycle(
-            "ObjectPropertyAssertion(:p :a :b) ObjectPropertyAssertion(:p :a :c)
+        use owl_dl_tableau::hyper::BlockGuards;
+        let facts = "ObjectPropertyAssertion(:p :a :b) ObjectPropertyAssertion(:p :a :c)
              ClassAssertion(ObjectUnionOf(:E :F) :a)
              SubClassOf(:E ObjectMaxCardinality(1 :p))
-             SubClassOf(:F ObjectMaxCardinality(1 :p))",
-        );
+             SubClassOf(:F ObjectMaxCardinality(1 :p))";
+        for (internal, weaker) in [
+            (unrelated_guarded_cycle(facts), BlockGuards::WithoutPathLast),
+            (
+                unrelated_obligation_ring(facts),
+                BlockGuards::WithoutParentLast,
+            ),
+        ] {
+            stalled_distinct_probe_falls_back(&internal, weaker);
+        }
+    }
+
+    fn stalled_distinct_probe_falls_back(
+        internal: &InternalOntology,
+        weaker: owl_dl_tableau::hyper::BlockGuards,
+    ) {
+        use owl_dl_tableau::hyper::HyperResult;
         let id = |n: &str| internal.vocabulary.individual_id(n).expect("declared");
         let (b, c) = (id("http://ex/#b"), id("http://ex/#c"));
-        let mut cache = ConsistencyCache::build(&wedge_input(&internal));
+        let mut cache = ConsistencyCache::build(&wedge_input(internal));
         let mut guarded = cache.build_seeded_engine();
         let alone = guarded.decide_with_deadline(HYPER_WEDGE_DEPTH, None);
         assert_eq!(alone, HyperResult::Stalled, "the guard must matter here");
-        assert_eq!(guarded.weaker_guards(), Some(BlockGuards::WithoutPath));
+        assert_eq!(guarded.weaker_guards(), Some(weaker));
         assert_eq!(cache.distinct_clashes(b, c, None), HyperResult::Unsat);
         // The dropped attempt is reported, so a caller can credit its deadline.
         let probe = |internal: &InternalOntology| {
@@ -19389,7 +19414,7 @@ Prefix(owl:=<http://www.w3.org/2002/07/owl#>)\n";
             );
             engine.dropped_time()
         };
-        assert!(!probe(&internal).is_zero());
+        assert!(!probe(internal).is_zero());
         let plain = parse_internal_lib(
             "Prefix(:=<http://ex/#>) Ontology(ClassAssertion(:A :a) SubClassOf(:A :B))",
         );
@@ -19441,14 +19466,19 @@ Prefix(owl:=<http://www.w3.org/2002/07/owl#>)\n";
     /// #836: nor does one that stalls realize's witness model.
     #[test]
     fn base_model_types_falls_back_when_a_guard_stalls_it() {
-        let internal = unrelated_guarded_cycle("ClassAssertion(:A :a) SubClassOf(:A :B)");
-        let a = internal.vocabulary.individual_id("http://ex/#a");
-        let b = internal.vocabulary.class_id("http://ex/#B");
-        let (types, _) = PreparedOntology::from_internal(internal)
-            .expect("prepares")
-            .realize_base_model_types(None)
-            .expect("a witness model");
-        assert!(types[a.expect("a").index() as usize].contains(&b.expect("B")));
+        let facts = "ClassAssertion(:A :a) SubClassOf(:A :B)";
+        for internal in [
+            unrelated_guarded_cycle(facts),
+            unrelated_obligation_ring(facts),
+        ] {
+            let a = internal.vocabulary.individual_id("http://ex/#a");
+            let b = internal.vocabulary.class_id("http://ex/#B");
+            let (types, _) = PreparedOntology::from_internal(internal)
+                .expect("prepares")
+                .realize_base_model_types(None)
+                .expect("a witness model");
+            assert!(types[a.expect("a").index() as usize].contains(&b.expect("B")));
+        }
     }
 
     /// Task 2 Step 1 (RED): `realize_base_model_types` returns one `ABox`

@@ -6,6 +6,9 @@ that claim rests on, and where each condition is reported and tested.
 
 Checked against `main` at `42457595` (31 October 2026).
 
+For the model assumptions behind tableau and wedge answers, see the
+[blocking obligations](blocking-obligations.md).
+
 ## The claim
 
 `ClassificationStats::completeness_guaranteed()` (in
@@ -40,7 +43,7 @@ A result can have `complete == True` and `completeness_guaranteed == False`.
 
 ## Conditions in the guarantee
 
-All fifteen must hold.
+All sixteen must hold.
 
 | # | Condition | Why it voids the guarantee when it fails | Source | Rust stats field | CLI `classify --json` | Python | Pinned by |
 |---|---|---|---|---|---|---|---|
@@ -59,6 +62,7 @@ All fifteen must hold.
 | 13 | `complex_disjoint_unverified == 0` | #613: on an ontology with a #600 fallback site (a `DisjointClasses` / `DisjointUnion` member the body encoder rejects), classify runs the weaker clause set (without the fallback, main's answers) and then the full one under its own budget (`RUSTDL_COMPLEX_DISJOINT_VERIFY_MS`, default 30 s). A verdict the full run did not reach keeps the weaker run's trusted `Sat`, which can miss what the fallback's axioms entail. **This cannot fail beside condition 1 today:** a fallback site needs a member outside EL. Kept so the invariant holds if PureEl ever admits one. | #613 | `complex_disjoint_unverified` | `complex_disjoint_unverified`, plus a stderr warning | `complex_disjoint_unverified`, plus `IncompleteClassificationWarning` | table test; `complex_disjoint_cli.rs` `a_skipped_full_run_is_counted_on_every_surface`, `a_long_chain_with_one_trigger_less_axiom_keeps_mains_answers`; `test_classify.py` `test_complex_disjoint_unverified_is_its_own_signal` |
 | 14 | `nonsimple_out_of_profile == 0` | A source axiom restricts a non-simple property (transitive, a chain's right side, or above one) outside OWL 2 DL: `Functional`, `InverseFunctional`, `Asymmetric`, `Irreflexive` or `DisjointObjectProperties` on one, or `≤n` (`n ≥ 1`), `≥n` (`n ≥ 2`) or `Self` on one (`≤0`, which is `∀r.¬C`, is allowed). `HermiT` refuses such an ontology. rustdl keeps the axioms, but the saturator does not merge on such a functional property (`RUSTDL_SAT_FUNC_MERGE_SIMPLE_ONLY`, default on: the merge ran for minutes there), and `RUSTDL_NONSIMPLE_DROP=1` drops them. With the rest pure EL (EL with a transitive property) the gate certifies the run while the merge's consequences are missing. Not masked by a proved inconsistency. Detection: `owl_dl_core::nonsimple::flag_out_of_profile_uses` (count `InternalOntology::nonsimple_out_of_profile`). | #692 | `nonsimple_out_of_profile` | `nonsimple_out_of_profile` (also in `consistent --json`), plus a stderr note | none yet (voids `completeness_guaranteed`) | table test; `nonsimple_out_of_profile_drop.rs` `an_out_of_profile_axiom_voids_the_guarantee_without_a_drop`, `a_drop_voids_the_completeness_guarantee_of_a_pure_el_ontology` |
 | 15 | `string_check_incomplete == 0` | #722 stage 3b: the tableau's datatype check relates string-language keys (patterns, length facets past 64 strings, the derived types) by automaton products, each on a fresh budget of `RUSTDL_STRING_CHECK_WORK` units (default 2,000,000). A product the budget cuts is `Unknown` (never empty, no capacity, a subset of nothing, never disjoint), so the clash it would have proved is missed. The count is of distinct cut products, deterministic in (operands, units). **This cannot fail beside condition 1 today as far as is known:** a PureEl run answers from the saturator, which never runs the check. Kept so the invariant holds. | #722 | `string_check_incomplete` (also `QueryStats::string_check_incomplete`) | `string_check_incomplete` | `string_check_incomplete` | table test; `string_counting.rs` `a_cut_product_is_signalled`. What each string shape does, and its signal: `docs/string-datatypes.md` |
+| 16 | `collapsed_operands.class_disjointness == 0` | A `DisjointClasses` or `DisjointUnion` axiom repeated a class. rustdl reads the operands as a set (OWL 2 Structural Specification §2.1, #538), so it misses nothing under its own reading. Konclude reads `DisjointClasses(A A B)` as making `A` empty, and `HermiT` does so for `DisjointClasses(A A)`; published RDF contains `A owl:disjointWith A`. The guarantee is withheld because a caller may expect that reading. Other repeated operands (equivalences, properties, individuals) add nothing under either reading and keep it. | #775, #538 | `collapsed_operands` (`class_disjointness`) | `collapsed_operands.class_disjointness`, plus a stderr note | none beyond `completeness_guaranteed` | table test; `issue775_vacuous.rs` |
 
 The table test is `each_condition_alone_voids_the_guarantee` in
 `crates/owl-dl-reasoner/tests/completeness_contract.rs`. It starts from the one
@@ -151,6 +155,7 @@ completeness". Considered and rejected: reporting the give-up as
 
 | Signal | Why it is not a separate condition |
 |---|---|
+| `recovered_wedge_timeouts` (#872) | Rust, CLI JSON and Python count pairs the main tableau decided after the wedge ran out of time. On such inputs the result can vary with timing. The pairs have verdicts, so this diagnostic leaves `incomplete`, Python `complete` and the guarantee unchanged. When the count is positive, the `wedge_hierarchy_blind` warning mentions the variation. |
 | `prep_timed_out`, `conversion_timed_out` | Covered by condition 2: `classify_prep_timeout` bumps `timed_out_pairs` and forces `fragment = OutOfFragment`. |
 | `parse_timed_out` (CLI only) | Nothing was read. `parse_timed_out_classify_json` in `json_out.rs` sets `completeness_guaranteed: false` directly, pinned by `parse_deadline.rs`. |
 | `trusted_sat_refutations` | Excluded by composition, not by the predicate: a PureEl classification is answered by the saturator and never consults the wedge's trusted `Sat`, for a pair or for a class. If PureEl ever routes pairs or unsat probes through the wedge, this needs a condition. Since #568 the count covers every classify channel that trusts a wedge `Sat` (per-pair refutations, label-cache prunes, snapshot replays, and classes taken as satisfiable from their label) and exempts no fragment, so it reads non-zero on `Horn` too; it is 0 on PureEl by construction, pinned by `nn_cascade.rs` `issue_568_pure_el_reads_zero_trusted_sat`. The consistency wedge's `Sat` is the other trust site, and it is condition 8. |

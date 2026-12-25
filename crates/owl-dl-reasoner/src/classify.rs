@@ -12,6 +12,7 @@
 //! Phase 6's consequence-based saturation engine is the planned
 //! acceleration.
 
+mod path_domains;
 pub mod session;
 
 use std::collections::{HashMap, HashSet};
@@ -1068,6 +1069,9 @@ pub struct ClassificationStats {
     /// entailment matrix — sound (never reports a false positive),
     /// but may under-report subsumption.
     pub timed_out_pairs: usize,
+    /// Pairs the main tableau decided after the wedge ran out of time (#872).
+    /// On such inputs the result can vary with timing. Diagnostic only.
+    pub recovered_wedge_timeouts: usize,
     /// #466: how many of [`Self::timed_out_pairs`] are cut per-class unsat
     /// probes (`flag_cut_probes`): classes whose satisfiability was left
     /// undecided and defaulted to satisfiable. Not the `(c, c)` markers of
@@ -1093,9 +1097,10 @@ pub struct ClassificationStats {
     /// in the EL closure (sound by construction). Added directly, no tableau.
     pub defined_sub_sweep_recovered: usize,
     /// #448 (`RUSTDL_CLASSIFY_CLOSE_MATRIX`): subsumptions added by closing the
-    /// recorded relation transitively. Non-zero only where a pair was recorded "not
+    /// recorded relation transitively. Non-zero where a pair was recorded "not
     /// subsumed" (a cut, or a trusted wedge `Sat`) while a chain through it was
-    /// recorded; every added pair follows from recorded, sound ones. Diagnostic.
+    /// recorded, or where an edge reversed between two singleton classes (#775) has
+    /// consequences; every added pair follows from recorded, sound ones. Diagnostic.
     pub matrix_closure_added_pairs: usize,
     /// #564: classify-wedge fixpoints the merge-churn guard stopped
     /// (`RUSTDL_WEDGE_MERGE_CHURN_GUARD`): each built nodes only to merge them away
@@ -1379,6 +1384,10 @@ impl ClassificationStats {
     ///     role, and `RUSTDL_NONSIMPLE_DROP=1` drops the axioms, so with the rest pure EL
     ///     (a transitive role) the gate would otherwise certify a run that missed them.
     ///
+    /// 16. no `DisjointClasses` or `DisjointUnion` axiom repeated a class (#775,
+    ///     `collapsed_operands.class_disjointness`). The operands are a set (#538), so
+    ///     nothing is missed under rustdl's reading; a list reader finds that class empty.
+    ///
     /// `docs/assurance/completeness-guarantee-ledger.md` records each condition
     /// with its source issue, the CLI/Python field that reports it and the test
     /// that pins it, plus the signals deliberately left out. A new completeness
@@ -1422,6 +1431,9 @@ impl ClassificationStats {
             && self.derived_same_undecided == 0
             && !self.consistency_undetermined
             && self.dropped.is_empty()
+            // Other readers can retain a duplicate as a self-disjointness
+            // constraint. Keep #538 semantics but withhold the certificate.
+            && self.collapsed_operands.class_disjointness == 0
             && self.nonsimple_out_of_profile == 0
             && !self.relies_on_trusted_consistency
             && (!self.universal_role_ordinary || self.inconsistent)
@@ -1455,6 +1467,59 @@ impl Classification {
     /// value now, at construction.
     fn mark_rows_transitive(&mut self) {
         self.skip_covered_supers = fast_direct_skip_enabled();
+    }
+
+    fn finish_hierarchy(
+        &mut self,
+        internal: &InternalOntology,
+        reported: &ReportedClasses,
+        prepared: &PreparedOntology,
+        deadline: Option<std::time::Instant>,
+    ) {
+        // A cut pair cannot invalidate positive proofs on other paths.
+        // A new inclusion between singleton classes must be reversed too.
+        let paths = prepared.wedge_hierarchy_blind()
+            && crate::classify_role_hierarchy_enabled()
+            && path_domains::infer(self, internal, reported, &prepared.hierarchy, deadline);
+        self.reverse_singleton_edges(internal);
+        self.close_matrix();
+        if paths {
+            path_domains::propagate_empty(self, internal, reported);
+        }
+    }
+
+    /// If B ≡ {b} and A ≡ {a}, B ⊑ A entails b=a. Reverse only
+    /// proven edges between inhabited singletons. Ordinary subclasses
+    /// of A may be empty. The usual closure carries these edges through
+    /// intermediate classes and down to their descendants.
+    fn reverse_singleton_edges(&mut self, internal: &InternalOntology) {
+        let mut singletons = HashSet::new();
+        for ax in &internal.axioms {
+            let Axiom::EquivalentClasses(xs) = ax else {
+                continue;
+            };
+            if !xs
+                .iter()
+                .any(|x| matches!(internal.concepts.get(*x), ConceptExpr::Nominal(_)))
+            {
+                continue;
+            }
+            for x in xs {
+                if let ConceptExpr::Atomic(id) = internal.concepts.get(*x)
+                    && let Some(&i) = self.index.get(internal.vocabulary.class_iri(*id))
+                    && !self.unsatisfiable_idxs.contains(&i)
+                {
+                    singletons.insert(i);
+                }
+            }
+        }
+        for &i in &singletons {
+            for j in self.entailed.row_ascending(i) {
+                if i != j && singletons.contains(&j) {
+                    self.entailed.insert(j, i);
+                }
+            }
+        }
     }
 
     /// #448: make the matrix transitive, so `is_subclass` agrees with the hierarchy
@@ -2279,6 +2344,7 @@ fn fold_probe_stats(stats: &mut ClassificationStats, sd: ClassificationStats) {
     stats.fallthrough_from_diverged += sd.fallthrough_from_diverged;
     stats.fallthrough_subsumed_diverged += sd.fallthrough_subsumed_diverged;
     stats.timed_out_pairs += sd.timed_out_pairs;
+    stats.recovered_wedge_timeouts += sd.recovered_wedge_timeouts;
     stats.depth_capped_pairs += sd.depth_capped_pairs;
     // Always 0 today (the label sweeps are budgeted): future-proofing, unpinned by construction.
     stats.no_verdict_pairs += sd.no_verdict_pairs;
@@ -2636,7 +2702,7 @@ fn classify_internal_with_timeout_impl(
         direct_index: std::sync::OnceLock::new(),
         skip_covered_supers: false,
     };
-    c.close_matrix();
+    c.finish_hierarchy(internal, &reported, &prepared, None);
     Ok(c)
 }
 
@@ -6037,6 +6103,7 @@ fn classify_top_down_internal_impl(
             stats.fallthrough_from_diverged += sd.fallthrough_from_diverged;
             stats.fallthrough_subsumed_diverged += sd.fallthrough_subsumed_diverged;
             stats.timed_out_pairs += sd.timed_out_pairs;
+            stats.recovered_wedge_timeouts += sd.recovered_wedge_timeouts;
             stats.depth_capped_pairs += sd.depth_capped_pairs;
             stats.no_verdict_pairs += sd.no_verdict_pairs;
             stats
@@ -6634,16 +6701,18 @@ fn classify_top_down_internal_impl(
     // saturation seed already proves C ⊑ P. Reduction drops empty columns,
     // so propagate that proof before the edge disappears (#842).
     // A newly proven empty filler can disappear from the pair walk
-    // (m1233). Reuse the recheck closure only when a guarded path
+    // (m1233). Reuse the recheck closure only when the path or parent check
     // contributed to a proof, without changing unrelated classifications.
-    let path_proof = unsatisfiable_idxs.iter().any(|&i| {
+    let guard_proof = unsatisfiable_idxs.iter().any(|&i| {
         matches!(
             label_cache.get(i),
-            Some(crate::LabelOracle::Unsat { path_refused: true })
+            Some(crate::LabelOracle::Unsat {
+                guard_refused: true
+            })
         )
     });
-    if stats.wedge_changed > 0 || empty_super || path_proof {
-        let requirements = if stats.wedge_changed > 0 || path_proof {
+    if stats.wedge_changed > 0 || empty_super || guard_proof {
+        let requirements = if stats.wedge_changed > 0 || guard_proof {
             required_by(internal, &reported)
         } else {
             HashMap::new()
@@ -6712,7 +6781,7 @@ fn classify_top_down_internal_impl(
         direct_index: std::sync::OnceLock::new(),
         skip_covered_supers: false,
     };
-    c.close_matrix();
+    c.finish_hierarchy(internal, &reported, &prepared, global_deadline);
     Ok(c)
 }
 
@@ -7149,7 +7218,8 @@ fn subsumes_via_tableau(
     // per-pair timeout and any global wall-clock deadline.
     let hyper_deadline = effective_deadline(global_deadline, per_pair_timeout);
     let wedge_start = Instant::now();
-    let (verdict, abox_blind) = prepared.hyper_decide_blind(sub, sup, hyper_deadline);
+    let (verdict, abox_blind, wedge_timeout) =
+        prepared.hyper_decide_blind(sub, sup, hyper_deadline);
     let wedge_elapsed_ms = u64::try_from(wedge_start.elapsed().as_millis()).unwrap_or(u64::MAX);
     // ─── BEGIN report-position ↔ ClassId conversion boundary ─────────────
     // Genuinely id space, and it never leaves it: `pairs_per_sub` is a
@@ -7325,6 +7395,7 @@ fn subsumes_via_tableau(
                 Err(e) => return Err(e),
             };
             stats.tableau_subsumption_calls += 1;
+            stats.recovered_wedge_timeouts += usize::from(wedge_timeout);
             let subsumed = !sat;
             if was_fast_refuted && subsumed {
                 stats.hyper_refuted_fast_flipped_pairs += 1;
@@ -7351,6 +7422,7 @@ fn subsumes_via_tableau(
             match prepared.decide_classify_with_deadline(deadline, build) {
                 Ok(Some(sat)) => {
                     stats.tableau_subsumption_calls += 1;
+                    stats.recovered_wedge_timeouts += usize::from(wedge_timeout);
                     let subsumed = !sat;
                     if was_fast_refuted && subsumed {
                         stats.hyper_refuted_fast_flipped_pairs += 1;
@@ -7499,6 +7571,33 @@ EquivalentClasses(:C5 ObjectAllValuesFrom(:r1 ObjectUnionOf(:C5 :C2)))
 SubClassOf(:C2 ObjectSomeValuesFrom(:r0 ObjectHasSelf(ObjectInverseOf(:r1))))
 EquivalentClasses(:C1 ObjectSomeValuesFrom(:r0 :C4))
 )";
+
+    #[test]
+    fn expired_wedge_and_decided_fallback_are_distinct_from_an_undecided_pair() {
+        let internal = convert_ontology(&parse(
+            "Ontology(
+            Declaration(Class(<urn:A>)) Declaration(Class(<urn:B>))
+            SubClassOf(<urn:A> <urn:B>))",
+        ))
+        .expect("convert");
+        let reported = ReportedClasses::collect(&internal);
+        let prepared = PreparedOntology::from_internal(internal).expect("prepare");
+        let (a, b) = (reported.class_id(0), reported.class_id(1));
+        let (verdict, _, cut) = prepared.hyper_decide_blind(a, b, Some(Instant::now()));
+        assert_eq!(verdict, crate::HyperVerdict::Unknown);
+        assert!(cut);
+        let (_, _, unbounded_cut) = prepared.hyper_decide_blind(a, b, None);
+        assert!(!unbounded_cut);
+        let local = ClassificationStats {
+            recovered_wedge_timeouts: usize::from(cut),
+            ..Default::default()
+        };
+        let mut stats = ClassificationStats::default();
+        fold_probe_stats(&mut stats, local);
+        assert_eq!(stats.recovered_wedge_timeouts, 1);
+        assert_eq!(stats.timed_out_pairs, 0);
+        assert!(stats.timed_out_pair_ids.is_empty());
+    }
 
     #[test]
     fn wedge_recheck_respects_expired_global_even_without_local_limit() {

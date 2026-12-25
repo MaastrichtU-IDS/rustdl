@@ -1162,6 +1162,14 @@ fn data_range_dkey<A: ForIRI>(
     pool: &mut ConceptPool,
 ) -> Option<(Role, ConceptId)> {
     crate::nesting::deep(|| {
+        // dateTimeStamp is a subset of dateTime. Only absorb bare
+        // members and only when the wider datatype itself occurs.
+        if let DataRange::DataUnionOf(xs) = dr
+            && let Some(wide) = xs.iter().find(|x| matches!(x,DataRange::Datatype(dt) if dt.0.as_ref()==crate::data_axioms::XSD_DATETIME))
+            && xs.iter().all(|x| x == wide || crate::data_axioms::is_bare_datetimestamp(x))
+        {
+            return data_range_dkey(wide, dp_iri, vocab, pool);
+        }
         // A union of enumerations is one enumeration (#42 item 1). Done before the
         // parser chain so every existing per-datatype arm applies unchanged. The
         // flattened form is a `DataOneOf`, never a `DataUnionOf`, so this recurses at

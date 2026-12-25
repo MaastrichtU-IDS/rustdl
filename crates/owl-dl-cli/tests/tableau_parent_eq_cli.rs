@@ -884,11 +884,14 @@ fn the_retry_fallbacks_match_hermit() {
             assert!(!err.contains(NOTE), "{f} {c}: {err}");
         }
         let v = cli_json(&["classify", "--json", &fixture(f)], &[], 120);
-        assert_eq!(
-            v["unsatisfiable"],
-            serde_json::json!(["http://ex/#P", "http://ex/#X"]),
-            "{f}: classify still misses Q (#674): {v}"
-        );
+        // HermiT finds P, Q and X empty. Classify now recovers Q on
+        // sc_lp3 (#869), while oc_lp3 still misses it (#674).
+        let expected = if f == "sc_lp3" {
+            serde_json::json!(["http://ex/#P", "http://ex/#Q", "http://ex/#X"])
+        } else {
+            serde_json::json!(["http://ex/#P", "http://ex/#X"])
+        };
+        assert_eq!(v["unsatisfiable"], expected, "{f}: {v}");
         assert_eq!(v["completeness_guaranteed"], false, "{f}: {v}");
         assert!(
             v["trusted_sat_refutations"].as_u64().unwrap() > 0,

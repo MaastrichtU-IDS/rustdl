@@ -5812,7 +5812,7 @@ pub(crate) enum LabelOracle {
     },
     /// C is unsatisfiable (every model omits C). Orchestrator returns
     /// `true` for every (C, D) — unsat classes vacuously subsume all.
-    Unsat { path_refused: bool },
+    Unsat { guard_refused: bool },
     /// Deadline elapsed; no labels recorded. Orchestrator falls through
     /// to the existing per-pair path (sound by existing contract).
     NoVerdict,
@@ -6110,11 +6110,22 @@ struct DPrimeBase {
     guards: owl_dl_tableau::hyper::BlockGuards,
     /// `None` when the base is unusable.
     engine: Option<owl_dl_tableau::hyper::HyperEngine<'static>>,
-    /// What to fall back to if this base, or a probe on it, gives no answer.
-    weaker: Option<owl_dl_tableau::hyper::BlockGuards>,
+    /// What the guards refused in the base itself. A probe on it that gives no
+    /// answer adds its own to choose what to fall back to.
+    refusals: owl_dl_tableau::hyper::GuardRefusals,
 }
 
 type DPrimeEngines = Vec<DPrimeWorker>;
+
+/// What a probe on the D' base found.
+struct DPrimeAnswer {
+    result: owl_dl_tableau::hyper::HyperResult,
+    /// On `Sat`, the root's named labels.
+    labels: Vec<owl_dl_core::ir::ClassId>,
+    /// Whether the path or parent check refused a block in the probe or its base
+    /// ([`LabelOracle::Unsat`]).
+    guard_refused: bool,
+}
 
 thread_local! {
     static DPRIME_ENGINES: std::cell::RefCell<DPrimeEngines> =
@@ -6212,17 +6223,14 @@ impl DPrimeSrc {
         &self,
         cs: &[owl_dl_core::ir::ClassId],
         hard: Option<std::time::Instant>,
-    ) -> Option<(
-        owl_dl_tableau::hyper::HyperResult,
-        Vec<owl_dl_core::ir::ClassId>,
-    )> {
+    ) -> Option<DPrimeAnswer> {
         use owl_dl_tableau::hyper::HyperResult;
         let steps = env_u64("RUSTDL_DPRIME_PROBE_STEPS", 2_000);
         DPRIME_ENGINES.with(|cell| {
             let mut v = cell.borrow_mut();
             let worker = self.worker(&mut v);
             let mut at = worker.usable_base(owl_dl_tableau::hyper::BlockGuards::All, hard)?;
-            let (r, labels) = loop {
+            let ((r, labels), refusals) = loop {
                 let base = &mut worker.bases[at];
                 let engine = base.engine.as_mut()?;
                 dprime_bump(4);
@@ -6233,7 +6241,7 @@ impl DPrimeSrc {
                     Ok(x) => x,
                     Err(e) => {
                         base.engine = None;
-                        base.weaker = None;
+                        base.refusals = owl_dl_tableau::hyper::GuardRefusals::default();
                         std::panic::resume_unwind(e);
                     }
                 };
@@ -6244,20 +6252,24 @@ impl DPrimeSrc {
                 });
                 // Undo a refusal in this probe or in the base under it,
                 // keeping the joint reader until the last attempt.
-                let weaker = engine.weaker_guards().into_iter().chain(base.weaker).min();
-                match weaker {
+                let refusals = engine.guard_refusals().on(base.refusals);
+                match base.guards.weaker(refusals) {
                     Some(guards) if out.0 == HyperResult::Stalled => {
                         let Some(next) = worker.usable_base(guards, hard) else {
-                            break out;
+                            break (out, refusals);
                         };
                         at = next;
                     }
-                    _ => break out,
+                    _ => break (out, refusals),
                 }
             };
             let limit = self.cache.num_classes + self.cache.num_individuals;
             let labels = labels.into_iter().filter(|l| l.index() < limit).collect();
-            Some((r, labels))
+            Some(DPrimeAnswer {
+                result: r,
+                labels,
+                guard_refused: refusals.path_or_parent(),
+            })
         })
     }
 
@@ -6358,7 +6370,7 @@ impl DPrimeWorker {
             if self.bases[at].engine.is_some() {
                 return Some(at);
             }
-            guards = self.bases[at].weaker?;
+            guards = guards.weaker(self.bases[at].refusals)?;
         }
     }
 
@@ -6368,7 +6380,7 @@ impl DPrimeWorker {
         guards: owl_dl_tableau::hyper::BlockGuards,
         hard: Option<std::time::Instant>,
     ) -> usize {
-        use owl_dl_tableau::hyper::HyperResult;
+        use owl_dl_tableau::hyper::{GuardRefusals, HyperResult};
         if let Some(at) = self.bases.iter().position(|b| b.guards == guards) {
             return at;
         }
@@ -6391,12 +6403,16 @@ impl DPrimeWorker {
         let ok = base == HyperResult::Sat
             && !e.individual_has_open_disjunction(self.cache.num_individuals as usize);
         dprime_bump(if ok { 2 } else { 3 });
-        // An `Unsat` holds under any blocking rule.
-        let weaker = e.weaker_guards().filter(|_| base != HyperResult::Unsat);
+        // An `Unsat` holds under any blocking rule, so nothing to fall back to.
+        let refusals = if base == HyperResult::Unsat {
+            GuardRefusals::default()
+        } else {
+            e.guard_refusals()
+        };
         self.bases.push(DPrimeBase {
             guards,
             engine: ok.then_some(e),
-            weaker,
+            refusals,
         });
         self.bases.len() - 1
     }
@@ -6418,6 +6434,63 @@ impl Drop for DPrimeSrc {
             pool.broadcast(|_| Self::evict_here(id));
         }
     }
+}
+
+/// #775: in an enumeration, each possible member may have its own
+/// asserted edge proving the same type. Feed the atomic domain facts
+/// without following those edges, expanding nominal reach or claiming
+/// the assertions themselves were checked (#533).
+fn enumeration_domains(internal: &InternalOntology) -> Vec<Axiom> {
+    use owl_dl_core::ir::ConceptExpr::{Atomic, Nominal, Or};
+    use std::collections::{BTreeSet, HashMap};
+
+    let pool = &internal.concepts;
+    let mut members = HashMap::new();
+    for expr in pool.iter_exprs() {
+        if let Or(xs) = expr
+            && xs.iter().all(|&x| matches!(pool.get(x), Nominal(_)))
+        {
+            for &x in xs {
+                if let Nominal(i) = pool.get(x) {
+                    members.insert(*i, x);
+                }
+            }
+        }
+    }
+    if members.is_empty() {
+        return Vec::new();
+    }
+    // A range is a domain on the inverse. Keep the signs on assertions
+    // too, so an inverse assertion just swaps the two endpoints.
+    let mut domains = HashMap::new();
+    for ax in &internal.axioms {
+        let (role, domain) = match ax {
+            Axiom::ObjectPropertyDomain { role, domain } => (*role, *domain),
+            Axiom::ObjectPropertyRange { role, range } => (role.flip(), *range),
+            _ => continue,
+        };
+        if matches!(pool.get(domain), Atomic(_)) {
+            domains.entry(role).or_insert_with(Vec::new).push(domain);
+        }
+    }
+    let mut types = BTreeSet::new();
+    for ax in &internal.axioms {
+        if let Axiom::ObjectPropertyAssertion {
+            role,
+            subject,
+            object,
+        } = ax
+        {
+            for (endpoint, signed) in [(subject, *role), (object, role.flip())] {
+                if let Some(&sub) = members.get(endpoint)
+                    && let Some(supers) = domains.get(&signed)
+                {
+                    types.extend(supers.iter().map(|&sup| Axiom::SubClassOf { sub, sup }));
+                }
+            }
+        }
+    }
+    types.into_iter().collect()
 }
 
 /// Push the `ABox` facts of nominal individuals onto `internal.axioms` as GCIs with
@@ -6458,7 +6531,11 @@ fn push_nominal_abox_axioms(
     if reach.is_empty() {
         return (before, unfed, Vec::new());
     }
-    let mut extra: Vec<Axiom> = Vec::new();
+    let mut extra = if opa {
+        Vec::new()
+    } else {
+        enumeration_domains(internal)
+    };
     let mut fed: Vec<u32> = Vec::new();
     for ax in &internal.axioms[..before] {
         match ax {
@@ -7363,7 +7440,7 @@ impl HyperCache {
         sub: owl_dl_core::ir::ClassId,
         sup: owl_dl_core::ir::ClassId,
         deadline: Option<std::time::Instant>,
-    ) -> (HyperVerdict, bool) {
+    ) -> (HyperVerdict, bool, bool) {
         use owl_dl_tableau::hyper::HyperResult;
         let (result, stats) = if crate::iterative_deepening_enabled() {
             self.decide_iterative_deepening(sub, sup, deadline)
@@ -7387,13 +7464,18 @@ impl HyperCache {
             && let Some(dp) = self.dprime.as_ref().and_then(DPrime::get)
         {
             let marker = owl_dl_core::ir::ClassId::new(dp.marker_base + sup.index());
-            if let Some((HyperResult::Unsat, _)) = dp.probe(&[sub, marker], self.hard_deadline) {
+            let probed = dp.probe(&[sub, marker], self.hard_deadline);
+            if probed.is_some_and(|p| p.result == HyperResult::Unsat) {
                 dprime_bump(5);
-                return (HyperVerdict::Subsumed, false);
+                return (HyperVerdict::Subsumed, false, false);
             }
             dprime_bump(6);
         }
-        (verdict, stats.abox_blind)
+        (
+            verdict,
+            stats.abox_blind,
+            result == HyperResult::Stalled && stats.deadline_cut,
+        )
     }
 
     /// Iterative-deepening driver for the classify per-pair oracle
@@ -7531,6 +7613,9 @@ impl HyperCache {
             // The CALLER's deadline bounds the LOOP: never start a level after
             // it passes, so deepening cannot multiply the per-pair budget.
             if owl_dl_tableau::hyper::past(credited(deadline, credit, hard)) {
+                // The caller's budget prevented another level. An
+                // intermediate shallow timeout alone does not count.
+                level.1.deadline_cut = true;
                 break;
             }
             // Once the shallow budget is spent, jump straight to the final
@@ -8057,7 +8142,7 @@ impl HyperCache {
         self.note_churn(&engine);
         match result {
             HyperResult::Unsat => LabelOracle::Unsat {
-                path_refused: engine.path_guard_refused(),
+                guard_refused: engine.guard_refusals().path_or_parent(),
             },
             HyperResult::Sat => {
                 let block_flagged = engine
@@ -8083,12 +8168,18 @@ impl HyperCache {
                         let abox_blind = self.sat_is_abox_blind(&engine);
                         if abox_blind && let Some(dp) = self.dprime_for(&engine) {
                             match dp.probe(&[c], self.hard_deadline) {
-                                Some((HyperResult::Unsat, _)) => {
-                                    return LabelOracle::Unsat {
-                                        path_refused: false,
-                                    };
+                                Some(DPrimeAnswer {
+                                    result: HyperResult::Unsat,
+                                    guard_refused,
+                                    ..
+                                }) => {
+                                    return LabelOracle::Unsat { guard_refused };
                                 }
-                                Some((HyperResult::Sat, labels)) => {
+                                Some(DPrimeAnswer {
+                                    result: HyperResult::Sat,
+                                    labels,
+                                    ..
+                                }) => {
                                     // Not certified: the union only widens the
                                     // candidates (fewer prunes), and the model stays
                                     // reported as blind.
@@ -15632,6 +15723,7 @@ impl PreparedOntology {
         self.hyper_decide_blind(sub, sup, deadline).0
     }
 
+    /// Also returns whether the final stall was a deadline cut (#872).
     /// [`Self::hyper_decide`], plus whether a `NotSubsumed` came from an
     /// `ABox`-blind wedge model (#533). The caller decides whether it trusts the
     /// verdict, so it counts the model ([`Self::note_abox_blind_pair`]).
@@ -15640,10 +15732,10 @@ impl PreparedOntology {
         sub: owl_dl_core::ir::ClassId,
         sup: owl_dl_core::ir::ClassId,
         deadline: Option<std::time::Instant>,
-    ) -> (HyperVerdict, bool) {
+    ) -> (HyperVerdict, bool, bool) {
         self.hyper
             .as_ref()
-            .map_or((HyperVerdict::NoWedge, false), |hc| {
+            .map_or((HyperVerdict::NoWedge, false, false), |hc| {
                 hc.decide_blind(sub, sup, deadline)
             })
     }
@@ -18236,6 +18328,36 @@ mod tests {
         }
     }
 
+    /// #839: the parent check refused a block in the `ABox` base, and in X's probe
+    /// the path check refuses until the steps run out. Only the parent check finds X
+    /// empty, so it must get an attempt without the path check. Chosen from the base
+    /// alone, the next attempt would drop the parent check for good.
+    #[test]
+    fn a_dprime_retry_counts_the_refusals_of_base_and_probe_together() {
+        use owl_dl_tableau::hyper::{BlockGuards, HyperResult};
+        let internal = parse_internal_lib(include_str!(
+            "../../owl-dl-cli/tests/fixtures/wedge_block_validation/839_dprime_stage.ofn"
+        ));
+        let x = internal.vocabulary.class_id("http://ex/#X").expect("X");
+        let src = DPrimeSrc::build(&owl_dl_core::nonsimple::Encoded::disabled(&internal))
+            .expect("small base");
+        let answer = src.probe(&[x], None).expect("a usable base");
+        let stages: Vec<_> = DPRIME_ENGINES.with(|cell| {
+            let mut engines = cell.borrow_mut();
+            let bases = &src.worker(&mut engines).bases;
+            bases
+                .iter()
+                .map(|b| (b.guards, b.refusals.path_or_parent()))
+                .collect()
+        });
+        assert_eq!(answer.result, HyperResult::Unsat, "{stages:?}");
+        assert!(answer.guard_refused);
+        assert_eq!(
+            stages,
+            [(BlockGuards::All, true), (BlockGuards::WithoutPath, true)]
+        );
+    }
+
     /// #457 residual 2: with no individual, the prepared route runs the bounded
     /// main-tableau tail once per prepared ontology and caches its proof.
     #[test]
@@ -19349,7 +19471,7 @@ Prefix(owl:=<http://www.w3.org/2002/07/owl#>)\n";
         let mut guarded = build();
         let result = guarded.decide(HYPER_WEDGE_DEPTH);
         assert_eq!(result, HyperResult::Stalled);
-        assert_eq!(guarded.weaker_guards(), Some(BlockGuards::WithoutParent));
+        assert_eq!(guarded.weaker_guards(), Some(BlockGuards::WithoutParentLast));
         assert!(guarded.branch_scan_cut());
         let branches = guarded.stats().branches_taken;
         assert!((1..64).contains(&branches), "{branches} branches");
@@ -19363,46 +19485,71 @@ Prefix(owl:=<http://www.w3.org/2002/07/owl#>)\n";
     #[test]
     fn parent_obligation_cycle_has_a_bounded_retry() {
         use owl_dl_tableau::hyper::{BlockGuards, HyperEngine, HyperResult};
-        let internal = parse_internal_lib(
-            "Prefix(:=<http://ex/#>) Ontology(
-             SubClassOf(:C1 ObjectSomeValuesFrom(:r :C2))
-             SubClassOf(:C2 ObjectSomeValuesFrom(:r :C3))
-             SubClassOf(:C3 ObjectSomeValuesFrom(:r :C1))
-             SubClassOf(:C2 ObjectAllValuesFrom(ObjectInverseOf(:r) ObjectAllValuesFrom(ObjectInverseOf(:r) :B)))
-             SubClassOf(:C1 ObjectAllValuesFrom(ObjectInverseOf(:r) ObjectAllValuesFrom(ObjectInverseOf(:r) :B)))
-             SubClassOf(:C3 ObjectAllValuesFrom(ObjectInverseOf(:r) ObjectAllValuesFrom(ObjectInverseOf(:r) :B)))
-             SubClassOf(:B ObjectAllValuesFrom(ObjectInverseOf(:r) ObjectMaxCardinality(1 :z)))
-             ClassAssertion(:C1 :a))",
-        );
+        let internal = unrelated_obligation_ring("");
         let cache = ConsistencyCache::build(&wedge_input(&internal));
         let build = || cache.build_seeded_engine();
         let mut guarded = build();
         assert_eq!(guarded.decide(HYPER_WEDGE_DEPTH), HyperResult::Stalled);
         assert!(guarded.node_count() < 512, "{} nodes", guarded.node_count());
-        assert_eq!(guarded.weaker_guards(), Some(BlockGuards::WithoutParent));
+        assert_eq!(
+            guarded.weaker_guards(),
+            Some(BlockGuards::WithoutParentLast)
+        );
         let (result, retry) =
             HyperEngine::probe_with_fallback(build, HYPER_WEDGE_DEPTH, None, None);
         assert_eq!(result, HyperResult::Sat);
         assert!(retry.node_count() < 64, "{} nodes", retry.node_count());
     }
 
+    /// The same with a ring on which the parent obligation check refuses.
+    fn unrelated_obligation_ring(facts: &str) -> InternalOntology {
+        let ring = [("C1", "C2"), ("C2", "C3"), ("C3", "C1")]
+            .map(|(here, next)| {
+                format!(
+                    "SubClassOf(:{here} ObjectSomeValuesFrom(:r :{next}))
+                     SubClassOf(:{here} ObjectAllValuesFrom(ObjectInverseOf(:r)
+                       ObjectAllValuesFrom(ObjectInverseOf(:r) :L)))"
+                )
+            })
+            .join(" ");
+        parse_internal_lib(&format!(
+            "Prefix(:=<http://ex/#>)
+             Ontology({facts} ClassAssertion(:C1 :i) {ring}
+             SubClassOf(:L ObjectAllValuesFrom(ObjectInverseOf(:r) ObjectMaxCardinality(1 :z))))"
+        ))
+    }
+
     /// #836: a guard that stalls the derived-equality probe costs no answer.
     #[test]
     fn distinct_clashes_falls_back_when_a_guard_stalls_it() {
-        use owl_dl_tableau::hyper::{BlockGuards, HyperResult};
-        let internal = unrelated_guarded_cycle(
-            "ObjectPropertyAssertion(:p :a :b) ObjectPropertyAssertion(:p :a :c)
+        use owl_dl_tableau::hyper::BlockGuards;
+        let facts = "ObjectPropertyAssertion(:p :a :b) ObjectPropertyAssertion(:p :a :c)
              ClassAssertion(ObjectUnionOf(:E :F) :a)
              SubClassOf(:E ObjectMaxCardinality(1 :p))
-             SubClassOf(:F ObjectMaxCardinality(1 :p))",
-        );
+             SubClassOf(:F ObjectMaxCardinality(1 :p))";
+        for (internal, weaker) in [
+            (unrelated_guarded_cycle(facts), BlockGuards::WithoutPathLast),
+            (
+                unrelated_obligation_ring(facts),
+                BlockGuards::WithoutParentLast,
+            ),
+        ] {
+            stalled_distinct_probe_falls_back(&internal, weaker);
+        }
+    }
+
+    fn stalled_distinct_probe_falls_back(
+        internal: &InternalOntology,
+        weaker: owl_dl_tableau::hyper::BlockGuards,
+    ) {
+        use owl_dl_tableau::hyper::HyperResult;
         let id = |n: &str| internal.vocabulary.individual_id(n).expect("declared");
         let (b, c) = (id("http://ex/#b"), id("http://ex/#c"));
-        let mut cache = ConsistencyCache::build(&wedge_input(&internal));
+        let mut cache = ConsistencyCache::build(&wedge_input(internal));
         let mut guarded = cache.build_seeded_engine();
         let alone = guarded.decide_with_deadline(HYPER_WEDGE_DEPTH, None);
         assert_eq!(alone, HyperResult::Stalled, "the guard must matter here");
-        assert_eq!(guarded.weaker_guards(), Some(BlockGuards::WithoutPath));
+        assert_eq!(guarded.weaker_guards(), Some(weaker));
         assert_eq!(cache.distinct_clashes(b, c, None), HyperResult::Unsat);
         // The dropped attempt is reported, so a caller can credit its deadline.
         let probe = |internal: &InternalOntology| {
@@ -19416,7 +19563,7 @@ Prefix(owl:=<http://www.w3.org/2002/07/owl#>)\n";
             );
             engine.dropped_time()
         };
-        assert!(!probe(&internal).is_zero());
+        assert!(!probe(internal).is_zero());
         let plain = parse_internal_lib(
             "Prefix(:=<http://ex/#>) Ontology(ClassAssertion(:A :a) SubClassOf(:A :B))",
         );
@@ -19468,14 +19615,19 @@ Prefix(owl:=<http://www.w3.org/2002/07/owl#>)\n";
     /// #836: nor does one that stalls realize's witness model.
     #[test]
     fn base_model_types_falls_back_when_a_guard_stalls_it() {
-        let internal = unrelated_guarded_cycle("ClassAssertion(:A :a) SubClassOf(:A :B)");
-        let a = internal.vocabulary.individual_id("http://ex/#a");
-        let b = internal.vocabulary.class_id("http://ex/#B");
-        let (types, _) = PreparedOntology::from_internal(internal)
-            .expect("prepares")
-            .realize_base_model_types(None)
-            .expect("a witness model");
-        assert!(types[a.expect("a").index() as usize].contains(&b.expect("B")));
+        let facts = "ClassAssertion(:A :a) SubClassOf(:A :B)";
+        for internal in [
+            unrelated_guarded_cycle(facts),
+            unrelated_obligation_ring(facts),
+        ] {
+            let a = internal.vocabulary.individual_id("http://ex/#a");
+            let b = internal.vocabulary.class_id("http://ex/#B");
+            let (types, _) = PreparedOntology::from_internal(internal)
+                .expect("prepares")
+                .realize_base_model_types(None)
+                .expect("a witness model");
+            assert!(types[a.expect("a").index() as usize].contains(&b.expect("B")));
+        }
     }
 
     /// Task 2 Step 1 (RED): `realize_base_model_types` returns one `ABox`

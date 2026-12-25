@@ -39,6 +39,27 @@ pub fn read_rdf_xml(src: &[u8]) -> Result<SetOntology<RcStr>, HornedError> {
     }
     let mut result: SetOntology<RcStr> = ontology.into();
     let unresolved = header::recover(&mut result);
+    // A literal on an annotation/data collision may have disappeared
+    // into metadata. Report the ambiguity without asserting a data fact.
+    let mut annotations = HashSet::new();
+    let mut data = HashSet::new();
+    for ac in &result {
+        match &ac.component {
+            Component::DeclareAnnotationProperty(p) => {
+                annotations.insert(&p.0.0);
+            }
+            Component::DeclareDataProperty(p) => {
+                data.insert(&p.0.0);
+            }
+            _ => {}
+        }
+    }
+    let collisions = data
+        .iter()
+        .filter(|iri| {
+            annotations.contains(*iri) || horned_owl::vocab::is_annotation_builtin(iri.as_ref())
+        })
+        .count();
     // The parser has already collapsed some structures, so count those
     // separately rather than guessing how many source triples they represent.
     let triples = pending
@@ -59,6 +80,7 @@ pub fn read_rdf_xml(src: &[u8]) -> Result<SetOntology<RcStr>, HornedError> {
         (TRIPLES, triples),
         (STRUCTURES, structures),
         (HEADER, unresolved),
+        (PUNNING, collisions),
     ] {
         if count > 0 {
             result.insert(OntologyAnnotation(Annotation {
@@ -76,6 +98,7 @@ pub fn read_rdf_xml(src: &[u8]) -> Result<SetOntology<RcStr>, HornedError> {
 // SetOntology has no sidecar. Carry diagnostics as nonlogical ontology
 // annotations so they survive cloning and repeated conversion without global
 // state. A source using these reserved IRIs can only *withhold* a guarantee.
+const PUNNING: &str = "urn:rustdl:parse:annotation-data-punning";
 const HEADER: &str = "urn:rustdl:parse:logical-header";
 const TRIPLES: &str = "urn:rustdl:parse:unmapped-triples";
 const STRUCTURES: &str = "urn:rustdl:parse:unmapped-structures";
@@ -85,6 +108,7 @@ pub(crate) fn diagnostic<A: ForIRI>(component: &Component<A>) -> Option<(&'stati
         return None;
     };
     let kind = match a.0.ap.0.as_ref() {
+        PUNNING => "RDF/XML: conflicting annotation and data property declarations",
         HEADER => "RDF/XML: unresolved logical ontology annotations",
         TRIPLES => "RDF/XML: unmapped triples",
         STRUCTURES => "RDF/XML: unmapped structures",

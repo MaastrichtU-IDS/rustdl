@@ -279,6 +279,9 @@ pub(crate) struct ClassifyJson {
     /// A SEPARATE field for the same reason as `consistency_undetermined`: no class
     /// pair was cut, and `incomplete` means exactly that.
     pub(crate) wedge_hierarchy_blind: bool,
+    /// Pairs the main tableau decided after the wedge ran out of time.
+    /// On such inputs the result can vary with timing. Diagnostic only.
+    pub(crate) recovered_wedge_timeouts: usize,
     /// #722 stage 3b: distinct check-time string-language products (a pattern, length
     /// or derived-type key met with another key or counted) that the check budget
     /// `RUSTDL_STRING_CHECK_WORK` cut, each a datatype clash that may be missing (a miss,
@@ -341,7 +344,8 @@ pub(crate) struct ClassifyJson {
     /// #448: pairs the transitive closure of the recorded relation added
     /// (`RUSTDL_CLASSIFY_CLOSE_MATRIX`, default on; `=0` disables): pairs recorded
     /// "not subsumed" (a cut, or a trusted wedge `Sat`) that recorded subsumptions
-    /// imply. Each is sound, since every recorded pair is. Diagnostic only: it neither
+    /// imply, and pairs that follow from an edge reversed between two singleton classes
+    /// (#775). Each is sound, since every recorded pair is. Diagnostic only: it neither
     /// sets nor clears `incomplete` (a cut also prunes the walk below it). 0 when the
     /// closure is off.
     pub(crate) matrix_closure_added_pairs: usize,
@@ -399,9 +403,11 @@ pub(crate) struct ClassifyJson {
     /// says only `a ≠ b`. `vacuous` counts those left with one operand, which say nothing
     /// at all (a one-member `DisjointUnion(D C)` still says `D ≡ C` and is not counted).
     /// Not an under-approximation under the set reading, so a SEPARATE field from
-    /// `dropped`, and it never affects `completeness_guaranteed`. Under a list reading
-    /// these axioms could add answers (both Konclude and `HermiT` keep the repeats); this
-    /// field is how a caller sees that. `{"axioms": 0, "vacuous": 0}` when none.
+    /// `dropped`. `class_disjointness` counts the `DisjointClasses` and `DisjointUnion`
+    /// axioms among them: under a list reading (Konclude's, and `HermiT`'s when one
+    /// operand is left) the repeated class is empty, so a non-zero count makes
+    /// `completeness_guaranteed` false (#775). The other two counts never affect it.
+    /// All three are 0 when no operand was repeated.
     pub(crate) collapsed_operands: CollapsedOperandsJson,
     /// #543: the ontology uses a universal role (`owl:topObjectProperty`, a property
     /// above it, or `owl:topDataProperty` outside the super-property position) where its
@@ -491,6 +497,7 @@ pub(crate) fn wedge_block_validation_json(
 pub(crate) struct CollapsedOperandsJson {
     pub(crate) axioms: u64,
     pub(crate) vacuous: u64,
+    pub(crate) class_disjointness: u64,
 }
 
 impl From<owl_dl_core::CollapsedOperands> for CollapsedOperandsJson {
@@ -498,6 +505,7 @@ impl From<owl_dl_core::CollapsedOperands> for CollapsedOperandsJson {
         Self {
             axioms: c.axioms,
             vacuous: c.vacuous,
+            class_disjointness: c.class_disjointness,
         }
     }
 }
@@ -1218,6 +1226,7 @@ pub(crate) fn build_classify_json(
         trusted_sat_refutations: trusted_sat_risk(&stats),
         completeness_guaranteed: h.completeness_guaranteed(),
         wedge_hierarchy_blind: stats.wedge_hierarchy_blind,
+        recovered_wedge_timeouts: stats.recovered_wedge_timeouts,
         string_check_incomplete: stats.string_check_incomplete,
         wedge_abox_blind: stats.wedge_abox_blind,
         wedge_abox_demoted: stats.wedge_abox_demoted,
@@ -1271,6 +1280,7 @@ pub(crate) fn parse_timed_out_classify_json() -> ClassifyJson {
         trusted_sat_refutations: 0,
         completeness_guaranteed: false,
         wedge_hierarchy_blind: false,
+        recovered_wedge_timeouts: 0,
         string_check_incomplete: 0,
         wedge_abox_blind: false,
         wedge_abox_demoted: 0,
@@ -2586,6 +2596,12 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(deadline_flags(&pair_cut), (true, false, false));
+        let recovered = owl_dl_reasoner::ClassificationStats {
+            recovered_wedge_timeouts: 1,
+            ..Default::default()
+        };
+        assert_eq!(deadline_flags(&recovered), (false, false, false));
+        assert_eq!(parse_timed_out_classify_json().recovered_wedge_timeouts, 0);
         let prep_cut = owl_dl_reasoner::ClassificationStats {
             timed_out_pairs: 1,
             prep_timed_out: true,
@@ -2627,6 +2643,7 @@ mod tests {
         assert_eq!(j.schema_version, 1);
         assert!(j.consistent);
         assert!(!j.incomplete);
+        assert_eq!(j.recovered_wedge_timeouts, 0);
         assert!(j.unsatisfiable.is_empty());
         // direct edges present, sorted by (sub, sup):
         assert!(

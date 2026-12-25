@@ -1,0 +1,6 @@
+<!DOCTYPE Ontology [
+  <!ENTITY a '<?p ?&#62;<!-- ?><SubClassOf><Class IRI="urn:A"/><Class IRI="urn:B"/></SubClassOf><?p --><?p ?>'>
+]>
+<Ontology xmlns="http://www.w3.org/2002/07/owl#">
+  &a;
+</Ontology>

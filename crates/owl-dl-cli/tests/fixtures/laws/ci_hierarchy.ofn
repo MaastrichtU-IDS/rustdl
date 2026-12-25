@@ -1,0 +1,9 @@
+Prefix(:=<urn:law:>)
+Ontology(
+  EquivalentClasses(:A :B)
+  SubClassOf(:B :C)
+  SubClassOf(:C :D)
+  DisjointClasses(:C :E)
+  SubClassOf(:X :A)
+  SubClassOf(:X :E)
+)

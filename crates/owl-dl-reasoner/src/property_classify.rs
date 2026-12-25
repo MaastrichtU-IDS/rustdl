@@ -590,6 +590,7 @@ fn property_hierarchy_consistency(
         wedge_stalled: false,
         reflexive_checked_by_caller: guard_ran,
         bounded_prep: Some(closure.clone()),
+        hard_deadline: None,
     };
     // #712, as `consistent` applies it: a main-tableau model that rested on a pair block
     // in a context with unencoded role chains is not a proven model, so it is trusted. The

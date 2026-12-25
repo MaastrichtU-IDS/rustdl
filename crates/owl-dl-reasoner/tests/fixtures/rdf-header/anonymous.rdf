@@ -1,0 +1,8 @@
+<?xml version="1.0"?>
+<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:rdfs="http://www.w3.org/2000/01/rdf-schema#"
+ xmlns:owl="http://www.w3.org/2002/07/owl#" xmlns:e="http://e/o#" xml:base="http://e/o">
+<owl:Ontology><e:p rdf:resource="#z"/></owl:Ontology>
+<owl:ObjectProperty rdf:about="#p"><rdfs:domain rdf:resource="http://www.w3.org/2002/07/owl#Nothing"/></owl:ObjectProperty>
+
+<owl:NamedIndividual rdf:about="#z"/>
+</rdf:RDF>

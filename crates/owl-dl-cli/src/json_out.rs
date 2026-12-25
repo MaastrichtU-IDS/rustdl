@@ -187,8 +187,8 @@ pub(crate) struct ClassifyJson {
     /// #661: a trusted wedge `Sat` is NOT validated as a model. The wedge's pair blocking
     /// is a subset condition, and an unravelled block can violate a clause the graph never
     /// fired (`docs/known-limitations/wedge-trusted-sat-not-validated.md`). That includes
-    /// *equality* blocks when a clause body reaches past the parent (`gp4a`: a depth-3
-    /// body sees the pair differ at the grandparent). A class counted here may be
+    /// *equality* blocks outside the guarded linear path check.
+    /// A class counted here may be
     /// unsatisfiable and a pair counted here may be subsumed. Nothing in the output
     /// says which; only `completeness_guaranteed: false` covers them.
     pub(crate) trusted_sat_refutations: usize,
@@ -521,8 +521,7 @@ pub(crate) struct ConsistentJson {
     /// #661: the wedge's model is not validated. #708 re-decides it on the main
     /// tableau only when the graph holds a non-equality block
     /// (`consistency_wedge_blocks_reverified`). An *equality* block can still leave a
-    /// graph that is not a model when a clause body reaches past the parent (`gp4_abox`:
-    /// `consistent: true` here, inconsistent per `HermiT`), and #708 does not see it. So
+    /// graph that violates a clause outside the guarded linear path check. So
     /// with this flag set, `consistent: true` may be wrong
     /// (`docs/known-limitations/wedge-trusted-sat-not-validated.md`).
     pub(crate) relies_on_trusted_consistency: bool,

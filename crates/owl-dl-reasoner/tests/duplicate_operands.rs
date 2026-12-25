@@ -190,11 +190,62 @@ fn disjoint_union_repeat_is_an_equivalence() {
     ] {
         assert_eq!(unsat(body), names(&["A"]), "{body}");
     }
-    // A built-in union class keeps #427's ordinary twin; no false positive either way.
+    // A singleton after canonicalization still equates C with the built-in.
+    assert_eq!(unsat("DisjointUnion(owl:Nothing :C :C)"), names(&["C"]));
+    let top = onto("DisjointUnion(owl:Thing :C :C)");
+    assert!(
+        owl_dl_reasoner::classify(&top)
+            .expect("classify")
+            .is_subclass(&iri("A"), &iri("C"))
+    );
+    assert!(!consistent(
+        "DisjointUnion(owl:Thing :C :C) SubClassOf(:C owl:Nothing)"
+    ));
     assert!(consistent(
         "DisjointUnion(owl:Thing :C :C) ClassAssertion(:C :a)"
     ));
     assert!(consistent("DisjointUnion(owl:Nothing :C :C)"));
+}
+
+#[test]
+fn nothing_union_empties_every_member() {
+    let body = "DisjointUnion(owl:Nothing :A :B)";
+    assert_eq!(unsat(body), names(&["A", "B"]));
+    assert!(!sat(body, "A") && !sat(body, "B") && sat(body, "C"));
+    assert!(!consistent(&format!("{body} ClassAssertion(:A :a)")));
+    // An empty intersection does not make either conjunct empty.
+    let complex = "DisjointUnion(owl:Nothing :A ObjectIntersectionOf(:B :C))
+                   SubClassOf(:D :B) SubClassOf(:D :C)";
+    assert_eq!(unsat(complex), names(&["A", "D"]));
+}
+
+#[test]
+fn thing_union_covers_the_domain_and_preserves_disjointness() {
+    let partition = "DisjointUnion(owl:Thing :A :B)";
+    let o = onto(&format!("{partition} DisjointClasses(:C :A)"));
+    let h = owl_dl_reasoner::classify(&o).expect("classify");
+    assert!(h.is_subclass(&iri("C"), &iri("B")));
+    assert!(owl_dl_reasoner::is_subclass_of(&o, &iri("C"), &iri("B")).expect("subclass"));
+    assert_eq!(
+        unsat(&format!("{partition} DisjointClasses(:C :A :B)")),
+        names(&["C"])
+    );
+    assert!(!consistent(&format!(
+        "{partition} SubClassOf(:A owl:Nothing) SubClassOf(:B owl:Nothing)"
+    )));
+    assert_eq!(
+        unsat("DisjointUnion(owl:Thing :A :B :C) SubClassOf(:D :B) SubClassOf(:D :C)"),
+        names(&["D"])
+    );
+    // Both members normalize to A, but they are structurally distinct.
+    assert!(!consistent(
+        "DisjointUnion(owl:Thing :A ObjectIntersectionOf(:A owl:Thing))"
+    ));
+    // A named union can leave C outside its cover.
+    assert!(sat(
+        "DisjointUnion(:D :A :B) DisjointClasses(:C :A :B)",
+        "C"
+    ));
 }
 
 // ── Object and data property disjointness ───────────────────────────────────

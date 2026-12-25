@@ -44,7 +44,13 @@ impl DroppedAxioms {
 
     /// Record one dropped axiom of the given diagnostic `kind`.
     pub fn record(&mut self, kind: String) {
-        *self.by_kind.entry(kind).or_insert(0) += 1;
+        self.record_count(kind, 1);
+    }
+
+    pub(crate) fn record_count(&mut self, kind: String, count: u32) {
+        if count > 0 {
+            *self.by_kind.entry(kind).or_insert(0) += u64::from(count);
+        }
     }
 }
 

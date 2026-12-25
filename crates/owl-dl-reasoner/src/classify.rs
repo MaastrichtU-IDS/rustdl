@@ -3162,114 +3162,97 @@ fn classify_inconsistent(
     }
 }
 
-/// True iff every axiom in `internal` lies inside the EL fragment
-/// the saturation engine is complete for. A conservative check: any
-/// construct outside the supported shapes (disjunction, complement,
-/// cardinality, nominals, inverse roles, role characteristics that
-/// expand to cardinality, `ABox` assertions, ...) immediately returns
-/// `false`.
-/// #108: is there a chain whose super-role edge would carry an (effective) range
-/// onto witnesses the saturator's pair-keyed range fold cannot reach?
+/// #840, #108: the saturator folds ranges into syntactically nested
+/// existentials. A chain assembled across separate GCIs need never form
+/// that key. Require every effective head range on the last leg as well,
+/// where ordinary range propagation can reach the same witness.
 ///
-/// The saturator handles chains by SYNTACTIC lowering: #84's fold keys ranges on
-/// the ordered role pairs that chain axioms DECLARE, consumed when lowering
-/// `∃a.∃b.X`. A chain COMPOSED from other chains (`t∘u ⊑ r`, `r∘v ⊑ s`) never
-/// forms its composed key `(t,u,v) ⊑ s`, so `Range(s, F)` never reaches the
-/// innermost witness — while the gate certifies the closure complete. That is
-/// the #108 miss: `C ⊑ D` absent, `incomplete: false`.
-///
-/// Probed empirically before writing this predicate (2026-09-21, all via
-/// `subclass` on minimal fixtures):
-///   - single chain + range: complete (#84's fold works)          — ADMIT
-///   - SELF-recursive chain (`r∘v ⊑ r`) + range: complete         — ADMIT
-///   - composed super in an ∃-LHS, no range: complete             — ADMIT
-///   - composed chains + DOMAIN: complete                         — ADMIT
-///   - composed chains + range: INCOMPLETE (#108)                 — REJECT
-///   - composed chains + range INHERITED via `s ⊑ w`: INCOMPLETE  — REJECT
-///
-/// So the reject condition is exactly: a chain whose parts include ANOTHER
-/// chain's super-role, where the outer chain's super has a non-empty EFFECTIVE
-/// range (direct, or inherited from a super-role). Everything else stays on the
-/// fast path. ORE census: naive "any composition" would de-certify 304/1896
-/// pool ontologies (16%, including `ro`, which is corpus-verified complete);
-/// this predicate hits 41 (2.2%).
-///
-/// Runs on `internal.axioms`, i.e. POST `decompose_long_chains` — so a
-/// user-written length-3 chain (decomposed into two length-2 chains through an
-/// aux role) is caught by the same condition, which is correct: it is the same
-/// missing composed key.
-///
-/// Polarity: role ids are compared ignoring inverse marks. That can only ADD
-/// rejections (conservative direction — a rejection merely routes to the hybrid
-/// path), and the surrounding gates reject inverse-position roles per-axiom
-/// anyway.
-fn has_composed_chain_range(internal: &InternalOntology) -> bool {
-    use owl_dl_core::ir::RoleId;
-    use owl_dl_core::ontology::SubRolePath;
-    let mut chain_sups: HashSet<RoleId> = HashSet::new();
-    let mut chains: Vec<(Vec<RoleId>, RoleId)> = Vec::new();
-    let mut role_sups: HashMap<RoleId, Vec<RoleId>> = HashMap::new();
-    let mut ranged: HashSet<RoleId> = HashSet::new();
+/// Compute a sufficient proof by propagating each range down signed simple
+/// inclusions. Never propagate down a chain: its last edge in isolation
+/// need not satisfy the head range. Converted long chains are checked one
+/// link at a time. Transitivity alone trivially satisfies the condition.
+/// Inverse and symmetric declarations, flipped roles and domains on
+/// inverse roles are handled defensively. The two fragment gates already
+/// exclude the uses that could affect this test today.
+fn has_uncovered_chain_range(internal: &InternalOntology) -> bool {
+    if !internal.axioms.iter().any(|ax| {
+        matches!(
+            ax,
+            Axiom::SubObjectPropertyOf {
+                sub: SubRolePath::Chain(_),
+                ..
+            }
+        )
+    }) {
+        return false;
+    }
+    let mut subs: HashMap<Role, Vec<Role>> = HashMap::new();
+    let mut include = |sub: Role, sup: Role| {
+        subs.entry(sup).or_default().push(sub);
+        subs.entry(sup.flip()).or_default().push(sub.flip());
+    };
+    let mut pending = Vec::new();
+    let mut chains = Vec::new();
     for ax in &internal.axioms {
         match ax {
-            Axiom::SubObjectPropertyOf { sub, sup } => match sub {
-                SubRolePath::Chain(parts) => {
-                    chain_sups.insert(sup.role_id());
-                    chains.push((parts.iter().map(|r| r.role_id()).collect(), sup.role_id()));
-                }
-                SubRolePath::Role(r) => {
-                    role_sups
-                        .entry(r.role_id())
-                        .or_default()
-                        .push(sup.role_id());
-                }
-            },
-            Axiom::EquivalentObjectProperties(roles) => {
-                for a in roles {
-                    for b in roles {
-                        if a.role_id() != b.role_id() {
-                            role_sups.entry(a.role_id()).or_default().push(b.role_id());
-                        }
-                    }
+            Axiom::SubObjectPropertyOf {
+                sub: SubRolePath::Chain(parts),
+                sup,
+            } => {
+                if let Some(last) = parts.last() {
+                    chains.push((*sup, *last));
                 }
             }
-            Axiom::ObjectPropertyRange { role, .. } => {
-                ranged.insert(role.role_id());
+            Axiom::SubObjectPropertyOf {
+                sub: SubRolePath::Role(sub),
+                sup,
+            } => include(*sub, *sup),
+            Axiom::EquivalentObjectProperties(roles) => {
+                for pair in roles.windows(2) {
+                    include(pair[0], pair[1]);
+                    include(pair[1], pair[0]);
+                }
+            }
+            Axiom::InverseObjectProperties(a, b) => {
+                include(*a, b.flip());
+                include(b.flip(), *a);
+            }
+            Axiom::SymmetricRole(r) => include(*r, r.flip()),
+            Axiom::ObjectPropertyRange { role, range }
+                if !matches!(internal.concepts.get(*range), ConceptExpr::Top) =>
+            {
+                pending.push((*role, *range));
+            }
+            // A domain is a range in the reverse direction.
+            Axiom::ObjectPropertyDomain { role, domain }
+                if !matches!(internal.concepts.get(*domain), ConceptExpr::Top) =>
+            {
+                pending.push((role.flip(), *domain));
             }
             _ => {}
         }
     }
-    if chains.len() < 2 || ranged.is_empty() {
-        return false;
-    }
-    // Effective range: `r` or anything above it in the (simple-inclusion) role
-    // hierarchy carries a range. Bounded walk with a visited set — inclusions
-    // can be cyclic (mutually equivalent roles).
-    let eff_ranged = |r: RoleId| -> bool {
-        let mut seen: HashSet<RoleId> = HashSet::new();
-        let mut stack = vec![r];
-        while let Some(x) = stack.pop() {
-            if !seen.insert(x) {
-                continue;
-            }
-            if ranged.contains(&x) {
-                return true;
-            }
-            if let Some(ss) = role_sups.get(&x) {
-                stack.extend(ss.iter().copied());
-            }
+    let mut ranges: HashMap<Role, HashSet<ConceptId>> = HashMap::new();
+    while let Some((role, range)) = pending.pop() {
+        if ranges.entry(role).or_default().insert(range)
+            && let Some(children) = subs.get(&role)
+        {
+            pending.extend(children.iter().map(|&child| (child, range)));
         }
-        false
-    };
-    chains.iter().any(|(parts, sup)| {
-        parts.iter().any(|p| p != sup && chain_sups.contains(p)) && eff_ranged(*sup)
+    }
+    chains.into_iter().any(|(head, last)| {
+        ranges.get(&head).is_some_and(|required| {
+            !ranges
+                .get(&last)
+                .is_some_and(|known| required.is_subset(known))
+        })
     })
 }
 
 /// SET-level rejections shared by BOTH fragment gates ([`is_pure_el_impl`] and
 /// [`saturator_complete_fragment_impl`]), which every surface that trusts the
 /// saturator (classify, realize, instance queries, per-pair) reads through:
-/// - #108: composed-chain ranges are outside the saturator's pair-keyed fold, a
+/// - #840: chain ranges may escape the saturator's pair-keyed fold, a
 ///   property the per-axiom loops cannot see;
 /// - #590: `DKey`s that tell the two IEEE zeros apart need case splits the saturator
 ///   does not make (`∃d.[0, 0]` is `∃d.{+0} ⊔ ∃d.{-0}`).
@@ -3278,7 +3261,7 @@ fn has_composed_chain_range(internal: &InternalOntology) -> bool {
 ///   saturator skips its merge there (`RUSTDL_SAT_FUNC_MERGE_SIMPLE_ONLY`): the saturator
 ///   alone would miss what the merge derives, so the tableau and the wedge must run.
 fn fragment_rejects_set_level(internal: &InternalOntology) -> bool {
-    has_composed_chain_range(internal)
+    has_uncovered_chain_range(internal)
         || owl_dl_core::convert::has_signed_zero_split(internal)
         || nonsimple_merge_skipped(internal)
 }
@@ -4833,7 +4816,7 @@ fn dump_label_cache(
                 }
                 out.push('\n');
             }
-            crate::LabelOracle::Unsat => {
+            crate::LabelOracle::Unsat { .. } => {
                 let _ = writeln!(out, "{i} unsat");
             }
             crate::LabelOracle::NoVerdict => {
@@ -4941,12 +4924,19 @@ fn required_by(
     let mut users = HashMap::<usize, Vec<usize>>::new();
     let mut add = |sub, sup| {
         let Some(source) = position(sub) else { return };
-        let mut pending = vec![sup];
-        while let Some(id) = pending.pop() {
+        // Inside a filler every conjunct needs the same witness, so a name
+        // there is required too. At the top it is an ordinary superclass.
+        let mut pending = vec![(sup, false)];
+        while let Some((id, in_filler)) = pending.pop() {
             match pool.get(id) {
-                ConceptExpr::And(parts) => pending.extend(parts.iter().copied()),
+                ConceptExpr::And(parts) => {
+                    pending.extend(parts.iter().map(|&part| (part, in_filler)));
+                }
                 ConceptExpr::Some(_, filler) | ConceptExpr::Min(1.., _, filler) => {
-                    if let Some(target) = position(*filler) {
+                    pending.push((*filler, true));
+                }
+                _ if in_filler => {
+                    if let Some(target) = position(id) {
                         users.entry(target).or_default().push(source);
                     }
                 }
@@ -5338,7 +5328,7 @@ fn classify_top_down_internal_impl(
         (crate::with_derived_same(internal, &derived.pairs), None)
     };
     let t_prepare = Instant::now();
-    let Some(prepared) = PreparedOntology::from_internal_with_deadline(
+    let Some(mut prepared) = PreparedOntology::from_internal_with_deadline(
         prep_internal,
         prep_deadline,
         // Hand over the closure computed above instead of re-saturating: the
@@ -5355,6 +5345,7 @@ fn classify_top_down_internal_impl(
             "from_internal",
         ));
     };
+    prepared.set_hard_deadline(global_deadline);
     // Only the unchanged clone uses the very same wedge input as the
     // precheck. Carry the need for a #661 recheck, never its outcome.
     if retry_candidate
@@ -5705,7 +5696,7 @@ fn classify_top_down_internal_impl(
             // is a trusted verdict that `trusted_sat_refutations` must see).
             if crate::unsat_via_labels_enabled() {
                 match label_cache.get(i) {
-                    Some(crate::LabelOracle::Unsat) => {
+                    Some(crate::LabelOracle::Unsat { .. }) => {
                         return Ok((i, false, ProbeBy::WedgeUnsat));
                     }
                     Some(crate::LabelOracle::Sat { .. }) => {
@@ -6303,7 +6294,7 @@ fn classify_top_down_internal_impl(
                                 false
                             }
                         }
-                        Some(crate::LabelOracle::Unsat) => {
+                        Some(crate::LabelOracle::Unsat { .. }) => {
                             // cand is unsatisfiable: vacuously subsumed.
                             true
                         }
@@ -6642,8 +6633,17 @@ fn classify_top_down_internal_impl(
     // A bounded probe can prove P empty but stall on C even when the
     // saturation seed already proves C ⊑ P. Reduction drops empty columns,
     // so propagate that proof before the edge disappears (#842).
-    if stats.wedge_changed > 0 || empty_super {
-        let requirements = if stats.wedge_changed > 0 {
+    // A newly proven empty filler can disappear from the pair walk
+    // (m1233). Reuse the recheck closure only when a guarded path
+    // contributed to a proof, without changing unrelated classifications.
+    let path_proof = unsatisfiable_idxs.iter().any(|&i| {
+        matches!(
+            label_cache.get(i),
+            Some(crate::LabelOracle::Unsat { path_refused: true })
+        )
+    });
+    if stats.wedge_changed > 0 || empty_super || path_proof {
+        let requirements = if stats.wedge_changed > 0 || path_proof {
             required_by(internal, &reported)
         } else {
             HashMap::new()
@@ -6929,7 +6929,7 @@ fn find_direct_parents_top_down(
                         false
                     }
                 }
-                Some(crate::LabelOracle::Unsat) => {
+                Some(crate::LabelOracle::Unsat { .. }) => {
                     // C is unsatisfiable: vacuously subsumes every D.
                     true
                 }
@@ -7404,6 +7404,29 @@ mod tests {
         let (ontology, _prefixes) =
             read(&mut reader, ParserConfiguration::default()).expect("fixture parses");
         ontology
+    }
+
+    /// #836: every conjunct of a required filler needs the same witness, at
+    /// any depth. A union, a universal and a zero minimum require none.
+    #[test]
+    fn required_fillers_include_each_conjunct() {
+        const SRC: &str = "Prefix(:=<http://ex/>) Ontology(
+            SubClassOf(:S ObjectSomeValuesFrom(:r ObjectIntersectionOf(:A :B
+                ObjectMinCardinality(2 :r ObjectIntersectionOf(:C :D)))))
+            SubClassOf(:S ObjectSomeValuesFrom(:r ObjectIntersectionOf(:A
+                ObjectUnionOf(:U1 :U2) ObjectAllValuesFrom(:r :V)
+                ObjectMinCardinality(0 :r :Z) ObjectComplementOf(:N))))
+            SubClassOf(:S ObjectIntersectionOf(:P :Q)))";
+        let internal = convert_ontology(&parse(SRC)).expect("convert");
+        let reported = ReportedClasses::collect(&internal);
+        let pos = |name: &str| {
+            let iri = format!("http://ex/{name}");
+            reported.iris.iter().position(|i| *i == iri).expect(name)
+        };
+        let users = required_by(&internal, &reported);
+        let required: BTreeSet<usize> = users.keys().copied().collect();
+        assert_eq!(required, ["A", "B", "C", "D"].map(pos).into());
+        assert!(users.values().flatten().all(|&user| user == pos("S")));
     }
 
     /// #792: while the outer classification still owns its pre-check signals,

@@ -7224,8 +7224,7 @@ fn find_direct_parents_top_down(
     // fresh model search at every step of its walk.
     let local = std::cell::OnceCell::new();
     let large = std::cell::OnceCell::new();
-    let focus = std::cell::OnceCell::new();
-    let second = std::cell::OnceCell::new();
+    let focus = [const { std::cell::OnceCell::new() }; 5];
     let locally_refuted = |d: owl_dl_core::ClassId| {
         let (Some(source), Some(end)) = (local_source, global_deadline) else {
             return false;
@@ -7288,24 +7287,39 @@ fn find_direct_parents_top_down(
                 t.saturating_mul(u32::try_from(count).unwrap_or(80))
                     .min(cap)
             });
+            // With no witness, a whole frontier can depend on one dense
+            // search. Reserve extra time only for a full-budget row.
+            let budget = if row.is_none() && budget == cap {
+                budget + std::time::Duration::from_millis(200)
+            } else {
+                budget
+            };
             source.large_row(c_id, end.min(Instant::now() + budget), |id| !remaining(id))
         });
         if extra.as_ref().is_some_and(|labels| !labels.contains(&d)) {
             return true;
         }
-        // A single model may choose one side of a disjunction. Allow
-        // one distinct follow-up if we already have a verified witness.
-        let known = row.is_some() || extra.is_some();
-        let (first, labels) = focus.get_or_init(|| (d, source.focus_row(c_id, d, false, end)));
-        if labels.as_ref().is_some_and(|r| !r.contains(&d)) {
-            return true;
+        // A model need not exclude every live candidate. After the two
+        // larger attempts, try at most three fresh, small witnesses for
+        // later candidates. Each slot is spent once, even on failure.
+        let mut known = row.is_some() || extra.is_some();
+        for (attempt, slot) in focus.iter().enumerate() {
+            if attempt != 0 && !known {
+                break;
+            }
+            let (target, labels) =
+                slot.get_or_init(|| (d, source.focus_row(c_id, d, attempt, end)));
+            if let Some(labels) = labels {
+                if !labels.contains(&d) {
+                    return true;
+                }
+                known = true;
+            }
+            if *target == d {
+                break;
+            }
         }
-        *first != d
-            && (known || labels.is_some())
-            && second
-                .get_or_init(|| source.focus_row(c_id, d, true, end))
-                .as_ref()
-                .is_some_and(|r| !r.contains(&d))
+        false
     };
     let mut frontier: Vec<usize> = top_level.to_vec();
     // Phase 6: dedupe the walk. Dense subsumer lattices (e.g. GALEN's

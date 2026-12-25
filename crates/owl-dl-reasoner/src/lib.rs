@@ -24146,3 +24146,9 @@ mod reasoner_pool_tests {
 pub fn wedge_recheck_flagged_enabled() -> bool {
     std::env::var_os("RUSTDL_WEDGE_RECHECK_FLAGGED").is_some_and(|v| v == "1")
 }
+
+// Match the optional CLI allocator only in the unit-test executable.
+// Embedding applications always select their own allocator.
+#[cfg(all(test, feature = "mimalloc-tests"))]
+#[global_allocator]
+static TEST_ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;

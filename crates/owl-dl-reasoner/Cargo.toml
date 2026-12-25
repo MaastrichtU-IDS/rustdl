@@ -27,10 +27,12 @@ thiserror.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+mimalloc = { version = "0.1", default-features = false }
 proptest.workspace = true
 serde_json.workspace = true
 
 [features]
+mimalloc-tests = []
 default = []
 # Forward owl-dl-tableau's per-rule counters; see that crate's
 # `counters` feature docs.

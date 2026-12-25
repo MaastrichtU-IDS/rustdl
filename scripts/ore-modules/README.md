@@ -226,3 +226,44 @@ counts exclusions from the final verified label intersections. A target
 absent from an intersection was absent in at least one checked model
 of that root. Such evidence can precede the walk or arrive after a
 timeout. It does not imply the walk visited or resolved the pair.
+
+### Repeated recovery and resident memory
+
+Use the original 100 s walk flags on the same input for each trace.
+The following check intersects candidate coverage across three runs.
+A missing pair in any candidate run fails the check. The baseline
+trace is only used for comparison.
+
+```bash
+for id in 11196 11553; do
+  python3 scripts/ore-modules/coverage.py --gaps --evidence --require-all \
+    "$id" "baseline/$id.log" "run1/$id.log" \
+    --repeat "run2/$id.log" --repeat "run3/$id.log" || exit 1
+done
+```
+
+Build the CLI with `cargo build --locked --release -p owl-dl-cli
+--features compact-allocator` for the optional mimalloc configuration.
+For the corresponding standalone test, use the following build and
+run the emitted test executable directly, with `RUSTDL_ORE_DIR` set.
+
+```bash
+cargo test --locked --release -p owl-dl-reasoner --lib --no-run --features mimalloc-tests
+RUSTDL_FINITE_INDEX=1 RUSTDL_COMPACT_SAT=1 RUST_MIN_STACK=33554432 \
+  "$TEST_BINARY" replay_dense_roots --ignored --nocapture
+```
+
+Measure process peak RSS on the test executable alone. Alternate fresh
+processes with the default build and inspect all twelve DENSE counts.
+The test-only allocator feature never sets an allocator for library users.
+
+On macOS and Linux, save the two release test binaries to distinct
+paths and use the following command for three alternating pairs.
+
+```bash
+python3 scripts/ore-modules/dense_rss.py "$BASELINE_BINARY" "$TEST_BINARY"
+```
+
+This reports the median of process peaks, including ontology loading
+and the twelve private-search trials, plus the number of fully
+verified rows per process. It does not include compilation.

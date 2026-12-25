@@ -1038,3 +1038,80 @@ from wait4). This test starts without the preceding walk's pooled small
 solvers. Both builds checked all 36 rows in these measurements. The
 full-run reductions therefore do not establish lower standalone peak
 memory for an isolated dense search.
+
+### Repeated recovery and allocation costs
+
+The 11553 miss at d4391b7 was UBERON_0011288 against UBERON_0000479.
+In a fresh solver a four-element witness took about 4 ms. A walk can
+consume both focused attempts before reaching that candidate. After
+the two original attempts the walk now permits up to three later
+candidates to use a private size-4 search for at most 20 ms each.
+Each candidate consumes at most one slot. Later attempts require a
+verified row. The original ontology checker remains mandatory.
+
+An intermediate run under contention missed all 61 UBERON_0009865
+exclusions in both builds. A root with no existing row receiving the
+full 400 ms group budget now gets an additional 200 ms, available to
+the first independent search. The 300/350/400 ms direct probe tests
+retain their original limits. The global deadline bounds all attempts.
+There are no ontology identifiers in the scheduling logic.
+
+The CLI feature `compact-allocator` selects mimalloc for the process.
+Musl already used it. Other default builds retain their system
+allocator. The reasoner feature `mimalloc-tests` selects it only
+inside the unit-test binary. This changes allocation and reuse of
+memory across independent searches without changing SAT variables,
+clauses or model checks. See the module README for reproduction.
+
+The 100 s comparisons below use d4391b7 as baseline, one Rayon thread
+per process and the previous opt-in walk and evidence settings. The
+first run used four concurrent input pairs. The repeat used the two
+targets in reverse launch order. The control compares the revised
+system allocator build with the same revision using mimalloc.
+Processes shared the host with other jobs. RSS is the process peak.
+
+| Run | ORE | Verified evidence | Timeout markers | Peak RSS (MiB) |
+| --- | --- | ---: | ---: | ---: |
+| First | 1066 | — | 493 → 533 | 1,007 → 413 |
+| First | 11196 | 2,768 → 2,768 | 13,836 → 13,712 | 1,388 → 644 |
+| First | 11553 | 2,800 → 2,862 | 18,295 → 18,064 | 1,050 → 424 |
+| First | 15695 | — | 24,762 → 15,017 | 6,137 → 4,590 |
+| Repeat | 11196 | 2,768 → 2,768 | 13,894 → 13,700 | 1,415 → 645 |
+| Repeat | 11553 | 2,862 → 2,862 | 18,215 → 18,066 | 1,042 → 415 |
+| Control | 11196 | 2,768 → 2,768 | 13,780 → 13,716 | 1,320 → 644 |
+| Control | 11553 | 2,864 → 2,864 | 18,042 → 18,033 | 995 → 412 |
+
+The intersection across all three mimalloc runs included all 154 gaps
+(82 and 72), also covered by the revised system build in the control.
+The original baseline covered 92 in the first run and 154 in the repeat.
+Explicit LOCAL hits on these gaps were 97, 96 and 88 in the revised
+mimalloc traces. The remainder had verified evidence in other rows.
+Both dense roots retained all 201 LOCAL exclusions in every comparison.
+The first two runs lacked evidence for two other pairs on UBERON_0000124.
+All named closures, empty classes and consistency statuses matched.
+All 100 s classifications remained incomplete. The timeout marker
+count on 1066 increased by 40 in the first run.
+
+The separate gap replay, which retains the original 400 ms group cap
+and one focused attempt, covered 154, 154 and 153 during concurrent
+build and benchmark activity. UBERON_2001950 against Status missed once.
+Five more replays after the matched classifications all covered 154.
+The full 5,632-pair replay verified every pair in 62.31 s under load
+and in 12.22 s after classification, with 121 and one extended retries
+respectively. Wall-clock coverage can still vary with host load.
+
+Standalone dense probes ran as three alternating process pairs on
+macOS for each comparison. Median peak RSS fell from 259.14 MiB at
+d4391b7 to 111.81 MiB (56.9%). The same-revision allocator control
+measured 260.23 versus 111.81 MiB. Every process verified 12/12 rows
+in both orders across 300, 350 and 400 ms limits. This reduction
+depends on selecting the allocator, which applies to the whole process.
+
+The 3 s ORE comparison matched 180/181, with both builds finished on
+153. All 24 stress inputs matched at 5 s, with 17 finished on both.
+Both builds exhausted the 3 s budget on 7361 during preparation before
+any finite search. The revised build reported 4,664 additional links.
+Both recovered every one and agreed at 15 s, still incomplete.
+HermiT independently confirmed all 4,664 links. It also confirmed
+all 109 and 110 distinct trusted refutations on
+5260 and 7712 respectively in the separate 3 s and 15 s audit.

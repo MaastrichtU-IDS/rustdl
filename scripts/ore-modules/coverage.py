@@ -49,6 +49,10 @@ if __name__ == "__main__":
     parser.add_argument("ontology", choices=["11196", "11553"])
     parser.add_argument("before", type=Path)
     parser.add_argument("after", type=Path)
+    parser.add_argument("--repeat", action="append", type=Path, default=[],
+                        help="additional candidate trace (repeatable)")
+    parser.add_argument("--require-all", action="store_true",
+                        help="fail if any candidate trace misses any fixed pair")
     parser.add_argument("--evidence", action="store_true", help="include verified cache rows")
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--gaps", action="store_true", help="use the fixed 154-pair subset")
@@ -59,3 +63,15 @@ if __name__ == "__main__":
     new = checked(args.after, pairs, args.evidence)
     print(f"{args.ontology} pairs={len(pairs)} before={len(old)} after={len(new)} "
           f"gained={len(new - old)} lost={len(old - new)}")
+
+    if args.repeat or args.require_all:
+        common = new.copy()
+        for path in args.repeat:
+            hits = checked(path, pairs, args.evidence)
+            print(f"{path} checked={len(hits)} missing={len(pairs - hits)}")
+            common.intersection_update(hits)
+        print(f"checked in every candidate run={len(common)}/{len(pairs)}")
+        if args.require_all and common != pairs:
+            for root, target in sorted(pairs - common):
+                print(f"missing in at least one run\t{root}\t{target}")
+            raise SystemExit(1)

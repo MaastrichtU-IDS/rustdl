@@ -962,6 +962,7 @@ dependencies = [
  "fixedbitset",
  "hashbrown 0.15.5",
  "horned-owl",
+ "mimalloc",
  "owl-dl-core",
  "owl-dl-datatypes",
  "owl-dl-saturation",

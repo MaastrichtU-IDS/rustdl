@@ -714,7 +714,18 @@ pub(super) fn find_with_limit(
         }
         let private = portfolio || matches!(query, Query::Focus(_));
         let ordered = portfolio && (order_first == (attempt == 1));
-        let ms = if portfolio && attempt == 1 { 350 } else { ms };
+        // Keep the shorter portfolio unchanged when the caller supplied
+        // only the standard row budget. An extended row can spend its
+        // extra allowance on the first independent search.
+        let ms = if portfolio && attempt == 1 {
+            if end.saturating_duration_since(start) > Duration::from_millis(400) {
+                550
+            } else {
+                350
+            }
+        } else {
+            ms
+        };
         // Release idle smaller solvers before the first private allocation.
         if portfolio && attempt == 1 {
             for size in [4, 6] {

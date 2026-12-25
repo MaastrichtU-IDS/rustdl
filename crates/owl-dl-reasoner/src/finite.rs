@@ -571,10 +571,15 @@ impl Source {
         &self,
         id: ClassId,
         target: ClassId,
-        follow_up: bool,
+        attempt: usize,
         end: Instant,
     ) -> Option<HashSet<ClassId>> {
-        let (size, ms) = if follow_up { (12, 200) } else { (11, 260) };
+        let (size, ms) = match attempt {
+            0 => (11, 260),
+            1 => (12, 200),
+            2..=4 => (4, 20),
+            _ => return None,
+        };
         if Instant::now() >= end {
             return None;
         }
@@ -1028,14 +1033,17 @@ mod tests {
         let s = fixture("SubClassOf(:A :B) SubClassOf(:A ObjectUnionOf(:C :D))").unwrap();
         let [a, b, c, d] = ["A", "B", "C", "D"].map(|v| s.ids[&key(&s, v)]);
         let end = Instant::now() + Duration::from_secs(3);
-        assert!(s.focus_row(a, c, true, Instant::now()).is_none());
-        assert!(s.focus_row(a, b, true, end).is_none());
+        assert!(s.focus_row(a, c, 1, Instant::now()).is_none());
+        assert!(s.focus_row(a, b, 1, end).is_none());
         assert!(s.cached(a).is_none());
-        let first = s.focus_row(a, c, false, end).unwrap();
+        let first = s.focus_row(a, c, 0, end).unwrap();
         assert!(first.contains(&b) && first.contains(&d) && !first.contains(&c));
-        let next = s.focus_row(a, d, true, end).unwrap();
+        let next = s.focus_row(a, d, 1, end).unwrap();
         assert!(next.contains(&b) && !next.contains(&c) && !next.contains(&d));
-        for size in [11, 12] {
+        assert!(s.focus_row(a, b, 2, end).is_none());
+        assert!(s.focus_row(a, d, 4, end).is_some());
+        assert!(s.focus_row(a, d, 5, end).is_none());
+        for size in [4, 11, 12] {
             assert!(s.solvers[size].lock().unwrap().is_none());
         }
     }
@@ -1599,7 +1607,7 @@ mod tests {
                     && let Some(labels) = s.focus_row(
                         class,
                         target,
-                        false,
+                        0,
                         Instant::now() + Duration::from_millis(260),
                     )
                 {

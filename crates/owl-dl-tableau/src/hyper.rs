@@ -1548,6 +1548,10 @@ pub struct HyperEngine<'c> {
     /// the thread count or the load. `None` outside them.
     step_budget: Option<u64>,
     steps_used: u64,
+    /// The caller's overall limit under a step budget. Not `deadline`: that one also
+    /// turns off the limits a run without a clock has, which would change answers. Read
+    /// at each fixpoint step.
+    step_hard_deadline: Option<Instant>,
     /// Lift `horn_fixpoint`'s `max_iters` step cap while a deadline bounds the
     /// drain (see [`Self::with_deadline_bounded_fixpoint`]). Off by default.
     deadline_bounded_fixpoint: bool,
@@ -1879,6 +1883,21 @@ impl NominalScan {
                 self.vis[k as usize] = true;
             }
         }
+    }
+}
+
+/// Whether `limit` has passed (`None`: no limit, and the clock is not read).
+#[must_use]
+pub fn past(limit: Option<Instant>) -> bool {
+    limit.is_some_and(|end| Instant::now() >= end)
+}
+
+/// The earlier of two optional limits.
+#[must_use]
+pub fn earlier(a: Option<Instant>, b: Option<Instant>) -> Option<Instant> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
     }
 }
 
@@ -2665,10 +2684,14 @@ impl<'c> HyperEngine<'c> {
 
     /// Decide on a fresh engine. On a stall, retry with
     /// [`Self::weaker_guards`]. Each attempt owns its graph, counters and slice.
+    ///
+    /// `deadline` ends the first attempt; a retry gets the same slice again, but
+    /// never past `hard`, the caller's overall limit, and none starts after it.
     pub fn probe_with_fallback(
         build: impl Fn() -> Self,
         depth: usize,
         deadline: Option<Instant>,
+        hard: Option<Instant>,
     ) -> (HyperResult, Self) {
         let start = Instant::now();
         let budget = deadline.map(|end| end.saturating_duration_since(start));
@@ -2676,13 +2699,15 @@ impl<'c> HyperEngine<'c> {
         let mut engine = build();
         let mut result = engine.decide_with_deadline(depth, deadline);
         while result == HyperResult::Stalled
+            && !past(hard)
             && let Some(guards) = engine.weaker_guards()
         {
             drop(engine);
             dropped_time = start.elapsed();
             engine = build();
             engine.set_block_guards(guards);
-            result = engine.decide_with_deadline(depth, budget.map(|slice| Instant::now() + slice));
+            let slice_end = budget.map(|slice| Instant::now() + slice);
+            result = engine.decide_with_deadline(depth, earlier(slice_end, hard));
         }
         engine.dropped_time = dropped_time;
         (result, engine)
@@ -2815,6 +2840,7 @@ impl<'c> HyperEngine<'c> {
             solve_nesting: 0,
             step_budget: None,
             steps_used: 0,
+            step_hard_deadline: None,
             deadline_bounded_fixpoint: false,
             nn_taint_disabled: false,
             snapshot_origin: vec![false],
@@ -2955,6 +2981,7 @@ impl<'c> HyperEngine<'c> {
             solve_nesting: 0,
             step_budget: None,
             steps_used: 0,
+            step_hard_deadline: None,
             deadline_bounded_fixpoint: false,
             nn_taint_disabled: false,
             snapshot_origin: vec![false],
@@ -5224,7 +5251,7 @@ impl<'c> HyperEngine<'c> {
             }
             if let Some(b) = self.step_budget {
                 self.steps_used += 1;
-                if self.steps_used > b {
+                if self.steps_used > b || past(self.step_hard_deadline) {
                     return HyperResult::Stalled;
                 }
             }
@@ -6074,10 +6101,11 @@ impl<'c> HyperEngine<'c> {
     /// branch. Every fact it derives carries `DepSet::EMPTY`, so on `Sat` the graph is
     /// the deterministic part of every model of the clauses plus the seed: a base that
     /// [`Self::probe_root`] can start each probe from. `Unsat` means the clauses and the
-    /// seed are inconsistent; `Stalled` means the base is unusable.
-    pub fn saturate_base(&mut self, step_budget: u64) -> HyperResult {
+    /// seed are inconsistent; `Stalled` means the base is unusable, or `hard` passed.
+    pub fn saturate_base(&mut self, step_budget: u64, hard: Option<Instant>) -> HyperResult {
         self.reset_for_decide(0, None);
         self.step_budget = Some(step_budget);
+        self.step_hard_deadline = hard;
         self.steps_used = 0;
         if self.incremental_fixpoint {
             self.seed_worklist_from_graph();
@@ -6096,11 +6124,13 @@ impl<'c> HyperEngine<'c> {
     /// (see [`Self::saturate_base`]), then put the base back. Returns the verdict and,
     /// on `Sat`, the root's labels (through the union-find). The base's facts are
     /// entailed, so a `Sat` here is a completion of the clauses, the seed and `x : c`.
+    /// `Stalled` once `hard` has passed.
     pub fn probe_root(
         &mut self,
         cs: &[ClassId],
         max_depth: usize,
         step_budget: u64,
+        hard: Option<Instant>,
     ) -> (HyperResult, Vec<ClassId>) {
         let saved = self.save();
         if crate::dprime_scoped_net_enabled() {
@@ -6113,6 +6143,7 @@ impl<'c> HyperEngine<'c> {
         let base_parked = self.parked.clone();
         self.reset_for_decide(max_depth, None);
         self.step_budget = Some(step_budget);
+        self.step_hard_deadline = hard;
         self.steps_used = 0;
         self.blocked_gen.clone_from(&base_blocked.0);
         self.blocked_gen_mark.clone_from(&base_blocked.1);
@@ -6632,6 +6663,7 @@ impl<'c> HyperEngine<'c> {
             solve_nesting: 0,
             step_budget: None,
             steps_used: 0,
+            step_hard_deadline: None,
             deadline_bounded_fixpoint: false,
             nn_taint_disabled: false,
             snapshot_origin: vec![false; n],
@@ -17033,12 +17065,60 @@ mod block_cache_parity_tests {
             (PATH_REFUSAL_LIMIT..2 * PATH_REFUSAL_LIMIT).contains(&refusals),
             "{refusals} path refusals"
         );
-        let (verdict, engine) = HyperEngine::probe_with_fallback(build, 64, None);
+        let (verdict, engine) = HyperEngine::probe_with_fallback(build, 64, None, None);
         assert_eq!(verdict, HyperResult::Sat);
         assert!(
             !engine.path_guard_refused(),
             "answered without the path guard"
         );
+    }
+
+    /// #836: no retry starts after the caller's overall limit, and one that
+    /// starts before it gets that limit even where its own slice ends later.
+    #[test]
+    fn no_retry_runs_past_the_hard_deadline() {
+        let clauses = guarded_cycle_with_unrelated_clauses();
+        let built = std::cell::Cell::new(0);
+        let build = || {
+            built.set(built.get() + 1);
+            let mut engine = HyperEngine::new(&clauses, ClassId::new(0))
+                .with_double_blocking()
+                .with_incremental_fixpoint();
+            engine.equal_parent_labels = true;
+            engine.step_budget = Some(100_000);
+            engine
+        };
+        let now = Instant::now();
+        let hour = std::time::Duration::from_secs(3600);
+        let (verdict, _) = HyperEngine::probe_with_fallback(build, 64, None, Some(now));
+        assert_eq!((verdict, built.replace(0)), (HyperResult::Stalled, 1));
+        let hard = Some(now + hour);
+        for slice in [None, Some(now + 2 * hour)] {
+            let (verdict, engine) = HyperEngine::probe_with_fallback(build, 64, slice, hard);
+            assert_eq!((verdict, built.replace(0)), (HyperResult::Sat, 2));
+            assert_eq!(engine.deadline, hard);
+        }
+        // The slice still ends a retry where it comes first.
+        let (_, engine) = HyperEngine::probe_with_fallback(build, 64, hard, Some(now + 9 * hour));
+        assert!(engine.deadline >= hard && engine.deadline < Some(now + 2 * hour));
+    }
+
+    /// #836: the step-bounded D' runs read no clock, except for a passed
+    /// overall limit.
+    #[test]
+    fn step_bounded_runs_stop_at_the_hard_deadline() {
+        let c = [0, 1].map(ClassId::new);
+        let clauses = [DlClause {
+            body: vec![Atom::Class(c[0], X)],
+            head: vec![Atom::Class(c[1], X)],
+        }];
+        let now = Some(Instant::now());
+        let mut engine = HyperEngine::new(&clauses, c[0]).with_incremental_fixpoint();
+        assert_eq!(engine.saturate_base(1_000, None), HyperResult::Sat);
+        assert_eq!(engine.probe_root(&c, 8, 1_000, None).0, HyperResult::Sat);
+        assert_eq!(engine.probe_root(&c, 8, 1_000, now).0, HyperResult::Stalled);
+        let mut engine = HyperEngine::new(&clauses, c[0]).with_incremental_fixpoint();
+        assert_eq!(engine.saturate_base(1_000, now), HyperResult::Stalled);
     }
 
     /// Each decide starts with the full allowance, also on an engine that is
@@ -17058,9 +17138,9 @@ mod block_cache_parity_tests {
         spend(&engine);
         assert_eq!(engine.decide(64), HyperResult::Sat);
         spend(&engine);
-        assert_eq!(engine.saturate_base(1000), HyperResult::Sat);
+        assert_eq!(engine.saturate_base(1000, None), HyperResult::Sat);
         spend(&engine);
-        assert_eq!(engine.probe_root(&[a], 64, 1000).0, HyperResult::Sat);
+        assert_eq!(engine.probe_root(&[a], 64, 1000, None).0, HyperResult::Sat);
         // The allowance is really what the three calls above restored.
         spend(&engine);
         engine.seed_worklist_from_graph();

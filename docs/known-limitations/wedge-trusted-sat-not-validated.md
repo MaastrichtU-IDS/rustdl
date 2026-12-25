@@ -38,13 +38,20 @@ ontology. At either limit the wedge stalls. If a path refusal
 contributed, the probe retries with fresh counters and the same time slice,
 keeping the joint reader guard. A stall with a joint refusal allows one
 final attempt with both guards disabled. This costs up to three slices.
+A slice is an effort limit; where the caller also has an overall limit (classify's
+global timeout, a bounded consistency query's own), every attempt ends there and
+none starts after it.
 Iterative deepening credits the time of dropped attempts to the pair's deadline,
-so that the deeper levels keep the time they had without the guards.
+so that the deeper levels keep the time they had without the guards, but never past
+the overall limit.
 Classify's shared `ABox` base (#667) saturates under a step budget, not a
 time slice, and follows the same order with a separate base for each step. A base
 that is unusable, or a probe that stalls, moves on to the base with weaker guards.
 The index is also keyed by a guard class, so denials whose guard is on no
 ancestor cost nothing, and two children of one node need no check.
+Denials that share their guard, their length and their last two roles and differ
+only in an earlier role are still walked one by one (3,000 of them: 2.3 s before
+this check, 3.1 s with it).
 When a path refusal contributed to a proof of emptiness, classification
 also propagates emptiness through required fillers (each conjunct of a
 conjunctive filler included) and subclasses before reducing the hierarchy.

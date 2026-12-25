@@ -1548,7 +1548,8 @@ pub fn hyper_subsumption_probe<A: horned_owl::model::ForIRI>(
                 }
                 engine
             };
-            let (result, engine) = HyperEngine::probe_with_fallback(build, max_depth, deadline);
+            let (result, engine) =
+                HyperEngine::probe_with_fallback(build, max_depth, deadline, None);
             let stats = engine.stats();
             let wall_ms = start.elapsed().as_secs_f64() * 1000.0;
 
@@ -1693,7 +1694,7 @@ pub fn seed_probe<A: horned_owl::model::ForIRI>(
     };
     let deadline = timeout.map(|t| std::time::Instant::now() + t);
     let start = std::time::Instant::now();
-    let (result, engine) = HyperEngine::probe_with_fallback(build, depth, deadline);
+    let (result, engine) = HyperEngine::probe_with_fallback(build, depth, deadline, deadline);
     let wall_ms = start.elapsed().as_secs_f64() * 1000.0;
     Ok(Some((result, engine.stats(), wall_ms, n_seeded)))
 }
@@ -1862,7 +1863,7 @@ pub fn precompletion_probe<A: horned_owl::model::ForIRI>(
 
     let deadline = timeout.map(|t| std::time::Instant::now() + t);
     let start = std::time::Instant::now();
-    let (result, engine) = HyperEngine::probe_with_fallback(build, depth, deadline);
+    let (result, engine) = HyperEngine::probe_with_fallback(build, depth, deadline, deadline);
     let wall_ms = start.elapsed().as_secs_f64() * 1000.0;
     Ok(Some((result, engine.stats(), wall_ms, n_exists_seeded)))
 }
@@ -1875,7 +1876,7 @@ pub fn decide_pair_probe<A: horned_owl::model::ForIRI>(
     per_pair_timeout: Option<std::time::Duration>,
 ) -> Result<Option<(HyperResult, SearchStats, f64)>, ReasonError> {
     let internal = owl_dl_core::convert::convert_ontology(ontology)?;
-    let cache = HyperCache::build(&wedge_input(&internal));
+    let mut cache = HyperCache::build(&wedge_input(&internal));
     let sub = internal
         .vocabulary
         .classes()
@@ -1890,6 +1891,7 @@ pub fn decide_pair_probe<A: horned_owl::model::ForIRI>(
         return Ok(None);
     };
     let deadline = per_pair_timeout.map(|t| std::time::Instant::now() + t);
+    cache.hard_deadline = deadline;
     let start = std::time::Instant::now();
     let (result, stats) = cache.decide_with_stats(sub, sup, depth, deadline);
     let wall_ms = start.elapsed().as_secs_f64() * 1000.0;
@@ -1911,7 +1913,7 @@ pub fn sat_class_probe<A: horned_owl::model::ForIRI>(
     timeout: Option<std::time::Duration>,
 ) -> Result<Option<(HyperResult, SearchStats, f64)>, ReasonError> {
     let internal = owl_dl_core::convert::convert_ontology(ontology)?;
-    let cache = HyperCache::build(&wedge_input(&internal));
+    let mut cache = HyperCache::build(&wedge_input(&internal));
     let Some(c) = internal
         .vocabulary
         .classes()
@@ -1921,6 +1923,7 @@ pub fn sat_class_probe<A: horned_owl::model::ForIRI>(
         return Ok(None);
     };
     let deadline = timeout.map(|t| std::time::Instant::now() + t);
+    cache.hard_deadline = deadline;
     let start = std::time::Instant::now();
     let (result, stats) = cache.sat_only_with_stats(c, depth, deadline);
     let wall_ms = start.elapsed().as_secs_f64() * 1000.0;
@@ -2400,6 +2403,15 @@ fn id_shallow_deadline(
         slice = slice.min(remaining / ID_SHALLOW_BUDGET_DIVISOR);
     }
     Some(now + slice)
+}
+
+/// `deadline` moved back by the time a blocking guard cost (#836), never past `hard`.
+fn credited(
+    deadline: Option<std::time::Instant>,
+    credit: std::time::Duration,
+    hard: Option<std::time::Instant>,
+) -> Option<std::time::Instant> {
+    owl_dl_tableau::hyper::earlier(deadline.map(|end| end + credit), hard)
 }
 
 /// Shallow-phase wall budget in ms (`RUSTDL_ID_SHALLOW_MS`, default
@@ -4302,7 +4314,13 @@ pub(crate) fn classify_inconsistency_precheck_capturing(
     // Route 2: the ABox-seeded wedge (#89). Its deadline is kept: a `Stalled` wedge
     // hands what is left of it to the main tableau (#571).
     let wedge_deadline = route_deadline();
-    match classify_wedge_consistency(internal, wedge_deadline, wedge_cache, capture) {
+    match classify_wedge_consistency(
+        internal,
+        wedge_deadline,
+        global_deadline,
+        wedge_cache,
+        capture,
+    ) {
         Some(HyperResult::Unsat) => return true,
         // A wedge model decides consistency, whatever route 1 did. Nothing verifies
         // it here, so classify's "consistent" now rests on it (#429).
@@ -4331,6 +4349,7 @@ pub(crate) fn classify_inconsistency_precheck_capturing(
                 wedge_stalled: true,
                 reflexive_checked_by_caller: true,
                 bounded_prep: Some(closure.clone()),
+                hard_deadline: global_deadline,
             };
             let verdict = if wedge_block_verify_ms() == 0 {
                 Ok(None)
@@ -4393,6 +4412,7 @@ pub(crate) fn classify_inconsistency_precheck_capturing(
                     wedge_stalled: true,
                     reflexive_checked_by_caller: true,
                     bounded_prep: Some(closure.clone()),
+                    hard_deadline: global_deadline,
                 };
                 // As `rustdl consistent` runs it (#182): no early abandon, so the
                 // fallback gives up only on its budget.
@@ -4432,7 +4452,11 @@ pub(crate) fn classify_inconsistency_precheck_capturing(
             && !wedge_consistency_enabled()
             && internal_has_individuals(internal) =>
         {
-            match is_consistent_internal_opt_deadline(internal.clone(), route_deadline()) {
+            match is_consistent_internal_opt_deadline(
+                internal.clone(),
+                route_deadline(),
+                global_deadline,
+            ) {
                 Ok(Some(false)) => return true,
                 Ok(Some(true)) => cut = false,
                 Ok(None) | Err(_) => cut = true,
@@ -4775,6 +4799,7 @@ pub(crate) fn take_consistency_trusted_wedge() -> bool {
 fn classify_wedge_consistency(
     internal: &InternalOntology,
     deadline: Option<std::time::Instant>,
+    hard_deadline: Option<std::time::Instant>,
     cache_out: &mut Option<ConsistencyCache>,
     capture: Option<&mut Option<WedgeWitness>>,
 ) -> Option<owl_dl_tableau::hyper::HyperResult> {
@@ -4790,7 +4815,8 @@ fn classify_wedge_consistency(
     if deadline.is_some_and(|d| d <= std::time::Instant::now()) {
         return Some(HyperResult::Stalled);
     }
-    let cache = ConsistencyCache::build(&wedge_input(internal));
+    let mut cache = ConsistencyCache::build(&wedge_input(internal));
+    cache.hard_deadline = hard_deadline;
     // #344: a model whose `Sat` skipped a data-value count is not taken, so where that
     // applies the labels are not extracted at all and the plain `decide` runs.
     let verdict = match capture {
@@ -4874,6 +4900,7 @@ pub(crate) fn fast_path_data_count_verify(
         wedge_stalled: true,
         reflexive_checked_by_caller: false,
         bounded_prep: Some(closure.clone()),
+        hard_deadline: global_deadline,
     };
     let verdict = {
         let _full = consistency_full_effort_enabled().then(EarlyAbandonSuppression::new);
@@ -5045,7 +5072,11 @@ pub(crate) fn derive_nominal_same(
         },
         |a, b, deadline| {
             cache
-                .get_or_insert_with(|| ConsistencyCache::build(&wedge_input(internal)))
+                .get_or_insert_with(|| {
+                    let mut cache = ConsistencyCache::build(&wedge_input(internal));
+                    cache.hard_deadline = global_deadline;
+                    cache
+                })
                 .distinct_clashes(a, b, deadline)
         },
     )
@@ -6174,11 +6205,13 @@ impl DPrimeSrc {
 
     /// Decide a root labelled `cs` on this thread's saturated base, within a fixed work
     /// budget (`RUSTDL_DPRIME_PROBE_STEPS`, default 2000; the base gets
-    /// `RUSTDL_DPRIME_BASE_STEPS`, default 1000). No clock is read, so the verdict does
-    /// not depend on threads or load. `None` when the base is unusable.
+    /// `RUSTDL_DPRIME_BASE_STEPS`, default 1000). Without `hard` no clock is read, so the
+    /// verdict does not depend on threads or load. `None` when the base is unusable or
+    /// `hard` has passed.
     fn probe(
         &self,
         cs: &[owl_dl_core::ir::ClassId],
+        hard: Option<std::time::Instant>,
     ) -> Option<(
         owl_dl_tableau::hyper::HyperResult,
         Vec<owl_dl_core::ir::ClassId>,
@@ -6188,13 +6221,13 @@ impl DPrimeSrc {
         DPRIME_ENGINES.with(|cell| {
             let mut v = cell.borrow_mut();
             let worker = self.worker(&mut v);
-            let mut at = worker.usable_base(owl_dl_tableau::hyper::BlockGuards::All)?;
+            let mut at = worker.usable_base(owl_dl_tableau::hyper::BlockGuards::All, hard)?;
             let (r, labels) = loop {
                 let base = &mut worker.bases[at];
                 let engine = base.engine.as_mut()?;
                 dprime_bump(4);
                 let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    engine.probe_root(cs, HYPER_WEDGE_DEPTH, steps)
+                    engine.probe_root(cs, HYPER_WEDGE_DEPTH, steps, hard)
                 }));
                 let out = match out {
                     Ok(x) => x,
@@ -6214,7 +6247,7 @@ impl DPrimeSrc {
                 let weaker = engine.weaker_guards().into_iter().chain(base.weaker).min();
                 match weaker {
                     Some(guards) if out.0 == HyperResult::Stalled => {
-                        let Some(next) = worker.usable_base(guards) else {
+                        let Some(next) = worker.usable_base(guards, hard) else {
                             break out;
                         };
                         at = next;
@@ -6245,13 +6278,13 @@ impl DPrimeSrc {
     }
 
     /// Per-individual base summary (built from this thread's base on first use).
-    fn summary(&self) -> Option<&Vec<BaseSummary>> {
+    fn summary(&self, hard: Option<std::time::Instant>) -> Option<&Vec<BaseSummary>> {
         self.summary
             .get_or_init(|| {
                 DPRIME_ENGINES.with(|cell| {
                     let mut v = cell.borrow_mut();
                     let worker = self.worker(&mut v);
-                    let at = worker.usable_base(owl_dl_tableau::hyper::BlockGuards::All)?;
+                    let at = worker.usable_base(owl_dl_tableau::hyper::BlockGuards::All, hard)?;
                     let e = worker.bases[at].engine.as_ref()?;
                     // Only named classes and nominals mean the same in both
                     // clausifications; this one's auxiliaries are dropped.
@@ -6280,8 +6313,9 @@ impl DPrimeSrc {
         engine: &owl_dl_tableau::hyper::HyperEngine<'_>,
         start: u32,
         count: u32,
+        hard: Option<std::time::Instant>,
     ) -> bool {
-        let Some(summary) = self.summary() else {
+        let Some(summary) = self.summary(hard) else {
             return false;
         };
         engine
@@ -6310,10 +6344,17 @@ impl DPrimeSrc {
 
 impl DPrimeWorker {
     /// The first usable base with `guards` or, where a guard refused a block in
-    /// an unusable one, with weaker guards.
-    fn usable_base(&mut self, mut guards: owl_dl_tableau::hyper::BlockGuards) -> Option<usize> {
+    /// an unusable one, with weaker guards. `None` once `hard` has passed.
+    fn usable_base(
+        &mut self,
+        mut guards: owl_dl_tableau::hyper::BlockGuards,
+        hard: Option<std::time::Instant>,
+    ) -> Option<usize> {
         loop {
-            let at = self.base(guards);
+            if owl_dl_tableau::hyper::past(hard) {
+                return None;
+            }
+            let at = self.base(guards, hard);
             if self.bases[at].engine.is_some() {
                 return Some(at);
             }
@@ -6322,7 +6363,11 @@ impl DPrimeWorker {
     }
 
     /// The base with exactly `guards`, saturated on first use.
-    fn base(&mut self, guards: owl_dl_tableau::hyper::BlockGuards) -> usize {
+    fn base(
+        &mut self,
+        guards: owl_dl_tableau::hyper::BlockGuards,
+        hard: Option<std::time::Instant>,
+    ) -> usize {
         use owl_dl_tableau::hyper::HyperResult;
         if let Some(at) = self.bases.iter().position(|b| b.guards == guards) {
             return at;
@@ -6338,7 +6383,7 @@ impl DPrimeWorker {
         // base on ABoxes main's D′ used.
         e.set_nominal_parent_guard(false);
         e.set_block_guards(guards);
-        let base = e.saturate_base(env_u64("RUSTDL_DPRIME_BASE_STEPS", 1_000));
+        let base = e.saturate_base(env_u64("RUSTDL_DPRIME_BASE_STEPS", 1_000), hard);
         // A base with an open disjunction on an individual leaves the ABox's case
         // analysis to every probe, which the step budget does not bound in time (each
         // frame costs O(base)): such an ABox is excluded, and its blind models stay
@@ -6483,6 +6528,10 @@ impl Drop for HyperCache {
 pub(crate) struct HyperCache {
     /// Validate classify label probes even when process-wide diagnostics are off.
     recheck_flagged: bool,
+    /// The caller's overall limit (classify's global deadline, a query's own
+    /// timeout), or `None`. A probe's own `deadline` is a slice of effort that a retry
+    /// may get again; no retry runs past this (#836).
+    hard_deadline: Option<std::time::Instant>,
     /// Adaptive shutoff for the iterative-deepening shallow phase: cumulative
     /// MICROSECONDS this classify has spent in shallow phases that did **not**
     /// decide their pair. Once it reaches [`ID_SHALLOW_WASTE_BUDGET_MS`] the
@@ -6784,9 +6833,12 @@ impl HyperCache {
     /// #667 D': the D' base to re-decide a blind model on, if it touches an individual
     /// with facts (else the full `ABox` cannot change it).
     fn dprime_for(&self, engine: &owl_dl_tableau::hyper::HyperEngine<'_>) -> Option<&DPrimeSrc> {
+        if owl_dl_tableau::hyper::past(self.hard_deadline) {
+            return None;
+        }
         let src = self.dprime.as_ref()?.get()?;
         let (start, count) = self.abox_blind_ids?;
-        if !src.relevant(engine, start, count) {
+        if !src.relevant(engine, start, count, self.hard_deadline) {
             dprime_bump(7);
             return None;
         }
@@ -7232,6 +7284,7 @@ impl HyperCache {
             sup_neg,
             fresh_q,
             recheck_flagged: wedge_recheck_flagged_enabled(),
+            hard_deadline: None,
             base_indexes,
             deferred_clauses,
             base_disjoint_pairs,
@@ -7334,7 +7387,7 @@ impl HyperCache {
             && let Some(dp) = self.dprime.as_ref().and_then(DPrime::get)
         {
             let marker = owl_dl_core::ir::ClassId::new(dp.marker_base + sup.index());
-            if let Some((HyperResult::Unsat, _)) = dp.probe(&[sub, marker]) {
+            if let Some((HyperResult::Unsat, _)) = dp.probe(&[sub, marker], self.hard_deadline) {
                 dprime_bump(5);
                 return (HyperVerdict::Subsumed, false);
             }
@@ -7440,14 +7493,15 @@ impl HyperCache {
         let shallow_skipped =
             waste_budget_us != 0 && self.id_shallow_waste_us.load(Relaxed) >= waste_budget_us;
         let start = if shallow_skipped { last } else { 0 };
+        let hard = self.hard_deadline;
         let level_deadline =
-            |i: usize, credit| if i == last { deadline } else { shallow }.map(|d| d + credit);
+            |i: usize, credit| credited(if i == last { deadline } else { shallow }, credit, hard);
         // `schedule` is non-empty by construction (compiled default is, and a
         // malformed override is rejected wholesale in `depth_schedule`).
         // Time spent on attempts dropped because of a blocking guard is
         // credited to every deadline here, so that the guard does not take it from
         // the deeper levels (#836). A level drops at most two attempts, each
-        // within its slice, so this stays bounded.
+        // within its slice, so this stays bounded, and it never passes `hard`.
         let mut credit = std::time::Duration::ZERO;
         let (result, stats, dropped) =
             self.decide_level(sub, sup, schedule[start], level_deadline(start, credit));
@@ -7465,7 +7519,7 @@ impl HyperCache {
                 break;
             }
             // Was this level cut by the SHALLOW budget rather than by its own cap?
-            let shallow_spent = shallow.is_some_and(|d| std::time::Instant::now() >= d + credit);
+            let shallow_spent = owl_dl_tableau::hyper::past(credited(shallow, credit, hard));
             if crate::id_cap_was_not_binding(
                 shallow_spent,
                 level.1.diverged,
@@ -7476,7 +7530,7 @@ impl HyperCache {
             }
             // The CALLER's deadline bounds the LOOP: never start a level after
             // it passes, so deepening cannot multiply the per-pair budget.
-            if deadline.is_some_and(|dl| std::time::Instant::now() >= dl + credit) {
+            if owl_dl_tableau::hyper::past(credited(deadline, credit, hard)) {
                 break;
             }
             // Once the shallow budget is spent, jump straight to the final
@@ -7714,6 +7768,7 @@ impl HyperCache {
             },
             depth,
             deadline,
+            self.hard_deadline,
         );
         self.note_churn(&engine);
         let mut stats = engine.stats();
@@ -7796,6 +7851,7 @@ impl HyperCache {
             },
             depth,
             deadline,
+            self.hard_deadline,
         );
         self.note_churn(&engine);
         (result, engine.stats())
@@ -7996,6 +8052,7 @@ impl HyperCache {
             },
             HYPER_WEDGE_DEPTH,
             deadline,
+            self.hard_deadline,
         );
         self.note_churn(&engine);
         match result {
@@ -8025,7 +8082,7 @@ impl HyperCache {
                         };
                         let abox_blind = self.sat_is_abox_blind(&engine);
                         if abox_blind && let Some(dp) = self.dprime_for(&engine) {
-                            match dp.probe(&[c]) {
+                            match dp.probe(&[c], self.hard_deadline) {
                                 Some((HyperResult::Unsat, _)) => {
                                     return LabelOracle::Unsat {
                                         path_refused: false,
@@ -9103,6 +9160,8 @@ pub(crate) struct ConsistencyCache {
     /// The deeper guarded pass found a candidate requiring #661 verification.
     /// Never a consistency verdict, and only valid for this exact input.
     retry_candidate: std::sync::OnceLock<()>,
+    /// As [`HyperCache::hard_deadline`].
+    hard_deadline: Option<std::time::Instant>,
     #[cfg(test)]
     force_initial_scan_cut: bool,
 }
@@ -9211,6 +9270,7 @@ impl ConsistencyCache {
             merge_churn_stops: std::sync::atomic::AtomicU64::new(0),
             blocks_rejected: std::sync::atomic::AtomicU64::new(0),
             retry_candidate: std::sync::OnceLock::new(),
+            hard_deadline: None,
             #[cfg(test)]
             force_initial_scan_cut: false,
         }
@@ -9339,6 +9399,7 @@ impl ConsistencyCache {
             },
             depth,
             deadline,
+            self.hard_deadline,
         );
         let scan_cut = engine.branch_scan_cut();
         // Inject just the first outcome. The retry must rebuild and solve
@@ -9523,8 +9584,13 @@ impl ConsistencyCache {
             }
             engine
         };
-        owl_dl_tableau::hyper::HyperEngine::probe_with_fallback(build, HYPER_WEDGE_DEPTH, deadline)
-            .0
+        owl_dl_tableau::hyper::HyperEngine::probe_with_fallback(
+            build,
+            HYPER_WEDGE_DEPTH,
+            deadline,
+            self.hard_deadline,
+        )
+        .0
     }
 
     /// One `ABox` witness model → each individual's COMPLETE atomic-class type
@@ -9557,6 +9623,7 @@ impl ConsistencyCache {
             || self.build_seeded_engine(),
             HYPER_WEDGE_DEPTH,
             deadline,
+            self.hard_deadline,
         );
         // #661: a potential block or transient obligation flags the graph. It remains the
         // witness, as before the check, and says so (`wedge_model_non_equality_block`).
@@ -11645,30 +11712,36 @@ pub fn is_consistent_internal_bounded(
     internal: InternalOntology,
     deadline: std::time::Instant,
 ) -> Result<Option<bool>, ReasonError> {
-    is_consistent_internal_opt_deadline(internal, Some(deadline))
+    is_consistent_internal_opt_deadline(internal, Some(deadline), Some(deadline))
 }
 
 /// [`is_consistent_internal_bounded`] with an optional deadline: `None` runs
 /// unbounded, and a give-up of the main tableau's own caps is still `Ok(None)`, never
 /// a guessed `true`. Classify's pre-check calls it with its route budget (#564).
+/// `hard` is the user's own limit, if any ([`HyperCache::hard_deadline`]).
 pub(crate) fn is_consistent_internal_opt_deadline(
     internal: InternalOntology,
     deadline: Option<std::time::Instant>,
+    hard: Option<std::time::Instant>,
 ) -> Result<Option<bool>, ReasonError> {
+    let route = || MainConsistencyRoute {
+        hard_deadline: hard,
+        ..MainConsistencyRoute::default()
+    };
     let Some((weak, full)) = complex_disjoint::tiers(&internal) else {
-        return is_consistent_internal_with(internal, deadline, MainConsistencyRoute::default());
+        return is_consistent_internal_with(internal, deadline, route());
     };
     // #613: two tiers, as `consistent_two_tier`. This form has no stats, so a cut
     // full run keeps the weaker `Some(true)` without a count; the stats-bearing
     // `is_consistent_with_stats` reports it (`complex_disjoint_unverified`).
-    let w = is_consistent_internal_with(weak, deadline, MainConsistencyRoute::default())?;
+    let w = is_consistent_internal_with(weak, deadline, route())?;
     if w != Some(true) {
         return Ok(w);
     }
     let Some(f_deadline) = complex_disjoint::full_run_deadline(deadline) else {
         return Ok(w);
     };
-    match is_consistent_internal_with(full, Some(f_deadline), MainConsistencyRoute::default()) {
+    match is_consistent_internal_with(full, Some(f_deadline), route()) {
         Ok(Some(false)) => Ok(Some(false)),
         _ => Ok(w),
     }
@@ -11696,6 +11769,9 @@ pub(crate) struct MainConsistencyRoute {
     /// run (`!wedge_stalled`, #732). `None` keeps the unbounded `from_internal`, as
     /// before #571.
     bounded_prep: Option<owl_dl_saturation::Subsumers>,
+    /// The user's own limit, when the deadline can be a shorter internal budget. Bounds
+    /// the wedge's retries ([`HyperCache::hard_deadline`]).
+    hard_deadline: Option<std::time::Instant>,
 }
 
 /// [`is_consistent_internal_opt_deadline`], skipping the steps `route` says the
@@ -11737,7 +11813,7 @@ fn is_consistent_internal_with(
         ElSaturatorConsistency::Cut => return Ok(None),
         ElSaturatorConsistency::Decided(consistent) => return Ok(Some(consistent)),
     }
-    let prepared = match route.bounded_prep {
+    let mut prepared = match route.bounded_prep {
         None => PreparedOntology::from_internal(internal)?,
         Some(closure) => {
             // #732: a caller that has not run the consistency wedge needs its cache.
@@ -11754,6 +11830,7 @@ fn is_consistent_internal_with(
             }
         }
     };
+    prepared.set_hard_deadline(route.hard_deadline);
     // #310: as in `is_consistent_internal_full`.
     if prepared
         .closure
@@ -11820,6 +11897,10 @@ thread_local! {
     /// [`PreparedOntology::from_internal_prep`] on this thread.
     #[cfg(test)]
     static CONSISTENCY_CACHE_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// #836 (tests only): the last [`PreparedOntology::set_hard_deadline`] on this thread.
+    #[cfg(test)]
+    static LAST_HARD_DEADLINE: std::cell::Cell<Option<std::time::Instant>> =
+        const { std::cell::Cell::new(None) };
 }
 
 #[cfg(test)]
@@ -11857,6 +11938,7 @@ mod consistency_route_cache_tests {
             wedge_stalled,
             reflexive_checked_by_caller: false,
             bounded_prep: Some(closure),
+            hard_deadline: None,
         };
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         let v = is_consistent_internal_with(i, Some(deadline), route).expect("verdict");
@@ -12089,7 +12171,7 @@ fn consistent_two_tier(
     };
     let gaps = ConsistencyCache::build(&wedge_input(&full)).weaker_kb_gaps();
     // A full tier that fails (an internal limit) keeps the weaker answer, counted.
-    match is_consistent_internal_opt_deadline(full, Some(deadline)).unwrap_or(None) {
+    match is_consistent_internal_opt_deadline(full, Some(deadline), None).unwrap_or(None) {
         Some(false) => Ok((
             false,
             QueryStats {
@@ -12651,7 +12733,8 @@ fn abox_components_inconsistent(
         let verdict = {
             let _guard = consistency_full_effort_enabled().then(EarlyAbandonSuppression::new);
             let batch_cap = std::time::Instant::now() + std::time::Duration::from_millis(batch_ms);
-            is_consistent_internal_bounded(sub, batch_cap.min(deadline))
+            // Both are internal budgets: no limit of the user's here.
+            is_consistent_internal_opt_deadline(sub, Some(batch_cap.min(deadline)), None)
         };
         if trace {
             eprintln!(
@@ -14904,6 +14987,20 @@ fn build_data_counting_classes(
 }
 
 impl PreparedOntology {
+    /// Set the user's overall limit for every wedge run on this preparation
+    /// ([`HyperCache::hard_deadline`]). `None` (the default) for a run whose only
+    /// limits are its own budgets.
+    pub(crate) fn set_hard_deadline(&mut self, hard: Option<std::time::Instant>) {
+        #[cfg(test)]
+        LAST_HARD_DEADLINE.with(|c| c.set(hard));
+        if let Some(cache) = &mut self.hyper {
+            cache.hard_deadline = hard;
+        }
+        if let Some(cache) = &mut self.consistency {
+            cache.hard_deadline = hard;
+        }
+    }
+
     /// Run every preparation pass against `internal` so subsequent
     /// `decide` calls only have to allocate a fresh tableau and run
     /// the search.
@@ -18103,7 +18200,10 @@ mod tests {
                     let mut engines = cell.borrow_mut();
                     let worker = src.worker(&mut engines);
                     let guards = owl_dl_tableau::hyper::BlockGuards::All;
-                    assert!(worker.usable_base(guards).is_some());
+                    let now = Some(std::time::Instant::now());
+                    assert!(worker.usable_base(guards, now).is_none());
+                    assert!(worker.bases.is_empty(), "#836: none after the hard limit");
+                    assert!(worker.usable_base(guards, None).is_some());
                 });
             });
             assert_eq!(std::sync::Arc::strong_count(&src.cache), 3);
@@ -19242,7 +19342,7 @@ Prefix(owl:=<http://www.w3.org/2002/07/owl#>)\n";
         );
         let id = |n: &str| internal.vocabulary.individual_id(n).expect("declared");
         let (b, c) = (id("http://ex/#b"), id("http://ex/#c"));
-        let cache = ConsistencyCache::build(&wedge_input(&internal));
+        let mut cache = ConsistencyCache::build(&wedge_input(&internal));
         let mut guarded = cache.build_seeded_engine();
         let alone = guarded.decide_with_deadline(HYPER_WEDGE_DEPTH, None);
         assert_eq!(alone, HyperResult::Stalled, "the guard must matter here");
@@ -19256,6 +19356,7 @@ Prefix(owl:=<http://www.w3.org/2002/07/owl#>)\n";
                 build,
                 HYPER_WEDGE_DEPTH,
                 None,
+                None,
             );
             engine.dropped_time()
         };
@@ -19264,6 +19365,48 @@ Prefix(owl:=<http://www.w3.org/2002/07/owl#>)\n";
             "Prefix(:=<http://ex/#>) Ontology(ClassAssertion(:A :a) SubClassOf(:A :B))",
         );
         assert!(probe(&plain).is_zero(), "nothing was dropped");
+        // With the overall limit reached there is no second attempt to answer.
+        cache.hard_deadline = Some(std::time::Instant::now());
+        assert_eq!(cache.distinct_clashes(b, c, None), HyperResult::Stalled);
+    }
+
+    /// #836: the time credited for dropped attempts moves a level's deadline, but
+    /// never past the caller's overall limit.
+    #[test]
+    fn the_credit_never_moves_a_level_past_the_hard_deadline() {
+        let at = |s| std::time::Instant::now() + std::time::Duration::from_secs(s);
+        let (slice, hard) = (at(100), at(200));
+        let credit = std::time::Duration::from_secs;
+        for (deadline, spent, limit, expect) in [
+            (Some(slice), 10, Some(hard), Some(slice + credit(10))),
+            (Some(slice), 5000, Some(hard), Some(hard)),
+            (Some(slice), 5000, None, Some(slice + credit(5000))),
+            (None, 10, Some(hard), Some(hard)),
+            (None, 10, None, None),
+        ] {
+            assert_eq!(credited(deadline, credit(spent), limit), expect);
+        }
+    }
+
+    /// #836: classify hands its global limit, and only that, to every wedge run on
+    /// its prepared ontology as the limit no retry passes.
+    #[test]
+    fn classify_passes_its_global_deadline_as_the_hard_one() {
+        let internal =
+            unrelated_guarded_cycle("SubClassOf(:G1 ObjectUnionOf(:E :F)) ClassAssertion(:E :a)");
+        let run = |global| {
+            let pair = Some(std::time::Duration::from_millis(200));
+            classify::classify_top_down_internal(&internal, pair, global).expect("classifies");
+            LAST_HARD_DEADLINE.with(std::cell::Cell::get)
+        };
+        let global = Some(std::time::Instant::now() + std::time::Duration::from_secs(3600));
+        assert_eq!(run(global), global);
+        assert_eq!(run(None), None, "set again, to no limit");
+        // The pre-check's own wedge, before the preparation, has it too.
+        let mut cache = None;
+        let slice = Some(std::time::Instant::now() + std::time::Duration::from_secs(5));
+        let _ = classify_wedge_consistency(&internal, slice, global, &mut cache, None);
+        assert_eq!(cache.expect("the wedge ran").hard_deadline, global);
     }
 
     /// #836: nor does one that stalls realize's witness model.

@@ -5328,7 +5328,7 @@ fn classify_top_down_internal_impl(
         (crate::with_derived_same(internal, &derived.pairs), None)
     };
     let t_prepare = Instant::now();
-    let Some(prepared) = PreparedOntology::from_internal_with_deadline(
+    let Some(mut prepared) = PreparedOntology::from_internal_with_deadline(
         prep_internal,
         prep_deadline,
         // Hand over the closure computed above instead of re-saturating: the
@@ -5345,6 +5345,7 @@ fn classify_top_down_internal_impl(
             "from_internal",
         ));
     };
+    prepared.set_hard_deadline(global_deadline);
     // Only the unchanged clone uses the very same wedge input as the
     // precheck. Carry the need for a #661 recheck, never its outcome.
     if retry_candidate

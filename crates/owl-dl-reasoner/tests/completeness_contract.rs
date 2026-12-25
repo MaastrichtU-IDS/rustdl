@@ -151,6 +151,13 @@ fn each_condition_alone_voids_the_guarantee() {
         "base state (PureEl, nothing cut or dropped) must guarantee completeness"
     );
 
+    let mut recovered = base();
+    recovered.recovered_wedge_timeouts = 1;
+    assert!(
+        recovered.completeness_guaranteed(),
+        "a recovered timeout is diagnostic only"
+    );
+
     type Flip = fn(&mut ClassificationStats);
     let rows: [(&str, Flip); 17] = [
         ("fragment Horn (#124)", |s| {

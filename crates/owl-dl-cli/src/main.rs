@@ -929,7 +929,7 @@ fn run_classify(args: &ClassifyArgs, after_parse: impl FnOnce() -> bool) -> Resu
             serde_json::to_string_pretty(&json_out::build_classify_json(&h, dropped))?
         );
         warn_classify_incomplete(&h.stats(), pair_timeout_ms, global_timeout_ms);
-        warn_if_hierarchy_blind(h.stats().wedge_hierarchy_blind);
+        warn_if_hierarchy_blind(&h.stats());
         warn_if_abox_blind(h.stats().wedge_abox_blind);
         warn_if_tbox_individuals_unseeded(h.stats().tbox_individuals_unseeded_count);
         warn_if_clauses_refused(h.stats().wedge_clauses_refused, "RUSTDL_HYPERTABLEAU=0");
@@ -949,7 +949,7 @@ fn run_classify(args: &ClassifyArgs, after_parse: impl FnOnce() -> bool) -> Resu
     // On the pure-EL fragment the closure is the full answer (`completeness_guaranteed`).
     note_saturation_only("classify", *saturation_only && !h.completeness_guaranteed());
     warn_classify_incomplete(&h.stats(), pair_timeout_ms, global_timeout_ms);
-    warn_if_hierarchy_blind(h.stats().wedge_hierarchy_blind);
+    warn_if_hierarchy_blind(&h.stats());
     warn_if_abox_blind(h.stats().wedge_abox_blind);
     warn_if_tbox_individuals_unseeded(h.stats().tbox_individuals_unseeded_count);
     warn_if_clauses_refused(h.stats().wedge_clauses_refused, "RUSTDL_HYPERTABLEAU=0");
@@ -1115,14 +1115,19 @@ fn add_source_fallback(
 }
 
 /// #214: say why completeness is not guaranteed when nothing was cut.
-fn warn_if_hierarchy_blind(blind: bool) {
-    if blind {
+fn warn_if_hierarchy_blind(stats: &owl_dl_reasoner::ClassificationStats) {
+    if stats.wedge_hierarchy_blind {
+        let timing = if stats.recovered_wedge_timeouts > 0 {
+            " The main tableau decided pairs after the wedge ran out of time. The result can vary between runs."
+        } else {
+            ""
+        };
         eprintln!(
             "\n⚠  NOT GUARANTEED COMPLETE: the wedge ran without its role-hierarchy \
              matching (Layer A is off: RUSTDL_CLASSIFY_ROLE_HIERARCHY=0, or the \
              role closure exceeded RUSTDL_CLASSIFY_ROLE_HIERARCHY_MAX_CLOSURE), so \
              entailments that need sub-role, inverse or symmetric reasoning may be \
-             missing. Raising the cap trades time for them."
+             missing. Raising the cap trades time for them.{timing}"
         );
     }
 }

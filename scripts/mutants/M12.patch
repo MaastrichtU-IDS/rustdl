@@ -27,4 +27,4 @@ index f064a1a8..21a13e25 100644
 +            })?
          );
          warn_classify_incomplete(&h.stats(), pair_timeout_ms, global_timeout_ms);
-         warn_if_hierarchy_blind(h.stats().wedge_hierarchy_blind);
+         warn_if_hierarchy_blind(&h.stats());

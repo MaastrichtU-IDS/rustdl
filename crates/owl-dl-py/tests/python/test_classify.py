@@ -58,6 +58,7 @@ def test_completeness_signal_and_warning(fixtures_dir):
         r = rustdl.classify(str(fixture))
     assert r.complete is True
     assert r.timed_out_pairs == 0
+    assert r.recovered_wedge_timeouts == 0
     assert not any(
         issubclass(w.category, rustdl.IncompleteClassificationWarning) for w in rec
     )
@@ -93,6 +94,19 @@ def test_wedge_hierarchy_blind_is_its_own_signal(fixtures_dir, monkeypatch):
     assert sum(
         issubclass(w.category, rustdl.IncompleteClassificationWarning) for w in rec
     ) == 1
+
+    assert not any("vary between runs" in str(w.message) for w in rec)
+
+    # Exercise the warning without relying on a particular clock speed.
+    class Recovered:
+        recovered_wedge_timeouts = 1
+
+        def __getattr__(self, name):
+            return getattr(r, name)
+
+    recovered = Recovered()
+    with pytest.warns(rustdl.IncompleteClassificationWarning, match="vary between runs"):
+        rustdl._warn_if_incomplete(recovered)
 
     monkeypatch.setenv("RUSTDL_CLASSIFY_ROLE_HIERARCHY", "1")
     r = rustdl.classify(str(fixture), per_pair_timeout_ms=0, global_timeout_ms=0)

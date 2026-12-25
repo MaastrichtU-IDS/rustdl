@@ -78,6 +78,13 @@ impl PyClassification {
         self.inner.stats().no_verdict_pairs
     }
 
+    /// Pairs the main tableau decided after the wedge ran out of time.
+    /// On such inputs the result can vary with timing. Diagnostic only.
+    #[getter]
+    fn recovered_wedge_timeouts(&self) -> usize {
+        self.inner.stats().recovered_wedge_timeouts
+    }
+
     /// True iff classification ran to completion — no class pair or per-class
     /// unsat probe was cut (a deadline, the node cap, the decision-depth limit, a
     /// `NoVerdict` or a tail skip; #574). When `False`, the hierarchy may be missing real

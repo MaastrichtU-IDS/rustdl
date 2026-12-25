@@ -6444,21 +6444,34 @@ fn enumeration_domains(internal: &InternalOntology) -> Vec<Axiom> {
     if members.is_empty() {
         return Vec::new();
     }
+    // A range is a domain on the inverse. Keep the signs on assertions
+    // too, so an inverse assertion just swaps the two endpoints.
     let mut domains = HashMap::new();
     for ax in &internal.axioms {
-        if let Axiom::ObjectPropertyDomain { role, domain } = ax
-            && matches!(pool.get(*domain), Atomic(_))
-        {
-            domains.entry(*role).or_insert_with(Vec::new).push(*domain);
+        let (role, domain) = match ax {
+            Axiom::ObjectPropertyDomain { role, domain } => (*role, *domain),
+            Axiom::ObjectPropertyRange { role, range } => (role.flip(), *range),
+            _ => continue,
+        };
+        if matches!(pool.get(domain), Atomic(_)) {
+            domains.entry(role).or_insert_with(Vec::new).push(domain);
         }
     }
     let mut types = BTreeSet::new();
     for ax in &internal.axioms {
-        if let Axiom::ObjectPropertyAssertion { role, subject, .. } = ax
-            && let Some(&sub) = members.get(subject)
-            && let Some(supers) = domains.get(role)
+        if let Axiom::ObjectPropertyAssertion {
+            role,
+            subject,
+            object,
+        } = ax
         {
-            types.extend(supers.iter().map(|&sup| Axiom::SubClassOf { sub, sup }));
+            for (endpoint, signed) in [(subject, *role), (object, role.flip())] {
+                if let Some(&sub) = members.get(endpoint)
+                    && let Some(supers) = domains.get(&signed)
+                {
+                    types.extend(supers.iter().map(|&sup| Axiom::SubClassOf { sub, sup }));
+                }
+            }
         }
     }
     types.into_iter().collect()

@@ -134,3 +134,56 @@ agreement under a deadline.
 
 Both discrepant inputs agreed at 15 seconds and retained every link
 from either short-budget run. Both still reported incomplete results.
+
+## Earlier-tier parent checks
+
+Add `RUSTDL_FINITE_WALK=1` to the coverage configuration to try this
+bounded experiment. Before a class enters the hierarchy, only previously
+placed classes can be its parents in this walk. These have strictly
+smaller saturation counts. Unplaced peers and later tiers remain in scope
+for the usual matrix and sweep work.
+
+For up to 40% of the remaining walk budget, query sets of unresolved
+earlier candidates together on a three-element domain. A checked model
+can refute multiple pairs. Joint failure says nothing about any individual
+pair. In particular, if A implies B or C, excluding both can fail even
+though neither follows alone. Each query has a cooperative 18 ms limit.
+Intersect newly verified evidence across all elements and retain the
+ordinary walk for unresolved rows. Class-probe timeout markers already
+recorded before the walk are preserved.
+
+### Matched walk experiment
+
+The same 100-second protocol as the coverage experiment compared the
+two settings of the walk flag, with finite labels, coverage and inverse
+witnesses enabled in both arms. The executable predates only a test and
+documentation changes from the final revision. Build and test work
+overlapped the run.
+
+| ORE | Walk markers off | On | All markers off | On | Verified joint models |
+|---|---:|---:|---:|---:|---:|
+| 1066 | 15541 | 10192 | 15545 | 10198 | 3551 |
+| 11196 | 15369 | 12744 | 22751 | 20143 | 1764 |
+| 11553 | 13249 | 11263 | 22444 | 20458 | 996 |
+| 15695 | 33054 | 31864 | 59504 | 58317 | 499 |
+
+The walk verified 6810 joint models. Rows fully settled by saturation and
+checked evidence increased from 5317 to 12280. A further 1177 rows needed
+no earlier-tier tests. Overall markers fell from 120244 to 109116, with
+identical hierarchy reachability, empty classes and consistency status.
+Both arms used about 402.6 summed process seconds. The reduced count may
+reflect changes in which probes fit, and is not a count of recovered
+entailments. All four results were incomplete.
+
+HermiT confirmed all 2320 explicit trusted SAT refutations in the baseline.
+The enabled run recorded zero such events. Separate consistency trust
+remains, and consistency was undetermined on 15695.
+
+The 3-second original sample agreed on 180/181 pairs and the 5-second
+stress sample on 23/24. The enabled arm omitted nine true links on 11695
+during initial saturation and two on stress input 10019 where the finite
+walk was inactive. HermiT confirmed all eleven. Both inputs agreed at
+15 seconds, with all eleven restored. Only 5260 and 7712 entered the
+new walk in the original sample, compared with 21 stress inputs.
+At 15 seconds those two original pairs still agreed, with timeout markers
+falling from 4924 to 3311 and from 4923 to 3303 respectively.

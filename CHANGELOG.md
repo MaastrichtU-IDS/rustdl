@@ -7,7 +7,9 @@ All notable changes to rustdl are documented here. Format is based on
 ## [Unreleased]
 
 ### Fixed
-- Withhold the classification guarantee for class axioms reduced to one operand while retaining set semantics (#775).
+- Withhold the classification guarantee when a class expression repeats in
+  `DisjointClasses` or `DisjointUnion`. Keep set semantics and the guarantee
+  for otherwise eligible inputs with repeated equivalent classes (#775).
 - Preserve extra assertions on RDF/XML list cells. Count unmapped statements
   in `dropped` and withhold the completeness guarantee (#853).
 - `classify` and `consistent` no longer reuse a blocking node whose ancestors lack a

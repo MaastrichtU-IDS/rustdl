@@ -59,8 +59,9 @@ pub struct CollapsedOperands {
     /// counted here: a one-member `DisjointUnion`, which still says `D ≡ C`, and a
     /// one-property `HasKey`, which is still a key.
     pub vacuous: u64,
-    /// Vacuous class axioms, excluding individual and property axioms.
-    pub vacuous_classes: u64,
+    /// Changed `DisjointClasses` and `DisjointUnion` axioms. A list reader
+    /// would infer that each repeated class expression is empty.
+    pub class_disjointness: u64,
 }
 
 impl CollapsedOperands {
@@ -71,9 +72,11 @@ impl CollapsedOperands {
             && !matches!(canonical, C::DisjointUnion(_) | C::HasKey(_))
         {
             self.vacuous += 1;
-            if matches!(canonical, C::DisjointClasses(_) | C::EquivalentClasses(_)) {
-                self.vacuous_classes += 1;
-            }
+        }
+        // Independent of vacuity: DisjointClasses(A A B) still constrains
+        // A and B, and DisjointUnion(D A A) still equates D with A.
+        if matches!(canonical, C::DisjointClasses(_) | C::DisjointUnion(_)) {
+            self.class_disjointness += 1;
         }
     }
 
@@ -695,7 +698,7 @@ mod tests {
             CollapsedOperands {
                 axioms: 4,
                 vacuous: 1,
-                vacuous_classes: 1
+                class_disjointness: 2
             }
         );
         assert_eq!(convert_ontology(&o).unwrap().collapsed_operands, count(&o));

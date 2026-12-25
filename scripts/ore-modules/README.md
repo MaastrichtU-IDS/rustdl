@@ -125,8 +125,9 @@ for rows 16 and 27 of 11196. The replay wrapper allows 30 s per attempt
 and retries with two shuffled axiom orders in fresh processes. If those
 attempts fail, a final 2 GiB process gets 300 s in original order.
 The probe command checks one entire row. Treat any timeout or
-unresolved output as unknown. To replay the other 17 rows from the
-repository root, use a release build and allow several minutes.
+unresolved output as unknown. The [extended replay](../../docs/inverse-witness-saturation.md#mirrored-chains-and-larger-countermodels) now checks all 5,632 pairs against the original
+inputs, including the 17 rows that originally required finite search.
+Use a release build and allow several minutes.
 
 ```bash
 RUSTDL_FINITE_INDEX=1 RUSTDL_COMPACT_SAT=1 RUST_MIN_STACK=33554432 \

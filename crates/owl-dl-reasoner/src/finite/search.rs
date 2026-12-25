@@ -501,30 +501,32 @@ pub(super) fn find_with_limit(
         .collect();
     source.select.record(start);
     // Keep distinct domain sizes in distinct solver slots.
-    let schedule: &[(usize, usize, u64)] = if query == Query::Local {
-        &[(4, 4, 50), (5, 6, 100)]
+    let schedule: &[(usize, u64)] = if query == Query::Local {
+        &[(4, 50), (6, 100)]
+    } else if query == Query::Large {
+        &[(8, 145), (10, 90), (11, 80), (12, 85)]
     } else if query != Query::Label {
-        &[(3, 3, 18)]
+        &[(3, 18)]
     } else if proven.is_some() {
-        &[(0, 2, 12), (3, 3, 13)]
+        &[(2, 12), (3, 13)]
     } else {
-        &[(0, 2, 100), (1, 10, 450), (2, 16, 1450)]
+        &[(2, 100), (10, 450), (16, 1450)]
     };
     #[cfg(test)]
-    let schedule: &[(usize, usize, u64)] = if query == Query::Replay {
+    let schedule: &[(usize, u64)] = if query == Query::Replay {
         // Fresh slots only. Allow more time to reconstruct certificates
         // originally found via other rows, forcing a single exclusion.
-        &[(4, 4, 1500), (5, 6, 2500), (1, 10, 3000)]
+        &[(4, 1500), (6, 2500), (10, 3000)]
     } else {
         schedule
     };
     #[cfg(test)]
-    let schedule: &[(usize, usize, u64)] = match query {
-        Query::Module(size) => &[(4, size, 150_000)],
+    let schedule: &[(usize, u64)] = match query {
+        Query::Module(size) => &[(size, 150_000)],
         _ => schedule,
     };
-    for &(index, d, ms) in schedule {
-        let slot = &source.solvers[index];
+    for &(d, ms) in schedule {
+        let slot = &source.solvers[d];
         if Instant::now() >= end {
             return None;
         }
@@ -548,6 +550,10 @@ pub(super) fn find_with_limit(
             keep
         });
         let mut s = if let Some(mut old) = prior {
+            debug_assert_eq!(old.n, d);
+            if query == Query::Large {
+                source.large_reused.fetch_add(1, Relaxed);
+            }
             source.reused.fetch_add(1, Relaxed);
             old.end = until;
             old.b.cb_mut().0 = until;
@@ -609,7 +615,7 @@ pub(super) fn find_with_limit(
         let phase_start = Instant::now();
         let mut solved = s.b.solve_limited(&assumptions);
         let mut relaxed = false;
-        if matches!(query, Query::Retry | Query::Local) {
+        if matches!(query, Query::Retry | Query::Local | Query::Large) {
             // The core only suggests which optional exclusion to relax.
             // Keep the entire required prefix, at least one exclusion and
             // the original deadline. No negative result escapes this search.

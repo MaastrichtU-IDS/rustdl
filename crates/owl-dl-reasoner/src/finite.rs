@@ -199,6 +199,7 @@ enum Query {
     Parents,
     Retry,
     Local,
+    Large,
     #[cfg(test)]
     Replay,
     #[cfg(test)]
@@ -208,8 +209,12 @@ enum Query {
 pub(super) struct Source {
     selection: Option<search::Index>,
     verification: Option<verify::Index>,
-    solvers: [std::sync::Mutex<Option<search::Search>>; 6],
+    solvers: [std::sync::Mutex<Option<search::Search>>; 17],
     pub(super) parent_retry: bool,
+    pub(super) large_cap: Option<Duration>,
+    large_timer: Timer,
+    large_verified: AtomicUsize,
+    large_reused: AtomicUsize,
     relaxed: AtomicUsize,
     recovered: AtomicUsize,
     compact: bool,
@@ -316,6 +321,11 @@ impl Source {
             running: AtomicUsize::new(0),
             solvers: std::array::from_fn(|_| std::sync::Mutex::default()),
             parent_retry: std::env::var("RUSTDL_PARENT_RETRY").as_deref() == Ok("1"),
+            large_cap: (std::env::var("RUSTDL_LARGE_PROBE").as_deref() == Ok("1"))
+                .then_some(Duration::from_millis(400)),
+            large_timer: Timer::default(),
+            large_verified: AtomicUsize::new(0),
+            large_reused: AtomicUsize::new(0),
             relaxed: AtomicUsize::new(0),
             recovered: AtomicUsize::new(0),
             compact: std::env::var("RUSTDL_COMPACT_SAT").as_deref() == Ok("1"),
@@ -372,6 +382,13 @@ impl Source {
             self.parent_retry,
             self.relaxed.load(Ordering::Relaxed),
             self.recovered.load(Ordering::Relaxed)
+        );
+        eprintln!(
+            "LARGE_PROBE attempts={} verified={} reused={} total_us={}",
+            self.large_timer.calls.load(Ordering::Relaxed),
+            self.large_verified.load(Ordering::Relaxed),
+            self.large_reused.load(Ordering::Relaxed),
+            self.large_timer.us.load(Ordering::Relaxed)
         );
         for (name, t) in [
             ("assumptions", &self.assumptions),
@@ -503,6 +520,24 @@ impl Source {
         keep: impl Fn(ClassId) -> bool,
     ) -> Option<HashSet<ClassId>> {
         self.try_witness(id, Some(end), Some(&keep), Query::Local)
+    }
+
+    pub(super) fn large_row(
+        &self,
+        id: ClassId,
+        end: Instant,
+        keep: impl Fn(ClassId) -> bool,
+    ) -> Option<HashSet<ClassId>> {
+        if Instant::now() >= end {
+            return None;
+        }
+        let start = Instant::now();
+        let row = self.try_witness(id, Some(end), Some(&keep), Query::Large);
+        self.large_timer.record(start);
+        if row.is_some() {
+            self.large_verified.fetch_add(1, Ordering::Relaxed);
+        }
+        row
     }
 
     fn try_witness(
@@ -823,25 +858,61 @@ mod tests {
     fn replay_module_counterexamples() {
         use std::{fs, path::PathBuf};
         let files = PathBuf::from(std::env::var_os("RUSTDL_ORE_DIR").unwrap());
-        for (id, expected) in [("11196", 1382), ("11553", 161)] {
+        for (id, expected) in [("11196", 2768), ("11553", 2864)] {
             let path = files.join(format!("ore_ont_{id}.owl"));
             let mut s = source(&fs::read_to_string(path).unwrap()).unwrap();
             s.verification = None;
             let file = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                 .join("../../scripts/ore-modules")
                 .join(format!("{id}.tsv"));
-            let mut checked = 0;
+            let (mut checked, mut cached, mut small, mut large) = (0, 0, 0, 0);
             for line in fs::read_to_string(file).unwrap().lines() {
                 let mut fields = line.split('\t');
-                let Some(hint) = fields.nth(1).unwrap().strip_prefix("finite") else {
-                    continue;
-                };
+                let hint = fields.nth(1).unwrap().strip_prefix("finite").unwrap_or("");
                 let mut ids = fields.map(|name| {
                     let iri = name.replace("obo:", "http://purl.obolibrary.org/obo/");
                     s.ids[&s.names.m[&format!("<{iri}>")]]
                 });
                 let a = ids.next().unwrap();
-                let targets: HashSet<_> = ids.collect();
+                let mut targets: HashSet<_> = ids.collect();
+                checked += targets.len();
+                if let Some(labels) = s.cached(a) {
+                    let n = targets.len();
+                    targets.retain(|d| labels.contains(d));
+                    cached += n - targets.len();
+                }
+                if targets.is_empty() {
+                    continue;
+                }
+                let n = targets.len();
+                if let Some(row) =
+                    s.local_row(a, Instant::now() + Duration::from_millis(150), |b| {
+                        !targets.contains(&b)
+                    })
+                {
+                    targets.retain(|d| row.contains(d));
+                }
+                small += n - targets.len();
+                if targets.is_empty() {
+                    continue;
+                }
+                let n = targets.len();
+                if let Some(row) =
+                    s.large_row(a, Instant::now() + Duration::from_millis(400), |b| {
+                        !targets.contains(&b)
+                    })
+                {
+                    targets.retain(|d| row.contains(d));
+                }
+                large += n - targets.len();
+                if targets.is_empty() {
+                    continue;
+                }
+                println!(
+                    "retry {id} {} pairs={}",
+                    s.names.v[s.roots[a.index() as usize].unwrap()],
+                    targets.len()
+                );
                 let root = s.roots[a.index() as usize].unwrap();
                 let mut sizes = vec![4, 6, 8, 12];
                 if !hint.is_empty() {
@@ -849,7 +920,7 @@ mod tests {
                 }
                 let success = sizes.into_iter().any(|size| {
                     assert!((2..=16).contains(&size));
-                    s.solvers[4].lock().unwrap().take();
+                    s.solvers[size].lock().unwrap().take();
                     let deadline =
                         Instant::now() + Duration::from_secs(if hint.is_empty() { 5 } else { 150 });
                     let result = search::find_with_limit(
@@ -875,10 +946,36 @@ mod tests {
                     "no verified countermodel for {id} {}",
                     s.names.v[root]
                 );
-                checked += targets.len();
             }
+            println!(
+                "MODULE {id} pairs={checked} cached={cached} small={small} large={large} extended={} large_reused={}",
+                checked - cached - small - large,
+                s.large_reused.load(Ordering::Relaxed)
+            );
             assert_eq!(checked, expected);
         }
+    }
+
+    #[test]
+    fn large_rows_keep_exclusions_temporary_and_check_each_model() {
+        let s = fixture(
+            "SubClassOf(:A ObjectMinCardinality(8 :r :B))
+          SubClassOf(:A ObjectUnionOf(:D :E)) SubClassOf(:A :F)
+          SubClassOf(:X ObjectMinCardinality(13 :r :B))",
+        )
+        .unwrap();
+        let [a, b, d, e, f, x] = ["A", "B", "D", "E", "F", "X"].map(|v| s.ids[&key(&s, v)]);
+        let end = Instant::now() + Duration::from_secs(5);
+        assert!(s.large_row(a, Instant::now(), |_| true).is_none());
+        assert!(s.local_row(a, end, |_| true).is_none());
+        let first = s.large_row(a, end, |id| id != d).unwrap();
+        assert!(first.contains(&e) && first.contains(&f) && !first.contains(&d));
+        assert!(s.cached(b).is_some());
+        let second = s.large_row(a, end, |id| id != e).unwrap();
+        assert!(second.contains(&f) && !second.contains(&d) && !second.contains(&e));
+        assert!(s.large_reused.load(Ordering::Relaxed) > 0);
+        assert!(s.large_row(x, end, |_| true).is_none());
+        assert!(s.cached(x).is_none());
     }
 
     #[test]

@@ -7220,6 +7220,7 @@ fn find_direct_parents_top_down(
     // candidate. Cache failure as well so a hard root cannot trigger a
     // fresh model search at every step of its walk.
     let local = std::cell::OnceCell::new();
+    let large = std::cell::OnceCell::new();
     let locally_refuted = |d: owl_dl_core::ClassId| {
         let (Some(source), Some(end)) = (local_source, global_deadline) else {
             return false;
@@ -7260,7 +7261,31 @@ fn find_direct_parents_top_down(
             }
             result.or(prior)
         });
-        row.as_ref().is_some_and(|labels| !labels.contains(&d))
+        if row.as_ref().is_some_and(|labels| !labels.contains(&d)) {
+            return true;
+        }
+        let Some(cap) = source.large_cap else {
+            return false;
+        };
+        // Spend at most one further row budget, only when the smaller
+        // witness actually leaves a live candidate. Keep both rows:
+        // their independently verified exclusions are cumulative.
+        let extra = large.get_or_init(|| {
+            let remaining = |id| {
+                candidate(c, id)
+                    && row.as_ref().is_none_or(|r| r.contains(&id))
+                    && !matches!(&label_cache[c],crate::LabelOracle::Finite(r) if !r.contains(&id))
+            };
+            let count = row.as_ref().map_or(80, |r| {
+                r.iter().filter(|&&id| remaining(id)).take(80).count()
+            });
+            let budget = per_pair_timeout.map_or(cap, |t| {
+                t.saturating_mul(u32::try_from(count).unwrap_or(80))
+                    .min(cap)
+            });
+            source.large_row(c_id, end.min(Instant::now() + budget), |id| !remaining(id))
+        });
+        extra.as_ref().is_some_and(|labels| !labels.contains(&d))
     };
     let mut frontier: Vec<usize> = top_level.to_vec();
     // Phase 6: dedupe the walk. Dense subsumer lattices (e.g. GALEN's

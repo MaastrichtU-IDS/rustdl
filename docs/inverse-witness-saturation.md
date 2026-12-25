@@ -694,3 +694,108 @@ Run the saturation library tests filtered by `inverse_path` with
 `--include-ignored` and `RUSTDL_ORE_DIR` pointing to the ORE files
 to exercise the two new cases alongside the seven reductions and
 the 67 previously recovered conclusions.
+
+## Mirrored chains and larger countermodels
+
+Two independent opt-in switches extend the preceding experiment.
+
+* `RUSTDL_INVERSE_CHAINS=1` adds named binary chain rules before the
+  saturation worklist starts. For R ∘ S ⊑ T, it indexes the original
+  orientation and inverse(S) ∘ inverse(R) ⊑ inverse(T). Each named
+  replacement requires inclusion in **both** directions in the signed
+  hierarchy. This also transfers transitivity across a declared inverse.
+  A strict subrole does not inherit transitivity. Existing triples are
+  deduplicated and alias expansion stops after 16,384 candidate products.
+  Proof recording skips this pass because the existing provenance table
+  cannot cite the inverse premises. `INVERSE_CHAINS` reports additions
+  and whether expansion reached its cap.
+* `RUSTDL_LARGE_PROBE=1` extends the deadline-bounded local finite walk.
+  On the first candidate left open after a small row, try a single
+  additional row search with 8, 10, 11 and 12 elements (145, 90, 80
+  and 85 ms respectively). The budget is capped at 400 ms and the
+  remaining global time. With a known row the per-pair allowance times
+  its remaining candidate count also bounds this search. The existing
+  4- and 6-element row retains its own budget. Neither switch changes
+  default behavior.
+
+A source leases solver state by domain size. For example, the size-10
+slot can also serve ordinary class witnesses. Root and candidate
+literals are temporary assumptions. A conflict can relax optional
+exclusions, never the required prefix. Only an independently checked
+interpretation can exclude a parent. Every element contributes to the
+shared evidence cache. Neither failure nor finite UNSAT proves a link.
+`LARGE_PROBE` counts row attempts, verified results, solver leases that
+reused state, and elapsed microseconds. A verified row need not remove
+every candidate. More retained solver state can raise peak memory.
+
+### Regression protocol
+
+With the two new switches, `RUSTDL_SAT_WITNESS=1` and
+`RUSTDL_POSITIVE=1`, saturation alone recovered the four
+[HermiT-minimal examples](../scripts/ore-modules/README.md).
+Disabling only inverse chains reproduced all four misses.
+The unit controls check reversed leg order, aliases, strict subroles,
+duplicate suppression, expiring budgets, insufficient domains and
+changing exclusions across solver reuse.
+
+Run the full replay from the repository root with the original OFN
+files in `RUSTDL_ORE_DIR`. The two manifests capture a fixed population
+across runs, even when the timed walk visits different branches.
+
+```bash
+export RUSTDL_SAT_WITNESS=1 RUSTDL_POSITIVE=1 RUSTDL_INVERSE_CHAINS=1
+export RUSTDL_FINITE_INDEX=1 RUSTDL_COMPACT_SAT=1 RUST_MIN_STACK=33554432
+cargo test --locked --release -p owl-dl-saturation --lib inverse_ -- --include-ignored
+cargo test --locked --release -p owl-dl-reasoner --lib replay_module_counterexamples -- --ignored --nocapture
+```
+
+The replay uses the full source checker with indexed verification
+disabled. Each row first consumes existing evidence, then allows up to
+150 ms for the small schedule and 400 ms for the large one. It gives
+unresolved groups longer fresh searches, using the audit size hints
+only at this last step. Counters attribute each pair to the first
+stage that eliminates it. The timed walk can grant shorter budgets
+and its candidate sets differ, so these counts are separate from
+live benchmark results.
+
+### ORE measurements, 25 December 2026
+
+All four named/core reductions changed from missing to derived with
+inverse chains enabled in saturation alone. The replay verified all
+5,632 non-subsumptions against the original ontologies in 195.6 s.
+
+| ORE | Cached | Small | Large | Extended | Total |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 11196 | 138 | 732 | 1,495 | 403 | 2,768 |
+| 11553 | 501 | 309 | 1,357 | 697 | 2,864 |
+
+For the matched comparison, both arms used the previous positive and
+local finite walk configuration. Only RUSTDL_INVERSE_CHAINS and
+RUSTDL_LARGE_PROBE changed together. Each process used one Rayon
+thread and a 100 s budget. Processes ran concurrently on a shared host.
+The repeat run gave the following class-pair timeout counts and peak
+resident memory. The last column counts fixed replay pairs refuted
+by local probes during the enabled walk.
+
+| ORE | Off | On | MiB off | MiB on | Replay overlap |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1066 | 8,760 | 1,935 | 693 | 1,218 | — |
+| 11196 | 16,964 | 15,311 | 1,040 | 1,600 | 2,469/2,768 |
+| 11553 | 20,811 | 18,973 | 700 | 1,126 | 1,904/2,864 |
+| 15695 | 18,625 | 17,930 | 6,130 | 6,145 | — |
+
+Timeout totals fell from 65,160 to 54,149 in the repeat and from
+75,606 to 63,895 in the first run. Counts depend on walk order and
+deadline. Both runs preserved the named closure, empty classes and
+consistency status on all four. All remained incomplete, with consistency
+undetermined on 15695. Neither target gained full-source hierarchy links.
+
+The repeat matched on 181/181 broader inputs at 3 s and 23/24 stress
+inputs at 5 s. Both arms completed on 153 and 17 respectively. HermiT
+confirmed the three additional links on 10019. The first run matched
+180/181 and 23/24. HermiT confirmed all 121 links missing on 7361
+and both additions on 10019. Both arms agreed on both inputs at 15 s
+and recovered the affected links, though classifications remained
+incomplete. Separate HermiT checks confirmed 112 trusted refutations
+each on 5260 and 7712. Keep both switches opt-in given the memory
+cost and deadline sensitivity.

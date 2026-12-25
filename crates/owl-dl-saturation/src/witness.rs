@@ -466,6 +466,79 @@ mod tests {
     }
 
     #[test]
+    fn inverse_chain_reverses_legs_and_requires_equivalence() {
+        let o = parse_internal(&format!(
+            "{HEADER}Ontology(
+            InverseObjectProperties(:a :ar)
+            InverseObjectProperties(:b :br)
+            InverseObjectProperties(:c :cr)
+            EquivalentObjectProperties(:br :alias)
+            SubObjectPropertyOf(ObjectPropertyChain(:a :b) :c)
+            SubObjectPropertyOf(:strict :ar)
+            TransitiveObjectProperty(:a)
+            SubClassOf(:X ObjectSomeValuesFrom(:alias :Y))
+            SubClassOf(:Y ObjectSomeValuesFrom(:ar :Z))
+            SubClassOf(:Wrong ObjectSomeValuesFrom(:ar :Mid))
+            SubClassOf(:Mid ObjectSomeValuesFrom(:br :Z))
+            SubClassOf(ObjectSomeValuesFrom(:cr :Z) :Goal)
+            SubClassOf(:N ObjectSomeValuesFrom(:strict :M))
+            SubClassOf(:M ObjectSomeValuesFrom(:strict :Z))
+            SubClassOf(ObjectSomeValuesFrom(:strict :Z) :Bad)
+        )"
+        ));
+        let map = crate::build_role_super(&o);
+        let (mut rules, tseitin, n) = crate::collect_el_rules(&o, &map);
+        crate::add_inverse_chains(&o, &mut rules);
+        let count = rules.chain_axioms.len();
+        crate::add_inverse_chains(&o, &mut rules);
+        assert_eq!(count, rules.chain_axioms.len());
+        let mut engine = crate::WorklistEngine::new(
+            o.vocabulary.num_classes(),
+            n,
+            rules,
+            tseitin,
+            crate::freeze_role_super(&map),
+            false,
+            None,
+        );
+        engine.seed(&o);
+        engine.run();
+        let has = |x, y| engine.subsumers.contains(class(&o, x), class(&o, y));
+        assert!(has("X", "Goal"));
+        assert!(!has("Wrong", "Goal"));
+        assert!(!has("N", "Bad"));
+    }
+
+    #[test]
+    #[ignore = "requires inverse chains, positive and witness switches"]
+    fn inverse_chain_four_reductions() {
+        let dir =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/ore-modules");
+        for (id, a, b) in [
+            ("11196", "CL_1000359", "UBERON_0005636"),
+            ("11553", "UBERON_0000056", "UBERON_0005173"),
+        ] {
+            for (file, x, y) in [("named", a, b), ("core", "UBERON_0002126", "-")] {
+                let text = std::fs::read_to_string(dir.join(format!("{id}.{file}.owl"))).unwrap();
+                let o = parse_internal(&text);
+                let (mut e, _) = build_run_engine_with_reserved(&o);
+                assert!(!super::extend(&o, &mut e, None));
+                let get = |v: &str| {
+                    o.vocabulary
+                        .class_id(&format!("http://purl.obolibrary.org/obo/{v}"))
+                        .unwrap()
+                };
+                if y == "-" {
+                    assert!(e.is_unsat_class(get(x)));
+                } else {
+                    assert!(!e.is_unsat_class(get(x)));
+                    assert!(e.subsumers.contains(get(x), get(y)));
+                }
+            }
+        }
+    }
+
+    #[test]
     fn inverse_path_revisit_uses_new_filler_labels_without_leaking_context() {
         let o = parse_internal(&format!(
             "{HEADER}Ontology(

@@ -4225,6 +4225,63 @@ impl TseitinAllocator {
     }
 }
 
+// Named projections of signed chains. A strict subrole of an inverse
+// must not inherit transitivity: require equivalence in both directions.
+// Add these after ordinary lowering, before the worklist is constructed.
+// Proof mode needs a derivation referencing the inverse axioms too.
+fn add_inverse_chains(o: &InternalOntology, rules: &mut ElRules) {
+    let signed = build_signed_role_hierarchy(o);
+    let named = |role: Role| {
+        let mut ids: Vec<_> = signed
+            .signed_sub_roles(role)
+            .filter(|&r| !r.is_inverse() && signed.is_signed_sub(role, r))
+            .map(Role::role_id)
+            .collect();
+        ids.sort_unstable_by_key(|r| r.index());
+        ids
+    };
+    let mut seen: HashSet<_> = rules.chain_axioms.iter().copied().collect();
+    let before = rules.chain_axioms.len();
+    // Bound alias expansion, including duplicate products.
+    let mut left = 16384usize;
+    'axioms: for ax in &o.axioms {
+        let (r, s, t) = match ax {
+            Axiom::SubObjectPropertyOf {
+                sub: SubRolePath::Chain(parts),
+                sup,
+            } if parts.len() == 2 => (parts[0], parts[1], *sup),
+            Axiom::TransitiveRole(r) => (*r, *r, *r),
+            _ => continue,
+        };
+        for (a, b, c) in [(r, s, t), (s.flip(), r.flip(), t.flip())] {
+            let (xs, ys, zs) = (named(a), named(b), named(c));
+            if xs.is_empty() || ys.is_empty() || zs.is_empty() {
+                continue;
+            }
+            for &x in &xs {
+                for &y in &ys {
+                    for &z in &zs {
+                        if left == 0 {
+                            break 'axioms;
+                        }
+                        left -= 1;
+                        if seen.insert((x, y, z)) {
+                            rules.chain_axioms.push((x, y, z));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if std::env::var_os("RUSTDL_TIMING").is_some() {
+        eprintln!(
+            "INVERSE_CHAINS added={} capped={}",
+            rules.chain_axioms.len() - before,
+            left == 0
+        );
+    }
+}
+
 /// Wrapper around `collect_el_rules` that optionally builds a `ProofTrace`
 /// with axiom provenance tables filled in. When `record_proofs` is false, returns
 /// `(rules, tseitin, total_classes, None)` at zero extra cost.
@@ -4233,8 +4290,22 @@ fn collect_el_rules_with_provenance(
     role_super: &HashMap<RoleId, HashSet<RoleId>>,
     record_proofs: bool,
 ) -> (ElRules, TseitinAllocator, usize, Option<ProofTrace>) {
-    let (rules, tseitin, total_classes) = collect_el_rules(internal, role_super);
+    let (mut rules, tseitin, total_classes) = collect_el_rules(internal, role_super);
     if !record_proofs {
+        if std::env::var("RUSTDL_INVERSE_CHAINS").as_deref() == Ok("1")
+            && internal.axioms.iter().any(|ax| {
+                matches!(
+                    ax,
+                    Axiom::TransitiveRole(_)
+                        | Axiom::SubObjectPropertyOf {
+                            sub: SubRolePath::Chain(_),
+                            ..
+                        }
+                )
+            })
+        {
+            add_inverse_chains(internal, &mut rules);
+        }
         return (rules, tseitin, total_classes, None);
     }
 

@@ -108,9 +108,10 @@ impl PyClassification {
     /// #538: `(axioms, vacuous)`: n-ary axioms that repeated an operand, and those of
     /// them left with one operand. The operands are a set (OWL 2 Structural
     /// Specification §2.1), so `DisjointClasses(:C :C)` says nothing and
-    /// `DifferentIndividuals(:a :a :b)` says only `a ≠ b`. Not a give-up and never
-    /// counted against `completeness_guaranteed`; the same counts as the
-    /// `classify --json` field `collapsed_operands`.
+    /// `DifferentIndividuals(:a :a :b)` says only `a ≠ b`. Not a give-up; the same
+    /// counts as in the `classify --json` field `collapsed_operands`. A repeated class in
+    /// `DisjointClasses` or `DisjointUnion` makes `completeness_guaranteed` false, since
+    /// some reasoners read it as empty (#775).
     #[getter]
     fn collapsed_operands(&self) -> (u64, u64) {
         let c = self.inner.stats().collapsed_operands;
@@ -286,7 +287,8 @@ impl PyClassification {
 
     /// How many pairs the transitive closure of the recorded relation added (#448,
     /// `RUSTDL_CLASSIFY_CLOSE_MATRIX`, default on): pairs recorded "not subsumed" (a cut
-    /// or a trusted wedge `Sat`) that recorded subsumptions imply. Each is sound. It
+    /// or a trusted wedge `Sat`) that recorded subsumptions imply, and pairs that follow
+    /// from an edge reversed between two singleton classes (#775). Each is sound. It
     /// does not change `complete`. 0 when the closure is off (`=0`).
     #[getter]
     fn matrix_closure_added_pairs(&self) -> usize {

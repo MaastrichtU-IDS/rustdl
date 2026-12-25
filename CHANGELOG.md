@@ -7,6 +7,25 @@ All notable changes to rustdl are documented here. Format is based on
 ## [Unreleased]
 
 ### Fixed
+- RDF/XML input that declares a property as both an annotation and a data property is now
+  reported in `dropped`, and `classify` withholds its completeness guarantee. Literal values of
+  such a property are read as annotations; since 0.8.1 this could silently hide an
+  inconsistency (#775, #862).
+- `classify` finds the missing subsumptions between classes that are each equivalent to a
+  single individual: if `{b} ⊑ {a}`, the two are equal (#775, #863).
+- `rdf:XMLLiteral` values are recognised as distinct from text and the XML Schema types, so a
+  plain or language-tagged value outside an `rdf:XMLLiteral` range is a contradiction (#775, #864).
+- The union of `xsd:dateTime` and `xsd:dateTimeStamp` is read as `xsd:dateTime` instead of
+  being dropped (#775, #865).
+- A class that needs an `owl:rational` value of a property whose range lists only strings is
+  now unsatisfiable (#775, #866).
+- `classify` no longer guarantees completeness when a `DisjointClasses` or `DisjointUnion`
+  axiom repeats a class. The operands are still read as a set (#538), but some reasoners read
+  the repeat as making that class empty. `collapsed_operands.class_disjointness` counts these
+  axioms (#775, #867).
+- `classify` and `consistent` find more unsatisfiable classes and inconsistent ontologies at the
+  defaults: a node is no longer reused when its parent has obligations that the parent of
+  the node it is compared with lacks (#661, #839).
 - Preserve extra assertions on RDF/XML list cells. Count unmapped statements
   in `dropped` and withhold the completeness guarantee (#853).
 - `classify` and `consistent` no longer reuse a blocking node whose ancestors lack a

@@ -400,3 +400,89 @@ At 5 s the stress sample agreed on 23/24 pairs (17 complete in both).
 On 10019, where finite search was inactive, the compact arm omitted
 one link and added two. HermiT confirmed all three entailments and
 both arms returned all three at 15 s, still incomplete.
+
+## Relaxed parent queries and walk ordering
+
+Two independent options build on `RUSTDL_FINITE_WALK=1`. Both default
+to off.
+
+* `RUSTDL_PARENT_RETRY=1` retries a failed joint parent query at most
+  six times after a second-pass solve. Failed groups are queued until
+  all first attempts have run. Both passes share the existing two-fifths
+  allocation for group queries. Each revisit checks the latest evidence
+  before starting another 18 ms bounded query. A SAT conflict identifies
+  one optional exclusion to remove, preferring the last such literal
+  in assumption order. The root, all inactive-class assumptions and
+  at least one exclusion stay in place. A conflict says nothing about
+  subsumption. Only a verified interpretation contributes evidence.
+  A candidate left in the returned row still needs ordinary checking.
+  As before, evidence from all elements can narrow other rows.
+* `RUSTDL_WALK_ORDER=1` stably orders classes within each tier by the
+  number of earlier-tier candidates left in the finite row after
+  saturation and verified exclusions. Classes without a verified row
+  follow those with one. Ordering never removes a candidate or moves
+  a class across a tier boundary.
+
+`PARENT_RETRY` reports additional solves and verified recoveries.
+`WALK_TESTS` counts label-cache passes, misses and tableau calls inside
+the hierarchy walk. A verified recovery may only narrow a row and
+need not settle it. The regression tests cover a required parent, a
+disjunction needing two different witnesses, solver reuse, expiry and
+exhaustion of the six-retry limit.
+
+### Why a second pass
+
+The initial experiment retried conflicts immediately. On 1066 the
+combined settings reduced unvisited classes from 5405 to 4403 and
+pair timeouts from 6413 to 5875. On 15695 the number of unvisited
+classes rose from 17386 to 18232. The extra solves competed with first
+attempts. The revised implementation gives first attempts priority.
+All figures below use fresh paired runs of the revised implementation.
+
+### Matched deferred retry experiment
+
+The paired 100 s compact SAT protocol enabled both indexes, compact
+encoding, inverse witnesses, finite labels, coverage and joint parent
+queries in both arms. Only the two new flags changed. Build, tests and
+two additional 1066 jobs overlapped. These are single runs.
+
+| ORE | Markers off | Markers on | Unvisited off | Unvisited on | Pair cuts off | Pair cuts on |
+|---|---:|---:|---:|---:|---:|---:|
+| 1066 | 11505 | 9181 | 5405 | 4384 | 6097 | 4794 |
+| 11196 | 16869 | 16878 | 9942 | 9935 | 1788 | 1791 |
+| 11553 | 20025 | 20009 | 9242 | 9217 | 1905 | 1916 |
+| 15695 | 19137 | 18722 | 17759 | 17427 | 972 | 1000 |
+
+Markers include pre-walk and sweep cuts. Unvisited and pair cuts
+cover the hierarchy walk only. Total markers went from 67536 to
+64790 and verified models from 52689 to 55937. Summed elapsed time
+was 401.23 s in both arms. All four closures, empty classes and consistency
+statuses matched, retaining all 67 inverse-path links and the seven
+additional links on 15695. All were incomplete. Consistency remained
+undetermined on 15695. Neither arm recorded explicit trusted SAT
+refutations on these four inputs.
+
+Only 1066 recorded relaxed solves. Its 25782 additional SAT solves
+produced 2367 verified models after relaxation. Group time rose from
+18.43 to 33.31 s. The number of finite prunes increased from 83122 to
+151811. With only ordering enabled on 1066 there were 11435 markers,
+versus 9230 with only retries. The retry effect is larger here.
+The small differences due to ordering alone do not establish a
+reliable improvement.
+
+### Broader comparison
+
+All 181 original ORE pairs agreed at 3 s, with 147 complete in both
+arms. Only 5260 and 7712 entered finite search. In separate paired
+audit runs on these inputs at 3 and 15 s, HermiT confirmed all 484
+distinct refutations counted per ontology (241 and 243). The new
+settings produced 57 refutations absent from the corresponding
+baseline at 3 s and eight at 15 s. Both audited pairs agreed on
+closure, empty classes and consistency status at each limit.
+
+At 15 s the untraced follow-ups on 5260 and 7712 agreed, with markers
+falling from 2491 to 1783 and 2489 to 1781 respectively. The 5 s stress
+comparison agreed on 23/24 pairs (17 complete in both arms). On 10019
+the enabled run omitted two links and added one. Finite search was
+inactive there. HermiT confirmed all three links. Both arms returned
+all three with a 15 s budget and agreed, still incomplete.

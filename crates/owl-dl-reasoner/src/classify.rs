@@ -6161,30 +6161,30 @@ fn classify_top_down_internal_impl(
         let until = t_tier_walk + end.saturating_duration_since(t_tier_walk) * 2 / 5;
         // Visit cheap general roots first. Try a three-element joint
         // countermodel before spending separate pair budgets on a row.
-        for &c in &order {
-            if Instant::now() >= until {
-                break;
-            }
+        // Preserve the entire first pass. Only revisit failed groups if
+        // time remains in the same two-fifths allocation.
+        let mut failed = Vec::new();
+        let mut attempt = |c: usize, retry: bool| -> bool {
             let id = reported.class_id(c);
             if let crate::LabelOracle::Finite(labels) = &label_cache[c] {
                 if !labels.iter().any(|&d| candidate(c, d)) {
-                    continue;
+                    return false;
                 }
             } else if !matches!(label_cache[c], crate::LabelOracle::NoVerdict) {
-                continue;
+                return false;
             }
             if subsumer_counts[c] == subsumer_counts[order[0]] {
-                continue;
+                return false;
             }
             let prior = source.cached(id);
             if prior
                 .as_ref()
                 .is_some_and(|row| !row.iter().any(|&d| candidate(c, d)))
             {
-                continue;
+                return false;
             }
             groups += 1;
-            if let Some(mut row) = source.check_parents(id, until, |d| {
+            if let Some(mut row) = source.check_parents(id, until, retry, |d| {
                 !candidate(c, d) || prior.as_ref().is_some_and(|old| !old.contains(&d))
             }) {
                 verified += 1;
@@ -6192,7 +6192,24 @@ fn classify_top_down_internal_impl(
                     row.retain(|d| old.contains(d));
                 }
                 label_cache[c] = crate::LabelOracle::Finite(row);
+                false
+            } else {
+                true
             }
+        };
+        for &c in &order {
+            if Instant::now() >= until {
+                break;
+            }
+            if attempt(c, false) && source.parent_retry {
+                failed.push(c);
+            }
+        }
+        for c in failed {
+            if Instant::now() >= until {
+                break;
+            }
+            attempt(c, true);
         }
         // Every element in a verified model may also narrow another row.
         // Never replace a wedge verdict or widen a locally retained row.
@@ -6243,6 +6260,21 @@ fn classify_top_down_internal_impl(
         eprintln!(
             "PARENTS groups={groups} verified={verified} narrowed={narrowed} earlier_only={early} group_ms={group_ms}"
         );
+    }
+    let short_first =
+        walk && finite.is_some() && std::env::var("RUSTDL_WALK_ORDER").as_deref() == Ok("1");
+    let before_pass = stats.label_cache_pass_through;
+    let before_miss = stats.label_cache_misses;
+    let before_calls = stats.tableau_subsumption_calls;
+    // Keep tier boundaries and stable ties. Only finite rows provide
+    // checked upper bounds on the number of earlier-tier candidates.
+    if short_first {
+        for tier in &mut tiers {
+            tier.sort_by_cached_key(|&c| match &label_cache[c] {
+                crate::LabelOracle::Finite(row) => row.iter().filter(|&&d| candidate(c, d)).count(),
+                _ => usize::MAX,
+            });
+        }
     }
     for tier in &tiers {
         // Each tier member walks the snapshot of `direct_children`
@@ -6346,6 +6378,12 @@ fn classify_top_down_internal_impl(
     }
     stats.tier_walk_wall_ms = elapsed_ms(t_tier_walk);
     if finite.is_some() && std::env::var_os("RUSTDL_TIMING").is_some() {
+        eprintln!(
+            "WALK_TESTS short_first={short_first} pass={} misses={} tableau={}",
+            stats.label_cache_pass_through - before_pass,
+            stats.label_cache_misses - before_miss,
+            stats.tableau_subsumption_calls - before_calls
+        );
         let [unvisited, frontier] = walk_stops.map(std::sync::atomic::AtomicUsize::into_inner);
         let pair_cuts = stats.timed_out_pairs - pre_walk_cuts - unvisited - frontier;
         eprintln!("WALK_STOPS unvisited={unvisited} frontier={frontier} pair_cuts={pair_cuts}");

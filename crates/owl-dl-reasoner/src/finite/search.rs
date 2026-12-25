@@ -1,6 +1,8 @@
 //! Bounded candidate construction only. Search incompleteness can never
 //! establish unsatisfiability, and every candidate goes through verify.
-use super::{ClassId, Duration, Expr, HashMap, HashSet, Instant, Names, Source, verify::Model};
+use super::{
+    ClassId, Duration, Expr, HashMap, HashSet, Instant, Names, Query, Source, verify::Model,
+};
 use batsat::{Callbacks, Lit, Solver, SolverInterface, lbool};
 use std::sync::atomic::Ordering::Relaxed;
 struct Deadline(Instant);
@@ -470,7 +472,7 @@ impl Index {
     }
 }
 pub(super) fn find(source: &Source, root: usize, end: Instant) -> Option<HashSet<ClassId>> {
-    find_with_limit(source, root, end, None, false)
+    find_with_limit(source, root, end, None, Query::Label)
 }
 
 pub(super) fn find_with_limit(
@@ -478,7 +480,7 @@ pub(super) fn find_with_limit(
     root: usize,
     end: Instant,
     proven: Option<&dyn Fn(ClassId) -> bool>,
-    parents_only: bool,
+    query: Query,
 ) -> Option<HashSet<ClassId>> {
     let n = &source.names;
     let axs = &source.axioms;
@@ -499,7 +501,7 @@ pub(super) fn find_with_limit(
         .collect();
     source.select.record(start);
     // Keep distinct domain sizes in distinct solver slots.
-    let schedule: &[(usize, usize, u64)] = if parents_only {
+    let schedule: &[(usize, usize, u64)] = if query != Query::Label {
         &[(3, 3, 18)]
     } else if proven.is_some() {
         &[(0, 2, 12), (3, 3, 13)]
@@ -566,7 +568,7 @@ pub(super) fn find_with_limit(
         }
         let assumption_start = Instant::now();
         let root_lit = s.atom(root, 0, d);
-        let (assumptions, base_len) = if let Some(classes) = &s.classes {
+        let (mut assumptions, base_len) = if let Some(classes) = &s.classes {
             query_literals(
                 classes.iter().copied(),
                 true,
@@ -591,7 +593,31 @@ pub(super) fn find_with_limit(
         let encode_duration = phase_start.elapsed();
         let phase_start = Instant::now();
         let mut solved = s.b.solve_limited(&assumptions);
-        if !parents_only
+        let mut relaxed = false;
+        if query == Query::Retry {
+            // The core only suggests which optional exclusion to relax.
+            // Keep the entire required prefix, at least one exclusion and
+            // the original deadline. No negative result escapes this search.
+            for _ in 0..6 {
+                if solved != lbool::FALSE
+                    || assumptions.len() <= base_len + 1
+                    || Instant::now() >= until
+                {
+                    break;
+                }
+                let Some(offset) = assumptions[base_len..]
+                    .iter()
+                    .rposition(|lit| s.b.unsat_core_contains_var(lit.var()))
+                else {
+                    break;
+                };
+                assumptions.remove(base_len + offset);
+                source.relaxed.fetch_add(1, Relaxed);
+                relaxed = true;
+                solved = s.b.solve_limited(&assumptions);
+            }
+        }
+        if query == Query::Label
             && solved == lbool::FALSE
             && assumptions.len() > base_len
             && Instant::now() < until
@@ -649,6 +675,9 @@ pub(super) fn find_with_limit(
         release(s);
         source.decode.record(decode_start);
         if let Some(labels) = model.check(source, root, end) {
+            if relaxed {
+                source.recovered.fetch_add(1, Relaxed);
+            }
             return Some(labels);
         }
     }

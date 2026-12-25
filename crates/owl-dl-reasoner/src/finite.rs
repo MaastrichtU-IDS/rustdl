@@ -193,10 +193,20 @@ struct Evidence {
     elements: usize,
     updates: usize,
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Query {
+    Label,
+    Parents,
+    Retry,
+}
+
 pub(super) struct Source {
     selection: Option<search::Index>,
     verification: Option<verify::Index>,
     solvers: [std::sync::Mutex<Option<search::Search>>; 4],
+    pub(super) parent_retry: bool,
+    relaxed: AtomicUsize,
+    recovered: AtomicUsize,
     compact: bool,
     clauses: AtomicUsize,
     assumptions: Timer,
@@ -300,6 +310,9 @@ impl Source {
             checked: AtomicUsize::new(0),
             running: AtomicUsize::new(0),
             solvers: std::array::from_fn(|_| std::sync::Mutex::default()),
+            parent_retry: std::env::var("RUSTDL_PARENT_RETRY").as_deref() == Ok("1"),
+            relaxed: AtomicUsize::new(0),
+            recovered: AtomicUsize::new(0),
             compact: std::env::var("RUSTDL_COMPACT_SAT").as_deref() == Ok("1"),
             clauses: AtomicUsize::new(0),
             assumptions: Timer::default(),
@@ -348,6 +361,12 @@ impl Source {
             "SAT_CNF compact={} clauses={}",
             self.compact,
             self.clauses.load(Ordering::Relaxed)
+        );
+        eprintln!(
+            "PARENT_RETRY enabled={} solves={} verified={}",
+            self.parent_retry,
+            self.relaxed.load(Ordering::Relaxed),
+            self.recovered.load(Ordering::Relaxed)
         );
         for (name, t) in [
             ("assumptions", &self.assumptions),
@@ -432,7 +451,7 @@ impl Source {
             return crate::LabelOracle::Finite(row);
         }
         let limit = end.min(Instant::now() + Duration::from_millis(25));
-        if let Some(row) = self.try_witness(id, Some(limit), Some(&proven), false) {
+        if let Some(row) = self.try_witness(id, Some(limit), Some(&proven), Query::Label) {
             return crate::LabelOracle::Finite(row);
         }
         let start = Instant::now();
@@ -445,18 +464,28 @@ impl Source {
     }
 
     fn witness(&self, id: ClassId, limit: Option<Instant>) -> Option<HashSet<ClassId>> {
-        self.try_witness(id, limit, None, false)
+        self.try_witness(id, limit, None, Query::Label)
     }
-    // Exclusions are query-local. An unsuccessful group check contributes
-    // no evidence, including when a parent is genuinely entailed.
+    // A verified row may still include candidates after a relaxed query.
+    // Neither a failed group nor its conflict is evidence of entailment.
     pub(super) fn check_parents(
         &self,
         id: ClassId,
         end: Instant,
+        retry: bool,
         keep: impl Fn(ClassId) -> bool,
     ) -> Option<HashSet<ClassId>> {
         let limit = end.min(Instant::now() + Duration::from_millis(18));
-        self.try_witness(id, Some(limit), Some(&keep), true)
+        self.try_witness(
+            id,
+            Some(limit),
+            Some(&keep),
+            if retry && self.parent_retry {
+                Query::Retry
+            } else {
+                Query::Parents
+            },
+        )
     }
 
     fn try_witness(
@@ -464,7 +493,7 @@ impl Source {
         id: ClassId,
         limit: Option<Instant>,
         proven: Option<&dyn Fn(ClassId) -> bool>,
-        parents_only: bool,
+        query: Query,
     ) -> Option<HashSet<ClassId>> {
         let root = self.roots.get(id.index() as usize).copied().flatten()?;
         if self.running.fetch_add(1, Ordering::Relaxed) >= 2 {
@@ -475,7 +504,7 @@ impl Source {
         let end = limit.map_or(end, |x| x.min(end));
         self.attempts.fetch_add(1, Ordering::Relaxed);
         let r = if let Some(known) = proven {
-            search::find_with_limit(self, root, end, Some(known), parents_only)
+            search::find_with_limit(self, root, end, Some(known), query)
         } else {
             search::find(self, root, end)
         };
@@ -626,6 +655,48 @@ mod tests {
     }
 
     #[test]
+    fn relaxed_parent_query_keeps_entailed_class_and_reuses_other_witnesses() {
+        let mut s = fixture("SubClassOf(:A :B) SubClassOf(:A ObjectUnionOf(:C :D))").unwrap();
+        s.parent_retry = true;
+        let [a, b, c, d] = ["A", "B", "C", "D"].map(|v| s.ids[&key(&s, v)]);
+        let end = Instant::now() + Duration::from_secs(5);
+        assert!(
+            s.check_parents(a, Instant::now(), true, |_| false)
+                .is_none()
+        );
+        assert!(s.cached(a).is_none());
+        assert!(
+            s.check_parents(a, end, false, |id| id != b && id != c)
+                .is_none()
+        );
+        assert_eq!(s.relaxed.load(Ordering::Relaxed), 0);
+        let row = s
+            .check_parents(a, end, true, |id| id != b && id != c)
+            .unwrap();
+        assert!(row.contains(&a) && row.contains(&b) && row.contains(&d) && !row.contains(&c));
+        assert_eq!(s.recovered.load(Ordering::Relaxed), 1);
+        // Reversing the exclusion witnesses the other disjunct. Neither
+        // witness alone can eliminate both candidates from the cached row.
+        let row = s.check_parents(a, end, true, |id| id != d).unwrap();
+        assert!(row.contains(&a) && row.contains(&b) && !row.contains(&c) && !row.contains(&d));
+        assert!(s.check_parents(a, end, true, |id| id != b).is_none());
+        assert_eq!(s.cached(a).unwrap(), row);
+    }
+
+    #[test]
+    fn relaxed_parent_query_is_bounded_and_failure_is_inconclusive() {
+        let mut s =
+            fixture("SubClassOf(:A ObjectIntersectionOf(:B :C :D :E :F :G :H :I))").unwrap();
+        s.parent_retry = true;
+        let a = s.ids[&key(&s, "A")];
+        let end = Instant::now() + Duration::from_secs(5);
+        assert!(s.check_parents(a, end, true, |_| false).is_none());
+        assert!(s.cached(a).is_none());
+        assert_eq!(s.relaxed.load(Ordering::Relaxed), 6);
+        assert_eq!(s.recovered.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
     fn parent_group_exclusions_are_local_and_failure_publishes_nothing() {
         let s = fixture("SubClassOf(:A :B) DisjointClasses(:A :C)").unwrap();
         let a = s.ids[&key(&s, "A")];
@@ -633,13 +704,16 @@ mod tests {
         let c = s.ids[&key(&s, "C")];
         let end = Instant::now() + Duration::from_secs(5);
         // Asking to exclude B is impossible. Neither exclusion is evidence.
-        assert!(s.check_parents(a, end, |id| id != b && id != c).is_none());
+        assert!(
+            s.check_parents(a, end, false, |id| id != b && id != c)
+                .is_none()
+        );
         assert!(s.cached(a).is_none());
         assert_eq!(s.checked.load(Ordering::Relaxed), 0);
-        let row = s.check_parents(a, end, |id| id != c).unwrap();
+        let row = s.check_parents(a, end, false, |id| id != c).unwrap();
         assert!(row.contains(&a) && row.contains(&b) && !row.contains(&c));
         // Reusing the solver must not carry the negative C assumption.
-        let row = s.check_parents(c, end, |id| id != a).unwrap();
+        let row = s.check_parents(c, end, false, |id| id != a).unwrap();
         assert!(row.contains(&c) && !row.contains(&a));
         assert_eq!(s.checked.load(Ordering::Relaxed), 2);
     }
@@ -651,10 +725,13 @@ mod tests {
         let b = s.ids[&key(&s, "B")];
         let c = s.ids[&key(&s, "C")];
         let end = Instant::now() + Duration::from_secs(5);
-        assert!(s.check_parents(a, end, |id| id != b && id != c).is_none());
+        assert!(
+            s.check_parents(a, end, false, |id| id != b && id != c)
+                .is_none()
+        );
         assert!(s.cached(a).is_none());
-        assert!(s.check_parents(a, end, |id| id != b).is_some());
-        assert!(s.check_parents(a, end, |id| id != c).is_some());
+        assert!(s.check_parents(a, end, false, |id| id != b).is_some());
+        assert!(s.check_parents(a, end, false, |id| id != c).is_some());
         let row = s.cached(a).unwrap();
         assert!(row.contains(&a) && !row.contains(&b) && !row.contains(&c));
     }

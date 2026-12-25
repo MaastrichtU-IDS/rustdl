@@ -518,6 +518,11 @@ pub(super) fn find_with_limit(
     } else {
         schedule
     };
+    #[cfg(test)]
+    let schedule: &[(usize, usize, u64)] = match query {
+        Query::Module(size) => &[(4, size, 150_000)],
+        _ => schedule,
+    };
     for &(index, d, ms) in schedule {
         let slot = &source.solvers[index];
         if Instant::now() >= end {

@@ -1,0 +1,143 @@
+# ORE 11196 and 11553 module audit
+
+The 100 s runs at 6a646dec (local and positive switches enabled) logged
+5,632 distinct unresolved ordered pairs. **All 5,632 were refuted.**
+The audit found no missing positive subsumption in this sample. It
+does not cover pairs the walk never reached.
+
+| ORE | Sources | Pairs | HermiT on original | HermiT on intact STAR | Checked model on original |
+|---|---:|---:|---:|---:|---:|
+| 11196 | 63 | 2,768 | 373 | 1,013 | 1,382 |
+| 11553 | 149 | 2,864 | 1,905 | 798 | 161 |
+
+The last three columns partition the pairs. For each source A the
+signature includes A and all its traced candidate supers B. OWLAPI
+STAR locality extraction preserves entailments over this signature.
+A satisfiable A intersected with the complements of the candidates
+refutes every pair in the group. A failed joint test alone would say
+nothing about an individual pair. Only completed positive satisfiability
+answers count. The 17 remaining rows used finite models validated
+against every axiom of the original source with the verification index
+disabled. Bounded failure supplies no conclusion.
+
+## Independent classification
+
+Full-input HermiT classification exceeded available resources. For
+each row we separately classified an extracted ontology with HermiT
+using individual reuse. A 14 s limit per STAR classification left 83
+unfinished. For these we classified smaller subsets of the STAR module,
+keeping axioms mentioning a seed class and those without ordinary named
+classes. Positive consequences transfer by monotonicity. **No negative
+answer came from these slices.**
+
+| ORE | Intact STAR classifications | Smaller slices | Distinct named links | Missing from RustDL |
+|---|---:|---:|---:|---:|
+| 11196 | 14 | 49 | 6,555 | 0 |
+| 11553 | 115 | 34 | 5,194 | 0 |
+
+Counts are deduplicated within each ontology across all its classified
+modules. They include both directions of equivalence and exclude self
+and built-in pairs. No classified subset had an empty named class.
+RustDL comparison closes direct links and equivalences and handles
+empty subjects separately.
+
+## Four minimal saturation gaps
+
+These are diagnostic subsets of the source axioms. The original
+ontologies declare both transitive directions and RustDL already
+returns these four answers on the full inputs. Each reduced ontology
+is consistent. HermiT confirmed each conclusion and rejected it after
+every single logical axiom deletion (49 deletion checks). This proves
+subset minimality, without claiming minimum size. The full RustDL
+classifier also answers all four. With both witness switches enabled,
+saturation alone misses all four until transitivity of BFO_0000050
+is made explicit.
+
+| Fixture | Logical axioms | Entailment |
+|---|---:|---|
+| 11196.named.owl | 7 | CL_1000359 ⊑ UBERON_0005636 |
+| 11553.named.owl | 6 | UBERON_0000056 ⊑ UBERON_0005173 |
+| 11196.core.owl | 18 | UBERON_0002126 ⊑ ⊥ |
+| 11553.core.owl | 18 | UBERON_0002126 ⊑ ⊥ |
+
+The named examples were mined from two-edge paths and existential
+definitions. Both subjects are satisfiable. The bottom examples were
+reduced independently from STAR modules around the earlier empty-class
+finding by chunk deletion followed by single-axiom deletion in HermiT.
+
+**Rule to implement.** For inverse roles P = BFO_0000050 and
+H = BFO_0000051, transitive H implies transitive P. Reverse both
+premises, compose H, then reverse the result. More generally, mirror
+R ∘ S ⊑ T as inverse(S) ∘ inverse(R) ⊑ inverse(T). Resolve signed
+role equivalences before indexing. A strict subrole of a transitive
+role need not itself be transitive.
+
+For the named cases, A ⊑ ∃P.B and B ⊑ ∃P.C now imply A ⊑ ∃P.C.
+Combining that with the inherited type D fires D ⊓ ∃P.C ⊑ E.
+The bottom cases also need occurrence-local inverse propagation.
+A selected part of 2126 inherits its link back to 2126 and, by
+transitivity, to 1896. The intermediate type 2308 is obtained via
+7635 and 9662 on 11196, or via 2028 and 0955 on 11553 (UBERON
+suffixes). The selected part then gains 9050 and 11775. Following
+its required part reaches a witness part of both 0010 and 1017,
+which the source forbids. Do not copy those local labels onto the
+global filler. Restoring just P transitivity was sufficient in all
+four cases. For the 5,632 traced pairs the evidence instead favors
+improving countermodel search and sharing.
+
+## Reproduction
+
+Run from this directory with JDK 21, Python 3, ROBOT_JAR pointing to
+a ROBOT jar containing OWLAPI and HermiT, RUSTDL_ORE_DIR pointing to
+the original OFN files, and RESULTS pointing to the matching full
+RustDL JSON outputs named 11196-1.json and 11553-1.json. The two TSV
+manifests freeze the exact trace sample. Each line contains
+classification scope, counterexample source, subject and candidates.
+The obo: prefix expands to http://purl.obolibrary.org/obo/. A suffix
+on finite selects a replay domain size. Row numbers start at zero.
+
+```bash
+set -eu
+out=$(mktemp -d)
+javac -cp "$ROBOT_JAR" -d "$out" ModuleAudit.java ClassifyModule.java
+audit() { java -Xmx4g -cp "$out:$ROBOT_JAR" ModuleAudit "$@"; }
+for id in 11196 11553; do
+  src="$RUSTDL_ORE_DIR/ore_ont_$id.owl"
+  audit check "$src" "$id"
+  audit extract "$src" "$id" "$out/$id"
+  j=0
+  while read -r kind evidence rest; do
+    file="$out/$id/$j.$kind"
+    python3 classify.py "$file.ofn" "$out" > "$file.tmp"
+    mv "$file.tmp" "$file.tsv"
+    case "$evidence" in
+      full) audit probe "$src" "$id" "$j" ;;
+      module) audit probe "$out/$id/$j.star.ofn" "$id" "$j" ;;
+    esac
+    j=$((j+1))
+  done < "$id.tsv"
+  python3 compare.py "$id" "$RESULTS/$id-1.json" "$out/$id"
+done
+```
+
+HermiT runtime varied with serialization order and JVM settings, especially
+for rows 16 and 27 of 11196. The replay wrapper allows 30 s per attempt
+and retries with two shuffled axiom orders in fresh processes. If those
+attempts fail, a final 2 GiB process gets 300 s in original order.
+The probe command checks one entire row. Treat any timeout or
+unresolved output as unknown. To replay the other 17 rows from the
+repository root, use a release build and allow several minutes.
+
+```bash
+RUSTDL_FINITE_INDEX=1 RUSTDL_COMPACT_SAT=1 RUST_MIN_STACK=33554432 \
+cargo test --locked --release -p owl-dl-reasoner --lib \
+  replay_module_counterexamples -- --ignored --nocapture
+```
+
+SHA-256 inputs
+
+```
+1cbb23dab9cca051b02114cb2744f742d06156480cb3fa51acb785f0d5437a8d  ore_ont_11196.owl
+070c1fbc06385549f6788b2882c8cd9e44aa9e6d3afb3fc2a9a415c47ae8100e  ore_ont_11553.owl
+53cd275c8e4c0dad1fc2c1c34174876795cd7d6b6926e1444adcbb0cb3c7ab26  robot.jar
+```

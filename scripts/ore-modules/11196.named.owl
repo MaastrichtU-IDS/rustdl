@@ -1,0 +1,9 @@
+Ontology(
+SubClassOf(<http://purl.obolibrary.org/obo/CL_1000359> ObjectSomeValuesFrom(<http://purl.obolibrary.org/obo/BFO_0000050> <http://purl.obolibrary.org/obo/UBERON_0001154>))
+SubClassOf(<http://purl.obolibrary.org/obo/UBERON_0001154> ObjectSomeValuesFrom(<http://purl.obolibrary.org/obo/BFO_0000050> <http://purl.obolibrary.org/obo/UBERON_0001153>))
+EquivalentClasses(<http://purl.obolibrary.org/obo/UBERON_0005636> ObjectIntersectionOf(ObjectSomeValuesFrom(<http://purl.obolibrary.org/obo/BFO_0000050> <http://purl.obolibrary.org/obo/UBERON_0001153>) <http://purl.obolibrary.org/obo/UBERON_0000483>))
+SubClassOf(<http://purl.obolibrary.org/obo/CL_1000359> <http://purl.obolibrary.org/obo/UBERON_0005911>)
+SubClassOf(<http://purl.obolibrary.org/obo/UBERON_0005911> <http://purl.obolibrary.org/obo/UBERON_0000483>)
+InverseObjectProperties(<http://purl.obolibrary.org/obo/BFO_0000050> <http://purl.obolibrary.org/obo/BFO_0000051>)
+TransitiveObjectProperty(<http://purl.obolibrary.org/obo/BFO_0000051>)
+)

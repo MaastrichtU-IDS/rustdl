@@ -201,6 +201,8 @@ enum Query {
     Local,
     #[cfg(test)]
     Replay,
+    #[cfg(test)]
+    Module(usize),
 }
 
 pub(super) struct Source {
@@ -811,6 +813,71 @@ mod tests {
             let remaining: usize = rows.values().map(HashSet::len).sum();
             println!("REPLAY {id} total={total} remaining={remaining}");
             assert_eq!(remaining, 0);
+        }
+    }
+
+    // These are search hints for a fixed corpus, never semantic bounds.
+    // Always check the model against the original input, not a module.
+    #[test]
+    #[ignore = "requires RUSTDL_ORE_DIR and extended SAT budgets"]
+    fn replay_module_counterexamples() {
+        use std::{fs, path::PathBuf};
+        let files = PathBuf::from(std::env::var_os("RUSTDL_ORE_DIR").unwrap());
+        for (id, expected) in [("11196", 1382), ("11553", 161)] {
+            let path = files.join(format!("ore_ont_{id}.owl"));
+            let mut s = source(&fs::read_to_string(path).unwrap()).unwrap();
+            s.verification = None;
+            let file = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../../scripts/ore-modules")
+                .join(format!("{id}.tsv"));
+            let mut checked = 0;
+            for line in fs::read_to_string(file).unwrap().lines() {
+                let mut fields = line.split('\t');
+                let Some(hint) = fields.nth(1).unwrap().strip_prefix("finite") else {
+                    continue;
+                };
+                let mut ids = fields.map(|name| {
+                    let iri = name.replace("obo:", "http://purl.obolibrary.org/obo/");
+                    s.ids[&s.names.m[&format!("<{iri}>")]]
+                });
+                let a = ids.next().unwrap();
+                let targets: HashSet<_> = ids.collect();
+                let root = s.roots[a.index() as usize].unwrap();
+                let mut sizes = vec![4, 6, 8, 12];
+                if !hint.is_empty() {
+                    sizes = vec![hint.parse().unwrap()];
+                }
+                let success = sizes.into_iter().any(|size| {
+                    assert!((2..=16).contains(&size));
+                    s.solvers[4].lock().unwrap().take();
+                    let deadline =
+                        Instant::now() + Duration::from_secs(if hint.is_empty() { 5 } else { 150 });
+                    let result = search::find_with_limit(
+                        &s,
+                        root,
+                        deadline,
+                        Some(&|b| !targets.contains(&b)),
+                        Query::Module(size),
+                    );
+                    if result.is_some_and(|labels| labels.is_disjoint(&targets)) {
+                        println!(
+                            "verified {id} {} size={size} pairs={}",
+                            s.names.v[root],
+                            targets.len()
+                        );
+                        true
+                    } else {
+                        false
+                    }
+                });
+                assert!(
+                    success,
+                    "no verified countermodel for {id} {}",
+                    s.names.v[root]
+                );
+                checked += targets.len();
+            }
+            assert_eq!(checked, expected);
         }
     }
 

@@ -798,6 +798,8 @@ struct Snapshot {
     pending_gen: PendingGen,
     /// #480: the parked generating clauses, carried like `pending_gen`.
     parked: PendingGen,
+    /// [`RefusalHistory::mark`] at save time.
+    parent_refused_mark: (usize, usize),
 }
 
 /// Phase 1b.5 lazy expansion state for snapshot replay. When set
@@ -1282,7 +1284,8 @@ pub struct HyperEngine<'c> {
     /// How many classes a node had when the parent check last refused it this
     /// blocker. If it has more now, the refusal led to progress and is not counted
     /// again: a finite expansion must not reach the limit by rescanning.
-    parent_refused_at: std::cell::RefCell<hashbrown::HashMap<(HNode, HNode), usize>>,
+    /// It follows the graph on a restore; the count does not.
+    parent_refused_at: std::cell::RefCell<RefusalHistory>,
     /// A debug shadow scan is running: record no parent refusal.
     shadow_scan: bool,
     /// See [`Self::dropped_time`].
@@ -2065,6 +2068,69 @@ fn file_by_guard(by_guard: &mut ByGuard, guards: impl Iterator<Item = ClassId>, 
 
 /// `≤n role.qualifier`, as recorded on a node.
 type Maximum = (Role, Option<ClassId>, u32);
+
+/// For each node and blocker that the parent check refused, how many classes the
+/// node had the last time. A log of the changes takes an abandoned branch back out.
+#[derive(Debug, Default, Clone)]
+struct RefusalHistory {
+    classes: hashbrown::HashMap<(HNode, HNode), usize>,
+    /// Each changed pair with the count it had before, oldest change first.
+    log: Vec<((HNode, HNode), Option<usize>)>,
+    /// How often the history was cleared. A mark from before a clear is void.
+    clears: usize,
+}
+
+impl RefusalHistory {
+    /// Record a refusal, and return the count of the pair's last one.
+    fn note(&mut self, pair: (HNode, HNode), classes: usize) -> Option<usize> {
+        let last = self.classes.insert(pair, classes);
+        if last != Some(classes) {
+            self.log.push((pair, last));
+        }
+        last
+    }
+
+    fn clear(&mut self) {
+        self.classes.clear();
+        self.log.clear();
+        self.clears += 1;
+    }
+
+    fn mark(&self) -> (usize, usize) {
+        (self.clears, self.log.len())
+    }
+
+    /// Undo the changes since `mark`. `classes_of` gives a node's restored number
+    /// of classes, `None` for one that is gone. A pair first refused since then keeps
+    /// an entry if both nodes remain, so that growth from here on is progress.
+    fn undo_to(
+        &mut self,
+        (clears, len): (usize, usize),
+        classes_of: impl Fn(HNode) -> Option<usize>,
+    ) {
+        let len = if clears == self.clears { len } else { 0 };
+        if self.log.len() <= len {
+            return;
+        }
+        let mut kept: Vec<((HNode, HNode), Option<usize>)> = Vec::new();
+        for (pair, last) in self.log.drain(len..).rev() {
+            if let Some(last) = last {
+                self.classes.insert(pair, last);
+                continue;
+            }
+            let restored = classes_of(pair.0).filter(|_| classes_of(pair.1).is_some());
+            if let Some(restored) = restored {
+                let classes = self.classes.get_mut(&pair).expect("a logged pair");
+                *classes = restored.min(*classes);
+                kept.push((pair, None));
+            } else {
+                self.classes.remove(&pair);
+            }
+        }
+        // Still first refused since any earlier mark.
+        self.log.append(&mut kept);
+    }
+}
 
 /// #661: a blocked child may still owe its parent something: a rule over the
 /// edge between them that puts a maximum on the parent, or demands a witness of
@@ -3806,7 +3872,7 @@ impl<'c> HyperEngine<'c> {
             && self.missing_parent_constraint(&self.nodes[n.index()], &self.nodes[m.index()]);
         if owes && !self.shadow_scan {
             let labels = self.nodes[n.index()].labels.len();
-            let last = self.parent_refused_at.borrow_mut().insert((n, m), labels);
+            let last = self.parent_refused_at.borrow_mut().note((n, m), labels);
             if last.is_none_or(|last| labels <= last) {
                 hit.set(hit.get() + 1);
             }
@@ -7782,6 +7848,7 @@ impl<'c> HyperEngine<'c> {
             self.nn_possible
         };
         Snapshot {
+            parent_refused_mark: self.parent_refused_at.get_mut().mark(),
             nodes: self.nodes.snapshot(self.cow_nodes),
             representative: self.representative.clone(),
             neq: self.neq.clone(),
@@ -7821,6 +7888,12 @@ impl<'c> HyperEngine<'c> {
 
     fn restore(&mut self, saved: Snapshot) {
         self.nodes = saved.nodes;
+        let nodes = &self.nodes;
+        self.parent_refused_at
+            .get_mut()
+            .undo_to(saved.parent_refused_mark, |n| {
+                (n.index() < nodes.len()).then(|| nodes[n.index()].labels.len())
+            });
         // #613 part B: the memo names a state this restore abandons.
         self.block_memo = None;
         // #613 B4: take the abandoned branch's label-index entries back out (labels
@@ -18342,6 +18415,105 @@ mod block_cache_parity_tests {
         }
         assert!(!engine.is_blocked(child));
         assert_eq!(engine.parent_refusals(), 10, "a new attempt starts afresh");
+    }
+
+    /// #839: the history of refused pairs follows the graph through a restore, and
+    /// the count does not. A node cut back to fewer classes makes progress again
+    /// when it grows, and one that reuses the number of a removed node starts afresh.
+    #[test]
+    fn a_restore_takes_back_the_history_of_parent_refusals() {
+        let role = Role::Named(RoleId::new(0));
+        let counted = Role::Named(RoleId::new(1));
+        let (common, end) = (ClassId::new(1), ClassId::new(2));
+        let clauses = [DlClause {
+            body: vec![Atom::Role(role, X, 1), Atom::Class(end, 1)],
+            head: vec![Atom::AtMost(counted, None, 1, X)],
+        }];
+        let grow = |engine: &mut HyperEngine<'_>, n: HNode, classes: std::ops::Range<u32>| {
+            for class in classes {
+                engine.add_label(n, ClassId::new(class), DepSet::EMPTY);
+            }
+        };
+        let older = |engine: &mut HyperEngine<'_>| {
+            let older = chain(engine, HNode(0), &[role; 2], common);
+            grow(engine, older, 10..20);
+            let above = engine.nodes[older.index()].parent.expect("parent");
+            engine.nodes[above.index()].at_most.push((counted, None, 1));
+            older
+        };
+        // The refusals counted by one more scan of `n`.
+        let scan = |engine: &mut HyperEngine<'_>, n: HNode| {
+            engine.block_memo = None;
+            let before = engine.parent_refusals();
+            assert!(!engine.is_blocked(n));
+            engine.parent_refusals() - before
+        };
+        // Whether the pair was refused before the branch too.
+        for before in [false, true] {
+            let mut engine = HyperEngine::new(&clauses, ClassId::new(0)).with_double_blocking();
+            engine.equal_parent_labels = true;
+            older(&mut engine);
+            let start = engine.new_node();
+            let child = chain(&mut engine, start, &[role; 2], common);
+            if before {
+                assert_eq!(scan(&mut engine, child), 1);
+            }
+            let outer = engine.save();
+            let inner = engine.save();
+            grow(&mut engine, child, 10..14);
+            assert_eq!(scan(&mut engine, child), usize::from(!before));
+            // A node of the branch. Its classes differ from the child's, which would
+            // otherwise block it.
+            let removed = chain(&mut engine, start, &[role; 2], common);
+            grow(&mut engine, removed, 14..18);
+            assert_eq!(scan(&mut engine, removed), 1);
+            // A blocker of the branch, older than a child of the branch.
+            older(&mut engine);
+            let last = chain(&mut engine, start, &[role; 2], common);
+            grow(&mut engine, last, 18..19);
+            assert_eq!(scan(&mut engine, last), 2);
+            let count = engine.parent_refusals();
+            for saved in [inner, outer] {
+                engine.restore(saved);
+                assert_eq!(engine.parent_refusals(), count, "the count stays");
+                let history = &engine.parent_refused_at.get_mut().classes;
+                let len = engine.nodes.len();
+                assert_eq!(history.len(), 1, "{history:?}");
+                for ((n, m), classes) in history {
+                    assert!(n.index() < len && m.index() < len);
+                    assert!(*classes <= engine.nodes[n.index()].labels.len());
+                }
+            }
+            grow(&mut engine, child, 10..11);
+            assert_eq!(scan(&mut engine, child), 0, "progress in another branch");
+            assert_eq!(scan(&mut engine, child), 1, "none since");
+            // The same number, more classes than the removed node had.
+            let again = chain(&mut engine, start, &[role; 2], common);
+            assert_eq!(again, removed);
+            grow(&mut engine, again, 10..18);
+            assert_eq!(scan(&mut engine, again), 1, "a new node");
+        }
+        // A mark from before a new attempt must not keep its entries.
+        let mut engine = HyperEngine::new(&clauses, ClassId::new(0)).with_double_blocking();
+        engine.equal_parent_labels = true;
+        older(&mut engine);
+        let start = engine.new_node();
+        let child = chain(&mut engine, start, &[role; 2], common);
+        assert_eq!(scan(&mut engine, child), 1);
+        let saved = engine.save();
+        engine.reset_guard_refusals();
+        let removed = chain(&mut engine, start, &[role; 2], common);
+        grow(&mut engine, removed, 14..15);
+        assert_eq!(scan(&mut engine, removed), 1);
+        engine.restore(saved);
+        assert!(engine.parent_refused_at.get_mut().classes.is_empty());
+        // A scan only meets older blockers, so a removed one never blocks a node that
+        // stays; the history does not rely on it.
+        let mut history = RefusalHistory::default();
+        let mark = history.mark();
+        history.note((HNode(1), HNode(2)), 3);
+        history.undo_to(mark, |n| (n.index() < 2).then_some(3));
+        assert!(history.classes.is_empty() && history.log.is_empty());
     }
 
     /// #839: the next stage follows from the refusals of the base and of the probe

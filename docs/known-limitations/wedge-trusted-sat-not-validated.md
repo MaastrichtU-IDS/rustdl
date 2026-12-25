@@ -50,8 +50,10 @@ order:
 
 The parent limit counts pairs of a node and a refused blocker. A pair counts again
 only if the node has gained no class since, so a finite expansion that is refused
-the same 256 blockers after each of 64 steps stays below it. One that needs more
-than 16,384 different pairs is still cut off, even if it would end in a clash. The
+the same 256 blockers after each of 64 steps stays below it. An expansion that needs
+more than 16,384 different pairs is still cut off, even if it would end in a clash.
+The limit counts refusals without progress, so it does not bound the number of
+checks; only the time budgets do. The
 path limit counts every refusal. In both cases a weaker attempt can then answer
 `Sat`, which is trusted: the class is missed and `incomplete` stays `false`.
 

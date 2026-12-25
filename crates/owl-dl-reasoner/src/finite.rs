@@ -204,6 +204,7 @@ enum Query {
     Rescue,
     Class,
     ParentWitness,
+    Regroup,
     #[cfg(test)]
     Replay,
     #[cfg(test)]
@@ -602,6 +603,15 @@ impl Source {
         keep: impl Fn(ClassId) -> bool,
     ) -> Option<HashSet<ClassId>> {
         self.try_witness(id, Some(end), Some(&keep), Query::ParentWitness)
+    }
+
+    pub(super) fn regroup_row(
+        &self,
+        id: ClassId,
+        end: Instant,
+        keep: impl Fn(ClassId) -> bool,
+    ) -> Option<HashSet<ClassId>> {
+        self.try_witness(id, Some(end), Some(&keep), Query::Regroup)
     }
 
     pub(super) fn class_witness(&self, id: ClassId, end: Instant) -> bool {
@@ -1140,6 +1150,20 @@ mod tests {
         assert!(row.contains(&c) && row.contains(&b) && !row.contains(&d));
         assert!(source.parent_witness(d, end, |_| true).is_none());
         assert!(source.cached(d).is_none());
+    }
+
+    #[test]
+    fn regrouping_keeps_entailed_labels_and_discards_the_solver() {
+        let s = fixture("SubClassOf(:A :B) SubClassOf(:A ObjectUnionOf(:C :D))").unwrap();
+        let [a, b, c, d] = ["A", "B", "C", "D"].map(|v| s.ids[&key(&s, v)]);
+        let end = Instant::now() + Duration::from_secs(3);
+        assert!(s.regroup_row(a, Instant::now(), |_| true).is_none());
+        assert!(s.regroup_row(a, end, |id| id != b).is_none());
+        assert!(s.cached(a).is_none());
+        let row = s.regroup_row(a, end, |id| id != c && id != d).unwrap();
+        assert!(row.contains(&b));
+        assert_ne!(row.contains(&c), row.contains(&d));
+        assert!(s.solvers[11].lock().unwrap().is_none());
     }
 
     #[test]

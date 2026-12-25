@@ -6206,10 +6206,10 @@ fn classify_top_down_internal_impl(
         let grouped = if large_walk && witnessed * 4 > label_cache.len() * 3 {
             remaining * 72 / 100
         } else if constrained {
-            // Reserve at least half the short walk (up to 15 seconds)
+            // Reserve two fifths of the short walk (up to 12 seconds)
             // for individual probes and larger-domain rescues.
-            let reserve = (remaining / 2).min(std::time::Duration::from_secs(15));
-            (remaining * 2 / 3).min(remaining.saturating_sub(reserve))
+            let reserve = (remaining * 2 / 5).min(std::time::Duration::from_secs(12));
+            (remaining * 3 / 4).min(remaining.saturating_sub(reserve))
         } else {
             remaining * 40 / 100
         };
@@ -7387,6 +7387,7 @@ fn find_direct_parents_top_down(
     let large = std::cell::OnceCell::new();
     let focus = [const { std::cell::OnceCell::new() }; 5];
     let rescue = std::cell::OnceCell::new();
+    let regroup = std::cell::OnceCell::new();
     let locally_refuted = |d: owl_dl_core::ClassId| {
         let (Some(source), Some(end)) = (local_source, global_deadline) else {
             return false;
@@ -7488,6 +7489,16 @@ fn find_direct_parents_top_down(
             if *target == d && known && (!extended || labels.is_some()) {
                 break;
             }
+        }
+        // A hard row can still have many live candidates after all
+        // focused searches. Try their intersection once in a fresh
+        // domain, using the evidence accumulated during this walk.
+        if extended && known && focus.last().is_some_and(|s| s.get().is_some()) {
+            let retry = regroup.get_or_init(|| {
+                let prior = source.cached(c_id)?;
+                source.regroup_row(c_id, end, |id| !prior.contains(&id) || !candidate(c, id))
+            });
+            return retry.as_ref().is_some_and(|labels| !labels.contains(&d));
         }
         false
     };

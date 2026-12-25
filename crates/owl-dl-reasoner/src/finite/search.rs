@@ -78,9 +78,9 @@ pub(super) struct Search {
     yes: Lit,
     vars: Atoms,
     scratch: Vec<Lit>,
-    fillers: HashMap<(usize, usize), Lit>,
+    fillers: hashbrown::HashMap<(usize, usize), Lit>,
     // Full definitions only. Assumptions never become part of this key.
-    existentials: HashMap<(usize, usize, usize), Lit>,
+    existentials: hashbrown::HashMap<(usize, usize, usize), Lit>,
     n: usize,
     cnf: usize,
     end: Instant,
@@ -139,8 +139,8 @@ impl Search {
             classes: compact.then(Vec::new),
             vars: Atoms::default(),
             scratch: Vec::with_capacity(3),
-            fillers: HashMap::new(),
-            existentials: HashMap::new(),
+            fillers: hashbrown::HashMap::new(),
+            existentials: hashbrown::HashMap::new(),
             n: d,
             cnf: 0,
             encoded: vec![false; count],
@@ -185,8 +185,8 @@ impl Search {
                 let right = self.atom(name, i + 1, self.n);
                 self.short([!equal, left, !right]);
                 // Under equal, 01 is forbidden. Only 10 breaks the tie.
-                let differs = self.and(vec![left, !right]);
-                equal = self.and(vec![equal, !differs]);
+                let differs = self.and_pair(left, !right);
+                equal = self.and_pair(equal, !differs);
             }
         }
     }
@@ -206,6 +206,25 @@ impl Search {
         }
         v
     }
+    // Match and()'s constant folding, variable order and three clauses
+    // without allocating a temporary vector per possible successor.
+    fn and_pair(&mut self, a: Lit, b: Lit) -> Lit {
+        if a == !self.yes || b == !self.yes {
+            return !self.yes;
+        }
+        if a == self.yes {
+            return b;
+        }
+        if b == self.yes {
+            return a;
+        }
+        let x = self.var();
+        self.short([!x, a]);
+        self.short([!x, b]);
+        self.short([!a, !b, x]);
+        x
+    }
+
     fn and(&mut self, mut a: Vec<Lit>) -> Lit {
         if a.contains(&!self.yes) {
             return !self.yes;
@@ -255,7 +274,7 @@ impl Search {
                         lit
                     }
                 };
-                self.and(vec![edge, value])
+                self.and_pair(edge, value)
             })
             .collect()
     }
@@ -336,10 +355,10 @@ impl Search {
                 for j in 0..self.n {
                     let edge = self.edge(names, args[off].t, i, j);
                     let filler = self.exp(names, &args[off + 1], j);
-                    let witness = self.and(vec![edge, filler]);
+                    let witness = self.and_pair(edge, filler);
                     for count in (1..=threshold).rev() {
-                        let t = self.and(vec![witness, dp[count - 1]]);
-                        dp[count] = self.or(vec![dp[count], t]);
+                        let t = self.and_pair(witness, dp[count - 1]);
+                        dp[count] = !self.and_pair(!dp[count], !t);
                     }
                 }
                 if op == "ObjectMaxCardinality" {
@@ -706,6 +725,8 @@ pub(super) fn find_with_limit(
         &[(8, 145), (12, 255), (12, 400)]
     } else if let Query::Focus(size) = query {
         &[(size, 550)]
+    } else if query == Query::Regroup {
+        &[(11, 330)]
     } else if query == Query::ParentWitness {
         &[(6, 30)]
     } else if query == Query::Class {
@@ -749,7 +770,8 @@ pub(super) fn find_with_limit(
         } else {
             d
         };
-        let private = portfolio || matches!(query, Query::Focus(_) | Query::Rescue);
+        let private =
+            portfolio || matches!(query, Query::Focus(_) | Query::Rescue | Query::Regroup);
         let ordered = portfolio && (order_first == (attempt == 1));
         // Keep the shorter portfolio unchanged when the caller supplied
         // only the standard row budget. An extended row can spend its
@@ -882,8 +904,8 @@ pub(super) fn find_with_limit(
             // No further incremental encoding on a private solver.
             // Retain only the atoms needed to decode a successful model.
             s.classes = None;
-            s.existentials = HashMap::new();
-            s.fillers = HashMap::new();
+            s.existentials = hashbrown::HashMap::new();
+            s.fillers = hashbrown::HashMap::new();
             s.encoded = Vec::new();
         }
         source.assumptions.record(assumption_start);
@@ -897,7 +919,7 @@ pub(super) fn find_with_limit(
         let mut relaxed = false;
         if matches!(
             query,
-            Query::Retry | Query::Local | Query::Large | Query::ParentWitness
+            Query::Retry | Query::Local | Query::Large | Query::ParentWitness | Query::Regroup
         ) {
             // The core only suggests which optional exclusion to relax.
             // Keep the entire required prefix, at least one exclusion and

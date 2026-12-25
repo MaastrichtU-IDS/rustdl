@@ -1434,3 +1434,97 @@ HermiT confirmed all 1,484 disputed links, including the link missed
 by the candidate on 10019. It also confirmed all 962 distinct trusted
 refutations in each candidate run on 1066, and all 112 on 5260 and
 109 on 7712 in the separate 3 s and 15 s audits.
+
+### Adaptive saturation rows and bounded retries after ec2e4cc
+
+The closure and its transpose, plus the two matrices used to deduplicate
+queued pairs, now choose storage per row for initial universes of 8,193
+through 50,000 class IDs. Short rows hold up to 128 sorted IDs. Inserting
+the 129th distinct ID promotes that row to a bitset. Smaller universes
+still use dense matrices and larger ones use sparse sets. All paths
+enumerate IDs in ascending order. The transitivity filter uses bitwise
+subtraction when every participating row is a bitset. A regression test
+compares promotion, duplicates, growth and subtraction with dense rows.
+
+Binary conjunctions in the finite encoder reuse the clause buffer.
+The literal order, constant folding and variable order match the general
+conjunction encoder. The two lookup tables for fillers and existential
+definitions use hashbrown.
+
+When the timed large walk has pre-walk cuts and at most three quarters
+of its rows have finite witnesses, grouped queries reserve two fifths
+of the walk or 12 seconds, whichever is less, for individual probes.
+They spend at most three quarters of the walk. After five focused
+searches on a difficult root with a witness, the extended walk can
+make one fresh size-11 attempt on the remaining candidates, with
+a 330 ms solve budget and the global deadline. Only exclusions from
+a checked model count. A disjunction test checks that relaxing the
+group leaves entailed labels intact and the private solver is discarded.
+
+The table compares ec2e4cc with this change. As above, each matched
+pair used the same input hash, release flags and one Rayon worker per
+process. The first four comparisons ran together. The target repeats
+and first short runs overlapped the broader evaluation. The other
+repeats overlapped the second short runs.
+Two additional short comparisons ran with no broader evaluation in
+progress, reversing target order in the last one.
+
+| Budget | ORE | Unvisited roots | Pair timeouts | All markers | Peak MiB |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 100 s | 1066 | 0 → 0 | 134 → 134 | 748 → 743 | 428 → 335 |
+| 100 s | 11196 | 7,407 → 7,233 | 77 → 23 | 10,701 → 10,475 | 656 → 365 |
+| 100 s | 11553 | 8,447 → 8,432 | 27 → 1 | 17,186 → 17,129 | 432 → 297 |
+| 100 s | 15695 | 5,499 → 5,075 | 1 → 1 | 5,505 → 5,081 | 4,579 → 3,815 |
+| 100 s repeat | 11196 | 7,583 → 7,423 | 58 → 32 | 10,895 → 10,681 | 655 → 393 |
+| 100 s repeat | 11553 | 8,461 → 8,452 | 22 → 1 | 17,204 → 17,151 | 411 → 335 |
+| 60 s | 11196 | 8,895 → 8,639 | 54 → 1 | 13,069 → 12,379 | 656 → 364 |
+| 60 s | 11553 | 8,778 → 8,683 | 4 → 1 | 17,738 → 17,626 | 414 → 321 |
+| 60 s repeat | 11196 | 8,867 → 8,594 | 23 → 32 | 12,958 → 12,288 | 655 → 363 |
+| 60 s repeat | 11553 | 8,786 → 8,693 | 22 → 1 | 17,766 → 17,637 | 415 → 302 |
+| 100 s repeat | 1066 | 0 → 0 | 159 → 137 | 783 → 698 | 421 → 330 |
+| 100 s repeat | 15695 | 4,910 → 4,290 | 1 → 1 | 4,917 → 4,296 | 4,579 → 3,801 |
+| 60 s additional | 11196 | 8,380 → 8,064 | 69 → 23 | 11,839 → 11,447 | 656 → 368 |
+| 60 s additional | 11553 | 8,668 → 8,584 | 17 → 1 | 17,566 → 17,441 | 407 → 311 |
+| 60 s reversed | 11196 | 8,390 → 8,085 | 76 → 23 | 11,863 → 11,473 | 656 → 387 |
+| 60 s reversed | 11553 | 8,673 → 8,583 | 17 → 1 | 17,571 → 17,440 | 427 → 297 |
+
+Across all six comparisons each candidate trace covered the fixed
+82 and 72 exclusions and the full 2,768 and 2,864 pairs respectively.
+All matched runs agreed on named closure, empty classes and consistency
+status. They remained incomplete.
+
+Across the four short comparisons individual pair timeouts summed to
+222 versus 79 on 11196 and 60 versus 4 on 11553. The second short
+comparison on 11196 regressed from 23 to 32. UBERON_2001950 accounted
+for 31 of those 32. Both targets had fewer unvisited roots and fewer
+total timeout markers in every comparison. The 100 s improvements
+on 11553 were small, just 15 and 9 additional roots.
+
+On 15695 peak process RSS dropped by 764 and 778 MiB. Time to label
+construction fell from 26.95 to 21.47 s and from 28.84 to 23.62 s.
+All four traces recorded 2,555,890 initial facts. Unvisited roots fell
+by 424 and 620. On 1066 every run visited all roots.
+
+The release library suites passed 462 reasoner, 131 saturation and 445
+core tests. All seven inverse-path reductions, 67 original conclusions,
+four module controls and indexed verifier checks passed. Indexed
+selection agreed with a full scan on 512 roots of 15695. The separate
+full-source replay verified all 5,632 pairs in 13.52 s, including 95
+extended retries.
+
+At 3 s, 179/181 broader inputs agreed, including all 153 finished by
+both builds. On 11695 only the candidate reached a consistency verdict.
+HermiT confirmed consistency. The named hierarchies agreed. On 7361
+the candidate added 1,482 links as both builds timed out during
+preparation. At 5 s, 23/24 stress inputs agreed, including all 21
+finished by both builds. On 10019 the candidate added two links and
+missed one. No disputed link involved a finite attempt.
+
+HermiT confirmed all 1,485 disputed links. For each subject the check
+tested whether the subject could violate the conjunction of its
+disputed parents. Both builds recovered every disputed link and
+agreed on all three hierarchies at 15 s. On 7361 only the candidate
+reached a consistency verdict at 15 s. Both agreed at 30 s. These
+reruns remained incomplete. HermiT also verified all 961 and 962
+distinct candidate refutations on 1066, and 112 on 5260 and 109 on
+7712 in the separate 3 s and 15 s audits.

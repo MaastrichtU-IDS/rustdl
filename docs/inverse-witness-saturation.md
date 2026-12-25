@@ -963,3 +963,78 @@ finite probe. The new run lacked 3,221 closure links at 3 s. Both recovered
 all of them at 15 s, still incomplete. HermiT independently confirmed
 all 3,221 links. HermiT also confirmed 108 distinct
 trusted refutations on 5260 and 104 on 7712 in the separate audit.
+
+### Independent SAT memory and remaining walk pairs
+
+Against 6666bce, dense probes now discard the size-8 state and release
+idle size-4, size-6 and size-12 solvers before building the independent
+size-12 searches. Active leases are unaffected. Private solvers shed
+construction caches before solving. The first size-12 attempt can use
+350 ms within the original 400 ms group budget. Ordering goes first
+when at least a quarter of direct existential restrictions repeat a role.
+Otherwise plain search goes first.
+
+With large probes enabled, each root can make a further private
+attempt to exclude the first surviving candidate. This costs up to
+260 ms at size 11 in addition to the group budgets. A verified row
+permits one distinct follow-up at size 12 for up to 200 ms. The global
+deadline bounds both.
+Failure is inconclusive. Only checked models contribute exclusions.
+This remains experimental and opt-in.
+
+The prior walks missed 144 and 148 pairs in LOCAL, with 138 in common.
+Three full-source replays of the 154 distinct pairs verified all 154
+each time without the verification index. Both builds also verified
+all 24 dense rows across two rounds, both orders and 300/350/400 ms.
+
+On 11553 an earlier size-10 retry left UBERON_0010312 against
+UBERON_0000061 open in both runs. In isolation that query timed out
+at 260 ms on size 10 and verified at sizes 11 and 12 in 184 and 88 ms.
+The scheduler uses no ontology identifiers.
+
+All four reduced positive and bottom examples still required the
+inverse-chain switch. The separate replay verified all 5,632 pairs in
+15.07 s, including one extended retry on 11196.
+
+The 100 s matched runs used the preceding flags and one Rayon thread
+per process. For 11196 and 11553 both builds also emitted final
+verified label intersections (baseline plus the same reporting code).
+LOCAL counts explicit walk exclusions among the original 5,632.
+Evidence includes checked rows from other phases, even if a timeout
+had already been recorded. Neither measure establishes completeness.
+
+| Run | ORE | LOCAL | Evidence | Timeout markers | Peak RSS (MiB) |
+| --- | --- | ---: | ---: | ---: | ---: |
+| First | 1066 | — | — | 4,477 → 1,141 | 1,019 → 1,005 |
+| First | 11196 | 2,679 → 2,699 | 2,747 → 2,764 | 14,296 → 13,791 | 1,449 → 1,352 |
+| First | 11553 | 2,793 → 2,862 | 2,794 → 2,862 | 18,704 → 18,158 | 1,084 → 1,042 |
+| First | 15695 | — | — | 12,533 → 13,218 | 6,153 → 6,141 |
+| Repeat | 11196 | 2,687 → 2,702 | 2,758 → 2,768 | 14,516 → 13,890 | 1,372 → 1,362 |
+| Repeat | 11553 | 2,793 → 2,863 | 2,794 → 2,863 | 18,777 → 18,005 | 1,063 → 1,069 |
+
+Both comparisons preserved the 201 difficult exclusions in LOCAL.
+The first covered 154/154 prior gaps with evidence (89 LOCAL), the
+repeat 153/154 (87 LOCAL). Both covered the full 622-pair subset with
+evidence. The first left four other pairs on UBERON_0013127 and two
+on UBERON_0000124 without evidence. The latter two had baseline evidence.
+All six were covered in the repeat, which instead missed UBERON_0011288
+against UBERON_0000479 on 11553. The separate replay checked that pair.
+Named closures, empty classes and consistency statuses matched throughout
+the 100 s runs. All remained incomplete. Peak RSS varied with load and
+rose slightly on 11553 in the repeat. Timeout markers rose on 15695.
+
+At 3 s the broader comparison matched on 180/181, with both builds
+finished on 153. At 5 s the stress comparison matched on 23/24, with
+both finished on 17. On 7361 both exhausted the deadline in preparation.
+The new runs omitted 723 links on 7361 and two on 10019. Neither input
+made a finite SAT attempt. HermiT confirmed all 725 links. Both builds
+recovered every link and agreed with a 15 s budget, still incomplete.
+The separate 3 s and 15 s trust audit confirmed all 111 distinct
+refutations on 5260 and all 111 on 7712 with HermiT.
+
+Three additional alternating process pairs running replay_dense_roots
+alone had essentially unchanged median peak RSS (259.44 → 259.42 MiB
+from wait4). This test starts without the preceding walk's pooled small
+solvers. Both builds checked all 36 rows in these measurements. The
+full-run reductions therefore do not establish lower standalone peak
+memory for an isolated dense search.

@@ -589,13 +589,20 @@ impl Index {
 // successor assignments. Try the ordered search first in this case.
 fn repeated_role(source: &Source, relevant: &[usize], root: usize) -> bool {
     let mut roles = HashSet::new();
-    relevant.iter().any(|&i| {
+    let mut count = 0;
+    for &i in relevant {
         let ax = &source.axioms[i];
-        source.names.v[ax.t] == "SubClassOf"
+        if source.names.v[ax.t] == "SubClassOf"
             && ax.a[0].t == root
             && source.names.v[ax.a[1].t] == "ObjectSomeValuesFrom"
-            && !roles.insert(ax.a[1].a[0].t)
-    })
+        {
+            count += 1;
+            roles.insert(ax.a[1].a[0].t);
+        }
+    }
+    // A single repeated role in a broad mix of unrelated restrictions
+    // is a poor predictor of interchangeable successors.
+    count > 0 && roles.len() * 4 <= count * 3
 }
 
 // Pick a deterministic vocabulary for the ordering, starting with the
@@ -676,6 +683,8 @@ pub(super) fn find_with_limit(
     } else if query == Query::Large {
         // The last slot is only used for dense rows.
         &[(8, 145), (12, 255), (12, 400)]
+    } else if let Query::Focus(size) = query {
+        &[(size, 260)]
     } else if query != Query::Label {
         &[(3, 18)]
     } else if proven.is_some() {
@@ -703,8 +712,18 @@ pub(super) fn find_with_limit(
         if query == Query::Large && attempt == 2 && !portfolio {
             break;
         }
+        let private = portfolio || matches!(query, Query::Focus(_));
         let ordered = portfolio && (order_first == (attempt == 1));
-        let ms = if portfolio && attempt == 1 { 260 } else { ms };
+        let ms = if portfolio && attempt == 1 { 350 } else { ms };
+        // Release idle smaller solvers before the first private allocation.
+        if portfolio && attempt == 1 {
+            for size in [4, 6] {
+                source.solvers[size]
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .take();
+            }
+        }
         let slot = &source.solvers[d];
         if Instant::now() >= end {
             return None;
@@ -715,13 +734,13 @@ pub(super) fn find_with_limit(
         // concurrent queries cannot mutate a live solver or share assumptions.
         // Fresh encodings give both attempts stable variable order,
         // independent of earlier rows and their learned clauses.
-        let prior = if portfolio {
-            None
-        } else {
-            slot.lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .take()
-        };
+        // Evict the idle size-12 solver before allocating an independent
+        // replacement. Never disturb another worker's active lease.
+        let prior = slot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+            .filter(|_| !private);
         let prior = prior.filter(|old| {
             if !source.adaptive {
                 return true;
@@ -805,6 +824,14 @@ pub(super) fn find_with_limit(
                 .filter_map(|(t, i, j, v)| (j == d).then_some((t, i, v)));
             query_literals(classes, false, root_lit, root, &on, source, proven)
         };
+        if private {
+            // No further incremental encoding on a private solver.
+            // Retain only the atoms needed to decode a successful model.
+            s.classes = None;
+            s.existentials = HashMap::new();
+            s.fillers = HashMap::new();
+            s.encoded = Vec::new();
+        }
         source.assumptions.record(assumption_start);
         source.encode.record(phase_start);
         if Instant::now() >= until {
@@ -858,7 +885,8 @@ pub(super) fn find_with_limit(
         s.queries += 1;
         // Bound accumulated clauses, assumptions and learned state.
         let release = |state: Search| {
-            if !portfolio
+            if !private
+                && !dense
                 && !retire
                 && state.queries < 64
                 && state.cnf < 500_000
@@ -1113,11 +1141,14 @@ mod tests {
         let mut seed = Search::new(8, source.axioms.len(), end, true);
         seed.cnf = 150_000;
         *source.solvers[8].lock().expect("slot") = Some(seed);
+        *source.solvers[12].lock().expect("slot") =
+            Some(Search::new(12, source.axioms.len(), end, true));
         // Element 1 is not A. Ordering by A first therefore rules out
         // every A after it, yet nine A elements are required.
         let class = source.ids[&root];
         assert!(source.large_row(class, end, |_| true).is_some());
         assert!(source.cached(class).is_some());
+        assert!(source.solvers[8].lock().expect("slot").is_none());
         assert!(source.solvers[12].lock().expect("slot").is_none());
     }
 

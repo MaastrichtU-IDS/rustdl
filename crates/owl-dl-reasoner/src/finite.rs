@@ -200,6 +200,7 @@ enum Query {
     Retry,
     Local,
     Large,
+    Focus(usize),
     #[cfg(test)]
     Replay,
     #[cfg(test)]
@@ -361,6 +362,19 @@ impl Source {
             e.updates,
             self.hits.load(Ordering::Relaxed)
         );
+        // Optional audit of verified rows, including evidence obtained
+        // before the local walk. Never feed trace input to the reasoner.
+        if std::env::var("RUSTDL_TRACE_EVIDENCE").as_deref() == Ok("1") {
+            use std::fmt::Write as _;
+            for (root, row) in &e.rows {
+                let mut line = String::new();
+                for id in std::iter::once(root).chain(row) {
+                    let name = self.roots[id.index() as usize].expect("verified source class");
+                    let _ = write!(line, "\t{}", self.names.v[name]);
+                }
+                eprintln!("FINITE_ROW{line}\tEND");
+            }
+        }
         eprintln!(
             "INCREMENTAL overlap_resets={} cost_resets={} reused={} appended={} retained={}",
             self.overlap_resets.load(Ordering::Relaxed),
@@ -549,6 +563,27 @@ impl Source {
             self.large_verified.fetch_add(1, Ordering::Relaxed);
         }
         row
+    }
+
+    // A private model for a candidate that survived both
+    // group attempts. Never relax the exclusion or publish a failure.
+    pub(super) fn focus_row(
+        &self,
+        id: ClassId,
+        target: ClassId,
+        follow_up: bool,
+        end: Instant,
+    ) -> Option<HashSet<ClassId>> {
+        let (size, ms) = if follow_up { (12, 200) } else { (11, 260) };
+        if Instant::now() >= end {
+            return None;
+        }
+        self.try_witness(
+            id,
+            Some(end.min(Instant::now() + Duration::from_millis(ms))),
+            Some(&|other| other != target),
+            Query::Focus(size),
+        )
     }
 
     fn try_witness(
@@ -984,6 +1019,23 @@ mod tests {
         s.prepare_local_walk();
         assert!(s.solvers[12].lock().unwrap().is_some());
         for size in [10, 11] {
+            assert!(s.solvers[size].lock().unwrap().is_none());
+        }
+    }
+
+    #[test]
+    fn focused_retry_never_accepts_an_entailed_exclusion_or_reuses_the_solver() {
+        let s = fixture("SubClassOf(:A :B) SubClassOf(:A ObjectUnionOf(:C :D))").unwrap();
+        let [a, b, c, d] = ["A", "B", "C", "D"].map(|v| s.ids[&key(&s, v)]);
+        let end = Instant::now() + Duration::from_secs(3);
+        assert!(s.focus_row(a, c, true, Instant::now()).is_none());
+        assert!(s.focus_row(a, b, true, end).is_none());
+        assert!(s.cached(a).is_none());
+        let first = s.focus_row(a, c, false, end).unwrap();
+        assert!(first.contains(&b) && first.contains(&d) && !first.contains(&c));
+        let next = s.focus_row(a, d, true, end).unwrap();
+        assert!(next.contains(&b) && !next.contains(&c) && !next.contains(&d));
+        for size in [11, 12] {
             assert!(s.solvers[size].lock().unwrap().is_none());
         }
     }
@@ -1425,11 +1477,12 @@ mod tests {
     fn residual_groups(
         s: &Source,
         id: &str,
+        suffix: &str,
     ) -> std::collections::BTreeMap<String, HashSet<ClassId>> {
         use std::{fs, path::PathBuf};
         let traces = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../scripts/ore-modules");
         let mut groups = std::collections::BTreeMap::<String, HashSet<ClassId>>::new();
-        for line in fs::read_to_string(traces.join(format!("{id}.residual.tsv")))
+        for line in fs::read_to_string(traces.join(format!("{id}.{suffix}.tsv")))
             .unwrap()
             .lines()
         {
@@ -1454,7 +1507,7 @@ mod tests {
         let mut s = source(&std::fs::read_to_string(path).unwrap()).unwrap();
         s.verification = None;
         s.compact = true;
-        let mut rows: Vec<_> = residual_groups(&s, "11196")
+        let mut rows: Vec<_> = residual_groups(&s, "11196", "residual")
             .into_iter()
             .filter(|(_, r)| r.len() >= 90)
             .collect();
@@ -1496,14 +1549,24 @@ mod tests {
     #[test]
     #[ignore = "requires ORE sources and fixed walk residuals"]
     fn profile_large_rows() {
+        profile_rows("residual", [249, 373]);
+    }
+
+    #[test]
+    #[ignore = "requires ORE sources and the union of two timed walks"]
+    fn profile_walk_gaps() {
+        profile_rows("gaps", [82, 72]);
+    }
+
+    fn profile_rows(suffix: &str, expected_counts: [usize; 2]) {
         use std::{fs, path::PathBuf};
         let files = PathBuf::from(std::env::var_os("RUSTDL_ORE_DIR").unwrap());
 
-        for (id, expected) in [("11196", 249), ("11553", 373)] {
+        for (id, expected) in ["11196", "11553"].into_iter().zip(expected_counts) {
             let path = files.join(format!("ore_ont_{id}.owl"));
             let mut s = source(&fs::read_to_string(path).unwrap()).unwrap();
             s.verification = None;
-            let groups = residual_groups(&s, id);
+            let groups = residual_groups(&s, id, suffix);
             let mut unresolved = 0;
             let mut total = 0;
             for (root, targets) in groups {
@@ -1530,6 +1593,17 @@ mod tests {
                     if let Some(labels) = row {
                         left.retain(|d| labels.contains(d));
                     }
+                }
+                if suffix == "gaps"
+                    && let Some(&target) = left.iter().min_by_key(|id| id.index())
+                    && let Some(labels) = s.focus_row(
+                        class,
+                        target,
+                        false,
+                        Instant::now() + Duration::from_millis(260),
+                    )
+                {
+                    left.retain(|d| labels.contains(d));
                 }
                 unresolved += left.len();
                 if !left.is_empty() {

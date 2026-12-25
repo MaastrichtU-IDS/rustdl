@@ -7224,6 +7224,8 @@ fn find_direct_parents_top_down(
     // fresh model search at every step of its walk.
     let local = std::cell::OnceCell::new();
     let large = std::cell::OnceCell::new();
+    let focus = std::cell::OnceCell::new();
+    let second = std::cell::OnceCell::new();
     let locally_refuted = |d: owl_dl_core::ClassId| {
         let (Some(source), Some(end)) = (local_source, global_deadline) else {
             return false;
@@ -7288,7 +7290,22 @@ fn find_direct_parents_top_down(
             });
             source.large_row(c_id, end.min(Instant::now() + budget), |id| !remaining(id))
         });
-        extra.as_ref().is_some_and(|labels| !labels.contains(&d))
+        if extra.as_ref().is_some_and(|labels| !labels.contains(&d)) {
+            return true;
+        }
+        // A single model may choose one side of a disjunction. Allow
+        // one distinct follow-up if we already have a verified witness.
+        let known = row.is_some() || extra.is_some();
+        let (first, labels) = focus.get_or_init(|| (d, source.focus_row(c_id, d, false, end)));
+        if labels.as_ref().is_some_and(|r| !r.contains(&d)) {
+            return true;
+        }
+        *first != d
+            && (known || labels.is_some())
+            && second
+                .get_or_init(|| source.focus_row(c_id, d, true, end))
+                .as_ref()
+                .is_some_and(|r| !r.contains(&d))
     };
     let mut frontier: Vec<usize> = top_level.to_vec();
     // Phase 6: dedupe the walk. Dense subsumer lattices (e.g. GALEN's

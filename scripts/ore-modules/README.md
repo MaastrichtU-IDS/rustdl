@@ -200,3 +200,29 @@ between trials. The DENSE lines count exclusions verified against the
 full source without the verification index. The test requires at least
 one full verified row per root. Use the individual trial counts to
 measure sensitivity, since wall time varies with load.
+
+### Misses across two timed walks
+
+The two 100 s walks at 6666bce missed 144 and 148 of the fixed 5,632
+pairs in their LOCAL traces. The union in the two `.gaps.tsv` files
+has 154 distinct pairs (82 on 11196 and 72 on 11553). These files
+use the same grouped format as the 622-pair subset. Replay them with
+the preceding test command, substituting `profile_walk_gaps` for
+`replay_dense_roots` and setting `RUSTDL_COMPACT_SAT=1`. Inspect the
+RESIDUAL counts. The test checks manifest sizes and reports timed
+coverage without asserting a wall-clock threshold.
+
+For full walks, use `RUSTDL_TIMING=1 RUSTDL_TRACE_PAIRS=1
+RUSTDL_TRACE_EVIDENCE=1` alongside the finite walk flags. Compare
+traces from the same original ontology, one classification per log.
+
+```bash
+python3 scripts/ore-modules/coverage.py --gaps 11196 before.log after.log
+python3 scripts/ore-modules/coverage.py --gaps --evidence 11196 before.log after.log
+```
+
+The first command counts explicit LOCAL refutations. The second also
+counts exclusions from the final verified label intersections. A target
+absent from an intersection was absent in at least one checked model
+of that root. Such evidence can precede the walk or arrive after a
+timeout. It does not imply the walk visited or resolved the pair.

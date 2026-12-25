@@ -218,7 +218,11 @@ impl Paths<'_> {
         }
     }
 
-    fn scan(&mut self, deadline: Option<Instant>) -> Option<Vec<(ClassId, Delta)>> {
+    fn scan(
+        &mut self,
+        changed: Option<&[bool]>,
+        deadline: Option<Instant>,
+    ) -> Option<Vec<(ClassId, Delta)>> {
         let e = self.e;
         let mut out = Vec::new();
         let mut steps = 0usize;
@@ -235,6 +239,9 @@ impl Paths<'_> {
                     return None;
                 }
                 let f = e.facts[i];
+                if changed.is_some_and(|row| !row[k] && !row[f.target.index() as usize]) {
+                    continue;
+                }
                 for &(a, b, c) in &e.rules.chain_axioms {
                     if e.is_sub_role(f.role, a)
                         && self.reverse[f.role.index() as usize].contains(&b)
@@ -273,6 +280,13 @@ impl Paths<'_> {
                         return None;
                     }
                     let g = e.facts[i];
+                    if changed.is_some_and(|row| {
+                        !row[id as usize]
+                            && !row[m.index() as usize]
+                            && !row[g.target.index() as usize]
+                    }) {
+                        continue;
+                    }
                     let mut leaf = Delta::default();
                     for j in 0..self.compose(r, g.role).len() {
                         let t = self.compose(r, g.role)[j];
@@ -320,10 +334,45 @@ pub(super) fn extend(
     if std::env::var("RUSTDL_SAT_WITNESS").as_deref() != Ok("1") || !has_polarity_axioms(o) {
         return false;
     }
-    apply(o, e, deadline)
+    if std::env::var("RUSTDL_POSITIVE").as_deref() == Ok("1") {
+        refine(o, e, deadline)
+    } else {
+        apply(o, e, deadline)
+    }
+}
+
+// A first roll-up can change a type used by another witness. Revisit
+// paths touching a changed endpoint or intermediate class. This is a
+// bounded selection heuristic, not a completeness or fixed-point test.
+fn refine(o: &InternalOntology, e: &mut WorklistEngine, deadline: Option<Instant>) -> bool {
+    let counts = |e: &WorklistEngine, k: usize| {
+        let c = ClassId::new(u32::try_from(k).expect("id fits u32"));
+        (
+            e.facts_by_sub[k].len(),
+            e.subsumers.subsumers_count(c),
+            e.is_unsat_class(c),
+        )
+    };
+    let before: Vec<_> = (0..e.facts_by_sub.len()).map(|k| counts(e, k)).collect();
+    if apply(o, e, deadline) {
+        return true;
+    }
+    let changed: Vec<_> = (0..e.facts_by_sub.len())
+        .map(|k| before.get(k) != Some(&counts(e, k)))
+        .collect();
+    changed.iter().any(|&v| v) && round(o, e, deadline, Some(&changed))
 }
 
 fn apply(o: &InternalOntology, e: &mut WorklistEngine, deadline: Option<Instant>) -> bool {
+    round(o, e, deadline, None)
+}
+
+fn round(
+    o: &InternalOntology,
+    e: &mut WorklistEngine,
+    deadline: Option<Instant>,
+    changed: Option<&[bool]>,
+) -> bool {
     let start = Instant::now();
     if deadline.is_some_and(|t| start >= t) {
         return true;
@@ -346,7 +395,7 @@ fn apply(o: &InternalOntology, e: &mut WorklistEngine, deadline: Option<Instant>
         joins: HashMap::new(),
         chains: HashMap::new(),
     };
-    let Some(rows) = paths.scan(deadline) else {
+    let Some(rows) = paths.scan(changed, deadline) else {
         return true;
     };
     let scan = start.elapsed();
@@ -413,6 +462,56 @@ mod tests {
                     "{path:?} {sub} <= {sup}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn inverse_path_revisit_uses_new_filler_labels_without_leaking_context() {
+        let o = parse_internal(&format!(
+            "{HEADER}Ontology(
+            InverseObjectProperties(:r :back)
+            InverseObjectProperties(:s :rev)
+            SubClassOf(:A ObjectSomeValuesFrom(:r :B))
+            SubClassOf(:Other ObjectSomeValuesFrom(:r :B))
+            SubClassOf(:B ObjectSomeValuesFrom(:s :C))
+            SubClassOf(ObjectSomeValuesFrom(:rev :B) :K)
+            SubClassOf(ObjectSomeValuesFrom(:s :K) :D)
+            SubClassOf(ObjectSomeValuesFrom(:back :A) :P)
+            SubClassOf(ObjectIntersectionOf(:P :D) :G)
+            SubClassOf(ObjectSomeValuesFrom(:r :G) :H)
+        )"
+        ));
+        let c = |s| class(&o, s);
+        let (mut first, _) = build_run_engine_with_reserved(&o);
+        assert!(!apply(&o, &mut first, None));
+        assert!(first.subsumers.contains(c("B"), c("D")));
+        assert!(!first.subsumers.contains(c("A"), c("H")));
+
+        let (mut e, _) = build_run_engine_with_reserved(&o);
+        assert!(super::refine(&o, &mut e, Some(std::time::Instant::now())));
+        assert!(!super::refine(&o, &mut e, None));
+        assert!(e.subsumers.contains(c("A"), c("H")));
+        assert!(!e.is_unsat_class(c("A")));
+        assert!(!e.subsumers.contains(c("Other"), c("H")));
+        assert!(!e.subsumers.contains(c("B"), c("P")));
+        assert!(!e.subsumers.contains(c("B"), c("G")));
+        assert!(!e.subsumers.contains(c("C"), c("K")));
+    }
+
+    #[test]
+    #[ignore = "requires RUSTDL_ORE_DIR"]
+    fn inverse_path_revisit_ore_bottom() {
+        let dir = std::path::PathBuf::from(std::env::var_os("RUSTDL_ORE_DIR").unwrap());
+        for id in [11196, 11553] {
+            let path = dir.join(format!("ore_ont_{id}.owl"));
+            let o = parse_internal(&std::fs::read_to_string(path).unwrap());
+            let (mut e, _) = build_run_engine_with_reserved(&o);
+            let x = o
+                .vocabulary
+                .class_id("http://purl.obolibrary.org/obo/UBERON_0002126")
+                .unwrap();
+            assert!(!super::refine(&o, &mut e, None));
+            assert!(e.is_unsat_class(x), "{id}");
         }
     }
 

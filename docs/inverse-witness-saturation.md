@@ -632,3 +632,65 @@ confirmed all 381 links and both arms returned them at 15 s, still
 incomplete. At 5 s all 24 stress pairs agreed (16 complete in both).
 In separate traced 3 s and 15 s runs on 5260 and 7712, HermiT
 confirmed all 362 distinct trusted SAT refutations counted per input.
+
+## Revisit changed witnesses for positive subsumption
+
+Set `RUSTDL_POSITIVE=1` together with `RUSTDL_SAT_WITNESS=1`.
+Both switches default off. After the first witness pass and ordinary
+closure, revisit one- and two-edge paths touching a class whose number
+of outgoing facts, number of labels or bottom status changed, including
+newly allocated rows. Rebuild the caches against the new frozen closure.
+The selection is incomplete. For example, a remote dependency might
+change without changing any row on a particular path. The second pass
+uses the same deadline and the same sound roll-up rules as the first.
+Finite model search failure never supplies a positive premise.
+
+For example, B requires an s-successor C. Its inverse edge implies K at
+that occurrence of C, so B gains D from the rule ∃s.K ⊑ D. Now revisit
+A ⊑ ∃r.B. The inverse edge gives the selected B a local label P. Given
+P ⊓ D ⊑ G and ∃r.G ⊑ H, infer A ⊑ H. The regression test checks that
+neither P nor G leaks to arbitrary instances of B, and another root
+requiring B need not inherit H. HermiT confirmed the positive result,
+satisfiability of A and all four negative controls on this example.
+
+### Matched runs
+
+Same flags as the local-probe experiment with local probes enabled in
+both arms. Only the positive switch varied. Each arm ran with one
+reasoning thread and a 100 s deadline. Timings include concurrent jobs.
+
+| ORE | Empty classes off → on | Additional pass (s) | Timeout markers off → on |
+|---|---:|---:|---:|
+| 1066 | 0 → 0 | 0.32 | 8287 → 8407 |
+| 11196 | 735 → 736 | 1.43 | 17910 → 17938 |
+| 11553 | 576 → 577 | 0.75 | 20857 → 20826 |
+| 15695 | 0 → 0 | 6.71 | 28879 → 30775 |
+
+HermiT checked each original ontology for consistency and directly
+confirmed that UBERON_0002126 is unsatisfiable in both 11196 and 11553.
+This is the only new conclusion on each. The serialized closure omits
+13 and 12 former pairs respectively, all from the newly empty class.
+Every one still follows via bottom. There were no new named links
+between satisfiable classes and no other lost pairs. All 67 inverse
+path conclusions on 1066 and the earlier gains on 15695 were retained.
+All four remained incomplete, with consistency undetermined on 15695.
+The extra work on 15695 argues for keeping the switch experimental.
+Full HermiT classification exhausted a 5 GiB Java heap on each target,
+so these checks establish the new answers only, not completeness.
+
+### Broader differential and independent checks
+
+At 3 s, all 181 pairs agreed on closure, empty classes and consistency
+status. Both arms finished on 152. At 5 s, 23 of 24 stress pairs agreed,
+17 complete in both arms. On 10019 the enabled arm returned three more
+links. HermiT confirmed all three and both arms recovered all three at
+15 s while still incomplete. The second pass emitted no rows on this
+input, so the short-run difference is not evidence of additional
+inference. Separate traced 3 s and 15 s runs on 5260 and 7712 produced
+113 and 114 distinct trusted SAT refutations respectively. HermiT
+confirmed all 227.
+
+Run the saturation library tests filtered by `inverse_path` with
+`--include-ignored` and `RUSTDL_ORE_DIR` pointing to the ORE files
+to exercise the two new cases alongside the seven reductions and
+the 67 previously recovered conclusions.

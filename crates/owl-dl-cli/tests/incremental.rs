@@ -305,3 +305,113 @@ fn syntax_reuse_over_live_pipe() {
     }
     c.close();
 }
+
+// Compare public answers, excluding process-local revisions and diagnostics.
+// Client::check separately checks each reconstructed patch against a fresh
+// classification of the expected complete source.
+fn snapshot(c: &mut Client) -> Value {
+    let mut full = c.request(json!({"op":"classify"}));
+    assert_eq!(full["revision"], c.revision);
+    assert!(full["base_revision"].is_null());
+    assert_eq!(full["rows"].as_object(), Some(&c.rows));
+    let fields = full.as_object_mut().expect("full response");
+    fields.remove("revision");
+    fields.remove("receipt");
+    full
+}
+
+fn replay(reuse: bool, restart: bool) -> Vec<Value> {
+    // Independent pairs keep the affected module small enough for local reuse.
+    let base = "SubClassOf(<urn:A> <urn:B>) SubClassOf(<urn:P> <urn:Q>)
+                SubClassOf(<urn:R> <urn:S>) SubClassOf(<urn:T> <urn:U>)
+                SubClassOf(<urn:V> <urn:W>)";
+    let initial = format!("Ontology({base})");
+    let checkpoint = format!("Ontology({base} SubClassOf(<urn:C> <urn:A>))");
+    let empty =
+        format!("Ontology({base} SubClassOf(<urn:C> <urn:A>) SubClassOf(<urn:B> owl:Nothing))");
+    let clash = "SubClassOf(owl:Thing <urn:C>)";
+    let inconsistent = format!(
+        "Ontology({base} SubClassOf(<urn:C> <urn:A>) SubClassOf(<urn:B> owl:Nothing) {clash})"
+    );
+    let mut c = Client::with_reuse(reuse);
+    c.check(
+        json!({"op":"init","functional_syntax":initial}),
+        parse(&initial),
+    );
+    let original = snapshot(&mut c);
+    c.check(
+        json!({"op":"replace","base_revision":1,"functional_syntax":checkpoint}),
+        parse(&checkpoint),
+    );
+    let saved = snapshot(&mut c);
+    assert_eq!(saved["inconsistent"], false);
+    assert_eq!(saved["unsatisfiable"], json!([]));
+    let receipt = c.request(json!({"op":"stats"}));
+    assert_eq!(receipt["receipt"]["update"]["kind"], "local", "{receipt}");
+
+    // First empty three classes, then force an instance of one of them.
+    let replace = |base| json!({"op":"replace","base_revision":base,"functional_syntax":empty});
+    c.check(replace(2), parse(&empty));
+    let before = snapshot(&mut c);
+    assert_eq!(before["unsatisfiable"], json!(["urn:A", "urn:B", "urn:C"]));
+    assert_eq!(before["inconsistent"], false);
+    let delta = format!("Ontology({clash})");
+    let apply = |base, add: &str, remove: &str| json!({"op":"apply","base_revision":base,"additions":add,"removals":remove});
+    let bad = c.send(&apply(c.revision, &delta, "broken").to_string());
+    assert_eq!(bad["status"], "error");
+    assert_eq!(bad["revision"], c.revision);
+    assert_eq!(snapshot(&mut c), before);
+    c.check(
+        apply(c.revision, &delta, "Ontology()"),
+        parse(&inconsistent),
+    );
+    let conflict = snapshot(&mut c);
+    assert_eq!(conflict["inconsistent"], true);
+    // Restart at revision 1 and replay both writes with rebased revisions.
+    if restart {
+        c.close();
+        c = Client::with_reuse(reuse);
+        c.check(
+            json!({"op":"init","functional_syntax":checkpoint}),
+            parse(&checkpoint),
+        );
+        assert_eq!(snapshot(&mut c), saved);
+        let stale = c.send(&replace(2).to_string());
+        assert_eq!(stale["status"], "error");
+        assert_eq!(stale["revision"], 1);
+        assert_eq!(snapshot(&mut c), saved);
+        c.check(replace(1), parse(&empty));
+        assert_eq!(snapshot(&mut c), before);
+        c.check(
+            apply(c.revision, &delta, "Ontology()"),
+            parse(&inconsistent),
+        );
+        assert_eq!(snapshot(&mut c), conflict);
+    }
+
+    c.check(apply(c.revision, "Ontology()", &delta), parse(&empty));
+    assert_eq!(snapshot(&mut c), before);
+    c.check(
+        json!({"op":"replace","base_revision":c.revision,"functional_syntax":initial}),
+        parse(&initial),
+    );
+    let restored = snapshot(&mut c);
+    assert_eq!(restored, original);
+    assert!(!c.rows.contains_key("urn:C"));
+    assert_eq!(restored["unsatisfiable"], json!([]));
+    assert_eq!(restored["inconsistent"], false);
+    c.close();
+    vec![saved, before, conflict, restored]
+}
+
+#[test]
+fn restart_and_replay_from_source_checkpoint() {
+    let continuous = replay(false, false);
+    for (reuse, restart) in [(false, true), (true, false), (true, true)] {
+        assert_eq!(
+            replay(reuse, restart),
+            continuous,
+            "reuse={reuse}, restart={restart}"
+        );
+    }
+}

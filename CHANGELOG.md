@@ -48,6 +48,10 @@ All notable changes to rustdl are documented here. Format is based on
 - Infer common types for enumerated individuals from asserted property
   domains and ranges, including inverse assertions (#775).
 
+### Performance
+- After parent refusals dominate a wedge scan stall, give each remaining alternative
+  a short search for an independent contradiction before retrying (#868).
+
 ## [0.8.2] — 2026-12-25
 
 Correctness fixes, mostly in reading OWL/XML and RDF/XML. Two changes to be aware of:

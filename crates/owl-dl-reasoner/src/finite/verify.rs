@@ -151,6 +151,10 @@ impl Model {
             _ => self.classes.get(&expr.t).copied().unwrap_or(0),
         }
     }
+    #[cfg(test)]
+    pub(super) fn evaluate(&self, names: &Names, expr: &Expr) -> bool {
+        self.holds(names, expr)
+    }
     fn holds(&self, names: &Names, expr: &Expr) -> bool {
         let args = &expr.a;
         let op = names.v[expr.t].as_str();

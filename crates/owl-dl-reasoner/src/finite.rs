@@ -197,6 +197,9 @@ pub(super) struct Source {
     selection: Option<search::Index>,
     verification: Option<verify::Index>,
     solvers: [std::sync::Mutex<Option<search::Search>>; 4],
+    compact: bool,
+    clauses: AtomicUsize,
+    assumptions: Timer,
     adaptive: bool,
     overlap_resets: AtomicUsize,
     cost_resets: AtomicUsize,
@@ -297,6 +300,9 @@ impl Source {
             checked: AtomicUsize::new(0),
             running: AtomicUsize::new(0),
             solvers: std::array::from_fn(|_| std::sync::Mutex::default()),
+            compact: std::env::var("RUSTDL_COMPACT_SAT").as_deref() == Ok("1"),
+            clauses: AtomicUsize::new(0),
+            assumptions: Timer::default(),
             adaptive: std::env::var("RUSTDL_ADAPTIVE_SAT").as_deref() != Ok("0"),
             overlap_resets: AtomicUsize::new(0),
             cost_resets: AtomicUsize::new(0),
@@ -338,7 +344,13 @@ impl Source {
         if let Some(index) = &self.verification {
             index.report(self.axioms.len());
         }
+        eprintln!(
+            "SAT_CNF compact={} clauses={}",
+            self.compact,
+            self.clauses.load(Ordering::Relaxed)
+        );
         for (name, t) in [
+            ("assumptions", &self.assumptions),
             ("decode", &self.decode),
             ("wedge", &self.wedge),
             ("retry", &self.retry),
@@ -497,6 +509,22 @@ mod tests {
     }
     fn key(s: &Source, name: &str) -> usize {
         s.names.m[&format!("<http://ex/{name}>")]
+    }
+    #[test]
+    fn compact_sat_matches_concrete_interpretations() {
+        let s = fixture(
+            "SubClassOf(ObjectIntersectionOf(:A :B) ObjectUnionOf(:C ObjectComplementOf(:B)))
+            SubClassOf(:A ObjectSomeValuesFrom(:r :B))
+            SubClassOf(ObjectSomeValuesFrom(:r :C) :A)
+            SubClassOf(ObjectUnionOf(:A :B) ObjectIntersectionOf(:B :C))
+            EquivalentClasses(:A ObjectMinCardinality(1 :r :B))
+            EquivalentClasses(:C ObjectMaxCardinality(0 :r :A))
+            SubClassOf(:B ObjectMinCardinality(0 :r :A))
+            SubClassOf(:A ObjectMinCardinality(2 :r :B))
+            SubClassOf(:A ObjectSomeValuesFrom(owl:topObjectProperty :B))",
+        )
+        .unwrap();
+        search::compare_cnf(&s, ["A", "B", "C", "r"].map(|v| key(&s, v)));
     }
     #[test]
     fn verify_every_omission_on_two_elements() {

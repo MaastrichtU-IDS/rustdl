@@ -10,6 +10,8 @@ impl Callbacks for Deadline {
     }
 }
 pub(super) struct Search {
+    // Append only, in solver variable order. No role atoms or auxiliaries.
+    classes: Option<Vec<(usize, usize, Lit)>>,
     encoded: Vec<bool>,
     encoded_count: usize,
     fresh_cost: Duration,
@@ -30,7 +32,61 @@ fn useful(overlap: usize, requested: usize, stored: usize) -> bool {
 fn overpriced(solve: Duration, initial: Duration) -> bool {
     solve > initial.saturating_mul(2).max(Duration::from_micros(500))
 }
+// Keep the root first, then inactive classes, then the optional
+// element-zero exclusions. Only the last group can be dropped on retry.
+fn query_literals(
+    classes: impl Iterator<Item = (usize, usize, Lit)> + Clone,
+    ordered: bool,
+    root_lit: Lit,
+    root: usize,
+    on: &[bool],
+    source: &Source,
+    proven: Option<&dyn Fn(ClassId) -> bool>,
+) -> (Vec<Lit>, usize) {
+    let mut assumptions = vec![root_lit];
+    for (t, _, v) in classes.clone() {
+        if !on[t] {
+            assumptions.push(!v);
+        }
+    }
+    if !ordered {
+        assumptions[1..].sort_unstable_by_key(|lit| lit.var().idx());
+    }
+    let base_len = assumptions.len();
+    if let Some(known) = proven {
+        for (t, i, v) in classes {
+            if i == 0 && t != root && on[t] && source.ids.get(&t).is_some_and(|&id| !known(id)) {
+                assumptions.push(!v);
+            }
+        }
+        if !ordered {
+            assumptions[base_len..].sort_unstable_by_key(|lit| lit.var().idx());
+        }
+    }
+    (assumptions, base_len)
+}
 impl Search {
+    fn new(d: usize, count: usize, until: Instant, compact: bool) -> Self {
+        let mut b = Solver::new(batsat::SolverOpts::default(), Deadline(until));
+        let yes = Lit::new(b.new_var_default(), true);
+        let mut fresh = Search {
+            end: until,
+            cut: false,
+            b,
+            yes,
+            classes: compact.then(Vec::new),
+            vars: HashMap::new(),
+            n: d,
+            cnf: 0,
+            encoded: vec![false; count],
+            encoded_count: 0,
+            fresh_cost: Duration::ZERO,
+            queries: 0,
+        };
+        fresh.add(vec![yes]);
+        fresh
+    }
+
     fn var(&mut self) -> Lit {
         Lit::new(self.b.new_var_default(), true)
     }
@@ -50,6 +106,11 @@ impl Search {
         }
         let v = self.var();
         self.vars.insert((r, i, j), v);
+        if j == self.n
+            && let Some(classes) = &mut self.classes
+        {
+            classes.push((r, i, v));
+        }
         v
     }
     fn and(&mut self, mut a: Vec<Lit>) -> Lit {
@@ -82,6 +143,34 @@ impl Search {
             self.atom(r, i, j)
         }
     }
+    // One literal per possible successor, including the subject itself.
+    fn witnesses(&mut self, names: &Names, role: usize, filler: &Expr, i: usize) -> Vec<Lit> {
+        (0..self.n)
+            .map(|j| {
+                let edge = self.edge(names, role, i, j);
+                let value = self.exp(names, filler, j);
+                self.and(vec![edge, value])
+            })
+            .collect()
+    }
+    // (A and B) -> (C or D) is a single clause. Only flatten these
+    // polarities, retaining full definitions for every nested expression.
+    fn inclusion(&mut self, names: &Names, lhs: &Expr, rhs: &Expr, i: usize) {
+        let mut clause = Vec::new();
+        if names.v[lhs.t] == "ObjectIntersectionOf" {
+            clause.extend(lhs.a.iter().map(|x| !self.exp(names, x, i)));
+        } else {
+            clause.push(!self.exp(names, lhs, i));
+        }
+        match names.v[rhs.t].as_str() {
+            "ObjectUnionOf" => clause.extend(rhs.a.iter().map(|x| self.exp(names, x, i))),
+            "ObjectSomeValuesFrom" => {
+                clause.extend(self.witnesses(names, rhs.a[0].t, &rhs.a[1], i));
+            }
+            _ => clause.push(self.exp(names, rhs, i)),
+        }
+        self.add(clause);
+    }
     fn exp(&mut self, names: &Names, expr: &Expr, i: usize) -> Lit {
         if self.cut {
             return !self.yes;
@@ -111,6 +200,15 @@ impl Search {
                         .expect("source cardinality")
                         + usize::from(op == "ObjectMaxCardinality")
                 };
+                if self.classes.is_some() && threshold == 1 {
+                    let choices = self.witnesses(names, args[off].t, &args[off + 1], i);
+                    let any = self.or(choices);
+                    return if op == "ObjectMaxCardinality" {
+                        !any
+                    } else {
+                        any
+                    };
+                }
                 // dp[count] means at least count distinct domain elements seen so far
                 // satisfy both the edge and its filler. Include j == i and
                 // allow the very same j in other existential restrictions.
@@ -151,6 +249,9 @@ impl Search {
                 return;
             }
             match op {
+                "SubClassOf" if self.classes.is_some() => {
+                    self.inclusion(names, &args[0], &args[1], i);
+                }
                 "SubClassOf" | "EquivalentClasses" | "DisjointClasses" => {
                     let terms: Vec<_> = args
                         .iter()
@@ -435,26 +536,11 @@ pub(super) fn find_with_limit(
             old.b.cb_mut().0 = until;
             old
         } else {
-            let mut b = Solver::new(batsat::SolverOpts::default(), Deadline(until));
-            let yes = Lit::new(b.new_var_default(), true);
-            let mut fresh = Search {
-                end: until,
-                cut: false,
-                b,
-                yes,
-                vars: HashMap::new(),
-                n: d,
-                cnf: 0,
-                encoded: vec![false; axs.len()],
-                encoded_count: 0,
-                fresh_cost: Duration::ZERO,
-                queries: 0,
-            };
-            fresh.add(vec![yes]);
-            fresh
+            Search::new(d, axs.len(), until, source.compact)
         };
         // Every persistent constraint is an original axiom or a definition.
         // Old axioms may restrict the heuristic search. Failure never proves UNSAT.
+        let before = s.cnf;
         let mut appended = 0;
         let mut retained = 0;
         for &i in &relevant {
@@ -469,6 +555,7 @@ pub(super) fn find_with_limit(
             s.encoded[i] = true;
             appended += 1;
         }
+        source.clauses.fetch_add(s.cnf - before, Relaxed);
         s.encoded_count += appended;
         source.appended.fetch_add(appended, Relaxed);
         source.retained.fetch_add(retained, Relaxed);
@@ -477,30 +564,26 @@ pub(super) fn find_with_limit(
             source.encode.record(phase_start);
             continue;
         }
-        let mut assumptions = vec![s.atom(root, 0, d)];
-        for (&(t, _, j), &v) in &s.vars {
-            if j == d && !on[t] {
-                assumptions.push(!v);
-            }
-        }
-        assumptions[1..].sort_unstable_by_key(|lit| lit.var().idx());
-        // Seek a model that refutes all unresolved named candidates at once.
-        // These are assumptions for element zero in this solve only. If
-        // infeasible, retain the original unrestricted witness search.
-        let base_len = assumptions.len();
-        if let Some(known) = proven {
-            for (&(t, i, j), &v) in &s.vars {
-                if i == 0
-                    && j == d
-                    && t != root
-                    && on[t]
-                    && source.ids.get(&t).is_some_and(|&id| !known(id))
-                {
-                    assumptions.push(!v);
-                }
-            }
-            assumptions[base_len..].sort_unstable_by_key(|lit| lit.var().idx());
-        }
+        let assumption_start = Instant::now();
+        let root_lit = s.atom(root, 0, d);
+        let (assumptions, base_len) = if let Some(classes) = &s.classes {
+            query_literals(
+                classes.iter().copied(),
+                true,
+                root_lit,
+                root,
+                &on,
+                source,
+                proven,
+            )
+        } else {
+            let classes = s
+                .vars
+                .iter()
+                .filter_map(|(&(t, i, j), &v)| (j == d).then_some((t, i, v)));
+            query_literals(classes, false, root_lit, root, &on, source, proven)
+        };
+        source.assumptions.record(assumption_start);
         source.encode.record(phase_start);
         if Instant::now() >= until {
             continue;
@@ -570,6 +653,69 @@ pub(super) fn find_with_limit(
         }
     }
     None
+}
+
+#[cfg(test)]
+pub(super) fn compare_cnf(source: &Source, [a, b, c, r]: [usize; 4]) {
+    let end = Instant::now() + Duration::from_secs(30);
+    for ax in &source.axioms {
+        for compact in [false, true] {
+            let mut s = Search::new(2, 1, end, compact);
+            s.ax(&source.names, ax);
+            assert!(!s.cut);
+            // Fix every original atom, leaving only the auxiliary variables free.
+            for bits in 0..1024u32 {
+                let model = Model {
+                    size: 2,
+                    classes: HashMap::from([
+                        (a, bits & 3),
+                        (b, (bits >> 2) & 3),
+                        (c, (bits >> 4) & 3),
+                    ]),
+                    edges: HashMap::from([((r, 0), (bits >> 6) & 3), ((r, 1), bits >> 8)]),
+                    individuals: HashMap::new(),
+                };
+                let fixed: Vec<_> = s
+                    .vars
+                    .iter()
+                    .map(|(&(t, i, j), &lit)| {
+                        let value = if j == 2 {
+                            model.classes.get(&t).copied().unwrap_or(0) & (1 << i)
+                        } else {
+                            model.edges.get(&(t, i)).copied().unwrap_or(0) & (1 << j)
+                        };
+                        if value == 0 { !lit } else { lit }
+                    })
+                    .collect();
+                let result = s.b.solve_limited(&fixed);
+                assert!(result != lbool::UNDEF);
+                assert_eq!(
+                    result == lbool::TRUE,
+                    model.evaluate(&source.names, ax),
+                    "{compact} {bits} {ax:?}"
+                );
+            }
+            if compact {
+                let root = s.atom(a, 0, 2);
+                for name in [a, b, c] {
+                    for i in 0..2 {
+                        s.atom(name, i, 2);
+                    }
+                }
+                let mut on = vec![true; source.names.v.len()];
+                on[c] = false;
+                let ordered = s.classes.as_ref().expect("compact").iter().copied();
+                let scan = s
+                    .vars
+                    .iter()
+                    .filter_map(|(&(t, i, j), &v)| (j == 2).then_some((t, i, v)));
+                assert_eq!(
+                    query_literals(ordered, true, root, a, &on, source, Some(&|_| false)),
+                    query_literals(scan, false, root, a, &on, source, Some(&|_| false))
+                );
+            }
+        }
+    }
 }
 
 #[cfg(test)]

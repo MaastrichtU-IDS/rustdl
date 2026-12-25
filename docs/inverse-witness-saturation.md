@@ -313,3 +313,90 @@ both arms recovered it and agreed, still incomplete. Finite queries
 ran on just two original and 21 stress inputs. The two originals,
 5260 and 7712, still agreed at 15 s but markers increased from 2185
 to 2436 and 2176 to 2432 respectively.
+
+## Compact SAT encoding and hierarchy diagnostics
+
+`RUSTDL_COMPACT_SAT=1` is optional and off by default. In a subclass
+implication the encoder can place negated left conjuncts and positive
+right disjuncts directly in one clause. A right existential contributes
+one disjunct per successor, each defined as edge AND filler. Nested
+existentials, minimum one and maximum zero use the same disjunction
+(with negation for maximum zero). Other thresholds retain the counting
+recurrence. This preserves self-loops and sharing of witnesses.
+
+Class atoms are also retained in variable creation order. This removes
+role and auxiliary variables from assumption construction and avoids
+sorting. The root remains first and the optional joint exclusions stay
+after the retry boundary. Only independently verified interpretations
+can contribute evidence.
+
+`compact_sat_matches_concrete_interpretations` fixes the original atoms
+of each of ten axioms under 1024 assignments over two elements. It checks
+both encodings for satisfiability against the concrete evaluator and
+compares the two ordered assumption lists and retry boundaries.
+
+With timing enabled, `SAT_CNF` counts newly emitted axiom clauses,
+excluding solver initialization and learned clauses. The assumptions
+timer is included in encoding time. `WALK_STOPS` separates classes
+skipped on entry after the deadline, frontiers interrupted mid-walk,
+and other pair timeouts within the walk. These diagnostics leave
+the completeness flag and the existing timeout accounting unchanged.
+
+### Matched compact SAT experiment
+
+One release binary with both indexes, finite labels, coverage, the
+joint walk and inverse witnesses enabled. Only the compact flag varied.
+The 100 s global and 5 ms pair limits, one Rayon thread per job and
+eight concurrent jobs were unchanged. Builds and tests overlapped.
+The binary predates test-only additions and lint-only edits.
+
+| ORE | Markers off | Markers on | Verified models off | Verified models on |
+|---|---:|---:|---:|---:|
+| 1066 | 11601 | 11994 | 12188 | 12173 |
+| 11196 | 17542 | 15706 | 6704 | 8184 |
+| 11553 | 20066 | 19992 | 2621 | 2692 |
+| 15695 | 28464 | 17645 | 25930 | 32286 |
+| Total | 77673 | 65337 | 47443 | 55335 |
+
+All four agreed on hierarchy closure, unsatisfiable classes and
+consistency status. Both arms retained all seven gains on 15695 and
+all 67 inverse-path links on 1066. Both recorded zero explicit trusted
+SAT refutations. All four remained incomplete, with consistency
+undetermined on 15695. Summed elapsed times were 401.29 and 401.31 s.
+
+On 15695, encoding averaged 471 vs 396 microseconds per call, including
+32 vs 16 microseconds for assumptions on calls reaching that stage.
+Solving averaged 437 vs 328 microseconds. The workload changed as
+more queries fit. Encoding calls rose from 27472 to 35666 and total
+encoding time rose from 12.95 to 14.14 s. Solving took 12.00 vs 11.68 s.
+Pre-walk cuts fell from 7715 to 20 and unvisited walk classes fell
+from 19832 to 16331.
+
+On 1066 the compact arm had 5396 unvisited classes vs 5455, one
+interrupted frontier in each arm, and 6595 individual pair timeouts
+vs 6143. This accounts for all 393 additional markers.
+
+Repeating the earlier verifier-only comparison on 1066 with compact
+SAT disabled gave 5580 vs 5482 unvisited classes, one interrupted
+frontier each and 4335 vs 5943 pair timeouts. Closure was identical.
+More time for individual tests can increase the marker count even
+as fewer classes go unvisited.
+
+### Differential checks
+
+At 3 s all 181 original pairs agreed on closure and unsatisfiable
+classes, 179 also agreed on consistency status and 148 completed in
+both arms. On 5260 and 7712 the baseline reported undetermined
+consistency and the compact run reported consistent. This persisted
+at 15 s. Both hierarchies remained incomplete. HermiT confirmed
+consistency for both ontologies. In separate paired 3 s and 15 s
+audit runs, HermiT confirmed all 498 distinct refutations counted
+per ontology (251 and 247 respectively). The compact arm added 4
+refutations at 3 s and 17 at 15 s relative to those audit baselines.
+The audit runs had tracing enabled, so their exact sets can differ
+from the untraced comparisons.
+
+At 5 s the stress sample agreed on 23/24 pairs (17 complete in both).
+On 10019, where finite search was inactive, the compact arm omitted
+one link and added two. HermiT confirmed all three entailments and
+both arms returned all three at 15 s, still incomplete.

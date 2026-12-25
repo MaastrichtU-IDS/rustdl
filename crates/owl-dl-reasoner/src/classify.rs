@@ -6140,6 +6140,10 @@ fn classify_top_down_internal_impl(
         global_deadline.map(|d| d.saturating_duration_since(Instant::now()).as_millis());
     let t_tier_walk = Instant::now();
     let pre_walk_cuts = stats.timed_out_pairs;
+    let walk_stops = [
+        std::sync::atomic::AtomicUsize::new(0),
+        std::sync::atomic::AtomicUsize::new(0),
+    ];
     let walk = cover && std::env::var("RUSTDL_FINITE_WALK").as_deref() == Ok("1");
     // Tiers are strictly increasing in saturation count. A walk can only
     // encounter a previously placed, nonempty class. This test is local
@@ -6281,6 +6285,7 @@ fn classify_top_down_internal_impl(
                     &label_cache,
                     &counting_relevant,
                     verify_prunes,
+                    &walk_stops,
                     &mut local_stats,
                 )?;
                 Ok((c, parents, local_stats))
@@ -6341,6 +6346,9 @@ fn classify_top_down_internal_impl(
     }
     stats.tier_walk_wall_ms = elapsed_ms(t_tier_walk);
     if finite.is_some() && std::env::var_os("RUSTDL_TIMING").is_some() {
+        let [unvisited, frontier] = walk_stops.map(std::sync::atomic::AtomicUsize::into_inner);
+        let pair_cuts = stats.timed_out_pairs - pre_walk_cuts - unvisited - frontier;
+        eprintln!("WALK_STOPS unvisited={unvisited} frontier={frontier} pair_cuts={pair_cuts}");
         eprintln!(
             "COVER enabled={} finite_rows={finite_rows} exact={exact} pre_walk_cuts={pre_walk_cuts} walk_cuts={}",
             usize::from(cover),
@@ -7094,6 +7102,7 @@ fn find_direct_parents_top_down(
     // the `#[default]`, so reading it here would enable verification for EVERY
     // ontology including `PureEl`, where the prune is sound by construction.
     verify_prunes: bool,
+    walk_stops: &[std::sync::atomic::AtomicUsize; 2],
     stats: &mut ClassificationStats,
 ) -> Result<Vec<usize>, ReasonError> {
     let c_id = reported.class_id(c);
@@ -7104,6 +7113,7 @@ fn find_direct_parents_top_down(
     // walk immediately bails. Return one (c,c) marker (invariant-safe: +1 count,
     // +1 id) to flag `c` incomplete. Sound — the partial hierarchy only omits.
     if global_deadline.is_some_and(|gd| Instant::now() >= gd) {
+        walk_stops[0].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let cu = u32::try_from(c).expect("class index fits in u32");
         stats.timed_out_pairs += 1;
         stats.timed_out_pair_ids.push((cu, cu));
@@ -7135,6 +7145,7 @@ fn find_direct_parents_top_down(
         // `undecided_pairs().len() == timed_out_pairs` invariant, flags the
         // hierarchy INCOMPLETE. Sound — the partial result only omits.
         if global_deadline.is_some_and(|gd| Instant::now() >= gd) {
+            walk_stops[1].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             stats.timed_out_pairs += 1;
             stats.timed_out_pair_ids.push((
                 u32::try_from(c).expect("class index fits in u32"),

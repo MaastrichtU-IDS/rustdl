@@ -6420,6 +6420,50 @@ impl Drop for DPrimeSrc {
     }
 }
 
+/// #775: in an enumeration, each possible member may have its own
+/// asserted edge proving the same type. Feed the atomic domain facts
+/// without following those edges, expanding nominal reach or claiming
+/// the assertions themselves were checked (#533).
+fn enumeration_domains(internal: &InternalOntology) -> Vec<Axiom> {
+    use owl_dl_core::ir::ConceptExpr::{Atomic, Nominal, Or};
+    use std::collections::{BTreeSet, HashMap};
+
+    let pool = &internal.concepts;
+    let mut members = HashMap::new();
+    for expr in pool.iter_exprs() {
+        if let Or(xs) = expr
+            && xs.iter().all(|&x| matches!(pool.get(x), Nominal(_)))
+        {
+            for &x in xs {
+                if let Nominal(i) = pool.get(x) {
+                    members.insert(*i, x);
+                }
+            }
+        }
+    }
+    if members.is_empty() {
+        return Vec::new();
+    }
+    let mut domains = HashMap::new();
+    for ax in &internal.axioms {
+        if let Axiom::ObjectPropertyDomain { role, domain } = ax
+            && matches!(pool.get(*domain), Atomic(_))
+        {
+            domains.entry(*role).or_insert_with(Vec::new).push(*domain);
+        }
+    }
+    let mut types = BTreeSet::new();
+    for ax in &internal.axioms {
+        if let Axiom::ObjectPropertyAssertion { role, subject, .. } = ax
+            && let Some(&sub) = members.get(subject)
+            && let Some(supers) = domains.get(role)
+        {
+            types.extend(supers.iter().map(|&sup| Axiom::SubClassOf { sub, sup }));
+        }
+    }
+    types.into_iter().collect()
+}
+
 /// Push the `ABox` facts of nominal individuals onto `internal.axioms` as GCIs with
 /// a `{a}` antecedent, the encoding the consistency cache uses, so clausification
 /// handles any asserted class (atomic, complex, nominal) uniformly. Returns the
@@ -6458,7 +6502,11 @@ fn push_nominal_abox_axioms(
     if reach.is_empty() {
         return (before, unfed, Vec::new());
     }
-    let mut extra: Vec<Axiom> = Vec::new();
+    let mut extra = if opa {
+        Vec::new()
+    } else {
+        enumeration_domains(internal)
+    };
     let mut fed: Vec<u32> = Vec::new();
     for ax in &internal.axioms[..before] {
         match ax {

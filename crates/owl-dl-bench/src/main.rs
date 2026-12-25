@@ -171,8 +171,8 @@ enum Command {
 }
 
 fn parse_ofn(path: &Path) -> Result<SetOntology<RcStr>> {
-    use horned_owl::io::owx::reader::read as read_owx;
-    use horned_owl::io::rdf::reader::{ConcreteRcRDFOntology, read as read_rdf};
+    use owl_dl_core::owx::read_owx;
+    use owl_dl_core::rdf::read_rdf_xml;
     // Content-sniff so this works on OFN (ORE), OWX (pilot canon), and
     // RDF/XML (BioPortal) alike.
     let src = std::fs::read_to_string(path)
@@ -180,13 +180,10 @@ fn parse_ofn(path: &Path) -> Result<SetOntology<RcStr>> {
     let cfg = ParserConfiguration::default();
     let mut reader = std::io::Cursor::new(src.as_bytes().to_vec());
     if src.contains("<rdf:RDF") || src.contains("<rdf:Description") {
-        let (o, _): (horned_owl::ontology::set::SetOntology<RcStr>, _) =
-            read_rdf(&mut reader, cfg.into())
-                .map(|(o, i): (ConcreteRcRDFOntology, _)| (o.into(), i))
-                .map_err(|e| anyhow::anyhow!("parsing RDF/XML ontology {}: {e}", path.display()))?;
-        Ok(o)
+        read_rdf_xml(src.as_bytes())
+            .map_err(|e| anyhow::anyhow!("parsing RDF/XML ontology {}: {e}", path.display()))
     } else if src.trim_start().starts_with('<') {
-        let (o, _) = read_owx(&mut reader, cfg)
+        let (o, _) = read_owx(&src)
             .map_err(|e| anyhow::anyhow!("parsing OWX ontology {}: {e}", path.display()))?;
         Ok(o)
     } else {
@@ -244,6 +241,11 @@ fn run_classify(ontology: &SetOntology<RcStr>) -> Result<()> {
     let h = classify(ontology).context("classify")?;
     let elapsed = start.elapsed();
     let stats = h.stats();
+    println!(
+        "completeness_guaranteed={} dropped={:?}",
+        h.completeness_guaranteed(),
+        stats.dropped.by_kind()
+    );
     println!("classes: {}", h.classes().len());
     println!(
         "subsumption: saturation={} tableau={}",
@@ -284,6 +286,11 @@ fn run_classify_repeated(ontology: &SetOntology<RcStr>, repeats: usize) -> Resul
     let max = *times.last().expect("repeats >= 2 ⇒ times non-empty");
     let h = first.expect("first present after success loop");
     let stats = h.stats();
+    println!(
+        "completeness_guaranteed={} dropped={:?}",
+        h.completeness_guaranteed(),
+        stats.dropped.by_kind()
+    );
     println!("classes: {}", h.classes().len());
     println!(
         "subsumption: saturation={} tableau={}",
@@ -445,6 +452,12 @@ fn run_corpus(dir: &Path, quiet: bool, repeats: usize, pair_timeout_ms: Option<u
                 Ok(h) => {
                     times.push(start.elapsed());
                     if first_stats.is_none() {
+                        eprintln!(
+                            "{} completeness_guaranteed={} dropped={:?}",
+                            path.display(),
+                            h.completeness_guaranteed(),
+                            h.stats().dropped.by_kind()
+                        );
                         first_stats = Some(h.stats());
                         classes_len = h.classes().len();
                     }

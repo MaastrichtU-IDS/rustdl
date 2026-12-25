@@ -1,0 +1,1 @@
+<!DOCTYPE Ontology [<!ATTLIST SubClassOf xml:base CDATA "http://inner/">]><Ontology xmlns="http://www.w3.org/2002/07/owl#" xml:base="http://outer/"><SubClassOf><Class IRI="A"/><Class IRI="http://e/B"/></SubClassOf></Ontology>

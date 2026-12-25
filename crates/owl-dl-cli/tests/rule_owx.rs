@@ -44,6 +44,8 @@ fn references_are_appended_to_every_base() {
     classify("prefix-path", &["http://ex.org/ou/A"], &[]);
     classify("inner-no-separator", &["http://ex.org/subu/A"], &[]);
     classify("fragment-prefix-no-base", &["http://ex.org/onto#A"], &[]);
+    // `a/b:c` has no prefix: both classes are the same one.
+    classify("path-colon", &[], &[]);
 }
 
 #[test]
@@ -90,18 +92,23 @@ fn a_dtd_is_read_correctly_or_refused() {
     // `<!ENTITY amp …>` in a comment, and an escaped OWL namespace.
     classify("dtd-comment", &[], &[("http://e/A&B", "http://e/AZB")]);
     classify("ns-reference", &[], &[("http://e/A", "http://e/B")]);
-    // An attribute default would change the base.
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../owl-dl-reasoner/tests/fixtures/owx-rule/attlist-default.owx");
-    let out = Command::new(env!("CARGO_BIN_EXE_rustdl"))
-        .arg("classify")
-        .arg(path)
-        .output()
-        .unwrap();
-    assert!(!out.status.success());
-    let message = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        message.contains("unsupported DTD feature: ATTLIST"),
-        "{message}"
-    );
+    for (file, feature) in [
+        ("attlist-default", "ATTLIST"),
+        ("entity-markup", "markup in an entity"),
+    ] {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../owl-dl-reasoner/tests/fixtures/owx-rule")
+            .join(format!("{file}.owx"));
+        let out = Command::new(env!("CARGO_BIN_EXE_rustdl"))
+            .arg("classify")
+            .arg(path)
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "{file}");
+        let message = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            message.contains(&format!("unsupported DTD feature: {feature}")),
+            "{message}"
+        );
+    }
 }

@@ -13,19 +13,23 @@ writer shortens an IRI by cutting the base off as a string. With base
   Here we differ from the OWL API, which uses the relative base as it is and returns
   relative IRIs such as `sub#A`. Without an absolute parent, a reference that needs such
   a base is an error.
-- Without any base, `#A` is appended to the ontology IRI. The OWL API uses the document's
+- Without any base, `#A` is appended to the ontology IRI, and other relative references
+  to the default namespace. This includes references with a colon in a later part, such
+  as `a/b:c`. The OWL API uses the document's
   own location instead, which the reader does not know.
 - The OWL API can also give a reference the IRI that the same text had under an earlier
   base in the document. We do not follow it (`owx-rule/entity-iri.owx`).
 
 ## DTDs
 
-Internal general entities, as Protégé and the OWL API write them, work everywhere: in
-values, in namespace declarations and around whole elements. The XML parser used here
+Internal general entities that hold text, as Protégé and the OWL API write them, work in
+values and in namespace declarations. The XML parser used here
 (roxmltree) does not process some other DTD features as the XML specification says.
 Reading on would give a wrong IRI, so these are errors that begin with
 `unsupported DTD feature`:
 
+- markup in an entity: any `<` in the declared value of an internal general entity, used
+  or not. This covers elements, comments, CDATA sections and processing instructions;
 - a parameter entity reference (`%name;`) outside comments and processing instructions;
 - an `ATTLIST` with a default or `#FIXED` value, or with a type other than `CDATA`;
 - in an entity declaration, a character reference to `&`, `<` or a carriage return
@@ -37,3 +41,6 @@ A redeclaration of `amp`, `lt`, `gt`, `quot` or `apos` is ignored, since these a
 their standard meaning. An external DTD is never read. A reference to an entity that only
 such a file declares, or to an external entity, is an error. So is an attribute value
 that takes `<` from an entity.
+
+A document that grows past 64 MiB and past 100 times its own size, through entities or
+long nested bases, is an error too.

@@ -1,0 +1,7 @@
+<Ontology xmlns="http://www.w3.org/2002/07/owl#">
+  <Prefix name="" IRI="http://e/"/>
+  <SubClassOf>
+    <Class IRI="a/b:c"/>
+    <Class IRI="http://e/a/b:c"/>
+  </SubClassOf>
+</Ontology>

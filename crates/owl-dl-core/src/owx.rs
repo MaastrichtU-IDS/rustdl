@@ -10,8 +10,8 @@
 //! character references only, and a document with a DOCTYPE, or with a
 //! reference in a namespace declaration, is first written out as a whole
 //! ([`write_out`]). horned-owl never sees a DTD. DTD features that would change
-//! the content and that roxmltree does not process are refused
-//! ([`check_doctype`]).
+//! the content and that roxmltree does not process are refused, and entities may
+//! hold only text ([`check_doctype`]).
 //!
 //! There is one rule for a relative reference or namespace, wherever it is: it is
 //! *appended* to the base in scope. That is what horned-owl does under the root
@@ -45,6 +45,10 @@ const STANDARD_PREFIXES: [(&str, &str); 4] = [
     ("rdfs", "http://www.w3.org/2000/01/rdf-schema#"),
     ("xsd", "http://www.w3.org/2001/XMLSchema#"),
 ];
+
+/// A helper prefix with an empty namespace: what follows it is used exactly as
+/// written. No name in a document can contain the colon.
+const VERBATIM: &str = ":";
 
 /// Normalize OWL/XML references before horned-owl 7 expands them.
 /// Keep original prefix bindings for subsequent Manchester queries.
@@ -105,6 +109,14 @@ fn splits_safely(value: &str) -> bool {
     value
         .split_once(':')
         .is_none_or(|(name, _)| name.is_ascii())
+}
+
+/// Whether `value` is a relative path, query or fragment with a colon, such as
+/// `a/b:c`. horned-owl takes `a/b` for an undeclared prefix.
+fn is_path_with_colon(value: &str) -> bool {
+    value
+        .split_once(':')
+        .is_some_and(|(start, _)| start.contains(['/', '?', '#']))
 }
 
 /// horned-owl also accepts elements without any namespace, and skips others.
@@ -191,6 +203,31 @@ fn refuse<T>(feature: &str) -> Result<T, HornedError> {
     Err(invalid(format!("unsupported DTD feature: {feature}")))
 }
 
+/// The most that a document of `len` bytes may grow to: entities and long bases
+/// can make the output quadratic in the input.
+fn size_limit(len: usize) -> usize {
+    // Lower in tests, which then need little text to reach it.
+    let least = if cfg!(test) { 1 << 20 } else { 64 << 20 };
+    len.saturating_mul(100).max(least)
+}
+
+fn check_size(len: usize, limit: usize) -> Result<(), HornedError> {
+    if len > limit {
+        return Err(invalid(format!(
+            "the document expands to more than {limit} bytes"
+        )));
+    }
+    Ok(())
+}
+
+/// The length of `text` with its references to the entities in `sizes` expanded.
+fn expanded_len(text: &str, sizes: &HashMap<&str, usize>) -> usize {
+    text.split('&')
+        .skip(1)
+        .filter_map(|rest| sizes.get(rest.split_once(';')?.0))
+        .fold(text.len(), |sum, size| sum.saturating_add(*size))
+}
+
 /// Whether `src` has a DOCTYPE. Refuses the DTD features that roxmltree ignores
 /// or processes differently from the XML specification, since a reference
 /// would then silently mean another IRI.
@@ -204,11 +241,11 @@ fn check_doctype(src: &str) -> Result<bool, HornedError> {
     let Some(mut rest) = subset.strip_prefix('[') else {
         return Ok(true);
     };
-    let mut external = HashSet::new();
+    let mut entities = HashMap::new();
     loop {
         rest = skip_misc(rest);
         if rest.starts_with(']') {
-            return Ok(true);
+            break;
         }
         if rest.starts_with('%') {
             return refuse("parameter entity reference");
@@ -217,16 +254,26 @@ fn check_doctype(src: &str) -> Result<bool, HornedError> {
         rest = from_unquoted(declaration, b">").ok_or_else(malformed)?;
         check_declaration(
             &declaration[..declaration.len() - rest.len()],
-            &mut external,
+            &mut entities,
         )?;
         rest = &rest[1..];
     }
+    let mut sizes = HashMap::new();
+    // roxmltree refuses deeper nesting.
+    for _ in 0..10 {
+        sizes = entities
+            .iter()
+            .map(|(name, value)| (*name, expanded_len(value.unwrap_or_default(), &sizes)))
+            .collect();
+    }
+    check_size(expanded_len(rest, &sizes), size_limit(src.len()))?;
+    Ok(true)
 }
 
-/// `external` collects the external general entities declared so far.
+/// `entities` collects the first declaration of each entity, `None` if external.
 fn check_declaration<'a>(
     declaration: &'a str,
-    external: &mut HashSet<&'a str>,
+    entities: &mut HashMap<&'a str, Option<&'a str>>,
 ) -> Result<(), HornedError> {
     if let Some(entity) = declaration.strip_prefix("ENTITY") {
         let entity = entity.trim_ascii_start();
@@ -239,11 +286,16 @@ fn check_declaration<'a>(
         }
         // Also a parameter entity, which is never expanded: `% name "…"`.
         if !value.trim_ascii_start().starts_with(['"', '\'']) {
-            external.insert(name);
+            entities.entry(name).or_insert(None);
             return Ok(());
         }
+        // roxmltree finds comments, CDATA sections and tags before it expands
+        // character references, so their ends can move.
+        if value.contains('<') {
+            return refuse("markup in an entity");
+        }
         // The first declaration counts, but roxmltree drops external ones.
-        if external.contains(name) {
+        if entities.entry(name).or_insert(Some(value)).is_none() {
             return refuse("internal entity declared again after an external one");
         }
         let is_name = |name: &str| {
@@ -317,7 +369,7 @@ fn has_namespace_reference(src: &str) -> bool {
 /// Write the document out from its tree, without a DOCTYPE, comments or CDATA
 /// sections, with only numeric character references and with every namespace
 /// declared once, on the root.
-fn write_out(root: Node<'_, '_>) -> String {
+fn write_out(root: Node<'_, '_>, limit: usize) -> Result<String, HornedError> {
     fn number<'a>(namespaces: &mut Vec<&'a str>, seen: &mut HashSet<&'a str>, ns: &'a str) {
         if ns != XML && seen.insert(ns) {
             namespaces.push(ns);
@@ -352,6 +404,7 @@ fn write_out(root: Node<'_, '_>) -> String {
     let mut node = root;
     // Without recursion: nesting can be deep.
     loop {
+        check_size(out.len(), limit)?;
         if node.is_element() {
             out.push('<');
             out.push_str(&tag(node));
@@ -378,14 +431,14 @@ fn write_out(root: Node<'_, '_>) -> String {
                 let _ = write!(out, "</{}>", tag(node));
             }
             if node == root {
-                return out;
+                return Ok(out);
             }
             if let Some(next) = node.next_sibling() {
                 node = next;
                 break;
             }
             let Some(parent) = node.parent() else {
-                return out;
+                return Ok(out);
             };
             node = parent;
         }
@@ -479,6 +532,8 @@ enum Field {
     Datatype,
     /// horned-owl compares this as it stands, without applying a base.
     Facet,
+    /// An attribute of the root, which precedes every prefix.
+    Root,
     Other,
 }
 
@@ -496,6 +551,7 @@ struct Output<'s> {
     src: &'s str,
     text: String,
     cursor: usize,
+    limit: usize,
 }
 
 impl Output<'_> {
@@ -507,13 +563,15 @@ impl Output<'_> {
         self.text.push_str(before);
         self.text.push_str(xml);
         self.cursor = range.end;
-        Ok(())
+        check_size(self.text.len(), self.limit)
     }
 }
 
 struct Normalizer<'s> {
     root_base: Option<&'s str>,
     ontology_iri: Option<&'s str>,
+    /// The default namespace at this point: at first the ontology IRI.
+    default: Option<Cow<'s, str>>,
     /// Prefixes declared so far, as horned-owl sees them.
     declared: HashSet<&'s str>,
     /// Those whose namespace depends on an unresolved base.
@@ -557,11 +615,13 @@ impl<'s> Normalizer<'s> {
         let standard = STANDARD_PREFIXES
             .into_iter()
             .filter(|(name, _)| !names.declared.contains(name))
+            .chain([(VERBATIM, "")])
             .map(|(name, namespace)| (name, (alias(None), namespace)))
             .collect();
         let normalizer = Self {
             root_base: root.attribute(XML_BASE),
             ontology_iri: root.attribute("ontologyIRI"),
+            default: root.attribute("ontologyIRI").map(Cow::Borrowed),
             declared: HashSet::new(),
             unresolved: HashSet::new(),
             aliases,
@@ -612,7 +672,7 @@ impl<'s> Normalizer<'s> {
     /// applies the rule in the module documentation. The value stays as it is
     /// where horned-owl gets there by itself.
     fn reference<'v>(
-        &self,
+        &mut self,
         field: Field,
         value: &'v str,
         base: Base<'_>,
@@ -625,26 +685,38 @@ impl<'s> Normalizer<'s> {
         }
         let empty = field == Field::IriElement && value.is_empty();
         let safe = splits_safely(value) && field != Field::Facet && !empty;
+        let fragment = value.starts_with('#') && self.ontology_iri.is_some();
+        let path = is_path_with_colon(value);
+        let has_base = !matches!(base, Base::None);
         let base = match base {
-            Base::Iri(base) if safe && self.root_base == Some(base) => None,
+            Base::Iri(base) if safe && self.root_base == Some(base) => {
+                return Ok(Cow::Borrowed(value));
+            }
             Base::Iri(base) => Some(base),
-            Base::None if safe && !(field == Field::Datatype && value.starts_with('#')) => None,
-            Base::None if empty || value.starts_with('#') => self.ontology_iri,
+            Base::None if fragment && safe && field != Field::Datatype => {
+                return Ok(Cow::Borrowed(value));
+            }
+            Base::None if fragment || empty => self.ontology_iri,
+            Base::None if path => self.default.as_deref(),
             Base::None => None,
             Base::Unresolved => {
                 return Err(invalid("cannot resolve a relative xml:base"));
             }
         };
-        if let Some(joined) = base.map(|base| format!("{base}{value}"))
-            && scheme(&joined).is_some()
-        {
-            Ok(Cow::Owned(joined))
-        } else if splits_safely(value) {
-            Ok(Cow::Borrowed(value))
-        } else {
-            Err(invalid(format!(
+        let joined = base.map(|base| format!("{base}{value}"));
+        match joined {
+            Some(joined) if has_base && scheme(&joined).is_some() => Ok(Cow::Owned(joined)),
+            joined if path && !matches!(field, Field::Facet | Field::Root) => {
+                let (alias, _) = &self.standard[VERBATIM];
+                self.standard_used.insert(VERBATIM);
+                let iri = joined.as_deref().unwrap_or(value);
+                Ok(Cow::Owned(format!("{alias}:{iri}")))
+            }
+            Some(joined) if scheme(&joined).is_some() => Ok(Cow::Owned(joined)),
+            _ if splits_safely(value) => Ok(Cow::Borrowed(value)),
+            _ => Err(invalid(format!(
                 "`{value}` is neither a full IRI nor relative to one"
-            )))
+            ))),
         }
     }
 
@@ -657,10 +729,8 @@ impl<'s> Normalizer<'s> {
             self.declared.insert(name);
         }
         self.unresolved.remove(name);
-        if scheme(namespace).is_some() {
-            return None;
-        }
-        match base {
+        let written = match base {
+            _ if scheme(namespace).is_some() => None,
             // As for a `#fragment` reference in a document without a base.
             Base::None if namespace.starts_with('#') => {
                 self.ontology_iri.map(|iri| format!("{iri}{namespace}"))
@@ -672,7 +742,11 @@ impl<'s> Normalizer<'s> {
                 self.unresolved.insert(name);
                 None
             }
+        };
+        if name.is_empty() {
+            self.default = Some(written.clone().map_or(Cow::Borrowed(namespace), Cow::Owned));
         }
+        written
     }
 }
 
@@ -771,9 +845,7 @@ fn normalize_attributes<'s>(
             "name" if is_prefix => {
                 Cow::Borrowed(names.aliases.get(value).map_or(value, String::as_str))
             }
-            "ontologyIRI" | "versionIRI" if is_root => {
-                names.reference(Field::Other, value, base)?
-            }
+            "ontologyIRI" | "versionIRI" if is_root => names.reference(Field::Root, value, base)?,
             "IRI" => names.reference(Field::Other, value, base)?,
             "datatypeIRI" => names.reference(Field::Datatype, value, base)?,
             "facet" => names.reference(Field::Facet, value, base)?,
@@ -801,14 +873,15 @@ fn parse(src: &str) -> Result<roxmltree::Document<'_>, HornedError> {
 
 fn normalize(src: &str) -> Result<(Cow<'_, str>, Aliases), HornedError> {
     let has_doctype = check_doctype(src)?;
+    let limit = size_limit(src.len());
     let doc = parse(src)?;
     if has_doctype || has_namespace_reference(src) {
-        let plain = write_out(doc.root_element());
+        let plain = write_out(doc.root_element(), limit)?;
         drop(doc);
-        let (xml, aliases) = edit(&plain, &parse(&plain)?)?;
+        let (xml, aliases) = edit(&plain, &parse(&plain)?, limit)?;
         return Ok((Cow::Owned(xml.into_owned()), aliases));
     }
-    edit(src, &doc)
+    edit(src, &doc, limit)
 }
 
 /// Rewrite the values that horned-owl would not read as intended. `src` has no
@@ -816,6 +889,7 @@ fn normalize(src: &str) -> Result<(Cow<'_, str>, Aliases), HornedError> {
 fn edit<'s>(
     src: &'s str,
     doc: &roxmltree::Document<'_>,
+    limit: usize,
 ) -> Result<(Cow<'s, str>, Aliases), HornedError> {
     let root = doc.root_element();
     let root_range = root.range();
@@ -824,6 +898,7 @@ fn edit<'s>(
         src,
         text: String::new(),
         cursor: 0,
+        limit,
     };
     let mut after_root_tag = 0;
     let mut scopes = Scopes::new();
@@ -1266,17 +1341,9 @@ mod rule_tests {
             assert!(expected.is_ok(), "{expected:?}: {body}");
             assert_eq!(read(&by_entity), expected, "{body}");
         }
-        // Whole elements and the OWL namespace itself.
-        let xml = format!(
-            r#"<!DOCTYPE Ontology [<!ENTITY m '<Declaration><Class IRI="A"/></Declaration>'>
-                <!ENTITY o "http://www.w3.org/2002/07/owl#">]><Ontology xmlns="&o;" ontologyIRI="http://e/">&m;{}</Ontology>"#,
-            r##"<Prefix name="p" IRI="#"/>"##
-        );
-        assert_eq!(class(&xml.replace("IRI=\"A\"", "IRI=\"urn:A\"")), "urn:A");
-        assert_eq!(
-            class(&xml.replace("IRI=\"A\"", "IRI=\"#A\"")),
-            "http://e/#A"
-        );
+        // The OWL namespace itself.
+        let namespace = r#"<!DOCTYPE Ontology [<!ENTITY o "http://www.w3.org/2002/07/owl#">]><Ontology xmlns="&o;"><Declaration><Class IRI="urn:A"/></Declaration></Ontology>"#;
+        assert_eq!(class(namespace), "urn:A");
     }
 
     #[test]
@@ -1686,6 +1753,16 @@ mod decoding_tests {
             ),
             ("<!ENTITY a 'x&#13;y'>", "to a carriage return"),
             (
+                "<!ENTITY a '<?p ?&#62;<!-- ?><b/><?p --><?p ?>'>",
+                "markup in an entity",
+            ),
+            (
+                "<!ENTITY a '<!-- &#45;&#45;><b/><!&#45;&#45; -->'>",
+                "markup in an entity",
+            ),
+            ("<!ENTITY a \"<![CDATA[&#65;]]>\">", "markup in an entity"),
+            ("<!ENTITY a '<b/>'>", "markup in an entity"),
+            (
                 "<!ENTITY a SYSTEM 'x'><!ENTITY a 'y'>",
                 "declared again after an external one",
             ),
@@ -1730,6 +1807,89 @@ mod decoding_tests {
     }
 
     #[test]
+    fn a_relative_path_with_a_colon_follows_the_rule() {
+        let sub = |root: &str, prefixes: &str, iri: &str| {
+            let xml = format!(
+                r#"<Ontology {OWL_NS} {root}>{prefixes}<Declaration><Class IRI="{iri}"/></Declaration></Ontology>"#
+            );
+            classes(&xml).remove(0)
+        };
+        let default = r#"<Prefix name="" IRI="http://e/"/><Prefix name="http" IRI="urn:h:"/>"#;
+        for path in [
+            "a/b", "é/b", "a?é", "#a", "/é", "a/b:c", "é/b:c", "é?b:c", "/é:c:d", "#é:c",
+        ] {
+            // The default namespace, however it is given.
+            assert_eq!(sub("", default, path), format!("http://e/{path}"));
+            let onto = r#"ontologyIRI="http://o/""#;
+            assert_eq!(sub(onto, "", path), format!("http://o/{path}"));
+            let expected = if path.starts_with('#') {
+                "http://o/"
+            } else {
+                "http://e/"
+            };
+            assert_eq!(sub(onto, default, path), format!("{expected}{path}"));
+            // Nothing to append to, or something relative.
+            assert_eq!(sub("", "", path), path);
+            let relative = r#"<Prefix name="" IRI="r/"/>"#;
+            assert_eq!(sub("", relative, path), format!("r/{path}"));
+            assert_eq!(sub(r#"xml:base="r/""#, default, path), format!("r/{path}"));
+        }
+        // The version IRI has only the ontology IRI before it.
+        for path in ["v/1", "v/1:2", "é/1:2"] {
+            let xml = format!(
+                r#"<Ontology {OWL_NS} ontologyIRI="http://o/" versionIRI="{path}">{default}</Ontology>"#
+            );
+            let found = format!("{:?}", read_owx(&xml).unwrap().0);
+            assert!(found.contains(&format!("\"http://o/{path}\"")), "{found}");
+        }
+    }
+
+    #[test]
+    fn growth_is_bounded() {
+        let many = "x".repeat(2_000);
+        let refs = |count| "&b;".repeat(count);
+        let literal = |value: &str, count| {
+            format!(
+                r#"<!DOCTYPE Ontology [<!ENTITY b "&a;"><!ENTITY a "{value}">]><Ontology {OWL_NS}><Annotation><AnnotationProperty IRI="urn:p"/><Literal>{}</Literal></Annotation></Ontology>"#,
+                refs(count)
+            )
+        };
+        assert!(read_owx(&literal(&many, 20)).is_ok());
+        // Before parsing.
+        let xml = literal(&many, 600);
+        assert!(check_doctype(&xml).is_err());
+        assert!(error(&xml).contains("expands to more than"));
+        // Later declarations do not count.
+        assert!(check_doctype(&xml.replace("]>", "<!ENTITY a 'x'>]>")).is_err());
+        // While writing, not only afterwards.
+        let xml = literal("x", 1000);
+        assert!(write_out(parse(&xml).unwrap().root_element(), 100).is_err());
+        // References make the text longer again when it is written out.
+        let xml = literal(&"'".repeat(2_000), 300);
+        assert!(check_doctype(&xml).is_ok());
+        assert!(error(&xml).contains("expands to more than"));
+        // A long inner base, without any entity.
+        let long = "x".repeat(20_000);
+        let class = r#"<Declaration><Class IRI="A"/></Declaration>"#;
+        let xml = format!(
+            r#"<Ontology {OWL_NS}><Annotation xml:base="http://{long}"><AnnotationProperty IRI="p"/>{}<Literal/></Annotation></Ontology>"#,
+            r#"<Annotation><AnnotationProperty IRI="p"/><Literal/></Annotation>"#.repeat(500)
+        );
+        assert!(error(&xml).contains("expands to more than"));
+        // Nested entities, within the nesting that roxmltree allows.
+        let mut dtd = "<!ENTITY e0 'xxxxxxxxxx'>".to_owned();
+        for i in 1..9 {
+            let _ = write!(
+                dtd,
+                "<!ENTITY e{i} '{}'>",
+                format!("&e{};", i - 1).repeat(10)
+            );
+        }
+        let xml = format!("<!DOCTYPE Ontology [{dtd}]><Ontology {OWL_NS}>&e8;{class}</Ontology>");
+        assert!(check_doctype(&xml).is_err());
+    }
+
+    #[test]
     fn made_up_names_stay_short() {
         let count = 200;
         let body = (0..count)
@@ -1748,7 +1908,7 @@ mod decoding_tests {
     }
 
     /// Pieces of values, and how to write each of them in the document.
-    const PIECES: [&str; 14] = [
+    const PIECES: [&str; 17] = [
         "#",
         "é:",
         "x:",
@@ -1763,6 +1923,9 @@ mod decoding_tests {
         "'",
         "&a;",
         ">b",
+        "-->",
+        "?>\"",
+        "]]&gt;",
     ];
     /// The first pieces that make a value usable as an IRI and as a CURIE.
     const IRI_STARTS: std::ops::Range<usize> = 0..6;
@@ -1778,12 +1941,11 @@ mod decoding_tests {
         namespace_style: u8,
         base: Option<Value>,
         axioms: Vec<(Option<Value>, Value, Value, Value, Value)>,
-        markup_entity: bool,
     }
 
     fn value(start: std::ops::Range<usize>) -> impl Strategy<Value = Value> {
-        let rest = prop::collection::vec((0..PIECES.len(), 0_u8..6), 0..5);
-        ((start, 0_u8..6), rest).prop_map(|(first, mut rest)| {
+        let rest = prop::collection::vec((0..PIECES.len(), 0_u8..8), 0..5);
+        ((start, 0_u8..8), rest).prop_map(|(first, mut rest)| {
             rest.insert(0, first);
             rest
         })
@@ -1803,17 +1965,13 @@ mod decoding_tests {
             0_u8..3,
             base(),
             prop::collection::vec(axiom, 1..4),
-            any::<bool>(),
         )
-            .prop_map(
-                |(qualified, namespace_style, base, axioms, markup_entity)| Spec {
-                    qualified,
-                    namespace_style,
-                    base,
-                    axioms,
-                    markup_entity,
-                },
-            )
+            .prop_map(|(qualified, namespace_style, base, axioms)| Spec {
+                qualified,
+                namespace_style,
+                base,
+                axioms,
+            })
     }
 
     fn numeric(text: &str) -> String {
@@ -1844,6 +2002,8 @@ mod decoding_tests {
                         (_, "<") if !in_text => named("<"),
                         (1, _) => format!("&e{piece};"),
                         (2, _) => format!("&n{piece};"),
+                        (6, _) => format!("&c{piece};"),
+                        (7, _) => format!("&r{piece};"),
                         (3, text) if in_text => format!("<![CDATA[{text}]]>"),
                         (4, text) if in_text => {
                             format!("{}<!-- <IRI>&e0;</IRI> <![CDATA[ -->", named(text))
@@ -1882,10 +2042,6 @@ mod decoding_tests {
                     show(text, true),
                 );
             }
-            let markup = format!("<{q}Declaration><{q}Class IRI='http://m/M'/></{q}Declaration>");
-            if self.markup_entity {
-                body.push_str(if plain { &markup } else { "&m;" });
-            }
             let namespace = match self.namespace_style {
                 0 if !plain => "&owl;".to_owned(),
                 1 if !plain => numeric(OWL),
@@ -1897,12 +2053,22 @@ mod decoding_tests {
                 dtd.push_str("<!-- <!DOCTYPE x [ --><!DOCTYPE Ontology [\n<!-- <!ENTITY e1 'no'> <!ENTITY amp 'no'> %no; -->");
                 for (i, piece) in PIECES.iter().enumerate() {
                     let text = named(piece).replace('%', "&#37;");
+                    // Only named references where numeric ones are refused.
+                    let coded: String = piece
+                        .chars()
+                        .map(|c| match c {
+                            '&' | '<' => named(&c.to_string()),
+                            c => numeric(&c.to_string()),
+                        })
+                        .collect();
+                    // Everything literal that the declaration allows.
+                    let raw = text.replace("&gt;", ">").replace("&apos;", "'");
                     let _ = write!(
                         dtd,
-                        "<!ENTITY n{i} '&e{i};'><!ENTITY e{i} \"{text}\"><!ENTITY e{i} 'no'>"
+                        "<!ENTITY n{i} '&e{i};'><!ENTITY e{i} \"{text}\"><!ENTITY e{i} 'no'><!ENTITY c{i} '{coded}'><!ENTITY r{i} \"{raw}\">"
                     );
                 }
-                let _ = write!(dtd, "<!ENTITY owl '{OWL}'><!ENTITY m \"{markup}\">]>");
+                let _ = write!(dtd, "<!ENTITY owl '{OWL}'>]>");
             }
             format!(
                 "{dtd}<{q}Ontology xmlns{colon}=\"{namespace}\"{} ontologyIRI=\"http://o/o\"><{q}Prefix name=\"é\" IRI=\"http://e/\"/><{q}Prefix name=\"x\" IRI=\"#x\"/><{q}Prefix name=\"urn\" IRI=\"http://u/\"/>{body}</{q}Ontology>",
@@ -1918,17 +2084,8 @@ mod decoding_tests {
         #[test]
         fn spelling_never_changes_the_ontology(spec in spec()) {
             let (plain, written) = (spec.write(true), spec.write(false));
-            if let Ok((xml, _)) = normalize(&written) {
-                assert_plain(&xml);
-            }
-            match (read_owx(&plain), read_owx(&written)) {
-                (Ok(expected), Ok(found)) => prop_assert_eq!(expected, found, "{}", written),
-                // `u/` without a base is no IRI.
-                (Err(e), Err(_)) => prop_assert!(
-                    spec.base.is_none() && e.to_string().contains("neither a full IRI"), "{}", e
-                ),
-                (expected, found) => prop_assert!(false, "{expected:?}\n{found:?}\n{written}"),
-            }
+            assert_plain(&normalize(&written).unwrap().0);
+            prop_assert_eq!(read_owx(&plain).unwrap(), read_owx(&written).unwrap(), "{}", written);
         }
     }
 }

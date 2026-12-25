@@ -206,6 +206,13 @@ class IncompleteClassificationWarning(UserWarning):
 
 
 def _warn_if_incomplete(result: "Classification") -> "Classification":
+    if recovered := getattr(result, "recovered_wedge_timeouts", 0):
+        _warnings.warn(
+            f"{recovered} pair probe(s) reached the wedge deadline. The fallback "
+            "tableau decided them, but the hierarchy can vary with timing.",
+            IncompleteClassificationWarning,
+            stacklevel=3,
+        )
     n = result.timed_out_pairs
     if result.conversion_timed_out:
         # #162: a cut conversion is also a cut preparation, counted as one

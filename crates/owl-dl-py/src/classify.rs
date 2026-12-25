@@ -78,16 +78,23 @@ impl PyClassification {
         self.inner.stats().no_verdict_pairs
     }
 
+    /// Pair probes decided by the fallback tableau after a wedge deadline.
+    /// These set `complete` to false without raising `timed_out_pairs`.
+    #[getter]
+    fn recovered_wedge_timeouts(&self) -> usize {
+        self.inner.stats().recovered_wedge_timeouts
+    }
+
     /// True iff classification ran to completion — no class pair or per-class
     /// unsat probe was cut (a deadline, the node cap, the decision-depth limit, a
     /// `NoVerdict` or a tail skip; #574). When `False`, the hierarchy may be missing real
-    /// subsumptions (see `timed_out_pairs`); re-classify with
+    /// subsumptions (see `timed_out_pairs` and `recovered_wedge_timeouts`); re-classify with
     /// `per_pair_timeout_ms=0, global_deadline_ms=0` for the unbounded result.
     /// `True` does NOT mean no entailment is missing: that is the stronger
     /// `completeness_guaranteed`.
     #[getter]
     fn complete(&self) -> bool {
-        self.inner.stats().timed_out_pairs == 0
+        !self.inner.stats().incomplete()
     }
 
     /// True iff the hierarchy is guaranteed complete: no missed subsumptions,

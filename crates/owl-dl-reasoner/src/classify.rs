@@ -1068,6 +1068,10 @@ pub struct ClassificationStats {
     /// entailment matrix — sound (never reports a false positive),
     /// but may under-report subsumption.
     pub timed_out_pairs: usize,
+    /// Pair probes where a wedge deadline switched the decision to the
+    /// main tableau and it returned a verdict (#872). These are decided
+    /// pairs, so they do not belong in `timed_out_pair_ids`.
+    pub recovered_wedge_timeouts: usize,
     /// #466: how many of [`Self::timed_out_pairs`] are cut per-class unsat
     /// probes (`flag_cut_probes`): classes whose satisfiability was left
     /// undecided and defaulted to satisfiable. Not the `(c, c)` markers of
@@ -1314,6 +1318,13 @@ pub struct ClassificationStats {
 }
 
 impl ClassificationStats {
+    /// A cut can affect the hierarchy even when the fallback decided
+    /// every pair. Keep this separate from the undecided-pair count.
+    #[must_use]
+    pub fn incomplete(&self) -> bool {
+        self.timed_out_pairs > 0 || self.recovered_wedge_timeouts > 0
+    }
+
     /// The classes and pairs decided on a wedge `Sat` without the main tableau
     /// (`trust_sat`): `hyper_refuted_pairs + label_cache_pruned +
     /// snapshot_replay_not_subsumed + wedge_sat_probe_hits`, the `trusted_sat_refutations`
@@ -1352,7 +1363,7 @@ impl ClassificationStats {
     /// 1. `fragment` is [`FragmentClassification::PureEl`]: the saturator, the
     ///    engine that answers on that path, is complete (`Horn` is excluded,
     ///    #124; see the comment in the body);
-    /// 2. no per-pair probe timed out (`timed_out_pairs == 0`; a preparation or
+    /// 2. no per-pair probe timed out (including recovered wedge timeouts; a preparation or
     ///    conversion timeout also bumps this and forces `OutOfFragment`);
     /// 3. the wedge was not blind to the role hierarchy (#214);
     /// 4. the wedge refused no clause (#353);
@@ -1417,7 +1428,7 @@ impl ClassificationStats {
         // is complete, with the `BareRoleDecls` proof for the admitted inert
         // declarations. That is an engine property, not a clause count.
         matches!(self.fragment, FragmentClassification::PureEl)
-            && self.timed_out_pairs == 0
+            && !self.incomplete()
             && !self.wedge_hierarchy_blind
             && self.string_check_incomplete == 0
             && !self.wedge_abox_blind
@@ -2321,6 +2332,7 @@ fn fold_probe_stats(stats: &mut ClassificationStats, sd: ClassificationStats) {
     stats.fallthrough_from_diverged += sd.fallthrough_from_diverged;
     stats.fallthrough_subsumed_diverged += sd.fallthrough_subsumed_diverged;
     stats.timed_out_pairs += sd.timed_out_pairs;
+    stats.recovered_wedge_timeouts += sd.recovered_wedge_timeouts;
     stats.depth_capped_pairs += sd.depth_capped_pairs;
     // Always 0 today (the label sweeps are budgeted): future-proofing, unpinned by construction.
     stats.no_verdict_pairs += sd.no_verdict_pairs;
@@ -6080,6 +6092,7 @@ fn classify_top_down_internal_impl(
             stats.fallthrough_from_diverged += sd.fallthrough_from_diverged;
             stats.fallthrough_subsumed_diverged += sd.fallthrough_subsumed_diverged;
             stats.timed_out_pairs += sd.timed_out_pairs;
+            stats.recovered_wedge_timeouts += sd.recovered_wedge_timeouts;
             stats.depth_capped_pairs += sd.depth_capped_pairs;
             stats.no_verdict_pairs += sd.no_verdict_pairs;
             stats
@@ -7193,7 +7206,8 @@ fn subsumes_via_tableau(
     // per-pair timeout and any global wall-clock deadline.
     let hyper_deadline = effective_deadline(global_deadline, per_pair_timeout);
     let wedge_start = Instant::now();
-    let (verdict, abox_blind) = prepared.hyper_decide_blind(sub, sup, hyper_deadline);
+    let (verdict, abox_blind, wedge_timeout) =
+        prepared.hyper_decide_blind(sub, sup, hyper_deadline);
     let wedge_elapsed_ms = u64::try_from(wedge_start.elapsed().as_millis()).unwrap_or(u64::MAX);
     // ─── BEGIN report-position ↔ ClassId conversion boundary ─────────────
     // Genuinely id space, and it never leaves it: `pairs_per_sub` is a
@@ -7369,6 +7383,7 @@ fn subsumes_via_tableau(
                 Err(e) => return Err(e),
             };
             stats.tableau_subsumption_calls += 1;
+            stats.recovered_wedge_timeouts += usize::from(wedge_timeout);
             let subsumed = !sat;
             if was_fast_refuted && subsumed {
                 stats.hyper_refuted_fast_flipped_pairs += 1;
@@ -7395,6 +7410,7 @@ fn subsumes_via_tableau(
             match prepared.decide_classify_with_deadline(deadline, build) {
                 Ok(Some(sat)) => {
                     stats.tableau_subsumption_calls += 1;
+                    stats.recovered_wedge_timeouts += usize::from(wedge_timeout);
                     let subsumed = !sat;
                     if was_fast_refuted && subsumed {
                         stats.hyper_refuted_fast_flipped_pairs += 1;
@@ -7543,6 +7559,33 @@ EquivalentClasses(:C5 ObjectAllValuesFrom(:r1 ObjectUnionOf(:C5 :C2)))
 SubClassOf(:C2 ObjectSomeValuesFrom(:r0 ObjectHasSelf(ObjectInverseOf(:r1))))
 EquivalentClasses(:C1 ObjectSomeValuesFrom(:r0 :C4))
 )";
+
+    #[test]
+    fn expired_wedge_and_decided_fallback_are_distinct_from_an_undecided_pair() {
+        let internal = convert_ontology(&parse(
+            "Ontology(
+            Declaration(Class(<urn:A>)) Declaration(Class(<urn:B>))
+            SubClassOf(<urn:A> <urn:B>))",
+        ))
+        .expect("convert");
+        let reported = ReportedClasses::collect(&internal);
+        let prepared = PreparedOntology::from_internal(internal).expect("prepare");
+        let (a, b) = (reported.class_id(0), reported.class_id(1));
+        let (verdict, _, cut) = prepared.hyper_decide_blind(a, b, Some(Instant::now()));
+        assert_eq!(verdict, crate::HyperVerdict::Unknown);
+        assert!(cut);
+        let (_, _, unbounded_cut) = prepared.hyper_decide_blind(a, b, None);
+        assert!(!unbounded_cut);
+        let local = ClassificationStats {
+            recovered_wedge_timeouts: usize::from(cut),
+            ..Default::default()
+        };
+        let mut stats = ClassificationStats::default();
+        fold_probe_stats(&mut stats, local);
+        assert!(stats.incomplete());
+        assert_eq!(stats.timed_out_pairs, 0);
+        assert!(stats.timed_out_pair_ids.is_empty());
+    }
 
     #[test]
     fn wedge_recheck_respects_expired_global_even_without_local_limit() {

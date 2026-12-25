@@ -58,6 +58,7 @@ def test_completeness_signal_and_warning(fixtures_dir):
         r = rustdl.classify(str(fixture))
     assert r.complete is True
     assert r.timed_out_pairs == 0
+    assert r.recovered_wedge_timeouts == 0
     assert not any(
         issubclass(w.category, rustdl.IncompleteClassificationWarning) for w in rec
     )

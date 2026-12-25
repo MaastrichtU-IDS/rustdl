@@ -43,6 +43,11 @@ class Classification:
         cut (`depth_capped_pairs`), not counted here."""
         ...
     @property
+    def recovered_wedge_timeouts(self) -> int:
+        """Pair probes decided by the fallback tableau after a wedge deadline.
+        These set `complete` to false without raising `timed_out_pairs`."""
+        ...
+    @property
     def complete(self) -> bool:
         """True iff no class pair or per-class unsat probe was cut (a deadline,
         the node cap, the decision-depth limit, a `NoVerdict` or a tail skip). `True` does NOT mean

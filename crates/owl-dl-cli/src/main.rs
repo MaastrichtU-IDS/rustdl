@@ -1245,6 +1245,12 @@ fn warn_classify_incomplete(
     pair_timeout_ms: u64,
     global_timeout_ms: u64,
 ) {
+    if stats.recovered_wedge_timeouts > 0 {
+        eprintln!(
+            "⚠  INCOMPLETE: {} pair probe(s) reached the wedge deadline. The fallback tableau decided them, but the hierarchy can vary with timing.",
+            stats.recovered_wedge_timeouts
+        );
+    }
     let prep_cut = usize::from(stats.prep_timed_out);
     if stats.conversion_timed_out {
         eprintln!(

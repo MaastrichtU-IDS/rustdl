@@ -140,7 +140,8 @@ pub(crate) fn trusted_sat_risk(stats: &owl_dl_reasoner::ClassificationStats) -> 
 pub(crate) struct ClassifyJson {
     pub(crate) schema_version: u32,
     pub(crate) consistent: bool,
-    /// A class pair or per-class unsat probe was CUT without a verdict and took its sound
+    /// Includes a pair whose wedge timed out but the fallback returned a
+    /// verdict (#872). Otherwise a class pair or unsat probe took its sound
     /// default (not subsumed; satisfiable), or a preparation / conversion cut left a
     /// partial closure (`ClassificationStats::timed_out_pairs > 0`). #574: not only a deadline (per-pair,
     /// preparation, conversion or the global one) but also the node cap, the tableau's
@@ -1309,7 +1310,7 @@ pub(crate) fn parse_timed_out_classify_json() -> ClassifyJson {
 /// the converse.
 fn deadline_flags(stats: &owl_dl_reasoner::ClassificationStats) -> (bool, bool, bool) {
     (
-        stats.timed_out_pairs > 0,
+        stats.incomplete(),
         stats.prep_timed_out,
         stats.conversion_timed_out,
     )
@@ -2591,6 +2592,12 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(deadline_flags(&pair_cut), (true, false, false));
+        let recovered = owl_dl_reasoner::ClassificationStats {
+            recovered_wedge_timeouts: 1,
+            ..Default::default()
+        };
+        assert_eq!(deadline_flags(&recovered), (true, false, false));
+        assert_eq!(recovered.timed_out_pairs, 0);
         let prep_cut = owl_dl_reasoner::ClassificationStats {
             timed_out_pairs: 1,
             prep_timed_out: true,

@@ -7,6 +7,8 @@ All notable changes to rustdl are documented here. Format is based on
 ## [Unreleased]
 
 ### Fixed
+- Recover named domains and ranges from required property paths when the signed
+  role hierarchy exceeds the classification limit (#775).
 - RDF/XML input that declares a property as both an annotation and a data property is now
   reported in `dropped`, and `classify` withholds its completeness guarantee. Literal values of
   such a property are read as annotations; since 0.8.1 this could silently hide an

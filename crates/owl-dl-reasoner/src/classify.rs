@@ -12,6 +12,7 @@
 //! Phase 6's consequence-based saturation engine is the planned
 //! acceleration.
 
+mod path_domains;
 pub mod session;
 
 use std::collections::{HashMap, HashSet};
@@ -1465,6 +1466,25 @@ impl Classification {
         self.skip_covered_supers = fast_direct_skip_enabled();
     }
 
+    fn finish_hierarchy(
+        &mut self,
+        internal: &InternalOntology,
+        reported: &ReportedClasses,
+        prepared: &PreparedOntology,
+        deadline: Option<std::time::Instant>,
+    ) {
+        // A cut pair cannot invalidate positive proofs on other paths.
+        // A new inclusion between singleton classes must be reversed too.
+        let paths = prepared.wedge_hierarchy_blind()
+            && crate::classify_role_hierarchy_enabled()
+            && path_domains::infer(self, internal, reported, &prepared.hierarchy, deadline);
+        self.reverse_singleton_edges(internal);
+        self.close_matrix();
+        if paths {
+            path_domains::propagate_empty(self, internal, reported);
+        }
+    }
+
     /// If B ≡ {b} and A ≡ {a}, B ⊑ A entails b=a. Reverse only
     /// proven edges between inhabited singletons. Ordinary subclasses
     /// of A may be empty. The usual closure carries these edges through
@@ -2678,8 +2698,7 @@ fn classify_internal_with_timeout_impl(
         direct_index: std::sync::OnceLock::new(),
         skip_covered_supers: false,
     };
-    c.reverse_singleton_edges(internal);
-    c.close_matrix();
+    c.finish_hierarchy(internal, &reported, &prepared, None);
     Ok(c)
 }
 
@@ -6755,8 +6774,7 @@ fn classify_top_down_internal_impl(
         direct_index: std::sync::OnceLock::new(),
         skip_covered_supers: false,
     };
-    c.reverse_singleton_edges(internal);
-    c.close_matrix();
+    c.finish_hierarchy(internal, &reported, &prepared, global_deadline);
     Ok(c)
 }
 

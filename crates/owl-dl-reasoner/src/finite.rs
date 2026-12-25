@@ -613,6 +613,8 @@ mod tests {
             EquivalentClasses(:C ObjectMaxCardinality(0 :r :A))
             SubClassOf(:B ObjectMinCardinality(0 :r :A))
             SubClassOf(:A ObjectMinCardinality(2 :r :B))
+            SubClassOf(:A ObjectSomeValuesFrom(:r ObjectSomeValuesFrom(:r :B)))
+            SubClassOf(:B ObjectSomeValuesFrom(:r ObjectIntersectionOf(:A :C)))
             SubClassOf(:A ObjectSomeValuesFrom(owl:topObjectProperty :B))",
         )
         .unwrap();
@@ -1418,6 +1420,65 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+    #[test]
+    #[ignore = "requires ORE sources and fixed walk residuals"]
+    fn profile_large_rows() {
+        use std::{fs, path::PathBuf};
+        let files = PathBuf::from(std::env::var_os("RUSTDL_ORE_DIR").unwrap());
+        let traces = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../scripts/ore-modules");
+        for (id, expected) in [("11196", 249), ("11553", 373)] {
+            let path = files.join(format!("ore_ont_{id}.owl"));
+            let mut s = source(&fs::read_to_string(path).unwrap()).unwrap();
+            s.verification = None;
+            let mut groups = std::collections::BTreeMap::<String, HashSet<ClassId>>::new();
+            for line in fs::read_to_string(traces.join(format!("{id}.residual.tsv")))
+                .unwrap()
+                .lines()
+            {
+                let mut fields = line
+                    .split('\t')
+                    .map(|iri| iri.replace("obo:", "http://purl.obolibrary.org/obo/"));
+                let row = groups.entry(fields.next().unwrap()).or_default();
+                for target in fields {
+                    assert!(row.insert(s.ids[&s.names.m[&format!("<{target}>")]]));
+                }
+            }
+            let mut unresolved = 0;
+            let mut total = 0;
+            for (root, targets) in groups {
+                let name = s.names.m[&format!("<{root}>")];
+                let class = s.ids[&name];
+                total += targets.len();
+                if targets.len() >= 40 {
+                    search::profile_encoding(&s, name);
+                }
+                let mut left = targets;
+                if let Some(row) = s.cached(class) {
+                    left.retain(|d| row.contains(d));
+                }
+                for large in [false, true] {
+                    if left.is_empty() {
+                        break;
+                    }
+                    let keep = |b| !left.contains(&b);
+                    let row = if large {
+                        s.large_row(class, Instant::now() + Duration::from_millis(400), keep)
+                    } else {
+                        s.local_row(class, Instant::now() + Duration::from_millis(150), keep)
+                    };
+                    if let Some(labels) = row {
+                        left.retain(|d| labels.contains(d));
+                    }
+                }
+                unresolved += left.len();
+                if !left.is_empty() {
+                    println!("open {root} {}", left.len());
+                }
+            }
+            assert_eq!(total, expected);
+            println!("RESIDUAL {id} total={total} open={unresolved}");
         }
     }
 }

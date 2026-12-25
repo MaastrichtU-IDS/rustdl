@@ -11,6 +11,58 @@ impl Callbacks for Deadline {
         Instant::now() >= self.0
     }
 }
+// Source names are dense integers. Allocate one contiguous page on first
+// use, separating unary and binary interpretations even for the same name.
+// UNDEF cells are never submitted to SAT. Allocate variables on demand
+// to preserve variable order and avoid materializing unused role edges.
+#[derive(Default)]
+struct Atoms {
+    offsets: Vec<[usize; 2]>,
+    literals: Vec<Lit>,
+}
+
+impl Atoms {
+    fn index(&mut self, name: usize, i: usize, j: usize, size: usize) -> usize {
+        if name >= self.offsets.len() {
+            self.offsets.resize(name + 1, [usize::MAX; 2]);
+        }
+        let class = j == size;
+        let base = &mut self.offsets[name][usize::from(class)];
+        if *base == usize::MAX {
+            *base = self.literals.len();
+            self.literals
+                .resize(*base + if class { size } else { size * size }, Lit::UNDEF);
+        }
+        *base + if class { i } else { i * size + j }
+    }
+
+    fn iter(&self, size: usize) -> impl Iterator<Item = (usize, usize, usize, Lit)> + Clone + '_ {
+        self.offsets
+            .iter()
+            .enumerate()
+            .flat_map(move |(name, offsets)| {
+                offsets
+                    .iter()
+                    .enumerate()
+                    .filter(|&(_, &base)| base != usize::MAX)
+                    .flat_map(move |(kind, &base)| {
+                        let len = if kind == 1 { size } else { size * size };
+                        self.literals[base..base + len]
+                            .iter()
+                            .enumerate()
+                            .filter_map(move |(k, &v)| {
+                                let (i, j) = if kind == 1 {
+                                    (k, size)
+                                } else {
+                                    (k / size, k % size)
+                                };
+                                (v != Lit::UNDEF).then_some((name, i, j, v))
+                            })
+                    })
+            })
+    }
+}
+
 pub(super) struct Search {
     // Append only, in solver variable order. No role atoms or auxiliaries.
     classes: Option<Vec<(usize, usize, Lit)>>,
@@ -20,7 +72,11 @@ pub(super) struct Search {
     queries: usize,
     b: Solver<Deadline>,
     yes: Lit,
-    vars: HashMap<(usize, usize, usize), Lit>,
+    vars: Atoms,
+    scratch: Vec<Lit>,
+    fillers: HashMap<(usize, usize), Lit>,
+    // Full definitions only. Assumptions never become part of this key.
+    existentials: HashMap<(usize, usize, usize), Lit>,
     n: usize,
     cnf: usize,
     end: Instant,
@@ -77,7 +133,10 @@ impl Search {
             b,
             yes,
             classes: compact.then(Vec::new),
-            vars: HashMap::new(),
+            vars: Atoms::default(),
+            scratch: Vec::with_capacity(3),
+            fillers: HashMap::new(),
+            existentials: HashMap::new(),
             n: d,
             cnf: 0,
             encoded: vec![false; count],
@@ -85,14 +144,14 @@ impl Search {
             fresh_cost: Duration::ZERO,
             queries: 0,
         };
-        fresh.add(vec![yes]);
+        fresh.short([yes]);
         fresh
     }
 
     fn var(&mut self) -> Lit {
         Lit::new(self.b.new_var_default(), true)
     }
-    fn add(&mut self, mut x: Vec<Lit>) {
+    fn emit(&mut self, x: &mut Vec<Lit>) {
         self.cnf += 1;
         if self.cnf > 2_000_000 || self.cnf.is_multiple_of(1024) && Instant::now() >= self.end {
             self.cut = true;
@@ -100,14 +159,24 @@ impl Search {
         if self.cut {
             return;
         }
-        self.b.add_clause_reuse(&mut x);
+        self.b.add_clause_reuse(x);
     }
+    fn short<const N: usize>(&mut self, clause: [Lit; N]) {
+        let mut buf = std::mem::take(&mut self.scratch);
+        buf.clear();
+        buf.extend(clause);
+        self.emit(&mut buf);
+        self.scratch = buf;
+    }
+
     fn atom(&mut self, r: usize, i: usize, j: usize) -> Lit {
-        if let Some(&v) = self.vars.get(&(r, i, j)) {
+        let index = self.vars.index(r, i, j, self.n);
+        let v = self.vars.literals[index];
+        if v != Lit::UNDEF {
             return v;
         }
         let v = self.var();
-        self.vars.insert((r, i, j), v);
+        self.vars.literals[index] = v;
         if j == self.n
             && let Some(classes) = &mut self.classes
         {
@@ -128,11 +197,11 @@ impl Search {
         }
         let x = self.var();
         for l in &mut a {
-            self.add(vec![!x, *l]);
+            self.short([!x, *l]);
             *l = !*l;
         }
         a.push(x);
-        self.add(a);
+        self.emit(&mut a);
         x
     }
     fn or(&mut self, a: Vec<Lit>) -> Lit {
@@ -150,10 +219,37 @@ impl Search {
         (0..self.n)
             .map(|j| {
                 let edge = self.edge(names, role, i, j);
-                let value = self.exp(names, filler, j);
+                let value = if filler.a.is_empty() {
+                    self.exp(names, filler, j)
+                } else {
+                    // The expression tree is immutable during ax(). The cache
+                    // is cleared between axioms, before addresses can recur.
+                    let key = (std::ptr::from_ref(filler).addr(), j);
+                    if let Some(&lit) = self.fillers.get(&key) {
+                        lit
+                    } else {
+                        let lit = self.exp(names, filler, j);
+                        self.fillers.insert(key, lit);
+                        lit
+                    }
+                };
                 self.and(vec![edge, value])
             })
             .collect()
+    }
+    fn exists(&mut self, names: &Names, role: usize, filler: &Expr, i: usize) -> Lit {
+        let key = (role, filler.t, i);
+        if filler.a.is_empty()
+            && let Some(&v) = self.existentials.get(&key)
+        {
+            return v;
+        }
+        let choices = self.witnesses(names, role, filler, i);
+        let value = self.or(choices);
+        if filler.a.is_empty() {
+            self.existentials.insert(key, value);
+        }
+        value
     }
     // (A and B) -> (C or D) is a single clause. Only flatten these
     // polarities, retaining full definitions for every nested expression.
@@ -167,11 +263,11 @@ impl Search {
         match names.v[rhs.t].as_str() {
             "ObjectUnionOf" => clause.extend(rhs.a.iter().map(|x| self.exp(names, x, i))),
             "ObjectSomeValuesFrom" => {
-                clause.extend(self.witnesses(names, rhs.a[0].t, &rhs.a[1], i));
+                clause.push(self.exists(names, rhs.a[0].t, &rhs.a[1], i));
             }
             _ => clause.push(self.exp(names, rhs, i)),
         }
-        self.add(clause);
+        self.emit(&mut clause);
     }
     fn exp(&mut self, names: &Names, expr: &Expr, i: usize) -> Lit {
         if self.cut {
@@ -203,8 +299,7 @@ impl Search {
                         + usize::from(op == "ObjectMaxCardinality")
                 };
                 if self.classes.is_some() && threshold == 1 {
-                    let choices = self.witnesses(names, args[off].t, &args[off + 1], i);
-                    let any = self.or(choices);
+                    let any = self.exists(names, args[off].t, &args[off + 1], i);
                     return if op == "ObjectMaxCardinality" {
                         !any
                     } else {
@@ -238,12 +333,13 @@ impl Search {
         }
     }
     fn ax(&mut self, names: &Names, axiom: &Expr) {
+        self.fillers.clear();
         let args = &axiom.a;
         let op = names.v[axiom.t].as_str();
         let size = self.n;
         if op == "ClassAssertion" {
             let l = self.exp(names, &args[0], 1.min(size - 1));
-            self.add(vec![l]);
+            self.short([l]);
             return;
         }
         for i in 0..size {
@@ -262,19 +358,19 @@ impl Search {
                     for j in 1..terms.len() {
                         if op == "DisjointClasses" {
                             for k in 0..j {
-                                self.add(vec![!terms[k], !terms[j]]);
+                                self.short([!terms[k], !terms[j]]);
                             }
                         } else {
-                            self.add(vec![!terms[0], terms[j]]);
+                            self.short([!terms[0], terms[j]]);
                             if op == "EquivalentClasses" {
-                                self.add(vec![terms[0], !terms[j]]);
+                                self.short([terms[0], !terms[j]]);
                             }
                         }
                     }
                 }
                 "IrreflexiveObjectProperty" => {
                     let role = self.edge(names, args[0].t, i, i);
-                    self.add(vec![!role]);
+                    self.short([!role]);
                 }
                 _ => {
                     for j in 0..size {
@@ -291,7 +387,7 @@ impl Search {
                             for k in 0..size {
                                 let premise = self.edge(names, left, i, k);
                                 let consequence = self.edge(names, right, k, j);
-                                self.add(vec![!premise, !consequence, implied]);
+                                self.short([!premise, !consequence, implied]);
                             }
                             continue;
                         }
@@ -309,9 +405,9 @@ impl Search {
                             ),
                             _ => panic!("{op}"),
                         };
-                        self.add(vec![!premise, consequence]);
+                        self.short([!premise, consequence]);
                         if op == "InverseObjectProperties" || op == "EquivalentObjectProperties" {
-                            self.add(vec![premise, !consequence]);
+                            self.short([premise, !consequence]);
                         }
                     }
                 }
@@ -604,8 +700,8 @@ pub(super) fn find_with_limit(
         } else {
             let classes = s
                 .vars
-                .iter()
-                .filter_map(|(&(t, i, j), &v)| (j == d).then_some((t, i, v)));
+                .iter(d)
+                .filter_map(|(t, i, j, v)| (j == d).then_some((t, i, v)));
             query_literals(classes, false, root_lit, root, &on, source, proven)
         };
         source.assumptions.record(assumption_start);
@@ -688,7 +784,7 @@ pub(super) fn find_with_limit(
                 model.individuals.insert(ax.a[1].t, 1);
             }
         }
-        for (&(name, i, j), &lit) in &s.vars {
+        for (name, i, j, lit) in s.vars.iter(d) {
             if s.b.value_lit(lit) == lbool::TRUE {
                 if j == d {
                     *model.classes.entry(name).or_default() |= 1 << i;
@@ -731,8 +827,8 @@ pub(super) fn compare_cnf(source: &Source, [a, b, c, r]: [usize; 4]) {
                 };
                 let fixed: Vec<_> = s
                     .vars
-                    .iter()
-                    .map(|(&(t, i, j), &lit)| {
+                    .iter(2)
+                    .map(|(t, i, j, lit)| {
                         let value = if j == 2 {
                             model.classes.get(&t).copied().unwrap_or(0) & (1 << i)
                         } else {
@@ -761,8 +857,8 @@ pub(super) fn compare_cnf(source: &Source, [a, b, c, r]: [usize; 4]) {
                 let ordered = s.classes.as_ref().expect("compact").iter().copied();
                 let scan = s
                     .vars
-                    .iter()
-                    .filter_map(|(&(t, i, j), &v)| (j == 2).then_some((t, i, v)));
+                    .iter(2)
+                    .filter_map(|(t, i, j, v)| (j == 2).then_some((t, i, v)));
                 assert_eq!(
                     query_literals(ordered, true, root, a, &on, source, Some(&|_| false)),
                     query_literals(scan, false, root, a, &on, source, Some(&|_| false))
@@ -798,8 +894,75 @@ pub(super) fn compare_selection(s: &Source, stride: usize) {
 }
 
 #[cfg(test)]
+pub(super) fn profile_encoding(source: &Source, root: usize) {
+    let end = Instant::now() + Duration::from_secs(30);
+    let active = Selection::scan(&source.names, &source.axioms, Some(root), Some(end))
+        .expect("selection must finish before profiling")
+        .active;
+    for size in [8, 12] {
+        let start = Instant::now();
+        let mut state = Search::new(size, active.len(), end, true);
+        for (index, selected) in active.iter().enumerate() {
+            if *selected {
+                state.ax(&source.names, &source.axioms[index]);
+            }
+        }
+        assert!(!state.cut);
+        let elapsed = start.elapsed().as_micros();
+        // Capacity of atom indexing only, excluding SAT state and definition caches.
+        let bytes = state.vars.literals.capacity() * std::mem::size_of::<Lit>()
+            + state.vars.offsets.capacity() * std::mem::size_of::<[usize; 2]>();
+        println!(
+            "ENCODE {} {size} {} {elapsed} {bytes}",
+            source.names.v[root], state.cnf
+        );
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn page_coordinates_and_arities_do_not_alias() {
+        for size in [2, 8, 12, 16] {
+            let mut state = Search::new(size, 0, Instant::now() + Duration::from_secs(2), true);
+            let last = size - 1;
+            let cells = [
+                (42, last, last),
+                (42, last, size),
+                (42, 0, last),
+                (42, last, 0),
+                (0, 0, size),
+                (5000, 0, 0),
+            ];
+            let allocated = cells.map(|(name, i, j)| state.atom(name, i, j));
+            let decoded: Vec<_> = state.vars.iter(size).collect();
+            assert_eq!(decoded.len(), cells.len());
+            for ((name, i, j), lit) in cells.into_iter().zip(allocated) {
+                assert_eq!(state.atom(name, i, j), lit);
+                assert!(decoded.contains(&(name, i, j, lit)));
+            }
+        }
+    }
+
+    #[test]
+    fn existential_reuse_respects_role_filler_and_subject() {
+        let names = Names {
+            v: vec!["<r>".into(), "<s>".into(), "<A>".into(), "<B>".into()],
+            ..Names::default()
+        };
+        let first = Expr { t: 2, a: vec![] };
+        let second = Expr { t: 3, a: vec![] };
+        let mut state = Search::new(8, 0, Instant::now() + Duration::from_secs(2), true);
+        let value = state.exists(&names, 0, &first, 0);
+        let count = state.cnf;
+        assert_eq!(value, state.exists(&names, 0, &first, 0));
+        assert_eq!(state.cnf, count);
+        assert_ne!(value, state.exists(&names, 1, &first, 0));
+        assert_ne!(value, state.exists(&names, 0, &second, 0));
+        assert_ne!(value, state.exists(&names, 0, &first, 1));
+    }
+
     #[test]
     fn adaptive_boundaries() {
         assert!(useful(5, 10, 7));

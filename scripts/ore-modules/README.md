@@ -155,3 +155,29 @@ python3 scripts/ore-modules/coverage.py 11196 before.log after.log
 
 A missing trace entry may reflect an unvisited branch or an earlier
 prune. Gains and losses measure coverage by local probes alone.
+
+### Fixed 622-pair replay
+
+The two `*.residual.tsv` files freeze the pairs without a LOCAL record
+in the repeat at ba45b158. Each row gives the root followed by its
+targets, using the same OBO prefix as the larger manifests. There are
+249 pairs on 11196 and 373 on 11553. The files are test inputs only.
+
+With the original ORE files in `RUSTDL_ORE_DIR`, run from the project root.
+
+```bash
+RUSTDL_FINITE_INDEX=1 RUSTDL_COMPACT_SAT=1 RUST_MIN_STACK=33554432 \
+cargo test --locked --release -p owl-dl-reasoner --lib \
+  profile_large_rows -- --ignored --nocapture
+```
+
+RESIDUAL reports how many pairs remain open after checked cache reuse
+and the 150 ms small and 400 ms large searches. It runs in lexical
+root order without extended retries. The separate ENCODE measurements
+use cold solvers for roots with 40 or more targets. Fields are root,
+domain size, clauses emitted, construction microseconds and estimated
+atom table capacity in bytes. This excludes the solver, definition
+caches and allocator overhead. Compare process peak RSS separately.
+
+Use the same subset for timed local coverage with
+`python3 scripts/ore-modules/coverage.py --residual 11553 before.log after.log`.

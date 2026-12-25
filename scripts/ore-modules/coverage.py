@@ -3,13 +3,14 @@ import argparse
 from pathlib import Path
 
 
-def manifest(ontology):
+def manifest(ontology, residual=False):
     def iri(name):
         return name.replace("obo:", "http://purl.obolibrary.org/obo/", 1)
 
     pairs = set()
-    for line in Path(__file__).with_name(ontology + ".tsv").read_text().splitlines():
-        _, _, root, *targets = line.split("\t")
+    suffix = ".residual.tsv" if residual else ".tsv"
+    for line in Path(__file__).with_name(ontology + suffix).read_text().splitlines():
+        root, *targets = line.split("\t")[0 if residual else 2:]
         pairs.update((iri(root), iri(target)) for target in targets)
     return pairs
 
@@ -30,8 +31,9 @@ if __name__ == "__main__":
     parser.add_argument("ontology", choices=["11196", "11553"])
     parser.add_argument("before", type=Path)
     parser.add_argument("after", type=Path)
+    parser.add_argument("--residual", action="store_true", help="use the fixed 622-pair subset")
     args = parser.parse_args()
-    pairs = manifest(args.ontology)
+    pairs = manifest(args.ontology, args.residual)
     old = checked(args.before, pairs)
     new = checked(args.after, pairs)
     print(f"{args.ontology} pairs={len(pairs)} before={len(old)} after={len(new)} "

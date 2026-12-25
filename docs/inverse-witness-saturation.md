@@ -832,3 +832,68 @@ status. All matched classifications remained incomplete. Both schedules
 agreed on all 181 broader inputs at 3 s and all 24 stress inputs at 5 s.
 Both completed on 153 and 17 respectively. Follow-up comparisons on 7361
 and 10019 also agreed at 15 s and remained incomplete.
+
+### Compact atom storage and shared restrictions
+
+Compared with ba45b158, finite solvers now allocate a contiguous page
+per used predicate and arity. Unary cells and role edges never alias.
+Only referenced cells get SAT variables. The decoder skips unallocated
+cells. Short clauses share a scratch buffer. Compact encoding reuses
+a named existential's full definition across axioms in the same solver,
+keyed by role, filler and subject. Nested filler values are shared only
+within the current immutable axiom. Root literals and exclusions remain
+per-call assumptions. Original-source verification remains mandatory.
+
+The fixed [residual replay](../scripts/ore-modules/README.md#fixed-622-pair-replay)
+uses 42 roots. Seven account for 546 of 622 pairs. Cold construction
+across those seven roots gave the following totals. Atom bytes estimate
+table capacity alone. The old estimate uses hash capacity times entry
+size. The new estimate uses allocated offset and literal vector capacity.
+Neither includes SAT storage or the separate definition caches.
+
+| Domain | Clauses before → after | Construction before → after (ms) | Atom bytes before → after |
+| --- | ---: | ---: | ---: |
+| 8 | 3,094,912 → 1,895,752 | 214.7 → 79.1–102.5 | 6,422,528 → 3,244,032 |
+| 12 | 7,337,716 → 4,324,096 | 505.8 → 169.7–209.2 | 12,845,056 → 3,702,784 |
+
+One previous-build run resolved 75/622 with bounded rows. The new
+build resolved 513, 160 and 445 across three runs with varying host
+load. The independent full replay verified all 5,632 in 73.87 s.
+Cache reuse accounted for 580 pairs, small probes 1,229, large probes
+3,557 and extended retries 266. The prior run took 157 s with 760
+extended retries. Neither replay uses the live walk order.
+
+The 100 s matched runs used the preceding flags with both switches
+enabled on both builds. Each process used one Rayon thread. The first
+comparison ran the four inputs concurrently. The repeat ran two at a
+time on the shared host. Local coverage counts trace hits across the
+fixed 5,632 pairs. The residual column restricts those hits to the
+622 absent from the previous experiment. The comparison build can
+itself recover some on a new run.
+
+| Run | ORE | Local coverage | Residual | Timeout markers | Peak RSS (MiB) |
+| --- | --- | ---: | ---: | ---: | ---: |
+| First | 1066 | — | — | 2,334 → 3,356 | 1,097 → 809 |
+| First | 11196 | 2,405 → 2,486 | 19 → 24 | 15,533 → 14,455 | 1,546 → 1,252 |
+| First | 11553 | 2,040 → 2,677 | 3 → 259 | 18,823 → 18,456 | 1,152 → 915 |
+| First | 15695 | — | — | 30,778 → 22,842 | 6,141 → 6,136 |
+| Repeat | 11196 | 2,353 → 2,481 | 21 → 17 | 16,076 → 14,289 | 1,513 → 1,227 |
+| Repeat | 11553 | 2,188 → 2,700 | 2 → 280 | 18,710 → 18,442 | 1,115 → 911 |
+| Repeat | 1066 | — | — | 1,615 → 3,720 | 1,131 → 813 |
+| Repeat | 15695 | — | — | 13,979 → 10,978 | 6,142 → 6,140 |
+
+Both comparisons preserved the named closure, empty classes and
+consistency status. All four were incomplete, with consistency
+undetermined on 15695. On 1066 the walk itself recorded fewer timeout
+markers (2,332 → 1,329 and 1,597 → 1,137). It finished with no
+unvisited roots and left 23.4 and 30.0 seconds for subsequent sweeps,
+which raised the total. On 11196 the repeat lost four residual hits
+despite improving overall coverage. Most gains came from 11553.
+
+The 3 s broader comparison matched on 180/181 and the 5 s stress
+comparison on 24/24. Both arms finished on 153 and 17 respectively.
+The change on 7361 consisted of 890 additional named subsumptions.
+Both builds recovered all of them at 15 s and remained incomplete.
+A separate HermiT audit confirmed the 90 and 95 distinct trusted
+refutations logged on 5260 and 7712 across the 3 s and 15 s runs.
+HermiT independently confirmed all 890 additions on 7361.

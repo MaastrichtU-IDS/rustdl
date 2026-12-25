@@ -1,0 +1,74 @@
+diff --git a/crates/owl-dl-tableau/src/hyper.rs b/crates/owl-dl-tableau/src/hyper.rs
+index ada500c3..a20aa07f 100644
+--- a/crates/owl-dl-tableau/src/hyper.rs
++++ b/crates/owl-dl-tableau/src/hyper.rs
+@@ -2185,6 +2185,8 @@ impl Premises {
+     }
+ }
+ 
++fn xp() -> u32 { static X: std::sync::OnceLock<u32> = std::sync::OnceLock::new(); *X.get_or_init(|| std::env::var("XP").ok().and_then(|v| v.parse().ok()).unwrap_or(0)) }
++
+ impl ParentObligations {
+     fn insert(&mut self, edge: Role, ci: usize, cl: &DlClause) {
+         match cl.head[0] {
+@@ -2194,6 +2196,7 @@ impl ParentObligations {
+                 self.maxima.entry(key).or_default().insert(ci, cl, target);
+             }
+             Atom::Exists(role, filler, target) | Atom::AtLeast(role, Some(filler), _, target) => {
++                if xp() & 4 != 0 { self.maximum_edges.insert(edge); }
+                 let by_role = self.witnesses.entry(edge).or_default();
+                 let WitnessRoles { rules, at } = by_role;
+                 let at = *at.entry(role).or_insert_with(|| {
+@@ -2338,6 +2341,7 @@ trait ClauseIndexSink {
+     fn push_nonhorn(&mut self, ci: usize, anchor: Option<ClassId>);
+     fn push_return_choice(&mut self, c: ClassId, ci: usize);
+     fn push_parent_obligation(&mut self, edge: Role, ci: usize, cl: &DlClause);
++    fn push_delivery_edge(&mut self, edge: Role);
+     fn push_empty_body(&mut self, ci: usize);
+     fn push_x_trigger(&mut self, key: usize, ci: usize);
+     fn push_succ_trigger(&mut self, key: usize, ci: usize);
+@@ -2401,6 +2405,7 @@ impl ClauseIndexSink for ClauseIndexes {
+     fn push_return_choice(&mut self, c: ClassId, ci: usize) {
+         self.return_choices.entry(c).or_default().push(ci);
+     }
++    fn push_delivery_edge(&mut self, edge: Role) { self.parent_obligations.maximum_edges.insert(edge); }
+     fn push_empty_body(&mut self, ci: usize) {
+         self.empty_body.push(ci);
+     }
+@@ -2448,6 +2453,7 @@ impl ClauseIndexSink for ClauseIndexDelta {
+     fn push_return_choice(&mut self, c: ClassId, ci: usize) {
+         self.return_choices.entry(c).or_default().push(ci);
+     }
++    fn push_delivery_edge(&mut self, edge: Role) { self.parent_obligations.maximum_edges.insert(edge); }
+     fn push_empty_body(&mut self, ci: usize) {
+         self.empty_body.push(ci);
+     }
+@@ -2513,6 +2519,16 @@ fn index_one_clause<S: ClauseIndexSink>(
+             }
+         }
+     }
++    if xp() & 2 != 0 && let Some(p) = &plan && let &[(role, from, to)] = p.role_atoms.as_slice() && from != to {
++        for h in &cl.head {
++            let (Atom::Class(_, target) | Atom::AtMost(_, _, _, target)) = *h else { continue };
++            if (target == from || target == to) && cl.body.iter().any(|a| matches!(a, Atom::Class(_, v) if *v != target)) {
++                let edge = if from == target { role } else { role.flip() };
++                sink.push_delivery_edge(edge);
++                if let Some(h) = sym { for sub in h.signed_sub_roles(edge).filter(|&r| r != edge) { sink.push_delivery_edge(sub); } }
++            }
++        }
++    }
+     if cl.head.is_empty()
+         && let Some(p) = &plan
+         && p.order.len() >= 2
+@@ -5909,7 +5925,10 @@ impl<'c> HyperEngine<'c> {
+                     // #754 (cheaper re-fire): a node still blocked (or pruned) would only
+                     // skip its generation again, so wake it only once it has unblocked.
+                     // It stays recorded: a later pass, or a later net, re-checks it.
+-                    if self.is_blocked(n) {
++                    let charged = self.refused_parent_scans;
++                    let still = self.is_blocked(n);
++                    if xp() & 1 != 0 { self.refused_parent_scans = charged; }
++                    if still {
+                         self.stats.refire_skipped += 1;
+                         kept.push(n);
+                         continue;

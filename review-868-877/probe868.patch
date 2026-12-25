@@ -1,0 +1,55 @@
+diff --git a/crates/owl-dl-tableau/src/hyper.rs b/crates/owl-dl-tableau/src/hyper.rs
+index cea37801..6219e71b 100644
+--- a/crates/owl-dl-tableau/src/hyper.rs
++++ b/crates/owl-dl-tableau/src/hyper.rs
+@@ -14561,6 +14561,50 @@ mod tests {
+         assert!(!e.parent_scan_stalled);
+     }
+ 
++    #[test]
++    fn zz_probe_sibling_allowance() {
++        let c = |i| Atom::Class(cls(i), X);
++        for interval in [1u32, 0] {
++        for labelled in [false, true] {
++            for depth in [1u32, 2, 3, 4, 6] {
++                let mut clauses = vec![
++                    DlClause { body: vec![c(0)], head: vec![c(1), c(2)] },
++                    DlClause { body: vec![c(1)], head: vec![Atom::Exists(Role::Named(RoleId::new(0)), cls(5), X)] },
++                ];
++                // 0 -> 10|11 ; level k (10+2k|11+2k) -> next pair; last -> bottom
++                clauses.push(DlClause { body: vec![c(0)], head: vec![c(10), c(11)] });
++                for k in 0..depth {
++                    for x in 0..2 {
++                        let head = if k + 1 < depth { vec![c(12 + 2 * k), c(13 + 2 * k)] } else { vec![] };
++                        clauses.push(DlClause { body: vec![c(10 + 2 * k + x)], head });
++                    }
++                }
++                while clauses.len() < 128 { let k = 200 + clauses.len() as u32; clauses.push(DlClause { body: vec![c(k)], head: vec![c(k + 500)] }); }
++                let mut r = vec![];
++                for spent in [true, false] {
++                    let mut e = HyperEngine::new(&clauses, cls(0)).with_double_blocking();
++                    e.equal_parent_labels = true;
++                    e.mrv_ordering = false;
++                    while e.nodes.len() < e.num_clauses() {
++                        let n = e.new_node();
++                        if labelled { e.add_label(n, cls(40), DepSet::EMPTY); }
++                    }
++                    e.refused_parent_scans = e.parent_scan_limit();
++                    e.parent_refused.as_ref().unwrap().set(e.refused_parent_scans);
++                    if spent { e.parent_driven_scans = e.refused_parent_scans; }
++                    e.init_depth = 64;
++                    e.reseed_at_leaf = true;
++                    e.incremental_fixpoint = true; if labelled && depth == 1 && spent { eprintln!("PROBE reseed_verify={} incr default?", e.reseed_verify); }
++                    if interval == 0 { e.reseed_interval = 8; e.reseed_skip_left = 8; }
++                    e.seed_worklist_from_graph();
++                    r.push((e.solve(64), e.stats.branches_taken));
++                }
++                eprintln!("PROBE net_due={interval} labelled={labelled} depth={depth} pr868={:?} main={:?}", r[0], r[1]);
++            }
++        }
++        }
++    }
++
+     // #868: begin at the growth gate with the scan allowance spent.
+     // Taking B creates a witness and trips the gate. Taking C instead
+     // exposes the independent contradiction A -> D or E, D -> ⊥, E -> ⊥.

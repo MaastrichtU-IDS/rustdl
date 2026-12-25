@@ -765,7 +765,7 @@ fn bounded_probes_keep_subclasses_of_empty_classes() {
 fn path_stall_preserves_joint_reader_answers() {
     let v = json("consistent", "836_abox");
     assert_eq!(v["consistent"], false, "{v}");
-    let v = json("classify", "836_classify");
+    let v = json_args("classify", PAIR_MS, "836_classify");
     assert!(unsat(&v).contains("j_Q"), "{v}");
 }
 
@@ -822,4 +822,50 @@ fn cyclic_parent_maximum_stays_consistent() {
     let v = json("consistent", "839_slow");
     assert_eq!(v["consistent"], true, "{v}");
     assert_eq!(v["incomplete"], false, "{v}");
+}
+
+/// The same with a ring on which the parent obligation check refuses for ever
+/// (#839): in the shared `ABox` base, and in X's own probe on it.
+#[test]
+fn an_unrelated_obligation_ring_keeps_abox_dependent_emptiness() {
+    for name in ["839_dprime_base", "839_dprime_probe"] {
+        let v = json_args("classify", PAIR_MS, name);
+        assert_eq!(unsat(&v), set(&["X"]), "{name}: {v}");
+    }
+}
+
+/// With all checks on, the parent and the path check both refuse until the
+/// limit. Without the parent check the path check still stalls, and without both
+/// oQ0 reads satisfiable. Only the attempt with the parent check alone
+/// finds it (`HermiT` agrees).
+#[test]
+fn the_parent_check_gets_an_attempt_without_the_path_check() {
+    let v = json_args("classify", PAIR_MS, "839_parent_and_path_stall");
+    assert!(unsat(&v).contains("oQ0"), "{v}");
+}
+
+/// Only the parent check finds oP0 empty. C0 needs an oP0 witness, and X0 a C0
+/// one, but their own probes stall on an unrelated cycle and answer without the
+/// check. The closure over required fillers finds them (`HermiT` agrees).
+#[test]
+fn an_emptiness_found_by_the_parent_check_spreads_to_requiring_classes() {
+    let v = json_args("classify", PAIR_MS, "839_required_filler");
+    assert_eq!(
+        unsat(&v),
+        set(&["C0", "X0", "oA0", "oG0", "oP0", "oQ0"]),
+        "{v}"
+    );
+}
+
+/// Only the D' probe finds Q empty (it takes the `ABox`), after refusals of the
+/// parent or the path check. X needs a Q witness, but its own probes stall on a
+/// cycle that the same check refuses for ever, and answer without it. A
+/// proof on the D' base must spread as one of the main wedge does (`HermiT` agrees).
+#[test]
+fn an_emptiness_found_on_the_dprime_base_spreads_to_requiring_classes() {
+    for name in ["839_dprime_required_parent", "839_dprime_required_path"] {
+        let v = json_args("classify", PAIR_MS, name);
+        let unsat = unsat(&v);
+        assert!(unsat.contains("Q") && unsat.contains("X"), "{name}: {v}");
+    }
 }

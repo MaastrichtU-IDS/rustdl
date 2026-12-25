@@ -32,7 +32,9 @@ All notable changes to rustdl are documented here. Format is based on
   axioms (#775, #867).
 - `classify` and `consistent` find more unsatisfiable classes and inconsistent ontologies at the
   defaults: a node is no longer reused when its parent has obligations that the parent of
-  the node it is compared with lacks (#661, #839).
+  the node it is compared with lacks (#661, #839). This check has its own limit and its own
+  place in the fallback after a stall, and classes that require a class it finds
+  unsatisfiable are reported too.
 - Preserve extra assertions on RDF/XML list cells. Count unmapped statements
   in `dropped` and withhold the completeness guarantee (#853).
 - `classify` and `consistent` no longer reuse a blocking node whose ancestors lack a

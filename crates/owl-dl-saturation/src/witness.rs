@@ -6,9 +6,10 @@
 // Follow the role-chain notation r(x,y), s(y,z) throughout.
 #![allow(clippy::many_single_char_names)]
 use super::{
-    ClassId, ExistentialFact, HashMap, InternalOntology, Role, RoleId, WorklistEngine,
+    ClassId, ExistentialFact, InternalOntology, Role, RoleId, WorklistEngine,
     build_signed_role_hierarchy, has_polarity_axioms,
 };
+use hashbrown::HashMap;
 use std::time::Instant;
 
 type Edge = (RoleId, ClassId);
@@ -29,6 +30,7 @@ struct LeafCache {
 struct Paths<'a> {
     e: &'a WorklistEngine,
     reverse: Vec<Vec<RoleId>>,
+    can_join: Vec<Option<bool>>,
     heads: HashMap<Edge, Vec<ClassId>>,
     back: HashMap<(ClassId, RoleId), Vec<ClassId>>,
     joins: HashMap<(RoleId, RoleId), Vec<RoleId>>,
@@ -84,22 +86,34 @@ impl Paths<'_> {
         }
         // The chain join depends only on the two roles. Compute it once
         // across all roots, including the common empty result.
-        for &idx in &e.facts_by_sub[x.index() as usize] {
-            let f = e.facts[idx];
-            let roles = self.joins.entry((r, f.role)).or_insert_with(|| {
-                let mut v = Vec::new();
-                for &(a, b, c) in &e.rules.chain_axioms {
-                    if e.is_sub_role(f.role, b) && self.reverse[r.index() as usize].contains(&a) {
-                        v.push(c);
+        // Reject both chain orientations before walking a high-degree
+        // root. A direct inverse trigger above still applies independently.
+        let ri = r.index() as usize;
+        if *self.can_join[ri].get_or_insert_with(|| {
+            e.rules.chain_axioms.iter().any(|&(a, b, c)| {
+                self.reverse[ri].contains(&a)
+                    || (e.is_sub_role(r, b) && !self.reverse[c.index() as usize].is_empty())
+            })
+        }) {
+            for &idx in &e.facts_by_sub[x.index() as usize] {
+                let f = e.facts[idx];
+                let roles = self.joins.entry((r, f.role)).or_insert_with(|| {
+                    let mut v = Vec::new();
+                    for &(a, b, c) in &e.rules.chain_axioms {
+                        if e.is_sub_role(f.role, b) && self.reverse[r.index() as usize].contains(&a)
+                        {
+                            v.push(c);
+                        }
+                        if e.is_sub_role(r, b) && self.reverse[f.role.index() as usize].contains(&a)
+                        {
+                            v.extend(&self.reverse[c.index() as usize]);
+                        }
                     }
-                    if e.is_sub_role(r, b) && self.reverse[f.role.index() as usize].contains(&a) {
-                        v.extend(&self.reverse[c.index() as usize]);
-                    }
+                    v
+                });
+                for j in 0..roles.len() {
+                    self.fire(self.joins[&(r, f.role)][j], f.target, &mut h);
                 }
-                v
-            });
-            for j in 0..roles.len() {
-                self.fire(self.joins[&(r, f.role)][j], f.target, &mut h);
             }
         }
         h.sort_unstable_by_key(|c| c.index());
@@ -400,6 +414,7 @@ fn round(
     }
     let mut paths = Paths {
         e,
+        can_join: vec![None; reverse.len()],
         reverse,
         heads: HashMap::new(),
         back: HashMap::new(),

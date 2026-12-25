@@ -880,6 +880,9 @@ struct WorklistEngine {
     /// with `subsumers.subsumers` (every `(C, D)` pair lives in
     /// both).
     subsumed_by: IdMatrix,
+    // Facts often revisit the same short rows of wide bit matrices.
+    fact_supers: Vec<Option<Vec<ClassId>>>,
+    fact_subs: Vec<Option<Vec<ClassId>>>,
     /// `RUSTDL_SAT_ENQUEUE_DEDUP`: every `(C, D)` ever pushed onto
     /// `todo_subsumer`, and its transpose. Allocated on the first push with the
     /// flag on; never cleared (a popped pair is in `subsumers`, so a re-push
@@ -887,7 +890,7 @@ struct WorklistEngine {
     queued: Option<QueuedPairs>,
 
     facts: Vec<ExistentialFact>,
-    seen_facts: HashSet<(ClassId, RoleId, ClassId)>,
+    seen_facts: hashbrown::HashSet<(ClassId, RoleId, ClassId)>,
     /// `facts_by_sub[class_idx]` → indices into `facts`. Dense
     /// `Vec<Vec<_>>` keyed by class id, replacing the previous
     /// `HashMap<ClassId, Vec<usize>>` for cache- and dispatch-
@@ -1103,12 +1106,20 @@ impl WorklistEngine {
                 }
             }
         }
+        // Bound memory independently of sparse ontologies and synthetic growth.
+        let snapshot_rows = if (4096..=IdMatrix::DENSE_MAX).contains(&num_total_classes) {
+            num_total_classes
+        } else {
+            0
+        };
         Self {
             subsumers: Subsumers::with_capacity(num_total_classes),
             subsumed_by,
+            fact_supers: vec![None; snapshot_rows],
+            fact_subs: vec![None; snapshot_rows],
             queued: None,
             facts: Vec::new(),
-            seen_facts: HashSet::new(),
+            seen_facts: hashbrown::HashSet::new(),
             facts_by_sub: vec![Vec::new(); num_total_classes],
             facts_by_target: vec![Vec::new(); num_total_classes],
             todo_subsumer: VecDeque::new(),
@@ -1694,7 +1705,39 @@ impl WorklistEngine {
     /// Insert a derived `(C, D)` subsumer edge — no-op if already
     /// present. Returns whether the insert was new.
     fn record_subsumer(&mut self, c: ClassId, d: ClassId) -> bool {
-        Self::record_pair(&mut self.subsumers, &mut self.subsumed_by, c, d)
+        if !Self::record_pair(&mut self.subsumers, &mut self.subsumed_by, c, d) {
+            return false;
+        }
+        if let Some(row) = self.fact_supers.get_mut(c.index() as usize) {
+            *row = None;
+        }
+        if let Some(row) = self.fact_subs.get_mut(d.index() as usize) {
+            *row = None;
+        }
+        true
+    }
+
+    fn fact_row(&mut self, c: ClassId, supers: bool) -> Vec<ClassId> {
+        let i = c.index() as usize;
+        let (cache, matrix) = if supers {
+            (&mut self.fact_supers, &self.subsumers.subsumers)
+        } else {
+            (&mut self.fact_subs, &self.subsumed_by)
+        };
+        if let Some(Some(row)) = cache.get(i) {
+            return row.clone();
+        }
+        let row: Vec<_> = matrix
+            .row_ascending(i)
+            .into_iter()
+            .map(ClassId::new)
+            .collect();
+        if row.len() <= 128
+            && let Some(slot) = cache.get_mut(i)
+        {
+            *slot = Some(row.clone());
+        }
+        row
     }
 
     /// **The single chokepoint for adding to `todo_subsumer`.**  Every push
@@ -1846,7 +1889,7 @@ impl WorklistEngine {
         // it drops real EL subsumptions on non-functional TBoxes (e.g. ORE
         // ore_ont_11522: 522 vs whelk's 1490). go-basic's byte-identical result was a
         // false reassurance (its structure happens not to need the copies). Do not gate.
-        let subs = self.subs_of_class(fact.sub);
+        let subs = self.fact_row(fact.sub, false);
         let parent_df = DerivedFact::Exist(fact.sub, fact.role, fact.target);
         for c in subs {
             if c == fact.sub {
@@ -2667,7 +2710,7 @@ impl WorklistEngine {
                 .cloned()
                 .unwrap_or_default();
             if !domains.is_empty() {
-                let candidates = self.subs_of_class(fact.sub);
+                let candidates = self.fact_row(fact.sub, false);
                 for dom in domains {
                     if self.record_proofs && !self.subsumers.contains(fact.sub, dom) {
                         let ax_ref = self.proof_trace.as_ref().and_then(|t| {
@@ -2728,7 +2771,7 @@ impl WorklistEngine {
                 self.enqueue_unsat(fact.sub);
                 // Also propagate to every subclass of fact.sub (they inherit
                 // the existential fact by Phase-2d, so they too are unsat).
-                for y in self.subs_of_class(fact.sub) {
+                for y in self.fact_row(fact.sub, false) {
                     self.enqueue_unsat(y);
                 }
                 // Once poisoned, all super-role checks are redundant.
@@ -2761,11 +2804,11 @@ impl WorklistEngine {
         // (r', body, head) with fact.role ⊑ r' and body in
         // subsumers(target), every class with fact.sub as a subsumer
         // gains head.
-        let target_subsumers = self.supers_of_class(fact.target);
+        let target_subsumers = self.fact_row(fact.target, true);
         // #688 `RUSTDL_SAT_ET_LOCAL`: the head goes to `fact.sub` only; its
         // subclasses get it by transitivity (see `et_local_enabled`).
         let candidates = if self.et_subclass_fan_out() {
-            self.subs_of_class(fact.sub)
+            self.fact_row(fact.sub, false)
         } else {
             Vec::new()
         };
@@ -2831,10 +2874,12 @@ impl WorklistEngine {
             if role_in_r1 {
                 // This fact is the head; pair with tails whose sub
                 // is a subsumer of fact.target.
-                let target_subs = target_subsumers.clone();
-                for sub in &target_subs {
-                    let tail_idxs = self.facts_by_sub[sub.index() as usize].clone();
-                    for tidx in tail_idxs {
+                for sub in &target_subsumers {
+                    // Appends can reallocate the row. Snapshot its length and
+                    // reborrow each index, preserving the original traversal.
+                    let k = sub.index() as usize;
+                    for pos in 0..self.facts_by_sub[k].len() {
+                        let tidx = self.facts_by_sub[k][pos];
                         let tail = self.facts[tidx];
                         if self.is_sub_role(tail.role, r2) {
                             if self.record_proofs
@@ -2871,12 +2916,10 @@ impl WorklistEngine {
             if role_in_r2 {
                 // This fact is the tail; pair with heads whose
                 // target has fact.sub as a subsumer.
-                let candidates = candidates.clone();
-                let mut head_targets: Vec<ClassId> = candidates;
-                head_targets.push(fact.sub);
-                for cand in head_targets {
-                    let head_idxs = self.facts_by_target[cand.index() as usize].clone();
-                    for hidx in head_idxs {
+                for cand in candidates.iter().copied().chain(std::iter::once(fact.sub)) {
+                    let k = cand.index() as usize;
+                    for pos in 0..self.facts_by_target[k].len() {
+                        let hidx = self.facts_by_target[k][pos];
                         let head_fact = self.facts[hidx];
                         if self.is_sub_role(head_fact.role, r1) {
                             if self.record_proofs
@@ -8833,6 +8876,36 @@ Prefix(owl:=<http://www.w3.org/2002/07/owl#>)\n";
         }
         s.push_str(")\n");
         s
+    }
+
+    #[test]
+    fn fact_snapshots_follow_both_directions_of_new_pairs() {
+        let internal = parse_internal(&fact_fan(1, 1));
+        let roles = build_role_super(&internal);
+        let (rules, tseitin, _) = collect_el_rules(&internal, &roles);
+        let mut engine = WorklistEngine::new(
+            internal.vocabulary.num_classes(),
+            4096,
+            rules,
+            tseitin,
+            freeze_role_super(&roles),
+            false,
+            None,
+        );
+        let x = ClassId::new(1);
+        let y = ClassId::new(2);
+        assert!(engine.fact_row(x, true).is_empty());
+        assert!(engine.fact_row(y, false).is_empty());
+        assert!(engine.fact_supers[1].is_some() && engine.fact_subs[2].is_some());
+        assert!(engine.record_subsumer(x, y));
+        assert_eq!(engine.fact_row(x, true), vec![y]);
+        assert_eq!(engine.fact_row(y, false), vec![x]);
+        assert!(!engine.record_subsumer(x, y));
+        for i in 3..=130 {
+            assert!(engine.record_subsumer(x, ClassId::new(i)));
+        }
+        assert_eq!(engine.fact_row(x, true), engine.supers_of_class(x));
+        assert!(engine.fact_supers[1].is_none());
     }
 
     /// #262: with an expired deadline, the work clock abandons a fixpoint that

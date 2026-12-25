@@ -5478,7 +5478,7 @@ fn classify_top_down_internal_impl(
     // `NoVerdict`, so the walk falls through to the wedge/tableau
     // path uniformly (used by tests that exercise the wedge directly).
     // Reserve 45% for labels. When the walk can use large local
-    // models, give class probes another 11% and the walk 44%.
+    // models, give class probes another 6% and the walk 49%.
     // Otherwise keep the 15% / 40% split. Unused time
     // flows forward. Do not truncate unbounded classifications.
     let now = Instant::now();
@@ -5499,7 +5499,7 @@ fn classify_top_down_internal_impl(
         && finite.is_some_and(|s| s.large_cap.is_some())
         && std::env::var("RUSTDL_FINITE_WALK").as_deref() == Ok("1")
         && std::env::var("RUSTDL_LOCAL_PROBE").as_deref() == Ok("1");
-    let probes_end = cutoff(if large_walk { 56 } else { 60 });
+    let probes_end = cutoff(if large_walk { 51 } else { 60 });
     let mut recycled = 0usize;
     if std::env::var_os("RUSTDL_TIMING").is_some() {
         eprintln!(
@@ -6203,14 +6203,17 @@ fn classify_top_down_internal_impl(
             .iter()
             .filter(|label| matches!(label, crate::LabelOracle::Finite(_)))
             .count();
-        let share = if large_walk && witnessed * 4 > label_cache.len() * 3 {
-            65
+        let grouped = if large_walk && witnessed * 4 > label_cache.len() * 3 {
+            remaining * 72 / 100
         } else if constrained {
-            48
+            // Reserve at least half the short walk (up to 15 seconds)
+            // for individual probes and larger-domain rescues.
+            let reserve = (remaining / 2).min(std::time::Duration::from_secs(15));
+            (remaining * 2 / 3).min(remaining.saturating_sub(reserve))
         } else {
-            40
+            remaining * 40 / 100
         };
-        let until = t_tier_walk + remaining * share / 100;
+        let until = t_tier_walk + grouped;
         // When class probes ran out of time, first narrow rows that
         // already have witnesses. Stable ties preserve generality order.
         // This reorders SAT work only, never hierarchy placement.

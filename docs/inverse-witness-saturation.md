@@ -1350,3 +1350,87 @@ Neither difference involved a finite attempt. HermiT confirmed all
 still incomplete. HermiT also verified all 961 distinct candidate
 refutations in each 1066 run and 111/111 and 110/110 distinct
 refutations in the separate 5260 and 7712 audits.
+
+### Preparation and hierarchy coverage after ef1122f
+
+Fact processing now caches ascending snapshots of short rows in both
+directions of the class hierarchy. A new subsumption invalidates the
+source's superclass row and the target's subclass row together. Only
+initial dense matrices of 4,096 to 50,000 rows qualify. Rows longer
+than 128 entries and later synthetic classes bypass the cache.
+The regression test populates both caches before inserting an edge
+and then grows a row past the cap.
+
+Chain propagation snapshots the length of each append-only fact list
+and reads its original prefix in order. The fact set and witness maps
+use hashbrown. Exported facts still sort by subject, role and target.
+Within a frozen witness scan, the incoming role can rule out both
+orientations of a chain join before scanning the root's outgoing
+edges. Direct inverse triggers still fire independently.
+
+The opt-in timed large-model walk can now use 49% of the post-preparation
+budget, up from 44%. The label cutoff remains at 45%. With verified
+finite models for over three quarters of the classes, grouped checks
+can spend 72% of the remaining walk. Otherwise, after pre-walk cuts,
+they may use up to two thirds while reserving half the walk or 15 s,
+whichever is smaller, for individual probes. The other cases retain
+the 40% grouping budget. All cutoffs govern search only.
+
+The matched comparison uses ef1122f and the same release settings,
+input hashes and concurrent schedule as the previous table. Each
+process used one Rayon worker. Counts run from baseline to candidate.
+
+| Budget | ORE | Unvisited roots | Pair timeouts | All markers | Peak MiB |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 100 s | 1066 | 0 → 0 | 136 → 137 | 748 → 751 | 443 → 419 |
+| 100 s | 11196 | 7,909 → 7,332 | 152 → 77 | 11,240 → 10,595 | 647 → 655 |
+| 100 s | 11553 | 8,598 → 8,451 | 34 → 17 | 17,264 → 17,135 | 416 → 427 |
+| 100 s | 15695 | 6,560 → 4,917 | 1 → 1 | 6,565 → 4,923 | 4,530 → 4,570 |
+| 100 s repeat | 11196 | 8,227 → 7,554 | 135 → 54 | 11,598 → 10,830 | 647 → 655 |
+| 100 s repeat | 11553 | 8,598 → 8,475 | 48 → 22 | 17,330 → 17,204 | 424 → 444 |
+| 60 s | 11196 | 9,206 → 8,902 | 34 → 32 | 13,523 → 12,814 | 633 → 654 |
+| 60 s | 11553 | 8,873 → 8,782 | 4 → 4 | 17,842 → 17,726 | 408 → 428 |
+| 60 s repeat | 11196 | 9,085 → 8,835 | 32 → 54 | 13,478 → 12,804 | 647 → 657 |
+| 60 s repeat | 11553 | 8,844 → 8,773 | 6 → 22 | 17,821 → 17,741 | 418 → 437 |
+| 100 s repeat | 1066 | 0 → 0 | 134 → 133 | 733 → 756 | 420 → 420 |
+| 100 s repeat | 15695 | 6,754 → 4,904 | 6 → 1 | 6,764 → 4,910 | 4,530 → 4,579 |
+
+Each of the four target comparisons retained all 82 exclusions on
+11196 and all 72 on 11553, checked against the fixed manifests using
+local refutations and verified finite rows. In fact, the two candidate
+traces together covered all 5,632 module pairs in each comparison.
+The separate full-source replay also verified all 5,632 in 13.40 s,
+including 95 extended retries. All matched classifications agreed on
+named closure, empty classes and consistency status and remained
+incomplete.
+
+Both targets had fewer unvisited roots and fewer total timeout markers
+in every comparison. The second 60 s run had more individual pair
+timeouts on both targets. Peak RSS increased by 8 to 21 MiB on the
+two targets. On 1066 both runs visited every root.
+
+The release library suites passed 461 reasoner, 130 saturation and 445
+core tests. The seven inverse-path reductions, 67 original conclusions,
+four module controls and indexed verifier comparison passed. Indexed
+axiom selection matched a full scan for 512 roots on 15695.
+
+At 3 s the broader set agreed on 179/181 inputs, including all 153
+that finished on both sides. During preparation timeouts the candidate
+added 71 links on 11695 and 1,412 on 7361. At 5 s the stress set
+agreed on 23/24 inputs, including all 21 that finished on both sides.
+The candidate missed one link on 10019. None of the three differences
+involved a finite attempt. At 15 s both builds recovered every disputed
+link and agreed on all three inputs, still incomplete.
+
+On 15695, time before label construction fell from 37.95 to 26.70 s
+and from 40.76 to 28.16 s on repeat. Saturation fell from 32.83 to
+21.67 s and from 35.13 to 22.61 s. The two witness scans within
+saturation took 10.94 versus 7.96 s and 11.78 versus 8.45 s.
+All four traces recorded 2,555,890 initial facts. The precheck still
+cost 4.87 and 5.36 s in the candidate. Peak RSS rose by 40 and 49 MiB.
+On 1066 the candidate recorded 3 and 23 additional timeout markers.
+
+HermiT confirmed all 1,484 disputed links, including the link missed
+by the candidate on 10019. It also confirmed all 962 distinct trusted
+refutations in each candidate run on 1066, and all 112 on 5260 and
+109 on 7712 in the separate 3 s and 15 s audits.

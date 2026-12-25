@@ -6,6 +6,14 @@ All notable changes to rustdl are documented here. Format is based on
 
 ## [Unreleased]
 
+## [0.8.3] — 2026-12-25
+
+Finds more: missing subsumptions, unsatisfiable classes and inconsistencies, many of them from
+a comparison over the ontoexplorer catalogue (#775). Files that repeat a class in a disjointness
+axiom, or declare a property as both annotation and data property, now lose the completeness
+guarantee. For Rust callers: `ClassificationStats` and `CollapsedOperands` have new public
+fields, so code that builds them field by field needs a small change.
+
 ### Added
 - Rust, `classify --json` and Python report `recovered_wedge_timeouts`, the number of pairs
   the main tableau decided after the wedge ran out of time. On such inputs the result can

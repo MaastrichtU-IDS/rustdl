@@ -1457,6 +1457,40 @@ impl Classification {
         self.skip_covered_supers = fast_direct_skip_enabled();
     }
 
+    /// If B ≡ {b} and A ≡ {a}, B ⊑ A entails b=a. Reverse only
+    /// proven edges between inhabited singletons. Ordinary subclasses
+    /// of A may be empty. The usual closure carries these edges through
+    /// intermediate classes and down to their descendants.
+    fn reverse_singleton_edges(&mut self, internal: &InternalOntology) {
+        let mut singletons = HashSet::new();
+        for ax in &internal.axioms {
+            let Axiom::EquivalentClasses(xs) = ax else {
+                continue;
+            };
+            if !xs
+                .iter()
+                .any(|x| matches!(internal.concepts.get(*x), ConceptExpr::Nominal(_)))
+            {
+                continue;
+            }
+            for x in xs {
+                if let ConceptExpr::Atomic(id) = internal.concepts.get(*x)
+                    && let Some(&i) = self.index.get(internal.vocabulary.class_iri(*id))
+                    && !self.unsatisfiable_idxs.contains(&i)
+                {
+                    singletons.insert(i);
+                }
+            }
+        }
+        for &i in &singletons {
+            for j in self.entailed.row_ascending(i) {
+                if i != j && singletons.contains(&j) {
+                    self.entailed.insert(j, i);
+                }
+            }
+        }
+    }
+
     /// #448: make the matrix transitive, so `is_subclass` agrees with the hierarchy
     /// that `direct_subsumers` hands out. Runs at construction, before the lazily
     /// built `direct_index` exists. A no-op on an already transitive matrix.
@@ -2636,6 +2670,7 @@ fn classify_internal_with_timeout_impl(
         direct_index: std::sync::OnceLock::new(),
         skip_covered_supers: false,
     };
+    c.reverse_singleton_edges(internal);
     c.close_matrix();
     Ok(c)
 }
@@ -6712,6 +6747,7 @@ fn classify_top_down_internal_impl(
         direct_index: std::sync::OnceLock::new(),
         skip_covered_supers: false,
     };
+    c.reverse_singleton_edges(internal);
     c.close_matrix();
     Ok(c)
 }

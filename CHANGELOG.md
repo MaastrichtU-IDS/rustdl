@@ -6,7 +6,15 @@ All notable changes to rustdl are documented here. Format is based on
 
 ## [Unreleased]
 
+## [0.8.2] — 2026-12-25
+
+Correctness fixes, mostly in reading OWL/XML and RDF/XML. Two changes to be aware of:
+OWL/XML input that is not well-formed XML is now an error, and single `sat` and `subclass`
+queries can be much slower on some ontologies with property chains (#840).
+
 ### Fixed
+- Preserve extra assertions on RDF/XML list cells. Count unmapped statements
+  in `dropped` and withhold the completeness guarantee (#853).
 - Recover logical RDF/XML assertions on the ontology IRI that the parser
   read as annotations. Count unresolved candidates in `dropped` and withhold
   the completeness guarantee (#853).

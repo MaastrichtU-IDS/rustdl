@@ -36,6 +36,8 @@ All notable changes to rustdl are documented here. Format is based on
   Every probe that a guard can stall, including the shared `ABox` base and the
   derived-equality and `realize` witness probes, falls back to the previous blocking rules.
   No such retry runs past the overall limit (`--global-timeout-ms`, or a bounded query's own).
+- Infer common types for enumerated individuals from asserted property
+  domains and ranges, including inverse assertions (#775).
 
 ## [0.8.2] — 2026-12-25
 

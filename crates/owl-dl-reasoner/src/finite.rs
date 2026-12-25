@@ -522,6 +522,17 @@ impl Source {
         self.try_witness(id, Some(end), Some(&keep), Query::Local)
     }
 
+    // The local walk only needs sizes 4, 6, 8 and 12. Discard idle
+    // preparation solvers without touching active leases or checked rows.
+    pub(super) fn prepare_local_walk(&self) {
+        for size in [2, 3, 10, 16] {
+            self.solvers[size]
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take();
+        }
+    }
+
     pub(super) fn large_row(
         &self,
         id: ClassId,
@@ -953,6 +964,25 @@ mod tests {
                 s.large_reused.load(Ordering::Relaxed)
             );
             assert_eq!(checked, expected);
+        }
+    }
+
+    #[test]
+    fn walk_releases_preparation_slots_but_keeps_evidence_and_large_solver() {
+        let s = fixture("SubClassOf(:A :B) SubClassOf(:X ObjectMinCardinality(12 :r :B))").unwrap();
+        let [a, b, x] = ["A", "B", "X"].map(|v| s.ids[&key(&s, v)]);
+        let end = Instant::now() + Duration::from_secs(5);
+        let row = s.check_parents(a, end, false, |_| true).unwrap();
+        assert!(row.contains(&b));
+        assert!(s.solvers[3].lock().unwrap().is_some());
+        s.prepare_local_walk();
+        assert!(s.solvers[3].lock().unwrap().is_none());
+        assert_eq!(s.cached(a), Some(row));
+        assert!(s.large_row(x, end, |_| true).is_some());
+        s.prepare_local_walk();
+        assert!(s.solvers[12].lock().unwrap().is_some());
+        for size in [10, 11] {
+            assert!(s.solvers[size].lock().unwrap().is_none());
         }
     }
 

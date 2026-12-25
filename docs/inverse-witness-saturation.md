@@ -711,15 +711,16 @@ Two independent opt-in switches extend the preceding experiment.
   and whether expansion reached its cap.
 * `RUSTDL_LARGE_PROBE=1` extends the deadline-bounded local finite walk.
   On the first candidate left open after a small row, try a single
-  additional row search with 8, 10, 11 and 12 elements (145, 90, 80
-  and 85 ms respectively). The budget is capped at 400 ms and the
+  additional row search with 8 and 12 elements (145 and 255 ms
+  respectively). The budget is capped at 400 ms and the
   remaining global time. With a known row the per-pair allowance times
   its remaining candidate count also bounds this search. The existing
   4- and 6-element row retains its own budget. Neither switch changes
   default behavior.
 
-A source leases solver state by domain size. For example, the size-10
-slot can also serve ordinary class witnesses. Root and candidate
+A source leases solver state by domain size. At entry to the large
+probe walk it releases idle preparation solvers for sizes 2, 3, 10 and
+16. It keeps checked evidence and reuses the 4, 6, 8 and 12 slots. Root and candidate
 literals are temporary assumptions. A conflict can relax optional
 exclusions, never the required prefix. Only an independently checked
 interpretation can exclude a parent. Every element contributes to the
@@ -760,7 +761,8 @@ live benchmark results.
 
 ### ORE measurements, 25 December 2026
 
-All four named/core reductions changed from missing to derived with
+The initial schedule tried 8, 10, 11 and 12 elements for up to 145,
+90, 80 and 85 ms respectively. All four named/core reductions changed from missing to derived with
 inverse chains enabled in saturation alone. The replay verified all
 5,632 non-subsumptions against the original ontologies in 195.6 s.
 
@@ -799,3 +801,34 @@ and recovered the affected links, though classifications remained
 incomplete. Separate HermiT checks confirmed 112 trusted refutations
 each on 5260 and 7712. Keep both switches opt-in given the memory
 cost and deadline sensitivity.
+
+### Two-size large probe follow-up
+
+Compared with c6da71d3, both arms enabled inverse chains and large
+probes with the same single-thread settings and 100 s deadline.
+The first comparison ran all four inputs concurrently. The repeat
+ran the two targets concurrently. Processes shared the host with
+other tests. The table counts distinct LOCAL exclusions on the fixed
+manifests, all class-pair timeout markers, and peak RSS in MiB.
+Each column shows the previous schedule followed by the new one.
+
+| Run | ORE | Fixed pairs | Timeout markers | Peak MiB |
+| --- | --- | ---: | ---: | ---: |
+| First | 1066 | — | 1,982 → 2,036 | 1,097 → 1,132 |
+| First | 11196 | 2,358 → 2,392 | 14,641 → 14,685 | 1,602 → 1,557 |
+| First | 11553 | 1,527 → 2,191 | 19,090 → 18,649 | 1,126 → 1,190 |
+| First | 15695 | — | 15,503 → 15,465 | 6,129 → 6,137 |
+| Repeat | 11196 | 2,375 → 2,519 | 15,101 → 14,957 | 1,582 → 1,585 |
+| Repeat | 11553 | 2,185 → 2,491 | 18,810 → 18,635 | 1,166 → 1,185 |
+
+The repeat gained 457 local exclusions and lost seven. Fewer retained
+solver slots did not consistently lower peak RSS. The full-source
+replay verified all 5,632 in 157 s. Cached rows accounted for 634,
+small probes for 1,154, large probes for 3,084 and extended retries
+for 760. The four saturation reductions still passed.
+
+Both matched runs preserved named closure, empty classes and consistency
+status. All matched classifications remained incomplete. Both schedules
+agreed on all 181 broader inputs at 3 s and all 24 stress inputs at 5 s.
+Both completed on 153 and 17 respectively. Follow-up comparisons on 7361
+and 10019 also agreed at 15 s and remained incomplete.

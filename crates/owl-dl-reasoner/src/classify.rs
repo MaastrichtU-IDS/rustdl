@@ -6267,6 +6267,9 @@ fn classify_top_down_internal_impl(
         walk && global_deadline.is_some()
             && std::env::var("RUSTDL_LOCAL_PROBE").as_deref() == Ok("1")
     });
+    if let Some(source) = local_source.filter(|s| s.large_cap.is_some()) {
+        source.prepare_local_walk();
+    }
     let walk_budget = WalkBudget {
         trace: std::env::var_os("RUSTDL_TRACE_PAIRS").is_some(),
         shared: per_pair_timeout.is_some()

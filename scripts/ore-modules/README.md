@@ -142,3 +142,16 @@ SHA-256 inputs
 070c1fbc06385549f6788b2882c8cd9e44aa9e6d3afb3fc2a9a415c47ae8100e  ore_ont_11553.owl
 53cd275c8e4c0dad1fc2c1c34174876795cd7d6b6926e1444adcbb0cb3c7ab26  robot.jar
 ```
+
+### Timed walk coverage
+
+Capture stderr from both classifications with `RUSTDL_TRACE_PAIRS=1`
+and `RUSTDL_LOCAL_PROBE=1` under the same finite walk configuration.
+Compare distinct checked local exclusions against the fixed manifest.
+
+```bash
+python3 scripts/ore-modules/coverage.py 11196 before.log after.log
+```
+
+A missing trace entry may reflect an unvisited branch or an earlier
+prune. Gains and losses measure coverage by local probes alone.

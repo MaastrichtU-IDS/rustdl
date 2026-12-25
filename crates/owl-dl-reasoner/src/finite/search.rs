@@ -504,7 +504,9 @@ pub(super) fn find_with_limit(
     let schedule: &[(usize, u64)] = if query == Query::Local {
         &[(4, 50), (6, 100)]
     } else if query == Query::Large {
-        &[(8, 145), (10, 90), (11, 80), (12, 85)]
+        // Keep a cheap first attempt, then spend the remaining allowance
+        // on one larger domain. Avoid retaining two intermediate CNFs.
+        &[(8, 145), (12, 255)]
     } else if query != Query::Label {
         &[(3, 18)]
     } else if proven.is_some() {

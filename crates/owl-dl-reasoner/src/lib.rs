@@ -6243,7 +6243,7 @@ impl DPrimeSrc {
                     HyperResult::Stalled => 10,
                 });
                 // Undo a refusal in this probe or in the base under it,
-                // the path check first.
+                // keeping the joint reader until the last attempt.
                 let weaker = engine.weaker_guards().into_iter().chain(base.weaker).min();
                 match weaker {
                     Some(guards) if out.0 == HyperResult::Stalled => {
@@ -19330,6 +19330,35 @@ Prefix(owl:=<http://www.w3.org/2002/07/owl#>)\n";
         ))
     }
 
+    // #839: an inverse universal on this cycle repeatedly adds a
+    // maximum to an earlier node. The scan budget must stop expansion
+    // without waiting for a deadline, then keep the joint reader active.
+    #[test]
+    fn parent_obligation_cycle_has_a_bounded_retry() {
+        use owl_dl_tableau::hyper::{BlockGuards, HyperEngine, HyperResult};
+        let internal = parse_internal_lib(
+            "Prefix(:=<http://ex/#>) Ontology(
+             SubClassOf(:C1 ObjectSomeValuesFrom(:r :C2))
+             SubClassOf(:C2 ObjectSomeValuesFrom(:r :C3))
+             SubClassOf(:C3 ObjectSomeValuesFrom(:r :C1))
+             SubClassOf(:C2 ObjectAllValuesFrom(ObjectInverseOf(:r) ObjectAllValuesFrom(ObjectInverseOf(:r) :B)))
+             SubClassOf(:C1 ObjectAllValuesFrom(ObjectInverseOf(:r) ObjectAllValuesFrom(ObjectInverseOf(:r) :B)))
+             SubClassOf(:C3 ObjectAllValuesFrom(ObjectInverseOf(:r) ObjectAllValuesFrom(ObjectInverseOf(:r) :B)))
+             SubClassOf(:B ObjectAllValuesFrom(ObjectInverseOf(:r) ObjectMaxCardinality(1 :z)))
+             ClassAssertion(:C1 :a))",
+        );
+        let cache = ConsistencyCache::build(&wedge_input(&internal));
+        let build = || cache.build_seeded_engine();
+        let mut guarded = build();
+        assert_eq!(guarded.decide(HYPER_WEDGE_DEPTH), HyperResult::Stalled);
+        assert!(guarded.node_count() < 512, "{} nodes", guarded.node_count());
+        assert_eq!(guarded.weaker_guards(), Some(BlockGuards::WithoutParent));
+        let (result, retry) =
+            HyperEngine::probe_with_fallback(build, HYPER_WEDGE_DEPTH, None, None);
+        assert_eq!(result, HyperResult::Sat);
+        assert!(retry.node_count() < 64, "{} nodes", retry.node_count());
+    }
+
     /// #836: a guard that stalls the derived-equality probe costs no answer.
     #[test]
     fn distinct_clashes_falls_back_when_a_guard_stalls_it() {
@@ -19346,7 +19375,7 @@ Prefix(owl:=<http://www.w3.org/2002/07/owl#>)\n";
         let mut guarded = cache.build_seeded_engine();
         let alone = guarded.decide_with_deadline(HYPER_WEDGE_DEPTH, None);
         assert_eq!(alone, HyperResult::Stalled, "the guard must matter here");
-        assert_eq!(guarded.weaker_guards(), Some(BlockGuards::JointOnly));
+        assert_eq!(guarded.weaker_guards(), Some(BlockGuards::WithoutPath));
         assert_eq!(cache.distinct_clashes(b, c, None), HyperResult::Unsat);
         // The dropped attempt is reported, so a caller can credit its deadline.
         let probe = |internal: &InternalOntology| {

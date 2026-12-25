@@ -34,10 +34,14 @@ A failed scan counts once toward the #808 limit, even if several candidates
 failed the path check. That limit applies only once the graph has more nodes
 than the ontology has clauses, so each refused candidate also counts toward a
 limit of 4,096 per attempt (`PATH_REFUSAL_LIMIT`), whatever the size of the
-ontology. At either limit the wedge stalls. If a path refusal
-contributed, the probe retries with fresh counters and the same time slice,
-keeping the joint reader guard. A stall with a joint refusal allows one
-final attempt with both guards disabled. This costs up to three slices.
+ontology. At either limit the wedge stalls. Failed scans due to a parent
+obligation also count once toward #808 and retain the backward obligation.
+On a stall, retry with fresh counters and the same time slice. Drop the
+guard that refused more candidates (parent obligations first on ties),
+keeping the other guard and the joint reader. If the remaining path or
+parent guard also refuses a block and the search stalls, retry with the
+joint reader alone. A stall involving only joint refusals permits a final
+attempt with pre-#837 blocking. This costs up to four slices.
 A slice is an effort limit; where the caller also has an overall limit (classify's
 global timeout, a bounded consistency query's own), every attempt ends there and
 none starts after it.
@@ -84,7 +88,8 @@ run at `--pair-timeout-ms 1000`, where nothing is cut.
 
 | fixture | shape | default classify | `HermiT` unsat |
 |---|---|---|---|
-| `im1` | `≤` on the parent through `∀U⁻.≤1R` | A G P | A G P Q |
+| `im1` | `≤` on the parent through `∀U⁻.≤1R` | A G P Q | A G P Q |
+| `cx2` | a required witness on a functional role | A B G P Q | A B G P Q |
 | `joint_le` | two blocked children violate a `≤1` together | A1 A2 B G P Q | A1 A2 B G P Q |
 | `joint_cl` | two blocked children violate one clause together | A1 B1 G P Q | A1 B1 G P Q |
 | `d2` | depth-2 body centred at the grandparent | A G P Q | A G P Q |
@@ -92,12 +97,33 @@ run at `--pair-timeout-ms 1000`, where nothing is cut.
 | `gp4a`, `gp4b` | equality block, depth-3 body | Q | Q |
 | `gp4_abox` | `gp4a` + `Q(a)` | inconsistent | inconsistent |
 
-The remaining ignored sentinel is `im1`.
+The default guards now recover the listed sentinel answers.
 Each `_ctl` fixture has no unsatisfiable class, and `gp4_abox_ctl` is consistent,
 which those tests assert. Earlier shapes are pinned elsewhere: `inv1t`, `ch2`, `ch3`, `ch2_trans` and
 `par1t` in `nonsimple_regime_cli.rs`, and `pair2_abox` and the consistency sentinels in
 `wedge_consistency_blocks_cli.rs`. More shapes, with `HermiT` oracles, are in the #661 review
 sweeps (`cx1`, `cx2`, `inv1`, `par1`, `tr`, `eb1`, `d2_named`, `chain1`, `chain2`, `v_mark`).
+
+## Obligations a child imposes on its parent
+
+In `im1` and `cx2` a disjunction entails B on a U-child. Blocking can skip
+that disjunction even though its outcome matters at the parent. In `im1`
+the parent would acquire a maximum of one on R. Two subroles, one inverse,
+make G and E count towards that maximum. In `cx2` the parent would need a
+T-successor in C. Functionality forces it to coincide with the G predecessor.
+The forced mergers violate disjointness in both cases.
+
+The parent-label guard indexes one-edge rules by signed generating role.
+It checks for a maximum present only at the blocker's parent, or a required
+witness that competes with the incoming edge under an unqualified maximum
+of one only at the blocked node's parent. It checks even equal children,
+since the blocker can itself be blocked on a node with more labels.
+Refusal leaves generation and merging to the ordinary rules. The checks
+do not establish that a trigger must fire or that a merge is impossible.
+
+This covers the two cases and their four-witness variants. It does not
+check arbitrary paths or clashes with other neighbours. The validator
+tests retain the original graphs with `RUSTDL_WEDGE_EQUAL_PARENT_LABELS=0`.
 
 ## Joint constraints at the parent
 

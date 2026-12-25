@@ -9,6 +9,7 @@
 //!
 //! | fixture | shape | `HermiT` unsat |
 //! |---|---|---|
+//! | `cx2` | a witness on a functional role forced onto the predecessor | A B G P Q |
 //! | `im1` | a `≤` reaches the parent through `∀U⁻.≤1R` (an `at_most`, not a label) | A G P Q |
 //! | `joint_le` | two blocked children of one parent violate a `≤1` only together | A1 A2 B G P Q |
 //! | `joint_cl` | two blocked children violate one clause with two successor variables | A1 B1 G P Q |
@@ -22,11 +23,8 @@
 //! `HermiT`'s (2026-12-13 to 2026-12-18; `gp4_abox`: `InconsistentOntologyException`).
 //!
 //! What this file pins today:
-//! - `#[ignore]`d sentinels assert `HermiT`'s answer at `--pair-timeout-ms 1000`, where the
-//!   defect is intact and no pair is cut on a release or a debug build (at the 5 ms default a
-//!   debug or contended run cuts `im1`, `d2` and `eb2`, so a correct fix could stay red). They
-//!   fail on main; a pass is a finding (run them with `cargo test -- --ignored`, and attribute
-//!   which engine fixed it).
+//! - Sentinels assert `HermiT`'s answers with a 1,000 ms pair budget to allow
+//!   for debug builds and contended workers.
 //! - Non-ignored signal tests, at the defaults, assert that while the answer is wrong it is
 //!   never presented as complete: `completeness_guaranteed: false` with a non-zero
 //!   `trusted_sat_refutations` or `incomplete: true` for classify. These
@@ -95,6 +93,9 @@ fn set(names: &[&str]) -> BTreeSet<String> {
 /// `HermiT`'s unsatisfiable classes for each classify sentinel.
 const SENTINELS: &[(&str, &[&str])] = &[
     ("im1", &["A", "G", "P", "Q"]),
+    ("cx2", &["A", "B", "G", "P", "Q"]),
+    ("im1_wide", &["A", "G", "P", "Q"]),
+    ("cx2_wide", &["A", "B", "G", "P", "Q"]),
     ("joint_le", &["A1", "A2", "B", "G", "P", "Q"]),
     ("joint_cl", &["A1", "B1", "G", "P", "Q"]),
     ("d2", &["A", "G", "P", "Q"]),
@@ -131,7 +132,39 @@ fn assert_hermit(name: &str) {
 }
 
 #[test]
-#[ignore = "#661: im1, a `≤` on the parent (`∀U⁻.≤1R`) read through a subset block; the wedge's Sat is trusted"]
+fn cx2_matches_hermit() {
+    assert_hermit("cx2");
+}
+
+/// Four U-witnesses allow an equal blocker to be blocked in turn.
+#[test]
+fn parent_obligations_survive_blocker_chains() {
+    assert_hermit("im1_wide");
+    assert_hermit("cx2_wide");
+}
+
+/// No clash without both role inclusions, or when the witnesses
+/// can merge. The original controls drop the maximum or functionality.
+#[test]
+fn parent_obligation_controls_stay_satisfiable_without_cuts() {
+    for name in [
+        "im1_ctl",
+        "cx2_ctl",
+        "im1_merge_ctl",
+        "cx2_merge_ctl",
+        "im1_no_inverse_ctl",
+        "im1_no_subrole_ctl",
+        "im1_wide_ctl",
+        "cx2_wide_ctl",
+    ] {
+        let v = json_args("classify", PAIR_MS, name);
+        assert_eq!(v["incomplete"], false, "{name}");
+        assert_eq!(v["consistent"], true, "{name}");
+        assert!(unsat(&v).is_empty(), "{name}: {v}");
+    }
+}
+
+#[test]
 fn im1_matches_hermit() {
     assert_hermit("im1");
 }
@@ -607,7 +640,7 @@ fn each_wrongly_satisfiable_class_is_answered_from_a_flagged_exit() {
 }
 
 /// What the defaults still miss of [`WRONG_CLASSES`] (`HermiT`), with the guard on (#754).
-const STILL_WRONG: &[(&str, &[&str])] = &[("cx2", &["P", "Q"]), ("eb1", &["Q"]), ("im1", &["Q"])];
+const STILL_WRONG: &[(&str, &[&str])] = &[("eb1", &["Q"])];
 
 /// At the default blocking, every class of [`WRONG_CLASSES`] is found except [`STILL_WRONG`],
 /// and each of those is answered from an exit the check flags. A class that starts reading
@@ -768,4 +801,25 @@ fn an_unrelated_guarded_cycle_keeps_abox_dependent_emptiness() {
         let v = json_args("classify", PAIR_MS, name);
         assert_eq!(unsat(&v), set(&["X"]), "{name}: {v}");
     }
+}
+
+// An unrelated cycle can exhaust one guard while a different one is
+// essential to the proof. Exercise both directions and the joint reader.
+#[test]
+fn parent_and_path_retries_keep_independent_proofs() {
+    for (name, class) in [
+        ("839_classify", "j_P"),
+        ("both_cross_839stalls", "j_Q"),
+        ("both_cross_836stalls", "j_Q"),
+    ] {
+        let v = json_args("classify", PAIR_MS, name);
+        assert!(unsat(&v).contains(class), "{name}: {v}");
+    }
+}
+
+#[test]
+fn cyclic_parent_maximum_stays_consistent() {
+    let v = json("consistent", "839_slow");
+    assert_eq!(v["consistent"], true, "{v}");
+    assert_eq!(v["incomplete"], false, "{v}");
 }

@@ -522,6 +522,13 @@ struct HyperNode {
 }
 
 impl HyperNode {
+    /// Siblings share all parent obligations. Skip the clause scan entirely.
+    fn distinct_parents(&self, blocker: &Self) -> Option<(HNode, HNode, Role)> {
+        let home = self.parent?;
+        let peer = blocker.parent?;
+        (home != peer).then_some((home, peer, self.parent_role?))
+    }
+
     fn has(&self, c: ClassId) -> bool {
         // Labels are sorted, but the per-node set is tiny (profiled avg
         // ~5, max ~80), so a branch-predictable linear scan with an
@@ -1256,6 +1263,8 @@ pub struct HyperEngine<'c> {
     /// Candidates the guarded path check refused in this attempt, over
     /// scans, cached witnesses and branches (see [`PATH_REFUSAL_LIMIT`]).
     path_refused: Option<std::cell::Cell<usize>>,
+    /// #839: candidate refusals, distinct from the #808 failed-scan charge.
+    parent_refused: Option<std::cell::Cell<usize>>,
     /// See [`Self::dropped_time`].
     dropped_time: std::time::Duration,
     /// #661: remember a backwards obligation seen by a real blocking
@@ -1715,6 +1724,8 @@ pub struct ClauseIndexes {
     // #754: keep disjunctions out of Horn event dispatch. Only edge
     // returns with class alternatives can participate in the scoped guard.
     return_choices: hashbrown::HashMap<ClassId, SmallVec<[usize; 1]>>,
+    /// #661: signed parent-to-child role -> (clause, parent variable).
+    parent_constraints: hashbrown::HashMap<Role, SmallVec<[(usize, Var); 1]>>,
     /// #661: signed generating role -> (denial, neighbour variable).
     joint_readers: hashbrown::HashMap<Role, SmallVec<[(usize, Var); 1]>>,
     /// What [`HyperEngine::compute_visible_nominals`] reads from these base
@@ -2111,6 +2122,8 @@ pub struct ClauseIndexDelta {
     // #754: keep disjunctions out of Horn event dispatch. Only edge
     // returns with class alternatives can participate in the scoped guard.
     return_choices: hashbrown::HashMap<ClassId, SmallVec<[usize; 1]>>,
+    /// #661: signed parent-to-child role -> (clause, parent variable).
+    parent_constraints: hashbrown::HashMap<Role, SmallVec<[(usize, Var); 1]>>,
     /// #661: signed generating role -> (denial, neighbour variable).
     joint_readers: hashbrown::HashMap<Role, SmallVec<[(usize, Var); 1]>>,
     /// Pairwise disjointness contributed by the extra clauses (the per-pair
@@ -2152,6 +2165,7 @@ trait ClauseIndexSink {
     fn push_joint_reader(&mut self, role: Role, ci: usize, var: Var);
     fn push_nonhorn(&mut self, ci: usize, anchor: Option<ClassId>);
     fn push_return_choice(&mut self, c: ClassId, ci: usize);
+    fn push_parent_constraint(&mut self, edge: Role, ci: usize, target: Var);
     fn push_empty_body(&mut self, ci: usize);
     fn push_x_trigger(&mut self, key: usize, ci: usize);
     fn push_succ_trigger(&mut self, key: usize, ci: usize);
@@ -2209,6 +2223,12 @@ impl ClauseIndexSink for ClauseIndexes {
     fn push_nonhorn(&mut self, ci: usize, anchor: Option<ClassId>) {
         self.nonhorn.push((ci, anchor));
     }
+    fn push_parent_constraint(&mut self, edge: Role, ci: usize, target: Var) {
+        self.parent_constraints
+            .entry(edge)
+            .or_default()
+            .push((ci, target));
+    }
     fn push_return_choice(&mut self, c: ClassId, ci: usize) {
         self.return_choices.entry(c).or_default().push(ci);
     }
@@ -2253,6 +2273,12 @@ impl ClauseIndexSink for ClauseIndexDelta {
     fn push_nonhorn(&mut self, ci: usize, anchor: Option<ClassId>) {
         self.nonhorn.push((ci, anchor));
     }
+    fn push_parent_constraint(&mut self, edge: Role, ci: usize, target: Var) {
+        self.parent_constraints
+            .entry(edge)
+            .or_default()
+            .push((ci, target));
+    }
     fn push_return_choice(&mut self, c: ClassId, ci: usize) {
         self.return_choices.entry(c).or_default().push(ci);
     }
@@ -2296,6 +2322,31 @@ fn index_one_clause<S: ClauseIndexSink>(
     // fires on both Horn (`fire_clause`) and non-Horn (`find_open_disjunction`)
     // clauses, so this is not gated on `is_horn`.
     let plan = build_clause_match_plan(cl);
+    // A one-edge body can read the child in either direction. Orient
+    // the key from the head variable (parent) towards the trigger.
+    if let [
+        Atom::AtMost(_, _, _, target)
+        | Atom::Exists(_, _, target)
+        | Atom::AtLeast(_, Some(_), 1.., target),
+    ] = cl.head.as_slice()
+        && let Some(p) = &plan
+        && let &[(role, from, to)] = p.role_atoms.as_slice()
+        && from != to
+        && (*target == from || *target == to)
+        && p.other_classes.iter().all(|&(_, v)| v == from || v == to)
+        && cl
+            .body
+            .iter()
+            .any(|a| matches!(a, Atom::Class(_, v) if v != target))
+    {
+        let edge = if from == *target { role } else { role.flip() };
+        sink.push_parent_constraint(edge, ci, *target);
+        if let Some(h) = sym {
+            for sub in h.signed_sub_roles(edge).filter(|&r| r != edge) {
+                sink.push_parent_constraint(sub, ci, *target);
+            }
+        }
+    }
     if cl.head.is_empty()
         && let Some(p) = &plan
         && p.order.len() >= 2
@@ -2643,11 +2694,15 @@ fn is_diverging(db: u64, dr: u64, depth_saturated: bool) -> bool {
 /// how much of the graph is expanded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum BlockGuards {
-    /// The guarded path check (#661) and the joint reader check (#837).
+    /// All three checks.
     All,
+    /// Keep guarded paths and joint readers.
+    WithoutParent,
+    /// Keep parent obligations and joint readers.
+    WithoutPath,
     /// The joint reader check only.
     JointOnly,
-    /// Neither: the blocking rule before #837.
+    /// No droppable guards: the blocking rule before #837.
     Neither,
 }
 
@@ -2655,17 +2710,31 @@ impl<'c> HyperEngine<'c> {
     /// Choose the droppable guards. Set them before the engine runs, and build a
     /// fresh engine to weaken them: the graph keeps what the old guards expanded.
     pub fn set_block_guards(&mut self, guards: BlockGuards) {
-        self.path_refused = (guards == BlockGuards::All).then(std::cell::Cell::default);
+        self.path_refused = matches!(guards, BlockGuards::All | BlockGuards::WithoutParent)
+            .then(std::cell::Cell::default);
+        self.parent_refused = matches!(guards, BlockGuards::All | BlockGuards::WithoutPath)
+            .then(std::cell::Cell::default);
         self.joint_refused = (guards != BlockGuards::Neither).then(std::cell::Cell::default);
     }
 
     /// The guards to retry a stalled run with, or `None` when no guard
-    /// refused a block, so that a retry would repeat the same run. A path
-    /// refusal is undone first, so that the joint reader still protects its answers.
+    /// refused a block. Drop only the more frequent of the two newer
+    /// refusals first (prefer keeping #836 on ties). This preserves an
+    /// independent proof on the other branch. Never re-enable a guard.
     #[must_use]
     pub fn weaker_guards(&self) -> Option<BlockGuards> {
-        if self.path_guard_refused() {
-            return Some(BlockGuards::JointOnly);
+        let paths = self.path_refusals();
+        let parents = self.parent_refused.as_ref().map_or(0, std::cell::Cell::get);
+        if paths > 0 || parents > 0 {
+            return Some(
+                if self.parent_refused.is_none() || self.path_refused.is_none() {
+                    BlockGuards::JointOnly
+                } else if parents >= paths {
+                    BlockGuards::WithoutParent
+                } else {
+                    BlockGuards::WithoutPath
+                },
+            );
         }
         let joint = self.joint_refused.as_ref();
         joint
@@ -2763,6 +2832,7 @@ impl<'c> HyperEngine<'c> {
             branch_scan_cut: false,
             joint_refused: Some(std::cell::Cell::new(false)),
             path_refused: Some(std::cell::Cell::new(0)),
+            parent_refused: Some(std::cell::Cell::new(0)),
             dropped_time: std::time::Duration::ZERO,
             equal_parent_labels: crate::wedge_equal_parent_labels_enabled(),
             block_validate: crate::wedge_block_validate_enabled(),
@@ -2904,6 +2974,7 @@ impl<'c> HyperEngine<'c> {
             branch_scan_cut: false,
             joint_refused: Some(std::cell::Cell::new(false)),
             path_refused: Some(std::cell::Cell::new(0)),
+            parent_refused: Some(std::cell::Cell::new(0)),
             dropped_time: std::time::Duration::ZERO,
             equal_parent_labels: crate::wedge_equal_parent_labels_enabled(),
             block_validate: crate::wedge_block_validate_enabled(),
@@ -3560,10 +3631,78 @@ impl<'c> HyperEngine<'c> {
             })
     }
 
+    /// #661: the child copy may trigger a maximum or a witness at its
+    /// parent even when parent class labels agree. An equal blocker can
+    /// itself be blocked on a strict superset, so compare the obligations
+    /// on both parents before accepting equality. Never assert a head.
+    fn missing_parent_constraint(&self, child: &HyperNode, blocker: &HyperNode) -> bool {
+        let base = &self.indexes.parent_constraints;
+        let extra = &self.extra_indexes.parent_constraints;
+        if base.is_empty() && extra.is_empty() {
+            return false;
+        }
+        let Some((np, mp, edge)) = child.distinct_parents(blocker) else {
+            return false;
+        };
+        let home = &self.nodes[np.index()];
+        let peer = &self.nodes[mp.index()];
+        for &(ci, target) in base
+            .get(&edge)
+            .into_iter()
+            .chain(extra.get(&edge))
+            .flatten()
+        {
+            let rule = self.clause(ci);
+            // The parent premises must hold and the child must still
+            // lack at least one premise that a copy could supply.
+            if rule
+                .body
+                .iter()
+                .any(|a| matches!(*a, Atom::Class(c, v) if v == target && !home.has(c)))
+                || !rule
+                    .body
+                    .iter()
+                    .any(|a| matches!(*a, Atom::Class(c, v) if v != target && !child.has(c)))
+            {
+                continue;
+            }
+            match rule.head[0] {
+                Atom::AtMost(r, q, k, _) => {
+                    let bound = (r, q, k);
+                    if !home.at_most.contains(&bound) && peer.at_most.contains(&bound) {
+                        return true;
+                    }
+                }
+                Atom::Exists(role, filler, _) | Atom::AtLeast(role, Some(filler), 1.., _) => {
+                    // A required witness can be forced onto the parent's
+                    // predecessor by a common functional super-role.
+                    // Inspect only that generating edge, never all siblings.
+                    let competes = |node: &HyperNode| {
+                        let (Some(source), Some(incoming)) = (node.parent, node.parent_role) else {
+                            return false;
+                        };
+                        !self.nodes[source.index()].has(filler)
+                            && node.at_most.iter().any(|&(r, q, k)| {
+                                k == 1
+                                    && q.is_none()
+                                    && role_matches(incoming.flip(), r, self.sub_roles.as_ref())
+                                    && role_matches(role, r, self.sub_roles.as_ref())
+                            })
+                    };
+                    if competes(home) && !competes(peer) {
+                        return true;
+                    }
+                }
+                _ => unreachable!("indexed parent constraint"),
+            }
+        }
+        false
+    }
+
     /// #754: callers have established child label inclusion. For equal
     /// children require equal parents, since a second delivery can still
-    /// arrive. Check joint readers even with equal parents, then direct
-    /// backwards obligations for strict inclusion. This is a guard, not a model certificate.
+    /// arrive. Check parent constraints even for equal labels. Strict
+    /// inclusion can also transfer class labels back to the parent.
     fn parent_labels_match(
         &self,
         n: HNode,
@@ -3585,6 +3724,14 @@ impl<'c> HyperEngine<'c> {
             && self.joint_reader(child, blocker)
         {
             hit.set(true);
+            *refused = true;
+            return false;
+        }
+        if let Some(hit) = &self.parent_refused
+            && self.missing_parent_constraint(child, blocker)
+        {
+            hit.set(hit.get().saturating_add(1));
+            *obligation = true;
             *refused = true;
             return false;
         }
@@ -4592,12 +4739,16 @@ impl<'c> HyperEngine<'c> {
                 // stats or the guard refusals, so debug and release builds take
                 // the same decisions.
                 let saved = self.stats.clone();
-                let refusals = (self.path_refused.clone(), self.joint_refused.clone());
+                let refusals = (
+                    self.path_refused.clone(),
+                    self.parent_refused.clone(),
+                    self.joint_refused.clone(),
+                );
                 let scanned = self
                     .blocked_scan::<false>(n, ln_order, &mut false, &mut false)
                     .is_some();
                 self.stats = saved;
-                (self.path_refused, self.joint_refused) = refusals;
+                (self.path_refused, self.parent_refused, self.joint_refused) = refusals;
                 debug_assert_eq!(
                     scanned, answer,
                     "#613 part B: the blocking cache disagrees with the scan at {n:?}"
@@ -4821,11 +4972,15 @@ impl<'c> HyperEngine<'c> {
             // scan returns. Re-run without the index, stats and guard refusals
             // untouched.
             let saved = self.stats.clone();
-            let refusals = (self.path_refused.clone(), self.joint_refused.clone());
+            let refusals = (
+                self.path_refused.clone(),
+                self.parent_refused.clone(),
+                self.joint_refused.clone(),
+            );
             let full =
                 self.blocked_scan_with::<RECHECK>(n, ln_order, false, &mut false, &mut false);
             self.stats = saved;
-            (self.path_refused, self.joint_refused) = refusals;
+            (self.path_refused, self.parent_refused, self.joint_refused) = refusals;
             debug_assert_eq!(
                 found, full,
                 "#613 B4: the label index changed the blocker of {n:?}"
@@ -6066,7 +6221,10 @@ impl<'c> HyperEngine<'c> {
         if let Some(hit) = &self.joint_refused {
             hit.set(false);
         }
-        if let Some(hit) = &self.path_refused {
+        for hit in [&self.path_refused, &self.parent_refused]
+            .into_iter()
+            .flatten()
+        {
             hit.set(0);
         }
     }
@@ -6586,6 +6744,7 @@ impl<'c> HyperEngine<'c> {
             branch_scan_cut: false,
             joint_refused: Some(std::cell::Cell::new(false)),
             path_refused: Some(std::cell::Cell::new(0)),
+            parent_refused: Some(std::cell::Cell::new(0)),
             dropped_time: std::time::Duration::ZERO,
             equal_parent_labels: crate::wedge_equal_parent_labels_enabled(),
             block_validate: crate::wedge_block_validate_enabled(),
@@ -17365,6 +17524,185 @@ mod block_cache_parity_tests {
         assert!(engine.is_blocked(child));
         assert!(engine.stats.block_witness_hits > 0);
         assert!(!joint(&engine), "the cached answer did not");
+    }
+
+    #[test]
+    fn guarded_retries_drop_one_active_guard_at_a_time() {
+        use BlockGuards::{All, JointOnly, Neither, WithoutParent, WithoutPath};
+        let mut engine = HyperEngine::new(&[], ClassId::new(0));
+        for (paths, parents, expected) in [
+            (1, 4, WithoutParent),
+            (4, 1, WithoutPath),
+            (1, 1, WithoutParent),
+        ] {
+            engine.set_block_guards(All);
+            engine
+                .path_refused
+                .as_ref()
+                .expect("enabled guard")
+                .set(paths);
+            engine
+                .parent_refused
+                .as_ref()
+                .expect("enabled guard")
+                .set(parents);
+            engine
+                .joint_refused
+                .as_ref()
+                .expect("enabled guard")
+                .set(true);
+            assert_eq!(engine.weaker_guards(), Some(expected));
+            engine.set_block_guards(expected);
+            assert_eq!(engine.weaker_guards(), None);
+            let remaining = match expected {
+                WithoutParent => &engine.path_refused,
+                WithoutPath => &engine.parent_refused,
+                _ => unreachable!(),
+            };
+            remaining.as_ref().expect("enabled guard").set(1);
+            assert_eq!(engine.weaker_guards(), Some(JointOnly));
+            engine.set_block_guards(JointOnly);
+            engine
+                .joint_refused
+                .as_ref()
+                .expect("enabled guard")
+                .set(true);
+            assert_eq!(engine.weaker_guards(), Some(Neither));
+            engine.set_block_guards(Neither);
+            assert_eq!(engine.weaker_guards(), None);
+        }
+    }
+
+    #[test]
+    fn parent_constraints_recheck_cached_blocks_in_both_indexes() {
+        let [seed, common, trigger, premise, filler] = [0, 1, 2, 3, 4].map(ClassId::new);
+        let edge = Role::Inverse(RoleId::new(0));
+        let broader = Role::Named(RoleId::new(1));
+        let back = Role::Named(RoleId::new(2));
+        let witness = Role::Named(RoleId::new(3));
+        let counted = Role::Named(RoleId::new(4));
+        for head in [
+            Atom::AtMost(counted, None, 1, 1),
+            Atom::Exists(witness, filler, 1),
+            Atom::AtLeast(witness, Some(filler), 1, 1),
+        ] {
+            // The clause starts at the child. Its head is on the other
+            // endpoint, reached by walking the generating edge backwards.
+            let clauses = [DlClause {
+                body: vec![
+                    Atom::Role(broader.flip(), X, 1),
+                    Atom::Class(trigger, X),
+                    Atom::Class(premise, 1),
+                ],
+                head: vec![head],
+            }];
+            for split in 0..=1 {
+                let (base, extra) = clauses.split_at(split);
+                let mut roles = owl_dl_core::role_hierarchy::RoleHierarchyBuilder::with_roles(5);
+                roles.add_signed_sub_role(edge, broader);
+                roles.add_signed_sub_role(back, counted);
+                roles.add_signed_sub_role(witness, counted);
+                let hierarchy = roles.build();
+                let mut engine = HyperEngine::new_with_prebuilt_extras(
+                    base,
+                    extra,
+                    seed,
+                    std::sync::Arc::new(build_clause_indexes(base, Some(&hierarchy))),
+                    std::sync::Arc::new(build_disjoint_pairs(base)),
+                    build_clause_index_delta(base.len(), extra, Some(&hierarchy)),
+                )
+                .with_sub_roles_keep_index(hierarchy)
+                .with_double_blocking();
+                engine.equal_parent_labels = true;
+                engine.block_witness_on = true;
+                let older = engine.new_node();
+                let parent = engine.new_node();
+                engine.set_parent(parent, HNode(0));
+                engine.nodes[parent.index()].parent_role = Some(back.flip());
+                let mut child_of = |p| {
+                    let child = engine.new_node();
+                    engine.set_parent(child, p);
+                    engine.nodes[child.index()].parent_role = Some(edge);
+                    if let Some(ix) = engine.block_index.as_mut() {
+                        ix.entry(edge).or_default().push(child);
+                    }
+                    engine.add_label(child, common, DepSet::EMPTY);
+                    child
+                };
+                let blocker = child_of(older);
+                let child = child_of(parent);
+                engine.add_label(blocker, trigger, DepSet::EMPTY);
+                let maximum = matches!(head, Atom::AtMost(..));
+                let owner = if maximum { older } else { parent };
+                engine.nodes[owner.index()].at_most.push((counted, None, 1));
+                assert!(engine.is_blocked(child), "missing parent premise");
+                assert_eq!(engine.block_witness[child.index()], blocker.0);
+                for node in [older, parent] {
+                    engine.add_label(node, premise, DepSet::EMPTY);
+                }
+                // Each negative control must still block on this graph,
+                // without spending a scan or expanding another generation.
+                let accepts = |e: &mut HyperEngine<'_>| {
+                    assert!(e.is_blocked(child), "{head:?}");
+                    assert_eq!(e.refused_parent_scans, 0);
+                    assert!(!e.saw_backwards_obligation);
+                    assert_eq!(e.nodes.len(), 5);
+                };
+                engine.nodes[owner.index()].at_most.clear();
+                accepts(&mut engine);
+                if !maximum {
+                    for bound in [
+                        (counted, None, 2),
+                        (counted, Some(filler), 1),
+                        (back, None, 1),
+                    ] {
+                        engine.nodes[parent.index()].at_most.push(bound);
+                        accepts(&mut engine);
+                        engine.nodes[parent.index()].at_most.clear();
+                    }
+                }
+                engine.nodes[owner.index()].at_most.push((counted, None, 1));
+                if !maximum {
+                    // A peer facing the same functional competition already
+                    // has to satisfy the very same obligation.
+                    engine.set_parent(older, HNode(0));
+                    engine.nodes[older.index()].parent_role = Some(back.flip());
+                    engine.nodes[older.index()].at_most.push((counted, None, 1));
+                    accepts(&mut engine);
+                    engine.nodes[older.index()].at_most.clear();
+                }
+                let mut supplied = engine.nodes[child.index()].clone();
+                supplied.add(trigger, DepSet::EMPTY);
+                assert!(
+                    !engine.missing_parent_constraint(&supplied, &engine.nodes[blocker.index()])
+                );
+                let mut sibling = engine.nodes[blocker.index()].clone();
+                sibling.parent = Some(parent);
+                assert_eq!(engine.nodes[child.index()].distinct_parents(&sibling), None);
+                assert!(!engine.missing_parent_constraint(&engine.nodes[child.index()], &sibling));
+                assert!(
+                    !engine.is_blocked(child),
+                    "stale cached witness for {head:?}"
+                );
+                assert!(engine.saw_backwards_obligation);
+                assert_eq!(engine.refused_parent_scans, 1, "one charge per failed scan");
+                assert_eq!(engine.weaker_guards(), Some(BlockGuards::WithoutParent));
+                // Compare the same graph with the retry policy. A fresh engine
+                // would not inherit the guarded scan's negative memo.
+                engine.block_memo = None;
+                let hit = engine.parent_refused.take().expect("guarded probe");
+                assert!(engine.is_blocked(child), "retry without parent obligations");
+                engine.parent_refused = Some(hit);
+                if maximum {
+                    engine.nodes[parent.index()]
+                        .at_most
+                        .push((counted, None, 1));
+                } else {
+                    engine.add_label(HNode(0), filler, DepSet::EMPTY);
+                }
+                assert!(engine.is_blocked(child), "obligation met for {head:?}");
+            }
+        }
     }
 
     #[test]

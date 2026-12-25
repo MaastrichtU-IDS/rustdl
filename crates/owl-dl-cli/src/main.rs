@@ -741,6 +741,14 @@ fn note_collapsed_operands(onto: &SetOntology<RcStr>) {
              have one operand left and say nothing",
             c.axioms, c.vacuous
         );
+        if c.class_disjointness > 0 {
+            eprintln!(
+                "note: {} of them are DisjointClasses or DisjointUnion axioms; some reasoners \
+                 read a repeated class there as empty, so classify does not guarantee \
+                 completeness",
+                c.class_disjointness
+            );
+        }
     }
 }
 

@@ -439,6 +439,8 @@ def test_collapsed_operands_reads_repeats_as_a_set():
     # `DifferentIndividuals(:a :a :b)` says only a != b (still consistent).
     r = _classify_unbounded(_DUP)
     assert r.collapsed_operands == (2, 1)
+    # #775: a repeated disjoint class withholds the guarantee.
+    assert not r.completeness_guaranteed
     assert not r.inconsistent
     assert r.unsatisfiable == []
 

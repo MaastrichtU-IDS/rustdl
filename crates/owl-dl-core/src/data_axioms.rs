@@ -3384,6 +3384,14 @@ fn emit_clashes(
     // `n > m` → unsat, but only when `D1 ⊆ D2` provably: otherwise the demand's
     // values need not count against the limit (#336).
     for (key @ (class_iri, _), mins) in &f.class_min_ranged {
+        // Every filler must lie in the global string enumeration.
+        // No such value is rational, even a numeric-looking string.
+        if f.dp_string_enums.contains_key(&key.1)
+            && mins.iter().any(|(n,r)| *n>0 && matches!(r,BoundRange::Datatype(dt) if dt=="http://www.w3.org/2002/07/owl#rational"))
+            && let Some(cid) = vocab.class_id(class_iri)
+        {
+            out.push(Axiom::SubClassOf {sub:atomic_id(cid),sup:bot_id});
+        }
         let Some(maxs) = f.class_max_ranged.get(key) else {
             continue;
         };
@@ -3529,6 +3537,8 @@ fn emit_subdataprop_transitivity(
 /// certain about classifies to `None` ⇒ never flagged.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum DtFamily {
+    /// RDF XML values are disjoint from text and XML Schema values.
+    Xml,
     /// `xsd:string` and its lexical restrictions (token, Name, …).
     TextPlain,
     /// `rdf:langString` — language-tagged; **disjoint** from `xsd:string`.
@@ -3552,6 +3562,9 @@ enum DtFamily {
 fn dt_family(iri: &str) -> Option<DtFamily> {
     const XSD: &str = "http://www.w3.org/2001/XMLSchema#";
     const RDF_LANGSTRING: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#langString";
+    if iri == "http://www.w3.org/1999/02/22-rdf-syntax-ns#XMLLiteral" {
+        return Some(DtFamily::Xml);
+    }
     if iri == RDF_LANGSTRING {
         return Some(DtFamily::LangString);
     }

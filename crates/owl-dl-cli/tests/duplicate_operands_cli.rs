@@ -91,14 +91,14 @@ fn classify_json_reports_collapsed_operands() {
     assert_eq!(v["unsatisfiable"], serde_json::json!([]));
     assert_eq!(
         v["collapsed_operands"],
-        serde_json::json!({"axioms": 1, "vacuous": 1})
+        serde_json::json!({"axioms": 1, "vacuous": 1, "class_disjointness": 1})
     );
     assert_eq!(v["dropped"], serde_json::json!({}));
     let f = Fixture::new("classify-none", "DisjointClasses(:C :D)");
     let (_, out, err) = run(&[], &["classify", "--json", f.path()]);
     assert_eq!(
         json(&out)["collapsed_operands"],
-        serde_json::json!({"axioms": 0, "vacuous": 0})
+        serde_json::json!({"axioms": 0, "vacuous": 0, "class_disjointness": 0})
     );
     assert!(!err.contains("repeated an operand"), "{err}");
 }

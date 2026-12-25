@@ -267,3 +267,26 @@ python3 scripts/ore-modules/dense_rss.py "$BASELINE_BINARY" "$TEST_BINARY"
 This reports the median of process peaks, including ontology loading
 and the twelve private-search trials, plus the number of fully
 verified rows per process. It does not include compilation.
+
+### Concurrent short-budget replay
+
+Use the release test executable above with RUSTDL_ORE_DIR exported.
+Each process checks 82 and 72 pairs against the two full sources in both
+root orders with the original verifier. The fixed schedule allows
+100 ms local, 300 ms large and 180 ms focused. The pooled replay lets
+the large search continue until the shared 580 ms row deadline. Focus
+gets at most 180 ms of any remainder. These are cooperative deadlines.
+
+```bash
+python3 scripts/ore-modules/contended.py "$TEST_BINARY" --workers 12 --rounds 3
+python3 scripts/ore-modules/contended.py "$TEST_BINARY" --workers 20 --rounds 2
+python3 scripts/ore-modules/contended.py "$TEST_BINARY" --workers 20 --rounds 5 --pooled
+```
+
+Add `--baseline "$BASELINE_BINARY"` to alternate launches between
+builds, splitting the worker count evenly. Both binaries must include
+the selected test. For 0615456 apply only the replay and profile_rows
+test changes before compiling the baseline. A failing process stops at
+its first incomplete source. Compare whole-process passes, since a
+failure can leave later sources or orders untested. The script exits
+nonzero for any candidate failure, including a missing test.

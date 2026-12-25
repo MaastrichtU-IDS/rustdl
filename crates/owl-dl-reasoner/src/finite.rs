@@ -201,6 +201,8 @@ enum Query {
     Local,
     Large,
     Focus(usize),
+    Rescue,
+    Class,
     #[cfg(test)]
     Replay,
     #[cfg(test)]
@@ -214,6 +216,10 @@ pub(super) struct Source {
     pub(super) parent_retry: bool,
     pub(super) large_cap: Option<Duration>,
     large_timer: Timer,
+    class_probe: Timer,
+    class_models: AtomicUsize,
+    rescue: Timer,
+    rescued: AtomicUsize,
     large_verified: AtomicUsize,
     large_reused: AtomicUsize,
     relaxed: AtomicUsize,
@@ -325,6 +331,10 @@ impl Source {
             large_cap: (std::env::var("RUSTDL_LARGE_PROBE").as_deref() == Ok("1"))
                 .then_some(Duration::from_millis(400)),
             large_timer: Timer::default(),
+            class_probe: Timer::default(),
+            class_models: AtomicUsize::new(0),
+            rescue: Timer::default(),
+            rescued: AtomicUsize::new(0),
             large_verified: AtomicUsize::new(0),
             large_reused: AtomicUsize::new(0),
             relaxed: AtomicUsize::new(0),
@@ -404,6 +414,17 @@ impl Source {
             self.large_reused.load(Ordering::Relaxed),
             self.large_timer.us.load(Ordering::Relaxed)
         );
+        for (name, timer, hits) in [
+            ("CLASS_WITNESS", &self.class_probe, &self.class_models),
+            ("ROOT_RESCUE", &self.rescue, &self.rescued),
+        ] {
+            eprintln!(
+                "{name} attempts={} verified={} total_us={}",
+                timer.calls.load(Ordering::Relaxed),
+                hits.load(Ordering::Relaxed),
+                timer.us.load(Ordering::Relaxed)
+            );
+        }
         for (name, t) in [
             ("assumptions", &self.assumptions),
             ("decode", &self.decode),
@@ -561,6 +582,31 @@ impl Source {
         self.large_timer.record(start);
         if row.is_some() {
             self.large_verified.fetch_add(1, Ordering::Relaxed);
+        }
+        row
+    }
+
+    pub(super) fn class_witness(&self, id: ClassId, end: Instant) -> bool {
+        let start = Instant::now();
+        let verified = self
+            .try_witness(id, Some(end), Some(&|_| true), Query::Class)
+            .is_some();
+        self.class_probe.record(start);
+        if verified {
+            self.class_models.fetch_add(1, Ordering::Relaxed);
+        }
+        verified
+    }
+
+    // A group of exclusions may be impossible even though the root has
+    // a small interpretation. Ask for the root alone, then use only
+    // absences from the verified row.
+    pub(super) fn rescue_row(&self, id: ClassId, end: Instant) -> Option<HashSet<ClassId>> {
+        let start = Instant::now();
+        let row = self.try_witness(id, Some(end), Some(&|_| true), Query::Rescue);
+        self.rescue.record(start);
+        if row.is_some() {
+            self.rescued.fetch_add(1, Ordering::Relaxed);
         }
         row
     }
@@ -1025,6 +1071,24 @@ mod tests {
         assert!(s.solvers[12].lock().unwrap().is_some());
         for size in [10, 11] {
             assert!(s.solvers[size].lock().unwrap().is_none());
+        }
+    }
+
+    #[test]
+    fn class_and_root_retries_only_publish_verified_evidence() {
+        let source = fixture("SubClassOf(:A :B) SubClassOf(:X ObjectMinCardinality(5 :r :B)) SubClassOf(:Y owl:Nothing)").unwrap();
+        let [a, b, x, y] = ["A", "B", "X", "Y"].map(|v| source.ids[&key(&source, v)]);
+        let end = Instant::now() + Duration::from_secs(3);
+        assert!(source.class_witness(a, end));
+        assert!(source.cached(a).unwrap().contains(&b));
+        assert!(!source.class_witness(x, end));
+        assert!(source.cached(x).is_none());
+        assert!(source.rescue_row(x, Instant::now()).is_none());
+        assert!(source.rescue_row(x, end).unwrap().contains(&x));
+        assert!(source.rescue_row(y, end).is_none());
+        assert!(source.cached(y).is_none());
+        for size in [9, 10, 12, 13] {
+            assert!(source.solvers[size].lock().unwrap().is_none());
         }
     }
 
@@ -1557,16 +1621,38 @@ mod tests {
     #[test]
     #[ignore = "requires ORE sources and fixed walk residuals"]
     fn profile_large_rows() {
-        profile_rows("residual", [249, 373]);
+        profile_rows("residual", [249, 373], 400, false, false);
     }
 
     #[test]
     #[ignore = "requires ORE sources and the union of two timed walks"]
     fn profile_walk_gaps() {
-        profile_rows("gaps", [82, 72]);
+        profile_rows("gaps", [82, 72], 400, false, false);
     }
 
-    fn profile_rows(suffix: &str, expected_counts: [usize; 2]) {
+    #[test]
+    #[ignore = "requires ORE sources and fixed walk gaps"]
+    fn replay_short_gaps() {
+        for reverse in [false, true] {
+            profile_rows("gaps", [82, 72], 300, reverse, false);
+        }
+    }
+
+    #[test]
+    #[ignore = "requires ORE sources and fixed walk gaps"]
+    fn replay_pooled_gaps() {
+        for reverse in [false, true] {
+            profile_rows("gaps", [82, 72], 300, reverse, true);
+        }
+    }
+
+    fn profile_rows(
+        suffix: &str,
+        expected_counts: [usize; 2],
+        large_ms: u64,
+        reverse: bool,
+        pooled: bool,
+    ) {
         use std::{fs, path::PathBuf};
         let files = PathBuf::from(std::env::var_os("RUSTDL_ORE_DIR").unwrap());
 
@@ -1574,29 +1660,48 @@ mod tests {
             let path = files.join(format!("ore_ont_{id}.owl"));
             let mut s = source(&fs::read_to_string(path).unwrap()).unwrap();
             s.verification = None;
-            let groups = residual_groups(&s, id, suffix);
+            let mut groups: Vec<_> = residual_groups(&s, id, suffix).into_iter().collect();
+            if reverse {
+                groups.reverse();
+            }
+            let short = large_ms < 400;
             let mut unresolved = 0;
             let mut total = 0;
             for (root, targets) in groups {
                 let name = s.names.m[&format!("<{root}>")];
                 let class = s.ids[&name];
                 total += targets.len();
-                if targets.len() >= 40 {
+                if !short && targets.len() >= 40 {
                     search::profile_encoding(&s, name);
                 }
                 let mut left = targets;
                 if let Some(row) = s.cached(class) {
                     left.retain(|d| row.contains(d));
                 }
+                // Keep the same total row allowance, allowing an in-flight
+                // private solver to use the focus slice instead of restarting.
+                let shared_end = Instant::now() + Duration::from_millis(100 + large_ms + 180);
                 for large in [false, true] {
                     if left.is_empty() {
                         break;
                     }
                     let keep = |b| !left.contains(&b);
                     let row = if large {
-                        s.large_row(class, Instant::now() + Duration::from_millis(400), keep)
+                        s.large_row(
+                            class,
+                            if pooled {
+                                shared_end
+                            } else {
+                                Instant::now() + Duration::from_millis(large_ms)
+                            },
+                            keep,
+                        )
                     } else {
-                        s.local_row(class, Instant::now() + Duration::from_millis(150), keep)
+                        s.local_row(
+                            class,
+                            Instant::now() + Duration::from_millis(if short { 100 } else { 150 }),
+                            keep,
+                        )
                     };
                     if let Some(labels) = row {
                         left.retain(|d| labels.contains(d));
@@ -1608,7 +1713,11 @@ mod tests {
                         class,
                         target,
                         0,
-                        Instant::now() + Duration::from_millis(260),
+                        if pooled {
+                            shared_end.min(Instant::now() + Duration::from_millis(180))
+                        } else {
+                            Instant::now() + Duration::from_millis(if short { 180 } else { 260 })
+                        },
                     )
                 {
                     left.retain(|d| labels.contains(d));
@@ -1619,7 +1728,12 @@ mod tests {
                 }
             }
             assert_eq!(total, expected);
-            println!("RESIDUAL {id} total={total} open={unresolved}");
+            println!(
+                "RESIDUAL {id} total={total} open={unresolved} large_ms={large_ms} reverse={reverse} pooled={pooled}"
+            );
+            if short {
+                assert_eq!(unresolved, 0);
+            }
         }
     }
 }

@@ -685,6 +685,10 @@ pub(super) fn find_with_limit(
         &[(8, 145), (12, 255), (12, 400)]
     } else if let Query::Focus(size) = query {
         &[(size, 260)]
+    } else if query == Query::Class {
+        &[(4, 4)]
+    } else if query == Query::Rescue {
+        &[(9, 205), (10, 215), (13, 235), (12, 240)]
     } else if query != Query::Label {
         &[(3, 18)]
     } else if proven.is_some() {
@@ -707,12 +711,20 @@ pub(super) fn find_with_limit(
     };
     let mut dense = false;
     let mut order_first = false;
+    let mut plain_definition = false;
     for (attempt, &(d, ms)) in schedule.iter().enumerate() {
         let portfolio = query == Query::Large && dense;
         if query == Query::Large && attempt == 2 && !portfolio {
             break;
         }
-        let private = portfolio || matches!(query, Query::Focus(_));
+        // For a defined root with no live exclusions the search is
+        // just satisfiability. Try a smaller fresh domain before 12.
+        let d = if portfolio && attempt == 1 && plain_definition {
+            11
+        } else {
+            d
+        };
+        let private = portfolio || matches!(query, Query::Focus(_) | Query::Rescue);
         let ordered = portfolio && (order_first == (attempt == 1));
         // Keep the shorter portfolio unchanged when the caller supplied
         // only the standard row budget. An extended row can spend its
@@ -835,6 +847,12 @@ pub(super) fn find_with_limit(
                 .filter_map(|(t, i, j, v)| (j == d).then_some((t, i, v)));
             query_literals(classes, false, root_lit, root, &on, source, proven)
         };
+        if dense && d == 8 && !order_first && assumptions.len() == base_len {
+            plain_definition = relevant.iter().any(|&i| {
+                let ax = &axs[i];
+                n.v[ax.t] == "EquivalentClasses" && ax.a.iter().any(|x| x.t == root)
+            });
+        }
         if private {
             // No further incremental encoding on a private solver.
             // Retain only the atoms needed to decode a successful model.

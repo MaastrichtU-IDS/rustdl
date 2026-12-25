@@ -1115,3 +1115,70 @@ Both recovered every one and agreed at 15 s, still incomplete.
 HermiT independently confirmed all 4,664 links. It also confirmed
 all 109 and 110 distinct trusted refutations on
 5260 and 7712 respectively in the separate 3 s and 15 s audit.
+
+### Dense roots under contention and shorter deadlines
+
+Compared with 0615456, a dense defined root with no live exclusions
+and no ordering preference now tries a fresh domain of 11 before 12.
+With finite cover, local and large probes and the finite walk enabled,
+the timed classifier reserves 44% for hierarchy work, up from 40%.
+A class with no label verdict can use a cached witness or a size-four
+search capped at 4 ms before tableau. If grouped and first focused
+searches produced no model, the walk can try one root-only portfolio
+of private domains 9, 10, 13 and 12 within the global deadline.
+Failure is cached for that walk only. Only checked models supply
+exclusions. The first 100 s run verified 217/3,403 class searches
+and 2/2 root retries on 11196, and 104/3,081 and 3/4 on 11553.
+
+Both release binaries used the compact allocator and one Rayon thread
+per process with the same finite, local, positive and inverse-chain
+settings. The first run launched all eight processes together. The
+repeat reversed launch order for the two targets. The 60 s runs
+overlapped other benchmark work. Counts compare baseline to candidate.
+Pair timeouts count individual hierarchy probes. All markers include
+class checks and roots the walk never reached.
+
+| Seconds | ORE | Pair timeouts | All markers | Peak MiB |
+|---|---|---:|---:|---:|
+| 100 | 1066 | 161 → 157 | 2,082 → 3,184 | 414 → 410 |
+| 100 | 11196 | 944 → 231 | 13,743 → 12,735 | 643 → 644 |
+| 100 | 11553 | 259 → 60 | 18,060 → 17,679 | 417 → 413 |
+| 100 | 15695 | 14 → 16 | 12,435 → 12,437 | 4,607 → 4,604 |
+| 100 repeat | 11196 | 907 → 225 | 13,714 → 12,862 | 648 → 645 |
+| 100 repeat | 11553 | 268 → 70 | 18,061 → 17,767 | 424 → 423 |
+| 60 | 11196 | 18 → 28 | 15,707 → 15,634 | 643 → 645 |
+| 60 | 11553 | 9 → 29 | 18,194 → 18,189 | 417 → 406 |
+
+Every matched run agreed on named closure, empty classes and consistency
+status. All remained incomplete. Both builds covered the 154 fixed
+pairs in the first run. Candidate evidence covered 154/154 in all three
+runs. The shorter walk reached 42 more roots across the two sources
+but recorded 30 more individual timeouts. Unvisited roots still dominate.
+The additional 1,102 markers on 1066 warrant attention.
+
+The separate full-source module replay verified all 5,632 pairs in
+10.15 s without extended retries. All four reduced examples passed
+their switch controls. Three ordinary gap replays covered 154/154.
+Three alternating isolated dense measurements verified all 12 trials
+per process with median peak RSS of 111.81 versus 111.75 MiB.
+
+With fixed 100/300/180 ms slices and 12 concurrent processes split
+between builds, 18/18 candidate and 0/18 baseline processes completed
+both root orders. With eight other benchmarks running concurrently,
+only 2/12 candidate processes completed. At 20 candidate processes
+alone, 0/40 completed. Every failure in that control left one pair
+open at UBERON_2001950. Letting the large search spend unused local
+and focus time within the same 580 ms row allowance gave 100/100
+complete processes across five rounds of 20. This pooled schedule is
+a replay experiment. The production walk already allows up to 600 ms
+for a full-budget large search without a witness and has separate
+fallbacks. The replay excludes those extra rescue attempts.
+
+At 3 s the broader ORE comparison agreed on 180/181 inputs, with
+153 finished on both. At 5 s the stress set agreed on 23/24 with
+17 finished on both. The candidate added 11,286 links on 7361 during
+a preparation timeout and omitted two on 10019. Neither difference
+involved a finite search. At 15 s both builds agreed and recovered
+all disputed links, still incomplete. HermiT independently confirmed
+all 11,288 subsumptions. In the separate trusted-refutation audit,
+HermiT confirmed satisfiability for 109/109 on 5260 and 110/110 on 7712.

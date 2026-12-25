@@ -5477,8 +5477,9 @@ fn classify_top_down_internal_impl(
     // Disabled via `RUSTDL_LABEL_HEURISTIC=0`: every slot becomes
     // `NoVerdict`, so the walk falls through to the wedge/tableau
     // path uniformly (used by tests that exercise the wedge directly).
-    // On eligible runs use 45% for labels, 15% for remaining class
-    // probes, and leave the final 40% for hierarchy work. Unused time
+    // Reserve 45% for labels. When the walk can use large local
+    // models, give class probes another 11% and the walk 44%.
+    // Otherwise keep the 15% / 40% split. Unused time
     // flows forward. Do not truncate unbounded classifications.
     let now = Instant::now();
     let cutoff = |percent| {
@@ -5494,7 +5495,11 @@ fn classify_top_down_internal_impl(
         && global_deadline.is_some()
         && std::env::var("RUSTDL_FINITE_COVER").as_deref() == Ok("1");
     let labels_end = cutoff(45);
-    let probes_end = cutoff(60);
+    let large_walk = cover
+        && finite.is_some_and(|s| s.large_cap.is_some())
+        && std::env::var("RUSTDL_FINITE_WALK").as_deref() == Ok("1")
+        && std::env::var("RUSTDL_LOCAL_PROBE").as_deref() == Ok("1");
+    let probes_end = cutoff(if large_walk { 56 } else { 60 });
     let mut recycled = 0usize;
     if std::env::var_os("RUSTDL_TIMING").is_some() {
         eprintln!(
@@ -5902,6 +5907,15 @@ fn classify_top_down_internal_impl(
                 if finite.is_some() && Instant::now() >= deadline {
                     record_cut_probe(&cut_probes, i, false);
                     return Ok((i, true, ProbeBy::BudgetCut));
+                }
+                // A checked class model can settle this probe directly.
+                if large_walk
+                    && let Some(source) = finite
+                    && matches!(label_cache[i], crate::LabelOracle::NoVerdict)
+                    && (source.cached(class_id).is_some()
+                        || source.class_witness(class_id, deadline))
+                {
+                    return Ok((i, true, ProbeBy::Finite));
                 }
                 // Robustness: a `NoVerdict` (tableau internal cap, hit
                 // on large workloads like SIO) is treated as "possibly
@@ -7225,6 +7239,7 @@ fn find_direct_parents_top_down(
     let local = std::cell::OnceCell::new();
     let large = std::cell::OnceCell::new();
     let focus = [const { std::cell::OnceCell::new() }; 5];
+    let rescue = std::cell::OnceCell::new();
     let locally_refuted = |d: owl_dl_core::ClassId| {
         let (Some(source), Some(end)) = (local_source, global_deadline) else {
             return false;
@@ -7304,8 +7319,16 @@ fn find_direct_parents_top_down(
         // later candidates. Each slot is spent once, even on failure.
         let mut known = row.is_some() || extra.is_some();
         for (attempt, slot) in focus.iter().enumerate() {
-            if attempt != 0 && !known {
-                break;
+            // After the first failed focus, one root-only search can
+            // settle many later pairs. Cache failure as well as success.
+            if attempt == 1 && !known {
+                let Some(labels) = rescue.get_or_init(|| source.rescue_row(c_id, end)) else {
+                    break;
+                };
+                if !labels.contains(&d) {
+                    return true;
+                }
+                known = true;
             }
             let (target, labels) =
                 slot.get_or_init(|| (d, source.focus_row(c_id, d, attempt, end)));
@@ -7315,7 +7338,7 @@ fn find_direct_parents_top_down(
                 }
                 known = true;
             }
-            if *target == d {
+            if *target == d && known {
                 break;
             }
         }

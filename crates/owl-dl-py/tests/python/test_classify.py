@@ -545,6 +545,17 @@ def test_relative_namespace(fixtures_dir, kind, suffix):
     assert not rustdl.class_expression_satisfiable(str(path), "pr:A")
 
 
+@pytest.mark.parametrize(
+    ("fixture", "empty"),
+    [("redundant-base", "http://ex.org/ou/A"), ("std-prefix", "http://ex.org/o#A"), ("ent", None)],
+)
+def test_owx_base_rule(fixtures_dir, fixture, empty):
+    path = fixtures_dir / "owx-rule" / f"{fixture}.owx"
+    expected = [empty] if empty else []
+    assert rustdl.classify(str(path)).unsatisfiable == expected
+    assert rustdl.classify_bytes(path.read_bytes(), format="owx").unsatisfiable == expected
+
+
 def test_logical_ontology_annotations(fixtures_dir):
     base = fixtures_dir / "rdf-header"
     result = rustdl.classify_bytes((base / "sub.rdf").read_bytes(), format="rdf-xml")

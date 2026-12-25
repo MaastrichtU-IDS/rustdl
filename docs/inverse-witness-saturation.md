@@ -244,3 +244,72 @@ complete in both arms). Finite queries ran in the indexed arm on just
 two original inputs and 21 stress inputs. At 15 s the two originals,
 5260 and 7712, agreed with markers falling from 2655 to 2205 and
 2648 to 2204 respectively.
+
+## Indexed verification of finite models
+
+`RUSTDL_VERIFY_INDEX=1` enables a separate, optional source-axiom
+index. It uses only the parsed document and the concrete interpretation.
+It never uses SAT reachability, selected axioms or the saturation result.
+
+For an expression to be nonempty, a named conjunct must be nonempty.
+Likewise an existential or a positive minimum restriction requires a
+nonempty filler somewhere in the domain. Apply these implications
+recursively to choose one necessary name where possible. Absence means
+the **entire** class bitmask is zero, including all non-root elements.
+A missing name in the concrete class map also denotes the empty set.
+
+* Skip a subclass axiom only when this proves its left side empty.
+* For equivalence and disjointness require a name for each operand and
+  skip only when all operands are provably empty.
+* Unions, complements, maxima, zero minima and built-ins do not supply
+  necessary names. Check every unguarded axiom, assertion and role axiom
+  normally. Domain and bitmask validation still precede axiom checking.
+
+The small regression enumerates 1024 assignments to three classes and
+one binary relation on two elements, evaluating each omitted axiom
+directly. The ignored `verify_index_matched_inputs` test uses
+`RUSTDL_ORE_DIR` and checks candidates against a full scan in test builds.
+With indexed selection, 40 ms per query and up to 256 sampled roots
+per input, 690 models passed verification across the four inputs.
+No disagreement was observed. Test builds also evaluate the full
+document before publishing a model, so use the CLI for timings.
+
+### Matched verifier experiment
+
+Same single-binary 100 s protocol, with indexed selection enabled in
+both arms. Only `RUSTDL_VERIFY_INDEX` varied. Build and test activity
+overlapped the run. All results were incomplete.
+
+| ORE | Markers off | Markers on | Verified models off | Verified models on |
+|---|---:|---:|---:|---:|
+| 1066 | 9828 | 11473 | 12187 | 12187 |
+| 11196 | 18462 | 17772 | 5896 | 6478 |
+| 11553 | 20118 | 20074 | 2586 | 2616 |
+| 15695 | 53000 | 20534 | 6069 | 29511 |
+| Total | 101408 | 69853 | 26738 | 50792 |
+
+Hierarchy closure gained seven links on 15695 and lost none on any
+input. HermiT found all seven EHDAA2 subclasses unsatisfiable outside
+BFO_0000004. Empty classes and consistency status agreed, including
+undetermined consistency on 15695. Neither arm recorded explicit
+trusted SAT refutations. Summed elapsed times were 401.15 vs 401.20 s.
+
+On 15695 the index took 2.4 ms to build, with 112729 guarded axioms
+and 736 unconditional ones. Verification went from 33.20 s for 6122
+calls to 4.58 s for 29764 calls. Encoding and solving now account
+for 13.72 s and 12.33 s respectively in the indexed arm.
+
+On 1066 the remaining walk after joint-model queries grew from
+50.2 to 70.5 s. Finite prunes rose from 52655 to 74248. A skipped
+class costs one marker whereas an attempted class can incur multiple
+pair timeouts. More markers therefore warrant investigation but do
+not imply more missing links. The two closures agreed.
+
+The 3 s ORE sample agreed on 181/181 pairs (147 complete in both).
+The 5 s stress sample agreed on 23/24 (16 complete in both). On 10019
+the indexed arm missed SulfoxideGroup below SulfinicAcidGeneralGroup.
+HermiT confirmed the link. Finite search was inactive there. At 15 s
+both arms recovered it and agreed, still incomplete. Finite queries
+ran on just two original and 21 stress inputs. The two originals,
+5260 and 7712, still agreed at 15 s but markers increased from 2185
+to 2436 and 2176 to 2432 respectively.

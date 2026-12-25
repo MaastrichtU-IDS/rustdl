@@ -195,6 +195,7 @@ struct Evidence {
 }
 pub(super) struct Source {
     selection: Option<search::Index>,
+    verification: Option<verify::Index>,
     solvers: [std::sync::Mutex<Option<search::Search>>; 4],
     adaptive: bool,
     overlap_resets: AtomicUsize,
@@ -280,7 +281,13 @@ impl Source {
         } else {
             None
         };
+        let verification = if std::env::var("RUSTDL_VERIFY_INDEX").as_deref() == Ok("1") {
+            Some(verify::Index::build(&names, &axioms, deadline)?)
+        } else {
+            None
+        };
         Some(Self {
+            verification,
             selection,
             names,
             axioms,
@@ -328,6 +335,9 @@ impl Source {
             self.appended.load(Ordering::Relaxed),
             self.retained.load(Ordering::Relaxed)
         );
+        if let Some(index) = &self.verification {
+            index.report(self.axioms.len());
+        }
         for (name, t) in [
             ("decode", &self.decode),
             ("wedge", &self.wedge),
@@ -487,6 +497,60 @@ mod tests {
     }
     fn key(s: &Source, name: &str) -> usize {
         s.names.m[&format!("<http://ex/{name}>")]
+    }
+    #[test]
+    fn verify_every_omission_on_two_elements() {
+        let s = fixture(
+            "SubClassOf(:A :B)
+         SubClassOf(ObjectIntersectionOf(:A :B) :C)
+         SubClassOf(ObjectSomeValuesFrom(:r :B) :C)
+         SubClassOf(ObjectMinCardinality(1 :r :A) :B)
+         SubClassOf(ObjectMinCardinality(0 :r :A) :B)
+         SubClassOf(ObjectMaxCardinality(0 :r :A) :C)
+         SubClassOf(ObjectComplementOf(:A) :B)
+         SubClassOf(ObjectUnionOf(:A :B) :C)
+         EquivalentClasses(:A :B ObjectSomeValuesFrom(:r :C))
+         EquivalentClasses(:B ObjectComplementOf(:C))
+         DisjointClasses(:A :B :C)
+         DisjointClasses(owl:Thing :A)
+         ObjectPropertyRange(:r :A) ClassAssertion(:B :i)",
+        )
+        .unwrap();
+        let index = verify::Index::build(&s.names, &s.axioms, None).unwrap();
+        assert!(verify::Index::build(&s.names, &s.axioms, Some(Instant::now())).is_none());
+        let [a, b, c, r] = ["A", "B", "C", "r"].map(|v| key(&s, v));
+        for bits in 0..1024u32 {
+            let model = Model {
+                size: 2,
+                classes: HashMap::from([(a, bits & 3), (b, (bits >> 2) & 3), (c, (bits >> 4) & 3)]),
+                edges: HashMap::from([((r, 0), (bits >> 6) & 3), ((r, 1), bits >> 8)]),
+                individuals: HashMap::new(),
+            };
+            verify::check_omissions(&s, &model, &index);
+        }
+    }
+    #[test]
+    #[ignore = "requires RUSTDL_ORE_DIR with the four matched ORE inputs"]
+    fn verify_index_matched_inputs() {
+        let dir = std::path::PathBuf::from(std::env::var_os("RUSTDL_ORE_DIR").unwrap());
+        for id in ["1066", "11196", "11553", "15695"] {
+            let path = dir.join(format!("ore_ont_{id}.owl"));
+            let mut s = source(&std::fs::read_to_string(path).unwrap()).unwrap();
+            s.verification = Some(verify::Index::build(&s.names, &s.axioms, None).unwrap());
+            let end = Instant::now() + Duration::from_secs(30);
+            // Test builds compare the two verdicts before publishing evidence.
+            let stride = s.roots.iter().flatten().count().div_ceil(256).max(1);
+            for root in s.roots.iter().flatten().step_by(stride) {
+                assert!(Instant::now() < end);
+                let _ = s.witness(
+                    s.ids[root],
+                    Some(Instant::now() + Duration::from_millis(40)),
+                );
+            }
+            eprintln!("ORE {id} verified={}", s.checked.load(Ordering::Relaxed));
+            s.report();
+            assert!(s.checked.load(Ordering::Relaxed) > 0);
+        }
     }
     #[test]
     fn indexed_selection_matches_scan_across_roots() {

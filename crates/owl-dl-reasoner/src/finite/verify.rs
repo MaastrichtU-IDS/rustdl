@@ -2,6 +2,91 @@
 //! variables, preprocessing flags, saturation answers or blocking assumptions.
 use super::{ClassId, Expr, HashMap, HashSet, Instant, Names, Source};
 
+// A nonempty extension of e requires a nonempty extension of the
+// returned named class. This implication also holds for a restriction's
+// filler even when the filler and subject are different domain elements.
+fn necessary(n: &Names, e: &Expr) -> Option<usize> {
+    match n.v[e.t].as_str() {
+        "ObjectIntersectionOf" => e.a.iter().find_map(|x| necessary(n, x)),
+        "ObjectSomeValuesFrom" => necessary(n, &e.a[1]),
+        "ObjectMinCardinality" if n.v[e.a[0].t] != "0" => necessary(n, &e.a[2]),
+        iri if iri.starts_with('<') && e.a.is_empty() => Some(e.t),
+        _ => None,
+    }
+}
+
+// Derived only from the source document, independently of candidate
+// construction. Unlisted class names have empty extension in Model::ext.
+pub(super) struct Index {
+    always: Vec<usize>,
+    by_class: Vec<Vec<usize>>,
+    build_us: u128,
+}
+impl Index {
+    pub(super) fn build(n: &Names, axioms: &[Expr], end: Option<Instant>) -> Option<Self> {
+        let start = Instant::now();
+        let mut always = vec![];
+        let mut by_class = vec![Vec::new(); n.v.len()];
+        for (i, ax) in axioms.iter().enumerate() {
+            if i % 256 == 0 && end.is_some_and(|d| Instant::now() >= d) {
+                return None;
+            }
+            // A subclass inclusion is vacuous for an empty antecedent.
+            // Equivalence and disjointness hold if ALL operands are empty.
+            let operands = match n.v[ax.t].as_str() {
+                "SubClassOf" => &ax.a[..1],
+                "EquivalentClasses" | "DisjointClasses" => &ax.a[..],
+                _ => {
+                    always.push(i);
+                    continue;
+                }
+            };
+            if operands.iter().any(|e| necessary(n, e).is_none()) {
+                always.push(i);
+                continue;
+            }
+            for key in operands.iter().filter_map(|e| necessary(n, e)) {
+                if by_class[key].last() != Some(&i) {
+                    by_class[key].push(i);
+                }
+            }
+        }
+        Some(Self {
+            always,
+            by_class,
+            build_us: start.elapsed().as_micros(),
+        })
+    }
+    pub(super) fn report(&self, total: usize) {
+        eprintln!(
+            "VERIFY_INDEX build_us={} always={} guarded={}",
+            self.build_us,
+            self.always.len(),
+            total - self.always.len()
+        );
+    }
+    fn checks(&self, model: &Model) -> impl Iterator<Item = usize> {
+        // Rechecking a multi-operand axiom is harmless and avoids a
+        // full-size visited bitmap per candidate.
+        self.always
+            .iter()
+            .chain(
+                model
+                    .classes
+                    .iter()
+                    .filter_map(|(&k, &mask)| {
+                        if mask == 0 {
+                            None
+                        } else {
+                            self.by_class.get(k)
+                        }
+                    })
+                    .flatten(),
+            )
+            .copied()
+    }
+}
+
 pub(super) struct Model {
     pub(super) size: usize,
     pub(super) classes: HashMap<usize, u32>,
@@ -153,10 +238,22 @@ impl Model {
         {
             return None;
         }
-        for (i, x) in source.axioms.iter().enumerate() {
-            if (i % 256 == 0 && Instant::now() >= end) || !self.holds(&source.names, x) {
-                return None;
-            }
+        let check = |(i, key): (usize, usize)| {
+            (i % 256 != 0 || Instant::now() < end) && self.holds(&source.names, &source.axioms[key])
+        };
+        let valid = match &source.verification {
+            Some(index) => index.checks(self).enumerate().all(check),
+            None => (0..source.axioms.len()).enumerate().all(check),
+        };
+        #[cfg(test)]
+        if source.verification.is_some() && Instant::now() < end {
+            assert_eq!(
+                valid,
+                source.axioms.iter().all(|ax| self.holds(&source.names, ax))
+            );
+        }
+        if !valid {
+            return None;
         }
         if Instant::now() >= end {
             return None;
@@ -199,5 +296,16 @@ impl Model {
             }
         }
         Some(e.rows.get(&id).unwrap_or(&rows[0]).clone())
+    }
+}
+
+#[cfg(test)]
+pub(super) fn check_omissions(source: &Source, model: &Model, index: &Index) {
+    let checked: HashSet<_> = index.checks(model).collect();
+    for (i, ax) in source.axioms.iter().enumerate() {
+        assert!(
+            checked.contains(&i) || model.holds(&source.names, ax),
+            "failed axiom omitted: {ax:?}"
+        );
     }
 }

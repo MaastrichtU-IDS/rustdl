@@ -684,7 +684,7 @@ pub(super) fn find_with_limit(
         // The last slot is only used for dense rows.
         &[(8, 145), (12, 255), (12, 400)]
     } else if let Query::Focus(size) = query {
-        &[(size, 260)]
+        &[(size, 550)]
     } else if query == Query::Class {
         &[(4, 4)]
     } else if query == Query::Rescue {

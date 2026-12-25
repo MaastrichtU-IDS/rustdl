@@ -1182,3 +1182,88 @@ involved a finite search. At 15 s both builds agreed and recovered
 all disputed links, still incomplete. HermiT independently confirmed
 all 11,288 subsumptions. In the separate trusted-refutation audit,
 HermiT confirmed satisfiability for 109/109 on 5260 and 110/110 on 7712.
+
+### Reaching more hierarchy roots under a deadline
+
+The comparison baseline is 84765f0. Both arms use the compact release
+allocator, a single Rayon worker per process and the same finite walk,
+local and large probes, verification index and positive inference settings
+as above. An unvisited root is a placement the walk could not start.
+A pair timeout is an individual walk probe. Total markers also include
+class probes, interrupted frontiers and later sweeps. These counts vary
+with the amount of work reached before the deadline.
+
+When the large walk has already incurred cuts before placement, the
+grouping pass now starts with classes that have a verified model.
+It retries failed groups with few remaining candidates first, using
+the local solver for up to 10 ms. Classes without a model then get
+their own pass and retries. The overall grouping share stays at 40%
+of the remaining walk budget. Class placement retains tier boundaries.
+
+Focused searches still share five slots per root. In constrained walks,
+a failed exclusion can use the next slot even when some other model
+exists. The portfolio tries domains 11, 12, 10, 13 and 4 with respective
+caps of 550, 420, 290, 240 and 20 ms, always bounded by the global
+deadline. During profiling, a size-12 witness for the exclusion of
+UBERON_0000061 from UBERON_0010312 took 182 ms, close to the prior
+200 ms cap. A size-10 witness for UBERON_2001749 against UBERON_0004458
+took 185 ms. The scheduler uses no ontology or class identifiers.
+
+The walk now refreshes checked finite rows before the final sweeps.
+The defined-superclass pass filters verified exclusions before allocating
+per-pair statistics, preserving explicit verification mode. When time
+remains, the same-tier pass groups candidates by root and tries the
+largest groups first within half its remaining time. It removes pairs
+only on checked evidence. All other pairs retain the ordinary fallback.
+The timing log reports SWEEP_REFRESH and, when reached, SWEEP_GROUPS.
+
+The first 100 s run launched all four matched pairs together. The
+repeat reversed the two target inputs and overlapped the 60 s runs
+and the six-worker broader evaluation. Each table entry compares
+baseline to candidate. Peak memory is process RSS in MiB.
+
+| Budget | ORE | Unvisited roots | Pair timeouts | All markers | Peak MiB |
+|---|---|---:|---:|---:|---:|
+| 100 s | 1066 | 0 → 0 | 143 → 147 | 3,318 → 761 | 445 → 413 |
+| 100 s | 11196 | 9,283 → 8,462 | 211 → 152 | 12,707 → 11,839 | 644 → 645 |
+| 100 s | 11553 | 8,961 → 8,767 | 58 → 36 | 17,693 → 17,480 | 422 → 424 |
+| 100 s | 15695 | 11,819 → 12,095 | 6 → 2 | 11,831 → 12,102 | 4,604 → 4,558 |
+| 100 s repeat | 11196 | 9,289 → 8,481 | 197 → 152 | 12,708 → 11,859 | 645 → 645 |
+| 100 s repeat | 11553 | 8,966 → 8,767 | 96 → 36 | 17,741 → 17,481 | 423 → 426 |
+| 60 s | 11196 | 9,591 → 9,405 | 59 → 23 | 14,863 → 14,646 | 643 → 644 |
+| 60 s | 11553 | 8,997 → 8,881 | 13 → 4 | 18,031 → 17,915 | 406 → 420 |
+| 60 s repeat | 11196 | 9,523 → 9,212 | 55 → 23 | 13,810 → 13,476 | 644 → 645 |
+| 60 s repeat | 11553 | 8,997 → 8,841 | 12 → 4 | 17,957 → 17,793 | 422 → 414 |
+| 100 s repeat | 1066 | 0 → 0 | 106 → 121 | 3,775 → 682 | 414 → 413 |
+
+The second 60 s comparison reversed launch order and overlapped the
+1066 repeat. The final candidate covered all 154 exclusions with
+verified evidence in each of the four target comparisons. An earlier
+pilot with a 300 ms first focused attempt missed UBERON_2001950
+against Status in a loaded repeat. The tests establish observed
+coverage under these schedules, without a wall-clock guarantee.
+
+Every matched comparison agreed on named closure, empty classes and
+consistency status. All remained incomplete. 1066 finished in 93.59
+and 82.09 seconds compared with 100.14 and 100.10 seconds. Its walk
+had slightly more individual timeouts. Its same-tier groups eliminated
+2,766/2,779 and 2,722/2,726 candidate pairs in 454 and 333 ms.
+On 15695 the single matched run reached 276 fewer roots and logged
+271 more markers. The two targets still have thousands of unvisited
+roots even after the improvements.
+
+The full-source module replay verified 5,632/5,632 in 13.91 seconds,
+including 95 extended retries. All four reduced examples passed
+their switch controls. The release reasoner, saturation and core
+library suites passed 458, 129 and 445 tests respectively.
+
+At 3 s the broader comparison agreed on 180/181, with 153 finished
+on each side. Both builds timed out during preparation on 7361 before
+any finite search. HermiT confirmed all 151 links added by the candidate.
+Both agreed at 15 s and remained incomplete. At 5 s all 24 stress
+inputs agreed on the results compared, with 17 baseline and 21 candidate
+runs finished. HermiT confirmed all 111 and 112 distinct trusted
+refutations in the separate audits of 5260 and 7712.
+On 1066 the candidate reached more trusted checks. HermiT verified
+980/980 and 962/962 distinct candidate refutations, including 972
+and 952 absent from the respective baseline traces.

@@ -6167,17 +6167,50 @@ fn classify_top_down_internal_impl(
             subsumer_counts[j] < subsumer_counts[c] && !unsatisfiable_idxs.contains(&j)
         }) && !closure.contains(reported.class_id(c), d)
     };
+    let refresh_rows = |source: &crate::finite::Source, label_cache: &mut [crate::LabelOracle]| {
+        let mut narrowed = 0usize;
+        // Every element in a verified model may also narrow another row.
+        // Never replace a wedge verdict or widen a locally retained row.
+        for (c, entry) in label_cache.iter_mut().enumerate() {
+            if matches!(
+                entry,
+                crate::LabelOracle::Finite(_) | crate::LabelOracle::NoVerdict
+            ) && let Some(mut row) = source.cached(reported.class_id(c))
+            {
+                if let crate::LabelOracle::Finite(old) = entry {
+                    row.retain(|d| old.contains(d));
+                    if row.len() == old.len() {
+                        continue;
+                    }
+                }
+                narrowed += 1;
+                *entry = crate::LabelOracle::Finite(row);
+            }
+        }
+        narrowed
+    };
     let mut groups = 0usize;
     let mut verified = 0usize;
     let mut narrowed = 0usize;
     let mut early = 0usize;
     if walk && let (Some(source), Some(end)) = (finite, global_deadline) {
-        let until = t_tier_walk + end.saturating_duration_since(t_tier_walk) * 2 / 5;
-        // Visit cheap general roots first. Try a three-element joint
-        // countermodel before spending separate pair budgets on a row.
-        // Preserve the entire first pass. Only revisit failed groups if
-        // time remains in the same two-fifths allocation.
+        let constrained = large_walk && pre_walk_cuts > 0;
+        let remaining = end.saturating_duration_since(t_tier_walk);
+        let until = t_tier_walk + remaining * 2 / 5;
+        // When class probes ran out of time, first narrow rows that
+        // already have witnesses. Stable ties preserve generality order.
+        // This reorders SAT work only, never hierarchy placement.
         let mut failed = Vec::new();
+        let mut group_order = order.clone();
+        if constrained {
+            group_order.sort_by_key(|&c| !matches!(label_cache[c], crate::LabelOracle::Finite(_)));
+        }
+        let split = if constrained {
+            group_order
+                .partition_point(|&c| matches!(label_cache[c], crate::LabelOracle::Finite(_)))
+        } else {
+            group_order.len()
+        };
         let mut attempt = |c: usize, retry: bool| -> bool {
             let id = reported.class_id(c);
             if let crate::LabelOracle::Finite(labels) = &label_cache[c] {
@@ -6198,9 +6231,17 @@ fn classify_top_down_internal_impl(
                 return false;
             }
             groups += 1;
-            if let Some(mut row) = source.check_parents(id, until, retry, |d| {
-                !candidate(c, d) || prior.as_ref().is_some_and(|old| !old.contains(&d))
-            }) {
+            let keep = |d| !candidate(c, d) || prior.as_ref().is_some_and(|old| !old.contains(&d));
+            let result = if constrained && retry {
+                source.local_row(
+                    id,
+                    until.min(Instant::now() + std::time::Duration::from_millis(10)),
+                    keep,
+                )
+            } else {
+                source.check_parents(id, until, retry, keep)
+            };
+            if let Some(mut row) = result {
                 verified += 1;
                 if let crate::LabelOracle::Finite(old) = &label_cache[c] {
                     row.retain(|d| old.contains(d));
@@ -6211,7 +6252,7 @@ fn classify_top_down_internal_impl(
                 true
             }
         };
-        for &c in &order {
+        for &c in &group_order[..split] {
             if Instant::now() >= until {
                 break;
             }
@@ -6219,30 +6260,39 @@ fn classify_top_down_internal_impl(
                 failed.push(c);
             }
         }
+        // Few remaining exclusions are the cheapest rows to finish.
+        // The size-three group already failed, so retry on size four.
+        if constrained && Instant::now() < until {
+            failed.sort_by_cached_key(|&c| {
+                source.cached(reported.class_id(c)).map_or(usize::MAX, |r| {
+                    r.iter().filter(|&&d| candidate(c, d)).count()
+                })
+            });
+        }
         for c in failed {
             if Instant::now() >= until {
                 break;
             }
             attempt(c, true);
         }
-        // Every element in a verified model may also narrow another row.
-        // Never replace a wedge verdict or widen a locally retained row.
-        for (c, entry) in label_cache.iter_mut().enumerate() {
-            if matches!(
-                entry,
-                crate::LabelOracle::Finite(_) | crate::LabelOracle::NoVerdict
-            ) && let Some(mut row) = source.cached(reported.class_id(c))
-            {
-                if let crate::LabelOracle::Finite(old) = entry {
-                    row.retain(|d| old.contains(d));
-                    if row.len() == old.len() {
-                        continue;
-                    }
-                }
-                narrowed += 1;
-                *entry = crate::LabelOracle::Finite(row);
+        // The second batch has no initial model. Keep the general
+        // roots first and spend only the remainder on retries.
+        let mut pending = Vec::new();
+        for &c in &group_order[split..] {
+            if Instant::now() >= until {
+                break;
+            }
+            if attempt(c, false) && source.parent_retry {
+                pending.push(c);
             }
         }
+        for c in pending {
+            if Instant::now() >= until {
+                break;
+            }
+            attempt(c, true);
+        }
+        narrowed = refresh_rows(source, &mut label_cache);
     }
     let group_ms = elapsed_ms(t_tier_walk);
     let mut exact = 0usize;
@@ -6285,6 +6335,11 @@ fn classify_top_down_internal_impl(
         source.prepare_local_walk();
     }
     let walk_budget = WalkBudget {
+        focus: if large_walk && pre_walk_cuts > 0 {
+            FocusPolicy::Extended
+        } else {
+            FocusPolicy::Standard
+        },
         trace: std::env::var_os("RUSTDL_TRACE_PAIRS").is_some(),
         shared: per_pair_timeout.is_some()
             && std::env::var("RUSTDL_SHARED_PAIR_BUDGET").as_deref() == Ok("1"),
@@ -6442,6 +6497,16 @@ fn classify_top_down_internal_impl(
     // calls finish in < 100 ms; the slow tail times out as "not
     // subsumed" — sound under-approximation), parallel via rayon.
     let t_sweeps = Instant::now();
+    // Models from the walk can remove spurious co-occurrences before
+    // both sweeps. Retain the original wedge and unsatisfiable verdicts.
+    if let (Some(source), Some(end)) = (local_source, global_deadline)
+        && Instant::now() < end
+    {
+        let refreshed = refresh_rows(source, &mut label_cache);
+        if std::env::var_os("RUSTDL_TIMING").is_some() {
+            eprintln!("SWEEP_REFRESH narrowed={refreshed}");
+        }
+    }
     let defined_sups: Vec<usize> = {
         let mut set: std::collections::HashSet<usize> = std::collections::HashSet::new();
         for ax in &internal.axioms {
@@ -6542,6 +6607,18 @@ fn classify_top_down_internal_impl(
                 let cand_id = reported.class_id(cand);
                 !closure.contains(cand_id, sup_id)
             })
+            // Reject checked counterexamples before constructing a
+            // ClassificationStats and a parallel work item per pair.
+            // Retain full verification when explicitly requested.
+            .filter(|&cand| {
+                if !sup_verify && let crate::LabelOracle::Finite(labels) = &label_cache[cand]
+                    && !labels.contains(&sup_id)
+                {
+                    stats.finite_pruned += 1;
+                    return false;
+                }
+                true
+            })
             .collect();
         let probe_results: Vec<(usize, bool, ClassificationStats)> =
             crate::par_map_collect(&candidates, |&cand| {
@@ -6586,10 +6663,6 @@ fn classify_top_down_internal_impl(
                     .unwrap_or(false)
                 } else {
                     match label_cache.get(cand) {
-                        Some(crate::LabelOracle::Finite(labels)) if !labels.contains(&sup_id) => {
-                            local_stats.finite_pruned += 1;
-                            false
-                        }
                         Some(
                             crate::LabelOracle::Sat { labels, .. }
                             | crate::LabelOracle::Finite(labels),
@@ -6775,6 +6848,51 @@ fn classify_top_down_internal_impl(
                     .filter(|c| !known.contains(c))
                     .map(|c| (c, sup)),
             );
+        }
+        // A single independent row can discharge several coincidental
+        // memberships. Reserve at least half the remaining sweep time
+        // for unresolved pairs, leaving their normal accounting intact.
+        if large_walk
+            && let (Some(source), Some(end)) = (local_source, global_deadline)
+            && !todo.is_empty()
+            && Instant::now() < end
+        {
+            let start = Instant::now();
+            let until = start + end.saturating_duration_since(start) / 2;
+            let mut rows = std::collections::BTreeMap::<usize, Vec<owl_dl_core::ClassId>>::new();
+            for &(cand, sup) in &todo {
+                rows.entry(cand).or_default().push(reported.class_id(sup));
+            }
+            let mut groups: Vec<_> = rows.into_iter().collect();
+            groups.sort_by_key(|(_, targets)| std::cmp::Reverse(targets.len()));
+            let mut attempted = 0usize;
+            for (cand, mut targets) in groups {
+                if Instant::now() >= until {
+                    break;
+                }
+                let id = reported.class_id(cand);
+                targets.sort_unstable_by_key(|t| t.index());
+                let budget = sweep_budget
+                    .saturating_mul(u32::try_from(targets.len()).unwrap_or(u32::MAX))
+                    .min(std::time::Duration::from_millis(25));
+                attempted += 1;
+                source.local_row(id, until.min(Instant::now() + budget), |d| {
+                    targets
+                        .binary_search_by_key(&d.index(), |t| t.index())
+                        .is_err()
+                });
+            }
+            refresh_rows(source, &mut label_cache);
+            let before = todo.len();
+            todo.retain(|&(cand, sup)| !matches!(&label_cache[cand], crate::LabelOracle::Finite(row) if !row.contains(&reported.class_id(sup))));
+            stats.finite_pruned += before - todo.len();
+            if std::env::var_os("RUSTDL_TIMING").is_some() {
+                eprintln!(
+                    "SWEEP_GROUPS attempts={attempted} pairs={before} pruned={} ms={}",
+                    before - todo.len(),
+                    elapsed_ms(start)
+                );
+            }
         }
         let probe_results: Vec<(usize, usize, bool, ClassificationStats)> =
             crate::par_map_collect(&todo, |&(cand, sup)| {
@@ -7150,6 +7268,13 @@ fn inject_backfold_derived_sups(
     }
 }
 
+#[derive(Default, PartialEq, Eq)]
+enum FocusPolicy {
+    #[default]
+    Standard,
+    Extended,
+}
+
 #[derive(Default)]
 struct WalkBudget {
     trace: bool,
@@ -7157,6 +7282,7 @@ struct WalkBudget {
     local_rows: std::sync::atomic::AtomicUsize,
     local_refuted: std::sync::atomic::AtomicUsize,
     shared: bool,
+    focus: FocusPolicy,
     timing: bool,
     wedge_us: std::sync::atomic::AtomicUsize,
     wedge_calls: std::sync::atomic::AtomicUsize,
@@ -7314,9 +7440,9 @@ fn find_direct_parents_top_down(
         if extra.as_ref().is_some_and(|labels| !labels.contains(&d)) {
             return true;
         }
-        // A model need not exclude every live candidate. After the two
-        // larger attempts, try at most three fresh, small witnesses for
-        // later candidates. Each slot is spent once, even on failure.
+        // A model need not exclude every live candidate. Share five
+        // attempts across the entire root, including failed attempts.
+        let extended = walk_budget.focus == FocusPolicy::Extended;
         let mut known = row.is_some() || extra.is_some();
         for (attempt, slot) in focus.iter().enumerate() {
             // After the first failed focus, one root-only search can
@@ -7331,14 +7457,14 @@ fn find_direct_parents_top_down(
                 known = true;
             }
             let (target, labels) =
-                slot.get_or_init(|| (d, source.focus_row(c_id, d, attempt, end)));
+                slot.get_or_init(|| (d, source.focus_row(c_id, d, attempt, extended, end)));
             if let Some(labels) = labels {
                 if !labels.contains(&d) {
                     return true;
                 }
                 known = true;
             }
-            if *target == d && known {
+            if *target == d && known && (!extended || labels.is_some()) {
                 break;
             }
         }

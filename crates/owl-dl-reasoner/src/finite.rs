@@ -618,12 +618,20 @@ impl Source {
         id: ClassId,
         target: ClassId,
         attempt: usize,
+        extended: bool,
         end: Instant,
     ) -> Option<HashSet<ClassId>> {
-        let (size, ms) = match attempt {
-            0 => (11, 260),
-            1 => (12, 200),
-            2..=4 => (4, 20),
+        // A different domain can solve a target that exhausted the
+        // preceding search. In particular, retain headroom for size 12
+        // under load instead of retrying identical small encodings.
+        let (size, ms) = match (extended, attempt) {
+            (true, 0) => (11, 550),
+            (true, 1) => (12, 420),
+            (true, 2) => (10, 290),
+            (true, 3) => (13, 240),
+            (false, 0) => (11, 260),
+            (false, 1) => (12, 200),
+            (_, 2..=4) => (4, 20),
             _ => return None,
         };
         if Instant::now() >= end {
@@ -1097,17 +1105,21 @@ mod tests {
         let s = fixture("SubClassOf(:A :B) SubClassOf(:A ObjectUnionOf(:C :D))").unwrap();
         let [a, b, c, d] = ["A", "B", "C", "D"].map(|v| s.ids[&key(&s, v)]);
         let end = Instant::now() + Duration::from_secs(3);
-        assert!(s.focus_row(a, c, 1, Instant::now()).is_none());
-        assert!(s.focus_row(a, b, 1, end).is_none());
+        assert!(s.focus_row(a, c, 1, false, Instant::now()).is_none());
+        assert!(s.focus_row(a, b, 1, false, end).is_none());
         assert!(s.cached(a).is_none());
-        let first = s.focus_row(a, c, 0, end).unwrap();
+        let first = s.focus_row(a, c, 0, false, end).unwrap();
         assert!(first.contains(&b) && first.contains(&d) && !first.contains(&c));
-        let next = s.focus_row(a, d, 1, end).unwrap();
+        let next = s.focus_row(a, d, 1, false, end).unwrap();
         assert!(next.contains(&b) && !next.contains(&c) && !next.contains(&d));
-        assert!(s.focus_row(a, b, 2, end).is_none());
-        assert!(s.focus_row(a, d, 4, end).is_some());
-        assert!(s.focus_row(a, d, 5, end).is_none());
-        for size in [4, 11, 12] {
+        assert!(s.focus_row(a, b, 2, false, end).is_none());
+        assert!(s.focus_row(a, d, 4, false, end).is_some());
+        for attempt in 0..5 {
+            assert!(s.focus_row(a, b, attempt, true, end).is_none());
+            assert!(s.focus_row(a, d, attempt, true, end).is_some());
+        }
+        assert!(s.focus_row(a, d, 5, true, end).is_none());
+        for size in [4, 10, 11, 12, 13] {
             assert!(s.solvers[size].lock().unwrap().is_none());
         }
     }
@@ -1713,6 +1725,7 @@ mod tests {
                         class,
                         target,
                         0,
+                        false,
                         if pooled {
                             shared_end.min(Instant::now() + Duration::from_millis(180))
                         } else {

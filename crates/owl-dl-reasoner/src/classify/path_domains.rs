@@ -132,7 +132,55 @@ pub(super) fn propagate_empty(
             n,
             super::required_by(ontology, reported),
         );
+        if requires_empty_class(result, ontology, reported) {
+            // As in classify_inconsistent, elide every row. Keep the driver's
+            // diagnostics, including the hierarchy cut that led us here.
+            result.stats.inconsistent = true;
+            result.unsatisfiable_idxs.extend(0..n);
+            result.entailed = super::EntailmentMatrix::new(n);
+        }
     }
+}
+
+/// The domain is nonempty, as is every asserted type. Neither owl:Thing
+/// nor an individual has a row in the named-class propagation above.
+fn requires_empty_class(
+    result: &Classification,
+    ontology: &InternalOntology,
+    reported: &ReportedClasses,
+) -> bool {
+    let pool = &ontology.concepts;
+    let top = |id| matches!(pool.get(id), ConceptExpr::Top);
+    let mut pending = Vec::new();
+    for ax in &ontology.axioms {
+        match ax {
+            Axiom::ClassAssertion { class, .. } => pending.push(*class),
+            Axiom::SubClassOf { sub, sup } if top(*sub) => pending.push(*sup),
+            Axiom::EquivalentClasses(xs) if xs.iter().copied().any(top) => {
+                pending.extend_from_slice(xs);
+            }
+            _ => continue,
+        }
+        // Only follow mandatory witnesses. A universal restriction can
+        // hold without a successor, and a union can use another disjunct.
+        while let Some(id) = pending.pop() {
+            match pool.get(id) {
+                ConceptExpr::Atomic(c)
+                    if reported
+                        .report_pos(*c)
+                        .is_some_and(|i| result.unsatisfiable_idxs.contains(&i)) =>
+                {
+                    return true;
+                }
+                ConceptExpr::And(xs) => pending.extend_from_slice(xs),
+                ConceptExpr::Some(_, filler) | ConceptExpr::Min(1.., _, filler) => {
+                    pending.push(*filler);
+                }
+                _ => {}
+            }
+        }
+    }
+    false
 }
 
 struct Budget {

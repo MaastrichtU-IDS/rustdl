@@ -869,3 +869,18 @@ fn an_emptiness_found_on_the_dprime_base_spreads_to_requiring_classes() {
         assert!(unsat.contains("Q") && unsat.contains("X"), "{name}: {v}");
     }
 }
+
+/// #876: a temporary blocker expands after the last child skipped its
+/// existential. Without disjointness the forced identification is legal.
+#[test]
+fn late_maximum_invalidates_the_replacement_blocker() {
+    for (name, expected) in [
+        ("876_late_maximum", set(&["C"])),
+        ("876_late_maximum_ctl", set(&[])),
+    ] {
+        let v = json("classify", name);
+        assert_eq!(v["consistent"], true, "{name}");
+        assert_eq!(v["incomplete"], false, "{name}");
+        assert_eq!(unsat(&v), expected, "{name}");
+    }
+}

@@ -12,6 +12,8 @@ All notable changes to rustdl are documented here. Format is based on
   vary with timing. This diagnostic leaves completeness flags unchanged (#872).
 
 ### Fixed
+- `classify` now revisits a blocked witness when a late maximum on the blocker’s
+  parent invalidates the block. This recovers a missed empty class (#876).
 - Recover named domains and ranges from required property paths when the signed
   role hierarchy exceeds the classification limit (#775).
 - RDF/XML input that declares a property as both an annotation and a data property is now

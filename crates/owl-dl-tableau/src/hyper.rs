@@ -2138,6 +2138,9 @@ impl RefusalHistory {
 /// demands, so that a check meets only demands the two parents differ on.
 #[derive(Debug, Default, Clone)]
 struct ParentObligations {
+    // #876: generation on these edges can become necessary after a
+    // different child delivers a maximum to the blocker's parent.
+    maximum_edges: hashbrown::HashSet<Role>,
     maxima: hashbrown::HashMap<(Role, Maximum), Premises>,
     witnesses: hashbrown::HashMap<Role, WitnessRoles>,
 }
@@ -2186,6 +2189,7 @@ impl ParentObligations {
     fn insert(&mut self, edge: Role, ci: usize, cl: &DlClause) {
         match cl.head[0] {
             Atom::AtMost(role, qualifier, n, target) => {
+                self.maximum_edges.insert(edge);
                 let key = (edge, (role, qualifier, n));
                 self.maxima.entry(key).or_default().insert(ci, cl, target);
             }
@@ -5885,10 +5889,7 @@ impl<'c> HyperEngine<'c> {
         // trips that guard, so the loop keeps its own baseline and pass count.
         let refire_base = self.churn_base();
         let mut passes = 0usize;
-        while (self.nn_guard || self.refire_all)
-            && matches!(r, HyperResult::Sat)
-            && !self.blocked_gen.is_empty()
-        {
+        while matches!(r, HyperResult::Sat) && !self.blocked_gen.is_empty() {
             passes += 1;
             if self.refire_bound_hit(refire_base, passes) {
                 r = HyperResult::Stalled;
@@ -5904,7 +5905,7 @@ impl<'c> HyperEngine<'c> {
                 if n.index() >= self.nodes.len() || self.resolve(n) != n {
                     continue;
                 }
-                if self.refire_all {
+                if self.refire_all || !self.nn_guard {
                     // #754 (cheaper re-fire): a node still blocked (or pruned) would only
                     // skip its generation again, so wake it only once it has unblocked.
                     // It stays recorded: a later pass, or a later net, re-checks it.
@@ -5930,7 +5931,7 @@ impl<'c> HyperEngine<'c> {
             for n in kept {
                 self.note_blocked_gen(n);
             }
-            if self.refire_all && woke == 0 {
+            if (self.refire_all || !self.nn_guard) && woke == 0 {
                 // Nothing woke (every recorded node is still blocked): nothing was
                 // queued, so the graph cannot change.
                 break;
@@ -5964,9 +5965,22 @@ impl<'c> HyperEngine<'c> {
         }
     }
 
+    fn may_deliver_maximum(&self, n: HNode) -> bool {
+        self.equal_parent_labels
+            && self.parent_refused.is_some()
+            && self.nodes[n.index()].parent_role.is_some_and(|edge| {
+                let base = &self.indexes.parent_obligations;
+                let extra = &self.extra_indexes.parent_obligations;
+                base.maximum_edges.contains(&edge) || extra.maximum_edges.contains(&edge)
+            })
+    }
+
     /// #376: record that `n`'s generation was skipped because it was blocked.
     fn note_blocked_gen(&mut self, n: HNode) {
-        if !self.nn_guard && !self.refire_all {
+        // #876: a replacement blocker can itself expand later in the
+        // same drain. Keep its dependents for the existing re-fire loop
+        // only on edges that can deliver a maximum to the parent.
+        if !(self.nn_guard || self.refire_all || self.may_deliver_maximum(n)) {
             return;
         }
         let i = n.index();

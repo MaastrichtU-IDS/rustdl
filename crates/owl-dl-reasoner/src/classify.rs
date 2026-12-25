@@ -1093,9 +1093,10 @@ pub struct ClassificationStats {
     /// in the EL closure (sound by construction). Added directly, no tableau.
     pub defined_sub_sweep_recovered: usize,
     /// #448 (`RUSTDL_CLASSIFY_CLOSE_MATRIX`): subsumptions added by closing the
-    /// recorded relation transitively. Non-zero only where a pair was recorded "not
+    /// recorded relation transitively. Non-zero where a pair was recorded "not
     /// subsumed" (a cut, or a trusted wedge `Sat`) while a chain through it was
-    /// recorded; every added pair follows from recorded, sound ones. Diagnostic.
+    /// recorded, or where an edge reversed between two singleton classes (#775) has
+    /// consequences; every added pair follows from recorded, sound ones. Diagnostic.
     pub matrix_closure_added_pairs: usize,
     /// #564: classify-wedge fixpoints the merge-churn guard stopped
     /// (`RUSTDL_WEDGE_MERGE_CHURN_GUARD`): each built nodes only to merge them away
@@ -1379,6 +1380,10 @@ impl ClassificationStats {
     ///     role, and `RUSTDL_NONSIMPLE_DROP=1` drops the axioms, so with the rest pure EL
     ///     (a transitive role) the gate would otherwise certify a run that missed them.
     ///
+    /// 16. no `DisjointClasses` or `DisjointUnion` axiom repeated a class (#775,
+    ///     `collapsed_operands.class_disjointness`). The operands are a set (#538), so
+    ///     nothing is missed under rustdl's reading; a list reader finds that class empty.
+    ///
     /// `docs/assurance/completeness-guarantee-ledger.md` records each condition
     /// with its source issue, the CLI/Python field that reports it and the test
     /// that pins it, plus the signals deliberately left out. A new completeness
@@ -1424,7 +1429,7 @@ impl ClassificationStats {
             && self.dropped.is_empty()
             // Other readers can retain a duplicate as a self-disjointness
             // constraint. Keep #538 semantics but withhold the certificate.
-            && self.collapsed_operands.vacuous_classes == 0
+            && self.collapsed_operands.class_disjointness == 0
             && self.nonsimple_out_of_profile == 0
             && !self.relies_on_trusted_consistency
             && (!self.universal_role_ordinary || self.inconsistent)

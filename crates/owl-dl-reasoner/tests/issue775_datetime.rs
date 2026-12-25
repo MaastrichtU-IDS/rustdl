@@ -29,3 +29,25 @@ fn date_union_respects_the_literal_datatype() {
         assert_eq!(classify(&o).unwrap().stats().inconsistent, bad);
     }
 }
+
+/// A member narrowed by a facet is not the whole datatype, so the union is left alone, and
+/// an existential over the union accepts a typed value.
+#[test]
+fn a_faceted_member_is_not_absorbed() {
+    for (body, bad) in [
+        (
+            r#"ClassAssertion(DataAllValuesFrom(:p DataUnionOf(xsd:dateTimeStamp DatatypeRestriction(xsd:dateTime xsd:minInclusive "2030-01-01T00:00:00Z"^^xsd:dateTime))) :a) DataPropertyAssertion(:p :a "2040-01-01T00:00:00Z"^^xsd:dateTime)"#,
+            false,
+        ),
+        (
+            r#"SubClassOf(DataSomeValuesFrom(:p DataUnionOf(xsd:dateTime xsd:dateTimeStamp)) owl:Nothing) DataPropertyAssertion(:p :a "2040-01-01T00:00:00Z"^^xsd:dateTime)"#,
+            true,
+        ),
+    ] {
+        assert_eq!(
+            classify(&onto(body)).unwrap().stats().inconsistent,
+            bad,
+            "{body}"
+        );
+    }
+}

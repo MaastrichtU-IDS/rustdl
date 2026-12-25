@@ -35,3 +35,16 @@ fn a_rational_demand_needs_a_possible_value() {
         );
     }
 }
+
+/// Only `owl:rational` is known to exclude every string, and only the counted property's own
+/// range bounds its values: a string demand, or a range on a sub-property, stays satisfiable.
+#[test]
+fn a_string_demand_or_a_sub_property_range_is_no_contradiction() {
+    for body in [
+        r#"DataPropertyRange(:p DataOneOf("1")) SubClassOf(:A DataMinCardinality(1 :p xsd:string))"#,
+        r#"SubDataPropertyOf(:q :p) DataPropertyRange(:q DataOneOf("1")) SubClassOf(:A DataMinCardinality(1 :p owl:rational))"#,
+    ] {
+        let h = classify(&onto(body)).unwrap();
+        assert!(h.unsatisfiable_classes().is_empty(), "{body}");
+    }
+}

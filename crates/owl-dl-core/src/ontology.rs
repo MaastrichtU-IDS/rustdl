@@ -155,8 +155,8 @@ pub struct InternalOntology {
     pub dkey_split_risk_keys: usize,
     /// #538: n-ary axioms whose repeated operands were collapsed while reading (their
     /// operands are a set). Kept apart from `dropped`: no content is lost under the set
-    /// reading. Vacuous class axioms withhold the classification guarantee. List readers
-    /// can see which answers that reading would add.
+    /// reading. Repeated members of class disjointness axioms withhold the classification
+    /// guarantee because list readers infer that those members are empty.
     pub collapsed_operands: crate::CollapsedOperands,
     /// #645: axioms the data-capacity fold rewrote (`seed_dkey_subsumptions`): a data count
     /// that the property's range cannot meet (`≥n d` with more than the range's `m`

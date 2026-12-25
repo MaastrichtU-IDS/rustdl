@@ -6,6 +6,18 @@ All notable changes to rustdl are documented here. Format is based on
 
 ## [Unreleased]
 
+### Fixed
+- Preserve extra assertions on RDF/XML list cells. Count unmapped statements
+  in `dropped` and withhold the completeness guarantee (#853).
+- `classify` and `consistent` no longer reuse a blocking node whose ancestors lack a
+  guard that a clash rule on a linear role path needs, so they find more unsatisfiable
+  classes and inconsistent ontologies at the defaults (#661, #836). Where that
+  check contributed to a result, `classify` also reports a class as unsatisfiable when it
+  requires a filler, or one conjunct of a filler, that is unsatisfiable.
+  Every probe that a guard can stall, including the shared `ABox` base and the
+  derived-equality and `realize` witness probes, falls back to the previous blocking rules.
+  No such retry runs past the overall limit (`--global-timeout-ms`, or a bounded query's own).
+
 ## [0.8.2] — 2026-12-25
 
 Correctness fixes, mostly in reading OWL/XML and RDF/XML. Two changes to be aware of:
@@ -13,8 +25,6 @@ OWL/XML input that is not well-formed XML is now an error, and single `sat` and 
 queries can be much slower on some ontologies with property chains (#840).
 
 ### Fixed
-- Preserve extra assertions on RDF/XML list cells. Count unmapped statements
-  in `dropped` and withhold the completeness guarantee (#853).
 - Recover logical RDF/XML assertions on the ontology IRI that the parser
   read as annotations. Count unresolved candidates in `dropped` and withhold
   the completeness guarantee (#853).

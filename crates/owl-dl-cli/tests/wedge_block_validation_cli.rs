@@ -29,15 +29,13 @@
 //!   which engine fixed it).
 //! - Non-ignored signal tests, at the defaults, assert that while the answer is wrong it is
 //!   never presented as complete: `completeness_guaranteed: false` with a non-zero
-//!   `trusted_sat_refutations` or `incomplete: true` for classify, and
-//!   `relies_on_trusted_consistency: true` for a `consistent: true`. They are implications on
-//!   the answer, so a fix that makes the answer right passes them; a change to the signals
-//!   can still break them, which is their point.
+//!   `trusted_sat_refutations` or `incomplete: true` for classify. These
+//!   tests allow a corrected answer and still check the signal on any remaining miss.
 //! - Non-ignored controls assert `HermiT`'s answer on every `_ctl` fixture, so a validator
 //!   that over-refuses into a false unsat fails here.
 //!
 //! #708 (`RUSTDL_WEDGE_CONSISTENCY_VERIFY_BLOCKS`) re-decides a consistency-wedge model
-//! only when it holds a non-equality block, so it does not see `gp4_abox`'s equality block.
+//! for non-equality blocks. The guarded path check prevents the gp4 equality block earlier.
 //! The helper removes every inherited `RUSTDL_*`, so these run at the defaults.
 #![allow(clippy::unwrap_used)]
 
@@ -58,16 +56,19 @@ fn json(cmd: &str, name: &str) -> serde_json::Value {
 
 /// [`json`] with `extra` arguments before the fixture.
 fn json_args(cmd: &str, extra: &[&str], name: &str) -> serde_json::Value {
+    json_path(cmd, extra, &fixture(name))
+}
+
+fn json_path(cmd: &str, extra: &[&str], name: &str) -> serde_json::Value {
     let mut c = Command::new(env!("CARGO_BIN_EXE_rustdl"));
     for (k, _) in std::env::vars() {
         if k.starts_with("RUSTDL_") {
             c.env_remove(k);
         }
     }
-    let path = fixture(name);
     let mut args = vec![cmd, "--json"];
     args.extend_from_slice(extra);
-    args.push(&path);
+    args.push(name);
     let out = c.args(&args).output().unwrap();
     serde_json::from_slice(&out.stdout).unwrap_or_else(|e| {
         panic!(
@@ -171,7 +172,6 @@ fn joint_readers_cover_blocker_chains_and_satisfiable_controls() {
 }
 
 #[test]
-#[ignore = "#661: d2, a depth-2 body centred at the parent's parent reads the copy; the wedge's Sat is trusted"]
 fn d2_matches_hermit() {
     assert_hermit("d2");
 }
@@ -184,19 +184,16 @@ fn eb2_matches_hermit() {
 }
 
 #[test]
-#[ignore = "#661: gp4a, an equality block with a depth-3 body that sees the grandparent; the wedge's Sat is trusted"]
 fn gp4a_matches_hermit() {
     assert_hermit("gp4a");
 }
 
 #[test]
-#[ignore = "#661: gp4b, gp4a with the axioms reordered (equality block, depth-3 body); the wedge's Sat is trusted"]
 fn gp4b_matches_hermit() {
     assert_hermit("gp4b");
 }
 
 #[test]
-#[ignore = "#661: gp4_abox, gp4a plus Q(a); an equality block that #708 does not re-decide, so consistent trusts the wedge"]
 fn gp4_abox_is_inconsistent() {
     let v = json("consistent", "gp4_abox");
     assert_eq!(v["consistent"], false, "consistent: {v}");
@@ -228,15 +225,65 @@ fn a_wrong_sentinel_answer_is_never_presented_as_complete() {
     }
 }
 
-/// A `consistent: true` on `gp4_abox` (wrong: `HermiT` says inconsistent) rests on the
-/// consistency wedge alone and must say so, on `consistent` and on classify.
+/// `HermiT`: the G1 ∧ G2 witness must reach D1 or D2, but both are
+/// forbidden at that distance. Removing G2 leaves a model. Test the
+/// class and Q(a) separately so inconsistency cannot mask a class miss.
 #[test]
-fn a_trusted_consistent_on_gp4_abox_is_flagged() {
-    for cmd in ["consistent", "classify"] {
-        let v = json(cmd, "gp4_abox");
-        if v["consistent"] == true {
-            assert_eq!(v["relies_on_trusted_consistency"], true, "{cmd}: {v}");
+fn guarded_paths_preserve_disjunctions_at_depths_two_through_six() {
+    use std::fmt::Write as _;
+    for depth in 2..=6 {
+        let path = std::env::temp_dir().join(format!("gp4-{}-{depth}.ofn", std::process::id()));
+        for control in [false, true] {
+            let guard = if control {
+                ":G1"
+            } else {
+                "ObjectIntersectionOf(:G1 :G2)"
+            };
+            let mut src = format!(
+                "Prefix(:=<http://ex/#>)
+                Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+                Ontology(
+                SubClassOf(:Q ObjectSomeValuesFrom(:S :H))
+                SubClassOf(:Q ObjectSomeValuesFrom(:S2 {guard}))
+                SubClassOf(:H ObjectSomeValuesFrom(:T :M1))
+                SubClassOf(:G1 ObjectSomeValuesFrom(:T :M1))\n"
+            );
+            for i in 1..depth {
+                let next = if i + 1 == depth {
+                    "ObjectUnionOf(:D1 :D2)".to_owned()
+                } else {
+                    format!(":M{}", i + 1)
+                };
+                writeln!(src, "SubClassOf(:M{i} ObjectSomeValuesFrom(:T {next}))").unwrap();
+            }
+            for end in [":D1", ":D2"] {
+                let reach = (0..depth).fold(end.to_owned(), |f, _| {
+                    format!("ObjectSomeValuesFrom(:T {f})")
+                });
+                writeln!(
+                    src,
+                    "SubClassOf(ObjectIntersectionOf(:G1 :G2 {reach}) owl:Nothing)"
+                )
+                .unwrap();
+            }
+            std::fs::write(&path, format!("{src})")).unwrap();
+            let v = json_path("classify", PAIR_MS, path.to_str().unwrap());
+            assert_eq!(v["incomplete"], false, "depth {depth}: {v}");
+            assert_eq!(v["consistent"], true, "depth {depth}: {v}");
+            assert_eq!(
+                unsat(&v),
+                if control { set(&[]) } else { set(&["Q"]) },
+                "depth {depth} control {control}"
+            );
+            std::fs::write(&path, format!("{src}ClassAssertion(:Q :a))")).unwrap();
+            for cmd in ["consistent", "classify"] {
+                let extra: &[&str] = if cmd == "classify" { PAIR_MS } else { &[] };
+                let v = json_path(cmd, extra, path.to_str().unwrap());
+                assert_eq!(v["consistent"], control, "{cmd} depth {depth}: {v}");
+                assert_eq!(v["incomplete"], false, "{cmd} depth {depth}: {v}");
+            }
         }
+        std::fs::remove_file(path).unwrap();
     }
 }
 
@@ -315,9 +362,7 @@ const WRONG: &[(&str, &str, Expect)] = &[
     ("wedge_block_validation", "eb2", Expect::Unvalidatable),
     ("wedge_block_validation", "im1", Expect::Unvalidatable),
     ("wedge_block_validation", "d2", Expect::Unvalidatable),
-    ("wedge_block_validation", "gp4a", Expect::Unvalidatable),
-    ("wedge_block_validation", "gp4b", Expect::Unvalidatable),
-    ("wedge_block_validation", "gp4_abox", Expect::Unvalidatable),
+    ("wedge_block_validation", "gp4_ctl", Expect::Unvalidatable),
     // #751 review (Fable): a clause centred on the blocked node's parent with an `∃`/`≥`
     // head on the child (`P ⊑ ∀R.∃R⁻.K`, `≥1 R⁻.K`); HermiT: `Q ≡ ⊥`.
     ("wedge_block_validation", "x1", Expect::Unvalidatable),
@@ -421,7 +466,7 @@ fn copies_of_one_parent_are_read_together() {
 }
 
 /// The body-shape rule: `d2`'s depth-2 body and `gp4`'s depth-3 one make the clause set
-/// not a star; `gp4`'s block is an equality block and is still counted.
+/// non-star even when blocking no longer hides the clash.
 #[test]
 fn a_body_past_the_neighbours_is_counted_not_star() {
     for name in ["d2", "gp4a", "gp4b"] {
@@ -434,11 +479,18 @@ fn a_body_past_the_neighbours_is_counted_not_star() {
     }
 }
 
-/// The consistency wedge's exit is checked too: `gp4_abox`'s `consistent: true` (wrong)
-/// rests on an exit counted unvalidatable.
+/// The control still has an equality block. The validator cannot
+/// certify its non-star body, although the ontology is consistent.
 #[test]
 fn the_consistency_wedge_exit_is_checked() {
-    let v = json_in("wedge_block_validation", "consistent", &[], "gp4_abox", ON);
+    let v = json_in(
+        "wedge_block_validation",
+        "consistent",
+        &[],
+        "gp4_abox_ctl",
+        ON,
+    );
+    assert_eq!(v["consistent"], true);
     assert!(count(&v, "sat_exits") > 0, "{v}");
     assert!(count(&v, "unvalidatable") > 0, "{v}");
 }
@@ -485,8 +537,7 @@ fn the_controls_hold_with_the_block_check_on() {
 }
 
 /// Per answer: `(fixture dir, file, classes HermiT finds unsatisfiable that classify reports
-/// satisfiable with the parent-label guard off)`. [`STILL_WRONG`] has the default's misses. `gp4_abox`'s wrong answer is `consistent: true`, pinned by
-/// `the_consistency_wedge_exit_is_checked`.
+/// satisfiable with the parent-label guard off)`. [`STILL_WRONG`] has the default's misses.
 const WRONG_CLASSES: &[(&str, &str, &[&str])] = &[
     ("wedge_block_validation", "pair2", &["Q"]),
     ("wedge_block_validation", "v_mark", &["Q"]),
@@ -523,8 +574,6 @@ const WRONG_CLASSES: &[(&str, &str, &[&str])] = &[
     ("wedge_block_validation", "eb2", &["P", "P1", "Q"]),
     ("wedge_block_validation", "im1", &["P", "Q"]),
     ("wedge_block_validation", "d2", &["P", "Q"]),
-    ("wedge_block_validation", "gp4a", &["Q"]),
-    ("wedge_block_validation", "gp4b", &["Q"]),
     ("wedge_block_validation", "x1", &["Q"]),
     ("wedge_block_validation", "x2", &["Q"]),
 ];
@@ -558,14 +607,7 @@ fn each_wrongly_satisfiable_class_is_answered_from_a_flagged_exit() {
 }
 
 /// What the defaults still miss of [`WRONG_CLASSES`] (`HermiT`), with the guard on (#754).
-const STILL_WRONG: &[(&str, &[&str])] = &[
-    ("cx2", &["P", "Q"]),
-    ("eb1", &["Q"]),
-    ("im1", &["Q"]),
-    ("d2", &["Q"]),
-    ("gp4a", &["Q"]),
-    ("gp4b", &["Q"]),
-];
+const STILL_WRONG: &[(&str, &[&str])] = &[("cx2", &["P", "Q"]), ("eb1", &["Q"]), ("im1", &["Q"])];
 
 /// At the default blocking, every class of [`WRONG_CLASSES`] is found except [`STILL_WRONG`],
 /// and each of those is answered from an exit the check flags. A class that starts reading
@@ -616,6 +658,49 @@ fn late1_ctl_is_invalid_but_right() {
     }
 }
 
+/// Positive rules on a recursive binary tree must not multiply the
+/// branches before both disjuncts have established C ⊑ W.
+#[test]
+fn guarded_positive_paths_keep_the_recursive_subsumption() {
+    let path = std::env::temp_dir().join(format!("guarded-tree-{}.ofn", std::process::id()));
+    for depth in 3..=7 {
+        let reach = (0..depth).fold(":D".to_owned(), |f, _| {
+            format!("ObjectSomeValuesFrom(:r {f})")
+        });
+        let src = format!(
+            "Prefix(:=<http://ex/#>) Ontology(
+            SubClassOf(:C ObjectSomeValuesFrom(:r ObjectIntersectionOf(:C :H)))
+            SubClassOf(:C ObjectSomeValuesFrom(:r ObjectIntersectionOf(:C :G)))
+            SubClassOf(:C ObjectUnionOf(:X :Y))
+            SubClassOf(ObjectIntersectionOf(:G {reach}) :B)
+            SubClassOf(ObjectSomeValuesFrom(:r :X) :W)
+            SubClassOf(ObjectSomeValuesFrom(:r :Y) :W))"
+        );
+        std::fs::write(&path, src).unwrap();
+        let v = json_path("classify", PAIR_MS, path.to_str().unwrap());
+        assert_eq!(v["incomplete"], false, "depth {depth}: {v}");
+        assert_eq!(
+            v["direct_subsumptions"],
+            serde_json::json!([["http://ex/#C", "http://ex/#W"]]),
+            "depth {depth}"
+        );
+    }
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn guarded_positive_paths_keep_t8648084_subsumption() {
+    let v = json_args("classify", PAIR_MS, "t8648084");
+    assert_eq!(v["incomplete"], false, "{v}");
+    assert!(
+        v["direct_subsumptions"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!(["http://ex/#C1", "http://ex/#C0"])),
+        "{v}"
+    );
+}
+
 // #842: joint reader refusals exhaust the guarded search before it can
 // close both branches of D. Allow headroom for debug builds.
 #[test]
@@ -641,4 +726,46 @@ fn bounded_probes_keep_subclasses_of_empty_classes() {
                 .contains(&serde_json::json!(["http://ex/#C", "http://ex/#P"])),
         "{v}"
     );
+}
+
+#[test]
+fn path_stall_preserves_joint_reader_answers() {
+    let v = json("consistent", "836_abox");
+    assert_eq!(v["consistent"], false, "{v}");
+    let v = json("classify", "836_classify");
+    assert!(unsat(&v).contains("j_Q"), "{v}");
+}
+
+#[test]
+fn empty_required_filler_survives_skipped_pairs() {
+    let v = json("classify", "m1233");
+    assert_eq!(
+        unsat(&v),
+        ["C0", "C1", "C2", "C3"]
+            .map(String::from)
+            .into_iter()
+            .collect()
+    );
+}
+
+/// `HermiT` finds these six classes empty. C2 needs a C3 ⊓ G1 witness and C3
+/// is empty. Only the closure over required fillers finds C2, whose own probe
+/// answers satisfiable (#836).
+#[test]
+fn empty_conjunct_of_a_required_filler_empties_the_class() {
+    let v = json_args("classify", PAIR_MS, "gp00623");
+    assert_eq!(v["incomplete"], false, "{v}");
+    assert_eq!(unsat(&v), set(&["C0", "C1", "C2", "C3", "Q0", "Q1"]), "{v}");
+}
+
+/// An unrelated recursive guarded part must not cost X, which is empty only
+/// through a's facts (`HermiT` agrees). In the first file the guard
+/// refusals use up the step budget of the shared `ABox` base, in the second that
+/// of X's own probe on it (#836).
+#[test]
+fn an_unrelated_guarded_cycle_keeps_abox_dependent_emptiness() {
+    for name in ["836_dprime_base", "836_dprime_probe"] {
+        let v = json_args("classify", PAIR_MS, name);
+        assert_eq!(unsat(&v), set(&["X"]), "{name}: {v}");
+    }
 }

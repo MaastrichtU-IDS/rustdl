@@ -4816,7 +4816,7 @@ fn dump_label_cache(
                 }
                 out.push('\n');
             }
-            crate::LabelOracle::Unsat => {
+            crate::LabelOracle::Unsat { .. } => {
                 let _ = writeln!(out, "{i} unsat");
             }
             crate::LabelOracle::NoVerdict => {
@@ -4924,12 +4924,19 @@ fn required_by(
     let mut users = HashMap::<usize, Vec<usize>>::new();
     let mut add = |sub, sup| {
         let Some(source) = position(sub) else { return };
-        let mut pending = vec![sup];
-        while let Some(id) = pending.pop() {
+        // Inside a filler every conjunct needs the same witness, so a name
+        // there is required too. At the top it is an ordinary superclass.
+        let mut pending = vec![(sup, false)];
+        while let Some((id, in_filler)) = pending.pop() {
             match pool.get(id) {
-                ConceptExpr::And(parts) => pending.extend(parts.iter().copied()),
+                ConceptExpr::And(parts) => {
+                    pending.extend(parts.iter().map(|&part| (part, in_filler)));
+                }
                 ConceptExpr::Some(_, filler) | ConceptExpr::Min(1.., _, filler) => {
-                    if let Some(target) = position(*filler) {
+                    pending.push((*filler, true));
+                }
+                _ if in_filler => {
+                    if let Some(target) = position(id) {
                         users.entry(target).or_default().push(source);
                     }
                 }
@@ -5321,7 +5328,7 @@ fn classify_top_down_internal_impl(
         (crate::with_derived_same(internal, &derived.pairs), None)
     };
     let t_prepare = Instant::now();
-    let Some(prepared) = PreparedOntology::from_internal_with_deadline(
+    let Some(mut prepared) = PreparedOntology::from_internal_with_deadline(
         prep_internal,
         prep_deadline,
         // Hand over the closure computed above instead of re-saturating: the
@@ -5338,6 +5345,7 @@ fn classify_top_down_internal_impl(
             "from_internal",
         ));
     };
+    prepared.set_hard_deadline(global_deadline);
     // Only the unchanged clone uses the very same wedge input as the
     // precheck. Carry the need for a #661 recheck, never its outcome.
     if retry_candidate
@@ -5688,7 +5696,7 @@ fn classify_top_down_internal_impl(
             // is a trusted verdict that `trusted_sat_refutations` must see).
             if crate::unsat_via_labels_enabled() {
                 match label_cache.get(i) {
-                    Some(crate::LabelOracle::Unsat) => {
+                    Some(crate::LabelOracle::Unsat { .. }) => {
                         return Ok((i, false, ProbeBy::WedgeUnsat));
                     }
                     Some(crate::LabelOracle::Sat { .. }) => {
@@ -6286,7 +6294,7 @@ fn classify_top_down_internal_impl(
                                 false
                             }
                         }
-                        Some(crate::LabelOracle::Unsat) => {
+                        Some(crate::LabelOracle::Unsat { .. }) => {
                             // cand is unsatisfiable: vacuously subsumed.
                             true
                         }
@@ -6625,8 +6633,17 @@ fn classify_top_down_internal_impl(
     // A bounded probe can prove P empty but stall on C even when the
     // saturation seed already proves C ⊑ P. Reduction drops empty columns,
     // so propagate that proof before the edge disappears (#842).
-    if stats.wedge_changed > 0 || empty_super {
-        let requirements = if stats.wedge_changed > 0 {
+    // A newly proven empty filler can disappear from the pair walk
+    // (m1233). Reuse the recheck closure only when a guarded path
+    // contributed to a proof, without changing unrelated classifications.
+    let path_proof = unsatisfiable_idxs.iter().any(|&i| {
+        matches!(
+            label_cache.get(i),
+            Some(crate::LabelOracle::Unsat { path_refused: true })
+        )
+    });
+    if stats.wedge_changed > 0 || empty_super || path_proof {
+        let requirements = if stats.wedge_changed > 0 || path_proof {
             required_by(internal, &reported)
         } else {
             HashMap::new()
@@ -6912,7 +6929,7 @@ fn find_direct_parents_top_down(
                         false
                     }
                 }
-                Some(crate::LabelOracle::Unsat) => {
+                Some(crate::LabelOracle::Unsat { .. }) => {
                     // C is unsatisfiable: vacuously subsumes every D.
                     true
                 }
@@ -7387,6 +7404,29 @@ mod tests {
         let (ontology, _prefixes) =
             read(&mut reader, ParserConfiguration::default()).expect("fixture parses");
         ontology
+    }
+
+    /// #836: every conjunct of a required filler needs the same witness, at
+    /// any depth. A union, a universal and a zero minimum require none.
+    #[test]
+    fn required_fillers_include_each_conjunct() {
+        const SRC: &str = "Prefix(:=<http://ex/>) Ontology(
+            SubClassOf(:S ObjectSomeValuesFrom(:r ObjectIntersectionOf(:A :B
+                ObjectMinCardinality(2 :r ObjectIntersectionOf(:C :D)))))
+            SubClassOf(:S ObjectSomeValuesFrom(:r ObjectIntersectionOf(:A
+                ObjectUnionOf(:U1 :U2) ObjectAllValuesFrom(:r :V)
+                ObjectMinCardinality(0 :r :Z) ObjectComplementOf(:N))))
+            SubClassOf(:S ObjectIntersectionOf(:P :Q)))";
+        let internal = convert_ontology(&parse(SRC)).expect("convert");
+        let reported = ReportedClasses::collect(&internal);
+        let pos = |name: &str| {
+            let iri = format!("http://ex/{name}");
+            reported.iris.iter().position(|i| *i == iri).expect(name)
+        };
+        let users = required_by(&internal, &reported);
+        let required: BTreeSet<usize> = users.keys().copied().collect();
+        assert_eq!(required, ["A", "B", "C", "D"].map(pos).into());
+        assert!(users.values().flatten().all(|&user| user == pos("S")));
     }
 
     /// #792: while the outer classification still owns its pre-check signals,

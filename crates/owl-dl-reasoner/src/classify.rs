@@ -6263,6 +6263,12 @@ fn classify_top_down_internal_impl(
     }
     let short_first =
         walk && finite.is_some() && std::env::var("RUSTDL_WALK_ORDER").as_deref() == Ok("1");
+    let walk_budget = WalkBudget {
+        shared: per_pair_timeout.is_some()
+            && std::env::var("RUSTDL_SHARED_PAIR_BUDGET").as_deref() == Ok("1"),
+        timing: std::env::var_os("RUSTDL_TIMING").is_some(),
+        ..WalkBudget::default()
+    };
     let before_pass = stats.label_cache_pass_through;
     let before_miss = stats.label_cache_misses;
     let before_calls = stats.tableau_subsumption_calls;
@@ -6318,6 +6324,7 @@ fn classify_top_down_internal_impl(
                     &counting_relevant,
                     verify_prunes,
                     &walk_stops,
+                    &walk_budget,
                     &mut local_stats,
                 )?;
                 Ok((c, parents, local_stats))
@@ -6377,6 +6384,9 @@ fn classify_top_down_internal_impl(
         }
     }
     stats.tier_walk_wall_ms = elapsed_ms(t_tier_walk);
+    if walk_budget.timing {
+        walk_budget.report();
+    }
     if finite.is_some() && std::env::var_os("RUSTDL_TIMING").is_some() {
         eprintln!(
             "WALK_TESTS short_first={short_first} pass={} misses={} tableau={}",
@@ -6536,6 +6546,7 @@ fn classify_top_down_internal_impl(
                     // (a MISS, never an FP).
                     local_stats.label_cache_misses += 1;
                     subsumes_via_tableau(
+                        None,
                         &prepared,
                         &reported,
                         cand_id,
@@ -6564,6 +6575,7 @@ fn classify_top_down_internal_impl(
                                 // model; verify via subsumes_via_tableau.
                                 local_stats.label_cache_pass_through += 1;
                                 subsumes_via_tableau(
+                                    None,
                                     &prepared,
                                     &reported,
                                     cand_id,
@@ -6587,6 +6599,7 @@ fn classify_top_down_internal_impl(
                                 }
                                 let t_verify = Instant::now();
                                 let subsumed = subsumes_via_tableau(
+                                    None,
                                     &prepared,
                                     &reported,
                                     cand_id,
@@ -6626,6 +6639,7 @@ fn classify_top_down_internal_impl(
                             // Oracle incomplete — fall through to per-pair.
                             local_stats.label_cache_misses += 1;
                             subsumes_via_tableau(
+                                None,
                                 &prepared,
                                 &reported,
                                 cand_id,
@@ -6748,6 +6762,7 @@ fn classify_top_down_internal_impl(
                 // sweep's pass-through arm.
                 local_stats.label_cache_pass_through += 1;
                 let subsumed = subsumes_via_tableau(
+                    None,
                     &prepared,
                     &reported,
                     cand_id,
@@ -7111,6 +7126,30 @@ fn inject_backfold_derived_sups(
     }
 }
 
+#[derive(Default)]
+struct WalkBudget {
+    shared: bool,
+    timing: bool,
+    wedge_us: std::sync::atomic::AtomicUsize,
+    wedge_calls: std::sync::atomic::AtomicUsize,
+    fallback_us: std::sync::atomic::AtomicUsize,
+    fallback_calls: std::sync::atomic::AtomicUsize,
+    expired: std::sync::atomic::AtomicUsize,
+}
+impl WalkBudget {
+    fn report(self) {
+        eprintln!(
+            "PAIR_COST shared={} wedge_calls={} wedge_us={} fallback_calls={} fallback_us={} expired={}",
+            self.shared,
+            self.wedge_calls.into_inner(),
+            self.wedge_us.into_inner(),
+            self.fallback_calls.into_inner(),
+            self.fallback_us.into_inner(),
+            self.expired.into_inner()
+        );
+    }
+}
+
 /// Walk the partial hierarchy top-down to find class `c`'s direct
 /// super-classes among the already-placed classes. Free function so
 /// rayon workers can invoke it in parallel within a closure-rank
@@ -7141,6 +7180,7 @@ fn find_direct_parents_top_down(
     // ontology including `PureEl`, where the prune is sound by construction.
     verify_prunes: bool,
     walk_stops: &[std::sync::atomic::AtomicUsize; 2],
+    walk_budget: &WalkBudget,
     stats: &mut ClassificationStats,
 ) -> Result<Vec<usize>, ReasonError> {
     let c_id = reported.class_id(c);
@@ -7211,6 +7251,7 @@ fn find_direct_parents_top_down(
                         // verify via the existing per-pair path.
                         stats.label_cache_pass_through += 1;
                         subsumes_via_tableau(
+                            Some(walk_budget),
                             prepared,
                             reported,
                             c_id,
@@ -7239,6 +7280,7 @@ fn find_direct_parents_top_down(
                         }
                         let t_verify = Instant::now();
                         let subsumed = subsumes_via_tableau(
+                            Some(walk_budget),
                             prepared,
                             reported,
                             c_id,
@@ -7277,6 +7319,7 @@ fn find_direct_parents_top_down(
                     // Cache missing — fall through to per-pair.
                     stats.label_cache_misses += 1;
                     subsumes_via_tableau(
+                        Some(walk_budget),
                         prepared,
                         reported,
                         c_id,
@@ -7400,6 +7443,7 @@ fn push_undecided_pair(
 /// - `Ok(None)` — timed out (counted as `timed_out_pairs`)
 #[allow(clippy::too_many_arguments)]
 fn subsumes_via_tableau(
+    walk: Option<&WalkBudget>,
     prepared: &PreparedOntology,
     reported: &ReportedClasses,
     sub: owl_dl_core::ClassId,
@@ -7410,6 +7454,17 @@ fn subsumes_via_tableau(
     counting_relevant: &std::collections::HashSet<owl_dl_core::ClassId>,
     stats: &mut ClassificationStats,
 ) -> Result<Option<bool>, ReasonError> {
+    use std::sync::atomic::Ordering::Relaxed;
+    // The top-down walk can share a single absolute deadline across
+    // snapshot replay, wedge and fallback. Sweeps keep their own budgets.
+    let shared = walk.is_some_and(|w| w.shared);
+    let global_deadline = if shared {
+        effective_deadline(global_deadline, per_pair_timeout)
+    } else {
+        global_deadline
+    };
+    let per_pair_timeout = if shared { None } else { per_pair_timeout };
+    let timing = walk.filter(|w| w.timing);
     // Issue #66 (`RUSTDL_CLASSIFY_VERIFY_REFUTATIONS`, default OFF). Out of the
     // fragment where the wedge's `Sat` verdict is complete BY CONSTRUCTION,
     // trusting it can silently drop a real subsumption — `classify` omitted
@@ -7499,7 +7554,15 @@ fn subsumes_via_tableau(
     let hyper_deadline = effective_deadline(global_deadline, per_pair_timeout);
     let wedge_start = Instant::now();
     let (verdict, abox_blind) = prepared.hyper_decide_blind(sub, sup, hyper_deadline);
-    let wedge_elapsed_ms = u64::try_from(wedge_start.elapsed().as_millis()).unwrap_or(u64::MAX);
+    let elapsed = wedge_start.elapsed();
+    if let Some(w) = timing {
+        w.wedge_calls.fetch_add(1, Relaxed);
+        w.wedge_us.fetch_add(
+            usize::try_from(elapsed.as_micros()).unwrap_or(usize::MAX),
+            Relaxed,
+        );
+    }
+    let wedge_elapsed_ms = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX);
     // ─── BEGIN report-position ↔ ClassId conversion boundary ─────────────
     // Genuinely id space, and it never leaves it: `pairs_per_sub` is a
     // diagnostic histogram keyed by raw `ClassId` index whose keys are only
@@ -7604,6 +7667,16 @@ fn subsumes_via_tableau(
         }
         _ => {}
     }
+    // A cut is an undecided pair. Do not initialize a fresh tableau or
+    // charge the stall rescue gauge for a fallback that never ran.
+    if shared && global_deadline.is_some_and(|end| Instant::now() >= end) {
+        if let Some(w) = timing {
+            w.expired.fetch_add(1, Relaxed);
+        }
+        stats.timed_out_pairs += 1;
+        push_undecided_pair(stats, reported, sub, sup);
+        return Ok(None);
+    }
     // Phase 0 rescue-rate instrumentation (diagnostic): does the main-tableau
     // fallthrough RESCUE a wedge STALL (return Subsumed)? A stall fallthrough is
     // a wedge Unknown/UnknownDiverged reaching the tableau (NOT a fast-refute /
@@ -7698,7 +7771,16 @@ fn subsumes_via_tableau(
             // (sound under-approximation), counted in `timed_out_pairs`.
             // Crashing classify on a single oversized pair is worse
             // than under-reporting the subsumption.
-            match prepared.decide_classify_with_deadline(deadline, build) {
+            let start = timing.map(|_| Instant::now());
+            let result = prepared.decide_classify_with_deadline(deadline, build);
+            if let (Some(w), Some(start)) = (timing, start) {
+                w.fallback_calls.fetch_add(1, Relaxed);
+                w.fallback_us.fetch_add(
+                    usize::try_from(start.elapsed().as_micros()).unwrap_or(usize::MAX),
+                    Relaxed,
+                );
+            }
+            match result {
                 Ok(Some(sat)) => {
                     stats.tableau_subsumption_calls += 1;
                     let subsumed = !sat;
@@ -7877,6 +7959,70 @@ EquivalentClasses(:C5 ObjectAllValuesFrom(:r1 ObjectUnionOf(:C5 :C2)))
 SubClassOf(:C2 ObjectSomeValuesFrom(:r0 ObjectHasSelf(ObjectInverseOf(:r1))))
 EquivalentClasses(:C1 ObjectSomeValuesFrom(:r0 :C4))
 )";
+
+    #[test]
+    fn shared_walk_deadline_records_one_cut_and_preserves_live_fallback() {
+        use std::sync::atomic::Ordering::Relaxed;
+        use std::time::Duration;
+        let internal = owl_dl_core::convert::convert_ontology(&parse(
+            "Ontology(Declaration(Class(<urn:A>)) Declaration(Class(<urn:B>)))",
+        ))
+        .expect("convert");
+        let reported = ReportedClasses::collect(&internal);
+        let mut prepared = PreparedOntology::from_internal(internal).expect("prepare");
+        // Force a fallback without depending on wedge speed or scheduling.
+        prepared.hyper = None;
+        let budget = WalkBudget {
+            shared: true,
+            timing: true,
+            ..WalkBudget::default()
+        };
+        let mut stats = ClassificationStats::default();
+        for (pair, global) in [
+            (Duration::ZERO, None),
+            (Duration::from_secs(2), Some(Instant::now())),
+        ] {
+            let result = subsumes_via_tableau(
+                Some(&budget),
+                &prepared,
+                &reported,
+                reported.class_id(0),
+                reported.class_id(1),
+                Some(pair),
+                global,
+                false,
+                &HashSet::new(),
+                &mut stats,
+            )
+            .expect("probe");
+            assert_eq!(result, None);
+            assert_eq!(stats.timed_out_pairs, 1);
+            assert_eq!(stats.timed_out_pair_ids, vec![(0, 1)]);
+            assert_eq!(stats.tableau_subsumption_calls, 0);
+            assert_eq!(stats.fallthrough_ran, 0);
+            stats = ClassificationStats::default();
+        }
+        assert_eq!(budget.expired.load(Relaxed), 2);
+        assert_eq!(budget.fallback_calls.load(Relaxed), 0);
+        for (sup, expected) in [(0, true), (1, false)] {
+            let result = subsumes_via_tableau(
+                Some(&budget),
+                &prepared,
+                &reported,
+                reported.class_id(0),
+                reported.class_id(sup),
+                Some(Duration::from_secs(2)),
+                None,
+                false,
+                &HashSet::new(),
+                &mut stats,
+            )
+            .expect("probe");
+            assert_eq!(result, Some(expected));
+        }
+        assert_eq!(budget.fallback_calls.load(Relaxed), 2);
+        assert_eq!(stats.timed_out_pairs, 0);
+    }
 
     #[test]
     fn wedge_recheck_respects_expired_global_even_without_local_limit() {

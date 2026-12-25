@@ -486,3 +486,68 @@ comparison agreed on 23/24 pairs (17 complete in both arms). On 10019
 the enabled run omitted two links and added one. Finite search was
 inactive there. HermiT confirmed all three links. Both arms returned
 all three with a 15 s budget and agreed, still incomplete.
+
+## Sharing the hierarchy probe deadline
+
+`RUSTDL_SHARED_PAIR_BUDGET=1` is an opt-in change to the top-down
+walk with a per-pair timeout. Previously the wedge and main tableau
+could each start a new local budget. Compute one absolute deadline on
+entry, capped by the global deadline. Snapshot work counts against
+the same budget. If the wedge gives no accepted verdict and the
+budget has elapsed, record the pair as undecided and skip fallback
+initialization. Otherwise the tableau receives the remaining time.
+An unattempted fallback does not contribute to the rescue-rate gauge.
+Sweeps and calls without a per-pair limit keep their existing behavior.
+
+With `RUSTDL_TIMING=1`, `PAIR_COST` reports wedge calls, bounded
+fallback calls, their respective elapsed microseconds and the count
+of expired fallbacks skipped by the shared limit. These timers exclude
+cache and traversal overhead. Deadline polling is cooperative, so the
+measured duration can exceed the nominal limit. The regression test
+checks local and global expiration, exact undecided-pair accounting
+and both positive and negative verdicts with time remaining.
+
+### Matched shared-budget experiment
+
+Single release binary, one Rayon thread per job, eight concurrent jobs,
+100 s global and 5 ms pair limits. Both arms enabled witness saturation,
+finite labels, coverage, the walk, both indexes, compact SAT, parent
+retries and ordering. Only the shared budget varied. Test and build work
+overlapped the run. The binary predates only the regression test.
+
+| ORE | Mean ms off | Mean ms on | Probes off | Probes on | Unvisited off | Unvisited on |
+|---|---:|---:|---:|---:|---:|---:|
+| 1066 | 11.71 | 5.49 | 5194 | 11077 | 4367 | 3943 |
+| 11196 | 11.98 | 5.47 | 1812 | 3970 | 9881 | 9853 |
+| 11553 | 11.86 | 5.78 | 1919 | 3933 | 9215 | 9184 |
+| 15695 | 17.53 | 6.96 | 1235 | 3132 | 16049 | 15919 |
+
+Mean cost is summed wedge and bounded fallback time divided by wedge
+calls. These runs reached different pairs. On 11196 the baseline spent
+9.98 s in the wedge and 11.73 s in the tableau. On 11553 it spent
+10.96 and 11.80 s respectively. On both, every individual walk probe
+timed out in both arms. With sharing, the wedge used the full budget
+and the fallback never started. Spending less per attempt let the walk
+visit 28 and 31 additional classes respectively. It did not yield any
+additional conclusions. More individual pair cuts raised overall
+markers across the four inputs from 62659 to 74051.
+
+All four hierarchy closures, empty classes and consistency statuses
+agreed. All four classifications remained incomplete. Both retained the
+67 inverse-path links on 1066 and the seven additional links on 15695.
+Consistency remained undetermined on 15695. Neither arm emitted explicit
+trusted SAT refutations on the four inputs. Summed elapsed times were
+401.23 vs 401.22 s. Keep this option experimental since another input
+could depend on a fallback that now receives less time.
+
+Separate 3 s and 15 s traced comparisons of 5260 and 7712 agreed.
+HermiT confirmed all 400 distinct trusted SAT refutations counted
+per ontology (201 and 199 respectively). These included 11 absent
+from the paired baselines at 3 s and 10 at 15 s.
+
+The original 3 s ORE sample agreed on 180/181 pairs (150 complete
+in both arms). On 7361 both arms expired during initial saturation
+before the walk. The enabled arm returned 234 additional links.
+HermiT confirmed all 234. Both arms returned them and agreed at
+15 s, still incomplete. All 24 stress pairs agreed at 5 s, with 17
+complete in both arms. The four 15 s follow-up pairs also agreed.

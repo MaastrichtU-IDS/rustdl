@@ -6,6 +6,18 @@ All notable changes to rustdl are documented here. Format is based on
 
 ## [Unreleased]
 
+### Performance
+- After a parent-driven scan stall, give each remaining disjunct up to 1,024 steps
+  to find an independent contradiction before the wedge retries (#868).
+
+## [0.8.3] — 2026-12-25
+
+Finds more: missing subsumptions, unsatisfiable classes and inconsistencies, many of them from
+a comparison over the ontoexplorer catalogue (#775). Files that repeat a class in a disjointness
+axiom, or declare a property as both annotation and data property, now lose the completeness
+guarantee. For Rust callers: `ClassificationStats` and `CollapsedOperands` have new public
+fields, so code that builds them field by field needs a small change.
+
 ### Added
 - Rust, `classify --json` and Python report `recovered_wedge_timeouts`, the number of pairs
   the main tableau decided after the wedge ran out of time. On such inputs the result can
@@ -47,10 +59,6 @@ All notable changes to rustdl are documented here. Format is based on
   No such retry runs past the overall limit (`--global-timeout-ms`, or a bounded query's own).
 - Infer common types for enumerated individuals from asserted property
   domains and ranges, including inverse assertions (#775).
-
-### Performance
-- After parent refusals dominate a wedge scan stall, give each remaining alternative
-  a short search for an independent contradiction before retrying (#868).
 
 ## [0.8.2] — 2026-12-25
 

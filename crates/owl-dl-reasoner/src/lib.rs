@@ -19477,7 +19477,7 @@ Prefix(owl:=<http://www.w3.org/2002/07/owl#>)\n";
         );
         assert!(guarded.branch_scan_cut());
         let branches = guarded.stats().branches_taken;
-        assert!((1..96).contains(&branches), "{branches} branches");
+        assert!((1..140).contains(&branches), "{branches} branches");
         let (answer, _) = HyperEngine::probe_with_fallback(build, HYPER_WEDGE_DEPTH, None, None);
         assert_eq!(answer, HyperResult::Sat);
     }

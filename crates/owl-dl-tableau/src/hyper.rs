@@ -7662,7 +7662,7 @@ impl<'c> HyperEngine<'c> {
                 let limited =
                     any_stalled && self.parent_scan_stalled && self.sibling_steps.is_none();
                 if limited {
-                    self.sibling_steps = Some(32);
+                    self.sibling_steps = Some(1_024);
                 }
                 let head_atom = self.clause(ci).head[k];
                 let saved = self.save();
@@ -14566,6 +14566,21 @@ mod tests {
     // exposes the independent contradiction A -> D or E, D -> ⊥, E -> ⊥.
     #[test]
     fn parent_stall_still_finds_independent_sibling_clash() {
+        sibling_clash(None);
+    }
+
+    #[test]
+    fn nested_choices_spend_the_outer_sibling_allowance() {
+        let left = sibling_clash(Some(256)).expect("outer allowance");
+        assert!(left < 256);
+    }
+
+    #[test]
+    fn sibling_allowance_ends_before_backjump() {
+        assert_eq!(sibling_clash(None), None);
+    }
+
+    fn sibling_clash(outer: Option<usize>) -> Option<usize> {
         let c = |i| Atom::Class(cls(i), X);
         let clauses = vec![
             DlClause {
@@ -14601,12 +14616,14 @@ mod tests {
             .expect("parent guard enabled")
             .set(e.refused_parent_scans);
         e.parent_driven_scans = e.refused_parent_scans;
+        e.sibling_steps = outer;
         e.init_depth = 64;
         e.seed_worklist_from_graph();
         let result = e.solve(64);
         assert!(e.branch_scan_cut);
         assert_eq!(result, HyperResult::Unsat);
         assert_eq!(e.clash_deps, DepSet::EMPTY);
+        e.sibling_steps
     }
 
     /// `A ⊑ B ⊔ C` with no further constraint: both disjuncts lead to

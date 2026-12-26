@@ -8,7 +8,11 @@ All notable changes to rustdl are documented here. Format is based on
 
 ### Fixed
 - Before accepting a completed branch, recheck skipped generators that can deliver
-  a parent class or maximum. Report a recheck cut if a retry returns Sat (#877).
+  a parent class or maximum. If rechecking wakes work and stalls the search,
+  retry the original blocking guards without late rechecks to recover missed
+  subsumptions. Report incomplete when a parent check times out and only
+  weaker guards return Sat, when only one of fallback and required replay
+  returns Sat, or when Sat follows an exhausted recheck allowance (#877).
 
 ### Performance
 - After a parent-driven scan stall, give each remaining disjunct up to 1,024 steps

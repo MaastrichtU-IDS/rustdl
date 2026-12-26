@@ -58,6 +58,10 @@ fn json_args(cmd: &str, extra: &[&str], name: &str) -> serde_json::Value {
 }
 
 fn json_path(cmd: &str, extra: &[&str], name: &str) -> serde_json::Value {
+    json_with_env(cmd, extra, name, &[])
+}
+
+fn json_with_env(cmd: &str, extra: &[&str], name: &str, env: &[(&str, &str)]) -> serde_json::Value {
     let mut c = Command::new(env!("CARGO_BIN_EXE_rustdl"));
     for (k, _) in std::env::vars() {
         if k.starts_with("RUSTDL_") {
@@ -67,7 +71,7 @@ fn json_path(cmd: &str, extra: &[&str], name: &str) -> serde_json::Value {
     let mut args = vec![cmd, "--json"];
     args.extend_from_slice(extra);
     args.push(name);
-    let out = c.args(&args).output().unwrap();
+    let out = c.envs(env.iter().copied()).args(&args).output().unwrap();
     serde_json::from_slice(&out.stdout).unwrap_or_else(|e| {
         panic!(
             "{cmd} {name}: {e}: {}",
@@ -917,4 +921,43 @@ fn parent_rechecks_wait_for_the_open_choice() {
     for name in ["877_ring_plain", "877_ring_qualified", "877_ring_atmost2"] {
         assert_876_empty(name);
     }
+}
+
+/// P has C as an R-successor via inverse Sq, and also an R-successor
+/// in D. Both are Z, so the late maximum on P identifies them.
+#[test]
+fn stalled_parent_recheck_preserves_the_ring_subsumption() {
+    let v = json_args("classify", PAIR_MS, "881_ring_sub");
+    assert_eq!(v["incomplete"], false, "{v}");
+    assert_ring_subsumption(&v);
+}
+
+fn assert_ring_subsumption(v: &serde_json::Value) {
+    assert!(unsat(v).is_empty(), "{v}");
+    assert!(
+        v["direct_subsumptions"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!(["http://ex/#C", "http://ex/#D"])),
+        "{v}"
+    );
+}
+
+/// Both fixtures finish uncut at the default allowance. With one check
+/// the control falls back to weaker guards. With eight the ring recovers
+/// C ⊑ D, but cuts elsewhere must still be reported.
+#[test]
+fn discarded_parent_recheck_cut_marks_classification_incomplete() {
+    let classify = |name, limit| {
+        let v = json_with_env(
+            "classify",
+            PAIR_MS,
+            &fixture(name),
+            &[("RUSTDL_REFIRE_CHECK_LIMIT", limit)],
+        );
+        assert_eq!(v["incomplete"], true, "{name}: {v}");
+        v
+    };
+    classify("876_late_maximum_ctl", "1");
+    assert_ring_subsumption(&classify("881_ring_sub", "8"));
 }

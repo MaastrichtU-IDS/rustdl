@@ -19,7 +19,7 @@ The latest full run classified all 1,920 files of the ORE sample with the build 
 | No answer within the run's time limit | 142 |
 | Rejected on input: 7 for an invalid IRI, 1 for nesting that is too deep | 8 |
 
-All 1,770 classifications have the same content as 0.8.2, at the same total CPU time. The number
+Every file that both 0.8.2 and this build answered has the same content, at the same total CPU time. The number
 of `incomplete` files varies with machine load.
 
 Three gaps follow from this table:
@@ -30,11 +30,13 @@ Three gaps follow from this table:
    checking the model. See
    [wedge-trusted-sat-not-validated](known-limitations/wedge-trusted-sat-not-validated.md).
 2. **142 files get no answer.** Nobody has sorted the current set by cause.
-3. **The wedge can still miss things without knowing it.** The open case is
-   [#876](https://github.com/MaastrichtU-IDS/rustdl/issues/876): an empty class is missed when a
-   constraint arrives late. Earlier cases of the same kind, such as
-   [#661](https://github.com/MaastrichtU-IDS/rustdl/issues/661), are fixed. Fixing one shape at a
-   time works, but does not show that no other shape is left.
+3. **The wedge can still miss things without knowing it.** Open cases are
+   [#876](https://github.com/MaastrichtU-IDS/rustdl/issues/876) (a constraint that arrives late),
+   [#883](https://github.com/MaastrichtU-IDS/rustdl/issues/883) (reflexive roles) and part of
+   [#674](https://github.com/MaastrichtU-IDS/rustdl/issues/674) (role chains). The shapes reported
+   in [#661](https://github.com/MaastrichtU-IDS/rustdl/issues/661) are fixed, but its cause remains:
+   the wedge's model is still not checked. Fixing one shape at a time works, but does not show that
+   no other shape is left.
 
 ## Rules for all work below
 
@@ -53,13 +55,15 @@ Three gaps follow from this table:
 
 - **Pull requests:** [#877](https://github.com/MaastrichtU-IDS/rustdl/pull/877), then
   [#880](https://github.com/MaastrichtU-IDS/rustdl/pull/880), then
-  [#881](https://github.com/MaastrichtU-IDS/rustdl/pull/881). They fix the misses in #876.
+  [#881](https://github.com/MaastrichtU-IDS/rustdl/pull/881). They fix
+  most of the misses in #876. #877 first needs a fix for a subsumption it loses, and #880 for an
+  empty class it loses. Four related shapes are still missed afterwards, also on `main`.
 - **Known cost:** the three together make GALEN about 12% slower (median 8.7 s to 9.8 s). No
   single hot spot was found. Winning this back is follow-up work.
 - **Also open:** [#883](https://github.com/MaastrichtU-IDS/rustdl/issues/883), empty classes missed
   when a role is reflexive through two inverse declarations.
-- **Done when:** all three are reviewed and merged, every reproduction in #876 is a test, and #883
-  is fixed.
+- **Done when:** all three are reviewed and merged, every reproduction in #876 is a test, no
+  answer is lost against `main`, and #883 is fixed.
 
 ### 1. Sort the 142 timeouts by cause
 
@@ -115,11 +119,14 @@ request with its own full ORE run.
 
 ### 4. Incremental classification ([#777](https://github.com/MaastrichtU-IDS/rustdl/issues/777))
 
-- **Goal:** after a small edit, reuse earlier results instead of classifying again.
-- **Depends on:** the checker in priority 2. A model may be reused only if it is checked against
-  the edited ontology.
+- **Shipped in 0.8.0, experimental:** after additions and removals, rustdl reuses results that the
+  edit cannot affect. It works for a limited EL-style fragment and rebuilds in all other cases. It is
+  available as `rustdl incremental` and as an option in the Protégé plugin.
+- **Goal:** reuse results outside that fragment as well.
+- **Depends on:** the checker in priority 2, for reusing models. A model may be reused only if it is
+  checked against the edited ontology.
 - **Done when:** a random sequence of edits always gives the same content as a fresh
-  classification, and typical edits are measurably faster.
+  classification, and typical edits outside the EL-style fragment are measurably faster.
 
 ### 5. Known slow spots
 
@@ -140,7 +147,7 @@ request with its own full ORE run.
 | 2. Inverse-role rules (item 6) | now | other changes to saturation |
 | 2. Scheduling (item 7) | after items 1 to 5 | other changes to `classify.rs` |
 | 3. Assurance | now | nothing |
-| 4. Incremental | after the checker lands | 2, item 5 (shared model storage) |
+| 4. Incremental, beyond EL | after the checker lands | 2, item 5 (shared model storage) |
 
 Only one series at a time should change deadlines, `incomplete` reporting or candidate order in
 `classify.rs`.

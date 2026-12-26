@@ -27,9 +27,9 @@ use horned_owl::io::ParserConfiguration;
 use horned_owl::io::ofn::reader::read as read_ofn;
 use horned_owl::io::omn::AsManchester;
 use horned_owl::io::omn::reader::read as read_omn;
-use horned_owl::io::owx::reader::read as read_owx;
 use horned_owl::model::{AnnotationSubject, AnnotationValue, Component, RcStr};
 use horned_owl::ontology::set::SetOntology;
+use owl_dl_core::owx::read_owx;
 use owl_dl_core::rdf::read_rdf_xml;
 use owl_dl_reasoner::justify::{Entailment, JustifyOutcome, Verdict};
 use owl_dl_reasoner::{
@@ -702,7 +702,7 @@ fn parse_ofn(path: &Path) -> Result<SetOntology<RcStr>> {
     let mut reader = std::io::Cursor::new(&src);
     let cfg = ParserConfiguration::default();
     let ontology: SetOntology<RcStr> = match format {
-        OntFormat::Owx => read_owx(&mut reader, cfg)
+        OntFormat::Owx => read_owx(&src)
             .map(|(o, _)| o)
             .map_err(|e| parse_error("OWX", path, &e))?,
         OntFormat::RdfXml => {
@@ -759,7 +759,7 @@ fn parse_ofn_with_pm(path: &Path) -> Result<(SetOntology<RcStr>, PrefixMapping)>
     let mut reader = std::io::Cursor::new(&src);
     let cfg = ParserConfiguration::default();
     let parsed = match format {
-        OntFormat::Owx => read_owx(&mut reader, cfg).map_err(|e| parse_error("OWX", path, &e)),
+        OntFormat::Owx => read_owx(&src).map_err(|e| parse_error("OWX", path, &e)),
         OntFormat::RdfXml => read_rdf_xml(src.as_bytes())
             .map(|o| (o, PrefixMapping::default()))
             .map_err(|e| parse_error("RDF/XML", path, &e)),

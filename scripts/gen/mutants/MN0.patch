@@ -1,5 +1,7 @@
 # MN0 (#630) discards the first queue after deduplication. In nominal pools
 # only nominal-target generators can enter it. With nominal-first off they survive.
+# base: 080b53c9
+# rebased: #880 renamed the nominal queue priority to GenPriority::First.
 diff --git a/crates/owl-dl-tableau/src/hyper.rs b/crates/owl-dl-tableau/src/hyper.rs
 --- a/crates/owl-dl-tableau/src/hyper.rs
 +++ b/crates/owl-dl-tableau/src/hyper.rs

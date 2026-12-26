@@ -6,6 +6,10 @@ All notable changes to rustdl are documented here. Format is based on
 
 ## [Unreleased]
 
+### Added
+- [`rustdl finite-model`](docs/finite-model.md) searches bounded domains and independently
+  checks witnesses for consistency, class satisfiability and failed subsumption.
+
 ### Performance
 - After a parent-driven scan stall, give each remaining disjunct up to 1,024 steps
   to find an independent contradiction before the wedge retries (#868).

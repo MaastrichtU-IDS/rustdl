@@ -881,10 +881,10 @@ struct WorklistEngine {
     /// Built once alongside `role_super`; eliminates the O(k) `slice::contains`
     /// call that dominated the profile post-fix1 at ~21% for galen.
     role_super_bitset: Vec<FixedBitSet>,
-    /// Dense per-class indices into `rules.conjunctive_triggers`.
-    conjunctive_by_body: Vec<Vec<usize>>,
-    /// Dense per-class indices into `rules.conjunctive_unsat`.
-    conjunctive_unsat_by_body: Vec<Vec<usize>>,
+    /// Indices into `rules.conjunctive_triggers`, by body.
+    conjunctive_by_body: ConjunctionIndex,
+    /// Indices into `rules.conjunctive_unsat`, by body.
+    conjunctive_unsat_by_body: ConjunctionIndex,
     /// Dense per-class indices into `rules.existential_triggers`.
     existential_triggers_by_body: Vec<Vec<usize>>,
     /// Dense per-class list of classes disjoint from each class.
@@ -956,6 +956,95 @@ struct WorklistEngine {
     proof_trace: Option<ProofTrace>,
 }
 
+/// Conjunctions by body class: `(b₁ ⊓ … ⊓ bₙ)` number `i` is listed under each `bₖ`.
+///
+/// A class can be a body of thousands of conjunctions, and each new `C ⊑ D` asks which of
+/// those with body `D` are complete for `C`.  So a long list is also indexed by a second
+/// body: `C` then looks up its own subsumers instead of testing every conjunction.
+#[derive(Clone)]
+struct ConjunctionIndex {
+    by_body: Vec<Vec<usize>>,
+    /// `(body, partner)` for the bodies with more than [`Self::SCAN_MAX`] conjunctions.
+    /// The partner is one other body, or the body itself if there is no other.
+    by_partner: hashbrown::HashMap<(ClassId, ClassId), Vec<usize>>,
+}
+
+impl ConjunctionIndex {
+    const SCAN_MAX: usize = 32;
+
+    fn new<'a>(
+        num_classes: usize,
+        count: usize,
+        bodies_of: impl Fn(usize) -> &'a [ClassId],
+    ) -> Self {
+        let mut index = Self {
+            by_body: vec![Vec::new(); num_classes],
+            by_partner: hashbrown::HashMap::new(),
+        };
+        for i in 0..count {
+            index.add(i, &bodies_of);
+        }
+        index
+    }
+
+    fn grow_to(&mut self, num_classes: usize) {
+        if self.by_body.len() < num_classes {
+            self.by_body.resize_with(num_classes, Vec::new);
+        }
+    }
+
+    /// List conjunction `i`, which must be higher than the ones listed so far.
+    fn add<'a>(&mut self, i: usize, bodies_of: impl Fn(usize) -> &'a [ClassId]) {
+        for &body in bodies_of(i) {
+            let list = &mut self.by_body[body.index() as usize];
+            list.push(i);
+            let unindexed = match list.len() {
+                ..=Self::SCAN_MAX => continue,
+                len if len == Self::SCAN_MAX + 1 => &list[..],
+                len => &list[len - 1..],
+            };
+            for &j in unindexed {
+                let partner = bodies_of(j).iter().copied().find(|&b| b != body);
+                self.by_partner
+                    .entry((body, partner.unwrap_or(body)))
+                    .or_default()
+                    .push(j);
+            }
+        }
+    }
+
+    /// Conjunctions with body `d` whose bodies are all subsumers of `c`, ascending.
+    /// `d` itself must already be one.
+    fn complete<'a>(
+        &self,
+        d: ClassId,
+        c: ClassId,
+        subsumers: &IdMatrix,
+        bodies_of: impl Fn(usize) -> &'a [ClassId],
+    ) -> Vec<usize> {
+        let ci = c.index() as usize;
+        let holds = |i: &usize| {
+            bodies_of(*i)
+                .iter()
+                .all(|b| subsumers.contains(ci, b.index()))
+        };
+        let list = &self.by_body[d.index() as usize];
+        if list.len() <= Self::SCAN_MAX || list.len() <= subsumers.row_len(ci) {
+            return list.iter().copied().filter(holds).collect();
+        }
+        let mut out: Vec<usize> = subsumers
+            .row_ascending(ci)
+            .into_iter()
+            .filter_map(|e| self.by_partner.get(&(d, ClassId::new(e))))
+            .flatten()
+            .copied()
+            .filter(holds)
+            .collect();
+        out.sort_unstable();
+        out
+    }
+}
+
 /// The chain rule's step from a tail's pair `(r2', T)` to the derived pair `(sup, T)`,
 /// remembered per super-role: chains take it tens of millions of times.
 #[derive(Clone, Default)]
@@ -1013,18 +1102,14 @@ impl WorklistEngine {
         record_proofs: bool,
         proof_trace: Option<ProofTrace>,
     ) -> Self {
-        let mut conjunctive_by_body: Vec<Vec<usize>> = vec![Vec::new(); num_total_classes];
-        for (idx, trigger) in rules.conjunctive_triggers.iter().enumerate() {
-            for &body in &trigger.bodies {
-                conjunctive_by_body[body.index() as usize].push(idx);
-            }
-        }
-        let mut conjunctive_unsat_by_body: Vec<Vec<usize>> = vec![Vec::new(); num_total_classes];
-        for (idx, rule) in rules.conjunctive_unsat.iter().enumerate() {
-            for &body in &rule.bodies {
-                conjunctive_unsat_by_body[body.index() as usize].push(idx);
-            }
-        }
+        let conjunctive_by_body =
+            ConjunctionIndex::new(num_total_classes, rules.conjunctive_triggers.len(), |t| {
+                &rules.conjunctive_triggers[t].bodies
+            });
+        let conjunctive_unsat_by_body =
+            ConjunctionIndex::new(num_total_classes, rules.conjunctive_unsat.len(), |u| {
+                &rules.conjunctive_unsat[u].bodies
+            });
         let mut existential_triggers_by_body: Vec<Vec<usize>> = vec![Vec::new(); num_total_classes];
         for (idx, trigger) in rules.existential_triggers.iter().enumerate() {
             existential_triggers_by_body[trigger.body.index() as usize].push(idx);
@@ -1245,12 +1330,8 @@ impl WorklistEngine {
                 q.bwd.grow_to(needed);
             }
             self.facts.grow_to(needed);
-            while self.conjunctive_by_body.len() < needed {
-                self.conjunctive_by_body.push(Vec::new());
-            }
-            while self.conjunctive_unsat_by_body.len() < needed {
-                self.conjunctive_unsat_by_body.push(Vec::new());
-            }
+            self.conjunctive_by_body.grow_to(needed);
+            self.conjunctive_unsat_by_body.grow_to(needed);
             while self.existential_triggers_by_body.len() < needed {
                 self.existential_triggers_by_body.push(Vec::new());
             }
@@ -1261,10 +1342,8 @@ impl WorklistEngine {
         }
         // Index any new conjunctive triggers into conjunctive_by_body.
         for added_idx in before_conjunctive..self.rules.conjunctive_triggers.len() {
-            let bodies = self.rules.conjunctive_triggers[added_idx].bodies.clone();
-            for b in bodies {
-                self.conjunctive_by_body[b.index() as usize].push(added_idx);
-            }
+            self.conjunctive_by_body
+                .add(added_idx, |t| &self.rules.conjunctive_triggers[t].bodies);
         }
         // Tripwire: `introduce` must never append a ConjunctiveUnsat rule at runtime.
         // If it ever does, the rule would be silently un-indexed and silently dropped —
@@ -2018,13 +2097,14 @@ impl WorklistEngine {
         }
         // Conjunctive triggers: every trigger with D in its body
         // list may now fire on C if C has all the other bodies too.
-        if let Some(trigger_idxs) = Some(self.conjunctive_by_body[d.index() as usize].clone()) {
-            for tidx in trigger_idxs {
+        {
+            let complete =
+                self.conjunctive_by_body
+                    .complete(d, c, &self.subsumers.subsumers, |t| {
+                        &self.rules.conjunctive_triggers[t].bodies
+                    });
+            for tidx in complete {
                 let trigger = &self.rules.conjunctive_triggers[tidx];
-                if trigger
-                    .bodies
-                    .iter()
-                    .all(|b| self.subsumers.contains(c, *b))
                 {
                     let head = trigger.head;
                     // Proof: Sub(C,Bi) for each body ⟹ Sub(C,head)
@@ -2054,12 +2134,14 @@ impl WorklistEngine {
         }
         // Conjunctive unsat (`And(b₁…bₙ) ⊑ ⊥`): every rule with D in its body
         // list may now fire on C if C has all the other bodies too.
-        for ridx in self.conjunctive_unsat_by_body[d.index() as usize].clone() {
-            if self.rules.conjunctive_unsat[ridx]
-                .bodies
-                .iter()
-                .all(|b| self.subsumers.contains(c, *b))
-            {
+        {
+            let complete =
+                self.conjunctive_unsat_by_body
+                    .complete(d, c, &self.subsumers.subsumers, |u| {
+                        &self.rules.conjunctive_unsat[u].bodies
+                    });
+            // `enqueue_unsat` is idempotent: the first rule is enough.
+            if let Some(&ridx) = complete.first() {
                 if self.record_proofs && !self.subsumers.unsatisfiable.contains(c.index() as usize)
                 {
                     let premises: Vec<DerivedFact> = self.rules.conjunctive_unsat[ridx]
@@ -2082,7 +2164,6 @@ impl WorklistEngine {
                     }
                 }
                 self.enqueue_unsat(c);
-                break; // enqueue_unsat is idempotent; remaining rules for c are pointless
             }
         }
         // Disjointness: if any class disjoint from D is already a
@@ -8480,6 +8561,49 @@ mod tests {
         let min0_bot = pool.min(0, r, bot);
         assert_eq!(min0_bot, top, "≥0 r.C folds to ⊤ at intern time");
         assert!(!concept_is_provably_bot(min0_bot, &pool), "≥0 r.⊥ is ⊤");
+    }
+
+    /// Long lists take the partner lookup: same conjunctions, same order as testing each.
+    /// Sabotage: dropping the sort, or indexing only new entries past `SCAN_MAX`, fails.
+    #[test]
+    fn conjunction_index_finds_what_a_scan_finds() {
+        let id = ClassId::new;
+        let hub = id(0);
+        // Two and three bodies in either position, the hub alone, and the hub twice.
+        let mut bodies: Vec<Vec<ClassId>> = vec![vec![hub], vec![hub, hub]];
+        for k in 0..60u32 {
+            bodies.push(match k % 3 {
+                0 => vec![hub, id(1 + (k * 7) % 20)],
+                1 => vec![id(1 + (k * 5) % 20), hub],
+                _ => vec![id(1 + k % 20), hub, id(1 + (k * 3) % 20)],
+            });
+        }
+        bodies.push(vec![id(1), id(2)]);
+        let bodies_of = |i: usize| &bodies[i][..];
+        let index = ConjunctionIndex::new(30, bodies.len(), bodies_of);
+        assert!(!index.by_partner.is_empty());
+        for c in 0..30u32 {
+            let mut subsumers = IdMatrix::with_capacity(30);
+            subsumers.insert(c as usize, 0);
+            for e in 1..=20 {
+                if (e * 11 + c) % 4 == 0 {
+                    subsumers.insert(c as usize, e);
+                }
+            }
+            for d in subsumers.row_ascending(c as usize) {
+                let want: Vec<usize> = (0..bodies.len())
+                    .filter(|&i| bodies[i].contains(&id(d)))
+                    .filter(|&i| {
+                        bodies[i]
+                            .iter()
+                            .all(|b| subsumers.contains(c as usize, b.index()))
+                    })
+                    .collect();
+                let mut got = index.complete(id(d), id(c), &subsumers, bodies_of);
+                got.dedup();
+                assert_eq!(got, want, "c={c} d={d}");
+            }
+        }
     }
 
     #[test]

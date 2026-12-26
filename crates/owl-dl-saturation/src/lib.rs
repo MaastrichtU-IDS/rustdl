@@ -61,6 +61,7 @@
 //! tableau on the misses.
 
 pub mod proof;
+mod rows;
 pub mod seed_sat;
 pub mod unlowered;
 pub use unlowered::Unlowered;
@@ -74,6 +75,8 @@ use owl_dl_core::{
 };
 
 use proof::{AxiomRef, DerivedFact, ElRule, Inference, ProofTrace};
+use rows::{Row, RowRef};
+use smallvec::SmallVec;
 
 /// Read `RUSTDL_PROOF` once and cache it.  Default OFF.
 fn proof_enabled() -> bool {
@@ -106,10 +109,8 @@ fn proof_enabled() -> bool {
 /// growth step of a subject's merged atom set.  On small random functional-role
 /// ontologies that grew the class universe by up to 58% and cost up to 10× the
 /// CPU (139 → 220 classes, 7.3 → 78 s).  The price of this form is TWO more
-/// `n × n` bit matrices, the queued pairs and their transpose (dense up to
-/// [`IdMatrix::DENSE_MAX`] classes), allocated on the first push: up to
-/// `2·n²/8` bytes, e.g. `ore_ont_5612` (45k classes) peaks at 1,143 MB against
-/// 717 MB without the flag (+59%).
+/// matrices, the queued pairs and their transpose, allocated on the first push
+/// and stored like the closure itself (see [`IdMatrix`]).
 #[must_use]
 pub fn enqueue_dedup_enabled() -> bool {
     std::env::var_os("RUSTDL_SAT_ENQUEUE_DEDUP").is_none_or(|v| v != "0")
@@ -140,8 +141,7 @@ pub fn enqueue_dedup_enabled() -> bool {
 /// change.  The one visible difference is
 /// the [`sat_work_clock_enabled`] stride: candidates already known no longer
 /// pass through `push_subsumer`, so they no longer count as work (pops still
-/// do).  The sparse representation (more than [`IdMatrix::DENSE_MAX`] classes)
-/// falls back to a filtered scan and gains nothing.
+/// do).
 #[must_use]
 pub fn trans_diff_enabled() -> bool {
     std::env::var_os("RUSTDL_SAT_TRANS_DIFF").is_none_or(|v| v != "0")
@@ -823,8 +823,8 @@ struct WorklistEngine {
     subsumed_by: IdMatrix,
     /// `RUSTDL_SAT_ENQUEUE_DEDUP`: every `(C, D)` ever pushed onto
     /// `todo_subsumer`, and its transpose. Allocated on the first push with the
-    /// flag on; never cleared (a popped pair is in `subsumers`, so a re-push
-    /// would be a no-op).
+    /// flag on; never cleared, so it is a superset of `subsumers`: pairs are
+    /// recorded only when they pop.
     queued: Option<QueuedPairs>,
 
     facts: Vec<ExistentialFact>,
@@ -1684,10 +1684,9 @@ impl WorklistEngine {
 
     /// Push `(c, d)` onto the subsumer worklist if not yet asserted.
     fn enqueue_subsumer(&mut self, c: ClassId, d: ClassId) {
-        // `contains` filters pairs already popped; a pair queued but not yet
-        // popped is not in `subsumers`, so only the dedup flag's queued-bit in
-        // `push_subsumer` stops it re-entering.
-        if self.subsumers.contains(c, d) {
+        // With the dedup flag the queued-bit in `push_subsumer` already covers the
+        // pairs popped so far; without it, `contains` filters them here.
+        if !self.enqueue_dedup && self.subsumers.contains(c, d) {
             return;
         }
         self.push_subsumer(c, d);
@@ -1895,11 +1894,8 @@ impl WorklistEngine {
             // from a seed that records no step must still get its transitivity
             // step here, as in the flag-off run.
             let rows = match self.queued.as_ref().filter(|_| !self.record_proofs) {
-                Some(q) => row_minus_all(
-                    &self.subsumers.subsumers,
-                    di,
-                    &[(&self.subsumers.subsumers, ci), (&q.fwd, ci)],
-                ),
+                // The queued pairs include the recorded ones.
+                Some(q) => row_minus_all(&self.subsumers.subsumers, di, &[(&q.fwd, ci)]),
                 None => self.subsumers.subsumers.row_minus(di, ci),
             };
             rows.into_iter().map(ClassId::new).collect()
@@ -1930,11 +1926,7 @@ impl WorklistEngine {
             // from a seed that records no step must still get its transitivity
             // step here, as in the flag-off run.
             let rows = match self.queued.as_ref().filter(|_| !self.record_proofs) {
-                Some(q) => row_minus_all(
-                    &self.subsumed_by,
-                    ci,
-                    &[(&self.subsumed_by, di), (&q.bwd, di)],
-                ),
+                Some(q) => row_minus_all(&self.subsumed_by, ci, &[(&q.bwd, di)]),
                 None => self.subsumed_by.row_minus(ci, di),
             };
             rows.into_iter().map(ClassId::new).collect()
@@ -3177,127 +3169,100 @@ fn supers_of(role_super: &[Box<[RoleId]>], r: RoleId) -> &[RoleId] {
 #[derive(Debug, Clone)]
 /// Row-major square boolean matrix over class ids, with a **size-adaptive
 /// representation**: a dense `Vec<FixedBitSet>` (each row `n` bits) when the
-/// class universe is small — O(1) `contains`, the fast path the EL niche relies
-/// on — and a sparse `Vec<HashSet<u32>>` (per-row set) when `n` is large, where
-/// a dense `n × n`-bit matrix would cost tens–hundreds of GB (e.g. ORE giants
-/// with 148k–981k classes). Semantically identical either way; row iteration is
-/// **ascending** in both (matching `FixedBitSet::ones()`) so callers/output are
-/// byte-identical across representations.
+/// class universe is small, and one [`Row`] per class above
+/// [`IdMatrix::DENSE_MAX`], where most rows hold a handful of ids and a full
+/// `n × n`-bit matrix costs both memory and the time to scan it.  Semantically
+/// identical either way; row iteration is **ascending** in both (matching
+/// `FixedBitSet::ones()`) so callers/output are byte-identical across
+/// representations.
 enum IdMatrix {
     Dense(Vec<FixedBitSet>),
-    Sparse(Vec<hashbrown::HashSet<u32>>),
+    Rows(Vec<Row>),
 }
 
 impl IdMatrix {
-    /// Dense whenever the full `n × n`-bit matrix stays modest; sparse above.
-    /// The threshold keeps every EL/Horn corpus ontology (thousands of classes)
-    /// dense — a dense row is a single cache-friendly bit-test — and only the
-    /// giant SROIQ `TBox`es cross into the sparse (memory-bounded) rep.
-    const DENSE_MAX: usize = 50_000;
+    /// Up to here a dense row is at most 1 KB (16 cache lines) and the whole
+    /// matrix 8 MB, so the branch-free bit test wins.
+    const DENSE_MAX: usize = 8192;
+    /// Up to here a long row becomes a bitset at once (at most 6 KB); above, only
+    /// when the bitset is no larger than the hash set it replaces.
+    const LONG_ROWS_ARE_BITS_MAX: usize = 50_000;
 
     fn with_capacity(n: usize) -> Self {
         if n <= Self::DENSE_MAX {
-            let mut rows = Vec::with_capacity(n);
-            for _ in 0..n {
-                rows.push(FixedBitSet::with_capacity(n));
-            }
-            IdMatrix::Dense(rows)
+            IdMatrix::Dense(vec![FixedBitSet::with_capacity(n); n])
         } else {
-            IdMatrix::Sparse(vec![hashbrown::HashSet::default(); n])
+            IdMatrix::Rows(vec![Row::default(); n])
         }
     }
 
     /// Insert `j` into row `i`; return `true` iff it was newly added.
     fn insert(&mut self, i: usize, j: u32) -> bool {
         match self {
-            IdMatrix::Dense(rows) => !rows[i].put(j as usize),
-            IdMatrix::Sparse(rows) => rows[i].insert(j),
+            IdMatrix::Dense(rows) => {
+                let n = rows.len();
+                let bits = &mut rows[i];
+                if j as usize >= bits.len() {
+                    bits.grow(n.max(j as usize + 1));
+                }
+                !bits.put(j as usize)
+            }
+            IdMatrix::Rows(rows) => {
+                let n = rows.len();
+                rows[i].insert(j, n, Self::LONG_ROWS_ARE_BITS_MAX)
+            }
         }
     }
 
     fn contains(&self, i: usize, j: u32) -> bool {
         match self {
-            IdMatrix::Dense(rows) => rows
-                .get(i)
-                .is_some_and(|bs| (j as usize) < bs.len() && bs.contains(j as usize)),
-            IdMatrix::Sparse(rows) => rows.get(i).is_some_and(|s| s.contains(&j)),
+            // `FixedBitSet::contains` is false past the end of the row.
+            IdMatrix::Dense(rows) => rows.get(i).is_some_and(|bs| bs.contains(j as usize)),
+            IdMatrix::Rows(rows) => rows.get(i).is_some_and(|r| r.contains(j)),
         }
     }
 
     fn row_len(&self, i: usize) -> usize {
         match self {
             IdMatrix::Dense(rows) => rows.get(i).map_or(0, |bs| bs.count_ones(..)),
-            IdMatrix::Sparse(rows) => rows.get(i).map_or(0, hashbrown::HashSet::len),
+            IdMatrix::Rows(rows) => rows.get(i).map_or(0, Row::len),
         }
     }
 
     /// Row `i`'s members in **ascending** id order (matches `FixedBitSet::ones()`
     /// for both reps, so output stays deterministic / byte-identical).
     fn row_ascending(&self, i: usize) -> Vec<u32> {
-        match self {
-            IdMatrix::Dense(rows) => rows.get(i).map_or_else(Vec::new, |bs| {
-                bs.ones()
-                    .map(|x| u32::try_from(x).expect("class id fits in u32"))
-                    .collect()
-            }),
-            IdMatrix::Sparse(rows) => rows.get(i).map_or_else(Vec::new, |s| {
-                let mut v: Vec<u32> = s.iter().copied().collect();
-                v.sort_unstable();
-                v
-            }),
-        }
+        row_minus_all(self, i, &[])
     }
 
     /// #688: the members of row `a` that are NOT in row `b`, **ascending** (the
-    /// order of [`Self::row_ascending`]).  Dense rows are compared a word at a
-    /// time; sparse rows fall back to a filtered scan.  A missing row `a` is
-    /// empty; a missing row `b` subtracts nothing.
+    /// order of [`Self::row_ascending`]).  A missing row `a` is empty; a missing
+    /// row `b` subtracts nothing.
     fn row_minus(&self, a: usize, b: usize) -> Vec<u32> {
+        row_minus_all(self, a, &[(self, b)])
+    }
+
+    fn row_ref(&self, i: usize) -> RowRef<'_> {
         match self {
-            IdMatrix::Dense(rows) => {
-                let Some(ra) = rows.get(a) else {
-                    return Vec::new();
-                };
-                let wb: &[usize] = rows.get(b).map_or(&[], FixedBitSet::as_slice);
-                let mut out = Vec::new();
-                for (wi, &w) in ra.as_slice().iter().enumerate() {
-                    // `grow_to` widens every dense row together, so the rows have
-                    // the same word count; the `0` arm is defensive.
-                    let mut m = w & !wb.get(wi).copied().unwrap_or(0);
-                    while m != 0 {
-                        let bit = m.trailing_zeros() as usize;
-                        out.push(
-                            u32::try_from(wi * usize::BITS as usize + bit)
-                                .expect("class id fits in u32"),
-                        );
-                        m &= m - 1;
-                    }
-                }
-                out
-            }
-            IdMatrix::Sparse(_) => {
-                let mut v = self.row_ascending(a);
-                v.retain(|&j| !self.contains(b, j));
-                v
-            }
+            IdMatrix::Dense(rows) => rows
+                .get(i)
+                .map_or(RowRef::Short(&[]), |b| RowRef::Bits(b.as_slice())),
+            IdMatrix::Rows(rows) => rows.get(i).map_or(RowRef::Short(&[]), Row::as_ref),
         }
     }
 
-    /// Grow to at least `needed` rows. Dense rows also widen to `needed` bits;
-    /// sparse rows carry no width, so this only appends empty rows.
+    /// Grow to at least `needed` rows.  A runtime synthetic calls this once each,
+    /// so existing rows are not widened here: an insert widens its own row.
     fn grow_to(&mut self, needed: usize) {
         match self {
             IdMatrix::Dense(rows) => {
-                for bs in rows.iter_mut() {
-                    bs.grow(needed);
-                }
                 while rows.len() < needed {
                     rows.push(FixedBitSet::with_capacity(needed));
                 }
             }
-            IdMatrix::Sparse(rows) => {
-                while rows.len() < needed {
-                    rows.push(hashbrown::HashSet::default());
+            IdMatrix::Rows(rows) => {
+                if rows.len() < needed {
+                    rows.resize_with(needed, Row::default);
                 }
             }
         }
@@ -3314,51 +3279,16 @@ struct QueuedPairs {
 }
 
 /// #688: the members of `base`'s row `a` that are in none of the `minus`
-/// rows, ascending.  Word-parallel when every matrix is dense; otherwise a
-/// filtered scan.  [`IdMatrix::row_minus`] is the one-matrix case.
+/// rows, ascending.  [`IdMatrix::row_minus`] is the one-matrix case.
 fn row_minus_all(base: &IdMatrix, a: usize, minus: &[(&IdMatrix, usize)]) -> Vec<u32> {
-    let dense_rows: Option<Vec<&[usize]>> = minus
-        .iter()
-        .map(|(m, r)| match m {
-            IdMatrix::Dense(rows) => Some(rows.get(*r).map_or(&[][..], FixedBitSet::as_slice)),
-            IdMatrix::Sparse(_) => None,
-        })
-        .collect();
-    if let (IdMatrix::Dense(rows), Some(sub)) = (base, dense_rows) {
-        {
-            let Some(ra) = rows.get(a) else {
-                return Vec::new();
-            };
-            let mut out = Vec::new();
-            for (wi, &w) in ra.as_slice().iter().enumerate() {
-                let mut m = w;
-                for r in &sub {
-                    m &= !r.get(wi).copied().unwrap_or(0);
-                }
-                while m != 0 {
-                    let bit = m.trailing_zeros() as usize;
-                    out.push(
-                        u32::try_from(wi * usize::BITS as usize + bit)
-                            .expect("class id fits in u32"),
-                    );
-                    m &= m - 1;
-                }
-            }
-            out
-        }
-    } else {
-        let mut v = base.row_ascending(a);
-        v.retain(|&j| !minus.iter().any(|(m, r)| m.contains(*r, j)));
-        v
-    }
+    let minus: SmallVec<[RowRef<'_>; 2]> = minus.iter().map(|&(m, r)| m.row_ref(r)).collect();
+    base.row_ref(a).minus(&minus)
 }
 
 #[derive(Debug, Clone)]
 #[allow(clippy::struct_field_names)] // `subsumers: IdMatrix` inside `Subsumers` is the clearest name
 pub struct Subsumers {
-    /// Size-adaptive `subsumers[i] ∋ j` iff `class_i ⊑ class_j`. Dense for the
-    /// small (EL/Horn) common case; sparse for giant SROIQ `TBox`es where a dense
-    /// `n × n`-bit matrix would be tens–hundreds of GB. See [`IdMatrix`].
+    /// `subsumers[i] ∋ j` iff `class_i ⊑ class_j`. See [`IdMatrix`] for the storage.
     subsumers: IdMatrix,
     /// Bit i set iff `class_i ⊑ ⊥`.
     unsatisfiable: FixedBitSet,
@@ -8357,10 +8287,10 @@ mod tests {
     #[test]
     fn id_matrix_dense_and_sparse_are_semantically_identical() {
         // The corpus FP=0/MISSED=0 gate only exercises the DENSE path (every
-        // fixture is < DENSE_MAX classes), so pin the SPARSE path's semantics
+        // fixture is < DENSE_MAX classes), so pin the per-row path's semantics
         // directly against dense: same insert-return, contains, row_ascending.
         let mut dense = IdMatrix::Dense(vec![FixedBitSet::with_capacity(10); 10]);
-        let mut sparse = IdMatrix::Sparse(vec![hashbrown::HashSet::default(); 10]);
+        let mut sparse = IdMatrix::Rows(vec![Row::default(); 10]);
         // Insert the same edges (out of order, with duplicates) into both.
         let edges = [(1u32, 7u32), (1, 3), (1, 7), (4, 0), (1, 3), (9, 2)];
         for &(i, j) in &edges {
@@ -8471,7 +8401,7 @@ mod tests {
         ));
         assert!(matches!(
             IdMatrix::with_capacity(IdMatrix::DENSE_MAX + 1),
-            IdMatrix::Sparse(_)
+            IdMatrix::Rows(_)
         ));
     }
 
@@ -9130,7 +9060,7 @@ Ontology(<http://rustdl.test/seedroute>\n\
         };
         for &(n, grown) in &[(1usize, 3usize), (7, 70), (64, 64), (65, 130), (150, 200)] {
             let mut dense = IdMatrix::with_capacity(n);
-            let mut sparse = IdMatrix::Sparse(vec![hashbrown::HashSet::default(); n]);
+            let mut sparse = IdMatrix::Rows(vec![Row::default(); n]);
             for phase in 0..2 {
                 let width = if phase == 0 { n } else { grown };
                 for _ in 0..(width * 4) {
@@ -9174,7 +9104,7 @@ Ontology(<http://rustdl.test/seedroute>\n\
                 if dense {
                     IdMatrix::with_capacity(n)
                 } else {
-                    IdMatrix::Sparse(vec![hashbrown::HashSet::default(); n])
+                    IdMatrix::Rows(vec![Row::default(); n])
                 }
             };
             let mut ms = [mk(true), mk(true), mk(true), mk(false), mk(false)];

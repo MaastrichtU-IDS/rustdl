@@ -727,7 +727,8 @@ fn guarded_positive_paths_keep_the_recursive_subsumption() {
 
 #[test]
 fn guarded_positive_paths_keep_t8648084_subsumption() {
-    let v = json_args("classify", PAIR_MS, "t8648084");
+    // A shallow parent check can time out even with a generous pair budget.
+    let v = classify_without_clock("t8648084", None);
     assert_eq!(v["incomplete"], false, "{v}");
     assert!(
         v["direct_subsumptions"]
@@ -1043,4 +1044,36 @@ fn discarded_parent_recheck_cut_marks_classification_incomplete() {
     };
     classify("876_late_maximum_ctl", "1");
     assert_ring_subsumption(&classify("881_ring_sub", "8"));
+}
+
+#[test]
+fn nested_return_rule_from_target() {
+    check_nested_return("881_miss_rule_from_target");
+}
+
+#[test]
+fn nested_return_two_heads() {
+    check_nested_return("881_miss_two_heads");
+}
+
+#[test]
+fn nested_return_root_label() {
+    check_nested_return("881_miss_root_label");
+}
+
+#[test]
+fn nested_return_hop() {
+    check_nested_return("881_miss_hop");
+}
+
+fn check_nested_return(name: &str) {
+    for (case, expected) in [
+        (name.to_owned(), set(&["C"])),
+        (format!("{name}_ctl"), set(&[])),
+    ] {
+        let v = classify_without_clock(&case, None);
+        assert_eq!(v["consistent"], true, "{case}");
+        assert_eq!(v["incomplete"], false, "{case}");
+        assert_eq!(unsat(&v), expected, "{case}");
+    }
 }

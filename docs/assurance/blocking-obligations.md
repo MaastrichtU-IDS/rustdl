@@ -157,7 +157,7 @@ argument relying on it must exclude that configuration.
 | ID and operation | Required invariant and implementation | Evidence and remaining work |
 |---|---|---|
 | W1. Backward propagation | A surplus label on $x$ must neither enable an unmet consequence at $p$ nor depend on a fact present only at $q$. Under the default scoped guard, `parent_labels_match` requires equal parents for equal children. For strict inclusion it checks selected direct return rules via `may_deliver_parent_label`. | `stacked_return_obligations_and_controls` covers the [return variants](../known-limitations/wedge-stacked-delivery.md). `missing_parent_constraint` checks selected obligations even with equal parent labels (`im1_matches_hermit`). Arbitrary parent constraints remain open. |
-| W2. Joint observation | Evaluate all copies at $p$ together. `joint_reader` can veto a candidate even before the equal-parent fast path for selected qualified maxima of one and multi-neighbour rules with denials or conclusions beyond the trigger. | `joint_readers_cover_blocker_chains_and_satisfiable_controls` and `copies_of_one_parent_are_read_together`. Open for arbitrary bounds, repeated variables and joins extending beyond one edge. |
+| W2. Joint observation | Evaluate all copies at $p$ together. `joint_reader` can veto a candidate even before the equal-parent fast path for selected qualified maxima of one and multi-neighbour rules with denials or conclusions beyond the trigger. | `joint_readers_cover_blocker_chains_and_satisfiable_controls` and `copies_of_one_parent_are_read_together`. See the [reader coverage table](#coverage-of-effects-beyond-a-blocked-copy) for nested rules. Open for arbitrary bounds, repeated variables and indistinguishable local contexts. |
 | W3. Identity and pruning | Preserve nominal uniqueness, counted witnesses and explicit differences after merges. Check `dead_blocker`, `prune_from`, `folded_sibling` and nominal visibility. A sibling merged into the parent cannot model a child known distinct from it. | `folded_sibling_765_rebuilds_hierarchy` and `a_merged_away_blocker_is_refused_only_in_a_nominal_pool`. Other merged candidates can still block without nominals. Their stale labels need a separate justification. |
 | W4. Generation and rollback | Empty queues must imply every reachable existential and minimum has distinct qualifying witnesses. `note_blocked_gen` records skips with the nominal witness guard or opt-in `RUSTDL_WEDGE_REFIRE_ALL`. General re-firing defaults off. Restore consumed work or show that re-seeding covers it. | `an_unexpanded_at_least_head_is_invalid_without_any_block` and `stacked_delivery_is_detected_even_with_refiring`. A still-blocked node never wakes up. The scoped re-seed after backtracking is a separate open case described at `wedge_refire_all_enabled`. |
 | W5. Lookup and undo | `blocked_scan_with`, `witness_still_blocks` and the read-only walk must agree on eligibility. An index must retain eligible candidates in order. Invalidate stale positive and negative decisions on growth, merge and restore. Preserve refusal side effects used by retry selection. | `the_label_index_changes_no_run`, `scoped_parent_guard_rechecks_after_child_growth`, `a_restore_drops_the_not_blocked_memo`. Open for all reachable mutation sequences. Parity with a faulty scan preserves the fault. |
@@ -310,11 +310,66 @@ can then omit a witness that matters only on the Sq side.
   follows R to the root and H to its HF successor, which must also be Z.
 
 For these filter-free two-arm trees with one extra edge and a single
-class conclusion, index the arm opposite the conclusion. Only a direct
-edge from the rule root can match the incoming edge in the parent
-comparison. This guard can require expansion but never asserts a class.
-The controls remove Sq ⊑ R⁻ and admit C. Longer paths and joins with
-repeated variables remain outside this check.
+class conclusion, index the arm opposite the conclusion. In these two rules a direct edge from the rule root
+reads the incoming edge in the parent comparison. This guard can require expansion but never asserts a class.
+The controls remove Sq ⊑ R⁻ and admit C. The next section
+extends this check to longer paths.
+
+### When the clause starts at the return target (#876, review of #881)
+
+All four cases violate W2. W7's linear path guard only indexes denials,
+so it cannot repair these positive rules. In the C probe the Sq and S0
+successors carry P. Each needs a U child in A0, which requires a W0
+witness in DA0. On the reviewed build only the S0 child gets that
+witness and the resulting A1. The Sq child uses it as a blocker. The
+missing fact that matters is the **local W0 witness**, even if A1 were
+already present. Only the Sq parent has an R edge back to C.
+
+| Fixture | Block in the trace (child/parent ← blocker/parent) | Consequence of expanding the child |
+|---|---|---|
+| `881_miss_rule_from_target` | 4/2 ← 3/1 | The clause starts at C. R⁻ leads to P, then U and W0 to DA0. This forces Z at C. Sq reaches R⁻ through Sr. |
+| `881_miss_two_heads` | 4/2 ← 3/1 | The nested U premise forces Z or Z2 at every R successor. C excludes both. |
+| `881_miss_root_label` | 4/2 ← 3/1 | DA0 implies M and the R successor is in T. Together these force L on P, then Z at C. |
+| `881_miss_hop` | 5/3 ← 4/2 | Both arms continue. Following R then H forces Z at node 1, which is already in HF. |
+
+The old nested index required exactly three edges, two arms starting at
+the clause root and one class head on the opposite arm. Instead, cut
+each potential trigger edge in a filter-free directed tree. Index it by
+signed role if a class test lies in its subtree and a head can act
+outside that subtree, or the rule is a branching denial at that centre.
+For positive rules the compared parent may itself be reached from the
+clause root. Orient each adjacent context edge from the compared parent,
+reversing the role when necessary. Check the classes at the actual
+variables, including X when it denotes the predecessor.
+
+With distinct parents, refuse reuse if the centre tests hold, the child
+can still supply a missing class or continuation, and the incoming edge
+and predecessor classes match here but not at the peer. This is a local
+necessary-context check. It never follows the continuation or asserts
+the conclusion. It retains the old star and three-edge refusals and
+uses the same base, query, cache and retry paths. The four
+`nested_return_*` CLI tests also remove the Sq role link. With that link
+absent R can be empty, so C can be inhabited.
+
+#### Coverage of effects beyond a blocked copy
+
+| Lowered shape | Guard and evidence | Limit |
+|---|---|---|
+| One edge returning a class, class choice or maximum | `may_deliver_parent_label`, `missing_parent_constraint`, delivery-edge replay, `877_label`, `876_late_maximum` | Selected direct obligations only. Replay cannot correct a still-legal block. |
+| Existential or minimum forced onto a predecessor by a maximum | `hides_a_forced_witness`, `cx2` | Selected unqualified maxima of one. |
+| Several witnesses jointly exceeding a bound | `joint_reader`, `joint_le` | Selected qualified maxima of one. A rule delivering a larger maximum differs from counting its witnesses. |
+| Guarded linear denial | `preserves_guarded_paths`, `gp4a`, `d2` | Requires an X class guard and indexed path. |
+| Star or nested branching denial, positive tree with a class, disjunction, maximum or generator head | `joint_reader`, `joint_cl`, `880_miss_a_ex`, `nested_return_indexes_effects_outside_the_trigger_subtree` and the four cases above | Requires a class premise in the outgoing trigger subtree and a distinguishing adjacent predecessor context. Linear denials stay on the path index to avoid scanning inactive guards (#836). |
+
+Still open are role-only triggers, joins with filters, arbitrary derived
+edges, effects confined to the trigger subtree that escape via another
+rule, and contexts differing only farther away or at a sibling. Equal
+local tests do not imply equal continuations. A possible diagnostic is
+to flag trusted Sat exits with a skipped generator on a role marked at
+index construction for an unsupported reader. This needs a role set and
+one membership check per skip, plus tracking the flag through retries.
+It would over-report unreachable rules and would not certify unflagged
+models. No such signal or change to `incomplete` is made here.
 
 ## Reproduction and review
 

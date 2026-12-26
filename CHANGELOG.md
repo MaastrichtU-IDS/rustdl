@@ -6,6 +6,10 @@ All notable changes to rustdl are documented here. Format is based on
 
 ## [Unreleased]
 
+### Fixed
+- Fixed missed subsumptions, empty classes and inconsistencies when reflexivity
+  or a functional role follows through multiple inverse property declarations (#883).
+
 ### Performance
 - After a parent-driven scan stall, give each remaining disjunct up to 1,024 steps
   to find an independent contradiction before the wedge retries (#868).

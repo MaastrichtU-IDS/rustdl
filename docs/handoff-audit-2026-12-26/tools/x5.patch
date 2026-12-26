@@ -1,0 +1,173 @@
+diff --git a/crates/owl-dl-reasoner/src/finite.rs b/crates/owl-dl-reasoner/src/finite.rs
+index 24f06fd9..a7ec2f40 100644
+--- a/crates/owl-dl-reasoner/src/finite.rs
++++ b/crates/owl-dl-reasoner/src/finite.rs
+@@ -343,7 +343,7 @@ impl Source {
+             solvers: std::array::from_fn(|_| std::sync::Mutex::default()),
+             parent_retry: std::env::var("RUSTDL_PARENT_RETRY").as_deref() == Ok("1"),
+             large_cap: (std::env::var("RUSTDL_LARGE_PROBE").as_deref() == Ok("1"))
+-                .then_some(Duration::from_millis(400)),
++                .then_some(Duration::from_millis(5 * 400)),
+             large_timer: Timer::default(),
+             class_probe: Timer::default(),
+             class_models: AtomicUsize::new(0),
+@@ -480,7 +480,7 @@ impl Source {
+         let start = Instant::now();
+         // Reserve part of the existing budget for a checked witness. On
+         // failure, avoid spending the entire phase on one global-budget retry.
+-        let first = Instant::now() + Duration::from_millis(2);
++        let first = Instant::now() + Duration::from_millis(5 * 2);
+         if deadline.is_some_and(|d| d <= first) {
+             let r = wedge(deadline);
+             self.wedge.record(start);
+@@ -499,7 +499,7 @@ impl Source {
+         } else {
+             let start = Instant::now();
+             let retry_end = if reserve_hierarchy {
+-                deadline.map(|d| d.min(start + Duration::from_millis(5)))
++                deadline.map(|d| d.min(start + Duration::from_millis(5 * 5)))
+             } else {
+                 deadline
+             };
+@@ -521,7 +521,7 @@ impl Source {
+             self.hits.fetch_add(1, Ordering::Relaxed);
+             return crate::LabelOracle::Finite(row);
+         }
+-        let limit = end.min(Instant::now() + Duration::from_millis(25));
++        let limit = end.min(Instant::now() + Duration::from_millis(5 * 25));
+         if let Some(row) = self.try_witness(id, Some(limit), Some(&proven), Query::Label) {
+             return crate::LabelOracle::Finite(row);
+         }
+@@ -529,7 +529,7 @@ impl Source {
+         if start >= end {
+             return crate::LabelOracle::NoVerdict;
+         }
+-        let result = wedge(end.min(start + Duration::from_millis(2)));
++        let result = wedge(end.min(start + Duration::from_millis(5 * 2)));
+         self.wedge.record(start);
+         result
+     }
+@@ -546,7 +546,7 @@ impl Source {
+         retry: bool,
+         keep: impl Fn(ClassId) -> bool,
+     ) -> Option<HashSet<ClassId>> {
+-        let limit = end.min(Instant::now() + Duration::from_millis(18));
++        let limit = end.min(Instant::now() + Duration::from_millis(5 * 18));
+         self.try_witness(
+             id,
+             Some(limit),
+@@ -631,7 +631,7 @@ impl Source {
+         if distinct < 3 || distinct != count || self.cached(id).is_some() {
+             return None;
+         }
+-        let limit = end.min(Instant::now() + Duration::from_millis(20));
++        let limit = end.min(Instant::now() + Duration::from_millis(5 * 20));
+         self.try_witness(id, Some(limit), Some(&keep), Query::Focus(4))
+     }
+ 
+@@ -766,7 +766,7 @@ impl Source {
+         }
+         self.try_witness(
+             id,
+-            Some(end.min(Instant::now() + Duration::from_millis(ms))),
++            Some(end.min(Instant::now() + Duration::from_millis(5 * ms))),
+             Some(&|other| other != target),
+             Query::Focus(size),
+         )
+@@ -784,7 +784,7 @@ impl Source {
+             self.running.fetch_sub(1, Ordering::Relaxed);
+             return None;
+         }
+-        let end = Instant::now() + Duration::from_secs(2);
++        let end = Instant::now() + Duration::from_secs(5 * 2);
+         let end = limit.map_or(end, |x| x.min(end));
+         self.attempts.fetch_add(1, Ordering::Relaxed);
+         let r = if let Some(known) = proven {
+@@ -1491,7 +1491,7 @@ mod tests {
+                 let class = s.ids[&s.names.m[&format!("<{root}>")]];
+                 let start = Instant::now();
+                 let row = s
+-                    .check_frontier(class, start + Duration::from_secs(2), &targets, true)
++                    .check_frontier(class, start + Duration::from_secs(5 * 2), &targets, true)
+                     .unwrap();
+                 assert!(row.contains(&class) && row.is_disjoint(&targets));
+                 println!(
+@@ -1518,7 +1518,7 @@ mod tests {
+             let id = s.ids[&s.names.m[&format!("<{root}>")]];
+             assert_eq!(targets.len(), 226);
+             assert!(s.no_explicit_demands(id));
+-            let end = Instant::now() + Duration::from_millis(3500);
++            let end = Instant::now() + Duration::from_millis(5 * 3500);
+             let row = s
+                 .inherited_batch(id, end, &targets)
+                 .expect("checked inherited row");
+@@ -1543,7 +1543,7 @@ mod tests {
+             *s.evidence.lock().unwrap() = Evidence::default();
+             let name = s.names.m[&format!("<{root}>")];
+             let id = s.ids[&name];
+-            let end = Instant::now() + Duration::from_millis(3500);
++            let end = Instant::now() + Duration::from_millis(5 * 3500);
+             let row = s.inherited_batch(id, end, &pending).unwrap();
+             pending.retain(|d| row.contains(d));
+             let mut order: Vec<_> = pending.iter().copied().collect();
+diff --git a/crates/owl-dl-reasoner/src/finite/search.rs b/crates/owl-dl-reasoner/src/finite/search.rs
+index 50cab2f6..827e0d3b 100644
+--- a/crates/owl-dl-reasoner/src/finite/search.rs
++++ b/crates/owl-dl-reasoner/src/finite/search.rs
+@@ -833,9 +833,9 @@ pub(super) fn find_with_limit(
+         // extra allowance on the first independent search.
+         let ms = if portfolio && attempt == 1 {
+             let allowance = end.saturating_duration_since(start);
+-            if ordered && allowance > Duration::from_millis(600) {
++            if ordered && allowance > Duration::from_millis(5 * 600) {
+                 950
+-            } else if allowance > Duration::from_millis(400) {
++            } else if allowance > Duration::from_millis(5 * 400) {
+                 550
+             } else {
+                 350
+@@ -857,7 +857,7 @@ pub(super) fn find_with_limit(
+             return None;
+         }
+         let phase_start = Instant::now();
+-        let until = end.min(Instant::now() + Duration::from_millis(ms));
++        let until = end.min(Instant::now() + Duration::from_millis(5 * ms));
+         // A pool belongs to one parsed source. Lease by domain size so
+         // concurrent queries cannot mutate a live solver or share assumptions.
+         // Fresh encodings give both attempts stable variable order,
+@@ -929,7 +929,7 @@ pub(super) fn find_with_limit(
+             let (count, distinct) = role_demands(source, &relevant, root);
+             // A single repeated role in a broad mix is a poor predictor.
+             order_first = count > 0 && distinct * 4 <= count * 3;
+-            s.end = until.min(phase_start + Duration::from_millis(40));
++            s.end = until.min(phase_start + Duration::from_millis(5 * 40));
+             s.b.cb_mut().0 = s.end;
+             s.end
+         } else {
+@@ -1077,7 +1077,7 @@ pub(super) fn find_with_limit(
+ 
+ #[cfg(test)]
+ pub(super) fn compare_cnf(source: &Source, [a, b, c, r]: [usize; 4]) {
+-    let end = Instant::now() + Duration::from_secs(30);
++    let end = Instant::now() + Duration::from_secs(5 * 30);
+     for ax in &source.axioms {
+         for compact in [false, true] {
+             let mut s = Search::new(2, 1, end, compact);
+@@ -1142,7 +1142,7 @@ pub(super) fn compare_cnf(source: &Source, [a, b, c, r]: [usize; 4]) {
+ pub(super) fn compare_selection(s: &Source, stride: usize) {
+     let n = &s.names;
+     let axs = &s.axioms;
+-    let end = Instant::now() + Duration::from_secs(30);
++    let end = Instant::now() + Duration::from_secs(5 * 30);
+     let index = Index::build(n, axs, Some(end)).expect("build index");
+     assert!(Index::build(n, axs, Some(Instant::now())).is_none());
+     let mut count = 0;
+@@ -1165,7 +1165,7 @@ pub(super) fn compare_selection(s: &Source, stride: usize) {
+ 
+ #[cfg(test)]
+ pub(super) fn profile_encoding(source: &Source, root: usize) {
+-    let end = Instant::now() + Duration::from_secs(30);
++    let end = Instant::now() + Duration::from_secs(5 * 30);
+     let active = Selection::scan(&source.names, &source.axioms, Some(root), Some(end))
+         .expect("selection must finish before profiling");
+     for size in [8, 12] {

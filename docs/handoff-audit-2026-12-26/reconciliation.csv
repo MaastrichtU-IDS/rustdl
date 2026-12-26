@@ -1,0 +1,153 @@
+group,name,recorded_head,result
+github branch,chore/horned-owl-3x-99,2af3234befcb171dc2b8a17a0f40e4cfce6f8da2,same head on GitHub
+github branch,codex/661-parent-obligations,cc5257d7b5f8570cb2880554b7d77e4ffd4b747d,same head on GitHub
+github branch,codex/674-irregular-tree-prefix,91b7306c4933f35d6ec1fac0fdb2c149fa8b7ae5,same head on GitHub
+github branch,codex/674-nested-parent,5fa3fefe0d1f84874bb1589e8fb5107a0baf9a04,same head on GitHub
+github branch,codex/674-wedge-reader-prefix,5d1d43993b7d00e6c2356928e7141b7ec493b266,same head on GitHub
+github branch,codex/876-late-maximum-refire,db6e2a9f6709592ba80f32024e93c43547bd5732,same head on GitHub
+github branch,codex/876-nested-joint-returns,7a798a41319efc51f0e1d8cff65f0091846d92e8,same head on GitHub
+github branch,codex/876-positive-return-order,a6deea2dbc02122dc049bcde546d09fce41dc615,same head on GitHub
+github branch,codex/absolute-owx,585aba3cc9bbc6bdf8fcdd7aea2ebc307597a4d9,same head on GitHub
+github branch,codex/relative-owx,0033d1275bb0ce229b911d83c836b2fb1fb570d4,same head on GitHub
+github branch,codex/unicode-owx,ac93a4ae53ea04a312286093ea92969098b828ae,same head on GitHub
+github branch,codex/verified-finite-fallback,db7c85152bb1da3b5f168987f22fd64fdaf0f6cd,same head on GitHub
+github branch,docs/claude-md-supersede-1027,8fc6cf9095f1df1bb6cbaffcb52f717ba22ac18b,same head on GitHub
+github branch,docs/varcap-ws2-negative,0040daa18d3408febc1121afa20750161460639f,same head on GitHub
+github branch,feat/complex-class-expression-queries-48,0fccfb0c3dbcb31a0c50f870e025118f244828e1,same head on GitHub
+github branch,feat/explanation-surface,44eb86739bef97cccd4268a0f59859e4148927a1,same head on GitHub
+github branch,fix/complex-qualifier-counting-91,e36a449ee90e75e9a5d7d4a96b428392fe66c9a5,same head on GitHub
+github branch,fix/conjunctive-domain-range-filler-110,daa35b7f590b44032a092c0051895c831dc7fc28,same head on GitHub
+github branch,fix/instance-depth-fallback-510,97cd7e0619b613893fc43eb22faed2e74afd59c5,same head on GitHub
+github branch,fix/verify-el-instrument-false-positives-87,bbd2bd506b913c27389305ae996aa40622f80588,same head on GitHub
+github branch,fix/wedge-inverse-roles-135,8b9a7a3c931c78369f3f853dff6da0a07fb9050e,same head on GitHub
+github branch,fixtures/block-guards,aac446a82fd417355957eb5ef90b34ad533cf396,moved to fc5ec08fcc61ef81a8d3d9b36a2412cfaa9bcb6d
+github branch,fixtures/codex-754,956689cde32be915ae0432fcc751f6679dedd1da,same head on GitHub
+github branch,fixtures/codex-807,429192559b03d7926bbd2cc039c9da0d893fa00c,same head on GitHub
+github branch,fixtures/codex-812,cd97f1566922fc8d449bb12312734c8b6b9693b6,same head on GitHub
+github branch,fixtures/codex-815,d1977908e3f1770f153d6bb8a9bad558033536f4,same head on GitHub
+github branch,fixtures/codex-823,66c336ffc97764eef5bc22ae01a5caf4d9b2c517,same head on GitHub
+github branch,main,375fe5e3d143de265d7a60b981cda0573df9da58,same head on GitHub
+github branch,release/v0.4.20,5d0b05323ef8560fa0a80c649645295947cda6d4,same head on GitHub
+github branch,test/pin-subrole-trigger-gap-128,1a32c41dffa76498240649d5c4fc52978a2fd124,same head on GitHub
+local branch head,archive/global-model-rewrite-spec,1603429c41d5bfe065d2e2352c5b3518094702b4,commit available on the server
+local branch head,bench777-comparison,c6dcd8206bb20a94a9e20b269ef304d92f5f2bdb,commit available on the server
+local branch head,block765,a34c92607871ce96c181c8b27cb7b5fd1eb02c08,commit available on the server
+local branch head,codex/661-indexed-guarded-paths,238f7513742403a05f3e1300faf061d37fee90c7,commit available on the server
+local branch head,codex/661-indexed-guarded-paths,2951b287d1ed4fc373af011cb656b241d2e61ef4,commit available on the server
+local branch head,codex/661-joint-readers,2114b5e11083a0389c8fc4af87cc73eced86fc9c,commit available on the server
+local branch head,codex/661-parent-obligations,d7e3ee481dfb9e58b59c84c9e67f18ddb7409322,rebuilt from recovery patch
+local branch head,codex/674-nested-prefixes,f8f6d6dc0bb50b9d982443ae42d7bba5605930c6,rebuilt from recovery patch
+local branch head,codex/674-unread-role-automata,04fa2d9bef1e3b1e757b13752336e03fad3a96fc,commit available on the server
+local branch head,codex/674-wedge-reader-prefix,2f430654a72d68c5e6c41dea51bb0301784a0ba1,rebuilt from recovery patch
+local branch head,codex/840-chain-range,50a1b53ce21976b0f3bb215670dd30077044f7cd,commit available on the server
+local branch head,codex/842-probe-fallback,12ef75a3209408790a255f70728dc9c7426a1eae,commit available on the server
+local branch head,codex/chain-source,b9277dfae1ad29b00cb2ccb9395630e79cade1e6,commit available on the server
+local branch head,codex/disjoint-union-builtins,65ca4574b79e5daf8d78f0e1a8ed61e5b42f9abe,commit available on the server
+local branch head,codex/nonhorn-anchor-index,0d0088b49cc303a3acbe094d055a6ea72e5e4072,rebuilt from recovery patch
+local branch head,codex/po00096-parent-work,f629f2f11262b516ba3bcdb60c6b51524a5a13aa,commit available on the server
+local branch head,codex/rdf-header,a9f970788cde52afd1ea4a23a24e7297b16e93d2,commit available on the server
+local branch head,codex/recheck-flagged,e3059d28636f09722cc39c6231e0c2941fa21a90,commit available on the server
+local branch head,codex/required-fillers,f3662fe881d779004f4180d90aa1e66060a7d880,commit available on the server
+local branch head,codex/restore-ore-pairs,d7d0f2c4b9b87ec0f14b605de542a639524c194a,rebuilt from recovery patch
+local branch head,codex/scoped-owx,087e0152a8531851566c4c416aac5029f3622a7c,commit available on the server
+local branch head,codex/shared-rdf-lists,a3cab49582fc2de0ef220404b2a526b5b5e49934,commit available on the server
+local branch head,codex/validator-cost,ddd9c228b86f06204ada64ca727210ed829e1e11,commit available on the server
+local branch head,data-follow,1a7fc34186caf557287a96015fd73df266262c51,commit available on the server
+local branch head,docs/domain-range-gate-strictness,86648780abcdfe335810e284299517fddd49d59b,commit available on the server
+local branch head,docs/layer-a-cost-mechanism-128,c63c0466ad62a5a838907973897cb0190ce2359c,commit available on the server
+local branch head,docs/self-under-forall-finding,21a4f4b7f315c9f8d78cca78f3f642a818f5fd18,commit available on the server
+local branch head,docs/update-claude-readme-post-40-43-48,b8e03b0c239d80087ca4a1d2e2920f48cbd1d88a,commit available on the server
+local branch head,feat/bound-the-tail,f503187fba020056c6ec8cc368f79783d8670241,commit available on the server
+local branch head,feat/complex-class-expression-queries-48,c1f44d8f089064b8d15a77b7cb14ab8f05469d1f,commit available on the server
+local branch head,feat/explanation-surface,b413893de7512465b1bffa726046d0733162ac65,commit available on the server
+local branch head,feat/expressivity-fills-40-42,8545243f211ceeac1d4eaafd94743ac55866478e,commit available on the server
+local branch head,feat/incremental-reasoning-p1,8f317dc04d5636f9d57468ff9df44cd079d3387a,commit available on the server
+local branch head,feat/matrix-ore-tier,ed2b0bf8ea44c51dba55e5a5f8ba24632d0d03c6,commit available on the server
+local branch head,feat/per-pair-fp-gate,f83710c0362d8a2e14e46143fed49cf863870ea1,commit available on the server
+local branch head,feat/pseudo-model-realize,f89cc2dc19b0a3c607687fdb0a92ec68d96fa717,commit available on the server
+local branch head,feat/render-manchester,1a3d6c018254693570528fb6be09547f7ac2e977,commit available on the server
+local branch head,feat/surface-dropped-axioms-43,c1617ce27791fad403d6ad2156e0a89ac0cc4ffb,commit available on the server
+local branch head,feat/thread-cpu,21385bcad498b67a3a7b37227ed891388d3ceac4,commit available on the server
+local branch head,feat/verify-refutations-gate-66,e897d0bbb32896e4332559b980ac61999d19bb70,commit available on the server
+local branch head,feat/wedge-semantic-branching,1bff67fdd8021f8bcc948e20db24a25e17769aed,commit available on the server
+local branch head,finite-consistency,31e4a21a44d3fae94648e556f3b42d985a3d4643,rebuilt from recovery patch
+local branch head,fix-765,fffa5045619f06048f65ee66df9b176d66b2e42f,commit available on the server
+local branch head,fix-766,e5125357f6991de403ddd60f850b2984ad4a87ff,commit available on the server
+local branch head,fix-767,b0f86f2bd2d54921389e3f4600bb61d0ebaf7dba,commit available on the server
+local branch head,fix-768,d1ff8e2ab695959ee4cc9f7ec160e5d922c83876,commit available on the server
+local branch head,fix-769,1c885bae8c761a338378301515b052398eab287c,commit available on the server
+local branch head,fix-792,6941d781e0d98b6acc32b19b2df406e45c4c0301,commit available on the server
+local branch head,fix/classify-verify-refutations-66,b24f1f9be5411c2d252476679135acf695984088,commit available on the server
+local branch head,fix/classify-verify-refutations-66-clean,5ed2cd74ff92acdcfc73997a9d1e651827936957,commit available on the server
+local branch head,fix/convert-must-use-placement,05c0ca8a5f0712298ee601615ea71ea29293cdf6,commit available on the server
+local branch head,fix/dkey-id-aliasing,0cc64ac482fc620a35721e37eecc6b9ee9302f82,commit available on the server
+local branch head,fix/gci-domain-nonatomic-head-114,a49183355e48e11e26df2a6bdc2273f67bcf55e7,commit available on the server
+local branch head,fix/inverse-domain-range-125,ced7413bcfe6c43aeb8f67e0a1a23a22ff06534f,commit available on the server
+local branch head,fix/langstring-72,973772fe3dd6cd92a5ddc2db5ba86b68c452721d,commit available on the server
+local branch head,fix/max-merge-pair-choice-76,8864b59bad4a329411bf4d3c115d8ff66327d9f9,commit available on the server
+local branch head,fix/nominal-exists-absorption-70,ffb8ef00050bf8617bb9abfb3a45fa5b3b53600b,commit available on the server
+local branch head,fix/pizza-cut-signals,c287aee355c4b62a00f7a6be1e2bc9e8648f0037,commit available on the server
+local branch head,fix/protege-osgi-import-ranges,183e02855ee397c145fd10fd7d11a0fff7fb5fa0,commit available on the server
+local branch head,fix/wedge-neg-sup-encoding-78,80a92911beaab804fd41996c2f0b2c2622efe187,commit available on the server
+local branch head,fix/wedge-role-hierarchy-default-128,6470e81cfd00688b9e36246bdd9c06485c50b7b3,commit available on the server
+local branch head,fix/xsd-integer-derived-datatypes-121,984d66c1d399528c69f8eb5ea20278f68ae7e4fc,commit available on the server
+local branch head,fix724,6bc7976f8bd6db085786ca9581136b593638555a,commit available on the server
+local branch head,fixtures-local-6da694d,6da694d4028c5823f3e7e003eb7efe94e769a249,commit available on the server
+local branch head,guard-growth808,a1fe8fe23fefc4275e232237d54dfc4a024ddb94,commit available on the server
+local branch head,integration-765-769,4535ee65bb13c1c9c7eec9eef38bfa82e39fc392,rebuilt from recovery patch
+local branch head,integration-conformance,a25d84437808ed72c4d5cc3d345a10456ec130f0,rebuilt from recovery patch
+local branch head,local/combined823,412e8b9f7b196b65f690b8cedd9876eb77a9d9f4,rebuilt from recovery patch
+local branch head,main,adfda71f01c37792601977c46847400c5098eb29,commit available on the server
+local branch head,main,d426100d142a32da956507298cad0fcf53b40335,commit available on the server
+local branch head,main,f4aeddfc2c44183a0765e6091c710412e8dbd9d7,commit available on the server
+local branch head,obligations363,37f124b3ad714f20384ea5859e58477369c5f4e0,rebuilt from recovery patch
+local branch head,parent-equal754,1821714fdbeef24b1aa6f8c4e46f7e15c6d808e1,commit available on the server
+local branch head,pr23-head,299bbdd820c0318f48ca90e8bb360b237afa692d,commit available on the server
+local branch head,profile777,981912b78a23d5c661a52e59d27fb770a1297f23,rebuilt from recovery patch
+local branch head,returns754,9c20dfb16800160dba8516940366f968ad24dcca,commit available on the server
+local branch head,review-locality,ec467bb4838edcdcae114f90f00e4535df97f1ec,commit available on the server
+local branch head,review-lp3,438a95803ace11f1ea604eb644ca440060b404f9,commit available on the server
+local branch head,review-oracle,231c41dc5fe5c6d20725438bb5c216e578949405,commit available on the server
+local branch head,review-universal,1e1cd407e95f58821ebbffe328304da2d9d9cfc6,commit available on the server
+local branch head,scan777,e5a8267980e54cf529fd4b750c7cf5b3eba4702d,commit available on the server
+local branch head,scoped765,deafda6f2fee9985b868509b5fbe4ee426c3f88f,commit available on the server
+local branch head,semantic754,8124be9870853c404a2ed5601af93cd6d7664303,commit available on the server
+local branch head,session777,d017455f2afef3af3e80470f8feaa7c06f662819,commit available on the server
+local branch head,session777-compact,609fb3d3b11fb17e4c5a605259ce6c0fbc929ff0,commit available on the server
+local branch head,session777-delta,c73b4981a0f9012d7e1c26782ec5be111ad64a07,commit available on the server
+local branch head,session777-jsonl,a0d2e3697205d0f994c1f6b45890a20f73753bc4,commit available on the server
+local branch head,session777-protege,bb02c8f8e1fd1161dbd0a0d78dbfd0a99559f66a,commit available on the server
+local branch head,session777-receipts,085508004490854ed331066c75636dc244f4e04f,commit available on the server
+local branch head,session777-removals,fd1c6d200630f040c320c4352bf2a2cb6ddc2354,commit available on the server
+local branch head,session777-roles,dae8c82a8774111d05ff9258715c37ad19eabd83,commit available on the server
+local branch head,session777-snapshot,a4ab637362ca696c7d29f324180a01d7ea2dd6c0,commit available on the server
+local branch head,strict-regularity,a82076a88824efe4da3abb3bf37379a702e7ba29,commit available on the server
+local branch head,test-363-retained-edit,93e026d21204289829192652cd72b7746a194a9d,commit available on the server
+local branch head,tmp/97,a3d26ca2a116680f59896e869edfab6c60e7bfd3,commit available on the server
+local branch head,verify-780,c5b3d8568b8478d50780196b837210fea7227244,commit available on the server
+local branch head,wedge-rewrites,720d0dd7e038a2951df2b735b60488047a9cb0e2,commit available on the server
+local branch head,witness765,862f77a6827be1d7aa1d709daa7e1ed5a5c22fe9,commit available on the server
+working snapshot,baseline674nested,b81fc10826f6e95170cd93ba0e8c2ff7c291f352,present and reachable
+working snapshot,control804,0f90cf158db45fd0303d1fb5c7f31e5b23c8be3c,present and reachable
+working snapshot,fix674,422a63de8c5000f4107b44b940fefccc80fa352d,present and reachable; original HEAD 9375618f82 only through its patch
+working snapshot,integration806,ccb5e4a3d4ca393ebf35debe226a642e6fcf475b,present and reachable
+working snapshot,kmrow777,f0b1c1ebf3fff42d0c76807490bf7373557922d2,present and reachable
+working snapshot,m3777,3b3f237b5af64e34c4b8856f62792fcf00f23b14,present and reachable
+working snapshot,m3c,8a2560c868b296aaa0cd42766eb10685d8ea24d2,present and reachable
+working snapshot,merge814,7af33975658bf8be60316044623ff2745b6febd4,present and reachable; original HEAD 9375618f82 only through its patch
+working snapshot,mut815,d840943bba52241861a8cde09ba987ec9a67e3a8,present and reachable
+working snapshot,mutrev823,288e123714ad8f995a3d963d04fbe09296d0acc1,present and reachable
+working snapshot,probe2,950f66f48228013568e261c3647b979ab38878e0,present and reachable
+working snapshot,probe5b,4230ea258076bde33bb579cec707d86d263ca985,present and reachable
+working snapshot,probe6,356d376cd23957a197acf8f05145f6709fe7c752,present and reachable
+working snapshot,probe754,1553069dfc9c8479d8dbe9fb59b3d7085255bd67,present and reachable
+working snapshot,probe807,237958515790d5f3a034ec6f6b540e23c8162fd0,present and reachable
+working snapshot,r774,63ca2a6569b0a8873f6c6d9bc344dfb7f9483687,present and reachable
+working snapshot,remut,01c322889da742daa5b3cb1ac2383b3df7f763b2,present and reachable
+working snapshot,scope754,5044cef70397d50e81f565faa6f6eae4b794abf4,present and reachable
+working snapshot,imfix,ab09ef11c461711a83fe8a18109e85044d484ec0,present and reachable; original HEAD d7e3ee481d only through its patch
+working snapshot,blocking363,ca90a70dc0e25aa0286e306c3a8678ea3143c442,present and reachable
+working snapshot,cell853,cdae704b194d37972ac7d073bd6a8950ab26e52d,present and reachable
+working snapshot,laws363,46644eb45fc226b274ec51e34c2f467ec46c147c,present and reachable
+working snapshot,replay777,f9a3fde3a85639bbecda9498ced9f0c77ffc7efc,present and reachable
+working snapshot,rev834,8398ceddf41f2542d04de074255f1a7d7f4f96e0,present and reachable; original HEAD 2f430654a7 only through its patch

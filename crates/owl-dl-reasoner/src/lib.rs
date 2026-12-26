@@ -9193,6 +9193,8 @@ impl ConsistencyCache {
                 let deadline = std::time::Instant::now()
                     + std::time::Duration::from_millis(wedge_block_verify_ms());
                 let found = engine.has_non_equality_block(Some(deadline));
+                let alt=engine.legacy_check(deadline);
+                eprintln!("PROBE nodes={} found={found:?} alt={alt:?}",engine.node_count());
                 if found.is_none() && std::env::var_os("RUSTDL_TRACE").is_some() {
                     eprintln!(
                         "consistency wedge: the non-equality-block scan ran out of its \

@@ -3956,6 +3956,13 @@ impl<'c> HyperEngine<'c> {
     /// - with double blocking off (`hyper_double_block_enabled() == false`) the scan
     ///   blocks on node labels alone, and a parentless node is skipped here, so a block
     ///   that never compared parents is not reported.
+    pub fn legacy_check(&mut self,dl:Instant)->(Option<bool>,usize){
+        let old=self.equal_parent_labels;
+        self.equal_parent_labels=false;
+        let found=self.has_non_equality_block(Some(dl));
+        self.equal_parent_labels=old;
+        (found,self.nodes.v.iter().filter(|n|n.parent.is_some()).count())
+    }
     pub fn has_non_equality_block(&mut self, deadline: Option<Instant>) -> Option<bool> {
         let saved = self.stats.clone();
         self.nodes.sync();

@@ -56,7 +56,10 @@ Three gaps follow from this table:
   [#881](https://github.com/MaastrichtU-IDS/rustdl/pull/881). They fix the misses in #876.
 - **Known cost:** the three together make GALEN about 12% slower (median 8.7 s to 9.8 s). No
   single hot spot was found. Winning this back is follow-up work.
-- **Done when:** all three are reviewed and merged, and every reproduction in #876 is a test.
+- **Also open:** [#883](https://github.com/MaastrichtU-IDS/rustdl/issues/883), empty classes missed
+  when a role is reflexive through two inverse declarations.
+- **Done when:** all three are reviewed and merged, every reproduction in #876 is a test, and #883
+  is fixed.
 
 ### 1. Sort the 142 timeouts by cause
 
@@ -71,10 +74,12 @@ Three gaps follow from this table:
 
 This addresses the 1,135 files without a guarantee. The starting point is the research branch
 `codex/verified-finite-fallback`, which searches for small finite models and checks each one
-against the original axioms. It is experimental, switched off, based on an older `main`, and under
-independent review. Its own report says the four main test ontologies are still incomplete.
+against the original axioms. It is experimental, switched off and based on an older `main`. An
+independent review found the checker sound, with two reporting defects to fix first; see the
+[hand-off audit](https://github.com/MaastrichtU-IDS/rustdl/blob/docs/handoff-audit-2026-12-26/docs/handoff-audit-2026-12-26/README.md).
+The four main test ontologies are still incomplete with it.
 
-It should land as small pull requests, in this order:
+It should land as small pull requests, extracted from current `main`:
 
 1. Bounded model search and the independent checker.
 2. Regression fixtures and certificate validation.
@@ -84,7 +89,11 @@ It should land as small pull requests, in this order:
 6. Witness-aware rules for inverse roles and inverse chains.
 7. Scheduling, adaptive sizes and budgets.
 
-Item 6 adds new positive conclusions, so it needs its own soundness review.
+Items 1 to 5 follow each other. Item 6 does not need them and can go in parallel, but it adds new
+positive conclusions, so it needs its own soundness review. Item 7 is still research: the search
+now relies on many short time limits, and these should become fixed amounts of work. The branch
+also changes how saturation stores its results, even when switched off. That is a separate pull
+request with its own full ORE run.
 
 - **Limits:** some satisfiable classes have only infinite models, and some finite models are too
   large to find. This will reduce the 1,135, not remove it. The general argument for when a
@@ -127,7 +136,8 @@ Item 6 adds new positive conclusions, so it needs its own soundness review.
 |---|---|---|
 | 0. Open pull requests | now | other changes to `hyper.rs` |
 | 1. Timeout causes | now | other timing runs on the same machine |
-| 2. Search and checker (items 1 and 2) | after the branch review | nothing: the code is new and separate |
+| 2. Search and checker (items 1 and 2) | now | nothing: the code is new and separate |
+| 2. Inverse-role rules (item 6) | now | other changes to saturation |
 | 2. Scheduling (item 7) | after items 1 to 5 | other changes to `classify.rs` |
 | 3. Assurance | now | nothing |
 | 4. Incremental | after the checker lands | 2, item 5 (shared model storage) |

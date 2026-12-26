@@ -212,7 +212,7 @@ pub struct HNode(u32);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum GenPriority {
-    Nominal,
+    First,
     Ordinary,
     Repeating,
 }
@@ -231,6 +231,8 @@ enum GenPriority {
 /// others, so a node merges into its nominal's node before it builds its other
 /// successors. With scoped blocking, repeated existential steps go
 /// after ordinary work so sibling consequences can reach the parent.
+/// Without nominals, #876 uses the first queue for a possible return
+/// through a maximum. This changes ordering only.
 #[derive(Debug, Clone, Default)]
 struct PendingGen {
     repeating: std::collections::VecDeque<(usize, HNode)>,
@@ -245,7 +247,7 @@ impl PendingGen {
         let fresh = self.queued.insert((ci, node));
         if fresh {
             match priority {
-                GenPriority::Nominal => self.first.push_back((ci, node)),
+                GenPriority::First => self.first.push_back((ci, node)),
                 GenPriority::Ordinary => self.queue.push_back((ci, node)),
                 GenPriority::Repeating => self.repeating.push_back((ci, node)),
             }
@@ -1772,7 +1774,7 @@ pub struct ClauseIndexes {
     // returns with class alternatives can participate in the scoped guard.
     return_choices: hashbrown::HashMap<ClassId, SmallVec<[usize; 1]>>,
     parent_obligations: ParentObligations,
-    /// #661: signed generating role -> (denial, neighbour variable).
+    /// #661: signed generating role -> (clause, neighbour variable).
     joint_readers: hashbrown::HashMap<Role, SmallVec<[(usize, Var); 1]>>,
     /// What [`HyperEngine::compute_visible_nominals`] reads from these base
     /// clauses, computed once and shared by every engine built on this index.
@@ -2165,6 +2167,9 @@ struct ParentObligations {
     // #876: generation on these edges can become necessary after a
     // different child delivers a class or maximum to the blocker's parent.
     delivery_edges: hashbrown::HashSet<Role>,
+    // A generator on this edge can trigger a maximum that counts
+    // the predecessor. Used only for ordering (#876).
+    return_maxima: hashbrown::HashMap<Role, hashbrown::HashSet<Role>>,
     maxima: hashbrown::HashMap<(Role, Maximum), Premises>,
     witnesses: hashbrown::HashMap<Role, WitnessRoles>,
 }
@@ -2213,6 +2218,7 @@ impl ParentObligations {
     fn insert(&mut self, edge: Role, ci: usize, cl: &DlClause) {
         match cl.head[0] {
             Atom::AtMost(role, qualifier, n, target) => {
+                self.return_maxima.entry(edge).or_default().insert(role);
                 let key = (edge, (role, qualifier, n));
                 self.maxima.entry(key).or_default().insert(ci, cl, target);
             }
@@ -2319,7 +2325,7 @@ pub struct ClauseIndexDelta {
     // returns with class alternatives can participate in the scoped guard.
     return_choices: hashbrown::HashMap<ClassId, SmallVec<[usize; 1]>>,
     parent_obligations: ParentObligations,
-    /// #661: signed generating role -> (denial, neighbour variable).
+    /// #661: signed generating role -> (clause, neighbour variable).
     joint_readers: hashbrown::HashMap<Role, SmallVec<[(usize, Var); 1]>>,
     /// Pairwise disjointness contributed by the extra clauses (the per-pair
     /// `¬sup` clash pair; advisor B4 — consulted alongside the shared base
@@ -2567,14 +2573,20 @@ fn index_one_clause<S: ClauseIndexSink>(
             }
         }
     }
-    if cl.head.is_empty()
-        && let Some(p) = &plan
+    // #876: a joint rule can constrain another node through any arm.
+    // Ignore heads confined to the trigger itself.
+    if let Some(p) = &plan
         && p.order.len() >= 2
         && p.filters.is_empty()
         && p.role_atoms.iter().all(|&(_, from, _)| from == X)
     {
         for &(role, _, var) in &p.role_atoms {
-            if p.other_classes.iter().any(|&(_, v)| v == var) {
+            let reads_other = cl.head.is_empty()
+                || cl.head.iter().any(|head| {
+                    !matches!(head, Atom::Class(_, v) | Atom::Exists(_, _, v)
+                    | Atom::AtLeast(_, _, _, v) | Atom::AtMost(_, _, _, v) if *v == var)
+                });
+            if reads_other && p.other_classes.iter().any(|&(_, v)| v == var) {
                 sink.push_joint_reader(role, ci, var);
                 if let Some(h) = sym {
                     for sub in h.signed_sub_roles(role).filter(|&r| r != role) {
@@ -3977,7 +3989,7 @@ impl<'c> HyperEngine<'c> {
         }) {
             return true;
         }
-        // A denial needs existence, not multiplicity. On the same parent
+        // These rules need existence, not multiplicity. On the same parent
         // a matching sibling already witnesses the arm.
         if np == mp
             || home.parent.is_none()
@@ -3993,7 +4005,7 @@ impl<'c> HyperEngine<'c> {
             .chain(extra.get(&edge))
             .flatten()
             .any(|&(ci, arm)| {
-                let plan = self.match_plan(ci).expect("indexed denial");
+                let plan = self.match_plan(ci).expect("indexed joint reader");
                 if !plan.x_classes.iter().all(|&a| home.has(a))
                     || plan
                         .other_classes
@@ -5876,6 +5888,14 @@ impl<'c> HyperEngine<'c> {
                 && self.refused_parent_scans >= scan_limit
                 && self.nodes.len() > self.num_clauses()
             {
+                // #880: a weaker retry may block the child that delivered
+                // a maximum. Check for an already proved clash before
+                // abandoning this graph, even if an earlier violation is
+                // mergeable. Keep every decision on this unfinished branch.
+                if self.find_at_most_violation::<true>().is_some() {
+                    self.clash_deps = DepSet::ALL;
+                    return HyperResult::Unsat;
+                }
                 self.branch_scan_cut |= self.stats.branches_taken > 0;
                 // Count failed scans, not candidates: one wide bucket or an
                 // incidental earlier refusal must not shorten other searches.
@@ -9083,6 +9103,12 @@ impl<'c> HyperEngine<'c> {
     /// canonical node and its (resolved, distinct) successor list to
     /// branch merges over. Only canonical (un-merged) nodes are checked.
     fn find_open_at_most(&self) -> Option<(HNode, Vec<HNode>, u32)> {
+        self.find_at_most_violation::<false>()
+    }
+
+    /// During a drain, deterministic merges may still be pending. Only
+    /// return a violation then if no merge can repair it.
+    fn find_at_most_violation<const CLASH_ONLY: bool>(&self) -> Option<(HNode, Vec<HNode>, u32)> {
         for idx in 0..self.nodes.len() {
             if self.open_scan_deadline_passed(idx) {
                 return None;
@@ -9092,7 +9118,7 @@ impl<'c> HyperEngine<'c> {
                 continue;
             }
             for &(role, qual, n) in &self.nodes[idx].at_most {
-                if self.inverse_func_merge && n == 1 {
+                if !CLASH_ONLY && self.inverse_func_merge && n == 1 {
                     // Deterministic ≤1/functional merges fire incrementally in
                     // `horn_fixpoint` (both the edge and constraint-add
                     // triggers), so no `n == 1` violation should survive to the
@@ -9104,7 +9130,9 @@ impl<'c> HyperEngine<'c> {
                     continue;
                 }
                 let succs = self.distinct_role_succ(node, role, qual);
-                if succs.len() > n as usize {
+                if succs.len() > n as usize
+                    && (!CLASH_ONLY || self.forced_distinct_exceeds(&succs, n))
+                {
                     return Some((node, succs, n));
                 }
             }
@@ -9447,7 +9475,7 @@ impl<'c> HyperEngine<'c> {
     /// drain re-matches the body and checks witnesses and blocking anew.
     fn gen_priority(&mut self, ci: usize, node: HNode) -> GenPriority {
         if self.gen_first(ci) {
-            return GenPriority::Nominal;
+            return GenPriority::First;
         }
         if self.double_blocking
             && self.equal_parent_labels
@@ -9456,6 +9484,26 @@ impl<'c> HyperEngine<'c> {
             let source = &self.nodes[self.resolve_ro(node).index()];
             if source.parent_role == Some(*role) && source.has(*filler) {
                 return GenPriority::Repeating;
+            }
+            // #876: resolve a possible return to the predecessor before
+            // siblings create a tree of choices unrelated to that return.
+            if let Some(incoming) = source.parent_role
+                && self.parent_refused.is_some()
+                && self.nominals.is_none_or(|(_, count)| count == 0)
+                && [
+                    &self.indexes.parent_obligations,
+                    &self.extra_indexes.parent_obligations,
+                ]
+                .iter()
+                .any(|ix| {
+                    ix.return_maxima.get(role).is_some_and(|roles| {
+                        roles
+                            .iter()
+                            .any(|&r| role_matches(incoming.flip(), r, self.sub_roles.as_ref()))
+                    })
+                })
+            {
+                return GenPriority::First;
             }
         }
         GenPriority::Ordinary
@@ -15446,6 +15494,38 @@ mod tests {
         assert_eq!(e.decide(64), HyperResult::Unsat);
     }
 
+    #[test]
+    fn scan_limit_requires_a_proven_cardinality_clash() {
+        let role = Role::Named(RoleId::new(0));
+        let other = Role::Named(RoleId::new(1));
+        let clauses = [DlClause {
+            body: vec![Atom::Class(cls(1), X), Atom::Class(cls(2), X)],
+            head: vec![],
+        }];
+        for (second, expected) in [(cls(1), HyperResult::Stalled), (cls(2), HyperResult::Unsat)] {
+            let mut e = HyperEngine::new(&clauses, cls(0)).with_double_blocking();
+            e.equal_parent_labels = true;
+            // A pending merge on the first role neither proves a clash nor
+            // rules one out on the second role.
+            for (edge, label) in [
+                (role, cls(1)),
+                (role, cls(1)),
+                (other, cls(1)),
+                (other, second),
+            ] {
+                let child = e.new_node();
+                e.add_label(child, label, DepSet::EMPTY);
+                e.nodes[0].edges.push((edge, child));
+            }
+            e.nodes[0]
+                .at_most
+                .extend([(role, None, 1), (other, None, 1)]);
+            e.refused_parent_scans = e.parent_scan_limit();
+            e.seed_worklist_from_graph();
+            assert_eq!(e.horn_fixpoint(100), expected);
+        }
+    }
+
     /// The cardinality clash pre-check fires on the `InterestingPizza`
     /// shape (`≤2` with three pairwise-disjoint successors): the verdict
     /// is `Unsat` and **no merge branching happens** — the clique
@@ -17311,6 +17391,65 @@ mod tests {
         }
     }
 
+    fn return_priority(guards: BlockGuards, nominals: bool, repeating: bool) -> GenPriority {
+        let r = Role::Named(RoleId::new(0));
+        let clauses = [
+            DlClause {
+                body: vec![Atom::Class(cls(0), X)],
+                head: vec![Atom::Exists(r, cls(1), X)],
+            },
+            DlClause {
+                body: vec![Atom::Role(r, X, 1), Atom::Class(cls(2), 1)],
+                head: vec![Atom::AtMost(r.flip(), Some(cls(3)), 2, X)],
+            },
+        ];
+        let mut e = HyperEngine::new(&clauses, cls(0)).with_double_blocking();
+        e.set_block_guards(guards);
+        if nominals {
+            e = e.with_nominals(20, 1);
+        }
+        e.equal_parent_labels = true;
+        let n = e.new_node();
+        e.set_parent(n, HNode(0));
+        e.nodes[n.index()].parent_role = Some(r);
+        if repeating {
+            e.add_label(n, cls(1), DepSet::EMPTY);
+        }
+        e.gen_priority(0, n)
+    }
+
+    #[test]
+    fn return_priority_requires_the_parent_guard() {
+        assert_eq!(
+            return_priority(BlockGuards::WithoutPath, false, false),
+            GenPriority::First
+        );
+        assert_eq!(
+            return_priority(BlockGuards::WithoutParent, false, false),
+            GenPriority::Ordinary
+        );
+    }
+
+    #[test]
+    fn return_priority_is_disabled_with_nominals() {
+        assert_eq!(
+            return_priority(BlockGuards::All, false, false),
+            GenPriority::First
+        );
+        assert_eq!(
+            return_priority(BlockGuards::All, true, false),
+            GenPriority::Ordinary
+        );
+    }
+
+    #[test]
+    fn return_priority_preserves_repetition_deferral() {
+        assert_eq!(
+            return_priority(BlockGuards::All, false, true),
+            GenPriority::Repeating
+        );
+    }
+
     /// Repeating steps must survive queue cloning and deduplication.
     /// The nominal-first rule (#570) still takes precedence.
     #[test]
@@ -17319,7 +17458,7 @@ mod tests {
         let node = HNode(1);
         assert!(pending.push(0, node, GenPriority::Repeating));
         assert!(pending.push(1, node, GenPriority::Ordinary));
-        assert!(pending.push(2, node, GenPriority::Nominal));
+        assert!(pending.push(2, node, GenPriority::First));
         assert!(!pending.push(0, node, GenPriority::Ordinary));
         let mut restored = pending.clone();
         pending.clear();
@@ -19172,6 +19311,27 @@ mod block_cache_parity_tests {
             assert!(!engine.is_blocked(child));
             assert_eq!(engine.parent_refusals(), expect, "{label} {path}");
             assert_eq!(engine.refused_parent_scans, usize::from(!label));
+        }
+    }
+
+    #[test]
+    fn joint_reader_excludes_the_arm_that_only_constrains_itself() {
+        let source = Role::Named(RoleId::new(0));
+        let target = Role::Named(RoleId::new(1));
+        let clauses = [DlClause {
+            body: vec![
+                Atom::Role(source, X, 1),
+                Atom::Class(ClassId::new(1), 1),
+                Atom::Role(target, X, 2),
+                Atom::Class(ClassId::new(2), 2),
+            ],
+            head: vec![Atom::Class(ClassId::new(3), 2)],
+        }];
+        let base = build_clause_indexes(&clauses, None);
+        let delta = build_clause_index_delta(0, &clauses, None);
+        for readers in [&base.joint_readers, &delta.joint_readers] {
+            assert_eq!(readers[&source].as_slice(), &[(0, 1)]);
+            assert!(!readers.contains_key(&target));
         }
     }
 

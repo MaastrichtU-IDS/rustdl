@@ -18551,7 +18551,7 @@ mod tests {
     #[test]
     fn the_no_seed_tail_runs_once_per_prepared_ontology() {
         let internal = parse_internal_lib(include_str!(
-            "../../owl-dl-cli/tests/fixtures/query_wedge_hang_457.ofn"
+            "../../owl-dl-cli/tests/fixtures/query_prepared_457.ofn"
         ));
         assert!(
             !internal_has_individuals(&internal),

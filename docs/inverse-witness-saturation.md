@@ -2081,3 +2081,87 @@ Domain 6 is worth testing for narrowing these rows. On 11553 most
 skipped roots lack a verdict and most sample successes required
 domain 10. The samples differ by deadline. A failed search is
 inconclusive and none of these post-run models enter the timed results.
+
+### Contention and regression checks
+
+The reference run is 4b4c926. Initial trials that overlapped the long
+runs, release builds and short tests missed entire groups. In one
+100 s comparison, 11553 timed out during UBERON_0005412 before
+reaching UBERON_0007289. Even with the larger walk reserve, 19
+exclusions at UBERON_0005030 sometimes survived to an interrupted
+batch. An experimental earlier label cutoff increased the 11196
+timeout count from 12,216 to 13,994 in one overloaded comparison
+and was discarded. These development runs are separate from the
+final measurements below. Arbitrary overlapping loads remain untested
+on the final policy.
+
+The independent short-policy replay cleared all 286 exclusions in
+each of 88 runs (three waves of eight and four waves of sixteen).
+Each group started with cleared evidence. UBERON_2001950 took
+765–1,250 ms for its 31 exclusions, UBERON_0005030 took 216–350 ms
+for 91 and UBERON_0007289 took 174–289 ms for 79. These are batch
+times, excluding earlier work in a full walk.
+
+The release library suites passed 471 reasoner, 131 saturation and
+445 core tests. Formatting, Clippy, the four module controls, seven
+inverse reductions, all 67 inverse conclusions, index comparisons
+and the 5,632-pair replay passed. The final module replay took
+10.08 s with no extended retries.
+
+### Final matched comparisons at 60 and 100 seconds
+
+Each row compares the previous build with cf9a3d7. Concurrency counts
+include both builds. A, B and C denote simultaneous matched pairs in
+the same wave. The 60 s runs used 11196 and 11553 only. All matched
+outputs agreed on consistency, unsatisfiable classes and hierarchy,
+and all remained incomplete. All markers include skipped roots and
+other unresolved work. Pair timeouts count individual tests only.
+
+| Budget, processes | ORE | Unvisited roots | Pair timeouts | All markers | Peak MiB |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 100 s, 8 | 1066 | 0 → 0 | 136 → 154 | 741 → 781 | 361 → 318 |
+| 100 s, 8 | 11196 | 6,703 → 6,695 | 0 → 0 | 10,168 → 10,159 | 377 → 393 |
+| 100 s, 8 | 11553 | 8,165 → 8,160 | 0 → 0 | 16,965 → 16,964 | 305 → 344 |
+| 100 s, 8 | 15695 | 4,099 → 4,219 | 0 → 0 | 4,103 → 4,223 | 3,796 → 3,805 |
+| 60 s, 4 | 11196 | 7,196 → 7,210 | 0 → 0 | 10,672 → 10,686 | 393 → 390 |
+| 60 s, 4 | 11553 | 8,290 → 8,272 | 0 → 0 | 17,096 → 17,079 | 311 → 332 |
+| 60 s, 8 A | 11196 | 7,795 → 7,787 | 0 → 0 | 11,279 → 11,270 | 389 → 386 |
+| 60 s, 8 A | 11553 | 8,364 → 8,386 | 0 → 0 | 17,170 → 17,195 | 311 → 350 |
+| 60 s, 8 B | 11196 | 7,782 → 7,791 | 0 → 0 | 11,265 → 11,274 | 385 → 393 |
+| 60 s, 8 B | 11553 | 8,367 → 8,383 | 0 → 0 | 17,173 → 17,192 | 297 → 349 |
+| 60 s, 12 A | 11196 | 8,403 → 8,417 | 0 → 0 | 11,887 → 11,900 | 398 → 394 |
+| 60 s, 12 A | 11553 | 8,408 → 8,416 | 0 → 0 | 17,218 → 17,224 | 307 → 329 |
+| 60 s, 12 B | 11196 | 8,397 → 8,397 | 0 → 0 | 11,878 → 11,880 | 392 → 391 |
+| 60 s, 12 B | 11553 | 8,408 → 8,418 | 0 → 0 | 17,215 → 17,226 | 303 → 313 |
+| 60 s, 12 C | 11196 | 8,400 → 8,412 | 0 → 0 | 11,883 → 11,895 | 394 → 393 |
+| 60 s, 12 C | 11553 | 8,411 → 8,422 | 0 → 0 | 17,220 → 17,231 | 295 → 349 |
+
+The fixed evidence audit passed on all nine comparisons per ontology
+including both longer deadlines. Every candidate trace covered the
+5,632 module pairs, the 622 and 154 subsets, and all 286 additional
+exclusions. At 12 processes the baseline missed all 79 exclusions at
+UBERON_0007289 each time and all 91 at UBERON_0005030 once.
+The candidate cleared the full 91 together in 236–244 ms during
+walks that spent 854–863 ms on that root. At eight processes one
+60 s baseline missed seven exclusions at UBERON_0007289.
+
+The fixed groups are more stable, but the changes do not consistently
+reduce the count of skipped roots. The 100 s run also recorded 18
+more individual pair timeouts on 1066 and 120 more skipped roots on
+15695. These results do not support enabling the experiment by default.
+
+### Broader ORE differential and trust audit
+
+At 3 s the builds agreed on all 181 broader inputs, with 154
+complete on both. At 5 s they agreed on 23 of 24 stress inputs,
+with 21 complete on both. The candidate omitted SulfoxideGroup
+under SulfinicAcidGeneralGroup on 10019. In three further 5 s
+comparisons it lost three links, gained one, then matched.
+HermiT confirmed all three variable links by refuting each proposed
+counterexample. Neither build reached finite search in the initial
+5 s comparison. At 15 s both returned the same 162 named links,
+including all three, and both remained incomplete.
+
+HermiT verified all 962 distinct candidate trusted refutations on
+1066. The 3 s and 15 s audits covered all 140 distinct refutations
+on 5260 and 127 on 7712, with no outstanding disagreements.

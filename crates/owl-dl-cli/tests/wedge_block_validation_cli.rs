@@ -869,3 +869,13 @@ fn an_emptiness_found_on_the_dprime_base_spreads_to_requiring_classes() {
         assert!(unsat.contains("Q") && unsat.contains("X"), "{name}: {v}");
     }
 }
+
+#[test]
+fn sibling_reseed_leaves_room_for_the_independent_clash() {
+    let v = json_args(
+        "classify",
+        &["--pair-timeout-ms", SENTINEL_PAIR_MS],
+        "868_lost",
+    );
+    assert!(unsat(&v).contains("T"), "{v}");
+}

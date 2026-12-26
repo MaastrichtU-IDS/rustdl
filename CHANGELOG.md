@@ -6,6 +6,10 @@ All notable changes to rustdl are documented here. Format is based on
 
 ## [Unreleased]
 
+### Performance
+- After a parent-driven scan stall, give each remaining disjunct up to 1,024 steps
+  to find an independent contradiction before the wedge retries (#868).
+
 ## [0.8.3] — 2026-12-25
 
 Finds more: missing subsumptions, unsatisfiable classes and inconsistencies, many of them from

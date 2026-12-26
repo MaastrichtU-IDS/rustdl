@@ -1091,6 +1091,13 @@ fn return_from_the_witness_can_start_below_the_blocked_child() {
     check_nested_return("leaf2");
 }
 
+/// The blocked child holds A1, but its choice between Z and Z2 at the
+/// return target stays open: the search does not branch at blocked nodes.
+#[test]
+fn return_from_the_witness_can_be_a_choice() {
+    check_nested_return("leaf_choice");
+}
+
 #[test]
 fn recursive_return_distinguishes_two_targets_of_the_same_role() {
     for (name, expected) in [

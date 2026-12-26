@@ -4077,8 +4077,11 @@ impl<'c> HyperEngine<'c> {
             .any(|&JointReader { ci, centre, arm }| {
                 let plan = self.match_plan(ci).expect("indexed joint reader");
                 // Even a fully labelled child can lack an entire continuation.
+                // `find_open_disjunction` skips blocked nodes, so a rule with
+                // several heads can stay open at the child.
                 if !plan.classes_hold(centre, home)
-                    || (plan.classes_hold(arm, child)
+                    || (self.clause(ci).is_horn()
+                        && plan.classes_hold(arm, child)
                         && plan.other_edges(arm, centre).next().is_none())
                 {
                     return false;
@@ -19490,6 +19493,46 @@ mod block_cache_parity_tests {
     fn joint_return_allows_a_child_already_satisfying_the_leaf_test() {
         assert!(return_is_blocked(true, true));
         assert!(!return_is_blocked(true, false));
+    }
+
+    /// The child holds the arm's classes: A(y), U⁻(y,p), R(p,z) → Z(z).
+    /// The cut edge U⁻ leaves the arm but is no continuation. An edge from
+    /// the root into the arm is one. A choice stays open at a blocked root.
+    #[test]
+    fn a_labelled_child_can_owe_a_continuation_or_a_choice() {
+        let [seed, common, premise, conclusion, other] = [0, 1, 2, 3, 4].map(ClassId::new);
+        let [back, trigger, below, unrelated] = [0, 1, 2, 3].map(|i| Role::Named(RoleId::new(i)));
+        for (continued, choice, blocked) in [
+            (false, false, true),
+            (true, false, false),
+            (false, true, false),
+        ] {
+            // With a continuation the root is one edge below the arm.
+            let arm = Var::from(continued);
+            let (centre, target) = (arm + 1, arm + 2);
+            let mut body = vec![
+                Atom::Class(premise, arm),
+                Atom::Role(trigger.flip(), arm, centre),
+                Atom::Role(back, centre, target),
+            ];
+            if continued {
+                body.push(Atom::Role(below.flip(), X, arm));
+            }
+            let mut head = vec![Atom::Class(conclusion, target)];
+            if choice {
+                head.push(Atom::Class(other, target));
+            }
+            let clauses = [DlClause { body, head }];
+            let mut engine = HyperEngine::new(&clauses, seed).with_double_blocking();
+            engine.equal_parent_labels = true;
+            for (incoming, expected) in [(unrelated, None), (back.flip(), Some(blocked))] {
+                let child = chain(&mut engine, HNode(0), &[incoming, trigger], common);
+                engine.add_label(child, premise, DepSet::EMPTY);
+                if let Some(blocked) = expected {
+                    assert_eq!(engine.is_blocked(child), blocked, "{continued} {choice}");
+                }
+            }
+        }
     }
 
     #[test]

@@ -339,8 +339,10 @@ index the signed role in each orientation with a class premise on the
 child side, a possible effect on the other side and an adjacent context
 edge at the centre. The two sides are the directed subtree and its
 complement, which includes X. Orient the context edges outwards too.
-Check classes at their actual variables. Branching denials retain the
-outgoing trigger check and linear denials keep the path index.
+Check classes at their actual variables. Denials are not extended in
+this way. Branching ones keep the outgoing trigger check. Linear ones
+have no joint reader, only the path index, which does not cover them all
+(see [what is still missed](#still-missed-silently)).
 
 With distinct parents, refuse reuse if the centre tests hold, the child
 can still supply a missing class or continuation, and the incoming edge
@@ -377,6 +379,15 @@ conservative comparison needs no prediction of when Z will arrive.
 It neither verifies all target constraints nor compares all successors.
 Without the role inclusion, R can be empty in the recursive control.
 
+**Choices at the blocked child (W2).** `leaf_choice` is `leaf1` with
+Z ⊔ Z2 at the return target. Once its W0 witness gives the U child A1,
+the child holds every class the rule tests there, and the guard used to
+accept the block again. A rule with at most one head has then fired. A
+choice has not: `find_open_disjunction` skips blocked nodes, and the
+rule is rooted at the child. The guard now keeps refusing when the head
+has several atoms. The refusal still ends once a peer has the same labels
+and return context, so it adds no unbounded expansion.
+
 #### Coverage of effects beyond a blocked copy
 
 | Lowered shape | Guard and evidence | Limit |
@@ -384,8 +395,25 @@ Without the role inclusion, R can be empty in the recursive control.
 | One edge returning a class, class choice or maximum | `may_deliver_parent_label`, `missing_parent_constraint`, delivery-edge replay, `877_label`, `876_late_maximum` | Selected direct obligations only. Replay cannot correct a still-legal block. |
 | Existential or minimum forced onto a predecessor by a maximum | `hides_a_forced_witness`, `cx2` | Selected unqualified maxima of one. |
 | Several witnesses jointly exceeding a bound | `joint_reader`, `joint_le` | Selected qualified maxima of one. A rule delivering a larger maximum differs from counting its witnesses. |
-| Guarded linear denial | `preserves_guarded_paths`, `gp4a`, `d2` | Requires an X class guard and indexed path. |
-| Star or nested branching denial, positive tree with a class, disjunction, maximum or generator head | `joint_reader`, `joint_cl`, `880_miss_a_ex`, `nested_return_indexes_effects_outside_the_trigger_subtree` and the four cases above | Requires a class premise on the trigger side and a distinguishing adjacent predecessor context. Positive triggers can point either way (`leaf1`, `leaf2`). For direct class heads compare target labels too (`rec_min`). Linear denials stay on the path index to avoid scanning inactive guards (#836). |
+| Guarded linear denial | `preserves_guarded_paths`, `gp4a`, `d2` | Requires a class guard at X, an indexed path from X down to the blocked child with exactly the generating roles (no subroles), and different parents of the two copies. |
+| Star or nested branching denial, positive tree with a class, disjunction, maximum or generator head | `joint_reader`, `joint_cl`, `880_miss_a_ex`, `nested_return_indexes_effects_outside_the_trigger_subtree` and the four cases above | Requires a class premise on the trigger side and a distinguishing adjacent predecessor context. Positive triggers can point either way (`leaf1`, `leaf2`). For direct class heads compare target labels too (`rec_min`). Linear denials have no joint reader, to avoid scanning inactive guards (#836). The path index covers only those in the row above. |
+
+#### Still missed silently
+
+With `incomplete: false`, an empty class can still be missed for these
+rules, where P is the compared parent, U its blocked child and R leads
+from P back to the return target:
+
+- **Generators and maxima at the return target.** Heads that are
+  `Exists`, `AtLeast` or `AtMost` there. When both copies have a matching
+  return edge, only class heads are compared with the target's labels.
+- **Any head one hop further**, past the return target, in the same case.
+- **Denials that start at the witness**, linear or branching, such as
+  A1(y) ∧ U⁻(y,p) ∧ R(p,z) ∧ F(z) → ⊥.
+- **Linear denials that start at the return target**, such as
+  F(z) ∧ R⁻(z,p) ∧ U(p,y) ∧ A1(y) → ⊥. The path index compares the
+  exact generating roles. With an Sq edge and Sq ⊑ R⁻ it finds no path.
+  Written with Sq itself the denial is covered.
 
 Two remaining W2/W7 gaps in the #886 review sample (counts supplied by the reviewer):
 

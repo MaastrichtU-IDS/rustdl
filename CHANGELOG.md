@@ -6,6 +6,19 @@ All notable changes to rustdl are documented here. Format is based on
 
 ## [Unreleased]
 
+### Fixed
+- When role-chain encoding exceeds its state or output cap, the tableau
+  checks incoming chain prefixes before reusing a node. This corrects false
+  satisfiability answers on the `lp3` fallbacks (#674). The classification
+  wedge is unchanged.
+- With the experimental parent-label guard enabled, repeated failed blocking
+  scans can now yield `Stalled` before recursive generation exhausts the
+  event budget (#808). Both reported classifications finish with unbounded
+  timeouts. The guard remains off by default.
+- The experimental parent-label guard (`RUSTDL_WEDGE_EQUAL_PARENT_LABELS`, default off) now
+  covers the four reviewed rewrites of the return rule in stacked deliveries (#754, #661).
+  Both the guard and re-firing remain off by default.
+
 ## [0.8.0] — 2026-12-22
 
 ### Breaking

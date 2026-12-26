@@ -866,30 +866,17 @@ fn the_per_query_retry_answers_the_guard_miss() {
     assert!(!err.contains(NOTE), "{err}");
 }
 
-/// #674 stage 0: the fallbacks the per-query retry does not rescue. `sc_lp3`: the minimised
-/// automata still hit the state cap. `oc_lp3`: the encoding would pass
-/// `RUSTDL_NONSIMPLE_MAX_AXIOMS` (`output_cap`), which is not retried. `HermiT` (the `.her`
-/// files): `P`, `Q`, `X` unsat. Known miss, #674; flip when fixed (and un-ignore
-/// `the_retry_fallbacks_match_hermit`): today `sat-expr` reads `P` and `Q` sat, counted in
-/// `unencoded_chain_block_sats` and noted, with `completeness_guaranteed: false`; `X` is
-/// unsat. `classify` misses `P` and `Q` too, signalled only by `completeness_guaranteed:
-/// false` and `trusted_sat_refutations` (the wedge's trusted `Sat` answers first, so its
-/// count reads 0; #752 for `diagnose`).
+/// #674: the encoding still falls back on state and output caps respectively.
+/// The main tableau sees the incoming t prefix. The classify wedge is separate.
 #[test]
-fn the_retry_fallbacks_are_counted_known_misses() {
+fn the_retry_fallbacks_match_hermit() {
     for f in ["sc_lp3", "oc_lp3"] {
-        for c in ["P", "Q"] {
+        for c in ["P", "Q", "X", "Z"] {
             let (v, err) = sat_expr_json(f, &format!("http://ex/#{c}"), &[], 120);
-            assert_eq!(v["satisfiable"], true, "{f} {c}: known miss (#674): {v}");
-            assert!(
-                v["unencoded_chain_block_sats"].as_u64().unwrap() >= 1,
-                "{f} {c}: {v}"
-            );
-            assert_eq!(v["completeness_guaranteed"], false, "{f} {c}: {v}");
-            assert!(err.contains(NOTE), "{f} {c}: {err}");
+            assert_eq!(v["satisfiable"], c == "Z", "{f} {c}: {v}");
+            assert_eq!(v["unencoded_chain_block_sats"], 0, "{f} {c}: {v}");
+            assert!(!err.contains(NOTE), "{f} {c}: {err}");
         }
-        let (v, _) = sat_expr_json(f, "http://ex/#X", &[], 120);
-        assert_eq!(v["satisfiable"], false, "{f} X: {v}");
         let v = cli_json(&["classify", "--json", &fixture(f)], &[], 120);
         assert_eq!(
             v["unsatisfiable"],
@@ -904,40 +891,15 @@ fn the_retry_fallbacks_are_counted_known_misses() {
     }
 }
 
-/// #674's sentinel: `HermiT`'s answer on the retry fallbacks (`P`, `Q`, `X` unsat). Fails
-/// today (`the_retry_fallbacks_are_counted_known_misses`); a pass is a finding.
-#[test]
-#[ignore = "known miss, #674: sc_lp3 and oc_lp3 read P and Q sat"]
-fn the_retry_fallbacks_match_hermit() {
-    for f in ["sc_lp3", "oc_lp3"] {
-        for c in ["P", "Q", "X"] {
-            let (v, _) = sat_expr_json(f, &format!("http://ex/#{c}"), &[], 120);
-            assert_eq!(v["satisfiable"], false, "{f} {c}: {v}");
-        }
-    }
-}
-
-/// #674: `prove --json` carries the #712 count. On `sc_lp3` (the retry still falls back) P is
-/// a known, counted miss (`HermiT`: unsat): `entailed: false` used to come with every JSON flag
-/// clean, the signal only on stderr.
+/// The default proves P ⊑ ⊥. Preserve the #712 count with the retry disabled.
 #[test]
 fn prove_json_carries_the_unencoded_chain_count() {
     let path = fixture("sc_lp3");
-    let v = cli_json(
-        &[
-            "prove",
-            "--json",
-            &path,
-            "http://ex/#P",
-            "http://www.w3.org/2002/07/owl#Nothing",
-        ],
-        &[],
-        120,
-    );
-    assert_eq!(
-        v["entailed"], false,
-        "the known sc_lp3 miss; if this flips, update #674: {v}"
-    );
+    let (_, v) = prove_json(&path, "http://ex/#P", &[]);
+    assert_eq!(v["entailed"], true, "{v}");
+    assert_eq!(v["unencoded_chain_block_sats"], 0, "{v}");
+    let (_, v) = prove_json(&path, "http://ex/#P", &[NO_RETRY]);
+    assert_eq!(v["entailed"], false, "{v}");
     assert!(
         v["unencoded_chain_block_sats"].as_u64().unwrap() >= 1,
         "{v}"
@@ -1005,15 +967,19 @@ fn the_instance_and_prove_surfaces_take_the_state_cap_retry() {
     assert_eq!(v["entailed"], false, "{v}");
     assert_eq!(v["unencoded_chain_block_sats"], 0, "{v}");
     assert_eq!(v["incomplete"], false, "{v}");
-    // A retry that fails too (role cap 1) leaves main's miss, and #712 counts it.
+    // A retry that fails too (role cap 1) still checks the prefix.
     let (code, v) = prove_json(
         &path,
         "http://ex/#P",
         &[("RUSTDL_NONSIMPLE_MAX_ROLE_STATES", "1")],
     );
     assert_eq!(code, Some(0), "{v}");
-    assert_eq!(v["entailed"], false, "{v}");
-    assert_eq!(v["unencoded_chain_block_sats"], 1, "{v}");
+    assert_eq!(v["entailed"], true, "{v}");
+    // Justification minimisation also probes satisfiable subsets with the clash removed.
+    assert!(
+        v["unencoded_chain_block_sats"].as_u64().unwrap() >= 1,
+        "{v}"
+    );
     assert_eq!(v["incomplete"], false, "{v}");
     // A search cut is a give-up, not an answer.
     let (code, v) = prove_json(&path, "http://ex/#P", &[("RUSTDL_QUERY_MAX_NODES", "1")]);
@@ -1059,23 +1025,23 @@ fn the_instance_and_prove_surfaces_take_the_state_cap_retry() {
     let _ = std::fs::remove_file(&abox);
 }
 
-/// #791 (Codex's delta review): the cap on the retry's unread automata is 64 × the total cap,
-/// so `RUSTDL_NONSIMPLE_MAX_STATES=64` (4,096) is below `cap_lp3`'s ~8,400 unread states and
-/// the retry falls back, where main's (uncapped) retry encoded. `sat Q` then reads `sat`, a
-/// miss (`HermiT`: unsat), and must carry the #712 note. `sat Z` (sat, rightly) falls back too
-/// but says nothing: #712 counts blocked models in an unencoded context, not failed analyses.
+/// #674: at 64 the unused automata exceed the #791 budget. At 1 even
+/// the reader cannot fit. In either case the tableau must check the prefix.
 #[test]
-fn a_retry_past_the_unread_cap_is_flagged_where_it_misses() {
+fn a_retry_past_the_unread_cap_still_checks_the_chain_prefix() {
     let path = fixture("cap_lp3");
-    let (code, out, err) = run_bounded(&["sat", &path, "http://ex/#Q"], &[], 120);
-    assert_eq!((code, out.trim()), (Some(0), "unsat"), "{err}");
-    let small = [("RUSTDL_NONSIMPLE_MAX_STATES", "64")];
-    let (code, out, err) = run_bounded(&["sat", &path, "http://ex/#Q"], &small, 120);
-    assert_eq!((code, out.trim()), (Some(0), "sat"), "{err}");
-    assert!(err.contains(NOTE), "{err}");
-    let (code, out, err) = run_bounded(&["sat", &path, "http://ex/#Z"], &small, 120);
-    assert_eq!((code, out.trim()), (Some(0), "sat"), "{err}");
-    assert!(!err.contains(NOTE), "{err}");
+    for cap in ["64", "1"] {
+        let env = [("RUSTDL_NONSIMPLE_MAX_STATES", cap)];
+        for (iri, expected) in [("http://ex/#Q", "unsat"), ("http://ex/#Z", "sat")] {
+            let (code, out, err) = run_bounded(&["sat", &path, iri], &env, 120);
+            assert_eq!(
+                (code, out.trim()),
+                (Some(0), expected),
+                "{cap} {iri}: {err}"
+            );
+            assert!(!err.contains(NOTE), "{cap} {iri}: {err}");
+        }
+    }
 }
 
 /// #791: `RUSTDL_NONSIMPLE_STATE_CAP_RETRY=0` restores main's answers on the four surfaces: P ⊑ ⊥

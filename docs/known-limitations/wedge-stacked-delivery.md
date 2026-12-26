@@ -21,22 +21,24 @@ the guard applies two rules.
 
 - Equal child labels require equal parent labels.
 - When the blocker has extra labels, reject the block if a surplus class
-  would send a missing fact to the parent over the generating edge.
-  The check covers a direct Horn rule with one class and one role in the
-  body and a class on the opposite endpoint in the head. The destination
-  must be present on the blocker's parent. Role matching uses the hierarchy
-  available to the engine.
+  could deliver a missing fact already present on the older parent.
+  Match a single generating edge in either direction under the role hierarchy.
+  Check class premises against the blocker and the shared parent labels.
+  For an indexed disjunction of named classes, a choice on the older parent matters
+  only if the younger parent has no disjunct yet. An existential on the
+  reverse edge can also deliver its filler when the same trigger imposes
+  an unqualified maximum of one on that role. The guard refuses reuse and
+  leaves inference and branch selection to the normal rules.
 
 When the child gains a surplus class, that class no longer distinguishes
 the blocker. A cached negative decision must therefore be invalidated
 even by a write to the child itself. The default subset rule keeps its
 existing cache behaviour.
 
-### Known misses with the guard enabled
+### Return rules covered by the prototype
 
-The backwards check in `forces_parent_label` depends on the shape of the
-lowered clause. The 43/43 result covers the tested pattern. It does not
-establish completeness for stacked delivery. The [#794 review](https://github.com/MaastrichtU-IDS/rustdl/pull/794#issuecomment-7912394944)
+The guard still depends on the lowered clauses. Multi-edge joins and
+indirect proofs of functionality remain outside this check. The [#794 review](https://github.com/MaastrichtU-IDS/rustdl/pull/794#issuecomment-7912394944)
 reports four variants of the return rung `T2 ⊑ ∀k⁻.T1` with the same five
 unsatisfiable classes under HermiT (`G2 P PM Q X`).
 
@@ -45,11 +47,80 @@ unsatisfiable classes under HermiT (`G2 P PM Q X`).
 - `T2 ⊑ ∃k⁻.T1 ⊓ ≤1 k⁻`
 - `K0 ⊓ ∃k.T2 ⊑ T1`
 
-These are fixture-specific variants. The formulas need not be equivalent
-in isolation. Each still misses `P PM Q X` with the guard on. The CLI test
-`known_miss_stacked_conjunctive_return_is_signalled` constructs the first
-variant from `stacked.ofn` and checks that validation flags all four
-classes with both switches enabled.
+The CLI test `stacked_return_obligations_and_controls` reconstructs
+these variants from `stacked.ofn`. The disjunctive example includes
+`DisjointClasses(:K0 :Z)`. Without that constraint the parent may choose
+`Z`, and HermiT finds all classes satisfiable. The test keeps that case
+as a control. Run `scripts/check-wedge-754.py` with `--rewrites` to
+compare the four pairs across multiple ladder shapes and depths.
+
+### Known misses
+
+The four reviewed rewrites pass, but equivalent disjunctions can still
+miss P, PM, Q and X with the guard on. HermiT reports all five including
+G2. With K0 disjoint from Z, the following give only G2 in the review:
+
+- n2b: `∃k.T2 ⊑ T1 ⊔ Z`
+- n2: `K0 ⊓ ∃k.T2 ⊑ T1 ⊔ Z`
+- n1 and n1b: `T2 ⊓ K1 ⊑ ∀k⁻.(T1 ⊔ Z)` in either conjunct order.
+
+The non-Horn scan uses the first X class atom as its index. It can miss
+a surplus label on another variable or later in the body, or a rule with
+no such index. The reverse witness check requires the same trigger,
+identical role and an unqualified maximum of one. It does not cover a
+superclass bound (`Mx ⊑ ≤1 k⁻`), `InverseFunctionalObjectProperty(:k)`
+or a qualified bound (`≤1 k⁻.K`).
+
+With both flags on, `g363n-case-00292` and `g363u-case-00604` timed out
+at 120 seconds in the review net before the #808 safeguard. Generating
+a witness can enrich a node after the blocking scan. The next node can
+then have the same labels as older nodes but a less informative parent.
+
+### Recursive growth safeguard (#808)
+
+Count a failed scan once if it refused at least one equal child because
+the current parent's labels were a strict subset of the older parent's.
+A successful scan costs nothing, regardless of earlier refusals. Cache
+hits, shadow scans and validation also cost nothing. The count survives
+branch restoration and resets for a fresh decision.
+
+Let N be the number of logical clauses, including the query delta. The
+next Horn event yields `Stalled` for fallback only when the graph has
+more than N nodes and at least `max(128, N)` scans have failed this way.
+The node condition protects finite searches such as SIO. The minimum
+allows small recursive cases to make progress. This work limit can still
+interrupt a finite search. It neither proves divergence nor relaxes a block.
+
+The original #810 comparison counter could consume 128 units in a single
+wide scan. On `ore_ont_15108`, review found 434 additional stalls and
+a timeout beyond 600 seconds with a 1000 ms pair budget. Counting scans
+alone at a fixed 128 still lost 434 trusted results locally. With the
+cutoff disabled, a trace reached 256 refused scans within one decision
+on a pool of over 4,100 clauses. This motivated scaling by clause count.
+
+Guard-on release runs against #807 (`58e774b`), one Rayon thread,
+re-firing off, alternating binaries. Times are median CPU seconds on
+the same Linux host. The 15108 input was the ORE 2015 sample file and
+10908 was converted to functional syntax with ROBOT 1.9.8.
+
+| Input | Pair timeout | Runs per build | #807 | Revised #810 |
+|---|---|---:|---:|---:|
+| ore_ont_15108 | default | 3 | 3.353 | 3.360 |
+| ore_ont_15108 | 1000 ms | 3 | 3.192 | 3.244 |
+| ore-10908-sroiq | default | 7 | 0.654 | 0.672 |
+| ore-10908-sroiq | 1000 ms | 7 | 0.664 | 0.641 |
+
+Parsed JSON matched across both builds and budgets for each input.
+All runs reported `incomplete: false`. This comparison checks for
+regressions against #807 and does not establish logical completeness.
+
+The finite regression builds 131 clauses and 131 nodes. It checks that
+a scan across 128 older candidates costs one unit and that pending Horn
+consequences still fire at the node boundary. Adding one node checks
+both sides of the scaled allowance.
+
+The review measured 7.78 versus 7.14 CPU seconds on galen with the guard
+enabled (about 9% above base). Both flags remain off by default.
 
 ### Consistency verification
 
@@ -67,7 +138,7 @@ its parent. The other has not. The guard refuses to reuse the first
 successor. Once the second branch catches up, the final graph no
 longer exposes that difference.
 
-If a blocking scan encounters a direct backwards obligation and finds
+If a blocking scan encounters a possible backwards obligation and finds
 no blocker, remember the need for verification for this decision.
 The signal survives backtracking conservatively and resets on the next
 decision. Diagnostic scans do not set it. It requests the same bounded
@@ -156,9 +227,15 @@ Node numbers are diagnostic and can change with ordering.
 ## Controlled comparisons
 
 The [independent review](https://github.com/MaastrichtU-IDS/rustdl/pull/794#issuecomment-7912394944)
-checked the review host's 152 HermiT-adjudicated canaries. The guard
-matched 152/152, compared with 100–124 with it off. The host also holds
-the original variants. The 36 cases below are separate reconstructions.
+checked 152 HermiT-adjudicated canaries. On the same files (fixture
+commit `6da694d`), the extended guard matched 152/152 at both re-firing
+settings. With the guard off, 100 matched without re-firing and 124 with it.
+The 36 cases below are separate reconstructions.
+
+`three_rewritten_returns_match_hermit` replaces three successive return
+rules in `stacked.ofn` with the original review variants. It includes
+both disjunctive versions. One makes Z empty and the other only excludes
+Z from the relevant parents. Only the first adds Z to the unsatisfiable set.
 
 For each of `vA_min`, `vB_inv`,
 `late1_enc` and `advR`, replace the U0 demand as above, preserving its

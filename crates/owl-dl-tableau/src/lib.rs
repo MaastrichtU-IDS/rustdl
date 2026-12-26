@@ -1946,6 +1946,19 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
         v
     }
 
+    /// #674: a materialised chain prefix can originate above the parent.
+    /// When only y has the prefix, reusing x may skip the second leg.
+    /// Compare presence only. Matching roles do not prove the sources
+    /// impose the same restrictions, so #712 still counts a surviving block.
+    fn has_chain_prefix(&self, node: NodeId, prefix: Role) -> bool {
+        let n = self.graph.node(node);
+        n.in_edges.iter().any(|&(r, w)| {
+            self.edge_satisfies(Role::Named(r), prefix) && self.live_neighbour(w).is_some()
+        }) || n.edges.iter().any(|&(r, w)| {
+            self.edge_satisfies(Role::Inverse(r), prefix) && self.live_neighbour(w).is_some()
+        })
+    }
+
     /// #664 v5 (`ml1`, `ml2`): the blocked node's and the blocker's parent edges carry
     /// the same roles. A merge can give an edge a second role (`{R,S}` against `{R}`).
     ///
@@ -1971,6 +1984,14 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
     /// why every `Sat` of such a context is counted ([`Self::note_block`]).
     #[allow(clippy::similar_names)]
     fn edges_block(&self, y: NodeId, yp: NodeId, x: NodeId, xp: NodeId) -> bool {
+        if self
+            .regime_state()
+            .chain_prefixes
+            .iter()
+            .any(|&prefix| self.has_chain_prefix(y, prefix) && !self.has_chain_prefix(x, prefix))
+        {
+            return false;
+        }
         if !self.edge_eq_blocking() {
             return true;
         }
@@ -7351,6 +7372,31 @@ mod tests {
         let x = ctx.new_node();
         ctx.add_label(x, a);
         assert!(!ctx.is_blocked(x));
+    }
+
+    #[test]
+    fn chain_prefix_from_above_the_parent_prevents_reuse_in_either_direction() {
+        let pool = ConceptPool::new();
+        let [r, t, u] = [0, 1, 2].map(RoleId::new);
+        for mirrored in [false, true] {
+            let mut ctx = TableauContext::new(&pool);
+            if mirrored {
+                ctx.declare_chain_axiom(Role::Inverse(r), Role::Inverse(t), Role::Inverse(u));
+            } else {
+                ctx.declare_chain_axiom(Role::Named(t), Role::Named(r), Role::Named(u));
+            }
+            let root = ctx.new_node();
+            let x = ctx.new_successor(root, r);
+            let y = ctx.new_successor(x, r);
+            assert!(ctx.is_blocked(y));
+            ctx.add_edge(root, t, y);
+            assert!(!ctx.is_blocked(y));
+            // An edge with the wrong orientation cannot cover the prefix.
+            ctx.add_edge(x, t, root);
+            assert!(!ctx.is_blocked(y));
+            ctx.add_edge(root, t, x);
+            assert!(ctx.is_blocked(y));
+        }
     }
 
     #[test]

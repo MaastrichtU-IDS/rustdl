@@ -9,7 +9,8 @@
 //! by decision: `docs/known-limitations/tbox-only-inconsistency-light-route.md`.
 //! The `…_light_route_gap…` tests pin that gap; a fix flips them.
 //!
-//! Fixtures: `query_wedge_hang_457.ofn` (shrunk from generated case 438;
+//! `query_prepared_457.ofn` forces and forbids a four-step path to P.
+//! Other fixtures: `query_wedge_hang_457.ofn` (shrunk from generated case 438;
 //! inconsistent per Konclude and `HermiT`), `query_wedge_proves_inconsistent_457.ofn`
 //! (inconsistent by construction: `⊤ ⊑ P ⊔ Q` with both empty) and its consistent
 //! original `query_wedge_proves_457.ofn`.
@@ -75,11 +76,12 @@ fn assert_silent(o: &Out, expected: &str, what: &str) {
 #[test]
 fn a_tableau_answered_query_finds_the_tbox_inconsistency() {
     let f = fixture("query_wedge_hang_457.ofn");
+    let prepared = fixture("query_prepared_457.ofn");
     for (what, args) in [
         ("sat C0", vec!["sat", &f, C0]),
         ("sat C2", vec!["sat", &f, C2]),
-        ("subclass C0 C1", vec!["subclass", &f, C0, C1]),
-        ("explain C0 C1", vec!["explain", &f, C0, C1]),
+        ("subclass C0 C1", vec!["subclass", &prepared, C0, C1]),
+        ("explain C0 C1", vec!["explain", &prepared, C0, C1]),
     ] {
         assert_inconsistent(&run(&[], &args), what);
     }
@@ -94,6 +96,7 @@ fn flag_off_restores_the_silent_answer() {
     let f = fixture("query_wedge_hang_457.ofn");
     let off = [("RUSTDL_QUERY_NO_SEED_TAIL", "0")];
     assert_silent(&run(&off, &["sat", &f, C0]), "unsat", "sat C0");
+    let f = fixture("query_prepared_457.ofn");
     assert_silent(
         &run(&off, &["subclass", &f, C0, C1]),
         "yes",
@@ -104,12 +107,29 @@ fn flag_off_restores_the_silent_answer() {
 /// `prove` maps the inconsistency to the vacuous entailment (#456).
 #[test]
 fn prove_reports_the_kb_inconsistent() {
-    let f = fixture("query_wedge_hang_457.ofn");
+    let f = fixture("query_prepared_457.ofn");
     let o = run(&[], &["prove", "--json", &f, C0, C1]);
     assert_eq!(o.code, 0, "{}", o.stderr);
     let j: serde_json::Value = serde_json::from_str(&o.stdout).unwrap();
     assert_eq!(j["entailed"], true, "{}", o.stdout);
     assert_eq!(j["kb_inconsistent"], true, "{}", o.stdout);
+}
+
+/// #880: the scan-limit check sees the C6 witness's forbidden r3
+/// self-loop. Allow slow debug builds enough time to take the light route.
+#[test]
+fn the_scan_limit_clash_is_silent_light_route_gap() {
+    let f = fixture("query_wedge_hang_457.ofn");
+    let o = run(
+        &[("RUSTDL_TRACE", "1"), ("RUSTDL_QUERY_WEDGE_MS", "120000")],
+        &["subclass", &f, C0, C1],
+    );
+    assert_silent(&o, "yes", "subclass C0 C1");
+    assert!(
+        o.stderr.contains("query wedge (#457): Subsumed after"),
+        "{}",
+        o.stderr
+    );
 }
 
 /// The documented gap: `C0 ⊑ C6` is told, so `subclass` answers on the light

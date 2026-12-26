@@ -2,7 +2,8 @@
 named subsumption query ran its H4 hypertableau wedge with no deadline. It now
 runs under `RUSTDL_QUERY_WEDGE_MS` (default 3000) and falls through to the main
 tableau. The query runs in a child interpreter, so a regression fails at the
-timeout instead of hanging the suite.
+timeout instead of hanging the suite. Four extra choices per node keep the
+wedge busy after #880.
 """
 import os
 import pathlib
@@ -14,7 +15,7 @@ FIXTURE = (
     / "owl-dl-cli"
     / "tests"
     / "fixtures"
-    / "query_wedge_hang_457.ofn"
+    / "query_wedge_deadline_457.ofn"
 )
 
 CHILD = """

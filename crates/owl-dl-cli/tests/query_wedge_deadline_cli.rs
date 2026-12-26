@@ -1,8 +1,6 @@
-//! #457: `subclass` and `explain` did not finish on an 8-axiom inconsistent
-//! `TBox` (`tests/fixtures/query_wedge_hang_457.ofn`). The named subsumption
-//! query ran its H4 hypertableau wedge with no deadline, and the wedge searched
-//! without end; the main tableau answers the pair in milliseconds. The wedge now
-//! runs under `RUSTDL_QUERY_WEDGE_MS` (default 3000) and falls through.
+//! #457: the original eight axioms now close at the scan limit (#880).
+//! Four independent choices at every node keep the H4 query wedge busy
+//! until its deadline. The main tableau then finds the inconsistency.
 //!
 //! Each query runs under a deadline, so a regression fails rather than hangs.
 //! The KB is inconsistent and has no individual. Since #457's second residual
@@ -21,7 +19,7 @@ const C1: &str = "http://gen.rustdl/o#C1";
 
 fn fixture() -> String {
     format!(
-        "{}/tests/fixtures/query_wedge_hang_457.ofn",
+        "{}/tests/fixtures/query_wedge_deadline_457.ofn",
         env!("CARGO_MANIFEST_DIR")
     )
 }
@@ -36,12 +34,16 @@ fn run(env: &[(&str, &str)], args: &[&str]) -> (i32, String, String) {
         }
     }
     let mut child = cmd
+        .env("RUSTDL_TRACE", "1")
         .envs(env.iter().copied())
         .args(args)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
+    // The trace can fill a Windows pipe before the child exits.
+    let stderr = child.stderr.take().unwrap();
+    let trace = std::thread::spawn(move || std::io::read_to_string(stderr).unwrap());
     let start = Instant::now();
     while child.try_wait().unwrap().is_none() {
         if start.elapsed() > DEADLINE {
@@ -55,12 +57,20 @@ fn run(env: &[(&str, &str)], args: &[&str]) -> (i32, String, String) {
     (
         out.status.code().unwrap_or(-1),
         String::from_utf8(out.stdout).unwrap(),
-        String::from_utf8(out.stderr).unwrap(),
+        trace.join().unwrap(),
     )
 }
 
 /// The query finished, and found the KB inconsistent (#457 residual 2).
-fn assert_inconsistent((code, stdout, stderr): (i32, String, String)) {
+fn assert_inconsistent((code, stdout, stderr): (i32, String, String), budget_ms: u64) {
+    let suffix = format!(" ms (budget {budget_ms} ms); falling through to the main tableau");
+    let elapsed = stderr.lines().find_map(|line| {
+        line.strip_prefix("query wedge (#457): Unknown after ")?
+            .strip_suffix(&suffix)?
+            .parse::<u64>()
+            .ok()
+    });
+    assert!(elapsed.is_some_and(|ms| ms >= budget_ms), "{stderr}");
     assert_eq!(code, 1, "stdout {stdout:?}, stderr {stderr}");
     assert!(stderr.contains("ontology is inconsistent"), "{stderr}");
 }
@@ -68,23 +78,29 @@ fn assert_inconsistent((code, stdout, stderr): (i32, String, String)) {
 #[test]
 fn subclass_finishes_on_the_wedge_hang_reproducer() {
     let f = fixture();
-    assert_inconsistent(run(&[], &["subclass", &f, C0, C1]));
+    assert_inconsistent(
+        run(&[], &["subclass", &f, C0, C1]),
+        owl_dl_reasoner::QUERY_WEDGE_DEFAULT_MS,
+    );
 }
 
 #[test]
 fn explain_finishes_on_the_wedge_hang_reproducer() {
     let f = fixture();
-    assert_inconsistent(run(&[], &["explain", &f, C0, C1]));
+    assert_inconsistent(
+        run(&[], &["explain", &f, C0, C1]),
+        owl_dl_reasoner::QUERY_WEDGE_DEFAULT_MS,
+    );
 }
 
 /// A short budget ends the same way: a stall falls through to the main tableau.
 #[test]
 fn a_tiny_wedge_budget_still_answers() {
     let f = fixture();
-    assert_inconsistent(run(
-        &[("RUSTDL_QUERY_WEDGE_MS", "1")],
-        &["subclass", &f, C0, C1],
-    ));
+    assert_inconsistent(
+        run(&[("RUSTDL_QUERY_WEDGE_MS", "1")], &["subclass", &f, C0, C1]),
+        1,
+    );
 }
 
 /// The budget must leave the wedge time to prove what it proves (Fable review of

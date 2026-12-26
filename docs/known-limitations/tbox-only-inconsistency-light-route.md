@@ -29,15 +29,35 @@ On an inconsistent KB every subsumption holds and every class is unsatisfiable, 
 broken, which HermiT (it throws `InconsistentOntologyException` on every query) and Konclude
 (it reports the inconsistency with the answer) both give.
 
-## Example
+## Examples
 
-`crates/owl-dl-cli/tests/fixtures/query_wedge_hang_457.ofn` (8 axioms, shrunk from generated
-case 438; inconsistent per Konclude and HermiT):
+Both fixtures are in `crates/owl-dl-cli/tests/fixtures/` and have no individuals.
 
-| query | route | answer |
-|---|---|---|
-| `subclass C0 C1` | prepared (the tableau answers) | error: ontology is inconsistent (exit 1) |
-| `subclass C0 C6` | light (`SubClassOf(:C0 :C6)` is told) | `yes`, exit 0, no warning |
+| Fixture | Query | Route | Result |
+|---|---|---|---|
+| `query_wedge_hang_457.ofn` | `subclass C0 C1` | light when the query wedge finishes its proof (#880) | `yes`, exit 0, no warning |
+| `query_wedge_hang_457.ofn` | `subclass C0 C6` | light (told) | `yes`, exit 0, no warning |
+| `query_wedge_hang_457.ofn` | `sat C0`, `sat C2` | prepared | ontology is inconsistent, exit 1 |
+| `query_prepared_457.ofn` | `subclass C0 C1`, `explain C0 C1` | prepared | ontology is inconsistent, exit 1 |
+| `query_prepared_457.ofn` | `prove --json` for `C0 ⊑ C1` | prepared | `entailed` and `kb_inconsistent` both true, exit 0 |
+
+The original eight axioms were shrunk from generated case 438, inconsistent per Konclude
+and HermiT. A C0 instance needs an r0 successor with an r3 self-loop. Since C0 implies C6,
+every element satisfies C6 or ¬C0. The loop therefore makes its source a member of C6 by
+the axiom about r3 and all r2 successors. But C6 allows no incoming r3 edge from C6.
+Thus C0 and its equivalent C6 are empty. With C6 empty, every element satisfies the
+zero bound defining C6, contradicting the nonempty domain.
+
+Since #880 the query wedge can close the branch on that self-loop at the parent scan
+limit. If the wedge budget expires first, the main tableau answers and the prepared
+route reports the inconsistency. The light-route regression allows extra time for
+debug builds. The separate deadline fixture `query_wedge_deadline_457.ofn` adds four
+independent choices per node to keep the wedge busy through its default budget.
+
+In `query_prepared_457.ofn` every element belongs to P and has an r successor in P.
+The last axiom forbids a four-step r path to P. The query wedge blocks before the
+fourth step and returns no proof even with its deadline disabled. The main tableau
+finds the contradiction, exercising the prepared check independently of timing.
 
 ## How often
 

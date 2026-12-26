@@ -198,7 +198,8 @@ observable.
   history (phases, flags, canaries), the soundness-contract details, every "State of play"
   section (v0.4.13 through 2026-10-15) and the measured-out levers. Search it by flag or ontology
   name before proposing a lever, since many are recorded there as measured out.
-- `docs/architecture-roadmap.md` (levers and dead-ends), `docs/owl-dl-reasoner-rust-strategy-v2.md`,
+- `docs/architecture-roadmap.md` (current priorities; the May 2026 levers are in
+  `docs/architecture-roadmap-2026-05.md`), `docs/owl-dl-reasoner-rust-strategy-v2.md`,
   `docs/hypertableau-*-scoping.md`.
 - `docs/known-limitations/` for open defects and residuals; `docs/superpowers/specs/` and
   `docs/superpowers/plans/` for designs; `docs/benchmarks/` for sweeps; `docs/releases/`.

@@ -1430,31 +1430,9 @@ fn build_inverse_canon(axioms: &[Axiom]) -> HashMap<RoleId, Role> {
     m
 }
 
-/// A self edge propagates to super-roles. Direction is immaterial for
-/// loops only: R(x,x) iff inverse(R)(x,x). Chains are not simple inclusions.
-fn self_role_inclusions(axioms: &[Axiom], c: &Clausifier) -> Vec<(RoleId, RoleId)> {
-    axioms
-        .iter()
-        .flat_map(|ax| match ax {
-            Axiom::SubObjectPropertyOf {
-                sub: crate::ontology::SubRolePath::Role(sub),
-                sup,
-            } => vec![(c.canon_role(*sub).role_id(), c.canon_role(*sup).role_id())],
-            Axiom::EquivalentObjectProperties(roles) => {
-                let ids: Vec<RoleId> = roles.iter().map(|r| c.canon_role(*r).role_id()).collect();
-                ids.iter()
-                    .flat_map(|&a| ids.iter().map(move |&b| (a, b)))
-                    .filter(|(a, b)| a != b)
-                    .collect()
-            }
-            _ => Vec::new(),
-        })
-        .collect()
-}
-
 /// Directed simple inclusions. Inverting both ends preserves inclusion.
 /// A chain cannot justify lifting a single edge.
-fn witness_roles(c: &Clausifier, axioms: &[Axiom]) -> HashMap<Role, Vec<Role>> {
+fn simple_role_inclusions(c: &Clausifier, axioms: &[Axiom]) -> HashMap<Role, Vec<Role>> {
     let mut supers = HashMap::<_, Vec<_>>::new();
     let mut include = |sub, sup| {
         let (a, b) = (c.canon_role(sub), c.canon_role(sup));
@@ -1467,6 +1445,12 @@ fn witness_roles(c: &Clausifier, axioms: &[Axiom]) -> HashMap<Role, Vec<Role>> {
                 sub: crate::ontology::SubRolePath::Role(sub),
                 sup,
             } => include(*sub, *sup),
+            // #883: canon_role is a one-step spelling rewrite. Keep every
+            // declaration in the graph, including pairs it skipped. a ≡ b⁻.
+            Axiom::InverseObjectProperties(a, b) => {
+                include(*a, b.flip());
+                include(b.flip(), *a);
+            }
             Axiom::EquivalentObjectProperties(roles) => {
                 for pair in roles.windows(2) {
                     include(pair[0], pair[1]);
@@ -1609,7 +1593,7 @@ fn add_functional_self_consequences(clausifier: &mut Clausifier, axioms: &[Axiom
     if functional.is_empty() && scoped.is_empty() && domains.is_empty() {
         return;
     }
-    let roles = witness_roles(clausifier, axioms);
+    let roles = simple_role_inclusions(clausifier, axioms);
     // Only traverse class paths for roles that could have a usable maximum.
     let bound_roles: HashSet<_> = functional
         .iter()
@@ -1970,8 +1954,8 @@ fn renumber(atoms: &[Atom], root: Var) -> Vec<Atom> {
 }
 
 /// Canonical ids of every reflexive role: those declared
-/// `ReflexiveObjectProperty`, closed upward through `SubObjectPropertyOf`
-/// and `EquivalentObjectProperties` (a super-role of a reflexive role is
+/// `ReflexiveObjectProperty`, closed through inverse declarations,
+/// equivalences and upward through `SubObjectPropertyOf` (a super-role of a reflexive role is
 /// reflexive). Keyed by role id, because
 /// `r` is reflexive iff `r⁻` is.
 fn reflexive_role_ids(axioms: &[Axiom], c: &Clausifier) -> std::collections::HashSet<RoleId> {
@@ -1985,18 +1969,18 @@ fn reflexive_role_ids(axioms: &[Axiom], c: &Clausifier) -> std::collections::Has
     if set.is_empty() {
         return set;
     }
-    let edges = self_role_inclusions(axioms, c);
-    loop {
-        let before = set.len();
-        for &(sub, sup) in &edges {
-            if set.contains(&sub) {
-                set.insert(sup);
+    let supers = simple_role_inclusions(c, axioms);
+    let mut pending: Vec<_> = set.iter().copied().collect();
+    while let Some(id) = pending.pop() {
+        // Every inclusion has its inverse mirror, so one polarity suffices
+        // for loops. Only the loop proof may discard the target polarity.
+        for sup in supers.get(&Role::named(id)).into_iter().flatten() {
+            if set.insert(sup.role_id()) {
+                pending.push(sup.role_id());
             }
         }
-        if set.len() == before {
-            return set;
-        }
     }
+    set
 }
 
 /// Cap on clauses derived by [`apply_reflexive_roles`]; past it the remaining
@@ -2630,6 +2614,68 @@ SubClassOf(ObjectIntersectionOf({ors}) :D)\n)\n"
         assert_eq!(stats.deferred, 0, "{stats:?}");
         let bottoms = clauses.iter().filter(|c| c.head.is_empty()).count();
         assert_eq!(bottoms, 81, "one ⊥-clause per alternative pair");
+    }
+
+    #[test]
+    fn inverse_chain_self_inclusions() {
+        use crate::ontology::SubRolePath;
+        use Axiom::{EquivalentObjectProperties as EqRoles, InverseObjectProperties as Inv};
+        let [p, r, s, u, v, w, t, other] =
+            [0, 1, 2, 3, 4, 5, 6, 7].map(|i| Role::named(RoleId::new(i)));
+        let sub = |a, b| Axiom::SubObjectPropertyOf {
+            sub: SubRolePath::Role(a),
+            sup: b,
+        };
+        let mut axioms = vec![
+            Axiom::ReflexiveRole(p),
+            Inv(r, p),
+            Inv(s, r),
+            EqRoles(vec![s, u.flip()]),
+            sub(u, v),
+            Inv(w, v),
+            Inv(t, w),
+            sub(other, t),
+        ];
+        for _ in 0..2 {
+            let c = Clausifier::new(
+                ConceptPool::new(),
+                0,
+                0,
+                build_inverse_canon(&axioms),
+                HashSet::new(),
+                false,
+            );
+            let reflexive = reflexive_role_ids(&axioms, &c);
+            for role in [p, r, s, u, v, w, t] {
+                assert!(
+                    reflexive.contains(&c.canon_role(role).role_id()),
+                    "{role:?}"
+                );
+            }
+            assert!(!reflexive.contains(&c.canon_role(other).role_id()));
+            axioms.reverse();
+        }
+    }
+
+    #[test]
+    fn inverse_chain_functional_return_preserves_direction() {
+        for (edge, expected) in [("ObjectInverseOf(:t)", true), (":t", false)] {
+            let (clauses, _) = clausify_ofn(&format!(
+                "{HEADER}Ontology(
+                InverseObjectProperties(:r :p) InverseObjectProperties(:t :r)
+                FunctionalObjectProperty(:p)
+                SubClassOf(:A ObjectHasSelf(:t))
+                SubClassOf(:E ObjectSomeValuesFrom({edge} :A)))"
+            ));
+            assert_eq!(
+                clauses.iter().any(|c| matches!(
+                    (c.body.as_slice(), c.head.as_slice()),
+                    ([Atom::Class(_, X)], [Atom::Class(_, X)])
+                )),
+                expected,
+                "{edge}: {clauses:?}"
+            );
+        }
     }
 
     /// `ReflexiveObjectProperty(r)` + `ObjectPropertyRange(r, C)` (+ transitivity,

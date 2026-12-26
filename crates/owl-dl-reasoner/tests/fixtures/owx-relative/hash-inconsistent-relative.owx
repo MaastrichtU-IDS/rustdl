@@ -1,0 +1,8 @@
+<Ontology xmlns="http://www.w3.org/2002/07/owl#" xml:base="http://ex.org/o" ontologyIRI="http://ex.org/o">
+<Prefix name="pr" IRI="#"/>
+<Declaration><Class IRI="http://ex.org/B"/></Declaration>
+<Declaration><Class IRI="http://ex.org/o#A"/></Declaration>
+<SubClassOf><Class abbreviatedIRI="pr:A"/><Class IRI="http://ex.org/B"/></SubClassOf>
+<DisjointClasses><Class IRI="http://ex.org/o#A"/><Class IRI="http://ex.org/B"/></DisjointClasses>
+<SubClassOf><Class IRI="http://www.w3.org/2002/07/owl#Thing"/><Class IRI="http://ex.org/o#A"/></SubClassOf>
+</Ontology>

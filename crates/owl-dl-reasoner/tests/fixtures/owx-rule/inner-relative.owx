@@ -1,0 +1,6 @@
+<Ontology xmlns="http://www.w3.org/2002/07/owl#" xml:base="http://ex.org/dir/o" ontologyIRI="http://ex.org/onto">
+<Declaration><Class IRI="http://ex.org/B"/></Declaration>
+<Declaration><Class IRI="http://ex.org/dir/sub#A"/></Declaration>
+<SubClassOf xml:base="sub"><Class IRI="#A"/><Class IRI="http://ex.org/B"/></SubClassOf>
+<DisjointClasses><Class IRI="http://ex.org/dir/sub#A"/><Class IRI="http://ex.org/B"/></DisjointClasses>
+</Ontology>

@@ -171,7 +171,7 @@ enum Command {
 }
 
 fn parse_ofn(path: &Path) -> Result<SetOntology<RcStr>> {
-    use horned_owl::io::owx::reader::read as read_owx;
+    use owl_dl_core::owx::read_owx;
     use owl_dl_core::rdf::read_rdf_xml;
     // Content-sniff so this works on OFN (ORE), OWX (pilot canon), and
     // RDF/XML (BioPortal) alike.
@@ -183,7 +183,7 @@ fn parse_ofn(path: &Path) -> Result<SetOntology<RcStr>> {
         read_rdf_xml(src.as_bytes())
             .map_err(|e| anyhow::anyhow!("parsing RDF/XML ontology {}: {e}", path.display()))
     } else if src.trim_start().starts_with('<') {
-        let (o, _) = read_owx(&mut reader, cfg)
+        let (o, _) = read_owx(&src)
             .map_err(|e| anyhow::anyhow!("parsing OWX ontology {}: {e}", path.display()))?;
         Ok(o)
     } else {

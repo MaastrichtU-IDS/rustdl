@@ -942,6 +942,52 @@ fn parent_rechecks_wait_for_the_open_choice() {
     }
 }
 
+#[test]
+fn positive_return_to_the_predecessor_requires_the_child() {
+    check_sq_return("other_all_1_2");
+}
+
+#[test]
+fn guarded_choices_complete_before_the_scan_cut() {
+    check_sq_return("main_scan_limit");
+}
+
+fn check_sq_return(name: &str) {
+    for (case, expected) in [
+        (name.to_owned(), set(&["C"])),
+        (format!("{name}_ctl"), set(&[])),
+    ] {
+        let v = json_args("classify", &["--pair-timeout-ms", SENTINEL_PAIR_MS], &case);
+        assert_eq!(v["consistent"], true, "{case}");
+        assert_eq!(v["incomplete"], false, "{case}");
+        assert_eq!(unsat(&v), expected, "{case}");
+    }
+}
+
+#[test]
+fn joint_returns_cover_three_arms_and_existential_heads() {
+    for case in ["880_miss_a_three", "880_miss_a_ex"] {
+        assert_876_empty(case);
+    }
+}
+
+#[test]
+fn return_priority_covers_larger_and_qualified_maxima() {
+    for case in ["880_miss_b_le2", "880_miss_b_maxq"] {
+        assert_876_empty(case);
+    }
+}
+
+/// The U witness must deliver ≤2 R to the Sq successor even when
+/// earlier P siblings have already expanded. C, D and D2 are disjoint.
+#[test]
+fn return_order_preserves_the_predecessor_clash() {
+    let v = json_args("classify", PAIR_MS, "881_order");
+    assert_eq!(v["consistent"], true, "{v}");
+    assert_eq!(v["incomplete"], false, "{v}");
+    assert_eq!(unsat(&v), set(&["C"]), "{v}");
+}
+
 /// The Sq witness in P has the original C instance as an R-successor
 /// and another R-successor in D. Its late maximum identifies the two
 /// (in the qualified case both successors belong to Z).

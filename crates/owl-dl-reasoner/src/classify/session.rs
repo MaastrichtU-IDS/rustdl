@@ -194,6 +194,7 @@ fn build_index(source: &Onto, c: &Classification) -> Option<Index> {
         }
         index.signatures.push(sig);
     }
+    index.limit=index.keys()+(index.keys()/4).max(256);
     Some(index)
 }
 
@@ -353,6 +354,9 @@ impl ElSession {
                     #[cfg(test)]
                     if incremental {
                         self.delta_updates += 1;
+                    }
+                    if index.needs_repack() {
+                        self.index=build_index(&self.source,&self.result);
                     }
                     return Ok(update);
                 }

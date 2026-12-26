@@ -690,3 +690,161 @@ fn unsupported_removal_and_global_mixed_update_rebuild() {
         Update::Fresh(Rebuild::Global)
     );
 }
+
+#[test]
+#[ignore]
+fn churn() {
+    for mode in ["metadata", "logical", "cycle"] {
+        let mut s=base();
+        let static_source=s.source.clone();
+        let mut last=Onto::new();
+        let mut peak=[0;4];let mut fresh=0;let mut compact=0;
+        let mut old=s.index.as_ref().unwrap().sizes();
+        eprintln!("{mode} initial {old:?}");
+        for step in 0..10000 {
+            let name=if mode=="cycle"{step%2}else{step};
+            let delta=if mode=="metadata" { ontology(&format!(r#"AnnotationAssertion(:prop{name} :A "foo")"#)) } else {ontology(&format!("SubClassOf(:Leaf{name} :B)"))};
+            let u=if mode=="metadata"{let mut next=static_source.clone();edit_source(&mut next,&delta,&Onto::new());s.replace(next)}else{s.apply(&delta,&last)}.unwrap();
+            if matches!(u,Update::Fresh(_)){fresh+=1;}
+            let size=s.index.as_ref().unwrap().sizes();
+            if size[1]<old[1]||size[2]<old[2]{compact+=1;}
+            for i in 0..4{peak[i]=peak[i].max(size[i]);}
+            old=size;last=delta;
+        }
+        eprintln!("{mode} peak {peak:?} end {old:?} fresh {fresh} drops {compact}");
+    }
+}
+
+fn extended(mut source: Onto) {
+    let rules=[
+        ("equiv","EquivalentClasses(:E :F)","SubClassOf(:A :F)"),
+        ("and","SubClassOf(ObjectIntersectionOf(:B :C) :D)","SubClassOf(:A :B) SubClassOf(:A :C)"),
+        ("some","SubClassOf(ObjectSomeValuesFrom(:r :B) :R)","SubClassOf(:A ObjectSomeValuesFrom(:r :B))"),
+        ("disjoint","DisjointClasses(:B :C :K)","SubClassOf(:A :K)"),
+        ("complex","EquivalentClasses(:H ObjectIntersectionOf(:F ObjectSomeValuesFrom(:r :B)))",""),
+        ("incl","SubObjectPropertyOf(:r :s)","SubClassOf(ObjectSomeValuesFrom(:s :B) :Y)"),
+        ("trans","TransitiveObjectProperty(:r)","SubClassOf(:B ObjectSomeValuesFrom(:r :J)) SubClassOf(ObjectSomeValuesFrom(:r :J) :Z)"),
+        ("chain","SubObjectPropertyOf(ObjectPropertyChain(:r :r) :t)","SubClassOf(ObjectSomeValuesFrom(:t :J) :W)"),
+    ];
+    let empty=Onto::new();
+    for (_,r,support) in rules {edit_source(&mut source,&ontology(&format!("{r} {support}")),&empty);}
+    let mut s=ElSession::new(source.clone()).unwrap();
+    assert!(s.index.is_some(),"expected clean EL base");
+    s.check_fresh=true;
+    for (name,r,_) in rules {
+        let d=ontology(r);
+        edit_source(&mut source,&empty,&d);
+        let u=s.apply(&empty,&d).unwrap();
+        eprintln!("delete {name} {u:?}");
+        edit_source(&mut source,&d,&empty);
+        s.replace(source.clone()).unwrap();
+    }
+}
+#[test]
+#[ignore]
+fn extended_corpus(){extended(corpus());}
+
+#[test]
+fn semantics_3c(){
+ for (rule,support,sup) in [
+ ("EquivalentClasses(:E :F)","SubClassOf(:A :F)","E"),
+ ("SubClassOf(ObjectIntersectionOf(:B :C) :D)","SubClassOf(:A :B) SubClassOf(:A :C)","D"),
+ ("SubClassOf(ObjectSomeValuesFrom(:r :B) :D)","SubClassOf(:A ObjectSomeValuesFrom(:r :B))","D"),
+ ("EquivalentClasses(:H ObjectIntersectionOf(:F ObjectSomeValuesFrom(:r :B)))","SubClassOf(:A :F) SubClassOf(:A ObjectSomeValuesFrom(:r :B))","H"),
+ ("SubObjectPropertyOf(:r :s)","SubClassOf(:A ObjectSomeValuesFrom(:r :B)) SubClassOf(ObjectSomeValuesFrom(:s :B) :D)","D"),
+ ("TransitiveObjectProperty(:r)","SubClassOf(:A ObjectSomeValuesFrom(:r :B)) SubClassOf(:B ObjectSomeValuesFrom(:r :J)) SubClassOf(ObjectSomeValuesFrom(:r :J) :D)","D"),
+ ("SubObjectPropertyOf(ObjectPropertyChain(:r :s) :t)","SubClassOf(:A ObjectSomeValuesFrom(:r :B)) SubClassOf(:B ObjectSomeValuesFrom(:s :J)) SubClassOf(ObjectSomeValuesFrom(:t :J) :D)","D"),
+ ] {
+ let filler=(0..35).map(|i|format!("SubClassOf(:p{i} :q{i})")).collect::<Vec<_>>().join(" ");
+ let mut s=ElSession::new(ontology(&format!("Declaration(Class(:{sup})) {rule} {support} {filler}"))).unwrap();
+ s.check_fresh=true;
+ let iri=format!("urn:session:{sup}");
+ assert!(s.result.is_subclass("urn:session:A",&iri),"{rule}");
+ let u=s.apply(&Onto::new(),&ontology(rule)).unwrap();
+ assert!(matches!(u,Update::Local{..}),"{rule} {u:?}");
+ assert!(!s.result.is_subclass("urn:session:A",&iri),"{rule}");
+ }
+ let mut s=base();
+ let d=ontology("DisjointClasses(:B :C)");
+ s.add(&d).unwrap();
+ assert!(s.result.unsatisfiable_classes().len()>=2);
+ let u=s.apply(&Onto::new(),&d).unwrap();
+ assert!(matches!(u,Update::Local{..}));
+ assert!(s.result.unsatisfiable_classes().is_empty());
+}
+
+#[test]
+#[ignore]
+fn go_repack_cost(){
+    let mut s=ElSession::new(corpus()).unwrap();
+    let mut old=Onto::new();
+    let mut tms=Vec::new();
+    for step in 0..6{
+        let d=ontology(&format!("SubClassOf(:Leaf{step} <http://purl.obolibrary.org/obo/GO_0000001>)"));
+        let i=s.index.as_mut().unwrap();
+        if step%2==1{i.limit=0;}
+        let now=std::time::Instant::now();
+        let u=s.apply(&d,&old).unwrap();
+        tms.push((u,now.elapsed()));
+        assert!(s.index.as_ref().unwrap().limit>0);
+        s.assert_fresh();
+        old=d;
+    }
+    eprintln!("times {tms:?}");
+}
+
+#[test]
+#[ignore]
+fn multi_churn(){
+    let mut s=base();
+    let mut last=Onto::new();
+    let mut state=777_u64;
+    let mut local=0;
+    for step in 0..10000 {
+        state=state.wrapping_mul(6364136223846793005).wrapping_add(1);
+        let c=format!(":D{step}");
+        let d=ontology(&match (state>>32)%5 {
+          0=>format!("EquivalentClasses({c} :B)"),
+          1=>format!("DisjointClasses(:B :C {c})"),
+          2=>format!("SubClassOf(ObjectIntersectionOf(:A :B) {c})"),
+          3=>format!("SubClassOf(ObjectSomeValuesFrom(:r :B) {c})"),
+          _=>format!("EquivalentClasses({c} ObjectIntersectionOf(:B :C))"),
+        });
+        let u=s.apply(&d,&last).unwrap();if matches!(u,Update::Local{..}){local+=1;}
+        last=d;
+        if let Some(ix)=s.index.as_ref() {ix.check_links();}
+    }
+    eprintln!("multi local {local} of 10000");
+}
+#[test]
+#[ignore]
+fn native_corpus(){
+    let source=corpus();
+    let mut s=ElSession::new(source.clone()).unwrap();
+    assert!(s.index.is_some(),"expected clean EL base");
+    s.check_fresh=true;
+    let mut bins=std::collections::BTreeMap::new();
+    for a in &source {
+      let name=match &a.component {
+        Component::EquivalentClasses(_)=>"eq",
+        Component::DisjointClasses(_)=>"dis",
+        Component::SubClassOf(a) if !matches!(&a.sub,Ce::Class(_))=>"lhs",
+        Component::TransitiveObjectProperty(_)=>"trans",
+        Component::SubObjectPropertyOf(a)=>if matches!(a.sub,horned_owl::model::SubObjectPropertyExpression::ObjectPropertyChain(_)){"chain"}else{"incl"},
+        _=>continue
+      };
+      bins.entry(name).or_insert(Vec::new()).push(a.clone());
+    }
+    for (name,mut group) in bins {
+      group.sort_unstable();
+      for ax in group.into_iter().take(3){
+         let mut del=Onto::new();del.insert(ax);
+         let u=s.apply(&Onto::new(),&del).unwrap();
+         eprintln!("native {name} {u:?}");
+         if let Some(ix)=s.index.as_ref(){ix.check_links();}
+         let v=s.replace(source.clone()).unwrap();
+         eprintln!("restore {name} {v:?}");
+         if let Some(ix)=s.index.as_ref(){ix.check_links();}
+      }
+    }
+}

@@ -62,6 +62,7 @@ impl ElSession {
 #[derive(Default)]
 pub(super) struct Retraction {
     pub(super) logical: bool,
+    pub(super) groups:Vec<Vec<usize>>,
     pub(super) dirty: Vec<bool>,
     pub(super) candidates: HashSet<usize>,
     pub(super) gone: HashSet<usize>,
@@ -73,7 +74,7 @@ impl Retraction {
     // either lose a previously fired rule or fire an added one.
     pub(super) fn affected(&self, index: &Index, first: usize, sig: &[usize]) -> bool {
         (self.logical && sig.iter().any(|&s| self.dirty[s]))
-            || index.affected(first + self.skip, sig)
+            || self.groups.iter().any(|term|term.iter().all(|sym|sig.binary_search(sym).is_ok())) || index.affected(first + self.skip, sig)
     }
 
     pub(super) fn compact(&self, index: &mut Index, result: &mut Classification) {

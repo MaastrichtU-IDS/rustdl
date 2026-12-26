@@ -1,0 +1,17 @@
+# Known oracle defect, not a rustdl finding (PR #841 review, file g2985, shrunk).
+# C1 SubClassOf C2 is NOT entailed: the one-element model x with r0 = {(x,x)}, r3 and r5 empty,
+# C1 = C3 = {x}, C2 empty satisfies every axiom. KM v170 (b576a3a) reports it.
+Prefix(:=<http://e/o#>)
+Ontology(<http://e/o>
+Declaration(Class(:C1))
+Declaration(Class(:C2))
+Declaration(Class(:C3))
+Declaration(ObjectProperty(:r0))
+Declaration(ObjectProperty(:r3))
+Declaration(ObjectProperty(:r5))
+SubObjectPropertyOf(ObjectPropertyChain(:r0 :r0 :r3) :r3)
+ObjectPropertyRange(:r5 :C3)
+SubClassOf(:C1 ObjectSomeValuesFrom(:r0 :C1))
+SubClassOf(ObjectSomeValuesFrom(:r3 :C3) :C2)
+SubClassOf(:C1 :C3)
+)

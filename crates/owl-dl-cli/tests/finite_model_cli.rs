@@ -8,6 +8,16 @@ fn run(src: &str, options: &[&str], code: i32) -> String {
 }
 
 fn run_with_env(src: &str, options: &[&str], code: i32, env: &[(&str, &str)]) -> String {
+    let result = invoke(src, options, env);
+    assert_eq!(
+        result.status.code(),
+        Some(code),
+        "{src} {options:?} {result:?}"
+    );
+    String::from_utf8(result.stdout).unwrap()
+}
+
+fn invoke(src: &str, options: &[&str], env: &[(&str, &str)]) -> std::process::Output {
     // Each test has a distinct thread name. Avoid platform-specific punctuation.
     let name = std::thread::current().name().unwrap().replace(':', "_");
     let file = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
@@ -21,12 +31,7 @@ fn run_with_env(src: &str, options: &[&str], code: i32, env: &[(&str, &str)]) ->
         .output()
         .unwrap();
     std::fs::remove_file(file).unwrap();
-    assert_eq!(
-        result.status.code(),
-        Some(code),
-        "{src} {options:?} {result:?}"
-    );
-    String::from_utf8(result.stdout).unwrap()
+    result
 }
 fn json_result(src: &str, query: &[&str], code: i32) -> Value {
     let mut args = vec!["--max-size", "3", "--timeout-ms", "10000", "--json"];
@@ -35,7 +40,7 @@ fn json_result(src: &str, query: &[&str], code: i32) -> Value {
 }
 #[test]
 fn checked_queries_and_model() {
-    let src = "Ontology(ClassAssertion(<urn:A> <urn:a>))";
+    let src = "Ontology(Declaration(Class(<urn:B>)) ClassAssertion(<urn:A> <urn:a>))";
     for (q, proof) in [
         (&[][..], "consistent"),
         (&["urn:A"][..], "satisfiable"),
@@ -77,7 +82,7 @@ fn open_outcomes() {
             &["urn:A", "urn:B", "--max-size", "1", "--timeout-ms", "10000"],
             3
         ),
-        "no model up to size 1\n"
+        "no model up to size 1. This proves nothing about the query.\n"
     );
     assert_eq!(
         run(src, &["--max-size", "1", "--timeout-ms", "0", "--json"], 3).trim(),
@@ -85,7 +90,7 @@ fn open_outcomes() {
     );
     assert_eq!(
         run(src, &["--max-size", "1", "--timeout-ms", "0"], 3),
-        "stopped at search limit\n"
+        "stopped at search limit. This proves nothing about the query.\n"
     );
     assert!(
         run(
@@ -160,7 +165,7 @@ fn unsupported_before_timeout() {
     );
 }
 #[test]
-fn data_conversion_disabled_reports_each_dropped_kind() {
+fn data_syntax_is_rejected_before_disabled_conversion() {
     let src = "Prefix(:=<urn:t:>) Ontology(SubDataPropertyOf(:p :q) EquivalentDataProperties(:p :q) DisjointDataProperties(:p :q) FunctionalDataProperty(:p))";
     let out = run_with_env(
         src,
@@ -177,18 +182,14 @@ fn data_conversion_disabled_reports_each_dropped_kind() {
         "FunctionalDataProperty",
     ] {
         assert!(
-            v["reasons"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|r| r.as_str().unwrap().starts_with(&format!("{kind}:"))),
+            v["reasons"].as_array().unwrap().iter().any(|r| r == kind),
             "{v}"
         );
     }
 }
 
 #[test]
-fn conversion_budget_and_approximation_labels_survive() {
+fn syntax_screen_precedes_conversion_budget_and_approximation_checks() {
     let src = r#"Prefix(:=<urn:t:>) Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>) Ontology(
 FunctionalDataProperty(:p) DataPropertyAssertion(:p :a "one") DataPropertyAssertion(:p :b "two")
 SubClassOf(:A DataSomeValuesFrom(:q DatatypeRestriction(xsd:string xsd:pattern "a+")))
@@ -212,9 +213,107 @@ SubClassOf(:C DataSomeValuesFrom(:t xsd:dateTimeStamp)))
     assert_eq!(
         v["reasons"],
         json!([
-            owl_dl_core::convert::DKEY_PAIR_CAP_DROP_KIND,
-            owl_dl_core::string_lang::STRING_LANG_DROP_KIND,
-            owl_dl_core::convert::DTS_RANGE_COMBINATION_LABEL,
+            "DataPropertyAssertion",
+            "DataPropertyRange",
+            "FunctionalDataProperty",
+            "data restriction"
         ])
+    );
+}
+
+#[test]
+fn query_names_must_be_classes() {
+    let src = "Prefix(:=<http://ex/#>) Ontology(SubClassOf(:A :B) Declaration(ObjectProperty(:p)) Declaration(NamedIndividual(:i)) Declaration(Datatype(:t)))";
+    for missing in [
+        "http://ex/#b",
+        "http://ex/#p",
+        "http://ex/#i",
+        "http://ex/#t",
+        "http://www.w3.org/2001/XMLSchema#string",
+    ] {
+        for query in [
+            vec![missing],
+            vec![missing, "http://ex/#B"],
+            vec!["http://ex/#A", missing],
+        ] {
+            let mut args = vec!["--max-size", "1", "--timeout-ms", "1000", "--json"];
+            args.extend(query);
+            let result = invoke(src, &args, &[]);
+            assert_eq!(result.status.code(), Some(1), "{result:?}");
+            assert!(result.stdout.is_empty());
+            assert_eq!(
+                String::from_utf8(result.stderr).unwrap().trim(),
+                format!("Error: class IRI not in ontology: {missing}")
+            );
+        }
+    }
+    let src = "Ontology(SubClassOf(<urn:A> ObjectSomeValuesFrom(<urn:p> <urn:B>)))";
+    assert_eq!(json_result(src, &["urn:B"], 0)["proof"], "satisfiable");
+    assert_eq!(
+        json_result(
+            "Ontology()",
+            &[
+                "http://www.w3.org/2002/07/owl#Thing",
+                "http://www.w3.org/2002/07/owl#Nothing"
+            ],
+            0
+        )["proof"],
+        "not_subsumed"
+    );
+}
+
+#[test]
+fn reserved_names_are_checked_in_context() {
+    for body in [
+        "ClassAssertion(owl:nothing :a)",
+        "Declaration(ObjectProperty(owl:Thing))",
+        "SubClassOf(:A ObjectSomeValuesFrom(ObjectInverseOf(owl:Thing) :B))",
+        "Declaration(Class(owl:topObjectProperty))",
+        "Declaration(Class(xsd:string))",
+        "Declaration(NamedIndividual(rdf:type))",
+        "ObjectPropertyAssertion(:p :a rdfs:Class)",
+        "AnnotationAssertion(owl:Nothing :A \"text\")",
+    ] {
+        let src = format!(
+            "Prefix(:=<urn:t:>) Prefix(owl:=<http://www.w3.org/2002/07/owl#>) Prefix(rdf:=<http://www.w3.org/1999/02/22-rdf-syntax-ns#>) Prefix(rdfs:=<http://www.w3.org/2000/01/rdf-schema#>) Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>) Ontology({body})"
+        );
+        let v = json_result(&src, &[], 3);
+        assert_eq!(v["outcome"], "unsupported");
+        assert!(
+            v["reasons"][0].as_str().unwrap().contains("reserved IRI"),
+            "{body} {v}"
+        );
+    }
+    let src = r#"Ontology(AnnotationAssertion(<http://www.w3.org/2000/01/rdf-schema#label> <urn:A> "label"))"#;
+    assert_eq!(json_result(src, &[], 0)["proof"], "consistent");
+}
+
+#[test]
+fn longest_different_list_bounds_search() {
+    let src = "Prefix(:=<urn:t:>) Ontology(DifferentIndividuals(:a :b :c :d :e :f :g :h :i :j :k :l) DifferentIndividuals(:a :m))";
+    let out = run(src, &["--max-size", "11", "--timeout-ms", "0", "--json"], 3);
+    assert_eq!(
+        serde_json::from_str::<Value>(&out).unwrap(),
+        json!({"outcome":"no_model_up_to","max_size":11})
+    );
+    let out = run(
+        src,
+        &["--max-size", "12", "--timeout-ms", "2000", "--json"],
+        0,
+    );
+    assert_eq!(serde_json::from_str::<Value>(&out).unwrap()["size"], 12);
+}
+
+#[test]
+fn wide_disjointness_is_screened_before_conversion() {
+    let names = (0..8000)
+        .map(|i| format!(":A{i}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let src = format!("Prefix(:=<urn:t:>) Ontology(DisjointClasses({names}))");
+    let out = run(&src, &["--max-size", "1", "--timeout-ms", "0", "--json"], 3);
+    assert_eq!(
+        serde_json::from_str::<Value>(&out).unwrap(),
+        json!({"outcome":"unsupported","reasons":["DisjointClasses exceeds 1024 operands"]})
     );
 }

@@ -225,7 +225,7 @@ fn bounded_outcomes() {
 }
 
 #[test]
-fn conversion_losses_are_reported_by_kind() {
+fn conversion_losses_are_rejected_even_when_screened_first() {
     let bad = "DataSomeValuesFrom(:p DataComplementOf(DataUnionOf(xsd:integer xsd:string)))";
     for body in [
         r#"Annotation(<urn:rustdl:parse:unmapped-triples> "1")"#,
@@ -257,10 +257,15 @@ fn conversion_losses_are_reported_by_kind() {
         let Outcome::Unsupported { reasons } = answer(&body, &[], 1) else {
             panic!("{body}")
         };
-        assert!(
-            dropped.keys().all(|k| reasons.contains(k)),
-            "{body} {reasons:?}"
-        );
+        let syntax = screen(&parse(&body), &[]);
+        if syntax.reasons.is_empty() {
+            assert!(
+                dropped.keys().all(|k| reasons.contains(k)),
+                "{body} {reasons:?}"
+            );
+        } else {
+            assert_eq!(reasons, syntax.reasons.into_iter().collect::<Vec<_>>());
+        }
     }
 }
 #[test]

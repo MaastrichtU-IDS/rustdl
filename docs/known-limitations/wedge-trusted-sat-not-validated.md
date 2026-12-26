@@ -14,19 +14,48 @@ depth-2 or depth-3 body, a transitive or chain role) can then be violated in the
 model. The graph the wedge calls `Sat` is not a model.
 
 Classify trusts that `Sat` by default (`RUSTDL_HYPERTABLEAU_TRUST_SAT`): the class is taken as
-satisfiable (`RUSTDL_UNSAT_VIA_LABELS`), and the pairs its labels refute as not subsumed. This
-includes *equality* blocks, where node labels, parent labels, edge roles and `at_most` lists are
-all equal, whenever a clause body reaches past the parent (`gp4a`). Equality is checked only one
-edge up.
+satisfiable (`RUSTDL_UNSAT_VIA_LABELS`), and the pairs its labels refute as not subsumed.
+
+## Guarded linear paths
+
+In `gp4a` the two nodes and their parents have equal labels. Only one grandparent
+has both guard labels. Blocking can skip the disjunction at the end of the path,
+hiding the fact that both alternatives clash.
+
+With the equal-parent guard enabled, generation checks linear clauses with
+an empty head (a clash) and class tests on the starting variable. It
+indexes every prefix of length at least two by its last two signed roles. It
+checks matching prefixes up the generating tree, including the full path.
+If the starting node has all the guard labels and the corresponding path above
+the blocker lacks them or is missing, generation refuses that blocker. A cached
+blocker must pass the same check with the current labels. The check adds no facts.
+
+A failed scan counts once toward the #808 limit, even if several candidates
+failed the path or parent obligation checks. A parent obligation also records
+the backwards dependency for the growth check. When a probe stalls after
+a refusal, retry with fresh counters and the same time slice. Relax the
+newest check that intervened, first parent obligations, then guarded paths,
+then joint readers. A path-only refusal therefore keeps parent obligations
+active and vice versa. A retry never restores a disabled guard. The worst
+case is four slices, including the initial attempt.
+When a path refusal contributed to a proof of emptiness, classification
+also propagates emptiness through required fillers and subclasses before
+reducing the hierarchy. Positive rules
+are excluded because following their guards can duplicate recursive subtrees
+even when the rule never fires. The default match plan admits eight variables
+(`MAX_BODY_VARS`), so one linear path can span at most seven edges. From
+depth eight the guard cannot compare the whole original path.
+
+The regression tests cover depths 2–6 with and without `Q(a)` and with one
+guard removed. The check uses exact generating roles. It does not validate
+arbitrary derived edges, branching bodies or the unravelled model.
 
 ## The consistency half (#708) and what it misses
 
 `RUSTDL_WEDGE_CONSISTENCY_VERIFY_BLOCKS` (default on) re-decides a consistency-wedge `Sat` on
 the main tableau when its graph holds a *non-equality* block (`has_non_equality_block`). It
-does not look at equality blocks. On `gp4_abox`, `consistent` answers `consistent: true` with
-`relies_on_trusted_consistency: true`, while `HermiT` says inconsistent and
-`RUSTDL_WEDGE_CONSISTENCY=0` (the main tableau) answers `inconsistent`.
-`consistency_wedge_blocks_reverified` is 0 there. A give-up in #708's re-decision (`d28`) also
+does not look at equality blocks. Generation now prevents the bad equality block on
+`gp4_abox` before this independent check runs. A give-up in #708's re-decision (`d28`) also
 keeps the flagged `consistent: true`.
 
 ## Fixtures and tests
@@ -44,13 +73,13 @@ run at `--pair-timeout-ms 1000`, where nothing is cut.
 | `cx2` | a required witness on a functional role | A B G P Q | A B G P Q |
 | `joint_le` | two blocked children violate a `≤1` together | A1 A2 B G P Q | A1 A2 B G P Q |
 | `joint_cl` | two blocked children violate one clause together | A1 B1 G P Q | A1 B1 G P Q |
-| `d2` | depth-2 body centred at the grandparent | A G | A G P Q |
-| `eb2` | parent edges with different role sets | A G | A G P P1 Q |
-| `gp4a`, `gp4b` | equality block, depth-3 body | (none) | Q |
-| `gp4_abox` | `gp4a` + `Q(a)` | consistent | inconsistent |
+| `d2` | depth-2 body centred at the grandparent | A G P Q | A G P Q |
+| `eb2` | parent edges with different role sets | A G P P1 Q | A G P P1 Q |
+| `gp4a`, `gp4b` | equality block, depth-3 body | Q | Q |
+| `gp4_abox` | `gp4a` + `Q(a)` | inconsistent | inconsistent |
 
-The `#[ignore]`d sentinels assert `HermiT`'s answers and fail on main (v0.7.0 and
-`36261cd2`). Each `_ctl` fixture has no unsatisfiable class, and `gp4_abox_ctl` is consistent,
+All the sentinels in this table now run by default.
+Each `_ctl` fixture has no unsatisfiable class, and `gp4_abox_ctl` is consistent,
 which those tests assert. Earlier shapes are pinned elsewhere: `inv1t`, `ch2`, `ch3`, `ch2_trans` and
 `par1t` in `nonsimple_regime_cli.rs`, and `pair2_abox` and the consistency sentinels in
 `wedge_consistency_blocks_cli.rs`. More shapes, with `HermiT` oracles, are in the #661 review

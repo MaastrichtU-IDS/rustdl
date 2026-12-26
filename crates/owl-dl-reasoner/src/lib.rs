@@ -5772,7 +5772,7 @@ pub(crate) enum LabelOracle {
     },
     /// C is unsatisfiable (every model omits C). Orchestrator returns
     /// `true` for every (C, D) — unsat classes vacuously subsume all.
-    Unsat,
+    Unsat { path_refused: bool },
     /// Deadline elapsed; no labels recorded. Orchestrator falls through
     /// to the existing per-pair path (sound by existing contract).
     NoVerdict,
@@ -7899,7 +7899,9 @@ impl HyperCache {
         );
         self.note_churn(&engine);
         match result {
-            HyperResult::Unsat => LabelOracle::Unsat,
+            HyperResult::Unsat => LabelOracle::Unsat {
+                path_refused: engine.path_guard_refused(),
+            },
             HyperResult::Sat => {
                 let block_flagged = engine
                     .last_block_verdict()
@@ -7924,7 +7926,11 @@ impl HyperCache {
                         let abox_blind = self.sat_is_abox_blind(&engine);
                         if abox_blind && let Some(dp) = self.dprime_for(&engine) {
                             match dp.probe(&[c]) {
-                                Some((HyperResult::Unsat, _)) => return LabelOracle::Unsat,
+                                Some((HyperResult::Unsat, _)) => {
+                                    return LabelOracle::Unsat {
+                                        path_refused: false,
+                                    };
+                                }
                                 Some((HyperResult::Sat, labels)) => {
                                     // Not certified: the union only widens the
                                     // candidates (fewer prunes), and the model stays
@@ -19881,7 +19887,7 @@ DifferentIndividuals(:a :b)\n)\n"
             .expect("interned");
         let cache = HyperCache::build(&wedge_input(&internal));
         assert!(
-            matches!(cache.classify_labels(c, None), LabelOracle::Unsat),
+            matches!(cache.classify_labels(c, None), LabelOracle::Unsat { .. }),
             "DifferentIndividuals(a,b) must make C ⊑ ≤1 r with distinct {{a}},{{b}} fillers unsatisfiable"
         );
     }
@@ -19908,7 +19914,7 @@ SubClassOf(:C ObjectHasValue(:r :b))\n)\n"
             .expect("interned");
         let cache = HyperCache::build(&wedge_input(&internal));
         assert!(
-            !matches!(cache.classify_labels(c, None), LabelOracle::Unsat),
+            !matches!(cache.classify_labels(c, None), LabelOracle::Unsat { .. }),
             "without DifferentIndividuals, {{a}} and {{b}} may be equal ⇒ C stays satisfiable"
         );
     }
@@ -19933,7 +19939,7 @@ DifferentIndividuals(:a :b)\n)\n"
             .expect("interned");
         let cache = HyperCache::build(&wedge_input(&internal));
         assert!(
-            !matches!(cache.classify_labels(c, None), LabelOracle::Unsat),
+            !matches!(cache.classify_labels(c, None), LabelOracle::Unsat { .. }),
             "DifferentIndividuals without a ≤n bound must not clash ⇒ C stays satisfiable"
         );
     }
@@ -21352,7 +21358,7 @@ Prefix(owl:=<http://www.w3.org/2002/07/owl#>)\n";
             }
         };
         match (a, b) {
-            (LabelOracle::Unsat, LabelOracle::Unsat)
+            (LabelOracle::Unsat { .. }, LabelOracle::Unsat { .. })
             | (LabelOracle::NoVerdict, LabelOracle::NoVerdict) => true,
             (LabelOracle::Sat { .. }, LabelOracle::Sat { .. }) => norm(a) == norm(b),
             _ => false,
@@ -21370,7 +21376,7 @@ Prefix(owl:=<http://www.w3.org/2002/07/owl#>)\n";
                 labels.len(),
                 derived_sups.len()
             ),
-            LabelOracle::Unsat => "Unsat".to_owned(),
+            LabelOracle::Unsat { .. } => "Unsat".to_owned(),
             LabelOracle::NoVerdict => "NoVerdict".to_owned(),
         }
     }
@@ -21541,13 +21547,13 @@ Prefix(owl:=<http://www.w3.org/2002/07/owl#>)\n";
             all[idx].clone()
         };
         assert!(
-            matches!(off, LabelOracle::Unsat),
+            matches!(off, LabelOracle::Unsat { .. }),
             "F ⊑ A ⊑ B with DisjointClasses(B,F) must be Unsat on the full-rebuild \
              path, got {}",
             describe(&off)
         );
         assert!(
-            matches!(on, LabelOracle::Unsat),
+            matches!(on, LabelOracle::Unsat { .. }),
             "F must be Unsat on the AMORTIZED path too, got {} — the per-class delta \
              lost the disjointness overlay",
             describe(&on)

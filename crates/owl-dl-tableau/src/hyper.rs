@@ -1244,9 +1244,11 @@ pub struct HyperEngine<'c> {
     folded_sibling_guard: bool,
     /// #754: scope parent equality in all three pair-block checks.
     equal_parent_labels: bool,
-    // None disables post-#837 guards. Otherwise record whether they affected
-    // this search, including cached blocker checks through &self.
-    guard_refused: Option<std::cell::Cell<bool>>,
+    // None disables this guard for a retry. Each flag also records
+    // refusals on cached witnesses checked through &self.
+    joint_refused: Option<std::cell::Cell<bool>>,
+    path_refused: Option<std::cell::Cell<bool>>,
+    constraint_refused: Option<std::cell::Cell<bool>>,
     /// #661: remember a backwards obligation seen by a real blocking
     /// scan. Later labels can erase it. Conservative across backtracking
     /// within one decision, never used to decide a block or infer a clash.
@@ -1649,6 +1651,7 @@ pub struct ClauseIndexes {
     /// body partition + `eval_order` out of the matcher hot loop (the body is
     /// immutable, so this is the same value every `(clause, node)` call).
     match_plans: Vec<Option<ClauseMatchPlan>>,
+    guarded_paths: GuardedPaths,
     /// By class index: clauses with that class as an `X`-body atom.
     pub x_trigger: Vec<Vec<usize>>,
     /// By class index: clauses with that class as a successor-body atom.
@@ -1903,6 +1906,35 @@ struct ClauseMatchPlan {
     filters: SmallVec<[usize; 2]>,
 }
 
+/// #661: for a linear body A(x) ∧ r(x,y) ∧ s(y,z) ∧ …, the
+/// node at z may still have work to do for x. Index each prefix
+/// by its last two signed generating roles. Store only a clause ID
+/// and length per prefix, reusing the plan for the path and labels.
+#[derive(Debug, Default, Clone)]
+struct GuardedPaths(hashbrown::HashMap<(Role, Role), Vec<(usize, usize)>>);
+
+impl GuardedPaths {
+    fn insert(&mut self, ci: usize, plan: &ClauseMatchPlan) {
+        if plan.x_classes.is_empty() || plan.order.len() < 2 || !plan.filters.is_empty() {
+            return;
+        }
+        let mut var = X;
+        for &idx in &plan.order {
+            let (_, from, to) = plan.role_atoms[idx];
+            if from != var {
+                return; // A branching body needs a different check.
+            }
+            var = to;
+        }
+        // Include the endpoint: blocking there can suppress a pending
+        // disjunction whose alternatives would each trigger a clash.
+        for (i, pair) in plan.order.windows(2).enumerate() {
+            let key = (plan.role_atoms[pair[0]].0, plan.role_atoms[pair[1]].0);
+            self.0.entry(key).or_default().push((ci, i + 2));
+        }
+    }
+}
+
 /// Precompute one clause's [`ClauseMatchPlan`], or `None` if its body shape is
 /// unsupported (mirrors the inline classification `match_body` used to do per
 /// call): an equality body atom is unsupported, and a non-tree role-atom
@@ -1975,6 +2007,7 @@ pub struct ClauseIndexDelta {
     base_len: usize,
     /// Match plan per extra clause, indexed by `ci - base_len`.
     match_plans: Vec<Option<ClauseMatchPlan>>,
+    guarded_paths: GuardedPaths,
     /// `(key, clause ids)` pairs, one entry per distinct trigger key.
     x_trigger: Vec<(usize, Vec<usize>)>,
     succ_trigger: Vec<(usize, Vec<usize>)>,
@@ -2026,6 +2059,7 @@ impl ClauseIndexDelta {
 /// shape contributes.
 trait ClauseIndexSink {
     fn push_match_plan(&mut self, ci: usize, plan: Option<ClauseMatchPlan>);
+    fn push_guarded_path(&mut self, ci: usize, plan: &ClauseMatchPlan);
     fn push_joint_reader(&mut self, role: Role, ci: usize, var: Var);
     fn push_nonhorn(&mut self, ci: usize, anchor: Option<ClassId>);
     fn push_return_choice(&mut self, c: ClassId, ci: usize);
@@ -2070,6 +2104,9 @@ impl ClauseIndexes {
 }
 
 impl ClauseIndexSink for ClauseIndexes {
+    fn push_guarded_path(&mut self, ci: usize, plan: &ClauseMatchPlan) {
+        self.guarded_paths.insert(ci, plan);
+    }
     fn push_joint_reader(&mut self, role: Role, ci: usize, var: Var) {
         self.joint_readers.entry(role).or_default().push((ci, var));
     }
@@ -2117,6 +2154,9 @@ impl ClauseIndexSink for ClauseIndexes {
 }
 
 impl ClauseIndexSink for ClauseIndexDelta {
+    fn push_guarded_path(&mut self, ci: usize, plan: &ClauseMatchPlan) {
+        self.guarded_paths.insert(ci, plan);
+    }
     fn push_joint_reader(&mut self, role: Role, ci: usize, var: Var) {
         self.joint_readers.entry(role).or_default().push((ci, var));
     }
@@ -2221,6 +2261,14 @@ fn index_one_clause<S: ClauseIndexSink>(
                 }
             }
         }
+    }
+    // Only a denial can clash directly at the end of the path. Tracking
+    // every positive rule duplicates recursive subtrees even for a rule
+    // whose premise can never fire (the #661 two-child regression).
+    if cl.head.is_empty()
+        && let Some(p) = &plan
+    {
+        sink.push_guarded_path(ci, p);
     }
     sink.push_match_plan(ci, plan);
     if !cl.is_horn() {
@@ -2540,10 +2588,15 @@ fn is_diverging(db: u64, dr: u64, depth_saturated: bool) -> bool {
 }
 
 impl<'c> HyperEngine<'c> {
-    /// Run a fresh probe with the pre-#837 blocking rules only if a newer
-    /// guard intervened and the search stalled. Give it the same time slice
-    /// and depth, with fresh counters. Return the winning graph for label,
-    /// validation, witness and trust handling by the original caller.
+    /// Whether a guarded path affected this search, including cached witnesses.
+    pub fn path_guard_refused(&self) -> bool {
+        self.path_refused.as_ref().is_some_and(std::cell::Cell::get)
+    }
+
+    /// Relax the newest guard that refused on the stalled attempt.
+    /// Keep the joint reader until the new checks no longer intervene.
+    /// Each attempt owns its graph, counters and slice. Every retry
+    /// disables at least one more guard, so there are at most four slices.
     pub fn probe_with_fallback(
         build: impl Fn() -> Self,
         depth: usize,
@@ -2551,21 +2604,40 @@ impl<'c> HyperEngine<'c> {
     ) -> (HyperResult, Self) {
         let budget = deadline.map(|end| end.saturating_duration_since(Instant::now()));
         let mut engine = build();
-        let result = engine.decide_with_deadline(depth, deadline);
-        if result != HyperResult::Stalled
-            || !engine
-                .guard_refused
+        let mut result = engine.decide_with_deadline(depth, deadline);
+        let retry = || budget.map(|slice| Instant::now() + slice);
+        while result == HyperResult::Stalled {
+            let path = engine.path_guard_refused();
+            let constraint = engine
+                .constraint_refused
                 .as_ref()
-                .is_some_and(std::cell::Cell::get)
-        {
-            return (result, engine);
+                .is_some_and(std::cell::Cell::get);
+            let joint = engine
+                .joint_refused
+                .as_ref()
+                .is_some_and(std::cell::Cell::get);
+            if !path && !constraint && !joint {
+                break;
+            }
+            // Disable only a guard that intervened on this attempt. If
+            // both fired, retain the older path check for the first retry.
+            let keep_joint = path || constraint;
+            let keep_path = engine.path_refused.is_some() && constraint;
+            let keep_constraint = engine.constraint_refused.is_some() && path && !constraint;
+            drop(engine);
+            engine = build();
+            if !keep_path {
+                engine.path_refused = None;
+            }
+            if !keep_constraint {
+                engine.constraint_refused = None;
+            }
+            if !keep_joint {
+                engine.joint_refused = None;
+            }
+            result = engine.decide_with_deadline(depth, retry());
         }
-        drop(engine);
-        let retry_deadline = budget.map(|slice| Instant::now() + slice);
-        let mut retry = build();
-        retry.guard_refused = None;
-        let result = retry.decide_with_deadline(depth, retry_deadline);
-        (result, retry)
+        (result, engine)
     }
 
     /// Build an engine for `clauses` seeded with a single root node
@@ -2607,7 +2679,9 @@ impl<'c> HyperEngine<'c> {
             refused_parent_scans: 0,
             branch_scan_retry: false,
             branch_scan_cut: false,
-            guard_refused: Some(std::cell::Cell::new(false)),
+            joint_refused: Some(std::cell::Cell::new(false)),
+            path_refused: Some(std::cell::Cell::new(false)),
+            constraint_refused: Some(std::cell::Cell::new(false)),
             equal_parent_labels: crate::wedge_equal_parent_labels_enabled(),
             block_validate: crate::wedge_block_validate_enabled(),
             block_validate_index: None,
@@ -2745,7 +2819,9 @@ impl<'c> HyperEngine<'c> {
             refused_parent_scans: 0,
             branch_scan_retry: false,
             branch_scan_cut: false,
-            guard_refused: Some(std::cell::Cell::new(false)),
+            joint_refused: Some(std::cell::Cell::new(false)),
+            path_refused: Some(std::cell::Cell::new(false)),
+            constraint_refused: Some(std::cell::Cell::new(false)),
             equal_parent_labels: crate::wedge_equal_parent_labels_enabled(),
             block_validate: crate::wedge_block_validate_enabled(),
             block_validate_index: None,
@@ -3400,6 +3476,13 @@ impl<'c> HyperEngine<'c> {
             })
     }
 
+    // Siblings already share their obligations. Skip the role lookup
+    // altogether for this common case in wide sibling groups.
+    fn constraint_parents(child: &HyperNode, blocker: &HyperNode) -> Option<(HNode, HNode, Role)> {
+        let (np, mp) = (child.parent?, blocker.parent?);
+        (np != mp).then_some((np, mp, child.parent_role?))
+    }
+
     /// #661: the child copy may trigger a maximum or a witness at its
     /// parent even when parent class labels agree. An equal blocker can
     /// itself be blocked on a strict superset, so compare the obligations
@@ -3410,13 +3493,9 @@ impl<'c> HyperEngine<'c> {
         if base.is_empty() && extra.is_empty() {
             return false;
         }
-        let (Some(np), Some(mp), Some(edge)) = (child.parent, blocker.parent, child.parent_role)
-        else {
+        let Some((np, mp, edge)) = Self::constraint_parents(child, blocker) else {
             return false;
         };
-        if np == mp {
-            return false;
-        }
         let home = &self.nodes[np.index()];
         let peer = &self.nodes[mp.index()];
         for &(ci, target) in base
@@ -3493,17 +3572,18 @@ impl<'c> HyperEngine<'c> {
         }
         let child = &self.nodes[n.index()];
         let blocker = &self.nodes[m.index()];
-        if let Some(hit) = &self.guard_refused
+        if let Some(hit) = &self.joint_refused
             && self.joint_reader(child, blocker)
         {
             hit.set(true);
             *refused = true;
             return false;
         }
-        if let Some(hit) = &self.guard_refused
+        if let Some(hit) = &self.constraint_refused
             && self.missing_parent_constraint(child, blocker)
         {
             hit.set(true);
+            *refused = true;
             *obligation = true;
             return false;
         }
@@ -4328,11 +4408,9 @@ impl<'c> HyperEngine<'c> {
     /// block, where node labels, parent labels, the roles on the parent edge and the
     /// parent's `at_most` list are all equal, gives the copy nothing its blocker's
     /// neighbourhood did not already satisfy, but only for clauses that read a node and
-    /// its direct neighbours. A clause body that reaches past the parent breaks that:
-    /// in `gp4a`/`gp4_abox` (#661) a depth-3 body sees an equality pair differ at the
-    /// grandparent, the graph is not a model, and this returns `Some(false)`. So
-    /// `Some(false)` means "no subset block", not "the graph is a model"; the depth-2 and
-    /// transitive shapes (`d2`, `tr`) are outside the claim as well.
+    /// its direct neighbours. Generation now checks guarded linear paths
+    /// (#661), but this independent scan does not certify deeper bodies
+    /// or transitive edges. `Some(false)` means "no subset block".
     ///
     /// Every live, unpruned node with a parent is checked with the scan's own predicate
     /// on the final labels: its cached blocker (`block_witness`) first, where the scan is
@@ -4603,6 +4681,58 @@ impl<'c> HyperEngine<'c> {
         Some(true)
     }
 
+    /// Pair blocking already compares the immediate parents. Beyond
+    /// them, refuse reuse if a matching tree path starts at a guarded
+    /// ancestor of n but the same obligation is absent above m. Read
+    /// live labels, since a cached witness can predate an ancestor write.
+    fn preserves_guarded_paths(&self, n: HNode, np: HNode, mp: HNode) -> bool {
+        let Some(hit) = &self.path_refused else {
+            return true;
+        };
+        if !self.equal_parent_labels {
+            return true;
+        }
+        let base = &self.indexes.guarded_paths.0;
+        let extra = &self.extra_indexes.guarded_paths.0;
+        if base.is_empty() && extra.is_empty() {
+            return true;
+        }
+        let parent = &self.nodes[np.index()];
+        let (Some(first), Some(last), Some(root)) = (
+            parent.parent_role,
+            self.nodes[n.index()].parent_role,
+            parent.parent,
+        ) else {
+            return true;
+        };
+        let key = (first, last);
+        let other = &self.nodes[mp.index()];
+        let peer = other.parent.filter(|_| other.parent_role == Some(first));
+        let step = |node: HNode, role| {
+            let child = &self.nodes[node.index()];
+            child.parent.filter(|_| child.parent_role == Some(role))
+        };
+        'prefix: for &(ci, len) in base.get(&key).into_iter().chain(extra.get(&key)).flatten() {
+            let plan = self.match_plan(ci).expect("indexed linear plan");
+            let mut source = root;
+            let mut candidate = peer;
+            for &idx in plan.order[..len - 2].iter().rev() {
+                let role = plan.role_atoms[idx].0;
+                let Some(next) = step(source, role) else {
+                    continue 'prefix;
+                };
+                source = next;
+                candidate = candidate.and_then(|k| step(k, role));
+            }
+            let guarded = |k: HNode| plan.x_classes.iter().all(|&a| self.nodes[k.index()].has(a));
+            if guarded(source) && !candidate.is_some_and(guarded) {
+                hit.set(true);
+                return false;
+            }
+        }
+        true
+    }
+
     /// B2: whether `m` still blocks `n` under the scan's per-candidate predicate, with
     /// the nominal guard and the nn guard off (the caller's gate).
     fn witness_still_blocks(&self, n: HNode, m: HNode, ln_order: u32) -> bool {
@@ -4640,6 +4770,7 @@ impl<'c> HyperEngine<'c> {
         ln.parent_role.is_some()
             && lm.parent_role == ln.parent_role
             && !self.folded_sibling(n, m, np, mp)
+            && self.preserves_guarded_paths(n, np, mp)
             && subset_sorted(&ln.labels, &lm.labels)
             && self.parent_labels_match(
                 n,
@@ -4898,6 +5029,12 @@ impl<'c> HyperEngine<'c> {
                             }
                         }
                         if self.folded_sibling(n, m_hnode, np, mp) {
+                            continue;
+                        }
+                        // Keep the independent consistency scan on its broader predicate.
+                        if !RECHECK && !self.preserves_guarded_paths(n, np, mp) {
+                            // Share #808's per-failed-scan budget across candidates.
+                            *refused = true;
                             continue;
                         }
                         blocker = Some(m_hnode);
@@ -5822,7 +5959,14 @@ impl<'c> HyperEngine<'c> {
     ) -> HyperResult {
         self.stats = SearchStats::default();
         self.saw_backwards_obligation = false;
-        if let Some(hit) = &self.guard_refused {
+        for hit in [
+            &self.joint_refused,
+            &self.path_refused,
+            &self.constraint_refused,
+        ]
+        .into_iter()
+        .flatten()
+        {
             hit.set(false);
         }
         self.refused_parent_scans = 0;
@@ -6406,7 +6550,9 @@ impl<'c> HyperEngine<'c> {
             refused_parent_scans: 0,
             branch_scan_retry: false,
             branch_scan_cut: false,
-            guard_refused: Some(std::cell::Cell::new(false)),
+            joint_refused: Some(std::cell::Cell::new(false)),
+            path_refused: Some(std::cell::Cell::new(false)),
+            constraint_refused: Some(std::cell::Cell::new(false)),
             equal_parent_labels: crate::wedge_equal_parent_labels_enabled(),
             block_validate: crate::wedge_block_validate_enabled(),
             block_validate_index: None,
@@ -16879,13 +17025,60 @@ mod block_cache_parity_tests {
                     !engine.is_blocked(child),
                     "stale cached witness for {head:?}"
                 );
+                assert_eq!(engine.refused_parent_scans, 1, "charge the failed scan");
+                assert!(
+                    engine.saw_backwards_obligation,
+                    "retain the backwards obligation"
+                );
+                let n = engine.nodes[child.index()].clone();
+                let m = engine.nodes[blocker.index()].clone();
+                let mut sibling = m.clone();
+                sibling.parent = n.parent;
+                assert!(HyperEngine::constraint_parents(&n, &sibling).is_none());
+                let mut ready = m.clone();
+                ready.parent = n.parent;
+                assert!(
+                    !engine.missing_parent_constraint(&ready, &m),
+                    "child premise already present"
+                );
+                if maximum {
+                    engine.nodes[older.index()].at_most.clear();
+                    assert!(
+                        !engine.missing_parent_constraint(&n, &m),
+                        "peer has no maximum"
+                    );
+                    engine.nodes[older.index()].at_most.push((counted, None, 1));
+                } else {
+                    for bound in [
+                        (counted, None, 2),
+                        (counted, Some(trigger), 1),
+                        (back, None, 1),
+                    ] {
+                        // The incoming edge matches back, the witness does not.
+                        engine.nodes[parent.index()].at_most[0] = bound;
+                        assert!(
+                            !engine.missing_parent_constraint(&n, &m),
+                            "inapplicable maximum {bound:?}"
+                        );
+                    }
+                    engine.nodes[parent.index()].at_most[0] = (counted, None, 1);
+                    engine.set_parent(older, HNode(0));
+                    engine.nodes[older.index()].parent_role = Some(back.flip());
+                    engine.nodes[older.index()].at_most.push((counted, None, 1));
+                    assert!(
+                        !engine.missing_parent_constraint(&n, &m),
+                        "peer has the same competition"
+                    );
+                    engine.nodes[older.index()].at_most.clear();
+                    assert!(engine.missing_parent_constraint(&n, &m));
+                }
                 // Compare the same graph with the retry policy. A fresh engine
                 // would not inherit the guarded scan's negative memo.
                 engine.block_memo = None;
-                let hit = engine.guard_refused.take().expect("guarded probe");
+                let hit = engine.constraint_refused.take().expect("guarded probe");
                 assert!(hit.get(), "refusal must enable the shared retry");
-                assert!(engine.is_blocked(child), "pre-#837 blocking");
-                engine.guard_refused = Some(hit);
+                assert!(engine.is_blocked(child), "parent obligation guard disabled");
+                engine.constraint_refused = Some(hit);
                 if maximum {
                     engine.nodes[parent.index()]
                         .at_most
@@ -16895,6 +17088,88 @@ mod block_cache_parity_tests {
                 }
                 assert!(engine.is_blocked(child), "obligation met for {head:?}");
             }
+        }
+    }
+
+    #[test]
+    fn guarded_paths_recheck_cached_witness_after_ancestor_writes() {
+        let [seed, common, guard_one, guard_two] = [0, 1, 2, 3].map(ClassId::new);
+        let r = Role::Named(RoleId::new(0));
+        let s = Role::Inverse(RoleId::new(1));
+        let clauses = [DlClause {
+            body: vec![
+                Atom::Class(guard_one, X),
+                Atom::Class(guard_two, X),
+                Atom::Role(r, X, 1),
+                Atom::Role(s, 1, 2),
+                Atom::Class(common, 2),
+            ],
+            head: vec![],
+        }];
+        // A positive rule cannot clash directly. Indexing it duplicates
+        // recursive subtrees even on satisfiable inputs.
+        let mut positive = clauses.clone();
+        positive[0].head.push(Atom::Class(seed, X));
+        assert!(
+            build_clause_indexes(&positive, None)
+                .guarded_paths
+                .0
+                .is_empty()
+        );
+        for split in 0..=1 {
+            let (base, extra) = clauses.split_at(split);
+            let mut engine = HyperEngine::new_with_prebuilt_extras(
+                base,
+                extra,
+                seed,
+                std::sync::Arc::new(build_clause_indexes(base, None)),
+                std::sync::Arc::new(build_disjoint_pairs(base)),
+                build_clause_index_delta(base.len(), extra, None),
+            )
+            .with_double_blocking();
+            engine.block_witness_on = true;
+            let other = engine.new_node();
+            let mut path = |mut parent| {
+                for edge in [r, s] {
+                    let child = engine.new_node();
+                    engine.set_parent(child, parent);
+                    engine.nodes[child.index()].parent_role = Some(edge);
+                    if let Some(ix) = engine.block_index.as_mut() {
+                        ix.entry(edge).or_default().push(child);
+                    }
+                    engine.add_label(child, common, DepSet::EMPTY);
+                    parent = child;
+                }
+                parent
+            };
+            let blocker = path(HNode(0));
+            let child = path(other);
+            assert!(engine.is_blocked(child));
+            assert_eq!(engine.block_witness[child.index()], blocker.0);
+            engine.add_label(other, guard_one, DepSet::EMPTY);
+            assert!(engine.is_blocked(child), "partial guard");
+            engine.add_label(other, guard_two, DepSet::EMPTY);
+            assert!(!engine.is_blocked(child), "cached witness lacks the guard");
+            assert_eq!(engine.refused_parent_scans, 1, "charge one failed scan");
+            // Compare the same graph with the retry policy. A fresh engine
+            // would not inherit the guarded scan's negative memo.
+            engine.block_memo = None;
+            let hit = engine.path_refused.take().expect("guarded probe");
+            assert!(hit.get(), "refusal must enable the shared retry");
+            assert!(engine.is_blocked(child), "pre-#837 blocking");
+            engine.path_refused = Some(hit);
+            for label in [guard_one, guard_two] {
+                engine.add_label(HNode(0), label, DepSet::EMPTY);
+            }
+            assert!(engine.is_blocked(child), "same obligation on both paths");
+            let parent = engine.nodes[blocker.index()]
+                .parent
+                .expect("blocker parent");
+            engine.nodes[parent.index()].parent_role = Some(s);
+            assert!(
+                !engine.is_blocked(child),
+                "wrong first role above cached blocker"
+            );
         }
     }
 

@@ -14,7 +14,7 @@
 //!   parse that drops a declaration is caught here, not as a confusing missed pair;
 //! - FPs on every case: an unsat class the oracle does not have, an inconsistency the
 //!   oracle does not have, or a pair it does not entail;
-//! - MISSED only where rustdl claims completeness (`completeness_guaranteed()`): an
+//! - MISSED wherever rustdl claims completeness and on the #840 routing cases: an
 //!   oracle unsat class or pair rustdl lacks. That is the net's `finding` tier;
 //! - pairs are irreflexive and taken over the declared classes, with the unsat classes
 //!   of either side and the oracle's ⊤-equivalent classes excluded, as `score` does.
@@ -30,8 +30,8 @@
 //!
 //! Vacuity: a regression that de-certifies cases would turn their misses into skips.
 //! So each case records whether it was certified on the build the fixture was frozen
-//! against, and a case that WAS certified and is not now fails the test. A floor on
-//! the certified count backs that up.
+//! against. Pin the exact #840 routing changes and keep checking their answers
+//! in both directions. Any other loss of certification still fails.
 
 use horned_owl::io::ParserConfiguration;
 use horned_owl::io::ofn::reader::read as read_ofn;
@@ -45,7 +45,24 @@ const PREFIX: &str = "http://gen.rustdl/o#";
 const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/el_generated");
 /// The sample has 300 cases, all certified on the frozen build; the per-case check
 /// is the real guard, this only stops the whole fixture from going quiet.
-const CERTIFIED_FLOOR: usize = 250;
+// These chains lack independent last-leg range coverage (#840). The
+// historical certification in expected.jsonl remains unchanged.
+const UNCOVERED: &[&str] = &[
+    "case-00061",
+    "case-00146",
+    "case-00351",
+    "case-00377",
+    "case-00395",
+    "case-00539",
+    "case-00602",
+    "case-00668",
+    "case-00702",
+    "case-00725",
+    "case-00785",
+    "case-00971",
+    "case-00985",
+];
+const CERTIFIED_FLOOR: usize = 300 - UNCOVERED.len();
 
 struct Expected {
     case: String,
@@ -109,7 +126,22 @@ fn check(e: &Expected) -> (Vec<String>, bool) {
     let unlowered = owl_dl_reasoner::certified_unlowered(&onto)
         .unwrap_or_else(|err| panic!("{path}: {err}"))
         .classify;
-    let c = owl_dl_reasoner::classify(&onto).unwrap_or_else(|err| panic!("{path}: {err}"));
+    let uncovered = UNCOVERED.contains(&e.case.as_str());
+    let c = if uncovered {
+        // Pin routing separately: a timeout alone would also void the guarantee.
+        let internal = owl_dl_core::convert::convert_ontology(&onto).expect("convert");
+        assert_ne!(
+            owl_dl_reasoner::analyze_fragment(&internal),
+            owl_dl_reasoner::FragmentClassification::PureEl,
+            "{path}"
+        );
+        // Unbounded negative probes on the recursive case 00539 take many
+        // minutes in debug CI. Still require every oracle answer below.
+        owl_dl_reasoner::classify_with_timeout(&onto, std::time::Duration::from_millis(250))
+    } else {
+        owl_dl_reasoner::classify(&onto)
+    }
+    .unwrap_or_else(|err| panic!("{path}: {err}"));
     let stats = c.stats();
     let certified = stats.completeness_guaranteed();
     let mut problems = Vec::new();
@@ -146,14 +178,17 @@ fn check(e: &Expected) -> (Vec<String>, bool) {
             .map(|u| format!("axiom {} {}: {}", u.axiom, u.site, u.concept))
             .collect(),
     );
-    if e.certified && !certified {
+    if uncovered && certified {
+        note("uncovered chain certified", vec![e.case.clone()]);
+    }
+    if e.certified && !certified && !uncovered {
         note(
             "DE-CERTIFIED (was completeness_guaranteed on the frozen build)",
             vec![format!("{stats:?}")],
         );
     }
     if !e.consistent {
-        if certified && !stats.inconsistent {
+        if (certified || uncovered) && !stats.inconsistent {
             note("consistency-MISSED", vec!["KB".to_owned()]);
         }
         return (problems, certified);
@@ -170,7 +205,7 @@ fn check(e: &Expected) -> (Vec<String>, bool) {
         .map(str::to_owned)
         .collect();
     note("unsat-FP", r_unsat.difference(&e.unsat).cloned().collect());
-    if certified {
+    if certified || uncovered {
         note(
             "unsat-MISSED",
             e.unsat.difference(&r_unsat).cloned().collect(),
@@ -208,7 +243,7 @@ fn check(e: &Expected) -> (Vec<String>, bool) {
             .map(|(s, t)| format!("{s} ⊑ {t}"))
             .collect(),
     );
-    if certified {
+    if certified || uncovered {
         note(
             "pair-MISSED",
             o_pairs

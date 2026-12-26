@@ -1,6 +1,7 @@
-# Oracle defects: Konclude and HermiT
+# Oracle defects: Konclude, HermiT and KM
 
-This register lists the known defects of the two peer reasoners rustdl uses as its oracle.
+This register lists the known defects of the two peer reasoners rustdl uses as its oracle, and of
+KM, a third reasoner consulted in reviews.
 Use it before you read a peer's answer as ground truth, and add to it when an adjudication
 shows a peer is wrong.
 
@@ -60,6 +61,8 @@ A claim marked *unverified* has no record behind it.
 | H10 | HermiT | `{INF} ∩ (> INF)` | accepts an impossible witness | reproduced locally |
 | H11 | HermiT | opposite assertions on integer 3 and decimal 3.0 | accepts inconsistent ontology | reproduced locally |
 | H12 | HermiT | universal over the inverse of a declared inverse (#815) | misses three unsatisfiable classes | reproduced locally |
+| H14 | HermiT | a chain into one of two equivalent roles, plus a second chain into the other | under-report | reproduced locally |
+| KM1 | KM v170 | a range axiom beside a recursive chain `r0 ∘ r0 ∘ r3 ⊑ r3` | false subsumption | reproduced locally |
 
 Not defects, but often mistaken for one: see *Limits that are not defects* at the end.
 
@@ -670,7 +673,66 @@ Konclude and rustdl find it unsatisfiable. With
 `InverseObjectProperties(:p2 :q2)` in place of the third axiom, HermiT
 finds it too.
 
+### H14. A chain into one of two equivalent roles: under-report
+
+- **Example** (`scripts/gen/fixtures/hermit-h14-equivalent-chain-targets.ofn`):
+  ```
+  SubObjectPropertyOf(ObjectPropertyChain(:r0 :r0) :r1)
+  SubObjectPropertyOf(ObjectPropertyChain(:r2 :r2 :r0) :r3)
+  EquivalentObjectProperties(:r3 :r1)
+  SubClassOf(:C2 ObjectSomeValuesFrom(:r0 :C1))
+  SubClassOf(:C1 ObjectSomeValuesFrom(:r0 :C0))
+  SubClassOf(ObjectSomeValuesFrom(:r3 :C0) :C1)
+  ```
+- **Wrong vs right.** `C2 ⊑ C1` is entailed. For `x ∈ C2` there are `r0(x, y)` with `y ∈ C1` and
+  `r0(y, z)` with `z ∈ C0`. The first chain gives `r1(x, z)`, the equivalence gives `r3(x, z)`, so
+  `x ∈ ∃r3.C0 ⊑ C1`. HermiT does not report it. Konclude, KM v170 and rustdl do.
+- **Controls.** HermiT reports `C2 ⊑ C1` when the second chain (over `r2`, which the proof does not
+  use) is removed, and when the equivalence is weakened to `SubObjectPropertyOf(:r1 :r3)`.
+- **Guard.** As H12: exclude the answer by hand. Do not read HermiT's silence as a non-entailment.
+- **Found.** PR #841 review, generated file `g1659` (20 axioms), shrunk to 6 on 2026-12-26.
+  Status: reproduced locally; not reported from here.
+
+## KM
+
+KM `v170` (commit `b576a3a`, `~/rustdl/peers/km/km-v170-b576a3a/km classify --route auto`).
+
+### KM1. A range axiom beside a recursive chain: false subsumption
+
+- **Example** (`scripts/gen/fixtures/km-range-recursive-chain.ofn`):
+  ```
+  SubObjectPropertyOf(ObjectPropertyChain(:r0 :r0 :r3) :r3)
+  ObjectPropertyRange(:r5 :C3)
+  SubClassOf(:C1 ObjectSomeValuesFrom(:r0 :C1))
+  SubClassOf(ObjectSomeValuesFrom(:r3 :C3) :C2)
+  SubClassOf(:C1 :C3)
+  ```
+- **Wrong vs right.** KM reports `C1 ⊑ C2`. It is not entailed. The one-element model `x` with
+  `r0 = {(x, x)}`, `r3` and `r5` empty, `C1 = C3 = {x}` and `C2` empty satisfies every axiom.
+  HermiT, Konclude and rustdl do not report it.
+- **Controls.** KM drops the subsumption without the range axiom (on the unrelated role `r5`),
+  without the chain, or with the shorter chain `r0 ∘ r3 ⊑ r3`. The older builds `v0211`
+  (`4eb5832`) and `v0232` (`44d86fa`) answer correctly.
+- **Guard.** Do not take KM `v170` as the only judge on recursive chains.
+- **Found.** PR #841 review, generated file `g2985`, shrunk on 2026-12-26. Status: reproduced
+  locally; not reported from here.
+
 ## Limits that are not defects
+
+- **`ObjectHasSelf(owl:topObjectProperty)`: HermiT does not read it as `owl:Thing`, on input that
+  is not OWL 2 DL.**
+  - Example: `DisjointClasses(:A ObjectHasSelf(owl:topObjectProperty))` with
+    `ClassAssertion(:A :i)`. By the Direct Semantics every element is related to itself by the top
+    property, so this is inconsistent. HermiT 1.4.5.456 says consistent. In the TBox form,
+    `SubClassOf(:A ObjectComplementOf(ObjectHasSelf(owl:topObjectProperty)))`, HermiT leaves `A`
+    satisfiable.
+  - `owl:topObjectProperty` is a composite (non-simple) property (OWL 2 Structural Specification
+    §11.1), and `ObjectHasSelf` requires a simple one. So the input breaks a global restriction,
+    and HermiT's answer is not a defect.
+  - Control: with `ReflexiveObjectProperty(:r)` and `:r` in place of the top property, HermiT
+    reports both (inconsistent, and `A` unsatisfiable).
+  - KM v170 rejects the input. rustdl answers by the Direct Semantics.
+  - Source: the #885 review's generated files `f00476` and `f01264`, shrunk on 2026-12-26.
 
 - **A bare `rdf:langString` range: HermiT and rustdl diverge on an input that is not OWL 2
   DL.**

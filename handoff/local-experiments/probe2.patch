@@ -1,0 +1,113 @@
+diff --git a/crates/owl-dl-tableau/src/hyper.rs b/crates/owl-dl-tableau/src/hyper.rs
+index 5486b3489ed424b843724ddfa3bd2233e54ad343..6215c77ac507f6bfc1ca9cad9a14a50ad9794af0 100644
+--- a/crates/owl-dl-tableau/src/hyper.rs
++++ b/crates/owl-dl-tableau/src/hyper.rs
+@@ -200,6 +200,7 @@ pub struct HNode(u32);
+ /// successors.
+ #[derive(Debug, Clone, Default)]
+ struct PendingGen {
++    turn:usize,
+     first: std::collections::VecDeque<(usize, HNode)>,
+     queue: std::collections::VecDeque<(usize, HNode)>,
+     queued: std::collections::HashSet<(usize, HNode)>,
+@@ -242,7 +243,13 @@ impl PendingGen {
+                 return Some(e);
+             }
+         }
+-        let e = self.queue.pop_front()?;
++        let e=match mode(){
++ 8=>{ self.turn^=1; if self.turn==1 {self.queue.pop_back()?}else{self.queue.pop_front()?} },
++ 9=>{if self.turn==0{self.turn=self.queue.len();} self.turn=self.turn.checked_sub(1)?; self.queue.remove(self.turn)?},
++ 14=>{if self.turn==0 {let n=self.queue.front()?.1;self.turn=self.queue.iter().take_while(|e|e.1==n).count();}self.turn-=1;self.queue.remove(self.turn)?},
++ 15=>{self.turn+=1; if self.turn%4==0 {self.queue.pop_front()?}else{self.queue.pop_back()?}},
++ _=>self.queue.pop_front()?
++ };
+         self.queued.remove(&e);
+         Some(e)
+     }
+@@ -3211,6 +3218,13 @@ impl<'c> HyperEngine<'c> {
+                 let extra = ClauseIndexDelta::trigger_pos(delta, key).map(|i| &delta[i].1);
+                 for &ci in base.get(key).into_iter().chain(extra).flatten() {
+                     if self.forces_parent_label(ci, edge, parent, candidate) {
++                        if (n.index()==250 || n.index()==254) && m.index()+10>n.index() && std::env::var_os("TRACE754").is_some(){
++                            eprintln!("reject {:?} {:?} surp={:?} edge={:?} clause={:?} par={:?} cand={:?}",n,m,surplus,edge,self.clause(ci),parent,candidate);
++                        }
++                        if mode()==5 {
++                            let mut anc=child.parent;
++                            while let Some(u)=anc {if u==m{ return true;} if u.index()>=n.index(){break;} anc=self.nodes[u.index()].parent;}
++                        }
+                         return false;
+                     }
+                 }
+@@ -3247,7 +3261,7 @@ impl<'c> HyperEngine<'c> {
+         } else {
+             return false;
+         };
+-        role_matches(role, *required, self.sub_roles.as_ref())
++        if mode()==6 {role==*required} else {role_matches(role, *required, self.sub_roles.as_ref())}
+     }
+ 
+     /// #765: a generated sibling may already have merged into the parent.
+@@ -4034,6 +4048,11 @@ impl<'c> HyperEngine<'c> {
+     }
+ 
+     fn new_node(&mut self) -> HNode {
++        let size=self.nodes.len();
++        if size>=256 && size.is_power_of_two() && std::env::var_os("TRACE754").is_some(){
++          eprintln!("TRACE nodes={size} work={} pend={} nominal={:?} woke={} skipped={} root={:?}",self.worklist.len(),self.pending_gen.queue.len(),self.nominals,self.stats.refire_done,self.stats.refire_skipped,self.nodes[0].labels.iter().take(6).collect::<Vec<_>>());
++          for i in size-8..size {let v=&self.nodes[i]; eprintln!("{i} {:?} {:?} {:?}",v.parent,v.parent_role,v.labels.iter().take(10).collect::<Vec<_>>());}
++        }
+         let id = u32::try_from(self.nodes.len()).expect("node count fits u32");
+         self.nodes.push(HyperNode {
+             order: id,
+@@ -4575,7 +4594,7 @@ impl<'c> HyperEngine<'c> {
+                 },
+             };
+             steps += 1;
+-            if steps > max_iters && !self.deadline_bounds_fixpoint() {
++            if (mode()==7 && self.nodes.len()>1024) || (steps > max_iters && !self.deadline_bounds_fixpoint()) {
+                 return HyperResult::Stalled;
+             }
+             if let Some(b) = self.step_budget {
+@@ -7897,7 +7916,7 @@ impl<'c> HyperEngine<'c> {
+     fn defers_generation(&self, ci: usize) -> bool {
+         self.generate_last
+             && !self.draining_gen
+-            && self.nominals.is_some_and(|(_, count)| count > 0)
++            && (self.nominals.is_some_and(|(_, count)| count > 0) || (self.equal_parent_labels && (mode()==1 || mode()>=4 || (mode()==2 && self.nodes.len()>128))))
+             // The drain re-matches at the representative, which is complete only if
+             // a merge carries the absorbed node's preds over; it does under either
+             // flag (both default ON).
+@@ -8180,7 +8199,12 @@ impl<'c> HyperEngine<'c> {
+             return FireOutcome::NoChange;
+         }
+         if self.defers_generation(ci) {
+-            let first = self.gen_first(ci);
++            let mut first = self.gen_first(ci);
++            if let Some(Atom::Exists(r,c,_))=self.clause(ci).head.first() {
++             let rec=self.nodes[node.index()].has(*c);
++             let same=self.nodes[node.index()].parent_role==Some(*r);
++             first |= match mode(){10=>!rec,11=>!r.is_inverse(),13=>!same,16=>!(rec&&same),_=>false};
++            }
+             if self.pending_gen.push(ci, node, first) {
+                 self.stats.gen_deferred += 1;
+             }
+@@ -8774,7 +8798,9 @@ impl<'c> HyperEngine<'c> {
+         // back-prop at `src`).
+         self.worklist.push(Event::Edge(src, role, succ));
+         // The seed label inherits the ∃'s body dep-set.
++        let pos=self.worklist.len();
+         self.add_label(succ, cls, deps);
++        if mode()==3 && self.worklist.len()>pos && pos>0 {self.worklist.swap(pos-1,pos);}
+         FireOutcome::Changed
+     }
+ 
+@@ -16140,3 +16166,8 @@ mod block_cache_parity_tests {
+         assert_eq!(on.block_witness_hits + on.block_memo_hits, 0, "{on:?}");
+     }
+ }
++
++fn mode()->usize{
++ static M:std::sync::OnceLock<usize>=std::sync::OnceLock::new();
++ *M.get_or_init(||std::env::var("EXP").unwrap_or_default().parse().unwrap_or(0))
++}

@@ -1,0 +1,2700 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index 5972057c01d1a87fb0e11dc41b2d8c9eaf76777f..c7bf4486edba51e49d02768c3fd119fd3226b9e1 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -906,6 +906,7 @@ dependencies = [
+  "horned-owl",
+  "owl-dl-strings",
+  "proptest",
++ "roxmltree",
+  "smallvec",
+  "stacker",
+  "thiserror 2.0.20",
+@@ -1391,6 +1392,15 @@ dependencies = [
+  "bytemuck",
+ ]
+ 
++[[package]]
++name = "roxmltree"
++version = "0.21.3"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "4a9cd7b33b8883867a277a43930e18c9ba8a6e0c4950fddc95e4bab50609787a"
++dependencies = [
++ "memchr",
++]
++
+ [[package]]
+ name = "rustc-demangle"
+ version = "0.1.28"
+diff --git a/Cargo.toml b/Cargo.toml
+index bab4b20342ca32b5b0cc0a2e873008e734211b45..485c6febb76d7d2f3a2be2bcf5da807868e25726 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -52,6 +52,7 @@ owl-dl-verify = { path = "crates/owl-dl-verify", version = "0.7.0" }
+ owl-dl-reasoner = { path = "crates/owl-dl-reasoner", version = "0.7.0" }
+ rustdl = { path = "crates/rustdl", version = "0.7.0" }
+ 
++roxmltree = "0.21"
+ horned-owl = { version = "7.0", default-features = false }
+ 
+ hashbrown = "0.15"
+diff --git a/crates/owl-dl-cli/src/main.rs b/crates/owl-dl-cli/src/main.rs
+index f2b1656ddfc81efd3b6624fbaac33ae515020369..d2ad2304249d9b640261729a57bc7599ce7e8e1a 100644
+--- a/crates/owl-dl-cli/src/main.rs
++++ b/crates/owl-dl-cli/src/main.rs
+@@ -77,6 +77,10 @@ enum Command {
+         /// diagnostics stay on stderr. The stable contract for tooling.
+         #[arg(long)]
+         json: bool,
++        /// Reject non-regular role chains using the HKS component check before reasoning.
++        /// This is a structural check, not a complete OWL 2 DL profile validator.
++        #[arg(long)]
++        require_regular: bool,
+     },
+     /// Inferred disjointness: disjoint class pairs (entailment) + disjoint
+     /// object/data property pairs (structural). `--json` for tooling.
+@@ -2633,8 +2637,24 @@ fn run() -> Result<()> {
+                 })
+             );
+         }
+-        Command::Consistent { file, json } => {
++        Command::Consistent {
++            file,
++            json,
++            require_regular,
++        } => {
+             let onto = parse_ofn(&file)?;
++            if require_regular {
++                let report =
++                    owl_dl_reasoner::nonsimple_report(&onto).context("nonsimple_report")?;
++                anyhow::ensure!(
++                    !report.aux_chain,
++                    "cannot reconstruct the role chains for regularity checking"
++                );
++                anyhow::ensure!(
++                    report.regular,
++                    "non-regular role hierarchy (HKS component check)"
++                );
++            }
+             // #674: as `sat owl:Thing` (#427), the same retry of a `state_cap` fallback.
+             let _pq = owl_dl_core::nonsimple::per_query_scope();
+             // #182: the stats-bearing form, so a GIVE-UP (fall-through
+diff --git a/crates/owl-dl-cli/tests/nonsimple_report_cli.rs b/crates/owl-dl-cli/tests/nonsimple_report_cli.rs
+index 3df2872b7bc77cc0bb05418ecec2ea934993d5c4..d6272f7c92392d650c93d634286e4895ffc1988e 100644
+--- a/crates/owl-dl-cli/tests/nonsimple_report_cli.rs
++++ b/crates/owl-dl-cli/tests/nonsimple_report_cli.rs
+@@ -162,3 +162,42 @@ fn strip_timings(v: &mut serde_json::Value) {
+         _ => {}
+     }
+ }
++
++#[test]
++fn regularity_is_an_opt_in_precondition_not_an_inconsistency() {
++    // W3C-DL-Ext S1: B < P ≤ A < Q ≤ B. Neither chain alone is cyclic.
++    let gap = Fixture::new(
++        "rgap",
++        "SubObjectPropertyOf(:P :A)
++        SubObjectPropertyOf(:Q :B)
++        SubObjectPropertyOf(ObjectPropertyChain(:C :B :C) :P)
++        SubObjectPropertyOf(ObjectPropertyChain(:A :D) :Q)",
++    );
++    let normal = run(&["consistent", "--json", gap.path()], &[]);
++    assert!(normal.status.success());
++    assert!(
++        serde_json::from_slice::<serde_json::Value>(&normal.stdout).unwrap()["consistent"] == true
++    );
++    let strict = run(
++        &["consistent", "--require-regular", "--json", gap.path()],
++        &[],
++    );
++    assert!(!strict.status.success());
++    assert!(strict.stdout.is_empty());
++    assert!(String::from_utf8_lossy(&strict.stderr).contains("non-regular role hierarchy"));
++    for (tag, body) in [
++        ("recursive", LREC3),
++        (
++            "eqtrans",
++            "SubObjectPropertyOf(:r :s)
++        SubObjectPropertyOf(:s :r) SubObjectPropertyOf(ObjectPropertyChain(:r :r) :s)",
++        ),
++    ] {
++        let f = Fixture::new(tag, body);
++        assert!(
++            run(&["consistent", "--require-regular", f.path()], &[])
++                .status
++                .success()
++        );
++    }
++}
+diff --git a/crates/owl-dl-core/Cargo.toml b/crates/owl-dl-core/Cargo.toml
+index dc9bd4f83d32930d4c298daba1160d3e50cf264e..5e916743652781229a88a7286c60c496cd3e5e4f 100644
+--- a/crates/owl-dl-core/Cargo.toml
++++ b/crates/owl-dl-core/Cargo.toml
+@@ -13,6 +13,7 @@ categories.workspace = true
+ 
+ [dependencies]
+ horned-owl.workspace = true
++roxmltree.workspace = true
+ hashbrown.workspace = true
+ smallvec.workspace = true
+ stacker.workspace = true
+diff --git a/crates/owl-dl-core/src/convert.rs b/crates/owl-dl-core/src/convert.rs
+index ab98b2056fef8e111a2d2d052b1cf4736c951361..9609dba5b2a864335b6d6570e2667e910c762945 100644
+--- a/crates/owl-dl-core/src/convert.rs
++++ b/crates/owl-dl-core/src/convert.rs
+@@ -6,6 +6,8 @@
+ //!   [`convert_ontology`]) — this file.
+ //! - Day 12: reverse conversion + round-trip proptest (still to come).
+ 
++mod datetime;
++
+ use horned_owl::model::{
+     AnnotatedComponent, Class, DataRange, Literal, SubObjectPropertyExpression,
+ };
+@@ -18,11 +20,15 @@ use crate::Vocabulary;
+ use crate::data_axioms::{
+     DataIntersectionDkey, DateKey, DateTimeKey, Decimal, FloatRange, IntSet, IntegerRange, LangSet,
+     OrdRange, RangeBucket, StrSet, exact_lang_literal, exact_string_literal,
+-    parse_data_intersection_dkey, parse_date, parse_datetime, parse_decimal,
++    float_range_holds_nothing, parse_data_intersection_dkey, parse_date, parse_datetime,
++    parse_decimal,
+ };
+ use crate::ir::{ClassId, ConceptExpr, ConceptId, IndividualId, Role};
+ use crate::ontology::{Axiom, InternalOntology, SubRolePath};
+ 
++mod data_values;
++mod keys;
++
+ /// IRI namespace for synthetic *data-key* (`DKey`) classes. These are
+ /// opaque atomic fillers introduced when lowering `xsd:integer`-typed
+ /// `DataHasValue` / `DataSomeValuesFrom` restrictions to the
+@@ -230,6 +236,12 @@ pub fn is_dkey_iri(iri: &str) -> bool {
+     iri.starts_with(DKEY_IRI_PREFIX)
+ }
+ 
++/// Whether this key denotes the entire `owl:real` value space.
++#[must_use]
++pub fn is_real_dkey(iri: &str) -> bool {
++    iri == data_values::REAL
++}
++
+ /// Public single-point decode of an INTEGER `DKey` IRI into its inclusive
+ /// `(min, max)` bounds (`None` = unbounded on that side). Returns `None`
+ /// for any non-integer-bucket or malformed `DKey` IRI. Primitive bounds
+@@ -1183,6 +1195,11 @@ fn data_range_dkey<A: ForIRI>(
+                 DataIntersectionDkey::Empty => (role, pool.bot()),
+             });
+         }
++        if matches!(dr, DataRange::Datatype(dt) if dt.0.as_ref() == "http://www.w3.org/2002/07/owl#real")
++        {
++            let role = Role::named(vocab.intern_role(dp_iri));
++            return Some((role, pool.atomic(vocab.intern_class(data_values::REAL))));
++        }
+         // #314: `rdfs:Literal` is the top data range. Every `p`-successor is a data
+         // value, so `∃p.rdfs:Literal` is `∃p.⊤`, `∀p.rdfs:Literal` is `∀p.⊤`, and
+         // its complement is empty. Exact, so no DKey is needed.
+@@ -1221,9 +1238,15 @@ fn data_range_dkey<A: ForIRI>(
+         let iri = if let Some(r) = crate::data_axioms::parse_integer_range(dr) {
+             dkey_iri(r)
+         } else if let Some(r) = crate::data_axioms::parse_xsd_float_range(dr) {
++            if float_range_holds_nothing(r, true) {
++                return Some((Role::named(vocab.intern_role(dp_iri)), pool.bot()));
++            }
+             // xsd:float: f32-precision — same-f32 lexicals → same DKey IRI.
+             float_dkey_iri(r)
+         } else if let Some(r) = crate::data_axioms::parse_xsd_double_range(dr) {
++            if float_range_holds_nothing(r, false) {
++                return Some((Role::named(vocab.intern_role(dp_iri)), pool.bot()));
++            }
+             // xsd:double: f64-precision — separate bucket from xsd:float.
+             double_dkey_iri(r)
+         } else if let Some(r) = crate::data_axioms::parse_decimal_range(dr) {
+@@ -1232,6 +1255,11 @@ fn data_range_dkey<A: ForIRI>(
+             ord_dkey_iri(DKEY_DATE_TAG, &r, date_key)
+         } else if let Some(r) = crate::data_axioms::parse_datetime_range(dr) {
+             ord_dkey_iri(DKEY_DATETIME_TAG, &r, datetime_key)
++        } else if let Some(r) = datetime::restriction(dr) {
++            if r.is_empty() {
++                return Some((Role::named(vocab.intern_role(dp_iri)), pool.bot()));
++            }
++            r.iri()
+         } else if let Some(s) = crate::data_axioms::parse_string_range(dr) {
+             str_dkey_iri(&s)
+         } else if let Some(s) = crate::data_axioms::parse_lang_range(dr) {
+@@ -1438,6 +1466,9 @@ fn data_point_some<A: ForIRI>(
+             vocab,
+             pool,
+         ))
++    } else if let Some(iri) = data_values::extra_point(l) {
++        let filler = pool.atomic(vocab.intern_class(&iri));
++        Some(pool.some(Role::named(vocab.intern_role(dp_iri)), filler))
+     } else if let Some(v) = decimal_literal_value(l) {
+         Some(lower_ord_data_to_some(
+             &OrdRange::point(v),
+@@ -1465,6 +1496,9 @@ fn data_point_some<A: ForIRI>(
+             vocab,
+             pool,
+         ))
++    } else if let Some(iri) = datetime::point(l) {
++        let filler = pool.atomic(vocab.intern_class(&iri));
++        Some(pool.some(Role::named(vocab.intern_role(dp_iri)), filler))
+     } else if let Some((lex, tag)) = exact_lang_literal(l) {
+         // Issue #72. Must come BEFORE the `xsd:string` arm — not because the
+         // arms could both match (they cannot: `exact_string_literal` rejects
+@@ -1686,6 +1720,19 @@ pub fn convert_class_expression<A: ForIRI>(
+                         DataIntersectionDkey::Empty => Ok(pool.bot()),
+                     };
+                 }
++                // #769: an existential over a mixed enumeration containing infinity
++                // is a disjunction of has-value demands. Require every member.
++                if data_properties_enabled()
++                    && let DataRange::DataOneOf(lits) = dr
++                    && lits.iter().any(|l| data_values::infinity(l).is_some())
++                {
++                    let points = lits
++                        .iter()
++                        .map(|l| data_point_some(dp.0.as_ref(), l, vocab, pool))
++                        .collect::<Option<Vec<_>>>()
++                        .ok_or(ConversionError::UnsupportedDataRange)?;
++                    return Ok(pool.or(points));
++                }
+                 // DataUnionOf: lower to a class-level disjunction
+                 // `∃p.DKey(r1) ⊔ ∃p.DKey(r2) ⊔ ...` — EXACT for the ∃ direction.
+                 //
+@@ -2555,7 +2602,7 @@ fn date_literal_value<A: ForIRI>(l: &Literal<A>) -> Option<DateKey> {
+ }
+ 
+ /// Phase D8: extract an `xsd:dateTime`-typed literal as a [`DateTimeKey`].
+-/// Fractional seconds / timezones are dropped by `parse_datetime`.
++/// Fractional or zoned points use `datetime::point` separately (#768).
+ fn datetime_literal_value<A: ForIRI>(l: &Literal<A>) -> Option<DateTimeKey> {
+     match l {
+         Literal::Datatype {
+@@ -3082,7 +3129,7 @@ pub fn convert_component<A: ForIRI>(
+         | C::DataPropertyAssertion(_)
+         | C::NegativeDataPropertyAssertion(_) => Err(ConversionError::UnsupportedDataRange),
+ 
+-        // ── HasKey: advanced feature, deferred ──────────────────────────
++        // Ontology-level string keys are handled in keys::lower. Report other keys.
+         C::HasKey(_) => Err(ConversionError::UnsupportedAxiom { kind: "HasKey" }),
+ 
+         // ── SWRL rules: not supported, and RECORDED as dropped (#557) ──
+@@ -3602,6 +3649,7 @@ fn convert_ontology_body<A: ForIRI>(
+     let facet_rewrite = (crate::string_facets::string_facet_weakening_enabled()
+         && data_properties_enabled())
+     .then(|| crate::string_facets::Definitions::collect(components.iter().map(|c| &c.component)));
++    let keys_lowered = keys::lower(&components, &mut out);
+     let mut definitions: Vec<&Component<A>> = Vec::new();
+     for (i, ac) in components.into_iter().enumerate() {
+         // At `i == 0` this repeats the check before the sort; harmless, and it
+@@ -3628,6 +3676,9 @@ fn convert_ontology_body<A: ForIRI>(
+             }
+             defs.taint(&rw.referenced);
+         }
++        if keys_lowered && matches!(ac.component, Component::HasKey(_)) {
++            continue;
++        }
+         match convert_component(&ac.component, &mut out.vocabulary, &mut out.concepts) {
+             Ok(Some(axiom)) => {
+                 out.axioms.push(axiom);
+@@ -4987,6 +5038,8 @@ fn seed_dkey_subsumptions(out: &mut InternalOntology) {
+     seed_disjoint_bucket(out, &dec_dkeys, OrdRange::disjoint, comp);
+     seed_disjoint_bucket(out, &date_dkeys, OrdRange::disjoint, comp);
+     seed_disjoint_bucket(out, &dt_dkeys, OrdRange::disjoint, comp);
++    let (extended_dt, extended_ranges) =
++        datetime::seed(out, &dt_dkeys, &dt_oneof_dkeys, dts_key, comp);
+     seed_disjoint_bucket_coded(
+         out,
+         &str_dkeys,
+@@ -5100,8 +5153,22 @@ fn seed_dkey_subsumptions(out: &mut InternalOntology) {
+             out.axioms.push(Axiom::SubClassOf { sub, sup });
+         }
+     }
++    let (xml, extra_numeric) = data_values::seed(
++        out,
++        comp,
++        int_dkeys
++            .iter()
++            .map(|(id, _)| *id)
++            .chain(dec_dkeys.iter().map(|(id, _)| *id))
++            .chain(int_o.iter().chain(&dec_o).copied()),
++        float_dkeys
++            .iter()
++            .chain(&double_dkeys)
++            .map(|(id, _)| *id)
++            .chain(float_o.iter().chain(&double_o).copied()),
++    );
+     if dkey_family_disjoint_enabled() {
+-        let mut numeric: Vec<ClassId> = Vec::new();
++        let mut numeric = extra_numeric;
+         numeric.extend(int_dkeys.iter().map(|(c, _)| *c));
+         numeric.extend(float_dkeys.iter().map(|(c, _)| *c));
+         numeric.extend(double_dkeys.iter().map(|(c, _)| *c));
+@@ -5131,6 +5198,7 @@ fn seed_dkey_subsumptions(out: &mut InternalOntology) {
+         datetime.extend(&dt_o);
+         // #760: `xsd:dateTimeStamp ⊆ xsd:dateTime`, so its key is in the family too.
+         datetime.extend(dts_key);
++        datetime.extend(extended_dt);
+         // #314: `xsd:boolean` and `xsd:anyURI` reuse the `StrSet` encoding but are
+         // their own families. Unlike bare `rdf:langString`, a bare `xsd:anyURI`
+         // range is disjoint from plain strings for `HermiT` too, so no key is left out.
+@@ -5175,6 +5243,7 @@ fn seed_dkey_subsumptions(out: &mut InternalOntology) {
+             out,
+             &[
+                 ("numeric", numeric),
++                ("xml", xml),
+                 ("string", string),
+                 ("langstring", lang),
+                 ("datetime", datetime),
+@@ -5390,7 +5459,8 @@ fn seed_dkey_subsumptions(out: &mut InternalOntology) {
+     } else {
+         seeded_from
+     };
+-    out.dkey_split_risk_keys = count_dkey_split_risks(out, seeded_from, &buckets);
++    out.dkey_split_risk_keys =
++        count_dkey_split_risks(out, seeded_from, &buckets, &extended_ranges, dts_key);
+ }
+ 
+ /// #645: `RUSTDL_DKEY_CAPACITY_FOLD` (default **ON**, `=0` reverts): fold a data count
+@@ -6396,32 +6466,6 @@ impl SplitKey<'_> {
+     }
+ }
+ 
+-/// #589: an IEEE range with no representable value: crossed bounds, or exclusive bounds
+-/// with nothing between them in the type's precision (`float(1.0, 1.0000001)` holds no
+-/// `f32`). The bounds of an `xsd:float` range are `f32` values widened to `f64`.
+-fn float_range_holds_nothing(r: FloatRange, single: bool) -> bool {
+-    if r.is_empty() {
+-        return true;
+-    }
+-    let (Some(lo), Some(hi)) = (r.min, r.max) else {
+-        return false;
+-    };
+-    #[allow(clippy::cast_possible_truncation)]
+-    let (lo, hi) = if single {
+-        let (l, h) = (lo as f32, hi as f32);
+-        (
+-            f64::from(if r.min_incl { l } else { l.next_up() }),
+-            f64::from(if r.max_incl { h } else { h.next_down() }),
+-        )
+-    } else {
+-        (
+-            if r.min_incl { lo } else { lo.next_up() },
+-            if r.max_incl { hi } else { hi.next_down() },
+-        )
+-    };
+-    lo > hi
+-}
+-
+ /// #589: count the `DKey` classes that may need reasoning by cases. A key `K` is
+ /// counted when it is not a single value and some other key `K'` of the same value
+ /// space may meet it while no `K ⊑ K'` edge was seeded. "Seeded", not semantic
+@@ -6436,9 +6480,11 @@ fn float_range_holds_nothing(r: FloatRange, single: bool) -> bool {
+ /// cover on another property, or ranges against asserted literals, no longer count. It
+ /// still over-flags, and it never changes an answer, only the certificate.
+ fn count_dkey_split_risks(
+-    out: &InternalOntology,
++    out: &mut InternalOntology,
+     seeded_from: usize,
+     b: &SplitBuckets<'_>,
++    extended: &[ClassId],
++    stamp: Option<ClassId>,
+ ) -> usize {
+     use SplitKey as K;
+     let ids: std::collections::HashSet<ClassId> = [
+@@ -6524,17 +6570,18 @@ fn count_dkey_split_risks(
+         let space: Vec<(ClassId, K<'_>)> = bucket.iter().map(|(c, s)| (*c, K::Str(s))).collect();
+         scan_text(&space, &told, &mut flagged);
+     }
+-    if flagged.is_empty() {
++    if flagged.is_empty() && extended.is_empty() {
+         return 0;
+     }
+     // D: keep only the flagged keys a split can matter for (`SplitRelevance`). A filter
+     // on the set above, so it never counts a key the scans did not.
+     let keys = split_key_index(b);
+     let relevance = SplitRelevance::build(out, seeded_from, &keys, &told);
+-    flagged
+-        .iter()
+-        .filter(|k| relevance.counts(**k, &keys))
+-        .count()
++    flagged.retain(|k| relevance.counts(*k, &keys));
++    if !extended.is_empty() {
++        datetime::flag_combinations(out, &relevance, b, extended, stamp, &mut flagged);
++    }
++    flagged.len()
+ }
+ 
+ /// #589 D: the value spaces a key's values may lie in, one bit each. Two keys whose sets
+@@ -10892,6 +10939,17 @@ mod tests {
+             }
+         };
+         for (decoder, _) in &all {
++            for suffix in [
++                "real",
++                "infinity:float:negative",
++                "infinity:double:positive",
++                "xml:45",
++            ] {
++                assert!(
++                    !probe(decoder, &format!("{DKEY_IRI_PREFIX}{suffix}")),
++                    "{decoder}: {suffix}"
++                );
++            }
+             for (bucket, iri) in &all {
+                 let accepted = probe(decoder, iri);
+                 // ONE deliberate off-diagonal cell, and only one: `iset` is a
+diff --git a/crates/owl-dl-core/src/convert/data_values.rs b/crates/owl-dl-core/src/convert/data_values.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..dfa0613aefcf6a7c11a10130f155c2aa5c2285a9
+--- /dev/null
++++ b/crates/owl-dl-core/src/convert/data_values.rs
+@@ -0,0 +1,161 @@
++//! Additional literal points and datatype relations for #769.
++use super::{
++    Axiom, ClassId, DKEY_IRI_PREFIX, DkeyComponents, ForIRI, InternalOntology, Literal, hex_encode,
++};
++use std::fmt::Write;
++
++pub(super) const REAL: &str = "urn:rustdl-dkey:real";
++const XML: &str = "urn:rustdl-dkey:xml:";
++const INF: &str = "urn:rustdl-dkey:infinity:";
++
++pub(super) fn infinity(l: &Literal<impl ForIRI>) -> Option<String> {
++    let Literal::Datatype {
++        literal,
++        datatype_iri,
++    } = l
++    else {
++        return None;
++    };
++    let ty = match datatype_iri.as_ref() {
++        "http://www.w3.org/2001/XMLSchema#float" => "float",
++        "http://www.w3.org/2001/XMLSchema#double" => "double",
++        _ => return None,
++    };
++    let sign = match literal.as_str() {
++        "-INF" => "negative",
++        "INF" | "+INF" => "positive",
++        _ => return None,
++    };
++    Some(format!("{INF}{ty}:{sign}"))
++}
++
++/// Normalize an XML fragment with unqualified element/attribute names and
++/// optional xml:* attributes. Preserve text (including surrounding whitespace)
++/// and structure, ignoring attribute order and empty-element syntax. Reject
++/// namespaces, comments and processing instructions outside this subset.
++/// The parser disables DTDs by default. Traverse iteratively.
++fn xml_key(s: &str) -> Option<String> {
++    // roxmltree merges CDATA with adjacent text, losing DOM node identity.
++    if s.contains("<![CDATA[") {
++        return None;
++    }
++    let wrapped = format!("<root>{s}</root>");
++    let doc = roxmltree::Document::parse_with_options(
++        &wrapped,
++        roxmltree::ParsingOptions {
++            nodes_limit: 100_000,
++            ..Default::default()
++        },
++    )
++    .ok()?;
++    let mut key = String::new();
++    for node in doc.root_element().descendants() {
++        if node.is_text() {
++            write!(key, "T{};", hex_encode(node.text()?.as_bytes())).ok()?;
++        } else if node.is_element() {
++            if node.namespaces().next().is_some() {
++                return None;
++            }
++            let mut attrs: Vec<_> = node
++                .attributes()
++                .map(|a| (a.namespace(), a.name(), a.value()))
++                .collect();
++            attrs.sort_unstable();
++            write!(
++                key,
++                "E{}:{}:",
++                node.children().count(),
++                node.tag_name().name()
++            )
++            .ok()?;
++            for (ns, name, value) in attrs {
++                write!(
++                    key,
++                    "{}{}={},",
++                    if ns.is_some() { "xml:" } else { "" },
++                    name,
++                    hex_encode(value.as_bytes())
++                )
++                .ok()?;
++            }
++            key.push(';');
++        } else {
++            return None;
++        }
++    }
++    Some(format!("{XML}{}", hex_encode(key.as_bytes())))
++}
++
++pub(super) fn extra_point(l: &Literal<impl ForIRI>) -> Option<String> {
++    match l {
++        Literal::Datatype {
++            literal,
++            datatype_iri,
++        } if datatype_iri.as_ref() == "http://www.w3.org/1999/02/22-rdf-syntax-ns#XMLLiteral" => {
++            xml_key(literal)
++        }
++        _ => infinity(l),
++    }
++}
++
++/// XML literals form a separate family. Integer and decimal keys are real;
++/// IEEE values, including infinities, are disjoint from the reals.
++pub(super) fn seed(
++    out: &mut InternalOntology,
++    comp: Option<&DkeyComponents>,
++    exact: impl Iterator<Item = ClassId> + Clone,
++    ieee: impl Iterator<Item = ClassId> + Clone,
++) -> (Vec<ClassId>, Vec<ClassId>) {
++    let mut xml = Vec::new();
++    let mut infinities = Vec::new();
++    let mut real = None;
++    for (id, iri) in out.vocabulary.classes() {
++        if !iri.starts_with(DKEY_IRI_PREFIX) {
++            continue;
++        }
++        if iri.starts_with(XML) {
++            xml.push((id, id));
++        } else if iri.starts_with(INF) {
++            infinities.push((id, id));
++        } else if iri == REAL {
++            real = Some(id);
++        }
++    }
++    super::seed_disjoint_bucket_coded(out, &xml, ClassId::ne, comp, Some(|id| Some(*id)));
++    super::seed_disjoint_bucket(out, &infinities, ClassId::ne, comp);
++    let mut numeric: Vec<_> = infinities.into_iter().map(|(id, _)| id).collect();
++    // A finite enumeration cannot contain an infinity. For intervals only
++    // the matching IEEE datatype can contain the point, even when unbounded.
++    for &point in &numeric {
++        let (decode, value): (fn(&str) -> Option<super::FloatRange>, f64) =
++            match out.vocabulary.class_iri(point).strip_prefix(INF) {
++                Some("float:negative") => (super::parse_float_dkey_iri, f64::NEG_INFINITY),
++                Some("float:positive") => (super::parse_float_dkey_iri, f64::INFINITY),
++                Some("double:negative") => (super::parse_double_dkey_iri, f64::NEG_INFINITY),
++                Some("double:positive") => (super::parse_double_dkey_iri, f64::INFINITY),
++                _ => continue,
++            };
++        let sub = out.concepts.atomic(point);
++        for id in exact.clone().chain(ieee.clone()) {
++            let sup = out.concepts.atomic(id);
++            if decode(out.vocabulary.class_iri(id)).is_some_and(|range| range.contains(value)) {
++                out.axioms.push(Axiom::SubClassOf { sub, sup });
++            } else {
++                out.axioms.push(Axiom::DisjointClasses(vec![sub, sup]));
++            }
++        }
++    }
++    if let Some(id) = real {
++        let sup = out.concepts.atomic(id);
++        for id in exact {
++            let sub = out.concepts.atomic(id);
++            out.axioms.push(Axiom::SubClassOf { sub, sup });
++        }
++        for id in ieee.chain(numeric.iter().copied()) {
++            let other = out.concepts.atomic(id);
++            out.axioms.push(Axiom::DisjointClasses(vec![sup, other]));
++        }
++        numeric.push(id);
++    }
++    (xml.into_iter().map(|(id, _)| id).collect(), numeric)
++}
+diff --git a/crates/owl-dl-core/src/convert/datetime.rs b/crates/owl-dl-core/src/convert/datetime.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..2de2e8944ae038fe8d9742f9be9636ac52d7191d
+--- /dev/null
++++ b/crates/owl-dl-core/src/convert/datetime.rs
+@@ -0,0 +1,313 @@
++//! #768: exact fractional and zoned dateTime points and restrictions (OWL 2 §4.7).
++//! Keep the existing whole-second local keys for the counting solver. A single
++//! total order cannot encode both the partial order and OWL value identity.
++
++use super::{
++    ClassId, DKEY_IRI_PREFIX, DataRange, DateTimeKey, ForIRI, InternalOntology, Literal, OrdRange,
++    ord_dkey_iri, parse_ord_dkey_iri,
++};
++use crate::data_axioms::{XSD_DATETIME, datetime_parts, datetime_seconds};
++use horned_owl::vocab::Facet;
++
++// Normalized digits sort exactly as fractions, including for negative epoch seconds.
++type Instant = (i128, String);
++const TAG: &str = "dtx:";
++const HORIZON: i128 = 14 * 3600;
++
++fn instant(l: &Literal<impl ForIRI>) -> Option<(Instant, Option<i16>)> {
++    let Literal::Datatype {
++        literal,
++        datatype_iri,
++    } = l
++    else {
++        return None;
++    };
++    if datatype_iri.as_ref() != XSD_DATETIME {
++        return None;
++    }
++    let (date, fraction, zone) = datetime_parts(literal)?;
++    let seconds = datetime_seconds(&date)? - 60 * i128::from(zone.unwrap_or(0));
++    Some(((seconds, fraction.to_owned()), zone))
++}
++
++pub(super) struct Key {
++    local: OrdRange<Instant>,
++    utc: OrdRange<Instant>,
++    // Only zoned literal points constrain the offset. Facets compare instants.
++    offset: Option<i16>,
++}
++
++fn empty() -> OrdRange<Instant> {
++    let mut r = OrdRange::point((0, String::new()));
++    r.min_incl = false;
++    r
++}
++
++pub(super) fn point(l: &Literal<impl ForIRI>) -> Option<String> {
++    let (t, offset) = instant(l)?;
++    let (local, utc) = if offset.is_some() {
++        (empty(), OrdRange::point(t))
++    } else {
++        (OrdRange::point(t), empty())
++    };
++    Some(Key { local, utc, offset }.iri())
++}
++
++pub(super) fn restriction(dr: &DataRange<impl ForIRI>) -> Option<Key> {
++    let DataRange::DatatypeRestriction(dt, facets) = dr else {
++        return None;
++    };
++    if dt.0.as_ref() != XSD_DATETIME {
++        return None;
++    }
++    let mut key = Key::unbounded();
++    for fr in facets {
++        let (t, zone) = instant(&fr.l)?;
++        let (min, incl) = match fr.f {
++            Facet::MinInclusive => (true, true),
++            Facet::MinExclusive => (true, false),
++            Facet::MaxInclusive => (false, true),
++            Facet::MaxExclusive => (false, false),
++            _ => return None,
++        };
++        key.bound(t, zone.is_some(), min, incl);
++    }
++    Some(key)
++}
++
++impl Key {
++    fn unbounded() -> Self {
++        Self {
++            local: OrdRange::unbounded(),
++            utc: OrdRange::unbounded(),
++            offset: None,
++        }
++    }
++
++    // Across timezone presence the bound must hold for every possible offset,
++    // strictly even at ±14 hours (incomparable values are never equal).
++    fn bound(&mut self, t: Instant, zoned: bool, min: bool, incl: bool) {
++        let (same, other) = if zoned {
++            (&mut self.utc, &mut self.local)
++        } else {
++            (&mut self.local, &mut self.utc)
++        };
++        let mut shifted = t.clone();
++        if min {
++            same.tighten_min(t, incl);
++            shifted.0 += HORIZON;
++            other.tighten_min(shifted, false);
++        } else {
++            same.tighten_max(t, incl);
++            shifted.0 -= HORIZON;
++            other.tighten_max(shifted, false);
++        }
++    }
++
++    pub(super) fn is_empty(&self) -> bool {
++        self.utc.is_empty() && self.local.is_empty()
++    }
++
++    fn subset(&self, b: &Self) -> bool {
++        (self.local.is_empty() || self.local.subset(&b.local))
++            && (self.utc.is_empty()
++                || (self.utc.subset(&b.utc) && (b.offset.is_none() || self.offset == b.offset)))
++    }
++
++    fn disjoint(&self, b: &Self) -> bool {
++        (self.local.is_empty() || b.local.is_empty() || self.local.disjoint(&b.local))
++            && (self.utc.is_empty()
++                || b.utc.is_empty()
++                || self.utc.disjoint(&b.utc)
++                || matches!((self.offset, b.offset), (Some(x), Some(y)) if x != y))
++    }
++
++    pub(super) fn iri(&self) -> String {
++        let encode = |t: &Instant| format!("{}.{}", t.0, t.1);
++        let local = ord_dkey_iri(TAG, &self.local, encode);
++        let utc = ord_dkey_iri(TAG, &self.utc, encode);
++        let zone = self
++            .offset
++            .map_or_else(|| "*".to_string(), |v| v.to_string());
++        format!("{local}~{utc}~{zone}")
++    }
++
++    fn decode(iri: &str) -> Option<Self> {
++        let (local, rest) = iri.split_once('~')?;
++        let (utc, zone) = rest.split_once('~')?;
++        let decode = |s: &str| {
++            let (sec, frac) = s.split_once('.')?;
++            Some((sec.parse().ok()?, frac.to_owned()))
++        };
++        Some(Self {
++            local: parse_ord_dkey_iri(local, TAG, decode)?,
++            utc: parse_ord_dkey_iri(utc, TAG, decode)?,
++            offset: if zone == "*" {
++                None
++            } else {
++                Some(zone.parse().ok()?)
++            },
++        })
++    }
++}
++
++/// Compare the additional keys with existing local intervals and dateTimeStamp.
++/// Keep the original pairs on their existing seeding path.
++pub(super) fn seed(
++    out: &mut InternalOntology,
++    local: &[(ClassId, OrdRange<DateTimeKey>)],
++    enumerations: &super::OneofBucket<DateTimeKey>,
++    stamp: Option<ClassId>,
++    comp: Option<&super::DkeyComponents>,
++) -> (Vec<ClassId>, Vec<ClassId>) {
++    let extended: Vec<_> = out
++        .vocabulary
++        .classes()
++        .filter_map(|(id, iri)| {
++            iri.strip_prefix(DKEY_IRI_PREFIX)?.strip_prefix(TAG)?;
++            Some((id, Key::decode(iri)?))
++        })
++        .collect();
++    if extended.is_empty() {
++        return (Vec::new(), Vec::new());
++    }
++    let mut existing = Vec::new();
++    for (id, r) in local {
++        let mut key = Key::unbounded();
++        if let Some(t) = r.min.and_then(|t| datetime_seconds(&t)) {
++            key.bound((t, String::new()), false, true, r.min_incl);
++        }
++        if let Some(t) = r.max.and_then(|t| datetime_seconds(&t)) {
++            key.bound((t, String::new()), false, false, r.max_incl);
++        }
++        existing.push((*id, key));
++    }
++    if let Some(id) = stamp {
++        existing.push((
++            id,
++            Key {
++                local: empty(),
++                ..Key::unbounded()
++            },
++        ));
++    }
++    // Distinct zoned literal keys cannot contain each other. Avoid an all-pairs
++    // subset scan over timestamp-heavy assertion data.
++    for (sup_id, sup_key) in extended.iter().filter(|(_, key)| key.offset.is_none()) {
++        if super::conversion_cut() {
++            break;
++        }
++        for (sub_id, sub_key) in &extended {
++            if sub_id != sup_id && sub_key.subset(sup_key) {
++                let sub = out.concepts.atomic(*sub_id);
++                let sup = out.concepts.atomic(*sup_id);
++                out.axioms.push(super::Axiom::SubClassOf { sub, sup });
++            }
++        }
++    }
++    super::seed_disjoint_bucket(out, &extended, Key::disjoint, comp);
++    super::seed_pair_disjoint(out, &extended, &existing, Key::disjoint, comp);
++    for (a, x) in &extended {
++        if super::conversion_cut() {
++            break;
++        }
++        for (b, y) in &existing {
++            for (sub, sup, l, r) in [(*a, *b, x, y), (*b, *a, y, x)] {
++                if l.subset(r) {
++                    let sub = out.concepts.atomic(sub);
++                    let sup = out.concepts.atomic(sup);
++                    out.axioms.push(super::Axiom::SubClassOf { sub, sup });
++                }
++            }
++        }
++    }
++    // dto: members are local whole seconds. A zoned point has no local
++    // projection, even when its instant matches the written wall time.
++    let contains = |key: &Key, t: &DateTimeKey| {
++        datetime_seconds(t).is_some_and(|s| key.local.contains(&(s, String::new())))
++    };
++    super::seed_range_oneof_disjoint(out, &extended, enumerations, contains, comp);
++    super::seed_range_oneof_subsumptions(out, &extended, enumerations, contains, |_, _| None);
++    let ranges = extended
++        .iter()
++        .filter_map(|(id, k)| {
++            let local_point =
++                k.utc.is_empty() && k.local.min.is_some() && k.local.min == k.local.max;
++            (k.offset.is_none() && !local_point).then_some(*id)
++        })
++        .collect();
++    (extended.into_iter().map(|(id, _)| id).collect(), ranges)
++}
++
++/// Two interval projections need not have a common witness even when every
++/// pair intersects. Include the stamp filter and old ranges in the same
++/// role component. A point pins the witness and cannot itself need a split.
++pub(super) fn flag_combinations(
++    out: &mut InternalOntology,
++    roles: &super::SplitRelevance,
++    buckets: &super::SplitBuckets<'_>,
++    extended: &[ClassId],
++    stamp: Option<ClassId>,
++    flagged: &mut std::collections::HashSet<ClassId>,
++) {
++    let mut ids = extended.to_vec();
++    ids.extend(
++        buckets
++            .dt
++            .iter()
++            .filter_map(|(id, r)| (r.min != r.max).then_some(*id)),
++    );
++    ids.extend(
++        buckets
++            .dt_oneof
++            .iter()
++            .filter_map(|(id, s)| (s.len() > 1).then_some(*id)),
++    );
++    if ids.len() < 2 {
++        return;
++    }
++    ids.extend(stamp);
++    let mut groups = std::collections::HashMap::<usize, Vec<ClassId>>::new();
++    let mut unknown = Vec::new();
++    for id in ids {
++        if let Some(cs) = roles.occurs.get(&id)
++            && !roles.unanchored.contains(&id)
++        {
++            for c in cs {
++                groups.entry(*c).or_default().push(id);
++            }
++        } else {
++            unknown.push(id);
++        }
++    }
++    let new: std::collections::HashSet<_> = extended.iter().copied().collect();
++    let mut mixed = false;
++    let mut stamped = false;
++    // Unanchored keys may meet every component, including each other.
++    for group in groups
++        .values()
++        .map(Vec::as_slice)
++        .chain(std::iter::once(&[][..]))
++    {
++        let keys = group.iter().chain(&unknown);
++        if !keys.clone().any(|id| new.contains(id)) {
++            continue;
++        }
++        let has_stamp = stamp.is_some_and(|s| keys.clone().any(|id| *id == s));
++        let ranges = group.len() + unknown.len() - usize::from(has_stamp);
++        if ranges >= 2 {
++            flagged.extend(keys.copied().filter(|id| Some(*id) != stamp));
++            stamped |= has_stamp;
++            mixed |= ranges >= 3;
++        }
++    }
++    if stamped {
++        out.dropped
++            .record(super::DTS_RANGE_COMBINATION_LABEL.to_string());
++    }
++    if mixed {
++        out.dropped.record(
++            "xsd:dateTime: approximated (combinations of fractional or zoned ranges)".to_string(),
++        );
++    }
++}
+diff --git a/crates/owl-dl-core/src/convert/keys.rs b/crates/owl-dl-core/src/convert/keys.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..0c9b424d2c75f94f34fa883e87812c7e63c8188e
+--- /dev/null
++++ b/crates/owl-dl-core/src/convert/keys.rs
+@@ -0,0 +1,82 @@
++//! #769: single data-property keys on owl:Thing over asserted string values.
++use super::{
++    AnnotatedComponent, Axiom, ClassExpression, Component as C, ForIRI, Individual,
++    InternalOntology, OWL_THING_IRI, exact_string_literal,
++};
++use horned_owl::model::PropertyExpression;
++use std::collections::{BTreeMap, BTreeSet};
++
++/// On an assertion-only ontology no further property values need be generated.
++/// Sharing any one key value forces equality of the named subjects. Other
++/// key shapes and ontologies with rules remain on the reported-drop path.
++pub(super) fn lower<A: ForIRI>(
++    components: &[&AnnotatedComponent<A>],
++    out: &mut InternalOntology,
++) -> bool {
++    if !components
++        .iter()
++        .any(|a| matches!(a.component, C::HasKey(_)))
++        || !super::data_properties_enabled()
++    {
++        return false;
++    }
++    let mut properties = BTreeSet::new();
++    for ac in components {
++        match &ac.component {
++            C::HasKey(key) => {
++                let ClassExpression::Class(c) = &key.ce else {
++                    return false;
++                };
++                let [PropertyExpression::DataProperty(dp)] = key.vpe.as_slice() else {
++                    return false;
++                };
++                if c.0.as_ref() != OWL_THING_IRI
++                    || dp.0.as_ref() == "http://www.w3.org/2002/07/owl#topDataProperty"
++                {
++                    return false;
++                }
++                properties.insert(dp.0.as_ref());
++            }
++            C::OntologyID(_)
++            | C::DocIRI(_)
++            | C::OntologyAnnotation(_)
++            | C::AnnotationAssertion(_)
++            | C::DeclareNamedIndividual(_)
++            | C::DeclareClass(_)
++            | C::DeclareDataProperty(_)
++            | C::DeclareObjectProperty(_)
++            | C::DeclareAnnotationProperty(_)
++            | C::DeclareDatatype(_)
++            | C::DataPropertyAssertion(_)
++            | C::NegativeDataPropertyAssertion(_)
++            | C::SameIndividual(_)
++            | C::DifferentIndividuals(_) => {}
++            _ => return false,
++        }
++    }
++    let mut groups = BTreeMap::<_, BTreeSet<&str>>::new();
++    for ac in components {
++        if let C::DataPropertyAssertion(ax) = &ac.component
++            && properties.contains(ax.dp.0.as_ref())
++        {
++            let Individual::Named(subject) = &ax.from else {
++                return false;
++            };
++            let Some(value) = exact_string_literal(&ax.to) else {
++                return false;
++            };
++            groups
++                .entry((ax.dp.0.as_ref(), value))
++                .or_default()
++                .insert(subject.0.as_ref());
++        }
++    }
++    for group in groups.into_values().filter(|g| g.len() > 1) {
++        let ids = group
++            .into_iter()
++            .map(|iri| out.vocabulary.intern_individual(iri))
++            .collect();
++        out.axioms.push(Axiom::SameIndividual(ids));
++    }
++    true
++}
+diff --git a/crates/owl-dl-core/src/data_axioms.rs b/crates/owl-dl-core/src/data_axioms.rs
+index 70644dfa0db24901342dfdc6c4c04a4d395495a9..2cb91fcddc6bf4d9af7142c31626592d766e766d 100644
+--- a/crates/owl-dl-core/src/data_axioms.rs
++++ b/crates/owl-dl-core/src/data_axioms.rs
+@@ -1045,7 +1045,8 @@ impl FloatRange {
+         result
+     }
+ 
+-    /// True iff the range contains no float value.
++    /// Checks endpoint order alone. Use `float_range_holds_nothing` to also
++    /// detect adjacent exclusive endpoints at the datatype’s precision.
+     /// A range `[a, b]`/`(a, b]`/etc. is empty when `a > b`, or when
+     /// `a == b` and at least one endpoint is exclusive (the open interval
+     /// `(v, v)` contains nothing).
+@@ -1061,6 +1062,32 @@ impl FloatRange {
+     }
+ }
+ 
++/// #589: an IEEE range with no representable value: crossed bounds, or exclusive bounds
++/// with nothing between them in the type's precision (`float(1.0, 1.0000001)` holds no
++/// `f32`). The bounds of an `xsd:float` range are `f32` values widened to `f64`.
++pub(crate) fn float_range_holds_nothing(r: FloatRange, single: bool) -> bool {
++    if r.is_empty() {
++        return true;
++    }
++    let (Some(lo), Some(hi)) = (r.min, r.max) else {
++        return false;
++    };
++    #[allow(clippy::cast_possible_truncation)]
++    let (lo, hi) = if single {
++        let (l, h) = (lo as f32, hi as f32);
++        (
++            f64::from(if r.min_incl { l } else { l.next_up() }),
++            f64::from(if r.max_incl { h } else { h.next_down() }),
++        )
++    } else {
++        (
++            if r.min_incl { lo } else { lo.next_up() },
++            if r.max_incl { hi } else { hi.next_down() },
++        )
++    };
++    lo > hi
++}
++
+ /// Phase D8 (2026-06-09): a totally-ordered range with EXPLICIT
+ /// inclusive/exclusive bounds, generic over an exactly-comparable key
+ /// `T: Ord`. Backs the `xsd:decimal`, `xsd:date`, and `xsd:dateTime`
+@@ -1163,7 +1190,7 @@ impl<T: Ord + Clone> OrdRange<T> {
+     /// Tighten the lower bound to the more restrictive of the existing
+     /// bound and `(val, incl)` (larger value tighter; at equality
+     /// exclusive beats inclusive). Symmetric to [`OrdRange::tighten_max`].
+-    fn tighten_min(&mut self, val: T, incl: bool) {
++    pub(crate) fn tighten_min(&mut self, val: T, incl: bool) {
+         let tighter = match &self.min {
+             None => true,
+             Some(e) => val > *e || (val == *e && !incl && self.min_incl),
+@@ -1174,7 +1201,7 @@ impl<T: Ord + Clone> OrdRange<T> {
+         }
+     }
+ 
+-    fn tighten_max(&mut self, val: T, incl: bool) {
++    pub(crate) fn tighten_max(&mut self, val: T, incl: bool) {
+         let tighter = match &self.max {
+             None => true,
+             Some(e) => val < *e || (val == *e && !incl && self.max_incl),
+@@ -1272,8 +1299,8 @@ impl PartialOrd for Decimal {
+ /// is chronological for timezone-free dates (the only kind we accept).
+ pub type DateKey = (i64, u8, u8);
+ /// Component key for `xsd:dateTime`: `(year, month, day, hour, min, sec)`.
+-/// Integer-second, timezone-free only (fractional seconds / any `Z`/offset
+-/// are dropped at parse — sound under-approx).
++/// Whole seconds without a zone. Fractional and zoned values use separate
++/// keys for points and facets in conversion (#768).
+ pub type DateTimeKey = (i64, u8, u8, u8, u8, u8);
+ 
+ /// Parse an `xsd:decimal` lexical literal into a normalized [`Decimal`].
+@@ -1335,28 +1362,95 @@ pub(crate) fn parse_date(s: &str) -> Option<DateKey> {
+     Some((if neg { -y } else { y }, mo, d))
+ }
+ 
+-/// Parse an `xsd:dateTime` lexical literal `(-?)YYYY-MM-DDThh:mm:ss` into a
+-/// [`DateTimeKey`]. DROPS anything with fractional seconds (a `'.'` in the
+-/// time) or a timezone (`Z`/offset) — the sound first cut handles the
+-/// integer-second, timezone-free form by tuple comparison.
++/// Keep the existing totally ordered bucket for whole seconds without a zone.
++/// Conversion handles other points and facets separately (#768).
+ pub(crate) fn parse_datetime(s: &str) -> Option<DateTimeKey> {
+-    let (date_s, time_s) = s.split_once('T')?;
+-    let (y, mo, d) = parse_date(date_s)?;
+-    // Reject fractional seconds and any tz suffix outright.
+-    if time_s.bytes().any(|b| !(b.is_ascii_digit() || b == b':')) {
++    let (key, fraction, zone) = datetime_parts(s)?;
++    (fraction.is_empty() && zone.is_none()).then_some(key)
++}
++
++/// Gregorian components, exact fractional digits and signed offset in minutes.
++/// A missing timezone is distinct from UTC. Only a zero time can use hour 24.
++pub(crate) fn datetime_parts(s: &str) -> Option<(DateTimeKey, &str, Option<i16>)> {
++    fn pair(s: &str) -> Option<u8> {
++        (s.len() == 2 && s.bytes().all(|b| b.is_ascii_digit())).then(|| s.parse().ok())?
++    }
++    let (date, time) = s.split_once('T')?;
++    let (year_digits, rest) = date.strip_prefix('-').unwrap_or(date).split_once('-')?;
++    if year_digits.len() < 4
++        || !year_digits.bytes().all(|b| b.is_ascii_digit())
++        || (year_digits.len() > 4 && year_digits.starts_with('0'))
++    {
+         return None;
+     }
+-    let mut it = time_s.split(':');
+-    let h: u8 = it.next()?.parse().ok()?;
+-    let mi: u8 = it.next()?.parse().ok()?;
+-    let sec: u8 = it.next()?.parse().ok()?;
+-    if it.next().is_some() {
++    let mut year: i64 = year_digits.parse().ok()?;
++    if date.starts_with('-') {
++        if year == 0 {
++            return None;
++        }
++        year = -year;
++    }
++    let (month_digits, day_digits) = rest.split_once('-')?;
++    let (mut month, mut day) = (pair(month_digits)?, pair(day_digits)?);
++    let last = days_in_month(year, month)?;
++    if day == 0 || day > last {
+         return None;
+     }
+-    if h > 23 || mi > 59 || sec > 59 {
++    let (clock, zone) = if let Some(t) = time.strip_suffix('Z') {
++        (t, Some(0))
++    } else if let Some(i) = time.find(['+', '-']) {
++        let (t, suffix) = time.split_at(i);
++        let (hours, mins) = suffix.get(1..)?.split_once(':')?;
++        let (hours, mins) = (pair(hours)?, pair(mins)?);
++        if hours > 14 || mins > 59 || (hours == 14 && mins != 0) {
++            return None;
++        }
++        let offset = i16::from(hours) * 60 + i16::from(mins);
++        (
++            t,
++            Some(if suffix.starts_with('-') {
++                -offset
++            } else {
++                offset
++            }),
++        )
++    } else {
++        (time, None)
++    };
++    let (clock, fraction) = match clock.split_once('.') {
++        Some((t, f)) if !f.is_empty() && f.bytes().all(|b| b.is_ascii_digit()) => {
++            (t, f.trim_end_matches('0'))
++        }
++        Some(_) => return None,
++        None => (clock, ""),
++    };
++    let mut fields = clock.split(':');
++    let (mut hour, mi, sec) = (
++        pair(fields.next()?)?,
++        pair(fields.next()?)?,
++        pair(fields.next()?)?,
++    );
++    if fields.next().is_some() || hour > 24 || mi > 59 || sec > 59 {
+         return None;
+     }
+-    Some((y, mo, d, h, mi, sec))
++    if hour == 24 {
++        if mi != 0 || sec != 0 || !fraction.is_empty() {
++            return None;
++        }
++        hour = 0;
++        if day < last {
++            day += 1;
++        } else {
++            day = 1;
++            if month < 12 {
++                month += 1;
++            } else {
++                month = 1;
++                year = year.checked_add(1)?;
++            }
++        }
++    }
++    Some(((year, month, day, hour, mi, sec), fraction, zone))
+ }
+ 
+ /// `xsd:integer` or a type derived from it (#323): its values are integers, hence
+@@ -1432,7 +1526,7 @@ fn parse_ord_range<A: ForIRI, T: Ord + Clone>(
+ 
+ const XSD_DECIMAL: &str = "http://www.w3.org/2001/XMLSchema#decimal";
+ const XSD_DATE: &str = "http://www.w3.org/2001/XMLSchema#date";
+-const XSD_DATETIME: &str = "http://www.w3.org/2001/XMLSchema#dateTime";
++pub(crate) const XSD_DATETIME: &str = "http://www.w3.org/2001/XMLSchema#dateTime";
+ 
+ /// #760: `xsd:dateTimeStamp`, the `xsd:dateTime` values that carry a timezone offset.
+ pub(crate) const XSD_DATETIMESTAMP: &str = "http://www.w3.org/2001/XMLSchema#dateTimeStamp";
+@@ -1459,19 +1553,23 @@ pub(crate) fn parse_datetimestamp_facets<A: ForIRI>(
+     }
+ }
+ 
+-/// Seconds since 0000-03-01 (proleptic Gregorian) of a timezone-less `xsd:dateTime`
+-/// key, or `None` when its day does not exist in its month (such a key is never
+-/// reasoned about here). Days by Howard Hinnant's `days_from_civil`.
+-fn datetime_seconds(k: &DateTimeKey) -> Option<i128> {
+-    let &(year, month, day, hour, minute, second) = k;
++fn days_in_month(year: i64, month: u8) -> Option<u8> {
+     let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+-    let days_in_month = match month {
++    Some(match month {
+         1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+         4 | 6 | 9 | 11 => 30,
+         2 if leap => 29,
+         2 => 28,
+         _ => return None,
+-    };
++    })
++}
++
++/// Seconds since 0000-03-01 (proleptic Gregorian) of a timezone-less `xsd:dateTime`
++/// key, or `None` when its day does not exist in its month (such a key is never
++/// reasoned about here). Days by Howard Hinnant's `days_from_civil`.
++pub(crate) fn datetime_seconds(k: &DateTimeKey) -> Option<i128> {
++    let &(year, month, day, hour, minute, second) = k;
++    let days_in_month = days_in_month(year, month)?;
+     if day == 0 || day > days_in_month {
+         return None;
+     }
+@@ -2162,10 +2260,40 @@ pub(crate) fn parse_xsd_double_oneof<A: ForIRI>(dr: &DataRange<A>) -> Option<BTr
+     })
+ }
+ 
+-/// Parse a `DataOneOf` whose members are ALL `xsd:decimal`-typed literals
+-/// into a `BTreeSet<Decimal>` (capacity = |distinct values|).
+-/// Normalized lexical form ensures e.g. `"1.5"` and `"1.50"` dedup to one
+-/// element. Any member that fails `parse_decimal` → `None`.
++/// #769: exact terminating rational literals in the signed 64-bit lexical
++/// subset. Long division in u128 leaves room for 10 times any remainder.
++/// A reduced denominator dividing a power of ten needs at most 63 places.
++fn terminating_decimal(s: &str) -> Option<Decimal> {
++    let (num, den) = s.split_once('/')?;
++    let num = num.parse::<i64>().ok()?;
++    if !den.bytes().all(|b| b.is_ascii_digit()) {
++        return None;
++    }
++    let den = u128::from(den.parse::<u64>().ok()?);
++    if den == 0 {
++        return None;
++    }
++    let mag = u128::from(num.unsigned_abs());
++    let mut rem = mag % den;
++    let mut digits = String::new();
++    while rem != 0 {
++        if digits.len() >= 63 {
++            return None;
++        }
++        rem *= 10;
++        digits.push(char::from(b'0' + u8::try_from(rem / den).ok()?));
++        rem %= den;
++    }
++    parse_decimal(&format!(
++        "{}{}.{}",
++        if num < 0 { "-" } else { "" },
++        mag / den,
++        digits
++    ))
++}
++
++/// Decimal enumerations may include exactly representable rational values.
++/// Reject the entire enumeration if even one member would require rounding.
+ pub(crate) fn parse_decimal_oneof<A: ForIRI>(dr: &DataRange<A>) -> Option<BTreeSet<Decimal>> {
+     match dr {
+         DataRange::DataOneOf(lits) if !lits.is_empty() => {
+@@ -2178,6 +2306,12 @@ pub(crate) fn parse_decimal_oneof<A: ForIRI>(dr: &DataRange<A>) -> Option<BTreeS
+                     } if datatype_iri.as_ref() == "http://www.w3.org/2001/XMLSchema#decimal" => {
+                         parse_decimal(literal)?
+                     }
++                    Literal::Datatype {
++                        literal,
++                        datatype_iri,
++                    } if datatype_iri.as_ref() == "http://www.w3.org/2002/07/owl#rational" => {
++                        terminating_decimal(literal)?
++                    }
+                     _ => return None,
+                 };
+                 set.insert(v);
+@@ -3116,7 +3250,8 @@ fn fold_same_bucket(members: Vec<RangeBucket>) -> Option<DataIntersectionDkey> {
+             // Check for emptiness.
+             let empty = match &result {
+                 RangeBucket::Integer(r) => r.is_empty(),
+-                RangeBucket::Float(r) | RangeBucket::Double(r) => r.is_empty(),
++                RangeBucket::Float(r) => float_range_holds_nothing(*r, true),
++                RangeBucket::Double(r) => float_range_holds_nothing(*r, false),
+                 RangeBucket::Decimal(r) => r.is_empty(),
+                 RangeBucket::Date(r) => r.is_empty(),
+                 RangeBucket::DateTime(r) => r.is_empty(),
+diff --git a/crates/owl-dl-core/tests/dkey_split_risk_count.rs b/crates/owl-dl-core/tests/dkey_split_risk_count.rs
+index 85f3cfd4c032f8f37d194f8cc78f6ac8ef75b9f1..8ddd1d6fc8ae0e2d37e6532a521833b3782eb562 100644
+--- a/crates/owl-dl-core/tests/dkey_split_risk_count.rs
++++ b/crates/owl-dl-core/tests/dkey_split_risk_count.rs
+@@ -114,7 +114,11 @@ fn adjacent_exclusive_float_bounds_are_empty() {
+              xsd:minExclusive \"1.0\"^^xsd:{dt} xsd:maxExclusive \"1.0000001\"^^xsd:{dt})))"
+         )
+     };
+-    assert_eq!(count(&range("float")), 1);
++    assert_eq!(
++        count(&range("float")),
++        0,
++        "#766 lowers the empty range to ⊥"
++    );
+     assert_eq!(count(&range("double")), 0);
+ }
+ 
+diff --git a/crates/owl-dl-datatypes/src/lib.rs b/crates/owl-dl-datatypes/src/lib.rs
+index 857c19fabd305d8142e06387e2ef49fcc9d0960f..ec4a981705d658039b2a9f86610a3ccfa43ef5ff 100644
+--- a/crates/owl-dl-datatypes/src/lib.rs
++++ b/crates/owl-dl-datatypes/src/lib.rs
+@@ -57,6 +57,9 @@ pub enum CardSat {
+ /// datatype's value space, so no `≤n` over one can constrain another's values.
+ #[derive(Clone, Debug, PartialEq, Eq)]
+ pub enum CardRange {
++    /// Bare `owl:real` participates in family checks. Its values include
++    /// irrationals, so it cannot share the decimal counting interval.
++    Real,
+     /// `xsd:integer` and its subtypes (discrete interval).
+     Int(IntInterval),
+     /// `xsd:string` / `DataOneOf`-of-strings, and string-language keys (#722 stage 3b):
+@@ -121,7 +124,8 @@ impl CardRange {
+             | CardRange::DoubleSet(_)
+             | CardRange::Bool(_)
+             | CardRange::Uri(_)
+-            | CardRange::IntUnion(_) => None,
++            | CardRange::IntUnion(_)
++            | CardRange::Real => None,
+         }
+     }
+ 
+@@ -144,7 +148,8 @@ impl CardRange {
+             | CardRange::DoubleSet(_)
+             | CardRange::Bool(_)
+             | CardRange::Uri(_)
+-            | CardRange::IntUnion(_) => None,
++            | CardRange::IntUnion(_)
++            | CardRange::Real => None,
+         }
+     }
+ 
+@@ -167,7 +172,8 @@ impl CardRange {
+             | CardRange::DoubleSet(_)
+             | CardRange::Bool(_)
+             | CardRange::Uri(_)
+-            | CardRange::IntUnion(_) => None,
++            | CardRange::IntUnion(_)
++            | CardRange::Real => None,
+         }
+     }
+ 
+@@ -190,7 +196,8 @@ impl CardRange {
+             | CardRange::DoubleSet(_)
+             | CardRange::Bool(_)
+             | CardRange::Uri(_)
+-            | CardRange::IntUnion(_) => None,
++            | CardRange::IntUnion(_)
++            | CardRange::Real => None,
+         }
+     }
+ 
+@@ -213,7 +220,8 @@ impl CardRange {
+             | CardRange::DoubleSet(_)
+             | CardRange::Bool(_)
+             | CardRange::Uri(_)
+-            | CardRange::IntUnion(_) => None,
++            | CardRange::IntUnion(_)
++            | CardRange::Real => None,
+         }
+     }
+ 
+@@ -236,7 +244,8 @@ impl CardRange {
+             | CardRange::DoubleSet(_)
+             | CardRange::Bool(_)
+             | CardRange::Uri(_)
+-            | CardRange::IntUnion(_) => None,
++            | CardRange::IntUnion(_)
++            | CardRange::Real => None,
+         }
+     }
+ 
+diff --git a/crates/owl-dl-reasoner/src/lib.rs b/crates/owl-dl-reasoner/src/lib.rs
+index aa348ecdc35cdccac1c1b040ae259e323ee093ac..a5e5155959d749d8687b72d555d9d1f1cd533624 100644
+--- a/crates/owl-dl-reasoner/src/lib.rs
++++ b/crates/owl-dl-reasoner/src/lib.rs
+@@ -7849,13 +7849,8 @@ pub fn consistency_data_counting_verify_ms() -> u64 {
+ ///
+ /// Neither is visible to the wedge, so the gates below treat both as data counting.
+ ///
+-/// #722 stage 3b: `conj`, the roles whose value nodes may carry a string-key conjunction
+-/// the wedge cannot see (`string_conjunction_roles`): at least 3 distinct string keys
+-/// that are languages or finite sets of at least two strings among the fillers of the
+-/// roles hierarchy-connected to it, or one such key there while the ontology negates a
+-/// string key (`{a,b}` with `¬{a}` and `¬{b}` is empty, pairwise nothing is). The wedge knows only the
+-/// seeded pairwise disjointness of keys, so a demand on such a role is counted by the
+-/// main tableau's per-node check ([`owl_dl_tableau`] `string_value_clash`).
++/// #722, #767: `conj` contains roles whose string or integer value constraints
++/// may need a conjunction check beyond the wedge's pairwise key relations.
+ struct DataCountRoles {
+     counting: std::collections::HashSet<owl_dl_core::ir::RoleId>,
+     disjoint: std::collections::HashSet<owl_dl_core::ir::RoleId>,
+@@ -7863,44 +7858,32 @@ struct DataCountRoles {
+ }
+ 
+ /// The `conj` roles of [`DataCountRoles`].
+-fn string_conjunction_roles(
++/// Run separately per datatype. The classifier returns None for unrelated keys,
++/// Some(false) for singletons and Some(true) for sets or languages that may
++/// require several constraints to rule out all their members.
++fn value_conjunction_roles(
++    classify: impl Fn(&owl_dl_datatypes::CardRange) -> Option<bool>,
+     internal: &InternalOntology,
+     dkey_ranges: &std::collections::HashMap<owl_dl_core::ir::ClassId, owl_dl_datatypes::CardRange>,
+ ) -> std::collections::HashSet<owl_dl_core::ir::RoleId> {
+     use owl_dl_core::ir::{ClassId, RoleId};
+     use std::collections::{BTreeSet, HashMap, HashSet};
+     let mut out: HashSet<RoleId> = HashSet::new();
+-    // A key that can take part in a conjunction the wedge misses: a language, or a finite
+-    // set of at least two strings. A conjunction with a singleton `{a}` is empty iff
+-    // some other key excludes `a`, which is pairwise: the seeded disjointness (and
+-    // subsumption, for a negated key) the wedge sees decides it. So singletons, the keys
+-    // of `hasValue` and of asserted literals, never make a role a `conj` role.
+-    let proper = |id: &ClassId| match dkey_ranges.get(id) {
+-        Some(owl_dl_datatypes::CardRange::Str(owl_dl_datatypes::StrRange::Set(m)))
+-            if m.len() >= 2 =>
+-        {
+-            Some(false)
+-        }
+-        Some(owl_dl_datatypes::CardRange::Str(r)) if r.ctx().is_some() => Some(true),
+-        _ => None,
+-    };
+-    if !dkey_ranges
+-        .values()
+-        .any(|r| matches!(r, owl_dl_datatypes::CardRange::Str(s) if s.is_proper()))
+-    {
++    if !dkey_ranges.values().any(|r| classify(r) == Some(true)) {
+         return out;
+     }
++    let proper = |id: &ClassId| dkey_ranges.get(id).and_then(&classify) == Some(true);
+     let pool = &internal.concepts;
+-    // The proper string keys of a filler: an atom, or the atoms (and negated atoms) of a
++    // The non-singleton keys of a filler: an atom, or the atoms (and negated atoms) of a
+     // conjunction.
+     let keys_of = |f: ConceptId, acc: &mut BTreeSet<ClassId>| {
+         let mut one = |c: ConceptId| match pool.get(c) {
+-            ConceptExpr::Atomic(id) if proper(id).is_some() => {
++            ConceptExpr::Atomic(id) if proper(id) => {
+                 acc.insert(*id);
+             }
+             ConceptExpr::Not(inner) => {
+                 if let ConceptExpr::Atomic(id) = pool.get(*inner)
+-                    && proper(id).is_some()
++                    && proper(id)
+                 {
+                     acc.insert(*id);
+                 }
+@@ -7917,10 +7900,9 @@ fn string_conjunction_roles(
+     for e in pool.iter_exprs() {
+         match e {
+             ConceptExpr::Not(inner) => {
+-                // Any non-`Top` string key, singletons too: `K1 ∩ K2 = {a}` with `¬{a}`.
++                // Any non-`Top` key, singletons too: `K1 ∩ K2 = {a}` with `¬{a}`.
+                 if let ConceptExpr::Atomic(id) = pool.get(*inner)
+-                    && matches!(dkey_ranges.get(id),
+-                        Some(owl_dl_datatypes::CardRange::Str(r)) if r.is_proper())
++                    && dkey_ranges.get(id).and_then(&classify).is_some()
+                 {
+                     negated = true;
+                 }
+@@ -7991,6 +7973,9 @@ fn string_conjunction_roles(
+             .or_default()
+             .extend(per_role[r].iter().copied());
+     }
++    // Three non-singleton sets can overlap pairwise with no common value.
++    // With exclusions even one set may need checking, e.g. {2,3} ∩ ¬{2} ∩ ¬{3}.
++    // A positive singleton only needs the pairwise checks already in the wedge.
+     let hot: HashSet<RoleId> = comp
+         .iter()
+         .filter(|(_, ks)| ks.len() >= 3 || (negated && !ks.is_empty()))
+@@ -8124,11 +8109,26 @@ impl DataCountRoles {
+             }
+         }
+         close_down(&mut disjoint);
+-        let conj = if string_lang_count_enabled() {
+-            string_conjunction_roles(internal, dkey_ranges)
+-        } else {
+-            std::collections::HashSet::new()
+-        };
++        use owl_dl_datatypes::{CardRange, FiniteSet, StrRange};
++        let mut conj = value_conjunction_roles(
++            |r| match r {
++                CardRange::IntSet(FiniteSet::Set(m)) => Some(m.len() >= 2),
++                _ => None,
++            },
++            internal,
++            dkey_ranges,
++        );
++        if string_lang_count_enabled() {
++            conj.extend(value_conjunction_roles(
++                |r| match r {
++                    CardRange::Str(StrRange::Set(m)) => Some(m.len() >= 2),
++                    CardRange::Str(s) if s.ctx().is_some() => Some(true),
++                    _ => None,
++                },
++                internal,
++                dkey_ranges,
++            ));
++        }
+         Self {
+             counting,
+             disjoint,
+@@ -8153,7 +8153,7 @@ impl DataCountRoles {
+             _ => false,
+         };
+         match c {
+-            // #722 stage 3b: a demand on a string-conjunction role.
++            // #722 stage 3b: a demand on a role needing a value conjunction check.
+             ConceptExpr::Some(Role::Named(r), _) | ConceptExpr::Min(_, Role::Named(r), _)
+                 if self.conj.contains(r) =>
+             {
+@@ -13785,7 +13785,9 @@ fn build_dkey_range_map(
+         if !owl_dl_core::is_dkey_iri(iri) {
+             continue;
+         }
+-        if let Some((min, max)) = owl_dl_core::decode_integer_dkey(iri) {
++        if owl_dl_core::convert::is_real_dkey(iri) {
++            map.insert(class_id, owl_dl_datatypes::CardRange::Real);
++        } else if let Some((min, max)) = owl_dl_core::decode_integer_dkey(iri) {
+             map.insert(
+                 class_id,
+                 owl_dl_datatypes::CardRange::Int(owl_dl_datatypes::IntInterval { min, max }),
+@@ -18696,6 +18698,7 @@ Prefix(owl:=<http://www.w3.org/2002/07/owl#>)\n";
+                 CardRange::DateTimeSet(x) => x.capacity(),
+                 CardRange::Bool(x) => x.capacity(),
+                 CardRange::IntUnion(x) => x.capacity(),
++                CardRange::Real => None,
+             }
+         }
+         let ranges = [
+diff --git a/crates/owl-dl-reasoner/tests/cross_family_count.rs b/crates/owl-dl-reasoner/tests/cross_family_count.rs
+index 68f5c11992cddd5bd1a2e964b0a9f5dbab57bd15..2931b0c28ff0106aad16e752946ba9e6fc59951d 100644
+--- a/crates/owl-dl-reasoner/tests/cross_family_count.rs
++++ b/crates/owl-dl-reasoner/tests/cross_family_count.rs
+@@ -349,6 +349,11 @@ SubClassOf(:C ObjectIntersectionOf(DataAllValuesFrom(:d rdfs:Literal) ObjectComp
+ 
+ /// `HermiT`: inconsistent, and decided.
+ const INCONSISTENT: &[(&str, &str)] = &[
++    (
++        "f27",
++        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(ObjectProperty(:r)) Declaration(Class(:C)) Declaration(Class(:D)) Declaration(Class(:G)) Declaration(NamedIndividual(:a))
++DataPropertyRange(:d owl:real) ClassAssertion(DataMinCardinality(2 :d DataOneOf("1.0"^^xsd:float "2.0"^^xsd:float)) :a)"#,
++    ),
+     (
+         "f02",
+         r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(ObjectProperty(:r)) Declaration(Class(:C)) Declaration(Class(:D)) Declaration(Class(:G)) Declaration(NamedIndividual(:a))
+@@ -512,7 +517,7 @@ ClassAssertion(DataMinCardinality(1 :d DataOneOf("-0.0"^^xsd:double)) :a)"#,
+ 
+ /// `HermiT`: inconsistent; rustdl reads consistent but with a caveat
+ /// (`data_case_split_risk`: a language-tagged count, a `plain:` or complement filter) or
+-/// a dropped axiom (`owl:real`, a mixed union range), or (#760) an `xsd:dateTimeStamp` filter,
++/// a dropped axiom (a mixed union range), or (#760) an `xsd:dateTimeStamp` filter,
+ /// which has no counting range.
+ const SIGNALLED: &[(&str, &str)] = &[
+     (
+@@ -534,11 +539,6 @@ DataPropertyRange(:d DataComplementOf(xsd:boolean)) ClassAssertion(DataMinCardin
+         "f25",
+         r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(ObjectProperty(:r)) Declaration(Class(:C)) Declaration(Class(:D)) Declaration(Class(:G)) Declaration(NamedIndividual(:a))
+ DataPropertyRange(:d xsd:dateTimeStamp) ClassAssertion(DataMinCardinality(2 :d DataOneOf("1"^^xsd:integer "2"^^xsd:integer)) :a)"#,
+-    ),
+-    (
+-        "f27",
+-        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(ObjectProperty(:r)) Declaration(Class(:C)) Declaration(Class(:D)) Declaration(Class(:G)) Declaration(NamedIndividual(:a))
+-DataPropertyRange(:d owl:real) ClassAssertion(DataMinCardinality(2 :d DataOneOf("1.0"^^xsd:float "2.0"^^xsd:float)) :a)"#,
+     ),
+     (
+         "f30b",
+diff --git a/crates/owl-dl-reasoner/tests/data_capacity_fold.rs b/crates/owl-dl-reasoner/tests/data_capacity_fold.rs
+index 42c1bd110267a29abe53445e3af61b38790cd748..0cbf1e2300751439da886f591d7d8729fdd8c621 100644
+--- a/crates/owl-dl-reasoner/tests/data_capacity_fold.rs
++++ b/crates/owl-dl-reasoner/tests/data_capacity_fold.rs
+@@ -1090,18 +1090,6 @@ SubClassOf(:X DataMinCardinality(2 :d DataOneOf("1"^^xsd:int)))"#,
+         classes: "A B C X",
+         entailed: "X<A X<B X<C X<Nothing",
+     },
+-    Case {
+-        name: "q/dt_24",
+-        body: r#"Declaration(Class(:C)) Declaration(Class(:X)) Declaration(Class(:A)) Declaration(Class(:B))
+-Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:d1)) Declaration(DataProperty(:d2))
+-Declaration(ObjectProperty(:r))
+-DataPropertyRange(:d DataOneOf("2020-01-01T24:00:00"^^xsd:dateTime "2020-01-02T00:00:00"^^xsd:dateTime "2020-01-03T00:00:00"^^xsd:dateTime))
+-SubClassOf(:C DataMinCardinality(2 :d))
+-SubClassOf(:X DataMinCardinality(3 :d))"#,
+-        consistent: true,
+-        classes: "A B C X",
+-        entailed: "",
+-    },
+     Case {
+         name: "q/dt_pt",
+         body: r#"Declaration(Class(:C)) Declaration(Class(:X)) Declaration(Class(:A)) Declaration(Class(:B))
+@@ -1879,3 +1867,22 @@ SubClassOf(:X ObjectIntersectionOf(DataHasValue(:d "0.0"^^xsd:double) DataSomeVa
+         entailed: "",
+     },
+ ];
++
++// #768: the recorded HermiT closure for q/dt_24 was empty. XML Schema 1.1
++// §3.3.7.2 maps endOfDayFrag to midnight of the next day, leaving two
++// distinct values. Keep the full closure and satisfiability checks here.
++#[test]
++fn midnight_aliases_count_once() {
++    check(&Case {
++        name: "q/dt_24",
++        body: r#"Declaration(Class(:C)) Declaration(Class(:X)) Declaration(Class(:A)) Declaration(Class(:B))
++Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:d1)) Declaration(DataProperty(:d2))
++Declaration(ObjectProperty(:r))
++DataPropertyRange(:d DataOneOf("2020-01-01T24:00:00"^^xsd:dateTime "2020-01-02T00:00:00"^^xsd:dateTime "2020-01-03T00:00:00"^^xsd:dateTime))
++SubClassOf(:C DataMinCardinality(2 :d))
++SubClassOf(:X DataMinCardinality(3 :d))"#,
++        consistent: true,
++        classes: "A B C X",
++        entailed: "X<A X<B X<C X<Nothing",
++    });
++}
+diff --git a/crates/owl-dl-reasoner/tests/datetime_lexical.rs b/crates/owl-dl-reasoner/tests/datetime_lexical.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..f312d5d28901f22c5c8280bb77c792ef15701629
+--- /dev/null
++++ b/crates/owl-dl-reasoner/tests/datetime_lexical.rs
+@@ -0,0 +1,237 @@
++//! #768: compare dateTime facets by instant and asserted values by identity.
++use horned_owl::io::{ParserConfiguration, ofn::reader::read};
++use horned_owl::model::RcStr;
++use horned_owl::ontology::set::SetOntology;
++
++fn ontology(body: &str) -> SetOntology<RcStr> {
++    let source = format!(
++        "Prefix(:=<http://example.org/>)
++        Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
++        Ontology(Declaration(DataProperty(:p)) Declaration(NamedIndividual(:a))
++        Declaration(Class(:A)) ClassAssertion(:A :a) {body})"
++    );
++    read(
++        &mut std::io::Cursor::new(source),
++        ParserConfiguration::default(),
++    )
++    .expect("OFN")
++    .0
++}
++
++fn consistent(body: &str) -> bool {
++    let onto = ontology(body);
++    let ir = owl_dl_core::InternalOntology::try_from(&onto).expect("convert");
++    assert!(ir.dropped.is_empty(), "{body}: {:?}", ir.dropped);
++    owl_dl_reasoner::is_consistent(&onto).expect("consistent")
++}
++
++fn assertion(t: &str) -> String {
++    format!(r#"DataPropertyAssertion(:p :a "{t}"^^xsd:dateTime)"#)
++}
++
++fn distinct(a: &str, b: &str) -> bool {
++    consistent(&format!("{} Negative{}", assertion(a), assertion(b)))
++}
++
++#[test]
++fn d14_and_calendar_rollover() {
++    for zone in ["Z", "", "+05:30", "-14:00"] {
++        assert!(!distinct(
++            &format!("2026-01-01T24:00:00{zone}"),
++            &format!("2026-01-02T00:00:00{zone}")
++        ));
++    }
++    for (a, b) in [
++        ("2024-02-28", "2024-02-29"),
++        ("2000-02-29", "2000-03-01"),
++        ("1900-02-28", "1900-03-01"),
++        ("2025-12-31", "2026-01-01"),
++    ] {
++        assert!(!distinct(
++            &format!("{a}T24:00:00.000Z"),
++            &format!("{b}T00:00:00+00:00")
++        ));
++    }
++}
++
++#[test]
++fn value_identity_includes_offset_and_fraction() {
++    let utc = "2026-01-02T00:00:00Z";
++    let east = "2026-01-02T01:00:00+01:00";
++    assert!(distinct(utc, east));
++    assert!(distinct(utc, "2026-01-02T00:00:00"));
++    assert!(!distinct(utc, "2026-01-02T00:00:00-00:00"));
++    assert!(!distinct(
++        "2026-01-02T00:00:00.50Z",
++        "2026-01-02T00:00:00.5Z"
++    ));
++    assert!(distinct(
++        "2026-01-02T00:00:00.500000000000000001Z",
++        "2026-01-02T00:00:00.5Z"
++    ));
++    assert!(!consistent(&format!(
++        "FunctionalDataProperty(:p) {} {}",
++        assertion(utc),
++        assertion(east)
++    )));
++}
++
++#[test]
++fn w3c_contradicting_datetime_restrictions() {
++    let accepts = |v: &str| {
++        consistent(&format!(
++            r#"
++        SubClassOf(:A DataAllValuesFrom(:p DatatypeRestriction(xsd:dateTime
++          xsd:minInclusive "2008-07-08T20:44:11.656+01:00"^^xsd:dateTime
++          xsd:maxInclusive "2008-10-08T20:44:11.656+01:00"^^xsd:dateTime)))
++        SubClassOf(:A DataHasValue(:p "{v}"^^xsd:dateTime))"#
++        ))
++    };
++    assert!(!accepts("2007-10-08T20:44:11.656+01:00"));
++    assert!(accepts("2008-07-08T19:44:11.656Z"));
++    assert!(accepts("2008-10-08T15:44:11.6560-04:00"));
++    assert!(!accepts("2008-10-08T19:44:11.656000000000001Z"));
++}
++
++#[test]
++fn mixed_timezone_order_is_strict_at_fourteen_hours() {
++    let accepts = |bound: &str, v: &str| {
++        consistent(&format!(
++            r#"
++        DataPropertyRange(:p DatatypeRestriction(xsd:dateTime xsd:minInclusive "{bound}"^^xsd:dateTime)) {}"#,
++            assertion(v)
++        ))
++    };
++    for (a, b) in [("Z", ""), ("", "Z")] {
++        let bound = format!("2026-01-01T00:00:00{a}");
++        assert!(!accepts(&bound, &format!("2026-01-01T14:00:00{b}")));
++        assert!(accepts(&bound, &format!("2026-01-01T14:00:00.001{b}")));
++    }
++}
++
++#[test]
++fn malformed_values_stay_dropped() {
++    for t in [
++        "2026-01-01T24:01:00",
++        "2026-01-01T24:00:01Z",
++        "2026-01-01T24:00:00.001Z",
++        "2026-02-29T24:00:00",
++        "2026-12-31T23:59:60Z",
++        "2026-01-01T00:00:00+14:01",
++        "2026-01-01T00:00:00-01:60",
++        "2026-01-01T00:00:00.Z",
++        "2026-01-01T00:00:00+1:00",
++    ] {
++        let ir =
++            owl_dl_core::InternalOntology::try_from(&ontology(&assertion(t))).expect("convert");
++        assert_eq!(ir.dropped.total(), 1, "{t}");
++    }
++}
++
++#[test]
++fn same_instant_different_offsets_at_exclusive_boundary() {
++    let range = r#"DataPropertyRange(:p DatatypeRestriction(xsd:dateTime
++        xsd:maxExclusive "2026-01-02T00:00:00Z"^^xsd:dateTime))"#;
++    let value = assertion("2026-01-01T19:00:00-05:00");
++    assert!(!consistent(&format!("{range} {value}")));
++    assert!(consistent(&format!(
++        "{} {value}",
++        range.replace("Exclusive", "Inclusive")
++    )));
++}
++
++#[test]
++fn zoned_and_local_points_meet_datetimestamp_differently() {
++    let range = "DataPropertyRange(:p xsd:dateTimeStamp)";
++    let local = "2026-01-01T12:00:00.01";
++    assert!(!consistent(&format!("{range} {}", assertion(local))));
++    assert!(consistent(&format!(
++        "{range} {}",
++        assertion(&format!("{local}Z"))
++    )));
++}
++
++#[test]
++fn old_enumerations_exclude_zoned_and_fractional_points() {
++    let range = r#"DataPropertyRange(:p DataOneOf("2026-01-01T00:00:00"^^xsd:dateTime "2026-01-01T00:00:01"^^xsd:dateTime))"#;
++    for (suffix, ok) in [("", true), ("Z", false), (".5", false)] {
++        let value = format!("2026-01-01T00:00:00{suffix}");
++        assert_eq!(consistent(&format!("{range} {}", assertion(&value))), ok);
++        assert_eq!(
++            consistent(&format!(
++                r#"{range} SubClassOf(:A DataHasValue(:p "{value}"^^xsd:dateTime))"#
++            )),
++            ok
++        );
++    }
++}
++
++#[test]
++fn mixed_three_way_intersection_is_signalled() {
++    let bounds = r#"DataPropertyRange(:p DatatypeRestriction(xsd:dateTime xsd:minInclusive "2026-01-01T00:00:00.5"^^xsd:dateTime))
++ DataPropertyRange(:p DatatypeRestriction(xsd:dateTime xsd:maxInclusive "2026-01-01T20:00:00"^^xsd:dateTime))"#;
++    for filler in [
++        "xsd:dateTimeStamp",
++        r#"DatatypeRestriction(xsd:dateTime xsd:minInclusive "2026-01-01T00:00:00Z"^^xsd:dateTime xsd:maxInclusive "2026-01-01T20:00:00Z"^^xsd:dateTime)"#,
++    ] {
++        for (p, hierarchy) in [
++            (":p", ""),
++            (
++                ":q",
++                "Declaration(DataProperty(:q)) SubDataPropertyOf(:q :p)",
++            ),
++        ] {
++            let onto = ontology(&format!(
++                "{bounds} {hierarchy} SubClassOf(:A DataSomeValuesFrom({p} {filler}))"
++            ));
++            let ir = owl_dl_core::InternalOntology::try_from(&onto).expect("convert");
++            assert!(!ir.dropped.is_empty(), "{p} {filler}");
++            let result = owl_dl_reasoner::classify_top_down_with_timeout(
++                &onto,
++                std::time::Duration::from_secs(10),
++            )
++            .expect("classify");
++            assert!(!result.completeness_guaranteed());
++        }
++    }
++}
++
++#[test]
++fn fractional_cover_reports_split_risk() {
++    let interval = |lo: &str, hi: &str| {
++        format!(
++            r#"DatatypeRestriction(xsd:dateTime xsd:minInclusive "2026-01-01T00:00:0{lo}"^^xsd:dateTime xsd:maxInclusive "2026-01-01T00:00:0{hi}"^^xsd:dateTime)"#
++        )
++    };
++    let onto = ontology(&format!(
++        "SubClassOf(:A DataSomeValuesFrom(:p {})) SubClassOf(:A DataAllValuesFrom(:p DataComplementOf({}))) SubClassOf(:A DataAllValuesFrom(:p DataComplementOf({})))",
++        interval("0.5", "1.5"),
++        interval("0.5", "1.2"),
++        interval("1.1", "1.5")
++    ));
++    let ir = owl_dl_core::InternalOntology::try_from(&onto).expect("convert");
++    assert!(owl_dl_core::convert::data_case_split_risk(&ir));
++}
++
++#[test]
++fn separate_properties_do_not_trigger_combination_warning() {
++    let onto = ontology(
++        r#"Declaration(DataProperty(:q)) Declaration(DataProperty(:r))
++    DataPropertyRange(:p DatatypeRestriction(xsd:dateTime xsd:minInclusive "2026-01-01T00:00:00.5"^^xsd:dateTime))
++    DataPropertyRange(:q DatatypeRestriction(xsd:dateTime xsd:maxInclusive "2026-01-01T20:00:00"^^xsd:dateTime))
++    DataPropertyRange(:r xsd:dateTimeStamp)"#,
++    );
++    let ir = owl_dl_core::InternalOntology::try_from(&onto).expect("convert");
++    assert!(ir.dropped.is_empty());
++    assert!(!owl_dl_core::convert::data_case_split_risk(&ir));
++}
++
++#[test]
++fn enumeration_excludes_zoned_class_filler_without_an_instance() {
++    let onto = ontology(
++        r#"Declaration(Class(:C))
++ DataPropertyRange(:p DataOneOf("2026-01-01T00:00:00"^^xsd:dateTime))
++ SubClassOf(:C DataHasValue(:p "2026-01-01T00:00:00Z"^^xsd:dateTime))"#,
++    );
++    assert!(!owl_dl_reasoner::is_class_satisfiable(&onto, "http://example.org/C").expect("sat"));
++}
+diff --git a/crates/owl-dl-reasoner/tests/dkey_case_split_sentinels.rs b/crates/owl-dl-reasoner/tests/dkey_case_split_sentinels.rs
+index 67dd52c8e9810ad2e3617ae32291d271d6be3ea3..fa2fdb4e29ca475ab672829cdc8d48b641253953 100644
+--- a/crates/owl-dl-reasoner/tests/dkey_case_split_sentinels.rs
++++ b/crates/owl-dl-reasoner/tests/dkey_case_split_sentinels.rs
+@@ -468,7 +468,6 @@ SubClassOf(DataSomeValuesFrom(:d xsd:nonNegativeInteger) :E)
+ 
+ /// float bounds with no `f32` between them: an empty range. `HermiT`: `C` unsatisfiable.
+ #[test]
+-#[ignore = "#589: needs an emptiness check on the range, not a case split"]
+ fn em_float() {
+     c_is_unsat(
+         r#"Prefix(:=<http://ex.org/t#>)
+diff --git a/crates/owl-dl-reasoner/tests/dkey_case_split_signal.rs b/crates/owl-dl-reasoner/tests/dkey_case_split_signal.rs
+index 9c5cd2afe3417ad7abb9a46434b357ce8bfcad5d..47392861c615d58200f681e33069b347257a79c7 100644
+--- a/crates/owl-dl-reasoner/tests/dkey_case_split_signal.rs
++++ b/crates/owl-dl-reasoner/tests/dkey_case_split_signal.rs
+@@ -451,7 +451,7 @@ SubClassOf(:C DataSomeValuesFrom(:d DatatypeRestriction(xsd:integer xsd:minInclu
+ 
+ /// float bounds with no `f32` between them: an empty range (`em_float.ofn`, Fable review of #589; `HermiT` derives the entailment).
+ #[test]
+-fn em_float_voids_the_guarantee() {
++fn em_float_lowers_to_bottom_without_case_split() {
+     let src = r#"Prefix(:=<http://ex.org/t#>)
+ Prefix(rdf:=<http://www.w3.org/1999/02/22-rdf-syntax-ns#>)
+ Prefix(rdfs:=<http://www.w3.org/2000/01/rdf-schema#>)
+@@ -461,7 +461,7 @@ Ontology(<http://ex.org/t>
+ Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(Class(:C)) Declaration(Class(:E)) Declaration(Class(:F)) Declaration(NamedIndividual(:a))
+ SubClassOf(:C DataSomeValuesFrom(:d DatatypeRestriction(xsd:float xsd:minExclusive "1.0"^^xsd:float xsd:maxExclusive "1.0000001"^^xsd:float)))
+ )"#;
+-    assert_eq!(flagged(src), (true, false), "em_float");
++    assert!(!flagged(src).0, "empty IEEE interval needs no case split");
+ }
+ 
+ /// an empty decimal range (`(1.0, 1.0]`) (`dec_empty.ofn`, Fable review of #589; `HermiT` derives the entailment).
+diff --git a/crates/owl-dl-reasoner/tests/fixtures/w3c769/keys-002.ofn b/crates/owl-dl-reasoner/tests/fixtures/w3c769/keys-002.ofn
+new file mode 100644
+index 0000000000000000000000000000000000000000..de55f5a0c3458a5d198863f6bfb2799458c50e72
+--- /dev/null
++++ b/crates/owl-dl-reasoner/tests/fixtures/w3c769/keys-002.ofn
+@@ -0,0 +1,32 @@
++Prefix(:=<urn:unnamed:ontology#ont449603562618917>)
++Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
++Prefix(rdf:=<http://www.w3.org/1999/02/22-rdf-syntax-ns#>)
++Prefix(xml:=<http://www.w3.org/XML/1998/namespace>)
++Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
++Prefix(rdfs:=<http://www.w3.org/2000/01/rdf-schema#>)
++
++
++Ontology(<urn:unnamed:ontology#ont449603562618917>
++
++Declaration(DataProperty(<http://example.org/hasSSN>))
++Declaration(NamedIndividual(<http://example.org/Peter>))
++Declaration(NamedIndividual(<http://example.org/Peter_Griffin>))
++
++
++
++############################
++#   Named Individuals
++############################
++
++# Individual: <http://example.org/Peter> (<http://example.org/Peter>)
++
++DataPropertyAssertion(<http://example.org/hasSSN> <http://example.org/Peter> "123-45-6789")
++
++# Individual: <http://example.org/Peter_Griffin> (<http://example.org/Peter_Griffin>)
++
++DataPropertyAssertion(<http://example.org/hasSSN> <http://example.org/Peter_Griffin> "123-45-6789")
++
++
++DifferentIndividuals(<http://example.org/Peter> <http://example.org/Peter_Griffin>)
++HasKey(owl:Thing () (<http://example.org/hasSSN>))
++)
+\ No newline at end of file
+diff --git a/crates/owl-dl-reasoner/tests/fixtures/w3c769/minus-infinity.ofn b/crates/owl-dl-reasoner/tests/fixtures/w3c769/minus-infinity.ofn
+new file mode 100644
+index 0000000000000000000000000000000000000000..d23c694e05c4eaa4b5fb1c6baeefcf67a81c99f6
+--- /dev/null
++++ b/crates/owl-dl-reasoner/tests/fixtures/w3c769/minus-infinity.ofn
+@@ -0,0 +1,36 @@
++Prefix(:=<urn:unnamed:ontology#ont449603562618903>)
++Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
++Prefix(rdf:=<http://www.w3.org/1999/02/22-rdf-syntax-ns#>)
++Prefix(xml:=<http://www.w3.org/XML/1998/namespace>)
++Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
++Prefix(rdfs:=<http://www.w3.org/2000/01/rdf-schema#>)
++
++
++Ontology(<urn:unnamed:ontology#ont449603562618903>
++
++Declaration(Class(<http://example.org/A>))
++Declaration(DataProperty(<http://example.org/dp>))
++Declaration(NamedIndividual(<http://example.org/a>))
++
++
++############################
++#   Classes
++############################
++
++# Class: <http://example.org/A> (<http://example.org/A>)
++
++SubClassOf(<http://example.org/A> DataSomeValuesFrom(<http://example.org/dp> DataOneOf("-INF"^^xsd:float "0"^^xsd:integer)))
++SubClassOf(<http://example.org/A> DataAllValuesFrom(<http://example.org/dp> owl:real))
++
++
++############################
++#   Named Individuals
++############################
++
++# Individual: <http://example.org/a> (<http://example.org/a>)
++
++ClassAssertion(<http://example.org/A> <http://example.org/a>)
++NegativeDataPropertyAssertion(<http://example.org/dp> <http://example.org/a> "0"^^xsd:unsignedInt)
++
++
++)
+\ No newline at end of file
+diff --git a/crates/owl-dl-reasoner/tests/fixtures/w3c769/misc-203.ofn b/crates/owl-dl-reasoner/tests/fixtures/w3c769/misc-203.ofn
+new file mode 100644
+index 0000000000000000000000000000000000000000..4e48b452838d3df8f3304c80a708972773dde846
+--- /dev/null
++++ b/crates/owl-dl-reasoner/tests/fixtures/w3c769/misc-203.ofn
+@@ -0,0 +1,32 @@
++Prefix(:=<urn:unnamed:ontology#ont449603562619132>)
++Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
++Prefix(rdf:=<http://www.w3.org/1999/02/22-rdf-syntax-ns#>)
++Prefix(xml:=<http://www.w3.org/XML/1998/namespace>)
++Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
++Prefix(rdfs:=<http://www.w3.org/2000/01/rdf-schema#>)
++
++
++Ontology(<urn:unnamed:ontology#ont449603562619132>
++
++Declaration(DataProperty(<http://www.w3.org/2002/03owlt/miscellaneous/inconsistent203#fp>))
++############################
++#   Data Properties
++############################
++
++# Data Property: <http://www.w3.org/2002/03owlt/miscellaneous/inconsistent203#fp> (<http://www.w3.org/2002/03owlt/miscellaneous/inconsistent203#fp>)
++
++FunctionalDataProperty(<http://www.w3.org/2002/03owlt/miscellaneous/inconsistent203#fp>)
++
++
++
++
++ClassAssertion(owl:Thing _:genid2147489260)
++DataPropertyAssertion(<http://www.w3.org/2002/03owlt/miscellaneous/inconsistent203#fp> _:genid2147489260 "
++<br></br>
++<img src=\"vn.png\" alt=\"Venn diagram\" longdesc=\"vn.html\" title=\"Venn\"></img>
++
++"^^rdf:XMLLiteral)
++DataPropertyAssertion(<http://www.w3.org/2002/03owlt/miscellaneous/inconsistent203#fp> _:genid2147489260 "<br></br>
++<img src=\"vn.png\" title=\"Venn\" alt=\"Venn diagram\" longdesc=\"vn.html\"></img>
++"^^rdf:XMLLiteral)
++)
+\ No newline at end of file
+diff --git a/crates/owl-dl-reasoner/tests/fixtures/w3c769/misc-204.ofn b/crates/owl-dl-reasoner/tests/fixtures/w3c769/misc-204.ofn
+new file mode 100644
+index 0000000000000000000000000000000000000000..ad6cd3a313630b91c3e555ff829765dc9d8b21e8
+--- /dev/null
++++ b/crates/owl-dl-reasoner/tests/fixtures/w3c769/misc-204.ofn
+@@ -0,0 +1,28 @@
++Prefix(:=<urn:unnamed:ontology#ont449603562619133>)
++Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
++Prefix(rdf:=<http://www.w3.org/1999/02/22-rdf-syntax-ns#>)
++Prefix(xml:=<http://www.w3.org/XML/1998/namespace>)
++Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
++Prefix(rdfs:=<http://www.w3.org/2000/01/rdf-schema#>)
++
++
++Ontology(<urn:unnamed:ontology#ont449603562619133>
++
++Declaration(DataProperty(<http://www.w3.org/2002/03owlt/miscellaneous/inconsistent204#fp>))
++############################
++#   Data Properties
++############################
++
++# Data Property: <http://www.w3.org/2002/03owlt/miscellaneous/inconsistent204#fp> (<http://www.w3.org/2002/03owlt/miscellaneous/inconsistent204#fp>)
++
++FunctionalDataProperty(<http://www.w3.org/2002/03owlt/miscellaneous/inconsistent204#fp>)
++
++
++
++
++ClassAssertion(owl:Thing _:genid2147489263)
++DataPropertyAssertion(<http://www.w3.org/2002/03owlt/miscellaneous/inconsistent204#fp> _:genid2147489263 "<span xml:lang=\"en\">
++        <b>Bad!</b></span>"^^rdf:XMLLiteral)
++DataPropertyAssertion(<http://www.w3.org/2002/03owlt/miscellaneous/inconsistent204#fp> _:genid2147489263 "<span xml:lang=\"en\">
++        <b>Good!</b></span>"^^rdf:XMLLiteral)
++)
+\ No newline at end of file
+diff --git a/crates/owl-dl-reasoner/tests/fixtures/w3c769/rational-002.ofn b/crates/owl-dl-reasoner/tests/fixtures/w3c769/rational-002.ofn
+new file mode 100644
+index 0000000000000000000000000000000000000000..33a52d6fcfd1cf2ec167df10b7f931cdfa3d97d5
+--- /dev/null
++++ b/crates/owl-dl-reasoner/tests/fixtures/w3c769/rational-002.ofn
+@@ -0,0 +1,25 @@
++Prefix(:=<urn:unnamed:ontology#ont449603562618931>)
++Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
++Prefix(rdf:=<http://www.w3.org/1999/02/22-rdf-syntax-ns#>)
++Prefix(xml:=<http://www.w3.org/XML/1998/namespace>)
++Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
++Prefix(rdfs:=<http://www.w3.org/2000/01/rdf-schema#>)
++
++
++Ontology(<urn:unnamed:ontology#ont449603562618931>
++
++Declaration(DataProperty(<http://example.org/dp>))
++Declaration(NamedIndividual(<http://example.org/a>))
++
++
++############################
++#   Named Individuals
++############################
++
++# Individual: <http://example.org/a> (<http://example.org/a>)
++
++ClassAssertion(DataAllValuesFrom(<http://example.org/dp> DataOneOf("0.5"^^xsd:decimal "1/2"^^owl:rational)) <http://example.org/a>)
++ClassAssertion(DataMinCardinality(2 <http://example.org/dp>) <http://example.org/a>)
++
++
++)
+\ No newline at end of file
+diff --git a/crates/owl-dl-reasoner/tests/ieee_empty_range.rs b/crates/owl-dl-reasoner/tests/ieee_empty_range.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..9dc4e1cbfe6b881086bffed60264b76d666c44c8
+--- /dev/null
++++ b/crates/owl-dl-reasoner/tests/ieee_empty_range.rs
+@@ -0,0 +1,82 @@
++//! #766: distinguish an empty IEEE interval from one containing a single value.
++#![allow(clippy::unwrap_used)]
++
++use horned_owl::io::{ParserConfiguration, ofn::reader::read};
++use horned_owl::model::RcStr;
++use horned_owl::ontology::set::SetOntology;
++
++fn consistent(body: &str) -> bool {
++    let source = format!(
++        "Prefix(:=<http://example.org/>)
++        Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
++        Ontology(Declaration(DataProperty(:p)) Declaration(NamedIndividual(:a))
++        {body})"
++    );
++    let (ontology, _): (SetOntology<RcStr>, _) = read(
++        &mut std::io::Cursor::new(source),
++        ParserConfiguration::default(),
++    )
++    .unwrap();
++    owl_dl_reasoner::is_consistent(&ontology).unwrap()
++}
++
++fn exists(range: &str) -> bool {
++    consistent(&format!(
++        "ClassAssertion(DataSomeValuesFrom(:p {range}) :a)"
++    ))
++}
++
++fn open(dt: &str, lo: &str, hi: &str) -> String {
++    format!(
++        r#"DatatypeRestriction(xsd:{dt} xsd:minExclusive "{lo}"^^xsd:{dt} xsd:maxExclusive "{hi}"^^xsd:{dt})"#
++    )
++}
++
++#[test]
++fn w3c_float_discrete_001_and_one_value_control() {
++    assert!(!exists(&open("float", "0.0", "1.4E-45")));
++    assert!(exists(&open("float", "0.0", "2.8E-45")));
++    assert!(exists(&open("double", "0.0", "1.4E-45")));
++}
++
++#[test]
++fn adjacent_double_bounds_and_inclusive_endpoints() {
++    let range = open("double", "1.0", "1.0000000000000002");
++    assert!(!exists(&range));
++    assert!(exists(&range.replace("minExclusive", "minInclusive")));
++    assert!(exists(&range.replace("maxExclusive", "maxInclusive")));
++    assert!(exists(&open("double", "1.0", "1.0000000000000004")));
++}
++
++#[test]
++fn zero_facets_compare_both_signs_as_equal() {
++    for (dt, tiny) in [("float", "1.4E-45"), ("double", "5E-324")] {
++        let neg = format!("-{tiny}");
++        assert!(!exists(&open(dt, "-0.0", tiny)));
++        assert!(!exists(&open(dt, &neg, "0.0")));
++        assert!(exists(&open(dt, &neg, tiny)));
++        assert!(exists(
++            &open(dt, "-0.0", "0.0").replace("Exclusive", "Inclusive")
++        ));
++    }
++}
++
++#[test]
++fn intersect_before_testing_emptiness() {
++    let range = r#"DataIntersectionOf(
++        DatatypeRestriction(xsd:float xsd:minExclusive "1"^^xsd:float)
++        DatatypeRestriction(xsd:float xsd:maxExclusive "1.0000001"^^xsd:float))"#;
++    assert!(!exists(range));
++    assert!(exists(&range.replace("float", "double")));
++}
++
++#[test]
++fn empty_range_forbids_values_but_does_not_require_one() {
++    let range = open("float", "0", "1.4E-45");
++    let ax = format!("DataPropertyRange(:p {range})");
++    assert!(consistent(&ax));
++    assert!(!consistent(&format!(
++        r#"{ax} DataPropertyAssertion(:p :a "0"^^xsd:float)"#
++    )));
++    assert!(exists(&format!("DataComplementOf({range})")));
++}
+diff --git a/crates/owl-dl-reasoner/tests/integer_enum_clash.rs b/crates/owl-dl-reasoner/tests/integer_enum_clash.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..a8f7bea081de1b87edfeec3c39ee9370500454b2
+--- /dev/null
++++ b/crates/owl-dl-reasoner/tests/integer_enum_clash.rs
+@@ -0,0 +1,87 @@
++//! #767: all restrictions on one data value must admit a common integer.
++#![allow(clippy::unwrap_used)]
++
++use horned_owl::io::{ParserConfiguration, ofn::reader::read};
++use horned_owl::model::RcStr;
++use horned_owl::ontology::set::SetOntology;
++
++fn consistent(body: &str) -> bool {
++    let source = format!(
++        "Prefix(:=<http://example.org/>)
++        Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
++        Ontology(Declaration(DataProperty(:p)) Declaration(DataProperty(:q))
++        Declaration(Class(:A)) Declaration(NamedIndividual(:a))
++        ClassAssertion(:A :a) {body})"
++    );
++    let (ontology, _): (SetOntology<RcStr>, _) = read(
++        &mut std::io::Cursor::new(source),
++        ParserConfiguration::default(),
++    )
++    .unwrap();
++    owl_dl_reasoner::is_consistent(&ontology).unwrap()
++}
++
++const LEFT: &str =
++    r#"SubClassOf(:A DataAllValuesFrom(:p DataOneOf("2"^^xsd:integer "3"^^xsd:integer)))"#;
++const RIGHT: &str =
++    r#"SubClassOf(:A DataAllValuesFrom(:p DataOneOf("3"^^xsd:integer "4"^^xsd:integer)))"#;
++const DEMAND: &str =
++    r#"ClassAssertion(DataSomeValuesFrom(:p DataComplementOf(DataOneOf("3"^^xsd:integer))) :a)"#;
++
++#[test]
++fn w3c_inconsistent_data_complement_with_the_restrictions() {
++    assert!(!consistent(&format!("{LEFT} {RIGHT} {DEMAND}")));
++    assert!(consistent(&format!("{LEFT} {DEMAND}")));
++    assert!(consistent(&format!("{RIGHT} {DEMAND}")));
++    assert!(consistent(&format!("{LEFT} {RIGHT}")));
++}
++
++#[test]
++fn w3c_different_types_in_datatype_restrictions_and_complement() {
++    let left = LEFT.replace("2\"^^xsd:integer", "2\"^^xsd:short");
++    let right = RIGHT.replace("4\"^^xsd:integer", "4\"^^xsd:int");
++    assert!(!consistent(&format!("{right} {left} {DEMAND}")));
++    let alias = DEMAND.replace("3\"^^xsd:integer", "03\"^^xsd:int");
++    assert!(!consistent(&format!("{right} {left} {alias}")));
++}
++
++#[test]
++fn independent_properties_and_witnesses() {
++    let other = RIGHT.replace(":p", ":q");
++    assert!(consistent(&format!("{LEFT} {other} {DEMAND}")));
++    assert!(!consistent(&format!(
++        "{LEFT} {other} {DEMAND} SubDataPropertyOf(:p :q)"
++    )));
++    let separate = RIGHT.replace("DataAllValuesFrom", "DataSomeValuesFrom");
++    assert!(consistent(&format!("{LEFT} {separate} {DEMAND}")));
++}
++
++#[test]
++fn several_exclusions_and_no_positive_bound() {
++    let outside = |v| {
++        format!(
++            r#"SubClassOf(:A DataAllValuesFrom(:p DataComplementOf(DataOneOf("{v}"^^xsd:integer))))"#
++        )
++    };
++    let exclusions = format!("{} {}", outside(2), outside(3));
++    assert!(consistent(&format!("{LEFT} {exclusions}")));
++    assert!(consistent(&format!("{exclusions} {DEMAND}")));
++    assert!(!consistent(&format!("{LEFT} {exclusions} {DEMAND}")));
++}
++
++#[test]
++fn three_pairwise_overlapping_positive_sets() {
++    let demand =
++        r#"ClassAssertion(DataSomeValuesFrom(:p DataOneOf("2"^^xsd:integer "4"^^xsd:integer)) :a)"#;
++    assert!(!consistent(&format!("{LEFT} {RIGHT} {demand}")));
++}
++
++#[test]
++fn one_clashing_branch_does_not_rule_out_an_alternative() {
++    let choice = r#"ClassAssertion(ObjectUnionOf(
++        DataAllValuesFrom(:p DataOneOf("3"^^xsd:integer "4"^^xsd:integer))
++        DataAllValuesFrom(:p DataOneOf("2"^^xsd:integer "5"^^xsd:integer))) :a)"#;
++    assert!(consistent(&format!("{LEFT} {DEMAND} {choice}")));
++    let blocked = choice.replace("\"2\"", "\"3\"");
++    assert!(!consistent(&format!("{LEFT} {DEMAND} {blocked}")));
++}
+diff --git a/crates/owl-dl-reasoner/tests/w3c_769.rs b/crates/owl-dl-reasoner/tests/w3c_769.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..3a9a962ca16a45ee85be48071cb11c2a1ddd4386
+--- /dev/null
++++ b/crates/owl-dl-reasoner/tests/w3c_769.rs
+@@ -0,0 +1,221 @@
++//! Approved Direct Semantics consistency premises, converted with OWLAPI 5.5.1.
++//! <https://www.w3.org/2009/11/owl-test/approved/semantics-direct.rdf>
++use horned_owl::io::{ParserConfiguration, ofn::reader::read};
++use horned_owl::model::RcStr;
++use horned_owl::ontology::set::SetOntology;
++
++fn parse(source: &str) -> SetOntology<RcStr> {
++    let (onto, _): (SetOntology<RcStr>, _) = read(
++        &mut std::io::Cursor::new(source),
++        ParserConfiguration::default(),
++    )
++    .expect("OFN");
++    onto
++}
++
++fn check(source: &str, expected: bool) {
++    let onto = parse(source);
++    let ir = owl_dl_core::InternalOntology::try_from(&onto).expect("convert");
++    assert!(ir.dropped.is_empty(), "{:?}", ir.dropped);
++    assert_eq!(
++        owl_dl_reasoner::is_consistent(&onto).expect("consistent"),
++        expected,
++        "{source}"
++    );
++}
++
++#[test]
++fn minus_infinity_is_not_in_owl_real() {
++    let src = include_str!("fixtures/w3c769/minus-infinity.ofn");
++    check(src, false);
++    check(
++        &src.replace("\"0\"^^xsd:unsignedInt", "\"1\"^^xsd:unsignedInt"),
++        true,
++    );
++    check(&src.replace("owl:real", "rdfs:Literal"), true);
++}
++
++#[test]
++fn new_feature_keys_002() {
++    let src = include_str!("fixtures/w3c769/keys-002.ofn");
++    check(src, false);
++    check(&src.replacen("123-45-6789", "123-45-6790", 1), true);
++    check(&src.replace("DifferentIndividuals", "SameIndividual"), true);
++}
++
++#[test]
++fn new_feature_rational_002() {
++    let src = include_str!("fixtures/w3c769/rational-002.ofn");
++    check(src, false);
++    check(&src.replace("1/2", "4/8"), false);
++    check(&src.replace("1/2", "3/4"), true);
++    check(&src.replace("Cardinality(2", "Cardinality(1"), true);
++}
++
++#[test]
++fn webont_miscellaneous_203() {
++    let src = include_str!("fixtures/w3c769/misc-203.ofn");
++    check(src, false);
++    // Normalize checkout line endings before editing the multiline literal.
++    let src = src.replace("\r\n", "\n");
++    // Match surrounding whitespace. The attribute orders still differ.
++    check(
++        &src.replace("\"<br>", "\"\n<br>")
++            .replace("</img>\n\n", "</img>\n"),
++        true,
++    );
++}
++
++#[test]
++fn webont_miscellaneous_204() {
++    let src = include_str!("fixtures/w3c769/misc-204.ofn");
++    check(src, false);
++    check(&src.replace("Good!", "Bad!"), true);
++}
++
++#[test]
++fn unsupported_inputs_stay_visible() {
++    let rational = include_str!("fixtures/w3c769/rational-002.ofn");
++    let keys = include_str!("fixtures/w3c769/keys-002.ofn");
++    let xml = include_str!("fixtures/w3c769/misc-204.ofn");
++    for src in [
++        rational.replace("1/2", "4 / 8"),
++        rational.replace("1/2", "1/3"),
++        rational.replace("1/2", "1/0"),
++        keys.replace("HasKey(owl:Thing", "HasKey(owl:Nothing"),
++        xml.replace("<b>Bad!</b>", "<b>Bad!</i>"),
++        xml.replace("Good!", "<!--comment-->"),
++        xml.replace("Good!", "a<![CDATA[b]]>"),
++    ] {
++        let ir = owl_dl_core::InternalOntology::try_from(&parse(&src)).expect("convert");
++        assert_eq!(ir.dropped.total(), 1, "{src}");
++    }
++}
++
++#[test]
++fn real_filter_applies_to_subproperties_without_forcing_decimal_membership() {
++    let source = |demand: &str| {
++        format!(
++            "
++        Prefix(:=<http://example.org/>)
++        Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
++        Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
++        Ontology(Declaration(DataProperty(:d)) Declaration(DataProperty(:p))
++          Declaration(NamedIndividual(:a)) SubDataPropertyOf(:d :p)
++          DataPropertyRange(:p owl:real) ClassAssertion({demand} :a))"
++        )
++    };
++    check(&source("DataMinCardinality(2 :d xsd:double)"), false);
++    check(&source("DataMinCardinality(2 :d xsd:integer)"), true);
++    check(&source("DataMaxCardinality(0 :d xsd:double)"), true);
++    check(
++        &source(
++            "ObjectIntersectionOf(DataSomeValuesFrom(:d owl:real) DataMaxCardinality(0 :d xsd:decimal))",
++        ),
++        true,
++    );
++}
++
++fn numeric(body: &str) -> String {
++    format!(
++        "Prefix(:=<urn:test#>) Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
++ Ontology(Declaration(DataProperty(:p)) Declaration(NamedIndividual(:a)) {body})"
++    )
++}
++
++#[test]
++fn infinity_entails_its_ieee_type() {
++    for ty in ["float", "double"] {
++        let onto = parse(&numeric(&format!(
++            r#"Declaration(Class(:C)) Declaration(Class(:D))
++ SubClassOf(:C DataHasValue(:p "INF"^^xsd:{ty}))
++ EquivalentClasses(:D DataSomeValuesFrom(:p xsd:{ty}))"#
++        )));
++        assert!(
++            owl_dl_reasoner::is_subclass_of(&onto, "urn:test#C", "urn:test#D").expect("subclass")
++        );
++    }
++}
++
++#[test]
++fn infinity_meets_numeric_constraints() {
++    for ty in ["float", "double"] {
++        for (restriction, expected) in [
++            (
++                r#"FunctionalDataProperty(:p) DataPropertyAssertion(:p :a "1.0"^^xsd:TYPE)"#,
++                false,
++            ),
++            (
++                r#"FunctionalDataProperty(:p) DataPropertyAssertion(:p :a "-INF"^^xsd:TYPE)"#,
++                true,
++            ),
++            ("DataPropertyRange(:p xsd:integer)", false),
++            ("DataPropertyRange(:p xsd:TYPE)", true),
++            (r#"DataPropertyRange(:p DataOneOf("1.0"^^xsd:TYPE))"#, false),
++            (
++                r#"DataPropertyRange(:p DatatypeRestriction(xsd:TYPE xsd:minInclusive "0"^^xsd:TYPE))"#,
++                false,
++            ),
++            (
++                r#"DataPropertyRange(:p DatatypeRestriction(xsd:TYPE xsd:maxInclusive "0"^^xsd:TYPE))"#,
++                true,
++            ),
++            (
++                "ClassAssertion(DataAllValuesFrom(:p DataComplementOf(xsd:TYPE)) :a)",
++                false,
++            ),
++            (
++                r#"ClassAssertion(DataMaxCardinality(1 :p) :a) DataPropertyAssertion(:p :a "1"^^xsd:integer)"#,
++                false,
++            ),
++        ] {
++            check(
++                &numeric(
++                    &format!(r#"{restriction} DataPropertyAssertion(:p :a "-INF"^^xsd:TYPE)"#)
++                        .replace("TYPE", ty),
++                ),
++                expected,
++            );
++        }
++    }
++}
++
++#[test]
++fn keys_do_not_identify_anonymous_or_unsupported_subjects() {
++    let src = include_str!("fixtures/w3c769/keys-002.ofn");
++    for source in [
++        src.replace(
++            "DataPropertyAssertion(<http://example.org/hasSSN> <http://example.org/Peter>",
++            "DataPropertyAssertion(<http://example.org/hasSSN> _:anon",
++        )
++        .replace(
++            "DifferentIndividuals(<http://example.org/Peter>",
++            "DifferentIndividuals(_:anon",
++        ),
++        src.replacen("\"123-45-6789\"", "\"123-45-6789\"@en", 1),
++        src.replace(
++            "HasKey(owl:Thing () (",
++            "Declaration(DataProperty(<urn:other>)) HasKey(owl:Thing () (<urn:other> ",
++        ),
++    ] {
++        let onto = parse(&source);
++        let ir = owl_dl_core::InternalOntology::try_from(&onto).expect("convert");
++        assert!(!ir.dropped.is_empty(), "{source}");
++        assert!(owl_dl_reasoner::is_consistent(&onto).expect("consistent"));
++    }
++}
++
++#[test]
++fn equivalent_xml_serializations_are_one_value() {
++    let src = include_str!("fixtures/w3c769/misc-204.ofn");
++    for (a, b) in [
++        ("<b/>", "<b></b>"),
++        ("a&amp;b", "a&#38;b"),
++        ("<b x='1' y='2'/>", "<b y='2' x='1'/>"),
++    ] {
++        check(
++            &src.replace("<b>Bad!</b>", a).replace("<b>Good!</b>", b),
++            true,
++        );
++    }
++}
+diff --git a/crates/owl-dl-tableau/src/lib.rs b/crates/owl-dl-tableau/src/lib.rs
+index 89df73d3cc58fd7f1e5b8300c8a24cc6585e15bd..621b592b8be27d088f373f52ad7e8fc8bade7ce2 100644
+--- a/crates/owl-dl-tableau/src/lib.rs
++++ b/crates/owl-dl-tableau/src/lib.rs
+@@ -321,6 +321,8 @@ pub struct TableauContext<'pool, 'tbox, 'hier> {
+     /// #722 stage 3b: the range map holds a non-`Top` string key (`Set` or `Lang`), so
+     /// [`Self::string_value_clash`] can clash. False ⇒ that check returns at once.
+     str_value_keys: bool,
++    /// #767: skip integer value checks unless integer enumerations occur.
++    int_value_keys: bool,
+     dkey_guarded_rules: HashMap<ClassId, Vec<(RoleId, ConceptId)>>,
+     /// #645: the named roles with a told data `∀` (a role rule: a data range or an
+     /// absorbed `G ⊑ ∀p.D`). An unqualified `≥n r` / `∃r.⊤` meets a data filter at a
+@@ -521,6 +523,7 @@ impl<'pool> TableauContext<'pool, 'static, 'static> {
+             dkey_ranges: HashMap::new(),
+             dkey_unguarded_rules: HashMap::new(),
+             str_value_keys: false,
++            int_value_keys: false,
+             dkey_guarded_rules: HashMap::new(),
+             dkey_roles: HashSet::new(),
+             anywhere_blocking: anywhere_blocking_enabled(),
+@@ -595,6 +598,7 @@ impl<'pool, 'tbox> TableauContext<'pool, 'tbox, 'static> {
+             dkey_ranges: HashMap::new(),
+             dkey_unguarded_rules: HashMap::new(),
+             str_value_keys: false,
++            int_value_keys: false,
+             dkey_guarded_rules: HashMap::new(),
+             dkey_roles: HashSet::new(),
+             anywhere_blocking: anywhere_blocking_enabled(),
+@@ -674,6 +678,7 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
+             dkey_ranges: HashMap::new(),
+             dkey_unguarded_rules: HashMap::new(),
+             str_value_keys: false,
++            int_value_keys: false,
+             dkey_guarded_rules: HashMap::new(),
+             dkey_roles: HashSet::new(),
+             anywhere_blocking: anywhere_blocking_enabled(),
+@@ -708,6 +713,10 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
+         ranges: HashMap<ClassId, owl_dl_datatypes::CardRange>,
+     ) -> &mut Self {
+         self.dkey_ranges = ranges;
++        self.int_value_keys = self
++            .dkey_ranges
++            .values()
++            .any(|r| matches!(r, owl_dl_datatypes::CardRange::IntSet(_)));
+         // `RUSTDL_STRING_LANG_COUNT=0` also turns the per-node check off, so it reverts
+         // to stage 2 (no conjunction check, `Set`-only keys included).
+         self.str_value_keys = owl_dl_datatypes::string_lang_count_enabled()
+@@ -3868,6 +3877,45 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
+         // misses clashes, never false-clashes).
+         self.concrete_domain_clash(node)
+             .or_else(|| self.string_value_clash(node))
++            .or_else(|| self.integer_value_clash(node))
++    }
++
++    /// #767: all integer enumeration labels on this witness constrain one value.
++    /// Try the smallest positive set against every label, without copying sets.
++    /// Negative labels alone cannot exhaust the integer domain.
++    fn integer_value_clash(&self, node: NodeId) -> Option<crate::graph::DepSet> {
++        use owl_dl_datatypes::{CardRange, FiniteSet};
++        if !self.int_value_keys {
++            return None;
++        }
++        let n = self.graph.node(node);
++        let mut constraints = Vec::new();
++        for (i, &c) in n.labels().iter().enumerate() {
++            let (key, positive) = match self.pool.get(c) {
++                ConceptExpr::Atomic(_) => (c, true),
++                ConceptExpr::Not(inner) => (*inner, false),
++                _ => continue,
++            };
++            if let Some(CardRange::IntSet(FiniteSet::Set(set))) = self.dkey_range_of(key) {
++                constraints.push((set, positive, i));
++            }
++        }
++        let (candidates, _, _) = constraints
++            .iter()
++            .filter(|(_, positive, _)| *positive)
++            .min_by_key(|(set, _, _)| set.len())?;
++        if candidates.iter().any(|v| {
++            constraints
++                .iter()
++                .all(|(set, positive, _)| set.contains(v) == *positive)
++        }) {
++            return None;
++        }
++        let mut deps = crate::graph::DepSet::new();
++        for (_, _, i) in constraints {
++            deps = crate::deps::union(&deps, &n.label_deps[i]);
++        }
++        Some(deps)
+     }
+ 
+     /// #722 stage 3b (B2): whether one string value can carry all of `node`'s string
+@@ -4444,6 +4492,8 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
+                 }
+             }
+         }
++        let mut real_filters = Vec::new();
++        let mut real_demands = Vec::new();
+         for &(role, filler, kind, count, dep_label) in &items {
+             // Data-property roles are never inverse; skip inverse roles.
+             let rid = match role {
+@@ -4451,6 +4501,15 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
+                 Role::Inverse(_) => continue,
+             };
+             match self.dkey_range_of(filler) {
++                Some(CardRange::Real) => {
++                    // #769: only the family is known. A real witness need
++                    // not be decimal, and a maximum alone demands no value.
++                    if kind == 1 {
++                        real_filters.push((rid, dep_label));
++                    } else if matches!(kind, 0 | 2) && count > 0 {
++                        real_demands.push((rid, dep_label));
++                    }
++                }
+                 Some(CardRange::Int(iv)) => {
+                     add_set(&mut int_by_role, rid, iv, kind, count, dep_label);
+                 }
+@@ -4955,6 +5014,12 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
+                 }
+             }
+             let (mut filters, mut demands): (Marks, Marks) = (Vec::new(), Vec::new());
++            for (rid, deps) in real_filters {
++                filters.push((rid, Fam::Num, deps.clone()));
++            }
++            for (rid, deps) in real_demands {
++                demands.push((rid, Fam::Num, deps.clone()));
++            }
+             mark(&int_by_role, Fam::Num, &mut filters, &mut demands);
+             mark(&int_set_by_role, Fam::Num, &mut filters, &mut demands);
+             mark(&int_union_by_role, Fam::Num, &mut filters, &mut demands);
+diff --git a/docs/assurance/oracle-defects.md b/docs/assurance/oracle-defects.md
+index c5254f4bb16c01d34bd0a5bbe9c0d7f1a34dcad4..22d5904c188d43b489cc11d2be6adbd47e1785ee 100644
+--- a/docs/assurance/oracle-defects.md
++++ b/docs/assurance/oracle-defects.md
+@@ -496,8 +496,30 @@ A defect **candidate**, not confirmed: the argument below rests on one inference
+ 
+ ---
+ 
++### H7. Midnight rollover and sub-millisecond dateTime identity (#773)
++
++The #773 review found two HermiT identity discrepancies under a functional
++data property. HermiT distinguished `2026-01-01T24:00:00` from the following
++midnight despite treating the facet bounds as equal. Konclude agreed with
++the rollover. HermiT also accepted two distinct fractions (`.5Z` and
++`.5000001Z`) on the same second. Keep the fractional digits beyond
++milliseconds. Trailing zeroes alone do not change the value.
++
++See [XSD dateTime](https://www.w3.org/TR/xmlschema11-2/#dateTime),
++[OWL 2 §4.7](https://www.w3.org/TR/owl2-syntax/#Time_Instants) and
++`crates/owl-dl-reasoner/tests/datetime_lexical.rs`.
++
+ ## Limits that are not defects
+ 
++### XMLLiteral oracle availability (#774)
++
++In the #774 review, HermiT through ROBOT failed during XMLLiteral initialization
++because the classpath lacked `axiom-impl.jar`. This is a tooling failure and
++supplies no verdict. Konclude also failed the nesting and equivalent empty-tag
++controls on that host. Use the paired serialization and structure tests in
++`w3c_769.rs` and record the classpath when repeating this comparison.
++
++
+ - **A bare `rdf:langString` range: HermiT and rustdl diverge on an input that is not OWL 2
+   DL.**
+   - Example: `rv761/L3_lang_abox_plain.ofn` from the #761 review, `DataPropertyRange(:p
+diff --git a/tests/soundness-net/known.tsv b/tests/soundness-net/known.tsv
+index e44a0e826737898cae33d5b8e970b4665ce2007a..87c3269b94849379d0737a8c2ac379d58b2c3ce9 100644
+--- a/tests/soundness-net/known.tsv
++++ b/tests/soundness-net/known.tsv
+@@ -33,8 +33,6 @@ g363d-case-00436	sub|http://gen.rustdl/o#Q|http://gen.rustdl/o#C2	pair|http://ge
+ g363d-case-00554	sub|http://www.w3.org/2002/07/owl#Thing|http://gen.rustdl/o#C5	pair|http://www.w3.org/2002/07/owl#Thing|http://gen.rustdl/o#C5	MISS	freeze	data_case_split_risk,not-certified
+ g363d-case-00729	classify	pair|http://gen.rustdl/o#P|http://gen.rustdl/o#Q	MISS	freeze	data_case_split_risk,not-certified
+ g363d-case-00729	sub|http://gen.rustdl/o#P|http://gen.rustdl/o#Q	pair|http://gen.rustdl/o#P|http://gen.rustdl/o#Q	MISS	freeze	data_case_split_risk,not-certified
+-g363d-case-00748	classify	unsat|http://gen.rustdl/o#P	MISS	freeze	data_case_split_risk,not-certified
+-g363d-case-00748	sat|http://gen.rustdl/o#P	unsat|http://gen.rustdl/o#P	MISS	freeze	data_case_split_risk,not-certified
+ g363d-case-00836	realize	type|http://gen.rustdl/o#a0|http://gen.rustdl/o#C2	MISS	freeze	witness_prune_active,dropped,data_case_split_risk
+ g363d-case-00837	classify	KB	MISS	freeze	trusted_sat_refutations,dropped,data_case_split_risk,not-certified
+ g363d-case-00837	consistent	KB	MISS	freeze	dropped,data_case_split_risk

@@ -1,0 +1,147 @@
+diff --git a/crates/owl-dl-tableau/src/hyper.rs b/crates/owl-dl-tableau/src/hyper.rs
+index 78f0b7f3e6119a2385a54b7bbede754f7d186045..245bc2d4633d63fe751a4eac2ff43a76cb4df66c 100644
+--- a/crates/owl-dl-tableau/src/hyper.rs
++++ b/crates/owl-dl-tableau/src/hyper.rs
+@@ -3178,12 +3178,54 @@ impl<'c> HyperEngine<'c> {
+ 
+     /// #754: surplus parent labels can hide a second late delivery.
+     /// Keep the scan, cached witness and read-only validator in agreement.
+-    fn parent_labels_match(&self, parent: &[ClassId], candidate: &[ClassId]) -> bool {
+-        if self.equal_parent_labels {
+-            parent == candidate
+-        } else {
+-            subset_sorted(parent, candidate)
++    fn parent_labels_match(&self,n:HNode,m:HNode,parent:&[ClassId],candidate:&[ClassId])->bool {
++        if !subset_sorted(parent,candidate){return false;}
++        if parent.len()==candidate.len(){return true;}
++        let child=&self.nodes[n.index()];
++        let blocker=&self.nodes[m.index()];
++        let same=child.labels.len()==blocker.labels.len();
++        let mode=mode();
++        trace_event(if same {3}else{4},self.nodes.len());
++        if mode==0{return true;}
++        if mode==1{return false;}
++        if (6..10).contains(&mode) {
++            let edge=child.parent_role.unwrap();
++            for ci in 0..self.num_clauses(){
++                let clause=self.clause(ci);
++                let [Atom::Class(dst,y)]=clause.head.as_slice() else{continue};
++                let (x,r,u,v)=match clause.body.as_slice(){
++                    [Atom::Class(_,x),Atom::Role(r,u,v)]|[Atom::Role(r,u,v),Atom::Class(_,x)] => (*x,*r,*u,*v),
++                    _=>continue
++                };
++                if x==*y || (mode%2==1 && (parent.contains(dst)|| !candidate.contains(dst))) || (mode>=8 && x!=X){continue;}
++                let role=if u==x && v==*y {edge.flip()} else if v==x && u==*y {edge} else{continue};
++                if role_matches(role,r,self.sub_roles.as_ref()) {return false;}
++            }
++            return true;
++        }
++        if same {return false;}
++        if mode==2{return false;}
++        let edge=child.parent_role.unwrap();
++        for surplus in &blocker.labels {
++            if child.has(*surplus){continue;}
++            let key=surplus.index() as usize;
++            for &ci in self.indexes.x_trigger.get(key).into_iter().flatten()
++                .chain(self.indexes.succ_trigger.get(key).into_iter().flatten())
++                .chain(self.extra_indexes.x_trigger.iter().chain(self.extra_indexes.succ_trigger.iter()).filter(|(k,_)|*k==key).flat_map(|(_,v)|v)) {
++                let clause=self.clause(ci);
++                let [Atom::Class(dst,y)]=clause.head.as_slice() else{continue};
++                let (x,r,u,v)=match clause.body.as_slice(){
++                    [Atom::Class(_,x),Atom::Role(r,u,v)]|[Atom::Role(r,u,v),Atom::Class(_,x)] => (*x,*r,*u,*v),
++                    _=>continue
++                };
++                if (mode==12 && x!=X) || (mode==13 && x==X) || (mode==14) || x==*y || parent.contains(dst){continue;}
++                let role=if u==x && v==*y {edge.flip()} else if v==x && u==*y {edge} else{continue};
++                if role_matches(role,r,self.sub_roles.as_ref()) && (mode==4 || mode==11 || candidate.contains(dst)) {
++                    trace_event(5,self.nodes.len()); return false;
++                }
++            }
+         }
++        true
+     }
+ 
+     /// #765: a generated sibling may already have merged into the parent.
+@@ -3970,6 +4012,7 @@ impl<'c> HyperEngine<'c> {
+     }
+ 
+     fn new_node(&mut self) -> HNode {
++        trace_event(0,self.nodes.len());
+         let id = u32::try_from(self.nodes.len()).expect("node count fits u32");
+         self.nodes.push(HyperNode {
+             order: id,
+@@ -3994,6 +4037,7 @@ impl<'c> HyperEngine<'c> {
+     /// would). Sound for the Horn fragment (no inverse roles enter
+     /// the blocking condition here; that refinement is H3).
+     fn is_blocked(&mut self, n: HNode) -> bool {
++        trace_event(1,self.nodes.len());
+         self.stats.is_blocked_calls += 1;
+         // #675: a pruned node generates nothing.
+         if self.nominal_parent_guard && self.nodes[n.index()].pruned {
+@@ -4074,7 +4118,7 @@ impl<'c> HyperEngine<'c> {
+         let pair_eligible = self.double_blocking && self.nodes.hdr(n.index()).parent.is_some();
+         if self.block_memo_on
+             && self.block_memo == Some((n, self.merges_done))
+-            && self.nodes.low_water.is_none_or(|w| w >= n.index())
++            && self.nodes.low_water.is_none_or(|w| w > n.index())
+         {
+             self.stats.block_memo_hits += 1;
+             if pair_eligible {
+@@ -4139,7 +4183,7 @@ impl<'c> HyperEngine<'c> {
+             && lm.parent_role == ln.parent_role
+             && !self.folded_sibling(n, m, np, mp)
+             && subset_sorted(&ln.labels, &lm.labels)
+-            && self.parent_labels_match(
++            && self.parent_labels_match(n,m,
+                 &self.nodes[np.index()].labels,
+                 &self.nodes[mp.index()].labels,
+             )
+@@ -4320,6 +4364,7 @@ impl<'c> HyperEngine<'c> {
+                             continue;
+                         }
+                     }
++                    trace_event(2,self.nodes.len());
+                     compares += 1;
+                     // Cheap rejects before the label walks: a subset cannot be
+                     // longer, and its Bloom signature must be covered. Both are
+@@ -4352,7 +4397,7 @@ impl<'c> HyperEngine<'c> {
+                     if subset_sorted(
+                         &self.nodes[n.index()].labels,
+                         &self.nodes[m_hnode.index()].labels,
+-                    ) && self.parent_labels_match(
++                    ) && self.parent_labels_match(n,m_hnode,
+                         &self.nodes[np.index()].labels,
+                         &self.nodes[mp.index()].labels,
+                     ) && !(guard && self.node_has_visible_nominal(m_hnode))
+@@ -16009,3 +16054,18 @@ mod block_cache_parity_tests {
+         assert_eq!(on.block_witness_hits + on.block_memo_hits, 0, "{on:?}");
+     }
+ }
++
++fn mode()->usize{
++ static M:std::sync::OnceLock<usize>=std::sync::OnceLock::new();
++ *M.get_or_init(||std::env::var("EXP").unwrap_or_default().parse().unwrap_or(0))
++}
++fn trace_event(i:usize,size:usize){
++ use std::sync::atomic::{AtomicUsize,Ordering::Relaxed};
++ static T:std::sync::OnceLock<bool>=std::sync::OnceLock::new();
++ if !*T.get_or_init(||std::env::var_os("TRACE754").is_some()){return;}
++ static C:[AtomicUsize;6]=[const{AtomicUsize::new(0)};6];
++ static MAX:AtomicUsize=AtomicUsize::new(0);
++ let count=C[i].fetch_add(1,Relaxed)+1;
++ let high=i==0 && size.is_power_of_two() && MAX.fetch_max(size,Relaxed)<size;
++ if high || count.is_power_of_two() && count>=64 {eprintln!("EV {:?} max={} size={}",C.each_ref().map(|x|x.load(Relaxed)),MAX.load(Relaxed),size);}
++}
+diff --git a/crates/owl-dl-tableau/src/hyper/block_validate.rs b/crates/owl-dl-tableau/src/hyper/block_validate.rs
+index 3743ba080089abee8a4908af84311f9ebe9abf33..9f2bbb143e67cd3940d535b4b97de8f32d803a8a 100644
+--- a/crates/owl-dl-tableau/src/hyper/block_validate.rs
++++ b/crates/owl-dl-tableau/src/hyper/block_validate.rs
+@@ -463,7 +463,7 @@ impl HyperEngine<'_> {
+                 && lm.parent.is_some_and(|mp| {
+                     !self.folded_sibling(n, m, original_parent, mp)
+                         && subset_sorted(&ln.labels, &lm.labels)
+-                        && self.parent_labels_match(
++                        && self.parent_labels_match(n,m,
+                             &self.nodes[np.index()].labels,
+                             &self.nodes[self.resolve_ro(mp).index()].labels,
+                         )

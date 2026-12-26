@@ -1,0 +1,586 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 7fa3577d1342470527c05550f18796c315c554d6..9d6dbca4d6fe4f5438066d65612d33eaf5e07c37 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -7,6 +7,10 @@ All notable changes to rustdl are documented here. Format is based on
+ ## [Unreleased]
+ 
+ ### Fixed
++- When role-chain encoding exceeds its state or output cap, the tableau
++  checks incoming chain prefixes before reusing a node. This corrects false
++  satisfiability answers on the `lp3` fallbacks (#674). The classification
++  wedge is unchanged.
+ - With the experimental parent-label guard enabled, repeated failed blocking
+   scans can now yield `Stalled` before recursive generation exhausts the
+   event budget (#808). Both reported classifications finish with unbounded
+diff --git a/crates/owl-dl-cli/tests/diagnose_completeness_cli.rs b/crates/owl-dl-cli/tests/diagnose_completeness_cli.rs
+index c89474cff016b7d0fa4f9a4aad64016d64b209c8..676489b776089f4247fa31079cb5d76cc97f5b54 100644
+--- a/crates/owl-dl-cli/tests/diagnose_completeness_cli.rs
++++ b/crates/owl-dl-cli/tests/diagnose_completeness_cli.rs
+@@ -132,15 +132,41 @@ fn diagnose_and_report_warn_on_cap_lp3() {
+     assert!(html.contains(FOOT), "{html}");
+ }
+ 
+-/// The reasons name the signals that are set, not only trusted-Sat refutations. With the
+-/// wedge off, `cap_lp3`'s main tableau decides unencoded (#712): `trusted_sat_refutations`
+-/// is 0 and the chain-block count names the gap. `#429`'s fixture (an `ABox` the consistency
+-/// wedge alone takes as consistent) names the trusted consistency, in `diagnose` and in
+-/// `report`'s banner.
++/// #815: the main tableau now finds the full clash without a surviving block.
++/// Removing disjointness leaves a recursive model, so #712 still has to warn.
++/// The #429 fixture separately checks the trusted consistency warning.
+ #[test]
+ fn the_warning_names_each_known_reason() {
+     let path = cli_fixture("tableau_parent_eq/cap_lp3.ofn");
+-    let r = run_env(&["diagnose", &path], &[("RUSTDL_HYPERTABLEAU", "0")]);
++    let env = [("RUSTDL_HYPERTABLEAU", "0")];
++    let fixed = run_env(&["diagnose", &path], &env);
++    assert_eq!(fixed.code, 0, "{}", fixed.stderr);
++    for marker in [
++        "# unsatisfiable: 3 ",
++        "ROOT  http://ex/#P",
++        "DERIVED http://ex/#Q",
++        "ROOT  http://ex/#X",
++        "unencoded-chain block Sats: 0)",
++    ] {
++        assert!(fixed.stdout.contains(marker), "{}", fixed.stdout);
++    }
++    assert!(
++        !fixed.stderr.contains("rested on a pair block"),
++        "{}",
++        fixed.stderr
++    );
++
++    let control =
++        std::env::temp_dir().join(format!("rustdl-815-control-{}.ofn", std::process::id()));
++    let source = std::fs::read_to_string(&path).unwrap();
++    std::fs::write(&control, source.replace("DisjointClasses(:Z :D)", "")).unwrap();
++    let r = run_env(&["diagnose", control.to_str().unwrap()], &env);
++    let _ = std::fs::remove_file(control);
++    assert!(
++        r.stdout.contains("# no unsatisfiable class found"),
++        "{}",
++        r.stdout
++    );
+     assert_eq!(r.code, 0, "{}", r.stderr);
+     assert!(
+         r.stdout
+diff --git a/crates/owl-dl-cli/tests/fixtures/tableau_parent_eq/oc_lp3.ofn b/crates/owl-dl-cli/tests/fixtures/tableau_parent_eq/oc_lp3.ofn
+index a9b2c3d915274dc85a95e332ffff7aa52652c9b9..e98527d7955cc1b7b3bb3284227133bba13c95ac 100644
+--- a/crates/owl-dl-cli/tests/fixtures/tableau_parent_eq/oc_lp3.ofn
++++ b/crates/owl-dl-cli/tests/fixtures/tableau_parent_eq/oc_lp3.ofn
+@@ -1,13 +1,11 @@
+ Prefix(:=<http://ex/#>)
+ Ontology(<http://ex/lp3>
+-# #674 stage 0, a known miss: `lp3` (`a∘r ⊑ t`, `t∘r ⊑ t2` under `X ⊑ ∀t2.D`; the `late1`
++# #674 fallback regression: `lp3` (`a∘r ⊑ t`, `t∘r ⊑ t2` under `X ⊑ ∀t2.D`; the `late1`
+ # class) plus 100 transitive sub-roles of `t2` and 2,600 `X ⊑ ∀t2.D_k`. The automata are under
+ # the state caps (`nonsimple-report` reads `encodable=yes`), but the encoding would add more
+ # than `RUSTDL_NONSIMPLE_MAX_AXIOMS` (250,000) axioms, so it falls back on `output_cap`, which
+-# the per-query retry does not cover. HermiT (oc_lp3.her): P, Q and X unsat. rustdl's
+-# per-query surfaces read P and Q sat, counted in `unencoded_chain_block_sats`; `classify`
+-# misses them too, signalled only by `completeness_guaranteed: false` and
+-# `trusted_sat_refutations`.
++# the per-query retry does not cover. HermiT (oc_lp3.her): P, Q and X unsat. The tableau now checks the
++# incoming chain prefix. The classification wedge still misses P and Q (#661).
+ Declaration(Class(:Q)) Declaration(Class(:P)) Declaration(Class(:X)) Declaration(Class(:Z)) Declaration(Class(:D))
+ Declaration(ObjectProperty(:a)) Declaration(ObjectProperty(:b)) Declaration(ObjectProperty(:r)) Declaration(ObjectProperty(:t)) Declaration(ObjectProperty(:t2))
+ SubObjectPropertyOf(ObjectPropertyChain(:a :r) :t)
+diff --git a/crates/owl-dl-cli/tests/fixtures/tableau_parent_eq/sc_lp3.ofn b/crates/owl-dl-cli/tests/fixtures/tableau_parent_eq/sc_lp3.ofn
+index 407d43ce99e9ec78920b3f85b3960ec0568059d0..f79b84b465a161cbc922ff435ffb1c85c4098959 100644
+--- a/crates/owl-dl-cli/tests/fixtures/tableau_parent_eq/sc_lp3.ofn
++++ b/crates/owl-dl-cli/tests/fixtures/tableau_parent_eq/sc_lp3.ofn
+@@ -1,13 +1,12 @@
+ Prefix(:=<http://ex/#>)
+ Ontology(<http://ex/lp3>
+-# #674 stage 0, a known miss: `lp3` (`a∘r ⊑ t`, `t∘r ⊑ t2` under `X ⊑ ∀t2.D`; the `late1`
++# #674 fallback regression: `lp3` (`a∘r ⊑ t`, `t∘r ⊑ t2` under `X ⊑ ∀t2.D`; the `late1`
+ # class) plus 400 transitive sub-roles `s_k ⊑ t2` and 400 `X ⊑ ∀t2.D_k`. Main's analysis
+ # falls back on the state cap, and so does #674's per-query retry: the minimised automata
+ # still hit the state cap (the report line reads `state_cap=true … retry=minimised`). With `RUSTDL_NONSIMPLE_MAX_ROLE_STATES=500` the plain build reads
+ # `max_role_states=405 … encodable=yes`, and the encoding then falls back on `output_cap`.
+-# HermiT (sc_lp3.her): P, Q and X unsat. rustdl's per-query surfaces read P and Q sat,
+-# counted in `unencoded_chain_block_sats`; `classify` misses them too, signalled only by
+-# `completeness_guaranteed: false` and `trusted_sat_refutations`.
++# HermiT (sc_lp3.her): P, Q and X unsat. The tableau now checks the
++# incoming chain prefix. The classification wedge still misses P and Q (#661).
+ Declaration(Class(:Q)) Declaration(Class(:P)) Declaration(Class(:X)) Declaration(Class(:Z)) Declaration(Class(:D))
+ Declaration(ObjectProperty(:a)) Declaration(ObjectProperty(:b)) Declaration(ObjectProperty(:r)) Declaration(ObjectProperty(:t)) Declaration(ObjectProperty(:t2))
+ SubObjectPropertyOf(ObjectPropertyChain(:a :r) :t)
+diff --git a/crates/owl-dl-cli/tests/tableau_parent_eq_cli.rs b/crates/owl-dl-cli/tests/tableau_parent_eq_cli.rs
+index 6f8be1bf3204da2c846f232c35f5e7447fdd55de..06c6c40062b264132c3648962e05d87cb714cb1a 100644
+--- a/crates/owl-dl-cli/tests/tableau_parent_eq_cli.rs
++++ b/crates/owl-dl-cli/tests/tableau_parent_eq_cli.rs
+@@ -866,30 +866,17 @@ fn the_per_query_retry_answers_the_guard_miss() {
+     assert!(!err.contains(NOTE), "{err}");
+ }
+ 
+-/// #674 stage 0: the fallbacks the per-query retry does not rescue. `sc_lp3`: the minimised
+-/// automata still hit the state cap. `oc_lp3`: the encoding would pass
+-/// `RUSTDL_NONSIMPLE_MAX_AXIOMS` (`output_cap`), which is not retried. `HermiT` (the `.her`
+-/// files): `P`, `Q`, `X` unsat. Known miss, #674; flip when fixed (and un-ignore
+-/// `the_retry_fallbacks_match_hermit`): today `sat-expr` reads `P` and `Q` sat, counted in
+-/// `unencoded_chain_block_sats` and noted, with `completeness_guaranteed: false`; `X` is
+-/// unsat. `classify` misses `P` and `Q` too, signalled only by `completeness_guaranteed:
+-/// false` and `trusted_sat_refutations` (the wedge's trusted `Sat` answers first, so its
+-/// count reads 0; #752 for `diagnose`).
++/// #674: the encoding still falls back on state and output caps respectively.
++/// The main tableau sees the incoming t prefix. The classify wedge is separate.
+ #[test]
+-fn the_retry_fallbacks_are_counted_known_misses() {
++fn the_retry_fallbacks_match_hermit() {
+     for f in ["sc_lp3", "oc_lp3"] {
+-        for c in ["P", "Q"] {
++        for c in ["P", "Q", "X", "Z"] {
+             let (v, err) = sat_expr_json(f, &format!("http://ex/#{c}"), &[], 120);
+-            assert_eq!(v["satisfiable"], true, "{f} {c}: known miss (#674): {v}");
+-            assert!(
+-                v["unencoded_chain_block_sats"].as_u64().unwrap() >= 1,
+-                "{f} {c}: {v}"
+-            );
+-            assert_eq!(v["completeness_guaranteed"], false, "{f} {c}: {v}");
+-            assert!(err.contains(NOTE), "{f} {c}: {err}");
++            assert_eq!(v["satisfiable"], c == "Z", "{f} {c}: {v}");
++            assert_eq!(v["unencoded_chain_block_sats"], 0, "{f} {c}: {v}");
++            assert!(!err.contains(NOTE), "{f} {c}: {err}");
+         }
+-        let (v, _) = sat_expr_json(f, "http://ex/#X", &[], 120);
+-        assert_eq!(v["satisfiable"], false, "{f} X: {v}");
+         let v = cli_json(&["classify", "--json", &fixture(f)], &[], 120);
+         assert_eq!(
+             v["unsatisfiable"],
+@@ -904,40 +891,15 @@ fn the_retry_fallbacks_are_counted_known_misses() {
+     }
+ }
+ 
+-/// #674's sentinel: `HermiT`'s answer on the retry fallbacks (`P`, `Q`, `X` unsat). Fails
+-/// today (`the_retry_fallbacks_are_counted_known_misses`); a pass is a finding.
+-#[test]
+-#[ignore = "known miss, #674: sc_lp3 and oc_lp3 read P and Q sat"]
+-fn the_retry_fallbacks_match_hermit() {
+-    for f in ["sc_lp3", "oc_lp3"] {
+-        for c in ["P", "Q", "X"] {
+-            let (v, _) = sat_expr_json(f, &format!("http://ex/#{c}"), &[], 120);
+-            assert_eq!(v["satisfiable"], false, "{f} {c}: {v}");
+-        }
+-    }
+-}
+-
+-/// #674: `prove --json` carries the #712 count. On `sc_lp3` (the retry still falls back) P is
+-/// a known, counted miss (`HermiT`: unsat): `entailed: false` used to come with every JSON flag
+-/// clean, the signal only on stderr.
++/// The default proves P ⊑ ⊥. Preserve the #712 count with the retry disabled.
+ #[test]
+ fn prove_json_carries_the_unencoded_chain_count() {
+     let path = fixture("sc_lp3");
+-    let v = cli_json(
+-        &[
+-            "prove",
+-            "--json",
+-            &path,
+-            "http://ex/#P",
+-            "http://www.w3.org/2002/07/owl#Nothing",
+-        ],
+-        &[],
+-        120,
+-    );
+-    assert_eq!(
+-        v["entailed"], false,
+-        "the known sc_lp3 miss; if this flips, update #674: {v}"
+-    );
++    let (_, v) = prove_json(&path, "http://ex/#P", &[]);
++    assert_eq!(v["entailed"], true, "{v}");
++    assert_eq!(v["unencoded_chain_block_sats"], 0, "{v}");
++    let (_, v) = prove_json(&path, "http://ex/#P", &[NO_RETRY]);
++    assert_eq!(v["entailed"], false, "{v}");
+     assert!(
+         v["unencoded_chain_block_sats"].as_u64().unwrap() >= 1,
+         "{v}"
+@@ -1005,15 +967,19 @@ fn the_instance_and_prove_surfaces_take_the_state_cap_retry() {
+     assert_eq!(v["entailed"], false, "{v}");
+     assert_eq!(v["unencoded_chain_block_sats"], 0, "{v}");
+     assert_eq!(v["incomplete"], false, "{v}");
+-    // A retry that fails too (role cap 1) leaves main's miss, and #712 counts it.
++    // A retry that fails too (role cap 1) still checks the prefix.
+     let (code, v) = prove_json(
+         &path,
+         "http://ex/#P",
+         &[("RUSTDL_NONSIMPLE_MAX_ROLE_STATES", "1")],
+     );
+     assert_eq!(code, Some(0), "{v}");
+-    assert_eq!(v["entailed"], false, "{v}");
+-    assert_eq!(v["unencoded_chain_block_sats"], 1, "{v}");
++    assert_eq!(v["entailed"], true, "{v}");
++    // Justification minimisation also probes satisfiable subsets with the clash removed.
++    assert!(
++        v["unencoded_chain_block_sats"].as_u64().unwrap() >= 1,
++        "{v}"
++    );
+     assert_eq!(v["incomplete"], false, "{v}");
+     // A search cut is a give-up, not an answer.
+     let (code, v) = prove_json(&path, "http://ex/#P", &[("RUSTDL_QUERY_MAX_NODES", "1")]);
+@@ -1059,23 +1025,23 @@ fn the_instance_and_prove_surfaces_take_the_state_cap_retry() {
+     let _ = std::fs::remove_file(&abox);
+ }
+ 
+-/// #791 (Codex's delta review): the cap on the retry's unread automata is 64 × the total cap,
+-/// so `RUSTDL_NONSIMPLE_MAX_STATES=64` (4,096) is below `cap_lp3`'s ~8,400 unread states and
+-/// the retry falls back, where main's (uncapped) retry encoded. `sat Q` then reads `sat`, a
+-/// miss (`HermiT`: unsat), and must carry the #712 note. `sat Z` (sat, rightly) falls back too
+-/// but says nothing: #712 counts blocked models in an unencoded context, not failed analyses.
++/// #674: at 64 the unused automata exceed the #791 budget. At 1 even
++/// the reader cannot fit. In either case the tableau must check the prefix.
+ #[test]
+-fn a_retry_past_the_unread_cap_is_flagged_where_it_misses() {
++fn a_retry_past_the_unread_cap_still_checks_the_chain_prefix() {
+     let path = fixture("cap_lp3");
+-    let (code, out, err) = run_bounded(&["sat", &path, "http://ex/#Q"], &[], 120);
+-    assert_eq!((code, out.trim()), (Some(0), "unsat"), "{err}");
+-    let small = [("RUSTDL_NONSIMPLE_MAX_STATES", "64")];
+-    let (code, out, err) = run_bounded(&["sat", &path, "http://ex/#Q"], &small, 120);
+-    assert_eq!((code, out.trim()), (Some(0), "sat"), "{err}");
+-    assert!(err.contains(NOTE), "{err}");
+-    let (code, out, err) = run_bounded(&["sat", &path, "http://ex/#Z"], &small, 120);
+-    assert_eq!((code, out.trim()), (Some(0), "sat"), "{err}");
+-    assert!(!err.contains(NOTE), "{err}");
++    for cap in ["64", "1"] {
++        let env = [("RUSTDL_NONSIMPLE_MAX_STATES", cap)];
++        for (iri, expected) in [("http://ex/#Q", "unsat"), ("http://ex/#Z", "sat")] {
++            let (code, out, err) = run_bounded(&["sat", &path, iri], &env, 120);
++            assert_eq!(
++                (code, out.trim()),
++                (Some(0), expected),
++                "{cap} {iri}: {err}"
++            );
++            assert!(!err.contains(NOTE), "{cap} {iri}: {err}");
++        }
++    }
+ }
+ 
+ /// #791: `RUSTDL_NONSIMPLE_STATE_CAP_RETRY=0` restores main's answers on the four surfaces: P ⊑ ⊥
+diff --git a/crates/owl-dl-py/tests/python/test_unencoded_chain_blocks.py b/crates/owl-dl-py/tests/python/test_unencoded_chain_blocks.py
+index 53d314b99da8a47a9cd70dd8002582bf6043a6f6..540e5ce737817594c591f15ef3ba2662b76acac0 100644
+--- a/crates/owl-dl-py/tests/python/test_unencoded_chain_blocks.py
++++ b/crates/owl-dl-py/tests/python/test_unencoded_chain_blocks.py
+@@ -39,10 +39,8 @@ def test_a_consistent_on_an_unencoded_chain_block_is_flagged(tmp_path, monkeypat
+     assert any(issubclass(w.category, rustdl.TrustedConsistencyWarning) for w in caught)
+ 
+ 
+-# #674: the per-query functions warn per call. `sc_lp3` falls back even after the #719 retry
+-# (its minimised automaton still exceeds the state cap), so P reads satisfiable there, a
+-# known miss (HermiT: unsat) that used to reach Python with no warning. The control `lp3`
+-# encodes and answers P unsat, with no warning.
++# #674: the state-cap fallback checks the prefix. With the disjointness
++# removed a satisfiable recursive model still carries the #712 warning.
+ 
+ SC_LP3 = (
+     pathlib.Path(__file__).resolve().parents[3]
+@@ -75,8 +73,16 @@ def _chain_block_warnings(caught):
+     ]
+ 
+ 
+-def test_a_per_query_sat_on_an_unencoded_chain_block_warns():
+-    path = str(SC_LP3)
++def test_a_per_query_sat_on_an_unencoded_chain_block_warns(tmp_path):
++    with warnings.catch_warnings(record=True) as caught:
++        warnings.simplefilter("always")
++        assert rustdl.is_class_satisfiable(str(SC_LP3), P) is False
++        assert rustdl.is_subclass_of(str(SC_LP3), P, NOTHING) is True
++        assert rustdl.class_expression_satisfiable(str(SC_LP3), f"<{P}>") is False
++    assert not _chain_block_warnings(caught)
++    control = tmp_path / "sc_control.ofn"
++    control.write_text(SC_LP3.read_text().replace("DisjointClasses(:Z :D)", ""))
++    path = str(control)
+     for call, expected in (
+         (lambda: rustdl.is_class_satisfiable(path, P), True),
+         (lambda: rustdl.is_subclass_of(path, P, NOTHING), False),
+@@ -84,7 +90,6 @@ def test_a_per_query_sat_on_an_unencoded_chain_block_warns():
+     ):
+         with warnings.catch_warnings(record=True) as caught:
+             warnings.simplefilter("always")
+-            # The known sc_lp3 miss (HermiT: P unsat); if this flips, update #674.
+             assert call() is expected
+         assert _chain_block_warnings(caught), [str(w.message) for w in caught]
+ 
+diff --git a/crates/owl-dl-reasoner/tests/unencoded_chain_block_stats.rs b/crates/owl-dl-reasoner/tests/unencoded_chain_block_stats.rs
+index 52eb7af506fa0793815d52e6db17ef74f18246d3..0ae2cdffa7f25f2c88dd37f4775086af8e87b6eb 100644
+--- a/crates/owl-dl-reasoner/tests/unencoded_chain_block_stats.rs
++++ b/crates/owl-dl-reasoner/tests/unencoded_chain_block_stats.rs
+@@ -5,7 +5,8 @@
+ //!
+ //! `sc_lp3` is `lp3` plus 400 transitive sub-roles of `t2`. Its automaton exceeds the state cap,
+ //! so it falls back (a library call holds no per-query scope, so there is no #719 retry either).
+-//! `HermiT`: P, Q and X unsat. rustdl reads P satisfiable there, counted. The control `lp3`
++//! `HermiT`: P, Q and X unsat. the prefix guard now finds the clash. Removing the disjointness
++//! gives a satisfiable control with a counted block. The control `lp3`
+ //! encodes and answers P unsat, with nothing counted.
+ //!
+ //! One test, run in order: the counter is process-global, so a concurrent test in this
+@@ -77,13 +78,16 @@ fn a_sat_on_an_unencoded_chain_block_is_counted_per_call() {
+     assert!(!v.holds());
+     assert_eq!(v.unencoded_chain_block_sats(), 0);
+ 
+-    // sc_lp3: the known, signalled miss. Every per-query result now carries the count.
+-    let sc = onto(&sc_lp3());
++    let original = onto(&sc_lp3());
++    let (sat, stats) = is_class_satisfiable_with_stats(&original, P).unwrap();
++    assert!(!sat, "the chain prefix forces D on a Z successor");
++    assert_eq!(stats.unencoded_chain_block_sats, 0);
++    // Keep the recursive model and remove only the clash. Surviving
++    // unencoded blocks must still raise the count on each surface.
++    let control = sc_lp3().replace("DisjointClasses(:Z :D)", "");
++    let sc = onto(&control);
+     let (sat, stats) = is_class_satisfiable_with_stats(&sc, P).unwrap();
+-    assert!(
+-        sat,
+-        "the known sc_lp3 miss (HermiT: unsat); if this flips, update #674"
+-    );
++    assert!(sat);
+     assert!(stats.unencoded_chain_block_sats >= 1, "{stats:?}");
+     let (subsumed, stats) = is_subclass_of_with_stats(&sc, P, NOTHING).unwrap();
+     assert!(!subsumed);
+@@ -92,9 +96,8 @@ fn a_sat_on_an_unencoded_chain_block_is_counted_per_call() {
+     assert!(v.holds());
+     assert!(v.unencoded_chain_block_sats() >= 1);
+ 
+-    // The instance surface: `Q(i)` makes the KB inconsistent (HermiT), which the fallback
+-    // misses, so `Z(i)` reads "no"; the flags carry the count.
+-    let abox = sc_lp3().replacen(
++    // Q(i) is consistent in the control and does not entail Z(i).
++    let abox = control.replacen(
+         "\n)\n",
+         "\nDeclaration(NamedIndividual(:i)) ClassAssertion(:Q :i)\n)\n",
+         1,
+diff --git a/crates/owl-dl-tableau/src/lib.rs b/crates/owl-dl-tableau/src/lib.rs
+index ef27c898fa6a10f9bce9d14737087a1496874de4..785f2f01c7ab013f3b1c186b6c050b96a9890362 100644
+--- a/crates/owl-dl-tableau/src/lib.rs
++++ b/crates/owl-dl-tableau/src/lib.rs
+@@ -1946,6 +1946,19 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
+         v
+     }
+ 
++    /// #674: a materialised chain prefix can originate above the parent.
++    /// When only y has the prefix, reusing x may skip the second leg.
++    /// Compare presence only. Matching roles do not prove the sources
++    /// impose the same restrictions, so #712 still counts a surviving block.
++    fn has_chain_prefix(&self, node: NodeId, prefix: Role) -> bool {
++        let n = self.graph.node(node);
++        n.in_edges.iter().any(|&(r, w)| {
++            self.edge_satisfies(Role::Named(r), prefix) && self.live_neighbour(w).is_some()
++        }) || n.edges.iter().any(|&(r, w)| {
++            self.edge_satisfies(Role::Inverse(r), prefix) && self.live_neighbour(w).is_some()
++        })
++    }
++
+     /// #664 v5 (`ml1`, `ml2`): the blocked node's and the blocker's parent edges carry
+     /// the same roles. A merge can give an edge a second role (`{R,S}` against `{R}`).
+     ///
+@@ -1971,6 +1984,14 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
+     /// why every `Sat` of such a context is counted ([`Self::note_block`]).
+     #[allow(clippy::similar_names)]
+     fn edges_block(&self, y: NodeId, yp: NodeId, x: NodeId, xp: NodeId) -> bool {
++        if self
++            .regime_state()
++            .chain_prefixes
++            .iter()
++            .any(|&prefix| self.has_chain_prefix(y, prefix) && !self.has_chain_prefix(x, prefix))
++        {
++            return false;
++        }
+         if !self.edge_eq_blocking() {
+             return true;
+         }
+@@ -7353,6 +7374,31 @@ mod tests {
+         assert!(!ctx.is_blocked(x));
+     }
+ 
++    #[test]
++    fn chain_prefix_from_above_the_parent_prevents_reuse_in_either_direction() {
++        let pool = ConceptPool::new();
++        let [r, t, u] = [0, 1, 2].map(RoleId::new);
++        for mirrored in [false, true] {
++            let mut ctx = TableauContext::new(&pool);
++            if mirrored {
++                ctx.declare_chain_axiom(Role::Inverse(r), Role::Inverse(t), Role::Inverse(u));
++            } else {
++                ctx.declare_chain_axiom(Role::Named(t), Role::Named(r), Role::Named(u));
++            }
++            let root = ctx.new_node();
++            let x = ctx.new_successor(root, r);
++            let y = ctx.new_successor(x, r);
++            assert!(ctx.is_blocked(y));
++            ctx.add_edge(root, t, y);
++            assert!(!ctx.is_blocked(y));
++            // An edge with the wrong orientation cannot cover the prefix.
++            ctx.add_edge(x, t, root);
++            assert!(!ctx.is_blocked(y));
++            ctx.add_edge(root, t, x);
++            assert!(ctx.is_blocked(y));
++        }
++    }
++
+     #[test]
+     fn pair_blocking_fires_on_depth_two_repeat() {
+         // root —r→ s1 —r→ s2.  Both s1 and s2 carry {A}.
+diff --git a/crates/owl-dl-tableau/src/regime.rs b/crates/owl-dl-tableau/src/regime.rs
+index b2109e20edd79c9f9a8de5c387c03117a02d69ea..2d7aa2ac4b89b960ee0ea9d1d9a07dd84568133a 100644
+--- a/crates/owl-dl-tableau/src/regime.rs
++++ b/crates/owl-dl-tableau/src/regime.rs
+@@ -199,6 +199,8 @@ pub(crate) struct ContextRegime {
+     /// Pair blocking is not proven to give a model there (`late1`, `cap_lp3`), so every
+     /// block in such a context is noted (`TableauContext::note_block`).
+     pub(crate) unencoded_chains: bool,
++    /// #674: signed first legs of proper chains when encoding falls back.
++    pub(crate) chain_prefixes: Vec<Role>,
+     rel: std::cell::RefCell<HashMap<Role, Arc<Vec<ConceptId>>>>,
+ }
+ 
+@@ -227,6 +229,24 @@ impl ContextRegime {
+         // the context's builder allowed it (`chain_edge_filter`, off on out-of-profile
+         // input).
+         let unencoded_chains = !encoded && !ctx.chains().is_empty();
++        let mut chain_prefixes = Vec::new();
++        // Preserve the explicit opt-outs and the separate late-reader path.
++        // For r s ⊑ t, an incoming r can start the chain, and an incoming
++        // inverse s can start its mirror. A pure transitivity axiom adds
++        // no distinct second role and is outside this guard's scope.
++        if unencoded_chains
++            && ns.is_none()
++            && owl_dl_core::nonsimple::encode_enabled()
++            && owl_dl_core::nonsimple::state_cap_retry_enabled()
++        {
++            for &(first, last, sup) in ctx.chains() {
++                if first != sup || last != sup {
++                    chain_prefixes.extend([first, last.flip()]);
++                }
++            }
++            chain_prefixes.sort_unstable();
++            chain_prefixes.dedup();
++        }
+         let chain_sup =
+             (edge_eq && !encoded && ctx.chain_edge_filter() && !ctx.chains().is_empty()).then(
+                 || {
+@@ -246,6 +266,7 @@ impl ContextRegime {
+             edge_eq,
+             chain_sup,
+             unencoded_chains,
++            chain_prefixes,
+             encoding: if encoded {
+                 ContextEncoding::Encoded
+             } else if late_unencoded {
+diff --git a/docs/known-limitations/tableau-blocking-outside-regime.md b/docs/known-limitations/tableau-blocking-outside-regime.md
+index bddda0ed0ad9fefad36da168dc4439c92a80765e..e16a55a46a044f3c17e33879930b04c60a86f83e 100644
+--- a/docs/known-limitations/tableau-blocking-outside-regime.md
++++ b/docs/known-limitations/tableau-blocking-outside-regime.md
+@@ -1,4 +1,4 @@
+-# Tableau pair-blocking outside the #664 regime: a wrong `sat` with no signal
++# Tableau pair-blocking outside the #664 regime
+ 
+ **Status: per-pair surfaces fixed by default when the encoding applies; classify residual open
+ (#661).** Scope of #664 step A. The chain half is fixed by two flags (#671 PR 4), both on by
+@@ -54,7 +54,7 @@ regime admits chains. All four rows above then read `unsat`, as HermiT does, and
+ `PM` is found with the encoding alone too, so at default flags. The report line gains
+ `encoded=true lift=…`.
+ 
+-The historical gate still runs, with the same wrong `sat`, when:
++The following cases can still use unencoded blocking. The chain-prefix check below covers some of them.
+ 
+ - the analysis falls back (`rustdl nonsimple-report` prints `encodable=` other than `yes`: the
+   state cap, a non-regular RBox, a decomposed chain it cannot read back, or `out_of_profile`: a
+@@ -81,7 +81,7 @@ fresh node once chains were present: the chain rule puts the chains' `sup` roles
+ node's parent edge (`ro`: a fresh node's edge `{r363}`, every blocker's
+ `{r99, r363, r365, r99⁻, r365⁻}`), and `ro`'s per-query `sat` ran to its deadline.
+ 
+-**What runs now.** A main-tableau query in such a context runs main's rule first, unchanged,
++**What runs now.** A main-tableau query in such a context tries strict edge comparison first,
+ under `RUSTDL_UNENCODED_CHAIN_STRICT_MS` (default 2,000). If it decides, that is the answer.
+ Only if it gives up (the budget, the node cap or the depth cap, with the caller's own deadline
+ still open) does a fresh context rerun it with a relaxed comparison on the chains' `sup` roles
+@@ -123,23 +123,38 @@ means no `Sat` used a block. Pinned in `crates/owl-dl-cli/tests/tableau_parent_e
+ (`uc1`, `uc1a`, `ml2t`, `ml2t_sup`, `lp1`, `lp2`, `lp4` and their `cap_`/control variants,
+ `cap_lp3`).
+ 
+-### Fallbacks the per-query retry does not rescue (#674 stage 0)
++### Chain prefixes when encoding falls back (#674)
+ 
+-The retry below covers a state-cap fallback whose minimised automata fit. Two fallbacks stay
+-unencoded on every surface, with the wrong `sat` above. Both are pinned as counted known misses
+-in `crates/owl-dl-cli/tests/tableau_parent_eq_cli.rs`
+-(`the_retry_fallbacks_are_counted_known_misses`, with the `#[ignore]`d `HermiT` sentinel
+-`the_retry_fallbacks_match_hermit`):
++For `a ∘ r ⊑ t` and `t ∘ r ⊑ t2`, a node can have an incoming `t` from
++above its parent. Reusing an earlier node without that incoming edge can skip
++the next `r` edge. Then the source's `∀t2.D` never reaches a successor
++labelled `Z`, hiding the clash with `DisjointClasses(:Z :D)`.
++
++Before accepting a pair block, the main tableau checks each first leg of
++a binary chain and its mirror. An incoming role present only at the proposed
++blocked node rules out that blocker. Both ancestor and anywhere searches
++use the check, including when there are no inverse restrictions. Each context
++keeps at most two signed roles per chain and scans live incident edges.
++No encoding budget changes. A refusal can make the search expand more nodes.
++
++This check runs on unencoded input with encoding and retry enabled. It skips
++pure transitivity rules and the separate late-reader path. It compares role
++presence only. Equal incoming roles can have sources with different labels,
++so a surviving block still carries the #712 signal. The separate classification
++wedge can still miss P and Q (#661).
++
++`tableau_parent_eq_cli.rs::the_retry_fallbacks_match_hermit` checks both
++fallbacks at the defaults, including the satisfiable Z control.
+ 
+ | fixture | fallback | `sat-expr` `P`, `Q` | `X` | `classify` | `HermiT` |
+ |---|---|---|---|---|---|
+-| `sc_lp3` (`lp3` plus 400 transitive sub-roles of `t2` and 400 `X ⊑ ∀t2.D_k`) | the state cap, after the retry (`state_cap=true … retry=minimised`) | **sat**, `unencoded_chain_block_sats: 1` | unsat | `[X]`, `trusted_sat_refutations: 404` | P, Q, X unsat |
+-| `oc_lp3` (`lp3` plus 100 transitive sub-roles of `t2` and 2,600 `X ⊑ ∀t2.D_k`) | `output_cap` (`nonsimple-report`: `encodable=yes`) | **sat**, `unencoded_chain_block_sats: 1` | unsat | `[X]`, `trusted_sat_refutations: 2,604` | P, Q, X unsat |
++| `sc_lp3` (`lp3` plus 400 transitive sub-roles of `t2` and 400 `X ⊑ ∀t2.D_k`) | the state cap, after the retry (`state_cap=true … retry=minimised`) | unsat | unsat | `[X]`, `trusted_sat_refutations: 404` | P, Q, X unsat |
++| `oc_lp3` (`lp3` plus 100 transitive sub-roles of `t2` and 2,600 `X ⊑ ∀t2.D_k`) | `output_cap` (`nonsimple-report`: `encodable=yes`) | unsat | unsat | `[X]`, `trusted_sat_refutations: 2,604` | P, Q, X unsat |
+ 
+ With `RUSTDL_NONSIMPLE_MAX_ROLE_STATES=500`, `sc_lp3`'s analysis succeeds
+ (`max_role_states=405 … encodable=yes`) and the encoding falls back on `output_cap` instead.
+ 
+-**What signals it, per surface:**
++**Signals for remaining unencoded blocks**
+ - `sat-expr`, `subclass-expr`: `unencoded_chain_block_sats ≥ 1` and `completeness_guaranteed:
+   false` in `--json`, and the #712 stderr note.
+ - `sat`, `subclass`, `explain`: these have no `--json`, so the #712 stderr note is their only
+@@ -161,10 +176,6 @@ With `RUSTDL_NONSIMPLE_MAX_ROLE_STATES=500`, `sc_lp3`'s analysis succeeds
+   only `completeness_guaranteed: false` and `trusted_sat_refutations > 0`. `diagnose` and
+   `report` carry the same two since #752, as a stderr warning, a `# completeness:` header line
+   and an HTML banner.
+-- `justify unsat P` (or `Q`) on `sc_lp3` returns a correct justification (7 and 8 axioms) while
+-  `sat` reads the class satisfiable: the justifier finds the entailment, the satisfiability
+-  probe does not.
+-
+ **Real files.** In the 1,920-file ORE pool, `ore_ont_1194`, `2738` and `2874` fall back on
+ `output_cap` on every surface; the retry does not rescue them (#719's digest pass). None is known
+ to give a counted wrong `Sat`: `classify` times out at 150 s on all three (no answer), and
+@@ -241,21 +252,19 @@ a pair block in an unencoded context. It does not count analyses that fell back.
+ whose answer needed no such block says nothing, and only `RUSTDL_NONSIMPLE_REPORT=1` shows the
+ fallback (`state_cap=true`).
+ 
+-The unread cap scales with `RUSTDL_NONSIMPLE_MAX_STATES`. At `=64` (unread cap 4,096), `cap_lp3`'s
+-roughly 8,400 unread states exceed it, so the retry falls back where #719's uncapped retry
+-encoded:
+-- `sat Q` reads `sat`, a miss (`HermiT`: unsat), with the #712 note;
+-- `sat Z` reads `sat`, which is right, with no note.
+-
+-`tableau_parent_eq_cli.rs::a_retry_past_the_unread_cap_is_flagged_where_it_misses` pins both.
+-At the default caps (unread cap 262,144) `cap_lp3` encodes.
++At `RUSTDL_NONSIMPLE_MAX_STATES=64`, the 8,400 unread states in `cap_lp3`
++exceed the 4,096 unread-state budget. With 65,537 unrelated transitive roles
++the same happens at the default budget of 262,144. The fallback now answers
++`unsat` for Q and `sat` for Z in both cases. The CLI test
++`a_retry_past_the_unread_cap_still_checks_the_chain_prefix` also forces
++a total cap of 1, too small even for the reader.
+ 
+ There is no memory guard: the RSS goes to the encoded ontology's preparation and search, not
+ to the automata, and no portable guard can cap a process's RSS from inside a library call. A
+ query's wall time is likewise not bounded by one deadline across preparation and search, as
+ before #791.
+ 
+-`RUSTDL_NONSIMPLE_STATE_CAP_RETRY=0` turns the retry off everywhere:
++`RUSTDL_NONSIMPLE_STATE_CAP_RETRY=0` disables both the retry and the fallback prefix check.
+ - `prove`, `instance`, `instances` and `instances-expr` answer as before #791;
+ - `sat`, `subclass` and the other scoped surfaces answer as before #719.
+ 

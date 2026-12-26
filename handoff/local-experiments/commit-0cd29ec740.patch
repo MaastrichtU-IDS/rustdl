@@ -1,0 +1,1151 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index 5972057c01d1a87fb0e11dc41b2d8c9eaf76777f..844d81cfd0b876ffabbb8fe74333bbccd9c3693d 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -146,15 +146,30 @@ dependencies = [
+  "windows-link",
+ ]
+ 
++[[package]]
++name = "batsat"
++version = "0.6.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "ec82b6bbce8ea42f5003417b699267860a9f4dd869fc9ba8faceac761d5afed1"
++dependencies = [
++ "bit-vec 0.5.1",
++]
++
+ [[package]]
+ name = "bit-set"
+ version = "0.8.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "08807e080ed7f9d5433fa9b275196cfc35414f66a0c79d864dc51a0d825231a3"
+ dependencies = [
+- "bit-vec",
++ "bit-vec 0.8.0",
+ ]
+ 
++[[package]]
++name = "bit-vec"
++version = "0.5.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "f59bbe95d4e52a6398ec21238d31577f2b28a9d86807f06ca59d191d8440d0bb"
++
+ [[package]]
+ name = "bit-vec"
+ version = "0.8.0"
+@@ -939,6 +954,7 @@ name = "owl-dl-reasoner"
+ version = "0.7.0"
+ dependencies = [
+  "anyhow",
++ "batsat",
+  "dashmap",
+  "fixedbitset",
+  "hashbrown 0.15.5",
+@@ -1159,7 +1175,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "4b45fcc2344c680f5025fe57779faef368840d0bd1f42f216291f0dc4ace4744"
+ dependencies = [
+  "bit-set",
+- "bit-vec",
++ "bit-vec 0.8.0",
+  "bitflags 2.13.1",
+  "num-traits",
+  "rand",
+diff --git a/crates/owl-dl-reasoner/Cargo.toml b/crates/owl-dl-reasoner/Cargo.toml
+index 38463678b0da27a247274d05456636f8c717f210..63686f2c37736ad07275b03b2e684db90211dc08 100644
+--- a/crates/owl-dl-reasoner/Cargo.toml
++++ b/crates/owl-dl-reasoner/Cargo.toml
+@@ -13,6 +13,7 @@ categories.workspace = true
+ 
+ [dependencies]
+ anyhow.workspace = true
++batsat = "0.6"
+ hashbrown.workspace = true
+ owl-dl-core.workspace = true
+ owl-dl-saturation.workspace = true
+diff --git a/crates/owl-dl-reasoner/src/finite_consistency.rs b/crates/owl-dl-reasoner/src/finite_consistency.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..97ff4580cc1b3983990f37ee6fd99ebd7adca3ef
+--- /dev/null
++++ b/crates/owl-dl-reasoner/src/finite_consistency.rs
+@@ -0,0 +1,352 @@
++//! A positive-only fallback for consistency queries that gave up. Try one
++//! finite domain, with a different element per asserted individual (at least
++//! one). This is a choice of interpretation, not a unique-name assumption.
++//! A failed search never implies inconsistency. Only accept after evaluating
++//! every source axiom again with concrete booleans, ignoring all SAT auxiliaries.
++//!
++//! Only unqualified zero/one data counts are supported. Each data edge bit
++//! chooses either no value or the same fixed string, sufficient for these
++//! tests of property presence. No data constants or ranges are approximated.
++//! The search and replay share the source semantics, but replay uses no CNF
++//! gates. Unsupported expressions, exhausted budgets and a missing model all
++//! return None. The deadline-bearing reasoner entry points do not call this.
++
++use batsat::{Callbacks, Lit, Solver, SolverInterface, lbool};
++use horned_owl::model::{
++    ClassExpression as Ce, Component as C, DataRange, ForIRI, Individual,
++    ObjectPropertyExpression as Op,
++};
++use horned_owl::ontology::set::SetOntology;
++use std::collections::{BTreeMap, BTreeSet};
++use std::ops::Not;
++use std::time::{Duration, Instant};
++
++const THING: &str = "http://www.w3.org/2002/07/owl#Thing";
++const NOTHING: &str = "http://www.w3.org/2002/07/owl#Nothing";
++const LITERAL: &str = "http://www.w3.org/2000/01/rdf-schema#Literal";
++
++struct Deadline(Instant);
++impl Callbacks for Deadline {
++    fn stop(&self) -> bool {
++        Instant::now() >= self.0
++    }
++}
++
++#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
++enum Atom<'a> {
++    Class(&'a str, usize),
++    Edge(&'a str, usize, usize),
++    Data(&'a str, usize),
++}
++
++trait Logic<'a> {
++    type Bit: Copy + Not<Output = Self::Bit>;
++    fn atom(&mut self, a: Atom<'a>) -> Option<Self::Bit>;
++    fn and(&mut self, xs: Vec<Self::Bit>) -> Option<Self::Bit>;
++    fn require(&mut self, clause: Vec<Self::Bit>) -> Option<()>;
++    fn equal(&mut self, a: Self::Bit, b: Self::Bit) -> Option<()> {
++        self.require(vec![!a, b])?;
++        self.require(vec![a, !b])
++    }
++}
++
++struct Search<'a> {
++    solver: Solver<Deadline>,
++    atoms: BTreeMap<Atom<'a>, Lit>,
++}
++impl<'a> Logic<'a> for Search<'a> {
++    type Bit = Lit;
++    fn atom(&mut self, a: Atom<'a>) -> Option<Lit> {
++        Some(
++            *self
++                .atoms
++                .entry(a)
++                .or_insert_with(|| Lit::new(self.solver.new_var_default(), true)),
++        )
++    }
++    fn and(&mut self, mut xs: Vec<Lit>) -> Option<Lit> {
++        let v = Lit::new(self.solver.new_var_default(), true);
++        for x in &mut xs {
++            self.require(vec![!v, *x])?;
++            *x = !*x;
++        }
++        xs.push(v);
++        self.require(xs)?;
++        Some(v)
++    }
++    fn require(&mut self, mut clause: Vec<Lit>) -> Option<()> {
++        self.solver.add_clause_reuse(&mut clause).then_some(())
++    }
++}
++
++struct Model<'s, 'a>(&'s Search<'a>);
++impl<'a> Logic<'a> for Model<'_, 'a> {
++    type Bit = bool;
++    fn atom(&mut self, a: Atom<'a>) -> Option<bool> {
++        let value = self.0.solver.value_lit(*self.0.atoms.get(&a)?);
++        (value != lbool::UNDEF).then_some(value == lbool::TRUE)
++    }
++    fn and(&mut self, xs: Vec<bool>) -> Option<bool> {
++        Some(xs.into_iter().all(|x| x))
++    }
++    fn require(&mut self, clause: Vec<bool>) -> Option<()> {
++        clause.into_iter().any(|x| x).then_some(())
++    }
++}
++
++struct Domain<'a, A> {
++    names: Vec<&'a Individual<A>>,
++    size: usize,
++    deadline: Instant,
++    remaining: usize,
++}
++
++fn ordinary(iri: &str) -> Option<&str> {
++    (!iri.starts_with("http://www.w3.org/2002/07/owl#")).then_some(iri)
++}
++
++impl<'a, A: ForIRI> Domain<'a, A> {
++    fn spend(&mut self) -> Option<()> {
++        self.remaining = self.remaining.checked_sub(1)?;
++        (Instant::now() < self.deadline).then_some(())
++    }
++    fn index(&self, i: &Individual<A>) -> Option<usize> {
++        self.names.binary_search(&i).ok()
++    }
++
++    fn edge<L: Logic<'a>>(logic: &mut L, role: &'a Op<A>, x: usize, y: usize) -> Option<L::Bit> {
++        let (property, from, to) = match role {
++            Op::ObjectProperty(p) => (p, x, y),
++            Op::InverseObjectProperty(p) => (p, y, x),
++        };
++        logic.atom(Atom::Edge(ordinary(property.0.as_ref())?, from, to))
++    }
++
++    fn holds<L: Logic<'a>>(
++        &mut self,
++        l: &mut L,
++        e: &'a Ce<A>,
++        x: usize,
++        depth: u8,
++    ) -> Option<L::Bit> {
++        self.spend()?;
++        let next = depth.checked_sub(1)?;
++        match e {
++            Ce::Class(c) => match c.0.as_ref() {
++                THING => l.and(vec![]),
++                NOTHING => Some(!l.and(vec![])?),
++                iri => l.atom(Atom::Class(ordinary(iri)?, x)),
++            },
++            Ce::ObjectComplementOf(inner) => Some(!self.holds(l, inner, x, next)?),
++            Ce::ObjectIntersectionOf(parts) => {
++                let mut terms = Vec::new();
++                for p in parts {
++                    terms.push(self.holds(l, p, x, next)?);
++                }
++                l.and(terms)
++            }
++            Ce::ObjectSomeValuesFrom { ope, bce } | Ce::ObjectAllValuesFrom { ope, bce } => {
++                let all = matches!(e, Ce::ObjectAllValuesFrom { .. });
++                let mut clauses = Vec::new();
++                for y in 0..self.size {
++                    let edge = Self::edge(l, ope, x, y)?;
++                    let hit = self.holds(l, bce, y, next)?;
++                    clauses.push(!l.and(vec![edge, if all { !hit } else { hit }])?);
++                }
++                let none = l.and(clauses)?;
++                Some(if all { none } else { !none })
++            }
++            Ce::ObjectMinCardinality { n: 1, ope, bce }
++            | Ce::ObjectMaxCardinality { n: 0 | 1, ope, bce }
++            | Ce::ObjectExactCardinality { n: 0, ope, bce }
++                if matches!(bce.as_ref(),Ce::Class(c) if c.0.as_ref()==THING) =>
++            {
++                let mut absent = Vec::new();
++                for y in 0..self.size {
++                    self.spend()?;
++                    absent.push(!Self::edge(l, ope, x, y)?);
++                }
++                if matches!(e, Ce::ObjectMaxCardinality { n: 1, .. }) {
++                    let mut pairs = Vec::new();
++                    for (i, &a) in absent.iter().enumerate() {
++                        for &b in &absent[..i] {
++                            self.spend()?;
++                            pairs.push(!l.and(vec![!a, !b])?);
++                        }
++                    }
++                    return l.and(pairs);
++                }
++                let empty = l.and(absent)?;
++                Some(if matches!(e, Ce::ObjectMinCardinality { .. }) {
++                    !empty
++                } else {
++                    empty
++                })
++            }
++            Ce::DataMinCardinality { n: 1, dp, dr }
++            | Ce::DataMaxCardinality { n: 0, dp, dr }
++            | Ce::DataExactCardinality { n: 0, dp, dr }
++                if matches!(dr,DataRange::Datatype(d) if d.0.as_ref()==LITERAL) =>
++            {
++                let present = l.atom(Atom::Data(ordinary(dp.0.as_ref())?, x))?;
++                Some(if matches!(e, Ce::DataMinCardinality { .. }) {
++                    present
++                } else {
++                    !present
++                })
++            }
++            _ => None,
++        }
++    }
++
++    fn check<L: Logic<'a>>(&mut self, l: &mut L, onto: &'a SetOntology<A>) -> Option<()> {
++        self.remaining = 150_000;
++        for ac in onto {
++            self.spend()?;
++            match &ac.component {
++                C::OntologyID(_)
++                | C::DocIRI(_)
++                | C::DeclareClass(_)
++                | C::DeclareNamedIndividual(_)
++                | C::DeclareObjectProperty(_)
++                | C::DeclareDataProperty(_) => {}
++                C::ClassAssertion(ax) => {
++                    let value = self.holds(l, &ax.ce, self.index(&ax.i)?, 32)?;
++                    l.require(vec![value])?;
++                }
++                C::ObjectPropertyAssertion(ax) => {
++                    let edge = Self::edge(l, &ax.ope, self.index(&ax.from)?, self.index(&ax.to)?)?;
++                    l.require(vec![edge])?;
++                }
++                C::InverseObjectProperties(ax) => {
++                    for x in 0..self.size {
++                        for y in 0..self.size {
++                            self.spend()?;
++                            let a = l.atom(Atom::Edge(ordinary(ax.0.0.as_ref())?, x, y))?;
++                            let b = l.atom(Atom::Edge(ordinary(ax.1.0.as_ref())?, y, x))?;
++                            l.equal(a, b)?;
++                        }
++                    }
++                }
++                C::EquivalentClasses(ax) => {
++                    let (first, others) = ax.0.split_first()?;
++                    for x in 0..self.size {
++                        let a = self.holds(l, first, x, 32)?;
++                        for e in others {
++                            let b = self.holds(l, e, x, 32)?;
++                            l.equal(a, b)?;
++                        }
++                    }
++                }
++                C::SubClassOf(ax) => {
++                    for x in 0..self.size {
++                        let a = self.holds(l, &ax.sub, x, 32)?;
++                        let b = self.holds(l, &ax.sup, x, 32)?;
++                        l.require(vec![!a, b])?;
++                    }
++                }
++                _ => return None,
++            }
++        }
++        Some(())
++    }
++}
++
++pub(super) fn verified<A: ForIRI>(onto: &SetOntology<A>, budget_ms: u64) -> Option<usize> {
++    let deadline = Instant::now() + Duration::from_millis(budget_ms.min(1_000));
++    let mut names = BTreeSet::new();
++    for (i, ac) in onto.into_iter().enumerate() {
++        if i >= 2048 || Instant::now() >= deadline {
++            return None;
++        }
++        match &ac.component {
++            C::ClassAssertion(ax) => {
++                names.insert(&ax.i);
++            }
++            C::ObjectPropertyAssertion(ax) => {
++                names.insert(&ax.from);
++                names.insert(&ax.to);
++            }
++            _ => {}
++        }
++        if names.len() > 24 {
++            return None;
++        }
++    }
++    let size = names.len().max(1);
++    let mut domain = Domain {
++        names: names.into_iter().collect(),
++        size,
++        deadline,
++        remaining: 0,
++    };
++    let mut search = Search {
++        solver: Solver::new(batsat::SolverOpts::default(), Deadline(deadline)),
++        atoms: BTreeMap::new(),
++    };
++    domain.check(&mut search, onto)?;
++    if search.solver.solve_limited(&[]) != lbool::TRUE {
++        return None;
++    }
++    domain.check(&mut Model(&search), onto)?;
++    Some(size)
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use horned_owl::io::{ParserConfiguration, ofn::reader::read};
++    use horned_owl::model::RcStr;
++
++    fn witness(src: &str) -> Option<usize> {
++        let (onto, _): (SetOntology<RcStr>, _) = read(
++            &mut std::io::Cursor::new(src),
++            ParserConfiguration::default(),
++        )
++        .expect("parse fixture");
++        verified(&onto, 1000)
++    }
++
++    // W3C approved Direct Semantics tests converted with OWLAPI 5.5.1.
++    // 208 and 209 have identical axioms. Only their ontology IRIs differ.
++    #[test]
++    fn webont_models_replay() {
++        assert_eq!(
++            witness(include_str!(
++                "../tests/fixtures/finite_consistency/208-209.ofn"
++            )),
++            Some(16)
++        );
++        assert_eq!(
++            witness(include_str!("../tests/fixtures/finite_consistency/606.ofn")),
++            Some(1)
++        );
++        assert_eq!(
++            witness(include_str!("../tests/fixtures/finite_consistency/661.ofn")),
++            Some(1)
++        );
++    }
++
++    #[test]
++    fn never_certify_a_clash_or_an_unsupported_axiom() {
++        for body in [
++            "ClassAssertion(owl:Nothing :a)",
++            "ClassAssertion(:A :a) SubClassOf(:A :B) ClassAssertion(ObjectComplementOf(:B) :a)",
++            "ClassAssertion(ObjectSomeValuesFrom(:r :A) :a) ClassAssertion(ObjectAllValuesFrom(:r ObjectComplementOf(:A)) :a)",
++            "InverseObjectProperties(:r :s) ObjectPropertyAssertion(:r :a :b) ClassAssertion(ObjectMaxCardinality(0 :s) :b)",
++            "ClassAssertion(DataMinCardinality(1 :d) :a) ClassAssertion(DataExactCardinality(0 :d) :a)",
++            "ClassAssertion(ObjectMaxCardinality(0 owl:topObjectProperty) :a)",
++            "ClassAssertion(ObjectMinCardinality(1 owl:bottomObjectProperty) :a)",
++            "ClassAssertion(DataMinCardinality(1 owl:bottomDataProperty) :a)",
++            "ClassAssertion(DataMaxCardinality(0 :d owl:real) :a)",
++            "DifferentIndividuals(:a :b)",
++            // Satisfiable with two elements. No singleton witness is inconclusive.
++            "ClassAssertion(ObjectSomeValuesFrom(:r :A) :a) ClassAssertion(ObjectComplementOf(:A) :a)",
++        ] {
++            let source = format!(
++                "Prefix(:=<urn:test#>) Prefix(owl:=<http://www.w3.org/2002/07/owl#>) Ontology({body})"
++            );
++            assert_eq!(witness(&source), None, "{body}");
++        }
++    }
++}
+diff --git a/crates/owl-dl-reasoner/src/lib.rs b/crates/owl-dl-reasoner/src/lib.rs
+index aa348ecdc35cdccac1c1b040ae259e323ee093ac..d36d9c939db8230913c24fd170f1a9ab6dfeac34 100644
+--- a/crates/owl-dl-reasoner/src/lib.rs
++++ b/crates/owl-dl-reasoner/src/lib.rs
+@@ -47,6 +47,7 @@ mod classify;
+ mod complex_disjoint;
+ pub mod diagnose;
+ mod disjointness;
++mod finite_consistency;
+ mod individuals;
+ pub mod justify;
+ pub mod laconic;
+@@ -11030,7 +11031,10 @@ pub fn is_consistent_internal(internal: InternalOntology) -> Result<bool, Reason
+ /// the `ABox` saturation, (#310) the EL closure proving `⊤` or an individual's
+ /// stand-in unsatisfiable, or (#459) the EL closure deciding an input classify's
+ /// saturation fast path admits and that names no individual, either way (then
+-/// `pure_el_mode` is set too). Otherwise the wedge or the tableau answered.
++/// `pure_el_mode` is set too). After a give-up, a bounded search can also
++/// establish consistency by replaying a finite model on the source axioms.
++/// This uses at most another second of search budget, capped at the configured
++/// fallback budget. A zero budget disables it.
+ ///
+ /// `incomplete` marks a give-up reported as `true` (#182, #363 A2).
+ /// `relies_on_trusted_consistency` marks a `true` whose only evidence is the
+@@ -11044,7 +11048,19 @@ pub fn is_consistent_with_stats<A: ForIRI>(
+     ontology: &SetOntology<A>,
+ ) -> Result<(bool, QueryStats), ReasonError> {
+     let internal = convert_ontology(ontology)?;
+-    is_consistent_internal_full(internal)
++    let (answer, mut stats) = is_consistent_internal_full(internal)?;
++    if answer
++        && stats.incomplete
++        && stats.dropped_axioms == 0
++        && let Some(size) = finite_consistency::verified(ontology, consistency_fallback_ms())
++    {
++        stats.incomplete = false;
++        stats.relies_on_trusted_consistency = false;
++        if std::env::var_os("RUSTDL_TRACE").is_some() {
++            eprintln!("consistency: verified finite model of size {size}");
++        }
++    }
++    Ok((answer, stats))
+ }
+ 
+ /// Deadline-bearing [`is_consistent`] (#74). `Ok(None)` means the budget expired
+diff --git a/crates/owl-dl-reasoner/tests/fixtures/finite_consistency/208-209.ofn b/crates/owl-dl-reasoner/tests/fixtures/finite_consistency/208-209.ofn
+new file mode 100644
+index 0000000000000000000000000000000000000000..49b4f4d5451b99441f04ced8df9c75afe321e809
+--- /dev/null
++++ b/crates/owl-dl-reasoner/tests/fixtures/finite_consistency/208-209.ofn
+@@ -0,0 +1,286 @@
++Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
++Prefix(n0:=<http://oiled.man.example.net/test#>)
++Ontology(
++Declaration(Class(n0:C10))
++Declaration(Class(n0:C100))
++Declaration(Class(n0:C102))
++Declaration(Class(n0:C104))
++Declaration(Class(n0:C106))
++Declaration(Class(n0:C108))
++Declaration(Class(n0:C110))
++Declaration(Class(n0:C112))
++Declaration(Class(n0:C114))
++Declaration(Class(n0:C116))
++Declaration(Class(n0:C118))
++Declaration(Class(n0:C12))
++Declaration(Class(n0:C120))
++Declaration(Class(n0:C122))
++Declaration(Class(n0:C124))
++Declaration(Class(n0:C126))
++Declaration(Class(n0:C128))
++Declaration(Class(n0:C130))
++Declaration(Class(n0:C14))
++Declaration(Class(n0:C16))
++Declaration(Class(n0:C18))
++Declaration(Class(n0:C2))
++Declaration(Class(n0:C20))
++Declaration(Class(n0:C22))
++Declaration(Class(n0:C24))
++Declaration(Class(n0:C26))
++Declaration(Class(n0:C28))
++Declaration(Class(n0:C30))
++Declaration(Class(n0:C32))
++Declaration(Class(n0:C34))
++Declaration(Class(n0:C36))
++Declaration(Class(n0:C38))
++Declaration(Class(n0:C4))
++Declaration(Class(n0:C40))
++Declaration(Class(n0:C42))
++Declaration(Class(n0:C44))
++Declaration(Class(n0:C46))
++Declaration(Class(n0:C48))
++Declaration(Class(n0:C50))
++Declaration(Class(n0:C52))
++Declaration(Class(n0:C54))
++Declaration(Class(n0:C56))
++Declaration(Class(n0:C58))
++Declaration(Class(n0:C6))
++Declaration(Class(n0:C60))
++Declaration(Class(n0:C62))
++Declaration(Class(n0:C64))
++Declaration(Class(n0:C66))
++Declaration(Class(n0:C68))
++Declaration(Class(n0:C70))
++Declaration(Class(n0:C72))
++Declaration(Class(n0:C74))
++Declaration(Class(n0:C76))
++Declaration(Class(n0:C78))
++Declaration(Class(n0:C8))
++Declaration(Class(n0:C80))
++Declaration(Class(n0:C82))
++Declaration(Class(n0:C84))
++Declaration(Class(n0:C86))
++Declaration(Class(n0:C88))
++Declaration(Class(n0:C90))
++Declaration(Class(n0:C92))
++Declaration(Class(n0:C94))
++Declaration(Class(n0:C96))
++Declaration(Class(n0:C98))
++Declaration(Class(n0:TEST))
++Declaration(Class(n0:TOP))
++Declaration(ObjectProperty(n0:R1))
++Declaration(NamedIndividual(n0:V16439))
++Declaration(NamedIndividual(n0:V16440))
++Declaration(NamedIndividual(n0:V16441))
++Declaration(NamedIndividual(n0:V16442))
++Declaration(NamedIndividual(n0:V16448))
++Declaration(NamedIndividual(n0:V16449))
++Declaration(NamedIndividual(n0:V16453))
++Declaration(NamedIndividual(n0:V16455))
++Declaration(NamedIndividual(n0:V16457))
++Declaration(NamedIndividual(n0:V16459))
++Declaration(NamedIndividual(n0:V16460))
++Declaration(NamedIndividual(n0:V16461))
++Declaration(NamedIndividual(n0:V16462))
++Declaration(NamedIndividual(n0:V16463))
++Declaration(NamedIndividual(n0:V16464))
++Declaration(NamedIndividual(n0:V16465))
++EquivalentClasses(n0:C10 ObjectIntersectionOf(n0:C6 n0:C8))
++EquivalentClasses(n0:C100 ObjectSomeValuesFrom(n0:R1 ObjectComplementOf(n0:C98)))
++EquivalentClasses(n0:C104 ObjectSomeValuesFrom(n0:R1 ObjectComplementOf(n0:C102)))
++EquivalentClasses(n0:C106 ObjectIntersectionOf(n0:C104 ObjectComplementOf(n0:C100)))
++EquivalentClasses(n0:C108 ObjectIntersectionOf(n0:C106 n0:C28))
++EquivalentClasses(n0:C110 ObjectIntersectionOf(ObjectComplementOf(n0:C12) ObjectComplementOf(n0:C4)))
++EquivalentClasses(n0:C112 ObjectIntersectionOf(n0:C110 ObjectComplementOf(n0:C102)))
++EquivalentClasses(n0:C116 ObjectIntersectionOf(n0:C112 ObjectComplementOf(n0:C114)))
++EquivalentClasses(n0:C120 ObjectIntersectionOf(n0:C116 ObjectComplementOf(n0:C118)))
++EquivalentClasses(n0:C122 ObjectSomeValuesFrom(n0:R1 ObjectComplementOf(n0:C120)))
++EquivalentClasses(n0:C124 ObjectSomeValuesFrom(n0:R1 n0:C122))
++EquivalentClasses(n0:C126 ObjectSomeValuesFrom(n0:R1 n0:C124))
++EquivalentClasses(n0:C128 ObjectSomeValuesFrom(n0:R1 n0:C126))
++EquivalentClasses(n0:C130 ObjectSomeValuesFrom(n0:R1 n0:C128))
++EquivalentClasses(n0:C14 ObjectIntersectionOf(n0:C10 n0:C12))
++EquivalentClasses(n0:C18 ObjectIntersectionOf(n0:C14 n0:C16))
++EquivalentClasses(n0:C20 ObjectSomeValuesFrom(n0:R1 ObjectComplementOf(n0:C18)))
++EquivalentClasses(n0:C22 ObjectSomeValuesFrom(n0:R1 n0:C20))
++EquivalentClasses(n0:C24 ObjectSomeValuesFrom(n0:R1 n0:C22))
++EquivalentClasses(n0:C26 ObjectSomeValuesFrom(n0:R1 n0:C24))
++EquivalentClasses(n0:C28 ObjectSomeValuesFrom(n0:R1 n0:C26))
++EquivalentClasses(n0:C30 ObjectIntersectionOf(n0:C2 n0:C4))
++EquivalentClasses(n0:C32 ObjectIntersectionOf(ObjectComplementOf(n0:C2) ObjectComplementOf(n0:C4)))
++EquivalentClasses(n0:C34 ObjectIntersectionOf(ObjectComplementOf(n0:C30) ObjectComplementOf(n0:C32)))
++EquivalentClasses(n0:C36 ObjectSomeValuesFrom(n0:R1 ObjectComplementOf(n0:C34)))
++EquivalentClasses(n0:C38 ObjectIntersectionOf(n0:TOP ObjectComplementOf(n0:C36)))
++EquivalentClasses(n0:C40 ObjectSomeValuesFrom(n0:R1 ObjectComplementOf(n0:C38)))
++EquivalentClasses(n0:C42 ObjectSomeValuesFrom(n0:R1 ObjectComplementOf(n0:C8)))
++EquivalentClasses(n0:C44 ObjectIntersectionOf(n0:C42 ObjectComplementOf(n0:C40)))
++EquivalentClasses(n0:C46 ObjectIntersectionOf(n0:C4 n0:C8))
++EquivalentClasses(n0:C48 ObjectIntersectionOf(ObjectComplementOf(n0:C4) ObjectComplementOf(n0:C8)))
++EquivalentClasses(n0:C50 ObjectIntersectionOf(ObjectComplementOf(n0:C46) ObjectComplementOf(n0:C48)))
++EquivalentClasses(n0:C52 ObjectSomeValuesFrom(n0:R1 ObjectComplementOf(n0:C50)))
++EquivalentClasses(n0:C54 ObjectSomeValuesFrom(n0:R1 n0:C52))
++EquivalentClasses(n0:C56 ObjectIntersectionOf(n0:C44 ObjectComplementOf(n0:C54)))
++EquivalentClasses(n0:C58 ObjectSomeValuesFrom(n0:R1 ObjectComplementOf(n0:C56)))
++EquivalentClasses(n0:C6 ObjectIntersectionOf(n0:C2 n0:C4))
++EquivalentClasses(n0:C60 ObjectSomeValuesFrom(n0:R1 ObjectComplementOf(n0:C12)))
++EquivalentClasses(n0:C62 ObjectIntersectionOf(n0:C60 ObjectComplementOf(n0:C58)))
++EquivalentClasses(n0:C64 ObjectIntersectionOf(n0:C12 n0:C8))
++EquivalentClasses(n0:C66 ObjectIntersectionOf(ObjectComplementOf(n0:C12) ObjectComplementOf(n0:C8)))
++EquivalentClasses(n0:C68 ObjectIntersectionOf(ObjectComplementOf(n0:C64) ObjectComplementOf(n0:C66)))
++EquivalentClasses(n0:C70 ObjectSomeValuesFrom(n0:R1 ObjectComplementOf(n0:C68)))
++EquivalentClasses(n0:C72 ObjectSomeValuesFrom(n0:R1 n0:C70))
++EquivalentClasses(n0:C74 ObjectSomeValuesFrom(n0:R1 n0:C72))
++EquivalentClasses(n0:C76 ObjectIntersectionOf(n0:C62 ObjectComplementOf(n0:C74)))
++EquivalentClasses(n0:C78 ObjectSomeValuesFrom(n0:R1 ObjectComplementOf(n0:C76)))
++EquivalentClasses(n0:C80 ObjectSomeValuesFrom(n0:R1 ObjectComplementOf(n0:C16)))
++EquivalentClasses(n0:C82 ObjectIntersectionOf(n0:C80 ObjectComplementOf(n0:C78)))
++EquivalentClasses(n0:C84 ObjectIntersectionOf(n0:C12 n0:C2))
++EquivalentClasses(n0:C86 ObjectIntersectionOf(ObjectComplementOf(n0:C12) ObjectComplementOf(n0:C2)))
++EquivalentClasses(n0:C88 ObjectIntersectionOf(ObjectComplementOf(n0:C84) ObjectComplementOf(n0:C86)))
++EquivalentClasses(n0:C90 ObjectSomeValuesFrom(n0:R1 ObjectComplementOf(n0:C88)))
++EquivalentClasses(n0:C92 ObjectSomeValuesFrom(n0:R1 n0:C90))
++EquivalentClasses(n0:C94 ObjectSomeValuesFrom(n0:R1 n0:C92))
++EquivalentClasses(n0:C96 ObjectSomeValuesFrom(n0:R1 n0:C94))
++EquivalentClasses(n0:C98 ObjectIntersectionOf(n0:C82 ObjectComplementOf(n0:C96)))
++EquivalentClasses(n0:TEST ObjectIntersectionOf(n0:C108 n0:C130))
++ClassAssertion(n0:TEST n0:V16439)
++ClassAssertion(owl:Thing n0:V16439)
++ClassAssertion(ObjectComplementOf(n0:C100) n0:V16439)
++ClassAssertion(ObjectAllValuesFrom(n0:R1 n0:C98) n0:V16439)
++ObjectPropertyAssertion(n0:R1 n0:V16439 n0:V16440)
++ObjectPropertyAssertion(n0:R1 n0:V16439 n0:V16441)
++ObjectPropertyAssertion(n0:R1 n0:V16439 n0:V16442)
++ClassAssertion(owl:Thing n0:V16440)
++ClassAssertion(ObjectComplementOf(n0:C102) n0:V16440)
++ClassAssertion(ObjectComplementOf(n0:C78) n0:V16440)
++ClassAssertion(ObjectComplementOf(n0:C96) n0:V16440)
++ClassAssertion(ObjectAllValuesFrom(n0:R1 n0:C76) n0:V16440)
++ClassAssertion(ObjectAllValuesFrom(n0:R1 ObjectComplementOf(n0:C94)) n0:V16440)
++ObjectPropertyAssertion(n0:R1 n0:V16440 n0:V16463)
++ClassAssertion(owl:Thing n0:V16441)
++ClassAssertion(owl:Thing n0:V16442)
++ClassAssertion(n0:TOP n0:V16448)
++ClassAssertion(owl:Thing n0:V16448)
++ClassAssertion(ObjectComplementOf(n0:C36) n0:V16448)
++ClassAssertion(ObjectComplementOf(n0:C52) n0:V16448)
++ClassAssertion(ObjectComplementOf(n0:C70) n0:V16448)
++ClassAssertion(ObjectComplementOf(n0:C90) n0:V16448)
++ClassAssertion(ObjectAllValuesFrom(n0:R1 n0:C34) n0:V16448)
++ClassAssertion(ObjectAllValuesFrom(n0:R1 n0:C50) n0:V16448)
++ClassAssertion(ObjectAllValuesFrom(n0:R1 n0:C68) n0:V16448)
++ClassAssertion(ObjectAllValuesFrom(n0:R1 n0:C88) n0:V16448)
++ObjectPropertyAssertion(n0:R1 n0:V16448 n0:V16449)
++ClassAssertion(owl:Thing n0:V16449)
++ClassAssertion(owl:Thing n0:V16453)
++ClassAssertion(ObjectComplementOf(n0:C16) n0:V16453)
++ClassAssertion(ObjectComplementOf(n0:C58) n0:V16453)
++ClassAssertion(ObjectComplementOf(n0:C74) n0:V16453)
++ClassAssertion(ObjectComplementOf(n0:C94) n0:V16453)
++ClassAssertion(ObjectAllValuesFrom(n0:R1 n0:C56) n0:V16453)
++ClassAssertion(ObjectAllValuesFrom(n0:R1 ObjectComplementOf(n0:C72)) n0:V16453)
++ClassAssertion(ObjectAllValuesFrom(n0:R1 ObjectComplementOf(n0:C92)) n0:V16453)
++ObjectPropertyAssertion(n0:R1 n0:V16453 n0:V16461)
++ClassAssertion(owl:Thing n0:V16455)
++ClassAssertion(ObjectComplementOf(n0:C12) n0:V16455)
++ClassAssertion(ObjectComplementOf(n0:C40) n0:V16455)
++ClassAssertion(ObjectComplementOf(n0:C54) n0:V16455)
++ClassAssertion(ObjectComplementOf(n0:C72) n0:V16455)
++ClassAssertion(ObjectComplementOf(n0:C92) n0:V16455)
++ClassAssertion(ObjectAllValuesFrom(n0:R1 n0:C38) n0:V16455)
++ClassAssertion(ObjectAllValuesFrom(n0:R1 ObjectComplementOf(n0:C52)) n0:V16455)
++ClassAssertion(ObjectAllValuesFrom(n0:R1 ObjectComplementOf(n0:C70)) n0:V16455)
++ClassAssertion(ObjectAllValuesFrom(n0:R1 ObjectComplementOf(n0:C90)) n0:V16455)
++ObjectPropertyAssertion(n0:R1 n0:V16455 n0:V16460)
++ClassAssertion(n0:TOP n0:V16457)
++ClassAssertion(owl:Thing n0:V16457)
++ClassAssertion(ObjectComplementOf(n0:C36) n0:V16457)
++ClassAssertion(ObjectComplementOf(n0:C52) n0:V16457)
++ClassAssertion(ObjectComplementOf(n0:C70) n0:V16457)
++ClassAssertion(ObjectComplementOf(n0:C8) n0:V16457)
++ClassAssertion(ObjectComplementOf(n0:C90) n0:V16457)
++ClassAssertion(ObjectAllValuesFrom(n0:R1 n0:C34) n0:V16457)
++ClassAssertion(ObjectAllValuesFrom(n0:R1 n0:C50) n0:V16457)
++ClassAssertion(ObjectAllValuesFrom(n0:R1 n0:C68) n0:V16457)
++ClassAssertion(ObjectAllValuesFrom(n0:R1 n0:C88) n0:V16457)
++ClassAssertion(n0:C12 n0:V16459)
++ClassAssertion(n0:C4 n0:V16459)
++ClassAssertion(owl:Thing n0:V16459)
++ClassAssertion(ObjectComplementOf(n0:C10) n0:V16459)
++ClassAssertion(ObjectComplementOf(n0:C14) n0:V16459)
++ClassAssertion(ObjectComplementOf(n0:C18) n0:V16459)
++ClassAssertion(ObjectComplementOf(n0:C2) n0:V16459)
++ClassAssertion(ObjectComplementOf(n0:C30) n0:V16459)
++ClassAssertion(ObjectComplementOf(n0:C32) n0:V16459)
++ClassAssertion(ObjectComplementOf(n0:C46) n0:V16459)
++ClassAssertion(ObjectComplementOf(n0:C48) n0:V16459)
++ClassAssertion(ObjectComplementOf(n0:C6) n0:V16459)
++ClassAssertion(ObjectComplementOf(n0:C64) n0:V16459)
++ClassAssertion(ObjectComplementOf(n0:C66) n0:V16459)
++ClassAssertion(ObjectComplementOf(n0:C8) n0:V16459)
++ClassAssertion(ObjectComplementOf(n0:C84) n0:V16459)
++ClassAssertion(ObjectComplementOf(n0:C86) n0:V16459)
++ClassAssertion(n0:TOP n0:V16460)
++ClassAssertion(owl:Thing n0:V16460)
++ClassAssertion(ObjectComplementOf(n0:C36) n0:V16460)
++ClassAssertion(ObjectComplementOf(n0:C52) n0:V16460)
++ClassAssertion(ObjectComplementOf(n0:C70) n0:V16460)
++ClassAssertion(ObjectComplementOf(n0:C8) n0:V16460)
++ClassAssertion(ObjectComplementOf(n0:C90) n0:V16460)
++ClassAssertion(ObjectAllValuesFrom(n0:R1 n0:C34) n0:V16460)
++ClassAssertion(ObjectAllValuesFrom(n0:R1 n0:C50) n0:V16460)
++ClassAssertion(ObjectAllValuesFrom(n0:R1 n0:C68) n0:V16460)
++ClassAssertion(ObjectAllValuesFrom(n0:R1 n0:C88) n0:V16460)
++ClassAssertion(owl:Thing n0:V16461)
++ClassAssertion(ObjectComplementOf(n0:C12) n0:V16461)
++ClassAssertion(ObjectComplementOf(n0:C40) n0:V16461)
++ClassAssertion(ObjectComplementOf(n0:C54) n0:V16461)
++ClassAssertion(ObjectComplementOf(n0:C72) n0:V16461)
++ClassAssertion(ObjectComplementOf(n0:C92) n0:V16461)
++ClassAssertion(ObjectAllValuesFrom(n0:R1 n0:C38) n0:V16461)
++ClassAssertion(ObjectAllValuesFrom(n0:R1 ObjectComplementOf(n0:C52)) n0:V16461)
++ClassAssertion(ObjectAllValuesFrom(n0:R1 ObjectComplementOf(n0:C70)) n0:V16461)
++ClassAssertion(ObjectAllValuesFrom(n0:R1 ObjectComplementOf(n0:C90)) n0:V16461)
++ObjectPropertyAssertion(n0:R1 n0:V16461 n0:V16462)
++ClassAssertion(n0:TOP n0:V16462)
++ClassAssertion(owl:Thing n0:V16462)
++ClassAssertion(ObjectComplementOf(n0:C36) n0:V16462)
++ClassAssertion(ObjectComplementOf(n0:C52) n0:V16462)
++ClassAssertion(ObjectComplementOf(n0:C70) n0:V16462)
++ClassAssertion(ObjectComplementOf(n0:C8) n0:V16462)
++ClassAssertion(ObjectComplementOf(n0:C90) n0:V16462)
++ClassAssertion(ObjectAllValuesFrom(n0:R1 n0:C34) n0:V16462)
++ClassAssertion(ObjectAllValuesFrom(n0:R1 n0:C50) n0:V16462)
++ClassAssertion(ObjectAllValuesFrom(n0:R1 n0:C68) n0:V16462)
++ClassAssertion(ObjectAllValuesFrom(n0:R1 n0:C88) n0:V16462)
++ClassAssertion(owl:Thing n0:V16463)
++ClassAssertion(ObjectComplementOf(n0:C16) n0:V16463)
++ClassAssertion(ObjectComplementOf(n0:C58) n0:V16463)
++ClassAssertion(ObjectComplementOf(n0:C74) n0:V16463)
++ClassAssertion(ObjectComplementOf(n0:C94) n0:V16463)
++ClassAssertion(ObjectAllValuesFrom(n0:R1 n0:C56) n0:V16463)
++ClassAssertion(ObjectAllValuesFrom(n0:R1 ObjectComplementOf(n0:C72)) n0:V16463)
++ClassAssertion(ObjectAllValuesFrom(n0:R1 ObjectComplementOf(n0:C92)) n0:V16463)
++ObjectPropertyAssertion(n0:R1 n0:V16463 n0:V16464)
++ClassAssertion(owl:Thing n0:V16464)
++ClassAssertion(ObjectComplementOf(n0:C12) n0:V16464)
++ClassAssertion(ObjectComplementOf(n0:C40) n0:V16464)
++ClassAssertion(ObjectComplementOf(n0:C54) n0:V16464)
++ClassAssertion(ObjectComplementOf(n0:C72) n0:V16464)
++ClassAssertion(ObjectComplementOf(n0:C92) n0:V16464)
++ClassAssertion(ObjectAllValuesFrom(n0:R1 n0:C38) n0:V16464)
++ClassAssertion(ObjectAllValuesFrom(n0:R1 ObjectComplementOf(n0:C52)) n0:V16464)
++ClassAssertion(ObjectAllValuesFrom(n0:R1 ObjectComplementOf(n0:C70)) n0:V16464)
++ClassAssertion(ObjectAllValuesFrom(n0:R1 ObjectComplementOf(n0:C90)) n0:V16464)
++ObjectPropertyAssertion(n0:R1 n0:V16464 n0:V16465)
++ClassAssertion(n0:TOP n0:V16465)
++ClassAssertion(owl:Thing n0:V16465)
++ClassAssertion(ObjectComplementOf(n0:C36) n0:V16465)
++ClassAssertion(ObjectComplementOf(n0:C52) n0:V16465)
++ClassAssertion(ObjectComplementOf(n0:C70) n0:V16465)
++ClassAssertion(ObjectComplementOf(n0:C8) n0:V16465)
++ClassAssertion(ObjectComplementOf(n0:C90) n0:V16465)
++ClassAssertion(ObjectAllValuesFrom(n0:R1 n0:C34) n0:V16465)
++ClassAssertion(ObjectAllValuesFrom(n0:R1 n0:C50) n0:V16465)
++ClassAssertion(ObjectAllValuesFrom(n0:R1 n0:C68) n0:V16465)
++ClassAssertion(ObjectAllValuesFrom(n0:R1 n0:C88) n0:V16465)
++)
+diff --git a/crates/owl-dl-reasoner/tests/fixtures/finite_consistency/606.ofn b/crates/owl-dl-reasoner/tests/fixtures/finite_consistency/606.ofn
+new file mode 100644
+index 0000000000000000000000000000000000000000..ae11559ce476a691af861367ef5cdd97d6fdbe8e
+--- /dev/null
++++ b/crates/owl-dl-reasoner/tests/fixtures/finite_consistency/606.ofn
+@@ -0,0 +1,56 @@
++Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
++Prefix(n0:=<http://oiled.man.example.net/test#>)
++Prefix(n1:=<http://www.w3.org/2002/03owlt/description-logic/consistent606#>)
++Ontology(
++Declaration(Class(n0:Satisfiable))
++Declaration(Class(n0:p1))
++Declaration(Class(n0:p2))
++Declaration(Class(n0:p2.comp))
++Declaration(Class(n0:p3))
++Declaration(Class(n0:p3.comp))
++Declaration(Class(n0:p4))
++Declaration(Class(n0:p4.comp))
++Declaration(Class(n0:p5))
++Declaration(Class(n0:p5.comp))
++Declaration(Class(n1:A.14))
++Declaration(Class(n1:C.1))
++Declaration(Class(n1:C.1.comp))
++Declaration(Class(n1:C.2))
++Declaration(Class(n1:C.2.comp))
++Declaration(Class(n1:C.3))
++Declaration(Class(n1:C.3.comp))
++Declaration(ObjectProperty(n0:invR))
++Declaration(ObjectProperty(n0:r))
++Declaration(ObjectProperty(n1:P.2))
++Declaration(ObjectProperty(n1:P.4))
++Declaration(ObjectProperty(n1:P.6))
++Declaration(DataProperty(n1:P.1))
++Declaration(DataProperty(n1:P.3))
++Declaration(DataProperty(n1:P.5))
++Declaration(DataProperty(n1:P.7))
++InverseObjectProperties(n0:invR n0:r)
++EquivalentClasses(n0:Satisfiable ObjectSomeValuesFrom(n0:invR n1:A.14))
++SubClassOf(n0:p1 n1:C.1)
++EquivalentClasses(n0:p2 DataMinCardinality(1 n1:P.5))
++SubClassOf(n0:p2 n1:C.2)
++EquivalentClasses(n0:p2.comp DataExactCardinality(0 n1:P.5))
++EquivalentClasses(n0:p3 ObjectMinCardinality(1 n1:P.6))
++SubClassOf(n0:p3 n1:C.3)
++EquivalentClasses(n0:p3.comp ObjectMaxCardinality(0 n1:P.6))
++EquivalentClasses(n0:p4 DataExactCardinality(0 n1:P.7))
++SubClassOf(n0:p4 n0:p5.comp)
++EquivalentClasses(n0:p4.comp DataMinCardinality(1 n1:P.7))
++EquivalentClasses(n0:p5 ObjectExactCardinality(0 n1:P.4))
++EquivalentClasses(n0:p5.comp ObjectMinCardinality(1 n1:P.4))
++EquivalentClasses(n1:A.14 ObjectIntersectionOf(ObjectSomeValuesFrom(n0:r n0:p1) ObjectMaxCardinality(1 n0:r)))
++EquivalentClasses(n1:C.1 ObjectIntersectionOf(n0:p2.comp n0:p3.comp n0:p4.comp n0:p5.comp))
++EquivalentClasses(n1:C.1 DataMinCardinality(1 n1:P.1))
++EquivalentClasses(n1:C.1.comp DataMaxCardinality(0 n1:P.1))
++EquivalentClasses(n1:C.2 ObjectIntersectionOf(n0:p3.comp n0:p4.comp n0:p5.comp))
++EquivalentClasses(n1:C.2 ObjectExactCardinality(0 n1:P.2))
++EquivalentClasses(n1:C.2.comp ObjectMinCardinality(1 n1:P.2))
++EquivalentClasses(n1:C.3 ObjectIntersectionOf(n0:p4.comp n0:p5.comp))
++EquivalentClasses(n1:C.3 DataExactCardinality(0 n1:P.3))
++EquivalentClasses(n1:C.3.comp DataMinCardinality(1 n1:P.3))
++ClassAssertion(n0:Satisfiable _:genid2147486570)
++)
+diff --git a/crates/owl-dl-reasoner/tests/fixtures/finite_consistency/661.ofn b/crates/owl-dl-reasoner/tests/fixtures/finite_consistency/661.ofn
+new file mode 100644
+index 0000000000000000000000000000000000000000..25c596a19d13954a52604cf1caa7a63472b4a19f
+--- /dev/null
++++ b/crates/owl-dl-reasoner/tests/fixtures/finite_consistency/661.ofn
+@@ -0,0 +1,323 @@
++Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
++Prefix(n0:=<http://oiled.man.example.net/test#>)
++Prefix(n1:=<http://www.w3.org/2002/03owlt/description-logic/premises661#>)
++Ontology(
++Declaration(Class(n0:C10))
++Declaration(Class(n0:C10.comp))
++Declaration(Class(n0:C100))
++Declaration(Class(n0:C100.comp))
++Declaration(Class(n0:C102))
++Declaration(Class(n0:C102.comp))
++Declaration(Class(n0:C104))
++Declaration(Class(n0:C106))
++Declaration(Class(n0:C108))
++Declaration(Class(n0:C108.comp))
++Declaration(Class(n0:C110))
++Declaration(Class(n0:C110.comp))
++Declaration(Class(n0:C112))
++Declaration(Class(n0:C112.comp))
++Declaration(Class(n0:C114))
++Declaration(Class(n0:C116))
++Declaration(Class(n0:C118))
++Declaration(Class(n0:C12))
++Declaration(Class(n0:C12.comp))
++Declaration(Class(n0:C120))
++Declaration(Class(n0:C122))
++Declaration(Class(n0:C124))
++Declaration(Class(n0:C126))
++Declaration(Class(n0:C128))
++Declaration(Class(n0:C130))
++Declaration(Class(n0:C130.comp))
++Declaration(Class(n0:C132))
++Declaration(Class(n0:C132.comp))
++Declaration(Class(n0:C134))
++Declaration(Class(n0:C134.comp))
++Declaration(Class(n0:C136))
++Declaration(Class(n0:C136.comp))
++Declaration(Class(n0:C138))
++Declaration(Class(n0:C138.comp))
++Declaration(Class(n0:C14))
++Declaration(Class(n0:C140))
++Declaration(Class(n0:C16))
++Declaration(Class(n0:C16.comp))
++Declaration(Class(n0:C18))
++Declaration(Class(n0:C18.comp))
++Declaration(Class(n0:C2))
++Declaration(Class(n0:C2.comp))
++Declaration(Class(n0:C20))
++Declaration(Class(n0:C22))
++Declaration(Class(n0:C22.comp))
++Declaration(Class(n0:C24))
++Declaration(Class(n0:C26))
++Declaration(Class(n0:C28))
++Declaration(Class(n0:C28.comp))
++Declaration(Class(n0:C30))
++Declaration(Class(n0:C30.comp))
++Declaration(Class(n0:C32))
++Declaration(Class(n0:C32.comp))
++Declaration(Class(n0:C34))
++Declaration(Class(n0:C34.comp))
++Declaration(Class(n0:C36))
++Declaration(Class(n0:C38))
++Declaration(Class(n0:C4))
++Declaration(Class(n0:C4.comp))
++Declaration(Class(n0:C40))
++Declaration(Class(n0:C40.comp))
++Declaration(Class(n0:C42))
++Declaration(Class(n0:C44))
++Declaration(Class(n0:C46))
++Declaration(Class(n0:C46.comp))
++Declaration(Class(n0:C48))
++Declaration(Class(n0:C48.comp))
++Declaration(Class(n0:C50))
++Declaration(Class(n0:C50.comp))
++Declaration(Class(n0:C52))
++Declaration(Class(n0:C54))
++Declaration(Class(n0:C56))
++Declaration(Class(n0:C58))
++Declaration(Class(n0:C6))
++Declaration(Class(n0:C60))
++Declaration(Class(n0:C62))
++Declaration(Class(n0:C64))
++Declaration(Class(n0:C66))
++Declaration(Class(n0:C68))
++Declaration(Class(n0:C68.comp))
++Declaration(Class(n0:C70))
++Declaration(Class(n0:C72))
++Declaration(Class(n0:C72.comp))
++Declaration(Class(n0:C74))
++Declaration(Class(n0:C76))
++Declaration(Class(n0:C76.comp))
++Declaration(Class(n0:C78))
++Declaration(Class(n0:C78.comp))
++Declaration(Class(n0:C8))
++Declaration(Class(n0:C8.comp))
++Declaration(Class(n0:C80))
++Declaration(Class(n0:C82))
++Declaration(Class(n0:C82.comp))
++Declaration(Class(n0:C84))
++Declaration(Class(n0:C84.comp))
++Declaration(Class(n0:C86))
++Declaration(Class(n0:C86.comp))
++Declaration(Class(n0:C88))
++Declaration(Class(n0:C88.comp))
++Declaration(Class(n0:C90))
++Declaration(Class(n0:C90.comp))
++Declaration(Class(n0:C92))
++Declaration(Class(n0:C92.comp))
++Declaration(Class(n0:C94))
++Declaration(Class(n0:C94.comp))
++Declaration(Class(n0:C96))
++Declaration(Class(n0:C96.comp))
++Declaration(Class(n0:C98))
++Declaration(Class(n0:C98.comp))
++Declaration(Class(n0:TEST))
++Declaration(ObjectProperty(n0:R1))
++Declaration(ObjectProperty(n1:P.12))
++Declaration(ObjectProperty(n1:P.14))
++Declaration(ObjectProperty(n1:P.16))
++Declaration(ObjectProperty(n1:P.2))
++Declaration(ObjectProperty(n1:P.20))
++Declaration(ObjectProperty(n1:P.22))
++Declaration(ObjectProperty(n1:P.24))
++Declaration(ObjectProperty(n1:P.28))
++Declaration(ObjectProperty(n1:P.30))
++Declaration(ObjectProperty(n1:P.36))
++Declaration(ObjectProperty(n1:P.38))
++Declaration(ObjectProperty(n1:P.4))
++Declaration(ObjectProperty(n1:P.44))
++Declaration(ObjectProperty(n1:P.46))
++Declaration(ObjectProperty(n1:P.48))
++Declaration(ObjectProperty(n1:P.52))
++Declaration(ObjectProperty(n1:P.56))
++Declaration(ObjectProperty(n1:P.6))
++Declaration(ObjectProperty(n1:P.64))
++Declaration(ObjectProperty(n1:P.8))
++Declaration(DataProperty(n1:P.1))
++Declaration(DataProperty(n1:P.11))
++Declaration(DataProperty(n1:P.13))
++Declaration(DataProperty(n1:P.15))
++Declaration(DataProperty(n1:P.21))
++Declaration(DataProperty(n1:P.25))
++Declaration(DataProperty(n1:P.29))
++Declaration(DataProperty(n1:P.3))
++Declaration(DataProperty(n1:P.35))
++Declaration(DataProperty(n1:P.37))
++Declaration(DataProperty(n1:P.39))
++Declaration(DataProperty(n1:P.45))
++Declaration(DataProperty(n1:P.47))
++Declaration(DataProperty(n1:P.49))
++Declaration(DataProperty(n1:P.53))
++Declaration(DataProperty(n1:P.63))
++Declaration(DataProperty(n1:P.65))
++Declaration(DataProperty(n1:P.7))
++Declaration(DataProperty(n1:P.9))
++Declaration(NamedIndividual(n0:V822576))
++EquivalentClasses(n0:C10 ObjectMaxCardinality(0 n1:P.16))
++EquivalentClasses(n0:C10.comp ObjectMinCardinality(1 n1:P.16))
++EquivalentClasses(n0:C100 ObjectSomeValuesFrom(n0:R1 n0:C98))
++EquivalentClasses(n0:C100 DataExactCardinality(0 n1:P.49))
++EquivalentClasses(n0:C100.comp DataMinCardinality(1 n1:P.49))
++EquivalentClasses(n0:C102 ObjectIntersectionOf(n0:C100 n0:C34))
++EquivalentClasses(n0:C102 DataMinCardinality(1 n1:P.35))
++EquivalentClasses(n0:C102.comp DataExactCardinality(0 n1:P.35))
++EquivalentClasses(n0:C104 ObjectIntersectionOf(n0:C34 n0:C4))
++EquivalentClasses(n0:C106 ObjectSomeValuesFrom(n0:R1 n0:C104))
++EquivalentClasses(n0:C108 ObjectIntersectionOf(n0:C106 n0:C34.comp))
++EquivalentClasses(n0:C108 ObjectMinCardinality(1 n1:P.36))
++EquivalentClasses(n0:C108.comp ObjectMaxCardinality(0 n1:P.36))
++EquivalentClasses(n0:C110 ObjectIntersectionOf(n0:C102.comp n0:C108.comp))
++EquivalentClasses(n0:C110 DataExactCardinality(0 n1:P.37))
++EquivalentClasses(n0:C110.comp DataMinCardinality(1 n1:P.37))
++EquivalentClasses(n0:C112 ObjectIntersectionOf(n0:C110.comp n0:C4))
++EquivalentClasses(n0:C112 DataMinCardinality(1 n1:P.39))
++EquivalentClasses(n0:C112.comp DataExactCardinality(0 n1:P.39))
++EquivalentClasses(n0:C114 ObjectIntersectionOf(n0:C112.comp n0:C96.comp))
++EquivalentClasses(n0:C116 ObjectIntersectionOf(n0:C114 n0:C80))
++EquivalentClasses(n0:C118 ObjectIntersectionOf(n0:C10.comp n0:C4))
++EquivalentClasses(n0:C12 ObjectIntersectionOf(n0:C10 n0:C4.comp))
++EquivalentClasses(n0:C12 DataMinCardinality(1 n1:P.3))
++EquivalentClasses(n0:C12.comp DataExactCardinality(0 n1:P.3))
++EquivalentClasses(n0:C120 ObjectIntersectionOf(n0:C118 n0:C34))
++EquivalentClasses(n0:C122 ObjectSomeValuesFrom(n0:R1 n0:C120))
++EquivalentClasses(n0:C124 ObjectIntersectionOf(n0:C10.comp n0:C4))
++EquivalentClasses(n0:C126 ObjectIntersectionOf(n0:C124 n0:C34.comp))
++EquivalentClasses(n0:C128 ObjectSomeValuesFrom(n0:R1 n0:C126))
++EquivalentClasses(n0:C130 ObjectIntersectionOf(n0:C122 n0:C128))
++EquivalentClasses(n0:C130 ObjectMinCardinality(1 n1:P.44))
++EquivalentClasses(n0:C130.comp ObjectExactCardinality(0 n1:P.44))
++EquivalentClasses(n0:C132 ObjectIntersectionOf(n0:C2 n0:C4.comp))
++EquivalentClasses(n0:C132 ObjectMinCardinality(1 n1:P.48))
++EquivalentClasses(n0:C132.comp ObjectExactCardinality(0 n1:P.48))
++EquivalentClasses(n0:C134 ObjectIntersectionOf(n0:C130.comp n0:C132))
++EquivalentClasses(n0:C134 DataMinCardinality(1 n1:P.45))
++EquivalentClasses(n0:C134.comp DataExactCardinality(0 n1:P.45))
++EquivalentClasses(n0:C136 ObjectIntersectionOf(n0:C116 n0:C134.comp))
++EquivalentClasses(n0:C136 ObjectMaxCardinality(0 n1:P.46))
++EquivalentClasses(n0:C136.comp ObjectMinCardinality(1 n1:P.46))
++EquivalentClasses(n0:C138 ObjectSomeValuesFrom(n0:R1 n0:C136.comp))
++EquivalentClasses(n0:C138 DataMinCardinality(1 n1:P.47))
++EquivalentClasses(n0:C138.comp DataExactCardinality(0 n1:P.47))
++EquivalentClasses(n0:C14 ObjectIntersectionOf(n0:C12.comp n0:C8.comp))
++EquivalentClasses(n0:C140 ObjectIntersectionOf(n0:C138.comp n0:C74))
++EquivalentClasses(n0:C16 ObjectExactCardinality(0 n1:P.4))
++EquivalentClasses(n0:C16.comp ObjectMinCardinality(1 n1:P.4))
++EquivalentClasses(n0:C18 ObjectIntersectionOf(n0:C16.comp n0:C2))
++EquivalentClasses(n0:C18 ObjectMinCardinality(1 n1:P.56))
++EquivalentClasses(n0:C18.comp ObjectMaxCardinality(0 n1:P.56))
++EquivalentClasses(n0:C2 ObjectExactCardinality(0 n1:P.22))
++EquivalentClasses(n0:C2.comp ObjectMinCardinality(1 n1:P.22))
++EquivalentClasses(n0:C20 ObjectSomeValuesFrom(n0:R1 n0:C18))
++EquivalentClasses(n0:C22 ObjectIntersectionOf(n0:C16 n0:C20))
++EquivalentClasses(n0:C22 ObjectMinCardinality(1 n1:P.6))
++EquivalentClasses(n0:C22.comp ObjectMaxCardinality(0 n1:P.6))
++EquivalentClasses(n0:C24 ObjectIntersectionOf(n0:C16 n0:C2))
++EquivalentClasses(n0:C26 ObjectSomeValuesFrom(n0:R1 n0:C24))
++EquivalentClasses(n0:C28 ObjectIntersectionOf(n0:C16.comp n0:C26))
++EquivalentClasses(n0:C28 DataExactCardinality(0 n1:P.7))
++EquivalentClasses(n0:C28.comp DataMinCardinality(1 n1:P.7))
++EquivalentClasses(n0:C30 ObjectIntersectionOf(n0:C22.comp n0:C28.comp))
++EquivalentClasses(n0:C30 ObjectMinCardinality(1 n1:P.8))
++EquivalentClasses(n0:C30.comp ObjectExactCardinality(0 n1:P.8))
++EquivalentClasses(n0:C32 ObjectIntersectionOf(n0:C2 n0:C30.comp))
++EquivalentClasses(n0:C32 ObjectMinCardinality(1 n1:P.14))
++EquivalentClasses(n0:C32.comp ObjectExactCardinality(0 n1:P.14))
++EquivalentClasses(n0:C34 DataMinCardinality(1 n1:P.9))
++EquivalentClasses(n0:C34.comp DataExactCardinality(0 n1:P.9))
++EquivalentClasses(n0:C36 ObjectIntersectionOf(n0:C34.comp n0:C4))
++EquivalentClasses(n0:C38 ObjectSomeValuesFrom(n0:R1 n0:C36))
++EquivalentClasses(n0:C4 DataMaxCardinality(0 n1:P.1))
++EquivalentClasses(n0:C4.comp DataMinCardinality(1 n1:P.1))
++EquivalentClasses(n0:C40 ObjectIntersectionOf(n0:C34 n0:C38))
++EquivalentClasses(n0:C40 DataMinCardinality(1 n1:P.11))
++EquivalentClasses(n0:C40.comp DataMaxCardinality(0 n1:P.11))
++EquivalentClasses(n0:C42 ObjectIntersectionOf(n0:C34 n0:C4))
++EquivalentClasses(n0:C44 ObjectSomeValuesFrom(n0:R1 n0:C42))
++EquivalentClasses(n0:C46 ObjectIntersectionOf(n0:C34.comp n0:C44))
++EquivalentClasses(n0:C46 ObjectMinCardinality(1 n1:P.12))
++EquivalentClasses(n0:C46.comp ObjectExactCardinality(0 n1:P.12))
++EquivalentClasses(n0:C48 ObjectIntersectionOf(n0:C40.comp n0:C46.comp))
++EquivalentClasses(n0:C48 DataExactCardinality(0 n1:P.13))
++EquivalentClasses(n0:C48.comp DataMinCardinality(1 n1:P.13))
++EquivalentClasses(n0:C50 ObjectIntersectionOf(n0:C4 n0:C48.comp))
++EquivalentClasses(n0:C50 DataMinCardinality(1 n1:P.15))
++EquivalentClasses(n0:C50.comp DataExactCardinality(0 n1:P.15))
++EquivalentClasses(n0:C52 ObjectIntersectionOf(n0:C32.comp n0:C50.comp))
++EquivalentClasses(n0:C54 ObjectIntersectionOf(n0:C14 n0:C52))
++EquivalentClasses(n0:C56 ObjectIntersectionOf(n0:C10.comp n0:C4))
++EquivalentClasses(n0:C58 ObjectIntersectionOf(n0:C34 n0:C56))
++EquivalentClasses(n0:C6 ObjectIntersectionOf(n0:C2 n0:C4.comp))
++EquivalentClasses(n0:C60 ObjectSomeValuesFrom(n0:R1 n0:C58))
++EquivalentClasses(n0:C62 ObjectIntersectionOf(n0:C10.comp n0:C4))
++EquivalentClasses(n0:C64 ObjectIntersectionOf(n0:C34.comp n0:C62))
++EquivalentClasses(n0:C66 ObjectSomeValuesFrom(n0:R1 n0:C64))
++EquivalentClasses(n0:C68 ObjectIntersectionOf(n0:C60 n0:C66))
++EquivalentClasses(n0:C68 ObjectMinCardinality(1 n1:P.20))
++EquivalentClasses(n0:C68.comp ObjectExactCardinality(0 n1:P.20))
++EquivalentClasses(n0:C70 ObjectIntersectionOf(n0:C2 n0:C4.comp))
++EquivalentClasses(n0:C72 ObjectIntersectionOf(n0:C68.comp n0:C70))
++EquivalentClasses(n0:C72 DataMinCardinality(1 n1:P.21))
++EquivalentClasses(n0:C72.comp DataMaxCardinality(0 n1:P.21))
++EquivalentClasses(n0:C74 ObjectIntersectionOf(n0:C54 n0:C72.comp))
++EquivalentClasses(n0:C76 ObjectIntersectionOf(n0:C2.comp n0:C4))
++EquivalentClasses(n0:C76 ObjectMinCardinality(1 n1:P.24))
++EquivalentClasses(n0:C76.comp ObjectExactCardinality(0 n1:P.24))
++EquivalentClasses(n0:C78 ObjectIntersectionOf(n0:C10 n0:C4.comp))
++EquivalentClasses(n0:C78 DataExactCardinality(0 n1:P.25))
++EquivalentClasses(n0:C78.comp DataMinCardinality(1 n1:P.25))
++EquivalentClasses(n0:C8 ObjectIntersectionOf(n0:C2.comp n0:C4))
++EquivalentClasses(n0:C8 ObjectMinCardinality(1 n1:P.2))
++EquivalentClasses(n0:C8.comp ObjectExactCardinality(0 n1:P.2))
++EquivalentClasses(n0:C80 ObjectIntersectionOf(n0:C76.comp n0:C78.comp))
++EquivalentClasses(n0:C82 ObjectIntersectionOf(n0:C16.comp n0:C2))
++EquivalentClasses(n0:C82 DataMinCardinality(1 n1:P.65))
++EquivalentClasses(n0:C82.comp DataExactCardinality(0 n1:P.65))
++EquivalentClasses(n0:C84 ObjectSomeValuesFrom(n0:R1 n0:C82))
++EquivalentClasses(n0:C84 DataMinCardinality(1 n1:P.53))
++EquivalentClasses(n0:C84.comp DataExactCardinality(0 n1:P.53))
++EquivalentClasses(n0:C86 ObjectIntersectionOf(n0:C16 n0:C84))
++EquivalentClasses(n0:C86 ObjectExactCardinality(0 n1:P.28))
++EquivalentClasses(n0:C86.comp ObjectMinCardinality(1 n1:P.28))
++EquivalentClasses(n0:C88 ObjectIntersectionOf(n0:C16 n0:C2))
++EquivalentClasses(n0:C88 ObjectExactCardinality(0 n1:P.64))
++EquivalentClasses(n0:C88.comp ObjectMinCardinality(1 n1:P.64))
++EquivalentClasses(n0:C90 ObjectSomeValuesFrom(n0:R1 n0:C88))
++EquivalentClasses(n0:C90 ObjectExactCardinality(0 n1:P.52))
++EquivalentClasses(n0:C90.comp ObjectMinCardinality(1 n1:P.52))
++EquivalentClasses(n0:C92 ObjectIntersectionOf(n0:C16.comp n0:C90))
++EquivalentClasses(n0:C92 DataMinCardinality(1 n1:P.29))
++EquivalentClasses(n0:C92.comp DataExactCardinality(0 n1:P.29))
++EquivalentClasses(n0:C94 ObjectIntersectionOf(n0:C86.comp n0:C92.comp))
++EquivalentClasses(n0:C94 ObjectMinCardinality(1 n1:P.30))
++EquivalentClasses(n0:C94.comp ObjectExactCardinality(0 n1:P.30))
++EquivalentClasses(n0:C96 ObjectIntersectionOf(n0:C2 n0:C94.comp))
++EquivalentClasses(n0:C96 ObjectMinCardinality(1 n1:P.38))
++EquivalentClasses(n0:C96.comp ObjectExactCardinality(0 n1:P.38))
++EquivalentClasses(n0:C98 ObjectIntersectionOf(n0:C34.comp n0:C4))
++EquivalentClasses(n0:C98 DataMinCardinality(1 n1:P.63))
++EquivalentClasses(n0:C98.comp DataExactCardinality(0 n1:P.63))
++EquivalentClasses(n0:TEST ObjectIntersectionOf(n0:C140 n0:C6))
++ClassAssertion(n0:C10.comp n0:V822576)
++ClassAssertion(n0:C100.comp n0:V822576)
++ClassAssertion(n0:C102.comp n0:V822576)
++ClassAssertion(n0:C108.comp n0:V822576)
++ClassAssertion(n0:C112.comp n0:V822576)
++ClassAssertion(n0:C132.comp n0:V822576)
++ClassAssertion(n0:C134.comp n0:V822576)
++ClassAssertion(n0:C16 n0:V822576)
++ClassAssertion(n0:C18.comp n0:V822576)
++ClassAssertion(n0:C2 n0:V822576)
++ClassAssertion(n0:C34 n0:V822576)
++ClassAssertion(n0:C4 n0:V822576)
++ClassAssertion(n0:C76.comp n0:V822576)
++ClassAssertion(n0:C78.comp n0:V822576)
++ClassAssertion(n0:C84.comp n0:V822576)
++ClassAssertion(n0:C86.comp n0:V822576)
++ClassAssertion(n0:C90.comp n0:V822576)
++ClassAssertion(n0:C92.comp n0:V822576)
++ClassAssertion(n0:C96.comp n0:V822576)
++ClassAssertion(owl:Thing n0:V822576)
++ClassAssertion(ObjectAllValuesFrom(n0:R1 n0:C82.comp) n0:V822576)
++ClassAssertion(ObjectAllValuesFrom(n0:R1 n0:C88.comp) n0:V822576)
++ClassAssertion(ObjectAllValuesFrom(n0:R1 n0:C98.comp) n0:V822576)
++)

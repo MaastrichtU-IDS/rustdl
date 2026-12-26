@@ -1,0 +1,69 @@
+diff --git a/crates/owl-dl-reasoner/src/lib.rs b/crates/owl-dl-reasoner/src/lib.rs
+index 02ac0a23f06611a32be18617a60926ac4d0944da..0e5533e413d05bacbfaa07c64a774b261d2a6d3c 100644
+--- a/crates/owl-dl-reasoner/src/lib.rs
++++ b/crates/owl-dl-reasoner/src/lib.rs
+@@ -992,6 +992,9 @@ pub(crate) fn seed_input<'o>(
+ }
+ 
+ pub(crate) fn wedge_input(internal: &InternalOntology) -> owl_dl_core::nonsimple::Encoded<'_> {
++    if std::env::var_os("PRT").is_some(){
++    for (id, name) in internal.vocabulary.classes(){ eprintln!("{id:?} {name}"); }
++    for (id, name) in internal.vocabulary.roles(){ eprintln!("{id:?} {name}"); }}
+     use owl_dl_core::nonsimple::{Encoded, encode_enabled, encode_ref, max_added_axioms};
+     if !encode_enabled() {
+         return Encoded::disabled(internal);
+diff --git a/crates/owl-dl-tableau/src/hyper.rs b/crates/owl-dl-tableau/src/hyper.rs
+index 9d4aafede89b8587f1a4bad3e582b4d0a157dc0a..adcdd7c48a24e1739109bd650a8b3cc82100e823 100644
+--- a/crates/owl-dl-tableau/src/hyper.rs
++++ b/crates/owl-dl-tableau/src/hyper.rs
+@@ -4275,6 +4275,13 @@ impl<'c> HyperEngine<'c> {
+                             continue;
+                         }
+                     }
++                    let exp = std::env::var("EXP").unwrap_or_default();
++                    if exp.contains("fold") && np==mp && self.resolve(m_hnode)==np {continue;}
++                    if exp.contains("parent") && self.nodes[np.index()].labels != self.nodes[mp.index()].labels {continue;}
++                    if exp.contains("equal") && self.nodes[n.index()].labels != self.nodes[m_hnode.index()].labels {continue;}
++                    if exp.contains("dead") && self.resolve(m_hnode)!=m_hnode {continue;}
++                    if exp.contains("sib") && np==mp {continue;}
++                    if exp.contains("neq") && self.are_neq(n,m_hnode) {continue;}
+                     compares += 1;
+                     // Cheap rejects before the label walks: a subset cannot be
+                     // longer, and its Bloom signature must be covered. Both are
+@@ -4323,6 +4330,7 @@ impl<'c> HyperEngine<'c> {
+                                 continue;
+                             }
+                         }
++                        if std::env::var_os("PRT").is_some(){eprintln!("BLOCK {:?} {:?} on {:?} {:?} parents {:?} {:?} / {:?} {:?}, neq {}, survivor {:?}",n,self.nodes[n.index()].labels,m_hnode,self.nodes[m_hnode.index()].labels,np,self.nodes[np.index()].labels,mp,self.nodes[mp.index()].labels,self.are_neq(n,m_hnode),self.resolve(m_hnode));}
+                         blocker = Some(m_hnode);
+                         break;
+                     }
+@@ -4648,7 +4656,7 @@ impl<'c> HyperEngine<'c> {
+                     // clauses), its labels, its edges both ways (role-triggered clauses,
+                     // and those anchored at a neighbour with the head on `n`). A clause
+                     // rooted further away (a sibling, the head two hops off) is not woken.
+-                    self.push_node_events(n);
++                    if std::env::var("EXP").unwrap_or_default().contains("full"){ self.seed_worklist_from_graph(); } else {self.push_node_events(n);}
+                 } else {
+                     for c in self.nodes[n.index()].labels.clone() {
+                         self.worklist.push(Event::Label(n, c));
+diff --git a/crates/owl-dl-tableau/src/hyper/block_validate.rs b/crates/owl-dl-tableau/src/hyper/block_validate.rs
+index be61ea5c7e2d9fde75438066f801dc94f21f15b9..c71466b7303b033b14617bade3858cbe934f3c22 100644
+--- a/crates/owl-dl-tableau/src/hyper/block_validate.rs
++++ b/crates/owl-dl-tableau/src/hyper/block_validate.rs
+@@ -670,6 +670,7 @@ impl HyperEngine<'_> {
+                         (counting || through(b))
+                             && !head.iter().any(|a| self.head_holds_ov(&ov, a, np, b))
+                     }) {
++                        eprintln!("invalid at {} clause {:?}",line!(), self.clause(ci));
+                         invalid = true;
+                         break;
+                     }
+@@ -725,6 +726,7 @@ impl HyperEngine<'_> {
+                         .iter()
+                         .any(|b| !head.iter().any(|a| self.head_holds_ov(&ovb, a, m, b)))
+                     {
++                        eprintln!("invalid at {} clause {:?}",line!(), self.clause(ci));
+                         invalid = true;
+                         break;
+                     }

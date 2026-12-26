@@ -1,0 +1,210 @@
+diff --git a/crates/owl-dl-cli/tests/fixtures/tableau_parent_eq/c02_mirror.ofn b/crates/owl-dl-cli/tests/fixtures/tableau_parent_eq/c02_mirror.ofn
+new file mode 100644
+index 0000000000000000000000000000000000000000..64e4121218f4fa0dd18e55f671d47cd163973547
+--- /dev/null
++++ b/crates/owl-dl-cli/tests/fixtures/tableau_parent_eq/c02_mirror.ofn
+@@ -0,0 +1,16 @@
++Prefix(:=<http://ex/#>)
++Ontology(<http://ex/c>
++Declaration(Class(:Q))
++Declaration(Class(:P))
++Declaration(Class(:X))
++Declaration(Class(:Z))
++Declaration(Class(:D))
++SubObjectPropertyOf(ObjectPropertyChain(:r :a) :t)
++SubObjectPropertyOf(ObjectPropertyChain(:r :t) :t2)
++SubClassOf(:Q ObjectSomeValuesFrom(:b :P))
++SubClassOf(:P ObjectSomeValuesFrom(ObjectInverseOf(:r) :X))
++SubClassOf(:X ObjectSomeValuesFrom(ObjectInverseOf(:r) :Z))
++SubClassOf(:X ObjectSomeValuesFrom(ObjectInverseOf(:a) :P))
++SubClassOf(:X ObjectAllValuesFrom(ObjectInverseOf(:t2) :D))
++DisjointClasses(:Z :D)
++)
+diff --git a/crates/owl-dl-cli/tests/tableau_parent_eq_cli.rs b/crates/owl-dl-cli/tests/tableau_parent_eq_cli.rs
+index 06c6c40062b264132c3648962e05d87cb714cb1a..0a1f215406843dbe007b1a21e8a84b48820e4181 100644
+--- a/crates/owl-dl-cli/tests/tableau_parent_eq_cli.rs
++++ b/crates/owl-dl-cli/tests/tableau_parent_eq_cli.rs
+@@ -1025,6 +1025,17 @@ fn the_instance_and_prove_surfaces_take_the_state_cap_retry() {
+     let _ = std::fs::remove_file(&abox);
+ }
+ 
++/// #815: only the mirrored chain's outgoing edge exposes the missed clash.
++#[test]
++fn mirrored_chain_prefix_prevents_a_false_sat_at_the_state_cap() {
++    let path = fixture("c02_mirror");
++    let env = [("RUSTDL_NONSIMPLE_MAX_STATES", "1")];
++    for iri in ["http://ex/#P", "http://ex/#Q", "http://ex/#X"] {
++        let (code, out, err) = run_bounded(&["sat", &path, iri], &env, 120);
++        assert_eq!((code, out.trim()), (Some(0), "unsat"), "{iri}: {err}");
++    }
++}
++
+ /// #674: at 64 the unused automata exceed the #791 budget. At 1 even
+ /// the reader cannot fit. In either case the tableau must check the prefix.
+ #[test]
+diff --git a/crates/owl-dl-tableau/src/lib.rs b/crates/owl-dl-tableau/src/lib.rs
+index 785f2f01c7ab013f3b1c186b6c050b96a9890362..57dc1dbc4592c0b9fb34f178c0ef73321fd2b2f3 100644
+--- a/crates/owl-dl-tableau/src/lib.rs
++++ b/crates/owl-dl-tableau/src/lib.rs
+@@ -7376,8 +7376,10 @@ mod tests {
+ 
+     #[test]
+     fn chain_prefix_from_above_the_parent_prevents_reuse_in_either_direction() {
+-        let pool = ConceptPool::new();
++        let mut pool = ConceptPool::new();
+         let [r, t, u] = [0, 1, 2].map(RoleId::new);
++        let a = pool.atomic(ClassId::new(0));
++        pool.all(Role::Named(u), a);
+         for mirrored in [false, true] {
+             let mut ctx = TableauContext::new(&pool);
+             if mirrored {
+@@ -7397,6 +7399,35 @@ mod tests {
+             ctx.add_edge(root, t, x);
+             assert!(ctx.is_blocked(y));
+         }
++
++        // The mirror of r ∘ t ⊑ u starts with inverse t, stored as y → w.
++        let mut ctx = TableauContext::new(&pool);
++        ctx.declare_chain_axiom(Role::Named(r), Role::Named(t), Role::Named(u));
++        let root = ctx.new_node();
++        let x = ctx.new_successor(root, r);
++        let y = ctx.new_successor(x, r);
++        let w = ctx.new_node();
++        assert!(ctx.is_blocked(y));
++        ctx.add_edge(y, t, w);
++        assert!(!ctx.is_blocked(y));
++        ctx.add_edge(x, t, w);
++        assert!(ctx.is_blocked(y));
++    }
++
++    #[test]
++    fn chain_prefixes_follow_nested_readers_but_ignore_unread_fanout() {
++        let mut pool = ConceptPool::new();
++        let [r, a, t, u, b, v] = [0, 1, 2, 3, 4, 5].map(|i| Role::Named(RoleId::new(i)));
++        let c = pool.atomic(ClassId::new(0));
++        pool.max(1, u.flip(), c);
++        pool.some(v, c);
++        let mut ctx = TableauContext::new(&pool);
++        ctx.declare_chain_axiom(a, r, t);
++        ctx.declare_chain_axiom(t, r, u);
++        ctx.declare_chain_axiom(b, r, v);
++        let mut expected = vec![a, t, r.flip()];
++        expected.sort_unstable();
++        assert_eq!(ctx.regime_state().chain_prefixes, expected);
+     }
+ 
+     #[test]
+diff --git a/crates/owl-dl-tableau/src/regime.rs b/crates/owl-dl-tableau/src/regime.rs
+index 2d7aa2ac4b89b960ee0ea9d1d9a07dd84568133a..c4f08243555b456cf2dfc933691fcfd8b2e498f0 100644
+--- a/crates/owl-dl-tableau/src/regime.rs
++++ b/crates/owl-dl-tableau/src/regime.rs
+@@ -54,6 +54,8 @@ pub struct BlockingProfile {
+     inverse_reading: bool,
+     /// Concepts read by a restriction or role rule on each role.
+     by_role: ByRole,
++    /// Roles that can consume a materialised chain edge.
++    readers: Vec<Role>,
+     /// Every role id the edge views range over.
+     num_roles: u32,
+     /// `Rel` for one edge view (the child's view of its parent), over `by_role`.
+@@ -65,7 +67,7 @@ impl BlockingProfile {
+     /// scanning pool concepts `0..base_len`.
+     #[must_use]
+     pub fn build(ctx: &TableauContext<'_, '_, '_>, base_len: usize) -> Self {
+-        let (by_role, generates_inverse) = scan(ctx, 0, base_len);
++        let (by_role, generates_inverse, readers) = scan(ctx, 0, base_len);
+         let mut num_roles = ctx.hierarchy_num_roles();
+         for r in by_role.keys() {
+             num_roles = num_roles.max(r.role_id().index() + 1);
+@@ -76,6 +78,7 @@ impl BlockingProfile {
+             chains: !ctx.chains().is_empty(),
+             inverse_reading,
+             by_role,
++            readers,
+             num_roles,
+             rel_cache: Mutex::new(HashMap::new()),
+         }
+@@ -207,7 +210,7 @@ pub(crate) struct ContextRegime {
+ impl ContextRegime {
+     pub(crate) fn new(ctx: &TableauContext<'_, '_, '_>, profile: Arc<BlockingProfile>) -> Self {
+         let len = ctx.pool().len();
+-        let (extra, generates_inverse) = scan(ctx, profile.base_len.min(len), len);
++        let (extra, generates_inverse, mut readers) = scan(ctx, profile.base_len.min(len), len);
+         let inverse_reading = profile.inverse_reading
+             || generates_inverse
+             || reads_inverse(ctx, &extra, profile.num_roles().max(max_role(&extra)));
+@@ -239,10 +242,32 @@ impl ContextRegime {
+             && owl_dl_core::nonsimple::encode_enabled()
+             && owl_dl_core::nonsimple::state_cap_retry_enabled()
+         {
+-            for &(first, last, sup) in ctx.chains() {
+-                if first != sup || last != sup {
+-                    chain_prefixes.extend([first, last.flip()]);
+-                }
++            // Work backwards from readers in both the prepared pool and the
++            // query. A derived edge can itself supply either leg of another
++            // chain. Keep both orientations, including signed super-roles.
++            // Remove each reached chain once so recursive chains terminate.
++            readers.extend_from_slice(&profile.readers);
++            let mut pending: Vec<_> = ctx
++                .chains()
++                .iter()
++                .copied()
++                .filter(|&(first, last, sup)| first != sup || last != sup)
++                .collect();
++            while !pending.is_empty() && !readers.is_empty() {
++                let mut next = Vec::new();
++                pending.retain(|&(first, last, sup)| {
++                    if readers
++                        .iter()
++                        .any(|&r| ctx.edge_satisfies(sup, r) || ctx.edge_satisfies(sup.flip(), r))
++                    {
++                        chain_prefixes.extend([first, last.flip()]);
++                        next.extend([first, last]);
++                        false
++                    } else {
++                        true
++                    }
++                });
++                readers = next;
+             }
+             chain_prefixes.sort_unstable();
+             chain_prefixes.dedup();
+@@ -329,7 +354,8 @@ fn max_role(by_role: &ByRole) -> u32 {
+ /// Collect `role → concepts read` for pool concepts `from..to`, and whether some
+ /// generating restriction (`∃`/`≥`) runs on an inverse role (it creates predecessors,
+ /// whose parent edge is read through the named role).
+-fn scan(ctx: &TableauContext<'_, '_, '_>, from: usize, to: usize) -> (ByRole, bool) {
++fn scan(ctx: &TableauContext<'_, '_, '_>, from: usize, to: usize) -> (ByRole, bool, Vec<Role>) {
++    let mut readers = Vec::new();
+     let mut by_role: ByRole = HashMap::new();
+     let mut generates_inverse = false;
+     let pool = ctx.pool();
+@@ -340,6 +366,9 @@ fn scan(ctx: &TableauContext<'_, '_, '_>, from: usize, to: usize) -> (ByRole, bo
+             ConceptExpr::All(r, c) | ConceptExpr::Max(_, r, c) => (*r, *c, false),
+             _ => continue,
+         };
++        if !generating && !ctx.chains().is_empty() {
++            readers.push(r);
++        }
+         generates_inverse |= generating && r.is_inverse();
+         let v = by_role.entry(r).or_default();
+         v.push(c);
+@@ -352,13 +381,16 @@ fn scan(ctx: &TableauContext<'_, '_, '_>, from: usize, to: usize) -> (ByRole, bo
+         && let Some(t) = ctx.tbox()
+     {
+         for rule in &t.role_rules {
++            readers.push(rule.role);
+             by_role
+                 .entry(rule.role)
+                 .or_default()
+                 .push(rule.target_label);
+         }
+     }
+-    (by_role, generates_inverse)
++    readers.sort_unstable();
++    readers.dedup();
++    (by_role, generates_inverse, readers)
+ }
+ 
+ /// Some restriction role in `by_role` is satisfied by an inverse edge view.

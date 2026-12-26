@@ -1,0 +1,31 @@
+diff --git a/crates/owl-dl-reasoner/src/lib.rs b/crates/owl-dl-reasoner/src/lib.rs
+index 0b88dc07b9068e90e2eea96b4a9ffdec556d9902..40ea7d3d816beaaf1071a21cd4042cf2203cb7e1 100644
+--- a/crates/owl-dl-reasoner/src/lib.rs
++++ b/crates/owl-dl-reasoner/src/lib.rs
+@@ -9193,6 +9193,8 @@ impl ConsistencyCache {
+                 let deadline = std::time::Instant::now()
+                     + std::time::Duration::from_millis(wedge_block_verify_ms());
+                 let found = engine.has_non_equality_block(Some(deadline));
++                let alt=engine.legacy_check(deadline);
++                eprintln!("PROBE nodes={} found={found:?} alt={alt:?}",engine.node_count());
+                 if found.is_none() && std::env::var_os("RUSTDL_TRACE").is_some() {
+                     eprintln!(
+                         "consistency wedge: the non-equality-block scan ran out of its \
+diff --git a/crates/owl-dl-tableau/src/hyper.rs b/crates/owl-dl-tableau/src/hyper.rs
+index f25c497d2bd4b2891c713c53268094dadb163cbf..63e062f678701cd75f7ffb17c814e03b4a87d629 100644
+--- a/crates/owl-dl-tableau/src/hyper.rs
++++ b/crates/owl-dl-tableau/src/hyper.rs
+@@ -3956,6 +3956,13 @@ impl<'c> HyperEngine<'c> {
+     /// - with double blocking off (`hyper_double_block_enabled() == false`) the scan
+     ///   blocks on node labels alone, and a parentless node is skipped here, so a block
+     ///   that never compared parents is not reported.
++    pub fn legacy_check(&mut self,dl:Instant)->(Option<bool>,usize){
++        let old=self.equal_parent_labels;
++        self.equal_parent_labels=false;
++        let found=self.has_non_equality_block(Some(dl));
++        self.equal_parent_labels=old;
++        (found,self.nodes.v.iter().filter(|n|n.parent.is_some()).count())
++    }
+     pub fn has_non_equality_block(&mut self, deadline: Option<Instant>) -> Option<bool> {
+         let saved = self.stats.clone();
+         self.nodes.sync();

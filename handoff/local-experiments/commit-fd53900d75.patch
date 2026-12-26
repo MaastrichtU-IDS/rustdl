@@ -1,0 +1,259 @@
+diff --git a/crates/owl-dl-core/src/convert.rs b/crates/owl-dl-core/src/convert.rs
+index ab98b2056fef8e111a2d2d052b1cf4736c951361..2346cf4c643daff45f584fa481120688f397af09 100644
+--- a/crates/owl-dl-core/src/convert.rs
++++ b/crates/owl-dl-core/src/convert.rs
+@@ -18,7 +18,8 @@ use crate::Vocabulary;
+ use crate::data_axioms::{
+     DataIntersectionDkey, DateKey, DateTimeKey, Decimal, FloatRange, IntSet, IntegerRange, LangSet,
+     OrdRange, RangeBucket, StrSet, exact_lang_literal, exact_string_literal,
+-    parse_data_intersection_dkey, parse_date, parse_datetime, parse_decimal,
++    float_range_holds_nothing, parse_data_intersection_dkey, parse_date, parse_datetime,
++    parse_decimal,
+ };
+ use crate::ir::{ClassId, ConceptExpr, ConceptId, IndividualId, Role};
+ use crate::ontology::{Axiom, InternalOntology, SubRolePath};
+@@ -1221,9 +1222,15 @@ fn data_range_dkey<A: ForIRI>(
+         let iri = if let Some(r) = crate::data_axioms::parse_integer_range(dr) {
+             dkey_iri(r)
+         } else if let Some(r) = crate::data_axioms::parse_xsd_float_range(dr) {
++            if float_range_holds_nothing(r, true) {
++                return Some((Role::named(vocab.intern_role(dp_iri)), pool.bot()));
++            }
+             // xsd:float: f32-precision — same-f32 lexicals → same DKey IRI.
+             float_dkey_iri(r)
+         } else if let Some(r) = crate::data_axioms::parse_xsd_double_range(dr) {
++            if float_range_holds_nothing(r, false) {
++                return Some((Role::named(vocab.intern_role(dp_iri)), pool.bot()));
++            }
+             // xsd:double: f64-precision — separate bucket from xsd:float.
+             double_dkey_iri(r)
+         } else if let Some(r) = crate::data_axioms::parse_decimal_range(dr) {
+@@ -6396,32 +6403,6 @@ impl SplitKey<'_> {
+     }
+ }
+ 
+-/// #589: an IEEE range with no representable value: crossed bounds, or exclusive bounds
+-/// with nothing between them in the type's precision (`float(1.0, 1.0000001)` holds no
+-/// `f32`). The bounds of an `xsd:float` range are `f32` values widened to `f64`.
+-fn float_range_holds_nothing(r: FloatRange, single: bool) -> bool {
+-    if r.is_empty() {
+-        return true;
+-    }
+-    let (Some(lo), Some(hi)) = (r.min, r.max) else {
+-        return false;
+-    };
+-    #[allow(clippy::cast_possible_truncation)]
+-    let (lo, hi) = if single {
+-        let (l, h) = (lo as f32, hi as f32);
+-        (
+-            f64::from(if r.min_incl { l } else { l.next_up() }),
+-            f64::from(if r.max_incl { h } else { h.next_down() }),
+-        )
+-    } else {
+-        (
+-            if r.min_incl { lo } else { lo.next_up() },
+-            if r.max_incl { hi } else { hi.next_down() },
+-        )
+-    };
+-    lo > hi
+-}
+-
+ /// #589: count the `DKey` classes that may need reasoning by cases. A key `K` is
+ /// counted when it is not a single value and some other key `K'` of the same value
+ /// space may meet it while no `K ⊑ K'` edge was seeded. "Seeded", not semantic
+diff --git a/crates/owl-dl-core/src/data_axioms.rs b/crates/owl-dl-core/src/data_axioms.rs
+index 70644dfa0db24901342dfdc6c4c04a4d395495a9..18866837f07f90eaa6bc4f8d2f93154c081350ed 100644
+--- a/crates/owl-dl-core/src/data_axioms.rs
++++ b/crates/owl-dl-core/src/data_axioms.rs
+@@ -1045,7 +1045,8 @@ impl FloatRange {
+         result
+     }
+ 
+-    /// True iff the range contains no float value.
++    /// Checks endpoint order alone. Use `float_range_holds_nothing` to also
++    /// detect adjacent exclusive endpoints at the datatype’s precision.
+     /// A range `[a, b]`/`(a, b]`/etc. is empty when `a > b`, or when
+     /// `a == b` and at least one endpoint is exclusive (the open interval
+     /// `(v, v)` contains nothing).
+@@ -1061,6 +1062,32 @@ impl FloatRange {
+     }
+ }
+ 
++/// #589: an IEEE range with no representable value: crossed bounds, or exclusive bounds
++/// with nothing between them in the type's precision (`float(1.0, 1.0000001)` holds no
++/// `f32`). The bounds of an `xsd:float` range are `f32` values widened to `f64`.
++pub(crate) fn float_range_holds_nothing(r: FloatRange, single: bool) -> bool {
++    if r.is_empty() {
++        return true;
++    }
++    let (Some(lo), Some(hi)) = (r.min, r.max) else {
++        return false;
++    };
++    #[allow(clippy::cast_possible_truncation)]
++    let (lo, hi) = if single {
++        let (l, h) = (lo as f32, hi as f32);
++        (
++            f64::from(if r.min_incl { l } else { l.next_up() }),
++            f64::from(if r.max_incl { h } else { h.next_down() }),
++        )
++    } else {
++        (
++            if r.min_incl { lo } else { lo.next_up() },
++            if r.max_incl { hi } else { hi.next_down() },
++        )
++    };
++    lo > hi
++}
++
+ /// Phase D8 (2026-06-09): a totally-ordered range with EXPLICIT
+ /// inclusive/exclusive bounds, generic over an exactly-comparable key
+ /// `T: Ord`. Backs the `xsd:decimal`, `xsd:date`, and `xsd:dateTime`
+@@ -3116,7 +3143,8 @@ fn fold_same_bucket(members: Vec<RangeBucket>) -> Option<DataIntersectionDkey> {
+             // Check for emptiness.
+             let empty = match &result {
+                 RangeBucket::Integer(r) => r.is_empty(),
+-                RangeBucket::Float(r) | RangeBucket::Double(r) => r.is_empty(),
++                RangeBucket::Float(r) => float_range_holds_nothing(*r, true),
++                RangeBucket::Double(r) => float_range_holds_nothing(*r, false),
+                 RangeBucket::Decimal(r) => r.is_empty(),
+                 RangeBucket::Date(r) => r.is_empty(),
+                 RangeBucket::DateTime(r) => r.is_empty(),
+diff --git a/crates/owl-dl-core/tests/dkey_split_risk_count.rs b/crates/owl-dl-core/tests/dkey_split_risk_count.rs
+index 85f3cfd4c032f8f37d194f8cc78f6ac8ef75b9f1..8ddd1d6fc8ae0e2d37e6532a521833b3782eb562 100644
+--- a/crates/owl-dl-core/tests/dkey_split_risk_count.rs
++++ b/crates/owl-dl-core/tests/dkey_split_risk_count.rs
+@@ -114,7 +114,11 @@ fn adjacent_exclusive_float_bounds_are_empty() {
+              xsd:minExclusive \"1.0\"^^xsd:{dt} xsd:maxExclusive \"1.0000001\"^^xsd:{dt})))"
+         )
+     };
+-    assert_eq!(count(&range("float")), 1);
++    assert_eq!(
++        count(&range("float")),
++        0,
++        "#766 lowers the empty range to ⊥"
++    );
+     assert_eq!(count(&range("double")), 0);
+ }
+ 
+diff --git a/crates/owl-dl-reasoner/tests/dkey_case_split_sentinels.rs b/crates/owl-dl-reasoner/tests/dkey_case_split_sentinels.rs
+index 67dd52c8e9810ad2e3617ae32291d271d6be3ea3..fa2fdb4e29ca475ab672829cdc8d48b641253953 100644
+--- a/crates/owl-dl-reasoner/tests/dkey_case_split_sentinels.rs
++++ b/crates/owl-dl-reasoner/tests/dkey_case_split_sentinels.rs
+@@ -468,7 +468,6 @@ SubClassOf(DataSomeValuesFrom(:d xsd:nonNegativeInteger) :E)
+ 
+ /// float bounds with no `f32` between them: an empty range. `HermiT`: `C` unsatisfiable.
+ #[test]
+-#[ignore = "#589: needs an emptiness check on the range, not a case split"]
+ fn em_float() {
+     c_is_unsat(
+         r#"Prefix(:=<http://ex.org/t#>)
+diff --git a/crates/owl-dl-reasoner/tests/dkey_case_split_signal.rs b/crates/owl-dl-reasoner/tests/dkey_case_split_signal.rs
+index 9c5cd2afe3417ad7abb9a46434b357ce8bfcad5d..47392861c615d58200f681e33069b347257a79c7 100644
+--- a/crates/owl-dl-reasoner/tests/dkey_case_split_signal.rs
++++ b/crates/owl-dl-reasoner/tests/dkey_case_split_signal.rs
+@@ -451,7 +451,7 @@ SubClassOf(:C DataSomeValuesFrom(:d DatatypeRestriction(xsd:integer xsd:minInclu
+ 
+ /// float bounds with no `f32` between them: an empty range (`em_float.ofn`, Fable review of #589; `HermiT` derives the entailment).
+ #[test]
+-fn em_float_voids_the_guarantee() {
++fn em_float_lowers_to_bottom_without_case_split() {
+     let src = r#"Prefix(:=<http://ex.org/t#>)
+ Prefix(rdf:=<http://www.w3.org/1999/02/22-rdf-syntax-ns#>)
+ Prefix(rdfs:=<http://www.w3.org/2000/01/rdf-schema#>)
+@@ -461,7 +461,7 @@ Ontology(<http://ex.org/t>
+ Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(Class(:C)) Declaration(Class(:E)) Declaration(Class(:F)) Declaration(NamedIndividual(:a))
+ SubClassOf(:C DataSomeValuesFrom(:d DatatypeRestriction(xsd:float xsd:minExclusive "1.0"^^xsd:float xsd:maxExclusive "1.0000001"^^xsd:float)))
+ )"#;
+-    assert_eq!(flagged(src), (true, false), "em_float");
++    assert!(!flagged(src).0, "empty IEEE interval needs no case split");
+ }
+ 
+ /// an empty decimal range (`(1.0, 1.0]`) (`dec_empty.ofn`, Fable review of #589; `HermiT` derives the entailment).
+diff --git a/crates/owl-dl-reasoner/tests/ieee_empty_range.rs b/crates/owl-dl-reasoner/tests/ieee_empty_range.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..9dc4e1cbfe6b881086bffed60264b76d666c44c8
+--- /dev/null
++++ b/crates/owl-dl-reasoner/tests/ieee_empty_range.rs
+@@ -0,0 +1,82 @@
++//! #766: distinguish an empty IEEE interval from one containing a single value.
++#![allow(clippy::unwrap_used)]
++
++use horned_owl::io::{ParserConfiguration, ofn::reader::read};
++use horned_owl::model::RcStr;
++use horned_owl::ontology::set::SetOntology;
++
++fn consistent(body: &str) -> bool {
++    let source = format!(
++        "Prefix(:=<http://example.org/>)
++        Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
++        Ontology(Declaration(DataProperty(:p)) Declaration(NamedIndividual(:a))
++        {body})"
++    );
++    let (ontology, _): (SetOntology<RcStr>, _) = read(
++        &mut std::io::Cursor::new(source),
++        ParserConfiguration::default(),
++    )
++    .unwrap();
++    owl_dl_reasoner::is_consistent(&ontology).unwrap()
++}
++
++fn exists(range: &str) -> bool {
++    consistent(&format!(
++        "ClassAssertion(DataSomeValuesFrom(:p {range}) :a)"
++    ))
++}
++
++fn open(dt: &str, lo: &str, hi: &str) -> String {
++    format!(
++        r#"DatatypeRestriction(xsd:{dt} xsd:minExclusive "{lo}"^^xsd:{dt} xsd:maxExclusive "{hi}"^^xsd:{dt})"#
++    )
++}
++
++#[test]
++fn w3c_float_discrete_001_and_one_value_control() {
++    assert!(!exists(&open("float", "0.0", "1.4E-45")));
++    assert!(exists(&open("float", "0.0", "2.8E-45")));
++    assert!(exists(&open("double", "0.0", "1.4E-45")));
++}
++
++#[test]
++fn adjacent_double_bounds_and_inclusive_endpoints() {
++    let range = open("double", "1.0", "1.0000000000000002");
++    assert!(!exists(&range));
++    assert!(exists(&range.replace("minExclusive", "minInclusive")));
++    assert!(exists(&range.replace("maxExclusive", "maxInclusive")));
++    assert!(exists(&open("double", "1.0", "1.0000000000000004")));
++}
++
++#[test]
++fn zero_facets_compare_both_signs_as_equal() {
++    for (dt, tiny) in [("float", "1.4E-45"), ("double", "5E-324")] {
++        let neg = format!("-{tiny}");
++        assert!(!exists(&open(dt, "-0.0", tiny)));
++        assert!(!exists(&open(dt, &neg, "0.0")));
++        assert!(exists(&open(dt, &neg, tiny)));
++        assert!(exists(
++            &open(dt, "-0.0", "0.0").replace("Exclusive", "Inclusive")
++        ));
++    }
++}
++
++#[test]
++fn intersect_before_testing_emptiness() {
++    let range = r#"DataIntersectionOf(
++        DatatypeRestriction(xsd:float xsd:minExclusive "1"^^xsd:float)
++        DatatypeRestriction(xsd:float xsd:maxExclusive "1.0000001"^^xsd:float))"#;
++    assert!(!exists(range));
++    assert!(exists(&range.replace("float", "double")));
++}
++
++#[test]
++fn empty_range_forbids_values_but_does_not_require_one() {
++    let range = open("float", "0", "1.4E-45");
++    let ax = format!("DataPropertyRange(:p {range})");
++    assert!(consistent(&ax));
++    assert!(!consistent(&format!(
++        r#"{ax} DataPropertyAssertion(:p :a "0"^^xsd:float)"#
++    )));
++    assert!(exists(&format!("DataComplementOf({range})")));
++}

@@ -1,0 +1,205 @@
+diff --git a/CLAUDE.md b/CLAUDE.md
+index a127a637be70886d0fe6f6e3b900d17f60c44144..4fc7fa2f814dfd025a5a3d6735d403c5ae409dd4 100644
+--- a/CLAUDE.md
++++ b/CLAUDE.md
+@@ -95,7 +95,8 @@ observable.
+ - **Run `./scripts/run-soundness-diff.sh` locally before merging any change to the fragment
+   gates (`is_pure_el` / `saturator_complete_fragment`), unsat derivation in `owl-dl-saturation`,
+   or conversion/normalization in `owl-dl-core`.** ~4 min. Grep `^\[fp0\]` for the VERIFIED
+-  manifest. `alehif-test` and `notgalen` fixtures are unobtainable; those 2 failures are expected.
++  manifest. Restore the required `alehif-test` and `notgalen` pairs with
++  `python3 scripts/restore-ore-fixtures.py ORE_ZIP ROBOT_JAR` (see `docs/real-ontology-corpus.md`).
+ - **The curated corpus is inert for most narrow fixes**, and especially for DKey/datatype work
+   (`datatype_value_membership.rs` says so). A green net there shows non-regression only. The
+   evidence is negatives-first canaries plus a Konclude ∪ HermiT adjudication (for
+diff --git a/crates/owl-dl-reasoner/tests/konclude_closure_diff.rs b/crates/owl-dl-reasoner/tests/konclude_closure_diff.rs
+index dfebed85f67caa6339a651944f10bacf16fdff2a..5ff09e50c261bd98c461c94eba9c99cc3083f18a 100644
+--- a/crates/owl-dl-reasoner/tests/konclude_closure_diff.rs
++++ b/crates/owl-dl-reasoner/tests/konclude_closure_diff.rs
+@@ -69,9 +69,15 @@ fn require(label: &str, input: &Path, truth: &Path) {
+     }
+     if !missing.is_empty() {
+         eprintln!("[fp0] {label}: NOT VERIFIED (fixture absent — see error below)");
++        let recovery = match label {
++            "alehif-test" | "notgalen" => {
++                "python3 scripts/restore-ore-fixtures.py ORE_ZIP ROBOT_JAR (see docs/real-ontology-corpus.md)"
++            }
++            _ => "./scripts/fetch-real-ontologies.sh",
++        };
+         panic!(
+             "[fp0] REQUIRED fixture `{label}` is missing:\n{}\n\
+-             Fetch it with: ./scripts/fetch-real-ontologies.sh",
++             Fetch it with: {recovery}",
+             missing.join("\n")
+         );
+     }
+diff --git a/docs/real-ontology-corpus.md b/docs/real-ontology-corpus.md
+index 1e72e1ee883c6a9f57f30180d2cd6e92880a1c69..26c309c49fb4cd691973e50819cec73a4d443918 100644
+--- a/docs/real-ontology-corpus.md
++++ b/docs/real-ontology-corpus.md
+@@ -69,6 +69,42 @@ the converted OFN, picking up any upstream updates. Downloads go
+ through whatever `HTTP(S)_PROXY` is set in the environment, which on
+ the lab's machines points at `proxy.unimaas.nl:3128`.
+ 
++## Recover alehif-test and notgalen
++
++These two required closure tests use the [ORE 2015 sample](https://doi.org/10.5281/zenodo.18578).
++The archive stores Functional Syntax under an `.owl` extension. Copying
++the bytes directly preserves the original axiom order.
++
++| Fixture | Member under `pool_sample/files/` | Declared classes | Expected closure pairs |
++|---|---|---:|---:|
++| alehif-test | ore_ont_3640.owl | 167 | 247 |
++| notgalen | ore_ont_1016.owl | 3,087 | 32,739 |
++
++Run from the repository root with Python 3.9+ and Java on PATH (tested
++with JDK 21). Use a new download directory or pass existing files directly.
++
++```sh
++cache=$(mktemp -d)
++curl -fL https://zenodo.org/records/18578/files/ore2015_sample.zip -o "$cache/ore2015_sample.zip"
++curl -fL https://github.com/ontodev/robot/releases/download/v1.9.11/robot.jar -o "$cache/robot.jar"
++python3 scripts/restore-ore-fixtures.py "$cache/ore2015_sample.zip" "$cache/robot.jar"
++./scripts/run-soundness-diff.sh
++```
++
++The first argument also accepts an extracted `pool_sample/files` directory.
++The script checks SHA-256 pins for both members and the standalone jar,
++then uses ROBOT 1.9.11 with bundled HermiT and the same subclass and
++equivalence generators as `docker/robot/classify-oracle.sh`. The legacy
++test names mention Konclude. These regenerated references use HermiT
++and reproduce the historical closure counts. Check the two `[fp0]` lines
++for the counts above and zero FP, MISSED, unsat_FP and unsat_MISSED.
++
++Each pair is written to gitignored `ontologies/external/` as
++`NAME.ofn` and `NAME-classified.owx`. Pass `--replace` to regenerate
++both pairs, or `--output DIR` to compare against existing references
++without overwriting them. Both classifications finish before installation.
++The full gate also requires the other corpus fixtures.
++
+ ## Caveat: data-property stripping
+ 
+ > **Caveat — data property handling has changed (Phase D1, 2026-06-02):**
+diff --git a/scripts/install-deps.sh b/scripts/install-deps.sh
+index ea2fe90c600097c8024d3b3589c9591b8aaad122..a13eddb4b2ad1ca4fbc93a51c4077c2c9785ecd7 100755
+--- a/scripts/install-deps.sh
++++ b/scripts/install-deps.sh
+@@ -22,8 +22,8 @@ TOOLCHAIN="$HOME/.rustup/toolchains/1.95.0-x86_64-unknown-linux-gnu/bin"
+ # Layout: ~/rustdl/{peers,corpus/ore-run} (see ~/rustdl/README.md on the coder host), falling
+ # back to the older ~/peers and ~/data/ore-run.
+ RUSTDL_HOME=${RUSTDL_HOME:-$HOME/rustdl}
+-PEERS=${PEERS:-$(for d in "$RUSTDL_HOME/peers" "$HOME/peers"; do [ -d "$d" ] && { echo "$d"; break; }; done)}
+-ORE_RUN=${ORE_RUN:-$(for d in "$RUSTDL_HOME/corpus/ore-run" "$HOME/data/ore-run"; do [ -d "$d" ] && { echo "$d"; break; }; done)}
++PEERS=${PEERS:-$(for d in "$RUSTDL_HOME/peers" "$HOME/peers"; do if [ -d "$d" ]; then echo "$d"; break; fi; done)}
++ORE_RUN=${ORE_RUN:-$(for d in "$RUSTDL_HOME/corpus/ore-run" "$HOME/data/ore-run"; do if [ -d "$d" ]; then echo "$d"; break; fi; done)}
+ ORE_RUN=${ORE_RUN:-$RUSTDL_HOME/corpus/ore-run}
+ JDK_HOME=${JDK_HOME:-$(ls -d "$PEERS"/jdk-17* "$HOME"/bench/jdk-17* 2>/dev/null | head -1 || true)}
+ KONCLUDE_DIR=${KONCLUDE_DIR:-$(ls -d "$PEERS"/Konclude-* 2>/dev/null | head -1 || true)}
+@@ -153,4 +153,4 @@ printf '  %-8s %s\n' bc "$(command -v bc || echo MISSING)"
+ printf '  %-8s %s\n' perf "$(perf --version 2>&1 || echo MISSING)"
+ printf '  %-8s %s\n' maturin "$(maturin --version 2>&1 || echo MISSING)"
+ printf '  %-8s %s\n' konclude "$("$BIN/konclude" -h 2>&1 | grep -m1 -o 'Version v[^ ]*' || echo MISSING)"
+-echo "Not obtainable anywhere (net reports them as the 2 expected failures): alehif-test, notgalen."
++echo "For alehif-test and notgalen run python3 scripts/restore-ore-fixtures.py ORE_ZIP ROBOT_JAR (docs/real-ontology-corpus.md)."
+diff --git a/scripts/restore-ore-fixtures.py b/scripts/restore-ore-fixtures.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..15336aa12c5c0fb94f0fba89f08600778be1c5b4
+--- /dev/null
++++ b/scripts/restore-ore-fixtures.py
+@@ -0,0 +1,70 @@
++"""Rebuild two required soundness fixtures. See docs/real-ontology-corpus.md."""
++import argparse
++import hashlib
++import subprocess
++import tempfile
++import xml.etree.ElementTree as ET
++import zipfile
++from pathlib import Path
++
++EXTERNAL = Path(__file__).resolve().parents[1] / "ontologies" / "external"
++ROBOT = "53cd275c8e4c0dad1fc2c1c34174876795cd7d6b6926e1444adcbb0cb3c7ab26"
++# The ORE .owl members are already Functional Syntax. Preserve their bytes.
++FIXTURES = {
++    "alehif-test": (3640, "bdcabced6a8a33718c8df5ec87ebc59f27f00effa8af75c927caf7fbd905f69f"),
++    "notgalen": (1016, "496d3db55f2389230de4cd487d012ac99d81af38fdc9879e7c038bacc5a4ccb3"),
++}
++
++
++def verify(path, expected):
++    digest = hashlib.sha256(path.read_bytes()).hexdigest()
++    if digest != expected:
++        raise SystemExit(f"{path}: expected SHA-256 {expected}, got {digest}")
++
++
++def main():
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument("source", type=Path, help="ore2015_sample.zip or pool_sample/files")
++    parser.add_argument("robot", type=Path, help="standalone ROBOT 1.9.11 jar")
++    parser.add_argument("--output", type=Path, default=EXTERNAL)
++    parser.add_argument("--replace", action="store_true", help="replace existing pairs")
++    args = parser.parse_args()
++    verify(args.robot, ROBOT)
++    args.output.mkdir(parents=True, exist_ok=True)
++    # Stage both pairs before publishing anything. Never accept a stale oracle
++    # after a failed reasoner run or overwrite a different vintage by default.
++    with tempfile.TemporaryDirectory(dir=args.output) as tmp:
++        staged = []
++        for name, (number, digest) in FIXTURES.items():
++            src = Path(tmp) / f"{name}.ofn"
++            oracle = Path(tmp) / f"{name}-classified.owx"
++            if not args.replace:
++                for path in (src, oracle):
++                    if (args.output / path.name).exists():
++                        parser.error(f"{path.name} already exists. Use --replace to regenerate.")
++            member = f"ore_ont_{number}.owl"
++            if args.source.is_dir():
++                src.write_bytes((args.source / member).read_bytes())
++            else:
++                with zipfile.ZipFile(args.source) as archive:
++                    src.write_bytes(archive.read(f"pool_sample/files/{member}"))
++            verify(src, digest)
++            staged.append((src, oracle))
++
++        for src, oracle in staged:
++            print(f"{src.name}: classifying with ROBOT 1.9.11 / HermiT", flush=True)
++            subprocess.run([
++                "java", "-Xmx8g", "-jar", str(args.robot), "reason",
++                "--reasoner", "hermit", "--axiom-generators", "subclass EquivalentClass",
++                "--input", str(src), "--output", str(oracle),
++            ], check=True)
++            if ET.parse(oracle).getroot().find("{http://www.w3.org/2002/07/owl#}SubClassOf") is None:
++                raise SystemExit(f"Missing OWL/XML subclass hierarchy in {oracle}")
++
++        for pair in staged:
++            for path in pair:
++                path.replace(args.output / path.name)
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/scripts/run-soundness-diff.sh b/scripts/run-soundness-diff.sh
+index e73ebf6d5b4f1561d5a54ed661c0591ea651e6b2..abaa7f40fc11b1309b650c646378d398676de527 100755
+--- a/scripts/run-soundness-diff.sh
++++ b/scripts/run-soundness-diff.sh
+@@ -2,7 +2,7 @@
+ # Run the full closure-diff soundness net (all corpus + ORE fixtures).
+ #
+ # This is rustdl's FP=0 gate: each test diffs the classification closure against a
+-# committed Konclude/HermiT oracle (`ontologies/**/*-classified.owx`) and asserts
++# local Konclude/HermiT oracle (`ontologies/**/*-classified.owx`) and asserts
+ # FP=0. The tests are `#[ignore]`d because the fixtures are large and gitignored;
+ # this script is the sanctioned entrypoint.
+ #
+@@ -12,9 +12,9 @@
+ # owl-dl-core. The CI job of the same name is `workflow_dispatch`-only and its
+ # fixtures are never provisioned, so CI being green does NOT imply FP=0.
+ #
+-# Fixtures: `./scripts/fetch-real-ontologies.sh`. A missing REQUIRED fixture now
+-# FAILS with the path and that hint (it used to pass silently — of 22 fixture
+-# blocks, 9 could skip while still reporting `ok`).
++# For alehif-test and notgalen run python3 scripts/restore-ore-fixtures.py
++# ORE_ZIP ROBOT_JAR from the repo root. See docs/real-ontology-corpus.md
++# for sources and the remaining corpus. Missing required fixtures fail.
+ #
+ # Coverage report: every test prints one `[fp0]` line saying what it verified, so
+ #   ./scripts/run-soundness-diff.sh 2>&1 | grep '^\[fp0\]'

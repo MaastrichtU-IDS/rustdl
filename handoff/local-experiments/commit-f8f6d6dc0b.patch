@@ -1,0 +1,331 @@
+diff --git a/crates/owl-dl-cli/tests/fixtures/tableau_parent_eq/c08_rnest.ofn b/crates/owl-dl-cli/tests/fixtures/tableau_parent_eq/c08_rnest.ofn
+new file mode 100644
+index 0000000000000000000000000000000000000000..2bb3439e8305ffc95f5a3b8ebfe3ecd7305c2957
+--- /dev/null
++++ b/crates/owl-dl-cli/tests/fixtures/tableau_parent_eq/c08_rnest.ofn
+@@ -0,0 +1,19 @@
++Prefix(:=<http://ex/#>)
++Ontology(<http://ex/c>
++Declaration(Class(:Q))
++Declaration(Class(:P))
++Declaration(Class(:Z))
++Declaration(Class(:D))
++Declaration(Class(:W))
++Declaration(Class(:Y))
++SubObjectPropertyOf(ObjectPropertyChain(:r :r) :u)
++SubObjectPropertyOf(ObjectPropertyChain(:r :u) :v)
++SubObjectPropertyOf(ObjectPropertyChain(:a :v) :t3)
++SubClassOf(:Q ObjectSomeValuesFrom(:b :P))
++SubClassOf(:P ObjectSomeValuesFrom(:r :Y))
++SubClassOf(:Y ObjectSomeValuesFrom(:r :W))
++SubClassOf(:W ObjectSomeValuesFrom(:r :Z))
++SubClassOf(:W ObjectSomeValuesFrom(:a :P))
++SubClassOf(:W ObjectAllValuesFrom(:t3 :D))
++DisjointClasses(:Z :D)
++)
+diff --git a/crates/owl-dl-cli/tests/fixtures/tableau_parent_eq/c08_rnest_ctl.ofn b/crates/owl-dl-cli/tests/fixtures/tableau_parent_eq/c08_rnest_ctl.ofn
+new file mode 100644
+index 0000000000000000000000000000000000000000..395011f42659334c9859b802c7d3507978386839
+--- /dev/null
++++ b/crates/owl-dl-cli/tests/fixtures/tableau_parent_eq/c08_rnest_ctl.ofn
+@@ -0,0 +1,18 @@
++Prefix(:=<http://ex/#>)
++Ontology(<http://ex/c>
++Declaration(Class(:Q))
++Declaration(Class(:P))
++Declaration(Class(:Z))
++Declaration(Class(:D))
++Declaration(Class(:W))
++Declaration(Class(:Y))
++SubObjectPropertyOf(ObjectPropertyChain(:r :r) :u)
++SubObjectPropertyOf(ObjectPropertyChain(:r :u) :v)
++SubObjectPropertyOf(ObjectPropertyChain(:a :v) :t3)
++SubClassOf(:Q ObjectSomeValuesFrom(:b :P))
++SubClassOf(:P ObjectSomeValuesFrom(:r :Y))
++SubClassOf(:Y ObjectSomeValuesFrom(:r :W))
++SubClassOf(:W ObjectSomeValuesFrom(:r :Z))
++SubClassOf(:W ObjectSomeValuesFrom(:a :P))
++SubClassOf(:W ObjectAllValuesFrom(:t3 :D))
++)
+diff --git a/crates/owl-dl-cli/tests/fixtures/tableau_parent_eq/c08c_midnest.ofn b/crates/owl-dl-cli/tests/fixtures/tableau_parent_eq/c08c_midnest.ofn
+new file mode 100644
+index 0000000000000000000000000000000000000000..0f1b4f326cef8d87564a3b388664cd84aa58674b
+--- /dev/null
++++ b/crates/owl-dl-cli/tests/fixtures/tableau_parent_eq/c08c_midnest.ofn
+@@ -0,0 +1,19 @@
++Prefix(:=<http://ex/#>)
++Ontology(<http://ex/c>
++Declaration(Class(:Q))
++Declaration(Class(:P))
++Declaration(Class(:Z))
++Declaration(Class(:D))
++Declaration(Class(:W))
++Declaration(Class(:Y))
++SubObjectPropertyOf(ObjectPropertyChain(:a :r) :u)
++SubObjectPropertyOf(ObjectPropertyChain(:r :r) :v)
++SubObjectPropertyOf(ObjectPropertyChain(:u :v) :t3)
++SubClassOf(:Q ObjectSomeValuesFrom(:b :P))
++SubClassOf(:P ObjectSomeValuesFrom(:r :Y))
++SubClassOf(:Y ObjectSomeValuesFrom(:r :W))
++SubClassOf(:W ObjectSomeValuesFrom(:r :Z))
++SubClassOf(:W ObjectSomeValuesFrom(:a :P))
++SubClassOf(:W ObjectAllValuesFrom(:t3 :D))
++DisjointClasses(:Z :D)
++)
+diff --git a/crates/owl-dl-cli/tests/fixtures/tableau_parent_eq/c08c_midnest_ctl.ofn b/crates/owl-dl-cli/tests/fixtures/tableau_parent_eq/c08c_midnest_ctl.ofn
+new file mode 100644
+index 0000000000000000000000000000000000000000..1ba1988b360cc695b6be31e29080d6d5073a0716
+--- /dev/null
++++ b/crates/owl-dl-cli/tests/fixtures/tableau_parent_eq/c08c_midnest_ctl.ofn
+@@ -0,0 +1,18 @@
++Prefix(:=<http://ex/#>)
++Ontology(<http://ex/c>
++Declaration(Class(:Q))
++Declaration(Class(:P))
++Declaration(Class(:Z))
++Declaration(Class(:D))
++Declaration(Class(:W))
++Declaration(Class(:Y))
++SubObjectPropertyOf(ObjectPropertyChain(:a :r) :u)
++SubObjectPropertyOf(ObjectPropertyChain(:r :r) :v)
++SubObjectPropertyOf(ObjectPropertyChain(:u :v) :t3)
++SubClassOf(:Q ObjectSomeValuesFrom(:b :P))
++SubClassOf(:P ObjectSomeValuesFrom(:r :Y))
++SubClassOf(:Y ObjectSomeValuesFrom(:r :W))
++SubClassOf(:W ObjectSomeValuesFrom(:r :Z))
++SubClassOf(:W ObjectSomeValuesFrom(:a :P))
++SubClassOf(:W ObjectAllValuesFrom(:t3 :D))
++)
+diff --git a/crates/owl-dl-cli/tests/tableau_parent_eq_cli.rs b/crates/owl-dl-cli/tests/tableau_parent_eq_cli.rs
+index 0a1f215406843dbe007b1a21e8a84b48820e4181..e0e4c11dd7454fba1114b04824acbca399c4f752 100644
+--- a/crates/owl-dl-cli/tests/tableau_parent_eq_cli.rs
++++ b/crates/owl-dl-cli/tests/tableau_parent_eq_cli.rs
+@@ -1036,6 +1036,34 @@ fn mirrored_chain_prefix_prevents_a_false_sat_at_the_state_cap() {
+     }
+ }
+ 
++// #674: W reaches Z via a r r r. Only the positive fixtures make Z
++// disjoint from D, which the universal on t3 requires at the endpoint.
++fn check_nested_prefix(name: &str) {
++    let env = [("RUSTDL_NONSIMPLE_MAX_STATES", "1")];
++    for (suffix, expected) in [("", "unsat"), ("_ctl", "sat")] {
++        let path = fixture(&format!("{name}{suffix}"));
++        for class in ["P", "Q", "W", "Y"] {
++            let iri = format!("http://ex/#{class}");
++            let (code, out, err) = run_bounded(&["sat", &path, &iri], &env, 120);
++            assert_eq!(
++                (code, out.trim()),
++                (Some(0), expected),
++                "{path} {iri}: {err}"
++            );
++        }
++    }
++}
++
++#[test]
++fn right_nested_prefix_at_the_state_cap() {
++    check_nested_prefix("c08_rnest");
++}
++
++#[test]
++fn middle_nested_prefix_at_the_state_cap() {
++    check_nested_prefix("c08c_midnest");
++}
++
+ /// #674: at 64 the unused automata exceed the #791 budget. At 1 even
+ /// the reader cannot fit. In either case the tableau must check the prefix.
+ #[test]
+diff --git a/crates/owl-dl-tableau/src/lib.rs b/crates/owl-dl-tableau/src/lib.rs
+index 57dc1dbc4592c0b9fb34f178c0ef73321fd2b2f3..ed3ce8364b4cd49c777c15b4ce3d0e1061bcc049 100644
+--- a/crates/owl-dl-tableau/src/lib.rs
++++ b/crates/owl-dl-tableau/src/lib.rs
+@@ -1984,11 +1984,22 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
+     /// why every `Sat` of such a context is counted ([`Self::note_block`]).
+     #[allow(clippy::similar_names)]
+     fn edges_block(&self, y: NodeId, yp: NodeId, x: NodeId, xp: NodeId) -> bool {
+-        if self
+-            .regime_state()
+-            .chain_prefixes
+-            .iter()
+-            .any(|&prefix| self.has_chain_prefix(y, prefix) && !self.has_chain_prefix(x, prefix))
++        let state = self.regime_state();
++        let missing = |node, blocker, prefix| {
++            self.has_chain_prefix(node, prefix) && !self.has_chain_prefix(blocker, prefix)
++        };
++        if state.chain_prefixes.iter().any(|&r| missing(y, x, r))
++            || state.parent_prefixes.iter().any(|&r| missing(yp, xp, r))
++            || state.grandparent_prefixes.iter().any(|&r| {
++                self.graph.blocking(yp).parent.is_some_and(|yg| {
++                    self.has_chain_prefix(yg, r)
++                        && !self
++                            .graph
++                            .blocking(xp)
++                            .parent
++                            .is_some_and(|xg| self.has_chain_prefix(xg, r))
++                })
++            })
+         {
+             return false;
+         }
+@@ -7414,6 +7425,29 @@ mod tests {
+         assert!(ctx.is_blocked(y));
+     }
+ 
++    #[test]
++    fn nested_prefix_checks_the_mirrored_parent_edge_only_for_a_reader() {
++        let mut pool = ConceptPool::new();
++        let [a, b, t, u, v] = [0, 1, 2, 3, 4].map(RoleId::new);
++        let c = pool.atomic(ClassId::new(0));
++        pool.all(Role::Inverse(u), c);
++        for (sup, read) in [(u, true), (v, false)] {
++            let mut ctx = TableauContext::new(&pool);
++            ctx.declare_chain_axiom(Role::Named(b), Role::Named(b), Role::Inverse(t));
++            ctx.declare_chain_axiom(Role::Named(t), Role::Named(a), Role::Named(sup));
++            let root = ctx.new_node();
++            let x = ctx.new_successor(root, b);
++            let y = ctx.new_successor(x, b);
++            let source = ctx.new_node();
++            // The mirror starts with a⁻ at y's parent x. The blocker x
++            // has no matching prefix at its parent root.
++            ctx.add_edge(x, a, source);
++            assert_eq!(ctx.is_blocked(y), !read);
++            ctx.add_edge(root, a, source);
++            assert!(ctx.is_blocked(y));
++        }
++    }
++
+     #[test]
+     fn chain_prefixes_follow_nested_readers_but_ignore_unread_fanout() {
+         let mut pool = ConceptPool::new();
+@@ -7428,6 +7462,9 @@ mod tests {
+         let mut expected = vec![a, t, r.flip()];
+         expected.sort_unstable();
+         assert_eq!(ctx.regime_state().chain_prefixes, expected);
++        // Only the mirror of t ∘ r has a derived second leg.
++        assert_eq!(ctx.regime_state().parent_prefixes, [r.flip()]);
++        assert!(ctx.regime_state().grandparent_prefixes.is_empty());
+     }
+ 
+     #[test]
+diff --git a/crates/owl-dl-tableau/src/regime.rs b/crates/owl-dl-tableau/src/regime.rs
+index c4f08243555b456cf2dfc933691fcfd8b2e498f0..bdc9cfc3d003d8ebce60bc4149670ce911ede044 100644
+--- a/crates/owl-dl-tableau/src/regime.rs
++++ b/crates/owl-dl-tableau/src/regime.rs
+@@ -204,6 +204,10 @@ pub(crate) struct ContextRegime {
+     pub(crate) unencoded_chains: bool,
+     /// #674: signed first legs of proper chains when encoding falls back.
+     pub(crate) chain_prefixes: Vec<Role>,
++    /// First legs whose remaining leg can itself be supplied by a proper chain.
++    pub(crate) parent_prefixes: Vec<Role>,
++    /// First legs followed by at least three edges after expansion.
++    pub(crate) grandparent_prefixes: Vec<Role>,
+     rel: std::cell::RefCell<HashMap<Role, Arc<Vec<ConceptId>>>>,
+ }
+ 
+@@ -233,6 +237,8 @@ impl ContextRegime {
+         // input).
+         let unencoded_chains = !encoded && !ctx.chains().is_empty();
+         let mut chain_prefixes = Vec::new();
++        let mut parent_prefixes = Vec::new();
++        let mut grandparent_prefixes = Vec::new();
+         // Preserve the explicit opt-outs and the separate late-reader path.
+         // For r s ⊑ t, an incoming r can start the chain, and an incoming
+         // inverse s can start its mirror. A pure transitivity axiom adds
+@@ -253,6 +259,7 @@ impl ContextRegime {
+                 .copied()
+                 .filter(|&(first, last, sup)| first != sup || last != sup)
+                 .collect();
++            let mut reached = Vec::new();
+             while !pending.is_empty() && !readers.is_empty() {
+                 let mut next = Vec::new();
+                 pending.retain(|&(first, last, sup)| {
+@@ -261,6 +268,7 @@ impl ContextRegime {
+                         .any(|&r| ctx.edge_satisfies(sup, r) || ctx.edge_satisfies(sup.flip(), r))
+                     {
+                         chain_prefixes.extend([first, last.flip()]);
++                        reached.push((first, last, sup));
+                         next.extend([first, last]);
+                         false
+                     } else {
+@@ -269,8 +277,35 @@ impl ContextRegime {
+                 });
+                 readers = next;
+             }
++            // For a ∘ (b ∘ c), a can end at the parent. With a
++            // three-edge tail it can end at the grandparent (c08_rnest).
++            // Two bounded passes also handle recursive chains.
++            let supplied = |role, producers: &[Role]| {
++                producers
++                    .iter()
++                    .any(|&t| ctx.edge_satisfies(t, role) || ctx.edge_satisfies(t.flip(), role))
++            };
++            let pairs: Vec<_> = reached.iter().map(|&(_, _, t)| t).collect();
++            let triples: Vec<_> = reached
++                .iter()
++                .filter_map(|&(a, b, t)| (supplied(a, &pairs) || supplied(b, &pairs)).then_some(t))
++                .collect();
++            for (a, b, _) in reached {
++                for (prefix, tail) in [(a, b), (b.flip(), a.flip())] {
++                    if supplied(tail, &pairs) {
++                        parent_prefixes.push(prefix);
++                        if supplied(tail, &triples) {
++                            grandparent_prefixes.push(prefix);
++                        }
++                    }
++                }
++            }
++            grandparent_prefixes.sort_unstable();
++            grandparent_prefixes.dedup();
+             chain_prefixes.sort_unstable();
+             chain_prefixes.dedup();
++            parent_prefixes.sort_unstable();
++            parent_prefixes.dedup();
+         }
+         let chain_sup =
+             (edge_eq && !encoded && ctx.chain_edge_filter() && !ctx.chains().is_empty()).then(
+@@ -292,6 +327,8 @@ impl ContextRegime {
+             chain_sup,
+             unencoded_chains,
+             chain_prefixes,
++            parent_prefixes,
++            grandparent_prefixes,
+             encoding: if encoded {
+                 ContextEncoding::Encoded
+             } else if late_unencoded {
+diff --git a/docs/known-limitations/tableau-blocking-outside-regime.md b/docs/known-limitations/tableau-blocking-outside-regime.md
+index f478430d5441707c695292f223ebe8466f786c3d..56f343a17bf1037f0e9cf2fee4445fe6a30f89fd 100644
+--- a/docs/known-limitations/tableau-blocking-outside-regime.md
++++ b/docs/known-limitations/tableau-blocking-outside-regime.md
+@@ -142,16 +142,27 @@ read, no clash) hit the live-node cap at about 3.8 CPU-s and 500 MB and
+ returned no verdict. The cut is signalled, not a wrong answer.
+ An incoming role present only at the proposed
+ blocked node rules out that blocker. Both ancestor and anywhere searches
+-use the check, including when there are no inverse restrictions. Each context
+-keeps at most two signed roles per chain and scans live incident edges.
+-No encoding budget changes. A refusal can make the search expand more nodes.
++use the check, including when there are no inverse restrictions.
++
++For nested chains the same one-sided comparison applies to the parents
++when the remaining leg can span two edges, and to the grandparents when
++it can span three. In `c08c_midnest`, the derived `u` edge ends at Y, the
++parent of W, before the two-edge suffix `v`. In `c08_rnest`, the `a` edge
++ends at P, the grandparent of W, before the three-edge suffix `v`.
++Both now match HermiT at the defaults and at
++`RUSTDL_NONSIMPLE_MAX_STATES=1`. The CLI tests also check the satisfiable
++controls without disjointness.
++
++At each of these three depths the context keeps at most two signed roles
++per reader-reachable chain. The check scans live incident edges and only
++refuses reuse. It adds no labels or clashes and changes no encoding
++budget. A refusal can make the search expand more nodes.
+ 
+ Both `RUSTDL_NONSIMPLE_ENCODE=0` and `RUSTDL_NONSIMPLE_STATE_CAP_RETRY=0`
+ disable this check. It runs only on unencoded input and skips
+ pure transitivity rules and the separate late-reader path. It compares role
+ presence only. Known misses from the #815 review remain under #674.
+-In right- and middle-nested chains (`c08_rnest`, `c08c_midnest`) the prefix
+-can end at the parent. Equal roles can come from sources with different
++Equal roles can come from sources with different
+ labels (`c09_diffsrc`, `c12_sibling`), and a transitive prefix can hide
+ a requirement (`c11_trans_prefix`). A surviving block still carries the
+ #712 signal. The separate classification

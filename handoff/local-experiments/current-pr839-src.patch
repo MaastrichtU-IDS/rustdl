@@ -1,0 +1,633 @@
+diff --git a/crates/owl-dl-cli/tests/fixtures/wedge_block_validation/cx2_merge_ctl.ofn b/crates/owl-dl-cli/tests/fixtures/wedge_block_validation/cx2_merge_ctl.ofn
+new file mode 100644
+index 0000000000000000000000000000000000000000..fb868d67236ca0817fd0c7b4b131e84a99e66ae6
+--- /dev/null
++++ b/crates/owl-dl-cli/tests/fixtures/wedge_block_validation/cx2_merge_ctl.ofn
+@@ -0,0 +1,14 @@
++Prefix(:=<http://ex/#>)
++Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
++Ontology(<http://ex/cx2_merge_ctl>
++Declaration(Class(:Q)) Declaration(Class(:P)) Declaration(Class(:A)) Declaration(Class(:B)) Declaration(Class(:G)) Declaration(Class(:C)) Declaration(Class(:D1)) Declaration(Class(:D2))
++Declaration(ObjectProperty(:S)) Declaration(ObjectProperty(:U)) Declaration(ObjectProperty(:T)) Declaration(ObjectProperty(:V)) Declaration(ObjectProperty(:W))
++SubClassOf(:Q ObjectSomeValuesFrom(:S :P))
++SubClassOf(:P ObjectSomeValuesFrom(:U :A))
++SubClassOf(:A ObjectSomeValuesFrom(:W ObjectUnionOf(:D1 :D2)))
++SubClassOf(ObjectSomeValuesFrom(:W :D1) :B) SubClassOf(ObjectSomeValuesFrom(:W :D2) :B)
++SubClassOf(:B ObjectSomeValuesFrom(:V :G))
++SubClassOf(ObjectSomeValuesFrom(:U :B) ObjectSomeValuesFrom(:T :C))
++SubClassOf(:G ObjectSomeValuesFrom(ObjectInverseOf(:T) :P))
++FunctionalObjectProperty(:T)
++)
+diff --git a/crates/owl-dl-cli/tests/fixtures/wedge_block_validation/cx2_wide.ofn b/crates/owl-dl-cli/tests/fixtures/wedge_block_validation/cx2_wide.ofn
+new file mode 100644
+index 0000000000000000000000000000000000000000..432ab4ec1d3d7d4bf5a0725d529cf96c7efc1f11
+--- /dev/null
++++ b/crates/owl-dl-cli/tests/fixtures/wedge_block_validation/cx2_wide.ofn
+@@ -0,0 +1,15 @@
++Prefix(:=<http://ex/#>)
++Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
++Ontology(<http://ex/cx2_wide>
++Declaration(Class(:Q)) Declaration(Class(:P)) Declaration(Class(:A)) Declaration(Class(:B)) Declaration(Class(:G)) Declaration(Class(:C)) Declaration(Class(:D1)) Declaration(Class(:D2))
++Declaration(ObjectProperty(:S)) Declaration(ObjectProperty(:U)) Declaration(ObjectProperty(:T)) Declaration(ObjectProperty(:V)) Declaration(ObjectProperty(:W))
++SubClassOf(:Q ObjectSomeValuesFrom(:S :P))
++SubClassOf(:P ObjectMinCardinality(4 :U :A))
++SubClassOf(:A ObjectSomeValuesFrom(:W ObjectUnionOf(:D1 :D2)))
++SubClassOf(ObjectSomeValuesFrom(:W :D1) :B) SubClassOf(ObjectSomeValuesFrom(:W :D2) :B)
++SubClassOf(:B ObjectSomeValuesFrom(:V :G))
++SubClassOf(ObjectSomeValuesFrom(:U :B) ObjectSomeValuesFrom(:T :C))
++SubClassOf(:G ObjectSomeValuesFrom(ObjectInverseOf(:T) :P))
++DisjointClasses(:G :C)
++FunctionalObjectProperty(:T)
++)
+diff --git a/crates/owl-dl-cli/tests/fixtures/wedge_block_validation/cx2_wide_ctl.ofn b/crates/owl-dl-cli/tests/fixtures/wedge_block_validation/cx2_wide_ctl.ofn
+new file mode 100644
+index 0000000000000000000000000000000000000000..6803a73067140ad4d7c8f1959c15948baf654bea
+--- /dev/null
++++ b/crates/owl-dl-cli/tests/fixtures/wedge_block_validation/cx2_wide_ctl.ofn
+@@ -0,0 +1,14 @@
++Prefix(:=<http://ex/#>)
++Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
++Ontology(<http://ex/cx2_wide_ctl>
++Declaration(Class(:Q)) Declaration(Class(:P)) Declaration(Class(:A)) Declaration(Class(:B)) Declaration(Class(:G)) Declaration(Class(:C)) Declaration(Class(:D1)) Declaration(Class(:D2))
++Declaration(ObjectProperty(:S)) Declaration(ObjectProperty(:U)) Declaration(ObjectProperty(:T)) Declaration(ObjectProperty(:V)) Declaration(ObjectProperty(:W))
++SubClassOf(:Q ObjectSomeValuesFrom(:S :P))
++SubClassOf(:P ObjectMinCardinality(4 :U :A))
++SubClassOf(:A ObjectSomeValuesFrom(:W ObjectUnionOf(:D1 :D2)))
++SubClassOf(ObjectSomeValuesFrom(:W :D1) :B) SubClassOf(ObjectSomeValuesFrom(:W :D2) :B)
++SubClassOf(:B ObjectSomeValuesFrom(:V :G))
++SubClassOf(ObjectSomeValuesFrom(:U :B) ObjectSomeValuesFrom(:T :C))
++SubClassOf(:G ObjectSomeValuesFrom(ObjectInverseOf(:T) :P))
++DisjointClasses(:G :C)
++)
+diff --git a/crates/owl-dl-cli/tests/fixtures/wedge_block_validation/im1_merge_ctl.ofn b/crates/owl-dl-cli/tests/fixtures/wedge_block_validation/im1_merge_ctl.ofn
+new file mode 100644
+index 0000000000000000000000000000000000000000..b35f59afd712b3aae9d19cd9854d9b531bde3742
+--- /dev/null
++++ b/crates/owl-dl-cli/tests/fixtures/wedge_block_validation/im1_merge_ctl.ofn
+@@ -0,0 +1,28 @@
++Prefix(:=<http://ex/#>)
++Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
++Ontology(<http://ex/im1_merge_ctl>
++Declaration(Class(:Q))
++Declaration(Class(:P))
++Declaration(Class(:A))
++Declaration(Class(:B))
++Declaration(Class(:G))
++Declaration(Class(:D1))
++Declaration(Class(:D2))
++Declaration(Class(:E))
++Declaration(ObjectProperty(:S))
++Declaration(ObjectProperty(:U))
++Declaration(ObjectProperty(:V))
++Declaration(ObjectProperty(:W))
++Declaration(ObjectProperty(:Z))
++Declaration(ObjectProperty(:R))
++Declaration(ObjectProperty(:R1))
++SubClassOf(:Q ObjectSomeValuesFrom(:S :P))
++SubClassOf(:A ObjectSomeValuesFrom(:W ObjectUnionOf(:D1 :D2)))
++SubClassOf(ObjectSomeValuesFrom(:W :D1) :B) SubClassOf(ObjectSomeValuesFrom(:W :D2) :B)
++SubClassOf(:P ObjectSomeValuesFrom(:U :A))
++SubClassOf(:A ObjectSomeValuesFrom(:V :G))
++SubClassOf(:G ObjectSomeValuesFrom(:Z :P))
++SubClassOf(:P ObjectSomeValuesFrom(:R1 :E))
++SubObjectPropertyOf(:R1 :R) SubObjectPropertyOf(ObjectInverseOf(:Z) :R)
++SubClassOf(:B ObjectAllValuesFrom(ObjectInverseOf(:U) ObjectMaxCardinality(1 :R)))
++)
+diff --git a/crates/owl-dl-cli/tests/fixtures/wedge_block_validation/im1_no_inverse_ctl.ofn b/crates/owl-dl-cli/tests/fixtures/wedge_block_validation/im1_no_inverse_ctl.ofn
+new file mode 100644
+index 0000000000000000000000000000000000000000..cea23ead9489d32901d5ea77b2510bfaac9b5129
+--- /dev/null
++++ b/crates/owl-dl-cli/tests/fixtures/wedge_block_validation/im1_no_inverse_ctl.ofn
+@@ -0,0 +1,29 @@
++Prefix(:=<http://ex/#>)
++Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
++Ontology(<http://ex/im1_no_inverse_ctl>
++Declaration(Class(:Q))
++Declaration(Class(:P))
++Declaration(Class(:A))
++Declaration(Class(:B))
++Declaration(Class(:G))
++Declaration(Class(:D1))
++Declaration(Class(:D2))
++Declaration(Class(:E))
++Declaration(ObjectProperty(:S))
++Declaration(ObjectProperty(:U))
++Declaration(ObjectProperty(:V))
++Declaration(ObjectProperty(:W))
++Declaration(ObjectProperty(:Z))
++Declaration(ObjectProperty(:R))
++Declaration(ObjectProperty(:R1))
++SubClassOf(:Q ObjectSomeValuesFrom(:S :P))
++SubClassOf(:A ObjectSomeValuesFrom(:W ObjectUnionOf(:D1 :D2)))
++SubClassOf(ObjectSomeValuesFrom(:W :D1) :B) SubClassOf(ObjectSomeValuesFrom(:W :D2) :B)
++SubClassOf(:P ObjectSomeValuesFrom(:U :A))
++SubClassOf(:A ObjectSomeValuesFrom(:V :G))
++SubClassOf(:G ObjectSomeValuesFrom(:Z :P))
++SubClassOf(:P ObjectSomeValuesFrom(:R1 :E))
++SubObjectPropertyOf(:R1 :R)
++DisjointClasses(:G :E)
++SubClassOf(:B ObjectAllValuesFrom(ObjectInverseOf(:U) ObjectMaxCardinality(1 :R)))
++)
+diff --git a/crates/owl-dl-cli/tests/fixtures/wedge_block_validation/im1_no_subrole_ctl.ofn b/crates/owl-dl-cli/tests/fixtures/wedge_block_validation/im1_no_subrole_ctl.ofn
+new file mode 100644
+index 0000000000000000000000000000000000000000..06eed716d4e77fea641e6eb27fdab20b5fafedb3
+--- /dev/null
++++ b/crates/owl-dl-cli/tests/fixtures/wedge_block_validation/im1_no_subrole_ctl.ofn
+@@ -0,0 +1,29 @@
++Prefix(:=<http://ex/#>)
++Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
++Ontology(<http://ex/im1_no_subrole_ctl>
++Declaration(Class(:Q))
++Declaration(Class(:P))
++Declaration(Class(:A))
++Declaration(Class(:B))
++Declaration(Class(:G))
++Declaration(Class(:D1))
++Declaration(Class(:D2))
++Declaration(Class(:E))
++Declaration(ObjectProperty(:S))
++Declaration(ObjectProperty(:U))
++Declaration(ObjectProperty(:V))
++Declaration(ObjectProperty(:W))
++Declaration(ObjectProperty(:Z))
++Declaration(ObjectProperty(:R))
++Declaration(ObjectProperty(:R1))
++SubClassOf(:Q ObjectSomeValuesFrom(:S :P))
++SubClassOf(:A ObjectSomeValuesFrom(:W ObjectUnionOf(:D1 :D2)))
++SubClassOf(ObjectSomeValuesFrom(:W :D1) :B) SubClassOf(ObjectSomeValuesFrom(:W :D2) :B)
++SubClassOf(:P ObjectSomeValuesFrom(:U :A))
++SubClassOf(:A ObjectSomeValuesFrom(:V :G))
++SubClassOf(:G ObjectSomeValuesFrom(:Z :P))
++SubClassOf(:P ObjectSomeValuesFrom(:R1 :E))
++SubObjectPropertyOf(ObjectInverseOf(:Z) :R)
++DisjointClasses(:G :E)
++SubClassOf(:B ObjectAllValuesFrom(ObjectInverseOf(:U) ObjectMaxCardinality(1 :R)))
++)
+diff --git a/crates/owl-dl-cli/tests/fixtures/wedge_block_validation/im1_wide.ofn b/crates/owl-dl-cli/tests/fixtures/wedge_block_validation/im1_wide.ofn
+new file mode 100644
+index 0000000000000000000000000000000000000000..695776e1c22c1ea10d5bdaf528c67a442abb0668
+--- /dev/null
++++ b/crates/owl-dl-cli/tests/fixtures/wedge_block_validation/im1_wide.ofn
+@@ -0,0 +1,29 @@
++Prefix(:=<http://ex/#>)
++Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
++Ontology(<http://ex/im1_wide>
++Declaration(Class(:Q))
++Declaration(Class(:P))
++Declaration(Class(:A))
++Declaration(Class(:B))
++Declaration(Class(:G))
++Declaration(Class(:D1))
++Declaration(Class(:D2))
++Declaration(Class(:E))
++Declaration(ObjectProperty(:S))
++Declaration(ObjectProperty(:U))
++Declaration(ObjectProperty(:V))
++Declaration(ObjectProperty(:W))
++Declaration(ObjectProperty(:Z))
++Declaration(ObjectProperty(:R))
++Declaration(ObjectProperty(:R1))
++SubClassOf(:Q ObjectSomeValuesFrom(:S :P))
++SubClassOf(:A ObjectSomeValuesFrom(:W ObjectUnionOf(:D1 :D2)))
++SubClassOf(ObjectSomeValuesFrom(:W :D1) :B) SubClassOf(ObjectSomeValuesFrom(:W :D2) :B)
++SubClassOf(:P ObjectMinCardinality(4 :U :A))
++SubClassOf(:A ObjectSomeValuesFrom(:V :G))
++SubClassOf(:G ObjectSomeValuesFrom(:Z :P))
++SubClassOf(:P ObjectSomeValuesFrom(:R1 :E))
++SubObjectPropertyOf(:R1 :R) SubObjectPropertyOf(ObjectInverseOf(:Z) :R)
++DisjointClasses(:G :E)
++SubClassOf(:B ObjectAllValuesFrom(ObjectInverseOf(:U) ObjectMaxCardinality(1 :R)))
++)
+diff --git a/crates/owl-dl-cli/tests/fixtures/wedge_block_validation/im1_wide_ctl.ofn b/crates/owl-dl-cli/tests/fixtures/wedge_block_validation/im1_wide_ctl.ofn
+new file mode 100644
+index 0000000000000000000000000000000000000000..b452033b55b4f81c72faaf86cbb48ef92427defa
+--- /dev/null
++++ b/crates/owl-dl-cli/tests/fixtures/wedge_block_validation/im1_wide_ctl.ofn
+@@ -0,0 +1,28 @@
++Prefix(:=<http://ex/#>)
++Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
++Ontology(<http://ex/im1_wide_ctl>
++Declaration(Class(:Q))
++Declaration(Class(:P))
++Declaration(Class(:A))
++Declaration(Class(:B))
++Declaration(Class(:G))
++Declaration(Class(:D1))
++Declaration(Class(:D2))
++Declaration(Class(:E))
++Declaration(ObjectProperty(:S))
++Declaration(ObjectProperty(:U))
++Declaration(ObjectProperty(:V))
++Declaration(ObjectProperty(:W))
++Declaration(ObjectProperty(:Z))
++Declaration(ObjectProperty(:R))
++Declaration(ObjectProperty(:R1))
++SubClassOf(:Q ObjectSomeValuesFrom(:S :P))
++SubClassOf(:A ObjectSomeValuesFrom(:W ObjectUnionOf(:D1 :D2)))
++SubClassOf(ObjectSomeValuesFrom(:W :D1) :B) SubClassOf(ObjectSomeValuesFrom(:W :D2) :B)
++SubClassOf(:P ObjectMinCardinality(4 :U :A))
++SubClassOf(:A ObjectSomeValuesFrom(:V :G))
++SubClassOf(:G ObjectSomeValuesFrom(:Z :P))
++SubClassOf(:P ObjectSomeValuesFrom(:R1 :E))
++SubObjectPropertyOf(:R1 :R) SubObjectPropertyOf(ObjectInverseOf(:Z) :R)
++DisjointClasses(:G :E)
++)
+diff --git a/crates/owl-dl-cli/tests/wedge_block_validation_cli.rs b/crates/owl-dl-cli/tests/wedge_block_validation_cli.rs
+index cd43e4e67940a5b6c628d6bd5230c43c0a0a54e4..f6360a5827c7e46835685b940e1bb0c20e03cb8d 100644
+--- a/crates/owl-dl-cli/tests/wedge_block_validation_cli.rs
++++ b/crates/owl-dl-cli/tests/wedge_block_validation_cli.rs
+@@ -9,6 +9,7 @@
+ //!
+ //! | fixture | shape | `HermiT` unsat |
+ //! |---|---|---|
++//! | `cx2` | a witness on a functional role forced onto the predecessor | A B G P Q |
+ //! | `im1` | a `≤` reaches the parent through `∀U⁻.≤1R` (an `at_most`, not a label) | A G P Q |
+ //! | `joint_le` | two blocked children of one parent violate a `≤1` only together | A1 A2 B G P Q |
+ //! | `joint_cl` | two blocked children violate one clause with two successor variables | A1 B1 G P Q |
+@@ -94,6 +95,9 @@ fn set(names: &[&str]) -> BTreeSet<String> {
+ /// `HermiT`'s unsatisfiable classes for each classify sentinel.
+ const SENTINELS: &[(&str, &[&str])] = &[
+     ("im1", &["A", "G", "P", "Q"]),
++    ("cx2", &["A", "B", "G", "P", "Q"]),
++    ("im1_wide", &["A", "G", "P", "Q"]),
++    ("cx2_wide", &["A", "B", "G", "P", "Q"]),
+     ("joint_le", &["A1", "A2", "B", "G", "P", "Q"]),
+     ("joint_cl", &["A1", "B1", "G", "P", "Q"]),
+     ("d2", &["A", "G", "P", "Q"]),
+@@ -130,7 +134,39 @@ fn assert_hermit(name: &str) {
+ }
+ 
+ #[test]
+-#[ignore = "#661: im1, a `≤` on the parent (`∀U⁻.≤1R`) read through a subset block; the wedge's Sat is trusted"]
++fn cx2_matches_hermit() {
++    assert_hermit("cx2");
++}
++
++/// Four U-witnesses allow an equal blocker to be blocked in turn.
++#[test]
++fn parent_obligations_survive_blocker_chains() {
++    assert_hermit("im1_wide");
++    assert_hermit("cx2_wide");
++}
++
++/// No clash without both role inclusions, or when the witnesses
++/// can merge. The original controls drop the maximum or functionality.
++#[test]
++fn parent_obligation_controls_stay_satisfiable_without_cuts() {
++    for name in [
++        "im1_ctl",
++        "cx2_ctl",
++        "im1_merge_ctl",
++        "cx2_merge_ctl",
++        "im1_no_inverse_ctl",
++        "im1_no_subrole_ctl",
++        "im1_wide_ctl",
++        "cx2_wide_ctl",
++    ] {
++        let v = json_args("classify", PAIR_MS, name);
++        assert_eq!(v["incomplete"], false, "{name}");
++        assert_eq!(v["consistent"], true, "{name}");
++        assert!(unsat(&v).is_empty(), "{name}: {v}");
++    }
++}
++
++#[test]
+ fn im1_matches_hermit() {
+     assert_hermit("im1");
+ }
+@@ -559,9 +595,7 @@ fn each_wrongly_satisfiable_class_is_answered_from_a_flagged_exit() {
+ 
+ /// What the defaults still miss of [`WRONG_CLASSES`] (`HermiT`), with the guard on (#754).
+ const STILL_WRONG: &[(&str, &[&str])] = &[
+-    ("cx2", &["P", "Q"]),
+     ("eb1", &["Q"]),
+-    ("im1", &["Q"]),
+     ("d2", &["Q"]),
+     ("gp4a", &["Q"]),
+     ("gp4b", &["Q"]),
+diff --git a/crates/owl-dl-tableau/src/hyper.rs b/crates/owl-dl-tableau/src/hyper.rs
+index a0916d6a57c1eb18c75e27246e4fa7635ea0d8a9..f07a8079408ce195e7781a58df68da11071728fe 100644
+--- a/crates/owl-dl-tableau/src/hyper.rs
++++ b/crates/owl-dl-tableau/src/hyper.rs
+@@ -1699,6 +1699,8 @@ pub struct ClauseIndexes {
+     // #754: keep disjunctions out of Horn event dispatch. Only edge
+     // returns with class alternatives can participate in the scoped guard.
+     return_choices: hashbrown::HashMap<ClassId, SmallVec<[usize; 1]>>,
++    /// #661: signed parent-to-child role -> (clause, parent variable).
++    parent_constraints: hashbrown::HashMap<Role, SmallVec<[(usize, Var); 1]>>,
+     /// #661: signed generating role -> (denial, neighbour variable).
+     joint_readers: hashbrown::HashMap<Role, SmallVec<[(usize, Var); 1]>>,
+     /// What [`HyperEngine::compute_visible_nominals`] reads from these base
+@@ -1985,6 +1987,8 @@ pub struct ClauseIndexDelta {
+     // #754: keep disjunctions out of Horn event dispatch. Only edge
+     // returns with class alternatives can participate in the scoped guard.
+     return_choices: hashbrown::HashMap<ClassId, SmallVec<[usize; 1]>>,
++    /// #661: signed parent-to-child role -> (clause, parent variable).
++    parent_constraints: hashbrown::HashMap<Role, SmallVec<[(usize, Var); 1]>>,
+     /// #661: signed generating role -> (denial, neighbour variable).
+     joint_readers: hashbrown::HashMap<Role, SmallVec<[(usize, Var); 1]>>,
+     /// Pairwise disjointness contributed by the extra clauses (the per-pair
+@@ -2025,6 +2029,7 @@ trait ClauseIndexSink {
+     fn push_joint_reader(&mut self, role: Role, ci: usize, var: Var);
+     fn push_nonhorn(&mut self, ci: usize, anchor: Option<ClassId>);
+     fn push_return_choice(&mut self, c: ClassId, ci: usize);
++    fn push_parent_constraint(&mut self, edge: Role, ci: usize, target: Var);
+     fn push_empty_body(&mut self, ci: usize);
+     fn push_x_trigger(&mut self, key: usize, ci: usize);
+     fn push_succ_trigger(&mut self, key: usize, ci: usize);
+@@ -2079,6 +2084,12 @@ impl ClauseIndexSink for ClauseIndexes {
+     fn push_nonhorn(&mut self, ci: usize, anchor: Option<ClassId>) {
+         self.nonhorn.push((ci, anchor));
+     }
++    fn push_parent_constraint(&mut self, edge: Role, ci: usize, target: Var) {
++        self.parent_constraints
++            .entry(edge)
++            .or_default()
++            .push((ci, target));
++    }
+     fn push_return_choice(&mut self, c: ClassId, ci: usize) {
+         self.return_choices.entry(c).or_default().push(ci);
+     }
+@@ -2120,6 +2131,12 @@ impl ClauseIndexSink for ClauseIndexDelta {
+     fn push_nonhorn(&mut self, ci: usize, anchor: Option<ClassId>) {
+         self.nonhorn.push((ci, anchor));
+     }
++    fn push_parent_constraint(&mut self, edge: Role, ci: usize, target: Var) {
++        self.parent_constraints
++            .entry(edge)
++            .or_default()
++            .push((ci, target));
++    }
+     fn push_return_choice(&mut self, c: ClassId, ci: usize) {
+         self.return_choices.entry(c).or_default().push(ci);
+     }
+@@ -2163,6 +2180,31 @@ fn index_one_clause<S: ClauseIndexSink>(
+     // fires on both Horn (`fire_clause`) and non-Horn (`find_open_disjunction`)
+     // clauses, so this is not gated on `is_horn`.
+     let plan = build_clause_match_plan(cl);
++    // A one-edge body can read the child in either direction. Orient
++    // the key from the head variable (parent) towards the trigger.
++    if let [
++        Atom::AtMost(_, _, _, target)
++        | Atom::Exists(_, _, target)
++        | Atom::AtLeast(_, Some(_), 1.., target),
++    ] = cl.head.as_slice()
++        && let Some(p) = &plan
++        && let &[(role, from, to)] = p.role_atoms.as_slice()
++        && from != to
++        && (*target == from || *target == to)
++        && p.other_classes.iter().all(|&(_, v)| v == from || v == to)
++        && cl
++            .body
++            .iter()
++            .any(|a| matches!(a, Atom::Class(_, v) if v != target))
++    {
++        let edge = if from == *target { role } else { role.flip() };
++        sink.push_parent_constraint(edge, ci, *target);
++        if let Some(h) = sym {
++            for sub in h.signed_sub_roles(edge).filter(|&r| r != edge) {
++                sink.push_parent_constraint(sub, ci, *target);
++            }
++        }
++    }
+     if cl.head.is_empty()
+         && let Some(p) = &plan
+         && p.order.len() >= 2
+@@ -3358,10 +3400,82 @@ impl<'c> HyperEngine<'c> {
+             })
+     }
+ 
++    /// #661: the child copy may trigger a maximum or a witness at its
++    /// parent even when parent class labels agree. An equal blocker can
++    /// itself be blocked on a strict superset, so compare the obligations
++    /// on both parents before accepting equality. Never assert a head.
++    fn missing_parent_constraint(&self, child: &HyperNode, blocker: &HyperNode) -> bool {
++        let base = &self.indexes.parent_constraints;
++        let extra = &self.extra_indexes.parent_constraints;
++        if base.is_empty() && extra.is_empty() {
++            return false;
++        }
++        let (Some(np), Some(mp), Some(edge)) = (child.parent, blocker.parent, child.parent_role)
++        else {
++            return false;
++        };
++        if np == mp {
++            return false;
++        }
++        let home = &self.nodes[np.index()];
++        let peer = &self.nodes[mp.index()];
++        for &(ci, target) in base
++            .get(&edge)
++            .into_iter()
++            .chain(extra.get(&edge))
++            .flatten()
++        {
++            let rule = self.clause(ci);
++            // The parent premises must hold and the child must still
++            // lack at least one premise that a copy could supply.
++            if rule
++                .body
++                .iter()
++                .any(|a| matches!(*a, Atom::Class(c, v) if v == target && !home.has(c)))
++                || !rule
++                    .body
++                    .iter()
++                    .any(|a| matches!(*a, Atom::Class(c, v) if v != target && !child.has(c)))
++            {
++                continue;
++            }
++            match rule.head[0] {
++                Atom::AtMost(r, q, k, _) => {
++                    let bound = (r, q, k);
++                    if !home.at_most.contains(&bound) && peer.at_most.contains(&bound) {
++                        return true;
++                    }
++                }
++                Atom::Exists(role, filler, _) | Atom::AtLeast(role, Some(filler), 1.., _) => {
++                    // A required witness can be forced onto the parent's
++                    // predecessor by a common functional super-role.
++                    // Inspect only that generating edge, never all siblings.
++                    let competes = |node: &HyperNode| {
++                        let (Some(source), Some(incoming)) = (node.parent, node.parent_role) else {
++                            return false;
++                        };
++                        !self.nodes[source.index()].has(filler)
++                            && node.at_most.iter().any(|&(r, q, k)| {
++                                k == 1
++                                    && q.is_none()
++                                    && role_matches(incoming.flip(), r, self.sub_roles.as_ref())
++                                    && role_matches(role, r, self.sub_roles.as_ref())
++                            })
++                    };
++                    if competes(home) && !competes(peer) {
++                        return true;
++                    }
++                }
++                _ => unreachable!("indexed parent constraint"),
++            }
++        }
++        false
++    }
++
+     /// #754: callers have established child label inclusion. For equal
+     /// children require equal parents, since a second delivery can still
+-    /// arrive. Check joint readers even with equal parents, then direct
+-    /// backwards obligations for strict inclusion. This is a guard, not a model certificate.
++    /// arrive. Check parent constraints even for equal labels. Strict
++    /// inclusion can also transfer class labels back to the parent.
+     fn parent_labels_match(
+         &self,
+         n: HNode,
+@@ -3386,6 +3500,13 @@ impl<'c> HyperEngine<'c> {
+             *refused = true;
+             return false;
+         }
++        if let Some(hit) = &self.guard_refused
++            && self.missing_parent_constraint(child, blocker)
++        {
++            hit.set(true);
++            *obligation = true;
++            return false;
++        }
+         if parent.len() == candidate.len() {
+             return true;
+         }
+@@ -16687,6 +16808,96 @@ mod block_cache_parity_tests {
+         }
+     }
+ 
++    #[test]
++    fn parent_constraints_recheck_cached_blocks_in_both_indexes() {
++        let [seed, common, trigger, premise, filler] = [0, 1, 2, 3, 4].map(ClassId::new);
++        let edge = Role::Inverse(RoleId::new(0));
++        let broader = Role::Named(RoleId::new(1));
++        let back = Role::Named(RoleId::new(2));
++        let witness = Role::Named(RoleId::new(3));
++        let counted = Role::Named(RoleId::new(4));
++        for head in [
++            Atom::AtMost(counted, None, 1, 1),
++            Atom::Exists(witness, filler, 1),
++            Atom::AtLeast(witness, Some(filler), 1, 1),
++        ] {
++            // The clause starts at the child. Its head is on the other
++            // endpoint, reached by walking the generating edge backwards.
++            let clauses = [DlClause {
++                body: vec![
++                    Atom::Role(broader.flip(), X, 1),
++                    Atom::Class(trigger, X),
++                    Atom::Class(premise, 1),
++                ],
++                head: vec![head],
++            }];
++            for split in 0..=1 {
++                let (base, extra) = clauses.split_at(split);
++                let mut roles = owl_dl_core::role_hierarchy::RoleHierarchyBuilder::with_roles(5);
++                roles.add_signed_sub_role(edge, broader);
++                roles.add_signed_sub_role(back, counted);
++                roles.add_signed_sub_role(witness, counted);
++                let hierarchy = roles.build();
++                let mut engine = HyperEngine::new_with_prebuilt_extras(
++                    base,
++                    extra,
++                    seed,
++                    std::sync::Arc::new(build_clause_indexes(base, Some(&hierarchy))),
++                    std::sync::Arc::new(build_disjoint_pairs(base)),
++                    build_clause_index_delta(base.len(), extra, Some(&hierarchy)),
++                )
++                .with_sub_roles_keep_index(hierarchy)
++                .with_double_blocking();
++                engine.equal_parent_labels = true;
++                engine.block_witness_on = true;
++                let older = engine.new_node();
++                let parent = engine.new_node();
++                engine.set_parent(parent, HNode(0));
++                engine.nodes[parent.index()].parent_role = Some(back.flip());
++                let mut child_of = |p| {
++                    let child = engine.new_node();
++                    engine.set_parent(child, p);
++                    engine.nodes[child.index()].parent_role = Some(edge);
++                    if let Some(ix) = engine.block_index.as_mut() {
++                        ix.entry(edge).or_default().push(child);
++                    }
++                    engine.add_label(child, common, DepSet::EMPTY);
++                    child
++                };
++                let blocker = child_of(older);
++                let child = child_of(parent);
++                engine.add_label(blocker, trigger, DepSet::EMPTY);
++                let maximum = matches!(head, Atom::AtMost(..));
++                let owner = if maximum { older } else { parent };
++                engine.nodes[owner.index()].at_most.push((counted, None, 1));
++                assert!(engine.is_blocked(child), "missing parent premise");
++                assert_eq!(engine.block_witness[child.index()], blocker.0);
++                for node in [older, parent] {
++                    engine.add_label(node, premise, DepSet::EMPTY);
++                }
++                assert!(
++                    !engine.is_blocked(child),
++                    "stale cached witness for {head:?}"
++                );
++                // Compare the same graph with the retry policy. A fresh engine
++                // would not inherit the guarded scan's negative memo.
++                engine.block_memo = None;
++                let hit = engine.guard_refused.take().expect("guarded probe");
++                assert!(hit.get(), "refusal must enable the shared retry");
++                assert!(engine.is_blocked(child), "pre-#837 blocking");
++                engine.guard_refused = Some(hit);
++                if maximum {
++                    engine.nodes[parent.index()]
++                        .at_most
++                        .push((counted, None, 1));
++                } else {
++                    engine.add_label(HNode(0), filler, DepSet::EMPTY);
++                }
++                assert!(engine.is_blocked(child), "obligation met for {head:?}");
++            }
++        }
++    }
++
+     #[test]
+     fn joint_reader_rechecks_cached_pairs_on_signed_subroles() {
+         let [seed, common, guard, qualifier] = [0, 1, 2, 3].map(ClassId::new);
+diff --git a/docs/known-limitations/wedge-trusted-sat-not-validated.md b/docs/known-limitations/wedge-trusted-sat-not-validated.md
+index d9a077bc4600c3dea30e8bfffc91234ae755eaa4..01a6a334054bb1370e9afd4375cfc31a8f133150 100644
+--- a/docs/known-limitations/wedge-trusted-sat-not-validated.md
++++ b/docs/known-limitations/wedge-trusted-sat-not-validated.md
+@@ -40,7 +40,8 @@ run at `--pair-timeout-ms 1000`, where nothing is cut.
+ 
+ | fixture | shape | default classify | `HermiT` unsat |
+ |---|---|---|---|
+-| `im1` | `≤` on the parent through `∀U⁻.≤1R` | A G | A G P Q |
++| `im1` | `≤` on the parent through `∀U⁻.≤1R` | A G P Q | A G P Q |
++| `cx2` | a required witness on a functional role | A B G P Q | A B G P Q |
+ | `joint_le` | two blocked children violate a `≤1` together | A1 A2 B G P Q | A1 A2 B G P Q |
+ | `joint_cl` | two blocked children violate one clause together | A1 B1 G P Q | A1 B1 G P Q |
+ | `d2` | depth-2 body centred at the grandparent | A G | A G P Q |
+@@ -55,6 +56,27 @@ which those tests assert. Earlier shapes are pinned elsewhere: `inv1t`, `ch2`, `
+ `wedge_consistency_blocks_cli.rs`. More shapes, with `HermiT` oracles, are in the #661 review
+ sweeps (`cx1`, `cx2`, `inv1`, `par1`, `tr`, `eb1`, `d2_named`, `chain1`, `chain2`, `v_mark`).
+ 
++## Obligations a child imposes on its parent
++
++In `im1` and `cx2` a disjunction entails B on a U-child. Blocking can skip
++that disjunction even though its outcome matters at the parent. In `im1`
++the parent would acquire a maximum of one on R. Two subroles, one inverse,
++make G and E count towards that maximum. In `cx2` the parent would need a
++T-successor in C. Functionality forces it to coincide with the G predecessor.
++The forced mergers violate disjointness in both cases.
++
++The parent-label guard indexes one-edge rules by signed generating role.
++It checks for a maximum present only at the blocker's parent, or a required
++witness that competes with the incoming edge under an unqualified maximum
++of one only at the blocked node's parent. It checks even equal children,
++since the blocker can itself be blocked on a node with more labels.
++Refusal leaves generation and merging to the ordinary rules. The checks
++do not establish that a trigger must fire or that a merge is impossible.
++
++This covers the two cases and their four-witness variants. It does not
++check arbitrary paths or clashes with other neighbours. The validator
++tests retain the original graphs with `RUSTDL_WEDGE_EQUAL_PARENT_LABELS=0`.
++
+ ## Joint constraints at the parent
+ 
+ On `joint_le`, two copied children qualify for a maximum of one. The

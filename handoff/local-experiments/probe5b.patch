@@ -1,0 +1,210 @@
+diff --git a/crates/owl-dl-cli/src/incremental/snapshot.rs b/crates/owl-dl-cli/src/incremental/snapshot.rs
+index 100a710cb926d5b9dd2eb4f2503b410d6d9114ef..a74262ade07c51dee3ae547d436dd382900594b4 100644
+--- a/crates/owl-dl-cli/src/incremental/snapshot.rs
++++ b/crates/owl-dl-cli/src/incremental/snapshot.rs
+@@ -22,6 +22,8 @@ struct Layout {
+     header: usize,
+     records: usize,
+     blocks: Vec<Range<usize>>,
++    sizes: Vec<u8>,
++    hits: Vec<(usize, usize)>,
+ }
+ 
+ pub(super) struct Snapshot {
+@@ -38,15 +40,25 @@ pub(super) fn replace(
+     old: Option<&Snapshot>,
+     text: String,
+ ) -> AnyResult<Option<Snapshot>> {
+-    let next = match Snapshot::scan(text) {
++    let start = std::time::Instant::now();
++    let prior = old.filter(|_| std::env::var_os("FAST5B").is_some());
++    let next = match Snapshot::with_prior(text, prior) {
+         Ok(next) => next,
+         Err(text) => {
+             session.replace(parse(&text)?)?;
+             return Ok(None);
+         }
+     };
++    let scanned = start.elapsed();
+     if let Some((add, del)) = old.and_then(|s| s.delta(&next, session)) {
++        let parsed = start.elapsed();
+         session.apply(&add, &del)?;
++        eprintln!(
++            "PH5B {} {} {}",
++            scanned.as_micros(),
++            (parsed - scanned).as_micros(),
++            (start.elapsed() - parsed).as_micros()
++        );
+         #[cfg(test)]
+         let next = Snapshot {
+             reused: true,
+@@ -107,7 +119,11 @@ fn end(b: &[u8], mut i: usize) -> Option<usize> {
+ 
+ impl Snapshot {
+     pub(super) fn scan(text: String) -> Result<Self, String> {
+-        match Layout::scan(&text) {
++        Self::with_prior(text, None)
++    }
++
++    fn with_prior(text: String, prior: Option<&Self>) -> Result<Self, String> {
++        match Layout::with_prior(&text, prior) {
+             Some(layout) => Ok(Self {
+                 text,
+                 layout,
+@@ -141,13 +157,38 @@ impl Snapshot {
+         if self.text[..self.layout.prefixes] != next.text[..next.layout.prefixes] {
+             return None;
+         }
+-        let mut positions = HashSet::with_capacity(self.layout.blocks.len());
+-        positions.extend(self.blocks());
++        let mut positions = HashSet::new();
++        let mut pending = Vec::new();
++        if std::env::var_os("FAST5B").is_some() {
++            let mut used = vec![false; self.layout.blocks.len()];
++            let mut same = vec![false; next.layout.blocks.len()];
++            for &(a, b) in &next.layout.hits {
++                if std::mem::replace(&mut used[a], true) {
++                    return None;
++                }
++                same[b] = true;
++            }
++            positions.extend(
++                self.blocks()
++                    .zip(used)
++                    .filter_map(|(r, u)| (!u).then_some(r)),
++            );
++            pending.extend(
++                next.blocks()
++                    .zip(same)
++                    .filter_map(|(r, u)| (!u).then_some(r)),
++            );
++        } else {
++            positions.reserve(self.layout.blocks.len());
++            positions.extend(self.blocks());
++            pending.extend(next.blocks());
++        }
++        let matched = std::time::Instant::now();
+         // Avoid parsing two large fragments on an unrelated replacement.
+         let budget = usize::midpoint(self.text.len(), next.text.len()) + 4096;
+         let mut removed = String::new();
+         let mut added = String::new();
+-        for s in next.blocks() {
++        for s in pending {
+             if !positions.remove(s) {
+                 if added.len() + s.len() > budget {
+                     return None;
+@@ -163,6 +204,7 @@ impl Snapshot {
+             removed.push_str(s);
+             removed.push('\n');
+         }
++        let parsed = std::time::Instant::now();
+         let before = self.fragment(&removed)?;
+         let after = next.fragment(&added)?;
+         let mut add = Source::new();
+@@ -180,12 +222,22 @@ impl Snapshot {
+             .filter(|a| !after.i().contains(a))
+             .cloned()
+             .collect();
++        eprintln!(
++            "DIFF5B {} {} {} {}",
++            (parsed - matched).as_micros(),
++            parsed.elapsed().as_micros(),
++            removed.len(),
++            added.len()
++        );
+         Some((add, del))
+     }
+ }
+ 
+ impl Layout {
+     fn scan(text: &str) -> Option<Self> {
++        Self::with_prior(text, None)
++    }
++    fn with_prior(text: &str, prior: Option<&Snapshot>) -> Option<Self> {
+         if text.len() > MAX_BYTES || text.contains("_:") {
+             return None;
+         }
+@@ -213,9 +265,47 @@ impl Layout {
+         }
+         let header = i;
+         let mut blocks = Vec::new();
++        let mut cursor = 0;
++        let mut sizes = Vec::new();
++        let mut hits = Vec::new();
++        let mut anchors = std::collections::HashMap::new();
++        if let Some(s) = prior {
++            for (idx, r) in s.layout.blocks.iter().enumerate() {
++                if let Some(key) = s.text.as_bytes().get(r.start..r.start + 64) {
++                    anchors.insert(key, idx);
++                }
++            }
++        }
+         let mut start = i;
+         let mut count = 0;
+         while *b.get(i)? != b')' {
++            if count == 0
++                && let Some(s) = prior
++            {
++                let old = &s.layout.blocks;
++                let matches = |&n: &usize| {
++                    old.get(n)
++                        .is_some_and(|r| b[i..].starts_with(&s.text.as_bytes()[r.clone()]))
++                };
++                if let Some(n) = Some(cursor)
++                    .filter(matches)
++                    .or_else(|| anchors.get(b.get(i..i + 64)?).copied().filter(matches))
++                {
++                    if blocks.len() >= MAX_BLOCKS {
++                        return None;
++                    }
++                    let stop = i + old[n].len();
++                    let size = s.layout.sizes[n];
++                    hits.push((n, blocks.len()));
++                    blocks.push(i..stop);
++                    sizes.push(size);
++                    records += usize::from(size);
++                    cursor = n + 1;
++                    i = space(b, stop);
++                    start = i;
++                    continue;
++                }
++            }
+             let name = i;
+             while b.get(i).is_some_and(u8::is_ascii_alphabetic) {
+                 i += 1;
+@@ -248,6 +338,7 @@ impl Layout {
+                     return None;
+                 }
+                 blocks.push(start..stop);
++                sizes.push(count as u8);
+                 start = i;
+                 count = 0;
+             }
+@@ -257,6 +348,8 @@ impl Layout {
+             header,
+             records,
+             blocks,
++            sizes,
++            hits,
+         })
+     }
+ }
+@@ -309,6 +402,18 @@ mod tests {
+         service.previous.as_ref().is_some_and(|s| s.reused)
+     }
+ 
++    #[test]
++    fn shared_anchor_reordering_and_duplicate_recovery() {
++        let name = "a".repeat(90);
++        let block = |id| format!("Declaration(Class(<urn:{name}{id}>))");
++        let (a, b, c) = (block(1), block(2), block(3));
++        let mut s = start(&format!("Ontology({a}{b}{c})"));
++        check(&mut s, &format!("Ontology({c}{a}{b})"), true);
++        check(&mut s, &format!("Ontology({c}{c}{a}{b})"), false);
++        check(&mut s, &format!("Ontology({a}{b})"), false);
++        check(&mut s, &format!("Ontology({b}{c})"), true);
++    }
++
+     #[test]
+     fn lexical_boundaries_and_exact_metadata() {
+         let base = r#"Prefix(:=<urn:ex:>)

@@ -1,0 +1,1331 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 6b62c74e0e3b9c9747d06888012853159ca401a7..ab98a5b5de9ba21fed78846848438aebbe5ca263 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -25,6 +25,10 @@ All notable changes to rustdl are documented here. Format is based on
+   covers the four reviewed rewrites of the return rule in stacked deliveries (#754, #661).
+   Both the guard and re-firing remain off by default.
+ 
++### Performance
++- Under `incremental --jsonl --reuse-syntax`, skip scanning unchanged
++  Functional Syntax blocks after an exact byte comparison (#777).
++
+ ## [0.8.0] — 2026-12-22
+ 
+ ### Breaking
+diff --git a/README.md b/README.md
+index 99095c4ecefc42dba79080caeb12f1ec789b05e7..d9a93a781f61cc3ad4eb422c9e95f30e86f92518 100644
+--- a/README.md
++++ b/README.md
+@@ -429,11 +429,14 @@ For repeated full snapshots, opt in with `rustdl incremental --jsonl --reuse-syn
+ Syntax reuse applies only to whitelisted axiom kinds. Other kinds trigger a full parse.
+ The first input is fully parsed. On `replace`, the service compares complete
+ Functional Syntax blocks byte for byte and parses the header and changed
+-blocks on both sides. A successful `apply` clears the cached text. A rejected
++blocks on both sides. The scanner tries the next previously parsed block,
++then uses a 64-byte lookup to find moved blocks. Both paths require an
++exact byte match of the entire block. A successful `apply` clears the cached text. A rejected
+ request preserves the previous revision and cache.
+ 
+ The cache holds at most one source (up to 96 MiB and 250,000 blocks).
+-Changes to the prefix section, ambiguous duplicates, blank node syntax,
++Any header change (prefixes, ontology or version IRI, ontology annotations,
++or header whitespace) forces a full parse. Ambiguous duplicates, blank node syntax,
+ unsupported constructs and large edits can trigger a full parse. The
+ ordinary import rejection and 256 MiB request limit still apply. The
+ receipt's update kind describes reasoning reuse independently of parsing.
+diff --git a/crates/owl-dl-cli/src/incremental/snapshot.rs b/crates/owl-dl-cli/src/incremental/snapshot.rs
+index 100a710cb926d5b9dd2eb4f2503b410d6d9114ef..d9fd4630f6c2f03a7e3a1a788e37fe872cb7880f 100644
+--- a/crates/owl-dl-cli/src/incremental/snapshot.rs
++++ b/crates/owl-dl-cli/src/incremental/snapshot.rs
+@@ -18,10 +18,13 @@ const MAX_BYTES: usize = 96 << 20;
+ const MAX_BLOCKS: usize = 250_000;
+ 
+ struct Layout {
+-    prefixes: usize,
+     header: usize,
+     records: usize,
+     blocks: Vec<Range<usize>>,
++    // Record counts per block, needed when skipping the lexical scan.
++    sizes: Vec<u8>,
++    // Transient old/new block pairs, removed before committing.
++    hits: Vec<(usize, usize)>,
+ }
+ 
+ pub(super) struct Snapshot {
+@@ -38,14 +41,15 @@ pub(super) fn replace(
+     old: Option<&Snapshot>,
+     text: String,
+ ) -> AnyResult<Option<Snapshot>> {
+-    let next = match Snapshot::scan(text) {
++    let mut next = match Snapshot::with_prior(text, old) {
+         Ok(next) => next,
+         Err(text) => {
+             session.replace(parse(&text)?)?;
+             return Ok(None);
+         }
+     };
+-    if let Some((add, del)) = old.and_then(|s| s.delta(&next, session)) {
++    let hits = std::mem::take(&mut next.layout.hits);
++    if let Some((add, del)) = old.and_then(|s| s.delta(&next, session, &hits)) {
+         session.apply(&add, &del)?;
+         #[cfg(test)]
+         let next = Snapshot {
+@@ -107,7 +111,11 @@ fn end(b: &[u8], mut i: usize) -> Option<usize> {
+ 
+ impl Snapshot {
+     pub(super) fn scan(text: String) -> Result<Self, String> {
+-        match Layout::scan(&text) {
++        Self::with_prior(text, None)
++    }
++
++    fn with_prior(text: String, prior: Option<&Self>) -> Result<Self, String> {
++        match Layout::with_prior(&text, prior) {
+             Some(layout) => Ok(Self {
+                 text,
+                 layout,
+@@ -137,17 +145,40 @@ impl Snapshot {
+         (Layout::scan(&text)?.records == source.iter().count()).then_some(source)
+     }
+ 
+-    fn delta(&self, next: &Self, session: &ElSession) -> Option<(Source, Source)> {
+-        if self.text[..self.layout.prefixes] != next.text[..next.layout.prefixes] {
++    fn delta(
++        &self,
++        next: &Self,
++        session: &ElSession,
++        hits: &[(usize, usize)],
++    ) -> Option<(Source, Source)> {
++        if self.text[..self.layout.header] != next.text[..next.layout.header] {
+             return None;
+         }
+-        let mut positions = HashSet::with_capacity(self.layout.blocks.len());
+-        positions.extend(self.blocks());
++        let mut positions = HashSet::new();
++        let mut pending = Vec::new();
++        let mut used = vec![false; self.layout.blocks.len()];
++        let mut same = vec![false; next.layout.blocks.len()];
++        for &(a, b) in hits {
++            if std::mem::replace(&mut used[a], true) {
++                return None;
++            }
++            same[b] = true;
++        }
++        positions.extend(
++            self.blocks()
++                .zip(used)
++                .filter_map(|(r, u)| (!u).then_some(r)),
++        );
++        pending.extend(
++            next.blocks()
++                .zip(same)
++                .filter_map(|(r, u)| (!u).then_some(r)),
++        );
+         // Avoid parsing two large fragments on an unrelated replacement.
+         let budget = usize::midpoint(self.text.len(), next.text.len()) + 4096;
+         let mut removed = String::new();
+         let mut added = String::new();
+-        for s in next.blocks() {
++        for s in pending {
+             if !positions.remove(s) {
+                 if added.len() + s.len() > budget {
+                     return None;
+@@ -186,6 +217,9 @@ impl Snapshot {
+ 
+ impl Layout {
+     fn scan(text: &str) -> Option<Self> {
++        Self::with_prior(text, None)
++    }
++    fn with_prior(text: &str, prior: Option<&Snapshot>) -> Option<Self> {
+         if text.len() > MAX_BYTES || text.contains("_:") {
+             return None;
+         }
+@@ -194,7 +228,6 @@ impl Layout {
+         while b[i..].starts_with(b"Prefix(") {
+             i = space(b, end(b, i + 7)?);
+         }
+-        let prefixes = i;
+         if !b[i..].starts_with(b"Ontology(") {
+             return None;
+         }
+@@ -213,9 +246,58 @@ impl Layout {
+         }
+         let header = i;
+         let mut blocks = Vec::new();
++        let mut cursor = 0;
++        let mut sizes = Vec::new();
++        let mut hits = Vec::new();
++        // An anchor only selects a candidate. Always compare every byte
++        // through its closing parenthesis from a known record boundary.
++        // Bound speculative comparisons even for long, near-identical runs.
++        let mut remaining = b.len().saturating_mul(2);
++        let mut anchors = std::collections::HashMap::new();
++        if let Some(s) = prior {
++            for (idx, r) in s.layout.blocks.iter().enumerate() {
++                if let Some(key) = s.text.as_bytes().get(r.start..r.start + 64) {
++                    // A collision keeps only the last candidate. Missing an
++                    // earlier match costs a scan, never a false hit.
++                    anchors.insert(key, idx);
++                }
++            }
++        }
+         let mut start = i;
+-        let mut count = 0;
++        let mut count = 0u8;
+         while *b.get(i)? != b')' {
++            if count == 0
++                && let Some(s) = prior
++            {
++                let old = &s.layout.blocks;
++                let mut matches = |&n: &usize| {
++                    old.get(n).is_some_and(|r| {
++                        if r.len() > remaining {
++                            return false;
++                        }
++                        remaining -= r.len();
++                        b[i..].starts_with(&s.text.as_bytes()[r.clone()])
++                    })
++                };
++                if let Some(n) = Some(cursor)
++                    .filter(&mut matches)
++                    .or_else(|| anchors.get(b.get(i..i + 64)?).copied().filter(matches))
++                {
++                    if blocks.len() >= MAX_BLOCKS {
++                        return None;
++                    }
++                    let stop = i + old[n].len();
++                    let size = s.layout.sizes[n];
++                    hits.push((n, blocks.len()));
++                    blocks.push(i..stop);
++                    sizes.push(size);
++                    records += usize::from(size);
++                    cursor = n + 1;
++                    i = space(b, stop);
++                    start = i;
++                    continue;
++                }
++            }
+             let name = i;
+             while b.get(i).is_some_and(u8::is_ascii_alphabetic) {
+                 i += 1;
+@@ -248,15 +330,17 @@ impl Layout {
+                     return None;
+                 }
+                 blocks.push(start..stop);
++                sizes.push(count);
+                 start = i;
+                 count = 0;
+             }
+         }
+         (space(b, i + 1) == b.len()).then_some(Self {
+-            prefixes,
+             header,
+             records,
+             blocks,
++            sizes,
++            hits,
+         })
+     }
+ }
+@@ -309,6 +393,81 @@ mod tests {
+         service.previous.as_ref().is_some_and(|s| s.reused)
+     }
+ 
++    #[test]
++    fn exact_skip_preserves_group_size_and_resumes_after_an_edit() {
++        use std::fmt::Write as _;
++        let mut group = String::new();
++        for n in 0..32 {
++            write!(group, "SubClassOf(<urn:A{n}> <urn:B>)").expect("write to string");
++        }
++        let text = format!("Ontology({group}Declaration(Class(<urn:C>)))");
++        let prior = Snapshot::scan(text.clone()).expect("valid layout");
++        let same = Layout::with_prior(&text, Some(&prior)).expect("unchanged");
++        assert_eq!(same.hits, [(0, 0), (1, 1)]);
++        assert_eq!(same.records, 33);
++        let edited = text.replace("A31", "D31");
++        let changed = Layout::with_prior(&edited, Some(&prior)).expect("changed last record");
++        assert!(!changed.hits.contains(&(0, 0)));
++        assert_eq!(changed.records, 33);
++        let mut service = start(&text);
++        check(&mut service, &edited, true);
++        check(&mut service, &text, true);
++    }
++
++    #[test]
++    fn shared_anchor_reordering_and_duplicate_recovery() {
++        let name = "a".repeat(90);
++        let block = |id| format!("Declaration(Class(<urn:{name}{id}>))");
++        let (a, b, c) = (block(1), block(2), block(3));
++        let mut s = start(&format!("Ontology({a}{b}{c})"));
++        check(&mut s, &format!("Ontology({c}{a}{b})"), true);
++        check(&mut s, &format!("Ontology({c}{c}{a}{b})"), false);
++        check(&mut s, &format!("Ontology({a}{b})"), false);
++        check(&mut s, &format!("Ontology({b}{c})"), true);
++    }
++
++    #[test]
++    fn header_only_changes_match_a_full_parse() {
++        let base = r#"Ontology(<urn:o> <urn:v1> Annotation(rdfs:label "one") Declaration(Class(<urn:A>)))"#;
++        for next in [
++            base.replace("urn:o", "urn:p"),
++            base.replace("v1", "v2"),
++            base.replace("one", "two"),
++        ] {
++            let mut s = start(base);
++            check(&mut s, &next, false);
++            check(&mut s, &next, true);
++        }
++        let mut s = start(base);
++        let import = base.replace("Annotation(", "Import(<urn:other>) Annotation(");
++        assert!(parse(&import).is_err());
++        assert!(
++            s.transact(
++                json!({"op":"replace","base_revision":1,"functional_syntax":import})
++                    .to_string()
++                    .as_bytes()
++            )
++            .is_err()
++        );
++        assert_eq!(s.state.as_ref().expect("session").revision(), 1);
++        check(&mut s, base, true);
++    }
++
++    #[test]
++    fn moved_block_keeps_exact_bounds_and_rejects_an_edited_tail() {
++        let stem = "x".repeat(80);
++        let block = |id| format!("Declaration(Class(<urn:{stem}{id}>))");
++        let (a, b) = (block(1), "Declaration(Class(<urn:B>))");
++        let prior = Snapshot::scan(format!("Ontology({a}{b})")).expect("layout");
++        let moved = format!("Ontology({b}{a})");
++        let scan = Layout::with_prior(&moved, Some(&prior)).expect("moved layout");
++        assert!(scan.hits.contains(&(0, 1)));
++        assert_eq!(&moved[scan.blocks[1].clone()], a);
++        let edited = format!("Ontology({b}{})", block(2));
++        let scan = Layout::with_prior(&edited, Some(&prior)).expect("edited layout");
++        assert!(!scan.hits.contains(&(0, 1)));
++    }
++
+     #[test]
+     fn lexical_boundaries_and_exact_metadata() {
+         let base = r#"Prefix(:=<urn:ex:>)
+@@ -328,9 +487,9 @@ SubClassOf(:B # unmatched ) in comment
+             .replace("first", "second")
+             .replace("α", "β")
+             .replace(":B <urn:x#D>", ":E <urn:x#D>");
+-        check(&mut s, &changed, true);
++        check(&mut s, &changed, false);
+         let crlf = changed.replace('\n', "\r\n");
+-        check(&mut s, &crlf.replacen("\r\n", "\n", 1), true);
++        check(&mut s, &crlf.replacen("\r\n", "\n", 1), false);
+         // A byte change before Ontology( invalidates the prefix environment.
+         check(&mut s, &crlf, false);
+         check(&mut s, base, false);
+@@ -478,7 +637,12 @@ SubClassOf(:B # unmatched ) in comment
+         assert!(paths.len() > 1);
+         let mut s = start(&std::fs::read_to_string(&paths[0]).expect("first"));
+         for p in paths.iter().skip(1).chain(paths.iter().rev().skip(1)) {
+-            check(&mut s, &std::fs::read_to_string(p).expect("release"), true);
++            let text = std::fs::read_to_string(p).expect("release");
++            let prior = s.previous.as_ref().expect("previous release");
++            let layout = Layout::scan(&text).expect("compatible release");
++            let unchanged = prior.text[..prior.layout.header] == text[..layout.header];
++            check(&mut s, &text, unchanged);
++            check(&mut s, &text, true);
+         }
+     }
+ }
+diff --git a/crates/owl-dl-reasoner/src/classify.rs b/crates/owl-dl-reasoner/src/classify.rs
+index f6c2ac573b3dd2faf003de553552ae395e545868..f6408f68abc977f42ae288a33c2b948a0fa71891 100644
+--- a/crates/owl-dl-reasoner/src/classify.rs
++++ b/crates/owl-dl-reasoner/src/classify.rs
+@@ -3015,7 +3015,31 @@ fn probe_says_inconsistent(
+     // Past every admission test: layers 2-3 are about to run.
+     stats.consistency_probe_admitted = true;
+     // (2) Wedge consistency route — the cheap one `is_consistent` tries first.
+-    match prepared.consistency_wedge(Some(std::time::Instant::now() + budget)) {
++    let mut verdict = prepared.consistency_wedge(Some(std::time::Instant::now() + budget));
++    // A short probe may stall before reproducing the precheck's candidate.
++    // Keep the fresh search (a clash wins), then spend the usual layer-3
++    // budget on #661. Trusting an earlier candidate cannot settle this probe.
++    if !counting
++        && verdict == Some(owl_dl_tableau::hyper::HyperResult::Stalled)
++        && prepared
++            .consistency
++            .as_ref()
++            .is_some_and(|c| c.retry_candidate.get().is_some())
++    {
++        let verified = prepared.block_verify(Some(std::time::Instant::now() + budget));
++        if verified.is_none() {
++            stats.consistency_probe_gave_up = true;
++            crate::mark_consistency_trusted_wedge();
++            crate::note_consistency_trusted_gaps(prepared.consistency_wedge_gaps());
++            return false;
++        }
++        verdict = Some(if verified == Some(false) {
++            owl_dl_tableau::hyper::HyperResult::Unsat
++        } else {
++            owl_dl_tableau::hyper::HyperResult::Sat
++        });
++    }
++    match verdict {
+         Some(owl_dl_tableau::hyper::HyperResult::Unsat) => {
+             stats.consistency_probe_gave_up = false;
+             return true;
+@@ -5191,6 +5215,9 @@ fn classify_top_down_internal_impl(
+     // #354: individual equalities the KB forces, added as `SameIndividual` so the
+     // classify wedge sees them. The closure above is over the ontology without
+     // them, so it is handed over only when none were added.
++    let retry_candidate = wedge_cache
++        .as_ref()
++        .is_some_and(|c| c.retry_candidate.get().is_some());
+     let derived = crate::derive_nominal_same(internal, wedge_cache, global_deadline);
+     let (prep_internal, prep_closure) = if derived.pairs.is_empty() {
+         (internal.clone(), Some(closure.clone()))
+@@ -5215,6 +5242,14 @@ fn classify_top_down_internal_impl(
+             "from_internal",
+         ));
+     };
++    // Only the unchanged clone uses the very same wedge input as the
++    // precheck. Carry the need for a #661 recheck, never its outcome.
++    if retry_candidate
++        && derived.pairs.is_empty()
++        && let Some(cache) = &prepared.consistency
++    {
++        let _ = cache.retry_candidate.set(());
++    }
+     crate::rss_probe::probe("after_prepared");
+ 
+     // Sound ABox-driven inconsistency pre-check. If it fires, return
+@@ -7278,6 +7313,47 @@ SubClassOf(:C2 ObjectSomeValuesFrom(:r0 ObjectHasSelf(ObjectInverseOf(:r1))))
+ EquivalentClasses(:C1 ObjectSomeValuesFrom(:r0 :C4))
+ )";
+ 
++    #[test]
++    fn guarded_retry_candidate_still_needs_block_verification() {
++        let internal = owl_dl_core::convert::convert_ontology(&parse(
++            "Ontology(ClassAssertion(<urn:A> <urn:a>))",
++        ))
++        .expect("convert");
++        let reported = ReportedClasses::collect(&internal);
++        for check in [Some(false), None] {
++            let prepared = PreparedOntology::from_internal(internal.clone()).expect("prepare");
++            let cache = prepared.consistency.as_ref().expect("seeded wedge");
++            cache.retry_candidate.set(()).expect("fresh candidate");
++            // Force a fresh wedge timeout, and script the #661 recheck.
++            prepared
++                .block_verify
++                .set(check)
++                .expect("fresh verification");
++            let result = with_classify_stats(&internal, || {
++                let mut result = classify_top_down_internal_impl(&internal, None, None, None)?;
++                let stats = &mut result.stats;
++                stats.inconsistent = probe_says_inconsistent(
++                    &internal,
++                    &prepared,
++                    &reported,
++                    &HashSet::new(),
++                    reported.len(),
++                    stats,
++                    true,
++                    std::time::Duration::ZERO,
++                );
++                Ok(result)
++            })
++            .expect("classification");
++            let stats = result.stats;
++            assert!(stats.consistency_probe_admitted);
++            assert_eq!(stats.consistency_probe_gave_up, check.is_none());
++            assert_eq!(stats.consistency_undetermined, check.is_none());
++            assert_eq!(stats.inconsistent, check == Some(false));
++            assert_eq!(stats.relies_on_trusted_consistency, check.is_none());
++        }
++    }
++
+     #[test]
+     fn a_later_probe_outcome_replaces_an_earlier_one() {
+         let internal = owl_dl_core::convert::convert_ontology(&parse(PROBE_B)).expect("convert");
+diff --git a/crates/owl-dl-reasoner/src/lib.rs b/crates/owl-dl-reasoner/src/lib.rs
+index 0100bf9214af8f3328ce470d0c4b4fdfe1657f84..2b9a85fb43fb27b048d22a7a1ee75423507368ae 100644
+--- a/crates/owl-dl-reasoner/src/lib.rs
++++ b/crates/owl-dl-reasoner/src/lib.rs
+@@ -8966,6 +8966,11 @@ pub(crate) struct ConsistencyCache {
+     merge_churn_stops: std::sync::atomic::AtomicU64,
+     /// #661: this cache's `Sat`s sent for a blocking recheck.
+     blocks_rejected: std::sync::atomic::AtomicU64,
++    /// The deeper guarded pass found a candidate requiring #661 verification.
++    /// Never a consistency verdict, and only valid for this exact input.
++    retry_candidate: std::sync::OnceLock<()>,
++    #[cfg(test)]
++    force_initial_scan_cut: bool,
+ }
+ 
+ impl ConsistencyCache {
+@@ -9071,6 +9076,9 @@ impl ConsistencyCache {
+             deferred_clauses,
+             merge_churn_stops: std::sync::atomic::AtomicU64::new(0),
+             blocks_rejected: std::sync::atomic::AtomicU64::new(0),
++            retry_candidate: std::sync::OnceLock::new(),
++            #[cfg(test)]
++            force_initial_scan_cut: false,
+         }
+     }
+ 
+@@ -9163,18 +9171,78 @@ impl ConsistencyCache {
+         deadline: Option<std::time::Instant>,
+         check_blocks: bool,
+     ) -> (owl_dl_tableau::hyper::HyperResult, bool) {
++        let (verdict, rejected, _) = self.run_seeded(deadline, check_blocks, false, false);
++        (verdict, rejected)
++    }
++
++    fn run_seeded(
++        &self,
++        deadline: Option<std::time::Instant>,
++        check_blocks: bool,
++        capture: bool,
++        retry: bool,
++    ) -> (
++        owl_dl_tableau::hyper::HyperResult,
++        bool,
++        Option<WedgeWitness>,
++    ) {
++        use owl_dl_tableau::hyper::HyperResult;
+         let mut engine = self.build_seeded_engine();
+-        // Consistency verdict only: `base_model_types` (realize's witness) keeps
+-        // the step cap. See `with_deadline_bounded_fixpoint`.
+         if owl_dl_tableau::seeded_fixpoint_uncapped_enabled() {
+             engine = engine.with_deadline_bounded_fixpoint();
+         }
+-        let verdict = engine.decide_with_deadline(HYPER_WEDGE_DEPTH, deadline);
++        let depth = if retry {
++            engine = engine.with_branch_scan_retry();
++            HYPER_WEDGE_DEPTH * 4
++        } else {
++            HYPER_WEDGE_DEPTH
++        };
++        let verdict = engine.decide_with_deadline(depth, deadline);
++        let scan_cut = engine.branch_scan_cut();
++        // Inject just the first outcome. The retry must rebuild and solve
++        // the actual seed, with the caller's original deadline.
++        #[cfg(test)]
++        let (verdict, scan_cut) = if self.force_initial_scan_cut && !retry {
++            (HyperResult::Stalled, true)
++        } else {
++            (verdict, scan_cut)
++        };
+         self.note_churn(&engine);
+-        if check_blocks && self.untrusted_sat(verdict, &mut engine, true) {
+-            return (owl_dl_tableau::hyper::HyperResult::Stalled, true);
++        // #754: on a wide ABox, independent choices can consume the scan
++        // allowance before the search reaches a leaf (8911). Retry once
++        // from the original seed on a larger stack, sharing the initial
++        // deadline. Never retry a rejected Sat or an unchecked query.
++        if check_blocks
++            && !retry
++            && verdict == HyperResult::Stalled
++            && scan_cut
++            && deadline.is_some_and(|d| d > std::time::Instant::now())
++        {
++            drop(engine);
++            return std::thread::scope(|scope| {
++                std::thread::Builder::new()
++                    .stack_size(64 * 1024 * 1024)
++                    .spawn_scoped(scope, || self.run_seeded(deadline, true, capture, true))
++                    .map_or((HyperResult::Stalled, false, None), |worker| {
++                        worker.join().expect("guarded consistency retry")
++                    })
++            });
+         }
+-        (verdict, false)
++        let rejected = check_blocks && self.untrusted_sat(verdict, &mut engine, true);
++        if retry && rejected {
++            let _ = self.retry_candidate.set(());
++        }
++        let witness = (capture && verdict == HyperResult::Sat)
++            .then(|| self.witness_of_sat(&engine, rejected));
++        (
++            if rejected {
++                HyperResult::Stalled
++            } else {
++                verdict
++            },
++            rejected,
++            witness,
++        )
+     }
+ 
+     /// #661: whether `verdict` is a `Sat` needing a blocking recheck
+@@ -9249,23 +9317,7 @@ impl ConsistencyCache {
+         &self,
+         deadline: Option<std::time::Instant>,
+     ) -> (owl_dl_tableau::hyper::HyperResult, Option<WedgeWitness>) {
+-        use owl_dl_tableau::hyper::HyperResult;
+-        let mut engine = self.build_seeded_engine();
+-        if owl_dl_tableau::seeded_fixpoint_uncapped_enabled() {
+-            engine = engine.with_deadline_bounded_fixpoint();
+-        }
+-        let verdict = engine.decide_with_deadline(HYPER_WEDGE_DEPTH, deadline);
+-        self.note_churn(&engine);
+-        // #661: a rejected `Sat` still yields its graph as realize's witness, as before
+-        // the check, flagged `wedge_model_non_equality_block` (Fable's #708 review: without
+-        // it realize did not finish on `ore_ont_16750`).
+-        let rejected = self.untrusted_sat(verdict, &mut engine, true);
+-        let witness = (verdict == HyperResult::Sat).then(|| self.witness_of_sat(&engine, rejected));
+-        let verdict = if rejected {
+-            HyperResult::Stalled
+-        } else {
+-            verdict
+-        };
++        let (verdict, _, witness) = self.run_seeded(deadline, true, true, false);
+         (verdict, witness)
+     }
+ 
+@@ -19094,6 +19146,20 @@ Prefix(owl:=<http://www.w3.org/2002/07/owl#>)\n";
+         );
+     }
+ 
++    #[test]
++    fn checked_branch_scan_cut_retries_the_seed_and_captures_the_model() {
++        use owl_dl_tableau::hyper::HyperResult;
++        let input = parse_internal_lib("Ontology(ClassAssertion(<urn:A> <urn:a>))");
++        let mut cache = ConsistencyCache::build(&wedge_input(&input));
++        cache.force_initial_scan_cut = true;
++        let deadline = Some(std::time::Instant::now() + std::time::Duration::from_secs(30));
++        assert_eq!(cache.decide_inner(deadline, false).0, HyperResult::Stalled);
++        assert_eq!(cache.decide_checked(None).0, HyperResult::Stalled);
++        let (verdict, witness) = cache.decide_capturing(deadline);
++        assert_eq!(verdict, HyperResult::Sat);
++        assert!(witness.is_some());
++    }
++
+     /// #430: a `Stalled` decide hands back no model (its labels are a partial
+     /// closure), and neither does `Unsat`.
+     #[test]
+diff --git a/crates/owl-dl-tableau/src/hyper.rs b/crates/owl-dl-tableau/src/hyper.rs
+index b7b2d43cd3d362c530ddc704a17ca45ffe46ea57..a98bd971ad2967dd4e555055c00a8114794a9f7f 100644
+--- a/crates/owl-dl-tableau/src/hyper.rs
++++ b/crates/owl-dl-tableau/src/hyper.rs
+@@ -1250,6 +1250,9 @@ pub struct HyperEngine<'c> {
+     saw_backwards_obligation: bool,
+     /// #808: failed scans with at least one equal-child parent mismatch this decision.
+     refused_parent_scans: usize,
++    // Opt-in only on the fresh, deadline-bounded consistency retry.
++    branch_scan_retry: bool,
++    branch_scan_cut: bool,
+     /// #661 `RUSTDL_WEDGE_BLOCK_VALIDATE` (default OFF), cached: check the pair blocks at
+     /// every top-level `Sat` and count the verdict ([`crate::wedge_block_validation`]).
+     /// Diagnostic only: it decides nothing (its cost can move a deadline cut).
+@@ -1376,9 +1379,9 @@ pub struct HyperEngine<'c> {
+     reseed_deferred: bool,
+     /// Back-off schedule for intermediate-frame re-seeds under `reseed_at_leaf`:
+     /// frames skip the net while `reseed_skip_left > 0`, then one frame runs it.
+-    /// A re-seed that recovers facts resets `reseed_interval` to 1 (every frame);
+-    /// one that finds nothing doubles it, up to `RESEED_MAX_INTERVAL`. Reset per
+-    /// `decide`.
++    /// A useful pruning signal resets the interval to one frame (see
++    /// `reseed_needs_retry`), otherwise it doubles up to `RESEED_MAX_INTERVAL`.
++    /// Reset per `decide`.
+     reseed_interval: u32,
+     reseed_skip_left: u32,
+     /// Set by `run_reseed_net` when the re-seed found something the incremental
+@@ -2497,6 +2500,8 @@ impl<'c> HyperEngine<'c> {
+             folded_sibling_guard: crate::wedge_folded_sibling_enabled(),
+             saw_backwards_obligation: false,
+             refused_parent_scans: 0,
++            branch_scan_retry: false,
++            branch_scan_cut: false,
+             equal_parent_labels: crate::wedge_equal_parent_labels_enabled(),
+             block_validate: crate::wedge_block_validate_enabled(),
+             block_validate_index: None,
+@@ -2632,6 +2637,8 @@ impl<'c> HyperEngine<'c> {
+             folded_sibling_guard: crate::wedge_folded_sibling_enabled(),
+             saw_backwards_obligation: false,
+             refused_parent_scans: 0,
++            branch_scan_retry: false,
++            branch_scan_cut: false,
+             equal_parent_labels: crate::wedge_equal_parent_labels_enabled(),
+             block_validate: crate::wedge_block_validate_enabled(),
+             block_validate_index: None,
+@@ -4265,7 +4272,9 @@ impl<'c> HyperEngine<'c> {
+         if blocker.is_none() && obligation {
+             self.saw_backwards_obligation = true;
+         }
+-        if cacheable {
++        // The extra witnesses are only hints for disjunction ranking.
++        // Generation retains the original cache gate and refusal accounting.
++        if cacheable || (self.equal_parent_labels && self.double_blocking && blocker.is_some()) {
+             match blocker {
+                 Some(m) if self.block_witness_on => {
+                     let i = n.index();
+@@ -4718,6 +4727,36 @@ impl<'c> HyperEngine<'c> {
+         self.horn_fixpoint(max_iters)
+     }
+ 
++    /// Did the decision exhaust the guarded scan limit after branching?
++    /// A pure Horn runaway is not a candidate for a deeper search.
++    #[must_use]
++    pub fn branch_scan_cut(&self) -> bool {
++        self.branch_scan_cut
++    }
++
++    /// #754: allow a bounded second pass for wide branching consistency
++    /// graphs. The original limit still applies within each Horn drain.
++    /// No scan can authorize a block that the ordinary pass would reject.
++    #[must_use]
++    pub fn with_branch_scan_retry(mut self) -> Self {
++        self.branch_scan_retry = true;
++        self
++    }
++
++    fn parent_scan_limit(&self) -> usize {
++        let allowance = self.num_clauses().max(128);
++        if self.branch_scan_retry && self.deadline.is_some() {
++            // At most eight drains' worth across the whole search, including
++            // failed branches. Never reset on restore or admit a runaway
++            // within a single drain.
++            allowance
++                .saturating_mul(8)
++                .min(self.refused_parent_scans.saturating_add(allowance))
++        } else {
++            allowance
++        }
++    }
++
+     /// Saturate under the Horn fragment by a semi-naive event drain:
+     /// re-seed the worklist from the current graph, then process each
+     /// derivation event by firing only the clauses it newly enables.
+@@ -4744,6 +4783,7 @@ impl<'c> HyperEngine<'c> {
+         if !self.incremental_fixpoint {
+             self.seed_worklist_from_graph();
+         }
++        let scan_limit = self.parent_scan_limit();
+         let mut steps = 0usize;
+         let churn_base = self.churn_base();
+         let mut next_check = if self.fixpoint_adaptive_stride {
+@@ -4771,11 +4811,11 @@ impl<'c> HyperEngine<'c> {
+             // Finite inputs can need many scans (ORE 15108) or many
+             // clauses before the graph grows (SIO). Allow one failed scan
+             // per logical clause, with a floor for small recursive pools.
+-            const MIN_PARENT_SCANS: usize = 128;
+             if self.equal_parent_labels
+-                && self.refused_parent_scans >= MIN_PARENT_SCANS.max(self.num_clauses())
++                && self.refused_parent_scans >= scan_limit
+                 && self.nodes.len() > self.num_clauses()
+             {
++                self.branch_scan_cut |= self.stats.branches_taken > 0;
+                 return HyperResult::Stalled;
+             }
+             if steps > max_iters && !self.deadline_bounds_fixpoint() {
+@@ -4887,6 +4927,18 @@ impl<'c> HyperEngine<'c> {
+         self.incremental_fixpoint && self.reseed_verify && !self.reseed_verify_active
+     }
+ 
++    /// #754: a change to a parent can release generators throughout the
++    /// frontier. On 4903 a successful re-seed then finds more witnesses
++    /// after almost every branch. That is work to keep, but poor evidence
++    /// that another full graph replay one frame later will prune anything.
++    /// After a guarded refusal, accelerate only for an actual clash.
++    /// A changed graph still requires a leaf check. Preserve `reseed_net_hit`.
++    fn reseed_needs_retry(&self, result: HyperResult) -> bool {
++        let guarded = self.equal_parent_labels
++            && (self.refused_parent_scans > 0 || self.saw_backwards_obligation);
++        self.reseed_net_hit && (!guarded || matches!(result, HyperResult::Unsat))
++    }
++
+     /// One pass of the #137 net: re-seed from the graph and re-drain. Returns
+     /// the drain's verdict and whether the graph changed.
+     fn run_reseed_net(&mut self, max_iters: usize) -> (HyperResult, bool) {
+@@ -5509,6 +5561,7 @@ impl<'c> HyperEngine<'c> {
+         self.stats = SearchStats::default();
+         self.saw_backwards_obligation = false;
+         self.refused_parent_scans = 0;
++        self.branch_scan_cut = false;
+         self.init_depth = max_depth;
+         self.deadline = deadline;
+         // A truncation flag belongs to the decide that set it.
+@@ -5586,6 +5639,7 @@ impl<'c> HyperEngine<'c> {
+         self.stats = SearchStats::default();
+         self.saw_backwards_obligation = false;
+         self.refused_parent_scans = 0;
++        self.branch_scan_cut = false;
+         self.init_depth = max_depth;
+         self.deadline = deadline;
+         self.match_deadline_hit.set(false);
+@@ -6085,6 +6139,8 @@ impl<'c> HyperEngine<'c> {
+             folded_sibling_guard: crate::wedge_folded_sibling_enabled(),
+             saw_backwards_obligation: false,
+             refused_parent_scans: 0,
++            branch_scan_retry: false,
++            branch_scan_cut: false,
+             equal_parent_labels: crate::wedge_equal_parent_labels_enabled(),
+             block_validate: crate::wedge_block_validate_enabled(),
+             block_validate_index: None,
+@@ -6436,7 +6492,7 @@ impl<'c> HyperEngine<'c> {
+                 // Learn only from a re-seed that ran: the drain can return
+                 // `Unsat`/`Stalled` first, which says nothing about the net.
+                 if self.reseed_net_ran {
+-                    self.reseed_interval = if self.reseed_net_hit {
++                    self.reseed_interval = if self.reseed_needs_retry(fixpoint) {
+                         1
+                     } else {
+                         (self.reseed_interval * 2).min(RESEED_MAX_INTERVAL)
+@@ -6758,8 +6814,8 @@ impl<'c> HyperEngine<'c> {
+         // Intermediate frames also re-seed, on the back-off schedule in this
+         // function's head: a clash the net finds near the root prunes the whole
+         // subtree below it, which is what keeps small nominal-heavy searches
+-        // (`ore_ont_2182`, `16481`, `6272`) fast, while searches that never
+-        // recover anything (`ore_ont_4903`, `8911`) back off to rare re-seeds.
++        // (`ore_ont_2182`, `16481`, `6272`) fast. Guarded searches can back
++        // off even when a non-clashing replay adds witnesses (#754).
+         // This leaf re-seed is the guarantee; the schedule is only pruning.
+         // A deadline that cut `find_open_disjunction` or `find_open_at_most`
+         // short (the scans above, or the match enumeration inside them) may
+@@ -6778,7 +6834,7 @@ impl<'c> HyperEngine<'c> {
+             } else if matches!(r, HyperResult::Unsat) {
+                 self.note_reseed_clash_only();
+             }
+-            if self.reseed_net_hit {
++            if self.reseed_needs_retry(r) {
+                 self.reseed_interval = 1;
+                 self.reseed_skip_left = 0;
+             }
+@@ -6974,6 +7030,40 @@ impl<'c> HyperEngine<'c> {
+                 (Atom::Class(a, _), Atom::Class(b, _)) if pairs.contains(&(a.index(), b.index())))
+     }
+ 
++    // #754: wide graphs can revisit the same blocked nodes on every
++    // disjunction branch. A positive proof lets us skip even matching
++    // their disjunctions. Never reuse a negative result here. Ranking
++    // runs outside the fixpoint and re-fire churn windows, so the count
++    // of rejected candidates before a valid witness is immaterial.
++    fn still_blocked_for_ranking(&mut self, n: HNode, counted: &mut Vec<Option<bool>>) -> bool {
++        if !self.equal_parent_labels || !self.block_witness_on || !self.double_blocking {
++            return false;
++        }
++        let Some(&m) = self.block_witness.get(n.index()) else {
++            return false;
++        };
++        if m == u32::MAX {
++            return false;
++        }
++        self.nodes.sync();
++        let m = HNode(m);
++        if self.witness_still_blocks(n, m, self.nodes.hdr(n.index()).order)
++            && !(self.nominal_guard && self.resolve(n) == n && self.node_has_visible_nominal(m))
++        {
++            // The graph is fixed for this scan. Multiple children can
++            // share the same witness, even when nominal counting is live.
++            if self.nn_guard && self.nn_possible_now() {
++                counted.resize(self.nodes.len(), None);
++                if *counted[m.index()].get_or_insert_with(|| self.nn_counted(m)) {
++                    return false;
++                }
++            }
++            self.stats.block_witness_hits += 1;
++            return true;
++        }
++        false
++    }
++
+     fn find_open_disjunction(&mut self) -> Option<(usize, HNode, Binding)> {
+         if self.mrv_ordering {
+             // ((viable, live), candidate)
+@@ -6985,11 +7075,15 @@ impl<'c> HyperEngine<'c> {
+             let lazy = self.block_lazy_check;
+             // Owned, so the lazy `is_blocked` (`&mut self`) can run inside the scan.
+             let extra_nonhorn = self.extra_indexes.nonhorn.clone();
++            let mut counted = Vec::new();
+             'node: for idx in 0..self.nodes.len() {
+                 if self.open_scan_deadline_passed(idx) {
+                     return None;
+                 }
+                 let node = HNode(u32::try_from(idx).expect("fits u32"));
++                if lazy && self.still_blocked_for_ranking(node, &mut counted) {
++                    continue;
++                }
+                 if !lazy && self.is_blocked(node) {
+                     continue;
+                 }
+@@ -8966,9 +9060,91 @@ impl<'c> HyperEngine<'c> {
+         FireOutcome::Changed
+     }
+ 
++    // #754: A cyclic existential can propagate a different label back on
++    // every turn. Prove a bounded prefix of these consequences from the
++    // filler alone, so that blocking sees them before extending the path.
++    // No graph labels or branch choices participate in this derivation.
++    fn filler_consequences(&self, seed: ClassId, depth: usize, fuel: &mut usize) -> Vec<ClassId> {
++        let mut labels = vec![seed];
++        let mut pos = 0;
++        while pos < labels.len() && *fuel > 0 {
++            let label = labels[pos];
++            pos += 1;
++            let Some(ids) = self.indexes.x_trigger.get(label.index() as usize) else {
++                continue;
++            };
++            for &ci in ids {
++                if *fuel == 0 {
++                    return labels;
++                }
++                *fuel -= 1;
++                let rule = self.clause(ci);
++                if !rule
++                    .body
++                    .iter()
++                    .all(|trigger| matches!(trigger, Atom::Class(class_id, X) if labels.contains(class_id)))
++                {
++                    continue;
++                }
++                match rule.head.as_slice() {
++                    [Atom::Class(class_id, X)] if !labels.contains(class_id) => {
++                        labels.push(*class_id);
++                    }
++                    [Atom::Exists(role, class_id, X)] if depth > 0 => {
++                        for child in self.filler_consequences(*class_id, depth - 1, fuel) {
++                            let key = child.index() as usize;
++                            for index in [&self.indexes.x_trigger, &self.indexes.succ_trigger] {
++                                for &j in index.get(key).into_iter().flatten() {
++                                    if *fuel == 0 {
++                                        return labels;
++                                    }
++                                    *fuel -= 1;
++                                    let cl = self.clause(j);
++                                    let [Atom::Class(out, target)] = cl.head.as_slice() else {
++                                        continue;
++                                    };
++                                    let ([
++                                        Atom::Class(trigger, source),
++                                        Atom::Role(edge, from, to),
++                                    ]
++                                    | [
++                                        Atom::Role(edge, from, to),
++                                        Atom::Class(trigger, source),
++                                    ]) = cl.body.as_slice()
++                                    else {
++                                        continue;
++                                    };
++                                    if *trigger != child || source == target || labels.contains(out)
++                                    {
++                                        continue;
++                                    }
++                                    if (target == from
++                                        && source == to
++                                        && role_matches(*role, *edge, self.sub_roles.as_ref()))
++                                        || (target == to
++                                            && source == from
++                                            && role_matches(
++                                                role.flip(),
++                                                *edge,
++                                                self.sub_roles.as_ref(),
++                                            ))
++                                    {
++                                        labels.push(*out);
++                                    }
++                                }
++                            }
++                        }
++                    }
++                    _ => {}
++                }
++            }
++        }
++        labels
++    }
++
+     /// `∃role.cls` at `src`: reuse an existing role-successor that
+     /// already carries `cls`; otherwise (if `src` isn't blocked)
+-    /// create a fresh successor seeded with `cls`.
++    /// create trigger fresh successor seeded with `cls`.
+     fn fire_exists(&mut self, src: HNode, role: Role, cls: ClassId, deps: DepSet) -> FireOutcome {
+         // Witness reuse: any role-matching successor already in cls.
+         // Resolve-on-read (advisor §4): a folded witness is read via its
+@@ -9006,6 +9182,15 @@ impl<'c> HyperEngine<'c> {
+         self.worklist.push(Event::Edge(src, role, succ));
+         // The seed label inherits the ∃'s body dep-set.
+         self.add_label(succ, cls, deps);
++        // Only after a refused return. Each proof starts from the new
++        // witness's own seed, so inherits exactly the existential's deps.
++        // Limit both recursion and trigger visits. Exhaustion simply
++        // leaves further propagation to the ordinary worklist.
++        if self.equal_parent_labels && self.saw_backwards_obligation {
++            for c in self.filler_consequences(cls, 5, &mut 8192) {
++                self.add_label(succ, c, deps);
++            }
++        }
+         FireOutcome::Changed
+     }
+ 
+@@ -13068,6 +13253,175 @@ mod tests {
+         );
+     }
+ 
++    #[test]
++    fn guarded_reseed_keeps_recovered_work_but_only_accelerates_on_clash() {
++        let mut engine = HyperEngine::new(&[], cls(0)).with_double_blocking();
++        engine.equal_parent_labels = true;
++        engine.reseed_net_hit = true;
++        assert!(engine.reseed_needs_retry(HyperResult::Sat));
++        engine.refused_parent_scans = 1;
++        assert!(!engine.reseed_needs_retry(HyperResult::Sat));
++        assert!(engine.reseed_needs_retry(HyperResult::Unsat));
++        engine.refused_parent_scans = 0;
++        engine.saw_backwards_obligation = true;
++        assert!(!engine.reseed_needs_retry(HyperResult::Sat));
++        assert!(engine.reseed_needs_retry(HyperResult::Unsat));
++        engine.equal_parent_labels = false;
++        assert!(engine.reseed_needs_retry(HyperResult::Sat));
++    }
++
++    #[test]
++    fn guarded_cycle_closes_after_backward_propagation() {
++        // Each node on A -> B -> C -> A eventually carries all three
++        // markers. At the frontier its parent still lacks the third one.
++        let r = Role::Named(RoleId::new(0));
++        let mut clauses = vec![];
++        for i in 0..3 {
++            clauses.push(DlClause {
++                body: vec![Atom::Class(cls(i), X)],
++                head: vec![Atom::Exists(r, cls((i + 1) % 3), X)],
++            });
++            let marker = cls(i + 3);
++            clauses.push(DlClause {
++                body: vec![Atom::Class(cls(i), X)],
++                head: vec![Atom::Class(marker, X)],
++            });
++            clauses.push(DlClause {
++                body: vec![Atom::Class(marker, X), Atom::Role(r.flip(), X, 1)],
++                head: vec![Atom::Class(marker, 1)],
++            });
++        }
++        let mut engine = HyperEngine::new(&clauses, cls(0)).with_double_blocking();
++        engine.equal_parent_labels = true;
++        assert_eq!(engine.run(1024), HyperResult::Sat);
++        assert!(engine.saw_backwards_obligation);
++        assert!(engine.node_count() < 12);
++        for i in 3..6 {
++            assert!(engine.root_labels().contains(&cls(i)));
++        }
++    }
++
++    #[test]
++    fn filler_proof_tracks_the_existential_across_backtracking() {
++        let r = Role::Named(RoleId::new(0));
++        let clauses = [DlClause {
++            body: vec![Atom::Class(cls(1), X)],
++            head: vec![Atom::Class(cls(2), X)],
++        }];
++        let mut e = HyperEngine::new(&clauses, cls(0));
++        e.equal_parent_labels = true;
++        e.saw_backwards_obligation = true;
++        let before = e.save();
++        let decision = DepSet::singleton(3);
++        e.fire_exists(HNode(0), r, cls(1), decision);
++        assert!(e.nodes[1].has(cls(2)));
++        assert_eq!(e.nodes[1].deps_of(cls(2)), decision);
++        e.restore(before);
++        assert_eq!(e.nodes.len(), 1);
++        // Reuse the same node slot on the alternative branch.
++        e.fire_exists(HNode(0), r, cls(3), DepSet::EMPTY);
++        assert!(!e.nodes[1].has(cls(2)));
++    }
++
++    #[test]
++    fn backjump_retracts_the_existential_and_its_proof() {
++        let r = Role::Named(RoleId::new(0));
++        let clauses = [
++            DlClause {
++                body: vec![Atom::Class(cls(0), X)],
++                head: vec![Atom::Exists(r, cls(1), X), Atom::Class(cls(3), X)],
++            },
++            DlClause {
++                body: vec![Atom::Class(cls(1), X)],
++                head: vec![Atom::Class(cls(2), X)],
++            },
++            DlClause {
++                body: vec![Atom::Class(cls(2), X)],
++                head: vec![],
++            },
++        ];
++        let mut e = HyperEngine::new(&clauses, cls(0));
++        e.reset_for_decide(64, None);
++        e.equal_parent_labels = true;
++        e.saw_backwards_obligation = true;
++        e.seed_worklist_from_graph();
++        assert_eq!(e.solve(64), HyperResult::Sat);
++        assert!(e.stats.restores > 0);
++        assert_eq!(e.nodes.len(), 1);
++        assert!(e.nodes[0].edges.is_empty());
++        assert!(e.nodes[0].has(cls(3)));
++        assert!(!e.nodes[0].has(cls(2)));
++    }
++
++    #[test]
++    fn ranking_rechecks_visible_and_counted_nominal_witnesses() {
++        let role = Role::Named(RoleId::new(0));
++        for counted in [false, true] {
++            let mut engine = HyperEngine::new(&[], cls(0))
++                .with_double_blocking()
++                .with_nominals(10, 1);
++            engine.equal_parent_labels = true;
++            engine.block_witness_on = true;
++            engine.nominal_guard = true;
++            engine.nn_guard = true;
++            let witness = engine.new_node();
++            let child = engine.new_node();
++            for node in [witness, child] {
++                engine.set_parent(node, HNode(0));
++                engine.nodes[node.index()].parent_role = Some(role);
++                engine.add_label(node, cls(1), DepSet::EMPTY);
++            }
++            engine.block_witness.resize(engine.nodes.len(), u32::MAX);
++            engine.block_witness[child.index()] = witness.0;
++            assert!(engine.still_blocked_for_ranking(child, &mut Vec::new()));
++            if counted {
++                let nominal = engine.new_node();
++                engine.nodes[witness.index()].edges.push((role, nominal));
++                engine.nodes[nominal.index()].preds.push((role, witness));
++                engine.nodes[nominal.index()]
++                    .at_most
++                    .push((role.flip(), None, 1));
++                engine.add_label(nominal, cls(10), DepSet::EMPTY);
++                assert!(engine.nn_counted(witness));
++            } else {
++                engine.add_label(witness, cls(10), DepSet::EMPTY);
++            }
++            assert!(
++                !engine.still_blocked_for_ranking(child, &mut Vec::new()),
++                "counted={counted}"
++            );
++        }
++    }
++
++    #[test]
++    fn filler_proof_requires_signed_edge_and_deterministic_head() {
++        let r = Role::Named(RoleId::new(0));
++        let clauses = [
++            DlClause {
++                body: vec![Atom::Class(cls(0), X)],
++                head: vec![Atom::Exists(r, cls(1), X)],
++            },
++            DlClause {
++                body: vec![Atom::Class(cls(1), 1), Atom::Role(r, X, 1)],
++                head: vec![Atom::Class(cls(2), X)],
++            },
++            DlClause {
++                body: vec![Atom::Class(cls(1), 1), Atom::Role(r.flip(), X, 1)],
++                head: vec![Atom::Class(cls(3), X)],
++            },
++            DlClause {
++                body: vec![Atom::Class(cls(1), 1), Atom::Role(r, X, 1)],
++                head: vec![Atom::Class(cls(4), X), Atom::Class(cls(5), X)],
++            },
++        ];
++        let engine = HyperEngine::new(&clauses, cls(0));
++        assert_eq!(
++            engine.filler_consequences(cls(0), 1, &mut 100),
++            [cls(0), cls(2)]
++        );
++        assert_eq!(engine.filler_consequences(cls(0), 1, &mut 0), [cls(0)]);
++    }
++
+     #[test]
+     fn cyclic_existential_terminates_via_blocking() {
+         // A(x)→∃R.A(x). Naively infinite; anywhere blocking caps it.
+@@ -16128,6 +16482,21 @@ mod block_cache_parity_tests {
+             assert_eq!(engine.horn_fixpoint(FIXPOINT_ITERS), expected);
+             if expected == HyperResult::Sat {
+                 assert!(engine.nodes[0].has(ClassId::new(133)));
++            } else {
++                assert!(!engine.branch_scan_cut(), "pure Horn cut");
++                engine.stats.branches_taken = 1;
++                engine.seed_worklist_from_graph();
++                assert_eq!(engine.horn_fixpoint(FIXPOINT_ITERS), HyperResult::Stalled);
++                assert!(engine.branch_scan_cut());
++                let mut retry = engine.with_branch_scan_retry();
++                assert_eq!(retry.parent_scan_limit(), scans, "no deadline");
++                retry.deadline =
++                    Some(std::time::Instant::now() + std::time::Duration::from_secs(30));
++                assert_eq!(retry.parent_scan_limit(), scans * 2);
++                assert!(!retry.is_blocked(child), "retry must still refuse");
++                retry.refused_parent_scans = scans * 8;
++                retry.seed_worklist_from_graph();
++                assert_eq!(retry.horn_fixpoint(FIXPOINT_ITERS), HyperResult::Stalled);
+             }
+         }
+     }
+@@ -16350,7 +16719,9 @@ mod block_cache_parity_tests {
+             );
+             assert!(engine.is_blocked(child));
+             assert_eq!(engine.stats.block_witness_hits, 1);
++            assert!(engine.still_blocked_for_ranking(child, &mut Vec::new()));
+             engine.add_label(child, spare, DepSet::EMPTY);
++            assert!(!engine.still_blocked_for_ranking(child, &mut Vec::new()));
+             assert!(
+                 !engine.is_blocked(child),
+                 "equal children require equal parents"
+diff --git a/scripts/check-incremental-reuse.py b/scripts/check-incremental-reuse.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..12ff87773ef2f7ded69748618e3df2665140172d
+--- /dev/null
++++ b/scripts/check-incremental-reuse.py
+@@ -0,0 +1,108 @@
++"""Differential replay for #777. Compare live JSONL responses including errors."""
++import argparse
++from contextlib import ExitStack
++import json
++import os
++from pathlib import Path
++import random
++import subprocess
++
++
++def requests(rng, steps):
++    prefix = "Prefix(:=<urn:a:>)"
++    records = [f"Declaration(Class(:C{i}))" for i in range(64)]
++    records += [f"SubClassOf(:C{i} :C{i+1})" for i in range(63)]
++    # Same 64-byte lookup key, varying tail. Moved blocks must match in full.
++    anchor = "x" * 68
++    records += [f'SubClassOf(Annotation(rdfs:label "{anchor}{i}") :C{i} :C63)'
++                for i in range(8)]
++    # Force a collision at a moved boundary, with a different logical tail.
++    records.insert(0, f'SubClassOf(Annotation(rdfs:label "moved{anchor}old") :C63 :C0)')
++    revision = 0
++    for step in range(steps + 1):
++        action = rng.randrange(12) if step else -1
++        i, j = rng.sample(range(64), 2)
++        if step == 1:  # unchanged
++            action = -1
++        elif step == 2:  # moved
++            records.append(records.pop(0))
++            action = -1
++        elif step == 3:  # move again and edit after the lookup key
++            records.insert(0, records.pop().replace(":C63 :C0", ":C63 :C1"))
++            action = -1
++        elif action == 0:
++            rng.shuffle(records)
++        elif action == 1:
++            records.insert(i, records.pop(j))
++        elif action == 2:
++            records.insert(i, records[j])
++        elif action == 3 and len(records) > 80:
++            records.pop(i)
++        elif action == 4:
++            prefix = rng.choice(["Prefix(:=<urn:a:>)", "Prefix(:=<urn:b:>)"])
++        elif action in (5, 6):
++            records[i] = f"SubClassOf(:C{i} :C{j})"
++        elif action == 7:
++            records[i] = f'AnnotationAssertion(rdfs:label :C{i} "α#({j})")'
++        elif action == 8:
++            records[i] = f"EquivalentClasses(:C{i} ObjectIntersectionOf(:C{j} :C63))"
++        separator = rng.choice([" ", "\n\n", "\r\n", "\n# moved (block)\n"])
++        if step <= 3:
++            separator = "\n\n"
++        text = prefix + "\nOntology(" + separator.join(records) + ")"
++        if action == 9:
++            text = text[:-1]
++        request = dict(op="replace" if step else "init", functional_syntax=text)
++        if step:
++            request["base_revision"] = revision - int(action == 10)
++        yield request, "error" if action in (9, 10) else "ok"
++        if action not in (9, 10):
++            revision += 1
++
++
++def reply(proc, request):
++    proc.stdin.write(json.dumps(request) + "\n")
++    proc.stdin.flush()
++    result = json.loads(proc.stdout.readline())
++    if result.get("receipt"):
++        del result["receipt"]["elapsed_ms"]
++    return result
++
++
++def main():
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument("binary", type=Path)
++    parser.add_argument("--steps", type=int, default=128)
++    parser.add_argument("--seeds", type=int, default=16)
++    args = parser.parse_args()
++    errors = 0
++    for seed in range(args.seeds):
++        with ExitStack() as stack:
++            clients = [
++                stack.enter_context(subprocess.Popen(
++                    [args.binary.resolve(), "incremental", "--jsonl", *flags],
++                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
++                    env=dict(os.environ, RAYON_NUM_THREADS="1"),
++                )) for flags in ([], ["--reuse-syntax"])
++            ]
++            for step, (req, expected) in enumerate(requests(random.Random(seed), args.steps)):
++                a, b = [reply(p, req) for p in clients]
++                # Receipt counts reused classifications. The Rust layout
++                # test separately pins the actual byte skips and hit ranges.
++                if step in (1, 2) and b["receipt"]["reused"] <= 0:
++                    raise SystemExit(f"no reuse at seed {seed}, step {step}")
++                if a != b:
++                    raise SystemExit(f"mismatch at seed {seed}, step {step}: {a} vs {b}")
++                if a["status"] != expected:
++                    raise SystemExit(f"unexpected status at seed {seed}, step {step}: {a}")
++                errors += a["status"] == "error"
++            for proc in clients:
++                proc.stdin.close()
++                if proc.wait(timeout=10):
++                    raise SystemExit(f"child failed at seed {seed}")
++    total = args.seeds * (args.steps + 1)
++    print(f"{total} matching responses ({total-errors} successful, {errors} errors)")
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/scripts/check-wedge-guard-parity.py b/scripts/check-wedge-guard-parity.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..cec5c224d25f03985b9434963b2b12f2fc741116
+--- /dev/null
++++ b/scripts/check-wedge-guard-parity.py
+@@ -0,0 +1,45 @@
++"""Compare complete guard-off classify stdout byte for byte (Refs #754).
++
++Use the same build profile for both executables. A 0 ms pair timeout still
++leaves a 200 ms sweep limit, so use an explicit large, finite budget. Fail
++on incomplete runs even if their bytes match.
++"""
++import argparse
++import hashlib
++import json
++import os
++from pathlib import Path
++import subprocess
++
++
++def classify(binary, ontology):
++    env = {k: v for k, v in os.environ.items() if not k.startswith("RUSTDL_")}
++    env.update(RAYON_NUM_THREADS="1", RUSTDL_WEDGE_EQUAL_PARENT_LABELS="0",
++               RUSTDL_LABEL_CACHE_TIMEOUT_MS="0")
++    raw = subprocess.check_output(
++        [binary.resolve(), "classify", "--json", "--pair-timeout-ms", "10000", ontology],
++        env=env,
++    )
++    if json.loads(raw)["incomplete"]:
++        raise SystemExit(f"{binary} {ontology}: incomplete classification")
++    return raw
++
++
++def main():
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument("base", type=Path)
++    parser.add_argument("head", type=Path)
++    parser.add_argument("ontologies", nargs="+", type=Path)
++    args = parser.parse_args()
++    for ontology in args.ontologies:
++        base = classify(args.base, ontology)
++        head = classify(args.head, ontology)
++        if base != head:
++            a, b = json.loads(base), json.loads(head)
++            fields = sorted(k for k in a.keys() | b.keys() if a.get(k) != b.get(k))
++            raise SystemExit(f"{ontology}: stdout differs, changed fields {fields}")
++        print(hashlib.sha256(head).hexdigest(), ontology, flush=True)
++
++
++if __name__ == "__main__":
++    main()

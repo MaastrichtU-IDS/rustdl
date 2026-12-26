@@ -1,0 +1,326 @@
+diff --git a/crates/owl-dl-reasoner/src/lib.rs b/crates/owl-dl-reasoner/src/lib.rs
+index aa348ecdc35cdccac1c1b040ae259e323ee093ac..7a6773423b6f1754ce96f065b19c85cec213bd37 100644
+--- a/crates/owl-dl-reasoner/src/lib.rs
++++ b/crates/owl-dl-reasoner/src/lib.rs
+@@ -7849,13 +7849,8 @@ pub fn consistency_data_counting_verify_ms() -> u64 {
+ ///
+ /// Neither is visible to the wedge, so the gates below treat both as data counting.
+ ///
+-/// #722 stage 3b: `conj`, the roles whose value nodes may carry a string-key conjunction
+-/// the wedge cannot see (`string_conjunction_roles`): at least 3 distinct string keys
+-/// that are languages or finite sets of at least two strings among the fillers of the
+-/// roles hierarchy-connected to it, or one such key there while the ontology negates a
+-/// string key (`{a,b}` with `¬{a}` and `¬{b}` is empty, pairwise nothing is). The wedge knows only the
+-/// seeded pairwise disjointness of keys, so a demand on such a role is counted by the
+-/// main tableau's per-node check ([`owl_dl_tableau`] `string_value_clash`).
++/// #722, #767: `conj` contains roles whose string or integer value constraints
++/// may need a conjunction check beyond the wedge's pairwise key relations.
+ struct DataCountRoles {
+     counting: std::collections::HashSet<owl_dl_core::ir::RoleId>,
+     disjoint: std::collections::HashSet<owl_dl_core::ir::RoleId>,
+@@ -7863,44 +7858,32 @@ struct DataCountRoles {
+ }
+ 
+ /// The `conj` roles of [`DataCountRoles`].
+-fn string_conjunction_roles(
++/// Run separately per datatype. The classifier returns None for unrelated keys,
++/// Some(false) for singletons and Some(true) for sets or languages that may
++/// require several constraints to rule out all their members.
++fn value_conjunction_roles(
++    classify: impl Fn(&owl_dl_datatypes::CardRange) -> Option<bool>,
+     internal: &InternalOntology,
+     dkey_ranges: &std::collections::HashMap<owl_dl_core::ir::ClassId, owl_dl_datatypes::CardRange>,
+ ) -> std::collections::HashSet<owl_dl_core::ir::RoleId> {
+     use owl_dl_core::ir::{ClassId, RoleId};
+     use std::collections::{BTreeSet, HashMap, HashSet};
+     let mut out: HashSet<RoleId> = HashSet::new();
+-    // A key that can take part in a conjunction the wedge misses: a language, or a finite
+-    // set of at least two strings. A conjunction with a singleton `{a}` is empty iff
+-    // some other key excludes `a`, which is pairwise: the seeded disjointness (and
+-    // subsumption, for a negated key) the wedge sees decides it. So singletons, the keys
+-    // of `hasValue` and of asserted literals, never make a role a `conj` role.
+-    let proper = |id: &ClassId| match dkey_ranges.get(id) {
+-        Some(owl_dl_datatypes::CardRange::Str(owl_dl_datatypes::StrRange::Set(m)))
+-            if m.len() >= 2 =>
+-        {
+-            Some(false)
+-        }
+-        Some(owl_dl_datatypes::CardRange::Str(r)) if r.ctx().is_some() => Some(true),
+-        _ => None,
+-    };
+-    if !dkey_ranges
+-        .values()
+-        .any(|r| matches!(r, owl_dl_datatypes::CardRange::Str(s) if s.is_proper()))
+-    {
++    if !dkey_ranges.values().any(|r| classify(r) == Some(true)) {
+         return out;
+     }
++    let proper = |id: &ClassId| dkey_ranges.get(id).and_then(&classify) == Some(true);
+     let pool = &internal.concepts;
+-    // The proper string keys of a filler: an atom, or the atoms (and negated atoms) of a
++    // The non-singleton keys of a filler: an atom, or the atoms (and negated atoms) of a
+     // conjunction.
+     let keys_of = |f: ConceptId, acc: &mut BTreeSet<ClassId>| {
+         let mut one = |c: ConceptId| match pool.get(c) {
+-            ConceptExpr::Atomic(id) if proper(id).is_some() => {
++            ConceptExpr::Atomic(id) if proper(id) => {
+                 acc.insert(*id);
+             }
+             ConceptExpr::Not(inner) => {
+                 if let ConceptExpr::Atomic(id) = pool.get(*inner)
+-                    && proper(id).is_some()
++                    && proper(id)
+                 {
+                     acc.insert(*id);
+                 }
+@@ -7917,10 +7900,9 @@ fn string_conjunction_roles(
+     for e in pool.iter_exprs() {
+         match e {
+             ConceptExpr::Not(inner) => {
+-                // Any non-`Top` string key, singletons too: `K1 ∩ K2 = {a}` with `¬{a}`.
++                // Any non-`Top` key, singletons too: `K1 ∩ K2 = {a}` with `¬{a}`.
+                 if let ConceptExpr::Atomic(id) = pool.get(*inner)
+-                    && matches!(dkey_ranges.get(id),
+-                        Some(owl_dl_datatypes::CardRange::Str(r)) if r.is_proper())
++                    && dkey_ranges.get(id).and_then(&classify).is_some()
+                 {
+                     negated = true;
+                 }
+@@ -7991,6 +7973,9 @@ fn string_conjunction_roles(
+             .or_default()
+             .extend(per_role[r].iter().copied());
+     }
++    // Three non-singleton sets can overlap pairwise with no common value.
++    // With exclusions even one set may need checking, e.g. {2,3} ∩ ¬{2} ∩ ¬{3}.
++    // A positive singleton only needs the pairwise checks already in the wedge.
+     let hot: HashSet<RoleId> = comp
+         .iter()
+         .filter(|(_, ks)| ks.len() >= 3 || (negated && !ks.is_empty()))
+@@ -8124,11 +8109,26 @@ impl DataCountRoles {
+             }
+         }
+         close_down(&mut disjoint);
+-        let conj = if string_lang_count_enabled() {
+-            string_conjunction_roles(internal, dkey_ranges)
+-        } else {
+-            std::collections::HashSet::new()
+-        };
++        use owl_dl_datatypes::{CardRange, FiniteSet, StrRange};
++        let mut conj = value_conjunction_roles(
++            |r| match r {
++                CardRange::IntSet(FiniteSet::Set(m)) => Some(m.len() >= 2),
++                _ => None,
++            },
++            internal,
++            dkey_ranges,
++        );
++        if string_lang_count_enabled() {
++            conj.extend(value_conjunction_roles(
++                |r| match r {
++                    CardRange::Str(StrRange::Set(m)) => Some(m.len() >= 2),
++                    CardRange::Str(s) if s.ctx().is_some() => Some(true),
++                    _ => None,
++                },
++                internal,
++                dkey_ranges,
++            ));
++        }
+         Self {
+             counting,
+             disjoint,
+@@ -8153,7 +8153,7 @@ impl DataCountRoles {
+             _ => false,
+         };
+         match c {
+-            // #722 stage 3b: a demand on a string-conjunction role.
++            // #722 stage 3b: a demand on a role needing a value conjunction check.
+             ConceptExpr::Some(Role::Named(r), _) | ConceptExpr::Min(_, Role::Named(r), _)
+                 if self.conj.contains(r) =>
+             {
+diff --git a/crates/owl-dl-reasoner/tests/integer_enum_clash.rs b/crates/owl-dl-reasoner/tests/integer_enum_clash.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..a8f7bea081de1b87edfeec3c39ee9370500454b2
+--- /dev/null
++++ b/crates/owl-dl-reasoner/tests/integer_enum_clash.rs
+@@ -0,0 +1,87 @@
++//! #767: all restrictions on one data value must admit a common integer.
++#![allow(clippy::unwrap_used)]
++
++use horned_owl::io::{ParserConfiguration, ofn::reader::read};
++use horned_owl::model::RcStr;
++use horned_owl::ontology::set::SetOntology;
++
++fn consistent(body: &str) -> bool {
++    let source = format!(
++        "Prefix(:=<http://example.org/>)
++        Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
++        Ontology(Declaration(DataProperty(:p)) Declaration(DataProperty(:q))
++        Declaration(Class(:A)) Declaration(NamedIndividual(:a))
++        ClassAssertion(:A :a) {body})"
++    );
++    let (ontology, _): (SetOntology<RcStr>, _) = read(
++        &mut std::io::Cursor::new(source),
++        ParserConfiguration::default(),
++    )
++    .unwrap();
++    owl_dl_reasoner::is_consistent(&ontology).unwrap()
++}
++
++const LEFT: &str =
++    r#"SubClassOf(:A DataAllValuesFrom(:p DataOneOf("2"^^xsd:integer "3"^^xsd:integer)))"#;
++const RIGHT: &str =
++    r#"SubClassOf(:A DataAllValuesFrom(:p DataOneOf("3"^^xsd:integer "4"^^xsd:integer)))"#;
++const DEMAND: &str =
++    r#"ClassAssertion(DataSomeValuesFrom(:p DataComplementOf(DataOneOf("3"^^xsd:integer))) :a)"#;
++
++#[test]
++fn w3c_inconsistent_data_complement_with_the_restrictions() {
++    assert!(!consistent(&format!("{LEFT} {RIGHT} {DEMAND}")));
++    assert!(consistent(&format!("{LEFT} {DEMAND}")));
++    assert!(consistent(&format!("{RIGHT} {DEMAND}")));
++    assert!(consistent(&format!("{LEFT} {RIGHT}")));
++}
++
++#[test]
++fn w3c_different_types_in_datatype_restrictions_and_complement() {
++    let left = LEFT.replace("2\"^^xsd:integer", "2\"^^xsd:short");
++    let right = RIGHT.replace("4\"^^xsd:integer", "4\"^^xsd:int");
++    assert!(!consistent(&format!("{right} {left} {DEMAND}")));
++    let alias = DEMAND.replace("3\"^^xsd:integer", "03\"^^xsd:int");
++    assert!(!consistent(&format!("{right} {left} {alias}")));
++}
++
++#[test]
++fn independent_properties_and_witnesses() {
++    let other = RIGHT.replace(":p", ":q");
++    assert!(consistent(&format!("{LEFT} {other} {DEMAND}")));
++    assert!(!consistent(&format!(
++        "{LEFT} {other} {DEMAND} SubDataPropertyOf(:p :q)"
++    )));
++    let separate = RIGHT.replace("DataAllValuesFrom", "DataSomeValuesFrom");
++    assert!(consistent(&format!("{LEFT} {separate} {DEMAND}")));
++}
++
++#[test]
++fn several_exclusions_and_no_positive_bound() {
++    let outside = |v| {
++        format!(
++            r#"SubClassOf(:A DataAllValuesFrom(:p DataComplementOf(DataOneOf("{v}"^^xsd:integer))))"#
++        )
++    };
++    let exclusions = format!("{} {}", outside(2), outside(3));
++    assert!(consistent(&format!("{LEFT} {exclusions}")));
++    assert!(consistent(&format!("{exclusions} {DEMAND}")));
++    assert!(!consistent(&format!("{LEFT} {exclusions} {DEMAND}")));
++}
++
++#[test]
++fn three_pairwise_overlapping_positive_sets() {
++    let demand =
++        r#"ClassAssertion(DataSomeValuesFrom(:p DataOneOf("2"^^xsd:integer "4"^^xsd:integer)) :a)"#;
++    assert!(!consistent(&format!("{LEFT} {RIGHT} {demand}")));
++}
++
++#[test]
++fn one_clashing_branch_does_not_rule_out_an_alternative() {
++    let choice = r#"ClassAssertion(ObjectUnionOf(
++        DataAllValuesFrom(:p DataOneOf("3"^^xsd:integer "4"^^xsd:integer))
++        DataAllValuesFrom(:p DataOneOf("2"^^xsd:integer "5"^^xsd:integer))) :a)"#;
++    assert!(consistent(&format!("{LEFT} {DEMAND} {choice}")));
++    let blocked = choice.replace("\"2\"", "\"3\"");
++    assert!(!consistent(&format!("{LEFT} {DEMAND} {blocked}")));
++}
+diff --git a/crates/owl-dl-tableau/src/lib.rs b/crates/owl-dl-tableau/src/lib.rs
+index 89df73d3cc58fd7f1e5b8300c8a24cc6585e15bd..03eb2b915a00a41f2c087ba0d6267970f83659a9 100644
+--- a/crates/owl-dl-tableau/src/lib.rs
++++ b/crates/owl-dl-tableau/src/lib.rs
+@@ -321,6 +321,8 @@ pub struct TableauContext<'pool, 'tbox, 'hier> {
+     /// #722 stage 3b: the range map holds a non-`Top` string key (`Set` or `Lang`), so
+     /// [`Self::string_value_clash`] can clash. False ⇒ that check returns at once.
+     str_value_keys: bool,
++    /// #767: skip integer value checks unless integer enumerations occur.
++    int_value_keys: bool,
+     dkey_guarded_rules: HashMap<ClassId, Vec<(RoleId, ConceptId)>>,
+     /// #645: the named roles with a told data `∀` (a role rule: a data range or an
+     /// absorbed `G ⊑ ∀p.D`). An unqualified `≥n r` / `∃r.⊤` meets a data filter at a
+@@ -521,6 +523,7 @@ impl<'pool> TableauContext<'pool, 'static, 'static> {
+             dkey_ranges: HashMap::new(),
+             dkey_unguarded_rules: HashMap::new(),
+             str_value_keys: false,
++            int_value_keys: false,
+             dkey_guarded_rules: HashMap::new(),
+             dkey_roles: HashSet::new(),
+             anywhere_blocking: anywhere_blocking_enabled(),
+@@ -595,6 +598,7 @@ impl<'pool, 'tbox> TableauContext<'pool, 'tbox, 'static> {
+             dkey_ranges: HashMap::new(),
+             dkey_unguarded_rules: HashMap::new(),
+             str_value_keys: false,
++            int_value_keys: false,
+             dkey_guarded_rules: HashMap::new(),
+             dkey_roles: HashSet::new(),
+             anywhere_blocking: anywhere_blocking_enabled(),
+@@ -674,6 +678,7 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
+             dkey_ranges: HashMap::new(),
+             dkey_unguarded_rules: HashMap::new(),
+             str_value_keys: false,
++            int_value_keys: false,
+             dkey_guarded_rules: HashMap::new(),
+             dkey_roles: HashSet::new(),
+             anywhere_blocking: anywhere_blocking_enabled(),
+@@ -708,6 +713,10 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
+         ranges: HashMap<ClassId, owl_dl_datatypes::CardRange>,
+     ) -> &mut Self {
+         self.dkey_ranges = ranges;
++        self.int_value_keys = self
++            .dkey_ranges
++            .values()
++            .any(|r| matches!(r, owl_dl_datatypes::CardRange::IntSet(_)));
+         // `RUSTDL_STRING_LANG_COUNT=0` also turns the per-node check off, so it reverts
+         // to stage 2 (no conjunction check, `Set`-only keys included).
+         self.str_value_keys = owl_dl_datatypes::string_lang_count_enabled()
+@@ -3868,6 +3877,45 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
+         // misses clashes, never false-clashes).
+         self.concrete_domain_clash(node)
+             .or_else(|| self.string_value_clash(node))
++            .or_else(|| self.integer_value_clash(node))
++    }
++
++    /// #767: all integer enumeration labels on this witness constrain one value.
++    /// Try the smallest positive set against every label, without copying sets.
++    /// Negative labels alone cannot exhaust the integer domain.
++    fn integer_value_clash(&self, node: NodeId) -> Option<crate::graph::DepSet> {
++        use owl_dl_datatypes::{CardRange, FiniteSet};
++        if !self.int_value_keys {
++            return None;
++        }
++        let n = self.graph.node(node);
++        let mut constraints = Vec::new();
++        for (i, &c) in n.labels().iter().enumerate() {
++            let (key, positive) = match self.pool.get(c) {
++                ConceptExpr::Atomic(_) => (c, true),
++                ConceptExpr::Not(inner) => (*inner, false),
++                _ => continue,
++            };
++            if let Some(CardRange::IntSet(FiniteSet::Set(set))) = self.dkey_range_of(key) {
++                constraints.push((set, positive, i));
++            }
++        }
++        let (candidates, _, _) = constraints
++            .iter()
++            .filter(|(_, positive, _)| *positive)
++            .min_by_key(|(set, _, _)| set.len())?;
++        if candidates.iter().any(|v| {
++            constraints
++                .iter()
++                .all(|(set, positive, _)| set.contains(v) == *positive)
++        }) {
++            return None;
++        }
++        let mut deps = crate::graph::DepSet::new();
++        for (_, _, i) in constraints {
++            deps = crate::deps::union(&deps, &n.label_deps[i]);
++        }
++        Some(deps)
+     }
+ 
+     /// #722 stage 3b (B2): whether one string value can carry all of `node`'s string

@@ -1,0 +1,404 @@
+diff --git a/crates/owl-dl-cli/tests/fixtures/tableau_parent_eq/g055min.ofn b/crates/owl-dl-cli/tests/fixtures/tableau_parent_eq/g055min.ofn
+new file mode 100644
+index 0000000000000000000000000000000000000000..e5f112f0df14b447058332e02cacf42933d8d98e
+--- /dev/null
++++ b/crates/owl-dl-cli/tests/fixtures/tableau_parent_eq/g055min.ofn
+@@ -0,0 +1,20 @@
++Prefix(:=<http://ex/#>)
++Ontology(<http://ex/c>
++Declaration(Class(:C0))
++Declaration(Class(:C1))
++Declaration(Class(:C2))
++Declaration(Class(:C3))
++Declaration(Class(:C4))
++Declaration(Class(:C5))
++Declaration(ObjectProperty(:r0))
++Declaration(ObjectProperty(:r1))
++Declaration(ObjectProperty(:r2))
++Declaration(ObjectProperty(:r3))
++SubObjectPropertyOf(ObjectPropertyChain(:r1 ObjectInverseOf(:r0)) :r2)
++SubObjectPropertyOf(ObjectPropertyChain(ObjectInverseOf(:r1) :r2 :r2) :r3)
++TransitiveObjectProperty(:r1)
++InverseObjectProperties(:r1 :r2)
++SubClassOf(:C0 ObjectSomeValuesFrom(ObjectInverseOf(:r2) :C0))
++SubClassOf(:C0 ObjectSomeValuesFrom(ObjectInverseOf(:r0) :C0))
++SubClassOf(:C0 ObjectAllValuesFrom(:r2 :C5))
++)
+diff --git a/crates/owl-dl-cli/tests/fixtures/tableau_parent_eq/n01_rnest_ur.ofn b/crates/owl-dl-cli/tests/fixtures/tableau_parent_eq/n01_rnest_ur.ofn
+new file mode 100644
+index 0000000000000000000000000000000000000000..e3c091cb23f39ed0a17390ff7282be923209964a
+--- /dev/null
++++ b/crates/owl-dl-cli/tests/fixtures/tableau_parent_eq/n01_rnest_ur.ofn
+@@ -0,0 +1,19 @@
++Prefix(:=<http://ex/#>)
++Ontology(<http://ex/c>
++Declaration(Class(:Q))
++Declaration(Class(:P))
++Declaration(Class(:Z))
++Declaration(Class(:D))
++Declaration(Class(:W))
++Declaration(Class(:Y))
++SubObjectPropertyOf(ObjectPropertyChain(:r :r) :u)
++SubObjectPropertyOf(ObjectPropertyChain(:u :r) :v)
++SubObjectPropertyOf(ObjectPropertyChain(:a :v) :t3)
++SubClassOf(:Q ObjectSomeValuesFrom(:b :P))
++SubClassOf(:P ObjectSomeValuesFrom(:r :Y))
++SubClassOf(:Y ObjectSomeValuesFrom(:r :W))
++SubClassOf(:W ObjectSomeValuesFrom(:r :Z))
++SubClassOf(:W ObjectSomeValuesFrom(:a :P))
++SubClassOf(:W ObjectAllValuesFrom(:t3 :D))
++DisjointClasses(:Z :D)
++)
+diff --git a/crates/owl-dl-cli/tests/fixtures/tableau_parent_eq/n01_rnest_ur_ctl.ofn b/crates/owl-dl-cli/tests/fixtures/tableau_parent_eq/n01_rnest_ur_ctl.ofn
+new file mode 100644
+index 0000000000000000000000000000000000000000..133e59767138b11351e41baca22f3140eecb32b6
+--- /dev/null
++++ b/crates/owl-dl-cli/tests/fixtures/tableau_parent_eq/n01_rnest_ur_ctl.ofn
+@@ -0,0 +1,18 @@
++Prefix(:=<http://ex/#>)
++Ontology(<http://ex/c>
++Declaration(Class(:Q))
++Declaration(Class(:P))
++Declaration(Class(:Z))
++Declaration(Class(:D))
++Declaration(Class(:W))
++Declaration(Class(:Y))
++SubObjectPropertyOf(ObjectPropertyChain(:r :r) :u)
++SubObjectPropertyOf(ObjectPropertyChain(:u :r) :v)
++SubObjectPropertyOf(ObjectPropertyChain(:a :v) :t3)
++SubClassOf(:Q ObjectSomeValuesFrom(:b :P))
++SubClassOf(:P ObjectSomeValuesFrom(:r :Y))
++SubClassOf(:Y ObjectSomeValuesFrom(:r :W))
++SubClassOf(:W ObjectSomeValuesFrom(:r :Z))
++SubClassOf(:W ObjectSomeValuesFrom(:a :P))
++SubClassOf(:W ObjectAllValuesFrom(:t3 :D))
++)
+diff --git a/crates/owl-dl-cli/tests/fixtures/tableau_parent_eq/n02_tail4_right.ofn b/crates/owl-dl-cli/tests/fixtures/tableau_parent_eq/n02_tail4_right.ofn
+new file mode 100644
+index 0000000000000000000000000000000000000000..2e472862259b6923d303592777b07e165b76760e
+--- /dev/null
++++ b/crates/owl-dl-cli/tests/fixtures/tableau_parent_eq/n02_tail4_right.ofn
+@@ -0,0 +1,22 @@
++Prefix(:=<http://ex/#>)
++Ontology(<http://ex/c>
++Declaration(Class(:Q))
++Declaration(Class(:P))
++Declaration(Class(:Z))
++Declaration(Class(:D))
++Declaration(Class(:W))
++Declaration(Class(:Y))
++Declaration(Class(:C))
++SubObjectPropertyOf(ObjectPropertyChain(:r :r) :u)
++SubObjectPropertyOf(ObjectPropertyChain(:r :u) :v)
++SubObjectPropertyOf(ObjectPropertyChain(:r :v) :w)
++SubObjectPropertyOf(ObjectPropertyChain(:a :w) :t4)
++SubClassOf(:Q ObjectSomeValuesFrom(:b :P))
++SubClassOf(:P ObjectSomeValuesFrom(:r :Y))
++SubClassOf(:Y ObjectSomeValuesFrom(:r :C))
++SubClassOf(:C ObjectSomeValuesFrom(:r :W))
++SubClassOf(:W ObjectSomeValuesFrom(:r :Z))
++SubClassOf(:W ObjectSomeValuesFrom(:a :P))
++SubClassOf(:W ObjectAllValuesFrom(:t4 :D))
++DisjointClasses(:Z :D)
++)
+diff --git a/crates/owl-dl-cli/tests/fixtures/tableau_parent_eq/n03_rec_right.ofn b/crates/owl-dl-cli/tests/fixtures/tableau_parent_eq/n03_rec_right.ofn
+new file mode 100644
+index 0000000000000000000000000000000000000000..b372262ac0e25099df7d62b51a9d8f0c1a2cc825
+--- /dev/null
++++ b/crates/owl-dl-cli/tests/fixtures/tableau_parent_eq/n03_rec_right.ofn
+@@ -0,0 +1,19 @@
++Prefix(:=<http://ex/#>)
++Ontology(<http://ex/c>
++Declaration(Class(:Q))
++Declaration(Class(:P))
++Declaration(Class(:Z))
++Declaration(Class(:D))
++Declaration(Class(:W))
++Declaration(Class(:Y))
++SubObjectPropertyOf(ObjectPropertyChain(:r :r) :u)
++SubObjectPropertyOf(ObjectPropertyChain(:r :u) :u)
++SubObjectPropertyOf(ObjectPropertyChain(:a :u) :t3)
++SubClassOf(:Q ObjectSomeValuesFrom(:b :P))
++SubClassOf(:P ObjectSomeValuesFrom(:r :Y))
++SubClassOf(:Y ObjectSomeValuesFrom(:r :W))
++SubClassOf(:W ObjectSomeValuesFrom(:r :Z))
++SubClassOf(:W ObjectSomeValuesFrom(:a :P))
++SubClassOf(:W ObjectAllValuesFrom(:t3 :D))
++DisjointClasses(:Z :D)
++)
+diff --git a/crates/owl-dl-cli/tests/fixtures/tableau_parent_eq/n03_rec_right_ctl.ofn b/crates/owl-dl-cli/tests/fixtures/tableau_parent_eq/n03_rec_right_ctl.ofn
+new file mode 100644
+index 0000000000000000000000000000000000000000..c6fa16d10c0ed67ebc22ca8e25c18e981014c9ea
+--- /dev/null
++++ b/crates/owl-dl-cli/tests/fixtures/tableau_parent_eq/n03_rec_right_ctl.ofn
+@@ -0,0 +1,18 @@
++Prefix(:=<http://ex/#>)
++Ontology(<http://ex/c>
++Declaration(Class(:Q))
++Declaration(Class(:P))
++Declaration(Class(:Z))
++Declaration(Class(:D))
++Declaration(Class(:W))
++Declaration(Class(:Y))
++SubObjectPropertyOf(ObjectPropertyChain(:r :r) :u)
++SubObjectPropertyOf(ObjectPropertyChain(:r :u) :u)
++SubObjectPropertyOf(ObjectPropertyChain(:a :u) :t3)
++SubClassOf(:Q ObjectSomeValuesFrom(:b :P))
++SubClassOf(:P ObjectSomeValuesFrom(:r :Y))
++SubClassOf(:Y ObjectSomeValuesFrom(:r :W))
++SubClassOf(:W ObjectSomeValuesFrom(:r :Z))
++SubClassOf(:W ObjectSomeValuesFrom(:a :P))
++SubClassOf(:W ObjectAllValuesFrom(:t3 :D))
++)
+diff --git a/crates/owl-dl-cli/tests/fixtures/tableau_parent_eq/n05_mirror_rnest.ofn b/crates/owl-dl-cli/tests/fixtures/tableau_parent_eq/n05_mirror_rnest.ofn
+new file mode 100644
+index 0000000000000000000000000000000000000000..8e9467df958fea4b02f54c3d01913a2fd4da5eea
+--- /dev/null
++++ b/crates/owl-dl-cli/tests/fixtures/tableau_parent_eq/n05_mirror_rnest.ofn
+@@ -0,0 +1,19 @@
++Prefix(:=<http://ex/#>)
++Ontology(<http://ex/c>
++Declaration(Class(:Q))
++Declaration(Class(:P))
++Declaration(Class(:Z))
++Declaration(Class(:D))
++Declaration(Class(:W))
++Declaration(Class(:Y))
++SubObjectPropertyOf(ObjectPropertyChain(:r :r) :u)
++SubObjectPropertyOf(ObjectPropertyChain(:u :r) :v)
++SubObjectPropertyOf(ObjectPropertyChain(:v :a) :t3)
++SubClassOf(:Q ObjectSomeValuesFrom(:b :P))
++SubClassOf(:P ObjectSomeValuesFrom(ObjectInverseOf(:r) :Y))
++SubClassOf(:Y ObjectSomeValuesFrom(ObjectInverseOf(:r) :W))
++SubClassOf(:W ObjectSomeValuesFrom(ObjectInverseOf(:r) :Z))
++SubClassOf(:W ObjectSomeValuesFrom(ObjectInverseOf(:a) :P))
++SubClassOf(:W ObjectAllValuesFrom(ObjectInverseOf(:t3) :D))
++DisjointClasses(:Z :D)
++)
+diff --git a/crates/owl-dl-cli/tests/fixtures/tableau_parent_eq/n05_mirror_rnest_ctl.ofn b/crates/owl-dl-cli/tests/fixtures/tableau_parent_eq/n05_mirror_rnest_ctl.ofn
+new file mode 100644
+index 0000000000000000000000000000000000000000..c20222b371e432ef3d3d7e64be1c2a456683fe53
+--- /dev/null
++++ b/crates/owl-dl-cli/tests/fixtures/tableau_parent_eq/n05_mirror_rnest_ctl.ofn
+@@ -0,0 +1,18 @@
++Prefix(:=<http://ex/#>)
++Ontology(<http://ex/c>
++Declaration(Class(:Q))
++Declaration(Class(:P))
++Declaration(Class(:Z))
++Declaration(Class(:D))
++Declaration(Class(:W))
++Declaration(Class(:Y))
++SubObjectPropertyOf(ObjectPropertyChain(:r :r) :u)
++SubObjectPropertyOf(ObjectPropertyChain(:u :r) :v)
++SubObjectPropertyOf(ObjectPropertyChain(:v :a) :t3)
++SubClassOf(:Q ObjectSomeValuesFrom(:b :P))
++SubClassOf(:P ObjectSomeValuesFrom(ObjectInverseOf(:r) :Y))
++SubClassOf(:Y ObjectSomeValuesFrom(ObjectInverseOf(:r) :W))
++SubClassOf(:W ObjectSomeValuesFrom(ObjectInverseOf(:r) :Z))
++SubClassOf(:W ObjectSomeValuesFrom(ObjectInverseOf(:a) :P))
++SubClassOf(:W ObjectAllValuesFrom(ObjectInverseOf(:t3) :D))
++)
+diff --git a/crates/owl-dl-cli/tests/tableau_parent_eq_cli.rs b/crates/owl-dl-cli/tests/tableau_parent_eq_cli.rs
+index e0e4c11dd7454fba1114b04824acbca399c4f752..6fda3ae33d848ea73d384e357df64c6ed6b83189 100644
+--- a/crates/owl-dl-cli/tests/tableau_parent_eq_cli.rs
++++ b/crates/owl-dl-cli/tests/tableau_parent_eq_cli.rs
+@@ -1036,7 +1036,7 @@ fn mirrored_chain_prefix_prevents_a_false_sat_at_the_state_cap() {
+     }
+ }
+ 
+-// #674: W reaches Z via a r r r. Only the positive fixtures make Z
++// #674: W reaches Z via a r r r or its mirror. Only the positive fixtures make Z
+ // disjoint from D, which the universal on t3 requires at the endpoint.
+ fn check_nested_prefix(name: &str) {
+     let env = [("RUSTDL_NONSIMPLE_MAX_STATES", "1")];
+@@ -1064,6 +1064,46 @@ fn middle_nested_prefix_at_the_state_cap() {
+     check_nested_prefix("c08c_midnest");
+ }
+ 
++#[test]
++fn nested_tail_with_a_derived_first_leg_at_the_state_cap() {
++    check_nested_prefix("n01_rnest_ur");
++}
++
++#[test]
++fn mirrored_grandparent_prefix_at_the_state_cap() {
++    check_nested_prefix("n05_mirror_rnest");
++}
++
++#[test]
++fn regular_recursive_tail_still_checks_nested_prefixes() {
++    check_nested_prefix("n03_rec_right");
++}
++
++// #823: inverse roles make the hierarchy irregular. Each generated child
++// can refresh its parent's prefix and prevent reuse indefinitely.
++#[test]
++fn irregular_nested_prefix_terminates_with_the_unencoded_warning() {
++    let path = fixture("g055min");
++    let (code, out, err) = run_bounded(&["sat", &path, "http://ex/#C0"], &[], 20);
++    assert_eq!((code, out.trim()), (Some(0), "sat"), "{err}");
++    assert!(err.contains(NOTE), "{err}");
++}
++
++// #674: P and Q require a clash beyond the two extra ancestor levels.
++#[test]
++fn four_edge_tail_miss_is_signalled_at_the_state_cap() {
++    let path = fixture("n02_tail4_right");
++    for iri in ["http://ex/#P", "http://ex/#Q"] {
++        let args = ["sat", &path, iri];
++        let (code, out, err) = run_bounded(&args, &[], 20);
++        assert_eq!((code, out.trim()), (Some(0), "unsat"), "{iri}: {err}");
++        let env = [("RUSTDL_NONSIMPLE_MAX_STATES", "1")];
++        let (code, out, err) = run_bounded(&args, &env, 20);
++        assert_eq!((code, out.trim()), (Some(0), "sat"), "{iri}: {err}");
++        assert!(err.contains(NOTE), "{iri}: {err}");
++    }
++}
++
+ /// #674: at 64 the unused automata exceed the #791 budget. At 1 even
+ /// the reader cannot fit. In either case the tableau must check the prefix.
+ #[test]
+diff --git a/crates/owl-dl-reasoner/src/lib.rs b/crates/owl-dl-reasoner/src/lib.rs
+index 2b9a85fb43fb27b048d22a7a1ee75423507368ae..4bc4c3cefba477deff949aa1e7c98cf912d26c22 100644
+--- a/crates/owl-dl-reasoner/src/lib.rs
++++ b/crates/owl-dl-reasoner/src/lib.rs
+@@ -14062,6 +14062,7 @@ pub(crate) struct PreparedOntology {
+ pub(crate) struct BlockingProfileCell {
+     profile: std::sync::OnceLock<std::sync::Arc<owl_dl_tableau::BlockingProfile>>,
+     nonsimple: Option<NonSimpleTableau>,
++    irregular_chains: bool,
+     /// #712: the input restricts a non-simple role outside OWL 2 DL
+     /// (`InternalOntology::nonsimple_out_of_profile > 0`), so a merge can give an edge a
+     /// chain-`sup` role: no strict-first rerun and no chain-`sup` edge filter.
+@@ -14079,19 +14080,30 @@ pub(crate) struct NonSimpleTableau {
+ }
+ 
+ impl BlockingProfileCell {
+-    fn with_nonsimple(nonsimple: Option<NonSimpleTableau>, out_of_profile: bool) -> Self {
++    fn with_nonsimple(
++        nonsimple: Option<NonSimpleTableau>,
++        out_of_profile: bool,
++        irregular_chains: bool,
++    ) -> Self {
+         Self {
+             profile: std::sync::OnceLock::new(),
+             nonsimple,
++            irregular_chains,
+             out_of_profile,
+         }
+     }
+ 
+     pub(crate) fn get_or_init(
+         &self,
+-        f: impl FnOnce() -> std::sync::Arc<owl_dl_tableau::BlockingProfile>,
++        f: impl FnOnce() -> owl_dl_tableau::BlockingProfile,
+     ) -> &std::sync::Arc<owl_dl_tableau::BlockingProfile> {
+-        self.profile.get_or_init(f)
++        self.profile.get_or_init(|| {
++            let mut profile = f();
++            if self.irregular_chains {
++                profile.disable_nested_prefixes();
++            }
++            std::sync::Arc::new(profile)
++        })
+     }
+ 
+     fn nonsimple(&self) -> Option<&NonSimpleTableau> {
+@@ -14950,6 +14962,7 @@ impl PreparedOntology {
+         let out_of_profile = internal.nonsimple_out_of_profile > 0;
+         // #671 PR 4: the tableau reads the same encoded copy as the wedges.
+         let num_roles = internal.vocabulary.num_roles();
++        let irregular_chains = wedge_in.analysis().is_some_and(|a| !a.regular);
+         let nonsimple = match tableau_encoding(wedge_in, &axioms, num_roles) {
+             Some((encoded, ns)) => {
+                 internal = encoded;
+@@ -15022,7 +15035,11 @@ impl PreparedOntology {
+             query_cd_unverified: std::sync::atomic::AtomicBool::new(false),
+             block_verify: std::sync::OnceLock::new(),
+             tableau_id: TableauIdBudget::default(),
+-            blocking_profile: BlockingProfileCell::with_nonsimple(nonsimple, out_of_profile),
++            blocking_profile: BlockingProfileCell::with_nonsimple(
++                nonsimple,
++                out_of_profile,
++                irregular_chains,
++            ),
+         };
+         prepared.report_blocking_regime();
+         Ok(Some(prepared))
+@@ -15072,10 +15089,7 @@ impl PreparedOntology {
+             for &(body, comp) in &self.complements {
+                 ctx.set_complement(body, comp);
+             }
+-            std::sync::Arc::new(owl_dl_tableau::BlockingProfile::build(
+-                &ctx,
+-                self.pool.len(),
+-            ))
++            owl_dl_tableau::BlockingProfile::build(&ctx, self.pool.len())
+         })
+     }
+ 
+@@ -17189,9 +17203,7 @@ where
+         // query uses anywhere blocking on every path (`RUSTDL_REGIME_ANYWHERE_BLOCKING`),
+         // unless `RUSTDL_ANYWHERE_BLOCKING` fixes the mode.
+         let profile = blocking_profile
+-            .get_or_init(|| {
+-                std::sync::Arc::new(owl_dl_tableau::BlockingProfile::build(&ctx, base_len))
+-            })
++            .get_or_init(|| owl_dl_tableau::BlockingProfile::build(&ctx, base_len))
+             .clone();
+         ctx.set_blocking_profile(profile);
+         // #712: a strict run only where the rerun's filter could change blocking.
+diff --git a/crates/owl-dl-tableau/src/regime.rs b/crates/owl-dl-tableau/src/regime.rs
+index bdc9cfc3d003d8ebce60bc4149670ce911ede044..20f8f335a7944c8ca0dbdfd8f8562c550371efe5 100644
+--- a/crates/owl-dl-tableau/src/regime.rs
++++ b/crates/owl-dl-tableau/src/regime.rs
+@@ -50,6 +50,7 @@ pub struct BlockingProfile {
+     base_len: usize,
+     /// A role chain (or a lowered `TransitiveRole`) is declared.
+     chains: bool,
++    irregular_chains: bool,
+     /// Some restriction or role rule can read a parent edge backwards.
+     inverse_reading: bool,
+     /// Concepts read by a restriction or role rule on each role.
+@@ -76,6 +77,7 @@ impl BlockingProfile {
+         Self {
+             base_len,
+             chains: !ctx.chains().is_empty(),
++            irregular_chains: false,
+             inverse_reading,
+             by_role,
+             readers,
+@@ -84,6 +86,12 @@ impl BlockingProfile {
+         }
+     }
+ 
++    /// #823: an irregular role can supply its own tail. Comparing ancestors
++    /// can then prevent blocking indefinitely. Keep the #815 node check.
++    pub fn disable_nested_prefixes(&mut self) {
++        self.irregular_chains = true;
++    }
++
+     /// Pool concepts below this index are covered.
+     #[must_use]
+     pub fn base_len(&self) -> usize {
+@@ -268,7 +276,9 @@ impl ContextRegime {
+                         .any(|&r| ctx.edge_satisfies(sup, r) || ctx.edge_satisfies(sup.flip(), r))
+                     {
+                         chain_prefixes.extend([first, last.flip()]);
+-                        reached.push((first, last, sup));
++                        if !profile.irregular_chains {
++                            reached.push((first, last, sup));
++                        }
+                         next.extend([first, last]);
+                         false
+                     } else {
+@@ -279,7 +289,7 @@ impl ContextRegime {
+             }
+             // For a ∘ (b ∘ c), a can end at the parent. With a
+             // three-edge tail it can end at the grandparent (c08_rnest).
+-            // Two bounded passes also handle recursive chains.
++            // Two passes terminate even with recursion. They do not prove completeness.
+             let supplied = |role, producers: &[Role]| {
+                 producers
+                     .iter()

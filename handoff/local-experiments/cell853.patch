@@ -1,0 +1,243 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 36ba7ad5e655f6211f716c1fcb84fbfd16460725..7fabbd7f877c27e43446f06c67c25edfe875044e 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -7,6 +7,8 @@ All notable changes to rustdl are documented here. Format is based on
+ ## [Unreleased]
+ 
+ ### Fixed
++- Preserve extra assertions on RDF/XML list cells. Count unmapped statements
++  in `dropped` and withhold the completeness guarantee (#853).
+ - Recover logical RDF/XML assertions on the ontology IRI that the parser
+   read as annotations. Count unresolved candidates in `dropped` and withhold
+   the completeness guarantee (#853).
+diff --git a/crates/owl-dl-cli/tests/shared_rdf_lists.rs b/crates/owl-dl-cli/tests/shared_rdf_lists.rs
+index 8b82e0843e0d2425114502d967d5a3399591f558..f825d4905146393196aabee1c622f947c50514be 100644
+--- a/crates/owl-dl-cli/tests/shared_rdf_lists.rs
++++ b/crates/owl-dl-cli/tests/shared_rdf_lists.rs
+@@ -317,3 +317,56 @@ fn json_consistent_and_realize_warn_about_leftovers() {
+         assert_eq!(v["dropped"]["RDF/XML: unmapped triples"], 1);
+     }
+ }
++
++#[test]
++fn list_cell_class_assertions_survive_stitching() {
++    for shared in [false, true] {
++        for marker in ["<rdf:rest>", "<rdf:rest rdf:resource="] {
++            let xml = document(shared, false, "").replacen(
++                marker,
++                &format!(
++                    r#"<rdf:type rdf:resource="http://www.w3.org/2002/07/owl#Nothing"/>{marker}"#
++                ),
++                1,
++            );
++            let out = run(&xml, "classify", &["--json"]);
++            assert!(out.status.success(), "{out:?}");
++            let v: Value = serde_json::from_slice(&out.stdout).unwrap();
++            assert_eq!(v["consistent"], false, "{shared} {marker}");
++            assert_eq!(v["dropped"], serde_json::json!({}));
++        }
++    }
++}
++
++#[test]
++fn list_cell_is_not_the_intersection_it_encodes() {
++    for shared in [false, true] {
++        let xml = document(shared, false, "").replacen(
++            "<rdf:rest>",
++            r##"<owl:equivalentClass rdf:resource="#B"/><rdf:rest>"##,
++            1,
++        );
++        let v = partial(&xml);
++        assert_eq!(v["dropped"]["RDF/XML: unmapped triples"], 1);
++        pairs(&v, &[("X", "A"), ("X", "B"), ("Y", "A"), ("Y", "B")]);
++        let typed = document(shared, false, "").replace("<rdf:rest>", r#"<rdf:type rdf:resource="http://www.w3.org/1999/02/22-rdf-syntax-ns#List"/><rdf:rest>"#);
++        classify(&typed);
++    }
++}
++
++#[test]
++fn list_cell_object_property_assertion_enforces_domain() {
++    let extra = r##"<owl:ObjectProperty rdf:about="#p">
++       <rdfs:domain rdf:resource="http://www.w3.org/2002/07/owl#Nothing"/>
++    </owl:ObjectProperty>"##;
++    let xml = document(false, false, extra).replacen(
++        "<rdf:rest>",
++        r##"<e:p xmlns:e="http://gen.rustdl/o#" rdf:resource="#z"/><rdf:rest>"##,
++        1,
++    );
++    let out = run(&xml, "classify", &["--json"]);
++    assert!(out.status.success(), "{out:?}");
++    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
++    assert_eq!(v["consistent"], false);
++    assert_eq!(v["dropped"], serde_json::json!({}));
++}
+diff --git a/crates/owl-dl-core/src/rdf.rs b/crates/owl-dl-core/src/rdf.rs
+index 2ef787065285cb21e85a8fd515ccc4fc8660e2df..322bb3264743b1b146060fd5d5820f2d5fd3286a 100644
+--- a/crates/owl-dl-core/src/rdf.rs
++++ b/crates/owl-dl-core/src/rdf.rs
+@@ -16,7 +16,7 @@ use oxrdf::{BlankNode, NamedNodeRef, NamedOrBlankNode, Term, Triple};
+ use oxrdfio::{RdfFormat, RdfParser, RdfSerializer};
+ use std::collections::{HashMap, HashSet};
+ 
+-/// Read RDF/XML, retrying an incomplete parse with private list spines.
++/// Retry incomplete RDF/XML reads and isolate list cells carrying assertions.
+ /// Preserve partial reads, carrying any remaining uncertainty into conversion.
+ pub fn read_rdf_xml(src: &[u8]) -> Result<SetOntology<RcStr>, HornedError> {
+     let (mut ontology, mut rest): (ConcreteRcRDFOntology, _) =
+@@ -26,17 +26,23 @@ pub fn read_rdf_xml(src: &[u8]) -> Result<SetOntology<RcStr>, HornedError> {
+         format: Some(RdfFormat::NTriples),
+         ..Default::default()
+     };
+-    if !rest.is_complete()
+-        && let Ok(Some(bytes)) = retry_graph(src)
++    // parseType="Collection" creates private cells. Only explicit first/rest
++    // names can carry extra statements, regardless of the namespace prefix.
++    let mut pending = 0;
++    if (!rest.is_complete() || src.windows(6).any(|w| matches!(w, b":first" | b"<first")))
++        && let Ok(Some(bytes)) = retry_graph(src, &mut pending)
++        && (pending > 0 || !rest.is_complete())
+         && let Ok(repaired) = reader::read(&mut bytes.as_slice(), config)
+     {
+         (ontology, rest) = repaired;
++        pending = 0;
+     }
+     let mut result: SetOntology<RcStr> = ontology.into();
+     let unresolved = header::recover(&mut result);
+     // The parser has already collapsed some structures, so count those
+     // separately rather than guessing how many source triples they represent.
+-    let triples = rest.simple.len()
++    let triples = pending
++        + rest.simple.len()
+         + rest
+             .bnode
+             .iter()
+@@ -246,10 +252,78 @@ fn annotation_targets(cells: &Cells, graph: &[Triple]) -> HashMap<Triple, Vec<us
+     targets
+ }
+ 
++fn list_structure(t: &Triple) -> bool {
++    t.predicate == rdf::FIRST
++        || t.predicate == rdf::REST
++        || (t.predicate == rdf::TYPE
++            && matches!(&t.object, Term::NamedNode(n)
++            if *n == rdf::LIST || n.as_str() == "http://www.w3.org/2003/11/swrl#AtomList"))
++}
++
++// stitch_seqs consumes the whole blank node, including trailing assertions.
++// Give only the structural list edges a private identity. All other uses
++// (including occurrences as a member) keep the original anonymous subject.
++// The regular reader then maps its axioms or reports the unmapped residue.
++fn isolate_cells(graph: &mut [Triple], cells: &mut Cells, pending: &mut usize) {
++    let mut moved = HashMap::new();
++    for (id, indices) in cells.iter() {
++        if indices.len() < 3
++            || !indices.iter().any(|&i| graph[i].predicate == rdf::FIRST)
++            || !indices.iter().any(|&i| graph[i].predicate == rdf::REST)
++        {
++            continue;
++        }
++        let extras = indices
++            .iter()
++            .filter(|&&i| !list_structure(&graph[i]))
++            .count();
++        if extras > 0 {
++            *pending += extras;
++            moved.insert(id.clone(), BlankNode::default());
++        }
++    }
++    if moved.is_empty() {
++        return;
++    }
++    let mut targets = annotation_targets(cells, graph);
++    cells.clear();
++    for i in 0..graph.len() {
++        let t = &graph[i];
++        if (t.predicate == rdf::REST
++            || list_predicate(t.predicate.as_str())
++            || matches!(
++                t.predicate
++                    .as_str()
++                    .strip_prefix("http://www.w3.org/2003/11/swrl#"),
++                Some("head" | "body" | "arguments")
++            ))
++            && let Term::BlankNode(old) = &t.object
++            && let Some(new) = moved.get(old)
++        {
++            if let Some(indices) = targets.remove(t) {
++                for j in indices {
++                    graph[j].object = new.clone().into();
++                }
++            }
++            graph[i].object = new.clone().into();
++        }
++        let t = &mut graph[i];
++        if list_structure(t)
++            && let NamedOrBlankNode::BlankNode(id) = &t.subject
++            && let Some(new) = moved.get(id)
++        {
++            t.subject = new.clone().into();
++        }
++        if let NamedOrBlankNode::BlankNode(id) = &t.subject {
++            cells.entry(id.clone()).or_default().push(i);
++        }
++    }
++}
++
+ // horned-owl 7 consumes a collection on first use (retrieve_to_seq).
+ // Copy only the first/rest spine for subsequent OWL references. In particular
+ // never copy a member: it may be an anonymous individual or a restriction.
+-fn retry_graph(src: &[u8]) -> Result<Option<Vec<u8>>, HornedError> {
++fn retry_graph(src: &[u8], pending: &mut usize) -> Result<Option<Vec<u8>>, HornedError> {
+     let mut triples = Vec::<Triple>::new();
+     let mut cells = HashMap::<BlankNode, Vec<usize>>::new();
+     let mut seen = HashSet::new();
+@@ -261,15 +335,18 @@ fn retry_graph(src: &[u8]) -> Result<Option<Vec<u8>>, HornedError> {
+         if let NamedOrBlankNode::BlankNode(id) = &t.subject {
+             cells.entry(id.clone()).or_default().push(triples.len());
+         }
++        triples.push(t);
++    }
++    isolate_cells(&mut triples, &mut cells, pending);
++    for (index, t) in triples.iter().enumerate() {
+         if let Term::BlankNode(id) = &t.object
+             && list_predicate(t.predicate.as_str())
+             && !seen.insert(id.clone())
+         {
+-            repeats.push((triples.len(), id.clone()));
++            repeats.push((index, id.clone()));
+         }
+-        triples.push(t);
+     }
+-    let mut changed = restore_annotation_declarations(&mut triples);
++    let mut changed = restore_annotation_declarations(&mut triples) || *pending > 0;
+     if !repeats.is_empty() {
+         let mut targets = annotation_targets(&cells, &triples);
+         let mut remaining = triples.len().saturating_mul(4).max(1024);
+@@ -334,7 +411,7 @@ mod tests {
+                 <rdf:List rdf:nodeID="head"><rdf:first rdf:nodeID="member"/><rdf:rest rdf:resource="http://www.w3.org/1999/02/22-rdf-syntax-ns#nil"/></rdf:List>
+                 </rdf:RDF>"#
+             );
+-            let graph = retry_graph(xml.as_bytes())?
++            let graph = retry_graph(xml.as_bytes(), &mut 0)?
+                 .ok_or_else(|| HornedError::invalid(format!("no repair for {name}")))?;
+             let triples = RdfParser::from_format(RdfFormat::NTriples)
+                 .for_reader(graph.as_slice())
+@@ -357,6 +434,17 @@ mod tests {
+         Ok(())
+     }
+ 
++    #[test]
++    fn swrl_atom_list_type_is_structural() -> Result<(), HornedError> {
++        let xml = br#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
++             xmlns:swrl="http://www.w3.org/2003/11/swrl#">
++            <swrl:AtomList><rdf:first rdf:nodeID="atom"/>
++            <rdf:rest rdf:resource="http://www.w3.org/1999/02/22-rdf-syntax-ns#nil"/></swrl:AtomList>
++            </rdf:RDF>"#;
++        assert!(retry_graph(xml, &mut 0)?.is_none());
++        Ok(())
++    }
++
+     #[test]
+     fn cycle_and_copy_limit_are_independent() {
+         let id = BlankNode::default();

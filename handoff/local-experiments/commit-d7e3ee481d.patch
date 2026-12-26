@@ -1,0 +1,840 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 417c6e2aff9075d4fad00603d3c311e14bfcf4a0..e2b6c1a33d03d8a5283e0c21231eb6d56d9b30f2 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -7,6 +7,15 @@ All notable changes to rustdl are documented here. Format is based on
+ ## [Unreleased]
+ 
+ ### Fixed
++- Chain-derived property ranges no longer cause silent misses in `classify`, `sat`,
++  `subclass` and `explain`. When the last role lacks a required range, the reasoner
++  consults the tableau and withholds the EL completeness guarantee (#840).
++  Composed chains whose last roles cover every required range can now qualify
++  for pure EL. On inputs that lose certification, individual queries can become
++  much slower. By default `sat` and `subclass` have no time limit.
++- `DisjointUnion` now enforces coverage of the domain for `owl:Thing` and
++  emptiness of every member for `owl:Nothing`, including when duplicate
++  operands collapse to a single member.
+ - `classify` and `consistent` retry stalled probes with the previous blocking rules
+   and a fresh budget when the joint parent guard refused a block (#842).
+ - Disconnected property chains no longer consume the encoder’s state budget.
+diff --git a/crates/owl-dl-cli/tests/composed_chain_fragment.rs b/crates/owl-dl-cli/tests/composed_chain_fragment.rs
+index cd394b591328d350506a5d428da4bb291722fffa..71b7150ba30f068d57913372e4a5f68dd7e8becf 100644
+--- a/crates/owl-dl-cli/tests/composed_chain_fragment.rs
++++ b/crates/owl-dl-cli/tests/composed_chain_fragment.rs
+@@ -1,21 +1,13 @@
+-//! #108 routing pin: composed-chain-plus-range ontologies must LEAVE the pure-EL
+-//! fast path (the saturator is incomplete there), and the admitted chain shapes
+-//! must STAY on it (de-certifying them costs the fast path on 16% of ORE for
+-//! nothing — the narrowed predicate hits 2.2%).
+-//!
+-//! The answer-level assertions live in `owl-dl-reasoner/tests/composed_chain_range.rs`;
+-//! this file pins only the ROUTING via the `# fragment:` banner line, because a
+-//! correct answer via an unintended path would mask a routing regression until a
+-//! slower fixture surfaced it.
++//! #108 and #840. Pin both the answers and the routing for chain ranges.
+ #![allow(clippy::unwrap_used)]
+ 
+ use std::process::Command;
+ 
+-fn fragment_of(body: &str) -> String {
++fn run(body: &str, command: &str, args: &[&str]) -> String {
+     let ofn = format!(
+         "Prefix(:=<http://ex.org/>)\nOntology(<http://ex.org/p>\n\
+-Declaration(Class(:A)) Declaration(Class(:C)) Declaration(Class(:D)) Declaration(Class(:F))\n\
+-Declaration(ObjectProperty(:t)) Declaration(ObjectProperty(:u)) Declaration(ObjectProperty(:v))\n\
++Declaration(Class(:M)) Declaration(Class(:Z)) Declaration(Class(:Hit)) Declaration(Class(:A)) Declaration(Class(:C)) Declaration(Class(:D)) Declaration(Class(:E)) Declaration(Class(:F))\n\
++Declaration(ObjectProperty(:a)) Declaration(ObjectProperty(:t)) Declaration(ObjectProperty(:u)) Declaration(ObjectProperty(:v))\n\
+ Declaration(ObjectProperty(:r)) Declaration(ObjectProperty(:s))\n{body}\n)\n"
+     );
+     // std-only temp file: the workspace has no `tempfile` dep and one test does
+@@ -28,12 +20,18 @@ Declaration(ObjectProperty(:r)) Declaration(ObjectProperty(:s))\n{body}\n)\n"
+     ));
+     std::fs::write(&path, ofn).expect("write fixture");
+     let out = Command::new(env!("CARGO_BIN_EXE_rustdl"))
+-        .arg("classify")
++        .arg(command)
+         .arg(&path)
++        .args(args)
+         .output()
+         .expect("run rustdl");
+     let _ = std::fs::remove_file(&path);
+-    let text = String::from_utf8_lossy(&out.stdout);
++    assert!(out.status.success(), "{command}: {body}: {out:?}");
++    String::from_utf8(out.stdout).unwrap()
++}
++
++fn fragment_of(body: &str) -> String {
++    let text = run(body, "classify", &[]);
+     text.lines()
+         .find(|l| l.starts_with("# fragment:"))
+         .expect("banner has a fragment line")
+@@ -63,13 +61,13 @@ fn composed_chain_with_range_leaves_the_fast_path() {
+ 
+ #[test]
+ fn admitted_chain_shapes_stay_on_the_fast_path() {
+-    // single chain + range (#84's completed case)
++    // The last leg independently carries the head range.
+     assert_eq!(
+         fragment_of(&format!(
+-            "SubObjectPropertyOf(ObjectPropertyChain(:t :u) :r)\nObjectPropertyRange(:r :F)\n{NEST}"
++            "SubObjectPropertyOf(ObjectPropertyChain(:t :u) :r)\nObjectPropertyRange(:r :F)\nObjectPropertyRange(:u :F)\n{NEST}"
+         )),
+         "pure-EL",
+-        "single-chain range is #84-complete and must keep the fast path"
++        "covered chain must keep the fast path"
+     );
+     // composed chains WITHOUT any range
+     assert_eq!(
+@@ -92,3 +90,120 @@ fn admitted_chain_shapes_stay_on_the_fast_path() {
+         "the domain side of the fold is complete and must keep the fast path"
+     );
+ }
++
++const PATH: &str = "SubClassOf(:A ObjectSomeValuesFrom(:a :M))
++SubClassOf(:M ObjectSomeValuesFrom(:r :Z))";
++const A: &str = "http://ex.org/A";
++const HIT: &str = "http://ex.org/Hit";
++const CHAIN: &str = "SubObjectPropertyOf(ObjectPropertyChain(:a :r) :t)";
++const RANGE: &str = "ObjectPropertyRange(:t :D)";
++
++fn classify(body: &str) -> serde_json::Value {
++    serde_json::from_str(&run(
++        body,
++        "classify",
++        &["--json", "--pair-timeout-ms", "0"],
++    ))
++    .unwrap()
++}
++
++#[test]
++fn last_role_must_cover_every_head_range() {
++    // E is covered, but the missing D still makes A empty.
++    let body = format!(
++        "{PATH} {CHAIN} {RANGE}
++        ObjectPropertyRange(:t :E) ObjectPropertyRange(:r :E)
++        DisjointClasses(:Z :D)"
++    );
++    let h = classify(&body);
++    assert_eq!(h["completeness_guaranteed"], false);
++    assert_eq!(h["unsatisfiable"], serde_json::json!([A]));
++    assert_eq!(run(&body, "sat", &[A]).trim(), "unsat");
++}
++
++#[test]
++fn covered_composed_chain_stays_on_the_fast_path() {
++    let body = format!(
++        "SubObjectPropertyOf(ObjectPropertyChain(:t :u) :r)
++        SubObjectPropertyOf(ObjectPropertyChain(:r :v) :s)
++        ObjectPropertyRange(:s :F) ObjectPropertyRange(:v :F) {NEST}"
++    );
++    assert_eq!(fragment_of(&body), "pure-EL");
++    assert_eq!(classify(&body)["completeness_guaranteed"], true);
++}
++
++#[test]
++fn chain_range_across_two_axioms_requires_tableau() {
++    for (legs, range, extra) in [
++        (":a :r", RANGE, ""),
++        (
++            ":a :r",
++            "ObjectPropertyRange(:u :D)",
++            "SubObjectPropertyOf(:t :u)",
++        ),
++        (
++            ":a :r",
++            "ObjectPropertyRange(:u :D)",
++            "EquivalentObjectProperties(:t :u)",
++        ),
++        (":u :r", RANGE, "SubObjectPropertyOf(:a :u)"),
++        (":a :u", RANGE, "SubObjectPropertyOf(:r :u)"),
++        (":a :r", RANGE, "TransitiveObjectProperty(:a)"),
++        (":a :r", RANGE, "TransitiveObjectProperty(:r)"),
++        (
++            ":a :r",
++            "ObjectPropertyRange(ObjectInverseOf(:u) :D)",
++            "InverseObjectProperties(:t :u)",
++        ),
++        (":a :r", RANGE, "ObjectPropertyRange(:r :Z)"),
++        (
++            ":a :r",
++            RANGE,
++            "ObjectPropertyRange(ObjectInverseOf(:r) :D)",
++        ),
++    ] {
++        let body = format!(
++            "{PATH}\nSubObjectPropertyOf(ObjectPropertyChain({legs}) :t)\n{range}\n{extra}\nDisjointClasses(:Z :D)"
++        );
++        let h = classify(&body);
++        assert_eq!(h["completeness_guaranteed"], false, "{body}");
++        assert_eq!(h["unsatisfiable"], serde_json::json!([A]), "{body}");
++        assert_eq!(run(&body, "sat", &[A]).trim(), "unsat", "{body}");
++    }
++}
++
++#[test]
++fn chain_range_subsumption_reaches_every_query_surface() {
++    let body = format!(
++        "{PATH}\n{CHAIN}\n{RANGE}\nSubClassOf(ObjectSomeValuesFrom(:a ObjectSomeValuesFrom(:r :D)) :Hit)"
++    );
++    let h = classify(&body);
++    assert_eq!(h["direct_subsumptions"], serde_json::json!([[A, HIT]]));
++    assert_eq!(h["completeness_guaranteed"], false);
++    assert_eq!(run(&body, "subclass", &[A, HIT]).trim(), "yes");
++    assert!(run(&body, "explain", &[A, HIT]).contains("yes — answered by tableau"));
++    let control = body.replace(RANGE, "");
++    assert_eq!(run(&control, "subclass", &[A, HIT]).trim(), "no");
++}
++
++#[test]
++fn last_leg_range_and_chain_controls() {
++    let base = format!("{PATH}\nDisjointClasses(:Z :D)");
++    for rules in [
++        format!("{CHAIN} ObjectPropertyRange(:r :D)"),
++        format!("{CHAIN} {RANGE} SubObjectPropertyOf(:r :u) ObjectPropertyRange(:u :D)"),
++        format!("{CHAIN} {RANGE} EquivalentObjectProperties(:r :u) SubObjectPropertyOf(:u :t)"),
++        format!("TransitiveObjectProperty(:r) SubObjectPropertyOf(:r :t) {RANGE}"),
++    ] {
++        let body = format!("{base}\n{rules}");
++        assert_eq!(fragment_of(&body), "pure-EL", "{body}");
++        assert_eq!(run(&body, "sat", &[A]).trim(), "unsat", "{body}");
++    }
++    let universal = format!("{base}\n{CHAIN}\nSubClassOf(owl:Thing ObjectAllValuesFrom(:t :D))");
++    assert_eq!(run(&universal, "sat", &[A]).trim(), "unsat");
++    let abox =
++        format!("{base}\n{CHAIN}\n{RANGE}\nDeclaration(NamedIndividual(:i)) ClassAssertion(:A :i)");
++    assert_eq!(run(&abox, "consistent", &[]).trim(), "inconsistent");
++    let reversed = format!("{base}\n{CHAIN}\nObjectPropertyRange(ObjectInverseOf(:t) :D)");
++    assert_eq!(run(&reversed, "sat", &[A]).trim(), "sat");
++}
+diff --git a/crates/owl-dl-cli/tests/verify_el.rs b/crates/owl-dl-cli/tests/verify_el.rs
+index 4fe2fc0e940cd18392b8ca753f402da23fba5f48..aec9dbe782ede3825c0c27d02e0c6399490a10dc 100644
+--- a/crates/owl-dl-cli/tests/verify_el.rs
++++ b/crates/owl-dl-cli/tests/verify_el.rs
+@@ -52,10 +52,8 @@ fn violated_fixture() -> &'static str {
+     )
+ }
+ 
+-/// A fixture `build_model` REFUSES outright (`Err(ChainRangeOutOfProfile)`),
+-/// never reaching `verify`'s check loop at all — the other, harder-to-reach
+-/// way to land on `Unresolved` besides the fragment gate.
+-fn build_refused_fixture() -> &'static str {
++/// #840 rejects this shape before the verifier builds a model.
++fn uncovered_chain_fixture() -> &'static str {
+     concat!(
+         env!("CARGO_MANIFEST_DIR"),
+         "/../owl-dl-verify/tests/fixtures/chainrange.ofn"
+@@ -151,10 +149,10 @@ fn violated_exits_two() {
+ }
+ 
+ #[test]
+-fn build_refusal_is_unresolved_and_exits_three() {
++fn uncovered_chain_is_out_of_scope_and_exits_three() {
+     let out = rustdl()
+         .arg("verify-el")
+-        .arg(build_refused_fixture())
++        .arg(uncovered_chain_fixture())
+         .output()
+         .unwrap();
+     assert_eq!(
+@@ -169,8 +167,8 @@ fn build_refusal_is_unresolved_and_exits_three() {
+         "expected an unresolved: line, got {stdout:?}"
+     );
+     assert!(
+-        stdout.contains("ChainRangeOutOfProfile"),
+-        "the build-time refusal reason must be surfaced, not swallowed: {stdout:?}"
++        stdout.contains("not pure-EL"),
++        "the shared fragment gate must reject the uncovered range before model construction: {stdout:?}"
+     );
+ }
+ 
+diff --git a/crates/owl-dl-core/src/convert.rs b/crates/owl-dl-core/src/convert.rs
+index 9609dba5b2a864335b6d6570e2667e910c762945..2b3064b68eb6b11415007e4733c0e2d1da06b7eb 100644
+--- a/crates/owl-dl-core/src/convert.rs
++++ b/crates/owl-dl-core/src/convert.rs
+@@ -2828,24 +2828,44 @@ pub fn convert_component<A: ForIRI>(
+             Ok(Some(Axiom::DisjointClasses(ids)))
+         }
+         C::DisjointUnion(ax) => {
+-            // A built-in as the union's class still interns an ordinary twin here
+-            // (#427 follow-up): `Twin ≡ ⊔members` plus the disjointness, a sound
+-            // weakening that loses the covering of ⊤ / the emptiness of the members.
+-            let class = intern_class_decl(&ax.0, vocab);
++            // DisjointUnion stores a ClassId. Interning a built-in there
++            // creates an ordinary class disconnected from structural ⊤/⊥.
++            let iri: &str = ax.0.0.as_ref();
++            let class = (!is_builtin_class_iri(iri)).then(|| intern_class_decl(&ax.0, vocab));
+             let mut members = Vec::with_capacity(ax.1.len());
+             for ce in &ax.1 {
+                 members.push(ce_or_skip!(convert_class_expression(ce, vocab, pool)));
+             }
+-            // #538: a one-member union (`DisjointUnion(D C C)` after `canonical`) still
+-            // says `D ≡ C`, so it is NOT dropped; it is lowered to that equivalence, over
+-            // the same class `D` as above (so a built-in `D` keeps #427's ordinary twin).
+-            if let [member] = members[..] {
+-                return Ok(Some(Axiom::EquivalentClasses(vec![
+-                    pool.atomic(class),
+-                    member,
+-                ])));
++            if let Some(class) = class {
++                // #538: one member after set canonicalization still gives D ≡ C.
++                if let [member] = members[..] {
++                    return Ok(Some(Axiom::EquivalentClasses(vec![
++                        pool.atomic(class),
++                        member,
++                    ])));
++                }
++                return Ok(Some(Axiom::DisjointUnion { class, members }));
++            }
++            if iri == OWL_NOTHING_IRI {
++                // Every member is empty, hence already pairwise disjoint.
++                members.push(pool.bot());
++                return Ok(Some(Axiom::EquivalentClasses(members)));
++            }
++            // A partition of ⊤ requires coverage and pairwise disjointness.
++            // Keep both in one GCI so convert_component preserves one source
++            // axiom. Check pairs before simplifying the union: structurally
++            // different members may have normalized to the same concept.
++            let mut constraints = vec![pool.or(members.iter().copied())];
++            for (i, &left) in members.iter().enumerate() {
++                for &right in &members[..i] {
++                    let overlap = pool.and([left, right]);
++                    constraints.push(pool.not(overlap));
++                }
+             }
+-            Ok(Some(Axiom::DisjointUnion { class, members }))
++            Ok(Some(Axiom::SubClassOf {
++                sub: pool.top(),
++                sup: pool.and(constraints),
++            }))
+         }
+ 
+         // ── RBox ────────────────────────────────────────────────────────
+diff --git a/crates/owl-dl-reasoner/src/classify.rs b/crates/owl-dl-reasoner/src/classify.rs
+index 0afe3ecabc9ed21f21676f7a5e5647393688360a..8a33b6f7e142986fa4a3d6bd85265f19ad249eab 100644
+--- a/crates/owl-dl-reasoner/src/classify.rs
++++ b/crates/owl-dl-reasoner/src/classify.rs
+@@ -3162,114 +3162,97 @@ fn classify_inconsistent(
+     }
+ }
+ 
+-/// True iff every axiom in `internal` lies inside the EL fragment
+-/// the saturation engine is complete for. A conservative check: any
+-/// construct outside the supported shapes (disjunction, complement,
+-/// cardinality, nominals, inverse roles, role characteristics that
+-/// expand to cardinality, `ABox` assertions, ...) immediately returns
+-/// `false`.
+-/// #108: is there a chain whose super-role edge would carry an (effective) range
+-/// onto witnesses the saturator's pair-keyed range fold cannot reach?
++/// #840, #108: the saturator folds ranges into syntactically nested
++/// existentials. A chain assembled across separate GCIs need never form
++/// that key. Require every effective head range on the last leg as well,
++/// where ordinary range propagation can reach the same witness.
+ ///
+-/// The saturator handles chains by SYNTACTIC lowering: #84's fold keys ranges on
+-/// the ordered role pairs that chain axioms DECLARE, consumed when lowering
+-/// `∃a.∃b.X`. A chain COMPOSED from other chains (`t∘u ⊑ r`, `r∘v ⊑ s`) never
+-/// forms its composed key `(t,u,v) ⊑ s`, so `Range(s, F)` never reaches the
+-/// innermost witness — while the gate certifies the closure complete. That is
+-/// the #108 miss: `C ⊑ D` absent, `incomplete: false`.
+-///
+-/// Probed empirically before writing this predicate (2026-09-21, all via
+-/// `subclass` on minimal fixtures):
+-///   - single chain + range: complete (#84's fold works)          — ADMIT
+-///   - SELF-recursive chain (`r∘v ⊑ r`) + range: complete         — ADMIT
+-///   - composed super in an ∃-LHS, no range: complete             — ADMIT
+-///   - composed chains + DOMAIN: complete                         — ADMIT
+-///   - composed chains + range: INCOMPLETE (#108)                 — REJECT
+-///   - composed chains + range INHERITED via `s ⊑ w`: INCOMPLETE  — REJECT
+-///
+-/// So the reject condition is exactly: a chain whose parts include ANOTHER
+-/// chain's super-role, where the outer chain's super has a non-empty EFFECTIVE
+-/// range (direct, or inherited from a super-role). Everything else stays on the
+-/// fast path. ORE census: naive "any composition" would de-certify 304/1896
+-/// pool ontologies (16%, including `ro`, which is corpus-verified complete);
+-/// this predicate hits 41 (2.2%).
+-///
+-/// Runs on `internal.axioms`, i.e. POST `decompose_long_chains` — so a
+-/// user-written length-3 chain (decomposed into two length-2 chains through an
+-/// aux role) is caught by the same condition, which is correct: it is the same
+-/// missing composed key.
+-///
+-/// Polarity: role ids are compared ignoring inverse marks. That can only ADD
+-/// rejections (conservative direction — a rejection merely routes to the hybrid
+-/// path), and the surrounding gates reject inverse-position roles per-axiom
+-/// anyway.
+-fn has_composed_chain_range(internal: &InternalOntology) -> bool {
+-    use owl_dl_core::ir::RoleId;
+-    use owl_dl_core::ontology::SubRolePath;
+-    let mut chain_sups: HashSet<RoleId> = HashSet::new();
+-    let mut chains: Vec<(Vec<RoleId>, RoleId)> = Vec::new();
+-    let mut role_sups: HashMap<RoleId, Vec<RoleId>> = HashMap::new();
+-    let mut ranged: HashSet<RoleId> = HashSet::new();
++/// Compute a sufficient proof by propagating each range down signed simple
++/// inclusions. Never propagate down a chain: its last edge in isolation
++/// need not satisfy the head range. Converted long chains are checked one
++/// link at a time. Transitivity alone trivially satisfies the condition.
++/// Inverse and symmetric declarations, flipped roles and domains on
++/// inverse roles are handled defensively. The two fragment gates already
++/// exclude the uses that could affect this test today.
++fn has_uncovered_chain_range(internal: &InternalOntology) -> bool {
++    if !internal.axioms.iter().any(|ax| {
++        matches!(
++            ax,
++            Axiom::SubObjectPropertyOf {
++                sub: SubRolePath::Chain(_),
++                ..
++            }
++        )
++    }) {
++        return false;
++    }
++    let mut subs: HashMap<Role, Vec<Role>> = HashMap::new();
++    let mut include = |sub: Role, sup: Role| {
++        subs.entry(sup).or_default().push(sub);
++        subs.entry(sup.flip()).or_default().push(sub.flip());
++    };
++    let mut pending = Vec::new();
++    let mut chains = Vec::new();
+     for ax in &internal.axioms {
+         match ax {
+-            Axiom::SubObjectPropertyOf { sub, sup } => match sub {
+-                SubRolePath::Chain(parts) => {
+-                    chain_sups.insert(sup.role_id());
+-                    chains.push((parts.iter().map(|r| r.role_id()).collect(), sup.role_id()));
++            Axiom::SubObjectPropertyOf {
++                sub: SubRolePath::Chain(parts),
++                sup,
++            } => {
++                if let Some(last) = parts.last() {
++                    chains.push((*sup, *last));
+                 }
+-                SubRolePath::Role(r) => {
+-                    role_sups
+-                        .entry(r.role_id())
+-                        .or_default()
+-                        .push(sup.role_id());
+-                }
+-            },
++            }
++            Axiom::SubObjectPropertyOf {
++                sub: SubRolePath::Role(sub),
++                sup,
++            } => include(*sub, *sup),
+             Axiom::EquivalentObjectProperties(roles) => {
+-                for a in roles {
+-                    for b in roles {
+-                        if a.role_id() != b.role_id() {
+-                            role_sups.entry(a.role_id()).or_default().push(b.role_id());
+-                        }
+-                    }
++                for pair in roles.windows(2) {
++                    include(pair[0], pair[1]);
++                    include(pair[1], pair[0]);
+                 }
+             }
+-            Axiom::ObjectPropertyRange { role, .. } => {
+-                ranged.insert(role.role_id());
++            Axiom::InverseObjectProperties(a, b) => {
++                include(*a, b.flip());
++                include(b.flip(), *a);
++            }
++            Axiom::SymmetricRole(r) => include(*r, r.flip()),
++            Axiom::ObjectPropertyRange { role, range }
++                if !matches!(internal.concepts.get(*range), ConceptExpr::Top) =>
++            {
++                pending.push((*role, *range));
++            }
++            // A domain is a range in the reverse direction.
++            Axiom::ObjectPropertyDomain { role, domain }
++                if !matches!(internal.concepts.get(*domain), ConceptExpr::Top) =>
++            {
++                pending.push((role.flip(), *domain));
+             }
+             _ => {}
+         }
+     }
+-    if chains.len() < 2 || ranged.is_empty() {
+-        return false;
+-    }
+-    // Effective range: `r` or anything above it in the (simple-inclusion) role
+-    // hierarchy carries a range. Bounded walk with a visited set — inclusions
+-    // can be cyclic (mutually equivalent roles).
+-    let eff_ranged = |r: RoleId| -> bool {
+-        let mut seen: HashSet<RoleId> = HashSet::new();
+-        let mut stack = vec![r];
+-        while let Some(x) = stack.pop() {
+-            if !seen.insert(x) {
+-                continue;
+-            }
+-            if ranged.contains(&x) {
+-                return true;
+-            }
+-            if let Some(ss) = role_sups.get(&x) {
+-                stack.extend(ss.iter().copied());
+-            }
++    let mut ranges: HashMap<Role, HashSet<ConceptId>> = HashMap::new();
++    while let Some((role, range)) = pending.pop() {
++        if ranges.entry(role).or_default().insert(range)
++            && let Some(children) = subs.get(&role)
++        {
++            pending.extend(children.iter().map(|&child| (child, range)));
+         }
+-        false
+-    };
+-    chains.iter().any(|(parts, sup)| {
+-        parts.iter().any(|p| p != sup && chain_sups.contains(p)) && eff_ranged(*sup)
++    }
++    chains.into_iter().any(|(head, last)| {
++        ranges.get(&head).is_some_and(|required| {
++            !ranges
++                .get(&last)
++                .is_some_and(|known| required.is_subset(known))
++        })
+     })
+ }
+ 
+ /// SET-level rejections shared by BOTH fragment gates ([`is_pure_el_impl`] and
+ /// [`saturator_complete_fragment_impl`]), which every surface that trusts the
+ /// saturator (classify, realize, instance queries, per-pair) reads through:
+-/// - #108: composed-chain ranges are outside the saturator's pair-keyed fold, a
++/// - #840: chain ranges may escape the saturator's pair-keyed fold, a
+ ///   property the per-axiom loops cannot see;
+ /// - #590: `DKey`s that tell the two IEEE zeros apart need case splits the saturator
+ ///   does not make (`∃d.[0, 0]` is `∃d.{+0} ⊔ ∃d.{-0}`).
+@@ -3278,7 +3261,7 @@ fn has_composed_chain_range(internal: &InternalOntology) -> bool {
+ ///   saturator skips its merge there (`RUSTDL_SAT_FUNC_MERGE_SIMPLE_ONLY`): the saturator
+ ///   alone would miss what the merge derives, so the tableau and the wedge must run.
+ fn fragment_rejects_set_level(internal: &InternalOntology) -> bool {
+-    has_composed_chain_range(internal)
++    has_uncovered_chain_range(internal)
+         || owl_dl_core::convert::has_signed_zero_split(internal)
+         || nonsimple_merge_skipped(internal)
+ }
+diff --git a/crates/owl-dl-reasoner/tests/composed_chain_range.rs b/crates/owl-dl-reasoner/tests/composed_chain_range.rs
+index 1ef55caa2178057ee2d9682167bb6f94f3148bc5..bc0d52570c0c64aa0fdc63fa47ea1ad5ba09cf19 100644
+--- a/crates/owl-dl-reasoner/tests/composed_chain_range.rs
++++ b/crates/owl-dl-reasoner/tests/composed_chain_range.rs
+@@ -8,18 +8,15 @@
+ //! nevertheless certified the closure complete (`pure-EL`), so every path trusted it:
+ //! wrong answer, `incomplete: false` — the D10 shape.
+ //!
+-//! The fix is a SET-level gate rejection (`has_composed_chain_range`), not a saturator
++//! The fix is a SET-level gate rejection (`has_uncovered_chain_range`), not a saturator
+ //! fix: the tableau proves these shapes (verified via `sat-expr` before writing this),
+-//! so de-certifying routes the pair to an engine that gets it right. The predicate was
+-//! mapped empirically first — single chains, SELF-recursive chains, composed+DOMAIN,
+-//! and composed supers in ∃-LHS positions are all complete in the saturator and MUST
+-//! stay on the fast path (ORE census: naive "any composition" would de-certify 16% of
+-//! the pool including corpus-verified `ro`; the narrowed predicate hits 2.2%).
++//! so de-certifying routes the pair to an engine that gets it right. #840 extends
++//! the check to single chains assembled across multiple axioms.
+ //!
+ //! # Mutation guard
+ //!
+ //! The positives below hold ONLY because the gate rejects: stub
+-//! `has_composed_chain_range` to `false` and the orchestrator trusts the saturator's
++//! `has_uncovered_chain_range` to `false` and the orchestrator trusts the saturator's
+ //! closure again, flipping `composed_chain_range_is_derived` to `no`. Verified.
+ //!
+ //! # What this file does NOT cover
+@@ -97,10 +94,7 @@ fn negative_control_no_range_no_entailment() {
+     );
+ }
+ 
+-/// The admitted shapes must KEEP working — they are complete in the saturator and
+-/// the census says over-rejecting them costs 16% of the ORE pool its fast path.
+-/// These assert the ANSWER stays right; the fast-path routing itself is asserted
+-/// in the CLI banner test (`composed_chain_fragment.rs`, owl-dl-cli).
++/// Keep the original entailments even when #840 changes the route.
+ #[test]
+ fn admitted_shapes_still_derive() {
+     // single chain + range (#84's case)
+diff --git a/crates/owl-dl-reasoner/tests/duplicate_operands.rs b/crates/owl-dl-reasoner/tests/duplicate_operands.rs
+index 17aaf6129e6152420994f939909e114bb6b7872f..e3becb51ae908cace5c498eadda7bc337b1488c8 100644
+--- a/crates/owl-dl-reasoner/tests/duplicate_operands.rs
++++ b/crates/owl-dl-reasoner/tests/duplicate_operands.rs
+@@ -190,13 +190,64 @@ fn disjoint_union_repeat_is_an_equivalence() {
+     ] {
+         assert_eq!(unsat(body), names(&["A"]), "{body}");
+     }
+-    // A built-in union class keeps #427's ordinary twin; no false positive either way.
++    // A singleton after canonicalization still equates C with the built-in.
++    assert_eq!(unsat("DisjointUnion(owl:Nothing :C :C)"), names(&["C"]));
++    let top = onto("DisjointUnion(owl:Thing :C :C)");
++    assert!(
++        owl_dl_reasoner::classify(&top)
++            .expect("classify")
++            .is_subclass(&iri("A"), &iri("C"))
++    );
++    assert!(!consistent(
++        "DisjointUnion(owl:Thing :C :C) SubClassOf(:C owl:Nothing)"
++    ));
+     assert!(consistent(
+         "DisjointUnion(owl:Thing :C :C) ClassAssertion(:C :a)"
+     ));
+     assert!(consistent("DisjointUnion(owl:Nothing :C :C)"));
+ }
+ 
++#[test]
++fn nothing_union_empties_every_member() {
++    let body = "DisjointUnion(owl:Nothing :A :B)";
++    assert_eq!(unsat(body), names(&["A", "B"]));
++    assert!(!sat(body, "A") && !sat(body, "B") && sat(body, "C"));
++    assert!(!consistent(&format!("{body} ClassAssertion(:A :a)")));
++    // An empty intersection does not make either conjunct empty.
++    let complex = "DisjointUnion(owl:Nothing :A ObjectIntersectionOf(:B :C))
++                   SubClassOf(:D :B) SubClassOf(:D :C)";
++    assert_eq!(unsat(complex), names(&["A", "D"]));
++}
++
++#[test]
++fn thing_union_covers_the_domain_and_preserves_disjointness() {
++    let partition = "DisjointUnion(owl:Thing :A :B)";
++    let o = onto(&format!("{partition} DisjointClasses(:C :A)"));
++    let h = owl_dl_reasoner::classify(&o).expect("classify");
++    assert!(h.is_subclass(&iri("C"), &iri("B")));
++    assert!(owl_dl_reasoner::is_subclass_of(&o, &iri("C"), &iri("B")).expect("subclass"));
++    assert_eq!(
++        unsat(&format!("{partition} DisjointClasses(:C :A :B)")),
++        names(&["C"])
++    );
++    assert!(!consistent(&format!(
++        "{partition} SubClassOf(:A owl:Nothing) SubClassOf(:B owl:Nothing)"
++    )));
++    assert_eq!(
++        unsat("DisjointUnion(owl:Thing :A :B :C) SubClassOf(:D :B) SubClassOf(:D :C)"),
++        names(&["D"])
++    );
++    // Both members normalize to A, but they are structurally distinct.
++    assert!(!consistent(
++        "DisjointUnion(owl:Thing :A ObjectIntersectionOf(:A owl:Thing))"
++    ));
++    // A named union can leave C outside its cover.
++    assert!(sat(
++        "DisjointUnion(:D :A :B) DisjointClasses(:C :A :B)",
++        "C"
++    ));
++}
++
+ // ── Object and data property disjointness ───────────────────────────────────
+ 
+ #[test]
+diff --git a/crates/owl-dl-reasoner/tests/el_generated_guard.rs b/crates/owl-dl-reasoner/tests/el_generated_guard.rs
+index a6d64ed2632344ae5986f022a8142ecc5c51ca1d..4ad8a899622381a206f1c5f248b31f0e9538e79d 100644
+--- a/crates/owl-dl-reasoner/tests/el_generated_guard.rs
++++ b/crates/owl-dl-reasoner/tests/el_generated_guard.rs
+@@ -14,7 +14,7 @@
+ //!   parse that drops a declaration is caught here, not as a confusing missed pair;
+ //! - FPs on every case: an unsat class the oracle does not have, an inconsistency the
+ //!   oracle does not have, or a pair it does not entail;
+-//! - MISSED only where rustdl claims completeness (`completeness_guaranteed()`): an
++//! - MISSED wherever rustdl claims completeness and on the #840 routing cases: an
+ //!   oracle unsat class or pair rustdl lacks. That is the net's `finding` tier;
+ //! - pairs are irreflexive and taken over the declared classes, with the unsat classes
+ //!   of either side and the oracle's ⊤-equivalent classes excluded, as `score` does.
+@@ -30,8 +30,8 @@
+ //!
+ //! Vacuity: a regression that de-certifies cases would turn their misses into skips.
+ //! So each case records whether it was certified on the build the fixture was frozen
+-//! against, and a case that WAS certified and is not now fails the test. A floor on
+-//! the certified count backs that up.
++//! against. Pin the exact #840 routing changes and keep checking their answers
++//! in both directions. Any other loss of certification still fails.
+ 
+ use horned_owl::io::ParserConfiguration;
+ use horned_owl::io::ofn::reader::read as read_ofn;
+@@ -45,7 +45,24 @@ const PREFIX: &str = "http://gen.rustdl/o#";
+ const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/el_generated");
+ /// The sample has 300 cases, all certified on the frozen build; the per-case check
+ /// is the real guard, this only stops the whole fixture from going quiet.
+-const CERTIFIED_FLOOR: usize = 250;
++// These chains lack independent last-leg range coverage (#840). The
++// historical certification in expected.jsonl remains unchanged.
++const UNCOVERED: &[&str] = &[
++    "case-00061",
++    "case-00146",
++    "case-00351",
++    "case-00377",
++    "case-00395",
++    "case-00539",
++    "case-00602",
++    "case-00668",
++    "case-00702",
++    "case-00725",
++    "case-00785",
++    "case-00971",
++    "case-00985",
++];
++const CERTIFIED_FLOOR: usize = 300 - UNCOVERED.len();
+ 
+ struct Expected {
+     case: String,
+@@ -109,7 +126,22 @@ fn check(e: &Expected) -> (Vec<String>, bool) {
+     let unlowered = owl_dl_reasoner::certified_unlowered(&onto)
+         .unwrap_or_else(|err| panic!("{path}: {err}"))
+         .classify;
+-    let c = owl_dl_reasoner::classify(&onto).unwrap_or_else(|err| panic!("{path}: {err}"));
++    let uncovered = UNCOVERED.contains(&e.case.as_str());
++    let c = if uncovered {
++        // Pin routing separately: a timeout alone would also void the guarantee.
++        let internal = owl_dl_core::convert::convert_ontology(&onto).expect("convert");
++        assert_ne!(
++            owl_dl_reasoner::analyze_fragment(&internal),
++            owl_dl_reasoner::FragmentClassification::PureEl,
++            "{path}"
++        );
++        // Unbounded negative probes on the recursive case 00539 take many
++        // minutes in debug CI. Still require every oracle answer below.
++        owl_dl_reasoner::classify_with_timeout(&onto, std::time::Duration::from_millis(250))
++    } else {
++        owl_dl_reasoner::classify(&onto)
++    }
++    .unwrap_or_else(|err| panic!("{path}: {err}"));
+     let stats = c.stats();
+     let certified = stats.completeness_guaranteed();
+     let mut problems = Vec::new();
+@@ -146,14 +178,17 @@ fn check(e: &Expected) -> (Vec<String>, bool) {
+             .map(|u| format!("axiom {} {}: {}", u.axiom, u.site, u.concept))
+             .collect(),
+     );
+-    if e.certified && !certified {
++    if uncovered && certified {
++        note("uncovered chain certified", vec![e.case.clone()]);
++    }
++    if e.certified && !certified && !uncovered {
+         note(
+             "DE-CERTIFIED (was completeness_guaranteed on the frozen build)",
+             vec![format!("{stats:?}")],
+         );
+     }
+     if !e.consistent {
+-        if certified && !stats.inconsistent {
++        if (certified || uncovered) && !stats.inconsistent {
+             note("consistency-MISSED", vec!["KB".to_owned()]);
+         }
+         return (problems, certified);
+@@ -170,7 +205,7 @@ fn check(e: &Expected) -> (Vec<String>, bool) {
+         .map(str::to_owned)
+         .collect();
+     note("unsat-FP", r_unsat.difference(&e.unsat).cloned().collect());
+-    if certified {
++    if certified || uncovered {
+         note(
+             "unsat-MISSED",
+             e.unsat.difference(&r_unsat).cloned().collect(),
+@@ -208,7 +243,7 @@ fn check(e: &Expected) -> (Vec<String>, bool) {
+             .map(|(s, t)| format!("{s} ⊑ {t}"))
+             .collect(),
+     );
+-    if certified {
++    if certified || uncovered {
+         note(
+             "pair-MISSED",
+             o_pairs
+diff --git a/crates/owl-dl-reasoner/tests/el_top_fillers.rs b/crates/owl-dl-reasoner/tests/el_top_fillers.rs
+index 7401a3705d01274818655cce875e85c7bdac2d9d..8ec61bcddc467d1bc782b1dc1992a2fdc419341f 100644
+--- a/crates/owl-dl-reasoner/tests/el_top_fillers.rs
++++ b/crates/owl-dl-reasoner/tests/el_top_fillers.rs
+@@ -3,9 +3,9 @@
+ //! reported with `completeness_guaranteed: true` (the D10 shape); the reproducers are
+ //! the generated net's (`el_guaranteed`, seed 20261106), Konclude and `HermiT` agreeing.
+ //!
+-//! Every positive case asserts the subsumption on BOTH surfaces (classify, which
+-//! takes the pure-EL saturation path, and the per-pair `is_subclass_of`), and that
+-//! the file is pure EL with the guarantee on, so a pass is a pass under the claim.
++//! Every positive case checks classification and the per-pair query. All except
++//! the uncovered chain range (#840) also require pure-EL certification. That
++//! case exercises the saturator independently of the fragment gate.
+ //! The negative cases are FP controls; they already hold on main and are kept as
+ //! controls (a sabotage that over-derives turns them red).
+ #![allow(clippy::unwrap_used)]
+@@ -189,13 +189,21 @@ fn nested_top_fact_carries_the_inner_range() {
+ /// `s`-successor under the `r` edge (#84's chain range).
+ #[test]
+ fn nested_top_fact_carries_the_chain_range() {
+-    derives(
++    let o = onto(
+         "SubObjectPropertyOf(ObjectPropertyChain(:r :s) :t) ObjectPropertyRange(:t :F)
+          SubClassOf(:X ObjectSomeValuesFrom(:r ObjectSomeValuesFrom(:s owl:Thing)))
+          SubClassOf(ObjectSomeValuesFrom(:r ObjectSomeValuesFrom(:s :F)) :W)",
+-        "X",
+-        "W",
+     );
++    // The syntactically nested fact still exercises #84's range fold.
++    // #840 withholds certification because s lacks its own range.
++    let (x, w) = (iri("X"), iri("W"));
++    let saturated = owl_dl_reasoner::classify_saturation_only(&o).unwrap();
++    assert!(saturated.is_subclass(&x, &w));
++    let c = owl_dl_reasoner::classify(&o).unwrap();
++    assert_ne!(c.stats().fragment, FragmentClassification::PureEl);
++    assert!(!c.stats().completeness_guaranteed());
++    assert!(c.is_subclass(&x, &w));
++    assert!(owl_dl_reasoner::is_subclass_of(&o, &x, &w).unwrap());
+ }
+ 
+ /// An And-LHS operand `∃r.⊤` used to drop the whole conjunctive trigger.
+diff --git a/crates/owl-dl-reasoner/tests/fixtures/el_generated/MANIFEST b/crates/owl-dl-reasoner/tests/fixtures/el_generated/MANIFEST
+index 60d7d46f2930dc33a1c1830a67e96a0e0de9c9ea..d746d7f6c13f470fc2aff6c0d16ceca4d040aab0 100644
+--- a/crates/owl-dl-reasoner/tests/fixtures/el_generated/MANIFEST
++++ b/crates/owl-dl-reasoner/tests/fixtures/el_generated/MANIFEST
+@@ -7,7 +7,9 @@ Oracle:          Konclude v0.7.0-1138 and HermiT (robot.jar), agreement only
+ Certified:       `certified` per case = classify's `completeness_guaranteed` in run
+                  fix435b (rustdl 5f325194, #439's head, merged as 6ae07d54), the build
+                  the fixture was frozen against;
+-                 the test fails if a certified case stops being certified.
++                 the test pins 13 uncovered chain ranges as no longer certified
++                 (#840, UNCOVERED in el_generated_guard.rs). It still checks
++                 all 300 answers in both directions. Other exits fail.
+ Selection:       all 101 cases the source run bucketed `finding`, then a
+                  stratified sample of the other `agree` cases (round-robin over motifs,
+                  random.Random(20261106)), 300 cases in all.
+diff --git a/crates/owl-dl-verify/tests/acceptance.rs b/crates/owl-dl-verify/tests/acceptance.rs
+index de47ee1e8ee4a1dda9a25f1b2edf476e5d980949..468cbdb3f71eaf236c6d2d8a95c271bffd5cba2c 100644
+--- a/crates/owl-dl-verify/tests/acceptance.rs
++++ b/crates/owl-dl-verify/tests/acceptance.rs
+@@ -424,7 +424,7 @@ fn the_detection_set_has_not_silently_gone_vacuous() {
+ ///
+ /// BEFORE the #108 fix, rustdl's classification missed `C ⊑ D` while certifying
+ /// itself complete (pure-EL) — a genuine detection. The fix de-certifies
+-/// composed-chain-plus-range ontologies (`has_composed_chain_range`), so
++/// this uncovered chain range (`has_uncovered_chain_range`, #840), so
+ /// `classify_internal` now routes to the hybrid path and derives the entailment:
+ /// rustdl AGREES with the `HermiT` oracle here.
+ ///
+@@ -603,3 +603,13 @@ fn conversion_gaps_reads_the_conversion_signals() {
+         );
+     }
+ }
++
++/// #840: the CLI now stops at the fragment gate. Exercise the independent
++/// builder refusal directly so it remains covered for library callers.
++#[test]
++fn builder_refuses_an_uncovered_chain_range() {
++    assert!(matches!(
++        owl_dl_verify::build_model(&load_fixture("chainrange"), &Bounds::default()),
++        Err(owl_dl_verify::UnresolvedReason::ChainRangeOutOfProfile { .. })
++    ));
++}
+diff --git a/docs/assurance/query-surface-ledger.md b/docs/assurance/query-surface-ledger.md
+index 1f256798dc382a6e4cc51d341a2b583122c5da02..ca42d6d92724bb0531c64a0456b41bd6e7513cd4 100644
+--- a/docs/assurance/query-surface-ledger.md
++++ b/docs/assurance/query-surface-ledger.md
+@@ -601,7 +601,7 @@ Measured 2026-11-03 on 21b1986e: seed 20261106, N = 1000.
+ 
+ | | result |
+ |---|---|
+-| `completeness_guaranteed` | **998 of 1000** scored cases (99.8%); 100% on motif-free cases. Both exceptions (cases 64, 731) are the pre-declared `has_composed_chain_range` (#108) exit |
++| `completeness_guaranteed` | **998 of 1000** scored cases (99.8%); 100% on motif-free cases. Both exceptions (cases 64, 731) are the pre-declared #108 exit (now `has_uncovered_chain_range`, #840) |
+ | buckets | 899 clean, **101 finding**; no peer disagreement, peer failure, rustdl failure or invalid case |
+ | findings | all guaranteed-tier misses (146 pairs and 50 unsat classes over the 101 cases); **0 FP** |
+ | control-vs-control | 0 of 500 differ |
+@@ -1120,7 +1120,7 @@ sides.
+ | R3.3 | `is_subclass` vs `direct_subsumers` + `equivalent_classes` | 4000 (also on the 15 given-up runs) | 3999 | – | **1, reproduced (below)** |
+ | R4 | `--global-timeout-ms` 1, 5, 25 and `--pair-timeout-ms 1` vs full | 3984 each | 3984 each | 16 | 0 |
+ | R5.1 | a must-leave-PureEl token, yet `# fragment: pure-EL` | 2721 | 2721 | – | 0 |
+-| R5.2 | an `el_guaranteed` case reports PureEl | 1000 | 998 | – | 2: the #108 composed-chain-range exit, as pre-declared |
++| R5.2 | an `el_guaranteed` case reports PureEl | 1000 | 998 | – | 2: the pre-declared #108 exit (now `has_uncovered_chain_range`, #840) |
+ | R5.3 | text output vs JSON output | 3984 | 3984 | 16 | 0 |
+ 
+ **R2 is not "default ⊆ reference".** R2.3, the FP check, runs on every completed run, given-up

@@ -1,0 +1,723 @@
+diff --git a/crates/owl-dl-cli/src/json_out.rs b/crates/owl-dl-cli/src/json_out.rs
+index d87cac457f0184f81599b4e49a78bbc072f3050e..cbc6941c308bfd200b29b847ad36cfffc90ed625 100644
+--- a/crates/owl-dl-cli/src/json_out.rs
++++ b/crates/owl-dl-cli/src/json_out.rs
+@@ -223,7 +223,9 @@ pub(crate) struct ClassifyJson {
+     /// set. Diagnostic; 0 when none, or with `RUSTDL_WEDGE_CONSISTENCY_VERIFY_BLOCKS=0`.
+     /// Added without a `schema_version` bump.
+     pub(crate) consistency_wedge_blocks_reverified: u64,
+-    /// #661 `RUSTDL_WEDGE_BLOCK_VALIDATE=1` only (absent otherwise): the verdicts of the
++    /// #754, #765: also present with RUSTDL_WEDGE_RECHECK_FLAGGED=1 for label exits,
++    /// with counts of the main tableau retries. A retry cut marks the result incomplete.
++    /// #661 `RUSTDL_WEDGE_BLOCK_VALIDATE=1` alone reports the verdicts of the
+     /// diagnostic block check at every top-level hypertableau `Sat` of this run (classify's
+     /// wedge and the consistency wedge). `invalid` exits held a block whose unravelling
+     /// violates a clause, or a node of the unravelling that a clause fails at (a node the
+@@ -453,13 +455,20 @@ pub(crate) struct WedgeBlockValidationJson {
+     /// flagged label oracle (a label prune) is not traced here.
+     #[serde(skip_serializing_if = "Option::is_none")]
+     pub(crate) flagged_sat_classes: Option<Vec<String>>,
++    #[serde(skip_serializing_if = "Option::is_none")]
++    pub(crate) rechecked: Option<usize>,
++    #[serde(skip_serializing_if = "Option::is_none")]
++    pub(crate) changed: Option<usize>,
++    #[serde(skip_serializing_if = "Option::is_none")]
++    pub(crate) undecided: Option<usize>,
+ }
+ 
+ /// [`WedgeBlockValidationJson`] for this process, `None` with the flag off.
+ pub(crate) fn wedge_block_validation_json(
+-    flagged_sat_classes: Option<&[String]>,
++    stats: Option<&owl_dl_reasoner::ClassificationStats>,
+ ) -> Option<WedgeBlockValidationJson> {
+-    owl_dl_reasoner::wedge_block_validate_enabled().then(|| {
++    let recheck = stats.filter(|_| owl_dl_reasoner::wedge_recheck_flagged_enabled());
++    (recheck.is_some() || owl_dl_reasoner::wedge_block_validate_enabled()).then(|| {
+         let v = owl_dl_reasoner::wedge_block_validation();
+         WedgeBlockValidationJson {
+             sat_exits: v.sat_exits,
+@@ -469,7 +478,10 @@ pub(crate) fn wedge_block_validation_json(
+             truncated: v.truncated,
+             not_star_exits: v.not_star_exits,
+             back_readable_exits: v.back_readable_exits,
+-            flagged_sat_classes: flagged_sat_classes.map(<[String]>::to_vec),
++            flagged_sat_classes: stats.map(|s| s.wedge_block_flagged_sat_classes.clone()),
++            rechecked: recheck.map(|s| s.wedge_rechecked),
++            changed: recheck.map(|s| s.wedge_changed),
++            undecided: recheck.map(|s| s.wedge_undecided),
+         }
+     })
+ }
+@@ -1202,9 +1214,7 @@ pub(crate) fn build_classify_json(
+         consistency_undetermined: stats.consistency_undetermined && !stats.inconsistent,
+         relies_on_trusted_consistency: stats.relies_on_trusted_consistency,
+         consistency_wedge_blocks_reverified: owl_dl_reasoner::consistency_wedge_blocks_reverified(),
+-        wedge_block_validation: wedge_block_validation_json(Some(
+-            &stats.wedge_block_flagged_sat_classes,
+-        )),
++        wedge_block_validation: wedge_block_validation_json(Some(&stats)),
+         unencoded_chain_block_sats: owl_dl_reasoner::unencoded_chain_block_sats(),
+         trusted_sat_refutations: trusted_sat_risk(&stats),
+         completeness_guaranteed: h.completeness_guaranteed(),
+@@ -1255,7 +1265,9 @@ pub(crate) fn parse_timed_out_classify_json() -> ClassifyJson {
+         consistency_undetermined: true,
+         relies_on_trusted_consistency: false,
+         consistency_wedge_blocks_reverified: 0,
+-        wedge_block_validation: wedge_block_validation_json(Some(&[])),
++        wedge_block_validation: wedge_block_validation_json(Some(
++            &owl_dl_reasoner::ClassificationStats::default(),
++        )),
+         unencoded_chain_block_sats: 0,
+         trusted_sat_refutations: 0,
+         completeness_guaranteed: false,
+diff --git a/crates/owl-dl-cli/tests/fixtures/wedge_recheck/conj_ret.ofn b/crates/owl-dl-cli/tests/fixtures/wedge_recheck/conj_ret.ofn
+new file mode 100644
+index 0000000000000000000000000000000000000000..2b756eb26acef28a6d78befb78b397c0fba58ad8
+--- /dev/null
++++ b/crates/owl-dl-cli/tests/fixtures/wedge_recheck/conj_ret.ofn
+@@ -0,0 +1,25 @@
++Prefix(:=<http://ex.org/>)
++Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
++Ontology(<http://ex.org/o>
++Declaration(Class(:A))
++Declaration(Class(:B))
++Declaration(Class(:E))
++Declaration(Class(:G))
++Declaration(Class(:K))
++Declaration(ObjectProperty(:q))
++Declaration(ObjectProperty(:r))
++Declaration(ObjectProperty(:ri))
++Declaration(ObjectProperty(:rj))
++Declaration(ObjectProperty(:rk))
++Declaration(ObjectProperty(:s))
++Declaration(ObjectProperty(:u))
++Declaration(ObjectProperty(:v))
++Declaration(ObjectProperty(:w))
++SubClassOf(:A ObjectSomeValuesFrom(:s :B))
++SubClassOf(:B ObjectMinCardinality(2 :q :E))
++SubClassOf(:B ObjectMaxCardinality(1 :q :A))
++SubClassOf(:E ObjectSomeValuesFrom(ObjectInverseOf(:r) :A))
++FunctionalObjectProperty(:r)
++EquivalentClasses(:A ObjectIntersectionOf(:G :K))
++SubClassOf(:A ObjectSomeValuesFrom(:r ObjectIntersectionOf(:G :K)))
++)
+diff --git a/crates/owl-dl-cli/tests/fixtures/wedge_recheck/n7_qualmax.ofn b/crates/owl-dl-cli/tests/fixtures/wedge_recheck/n7_qualmax.ofn
+new file mode 100644
+index 0000000000000000000000000000000000000000..275d27083c3d3544035c3d00bfdeb5a1bf36206b
+--- /dev/null
++++ b/crates/owl-dl-cli/tests/fixtures/wedge_recheck/n7_qualmax.ofn
+@@ -0,0 +1,212 @@
++Prefix(:=<http://ex/#>)
++Ontology(    Declaration(Class(<http://ex/#Bad>))
++    Declaration(Class(<http://ex/#C>))
++    Declaration(Class(<http://ex/#G2>))
++    Declaration(Class(<http://ex/#Gm>))
++    Declaration(Class(<http://ex/#L0>))
++    Declaration(Class(<http://ex/#L1>))
++    Declaration(Class(<http://ex/#L10>))
++    Declaration(Class(<http://ex/#L11>))
++    Declaration(Class(<http://ex/#L12>))
++    Declaration(Class(<http://ex/#L13>))
++    Declaration(Class(<http://ex/#L14>))
++    Declaration(Class(<http://ex/#L15>))
++    Declaration(Class(<http://ex/#L16>))
++    Declaration(Class(<http://ex/#L17>))
++    Declaration(Class(<http://ex/#L18>))
++    Declaration(Class(<http://ex/#L19>))
++    Declaration(Class(<http://ex/#L2>))
++    Declaration(Class(<http://ex/#L20>))
++    Declaration(Class(<http://ex/#L21>))
++    Declaration(Class(<http://ex/#L22>))
++    Declaration(Class(<http://ex/#L23>))
++    Declaration(Class(<http://ex/#L24>))
++    Declaration(Class(<http://ex/#L25>))
++    Declaration(Class(<http://ex/#L26>))
++    Declaration(Class(<http://ex/#L27>))
++    Declaration(Class(<http://ex/#L28>))
++    Declaration(Class(<http://ex/#L29>))
++    Declaration(Class(<http://ex/#L3>))
++    Declaration(Class(<http://ex/#L30>))
++    Declaration(Class(<http://ex/#L4>))
++    Declaration(Class(<http://ex/#L5>))
++    Declaration(Class(<http://ex/#L6>))
++    Declaration(Class(<http://ex/#L7>))
++    Declaration(Class(<http://ex/#L8>))
++    Declaration(Class(<http://ex/#L9>))
++    Declaration(Class(<http://ex/#M0>))
++    Declaration(Class(<http://ex/#M1>))
++    Declaration(Class(<http://ex/#M2>))
++    Declaration(Class(<http://ex/#M3>))
++    Declaration(Class(<http://ex/#M4>))
++    Declaration(Class(<http://ex/#M5>))
++    Declaration(Class(<http://ex/#M6>))
++    Declaration(Class(<http://ex/#Mark>))
++    Declaration(Class(<http://ex/#N>))
++    Declaration(Class(<http://ex/#P>))
++    Declaration(Class(<http://ex/#PM>))
++    Declaration(Class(<http://ex/#Q>))
++    Declaration(Class(<http://ex/#U0>))
++    Declaration(Class(<http://ex/#U1>))
++    Declaration(Class(<http://ex/#U10>))
++    Declaration(Class(<http://ex/#U11>))
++    Declaration(Class(<http://ex/#U12>))
++    Declaration(Class(<http://ex/#U13>))
++    Declaration(Class(<http://ex/#U14>))
++    Declaration(Class(<http://ex/#U15>))
++    Declaration(Class(<http://ex/#U16>))
++    Declaration(Class(<http://ex/#U17>))
++    Declaration(Class(<http://ex/#U18>))
++    Declaration(Class(<http://ex/#U19>))
++    Declaration(Class(<http://ex/#U2>))
++    Declaration(Class(<http://ex/#U20>))
++    Declaration(Class(<http://ex/#U21>))
++    Declaration(Class(<http://ex/#U22>))
++    Declaration(Class(<http://ex/#U23>))
++    Declaration(Class(<http://ex/#U24>))
++    Declaration(Class(<http://ex/#U25>))
++    Declaration(Class(<http://ex/#U26>))
++    Declaration(Class(<http://ex/#U27>))
++    Declaration(Class(<http://ex/#U28>))
++    Declaration(Class(<http://ex/#U29>))
++    Declaration(Class(<http://ex/#U3>))
++    Declaration(Class(<http://ex/#U30>))
++    Declaration(Class(<http://ex/#U4>))
++    Declaration(Class(<http://ex/#U5>))
++    Declaration(Class(<http://ex/#U6>))
++    Declaration(Class(<http://ex/#U7>))
++    Declaration(Class(<http://ex/#U8>))
++    Declaration(Class(<http://ex/#U9>))
++    Declaration(Class(<http://ex/#V0>))
++    Declaration(Class(<http://ex/#V1>))
++    Declaration(Class(<http://ex/#V2>))
++    Declaration(Class(<http://ex/#V3>))
++    Declaration(Class(<http://ex/#V4>))
++    Declaration(Class(<http://ex/#V5>))
++    Declaration(Class(<http://ex/#V6>))
++    Declaration(Class(<http://ex/#W>))
++    Declaration(Class(<http://ex/#X>))
++    Declaration(ObjectProperty(<http://ex/#r>))
++    Declaration(ObjectProperty(<http://ex/#t>))
++    Declaration(ObjectProperty(<http://ex/#t2>))
++    Declaration(ObjectProperty(<http://ex/#u>))
++    Declaration(ObjectProperty(<http://ex/#v>))
++    SubClassOf(<urn:rustdl-nfa:x6_98_1> <http://ex/#Bad>)
++    SubClassOf(<urn:rustdl-nfa:x6_98_3> <http://ex/#Bad>)
++    SubClassOf(<urn:rustdl-nfa:x7_95_0> <http://ex/#Gm>)
++    SubClassOf(<http://ex/#PM> <http://ex/#Mark>)
++    SubClassOf(<http://ex/#PM> <http://ex/#P>)
++    SubClassOf(<http://ex/#G2> <urn:rustdl-nfa:x7_95_1>)
++    SubClassOf(<http://ex/#X> ObjectSomeValuesFrom(<http://ex/#r> <http://ex/#C>))
++    SubClassOf(<http://ex/#X> ObjectSomeValuesFrom(<http://ex/#r> <http://ex/#G2>))
++    SubClassOf(<http://ex/#Q> ObjectSomeValuesFrom(<http://ex/#r> <http://ex/#P>))
++    SubClassOf(<http://ex/#G2> ObjectSomeValuesFrom(<http://ex/#r> <http://ex/#PM>))
++    Declaration(ObjectProperty(:k))
++Declaration(Class(:Late2))
++Declaration(Class(:K0)) Declaration(Class(:T0))
++Declaration(Class(:K1)) Declaration(Class(:T1))
++Declaration(Class(:K2)) Declaration(Class(:T2))
++Declaration(Class(:K3)) Declaration(Class(:T3))
++SubClassOf(:U0 ObjectSomeValuesFrom(:k :K0))
++SubClassOf(:K0 ObjectSomeValuesFrom(:k :K1))
++SubClassOf(:K1 ObjectSomeValuesFrom(:k :K2))
++SubClassOf(:K2 ObjectSomeValuesFrom(:k :K3))
++SubClassOf(:K3 ObjectAllValuesFrom(ObjectInverseOf(:k) :T3))
++SubClassOf(:T3 ObjectIntersectionOf(ObjectSomeValuesFrom(ObjectInverseOf(:k) ObjectIntersectionOf(:T2 :K1)) ObjectMaxCardinality(1 ObjectInverseOf(:k) :K1)))
++SubClassOf(:T2 ObjectIntersectionOf(ObjectSomeValuesFrom(ObjectInverseOf(:k) ObjectIntersectionOf(:T1 :K0)) ObjectMaxCardinality(1 ObjectInverseOf(:k) :K0)))
++SubClassOf(:T1 ObjectIntersectionOf(ObjectSomeValuesFrom(ObjectInverseOf(:k) ObjectIntersectionOf(:T0 :U0)) ObjectMaxCardinality(1 ObjectInverseOf(:k) :U0)))
++SubClassOf(:T0 :Late2)
++SubClassOf(:Late2 ObjectSomeValuesFrom(:r :W))
++    SubClassOf(<http://ex/#P> ObjectSomeValuesFrom(<http://ex/#r> <http://ex/#X>))
++    SubClassOf(<http://ex/#C> ObjectMinCardinality(2 <http://ex/#u> <http://ex/#L0>))
++    SubClassOf(<http://ex/#L0> ObjectSomeValuesFrom(<http://ex/#u> <http://ex/#L1>))
++    SubClassOf(<http://ex/#L9> ObjectSomeValuesFrom(<http://ex/#u> <http://ex/#L10>))
++    SubClassOf(<http://ex/#L10> ObjectSomeValuesFrom(<http://ex/#u> <http://ex/#L11>))
++    SubClassOf(<http://ex/#L11> ObjectSomeValuesFrom(<http://ex/#u> <http://ex/#L12>))
++    SubClassOf(<http://ex/#L12> ObjectSomeValuesFrom(<http://ex/#u> <http://ex/#L13>))
++    SubClassOf(<http://ex/#L13> ObjectSomeValuesFrom(<http://ex/#u> <http://ex/#L14>))
++    SubClassOf(<http://ex/#L14> ObjectSomeValuesFrom(<http://ex/#u> <http://ex/#L15>))
++    SubClassOf(<http://ex/#L15> ObjectSomeValuesFrom(<http://ex/#u> <http://ex/#L16>))
++    SubClassOf(<http://ex/#L16> ObjectSomeValuesFrom(<http://ex/#u> <http://ex/#L17>))
++    SubClassOf(<http://ex/#L17> ObjectSomeValuesFrom(<http://ex/#u> <http://ex/#L18>))
++    SubClassOf(<http://ex/#L18> ObjectSomeValuesFrom(<http://ex/#u> <http://ex/#L19>))
++    SubClassOf(<http://ex/#L1> ObjectSomeValuesFrom(<http://ex/#u> <http://ex/#L2>))
++    SubClassOf(<http://ex/#L19> ObjectSomeValuesFrom(<http://ex/#u> <http://ex/#L20>))
++    SubClassOf(<http://ex/#L20> ObjectSomeValuesFrom(<http://ex/#u> <http://ex/#L21>))
++    SubClassOf(<http://ex/#L21> ObjectSomeValuesFrom(<http://ex/#u> <http://ex/#L22>))
++    SubClassOf(<http://ex/#L22> ObjectSomeValuesFrom(<http://ex/#u> <http://ex/#L23>))
++    SubClassOf(<http://ex/#L23> ObjectSomeValuesFrom(<http://ex/#u> <http://ex/#L24>))
++    SubClassOf(<http://ex/#L24> ObjectSomeValuesFrom(<http://ex/#u> <http://ex/#L25>))
++    SubClassOf(<http://ex/#L25> ObjectSomeValuesFrom(<http://ex/#u> <http://ex/#L26>))
++    SubClassOf(<http://ex/#L26> ObjectSomeValuesFrom(<http://ex/#u> <http://ex/#L27>))
++    SubClassOf(<http://ex/#L27> ObjectSomeValuesFrom(<http://ex/#u> <http://ex/#L28>))
++    SubClassOf(<http://ex/#L28> ObjectSomeValuesFrom(<http://ex/#u> <http://ex/#L29>))
++    SubClassOf(<http://ex/#L2> ObjectSomeValuesFrom(<http://ex/#u> <http://ex/#L3>))
++    SubClassOf(<http://ex/#L29> ObjectSomeValuesFrom(<http://ex/#u> <http://ex/#L30>))
++    SubClassOf(<http://ex/#L3> ObjectSomeValuesFrom(<http://ex/#u> <http://ex/#L4>))
++    SubClassOf(<http://ex/#L4> ObjectSomeValuesFrom(<http://ex/#u> <http://ex/#L5>))
++    SubClassOf(<http://ex/#L5> ObjectSomeValuesFrom(<http://ex/#u> <http://ex/#L6>))
++    SubClassOf(<http://ex/#L6> ObjectSomeValuesFrom(<http://ex/#u> <http://ex/#L7>))
++    SubClassOf(<http://ex/#L7> ObjectSomeValuesFrom(<http://ex/#u> <http://ex/#L8>))
++    SubClassOf(<http://ex/#L8> ObjectSomeValuesFrom(<http://ex/#u> <http://ex/#L9>))
++    SubClassOf(<http://ex/#Q> ObjectSomeValuesFrom(<http://ex/#v> <http://ex/#M0>))
++    SubClassOf(<http://ex/#M0> ObjectSomeValuesFrom(<http://ex/#v> <http://ex/#M1>))
++    SubClassOf(<http://ex/#M1> ObjectSomeValuesFrom(<http://ex/#v> <http://ex/#M2>))
++    SubClassOf(<http://ex/#M2> ObjectSomeValuesFrom(<http://ex/#v> <http://ex/#M3>))
++    SubClassOf(<http://ex/#M3> ObjectSomeValuesFrom(<http://ex/#v> <http://ex/#M4>))
++    SubClassOf(<http://ex/#M4> ObjectSomeValuesFrom(<http://ex/#v> <http://ex/#M5>))
++    SubClassOf(<http://ex/#M5> ObjectSomeValuesFrom(<http://ex/#v> <http://ex/#M6>))
++    SubClassOf(<http://ex/#Mark> ObjectAllValuesFrom(<http://ex/#r> <http://ex/#N>))
++    SubClassOf(<http://ex/#V0> ObjectAllValuesFrom(<http://ex/#r> <http://ex/#PM>))
++    SubClassOf(<urn:rustdl-nfa:x7_95_2> ObjectAllValuesFrom(<http://ex/#r> <urn:rustdl-nfa:x7_95_0>))
++    SubClassOf(<urn:rustdl-nfa:x7_95_3> ObjectAllValuesFrom(<http://ex/#r> <urn:rustdl-nfa:x7_95_2>))
++    SubClassOf(<urn:rustdl-nfa:x7_95_1> ObjectAllValuesFrom(<http://ex/#r> <urn:rustdl-nfa:x7_95_3>))
++    SubClassOf(<urn:rustdl-nfa:x7_95_1> ObjectAllValuesFrom(<http://ex/#t> <urn:rustdl-nfa:x7_95_0>))
++    SubClassOf(<urn:rustdl-nfa:x7_95_1> ObjectAllValuesFrom(<http://ex/#t2> <urn:rustdl-nfa:x7_95_2>))
++    SubClassOf(<http://ex/#Gm> ObjectAllValuesFrom(<http://ex/#u> <http://ex/#Gm>))
++    SubClassOf(<http://ex/#W> ObjectAllValuesFrom(ObjectInverseOf(<http://ex/#r>) <urn:rustdl-nfa:x6_98_0>))
++    SubClassOf(<urn:rustdl-nfa:x6_98_0> ObjectAllValuesFrom(ObjectInverseOf(<http://ex/#r>) <urn:rustdl-nfa:x6_98_2>))
++    SubClassOf(<urn:rustdl-nfa:x6_98_4> ObjectAllValuesFrom(ObjectInverseOf(<http://ex/#r>) <urn:rustdl-nfa:x6_98_3>))
++    SubClassOf(<urn:rustdl-nfa:x6_98_2> ObjectAllValuesFrom(ObjectInverseOf(<http://ex/#r>) <urn:rustdl-nfa:x6_98_4>))
++    SubClassOf(<urn:rustdl-nfa:x6_98_0> ObjectAllValuesFrom(ObjectInverseOf(<http://ex/#t>) <urn:rustdl-nfa:x6_98_1>))
++    SubClassOf(<urn:rustdl-nfa:x6_98_2> ObjectAllValuesFrom(ObjectInverseOf(<http://ex/#t2>) <urn:rustdl-nfa:x6_98_3>))
++    SubClassOf(<http://ex/#U1> ObjectAllValuesFrom(ObjectInverseOf(<http://ex/#u>) <http://ex/#U0>))
++    SubClassOf(<http://ex/#U2> ObjectAllValuesFrom(ObjectInverseOf(<http://ex/#u>) <http://ex/#U1>))
++    SubClassOf(<http://ex/#U11> ObjectAllValuesFrom(ObjectInverseOf(<http://ex/#u>) <http://ex/#U10>))
++    SubClassOf(<http://ex/#U12> ObjectAllValuesFrom(ObjectInverseOf(<http://ex/#u>) <http://ex/#U11>))
++    SubClassOf(<http://ex/#U13> ObjectAllValuesFrom(ObjectInverseOf(<http://ex/#u>) <http://ex/#U12>))
++    SubClassOf(<http://ex/#U14> ObjectAllValuesFrom(ObjectInverseOf(<http://ex/#u>) <http://ex/#U13>))
++    SubClassOf(<http://ex/#U15> ObjectAllValuesFrom(ObjectInverseOf(<http://ex/#u>) <http://ex/#U14>))
++    SubClassOf(<http://ex/#U16> ObjectAllValuesFrom(ObjectInverseOf(<http://ex/#u>) <http://ex/#U15>))
++    SubClassOf(<http://ex/#U17> ObjectAllValuesFrom(ObjectInverseOf(<http://ex/#u>) <http://ex/#U16>))
++    SubClassOf(<http://ex/#U18> ObjectAllValuesFrom(ObjectInverseOf(<http://ex/#u>) <http://ex/#U17>))
++    SubClassOf(<http://ex/#U19> ObjectAllValuesFrom(ObjectInverseOf(<http://ex/#u>) <http://ex/#U18>))
++    SubClassOf(<http://ex/#U20> ObjectAllValuesFrom(ObjectInverseOf(<http://ex/#u>) <http://ex/#U19>))
++    SubClassOf(<http://ex/#U3> ObjectAllValuesFrom(ObjectInverseOf(<http://ex/#u>) <http://ex/#U2>))
++    SubClassOf(<http://ex/#U21> ObjectAllValuesFrom(ObjectInverseOf(<http://ex/#u>) <http://ex/#U20>))
++    SubClassOf(<http://ex/#U22> ObjectAllValuesFrom(ObjectInverseOf(<http://ex/#u>) <http://ex/#U21>))
++    SubClassOf(<http://ex/#U23> ObjectAllValuesFrom(ObjectInverseOf(<http://ex/#u>) <http://ex/#U22>))
++    SubClassOf(<http://ex/#U24> ObjectAllValuesFrom(ObjectInverseOf(<http://ex/#u>) <http://ex/#U23>))
++    SubClassOf(<http://ex/#U25> ObjectAllValuesFrom(ObjectInverseOf(<http://ex/#u>) <http://ex/#U24>))
++    SubClassOf(<http://ex/#U26> ObjectAllValuesFrom(ObjectInverseOf(<http://ex/#u>) <http://ex/#U25>))
++    SubClassOf(<http://ex/#U27> ObjectAllValuesFrom(ObjectInverseOf(<http://ex/#u>) <http://ex/#U26>))
++    SubClassOf(<http://ex/#U28> ObjectAllValuesFrom(ObjectInverseOf(<http://ex/#u>) <http://ex/#U27>))
++    SubClassOf(<http://ex/#U29> ObjectAllValuesFrom(ObjectInverseOf(<http://ex/#u>) <http://ex/#U28>))
++    SubClassOf(<http://ex/#U30> ObjectAllValuesFrom(ObjectInverseOf(<http://ex/#u>) <http://ex/#U29>))
++    SubClassOf(<http://ex/#U4> ObjectAllValuesFrom(ObjectInverseOf(<http://ex/#u>) <http://ex/#U3>))
++    SubClassOf(<http://ex/#L30> ObjectAllValuesFrom(ObjectInverseOf(<http://ex/#u>) <http://ex/#U30>))
++    SubClassOf(<http://ex/#U5> ObjectAllValuesFrom(ObjectInverseOf(<http://ex/#u>) <http://ex/#U4>))
++    SubClassOf(<http://ex/#U6> ObjectAllValuesFrom(ObjectInverseOf(<http://ex/#u>) <http://ex/#U5>))
++    SubClassOf(<http://ex/#U7> ObjectAllValuesFrom(ObjectInverseOf(<http://ex/#u>) <http://ex/#U6>))
++    SubClassOf(<http://ex/#U8> ObjectAllValuesFrom(ObjectInverseOf(<http://ex/#u>) <http://ex/#U7>))
++    SubClassOf(<http://ex/#U9> ObjectAllValuesFrom(ObjectInverseOf(<http://ex/#u>) <http://ex/#U8>))
++    SubClassOf(<http://ex/#U10> ObjectAllValuesFrom(ObjectInverseOf(<http://ex/#u>) <http://ex/#U9>))
++    SubClassOf(<http://ex/#V1> ObjectAllValuesFrom(ObjectInverseOf(<http://ex/#v>) <http://ex/#V0>))
++    SubClassOf(<http://ex/#V2> ObjectAllValuesFrom(ObjectInverseOf(<http://ex/#v>) <http://ex/#V1>))
++    SubClassOf(<http://ex/#V3> ObjectAllValuesFrom(ObjectInverseOf(<http://ex/#v>) <http://ex/#V2>))
++    SubClassOf(<http://ex/#V4> ObjectAllValuesFrom(ObjectInverseOf(<http://ex/#v>) <http://ex/#V3>))
++    SubClassOf(<http://ex/#V5> ObjectAllValuesFrom(ObjectInverseOf(<http://ex/#v>) <http://ex/#V4>))
++    SubClassOf(<http://ex/#V6> ObjectAllValuesFrom(ObjectInverseOf(<http://ex/#v>) <http://ex/#V5>))
++    SubClassOf(<http://ex/#M6> ObjectAllValuesFrom(ObjectInverseOf(<http://ex/#v>) <http://ex/#V6>))
++    DisjointClasses(<http://ex/#G2> <http://ex/#Bad>)
++)
+diff --git a/crates/owl-dl-cli/tests/wedge_recheck_cli.rs b/crates/owl-dl-cli/tests/wedge_recheck_cli.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..c71fa9eb246f0cf72b497c68cace82d0e2aa7d02
+--- /dev/null
++++ b/crates/owl-dl-cli/tests/wedge_recheck_cli.rs
+@@ -0,0 +1,87 @@
++//! HermiT answers from fixtures/codex-754, recheck-754-765/hermit.tsv.
++use serde_json::{Value, json};
++use std::process::Command;
++
++fn classify(name: &str, recheck: bool, cap: bool) -> Value {
++    let mut cmd = Command::new(env!("CARGO_BIN_EXE_rustdl"));
++    for (key, _) in std::env::vars().filter(|(k, _)| k.starts_with("RUSTDL_")) {
++        cmd.env_remove(key);
++    }
++    if recheck {
++        cmd.env("RUSTDL_WEDGE_RECHECK_FLAGGED", "1");
++    }
++    if cap {
++        cmd.env("RUSTDL_QUERY_MAX_NODES", "1");
++    }
++    let file = format!(
++        "{}/tests/fixtures/wedge_recheck/{name}.ofn",
++        env!("CARGO_MANIFEST_DIR")
++    );
++    let out = cmd
++        .args(["classify", "--json", "--pair-timeout-ms", "1000", &file])
++        .output()
++        .unwrap();
++    assert!(
++        out.status.success(),
++        "{}",
++        String::from_utf8_lossy(&out.stderr)
++    );
++    serde_json::from_slice(&out.stdout).unwrap()
++}
++
++#[test]
++fn stacked_delivery_754_recovers_four_classes() {
++    let result = classify("n7_qualmax", true, false);
++    assert_eq!(
++        result["unsatisfiable"],
++        json!([
++            "http://ex/#G2",
++            "http://ex/#P",
++            "http://ex/#PM",
++            "http://ex/#Q",
++            "http://ex/#X"
++        ])
++    );
++    assert_eq!(result["wedge_block_validation"]["changed"], 4);
++}
++
++#[test]
++fn folded_sibling_765_rebuilds_hierarchy() {
++    let result = classify("conj_ret", true, false);
++    assert_eq!(
++        result["unsatisfiable"],
++        json!(["http://ex.org/A", "http://ex.org/B", "http://ex.org/E"])
++    );
++    // A's old direct supers G and K no longer belong in the satisfiable DAG.
++    assert_eq!(result["direct_subsumptions"], json!([]));
++    assert_eq!(result["wedge_block_validation"]["changed"], 3);
++}
++
++#[test]
++fn flagged_qualified_max_witnesses_can_be_satisfiable() {
++    let result = classify("n7_qualmax", true, false);
++    let v = &result["wedge_block_validation"];
++    assert_eq!(v["rechecked"], 9);
++    assert_eq!(v["undecided"], 0);
++    for name in ["K0", "K1", "K2", "T2", "T3"] {
++        let iri = json!(format!("http://ex/#{name}"));
++        assert!(v["flagged_sat_classes"].as_array().unwrap().contains(&iri));
++        assert!(!result["unsatisfiable"].as_array().unwrap().contains(&iri));
++    }
++}
++
++#[test]
++fn capped_recheck_preserves_answers_and_marks_incomplete() {
++    let plain = classify("conj_ret", false, true);
++    assert!(plain.get("wedge_block_validation").is_none());
++    assert_eq!(plain["incomplete"], false);
++    let cut = classify("conj_ret", true, true);
++    assert_eq!(cut["incomplete"], true);
++    for key in ["unsatisfiable", "equivalent_groups", "direct_subsumptions"] {
++        assert_eq!(cut[key], plain[key]);
++    }
++    let v = &cut["wedge_block_validation"];
++    assert_eq!(v["rechecked"], 3);
++    assert_eq!(v["undecided"], 3);
++    assert_eq!(v["changed"], 0);
++}
+diff --git a/crates/owl-dl-reasoner/src/classify.rs b/crates/owl-dl-reasoner/src/classify.rs
+index f6408f68abc977f42ae288a33c2b948a0fa71891..b091a427c87b2145d41b92a72025e9d82c114161 100644
+--- a/crates/owl-dl-reasoner/src/classify.rs
++++ b/crates/owl-dl-reasoner/src/classify.rs
+@@ -1050,6 +1050,12 @@ pub struct ClassificationStats {
+     /// satisfiability classify took from a label-cache wedge `Sat` the block check
+     /// counted invalid or unvalidatable. Diagnostic only; empty with the flag off.
+     pub wedge_block_flagged_sat_classes: Vec<String>,
++    /// Flagged class answers tried again by the main tableau.
++    pub wedge_rechecked: usize,
++    /// Direct rechecks that established unsatisfiability, excluding propagated subclasses.
++    pub wedge_changed: usize,
++    /// Rechecks without a verdict. Each records an incomplete unsat probe.
++    pub wedge_undecided: usize,
+     /// True iff the entire ontology fits inside the EL fragment
+     /// our saturation engine is complete for — in that case the
+     /// tableau is never invoked and saturation's `no` answer is
+@@ -2610,7 +2616,12 @@ fn classify_internal_with_timeout_impl(
+         false,
+         probe_budget(),
+     ) {
+-        return Ok(classify_inconsistent(classes, index, stats.fragment));
++        let mut result = classify_inconsistent(classes, index, stats.fragment);
++        if stats.wedge_rechecked > 0 {
++            stats.inconsistent = true;
++            result.stats = stats;
++        }
++        return Ok(result);
+     }
+     apply_test_cuts(&mut entailed, &mut stats, &classes, &unsatisfiable_idxs);
+     stats.wedge_merge_churn_stops = prepared.wedge_merge_churn_stops();
+@@ -4890,6 +4901,32 @@ fn classification_cut(stats: &ClassificationStats) -> bool {
+     stats.timed_out_pairs > 0 || stats.prep_timed_out || stats.consistency_undetermined
+ }
+ 
++fn close_unsatisfiable(entailed: &mut EntailmentMatrix, unsat: &mut HashSet<usize>, n: usize) {
++    // `i ⊑ j` and `j` unsatisfiable make `i` unsatisfiable: close that, so a pair
++    // united from one run and an unsat class from the other agree.
++    loop {
++        let newly: Vec<usize> = (0..n)
++            .filter(|i| !unsat.contains(i))
++            .filter(|&i| {
++                entailed
++                    .row_ascending(i)
++                    .into_iter()
++                    .any(|j| j != i && unsat.contains(&j))
++            })
++            .collect();
++        if newly.is_empty() {
++            break;
++        }
++        unsat.extend(newly);
++    }
++    // Unsatisfiable rows are elided (the `entails` invariant).
++    for &i in unsat.iter() {
++        for j in entailed.row_ascending(i) {
++            entailed.remove(i, j);
++        }
++    }
++}
++
+ /// #613: combine the weaker run `w` (no complex-disjointness fallback) with the full
+ /// run `f`. Both runs' positives are sound for the ontology: `f`'s because its clause
+ /// set is the ontology's, `w`'s because its clause set is weaker (a subset of the
+@@ -4927,29 +4964,7 @@ fn merge_complex_disjoint_tiers(w: Classification, f: Classification) -> Classif
+             }
+         }
+     }
+-    // `i ⊑ j` and `j` unsatisfiable make `i` unsatisfiable: close that, so a pair
+-    // united from one run and an unsat class from the other agree.
+-    loop {
+-        let newly: Vec<usize> = (0..n)
+-            .filter(|i| !base.unsatisfiable_idxs.contains(i))
+-            .filter(|&i| {
+-                base.entailed
+-                    .row_ascending(i)
+-                    .into_iter()
+-                    .any(|j| j != i && base.unsatisfiable_idxs.contains(&j))
+-            })
+-            .collect();
+-        if newly.is_empty() {
+-            break;
+-        }
+-        base.unsatisfiable_idxs.extend(newly);
+-    }
+-    // Unsatisfiable rows are elided (the `entails` invariant).
+-    for &i in &base.unsatisfiable_idxs.clone() {
+-        for j in base.entailed.row_ascending(i) {
+-            base.entailed.remove(i, j);
+-        }
+-    }
++    close_unsatisfiable(&mut base.entailed, &mut base.unsatisfiable_idxs, n);
+     base.stats.complex_disjoint_unverified = unverified;
+     base.direct_index = std::sync::OnceLock::new();
+     // Rows were just edited; only the closure below may re-establish transitivity.
+@@ -6492,6 +6507,43 @@ fn classify_top_down_internal_impl(
+         }
+     }
+ 
++    // Keep the hierarchy evidence from the original walk, including edges to
++    // newly empty classes. Close downwards before inconsistency and reduction.
++    if !stats.wedge_block_flagged_sat_classes.is_empty() && crate::wedge_recheck_flagged_enabled() {
++        let _cap = crate::single_query_node_cap();
++        for iri in &stats.wedge_block_flagged_sat_classes {
++            let i = index[iri];
++            let id = reported.class_id(i);
++            let query = |pool: &mut ConceptPool| pool.atomic(id);
++            let deadline =
++                effective_deadline(global_deadline, unsat_probe_budget(per_pair_timeout));
++            let result = match deadline {
++                Some(d) if Instant::now() >= d => Ok(None),
++                Some(d) => prepared.decide_deep_with_deadline(d, query),
++                None => prepared.decide_query_raw(query).map(|r| r.0),
++            };
++            stats.wedge_rechecked += 1;
++            match result {
++                Ok(Some(false)) => {
++                    stats.wedge_changed += 1;
++                    unsatisfiable_idxs.insert(i);
++                }
++                Ok(Some(true)) => {}
++                Ok(None) | Err(ReasonError::NoVerdict) => {
++                    stats.wedge_undecided += 1;
++                    stats.timed_out_pairs += 1;
++                    stats.cut_unsat_probes += 1;
++                    let c = u32::try_from(i).expect("class index fits in u32");
++                    stats.timed_out_pair_ids.push((c, c));
++                }
++                Err(e) => return Err(e),
++            }
++        }
++        if stats.wedge_changed > 0 {
++            close_unsatisfiable(&mut entailed, &mut unsatisfiable_idxs, n);
++        }
++    }
++
+     stats.matrix_wall_ms = elapsed_ms(t_matrix);
+ 
+     let _ = top_level; // currently informational only
+@@ -6533,7 +6585,12 @@ fn classify_top_down_internal_impl(
+         false,
+         probe_budget(),
+     ) {
+-        return Ok(classify_inconsistent(classes, index, stats.fragment));
++        let mut result = classify_inconsistent(classes, index, stats.fragment);
++        if stats.wedge_rechecked > 0 {
++            stats.inconsistent = true;
++            result.stats = stats;
++        }
++        return Ok(result);
+     }
+     apply_test_cuts(&mut entailed, &mut stats, &classes, &unsatisfiable_idxs);
+     stats.wedge_merge_churn_stops = prepared.wedge_merge_churn_stops();
+@@ -9823,6 +9880,17 @@ mod complex_disjoint_merge_tests {
+         }
+     }
+ 
++    #[test]
++    fn newly_empty_super_closes_subclasses_and_equivalences() {
++        let mut c = cls(5, &[(0, 1), (1, 2), (2, 1), (2, 3)], &[], 0);
++        c.unsatisfiable_idxs.insert(3);
++        close_unsatisfiable(&mut c.entailed, &mut c.unsatisfiable_idxs, 5);
++        assert_eq!(c.equivalent_classes("C3"), ["C0", "C1", "C2", "C3"]);
++        assert!(c.is_subclass("C0", "C4"));
++        assert!(!c.is_subclass("C4", "C0"));
++        assert!(c.entailed.row_ascending(0).is_empty());
++    }
++
+     /// #688 review: `directs_of` must stay linear on a wide antichain. Equal
+     /// `|strict|` directs are never tested against each other, and many
+     /// directs of distinct sizes exhaust the budget and fall back (`None`).
+diff --git a/crates/owl-dl-reasoner/src/lib.rs b/crates/owl-dl-reasoner/src/lib.rs
+index 4bc4c3cefba477deff949aa1e7c98cf912d26c22..b98e00c9a738cc32061737dd40ead21b7198dd73 100644
+--- a/crates/owl-dl-reasoner/src/lib.rs
++++ b/crates/owl-dl-reasoner/src/lib.rs
+@@ -6408,6 +6408,7 @@ impl Drop for HyperCache {
+ }
+ 
+ pub(crate) struct HyperCache {
++    recheck_flagged: bool,
+     /// Adaptive shutoff for the iterative-deepening shallow phase: cumulative
+     /// MICROSECONDS this classify has spent in shallow phases that did **not**
+     /// decide their pair. Once it reaches [`ID_SHALLOW_WASTE_BUDGET_MS`] the
+@@ -7156,6 +7157,7 @@ impl HyperCache {
+             clauses,
+             sup_neg,
+             fresh_q,
++            recheck_flagged: wedge_recheck_flagged_enabled(),
+             base_indexes,
+             deferred_clauses,
+             base_disjoint_pairs,
+@@ -7868,6 +7870,9 @@ impl HyperCache {
+         if crate::adaptive_budget_enabled() {
+             engine = engine.with_adaptive_budget();
+         }
++        if self.recheck_flagged {
++            engine.enable_block_validation();
++        }
+         let result = engine.decide_with_deadline(HYPER_WEDGE_DEPTH, deadline);
+         self.note_churn(&engine);
+         match result {
+@@ -23975,3 +23980,9 @@ mod reasoner_pool_tests {
+         assert_eq!(got, Some((Some(6), 32 * MIB)));
+     }
+ }
++
++/// Recheck flagged classify label answers with the single-query tableau (#754, #765).
++#[must_use]
++pub fn wedge_recheck_flagged_enabled() -> bool {
++    std::env::var_os("RUSTDL_WEDGE_RECHECK_FLAGGED").is_some_and(|v| v == "1")
++}
+diff --git a/crates/owl-dl-reasoner/tests/flag_defaults.rs b/crates/owl-dl-reasoner/tests/flag_defaults.rs
+index 86600f0742695f4ede4cf02f5311dc20d1a14c5d..daa1f1ff4232ed08a08aadd91047e1ed76a8e8f5 100644
+--- a/crates/owl-dl-reasoner/tests/flag_defaults.rs
++++ b/crates/owl-dl-reasoner/tests/flag_defaults.rs
+@@ -383,6 +383,11 @@ fn expected() -> Vec<FlagRow> {
+             owl_dl_tableau::wedge_block_validate_enabled,
+             false,
+         ),
++        (
++            "RUSTDL_WEDGE_RECHECK_FLAGGED",
++            owl_dl_reasoner::wedge_recheck_flagged_enabled,
++            false,
++        ),
+         // OFF: #754, re-fire blocked generation skips on every pool; the default flip waits
+         // for the 1,920-file sweep and the MISSED net.
+         (
+diff --git a/crates/owl-dl-tableau/src/hyper.rs b/crates/owl-dl-tableau/src/hyper.rs
+index b0912477beac9a6e5525cbe185b3df605217c656..1c44d739161f208d8355718a8495411ea9bb441a 100644
+--- a/crates/owl-dl-tableau/src/hyper.rs
++++ b/crates/owl-dl-tableau/src/hyper.rs
+@@ -6419,6 +6419,11 @@ impl<'c> HyperEngine<'c> {
+         crate::note_wedge_block_verdict(verdict, ix.not_star, ix.back_readable);
+     }
+ 
++    /// Validate this engine's top-level Sat exits for a classify label probe.
++    pub fn enable_block_validation(&mut self) {
++        self.block_validate = true;
++    }
++
+     /// #661: the verdict of `RUSTDL_WEDGE_BLOCK_VALIDATE` at the last top-level `Sat` of
+     /// this engine, `None` with the flag off or before any `Sat`.
+     #[must_use]
+diff --git a/docs/assurance/completeness-guarantee-ledger.md b/docs/assurance/completeness-guarantee-ledger.md
+index cb03cb39655fe0de9e6f239beb567d89ed5fc46e..cb420cbe7ff0eabe2bf5f79f325fc6ee22222a63 100644
+--- a/docs/assurance/completeness-guarantee-ledger.md
++++ b/docs/assurance/completeness-guarantee-ledger.md
+@@ -155,7 +155,8 @@ completeness". Considered and rejected: reporting the give-up as
+ | `parse_timed_out` (CLI only) | Nothing was read. `parse_timed_out_classify_json` in `json_out.rs` sets `completeness_guaranteed: false` directly, pinned by `parse_deadline.rs`. |
+ | `trusted_sat_refutations` | Excluded by composition, not by the predicate: a PureEl classification is answered by the saturator and never consults the wedge's trusted `Sat`, for a pair or for a class. If PureEl ever routes pairs or unsat probes through the wedge, this needs a condition. Since #568 the count covers every classify channel that trusts a wedge `Sat` (per-pair refutations, label-cache prunes, snapshot replays, and classes taken as satisfiable from their label) and exempts no fragment, so it reads non-zero on `Horn` too; it is 0 on PureEl by construction, pinned by `nn_cascade.rs` `issue_568_pure_el_reads_zero_trusted_sat`. The consistency wedge's `Sat` is the other trust site, and it is condition 8. |
+ | `unencoded_chain_block_sats` (#712) | Diagnostic on `classify`, excluded by composition like `trusted_sat_refutations`: it counts main-tableau `Sat`s that rested on a pair block in a context whose role chains the #671 encoding does not cover, and a PureEl classification is answered by the saturator. Not pinned at 0 on PureEl by a test. `classify` never turns the count into another signal: its `relies_on_trusted_consistency` comes only from the consistency wedge (`take_consistency_trusted_wedge`, `classify.rs`), so a consistency verdict its main tableau decided on such a block reads `false` there. Measured with the wedge off (`uc1a` in `tableau_parent_eq/` with `RUSTDL_NONSIMPLE_ENCODE=0 RUSTDL_UNENCODED_CHAIN_STRICT_MS=0 RUSTDL_WEDGE_CONSISTENCY=0`: `consistent: true`, `relies_on_trusted_consistency: false`, count 1). With the wedge on, the same gap is reachable by code, not exercised: where a stalled wedge hands consistency to the main tableau (#571's fallback in `lib.rs`), where the layer-3 probe's main-tableau model clears the flag (`classify.rs`, #429), and in #661's arm, where a wedge `Sat` the main tableau verified clears it, guarded only by `main_tableau_sat_is_model`. The count is process-wide, so on `classify` it does not say which probe used the block. `consistent` (`is_consistent_internal_full`, `lib.rs`) and the property surfaces (`property_hierarchy_consistency`, `property_classify.rs`, behind `property-hierarchy`, `disjoint` and the property materializations) do turn it into a signal. On `consistent`, a `consistent: true` reached while the count rose sets `relies_on_trusted_consistency`. The property surfaces have no `consistent` field: a main-tableau `Sat` reached while the count rose gives the verdict `Trusted` (`relies_on_trusted_consistency`) only when `LAST_MAIN_CONSISTENCY_SAT_IS_MODEL` holds; otherwise the verdict is `Undetermined` (`consistency_undetermined`). Pinned by `tableau_parent_eq_cli.rs` `a_consistent_resting_on_an_unencoded_chain_block_is_flagged`, `property_hierarchy_consistency.rs` `an_unencoded_chain_block_is_trusted_and_counted` and `property_surfaces_consistency.rs` `an_unencoded_chain_block_is_trusted_on_every_surface`. |
+-| `wedge_block_validation` (#661, `RUSTDL_WEDGE_BLOCK_VALIDATE=1`, default off) | Diagnostic only, and not an input to `completeness_guaranteed`, `incomplete` or any other field: it counts, at each top-level wedge `Sat`, whether the graph's pair blocks unravel into a model and every node of the unravelling satisfies every clause (#753: an unexpanded node, #754, is invalid even with no block) (`validated`, `invalid`, `unvalidatable`, `truncated`). Excluded by composition like `trusted_sat_refutations`, since a PureEl classification never consults a wedge `Sat`. An `invalid` exit means the graph is not a model, not that an answer is wrong (the fixture controls' graphs are invalid too); `validated` is only as strong as the local check. Absent from the JSON when the flag is off. See `docs/known-limitations/wedge-trusted-sat-not-validated.md`. Pinned by `wedge_block_validation_cli.rs` `the_block_check_changes_no_output_but_its_own_field` and `each_wrongly_satisfiable_class_is_answered_from_a_flagged_exit`. |
++| `wedge_block_validation` (#661, `RUSTDL_WEDGE_BLOCK_VALIDATE=1`, default off) | Diagnostic only, and not an input to `completeness_guaranteed`, `incomplete` or any other field: it counts, at each top-level wedge `Sat`, whether the graph's pair blocks unravel into a model and every node of the unravelling satisfies every clause (#753: an unexpanded node, #754, is invalid even with no block) (`validated`, `invalid`, `unvalidatable`, `truncated`). Excluded by composition like `trusted_sat_refutations`, since a PureEl classification never consults a wedge `Sat`. An `invalid` exit means the graph is not a model, not that an answer is wrong (the fixture controls' graphs are invalid too); `validated` is only as strong as the local check. Also emitted for the opt-in class recheck below. See `docs/known-limitations/wedge-trusted-sat-not-validated.md`. Pinned by `wedge_block_validation_cli.rs` `the_block_check_changes_no_output_but_its_own_field` and `each_wrongly_satisfiable_class_is_answered_from_a_flagged_exit`. |
++| `RUSTDL_WEDGE_RECHECK_FLAGGED=1` (#754, #765, default off) | Adds `rechecked`, `changed` and `undecided` to classify’s `wedge_block_validation`. A cut sets `incomplete`. Rechecking satisfiability cannot certify pair refutations. |
+ | `incomplete` (CLI), `complete` (Python) | These report only that a pair or probe was cut (#574: not only by a deadline). They are a view of condition 2, kept separate on purpose: their contract is "something was cut", and callers depend on it. |
+ | Inconsistent KB | `classify_inconsistent` builds normal stats with the ontology's fragment. A pure-EL inconsistent KB with nothing cut or dropped therefore reports `completeness_guaranteed: true`. That is correct: every class is unsatisfiable and every subsumption entailed, which is exactly what is reported. Pinned by `json_output.rs` `classify_json_completeness_guaranteed_ends` (`⊤ ⊑ ⊥`). An inconsistent KB with an ABox is not PureEl, so it reports `false`. |
+ 
+diff --git a/docs/known-limitations/wedge-stacked-delivery.md b/docs/known-limitations/wedge-stacked-delivery.md
+index 3a513d0d329990ff36f90fa1b275d16d0acefd21..2d503217b310e1a293a1406483f9f99abf6d8e35 100644
+--- a/docs/known-limitations/wedge-stacked-delivery.md
++++ b/docs/known-limitations/wedge-stacked-delivery.md
+@@ -9,6 +9,8 @@ A `classify --json` run signals the miss only through the generic
+ `completeness_guaranteed: false`. To identify individual missed classes in
+ `wedge_block_validation.flagged_sat_classes`, enable `RUSTDL_WEDGE_BLOCK_VALIDATE=1`.
+ The `incomplete` field tracks resource limits and can vary with timing.
++To retry those classes, use [the optional class recheck](wedge-trusted-sat-not-validated.md#optional-class-recheck-754-and-765)
++with `RUSTDL_WEDGE_RECHECK_FLAGGED=1`.
+ 
+ The second delivery is lost at a **strict subset block**. Re-firing only helps
+ when a skipped generator becomes unblocked. Changing the default of
+diff --git a/docs/known-limitations/wedge-trusted-sat-not-validated.md b/docs/known-limitations/wedge-trusted-sat-not-validated.md
+index a1487c43d8bb4b541457a332c79cd5da731c0579..f30e3ce433d8a34319d3038608ea5a8baa04a1b3 100644
+--- a/docs/known-limitations/wedge-trusted-sat-not-validated.md
++++ b/docs/known-limitations/wedge-trusted-sat-not-validated.md
+@@ -82,6 +82,34 @@ comments):
+ - equality blocking runs past 120 s on galen and `ore_ont_15108`;
+ - in a 200-file sample, 9 files had invalid models; 6 of them were adjudicated, with 0 changed answers.
+ 
++## Optional class recheck (#754 and #765)
++
++Set `RUSTDL_WEDGE_RECHECK_FLAGGED=1` for `classify` to validate label-cache
++exits and retry every class in `wedge_block_validation.flagged_sat_classes`.
++This is off by default. The separate diagnostic switch below also validates
++other wedge exits and, by itself, leaves answers unchanged.
++
++Each retry uses the main tableau's single-query search on the prepared
++ontology, with the query node cap and the remaining global and per-probe
++budgets. An unsatisfiable result propagates to known subclasses and
++equivalent classes before the hierarchy is reported. A cut leaves the
++original answer in place unless other evidence proves it unsatisfiable.
++It sets `incomplete: true`.
++
++With the switch on, `classify --json` adds three counts inside
++`wedge_block_validation`. The original flagged list stays visible.
++
++| Field | Classes counted |
++| --- | --- |
++| `rechecked` | All flagged class probes, including cuts |
++| `changed` | Direct unsatisfiable verdicts, excluding additional subclasses inferred by propagation |
++| `undecided` | Probes that ran out of budget or returned no verdict |
++
++**Limit.** A satisfiable class can still be missing a subsumption. The
++retry checks class emptiness only. It does not revisit pair refutations
++from the flagged graph or certify completeness. On `n7_qualmax`, for
++example, four of nine flagged classes are empty and five are satisfiable.
++
+ ## Diagnostic: `RUSTDL_WEDGE_BLOCK_VALIDATE=1` (default off)
+ 
+ At every top-level wedge `Sat` (classify's wedge and the consistency wedge) the flag checks the

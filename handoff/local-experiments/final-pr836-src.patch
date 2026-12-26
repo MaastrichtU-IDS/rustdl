@@ -1,0 +1,1071 @@
+diff --git a/crates/owl-dl-cli/src/json_out.rs b/crates/owl-dl-cli/src/json_out.rs
+index 73db24e30b46125252497ff5071049f7a8a83d54..5e783715572314286cbcfb0055726669b84ba6e0 100644
+--- a/crates/owl-dl-cli/src/json_out.rs
++++ b/crates/owl-dl-cli/src/json_out.rs
+@@ -187,8 +187,8 @@ pub(crate) struct ClassifyJson {
+     /// #661: a trusted wedge `Sat` is NOT validated as a model. The wedge's pair blocking
+     /// is a subset condition, and an unravelled block can violate a clause the graph never
+     /// fired (`docs/known-limitations/wedge-trusted-sat-not-validated.md`). That includes
+-    /// *equality* blocks when a clause body reaches past the parent (`gp4a`: a depth-3
+-    /// body sees the pair differ at the grandparent). A class counted here may be
++    /// *equality* blocks outside the guarded linear path check.
++    /// A class counted here may be
+     /// unsatisfiable and a pair counted here may be subsumed. Nothing in the output
+     /// says which; only `completeness_guaranteed: false` covers them.
+     pub(crate) trusted_sat_refutations: usize,
+@@ -521,8 +521,7 @@ pub(crate) struct ConsistentJson {
+     /// #661: the wedge's model is not validated. #708 re-decides it on the main
+     /// tableau only when the graph holds a non-equality block
+     /// (`consistency_wedge_blocks_reverified`). An *equality* block can still leave a
+-    /// graph that is not a model when a clause body reaches past the parent (`gp4_abox`:
+-    /// `consistent: true` here, inconsistent per `HermiT`), and #708 does not see it. So
++    /// graph that violates a clause outside the guarded linear path check. So
+     /// with this flag set, `consistent: true` may be wrong
+     /// (`docs/known-limitations/wedge-trusted-sat-not-validated.md`).
+     pub(crate) relies_on_trusted_consistency: bool,
+diff --git a/crates/owl-dl-cli/tests/fixtures/wedge_block_validation/836_abox.ofn b/crates/owl-dl-cli/tests/fixtures/wedge_block_validation/836_abox.ofn
+new file mode 100644
+index 0000000000000000000000000000000000000000..7ef54cbc474dfae44c02de82df8023332852ef1d
+--- /dev/null
++++ b/crates/owl-dl-cli/tests/fixtures/wedge_block_validation/836_abox.ofn
+@@ -0,0 +1,23 @@
++Prefix(:=<http://ex/#>)
++Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
++Ontology(
++Declaration(Class(:C)) Declaration(Class(:D)) Declaration(Class(:G0)) Declaration(Class(:G1)) Declaration(Class(:G2)) Declaration(Class(:G3)) Declaration(Class(:j_A1)) Declaration(Class(:j_A2)) Declaration(Class(:j_B1)) Declaration(Class(:j_B2)) Declaration(Class(:j_D1)) Declaration(Class(:j_D2)) Declaration(Class(:j_E1)) Declaration(Class(:j_E2)) Declaration(Class(:j_G)) Declaration(Class(:j_P)) Declaration(Class(:j_Q)) Declaration(ObjectProperty(:j_S)) Declaration(ObjectProperty(:j_T)) Declaration(ObjectProperty(:j_U)) Declaration(ObjectProperty(:j_U2)) Declaration(ObjectProperty(:j_V)) Declaration(ObjectProperty(:j_W)) Declaration(ObjectProperty(:j_W2)) Declaration(ObjectProperty(:r)) Declaration(ObjectProperty(:s0))
++SubClassOf(:C ObjectSomeValuesFrom(:r ObjectIntersectionOf(:C :G0)))
++SubClassOf(:C ObjectSomeValuesFrom(:r ObjectIntersectionOf(:C :G1)))
++SubClassOf(:C ObjectSomeValuesFrom(:r ObjectIntersectionOf(:C :G2)))
++SubClassOf(:C ObjectSomeValuesFrom(:r ObjectIntersectionOf(:C :G3)))
++SubClassOf(ObjectIntersectionOf(:G2 ObjectSomeValuesFrom(:r ObjectSomeValuesFrom(:r :D))) owl:Nothing)
++SubClassOf(ObjectIntersectionOf(:G3 ObjectSomeValuesFrom(:r ObjectSomeValuesFrom(:r :D))) owl:Nothing)
++SubClassOf(:j_Q ObjectSomeValuesFrom(:j_S :j_P))
++SubClassOf(:j_P ObjectSomeValuesFrom(:j_U :j_A1))
++SubClassOf(:j_P ObjectSomeValuesFrom(:j_U2 :j_A2))
++SubClassOf(:j_A1 ObjectSomeValuesFrom(:j_W ObjectUnionOf(:j_D1 :j_D2)))
++SubClassOf(ObjectSomeValuesFrom(:j_W :j_D1) :j_B1) SubClassOf(ObjectSomeValuesFrom(:j_W :j_D2) :j_B1)
++SubClassOf(:j_A2 ObjectSomeValuesFrom(:j_W2 ObjectUnionOf(:j_E1 :j_E2)))
++SubClassOf(ObjectSomeValuesFrom(:j_W2 :j_E1) :j_B2) SubClassOf(ObjectSomeValuesFrom(:j_W2 :j_E2) :j_B2)
++SubClassOf(:j_B1 ObjectSomeValuesFrom(:j_V :j_G))
++SubClassOf(:j_G ObjectSomeValuesFrom(ObjectInverseOf(:j_T) :j_P))
++SubClassOf(ObjectIntersectionOf(ObjectSomeValuesFrom(:j_T :j_G) ObjectSomeValuesFrom(:j_U :j_B1) ObjectSomeValuesFrom(:j_U2 :j_B2)) owl:Nothing)
++SubClassOf(:j_Q ObjectSomeValuesFrom(:s0 :C))
++Declaration(NamedIndividual(:zz)) ClassAssertion(:j_Q :zz)
++)
+diff --git a/crates/owl-dl-cli/tests/fixtures/wedge_block_validation/836_classify.ofn b/crates/owl-dl-cli/tests/fixtures/wedge_block_validation/836_classify.ofn
+new file mode 100644
+index 0000000000000000000000000000000000000000..03156ba23e63fc57a10c78ebe788521376d8c109
+--- /dev/null
++++ b/crates/owl-dl-cli/tests/fixtures/wedge_block_validation/836_classify.ofn
+@@ -0,0 +1,22 @@
++Prefix(:=<http://ex/#>)
++Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
++Ontology(
++Declaration(Class(:C)) Declaration(Class(:D)) Declaration(Class(:G0)) Declaration(Class(:G1)) Declaration(Class(:G2)) Declaration(Class(:G3)) Declaration(Class(:j_A1)) Declaration(Class(:j_A2)) Declaration(Class(:j_B1)) Declaration(Class(:j_B2)) Declaration(Class(:j_D1)) Declaration(Class(:j_D2)) Declaration(Class(:j_E1)) Declaration(Class(:j_E2)) Declaration(Class(:j_G)) Declaration(Class(:j_P)) Declaration(Class(:j_Q)) Declaration(ObjectProperty(:j_S)) Declaration(ObjectProperty(:j_T)) Declaration(ObjectProperty(:j_U)) Declaration(ObjectProperty(:j_U2)) Declaration(ObjectProperty(:j_V)) Declaration(ObjectProperty(:j_W)) Declaration(ObjectProperty(:j_W2)) Declaration(ObjectProperty(:r)) Declaration(ObjectProperty(:s0))
++SubClassOf(:C ObjectSomeValuesFrom(:r ObjectIntersectionOf(:C :G0)))
++SubClassOf(:C ObjectSomeValuesFrom(:r ObjectIntersectionOf(:C :G1)))
++SubClassOf(:C ObjectSomeValuesFrom(:r ObjectIntersectionOf(:C :G2)))
++SubClassOf(:C ObjectSomeValuesFrom(:r ObjectIntersectionOf(:C :G3)))
++SubClassOf(ObjectIntersectionOf(:G2 ObjectSomeValuesFrom(:r ObjectSomeValuesFrom(:r :D))) owl:Nothing)
++SubClassOf(ObjectIntersectionOf(:G3 ObjectSomeValuesFrom(:r ObjectSomeValuesFrom(:r :D))) owl:Nothing)
++SubClassOf(:j_Q ObjectSomeValuesFrom(:j_S :j_P))
++SubClassOf(:j_P ObjectSomeValuesFrom(:j_U :j_A1))
++SubClassOf(:j_P ObjectSomeValuesFrom(:j_U2 :j_A2))
++SubClassOf(:j_A1 ObjectSomeValuesFrom(:j_W ObjectUnionOf(:j_D1 :j_D2)))
++SubClassOf(ObjectSomeValuesFrom(:j_W :j_D1) :j_B1) SubClassOf(ObjectSomeValuesFrom(:j_W :j_D2) :j_B1)
++SubClassOf(:j_A2 ObjectSomeValuesFrom(:j_W2 ObjectUnionOf(:j_E1 :j_E2)))
++SubClassOf(ObjectSomeValuesFrom(:j_W2 :j_E1) :j_B2) SubClassOf(ObjectSomeValuesFrom(:j_W2 :j_E2) :j_B2)
++SubClassOf(:j_B1 ObjectSomeValuesFrom(:j_V :j_G))
++SubClassOf(:j_G ObjectSomeValuesFrom(ObjectInverseOf(:j_T) :j_P))
++SubClassOf(ObjectIntersectionOf(ObjectSomeValuesFrom(:j_T :j_G) ObjectSomeValuesFrom(:j_U :j_B1) ObjectSomeValuesFrom(:j_U2 :j_B2)) owl:Nothing)
++SubClassOf(:j_Q ObjectSomeValuesFrom(:s0 :C))
++)
+diff --git a/crates/owl-dl-cli/tests/fixtures/wedge_block_validation/m1233.ofn b/crates/owl-dl-cli/tests/fixtures/wedge_block_validation/m1233.ofn
+new file mode 100644
+index 0000000000000000000000000000000000000000..db492809105826757258d23b587e3a4062bc92f7
+--- /dev/null
++++ b/crates/owl-dl-cli/tests/fixtures/wedge_block_validation/m1233.ofn
+@@ -0,0 +1,14 @@
++Prefix(:=<http://ex/#>)
++Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
++Ontology(
++Declaration(Class(:C0)) Declaration(Class(:C1)) Declaration(Class(:C2)) Declaration(Class(:C3)) Declaration(Class(:G0)) Declaration(Class(:G1)) Declaration(ObjectProperty(:r0)) Declaration(ObjectProperty(:r1))
++SubClassOf(:C0 ObjectSomeValuesFrom(:r1 ObjectIntersectionOf(:C2 :G1)))
++SubClassOf(:C2 ObjectSomeValuesFrom(:r1 :C1))
++SubClassOf(:C1 ObjectSomeValuesFrom(:r0 ObjectIntersectionOf(:C3 :G0)))
++SubClassOf(:C3 ObjectSomeValuesFrom(:r1 :C0))
++SubClassOf(:C0 ObjectSomeValuesFrom(ObjectInverseOf(:r0) :C0))
++SubObjectPropertyOf(:r0 :r1)
++InverseFunctionalObjectProperty(:r1)
++SubClassOf(ObjectIntersectionOf(:C3 ObjectSomeValuesFrom(:r1 ObjectSomeValuesFrom(:r1 ObjectSomeValuesFrom(:r1 ObjectSomeValuesFrom(:r0 ObjectSomeValuesFrom(:r0 :C1)))))) owl:Nothing)
++SubClassOf(ObjectIntersectionOf(:C0 :G0 ObjectSomeValuesFrom(:r1 ObjectSomeValuesFrom(:r0 ObjectSomeValuesFrom(:r0 :G0)))) owl:Nothing)
++)
+diff --git a/crates/owl-dl-cli/tests/fixtures/wedge_block_validation/t8648084.ofn b/crates/owl-dl-cli/tests/fixtures/wedge_block_validation/t8648084.ofn
+new file mode 100644
+index 0000000000000000000000000000000000000000..035affa19b5e409b9882b439d0af26c9a511cb2b
+--- /dev/null
++++ b/crates/owl-dl-cli/tests/fixtures/wedge_block_validation/t8648084.ofn
+@@ -0,0 +1,20 @@
++Prefix(:=<http://ex/#>)
++Ontology(
++Declaration(Class(:C0)) Declaration(Class(:C1)) Declaration(Class(:C2))
++Declaration(Class(:C3)) Declaration(Class(:C4)) Declaration(Class(:C5))
++Declaration(ObjectProperty(:r0))
++SubClassOf(:C0 ObjectSomeValuesFrom(:r0 :C1))
++SubClassOf(:C1 ObjectSomeValuesFrom(:r0 :C3))
++SubClassOf(:C3 ObjectSomeValuesFrom(:r0 :C5))
++SubClassOf(:C5 ObjectSomeValuesFrom(:r0 :C4))
++SubClassOf(:C4 ObjectSomeValuesFrom(:r0 :C2))
++SubClassOf(:C2 ObjectSomeValuesFrom(:r0 :C0))
++SubClassOf(:C0 ObjectSomeValuesFrom(:r0 ObjectIntersectionOf(:C2 :C4)))
++SubClassOf(ObjectIntersectionOf(:C3 ObjectSomeValuesFrom(:r0 ObjectSomeValuesFrom(:r0 ObjectSomeValuesFrom(:r0 ObjectSomeValuesFrom(:r0 ObjectSomeValuesFrom(:r0 owl:Thing)))))) :C4)
++SubClassOf(ObjectIntersectionOf(ObjectSomeValuesFrom(:r0 :C3) ObjectSomeValuesFrom(:r0 :C0) :C2) owl:Nothing)
++SubClassOf(ObjectIntersectionOf(ObjectSomeValuesFrom(:r0 :C1) ObjectSomeValuesFrom(:r0 :C3) ObjectSomeValuesFrom(:r0 :C4) :C3) owl:Nothing)
++SubClassOf(:C5 ObjectAllValuesFrom(:r0 :C0))
++SubClassOf(:C0 ObjectAllValuesFrom(ObjectInverseOf(:r0) :C0))
++SubClassOf(:C0 ObjectUnionOf(:C4 :C1))
++DisjointClasses(:C2 :C3)
++)
+diff --git a/crates/owl-dl-cli/tests/wedge_block_validation_cli.rs b/crates/owl-dl-cli/tests/wedge_block_validation_cli.rs
+index cd43e4e67940a5b6c628d6bd5230c43c0a0a54e4..d0f0fe098ff78fc55f880c012d0cbffce86adfd0 100644
+--- a/crates/owl-dl-cli/tests/wedge_block_validation_cli.rs
++++ b/crates/owl-dl-cli/tests/wedge_block_validation_cli.rs
+@@ -29,15 +29,13 @@
+ //!   which engine fixed it).
+ //! - Non-ignored signal tests, at the defaults, assert that while the answer is wrong it is
+ //!   never presented as complete: `completeness_guaranteed: false` with a non-zero
+-//!   `trusted_sat_refutations` or `incomplete: true` for classify, and
+-//!   `relies_on_trusted_consistency: true` for a `consistent: true`. They are implications on
+-//!   the answer, so a fix that makes the answer right passes them; a change to the signals
+-//!   can still break them, which is their point.
++//!   `trusted_sat_refutations` or `incomplete: true` for classify. These
++//!   tests allow a corrected answer and still check the signal on any remaining miss.
+ //! - Non-ignored controls assert `HermiT`'s answer on every `_ctl` fixture, so a validator
+ //!   that over-refuses into a false unsat fails here.
+ //!
+ //! #708 (`RUSTDL_WEDGE_CONSISTENCY_VERIFY_BLOCKS`) re-decides a consistency-wedge model
+-//! only when it holds a non-equality block, so it does not see `gp4_abox`'s equality block.
++//! for non-equality blocks. The guarded path check prevents the gp4 equality block earlier.
+ //! The helper removes every inherited `RUSTDL_*`, so these run at the defaults.
+ #![allow(clippy::unwrap_used)]
+ 
+@@ -58,16 +56,19 @@ fn json(cmd: &str, name: &str) -> serde_json::Value {
+ 
+ /// [`json`] with `extra` arguments before the fixture.
+ fn json_args(cmd: &str, extra: &[&str], name: &str) -> serde_json::Value {
++    json_path(cmd, extra, &fixture(name))
++}
++
++fn json_path(cmd: &str, extra: &[&str], name: &str) -> serde_json::Value {
+     let mut c = Command::new(env!("CARGO_BIN_EXE_rustdl"));
+     for (k, _) in std::env::vars() {
+         if k.starts_with("RUSTDL_") {
+             c.env_remove(k);
+         }
+     }
+-    let path = fixture(name);
+     let mut args = vec![cmd, "--json"];
+     args.extend_from_slice(extra);
+-    args.push(&path);
++    args.push(name);
+     let out = c.args(&args).output().unwrap();
+     serde_json::from_slice(&out.stdout).unwrap_or_else(|e| {
+         panic!(
+@@ -171,7 +172,6 @@ fn joint_readers_cover_blocker_chains_and_satisfiable_controls() {
+ }
+ 
+ #[test]
+-#[ignore = "#661: d2, a depth-2 body centred at the parent's parent reads the copy; the wedge's Sat is trusted"]
+ fn d2_matches_hermit() {
+     assert_hermit("d2");
+ }
+@@ -184,19 +184,16 @@ fn eb2_matches_hermit() {
+ }
+ 
+ #[test]
+-#[ignore = "#661: gp4a, an equality block with a depth-3 body that sees the grandparent; the wedge's Sat is trusted"]
+ fn gp4a_matches_hermit() {
+     assert_hermit("gp4a");
+ }
+ 
+ #[test]
+-#[ignore = "#661: gp4b, gp4a with the axioms reordered (equality block, depth-3 body); the wedge's Sat is trusted"]
+ fn gp4b_matches_hermit() {
+     assert_hermit("gp4b");
+ }
+ 
+ #[test]
+-#[ignore = "#661: gp4_abox, gp4a plus Q(a); an equality block that #708 does not re-decide, so consistent trusts the wedge"]
+ fn gp4_abox_is_inconsistent() {
+     let v = json("consistent", "gp4_abox");
+     assert_eq!(v["consistent"], false, "consistent: {v}");
+@@ -228,15 +225,65 @@ fn a_wrong_sentinel_answer_is_never_presented_as_complete() {
+     }
+ }
+ 
+-/// A `consistent: true` on `gp4_abox` (wrong: `HermiT` says inconsistent) rests on the
+-/// consistency wedge alone and must say so, on `consistent` and on classify.
++/// `HermiT`: the G1 ∧ G2 witness must reach D1 or D2, but both are
++/// forbidden at that distance. Removing G2 leaves a model. Test the
++/// class and Q(a) separately so inconsistency cannot mask a class miss.
+ #[test]
+-fn a_trusted_consistent_on_gp4_abox_is_flagged() {
+-    for cmd in ["consistent", "classify"] {
+-        let v = json(cmd, "gp4_abox");
+-        if v["consistent"] == true {
+-            assert_eq!(v["relies_on_trusted_consistency"], true, "{cmd}: {v}");
++fn guarded_paths_preserve_disjunctions_at_depths_two_through_six() {
++    use std::fmt::Write as _;
++    for depth in 2..=6 {
++        let path = std::env::temp_dir().join(format!("gp4-{}-{depth}.ofn", std::process::id()));
++        for control in [false, true] {
++            let guard = if control {
++                ":G1"
++            } else {
++                "ObjectIntersectionOf(:G1 :G2)"
++            };
++            let mut src = format!(
++                "Prefix(:=<http://ex/#>)
++                Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
++                Ontology(
++                SubClassOf(:Q ObjectSomeValuesFrom(:S :H))
++                SubClassOf(:Q ObjectSomeValuesFrom(:S2 {guard}))
++                SubClassOf(:H ObjectSomeValuesFrom(:T :M1))
++                SubClassOf(:G1 ObjectSomeValuesFrom(:T :M1))\n"
++            );
++            for i in 1..depth {
++                let next = if i + 1 == depth {
++                    "ObjectUnionOf(:D1 :D2)".to_owned()
++                } else {
++                    format!(":M{}", i + 1)
++                };
++                writeln!(src, "SubClassOf(:M{i} ObjectSomeValuesFrom(:T {next}))").unwrap();
++            }
++            for end in [":D1", ":D2"] {
++                let reach = (0..depth).fold(end.to_owned(), |f, _| {
++                    format!("ObjectSomeValuesFrom(:T {f})")
++                });
++                writeln!(
++                    src,
++                    "SubClassOf(ObjectIntersectionOf(:G1 :G2 {reach}) owl:Nothing)"
++                )
++                .unwrap();
++            }
++            std::fs::write(&path, format!("{src})")).unwrap();
++            let v = json_path("classify", PAIR_MS, path.to_str().unwrap());
++            assert_eq!(v["incomplete"], false, "depth {depth}: {v}");
++            assert_eq!(v["consistent"], true, "depth {depth}: {v}");
++            assert_eq!(
++                unsat(&v),
++                if control { set(&[]) } else { set(&["Q"]) },
++                "depth {depth} control {control}"
++            );
++            std::fs::write(&path, format!("{src}ClassAssertion(:Q :a))")).unwrap();
++            for cmd in ["consistent", "classify"] {
++                let extra: &[&str] = if cmd == "classify" { PAIR_MS } else { &[] };
++                let v = json_path(cmd, extra, path.to_str().unwrap());
++                assert_eq!(v["consistent"], control, "{cmd} depth {depth}: {v}");
++                assert_eq!(v["incomplete"], false, "{cmd} depth {depth}: {v}");
++            }
+         }
++        std::fs::remove_file(path).unwrap();
+     }
+ }
+ 
+@@ -315,9 +362,7 @@ const WRONG: &[(&str, &str, Expect)] = &[
+     ("wedge_block_validation", "eb2", Expect::Unvalidatable),
+     ("wedge_block_validation", "im1", Expect::Unvalidatable),
+     ("wedge_block_validation", "d2", Expect::Unvalidatable),
+-    ("wedge_block_validation", "gp4a", Expect::Unvalidatable),
+-    ("wedge_block_validation", "gp4b", Expect::Unvalidatable),
+-    ("wedge_block_validation", "gp4_abox", Expect::Unvalidatable),
++    ("wedge_block_validation", "gp4_ctl", Expect::Unvalidatable),
+     // #751 review (Fable): a clause centred on the blocked node's parent with an `∃`/`≥`
+     // head on the child (`P ⊑ ∀R.∃R⁻.K`, `≥1 R⁻.K`); HermiT: `Q ≡ ⊥`.
+     ("wedge_block_validation", "x1", Expect::Unvalidatable),
+@@ -421,7 +466,7 @@ fn copies_of_one_parent_are_read_together() {
+ }
+ 
+ /// The body-shape rule: `d2`'s depth-2 body and `gp4`'s depth-3 one make the clause set
+-/// not a star; `gp4`'s block is an equality block and is still counted.
++/// non-star even when blocking no longer hides the clash.
+ #[test]
+ fn a_body_past_the_neighbours_is_counted_not_star() {
+     for name in ["d2", "gp4a", "gp4b"] {
+@@ -434,11 +479,18 @@ fn a_body_past_the_neighbours_is_counted_not_star() {
+     }
+ }
+ 
+-/// The consistency wedge's exit is checked too: `gp4_abox`'s `consistent: true` (wrong)
+-/// rests on an exit counted unvalidatable.
++/// The control still has an equality block. The validator cannot
++/// certify its non-star body, although the ontology is consistent.
+ #[test]
+ fn the_consistency_wedge_exit_is_checked() {
+-    let v = json_in("wedge_block_validation", "consistent", &[], "gp4_abox", ON);
++    let v = json_in(
++        "wedge_block_validation",
++        "consistent",
++        &[],
++        "gp4_abox_ctl",
++        ON,
++    );
++    assert_eq!(v["consistent"], true);
+     assert!(count(&v, "sat_exits") > 0, "{v}");
+     assert!(count(&v, "unvalidatable") > 0, "{v}");
+ }
+@@ -485,8 +537,7 @@ fn the_controls_hold_with_the_block_check_on() {
+ }
+ 
+ /// Per answer: `(fixture dir, file, classes HermiT finds unsatisfiable that classify reports
+-/// satisfiable with the parent-label guard off)`. [`STILL_WRONG`] has the default's misses. `gp4_abox`'s wrong answer is `consistent: true`, pinned by
+-/// `the_consistency_wedge_exit_is_checked`.
++/// satisfiable with the parent-label guard off)`. [`STILL_WRONG`] has the default's misses.
+ const WRONG_CLASSES: &[(&str, &str, &[&str])] = &[
+     ("wedge_block_validation", "pair2", &["Q"]),
+     ("wedge_block_validation", "v_mark", &["Q"]),
+@@ -523,8 +574,6 @@ const WRONG_CLASSES: &[(&str, &str, &[&str])] = &[
+     ("wedge_block_validation", "eb2", &["P", "P1", "Q"]),
+     ("wedge_block_validation", "im1", &["P", "Q"]),
+     ("wedge_block_validation", "d2", &["P", "Q"]),
+-    ("wedge_block_validation", "gp4a", &["Q"]),
+-    ("wedge_block_validation", "gp4b", &["Q"]),
+     ("wedge_block_validation", "x1", &["Q"]),
+     ("wedge_block_validation", "x2", &["Q"]),
+ ];
+@@ -558,14 +607,7 @@ fn each_wrongly_satisfiable_class_is_answered_from_a_flagged_exit() {
+ }
+ 
+ /// What the defaults still miss of [`WRONG_CLASSES`] (`HermiT`), with the guard on (#754).
+-const STILL_WRONG: &[(&str, &[&str])] = &[
+-    ("cx2", &["P", "Q"]),
+-    ("eb1", &["Q"]),
+-    ("im1", &["Q"]),
+-    ("d2", &["Q"]),
+-    ("gp4a", &["Q"]),
+-    ("gp4b", &["Q"]),
+-];
++const STILL_WRONG: &[(&str, &[&str])] = &[("cx2", &["P", "Q"]), ("eb1", &["Q"]), ("im1", &["Q"])];
+ 
+ /// At the default blocking, every class of [`WRONG_CLASSES`] is found except [`STILL_WRONG`],
+ /// and each of those is answered from an exit the check flags. A class that starts reading
+@@ -616,6 +658,49 @@ fn late1_ctl_is_invalid_but_right() {
+     }
+ }
+ 
++/// Positive rules on a recursive binary tree must not multiply the
++/// branches before both disjuncts have established C ⊑ W.
++#[test]
++fn guarded_positive_paths_keep_the_recursive_subsumption() {
++    let path = std::env::temp_dir().join(format!("guarded-tree-{}.ofn", std::process::id()));
++    for depth in 3..=7 {
++        let reach = (0..depth).fold(":D".to_owned(), |f, _| {
++            format!("ObjectSomeValuesFrom(:r {f})")
++        });
++        let src = format!(
++            "Prefix(:=<http://ex/#>) Ontology(
++            SubClassOf(:C ObjectSomeValuesFrom(:r ObjectIntersectionOf(:C :H)))
++            SubClassOf(:C ObjectSomeValuesFrom(:r ObjectIntersectionOf(:C :G)))
++            SubClassOf(:C ObjectUnionOf(:X :Y))
++            SubClassOf(ObjectIntersectionOf(:G {reach}) :B)
++            SubClassOf(ObjectSomeValuesFrom(:r :X) :W)
++            SubClassOf(ObjectSomeValuesFrom(:r :Y) :W))"
++        );
++        std::fs::write(&path, src).unwrap();
++        let v = json_path("classify", PAIR_MS, path.to_str().unwrap());
++        assert_eq!(v["incomplete"], false, "depth {depth}: {v}");
++        assert_eq!(
++            v["direct_subsumptions"],
++            serde_json::json!([["http://ex/#C", "http://ex/#W"]]),
++            "depth {depth}"
++        );
++    }
++    let _ = std::fs::remove_file(path);
++}
++
++#[test]
++fn guarded_positive_paths_keep_t8648084_subsumption() {
++    let v = json_args("classify", PAIR_MS, "t8648084");
++    assert_eq!(v["incomplete"], false, "{v}");
++    assert!(
++        v["direct_subsumptions"]
++            .as_array()
++            .unwrap()
++            .contains(&serde_json::json!(["http://ex/#C1", "http://ex/#C0"])),
++        "{v}"
++    );
++}
++
+ // #842: joint reader refusals exhaust the guarded search before it can
+ // close both branches of D. Allow headroom for debug builds.
+ #[test]
+@@ -642,3 +727,23 @@ fn bounded_probes_keep_subclasses_of_empty_classes() {
+         "{v}"
+     );
+ }
++
++#[test]
++fn path_stall_preserves_joint_reader_answers() {
++    let v = json("consistent", "836_abox");
++    assert_eq!(v["consistent"], false, "{v}");
++    let v = json("classify", "836_classify");
++    assert!(unsat(&v).contains("j_Q"), "{v}");
++}
++
++#[test]
++fn empty_required_filler_survives_skipped_pairs() {
++    let v = json("classify", "m1233");
++    assert_eq!(
++        unsat(&v),
++        ["C0", "C1", "C2", "C3"]
++            .map(String::from)
++            .into_iter()
++            .collect()
++    );
++}
+diff --git a/crates/owl-dl-reasoner/src/classify.rs b/crates/owl-dl-reasoner/src/classify.rs
+index 8a33b6f7e142986fa4a3d6bd85265f19ad249eab..05b2d15b2ca8bb791085ea272103729a471cecbb 100644
+--- a/crates/owl-dl-reasoner/src/classify.rs
++++ b/crates/owl-dl-reasoner/src/classify.rs
+@@ -4816,7 +4816,7 @@ fn dump_label_cache(
+                 }
+                 out.push('\n');
+             }
+-            crate::LabelOracle::Unsat => {
++            crate::LabelOracle::Unsat { .. } => {
+                 let _ = writeln!(out, "{i} unsat");
+             }
+             crate::LabelOracle::NoVerdict => {
+@@ -5688,7 +5688,7 @@ fn classify_top_down_internal_impl(
+             // is a trusted verdict that `trusted_sat_refutations` must see).
+             if crate::unsat_via_labels_enabled() {
+                 match label_cache.get(i) {
+-                    Some(crate::LabelOracle::Unsat) => {
++                    Some(crate::LabelOracle::Unsat { .. }) => {
+                         return Ok((i, false, ProbeBy::WedgeUnsat));
+                     }
+                     Some(crate::LabelOracle::Sat { .. }) => {
+@@ -6286,7 +6286,7 @@ fn classify_top_down_internal_impl(
+                                 false
+                             }
+                         }
+-                        Some(crate::LabelOracle::Unsat) => {
++                        Some(crate::LabelOracle::Unsat { .. }) => {
+                             // cand is unsatisfiable: vacuously subsumed.
+                             true
+                         }
+@@ -6625,8 +6625,17 @@ fn classify_top_down_internal_impl(
+     // A bounded probe can prove P empty but stall on C even when the
+     // saturation seed already proves C ⊑ P. Reduction drops empty columns,
+     // so propagate that proof before the edge disappears (#842).
+-    if stats.wedge_changed > 0 || empty_super {
+-        let requirements = if stats.wedge_changed > 0 {
++    // A newly proven empty filler can disappear from the pair walk
++    // (m1233). Reuse the recheck closure only when a guarded path
++    // contributed to a proof, without changing unrelated classifications.
++    let path_proof = unsatisfiable_idxs.iter().any(|&i| {
++        matches!(
++            label_cache.get(i),
++            Some(crate::LabelOracle::Unsat { path_refused: true })
++        )
++    });
++    if stats.wedge_changed > 0 || empty_super || path_proof {
++        let requirements = if stats.wedge_changed > 0 || path_proof {
+             required_by(internal, &reported)
+         } else {
+             HashMap::new()
+@@ -6912,7 +6921,7 @@ fn find_direct_parents_top_down(
+                         false
+                     }
+                 }
+-                Some(crate::LabelOracle::Unsat) => {
++                Some(crate::LabelOracle::Unsat { .. }) => {
+                     // C is unsatisfiable: vacuously subsumes every D.
+                     true
+                 }
+diff --git a/crates/owl-dl-reasoner/src/lib.rs b/crates/owl-dl-reasoner/src/lib.rs
+index e68af2fd741ad4e6299f57eea6c3d0ac0919c4af..e0f4a6dec2653290ae74ad22e178b74b4cd3b741 100644
+--- a/crates/owl-dl-reasoner/src/lib.rs
++++ b/crates/owl-dl-reasoner/src/lib.rs
+@@ -5772,7 +5772,7 @@ pub(crate) enum LabelOracle {
+     },
+     /// C is unsatisfiable (every model omits C). Orchestrator returns
+     /// `true` for every (C, D) — unsat classes vacuously subsume all.
+-    Unsat,
++    Unsat { path_refused: bool },
+     /// Deadline elapsed; no labels recorded. Orchestrator falls through
+     /// to the existing per-pair path (sound by existing contract).
+     NoVerdict,
+@@ -7899,7 +7899,9 @@ impl HyperCache {
+         );
+         self.note_churn(&engine);
+         match result {
+-            HyperResult::Unsat => LabelOracle::Unsat,
++            HyperResult::Unsat => LabelOracle::Unsat {
++                path_refused: engine.path_guard_refused(),
++            },
+             HyperResult::Sat => {
+                 let block_flagged = engine
+                     .last_block_verdict()
+@@ -7924,7 +7926,11 @@ impl HyperCache {
+                         let abox_blind = self.sat_is_abox_blind(&engine);
+                         if abox_blind && let Some(dp) = self.dprime_for(&engine) {
+                             match dp.probe(&[c]) {
+-                                Some((HyperResult::Unsat, _)) => return LabelOracle::Unsat,
++                                Some((HyperResult::Unsat, _)) => {
++                                    return LabelOracle::Unsat {
++                                        path_refused: false,
++                                    };
++                                }
+                                 Some((HyperResult::Sat, labels)) => {
+                                     // Not certified: the union only widens the
+                                     // candidates (fewer prunes), and the model stays
+@@ -19881,7 +19887,7 @@ DifferentIndividuals(:a :b)\n)\n"
+             .expect("interned");
+         let cache = HyperCache::build(&wedge_input(&internal));
+         assert!(
+-            matches!(cache.classify_labels(c, None), LabelOracle::Unsat),
++            matches!(cache.classify_labels(c, None), LabelOracle::Unsat { .. }),
+             "DifferentIndividuals(a,b) must make C ⊑ ≤1 r with distinct {{a}},{{b}} fillers unsatisfiable"
+         );
+     }
+@@ -19908,7 +19914,7 @@ SubClassOf(:C ObjectHasValue(:r :b))\n)\n"
+             .expect("interned");
+         let cache = HyperCache::build(&wedge_input(&internal));
+         assert!(
+-            !matches!(cache.classify_labels(c, None), LabelOracle::Unsat),
++            !matches!(cache.classify_labels(c, None), LabelOracle::Unsat { .. }),
+             "without DifferentIndividuals, {{a}} and {{b}} may be equal ⇒ C stays satisfiable"
+         );
+     }
+@@ -19933,7 +19939,7 @@ DifferentIndividuals(:a :b)\n)\n"
+             .expect("interned");
+         let cache = HyperCache::build(&wedge_input(&internal));
+         assert!(
+-            !matches!(cache.classify_labels(c, None), LabelOracle::Unsat),
++            !matches!(cache.classify_labels(c, None), LabelOracle::Unsat { .. }),
+             "DifferentIndividuals without a ≤n bound must not clash ⇒ C stays satisfiable"
+         );
+     }
+@@ -21352,7 +21358,7 @@ Prefix(owl:=<http://www.w3.org/2002/07/owl#>)\n";
+             }
+         };
+         match (a, b) {
+-            (LabelOracle::Unsat, LabelOracle::Unsat)
++            (LabelOracle::Unsat { .. }, LabelOracle::Unsat { .. })
+             | (LabelOracle::NoVerdict, LabelOracle::NoVerdict) => true,
+             (LabelOracle::Sat { .. }, LabelOracle::Sat { .. }) => norm(a) == norm(b),
+             _ => false,
+@@ -21370,7 +21376,7 @@ Prefix(owl:=<http://www.w3.org/2002/07/owl#>)\n";
+                 labels.len(),
+                 derived_sups.len()
+             ),
+-            LabelOracle::Unsat => "Unsat".to_owned(),
++            LabelOracle::Unsat { .. } => "Unsat".to_owned(),
+             LabelOracle::NoVerdict => "NoVerdict".to_owned(),
+         }
+     }
+@@ -21541,13 +21547,13 @@ Prefix(owl:=<http://www.w3.org/2002/07/owl#>)\n";
+             all[idx].clone()
+         };
+         assert!(
+-            matches!(off, LabelOracle::Unsat),
++            matches!(off, LabelOracle::Unsat { .. }),
+             "F ⊑ A ⊑ B with DisjointClasses(B,F) must be Unsat on the full-rebuild \
+              path, got {}",
+             describe(&off)
+         );
+         assert!(
+-            matches!(on, LabelOracle::Unsat),
++            matches!(on, LabelOracle::Unsat { .. }),
+             "F must be Unsat on the AMORTIZED path too, got {} — the per-class delta \
+              lost the disjointness overlay",
+             describe(&on)
+diff --git a/crates/owl-dl-tableau/src/hyper.rs b/crates/owl-dl-tableau/src/hyper.rs
+index a0916d6a57c1eb18c75e27246e4fa7635ea0d8a9..7a643c0ed110f13f73e7d0892e2987121c2ac508 100644
+--- a/crates/owl-dl-tableau/src/hyper.rs
++++ b/crates/owl-dl-tableau/src/hyper.rs
+@@ -1244,9 +1244,10 @@ pub struct HyperEngine<'c> {
+     folded_sibling_guard: bool,
+     /// #754: scope parent equality in all three pair-block checks.
+     equal_parent_labels: bool,
+-    // None disables post-#837 guards. Otherwise record whether they affected
+-    // this search, including cached blocker checks through &self.
+-    guard_refused: Option<std::cell::Cell<bool>>,
++    // None disables this guard for a retry. Each flag also records
++    // refusals on cached witnesses checked through &self.
++    joint_refused: Option<std::cell::Cell<bool>>,
++    path_refused: Option<std::cell::Cell<bool>>,
+     /// #661: remember a backwards obligation seen by a real blocking
+     /// scan. Later labels can erase it. Conservative across backtracking
+     /// within one decision, never used to decide a block or infer a clash.
+@@ -1649,6 +1650,7 @@ pub struct ClauseIndexes {
+     /// body partition + `eval_order` out of the matcher hot loop (the body is
+     /// immutable, so this is the same value every `(clause, node)` call).
+     match_plans: Vec<Option<ClauseMatchPlan>>,
++    guarded_paths: GuardedPaths,
+     /// By class index: clauses with that class as an `X`-body atom.
+     pub x_trigger: Vec<Vec<usize>>,
+     /// By class index: clauses with that class as a successor-body atom.
+@@ -1901,6 +1903,35 @@ struct ClauseMatchPlan {
+     filters: SmallVec<[usize; 2]>,
+ }
+ 
++/// #661: for a linear body A(x) ∧ r(x,y) ∧ s(y,z) ∧ …, the
++/// node at z may still have work to do for x. Index each prefix
++/// by its last two signed generating roles. Store only a clause ID
++/// and length per prefix, reusing the plan for the path and labels.
++#[derive(Debug, Default, Clone)]
++struct GuardedPaths(hashbrown::HashMap<(Role, Role), Vec<(usize, usize)>>);
++
++impl GuardedPaths {
++    fn insert(&mut self, ci: usize, plan: &ClauseMatchPlan) {
++        if plan.x_classes.is_empty() || plan.order.len() < 2 || !plan.filters.is_empty() {
++            return;
++        }
++        let mut var = X;
++        for &idx in &plan.order {
++            let (_, from, to) = plan.role_atoms[idx];
++            if from != var {
++                return; // A branching body needs a different check.
++            }
++            var = to;
++        }
++        // Include the endpoint: blocking there can suppress a pending
++        // disjunction whose alternatives would each trigger a clash.
++        for (i, pair) in plan.order.windows(2).enumerate() {
++            let key = (plan.role_atoms[pair[0]].0, plan.role_atoms[pair[1]].0);
++            self.0.entry(key).or_default().push((ci, i + 2));
++        }
++    }
++}
++
+ /// Precompute one clause's [`ClauseMatchPlan`], or `None` if its body shape is
+ /// unsupported (mirrors the inline classification `match_body` used to do per
+ /// call): an equality body atom is unsupported, and a non-tree role-atom
+@@ -1973,6 +2004,7 @@ pub struct ClauseIndexDelta {
+     base_len: usize,
+     /// Match plan per extra clause, indexed by `ci - base_len`.
+     match_plans: Vec<Option<ClauseMatchPlan>>,
++    guarded_paths: GuardedPaths,
+     /// `(key, clause ids)` pairs, one entry per distinct trigger key.
+     x_trigger: Vec<(usize, Vec<usize>)>,
+     succ_trigger: Vec<(usize, Vec<usize>)>,
+@@ -2022,6 +2054,7 @@ impl ClauseIndexDelta {
+ /// shape contributes.
+ trait ClauseIndexSink {
+     fn push_match_plan(&mut self, ci: usize, plan: Option<ClauseMatchPlan>);
++    fn push_guarded_path(&mut self, ci: usize, plan: &ClauseMatchPlan);
+     fn push_joint_reader(&mut self, role: Role, ci: usize, var: Var);
+     fn push_nonhorn(&mut self, ci: usize, anchor: Option<ClassId>);
+     fn push_return_choice(&mut self, c: ClassId, ci: usize);
+@@ -2065,6 +2098,9 @@ impl ClauseIndexes {
+ }
+ 
+ impl ClauseIndexSink for ClauseIndexes {
++    fn push_guarded_path(&mut self, ci: usize, plan: &ClauseMatchPlan) {
++        self.guarded_paths.insert(ci, plan);
++    }
+     fn push_joint_reader(&mut self, role: Role, ci: usize, var: Var) {
+         self.joint_readers.entry(role).or_default().push((ci, var));
+     }
+@@ -2106,6 +2142,9 @@ impl ClauseIndexSink for ClauseIndexes {
+ }
+ 
+ impl ClauseIndexSink for ClauseIndexDelta {
++    fn push_guarded_path(&mut self, ci: usize, plan: &ClauseMatchPlan) {
++        self.guarded_paths.insert(ci, plan);
++    }
+     fn push_joint_reader(&mut self, role: Role, ci: usize, var: Var) {
+         self.joint_readers.entry(role).or_default().push((ci, var));
+     }
+@@ -2180,6 +2219,14 @@ fn index_one_clause<S: ClauseIndexSink>(
+             }
+         }
+     }
++    // Only a denial can clash directly at the end of the path. Tracking
++    // every positive rule duplicates recursive subtrees even for a rule
++    // whose premise can never fire (the #661 two-child regression).
++    if cl.head.is_empty()
++        && let Some(p) = &plan
++    {
++        sink.push_guarded_path(ci, p);
++    }
+     sink.push_match_plan(ci, plan);
+     if !cl.is_horn() {
+         // Record the disjunctive clause with its first X-class anchor (or
+@@ -2498,10 +2545,14 @@ fn is_diverging(db: u64, dr: u64, depth_saturated: bool) -> bool {
+ }
+ 
+ impl<'c> HyperEngine<'c> {
+-    /// Run a fresh probe with the pre-#837 blocking rules only if a newer
+-    /// guard intervened and the search stalled. Give it the same time slice
+-    /// and depth, with fresh counters. Return the winning graph for label,
+-    /// validation, witness and trust handling by the original caller.
++    /// Whether a guarded path affected this search, including cached witnesses.
++    pub fn path_guard_refused(&self) -> bool {
++        self.path_refused.as_ref().is_some_and(std::cell::Cell::get)
++    }
++
++    /// On a stall, undo a path refusal first so that the joint reader
++    /// still protects its answers. Only a stalled joint refusal warrants
++    /// pre-#837 blocking. Each attempt owns its graph, counters and slice.
+     pub fn probe_with_fallback(
+         build: impl Fn() -> Self,
+         depth: usize,
+@@ -2509,21 +2560,27 @@ impl<'c> HyperEngine<'c> {
+     ) -> (HyperResult, Self) {
+         let budget = deadline.map(|end| end.saturating_duration_since(Instant::now()));
+         let mut engine = build();
+-        let result = engine.decide_with_deadline(depth, deadline);
+-        if result != HyperResult::Stalled
+-            || !engine
+-                .guard_refused
++        let mut result = engine.decide_with_deadline(depth, deadline);
++        let retry = || budget.map(|slice| Instant::now() + slice);
++        if result == HyperResult::Stalled && engine.path_guard_refused() {
++            drop(engine);
++            engine = build();
++            engine.path_refused = None;
++            result = engine.decide_with_deadline(depth, retry());
++        }
++        if result == HyperResult::Stalled
++            && engine
++                .joint_refused
+                 .as_ref()
+                 .is_some_and(std::cell::Cell::get)
+         {
+-            return (result, engine);
++            drop(engine);
++            engine = build();
++            engine.path_refused = None;
++            engine.joint_refused = None;
++            result = engine.decide_with_deadline(depth, retry());
+         }
+-        drop(engine);
+-        let retry_deadline = budget.map(|slice| Instant::now() + slice);
+-        let mut retry = build();
+-        retry.guard_refused = None;
+-        let result = retry.decide_with_deadline(depth, retry_deadline);
+-        (result, retry)
++        (result, engine)
+     }
+ 
+     /// Build an engine for `clauses` seeded with a single root node
+@@ -2565,7 +2622,8 @@ impl<'c> HyperEngine<'c> {
+             refused_parent_scans: 0,
+             branch_scan_retry: false,
+             branch_scan_cut: false,
+-            guard_refused: Some(std::cell::Cell::new(false)),
++            joint_refused: Some(std::cell::Cell::new(false)),
++            path_refused: Some(std::cell::Cell::new(false)),
+             equal_parent_labels: crate::wedge_equal_parent_labels_enabled(),
+             block_validate: crate::wedge_block_validate_enabled(),
+             block_validate_index: None,
+@@ -2703,7 +2761,8 @@ impl<'c> HyperEngine<'c> {
+             refused_parent_scans: 0,
+             branch_scan_retry: false,
+             branch_scan_cut: false,
+-            guard_refused: Some(std::cell::Cell::new(false)),
++            joint_refused: Some(std::cell::Cell::new(false)),
++            path_refused: Some(std::cell::Cell::new(false)),
+             equal_parent_labels: crate::wedge_equal_parent_labels_enabled(),
+             block_validate: crate::wedge_block_validate_enabled(),
+             block_validate_index: None,
+@@ -3379,7 +3438,7 @@ impl<'c> HyperEngine<'c> {
+         }
+         let child = &self.nodes[n.index()];
+         let blocker = &self.nodes[m.index()];
+-        if let Some(hit) = &self.guard_refused
++        if let Some(hit) = &self.joint_refused
+             && self.joint_reader(child, blocker)
+         {
+             hit.set(true);
+@@ -4207,11 +4266,9 @@ impl<'c> HyperEngine<'c> {
+     /// block, where node labels, parent labels, the roles on the parent edge and the
+     /// parent's `at_most` list are all equal, gives the copy nothing its blocker's
+     /// neighbourhood did not already satisfy, but only for clauses that read a node and
+-    /// its direct neighbours. A clause body that reaches past the parent breaks that:
+-    /// in `gp4a`/`gp4_abox` (#661) a depth-3 body sees an equality pair differ at the
+-    /// grandparent, the graph is not a model, and this returns `Some(false)`. So
+-    /// `Some(false)` means "no subset block", not "the graph is a model"; the depth-2 and
+-    /// transitive shapes (`d2`, `tr`) are outside the claim as well.
++    /// its direct neighbours. Generation now checks guarded linear paths
++    /// (#661), but this independent scan does not certify deeper bodies
++    /// or transitive edges. `Some(false)` means "no subset block".
+     ///
+     /// Every live, unpruned node with a parent is checked with the scan's own predicate
+     /// on the final labels: its cached blocker (`block_witness`) first, where the scan is
+@@ -4482,6 +4539,58 @@ impl<'c> HyperEngine<'c> {
+         Some(true)
+     }
+ 
++    /// Pair blocking already compares the immediate parents. Beyond
++    /// them, refuse reuse if a matching tree path starts at a guarded
++    /// ancestor of n but the same obligation is absent above m. Read
++    /// live labels, since a cached witness can predate an ancestor write.
++    fn preserves_guarded_paths(&self, n: HNode, np: HNode, mp: HNode) -> bool {
++        let Some(hit) = &self.path_refused else {
++            return true;
++        };
++        if !self.equal_parent_labels {
++            return true;
++        }
++        let base = &self.indexes.guarded_paths.0;
++        let extra = &self.extra_indexes.guarded_paths.0;
++        if base.is_empty() && extra.is_empty() {
++            return true;
++        }
++        let parent = &self.nodes[np.index()];
++        let (Some(first), Some(last), Some(root)) = (
++            parent.parent_role,
++            self.nodes[n.index()].parent_role,
++            parent.parent,
++        ) else {
++            return true;
++        };
++        let key = (first, last);
++        let other = &self.nodes[mp.index()];
++        let peer = other.parent.filter(|_| other.parent_role == Some(first));
++        let step = |node: HNode, role| {
++            let child = &self.nodes[node.index()];
++            child.parent.filter(|_| child.parent_role == Some(role))
++        };
++        'prefix: for &(ci, len) in base.get(&key).into_iter().chain(extra.get(&key)).flatten() {
++            let plan = self.match_plan(ci).expect("indexed linear plan");
++            let mut source = root;
++            let mut candidate = peer;
++            for &idx in plan.order[..len - 2].iter().rev() {
++                let role = plan.role_atoms[idx].0;
++                let Some(next) = step(source, role) else {
++                    continue 'prefix;
++                };
++                source = next;
++                candidate = candidate.and_then(|k| step(k, role));
++            }
++            let guarded = |k: HNode| plan.x_classes.iter().all(|&a| self.nodes[k.index()].has(a));
++            if guarded(source) && !candidate.is_some_and(guarded) {
++                hit.set(true);
++                return false;
++            }
++        }
++        true
++    }
++
+     /// B2: whether `m` still blocks `n` under the scan's per-candidate predicate, with
+     /// the nominal guard and the nn guard off (the caller's gate).
+     fn witness_still_blocks(&self, n: HNode, m: HNode, ln_order: u32) -> bool {
+@@ -4519,6 +4628,7 @@ impl<'c> HyperEngine<'c> {
+         ln.parent_role.is_some()
+             && lm.parent_role == ln.parent_role
+             && !self.folded_sibling(n, m, np, mp)
++            && self.preserves_guarded_paths(n, np, mp)
+             && subset_sorted(&ln.labels, &lm.labels)
+             && self.parent_labels_match(
+                 n,
+@@ -4779,6 +4889,12 @@ impl<'c> HyperEngine<'c> {
+                         if self.folded_sibling(n, m_hnode, np, mp) {
+                             continue;
+                         }
++                        // Keep the independent consistency scan on its broader predicate.
++                        if !RECHECK && !self.preserves_guarded_paths(n, np, mp) {
++                            // Share #808's per-failed-scan budget across candidates.
++                            *refused = true;
++                            continue;
++                        }
+                         blocker = Some(m_hnode);
+                         break;
+                     }
+@@ -5701,7 +5817,10 @@ impl<'c> HyperEngine<'c> {
+     ) -> HyperResult {
+         self.stats = SearchStats::default();
+         self.saw_backwards_obligation = false;
+-        if let Some(hit) = &self.guard_refused {
++        for hit in [&self.joint_refused, &self.path_refused]
++            .into_iter()
++            .flatten()
++        {
+             hit.set(false);
+         }
+         self.refused_parent_scans = 0;
+@@ -6285,7 +6404,8 @@ impl<'c> HyperEngine<'c> {
+             refused_parent_scans: 0,
+             branch_scan_retry: false,
+             branch_scan_cut: false,
+-            guard_refused: Some(std::cell::Cell::new(false)),
++            joint_refused: Some(std::cell::Cell::new(false)),
++            path_refused: Some(std::cell::Cell::new(false)),
+             equal_parent_labels: crate::wedge_equal_parent_labels_enabled(),
+             block_validate: crate::wedge_block_validate_enabled(),
+             block_validate_index: None,
+@@ -16687,6 +16807,88 @@ mod block_cache_parity_tests {
+         }
+     }
+ 
++    #[test]
++    fn guarded_paths_recheck_cached_witness_after_ancestor_writes() {
++        let [seed, common, guard_one, guard_two] = [0, 1, 2, 3].map(ClassId::new);
++        let r = Role::Named(RoleId::new(0));
++        let s = Role::Inverse(RoleId::new(1));
++        let clauses = [DlClause {
++            body: vec![
++                Atom::Class(guard_one, X),
++                Atom::Class(guard_two, X),
++                Atom::Role(r, X, 1),
++                Atom::Role(s, 1, 2),
++                Atom::Class(common, 2),
++            ],
++            head: vec![],
++        }];
++        // A positive rule cannot clash directly. Indexing it duplicates
++        // recursive subtrees even on satisfiable inputs.
++        let mut positive = clauses.clone();
++        positive[0].head.push(Atom::Class(seed, X));
++        assert!(
++            build_clause_indexes(&positive, None)
++                .guarded_paths
++                .0
++                .is_empty()
++        );
++        for split in 0..=1 {
++            let (base, extra) = clauses.split_at(split);
++            let mut engine = HyperEngine::new_with_prebuilt_extras(
++                base,
++                extra,
++                seed,
++                std::sync::Arc::new(build_clause_indexes(base, None)),
++                std::sync::Arc::new(build_disjoint_pairs(base)),
++                build_clause_index_delta(base.len(), extra, None),
++            )
++            .with_double_blocking();
++            engine.block_witness_on = true;
++            let other = engine.new_node();
++            let mut path = |mut parent| {
++                for edge in [r, s] {
++                    let child = engine.new_node();
++                    engine.set_parent(child, parent);
++                    engine.nodes[child.index()].parent_role = Some(edge);
++                    if let Some(ix) = engine.block_index.as_mut() {
++                        ix.entry(edge).or_default().push(child);
++                    }
++                    engine.add_label(child, common, DepSet::EMPTY);
++                    parent = child;
++                }
++                parent
++            };
++            let blocker = path(HNode(0));
++            let child = path(other);
++            assert!(engine.is_blocked(child));
++            assert_eq!(engine.block_witness[child.index()], blocker.0);
++            engine.add_label(other, guard_one, DepSet::EMPTY);
++            assert!(engine.is_blocked(child), "partial guard");
++            engine.add_label(other, guard_two, DepSet::EMPTY);
++            assert!(!engine.is_blocked(child), "cached witness lacks the guard");
++            assert_eq!(engine.refused_parent_scans, 1, "charge one failed scan");
++            // Compare the same graph with the retry policy. A fresh engine
++            // would not inherit the guarded scan's negative memo.
++            engine.block_memo = None;
++            let hit = engine.path_refused.take().expect("guarded probe");
++            assert!(hit.get(), "refusal must enable the shared retry");
++            assert!(engine.is_blocked(child), "pre-#837 blocking");
++            engine.path_refused = Some(hit);
++            for label in [guard_one, guard_two] {
++                engine.add_label(HNode(0), label, DepSet::EMPTY);
++            }
++            assert!(engine.is_blocked(child), "same obligation on both paths");
++            let parent = engine.nodes[blocker.index()]
++                .parent
++                .expect("blocker parent");
++            engine.nodes[parent.index()].parent_role = Some(s);
++            assert!(
++                !engine.is_blocked(child),
++                "wrong first role above cached blocker"
++            );
++        }
++    }
++
+     #[test]
+     fn joint_reader_rechecks_cached_pairs_on_signed_subroles() {
+         let [seed, common, guard, qualifier] = [0, 1, 2, 3].map(ClassId::new);
+diff --git a/docs/known-limitations/wedge-trusted-sat-not-validated.md b/docs/known-limitations/wedge-trusted-sat-not-validated.md
+index d9a077bc4600c3dea30e8bfffc91234ae755eaa4..3caaacd2bc2d9d4ca5d11f0114335f7678ab992b 100644
+--- a/docs/known-limitations/wedge-trusted-sat-not-validated.md
++++ b/docs/known-limitations/wedge-trusted-sat-not-validated.md
+@@ -14,19 +14,45 @@ depth-2 or depth-3 body, a transitive or chain role) can then be violated in the
+ model. The graph the wedge calls `Sat` is not a model.
+ 
+ Classify trusts that `Sat` by default (`RUSTDL_HYPERTABLEAU_TRUST_SAT`): the class is taken as
+-satisfiable (`RUSTDL_UNSAT_VIA_LABELS`), and the pairs its labels refute as not subsumed. This
+-includes *equality* blocks, where node labels, parent labels, edge roles and `at_most` lists are
+-all equal, whenever a clause body reaches past the parent (`gp4a`). Equality is checked only one
+-edge up.
++satisfiable (`RUSTDL_UNSAT_VIA_LABELS`), and the pairs its labels refute as not subsumed.
++
++## Guarded linear paths
++
++In `gp4a` the two nodes and their parents have equal labels. Only one grandparent
++has both guard labels. Blocking can skip the disjunction at the end of the path,
++hiding the fact that both alternatives clash.
++
++With the equal-parent guard enabled, generation checks linear clauses with
++an empty head (a clash) and class tests on the starting variable. It
++indexes every prefix of length at least two by its last two signed roles. It
++checks matching prefixes up the generating tree, including the full path.
++If the starting node has all the guard labels and the corresponding path above
++the blocker lacks them or is missing, generation refuses that blocker. A cached
++blocker must pass the same check with the current labels. The check adds no facts.
++
++A failed scan counts once toward the #808 limit, even if several candidates
++failed the path check. At the limit the wedge stalls. If a path refusal
++contributed, the probe retries with fresh counters and the same time slice,
++keeping the joint reader guard. A stall with a joint refusal allows one
++final attempt with both guards disabled. This costs up to three slices.
++When a path refusal contributed to a proof of emptiness, classification
++also propagates emptiness through required fillers and subclasses before
++reducing the hierarchy. Positive rules
++are excluded because following their guards can duplicate recursive subtrees
++even when the rule never fires. The default match plan admits eight variables
++(`MAX_BODY_VARS`), so one linear path can span at most seven edges. From
++depth eight the guard cannot compare the whole original path.
++
++The regression tests cover depths 2–6 with and without `Q(a)` and with one
++guard removed. The check uses exact generating roles. It does not validate
++arbitrary derived edges, branching bodies or the unravelled model.
+ 
+ ## The consistency half (#708) and what it misses
+ 
+ `RUSTDL_WEDGE_CONSISTENCY_VERIFY_BLOCKS` (default on) re-decides a consistency-wedge `Sat` on
+ the main tableau when its graph holds a *non-equality* block (`has_non_equality_block`). It
+-does not look at equality blocks. On `gp4_abox`, `consistent` answers `consistent: true` with
+-`relies_on_trusted_consistency: true`, while `HermiT` says inconsistent and
+-`RUSTDL_WEDGE_CONSISTENCY=0` (the main tableau) answers `inconsistent`.
+-`consistency_wedge_blocks_reverified` is 0 there. A give-up in #708's re-decision (`d28`) also
++does not look at equality blocks. Generation now prevents the bad equality block on
++`gp4_abox` before this independent check runs. A give-up in #708's re-decision (`d28`) also
+ keeps the flagged `consistent: true`.
+ 
+ ## Fixtures and tests
+@@ -40,16 +66,16 @@ run at `--pair-timeout-ms 1000`, where nothing is cut.
+ 
+ | fixture | shape | default classify | `HermiT` unsat |
+ |---|---|---|---|
+-| `im1` | `≤` on the parent through `∀U⁻.≤1R` | A G | A G P Q |
++| `im1` | `≤` on the parent through `∀U⁻.≤1R` | A G P | A G P Q |
+ | `joint_le` | two blocked children violate a `≤1` together | A1 A2 B G P Q | A1 A2 B G P Q |
+ | `joint_cl` | two blocked children violate one clause together | A1 B1 G P Q | A1 B1 G P Q |
+-| `d2` | depth-2 body centred at the grandparent | A G | A G P Q |
+-| `eb2` | parent edges with different role sets | A G | A G P P1 Q |
+-| `gp4a`, `gp4b` | equality block, depth-3 body | (none) | Q |
+-| `gp4_abox` | `gp4a` + `Q(a)` | consistent | inconsistent |
++| `d2` | depth-2 body centred at the grandparent | A G P Q | A G P Q |
++| `eb2` | parent edges with different role sets | A G P P1 Q | A G P P1 Q |
++| `gp4a`, `gp4b` | equality block, depth-3 body | Q | Q |
++| `gp4_abox` | `gp4a` + `Q(a)` | inconsistent | inconsistent |
+ 
+-The `#[ignore]`d sentinels assert `HermiT`'s answers and fail on main (v0.7.0 and
+-`36261cd2`). Each `_ctl` fixture has no unsatisfiable class, and `gp4_abox_ctl` is consistent,
++The remaining ignored sentinel is `im1`.
++Each `_ctl` fixture has no unsatisfiable class, and `gp4_abox_ctl` is consistent,
+ which those tests assert. Earlier shapes are pinned elsewhere: `inv1t`, `ch2`, `ch3`, `ch2_trans` and
+ `par1t` in `nonsimple_regime_cli.rs`, and `pair2_abox` and the consistency sentinels in
+ `wedge_consistency_blocks_cli.rs`. More shapes, with `HermiT` oracles, are in the #661 review

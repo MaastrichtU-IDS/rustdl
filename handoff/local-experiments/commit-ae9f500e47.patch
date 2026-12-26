@@ -1,0 +1,678 @@
+diff --git a/crates/owl-dl-core/src/convert.rs b/crates/owl-dl-core/src/convert.rs
+index 2346cf4c643daff45f584fa481120688f397af09..54c62dbb7c7d6cf0c26424a842fe3bb9499956b9 100644
+--- a/crates/owl-dl-core/src/convert.rs
++++ b/crates/owl-dl-core/src/convert.rs
+@@ -6,6 +6,8 @@
+ //!   [`convert_ontology`]) — this file.
+ //! - Day 12: reverse conversion + round-trip proptest (still to come).
+ 
++mod datetime;
++
+ use horned_owl::model::{
+     AnnotatedComponent, Class, DataRange, Literal, SubObjectPropertyExpression,
+ };
+@@ -1239,6 +1241,11 @@ fn data_range_dkey<A: ForIRI>(
+             ord_dkey_iri(DKEY_DATE_TAG, &r, date_key)
+         } else if let Some(r) = crate::data_axioms::parse_datetime_range(dr) {
+             ord_dkey_iri(DKEY_DATETIME_TAG, &r, datetime_key)
++        } else if let Some(r) = datetime::restriction(dr) {
++            if r.is_empty() {
++                return Some((Role::named(vocab.intern_role(dp_iri)), pool.bot()));
++            }
++            r.iri()
+         } else if let Some(s) = crate::data_axioms::parse_string_range(dr) {
+             str_dkey_iri(&s)
+         } else if let Some(s) = crate::data_axioms::parse_lang_range(dr) {
+@@ -1472,6 +1479,9 @@ fn data_point_some<A: ForIRI>(
+             vocab,
+             pool,
+         ))
++    } else if let Some(iri) = datetime::point(l) {
++        let filler = pool.atomic(vocab.intern_class(&iri));
++        Some(pool.some(Role::named(vocab.intern_role(dp_iri)), filler))
+     } else if let Some((lex, tag)) = exact_lang_literal(l) {
+         // Issue #72. Must come BEFORE the `xsd:string` arm — not because the
+         // arms could both match (they cannot: `exact_string_literal` rejects
+@@ -2562,7 +2572,7 @@ fn date_literal_value<A: ForIRI>(l: &Literal<A>) -> Option<DateKey> {
+ }
+ 
+ /// Phase D8: extract an `xsd:dateTime`-typed literal as a [`DateTimeKey`].
+-/// Fractional seconds / timezones are dropped by `parse_datetime`.
++/// Fractional or zoned points use `datetime::point` separately (#768).
+ fn datetime_literal_value<A: ForIRI>(l: &Literal<A>) -> Option<DateTimeKey> {
+     match l {
+         Literal::Datatype {
+@@ -4994,6 +5004,7 @@ fn seed_dkey_subsumptions(out: &mut InternalOntology) {
+     seed_disjoint_bucket(out, &dec_dkeys, OrdRange::disjoint, comp);
+     seed_disjoint_bucket(out, &date_dkeys, OrdRange::disjoint, comp);
+     seed_disjoint_bucket(out, &dt_dkeys, OrdRange::disjoint, comp);
++    let extended_dt = datetime::seed(out, &dt_dkeys, dts_key, comp);
+     seed_disjoint_bucket_coded(
+         out,
+         &str_dkeys,
+@@ -5138,6 +5149,7 @@ fn seed_dkey_subsumptions(out: &mut InternalOntology) {
+         datetime.extend(&dt_o);
+         // #760: `xsd:dateTimeStamp ⊆ xsd:dateTime`, so its key is in the family too.
+         datetime.extend(dts_key);
++        datetime.extend(extended_dt);
+         // #314: `xsd:boolean` and `xsd:anyURI` reuse the `StrSet` encoding but are
+         // their own families. Unlike bare `rdf:langString`, a bare `xsd:anyURI`
+         // range is disjoint from plain strings for `HermiT` too, so no key is left out.
+diff --git a/crates/owl-dl-core/src/convert/datetime.rs b/crates/owl-dl-core/src/convert/datetime.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..edef5d56f63531af88486b893b2d18d3faf0068b
+--- /dev/null
++++ b/crates/owl-dl-core/src/convert/datetime.rs
+@@ -0,0 +1,224 @@
++//! #768: exact fractional and zoned dateTime points and restrictions (OWL 2 §4.7).
++//! Keep the existing whole-second local keys for the counting solver. A single
++//! total order cannot encode both the partial order and OWL value identity.
++
++use super::{
++    ClassId, DKEY_IRI_PREFIX, DataRange, DateTimeKey, ForIRI, InternalOntology, Literal, OrdRange,
++    ord_dkey_iri, parse_ord_dkey_iri,
++};
++use crate::data_axioms::{XSD_DATETIME, datetime_parts, datetime_seconds};
++use horned_owl::vocab::Facet;
++
++// Normalized digits sort exactly as fractions, including for negative epoch seconds.
++type Instant = (i128, String);
++const TAG: &str = "dtx:";
++const HORIZON: i128 = 14 * 3600;
++
++fn instant(l: &Literal<impl ForIRI>) -> Option<(Instant, Option<i16>)> {
++    let Literal::Datatype {
++        literal,
++        datatype_iri,
++    } = l
++    else {
++        return None;
++    };
++    if datatype_iri.as_ref() != XSD_DATETIME {
++        return None;
++    }
++    let (date, fraction, zone) = datetime_parts(literal)?;
++    let seconds = datetime_seconds(&date)? - 60 * i128::from(zone.unwrap_or(0));
++    Some(((seconds, fraction.to_owned()), zone))
++}
++
++pub(super) struct Key {
++    local: OrdRange<Instant>,
++    utc: OrdRange<Instant>,
++    // Only zoned literal points constrain the offset. Facets compare instants.
++    offset: Option<i16>,
++}
++
++fn empty() -> OrdRange<Instant> {
++    let mut r = OrdRange::point((0, String::new()));
++    r.min_incl = false;
++    r
++}
++
++pub(super) fn point(l: &Literal<impl ForIRI>) -> Option<String> {
++    let (t, offset) = instant(l)?;
++    let (local, utc) = if offset.is_some() {
++        (empty(), OrdRange::point(t))
++    } else {
++        (OrdRange::point(t), empty())
++    };
++    Some(Key { local, utc, offset }.iri())
++}
++
++pub(super) fn restriction(dr: &DataRange<impl ForIRI>) -> Option<Key> {
++    let DataRange::DatatypeRestriction(dt, facets) = dr else {
++        return None;
++    };
++    if dt.0.as_ref() != XSD_DATETIME {
++        return None;
++    }
++    let mut key = Key::unbounded();
++    for fr in facets {
++        let (t, zone) = instant(&fr.l)?;
++        let (min, incl) = match fr.f {
++            Facet::MinInclusive => (true, true),
++            Facet::MinExclusive => (true, false),
++            Facet::MaxInclusive => (false, true),
++            Facet::MaxExclusive => (false, false),
++            _ => return None,
++        };
++        key.bound(t, zone.is_some(), min, incl);
++    }
++    Some(key)
++}
++
++impl Key {
++    fn unbounded() -> Self {
++        Self {
++            local: OrdRange::unbounded(),
++            utc: OrdRange::unbounded(),
++            offset: None,
++        }
++    }
++
++    // Across timezone presence the bound must hold for every possible offset,
++    // strictly even at ±14 hours (incomparable values are never equal).
++    fn bound(&mut self, t: Instant, zoned: bool, min: bool, incl: bool) {
++        let (same, other) = if zoned {
++            (&mut self.utc, &mut self.local)
++        } else {
++            (&mut self.local, &mut self.utc)
++        };
++        let mut shifted = t.clone();
++        if min {
++            same.tighten_min(t, incl);
++            shifted.0 += HORIZON;
++            other.tighten_min(shifted, false);
++        } else {
++            same.tighten_max(t, incl);
++            shifted.0 -= HORIZON;
++            other.tighten_max(shifted, false);
++        }
++    }
++
++    pub(super) fn is_empty(&self) -> bool {
++        self.utc.is_empty() && self.local.is_empty()
++    }
++
++    fn subset(&self, b: &Self) -> bool {
++        (self.local.is_empty() || self.local.subset(&b.local))
++            && (self.utc.is_empty()
++                || (self.utc.subset(&b.utc) && (b.offset.is_none() || self.offset == b.offset)))
++    }
++
++    fn disjoint(&self, b: &Self) -> bool {
++        (self.local.is_empty() || b.local.is_empty() || self.local.disjoint(&b.local))
++            && (self.utc.is_empty()
++                || b.utc.is_empty()
++                || self.utc.disjoint(&b.utc)
++                || matches!((self.offset, b.offset), (Some(x), Some(y)) if x != y))
++    }
++
++    pub(super) fn iri(&self) -> String {
++        let encode = |t: &Instant| format!("{}.{}", t.0, t.1);
++        let local = ord_dkey_iri(TAG, &self.local, encode);
++        let utc = ord_dkey_iri(TAG, &self.utc, encode);
++        let zone = self
++            .offset
++            .map_or_else(|| "*".to_string(), |v| v.to_string());
++        format!("{local}~{utc}~{zone}")
++    }
++
++    fn decode(iri: &str) -> Option<Self> {
++        let (local, rest) = iri.split_once('~')?;
++        let (utc, zone) = rest.split_once('~')?;
++        let decode = |s: &str| {
++            let (sec, frac) = s.split_once('.')?;
++            Some((sec.parse().ok()?, frac.to_owned()))
++        };
++        Some(Self {
++            local: parse_ord_dkey_iri(local, TAG, decode)?,
++            utc: parse_ord_dkey_iri(utc, TAG, decode)?,
++            offset: if zone == "*" {
++                None
++            } else {
++                Some(zone.parse().ok()?)
++            },
++        })
++    }
++}
++
++/// Compare the additional keys with existing local intervals and dateTimeStamp.
++/// Keep the original pairs on their existing seeding path.
++pub(super) fn seed(
++    out: &mut InternalOntology,
++    local: &[(ClassId, OrdRange<DateTimeKey>)],
++    stamp: Option<ClassId>,
++    comp: Option<&super::DkeyComponents>,
++) -> Vec<ClassId> {
++    let extended: Vec<_> = out
++        .vocabulary
++        .classes()
++        .filter_map(|(id, iri)| {
++            iri.strip_prefix(DKEY_IRI_PREFIX)?.strip_prefix(TAG)?;
++            Some((id, Key::decode(iri)?))
++        })
++        .collect();
++    if extended.is_empty() {
++        return Vec::new();
++    }
++    let mut existing = Vec::new();
++    for (id, r) in local {
++        let mut key = Key::unbounded();
++        if let Some(t) = r.min.and_then(|t| datetime_seconds(&t)) {
++            key.bound((t, String::new()), false, true, r.min_incl);
++        }
++        if let Some(t) = r.max.and_then(|t| datetime_seconds(&t)) {
++            key.bound((t, String::new()), false, false, r.max_incl);
++        }
++        existing.push((*id, key));
++    }
++    if let Some(id) = stamp {
++        existing.push((
++            id,
++            Key {
++                local: empty(),
++                ..Key::unbounded()
++            },
++        ));
++    }
++    // Distinct zoned literal keys cannot contain each other. Avoid an all-pairs
++    // subset scan over timestamp-heavy assertion data.
++    for (sup_id, sup_key) in extended.iter().filter(|(_, key)| key.offset.is_none()) {
++        if super::conversion_cut() {
++            break;
++        }
++        for (sub_id, sub_key) in &extended {
++            if sub_id != sup_id && sub_key.subset(sup_key) {
++                let sub = out.concepts.atomic(*sub_id);
++                let sup = out.concepts.atomic(*sup_id);
++                out.axioms.push(super::Axiom::SubClassOf { sub, sup });
++            }
++        }
++    }
++    super::seed_disjoint_bucket(out, &extended, Key::disjoint, comp);
++    super::seed_pair_disjoint(out, &extended, &existing, Key::disjoint, comp);
++    for (a, x) in &extended {
++        if super::conversion_cut() {
++            break;
++        }
++        for (b, y) in &existing {
++            for (sub, sup, l, r) in [(*a, *b, x, y), (*b, *a, y, x)] {
++                if l.subset(r) {
++                    let sub = out.concepts.atomic(sub);
++                    let sup = out.concepts.atomic(sup);
++                    out.axioms.push(super::Axiom::SubClassOf { sub, sup });
++                }
++            }
++        }
++    }
++    extended.into_iter().map(|(id, _)| id).collect()
++}
+diff --git a/crates/owl-dl-core/src/data_axioms.rs b/crates/owl-dl-core/src/data_axioms.rs
+index 18866837f07f90eaa6bc4f8d2f93154c081350ed..efa465489d60f03a646527fe05976a005acaf12a 100644
+--- a/crates/owl-dl-core/src/data_axioms.rs
++++ b/crates/owl-dl-core/src/data_axioms.rs
+@@ -1190,7 +1190,7 @@ impl<T: Ord + Clone> OrdRange<T> {
+     /// Tighten the lower bound to the more restrictive of the existing
+     /// bound and `(val, incl)` (larger value tighter; at equality
+     /// exclusive beats inclusive). Symmetric to [`OrdRange::tighten_max`].
+-    fn tighten_min(&mut self, val: T, incl: bool) {
++    pub(crate) fn tighten_min(&mut self, val: T, incl: bool) {
+         let tighter = match &self.min {
+             None => true,
+             Some(e) => val > *e || (val == *e && !incl && self.min_incl),
+@@ -1201,7 +1201,7 @@ impl<T: Ord + Clone> OrdRange<T> {
+         }
+     }
+ 
+-    fn tighten_max(&mut self, val: T, incl: bool) {
++    pub(crate) fn tighten_max(&mut self, val: T, incl: bool) {
+         let tighter = match &self.max {
+             None => true,
+             Some(e) => val < *e || (val == *e && !incl && self.max_incl),
+@@ -1299,8 +1299,8 @@ impl PartialOrd for Decimal {
+ /// is chronological for timezone-free dates (the only kind we accept).
+ pub type DateKey = (i64, u8, u8);
+ /// Component key for `xsd:dateTime`: `(year, month, day, hour, min, sec)`.
+-/// Integer-second, timezone-free only (fractional seconds / any `Z`/offset
+-/// are dropped at parse — sound under-approx).
++/// Whole seconds without a zone. Fractional and zoned values use separate
++/// keys for points and facets in conversion (#768).
+ pub type DateTimeKey = (i64, u8, u8, u8, u8, u8);
+ 
+ /// Parse an `xsd:decimal` lexical literal into a normalized [`Decimal`].
+@@ -1362,28 +1362,95 @@ pub(crate) fn parse_date(s: &str) -> Option<DateKey> {
+     Some((if neg { -y } else { y }, mo, d))
+ }
+ 
+-/// Parse an `xsd:dateTime` lexical literal `(-?)YYYY-MM-DDThh:mm:ss` into a
+-/// [`DateTimeKey`]. DROPS anything with fractional seconds (a `'.'` in the
+-/// time) or a timezone (`Z`/offset) — the sound first cut handles the
+-/// integer-second, timezone-free form by tuple comparison.
++/// Keep the existing totally ordered bucket for whole seconds without a zone.
++/// Conversion handles other points and facets separately (#768).
+ pub(crate) fn parse_datetime(s: &str) -> Option<DateTimeKey> {
+-    let (date_s, time_s) = s.split_once('T')?;
+-    let (y, mo, d) = parse_date(date_s)?;
+-    // Reject fractional seconds and any tz suffix outright.
+-    if time_s.bytes().any(|b| !(b.is_ascii_digit() || b == b':')) {
++    let (key, fraction, zone) = datetime_parts(s)?;
++    (fraction.is_empty() && zone.is_none()).then_some(key)
++}
++
++/// Gregorian components, exact fractional digits and signed offset in minutes.
++/// A missing timezone is distinct from UTC. Only a zero time can use hour 24.
++pub(crate) fn datetime_parts(s: &str) -> Option<(DateTimeKey, &str, Option<i16>)> {
++    fn pair(s: &str) -> Option<u8> {
++        (s.len() == 2 && s.bytes().all(|b| b.is_ascii_digit())).then(|| s.parse().ok())?
++    }
++    let (date, time) = s.split_once('T')?;
++    let (year_digits, rest) = date.strip_prefix('-').unwrap_or(date).split_once('-')?;
++    if year_digits.len() < 4
++        || !year_digits.bytes().all(|b| b.is_ascii_digit())
++        || (year_digits.len() > 4 && year_digits.starts_with('0'))
++    {
+         return None;
+     }
+-    let mut it = time_s.split(':');
+-    let h: u8 = it.next()?.parse().ok()?;
+-    let mi: u8 = it.next()?.parse().ok()?;
+-    let sec: u8 = it.next()?.parse().ok()?;
+-    if it.next().is_some() {
++    let mut year: i64 = year_digits.parse().ok()?;
++    if date.starts_with('-') {
++        if year == 0 {
++            return None;
++        }
++        year = -year;
++    }
++    let (month_digits, day_digits) = rest.split_once('-')?;
++    let (mut month, mut day) = (pair(month_digits)?, pair(day_digits)?);
++    let last = days_in_month(year, month)?;
++    if day == 0 || day > last {
+         return None;
+     }
+-    if h > 23 || mi > 59 || sec > 59 {
++    let (clock, zone) = if let Some(t) = time.strip_suffix('Z') {
++        (t, Some(0))
++    } else if let Some(i) = time.find(['+', '-']) {
++        let (t, suffix) = time.split_at(i);
++        let (hours, mins) = suffix.get(1..)?.split_once(':')?;
++        let (hours, mins) = (pair(hours)?, pair(mins)?);
++        if hours > 14 || mins > 59 || (hours == 14 && mins != 0) {
++            return None;
++        }
++        let offset = i16::from(hours) * 60 + i16::from(mins);
++        (
++            t,
++            Some(if suffix.starts_with('-') {
++                -offset
++            } else {
++                offset
++            }),
++        )
++    } else {
++        (time, None)
++    };
++    let (clock, fraction) = match clock.split_once('.') {
++        Some((t, f)) if !f.is_empty() && f.bytes().all(|b| b.is_ascii_digit()) => {
++            (t, f.trim_end_matches('0'))
++        }
++        Some(_) => return None,
++        None => (clock, ""),
++    };
++    let mut fields = clock.split(':');
++    let (mut hour, mi, sec) = (
++        pair(fields.next()?)?,
++        pair(fields.next()?)?,
++        pair(fields.next()?)?,
++    );
++    if fields.next().is_some() || hour > 24 || mi > 59 || sec > 59 {
+         return None;
+     }
+-    Some((y, mo, d, h, mi, sec))
++    if hour == 24 {
++        if mi != 0 || sec != 0 || !fraction.is_empty() {
++            return None;
++        }
++        hour = 0;
++        if day < last {
++            day += 1;
++        } else {
++            day = 1;
++            if month < 12 {
++                month += 1;
++            } else {
++                month = 1;
++                year = year.checked_add(1)?;
++            }
++        }
++    }
++    Some(((year, month, day, hour, mi, sec), fraction, zone))
+ }
+ 
+ /// `xsd:integer` or a type derived from it (#323): its values are integers, hence
+@@ -1459,7 +1526,7 @@ fn parse_ord_range<A: ForIRI, T: Ord + Clone>(
+ 
+ const XSD_DECIMAL: &str = "http://www.w3.org/2001/XMLSchema#decimal";
+ const XSD_DATE: &str = "http://www.w3.org/2001/XMLSchema#date";
+-const XSD_DATETIME: &str = "http://www.w3.org/2001/XMLSchema#dateTime";
++pub(crate) const XSD_DATETIME: &str = "http://www.w3.org/2001/XMLSchema#dateTime";
+ 
+ /// #760: `xsd:dateTimeStamp`, the `xsd:dateTime` values that carry a timezone offset.
+ pub(crate) const XSD_DATETIMESTAMP: &str = "http://www.w3.org/2001/XMLSchema#dateTimeStamp";
+@@ -1486,19 +1553,23 @@ pub(crate) fn parse_datetimestamp_facets<A: ForIRI>(
+     }
+ }
+ 
+-/// Seconds since 0000-03-01 (proleptic Gregorian) of a timezone-less `xsd:dateTime`
+-/// key, or `None` when its day does not exist in its month (such a key is never
+-/// reasoned about here). Days by Howard Hinnant's `days_from_civil`.
+-fn datetime_seconds(k: &DateTimeKey) -> Option<i128> {
+-    let &(year, month, day, hour, minute, second) = k;
++fn days_in_month(year: i64, month: u8) -> Option<u8> {
+     let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+-    let days_in_month = match month {
++    Some(match month {
+         1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+         4 | 6 | 9 | 11 => 30,
+         2 if leap => 29,
+         2 => 28,
+         _ => return None,
+-    };
++    })
++}
++
++/// Seconds since 0000-03-01 (proleptic Gregorian) of a timezone-less `xsd:dateTime`
++/// key, or `None` when its day does not exist in its month (such a key is never
++/// reasoned about here). Days by Howard Hinnant's `days_from_civil`.
++pub(crate) fn datetime_seconds(k: &DateTimeKey) -> Option<i128> {
++    let &(year, month, day, hour, minute, second) = k;
++    let days_in_month = days_in_month(year, month)?;
+     if day == 0 || day > days_in_month {
+         return None;
+     }
+diff --git a/crates/owl-dl-reasoner/tests/data_capacity_fold.rs b/crates/owl-dl-reasoner/tests/data_capacity_fold.rs
+index 42c1bd110267a29abe53445e3af61b38790cd748..0cbf1e2300751439da886f591d7d8729fdd8c621 100644
+--- a/crates/owl-dl-reasoner/tests/data_capacity_fold.rs
++++ b/crates/owl-dl-reasoner/tests/data_capacity_fold.rs
+@@ -1090,18 +1090,6 @@ SubClassOf(:X DataMinCardinality(2 :d DataOneOf("1"^^xsd:int)))"#,
+         classes: "A B C X",
+         entailed: "X<A X<B X<C X<Nothing",
+     },
+-    Case {
+-        name: "q/dt_24",
+-        body: r#"Declaration(Class(:C)) Declaration(Class(:X)) Declaration(Class(:A)) Declaration(Class(:B))
+-Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:d1)) Declaration(DataProperty(:d2))
+-Declaration(ObjectProperty(:r))
+-DataPropertyRange(:d DataOneOf("2020-01-01T24:00:00"^^xsd:dateTime "2020-01-02T00:00:00"^^xsd:dateTime "2020-01-03T00:00:00"^^xsd:dateTime))
+-SubClassOf(:C DataMinCardinality(2 :d))
+-SubClassOf(:X DataMinCardinality(3 :d))"#,
+-        consistent: true,
+-        classes: "A B C X",
+-        entailed: "",
+-    },
+     Case {
+         name: "q/dt_pt",
+         body: r#"Declaration(Class(:C)) Declaration(Class(:X)) Declaration(Class(:A)) Declaration(Class(:B))
+@@ -1879,3 +1867,22 @@ SubClassOf(:X ObjectIntersectionOf(DataHasValue(:d "0.0"^^xsd:double) DataSomeVa
+         entailed: "",
+     },
+ ];
++
++// #768: the recorded HermiT closure for q/dt_24 was empty. XML Schema 1.1
++// §3.3.7.2 maps endOfDayFrag to midnight of the next day, leaving two
++// distinct values. Keep the full closure and satisfiability checks here.
++#[test]
++fn midnight_aliases_count_once() {
++    check(&Case {
++        name: "q/dt_24",
++        body: r#"Declaration(Class(:C)) Declaration(Class(:X)) Declaration(Class(:A)) Declaration(Class(:B))
++Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(DataProperty(:d1)) Declaration(DataProperty(:d2))
++Declaration(ObjectProperty(:r))
++DataPropertyRange(:d DataOneOf("2020-01-01T24:00:00"^^xsd:dateTime "2020-01-02T00:00:00"^^xsd:dateTime "2020-01-03T00:00:00"^^xsd:dateTime))
++SubClassOf(:C DataMinCardinality(2 :d))
++SubClassOf(:X DataMinCardinality(3 :d))"#,
++        consistent: true,
++        classes: "A B C X",
++        entailed: "X<A X<B X<C X<Nothing",
++    });
++}
+diff --git a/crates/owl-dl-reasoner/tests/datetime_lexical.rs b/crates/owl-dl-reasoner/tests/datetime_lexical.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..be87894cc4e961d82e245aabc255a7323933d571
+--- /dev/null
++++ b/crates/owl-dl-reasoner/tests/datetime_lexical.rs
+@@ -0,0 +1,152 @@
++//! #768: compare dateTime facets by instant and asserted values by identity.
++use horned_owl::io::{ParserConfiguration, ofn::reader::read};
++use horned_owl::model::RcStr;
++use horned_owl::ontology::set::SetOntology;
++
++fn ontology(body: &str) -> SetOntology<RcStr> {
++    let source = format!(
++        "Prefix(:=<http://example.org/>)
++        Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
++        Ontology(Declaration(DataProperty(:p)) Declaration(NamedIndividual(:a))
++        Declaration(Class(:A)) ClassAssertion(:A :a) {body})"
++    );
++    read(
++        &mut std::io::Cursor::new(source),
++        ParserConfiguration::default(),
++    )
++    .expect("OFN")
++    .0
++}
++
++fn consistent(body: &str) -> bool {
++    let onto = ontology(body);
++    let ir = owl_dl_core::InternalOntology::try_from(&onto).expect("convert");
++    assert!(ir.dropped.is_empty(), "{body}: {:?}", ir.dropped);
++    owl_dl_reasoner::is_consistent(&onto).expect("consistent")
++}
++
++fn assertion(t: &str) -> String {
++    format!(r#"DataPropertyAssertion(:p :a "{t}"^^xsd:dateTime)"#)
++}
++
++fn distinct(a: &str, b: &str) -> bool {
++    consistent(&format!("{} Negative{}", assertion(a), assertion(b)))
++}
++
++#[test]
++fn d14_and_calendar_rollover() {
++    for zone in ["Z", "", "+05:30", "-14:00"] {
++        assert!(!distinct(
++            &format!("2026-01-01T24:00:00{zone}"),
++            &format!("2026-01-02T00:00:00{zone}")
++        ));
++    }
++    for (a, b) in [
++        ("2024-02-28", "2024-02-29"),
++        ("2000-02-29", "2000-03-01"),
++        ("1900-02-28", "1900-03-01"),
++        ("2025-12-31", "2026-01-01"),
++    ] {
++        assert!(!distinct(
++            &format!("{a}T24:00:00.000Z"),
++            &format!("{b}T00:00:00+00:00")
++        ));
++    }
++}
++
++#[test]
++fn value_identity_includes_offset_and_fraction() {
++    let utc = "2026-01-02T00:00:00Z";
++    let east = "2026-01-02T01:00:00+01:00";
++    assert!(distinct(utc, east));
++    assert!(distinct(utc, "2026-01-02T00:00:00"));
++    assert!(!distinct(utc, "2026-01-02T00:00:00-00:00"));
++    assert!(!distinct(
++        "2026-01-02T00:00:00.50Z",
++        "2026-01-02T00:00:00.5Z"
++    ));
++    assert!(distinct(
++        "2026-01-02T00:00:00.500000000000000001Z",
++        "2026-01-02T00:00:00.5Z"
++    ));
++    assert!(!consistent(&format!(
++        "FunctionalDataProperty(:p) {} {}",
++        assertion(utc),
++        assertion(east)
++    )));
++}
++
++#[test]
++fn w3c_contradicting_datetime_restrictions() {
++    let accepts = |v: &str| {
++        consistent(&format!(
++            r#"
++        SubClassOf(:A DataAllValuesFrom(:p DatatypeRestriction(xsd:dateTime
++          xsd:minInclusive "2008-07-08T20:44:11.656+01:00"^^xsd:dateTime
++          xsd:maxInclusive "2008-10-08T20:44:11.656+01:00"^^xsd:dateTime)))
++        SubClassOf(:A DataHasValue(:p "{v}"^^xsd:dateTime))"#
++        ))
++    };
++    assert!(!accepts("2007-10-08T20:44:11.656+01:00"));
++    assert!(accepts("2008-07-08T19:44:11.656Z"));
++    assert!(accepts("2008-10-08T15:44:11.6560-04:00"));
++    assert!(!accepts("2008-10-08T19:44:11.656000000000001Z"));
++}
++
++#[test]
++fn mixed_timezone_order_is_strict_at_fourteen_hours() {
++    let accepts = |bound: &str, v: &str| {
++        consistent(&format!(
++            r#"
++        DataPropertyRange(:p DatatypeRestriction(xsd:dateTime xsd:minInclusive "{bound}"^^xsd:dateTime)) {}"#,
++            assertion(v)
++        ))
++    };
++    for (a, b) in [("Z", ""), ("", "Z")] {
++        let bound = format!("2026-01-01T00:00:00{a}");
++        assert!(!accepts(&bound, &format!("2026-01-01T14:00:00{b}")));
++        assert!(accepts(&bound, &format!("2026-01-01T14:00:00.001{b}")));
++    }
++}
++
++#[test]
++fn malformed_values_stay_dropped() {
++    for t in [
++        "2026-01-01T24:01:00",
++        "2026-01-01T24:00:01Z",
++        "2026-01-01T24:00:00.001Z",
++        "2026-02-29T24:00:00",
++        "2026-12-31T23:59:60Z",
++        "2026-01-01T00:00:00+14:01",
++        "2026-01-01T00:00:00-01:60",
++        "2026-01-01T00:00:00.Z",
++        "2026-01-01T00:00:00+1:00",
++    ] {
++        let ir =
++            owl_dl_core::InternalOntology::try_from(&ontology(&assertion(t))).expect("convert");
++        assert_eq!(ir.dropped.total(), 1, "{t}");
++    }
++}
++
++#[test]
++fn same_instant_different_offsets_at_exclusive_boundary() {
++    let range = r#"DataPropertyRange(:p DatatypeRestriction(xsd:dateTime
++        xsd:maxExclusive "2026-01-02T00:00:00Z"^^xsd:dateTime))"#;
++    let value = assertion("2026-01-01T19:00:00-05:00");
++    assert!(!consistent(&format!("{range} {value}")));
++    assert!(consistent(&format!(
++        "{} {value}",
++        range.replace("Exclusive", "Inclusive")
++    )));
++}
++
++#[test]
++fn zoned_and_local_points_meet_datetimestamp_differently() {
++    let range = "DataPropertyRange(:p xsd:dateTimeStamp)";
++    let local = "2026-01-01T12:00:00.01";
++    assert!(!consistent(&format!("{range} {}", assertion(local))));
++    assert!(consistent(&format!(
++        "{range} {}",
++        assertion(&format!("{local}Z"))
++    )));
++}

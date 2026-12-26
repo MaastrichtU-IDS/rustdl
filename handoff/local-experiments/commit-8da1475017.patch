@@ -1,0 +1,521 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index faf94215971dc92e6c02e5cf850d110c1c55a804..04485017e612fdd523da8fdeb70e6316b0905190 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -6,6 +6,11 @@ All notable changes to rustdl are documented here. Format is based on
+ 
+ ## [Unreleased]
+ 
++### Fixed
++- The experimental parent-label guard (`RUSTDL_WEDGE_EQUAL_PARENT_LABELS`, default off) now
++  covers the four reviewed rewrites of the return rule in stacked deliveries (#754, #661).
++  Both the guard and re-firing remain off by default.
++
+ ## [0.8.0] — 2026-12-22
+ 
+ ### Breaking
+diff --git a/crates/owl-dl-cli/tests/wedge_refire_all_cli.rs b/crates/owl-dl-cli/tests/wedge_refire_all_cli.rs
+index 586ad651f5766b9e7aad6f788c33d39f50a40958..c4c1d1ea73a91cb3e1b6b52bf5b18b266782e1b3 100644
+--- a/crates/owl-dl-cli/tests/wedge_refire_all_cli.rs
++++ b/crates/owl-dl-cli/tests/wedge_refire_all_cli.rs
+@@ -139,40 +139,139 @@ fn stacked_delivery_is_detected_even_with_refiring() {
+     }
+ }
+ 
+-/// #754, #661: known miss. `HermiT` still finds all five empty classes
+-/// when the return rule has a second premise. Retire this sentinel when
+-/// the guard covers that shape and require the complete answer instead.
++/// Original #794 review fixtures (6da694d). Only the three return rules
++/// and their side conditions differ from stacked.ofn. Preserve axiom order.
+ #[test]
+-fn known_miss_stacked_conjunctive_return_is_signalled() {
++fn three_rewritten_returns_match_hermit() {
++    let source = include_str!("fixtures/wedge_refire/stacked.ofn").replace("\r\n", "\n");
++    let original = "SubClassOf(:T3 ObjectAllValuesFrom(ObjectInverseOf(:k) :T2))
++SubClassOf(:T2 ObjectAllValuesFrom(ObjectInverseOf(:k) :T1))
++SubClassOf(:T1 ObjectAllValuesFrom(ObjectInverseOf(:k) :T0))
++";
++    assert_eq!(source.matches(original).count(), 1);
++    let path = std::env::temp_dir().join(format!("rustdl-754-review-{}.ofn", std::process::id()));
++    for (name, rules) in [
++        ("adv1_conj", "SubClassOf(ObjectIntersectionOf(:T3 :K2) ObjectAllValuesFrom(ObjectInverseOf(:k) :T2))
++SubClassOf(ObjectIntersectionOf(:T2 :K1) ObjectAllValuesFrom(ObjectInverseOf(:k) :T1))
++SubClassOf(ObjectIntersectionOf(:T1 :K0) ObjectAllValuesFrom(ObjectInverseOf(:k) :T0))
++"),
++        ("adv2b_disj", "SubClassOf(:T3 ObjectAllValuesFrom(ObjectInverseOf(:k) ObjectUnionOf(:T2 :Z)))
++SubClassOf(:T2 ObjectAllValuesFrom(ObjectInverseOf(:k) ObjectUnionOf(:T1 :Z)))
++SubClassOf(:T1 ObjectAllValuesFrom(ObjectInverseOf(:k) ObjectUnionOf(:T0 :Z)))
++Declaration(Class(:Z))
++DisjointClasses(:Z :K0)
++DisjointClasses(:Z :K1)
++DisjointClasses(:Z :U0)
++"),
++        ("adv3_atmost", "SubClassOf(:T3 ObjectIntersectionOf(ObjectSomeValuesFrom(ObjectInverseOf(:k) :T2) ObjectMaxCardinality(1 ObjectInverseOf(:k))))
++SubClassOf(:T2 ObjectIntersectionOf(ObjectSomeValuesFrom(ObjectInverseOf(:k) :T1) ObjectMaxCardinality(1 ObjectInverseOf(:k))))
++SubClassOf(:T1 ObjectIntersectionOf(ObjectSomeValuesFrom(ObjectInverseOf(:k) :T0) ObjectMaxCardinality(1 ObjectInverseOf(:k))))
++"),
++        ("adv7_parentconj", "SubClassOf(ObjectIntersectionOf(:K1 ObjectSomeValuesFrom(:k :T3)) :T2)
++SubClassOf(ObjectIntersectionOf(:K0 ObjectSomeValuesFrom(:k :T2)) :T1)
++SubClassOf(ObjectIntersectionOf(:U0 ObjectSomeValuesFrom(:k :T1)) :T0)
++"),
++        ("adv2_disj", "SubClassOf(:T3 ObjectAllValuesFrom(ObjectInverseOf(:k) ObjectUnionOf(:T2 :Z)))
++SubClassOf(:T2 ObjectAllValuesFrom(ObjectInverseOf(:k) ObjectUnionOf(:T1 :Z)))
++SubClassOf(:T1 ObjectAllValuesFrom(ObjectInverseOf(:k) ObjectUnionOf(:T0 :Z)))
++Declaration(Class(:Z))
++SubClassOf(:Z <http://www.w3.org/2002/07/owl#Nothing>)
++"),
++    ] {
++        let mut expected = set(&["G2", "P", "PM", "Q", "X"]);
++        if name == "adv2_disj" {
++            // This variant makes Z itself empty.
++            expected.insert("Z".to_owned());
++        }
++        std::fs::write(&path, source.replace(original, rules)).unwrap();
++        for refire in ["0", "1"] {
++            let v = classify_path(&path, &[
++                ("RUSTDL_WEDGE_EQUAL_PARENT_LABELS", "1"),
++                ("RUSTDL_WEDGE_REFIRE_ALL", refire),
++            ]);
++            assert_eq!(v["consistent"], true, "{name} refire={refire}");
++            assert_eq!(unsat(&v), expected, "{name} refire={refire}");
++        }
++    }
++    std::fs::remove_file(path).unwrap();
++}
++
++/// Known miss n2b (#754). `HermiT` also finds P, PM, Q and X empty.
++/// Replace the partial expectation when the unanchored return is handled.
++#[test]
++fn known_miss_n2b_unanchored_disjunction() {
+     let source = include_str!("fixtures/wedge_refire/stacked.ofn");
+     let rung = "SubClassOf(:T2 ObjectAllValuesFrom(ObjectInverseOf(:k) :T1))";
+     assert_eq!(source.matches(rung).count(), 1);
+-    let rewritten = source.replace(
+-        rung,
+-        "SubClassOf(ObjectIntersectionOf(:T2 :K1) ObjectAllValuesFrom(ObjectInverseOf(:k) :T1))",
+-    );
+-    let path =
+-        std::env::temp_dir().join(format!("rustdl-754-conjunction-{}.ofn", std::process::id()));
+-    std::fs::write(&path, rewritten).unwrap();
+-    let v = classify_path(
+-        &path,
+-        &[
+-            ("RUSTDL_WEDGE_EQUAL_PARENT_LABELS", "1"),
+-            ("RUSTDL_WEDGE_REFIRE_ALL", "1"),
+-            ("RUSTDL_WEDGE_BLOCK_VALIDATE", "1"),
+-        ],
+-    );
++    let path = std::env::temp_dir().join(format!("rustdl-754-n2b-{}.ofn", std::process::id()));
++    let rules = "Declaration(Class(:Z)) DisjointClasses(:K0 :Z)
++SubClassOf(ObjectSomeValuesFrom(:k :T2) ObjectUnionOf(:T1 :Z))";
++    std::fs::write(&path, source.replace(rung, rules)).unwrap();
++    let v = classify_path(&path, &[("RUSTDL_WEDGE_EQUAL_PARENT_LABELS", "1")]);
+     std::fs::remove_file(path).unwrap();
+     assert_eq!(v["consistent"], true);
+-    assert_eq!(unsat(&v), set(&["G2"]), "known miss changed: {v}");
+-    assert_eq!(v["completeness_guaranteed"], false);
+-    let flagged = v["wedge_block_validation"]["flagged_sat_classes"]
+-        .as_array()
+-        .unwrap();
+-    for name in ["P", "PM", "Q", "X"] {
+-        let iri = format!("http://ex/#{name}");
+-        assert!(flagged.iter().any(|c| c == &iri), "unflagged {name}: {v}");
++    assert_eq!(unsat(&v), set(&["G2"]));
++}
++
++/// #754, #661: only the constrained return rules empty all five classes.
++/// Check their satisfiable controls under both cache and refire settings.
++#[test]
++fn stacked_return_obligations_and_controls() {
++    let source = include_str!("fixtures/wedge_refire/stacked.ofn");
++    let rung = "SubClassOf(:T2 ObjectAllValuesFrom(ObjectInverseOf(:k) :T1))";
++    assert_eq!(source.matches(rung).count(), 1);
++    let path = std::env::temp_dir().join(format!("rustdl-754-returns-{}.ofn", std::process::id()));
++    for (positive, from, to) in [
++        (
++            "SubClassOf(ObjectIntersectionOf(:T2 :K1) ObjectAllValuesFrom(ObjectInverseOf(:k) :T1))",
++            ":K1",
++            ":Z",
++        ),
++        (
++            "DisjointClasses(:K0 :Z) SubClassOf(:T2 ObjectAllValuesFrom(ObjectInverseOf(:k) ObjectUnionOf(:T1 :Z)))",
++            "DisjointClasses(:K0 :Z) ",
++            "",
++        ),
++        (
++            "SubClassOf(:T2 ObjectIntersectionOf(ObjectSomeValuesFrom(ObjectInverseOf(:k) :T1) ObjectMaxCardinality(1 ObjectInverseOf(:k))))",
++            "Cardinality(1",
++            "Cardinality(2",
++        ),
++        (
++            "SubClassOf(ObjectIntersectionOf(:K0 ObjectSomeValuesFrom(:k :T2)) :T1)",
++            ":K0",
++            ":Z",
++        ),
++    ] {
++        for (replacement, expected) in [
++            (positive.to_owned(), set(&["G2", "P", "PM", "Q", "X"])),
++            (positive.replace(from, to), set(&[])),
++        ] {
++            let text = source.replace(rung, &format!("Declaration(Class(:Z)) {replacement}"));
++            std::fs::write(&path, text).unwrap();
++            for refire in ["0", "1"] {
++                for caches in ["0", "1"] {
++                    let v = classify_path(
++                        &path,
++                        &[
++                            ("RUSTDL_WEDGE_EQUAL_PARENT_LABELS", "1"),
++                            ("RUSTDL_WEDGE_REFIRE_ALL", refire),
++                            ("RUSTDL_WEDGE_BLOCK_VALIDATE", "1"),
++                            ("RUSTDL_WEDGE_BLOCK_WITNESS", caches),
++                            ("RUSTDL_WEDGE_BLOCK_MEMO", caches),
++                        ],
++                    );
++                    assert_eq!(v["consistent"], true);
++                    assert_eq!(
++                        unsat(&v),
++                        expected,
++                        "{replacement} refire={refire} caches={caches}"
++                    );
++                }
++            }
++        }
+     }
++    std::fs::remove_file(path).unwrap();
+ }
+ 
+ /// #754, #661: the scoped guard and generation schedule recover both deliveries.
+diff --git a/crates/owl-dl-tableau/src/hyper.rs b/crates/owl-dl-tableau/src/hyper.rs
+index 0547c5405b6ab0b87a52c5a8884dd73c1c37072a..e10f9d08e42391ea732d4bd42daf24af1e09cf6a 100644
+--- a/crates/owl-dl-tableau/src/hyper.rs
++++ b/crates/owl-dl-tableau/src/hyper.rs
+@@ -3196,7 +3196,7 @@ impl<'c> HyperEngine<'c> {
+ 
+     /// #754: callers have established child label inclusion. For equal
+     /// children require equal parents, since a second delivery can still
+-    /// arrive. For strict inclusion check only direct backwards obligations
++    /// arrive. For strict inclusion check possible backwards obligations
+     /// from surplus blocker labels. This is a guard, not a model certificate.
+     fn parent_labels_match(
+         &self,
+@@ -3233,45 +3233,121 @@ impl<'c> HyperEngine<'c> {
+             ] {
+                 let extra = ClauseIndexDelta::trigger_pos(delta, key).map(|i| &delta[i].1);
+                 for &ci in base.get(key).into_iter().chain(extra).flatten() {
+-                    if self.forces_parent_label(ci, edge, parent, candidate) {
++                    if self.may_deliver_parent_label(ci, edge, surplus, blocker, parent, candidate)
++                    {
+                         *obligation = true;
+                         return false;
+                     }
+                 }
+             }
+         }
++        // Non-Horn clauses bypass the ordinary trigger lists. Check
++        // their child anchors once per candidate, not per surplus label.
++        for &(ci, anchor) in self
++            .indexes
++            .nonhorn
++            .iter()
++            .chain(&self.extra_indexes.nonhorn)
++        {
++            if let Some(label) = anchor
++                && blocker.has(label)
++                && !child.has(label)
++                && self.may_deliver_parent_label(ci, edge, label, blocker, parent, candidate)
++            {
++                *obligation = true;
++                return false;
++            }
++        }
+         true
+     }
+ 
+-    /// Does C(child) and the generating edge imply D(parent) where only
+-    /// the blocker's parent has D? Check the signed role in body order.
+-    fn forces_parent_label(
++    /// #754: test a possible transfer on the candidate pair, binding
++    /// the two variables by the signed generating edge. A disjunct that
++    /// the older parent chose need not be forced. Refusing the block
++    /// leaves that choice to the ordinary calculus, never adds a label.
++    fn may_deliver_parent_label(
+         &self,
+         ci: usize,
+         edge: Role,
++        surplus: ClassId,
++        blocker: &HyperNode,
+         parent: &[ClassId],
+         candidate: &[ClassId],
+     ) -> bool {
+         let clause = self.clause(ci);
+-        let [Atom::Class(dst, target)] = clause.head.as_slice() else {
+-            return false;
+-        };
+-        let ([Atom::Class(_, source), Atom::Role(required, from, to)]
+-        | [Atom::Role(required, from, to), Atom::Class(_, source)]) = clause.body.as_slice()
+-        else {
++        let missing = |label: &ClassId| !parent.contains(label) && candidate.contains(label);
++        if let [Atom::Exists(role, filler, var) | Atom::AtLeast(role, Some(filler), 1.., var)] =
++            clause.head.as_slice()
++        {
++            // The parent is already a successor along the reverse edge.
++            // A matching maximum forces the existential witness to be it.
++            return missing(filler)
++                && role_matches(edge.flip(), *role, self.sub_roles.as_ref())
++                && matches!(clause.body.as_slice(), [Atom::Class(label, v)] if *label == surplus && v == var)
++                && self.has_return_maximum(surplus, *role);
++        }
++        let Some(Atom::Class(_, target)) = clause.head.first() else {
+             return false;
+         };
+-        if source == target || parent.contains(dst) || !candidate.contains(dst) {
++        let mut chosen = false;
++        for head in &clause.head {
++            let Atom::Class(label, var) = head else {
++                return false;
++            };
++            if var != target || parent.contains(label) {
++                return false;
++            }
++            chosen |= missing(label);
++        }
++        if !chosen {
+             return false;
+         }
+-        let role = if from == source && to == target {
+-            edge.flip()
+-        } else if to == source && from == target {
+-            edge
++        let Some((required, from, to)) = clause.body.iter().find_map(|a| match a {
++            Atom::Role(role, from, to) => Some((*role, *from, *to)),
++            _ => None,
++        }) else {
++            return false;
++        };
++        let (source, actual) = if to == *target && from != to {
++            (from, edge.flip())
++        } else if from == *target && from != to {
++            (to, edge)
+         } else {
+             return false;
+         };
+-        role_matches(role, *required, self.sub_roles.as_ref())
++        if !role_matches(actual, required, self.sub_roles.as_ref()) {
++            return false;
++        }
++        let mut trigger = false;
++        for atom in &clause.body {
++            match atom {
++                Atom::Class(label, v) if *v == source && blocker.has(*label) => {
++                    trigger |= *label == surplus;
++                }
++                Atom::Class(label, v) if v == target && parent.contains(label) => {}
++                Atom::Role(r, a, b) if (*r, *a, *b) == (required, from, to) => {}
++                _ => return false,
++            }
++        }
++        trigger
++    }
++
++    fn has_return_maximum(&self, trigger: ClassId, role: Role) -> bool {
++        let key = trigger.index() as usize;
++        let delta = &self.extra_indexes.x_trigger;
++        let extra = ClauseIndexDelta::trigger_pos(delta, key).map(|i| &delta[i].1);
++        self.indexes
++            .x_trigger
++            .get(key)
++            .into_iter()
++            .chain(extra)
++            .flatten()
++            .any(|&ci| {
++                let cl = self.clause(ci);
++                matches!((cl.body.as_slice(), cl.head.as_slice()),
++                ([Atom::Class(label, v)], [Atom::AtMost(r, None, 1, w)])
++                    if *label == trigger && v == w && *r == role)
++            })
+     }
+ 
+     /// #765: a generated sibling may already have merged into the parent.
+diff --git a/docs/known-limitations/wedge-stacked-delivery.md b/docs/known-limitations/wedge-stacked-delivery.md
+index e65ab5d3e5f6a75075d2c76402734d65d385f3a5..fb448a4b3f1a6dcdc579fc5f48538384353d6ab6 100644
+--- a/docs/known-limitations/wedge-stacked-delivery.md
++++ b/docs/known-limitations/wedge-stacked-delivery.md
+@@ -21,22 +21,24 @@ the guard applies two rules.
+ 
+ - Equal child labels require equal parent labels.
+ - When the blocker has extra labels, reject the block if a surplus class
+-  would send a missing fact to the parent over the generating edge.
+-  The check covers a direct Horn rule with one class and one role in the
+-  body and a class on the opposite endpoint in the head. The destination
+-  must be present on the blocker's parent. Role matching uses the hierarchy
+-  available to the engine.
++  could deliver a missing fact already present on the older parent.
++  Match a single generating edge in either direction under the role hierarchy.
++  Check class premises against the blocker and the shared parent labels.
++  For an indexed disjunction of named classes, a choice on the older parent matters
++  only if the younger parent has no disjunct yet. An existential on the
++  reverse edge can also deliver its filler when the same trigger imposes
++  an unqualified maximum of one on that role. The guard refuses reuse and
++  leaves inference and branch selection to the normal rules.
+ 
+ When the child gains a surplus class, that class no longer distinguishes
+ the blocker. A cached negative decision must therefore be invalidated
+ even by a write to the child itself. The default subset rule keeps its
+ existing cache behaviour.
+ 
+-### Known misses with the guard enabled
++### Return rules covered by the prototype
+ 
+-The backwards check in `forces_parent_label` depends on the shape of the
+-lowered clause. The 43/43 result covers the tested pattern. It does not
+-establish completeness for stacked delivery. The [#794 review](https://github.com/MaastrichtU-IDS/rustdl/pull/794#issuecomment-7912394944)
++The guard still depends on the lowered clauses. Multi-edge joins and
++indirect proofs of functionality remain outside this check. The [#794 review](https://github.com/MaastrichtU-IDS/rustdl/pull/794#issuecomment-7912394944)
+ reports four variants of the return rung `T2 ⊑ ∀k⁻.T1` with the same five
+ unsatisfiable classes under HermiT (`G2 P PM Q X`).
+ 
+@@ -45,11 +47,34 @@ unsatisfiable classes under HermiT (`G2 P PM Q X`).
+ - `T2 ⊑ ∃k⁻.T1 ⊓ ≤1 k⁻`
+ - `K0 ⊓ ∃k.T2 ⊑ T1`
+ 
+-These are fixture-specific variants. The formulas need not be equivalent
+-in isolation. Each still misses `P PM Q X` with the guard on. The CLI test
+-`known_miss_stacked_conjunctive_return_is_signalled` constructs the first
+-variant from `stacked.ofn` and checks that validation flags all four
+-classes with both switches enabled.
++The CLI test `stacked_return_obligations_and_controls` reconstructs
++these variants from `stacked.ofn`. The disjunctive example includes
++`DisjointClasses(:K0 :Z)`. Without that constraint the parent may choose
++`Z`, and HermiT finds all classes satisfiable. The test keeps that case
++as a control. Run `scripts/check-wedge-754.py` with `--rewrites` to
++compare the four pairs across multiple ladder shapes and depths.
++
++### Known misses
++
++The four reviewed rewrites pass, but equivalent disjunctions can still
++miss P, PM, Q and X with the guard on. HermiT reports all five including
++G2. With K0 disjoint from Z, the following give only G2 in the review:
++
++- n2b: `∃k.T2 ⊑ T1 ⊔ Z`
++- n2: `K0 ⊓ ∃k.T2 ⊑ T1 ⊔ Z`
++- n1 and n1b: `T2 ⊓ K1 ⊑ ∀k⁻.(T1 ⊔ Z)` in either conjunct order.
++
++The non-Horn scan uses the first X class atom as its index. It can miss
++a surplus label on another variable or later in the body, or a rule with
++no such index. The reverse witness check requires the same trigger,
++identical role and an unqualified maximum of one. It does not cover a
++superclass bound (`Mx ⊑ ≤1 k⁻`), `InverseFunctionalObjectProperty(:k)`
++or a qualified bound (`≤1 k⁻.K`).
++
++With both flags on, `g363n-case-00292` and `g363u-case-00604` timed out
++at 120 seconds in the review net. This predates #807 (see #808).
++The review measured 7.78 versus 7.14 CPU seconds on galen with the guard
++enabled (about 9% above base). Both flags remain off by default.
+ 
+ ### Consistency verification
+ 
+@@ -67,7 +92,7 @@ its parent. The other has not. The guard refuses to reuse the first
+ successor. Once the second branch catches up, the final graph no
+ longer exposes that difference.
+ 
+-If a blocking scan encounters a direct backwards obligation and finds
++If a blocking scan encounters a possible backwards obligation and finds
+ no blocker, remember the need for verification for this decision.
+ The signal survives backtracking conservatively and resets on the next
+ decision. Diagnostic scans do not set it. It requests the same bounded
+@@ -156,9 +181,15 @@ Node numbers are diagnostic and can change with ordering.
+ ## Controlled comparisons
+ 
+ The [independent review](https://github.com/MaastrichtU-IDS/rustdl/pull/794#issuecomment-7912394944)
+-checked the review host's 152 HermiT-adjudicated canaries. The guard
+-matched 152/152, compared with 100–124 with it off. The host also holds
+-the original variants. The 36 cases below are separate reconstructions.
++checked 152 HermiT-adjudicated canaries. On the same files (fixture
++commit `6da694d`), the extended guard matched 152/152 at both re-firing
++settings. With the guard off, 100 matched without re-firing and 124 with it.
++The 36 cases below are separate reconstructions.
++
++`three_rewritten_returns_match_hermit` replaces three successive return
++rules in `stacked.ofn` with the original review variants. It includes
++both disjunctive versions. One makes Z empty and the other only excludes
++Z from the relevant parents. Only the first adds Z to the unsatisfiable set.
+ 
+ For each of `vA_min`, `vB_inv`,
+ `late1_enc` and `advR`, replace the U0 demand as above, preserving its
+diff --git a/scripts/check-wedge-754.py b/scripts/check-wedge-754.py
+index 5aad5b026b5e1c5a87b2087bebe7d89e92373e55..b3a43085fc7e4f0daa838c1e3e597c47537358ba 100644
+--- a/scripts/check-wedge-754.py
++++ b/scripts/check-wedge-754.py
+@@ -36,6 +36,33 @@ def cases(directory):
+         yield FIXTURES / "nonsimple_tableau" / f"{name}.ofn"
+ 
+ 
++def rewrites(directory):
++    """Four bases × five depths × four positive/negative return pairs."""
++    rung = "SubClassOf(:T2 ObjectAllValuesFrom(ObjectInverseOf(:k) :T1))"
++    returns = {
++        "child": "SubClassOf(ObjectIntersectionOf(:T2 :K1) ObjectAllValuesFrom(ObjectInverseOf(:k) :T1))",
++        "choice": "DisjointClasses(:K0 :Z) SubClassOf(:T2 ObjectAllValuesFrom(ObjectInverseOf(:k) ObjectUnionOf(:T1 :Z)))",
++        "unique": "SubClassOf(:T2 ObjectIntersectionOf(ObjectSomeValuesFrom(ObjectInverseOf(:k) :T1) ObjectMaxCardinality(1 ObjectInverseOf(:k))))",
++        "parent": "SubClassOf(ObjectIntersectionOf(:K0 ObjectSomeValuesFrom(:k :T2)) :T1)",
++    }
++    controls = {
++        "child": returns["child"].replace(":K1", ":Z"),
++        "choice": returns["choice"].replace("DisjointClasses(:K0 :Z) ", ""),
++        "unique": returns["unique"].replace("Cardinality(1", "Cardinality(2"),
++        "parent": returns["parent"].replace(":K0", ":Z"),
++    }
++    for path in cases(directory):
++        if path.parent != directory or path.stem[-1] not in "45678":
++            continue
++        source = path.read_text()
++        assert source.count(rung) == 1
++        for suffix, variants in [("", returns), ("_ctl", controls)]:
++            for key, expr in variants.items():
++                target = directory / f"{path.stem}_{key}{suffix}.ofn"
++                target.write_text(source.replace(rung, "Declaration(Class(:Z)) " + expr))
++                yield target
++
++
+ def compare(args, path):
+     output = subprocess.check_output(
+         ["java", "-cp", args.robot, "org.semanticweb.HermiT.cli.CommandLine", "-U", path.resolve()],
+@@ -43,7 +70,7 @@ def compare(args, path):
+     ).splitlines()
+     assert "owl:Nothing" in output[1]
+     expected = sorted(re.split("[:#]", x.strip().rstrip(">"))[-1] for x in output[2:] if x.strip())
+-    assert expected == ([] if path.stem == "late1_ctl" else ["G2", "P", "PM", "Q", "X"])
++    assert expected == ([] if path.stem.endswith("_ctl") else ["G2", "P", "PM", "Q", "X"])
+     for refire in ("0", "1"):
+         for arm in ("base", "default", "off", "on", "validate", "scan"):
+             env = {k: v for k, v in os.environ.items() if not k.startswith("RUSTDL_")}
+@@ -64,7 +91,7 @@ def compare(args, path):
+                 if arm in ("base", "default", "off"):
+                     raise
+                 print(path.stem, refire, arm, "timeout")
+-                continue
++                raise
+             if arm == "base":
+                 base = result
+             if arm in ("default", "off"):
+@@ -73,14 +100,18 @@ def compare(args, path):
+                 check = result["wedge_block_validation"]
+                 print(path.stem, refire, "exits", check["sat_exits"], check["validated"], check["invalid"])
+             actual = sorted(x.split("#")[-1] for x in result["unsatisfiable"])
+-            print(path.stem, refire, arm, "match" if result["consistent"] and actual == expected else "miss")
++            matched = result["consistent"] and actual == expected
++            print(path.stem, refire, arm, "match" if matched else "miss")
++            if arm in ("on", "validate", "scan") and not matched:
++                raise SystemExit(f"{path.stem} refire={refire} {arm}: expected {expected}, got {actual}, consistent={result['consistent']}")
+ 
+ 
+ if __name__ == "__main__":
+     parser = argparse.ArgumentParser(description=__doc__)
+     for arg in ("base", "head", "robot"):
+         parser.add_argument(arg)
++    parser.add_argument("--rewrites", action="store_true", help="run the 160 return variants instead")
+     args = parser.parse_args()
+     with tempfile.TemporaryDirectory() as tmp:
+-        for fixture in cases(Path(tmp)):
++        for fixture in (rewrites if args.rewrites else cases)(Path(tmp)):
+             compare(args, fixture)

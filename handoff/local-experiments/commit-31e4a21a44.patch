@@ -1,0 +1,44 @@
+diff --git a/crates/owl-dl-cli/tests/finite_model_cli.rs b/crates/owl-dl-cli/tests/finite_model_cli.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..97e1781b13174f1ebdafe9ca3cc4ebf3edb758fd
+--- /dev/null
++++ b/crates/owl-dl-cli/tests/finite_model_cli.rs
+@@ -0,0 +1,38 @@
++//! Check that the CLI distinguishes an exhausted budget from a verified model.
++use std::process::Command;
++
++#[test]
++fn webont_606_needs_evidence_to_clear_incomplete() {
++    let path = concat!(
++        env!("CARGO_MANIFEST_DIR"),
++        "/../owl-dl-reasoner/tests/fixtures/finite_consistency/606.ofn"
++    );
++    for (budget, incomplete) in [("0", true), ("500", false)] {
++        let mut cmd = Command::new(env!("CARGO_BIN_EXE_rustdl"));
++        for (key, _) in std::env::vars_os() {
++            if key.to_string_lossy().starts_with("RUSTDL_") {
++                cmd.env_remove(key);
++            }
++        }
++        let out = cmd
++            .args(["consistent", "--json", path])
++            .env("RUSTDL_CONSISTENCY_FALLBACK_MS", budget)
++            .env("RUSTDL_TRACE", "1")
++            .output()
++            .expect("run rustdl");
++        let trace = String::from_utf8_lossy(&out.stderr);
++        assert_eq!(
++            out.status.code(),
++            Some(if incomplete { 3 } else { 0 }),
++            "{trace}"
++        );
++        let result: serde_json::Value = serde_json::from_slice(&out.stdout).expect("JSON verdict");
++        assert_eq!(result["incomplete"], incomplete, "{trace}");
++        assert_eq!(result["consistent"], true);
++        assert_eq!(result["relies_on_trusted_consistency"], false);
++        assert_eq!(
++            trace.contains("verified finite model of size 1"),
++            !incomplete
++        );
++    }
++}

@@ -1,0 +1,916 @@
+diff --git a/experiments/profile777/README.md b/experiments/profile777/README.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..779697c2e167101dc6fb942f208beb2272c66dc2
+--- /dev/null
++++ b/experiments/profile777/README.md
+@@ -0,0 +1,24 @@
++# GO-basic snapshot profile, 2026-12-21
++
++Local measurement only. Base 1c27840, harness and reference logs 5857473. The four GO releases, JVM conversion and machine are documented in the benchmark PR #805. No changes proposed to the production protocol here.
++
++Over three rotated runs of the three updates, the unmodified command took 630.624 ms median, the full snapshot prototype took 132.417 ms and the existing apply command took 54.671 ms. The latter excludes computing changes. Measured from the first request write through receipt of the full response, one Rayon worker. Each response matched the corresponding fresh RustDL digest and signature in the benchmark, including the unsatisfiable set and consistency. An extra run with CHECK_SOURCE compared the entire prototype source against a full parse after every transition (verify.times records size, missing and extra). The separate alternating RSS runs used wait4 for each process, yielding maxima of 1463 vs 1176 MiB, and median sequence CPU 2.99 vs 1.47 seconds.
++
++The original instrumented run (phases.log) averaged 644 ms. Of those, 460 ms went to OFN reading and set construction, 24 to JSON, 2 to import checking, 62 to depth scans and source comparison, 50 to advancing the session, 29 to cleanup and other work, 1 to output, 16 to residual transport and scheduling. Use means for additive attribution. Profile timestamps include instrumentation costs.
++
++The probe uses exact block equality, parses changed blocks and removes common parsed axioms before applying the delta. Its splitter assumes the layout of the four observed ROBOT exports, identical prefixes, unique independently parseable groups, and no anonymous identity complications. It deliberately does not implement a general parser or safe fallback. Do not deploy it. A production version needs parser-certified record boundaries, multiplicity tracking for duplicate or semantically identical syntax, prefix and anonymous identity invalidation, atomic cache updates and fallback for unsupported inputs and mixed apply/replace.
++
++## Local rerun
++
++The Python drivers expect a scratch directory with the four m32026-*.ofn inputs one level above, a sibling comparison777 checkout of #805, and a release binary rustdl-802 from 1c27840. Copy the drivers there. The fast.patch contains the instrumented prototype against 1c27840. In a disposable checkout, apply it with git apply, build with cargo build --offline --release -p owl-dl-cli --bin rustdl and copy the executable to the scratch directory as fast. For the original profile binary apply profile.patch alone to a clean base and build the same way, copying the executable as profile.
++
++```sh
++python3 prepare.py
++python3 measure.py 3 profile >phases.log
++CHECK_SOURCE=1 python3 measure.py 1 fast >validate.log
++cp fast0.times verify.times
++python3 measure.py 3 rustdl-802 fast apply >finalprofile.log
++python3 phases.py phases.log profile
++python3 phases.py finalprofile.log fast
++python3 rss.py 3 rustdl-802 fast >rss.log
++```
+diff --git a/experiments/profile777/fast.patch b/experiments/profile777/fast.patch
+new file mode 100644
+index 0000000000000000000000000000000000000000..57d7bff8042874e89919ae27701b68e831984b6d
+--- /dev/null
++++ b/experiments/profile777/fast.patch
+@@ -0,0 +1,252 @@
++diff --git a/Cargo.lock b/Cargo.lock
++index c7bf448..0af260c 100644
++--- a/Cargo.lock
+++++ b/Cargo.lock
++@@ -886,6 +886,7 @@ dependencies = [
++  "anyhow",
++  "clap",
++  "horned-owl",
+++ "memchr",
++  "mimalloc",
++  "owl-dl-core",
++  "owl-dl-reasoner",
++diff --git a/crates/owl-dl-cli/Cargo.toml b/crates/owl-dl-cli/Cargo.toml
++index d4e033e..cb19944 100644
++--- a/crates/owl-dl-cli/Cargo.toml
+++++ b/crates/owl-dl-cli/Cargo.toml
++@@ -24,6 +24,7 @@ name = "rustdl"
++ path = "src/main.rs"
++ 
++ [dependencies]
+++memchr = "2"
++ owl-dl-core.workspace = true
++ owl-dl-reasoner.workspace = true
++ owl-dl-verify.workspace = true
++diff --git a/crates/owl-dl-cli/src/incremental.rs b/crates/owl-dl-cli/src/incremental.rs
++index 60b61b5..b83442b 100644
++--- a/crates/owl-dl-cli/src/incremental.rs
+++++ b/crates/owl-dl-cli/src/incremental.rs
++@@ -10,6 +10,11 @@ use serde::Deserialize;
++ use serde_json::{Value, json};
++ use std::io::{self, BufRead, Read, Write};
++ 
+++fn tick(label: &str) {
+++    thread_local! { static T: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) }; }
+++    let now=std::time::Instant::now();
+++    if let Some(t)=T.with(|v| v.replace(Some(now))) { eprintln!("PH {} {}",label,now.duration_since(t).as_secs_f64()*1000.); }
+++}
++ const MAX_LINE: u64 = 256 << 20;
++ 
++ #[derive(Deserialize)]
++@@ -37,12 +42,14 @@ fn parse(text: &str) -> Result<SetOntology<RcStr>> {
++     let (source, _): (SetOntology<RcStr>, _) =
++         read(&mut text.as_bytes(), ParserConfiguration::default())
++             .map_err(|e| anyhow::anyhow!("invalid functional syntax: {e}"))?;
+++    tick("parse");
++     ensure!(
++         !source
++             .iter()
++             .any(|a| matches!(a.component, Component::Import(_))),
++         "supply a flattened ontology without imports"
++     );
+++    tick("imports");
++     Ok(source)
++ }
++ 
++@@ -110,9 +117,19 @@ fn edit(session: &mut ElSession, request: Request) -> Result<Option<u64>> {
++ // Keep parsing and transaction errors separate from output failures. Once a
++ // commit succeeds a broken pipe must terminate the service, never emit a
++ // second error frame suggesting that the edit rolled back.
++-fn transact(state: &mut Option<ElSession>, line: &[u8]) -> Result<(bool, Option<u64>)> {
++-    let request = serde_json::from_slice(line)?;
+++include!("probe.rs");
+++fn transact(previous:&mut Option<Snapshot>,state: &mut Option<ElSession>, line: &[u8]) -> Result<(bool, Option<u64>)> {
+++    let request = serde_json::from_slice(line)?; tick("json");
++     if let Some(session) = state {
+++        if let Request::Replace {functional_syntax,base_revision}=request {
+++            ensure!(base_revision==session.revision(),"stale");
+++            let new=Snapshot::new(functional_syntax);
+++            tick("scan");
+++            fast(session,previous.as_ref().unwrap(),&new)?;
+++            *previous=Some(new);
+++            return Ok((false,Some(base_revision)));
+++        }
+++        ensure!(!matches!(request,Request::Apply{..}),"replace-only probe");
++         let stats = matches!(request, Request::Stats {});
++         Ok((stats, edit(session, request)?))
++     } else {
++@@ -120,6 +137,7 @@ fn transact(state: &mut Option<ElSession>, line: &[u8]) -> Result<(bool, Option<
++             anyhow::bail!("init required");
++         };
++         *state = Some(ElSession::new(parse(&functional_syntax)?)?);
+++        *previous=Some(Snapshot::new(functional_syntax));
++         Ok((false, None))
++     }
++ }
++@@ -179,6 +197,7 @@ fn payload_limit_excludes_lf() {
++ pub(super) fn run() -> Result<()> {
++     let mut input = io::stdin().lock();
++     let mut out = io::BufWriter::new(io::stdout().lock());
+++    let mut previous=None;
++     let mut state = None;
++     loop {
++         let mut line = Vec::new();
++@@ -189,14 +208,16 @@ pub(super) fn run() -> Result<()> {
++         if size == 0 {
++             return Ok(());
++         }
+++        tick("input");
++         let result = if oversized(&line, MAX_LINE) {
++             if !line.ends_with(b"\n") {
++                 input.skip_until(b'\n')?;
++             }
++             Err(anyhow::anyhow!("request exceeds 256 MiB"))
++         } else {
++-            transact(&mut state, &line)
+++            transact(&mut previous,&mut state, &line)
++         };
+++        tick("session");
++         match result {
++             Ok((stats, base)) => {
++                 respond(&mut out, state.as_ref().expect("initialized"), stats, base)?;
++@@ -210,6 +231,6 @@ pub(super) fn run() -> Result<()> {
++             )?,
++         }
++         writeln!(out)?;
++-        out.flush()?;
+++        out.flush()?; tick("output");
++     }
++ }
++diff --git a/crates/owl-dl-cli/src/probe.rs b/crates/owl-dl-cli/src/probe.rs
++new file mode 100644
++index 0000000..8627763
++--- /dev/null
+++++ b/crates/owl-dl-cli/src/probe.rs
++@@ -0,0 +1,75 @@
+++// Measurement prototype confined to the four ROBOT GO exports. Blank lines
+++// are NOT a general OFN record boundary. Never ship this splitter as-is.
+++struct Snapshot {
+++    text: String,
+++    offsets: Vec<std::ops::Range<usize>>,
+++    prefix: usize,
+++    header: usize,
+++}
+++impl Snapshot {
+++    fn new(text:String)->Self {
+++        let prefix=text.find("Ontology(").unwrap();
+++        let header=text.find("Declaration(").unwrap();
+++        let body=&text[header..text.rfind(')').unwrap()];
+++        let mut offsets=vec![];
+++        let mut save=|s:&str| {
+++            let start=s.as_ptr() as usize-text.as_ptr() as usize;
+++            offsets.push(start..start+s.len());
+++        };
+++        let mut start=0;
+++        for end in memchr::memmem::find_iter(body.as_bytes(),b"\n\n").chain([body.len()]) {
+++            let chunk=body[start..end].trim();
+++            start=end+2;
+++            if chunk.starts_with("Declaration(") {
+++                for line in chunk.lines() {save(line)}
+++            } else if !chunk.is_empty() {save(chunk)}
+++        }
+++        Self{text,offsets,prefix,header}
+++    }
+++    fn chunks(&self)->impl Iterator<Item=&str> {
+++        self.offsets.iter().map(|r| &self.text[r.clone()])
+++    }
+++}
+++#[derive(Eq,PartialEq)]
+++struct Block<'a>(&'a str);
+++impl std::hash::Hash for Block<'_> {
+++    fn hash<H:std::hash::Hasher>(&self,h:&mut H){
+++        let s=self.0.as_bytes();
+++        h.write_usize(s.len());
+++        h.write(&s[..s.len().min(64)]);
+++    }
+++}
+++fn diff(old:&Snapshot,new:&Snapshot)->Result<(String,String)> {
+++    ensure!(old.text[..old.prefix]==new.text[..new.prefix],"prefix changed");
+++    let mut before=old.text[..old.header].to_string();
+++    let mut after=new.text[..new.header].to_string();
+++    let mut pending=std::collections::HashMap::with_capacity(old.offsets.len());
+++    for (i,s) in old.chunks().enumerate(){ pending.insert(Block(s),i); }
+++    let mut matched=vec![false;old.offsets.len()];
+++    for s in new.chunks(){
+++        if let Some(&i)=pending.get(&Block(s)) {matched[i]=true;}
+++        else {after.push_str(s); after.push('\n');}
+++    }
+++    for (s,m) in old.chunks().zip(matched){if !m {before.push_str(s); before.push('\n');}}
+++    before.push(')'); after.push(')');
+++    Ok((after,before))
+++}
+++fn fast(session:&mut ElSession,old:&Snapshot,new:&Snapshot)->Result<()> {
+++    let (a,b)=diff(old,new)?;
+++    tick("diff");
+++    let add=parse(&a)?;
+++    let del=parse(&b)?;
+++    let only_add=add.iter().filter(|x| !del.i().contains(x)).cloned().collect();
+++    let only_del=del.iter().filter(|x| !add.i().contains(x)).cloned().collect();
+++    tick("filter");
+++    session.apply(&only_add,&only_del)?;
+++    tick("apply");
+++    if std::env::var_os("CHECK_SOURCE").is_some(){
+++        let src=parse(&new.text)?;
+++        session.assert_exact(&src);
+++        let id=session.revision()-1;
+++        std::fs::write(format!("add{id}.ofn"),a)?;
+++        std::fs::write(format!("del{id}.ofn"),b)?;
+++    }
+++    Ok(())
+++}
++diff --git a/crates/owl-dl-reasoner/src/classify/session.rs b/crates/owl-dl-reasoner/src/classify/session.rs
++index 3bbaa53..fdb804a 100644
++--- a/crates/owl-dl-reasoner/src/classify/session.rs
+++++ b/crates/owl-dl-reasoner/src/classify/session.rs
++@@ -617,3 +617,11 @@ fn update_rows(
++ 
++ #[cfg(test)]
++ mod tests;
+++impl ElSession {
+++    pub fn assert_exact(&self,other:&Onto) {
+++        let lost=other.iter().filter(|x|!self.source.i().contains(x)).count();
+++        let extra=self.source.iter().filter(|x|!other.i().contains(x)).count();
+++        eprintln!("SOURCE {} {} {}",other.iter().count(),lost,extra);
+++        assert_eq!((lost,extra),(0,0));
+++    }
+++}
++diff --git a/crates/owl-dl-reasoner/src/classify/session/revision.rs b/crates/owl-dl-reasoner/src/classify/session/revision.rs
++index 803f823..a39c5be 100644
++--- a/crates/owl-dl-reasoner/src/classify/session/revision.rs
+++++ b/crates/owl-dl-reasoner/src/classify/session/revision.rs
++@@ -27,6 +27,7 @@ impl ElSession {
++         let depth = owl_dl_core::nesting::nesting_depth(&next)
++             .max(owl_dl_core::nesting::nesting_depth(&self.source));
++         owl_dl_core::nesting::with_stack_for_depth(depth, || {
+++            eprintln!("AT depth {}",start.elapsed().as_secs_f64()*1000.);
++             let mut additions = Vec::new();
++             for a in &next {
++                 if metadata(&a.component) {
++@@ -39,6 +40,7 @@ impl ElSession {
++                     additions.push(a.clone());
++                 }
++             }
+++            eprintln!("AT add {}",start.elapsed().as_secs_f64()*1000.);
++             let old = std::mem::replace(&mut self.source, next);
++             let deleted: Vec<_> = old
++                 .iter()
++@@ -46,6 +48,7 @@ impl ElSession {
++                 .map(|a| &a.component)
++                 .collect();
++             let added: Vec<_> = additions.iter().collect();
+++            eprintln!("AT diff {}",start.elapsed().as_secs_f64()*1000.);
++             let outcome = self.advance(&added, &deleted, start);
++             if outcome.is_err() {
++                 self.source = old;
++@@ -55,6 +58,7 @@ impl ElSession {
++             if self.check_fresh && outcome.is_ok() {
++                 self.assert_fresh();
++             }
+++            eprintln!("AT advance {}",start.elapsed().as_secs_f64()*1000.);
++             outcome
++         })
++     }
+diff --git a/experiments/profile777/fast0.times b/experiments/profile777/fast0.times
+new file mode 100644
+index 0000000000000000000000000000000000000000..809c759a15fca95c2b995155a9e45b27d76e87d5
+--- /dev/null
++++ b/experiments/profile777/fast0.times
+@@ -0,0 +1,41 @@
++PH json 24.04
++PH parse 486.168791
++PH imports 2.231042
++PH session 587.3540830000001
++PH output 14.970459
++PH input 169.111166
++PH json 23.809459
++PH scan 2.983458
++PH diff 12.455458
++PH parse 14.910584
++PH imports 0.057
++PH parse 13.846166
++PH imports 0.060667
++PH filter 5.36
++PH apply 38.123917
++PH session 1.405541
++PH output 1.303292
++PH input 137.43408300000002
++PH json 21.925542
++PH scan 2.702333
++PH diff 12.353375
++PH parse 5.49675
++PH imports 0.029459
++PH parse 5.105290999999999
++PH imports 0.021292
++PH filter 1.7135
++PH apply 66.650208
++PH session 0.591792
++PH output 0.330917
++PH input 135.179083
++PH json 22.416249999999998
++PH scan 2.843
++PH diff 11.820458
++PH parse 6.227667
++PH imports 0.036875000000000005
++PH parse 5.678583
++PH imports 0.028959
++PH filter 1.964291
++PH apply 52.162375
++PH session 0.612834
++PH output 0.361791
+diff --git a/experiments/profile777/fast1.times b/experiments/profile777/fast1.times
+new file mode 100644
+index 0000000000000000000000000000000000000000..8ba252dfbbe04c69719940b2ec4df0248dbd71af
+--- /dev/null
++++ b/experiments/profile777/fast1.times
+@@ -0,0 +1,41 @@
++PH json 25.164542
++PH parse 457.35900000000004
++PH imports 2.243292
++PH session 551.634375
++PH output 15.438625
++PH input 178.054083
++PH json 24.880958000000003
++PH scan 3.0702920000000002
++PH diff 13.699792
++PH parse 15.364832999999999
++PH imports 0.058875000000000004
++PH parse 14.302292
++PH imports 0.066166
++PH filter 6.832459
++PH apply 40.82325
++PH session 1.572541
++PH output 1.324167
++PH input 138.775375
++PH json 23.647333
++PH scan 2.7771250000000003
++PH diff 11.86075
++PH parse 5.414792
++PH imports 0.031958
++PH parse 5.259542
++PH imports 0.02575
++PH filter 1.7592079999999999
++PH apply 66.658334
++PH session 0.61375
++PH output 0.34829099999999996
++PH input 135.72779200000002
++PH json 23.136542
++PH scan 2.973125
++PH diff 11.733291
++PH parse 6.27425
++PH imports 0.037084
++PH parse 5.765833
++PH imports 0.032125
++PH filter 1.9175419999999999
++PH apply 51.869
++PH session 0.628375
++PH output 0.375666
+diff --git a/experiments/profile777/fast2.times b/experiments/profile777/fast2.times
+new file mode 100644
+index 0000000000000000000000000000000000000000..c2719ebce2cfa961ab1f953e55e82768d0c8a4fb
+--- /dev/null
++++ b/experiments/profile777/fast2.times
+@@ -0,0 +1,41 @@
++PH json 23.800625
++PH parse 463.348834
++PH imports 2.227458
++PH session 532.283042
++PH output 17.2025
++PH input 177.952958
++PH json 25.178791999999998
++PH scan 3.07775
++PH diff 13.816500000000001
++PH parse 15.311
++PH imports 0.066208
++PH parse 14.569542
++PH imports 0.077166
++PH filter 7.0468340000000005
++PH apply 40.982541
++PH session 1.528834
++PH output 1.404333
++PH input 146.489833
++PH json 23.1005
++PH scan 2.9208749999999997
++PH diff 14.100375
++PH parse 5.666625
++PH imports 0.026917
++PH parse 5.417833000000001
++PH imports 0.035917000000000004
++PH filter 1.8703750000000001
++PH apply 71.26358300000001
++PH session 0.658875
++PH output 0.367042
++PH input 137.77925
++PH json 22.327292
++PH scan 2.886916
++PH diff 11.734792
++PH parse 6.32
++PH imports 0.042208
++PH parse 5.793167
++PH imports 0.034999999999999996
++PH filter 1.9658330000000002
++PH apply 52.609042
++PH session 0.627083
++PH output 0.388917
+diff --git a/experiments/profile777/finalprofile.log b/experiments/profile777/finalprofile.log
+new file mode 100644
+index 0000000000000000000000000000000000000000..1bd8ee595a9801c3cbe81a94ce26ccd2caeb07d5
+--- /dev/null
++++ b/experiments/profile777/finalprofile.log
+@@ -0,0 +1,27 @@
++rustdl-802 0 1 63251475 644.838 14.993 95.621 local
++rustdl-802 0 2 63251216 632.652 16.083 119.408 local
++rustdl-802 0 3 63300591 618.577 15.98 110.82 local
++fast 0 1 63251475 130.378 15.995 38.034 local
++fast 0 2 63251216 132.417 15.471 66.596 local
++fast 0 3 63300591 120.585 16.403 52.097 local
++apply 0 1 824464 46.394 0.198 38.746 local
++apply 0 2 147423 68.437 0.065 66.795 local
++apply 0 3 315833 54.102 0.096 51.385 local
++fast 1 1 63251475 139.028 16.968 40.715 local
++fast 1 2 63251216 133.992 15.574 66.597 local
++fast 1 3 63300591 121.221 16.44 51.804 local
++apply 1 1 824464 49.844 0.24 41.558 local
++apply 1 2 147423 74.316 0.062 72.52 local
++apply 1 3 315833 60.114 0.094 57.07 local
++rustdl-802 1 1 63251475 661.506 16.116 109.519 local
++rustdl-802 1 2 63251216 641.055 16.263 120.252 local
++rustdl-802 1 3 63300591 616.254 15.795 109.534 local
++apply 2 1 824464 46.483 0.198 38.826 local
++apply 2 2 147423 67.908 0.054 66.275 local
++apply 2 3 315833 54.671 0.106 51.792 local
++rustdl-802 2 1 63251475 616.197 16.249 93.31 local
++rustdl-802 2 2 63251216 630.624 16.457 119.485 local
++rustdl-802 2 3 63300591 613.567 15.393 109.369 local
++fast 2 1 63251475 140.408 17.282 40.886 local
++fast 2 2 63251216 142.679 17.224 71.194 local
++fast 2 3 63300591 121.063 16.297 52.54 local
+diff --git a/experiments/profile777/measure.py b/experiments/profile777/measure.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..2e5535389f61c94bd5f534622d34b65e0fa75fc6
+--- /dev/null
++++ b/experiments/profile777/measure.py
+@@ -0,0 +1,24 @@
++import os,json,subprocess,sys,glob,time,statistics
++sys.path.insert(0,'../comparison777/scripts/bench777')
++from replay import canonical
++env={k:v for k,v in os.environ.items() if not k.startswith(('RUSTDL_','RAYON_'))}
++env['RAYON_NUM_THREADS']='1'
++truth={a['step']:a for a in map(json.loads,open('../comparison777/scripts/bench777/runs/go.jsonl')) if a.get('mode')=='fresh' and a['event']=='answer' and a['engine']=='rustdl'}
++def wire(data):return json.dumps(data,ensure_ascii=False).encode()+b'\n'
++snap=[open(p).read() for p in sorted(glob.glob('../m32026-*.ofn'))]
++frames=[wire(dict(op='init', functional_syntax=s) if i==0 else dict(op='replace',base_revision=i,functional_syntax=s)) for i,s in enumerate(snap)]
++if 'apply' in sys.argv:
++ edits=[frames[0]]+[wire(dict(op='apply',base_revision=i,additions=open(f'plus{i}.ofn').read(),removals=open(f'minus{i}.ofn').read())) for i in [1,2,3]]
++for rep in range(int(sys.argv[1])):
++ names=sys.argv[2:]
++ for name in names[rep%len(names):]+names[:rep%len(names)]:
++  with open(f'{name}{rep}.times','w') as err:
++   p=subprocess.Popen(['./'+('rustdl-802' if name=='apply' else name),'incremental','--jsonl'],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=err,env=env)
++   rows={}
++   for i,w in enumerate(edits if name=='apply' else frames):
++    t=time.perf_counter();p.stdin.write(w);p.stdin.flush();wt=time.perf_counter();line=p.stdout.readline();end=time.perf_counter()
++    a=json.loads(line)
++    x=canonical('rustdl',a,rows,i+1,{})
++    assert all(x[k]==truth[i][k] for k in ['digest','signature','consistent','unsat','pairs']),(name,i,x)
++    if i:print(name,rep,i,len(w),round((end-t)*1000,3),round((wt-t)*1000,3),round(a['receipt']['elapsed_ms'],3),a['receipt']['update']['kind'],flush=True)
++   p.stdin.close();assert p.wait(timeout=10)==0
+diff --git a/experiments/profile777/phases.log b/experiments/profile777/phases.log
+new file mode 100644
+index 0000000000000000000000000000000000000000..035db1ad3a0c52c1f49bd9fb59227445c5091340
+--- /dev/null
++++ b/experiments/profile777/phases.log
+@@ -0,0 +1,9 @@
++profile 0 1 63251475 654.362 18.095 94.959 local
++profile 0 2 63251216 629.482 16.272 120.68 local
++profile 0 3 63300591 611.706 15.91 109.624 local
++profile 1 1 63251475 625.275 16.27 93.323 local
++profile 1 2 63251216 674.536 16.677 128.97 local
++profile 1 3 63300591 671.2 16.243 130.317 local
++profile 2 1 63251475 642.877 16.812 93.73 local
++profile 2 2 63251216 629.337 16.371 120.328 local
++profile 2 3 63300591 658.852 15.348 111.911 local
+diff --git a/experiments/profile777/phases.py b/experiments/profile777/phases.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..328141b8068fe35c7fde4cb5dfae36614bd6fa15
+--- /dev/null
++++ b/experiments/profile777/phases.py
+@@ -0,0 +1,25 @@
++from statistics import median
++import sys
++a=[]
++for rep in range(3):
++ rows=[x.split() for x in open(sys.argv[1]) if x.startswith(sys.argv[2]+' '+str(rep)+' ')]
++ d={}
++ i=-1
++ for l in open(sys.argv[2]+str(rep)+'.times'):
++  if l.startswith('PH json'):d={};i+=1
++  if i<1:continue
++  if not l.startswith(('AT ','PH ')):continue
++  kind,k,val=l.split()
++  if k=='input':continue
++  d[k]=d.get(k,0)+float(val)
++  if k=='output':
++   row=rows[i-1]
++   if 'depth' in d:
++    d['session']-=d['advance']
++    d['advance']-=d['diff']
++    d['diff']-=d['add']
++    d['add']-=d['depth']
++   d['residual']=float(row[4])-sum(d.values())
++   d['total']=float(row[4]);a.append(d)
++for k in a[0]:
++ v=[x[k] for x in a];print(k,round(median(v),2),round(sum(v)/len(v),2))
+diff --git a/experiments/profile777/prepare.py b/experiments/profile777/prepare.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..a9ae93f36b35a2aebaa9ca35d813df6a3e27753c
+--- /dev/null
++++ b/experiments/profile777/prepare.py
+@@ -0,0 +1,20 @@
++from pathlib import Path
++import re
++def split(p):
++ x=p.read_bytes()
++ header,body=x.split(b'Declaration(',1)
++ body=b'Declaration('+body.rstrip()[:-1]
++ chunks=re.split(rb'\n(?=(?:[A-Za-z]+\(|#))',body)
++ facts=set(z.strip() for z in chunks if z.strip() and not z.startswith(b'#'))
++ assert all(x.endswith(b')') for x in facts)
++ return header,facts
++def write(p,h,changed):
++ p.write_bytes(h+b'\n'.join(sorted(changed))+b'\n)\n')
++ print(p,len(changed),p.stat().st_size)
++for i,p in enumerate(sorted(Path('..').glob('m32026-*.ofn'))):
++ h,cur=split(p)
++ if i:
++  assert h.split(b'Ontology(')[0]==prevh.split(b'Ontology(')[0]
++  write(Path(f'plus{i}.ofn'),h,cur-prev)
++  write(Path(f'minus{i}.ofn'),prevh,prev-cur)
++ prevh,prev=h,cur
+diff --git a/experiments/profile777/profile.patch b/experiments/profile777/profile.patch
+new file mode 100644
+index 0000000000000000000000000000000000000000..6093447313b46f11edf0da41305195c048aa0ba6
+--- /dev/null
++++ b/experiments/profile777/profile.patch
+@@ -0,0 +1,100 @@
++diff --git a/crates/owl-dl-cli/src/incremental.rs b/crates/owl-dl-cli/src/incremental.rs
++index 60b61b5..7a34389 100644
++--- a/crates/owl-dl-cli/src/incremental.rs
+++++ b/crates/owl-dl-cli/src/incremental.rs
++@@ -10,6 +10,11 @@ use serde::Deserialize;
++ use serde_json::{Value, json};
++ use std::io::{self, BufRead, Read, Write};
++ 
+++fn tick(label: &str) {
+++    thread_local! { static T: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) }; }
+++    let now=std::time::Instant::now();
+++    if let Some(t)=T.with(|v| v.replace(Some(now))) { eprintln!("PH {} {}",label,now.duration_since(t).as_secs_f64()*1000.); }
+++}
++ const MAX_LINE: u64 = 256 << 20;
++ 
++ #[derive(Deserialize)]
++@@ -37,12 +42,14 @@ fn parse(text: &str) -> Result<SetOntology<RcStr>> {
++     let (source, _): (SetOntology<RcStr>, _) =
++         read(&mut text.as_bytes(), ParserConfiguration::default())
++             .map_err(|e| anyhow::anyhow!("invalid functional syntax: {e}"))?;
+++    tick("parse");
++     ensure!(
++         !source
++             .iter()
++             .any(|a| matches!(a.component, Component::Import(_))),
++         "supply a flattened ontology without imports"
++     );
+++    tick("imports");
++     Ok(source)
++ }
++ 
++@@ -111,7 +118,7 @@ fn edit(session: &mut ElSession, request: Request) -> Result<Option<u64>> {
++ // commit succeeds a broken pipe must terminate the service, never emit a
++ // second error frame suggesting that the edit rolled back.
++ fn transact(state: &mut Option<ElSession>, line: &[u8]) -> Result<(bool, Option<u64>)> {
++-    let request = serde_json::from_slice(line)?;
+++    let request = serde_json::from_slice(line)?; tick("json");
++     if let Some(session) = state {
++         let stats = matches!(request, Request::Stats {});
++         Ok((stats, edit(session, request)?))
++@@ -189,6 +196,7 @@ pub(super) fn run() -> Result<()> {
++         if size == 0 {
++             return Ok(());
++         }
+++        tick("input");
++         let result = if oversized(&line, MAX_LINE) {
++             if !line.ends_with(b"\n") {
++                 input.skip_until(b'\n')?;
++@@ -197,6 +205,7 @@ pub(super) fn run() -> Result<()> {
++         } else {
++             transact(&mut state, &line)
++         };
+++        tick("session");
++         match result {
++             Ok((stats, base)) => {
++                 respond(&mut out, state.as_ref().expect("initialized"), stats, base)?;
++@@ -210,6 +219,6 @@ pub(super) fn run() -> Result<()> {
++             )?,
++         }
++         writeln!(out)?;
++-        out.flush()?;
+++        out.flush()?; tick("output");
++     }
++ }
++diff --git a/crates/owl-dl-reasoner/src/classify/session/revision.rs b/crates/owl-dl-reasoner/src/classify/session/revision.rs
++index 803f823..a39c5be 100644
++--- a/crates/owl-dl-reasoner/src/classify/session/revision.rs
+++++ b/crates/owl-dl-reasoner/src/classify/session/revision.rs
++@@ -27,6 +27,7 @@ impl ElSession {
++         let depth = owl_dl_core::nesting::nesting_depth(&next)
++             .max(owl_dl_core::nesting::nesting_depth(&self.source));
++         owl_dl_core::nesting::with_stack_for_depth(depth, || {
+++            eprintln!("AT depth {}",start.elapsed().as_secs_f64()*1000.);
++             let mut additions = Vec::new();
++             for a in &next {
++                 if metadata(&a.component) {
++@@ -39,6 +40,7 @@ impl ElSession {
++                     additions.push(a.clone());
++                 }
++             }
+++            eprintln!("AT add {}",start.elapsed().as_secs_f64()*1000.);
++             let old = std::mem::replace(&mut self.source, next);
++             let deleted: Vec<_> = old
++                 .iter()
++@@ -46,6 +48,7 @@ impl ElSession {
++                 .map(|a| &a.component)
++                 .collect();
++             let added: Vec<_> = additions.iter().collect();
+++            eprintln!("AT diff {}",start.elapsed().as_secs_f64()*1000.);
++             let outcome = self.advance(&added, &deleted, start);
++             if outcome.is_err() {
++                 self.source = old;
++@@ -55,6 +58,7 @@ impl ElSession {
++             if self.check_fresh && outcome.is_ok() {
++                 self.assert_fresh();
++             }
+++            eprintln!("AT advance {}",start.elapsed().as_secs_f64()*1000.);
++             outcome
++         })
++     }
+diff --git a/experiments/profile777/profile0.times b/experiments/profile777/profile0.times
+new file mode 100644
+index 0000000000000000000000000000000000000000..bb726e7b6def9e7762262d41ec10d39af55852ad
+--- /dev/null
++++ b/experiments/profile777/profile0.times
+@@ -0,0 +1,35 @@
++PH json 32.137667
++PH parse 448.00537499999996
++PH imports 2.2590000000000003
++PH session 519.069542
++PH output 15.208791
++PH input 165.19983399999998
++PH json 23.876541
++PH parse 482.82199999999995
++PH imports 2.23625
++AT depth 9.620875
++AT add 43.063292000000004
++AT diff 60.19325
++AT advance 94.96829199999999
++PH session 125.63654199999999
++PH output 1.628042
++PH input 134.2825
++PH json 24.056082999999997
++PH parse 438.746667
++PH imports 2.222458
++AT depth 9.379999999999999
++AT add 41.784625
++AT diff 58.878708
++AT advance 120.701167
++PH session 147.67175
++PH output 0.488833
++PH input 130.82258399999998
++PH json 23.899708
++PH parse 432.850042
++PH imports 2.213791
++AT depth 9.433499999999999
++AT add 41.814291000000004
++AT diff 58.849291
++AT advance 109.633666
++PH session 136.286834
++PH output 0.519791
+diff --git a/experiments/profile777/profile1.times b/experiments/profile777/profile1.times
+new file mode 100644
+index 0000000000000000000000000000000000000000..cf4e6a32e680a1a5a21b4201b758618a42403f1d
+--- /dev/null
++++ b/experiments/profile777/profile1.times
+@@ -0,0 +1,35 @@
++PH json 24.174958
++PH parse 481.867708
++PH imports 2.222
++PH session 531.675334
++PH output 15.294749999999999
++PH input 165.82733299999998
++PH json 23.614458000000003
++PH parse 457.297334
++PH imports 2.221791
++AT depth 9.272499999999999
++AT add 41.763084
++AT diff 58.915834000000004
++AT advance 93.332417
++PH session 124.067959
++PH output 1.732083
++PH input 137.324583
++PH json 24.17325
++PH parse 474.530834
++PH imports 2.240666
++AT depth 9.876332999999999
++AT add 46.635749999999994
++AT diff 65.620416
++AT advance 128.99170800000002
++PH session 156.37954200000001
++PH output 0.505583
++PH input 134.060834
++PH json 23.873749999999998
++PH parse 468.804708
++PH imports 2.305958
++AT depth 10.317583
++AT add 50.974375
++AT diff 73.69575
++AT advance 130.329791
++PH session 159.364125
++PH output 0.580542
+diff --git a/experiments/profile777/profile2.times b/experiments/profile777/profile2.times
+new file mode 100644
+index 0000000000000000000000000000000000000000..9179213abd2a7b26c95c7efb784a55a6f668b4b1
+--- /dev/null
++++ b/experiments/profile777/profile2.times
+@@ -0,0 +1,35 @@
++PH json 26.165750000000003
++PH parse 457.234667
++PH imports 2.231083
++PH session 526.9994999999999
++PH output 15.14725
++PH input 170.332167
++PH json 25.23625
++PH parse 472.021792
++PH imports 2.2169580000000004
++AT depth 9.503917000000001
++AT add 42.042375
++AT diff 59.176958
++AT advance 93.738625
++PH session 124.886042
++PH output 1.639333
++PH input 136.669542
++PH json 24.708416
++PH parse 438.111375
++PH imports 2.243334
++AT depth 9.320791
++AT add 41.739582999999996
++AT diff 58.952791
++AT advance 120.347916
++PH session 147.395583
++PH output 0.479875
++PH input 132.811875
++PH json 23.671208
++PH parse 478.288042
++PH imports 2.1765
++AT depth 9.585625
++AT add 43.001625000000004
++AT diff 60.173042
++AT advance 111.92175
++PH session 138.76316699999998
++PH output 0.5748329999999999
+diff --git a/experiments/profile777/rss.log b/experiments/profile777/rss.log
+new file mode 100644
+index 0000000000000000000000000000000000000000..1b7fd8e41910762e6221bc37374d6ee642fea6e0
+--- /dev/null
++++ b/experiments/profile777/rss.log
+@@ -0,0 +1,30 @@
++INIT rustdl-802 0 1043.3958329958841
++rustdl-802 0 1 63251475 632.397 16.914 94.249 local
++rustdl-802 0 2 63251216 663.199 16.171 121.011 local
++rustdl-802 0 3 63300591 620.801 15.683 112.352 local
++RSS rustdl-802 0 1462.84375 2.9893270000000003
++INIT fast 0 1045.7517500035465
++fast 0 1 63251475 129.419 15.752 38.436 local
++fast 0 2 63251216 132.277 15.383 66.728 local
++fast 0 3 63300591 136.824 16.883 60.017 local
++RSS fast 0 1173.453125 1.4740790000000001
++INIT fast 1 1096.6790000675246
++fast 1 1 63251475 143.153 16.81 41.908 local
++fast 1 2 63251216 132.588 15.402 66.548 local
++fast 1 3 63300591 119.715 16.021 51.346 local
++RSS fast 1 1175.375 1.520894
++INIT rustdl-802 1 1042.208541999571
++rustdl-802 1 1 63251475 616.311 16.355 93.579 local
++rustdl-802 1 2 63251216 664.186 17.578 120.754 local
++rustdl-802 1 3 63300591 626.372 14.849 111.335 local
++RSS rustdl-802 1 1462.796875 2.979087
++INIT rustdl-802 2 1025.2401669276878
++rustdl-802 2 1 63251475 614.575 15.933 94.173 local
++rustdl-802 2 2 63251216 669.504 15.871 135.785 local
++rustdl-802 2 3 63300591 650.083 17.599 109.997 local
++RSS rustdl-802 2 1460.359375 2.989338
++INIT fast 2 1041.114833089523
++fast 2 1 63251475 129.705 16.252 37.924 local
++fast 2 2 63251216 135.258 18.562 67.022 local
++fast 2 3 63300591 119.811 16.036 51.662 local
++RSS fast 2 1176.296875 1.453544
+diff --git a/experiments/profile777/rss.py b/experiments/profile777/rss.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..48acd5e0a53f6b7639db3616ce710ce9b9c2f935
+--- /dev/null
++++ b/experiments/profile777/rss.py
+@@ -0,0 +1,25 @@
++import os,json,subprocess,sys,glob,time,statistics
++sys.path.insert(0,'../comparison777/scripts/bench777')
++from replay import canonical
++env={k:v for k,v in os.environ.items() if not k.startswith(('RUSTDL_','RAYON_'))}
++env['RAYON_NUM_THREADS']='1'
++truth={a['step']:a for a in map(json.loads,open('../comparison777/scripts/bench777/runs/go.jsonl')) if a.get('mode')=='fresh' and a['event']=='answer' and a['engine']=='rustdl'}
++def wire(data):return json.dumps(data,ensure_ascii=False).encode()+b'\n'
++snap=[open(p).read() for p in sorted(glob.glob('../m32026-*.ofn'))]
++frames=[wire(dict(op='init', functional_syntax=s) if i==0 else dict(op='replace',base_revision=i,functional_syntax=s)) for i,s in enumerate(snap)]
++if 'apply' in sys.argv:
++ edits=[frames[0]]+[wire(dict(op='apply',base_revision=i,additions=open(f'plus{i}.ofn').read(),removals=open(f'minus{i}.ofn').read())) for i in [1,2,3]]
++for rep in range(int(sys.argv[1])):
++ names=sys.argv[2:]
++ for name in names[rep%len(names):]+names[:rep%len(names)]:
++  with open(f'rss{name}{rep}.times','w') as err:
++   p=subprocess.Popen(['./'+('rustdl-802' if name=='apply' else name),'incremental','--jsonl'],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=err,env=env)
++   rows={}
++   for i,w in enumerate(edits if name=='apply' else frames):
++    t=time.perf_counter();p.stdin.write(w);p.stdin.flush();wt=time.perf_counter();line=p.stdout.readline();end=time.perf_counter()
++    a=json.loads(line)
++    x=canonical('rustdl',a,rows,i+1,{})
++    assert all(x[k]==truth[i][k] for k in ['digest','signature','consistent','unsat','pairs']),(name,i,x)
++    if not i: print("INIT",name,rep,(end-t)*1000,flush=True)
++    if i:print(name,rep,i,len(w),round((end-t)*1000,3),round((wt-t)*1000,3),round(a['receipt']['elapsed_ms'],3),a['receipt']['update']['kind'],flush=True)
++   p.stdin.close();_,status,usage=os.wait4(p.pid,0);p.returncode=os.waitstatus_to_exitcode(status);assert p.returncode==0;print("RSS",name,rep,usage.ru_maxrss/1048576,usage.ru_utime+usage.ru_stime,flush=True)
+diff --git a/experiments/profile777/verify.times b/experiments/profile777/verify.times
+new file mode 100644
+index 0000000000000000000000000000000000000000..68dfb02e109dbd59029e830eebde506cf4d0b0a4
+--- /dev/null
++++ b/experiments/profile777/verify.times
+@@ -0,0 +1,50 @@
++PH json 32.200834
++PH parse 451.82416600000005
++PH imports 2.223292
++PH session 539.330083
++PH output 14.985292000000001
++PH input 164.226542
++PH json 23.670707999999998
++PH scan 2.8955420000000003
++PH diff 13.004999999999999
++PH parse 14.596708
++PH imports 0.06212500000000001
++PH parse 13.607167
++PH imports 0.063458
++PH filter 5.468667
++PH apply 38.413541
++PH parse 457.29616699999997
++PH imports 2.2999169999999998
++SOURCE 537366 0 0
++PH session 431.749083
++PH output 1.674
++PH input 134.883167
++PH json 22.044791
++PH scan 2.8995420000000003
++PH diff 11.928792000000001
++PH parse 5.6145
++PH imports 0.036375000000000005
++PH parse 5.235875
++PH imports 0.028208
++PH filter 1.767333
++PH apply 62.307542
++PH parse 458.014917
++PH imports 2.242333
++SOURCE 537455 0 0
++PH session 409.273958
++PH output 0.524875
++PH input 131.733709
++PH json 22.740458
++PH scan 2.883583
++PH diff 11.705874999999999
++PH parse 6.215834
++PH imports 0.042540999999999995
++PH parse 5.742334
++PH imports 0.03225
++PH filter 1.925541
++PH apply 51.731584
++PH parse 439.788125
++PH imports 2.2394160000000003
++SOURCE 537684 0 0
++PH session 368.085542
++PH output 0.5385

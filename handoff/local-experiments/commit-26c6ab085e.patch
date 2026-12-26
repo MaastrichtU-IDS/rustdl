@@ -1,0 +1,13 @@
+diff --git a/tests/soundness-net/known.tsv b/tests/soundness-net/known.tsv
+index e44a0e826737898cae33d5b8e970b4665ce2007a..87c3269b94849379d0737a8c2ac379d58b2c3ce9 100644
+--- a/tests/soundness-net/known.tsv
++++ b/tests/soundness-net/known.tsv
+@@ -33,8 +33,6 @@ g363d-case-00436	sub|http://gen.rustdl/o#Q|http://gen.rustdl/o#C2	pair|http://ge
+ g363d-case-00554	sub|http://www.w3.org/2002/07/owl#Thing|http://gen.rustdl/o#C5	pair|http://www.w3.org/2002/07/owl#Thing|http://gen.rustdl/o#C5	MISS	freeze	data_case_split_risk,not-certified
+ g363d-case-00729	classify	pair|http://gen.rustdl/o#P|http://gen.rustdl/o#Q	MISS	freeze	data_case_split_risk,not-certified
+ g363d-case-00729	sub|http://gen.rustdl/o#P|http://gen.rustdl/o#Q	pair|http://gen.rustdl/o#P|http://gen.rustdl/o#Q	MISS	freeze	data_case_split_risk,not-certified
+-g363d-case-00748	classify	unsat|http://gen.rustdl/o#P	MISS	freeze	data_case_split_risk,not-certified
+-g363d-case-00748	sat|http://gen.rustdl/o#P	unsat|http://gen.rustdl/o#P	MISS	freeze	data_case_split_risk,not-certified
+ g363d-case-00836	realize	type|http://gen.rustdl/o#a0|http://gen.rustdl/o#C2	MISS	freeze	witness_prune_active,dropped,data_case_split_risk
+ g363d-case-00837	classify	KB	MISS	freeze	trusted_sat_refutations,dropped,data_case_split_risk,not-certified
+ g363d-case-00837	consistent	KB	MISS	freeze	dropped,data_case_split_risk

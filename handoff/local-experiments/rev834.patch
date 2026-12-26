@@ -1,0 +1,327 @@
+diff --git a/crates/owl-dl-reasoner/src/classify.rs b/crates/owl-dl-reasoner/src/classify.rs
+index d29901a87d6fb9a093413e95685c494db07199a8..88573f9691ddc238f3a440a9b090bf5977773f78 100644
+--- a/crates/owl-dl-reasoner/src/classify.rs
++++ b/crates/owl-dl-reasoner/src/classify.rs
+@@ -5606,6 +5606,21 @@ fn classify_top_down_internal_impl(
+             // per-class cache budget. When global_deadline is None, this
+             // reproduces the pre-fix behaviour exactly.
+             let deadline = effective_deadline(lc_deadline, per_class_cache_dur);
++            let probe = || {
++                let r = prepared.classify_labels_raw(class_id, deadline);
++                if matches!(r, crate::LabelOracle::NoVerdict)
++                    && let Some(hc) = &prepared.hyper
++                    && !hc.reader_prefixes.is_empty()
++                    && lc_deadline.is_none_or(|d| d > Instant::now())
++                    {
++                    let trial = hc.classify_labels_probe(class_id, effective_deadline(lc_deadline, per_class_cache_dur),false);
++                    eprintln!("RETRY LABEL {class_id:?}: {}",match trial{crate::LabelOracle::Unsat=>"unsat",crate::LabelOracle::NoVerdict=>"no",_=>"sat"});
++                    if matches!(trial,crate::LabelOracle::Unsat)
++                {
++                    return crate::LabelOracle::Unsat;}
++                }
++                prepared.settle_label_oracle(r)
++            };
+             // Per-class timing is recorded ONLY while dumping (diagnostic).
+             // Counting classes where `labels == closure` is not the same
+             // question as what fraction of the phase's WALL those classes
+@@ -5613,10 +5628,10 @@ fn classify_top_down_internal_impl(
+             // cheap-to-build ones — in which case certifying them buys far
+             // less than their headcount suggests.
+             if label_times.is_empty() {
+-                prepared.classify_labels(class_id, deadline)
++                probe()
+             } else {
+                 let t = Instant::now();
+-                let o = prepared.classify_labels(class_id, deadline);
++                let o = probe();
+                 label_times[i].store(
+                     u64::try_from(t.elapsed().as_micros()).unwrap_or(u64::MAX),
+                     std::sync::atomic::Ordering::Relaxed,
+@@ -7144,7 +7159,18 @@ fn subsumes_via_tableau(
+     // per-pair timeout and any global wall-clock deadline.
+     let hyper_deadline = effective_deadline(global_deadline, per_pair_timeout);
+     let wedge_start = Instant::now();
+-    let (verdict, abox_blind) = prepared.hyper_decide_blind(sub, sup, hyper_deadline);
++    let (mut verdict, abox_blind) = prepared.hyper_decide_blind(sub, sup, hyper_deadline);
++    if matches!(verdict, crate::HyperVerdict::Unknown | crate::HyperVerdict::UnknownDiverged)
++        && let Some(hc) = &prepared.hyper
++        && !hc.reader_prefixes.is_empty()
++        && global_deadline.is_none_or(|d| d > Instant::now())
++        {
++        let result=hc.decide_iterative_deepening_traced(sub,sup,effective_deadline(global_deadline,per_pair_timeout),false).0;
++        eprintln!("RETRY PAIR {sub:?} {sup:?}: {result:?}");
++        if result == owl_dl_tableau::hyper::HyperResult::Unsat
++    {
++        verdict = crate::HyperVerdict::Subsumed;}
++    }
+     let wedge_elapsed_ms = u64::try_from(wedge_start.elapsed().as_millis()).unwrap_or(u64::MAX);
+     // ─── BEGIN report-position ↔ ClassId conversion boundary ─────────────
+     // Genuinely id space, and it never leaves it: `pairs_per_sub` is a
+diff --git a/crates/owl-dl-reasoner/src/lib.rs b/crates/owl-dl-reasoner/src/lib.rs
+index be5bbd87537d91dd3c3ef9524b8ff4d56b18aaee..662cd5d405adda5371d0d83c16436f741a778b04 100644
+--- a/crates/owl-dl-reasoner/src/lib.rs
++++ b/crates/owl-dl-reasoner/src/lib.rs
+@@ -7377,7 +7377,7 @@ impl HyperCache {
+         owl_dl_tableau::hyper::HyperResult,
+         owl_dl_tableau::hyper::SearchStats,
+     ) {
+-        let (result, stats, _trace) = self.decide_iterative_deepening_traced(sub, sup, deadline);
++        let (result, stats, _trace) = self.decide_iterative_deepening_traced(sub, sup, deadline,true);
+         (result, stats)
+     }
+ 
+@@ -7390,7 +7390,7 @@ impl HyperCache {
+         &self,
+         sub: owl_dl_core::ir::ClassId,
+         sup: owl_dl_core::ir::ClassId,
+-        deadline: Option<std::time::Instant>,
++        deadline: Option<std::time::Instant>,guarded:bool,
+     ) -> (
+         owl_dl_tableau::hyper::HyperResult,
+         owl_dl_tableau::hyper::SearchStats,
+@@ -7424,7 +7424,7 @@ impl HyperCache {
+         let level_deadline = |i: usize| if i == last { deadline } else { shallow };
+         // `schedule` is non-empty by construction (compiled default is, and a
+         // malformed override is rejected wholesale in `depth_schedule`).
+-        let mut level = self.decide_with_stats(sub, sup, schedule[start], level_deadline(start));
++        let mut level = self.decide_with_stats_probe(sub, sup, schedule[start], level_deadline(start),guarded);
+         let mut trace = DeepeningTrace {
+             levels_run: 1,
+             final_depth: schedule[start],
+@@ -7456,7 +7456,7 @@ impl HyperCache {
+             // first deadline check anyway, after paying a full per-pair engine
+             // build for nothing.
+             i = if shallow_spent { last } else { i + 1 };
+-            level = self.decide_with_stats(sub, sup, schedule[i], level_deadline(i));
++            level = self.decide_with_stats_probe(sub, sup, schedule[i], level_deadline(i),guarded);
+             trace.levels_run += 1;
+             trace.final_depth = schedule[i];
+         }
+@@ -7508,6 +7508,20 @@ impl HyperCache {
+     ) -> (
+         owl_dl_tableau::hyper::HyperResult,
+         owl_dl_tableau::hyper::SearchStats,
++    ) {
++        self.decide_with_stats_probe(sub, sup, depth, deadline, true)
++    }
++
++    pub(crate) fn decide_with_stats_probe(
++        &self,
++        sub: owl_dl_core::ir::ClassId,
++        sup: owl_dl_core::ir::ClassId,
++        depth: usize,
++        deadline: Option<std::time::Instant>,
++        guarded: bool,
++    ) -> (
++        owl_dl_tableau::hyper::HyperResult,
++        owl_dl_tableau::hyper::SearchStats,
+     ) {
+         use owl_dl_core::clause::{Atom, DlClause, X};
+         use owl_dl_tableau::hyper::HyperEngine;
+@@ -7636,7 +7650,7 @@ impl HyperCache {
+         if hyper_double_block_enabled() {
+             engine = engine
+                 .with_double_blocking()
+-                .with_reader_prefixes(&self.reader_prefixes, &self.sub_roles);
++                .with_reader_prefixes(if guarded { &self.reader_prefixes } else { &[] }, &self.sub_roles);
+         }
+         if let Some((st, ct)) = self.nominal_range {
+             engine = engine
+@@ -7752,6 +7766,15 @@ impl HyperCache {
+         &self,
+         c: owl_dl_core::ir::ClassId,
+         deadline: Option<std::time::Instant>,
++    ) -> LabelOracle {
++        self.classify_labels_probe(c, deadline, true)
++    }
++
++    pub(crate) fn classify_labels_probe(
++        &self,
++        c: owl_dl_core::ir::ClassId,
++        deadline: Option<std::time::Instant>,
++        guarded: bool,
+     ) -> LabelOracle {
+         use owl_dl_core::clause::{Atom, DlClause, X};
+         use owl_dl_tableau::hyper::{HyperEngine, HyperResult};
+@@ -7909,7 +7932,7 @@ impl HyperCache {
+         if hyper_double_block_enabled() {
+             engine = engine
+                 .with_double_blocking()
+-                .with_reader_prefixes(&self.reader_prefixes, &self.sub_roles);
++                .with_reader_prefixes(if guarded { &self.reader_prefixes } else { &[] }, &self.sub_roles);
+         }
+         if let Some((st, ct)) = self.nominal_range {
+             engine = engine
+diff --git a/crates/owl-dl-tableau/src/lib.rs b/crates/owl-dl-tableau/src/lib.rs
+index 7d23ce116cea8337dc99d8c3b9801f0aaf7d03a8..bd3c47905d6b711528c4125953dc9fe893596713 100644
+--- a/crates/owl-dl-tableau/src/lib.rs
++++ b/crates/owl-dl-tableau/src/lib.rs
+@@ -1961,17 +1961,6 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
+         self.prefix_sources(node, prefix).next().is_some()
+     }
+ 
+-    /// #674: match only the two creating edges ending at this ancestor.
+-    /// Unlike materialised edges, these cannot change when a child expands
+-    /// (the irregular g055min loop). No graph search or chain recursion.
+-    fn has_tree_prefix(&self, node: NodeId, first: Role, last: Role) -> bool {
+-        let n = self.graph.blocking(node);
+-        n.parent_role.is_some_and(|r| self.edge_satisfies(r, last))
+-            && n.parent
+-                .and_then(|p| self.graph.blocking(p).parent_role)
+-                .is_some_and(|r| self.edge_satisfies(r, first))
+-    }
+-
+     fn reads_chain_head(&self, label: ConceptId, head: Role) -> bool {
+         match self.pool.get(label) {
+             ConceptExpr::All(r, _) | ConceptExpr::Max(_, r, _) => self.edge_satisfies(head, *r),
+@@ -2043,13 +2032,6 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
+             self.has_chain_prefix(node, prefix) && !self.has_chain_prefix(blocker, prefix)
+         };
+         if state.chain_prefixes.iter().any(|&r| missing(y, x, r))
+-            || state.tree_prefixes.iter().any(|&(first, last, deep)| {
+-                let matches = |n| self.has_tree_prefix(n, first, last);
+-                (matches(yp) && !matches(xp))
+-                    || (deep
+-                        && self.graph.blocking(yp).parent.is_some_and(matches)
+-                        && !self.graph.blocking(xp).parent.is_some_and(matches))
+-            })
+             || state.parent_prefixes.iter().any(|&r| missing(yp, xp, r))
+             || state.grandparent_prefixes.iter().any(|&r| {
+                 self.graph.blocking(yp).parent.is_some_and(|yg| {
+@@ -7521,39 +7503,6 @@ mod tests {
+         }
+     }
+ 
+-    #[test]
+-    fn irregular_prefix_uses_only_reader_reachable_creating_edges() {
+-        let mut pool = ConceptPool::new();
+-        let [a, b, p, q, head, unread] = [0, 1, 2, 3, 4, 5].map(|i| Role::Named(RoleId::new(i)));
+-        let c = pool.atomic(ClassId::new(0));
+-        pool.all(head.flip(), c);
+-        for (sup, read) in [(head, true), (unread, false)] {
+-            let mut ctx = TableauContext::new(&pool);
+-            ctx.declare_chain_axiom(a, b, p);
+-            ctx.declare_chain_axiom(b, a, q);
+-            ctx.declare_chain_axiom(p, q, sup);
+-            let mut profile = ctx.build_blocking_profile();
+-            profile.disable_nested_prefixes();
+-            ctx.set_blocking_profile(std::sync::Arc::new(profile));
+-            let state = ctx.regime_state();
+-            assert!(state.parent_prefixes.is_empty());
+-            assert!(state.grandparent_prefixes.is_empty());
+-            assert!(state.prefix_heads.is_empty());
+-            let pair = (a.flip(), b.flip(), false);
+-            assert_eq!(state.tree_prefixes.contains(&pair), read);
+-            assert_eq!(state.tree_prefixes.contains(&(a, b, false)), read);
+-
+-            let root = ctx.new_node();
+-            let mid = ctx.new_predecessor(root, a.role_id());
+-            let end = ctx.new_predecessor(mid, b.role_id());
+-            assert!(ctx.has_tree_prefix(end, pair.0, pair.1));
+-            // An identical path through added edges is not a generating path.
+-            let other = ctx.new_node();
+-            ctx.add_edge(other, b.role_id(), mid);
+-            assert!(!ctx.has_tree_prefix(other, pair.0, pair.1));
+-        }
+-    }
+-
+     #[test]
+     fn nested_prefix_checks_the_mirrored_parent_edge_only_for_a_reader() {
+         let mut pool = ConceptPool::new();
+diff --git a/crates/owl-dl-tableau/src/regime.rs b/crates/owl-dl-tableau/src/regime.rs
+index 297f7269476afa66218a6bc4b4ff093d848ff91d..ffaa4d3d613fa417f9c41b8554f82e26dc361f3e 100644
+--- a/crates/owl-dl-tableau/src/regime.rs
++++ b/crates/owl-dl-tableau/src/regime.rs
+@@ -86,8 +86,8 @@ impl BlockingProfile {
+         }
+     }
+ 
+-    /// An irregular role can supply its own tail. Disable materialised
+-    /// ancestor checks there and compare only bounded generating paths.
++    /// #823: an irregular role can supply its own tail. Comparing ancestors
++    /// can then prevent blocking indefinitely. Keep the #815 node check.
+     pub fn disable_nested_prefixes(&mut self) {
+         self.irregular_chains = true;
+     }
+@@ -218,9 +218,6 @@ pub(crate) struct ContextRegime {
+     pub(crate) parent_prefixes: Vec<Role>,
+     /// First legs followed by at least three edges after expansion.
+     pub(crate) grandparent_prefixes: Vec<Role>,
+-    /// Irregular chains only. Two generating roles supplying a nested
+-    /// prefix, and whether its tail also reaches past the grandparent.
+-    pub(crate) tree_prefixes: Vec<(Role, Role, bool)>,
+     rel: std::cell::RefCell<HashMap<Role, Arc<Vec<ConceptId>>>>,
+ }
+ 
+@@ -252,7 +249,6 @@ impl ContextRegime {
+         let mut chain_prefixes = Vec::new();
+         let mut prefix_heads = Vec::new();
+         let mut parent_prefixes = Vec::new();
+-        let mut tree_prefixes = Vec::new();
+         let mut grandparent_prefixes = Vec::new();
+         // Preserve the explicit opt-outs and the separate late-reader path.
+         // For r s ⊑ t, an incoming r can start the chain, and an incoming
+@@ -286,11 +282,13 @@ impl ContextRegime {
+                         .any(|&r| ctx.edge_satisfies(sup, r) || ctx.edge_satisfies(sup.flip(), r))
+                     {
+                         chain_prefixes.extend([first, last.flip()]);
+-                        reached.push((first, last, sup));
+-                        if direct && !profile.irregular_chains {
+-                            for (prefix, head) in [(first, sup), (last.flip(), sup.flip())] {
+-                                if readers.iter().any(|&r| ctx.edge_satisfies(head, r)) {
+-                                    prefix_heads.push((prefix, head));
++                        if !profile.irregular_chains {
++                            reached.push((first, last, sup));
++                            if direct {
++                                for (prefix, head) in [(first, sup), (last.flip(), sup.flip())] {
++                                    if readers.iter().any(|&r| ctx.edge_satisfies(head, r)) {
++                                        prefix_heads.push((prefix, head));
++                                    }
+                                 }
+                             }
+                         }
+@@ -316,7 +314,7 @@ impl ContextRegime {
+                 .iter()
+                 .filter_map(|&(a, b, t)| (supplied(a, &pairs) || supplied(b, &pairs)).then_some(t))
+                 .collect();
+-            for &(a, b, _) in &reached {
++            for (a, b, _) in reached {
+                 for (prefix, tail) in [(a, b), (b.flip(), a.flip())] {
+                     if supplied(tail, &pairs) {
+                         parent_prefixes.push(prefix);
+@@ -326,27 +324,6 @@ impl ContextRegime {
+                     }
+                 }
+             }
+-            if profile.irregular_chains {
+-                // #674: a ∘ b ⊑ p can supply the first leg of p ∘ tail.
+-                // Keep only these two-step witnesses, never the materialised
+-                // p edge that a newly expanded child could keep refreshing.
+-                for (a, b, head) in reached {
+-                    for (left, right, t) in [(a, b, head), (b.flip(), a.flip(), head.flip())] {
+-                        let supplies = |&p: &Role| ctx.edge_satisfies(t, p);
+-                        if parent_prefixes.iter().any(supplies) {
+-                            tree_prefixes.push((
+-                                left,
+-                                right,
+-                                grandparent_prefixes.iter().any(supplies),
+-                            ));
+-                        }
+-                    }
+-                }
+-                tree_prefixes.sort_unstable();
+-                tree_prefixes.dedup();
+-                parent_prefixes.clear();
+-                grandparent_prefixes.clear();
+-            }
+             grandparent_prefixes.sort_unstable();
+             grandparent_prefixes.dedup();
+             chain_prefixes.sort_unstable();
+@@ -376,7 +353,6 @@ impl ContextRegime {
+             chain_prefixes,
+             prefix_heads,
+             parent_prefixes,
+-            tree_prefixes,
+             grandparent_prefixes,
+             encoding: if encoded {
+                 ContextEncoding::Encoded

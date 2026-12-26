@@ -1,0 +1,135 @@
+diff --git a/crates/owl-dl-core/src/convert/data_values.rs b/crates/owl-dl-core/src/convert/data_values.rs
+index dfa0613aefcf6a7c11a10130f155c2aa5c2285a9..ee4994d860c7e98c9c6684759f7d854de3a164c3 100644
+--- a/crates/owl-dl-core/src/convert/data_values.rs
++++ b/crates/owl-dl-core/src/convert/data_values.rs
+@@ -127,19 +127,38 @@ pub(super) fn seed(
+     // A finite enumeration cannot contain an infinity. For intervals only
+     // the matching IEEE datatype can contain the point, even when unbounded.
+     for &point in &numeric {
+-        let (decode, value): (fn(&str) -> Option<super::FloatRange>, f64) =
+-            match out.vocabulary.class_iri(point).strip_prefix(INF) {
+-                Some("float:negative") => (super::parse_float_dkey_iri, f64::NEG_INFINITY),
+-                Some("float:positive") => (super::parse_float_dkey_iri, f64::INFINITY),
+-                Some("double:negative") => (super::parse_double_dkey_iri, f64::NEG_INFINITY),
+-                Some("double:positive") => (super::parse_double_dkey_iri, f64::INFINITY),
+-                _ => continue,
+-            };
++        let Some((ty, sign)) = out
++            .vocabulary
++            .class_iri(point)
++            .strip_prefix(INF)
++            .and_then(|s| s.split_once(':'))
++        else {
++            continue;
++        };
++        let value = match sign {
++            "negative" => f64::NEG_INFINITY,
++            "positive" => f64::INFINITY,
++            _ => continue,
++        };
++        let (decode, max): (fn(&str) -> Option<super::FloatRange>, f64) = match ty {
++            "float" => (super::parse_float_dkey_iri, f64::from(f32::MAX)),
++            "double" => (super::parse_double_dkey_iri, f64::MAX),
++            _ => continue,
++        };
+         let sub = out.concepts.atomic(point);
+         for id in exact.clone().chain(ieee.clone()) {
+             let sup = out.concepts.atomic(id);
+-            if decode(out.vocabulary.class_iri(id)).is_some_and(|range| range.contains(value)) {
++            if let Some(range) = decode(out.vocabulary.class_iri(id))
++                && range.contains(value)
++            {
+                 out.axioms.push(Axiom::SubClassOf { sub, sup });
++                // An interval containing this infinity contains a finite value
++                // iff it contains the adjacent finite endpoint of the same type.
++                // Excluding that endpoint leaves only the infinity (no NaN
++                // satisfies an ordered facet). An inclusive bound keeps both.
++                if !range.contains(max.copysign(value)) {
++                    out.axioms.push(Axiom::SubClassOf { sub: sup, sup: sub });
++                }
+             } else {
+                 out.axioms.push(Axiom::DisjointClasses(vec![sub, sup]));
+             }
+diff --git a/crates/owl-dl-reasoner/tests/w3c_769.rs b/crates/owl-dl-reasoner/tests/w3c_769.rs
+index 3a9a962ca16a45ee85be48071cb11c2a1ddd4386..d9af7427dff2427c6b0e442819288980cd65acb6 100644
+--- a/crates/owl-dl-reasoner/tests/w3c_769.rs
++++ b/crates/owl-dl-reasoner/tests/w3c_769.rs
+@@ -219,3 +219,43 @@ fn equivalent_xml_serializations_are_one_value() {
+         );
+     }
+ }
++
++// #774 B14p, C04p, C07p and C02p. The inclusive control still admits MAX.
++#[test]
++fn beyond_finite_extrema_only_infinity_remains() {
++    for (ty, max) in [
++        ("float", "3.4028235E38"),
++        ("double", "1.7976931348623157E308"),
++    ] {
++        for (sign, facet) in [("", "min"), ("-", "max")] {
++            for (bound, singleton) in [("Inclusive", false), ("Exclusive", true)] {
++                let range = format!(
++                    r#"DatatypeRestriction(xsd:{ty} xsd:{facet}{bound} "{sign}{max}"^^xsd:{ty})"#
++                );
++                let point = format!(r#""{sign}INF"^^xsd:{ty}"#);
++                let src = numeric(&format!(
++                    "Declaration(Class(:C)) Declaration(Class(:D))
++                    SubClassOf(:C DataSomeValuesFrom(:p {range}))
++                    EquivalentClasses(:D DataHasValue(:p {point}))"
++                ));
++                let onto = parse(&src);
++                let ir = owl_dl_core::InternalOntology::try_from(&onto).expect("convert");
++                assert!(ir.dropped.is_empty(), "{src}");
++                assert_eq!(
++                    owl_dl_reasoner::is_subclass_of(&onto, "urn:test#C", "urn:test#D")
++                        .expect("subclass"),
++                    singleton,
++                    "{src}"
++                );
++                check(
++                    &numeric(&format!(
++                        "FunctionalDataProperty(:p)
++                    ClassAssertion(DataSomeValuesFrom(:p {range}) :a)
++                    NegativeDataPropertyAssertion(:p :a {point})"
++                    )),
++                    !singleton,
++                );
++            }
++        }
++    }
++}
+diff --git a/docs/assurance/oracle-defects.md b/docs/assurance/oracle-defects.md
+index b9781b050dd81eb8c2be0b3e618532cf6774b25a..084b30dfd534d36d2131a9d47a78d5c203fe4e85 100644
+--- a/docs/assurance/oracle-defects.md
++++ b/docs/assurance/oracle-defects.md
+@@ -498,15 +498,6 @@ A defect **candidate**, not confirmed: the argument below rests on one inference
+ 
+ ## Limits that are not defects
+ 
+-### XMLLiteral oracle availability (#774)
+-
+-In the #774 review, HermiT through ROBOT failed during XMLLiteral initialization
+-because the classpath lacked `axiom-impl.jar`. This is a tooling failure and
+-supplies no verdict. Konclude also failed the nesting and equivalent empty-tag
+-controls on that host. Use the paired serialization and structure tests in
+-`w3c_769.rs` and record the classpath when repeating this comparison.
+-
+-
+ - **A bare `rdf:langString` range: HermiT and rustdl diverge on an input that is not OWL 2
+   DL.**
+   - Example: `rv761/L3_lang_abox_plain.ofn` from the #761 review, `DataPropertyRange(:p
+@@ -558,6 +549,14 @@ controls on that host. Use the paired serialization and structure tests in
+   was the FP.
+   - Source: `docs/claude-md-history.md` (search "FP FOUND AND FIXED 2026-08-01").
+ 
++### XMLLiteral oracle availability (#774)
++
++In the #774 review, HermiT through ROBOT failed during XMLLiteral initialization
++because the classpath lacked `axiom-impl.jar`. This is a tooling failure and
++supplies no verdict. Konclude also failed the nesting and equivalent empty-tag
++controls on that host. Use the paired serialization and structure tests in
++`w3c_769.rs` and record the classpath when repeating this comparison.
++
+ ## Adding an entry
+ 
+ Give the oracle and version, the shape, a minimal inline example (stored as a fixture where

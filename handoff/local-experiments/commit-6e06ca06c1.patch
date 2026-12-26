@@ -1,0 +1,723 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index 5972057c01d1a87fb0e11dc41b2d8c9eaf76777f..c7bf4486edba51e49d02768c3fd119fd3226b9e1 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -906,6 +906,7 @@ dependencies = [
+  "horned-owl",
+  "owl-dl-strings",
+  "proptest",
++ "roxmltree",
+  "smallvec",
+  "stacker",
+  "thiserror 2.0.20",
+@@ -1391,6 +1392,15 @@ dependencies = [
+  "bytemuck",
+ ]
+ 
++[[package]]
++name = "roxmltree"
++version = "0.21.3"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "4a9cd7b33b8883867a277a43930e18c9ba8a6e0c4950fddc95e4bab50609787a"
++dependencies = [
++ "memchr",
++]
++
+ [[package]]
+ name = "rustc-demangle"
+ version = "0.1.28"
+diff --git a/crates/owl-dl-core/Cargo.toml b/crates/owl-dl-core/Cargo.toml
+index dc9bd4f83d32930d4c298daba1160d3e50cf264e..f0c9ea70eb296c0a6d975254e8b88795145675a2 100644
+--- a/crates/owl-dl-core/Cargo.toml
++++ b/crates/owl-dl-core/Cargo.toml
+@@ -13,6 +13,7 @@ categories.workspace = true
+ 
+ [dependencies]
+ horned-owl.workspace = true
++roxmltree = "0.21"
+ hashbrown.workspace = true
+ smallvec.workspace = true
+ stacker.workspace = true
+diff --git a/crates/owl-dl-core/src/convert.rs b/crates/owl-dl-core/src/convert.rs
+index 54c62dbb7c7d6cf0c26424a842fe3bb9499956b9..4d462dd6e3d263c5ce5102f52c1aeb91f9d993ac 100644
+--- a/crates/owl-dl-core/src/convert.rs
++++ b/crates/owl-dl-core/src/convert.rs
+@@ -6,7 +6,9 @@
+ //!   [`convert_ontology`]) — this file.
+ //! - Day 12: reverse conversion + round-trip proptest (still to come).
+ 
++mod data_values;
+ mod datetime;
++mod keys;
+ 
+ use horned_owl::model::{
+     AnnotatedComponent, Class, DataRange, Literal, SubObjectPropertyExpression,
+@@ -1186,6 +1188,11 @@ fn data_range_dkey<A: ForIRI>(
+                 DataIntersectionDkey::Empty => (role, pool.bot()),
+             });
+         }
++        if matches!(dr, DataRange::Datatype(dt) if dt.0.as_ref() == "http://www.w3.org/2002/07/owl#real")
++        {
++            let role = Role::named(vocab.intern_role(dp_iri));
++            return Some((role, pool.atomic(vocab.intern_class(data_values::REAL))));
++        }
+         // #314: `rdfs:Literal` is the top data range. Every `p`-successor is a data
+         // value, so `∃p.rdfs:Literal` is `∃p.⊤`, `∀p.rdfs:Literal` is `∀p.⊤`, and
+         // its complement is empty. Exact, so no DKey is needed.
+@@ -1479,7 +1486,7 @@ fn data_point_some<A: ForIRI>(
+             vocab,
+             pool,
+         ))
+-    } else if let Some(iri) = datetime::point(l) {
++    } else if let Some(iri) = datetime::point(l).or_else(|| data_values::extra_point(l)) {
+         let filler = pool.atomic(vocab.intern_class(&iri));
+         Some(pool.some(Role::named(vocab.intern_role(dp_iri)), filler))
+     } else if let Some((lex, tag)) = exact_lang_literal(l) {
+@@ -1703,6 +1710,19 @@ pub fn convert_class_expression<A: ForIRI>(
+                         DataIntersectionDkey::Empty => Ok(pool.bot()),
+                     };
+                 }
++                // #769: an existential over a mixed enumeration containing infinity
++                // is a disjunction of has-value demands. Require every member.
++                if data_properties_enabled()
++                    && let DataRange::DataOneOf(lits) = dr
++                    && lits.iter().any(|l| data_values::infinity(l).is_some())
++                {
++                    let points = lits
++                        .iter()
++                        .map(|l| data_point_some(dp.0.as_ref(), l, vocab, pool))
++                        .collect::<Option<Vec<_>>>()
++                        .ok_or(ConversionError::UnsupportedDataRange)?;
++                    return Ok(pool.or(points));
++                }
+                 // DataUnionOf: lower to a class-level disjunction
+                 // `∃p.DKey(r1) ⊔ ∃p.DKey(r2) ⊔ ...` — EXACT for the ∃ direction.
+                 //
+@@ -3099,7 +3119,7 @@ pub fn convert_component<A: ForIRI>(
+         | C::DataPropertyAssertion(_)
+         | C::NegativeDataPropertyAssertion(_) => Err(ConversionError::UnsupportedDataRange),
+ 
+-        // ── HasKey: advanced feature, deferred ──────────────────────────
++        // Ontology-level string keys are handled in keys::lower. Report other keys.
+         C::HasKey(_) => Err(ConversionError::UnsupportedAxiom { kind: "HasKey" }),
+ 
+         // ── SWRL rules: not supported, and RECORDED as dropped (#557) ──
+@@ -3619,6 +3639,7 @@ fn convert_ontology_body<A: ForIRI>(
+     let facet_rewrite = (crate::string_facets::string_facet_weakening_enabled()
+         && data_properties_enabled())
+     .then(|| crate::string_facets::Definitions::collect(components.iter().map(|c| &c.component)));
++    let keys_lowered = keys::lower(&components, &mut out);
+     let mut definitions: Vec<&Component<A>> = Vec::new();
+     for (i, ac) in components.into_iter().enumerate() {
+         // At `i == 0` this repeats the check before the sort; harmless, and it
+@@ -3645,6 +3666,9 @@ fn convert_ontology_body<A: ForIRI>(
+             }
+             defs.taint(&rw.referenced);
+         }
++        if keys_lowered && matches!(ac.component, Component::HasKey(_)) {
++            continue;
++        }
+         match convert_component(&ac.component, &mut out.vocabulary, &mut out.concepts) {
+             Ok(Some(axiom)) => {
+                 out.axioms.push(axiom);
+@@ -5118,8 +5142,22 @@ fn seed_dkey_subsumptions(out: &mut InternalOntology) {
+             out.axioms.push(Axiom::SubClassOf { sub, sup });
+         }
+     }
++    let (xml, extra_numeric) = data_values::seed(
++        out,
++        comp,
++        int_dkeys
++            .iter()
++            .map(|(id, _)| *id)
++            .chain(dec_dkeys.iter().map(|(id, _)| *id))
++            .chain(int_o.iter().chain(&dec_o).copied()),
++        float_dkeys
++            .iter()
++            .chain(&double_dkeys)
++            .map(|(id, _)| *id)
++            .chain(float_o.iter().chain(&double_o).copied()),
++    );
+     if dkey_family_disjoint_enabled() {
+-        let mut numeric: Vec<ClassId> = Vec::new();
++        let mut numeric = extra_numeric;
+         numeric.extend(int_dkeys.iter().map(|(c, _)| *c));
+         numeric.extend(float_dkeys.iter().map(|(c, _)| *c));
+         numeric.extend(double_dkeys.iter().map(|(c, _)| *c));
+@@ -5194,6 +5232,7 @@ fn seed_dkey_subsumptions(out: &mut InternalOntology) {
+             out,
+             &[
+                 ("numeric", numeric),
++                ("xml", xml),
+                 ("string", string),
+                 ("langstring", lang),
+                 ("datetime", datetime),
+diff --git a/crates/owl-dl-core/src/convert/data_values.rs b/crates/owl-dl-core/src/convert/data_values.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..6a5d8a90d8e400ff87f8af8c87879c796cfdcad9
+--- /dev/null
++++ b/crates/owl-dl-core/src/convert/data_values.rs
+@@ -0,0 +1,129 @@
++//! Additional literal points and datatype relations for #769.
++use super::{
++    Axiom, ClassId, DKEY_IRI_PREFIX, DkeyComponents, ForIRI, InternalOntology, Literal, hex_encode,
++};
++use std::fmt::Write;
++
++pub(super) const REAL: &str = "urn:rustdl-dkey:real";
++const XML: &str = "urn:rustdl-dkey:xml:";
++const INF: &str = "urn:rustdl-dkey:infinity:";
++
++pub(super) fn infinity(l: &Literal<impl ForIRI>) -> Option<String> {
++    let Literal::Datatype {
++        literal,
++        datatype_iri,
++    } = l
++    else {
++        return None;
++    };
++    let ty = match datatype_iri.as_ref() {
++        "http://www.w3.org/2001/XMLSchema#float" => "float",
++        "http://www.w3.org/2001/XMLSchema#double" => "double",
++        _ => return None,
++    };
++    let sign = match literal.as_str() {
++        "-INF" => "negative",
++        "INF" | "+INF" => "positive",
++        _ => return None,
++    };
++    Some(format!("{INF}{ty}:{sign}"))
++}
++
++/// Normalize an XML fragment with unqualified element/attribute names and
++/// optional xml:* attributes. Preserve text (including surrounding whitespace)
++/// and structure, ignoring attribute order and empty-element syntax. Reject
++/// namespaces, comments and processing instructions outside this subset.
++/// The parser disables DTDs by default. Traverse iteratively.
++fn xml_key(s: &str) -> Option<String> {
++    let wrapped = format!("<root>{s}</root>");
++    let doc = roxmltree::Document::parse(&wrapped).ok()?;
++    let mut key = String::new();
++    for node in doc.root_element().descendants() {
++        if node.is_text() {
++            write!(key, "T{};", hex_encode(node.text()?.as_bytes())).ok()?;
++        } else if node.is_element() {
++            if node.namespaces().next().is_some() {
++                return None;
++            }
++            let mut attrs: Vec<_> = node
++                .attributes()
++                .map(|a| (a.namespace(), a.name(), a.value()))
++                .collect();
++            attrs.sort_unstable();
++            write!(
++                key,
++                "E{}:{}:",
++                node.children().count(),
++                node.tag_name().name()
++            )
++            .ok()?;
++            for (ns, name, value) in attrs {
++                write!(
++                    key,
++                    "{}{}={},",
++                    if ns.is_some() { "xml:" } else { "" },
++                    name,
++                    hex_encode(value.as_bytes())
++                )
++                .ok()?;
++            }
++            key.push(';');
++        } else {
++            return None;
++        }
++    }
++    Some(format!("{XML}{}", hex_encode(key.as_bytes())))
++}
++
++pub(super) fn extra_point(l: &Literal<impl ForIRI>) -> Option<String> {
++    match l {
++        Literal::Datatype {
++            literal,
++            datatype_iri,
++        } if datatype_iri.as_ref() == "http://www.w3.org/1999/02/22-rdf-syntax-ns#XMLLiteral" => {
++            xml_key(literal)
++        }
++        _ => infinity(l),
++    }
++}
++
++/// XML literals form a separate family. Integer and decimal keys are real;
++/// IEEE values, including infinities, are disjoint from the reals.
++pub(super) fn seed(
++    out: &mut InternalOntology,
++    comp: Option<&DkeyComponents>,
++    exact: impl Iterator<Item = ClassId>,
++    ieee: impl Iterator<Item = ClassId>,
++) -> (Vec<ClassId>, Vec<ClassId>) {
++    let mut xml = Vec::new();
++    let mut infinities = Vec::new();
++    let mut real = None;
++    for (id, iri) in out.vocabulary.classes() {
++        if !iri.starts_with(DKEY_IRI_PREFIX) {
++            continue;
++        }
++        if iri.starts_with(XML) {
++            xml.push((id, id));
++        } else if iri.starts_with(INF) {
++            infinities.push((id, id));
++        } else if iri == REAL {
++            real = Some(id);
++        }
++    }
++    super::seed_disjoint_bucket_coded(out, &xml, ClassId::ne, comp, Some(|id| Some(*id)));
++    super::seed_disjoint_bucket(out, &infinities, ClassId::ne, comp);
++    let mut numeric: Vec<_> = infinities.into_iter().map(|(id, _)| id).collect();
++    if let Some(id) = real {
++        let sup = out.concepts.atomic(id);
++        for id in exact {
++            let sub = out.concepts.atomic(id);
++            out.axioms.push(Axiom::SubClassOf { sub, sup });
++        }
++        for id in ieee.chain(numeric.iter().copied()) {
++            let other = out.concepts.atomic(id);
++            out.axioms.push(Axiom::DisjointClasses(vec![sup, other]));
++        }
++        numeric.push(id);
++    }
++    (xml.into_iter().map(|(id, _)| id).collect(), numeric)
++}
+diff --git a/crates/owl-dl-core/src/convert/keys.rs b/crates/owl-dl-core/src/convert/keys.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..0c9b424d2c75f94f34fa883e87812c7e63c8188e
+--- /dev/null
++++ b/crates/owl-dl-core/src/convert/keys.rs
+@@ -0,0 +1,82 @@
++//! #769: single data-property keys on owl:Thing over asserted string values.
++use super::{
++    AnnotatedComponent, Axiom, ClassExpression, Component as C, ForIRI, Individual,
++    InternalOntology, OWL_THING_IRI, exact_string_literal,
++};
++use horned_owl::model::PropertyExpression;
++use std::collections::{BTreeMap, BTreeSet};
++
++/// On an assertion-only ontology no further property values need be generated.
++/// Sharing any one key value forces equality of the named subjects. Other
++/// key shapes and ontologies with rules remain on the reported-drop path.
++pub(super) fn lower<A: ForIRI>(
++    components: &[&AnnotatedComponent<A>],
++    out: &mut InternalOntology,
++) -> bool {
++    if !components
++        .iter()
++        .any(|a| matches!(a.component, C::HasKey(_)))
++        || !super::data_properties_enabled()
++    {
++        return false;
++    }
++    let mut properties = BTreeSet::new();
++    for ac in components {
++        match &ac.component {
++            C::HasKey(key) => {
++                let ClassExpression::Class(c) = &key.ce else {
++                    return false;
++                };
++                let [PropertyExpression::DataProperty(dp)] = key.vpe.as_slice() else {
++                    return false;
++                };
++                if c.0.as_ref() != OWL_THING_IRI
++                    || dp.0.as_ref() == "http://www.w3.org/2002/07/owl#topDataProperty"
++                {
++                    return false;
++                }
++                properties.insert(dp.0.as_ref());
++            }
++            C::OntologyID(_)
++            | C::DocIRI(_)
++            | C::OntologyAnnotation(_)
++            | C::AnnotationAssertion(_)
++            | C::DeclareNamedIndividual(_)
++            | C::DeclareClass(_)
++            | C::DeclareDataProperty(_)
++            | C::DeclareObjectProperty(_)
++            | C::DeclareAnnotationProperty(_)
++            | C::DeclareDatatype(_)
++            | C::DataPropertyAssertion(_)
++            | C::NegativeDataPropertyAssertion(_)
++            | C::SameIndividual(_)
++            | C::DifferentIndividuals(_) => {}
++            _ => return false,
++        }
++    }
++    let mut groups = BTreeMap::<_, BTreeSet<&str>>::new();
++    for ac in components {
++        if let C::DataPropertyAssertion(ax) = &ac.component
++            && properties.contains(ax.dp.0.as_ref())
++        {
++            let Individual::Named(subject) = &ax.from else {
++                return false;
++            };
++            let Some(value) = exact_string_literal(&ax.to) else {
++                return false;
++            };
++            groups
++                .entry((ax.dp.0.as_ref(), value))
++                .or_default()
++                .insert(subject.0.as_ref());
++        }
++    }
++    for group in groups.into_values().filter(|g| g.len() > 1) {
++        let ids = group
++            .into_iter()
++            .map(|iri| out.vocabulary.intern_individual(iri))
++            .collect();
++        out.axioms.push(Axiom::SameIndividual(ids));
++    }
++    true
++}
+diff --git a/crates/owl-dl-core/src/data_axioms.rs b/crates/owl-dl-core/src/data_axioms.rs
+index efa465489d60f03a646527fe05976a005acaf12a..acab080c02b69ecae6ff71e8314686710fe7eebd 100644
+--- a/crates/owl-dl-core/src/data_axioms.rs
++++ b/crates/owl-dl-core/src/data_axioms.rs
+@@ -2260,10 +2260,41 @@ pub(crate) fn parse_xsd_double_oneof<A: ForIRI>(dr: &DataRange<A>) -> Option<BTr
+     })
+ }
+ 
+-/// Parse a `DataOneOf` whose members are ALL `xsd:decimal`-typed literals
+-/// into a `BTreeSet<Decimal>` (capacity = |distinct values|).
+-/// Normalized lexical form ensures e.g. `"1.5"` and `"1.50"` dedup to one
+-/// element. Any member that fails `parse_decimal` → `None`.
++/// #769: exact terminating rational literals in the signed 64-bit lexical
++/// subset. Long division in u128 leaves room for 10 times any remainder.
++/// A reduced denominator dividing a power of ten needs at most 63 places.
++fn terminating_decimal(s: &str) -> Option<Decimal> {
++    let (num, den) = s.split_once('/')?;
++    let num = num.trim_ascii_end().parse::<i64>().ok()?;
++    let den = den.trim_ascii_start();
++    if !den.bytes().all(|b| b.is_ascii_digit()) {
++        return None;
++    }
++    let den = u128::from(den.parse::<u64>().ok()?);
++    if den == 0 {
++        return None;
++    }
++    let mag = u128::from(num.unsigned_abs());
++    let mut rem = mag % den;
++    let mut digits = String::new();
++    while rem != 0 {
++        if digits.len() >= 63 {
++            return None;
++        }
++        rem *= 10;
++        digits.push(char::from(b'0' + u8::try_from(rem / den).ok()?));
++        rem %= den;
++    }
++    parse_decimal(&format!(
++        "{}{}.{}",
++        if num < 0 { "-" } else { "" },
++        mag / den,
++        digits
++    ))
++}
++
++/// Decimal enumerations may include exactly representable rational values.
++/// Reject the entire enumeration if even one member would require rounding.
+ pub(crate) fn parse_decimal_oneof<A: ForIRI>(dr: &DataRange<A>) -> Option<BTreeSet<Decimal>> {
+     match dr {
+         DataRange::DataOneOf(lits) if !lits.is_empty() => {
+@@ -2276,6 +2307,12 @@ pub(crate) fn parse_decimal_oneof<A: ForIRI>(dr: &DataRange<A>) -> Option<BTreeS
+                     } if datatype_iri.as_ref() == "http://www.w3.org/2001/XMLSchema#decimal" => {
+                         parse_decimal(literal)?
+                     }
++                    Literal::Datatype {
++                        literal,
++                        datatype_iri,
++                    } if datatype_iri.as_ref() == "http://www.w3.org/2002/07/owl#rational" => {
++                        terminating_decimal(literal)?
++                    }
+                     _ => return None,
+                 };
+                 set.insert(v);
+diff --git a/crates/owl-dl-reasoner/tests/fixtures/w3c769/keys-002.ofn b/crates/owl-dl-reasoner/tests/fixtures/w3c769/keys-002.ofn
+new file mode 100644
+index 0000000000000000000000000000000000000000..de55f5a0c3458a5d198863f6bfb2799458c50e72
+--- /dev/null
++++ b/crates/owl-dl-reasoner/tests/fixtures/w3c769/keys-002.ofn
+@@ -0,0 +1,32 @@
++Prefix(:=<urn:unnamed:ontology#ont449603562618917>)
++Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
++Prefix(rdf:=<http://www.w3.org/1999/02/22-rdf-syntax-ns#>)
++Prefix(xml:=<http://www.w3.org/XML/1998/namespace>)
++Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
++Prefix(rdfs:=<http://www.w3.org/2000/01/rdf-schema#>)
++
++
++Ontology(<urn:unnamed:ontology#ont449603562618917>
++
++Declaration(DataProperty(<http://example.org/hasSSN>))
++Declaration(NamedIndividual(<http://example.org/Peter>))
++Declaration(NamedIndividual(<http://example.org/Peter_Griffin>))
++
++
++
++############################
++#   Named Individuals
++############################
++
++# Individual: <http://example.org/Peter> (<http://example.org/Peter>)
++
++DataPropertyAssertion(<http://example.org/hasSSN> <http://example.org/Peter> "123-45-6789")
++
++# Individual: <http://example.org/Peter_Griffin> (<http://example.org/Peter_Griffin>)
++
++DataPropertyAssertion(<http://example.org/hasSSN> <http://example.org/Peter_Griffin> "123-45-6789")
++
++
++DifferentIndividuals(<http://example.org/Peter> <http://example.org/Peter_Griffin>)
++HasKey(owl:Thing () (<http://example.org/hasSSN>))
++)
+\ No newline at end of file
+diff --git a/crates/owl-dl-reasoner/tests/fixtures/w3c769/minus-infinity.ofn b/crates/owl-dl-reasoner/tests/fixtures/w3c769/minus-infinity.ofn
+new file mode 100644
+index 0000000000000000000000000000000000000000..d23c694e05c4eaa4b5fb1c6baeefcf67a81c99f6
+--- /dev/null
++++ b/crates/owl-dl-reasoner/tests/fixtures/w3c769/minus-infinity.ofn
+@@ -0,0 +1,36 @@
++Prefix(:=<urn:unnamed:ontology#ont449603562618903>)
++Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
++Prefix(rdf:=<http://www.w3.org/1999/02/22-rdf-syntax-ns#>)
++Prefix(xml:=<http://www.w3.org/XML/1998/namespace>)
++Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
++Prefix(rdfs:=<http://www.w3.org/2000/01/rdf-schema#>)
++
++
++Ontology(<urn:unnamed:ontology#ont449603562618903>
++
++Declaration(Class(<http://example.org/A>))
++Declaration(DataProperty(<http://example.org/dp>))
++Declaration(NamedIndividual(<http://example.org/a>))
++
++
++############################
++#   Classes
++############################
++
++# Class: <http://example.org/A> (<http://example.org/A>)
++
++SubClassOf(<http://example.org/A> DataSomeValuesFrom(<http://example.org/dp> DataOneOf("-INF"^^xsd:float "0"^^xsd:integer)))
++SubClassOf(<http://example.org/A> DataAllValuesFrom(<http://example.org/dp> owl:real))
++
++
++############################
++#   Named Individuals
++############################
++
++# Individual: <http://example.org/a> (<http://example.org/a>)
++
++ClassAssertion(<http://example.org/A> <http://example.org/a>)
++NegativeDataPropertyAssertion(<http://example.org/dp> <http://example.org/a> "0"^^xsd:unsignedInt)
++
++
++)
+\ No newline at end of file
+diff --git a/crates/owl-dl-reasoner/tests/fixtures/w3c769/misc-203.ofn b/crates/owl-dl-reasoner/tests/fixtures/w3c769/misc-203.ofn
+new file mode 100644
+index 0000000000000000000000000000000000000000..4e48b452838d3df8f3304c80a708972773dde846
+--- /dev/null
++++ b/crates/owl-dl-reasoner/tests/fixtures/w3c769/misc-203.ofn
+@@ -0,0 +1,32 @@
++Prefix(:=<urn:unnamed:ontology#ont449603562619132>)
++Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
++Prefix(rdf:=<http://www.w3.org/1999/02/22-rdf-syntax-ns#>)
++Prefix(xml:=<http://www.w3.org/XML/1998/namespace>)
++Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
++Prefix(rdfs:=<http://www.w3.org/2000/01/rdf-schema#>)
++
++
++Ontology(<urn:unnamed:ontology#ont449603562619132>
++
++Declaration(DataProperty(<http://www.w3.org/2002/03owlt/miscellaneous/inconsistent203#fp>))
++############################
++#   Data Properties
++############################
++
++# Data Property: <http://www.w3.org/2002/03owlt/miscellaneous/inconsistent203#fp> (<http://www.w3.org/2002/03owlt/miscellaneous/inconsistent203#fp>)
++
++FunctionalDataProperty(<http://www.w3.org/2002/03owlt/miscellaneous/inconsistent203#fp>)
++
++
++
++
++ClassAssertion(owl:Thing _:genid2147489260)
++DataPropertyAssertion(<http://www.w3.org/2002/03owlt/miscellaneous/inconsistent203#fp> _:genid2147489260 "
++<br></br>
++<img src=\"vn.png\" alt=\"Venn diagram\" longdesc=\"vn.html\" title=\"Venn\"></img>
++
++"^^rdf:XMLLiteral)
++DataPropertyAssertion(<http://www.w3.org/2002/03owlt/miscellaneous/inconsistent203#fp> _:genid2147489260 "<br></br>
++<img src=\"vn.png\" title=\"Venn\" alt=\"Venn diagram\" longdesc=\"vn.html\"></img>
++"^^rdf:XMLLiteral)
++)
+\ No newline at end of file
+diff --git a/crates/owl-dl-reasoner/tests/fixtures/w3c769/misc-204.ofn b/crates/owl-dl-reasoner/tests/fixtures/w3c769/misc-204.ofn
+new file mode 100644
+index 0000000000000000000000000000000000000000..ad6cd3a313630b91c3e555ff829765dc9d8b21e8
+--- /dev/null
++++ b/crates/owl-dl-reasoner/tests/fixtures/w3c769/misc-204.ofn
+@@ -0,0 +1,28 @@
++Prefix(:=<urn:unnamed:ontology#ont449603562619133>)
++Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
++Prefix(rdf:=<http://www.w3.org/1999/02/22-rdf-syntax-ns#>)
++Prefix(xml:=<http://www.w3.org/XML/1998/namespace>)
++Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
++Prefix(rdfs:=<http://www.w3.org/2000/01/rdf-schema#>)
++
++
++Ontology(<urn:unnamed:ontology#ont449603562619133>
++
++Declaration(DataProperty(<http://www.w3.org/2002/03owlt/miscellaneous/inconsistent204#fp>))
++############################
++#   Data Properties
++############################
++
++# Data Property: <http://www.w3.org/2002/03owlt/miscellaneous/inconsistent204#fp> (<http://www.w3.org/2002/03owlt/miscellaneous/inconsistent204#fp>)
++
++FunctionalDataProperty(<http://www.w3.org/2002/03owlt/miscellaneous/inconsistent204#fp>)
++
++
++
++
++ClassAssertion(owl:Thing _:genid2147489263)
++DataPropertyAssertion(<http://www.w3.org/2002/03owlt/miscellaneous/inconsistent204#fp> _:genid2147489263 "<span xml:lang=\"en\">
++        <b>Bad!</b></span>"^^rdf:XMLLiteral)
++DataPropertyAssertion(<http://www.w3.org/2002/03owlt/miscellaneous/inconsistent204#fp> _:genid2147489263 "<span xml:lang=\"en\">
++        <b>Good!</b></span>"^^rdf:XMLLiteral)
++)
+\ No newline at end of file
+diff --git a/crates/owl-dl-reasoner/tests/fixtures/w3c769/rational-002.ofn b/crates/owl-dl-reasoner/tests/fixtures/w3c769/rational-002.ofn
+new file mode 100644
+index 0000000000000000000000000000000000000000..33a52d6fcfd1cf2ec167df10b7f931cdfa3d97d5
+--- /dev/null
++++ b/crates/owl-dl-reasoner/tests/fixtures/w3c769/rational-002.ofn
+@@ -0,0 +1,25 @@
++Prefix(:=<urn:unnamed:ontology#ont449603562618931>)
++Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
++Prefix(rdf:=<http://www.w3.org/1999/02/22-rdf-syntax-ns#>)
++Prefix(xml:=<http://www.w3.org/XML/1998/namespace>)
++Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
++Prefix(rdfs:=<http://www.w3.org/2000/01/rdf-schema#>)
++
++
++Ontology(<urn:unnamed:ontology#ont449603562618931>
++
++Declaration(DataProperty(<http://example.org/dp>))
++Declaration(NamedIndividual(<http://example.org/a>))
++
++
++############################
++#   Named Individuals
++############################
++
++# Individual: <http://example.org/a> (<http://example.org/a>)
++
++ClassAssertion(DataAllValuesFrom(<http://example.org/dp> DataOneOf("0.5"^^xsd:decimal "1/2"^^owl:rational)) <http://example.org/a>)
++ClassAssertion(DataMinCardinality(2 <http://example.org/dp>) <http://example.org/a>)
++
++
++)
+\ No newline at end of file
+diff --git a/crates/owl-dl-reasoner/tests/w3c_769.rs b/crates/owl-dl-reasoner/tests/w3c_769.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..b71a3ad72c1ab1da5b4b802f885bf76ec566d92b
+--- /dev/null
++++ b/crates/owl-dl-reasoner/tests/w3c_769.rs
+@@ -0,0 +1,89 @@
++//! Approved Direct Semantics consistency premises, converted with OWLAPI 5.5.1.
++//! <https://www.w3.org/2009/11/owl-test/approved/semantics-direct.rdf>
++use horned_owl::io::{ParserConfiguration, ofn::reader::read};
++use horned_owl::model::RcStr;
++use horned_owl::ontology::set::SetOntology;
++
++fn parse(source: &str) -> SetOntology<RcStr> {
++    let (onto, _): (SetOntology<RcStr>, _) = read(
++        &mut std::io::Cursor::new(source),
++        ParserConfiguration::default(),
++    )
++    .expect("OFN");
++    onto
++}
++
++fn check(source: &str, expected: bool) {
++    let onto = parse(source);
++    let ir = owl_dl_core::InternalOntology::try_from(&onto).expect("convert");
++    assert!(ir.dropped.is_empty(), "{:?}", ir.dropped);
++    assert_eq!(
++        owl_dl_reasoner::is_consistent(&onto).expect("consistent"),
++        expected,
++        "{source}"
++    );
++}
++
++#[test]
++fn minus_infinity_is_not_in_owl_real() {
++    let src = include_str!("fixtures/w3c769/minus-infinity.ofn");
++    check(src, false);
++    check(
++        &src.replace("\"0\"^^xsd:unsignedInt", "\"1\"^^xsd:unsignedInt"),
++        true,
++    );
++    check(&src.replace("owl:real", "rdfs:Literal"), true);
++}
++
++#[test]
++fn new_feature_keys_002() {
++    let src = include_str!("fixtures/w3c769/keys-002.ofn");
++    check(src, false);
++    check(&src.replacen("123-45-6789", "123-45-6790", 1), true);
++    check(&src.replace("DifferentIndividuals", "SameIndividual"), true);
++}
++
++#[test]
++fn new_feature_rational_002() {
++    let src = include_str!("fixtures/w3c769/rational-002.ofn");
++    check(src, false);
++    check(&src.replace("1/2", "4 / 8"), false);
++    check(&src.replace("1/2", "3/4"), true);
++    check(&src.replace("Cardinality(2", "Cardinality(1"), true);
++}
++
++#[test]
++fn webont_miscellaneous_203() {
++    let src = include_str!("fixtures/w3c769/misc-203.ofn");
++    check(src, false);
++    // Match surrounding whitespace. The attribute orders still differ.
++    check(
++        &src.replace("\"<br>", "\"\n<br>")
++            .replace("</img>\n\n", "</img>\n"),
++        true,
++    );
++}
++
++#[test]
++fn webont_miscellaneous_204() {
++    let src = include_str!("fixtures/w3c769/misc-204.ofn");
++    check(src, false);
++    check(&src.replace("Good!", "Bad!"), true);
++}
++
++#[test]
++fn unsupported_inputs_stay_visible() {
++    let rational = include_str!("fixtures/w3c769/rational-002.ofn");
++    let keys = include_str!("fixtures/w3c769/keys-002.ofn");
++    let xml = include_str!("fixtures/w3c769/misc-204.ofn");
++    for src in [
++        rational.replace("1/2", "1/3"),
++        rational.replace("1/2", "1/0"),
++        keys.replace("HasKey(owl:Thing", "HasKey(owl:Nothing"),
++        xml.replace("<b>Bad!</b>", "<b>Bad!</i>"),
++        xml.replace("Good!", "<!--comment-->"),
++    ] {
++        let ir = owl_dl_core::InternalOntology::try_from(&parse(&src)).expect("convert");
++        assert_eq!(ir.dropped.total(), 1, "{src}");
++    }
++}

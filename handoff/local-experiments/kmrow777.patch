@@ -1,0 +1,37 @@
+diff --git a/crates/owl-dl-reasoner/src/classify/session/tests.rs b/crates/owl-dl-reasoner/src/classify/session/tests.rs
+index 93fd3503f611d6a0aad973bd2ca68635369df330..1a6262cc6bf6dd1721937d6055d33bda13e4ffc2 100644
+--- a/crates/owl-dl-reasoner/src/classify/session/tests.rs
++++ b/crates/owl-dl-reasoner/src/classify/session/tests.rs
+@@ -1056,3 +1056,32 @@ fn role_edits_keep_conversion_and_size_guards() {
+         Update::Fresh(Rebuild::LargeModule)
+     );
+ }
++#[test]
++fn row_study_777() {
++    fn rows(c:&Classification)->std::collections::BTreeMap<&str, Vec<&str>> {
++        c.classes.iter().enumerate().map(|(i,name)|{
++            let mut r:Vec<_>=c.entailed.row_ascending(i).into_iter().map(|j|c.classes[j].as_str()).collect();
++            r.sort_unstable(); (name.as_str(),r)
++        }).collect()
++    }
++    let mut before=None;
++    for file in std::env::var("GO_FILES").unwrap().split_whitespace() {
++        let start=std::time::Instant::now();
++        let onto:Onto=read(&mut BufReader::new(std::fs::File::open(file).unwrap()),ParserConfiguration::default()).unwrap().0;
++        let parse=start.elapsed();
++        let cur=crate::classify(&onto).unwrap();
++        let b=rows(&cur);
++        eprintln!("{file} parse {parse:?} rows {} unsat {}",b.len(),cur.unsatisfiable_classes().len());
++        if let Some(ref prev)=before {
++            let a=rows(prev);
++            let mut changed=0;let mut added=0;let mut cells=0;
++            for (name,row) in &b {
++                if a.get(name)!=Some(row) {changed+=1;cells+=row.len();}
++                if !a.contains_key(name) {added+=1;}
++            }
++            eprintln!("changed_or_new {changed} added {added} retired {} cells {cells}/{}",a.len()+added-b.len(),b.values().map(Vec::len).sum::<usize>());
++        }
++        drop(b);
++        before=Some(cur);
++    }
++}

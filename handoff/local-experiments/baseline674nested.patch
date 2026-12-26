@@ -1,0 +1,3881 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 6b62c74e0e3b9c9747d06888012853159ca401a7..ab98a5b5de9ba21fed78846848438aebbe5ca263 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -25,6 +25,10 @@ All notable changes to rustdl are documented here. Format is based on
+   covers the four reviewed rewrites of the return rule in stacked deliveries (#754, #661).
+   Both the guard and re-firing remain off by default.
+ 
++### Performance
++- Under `incremental --jsonl --reuse-syntax`, skip scanning unchanged
++  Functional Syntax blocks after an exact byte comparison (#777).
++
+ ## [0.8.0] — 2026-12-22
+ 
+ ### Breaking
+diff --git a/README.md b/README.md
+index 99095c4ecefc42dba79080caeb12f1ec789b05e7..d9a93a781f61cc3ad4eb422c9e95f30e86f92518 100644
+--- a/README.md
++++ b/README.md
+@@ -429,11 +429,14 @@ For repeated full snapshots, opt in with `rustdl incremental --jsonl --reuse-syn
+ Syntax reuse applies only to whitelisted axiom kinds. Other kinds trigger a full parse.
+ The first input is fully parsed. On `replace`, the service compares complete
+ Functional Syntax blocks byte for byte and parses the header and changed
+-blocks on both sides. A successful `apply` clears the cached text. A rejected
++blocks on both sides. The scanner tries the next previously parsed block,
++then uses a 64-byte lookup to find moved blocks. Both paths require an
++exact byte match of the entire block. A successful `apply` clears the cached text. A rejected
+ request preserves the previous revision and cache.
+ 
+ The cache holds at most one source (up to 96 MiB and 250,000 blocks).
+-Changes to the prefix section, ambiguous duplicates, blank node syntax,
++Any header change (prefixes, ontology or version IRI, ontology annotations,
++or header whitespace) forces a full parse. Ambiguous duplicates, blank node syntax,
+ unsupported constructs and large edits can trigger a full parse. The
+ ordinary import rejection and 256 MiB request limit still apply. The
+ receipt's update kind describes reasoning reuse independently of parsing.
+diff --git a/crates/owl-dl-cli/src/incremental/snapshot.rs b/crates/owl-dl-cli/src/incremental/snapshot.rs
+index 100a710cb926d5b9dd2eb4f2503b410d6d9114ef..d9fd4630f6c2f03a7e3a1a788e37fe872cb7880f 100644
+--- a/crates/owl-dl-cli/src/incremental/snapshot.rs
++++ b/crates/owl-dl-cli/src/incremental/snapshot.rs
+@@ -18,10 +18,13 @@ const MAX_BYTES: usize = 96 << 20;
+ const MAX_BLOCKS: usize = 250_000;
+ 
+ struct Layout {
+-    prefixes: usize,
+     header: usize,
+     records: usize,
+     blocks: Vec<Range<usize>>,
++    // Record counts per block, needed when skipping the lexical scan.
++    sizes: Vec<u8>,
++    // Transient old/new block pairs, removed before committing.
++    hits: Vec<(usize, usize)>,
+ }
+ 
+ pub(super) struct Snapshot {
+@@ -38,14 +41,15 @@ pub(super) fn replace(
+     old: Option<&Snapshot>,
+     text: String,
+ ) -> AnyResult<Option<Snapshot>> {
+-    let next = match Snapshot::scan(text) {
++    let mut next = match Snapshot::with_prior(text, old) {
+         Ok(next) => next,
+         Err(text) => {
+             session.replace(parse(&text)?)?;
+             return Ok(None);
+         }
+     };
+-    if let Some((add, del)) = old.and_then(|s| s.delta(&next, session)) {
++    let hits = std::mem::take(&mut next.layout.hits);
++    if let Some((add, del)) = old.and_then(|s| s.delta(&next, session, &hits)) {
+         session.apply(&add, &del)?;
+         #[cfg(test)]
+         let next = Snapshot {
+@@ -107,7 +111,11 @@ fn end(b: &[u8], mut i: usize) -> Option<usize> {
+ 
+ impl Snapshot {
+     pub(super) fn scan(text: String) -> Result<Self, String> {
+-        match Layout::scan(&text) {
++        Self::with_prior(text, None)
++    }
++
++    fn with_prior(text: String, prior: Option<&Self>) -> Result<Self, String> {
++        match Layout::with_prior(&text, prior) {
+             Some(layout) => Ok(Self {
+                 text,
+                 layout,
+@@ -137,17 +145,40 @@ impl Snapshot {
+         (Layout::scan(&text)?.records == source.iter().count()).then_some(source)
+     }
+ 
+-    fn delta(&self, next: &Self, session: &ElSession) -> Option<(Source, Source)> {
+-        if self.text[..self.layout.prefixes] != next.text[..next.layout.prefixes] {
++    fn delta(
++        &self,
++        next: &Self,
++        session: &ElSession,
++        hits: &[(usize, usize)],
++    ) -> Option<(Source, Source)> {
++        if self.text[..self.layout.header] != next.text[..next.layout.header] {
+             return None;
+         }
+-        let mut positions = HashSet::with_capacity(self.layout.blocks.len());
+-        positions.extend(self.blocks());
++        let mut positions = HashSet::new();
++        let mut pending = Vec::new();
++        let mut used = vec![false; self.layout.blocks.len()];
++        let mut same = vec![false; next.layout.blocks.len()];
++        for &(a, b) in hits {
++            if std::mem::replace(&mut used[a], true) {
++                return None;
++            }
++            same[b] = true;
++        }
++        positions.extend(
++            self.blocks()
++                .zip(used)
++                .filter_map(|(r, u)| (!u).then_some(r)),
++        );
++        pending.extend(
++            next.blocks()
++                .zip(same)
++                .filter_map(|(r, u)| (!u).then_some(r)),
++        );
+         // Avoid parsing two large fragments on an unrelated replacement.
+         let budget = usize::midpoint(self.text.len(), next.text.len()) + 4096;
+         let mut removed = String::new();
+         let mut added = String::new();
+-        for s in next.blocks() {
++        for s in pending {
+             if !positions.remove(s) {
+                 if added.len() + s.len() > budget {
+                     return None;
+@@ -186,6 +217,9 @@ impl Snapshot {
+ 
+ impl Layout {
+     fn scan(text: &str) -> Option<Self> {
++        Self::with_prior(text, None)
++    }
++    fn with_prior(text: &str, prior: Option<&Snapshot>) -> Option<Self> {
+         if text.len() > MAX_BYTES || text.contains("_:") {
+             return None;
+         }
+@@ -194,7 +228,6 @@ impl Layout {
+         while b[i..].starts_with(b"Prefix(") {
+             i = space(b, end(b, i + 7)?);
+         }
+-        let prefixes = i;
+         if !b[i..].starts_with(b"Ontology(") {
+             return None;
+         }
+@@ -213,9 +246,58 @@ impl Layout {
+         }
+         let header = i;
+         let mut blocks = Vec::new();
++        let mut cursor = 0;
++        let mut sizes = Vec::new();
++        let mut hits = Vec::new();
++        // An anchor only selects a candidate. Always compare every byte
++        // through its closing parenthesis from a known record boundary.
++        // Bound speculative comparisons even for long, near-identical runs.
++        let mut remaining = b.len().saturating_mul(2);
++        let mut anchors = std::collections::HashMap::new();
++        if let Some(s) = prior {
++            for (idx, r) in s.layout.blocks.iter().enumerate() {
++                if let Some(key) = s.text.as_bytes().get(r.start..r.start + 64) {
++                    // A collision keeps only the last candidate. Missing an
++                    // earlier match costs a scan, never a false hit.
++                    anchors.insert(key, idx);
++                }
++            }
++        }
+         let mut start = i;
+-        let mut count = 0;
++        let mut count = 0u8;
+         while *b.get(i)? != b')' {
++            if count == 0
++                && let Some(s) = prior
++            {
++                let old = &s.layout.blocks;
++                let mut matches = |&n: &usize| {
++                    old.get(n).is_some_and(|r| {
++                        if r.len() > remaining {
++                            return false;
++                        }
++                        remaining -= r.len();
++                        b[i..].starts_with(&s.text.as_bytes()[r.clone()])
++                    })
++                };
++                if let Some(n) = Some(cursor)
++                    .filter(&mut matches)
++                    .or_else(|| anchors.get(b.get(i..i + 64)?).copied().filter(matches))
++                {
++                    if blocks.len() >= MAX_BLOCKS {
++                        return None;
++                    }
++                    let stop = i + old[n].len();
++                    let size = s.layout.sizes[n];
++                    hits.push((n, blocks.len()));
++                    blocks.push(i..stop);
++                    sizes.push(size);
++                    records += usize::from(size);
++                    cursor = n + 1;
++                    i = space(b, stop);
++                    start = i;
++                    continue;
++                }
++            }
+             let name = i;
+             while b.get(i).is_some_and(u8::is_ascii_alphabetic) {
+                 i += 1;
+@@ -248,15 +330,17 @@ impl Layout {
+                     return None;
+                 }
+                 blocks.push(start..stop);
++                sizes.push(count);
+                 start = i;
+                 count = 0;
+             }
+         }
+         (space(b, i + 1) == b.len()).then_some(Self {
+-            prefixes,
+             header,
+             records,
+             blocks,
++            sizes,
++            hits,
+         })
+     }
+ }
+@@ -309,6 +393,81 @@ mod tests {
+         service.previous.as_ref().is_some_and(|s| s.reused)
+     }
+ 
++    #[test]
++    fn exact_skip_preserves_group_size_and_resumes_after_an_edit() {
++        use std::fmt::Write as _;
++        let mut group = String::new();
++        for n in 0..32 {
++            write!(group, "SubClassOf(<urn:A{n}> <urn:B>)").expect("write to string");
++        }
++        let text = format!("Ontology({group}Declaration(Class(<urn:C>)))");
++        let prior = Snapshot::scan(text.clone()).expect("valid layout");
++        let same = Layout::with_prior(&text, Some(&prior)).expect("unchanged");
++        assert_eq!(same.hits, [(0, 0), (1, 1)]);
++        assert_eq!(same.records, 33);
++        let edited = text.replace("A31", "D31");
++        let changed = Layout::with_prior(&edited, Some(&prior)).expect("changed last record");
++        assert!(!changed.hits.contains(&(0, 0)));
++        assert_eq!(changed.records, 33);
++        let mut service = start(&text);
++        check(&mut service, &edited, true);
++        check(&mut service, &text, true);
++    }
++
++    #[test]
++    fn shared_anchor_reordering_and_duplicate_recovery() {
++        let name = "a".repeat(90);
++        let block = |id| format!("Declaration(Class(<urn:{name}{id}>))");
++        let (a, b, c) = (block(1), block(2), block(3));
++        let mut s = start(&format!("Ontology({a}{b}{c})"));
++        check(&mut s, &format!("Ontology({c}{a}{b})"), true);
++        check(&mut s, &format!("Ontology({c}{c}{a}{b})"), false);
++        check(&mut s, &format!("Ontology({a}{b})"), false);
++        check(&mut s, &format!("Ontology({b}{c})"), true);
++    }
++
++    #[test]
++    fn header_only_changes_match_a_full_parse() {
++        let base = r#"Ontology(<urn:o> <urn:v1> Annotation(rdfs:label "one") Declaration(Class(<urn:A>)))"#;
++        for next in [
++            base.replace("urn:o", "urn:p"),
++            base.replace("v1", "v2"),
++            base.replace("one", "two"),
++        ] {
++            let mut s = start(base);
++            check(&mut s, &next, false);
++            check(&mut s, &next, true);
++        }
++        let mut s = start(base);
++        let import = base.replace("Annotation(", "Import(<urn:other>) Annotation(");
++        assert!(parse(&import).is_err());
++        assert!(
++            s.transact(
++                json!({"op":"replace","base_revision":1,"functional_syntax":import})
++                    .to_string()
++                    .as_bytes()
++            )
++            .is_err()
++        );
++        assert_eq!(s.state.as_ref().expect("session").revision(), 1);
++        check(&mut s, base, true);
++    }
++
++    #[test]
++    fn moved_block_keeps_exact_bounds_and_rejects_an_edited_tail() {
++        let stem = "x".repeat(80);
++        let block = |id| format!("Declaration(Class(<urn:{stem}{id}>))");
++        let (a, b) = (block(1), "Declaration(Class(<urn:B>))");
++        let prior = Snapshot::scan(format!("Ontology({a}{b})")).expect("layout");
++        let moved = format!("Ontology({b}{a})");
++        let scan = Layout::with_prior(&moved, Some(&prior)).expect("moved layout");
++        assert!(scan.hits.contains(&(0, 1)));
++        assert_eq!(&moved[scan.blocks[1].clone()], a);
++        let edited = format!("Ontology({b}{})", block(2));
++        let scan = Layout::with_prior(&edited, Some(&prior)).expect("edited layout");
++        assert!(!scan.hits.contains(&(0, 1)));
++    }
++
+     #[test]
+     fn lexical_boundaries_and_exact_metadata() {
+         let base = r#"Prefix(:=<urn:ex:>)
+@@ -328,9 +487,9 @@ SubClassOf(:B # unmatched ) in comment
+             .replace("first", "second")
+             .replace("α", "β")
+             .replace(":B <urn:x#D>", ":E <urn:x#D>");
+-        check(&mut s, &changed, true);
++        check(&mut s, &changed, false);
+         let crlf = changed.replace('\n', "\r\n");
+-        check(&mut s, &crlf.replacen("\r\n", "\n", 1), true);
++        check(&mut s, &crlf.replacen("\r\n", "\n", 1), false);
+         // A byte change before Ontology( invalidates the prefix environment.
+         check(&mut s, &crlf, false);
+         check(&mut s, base, false);
+@@ -478,7 +637,12 @@ SubClassOf(:B # unmatched ) in comment
+         assert!(paths.len() > 1);
+         let mut s = start(&std::fs::read_to_string(&paths[0]).expect("first"));
+         for p in paths.iter().skip(1).chain(paths.iter().rev().skip(1)) {
+-            check(&mut s, &std::fs::read_to_string(p).expect("release"), true);
++            let text = std::fs::read_to_string(p).expect("release");
++            let prior = s.previous.as_ref().expect("previous release");
++            let layout = Layout::scan(&text).expect("compatible release");
++            let unchanged = prior.text[..prior.layout.header] == text[..layout.header];
++            check(&mut s, &text, unchanged);
++            check(&mut s, &text, true);
+         }
+     }
+ }
+diff --git a/current.hermit b/current.hermit
+new file mode 100644
+index 0000000000000000000000000000000000000000..b7b49f70252b7d7876c1e1df289a6cd9030864d1
+--- /dev/null
++++ b/current.hermit
+@@ -0,0 +1,56 @@
++can/c01_lp3.ofn	unsat=P,Q,X
++can/c01_lp3_ctl.ofn	unsat=
++can/c02_mirror.ofn	unsat=P,Q,X
++can/c02_mirror_ctl.ofn	unsat=
++can/c02b_mirror_invchain.ofn	unsat=P,Q,X
++can/c02b_mirror_invchain_ctl.ofn	unsat=
++can/c03_subroles.ofn	unsat=P,Q,X
++can/c03_subroles_ctl.ofn	unsat=
++can/c04_invpairs.ofn	unsat=P,Q,X
++can/c04_invpairs_ctl.ofn	unsat=
++can/c04b_signed_sub.ofn	unsat=P,Q,X
++can/c04b_signed_sub_ctl.ofn	unsat=
++can/c04c_t2_inverse_reader.ofn	unsat=
++can/c04c_t2_inverse_reader_ctl.ofn	unsat=
++can/c05_sym_r.ofn	unsat=P,Q,X
++can/c05_sym_r_ctl.ofn	unsat=
++can/c05b_sym_a.ofn	unsat=P,Q,X
++can/c05b_sym_a_ctl.ofn	unsat=
++can/c06_len3.ofn	unsat=P,Q,X
++can/c06_len3_ctl.ofn	unsat=
++can/c07_len4.ofn	unsat=P,Q,W,Y
++can/c07_len4_ctl.ofn	unsat=
++can/c07b_len5.ofn	unsat=C,P,Q,W,Y
++can/c07b_len5_ctl.ofn	unsat=
++can/c08_rnest.ofn	unsat=P,Q,W,Y
++can/c08_rnest_ctl.ofn	unsat=
++can/c08b_lnest.ofn	unsat=P,Q,W,Y
++can/c08b_lnest_ctl.ofn	unsat=
++can/c08c_midnest.ofn	unsat=P,Q,W,Y
++can/c08c_midnest_ctl.ofn	unsat=
++can/c09_diffsrc.ofn	unsat=P,Q,W,X
++can/c09_diffsrc_ctl.ofn	unsat=
++can/c10_trans_r.ofn	unsat=P,Q,X
++can/c10_trans_r_ctl.ofn	unsat=
++can/c10b_trans_t2.ofn	unsat=P,Q,X
++can/c10b_trans_t2_ctl.ofn	unsat=
++can/c10c_trans_sub_t2.ofn	unsat=P,Q,X
++can/c10c_trans_sub_t2_ctl.ofn	unsat=
++can/c10d_trans_t.ofn	unsat=P,Q,X
++can/c10d_trans_t_ctl.ofn	unsat=
++can/c11_trans_prefix.ofn	unsat=P,Q,X
++can/c11_trans_prefix_ctl.ofn	unsat=
++can/c11b_pure_trans.ofn	unsat=P,Q,X
++can/c11b_pure_trans_ctl.ofn	unsat=
++can/c12_sibling.ofn	unsat=P,Q,X
++can/c12_sibling_ctl.ofn	unsat=
++can/c12b_sibling2.ofn	unsat=P,Q,X
++can/c12b_sibling2_ctl.ofn	unsat=
++can/c13_updown.ofn	unsat=P,Q,X
++can/c13_updown_ctl.ofn	unsat=P,Q,X
++can/c14_deep.ofn	unsat=
++can/c14_deep_ctl.ofn	unsat=
++can/c15_disj.ofn	unsat=P,Q,X
++can/c15_disj_ctl.ofn	unsat=
++can/c16_leftrec.ofn	unsat=P,Q,X
++can/c16_leftrec_ctl.ofn	unsat=
+diff --git a/replay.py b/replay.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..47f67ba5727a23c67a073b4abddf8799456d1c7f
+--- /dev/null
++++ b/replay.py
+@@ -0,0 +1,13 @@
++from pathlib import Path
++import os,subprocess,re
++for f in sorted(Path('review-815/can').glob('c08*.ofn')):
++ if 'lnest' in f.name:continue
++ for cap in ['default','1']:
++  env=dict(os.environ,RAYON_NUM_THREADS='1')
++  if cap=='1':env['RUSTDL_NONSIMPLE_MAX_STATES']=cap
++  groups={'sat':[], 'unsat':[], 'note':[]}
++  for c in sorted(re.findall(r'Declaration\(Class\(:(\w+)\)\)',f.read_text())):
++   p=subprocess.run(['target/ci-net/rustdl','sat',f,'http://ex/#'+c],capture_output=True,env=env,text=True,check=True)
++   groups[p.stdout.strip()].append(c)
++   if '#712' in p.stderr:groups['note'].append(c)
++  print(f.stem,cap,groups)
+diff --git a/review-815/can.hermit b/review-815/can.hermit
+new file mode 100644
+index 0000000000000000000000000000000000000000..b7d7f5ed21c3221574bbba40a76156567f7765ea
+--- /dev/null
++++ b/review-815/can.hermit
+@@ -0,0 +1,56 @@
++/tmp/claude-1000/s/013101713635/scratchpad/r815/can/c01_lp3_ctl.ofn	unsat=
++/tmp/claude-1000/s/013101713635/scratchpad/r815/can/c01_lp3.ofn	unsat=P,Q,X
++/tmp/claude-1000/s/013101713635/scratchpad/r815/can/c02b_mirror_invchain_ctl.ofn	unsat=
++/tmp/claude-1000/s/013101713635/scratchpad/r815/can/c02b_mirror_invchain.ofn	unsat=P,Q,X
++/tmp/claude-1000/s/013101713635/scratchpad/r815/can/c02_mirror_ctl.ofn	unsat=
++/tmp/claude-1000/s/013101713635/scratchpad/r815/can/c02_mirror.ofn	unsat=P,Q,X
++/tmp/claude-1000/s/013101713635/scratchpad/r815/can/c03_subroles_ctl.ofn	unsat=
++/tmp/claude-1000/s/013101713635/scratchpad/r815/can/c03_subroles.ofn	unsat=P,Q,X
++/tmp/claude-1000/s/013101713635/scratchpad/r815/can/c04b_signed_sub_ctl.ofn	unsat=
++/tmp/claude-1000/s/013101713635/scratchpad/r815/can/c04b_signed_sub.ofn	unsat=P,Q,X
++/tmp/claude-1000/s/013101713635/scratchpad/r815/can/c04c_t2_inverse_reader_ctl.ofn	unsat=
++/tmp/claude-1000/s/013101713635/scratchpad/r815/can/c04c_t2_inverse_reader.ofn	unsat=
++/tmp/claude-1000/s/013101713635/scratchpad/r815/can/c04_invpairs_ctl.ofn	unsat=
++/tmp/claude-1000/s/013101713635/scratchpad/r815/can/c04_invpairs.ofn	unsat=P,Q,X
++/tmp/claude-1000/s/013101713635/scratchpad/r815/can/c05b_sym_a_ctl.ofn	unsat=
++/tmp/claude-1000/s/013101713635/scratchpad/r815/can/c05b_sym_a.ofn	unsat=P,Q,X
++/tmp/claude-1000/s/013101713635/scratchpad/r815/can/c05_sym_r_ctl.ofn	unsat=
++/tmp/claude-1000/s/013101713635/scratchpad/r815/can/c05_sym_r.ofn	unsat=P,Q,X
++/tmp/claude-1000/s/013101713635/scratchpad/r815/can/c06_len3_ctl.ofn	unsat=
++/tmp/claude-1000/s/013101713635/scratchpad/r815/can/c06_len3.ofn	unsat=P,Q,X
++/tmp/claude-1000/s/013101713635/scratchpad/r815/can/c07b_len5_ctl.ofn	unsat=
++/tmp/claude-1000/s/013101713635/scratchpad/r815/can/c07b_len5.ofn	unsat=C,P,Q,W,Y
++/tmp/claude-1000/s/013101713635/scratchpad/r815/can/c07_len4_ctl.ofn	unsat=
++/tmp/claude-1000/s/013101713635/scratchpad/r815/can/c07_len4.ofn	unsat=P,Q,W,Y
++/tmp/claude-1000/s/013101713635/scratchpad/r815/can/c08b_lnest_ctl.ofn	unsat=
++/tmp/claude-1000/s/013101713635/scratchpad/r815/can/c08b_lnest.ofn	unsat=P,Q,W,Y
++/tmp/claude-1000/s/013101713635/scratchpad/r815/can/c08c_midnest_ctl.ofn	unsat=
++/tmp/claude-1000/s/013101713635/scratchpad/r815/can/c08c_midnest.ofn	unsat=P,Q,W,Y
++/tmp/claude-1000/s/013101713635/scratchpad/r815/can/c08_rnest_ctl.ofn	unsat=
++/tmp/claude-1000/s/013101713635/scratchpad/r815/can/c08_rnest.ofn	unsat=P,Q,W,Y
++/tmp/claude-1000/s/013101713635/scratchpad/r815/can/c09_diffsrc_ctl.ofn	unsat=
++/tmp/claude-1000/s/013101713635/scratchpad/r815/can/c09_diffsrc.ofn	unsat=P,Q,W,X
++/tmp/claude-1000/s/013101713635/scratchpad/r815/can/c10b_trans_t2_ctl.ofn	unsat=
++/tmp/claude-1000/s/013101713635/scratchpad/r815/can/c10b_trans_t2.ofn	unsat=P,Q,X
++/tmp/claude-1000/s/013101713635/scratchpad/r815/can/c10c_trans_sub_t2_ctl.ofn	unsat=
++/tmp/claude-1000/s/013101713635/scratchpad/r815/can/c10c_trans_sub_t2.ofn	unsat=P,Q,X
++/tmp/claude-1000/s/013101713635/scratchpad/r815/can/c10d_trans_t_ctl.ofn	unsat=
++/tmp/claude-1000/s/013101713635/scratchpad/r815/can/c10d_trans_t.ofn	unsat=P,Q,X
++/tmp/claude-1000/s/013101713635/scratchpad/r815/can/c10_trans_r_ctl.ofn	unsat=
++/tmp/claude-1000/s/013101713635/scratchpad/r815/can/c10_trans_r.ofn	unsat=P,Q,X
++/tmp/claude-1000/s/013101713635/scratchpad/r815/can/c11b_pure_trans_ctl.ofn	unsat=
++/tmp/claude-1000/s/013101713635/scratchpad/r815/can/c11b_pure_trans.ofn	unsat=P,Q,X
++/tmp/claude-1000/s/013101713635/scratchpad/r815/can/c11_trans_prefix_ctl.ofn	unsat=
++/tmp/claude-1000/s/013101713635/scratchpad/r815/can/c11_trans_prefix.ofn	unsat=P,Q,X
++/tmp/claude-1000/s/013101713635/scratchpad/r815/can/c12b_sibling2_ctl.ofn	unsat=
++/tmp/claude-1000/s/013101713635/scratchpad/r815/can/c12b_sibling2.ofn	unsat=P,Q,X
++/tmp/claude-1000/s/013101713635/scratchpad/r815/can/c12_sibling_ctl.ofn	unsat=
++/tmp/claude-1000/s/013101713635/scratchpad/r815/can/c12_sibling.ofn	unsat=P,Q,X
++/tmp/claude-1000/s/013101713635/scratchpad/r815/can/c13_updown_ctl.ofn	unsat=P,Q,X
++/tmp/claude-1000/s/013101713635/scratchpad/r815/can/c13_updown.ofn	unsat=P,Q,X
++/tmp/claude-1000/s/013101713635/scratchpad/r815/can/c14_deep_ctl.ofn	unsat=
++/tmp/claude-1000/s/013101713635/scratchpad/r815/can/c14_deep.ofn	unsat=
++/tmp/claude-1000/s/013101713635/scratchpad/r815/can/c15_disj_ctl.ofn	unsat=
++/tmp/claude-1000/s/013101713635/scratchpad/r815/can/c15_disj.ofn	unsat=P,Q,X
++/tmp/claude-1000/s/013101713635/scratchpad/r815/can/c16_leftrec_ctl.ofn	unsat=
++/tmp/claude-1000/s/013101713635/scratchpad/r815/can/c16_leftrec.ofn	unsat=P,Q,X
+diff --git a/review-815/can.res b/review-815/can.res
+new file mode 100644
+index 0000000000000000000000000000000000000000..e419c6e46302d845a4b88621b7c8592737050e9d
+--- /dev/null
++++ b/review-815/can.res
+@@ -0,0 +1,1216 @@
++c01_lp3.ofn	Q	head	def	unsat	False
++c01_lp3.ofn	Q	head	cap1	unsat	False
++c01_lp3.ofn	Q	base	def	unsat	False
++c01_lp3.ofn	Q	base	cap1	sat	True
++c01_lp3.ofn	P	head	def	unsat	False
++c01_lp3.ofn	P	head	cap1	unsat	False
++c01_lp3.ofn	P	base	def	unsat	False
++c01_lp3.ofn	P	base	cap1	sat	True
++c01_lp3.ofn	X	head	def	unsat	False
++c01_lp3.ofn	X	head	cap1	unsat	False
++c01_lp3.ofn	X	base	def	unsat	False
++c01_lp3.ofn	X	base	cap1	unsat	False
++c01_lp3.ofn	Z	head	def	sat	False
++c01_lp3.ofn	Z	head	cap1	sat	False
++c01_lp3.ofn	Z	base	def	sat	False
++c01_lp3.ofn	Z	base	cap1	sat	False
++c01_lp3.ofn	D	head	def	sat	False
++c01_lp3.ofn	D	head	cap1	sat	False
++c01_lp3.ofn	D	base	def	sat	False
++c01_lp3.ofn	D	base	cap1	sat	False
++c01_lp3_ctl.ofn	Q	head	def	sat	False
++c01_lp3_ctl.ofn	Q	head	cap1	sat	True
++c01_lp3_ctl.ofn	Q	base	def	sat	False
++c01_lp3_ctl.ofn	Q	base	cap1	sat	True
++c01_lp3_ctl.ofn	P	head	def	sat	False
++c01_lp3_ctl.ofn	P	head	cap1	sat	True
++c01_lp3_ctl.ofn	P	base	def	sat	False
++c01_lp3_ctl.ofn	P	base	cap1	sat	True
++c01_lp3_ctl.ofn	X	head	def	sat	False
++c01_lp3_ctl.ofn	X	head	cap1	sat	True
++c01_lp3_ctl.ofn	X	base	def	sat	False
++c01_lp3_ctl.ofn	X	base	cap1	sat	True
++c01_lp3_ctl.ofn	Z	head	def	sat	False
++c01_lp3_ctl.ofn	Z	head	cap1	sat	False
++c01_lp3_ctl.ofn	Z	base	def	sat	False
++c01_lp3_ctl.ofn	Z	base	cap1	sat	False
++c01_lp3_ctl.ofn	D	head	def	sat	False
++c01_lp3_ctl.ofn	D	head	cap1	sat	False
++c01_lp3_ctl.ofn	D	base	def	sat	False
++c01_lp3_ctl.ofn	D	base	cap1	sat	False
++c02_mirror.ofn	Q	head	def	unsat	False
++c02_mirror.ofn	Q	head	cap1	unsat	False
++c02_mirror.ofn	Q	base	def	unsat	False
++c02_mirror.ofn	Q	base	cap1	sat	True
++c02_mirror.ofn	P	head	def	unsat	False
++c02_mirror.ofn	P	head	cap1	unsat	False
++c02_mirror.ofn	P	base	def	unsat	False
++c02_mirror.ofn	P	base	cap1	sat	True
++c02_mirror.ofn	X	head	def	unsat	False
++c02_mirror.ofn	X	head	cap1	unsat	False
++c02_mirror.ofn	X	base	def	unsat	False
++c02_mirror.ofn	X	base	cap1	unsat	False
++c02_mirror.ofn	Z	head	def	sat	False
++c02_mirror.ofn	Z	head	cap1	sat	False
++c02_mirror.ofn	Z	base	def	sat	False
++c02_mirror.ofn	Z	base	cap1	sat	False
++c02_mirror.ofn	D	head	def	sat	False
++c02_mirror.ofn	D	head	cap1	sat	False
++c02_mirror.ofn	D	base	def	sat	False
++c02_mirror.ofn	D	base	cap1	sat	False
++c02_mirror_ctl.ofn	Q	head	def	sat	False
++c02_mirror_ctl.ofn	Q	head	cap1	sat	True
++c02_mirror_ctl.ofn	Q	base	def	sat	False
++c02_mirror_ctl.ofn	Q	base	cap1	sat	True
++c02_mirror_ctl.ofn	P	head	def	sat	False
++c02_mirror_ctl.ofn	P	head	cap1	sat	True
++c02_mirror_ctl.ofn	P	base	def	sat	False
++c02_mirror_ctl.ofn	P	base	cap1	sat	True
++c02_mirror_ctl.ofn	X	head	def	sat	False
++c02_mirror_ctl.ofn	X	head	cap1	sat	True
++c02_mirror_ctl.ofn	X	base	def	sat	False
++c02_mirror_ctl.ofn	X	base	cap1	sat	True
++c02_mirror_ctl.ofn	Z	head	def	sat	False
++c02_mirror_ctl.ofn	Z	head	cap1	sat	False
++c02_mirror_ctl.ofn	Z	base	def	sat	False
++c02_mirror_ctl.ofn	Z	base	cap1	sat	False
++c02_mirror_ctl.ofn	D	head	def	sat	False
++c02_mirror_ctl.ofn	D	head	cap1	sat	False
++c02_mirror_ctl.ofn	D	base	def	sat	False
++c02_mirror_ctl.ofn	D	base	cap1	sat	False
++c02b_mirror_invchain.ofn	Q	head	def	unsat	False
++c02b_mirror_invchain.ofn	Q	head	cap1	unsat	False
++c02b_mirror_invchain.ofn	Q	base	def	unsat	False
++c02b_mirror_invchain.ofn	Q	base	cap1	sat	True
++c02b_mirror_invchain.ofn	P	head	def	unsat	False
++c02b_mirror_invchain.ofn	P	head	cap1	unsat	False
++c02b_mirror_invchain.ofn	P	base	def	unsat	False
++c02b_mirror_invchain.ofn	P	base	cap1	sat	True
++c02b_mirror_invchain.ofn	X	head	def	unsat	False
++c02b_mirror_invchain.ofn	X	head	cap1	unsat	False
++c02b_mirror_invchain.ofn	X	base	def	unsat	False
++c02b_mirror_invchain.ofn	X	base	cap1	unsat	False
++c02b_mirror_invchain.ofn	Z	head	def	sat	False
++c02b_mirror_invchain.ofn	Z	head	cap1	sat	False
++c02b_mirror_invchain.ofn	Z	base	def	sat	False
++c02b_mirror_invchain.ofn	Z	base	cap1	sat	False
++c02b_mirror_invchain.ofn	D	head	def	sat	False
++c02b_mirror_invchain.ofn	D	head	cap1	sat	False
++c02b_mirror_invchain.ofn	D	base	def	sat	False
++c02b_mirror_invchain.ofn	D	base	cap1	sat	False
++c02b_mirror_invchain_ctl.ofn	Q	head	def	sat	False
++c02b_mirror_invchain_ctl.ofn	Q	head	cap1	sat	True
++c02b_mirror_invchain_ctl.ofn	Q	base	def	sat	False
++c02b_mirror_invchain_ctl.ofn	Q	base	cap1	sat	True
++c02b_mirror_invchain_ctl.ofn	P	head	def	sat	False
++c02b_mirror_invchain_ctl.ofn	P	head	cap1	sat	True
++c02b_mirror_invchain_ctl.ofn	P	base	def	sat	False
++c02b_mirror_invchain_ctl.ofn	P	base	cap1	sat	True
++c02b_mirror_invchain_ctl.ofn	X	head	def	sat	False
++c02b_mirror_invchain_ctl.ofn	X	head	cap1	sat	True
++c02b_mirror_invchain_ctl.ofn	X	base	def	sat	False
++c02b_mirror_invchain_ctl.ofn	X	base	cap1	sat	True
++c02b_mirror_invchain_ctl.ofn	Z	head	def	sat	False
++c02b_mirror_invchain_ctl.ofn	Z	head	cap1	sat	False
++c02b_mirror_invchain_ctl.ofn	Z	base	def	sat	False
++c02b_mirror_invchain_ctl.ofn	Z	base	cap1	sat	False
++c02b_mirror_invchain_ctl.ofn	D	head	def	sat	False
++c02b_mirror_invchain_ctl.ofn	D	head	cap1	sat	False
++c02b_mirror_invchain_ctl.ofn	D	base	def	sat	False
++c02b_mirror_invchain_ctl.ofn	D	base	cap1	sat	False
++c03_subroles.ofn	Q	head	def	unsat	False
++c03_subroles.ofn	Q	head	cap1	unsat	False
++c03_subroles.ofn	Q	base	def	unsat	False
++c03_subroles.ofn	Q	base	cap1	sat	True
++c03_subroles.ofn	P	head	def	unsat	False
++c03_subroles.ofn	P	head	cap1	unsat	False
++c03_subroles.ofn	P	base	def	unsat	False
++c03_subroles.ofn	P	base	cap1	sat	True
++c03_subroles.ofn	X	head	def	unsat	False
++c03_subroles.ofn	X	head	cap1	unsat	False
++c03_subroles.ofn	X	base	def	unsat	False
++c03_subroles.ofn	X	base	cap1	unsat	False
++c03_subroles.ofn	Z	head	def	sat	False
++c03_subroles.ofn	Z	head	cap1	sat	False
++c03_subroles.ofn	Z	base	def	sat	False
++c03_subroles.ofn	Z	base	cap1	sat	False
++c03_subroles.ofn	D	head	def	sat	False
++c03_subroles.ofn	D	head	cap1	sat	False
++c03_subroles.ofn	D	base	def	sat	False
++c03_subroles.ofn	D	base	cap1	sat	False
++c03_subroles_ctl.ofn	Q	head	def	sat	False
++c03_subroles_ctl.ofn	Q	head	cap1	sat	True
++c03_subroles_ctl.ofn	Q	base	def	sat	False
++c03_subroles_ctl.ofn	Q	base	cap1	sat	True
++c03_subroles_ctl.ofn	P	head	def	sat	False
++c03_subroles_ctl.ofn	P	head	cap1	sat	True
++c03_subroles_ctl.ofn	P	base	def	sat	False
++c03_subroles_ctl.ofn	P	base	cap1	sat	True
++c03_subroles_ctl.ofn	X	head	def	sat	False
++c03_subroles_ctl.ofn	X	head	cap1	sat	True
++c03_subroles_ctl.ofn	X	base	def	sat	False
++c03_subroles_ctl.ofn	X	base	cap1	sat	True
++c03_subroles_ctl.ofn	Z	head	def	sat	False
++c03_subroles_ctl.ofn	Z	head	cap1	sat	False
++c03_subroles_ctl.ofn	Z	base	def	sat	False
++c03_subroles_ctl.ofn	Z	base	cap1	sat	False
++c03_subroles_ctl.ofn	D	head	def	sat	False
++c03_subroles_ctl.ofn	D	head	cap1	sat	False
++c03_subroles_ctl.ofn	D	base	def	sat	False
++c03_subroles_ctl.ofn	D	base	cap1	sat	False
++c04_invpairs.ofn	Q	head	def	unsat	False
++c04_invpairs.ofn	Q	head	cap1	unsat	False
++c04_invpairs.ofn	Q	base	def	unsat	False
++c04_invpairs.ofn	Q	base	cap1	sat	True
++c04_invpairs.ofn	P	head	def	unsat	False
++c04_invpairs.ofn	P	head	cap1	unsat	False
++c04_invpairs.ofn	P	base	def	unsat	False
++c04_invpairs.ofn	P	base	cap1	sat	True
++c04_invpairs.ofn	X	head	def	unsat	False
++c04_invpairs.ofn	X	head	cap1	unsat	False
++c04_invpairs.ofn	X	base	def	unsat	False
++c04_invpairs.ofn	X	base	cap1	unsat	False
++c04_invpairs.ofn	Z	head	def	sat	False
++c04_invpairs.ofn	Z	head	cap1	sat	False
++c04_invpairs.ofn	Z	base	def	sat	False
++c04_invpairs.ofn	Z	base	cap1	sat	False
++c04_invpairs.ofn	D	head	def	sat	False
++c04_invpairs.ofn	D	head	cap1	sat	False
++c04_invpairs.ofn	D	base	def	sat	False
++c04_invpairs.ofn	D	base	cap1	sat	False
++c04_invpairs_ctl.ofn	Q	head	def	sat	False
++c04_invpairs_ctl.ofn	Q	head	cap1	sat	True
++c04_invpairs_ctl.ofn	Q	base	def	sat	False
++c04_invpairs_ctl.ofn	Q	base	cap1	sat	True
++c04_invpairs_ctl.ofn	P	head	def	sat	False
++c04_invpairs_ctl.ofn	P	head	cap1	sat	True
++c04_invpairs_ctl.ofn	P	base	def	sat	False
++c04_invpairs_ctl.ofn	P	base	cap1	sat	True
++c04_invpairs_ctl.ofn	X	head	def	sat	False
++c04_invpairs_ctl.ofn	X	head	cap1	sat	True
++c04_invpairs_ctl.ofn	X	base	def	sat	False
++c04_invpairs_ctl.ofn	X	base	cap1	sat	True
++c04_invpairs_ctl.ofn	Z	head	def	sat	False
++c04_invpairs_ctl.ofn	Z	head	cap1	sat	False
++c04_invpairs_ctl.ofn	Z	base	def	sat	False
++c04_invpairs_ctl.ofn	Z	base	cap1	sat	False
++c04_invpairs_ctl.ofn	D	head	def	sat	False
++c04_invpairs_ctl.ofn	D	head	cap1	sat	False
++c04_invpairs_ctl.ofn	D	base	def	sat	False
++c04_invpairs_ctl.ofn	D	base	cap1	sat	False
++c04b_signed_sub.ofn	Q	head	def	unsat	False
++c04b_signed_sub.ofn	Q	head	cap1	unsat	False
++c04b_signed_sub.ofn	Q	base	def	unsat	False
++c04b_signed_sub.ofn	Q	base	cap1	sat	True
++c04b_signed_sub.ofn	P	head	def	unsat	False
++c04b_signed_sub.ofn	P	head	cap1	unsat	False
++c04b_signed_sub.ofn	P	base	def	unsat	False
++c04b_signed_sub.ofn	P	base	cap1	sat	True
++c04b_signed_sub.ofn	X	head	def	unsat	False
++c04b_signed_sub.ofn	X	head	cap1	unsat	False
++c04b_signed_sub.ofn	X	base	def	unsat	False
++c04b_signed_sub.ofn	X	base	cap1	unsat	False
++c04b_signed_sub.ofn	Z	head	def	sat	False
++c04b_signed_sub.ofn	Z	head	cap1	sat	False
++c04b_signed_sub.ofn	Z	base	def	sat	False
++c04b_signed_sub.ofn	Z	base	cap1	sat	False
++c04b_signed_sub.ofn	D	head	def	sat	False
++c04b_signed_sub.ofn	D	head	cap1	sat	False
++c04b_signed_sub.ofn	D	base	def	sat	False
++c04b_signed_sub.ofn	D	base	cap1	sat	False
++c04b_signed_sub_ctl.ofn	Q	head	def	sat	False
++c04b_signed_sub_ctl.ofn	Q	head	cap1	sat	True
++c04b_signed_sub_ctl.ofn	Q	base	def	sat	False
++c04b_signed_sub_ctl.ofn	Q	base	cap1	sat	True
++c04b_signed_sub_ctl.ofn	P	head	def	sat	False
++c04b_signed_sub_ctl.ofn	P	head	cap1	sat	True
++c04b_signed_sub_ctl.ofn	P	base	def	sat	False
++c04b_signed_sub_ctl.ofn	P	base	cap1	sat	True
++c04b_signed_sub_ctl.ofn	X	head	def	sat	False
++c04b_signed_sub_ctl.ofn	X	head	cap1	sat	True
++c04b_signed_sub_ctl.ofn	X	base	def	sat	False
++c04b_signed_sub_ctl.ofn	X	base	cap1	sat	True
++c04b_signed_sub_ctl.ofn	Z	head	def	sat	False
++c04b_signed_sub_ctl.ofn	Z	head	cap1	sat	False
++c04b_signed_sub_ctl.ofn	Z	base	def	sat	False
++c04b_signed_sub_ctl.ofn	Z	base	cap1	sat	False
++c04b_signed_sub_ctl.ofn	D	head	def	sat	False
++c04b_signed_sub_ctl.ofn	D	head	cap1	sat	False
++c04b_signed_sub_ctl.ofn	D	base	def	sat	False
++c04b_signed_sub_ctl.ofn	D	base	cap1	sat	False
++c04c_t2_inverse_reader.ofn	Q	head	def	unsat	False
++c04c_t2_inverse_reader.ofn	Q	head	cap1	unsat	False
++c04c_t2_inverse_reader.ofn	Q	base	def	unsat	False
++c04c_t2_inverse_reader.ofn	Q	base	cap1	sat	True
++c04c_t2_inverse_reader.ofn	P	head	def	unsat	False
++c04c_t2_inverse_reader.ofn	P	head	cap1	unsat	False
++c04c_t2_inverse_reader.ofn	P	base	def	unsat	False
++c04c_t2_inverse_reader.ofn	P	base	cap1	sat	True
++c04c_t2_inverse_reader.ofn	X	head	def	unsat	False
++c04c_t2_inverse_reader.ofn	X	head	cap1	unsat	False
++c04c_t2_inverse_reader.ofn	X	base	def	unsat	False
++c04c_t2_inverse_reader.ofn	X	base	cap1	unsat	False
++c04c_t2_inverse_reader.ofn	Z	head	def	sat	False
++c04c_t2_inverse_reader.ofn	Z	head	cap1	sat	False
++c04c_t2_inverse_reader.ofn	Z	base	def	sat	False
++c04c_t2_inverse_reader.ofn	Z	base	cap1	sat	False
++c04c_t2_inverse_reader.ofn	D	head	def	sat	False
++c04c_t2_inverse_reader.ofn	D	head	cap1	sat	False
++c04c_t2_inverse_reader.ofn	D	base	def	sat	False
++c04c_t2_inverse_reader.ofn	D	base	cap1	sat	False
++c04c_t2_inverse_reader_ctl.ofn	Q	head	def	sat	False
++c04c_t2_inverse_reader_ctl.ofn	Q	head	cap1	sat	True
++c04c_t2_inverse_reader_ctl.ofn	Q	base	def	sat	False
++c04c_t2_inverse_reader_ctl.ofn	Q	base	cap1	sat	True
++c04c_t2_inverse_reader_ctl.ofn	P	head	def	sat	False
++c04c_t2_inverse_reader_ctl.ofn	P	head	cap1	sat	True
++c04c_t2_inverse_reader_ctl.ofn	P	base	def	sat	False
++c04c_t2_inverse_reader_ctl.ofn	P	base	cap1	sat	True
++c04c_t2_inverse_reader_ctl.ofn	X	head	def	sat	False
++c04c_t2_inverse_reader_ctl.ofn	X	head	cap1	sat	True
++c04c_t2_inverse_reader_ctl.ofn	X	base	def	sat	False
++c04c_t2_inverse_reader_ctl.ofn	X	base	cap1	sat	True
++c04c_t2_inverse_reader_ctl.ofn	Z	head	def	sat	False
++c04c_t2_inverse_reader_ctl.ofn	Z	head	cap1	sat	False
++c04c_t2_inverse_reader_ctl.ofn	Z	base	def	sat	False
++c04c_t2_inverse_reader_ctl.ofn	Z	base	cap1	sat	False
++c04c_t2_inverse_reader_ctl.ofn	D	head	def	sat	False
++c04c_t2_inverse_reader_ctl.ofn	D	head	cap1	sat	False
++c04c_t2_inverse_reader_ctl.ofn	D	base	def	sat	False
++c04c_t2_inverse_reader_ctl.ofn	D	base	cap1	sat	False
++c05_sym_r.ofn	Q	head	def	unsat	False
++c05_sym_r.ofn	Q	head	cap1	unsat	False
++c05_sym_r.ofn	Q	base	def	unsat	False
++c05_sym_r.ofn	Q	base	cap1	unsat	False
++c05_sym_r.ofn	P	head	def	unsat	False
++c05_sym_r.ofn	P	head	cap1	unsat	False
++c05_sym_r.ofn	P	base	def	unsat	False
++c05_sym_r.ofn	P	base	cap1	unsat	False
++c05_sym_r.ofn	X	head	def	unsat	False
++c05_sym_r.ofn	X	head	cap1	unsat	False
++c05_sym_r.ofn	X	base	def	unsat	False
++c05_sym_r.ofn	X	base	cap1	unsat	False
++c05_sym_r.ofn	Z	head	def	sat	False
++c05_sym_r.ofn	Z	head	cap1	sat	False
++c05_sym_r.ofn	Z	base	def	sat	False
++c05_sym_r.ofn	Z	base	cap1	sat	False
++c05_sym_r.ofn	D	head	def	sat	False
++c05_sym_r.ofn	D	head	cap1	sat	False
++c05_sym_r.ofn	D	base	def	sat	False
++c05_sym_r.ofn	D	base	cap1	sat	False
++c05_sym_r_ctl.ofn	Q	head	def	sat	False
++c05_sym_r_ctl.ofn	Q	head	cap1	sat	True
++c05_sym_r_ctl.ofn	Q	base	def	sat	False
++c05_sym_r_ctl.ofn	Q	base	cap1	sat	True
++c05_sym_r_ctl.ofn	P	head	def	sat	False
++c05_sym_r_ctl.ofn	P	head	cap1	sat	True
++c05_sym_r_ctl.ofn	P	base	def	sat	False
++c05_sym_r_ctl.ofn	P	base	cap1	sat	True
++c05_sym_r_ctl.ofn	X	head	def	sat	False
++c05_sym_r_ctl.ofn	X	head	cap1	sat	True
++c05_sym_r_ctl.ofn	X	base	def	sat	False
++c05_sym_r_ctl.ofn	X	base	cap1	sat	True
++c05_sym_r_ctl.ofn	Z	head	def	sat	False
++c05_sym_r_ctl.ofn	Z	head	cap1	sat	False
++c05_sym_r_ctl.ofn	Z	base	def	sat	False
++c05_sym_r_ctl.ofn	Z	base	cap1	sat	False
++c05_sym_r_ctl.ofn	D	head	def	sat	False
++c05_sym_r_ctl.ofn	D	head	cap1	sat	False
++c05_sym_r_ctl.ofn	D	base	def	sat	False
++c05_sym_r_ctl.ofn	D	base	cap1	sat	False
++c05b_sym_a.ofn	Q	head	def	unsat	False
++c05b_sym_a.ofn	Q	head	cap1	unsat	False
++c05b_sym_a.ofn	Q	base	def	unsat	False
++c05b_sym_a.ofn	Q	base	cap1	sat	True
++c05b_sym_a.ofn	P	head	def	unsat	False
++c05b_sym_a.ofn	P	head	cap1	unsat	False
++c05b_sym_a.ofn	P	base	def	unsat	False
++c05b_sym_a.ofn	P	base	cap1	sat	True
++c05b_sym_a.ofn	X	head	def	unsat	False
++c05b_sym_a.ofn	X	head	cap1	unsat	False
++c05b_sym_a.ofn	X	base	def	unsat	False
++c05b_sym_a.ofn	X	base	cap1	unsat	False
++c05b_sym_a.ofn	Z	head	def	sat	False
++c05b_sym_a.ofn	Z	head	cap1	sat	False
++c05b_sym_a.ofn	Z	base	def	sat	False
++c05b_sym_a.ofn	Z	base	cap1	sat	False
++c05b_sym_a.ofn	D	head	def	sat	False
++c05b_sym_a.ofn	D	head	cap1	sat	False
++c05b_sym_a.ofn	D	base	def	sat	False
++c05b_sym_a.ofn	D	base	cap1	sat	False
++c05b_sym_a_ctl.ofn	Q	head	def	sat	False
++c05b_sym_a_ctl.ofn	Q	head	cap1	sat	True
++c05b_sym_a_ctl.ofn	Q	base	def	sat	False
++c05b_sym_a_ctl.ofn	Q	base	cap1	sat	True
++c05b_sym_a_ctl.ofn	P	head	def	sat	False
++c05b_sym_a_ctl.ofn	P	head	cap1	sat	True
++c05b_sym_a_ctl.ofn	P	base	def	sat	False
++c05b_sym_a_ctl.ofn	P	base	cap1	sat	True
++c05b_sym_a_ctl.ofn	X	head	def	sat	False
++c05b_sym_a_ctl.ofn	X	head	cap1	sat	True
++c05b_sym_a_ctl.ofn	X	base	def	sat	False
++c05b_sym_a_ctl.ofn	X	base	cap1	sat	True
++c05b_sym_a_ctl.ofn	Z	head	def	sat	False
++c05b_sym_a_ctl.ofn	Z	head	cap1	sat	False
++c05b_sym_a_ctl.ofn	Z	base	def	sat	False
++c05b_sym_a_ctl.ofn	Z	base	cap1	sat	False
++c05b_sym_a_ctl.ofn	D	head	def	sat	False
++c05b_sym_a_ctl.ofn	D	head	cap1	sat	False
++c05b_sym_a_ctl.ofn	D	base	def	sat	False
++c05b_sym_a_ctl.ofn	D	base	cap1	sat	False
++c06_len3.ofn	Q	head	def	unsat	False
++c06_len3.ofn	Q	head	cap1	unsat	False
++c06_len3.ofn	Q	base	def	unsat	False
++c06_len3.ofn	Q	base	cap1	sat	True
++c06_len3.ofn	P	head	def	unsat	False
++c06_len3.ofn	P	head	cap1	unsat	False
++c06_len3.ofn	P	base	def	unsat	False
++c06_len3.ofn	P	base	cap1	sat	True
++c06_len3.ofn	X	head	def	unsat	False
++c06_len3.ofn	X	head	cap1	unsat	False
++c06_len3.ofn	X	base	def	unsat	False
++c06_len3.ofn	X	base	cap1	unsat	False
++c06_len3.ofn	Z	head	def	sat	False
++c06_len3.ofn	Z	head	cap1	sat	False
++c06_len3.ofn	Z	base	def	sat	False
++c06_len3.ofn	Z	base	cap1	sat	False
++c06_len3.ofn	D	head	def	sat	False
++c06_len3.ofn	D	head	cap1	sat	False
++c06_len3.ofn	D	base	def	sat	False
++c06_len3.ofn	D	base	cap1	sat	False
++c06_len3_ctl.ofn	Q	head	def	sat	False
++c06_len3_ctl.ofn	Q	head	cap1	sat	True
++c06_len3_ctl.ofn	Q	base	def	sat	False
++c06_len3_ctl.ofn	Q	base	cap1	sat	True
++c06_len3_ctl.ofn	P	head	def	sat	False
++c06_len3_ctl.ofn	P	head	cap1	sat	True
++c06_len3_ctl.ofn	P	base	def	sat	False
++c06_len3_ctl.ofn	P	base	cap1	sat	True
++c06_len3_ctl.ofn	X	head	def	sat	False
++c06_len3_ctl.ofn	X	head	cap1	sat	True
++c06_len3_ctl.ofn	X	base	def	sat	False
++c06_len3_ctl.ofn	X	base	cap1	sat	True
++c06_len3_ctl.ofn	Z	head	def	sat	False
++c06_len3_ctl.ofn	Z	head	cap1	sat	False
++c06_len3_ctl.ofn	Z	base	def	sat	False
++c06_len3_ctl.ofn	Z	base	cap1	sat	False
++c06_len3_ctl.ofn	D	head	def	sat	False
++c06_len3_ctl.ofn	D	head	cap1	sat	False
++c06_len3_ctl.ofn	D	base	def	sat	False
++c06_len3_ctl.ofn	D	base	cap1	sat	False
++c07_len4.ofn	Q	head	def	unsat	False
++c07_len4.ofn	Q	head	cap1	unsat	False
++c07_len4.ofn	Q	base	def	unsat	False
++c07_len4.ofn	Q	base	cap1	sat	True
++c07_len4.ofn	P	head	def	unsat	False
++c07_len4.ofn	P	head	cap1	unsat	False
++c07_len4.ofn	P	base	def	unsat	False
++c07_len4.ofn	P	base	cap1	sat	True
++c07_len4.ofn	Z	head	def	sat	False
++c07_len4.ofn	Z	head	cap1	sat	False
++c07_len4.ofn	Z	base	def	sat	False
++c07_len4.ofn	Z	base	cap1	sat	False
++c07_len4.ofn	D	head	def	sat	False
++c07_len4.ofn	D	head	cap1	sat	False
++c07_len4.ofn	D	base	def	sat	False
++c07_len4.ofn	D	base	cap1	sat	False
++c07_len4.ofn	W	head	def	unsat	False
++c07_len4.ofn	W	head	cap1	unsat	False
++c07_len4.ofn	W	base	def	unsat	False
++c07_len4.ofn	W	base	cap1	unsat	False
++c07_len4.ofn	Y	head	def	unsat	False
++c07_len4.ofn	Y	head	cap1	unsat	False
++c07_len4.ofn	Y	base	def	unsat	False
++c07_len4.ofn	Y	base	cap1	sat	True
++c07_len4_ctl.ofn	Q	head	def	sat	False
++c07_len4_ctl.ofn	Q	head	cap1	sat	True
++c07_len4_ctl.ofn	Q	base	def	sat	False
++c07_len4_ctl.ofn	Q	base	cap1	sat	True
++c07_len4_ctl.ofn	P	head	def	sat	False
++c07_len4_ctl.ofn	P	head	cap1	sat	True
++c07_len4_ctl.ofn	P	base	def	sat	False
++c07_len4_ctl.ofn	P	base	cap1	sat	True
++c07_len4_ctl.ofn	Z	head	def	sat	False
++c07_len4_ctl.ofn	Z	head	cap1	sat	False
++c07_len4_ctl.ofn	Z	base	def	sat	False
++c07_len4_ctl.ofn	Z	base	cap1	sat	False
++c07_len4_ctl.ofn	D	head	def	sat	False
++c07_len4_ctl.ofn	D	head	cap1	sat	False
++c07_len4_ctl.ofn	D	base	def	sat	False
++c07_len4_ctl.ofn	D	base	cap1	sat	False
++c07_len4_ctl.ofn	W	head	def	sat	False
++c07_len4_ctl.ofn	W	head	cap1	sat	True
++c07_len4_ctl.ofn	W	base	def	sat	False
++c07_len4_ctl.ofn	W	base	cap1	sat	True
++c07_len4_ctl.ofn	Y	head	def	sat	False
++c07_len4_ctl.ofn	Y	head	cap1	sat	True
++c07_len4_ctl.ofn	Y	base	def	sat	False
++c07_len4_ctl.ofn	Y	base	cap1	sat	True
++c07b_len5.ofn	Q	head	def	unsat	False
++c07b_len5.ofn	Q	head	cap1	unsat	False
++c07b_len5.ofn	Q	base	def	unsat	False
++c07b_len5.ofn	Q	base	cap1	sat	True
++c07b_len5.ofn	P	head	def	unsat	False
++c07b_len5.ofn	P	head	cap1	unsat	False
++c07b_len5.ofn	P	base	def	unsat	False
++c07b_len5.ofn	P	base	cap1	sat	True
++c07b_len5.ofn	Z	head	def	sat	False
++c07b_len5.ofn	Z	head	cap1	sat	False
++c07b_len5.ofn	Z	base	def	sat	False
++c07b_len5.ofn	Z	base	cap1	sat	False
++c07b_len5.ofn	D	head	def	sat	False
++c07b_len5.ofn	D	head	cap1	sat	False
++c07b_len5.ofn	D	base	def	sat	False
++c07b_len5.ofn	D	base	cap1	sat	False
++c07b_len5.ofn	W	head	def	unsat	False
++c07b_len5.ofn	W	head	cap1	unsat	False
++c07b_len5.ofn	W	base	def	unsat	False
++c07b_len5.ofn	W	base	cap1	unsat	False
++c07b_len5.ofn	Y	head	def	unsat	False
++c07b_len5.ofn	Y	head	cap1	unsat	False
++c07b_len5.ofn	Y	base	def	unsat	False
++c07b_len5.ofn	Y	base	cap1	sat	True
++c07b_len5.ofn	C	head	def	unsat	False
++c07b_len5.ofn	C	head	cap1	unsat	False
++c07b_len5.ofn	C	base	def	unsat	False
++c07b_len5.ofn	C	base	cap1	sat	True
++c07b_len5_ctl.ofn	Q	head	def	sat	False
++c07b_len5_ctl.ofn	Q	head	cap1	sat	True
++c07b_len5_ctl.ofn	Q	base	def	sat	False
++c07b_len5_ctl.ofn	Q	base	cap1	sat	True
++c07b_len5_ctl.ofn	P	head	def	sat	False
++c07b_len5_ctl.ofn	P	head	cap1	sat	True
++c07b_len5_ctl.ofn	P	base	def	sat	False
++c07b_len5_ctl.ofn	P	base	cap1	sat	True
++c07b_len5_ctl.ofn	Z	head	def	sat	False
++c07b_len5_ctl.ofn	Z	head	cap1	sat	False
++c07b_len5_ctl.ofn	Z	base	def	sat	False
++c07b_len5_ctl.ofn	Z	base	cap1	sat	False
++c07b_len5_ctl.ofn	D	head	def	sat	False
++c07b_len5_ctl.ofn	D	head	cap1	sat	False
++c07b_len5_ctl.ofn	D	base	def	sat	False
++c07b_len5_ctl.ofn	D	base	cap1	sat	False
++c07b_len5_ctl.ofn	W	head	def	sat	False
++c07b_len5_ctl.ofn	W	head	cap1	sat	True
++c07b_len5_ctl.ofn	W	base	def	sat	False
++c07b_len5_ctl.ofn	W	base	cap1	sat	True
++c07b_len5_ctl.ofn	Y	head	def	sat	False
++c07b_len5_ctl.ofn	Y	head	cap1	sat	True
++c07b_len5_ctl.ofn	Y	base	def	sat	False
++c07b_len5_ctl.ofn	Y	base	cap1	sat	True
++c07b_len5_ctl.ofn	C	head	def	sat	False
++c07b_len5_ctl.ofn	C	head	cap1	sat	True
++c07b_len5_ctl.ofn	C	base	def	sat	False
++c07b_len5_ctl.ofn	C	base	cap1	sat	True
++c08_rnest.ofn	Q	head	def	unsat	False
++c08_rnest.ofn	Q	head	cap1	sat	True
++c08_rnest.ofn	Q	base	def	unsat	False
++c08_rnest.ofn	Q	base	cap1	sat	True
++c08_rnest.ofn	P	head	def	unsat	False
++c08_rnest.ofn	P	head	cap1	sat	True
++c08_rnest.ofn	P	base	def	unsat	False
++c08_rnest.ofn	P	base	cap1	sat	True
++c08_rnest.ofn	Z	head	def	sat	False
++c08_rnest.ofn	Z	head	cap1	sat	False
++c08_rnest.ofn	Z	base	def	sat	False
++c08_rnest.ofn	Z	base	cap1	sat	False
++c08_rnest.ofn	D	head	def	sat	False
++c08_rnest.ofn	D	head	cap1	sat	False
++c08_rnest.ofn	D	base	def	sat	False
++c08_rnest.ofn	D	base	cap1	sat	False
++c08_rnest.ofn	W	head	def	unsat	False
++c08_rnest.ofn	W	head	cap1	unsat	False
++c08_rnest.ofn	W	base	def	unsat	False
++c08_rnest.ofn	W	base	cap1	unsat	False
++c08_rnest.ofn	Y	head	def	unsat	False
++c08_rnest.ofn	Y	head	cap1	sat	True
++c08_rnest.ofn	Y	base	def	unsat	False
++c08_rnest.ofn	Y	base	cap1	sat	True
++c08_rnest_ctl.ofn	Q	head	def	sat	False
++c08_rnest_ctl.ofn	Q	head	cap1	sat	True
++c08_rnest_ctl.ofn	Q	base	def	sat	False
++c08_rnest_ctl.ofn	Q	base	cap1	sat	True
++c08_rnest_ctl.ofn	P	head	def	sat	False
++c08_rnest_ctl.ofn	P	head	cap1	sat	True
++c08_rnest_ctl.ofn	P	base	def	sat	False
++c08_rnest_ctl.ofn	P	base	cap1	sat	True
++c08_rnest_ctl.ofn	Z	head	def	sat	False
++c08_rnest_ctl.ofn	Z	head	cap1	sat	False
++c08_rnest_ctl.ofn	Z	base	def	sat	False
++c08_rnest_ctl.ofn	Z	base	cap1	sat	False
++c08_rnest_ctl.ofn	D	head	def	sat	False
++c08_rnest_ctl.ofn	D	head	cap1	sat	False
++c08_rnest_ctl.ofn	D	base	def	sat	False
++c08_rnest_ctl.ofn	D	base	cap1	sat	False
++c08_rnest_ctl.ofn	W	head	def	sat	False
++c08_rnest_ctl.ofn	W	head	cap1	sat	True
++c08_rnest_ctl.ofn	W	base	def	sat	False
++c08_rnest_ctl.ofn	W	base	cap1	sat	True
++c08_rnest_ctl.ofn	Y	head	def	sat	False
++c08_rnest_ctl.ofn	Y	head	cap1	sat	True
++c08_rnest_ctl.ofn	Y	base	def	sat	False
++c08_rnest_ctl.ofn	Y	base	cap1	sat	True
++c08b_lnest.ofn	Q	head	def	unsat	False
++c08b_lnest.ofn	Q	head	cap1	unsat	False
++c08b_lnest.ofn	Q	base	def	unsat	False
++c08b_lnest.ofn	Q	base	cap1	sat	True
++c08b_lnest.ofn	P	head	def	unsat	False
++c08b_lnest.ofn	P	head	cap1	unsat	False
++c08b_lnest.ofn	P	base	def	unsat	False
++c08b_lnest.ofn	P	base	cap1	sat	True
++c08b_lnest.ofn	Z	head	def	sat	False
++c08b_lnest.ofn	Z	head	cap1	sat	False
++c08b_lnest.ofn	Z	base	def	sat	False
++c08b_lnest.ofn	Z	base	cap1	sat	False
++c08b_lnest.ofn	D	head	def	sat	False
++c08b_lnest.ofn	D	head	cap1	sat	False
++c08b_lnest.ofn	D	base	def	sat	False
++c08b_lnest.ofn	D	base	cap1	sat	False
++c08b_lnest.ofn	W	head	def	unsat	False
++c08b_lnest.ofn	W	head	cap1	unsat	False
++c08b_lnest.ofn	W	base	def	unsat	False
++c08b_lnest.ofn	W	base	cap1	unsat	False
++c08b_lnest.ofn	Y	head	def	unsat	False
++c08b_lnest.ofn	Y	head	cap1	unsat	False
++c08b_lnest.ofn	Y	base	def	unsat	False
++c08b_lnest.ofn	Y	base	cap1	sat	True
++c08b_lnest_ctl.ofn	Q	head	def	sat	False
++c08b_lnest_ctl.ofn	Q	head	cap1	sat	True
++c08b_lnest_ctl.ofn	Q	base	def	sat	False
++c08b_lnest_ctl.ofn	Q	base	cap1	sat	True
++c08b_lnest_ctl.ofn	P	head	def	sat	False
++c08b_lnest_ctl.ofn	P	head	cap1	sat	True
++c08b_lnest_ctl.ofn	P	base	def	sat	False
++c08b_lnest_ctl.ofn	P	base	cap1	sat	True
++c08b_lnest_ctl.ofn	Z	head	def	sat	False
++c08b_lnest_ctl.ofn	Z	head	cap1	sat	False
++c08b_lnest_ctl.ofn	Z	base	def	sat	False
++c08b_lnest_ctl.ofn	Z	base	cap1	sat	False
++c08b_lnest_ctl.ofn	D	head	def	sat	False
++c08b_lnest_ctl.ofn	D	head	cap1	sat	False
++c08b_lnest_ctl.ofn	D	base	def	sat	False
++c08b_lnest_ctl.ofn	D	base	cap1	sat	False
++c08b_lnest_ctl.ofn	W	head	def	sat	False
++c08b_lnest_ctl.ofn	W	head	cap1	sat	True
++c08b_lnest_ctl.ofn	W	base	def	sat	False
++c08b_lnest_ctl.ofn	W	base	cap1	sat	True
++c08b_lnest_ctl.ofn	Y	head	def	sat	False
++c08b_lnest_ctl.ofn	Y	head	cap1	sat	True
++c08b_lnest_ctl.ofn	Y	base	def	sat	False
++c08b_lnest_ctl.ofn	Y	base	cap1	sat	True
++c08c_midnest.ofn	Q	head	def	unsat	False
++c08c_midnest.ofn	Q	head	cap1	sat	True
++c08c_midnest.ofn	Q	base	def	unsat	False
++c08c_midnest.ofn	Q	base	cap1	sat	True
++c08c_midnest.ofn	P	head	def	unsat	False
++c08c_midnest.ofn	P	head	cap1	sat	True
++c08c_midnest.ofn	P	base	def	unsat	False
++c08c_midnest.ofn	P	base	cap1	sat	True
++c08c_midnest.ofn	Z	head	def	sat	False
++c08c_midnest.ofn	Z	head	cap1	sat	False
++c08c_midnest.ofn	Z	base	def	sat	False
++c08c_midnest.ofn	Z	base	cap1	sat	False
++c08c_midnest.ofn	D	head	def	sat	False
++c08c_midnest.ofn	D	head	cap1	sat	False
++c08c_midnest.ofn	D	base	def	sat	False
++c08c_midnest.ofn	D	base	cap1	sat	False
++c08c_midnest.ofn	W	head	def	unsat	False
++c08c_midnest.ofn	W	head	cap1	unsat	False
++c08c_midnest.ofn	W	base	def	unsat	False
++c08c_midnest.ofn	W	base	cap1	unsat	False
++c08c_midnest.ofn	Y	head	def	unsat	False
++c08c_midnest.ofn	Y	head	cap1	sat	True
++c08c_midnest.ofn	Y	base	def	unsat	False
++c08c_midnest.ofn	Y	base	cap1	sat	True
++c08c_midnest_ctl.ofn	Q	head	def	sat	False
++c08c_midnest_ctl.ofn	Q	head	cap1	sat	True
++c08c_midnest_ctl.ofn	Q	base	def	sat	False
++c08c_midnest_ctl.ofn	Q	base	cap1	sat	True
++c08c_midnest_ctl.ofn	P	head	def	sat	False
++c08c_midnest_ctl.ofn	P	head	cap1	sat	True
++c08c_midnest_ctl.ofn	P	base	def	sat	False
++c08c_midnest_ctl.ofn	P	base	cap1	sat	True
++c08c_midnest_ctl.ofn	Z	head	def	sat	False
++c08c_midnest_ctl.ofn	Z	head	cap1	sat	False
++c08c_midnest_ctl.ofn	Z	base	def	sat	False
++c08c_midnest_ctl.ofn	Z	base	cap1	sat	False
++c08c_midnest_ctl.ofn	D	head	def	sat	False
++c08c_midnest_ctl.ofn	D	head	cap1	sat	False
++c08c_midnest_ctl.ofn	D	base	def	sat	False
++c08c_midnest_ctl.ofn	D	base	cap1	sat	False
++c08c_midnest_ctl.ofn	W	head	def	sat	False
++c08c_midnest_ctl.ofn	W	head	cap1	sat	True
++c08c_midnest_ctl.ofn	W	base	def	sat	False
++c08c_midnest_ctl.ofn	W	base	cap1	sat	True
++c08c_midnest_ctl.ofn	Y	head	def	sat	False
++c08c_midnest_ctl.ofn	Y	head	cap1	sat	True
++c08c_midnest_ctl.ofn	Y	base	def	sat	False
++c08c_midnest_ctl.ofn	Y	base	cap1	sat	True
++c09_diffsrc.ofn	Q	head	def	unsat	False
++c09_diffsrc.ofn	Q	head	cap1	sat	True
++c09_diffsrc.ofn	Q	base	def	unsat	False
++c09_diffsrc.ofn	Q	base	cap1	sat	True
++c09_diffsrc.ofn	P	head	def	unsat	False
++c09_diffsrc.ofn	P	head	cap1	unsat	False
++c09_diffsrc.ofn	P	base	def	unsat	False
++c09_diffsrc.ofn	P	base	cap1	sat	True
++c09_diffsrc.ofn	X	head	def	unsat	False
++c09_diffsrc.ofn	X	head	cap1	unsat	False
++c09_diffsrc.ofn	X	base	def	unsat	False
++c09_diffsrc.ofn	X	base	cap1	unsat	False
++c09_diffsrc.ofn	Z	head	def	sat	False
++c09_diffsrc.ofn	Z	head	cap1	sat	False
++c09_diffsrc.ofn	Z	base	def	sat	False
++c09_diffsrc.ofn	Z	base	cap1	sat	False
++c09_diffsrc.ofn	D	head	def	sat	False
++c09_diffsrc.ofn	D	head	cap1	sat	False
++c09_diffsrc.ofn	D	base	def	sat	False
++c09_diffsrc.ofn	D	base	cap1	sat	False
++c09_diffsrc.ofn	W	head	def	unsat	False
++c09_diffsrc.ofn	W	head	cap1	sat	True
++c09_diffsrc.ofn	W	base	def	unsat	False
++c09_diffsrc.ofn	W	base	cap1	sat	True
++c09_diffsrc_ctl.ofn	Q	head	def	sat	False
++c09_diffsrc_ctl.ofn	Q	head	cap1	sat	True
++c09_diffsrc_ctl.ofn	Q	base	def	sat	False
++c09_diffsrc_ctl.ofn	Q	base	cap1	sat	True
++c09_diffsrc_ctl.ofn	P	head	def	sat	False
++c09_diffsrc_ctl.ofn	P	head	cap1	sat	True
++c09_diffsrc_ctl.ofn	P	base	def	sat	False
++c09_diffsrc_ctl.ofn	P	base	cap1	sat	True
++c09_diffsrc_ctl.ofn	X	head	def	sat	False
++c09_diffsrc_ctl.ofn	X	head	cap1	sat	True
++c09_diffsrc_ctl.ofn	X	base	def	sat	False
++c09_diffsrc_ctl.ofn	X	base	cap1	sat	True
++c09_diffsrc_ctl.ofn	Z	head	def	sat	False
++c09_diffsrc_ctl.ofn	Z	head	cap1	sat	False
++c09_diffsrc_ctl.ofn	Z	base	def	sat	False
++c09_diffsrc_ctl.ofn	Z	base	cap1	sat	False
++c09_diffsrc_ctl.ofn	D	head	def	sat	False
++c09_diffsrc_ctl.ofn	D	head	cap1	sat	False
++c09_diffsrc_ctl.ofn	D	base	def	sat	False
++c09_diffsrc_ctl.ofn	D	base	cap1	sat	False
++c09_diffsrc_ctl.ofn	W	head	def	sat	False
++c09_diffsrc_ctl.ofn	W	head	cap1	sat	True
++c09_diffsrc_ctl.ofn	W	base	def	sat	False
++c09_diffsrc_ctl.ofn	W	base	cap1	sat	True
++c10_trans_r.ofn	Q	head	def	unsat	False
++c10_trans_r.ofn	Q	head	cap1	unsat	False
++c10_trans_r.ofn	Q	base	def	unsat	False
++c10_trans_r.ofn	Q	base	cap1	sat	True
++c10_trans_r.ofn	P	head	def	unsat	False
++c10_trans_r.ofn	P	head	cap1	unsat	False
++c10_trans_r.ofn	P	base	def	unsat	False
++c10_trans_r.ofn	P	base	cap1	sat	True
++c10_trans_r.ofn	X	head	def	unsat	False
++c10_trans_r.ofn	X	head	cap1	unsat	False
++c10_trans_r.ofn	X	base	def	unsat	False
++c10_trans_r.ofn	X	base	cap1	unsat	False
++c10_trans_r.ofn	Z	head	def	sat	False
++c10_trans_r.ofn	Z	head	cap1	sat	False
++c10_trans_r.ofn	Z	base	def	sat	False
++c10_trans_r.ofn	Z	base	cap1	sat	False
++c10_trans_r.ofn	D	head	def	sat	False
++c10_trans_r.ofn	D	head	cap1	sat	False
++c10_trans_r.ofn	D	base	def	sat	False
++c10_trans_r.ofn	D	base	cap1	sat	False
++c10_trans_r_ctl.ofn	Q	head	def	sat	False
++c10_trans_r_ctl.ofn	Q	head	cap1	sat	True
++c10_trans_r_ctl.ofn	Q	base	def	sat	False
++c10_trans_r_ctl.ofn	Q	base	cap1	sat	True
++c10_trans_r_ctl.ofn	P	head	def	sat	False
++c10_trans_r_ctl.ofn	P	head	cap1	sat	True
++c10_trans_r_ctl.ofn	P	base	def	sat	False
++c10_trans_r_ctl.ofn	P	base	cap1	sat	True
++c10_trans_r_ctl.ofn	X	head	def	sat	False
++c10_trans_r_ctl.ofn	X	head	cap1	sat	True
++c10_trans_r_ctl.ofn	X	base	def	sat	False
++c10_trans_r_ctl.ofn	X	base	cap1	sat	True
++c10_trans_r_ctl.ofn	Z	head	def	sat	False
++c10_trans_r_ctl.ofn	Z	head	cap1	sat	False
++c10_trans_r_ctl.ofn	Z	base	def	sat	False
++c10_trans_r_ctl.ofn	Z	base	cap1	sat	False
++c10_trans_r_ctl.ofn	D	head	def	sat	False
++c10_trans_r_ctl.ofn	D	head	cap1	sat	False
++c10_trans_r_ctl.ofn	D	base	def	sat	False
++c10_trans_r_ctl.ofn	D	base	cap1	sat	False
++c10b_trans_t2.ofn	Q	head	def	unsat	False
++c10b_trans_t2.ofn	Q	head	cap1	unsat	False
++c10b_trans_t2.ofn	Q	base	def	unsat	False
++c10b_trans_t2.ofn	Q	base	cap1	sat	True
++c10b_trans_t2.ofn	P	head	def	unsat	False
++c10b_trans_t2.ofn	P	head	cap1	unsat	False
++c10b_trans_t2.ofn	P	base	def	unsat	False
++c10b_trans_t2.ofn	P	base	cap1	sat	True
++c10b_trans_t2.ofn	X	head	def	unsat	False
++c10b_trans_t2.ofn	X	head	cap1	unsat	False
++c10b_trans_t2.ofn	X	base	def	unsat	False
++c10b_trans_t2.ofn	X	base	cap1	unsat	False
++c10b_trans_t2.ofn	Z	head	def	sat	False
++c10b_trans_t2.ofn	Z	head	cap1	sat	False
++c10b_trans_t2.ofn	Z	base	def	sat	False
++c10b_trans_t2.ofn	Z	base	cap1	sat	False
++c10b_trans_t2.ofn	D	head	def	sat	False
++c10b_trans_t2.ofn	D	head	cap1	sat	False
++c10b_trans_t2.ofn	D	base	def	sat	False
++c10b_trans_t2.ofn	D	base	cap1	sat	False
++c10b_trans_t2_ctl.ofn	Q	head	def	sat	False
++c10b_trans_t2_ctl.ofn	Q	head	cap1	sat	True
++c10b_trans_t2_ctl.ofn	Q	base	def	sat	False
++c10b_trans_t2_ctl.ofn	Q	base	cap1	sat	True
++c10b_trans_t2_ctl.ofn	P	head	def	sat	False
++c10b_trans_t2_ctl.ofn	P	head	cap1	sat	True
++c10b_trans_t2_ctl.ofn	P	base	def	sat	False
++c10b_trans_t2_ctl.ofn	P	base	cap1	sat	True
++c10b_trans_t2_ctl.ofn	X	head	def	sat	False
++c10b_trans_t2_ctl.ofn	X	head	cap1	sat	True
++c10b_trans_t2_ctl.ofn	X	base	def	sat	False
++c10b_trans_t2_ctl.ofn	X	base	cap1	sat	True
++c10b_trans_t2_ctl.ofn	Z	head	def	sat	False
++c10b_trans_t2_ctl.ofn	Z	head	cap1	sat	False
++c10b_trans_t2_ctl.ofn	Z	base	def	sat	False
++c10b_trans_t2_ctl.ofn	Z	base	cap1	sat	False
++c10b_trans_t2_ctl.ofn	D	head	def	sat	False
++c10b_trans_t2_ctl.ofn	D	head	cap1	sat	False
++c10b_trans_t2_ctl.ofn	D	base	def	sat	False
++c10b_trans_t2_ctl.ofn	D	base	cap1	sat	False
++c10c_trans_sub_t2.ofn	Q	head	def	unsat	False
++c10c_trans_sub_t2.ofn	Q	head	cap1	unsat	False
++c10c_trans_sub_t2.ofn	Q	base	def	unsat	False
++c10c_trans_sub_t2.ofn	Q	base	cap1	sat	True
++c10c_trans_sub_t2.ofn	P	head	def	unsat	False
++c10c_trans_sub_t2.ofn	P	head	cap1	unsat	False
++c10c_trans_sub_t2.ofn	P	base	def	unsat	False
++c10c_trans_sub_t2.ofn	P	base	cap1	sat	True
++c10c_trans_sub_t2.ofn	X	head	def	unsat	False
++c10c_trans_sub_t2.ofn	X	head	cap1	unsat	False
++c10c_trans_sub_t2.ofn	X	base	def	unsat	False
++c10c_trans_sub_t2.ofn	X	base	cap1	unsat	False
++c10c_trans_sub_t2.ofn	Z	head	def	sat	False
++c10c_trans_sub_t2.ofn	Z	head	cap1	sat	False
++c10c_trans_sub_t2.ofn	Z	base	def	sat	False
++c10c_trans_sub_t2.ofn	Z	base	cap1	sat	False
++c10c_trans_sub_t2.ofn	D	head	def	sat	False
++c10c_trans_sub_t2.ofn	D	head	cap1	sat	False
++c10c_trans_sub_t2.ofn	D	base	def	sat	False
++c10c_trans_sub_t2.ofn	D	base	cap1	sat	False
++c10c_trans_sub_t2_ctl.ofn	Q	head	def	sat	False
++c10c_trans_sub_t2_ctl.ofn	Q	head	cap1	sat	True
++c10c_trans_sub_t2_ctl.ofn	Q	base	def	sat	False
++c10c_trans_sub_t2_ctl.ofn	Q	base	cap1	sat	True
++c10c_trans_sub_t2_ctl.ofn	P	head	def	sat	False
++c10c_trans_sub_t2_ctl.ofn	P	head	cap1	sat	True
++c10c_trans_sub_t2_ctl.ofn	P	base	def	sat	False
++c10c_trans_sub_t2_ctl.ofn	P	base	cap1	sat	True
++c10c_trans_sub_t2_ctl.ofn	X	head	def	sat	False
++c10c_trans_sub_t2_ctl.ofn	X	head	cap1	sat	True
++c10c_trans_sub_t2_ctl.ofn	X	base	def	sat	False
++c10c_trans_sub_t2_ctl.ofn	X	base	cap1	sat	True
++c10c_trans_sub_t2_ctl.ofn	Z	head	def	sat	False
++c10c_trans_sub_t2_ctl.ofn	Z	head	cap1	sat	False
++c10c_trans_sub_t2_ctl.ofn	Z	base	def	sat	False
++c10c_trans_sub_t2_ctl.ofn	Z	base	cap1	sat	False
++c10c_trans_sub_t2_ctl.ofn	D	head	def	sat	False
++c10c_trans_sub_t2_ctl.ofn	D	head	cap1	sat	False
++c10c_trans_sub_t2_ctl.ofn	D	base	def	sat	False
++c10c_trans_sub_t2_ctl.ofn	D	base	cap1	sat	False
++c10d_trans_t.ofn	Q	head	def	unsat	False
++c10d_trans_t.ofn	Q	head	cap1	unsat	False
++c10d_trans_t.ofn	Q	base	def	unsat	False
++c10d_trans_t.ofn	Q	base	cap1	sat	True
++c10d_trans_t.ofn	P	head	def	unsat	False
++c10d_trans_t.ofn	P	head	cap1	unsat	False
++c10d_trans_t.ofn	P	base	def	unsat	False
++c10d_trans_t.ofn	P	base	cap1	sat	True
++c10d_trans_t.ofn	X	head	def	unsat	False
++c10d_trans_t.ofn	X	head	cap1	unsat	False
++c10d_trans_t.ofn	X	base	def	unsat	False
++c10d_trans_t.ofn	X	base	cap1	unsat	False
++c10d_trans_t.ofn	Z	head	def	sat	False
++c10d_trans_t.ofn	Z	head	cap1	sat	False
++c10d_trans_t.ofn	Z	base	def	sat	False
++c10d_trans_t.ofn	Z	base	cap1	sat	False
++c10d_trans_t.ofn	D	head	def	sat	False
++c10d_trans_t.ofn	D	head	cap1	sat	False
++c10d_trans_t.ofn	D	base	def	sat	False
++c10d_trans_t.ofn	D	base	cap1	sat	False
++c10d_trans_t_ctl.ofn	Q	head	def	sat	False
++c10d_trans_t_ctl.ofn	Q	head	cap1	sat	True
++c10d_trans_t_ctl.ofn	Q	base	def	sat	False
++c10d_trans_t_ctl.ofn	Q	base	cap1	sat	True
++c10d_trans_t_ctl.ofn	P	head	def	sat	False
++c10d_trans_t_ctl.ofn	P	head	cap1	sat	True
++c10d_trans_t_ctl.ofn	P	base	def	sat	False
++c10d_trans_t_ctl.ofn	P	base	cap1	sat	True
++c10d_trans_t_ctl.ofn	X	head	def	sat	False
++c10d_trans_t_ctl.ofn	X	head	cap1	sat	True
++c10d_trans_t_ctl.ofn	X	base	def	sat	False
++c10d_trans_t_ctl.ofn	X	base	cap1	sat	True
++c10d_trans_t_ctl.ofn	Z	head	def	sat	False
++c10d_trans_t_ctl.ofn	Z	head	cap1	sat	False
++c10d_trans_t_ctl.ofn	Z	base	def	sat	False
++c10d_trans_t_ctl.ofn	Z	base	cap1	sat	False
++c10d_trans_t_ctl.ofn	D	head	def	sat	False
++c10d_trans_t_ctl.ofn	D	head	cap1	sat	False
++c10d_trans_t_ctl.ofn	D	base	def	sat	False
++c10d_trans_t_ctl.ofn	D	base	cap1	sat	False
++c11_trans_prefix.ofn	Q	head	def	unsat	False
++c11_trans_prefix.ofn	Q	head	cap1	sat	True
++c11_trans_prefix.ofn	Q	base	def	unsat	False
++c11_trans_prefix.ofn	Q	base	cap1	sat	True
++c11_trans_prefix.ofn	P	head	def	unsat	False
++c11_trans_prefix.ofn	P	head	cap1	sat	True
++c11_trans_prefix.ofn	P	base	def	unsat	False
++c11_trans_prefix.ofn	P	base	cap1	sat	True
++c11_trans_prefix.ofn	X	head	def	unsat	False
++c11_trans_prefix.ofn	X	head	cap1	unsat	False
++c11_trans_prefix.ofn	X	base	def	unsat	False
++c11_trans_prefix.ofn	X	base	cap1	unsat	False
++c11_trans_prefix.ofn	Z	head	def	sat	False
++c11_trans_prefix.ofn	Z	head	cap1	sat	False
++c11_trans_prefix.ofn	Z	base	def	sat	False
++c11_trans_prefix.ofn	Z	base	cap1	sat	False
++c11_trans_prefix.ofn	D	head	def	sat	False
++c11_trans_prefix.ofn	D	head	cap1	sat	False
++c11_trans_prefix.ofn	D	base	def	sat	False
++c11_trans_prefix.ofn	D	base	cap1	sat	False
++c11_trans_prefix_ctl.ofn	Q	head	def	sat	False
++c11_trans_prefix_ctl.ofn	Q	head	cap1	sat	True
++c11_trans_prefix_ctl.ofn	Q	base	def	sat	False
++c11_trans_prefix_ctl.ofn	Q	base	cap1	sat	True
++c11_trans_prefix_ctl.ofn	P	head	def	sat	False
++c11_trans_prefix_ctl.ofn	P	head	cap1	sat	True
++c11_trans_prefix_ctl.ofn	P	base	def	sat	False
++c11_trans_prefix_ctl.ofn	P	base	cap1	sat	True
++c11_trans_prefix_ctl.ofn	X	head	def	sat	False
++c11_trans_prefix_ctl.ofn	X	head	cap1	sat	True
++c11_trans_prefix_ctl.ofn	X	base	def	sat	False
++c11_trans_prefix_ctl.ofn	X	base	cap1	sat	True
++c11_trans_prefix_ctl.ofn	Z	head	def	sat	False
++c11_trans_prefix_ctl.ofn	Z	head	cap1	sat	False
++c11_trans_prefix_ctl.ofn	Z	base	def	sat	False
++c11_trans_prefix_ctl.ofn	Z	base	cap1	sat	False
++c11_trans_prefix_ctl.ofn	D	head	def	sat	False
++c11_trans_prefix_ctl.ofn	D	head	cap1	sat	False
++c11_trans_prefix_ctl.ofn	D	base	def	sat	False
++c11_trans_prefix_ctl.ofn	D	base	cap1	sat	False
++c11b_pure_trans.ofn	Q	head	def	unsat	False
++c11b_pure_trans.ofn	Q	head	cap1	unsat	False
++c11b_pure_trans.ofn	Q	base	def	unsat	False
++c11b_pure_trans.ofn	Q	base	cap1	unsat	False
++c11b_pure_trans.ofn	P	head	def	unsat	False
++c11b_pure_trans.ofn	P	head	cap1	unsat	False
++c11b_pure_trans.ofn	P	base	def	unsat	False
++c11b_pure_trans.ofn	P	base	cap1	unsat	False
++c11b_pure_trans.ofn	X	head	def	unsat	False
++c11b_pure_trans.ofn	X	head	cap1	unsat	False
++c11b_pure_trans.ofn	X	base	def	unsat	False
++c11b_pure_trans.ofn	X	base	cap1	unsat	False
++c11b_pure_trans.ofn	Z	head	def	sat	False
++c11b_pure_trans.ofn	Z	head	cap1	sat	False
++c11b_pure_trans.ofn	Z	base	def	sat	False
++c11b_pure_trans.ofn	Z	base	cap1	sat	False
++c11b_pure_trans.ofn	D	head	def	sat	False
++c11b_pure_trans.ofn	D	head	cap1	sat	False
++c11b_pure_trans.ofn	D	base	def	sat	False
++c11b_pure_trans.ofn	D	base	cap1	sat	False
++c11b_pure_trans_ctl.ofn	Q	head	def	sat	False
++c11b_pure_trans_ctl.ofn	Q	head	cap1	sat	True
++c11b_pure_trans_ctl.ofn	Q	base	def	sat	False
++c11b_pure_trans_ctl.ofn	Q	base	cap1	sat	True
++c11b_pure_trans_ctl.ofn	P	head	def	sat	False
++c11b_pure_trans_ctl.ofn	P	head	cap1	sat	True
++c11b_pure_trans_ctl.ofn	P	base	def	sat	False
++c11b_pure_trans_ctl.ofn	P	base	cap1	sat	True
++c11b_pure_trans_ctl.ofn	X	head	def	sat	False
++c11b_pure_trans_ctl.ofn	X	head	cap1	sat	True
++c11b_pure_trans_ctl.ofn	X	base	def	sat	False
++c11b_pure_trans_ctl.ofn	X	base	cap1	sat	True
++c11b_pure_trans_ctl.ofn	Z	head	def	sat	False
++c11b_pure_trans_ctl.ofn	Z	head	cap1	sat	False
++c11b_pure_trans_ctl.ofn	Z	base	def	sat	False
++c11b_pure_trans_ctl.ofn	Z	base	cap1	sat	False
++c11b_pure_trans_ctl.ofn	D	head	def	sat	False
++c11b_pure_trans_ctl.ofn	D	head	cap1	sat	False
++c11b_pure_trans_ctl.ofn	D	base	def	sat	False
++c11b_pure_trans_ctl.ofn	D	base	cap1	sat	False
++c12_sibling.ofn	Q	head	def	unsat	False
++c12_sibling.ofn	Q	head	cap1	sat	True
++c12_sibling.ofn	Q	base	def	unsat	False
++c12_sibling.ofn	Q	base	cap1	sat	True
++c12_sibling.ofn	P	head	def	unsat	False
++c12_sibling.ofn	P	head	cap1	sat	True
++c12_sibling.ofn	P	base	def	unsat	False
++c12_sibling.ofn	P	base	cap1	sat	True
++c12_sibling.ofn	X	head	def	unsat	False
++c12_sibling.ofn	X	head	cap1	unsat	False
++c12_sibling.ofn	X	base	def	unsat	False
++c12_sibling.ofn	X	base	cap1	unsat	False
++c12_sibling.ofn	Z	head	def	sat	False
++c12_sibling.ofn	Z	head	cap1	sat	False
++c12_sibling.ofn	Z	base	def	sat	False
++c12_sibling.ofn	Z	base	cap1	sat	False
++c12_sibling.ofn	D	head	def	sat	False
++c12_sibling.ofn	D	head	cap1	sat	False
++c12_sibling.ofn	D	base	def	sat	False
++c12_sibling.ofn	D	base	cap1	sat	False
++c12_sibling.ofn	S	head	def	sat	False
++c12_sibling.ofn	S	head	cap1	sat	False
++c12_sibling.ofn	S	base	def	sat	False
++c12_sibling.ofn	S	base	cap1	sat	False
++c12_sibling.ofn	E	head	def	sat	False
++c12_sibling.ofn	E	head	cap1	sat	False
++c12_sibling.ofn	E	base	def	sat	False
++c12_sibling.ofn	E	base	cap1	sat	False
++c12_sibling_ctl.ofn	Q	head	def	sat	False
++c12_sibling_ctl.ofn	Q	head	cap1	sat	True
++c12_sibling_ctl.ofn	Q	base	def	sat	False
++c12_sibling_ctl.ofn	Q	base	cap1	sat	True
++c12_sibling_ctl.ofn	P	head	def	sat	False
++c12_sibling_ctl.ofn	P	head	cap1	sat	True
++c12_sibling_ctl.ofn	P	base	def	sat	False
++c12_sibling_ctl.ofn	P	base	cap1	sat	True
++c12_sibling_ctl.ofn	X	head	def	sat	False
++c12_sibling_ctl.ofn	X	head	cap1	sat	True
++c12_sibling_ctl.ofn	X	base	def	sat	False
++c12_sibling_ctl.ofn	X	base	cap1	sat	True
++c12_sibling_ctl.ofn	Z	head	def	sat	False
++c12_sibling_ctl.ofn	Z	head	cap1	sat	False
++c12_sibling_ctl.ofn	Z	base	def	sat	False
++c12_sibling_ctl.ofn	Z	base	cap1	sat	False
++c12_sibling_ctl.ofn	D	head	def	sat	False
++c12_sibling_ctl.ofn	D	head	cap1	sat	False
++c12_sibling_ctl.ofn	D	base	def	sat	False
++c12_sibling_ctl.ofn	D	base	cap1	sat	False
++c12_sibling_ctl.ofn	S	head	def	sat	False
++c12_sibling_ctl.ofn	S	head	cap1	sat	False
++c12_sibling_ctl.ofn	S	base	def	sat	False
++c12_sibling_ctl.ofn	S	base	cap1	sat	False
++c12_sibling_ctl.ofn	E	head	def	sat	False
++c12_sibling_ctl.ofn	E	head	cap1	sat	False
++c12_sibling_ctl.ofn	E	base	def	sat	False
++c12_sibling_ctl.ofn	E	base	cap1	sat	False
++c12b_sibling2.ofn	Q	head	def	unsat	False
++c12b_sibling2.ofn	Q	head	cap1	unsat	False
++c12b_sibling2.ofn	Q	base	def	unsat	False
++c12b_sibling2.ofn	Q	base	cap1	unsat	False
++c12b_sibling2.ofn	P	head	def	unsat	False
++c12b_sibling2.ofn	P	head	cap1	unsat	False
++c12b_sibling2.ofn	P	base	def	unsat	False
++c12b_sibling2.ofn	P	base	cap1	unsat	False
++c12b_sibling2.ofn	X	head	def	unsat	False
++c12b_sibling2.ofn	X	head	cap1	unsat	False
++c12b_sibling2.ofn	X	base	def	unsat	False
++c12b_sibling2.ofn	X	base	cap1	unsat	False
++c12b_sibling2.ofn	Z	head	def	sat	False
++c12b_sibling2.ofn	Z	head	cap1	sat	False
++c12b_sibling2.ofn	Z	base	def	sat	False
++c12b_sibling2.ofn	Z	base	cap1	sat	False
++c12b_sibling2.ofn	D	head	def	sat	False
++c12b_sibling2.ofn	D	head	cap1	sat	False
++c12b_sibling2.ofn	D	base	def	sat	False
++c12b_sibling2.ofn	D	base	cap1	sat	False
++c12b_sibling2.ofn	S	head	def	sat	False
++c12b_sibling2.ofn	S	head	cap1	sat	False
++c12b_sibling2.ofn	S	base	def	sat	False
++c12b_sibling2.ofn	S	base	cap1	sat	False
++c12b_sibling2_ctl.ofn	Q	head	def	sat	False
++c12b_sibling2_ctl.ofn	Q	head	cap1	sat	True
++c12b_sibling2_ctl.ofn	Q	base	def	sat	False
++c12b_sibling2_ctl.ofn	Q	base	cap1	sat	True
++c12b_sibling2_ctl.ofn	P	head	def	sat	False
++c12b_sibling2_ctl.ofn	P	head	cap1	sat	True
++c12b_sibling2_ctl.ofn	P	base	def	sat	False
++c12b_sibling2_ctl.ofn	P	base	cap1	sat	True
++c12b_sibling2_ctl.ofn	X	head	def	sat	False
++c12b_sibling2_ctl.ofn	X	head	cap1	sat	True
++c12b_sibling2_ctl.ofn	X	base	def	sat	False
++c12b_sibling2_ctl.ofn	X	base	cap1	sat	True
++c12b_sibling2_ctl.ofn	Z	head	def	sat	False
++c12b_sibling2_ctl.ofn	Z	head	cap1	sat	False
++c12b_sibling2_ctl.ofn	Z	base	def	sat	False
++c12b_sibling2_ctl.ofn	Z	base	cap1	sat	False
++c12b_sibling2_ctl.ofn	D	head	def	sat	False
++c12b_sibling2_ctl.ofn	D	head	cap1	sat	False
++c12b_sibling2_ctl.ofn	D	base	def	sat	False
++c12b_sibling2_ctl.ofn	D	base	cap1	sat	False
++c12b_sibling2_ctl.ofn	S	head	def	sat	False
++c12b_sibling2_ctl.ofn	S	head	cap1	sat	False
++c12b_sibling2_ctl.ofn	S	base	def	sat	False
++c12b_sibling2_ctl.ofn	S	base	cap1	sat	False
++c13_updown.ofn	Q	head	def	unsat	False
++c13_updown.ofn	Q	head	cap1	unsat	False
++c13_updown.ofn	Q	base	def	unsat	False
++c13_updown.ofn	Q	base	cap1	sat	True
++c13_updown.ofn	P	head	def	unsat	False
++c13_updown.ofn	P	head	cap1	unsat	False
++c13_updown.ofn	P	base	def	unsat	False
++c13_updown.ofn	P	base	cap1	sat	True
++c13_updown.ofn	X	head	def	unsat	False
++c13_updown.ofn	X	head	cap1	unsat	False
++c13_updown.ofn	X	base	def	unsat	False
++c13_updown.ofn	X	base	cap1	unsat	False
++c13_updown.ofn	Z	head	def	sat	False
++c13_updown.ofn	Z	head	cap1	sat	False
++c13_updown.ofn	Z	base	def	sat	False
++c13_updown.ofn	Z	base	cap1	sat	False
++c13_updown.ofn	D	head	def	sat	False
++c13_updown.ofn	D	head	cap1	sat	False
++c13_updown.ofn	D	base	def	sat	False
++c13_updown.ofn	D	base	cap1	sat	False
++c13_updown_ctl.ofn	Q	head	def	unsat	False
++c13_updown_ctl.ofn	Q	head	cap1	unsat	False
++c13_updown_ctl.ofn	Q	base	def	unsat	False
++c13_updown_ctl.ofn	Q	base	cap1	sat	True
++c13_updown_ctl.ofn	P	head	def	unsat	False
++c13_updown_ctl.ofn	P	head	cap1	unsat	False
++c13_updown_ctl.ofn	P	base	def	unsat	False
++c13_updown_ctl.ofn	P	base	cap1	sat	True
++c13_updown_ctl.ofn	X	head	def	unsat	False
++c13_updown_ctl.ofn	X	head	cap1	unsat	False
++c13_updown_ctl.ofn	X	base	def	unsat	False
++c13_updown_ctl.ofn	X	base	cap1	unsat	False
++c13_updown_ctl.ofn	Z	head	def	sat	False
++c13_updown_ctl.ofn	Z	head	cap1	sat	False
++c13_updown_ctl.ofn	Z	base	def	sat	False
++c13_updown_ctl.ofn	Z	base	cap1	sat	False
++c13_updown_ctl.ofn	D	head	def	sat	False
++c13_updown_ctl.ofn	D	head	cap1	sat	False
++c13_updown_ctl.ofn	D	base	def	sat	False
++c13_updown_ctl.ofn	D	base	cap1	sat	False
++c14_deep.ofn	Q	head	def	sat	False
++c14_deep.ofn	Q	head	cap1	sat	True
++c14_deep.ofn	Q	base	def	sat	False
++c14_deep.ofn	Q	base	cap1	sat	True
++c14_deep.ofn	P	head	def	sat	False
++c14_deep.ofn	P	head	cap1	sat	True
++c14_deep.ofn	P	base	def	sat	False
++c14_deep.ofn	P	base	cap1	sat	True
++c14_deep.ofn	X	head	def	sat	False
++c14_deep.ofn	X	head	cap1	sat	True
++c14_deep.ofn	X	base	def	sat	False
++c14_deep.ofn	X	base	cap1	sat	True
++c14_deep.ofn	Z	head	def	sat	False
++c14_deep.ofn	Z	head	cap1	sat	False
++c14_deep.ofn	Z	base	def	sat	False
++c14_deep.ofn	Z	base	cap1	sat	False
++c14_deep.ofn	D	head	def	sat	False
++c14_deep.ofn	D	head	cap1	sat	False
++c14_deep.ofn	D	base	def	sat	False
++c14_deep.ofn	D	base	cap1	sat	False
++c14_deep_ctl.ofn	Q	head	def	sat	False
++c14_deep_ctl.ofn	Q	head	cap1	sat	True
++c14_deep_ctl.ofn	Q	base	def	sat	False
++c14_deep_ctl.ofn	Q	base	cap1	sat	True
++c14_deep_ctl.ofn	P	head	def	sat	False
++c14_deep_ctl.ofn	P	head	cap1	sat	True
++c14_deep_ctl.ofn	P	base	def	sat	False
++c14_deep_ctl.ofn	P	base	cap1	sat	True
++c14_deep_ctl.ofn	X	head	def	sat	False
++c14_deep_ctl.ofn	X	head	cap1	sat	True
++c14_deep_ctl.ofn	X	base	def	sat	False
++c14_deep_ctl.ofn	X	base	cap1	sat	True
++c14_deep_ctl.ofn	Z	head	def	sat	False
++c14_deep_ctl.ofn	Z	head	cap1	sat	False
++c14_deep_ctl.ofn	Z	base	def	sat	False
++c14_deep_ctl.ofn	Z	base	cap1	sat	False
++c14_deep_ctl.ofn	D	head	def	sat	False
++c14_deep_ctl.ofn	D	head	cap1	sat	False
++c14_deep_ctl.ofn	D	base	def	sat	False
++c14_deep_ctl.ofn	D	base	cap1	sat	False
++c15_disj.ofn	Q	head	def	unsat	False
++c15_disj.ofn	Q	head	cap1	unsat	False
++c15_disj.ofn	Q	base	def	unsat	False
++c15_disj.ofn	Q	base	cap1	sat	True
++c15_disj.ofn	P	head	def	unsat	False
++c15_disj.ofn	P	head	cap1	unsat	False
++c15_disj.ofn	P	base	def	unsat	False
++c15_disj.ofn	P	base	cap1	sat	True
++c15_disj.ofn	X	head	def	unsat	False
++c15_disj.ofn	X	head	cap1	unsat	False
++c15_disj.ofn	X	base	def	unsat	False
++c15_disj.ofn	X	base	cap1	unsat	False
++c15_disj.ofn	Z	head	def	sat	False
++c15_disj.ofn	Z	head	cap1	sat	False
++c15_disj.ofn	Z	base	def	sat	False
++c15_disj.ofn	Z	base	cap1	sat	False
++c15_disj.ofn	D	head	def	sat	False
++c15_disj.ofn	D	head	cap1	sat	False
++c15_disj.ofn	D	base	def	sat	False
++c15_disj.ofn	D	base	cap1	sat	False
++c15_disj.ofn	E	head	def	sat	False
++c15_disj.ofn	E	head	cap1	sat	False
++c15_disj.ofn	E	base	def	sat	False
++c15_disj.ofn	E	base	cap1	sat	False
++c15_disj_ctl.ofn	Q	head	def	sat	False
++c15_disj_ctl.ofn	Q	head	cap1	sat	True
++c15_disj_ctl.ofn	Q	base	def	sat	False
++c15_disj_ctl.ofn	Q	base	cap1	sat	True
++c15_disj_ctl.ofn	P	head	def	sat	False
++c15_disj_ctl.ofn	P	head	cap1	sat	True
++c15_disj_ctl.ofn	P	base	def	sat	False
++c15_disj_ctl.ofn	P	base	cap1	sat	True
++c15_disj_ctl.ofn	X	head	def	sat	False
++c15_disj_ctl.ofn	X	head	cap1	sat	True
++c15_disj_ctl.ofn	X	base	def	sat	False
++c15_disj_ctl.ofn	X	base	cap1	sat	True
++c15_disj_ctl.ofn	Z	head	def	sat	False
++c15_disj_ctl.ofn	Z	head	cap1	sat	False
++c15_disj_ctl.ofn	Z	base	def	sat	False
++c15_disj_ctl.ofn	Z	base	cap1	sat	False
++c15_disj_ctl.ofn	D	head	def	sat	False
++c15_disj_ctl.ofn	D	head	cap1	sat	False
++c15_disj_ctl.ofn	D	base	def	sat	False
++c15_disj_ctl.ofn	D	base	cap1	sat	False
++c15_disj_ctl.ofn	E	head	def	sat	False
++c15_disj_ctl.ofn	E	head	cap1	sat	False
++c15_disj_ctl.ofn	E	base	def	sat	False
++c15_disj_ctl.ofn	E	base	cap1	sat	False
++c16_leftrec.ofn	Q	head	def	unsat	False
++c16_leftrec.ofn	Q	head	cap1	unsat	False
++c16_leftrec.ofn	Q	base	def	unsat	False
++c16_leftrec.ofn	Q	base	cap1	unsat	False
++c16_leftrec.ofn	P	head	def	unsat	False
++c16_leftrec.ofn	P	head	cap1	unsat	False
++c16_leftrec.ofn	P	base	def	unsat	False
++c16_leftrec.ofn	P	base	cap1	unsat	False
++c16_leftrec.ofn	X	head	def	unsat	False
++c16_leftrec.ofn	X	head	cap1	unsat	False
++c16_leftrec.ofn	X	base	def	unsat	False
++c16_leftrec.ofn	X	base	cap1	unsat	False
++c16_leftrec.ofn	Z	head	def	sat	False
++c16_leftrec.ofn	Z	head	cap1	sat	False
++c16_leftrec.ofn	Z	base	def	sat	False
++c16_leftrec.ofn	Z	base	cap1	sat	False
++c16_leftrec.ofn	D	head	def	sat	False
++c16_leftrec.ofn	D	head	cap1	sat	False
++c16_leftrec.ofn	D	base	def	sat	False
++c16_leftrec.ofn	D	base	cap1	sat	False
++c16_leftrec.ofn	Y	head	def	sat	False
++c16_leftrec.ofn	Y	head	cap1	sat	False
++c16_leftrec.ofn	Y	base	def	sat	False
++c16_leftrec.ofn	Y	base	cap1	sat	False
++c16_leftrec_ctl.ofn	Q	head	def	sat	False
++c16_leftrec_ctl.ofn	Q	head	cap1	sat	True
++c16_leftrec_ctl.ofn	Q	base	def	sat	False
++c16_leftrec_ctl.ofn	Q	base	cap1	sat	True
++c16_leftrec_ctl.ofn	P	head	def	sat	False
++c16_leftrec_ctl.ofn	P	head	cap1	sat	True
++c16_leftrec_ctl.ofn	P	base	def	sat	False
++c16_leftrec_ctl.ofn	P	base	cap1	sat	True
++c16_leftrec_ctl.ofn	X	head	def	sat	False
++c16_leftrec_ctl.ofn	X	head	cap1	sat	True
++c16_leftrec_ctl.ofn	X	base	def	sat	False
++c16_leftrec_ctl.ofn	X	base	cap1	sat	True
++c16_leftrec_ctl.ofn	Z	head	def	sat	False
++c16_leftrec_ctl.ofn	Z	head	cap1	sat	False
++c16_leftrec_ctl.ofn	Z	base	def	sat	False
++c16_leftrec_ctl.ofn	Z	base	cap1	sat	False
++c16_leftrec_ctl.ofn	D	head	def	sat	False
++c16_leftrec_ctl.ofn	D	head	cap1	sat	False
++c16_leftrec_ctl.ofn	D	base	def	sat	False
++c16_leftrec_ctl.ofn	D	base	cap1	sat	False
++c16_leftrec_ctl.ofn	Y	head	def	sat	False
++c16_leftrec_ctl.ofn	Y	head	cap1	sat	False
++c16_leftrec_ctl.ofn	Y	base	def	sat	False
++c16_leftrec_ctl.ofn	Y	base	cap1	sat	False
+diff --git a/review-815/can/c01_lp3.ofn b/review-815/can/c01_lp3.ofn
+new file mode 100644
+index 0000000000000000000000000000000000000000..184800a622a638c566bdf8000afec1585b095cb6
+--- /dev/null
++++ b/review-815/can/c01_lp3.ofn
+@@ -0,0 +1,16 @@
++Prefix(:=<http://ex/#>)
++Ontology(<http://ex/c>
++Declaration(Class(:Q))
++Declaration(Class(:P))
++Declaration(Class(:X))
++Declaration(Class(:Z))
++Declaration(Class(:D))
++SubObjectPropertyOf(ObjectPropertyChain(:a :r) :t)
++SubObjectPropertyOf(ObjectPropertyChain(:t :r) :t2)
++SubClassOf(:Q ObjectSomeValuesFrom(:b :P))
++SubClassOf(:P ObjectSomeValuesFrom(:r :X))
++SubClassOf(:X ObjectSomeValuesFrom(:r :Z))
++SubClassOf(:X ObjectSomeValuesFrom(:a :P))
++SubClassOf(:X ObjectAllValuesFrom(:t2 :D))
++DisjointClasses(:Z :D)
++)
+diff --git a/review-815/can/c01_lp3_ctl.ofn b/review-815/can/c01_lp3_ctl.ofn
+new file mode 100644
+index 0000000000000000000000000000000000000000..98b0d9f3bcf3cc5305b66ed0677beceae4687301
+--- /dev/null
++++ b/review-815/can/c01_lp3_ctl.ofn
+@@ -0,0 +1,15 @@
++Prefix(:=<http://ex/#>)
++Ontology(<http://ex/c>
++Declaration(Class(:Q))
++Declaration(Class(:P))
++Declaration(Class(:X))
++Declaration(Class(:Z))
++Declaration(Class(:D))
++SubObjectPropertyOf(ObjectPropertyChain(:a :r) :t)
++SubObjectPropertyOf(ObjectPropertyChain(:t :r) :t2)
++SubClassOf(:Q ObjectSomeValuesFrom(:b :P))
++SubClassOf(:P ObjectSomeValuesFrom(:r :X))
++SubClassOf(:X ObjectSomeValuesFrom(:r :Z))
++SubClassOf(:X ObjectSomeValuesFrom(:a :P))
++SubClassOf(:X ObjectAllValuesFrom(:t2 :D))
++)
+diff --git a/review-815/can/c02_mirror.ofn b/review-815/can/c02_mirror.ofn
+new file mode 100644
+index 0000000000000000000000000000000000000000..64e4121218f4fa0dd18e55f671d47cd163973547
+--- /dev/null
++++ b/review-815/can/c02_mirror.ofn
+@@ -0,0 +1,16 @@
++Prefix(:=<http://ex/#>)
++Ontology(<http://ex/c>
++Declaration(Class(:Q))
++Declaration(Class(:P))
++Declaration(Class(:X))
++Declaration(Class(:Z))
++Declaration(Class(:D))
++SubObjectPropertyOf(ObjectPropertyChain(:r :a) :t)
++SubObjectPropertyOf(ObjectPropertyChain(:r :t) :t2)
++SubClassOf(:Q ObjectSomeValuesFrom(:b :P))
++SubClassOf(:P ObjectSomeValuesFrom(ObjectInverseOf(:r) :X))
++SubClassOf(:X ObjectSomeValuesFrom(ObjectInverseOf(:r) :Z))
++SubClassOf(:X ObjectSomeValuesFrom(ObjectInverseOf(:a) :P))
++SubClassOf(:X ObjectAllValuesFrom(ObjectInverseOf(:t2) :D))
++DisjointClasses(:Z :D)
++)
+diff --git a/review-815/can/c02_mirror_ctl.ofn b/review-815/can/c02_mirror_ctl.ofn
+new file mode 100644
+index 0000000000000000000000000000000000000000..9ef719e10a034484c95cd223e4a01363713b0c2b
+--- /dev/null
++++ b/review-815/can/c02_mirror_ctl.ofn
+@@ -0,0 +1,15 @@
++Prefix(:=<http://ex/#>)
++Ontology(<http://ex/c>
++Declaration(Class(:Q))
++Declaration(Class(:P))
++Declaration(Class(:X))
++Declaration(Class(:Z))
++Declaration(Class(:D))
++SubObjectPropertyOf(ObjectPropertyChain(:r :a) :t)
++SubObjectPropertyOf(ObjectPropertyChain(:r :t) :t2)
++SubClassOf(:Q ObjectSomeValuesFrom(:b :P))
++SubClassOf(:P ObjectSomeValuesFrom(ObjectInverseOf(:r) :X))
++SubClassOf(:X ObjectSomeValuesFrom(ObjectInverseOf(:r) :Z))
++SubClassOf(:X ObjectSomeValuesFrom(ObjectInverseOf(:a) :P))
++SubClassOf(:X ObjectAllValuesFrom(ObjectInverseOf(:t2) :D))
++)
+diff --git a/review-815/can/c02b_mirror_invchain.ofn b/review-815/can/c02b_mirror_invchain.ofn
+new file mode 100644
+index 0000000000000000000000000000000000000000..157d0864dad2d664e4850dcd4014bb9b4d266788
+--- /dev/null
++++ b/review-815/can/c02b_mirror_invchain.ofn
+@@ -0,0 +1,16 @@
++Prefix(:=<http://ex/#>)
++Ontology(<http://ex/c>
++Declaration(Class(:Q))
++Declaration(Class(:P))
++Declaration(Class(:X))
++Declaration(Class(:Z))
++Declaration(Class(:D))
++SubObjectPropertyOf(ObjectPropertyChain(ObjectInverseOf(:ai) ObjectInverseOf(:ri)) :t)
++SubObjectPropertyOf(ObjectPropertyChain(:t ObjectInverseOf(:ri)) :t2)
++SubClassOf(:Q ObjectSomeValuesFrom(:b :P))
++SubClassOf(:P ObjectSomeValuesFrom(ObjectInverseOf(:ri) :X))
++SubClassOf(:X ObjectSomeValuesFrom(ObjectInverseOf(:ri) :Z))
++SubClassOf(:X ObjectSomeValuesFrom(ObjectInverseOf(:ai) :P))
++SubClassOf(:X ObjectAllValuesFrom(:t2 :D))
++DisjointClasses(:Z :D)
++)
+diff --git a/review-815/can/c02b_mirror_invchain_ctl.ofn b/review-815/can/c02b_mirror_invchain_ctl.ofn
+new file mode 100644
+index 0000000000000000000000000000000000000000..870608155cb425288d684799f1cf7e7ee5bbf74a
+--- /dev/null
++++ b/review-815/can/c02b_mirror_invchain_ctl.ofn
+@@ -0,0 +1,15 @@
++Prefix(:=<http://ex/#>)
++Ontology(<http://ex/c>
++Declaration(Class(:Q))
++Declaration(Class(:P))
++Declaration(Class(:X))
++Declaration(Class(:Z))
++Declaration(Class(:D))
++SubObjectPropertyOf(ObjectPropertyChain(ObjectInverseOf(:ai) ObjectInverseOf(:ri)) :t)
++SubObjectPropertyOf(ObjectPropertyChain(:t ObjectInverseOf(:ri)) :t2)
++SubClassOf(:Q ObjectSomeValuesFrom(:b :P))
++SubClassOf(:P ObjectSomeValuesFrom(ObjectInverseOf(:ri) :X))
++SubClassOf(:X ObjectSomeValuesFrom(ObjectInverseOf(:ri) :Z))
++SubClassOf(:X ObjectSomeValuesFrom(ObjectInverseOf(:ai) :P))
++SubClassOf(:X ObjectAllValuesFrom(:t2 :D))
++)
+diff --git a/review-815/can/c03_subroles.ofn b/review-815/can/c03_subroles.ofn
+new file mode 100644
+index 0000000000000000000000000000000000000000..9f15a8be47c80648f02258e902efaad50f312f13
+--- /dev/null
++++ b/review-815/can/c03_subroles.ofn
+@@ -0,0 +1,19 @@
++Prefix(:=<http://ex/#>)
++Ontology(<http://ex/c>
++Declaration(Class(:Q))
++Declaration(Class(:P))
++Declaration(Class(:X))
++Declaration(Class(:Z))
++Declaration(Class(:D))
++SubObjectPropertyOf(:a0 :a)
++SubObjectPropertyOf(:r0 :r)
++SubObjectPropertyOf(:t :tt)
++SubObjectPropertyOf(ObjectPropertyChain(:a :r) :t)
++SubObjectPropertyOf(ObjectPropertyChain(:tt :r) :t2)
++SubClassOf(:Q ObjectSomeValuesFrom(:b :P))
++SubClassOf(:P ObjectSomeValuesFrom(:r0 :X))
++SubClassOf(:X ObjectSomeValuesFrom(:r0 :Z))
++SubClassOf(:X ObjectSomeValuesFrom(:a0 :P))
++SubClassOf(:X ObjectAllValuesFrom(:t2 :D))
++DisjointClasses(:Z :D)
++)
+diff --git a/review-815/can/c03_subroles_ctl.ofn b/review-815/can/c03_subroles_ctl.ofn
+new file mode 100644
+index 0000000000000000000000000000000000000000..4ec1d3c4049f58ab535ea0e075531e04ac3819ef
+--- /dev/null
++++ b/review-815/can/c03_subroles_ctl.ofn
+@@ -0,0 +1,18 @@
++Prefix(:=<http://ex/#>)
++Ontology(<http://ex/c>
++Declaration(Class(:Q))
++Declaration(Class(:P))
++Declaration(Class(:X))
++Declaration(Class(:Z))
++Declaration(Class(:D))
++SubObjectPropertyOf(:a0 :a)
++SubObjectPropertyOf(:r0 :r)
++SubObjectPropertyOf(:t :tt)
++SubObjectPropertyOf(ObjectPropertyChain(:a :r) :t)
++SubObjectPropertyOf(ObjectPropertyChain(:tt :r) :t2)
++SubClassOf(:Q ObjectSomeValuesFrom(:b :P))
++SubClassOf(:P ObjectSomeValuesFrom(:r0 :X))
++SubClassOf(:X ObjectSomeValuesFrom(:r0 :Z))
++SubClassOf(:X ObjectSomeValuesFrom(:a0 :P))
++SubClassOf(:X ObjectAllValuesFrom(:t2 :D))
++)
+diff --git a/review-815/can/c04_invpairs.ofn b/review-815/can/c04_invpairs.ofn
+new file mode 100644
+index 0000000000000000000000000000000000000000..ff6a4bbaa60d4f10ea3f2d46480b2f14754a0963
+--- /dev/null
++++ b/review-815/can/c04_invpairs.ofn
+@@ -0,0 +1,18 @@
++Prefix(:=<http://ex/#>)
++Ontology(<http://ex/c>
++Declaration(Class(:Q))
++Declaration(Class(:P))
++Declaration(Class(:X))
++Declaration(Class(:Z))
++Declaration(Class(:D))
++InverseObjectProperties(:a :ai)
++InverseObjectProperties(:r :ri)
++SubObjectPropertyOf(ObjectPropertyChain(:a :r) :t)
++SubObjectPropertyOf(ObjectPropertyChain(:t :r) :t2)
++SubClassOf(:Q ObjectSomeValuesFrom(:b :P))
++SubClassOf(:P ObjectSomeValuesFrom(ObjectInverseOf(:ri) :X))
++SubClassOf(:X ObjectSomeValuesFrom(ObjectInverseOf(:ri) :Z))
++SubClassOf(:X ObjectSomeValuesFrom(ObjectInverseOf(:ai) :P))
++SubClassOf(:X ObjectAllValuesFrom(:t2 :D))
++DisjointClasses(:Z :D)
++)
+diff --git a/review-815/can/c04_invpairs_ctl.ofn b/review-815/can/c04_invpairs_ctl.ofn
+new file mode 100644
+index 0000000000000000000000000000000000000000..3184de3b7d5a44f7ddaee88302b0d331aa606d87
+--- /dev/null
++++ b/review-815/can/c04_invpairs_ctl.ofn
+@@ -0,0 +1,17 @@
++Prefix(:=<http://ex/#>)
++Ontology(<http://ex/c>
++Declaration(Class(:Q))
++Declaration(Class(:P))
++Declaration(Class(:X))
++Declaration(Class(:Z))
++Declaration(Class(:D))
++InverseObjectProperties(:a :ai)
++InverseObjectProperties(:r :ri)
++SubObjectPropertyOf(ObjectPropertyChain(:a :r) :t)
++SubObjectPropertyOf(ObjectPropertyChain(:t :r) :t2)
++SubClassOf(:Q ObjectSomeValuesFrom(:b :P))
++SubClassOf(:P ObjectSomeValuesFrom(ObjectInverseOf(:ri) :X))
++SubClassOf(:X ObjectSomeValuesFrom(ObjectInverseOf(:ri) :Z))
++SubClassOf(:X ObjectSomeValuesFrom(ObjectInverseOf(:ai) :P))
++SubClassOf(:X ObjectAllValuesFrom(:t2 :D))
++)
+diff --git a/review-815/can/c04b_signed_sub.ofn b/review-815/can/c04b_signed_sub.ofn
+new file mode 100644
+index 0000000000000000000000000000000000000000..424b68e5fc833a2248678d51bcfdcedfd816c701
+--- /dev/null
++++ b/review-815/can/c04b_signed_sub.ofn
+@@ -0,0 +1,18 @@
++Prefix(:=<http://ex/#>)
++Ontology(<http://ex/c>
++Declaration(Class(:Q))
++Declaration(Class(:P))
++Declaration(Class(:X))
++Declaration(Class(:Z))
++Declaration(Class(:D))
++SubObjectPropertyOf(:q ObjectInverseOf(:r))
++SubObjectPropertyOf(:g ObjectInverseOf(:a))
++SubObjectPropertyOf(ObjectPropertyChain(:a :r) :t)
++SubObjectPropertyOf(ObjectPropertyChain(:t :r) :t2)
++SubClassOf(:Q ObjectSomeValuesFrom(:b :P))
++SubClassOf(:P ObjectSomeValuesFrom(ObjectInverseOf(:q) :X))
++SubClassOf(:X ObjectSomeValuesFrom(ObjectInverseOf(:q) :Z))
++SubClassOf(:X ObjectSomeValuesFrom(ObjectInverseOf(:g) :P))
++SubClassOf(:X ObjectAllValuesFrom(:t2 :D))
++DisjointClasses(:Z :D)
++)
+diff --git a/review-815/can/c04b_signed_sub_ctl.ofn b/review-815/can/c04b_signed_sub_ctl.ofn
+new file mode 100644
+index 0000000000000000000000000000000000000000..e89211489644d06d2e845f997b2e758f7a4079c8
+--- /dev/null
++++ b/review-815/can/c04b_signed_sub_ctl.ofn
+@@ -0,0 +1,17 @@
++Prefix(:=<http://ex/#>)
++Ontology(<http://ex/c>
++Declaration(Class(:Q))
++Declaration(Class(:P))
++Declaration(Class(:X))
++Declaration(Class(:Z))
++Declaration(Class(:D))
++SubObjectPropertyOf(:q ObjectInverseOf(:r))
++SubObjectPropertyOf(:g ObjectInverseOf(:a))
++SubObjectPropertyOf(ObjectPropertyChain(:a :r) :t)
++SubObjectPropertyOf(ObjectPropertyChain(:t :r) :t2)
++SubClassOf(:Q ObjectSomeValuesFrom(:b :P))
++SubClassOf(:P ObjectSomeValuesFrom(ObjectInverseOf(:q) :X))
++SubClassOf(:X ObjectSomeValuesFrom(ObjectInverseOf(:q) :Z))
++SubClassOf(:X ObjectSomeValuesFrom(ObjectInverseOf(:g) :P))
++SubClassOf(:X ObjectAllValuesFrom(:t2 :D))
++)
+diff --git a/review-815/can/c04c_t2_inverse_reader.ofn b/review-815/can/c04c_t2_inverse_reader.ofn
+new file mode 100644
+index 0000000000000000000000000000000000000000..4f41120658bcc12d101d189813bc1b6910bd3b2b
+--- /dev/null
++++ b/review-815/can/c04c_t2_inverse_reader.ofn
+@@ -0,0 +1,17 @@
++Prefix(:=<http://ex/#>)
++Ontology(<http://ex/c>
++Declaration(Class(:Q))
++Declaration(Class(:P))
++Declaration(Class(:X))
++Declaration(Class(:Z))
++Declaration(Class(:D))
++InverseObjectProperties(:t2 :t2i)
++SubObjectPropertyOf(ObjectPropertyChain(:a :r) :t)
++SubObjectPropertyOf(ObjectPropertyChain(:t :r) :t2)
++SubClassOf(:Q ObjectSomeValuesFrom(:b :P))
++SubClassOf(:P ObjectSomeValuesFrom(:r :X))
++SubClassOf(:X ObjectSomeValuesFrom(:r :Z))
++SubClassOf(:X ObjectSomeValuesFrom(:a :P))
++SubClassOf(:X ObjectAllValuesFrom(ObjectInverseOf(:t2i) :D))
++DisjointClasses(:Z :D)
++)
+diff --git a/review-815/can/c04c_t2_inverse_reader_ctl.ofn b/review-815/can/c04c_t2_inverse_reader_ctl.ofn
+new file mode 100644
+index 0000000000000000000000000000000000000000..3c7c80eef22ae65d4b7c3164a07629201b430435
+--- /dev/null
++++ b/review-815/can/c04c_t2_inverse_reader_ctl.ofn
+@@ -0,0 +1,16 @@
++Prefix(:=<http://ex/#>)
++Ontology(<http://ex/c>
++Declaration(Class(:Q))
++Declaration(Class(:P))
++Declaration(Class(:X))
++Declaration(Class(:Z))
++Declaration(Class(:D))
++InverseObjectProperties(:t2 :t2i)
++SubObjectPropertyOf(ObjectPropertyChain(:a :r) :t)
++SubObjectPropertyOf(ObjectPropertyChain(:t :r) :t2)
++SubClassOf(:Q ObjectSomeValuesFrom(:b :P))
++SubClassOf(:P ObjectSomeValuesFrom(:r :X))
++SubClassOf(:X ObjectSomeValuesFrom(:r :Z))
++SubClassOf(:X ObjectSomeValuesFrom(:a :P))
++SubClassOf(:X ObjectAllValuesFrom(ObjectInverseOf(:t2i) :D))
++)
+diff --git a/review-815/can/c05_sym_r.ofn b/review-815/can/c05_sym_r.ofn
+new file mode 100644
+index 0000000000000000000000000000000000000000..9ffd9ee90064b9d0b9bbc36ce8dfb191a208d9ad
+--- /dev/null
++++ b/review-815/can/c05_sym_r.ofn
+@@ -0,0 +1,17 @@
++Prefix(:=<http://ex/#>)
++Ontology(<http://ex/c>
++Declaration(Class(:Q))
++Declaration(Class(:P))
++Declaration(Class(:X))
++Declaration(Class(:Z))
++Declaration(Class(:D))
++SymmetricObjectProperty(:r)
++SubObjectPropertyOf(ObjectPropertyChain(:a :r) :t)
++SubObjectPropertyOf(ObjectPropertyChain(:t :r) :t2)
++SubClassOf(:Q ObjectSomeValuesFrom(:b :P))
++SubClassOf(:P ObjectSomeValuesFrom(:r :X))
++SubClassOf(:X ObjectSomeValuesFrom(:r :Z))
++SubClassOf(:X ObjectSomeValuesFrom(:a :P))
++SubClassOf(:X ObjectAllValuesFrom(:t2 :D))
++DisjointClasses(:Z :D)
++)
+diff --git a/review-815/can/c05_sym_r_ctl.ofn b/review-815/can/c05_sym_r_ctl.ofn
+new file mode 100644
+index 0000000000000000000000000000000000000000..e0a53b8cdc4968b4dec3cb8460a1cb5a96c4309a
+--- /dev/null
++++ b/review-815/can/c05_sym_r_ctl.ofn
+@@ -0,0 +1,16 @@
++Prefix(:=<http://ex/#>)
++Ontology(<http://ex/c>
++Declaration(Class(:Q))
++Declaration(Class(:P))
++Declaration(Class(:X))
++Declaration(Class(:Z))
++Declaration(Class(:D))
++SymmetricObjectProperty(:r)
++SubObjectPropertyOf(ObjectPropertyChain(:a :r) :t)
++SubObjectPropertyOf(ObjectPropertyChain(:t :r) :t2)
++SubClassOf(:Q ObjectSomeValuesFrom(:b :P))
++SubClassOf(:P ObjectSomeValuesFrom(:r :X))
++SubClassOf(:X ObjectSomeValuesFrom(:r :Z))
++SubClassOf(:X ObjectSomeValuesFrom(:a :P))
++SubClassOf(:X ObjectAllValuesFrom(:t2 :D))
++)
+diff --git a/review-815/can/c05b_sym_a.ofn b/review-815/can/c05b_sym_a.ofn
+new file mode 100644
+index 0000000000000000000000000000000000000000..ac37b52a6896152b7cfb4586c2a4b4d87d5e589b
+--- /dev/null
++++ b/review-815/can/c05b_sym_a.ofn
+@@ -0,0 +1,17 @@
++Prefix(:=<http://ex/#>)
++Ontology(<http://ex/c>
++Declaration(Class(:Q))
++Declaration(Class(:P))
++Declaration(Class(:X))
++Declaration(Class(:Z))
++Declaration(Class(:D))
++SymmetricObjectProperty(:a)
++SubObjectPropertyOf(ObjectPropertyChain(:a :r) :t)
++SubObjectPropertyOf(ObjectPropertyChain(:t :r) :t2)
++SubClassOf(:Q ObjectSomeValuesFrom(:b :P))
++SubClassOf(:P ObjectSomeValuesFrom(:r :X))
++SubClassOf(:X ObjectSomeValuesFrom(:r :Z))
++SubClassOf(:X ObjectSomeValuesFrom(:a :P))
++SubClassOf(:X ObjectAllValuesFrom(:t2 :D))
++DisjointClasses(:Z :D)
++)
+diff --git a/review-815/can/c05b_sym_a_ctl.ofn b/review-815/can/c05b_sym_a_ctl.ofn
+new file mode 100644
+index 0000000000000000000000000000000000000000..5fa8debd43e2a41d7f6fe485a6198143dcd890f5
+--- /dev/null
++++ b/review-815/can/c05b_sym_a_ctl.ofn
+@@ -0,0 +1,16 @@
++Prefix(:=<http://ex/#>)
++Ontology(<http://ex/c>
++Declaration(Class(:Q))
++Declaration(Class(:P))
++Declaration(Class(:X))
++Declaration(Class(:Z))
++Declaration(Class(:D))
++SymmetricObjectProperty(:a)
++SubObjectPropertyOf(ObjectPropertyChain(:a :r) :t)
++SubObjectPropertyOf(ObjectPropertyChain(:t :r) :t2)
++SubClassOf(:Q ObjectSomeValuesFrom(:b :P))
++SubClassOf(:P ObjectSomeValuesFrom(:r :X))
++SubClassOf(:X ObjectSomeValuesFrom(:r :Z))
++SubClassOf(:X ObjectSomeValuesFrom(:a :P))
++SubClassOf(:X ObjectAllValuesFrom(:t2 :D))
++)
+diff --git a/review-815/can/c06_len3.ofn b/review-815/can/c06_len3.ofn
+new file mode 100644
+index 0000000000000000000000000000000000000000..0f97b6ebcac76e29b5c39bef408d7c631263ed77
+--- /dev/null
++++ b/review-815/can/c06_len3.ofn
+@@ -0,0 +1,15 @@
++Prefix(:=<http://ex/#>)
++Ontology(<http://ex/c>
++Declaration(Class(:Q))
++Declaration(Class(:P))
++Declaration(Class(:X))
++Declaration(Class(:Z))
++Declaration(Class(:D))
++SubObjectPropertyOf(ObjectPropertyChain(:a :r :r) :t2)
++SubClassOf(:Q ObjectSomeValuesFrom(:b :P))
++SubClassOf(:P ObjectSomeValuesFrom(:r :X))
++SubClassOf(:X ObjectSomeValuesFrom(:r :Z))
++SubClassOf(:X ObjectSomeValuesFrom(:a :P))
++SubClassOf(:X ObjectAllValuesFrom(:t2 :D))
++DisjointClasses(:Z :D)
++)
+diff --git a/review-815/can/c06_len3_ctl.ofn b/review-815/can/c06_len3_ctl.ofn
+new file mode 100644
+index 0000000000000000000000000000000000000000..50bf616f5b8021d48b785d1cdecd6f209d5f4472
+--- /dev/null
++++ b/review-815/can/c06_len3_ctl.ofn
+@@ -0,0 +1,14 @@
++Prefix(:=<http://ex/#>)
++Ontology(<http://ex/c>
++Declaration(Class(:Q))
++Declaration(Class(:P))
++Declaration(Class(:X))
++Declaration(Class(:Z))
++Declaration(Class(:D))
++SubObjectPropertyOf(ObjectPropertyChain(:a :r :r) :t2)
++SubClassOf(:Q ObjectSomeValuesFrom(:b :P))
++SubClassOf(:P ObjectSomeValuesFrom(:r :X))
++SubClassOf(:X ObjectSomeValuesFrom(:r :Z))
++SubClassOf(:X ObjectSomeValuesFrom(:a :P))
++SubClassOf(:X ObjectAllValuesFrom(:t2 :D))
++)
+diff --git a/review-815/can/c07_len4.ofn b/review-815/can/c07_len4.ofn
+new file mode 100644
+index 0000000000000000000000000000000000000000..0f74c7ab4d4d0f32f065e2e356e7006e0e8f3bb7
+--- /dev/null
++++ b/review-815/can/c07_len4.ofn
+@@ -0,0 +1,17 @@
++Prefix(:=<http://ex/#>)
++Ontology(<http://ex/c>
++Declaration(Class(:Q))
++Declaration(Class(:P))
++Declaration(Class(:Z))
++Declaration(Class(:D))
++Declaration(Class(:W))
++Declaration(Class(:Y))
++SubObjectPropertyOf(ObjectPropertyChain(:a :r :r :r) :t3)
++SubClassOf(:Q ObjectSomeValuesFrom(:b :P))
++SubClassOf(:P ObjectSomeValuesFrom(:r :Y))
++SubClassOf(:Y ObjectSomeValuesFrom(:r :W))
++SubClassOf(:W ObjectSomeValuesFrom(:r :Z))
++SubClassOf(:W ObjectSomeValuesFrom(:a :P))
++SubClassOf(:W ObjectAllValuesFrom(:t3 :D))
++DisjointClasses(:Z :D)
++)
+diff --git a/review-815/can/c07_len4_ctl.ofn b/review-815/can/c07_len4_ctl.ofn
+new file mode 100644
+index 0000000000000000000000000000000000000000..b148e046352735206a9f04e5e60afe59cdbf6820
+--- /dev/null
++++ b/review-815/can/c07_len4_ctl.ofn
+@@ -0,0 +1,16 @@
++Prefix(:=<http://ex/#>)
++Ontology(<http://ex/c>
++Declaration(Class(:Q))
++Declaration(Class(:P))
++Declaration(Class(:Z))
++Declaration(Class(:D))
++Declaration(Class(:W))
++Declaration(Class(:Y))
++SubObjectPropertyOf(ObjectPropertyChain(:a :r :r :r) :t3)
++SubClassOf(:Q ObjectSomeValuesFrom(:b :P))
++SubClassOf(:P ObjectSomeValuesFrom(:r :Y))
++SubClassOf(:Y ObjectSomeValuesFrom(:r :W))
++SubClassOf(:W ObjectSomeValuesFrom(:r :Z))
++SubClassOf(:W ObjectSomeValuesFrom(:a :P))
++SubClassOf(:W ObjectAllValuesFrom(:t3 :D))
++)
+diff --git a/review-815/can/c07b_len5.ofn b/review-815/can/c07b_len5.ofn
+new file mode 100644
+index 0000000000000000000000000000000000000000..6826f51aca007538d7f3e31df80f57050a3d4d95
+--- /dev/null
++++ b/review-815/can/c07b_len5.ofn
+@@ -0,0 +1,19 @@
++Prefix(:=<http://ex/#>)
++Ontology(<http://ex/c>
++Declaration(Class(:Q))
++Declaration(Class(:P))
++Declaration(Class(:Z))
++Declaration(Class(:D))
++Declaration(Class(:W))
++Declaration(Class(:Y))
++Declaration(Class(:C))
++SubObjectPropertyOf(ObjectPropertyChain(:a :r :r :r :r) :t4)
++SubClassOf(:Q ObjectSomeValuesFrom(:b :P))
++SubClassOf(:P ObjectSomeValuesFrom(:r :Y))
++SubClassOf(:Y ObjectSomeValuesFrom(:r :C))
++SubClassOf(:C ObjectSomeValuesFrom(:r :W))
++SubClassOf(:W ObjectSomeValuesFrom(:r :Z))
++SubClassOf(:W ObjectSomeValuesFrom(:a :P))
++SubClassOf(:W ObjectAllValuesFrom(:t4 :D))
++DisjointClasses(:Z :D)
++)
+diff --git a/review-815/can/c07b_len5_ctl.ofn b/review-815/can/c07b_len5_ctl.ofn
+new file mode 100644
+index 0000000000000000000000000000000000000000..51ba09c1dcf39741e1da19f325d9e0213c68980e
+--- /dev/null
++++ b/review-815/can/c07b_len5_ctl.ofn
+@@ -0,0 +1,18 @@
++Prefix(:=<http://ex/#>)
++Ontology(<http://ex/c>
++Declaration(Class(:Q))
++Declaration(Class(:P))
++Declaration(Class(:Z))
++Declaration(Class(:D))
++Declaration(Class(:W))
++Declaration(Class(:Y))
++Declaration(Class(:C))
++SubObjectPropertyOf(ObjectPropertyChain(:a :r :r :r :r) :t4)
++SubClassOf(:Q ObjectSomeValuesFrom(:b :P))
++SubClassOf(:P ObjectSomeValuesFrom(:r :Y))
++SubClassOf(:Y ObjectSomeValuesFrom(:r :C))
++SubClassOf(:C ObjectSomeValuesFrom(:r :W))
++SubClassOf(:W ObjectSomeValuesFrom(:r :Z))
++SubClassOf(:W ObjectSomeValuesFrom(:a :P))
++SubClassOf(:W ObjectAllValuesFrom(:t4 :D))
++)
+diff --git a/review-815/can/c08_rnest.ofn b/review-815/can/c08_rnest.ofn
+new file mode 100644
+index 0000000000000000000000000000000000000000..2bb3439e8305ffc95f5a3b8ebfe3ecd7305c2957
+--- /dev/null
++++ b/review-815/can/c08_rnest.ofn
+@@ -0,0 +1,19 @@
++Prefix(:=<http://ex/#>)
++Ontology(<http://ex/c>
++Declaration(Class(:Q))
++Declaration(Class(:P))
++Declaration(Class(:Z))
++Declaration(Class(:D))
++Declaration(Class(:W))
++Declaration(Class(:Y))
++SubObjectPropertyOf(ObjectPropertyChain(:r :r) :u)
++SubObjectPropertyOf(ObjectPropertyChain(:r :u) :v)
++SubObjectPropertyOf(ObjectPropertyChain(:a :v) :t3)
++SubClassOf(:Q ObjectSomeValuesFrom(:b :P))
++SubClassOf(:P ObjectSomeValuesFrom(:r :Y))
++SubClassOf(:Y ObjectSomeValuesFrom(:r :W))
++SubClassOf(:W ObjectSomeValuesFrom(:r :Z))
++SubClassOf(:W ObjectSomeValuesFrom(:a :P))
++SubClassOf(:W ObjectAllValuesFrom(:t3 :D))
++DisjointClasses(:Z :D)
++)
+diff --git a/review-815/can/c08_rnest_ctl.ofn b/review-815/can/c08_rnest_ctl.ofn
+new file mode 100644
+index 0000000000000000000000000000000000000000..395011f42659334c9859b802c7d3507978386839
+--- /dev/null
++++ b/review-815/can/c08_rnest_ctl.ofn
+@@ -0,0 +1,18 @@
++Prefix(:=<http://ex/#>)
++Ontology(<http://ex/c>
++Declaration(Class(:Q))
++Declaration(Class(:P))
++Declaration(Class(:Z))
++Declaration(Class(:D))
++Declaration(Class(:W))
++Declaration(Class(:Y))
++SubObjectPropertyOf(ObjectPropertyChain(:r :r) :u)
++SubObjectPropertyOf(ObjectPropertyChain(:r :u) :v)
++SubObjectPropertyOf(ObjectPropertyChain(:a :v) :t3)
++SubClassOf(:Q ObjectSomeValuesFrom(:b :P))
++SubClassOf(:P ObjectSomeValuesFrom(:r :Y))
++SubClassOf(:Y ObjectSomeValuesFrom(:r :W))
++SubClassOf(:W ObjectSomeValuesFrom(:r :Z))
++SubClassOf(:W ObjectSomeValuesFrom(:a :P))
++SubClassOf(:W ObjectAllValuesFrom(:t3 :D))
++)
+diff --git a/review-815/can/c08b_lnest.ofn b/review-815/can/c08b_lnest.ofn
+new file mode 100644
+index 0000000000000000000000000000000000000000..7046a5745e612b80d0a8a08bde4626a5b1eb3350
+--- /dev/null
++++ b/review-815/can/c08b_lnest.ofn
+@@ -0,0 +1,19 @@
++Prefix(:=<http://ex/#>)
++Ontology(<http://ex/c>
++Declaration(Class(:Q))
++Declaration(Class(:P))
++Declaration(Class(:Z))
++Declaration(Class(:D))
++Declaration(Class(:W))
++Declaration(Class(:Y))
++SubObjectPropertyOf(ObjectPropertyChain(:a :r) :u)
++SubObjectPropertyOf(ObjectPropertyChain(:u :r) :v)
++SubObjectPropertyOf(ObjectPropertyChain(:v :r) :t3)
++SubClassOf(:Q ObjectSomeValuesFrom(:b :P))
++SubClassOf(:P ObjectSomeValuesFrom(:r :Y))
++SubClassOf(:Y ObjectSomeValuesFrom(:r :W))
++SubClassOf(:W ObjectSomeValuesFrom(:r :Z))
++SubClassOf(:W ObjectSomeValuesFrom(:a :P))
++SubClassOf(:W ObjectAllValuesFrom(:t3 :D))
++DisjointClasses(:Z :D)
++)
+diff --git a/review-815/can/c08b_lnest_ctl.ofn b/review-815/can/c08b_lnest_ctl.ofn
+new file mode 100644
+index 0000000000000000000000000000000000000000..45788828e2b15bf0820c45531a18f2f8a0d590af
+--- /dev/null
++++ b/review-815/can/c08b_lnest_ctl.ofn
+@@ -0,0 +1,18 @@
++Prefix(:=<http://ex/#>)
++Ontology(<http://ex/c>
++Declaration(Class(:Q))
++Declaration(Class(:P))
++Declaration(Class(:Z))
++Declaration(Class(:D))
++Declaration(Class(:W))
++Declaration(Class(:Y))
++SubObjectPropertyOf(ObjectPropertyChain(:a :r) :u)
++SubObjectPropertyOf(ObjectPropertyChain(:u :r) :v)
++SubObjectPropertyOf(ObjectPropertyChain(:v :r) :t3)
++SubClassOf(:Q ObjectSomeValuesFrom(:b :P))
++SubClassOf(:P ObjectSomeValuesFrom(:r :Y))
++SubClassOf(:Y ObjectSomeValuesFrom(:r :W))
++SubClassOf(:W ObjectSomeValuesFrom(:r :Z))
++SubClassOf(:W ObjectSomeValuesFrom(:a :P))
++SubClassOf(:W ObjectAllValuesFrom(:t3 :D))
++)
+diff --git a/review-815/can/c08c_midnest.ofn b/review-815/can/c08c_midnest.ofn
+new file mode 100644
+index 0000000000000000000000000000000000000000..0f1b4f326cef8d87564a3b388664cd84aa58674b
+--- /dev/null
++++ b/review-815/can/c08c_midnest.ofn
+@@ -0,0 +1,19 @@
++Prefix(:=<http://ex/#>)
++Ontology(<http://ex/c>
++Declaration(Class(:Q))
++Declaration(Class(:P))
++Declaration(Class(:Z))
++Declaration(Class(:D))
++Declaration(Class(:W))
++Declaration(Class(:Y))
++SubObjectPropertyOf(ObjectPropertyChain(:a :r) :u)
++SubObjectPropertyOf(ObjectPropertyChain(:r :r) :v)
++SubObjectPropertyOf(ObjectPropertyChain(:u :v) :t3)
++SubClassOf(:Q ObjectSomeValuesFrom(:b :P))
++SubClassOf(:P ObjectSomeValuesFrom(:r :Y))
++SubClassOf(:Y ObjectSomeValuesFrom(:r :W))
++SubClassOf(:W ObjectSomeValuesFrom(:r :Z))
++SubClassOf(:W ObjectSomeValuesFrom(:a :P))
++SubClassOf(:W ObjectAllValuesFrom(:t3 :D))
++DisjointClasses(:Z :D)
++)
+diff --git a/review-815/can/c08c_midnest_ctl.ofn b/review-815/can/c08c_midnest_ctl.ofn
+new file mode 100644
+index 0000000000000000000000000000000000000000..1ba1988b360cc695b6be31e29080d6d5073a0716
+--- /dev/null
++++ b/review-815/can/c08c_midnest_ctl.ofn
+@@ -0,0 +1,18 @@
++Prefix(:=<http://ex/#>)
++Ontology(<http://ex/c>
++Declaration(Class(:Q))
++Declaration(Class(:P))
++Declaration(Class(:Z))
++Declaration(Class(:D))
++Declaration(Class(:W))
++Declaration(Class(:Y))
++SubObjectPropertyOf(ObjectPropertyChain(:a :r) :u)
++SubObjectPropertyOf(ObjectPropertyChain(:r :r) :v)
++SubObjectPropertyOf(ObjectPropertyChain(:u :v) :t3)
++SubClassOf(:Q ObjectSomeValuesFrom(:b :P))
++SubClassOf(:P ObjectSomeValuesFrom(:r :Y))
++SubClassOf(:Y ObjectSomeValuesFrom(:r :W))
++SubClassOf(:W ObjectSomeValuesFrom(:r :Z))
++SubClassOf(:W ObjectSomeValuesFrom(:a :P))
++SubClassOf(:W ObjectAllValuesFrom(:t3 :D))
++)
+diff --git a/review-815/can/c09_diffsrc.ofn b/review-815/can/c09_diffsrc.ofn
+new file mode 100644
+index 0000000000000000000000000000000000000000..f7429daf8e9c94baafb8dd8379459ea5af7d55a5
+--- /dev/null
++++ b/review-815/can/c09_diffsrc.ofn
+@@ -0,0 +1,18 @@
++Prefix(:=<http://ex/#>)
++Ontology(<http://ex/c>
++Declaration(Class(:Q))
++Declaration(Class(:P))
++Declaration(Class(:X))
++Declaration(Class(:Z))
++Declaration(Class(:D))
++Declaration(Class(:W))
++SubObjectPropertyOf(ObjectPropertyChain(:a :r) :t)
++SubObjectPropertyOf(ObjectPropertyChain(:t :r) :t2)
++SubClassOf(:Q ObjectSomeValuesFrom(:b :W))
++SubClassOf(:W ObjectSomeValuesFrom(:a :P))
++SubClassOf(:P ObjectSomeValuesFrom(:r :X))
++SubClassOf(:X ObjectSomeValuesFrom(:r :Z))
++SubClassOf(:X ObjectSomeValuesFrom(:a :P))
++SubClassOf(:X ObjectAllValuesFrom(:t2 :D))
++DisjointClasses(:Z :D)
++)
+diff --git a/review-815/can/c09_diffsrc_ctl.ofn b/review-815/can/c09_diffsrc_ctl.ofn
+new file mode 100644
+index 0000000000000000000000000000000000000000..8c12346afe52ea172704c495d03054df2eb6fd4b
+--- /dev/null
++++ b/review-815/can/c09_diffsrc_ctl.ofn
+@@ -0,0 +1,17 @@
++Prefix(:=<http://ex/#>)
++Ontology(<http://ex/c>
++Declaration(Class(:Q))
++Declaration(Class(:P))
++Declaration(Class(:X))
++Declaration(Class(:Z))
++Declaration(Class(:D))
++Declaration(Class(:W))
++SubObjectPropertyOf(ObjectPropertyChain(:a :r) :t)
++SubObjectPropertyOf(ObjectPropertyChain(:t :r) :t2)
++SubClassOf(:Q ObjectSomeValuesFrom(:b :W))
++SubClassOf(:W ObjectSomeValuesFrom(:a :P))
++SubClassOf(:P ObjectSomeValuesFrom(:r :X))
++SubClassOf(:X ObjectSomeValuesFrom(:r :Z))
++SubClassOf(:X ObjectSomeValuesFrom(:a :P))
++SubClassOf(:X ObjectAllValuesFrom(:t2 :D))
++)
+diff --git a/review-815/can/c10_trans_r.ofn b/review-815/can/c10_trans_r.ofn
+new file mode 100644
+index 0000000000000000000000000000000000000000..444cb9b3916dd3a510c58f89ff6a6c5286f7363e
+--- /dev/null
++++ b/review-815/can/c10_trans_r.ofn
+@@ -0,0 +1,17 @@
++Prefix(:=<http://ex/#>)
++Ontology(<http://ex/c>
++Declaration(Class(:Q))
++Declaration(Class(:P))
++Declaration(Class(:X))
++Declaration(Class(:Z))
++Declaration(Class(:D))
++TransitiveObjectProperty(:r)
++SubObjectPropertyOf(ObjectPropertyChain(:a :r) :t)
++SubObjectPropertyOf(ObjectPropertyChain(:t :r) :t2)
++SubClassOf(:Q ObjectSomeValuesFrom(:b :P))
++SubClassOf(:P ObjectSomeValuesFrom(:r :X))
++SubClassOf(:X ObjectSomeValuesFrom(:r :Z))
++SubClassOf(:X ObjectSomeValuesFrom(:a :P))
++SubClassOf(:X ObjectAllValuesFrom(:t2 :D))
++DisjointClasses(:Z :D)
++)
+diff --git a/review-815/can/c10_trans_r_ctl.ofn b/review-815/can/c10_trans_r_ctl.ofn
+new file mode 100644
+index 0000000000000000000000000000000000000000..c532228d636deb5afa0646e5c9c719b12be634ec
+--- /dev/null
++++ b/review-815/can/c10_trans_r_ctl.ofn
+@@ -0,0 +1,16 @@
++Prefix(:=<http://ex/#>)
++Ontology(<http://ex/c>
++Declaration(Class(:Q))
++Declaration(Class(:P))
++Declaration(Class(:X))
++Declaration(Class(:Z))
++Declaration(Class(:D))
++TransitiveObjectProperty(:r)
++SubObjectPropertyOf(ObjectPropertyChain(:a :r) :t)
++SubObjectPropertyOf(ObjectPropertyChain(:t :r) :t2)
++SubClassOf(:Q ObjectSomeValuesFrom(:b :P))
++SubClassOf(:P ObjectSomeValuesFrom(:r :X))
++SubClassOf(:X ObjectSomeValuesFrom(:r :Z))
++SubClassOf(:X ObjectSomeValuesFrom(:a :P))
++SubClassOf(:X ObjectAllValuesFrom(:t2 :D))
++)
+diff --git a/review-815/can/c10b_trans_t2.ofn b/review-815/can/c10b_trans_t2.ofn
+new file mode 100644
+index 0000000000000000000000000000000000000000..a8c119293f044658dad078abfb6be45c2daeeb3b
+--- /dev/null
++++ b/review-815/can/c10b_trans_t2.ofn
+@@ -0,0 +1,17 @@
++Prefix(:=<http://ex/#>)
++Ontology(<http://ex/c>
++Declaration(Class(:Q))
++Declaration(Class(:P))
++Declaration(Class(:X))
++Declaration(Class(:Z))
++Declaration(Class(:D))
++TransitiveObjectProperty(:t2)
++SubObjectPropertyOf(ObjectPropertyChain(:a :r) :t)
++SubObjectPropertyOf(ObjectPropertyChain(:t :r) :t2)
++SubClassOf(:Q ObjectSomeValuesFrom(:b :P))
++SubClassOf(:P ObjectSomeValuesFrom(:r :X))
++SubClassOf(:X ObjectSomeValuesFrom(:r :Z))
++SubClassOf(:X ObjectSomeValuesFrom(:a :P))
++SubClassOf(:X ObjectAllValuesFrom(:t2 :D))
++DisjointClasses(:Z :D)
++)
+diff --git a/review-815/can/c10b_trans_t2_ctl.ofn b/review-815/can/c10b_trans_t2_ctl.ofn
+new file mode 100644
+index 0000000000000000000000000000000000000000..b2ad1b30030ecfe13a5a007c5ebc937ce0365d8a
+--- /dev/null
++++ b/review-815/can/c10b_trans_t2_ctl.ofn
+@@ -0,0 +1,16 @@
++Prefix(:=<http://ex/#>)
++Ontology(<http://ex/c>
++Declaration(Class(:Q))
++Declaration(Class(:P))
++Declaration(Class(:X))
++Declaration(Class(:Z))
++Declaration(Class(:D))
++TransitiveObjectProperty(:t2)
++SubObjectPropertyOf(ObjectPropertyChain(:a :r) :t)
++SubObjectPropertyOf(ObjectPropertyChain(:t :r) :t2)
++SubClassOf(:Q ObjectSomeValuesFrom(:b :P))
++SubClassOf(:P ObjectSomeValuesFrom(:r :X))
++SubClassOf(:X ObjectSomeValuesFrom(:r :Z))
++SubClassOf(:X ObjectSomeValuesFrom(:a :P))
++SubClassOf(:X ObjectAllValuesFrom(:t2 :D))
++)
+diff --git a/review-815/can/c10c_trans_sub_t2.ofn b/review-815/can/c10c_trans_sub_t2.ofn
+new file mode 100644
+index 0000000000000000000000000000000000000000..6a76cbab70f5a905140b8e87f056015f0e92cb2e
+--- /dev/null
++++ b/review-815/can/c10c_trans_sub_t2.ofn
+@@ -0,0 +1,18 @@
++Prefix(:=<http://ex/#>)
++Ontology(<http://ex/c>
++Declaration(Class(:Q))
++Declaration(Class(:P))
++Declaration(Class(:X))
++Declaration(Class(:Z))
++Declaration(Class(:D))
++TransitiveObjectProperty(:s)
++SubObjectPropertyOf(:s :t2)
++SubObjectPropertyOf(ObjectPropertyChain(:a :r) :t)
++SubObjectPropertyOf(ObjectPropertyChain(:t :r) :t2)
++SubClassOf(:Q ObjectSomeValuesFrom(:b :P))
++SubClassOf(:P ObjectSomeValuesFrom(:r :X))
++SubClassOf(:X ObjectSomeValuesFrom(:r :Z))
++SubClassOf(:X ObjectSomeValuesFrom(:a :P))
++SubClassOf(:X ObjectAllValuesFrom(:t2 :D))
++DisjointClasses(:Z :D)
++)
+diff --git a/review-815/can/c10c_trans_sub_t2_ctl.ofn b/review-815/can/c10c_trans_sub_t2_ctl.ofn
+new file mode 100644
+index 0000000000000000000000000000000000000000..fa77a964ca6b7fa7a787bf515137f7b383992f9f
+--- /dev/null
++++ b/review-815/can/c10c_trans_sub_t2_ctl.ofn
+@@ -0,0 +1,17 @@
++Prefix(:=<http://ex/#>)
++Ontology(<http://ex/c>
++Declaration(Class(:Q))
++Declaration(Class(:P))
++Declaration(Class(:X))
++Declaration(Class(:Z))
++Declaration(Class(:D))
++TransitiveObjectProperty(:s)
++SubObjectPropertyOf(:s :t2)
++SubObjectPropertyOf(ObjectPropertyChain(:a :r) :t)
++SubObjectPropertyOf(ObjectPropertyChain(:t :r) :t2)
++SubClassOf(:Q ObjectSomeValuesFrom(:b :P))
++SubClassOf(:P ObjectSomeValuesFrom(:r :X))
++SubClassOf(:X ObjectSomeValuesFrom(:r :Z))
++SubClassOf(:X ObjectSomeValuesFrom(:a :P))
++SubClassOf(:X ObjectAllValuesFrom(:t2 :D))
++)
+diff --git a/review-815/can/c10d_trans_t.ofn b/review-815/can/c10d_trans_t.ofn
+new file mode 100644
+index 0000000000000000000000000000000000000000..0a2388832f34a0bc84e502b60e7c460d3e429011
+--- /dev/null
++++ b/review-815/can/c10d_trans_t.ofn
+@@ -0,0 +1,17 @@
++Prefix(:=<http://ex/#>)
++Ontology(<http://ex/c>
++Declaration(Class(:Q))
++Declaration(Class(:P))
++Declaration(Class(:X))
++Declaration(Class(:Z))
++Declaration(Class(:D))
++TransitiveObjectProperty(:t)
++SubObjectPropertyOf(ObjectPropertyChain(:a :r) :t)
++SubObjectPropertyOf(ObjectPropertyChain(:t :r) :t2)
++SubClassOf(:Q ObjectSomeValuesFrom(:b :P))
++SubClassOf(:P ObjectSomeValuesFrom(:r :X))
++SubClassOf(:X ObjectSomeValuesFrom(:r :Z))
++SubClassOf(:X ObjectSomeValuesFrom(:a :P))
++SubClassOf(:X ObjectAllValuesFrom(:t2 :D))
++DisjointClasses(:Z :D)
++)
+diff --git a/review-815/can/c10d_trans_t_ctl.ofn b/review-815/can/c10d_trans_t_ctl.ofn
+new file mode 100644
+index 0000000000000000000000000000000000000000..131a7acd6c40c96c1a359bdd04e923c155245eaa
+--- /dev/null
++++ b/review-815/can/c10d_trans_t_ctl.ofn
+@@ -0,0 +1,16 @@
++Prefix(:=<http://ex/#>)
++Ontology(<http://ex/c>
++Declaration(Class(:Q))
++Declaration(Class(:P))
++Declaration(Class(:X))
++Declaration(Class(:Z))
++Declaration(Class(:D))
++TransitiveObjectProperty(:t)
++SubObjectPropertyOf(ObjectPropertyChain(:a :r) :t)
++SubObjectPropertyOf(ObjectPropertyChain(:t :r) :t2)
++SubClassOf(:Q ObjectSomeValuesFrom(:b :P))
++SubClassOf(:P ObjectSomeValuesFrom(:r :X))
++SubClassOf(:X ObjectSomeValuesFrom(:r :Z))
++SubClassOf(:X ObjectSomeValuesFrom(:a :P))
++SubClassOf(:X ObjectAllValuesFrom(:t2 :D))
++)
+diff --git a/review-815/can/c11_trans_prefix.ofn b/review-815/can/c11_trans_prefix.ofn
+new file mode 100644
+index 0000000000000000000000000000000000000000..cdb12e64e136834be1f88e4a943018b3b14ca29a
+--- /dev/null
++++ b/review-815/can/c11_trans_prefix.ofn
+@@ -0,0 +1,17 @@
++Prefix(:=<http://ex/#>)
++Ontology(<http://ex/c>
++Declaration(Class(:Q))
++Declaration(Class(:P))
++Declaration(Class(:X))
++Declaration(Class(:Z))
++Declaration(Class(:D))
++SubObjectPropertyOf(:a :t)
++TransitiveObjectProperty(:t)
++SubObjectPropertyOf(ObjectPropertyChain(:t :r) :t2)
++SubClassOf(:Q ObjectSomeValuesFrom(:b :P))
++SubClassOf(:P ObjectSomeValuesFrom(:a :X))
++SubClassOf(:X ObjectSomeValuesFrom(:a :P))
++SubClassOf(:X ObjectSomeValuesFrom(:r :Z))
++SubClassOf(:X ObjectAllValuesFrom(:t2 :D))
++DisjointClasses(:Z :D)
++)
+diff --git a/review-815/can/c11_trans_prefix_ctl.ofn b/review-815/can/c11_trans_prefix_ctl.ofn
+new file mode 100644
+index 0000000000000000000000000000000000000000..0ae86a028bce2dfb30161dbed87c203849af18d4
+--- /dev/null
++++ b/review-815/can/c11_trans_prefix_ctl.ofn
+@@ -0,0 +1,16 @@
++Prefix(:=<http://ex/#>)
++Ontology(<http://ex/c>
++Declaration(Class(:Q))
++Declaration(Class(:P))
++Declaration(Class(:X))
++Declaration(Class(:Z))
++Declaration(Class(:D))
++SubObjectPropertyOf(:a :t)
++TransitiveObjectProperty(:t)
++SubObjectPropertyOf(ObjectPropertyChain(:t :r) :t2)
++SubClassOf(:Q ObjectSomeValuesFrom(:b :P))
++SubClassOf(:P ObjectSomeValuesFrom(:a :X))
++SubClassOf(:X ObjectSomeValuesFrom(:a :P))
++SubClassOf(:X ObjectSomeValuesFrom(:r :Z))
++SubClassOf(:X ObjectAllValuesFrom(:t2 :D))
++)
+diff --git a/review-815/can/c11b_pure_trans.ofn b/review-815/can/c11b_pure_trans.ofn
+new file mode 100644
+index 0000000000000000000000000000000000000000..9e2a6ef9ee7f2d3b4e79c286dabc4e0ac09ae6d6
+--- /dev/null
++++ b/review-815/can/c11b_pure_trans.ofn
+@@ -0,0 +1,17 @@
++Prefix(:=<http://ex/#>)
++Ontology(<http://ex/c>
++Declaration(Class(:Q))
++Declaration(Class(:P))
++Declaration(Class(:X))
++Declaration(Class(:Z))
++Declaration(Class(:D))
++SubObjectPropertyOf(:a :t)
++SubObjectPropertyOf(:r :t)
++TransitiveObjectProperty(:t)
++SubClassOf(:Q ObjectSomeValuesFrom(:b :P))
++SubClassOf(:P ObjectSomeValuesFrom(:r :X))
++SubClassOf(:X ObjectSomeValuesFrom(:r :Z))
++SubClassOf(:X ObjectSomeValuesFrom(:a :P))
++SubClassOf(:X ObjectAllValuesFrom(:t :D))
++DisjointClasses(:Z :D)
++)
+diff --git a/review-815/can/c11b_pure_trans_ctl.ofn b/review-815/can/c11b_pure_trans_ctl.ofn
+new file mode 100644
+index 0000000000000000000000000000000000000000..5546b72b1cdab98bc4cc4564a16a3d8d14ea6eca
+--- /dev/null
++++ b/review-815/can/c11b_pure_trans_ctl.ofn
+@@ -0,0 +1,16 @@
++Prefix(:=<http://ex/#>)
++Ontology(<http://ex/c>
++Declaration(Class(:Q))
++Declaration(Class(:P))
++Declaration(Class(:X))
++Declaration(Class(:Z))
++Declaration(Class(:D))
++SubObjectPropertyOf(:a :t)
++SubObjectPropertyOf(:r :t)
++TransitiveObjectProperty(:t)
++SubClassOf(:Q ObjectSomeValuesFrom(:b :P))
++SubClassOf(:P ObjectSomeValuesFrom(:r :X))
++SubClassOf(:X ObjectSomeValuesFrom(:r :Z))
++SubClassOf(:X ObjectSomeValuesFrom(:a :P))
++SubClassOf(:X ObjectAllValuesFrom(:t :D))
++)
+diff --git a/review-815/can/c12_sibling.ofn b/review-815/can/c12_sibling.ofn
+new file mode 100644
+index 0000000000000000000000000000000000000000..89c5f583b385ceb309d41fd0484d2730dd3c0447
+--- /dev/null
++++ b/review-815/can/c12_sibling.ofn
+@@ -0,0 +1,21 @@
++Prefix(:=<http://ex/#>)
++Ontology(<http://ex/c>
++Declaration(Class(:Q))
++Declaration(Class(:P))
++Declaration(Class(:X))
++Declaration(Class(:Z))
++Declaration(Class(:D))
++Declaration(Class(:S))
++Declaration(Class(:E))
++SubObjectPropertyOf(ObjectPropertyChain(ObjectInverseOf(:p) :a) :t)
++SubObjectPropertyOf(ObjectPropertyChain(:t :r) :t2)
++SubObjectPropertyOf(ObjectPropertyChain(:c :p) :g)
++SubClassOf(:Q ObjectSomeValuesFrom(:c :P))
++SubClassOf(:P ObjectSomeValuesFrom(:p :S))
++SubClassOf(:P ObjectSomeValuesFrom(:a :X))
++SubClassOf(:X ObjectSomeValuesFrom(:r :Z))
++SubClassOf(:X ObjectSomeValuesFrom(:c :P))
++SubClassOf(:X ObjectAllValuesFrom(:g :E))
++SubClassOf(:E ObjectAllValuesFrom(:t2 :D))
++DisjointClasses(:Z :D)
++)
+diff --git a/review-815/can/c12_sibling_ctl.ofn b/review-815/can/c12_sibling_ctl.ofn
+new file mode 100644
+index 0000000000000000000000000000000000000000..e521b5a3c25236f3862a6ac80340f07d83697ad7
+--- /dev/null
++++ b/review-815/can/c12_sibling_ctl.ofn
+@@ -0,0 +1,20 @@
++Prefix(:=<http://ex/#>)
++Ontology(<http://ex/c>
++Declaration(Class(:Q))
++Declaration(Class(:P))
++Declaration(Class(:X))
++Declaration(Class(:Z))
++Declaration(Class(:D))
++Declaration(Class(:S))
++Declaration(Class(:E))
++SubObjectPropertyOf(ObjectPropertyChain(ObjectInverseOf(:p) :a) :t)
++SubObjectPropertyOf(ObjectPropertyChain(:t :r) :t2)
++SubObjectPropertyOf(ObjectPropertyChain(:c :p) :g)
++SubClassOf(:Q ObjectSomeValuesFrom(:c :P))
++SubClassOf(:P ObjectSomeValuesFrom(:p :S))
++SubClassOf(:P ObjectSomeValuesFrom(:a :X))
++SubClassOf(:X ObjectSomeValuesFrom(:r :Z))
++SubClassOf(:X ObjectSomeValuesFrom(:c :P))
++SubClassOf(:X ObjectAllValuesFrom(:g :E))
++SubClassOf(:E ObjectAllValuesFrom(:t2 :D))
++)
+diff --git a/review-815/can/c12b_sibling2.ofn b/review-815/can/c12b_sibling2.ofn
+new file mode 100644
+index 0000000000000000000000000000000000000000..d97d8a7afc41d9413b59cb69e2a92956e1fd0e9b
+--- /dev/null
++++ b/review-815/can/c12b_sibling2.ofn
+@@ -0,0 +1,18 @@
++Prefix(:=<http://ex/#>)
++Ontology(<http://ex/c>
++Declaration(Class(:Q))
++Declaration(Class(:P))
++Declaration(Class(:X))
++Declaration(Class(:Z))
++Declaration(Class(:D))
++Declaration(Class(:S))
++SubObjectPropertyOf(ObjectPropertyChain(ObjectInverseOf(:p) :a) :t)
++SubObjectPropertyOf(ObjectPropertyChain(:t :r) :t2)
++SubClassOf(:Q ObjectSomeValuesFrom(:b :P))
++SubClassOf(:P ObjectSomeValuesFrom(:p :S))
++SubClassOf(:P ObjectSomeValuesFrom(:a :X))
++SubClassOf(:X ObjectSomeValuesFrom(:r :Z))
++SubClassOf(:X ObjectSomeValuesFrom(:b :P))
++SubClassOf(:S ObjectAllValuesFrom(:t2 :D))
++DisjointClasses(:Z :D)
++)
+diff --git a/review-815/can/c12b_sibling2_ctl.ofn b/review-815/can/c12b_sibling2_ctl.ofn
+new file mode 100644
+index 0000000000000000000000000000000000000000..d1657ce88f10057db44390132b7a259415d967e9
+--- /dev/null
++++ b/review-815/can/c12b_sibling2_ctl.ofn
+@@ -0,0 +1,17 @@
++Prefix(:=<http://ex/#>)
++Ontology(<http://ex/c>
++Declaration(Class(:Q))
++Declaration(Class(:P))
++Declaration(Class(:X))
++Declaration(Class(:Z))
++Declaration(Class(:D))
++Declaration(Class(:S))
++SubObjectPropertyOf(ObjectPropertyChain(ObjectInverseOf(:p) :a) :t)
++SubObjectPropertyOf(ObjectPropertyChain(:t :r) :t2)
++SubClassOf(:Q ObjectSomeValuesFrom(:b :P))
++SubClassOf(:P ObjectSomeValuesFrom(:p :S))
++SubClassOf(:P ObjectSomeValuesFrom(:a :X))
++SubClassOf(:X ObjectSomeValuesFrom(:r :Z))
++SubClassOf(:X ObjectSomeValuesFrom(:b :P))
++SubClassOf(:S ObjectAllValuesFrom(:t2 :D))
++)
+diff --git a/review-815/can/c13_updown.ofn b/review-815/can/c13_updown.ofn
+new file mode 100644
+index 0000000000000000000000000000000000000000..e8b1d2dd582f20ddf4969234abc41bcf910bddce
+--- /dev/null
++++ b/review-815/can/c13_updown.ofn
+@@ -0,0 +1,17 @@
++Prefix(:=<http://ex/#>)
++Ontology(<http://ex/c>
++Declaration(Class(:Q))
++Declaration(Class(:P))
++Declaration(Class(:X))
++Declaration(Class(:Z))
++Declaration(Class(:D))
++SubObjectPropertyOf(ObjectPropertyChain(ObjectInverseOf(:r) ObjectInverseOf(:a)) :t)
++SubObjectPropertyOf(ObjectPropertyChain(ObjectInverseOf(:r) :t) :t2)
++SubClassOf(:Q ObjectSomeValuesFrom(:b :P))
++SubClassOf(:P ObjectSomeValuesFrom(:r :X))
++SubClassOf(:X ObjectSomeValuesFrom(:r :Z))
++SubClassOf(:X ObjectSomeValuesFrom(:a :P))
++SubClassOf(:Z ObjectAllValuesFrom(:t2 :D))
++DisjointClasses(:X :D)
++DisjointClasses(:Z :D)
++)
+diff --git a/review-815/can/c13_updown_ctl.ofn b/review-815/can/c13_updown_ctl.ofn
+new file mode 100644
+index 0000000000000000000000000000000000000000..ec123e18a016ddf32c96159ac623c5990b8c64b6
+--- /dev/null
++++ b/review-815/can/c13_updown_ctl.ofn
+@@ -0,0 +1,16 @@
++Prefix(:=<http://ex/#>)
++Ontology(<http://ex/c>
++Declaration(Class(:Q))
++Declaration(Class(:P))
++Declaration(Class(:X))
++Declaration(Class(:Z))
++Declaration(Class(:D))
++SubObjectPropertyOf(ObjectPropertyChain(ObjectInverseOf(:r) ObjectInverseOf(:a)) :t)
++SubObjectPropertyOf(ObjectPropertyChain(ObjectInverseOf(:r) :t) :t2)
++SubClassOf(:Q ObjectSomeValuesFrom(:b :P))
++SubClassOf(:P ObjectSomeValuesFrom(:r :X))
++SubClassOf(:X ObjectSomeValuesFrom(:r :Z))
++SubClassOf(:X ObjectSomeValuesFrom(:a :P))
++SubClassOf(:Z ObjectAllValuesFrom(:t2 :D))
++DisjointClasses(:X :D)
++)
+diff --git a/review-815/can/c14_deep.ofn b/review-815/can/c14_deep.ofn
+new file mode 100644
+index 0000000000000000000000000000000000000000..76b8acaac75bc87dadfd31862fa1c17abe933766
+--- /dev/null
++++ b/review-815/can/c14_deep.ofn
+@@ -0,0 +1,17 @@
++Prefix(:=<http://ex/#>)
++Ontology(<http://ex/c>
++Declaration(Class(:Q))
++Declaration(Class(:P))
++Declaration(Class(:X))
++Declaration(Class(:Z))
++Declaration(Class(:D))
++SubObjectPropertyOf(ObjectPropertyChain(:a :r) :t)
++SubObjectPropertyOf(ObjectPropertyChain(:t :a) :u)
++SubObjectPropertyOf(ObjectPropertyChain(:u :r) :t2)
++SubClassOf(:Q ObjectSomeValuesFrom(:b :P))
++SubClassOf(:P ObjectSomeValuesFrom(:r :X))
++SubClassOf(:X ObjectSomeValuesFrom(:r :Z))
++SubClassOf(:X ObjectSomeValuesFrom(:a :P))
++SubClassOf(:X ObjectAllValuesFrom(:t2 :D))
++DisjointClasses(:Z :D)
++)
+diff --git a/review-815/can/c14_deep_ctl.ofn b/review-815/can/c14_deep_ctl.ofn
+new file mode 100644
+index 0000000000000000000000000000000000000000..96e0e186fe1b81181f6180883075f89da4dbbc1e
+--- /dev/null
++++ b/review-815/can/c14_deep_ctl.ofn
+@@ -0,0 +1,16 @@
++Prefix(:=<http://ex/#>)
++Ontology(<http://ex/c>
++Declaration(Class(:Q))
++Declaration(Class(:P))
++Declaration(Class(:X))
++Declaration(Class(:Z))
++Declaration(Class(:D))
++SubObjectPropertyOf(ObjectPropertyChain(:a :r) :t)
++SubObjectPropertyOf(ObjectPropertyChain(:t :a) :u)
++SubObjectPropertyOf(ObjectPropertyChain(:u :r) :t2)
++SubClassOf(:Q ObjectSomeValuesFrom(:b :P))
++SubClassOf(:P ObjectSomeValuesFrom(:r :X))
++SubClassOf(:X ObjectSomeValuesFrom(:r :Z))
++SubClassOf(:X ObjectSomeValuesFrom(:a :P))
++SubClassOf(:X ObjectAllValuesFrom(:t2 :D))
++)
+diff --git a/review-815/can/c15_disj.ofn b/review-815/can/c15_disj.ofn
+new file mode 100644
+index 0000000000000000000000000000000000000000..befd705c8854ed528a86f3200444bc0f1d01e227
+--- /dev/null
++++ b/review-815/can/c15_disj.ofn
+@@ -0,0 +1,18 @@
++Prefix(:=<http://ex/#>)
++Ontology(<http://ex/c>
++Declaration(Class(:Q))
++Declaration(Class(:P))
++Declaration(Class(:X))
++Declaration(Class(:Z))
++Declaration(Class(:D))
++Declaration(Class(:E))
++SubObjectPropertyOf(ObjectPropertyChain(:a :r) :t)
++SubObjectPropertyOf(ObjectPropertyChain(:t :r) :t2)
++SubClassOf(:Q ObjectSomeValuesFrom(:b :P))
++SubClassOf(:P ObjectSomeValuesFrom(:r :X))
++SubClassOf(:X ObjectUnionOf(ObjectSomeValuesFrom(:r :Z) :E))
++SubClassOf(:E ObjectSomeValuesFrom(:r :Z))
++SubClassOf(:X ObjectSomeValuesFrom(:a :P))
++SubClassOf(:X ObjectAllValuesFrom(:t2 :D))
++DisjointClasses(:Z :D)
++)
+diff --git a/review-815/can/c15_disj_ctl.ofn b/review-815/can/c15_disj_ctl.ofn
+new file mode 100644
+index 0000000000000000000000000000000000000000..4ae607dc68d12a361e3479e399d965b0509c05ee
+--- /dev/null
++++ b/review-815/can/c15_disj_ctl.ofn
+@@ -0,0 +1,17 @@
++Prefix(:=<http://ex/#>)
++Ontology(<http://ex/c>
++Declaration(Class(:Q))
++Declaration(Class(:P))
++Declaration(Class(:X))
++Declaration(Class(:Z))
++Declaration(Class(:D))
++Declaration(Class(:E))
++SubObjectPropertyOf(ObjectPropertyChain(:a :r) :t)
++SubObjectPropertyOf(ObjectPropertyChain(:t :r) :t2)
++SubClassOf(:Q ObjectSomeValuesFrom(:b :P))
++SubClassOf(:P ObjectSomeValuesFrom(:r :X))
++SubClassOf(:X ObjectUnionOf(ObjectSomeValuesFrom(:r :Z) :E))
++SubClassOf(:E ObjectSomeValuesFrom(:r :Z))
++SubClassOf(:X ObjectSomeValuesFrom(:a :P))
++SubClassOf(:X ObjectAllValuesFrom(:t2 :D))
++)
+diff --git a/review-815/can/c16_leftrec.ofn b/review-815/can/c16_leftrec.ofn
+new file mode 100644
+index 0000000000000000000000000000000000000000..95735f5f7fe12a9b8176322c7c9833bddee7a1f0
+--- /dev/null
++++ b/review-815/can/c16_leftrec.ofn
+@@ -0,0 +1,18 @@
++Prefix(:=<http://ex/#>)
++Ontology(<http://ex/c>
++Declaration(Class(:Q))
++Declaration(Class(:P))
++Declaration(Class(:X))
++Declaration(Class(:Z))
++Declaration(Class(:D))
++Declaration(Class(:Y))
++SubObjectPropertyOf(ObjectPropertyChain(:a :r) :t)
++SubObjectPropertyOf(ObjectPropertyChain(:t :r) :t)
++SubClassOf(:Q ObjectSomeValuesFrom(:b :P))
++SubClassOf(:P ObjectSomeValuesFrom(:r :X))
++SubClassOf(:X ObjectSomeValuesFrom(:r :Y))
++SubClassOf(:Y ObjectSomeValuesFrom(:r :Z))
++SubClassOf(:X ObjectSomeValuesFrom(:a :P))
++SubClassOf(:X ObjectAllValuesFrom(:t :D))
++DisjointClasses(:Z :D)
++)
+diff --git a/review-815/can/c16_leftrec_ctl.ofn b/review-815/can/c16_leftrec_ctl.ofn
+new file mode 100644
+index 0000000000000000000000000000000000000000..c7d3923e26aa1512cb232bbe090499ba1df58d42
+--- /dev/null
++++ b/review-815/can/c16_leftrec_ctl.ofn
+@@ -0,0 +1,17 @@
++Prefix(:=<http://ex/#>)
++Ontology(<http://ex/c>
++Declaration(Class(:Q))
++Declaration(Class(:P))
++Declaration(Class(:X))
++Declaration(Class(:Z))
++Declaration(Class(:D))
++Declaration(Class(:Y))
++SubObjectPropertyOf(ObjectPropertyChain(:a :r) :t)
++SubObjectPropertyOf(ObjectPropertyChain(:t :r) :t)
++SubClassOf(:Q ObjectSomeValuesFrom(:b :P))
++SubClassOf(:P ObjectSomeValuesFrom(:r :X))
++SubClassOf(:X ObjectSomeValuesFrom(:r :Y))
++SubClassOf(:Y ObjectSomeValuesFrom(:r :Z))
++SubClassOf(:X ObjectSomeValuesFrom(:a :P))
++SubClassOf(:X ObjectAllValuesFrom(:t :D))
++)
+diff --git a/review-815/exp/fan10_nr.ofn b/review-815/exp/fan10_nr.ofn
+new file mode 100644
+index 0000000000000000000000000000000000000000..e181a2e2edabb04674786b0c5c801078930889d4
+--- /dev/null
++++ b/review-815/exp/fan10_nr.ofn
+@@ -0,0 +1,43 @@
++Prefix(:=<http://ex/#>)
++Ontology(<http://ex/c>
++Declaration(Class(:Q))
++Declaration(Class(:P))
++Declaration(Class(:X))
++Declaration(Class(:Z))
++Declaration(Class(:D))
++Declaration(Class(:E))
++SubObjectPropertyOf(ObjectPropertyChain(:a0 :r) :t0)
++SubObjectPropertyOf(ObjectPropertyChain(:t0 :r) :u0)
++SubClassOf(:X ObjectSomeValuesFrom(:a0 :P))
++SubObjectPropertyOf(ObjectPropertyChain(:a1 :r) :t1)
++SubObjectPropertyOf(ObjectPropertyChain(:t1 :r) :u1)
++SubClassOf(:X ObjectSomeValuesFrom(:a1 :P))
++SubObjectPropertyOf(ObjectPropertyChain(:a2 :r) :t2)
++SubObjectPropertyOf(ObjectPropertyChain(:t2 :r) :u2)
++SubClassOf(:X ObjectSomeValuesFrom(:a2 :P))
++SubObjectPropertyOf(ObjectPropertyChain(:a3 :r) :t3)
++SubObjectPropertyOf(ObjectPropertyChain(:t3 :r) :u3)
++SubClassOf(:X ObjectSomeValuesFrom(:a3 :P))
++SubObjectPropertyOf(ObjectPropertyChain(:a4 :r) :t4)
++SubObjectPropertyOf(ObjectPropertyChain(:t4 :r) :u4)
++SubClassOf(:X ObjectSomeValuesFrom(:a4 :P))
++SubObjectPropertyOf(ObjectPropertyChain(:a5 :r) :t5)
++SubObjectPropertyOf(ObjectPropertyChain(:t5 :r) :u5)
++SubClassOf(:X ObjectSomeValuesFrom(:a5 :P))
++SubObjectPropertyOf(ObjectPropertyChain(:a6 :r) :t6)
++SubObjectPropertyOf(ObjectPropertyChain(:t6 :r) :u6)
++SubClassOf(:X ObjectSomeValuesFrom(:a6 :P))
++SubObjectPropertyOf(ObjectPropertyChain(:a7 :r) :t7)
++SubObjectPropertyOf(ObjectPropertyChain(:t7 :r) :u7)
++SubClassOf(:X ObjectSomeValuesFrom(:a7 :P))
++SubObjectPropertyOf(ObjectPropertyChain(:a8 :r) :t8)
++SubObjectPropertyOf(ObjectPropertyChain(:t8 :r) :u8)
++SubClassOf(:X ObjectSomeValuesFrom(:a8 :P))
++SubObjectPropertyOf(ObjectPropertyChain(:a9 :r) :t9)
++SubObjectPropertyOf(ObjectPropertyChain(:t9 :r) :u9)
++SubClassOf(:X ObjectSomeValuesFrom(:a9 :P))
++SubClassOf(:Q ObjectSomeValuesFrom(:b :P))
++SubClassOf(:P ObjectSomeValuesFrom(:r :X))
++SubClassOf(:X ObjectSomeValuesFrom(:r :Z))
++SubClassOf(:Q ObjectUnionOf(:D :E))
++)
+diff --git a/review-815/exp/fan10_rd.ofn b/review-815/exp/fan10_rd.ofn
+new file mode 100644
+index 0000000000000000000000000000000000000000..3285e28b626ad341ad40bcf2728c0935f57ee3b9
+--- /dev/null
++++ b/review-815/exp/fan10_rd.ofn
+@@ -0,0 +1,44 @@
++Prefix(:=<http://ex/#>)
++Ontology(<http://ex/c>
++Declaration(Class(:Q))
++Declaration(Class(:P))
++Declaration(Class(:X))
++Declaration(Class(:Z))
++Declaration(Class(:D))
++Declaration(Class(:E))
++SubObjectPropertyOf(ObjectPropertyChain(:a0 :r) :t0)
++SubObjectPropertyOf(ObjectPropertyChain(:t0 :r) :u0)
++SubClassOf(:X ObjectSomeValuesFrom(:a0 :P))
++SubObjectPropertyOf(ObjectPropertyChain(:a1 :r) :t1)
++SubObjectPropertyOf(ObjectPropertyChain(:t1 :r) :u1)
++SubClassOf(:X ObjectSomeValuesFrom(:a1 :P))
++SubObjectPropertyOf(ObjectPropertyChain(:a2 :r) :t2)
++SubObjectPropertyOf(ObjectPropertyChain(:t2 :r) :u2)
++SubClassOf(:X ObjectSomeValuesFrom(:a2 :P))
++SubObjectPropertyOf(ObjectPropertyChain(:a3 :r) :t3)
++SubObjectPropertyOf(ObjectPropertyChain(:t3 :r) :u3)
++SubClassOf(:X ObjectSomeValuesFrom(:a3 :P))
++SubObjectPropertyOf(ObjectPropertyChain(:a4 :r) :t4)
++SubObjectPropertyOf(ObjectPropertyChain(:t4 :r) :u4)
++SubClassOf(:X ObjectSomeValuesFrom(:a4 :P))
++SubObjectPropertyOf(ObjectPropertyChain(:a5 :r) :t5)
++SubObjectPropertyOf(ObjectPropertyChain(:t5 :r) :u5)
++SubClassOf(:X ObjectSomeValuesFrom(:a5 :P))
++SubObjectPropertyOf(ObjectPropertyChain(:a6 :r) :t6)
++SubObjectPropertyOf(ObjectPropertyChain(:t6 :r) :u6)
++SubClassOf(:X ObjectSomeValuesFrom(:a6 :P))
++SubObjectPropertyOf(ObjectPropertyChain(:a7 :r) :t7)
++SubObjectPropertyOf(ObjectPropertyChain(:t7 :r) :u7)
++SubClassOf(:X ObjectSomeValuesFrom(:a7 :P))
++SubObjectPropertyOf(ObjectPropertyChain(:a8 :r) :t8)
++SubObjectPropertyOf(ObjectPropertyChain(:t8 :r) :u8)
++SubClassOf(:X ObjectSomeValuesFrom(:a8 :P))
++SubObjectPropertyOf(ObjectPropertyChain(:a9 :r) :t9)
++SubObjectPropertyOf(ObjectPropertyChain(:t9 :r) :u9)
++SubClassOf(:X ObjectSomeValuesFrom(:a9 :P))
++SubClassOf(:Q ObjectSomeValuesFrom(:b :P))
++SubClassOf(:P ObjectSomeValuesFrom(:r :X))
++SubClassOf(:X ObjectSomeValuesFrom(:r :Z))
++SubClassOf(:Q ObjectUnionOf(:D :E))
++SubClassOf(:X ObjectAllValuesFrom(:u0 :D))
++)
+diff --git a/review-815/exp/fan2_nr.ofn b/review-815/exp/fan2_nr.ofn
+new file mode 100644
+index 0000000000000000000000000000000000000000..789de16ffc3de1c0e3e7963150a5b9b2888adf8e
+--- /dev/null
++++ b/review-815/exp/fan2_nr.ofn
+@@ -0,0 +1,19 @@
++Prefix(:=<http://ex/#>)
++Ontology(<http://ex/c>
++Declaration(Class(:Q))
++Declaration(Class(:P))
++Declaration(Class(:X))
++Declaration(Class(:Z))
++Declaration(Class(:D))
++Declaration(Class(:E))
++SubObjectPropertyOf(ObjectPropertyChain(:a0 :r) :t0)
++SubObjectPropertyOf(ObjectPropertyChain(:t0 :r) :u0)
++SubClassOf(:X ObjectSomeValuesFrom(:a0 :P))
++SubObjectPropertyOf(ObjectPropertyChain(:a1 :r) :t1)
++SubObjectPropertyOf(ObjectPropertyChain(:t1 :r) :u1)
++SubClassOf(:X ObjectSomeValuesFrom(:a1 :P))
++SubClassOf(:Q ObjectSomeValuesFrom(:b :P))
++SubClassOf(:P ObjectSomeValuesFrom(:r :X))
++SubClassOf(:X ObjectSomeValuesFrom(:r :Z))
++SubClassOf(:Q ObjectUnionOf(:D :E))
++)
+diff --git a/review-815/exp/fan2_rd.ofn b/review-815/exp/fan2_rd.ofn
+new file mode 100644
+index 0000000000000000000000000000000000000000..6bbeea4bf536a266bcea9e4f3b2d3ee0844ca332
+--- /dev/null
++++ b/review-815/exp/fan2_rd.ofn
+@@ -0,0 +1,20 @@
++Prefix(:=<http://ex/#>)
++Ontology(<http://ex/c>
++Declaration(Class(:Q))
++Declaration(Class(:P))
++Declaration(Class(:X))
++Declaration(Class(:Z))
++Declaration(Class(:D))
++Declaration(Class(:E))
++SubObjectPropertyOf(ObjectPropertyChain(:a0 :r) :t0)
++SubObjectPropertyOf(ObjectPropertyChain(:t0 :r) :u0)
++SubClassOf(:X ObjectSomeValuesFrom(:a0 :P))
++SubObjectPropertyOf(ObjectPropertyChain(:a1 :r) :t1)
++SubObjectPropertyOf(ObjectPropertyChain(:t1 :r) :u1)
++SubClassOf(:X ObjectSomeValuesFrom(:a1 :P))
++SubClassOf(:Q ObjectSomeValuesFrom(:b :P))
++SubClassOf(:P ObjectSomeValuesFrom(:r :X))
++SubClassOf(:X ObjectSomeValuesFrom(:r :Z))
++SubClassOf(:Q ObjectUnionOf(:D :E))
++SubClassOf(:X ObjectAllValuesFrom(:u0 :D))
++)
+diff --git a/review-815/exp/fan4_nr.ofn b/review-815/exp/fan4_nr.ofn
+new file mode 100644
+index 0000000000000000000000000000000000000000..0fecec45d8a809644a6f41863e5188fd6d1e5a57
+--- /dev/null
++++ b/review-815/exp/fan4_nr.ofn
+@@ -0,0 +1,25 @@
++Prefix(:=<http://ex/#>)
++Ontology(<http://ex/c>
++Declaration(Class(:Q))
++Declaration(Class(:P))
++Declaration(Class(:X))
++Declaration(Class(:Z))
++Declaration(Class(:D))
++Declaration(Class(:E))
++SubObjectPropertyOf(ObjectPropertyChain(:a0 :r) :t0)
++SubObjectPropertyOf(ObjectPropertyChain(:t0 :r) :u0)
++SubClassOf(:X ObjectSomeValuesFrom(:a0 :P))
++SubObjectPropertyOf(ObjectPropertyChain(:a1 :r) :t1)
++SubObjectPropertyOf(ObjectPropertyChain(:t1 :r) :u1)
++SubClassOf(:X ObjectSomeValuesFrom(:a1 :P))
++SubObjectPropertyOf(ObjectPropertyChain(:a2 :r) :t2)
++SubObjectPropertyOf(ObjectPropertyChain(:t2 :r) :u2)
++SubClassOf(:X ObjectSomeValuesFrom(:a2 :P))
++SubObjectPropertyOf(ObjectPropertyChain(:a3 :r) :t3)
++SubObjectPropertyOf(ObjectPropertyChain(:t3 :r) :u3)
++SubClassOf(:X ObjectSomeValuesFrom(:a3 :P))
++SubClassOf(:Q ObjectSomeValuesFrom(:b :P))
++SubClassOf(:P ObjectSomeValuesFrom(:r :X))
++SubClassOf(:X ObjectSomeValuesFrom(:r :Z))
++SubClassOf(:Q ObjectUnionOf(:D :E))
++)
+diff --git a/review-815/exp/fan4_rd.ofn b/review-815/exp/fan4_rd.ofn
+new file mode 100644
+index 0000000000000000000000000000000000000000..ec1219083ac2a2376753d321befedf35a9a2aed6
+--- /dev/null
++++ b/review-815/exp/fan4_rd.ofn
+@@ -0,0 +1,26 @@
++Prefix(:=<http://ex/#>)
++Ontology(<http://ex/c>
++Declaration(Class(:Q))
++Declaration(Class(:P))
++Declaration(Class(:X))
++Declaration(Class(:Z))
++Declaration(Class(:D))
++Declaration(Class(:E))
++SubObjectPropertyOf(ObjectPropertyChain(:a0 :r) :t0)
++SubObjectPropertyOf(ObjectPropertyChain(:t0 :r) :u0)
++SubClassOf(:X ObjectSomeValuesFrom(:a0 :P))
++SubObjectPropertyOf(ObjectPropertyChain(:a1 :r) :t1)
++SubObjectPropertyOf(ObjectPropertyChain(:t1 :r) :u1)
++SubClassOf(:X ObjectSomeValuesFrom(:a1 :P))
++SubObjectPropertyOf(ObjectPropertyChain(:a2 :r) :t2)
++SubObjectPropertyOf(ObjectPropertyChain(:t2 :r) :u2)
++SubClassOf(:X ObjectSomeValuesFrom(:a2 :P))
++SubObjectPropertyOf(ObjectPropertyChain(:a3 :r) :t3)
++SubObjectPropertyOf(ObjectPropertyChain(:t3 :r) :u3)
++SubClassOf(:X ObjectSomeValuesFrom(:a3 :P))
++SubClassOf(:Q ObjectSomeValuesFrom(:b :P))
++SubClassOf(:P ObjectSomeValuesFrom(:r :X))
++SubClassOf(:X ObjectSomeValuesFrom(:r :Z))
++SubClassOf(:Q ObjectUnionOf(:D :E))
++SubClassOf(:X ObjectAllValuesFrom(:u0 :D))
++)
+diff --git a/review-815/exp/fan6_nr.ofn b/review-815/exp/fan6_nr.ofn
+new file mode 100644
+index 0000000000000000000000000000000000000000..046be191afb2dd5ea7c49f16d7ac80218ac6764d
+--- /dev/null
++++ b/review-815/exp/fan6_nr.ofn
+@@ -0,0 +1,31 @@
++Prefix(:=<http://ex/#>)
++Ontology(<http://ex/c>
++Declaration(Class(:Q))
++Declaration(Class(:P))
++Declaration(Class(:X))
++Declaration(Class(:Z))
++Declaration(Class(:D))
++Declaration(Class(:E))
++SubObjectPropertyOf(ObjectPropertyChain(:a0 :r) :t0)
++SubObjectPropertyOf(ObjectPropertyChain(:t0 :r) :u0)
++SubClassOf(:X ObjectSomeValuesFrom(:a0 :P))
++SubObjectPropertyOf(ObjectPropertyChain(:a1 :r) :t1)
++SubObjectPropertyOf(ObjectPropertyChain(:t1 :r) :u1)
++SubClassOf(:X ObjectSomeValuesFrom(:a1 :P))
++SubObjectPropertyOf(ObjectPropertyChain(:a2 :r) :t2)
++SubObjectPropertyOf(ObjectPropertyChain(:t2 :r) :u2)
++SubClassOf(:X ObjectSomeValuesFrom(:a2 :P))
++SubObjectPropertyOf(ObjectPropertyChain(:a3 :r) :t3)
++SubObjectPropertyOf(ObjectPropertyChain(:t3 :r) :u3)
++SubClassOf(:X ObjectSomeValuesFrom(:a3 :P))
++SubObjectPropertyOf(ObjectPropertyChain(:a4 :r) :t4)
++SubObjectPropertyOf(ObjectPropertyChain(:t4 :r) :u4)
++SubClassOf(:X ObjectSomeValuesFrom(:a4 :P))
++SubObjectPropertyOf(ObjectPropertyChain(:a5 :r) :t5)
++SubObjectPropertyOf(ObjectPropertyChain(:t5 :r) :u5)
++SubClassOf(:X ObjectSomeValuesFrom(:a5 :P))
++SubClassOf(:Q ObjectSomeValuesFrom(:b :P))
++SubClassOf(:P ObjectSomeValuesFrom(:r :X))
++SubClassOf(:X ObjectSomeValuesFrom(:r :Z))
++SubClassOf(:Q ObjectUnionOf(:D :E))
++)
+diff --git a/review-815/exp/fan6_rd.ofn b/review-815/exp/fan6_rd.ofn
+new file mode 100644
+index 0000000000000000000000000000000000000000..2a9be0ff3b78cf13ff66050b136dca33ac2e29a5
+--- /dev/null
++++ b/review-815/exp/fan6_rd.ofn
+@@ -0,0 +1,32 @@
++Prefix(:=<http://ex/#>)
++Ontology(<http://ex/c>
++Declaration(Class(:Q))
++Declaration(Class(:P))
++Declaration(Class(:X))
++Declaration(Class(:Z))
++Declaration(Class(:D))
++Declaration(Class(:E))
++SubObjectPropertyOf(ObjectPropertyChain(:a0 :r) :t0)
++SubObjectPropertyOf(ObjectPropertyChain(:t0 :r) :u0)
++SubClassOf(:X ObjectSomeValuesFrom(:a0 :P))
++SubObjectPropertyOf(ObjectPropertyChain(:a1 :r) :t1)
++SubObjectPropertyOf(ObjectPropertyChain(:t1 :r) :u1)
++SubClassOf(:X ObjectSomeValuesFrom(:a1 :P))
++SubObjectPropertyOf(ObjectPropertyChain(:a2 :r) :t2)
++SubObjectPropertyOf(ObjectPropertyChain(:t2 :r) :u2)
++SubClassOf(:X ObjectSomeValuesFrom(:a2 :P))
++SubObjectPropertyOf(ObjectPropertyChain(:a3 :r) :t3)
++SubObjectPropertyOf(ObjectPropertyChain(:t3 :r) :u3)
++SubClassOf(:X ObjectSomeValuesFrom(:a3 :P))
++SubObjectPropertyOf(ObjectPropertyChain(:a4 :r) :t4)
++SubObjectPropertyOf(ObjectPropertyChain(:t4 :r) :u4)
++SubClassOf(:X ObjectSomeValuesFrom(:a4 :P))
++SubObjectPropertyOf(ObjectPropertyChain(:a5 :r) :t5)
++SubObjectPropertyOf(ObjectPropertyChain(:t5 :r) :u5)
++SubClassOf(:X ObjectSomeValuesFrom(:a5 :P))
++SubClassOf(:Q ObjectSomeValuesFrom(:b :P))
++SubClassOf(:P ObjectSomeValuesFrom(:r :X))
++SubClassOf(:X ObjectSomeValuesFrom(:r :Z))
++SubClassOf(:Q ObjectUnionOf(:D :E))
++SubClassOf(:X ObjectAllValuesFrom(:u0 :D))
++)
+diff --git a/review-815/exp/fan7_nr.ofn b/review-815/exp/fan7_nr.ofn
+new file mode 100644
+index 0000000000000000000000000000000000000000..736921cb67170283d2ed06cf0d0f37b44c7b3b96
+--- /dev/null
++++ b/review-815/exp/fan7_nr.ofn
+@@ -0,0 +1,34 @@
++Prefix(:=<http://ex/#>)
++Ontology(<http://ex/c>
++Declaration(Class(:Q))
++Declaration(Class(:P))
++Declaration(Class(:X))
++Declaration(Class(:Z))
++Declaration(Class(:D))
++Declaration(Class(:E))
++SubObjectPropertyOf(ObjectPropertyChain(:a0 :r) :t0)
++SubObjectPropertyOf(ObjectPropertyChain(:t0 :r) :u0)
++SubClassOf(:X ObjectSomeValuesFrom(:a0 :P))
++SubObjectPropertyOf(ObjectPropertyChain(:a1 :r) :t1)
++SubObjectPropertyOf(ObjectPropertyChain(:t1 :r) :u1)
++SubClassOf(:X ObjectSomeValuesFrom(:a1 :P))
++SubObjectPropertyOf(ObjectPropertyChain(:a2 :r) :t2)
++SubObjectPropertyOf(ObjectPropertyChain(:t2 :r) :u2)
++SubClassOf(:X ObjectSomeValuesFrom(:a2 :P))
++SubObjectPropertyOf(ObjectPropertyChain(:a3 :r) :t3)
++SubObjectPropertyOf(ObjectPropertyChain(:t3 :r) :u3)
++SubClassOf(:X ObjectSomeValuesFrom(:a3 :P))
++SubObjectPropertyOf(ObjectPropertyChain(:a4 :r) :t4)
++SubObjectPropertyOf(ObjectPropertyChain(:t4 :r) :u4)
++SubClassOf(:X ObjectSomeValuesFrom(:a4 :P))
++SubObjectPropertyOf(ObjectPropertyChain(:a5 :r) :t5)
++SubObjectPropertyOf(ObjectPropertyChain(:t5 :r) :u5)
++SubClassOf(:X ObjectSomeValuesFrom(:a5 :P))
++SubObjectPropertyOf(ObjectPropertyChain(:a6 :r) :t6)
++SubObjectPropertyOf(ObjectPropertyChain(:t6 :r) :u6)
++SubClassOf(:X ObjectSomeValuesFrom(:a6 :P))
++SubClassOf(:Q ObjectSomeValuesFrom(:b :P))
++SubClassOf(:P ObjectSomeValuesFrom(:r :X))
++SubClassOf(:X ObjectSomeValuesFrom(:r :Z))
++SubClassOf(:Q ObjectUnionOf(:D :E))
++)
+diff --git a/review-815/exp/fan7_rd.ofn b/review-815/exp/fan7_rd.ofn
+new file mode 100644
+index 0000000000000000000000000000000000000000..255c5acee244e14ed63beada08373171ea525518
+--- /dev/null
++++ b/review-815/exp/fan7_rd.ofn
+@@ -0,0 +1,35 @@
++Prefix(:=<http://ex/#>)
++Ontology(<http://ex/c>
++Declaration(Class(:Q))
++Declaration(Class(:P))
++Declaration(Class(:X))
++Declaration(Class(:Z))
++Declaration(Class(:D))
++Declaration(Class(:E))
++SubObjectPropertyOf(ObjectPropertyChain(:a0 :r) :t0)
++SubObjectPropertyOf(ObjectPropertyChain(:t0 :r) :u0)
++SubClassOf(:X ObjectSomeValuesFrom(:a0 :P))
++SubObjectPropertyOf(ObjectPropertyChain(:a1 :r) :t1)
++SubObjectPropertyOf(ObjectPropertyChain(:t1 :r) :u1)
++SubClassOf(:X ObjectSomeValuesFrom(:a1 :P))
++SubObjectPropertyOf(ObjectPropertyChain(:a2 :r) :t2)
++SubObjectPropertyOf(ObjectPropertyChain(:t2 :r) :u2)
++SubClassOf(:X ObjectSomeValuesFrom(:a2 :P))
++SubObjectPropertyOf(ObjectPropertyChain(:a3 :r) :t3)
++SubObjectPropertyOf(ObjectPropertyChain(:t3 :r) :u3)
++SubClassOf(:X ObjectSomeValuesFrom(:a3 :P))
++SubObjectPropertyOf(ObjectPropertyChain(:a4 :r) :t4)
++SubObjectPropertyOf(ObjectPropertyChain(:t4 :r) :u4)
++SubClassOf(:X ObjectSomeValuesFrom(:a4 :P))
++SubObjectPropertyOf(ObjectPropertyChain(:a5 :r) :t5)
++SubObjectPropertyOf(ObjectPropertyChain(:t5 :r) :u5)
++SubClassOf(:X ObjectSomeValuesFrom(:a5 :P))
++SubObjectPropertyOf(ObjectPropertyChain(:a6 :r) :t6)
++SubObjectPropertyOf(ObjectPropertyChain(:t6 :r) :u6)
++SubClassOf(:X ObjectSomeValuesFrom(:a6 :P))
++SubClassOf(:Q ObjectSomeValuesFrom(:b :P))
++SubClassOf(:P ObjectSomeValuesFrom(:r :X))
++SubClassOf(:X ObjectSomeValuesFrom(:r :Z))
++SubClassOf(:Q ObjectUnionOf(:D :E))
++SubClassOf(:X ObjectAllValuesFrom(:u0 :D))
++)
+diff --git a/review-815/exp/fan8_nr.ofn b/review-815/exp/fan8_nr.ofn
+new file mode 100644
+index 0000000000000000000000000000000000000000..51346e4a48998cc0402d47ef7ef54d04f0e4c454
+--- /dev/null
++++ b/review-815/exp/fan8_nr.ofn
+@@ -0,0 +1,37 @@
++Prefix(:=<http://ex/#>)
++Ontology(<http://ex/c>
++Declaration(Class(:Q))
++Declaration(Class(:P))
++Declaration(Class(:X))
++Declaration(Class(:Z))
++Declaration(Class(:D))
++Declaration(Class(:E))
++SubObjectPropertyOf(ObjectPropertyChain(:a0 :r) :t0)
++SubObjectPropertyOf(ObjectPropertyChain(:t0 :r) :u0)
++SubClassOf(:X ObjectSomeValuesFrom(:a0 :P))
++SubObjectPropertyOf(ObjectPropertyChain(:a1 :r) :t1)
++SubObjectPropertyOf(ObjectPropertyChain(:t1 :r) :u1)
++SubClassOf(:X ObjectSomeValuesFrom(:a1 :P))
++SubObjectPropertyOf(ObjectPropertyChain(:a2 :r) :t2)
++SubObjectPropertyOf(ObjectPropertyChain(:t2 :r) :u2)
++SubClassOf(:X ObjectSomeValuesFrom(:a2 :P))
++SubObjectPropertyOf(ObjectPropertyChain(:a3 :r) :t3)
++SubObjectPropertyOf(ObjectPropertyChain(:t3 :r) :u3)
++SubClassOf(:X ObjectSomeValuesFrom(:a3 :P))
++SubObjectPropertyOf(ObjectPropertyChain(:a4 :r) :t4)
++SubObjectPropertyOf(ObjectPropertyChain(:t4 :r) :u4)
++SubClassOf(:X ObjectSomeValuesFrom(:a4 :P))
++SubObjectPropertyOf(ObjectPropertyChain(:a5 :r) :t5)
++SubObjectPropertyOf(ObjectPropertyChain(:t5 :r) :u5)
++SubClassOf(:X ObjectSomeValuesFrom(:a5 :P))
++SubObjectPropertyOf(ObjectPropertyChain(:a6 :r) :t6)
++SubObjectPropertyOf(ObjectPropertyChain(:t6 :r) :u6)
++SubClassOf(:X ObjectSomeValuesFrom(:a6 :P))
++SubObjectPropertyOf(ObjectPropertyChain(:a7 :r) :t7)
++SubObjectPropertyOf(ObjectPropertyChain(:t7 :r) :u7)
++SubClassOf(:X ObjectSomeValuesFrom(:a7 :P))
++SubClassOf(:Q ObjectSomeValuesFrom(:b :P))
++SubClassOf(:P ObjectSomeValuesFrom(:r :X))
++SubClassOf(:X ObjectSomeValuesFrom(:r :Z))
++SubClassOf(:Q ObjectUnionOf(:D :E))
++)
+diff --git a/review-815/exp/fan8_rd.ofn b/review-815/exp/fan8_rd.ofn
+new file mode 100644
+index 0000000000000000000000000000000000000000..04a74692e9bacb9ffff5587950dcc6379e21d56b
+--- /dev/null
++++ b/review-815/exp/fan8_rd.ofn
+@@ -0,0 +1,38 @@
++Prefix(:=<http://ex/#>)
++Ontology(<http://ex/c>
++Declaration(Class(:Q))
++Declaration(Class(:P))
++Declaration(Class(:X))
++Declaration(Class(:Z))
++Declaration(Class(:D))
++Declaration(Class(:E))
++SubObjectPropertyOf(ObjectPropertyChain(:a0 :r) :t0)
++SubObjectPropertyOf(ObjectPropertyChain(:t0 :r) :u0)
++SubClassOf(:X ObjectSomeValuesFrom(:a0 :P))
++SubObjectPropertyOf(ObjectPropertyChain(:a1 :r) :t1)
++SubObjectPropertyOf(ObjectPropertyChain(:t1 :r) :u1)
++SubClassOf(:X ObjectSomeValuesFrom(:a1 :P))
++SubObjectPropertyOf(ObjectPropertyChain(:a2 :r) :t2)
++SubObjectPropertyOf(ObjectPropertyChain(:t2 :r) :u2)
++SubClassOf(:X ObjectSomeValuesFrom(:a2 :P))
++SubObjectPropertyOf(ObjectPropertyChain(:a3 :r) :t3)
++SubObjectPropertyOf(ObjectPropertyChain(:t3 :r) :u3)
++SubClassOf(:X ObjectSomeValuesFrom(:a3 :P))
++SubObjectPropertyOf(ObjectPropertyChain(:a4 :r) :t4)
++SubObjectPropertyOf(ObjectPropertyChain(:t4 :r) :u4)
++SubClassOf(:X ObjectSomeValuesFrom(:a4 :P))
++SubObjectPropertyOf(ObjectPropertyChain(:a5 :r) :t5)
++SubObjectPropertyOf(ObjectPropertyChain(:t5 :r) :u5)
++SubClassOf(:X ObjectSomeValuesFrom(:a5 :P))
++SubObjectPropertyOf(ObjectPropertyChain(:a6 :r) :t6)
++SubObjectPropertyOf(ObjectPropertyChain(:t6 :r) :u6)
++SubClassOf(:X ObjectSomeValuesFrom(:a6 :P))
++SubObjectPropertyOf(ObjectPropertyChain(:a7 :r) :t7)
++SubObjectPropertyOf(ObjectPropertyChain(:t7 :r) :u7)
++SubClassOf(:X ObjectSomeValuesFrom(:a7 :P))
++SubClassOf(:Q ObjectSomeValuesFrom(:b :P))
++SubClassOf(:P ObjectSomeValuesFrom(:r :X))
++SubClassOf(:X ObjectSomeValuesFrom(:r :Z))
++SubClassOf(:Q ObjectUnionOf(:D :E))
++SubClassOf(:X ObjectAllValuesFrom(:u0 :D))
++)
+diff --git a/review-815/tool/HB.java b/review-815/tool/HB.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..7031d2376e61b3f44b64e4badabf92b3c86269a5
+--- /dev/null
++++ b/review-815/tool/HB.java
+@@ -0,0 +1,22 @@
++import org.semanticweb.owlapi.apibinding.OWLManager;
++import org.semanticweb.owlapi.model.*;
++import org.semanticweb.owlapi.reasoner.*;
++import java.io.File;
++import java.util.*;
++public class HB {
++  public static void main(String[] a) throws Exception {
++    for (String f : a) {
++      try {
++        OWLOntologyManager m = OWLManager.createOWLOntologyManager();
++        OWLOntology o = m.loadOntologyFromOntologyDocument(new File(f));
++        OWLReasoner r = new org.semanticweb.HermiT.ReasonerFactory().createReasoner(o);
++        StringBuilder sb = new StringBuilder();
++        if (!r.isConsistent()) { System.out.println(f + "\tINCONSISTENT"); continue; }
++        TreeSet<String> u = new TreeSet<>();
++        for (OWLClass c : o.getClassesInSignature()) if (!r.isSatisfiable(c)) u.add(c.getIRI().getShortForm());
++        System.out.println(f + "\tunsat=" + String.join(",", u));
++        r.dispose();
++      } catch (Throwable t) { System.out.println(f + "\tERROR " + t.toString().replace('\n',' ')); }
++    }
++  }
++}
+diff --git a/review-815/tool/canbin.sh b/review-815/tool/canbin.sh
+new file mode 100755
+index 0000000000000000000000000000000000000000..34bd8c648bfa69ba51f6de47e45a114c7cb4500d
+--- /dev/null
++++ b/review-815/tool/canbin.sh
+@@ -0,0 +1,4 @@
++#!/bin/bash
++# canbin.sh <binary> : print classes answered unsat at cap1 per non-ctl canary
++S=/tmp/claude-1000/s/013101713635/scratchpad/r815
++for f in $S/can/*.ofn; do n=$(basename $f .ofn); u=""; for c in $(grep -o 'Declaration(Class(:[A-Za-z]*' $f | sed 's/.*://'); do o=$(RUSTDL_NONSIMPLE_MAX_STATES=1 timeout 60 taskset -c 40-43 $1 sat $f http://ex/#$c 2>/dev/null | head -1); [ "$o" = unsat ] && u="$u,$c"; [ "$o" != unsat ] && [ "$o" != sat ] && u="$u,$c?"; done; echo "$n unsat=${u#,}"; done
+diff --git a/review-815/tool/cmp.py b/review-815/tool/cmp.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..cbcccd1a87a6fc2179f792611566b31ac7311bf6
+--- /dev/null
++++ b/review-815/tool/cmp.py
+@@ -0,0 +1,23 @@
++import sys,collections,os
++herm={}
++for l in open(sys.argv[1]):
++    f,v=l.rstrip('\n').split('\t',1); f=os.path.basename(f)
++    herm[f]=None if not v.startswith('unsat=') else set(x for x in v[6:].split(',') if x)
++res=collections.defaultdict(dict)
++for l in open(sys.argv[2]):
++    f,c,arm,cfg,o,note=l.rstrip('\n').split('\t'); res[(f,c)][(arm,cfg)]=(o,note=='True')
++cnt=collections.Counter(); rows=[]
++for (f,c),d in sorted(res.items()):
++    if herm.get(f) is None: cnt['hermit-n/a']+=1; continue
++    truth='unsat' if c in herm[f] else 'sat'
++    for cfg in sorted(set(k[1] for k in d)):
++        h,hn=d[('head',cfg)]; b,bn=d[('base',cfg)]
++        def cl(o,n):
++            if o not in('sat','unsat'): return 'other'
++            if o==truth: return 'ok'
++            return 'FP' if o=='unsat' else ('miss+note' if n else 'MISS-SILENT')
++        k=(cfg,'base:'+cl(b,bn),'head:'+cl(h,hn)); cnt[k]+=1
++        if cl(b,bn)!='ok' or cl(h,hn)!='ok': rows.append((f,c,cfg,truth,'base='+b+('*' if bn else ''),'head='+h+('*' if hn else '')))
++for k,v in sorted(cnt.items(),key=str): print(v,k)
++if len(sys.argv)>3:
++    for r in rows: print(*r)
+diff --git a/review-815/tool/mk.py b/review-815/tool/mk.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..5d8eed15e149b206c3c69f7c745f43eb4a627478
+--- /dev/null
++++ b/review-815/tool/mk.py
+@@ -0,0 +1,63 @@
++import os,sys
++out=sys.argv[1]
++H='Prefix(:=<http://ex/#>)\nOntology(<http://ex/c>\n'
++def w(name, ax, classes="Q P X Z D W Y C S E"):
++    used=[c for c in classes.split() if any((':'+c+' ' in a) or (':'+c+')' in a) for a in ax)]
++    with open(f'{out}/{name}.ofn','w') as f:
++        f.write(H+''.join(f'Declaration(Class(:{c}))\n' for c in used)+'\n'.join(ax)+'\n)\n')
++def ch(body,sup): return f'SubObjectPropertyOf(ObjectPropertyChain({" ".join(body)}) {sup})'
++def ex(a,r,b): return f'SubClassOf(:{a} ObjectSomeValuesFrom({r} :{b}))'
++def al(a,r,b): return f'SubClassOf(:{a} ObjectAllValuesFrom({r} :{b}))'
++def inv(r): return f'ObjectInverseOf({r})'
++DJ='DisjointClasses(:Z :D)'
++def both(name, ax):
++    w(name, ax+[DJ]); w(name+'_ctl', ax)
++# c01 lp3
++lp3=[ch([':a',':r'],':t'),ch([':t',':r'],':t2'),ex('Q',':b','P'),ex('P',':r','X'),ex('X',':r','Z'),ex('X',':a','P'),al('X',':t2','D')]
++both('c01_lp3',lp3)
++# c02 mirrored (all tree edges inverse)
++both('c02_mirror',[ch([':r',':a'],':t'),ch([':r',':t'],':t2'),ex('Q',':b','P'),ex('P',inv(':r'),'X'),ex('X',inv(':r'),'Z'),ex('X',inv(':a'),'P'),al('X',inv(':t2'),'D')])
++# c02b mirrored chain written with inverse members
++both('c02b_mirror_invchain',[ch([inv(':ri'),inv(':ai')],':t') if False else ch([inv(':ai'),inv(':ri')],':t'),ch([':t',inv(':ri')],':t2'),ex('Q',':b','P'),ex('P',inv(':ri'),'X'),ex('X',inv(':ri'),'Z'),ex('X',inv(':ai'),'P'),al('X',':t2','D')])
++# c03 subroles
++both('c03_subroles',['SubObjectPropertyOf(:a0 :a)','SubObjectPropertyOf(:r0 :r)','SubObjectPropertyOf(:t :tt)',ch([':a',':r'],':t'),ch([':tt',':r'],':t2'),ex('Q',':b','P'),ex('P',':r0','X'),ex('X',':r0','Z'),ex('X',':a0','P'),al('X',':t2','D')])
++# c04 inverse inclusions / declared inverses
++both('c04_invpairs',['InverseObjectProperties(:a :ai)','InverseObjectProperties(:r :ri)',ch([':a',':r'],':t'),ch([':t',':r'],':t2'),ex('Q',':b','P'),ex('P',inv(':ri'),'X'),ex('X',inv(':ri'),'Z'),ex('X',inv(':ai'),'P'),al('X',':t2','D')])
++both('c04b_signed_sub',[f'SubObjectPropertyOf(:q {inv(":r")})',f'SubObjectPropertyOf(:g {inv(":a")})',ch([':a',':r'],':t'),ch([':t',':r'],':t2'),ex('Q',':b','P'),ex('P',inv(':q'),'X'),ex('X',inv(':q'),'Z'),ex('X',inv(':g'),'P'),al('X',':t2','D')])
++both('c04c_t2_inverse_reader',['InverseObjectProperties(:t2 :t2i)',ch([':a',':r'],':t'),ch([':t',':r'],':t2'),ex('Q',':b','P'),ex('P',':r','X'),ex('X',':r','Z'),ex('X',':a','P'),al('X',inv(':t2i'),'D')])
++# c05 symmetric
++both('c05_sym_r',['SymmetricObjectProperty(:r)']+lp3)
++both('c05b_sym_a',['SymmetricObjectProperty(:a)']+lp3)
++# c06 len3
++both('c06_len3',[ch([':a',':r',':r'],':t2'),ex('Q',':b','P'),ex('P',':r','X'),ex('X',':r','Z'),ex('X',':a','P'),al('X',':t2','D')])
++# c07 len4 (direct), c08 right-nested, c08b left-nested
++base4=[ex('Q',':b','P'),ex('P',':r','Y'),ex('Y',':r','W'),ex('W',':r','Z'),ex('W',':a','P'),al('W',':t3','D')]
++both('c07_len4',[ch([':a',':r',':r',':r'],':t3')]+base4)
++both('c08_rnest',[ch([':r',':r'],':u'),ch([':r',':u'],':v'),ch([':a',':v'],':t3')]+base4)
++both('c08b_lnest',[ch([':a',':r'],':u'),ch([':u',':r'],':v'),ch([':v',':r'],':t3')]+base4)
++both('c08c_midnest',[ch([':a',':r'],':u'),ch([':r',':r'],':v'),ch([':u',':v'],':t3')]+base4)
++# len5
++base5=[ex('Q',':b','P'),ex('P',':r','Y'),ex('Y',':r','C'),ex('C',':r','W'),ex('W',':r','Z'),ex('W',':a','P'),al('W',':t4','D')]
++both('c07b_len5',[ch([':a',':r',':r',':r',':r'],':t4')]+base5)
++# c09 different sources
++both('c09_diffsrc',[ch([':a',':r'],':t'),ch([':t',':r'],':t2'),ex('Q',':b','W'),ex('W',':a','P'),ex('P',':r','X'),ex('X',':r','Z'),ex('X',':a','P'),al('X',':t2','D')])
++# c10 transitive mixes
++both('c10_trans_r',['TransitiveObjectProperty(:r)']+lp3)
++both('c10b_trans_t2',['TransitiveObjectProperty(:t2)']+lp3)
++both('c10c_trans_sub_t2',['TransitiveObjectProperty(:s)','SubObjectPropertyOf(:s :t2)']+lp3)
++both('c10d_trans_t',['TransitiveObjectProperty(:t)']+lp3)
++both('c11_trans_prefix',['SubObjectPropertyOf(:a :t)','TransitiveObjectProperty(:t)',ch([':t',':r'],':t2'),ex('Q',':b','P'),ex('P',':a','X'),ex('X',':a','P'),ex('X',':r','Z'),al('X',':t2','D')])
++# pure transitivity late reader (out of scope per PR)
++both('c11b_pure_trans',['SubObjectPropertyOf(:a :t)','SubObjectPropertyOf(:r :t)','TransitiveObjectProperty(:t)',ex('Q',':b','P'),ex('P',':r','X'),ex('X',':r','Z'),ex('X',':a','P'),al('X',':t','D')])
++# c12 sibling source
++both('c12_sibling',[ch([inv(':p'),':a'],':t'),ch([':t',':r'],':t2'),ch([':c',':p'],':g'),ex('Q',':c','P'),ex('P',':p','S'),ex('P',':a','X'),ex('X',':r','Z'),ex('X',':c','P'),al('X',':g','E'),al('E',':t2','D')])
++# c12b sibling: the ∀ is written directly on S via g
++both('c12b_sibling2',[ch([inv(':p'),':a'],':t'),ch([':t',':r'],':t2'),ex('Q',':b','P'),ex('P',':p','S'),ex('P',':a','X'),ex('X',':r','Z'),ex('X',':b','P'),al('S',':t2','D')])
++# c13 right-leg (suffix) variant: r∘a⁻ style where y is middle via outgoing leg
++both('c13_updown',[ch([inv(':r'),inv(':a')],':t'),ch([inv(':r'),':t'],':t2'),ex('Q',':b','P'),ex('P',':r','X'),ex('X',':r','Z'),ex('X',':a','P'),al('Z',':t2','D'),'SubClassOf(:X :NX)','DisjointClasses(:NX :D)'][:-2]+['DisjointClasses(:X :D)'])
++# c14 two interleaved chains, prefix from great-grandparent
++both('c14_deep',[ch([':a',':r'],':t'),ch([':t',':a'],':u'),ch([':u',':r'],':t2'),ex('Q',':b','P'),ex('P',':r','X'),ex('X',':r','Z'),ex('X',':a','P'),al('X',':t2','D')])
++# c15 lp3 with a disjunction on the path
++both('c15_disj',[ch([':a',':r'],':t'),ch([':t',':r'],':t2'),ex('Q',':b','P'),ex('P',':r','X'),'SubClassOf(:X ObjectUnionOf(ObjectSomeValuesFrom(:r :Z) :E))','SubClassOf(:E ObjectSomeValuesFrom(:r :Z))',ex('X',':a','P'),al('X',':t2','D')])
++# c16 reflexive-ish: r∘sup ⊑ sup form
++both('c16_leftrec',[ch([':a',':r'],':t'),ch([':t',':r'],':t'),ex('Q',':b','P'),ex('P',':r','X'),ex('X',':r','Y'),ex('Y',':r','Z'),ex('X',':a','P'),al('X',':t','D')])
+diff --git a/review-815/tool/pcmp.py b/review-815/tool/pcmp.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..9c08370ed8714ae3e33c7b7e3a3a9390b40fa1f0
+--- /dev/null
++++ b/review-815/tool/pcmp.py
+@@ -0,0 +1,19 @@
++import sys,collections,statistics
++d=collections.defaultdict(lambda: collections.defaultdict(list))
++for l in open(sys.argv[1]):
++    f,i,arm,rc,cpu,h,n=l.rstrip('\n').split('\t'); d[f][arm].append((int(rc),float(cpu),h,n))
++tot={'head':0,'base':0}; cnt=collections.Counter(); out=[]
++for f,a in sorted(d.items()):
++    hb=[set((x[0],x[2],x[3]) for x in a[k]) for k in ('head','base')]
++    hrc={x[0] for x in a['head']}; brc={x[0] for x in a['base']}
++    mh=statistics.median(x[1] for x in a['head']); mb=statistics.median(x[1] for x in a['base'])
++    if hrc=={0} and brc=={0}:
++        tot['head']+=mh; tot['base']+=mb
++        same = hb[0]==hb[1]; cnt['both-ok '+('same' if same else 'DIFFER')]+=1
++        if not same or (mh>1.15*mb and mh-mb>0.1) or (mb>1.15*mh and mb-mh>0.1): out.append((f,'%.2f->%.2f'%(mb,mh),'x%.2f'%(mh/max(mb,1e-9)),'same' if same else 'DIFFER',[x[1] for x in a['base']],[x[1] for x in a['head']]))
++    else:
++        k='head rc%s base rc%s'%(sorted(hrc),sorted(brc)); cnt[k]+=1
++        if hrc!=brc: out.append((f,k,'%.2f->%.2f'%(mb,mh)))
++for k,v in sorted(cnt.items()): print(v,k)
++print('CPU both-ok: base %.2f head %.2f ratio %.4f'%(tot['base'],tot['head'],tot['head']/max(tot['base'],1e-9)))
++for o in out: print(*o)
+diff --git a/review-815/tool/perf.py b/review-815/tool/perf.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..a024e2b69187562e4e9749e3623ebc8e08392aa6
+--- /dev/null
++++ b/review-815/tool/perf.py
+@@ -0,0 +1,33 @@
++import subprocess,sys,os,json,hashlib,re
++from concurrent.futures import ThreadPoolExecutor
++H=os.path.expanduser('~/rustdl/sweeps/pr-bins/815-1c2accb1/rustdl'); B=os.path.expanduser('~/rustdl/sweeps/pr-bins/815-base-512ade1d/rustdl')
++files=[l.strip() for l in open(sys.argv[1]) if l.strip()]; out=sys.argv[2]; cmd=sys.argv[3]; cap=sys.argv[4]; reps=int(sys.argv[5]); workers=int(sys.argv[6]); cores=sys.argv[7]
++envx=dict(kv.split('=') for kv in sys.argv[8:])
++def norm(s):
++    try:
++        j=json.loads(s)
++        def strip(o):
++            if isinstance(o,dict): return {k:strip(v) for k,v in sorted(o.items()) if not re.search(r'(_ms|elapsed|time|seconds|wall)',k)}
++            if isinstance(o,list): return [strip(x) for x in o]
++            return o
++        return hashlib.md5(json.dumps(strip(j),sort_keys=True).encode()).hexdigest()[:10]
++    except Exception: return 'raw:'+hashlib.md5(s.encode()).hexdigest()[:10]
++def run(arm,f):
++    args={'classify':['classify','--json','--pair-timeout-ms','1000',f],'consistent':['consistent','--json',f]}[cmd] if cmd!='sat' else None
++    if cmd.startswith('sat:'): args=['sat',f,cmd[4:]]
++    env=dict(os.environ,RAYON_NUM_THREADS='1',**envx)
++    p=subprocess.run(['/usr/bin/time','-f','@@%U %S','taskset','-c',cores,'timeout',cap,H if arm=='head' else B]+args,capture_output=True,text=True,env=env)
++    m=re.search(r'@@([\d.]+) ([\d.]+)',p.stderr); cpu=float(m.group(1))+float(m.group(2)) if m else -1
++    rc=p.returncode
++    return rc,cpu,(norm(p.stdout) if rc==0 else 'rc%d'%rc),('#712' in p.stderr)
++def one(f):
++    rows=[]
++    for i in range(reps):
++        order=('head','base') if i%2==0 else ('base','head')
++        for arm in order:
++            rc,cpu,h,n=run(arm,f); rows.append((os.path.basename(f),i,arm,rc,'%.3f'%cpu,h,n))
++    return rows
++with ThreadPoolExecutor(workers) as ex, open(out,'w') as fo:
++    for rows in ex.map(one,files):
++        for r in rows: fo.write('\t'.join(map(str,r))+'\n')
++        fo.flush()
+diff --git a/review-815/tool/rnd.py b/review-815/tool/rnd.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..e6b472fbee181a04b87de5d07208f3871e7491cf
+--- /dev/null
++++ b/review-815/tool/rnd.py
+@@ -0,0 +1,47 @@
++import random,sys,os
++out=sys.argv[1]; n=int(sys.argv[2]); seed0=int(sys.argv[3])
++os.makedirs(out,exist_ok=True)
++H='Prefix(:=<http://ex/#>)\nOntology(<http://ex/c>\n'
++for i in range(n):
++    R=random.Random(seed0+i)
++    NR=R.choice([4,5,6]); NC=R.choice([4,5,6])
++    roles=[f':r{k}' for k in range(NR)]; cls=[f':C{k}' for k in range(NC)]
++    def rx(k,pinv=0.2):
++        return f'ObjectInverseOf({roles[k]})' if R.random()<pinv else roles[k]
++    ax=[]
++    sups=set()
++    for _ in range(R.choice([1,2,2,3,3,4])):
++        s=R.randrange(1,NR)
++        L=R.choice([2,2,2,3,3,4])
++        body=[rx(R.randrange(0,s),0.15) for _ in range(L)]
++        p=R.random()
++        if p<0.12: body[0]=roles[s]          # sup∘... ⊑ sup
++        elif p<0.24: body[-1]=roles[s]       # ...∘sup ⊑ sup
++        ax.append(f'SubObjectPropertyOf(ObjectPropertyChain({" ".join(body)}) {roles[s]})'); sups.add(s)
++    for _ in range(R.choice([0,0,1,2])):
++        a=R.randrange(0,NR-1); b=R.randrange(a+1,NR)
++        ax.append(f'SubObjectPropertyOf({roles[a]} {rx(b,0.3)})')
++    if R.random()<0.3:
++        ax.append(f'TransitiveObjectProperty({roles[R.randrange(NR)]})')
++    if R.random()<0.12:
++        ax.append(f'SymmetricObjectProperty({roles[R.randrange(NR)]})')
++    if R.random()<0.15:
++        a,b=R.sample(range(NR),2); ax.append(f'InverseObjectProperties({roles[a]} {roles[b]})')
++    lows=[k for k in range(NR)]
++    for _ in range(R.randrange(NC+1,2*NC+3)):
++        a=R.choice(cls); b=R.choice(cls)
++        ax.append(f'SubClassOf({a} ObjectSomeValuesFrom({rx(R.choice(lows),0.15)} {b}))')
++    sl=sorted(sups) or [NR-1]
++    for _ in range(R.choice([1,2,2,3])):
++        a=R.choice(cls); b=R.choice(cls)
++        k=R.choice(sl) if R.random()<0.8 else R.randrange(NR)
++        ax.append(f'SubClassOf({a} ObjectAllValuesFrom({rx(k,0.15)} {b}))')
++    for _ in range(R.choice([1,1,2])):
++        a,b=R.sample(cls,2); ax.append(f'DisjointClasses({a} {b})')
++    if R.random()<0.25:
++        a,b,c=R.sample(cls,3); ax.append(f'SubClassOf({a} ObjectUnionOf({b} {c}))')
++    if R.random()<0.15:
++        a,b=R.sample(cls,2); ax.append(f'SubClassOf({a} {b})')
++    ax=list(dict.fromkeys(ax))
++    with open(f'{out}/g{seed0+i:05d}.ofn','w') as f:
++        f.write(H+''.join(f'Declaration(Class({c}))\n' for c in cls)+''.join(f'Declaration(ObjectProperty({r}))\n' for r in roles)+'\n'.join(ax)+'\n)\n')
+diff --git a/review-815/tool/run.py b/review-815/tool/run.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..5d08403595ef7d6626640e6bf79a9a6168dd21a5
+--- /dev/null
++++ b/review-815/tool/run.py
+@@ -0,0 +1,23 @@
++import subprocess,sys,os,re,glob,json
++from concurrent.futures import ThreadPoolExecutor
++H=os.path.expanduser('~/rustdl/sweeps/pr-bins/815-1c2accb1/rustdl'); B=os.path.expanduser('~/rustdl/sweeps/pr-bins/815-base-512ade1d/rustdl')
++d=sys.argv[1]; out=sys.argv[2]; cores=sys.argv[3]
++cfgs={'def':{}, 'cap1':{'RUSTDL_NONSIMPLE_MAX_STATES':'1'}}
++if len(sys.argv)>4: cfgs={k:cfgs[k] for k in sys.argv[4].split(',')}
++def one(job):
++    f,c,arm,cfg=job
++    env=dict(os.environ, RAYON_NUM_THREADS='1', **cfgs[cfg])
++    try:
++        p=subprocess.run(['taskset','-c',cores,'timeout','10',H if arm=='head' else B,'sat',f,'http://ex/#'+c],capture_output=True,text=True,env=env)
++        o=p.stdout.strip().split('\n')[0] if p.stdout.strip() else f'rc{p.returncode}:'+p.stderr.strip()[:80].replace('\n',' ')
++        note='#712' in p.stderr
++    except Exception as e: o='EXC';note=False
++    return (os.path.basename(f),c,arm,cfg,o,note)
++jobs=[]
++for f in sorted(glob.glob(d+'/*.ofn')):
++    cl=re.findall(r'Declaration\(Class\(:(\w+)\)\)',open(f).read())
++    for c in cl:
++        for arm in ('head','base'):
++            for cfg in cfgs: jobs.append((f,c,arm,cfg))
++with ThreadPoolExecutor(int(sys.argv[5]) if len(sys.argv)>5 else 4) as ex, open(out,'w') as fo:
++    for r in ex.map(one,jobs): fo.write('\t'.join(map(str,r))+'\n')
+diff --git a/review-815/tool/scan.py b/review-815/tool/scan.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..2db65cb9c9b1f2163884472cae787ee0f34bef08
+--- /dev/null
++++ b/review-815/tool/scan.py
+@@ -0,0 +1,14 @@
++import subprocess,sys,os,glob,time,threading
++from concurrent.futures import ThreadPoolExecutor
++H=os.path.expanduser('~/rustdl/sweeps/pr-bins/815-1c2accb1/rustdl')
++files=[l.strip() for l in open(sys.argv[1])]
++def one(f):
++    env=dict(os.environ,RAYON_NUM_THREADS='1',RUSTDL_NONSIMPLE_REPORT='1')
++    p=subprocess.Popen(['taskset','-c','36-39',H,'classify','--pair-timeout-ms','1',f],stdout=subprocess.DEVNULL,stderr=subprocess.PIPE,text=True,env=env)
++    t=threading.Timer(8,p.kill); t.start(); line=''
++    for l in p.stderr:
++        if l.startswith('nonsimple:'): line=l.strip(); break
++    p.kill(); t.cancel(); p.wait()
++    return os.path.basename(f)+'\t'+line
++with ThreadPoolExecutor(4) as ex, open(sys.argv[2],'w') as fo:
++    for r in ex.map(one,files): fo.write(r+'\n'); fo.flush()
+diff --git a/review-815/tool/t.sh b/review-815/tool/t.sh
+new file mode 100755
+index 0000000000000000000000000000000000000000..3388515ebaa84208f7b87159dde232d4363d3502
+--- /dev/null
++++ b/review-815/tool/t.sh
+@@ -0,0 +1,9 @@
++#!/bin/bash
++# usage: t.sh tag
++cd ~/rustdl/wt/r815; export PATH="$HOME/.rustup/toolchains/1.95.0-x86_64-unknown-linux-gnu/bin:$PATH"; export CARGO_TARGET_DIR=$HOME/rustdl/wt/r815/target
++L=/tmp/claude-1000/s/013101713635/scratchpad/r815/t-$1.log; : > $L
++timeout 900 taskset -c 40-43 cargo test -p owl-dl-tableau --lib chain_prefix >> $L 2>&1
++timeout 1200 taskset -c 40-43 cargo test -p owl-dl-cli --test tableau_parent_eq_cli -- the_retry_fallbacks_match_hermit a_retry_past_the_unread_cap prove_json_carries the_instance_and_prove_surfaces >> $L 2>&1
++timeout 900 taskset -c 40-43 cargo test -p owl-dl-cli --test diagnose_completeness_cli >> $L 2>&1
++timeout 900 taskset -c 40-43 cargo test -p owl-dl-reasoner --test unencoded_chain_block_stats >> $L 2>&1
++grep -E "^test |test result" $L
+diff --git a/scripts/check-incremental-reuse.py b/scripts/check-incremental-reuse.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..12ff87773ef2f7ded69748618e3df2665140172d
+--- /dev/null
++++ b/scripts/check-incremental-reuse.py
+@@ -0,0 +1,108 @@
++"""Differential replay for #777. Compare live JSONL responses including errors."""
++import argparse
++from contextlib import ExitStack
++import json
++import os
++from pathlib import Path
++import random
++import subprocess
++
++
++def requests(rng, steps):
++    prefix = "Prefix(:=<urn:a:>)"
++    records = [f"Declaration(Class(:C{i}))" for i in range(64)]
++    records += [f"SubClassOf(:C{i} :C{i+1})" for i in range(63)]
++    # Same 64-byte lookup key, varying tail. Moved blocks must match in full.
++    anchor = "x" * 68
++    records += [f'SubClassOf(Annotation(rdfs:label "{anchor}{i}") :C{i} :C63)'
++                for i in range(8)]
++    # Force a collision at a moved boundary, with a different logical tail.
++    records.insert(0, f'SubClassOf(Annotation(rdfs:label "moved{anchor}old") :C63 :C0)')
++    revision = 0
++    for step in range(steps + 1):
++        action = rng.randrange(12) if step else -1
++        i, j = rng.sample(range(64), 2)
++        if step == 1:  # unchanged
++            action = -1
++        elif step == 2:  # moved
++            records.append(records.pop(0))
++            action = -1
++        elif step == 3:  # move again and edit after the lookup key
++            records.insert(0, records.pop().replace(":C63 :C0", ":C63 :C1"))
++            action = -1
++        elif action == 0:
++            rng.shuffle(records)
++        elif action == 1:
++            records.insert(i, records.pop(j))
++        elif action == 2:
++            records.insert(i, records[j])
++        elif action == 3 and len(records) > 80:
++            records.pop(i)
++        elif action == 4:
++            prefix = rng.choice(["Prefix(:=<urn:a:>)", "Prefix(:=<urn:b:>)"])
++        elif action in (5, 6):
++            records[i] = f"SubClassOf(:C{i} :C{j})"
++        elif action == 7:
++            records[i] = f'AnnotationAssertion(rdfs:label :C{i} "α#({j})")'
++        elif action == 8:
++            records[i] = f"EquivalentClasses(:C{i} ObjectIntersectionOf(:C{j} :C63))"
++        separator = rng.choice([" ", "\n\n", "\r\n", "\n# moved (block)\n"])
++        if step <= 3:
++            separator = "\n\n"
++        text = prefix + "\nOntology(" + separator.join(records) + ")"
++        if action == 9:
++            text = text[:-1]
++        request = dict(op="replace" if step else "init", functional_syntax=text)
++        if step:
++            request["base_revision"] = revision - int(action == 10)
++        yield request, "error" if action in (9, 10) else "ok"
++        if action not in (9, 10):
++            revision += 1
++
++
++def reply(proc, request):
++    proc.stdin.write(json.dumps(request) + "\n")
++    proc.stdin.flush()
++    result = json.loads(proc.stdout.readline())
++    if result.get("receipt"):
++        del result["receipt"]["elapsed_ms"]
++    return result
++
++
++def main():
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument("binary", type=Path)
++    parser.add_argument("--steps", type=int, default=128)
++    parser.add_argument("--seeds", type=int, default=16)
++    args = parser.parse_args()
++    errors = 0
++    for seed in range(args.seeds):
++        with ExitStack() as stack:
++            clients = [
++                stack.enter_context(subprocess.Popen(
++                    [args.binary.resolve(), "incremental", "--jsonl", *flags],
++                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
++                    env=dict(os.environ, RAYON_NUM_THREADS="1"),
++                )) for flags in ([], ["--reuse-syntax"])
++            ]
++            for step, (req, expected) in enumerate(requests(random.Random(seed), args.steps)):
++                a, b = [reply(p, req) for p in clients]
++                # Receipt counts reused classifications. The Rust layout
++                # test separately pins the actual byte skips and hit ranges.
++                if step in (1, 2) and b["receipt"]["reused"] <= 0:
++                    raise SystemExit(f"no reuse at seed {seed}, step {step}")
++                if a != b:
++                    raise SystemExit(f"mismatch at seed {seed}, step {step}: {a} vs {b}")
++                if a["status"] != expected:
++                    raise SystemExit(f"unexpected status at seed {seed}, step {step}: {a}")
++                errors += a["status"] == "error"
++            for proc in clients:
++                proc.stdin.close()
++                if proc.wait(timeout=10):
++                    raise SystemExit(f"child failed at seed {seed}")
++    total = args.seeds * (args.steps + 1)
++    print(f"{total} matching responses ({total-errors} successful, {errors} errors)")
++
++
++if __name__ == "__main__":
++    main()

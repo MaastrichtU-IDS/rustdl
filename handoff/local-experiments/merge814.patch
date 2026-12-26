@@ -1,0 +1,489 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 7fa3577d1342470527c05550f18796c315c554d6..c23c312b089b216993cecb13be2999083f244d7a 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -7,6 +7,9 @@ All notable changes to rustdl are documented here. Format is based on
+ ## [Unreleased]
+ 
+ ### Fixed
++- The experimental parent-label guard now finds disjunctive returns
++  triggered on either endpoint or later in a conjunction. It also checks
++  inverse witnesses bounded by a shared super-role (#754, #661).
+ - With the experimental parent-label guard enabled, repeated failed blocking
+   scans can now yield `Stalled` before recursive generation exhausts the
+   event budget (#808). Both reported classifications finish with unbounded
+diff --git a/crates/owl-dl-cli/tests/wedge_refire_all_cli.rs b/crates/owl-dl-cli/tests/wedge_refire_all_cli.rs
+index 0c9a076d6c52837a6fd993eaf68144732c9d9ece..52fd5b50cedd9960578e3289696f6b69e13a27ba 100644
+--- a/crates/owl-dl-cli/tests/wedge_refire_all_cli.rs
++++ b/crates/owl-dl-cli/tests/wedge_refire_all_cli.rs
+@@ -196,23 +196,6 @@ SubClassOf(:Z <http://www.w3.org/2002/07/owl#Nothing>)
+     std::fs::remove_file(path).unwrap();
+ }
+ 
+-/// Known miss n2b (#754). `HermiT` also finds P, PM, Q and X empty.
+-/// Replace the partial expectation when the unanchored return is handled.
+-#[test]
+-fn known_miss_n2b_unanchored_disjunction() {
+-    let source = include_str!("fixtures/wedge_refire/stacked.ofn");
+-    let rung = "SubClassOf(:T2 ObjectAllValuesFrom(ObjectInverseOf(:k) :T1))";
+-    assert_eq!(source.matches(rung).count(), 1);
+-    let path = std::env::temp_dir().join(format!("rustdl-754-n2b-{}.ofn", std::process::id()));
+-    let rules = "Declaration(Class(:Z)) DisjointClasses(:K0 :Z)
+-SubClassOf(ObjectSomeValuesFrom(:k :T2) ObjectUnionOf(:T1 :Z))";
+-    std::fs::write(&path, source.replace(rung, rules)).unwrap();
+-    let v = classify_path(&path, &[("RUSTDL_WEDGE_EQUAL_PARENT_LABELS", "1")]);
+-    std::fs::remove_file(path).unwrap();
+-    assert_eq!(v["consistent"], true);
+-    assert_eq!(unsat(&v), set(&["G2"]));
+-}
+-
+ /// #754, #661: only the constrained return rules empty all five classes.
+ /// Check their satisfiable controls under both cache and refire settings.
+ #[test]
+@@ -242,6 +225,41 @@ fn stacked_return_obligations_and_controls() {
+             ":K0",
+             ":Z",
+         ),
++        // The two edges count toward the same inverse maximum only
++        // when the generating edge is oriented correctly.
++        (
++            "Declaration(ObjectProperty(:witness))
++Declaration(ObjectProperty(:bound))
++SubObjectPropertyOf(:k :bound)
++SubObjectPropertyOf(:witness :bound)
++SubClassOf(:T2 ObjectIntersectionOf(ObjectSomeValuesFrom(ObjectInverseOf(:witness) :T1) ObjectMaxCardinality(1 ObjectInverseOf(:bound))))",
++            "SubObjectPropertyOf(:k :bound)",
++            "SubObjectPropertyOf(ObjectInverseOf(:k) :bound)",
++        ),
++        // n2b
++        (
++            "DisjointClasses(:K0 :Z) SubClassOf(ObjectSomeValuesFrom(:k :T2) ObjectUnionOf(:T1 :Z))",
++            "DisjointClasses(:K0 :Z) ",
++            "",
++        ),
++        // n2
++        (
++            "DisjointClasses(:K0 :Z) SubClassOf(ObjectIntersectionOf(:K0 ObjectSomeValuesFrom(:k :T2)) ObjectUnionOf(:T1 :Z))",
++            "DisjointClasses(:K0 :Z) ",
++            "",
++        ),
++        // n1
++        (
++            "DisjointClasses(:K0 :Z) SubClassOf(ObjectIntersectionOf(:T2 :K1) ObjectAllValuesFrom(ObjectInverseOf(:k) ObjectUnionOf(:T1 :Z)))",
++            "DisjointClasses(:K0 :Z) ",
++            "",
++        ),
++        // n1b
++        (
++            "DisjointClasses(:K0 :Z) SubClassOf(ObjectIntersectionOf(:K1 :T2) ObjectAllValuesFrom(ObjectInverseOf(:k) ObjectUnionOf(:T1 :Z)))",
++            "DisjointClasses(:K0 :Z) ",
++            "",
++        ),
+     ] {
+         for (replacement, expected) in [
+             (positive.to_owned(), set(&["G2", "P", "PM", "Q", "X"])),
+diff --git a/crates/owl-dl-tableau/src/hyper.rs b/crates/owl-dl-tableau/src/hyper.rs
+index 53e8d5dea62c42550f46b0c1532589848a79b6a4..b7b2d43cd3d362c530ddc704a17ca45ffe46ea57 100644
+--- a/crates/owl-dl-tableau/src/hyper.rs
++++ b/crates/owl-dl-tableau/src/hyper.rs
+@@ -1690,6 +1690,9 @@ pub struct ClauseIndexes {
+     /// only this list instead of every clause at every node. Ascending order ⇒
+     /// the MRV first-found tie-break is identical to the old full scan.
+     nonhorn: Vec<(usize, Option<ClassId>)>,
++    // #754: keep disjunctions out of Horn event dispatch. Only edge
++    // returns with class alternatives can participate in the scoped guard.
++    return_choices: hashbrown::HashMap<ClassId, SmallVec<[usize; 1]>>,
+     /// What [`HyperEngine::compute_visible_nominals`] reads from these base
+     /// clauses, computed once and shared by every engine built on this index.
+     /// Classify builds an engine per class and per pair, so scanning every
+@@ -1968,6 +1971,9 @@ pub struct ClauseIndexDelta {
+     pos_first_target_trigger: Vec<(usize, Vec<usize>)>,
+     empty_body: Vec<usize>,
+     nonhorn: Vec<(usize, Option<ClassId>)>,
++    // #754: keep disjunctions out of Horn event dispatch. Only edge
++    // returns with class alternatives can participate in the scoped guard.
++    return_choices: hashbrown::HashMap<ClassId, SmallVec<[usize; 1]>>,
+     /// Pairwise disjointness contributed by the extra clauses (the per-pair
+     /// `¬sup` clash pair; advisor B4 — consulted alongside the shared base
+     /// set, never cloned into it).
+@@ -2004,6 +2010,7 @@ impl ClauseIndexDelta {
+ trait ClauseIndexSink {
+     fn push_match_plan(&mut self, ci: usize, plan: Option<ClauseMatchPlan>);
+     fn push_nonhorn(&mut self, ci: usize, anchor: Option<ClassId>);
++    fn push_return_choice(&mut self, c: ClassId, ci: usize);
+     fn push_empty_body(&mut self, ci: usize);
+     fn push_x_trigger(&mut self, key: usize, ci: usize);
+     fn push_succ_trigger(&mut self, key: usize, ci: usize);
+@@ -2055,6 +2062,9 @@ impl ClauseIndexSink for ClauseIndexes {
+     fn push_nonhorn(&mut self, ci: usize, anchor: Option<ClassId>) {
+         self.nonhorn.push((ci, anchor));
+     }
++    fn push_return_choice(&mut self, c: ClassId, ci: usize) {
++        self.return_choices.entry(c).or_default().push(ci);
++    }
+     fn push_empty_body(&mut self, ci: usize) {
+         self.empty_body.push(ci);
+     }
+@@ -2090,6 +2100,9 @@ impl ClauseIndexSink for ClauseIndexDelta {
+     fn push_nonhorn(&mut self, ci: usize, anchor: Option<ClassId>) {
+         self.nonhorn.push((ci, anchor));
+     }
++    fn push_return_choice(&mut self, c: ClassId, ci: usize) {
++        self.return_choices.entry(c).or_default().push(ci);
++    }
+     fn push_empty_body(&mut self, ci: usize) {
+         self.empty_body.push(ci);
+     }
+@@ -2139,6 +2152,15 @@ fn index_one_clause<S: ClauseIndexSink>(
+             _ => None,
+         });
+         sink.push_nonhorn(ci, anchor);
++        if cl.head.iter().all(|atom| matches!(atom, Atom::Class(..)))
++            && cl.body.iter().any(|atom| matches!(atom, Atom::Role(..)))
++        {
++            for atom in &cl.body {
++                if let Atom::Class(c, _) = atom {
++                    sink.push_return_choice(*c, ci);
++                }
++            }
++        }
+         return;
+     }
+     if cl.body.is_empty() {
+@@ -3200,7 +3222,7 @@ impl<'c> HyperEngine<'c> {
+ 
+     /// #754: callers have established child label inclusion. For equal
+     /// children require equal parents, since a second delivery can still
+-    /// arrive. For strict inclusion check possible backwards obligations
++    /// arrive. For strict inclusion check only direct backwards obligations
+     /// from surplus blocker labels. This is a guard, not a model certificate.
+     fn parent_labels_match(
+         &self,
+@@ -3246,22 +3268,20 @@ impl<'c> HyperEngine<'c> {
+                     }
+                 }
+             }
+-        }
+-        // Non-Horn clauses bypass the ordinary trigger lists. Check
+-        // their child anchors once per candidate, not per surplus label.
+-        for &(ci, anchor) in self
+-            .indexes
+-            .nonhorn
+-            .iter()
+-            .chain(&self.extra_indexes.nonhorn)
+-        {
+-            if let Some(label) = anchor
+-                && blocker.has(label)
+-                && !child.has(label)
+-                && self.may_deliver_parent_label(ci, edge, label, blocker, parent, candidate)
+-            {
+-                *obligation = true;
+-                return false;
++            for choices in [
++                &self.indexes.return_choices,
++                &self.extra_indexes.return_choices,
++            ] {
++                if let Some(ids) = choices.get(&surplus) {
++                    for &ci in ids {
++                        if self
++                            .may_deliver_parent_label(ci, edge, surplus, blocker, parent, candidate)
++                        {
++                            *obligation = true;
++                            return false;
++                        }
++                    }
++                }
+             }
+         }
+         true
+@@ -3285,12 +3305,11 @@ impl<'c> HyperEngine<'c> {
+         if let [Atom::Exists(role, filler, var) | Atom::AtLeast(role, Some(filler), 1.., var)] =
+             clause.head.as_slice()
+         {
+-            // The parent is already a successor along the reverse edge.
+-            // A matching maximum forces the existential witness to be it.
++            // The reverse edge and the witness must both count toward
++            // the same maximum, possibly on a common super-role.
+             return missing(filler)
+-                && role_matches(edge.flip(), *role, self.sub_roles.as_ref())
+                 && matches!(clause.body.as_slice(), [Atom::Class(label, v)] if *label == surplus && v == var)
+-                && self.has_return_maximum(surplus, *role);
++                && self.has_return_maximum(surplus, edge.flip(), *role);
+         }
+         let Some(Atom::Class(_, target)) = clause.head.first() else {
+             return false;
+@@ -3338,7 +3357,7 @@ impl<'c> HyperEngine<'c> {
+         trigger
+     }
+ 
+-    fn has_return_maximum(&self, trigger: ClassId, role: Role) -> bool {
++    fn has_return_maximum(&self, trigger: ClassId, reverse: Role, witness: Role) -> bool {
+         let key = trigger.index() as usize;
+         let delta = &self.extra_indexes.x_trigger;
+         let extra = ClauseIndexDelta::trigger_pos(delta, key).map(|i| &delta[i].1);
+@@ -3352,7 +3371,9 @@ impl<'c> HyperEngine<'c> {
+                 let cl = self.clause(ci);
+                 matches!((cl.body.as_slice(), cl.head.as_slice()),
+                 ([Atom::Class(label, v)], [Atom::AtMost(r, None, 1, w)])
+-                    if *label == trigger && v == w && *r == role)
++                    if *label == trigger && v == w
++                        && role_matches(reverse, *r, self.sub_roles.as_ref())
++                        && role_matches(witness, *r, self.sub_roles.as_ref()))
+             })
+     }
+ 
+@@ -16150,6 +16171,136 @@ mod block_cache_parity_tests {
+         assert!(engine.is_blocked(child), "both pairs now match");
+     }
+ 
++    /// Exercise the blocking decision itself. A wrong rejection can
++    /// leave the final ontology answer unchanged and still cost a search.
++    #[test]
++    fn scoped_returns_respect_alternatives_and_inverse_limits_across_indexes() {
++        let [seed, trigger, dst, alt] = [0, 1, 2, 3].map(ClassId::new);
++        let edge = Role::Named(RoleId::new(0));
++        let rejects_on = |role, base: &[DlClause], extra: &[DlClause], parent: &[ClassId]| {
++            let e = HyperEngine::new_with_prebuilt_extras(
++                base,
++                extra,
++                seed,
++                std::sync::Arc::new(build_clause_indexes(base, None)),
++                std::sync::Arc::new(build_disjoint_pairs(base)),
++                build_clause_index_delta(base.len(), extra, None),
++            );
++            let mut roles = owl_dl_core::role_hierarchy::RoleHierarchyBuilder::with_roles(4);
++            roles.add_sub_role(RoleId::new(0), RoleId::new(2));
++            roles.add_sub_role(RoleId::new(1), RoleId::new(2));
++            let mut e = e.with_sub_roles_keep_index(roles.build());
++            e.equal_parent_labels = true;
++            let child = e.new_node();
++            let blocker = e.new_node();
++            e.nodes[child.index()].parent_role = Some(role);
++            e.add_label(blocker, trigger, DepSet::EMPTY);
++            let mut obligation = false;
++            let mut refused = false;
++            let allowed = e.parent_labels_match(
++                child,
++                blocker,
++                parent,
++                &[seed, dst, alt],
++                &mut obligation,
++                &mut refused,
++            );
++            assert!(
++                !refused,
++                "a surplus label must not count as an equal-child refusal"
++            );
++            assert_eq!(obligation, !allowed);
++            obligation
++        };
++        let rejects = |base: &[DlClause], extra: &[DlClause], parent: &[ClassId]| {
++            rejects_on(edge, base, extra, parent)
++        };
++        let choice = [DlClause {
++            body: vec![Atom::Role(edge, X, 1), Atom::Class(trigger, 1)],
++            head: vec![Atom::Class(dst, X), Atom::Class(alt, X)],
++        }];
++        assert!(rejects(&[], &choice, &[seed]));
++        assert!(rejects(&choice, &[], &[seed]));
++        assert!(!rejects(&[], &choice, &[seed, alt]));
++        assert!(!rejects(&choice, &[], &[seed, dst]));
++
++        // The surplus trigger is the second class atom, after the parent premise.
++        let mut second = choice;
++        second[0].body.insert(0, Atom::Class(seed, X));
++        assert!(rejects(&second, &[], &[seed]));
++        assert!(rejects(&[], &second, &[seed]));
++
++        let unary = |head| {
++            [DlClause {
++                body: vec![Atom::Class(trigger, X)],
++                head: vec![head],
++            }]
++        };
++        let witness = unary(Atom::Exists(edge.flip(), dst, X));
++        let bound = unary(Atom::AtMost(edge.flip(), None, 1, X));
++        let sibling = unary(Atom::Exists(Role::Inverse(RoleId::new(1)), dst, X));
++        let shared = unary(Atom::AtMost(Role::Inverse(RoleId::new(2)), None, 1, X));
++        assert!(rejects(&sibling, &shared, &[seed]));
++        // The witness still counts toward role 2's bound, but the reverse
++        // of a generating edge on role 3 does not.
++        let outside = Role::Named(RoleId::new(3));
++        assert!(!rejects_on(outside, &sibling, &shared, &[seed]));
++        assert!(!rejects(&sibling, &bound, &[seed]));
++        let unrelated = unary(Atom::Exists(Role::Inverse(RoleId::new(3)), dst, X));
++        assert!(!rejects(&unrelated, &shared, &[seed]));
++        assert!(rejects(&witness, &bound, &[seed]));
++        assert!(rejects(&bound, &witness, &[seed]));
++        assert!(!rejects(&witness, &bound, &[seed, dst]));
++        assert!(!rejects(
++            &unary(Atom::Exists(edge, dst, X)),
++            &bound,
++            &[seed]
++        ));
++        for limit in [
++            Atom::AtMost(edge, None, 1, X),
++            Atom::AtMost(edge.flip(), Some(alt), 1, X),
++            Atom::AtMost(edge.flip(), None, 2, X),
++        ] {
++            assert!(!rejects(&witness, &unary(limit), &[seed]));
++        }
++    }
++
++    /// #661 / #754: the copy gets the blocker's child labels but keeps
++    /// its own parent. A surplus on the older parent cannot meet a premise.
++    #[test]
++    fn conjunctive_return_checks_both_endpoints_and_the_signed_role() {
++        let role = Role::Named(RoleId::new(0));
++        let [seed, trigger, other, guard, dst] = [0, 1, 2, 3, 4].map(ClassId::new);
++        let clauses = [DlClause {
++            body: vec![
++                Atom::Class(guard, X),
++                Atom::Class(other, 1),
++                Atom::Role(role, X, 1),
++                Atom::Class(trigger, 1),
++            ],
++            head: vec![Atom::Class(dst, X)],
++        }];
++        let mut engine = HyperEngine::new(&clauses, seed).with_double_blocking();
++        let blocker = engine.new_node();
++        let check = |e: &HyperEngine<'_>, edge, parent: &[ClassId]| {
++            e.may_deliver_parent_label(
++                0,
++                edge,
++                trigger,
++                &e.nodes[blocker.index()],
++                parent,
++                &[guard, dst],
++            )
++        };
++        engine.add_label(blocker, trigger, DepSet::EMPTY);
++        assert!(!check(&engine, role, &[guard]));
++        engine.add_label(blocker, other, DepSet::EMPTY);
++        assert!(!check(&engine, role, &[]));
++        assert!(!check(&engine, role.flip(), &[guard]));
++        assert!(check(&engine, role, &[guard]));
++        assert!(!check(&engine, role, &[guard, dst]));
++    }
++
+     /// #754: growing the child consumes a backwards trigger, then consumes
+     /// the last surplus label. Both the negative memo and the positive
+     /// witness must agree with the scan across these transitions.
+diff --git a/docs/known-limitations/wedge-stacked-delivery.md b/docs/known-limitations/wedge-stacked-delivery.md
+index d492be8388772ea345a47befa88de3bf48036004..d1eb4cd6e21ea73c74143776a11790e646b0b0d4 100644
+--- a/docs/known-limitations/wedge-stacked-delivery.md
++++ b/docs/known-limitations/wedge-stacked-delivery.md
+@@ -27,7 +27,8 @@ the guard applies two rules.
+   For an indexed disjunction of named classes, a choice on the older parent matters
+   only if the younger parent has no disjunct yet. An existential on the
+   reverse edge can also deliver its filler when the same trigger imposes
+-  an unqualified maximum of one on that role. The guard refuses reuse and
++  an unqualified maximum of one on a role that covers both the reverse
++  edge and the witness role. The guard refuses reuse and
+   leaves inference and branch selection to the normal rules.
+ 
+ When the child gains a surplus class, that class no longer distinguishes
+@@ -52,24 +53,47 @@ these variants from `stacked.ofn`. The disjunctive example includes
+ `DisjointClasses(:K0 :Z)`. Without that constraint the parent may choose
+ `Z`, and HermiT finds all classes satisfiable. The test keeps that case
+ as a control. Run `scripts/check-wedge-754.py` with `--rewrites` to
+-compare the four pairs across multiple ladder shapes and depths.
+-
+-### Known misses
+-
+-The four reviewed rewrites pass, but equivalent disjunctions can still
+-miss P, PM, Q and X with the guard on. HermiT reports all five including
+-G2. With K0 disjoint from Z, the following give only G2 in the review:
+-
+-- n2b: `∃k.T2 ⊑ T1 ⊔ Z`
+-- n2: `K0 ⊓ ∃k.T2 ⊑ T1 ⊔ Z`
+-- n1 and n1b: `T2 ⊓ K1 ⊑ ∀k⁻.(T1 ⊔ Z)` in either conjunct order.
+-
+-The non-Horn scan uses the first X class atom as its index. It can miss
+-a surplus label on another variable or later in the body, or a rule with
+-no such index. The reverse witness check requires the same trigger,
+-identical role and an unqualified maximum of one. It does not cover a
+-superclass bound (`Mx ⊑ ≤1 k⁻`), `InverseFunctionalObjectProperty(:k)`
+-or a qualified bound (`≤1 k⁻.K`).
++compare eight return rules and their controls on four bases at five
++depths, for 320 cases.
++
++### Disjunctions without a surplus anchor on X
++
++The ordinary non-Horn index uses the first class atom on X to filter
++branch choices. That atom can be absent, belong to the parent or already
++hold on both children. The scoped blocking check needs to find a surplus
++child label wherever it occurs in the body. It now looks up candidate
++rules by every body class, in both the base and query delta. The existing
++matcher then checks the signed edge, the premises on their respective
++endpoints and the alternatives already present on the actual parent.
++Refusing a block leaves the disjunctive choice open.
++
++With K0 disjoint from Z these rewrites of the same rung must recover
++G2, P, PM, Q and X. Removing the disjointness makes every named class
++satisfiable in each control.
++
++- n2b uses `∃k.T2 ⊑ T1 ⊔ Z` with no class anchor on the parent.
++- n2 uses `K0 ⊓ ∃k.T2 ⊑ T1 ⊔ Z` with the anchor on the parent.
++- n1 and n1b use `T2 ⊓ K1 ⊑ ∀k⁻.(T1 ⊔ Z)` in both conjunct orders.
++
++### A common bound on two signed roles
++
++The witness role and reverse edge can be different subproperties of
++one bounded role. In the stacked fixture, let k and witness both be
++subproperties of bound. Replace the return rung by
++`T2 ⊑ ∃witness⁻.T1 ⊓ ≤1 bound⁻`. Both neighbours count at the T2 node,
++so the parent must carry T1. Reversing only the k inclusion breaks this
++argument. HermiT finds all five empty classes in the first case and none
++in the reversed control.
++
++### Remaining limitations
++
++The guard checks one generating edge. It does not cover joins across
++multiple edges.
++
++The reverse witness check requires the same trigger for generation
++and the unqualified maximum. It does not cover a superclass bound
++(`Mx ⊑ ≤1 k⁻`), `InverseFunctionalObjectProperty(:k)` or a qualified
++bound (`≤1 k⁻.K`).
+ 
+ With both flags on, `g363n-case-00292` and `g363u-case-00604` timed out
+ at 120 seconds in the review net before the #808 safeguard. Generating
+diff --git a/scripts/check-wedge-754.py b/scripts/check-wedge-754.py
+index b3a43085fc7e4f0daa838c1e3e597c47537358ba..8f1bc70719a442732458a440cfbf5fbc8561b144 100644
+--- a/scripts/check-wedge-754.py
++++ b/scripts/check-wedge-754.py
+@@ -37,17 +37,22 @@ def cases(directory):
+ 
+ 
+ def rewrites(directory):
+-    """Four bases × five depths × four positive/negative return pairs."""
++    """Four bases × five depths × eight positive/negative return pairs."""
+     rung = "SubClassOf(:T2 ObjectAllValuesFrom(ObjectInverseOf(:k) :T1))"
+     returns = {
+         "child": "SubClassOf(ObjectIntersectionOf(:T2 :K1) ObjectAllValuesFrom(ObjectInverseOf(:k) :T1))",
+         "choice": "DisjointClasses(:K0 :Z) SubClassOf(:T2 ObjectAllValuesFrom(ObjectInverseOf(:k) ObjectUnionOf(:T1 :Z)))",
+         "unique": "SubClassOf(:T2 ObjectIntersectionOf(ObjectSomeValuesFrom(ObjectInverseOf(:k) :T1) ObjectMaxCardinality(1 ObjectInverseOf(:k))))",
+         "parent": "SubClassOf(ObjectIntersectionOf(:K0 ObjectSomeValuesFrom(:k :T2)) :T1)",
++        "n2b": "DisjointClasses(:K0 :Z) SubClassOf(ObjectSomeValuesFrom(:k :T2) ObjectUnionOf(:T1 :Z))",
++        "n2": "DisjointClasses(:K0 :Z) SubClassOf(ObjectIntersectionOf(:K0 ObjectSomeValuesFrom(:k :T2)) ObjectUnionOf(:T1 :Z))",
++        "n1": "DisjointClasses(:K0 :Z) SubClassOf(ObjectIntersectionOf(:T2 :K1) ObjectAllValuesFrom(ObjectInverseOf(:k) ObjectUnionOf(:T1 :Z)))",
++        "n1b": "DisjointClasses(:K0 :Z) SubClassOf(ObjectIntersectionOf(:K1 :T2) ObjectAllValuesFrom(ObjectInverseOf(:k) ObjectUnionOf(:T1 :Z)))",
+     }
+     controls = {
+         "child": returns["child"].replace(":K1", ":Z"),
+-        "choice": returns["choice"].replace("DisjointClasses(:K0 :Z) ", ""),
++        **{key: returns[key].replace("DisjointClasses(:K0 :Z) ", "")
++           for key in ("choice", "n1", "n1b", "n2", "n2b")},
+         "unique": returns["unique"].replace("Cardinality(1", "Cardinality(2"),
+         "parent": returns["parent"].replace(":K0", ":Z"),
+     }
+@@ -110,7 +115,7 @@ if __name__ == "__main__":
+     parser = argparse.ArgumentParser(description=__doc__)
+     for arg in ("base", "head", "robot"):
+         parser.add_argument(arg)
+-    parser.add_argument("--rewrites", action="store_true", help="run the 160 return variants instead")
++    parser.add_argument("--rewrites", action="store_true", help="run the 320 return variants instead")
+     args = parser.parse_args()
+     with tempfile.TemporaryDirectory() as tmp:
+         for fixture in (rewrites if args.rewrites else cases)(Path(tmp)):

@@ -1,0 +1,228 @@
+diff --git a/crates/owl-dl-tableau/src/hyper.rs b/crates/owl-dl-tableau/src/hyper.rs
+index a0916d6a57c1eb18c75e27246e4fa7635ea0d8a9..982da6c17fbc13d1df6da2513ed4ce676e6718fc 100644
+--- a/crates/owl-dl-tableau/src/hyper.rs
++++ b/crates/owl-dl-tableau/src/hyper.rs
+@@ -1696,6 +1696,8 @@ pub struct ClauseIndexes {
+     /// only this list instead of every clause at every node. Ascending order ⇒
+     /// the MRV first-found tie-break is identical to the old full scan.
+     nonhorn: Vec<(usize, Option<ClassId>)>,
++    /// Optional reverse lookup for MRV. Keep the original list for other readers.
++    nonhorn_by_anchor: Option<Box<NonHornIndex>>,
+     // #754: keep disjunctions out of Horn event dispatch. Only edge
+     // returns with class alternatives can participate in the scoped guard.
+     return_choices: hashbrown::HashMap<ClassId, SmallVec<[usize; 1]>>,
+@@ -1725,6 +1727,36 @@ pub struct ClauseIndexes {
+ /// A `nonhorn` index entry: `(clause id, anchor)`.
+ type NonHornEntry = (usize, Option<ClassId>);
+ 
++/// A clause has exactly one anchor or belongs to the unconditional bucket.
++/// Store clause ids, never node state, so merges and backtracking require no invalidation.
++#[derive(Debug, Clone, Default)]
++struct NonHornIndex {
++    by_class: hashbrown::HashMap<ClassId, Vec<usize>>,
++    unconditional: Vec<usize>,
++}
++
++impl NonHornIndex {
++    fn push(&mut self, ci: usize, anchor: Option<ClassId>) {
++        match anchor {
++            Some(c) => self.by_class.entry(c).or_default().push(ci),
++            None => self.unconditional.push(ci),
++        }
++    }
++
++    fn gather(&self, labels: &[ClassId], out: &mut Vec<NonHornEntry>) {
++        out.clear();
++        // None means no further anchor test is needed. Node labels are unique.
++        out.extend(self.unconditional.iter().map(|&ci| (ci, None)));
++        for label in labels {
++            if let Some(bucket) = self.by_class.get(label) {
++                out.extend(bucket.iter().map(|&ci| (ci, None)));
++            }
++        }
++        // Label order is unrelated to clause order. MRV ties keep the first candidate.
++        out.sort_unstable_by_key(|entry| entry.0);
++    }
++}
++
+ /// #480: the disjunctive clauses with a nominal disjunct on `X`, for the nominal
+ /// range `(start, count)` (see [`ClauseIndexes::nominal_disj`]).
+ #[derive(Debug, Clone)]
+@@ -2078,6 +2110,9 @@ impl ClauseIndexSink for ClauseIndexes {
+     }
+     fn push_nonhorn(&mut self, ci: usize, anchor: Option<ClassId>) {
+         self.nonhorn.push((ci, anchor));
++        if let Some(index) = &mut self.nonhorn_by_anchor {
++            index.push(ci, anchor);
++        }
+     }
+     fn push_return_choice(&mut self, c: ClassId, ci: usize) {
+         self.return_choices.entry(c).or_default().push(ci);
+@@ -2324,6 +2359,9 @@ fn index_one_clause<S: ClauseIndexSink>(
+ #[must_use]
+ pub fn build_clause_indexes(clauses: &[DlClause], sym: Option<&RoleHierarchy>) -> ClauseIndexes {
+     let mut ix = ClauseIndexes::default();
++    if std::env::var_os("RUSTDL_NONHORN_INDEX").is_some_and(|v| v == "1") {
++        ix.nonhorn_by_anchor = Some(Box::default());
++    }
+     for (ci, cl) in clauses.iter().enumerate() {
+         index_one_clause(&mut ix, ci, cl, sym);
+     }
+@@ -7225,6 +7263,7 @@ impl<'c> HyperEngine<'c> {
+             let lazy = self.block_lazy_check;
+             // Owned, so the lazy `is_blocked` (`&mut self`) can run inside the scan.
+             let extra_nonhorn = self.extra_indexes.nonhorn.clone();
++            let mut candidates = Vec::new();
+             let mut counted = Vec::new();
+             'node: for idx in 0..self.nodes.len() {
+                 if self.open_scan_deadline_passed(idx) {
+@@ -7247,7 +7286,13 @@ impl<'c> HyperEngine<'c> {
+                 // ≥ base_len and ascending, so the combined scan order equals
+                 // the full-rebuild scan order.
+                 let nonhorn = std::sync::Arc::clone(&self.indexes);
+-                for &(ci, anchor) in nonhorn.nonhorn.iter().chain(extra_nonhorn.iter()) {
++                let base = if let Some(index) = &nonhorn.nonhorn_by_anchor {
++                    index.gather(&self.nodes[idx].labels, &mut candidates);
++                    &candidates
++                } else {
++                    &nonhorn.nonhorn
++                };
++                for &(ci, anchor) in base.iter().chain(extra_nonhorn.iter()) {
+                     if let Some(a) = anchor
+                         && !self.nodes[node.index()].has(a)
+                     {
+@@ -15227,6 +15272,134 @@ mod tests {
+         );
+     }
+ 
++    #[test]
++    fn nonhorn_index_preserves_filtered_order_after_appends() {
++        let mut ix = ClauseIndexes {
++            nonhorn_by_anchor: Some(Box::default()),
++            ..ClauseIndexes::default()
++        };
++        // Include repeated anchors, unanchored clauses, multiple X atoms and Horn gaps.
++        for ci in 0..96 {
++            let body = match ci % 5 {
++                0 => vec![],
++                1 => vec![Atom::Role(Role::Named(RoleId::new(0)), X, 1)],
++                _ => vec![Atom::Class(cls(7 - ci % 8), X), Atom::Class(cls(0), X)],
++            };
++            let mut head = vec![Atom::Class(cls(9), X)];
++            if ci % 7 != 0 {
++                head.push(Atom::Class(cls(10), X));
++            }
++            index_extra_clause(&mut ix, ci as usize, &DlClause { body, head }, None);
++        }
++        let mut got = Vec::new();
++        for mask in 0..256 {
++            let labels: Vec<_> = (0..8).filter(|i| mask & (1 << i) != 0).map(cls).collect();
++            ix.nonhorn_by_anchor
++                .as_ref()
++                .expect("index enabled for this test")
++                .gather(&labels, &mut got);
++            let want = ix
++                .nonhorn
++                .iter()
++                .filter(|(_, a)| a.is_none_or(|c| labels.contains(&c)))
++                .map(|x| x.0);
++            assert!(got.iter().map(|x| x.0).eq(want), "mask {mask}");
++        }
++    }
++
++    #[test]
++    fn nonhorn_index_matches_scan_with_ties_extras_and_restore() {
++        use std::sync::Arc;
++        let disj = |a, b| DlClause {
++            body: vec![Atom::Class(cls(a), X)],
++            head: vec![Atom::Class(cls(b), X), Atom::Class(cls(b + 1), X)],
++        };
++        let base = [disj(3, 10), disj(1, 12), disj(3, 14)];
++        let extra = [disj(1, 16)];
++        for lazy in [true, false] {
++            for refuted in [true, false] {
++                let run = |indexed: bool| {
++                    let mut ix = build_clause_indexes(&base, None);
++                    ix.nonhorn_by_anchor = indexed.then(|| {
++                        let mut rev = Box::<NonHornIndex>::default();
++                        for &(ci, anchor) in &ix.nonhorn {
++                            rev.push(ci, anchor);
++                        }
++                        rev
++                    });
++                    let mut e = HyperEngine::new_with_prebuilt_extras(
++                        &base,
++                        &extra,
++                        cls(1),
++                        Arc::new(ix),
++                        Arc::new(build_disjoint_pairs(&base)),
++                        build_clause_index_delta(base.len(), &extra, None),
++                    )
++                    .with_mrv_ordering();
++                    e.block_lazy_check = lazy;
++                    e.mrv_refuted = refuted;
++                    let root = e.root_node();
++                    let mut trace = vec![e.find_open_disjunction()];
++                    let saved = e.save();
++                    for c in [3, 10, 12, 14, 16] {
++                        e.add_label(root, cls(c), DepSet::EMPTY);
++                        trace.push(e.find_open_disjunction());
++                    }
++                    e.restore(saved);
++                    trace.push(e.find_open_disjunction());
++                    trace
++                };
++                let expected = run(false);
++                assert_eq!(
++                    expected
++                        .iter()
++                        .map(|p| p.as_ref().map(|x| x.0))
++                        .collect::<Vec<_>>(),
++                    [Some(1), Some(0), Some(1), Some(2), Some(3), None, Some(1)]
++                );
++                assert_eq!(run(true), expected);
++            }
++        }
++    }
++
++    #[test]
++    fn nonhorn_index_preserves_role_bindings_and_unanchored_candidates() {
++        let role = Role::Named(RoleId::new(0));
++        let body = Atom::Role(role, X, 1);
++        let head = vec![Atom::Class(cls(8), 1), Atom::Class(cls(9), 1)];
++        let clauses = [
++            DlClause {
++                body: vec![body, Atom::Class(cls(3), X)],
++                head: head.clone(),
++            },
++            DlClause {
++                body: vec![body],
++                head,
++            },
++        ];
++        let run = |indexed: bool| {
++            let mut e = HyperEngine::new(&clauses, cls(1)).with_mrv_ordering();
++            let ix = std::sync::Arc::make_mut(&mut e.indexes);
++            ix.nonhorn_by_anchor = indexed.then(|| {
++                let mut rev = Box::<NonHornIndex>::default();
++                for &(ci, anchor) in &ix.nonhorn {
++                    rev.push(ci, anchor);
++                }
++                rev
++            });
++            let root = e.root_node();
++            let child = e.new_node();
++            e.derive_role_edge(role, root, child, DepSet::EMPTY);
++            let first = e.find_open_disjunction().expect("role-only disjunction");
++            e.add_label(root, cls(3), DepSet::EMPTY);
++            let second = e.find_open_disjunction().expect("anchored disjunction");
++            assert_eq!((first.0, second.0), (1, 0));
++            assert_eq!(first.2.as_slice(), &[(1, child)]);
++            (first, second)
++        };
++        assert_eq!(run(false), run(true));
++    }
++
+     #[test]
+     fn mrv_ordering_picks_fewest_live_disjunct_clause() {
+         // Root node labelled A. Two open disjunctive clauses:

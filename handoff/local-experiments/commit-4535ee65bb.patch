@@ -1,0 +1,225 @@
+diff --git a/crates/owl-dl-core/src/convert.rs b/crates/owl-dl-core/src/convert.rs
+index 4d462dd6e3d263c5ce5102f52c1aeb91f9d993ac..9912507c4d61f46baab297e77a29f8d2ce67bff2 100644
+--- a/crates/owl-dl-core/src/convert.rs
++++ b/crates/owl-dl-core/src/convert.rs
+@@ -235,6 +235,12 @@ pub fn is_dkey_iri(iri: &str) -> bool {
+     iri.starts_with(DKEY_IRI_PREFIX)
+ }
+ 
++/// Whether this key denotes the entire `owl:real` value space.
++#[must_use]
++pub fn is_real_dkey(iri: &str) -> bool {
++    iri == data_values::REAL
++}
++
+ /// Public single-point decode of an INTEGER `DKey` IRI into its inclusive
+ /// `(min, max)` bounds (`None` = unbounded on that side). Returns `None`
+ /// for any non-integer-bucket or malformed `DKey` IRI. Primitive bounds
+diff --git a/crates/owl-dl-datatypes/src/lib.rs b/crates/owl-dl-datatypes/src/lib.rs
+index 857c19fabd305d8142e06387e2ef49fcc9d0960f..ec4a981705d658039b2a9f86610a3ccfa43ef5ff 100644
+--- a/crates/owl-dl-datatypes/src/lib.rs
++++ b/crates/owl-dl-datatypes/src/lib.rs
+@@ -57,6 +57,9 @@ pub enum CardSat {
+ /// datatype's value space, so no `≤n` over one can constrain another's values.
+ #[derive(Clone, Debug, PartialEq, Eq)]
+ pub enum CardRange {
++    /// Bare `owl:real` participates in family checks. Its values include
++    /// irrationals, so it cannot share the decimal counting interval.
++    Real,
+     /// `xsd:integer` and its subtypes (discrete interval).
+     Int(IntInterval),
+     /// `xsd:string` / `DataOneOf`-of-strings, and string-language keys (#722 stage 3b):
+@@ -121,7 +124,8 @@ impl CardRange {
+             | CardRange::DoubleSet(_)
+             | CardRange::Bool(_)
+             | CardRange::Uri(_)
+-            | CardRange::IntUnion(_) => None,
++            | CardRange::IntUnion(_)
++            | CardRange::Real => None,
+         }
+     }
+ 
+@@ -144,7 +148,8 @@ impl CardRange {
+             | CardRange::DoubleSet(_)
+             | CardRange::Bool(_)
+             | CardRange::Uri(_)
+-            | CardRange::IntUnion(_) => None,
++            | CardRange::IntUnion(_)
++            | CardRange::Real => None,
+         }
+     }
+ 
+@@ -167,7 +172,8 @@ impl CardRange {
+             | CardRange::DoubleSet(_)
+             | CardRange::Bool(_)
+             | CardRange::Uri(_)
+-            | CardRange::IntUnion(_) => None,
++            | CardRange::IntUnion(_)
++            | CardRange::Real => None,
+         }
+     }
+ 
+@@ -190,7 +196,8 @@ impl CardRange {
+             | CardRange::DoubleSet(_)
+             | CardRange::Bool(_)
+             | CardRange::Uri(_)
+-            | CardRange::IntUnion(_) => None,
++            | CardRange::IntUnion(_)
++            | CardRange::Real => None,
+         }
+     }
+ 
+@@ -213,7 +220,8 @@ impl CardRange {
+             | CardRange::DoubleSet(_)
+             | CardRange::Bool(_)
+             | CardRange::Uri(_)
+-            | CardRange::IntUnion(_) => None,
++            | CardRange::IntUnion(_)
++            | CardRange::Real => None,
+         }
+     }
+ 
+@@ -236,7 +244,8 @@ impl CardRange {
+             | CardRange::DoubleSet(_)
+             | CardRange::Bool(_)
+             | CardRange::Uri(_)
+-            | CardRange::IntUnion(_) => None,
++            | CardRange::IntUnion(_)
++            | CardRange::Real => None,
+         }
+     }
+ 
+diff --git a/crates/owl-dl-reasoner/src/lib.rs b/crates/owl-dl-reasoner/src/lib.rs
+index 7a6773423b6f1754ce96f065b19c85cec213bd37..a5e5155959d749d8687b72d555d9d1f1cd533624 100644
+--- a/crates/owl-dl-reasoner/src/lib.rs
++++ b/crates/owl-dl-reasoner/src/lib.rs
+@@ -13785,7 +13785,9 @@ fn build_dkey_range_map(
+         if !owl_dl_core::is_dkey_iri(iri) {
+             continue;
+         }
+-        if let Some((min, max)) = owl_dl_core::decode_integer_dkey(iri) {
++        if owl_dl_core::convert::is_real_dkey(iri) {
++            map.insert(class_id, owl_dl_datatypes::CardRange::Real);
++        } else if let Some((min, max)) = owl_dl_core::decode_integer_dkey(iri) {
+             map.insert(
+                 class_id,
+                 owl_dl_datatypes::CardRange::Int(owl_dl_datatypes::IntInterval { min, max }),
+@@ -18696,6 +18698,7 @@ Prefix(owl:=<http://www.w3.org/2002/07/owl#>)\n";
+                 CardRange::DateTimeSet(x) => x.capacity(),
+                 CardRange::Bool(x) => x.capacity(),
+                 CardRange::IntUnion(x) => x.capacity(),
++                CardRange::Real => None,
+             }
+         }
+         let ranges = [
+diff --git a/crates/owl-dl-reasoner/tests/cross_family_count.rs b/crates/owl-dl-reasoner/tests/cross_family_count.rs
+index 68f5c11992cddd5bd1a2e964b0a9f5dbab57bd15..2931b0c28ff0106aad16e752946ba9e6fc59951d 100644
+--- a/crates/owl-dl-reasoner/tests/cross_family_count.rs
++++ b/crates/owl-dl-reasoner/tests/cross_family_count.rs
+@@ -349,6 +349,11 @@ SubClassOf(:C ObjectIntersectionOf(DataAllValuesFrom(:d rdfs:Literal) ObjectComp
+ 
+ /// `HermiT`: inconsistent, and decided.
+ const INCONSISTENT: &[(&str, &str)] = &[
++    (
++        "f27",
++        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(ObjectProperty(:r)) Declaration(Class(:C)) Declaration(Class(:D)) Declaration(Class(:G)) Declaration(NamedIndividual(:a))
++DataPropertyRange(:d owl:real) ClassAssertion(DataMinCardinality(2 :d DataOneOf("1.0"^^xsd:float "2.0"^^xsd:float)) :a)"#,
++    ),
+     (
+         "f02",
+         r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(ObjectProperty(:r)) Declaration(Class(:C)) Declaration(Class(:D)) Declaration(Class(:G)) Declaration(NamedIndividual(:a))
+@@ -512,7 +517,7 @@ ClassAssertion(DataMinCardinality(1 :d DataOneOf("-0.0"^^xsd:double)) :a)"#,
+ 
+ /// `HermiT`: inconsistent; rustdl reads consistent but with a caveat
+ /// (`data_case_split_risk`: a language-tagged count, a `plain:` or complement filter) or
+-/// a dropped axiom (`owl:real`, a mixed union range), or (#760) an `xsd:dateTimeStamp` filter,
++/// a dropped axiom (a mixed union range), or (#760) an `xsd:dateTimeStamp` filter,
+ /// which has no counting range.
+ const SIGNALLED: &[(&str, &str)] = &[
+     (
+@@ -534,11 +539,6 @@ DataPropertyRange(:d DataComplementOf(xsd:boolean)) ClassAssertion(DataMinCardin
+         "f25",
+         r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(ObjectProperty(:r)) Declaration(Class(:C)) Declaration(Class(:D)) Declaration(Class(:G)) Declaration(NamedIndividual(:a))
+ DataPropertyRange(:d xsd:dateTimeStamp) ClassAssertion(DataMinCardinality(2 :d DataOneOf("1"^^xsd:integer "2"^^xsd:integer)) :a)"#,
+-    ),
+-    (
+-        "f27",
+-        r#"Declaration(DataProperty(:d)) Declaration(DataProperty(:e)) Declaration(ObjectProperty(:r)) Declaration(Class(:C)) Declaration(Class(:D)) Declaration(Class(:G)) Declaration(NamedIndividual(:a))
+-DataPropertyRange(:d owl:real) ClassAssertion(DataMinCardinality(2 :d DataOneOf("1.0"^^xsd:float "2.0"^^xsd:float)) :a)"#,
+     ),
+     (
+         "f30b",
+diff --git a/crates/owl-dl-reasoner/tests/w3c_769.rs b/crates/owl-dl-reasoner/tests/w3c_769.rs
+index b71a3ad72c1ab1da5b4b802f885bf76ec566d92b..824516fd1b1e8c038fbc7e363d7fd7cbd596fc5f 100644
+--- a/crates/owl-dl-reasoner/tests/w3c_769.rs
++++ b/crates/owl-dl-reasoner/tests/w3c_769.rs
+@@ -87,3 +87,27 @@ fn unsupported_inputs_stay_visible() {
+         assert_eq!(ir.dropped.total(), 1, "{src}");
+     }
+ }
++
++#[test]
++fn real_filter_applies_to_subproperties_without_forcing_decimal_membership() {
++    let source = |demand: &str| {
++        format!(
++            "
++        Prefix(:=<http://example.org/>)
++        Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
++        Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
++        Ontology(Declaration(DataProperty(:d)) Declaration(DataProperty(:p))
++          Declaration(NamedIndividual(:a)) SubDataPropertyOf(:d :p)
++          DataPropertyRange(:p owl:real) ClassAssertion({demand} :a))"
++        )
++    };
++    check(&source("DataMinCardinality(2 :d xsd:double)"), false);
++    check(&source("DataMinCardinality(2 :d xsd:integer)"), true);
++    check(&source("DataMaxCardinality(0 :d xsd:double)"), true);
++    check(
++        &source(
++            "ObjectIntersectionOf(DataSomeValuesFrom(:d owl:real) DataMaxCardinality(0 :d xsd:decimal))",
++        ),
++        true,
++    );
++}
+diff --git a/crates/owl-dl-tableau/src/lib.rs b/crates/owl-dl-tableau/src/lib.rs
+index 03eb2b915a00a41f2c087ba0d6267970f83659a9..621b592b8be27d088f373f52ad7e8fc8bade7ce2 100644
+--- a/crates/owl-dl-tableau/src/lib.rs
++++ b/crates/owl-dl-tableau/src/lib.rs
+@@ -4492,6 +4492,8 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
+                 }
+             }
+         }
++        let mut real_filters = Vec::new();
++        let mut real_demands = Vec::new();
+         for &(role, filler, kind, count, dep_label) in &items {
+             // Data-property roles are never inverse; skip inverse roles.
+             let rid = match role {
+@@ -4499,6 +4501,15 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
+                 Role::Inverse(_) => continue,
+             };
+             match self.dkey_range_of(filler) {
++                Some(CardRange::Real) => {
++                    // #769: only the family is known. A real witness need
++                    // not be decimal, and a maximum alone demands no value.
++                    if kind == 1 {
++                        real_filters.push((rid, dep_label));
++                    } else if matches!(kind, 0 | 2) && count > 0 {
++                        real_demands.push((rid, dep_label));
++                    }
++                }
+                 Some(CardRange::Int(iv)) => {
+                     add_set(&mut int_by_role, rid, iv, kind, count, dep_label);
+                 }
+@@ -5003,6 +5014,12 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
+                 }
+             }
+             let (mut filters, mut demands): (Marks, Marks) = (Vec::new(), Vec::new());
++            for (rid, deps) in real_filters {
++                filters.push((rid, Fam::Num, deps.clone()));
++            }
++            for (rid, deps) in real_demands {
++                demands.push((rid, Fam::Num, deps.clone()));
++            }
+             mark(&int_by_role, Fam::Num, &mut filters, &mut demands);
+             mark(&int_set_by_role, Fam::Num, &mut filters, &mut demands);
+             mark(&int_union_by_role, Fam::Num, &mut filters, &mut demands);

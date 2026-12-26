@@ -1,0 +1,904 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index a441a51a58d11bf78e2f33a9156dacb755a9b946..d4ccf0a3c082df9e4de6cfc5704830afd5ecd3e7 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -6,12 +6,33 @@ All notable changes to rustdl are documented here. Format is based on
+ 
+ ## [Unreleased]
+ 
++### Fixed
++- `classify` finds more unsatisfiable classes at the defaults: those where two copied children
++  together break a maximum of one, or complete a disjointness at their parent (#661, #837). This
++  includes the five variants of #765 listed as known misses in 0.8.1.
++
++### Performance
++- Building the EL rules no longer scans every universal restriction for each subclass axiom
++  (#674, #832).
++
++## [0.8.1] — 2026-12-24
++
++Compared with 0.8.0 on the 1,920-file ORE sample: the same 1,770 files finish, with the same
++answers apart from run-to-run variation on one time-limited file (`ore_ont_1509`). Total CPU is
++about 2% lower; galen takes about 9 s instead of 12 s.
++
++### Breaking
++- **`owl_dl_reasoner::ClassificationStats` gained the public fields `wedge_rechecked`,
++  `wedge_changed` and `wedge_undecided`** (#827). A struct literal without
++  `..Default::default()` no longer compiles.
++
+ ### Added
+ - **`RUSTDL_WEDGE_RECHECK_FLAGGED=1`, an optional recheck for `classify` (#754, #765, off by
+   default).** It validates the wedge's satisfiable class answers and decides each flagged class
+   again on the main tableau. This finds the remaining known unsatisfiable classes of #754 and
+   #765. `RUSTDL_WEDGE_RECHECK_MS` sets the time limit per class (default 50, 0 for none). A
+-  recheck that runs out of time keeps the old answer and sets `incomplete`. It does not find
++  recheck that runs out of time keeps the old answer and sets `incomplete`. A class that needs
++  an instance of a class found empty is reported empty too (#829). The recheck does not find
+   missed subsumptions between satisfiable classes. See
+   `docs/known-limitations/wedge-trusted-sat-not-validated.md`.
+ 
+@@ -23,15 +44,19 @@ All notable changes to rustdl are documented here. Format is based on
+   only the generic trusted-`Sat` signals. On the 1,920-file ORE sample, all 1,768 files that
+   finish with the guard on and off have identical answers, and total CPU is 2.4% lower. galen
+   classifies faster, completes, and gains `Femur ⊑ BodySpace`. A few inputs are slower, the
+-  worst about 1.8 times (`ore_ont_6020`), and `ore_ont_8460` now reports `incomplete` with the
+-  same answers. `RUSTDL_WEDGE_EQUAL_PARENT_LABELS=0` restores the old behaviour. Known gaps
+-  are in `docs/known-limitations/wedge-stacked-delivery.md`.
++  worst about 1.8 times (`ore_ont_6020`; `ore_ont_9890` 1.6 times), and a few time-limited files
++  such as `ore_ont_8460` now report `incomplete` with the same answers.
++  `RUSTDL_WEDGE_EQUAL_PARENT_LABELS=0` restores the old behaviour. Known gaps are in `docs/known-limitations/wedge-stacked-delivery.md`.
+ 
+ ### Fixed
+ - When role-chain encoding exceeds its state or output cap, the tableau
+   checks incoming chain prefixes before reusing a node. This corrects false
+   satisfiability answers on the `lp3` fallbacks (#674). The classification
+   wedge is unchanged.
++- On the same fallback, the tableau also checks right- and middle-nested chain prefixes (#823)
++  and restrictions on the source of a chain edge (#830). `sat`, `subclass` and `explain` no
++  longer give false satisfiability answers on those shapes. Rarer shapes are still missed and
++  keep their warning (#674).
+ - Classification also checks inherited witness requirements, directed
+   subproperty paths, inverse ranges and typed return edges when proving
+   a common maximum of one (#765).
+diff --git a/Cargo.lock b/Cargo.lock
+index 1009a9374e93e49ddf5f0f582a7c27bc170f1c46..c9ee6d090a56c798169068da63fcdb0f20ff947d 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -854,7 +854,7 @@ checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
+ 
+ [[package]]
+ name = "owl-dl-bench"
+-version = "0.8.0"
++version = "0.8.1"
+ dependencies = [
+  "anyhow",
+  "clap",
+@@ -873,7 +873,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "owl-dl-cb"
+-version = "0.8.0"
++version = "0.8.1"
+ dependencies = [
+  "hashbrown 0.15.5",
+  "owl-dl-core",
+@@ -881,7 +881,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "owl-dl-cli"
+-version = "0.8.0"
++version = "0.8.1"
+ dependencies = [
+  "anyhow",
+  "clap",
+@@ -898,7 +898,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "owl-dl-core"
+-version = "0.8.0"
++version = "0.8.1"
+ dependencies = [
+  "bitvec",
+  "bumpalo",
+@@ -915,7 +915,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "owl-dl-datatypes"
+-version = "0.8.0"
++version = "0.8.1"
+ dependencies = [
+  "owl-dl-core",
+  "proptest",
+@@ -925,7 +925,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "owl-dl-py"
+-version = "0.8.0"
++version = "0.8.1"
+ dependencies = [
+  "horned-owl",
+  "mimalloc",
+@@ -937,7 +937,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "owl-dl-reasoner"
+-version = "0.8.0"
++version = "0.8.1"
+ dependencies = [
+  "anyhow",
+  "dashmap",
+@@ -957,7 +957,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "owl-dl-saturation"
+-version = "0.8.0"
++version = "0.8.1"
+ dependencies = [
+  "dashmap",
+  "fixedbitset",
+@@ -973,7 +973,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "owl-dl-strings"
+-version = "0.8.0"
++version = "0.8.1"
+ dependencies = [
+  "proptest",
+  "thiserror 2.0.20",
+@@ -981,7 +981,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "owl-dl-tableau"
+-version = "0.8.0"
++version = "0.8.1"
+ dependencies = [
+  "bitvec",
+  "bumpalo",
+@@ -999,7 +999,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "owl-dl-verify"
+-version = "0.8.0"
++version = "0.8.1"
+ dependencies = [
+  "hashbrown 0.15.5",
+  "horned-owl",
+@@ -1415,7 +1415,7 @@ checksum = "08d43f7aa6b08d49f382cde6a7982047c3426db949b1424bc4b7ec9ae12c6ce2"
+ 
+ [[package]]
+ name = "rustdl"
+-version = "0.8.0"
++version = "0.8.1"
+ dependencies = [
+  "horned-owl",
+  "owl-dl-reasoner",
+@@ -1962,7 +1962,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "xtask"
+-version = "0.8.0"
++version = "0.8.1"
+ dependencies = [
+  "anyhow",
+  "clap",
+diff --git a/Cargo.toml b/Cargo.toml
+index 00a59f5d3b538ebbdd696f678f7da3bde7850c9e..4129ccb7e1cabaa417e193e5a9aa33c4ea0acdf6 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -30,7 +30,7 @@ default-members = [
+ ]
+ 
+ [workspace.package]
+-version = "0.8.0"
++version = "0.8.1"
+ edition = "2024"
+ rust-version = "1.88"
+ license = "Apache-2.0 OR MIT"
+@@ -42,15 +42,15 @@ keywords = ["owl", "ontology", "reasoner", "description-logic", "semantic-web"]
+ categories = ["science", "data-structures"]
+ 
+ [workspace.dependencies]
+-owl-dl-core = { path = "crates/owl-dl-core", version = "0.8.0" }
+-owl-dl-saturation = { path = "crates/owl-dl-saturation", version = "0.8.0" }
+-owl-dl-tableau = { path = "crates/owl-dl-tableau", version = "0.8.0" }
+-owl-dl-datatypes = { path = "crates/owl-dl-datatypes", version = "0.8.0" }
+-owl-dl-strings = { path = "crates/owl-dl-strings", version = "0.8.0" }
+-owl-dl-cb = { path = "crates/owl-dl-cb", version = "0.8.0" }
+-owl-dl-verify = { path = "crates/owl-dl-verify", version = "0.8.0" }
+-owl-dl-reasoner = { path = "crates/owl-dl-reasoner", version = "0.8.0" }
+-rustdl = { path = "crates/rustdl", version = "0.8.0" }
++owl-dl-core = { path = "crates/owl-dl-core", version = "0.8.1" }
++owl-dl-saturation = { path = "crates/owl-dl-saturation", version = "0.8.1" }
++owl-dl-tableau = { path = "crates/owl-dl-tableau", version = "0.8.1" }
++owl-dl-datatypes = { path = "crates/owl-dl-datatypes", version = "0.8.1" }
++owl-dl-strings = { path = "crates/owl-dl-strings", version = "0.8.1" }
++owl-dl-cb = { path = "crates/owl-dl-cb", version = "0.8.1" }
++owl-dl-verify = { path = "crates/owl-dl-verify", version = "0.8.1" }
++owl-dl-reasoner = { path = "crates/owl-dl-reasoner", version = "0.8.1" }
++rustdl = { path = "crates/rustdl", version = "0.8.1" }
+ 
+ roxmltree = "0.21"
+ horned-owl = { version = "7.0", default-features = false }
+diff --git a/crates/owl-dl-cli/tests/fixtures/wedge_block_validation/joint_cl_wide.ofn b/crates/owl-dl-cli/tests/fixtures/wedge_block_validation/joint_cl_wide.ofn
+new file mode 100644
+index 0000000000000000000000000000000000000000..cfa6260685044dba6d883ab3affb27f8d45d811d
+--- /dev/null
++++ b/crates/owl-dl-cli/tests/fixtures/wedge_block_validation/joint_cl_wide.ofn
+@@ -0,0 +1,14 @@
++Prefix(:=<http://ex/#>)
++Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
++Ontology(<http://ex/joint_cl_wide>
++SubClassOf(:Q ObjectSomeValuesFrom(:S :P))
++SubClassOf(:P ObjectMinCardinality(4 :U :A1))
++SubClassOf(:P ObjectSomeValuesFrom(:U2 :A2))
++SubClassOf(:A1 ObjectSomeValuesFrom(:W ObjectUnionOf(:D1 :D2)))
++SubClassOf(ObjectSomeValuesFrom(:W :D1) :B1) SubClassOf(ObjectSomeValuesFrom(:W :D2) :B1)
++SubClassOf(:A2 ObjectSomeValuesFrom(:W2 ObjectUnionOf(:E1 :E2)))
++SubClassOf(ObjectSomeValuesFrom(:W2 :E1) :B2) SubClassOf(ObjectSomeValuesFrom(:W2 :E2) :B2)
++SubClassOf(:B1 ObjectSomeValuesFrom(:V :G))
++SubClassOf(:G ObjectSomeValuesFrom(ObjectInverseOf(:T) :P))
++SubClassOf(ObjectIntersectionOf(ObjectSomeValuesFrom(:T :G) ObjectSomeValuesFrom(:U :B1) ObjectSomeValuesFrom(:U2 :B2)) owl:Nothing)
++)
+diff --git a/crates/owl-dl-cli/tests/fixtures/wedge_block_validation/joint_cl_wide_ctl.ofn b/crates/owl-dl-cli/tests/fixtures/wedge_block_validation/joint_cl_wide_ctl.ofn
+new file mode 100644
+index 0000000000000000000000000000000000000000..d8364db30f76fed2f8293dcfe1f8e08817f4ef9f
+--- /dev/null
++++ b/crates/owl-dl-cli/tests/fixtures/wedge_block_validation/joint_cl_wide_ctl.ofn
+@@ -0,0 +1,14 @@
++Prefix(:=<http://ex/#>)
++Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
++Ontology(<http://ex/joint_cl_wide_ctl>
++SubClassOf(:Q ObjectSomeValuesFrom(:S :P))
++SubClassOf(:P ObjectMinCardinality(4 :U :A1))
++SubClassOf(:P ObjectSomeValuesFrom(:U2 :A2))
++SubClassOf(:A1 ObjectSomeValuesFrom(:W ObjectUnionOf(:D1 :D2)))
++SubClassOf(ObjectSomeValuesFrom(:W :D1) :B1) SubClassOf(ObjectSomeValuesFrom(:W :D2) :B1)
++SubClassOf(:A2 ObjectSomeValuesFrom(:W2 ObjectUnionOf(:E1 :E2)))
++SubClassOf(ObjectSomeValuesFrom(:W2 :E1) :B2) SubClassOf(ObjectSomeValuesFrom(:W2 :E2) :B2)
++SubClassOf(:B1 ObjectSomeValuesFrom(:V :G))
++SubClassOf(:G ObjectSomeValuesFrom(ObjectInverseOf(:T) :P))
++SubClassOf(ObjectIntersectionOf(ObjectSomeValuesFrom(:T :G2) ObjectSomeValuesFrom(:U :B1) ObjectSomeValuesFrom(:U2 :B2)) owl:Nothing)
++)
+diff --git a/crates/owl-dl-cli/tests/fixtures/wedge_block_validation/joint_le_wide.ofn b/crates/owl-dl-cli/tests/fixtures/wedge_block_validation/joint_le_wide.ofn
+new file mode 100644
+index 0000000000000000000000000000000000000000..5b3faecedd84ec0657c450f03c64ce2dc8dbc2ab
+--- /dev/null
++++ b/crates/owl-dl-cli/tests/fixtures/wedge_block_validation/joint_le_wide.ofn
+@@ -0,0 +1,14 @@
++Prefix(:=<http://ex/#>)
++Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
++Ontology(<http://ex/joint_le_wide>
++SubClassOf(:Q ObjectSomeValuesFrom(:S :P))
++SubClassOf(:P ObjectMinCardinality(4 :U :A1))
++SubClassOf(:P ObjectSomeValuesFrom(:U :A2))
++SubClassOf(:A1 ObjectSomeValuesFrom(:W ObjectUnionOf(:D1 :D2)))
++SubClassOf(:A2 ObjectSomeValuesFrom(:W ObjectUnionOf(:D1 :D2)))
++SubClassOf(ObjectSomeValuesFrom(:W :D1) :B) SubClassOf(ObjectSomeValuesFrom(:W :D2) :B)
++SubClassOf(:B ObjectSomeValuesFrom(:V :G))
++SubClassOf(:G ObjectSomeValuesFrom(ObjectInverseOf(:T) :P))
++SubClassOf(:G ObjectAllValuesFrom(ObjectInverseOf(:T) ObjectMaxCardinality(1 :U :B)))
++DisjointClasses(:A1 :A2)
++)
+diff --git a/crates/owl-dl-cli/tests/fixtures/wedge_block_validation/joint_le_wide_ctl.ofn b/crates/owl-dl-cli/tests/fixtures/wedge_block_validation/joint_le_wide_ctl.ofn
+new file mode 100644
+index 0000000000000000000000000000000000000000..30d5d88b88002a5d6b11136e51868e60b99f50a4
+--- /dev/null
++++ b/crates/owl-dl-cli/tests/fixtures/wedge_block_validation/joint_le_wide_ctl.ofn
+@@ -0,0 +1,13 @@
++Prefix(:=<http://ex/#>)
++Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
++Ontology(<http://ex/joint_le_wide_ctl>
++SubClassOf(:Q ObjectSomeValuesFrom(:S :P))
++SubClassOf(:P ObjectMinCardinality(4 :U :A1))
++SubClassOf(:P ObjectSomeValuesFrom(:U :A2))
++SubClassOf(:A1 ObjectSomeValuesFrom(:W ObjectUnionOf(:D1 :D2)))
++SubClassOf(:A2 ObjectSomeValuesFrom(:W ObjectUnionOf(:D1 :D2)))
++SubClassOf(ObjectSomeValuesFrom(:W :D1) :B) SubClassOf(ObjectSomeValuesFrom(:W :D2) :B)
++SubClassOf(:B ObjectSomeValuesFrom(:V :G))
++SubClassOf(:G ObjectSomeValuesFrom(ObjectInverseOf(:T) :P))
++SubClassOf(:G ObjectAllValuesFrom(ObjectInverseOf(:T) ObjectMaxCardinality(5 :U :B)))
++)
+diff --git a/crates/owl-dl-cli/tests/wedge_block_validation_cli.rs b/crates/owl-dl-cli/tests/wedge_block_validation_cli.rs
+index 3f317452c3d41928be5618bb310399c78f10763d..780147a462fb56108dda99293c1aac4903c60f22 100644
+--- a/crates/owl-dl-cli/tests/wedge_block_validation_cli.rs
++++ b/crates/owl-dl-cli/tests/wedge_block_validation_cli.rs
+@@ -136,17 +136,40 @@ fn im1_matches_hermit() {
+ }
+ 
+ #[test]
+-#[ignore = "#661: joint_le, two blocked children violate a `≤1` only together; the wedge's Sat is trusted"]
+ fn joint_le_matches_hermit() {
+     assert_hermit("joint_le");
+ }
+ 
+ #[test]
+-#[ignore = "#661: joint_cl, two blocked children violate one two-successor clause together; the wedge's Sat is trusted"]
+ fn joint_cl_matches_hermit() {
+     assert_hermit("joint_cl");
+ }
+ 
++/// Four distinct A1 witnesses allow an equal child to be blocked in
++/// turn. The maximum control permits all five witnesses. The denial
++/// control tests for G2 instead of G on the incoming edge.
++#[test]
++fn joint_readers_cover_blocker_chains_and_satisfiable_controls() {
++    for name in ["joint_le", "joint_cl"] {
++        let want = SENTINELS.iter().find(|(n, _)| *n == name).unwrap().1;
++        for suffix in ["_wide", "_ctl", "_wide_ctl"] {
++            let case = format!("{name}{suffix}");
++            let result = json_args("classify", PAIR_MS, &case);
++            assert_eq!(result["incomplete"], false, "{case}");
++            assert_eq!(result["consistent"], true, "{case}");
++            assert_eq!(
++                unsat(&result),
++                if suffix == "_wide" {
++                    set(want)
++                } else {
++                    set(&[])
++                },
++                "{case}"
++            );
++        }
++    }
++}
++
+ #[test]
+ #[ignore = "#661: d2, a depth-2 body centred at the parent's parent reads the copy; the wedge's Sat is trusted"]
+ fn d2_matches_hermit() {
+@@ -536,10 +559,7 @@ fn each_wrongly_satisfiable_class_is_answered_from_a_flagged_exit() {
+ 
+ /// What the defaults still miss of [`WRONG_CLASSES`] (`HermiT`), with the guard on (#754).
+ const STILL_WRONG: &[(&str, &[&str])] = &[
+-    ("cx1", &["P", "Q"]),
+     ("cx2", &["P", "Q"]),
+-    ("joint_le", &["P", "Q"]),
+-    ("joint_cl", &["P", "Q"]),
+     ("eb1", &["Q"]),
+     ("im1", &["Q"]),
+     ("d2", &["Q"]),
+diff --git a/crates/owl-dl-cli/tests/wedge_recheck_cli.rs b/crates/owl-dl-cli/tests/wedge_recheck_cli.rs
+index 14ec374bc57ebb25a454b5284ab91f2f9710591d..6a1381131caba1dceb537512997e85e7d19f5b6c 100644
+--- a/crates/owl-dl-cli/tests/wedge_recheck_cli.rs
++++ b/crates/owl-dl-cli/tests/wedge_recheck_cli.rs
+@@ -3,10 +3,25 @@ use serde_json::{Value, json};
+ use std::process::Command;
+ 
+ fn classify(name: &str, recheck: bool, cap: bool) -> Value {
++    run_classify(name, recheck, cap, &[])
++}
++
++// Preserve the flagged graph for the hierarchy and budget tests.
++fn flagged_conj_ret(recheck: bool, cap: bool) -> Value {
++    run_classify(
++        "conj_ret",
++        recheck,
++        cap,
++        &[("RUSTDL_WEDGE_EQUAL_PARENT_LABELS", "0")],
++    )
++}
++
++fn run_classify(name: &str, recheck: bool, cap: bool, env: &[(&str, &str)]) -> Value {
+     let mut cmd = Command::new(env!("CARGO_BIN_EXE_rustdl"));
+     for (key, _) in std::env::vars().filter(|(k, _)| k.starts_with("RUSTDL_")) {
+         cmd.env_remove(key);
+     }
++    cmd.envs(env.iter().copied());
+     if recheck {
+         // A debug worker can spend more than 50 ms on a single retry.
+         // Test the answers independently of load and force cuts by node count.
+@@ -52,9 +67,20 @@ fn stacked_delivery_754_recovers_four_classes() {
+     assert_eq!(result["wedge_block_validation"]["changed"], 4);
+ }
+ 
++#[test]
++fn qualified_maximum_detects_conj_ret_without_recheck() {
++    let result = classify("conj_ret", false, false);
++    assert_eq!(result["incomplete"], false);
++    assert_eq!(
++        result["unsatisfiable"],
++        json!(["http://ex.org/A", "http://ex.org/B", "http://ex.org/E"])
++    );
++    assert_eq!(result["direct_subsumptions"], json!([]));
++}
++
+ #[test]
+ fn folded_sibling_765_rebuilds_hierarchy() {
+-    let result = classify("conj_ret", true, false);
++    let result = flagged_conj_ret(true, false);
+     assert_eq!(
+         result["unsatisfiable"],
+         json!(["http://ex.org/A", "http://ex.org/B", "http://ex.org/E"])
+@@ -89,10 +115,10 @@ fn flagged_qualified_max_witnesses_can_be_satisfiable() {
+ 
+ #[test]
+ fn capped_recheck_preserves_answers_and_marks_incomplete() {
+-    let plain = classify("conj_ret", false, true);
++    let plain = flagged_conj_ret(false, true);
+     assert!(plain.get("wedge_block_validation").is_none());
+     assert_eq!(plain["incomplete"], false);
+-    let cut = classify("conj_ret", true, true);
++    let cut = flagged_conj_ret(true, true);
+     assert_eq!(cut["incomplete"], true);
+     for key in ["unsatisfiable", "equivalent_groups", "direct_subsumptions"] {
+         assert_eq!(cut[key], plain[key]);
+diff --git a/crates/owl-dl-saturation/src/lib.rs b/crates/owl-dl-saturation/src/lib.rs
+index 62545084f0616c57c4c0f1e71b81d6f36d1c9838..74edb268da5f9d2be9d8fa73b62ab2a283deb9a0 100644
+--- a/crates/owl-dl-saturation/src/lib.rs
++++ b/crates/owl-dl-saturation/src/lib.rs
+@@ -4604,6 +4604,41 @@ fn collect_el_rules_with_provenance(
+     (rules, tseitin, total_classes, Some(trace))
+ }
+ 
++/// SP-B2b: for direct K ⊑ L, add ∀R.K ⊑ ∀R.L when both keys exist.
++/// Saturation supplies transitivity. Only the original edges participate here.
++fn add_forall_monotonicity_edges(
++    direct: &mut Vec<AtomicSubsumption>,
++    keys: &HashMap<(RoleId, ClassId), ClassId>,
++) {
++    if keys.is_empty() || direct.is_empty() {
++        return;
++    }
++    // A chain encoding can introduce many thousands of universal keys. Group
++    // them once, preserving the old scan's encounter order within each filler.
++    let mut by_filler: HashMap<ClassId, Vec<(RoleId, ClassId)>> = HashMap::new();
++    for (&(role, filler), &key) in keys {
++        by_filler.entry(filler).or_default().push((role, key));
++    }
++
++    let mut edges = Vec::new();
++    for &AtomicSubsumption { sub, sup } in direct.iter() {
++        if sub == sup {
++            continue;
++        }
++        if let Some(bucket) = by_filler.get(&sub) {
++            for &(role, source) in bucket {
++                if let Some(&target) = keys.get(&(role, sup)) {
++                    edges.push(AtomicSubsumption {
++                        sub: source,
++                        sup: target,
++                    });
++                }
++            }
++        }
++    }
++    direct.extend(edges);
++}
++
+ fn collect_el_rules(
+     internal: &InternalOntology,
+     role_super: &HashMap<RoleId, HashSet<RoleId>>,
+@@ -4850,34 +4885,10 @@ fn collect_el_rules(
+         }
+     }
+ 
+-    // SP-B2b: monotonicity edges `ForallAtomicKey(R,K) ⊑ ForallAtomicKey(R,L)` for
+-    // every DIRECT told `K ⊑ L` where both `(R,K)` and `(R,L)` are keys (`∀R.K ⊑
+-    // ∀R.L`, sound for non-inverse `R`). Direct edges suffice — the saturator's
+-    // subsumer transitivity closes chains (`BlandFish⊑Fish⊑Seafood`). Connect
+-    // existing keys only (the target marker must be a defined-class body atom to
+-    // matter). Sound (told ⊆ entailment); FP=0 by construction.
+-    if !tseitin.forall_atomic_key_by_role.is_empty() {
+-        let keys = tseitin.forall_atomic_key_by_role.clone();
+-        let told_direct: Vec<(ClassId, ClassId)> = rules
+-            .atomic_subsumptions
+-            .iter()
+-            .map(|s| (s.sub, s.sup))
+-            .collect();
+-        let mut edges: Vec<AtomicSubsumption> = Vec::new();
+-        for (k, l) in told_direct {
+-            if k == l {
+-                continue;
+-            }
+-            for (&(r, kk), &kc) in &keys {
+-                if kk == k
+-                    && let Some(&lc) = keys.get(&(r, l))
+-                {
+-                    edges.push(AtomicSubsumption { sub: kc, sup: lc });
+-                }
+-            }
+-        }
+-        rules.atomic_subsumptions.extend(edges);
+-    }
++    add_forall_monotonicity_edges(
++        &mut rules.atomic_subsumptions,
++        &tseitin.forall_atomic_key_by_role,
++    );
+     if sat_forall_keys_enabled() {
+         let mut keys: Vec<((RoleId, ClassId), ClassId)> = tseitin
+             .forall_atomic_key_by_role
+@@ -10650,6 +10661,61 @@ Ontology(<http://rustdl.test/test>\n\
+         );
+     }
+ 
++    #[test]
++    fn forall_index_matches_ordered_scan_with_repeated_edges_and_multiple_roles() {
++        let c = ClassId::new;
++        let r = RoleId::new;
++        let keys = HashMap::from([
++            ((r(0), c(0)), c(10)),
++            ((r(0), c(1)), c(11)),
++            ((r(1), c(0)), c(12)),
++            ((r(1), c(1)), c(13)),
++            ((r(2), c(0)), c(14)), // no matching target on this role
++            ((r(3), c(1)), c(15)),
++        ]);
++        let mut direct: Vec<_> = [(0, 1), (0, 0), (2, 1), (0, 1)]
++            .into_iter()
++            .map(|(sub, sup)| AtomicSubsumption {
++                sub: c(sub),
++                sup: c(sup),
++            })
++            .collect();
++        let mut expected = Vec::new();
++        for edge in &direct {
++            for (&(role, filler), &source) in &keys {
++                if edge.sub != edge.sup
++                    && filler == edge.sub
++                    && let Some(&target) = keys.get(&(role, edge.sup))
++                {
++                    expected.push((source, target));
++                }
++            }
++        }
++        assert_eq!(expected.len(), 4);
++        let start = direct.len();
++        add_forall_monotonicity_edges(&mut direct, &keys);
++        assert!(direct[start..].iter().map(|e| (e.sub, e.sup)).eq(expected));
++    }
++
++    #[test]
++    fn forall_index_does_not_feed_generated_edges_back_into_the_join() {
++        let c = ClassId::new;
++        let role = RoleId::new(0);
++        let keys = HashMap::from([
++            ((role, c(0)), c(2)),
++            ((role, c(1)), c(3)),
++            ((role, c(2)), c(4)),
++            ((role, c(3)), c(5)),
++        ]);
++        let mut edges = vec![AtomicSubsumption {
++            sub: c(0),
++            sup: c(1),
++        }];
++        add_forall_monotonicity_edges(&mut edges, &keys);
++        assert_eq!(edges.len(), 2);
++        assert_eq!((edges[1].sub, edges[1].sup), (c(2), c(3)));
++    }
++
+     /// SP-B2b differentiator: the wine/food Course hierarchy via `ForallAtomicKey`.
+     /// `FishCourse ≡ MealCourse ⊓ ∀hasFood.Fish`, `SeafoodCourse ≡ MealCourse ⊓
+     /// ∀hasFood.Seafood`, `Fish ⊑ Seafood` ⟹ `FishCourse ⊑ SeafoodCourse` via
+diff --git a/crates/owl-dl-tableau/src/hyper.rs b/crates/owl-dl-tableau/src/hyper.rs
+index c9dc2e9339840264e83613decb1b3feb3018faba..591716b76315c503d9dab60ba6c593a2c4c74dd6 100644
+--- a/crates/owl-dl-tableau/src/hyper.rs
++++ b/crates/owl-dl-tableau/src/hyper.rs
+@@ -1249,7 +1249,7 @@ pub struct HyperEngine<'c> {
+     /// scan. Later labels can erase it. Conservative across backtracking
+     /// within one decision, never used to decide a block or infer a clash.
+     saw_backwards_obligation: bool,
+-    /// #808: failed scans with at least one equal-child parent mismatch this decision.
++    /// Failed scans with a parent mismatch or joint reader refusal this decision.
+     refused_parent_scans: usize,
+     // Opt-in only on the fresh, deadline-bounded consistency retry.
+     branch_scan_retry: bool,
+@@ -1697,6 +1697,8 @@ pub struct ClauseIndexes {
+     // #754: keep disjunctions out of Horn event dispatch. Only edge
+     // returns with class alternatives can participate in the scoped guard.
+     return_choices: hashbrown::HashMap<ClassId, SmallVec<[usize; 1]>>,
++    /// #661: signed generating role -> (denial, neighbour variable).
++    joint_readers: hashbrown::HashMap<Role, SmallVec<[(usize, Var); 1]>>,
+     /// What [`HyperEngine::compute_visible_nominals`] reads from these base
+     /// clauses, computed once and shared by every engine built on this index.
+     /// Classify builds an engine per class and per pair, so scanning every
+@@ -1981,6 +1983,8 @@ pub struct ClauseIndexDelta {
+     // #754: keep disjunctions out of Horn event dispatch. Only edge
+     // returns with class alternatives can participate in the scoped guard.
+     return_choices: hashbrown::HashMap<ClassId, SmallVec<[usize; 1]>>,
++    /// #661: signed generating role -> (denial, neighbour variable).
++    joint_readers: hashbrown::HashMap<Role, SmallVec<[(usize, Var); 1]>>,
+     /// Pairwise disjointness contributed by the extra clauses (the per-pair
+     /// `¬sup` clash pair; advisor B4 — consulted alongside the shared base
+     /// set, never cloned into it).
+@@ -2016,6 +2020,7 @@ impl ClauseIndexDelta {
+ /// shape contributes.
+ trait ClauseIndexSink {
+     fn push_match_plan(&mut self, ci: usize, plan: Option<ClauseMatchPlan>);
++    fn push_joint_reader(&mut self, role: Role, ci: usize, var: Var);
+     fn push_nonhorn(&mut self, ci: usize, anchor: Option<ClassId>);
+     fn push_return_choice(&mut self, c: ClassId, ci: usize);
+     fn push_empty_body(&mut self, ci: usize);
+@@ -2058,6 +2063,9 @@ impl ClauseIndexes {
+ }
+ 
+ impl ClauseIndexSink for ClauseIndexes {
++    fn push_joint_reader(&mut self, role: Role, ci: usize, var: Var) {
++        self.joint_readers.entry(role).or_default().push((ci, var));
++    }
+     fn push_match_plan(&mut self, ci: usize, plan: Option<ClauseMatchPlan>) {
+         debug_assert_eq!(
+             self.match_plans.len(),
+@@ -2096,6 +2104,9 @@ impl ClauseIndexSink for ClauseIndexes {
+ }
+ 
+ impl ClauseIndexSink for ClauseIndexDelta {
++    fn push_joint_reader(&mut self, role: Role, ci: usize, var: Var) {
++        self.joint_readers.entry(role).or_default().push((ci, var));
++    }
+     fn push_match_plan(&mut self, ci: usize, plan: Option<ClauseMatchPlan>) {
+         debug_assert_eq!(
+             self.base_len + self.match_plans.len(),
+@@ -2149,7 +2160,25 @@ fn index_one_clause<S: ClauseIndexSink>(
+     // Per-clause match plan for ALL clauses (by global clause id) — `match_body`
+     // fires on both Horn (`fire_clause`) and non-Horn (`find_open_disjunction`)
+     // clauses, so this is not gated on `is_horn`.
+-    sink.push_match_plan(ci, build_clause_match_plan(cl));
++    let plan = build_clause_match_plan(cl);
++    if cl.head.is_empty()
++        && let Some(p) = &plan
++        && p.order.len() >= 2
++        && p.filters.is_empty()
++        && p.role_atoms.iter().all(|&(_, from, _)| from == X)
++    {
++        for &(role, _, var) in &p.role_atoms {
++            if p.other_classes.iter().any(|&(_, v)| v == var) {
++                sink.push_joint_reader(role, ci, var);
++                if let Some(h) = sym {
++                    for sub in h.signed_sub_roles(role).filter(|&r| r != role) {
++                        sink.push_joint_reader(sub, ci, var);
++                    }
++                }
++            }
++        }
++    }
++    sink.push_match_plan(ci, plan);
+     if !cl.is_horn() {
+         // Record the disjunctive clause with its first X-class anchor (or
+         // `None`) so `find_open_disjunction` scans only this list and skips
+@@ -3283,10 +3312,76 @@ impl<'c> HyperEngine<'c> {
+         self.node_carries_nominal(self.resolve(np)) || self.node_carries_nominal(self.resolve(mp))
+     }
+ 
++    /// #661: two copies can jointly violate a parent constraint. Even an
++    /// equal child may itself be blocked on a strict superset. Compare the
++    /// contexts *before* accepting equality, without scanning siblings.
++    fn joint_reader(&self, child: &HyperNode, blocker: &HyperNode) -> bool {
++        let (Some(np), Some(mp), Some(edge)) = (child.parent, blocker.parent, child.parent_role)
++        else {
++            return false;
++        };
++        let home = &self.nodes[np.index()];
++        let peer = &self.nodes[mp.index()];
++        // A second qualified witness suffices for ≤1, even under the
++        // same parent. Higher bounds need a count: treating every child
++        // as critical makes wide satisfiable groups branch needlessly.
++        if home.at_most.iter().any(|constraint| {
++            let (role, Some(qualifier), 1) = *constraint else {
++                return false;
++            };
++            !child.has(qualifier)
++                && role_matches(edge, role, self.sub_roles.as_ref())
++                && (blocker.has(qualifier) || (np != mp && !peer.at_most.contains(constraint)))
++        }) {
++            return true;
++        }
++        // A denial needs existence, not multiplicity. On the same parent
++        // a matching sibling already witnesses the arm.
++        if np == mp
++            || home.parent.is_none()
++            || (self.indexes.joint_readers.is_empty()
++                && self.extra_indexes.joint_readers.is_empty())
++        {
++            return false;
++        }
++        let base = &self.indexes.joint_readers;
++        let extra = &self.extra_indexes.joint_readers;
++        base.get(&edge)
++            .into_iter()
++            .chain(extra.get(&edge))
++            .flatten()
++            .any(|&(ci, arm)| {
++                let plan = self.match_plan(ci).expect("indexed denial");
++                if !plan.x_classes.iter().all(|&a| home.has(a))
++                    || plan
++                        .other_classes
++                        .iter()
++                        .all(|&(a, v)| v != arm || child.has(a))
++                {
++                    return false;
++                }
++                // One of the other arms reads back along the generating edge.
++                // A missing arm at the peer can hide a clash at home.
++                plan.role_atoms.iter().any(|&(role, _, var)| {
++                    let reads = |node: &HyperNode| {
++                        node.parent
++                            .zip(node.parent_role)
++                            .is_some_and(|(source, incoming)| {
++                                role_matches(incoming.flip(), role, self.sub_roles.as_ref())
++                                    && plan.other_classes.iter().all(|&(a, v)| {
++                                        v != var || self.nodes[source.index()].has(a)
++                                    })
++                            })
++                    };
++                    var != arm && reads(home) && !reads(peer)
++                })
++            })
++    }
++
+     /// #754: callers have established child label inclusion. For equal
+     /// children require equal parents, since a second delivery can still
+-    /// arrive. For strict inclusion check only direct backwards obligations
+-    /// from surplus blocker labels. This is a guard, not a model certificate.
++    /// arrive. Check joint readers even with equal parents, then direct
++    /// backwards obligations for strict inclusion. This is a guard, not a model certificate.
+     fn parent_labels_match(
+         &self,
+         n: HNode,
+@@ -3299,11 +3394,18 @@ impl<'c> HyperEngine<'c> {
+         if !subset_sorted(parent, candidate) {
+             return false;
+         }
+-        if !self.equal_parent_labels || parent.len() == candidate.len() {
++        if !self.equal_parent_labels {
+             return true;
+         }
+         let child = &self.nodes[n.index()];
+         let blocker = &self.nodes[m.index()];
++        if self.joint_reader(child, blocker) {
++            *refused = true;
++            return false;
++        }
++        if parent.len() == candidate.len() {
++            return true;
++        }
+         if child.labels.len() == blocker.labels.len() {
+             *refused = true;
+             return false;
+@@ -16603,6 +16705,76 @@ mod block_cache_parity_tests {
+         }
+     }
+ 
++    #[test]
++    fn joint_reader_rechecks_cached_pairs_on_signed_subroles() {
++        let [seed, common, guard, qualifier] = [0, 1, 2, 3].map(ClassId::new);
++        let edge = Role::Inverse(RoleId::new(0));
++        let broader = Role::Named(RoleId::new(1));
++        let back = Role::Named(RoleId::new(2));
++        let clauses = [DlClause {
++            body: vec![
++                Atom::Role(back, X, 1),
++                Atom::Class(guard, 1),
++                Atom::Role(broader, X, 2),
++                Atom::Class(qualifier, 2),
++            ],
++            head: vec![],
++        }];
++        for split in 0..=1 {
++            let (base, extra) = clauses.split_at(split);
++            let mut roles = owl_dl_core::role_hierarchy::RoleHierarchyBuilder::with_roles(3);
++            roles.add_signed_sub_role(edge, broader);
++            let hierarchy = roles.build();
++            let mut engine = HyperEngine::new_with_prebuilt_extras(
++                base,
++                extra,
++                seed,
++                std::sync::Arc::new(build_clause_indexes(base, Some(&hierarchy))),
++                std::sync::Arc::new(build_disjoint_pairs(base)),
++                build_clause_index_delta(base.len(), extra, Some(&hierarchy)),
++            )
++            .with_sub_roles_keep_index(hierarchy)
++            .with_double_blocking();
++            engine.equal_parent_labels = true;
++            engine.block_witness_on = true;
++            let source = engine.new_node();
++            let mut path = |root| {
++                let mut parent = root;
++                for role in [back.flip(), edge] {
++                    let child = engine.new_node();
++                    engine.set_parent(child, parent);
++                    engine.nodes[child.index()].parent_role = Some(role);
++                    if let Some(ix) = engine.block_index.as_mut() {
++                        ix.entry(role).or_default().push(child);
++                    }
++                    engine.add_label(child, common, DepSet::EMPTY);
++                    parent = child;
++                }
++                parent
++            };
++            let blocker = path(HNode(0));
++            let child = path(source);
++            assert!(engine.is_blocked(child));
++            assert_eq!(engine.block_witness[child.index()], blocker.0);
++            engine.add_label(source, guard, DepSet::EMPTY);
++            assert!(!engine.is_blocked(child), "only one incoming arm matches");
++            engine.add_label(HNode(0), guard, DepSet::EMPTY);
++            assert!(engine.is_blocked(child), "matching contexts");
++            let parent = engine.nodes[child.index()].parent.expect("generated child");
++            engine.nodes[parent.index()]
++                .at_most
++                .push((broader.flip(), Some(qualifier), 1));
++            assert!(engine.is_blocked(child), "wrong polarity");
++            engine.nodes[parent.index()]
++                .at_most
++                .push((broader, Some(qualifier), 1));
++            assert!(
++                !engine.is_blocked(child),
++                "new maximum invalidates the witness"
++            );
++        }
++    }
++
+     /// #754: isolate parent equality from generation order. A surplus
+     /// label only matters if its return rule reads the generating role.
+     #[test]
+diff --git a/crates/owl-dl-tableau/src/lib.rs b/crates/owl-dl-tableau/src/lib.rs
+index 11cdca78f3c8410c40859d0a37c252a9ab507329..7d23ce116cea8337dc99d8c3b9801f0aaf7d03a8 100644
+--- a/crates/owl-dl-tableau/src/lib.rs
++++ b/crates/owl-dl-tableau/src/lib.rs
+@@ -9662,7 +9662,8 @@ pub fn wedge_nominal_parent_guard_enabled() -> bool {
+ 
+ /// #754, #661: scoped parent equality in wedge pair blocking, default ON.
+ /// Equal children require equal parents. For strict child inclusion,
+-/// check direct backwards obligations. Independent of re-firing. Set
++/// check direct backwards obligations. Both cases guard joint parent
++/// constraints (qualified ≤1 and multi-neighbour denials). Set
+ /// `RUSTDL_WEDGE_EQUAL_PARENT_LABELS=0` to turn it off.
+ #[must_use]
+ pub fn wedge_equal_parent_labels_enabled() -> bool {
+diff --git a/docs/known-limitations/wedge-trusted-sat-not-validated.md b/docs/known-limitations/wedge-trusted-sat-not-validated.md
+index 76e53dc3aefe55c43e9303b5f35e3520f9685cbc..d9a077bc4600c3dea30e8bfffc91234ae755eaa4 100644
+--- a/docs/known-limitations/wedge-trusted-sat-not-validated.md
++++ b/docs/known-limitations/wedge-trusted-sat-not-validated.md
+@@ -41,8 +41,8 @@ run at `--pair-timeout-ms 1000`, where nothing is cut.
+ | fixture | shape | default classify | `HermiT` unsat |
+ |---|---|---|---|
+ | `im1` | `≤` on the parent through `∀U⁻.≤1R` | A G | A G P Q |
+-| `joint_le` | two blocked children violate a `≤1` together | B G | A1 A2 B G P Q |
+-| `joint_cl` | two blocked children violate one clause together | B1 G | A1 B1 G P Q |
++| `joint_le` | two blocked children violate a `≤1` together | A1 A2 B G P Q | A1 A2 B G P Q |
++| `joint_cl` | two blocked children violate one clause together | A1 B1 G P Q | A1 B1 G P Q |
+ | `d2` | depth-2 body centred at the grandparent | A G | A G P Q |
+ | `eb2` | parent edges with different role sets | A G | A G P P1 Q |
+ | `gp4a`, `gp4b` | equality block, depth-3 body | (none) | Q |
+@@ -55,6 +55,26 @@ which those tests assert. Earlier shapes are pinned elsewhere: `inv1t`, `ch2`, `
+ `wedge_consistency_blocks_cli.rs`. More shapes, with `HermiT` oracles, are in the #661 review
+ sweeps (`cx1`, `cx2`, `inv1`, `par1`, `tr`, `eb1`, `d2_named`, `chain1`, `chain2`, `v_mark`).
+ 
++## Joint constraints at the parent
++
++On `joint_le`, two copied children qualify for a maximum of one. The
++disjointness of A1 and A2 prevents their merger. Without disjointness
++a merge is possible, so a failed block alone cannot establish a clash.
++On `joint_cl`, two copies supply the missing B1 and B2 witnesses for a
++clause whose third condition holds on the edge back to G.
++
++The parent-label guard checks live qualified maxima of one and indexes
++multi-neighbour clauses with an empty head by signed child role. For the
++latter it compares the condition on the incoming edge at the two parents.
++An equal child can itself be blocked on a child with more labels, so the
++check also applies to equal children and cached blockers. It refuses
++reuse and leaves expansion, merging and clash detection to the usual rules.
++
++This covers the two fixtures and their four-witness variants. It does
++not count arbitrary higher maxima or validate all combinations of siblings.
++The diagnostic tests turn off the parent-label guard to exercise the
++original invalid graphs.
++
+ ## Signals
+ 
+ - `completeness_guaranteed: false` on every file where this can happen; `trusted_sat_refutations`
+@@ -134,10 +154,11 @@ non-zero `trusted_sat_refutations`. `rustdl sat` and the recheck find them all.
+ - **Stacked delivery (#754):** 11 of the 70 adversarial cases from the #807 and #814
+   reviews. They need a maximum on a superclass, a qualified maximum, an
+   inverse-functional role, an indirect class implication, or a return over several edges.
+-- **Functional self-predecessors (#765):** the clash of `w0724` when
+-  - the role is reflexive or symmetric instead of having an explicit self-loop;
+-  - the maximum of one comes from a universal over an inverse role;
+-  - the `r`-successor is in a subclass of the class, or in an equivalent conjunction.
++
++All 15 functional self-predecessor cases now match at the defaults. The
++qualified maximum check recovers the 16 missing classes across `conj_ret`,
++`maxvia_inv`, `refl`, `sub_ret` and `symm`. Across both groups 44 classes in
++11 of 85 files still require the optional recheck.
+ 
+ The cases and HermiT's answers are on branch `fixtures/codex-754`, in
+ `recheck-754-765/`. The recheck stays off by default. On the 34 ORE files measured in

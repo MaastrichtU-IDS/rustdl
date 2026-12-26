@@ -1,0 +1,287 @@
+diff --git a/docs/assurance/implementation-obligations.md b/docs/assurance/implementation-obligations.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..d81231173e1c398e194b51625987998f5ad5d655
+--- /dev/null
++++ b/docs/assurance/implementation-obligations.md
+@@ -0,0 +1,173 @@
++# Implementation obligations for RustDL
++
++Review baseline `e6dc194` on main, issue #363 package C. Start with the claim
++being made to the caller. A refutation needs every alternative closed. A
++satisfiability answer needs just one branch, but that branch must yield a
++model of the **original** problem. A timeout establishes neither.
++
++## Reference procedure and scope
++
++Use [OWL 2 Direct Semantics](https://www.w3.org/TR/owl2-direct-semantics/)
++for the meaning of the query. For the object fragment expressible in SROIQ,
++use Horrocks, Kutz and Sattler,
++[The Even More Irresistible SROIQ](https://www.cs.ox.ac.uk/people/ian.horrocks/Publications/download/2006/HoKS06a.pdf)
++as the complete mathematical reference (Theorems 9, 14, 16 and 17).
++Check its preconditions, including regular role hierarchies and simple-role
++restrictions, before relying on its termination or completeness argument.
++Assume a fixed import closure and an interpretation-preserving translation.
++Keys, datatype reasoning and any other constructs outside that translation
++need separate arguments. The paper supplies no guarantee for a particular
++RustDL run. This audit found no executable fallback covering the entire calculus.
++
++1. Check consistency of the knowledge base K separately. For satisfiability
++   add a fresh individual of the queried class. For subsumption C ⊑ D use
++   a fresh instance of C ⊓ ¬D. For membership C(a) add (¬C)(a). In each
++   entailment test a model is a counterexample and exhaustion proves entailment.
++2. Apply the calculus reductions and completion rules fairly. Account for role
++   inclusions, inverses, universal restrictions, qualified counts, identity
++   and inequality. Explore all required choices, including admissible merges.
++   Use the calculus's blocking and nominal conditions for termination.
++3. Accept an open completion only with a model construction. Reject only if
++   every possible completion clashes. For classification repeat the relevant
++   tests over the requested signature, then quotient by mutual subsumption.
++   A missing edge in a partial closure cannot discharge a countermodel obligation.
++
++The following are review conditions for replacing these steps. The IDs link
++to individual checks below. Each check samples the condition.
++
++## Where the implementation needs an argument
++
++### Translation and deterministic closure
++
++- **Input1.** Preserve the import closure, signature and interpretation of
++  built-ins. Carry conversion losses through early returns. If the translated
++  problem is provably a weakening, its refutation still refutes the original.
++  Its model may violate a dropped axiom. An arbitrary approximation needs its
++  own proof in each direction.
++- **Normalize1–3.** Push negation through counts with a separate zero case.
++  When naming a qualifier C with Q, show how original models extend and
++  translated models project. For a maximum, every C-successor must be counted,
++  so Q ⊑ C alone is insufficient. Cover C ⊑ Q and preserve the choices for
++  undecided membership (#554). Check both polarities if a name is shared.
++- **Saturate1–2, Publish2.** Each insertion must follow from its premises.
++  Every new combination of premises must eventually reach the agenda, whatever
++  their insertion order. A deadline can leave justified facts usable. To
++  conclude from absence, additionally establish rule coverage for the selected
++  fragment and a drained agenda. Horn-shaped clauses alone establish neither.
++  Review the classifier's fragment gate separately from the public guarantee.
++
++### Equality, branching and undo
++
++- **Equality1–3.** Count distinct domain elements, respecting inequalities.
++  Consider every possible identification needed to satisfy a bound. Transfer
++  labels, edges, negative constraints and dependencies to representatives.
++  For #765, R(x,y) and R(y,y) give two inverse-R neighbours at y. A bound
++  ≤1 on inverse-R **at y** forces x=y, so D(y) gives D(x). Preserve the
++  generating premises. Reversing a loop is harmless, reversing a domain
++  premise can move the bound to the wrong node.
++- **Branch1–3.** Search may skip a choice only if the clash is independent
++  of that choice. Include every witness used in a count and every edge
++  responsible for a clash. In #373 an irreflexive self-edge depended on a
++  merge even though the label did not. Compare backjumping with chronological
++  enumeration on small cases. A depth cut or node cap leaves work outstanding.
++- **Rollback1–2, Cache1–2.** At the next alternative, observable state must
++  agree with the branch point. Reverse trailed changes or restore a snapshot.
++  Rebuild derived indexes as needed. Check pending work, representatives,
++  dependencies, nominal lookup and blocking decisions against a cold replay.
++  Invalidate cached results after changes to any input, including ancestor
++  information and graph generation. Cache parity can reproduce a shared bug.
++
++### Blocking and open proof gaps
++
++A block replaces further expansion by a repeatable piece of a model. Show
++that copying preserves predecessor constraints, incoming edge labels, role
++paths and counts. Keep named individuals shared. Prove a finite bound on
++expansion and fair reconsideration when a merge or late delivery breaks a block.
++
++- **Block1–2, main tableau.** Review the nominal guard and the blocking
++  regime against actual inverse readers and remaining unencoded chains,
++  including readers introduced after encoding. In #674 the capped chain
++  case can report P satisfiable while HermiT finds it unsatisfiable. The
++  per-call counter detects exposure. Require the correct answer or an
++  undecided result before trusting that route.
++- **Block3–4, wedge.** Subset matching can copy extra information from the
++  blocking pair. The [#661 limitation](../known-limitations/wedge-trusted-sat-not-validated.md)
++  still needs a model argument or a stricter condition. Separately, #754
++  needs generation to run again after unblocking. Even with re-firing, the
++  stacked case permits flagged misses. Check all expected classes against
++  the reference and trace late deliveries. Checking only final blocks misses
++  graphs where the last block has disappeared.
++
++### Dispatch, publication and reuse
++
++- **Fallback1–2.** A stalled wedge transfers the original consistency
++  question to the main tableau. Only a justified definitive answer settles
++  it. If that path also stops, preserve the undetermined status. Retain
++  independent input losses even after a successful retry.
++- **Publish1–2.** Audit the PureEl route and all vetoes in
++  `ClassificationStats::completeness_guaranteed` before advertising a complete
++  taxonomy. Keep individual answers and aggregate guarantees separate.
++  A false flag cannot repair a wrong answer. See the [guarantee ledger](completeness-guarantee-ledger.md)
++  and [query surfaces](query-surface-ledger.md).
++- **Revision1–4.** For a fixed configuration, compare each committed EL
++  session revision with fresh conversion and classification of the full
++  edited source. Preserve alternate supports on deletion and fall back to
++  rebuilding when reuse is ineligible. Commit atomically. Separately,
++  `still_holds_after` checks a particular model. Retain an addition such as
++  A ⊓ B ⊑ C even if today's named hierarchy is unchanged. Adding A ⊑ B later
++  can expose A ⊑ C. Unsupported edits must remain unresolved.
++
++## Reading and running the checks
++
++**Answer** checks an expected result on a fixture. **State** checks an
++internal invariant or agreement between paths. **Signal** checks that risk
++or uncertainty is observable, sometimes on a known wrong answer. Never count
++signal passes as correct answers. Anchors abbreviate `crates/owl-dl-<crate>/...`
++and append the Rust function after `#`.
++
++From the repository root with Python 3 and a populated Cargo cache, run
++
++```sh
++python3 scripts/assurance/check_obligations.py
++python3 scripts/assurance/check_obligations.py --run
++```
++
++The first command checks families, IDs and source names. The second resolves
++each test in its Cargo target and runs it separately, offline and locked,
++with inherited `RUSTDL_*` settings removed. The 300-second timeout per command
++is a harness failure. Neither check proves that a test exercises the named
++production function. When replacing an optimization, verify that link with
++a targeted mutation or trace and record any remaining gap.
++
++## Evidence map
++
++| ID | Invariant or risk under test | Production anchor | Test anchor | Evidence |
++|---|---|---|---|---|
++| Input1 | Retain dropped axioms across query entry points. | `core/src/convert.rs#convert_ontology` | `reasoner/tests/query_stats_dropped.rs#every_single_query_path_reports_the_drop` | Signal |
++| Normalize1 | Negating a positive minimum n yields maximum n−1. | `core/src/normalize.rs#to_nnf` | `core/src/normalize.rs#nnf_of_not_min_positive_n_becomes_max_n_minus_one` | Answer |
++| Normalize2 | Negating a zero minimum yields bottom without unsigned subtraction. | `core/src/normalize.rs#to_nnf` | `core/src/normalize.rs#nnf_of_not_min_zero_is_bot` | Answer |
++| Normalize3 | Cover a non-Horn qualifier before counting it under a disjunctive maximum. | `core/src/clause.rs#emit_choose` | `reasoner/tests/max_qualifier_cover_classify.rs#head_disjunct_non_horn_max1_forall` | Answer |
++| Saturate1 | Stop early only with a sound subset of the full closure. | `saturation/src/lib.rs#saturate_with_deadline` | `saturation/src/lib.rs#expired_deadline_aborts_with_a_sound_subset_closure` | State |
++| Saturate2 | With enough work, drain the agenda to the same fixed point. | `saturation/src/lib.rs#saturate_with_deadline` | `saturation/src/lib.rs#generous_deadline_reaches_the_complete_fixpoint` | State |
++| Equality1 | Inverse functionality needs a single shared functional role. | `saturation/src/lib.rs#fire_inverse_func_merge` | `saturation/src/lib.rs#inverse_func_merge_needs_one_shared_functional_role` | Answer |
++| Equality2 | Prove the maximum at the witness with the correct edge direction. | `core/src/clause.rs#add_functional_self_consequences` | `reasoner/tests/functional_self_predecessor.rs#scoped_maximum_and_domain_premise_must_hold_at_the_loop_node` | Answer |
++| Equality3 | A merge decision depends on every witness needed for the count. | `tableau/src/rules.rs#compute_max_merge_deps` | `tableau/src/search.rs#a_choice_point_merge_depends_on_every_witness` | State |
++| Block1 | A nominal cannot be copied as a fresh individual during unravelling. | `tableau/src/lib.rs#nominal_block_guard` | `reasoner/tests/nominal_block_guard.rs#issue_362_q_is_unsatisfiable` | Answer |
++| Block2 | A model relying on a block after chain encoding falls back must be flagged. | `tableau/src/regime.rs#regime` | `reasoner/tests/unencoded_chain_block_stats.rs#a_sat_on_an_unencoded_chain_block_is_counted_per_call` | Signal |
++| Block3 | The wedge may lose a late delivery even with re-firing. Require detection on the stacked case. | `tableau/src/hyper.rs#note_blocked_gen` | `cli/tests/wedge_refire_all_cli.rs#stacked_delivery_is_detected_even_with_refiring` | Signal |
++| Block4 | Report unsafe candidate models when diagnostic validation is enabled. | `tableau/src/hyper.rs#validate_blocks_now` | `cli/tests/wedge_block_validation_cli.rs#the_block_check_flags_every_wrong_file` | Signal |
++| Branch1 | A merge-created irreflexive edge must keep the decision that caused the clash. | `tableau/src/search.rs#search` | `reasoner/tests/self_clash_edge_deps.rs#issue_373_merge_self_loop_is_satisfiable` | Answer |
++| Branch2 | Close a nested disjunction only after exhausting its alternatives. | `tableau/src/hyper.rs#solve_inner` | `tableau/src/hyper.rs#nested_disjunction_exhaustive_failure_is_unsat` | Answer |
++| Branch3 | A depth cut leaves the wedge undecided. | `tableau/src/hyper.rs#solve_inner` | `tableau/src/hyper.rs#shallow_depth_bound_yields_stalled_not_unsat` | State |
++| Rollback1 | Undo a merge without losing the previous witness. | `tableau/src/trail.rs#rollback_to` | `tableau/src/rules.rs#a_rolled_back_merge_restores_the_original_witness` | State |
++| Rollback2 | Rebuild a nominal index if the restored snapshot predates it. | `tableau/src/hyper.rs#restore` | `tableau/src/hyper.rs#nn_index_rebuilds_after_restoring_a_pre_build_snapshot` | State |
++| Cache1 | Blocking results must follow the graph generation after undo. | `tableau/src/lib.rs#invalidate_blocking_memos` | `tableau/src/lib.rs#blocking_verdicts_follow_the_trail_across_generations` | State |
++| Cache2 | Cached wedge blocking must agree with uncached scans on the comparison set. | `tableau/src/hyper.rs#blocked_from_cache` | `tableau/src/hyper.rs#the_caches_change_no_run` | State |
++| Fallback1 | A stalled wedge may be settled by a definitive main tableau decision. | `reasoner/src/lib.rs#classify_inconsistency_precheck_capturing` | `cli/tests/stalled_wedge_consistency_cli.rs#a_stalled_wedge_is_decided_by_the_main_tableau` | Answer |
++| Fallback2 | If the main tableau also gives up, retain undetermined consistency. | `reasoner/src/lib.rs#classify_inconsistency_precheck_capturing` | `cli/tests/stalled_wedge_consistency_cli.rs#a_main_tableau_give_up_keeps_the_kb_undetermined` | Signal |
++| Publish1 | A conversion loss vetoes a complete taxonomy. | `reasoner/src/classify.rs#completeness_guaranteed` | `reasoner/tests/completeness_contract.rs#a_dropped_axiom_voids_the_guarantee` | Signal |
++| Publish2 | Horn clause shape alone cannot certify saturation coverage. | `reasoner/src/classify.rs#saturator_complete_fragment` | `reasoner/tests/completeness_contract.rs#horn_clause_shape_does_not_guarantee_completeness` | Signal |
++| Revision1 | A failed edit leaves the previous committed answers intact. | `reasoner/src/classify/session.rs#commit` | `reasoner/src/classify/session/tests.rs#failed_revision_preserves_committed_answers` | State |
++| Revision2 | Deleting one support can split an equivalence while another support survives. | `reasoner/src/classify/session.rs#advance` | `reasoner/src/classify/session/tests.rs#deletion_splits_equivalence_and_preserves_alternate_support` | Answer |
++| Revision3 | Retain additions that matter only after a later edit. | `verify/src/lib.rs#still_holds_after` | `verify/tests/incremental.rs#unchanged_hierarchy_edit_matters_after_a_later_addition` | State |
++| Revision4 | An unsupported delta cannot be verified. | `verify/src/lib.rs#still_holds_after` | `verify/tests/incremental.rs#delta_with_an_unhandled_form_is_unresolved_never_verified` | Signal |
+diff --git a/docs/rustdl-correctness-assurance-strategy.md b/docs/rustdl-correctness-assurance-strategy.md
+index 57f525c228953ea66e6a7c32766e22a01c5e1e35..32c0981806c081fe4c26b643a1a425fc1f5430bf 100644
+--- a/docs/rustdl-correctness-assurance-strategy.md
++++ b/docs/rustdl-correctness-assurance-strategy.md
+@@ -49,6 +49,8 @@ For deletion-only weakening from O to O′, sound entailment and inconsistency e
+ 
+ ## 3 Assign modular proof obligations
+ 
++The [implementation map](assurance/implementation-obligations.md) connects these obligations to the reference calculus, production functions, runnable tests and open proof gaps (#363 package C).
++
+ Review by semantic boundary, not just by source file. Each boundary needs a written invariant, executable assertions where practical, targeted counterexamples and an accountable reviewer. The goal is a chain from original input to public answer in which no undocumented assumption supplies the missing argument.
+ 
+ | Boundary | Obligation to establish | Evidence to retain |
+diff --git a/scripts/assurance/check_obligations.py b/scripts/assurance/check_obligations.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..af3ff80dd03742f3b5904f227693f5e050a2a689
+--- /dev/null
++++ b/scripts/assurance/check_obligations.py
+@@ -0,0 +1,89 @@
++"""Check the evidence links in the #363 implementation map and optionally run them."""
++import argparse
++import os
++from pathlib import Path
++import re
++import subprocess
++import sys
++
++ROOT = Path(__file__).resolve().parents[2]
++MAP = ROOT / "docs/assurance/implementation-obligations.md"
++REQUIRED = {"Input", "Normalize", "Saturate", "Equality", "Block", "Branch",
++            "Rollback", "Cache", "Fallback", "Publish", "Revision"}
++
++
++def anchor(value):
++    match = re.fullmatch(r"`([a-z-]+)/(src|tests)/([\w/]+)\.rs#(\w+)`", value)
++    if not match:
++        raise ValueError(f"invalid Rust anchor {value}")
++    crate, area, module, name = match.groups()
++    package = "owl-dl-" + crate
++    path = ROOT / "crates" / package / area / (module + ".rs")
++    code = path.read_text(encoding="utf-8")
++    if not re.search(rf"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+{name}\b", code, re.M):
++        raise ValueError(f"missing function {name} in {path}")
++    return package, area, module, name
++
++
++def read_map():
++    rows = {}
++    for line in MAP.read_text(encoding="utf-8").splitlines():
++        if not line.startswith("| "):
++            continue
++        key, claim, production, test, kind = (cell.strip() for cell in line.strip("|").split("|"))
++        if key == "ID":
++            continue
++        if key in rows or not re.fullmatch(r"[A-Z][a-z]+[1-9]\d*", key):
++            raise ValueError(f"duplicate or invalid ID {key}")
++        if not claim or kind not in {"Answer", "Signal", "State"}:
++            raise ValueError(f"{key} needs a claim and evidence type")
++        if anchor(production)[1] != "src":
++            raise ValueError(f"{key} needs a production source path")
++        rows[key] = (kind, anchor(test))
++    missing = REQUIRED - {key.rstrip("0123456789") for key in rows}
++    if missing:
++        raise ValueError(f"missing obligation families {sorted(missing)}")
++    return rows
++
++
++def run_test(test):
++    package, area, module, name = test
++    target = ["--test", module] if area == "tests" else ["--lib"]
++    cmd = ["cargo", "test", "--offline", "--locked", "-p", package, *target]
++    env = {k: v for k, v in os.environ.items() if not k.startswith("RUSTDL_")}
++
++    def cargo(*args):
++        result = subprocess.run([*cmd, *args], cwd=ROOT, env=env, text=True,
++                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=300)
++        if result.returncode:
++            raise RuntimeError(f"{' '.join(result.args)}\n{result.stdout[-3000:]}")
++        return result.stdout
++
++    # Resolve the full path first. A test may spawn another copy of itself.
++    listing = cargo(name, "--", "--list")
++    matches = re.findall(rf"^((?:\w+::)*{name}): test$", listing, re.M)
++    if len(matches) != 1:
++        raise RuntimeError(f"{name} needs exactly one test, found {matches}")
++    output = cargo(matches[0], "--", "--exact", "--test-threads=1", "--format", "pretty")
++    summaries = re.findall(r"^test result: (.*)$", output, re.M)
++    if not summaries or not summaries[-1].startswith("ok. 1 passed; 0 failed; 0 ignored;"):
++        raise RuntimeError(f"{matches[0]} did not pass\n{output[-3000:]}")
++    return matches[0]
++
++
++def main():
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument("--run", action="store_true", help="execute all mapped Cargo tests")
++    args = parser.parse_args()
++    rows = read_map()
++    print(f"{len(rows)} obligations linked across {len(REQUIRED)} required families", flush=True)
++    if args.run:
++        for key, (kind, test) in rows.items():
++            print(key, kind, run_test(test), flush=True)
++
++
++if __name__ == "__main__":
++    try:
++        main()
++    except (ValueError, OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
++        sys.exit(str(exc))

@@ -2012,3 +2012,72 @@ with 95 extended retries.
 HermiT verified all 962 distinct trusted candidate refutations on
 1066 in each run, including one unique to the candidate each time.
 Separate 3 s and 15 s audits confirmed all 101 on 5260 and 98 on 7712.
+
+## Short walk batches and profiling skipped roots
+
+Compared with 4b4c926. The switches and checked-model requirement
+are unchanged. For dense defined roots with live exclusions and no
+direct existential inclusions, the private searches now try plain
+domains 14 and 10. For a batch with a single direct existential,
+try ordered 16 before plain 15. The long-walk split is 1,200/700 ms.
+When less than 60 s remains at tier entry on a constrained large walk,
+use 1,800/100 ms to avoid interrupting the ordered search. If both
+row searches fail for a root with no explicit demands, that short
+walk collects its candidates before focusing on individual parents.
+An unsuccessful batch leaves all candidates available for the
+ordinary second pass. Sparse walks reserve up to 28 s for individual
+roots, still leaving at least 40% for grouping. The per-root cap
+remains 3.5 s. No scheduling decision proves a subsumption.
+
+### Longer matched runs
+
+One baseline and candidate per input and deadline, one Rayon thread
+each. The eight processes started together, overlapping other tests
+for part of the run. The long runs preceded the short-walk refinements.
+They entered grouping with 269–567 s remaining, so neither the
+60 s branch nor the higher sparse reserve changes their policy.
+Both builds produced the same consistency verdict, unsatisfiable
+classes and hierarchy in each comparison. All runs were incomplete.
+Candidate tracing records each skipped root after deadline expiry.
+Elapsed process time exceeded the nominal limits by up to 1.42 s.
+RSS includes the full process. Single runs under contention give
+limited evidence about small differences.
+
+| Budget | ORE | Unvisited roots | Pair timeouts | All markers | Peak MiB |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 300 s | 11196 | 5,606 → 5,647 | 250 → 257 | 9,286 → 9,335 | 373 → 415 |
+| 300 s | 11553 | 7,818 → 7,792 | 14 → 15 | 16,629 → 16,604 | 315 → 366 |
+| 600 s | 11196 | 4,635 → 4,706 | 283 → 302 | 8,257 → 8,352 | 375 → 395 |
+| 600 s | 11553 | 7,123 → 7,108 | 57 → 60 | 15,924 → 15,913 | 348 → 371 |
+
+On both budgets the candidate covered all 5,632 module pairs,
+including the 622 residual and 154 priority pairs, and all 286
+separate frontier exclusions. On 11553 the baseline missed 15
+of the 91 at UBERON_0005030 each time. The candidate spent
+3.09–3.11 s there and 0.29–0.30 s at UBERON_0007289. On 11196
+UBERON_2001950 took 0.54–0.56 s. UBERON_0012133 and UBERON_0012134
+together accounted for 226 root-local timeout markers at each budget.
+At 600 s they generated 224 individual PAIR records plus two
+frontier stops. Distinguish these from unvisited roots.
+
+### What the walk skipped
+
+The rank is the number of saturation subsumers. A finite row can
+exclude many candidate parents while leaving others to test.
+The last three columns count first successful checked rows at each
+domain size in an independent systematic sample of 192 skipped
+roots per trace. See the [reproduction instructions](../scripts/ore-modules/README.md#profiling-roots-skipped-at-the-deadline).
+
+| Budget | ORE | Rank min/median/max | Finite rows | No verdict | Median live in finite rows | 4 | 6 | 10 |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 300 s | 11196 | 23/34/89 | 3,059 | 2,588 | 64 | 0 | 80 | 28 |
+| 600 s | 11196 | 27/36/89 | 2,441 | 2,265 | 70 | 0 | 76 | 36 |
+| 300 s | 11553 | 13/27/76 | 236 | 7,556 | 4 | 0 | 7 | 41 |
+| 600 s | 11553 | 17/29/76 | 136 | 6,972 | 9 | 0 | 4 | 59 |
+
+Grouping took 92–93 s on 11196 and 142–143 s on 11553.
+On 11196, many roots with a model still have wide candidate sets.
+Domain 6 is worth testing for narrowing these rows. On 11553 most
+skipped roots lack a verdict and most sample successes required
+domain 10. The samples differ by deadline. A failed search is
+inconclusive and none of these post-run models enter the timed results.

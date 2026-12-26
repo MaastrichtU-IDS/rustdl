@@ -205,7 +205,9 @@ enum Query {
     Class,
     ParentWitness,
     Regroup,
-    Frontier,
+    Frontier {
+        short: bool,
+    },
     #[cfg(test)]
     Replay,
     #[cfg(test)]
@@ -584,6 +586,10 @@ impl Source {
         Some(self.selection.as_ref()?.demands(self, root))
     }
 
+    pub(super) fn no_explicit_demands(&self, id: ClassId) -> bool {
+        self.indexed_demands(id) == Some((0, 0))
+    }
+
     pub(super) fn mixed_demands(&self, id: ClassId) -> bool {
         self.indexed_demands(id)
             .is_some_and(|(count, distinct)| distinct > 1 && distinct * 4 <= count * 3)
@@ -653,12 +659,13 @@ impl Source {
         id: ClassId,
         end: Instant,
         targets: &HashSet<ClassId>,
+        short: bool,
     ) -> Option<HashSet<ClassId>> {
         self.try_witness(
             id,
             Some(end),
             Some(&|d| !targets.contains(&d)),
-            Query::Frontier,
+            Query::Frontier { short },
         )
     }
 
@@ -1206,14 +1213,16 @@ mod tests {
         let [a, b, c, d] = ["A", "B", "C", "D"].map(|v| s.ids[&key(&s, v)]);
         let end = Instant::now() + Duration::from_secs(3);
         assert!(
-            s.check_frontier(a, Instant::now(), &HashSet::from([c]))
+            s.check_frontier(a, Instant::now(), &HashSet::from([c]), false)
                 .is_none()
         );
         for group in [HashSet::from([b]), HashSet::from([c, d])] {
-            assert!(s.check_frontier(a, end, &group).is_none());
+            assert!(s.check_frontier(a, end, &group, false).is_none());
             assert!(s.cached(a).is_none());
         }
-        let row = s.check_frontier(a, end, &HashSet::from([c])).unwrap();
+        let row = s
+            .check_frontier(a, end, &HashSet::from([c]), false)
+            .unwrap();
         assert!(row.contains(&b) && row.contains(&d) && !row.contains(&c));
         for size in [13, 15] {
             assert!(s.solvers[size].lock().unwrap().is_none());
@@ -1266,6 +1275,74 @@ mod tests {
     }
 
     #[test]
+    fn implicit_and_single_role_batches_preserve_required_parents() {
+        for axiom in [
+            "EquivalentClasses(:A ObjectIntersectionOf(:D ObjectSomeValuesFrom(:r :B)))",
+            "SubClassOf(:A :D) SubClassOf(:A ObjectSomeValuesFrom(:r :B))",
+        ] {
+            let s = fixture(axiom).unwrap();
+            let [a, b, d] = ["A", "B", "D"].map(|v| s.ids[&key(&s, v)]);
+            let end = Instant::now() + Duration::from_secs(3);
+            assert!(
+                s.check_frontier(a, end, &HashSet::from([d]), true)
+                    .is_none()
+            );
+            let row = s.check_frontier(a, end, &HashSet::from([b]), true).unwrap();
+            assert!(row.contains(&a) && row.contains(&d) && !row.contains(&b));
+            for size in [10, 14, 15, 16] {
+                assert!(s.solvers[size].lock().unwrap().is_none());
+            }
+        }
+    }
+
+    // Sample by position across the whole cut, outside the timed classifier.
+    // Rebuild ordinary saturation only. Include even earlier empty classes,
+    // so the exclusion request can be stricter than the actual walk.
+    #[test]
+    #[ignore = "requires a matching ORE input and unvisited trace"]
+    fn profile_unvisited_roots() {
+        let input = std::fs::read(std::env::var_os("RUSTDL_PROFILE_INPUT").unwrap()).unwrap();
+        let trace =
+            std::fs::read_to_string(std::env::var_os("RUSTDL_PROFILE_TRACE").unwrap()).unwrap();
+        let (o, _): (SetOntology<RcStr>, _) =
+            read(&mut Cursor::new(input), Default::default()).unwrap();
+        let ir = convert_ontology(&o).unwrap();
+        let closure = owl_dl_saturation::saturate(&ir);
+        let mut s = Source::build(&o, &ir, None).unwrap();
+        s.compact = true;
+        let roots: Vec<_> = trace
+            .lines()
+            .filter_map(|line| line.strip_prefix("UNVISITED\t"))
+            .map(|line| line.split('\t').next().unwrap())
+            .collect();
+        assert!(!roots.is_empty());
+        let n = roots.len().min(192);
+        for i in 0..n {
+            let iri = roots[(2 * i + 1) * roots.len() / (2 * n)];
+            let id = s.ids[&s.names.m[&format!("<{iri}>")]];
+            let rank = closure.subsumers_count(id);
+            let keep = |d| closure.subsumers_count(d) >= rank || closure.contains(id, d);
+            for (size, ms) in [(4, 20), (6, 40), (10, 100)] {
+                let start = Instant::now();
+                let row = s.try_witness(
+                    id,
+                    Some(start + Duration::from_millis(ms)),
+                    Some(&keep),
+                    Query::Focus(size),
+                );
+                let hit = row.is_some_and(|r| r.contains(&id) && r.into_iter().all(keep));
+                eprintln!(
+                    "PROFILE\t{iri}\t{size}\t{hit}\t{}",
+                    start.elapsed().as_micros()
+                );
+                if hit {
+                    break;
+                }
+            }
+        }
+    }
+
+    #[test]
     fn distinct_role_frontier_keeps_entailed_parents_and_discards_solver() {
         let s = fixture(
             "SubClassOf(:A ObjectSomeValuesFrom(:r :B))
@@ -1275,9 +1352,14 @@ mod tests {
         .unwrap();
         let [a, b, c, d] = ["A", "B", "C", "D"].map(|v| s.ids[&key(&s, v)]);
         let end = Instant::now() + Duration::from_secs(3);
-        assert!(s.check_frontier(a, end, &HashSet::from([b, d])).is_none());
+        assert!(
+            s.check_frontier(a, end, &HashSet::from([b, d]), false)
+                .is_none()
+        );
         assert!(s.cached(a).is_none());
-        let row = s.check_frontier(a, end, &HashSet::from([b, c])).unwrap();
+        let row = s
+            .check_frontier(a, end, &HashSet::from([b, c]), false)
+            .unwrap();
         assert!(row.contains(&a) && row.contains(&d));
         assert!(!row.contains(&b) && !row.contains(&c));
         for size in [11, 12, 14] {
@@ -1300,9 +1382,14 @@ mod tests {
         let end = Instant::now() + Duration::from_secs(3);
         // The ordering puts A first, but element one is fixed outside A.
         // The unrestricted retry can satisfy the nine required A successors.
-        assert!(s.check_frontier(a, end, &HashSet::from([d])).is_none());
+        assert!(
+            s.check_frontier(a, end, &HashSet::from([d]), false)
+                .is_none()
+        );
         assert!(s.cached(a).is_none());
-        let row = s.check_frontier(a, end, &HashSet::from([b])).unwrap();
+        let row = s
+            .check_frontier(a, end, &HashSet::from([b]), false)
+            .unwrap();
         assert!(row.contains(&a) && row.contains(&d) && !row.contains(&b));
         for size in [11, 13] {
             assert!(s.solvers[size].lock().unwrap().is_none());
@@ -1313,7 +1400,10 @@ mod tests {
     #[ignore = "requires ORE 11196, 11553 and release-mode SAT budgets"]
     fn replay_frontier_groups() {
         let dir = std::path::PathBuf::from(std::env::var_os("RUSTDL_ORE_DIR").unwrap());
-        for (id, counts) in [("11196", &[22, 27, 31][..]), ("11553", &[18, 18][..])] {
+        for (id, counts) in [
+            ("11196", &[22, 27, 31][..]),
+            ("11553", &[18, 91, 18, 79][..]),
+        ] {
             let path = dir.join(format!("ore_ont_{id}.owl"));
             let mut s = source(&std::fs::read_to_string(path).unwrap()).unwrap();
             s.compact = true;
@@ -1327,7 +1417,7 @@ mod tests {
                 let class = s.ids[&s.names.m[&format!("<{root}>")]];
                 let start = Instant::now();
                 let row = s
-                    .check_frontier(class, start + Duration::from_secs(2), &targets)
+                    .check_frontier(class, start + Duration::from_secs(2), &targets, true)
                     .unwrap();
                 assert!(row.contains(&class) && row.is_disjoint(&targets));
                 println!(

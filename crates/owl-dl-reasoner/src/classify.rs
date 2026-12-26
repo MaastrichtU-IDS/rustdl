@@ -6402,7 +6402,13 @@ fn classify_top_down_internal_impl(
     }
     let walk_budget = WalkBudget {
         focus: if large_walk && pre_walk_cuts > 0 {
-            FocusPolicy::Extended
+            if global_deadline.is_some_and(|end| {
+                end.saturating_duration_since(t_tier_walk) < std::time::Duration::from_secs(60)
+            }) {
+                FocusPolicy::BatchFirst
+            } else {
+                FocusPolicy::Extended
+            }
         } else {
             FocusPolicy::Standard
         },
@@ -7352,6 +7358,7 @@ enum FocusPolicy {
     #[default]
     Standard,
     Extended,
+    BatchFirst,
 }
 
 // When most labels already have witnesses, grouping can settle many
@@ -7366,7 +7373,9 @@ fn walk_reserve(
     let cap_ms = if witnessed * 2 >= labels {
         (label_ms.saturating_mul(9) / 10).clamp(13_000, 18_500)
     } else {
-        18_500
+        // Sparse rows leave more expensive roots for individual checks.
+        // Leave at least two fifths for grouping even on a short run.
+        28_000
     };
     (remaining * 3 / 5).min(std::time::Duration::from_millis(cap_ms))
 }
@@ -7391,10 +7400,10 @@ impl WalkBudget {
     // slice. Expiry uses the normal incomplete-walk marker. The next
     // root starts a new slice under the original global deadline.
     fn root_deadline(&self, start: Instant, global: Option<Instant>) -> Option<Instant> {
-        if self.focus == FocusPolicy::Extended {
-            global.map(|end| end.min(start + std::time::Duration::from_millis(3500)))
-        } else {
+        if self.focus == FocusPolicy::Standard {
             global
+        } else {
+            global.map(|end| end.min(start + std::time::Duration::from_millis(3500)))
         }
     }
 
@@ -7460,6 +7469,23 @@ fn find_direct_parents_top_down(
     // walk immediately bails. Return one (c,c) marker (invariant-safe: +1 count,
     // +1 id) to flag `c` incomplete. Sound — the partial hierarchy only omits.
     if global_deadline.is_some_and(|gd| Instant::now() >= gd) {
+        if walk_budget.trace && std::env::var_os("RUSTDL_TRACE_UNVISITED").is_some() {
+            let (kind, width, live) = match &label_cache[c] {
+                crate::LabelOracle::Finite(row) => (
+                    "finite",
+                    row.len(),
+                    row.iter().filter(|&&d| candidate(c, d)).count(),
+                ),
+                crate::LabelOracle::Sat { labels, .. } => ("sat", labels.len(), 0),
+                crate::LabelOracle::NoVerdict => ("unknown", 0, 0),
+                crate::LabelOracle::Unsat => ("unsat", 0, 0),
+            };
+            eprintln!(
+                "UNVISITED\t{}\t{}\t{kind}\t{width}\t{live}",
+                reported.iris[c],
+                closure.subsumers_count(c_id)
+            );
+        }
         walk_stops[0].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let cu = u32::try_from(c).expect("class index fits in u32");
         stats.timed_out_pairs += 1;
@@ -7563,8 +7589,18 @@ fn find_direct_parents_top_down(
         }
         // A model need not exclude every live candidate. Share five
         // attempts across the entire root, including failed attempts.
-        let extended = walk_budget.focus == FocusPolicy::Extended;
+        let extended = walk_budget.focus != FocusPolicy::Standard;
         let mut known = row.is_some() || extra.is_some();
+        // On a short walk keep the full frontier together for roots
+        // without explicit successor requirements. If the batch fails
+        // (or is too small), the second pass still tries focused rows.
+        if collecting
+            && !known
+            && walk_budget.focus == FocusPolicy::BatchFirst
+            && source.no_explicit_demands(c_id)
+        {
+            return false;
+        }
         // A small root-only model can leave a cheaper frontier than a
         // model chosen to exclude just the first parent. Give the first
         // rescue domain one bounded attempt before changing the target.
@@ -7632,7 +7668,7 @@ fn find_direct_parents_top_down(
     // Collect only candidates that survived all local model checks.
     // Once the known ancestors have been traversed, try the surviving
     // frontier together before paying for individual tableau calls.
-    let mut defer = walk_budget.focus == FocusPolicy::Extended && local_source.is_some();
+    let mut defer = walk_budget.focus != FocusPolicy::Standard && local_source.is_some();
     let mut pending: Vec<usize> = Vec::new();
     let mut frontier: Vec<usize> = top_level.to_vec();
     // Phase 6: dedupe the walk. Dense subsumer lattices (e.g. GALEN's
@@ -7655,7 +7691,12 @@ fn find_direct_parents_top_down(
                 let targets = pending.iter().map(|&j| reported.class_id(j)).collect();
                 let start = Instant::now();
                 let count = pending.len();
-                if let Some(labels) = source.check_frontier(c_id, end, &targets) {
+                if let Some(labels) = source.check_frontier(
+                    c_id,
+                    end,
+                    &targets,
+                    walk_budget.focus == FocusPolicy::BatchFirst,
+                ) {
                     pending.retain(|&j| {
                         if labels.contains(&reported.class_id(j)) {
                             return true;
@@ -8526,11 +8567,12 @@ EquivalentClasses(:C1 ObjectSomeValuesFrom(:r0 :C4))
     }
 
     #[test]
-    fn walk_reserve_scales_with_label_cost_only_when_enough_rows_are_witnessed() {
+    fn walk_reserve_protects_sparse_walks_and_bounds_grouping_cost() {
         use std::time::Duration;
         let remaining = Duration::from_secs(40);
         let ms = Duration::from_millis;
-        assert_eq!(walk_reserve(remaining, 49, 100, 8_000), ms(18_500));
+        assert_eq!(walk_reserve(remaining, 49, 100, 8_000), ms(24_000));
+        assert_eq!(walk_reserve(ms(80_000), 49, 100, 8_000), ms(28_000));
         assert_eq!(walk_reserve(remaining, 50, 100, 8_000), ms(13_000));
         assert_eq!(walk_reserve(remaining, 70, 100, 18_000), ms(16_200));
         assert_eq!(walk_reserve(remaining, 70, 100, 25_000), ms(18_500));

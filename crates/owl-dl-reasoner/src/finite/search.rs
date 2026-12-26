@@ -730,21 +730,31 @@ pub(super) fn find_with_limit(
         &[(8, 145), (12, 255), (12, 400)]
     } else if let Query::Focus(size) = query {
         &[(size, 800)]
-    } else if query == Query::Frontier {
+    } else if let Query::Frontier { short } = query {
         // Several fillers on one role can require a different domain
         // than a mix of roles with interchangeable successors.
         let (demands, distinct) = role_demands(source, &relevant, root);
         // Independent roles have less successor symmetry to break.
         // Try a plain encoding before allocating the larger domain.
-        ordered_frontier = distinct > 1 && distinct < demands;
+        ordered_frontier = demands == 1 || (distinct > 1 && distinct < demands);
         if distinct > 1 && distinct == demands {
             &[(12, 550), (14, 750), (11, 600)]
+        } else if demands == 1 {
+            // A single explicit successor can hide a deep definition.
+            // Start with more room before retrying without ordering.
+            // In a short walk avoid losing a nearly finished ordered
+            // model to a restart. A failed encoding can still retry.
+            if short {
+                &[(16, 1800), (15, 100)]
+            } else {
+                &[(16, 1200), (15, 700)]
+            }
         } else if ordered_frontier {
             &[(13, 1100), (11, 800)]
         } else if demands > 1 {
             &[(13, 650), (11, 800), (14, 500)]
         } else {
-            &[(13, 400), (15, 1500)]
+            &[(14, 1100), (10, 800)]
         }
     } else if query == Query::Regroup {
         &[(11, 330)]
@@ -779,6 +789,7 @@ pub(super) fn find_with_limit(
     let mut dense = false;
     let mut order_first = false;
     let mut plain_definition = false;
+    let mut implicit_targets = false;
     for (attempt, &(d, ms)) in schedule.iter().enumerate() {
         let portfolio = query == Query::Large && dense;
         if query == Query::Large && attempt == 2 && !portfolio {
@@ -786,7 +797,11 @@ pub(super) fn find_with_limit(
         }
         // For a defined root with no live exclusions the search is
         // just satisfiability. Try a smaller fresh domain before 12.
-        let d = if portfolio && attempt == 1 && plain_definition {
+        // With only implicit successor demands, try two independent
+        // domain sizes for live exclusions instead of ordering size 12.
+        let d = if portfolio && implicit_targets {
+            if attempt == 1 { 14 } else { 10 }
+        } else if portfolio && attempt == 1 && plain_definition {
             11
         } else {
             d
@@ -794,10 +809,10 @@ pub(super) fn find_with_limit(
         let private = portfolio
             || matches!(
                 query,
-                Query::Focus(_) | Query::Rescue | Query::Regroup | Query::Frontier
+                Query::Focus(_) | Query::Rescue | Query::Regroup | Query::Frontier { .. }
             );
-        let ordered =
-            (ordered_frontier && attempt == 0) || (portfolio && (order_first == (attempt == 1)));
+        let ordered = (ordered_frontier && attempt == 0)
+            || (portfolio && !implicit_targets && (order_first == (attempt == 1)));
         // Keep the shorter portfolio unchanged when the caller supplied
         // only the standard row budget. An extended row can spend its
         // extra allowance on the first independent search.
@@ -924,11 +939,14 @@ pub(super) fn find_with_limit(
                 .filter_map(|(t, i, j, v)| (j == d).then_some((t, i, v)));
             query_literals(classes, false, root_lit, root, &on, source, proven)
         };
-        if dense && d == 8 && !order_first && assumptions.len() == base_len {
-            plain_definition = relevant.iter().any(|&i| {
+        if dense && d == 8 && !order_first {
+            let defined = relevant.iter().any(|&i| {
                 let ax = &axs[i];
                 n.v[ax.t] == "EquivalentClasses" && ax.a.iter().any(|x| x.t == root)
             });
+            plain_definition = defined && assumptions.len() == base_len;
+            implicit_targets =
+                defined && !plain_definition && role_demands(source, &relevant, root).0 == 0;
         }
         if private {
             // No further incremental encoding on a private solver.

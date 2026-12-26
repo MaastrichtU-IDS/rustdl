@@ -298,8 +298,11 @@ and 22 at UBERON_2001749 that timed out together in two separate
 walks at e2ed0f2. Two more traces from 7988878 add 27 pairs at
 UBERON_2001843 on 11196 and 18 at UBERON_0003210 on 11553.
 The 11553 manifest also includes the 18 parents excluded in the
-successful UBERON_0005412 batch at 093b78c. All five groups are
-separate from the 154 priority pairs.
+successful UBERON_0005412 batch at 093b78c. The 60 s walk at
+4b4c926 adds all 91 local exclusions for UBERON_0005030 and 79
+for UBERON_0007289. These include candidates cleared before the
+final batch. The seven groups cover 286 pairs, separate from the
+154 priority pairs.
 The original UBERON_2001950 exclusion against Status remains in the
 priority manifest. Run both checks for each ontology using traces produced with
 `RUSTDL_TRACE_PAIRS=1` and `RUSTDL_TRACE_EVIDENCE=1`.
@@ -322,3 +325,29 @@ RUSTDL_FINITE_INDEX=1 RUSTDL_VERIFY_INDEX=1 RUSTDL_COMPACT_SAT=1 \
 
 The test clears shared evidence between groups and checks all requested
 exclusions. Its wall-clock limits make it sensitive to machine load.
+
+## Profiling roots skipped at the deadline
+
+Enable both `RUSTDL_TRACE_PAIRS=1` and `RUSTDL_TRACE_UNVISITED=1`
+in the timed classifier. Each UNVISITED record gives the class IRI,
+saturation subsumer count, oracle kind, label count and number of
+live earlier candidates in a finite row. The last field is meaningful
+only for finite rows. Tracing incurs extra work after the deadline.
+Use the same ontology file for the independent sample.
+
+```sh
+RUSTDL_PROFILE_INPUT="$RUSTDL_ORE_DIR/ore_ont_11196.owl" \
+  RUSTDL_PROFILE_TRACE=after.log RUSTDL_FINITE_INDEX=1 RUSTDL_COMPACT_SAT=1 \
+  RUST_MIN_STACK=33554432 cargo test --release --locked -p owl-dl-reasoner \
+  --lib --features mimalloc-tests profile_unvisited_roots -- --ignored --nocapture \
+  >sample.log 2>&1
+python3 scripts/ore-modules/unvisited.py after.log sample.log
+```
+
+The test takes the midpoint of each of up to 192 equal intervals in
+trace order. It rebuilds ordinary saturation, then asks for a fresh
+model excluding all names at lower saturation counts outside the root's
+closure. It tries domains 4, 6 and 10 for 20, 40 and 100 ms respectively,
+stopping at the first checked row. The probe does not reconstruct the
+hierarchy or use its exact placement filters. A miss is inconclusive.
+The summary script also accepts a trace alone.

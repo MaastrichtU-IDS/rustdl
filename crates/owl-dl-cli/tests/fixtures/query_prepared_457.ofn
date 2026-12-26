@@ -1,0 +1,15 @@
+# Every element is P and has an r-successor in P. Four steps therefore
+# reach P, contradicting the last axiom. The wedge blocks before step four.
+Prefix(:=<http://gen.rustdl/o#>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Ontology(
+Declaration(Class(:C0))
+Declaration(Class(:C1))
+Declaration(ObjectProperty(:r))
+Declaration(Class(:P))
+Declaration(Class(:Q))
+SubClassOf(owl:Thing ObjectUnionOf(:P :Q))
+SubClassOf(:Q owl:Nothing)
+SubClassOf(:P ObjectSomeValuesFrom(:r :P))
+SubClassOf(ObjectSomeValuesFrom(:r ObjectSomeValuesFrom(:r ObjectSomeValuesFrom(:r ObjectSomeValuesFrom(:r :P)))) owl:Nothing)
+)

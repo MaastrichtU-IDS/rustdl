@@ -2,6 +2,7 @@
 //! H4 hypertableau wedge ran with no deadline. It now runs under
 //! `RUSTDL_QUERY_WEDGE_MS` (default 3000) and falls through to the main tableau.
 //!
+//! Four extra choices per node keep the wedge busy after #880.
 //! The query runs on a thread; a regression fails at the receive timeout
 //! instead of hanging the suite (the thread is left behind, so this test has a
 //! file of its own).
@@ -15,7 +16,7 @@ use horned_owl::ontology::set::SetOntology;
 use std::io::Cursor;
 use std::time::Duration;
 
-const HANG: &str = include_str!("../../owl-dl-cli/tests/fixtures/query_wedge_hang_457.ofn");
+const HANG: &str = include_str!("../../owl-dl-cli/tests/fixtures/query_wedge_deadline_457.ofn");
 
 #[test]
 fn is_subclass_of_finishes_on_the_wedge_hang_reproducer() {

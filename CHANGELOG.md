@@ -6,6 +6,18 @@ All notable changes to rustdl are documented here. Format is based on
 
 ## [Unreleased]
 
+### Fixed
+- The experimental parent-label guard now finds disjunctive returns
+  triggered on either endpoint or later in a conjunction. It also checks
+  inverse witnesses bounded by a shared super-role (#754, #661).
+- With the experimental parent-label guard enabled, repeated failed blocking
+  scans can now yield `Stalled` before recursive generation exhausts the
+  event budget (#808). Both reported classifications finish with unbounded
+  timeouts. The guard remains off by default.
+- The experimental parent-label guard (`RUSTDL_WEDGE_EQUAL_PARENT_LABELS`, default off) now
+  covers the four reviewed rewrites of the return rule in stacked deliveries (#754, #661).
+  Both the guard and re-firing remain off by default.
+
 ## [0.8.0] — 2026-12-22
 
 ### Breaking

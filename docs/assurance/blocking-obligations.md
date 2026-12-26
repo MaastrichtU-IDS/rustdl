@@ -232,6 +232,43 @@ P and Q. At defaults both are unsatisfiable. With
 `RUSTDL_NONSIMPLE_MAX_STATES=1` both return `sat` with a warning.
 This distinguishes a signalled fallback miss from a default answer.
 
+### A replacement blocker that expires during replay (#876)
+
+[The 12 axioms](../../crates/owl-dl-cli/tests/fixtures/wedge_block_validation/876_late_maximum.ofn)
+violate W4 on `3451e2cc`. Assume C. In the traced run its S0, S1 and Sq
+successors are P nodes 1, 2 and 3. Their U children are 5, 7 and 9.
+Initially 5 blocks both 7 and 9. Two witness steps through W0 and W1
+deliver A2 to 5, forcing at most one R successor on 1.
+
+On replay 9 loses 5 as a blocker but can still use 7. Neither 2 nor 3
+has the maximum yet. Then 7 expands and delivers the maximum to 2.
+Now neither candidate can block 9. The nominal-free drain discarded
+the skipped generation at 9, so it exited with A0 there and no W0
+witness. The read-only label comparison also missed the difference
+between the parents' maxima (W7). Removing S1 removes the temporary
+replacement.
+
+The default incremental re-seed now records skipped generations on
+edges that can deliver a class or maximum to the parent while that guard is active.
+It rechecks them at a candidate Sat leaf, after open choices close. Expanding 9 forces the same maximum
+on 3. Since Sq is a subproperty of inverse R, both the root and a D
+witness are R successors of 3. Identifying them contradicts C disjoint
+from D. Without disjointness the merge is legal. The test
+`late_maximum_invalidates_the_replacement_blocker` checks both outcomes.
+This does not establish W4 for arbitrary generators or strengthen the
+read-only validator.
+
+In `877_label.ofn` the late consequence is a class L forbidden at the
+Sq successor. On the original #877 branch the read-only validator also
+failed to flag this case. The new index checks every head of one-edge
+rules in both orientations, including signed subroles. Rechecking a skip
+does not consume another #808 scan. The attempt has a separate limit of
+16,384 rechecks across passes and backtracking. Exhaustion stalls the
+attempt. If a weaker retry returns Sat, classification reports incomplete.
+Ordinary generation still pays the original scan cost. Rechecks restore
+both the #808 failed scans and the #868 parent-driven subset. The
+nominal path retains its existing re-fire schedule.
+
 ## Reproduction and review
 
 Run from the repository root with default environment settings.

@@ -168,6 +168,20 @@ const MERGE_CHURN_STRIDE: usize = 256;
 /// `run_reseed_net` may run in a decide with no deadline before it stops with
 /// `Stalled`. See [`HyperEngine::refire_bound_hit`].
 const REFIRE_PASS_CAP: usize = 1024;
+/// #877: independent of the graph-size gate and the #808 scan allowance.
+const REFIRE_CHECK_LIMIT: usize = 16_384;
+
+// Allow diagnostic runs to exhaust the allowance on a small ontology.
+fn refire_check_limit() -> usize {
+    static LIMIT: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *LIMIT.get_or_init(|| {
+        std::env::var("RUSTDL_REFIRE_CHECK_LIMIT")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(REFIRE_CHECK_LIMIT)
+            .min(REFIRE_CHECK_LIMIT)
+    })
+}
 
 /// Upper bound on the back-off interval for intermediate-frame #137 re-seeds
 /// under `RUSTDL_RESEED_AT_LEAF` (see `HyperEngine::solve_inner`).
@@ -1112,7 +1126,7 @@ pub struct SearchStats {
     pub merge_churn_stops: u64,
     /// #620: a #376 re-fire loop of a deadline-free decide ran [`REFIRE_PASS_CAP`]
     /// passes without churning (`HyperEngine::refire_bound_hit`). The verdict was
-    /// `Stalled`.
+    /// `Stalled`. Also counts exhaustion of the independent #877 recheck allowance.
     pub refire_cap_stops: u64,
     /// `solve_at_most` partition-exhaustion probe (`RUSTDL_AT_MOST_EXHAUST_PROBE`,
     /// read-only / verdict-preserving): count of exhaustion clashes where the real
@@ -1296,6 +1310,10 @@ pub struct HyperEngine<'c> {
     saw_backwards_obligation: bool,
     /// Failed scans with a parent mismatch or joint reader refusal this decision.
     refused_parent_scans: usize,
+    /// Rechecks have their own per-attempt limit. Never refund on restore.
+    refire_checks: usize,
+    refire_cut: bool,
+    skip_parent_rechecks: bool,
     /// Failed scans on which the parent obligation guard itself refused.
     parent_driven_scans: usize,
     /// A parent-dominated #808 cut survives restore, as do the scan counts.
@@ -2144,6 +2162,9 @@ impl RefusalHistory {
 /// demands, so that a check meets only demands the two parents differ on.
 #[derive(Debug, Default, Clone)]
 struct ParentObligations {
+    // #876: generation on these edges can become necessary after a
+    // different child delivers a class or maximum to the blocker's parent.
+    delivery_edges: hashbrown::HashSet<Role>,
     maxima: hashbrown::HashMap<(Role, Maximum), Premises>,
     witnesses: hashbrown::HashMap<Role, WitnessRoles>,
 }
@@ -2340,6 +2361,7 @@ trait ClauseIndexSink {
     fn push_nonhorn(&mut self, ci: usize, anchor: Option<ClassId>);
     fn push_return_choice(&mut self, c: ClassId, ci: usize);
     fn push_parent_obligation(&mut self, edge: Role, ci: usize, cl: &DlClause);
+    fn push_delivery_edge(&mut self, edge: Role);
     fn push_empty_body(&mut self, ci: usize);
     fn push_x_trigger(&mut self, key: usize, ci: usize);
     fn push_succ_trigger(&mut self, key: usize, ci: usize);
@@ -2403,6 +2425,9 @@ impl ClauseIndexSink for ClauseIndexes {
     fn push_return_choice(&mut self, c: ClassId, ci: usize) {
         self.return_choices.entry(c).or_default().push(ci);
     }
+    fn push_delivery_edge(&mut self, edge: Role) {
+        self.parent_obligations.delivery_edges.insert(edge);
+    }
     fn push_empty_body(&mut self, ci: usize) {
         self.empty_body.push(ci);
     }
@@ -2449,6 +2474,9 @@ impl ClauseIndexSink for ClauseIndexDelta {
     }
     fn push_return_choice(&mut self, c: ClassId, ci: usize) {
         self.return_choices.entry(c).or_default().push(ci);
+    }
+    fn push_delivery_edge(&mut self, edge: Role) {
+        self.parent_obligations.delivery_edges.insert(edge);
     }
     fn push_empty_body(&mut self, ci: usize) {
         self.empty_body.push(ci);
@@ -2512,6 +2540,30 @@ fn index_one_clause<S: ClauseIndexSink>(
         if let Some(h) = sym {
             for sub in h.signed_sub_roles(edge).filter(|&r| r != edge) {
                 sink.push_parent_obligation(sub, ci, cl);
+            }
+        }
+    }
+    if let Some(p) = &plan
+        && let &[(role, from, to)] = p.role_atoms.as_slice()
+        && from != to
+    {
+        for h in &cl.head {
+            let (Atom::Class(_, target) | Atom::AtMost(_, _, _, target)) = *h else {
+                continue;
+            };
+            if (target == from || target == to)
+                && cl
+                    .body
+                    .iter()
+                    .any(|a| matches!(a, Atom::Class(_, v) if *v != target))
+            {
+                let edge = if from == target { role } else { role.flip() };
+                sink.push_delivery_edge(edge);
+                if let Some(h) = sym {
+                    for sub in h.signed_sub_roles(edge).filter(|&r| r != edge) {
+                        sink.push_delivery_edge(sub);
+                    }
+                }
             }
         }
     }
@@ -2991,24 +3043,112 @@ impl<'c> HyperEngine<'c> {
         deadline: Option<Instant>,
         hard: Option<Instant>,
     ) -> (HyperResult, Self) {
+        Self::probe_level_with_fallback(build, depth, deadline, hard, false)
+    }
+
+    /// Like [`Self::probe_with_fallback`], but a shallow pair probe can
+    /// return a clock stall to iterative deepening for another guarded run.
+    pub fn probe_level_with_fallback(
+        build: impl Fn() -> Self,
+        depth: usize,
+        deadline: Option<Instant>,
+        hard: Option<Instant>,
+        has_deeper_level: bool,
+    ) -> (HyperResult, Self) {
+        Self::probe_attempts(build, deadline, hard, has_deeper_level, |engine, end| {
+            engine.decide_with_deadline(depth, end)
+        })
+    }
+
+    fn probe_attempts(
+        build: impl Fn() -> Self,
+        deadline: Option<Instant>,
+        hard: Option<Instant>,
+        has_deeper_level: bool,
+        mut decide: impl FnMut(&mut Self, Option<Instant>) -> HyperResult,
+    ) -> (HyperResult, Self) {
         let start = Instant::now();
         let budget = deadline.map(|end| end.saturating_duration_since(start));
         let mut dropped_time = std::time::Duration::ZERO;
         let mut engine = build();
-        let mut result = engine.decide_with_deadline(depth, deadline);
-        while result == HyperResult::Stalled
-            && !past(hard)
-            && let Some(guards) = engine.weaker_guards()
-        {
+        let mut result = decide(&mut engine, deadline);
+        let mut cut = false;
+        let mut woke_stall = false;
+        while result == HyperResult::Stalled {
+            // Neither a weaker Sat nor a replay without rechecks should
+            // end deepening when the shallow slice cut a parent check.
+            let parent_timeout = engine.parent_refusals() > 0 && engine.stats().deadline_cut;
+            if parent_timeout && has_deeper_level {
+                engine.dropped_time = dropped_time;
+                return (result, engine);
+            }
+            // On the last level even a completed replay cannot recover
+            // the guarded work cut by the clock.
+            cut |= engine.refire_cut || parent_timeout;
+            woke_stall |= engine.woke_parent_skip();
+            let Some(guards) = engine.weaker_guards().filter(|_| !past(hard)) else {
+                break;
+            };
             drop(engine);
             dropped_time = start.elapsed();
             engine = build();
             engine.set_block_guards(guards);
             let slice_end = budget.map(|slice| Instant::now() + slice);
-            result = engine.decide_with_deadline(depth, earlier(slice_end, hard));
+            result = decide(&mut engine, earlier(slice_end, hard));
         }
         engine.dropped_time = dropped_time;
-        (result, engine)
+        engine.refire_cut = result != HyperResult::Unsat && (engine.refire_cut || cut);
+        if !woke_stall || result == HyperResult::Unsat {
+            return (result, engine);
+        }
+        // Try the original guards once on the pre-recheck schedule.
+        engine.replay_after_wake(result, start, hard, || {
+            let mut replay = build();
+            replay.skip_parent_rechecks = true;
+            let slice_end = budget.map(|slice| Instant::now() + slice);
+            let answer = decide(&mut replay, earlier(slice_end, hard));
+            replay.skip_parent_rechecks = false;
+            (answer, replay)
+        })
+    }
+
+    fn replay_after_wake(
+        mut self,
+        fallback: HyperResult,
+        start: Instant,
+        hard: Option<Instant>,
+        run: impl FnOnce() -> (HyperResult, Self),
+    ) -> (HyperResult, Self) {
+        if !past(hard) {
+            let replay_start = Instant::now();
+            let (answer, mut replay) = run();
+            if answer != HyperResult::Stalled {
+                replay.dropped_time = replay_start.duration_since(start);
+                replay.refire_cut = answer == HyperResult::Sat
+                    && (self.refire_cut || fallback == HyperResult::Stalled);
+                return (answer, replay);
+            }
+            self.dropped_time += replay_start.elapsed();
+        }
+        // The deadline prevented replay or replay stalled. Keep the
+        // fallback graph, but its weaker Sat cannot clear the cut.
+        self.refire_cut |= fallback == HyperResult::Sat;
+        (fallback, self)
+    }
+
+    /// Did a late parent recheck wake work in this attempt? The alternative
+    /// re-fire net also counts wakes, but never runs the late check.
+    #[must_use]
+    pub fn woke_parent_skip(&self) -> bool {
+        !self.refire_all && self.stats.refire_done != 0
+    }
+
+    /// Parent rechecks exhausted their allowance, a parent-guarded run
+    /// timed out even if replay completed, or only one of fallback and
+    /// required replay reached Sat. Unsat clears the signal.
+    #[must_use]
+    pub fn refire_cut(&self) -> bool {
+        self.refire_cut
     }
 
     /// The time [`Self::probe_with_fallback`] spent on attempts it dropped
@@ -3058,6 +3198,9 @@ impl<'c> HyperEngine<'c> {
             folded_sibling_guard: crate::wedge_folded_sibling_enabled(),
             saw_backwards_obligation: false,
             refused_parent_scans: 0,
+            refire_checks: 0,
+            refire_cut: false,
+            skip_parent_rechecks: false,
             parent_driven_scans: 0,
             parent_scan_stalled: false,
             sibling_steps: None,
@@ -3207,6 +3350,9 @@ impl<'c> HyperEngine<'c> {
             folded_sibling_guard: crate::wedge_folded_sibling_enabled(),
             saw_backwards_obligation: false,
             refused_parent_scans: 0,
+            refire_checks: 0,
+            refire_cut: false,
+            skip_parent_rechecks: false,
             parent_driven_scans: 0,
             parent_scan_stalled: false,
             sibling_steps: None,
@@ -5996,9 +6142,53 @@ impl<'c> HyperEngine<'c> {
         }
     }
 
+    // #877: only recheck parent deliveries after all choices have closed.
+    // A wakeup queues real work, so run the ordinary search again before
+    // accepting Sat. Never restart a branch or replenish its budgets.
+    fn recheck_parent_skips(&mut self) -> Result<bool, ()> {
+        let mut woke = false;
+        for n in std::mem::take(&mut self.blocked_gen) {
+            self.blocked_gen_mark[n.index()] = false;
+            if n.index() >= self.nodes.len() || self.resolve(n) != n {
+                continue;
+            }
+            if self.refire_checks >= refire_check_limit() {
+                self.refire_cut = true;
+                self.stats.refire_cap_stops += 1;
+                return Err(());
+            }
+            self.refire_checks += 1;
+            let charged = (self.refused_parent_scans, self.parent_driven_scans);
+            let still = self.is_blocked(n);
+            (self.refused_parent_scans, self.parent_driven_scans) = charged;
+            if still {
+                self.stats.refire_skipped += 1;
+                self.note_blocked_gen(n);
+            } else {
+                self.stats.refire_done += 1;
+                self.push_node_events(n);
+                woke = true;
+            }
+        }
+        Ok(woke)
+    }
+
+    fn may_deliver_to_parent(&self, n: HNode) -> bool {
+        self.equal_parent_labels
+            && self.parent_refused.is_some()
+            && self.nodes[n.index()].parent_role.is_some_and(|edge| {
+                let base = &self.indexes.parent_obligations;
+                let extra = &self.extra_indexes.parent_obligations;
+                base.delivery_edges.contains(&edge) || extra.delivery_edges.contains(&edge)
+            })
+    }
+
     /// #376: record that `n`'s generation was skipped because it was blocked.
     fn note_blocked_gen(&mut self, n: HNode) {
-        if !self.nn_guard && !self.refire_all {
+        // #876: a replacement blocker can itself expand later in the
+        // same drain. Keep its dependents for the existing re-fire loop
+        // only on edges that can deliver a class or maximum to the parent.
+        if !(self.nn_guard || self.refire_all || self.may_deliver_to_parent(n)) {
             return;
         }
         let i = n.index();
@@ -6493,6 +6683,8 @@ impl<'c> HyperEngine<'c> {
         self.saw_backwards_obligation = false;
         self.reset_guard_refusals();
         self.refused_parent_scans = 0;
+        self.refire_checks = 0;
+        self.refire_cut = false;
         self.parent_driven_scans = 0;
         self.parent_scan_stalled = false;
         self.sibling_steps = None;
@@ -6589,6 +6781,8 @@ impl<'c> HyperEngine<'c> {
         self.saw_backwards_obligation = false;
         self.reset_guard_refusals();
         self.refused_parent_scans = 0;
+        self.refire_checks = 0;
+        self.refire_cut = false;
         self.parent_driven_scans = 0;
         self.parent_scan_stalled = false;
         self.sibling_steps = None;
@@ -6633,6 +6827,21 @@ impl<'c> HyperEngine<'c> {
             return HyperResult::Stalled;
         }
         r
+    }
+
+    /// Replay one D′ probe on its original base without late parent rechecks.
+    /// The next probe on this worker uses the normal schedule again.
+    pub fn replay_root(
+        &mut self,
+        cs: &[ClassId],
+        max_depth: usize,
+        step_budget: u64,
+        hard: Option<Instant>,
+    ) -> (HyperResult, Vec<ClassId>) {
+        self.skip_parent_rechecks = true;
+        let answer = self.probe_root(cs, max_depth, step_budget, hard);
+        self.skip_parent_rechecks = false;
+        answer
     }
 
     /// #667 D' prototype: decide a fresh root labelled `c` on top of the saturated base
@@ -7098,6 +7307,9 @@ impl<'c> HyperEngine<'c> {
             folded_sibling_guard: crate::wedge_folded_sibling_enabled(),
             saw_backwards_obligation: false,
             refused_parent_scans: 0,
+            refire_checks: 0,
+            refire_cut: false,
+            skip_parent_rechecks: false,
             parent_driven_scans: 0,
             parent_scan_stalled: false,
             sibling_steps: None,
@@ -7338,7 +7550,15 @@ impl<'c> HyperEngine<'c> {
         /// Size of each heap-allocated segment.
         const SEGMENT: usize = 8 * 1024 * 1024;
         self.solve_nesting += 1;
-        let r = stacker::maybe_grow(RED_ZONE, SEGMENT, || self.solve_inner(depth));
+        let r = stacker::maybe_grow(RED_ZONE, SEGMENT, || {
+            loop {
+                let mut woke = false;
+                let result = self.solve_inner(depth, &mut woke);
+                if !woke {
+                    break result;
+                }
+            }
+        });
         self.solve_nesting -= 1;
         // #675 backstop: a `Sat` whose graph still links a live node to a pruned one
         // could rest on a node that never generated; it is not taken. Reachable in
@@ -7407,7 +7627,7 @@ impl<'c> HyperEngine<'c> {
         self.validate_blocks(&block_validate::ValidateIndex::build(self))
     }
 
-    fn solve_inner(&mut self, depth: usize) -> HyperResult {
+    fn solve_inner(&mut self, depth: usize, woke: &mut bool) -> HyperResult {
         // Consume the fresh mark FIRST, before any early return: a mark left set by
         // a `Stalled` exit below would make the next sibling frame skip both
         // re-seed points with no net ever run on its graph.
@@ -7870,6 +8090,16 @@ impl<'c> HyperEngine<'c> {
             self.parked.is_empty() && self.pending_gen.is_empty(),
             "#480: `Sat` with a deferred or parked generating clause left"
         );
+        if !self.skip_parent_rechecks
+            && !self.nn_guard
+            && !self.refire_all
+            && !self.blocked_gen.is_empty()
+        {
+            let Ok(retry) = self.recheck_parent_skips() else {
+                return HyperResult::Stalled;
+            };
+            *woke = retry;
+        }
         HyperResult::Sat
     }
 
@@ -18062,6 +18292,203 @@ mod block_cache_parity_tests {
             assert_eq!(next(guards, 0, 0, false), None, "nothing to drop");
             assert!(guards < next(guards, 1, 1, true).expect("weaker"));
         }
+    }
+
+    #[test]
+    fn class_delivery_in_a_later_head_is_indexed_both_ways() {
+        let r = Role::Named(RoleId::new(0));
+        let rules = [DlClause {
+            body: vec![Atom::Role(r, X, 1), Atom::Class(ClassId::new(1), X)],
+            head: vec![
+                Atom::Class(ClassId::new(2), X),
+                Atom::Class(ClassId::new(3), 1),
+            ],
+        }];
+        let base = build_clause_indexes(&rules, None);
+        let delta = build_clause_index_delta(0, &rules, None);
+        for ix in [&base.parent_obligations, &delta.parent_obligations] {
+            assert!(ix.delivery_edges.contains(&r.flip()));
+            assert!(!ix.delivery_edges.contains(&r));
+        }
+    }
+
+    // Script only the decisions. The real loop chooses the guards, decides
+    // whether to replay, and propagates the cut. No wall clock is involved.
+    fn timed_out_attempt(
+        shallow: bool,
+        parent: bool,
+        woke: bool,
+        retry: HyperResult,
+    ) -> (HyperResult, bool, usize) {
+        let mut calls = 0;
+        let (answer, kept) = HyperEngine::probe_attempts(
+            || HyperEngine::new(&[], ClassId::new(0)),
+            None,
+            None,
+            shallow,
+            |engine, _| {
+                calls += 1;
+                if calls > 1 {
+                    return retry;
+                }
+                let refused = if parent {
+                    &engine.parent_refused
+                } else {
+                    &engine.path_refused
+                };
+                refused.as_ref().expect("initial guard").set(1);
+                engine.stats.deadline_cut = true;
+                engine.stats.refire_done = u64::from(woke);
+                HyperResult::Stalled
+            },
+        );
+        (answer, kept.refire_cut(), calls)
+    }
+
+    #[test]
+    fn shallow_parent_timeout_returns_before_fallback_or_replay() {
+        use HyperResult::{Sat, Stalled};
+        for woke in [false, true] {
+            assert_eq!(
+                timed_out_attempt(true, true, woke, Sat),
+                (Stalled, false, 1)
+            );
+        }
+    }
+
+    #[test]
+    fn final_parent_timeout_survives_a_successful_replay() {
+        use HyperResult::Sat;
+        assert_eq!(timed_out_attempt(false, true, false, Sat), (Sat, true, 2));
+        assert_eq!(timed_out_attempt(false, true, true, Sat), (Sat, true, 3));
+    }
+
+    #[test]
+    fn path_timeout_alone_is_not_a_parent_cut() {
+        use HyperResult::Sat;
+        for shallow in [false, true] {
+            assert_eq!(
+                timed_out_attempt(shallow, false, false, Sat),
+                (Sat, false, 2)
+            );
+        }
+    }
+
+    #[test]
+    fn unsat_retry_discharges_the_parent_timeout() {
+        use HyperResult::Unsat;
+        assert_eq!(
+            timed_out_attempt(false, true, true, Unsat),
+            (Unsat, false, 2)
+        );
+    }
+
+    #[test]
+    fn refire_all_wakes_do_not_trigger_parent_replay() {
+        let mut engine = HyperEngine::new(&[], ClassId::new(0));
+        engine.stats.refire_done = 1;
+        engine.refire_all = true;
+        assert!(!engine.woke_parent_skip());
+        engine.refire_all = false;
+        assert!(engine.woke_parent_skip());
+    }
+
+    #[test]
+    fn dprime_replay_restores_parent_rechecks() {
+        let mut engine = HyperEngine::new(&[], ClassId::new(0));
+        for steps in [0, 100] {
+            let _ = engine.replay_root(&[ClassId::new(1)], 64, steps, None);
+            assert!(!engine.skip_parent_rechecks);
+        }
+    }
+
+    #[test]
+    fn expired_deadline_keeps_fallback_sat_with_a_cut() {
+        let engine = HyperEngine::new(&[], ClassId::new(0));
+        let now = Instant::now();
+        let (answer, kept) = engine.replay_after_wake(HyperResult::Sat, now, Some(now), || {
+            panic!("a replay must not start past the hard deadline")
+        });
+        assert_eq!(answer, HyperResult::Sat);
+        assert!(kept.refire_cut());
+    }
+
+    #[test]
+    fn stalled_replay_keeps_fallback_sat_with_a_cut() {
+        let engine = HyperEngine::new(&[], ClassId::new(0));
+        let (answer, kept) =
+            engine.replay_after_wake(HyperResult::Sat, Instant::now(), None, || {
+                let mut replay = HyperEngine::new(&[], ClassId::new(1));
+                replay.step_budget = Some(0);
+                let result = replay.decide(64);
+                assert_eq!(result, HyperResult::Stalled);
+                (result, replay)
+            });
+        assert_eq!(answer, HyperResult::Sat);
+        assert!(kept.refire_cut());
+    }
+
+    // 877_label without the contradiction. At 110 steps the skipped
+    // generator wakes but cannot finish. Suppressing that wake yields Sat.
+    #[test]
+    fn sat_replay_after_a_stalled_fallback_reports_a_cut() {
+        use horned_owl::io::ofn::reader::read;
+        use horned_owl::model::RcStr;
+        use horned_owl::ontology::set::SetOntology;
+
+        let mut input = std::io::Cursor::new(include_str!(
+            "../../owl-dl-cli/tests/fixtures/wedge_block_validation/877_label_ctl.ofn"
+        ));
+        let (ontology, _): (SetOntology<RcStr>, _) =
+            read(&mut input, horned_owl::io::ParserConfiguration::default()).expect("parse");
+        let internal = owl_dl_core::convert::convert_ontology(&ontology).expect("convert");
+        let c = internal.vocabulary.class_id("http://ex/#C").expect("C");
+        let clauses = owl_dl_core::clause::clausify(&internal);
+        let build = || {
+            let mut engine = HyperEngine::new(&clauses, c)
+                .with_double_blocking()
+                .with_incremental_fixpoint();
+            engine.step_budget = Some(110);
+            engine
+        };
+        let mut first = build();
+        assert_eq!(first.decide(64), HyperResult::Stalled);
+        assert!(first.woke_parent_skip());
+        assert!(!first.refire_cut());
+        assert_eq!(first.weaker_guards(), None);
+        let (answer, engine) = HyperEngine::probe_with_fallback(build, 64, None, None);
+        assert_eq!(answer, HyperResult::Sat);
+        assert!(engine.refire_cut());
+    }
+
+    #[test]
+    fn recheck_allowance_is_per_attempt() {
+        let mut e = HyperEngine::new(&[], ClassId::new(0));
+        for shared in [false, true] {
+            e.refire_checks = REFIRE_CHECK_LIMIT;
+            e.refire_cut = true;
+            if shared {
+                e.reset_for_decide(1, None);
+            } else {
+                assert_eq!(e.decide(1), HyperResult::Sat);
+            }
+            assert_eq!(e.refire_checks, 0);
+            assert!(!e.refire_cut());
+        }
+    }
+
+    #[test]
+    fn rechecks_stop_at_their_own_limit() {
+        let mut e = HyperEngine::new(&[], ClassId::new(0));
+        e.refire_all = true;
+        e.note_blocked_gen(HNode(0));
+        e.refire_all = false;
+        e.nn_guard = false;
+        e.refire_checks = REFIRE_CHECK_LIMIT;
+        assert_eq!(e.solve(0), HyperResult::Stalled);
+        assert!(e.refire_cut());
+        assert_eq!(e.refused_parent_scans, 0);
+        assert_eq!(e.stats.refire_cap_stops, 1);
     }
 
     #[test]

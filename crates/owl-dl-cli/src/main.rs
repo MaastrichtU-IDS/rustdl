@@ -1250,6 +1250,9 @@ fn warn_classify_incomplete(
     pair_timeout_ms: u64,
     global_timeout_ms: u64,
 ) {
+    if stats.wedge_refire_cut {
+        eprintln!("INCOMPLETE: a wedge probe returned Sat after a parent check or replay was cut.");
+    }
     let prep_cut = usize::from(stats.prep_timed_out);
     if stats.conversion_timed_out {
         eprintln!(

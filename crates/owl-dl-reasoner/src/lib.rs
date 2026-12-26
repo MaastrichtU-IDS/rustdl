@@ -4692,6 +4692,7 @@ thread_local! {
 /// See [`CONSISTENCY_WEDGE_REPORT`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ConsistencyWedgeReport {
+    pub(crate) refire_cut: bool,
     /// The consistency wedge returned `Stalled`.
     pub(crate) stalled: bool,
     /// Its fixpoints the merge-churn guard stopped.
@@ -4702,6 +4703,7 @@ pub(crate) struct ConsistencyWedgeReport {
 
 impl ConsistencyWedgeReport {
     const NONE: Self = Self {
+        refire_cut: false,
         stalled: false,
         merge_churn_stops: 0,
         fallback: None,
@@ -4836,6 +4838,7 @@ fn classify_wedge_consistency(
         // (and decided by the pre-check), but it is not a stall.
         r.stalled |= verdict == HyperResult::Stalled && cache.blocks_rejected() == 0;
         r.merge_churn_stops += churn;
+        r.refire_cut |= cache.refire_cut.load(std::sync::atomic::Ordering::Relaxed);
     });
     if verdict == HyperResult::Unsat && std::env::var_os("RUSTDL_TRACE").is_some() {
         eprintln!("classify: KB inconsistent (wedge Unsat)");
@@ -6224,52 +6227,54 @@ impl DPrimeSrc {
         cs: &[owl_dl_core::ir::ClassId],
         hard: Option<std::time::Instant>,
     ) -> Option<DPrimeAnswer> {
+        self.probe_with_steps(cs, hard, env_u64("RUSTDL_DPRIME_PROBE_STEPS", 2_000))
+    }
+
+    fn probe_with_steps(
+        &self,
+        cs: &[owl_dl_core::ir::ClassId],
+        hard: Option<std::time::Instant>,
+        steps: u64,
+    ) -> Option<DPrimeAnswer> {
         use owl_dl_tableau::hyper::HyperResult;
-        let steps = env_u64("RUSTDL_DPRIME_PROBE_STEPS", 2_000);
         DPRIME_ENGINES.with(|cell| {
             let mut v = cell.borrow_mut();
             let worker = self.worker(&mut v);
             let mut at = worker.usable_base(owl_dl_tableau::hyper::BlockGuards::All, hard)?;
-            let ((r, labels), refusals) = loop {
+            let strongest = at;
+            let mut refire_cut = false;
+            let mut woke_stall = false;
+            let mut answer = loop {
                 let base = &mut worker.bases[at];
-                let engine = base.engine.as_mut()?;
-                dprime_bump(4);
-                let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    engine.probe_root(cs, HYPER_WEDGE_DEPTH, steps, hard)
-                }));
-                let out = match out {
-                    Ok(x) => x,
-                    Err(e) => {
-                        base.engine = None;
-                        base.refusals = owl_dl_tableau::hyper::GuardRefusals::default();
-                        std::panic::resume_unwind(e);
-                    }
-                };
-                dprime_bump(match out.0 {
-                    HyperResult::Sat => 8,
-                    HyperResult::Unsat => 9,
-                    HyperResult::Stalled => 10,
-                });
-                // Undo a refusal in this probe or in the base under it,
-                // keeping the joint reader until the last attempt.
-                let refusals = engine.guard_refusals().on(base.refusals);
-                match base.guards.weaker(refusals) {
-                    Some(guards) if out.0 == HyperResult::Stalled => {
-                        let Some(next) = worker.usable_base(guards, hard) else {
-                            break (out, refusals);
-                        };
+                let out = base.probe(cs, steps, hard, false)?;
+                let engine = base.engine.as_ref()?;
+                refire_cut |= engine.refire_cut();
+                if out.result == HyperResult::Stalled {
+                    woke_stall |= engine.woke_parent_skip();
+                    // Undo a refusal in this probe or in the base under it.
+                    let refusals = engine.guard_refusals().on(base.refusals);
+                    if let Some(guards) = base.guards.weaker(refusals)
+                        && let Some(next) = worker.usable_base(guards, hard)
+                    {
                         at = next;
+                        continue;
                     }
-                    _ => break (out, refusals),
                 }
+                break out;
             };
+            if woke_stall && answer.result != HyperResult::Unsat {
+                answer = answer.replay_after_wake(hard, &mut refire_cut, || {
+                    worker.bases[strongest].probe(cs, steps, hard, true)
+                })?;
+            }
+            if answer.result == HyperResult::Sat && refire_cut {
+                self.cache
+                    .refire_cut
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
+            }
             let limit = self.cache.num_classes + self.cache.num_individuals;
-            let labels = labels.into_iter().filter(|l| l.index() < limit).collect();
-            Some(DPrimeAnswer {
-                result: r,
-                labels,
-                guard_refused: refusals.path_or_parent(),
-            })
+            answer.labels.retain(|l| l.index() < limit);
+            Some(answer)
         })
     }
 
@@ -6351,6 +6356,67 @@ impl DPrimeSrc {
 
     fn evict_here(id: u64) {
         DPRIME_ENGINES.with(|cell| cell.borrow_mut().retain(|worker| worker.id != id));
+    }
+}
+
+impl DPrimeBase {
+    fn probe(
+        &mut self,
+        cs: &[owl_dl_core::ir::ClassId],
+        steps: u64,
+        hard: Option<std::time::Instant>,
+        replay: bool,
+    ) -> Option<DPrimeAnswer> {
+        use owl_dl_tableau::hyper::{GuardRefusals, HyperResult};
+        let engine = self.engine.as_mut()?;
+        dprime_bump(4);
+        let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if replay {
+                engine.replay_root(cs, HYPER_WEDGE_DEPTH, steps, hard)
+            } else {
+                engine.probe_root(cs, HYPER_WEDGE_DEPTH, steps, hard)
+            }
+        }));
+        let (result, labels) = match out {
+            Ok(x) => x,
+            Err(e) => {
+                self.engine = None;
+                self.refusals = GuardRefusals::default();
+                std::panic::resume_unwind(e);
+            }
+        };
+        dprime_bump(match result {
+            HyperResult::Sat => 8,
+            HyperResult::Unsat => 9,
+            HyperResult::Stalled => 10,
+        });
+        Some(DPrimeAnswer {
+            result,
+            labels,
+            guard_refused: engine.guard_refusals().on(self.refusals).path_or_parent(),
+        })
+    }
+}
+
+impl DPrimeAnswer {
+    /// Keep a weaker Sat if replay cannot finish, and signal the missing
+    /// result in either direction. Only a final Sat publishes the cut.
+    fn replay_after_wake(
+        self,
+        hard: Option<std::time::Instant>,
+        cut: &mut bool,
+        run: impl FnOnce() -> Option<Self>,
+    ) -> Option<Self> {
+        use owl_dl_tableau::hyper::{HyperResult, past};
+        if !past(hard) {
+            let replay = run()?;
+            if replay.result != HyperResult::Stalled {
+                *cut |= self.result == HyperResult::Stalled;
+                return Some(replay);
+            }
+        }
+        *cut = true;
+        Some(self)
     }
 }
 
@@ -6626,6 +6692,8 @@ pub(crate) struct HyperCache {
     /// (`RUSTDL_WEDGE_MERGE_CHURN_GUARD`), summed over every engine this cache ran.
     /// Read into `ClassificationStats::wedge_merge_churn_stops`.
     merge_churn_stops: std::sync::atomic::AtomicU64,
+    /// A final Sat followed a parent recheck cut on this cache.
+    refire_cut: std::sync::atomic::AtomicBool,
     /// Telemetry only (`RUSTDL_ID_STATS=1` dumps it): pairs the shallow phase
     /// decided, and pairs it did not. Never read by the shutoff.
     id_shallow_decided: std::sync::atomic::AtomicU64,
@@ -6879,8 +6947,16 @@ impl HyperCache {
         self.deferred_clauses
     }
 
-    /// #564: add an engine's merge-churn stops to this cache's total.
-    fn note_churn(&self, engine: &owl_dl_tableau::hyper::HyperEngine<'_>) {
+    /// Record the completed probe, including cuts on discarded attempts.
+    fn note_probe(
+        &self,
+        engine: &owl_dl_tableau::hyper::HyperEngine<'_>,
+        verdict: owl_dl_tableau::hyper::HyperResult,
+    ) {
+        if verdict == owl_dl_tableau::hyper::HyperResult::Sat && engine.refire_cut() {
+            self.refire_cut
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+        }
         let n = engine.merge_churn_stops();
         if n > 0 {
             self.merge_churn_stops
@@ -7355,6 +7431,7 @@ impl HyperCache {
             layer_a,
             id_shallow_waste_us: std::sync::atomic::AtomicU64::new(0),
             merge_churn_stops: std::sync::atomic::AtomicU64::new(0),
+            refire_cut: std::sync::atomic::AtomicBool::new(false),
             id_shallow_decided: std::sync::atomic::AtomicU64::new(0),
             id_shallow_missed: std::sync::atomic::AtomicU64::new(0),
             clauses,
@@ -7585,8 +7662,9 @@ impl HyperCache {
         // the deeper levels (#836). A level drops at most two attempts, each
         // within its slice, so this stays bounded, and it never passes `hard`.
         let mut credit = std::time::Duration::ZERO;
-        let (result, stats, dropped) =
-            self.decide_level(sub, sup, schedule[start], level_deadline(start, credit));
+        let run_level =
+            |i, credit| self.decide_level(sub, sup, &schedule[i..], level_deadline(i, credit));
+        let (result, stats, dropped) = run_level(start, credit);
         let mut level = (result, stats);
         credit += dropped;
         let mut trace = DeepeningTrace {
@@ -7623,8 +7701,7 @@ impl HyperCache {
             // first deadline check anyway, after paying a full per-pair engine
             // build for nothing.
             i = if shallow_spent { last } else { i + 1 };
-            let (result, stats, dropped) =
-                self.decide_level(sub, sup, schedule[i], level_deadline(i, credit));
+            let (result, stats, dropped) = run_level(i, credit);
             level = (result, stats);
             credit += dropped;
             trace.levels_run += 1;
@@ -7679,8 +7756,12 @@ impl HyperCache {
         owl_dl_tableau::hyper::HyperResult,
         owl_dl_tableau::hyper::SearchStats,
     ) {
-        let (result, stats, _) = self.decide_level(sub, sup, depth, deadline);
+        let (result, stats, _) = self.decide_level(sub, sup, &[depth], deadline);
         (result, stats)
+    }
+
+    fn current_level(remaining: &[usize]) -> (usize, bool) {
+        (remaining[0], remaining.len() > 1)
     }
 
     /// [`Self::decide_with_stats`], plus the time spent on attempts dropped because
@@ -7689,7 +7770,7 @@ impl HyperCache {
         &self,
         sub: owl_dl_core::ir::ClassId,
         sup: owl_dl_core::ir::ClassId,
-        depth: usize,
+        remaining: &[usize],
         deadline: Option<std::time::Instant>,
     ) -> (
         owl_dl_tableau::hyper::HyperResult,
@@ -7768,7 +7849,8 @@ impl HyperCache {
             owned.extend(extras.iter().cloned());
             owned
         });
-        let (result, engine) = owl_dl_tableau::hyper::HyperEngine::probe_with_fallback(
+        let (depth, has_deeper_level) = Self::current_level(remaining);
+        let (result, engine) = owl_dl_tableau::hyper::HyperEngine::probe_level_with_fallback(
             || {
                 let mut engine = if self.amortize_idx {
                     // Amortized path (default): share the base clause slice + the
@@ -7854,8 +7936,9 @@ impl HyperCache {
             depth,
             deadline,
             self.hard_deadline,
+            has_deeper_level,
         );
-        self.note_churn(&engine);
+        self.note_probe(&engine, result);
         let mut stats = engine.stats();
         stats.abox_blind =
             result == owl_dl_tableau::hyper::HyperResult::Sat && self.sat_is_abox_blind(&engine);
@@ -7938,7 +8021,7 @@ impl HyperCache {
             deadline,
             self.hard_deadline,
         );
-        self.note_churn(&engine);
+        self.note_probe(&engine, result);
         (result, engine.stats())
     }
 
@@ -8139,7 +8222,7 @@ impl HyperCache {
             deadline,
             self.hard_deadline,
         );
-        self.note_churn(&engine);
+        self.note_probe(&engine, result);
         match result {
             HyperResult::Unsat => LabelOracle::Unsat {
                 guard_refused: engine.guard_refusals().path_or_parent(),
@@ -9246,6 +9329,8 @@ pub(crate) struct ConsistencyCache {
     /// #571: wedge fixpoints the merge-churn guard stopped, over every engine this
     /// cache ran. Diagnostic.
     merge_churn_stops: std::sync::atomic::AtomicU64,
+    /// A final Sat followed a parent recheck cut on this cache.
+    refire_cut: std::sync::atomic::AtomicBool,
     /// #661: this cache's `Sat`s sent for a blocking recheck.
     blocks_rejected: std::sync::atomic::AtomicU64,
     /// The deeper guarded pass found a candidate requiring #661 verification.
@@ -9359,6 +9444,7 @@ impl ConsistencyCache {
             sat_lookahead,
             deferred_clauses,
             merge_churn_stops: std::sync::atomic::AtomicU64::new(0),
+            refire_cut: std::sync::atomic::AtomicBool::new(false),
             blocks_rejected: std::sync::atomic::AtomicU64::new(0),
             retry_candidate: std::sync::OnceLock::new(),
             hard_deadline: None,
@@ -9501,7 +9587,7 @@ impl ConsistencyCache {
         } else {
             (verdict, scan_cut)
         };
-        self.note_churn(&engine);
+        self.note_probe(&engine, verdict);
         // #754: on a wide ABox, independent choices can consume the scan
         // allowance before the search reaches a leaf (8911). Retry once
         // from the original seed on a larger stack, sharing the initial
@@ -9588,7 +9674,15 @@ impl ConsistencyCache {
     }
 
     /// #571: add an engine's merge-churn stops to this cache's total.
-    fn note_churn(&self, engine: &owl_dl_tableau::hyper::HyperEngine<'_>) {
+    fn note_probe(
+        &self,
+        engine: &owl_dl_tableau::hyper::HyperEngine<'_>,
+        verdict: owl_dl_tableau::hyper::HyperResult,
+    ) {
+        if verdict == owl_dl_tableau::hyper::HyperResult::Sat && engine.refire_cut() {
+            self.refire_cut
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+        }
         let n = engine.merge_churn_stops();
         if n > 0 {
             self.merge_churn_stops
@@ -15702,6 +15796,18 @@ impl PreparedOntology {
         self.hyper.as_ref().map_or(0, HyperCache::clauses_deferred)
     }
 
+    pub(crate) fn wedge_refire_cut(&self) -> bool {
+        use std::sync::atomic::Ordering::Relaxed;
+        self.hyper.as_ref().is_some_and(|cache| {
+            cache.refire_cut.load(Relaxed)
+                || cache
+                    .dprime
+                    .as_ref()
+                    .and_then(|d| d.built.get()?.as_ref())
+                    .is_some_and(|src| src.cache.refire_cut.load(Relaxed))
+        })
+    }
+
     /// #564: classify-wedge fixpoints the merge-churn guard stopped (0 without a wedge).
     pub(crate) fn wedge_merge_churn_stops(&self) -> u64 {
         self.hyper.as_ref().map_or(0, HyperCache::merge_churn_stops)
@@ -18325,6 +18431,88 @@ mod tests {
                 "D′ cache retained by an idle worker"
             );
             std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    fn dprime_expired_replay_keeps_sat_with_a_cut() {
+        use owl_dl_tableau::hyper::HyperResult;
+        let fallback = DPrimeAnswer {
+            result: HyperResult::Sat,
+            labels: vec![],
+            guard_refused: false,
+        };
+        let mut cut = false;
+        let kept = fallback
+            .replay_after_wake(Some(std::time::Instant::now()), &mut cut, || {
+                panic!("expired replay must not start")
+            })
+            .expect("fallback");
+        assert_eq!(kept.result, HyperResult::Sat);
+        assert!(cut);
+    }
+
+    #[test]
+    fn dprime_stalled_replay_keeps_sat_with_a_cut() {
+        use owl_dl_tableau::hyper::HyperResult;
+        let fallback = DPrimeAnswer {
+            result: HyperResult::Sat,
+            labels: vec![],
+            guard_refused: false,
+        };
+        let mut cut = false;
+        let kept = fallback
+            .replay_after_wake(None, &mut cut, || {
+                Some(DPrimeAnswer {
+                    result: HyperResult::Stalled,
+                    labels: vec![],
+                    guard_refused: false,
+                })
+            })
+            .expect("fallback");
+        assert_eq!(kept.result, HyperResult::Sat);
+        assert!(cut);
+    }
+
+    #[test]
+    fn dprime_reports_a_sat_replay_after_a_stalled_fallback() {
+        use owl_dl_tableau::hyper::HyperResult;
+        let internal = parse_internal_lib(include_str!(
+            "../../owl-dl-cli/tests/fixtures/wedge_block_validation/877_label_ctl.ofn"
+        ));
+        let c = internal.vocabulary.class_id("http://ex/#C").expect("C");
+        let src = DPrimeSrc::build(&owl_dl_core::nonsimple::Encoded::disabled(&internal))
+            .expect("small base");
+        let answer = src
+            .probe_with_steps(&[c], None, 110)
+            .expect("a usable base");
+        assert_eq!(answer.result, HyperResult::Sat);
+        assert!(
+            src.cache
+                .refire_cut
+                .load(std::sync::atomic::Ordering::Relaxed)
+        );
+    }
+
+    #[test]
+    fn dprime_preserves_the_ring_subsumption_after_a_wake() {
+        use owl_dl_tableau::hyper::HyperResult;
+        let internal = parse_internal_lib(include_str!(
+            "../../owl-dl-cli/tests/fixtures/wedge_block_validation/881_ring_sub.ofn"
+        ));
+        let c = internal.vocabulary.class_id("http://ex/#C").expect("C");
+        let d = internal.vocabulary.class_id("http://ex/#D").expect("D");
+        let src = DPrimeSrc::build(&owl_dl_core::nonsimple::Encoded::disabled(&internal))
+            .expect("small base");
+        for _ in 0..2 {
+            let answer = src.probe(&[c], None).expect("a usable base");
+            assert_eq!(answer.result, HyperResult::Sat);
+            assert!(answer.labels.contains(&d));
+            assert!(
+                !src.cache
+                    .refire_cut
+                    .load(std::sync::atomic::Ordering::Relaxed)
+            );
         }
     }
 
@@ -23324,6 +23512,15 @@ Prefix(owl:=<http://www.w3.org/2002/07/owl#>)\n";
             cache.id_shallow_waste_us_for_test() > 0,
             "a shallow MISS must be charged, or the shutoff can never fire"
         );
+    }
+
+    #[test]
+    fn only_nonfinal_levels_can_defer_a_parent_timeout() {
+        let schedule = [4, 8, 256];
+        assert_eq!(HyperCache::current_level(&schedule), (4, true));
+        assert_eq!(HyperCache::current_level(&schedule[1..]), (8, true));
+        assert_eq!(HyperCache::current_level(&schedule[2..]), (256, false));
+        assert_eq!(HyperCache::current_level(&[4]), (4, false));
     }
 
     /// A latched accumulator skips the shallow phase entirely: ONE level runs,

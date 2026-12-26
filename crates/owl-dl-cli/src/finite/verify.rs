@@ -1,6 +1,6 @@
 //! Direct semantics on a concrete interpretation. Class extensions and
 //! property rows are bit sets. Unknown syntax or missing names fail closed.
-use super::{ALL, BOTTOM, C, CE, EMPTY, Model, OP, Ontology, Person, SP, TOP};
+use super::{ALL, BOTTOM, C, CE, EMPTY, Model, OP, Ontology, Person, SP, TOP, kind};
 
 impl Model {
     fn all(&self) -> u32 {
@@ -176,23 +176,35 @@ impl Model {
             _ => return None,
         })
     }
-    pub(super) fn check(&self, onto: &Ontology, query: &[String]) -> bool {
-        (1..=16).contains(&self.size)
-            && self.classes.values().flatten().all(|&i| i < self.size)
-            && self
-                .properties
-                .values()
-                .flatten()
-                .all(|&(i, j)| i < self.size && j < self.size)
-            && self.individuals.values().all(|&i| i < self.size)
-            && onto
-                .into_iter()
-                .all(|ac| self.holds(&ac.component) == Some(true))
-            && match query {
-                [] => true,
-                [c] => self.class(c) != 0,
-                [c, d] => self.class(c) & !self.class(d) != 0,
-                _ => false,
+    /// The error says what failed first. Axioms are visited in no fixed order.
+    pub(super) fn check(&self, onto: &Ontology, query: &[String]) -> Result<(), String> {
+        // The bit sets below rely on both range checks.
+        if !(1..=16).contains(&self.size) {
+            return Err(format!("size {} is not 1 through 16", self.size));
+        }
+        let mut elements = (self.classes.values().flatten())
+            .chain(self.properties.values().flatten().flat_map(|(i, j)| [i, j]))
+            .chain(self.individuals.values());
+        if let Some(i) = elements.find(|&&i| i >= self.size) {
+            return Err(format!("element {i} is outside size {}", self.size));
+        }
+        for ac in onto {
+            match self.holds(&ac.component) {
+                Some(true) => (),
+                Some(false) => return Err(format!("{} does not hold", kind(&ac.component))),
+                None => return Err(format!("{} cannot be evaluated", kind(&ac.component))),
             }
+        }
+        let witness = match query {
+            [] => true,
+            [c] => self.class(c) != 0,
+            [c, d] => self.class(c) & !self.class(d) != 0,
+            _ => false,
+        };
+        if witness {
+            Ok(())
+        } else {
+            Err("no element answers the query".into())
+        }
     }
 }

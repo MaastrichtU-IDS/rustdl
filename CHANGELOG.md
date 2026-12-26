@@ -9,6 +9,9 @@ All notable changes to rustdl are documented here. Format is based on
 ### Added
 - [`rustdl finite-model`](docs/finite-model.md) searches bounded domains and independently
   checks witnesses for consistency, class satisfiability and failed subsumption.
+- `rustdl finite-model --write-certificate` saves a checked model as a versioned JSON
+  certificate. `--check-certificate` validates one against the original ontology and
+  query without a search.
 
 ### Fixed
 - Preserve local witnesses when a joint rule follows one extra edge on the

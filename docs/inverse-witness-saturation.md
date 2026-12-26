@@ -1747,3 +1747,147 @@ all three by finding each subclass intersected with the complement
 of its proposed parent unsatisfiable. Neither build reached finite
 search on this input. Both returned the same 162 named links at 15 s,
 including all three, and both still reported incomplete.
+
+## Sharing a timed hierarchy walk across roots
+
+In the extended finite walk, one root now has a shared deadline of
+3.5 s or the time remaining in the walk, whichever is shorter. This
+covers local models, focused probes, rescue, frontier batches and
+tableau checks together. On expiry the ordinary incomplete-walk path
+records an unresolved pair and preserves the parents proved so far.
+The next root gets its own deadline. Root order and tier placement
+are unchanged. No timeout or failed finite search supplies a logical
+conclusion. Standard walks and calls without a global deadline retain
+their previous deadline handling.
+
+For large walks, the early wedge fallback now gets up to 150 microseconds.
+Individual class probes get up to 2.55% of the post-preparation budget
+after labels, still subject to the 51% cutoff. In the constrained branch
+with at most three quarters of labels witnessed, the time withheld
+from grouped searches is at least the smaller of 60% of the remaining
+walk and 18.5 s. The existing limit of 75% for grouping still applies.
+With timing enabled, ROOT_COST reports roots taking at least 100 ms,
+their elapsed time, remaining global time (both in ms) and timeout count.
+
+The original 550 ms limit for the first focused attempt could expire
+just before a witness was found. In three pilot runs with twelve
+classifiers, the first size-11 model at UBERON_2001749 took 561–586 ms.
+A size-10 follow-up took 175–185 ms. Together they left 22 candidates
+that one checked model excluded. The earlier pilot left 27 candidates
+and missed all 22 tracked exclusions. The extended first attempt now
+gets up to 800 ms and the second retains 320 ms. The first size-9
+rescue gets up to 300 ms. These limits all fit within the same root
+deadline and are independent of class identifiers.
+
+Under lighter load the longer first search sometimes left a different
+set of 35 candidates on UBERON_2001843. The next batch failed to exclude
+21 of the 27 tracked parents. For roots with repeated demands on a single
+role and no witness after local and large searches, the walk now tries
+the size-9 root-only search before the first focus. A checked model can
+remove candidates before the batch. Remaining candidates still go back
+to individual checks after a failed batch.
+
+Another intermediate run missed all three priority pairs at UBERON_0011288.
+When fewer than half the labels have finite witnesses in a constrained
+walk with retries, the grouper now gives unknown roots with at least
+three distinct direct existential roles and no repeated role an early
+private size-4 attempt. This uses generality order, up to 20 ms per
+attempt and at most 800 ms of the existing group budget. Unsuccessful
+attempts leave the roots eligible for the regular pass. Both scheduling
+hints use the selection index and leave the ontology verifier unchanged.
+
+### Matched runs against edb77d0
+
+Both binaries used the same release settings, flags, input hashes
+and one Rayon thread per process. Four matched pairs ran together
+at 100 s, initially overlapping a pilot run. The target repeats and first
+60 s runs overlapped the
+broader differential. The second 60 s runs overlapped the control
+repeats, release tests and additional audits. Two more 60 s runs
+used opposite input orders. The concurrent runs used eight classifiers
+and the heavy runs used twelve. Values run from baseline to candidate.
+Pair timeouts exclude unvisited roots and interrupted frontiers,
+which are included in total markers.
+
+| Budget | ORE | Unvisited roots | Pair timeouts | All markers | Peak MiB |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 100 s | 1066 | 0 → 0 | 154 → 143 | 774 → 766 | 363 → 329 |
+| 100 s | 11196 | 6,923 → 6,903 | 0 → 0 | 10,374 → 10,374 | 389 → 364 |
+| 100 s | 11553 | 8,212 → 8,184 | 0 → 0 | 17,007 → 16,990 | 327 → 314 |
+| 100 s | 15695 | 5,310 → 5,300 | 0 → 0 | 5,315 → 5,304 | 3,794 → 3,803 |
+| 100 s repeat | 11196 | 6,965 → 6,936 | 0 → 0 | 10,418 → 10,406 | 399 → 390 |
+| 100 s repeat | 11553 | 8,208 → 8,207 | 0 → 1 | 17,008 → 17,014 | 290 → 307 |
+| 60 s | 11196 | 8,269 → 8,236 | 0 → 0 | 11,743 → 11,721 | 391 → 394 |
+| 60 s | 11553 | 8,399 → 8,377 | 0 → 0 | 17,204 → 17,183 | 314 → 315 |
+| 60 s repeat | 11196 | 8,608 → 8,674 | 0 → 0 | 12,086 → 12,164 | 373 → 397 |
+| 60 s repeat | 11553 | 8,430 → 8,428 | 0 → 1 | 17,232 → 17,237 | 305 → 296 |
+| 100 s repeat | 1066 | 0 → 0 | 114 → 130 | 702 → 747 | 333 → 338 |
+| 100 s repeat | 15695 | 4,617 → 4,684 | 0 → 0 | 4,622 → 4,689 | 3,805 → 3,825 |
+| 60 s additional | 11196 | 7,393 → 7,452 | 0 → 0 | 10,851 → 10,928 | 368 → 371 |
+| 60 s additional | 11553 | 8,311 → 8,301 | 0 → 0 | 17,106 → 17,107 | 316 → 312 |
+| 60 s reversed | 11196 | 7,460 → 7,474 | 0 → 0 | 10,919 → 10,950 | 364 → 369 |
+| 60 s reversed | 11553 | 8,312 → 8,302 | 0 → 0 | 17,107 → 17,108 | 316 → 310 |
+| 60 s concurrent A | 11196 | 8,088 → 8,133 | 0 → 0 | 11,555 → 11,616 | 366 → 368 |
+| 60 s concurrent A | 11553 | 8,376 → 8,371 | 0 → 1 | 17,179 → 17,179 | 294 → 306 |
+| 60 s concurrent B | 11196 | 8,082 → 8,125 | 0 → 0 | 11,549 → 11,608 | 390 → 377 |
+| 60 s concurrent B | 11553 | 8,378 → 8,366 | 1 → 1 | 17,180 → 17,174 | 337 → 300 |
+| 60 s heavy A | 11196 | 8,476 → 8,443 | 26 → 0 | 11,970 → 11,928 | 398 → 368 |
+| 60 s heavy A | 11553 | 8,405 → 8,408 | 0 → 0 | 17,208 → 17,216 | 314 → 317 |
+| 60 s heavy B | 11196 | 8,474 → 8,461 | 26 → 0 | 11,967 → 11,944 | 391 → 395 |
+| 60 s heavy B | 11553 | 8,405 → 8,404 | 0 → 1 | 17,210 → 17,213 | 304 → 290 |
+| 60 s heavy C | 11196 | 8,468 → 8,448 | 26 → 0 | 11,961 → 11,931 | 391 → 369 |
+| 60 s heavy C | 11553 | 8,414 → 8,411 | 0 → 0 | 17,219 → 17,219 | 301 → 313 |
+
+All matched comparisons agreed on named closure, empty classes and
+consistency status. All remained incomplete. In each of 11 target
+comparisons the candidate verified the 154 priority pairs (82 and 72),
+the full 5,632 module pairs (2,768 and 2,864) and all 98 additional
+frontier exclusions. These include the requested 22 at UBERON_2001749,
+27 at UBERON_2001843 and 18 at UBERON_0003210. The baseline had
+evidence for all 67 in eight comparisons. In each of the three heavy
+runs it missed all 49 on 11196. A missing row counts as missing
+evidence even when there were no pair calls. All 56 direct replays
+of the four groups passed, including 24 with eight workers and 32
+with sixteen. Each replay cleared evidence between roots.
+
+Across two 100 s runs the candidate left 49 fewer roots unvisited
+on 11196 and 29 fewer on 11553. Across nine 60 s runs it left 128
+more on 11196 and 62 fewer on 11553. Individual pair timeouts on
+the target ontologies fell from 79 to five. All five candidate
+timeouts were on 11553. The root limit interrupted UBERON_0005412
+in seven runs. Thus the reduction in individual timeouts came with
+additional interrupted frontiers. The three heavy runs together
+had 66 fewer unvisited roots on 11196 and one fewer on 11553.
+
+In the second 100 s run UBERON_0005412 stopped at 3,501 ms with one
+individual pair timeout and an interrupted frontier on 11553. The walk
+then had 3,657 ms available. It finished UBERON_0005688 in 1,476 ms and
+reached UBERON_0005702. The 60 s repeat stopped UBERON_0005412 with
+1,937 ms still available. These are cooperative deadlines. Solver
+polling can overshoot them slightly.
+
+The control runs were mixed. On 1066 total timeout markers fell by 8
+then rose by 45. On 15695 unvisited roots fell by 10 then rose by 67.
+Peak memory there rose by 9 and 20 MiB.
+
+The 3 s differential agreed on all 181 broader inputs, with 153
+finished on both builds. At 5 s the stress suite agreed on 23/24,
+with 21 finished on both. On 10019 the candidate gained two links
+and missed one. Three additional 5 s comparisons gained one and
+missed two, agreed, then missed three. All differences concerned
+the same three links. HermiT confirmed all three by finding each
+subclass intersected with the complement of its proposed parent
+unsatisfiable. Neither build reached finite search on this input.
+Both returned the same 162 named links at 15 s, including all three,
+and both still reported incomplete.
+
+Release library tests passed for the reasoner (468), saturation (131)
+and core (445). New tests check deadline renewal, clipping to the global
+deadline, preservation of an entailed parent and disposal of the private
+solver. Formatting, Clippy, four module controls, seven inverse-path
+reductions, 67 original inverse conclusions and the index checks passed.
+Independent replay of 5,632 module pairs took 14.37 s with 95 extended
+retries.
+HermiT verified all 961 and 981 distinct trusted candidate refutations
+on 1066, including 19 unique to the candidate in the repeat. Separate
+3 s and 15 s audits confirmed all 109 on 5260 and 109 on 7712.

@@ -579,16 +579,18 @@ impl Source {
         }
     }
 
+    fn indexed_demands(&self, id: ClassId) -> Option<(usize, usize)> {
+        let root = self.roots.get(id.index() as usize).copied().flatten()?;
+        Some(self.selection.as_ref()?.demands(self, root))
+    }
+
     pub(super) fn mixed_demands(&self, id: ClassId) -> bool {
-        self.roots
-            .get(id.index() as usize)
-            .copied()
-            .flatten()
-            .is_some_and(|root| {
-                self.selection
-                    .as_ref()
-                    .is_some_and(|index| index.mixed_demands(self, root))
-            })
+        self.indexed_demands(id)
+            .is_some_and(|(count, distinct)| distinct > 1 && distinct * 4 <= count * 3)
+    }
+
+    pub(super) fn repeated_single_role(&self, id: ClassId) -> bool {
+        matches!(self.indexed_demands(id), Some((2.., 1)))
     }
 
     pub(super) fn large_row(
@@ -607,6 +609,23 @@ impl Source {
             self.large_verified.fetch_add(1, Ordering::Relaxed);
         }
         row
+    }
+
+    // Several independent roles can share a small domain even when the
+    // pooled two- and three-element searches failed. Keep this search
+    // private so its outcome does not depend on earlier groups.
+    pub(super) fn compact_parent_row(
+        &self,
+        id: ClassId,
+        end: Instant,
+        keep: impl Fn(ClassId) -> bool,
+    ) -> Option<HashSet<ClassId>> {
+        let (count, distinct) = self.indexed_demands(id)?;
+        if distinct < 3 || distinct != count || self.cached(id).is_some() {
+            return None;
+        }
+        let limit = end.min(Instant::now() + Duration::from_millis(20));
+        self.try_witness(id, Some(limit), Some(&keep), Query::Focus(4))
     }
 
     pub(super) fn parent_witness(
@@ -682,7 +701,7 @@ impl Source {
         // preceding search. In particular, retain headroom for size 12
         // under load instead of retrying identical small encodings.
         let (size, ms) = match (extended, attempt) {
-            (true, 0) => (11, 550),
+            (true, 0) => (11, 800),
             (true, 1) => (10, 320),
             (true, 2) => (12, 420),
             (true, 3) => (13, 240),
@@ -1202,6 +1221,27 @@ mod tests {
     }
 
     #[test]
+    fn compact_parent_probe_keeps_entailed_parents_and_discards_private_state() {
+        let mut s = fixture(
+            "SubClassOf(:A :D)
+             SubClassOf(:A ObjectSomeValuesFrom(:p :X))
+             SubClassOf(:A ObjectSomeValuesFrom(:q :Y))
+             SubClassOf(:A ObjectSomeValuesFrom(:t :Z))",
+        )
+        .unwrap();
+        s.selection = Some(search::Index::build(&s.names, &s.axioms, None).unwrap());
+        let [a, d, x] = ["A", "D", "X"].map(|v| s.ids[&key(&s, v)]);
+        let end = Instant::now() + Duration::from_secs(2);
+        assert!(s.compact_parent_row(a, Instant::now(), |_| true).is_none());
+        assert!(s.compact_parent_row(a, end, |id| id != d).is_none());
+        assert!(s.cached(a).is_none());
+        let row = s.compact_parent_row(a, end, |id| id != x).unwrap();
+        assert!(row.contains(&a) && row.contains(&d) && !row.contains(&x));
+        assert!(s.solvers[4].lock().unwrap().is_none());
+        assert!(s.compact_parent_row(a, end, |_| true).is_none());
+    }
+
+    #[test]
     fn extended_ordered_budget_needs_mixed_roles_and_repeated_demands() {
         let mut s = fixture(
             "SubClassOf(:A ObjectSomeValuesFrom(:r :X))
@@ -1218,6 +1258,9 @@ mod tests {
         assert!(s.mixed_demands(a));
         assert!(!s.mixed_demands(p));
         assert!(!s.mixed_demands(q));
+        assert!(s.repeated_single_role(q));
+        assert!(!s.repeated_single_role(p));
+        assert!(!s.repeated_single_role(a));
         s.selection = None;
         assert!(!s.mixed_demands(a));
     }

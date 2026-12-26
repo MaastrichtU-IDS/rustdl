@@ -5723,7 +5723,7 @@ fn classify_top_down_internal_impl(
                             // On large walks leave room for group searches.
                             // The class probe can revisit an undecided label.
                             let limit = if large_walk {
-                                limit.min(Instant::now() + std::time::Duration::from_micros(450))
+                                limit.min(Instant::now() + std::time::Duration::from_micros(150))
                             } else {
                                 limit
                             };
@@ -5789,7 +5789,7 @@ fn classify_top_down_internal_impl(
     // instead of spending all the saved time on individual class probes.
     let probes_end = probes_end.map(|limit| {
         if large_walk {
-            limit.min(t_unsat_probe + limit.saturating_duration_since(now) / 10)
+            limit.min(t_unsat_probe + limit.saturating_duration_since(now) / 20)
         } else {
             limit
         }
@@ -6224,9 +6224,9 @@ fn classify_top_down_internal_impl(
         let grouped = if large_walk && witnessed * 4 > label_cache.len() * 3 {
             remaining * 72 / 100
         } else if constrained {
-            // Reserve half the short walk (up to 16 seconds)
+            // Reserve up to 18.5 seconds of a short walk
             // for individual probes and larger-domain rescues.
-            let reserve = (remaining / 2).min(std::time::Duration::from_secs(16));
+            let reserve = (remaining * 3 / 5).min(std::time::Duration::from_millis(18_500));
             (remaining * 3 / 4).min(remaining.saturating_sub(reserve))
         } else {
             remaining * 40 / 100
@@ -6246,6 +6246,25 @@ fn classify_top_down_internal_impl(
         } else {
             group_order.len()
         };
+        // When most labels are unknown, give general roots with diverse
+        // restrictions a bounded turn before the witnessed-row retries.
+        // Leave misses in their original positions for normal grouping.
+        if constrained && source.parent_retry && witnessed < label_cache.len() / 2 {
+            let early_end = until.min(Instant::now() + std::time::Duration::from_millis(800));
+            for &c in &group_order[split..] {
+                if Instant::now() >= early_end {
+                    break;
+                }
+                if matches!(label_cache[c], crate::LabelOracle::NoVerdict)
+                    && let Some(row) =
+                        source.compact_parent_row(reported.class_id(c), early_end, |id| {
+                            !candidate(c, id)
+                        })
+                {
+                    label_cache[c] = crate::LabelOracle::Finite(row);
+                }
+            }
+        }
         let mut attempt = |c: usize, retry: bool| -> bool {
             let id = reported.class_id(c);
             if let crate::LabelOracle::Finite(labels) = &label_cache[c] {
@@ -6431,6 +6450,8 @@ fn classify_top_down_internal_impl(
                         local_stats,
                     ));
                 }
+                let start = Instant::now();
+                let deadline = walk_budget.root_deadline(start, global_deadline);
                 let parents = find_direct_parents_top_down(
                     c,
                     &reported,
@@ -6440,7 +6461,7 @@ fn classify_top_down_internal_impl(
                     &direct_children,
                     &top_level,
                     per_pair_timeout,
-                    global_deadline,
+                    deadline,
                     &label_cache,
                     &counting_relevant,
                     verify_prunes,
@@ -6450,6 +6471,17 @@ fn classify_top_down_internal_impl(
                     &candidate,
                     &mut local_stats,
                 )?;
+                if walk_budget.timing && start.elapsed().as_millis() >= 100 {
+                    eprintln!(
+                        "ROOT_COST root={} ms={} left={} cuts={}",
+                        reported.iris[c],
+                        start.elapsed().as_millis(),
+                        global_deadline.map_or(0, |d| d
+                            .saturating_duration_since(Instant::now())
+                            .as_millis()),
+                        local_stats.timed_out_pairs
+                    );
+                }
                 Ok((c, parents, local_stats))
             });
         let tier_results = tier_results?;
@@ -7335,6 +7367,17 @@ struct WalkBudget {
     expired: std::sync::atomic::AtomicUsize,
 }
 impl WalkBudget {
+    // All model searches and tableau calls for one root share this
+    // slice. Expiry uses the normal incomplete-walk marker. The next
+    // root starts a new slice under the original global deadline.
+    fn root_deadline(&self, start: Instant, global: Option<Instant>) -> Option<Instant> {
+        if self.focus == FocusPolicy::Extended {
+            global.map(|end| end.min(start + std::time::Duration::from_millis(3500)))
+        } else {
+            global
+        }
+    }
+
     fn report(self) {
         eprintln!(
             "LOCAL_PROBE rows={} refuted={} total_us={}",
@@ -7409,6 +7452,7 @@ fn find_direct_parents_top_down(
     let local = std::cell::OnceCell::new();
     let large = std::cell::OnceCell::new();
     let focus = [const { std::cell::OnceCell::new() }; 5];
+    let early = std::cell::OnceCell::new();
     let rescue = std::cell::OnceCell::new();
     let regroup = std::cell::OnceCell::new();
     let locally_refuted = |d: owl_dl_core::ClassId, collecting: bool| {
@@ -7501,6 +7545,29 @@ fn find_direct_parents_top_down(
         // attempts across the entire root, including failed attempts.
         let extended = walk_budget.focus == FocusPolicy::Extended;
         let mut known = row.is_some() || extra.is_some();
+        // A small root-only model can leave a cheaper frontier than a
+        // model chosen to exclude just the first parent. Give the first
+        // rescue domain one bounded attempt before changing the target.
+        if extended
+            && !known
+            && let Some(labels) = early.get_or_init(|| {
+                if !source.repeated_single_role(c_id) {
+                    return None;
+                }
+                source.rescue_row(
+                    c_id,
+                    end.min(Instant::now() + std::time::Duration::from_millis(300)),
+                )
+            })
+        {
+            if !labels.contains(&d) {
+                return true;
+            }
+            if collecting {
+                return false;
+            }
+            known = true;
+        }
         for (attempt, slot) in focus.iter().enumerate() {
             // After the first failed focus, one root-only search can
             // settle many later pairs. Cache failure as well as success.
@@ -8436,6 +8503,29 @@ EquivalentClasses(:C1 ObjectSomeValuesFrom(:r0 :C4))
         assert!(result.contains(&pos("Child")));
         assert!(parents[1..].iter().all(|p| result.contains(p)));
         assert_eq!(stats.label_cache_misses, 9);
+    }
+
+    #[test]
+    fn extended_root_slices_renew_without_extending_the_walk() {
+        use std::time::Duration;
+        let start = Instant::now();
+        let end = start + Duration::from_secs(10);
+        let global = Some(end);
+        let budget = WalkBudget {
+            focus: FocusPolicy::Extended,
+            ..WalkBudget::default()
+        };
+        let first = budget.root_deadline(start, global).unwrap();
+        let next = budget.root_deadline(first, global).unwrap();
+        assert!(start < first && first < next && next < end);
+        assert_eq!(next - first, first - start);
+        assert_eq!(
+            budget.root_deadline(end - Duration::from_millis(1), global),
+            global
+        );
+        assert_eq!(budget.root_deadline(end, global), global);
+        assert_eq!(budget.root_deadline(start, None), None);
+        assert_eq!(WalkBudget::default().root_deadline(start, global), global);
     }
 
     #[test]

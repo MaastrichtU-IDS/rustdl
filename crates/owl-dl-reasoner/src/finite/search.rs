@@ -607,11 +607,10 @@ impl Index {
         }
         Some(Self { base, watchers })
     }
-    pub(super) fn mixed_demands(&self, source: &Source, root: usize) -> bool {
+    pub(super) fn demands(&self, source: &Source, root: usize) -> (usize, usize) {
         // Only a scheduling hint. Restrictions in the unconditional
         // base need no watcher and may be absent from this estimate.
-        let (count, distinct) = role_demands(source, &self.watchers[root], root);
-        distinct > 1 && distinct * 4 <= count * 3
+        role_demands(source, &self.watchers[root], root)
     }
 
     fn query(&self, n: &Names, axs: &[Expr], root: usize, end: Instant) -> Option<Selection> {
@@ -730,7 +729,7 @@ pub(super) fn find_with_limit(
         // The last slot is only used for dense rows.
         &[(8, 145), (12, 255), (12, 400)]
     } else if let Query::Focus(size) = query {
-        &[(size, 550)]
+        &[(size, 800)]
     } else if query == Query::Frontier {
         // Several fillers on one role can require a different domain
         // than a mix of roles with interchangeable successors.
@@ -752,7 +751,7 @@ pub(super) fn find_with_limit(
     } else if query == Query::Rescue {
         // Vary the domain before repeating size 12. All attempts
         // share the walk deadline and use a fresh solver.
-        &[(9, 205), (10, 215), (14, 400), (13, 235), (12, 240)]
+        &[(9, 300), (10, 215), (14, 400), (13, 235), (12, 240)]
     } else if query != Query::Label {
         &[(3, 18)]
     } else if proven.is_some() {

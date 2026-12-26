@@ -978,6 +978,16 @@ fn return_priority_covers_larger_and_qualified_maxima() {
     }
 }
 
+#[test]
+fn joint_return_with_a_nested_trigger_needs_the_local_witness() {
+    check_sq_return("880_miss_a_deep");
+}
+
+#[test]
+fn joint_return_can_continue_past_the_predecessor() {
+    check_sq_return("880_miss_a_hop");
+}
+
 /// The U witness must deliver ≤2 R to the Sq successor even when
 /// earlier P siblings have already expanded. C, D and D2 are disjoint.
 #[test]

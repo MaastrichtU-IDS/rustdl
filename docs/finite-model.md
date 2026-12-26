@@ -93,6 +93,9 @@ exactly the names of the ontology, and evaluates every axiom and the query on
 the model with the independent checker. The file is not signed, and it need not
 be trusted: a hand-written certificate is accepted only if its model is correct.
 
+A query class that is not in the ontology is reported first: an error on stderr,
+exit 1 and no JSON, even if the ontology is also unsupported.
+
 ## Coverage
 
 Supports subclass, equivalent and disjoint classes, Boolean expressions,

@@ -1112,7 +1112,7 @@ pub struct ClassificationStats {
     /// `consistency_undetermined`).
     pub wedge_merge_churn_stops: u64,
     /// A wedge Sat followed an exhausted parent recheck allowance, a
-    /// parent-guard timeout without a completed replay, or a required
+    /// parent-guard timeout (even if replay completed), or a required
     /// replay where only one of fallback and replay reached Sat.
     /// This cut need not appear in the list of timed-out pair IDs.
     pub wedge_refire_cut: bool,

@@ -3067,50 +3067,58 @@ impl<'c> HyperEngine<'c> {
         hard: Option<Instant>,
         has_deeper_level: bool,
     ) -> (HyperResult, Self) {
+        Self::probe_attempts(build, deadline, hard, has_deeper_level, |engine, end| {
+            engine.decide_with_deadline(depth, end)
+        })
+    }
+
+    fn probe_attempts(
+        build: impl Fn() -> Self,
+        deadline: Option<Instant>,
+        hard: Option<Instant>,
+        has_deeper_level: bool,
+        mut decide: impl FnMut(&mut Self, Option<Instant>) -> HyperResult,
+    ) -> (HyperResult, Self) {
         let start = Instant::now();
         let budget = deadline.map(|end| end.saturating_duration_since(start));
         let mut dropped_time = std::time::Duration::ZERO;
         let mut engine = build();
-        let mut result = engine.decide_with_deadline(depth, deadline);
+        let mut result = decide(&mut engine, deadline);
         let mut cut = false;
         let mut woke_stall = false;
-        let mut parent_timeout = false;
-        while result == HyperResult::Stalled
-            && !past(hard)
-            && let Some(guards) = engine.weaker_guards()
-        {
-            // The slice can expire before even the first late recheck.
-            // A weaker Sat then loses the parent guard without a replay.
-            parent_timeout |= engine.parent_refusals() > 0 && engine.stats().deadline_cut;
-            woke_stall |= engine.woke_parent_skip();
-            if has_deeper_level && parent_timeout && !woke_stall {
-                // Don't let a weaker Sat end deepening at the shallow
-                // deadline when the caller can still try the full budget.
-                break;
+        while result == HyperResult::Stalled {
+            // Neither a weaker Sat nor a replay without rechecks should
+            // end deepening when the shallow slice cut a parent check.
+            let parent_timeout = engine.parent_refusals() > 0 && engine.stats().deadline_cut;
+            if parent_timeout && has_deeper_level {
+                engine.dropped_time = dropped_time;
+                return (result, engine);
             }
-            cut |= engine.refire_cut;
+            // On the last level even a completed replay cannot recover
+            // the guarded work cut by the clock.
+            cut |= engine.refire_cut || parent_timeout;
+            woke_stall |= engine.woke_parent_skip();
+            let Some(guards) = engine.weaker_guards().filter(|_| !past(hard)) else {
+                break;
+            };
             drop(engine);
             dropped_time = start.elapsed();
             engine = build();
             engine.set_block_guards(guards);
             let slice_end = budget.map(|slice| Instant::now() + slice);
-            result = engine.decide_with_deadline(depth, earlier(slice_end, hard));
+            result = decide(&mut engine, earlier(slice_end, hard));
         }
-        // A late wake can spend the remaining allowance before the original
-        // guards find a clash. Give those guards one fresh slice on the old
-        // schedule. Keep a conclusive fallback if the replay itself stalls.
-        woke_stall |= result == HyperResult::Stalled && engine.woke_parent_skip();
         engine.dropped_time = dropped_time;
         engine.refire_cut = result != HyperResult::Unsat && (engine.refire_cut || cut);
         if !woke_stall || result == HyperResult::Unsat {
-            engine.refire_cut |= result == HyperResult::Sat && parent_timeout;
             return (result, engine);
         }
+        // Try the original guards once on the pre-recheck schedule.
         engine.replay_after_wake(result, start, hard, || {
             let mut replay = build();
             replay.skip_parent_rechecks = true;
             let slice_end = budget.map(|slice| Instant::now() + slice);
-            let answer = replay.decide_with_deadline(depth, earlier(slice_end, hard));
+            let answer = decide(&mut replay, earlier(slice_end, hard));
             replay.skip_parent_rechecks = false;
             (answer, replay)
         })
@@ -3147,9 +3155,9 @@ impl<'c> HyperEngine<'c> {
         !self.refire_all && self.stats.refire_done != 0
     }
 
-    /// Parent rechecks exhausted their allowance, a weaker Sat followed
-    /// a parent-guard timeout without a completed replay, or only one of
-    /// fallback and required replay reached Sat. Unsat clears the signal.
+    /// Parent rechecks exhausted their allowance, a parent-guarded run
+    /// timed out even if replay completed, or only one of fallback and
+    /// required replay reached Sat. Unsat clears the signal.
     #[must_use]
     pub fn refire_cut(&self) -> bool {
         self.refire_cut
@@ -18440,6 +18448,96 @@ mod block_cache_parity_tests {
         for ix in [&base.parent_obligations, &delta.parent_obligations] {
             assert!(ix.delivery_edges.contains(&r.flip()));
             assert!(!ix.delivery_edges.contains(&r));
+        }
+    }
+
+    // Script only the decisions. The real loop chooses the guards, decides
+    // whether to replay, and propagates the cut. No wall clock is involved.
+    fn timed_out_attempt(
+        shallow: bool,
+        parent: bool,
+        woke: bool,
+        retry: HyperResult,
+    ) -> (HyperResult, bool, usize) {
+        let mut calls = 0;
+        let (answer, kept) = HyperEngine::probe_attempts(
+            || HyperEngine::new(&[], ClassId::new(0)),
+            None,
+            None,
+            shallow,
+            |engine, _| {
+                calls += 1;
+                if calls > 1 {
+                    return retry;
+                }
+                let refused = if parent {
+                    &engine.parent_refused
+                } else {
+                    &engine.path_refused
+                };
+                refused.as_ref().expect("initial guard").set(1);
+                engine.stats.deadline_cut = true;
+                engine.stats.refire_done = u64::from(woke);
+                HyperResult::Stalled
+            },
+        );
+        (answer, kept.refire_cut(), calls)
+    }
+
+    #[test]
+    fn shallow_parent_timeout_returns_before_fallback_or_replay() {
+        use HyperResult::{Sat, Stalled};
+        for woke in [false, true] {
+            assert_eq!(
+                timed_out_attempt(true, true, woke, Sat),
+                (Stalled, false, 1)
+            );
+        }
+    }
+
+    #[test]
+    fn final_parent_timeout_survives_a_successful_replay() {
+        use HyperResult::Sat;
+        assert_eq!(timed_out_attempt(false, true, false, Sat), (Sat, true, 2));
+        assert_eq!(timed_out_attempt(false, true, true, Sat), (Sat, true, 3));
+    }
+
+    #[test]
+    fn path_timeout_alone_is_not_a_parent_cut() {
+        use HyperResult::Sat;
+        for shallow in [false, true] {
+            assert_eq!(
+                timed_out_attempt(shallow, false, false, Sat),
+                (Sat, false, 2)
+            );
+        }
+    }
+
+    #[test]
+    fn unsat_retry_discharges_the_parent_timeout() {
+        use HyperResult::Unsat;
+        assert_eq!(
+            timed_out_attempt(false, true, true, Unsat),
+            (Unsat, false, 2)
+        );
+    }
+
+    #[test]
+    fn refire_all_wakes_do_not_trigger_parent_replay() {
+        let mut engine = HyperEngine::new(&[], ClassId::new(0));
+        engine.stats.refire_done = 1;
+        engine.refire_all = true;
+        assert!(!engine.woke_parent_skip());
+        engine.refire_all = false;
+        assert!(engine.woke_parent_skip());
+    }
+
+    #[test]
+    fn dprime_replay_restores_parent_rechecks() {
+        let mut engine = HyperEngine::new(&[], ClassId::new(0));
+        for steps in [0, 100] {
+            let _ = engine.replay_root(&[ClassId::new(1)], 64, steps, None);
+            assert!(!engine.skip_parent_rechecks);
         }
     }
 

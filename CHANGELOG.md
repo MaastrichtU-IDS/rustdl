@@ -7,6 +7,8 @@ All notable changes to rustdl are documented here. Format is based on
 ## [Unreleased]
 
 ### Fixed
+- Preserve local witnesses when a joint rule follows one extra edge on the
+  trigger or the return path to prove a class empty (#876).
 - Before retrying with weaker blocking guards at the parent scan limit, check
   whether a maximum already has too many provably distinct successors. This
   prevents classification from silently missing empty classes (#880).

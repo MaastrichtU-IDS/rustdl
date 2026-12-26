@@ -6408,6 +6408,7 @@ impl Drop for HyperCache {
 }
 
 pub(crate) struct HyperCache {
+    recheck_flagged: bool,
     /// Adaptive shutoff for the iterative-deepening shallow phase: cumulative
     /// MICROSECONDS this classify has spent in shallow phases that did **not**
     /// decide their pair. Once it reaches [`ID_SHALLOW_WASTE_BUDGET_MS`] the
@@ -7156,6 +7157,7 @@ impl HyperCache {
             clauses,
             sup_neg,
             fresh_q,
+            recheck_flagged: wedge_recheck_flagged_enabled(),
             base_indexes,
             deferred_clauses,
             base_disjoint_pairs,
@@ -7867,6 +7869,9 @@ impl HyperCache {
         }
         if crate::adaptive_budget_enabled() {
             engine = engine.with_adaptive_budget();
+        }
+        if self.recheck_flagged {
+            engine.enable_block_validation();
         }
         let result = engine.decide_with_deadline(HYPER_WEDGE_DEPTH, deadline);
         self.note_churn(&engine);
@@ -23974,4 +23979,10 @@ mod reasoner_pool_tests {
         );
         assert_eq!(got, Some((Some(6), 32 * MIB)));
     }
+}
+
+/// Recheck flagged classify label answers with the single-query tableau (#754, #765).
+#[must_use]
+pub fn wedge_recheck_flagged_enabled() -> bool {
+    std::env::var_os("RUSTDL_WEDGE_RECHECK_FLAGGED").is_some_and(|v| v == "1")
 }

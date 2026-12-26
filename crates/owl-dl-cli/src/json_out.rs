@@ -223,7 +223,9 @@ pub(crate) struct ClassifyJson {
     /// set. Diagnostic; 0 when none, or with `RUSTDL_WEDGE_CONSISTENCY_VERIFY_BLOCKS=0`.
     /// Added without a `schema_version` bump.
     pub(crate) consistency_wedge_blocks_reverified: u64,
-    /// #661 `RUSTDL_WEDGE_BLOCK_VALIDATE=1` only (absent otherwise): the verdicts of the
+    /// #754, #765: also present with RUSTDL_WEDGE_RECHECK_FLAGGED=1 for label exits,
+    /// with counts of the main tableau retries. A retry cut marks the result incomplete.
+    /// #661 `RUSTDL_WEDGE_BLOCK_VALIDATE=1` alone reports the verdicts of the
     /// diagnostic block check at every top-level hypertableau `Sat` of this run (classify's
     /// wedge and the consistency wedge). `invalid` exits held a block whose unravelling
     /// violates a clause, or a node of the unravelling that a clause fails at (a node the
@@ -453,13 +455,20 @@ pub(crate) struct WedgeBlockValidationJson {
     /// flagged label oracle (a label prune) is not traced here.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) flagged_sat_classes: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) rechecked: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) changed: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) undecided: Option<usize>,
 }
 
 /// [`WedgeBlockValidationJson`] for this process, `None` with the flag off.
 pub(crate) fn wedge_block_validation_json(
-    flagged_sat_classes: Option<&[String]>,
+    stats: Option<&owl_dl_reasoner::ClassificationStats>,
 ) -> Option<WedgeBlockValidationJson> {
-    owl_dl_reasoner::wedge_block_validate_enabled().then(|| {
+    let recheck = stats.filter(|_| owl_dl_reasoner::wedge_recheck_flagged_enabled());
+    (recheck.is_some() || owl_dl_reasoner::wedge_block_validate_enabled()).then(|| {
         let v = owl_dl_reasoner::wedge_block_validation();
         WedgeBlockValidationJson {
             sat_exits: v.sat_exits,
@@ -469,7 +478,10 @@ pub(crate) fn wedge_block_validation_json(
             truncated: v.truncated,
             not_star_exits: v.not_star_exits,
             back_readable_exits: v.back_readable_exits,
-            flagged_sat_classes: flagged_sat_classes.map(<[String]>::to_vec),
+            flagged_sat_classes: stats.map(|s| s.wedge_block_flagged_sat_classes.clone()),
+            rechecked: recheck.map(|s| s.wedge_rechecked),
+            changed: recheck.map(|s| s.wedge_changed),
+            undecided: recheck.map(|s| s.wedge_undecided),
         }
     })
 }
@@ -1202,9 +1214,7 @@ pub(crate) fn build_classify_json(
         consistency_undetermined: stats.consistency_undetermined && !stats.inconsistent,
         relies_on_trusted_consistency: stats.relies_on_trusted_consistency,
         consistency_wedge_blocks_reverified: owl_dl_reasoner::consistency_wedge_blocks_reverified(),
-        wedge_block_validation: wedge_block_validation_json(Some(
-            &stats.wedge_block_flagged_sat_classes,
-        )),
+        wedge_block_validation: wedge_block_validation_json(Some(&stats)),
         unencoded_chain_block_sats: owl_dl_reasoner::unencoded_chain_block_sats(),
         trusted_sat_refutations: trusted_sat_risk(&stats),
         completeness_guaranteed: h.completeness_guaranteed(),
@@ -1255,7 +1265,9 @@ pub(crate) fn parse_timed_out_classify_json() -> ClassifyJson {
         consistency_undetermined: true,
         relies_on_trusted_consistency: false,
         consistency_wedge_blocks_reverified: 0,
-        wedge_block_validation: wedge_block_validation_json(Some(&[])),
+        wedge_block_validation: wedge_block_validation_json(Some(
+            &owl_dl_reasoner::ClassificationStats::default(),
+        )),
         unencoded_chain_block_sats: 0,
         trusted_sat_refutations: 0,
         completeness_guaranteed: false,

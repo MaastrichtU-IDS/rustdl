@@ -383,6 +383,11 @@ fn expected() -> Vec<FlagRow> {
             owl_dl_tableau::wedge_block_validate_enabled,
             false,
         ),
+        (
+            "RUSTDL_WEDGE_RECHECK_FLAGGED",
+            owl_dl_reasoner::wedge_recheck_flagged_enabled,
+            false,
+        ),
         // OFF: #754, re-fire blocked generation skips on every pool; the default flip waits
         // for the 1,920-file sweep and the MISSED net.
         (

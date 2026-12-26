@@ -9,6 +9,8 @@ A `classify --json` run signals the miss only through the generic
 `completeness_guaranteed: false`. To identify individual missed classes in
 `wedge_block_validation.flagged_sat_classes`, enable `RUSTDL_WEDGE_BLOCK_VALIDATE=1`.
 The `incomplete` field tracks resource limits and can vary with timing.
+To retry those classes, use [the optional class recheck](wedge-trusted-sat-not-validated.md#optional-class-recheck-754-and-765)
+with `RUSTDL_WEDGE_RECHECK_FLAGGED=1`.
 
 The second delivery is lost at a **strict subset block**. Re-firing only helps
 when a skipped generator becomes unblocked. Changing the default of

@@ -82,6 +82,34 @@ comments):
 - equality blocking runs past 120 s on galen and `ore_ont_15108`;
 - in a 200-file sample, 9 files had invalid models; 6 of them were adjudicated, with 0 changed answers.
 
+## Optional class recheck (#754 and #765)
+
+Set `RUSTDL_WEDGE_RECHECK_FLAGGED=1` for `classify` to validate label-cache
+exits and retry every class in `wedge_block_validation.flagged_sat_classes`.
+This is off by default. The separate diagnostic switch below also validates
+other wedge exits and, by itself, leaves answers unchanged.
+
+Each retry uses the main tableau's single-query search on the prepared
+ontology, with the query node cap and the remaining global and per-probe
+budgets. An unsatisfiable result propagates to known subclasses and
+equivalent classes before the hierarchy is reported. A cut leaves the
+original answer in place unless other evidence proves it unsatisfiable.
+It sets `incomplete: true`.
+
+With the switch on, `classify --json` adds three counts inside
+`wedge_block_validation`. The original flagged list stays visible.
+
+| Field | Classes counted |
+| --- | --- |
+| `rechecked` | All flagged class probes, including cuts |
+| `changed` | Direct unsatisfiable verdicts, excluding additional subclasses inferred by propagation |
+| `undecided` | Probes that ran out of budget or returned no verdict |
+
+**Limit.** A satisfiable class can still be missing a subsumption. The
+retry checks class emptiness only. It does not revisit pair refutations
+from the flagged graph or certify completeness. On `n7_qualmax`, for
+example, four of nine flagged classes are empty and five are satisfiable.
+
 ## Diagnostic: `RUSTDL_WEDGE_BLOCK_VALIDATE=1` (default off)
 
 At every top-level wedge `Sat` (classify's wedge and the consistency wedge) the flag checks the

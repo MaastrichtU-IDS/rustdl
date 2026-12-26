@@ -1,6 +1,5 @@
-# MN0 (wedge_nominal profile, #630-specific): an entry pushed with GenPriority::Nominal is recorded as queued but never stored, so a nominal-target generator never fires under RUSTDL_WEDGE_NOMINAL_GEN_FIRST=1 (an unsound wedge Sat); =0 is unaffected. The order law's positive.
-# base: 080b53c9
-# rebased: #794 changed first=true to GenPriority::Nominal. Still discard only nominal generators after deduplication.
+# MN0 (#630) discards the first queue after deduplication. In nominal pools
+# only nominal-target generators can enter it. With nominal-first off they survive.
 diff --git a/crates/owl-dl-tableau/src/hyper.rs b/crates/owl-dl-tableau/src/hyper.rs
 --- a/crates/owl-dl-tableau/src/hyper.rs
 +++ b/crates/owl-dl-tableau/src/hyper.rs
@@ -8,8 +7,8 @@ diff --git a/crates/owl-dl-tableau/src/hyper.rs b/crates/owl-dl-tableau/src/hype
          let fresh = self.queued.insert((ci, node));
          if fresh {
              match priority {
--                GenPriority::Nominal => self.first.push_back((ci, node)),
-+                GenPriority::Nominal => (),
+-                GenPriority::First => self.first.push_back((ci, node)),
++                GenPriority::First => (),
                  GenPriority::Ordinary => self.queue.push_back((ci, node)),
                  GenPriority::Repeating => self.repeating.push_back((ci, node)),
              }

@@ -870,6 +870,16 @@ fn an_emptiness_found_on_the_dprime_base_spreads_to_requiring_classes() {
     }
 }
 
+#[test]
+fn sibling_reseed_leaves_room_for_the_independent_clash() {
+    let v = json_args(
+        "classify",
+        &["--pair-timeout-ms", SENTINEL_PAIR_MS],
+        "868_lost",
+    );
+    assert!(unsat(&v).contains("T"), "{v}");
+}
+
 /// #876: a temporary blocker expands after the last child skipped its
 /// existential. Without disjointness the forced identification is legal.
 #[test]
@@ -878,7 +888,7 @@ fn late_maximum_invalidates_the_replacement_blocker() {
         ("876_late_maximum", set(&["C"])),
         ("876_late_maximum_ctl", set(&[])),
     ] {
-        let v = json("classify", name);
+        let v = json_args("classify", &["--pair-timeout-ms", SENTINEL_PAIR_MS], name);
         assert_eq!(v["consistent"], true, "{name}");
         assert_eq!(v["incomplete"], false, "{name}");
         assert_eq!(unsat(&v), expected, "{name}");
@@ -903,6 +913,13 @@ fn assert_876_empty(name: &str) {
 }
 
 #[test]
+fn parent_rechecks_wait_for_the_open_choice() {
+    for name in ["877_ring_plain", "877_ring_qualified", "877_ring_atmost2"] {
+        assert_876_empty(name);
+    }
+}
+
+#[test]
 fn positive_return_to_the_predecessor_requires_the_child() {
     check_sq_return("other_all_1_2");
 }
@@ -921,5 +938,19 @@ fn check_sq_return(name: &str) {
         assert_eq!(v["consistent"], true, "{case}");
         assert_eq!(v["incomplete"], false, "{case}");
         assert_eq!(unsat(&v), expected, "{case}");
+    }
+}
+
+#[test]
+fn joint_returns_cover_three_arms_and_existential_heads() {
+    for case in ["880_miss_a_three", "880_miss_a_ex"] {
+        assert_876_empty(case);
+    }
+}
+
+#[test]
+fn return_priority_covers_larger_and_qualified_maxima() {
+    for case in ["880_miss_b_le2", "880_miss_b_maxq"] {
+        assert_876_empty(case);
     }
 }

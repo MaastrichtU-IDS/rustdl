@@ -157,7 +157,7 @@ argument relying on it must exclude that configuration.
 | ID and operation | Required invariant and implementation | Evidence and remaining work |
 |---|---|---|
 | W1. Backward propagation | A surplus label on $x$ must neither enable an unmet consequence at $p$ nor depend on a fact present only at $q$. Under the default scoped guard, `parent_labels_match` requires equal parents for equal children. For strict inclusion it checks selected direct return rules via `may_deliver_parent_label`. | `stacked_return_obligations_and_controls` covers the [return variants](../known-limitations/wedge-stacked-delivery.md). `missing_parent_constraint` checks selected obligations even with equal parent labels (`im1_matches_hermit`). Arbitrary parent constraints remain open. |
-| W2. Joint observation | Evaluate all copies at $p$ together. `joint_reader` can veto a candidate even before the equal-parent fast path for selected qualified maxima of one and multi-neighbour denials. | `joint_readers_cover_blocker_chains_and_satisfiable_controls` and `copies_of_one_parent_are_read_together`. Open for arbitrary bounds, repeated variables and joins extending beyond one edge. |
+| W2. Joint observation | Evaluate all copies at $p$ together. `joint_reader` can veto a candidate even before the equal-parent fast path for selected qualified maxima of one and multi-neighbour rules with denials or conclusions beyond the trigger. | `joint_readers_cover_blocker_chains_and_satisfiable_controls` and `copies_of_one_parent_are_read_together`. Open for arbitrary bounds, repeated variables and joins extending beyond one edge. |
 | W3. Identity and pruning | Preserve nominal uniqueness, counted witnesses and explicit differences after merges. Check `dead_blocker`, `prune_from`, `folded_sibling` and nominal visibility. A sibling merged into the parent cannot model a child known distinct from it. | `folded_sibling_765_rebuilds_hierarchy` and `a_merged_away_blocker_is_refused_only_in_a_nominal_pool`. Other merged candidates can still block without nominals. Their stale labels need a separate justification. |
 | W4. Generation and rollback | Empty queues must imply every reachable existential and minimum has distinct qualifying witnesses. `note_blocked_gen` records skips with the nominal witness guard or opt-in `RUSTDL_WEDGE_REFIRE_ALL`. General re-firing defaults off. Restore consumed work or show that re-seeding covers it. | `an_unexpanded_at_least_head_is_invalid_without_any_block` and `stacked_delivery_is_detected_even_with_refiring`. A still-blocked node never wakes up. The scoped re-seed after backtracking is a separate open case described at `wedge_refire_all_enabled`. |
 | W5. Lookup and undo | `blocked_scan_with`, `witness_still_blocks` and the read-only walk must agree on eligibility. An index must retain eligible candidates in order. Invalidate stale positive and negative decisions on growth, merge and restore. Preserve refusal side effects used by retry selection. | `the_label_index_changes_no_run`, `scoped_parent_guard_rechecks_after_child_growth`, `a_restore_drops_the_not_blocked_memo`. Open for all reachable mutation sequences. Parity with a faulty scan preserves the fault. |
@@ -250,7 +250,7 @@ replacement.
 
 The default incremental re-seed now records skipped generations on
 edges that can deliver a class or maximum to the parent while that guard is active.
-It rechecks them after the drain. Expanding 9 forces the same maximum
+It rechecks them at a candidate Sat leaf, after open choices close. Expanding 9 forces the same maximum
 on 3. Since Sq is a subproperty of inverse R, both the root and a D
 witness are R successors of 3. Identifying them contradicts C disjoint
 from D. Without disjointness the merge is legal. The test
@@ -264,7 +264,10 @@ failed to flag this case. The new index checks every head of one-edge
 rules in both orientations, including signed subroles. Rechecking a skip
 does not consume another #808 scan. The attempt has a separate limit of
 16,384 rechecks across passes and backtracking. Exhaustion stalls the
-attempt. Ordinary generation still pays the original scan cost.
+attempt. If a weaker retry returns Sat, classification reports incomplete.
+Ordinary generation still pays the original scan cost. Rechecks restore
+both the #808 failed scans and the #868 parent-driven subset. The
+nominal path retains its existing re-fire schedule.
 
 ### Positive returns and finite branching (#876)
 
@@ -273,7 +276,8 @@ has two arms. The U child of the Sq successor can be blocked by the
 U child of the S0 successor. Both parents have label P. Only Sq makes
 the root an R successor, so copying A2 requires Z on the C root.
 The original joint check (W2) only indexed denials here. It now also
-checks a single positive class head on the other arm. Rechecking an
+checks rules with two or more arms whenever at least one head atom
+can affect a node other than the trigger. Rechecking an
 unchanged predicate alone cannot detect this difference.
 
 In `main_scan_limit.ofn` both W0 alternatives imply A1. Seven older
@@ -282,10 +286,16 @@ C root to coincide with a D witness. On 45afdebd the 128th failed scan
 stopped the guarded attempt at branch 256. With 300 unrelated axioms
 the proof finished after 254 scans and 510 branches. In nominal-free
 pools, give priority to a generator whose edge can trigger a maximum
-of one counting the predecessor. This orders work only. The original
+counting the predecessor, including qualified bounds and bounds
+greater than one. Repeating generators stay deferred. The original
 limits still apply, and a different finite proof may still be cut off.
 
 The corresponding controls remove Sq ⊑ R⁻. Both then admit C.
+
+The review of #880 found a time trade-off on `880_po00707_1000ms.ofn`.
+With the new order, classification found five of seven empty classes
+at 1,000 ms per pair and reported `incomplete`. At 10 seconds per pair
+it found all seven. Timing depends on the machine and load.
 
 ## Reproduction and review
 

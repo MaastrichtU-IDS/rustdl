@@ -4692,6 +4692,7 @@ thread_local! {
 /// See [`CONSISTENCY_WEDGE_REPORT`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ConsistencyWedgeReport {
+    pub(crate) refire_cut: bool,
     /// The consistency wedge returned `Stalled`.
     pub(crate) stalled: bool,
     /// Its fixpoints the merge-churn guard stopped.
@@ -4702,6 +4703,7 @@ pub(crate) struct ConsistencyWedgeReport {
 
 impl ConsistencyWedgeReport {
     const NONE: Self = Self {
+        refire_cut: false,
         stalled: false,
         merge_churn_stops: 0,
         fallback: None,
@@ -4836,6 +4838,7 @@ fn classify_wedge_consistency(
         // (and decided by the pre-check), but it is not a stall.
         r.stalled |= verdict == HyperResult::Stalled && cache.blocks_rejected() == 0;
         r.merge_churn_stops += churn;
+        r.refire_cut |= cache.refire_cut.load(std::sync::atomic::Ordering::Relaxed);
     });
     if verdict == HyperResult::Unsat && std::env::var_os("RUSTDL_TRACE").is_some() {
         eprintln!("classify: KB inconsistent (wedge Unsat)");
@@ -6230,6 +6233,7 @@ impl DPrimeSrc {
             let mut v = cell.borrow_mut();
             let worker = self.worker(&mut v);
             let mut at = worker.usable_base(owl_dl_tableau::hyper::BlockGuards::All, hard)?;
+            let mut refire_cut = false;
             let ((r, labels), refusals) = loop {
                 let base = &mut worker.bases[at];
                 let engine = base.engine.as_mut()?;
@@ -6245,6 +6249,7 @@ impl DPrimeSrc {
                         std::panic::resume_unwind(e);
                     }
                 };
+                refire_cut |= engine.refire_cut();
                 dprime_bump(match out.0 {
                     HyperResult::Sat => 8,
                     HyperResult::Unsat => 9,
@@ -6263,6 +6268,11 @@ impl DPrimeSrc {
                     _ => break (out, refusals),
                 }
             };
+            if r == HyperResult::Sat && refire_cut {
+                self.cache
+                    .refire_cut
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
+            }
             let limit = self.cache.num_classes + self.cache.num_individuals;
             let labels = labels.into_iter().filter(|l| l.index() < limit).collect();
             Some(DPrimeAnswer {
@@ -6626,6 +6636,8 @@ pub(crate) struct HyperCache {
     /// (`RUSTDL_WEDGE_MERGE_CHURN_GUARD`), summed over every engine this cache ran.
     /// Read into `ClassificationStats::wedge_merge_churn_stops`.
     merge_churn_stops: std::sync::atomic::AtomicU64,
+    /// A final Sat followed a parent recheck cut on this cache.
+    refire_cut: std::sync::atomic::AtomicBool,
     /// Telemetry only (`RUSTDL_ID_STATS=1` dumps it): pairs the shallow phase
     /// decided, and pairs it did not. Never read by the shutoff.
     id_shallow_decided: std::sync::atomic::AtomicU64,
@@ -6879,8 +6891,16 @@ impl HyperCache {
         self.deferred_clauses
     }
 
-    /// #564: add an engine's merge-churn stops to this cache's total.
-    fn note_churn(&self, engine: &owl_dl_tableau::hyper::HyperEngine<'_>) {
+    /// Record the completed probe, including cuts on discarded attempts.
+    fn note_probe(
+        &self,
+        engine: &owl_dl_tableau::hyper::HyperEngine<'_>,
+        verdict: owl_dl_tableau::hyper::HyperResult,
+    ) {
+        if verdict == owl_dl_tableau::hyper::HyperResult::Sat && engine.refire_cut() {
+            self.refire_cut
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+        }
         let n = engine.merge_churn_stops();
         if n > 0 {
             self.merge_churn_stops
@@ -7355,6 +7375,7 @@ impl HyperCache {
             layer_a,
             id_shallow_waste_us: std::sync::atomic::AtomicU64::new(0),
             merge_churn_stops: std::sync::atomic::AtomicU64::new(0),
+            refire_cut: std::sync::atomic::AtomicBool::new(false),
             id_shallow_decided: std::sync::atomic::AtomicU64::new(0),
             id_shallow_missed: std::sync::atomic::AtomicU64::new(0),
             clauses,
@@ -7855,7 +7876,7 @@ impl HyperCache {
             deadline,
             self.hard_deadline,
         );
-        self.note_churn(&engine);
+        self.note_probe(&engine, result);
         let mut stats = engine.stats();
         stats.abox_blind =
             result == owl_dl_tableau::hyper::HyperResult::Sat && self.sat_is_abox_blind(&engine);
@@ -7938,7 +7959,7 @@ impl HyperCache {
             deadline,
             self.hard_deadline,
         );
-        self.note_churn(&engine);
+        self.note_probe(&engine, result);
         (result, engine.stats())
     }
 
@@ -8139,7 +8160,7 @@ impl HyperCache {
             deadline,
             self.hard_deadline,
         );
-        self.note_churn(&engine);
+        self.note_probe(&engine, result);
         match result {
             HyperResult::Unsat => LabelOracle::Unsat {
                 guard_refused: engine.guard_refusals().path_or_parent(),
@@ -9246,6 +9267,8 @@ pub(crate) struct ConsistencyCache {
     /// #571: wedge fixpoints the merge-churn guard stopped, over every engine this
     /// cache ran. Diagnostic.
     merge_churn_stops: std::sync::atomic::AtomicU64,
+    /// A final Sat followed a parent recheck cut on this cache.
+    refire_cut: std::sync::atomic::AtomicBool,
     /// #661: this cache's `Sat`s sent for a blocking recheck.
     blocks_rejected: std::sync::atomic::AtomicU64,
     /// The deeper guarded pass found a candidate requiring #661 verification.
@@ -9359,6 +9382,7 @@ impl ConsistencyCache {
             sat_lookahead,
             deferred_clauses,
             merge_churn_stops: std::sync::atomic::AtomicU64::new(0),
+            refire_cut: std::sync::atomic::AtomicBool::new(false),
             blocks_rejected: std::sync::atomic::AtomicU64::new(0),
             retry_candidate: std::sync::OnceLock::new(),
             hard_deadline: None,
@@ -9501,7 +9525,7 @@ impl ConsistencyCache {
         } else {
             (verdict, scan_cut)
         };
-        self.note_churn(&engine);
+        self.note_probe(&engine, verdict);
         // #754: on a wide ABox, independent choices can consume the scan
         // allowance before the search reaches a leaf (8911). Retry once
         // from the original seed on a larger stack, sharing the initial
@@ -9588,7 +9612,15 @@ impl ConsistencyCache {
     }
 
     /// #571: add an engine's merge-churn stops to this cache's total.
-    fn note_churn(&self, engine: &owl_dl_tableau::hyper::HyperEngine<'_>) {
+    fn note_probe(
+        &self,
+        engine: &owl_dl_tableau::hyper::HyperEngine<'_>,
+        verdict: owl_dl_tableau::hyper::HyperResult,
+    ) {
+        if verdict == owl_dl_tableau::hyper::HyperResult::Sat && engine.refire_cut() {
+            self.refire_cut
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+        }
         let n = engine.merge_churn_stops();
         if n > 0 {
             self.merge_churn_stops
@@ -15702,6 +15734,18 @@ impl PreparedOntology {
         self.hyper.as_ref().map_or(0, HyperCache::clauses_deferred)
     }
 
+    pub(crate) fn wedge_refire_cut(&self) -> bool {
+        use std::sync::atomic::Ordering::Relaxed;
+        self.hyper.as_ref().is_some_and(|cache| {
+            cache.refire_cut.load(Relaxed)
+                || cache
+                    .dprime
+                    .as_ref()
+                    .and_then(|d| d.built.get()?.as_ref())
+                    .is_some_and(|src| src.cache.refire_cut.load(Relaxed))
+        })
+    }
+
     /// #564: classify-wedge fixpoints the merge-churn guard stopped (0 without a wedge).
     pub(crate) fn wedge_merge_churn_stops(&self) -> u64 {
         self.hyper.as_ref().map_or(0, HyperCache::merge_churn_stops)
@@ -19450,6 +19494,36 @@ Prefix(owl:=<http://www.w3.org/2002/07/owl#>)\n";
              Ontology({facts} ClassAssertion(:C :z) {arms}
              SubClassOf(ObjectIntersectionOf(:G0 {end}) owl:Nothing))"
         ))
+    }
+
+    // Seed one of po00096's classification queries. The first #808 cut
+    // occurs on a deep branch. Restoring each smaller sibling used to
+    // reopen the scan budget and take over 300 branches before retrying.
+    #[test]
+    fn parent_scan_cut_bounds_siblings_before_retry() {
+        use owl_dl_tableau::hyper::{BlockGuards, HyperEngine, HyperResult};
+        let source = include_str!("../tests/fixtures/po00096.ofn");
+        let internal = parse_internal_lib(&format!(
+            "{} ClassAssertion(:C0 :a))",
+            source
+                .trim_end()
+                .strip_suffix(')')
+                .expect("ontology closing parenthesis")
+        ));
+        let cache = ConsistencyCache::build(&wedge_input(&internal));
+        let build = || cache.build_seeded_engine();
+        let mut guarded = build();
+        let result = guarded.decide(HYPER_WEDGE_DEPTH);
+        assert_eq!(result, HyperResult::Stalled);
+        assert_eq!(
+            guarded.weaker_guards(),
+            Some(BlockGuards::WithoutParentLast)
+        );
+        assert!(guarded.branch_scan_cut());
+        let branches = guarded.stats().branches_taken;
+        assert!((1..140).contains(&branches), "{branches} branches");
+        let (answer, _) = HyperEngine::probe_with_fallback(build, HYPER_WEDGE_DEPTH, None, None);
+        assert_eq!(answer, HyperResult::Sat);
     }
 
     // #839: an inverse universal on this cycle repeatedly adds a

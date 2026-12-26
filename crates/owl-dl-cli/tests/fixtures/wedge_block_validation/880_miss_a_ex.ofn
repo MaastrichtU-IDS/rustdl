@@ -1,0 +1,12 @@
+Prefix(:=<http://ex/#>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Ontology(
+SubClassOf(:P ObjectSomeValuesFrom(:U :A0))
+SubClassOf(:C ObjectSomeValuesFrom(:Sq :P))
+SubClassOf(:C ObjectSomeValuesFrom(:S0 :P))
+SubClassOf(:DA0 ObjectAllValuesFrom(ObjectInverseOf(:W) :A1))
+SubObjectPropertyOf(:Sq ObjectInverseOf(:R))
+SubClassOf(:C ObjectAllValuesFrom(:Q ObjectComplementOf(:E)))
+SubClassOf(ObjectSomeValuesFrom(:U :A1) ObjectAllValuesFrom(:R ObjectSomeValuesFrom(:Q :E)))
+SubClassOf(:A0 ObjectSomeValuesFrom(:W :DA0))
+)

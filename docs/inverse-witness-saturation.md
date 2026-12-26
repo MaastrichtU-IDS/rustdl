@@ -2262,3 +2262,77 @@ with shorter per-name limits, the last exclusion (BFO_0000004) needed
 size eleven. A HermiT cross-check of that exclusion on each STAR
 module timed out at 45 s. The evidence here comes from the full
 ontology model checks.
+
+### Matched runs against 51bab18
+
+Both binaries ran on the same input hash and budget with one Rayon
+thread per process and the same experimental flags. Each cell gives
+baseline → candidate. Markers count timeout records, including earlier
+phases. Pair cuts and unvisited roots measure different events. The
+long comparisons overlapped each other and some diagnostic work.
+The short comparisons below ran separately at each stated load.
+
+| Deadline, processes | ORE | Unvisited | Pair cuts | Markers | Peak MiB |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 100 s, 8 | 1066 | 0 → 0 | 154 → 75 | 782 → 547 | 357 → 342 |
+| 100 s, 8 | 11196 | 6,747 → 4,828 | 0 → 0 | 10,213 → 8,294 | 394 → 381 |
+| 100 s, 8 | 11553 | 8,163 → 7,975 | 0 → 2 | 16,966 → 16,783 | 363 → 348 |
+| 100 s, 8 | 15695 | 4,413 → 4,161 | 0 → 0 | 4,417 → 4,165 | 3,805 → 3,797 |
+| 60 s, 4 | 11196 | 7,267 → 5,843 | 0 → 0 | 10,743 → 9,319 | 389 → 391 |
+| 60 s, 4 | 11553 | 8,275 → 8,127 | 0 → 0 | 17,082 → 16,934 | 332 → 331 |
+| 60 s, 8 A | 11196 | 7,875 → 7,412 | 0 → 0 | 11,358 → 10,895 | 385 → 387 |
+| 60 s, 8 A | 11553 | 8,386 → 8,191 | 0 → 0 | 17,196 → 16,999 | 331 → 318 |
+| 60 s, 8 B | 11196 | 7,884 → 7,427 | 0 → 0 | 11,367 → 10,910 | 389 → 400 |
+| 60 s, 8 B | 11553 | 8,386 → 8,196 | 0 → 0 | 17,195 → 17,005 | 356 → 326 |
+| 60 s, 12 A | 11196 | 8,280 → 8,063 | 0 → 0 | 11,763 → 11,546 | 383 → 395 |
+| 60 s, 12 A | 11553 | 8,415 → 8,228 | 0 → 0 | 17,223 → 17,036 | 333 → 339 |
+| 60 s, 12 B | 11196 | 8,285 → 8,094 | 0 → 0 | 11,769 → 11,575 | 391 → 392 |
+| 60 s, 12 B | 11553 | 8,411 → 8,229 | 0 → 0 | 17,219 → 17,037 | 348 → 335 |
+| 60 s, 12 C | 11196 | 8,287 → 8,102 | 0 → 0 | 11,771 → 11,585 | 389 → 403 |
+| 60 s, 12 C | 11553 | 8,416 → 8,228 | 0 → 0 | 17,223 → 17,035 | 330 → 347 |
+| 300 s, 8 | 11196 | 6,024 → 4,890 | 254 → 42 | 9,750 → 8,424 | 416 → 406 |
+| 300 s, 8 | 11553 | 7,844 → 7,636 | 14 → 26 | 16,671 → 16,484 | 365 → 350 |
+| 600 s, 8 initially | 11196 | 4,544 → 3,497 | 306 → 90 | 8,290 → 7,010 | 407 → 415 |
+| 600 s, 8 initially | 11553 | 7,004 → 7,026 | 163 → 85 | 15,956 → 15,907 | 364 → 364 |
+
+Both builds returned the same consistency, unsatisfiable classes and
+named taxonomy in every comparison in the table. Every classification
+was incomplete. In both long walks the two inherited groups had
+410/452 exclusions in the final trace, compared with 0/452 before.
+On 11553 at 600 s the candidate skipped 22 more roots but cut 78
+fewer individual probes. Of its 7,026 unvisited roots, 6,978 still
+lacked a finite row.
+
+All six 60 s runs reduced skipped roots on both inputs. With four
+processes 11196 gained 1,424 visits. With twelve it gained 185–217.
+The separate frontier replay passed 88/88 trials across three waves
+of eight and four waves of sixteen processes. Each trial checked
+all 286 exclusions, including all 67 on the three tracked UBERON
+roots. UBERON_2001843 took 1,109–1,382 ms in those replays.
+
+The evidence audit passed on all nine comparisons per ontology
+in the table. Every candidate trace covered the 5,632 module pairs,
+the 622 and 154 subsets and all 286 frontier exclusions across the
+two inputs. HermiT confirmed all 960 distinct candidate trusted
+refutations on 1066 in the isolated 100 s run. The two fewer
+refutations than the baseline did not change the reported taxonomy.
+
+### Additional load tests
+
+A 100 s run alongside the 600 s comparison and profiling work
+reduced timeout markers on 1066 from 271 to 209, on 11196 from
+10,622 to 9,040, on 11553 from 17,065 to 16,864 and on 15695
+from 7,526 to 7,075. HermiT verified all 191 distinct candidate
+refutations on 1066, including 132 unique to that side. The
+candidate retained all 154 priority pairs but missed 27 exclusions
+at UBERON_2001843.
+
+The first 100 s run overlapped two long comparisons, an earlier
+contention suite and compilation. Under this heavier load, the
+candidate missed 62 of the 154 priority pairs across the two inputs.
+The baseline missed 61 priority pairs. The candidate missed the
+27 exclusions on UBERON_2001843 and both missed the 79 exclusions
+on UBERON_0007289. Markers rose from 1,070 to 1,178 on 1066 and
+from 34,863 to 35,146 on 15695. These runs show sensitivity to
+resource contention beyond the controlled comparisons. Keep the
+experimental settings opt-in.

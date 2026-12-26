@@ -5606,6 +5606,21 @@ fn classify_top_down_internal_impl(
             // per-class cache budget. When global_deadline is None, this
             // reproduces the pre-fix behaviour exactly.
             let deadline = effective_deadline(lc_deadline, per_class_cache_dur);
+            let probe = || {
+                let r = prepared.classify_labels_raw(class_id, deadline);
+                if matches!(r, crate::LabelOracle::NoVerdict)
+                    && let Some(hc) = &prepared.hyper
+                    && !hc.reader_prefixes.is_empty()
+                    && lc_deadline.is_none_or(|d| d > Instant::now())
+                    {
+                    let trial = hc.classify_labels_probe(class_id, effective_deadline(lc_deadline, per_class_cache_dur),false);
+                    eprintln!("RETRY LABEL {class_id:?}: {}",match trial{crate::LabelOracle::Unsat=>"unsat",crate::LabelOracle::NoVerdict=>"no",_=>"sat"});
+                    if matches!(trial,crate::LabelOracle::Unsat)
+                {
+                    return crate::LabelOracle::Unsat;}
+                }
+                prepared.settle_label_oracle(r)
+            };
             // Per-class timing is recorded ONLY while dumping (diagnostic).
             // Counting classes where `labels == closure` is not the same
             // question as what fraction of the phase's WALL those classes
@@ -5613,10 +5628,10 @@ fn classify_top_down_internal_impl(
             // cheap-to-build ones — in which case certifying them buys far
             // less than their headcount suggests.
             if label_times.is_empty() {
-                prepared.classify_labels(class_id, deadline)
+                probe()
             } else {
                 let t = Instant::now();
-                let o = prepared.classify_labels(class_id, deadline);
+                let o = probe();
                 label_times[i].store(
                     u64::try_from(t.elapsed().as_micros()).unwrap_or(u64::MAX),
                     std::sync::atomic::Ordering::Relaxed,
@@ -7144,7 +7159,18 @@ fn subsumes_via_tableau(
     // per-pair timeout and any global wall-clock deadline.
     let hyper_deadline = effective_deadline(global_deadline, per_pair_timeout);
     let wedge_start = Instant::now();
-    let (verdict, abox_blind) = prepared.hyper_decide_blind(sub, sup, hyper_deadline);
+    let (mut verdict, abox_blind) = prepared.hyper_decide_blind(sub, sup, hyper_deadline);
+    if matches!(verdict, crate::HyperVerdict::Unknown | crate::HyperVerdict::UnknownDiverged)
+        && let Some(hc) = &prepared.hyper
+        && !hc.reader_prefixes.is_empty()
+        && global_deadline.is_none_or(|d| d > Instant::now())
+        {
+        let result=hc.decide_iterative_deepening_traced(sub,sup,effective_deadline(global_deadline,per_pair_timeout),false).0;
+        eprintln!("RETRY PAIR {sub:?} {sup:?}: {result:?}");
+        if result == owl_dl_tableau::hyper::HyperResult::Unsat
+    {
+        verdict = crate::HyperVerdict::Subsumed;}
+    }
     let wedge_elapsed_ms = u64::try_from(wedge_start.elapsed().as_millis()).unwrap_or(u64::MAX);
     // ─── BEGIN report-position ↔ ClassId conversion boundary ─────────────
     // Genuinely id space, and it never leaves it: `pairs_per_sub` is a

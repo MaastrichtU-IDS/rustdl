@@ -1249,7 +1249,7 @@ pub struct HyperEngine<'c> {
     /// scan. Later labels can erase it. Conservative across backtracking
     /// within one decision, never used to decide a block or infer a clash.
     saw_backwards_obligation: bool,
-    /// #808: failed scans with at least one equal-child parent mismatch this decision.
+    /// Failed scans with a parent mismatch or joint reader refusal this decision.
     refused_parent_scans: usize,
     // Opt-in only on the fresh, deadline-bounded consistency retry.
     branch_scan_retry: bool,
@@ -1697,6 +1697,8 @@ pub struct ClauseIndexes {
     // #754: keep disjunctions out of Horn event dispatch. Only edge
     // returns with class alternatives can participate in the scoped guard.
     return_choices: hashbrown::HashMap<ClassId, SmallVec<[usize; 1]>>,
+    /// #661: signed generating role -> (denial, neighbour variable).
+    joint_readers: hashbrown::HashMap<Role, SmallVec<[(usize, Var); 1]>>,
     /// What [`HyperEngine::compute_visible_nominals`] reads from these base
     /// clauses, computed once and shared by every engine built on this index.
     /// Classify builds an engine per class and per pair, so scanning every
@@ -1981,6 +1983,8 @@ pub struct ClauseIndexDelta {
     // #754: keep disjunctions out of Horn event dispatch. Only edge
     // returns with class alternatives can participate in the scoped guard.
     return_choices: hashbrown::HashMap<ClassId, SmallVec<[usize; 1]>>,
+    /// #661: signed generating role -> (denial, neighbour variable).
+    joint_readers: hashbrown::HashMap<Role, SmallVec<[(usize, Var); 1]>>,
     /// Pairwise disjointness contributed by the extra clauses (the per-pair
     /// `¬sup` clash pair; advisor B4 — consulted alongside the shared base
     /// set, never cloned into it).
@@ -2016,6 +2020,7 @@ impl ClauseIndexDelta {
 /// shape contributes.
 trait ClauseIndexSink {
     fn push_match_plan(&mut self, ci: usize, plan: Option<ClauseMatchPlan>);
+    fn push_joint_reader(&mut self, role: Role, ci: usize, var: Var);
     fn push_nonhorn(&mut self, ci: usize, anchor: Option<ClassId>);
     fn push_return_choice(&mut self, c: ClassId, ci: usize);
     fn push_empty_body(&mut self, ci: usize);
@@ -2058,6 +2063,9 @@ impl ClauseIndexes {
 }
 
 impl ClauseIndexSink for ClauseIndexes {
+    fn push_joint_reader(&mut self, role: Role, ci: usize, var: Var) {
+        self.joint_readers.entry(role).or_default().push((ci, var));
+    }
     fn push_match_plan(&mut self, ci: usize, plan: Option<ClauseMatchPlan>) {
         debug_assert_eq!(
             self.match_plans.len(),
@@ -2096,6 +2104,9 @@ impl ClauseIndexSink for ClauseIndexes {
 }
 
 impl ClauseIndexSink for ClauseIndexDelta {
+    fn push_joint_reader(&mut self, role: Role, ci: usize, var: Var) {
+        self.joint_readers.entry(role).or_default().push((ci, var));
+    }
     fn push_match_plan(&mut self, ci: usize, plan: Option<ClauseMatchPlan>) {
         debug_assert_eq!(
             self.base_len + self.match_plans.len(),
@@ -2149,7 +2160,25 @@ fn index_one_clause<S: ClauseIndexSink>(
     // Per-clause match plan for ALL clauses (by global clause id) — `match_body`
     // fires on both Horn (`fire_clause`) and non-Horn (`find_open_disjunction`)
     // clauses, so this is not gated on `is_horn`.
-    sink.push_match_plan(ci, build_clause_match_plan(cl));
+    let plan = build_clause_match_plan(cl);
+    if cl.head.is_empty()
+        && let Some(p) = &plan
+        && p.order.len() >= 2
+        && p.filters.is_empty()
+        && p.role_atoms.iter().all(|&(_, from, _)| from == X)
+    {
+        for &(role, _, var) in &p.role_atoms {
+            if p.other_classes.iter().any(|&(_, v)| v == var) {
+                sink.push_joint_reader(role, ci, var);
+                if let Some(h) = sym {
+                    for sub in h.signed_sub_roles(role).filter(|&r| r != role) {
+                        sink.push_joint_reader(sub, ci, var);
+                    }
+                }
+            }
+        }
+    }
+    sink.push_match_plan(ci, plan);
     if !cl.is_horn() {
         // Record the disjunctive clause with its first X-class anchor (or
         // `None`) so `find_open_disjunction` scans only this list and skips
@@ -3283,10 +3312,76 @@ impl<'c> HyperEngine<'c> {
         self.node_carries_nominal(self.resolve(np)) || self.node_carries_nominal(self.resolve(mp))
     }
 
+    /// #661: two copies can jointly violate a parent constraint. Even an
+    /// equal child may itself be blocked on a strict superset. Compare the
+    /// contexts *before* accepting equality, without scanning siblings.
+    fn joint_reader(&self, child: &HyperNode, blocker: &HyperNode) -> bool {
+        let (Some(np), Some(mp), Some(edge)) = (child.parent, blocker.parent, child.parent_role)
+        else {
+            return false;
+        };
+        let home = &self.nodes[np.index()];
+        let peer = &self.nodes[mp.index()];
+        // A second qualified witness suffices for ≤1, even under the
+        // same parent. Higher bounds need a count: treating every child
+        // as critical makes wide satisfiable groups branch needlessly.
+        if home.at_most.iter().any(|constraint| {
+            let (role, Some(qualifier), 1) = *constraint else {
+                return false;
+            };
+            !child.has(qualifier)
+                && role_matches(edge, role, self.sub_roles.as_ref())
+                && (blocker.has(qualifier) || (np != mp && !peer.at_most.contains(constraint)))
+        }) {
+            return true;
+        }
+        // A denial needs existence, not multiplicity. On the same parent
+        // a matching sibling already witnesses the arm.
+        if np == mp
+            || home.parent.is_none()
+            || (self.indexes.joint_readers.is_empty()
+                && self.extra_indexes.joint_readers.is_empty())
+        {
+            return false;
+        }
+        let base = &self.indexes.joint_readers;
+        let extra = &self.extra_indexes.joint_readers;
+        base.get(&edge)
+            .into_iter()
+            .chain(extra.get(&edge))
+            .flatten()
+            .any(|&(ci, arm)| {
+                let plan = self.match_plan(ci).expect("indexed denial");
+                if !plan.x_classes.iter().all(|&a| home.has(a))
+                    || plan
+                        .other_classes
+                        .iter()
+                        .all(|&(a, v)| v != arm || child.has(a))
+                {
+                    return false;
+                }
+                // One of the other arms reads back along the generating edge.
+                // A missing arm at the peer can hide a clash at home.
+                plan.role_atoms.iter().any(|&(role, _, var)| {
+                    let reads = |node: &HyperNode| {
+                        node.parent
+                            .zip(node.parent_role)
+                            .is_some_and(|(source, incoming)| {
+                                role_matches(incoming.flip(), role, self.sub_roles.as_ref())
+                                    && plan.other_classes.iter().all(|&(a, v)| {
+                                        v != var || self.nodes[source.index()].has(a)
+                                    })
+                            })
+                    };
+                    var != arm && reads(home) && !reads(peer)
+                })
+            })
+    }
+
     /// #754: callers have established child label inclusion. For equal
     /// children require equal parents, since a second delivery can still
-    /// arrive. For strict inclusion check only direct backwards obligations
-    /// from surplus blocker labels. This is a guard, not a model certificate.
+    /// arrive. Check joint readers even with equal parents, then direct
+    /// backwards obligations for strict inclusion. This is a guard, not a model certificate.
     fn parent_labels_match(
         &self,
         n: HNode,
@@ -3299,11 +3394,18 @@ impl<'c> HyperEngine<'c> {
         if !subset_sorted(parent, candidate) {
             return false;
         }
-        if !self.equal_parent_labels || parent.len() == candidate.len() {
+        if !self.equal_parent_labels {
             return true;
         }
         let child = &self.nodes[n.index()];
         let blocker = &self.nodes[m.index()];
+        if self.joint_reader(child, blocker) {
+            *refused = true;
+            return false;
+        }
+        if parent.len() == candidate.len() {
+            return true;
+        }
         if child.labels.len() == blocker.labels.len() {
             *refused = true;
             return false;
@@ -16600,6 +16702,76 @@ mod block_cache_parity_tests {
                 retry.seed_worklist_from_graph();
                 assert_eq!(retry.horn_fixpoint(FIXPOINT_ITERS), HyperResult::Stalled);
             }
+        }
+    }
+
+    #[test]
+    fn joint_reader_rechecks_cached_pairs_on_signed_subroles() {
+        let [seed, common, guard, qualifier] = [0, 1, 2, 3].map(ClassId::new);
+        let edge = Role::Inverse(RoleId::new(0));
+        let broader = Role::Named(RoleId::new(1));
+        let back = Role::Named(RoleId::new(2));
+        let clauses = [DlClause {
+            body: vec![
+                Atom::Role(back, X, 1),
+                Atom::Class(guard, 1),
+                Atom::Role(broader, X, 2),
+                Atom::Class(qualifier, 2),
+            ],
+            head: vec![],
+        }];
+        for split in 0..=1 {
+            let (base, extra) = clauses.split_at(split);
+            let mut roles = owl_dl_core::role_hierarchy::RoleHierarchyBuilder::with_roles(3);
+            roles.add_signed_sub_role(edge, broader);
+            let hierarchy = roles.build();
+            let mut engine = HyperEngine::new_with_prebuilt_extras(
+                base,
+                extra,
+                seed,
+                std::sync::Arc::new(build_clause_indexes(base, Some(&hierarchy))),
+                std::sync::Arc::new(build_disjoint_pairs(base)),
+                build_clause_index_delta(base.len(), extra, Some(&hierarchy)),
+            )
+            .with_sub_roles_keep_index(hierarchy)
+            .with_double_blocking();
+            engine.equal_parent_labels = true;
+            engine.block_witness_on = true;
+            let source = engine.new_node();
+            let mut path = |root| {
+                let mut parent = root;
+                for role in [back.flip(), edge] {
+                    let child = engine.new_node();
+                    engine.set_parent(child, parent);
+                    engine.nodes[child.index()].parent_role = Some(role);
+                    if let Some(ix) = engine.block_index.as_mut() {
+                        ix.entry(role).or_default().push(child);
+                    }
+                    engine.add_label(child, common, DepSet::EMPTY);
+                    parent = child;
+                }
+                parent
+            };
+            let blocker = path(HNode(0));
+            let child = path(source);
+            assert!(engine.is_blocked(child));
+            assert_eq!(engine.block_witness[child.index()], blocker.0);
+            engine.add_label(source, guard, DepSet::EMPTY);
+            assert!(!engine.is_blocked(child), "only one incoming arm matches");
+            engine.add_label(HNode(0), guard, DepSet::EMPTY);
+            assert!(engine.is_blocked(child), "matching contexts");
+            let parent = engine.nodes[child.index()].parent.expect("generated child");
+            engine.nodes[parent.index()]
+                .at_most
+                .push((broader.flip(), Some(qualifier), 1));
+            assert!(engine.is_blocked(child), "wrong polarity");
+            engine.nodes[parent.index()]
+                .at_most
+                .push((broader, Some(qualifier), 1));
+            assert!(
+                !engine.is_blocked(child),
+                "new maximum invalidates the witness"
+            );
         }
     }
 

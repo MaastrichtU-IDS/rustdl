@@ -7377,7 +7377,7 @@ impl HyperCache {
         owl_dl_tableau::hyper::HyperResult,
         owl_dl_tableau::hyper::SearchStats,
     ) {
-        let (result, stats, _trace) = self.decide_iterative_deepening_traced(sub, sup, deadline);
+        let (result, stats, _trace) = self.decide_iterative_deepening_traced(sub, sup, deadline,true);
         (result, stats)
     }
 
@@ -7390,7 +7390,7 @@ impl HyperCache {
         &self,
         sub: owl_dl_core::ir::ClassId,
         sup: owl_dl_core::ir::ClassId,
-        deadline: Option<std::time::Instant>,
+        deadline: Option<std::time::Instant>,guarded:bool,
     ) -> (
         owl_dl_tableau::hyper::HyperResult,
         owl_dl_tableau::hyper::SearchStats,
@@ -7424,7 +7424,7 @@ impl HyperCache {
         let level_deadline = |i: usize| if i == last { deadline } else { shallow };
         // `schedule` is non-empty by construction (compiled default is, and a
         // malformed override is rejected wholesale in `depth_schedule`).
-        let mut level = self.decide_with_stats(sub, sup, schedule[start], level_deadline(start));
+        let mut level = self.decide_with_stats_probe(sub, sup, schedule[start], level_deadline(start),guarded);
         let mut trace = DeepeningTrace {
             levels_run: 1,
             final_depth: schedule[start],
@@ -7456,7 +7456,7 @@ impl HyperCache {
             // first deadline check anyway, after paying a full per-pair engine
             // build for nothing.
             i = if shallow_spent { last } else { i + 1 };
-            level = self.decide_with_stats(sub, sup, schedule[i], level_deadline(i));
+            level = self.decide_with_stats_probe(sub, sup, schedule[i], level_deadline(i),guarded);
             trace.levels_run += 1;
             trace.final_depth = schedule[i];
         }
@@ -7505,6 +7505,20 @@ impl HyperCache {
         sup: owl_dl_core::ir::ClassId,
         depth: usize,
         deadline: Option<std::time::Instant>,
+    ) -> (
+        owl_dl_tableau::hyper::HyperResult,
+        owl_dl_tableau::hyper::SearchStats,
+    ) {
+        self.decide_with_stats_probe(sub, sup, depth, deadline, true)
+    }
+
+    pub(crate) fn decide_with_stats_probe(
+        &self,
+        sub: owl_dl_core::ir::ClassId,
+        sup: owl_dl_core::ir::ClassId,
+        depth: usize,
+        deadline: Option<std::time::Instant>,
+        guarded: bool,
     ) -> (
         owl_dl_tableau::hyper::HyperResult,
         owl_dl_tableau::hyper::SearchStats,
@@ -7636,7 +7650,7 @@ impl HyperCache {
         if hyper_double_block_enabled() {
             engine = engine
                 .with_double_blocking()
-                .with_reader_prefixes(&self.reader_prefixes, &self.sub_roles);
+                .with_reader_prefixes(if guarded { &self.reader_prefixes } else { &[] }, &self.sub_roles);
         }
         if let Some((st, ct)) = self.nominal_range {
             engine = engine
@@ -7752,6 +7766,15 @@ impl HyperCache {
         &self,
         c: owl_dl_core::ir::ClassId,
         deadline: Option<std::time::Instant>,
+    ) -> LabelOracle {
+        self.classify_labels_probe(c, deadline, true)
+    }
+
+    pub(crate) fn classify_labels_probe(
+        &self,
+        c: owl_dl_core::ir::ClassId,
+        deadline: Option<std::time::Instant>,
+        guarded: bool,
     ) -> LabelOracle {
         use owl_dl_core::clause::{Atom, DlClause, X};
         use owl_dl_tableau::hyper::{HyperEngine, HyperResult};
@@ -7909,7 +7932,7 @@ impl HyperCache {
         if hyper_double_block_enabled() {
             engine = engine
                 .with_double_blocking()
-                .with_reader_prefixes(&self.reader_prefixes, &self.sub_roles);
+                .with_reader_prefixes(if guarded { &self.reader_prefixes } else { &[] }, &self.sub_roles);
         }
         if let Some((st, ct)) = self.nominal_range {
             engine = engine

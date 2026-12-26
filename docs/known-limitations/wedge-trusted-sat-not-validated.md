@@ -41,8 +41,8 @@ run at `--pair-timeout-ms 1000`, where nothing is cut.
 | fixture | shape | default classify | `HermiT` unsat |
 |---|---|---|---|
 | `im1` | `≤` on the parent through `∀U⁻.≤1R` | A G | A G P Q |
-| `joint_le` | two blocked children violate a `≤1` together | B G | A1 A2 B G P Q |
-| `joint_cl` | two blocked children violate one clause together | B1 G | A1 B1 G P Q |
+| `joint_le` | two blocked children violate a `≤1` together | A1 A2 B G P Q | A1 A2 B G P Q |
+| `joint_cl` | two blocked children violate one clause together | A1 B1 G P Q | A1 B1 G P Q |
 | `d2` | depth-2 body centred at the grandparent | A G | A G P Q |
 | `eb2` | parent edges with different role sets | A G | A G P P1 Q |
 | `gp4a`, `gp4b` | equality block, depth-3 body | (none) | Q |
@@ -54,6 +54,26 @@ which those tests assert. Earlier shapes are pinned elsewhere: `inv1t`, `ch2`, `
 `par1t` in `nonsimple_regime_cli.rs`, and `pair2_abox` and the consistency sentinels in
 `wedge_consistency_blocks_cli.rs`. More shapes, with `HermiT` oracles, are in the #661 review
 sweeps (`cx1`, `cx2`, `inv1`, `par1`, `tr`, `eb1`, `d2_named`, `chain1`, `chain2`, `v_mark`).
+
+## Joint constraints at the parent
+
+On `joint_le`, two copied children qualify for a maximum of one. The
+disjointness of A1 and A2 prevents their merger. Without disjointness
+a merge is possible, so a failed block alone cannot establish a clash.
+On `joint_cl`, two copies supply the missing B1 and B2 witnesses for a
+clause whose third condition holds on the edge back to G.
+
+The parent-label guard checks live qualified maxima of one and indexes
+multi-neighbour clauses with an empty head by signed child role. For the
+latter it compares the condition on the incoming edge at the two parents.
+An equal child can itself be blocked on a child with more labels, so the
+check also applies to equal children and cached blockers. It refuses
+reuse and leaves expansion, merging and clash detection to the usual rules.
+
+This covers the two fixtures and their four-witness variants. It does
+not count arbitrary higher maxima or validate all combinations of siblings.
+The diagnostic tests turn off the parent-label guard to exercise the
+original invalid graphs.
 
 ## Signals
 
@@ -134,10 +154,11 @@ non-zero `trusted_sat_refutations`. `rustdl sat` and the recheck find them all.
 - **Stacked delivery (#754):** 11 of the 70 adversarial cases from the #807 and #814
   reviews. They need a maximum on a superclass, a qualified maximum, an
   inverse-functional role, an indirect class implication, or a return over several edges.
-- **Functional self-predecessors (#765):** the clash of `w0724` when
-  - the role is reflexive or symmetric instead of having an explicit self-loop;
-  - the maximum of one comes from a universal over an inverse role;
-  - the `r`-successor is in a subclass of the class, or in an equivalent conjunction.
+
+All 15 functional self-predecessor cases now match at the defaults. The
+qualified maximum check recovers the 16 missing classes across `conj_ret`,
+`maxvia_inv`, `refl`, `sub_ret` and `symm`. Across both groups 44 classes in
+11 of 85 files still require the optional recheck.
 
 The cases and HermiT's answers are on branch `fixtures/codex-754`, in
 `recheck-754-765/`. The recheck stays off by default. On the 34 ORE files measured in

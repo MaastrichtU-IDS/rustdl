@@ -7,6 +7,8 @@ All notable changes to rustdl are documented here. Format is based on
 ## [Unreleased]
 
 ### Fixed
+- Find empty classes when an inverse rule starts at a blocked witness or
+  returns to two differently labelled targets through the same role (#876).
 - Find empty classes when blocking hides a nested witness needed by an
   inverse rule, a disjunction, a parent label or a longer return path (#876).
 - Preserve local witnesses when a joint rule follows one extra edge on the

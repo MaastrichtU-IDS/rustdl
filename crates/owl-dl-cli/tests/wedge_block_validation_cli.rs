@@ -1077,3 +1077,29 @@ fn check_nested_return(name: &str) {
         assert_eq!(unsat(&v), expected, "{case}");
     }
 }
+
+#[test]
+fn return_from_the_witness_agrees_with_return_from_the_parent() {
+    let parent = classify_without_clock("same1", None);
+    assert_eq!(parent["incomplete"], false);
+    assert_eq!(unsat(&parent), set(&["C"]));
+    check_nested_return("leaf1");
+}
+
+#[test]
+fn return_from_the_witness_can_start_below_the_blocked_child() {
+    check_nested_return("leaf2");
+}
+
+#[test]
+fn recursive_return_distinguishes_two_targets_of_the_same_role() {
+    for (name, expected) in [
+        ("rec_min", set(&["C", "P", "A0", "DA0"])),
+        ("rec_min_ctl", set(&[])),
+    ] {
+        let v = classify_without_clock(name, None);
+        assert_eq!(v["consistent"], true, "{name}");
+        assert_eq!(v["incomplete"], false, "{name}");
+        assert_eq!(unsat(&v), expected, "{name}");
+    }
+}

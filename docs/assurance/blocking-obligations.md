@@ -334,13 +334,13 @@ already present. Only the Sq parent has an R edge back to C.
 
 The old nested index required exactly three edges, two arms starting at
 the clause root and one class head on the opposite arm. Instead, cut
-each potential trigger edge in a filter-free directed tree. Index it by
-signed role if a class test lies in its subtree and a head can act
-outside that subtree, or the rule is a branching denial at that centre.
-For positive rules the compared parent may itself be reached from the
-clause root. Orient each adjacent context edge from the compared parent,
-reversing the role when necessary. Check the classes at the actual
-variables, including X when it denotes the predecessor.
+each potential trigger edge in a filter-free tree. For a positive rule,
+index the signed role in each orientation with a class premise on the
+child side, a possible effect on the other side and an adjacent context
+edge at the centre. The two sides are the directed subtree and its
+complement, which includes X. Orient the context edges outwards too.
+Check classes at their actual variables. Branching denials retain the
+outgoing trigger check and linear denials keep the path index.
 
 With distinct parents, refuse reuse if the centre tests hold, the child
 can still supply a missing class or continuation, and the incoming edge
@@ -351,6 +351,32 @@ uses the same base, query, cache and retry paths. The four
 `nested_return_*` CLI tests also remove the Sq role link. With that link
 absent R can be empty, so C can be inhabited.
 
+### When the clause starts at the witness (#876, review of #886)
+
+In `leaf1`, A1(y) ∧ U⁻(y,p) ∧ R(p,z) → Z(z) has the same meaning as
+the rule in `same1`, written with U(p,y). On 9c95dd93 only the latter
+refused the block of 4 by 3 (parents 2 and 1). In `leaf2` the same
+block suppresses DA0 at the W0 witness, where the clause starts with
+W0⁻ followed by U⁻. In both, cutting U puts X on the child side.
+The guard now recognises this orientation. It ignores the cut edge
+itself when checking for a continuation at the child and for a return
+at the centre. Removing Sq ⊑ R⁻ permits C in both controls.
+
+**Same role, different targets (W2).** In `rec_min`, P requires a U
+child in A0. Its W0 witness in DA0 forces A1 and hence M on the child.
+The rule R⁻(x,p) ∧ U(p,y) ∧ A1(y) ∧ M(y) → Z(x) forces Z at every
+Sq predecessor of P. Thus C is empty. DA0 requires C, A0 requires DA0
+and P requires A0, so all four are empty. Only C was reported.
+
+In the DA0 probe, node 0 creates C at 1 and P at 2. Node 1 creates
+another P at 3. Child 5 of 3 uses child 4 of 2. Both returns match Sq,
+but Z at 0 is harmless and Z at 1 clashes with C. The guard now also
+refuses when a class head at the actual predecessor is missing and its
+labels are not included in the template predecessor's labels. This
+conservative comparison needs no prediction of when Z will arrive.
+It neither verifies all target constraints nor compares all successors.
+Without the role inclusion, R can be empty in the recursive control.
+
 #### Coverage of effects beyond a blocked copy
 
 | Lowered shape | Guard and evidence | Limit |
@@ -359,9 +385,14 @@ absent R can be empty, so C can be inhabited.
 | Existential or minimum forced onto a predecessor by a maximum | `hides_a_forced_witness`, `cx2` | Selected unqualified maxima of one. |
 | Several witnesses jointly exceeding a bound | `joint_reader`, `joint_le` | Selected qualified maxima of one. A rule delivering a larger maximum differs from counting its witnesses. |
 | Guarded linear denial | `preserves_guarded_paths`, `gp4a`, `d2` | Requires an X class guard and indexed path. |
-| Star or nested branching denial, positive tree with a class, disjunction, maximum or generator head | `joint_reader`, `joint_cl`, `880_miss_a_ex`, `nested_return_indexes_effects_outside_the_trigger_subtree` and the four cases above | Requires a class premise in the outgoing trigger subtree and a distinguishing adjacent predecessor context. Linear denials stay on the path index to avoid scanning inactive guards (#836). |
+| Star or nested branching denial, positive tree with a class, disjunction, maximum or generator head | `joint_reader`, `joint_cl`, `880_miss_a_ex`, `nested_return_indexes_effects_outside_the_trigger_subtree` and the four cases above | Requires a class premise on the trigger side and a distinguishing adjacent predecessor context. Positive triggers can point either way (`leaf1`, `leaf2`). For direct class heads compare target labels too (`rec_min`). Linear denials stay on the path index to avoid scanning inactive guards (#836). |
 
-Still open are role-only triggers, joins with filters, arbitrary derived
+Two remaining W2/W7 gaps in the #886 review sample (counts supplied by the reviewer):
+
+- **Premise three or more edges down** (`deep3`, 392 misses). The U veto moves the block to W0 (6 by 5), hiding W1. A depth-d path guard would need up to d−1 ancestor steps per matching prefix, including the return context, and rechecks after ancestor changes.
+- **Role-only premise** (`role2`, 283 misses). U/W0 ending in owl:Thing has no class test. Indexing the required continuation role would add a lookup per candidate and potentially a scan of outgoing edges to check existence. Blindly expanding every such arm risks duplicating recursive trees.
+
+Also open are joins with filters, arbitrary derived
 edges, effects confined to the trigger subtree that escape via another
 rule, and contexts differing only farther away or at a sibling. Equal
 local tests do not imply equal continuations. A possible diagnostic is

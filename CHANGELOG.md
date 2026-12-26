@@ -7,6 +7,8 @@ All notable changes to rustdl are documented here. Format is based on
 ## [Unreleased]
 
 ### Fixed
+- Recover empty classes when a universal restriction applies back to the predecessor
+  or a late maximum depends on a choice among similar successors (#876).
 - Recheck skipped generators after late parent maxima or class deliveries without
   spending the ordinary blocking scan allowance (#876, #877).
 

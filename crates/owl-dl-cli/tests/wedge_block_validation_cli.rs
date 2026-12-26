@@ -901,3 +901,25 @@ fn assert_876_empty(name: &str) {
     let v = json_args("classify", &["--pair-timeout-ms", SENTINEL_PAIR_MS], name);
     assert!(unsat(&v).contains("C"), "{name}: {v}");
 }
+
+#[test]
+fn positive_return_to_the_predecessor_requires_the_child() {
+    check_sq_return("other_all_1_2");
+}
+
+#[test]
+fn guarded_choices_complete_before_the_scan_cut() {
+    check_sq_return("main_scan_limit");
+}
+
+fn check_sq_return(name: &str) {
+    for (case, expected) in [
+        (name.to_owned(), set(&["C"])),
+        (format!("{name}_ctl"), set(&[])),
+    ] {
+        let v = json_args("classify", &["--pair-timeout-ms", SENTINEL_PAIR_MS], &case);
+        assert_eq!(v["consistent"], true, "{case}");
+        assert_eq!(v["incomplete"], false, "{case}");
+        assert_eq!(unsat(&v), expected, "{case}");
+    }
+}

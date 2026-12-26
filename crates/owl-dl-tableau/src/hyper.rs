@@ -200,7 +200,7 @@ pub struct HNode(u32);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum GenPriority {
-    Nominal,
+    First,
     Ordinary,
     Repeating,
 }
@@ -219,6 +219,8 @@ enum GenPriority {
 /// others, so a node merges into its nominal's node before it builds its other
 /// successors. With scoped blocking, repeated existential steps go
 /// after ordinary work so sibling consequences can reach the parent.
+/// Without nominals, #876 uses the first queue for a possible return
+/// through a maximum of one. This changes ordering only.
 #[derive(Debug, Clone, Default)]
 struct PendingGen {
     repeating: std::collections::VecDeque<(usize, HNode)>,
@@ -233,7 +235,7 @@ impl PendingGen {
         let fresh = self.queued.insert((ci, node));
         if fresh {
             match priority {
-                GenPriority::Nominal => self.first.push_back((ci, node)),
+                GenPriority::First => self.first.push_back((ci, node)),
                 GenPriority::Ordinary => self.queue.push_back((ci, node)),
                 GenPriority::Repeating => self.repeating.push_back((ci, node)),
             }
@@ -2145,6 +2147,9 @@ struct ParentObligations {
     // #876: generation on these edges can become necessary after a
     // different child delivers a class or maximum to the blocker's parent.
     delivery_edges: hashbrown::HashSet<Role>,
+    // A generator on this edge can trigger a maximum that counts
+    // the predecessor. Used only for ordering (#876).
+    return_maxima: hashbrown::HashMap<Role, hashbrown::HashSet<Role>>,
     maxima: hashbrown::HashMap<(Role, Maximum), Premises>,
     witnesses: hashbrown::HashMap<Role, WitnessRoles>,
 }
@@ -2193,6 +2198,9 @@ impl ParentObligations {
     fn insert(&mut self, edge: Role, ci: usize, cl: &DlClause) {
         match cl.head[0] {
             Atom::AtMost(role, qualifier, n, target) => {
+                if n == 1 && qualifier.is_none() {
+                    self.return_maxima.entry(edge).or_default().insert(role);
+                }
                 let key = (edge, (role, qualifier, n));
                 self.maxima.entry(key).or_default().insert(ci, cl, target);
             }
@@ -2547,14 +2555,23 @@ fn index_one_clause<S: ClauseIndexSink>(
             }
         }
     }
-    if cl.head.is_empty()
-        && let Some(p) = &plan
+    // #876: a positive two-arm rule can constrain the predecessor
+    // just as a denial can. Only index a trigger on the opposite arm.
+    let return_target = match cl.head.as_slice() {
+        [Atom::Class(_, v)] if *v != X => Some(*v),
+        _ => None,
+    };
+    if let Some(p) = &plan
+        && (cl.head.is_empty()
+            || (p.role_atoms.len() == 2
+                && return_target
+                    .is_some_and(|target| p.role_atoms.iter().any(|&(_, _, v)| v == target))))
         && p.order.len() >= 2
         && p.filters.is_empty()
         && p.role_atoms.iter().all(|&(_, from, _)| from == X)
     {
         for &(role, _, var) in &p.role_atoms {
-            if p.other_classes.iter().any(|&(_, v)| v == var) {
+            if return_target != Some(var) && p.other_classes.iter().any(|&(_, v)| v == var) {
                 sink.push_joint_reader(role, ci, var);
                 if let Some(h) = sym {
                     for sub in h.signed_sub_roles(role).filter(|&r| r != role) {
@@ -3859,7 +3876,7 @@ impl<'c> HyperEngine<'c> {
         }) {
             return true;
         }
-        // A denial needs existence, not multiplicity. On the same parent
+        // These rules need existence, not multiplicity. On the same parent
         // a matching sibling already witnesses the arm.
         if np == mp
             || home.parent.is_none()
@@ -3875,7 +3892,7 @@ impl<'c> HyperEngine<'c> {
             .chain(extra.get(&edge))
             .flatten()
             .any(|&(ci, arm)| {
-                let plan = self.match_plan(ci).expect("indexed denial");
+                let plan = self.match_plan(ci).expect("indexed joint reader");
                 if !plan.x_classes.iter().all(|&a| home.has(a))
                     || plan
                         .other_classes
@@ -9224,7 +9241,7 @@ impl<'c> HyperEngine<'c> {
     /// drain re-matches the body and checks witnesses and blocking anew.
     fn gen_priority(&mut self, ci: usize, node: HNode) -> GenPriority {
         if self.gen_first(ci) {
-            return GenPriority::Nominal;
+            return GenPriority::First;
         }
         if self.double_blocking
             && self.equal_parent_labels
@@ -9233,6 +9250,26 @@ impl<'c> HyperEngine<'c> {
             let source = &self.nodes[self.resolve_ro(node).index()];
             if source.parent_role == Some(*role) && source.has(*filler) {
                 return GenPriority::Repeating;
+            }
+            // #876: resolve a possible return to the predecessor before
+            // siblings create a tree of choices unrelated to that return.
+            if let Some(incoming) = source.parent_role
+                && self.parent_refused.is_some()
+                && self.nominals.is_none_or(|(_, count)| count == 0)
+                && [
+                    &self.indexes.parent_obligations,
+                    &self.extra_indexes.parent_obligations,
+                ]
+                .iter()
+                .any(|ix| {
+                    ix.return_maxima.get(role).is_some_and(|roles| {
+                        roles
+                            .iter()
+                            .any(|&r| role_matches(incoming.flip(), r, self.sub_roles.as_ref()))
+                    })
+                })
+            {
+                return GenPriority::First;
             }
         }
         GenPriority::Ordinary
@@ -17014,7 +17051,7 @@ mod tests {
         let node = HNode(1);
         assert!(pending.push(0, node, GenPriority::Repeating));
         assert!(pending.push(1, node, GenPriority::Ordinary));
-        assert!(pending.push(2, node, GenPriority::Nominal));
+        assert!(pending.push(2, node, GenPriority::First));
         assert!(!pending.push(0, node, GenPriority::Ordinary));
         let mut restored = pending.clone();
         pending.clear();

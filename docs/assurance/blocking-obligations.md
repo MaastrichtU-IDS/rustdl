@@ -266,6 +266,27 @@ does not consume another #808 scan. The attempt has a separate limit of
 16,384 rechecks across passes and backtracking. Exhaustion stalls the
 attempt. Ordinary generation still pays the original scan cost.
 
+### Positive returns and finite branching (#876)
+
+In `other_all_1_2.ofn` the rule U(x,y) ∧ A2(y) ∧ R(x,z) → Z(z)
+has two arms. The U child of the Sq successor can be blocked by the
+U child of the S0 successor. Both parents have label P. Only Sq makes
+the root an R successor, so copying A2 requires Z on the C root.
+The original joint check (W2) only indexed denials here. It now also
+checks a single positive class head on the other arm. Rechecking an
+unchanged predicate alone cannot detect this difference.
+
+In `main_scan_limit.ofn` both W0 alternatives imply A1. Seven older
+parents create independent choices before the Sq successor forces the
+C root to coincide with a D witness. On 45afdebd the 128th failed scan
+stopped the guarded attempt at branch 256. With 300 unrelated axioms
+the proof finished after 254 scans and 510 branches. In nominal-free
+pools, give priority to a generator whose edge can trigger a maximum
+of one counting the predecessor. This orders work only. The original
+limits still apply, and a different finite proof may still be cut off.
+
+The corresponding controls remove Sq ⊑ R⁻. Both then admit C.
+
 ## Reproduction and review
 
 Run from the repository root with default environment settings.

@@ -142,7 +142,7 @@ pub(crate) struct ClassifyJson {
     pub(crate) consistent: bool,
     /// A class pair or per-class unsat probe was CUT without a verdict and took its sound
     /// default (not subsumed; satisfiable), or a preparation / conversion cut left a
-    /// partial closure (`ClassificationStats::timed_out_pairs > 0`). #574: not only a deadline (per-pair,
+    /// partial closure, or a Sat followed a parent recheck cut. #574: not only a deadline (per-pair,
     /// preparation, conversion or the global one) but also the node cap, the tableau's
     /// decision-depth limit (`depth_capped_pairs`), a #462 `NoVerdict`
     /// (`no_verdict_pairs`) and the bound-the-tail skips (`RUSTDL_BOUND_DIVERGED_TAIL`,
@@ -1314,7 +1314,7 @@ pub(crate) fn parse_timed_out_classify_json() -> ClassifyJson {
 /// the converse.
 fn deadline_flags(stats: &owl_dl_reasoner::ClassificationStats) -> (bool, bool, bool) {
     (
-        stats.timed_out_pairs > 0,
+        stats.timed_out_pairs > 0 || stats.wedge_refire_cut,
         stats.prep_timed_out,
         stats.conversion_timed_out,
     )
@@ -2591,6 +2591,11 @@ mod tests {
     /// make a pair time out deterministically, so it sees the flags co-vary.)
     #[test]
     fn a_pair_cut_is_incomplete_without_prep_timed_out() {
+        let refire_cut = owl_dl_reasoner::ClassificationStats {
+            wedge_refire_cut: true,
+            ..Default::default()
+        };
+        assert_eq!(deadline_flags(&refire_cut), (true, false, false));
         let pair_cut = owl_dl_reasoner::ClassificationStats {
             timed_out_pairs: 3,
             ..Default::default()

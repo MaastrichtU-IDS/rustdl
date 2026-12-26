@@ -1111,6 +1111,9 @@ pub struct ClassificationStats {
     /// wedge only, not the consistency wedge (whose `Stalled` sets
     /// `consistency_undetermined`).
     pub wedge_merge_churn_stops: u64,
+    /// A wedge Sat followed a parent recheck limit. This is a work
+    /// cut, independent of the pair deadline and its list of pair IDs.
+    pub wedge_refire_cut: bool,
     /// #571: classify's consistency wedge (the pre-check's `ABox`-seeded wedge)
     /// returned `Stalled`. Diagnostic.
     pub consistency_wedge_stalled: bool,
@@ -1422,6 +1425,7 @@ impl ClassificationStats {
         // declarations. That is an engine property, not a clause count.
         matches!(self.fragment, FragmentClassification::PureEl)
             && self.timed_out_pairs == 0
+            && !self.wedge_refire_cut
             && !self.wedge_hierarchy_blind
             && self.string_check_incomplete == 0
             && !self.wedge_abox_blind
@@ -2316,6 +2320,7 @@ fn with_classify_stats(
         crate::take_consistency_trusted_wedge() && !c.stats.inconsistent;
     c.stats.string_check_incomplete = sci;
     let wedge = crate::take_consistency_wedge_report();
+    c.stats.wedge_refire_cut |= wedge.refire_cut && !c.stats.inconsistent;
     c.stats.consistency_wedge_stalled = wedge.stalled;
     c.stats.consistency_wedge_merge_churn_stops = wedge.merge_churn_stops;
     c.stats.stalled_wedge_fallback = wedge.fallback;
@@ -2343,6 +2348,7 @@ fn fold_probe_stats(stats: &mut ClassificationStats, sd: ClassificationStats) {
     stats.fallthrough_noverdict += sd.fallthrough_noverdict;
     stats.fallthrough_from_diverged += sd.fallthrough_from_diverged;
     stats.fallthrough_subsumed_diverged += sd.fallthrough_subsumed_diverged;
+    stats.wedge_refire_cut |= sd.wedge_refire_cut;
     stats.timed_out_pairs += sd.timed_out_pairs;
     stats.recovered_wedge_timeouts += sd.recovered_wedge_timeouts;
     stats.depth_capped_pairs += sd.depth_capped_pairs;
@@ -2690,6 +2696,7 @@ fn classify_internal_with_timeout_impl(
         return Ok(result);
     }
     apply_test_cuts(&mut entailed, &mut stats, &classes, &unsatisfiable_idxs);
+    stats.wedge_refire_cut |= prepared.wedge_refire_cut();
     stats.wedge_merge_churn_stops = prepared.wedge_merge_churn_stops();
     read_wedge_abox_blind(&mut stats, &prepared);
     read_tbox_individuals_unseeded(&mut stats, &prepared);
@@ -4972,7 +4979,10 @@ pub(crate) fn classify_top_down_internal(
 /// #613: whether a run left any verdict undecided (a cut pair or probe, a cut
 /// preparation, or an undetermined consistency check).
 fn classification_cut(stats: &ClassificationStats) -> bool {
-    stats.timed_out_pairs > 0 || stats.prep_timed_out || stats.consistency_undetermined
+    stats.wedge_refire_cut
+        || stats.timed_out_pairs > 0
+        || stats.prep_timed_out
+        || stats.consistency_undetermined
 }
 
 /// If C requires a D witness, an empty D implies an empty C. This is
@@ -6102,6 +6112,7 @@ fn classify_top_down_internal_impl(
             stats.fallthrough_noverdict += sd.fallthrough_noverdict;
             stats.fallthrough_from_diverged += sd.fallthrough_from_diverged;
             stats.fallthrough_subsumed_diverged += sd.fallthrough_subsumed_diverged;
+            stats.wedge_refire_cut |= sd.wedge_refire_cut;
             stats.timed_out_pairs += sd.timed_out_pairs;
             stats.recovered_wedge_timeouts += sd.recovered_wedge_timeouts;
             stats.depth_capped_pairs += sd.depth_capped_pairs;
@@ -6769,6 +6780,7 @@ fn classify_top_down_internal_impl(
         return Ok(result);
     }
     apply_test_cuts(&mut entailed, &mut stats, &classes, &unsatisfiable_idxs);
+    stats.wedge_refire_cut |= prepared.wedge_refire_cut();
     stats.wedge_merge_churn_stops = prepared.wedge_merge_churn_stops();
     read_wedge_abox_blind(&mut stats, &prepared);
     read_tbox_individuals_unseeded(&mut stats, &prepared);

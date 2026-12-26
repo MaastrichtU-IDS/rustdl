@@ -1300,6 +1300,13 @@ pub struct HyperEngine<'c> {
     refused_parent_scans: usize,
     /// Rechecks have their own per-attempt limit. Never refund on restore.
     refire_checks: usize,
+    refire_cut: bool,
+    /// Failed scans on which the parent obligation guard itself refused.
+    parent_driven_scans: usize,
+    /// A parent-dominated #808 cut survives restore, as do the scan counts.
+    parent_scan_stalled: bool,
+    /// Shared by all descendants of one remaining alternative (#868).
+    sibling_steps: Option<usize>,
     // Opt-in only on the fresh, deadline-bounded consistency retry.
     branch_scan_retry: bool,
     branch_scan_cut: bool,
@@ -3028,10 +3035,12 @@ impl<'c> HyperEngine<'c> {
         let mut dropped_time = std::time::Duration::ZERO;
         let mut engine = build();
         let mut result = engine.decide_with_deadline(depth, deadline);
+        let mut cut = false;
         while result == HyperResult::Stalled
             && !past(hard)
             && let Some(guards) = engine.weaker_guards()
         {
+            cut |= engine.refire_cut;
             drop(engine);
             dropped_time = start.elapsed();
             engine = build();
@@ -3040,7 +3049,14 @@ impl<'c> HyperEngine<'c> {
             result = engine.decide_with_deadline(depth, earlier(slice_end, hard));
         }
         engine.dropped_time = dropped_time;
+        engine.refire_cut |= cut;
         (result, engine)
+    }
+
+    /// A parent recheck exhausted its allowance here or in a discarded attempt.
+    #[must_use]
+    pub fn refire_cut(&self) -> bool {
+        self.refire_cut
     }
 
     /// The time [`Self::probe_with_fallback`] spent on attempts it dropped
@@ -3091,6 +3107,10 @@ impl<'c> HyperEngine<'c> {
             saw_backwards_obligation: false,
             refused_parent_scans: 0,
             refire_checks: 0,
+            refire_cut: false,
+            parent_driven_scans: 0,
+            parent_scan_stalled: false,
+            sibling_steps: None,
             branch_scan_retry: false,
             branch_scan_cut: false,
             joint_refused: Some(std::cell::Cell::new(false)),
@@ -3238,6 +3258,10 @@ impl<'c> HyperEngine<'c> {
             saw_backwards_obligation: false,
             refused_parent_scans: 0,
             refire_checks: 0,
+            refire_cut: false,
+            parent_driven_scans: 0,
+            parent_scan_stalled: false,
+            sibling_steps: None,
             branch_scan_retry: false,
             branch_scan_cut: false,
             joint_refused: Some(std::cell::Cell::new(false)),
@@ -5107,11 +5131,13 @@ impl<'c> HyperEngine<'c> {
         }
         let mut obligation = false;
         let mut refused = false;
+        let before = self.parent_refusals();
         let blocker = self.blocked_scan::<false>(n, ln_order, &mut obligation, &mut refused);
         // #808: a wide bucket can contain hundreds of equal children.
         // Charge the failed scan once, independent of candidate count.
         if blocker.is_none() && refused {
             self.refused_parent_scans += 1;
+            self.parent_driven_scans += usize::from(self.parent_refusals() > before);
         }
         if blocker.is_none() && obligation {
             self.saw_backwards_obligation = true;
@@ -5673,6 +5699,17 @@ impl<'c> HyperEngine<'c> {
         self
     }
 
+    fn sibling_budget_exhausted(&mut self) -> bool {
+        let Some(left) = &mut self.sibling_steps else {
+            return false;
+        };
+        if *left == 0 {
+            return true;
+        }
+        *left -= 1;
+        false
+    }
+
     fn parent_scan_limit(&self) -> usize {
         let allowance = self.num_clauses().max(128);
         if self.branch_scan_retry && self.deadline.is_some() {
@@ -5746,6 +5783,10 @@ impl<'c> HyperEngine<'c> {
                 && self.nodes.len() > self.num_clauses()
             {
                 self.branch_scan_cut |= self.stats.branches_taken > 0;
+                // Count failed scans, not candidates: one wide bucket or an
+                // incidental earlier refusal must not shorten other searches.
+                self.parent_scan_stalled |=
+                    self.parent_driven_scans > self.refused_parent_scans / 2;
                 return HyperResult::Stalled;
             }
             // #836: the limit above also waits for the graph to outgrow the
@@ -5754,6 +5795,9 @@ impl<'c> HyperEngine<'c> {
             if self.path_refusals() >= PATH_REFUSAL_LIMIT
                 || self.parent_refusals() >= PARENT_REFUSAL_LIMIT
             {
+                return HyperResult::Stalled;
+            }
+            if self.sibling_budget_exhausted() {
                 return HyperResult::Stalled;
             }
             if steps > max_iters && !self.deadline_bounds_fixpoint() {
@@ -5925,7 +5969,10 @@ impl<'c> HyperEngine<'c> {
         // trips that guard, so the loop keeps its own baseline and pass count.
         let refire_base = self.churn_base();
         let mut passes = 0usize;
-        while matches!(r, HyperResult::Sat) && !self.blocked_gen.is_empty() {
+        while (self.nn_guard || self.refire_all)
+            && matches!(r, HyperResult::Sat)
+            && !self.blocked_gen.is_empty()
+        {
             passes += 1;
             if self.refire_bound_hit(refire_base, passes) {
                 r = HyperResult::Stalled;
@@ -5941,21 +5988,11 @@ impl<'c> HyperEngine<'c> {
                 if n.index() >= self.nodes.len() || self.resolve(n) != n {
                     continue;
                 }
-                if self.refire_all || !self.nn_guard {
+                if self.refire_all {
                     // #754 (cheaper re-fire): a node still blocked (or pruned) would only
                     // skip its generation again, so wake it only once it has unblocked.
                     // It stays recorded: a later pass, or a later net, re-checks it.
-                    // #877: checking whether to wake a generator is not
-                    // another expansion. Keep the other guard counters live.
-                    if self.refire_checks >= REFIRE_CHECK_LIMIT {
-                        self.stats.refire_cap_stops += 1;
-                        return HyperResult::Stalled;
-                    }
-                    self.refire_checks += 1;
-                    let charged = self.refused_parent_scans;
-                    let still = self.is_blocked(n);
-                    self.refused_parent_scans = charged;
-                    if still {
+                    if self.is_blocked(n) {
                         self.stats.refire_skipped += 1;
                         kept.push(n);
                         continue;
@@ -5977,7 +6014,7 @@ impl<'c> HyperEngine<'c> {
             for n in kept {
                 self.note_blocked_gen(n);
             }
-            if (self.refire_all || !self.nn_guard) && woke == 0 {
+            if self.refire_all && woke == 0 {
                 // Nothing woke (every recorded node is still blocked): nothing was
                 // queued, so the graph cannot change.
                 break;
@@ -6009,6 +6046,37 @@ impl<'c> HyperEngine<'c> {
             let s = self.resolve(s);
             self.worklist.push(Event::Edge(s, r, n));
         }
+    }
+
+    // #877: only recheck parent deliveries after all choices have closed.
+    // A wakeup queues real work, so run the ordinary search again before
+    // accepting Sat. Never restart a branch or replenish its budgets.
+    fn recheck_parent_skips(&mut self) -> Result<bool, ()> {
+        let mut woke = false;
+        for n in std::mem::take(&mut self.blocked_gen) {
+            self.blocked_gen_mark[n.index()] = false;
+            if n.index() >= self.nodes.len() || self.resolve(n) != n {
+                continue;
+            }
+            if self.refire_checks >= REFIRE_CHECK_LIMIT {
+                self.refire_cut = true;
+                self.stats.refire_cap_stops += 1;
+                return Err(());
+            }
+            self.refire_checks += 1;
+            let charged = (self.refused_parent_scans, self.parent_driven_scans);
+            let still = self.is_blocked(n);
+            (self.refused_parent_scans, self.parent_driven_scans) = charged;
+            if still {
+                self.stats.refire_skipped += 1;
+                self.note_blocked_gen(n);
+            } else {
+                self.stats.refire_done += 1;
+                self.push_node_events(n);
+                woke = true;
+            }
+        }
+        Ok(woke)
     }
 
     fn may_deliver_to_parent(&self, n: HNode) -> bool {
@@ -6522,6 +6590,10 @@ impl<'c> HyperEngine<'c> {
         self.reset_guard_refusals();
         self.refused_parent_scans = 0;
         self.refire_checks = 0;
+        self.refire_cut = false;
+        self.parent_driven_scans = 0;
+        self.parent_scan_stalled = false;
+        self.sibling_steps = None;
         self.branch_scan_cut = false;
         self.init_depth = max_depth;
         self.deadline = deadline;
@@ -6616,6 +6688,10 @@ impl<'c> HyperEngine<'c> {
         self.reset_guard_refusals();
         self.refused_parent_scans = 0;
         self.refire_checks = 0;
+        self.refire_cut = false;
+        self.parent_driven_scans = 0;
+        self.parent_scan_stalled = false;
+        self.sibling_steps = None;
         self.branch_scan_cut = false;
         self.init_depth = max_depth;
         self.deadline = deadline;
@@ -7123,6 +7199,10 @@ impl<'c> HyperEngine<'c> {
             saw_backwards_obligation: false,
             refused_parent_scans: 0,
             refire_checks: 0,
+            refire_cut: false,
+            parent_driven_scans: 0,
+            parent_scan_stalled: false,
+            sibling_steps: None,
             branch_scan_retry: false,
             branch_scan_cut: false,
             joint_refused: Some(std::cell::Cell::new(false)),
@@ -7360,7 +7440,15 @@ impl<'c> HyperEngine<'c> {
         /// Size of each heap-allocated segment.
         const SEGMENT: usize = 8 * 1024 * 1024;
         self.solve_nesting += 1;
-        let r = stacker::maybe_grow(RED_ZONE, SEGMENT, || self.solve_inner(depth));
+        let r = stacker::maybe_grow(RED_ZONE, SEGMENT, || {
+            loop {
+                let mut woke = false;
+                let result = self.solve_inner(depth, &mut woke);
+                if !woke {
+                    break result;
+                }
+            }
+        });
         self.solve_nesting -= 1;
         // #675 backstop: a `Sat` whose graph still links a live node to a pruned one
         // could rest on a node that never generated; it is not taken. Reachable in
@@ -7429,11 +7517,14 @@ impl<'c> HyperEngine<'c> {
         self.validate_blocks(&block_validate::ValidateIndex::build(self))
     }
 
-    fn solve_inner(&mut self, depth: usize) -> HyperResult {
+    fn solve_inner(&mut self, depth: usize, woke: &mut bool) -> HyperResult {
         // Consume the fresh mark FIRST, before any early return: a mark left set by
         // a `Stalled` exit below would make the next sibling frame skip both
         // re-seed points with no net ever run on its graph.
         let fresh = std::mem::take(&mut self.leaf_net_fresh);
+        if self.sibling_budget_exhausted() {
+            return HyperResult::Stalled;
+        }
         if let Some(b) = self.step_budget {
             self.steps_used += 1;
             if self.steps_used > b {
@@ -7674,6 +7765,15 @@ impl<'c> HyperEngine<'c> {
             // dep-sets into `combined`. EMPTY when the flag is off (byte-identical).
             let mut combined = prune_deps;
             for k in live {
+                // #868: try each sibling after a parent-driven stall. A
+                // choice-independent clash still backjumps past this split.
+                // Nested splits share the allowance; never replenish it or
+                // replace a caller's step budget or deadline.
+                let limited =
+                    any_stalled && self.parent_scan_stalled && self.sibling_steps.is_none();
+                if limited {
+                    self.sibling_steps = Some(1_024);
+                }
                 let head_atom = self.clause(ci).head[k];
                 let saved = self.save();
                 self.stats.branches_taken += 1;
@@ -7703,6 +7803,9 @@ impl<'c> HyperEngine<'c> {
                 } else {
                     self.solve(depth - 1)
                 };
+                if limited {
+                    self.sibling_steps = None;
+                }
                 match child {
                     HyperResult::Sat => return HyperResult::Sat,
                     HyperResult::Unsat => {
@@ -7877,6 +7980,12 @@ impl<'c> HyperEngine<'c> {
             self.parked.is_empty() && self.pending_gen.is_empty(),
             "#480: `Sat` with a deferred or parked generating clause left"
         );
+        if !self.nn_guard && !self.refire_all && !self.blocked_gen.is_empty() {
+            let Ok(retry) = self.recheck_parent_skips() else {
+                return HyperResult::Stalled;
+            };
+            *woke = retry;
+        }
         HyperResult::Sat
     }
 
@@ -14551,6 +14660,88 @@ mod tests {
 
     // ---- H2: disjunctive-head branching ----
 
+    #[test]
+    fn one_parent_refusal_does_not_limit_siblings_after_an_unrelated_cut() {
+        let mut e = HyperEngine::new(&[], cls(0)).with_double_blocking();
+        e.equal_parent_labels = true;
+        e.refused_parent_scans = e.parent_scan_limit();
+        e.parent_refused
+            .as_ref()
+            .expect("parent guard enabled")
+            .set(1);
+        e.parent_driven_scans = 1;
+        e.stats.branches_taken = 1;
+        e.seed_worklist_from_graph();
+        assert_eq!(e.horn_fixpoint(FIXPOINT_ITERS), HyperResult::Stalled);
+        assert!(e.branch_scan_cut);
+        assert!(!e.parent_scan_stalled);
+    }
+
+    // #868: begin at the growth gate with the scan allowance spent.
+    // Taking B creates a witness and trips the gate. Taking C instead
+    // exposes the independent contradiction A -> D or E, D -> ⊥, E -> ⊥.
+    #[test]
+    fn parent_stall_still_finds_independent_sibling_clash() {
+        sibling_clash(None);
+    }
+
+    #[test]
+    fn nested_choices_spend_the_outer_sibling_allowance() {
+        let left = sibling_clash(Some(256)).expect("outer allowance");
+        assert!(left < 256);
+    }
+
+    #[test]
+    fn sibling_allowance_ends_before_backjump() {
+        assert_eq!(sibling_clash(None), None);
+    }
+
+    fn sibling_clash(outer: Option<usize>) -> Option<usize> {
+        let c = |i| Atom::Class(cls(i), X);
+        let clauses = vec![
+            DlClause {
+                body: vec![c(0)],
+                head: vec![c(1), c(2)],
+            },
+            DlClause {
+                body: vec![c(1)],
+                head: vec![Atom::Exists(Role::Named(RoleId::new(0)), cls(5), X)],
+            },
+            DlClause {
+                body: vec![c(0)],
+                head: vec![c(3), c(4)],
+            },
+            DlClause {
+                body: vec![c(3)],
+                head: vec![],
+            },
+            DlClause {
+                body: vec![c(4)],
+                head: vec![],
+            },
+        ];
+        let mut e = HyperEngine::new(&clauses, cls(0)).with_double_blocking();
+        e.equal_parent_labels = true;
+        e.mrv_ordering = false;
+        while e.nodes.len() < e.num_clauses() {
+            e.new_node();
+        }
+        e.refused_parent_scans = e.parent_scan_limit();
+        e.parent_refused
+            .as_ref()
+            .expect("parent guard enabled")
+            .set(e.refused_parent_scans);
+        e.parent_driven_scans = e.refused_parent_scans;
+        e.sibling_steps = outer;
+        e.init_depth = 64;
+        e.seed_worklist_from_graph();
+        let result = e.solve(64);
+        assert!(e.branch_scan_cut);
+        assert_eq!(result, HyperResult::Unsat);
+        assert_eq!(e.clash_deps, DepSet::EMPTY);
+        e.sibling_steps
+    }
+
     /// `A ⊑ B ⊔ C` with no further constraint: both disjuncts lead to
     /// a clash-free completion, so the root is Sat. Neither B nor C is
     /// *forced* — the first disjunct (B) is chosen and the search
@@ -18008,12 +18199,31 @@ mod block_cache_parity_tests {
     }
 
     #[test]
+    fn recheck_allowance_is_per_attempt() {
+        let mut e = HyperEngine::new(&[], ClassId::new(0));
+        for shared in [false, true] {
+            e.refire_checks = REFIRE_CHECK_LIMIT;
+            e.refire_cut = true;
+            if shared {
+                e.reset_for_decide(1, None);
+            } else {
+                assert_eq!(e.decide(1), HyperResult::Sat);
+            }
+            assert_eq!(e.refire_checks, 0);
+            assert!(!e.refire_cut());
+        }
+    }
+
+    #[test]
     fn rechecks_stop_at_their_own_limit() {
         let mut e = HyperEngine::new(&[], ClassId::new(0));
         e.refire_all = true;
         e.note_blocked_gen(HNode(0));
+        e.refire_all = false;
+        e.nn_guard = false;
         e.refire_checks = REFIRE_CHECK_LIMIT;
-        assert_eq!(e.reseed_pass(FIXPOINT_ITERS), HyperResult::Stalled);
+        assert_eq!(e.solve(0), HyperResult::Stalled);
+        assert!(e.refire_cut());
         assert_eq!(e.refused_parent_scans, 0);
         assert_eq!(e.stats.refire_cap_stops, 1);
     }

@@ -7,8 +7,12 @@ All notable changes to rustdl are documented here. Format is based on
 ## [Unreleased]
 
 ### Fixed
-- Recheck skipped generators after late parent maxima or class deliveries without
-  spending the ordinary blocking scan allowance (#876, #877).
+- Before accepting a completed branch, recheck skipped generators that can deliver
+  a parent class or maximum. Report a recheck cut if a retry returns Sat (#877).
+
+### Performance
+- After a parent-driven scan stall, give each remaining disjunct up to 1,024 steps
+  to find an independent contradiction before the wedge retries (#868).
 
 ## [0.8.3] — 2026-12-25
 

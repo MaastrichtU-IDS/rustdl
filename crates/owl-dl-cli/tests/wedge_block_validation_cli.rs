@@ -870,6 +870,16 @@ fn an_emptiness_found_on_the_dprime_base_spreads_to_requiring_classes() {
     }
 }
 
+#[test]
+fn sibling_reseed_leaves_room_for_the_independent_clash() {
+    let v = json_args(
+        "classify",
+        &["--pair-timeout-ms", SENTINEL_PAIR_MS],
+        "868_lost",
+    );
+    assert!(unsat(&v).contains("T"), "{v}");
+}
+
 /// #876: a temporary blocker expands after the last child skipped its
 /// existential. Without disjointness the forced identification is legal.
 #[test]
@@ -878,7 +888,7 @@ fn late_maximum_invalidates_the_replacement_blocker() {
         ("876_late_maximum", set(&["C"])),
         ("876_late_maximum_ctl", set(&[])),
     ] {
-        let v = json("classify", name);
+        let v = json_args("classify", &["--pair-timeout-ms", SENTINEL_PAIR_MS], name);
         assert_eq!(v["consistent"], true, "{name}");
         assert_eq!(v["incomplete"], false, "{name}");
         assert_eq!(unsat(&v), expected, "{name}");
@@ -900,4 +910,11 @@ fn rechecks_preserve_the_original_scan_allowance() {
 fn assert_876_empty(name: &str) {
     let v = json_args("classify", &["--pair-timeout-ms", SENTINEL_PAIR_MS], name);
     assert!(unsat(&v).contains("C"), "{name}: {v}");
+}
+
+#[test]
+fn parent_rechecks_wait_for_the_open_choice() {
+    for name in ["877_ring_plain", "877_ring_qualified", "877_ring_atmost2"] {
+        assert_876_empty(name);
+    }
 }

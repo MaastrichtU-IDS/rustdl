@@ -1891,3 +1891,124 @@ retries.
 HermiT verified all 961 and 981 distinct trusted candidate refutations
 on 1066, including 19 unique to the candidate in the repeat. Separate
 3 s and 15 s audits confirmed all 109 on 5260 and 109 on 7712.
+
+## Faster checks for distinct roles and more grouping on short walks
+
+The previous search for UBERON_0005412 on 11553 timed out on a
+batch of 18 parent candidates in seven of eleven runs. Comparing
+the local exclusions in a successful walk and a timed-out walk
+identified the targets, now in 11553.frontier.tsv. They are disjoint
+from the module suite and the other four groups. In a separate
+replay an unrestricted size-12 search excluded all 18 in 68 ms.
+The size-13 ordered attempt did not finish in the 550 ms profiling
+window.
+
+When two or more direct existential restrictions use distinct roles
+with no repeats, frontier searches now try sizes 12, 14 and 11
+without ordering. The attempts get up to 550, 750 and 600 ms
+respectively inside the existing root and walk deadlines. Mixed
+roles with repetitions still get the ordered attempt followed by
+an unrestricted retry. Exclusions require a checked model.
+
+For constrained walks with finite witnesses on at least half and at
+most three quarters of labels, the reserve for individual searches
+now uses 90% of the measured label-building time, clipped to 13–18.5 s
+and capped at 60% of the remaining walk. The 75% maximum for grouping
+still applies. This makes more time available for narrowing verified
+rows when label preparation was fast. Sparser and denser cases keep
+their existing policies.
+
+### Matched runs against 093b78c
+
+Both builds used matching input hashes, release settings, flags
+and one Rayon thread per process. Four matched pairs ran together
+at 100 s. The target repeats and first 60 s runs overlapped the
+broader differential. The second 60 s runs overlapped the control
+repeats, release tests and additional audits. Two more runs used
+opposite input orders. Concurrent and heavy runs used eight and
+twelve classifiers respectively. Values run from baseline to
+candidate. Individual pair timeouts exclude unvisited roots and
+interrupted frontiers, both included in total markers.
+
+| Budget | ORE | Unvisited roots | Pair timeouts | All markers | Peak MiB |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 100 s | 1066 | 0 → 0 | 137 → 136 | 750 → 745 | 336 → 321 |
+| 100 s | 11196 | 6,688 → 6,681 | 0 → 0 | 10,153 → 10,144 | 392 → 392 |
+| 100 s | 11553 | 8,167 → 8,154 | 0 → 0 | 16,966 → 16,956 | 313 → 312 |
+| 100 s | 15695 | 4,169 → 4,110 | 0 → 0 | 4,173 → 4,114 | 3,806 → 3,836 |
+| 100 s repeat | 11196 | 6,957 → 6,958 | 0 → 0 | 10,430 → 10,429 | 389 → 376 |
+| 100 s repeat | 11553 | 8,208 → 8,208 | 1 → 0 | 17,016 → 17,015 | 320 → 298 |
+| 60 s | 11196 | 8,315 → 8,202 | 0 → 0 | 11,800 → 11,689 | 385 → 370 |
+| 60 s | 11553 | 8,399 → 8,396 | 0 → 0 | 17,207 → 17,203 | 319 → 311 |
+| 60 s repeat | 11196 | 8,775 → 8,789 | 0 → 0 | 12,262 → 12,277 | 390 → 394 |
+| 60 s repeat | 11553 | 8,441 → 8,437 | 1 → 0 | 17,250 → 17,245 | 329 → 295 |
+| 100 s repeat | 1066 | 0 → 0 | 131 → 147 | 758 → 718 | 337 → 335 |
+| 100 s repeat | 15695 | 4,777 → 4,747 | 0 → 0 | 4,783 → 4,753 | 3,826 → 3,824 |
+| 60 s additional | 11196 | 7,430 → 7,219 | 0 → 0 | 10,906 → 10,694 | 390 → 370 |
+| 60 s additional | 11553 | 8,295 → 8,293 | 0 → 0 | 17,101 → 17,099 | 310 → 324 |
+| 60 s reversed | 11196 | 7,464 → 7,244 | 0 → 0 | 10,940 → 10,719 | 390 → 388 |
+| 60 s reversed | 11553 | 8,311 → 8,304 | 0 → 0 | 17,117 → 17,110 | 314 → 331 |
+| 60 s concurrent A | 11196 | 8,084 → 7,821 | 0 → 0 | 11,567 → 11,304 | 392 → 399 |
+| 60 s concurrent A | 11553 | 8,367 → 8,361 | 1 → 1 | 17,176 → 17,169 | 292 → 314 |
+| 60 s concurrent B | 11196 | 8,100 → 7,847 | 0 → 0 | 11,583 → 11,330 | 391 → 397 |
+| 60 s concurrent B | 11553 | 8,370 → 8,366 | 1 → 0 | 17,179 → 17,172 | 299 → 313 |
+| 60 s heavy A | 11196 | 8,385 → 8,228 | 0 → 0 | 11,868 → 11,711 | 368 → 370 |
+| 60 s heavy A | 11553 | 8,404 → 8,399 | 0 → 0 | 17,212 → 17,206 | 335 → 318 |
+| 60 s heavy B | 11196 | 8,360 → 8,255 | 0 → 0 | 11,843 → 11,738 | 391 → 371 |
+| 60 s heavy B | 11553 | 8,395 → 8,397 | 1 → 0 | 17,204 → 17,205 | 312 → 292 |
+| 60 s heavy C | 11196 | 8,380 → 8,246 | 0 → 0 | 11,863 → 11,729 | 396 → 387 |
+| 60 s heavy C | 11553 | 8,400 → 8,392 | 0 → 0 | 17,209 → 17,198 | 328 → 315 |
+
+All matched comparisons agreed on named closure, empty classes and
+consistency status. All remained incomplete. Every candidate comparison
+verified all 154 priority pairs, the full 5,632 module pairs and all
+116 additional frontier exclusions. Those include the original 67 on
+UBERON_2001749, UBERON_2001843 and UBERON_0003210, the 31 additional
+exclusions on UBERON_2001950 and the new 18 on UBERON_0005412.
+
+On UBERON_0005412 the baseline verified all 18 in four of eleven
+walks and missed the batch in seven. The candidate verified all 18
+in eleven of eleven. Median batch time fell from 1,885 ms to 107 ms,
+including time spent on failed baseline attempts. The candidate range
+was 83–126 ms. Median total time on the root fell from 3,500 ms to
+1,578 ms. Direct replays of all five groups passed 24/24 times with
+eight workers and 31/32 with sixteen. One trial stopped at UBERON_2001950
+before reaching either group on 11553. Another 32 trials with sixteen
+workers all passed.
+
+At 60 s the unvisited count on 11196 fell in eight of nine comparisons.
+Summed over runs it fell from 73,293 to 71,851, including 396 fewer
+under twelve classifiers. The run overlapping compilation and audits
+left 14 more unvisited. Label building took 22 s and the original
+18.5 s cap still applied. At 100 s the total fell by six. On 11553
+the totals fell by 37 at 60 s and 13 at 100 s. Individual pair
+timeouts across the targets fell from five to one, on UBERON_0007289.
+UBERON_0005030 also hit the root limit twice on the candidate and
+once on the baseline. An interrupted frontier can leave unresolved
+parents even with zero individual pair timeouts.
+
+On 1066 total markers fell by 5 and 40, although the repeat added
+16 individual pair timeouts. On 15695 unvisited roots fell by 59 and
+30, with peak memory up 30 MiB then down 2 MiB.
+
+The 3 s differential agreed on all 181 broader inputs, with 153
+finished on both builds. At 5 s the stress suite agreed on 23/24,
+with 21 finished on both. On 10019 the candidate gained one link
+and missed two. In three more 5 s comparisons it gained three,
+gained two and missed one, then missed two. All differences concerned
+the same three links. HermiT confirmed all three by finding each
+subclass intersected with the complement of its proposed parent
+unsatisfiable. Neither build reached finite search on this input.
+Both returned the same 162 named links at 15 s, including all three,
+and both still reported incomplete.
+
+Release library tests passed for the reasoner (470), saturation (131)
+and core (445). New tests check the reserve bounds and the distinct-role
+search, including preservation of an entailed parent and disposal of
+the private solver. Formatting, Clippy, four module controls, seven
+inverse-path reductions, 67 original inverse conclusions and the index
+checks passed. Independent replay of 5,632 module pairs took 14.20 s
+with 95 extended retries.
+HermiT verified all 962 distinct trusted candidate refutations on
+1066 in each run, including one unique to the candidate each time.
+Separate 3 s and 15 s audits confirmed all 101 on 5260 and 98 on 7712.

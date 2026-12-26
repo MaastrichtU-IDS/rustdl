@@ -297,7 +297,9 @@ The 11196.frontier.tsv file records the 31 pairs at UBERON_2001950
 and 22 at UBERON_2001749 that timed out together in two separate
 walks at e2ed0f2. Two more traces from 7988878 add 27 pairs at
 UBERON_2001843 on 11196 and 18 at UBERON_0003210 on 11553.
-All four groups are separate from the 154 priority pairs.
+The 11553 manifest also includes the 18 parents excluded in the
+successful UBERON_0005412 batch at 093b78c. All five groups are
+separate from the 154 priority pairs.
 The original UBERON_2001950 exclusion against Status remains in the
 priority manifest. Run both checks for each ontology using traces produced with
 `RUSTDL_TRACE_PAIRS=1` and `RUSTDL_TRACE_EVIDENCE=1`.

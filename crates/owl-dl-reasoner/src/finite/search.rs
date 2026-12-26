@@ -722,7 +722,7 @@ pub(super) fn find_with_limit(
     let on = selected.on;
     source.select.record(start);
     // Keep distinct domain sizes in distinct solver slots.
-    let mut diverse = false;
+    let mut ordered_frontier = false;
     let schedule: &[(usize, u64)] = if query == Query::Local {
         &[(4, 50), (6, 100)]
     } else if query == Query::Large {
@@ -734,8 +734,12 @@ pub(super) fn find_with_limit(
         // Several fillers on one role can require a different domain
         // than a mix of roles with interchangeable successors.
         let (demands, distinct) = role_demands(source, &relevant, root);
-        diverse = distinct > 1;
-        if diverse {
+        // Independent roles have less successor symmetry to break.
+        // Try a plain encoding before allocating the larger domain.
+        ordered_frontier = distinct > 1 && distinct < demands;
+        if distinct > 1 && distinct == demands {
+            &[(12, 550), (14, 750), (11, 600)]
+        } else if ordered_frontier {
             &[(13, 1100), (11, 800)]
         } else if demands > 1 {
             &[(13, 650), (11, 800), (14, 500)]
@@ -792,7 +796,8 @@ pub(super) fn find_with_limit(
                 query,
                 Query::Focus(_) | Query::Rescue | Query::Regroup | Query::Frontier
             );
-        let ordered = (diverse && attempt == 0) || (portfolio && (order_first == (attempt == 1)));
+        let ordered =
+            (ordered_frontier && attempt == 0) || (portfolio && (order_first == (attempt == 1)));
         // Keep the shorter portfolio unchanged when the caller supplied
         // only the standard row budget. An extended row can spend its
         // extra allowance on the first independent search.

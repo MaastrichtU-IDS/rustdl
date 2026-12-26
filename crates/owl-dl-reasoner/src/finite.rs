@@ -1266,11 +1266,32 @@ mod tests {
     }
 
     #[test]
+    fn distinct_role_frontier_keeps_entailed_parents_and_discards_solver() {
+        let s = fixture(
+            "SubClassOf(:A ObjectSomeValuesFrom(:r :B))
+             SubClassOf(:A ObjectSomeValuesFrom(:s :C))
+             SubClassOf(:A :D)",
+        )
+        .unwrap();
+        let [a, b, c, d] = ["A", "B", "C", "D"].map(|v| s.ids[&key(&s, v)]);
+        let end = Instant::now() + Duration::from_secs(3);
+        assert!(s.check_frontier(a, end, &HashSet::from([b, d])).is_none());
+        assert!(s.cached(a).is_none());
+        let row = s.check_frontier(a, end, &HashSet::from([b, c])).unwrap();
+        assert!(row.contains(&a) && row.contains(&d));
+        assert!(!row.contains(&b) && !row.contains(&c));
+        for size in [11, 12, 14] {
+            assert!(s.solvers[size].lock().unwrap().is_none());
+        }
+    }
+
+    #[test]
     fn mixed_role_frontier_retries_without_ordering_when_an_individual_is_pinned() {
         let s = fixture(
             "SubClassOf(:A ObjectMinCardinality(9 :r :A))
              SubClassOf(:A ObjectSomeValuesFrom(:r :B))
              SubClassOf(:A ObjectSomeValuesFrom(:s :C))
+             SubClassOf(:A ObjectSomeValuesFrom(:r :E))
              SubClassOf(:A :D)
              ClassAssertion(ObjectComplementOf(:A) :fixed)",
         )
@@ -1292,7 +1313,7 @@ mod tests {
     #[ignore = "requires ORE 11196, 11553 and release-mode SAT budgets"]
     fn replay_frontier_groups() {
         let dir = std::path::PathBuf::from(std::env::var_os("RUSTDL_ORE_DIR").unwrap());
-        for (id, counts) in [("11196", &[22, 27, 31][..]), ("11553", &[18][..])] {
+        for (id, counts) in [("11196", &[22, 27, 31][..]), ("11553", &[18, 18][..])] {
             let path = dir.join(format!("ore_ont_{id}.owl"));
             let mut s = source(&std::fs::read_to_string(path).unwrap()).unwrap();
             s.compact = true;

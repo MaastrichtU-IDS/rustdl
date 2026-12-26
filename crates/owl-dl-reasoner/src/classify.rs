@@ -6224,9 +6224,12 @@ fn classify_top_down_internal_impl(
         let grouped = if large_walk && witnessed * 4 > label_cache.len() * 3 {
             remaining * 72 / 100
         } else if constrained {
-            // Reserve up to 18.5 seconds of a short walk
-            // for individual probes and larger-domain rescues.
-            let reserve = (remaining * 3 / 5).min(std::time::Duration::from_millis(18_500));
+            let reserve = walk_reserve(
+                remaining,
+                witnessed,
+                label_cache.len(),
+                stats.label_cache_build_wall_ms,
+            );
             (remaining * 3 / 4).min(remaining.saturating_sub(reserve))
         } else {
             remaining * 40 / 100
@@ -7349,6 +7352,23 @@ enum FocusPolicy {
     #[default]
     Standard,
     Extended,
+}
+
+// When most labels already have witnesses, grouping can settle many
+// roots cheaply. Scale the individual-search reserve with measured
+// label cost, retaining extra headroom on slower or contended runs.
+fn walk_reserve(
+    remaining: std::time::Duration,
+    witnessed: usize,
+    labels: usize,
+    label_ms: u64,
+) -> std::time::Duration {
+    let cap_ms = if witnessed * 2 >= labels {
+        (label_ms.saturating_mul(9) / 10).clamp(13_000, 18_500)
+    } else {
+        18_500
+    };
+    (remaining * 3 / 5).min(std::time::Duration::from_millis(cap_ms))
 }
 
 #[derive(Default)]
@@ -8503,6 +8523,18 @@ EquivalentClasses(:C1 ObjectSomeValuesFrom(:r0 :C4))
         assert!(result.contains(&pos("Child")));
         assert!(parents[1..].iter().all(|p| result.contains(p)));
         assert_eq!(stats.label_cache_misses, 9);
+    }
+
+    #[test]
+    fn walk_reserve_scales_with_label_cost_only_when_enough_rows_are_witnessed() {
+        use std::time::Duration;
+        let remaining = Duration::from_secs(40);
+        let ms = Duration::from_millis;
+        assert_eq!(walk_reserve(remaining, 49, 100, 8_000), ms(18_500));
+        assert_eq!(walk_reserve(remaining, 50, 100, 8_000), ms(13_000));
+        assert_eq!(walk_reserve(remaining, 70, 100, 18_000), ms(16_200));
+        assert_eq!(walk_reserve(remaining, 70, 100, 25_000), ms(18_500));
+        assert_eq!(walk_reserve(ms(5_000), 70, 100, 18_000), ms(3_000));
     }
 
     #[test]

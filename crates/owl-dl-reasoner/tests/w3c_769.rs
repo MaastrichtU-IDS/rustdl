@@ -219,3 +219,43 @@ fn equivalent_xml_serializations_are_one_value() {
         );
     }
 }
+
+// #774 B14p, C04p, C07p and C02p. The inclusive control still admits MAX.
+#[test]
+fn beyond_finite_extrema_only_infinity_remains() {
+    for (ty, max) in [
+        ("float", "3.4028235E38"),
+        ("double", "1.7976931348623157E308"),
+    ] {
+        for (sign, facet) in [("", "min"), ("-", "max")] {
+            for (bound, singleton) in [("Inclusive", false), ("Exclusive", true)] {
+                let range = format!(
+                    r#"DatatypeRestriction(xsd:{ty} xsd:{facet}{bound} "{sign}{max}"^^xsd:{ty})"#
+                );
+                let point = format!(r#""{sign}INF"^^xsd:{ty}"#);
+                let src = numeric(&format!(
+                    "Declaration(Class(:C)) Declaration(Class(:D))
+                    SubClassOf(:C DataSomeValuesFrom(:p {range}))
+                    EquivalentClasses(:D DataHasValue(:p {point}))"
+                ));
+                let onto = parse(&src);
+                let ir = owl_dl_core::InternalOntology::try_from(&onto).expect("convert");
+                assert!(ir.dropped.is_empty(), "{src}");
+                assert_eq!(
+                    owl_dl_reasoner::is_subclass_of(&onto, "urn:test#C", "urn:test#D")
+                        .expect("subclass"),
+                    singleton,
+                    "{src}"
+                );
+                check(
+                    &numeric(&format!(
+                        "FunctionalDataProperty(:p)
+                    ClassAssertion(DataSomeValuesFrom(:p {range}) :a)
+                    NegativeDataPropertyAssertion(:p :a {point})"
+                    )),
+                    !singleton,
+                );
+            }
+        }
+    }
+}

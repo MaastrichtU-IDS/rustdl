@@ -127,19 +127,38 @@ pub(super) fn seed(
     // A finite enumeration cannot contain an infinity. For intervals only
     // the matching IEEE datatype can contain the point, even when unbounded.
     for &point in &numeric {
-        let (decode, value): (fn(&str) -> Option<super::FloatRange>, f64) =
-            match out.vocabulary.class_iri(point).strip_prefix(INF) {
-                Some("float:negative") => (super::parse_float_dkey_iri, f64::NEG_INFINITY),
-                Some("float:positive") => (super::parse_float_dkey_iri, f64::INFINITY),
-                Some("double:negative") => (super::parse_double_dkey_iri, f64::NEG_INFINITY),
-                Some("double:positive") => (super::parse_double_dkey_iri, f64::INFINITY),
-                _ => continue,
-            };
+        let Some((ty, sign)) = out
+            .vocabulary
+            .class_iri(point)
+            .strip_prefix(INF)
+            .and_then(|s| s.split_once(':'))
+        else {
+            continue;
+        };
+        let value = match sign {
+            "negative" => f64::NEG_INFINITY,
+            "positive" => f64::INFINITY,
+            _ => continue,
+        };
+        let (decode, max): (fn(&str) -> Option<super::FloatRange>, f64) = match ty {
+            "float" => (super::parse_float_dkey_iri, f64::from(f32::MAX)),
+            "double" => (super::parse_double_dkey_iri, f64::MAX),
+            _ => continue,
+        };
         let sub = out.concepts.atomic(point);
         for id in exact.clone().chain(ieee.clone()) {
             let sup = out.concepts.atomic(id);
-            if decode(out.vocabulary.class_iri(id)).is_some_and(|range| range.contains(value)) {
+            if let Some(range) = decode(out.vocabulary.class_iri(id))
+                && range.contains(value)
+            {
                 out.axioms.push(Axiom::SubClassOf { sub, sup });
+                // An interval containing this infinity contains a finite value
+                // iff it contains the adjacent finite endpoint of the same type.
+                // Excluding that endpoint leaves only the infinity (no NaN
+                // satisfies an ordered facet). An inclusive bound keeps both.
+                if !range.contains(max.copysign(value)) {
+                    out.axioms.push(Axiom::SubClassOf { sub: sup, sup: sub });
+                }
             } else {
                 out.axioms.push(Axiom::DisjointClasses(vec![sub, sup]));
             }

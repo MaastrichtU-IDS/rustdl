@@ -224,6 +224,7 @@ impl horned_owl::visitor::immutable::Visit<RcStr> for EntityTypes {
 /// Session-local symbols never refer to a particular lowering's integer IDs.
 #[derive(Default)]
 pub(super) struct Index {
+    pub(super) dirty:Vec<usize>,
     pub(super) requires_full_conversion: bool,
     symbols: HashMap<String, usize>,
     types: EntityTypes,
@@ -379,4 +380,23 @@ impl Scratch {
         self.axioms.push(id);
         self.queue.extend_from_slice(&rule.entities);
     }
+}
+
+#[cfg(test)]
+impl Index {
+ pub(super) fn mark_go(&mut self,c:&Comp){if crate::justify::is_logical(c){let t=triggers(c);assert_eq!(t.len(),1);assert_eq!(t[0].len(),1);let id=self.symbol(&t[0][0]);self.dirty.push(id);}}
+ pub(super) fn remove_go(&mut self,c:&Comp) {
+    match c {
+      Component::DeclareClass(d)=>{let id=self.symbol(d.0.0.as_ref());self.declarations.remove(&id);},
+      Component::SubClassOf(_)=>{
+        let t=triggers(c);
+        assert_eq!(t.len(),1); assert_eq!(t[0].len(),1);
+        let id=self.symbol(&t[0][0]);
+        let pos=self.watch[id].iter().position(|&(i,_)|self.rules[i].component==*c).expect("old rule");
+        self.watch[id].swap_remove(pos);
+        self.dirty.push(id);
+      },
+      _=>assert!(!crate::justify::is_logical(c))
+    }
+ }
 }

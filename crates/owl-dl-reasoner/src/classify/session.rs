@@ -387,11 +387,14 @@ fn update_rows(
     if !incremental && old_len + new.len() != reported.ids.len() {
         return Err(Rebuild::Module);
     }
+    let mut dirty=vec![false;index.signatures.iter().flat_map(|x|x.last()).max().copied().unwrap_or(0)+1];
+    let removed=!index.dirty.is_empty();
+    for sym in index.dirty.drain(..){if sym<dirty.len(){dirty[sym]=true;}}
     let mut affected: Vec<_> = index
         .signatures
         .iter()
         .enumerate()
-        .filter_map(|(i, sig)| index.affected(first, sig).then_some(i))
+        .filter_map(|(i, sig)| (sig.iter().any(|&s|dirty[s]) || index.affected(first, sig)).then_some(i))
         .collect();
     affected.extend(old_len..old_len + new.len());
 
@@ -472,7 +475,7 @@ fn update_rows(
                 return Err(Rebuild::Module);
             }
         } else {
-            if i < old_len
+            if !removed && i < old_len
                 && !unsat
                 && (was_unsat || rows[i].iter().any(|j| row.binary_search(j).is_err()))
             {
@@ -500,6 +503,7 @@ fn update_rows(
         rows[i] = row;
         if unsat {
             result.unsatisfiable_idxs.insert(i);
+        } else {result.unsatisfiable_idxs.remove(&i);
         }
     }
     result.direct_index.take();

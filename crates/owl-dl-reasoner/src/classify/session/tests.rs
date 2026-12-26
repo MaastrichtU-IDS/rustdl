@@ -6,8 +6,8 @@ impl ElSession {
     // Test-only differential switch. Compare by IRI, never by the two
     // classifiers' potentially different report positions.
     pub(super) fn assert_fresh(&self) {
-        let fresh = crate::classify(&self.source).expect("fresh");
-        let got = self.classification();
+        let now=std::time::Instant::now();let fresh = crate::classify(&self.source).expect("fresh");
+        eprintln!("fresh {:?}",now.elapsed());let got = self.classification();
         assert_eq!(got.classes.len(), fresh.classes.len());
         assert_eq!(got.stats.inconsistent, fresh.stats.inconsistent);
         assert_eq!(
@@ -439,4 +439,76 @@ fn existing_binary_chain_reads_new_edge() {
         .expect("add");
     assert!(s.result.is_subclass("urn:session:M", "urn:session:Goal"));
     assert_eq!(s.delta_updates, 1);
+}
+
+#[test]
+#[ignore]
+fn go_replay(){
+ use horned_owl::model::Kinded;
+ use std::time::Instant;
+ let parse=|path:&str| -> Onto { read(&mut BufReader::new(std::fs::File::open(path).unwrap()),ParserConfiguration::default()).unwrap().0 };
+ let old=parse("../../../m32026-06-19.ofn"); let new=parse("../../../m32026-08-05.ofn");
+ let diff=|a:&Onto,b:&Onto| {
+  let mut d=Onto::new();for ax in a {if !b.i().contains(ax){d.insert(ax.clone());}}d
+ };
+ let relevant=|ax:&horned_owl::model::AnnotatedComponent<RcStr>| !matches!(ax.component,Component::AnnotationAssertion(_)|Component::OntologyAnnotation(_)|Component::OntologyID(_));
+ let project=|a:&Onto,b:&Onto| {
+  let mut d=Onto::new();for ax in a {if relevant(ax)&& !b.i().contains(ax){d.insert(ax.clone());}}d
+ };
+ for i in 0..3 {
+ let t=Instant::now();
+ let plus=project(&new,&old);let minus=project(&old,&new);
+ eprintln!("projected {:?} add {} remove {}",t.elapsed(),plus.iter().count(),minus.iter().count());
+ let t=Instant::now();
+ let allplus=diff(&new,&old);let allminus=diff(&old,&new);
+ eprintln!("diff {:?} add {} remove {}",t.elapsed(),allplus.iter().count(),allminus.iter().count());
+ for (a,b) in [(&allplus,&plus),(&allminus,&minus)] {assert!(a.iter().filter(|ax|relevant(ax)).all(|ax|b.i().contains(ax)));assert!(b.iter().all(|ax|a.i().contains(ax)));}
+ }
+ let plus=project(&new,&old);let minus=project(&old,&new);
+ let mut other=new;
+ for d in [&plus,&minus]{
+ let mut cnt=std::collections::BTreeMap::new();
+ for a in d{*cnt.entry(format!("{:?}",a.component.kind())).or_insert(0)+=1;}
+ eprintln!("kinds {cnt:?}");
+ }
+ let mut s=ElSession::new(old).unwrap();
+ for turn in 0..6{
+ let (add,del)=if turn%2==0{(&plus,&minus)}else{(&minus,&plus)};
+ let t=Instant::now();
+ let ix=s.index.as_mut().unwrap();
+ assert!(!ix.requires_full_conversion);
+ let mut gone=HashSet::new();
+ for ax in del{
+ assert!(s.source.i().contains(ax));
+ ix.remove_go(&ax.component);
+ if let Component::DeclareClass(d)=&ax.component {gone.insert(d.0.0.to_string());}
+ }
+ let mut batch=Onto::new();
+ for ax in add{
+ assert!(other.i().contains(ax));
+ if crate::justify::is_logical(&ax.component)||matches!(ax.component,Component::DeclareClass(_)){
+ assert!(allowed(&ax.component)); batch.insert(ax.clone());
+ ix.add(&ax.component);ix.mark_go(&ax.component);
+ }}
+ let first=ix.len();
+ let part=convert_ontology(&batch).unwrap();eligible(&part).unwrap();
+ let prep=t.elapsed();
+ let outcome=update_rows(ix,&mut s.result,first,&part,true).unwrap();
+ let update=t.elapsed();
+ if !gone.is_empty(){
+ let r=&mut s.result;
+ let mut map=Vec::new();let mut j=0;
+ for name in &r.classes {if gone.contains(name){map.push(None)}else{map.push(Some(j));j+=1;}}
+ let EntailmentMatrix::Sparse(rows)=&mut r.entailed else{panic!()};
+ for i in (0..map.len()).rev(){if map[i].is_none(){rows.remove(i);ix.signatures.remove(i);r.classes.remove(i);}}
+ for row in rows {for v in row {*v=map[*v as usize].unwrap() as u32;}}
+ r.unsatisfiable_idxs=r.unsatisfiable_idxs.iter().filter_map(|&i|map[i]).collect();
+ r.index=r.classes.iter().enumerate().map(|(i,c)|(c.clone(),i)).collect();
+ r.direct_index.take();
+ }
+ let total=t.elapsed();
+ eprintln!("{turn} {outcome:?} prep {prep:?} update {update:?} total {total:?} gone {} classes {}",gone.len(),s.result.classes.len());
+ std::mem::swap(&mut s.source,&mut other);
+ s.assert_fresh();
+ }
 }

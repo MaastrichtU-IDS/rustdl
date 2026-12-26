@@ -17766,54 +17766,38 @@ mod tests {
         );
     }
 
-    /// #569 end to end: `X ⊑ ∃t.X`, `X ⊑ ∃s.{a}`, `{a} ⊑ ≤100 s⁻`. Every `X` node
-    /// is one of `a`'s witnesses, so the #376 NN guard refuses each as a blocker
-    /// and the `t`-chain grows until `a` has 101 witnesses. The `≤100` partition
-    /// search over them outlives the deadline and must stop there with
-    /// `Stalled`; before the fix it ran on for minutes after a 5 s deadline.
-    /// The KB is consistent, so the verdict may never be `Unsat`. Timing-based
-    /// (it needs the chain built before the deadline), hence ignored;
-    /// [`partition_search_stops_at_an_expired_deadline`] is the deterministic guard.
+    /// #569 end to end: `decide_with_deadline` returns `Stalled` once a deadline
+    /// expires INSIDE nested `≤n` partition searches that `decide` itself opened
+    /// ([`partition_search_stops_at_an_expired_deadline`] enters one
+    /// `solve_at_most` directly, already expired). The graph is
+    /// [`nominal_witness_chain_clauses`] without #570 and #754: either one now
+    /// ends it `Sat` with a single leaf. `a`'s 13 witnesses under `≤12` have
+    /// about 27.6 million partitions per level, so without the deadline probe the
+    /// search does not return within the slack. The budget only has to outlast
+    /// building the chain (milliseconds), and the slack only has to be shorter
+    /// than that enumeration, so both are generous and load does not matter.
     #[test]
-    #[ignore = "timing-based #569 repro; run in release"]
     fn nominal_witness_chain_respects_the_deadline() {
-        let (role_t, role_s) = (Role::Named(RoleId::new(0)), Role::Named(RoleId::new(1)));
-        let (class_x, nom) = (cls(0), cls(10));
-        let clauses = vec![
-            DlClause {
-                body: vec![Atom::Class(class_x, X)],
-                head: vec![Atom::Exists(role_t, class_x, X)],
-            },
-            DlClause {
-                body: vec![Atom::Class(class_x, X)],
-                head: vec![Atom::Exists(role_s, nom, X)],
-            },
-            DlClause {
-                body: vec![Atom::Class(nom, X)],
-                head: vec![Atom::AtMost(role_s.flip(), None, 100, X)],
-            },
-        ];
-        // Long enough to build the chain and reach the `≤100` partition search
-        // (about 0.5 s in release, under 3 s in a debug build).
-        let budget = std::time::Duration::from_secs(if cfg!(debug_assertions) { 30 } else { 5 });
-        let slack = std::time::Duration::from_secs(4);
+        let budget = std::time::Duration::from_secs(2);
+        let slack = std::time::Duration::from_secs(30);
         // The search runs on its own thread so an overrun fails the test at
         // `budget + slack` instead of hanging it.
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let mut eng = HyperEngine::new(&clauses, class_x)
-                .with_incremental_fixpoint()
-                .with_double_blocking()
-                .with_nominals(10, 1);
-            let started = Instant::now();
-            let r = eng.decide_with_deadline(64, Some(started + budget));
-            let _ = tx.send((r, started.elapsed(), eng.stats().partition_deadline_cuts));
+            let clauses = nominal_witness_chain_clauses(12);
+            let mut eng = witness_chain_engine(&clauses, true);
+            let r = eng.decide_with_deadline(64, Some(Instant::now() + budget));
+            let _ = tx.send((r, eng.stats()));
         });
-        let (r, elapsed, cuts) = rx
+        let (r, st) = rx
             .recv_timeout(budget + slack)
             .expect("decide_with_deadline ran past its deadline (#569)");
-        assert_eq!(r, HyperResult::Stalled, "after {elapsed:?}");
-        assert_eq!(cuts, 1, "the deadline did not cut the partition search");
+        assert_eq!(r, HyperResult::Stalled, "{st:?}");
+        assert_eq!(
+            st.partition_deadline_cuts, 1,
+            "the deadline did not cut the partition search: {st:?}"
+        );
+        assert!(st.max_branch_depth > 1, "nested enumerations: {st:?}");
     }
 }
 

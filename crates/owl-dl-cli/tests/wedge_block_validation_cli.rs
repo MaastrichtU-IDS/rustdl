@@ -998,6 +998,16 @@ fn return_order_preserves_the_predecessor_clash() {
     assert_eq!(unsat(&v), set(&["C"]), "{v}");
 }
 
+/// The maximum on P depends on the choice A1 for the W0 witness. Choosing B
+/// instead leaves C satisfiable, so the clash found at the scan limit must
+/// keep that decision and try the other disjunct.
+#[test]
+fn scan_limit_clash_keeps_the_open_choice() {
+    let v = json_args("classify", PAIR_MS, "880_scan_clash_choice");
+    assert_eq!(v["consistent"], true, "{v}");
+    assert_eq!(unsat(&v), set(&[]), "{v}");
+}
+
 /// The Sq witness in P has the original C instance as an R-successor
 /// and another R-successor in D. Its late maximum identifies the two
 /// (in the qualified case both successors belong to Z).

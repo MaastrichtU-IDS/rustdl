@@ -17307,7 +17307,7 @@ mod tests {
         };
         let trigger = |rule: &DlClause| {
             build_clause_match_plan(rule)
-                .unwrap()
+                .expect("connected two-arm rule")
                 .nested_joint_arm(&rule.head)
         };
         assert_eq!(trigger(&rule), None);

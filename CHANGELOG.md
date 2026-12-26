@@ -25,6 +25,10 @@ All notable changes to rustdl are documented here. Format is based on
   covers the four reviewed rewrites of the return rule in stacked deliveries (#754, #661).
   Both the guard and re-firing remain off by default.
 
+### Performance
+- Under `incremental --jsonl --reuse-syntax`, skip scanning unchanged
+  Functional Syntax blocks after an exact byte comparison (#777).
+
 ## [0.8.0] — 2026-12-22
 
 ### Breaking

@@ -4275,6 +4275,13 @@ impl<'c> HyperEngine<'c> {
                             continue;
                         }
                     }
+                    let exp = std::env::var("EXP").unwrap_or_default();
+                    if exp.contains("fold") && np==mp && self.resolve(m_hnode)==np {continue;}
+                    if exp.contains("parent") && self.nodes[np.index()].labels != self.nodes[mp.index()].labels {continue;}
+                    if exp.contains("equal") && self.nodes[n.index()].labels != self.nodes[m_hnode.index()].labels {continue;}
+                    if exp.contains("dead") && self.resolve(m_hnode)!=m_hnode {continue;}
+                    if exp.contains("sib") && np==mp {continue;}
+                    if exp.contains("neq") && self.are_neq(n,m_hnode) {continue;}
                     compares += 1;
                     // Cheap rejects before the label walks: a subset cannot be
                     // longer, and its Bloom signature must be covered. Both are
@@ -4323,6 +4330,7 @@ impl<'c> HyperEngine<'c> {
                                 continue;
                             }
                         }
+                        if std::env::var_os("PRT").is_some(){eprintln!("BLOCK {:?} {:?} on {:?} {:?} parents {:?} {:?} / {:?} {:?}, neq {}, survivor {:?}",n,self.nodes[n.index()].labels,m_hnode,self.nodes[m_hnode.index()].labels,np,self.nodes[np.index()].labels,mp,self.nodes[mp.index()].labels,self.are_neq(n,m_hnode),self.resolve(m_hnode));}
                         blocker = Some(m_hnode);
                         break;
                     }
@@ -4648,7 +4656,7 @@ impl<'c> HyperEngine<'c> {
                     // clauses), its labels, its edges both ways (role-triggered clauses,
                     // and those anchored at a neighbour with the head on `n`). A clause
                     // rooted further away (a sibling, the head two hops off) is not woken.
-                    self.push_node_events(n);
+                    if std::env::var("EXP").unwrap_or_default().contains("full"){ self.seed_worklist_from_graph(); } else {self.push_node_events(n);}
                 } else {
                     for c in self.nodes[n.index()].labels.clone() {
                         self.worklist.push(Event::Label(n, c));

@@ -992,6 +992,9 @@ pub(crate) fn seed_input<'o>(
 }
 
 pub(crate) fn wedge_input(internal: &InternalOntology) -> owl_dl_core::nonsimple::Encoded<'_> {
+    if std::env::var_os("PRT").is_some(){
+    for (id, name) in internal.vocabulary.classes(){ eprintln!("{id:?} {name}"); }
+    for (id, name) in internal.vocabulary.roles(){ eprintln!("{id:?} {name}"); }}
     use owl_dl_core::nonsimple::{Encoded, encode_enabled, encode_ref, max_added_axioms};
     if !encode_enabled() {
         return Encoded::disabled(internal);

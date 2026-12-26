@@ -670,6 +670,7 @@ impl HyperEngine<'_> {
                         (counting || through(b))
                             && !head.iter().any(|a| self.head_holds_ov(&ov, a, np, b))
                     }) {
+                        eprintln!("invalid at {} clause {:?}",line!(), self.clause(ci));
                         invalid = true;
                         break;
                     }
@@ -725,6 +726,7 @@ impl HyperEngine<'_> {
                         .iter()
                         .any(|b| !head.iter().any(|a| self.head_holds_ov(&ovb, a, m, b)))
                     {
+                        eprintln!("invalid at {} clause {:?}",line!(), self.clause(ci));
                         invalid = true;
                         break;
                     }

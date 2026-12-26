@@ -935,9 +935,10 @@ fn classify_without_clock(name: &str, limit: Option<&str>) -> serde_json::Value 
     if let Some(limit) = limit {
         env.push(("RUSTDL_REFIRE_CHECK_LIMIT", limit));
     }
+    // A pair limit of 0 leaves the wedge a short limit of its own.
     json_with_env(
         "classify",
-        &["--pair-timeout-ms", "0", "--global-timeout-ms", "0"],
+        &["--pair-timeout-ms", "100000", "--global-timeout-ms", "0"],
         &fixture(name),
         &env,
     )

@@ -28,8 +28,10 @@ owl-dl-core.workspace = true
 owl-dl-reasoner.workspace = true
 owl-dl-verify.workspace = true
 horned-owl.workspace = true
+oxiri.workspace = true
 clap.workspace = true
 anyhow.workspace = true
+batsat = "0.6.0"
 serde = { workspace = true }
 serde_json = { workspace = true }
 tracing.workspace = true

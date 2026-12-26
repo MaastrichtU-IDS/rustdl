@@ -406,10 +406,14 @@ rustdl prove     ontology.ofn <sub> <sup>   # step-level DL proof tree
 rustdl diagnose  ontology.ofn               # root vs derived unsatisfiable classes (where to start fixing)
 rustdl report    ontology.ofn -o report.html # self-contained HTML debugging report
 rustdl explain   ontology.ofn <sub> <sup>   # which engine answered (saturation vs tableau)
+rustdl finite-model ontology.ofn [C [D]] --max-size N --timeout-ms MS [--json] [--model]
 rustdl verify-el ontology.ofn [--json]      # diagnostic: build a finite model from the EL closure and
                                              # check the axioms it handles against it, via code
                                              # independent of the saturator
 ```
+
+[`finite-model`](docs/finite-model.md) searches for a checked witness of consistency,
+class satisfiability, or a counterexample to subsumption. Only a checked model proves a result.
 
 **`verify-el`** is a diagnostic, not a reasoning path — it is not wired into `classify`,
 `consistent`, or `realize`. It only runs on ontologies in the pure-EL fragment (exits **3**,

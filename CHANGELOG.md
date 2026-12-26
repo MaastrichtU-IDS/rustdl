@@ -6,6 +6,10 @@ All notable changes to rustdl are documented here. Format is based on
 
 ## [Unreleased]
 
+### Added
+- [`rustdl finite-model`](docs/finite-model.md) searches bounded domains and independently
+  checks witnesses for consistency, class satisfiability and failed subsumption.
+
 ### Fixed
 - Preserve local witnesses when a joint rule follows one extra edge on the
   trigger or the return path to prove a class empty (#876).

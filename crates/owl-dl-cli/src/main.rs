@@ -44,6 +44,7 @@ use owl_dl_reasoner::{
     render_proof_with_defs,
 };
 
+mod finite;
 mod incremental;
 mod json_out;
 mod report;
@@ -61,6 +62,8 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum Command {
+    /// Search finite models of a Functional Syntax ontology and check each witness.
+    FiniteModel(finite::Args),
     /// Serve one experimental incremental classification session on stdin/stdout.
     Incremental {
         /// Read one JSON request per line and flush one response per request.
@@ -2530,6 +2533,7 @@ fn run() -> Result<()> {
     };
 
     match command {
+        Command::FiniteModel(args) => finite::run(&args)?,
         Command::Incremental { reuse_syntax, .. } => incremental::run(reuse_syntax)?,
         Command::Unlowered { file } => {
             let onto = parse_ofn(&file)?;

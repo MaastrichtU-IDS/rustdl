@@ -129,7 +129,7 @@ With the experiment on, 100 s limit, compared with `main`:
 | 1066 | 66 more subsumptions | equals Konclude exactly (141,380); `main` misses these 66 |
 | 15695 | 71 more subsumptions | HermiT confirms 68; 3 timed out |
 | 11553 | 577 empty classes, 70 more subsumptions | HermiT confirms all |
-| 11196 | 736 empty classes, 71 more subsumptions | HermiT confirms 327 of the empty classes so far; none refuted |
+| 11196 | 736 empty classes, 71 more subsumptions | HermiT confirms 451 of the empty classes so far; none refuted |
 
 Nothing was lost apart from links of classes now known to be empty. All four results are still
 incomplete. HermiT tested the most general empty classes; everything below an empty class is
@@ -264,7 +264,7 @@ classification (#777), so it is built once, first. Only one series at a time sho
 | 6 | Finite PR A, storage | full ORE run | same content on 1,920 files; memory and time not worse |
 | 7 | Finite PR 4 and 5 | 4 | F2 fixed; no loss when the store is full |
 | 8 | Assurance programme (#363) | 4 | each work package closed or explained |
-| 9 | Incremental classification (#777) | 4 | random edits give the same content as a fresh run |
+| 9 | Incremental classification (#777): extend the experimental version of 0.8.0 beyond its EL-style fragment | 4 | random edits give the same content as a fresh run, and are faster |
 | 10 | Scheduling (finite PR 7) | 1, 7 | fixed work allowances instead of milliseconds; F3 fixed; stable under load |
 
 Items 1 to 5 can run in parallel. The general roadmap is in

@@ -1,5 +1,7 @@
 # Experimental inverse-role saturation
 
+See the [26 December 2026 project handoff](handoff-2026-12-26-finite-fallback.md) for the current objectives, integration risks and proposed next experiments.
+
 Enable with `RUSTDL_SAT_WITNESS=1`. The finite label experiment is separate
 (`RUSTDL_FINITE_LABELS=1`). Both are disabled by default.
 

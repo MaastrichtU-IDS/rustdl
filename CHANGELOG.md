@@ -7,6 +7,8 @@ All notable changes to rustdl are documented here. Format is based on
 ## [Unreleased]
 
 ### Fixed
+- Preserve local witnesses when a joint rule follows one extra edge on the
+  trigger or the return path to prove a class empty (#876).
 - Check joint rules that constrain another node before blocking and prioritize
   generators that can impose a maximum on a predecessor path (#876, #880).
 - Before accepting a completed branch, recheck skipped generators that can deliver

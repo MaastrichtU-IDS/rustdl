@@ -297,6 +297,25 @@ With the new order, classification found five of seven empty classes
 at 1,000 ms per pair and reported `incomplete`. At 10 seconds per pair
 it found all seven. Timing depends on the machine and load.
 
+### One extra edge on a joint rule (#876)
+
+The two P parents can have identical labels while only the Sq parent
+has an R edge back to the root. A U child blocked by its S0 counterpart
+can then omit a witness that matters only on the Sq side.
+
+- In `880_miss_a_deep`, the U child's WA0 witness supplies DA0. The rule
+  forces Z at the C root. Testing the U child's labels cannot establish
+  that it already has the required witness.
+- In `880_miss_a_hop`, that witness delivers A1 to the U child. The rule
+  follows R to the root and H to its HF successor, which must also be Z.
+
+For these filter-free two-arm trees with one extra edge and a single
+class conclusion, index the arm opposite the conclusion. Only a direct
+edge from the rule root can match the incoming edge in the parent
+comparison. This guard can require expansion but never asserts a class.
+The controls remove Sq ⊑ R⁻ and admit C. Longer paths and joins with
+repeated variables remain outside this check.
+
 ## Reproduction and review
 
 Run from the repository root with default environment settings.

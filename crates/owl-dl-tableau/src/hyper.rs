@@ -1978,6 +1978,38 @@ struct ClauseMatchPlan {
     filters: SmallVec<[usize; 2]>,
 }
 
+impl ClauseMatchPlan {
+    /// #876: two arms from X, with one extra edge on either side.
+    /// Index only the arm opposite the positive class conclusion.
+    /// Called only for filter-free trees, so every target has one source.
+    fn nested_joint_arm(&self, head: &[Atom]) -> Option<Var> {
+        let [Atom::Class(_, target)] = head else {
+            return None;
+        };
+        if self.role_atoms.len() != 3 {
+            return None;
+        }
+        let mut roots = self.role_atoms.iter().filter(|&&(_, from, _)| from == X);
+        let (_, _, a) = *roots.next()?;
+        let (_, _, b) = *roots.next()?;
+        let &(_, branch, leaf) = self.role_atoms.iter().find(|&&(_, from, _)| from != X)?;
+        let other = if branch == a { b } else { a };
+        let (trigger, premise) = if *target == other {
+            // U(x,y), W(y,w), D(w), R(x,z) -> Z(z)
+            (branch, leaf)
+        } else if *target == leaf {
+            // U(x,y), A(y), R(x,z), H(z,w) -> Z(w)
+            (other, other)
+        } else {
+            return None;
+        };
+        self.other_classes
+            .iter()
+            .any(|&(_, v)| v == premise)
+            .then_some(trigger)
+    }
+}
+
 /// #661: for a linear body A(x) ∧ r(x,y) ∧ s(y,z) ∧ …, the
 /// node at z may still have work to do for x. Index each prefix
 /// by its last two signed generating roles and its length, then by one
@@ -2565,15 +2597,18 @@ fn index_one_clause<S: ClauseIndexSink>(
     if let Some(p) = &plan
         && p.order.len() >= 2
         && p.filters.is_empty()
-        && p.role_atoms.iter().all(|&(_, from, _)| from == X)
     {
+        let star = p.role_atoms.iter().all(|&(_, from, _)| from == X);
+        let nested = p.nested_joint_arm(&cl.head);
         for &(role, _, var) in &p.role_atoms {
             let reads_other = cl.head.is_empty()
                 || cl.head.iter().any(|head| {
                     !matches!(head, Atom::Class(_, v) | Atom::Exists(_, _, v)
                     | Atom::AtLeast(_, _, _, v) | Atom::AtMost(_, _, _, v) if *v == var)
                 });
-            if reads_other && p.other_classes.iter().any(|&(_, v)| v == var) {
+            if nested == Some(var)
+                || (star && reads_other && p.other_classes.iter().any(|&(_, v)| v == var))
+            {
                 sink.push_joint_reader(role, ci, var);
                 if let Some(h) = sym {
                     for sub in h.signed_sub_roles(role).filter(|&r| r != role) {
@@ -3912,17 +3947,20 @@ impl<'c> HyperEngine<'c> {
             .flatten()
             .any(|&(ci, arm)| {
                 let plan = self.match_plan(ci).expect("indexed joint reader");
+                // A label on the child alone cannot discharge a premise
+                // about its successor. Blocking can suppress that very edge.
                 if !plan.x_classes.iter().all(|&a| home.has(a))
-                    || plan
+                    || !(plan
                         .other_classes
                         .iter()
-                        .all(|&(a, v)| v != arm || child.has(a))
+                        .any(|&(a, v)| v == arm && !child.has(a))
+                        || plan.role_atoms.iter().any(|&(_, from, _)| from == arm))
                 {
                     return false;
                 }
                 // One of the other arms reads back along the generating edge.
                 // A missing arm at the peer can hide a clash at home.
-                plan.role_atoms.iter().any(|&(role, _, var)| {
+                plan.role_atoms.iter().any(|&(role, from, var)| {
                     let reads = |node: &HyperNode| {
                         node.parent
                             .zip(node.parent_role)
@@ -3933,7 +3971,7 @@ impl<'c> HyperEngine<'c> {
                                     })
                             })
                     };
-                    var != arm && reads(home) && !reads(peer)
+                    from == X && var != arm && reads(home) && !reads(peer)
                 })
             })
     }
@@ -17253,6 +17291,34 @@ mod tests {
             e.add_label(n, cls(1), DepSet::EMPTY);
         }
         e.gen_priority(0, n)
+    }
+
+    #[test]
+    fn nested_readers_require_a_class_premise_on_the_opposite_arm() {
+        let r = Role::Named(RoleId::new(0));
+        // Put the continuation first to exercise order-independent indexing.
+        let mut rule = DlClause {
+            body: vec![
+                Atom::Role(r, 1, 3),
+                Atom::Role(r, X, 2),
+                Atom::Role(r, X, 1),
+            ],
+            head: vec![Atom::Class(cls(1), 2)],
+        };
+        let trigger = |rule: &DlClause| {
+            build_clause_match_plan(rule)
+                .unwrap()
+                .nested_joint_arm(&rule.head)
+        };
+        assert_eq!(trigger(&rule), None);
+        rule.body.push(Atom::Class(cls(2), 3));
+        assert_eq!(trigger(&rule), Some(1));
+        rule.head[0] = Atom::Class(cls(1), 3);
+        assert_eq!(trigger(&rule), None);
+        rule.body.push(Atom::Class(cls(2), 2));
+        assert_eq!(trigger(&rule), Some(2));
+        rule.head.clear();
+        assert_eq!(trigger(&rule), None);
     }
 
     #[test]

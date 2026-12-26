@@ -197,7 +197,9 @@ built before the bump. Match the `binary_sha` recorded in the baseline JSON.
 1. Run the gates above; the corpus report must exit 0 — **against a baseline measured
    on this host** (§3). If it exits 1 on `lost_ontologies`, adjudicate sequentially
    before treating it as a regression; a contended sweep manufactures losses.
-2. Bump `Cargo.toml` and `protege/update.properties`.
+2. Bump `Cargo.toml`. **After** the plugin jar is on the GitHub release, bump `version` and
+   `download` in `protege/update.properties` in a second PR: Protégé offers updates from that
+   file on `main`, and the workflow cannot push there. Forgotten from 0.8.0 to 0.8.2.
 3. **Re-measure the `wine` freshness canary and update `CLAUDE.md` if it moved.** At
    v0.4.18 it went ~74 s → **~38 s** unbounded and ~4.6 s → **~2.7 s** at
    `--pair-timeout-ms 25`. Without the update the next reader sees 38 s and diagnoses a

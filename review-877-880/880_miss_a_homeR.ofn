@@ -1,0 +1,13 @@
+Prefix(:=<http://ex/#>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Ontology(
+SubClassOf(:DA0 ObjectAllValuesFrom(ObjectInverseOf(:WA0) :A1))
+SubClassOf(:A0 ObjectSomeValuesFrom(:WA0 :DA0))
+DisjointClasses(:C :Z)
+SubClassOf(:L ObjectAllValuesFrom(:R :Z))
+SubClassOf(:P ObjectSomeValuesFrom(:U :A0))
+SubClassOf(:C ObjectSomeValuesFrom(:Sq :P))
+SubClassOf(ObjectIntersectionOf(ObjectSomeValuesFrom(:U :A1) ObjectSomeValuesFrom(:R :C)) :L)
+SubClassOf(:C ObjectSomeValuesFrom(:S0 :P))
+SubObjectPropertyOf(:Sq ObjectInverseOf(:R))
+)

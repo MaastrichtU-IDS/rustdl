@@ -959,6 +959,16 @@ fn return_priority_covers_larger_and_qualified_maxima() {
     }
 }
 
+/// The U witness must deliver ≤2 R to the Sq successor even when
+/// earlier P siblings have already expanded. C, D and D2 are disjoint.
+#[test]
+fn return_order_preserves_the_predecessor_clash() {
+    let v = json_args("classify", PAIR_MS, "881_order");
+    assert_eq!(v["consistent"], true, "{v}");
+    assert_eq!(v["incomplete"], false, "{v}");
+    assert_eq!(unsat(&v), set(&["C"]), "{v}");
+}
+
 /// P has C as an R-successor via inverse Sq, and also an R-successor
 /// in D. Both are Z, so the late maximum on P identifies them.
 #[test]

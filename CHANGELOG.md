@@ -7,6 +7,9 @@ All notable changes to rustdl are documented here. Format is based on
 ## [Unreleased]
 
 ### Fixed
+- Before retrying with weaker blocking guards at the parent scan limit, check
+  whether a maximum already has too many provably distinct successors. This
+  prevents classification from silently missing empty classes (#880).
 - Check joint rules that constrain another node before blocking and prioritize
   generators that can impose a maximum on a predecessor path (#876, #880).
 - Before accepting a completed branch, recheck skipped generators that can deliver

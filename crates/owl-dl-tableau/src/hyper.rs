@@ -5880,6 +5880,14 @@ impl<'c> HyperEngine<'c> {
                 && self.refused_parent_scans >= scan_limit
                 && self.nodes.len() > self.num_clauses()
             {
+                // #880: a weaker retry may block the child that delivered
+                // a maximum. Check for an already proved clash before
+                // abandoning this graph, even if an earlier violation is
+                // mergeable. Keep every decision on this unfinished branch.
+                if self.find_at_most_violation::<true>().is_some() {
+                    self.clash_deps = DepSet::ALL;
+                    return HyperResult::Unsat;
+                }
                 self.branch_scan_cut |= self.stats.branches_taken > 0;
                 // Count failed scans, not candidates: one wide bucket or an
                 // incidental earlier refusal must not shorten other searches.
@@ -9087,6 +9095,12 @@ impl<'c> HyperEngine<'c> {
     /// canonical node and its (resolved, distinct) successor list to
     /// branch merges over. Only canonical (un-merged) nodes are checked.
     fn find_open_at_most(&self) -> Option<(HNode, Vec<HNode>, u32)> {
+        self.find_at_most_violation::<false>()
+    }
+
+    /// During a drain, deterministic merges may still be pending. Only
+    /// return a violation then if no merge can repair it.
+    fn find_at_most_violation<const CLASH_ONLY: bool>(&self) -> Option<(HNode, Vec<HNode>, u32)> {
         for idx in 0..self.nodes.len() {
             if self.open_scan_deadline_passed(idx) {
                 return None;
@@ -9096,7 +9110,7 @@ impl<'c> HyperEngine<'c> {
                 continue;
             }
             for &(role, qual, n) in &self.nodes[idx].at_most {
-                if self.inverse_func_merge && n == 1 {
+                if !CLASH_ONLY && self.inverse_func_merge && n == 1 {
                     // Deterministic ≤1/functional merges fire incrementally in
                     // `horn_fixpoint` (both the edge and constraint-add
                     // triggers), so no `n == 1` violation should survive to the
@@ -9108,7 +9122,9 @@ impl<'c> HyperEngine<'c> {
                     continue;
                 }
                 let succs = self.distinct_role_succ(node, role, qual);
-                if succs.len() > n as usize {
+                if succs.len() > n as usize
+                    && (!CLASH_ONLY || self.forced_distinct_exceeds(&succs, n))
+                {
                     return Some((node, succs, n));
                 }
             }
@@ -15470,6 +15486,38 @@ mod tests {
         assert_eq!(e.decide(64), HyperResult::Unsat);
     }
 
+    #[test]
+    fn scan_limit_requires_a_proven_cardinality_clash() {
+        let role = Role::Named(RoleId::new(0));
+        let other = Role::Named(RoleId::new(1));
+        let clauses = [DlClause {
+            body: vec![Atom::Class(cls(1), X), Atom::Class(cls(2), X)],
+            head: vec![],
+        }];
+        for (second, expected) in [(cls(1), HyperResult::Stalled), (cls(2), HyperResult::Unsat)] {
+            let mut e = HyperEngine::new(&clauses, cls(0)).with_double_blocking();
+            e.equal_parent_labels = true;
+            // A pending merge on the first role neither proves a clash nor
+            // rules one out on the second role.
+            for (edge, label) in [
+                (role, cls(1)),
+                (role, cls(1)),
+                (other, cls(1)),
+                (other, second),
+            ] {
+                let child = e.new_node();
+                e.add_label(child, label, DepSet::EMPTY);
+                e.nodes[0].edges.push((edge, child));
+            }
+            e.nodes[0]
+                .at_most
+                .extend([(role, None, 1), (other, None, 1)]);
+            e.refused_parent_scans = e.parent_scan_limit();
+            e.seed_worklist_from_graph();
+            assert_eq!(e.horn_fixpoint(100), expected);
+        }
+    }
+
     /// The cardinality clash pre-check fires on the `InterestingPizza`
     /// shape (`≤2` with three pairwise-disjoint successors): the verdict
     /// is `Unsat` and **no merge branching happens** — the clique
@@ -17335,7 +17383,7 @@ mod tests {
         }
     }
 
-    fn return_priority(nominals: bool, repeating: bool) -> GenPriority {
+    fn return_priority(guards: BlockGuards, nominals: bool, repeating: bool) -> GenPriority {
         let r = Role::Named(RoleId::new(0));
         let clauses = [
             DlClause {
@@ -17348,6 +17396,7 @@ mod tests {
             },
         ];
         let mut e = HyperEngine::new(&clauses, cls(0)).with_double_blocking();
+        e.set_block_guards(guards);
         if nominals {
             e = e.with_nominals(20, 1);
         }
@@ -17362,14 +17411,35 @@ mod tests {
     }
 
     #[test]
+    fn return_priority_requires_the_parent_guard() {
+        assert_eq!(
+            return_priority(BlockGuards::WithoutPath, false, false),
+            GenPriority::First
+        );
+        assert_eq!(
+            return_priority(BlockGuards::WithoutParent, false, false),
+            GenPriority::Ordinary
+        );
+    }
+
+    #[test]
     fn return_priority_is_disabled_with_nominals() {
-        assert_eq!(return_priority(false, false), GenPriority::First);
-        assert_eq!(return_priority(true, false), GenPriority::Ordinary);
+        assert_eq!(
+            return_priority(BlockGuards::All, false, false),
+            GenPriority::First
+        );
+        assert_eq!(
+            return_priority(BlockGuards::All, true, false),
+            GenPriority::Ordinary
+        );
     }
 
     #[test]
     fn return_priority_preserves_repetition_deferral() {
-        assert_eq!(return_priority(false, true), GenPriority::Repeating);
+        assert_eq!(
+            return_priority(BlockGuards::All, false, true),
+            GenPriority::Repeating
+        );
     }
 
     /// Repeating steps must survive queue cloning and deduplication.
@@ -19143,6 +19213,27 @@ mod block_cache_parity_tests {
             assert!(!engine.is_blocked(child));
             assert_eq!(engine.parent_refusals(), expect, "{label} {path}");
             assert_eq!(engine.refused_parent_scans, usize::from(!label));
+        }
+    }
+
+    #[test]
+    fn joint_reader_excludes_the_arm_that_only_constrains_itself() {
+        let source = Role::Named(RoleId::new(0));
+        let target = Role::Named(RoleId::new(1));
+        let clauses = [DlClause {
+            body: vec![
+                Atom::Role(source, X, 1),
+                Atom::Class(ClassId::new(1), 1),
+                Atom::Role(target, X, 2),
+                Atom::Class(ClassId::new(2), 2),
+            ],
+            head: vec![Atom::Class(ClassId::new(3), 2)],
+        }];
+        let base = build_clause_indexes(&clauses, None);
+        let delta = build_clause_index_delta(0, &clauses, None);
+        for readers in [&base.joint_readers, &delta.joint_readers] {
+            assert_eq!(readers[&source].as_slice(), &[(0, 1)]);
+            assert!(!readers.contains_key(&target));
         }
     }
 

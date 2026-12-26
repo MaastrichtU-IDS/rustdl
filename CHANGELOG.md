@@ -14,6 +14,8 @@ All notable changes to rustdl are documented here. Format is based on
   full search run. Report incomplete when Sat follows a parent timeout or
   an exhausted recheck allowance, or when only one of fallback and required
   replay returns Sat (#877).
+- Fixed missed subsumptions, empty classes and inconsistencies when reflexivity
+  or a functional role follows through multiple inverse property declarations (#883).
 
 ### Performance
 - After a parent-driven scan stall, give each remaining disjunct up to 1,024 steps

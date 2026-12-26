@@ -1,0 +1,284 @@
+diff --git a/crates/owl-dl-tableau/src/hyper.rs b/crates/owl-dl-tableau/src/hyper.rs
+index e405e180..703eddc8 100644
+--- a/crates/owl-dl-tableau/src/hyper.rs
++++ b/crates/owl-dl-tableau/src/hyper.rs
+@@ -168,6 +168,10 @@ const MERGE_CHURN_STRIDE: usize = 256;
+ /// `run_reseed_net` may run in a decide with no deadline before it stops with
+ /// `Stalled`. See [`HyperEngine::refire_bound_hit`].
+ const REFIRE_PASS_CAP: usize = 1024;
++fn stall(l: u32) -> HyperResult { if xp() & 16 != 0 { eprintln!("  STALL {l}"); } HyperResult::Stalled }
++thread_local! { static NORE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
++fn xp() -> u32 { static X: std::sync::OnceLock<u32> = std::sync::OnceLock::new(); *X.get_or_init(|| std::env::var("XP").ok().and_then(|v| v.parse().ok()).unwrap_or(0)) }
++fn xl() -> usize { static X: std::sync::OnceLock<usize> = std::sync::OnceLock::new(); *X.get_or_init(|| std::env::var("XL").ok().and_then(|v| v.parse().ok()).unwrap_or(REFIRE_CHECK_LIMIT)) }
+ /// #877: independent of the graph-size gate and the #808 scan allowance.
+ const REFIRE_CHECK_LIMIT: usize = 16_384;
+ 
+@@ -773,6 +777,7 @@ impl std::ops::IndexMut<usize> for Nodes {
+ /// read-only contract from [`HyperEngine::from_snapshot_lazy`],
+ /// untouched by branching.
+ struct Snapshot {
++    blk: Option<(Vec<HNode>, Vec<bool>)>,
+     nodes: Nodes,
+     representative: Vec<std::cell::Cell<HNode>>,
+     neq: Vec<(HNode, HNode)>,
+@@ -2599,7 +2604,7 @@ fn index_one_clause<S: ClauseIndexSink>(
+         && p.filters.is_empty()
+     {
+         let star = p.role_atoms.iter().all(|&(_, from, _)| from == X);
+-        let nested = p.nested_joint_arm(&cl.head);
++        let nested = if xp() & 2 != 0 { None } else { p.nested_joint_arm(&cl.head) };
+         for &(role, _, var) in &p.role_atoms {
+             let reads_other = cl.head.is_empty()
+                 || cl.head.iter().any(|head| {
+@@ -3082,7 +3087,9 @@ impl<'c> HyperEngine<'c> {
+         let mut dropped_time = std::time::Duration::ZERO;
+         let mut engine = build();
+         let mut result = engine.decide_with_deadline(depth, deadline);
++        if xp() & 16 != 0 { eprintln!("ATT1 {:?} {result:?} nodes {} woke {} skip {}", engine.block_guards, engine.nodes.len(), engine.stats.refire_done, engine.stats.refire_skipped); }
+         let mut cut = false;
++        let mut woke_stall = result == HyperResult::Stalled && engine.stats.refire_done > 0;
+         while result == HyperResult::Stalled
+             && !past(hard)
+             && let Some(guards) = engine.weaker_guards()
+@@ -3094,7 +3101,23 @@ impl<'c> HyperEngine<'c> {
+             engine.set_block_guards(guards);
+             let slice_end = budget.map(|slice| Instant::now() + slice);
+             result = engine.decide_with_deadline(depth, earlier(slice_end, hard));
+-        }
++            if xp() & 16 != 0 { eprintln!("ATT+ {:?} {result:?} nodes {} woke {} skip {}", engine.block_guards, engine.nodes.len(), engine.stats.refire_done, engine.stats.refire_skipped); }
++        }
++        if xp() & 64 != 0 && woke_stall && result != HyperResult::Unsat && !past(hard) {
++            woke_stall = false;
++            let mut e2 = build();
++            NORE.set(true);
++            let end = budget.map(|slice| Instant::now() + slice);
++            let r2 = e2.decide_with_deadline(depth, earlier(end, hard));
++            NORE.set(false);
++            if xp() & 16 != 0 { eprintln!("ATTN {r2:?} nodes {}", e2.nodes.len()); }
++            if r2 != HyperResult::Stalled {
++                dropped_time = start.elapsed();
++                engine = e2;
++                result = r2;
++            }
++        }
++        let _ = woke_stall;
+         engine.dropped_time = dropped_time;
+         engine.refire_cut |= cut;
+         (result, engine)
+@@ -3954,7 +3977,7 @@ impl<'c> HyperEngine<'c> {
+                         .other_classes
+                         .iter()
+                         .any(|&(a, v)| v == arm && !child.has(a))
+-                        || plan.role_atoms.iter().any(|&(_, from, _)| from == arm))
++                        || (xp() & 1 == 0 && plan.role_atoms.iter().any(|&(_, from, _)| from == arm)))
+                 {
+                     return false;
+                 }
+@@ -5837,7 +5860,7 @@ impl<'c> HyperEngine<'c> {
+                 // incidental earlier refusal must not shorten other searches.
+                 self.parent_scan_stalled |=
+                     self.parent_driven_scans > self.refused_parent_scans / 2;
+-                return HyperResult::Stalled;
++                return stall(line!());
+             }
+             // #836: the limit above also waits for the graph to outgrow the
+             // clause set, so a few hundred unrelated axioms switch it off.
+@@ -5845,18 +5868,18 @@ impl<'c> HyperEngine<'c> {
+             if self.path_refusals() >= PATH_REFUSAL_LIMIT
+                 || self.parent_refusals() >= PARENT_REFUSAL_LIMIT
+             {
+-                return HyperResult::Stalled;
++                return stall(line!());
+             }
+             if self.sibling_budget_exhausted() {
+-                return HyperResult::Stalled;
++                return stall(line!());
+             }
+             if steps > max_iters && !self.deadline_bounds_fixpoint() {
+-                return HyperResult::Stalled;
++                return stall(line!());
+             }
+             if let Some(b) = self.step_budget {
+                 self.steps_used += 1;
+                 if self.steps_used > b || past(self.step_hard_deadline) {
+-                    return HyperResult::Stalled;
++                    return stall(line!());
+                 }
+             }
+             if steps.is_multiple_of(MERGE_CHURN_STRIDE) && self.merge_churn(churn_base) {
+@@ -5868,7 +5891,7 @@ impl<'c> HyperEngine<'c> {
+                         self.merges_done - churn_base.1
+                     );
+                 }
+-                return HyperResult::Stalled;
++                return stall(line!());
+             }
+             // WALL-CLOCK bound (2026-08-08, `RUSTDL_FIXPOINT_DEADLINE`). This loop
+             // was bounded ONLY by the `max_iters` STEP count above, so a fixpoint
+@@ -5888,7 +5911,7 @@ impl<'c> HyperEngine<'c> {
+             if steps >= next_check {
+                 if self.fixpoint_deadline_passed() {
+                     self.stats.deadline_cut = true;
+-                    return HyperResult::Stalled;
++                    return stall(line!());
+                 }
+                 next_check = steps
+                     + if self.fixpoint_adaptive_stride {
+@@ -5910,7 +5933,7 @@ impl<'c> HyperEngine<'c> {
+         // surface as `Sat`. A clash found BEFORE truncation is still returned as
+         // `Unsat` above and stays sound.
+         if self.match_deadline_hit.get() {
+-            return HyperResult::Stalled;
++            return stall(line!());
+         }
+         // #137 completeness net for the INCREMENTAL drain. Incremental mode
+         // drains only the delta its own decision pushed, which is correct only
+@@ -6108,7 +6131,7 @@ impl<'c> HyperEngine<'c> {
+             if n.index() >= self.nodes.len() || self.resolve(n) != n {
+                 continue;
+             }
+-            if self.refire_checks >= REFIRE_CHECK_LIMIT {
++            if self.refire_checks >= xl() {
+                 self.refire_cut = true;
+                 self.stats.refire_cap_stops += 1;
+                 return Err(());
+@@ -6780,7 +6803,7 @@ impl<'c> HyperEngine<'c> {
+         self.in_search = false;
+         self.step_budget = None;
+         if matches!(r, HyperResult::Sat) && self.match_deadline_hit.get() {
+-            return HyperResult::Stalled;
++            return stall(line!());
+         }
+         r
+     }
+@@ -7510,7 +7533,7 @@ impl<'c> HyperEngine<'c> {
+             && self.live_link_to_pruned()
+         {
+             self.stats.pruned_link_stalls += 1;
+-            return HyperResult::Stalled;
++            return stall(line!());
+         }
+         // #683 backstops, detect only (never re-fire here: this frame's inner choices
+         // are still in the graph, with no frame left to backtrack them). After a prune,
+@@ -7523,7 +7546,7 @@ impl<'c> HyperEngine<'c> {
+             && (self.has_orphan() || self.has_open_generator())
+         {
+             self.stats.prune_backstop_stalls += 1;
+-            return HyperResult::Stalled;
++            return stall(line!());
+         }
+         if r == HyperResult::Sat && self.solve_nesting == 0 && self.block_validate {
+             self.record_block_validation();
+@@ -7573,19 +7596,19 @@ impl<'c> HyperEngine<'c> {
+         // re-seed points with no net ever run on its graph.
+         let fresh = std::mem::take(&mut self.leaf_net_fresh);
+         if self.sibling_budget_exhausted() {
+-            return HyperResult::Stalled;
++            return stall(line!());
+         }
+         if let Some(b) = self.step_budget {
+             self.steps_used += 1;
+             if self.steps_used > b {
+-                return HyperResult::Stalled;
++                return stall(line!());
+             }
+         }
+         if let Some(dl) = self.deadline
+             && Instant::now() >= dl
+         {
+             self.stats.deadline_cut = true;
+-            return HyperResult::Stalled;
++            return stall(line!());
+         }
+         if self.adaptive_budget {
+             // Lever #1: divergence early-cut.  Sampled every DIV_WINDOW
+@@ -7604,7 +7627,7 @@ impl<'c> HyperEngine<'c> {
+                 let depth_saturated = self.stats.max_branch_depth >= cap;
+                 if is_diverging(db, dr, depth_saturated) {
+                     self.stats.diverged = true;
+-                    return HyperResult::Stalled;
++                    return stall(line!());
+                 }
+                 self.div_checkpoint = (
+                     self.stats.branches_taken,
+@@ -7652,7 +7675,7 @@ impl<'c> HyperEngine<'c> {
+         // asserted disjunct inherits the clause body's dep-set ∪ {d}.
+         if let Some((ci, node, binding)) = self.find_open_disjunction() {
+             if depth == 0 {
+-                return HyperResult::Stalled;
++                return stall(line!());
+             }
+             self.track_depth(depth);
+             let d = u32::try_from(self.init_depth - depth).unwrap_or(u32::MAX);
+@@ -7905,7 +7928,7 @@ impl<'c> HyperEngine<'c> {
+                 }
+             }
+             if any_stalled {
+-                return HyperResult::Stalled;
++                return stall(line!());
+             }
+             // Every disjunct failed with `d` in its clash deps: the
+             // decision is exhausted, so drop `d` from the propagated set.
+@@ -7938,7 +7961,7 @@ impl<'c> HyperEngine<'c> {
+                 return HyperResult::Unsat;
+             }
+             if depth == 0 {
+-                return HyperResult::Stalled;
++                return stall(line!());
+             }
+             self.track_depth(depth);
+             // `≤n` satisfaction by *canonical partition enumeration*
+@@ -7976,7 +7999,7 @@ impl<'c> HyperEngine<'c> {
+         // leaf re-seed, which would only re-drain the graph to reach the same
+         // `Stalled`.
+         if self.match_deadline_hit.get() {
+-            return HyperResult::Stalled;
++            return stall(line!());
+         }
+         if self.reseed_at_leaf && self.reseed_net_due() && !fresh && !head_net_clean {
+             let (r, changed) = self.run_reseed_net(FIXPOINT_ITERS);
+@@ -8030,9 +8053,9 @@ impl<'c> HyperEngine<'c> {
+             self.parked.is_empty() && self.pending_gen.is_empty(),
+             "#480: `Sat` with a deferred or parked generating clause left"
+         );
+-        if !self.nn_guard && !self.refire_all && !self.blocked_gen.is_empty() {
++        if xp() & 32 == 0 && !NORE.get() && !self.nn_guard && !self.refire_all && !self.blocked_gen.is_empty() {
+             let Ok(retry) = self.recheck_parent_skips() else {
+-                return HyperResult::Stalled;
++                return stall(line!());
+             };
+             *woke = retry;
+         }
+@@ -8070,6 +8093,7 @@ impl<'c> HyperEngine<'c> {
+             self.nn_possible
+         };
+         Snapshot {
++            blk: (xp() & 4 != 0 && !self.nn_guard).then(|| (self.blocked_gen.clone(), self.blocked_gen_mark.clone())),
+             parent_refused_mark: self.parent_refused_at.get_mut().mark(),
+             nodes: self.nodes.snapshot(self.cow_nodes),
+             representative: self.representative.clone(),
+@@ -8109,6 +8133,7 @@ impl<'c> HyperEngine<'c> {
+     }
+ 
+     fn restore(&mut self, saved: Snapshot) {
++        if let Some((a, b)) = saved.blk { self.blocked_gen = a; self.blocked_gen_mark = b; }
+         self.nodes = saved.nodes;
+         let nodes = &self.nodes;
+         self.parent_refused_at
+@@ -8801,7 +8826,7 @@ impl<'c> HyperEngine<'c> {
+             return sat;
+         }
+         if any_stalled {
+-            return HyperResult::Stalled;
++            return stall(line!());
+         }
+         self.clash_deps = DepSet::ALL;
+         // GO/NO-GO PROBE (read-only, verdict-preserving): compute the candidate
+@@ -9396,6 +9421,7 @@ impl<'c> HyperEngine<'c> {
+             // #876: resolve a possible return to the predecessor before
+             // siblings create a tree of choices unrelated to that return.
+             if let Some(incoming) = source.parent_role
++                && xp() & 8 == 0
+                 && self.parent_refused.is_some()
+                 && self.nominals.is_none_or(|(_, count)| count == 0)
+                 && [

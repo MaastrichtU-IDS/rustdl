@@ -839,6 +839,17 @@ struct WorklistEngine {
     todo_subsumer: VecDeque<(ClassId, ClassId)>,
     todo_unsat: VecDeque<ClassId>,
     chain_lift: ChainLift,
+    /// Join role chains at one class only: `(A, r1, c)` with `(c, r2, T)`, not also with
+    /// the tails of every subsumer of `c`.
+    ///
+    /// Same fixpoint: `c` inherits the facts of its subsumers (Phase 2d), at the pop of
+    /// `c ⊑ d` or when a fact of `d` is added, so every such tail is a tail of `c` too, and
+    /// the later of the two facts to be processed sees the other.
+    ///
+    /// The order of derivation changes.  So it is off where order can decide what is
+    /// derived: the functional merge (which also adds its fact without the inheritance)
+    /// and the greedy `≥n` count, and while recording proofs.
+    chains_local: bool,
     /// Per role: its super-roles (in `role_super` order) that have a domain or are
     /// poisoned, the only ones a fact on the role has to visit.
     role_effects: Vec<Box<[RoleId]>>,
@@ -1181,6 +1192,9 @@ impl WorklistEngine {
                     .collect()
             })
             .collect();
+        let chains_local = !record_proofs
+            && rules.min_keys_by_role.is_empty()
+            && rules.functional_supers_of.iter().all(Vec::is_empty);
         Self {
             subsumers: Subsumers::with_capacity(num_total_classes),
             subsumed_by,
@@ -1188,6 +1202,7 @@ impl WorklistEngine {
             facts: FactStore::new(num_total_classes),
             todo_subsumer: VecDeque::new(),
             chain_lift: ChainLift::default(),
+            chains_local,
             role_effects,
             todo_unsat: VecDeque::new(),
             enqueue_dedup: enqueue_dedup_enabled(),
@@ -2446,7 +2461,8 @@ impl WorklistEngine {
         // chain's r1 in r1's super-roles, and every fact2 = (d, r2',
         // T) whose sub is the new subsumer `d`, derive (A, sup, T)
         // when the chain matches.
-        if !self.rules.chain_axioms.is_empty()
+        if !self.chains_local
+            && !self.rules.chain_axioms.is_empty()
             && !self.facts.with_target(c).is_empty()
             && !self.facts.pairs_of(d).is_empty()
         {
@@ -2946,7 +2962,12 @@ impl WorklistEngine {
                 // is a subsumer of fact.target.
                 let mut derived: Vec<PairId> = Vec::new();
                 let mut from_tail: Vec<(ClassId, PairId)> = Vec::new();
-                for &sub in &target_subsumers {
+                let tail_classes = if self.chains_local {
+                    std::slice::from_ref(&fact.target)
+                } else {
+                    &target_subsumers[..]
+                };
+                for &sub in tail_classes {
                     derived.clear();
                     from_tail.clear();
                     for i in 0..self.facts.pairs_of(sub).len() {
@@ -8561,6 +8582,93 @@ mod tests {
         let min0_bot = pool.min(0, r, bot);
         assert_eq!(min0_bot, top, "≥0 r.C folds to ⊤ at intern time");
         assert!(!concept_is_provably_bot(min0_bot, &pool), "≥0 r.⊥ is ⊤");
+    }
+
+    /// [`WorklistEngine::chains_local`] changes the order of derivation, not the closure.
+    /// Random hierarchies with late subsumptions (defined classes), sub-roles, a transitive
+    /// role and a chain; also the gate itself.
+    /// Sabotage: skipping the head side or the tail side of the chain rule in
+    /// `process_fact`, or the inheritance in `process_subsumer`, fails here.
+    #[test]
+    fn local_chains_compute_the_same_closure() {
+        use std::fmt::Write as _;
+        let mut seed: u64 = 0x1234_5678_9abc_def1;
+        let mut next = move |below: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % below
+        };
+        let run = |internal: &InternalOntology, local: bool| {
+            let role_super_map = build_role_super(internal);
+            let (rules, tseitin, total) = collect_el_rules(internal, &role_super_map);
+            let mut engine = WorklistEngine::new(
+                internal.vocabulary.num_classes(),
+                total,
+                rules,
+                tseitin,
+                freeze_role_super(&role_super_map),
+                false,
+                None,
+            );
+            assert!(engine.chains_local);
+            engine.chains_local = local;
+            engine.seed(internal);
+            engine.run();
+            let mut facts: Vec<(u32, u32, u32)> = engine
+                .facts
+                .iter()
+                .map(|f| (f.sub.index(), f.role.index(), f.target.index()))
+                .collect();
+            facts.sort_unstable();
+            let unsat: Vec<usize> = engine.subsumers.unsatisfiable.ones().collect();
+            (closure_rows(&engine.subsumers, total), unsat, facts)
+        };
+        let roles = ["p", "q", "r", "s"];
+        let mut chained = 0;
+        for _ in 0..60 {
+            let mut src = format!(
+                "{HEADER}Ontology(TransitiveObjectProperty(:p) SubObjectPropertyOf(:q :p) \
+                 SubObjectPropertyOf(ObjectPropertyChain(:r :p) :s) \
+                 SubObjectPropertyOf(ObjectPropertyChain(:p :s) :q)\n"
+            );
+            for _ in 0..34 {
+                let (a, b, c) = (next(14), next(14), next(14));
+                let role = roles[usize::try_from(next(4)).expect("fits")];
+                let some = format!("ObjectSomeValuesFrom(:{role} :C{b})");
+                let _ = match next(9) {
+                    0..=2 => writeln!(src, "SubClassOf(:C{a} :C{b})"),
+                    3..=5 => writeln!(src, "SubClassOf(:C{a} {some})"),
+                    6 => writeln!(src, "SubClassOf({some} :C{c})"),
+                    7 => writeln!(
+                        src,
+                        "EquivalentClasses(:C{a} ObjectIntersectionOf(:C{c} {some}))"
+                    ),
+                    _ => writeln!(
+                        src,
+                        "DisjointClasses(:C{a} ObjectIntersectionOf(:C{b} :C{c}))"
+                    ),
+                };
+            }
+            src.push(')');
+            let internal = parse_internal(&src);
+            let (local, all) = (run(&internal, true), run(&internal, false));
+            assert_eq!(local, all, "{src}");
+            chained += usize::from(all.2.len() > 40);
+        }
+        assert!(chained > 20, "only {chained} ontologies derived many facts");
+        for gated in [
+            "FunctionalObjectProperty(:p) SubClassOf(:A ObjectSomeValuesFrom(:p :B))",
+            "SubClassOf(ObjectMinCardinality(2 :p) :A)",
+        ] {
+            let internal = parse_internal(&format!("{HEADER}Ontology({gated})"));
+            let role_super_map = build_role_super(&internal);
+            let (rules, tseitin, total) = collect_el_rules(&internal, &role_super_map);
+            let role_super = freeze_role_super(&role_super_map);
+            let n = internal.vocabulary.num_classes();
+            let engine = WorklistEngine::new(n, total, rules, tseitin, role_super, false, None);
+            assert!(!engine.chains_local, "{gated}");
+        }
     }
 
     /// Long lists take the partner lookup: same conjunctions, same order as testing each.

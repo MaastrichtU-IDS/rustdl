@@ -206,6 +206,9 @@ fn assert_json_flags_no_verdict(f: &Fixture, args: &[&str], flag: &str) {
     assert_gave_up(&r, &what);
     let j = json(&r, &what);
     assert_eq!(j["incomplete"], true, "{what}: {j}");
+    if args[0] == "classify" {
+        assert_eq!(j["completeness_guaranteed"], false, "{what}: {j}");
+    }
     match flag {
         "no_verdict_pairs" => assert!(j[flag].as_u64().unwrap() > 0, "{what}: {j}"),
         _ => assert_eq!(j[flag], true, "{what}: {j}"),

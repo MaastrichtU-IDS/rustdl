@@ -13,6 +13,39 @@ All notable changes to rustdl are documented here. Format is based on
 - Recover shared OWL lists in RDF/XML. Partial reads still load. Parser-reported
   unmapped triples and structures appear in `dropped`, trigger warnings and prevent
   a completeness guarantee (#843).
+- OWL/XML readers append relative prefix namespaces to the `xml:base` in scope
+  before expanding abbreviated IRIs. This keeps class and property references
+  aligned with their full IRIs (#854).
+- OWL/XML abbreviated IRIs with Unicode prefixes now refer to the declared
+  namespace. A prefix such as `éa` could previously select `é`, changing
+  entailments or consistency. A single `é` could cause a panic (#851).
+- Preserve absolute OWL/XML IRIs when their scheme matches a declared prefix.
+  For example, declaring a prefix named `urn` could redirect axioms about
+  `urn:example:A` to a different entity and produce false inconsistency (#849).
+- Apply nested `xml:base` declarations in OWL/XML before assigning class and
+  property IRIs. Previously a local axiom could apply to a different entity,
+  causing both false and missed unsatisfiability even in certified EL results (#847).
+  Relative references are appended to the base in scope as they already were to
+  the root base, following the OWL API: under `http://ex.org/o`, `u/A` is
+  `http://ex.org/ou/A`. A relative inner `xml:base` is resolved against its parent.
+- OWL/XML: `owl:`, `rdf:`, `rdfs:` and `xsd:` need no `Prefix` declaration in
+  abbreviated IRIs. `owl:Nothing` used to be read as an ordinary class.
+  `<IRI></IRI>`, which the OWL API writes for an IRI equal to the base, is
+  accepted, whitespace around the text of `<IRI>` is ignored, and nested DTD
+  entities are expanded.
+- OWL/XML input must now be well-formed XML. Duplicate attributes, undeclared
+  namespace prefixes, `--` in comments, control characters and text after the root
+  element are errors. Some used to be ignored.
+- OWL/XML: DTD entities and character references now have the same meaning
+  everywhere. A declaration inside a comment could redefine `&amp;` and so change
+  an IRI, and elements whose namespace was written with a reference were skipped
+  without a warning. Entities may hold only text. DTD features that would be read
+  wrongly are errors that name the feature, such as markup in an entity and attribute
+  defaults. So is a document that expands to more than 64 MiB and 100 times its size;
+  see `docs/known-limitations/owl-xml-base-rule.md`.
+- OWL/XML: without an `xml:base`, `datatypeIRI="#T"` is appended to the ontology IRI
+  like other references, even if the document declares a default prefix.
+  `a/b:c` is appended to the default namespace, as `a/b` was.
 - Chain-derived property ranges no longer cause silent misses in `classify`, `sat`,
   `subclass` and `explain`. When the last role lacks a required range, the reasoner
   consults the tableau and withholds the EL completeness guarantee (#840).

@@ -1,0 +1,28 @@
+<?xml version="1.0"?>
+<Ontology xmlns="http://www.w3.org/2002/07/owl#" ontologyIRI="http://ex.org/o">
+  <Prefix name="urn" IRI="http://ex.org/ns/"/>
+  <Prefix name="u" IRI="urn:example:"/>
+  <Declaration>
+    <Class IRI="http://ex.org/B"/>
+  </Declaration>
+  <Declaration>
+    <ObjectProperty abbreviatedIRI="u:A"/>
+  </Declaration>
+  <Declaration>
+    <ObjectProperty IRI="http://ex.org/ns/example:A"/>
+  </Declaration>
+  <Declaration>
+    <Class IRI="http://ex.org/X"/>
+  </Declaration>
+  <ObjectPropertyDomain>
+    <ObjectProperty abbreviatedIRI="u:A"/>
+    <Class IRI="http://ex.org/B"/>
+  </ObjectPropertyDomain>
+  <SubClassOf>
+    <Class IRI="http://ex.org/X"/>
+    <ObjectSomeValuesFrom>
+      <ObjectProperty abbreviatedIRI="u:A"/>
+      <Class IRI="http://ex.org/B"/>
+    </ObjectSomeValuesFrom>
+  </SubClassOf>
+</Ontology>

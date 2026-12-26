@@ -1,0 +1,11 @@
+<Ontology xmlns="http://www.w3.org/2002/07/owl#" xml:base="http://ex.org/">
+  <Prefix name="https" IRI="http://prefix.org/"/>
+  <Prefix name="é" IRI="http://ex.org/"/>
+  <Prefix name="éa" IRI="https://ex.org/local/"/>
+  <Declaration><Class abbreviatedIRI="éa:A"/></Declaration>
+  <Declaration><Class abbreviatedIRI="https:A"/></Declaration>
+  <Declaration><Class abbreviatedIRI="é:B"/></Declaration>
+  <SubClassOf xml:base="https://ex.org/local/"><Class IRI="A"/><Class abbreviatedIRI="é:B"/></SubClassOf>
+  <DisjointClasses><Class abbreviatedIRI="éa:A"/><Class abbreviatedIRI="é:B"/></DisjointClasses>
+  <SubClassOf><Class abbreviatedIRI="https:A"/><Class abbreviatedIRI="é:B"/></SubClassOf>
+</Ontology>

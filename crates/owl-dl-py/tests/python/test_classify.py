@@ -508,6 +508,54 @@ def test_unmapped_rdf_does_not_certify_partial_ontology(tmp_path):
         rustdl.class_expression_satisfiable(str(path), "<http://ex/X>")
 
 
+def test_scoped_xml_base(fixtures_dir):
+    base = fixtures_dir / "owx-base"
+    result = rustdl.classify_bytes((base / "fp-nested.owx").read_bytes(), format="owx")
+    assert result.unsatisfiable == []
+    assert result.is_subclass("http://ex.org/sub#A", "http://ex.org/B")
+    assert not result.is_subclass("http://ex.org/root#A", "http://ex.org/B")
+    path = str(base / "miss-nested.owx")
+    assert rustdl.classify(path).unsatisfiable == ["http://ex.org/sub#A"]
+    assert not rustdl.class_expression_satisfiable(path, "<http://ex.org/sub#A>")
+
+
+def test_absolute_iri_with_matching_prefix(fixtures_dir):
+    base = fixtures_dir / "owx-absolute"
+    result = rustdl.classify_bytes((base / "fp-collision.owx").read_bytes(), format="owx")
+    assert result.unsatisfiable == []
+    assert result.is_subclass("urn:example:A", "http://ex.org/B")
+    path = str(base / "miss-collision.owx")
+    assert rustdl.classify(path).unsatisfiable == ["urn:example:A"]
+    assert not rustdl.class_expression_satisfiable(path, "u:A")
+
+
+@pytest.mark.parametrize(("fixture", "prefix"), [("accent", "éa"), ("japan", "猫aa"), ("single", "é")])
+def test_unicode_prefix_query(fixtures_dir, fixture, prefix):
+    path = fixtures_dir / "owx-unicode" / f"{fixture}-miss-short.owx"
+    result = rustdl.classify_bytes(path.read_bytes(), format="owx")
+    assert result.unsatisfiable == ["http://ex.org/u/A"]
+    assert not rustdl.class_expression_satisfiable(str(path), f"{prefix}:A")
+
+
+@pytest.mark.parametrize("kind,suffix", [("hash", "#"), ("q", "?"), ("rel", "/u/"), ("empty", "/")])
+def test_relative_namespace(fixtures_dir, kind, suffix):
+    path = fixtures_dir / "owx-relative" / f"{kind}-miss-relative.owx"
+    result = rustdl.classify_bytes(path.read_bytes(), format="owx")
+    assert result.unsatisfiable == [f"http://ex.org/o{suffix}A"]
+    assert not rustdl.class_expression_satisfiable(str(path), "pr:A")
+
+
+@pytest.mark.parametrize(
+    ("fixture", "empty"),
+    [("redundant-base", "http://ex.org/ou/A"), ("std-prefix", "http://ex.org/o#A"), ("ent", None)],
+)
+def test_owx_base_rule(fixtures_dir, fixture, empty):
+    path = fixtures_dir / "owx-rule" / f"{fixture}.owx"
+    expected = [empty] if empty else []
+    assert rustdl.classify(str(path)).unsatisfiable == expected
+    assert rustdl.classify_bytes(path.read_bytes(), format="owx").unsatisfiable == expected
+
+
 def test_logical_ontology_annotations(fixtures_dir):
     base = fixtures_dir / "rdf-header"
     result = rustdl.classify_bytes((base / "sub.rdf").read_bytes(), format="rdf-xml")

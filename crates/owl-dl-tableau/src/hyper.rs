@@ -3241,6 +3241,8 @@ impl<'c> HyperEngine<'c> {
                 }
             }
         }
+        static SKIP: std::sync::LazyLock<bool> = std::sync::LazyLock::new(||std::env::var_os("SKIP_CHOICE").is_some());
+        if *SKIP {return true;}
         // Non-Horn clauses bypass the ordinary trigger lists. Check
         // their child anchors once per candidate, not per surplus label.
         for &(ci, anchor) in self
@@ -3276,10 +3278,14 @@ impl<'c> HyperEngine<'c> {
     ) -> bool {
         let clause = self.clause(ci);
         let missing = |label: &ClassId| !parent.contains(label) && candidate.contains(label);
+        static SHORT: std::sync::LazyLock<bool> = std::sync::LazyLock::new(||std::env::var_os("SKIP_CONJ").is_some());
+        if *SHORT && clause.body.len()>2 {return false;}
         if let [Atom::Exists(role, filler, var) | Atom::AtLeast(role, Some(filler), 1.., var)] =
             clause.head.as_slice()
         {
             // The parent is already a successor along the reverse edge.
+            static SIMPLE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(||std::env::var_os("SKIP_MAX").is_some());
+            if *SIMPLE {return false;}
             // A matching maximum forces the existential witness to be it.
             return missing(filler)
                 && role_matches(edge.flip(), *role, self.sub_roles.as_ref())

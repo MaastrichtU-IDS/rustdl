@@ -129,7 +129,7 @@ With the experiment on, 100 s limit, compared with `main`:
 | 1066 | 66 more subsumptions | equals Konclude exactly (141,380); `main` misses these 66 |
 | 15695 | 71 more subsumptions | HermiT confirms 68; 3 timed out |
 | 11553 | 577 empty classes, 70 more subsumptions | HermiT confirms all |
-| 11196 | 736 empty classes, 71 more subsumptions | HermiT confirms 451 of the empty classes so far; none refuted |
+| 11196 | 736 empty classes, 71 more subsumptions | HermiT confirms 735 of the 736 empty classes; the last one ran out of memory; none refuted |
 
 Nothing was lost apart from links of classes now known to be empty. All four results are still
 incomplete. HermiT tested the most general empty classes; everything below an empty class is
@@ -277,7 +277,7 @@ Items 1 to 5 can run in parallel. The general roadmap is in
 - **Performance:** GALEN about 12% slower with the PR stack.
 - **Reproducibility:** results of the finite-model branch depend on machine speed until its limits
   are counted in work instead of time.
-- **Evidence still open:** the rest of the HermiT check on 11196, and the unexplained difference on
+- **Evidence still open:** one empty class on 11196 that HermiT could not decide, and the unexplained difference on
   the 154 and 622 sets.
 
 ## Files

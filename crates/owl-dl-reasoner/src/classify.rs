@@ -6221,7 +6221,12 @@ fn classify_top_down_internal_impl(
             .iter()
             .filter(|label| matches!(label, crate::LabelOracle::Finite(_)))
             .count();
-        let grouped = if large_walk && witnessed * 4 > label_cache.len() * 3 {
+        // With almost complete initial coverage, many independent
+        // small rows compete for the same grouping allowance.
+        let dense_cover = constrained && witnessed * 100 >= label_cache.len() * 99;
+        let grouped = if dense_cover {
+            remaining * 80 / 100
+        } else if large_walk && witnessed * 4 > label_cache.len() * 3 {
             remaining * 72 / 100
         } else if constrained {
             let reserve = walk_reserve(
@@ -6297,6 +6302,20 @@ fn classify_top_down_internal_impl(
                     until.min(Instant::now() + std::time::Duration::from_millis(16)),
                     keep,
                 )
+            } else if constrained
+                && !dense_cover
+                && retry
+                && prior
+                    .as_ref()
+                    .is_some_and(|r| r.iter().filter(|&&d| candidate(c, d)).take(8).count() == 8)
+            {
+                // A wide row survived the small-domain pass. Spend this
+                // same retry allowance on six elements instead of four.
+                source.parent_witness(
+                    id,
+                    until.min(Instant::now() + std::time::Duration::from_millis(10)),
+                    keep,
+                )
             } else if constrained && retry {
                 source.local_row(
                     id,
@@ -6326,7 +6345,7 @@ fn classify_top_down_internal_impl(
             }
         }
         // Few remaining exclusions are the cheapest rows to finish.
-        // Retry witnessed roots on size four before probing unknowns.
+        // Retry witnessed roots by width before probing unknowns.
         if constrained && Instant::now() < until {
             failed.sort_by_cached_key(|&c| {
                 source.cached(reported.class_id(c)).map_or(usize::MAX, |r| {
@@ -6343,20 +6362,38 @@ fn classify_top_down_internal_impl(
         // The second batch has no initial model. Keep the general
         // roots first and spend only the remainder on retries.
         let mut pending = Vec::new();
-        for &c in &group_order[split..] {
+        let mut low_yield = false;
+        for chunk in group_order[split..].chunks(512) {
+            let mut failed_queries = 0;
+            for &c in chunk {
+                if Instant::now() >= until {
+                    break;
+                }
+                // A failed probe is only a scheduling signal. All unsolved
+                // rows still enter the ordinary hierarchy walk.
+                if attempt(c, source.parent_retry) && source.parent_retry {
+                    pending.push(c);
+                    failed_queries += 1;
+                }
+            }
             if Instant::now() >= until {
                 break;
             }
-            // Try the larger domain first when retries are enabled.
-            if attempt(c, source.parent_retry) && source.parent_retry {
-                pending.push(c);
+            if failed_queries >= 480 {
+                low_yield = true;
+                break;
             }
         }
-        for c in pending {
-            if Instant::now() >= until {
-                break;
+        if !low_yield {
+            for c in pending {
+                if Instant::now() >= until {
+                    break;
+                }
+                attempt(c, false);
             }
-            attempt(c, false);
+        }
+        if std::env::var_os("RUSTDL_TIMING").is_some() {
+            eprintln!("GROUP_RETRY low_yield={low_yield} dense_cover={dense_cover}");
         }
         narrowed = refresh_rows(source, &mut label_cache);
     }
@@ -7591,14 +7628,10 @@ fn find_direct_parents_top_down(
         // attempts across the entire root, including failed attempts.
         let extended = walk_budget.focus != FocusPolicy::Standard;
         let mut known = row.is_some() || extra.is_some();
-        // On a short walk keep the full frontier together for roots
+        // Keep the full frontier together for roots
         // without explicit successor requirements. If the batch fails
         // (or is too small), the second pass still tries focused rows.
-        if collecting
-            && !known
-            && walk_budget.focus == FocusPolicy::BatchFirst
-            && source.no_explicit_demands(c_id)
-        {
+        if collecting && !known && extended && source.no_explicit_demands(c_id) {
             return false;
         }
         // A small root-only model can leave a cheaper frontier than a
@@ -7668,7 +7701,10 @@ fn find_direct_parents_top_down(
     // Collect only candidates that survived all local model checks.
     // Once the known ancestors have been traversed, try the surviving
     // frontier together before paying for individual tableau calls.
-    let mut defer = walk_budget.focus != FocusPolicy::Standard && local_source.is_some();
+    let compact = walk_budget.focus == FocusPolicy::Standard
+        && local_source.is_some_and(|s| s.large_cap.is_some());
+    let mut defer =
+        (walk_budget.focus != FocusPolicy::Standard && local_source.is_some()) || compact;
     let mut pending: Vec<usize> = Vec::new();
     let mut frontier: Vec<usize> = top_level.to_vec();
     // Phase 6: dedupe the walk. Dense subsumer lattices (e.g. GALEN's
@@ -7691,12 +7727,30 @@ fn find_direct_parents_top_down(
                 let targets = pending.iter().map(|&j| reported.class_id(j)).collect();
                 let start = Instant::now();
                 let count = pending.len();
-                if let Some(labels) = source.check_frontier(
-                    c_id,
-                    end,
-                    &targets,
-                    walk_budget.focus == FocusPolicy::BatchFirst,
-                ) {
+                let batch = if compact {
+                    source.compact_batch(c_id, end, &targets)
+                } else {
+                    source.check_frontier(
+                        c_id,
+                        end,
+                        &targets,
+                        walk_budget.focus == FocusPolicy::BatchFirst,
+                    )
+                };
+                // A joint exclusion can conflict with one required label.
+                // Try a root witness without exclusions after a fast miss.
+                // Only absence from the verified row prunes a candidate.
+                let batch = batch.or_else(|| {
+                    if compact
+                        || count < 64
+                        || !source.no_explicit_demands(c_id)
+                        || start.elapsed() >= std::time::Duration::from_millis(250)
+                    {
+                        return None;
+                    }
+                    source.inherited_batch(c_id, end, &targets)
+                });
+                if let Some(labels) = batch {
                     pending.retain(|&j| {
                         if labels.contains(&reported.class_id(j)) {
                             return true;
@@ -7714,6 +7768,14 @@ fn find_direct_parents_top_down(
                     }
                 }
                 if walk_budget.timing {
+                    if walk_budget.trace
+                        && count >= 64
+                        && std::env::var_os("RUSTDL_TRACE_UNVISITED").is_some()
+                    {
+                        for &j in &pending {
+                            eprintln!("PENDING\t{}\t{}", reported.iris[c], reported.iris[j]);
+                        }
+                    }
                     eprintln!(
                         "FRONTIER_BATCH root={} count={count} left={} ms={}",
                         reported.iris[c],
@@ -7765,7 +7827,7 @@ fn find_direct_parents_top_down(
                     false
                 }
                 Some(crate::LabelOracle::Finite(_) | crate::LabelOracle::NoVerdict)
-                    if locally_refuted(d_id, defer) =>
+                    if locally_refuted(d_id, defer && !compact) =>
                 {
                     if walk_budget.trace {
                         eprintln!("LOCAL\t{}\t{}", reported.iris[c], reported.iris[d]);

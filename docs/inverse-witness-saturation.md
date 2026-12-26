@@ -2165,3 +2165,100 @@ including all three, and both remained incomplete.
 HermiT verified all 962 distinct candidate trusted refutations on
 1066. The 3 s and 15 s audits covered all 140 distinct refutations
 on 5260 and 127 on 7712, with no outstanding disagreements.
+
+## Adaptive domains and inherited obligations
+
+The comparison uses 51bab18 as the baseline. The finite walk remains
+experimental. It requires the same opt-in controls as the previous run.
+The scheduler uses observed coverage, row width and direct successor
+requirements. It never uses an ontology number or a class name.
+
+* A constrained retry with at least eight live candidates in a cached
+  row tries six elements within the existing 10 ms limit. At least
+  99% finite coverage keeps the smaller retry and allows grouping up to
+  80% of the remaining budget. A pilot that shortened the individual
+  dense probes to 5 and 4 ms skipped 535 additional roots on 15695.
+* After 480 misses in a block of 512 unknown rows the remaining
+  grouping time goes back to the walk. The ordinary hierarchy order
+  and proof requirements stay unchanged.
+* When preparation finishes without cuts, a group of at least eight
+  candidates can use fresh four-, six- and eight-element encodings.
+  In the extended walk an undefined root without direct successor
+  requirements tries ten before fourteen elements. Direct definitions
+  keep the earlier ordering.
+* For a fast joint miss (under 250 ms) with at least 64 candidates
+  and no direct successor requirements, try root witnesses without
+  the joint exclusions on domains 8, 10 and 6. Stop below eight
+  survivors or at the existing deadline. Each checked model can
+  rule out a target independently. The intersection of the retained
+  labels is evidence for pruning only. A failed search establishes
+  neither subsumption nor unsatisfiability.
+
+### Correctness controls
+
+The release library suites passed 472 reasoner, 131 saturation and
+445 core tests. The seven reduced examples, all 67 inverse-path
+conclusions and the four inverse-chain controls passed. Independent
+full-model replay covered 2,768 and 2,864 module pairs. Of these,
+215 needed the extended retry on 11196. Indexed selection matched
+the scan for all 512 sampled roots on 15695. The scan took 3.82 s
+and the index took 63 ms. This measures selection alone.
+
+### Differential and trust checks
+
+With six workers per comparison pool and other long runs in progress,
+the 3 s ORE sample agreed on 180/181 inputs (153 complete on both).
+The candidate added five links on 7361. The 5 s stress sample agreed
+on 23/24 (21 complete on both), with two added links on 10019.
+HermiT confirmed all seven. Both comparisons agreed at 15 s and
+remained incomplete. Three further 5 s runs on 10019 gave one
+difference and two matches. HermiT confirmed all three variable
+links across those trials. The 15 s comparison contained 162 links.
+
+HermiT confirmed all 100 distinct trusted refutations on 5260 and
+104 on 7712 across the 3 s and 15 s audits. A preparation boundary
+on 11695 had changed consistency coverage in a pilot. The 15 s
+audit matched and HermiT confirmed all 33 distinct refutations.
+
+### The two inherited frontiers
+
+On 11196 both UBERON_0012133 and UBERON_0012134 inherit
+UBERON_0012132 and therefore UBERON_0000982. The latter is equivalent
+to the union of UBERON_0011134 and UBERON_0002217. Both disjuncts
+are in each 226-name list. No witness can omit the complete list.
+Individual exclusions can still hold in separate models.
+
+Both the 300 s and 600 s walks removed 199 candidates per root
+in the batch, leaving 27 after 1.47–1.53 s. Each root still used
+the full 3.5 s cap. The 300 s trace including subsequent checked
+evidence covered 205 per root, up from zero. The separate diagnostic
+clears shared evidence between roots and uses the full model checker.
+It has a much longer budget than the hierarchy walk.
+
+### Profiling the 300 s unvisited roots
+
+The sample takes 192 evenly spaced roots per ontology. A first hit
+means a verified model in the independent probe, without attempting
+placement in the hierarchy.
+
+| ORE | Unknown | With evidence | First hit at 4 | At 6 | At 10 | No hit |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 11196 | 2,805 | 2,085 | 14 | 54 | 35 | 89 |
+| 11553 | 7,573 | 63 | 0 | 8 | 66 | 118 |
+
+On 11196 the probe succeeded for 71/83 sampled finite rows and
+32/109 unknowns in 16.23 s total. On 11553 it succeeded for 1/2
+finite rows and 73/190 unknowns in 22.35 s. This makes domain ten
+a candidate for earlier use on unknown roots. The fixed order
+cannot establish that starting there would be faster.
+
+### Independent check of the 452 candidates
+
+The full checker found separate countermodels for every pair. In the
+final regression replay, each root had 27 survivors after the initial
+search, five after size six, two after size eight and none after size
+ten. The two replays together took 48.29 s. In a separate diagnostic
+with shorter per-name limits, the last exclusion (BFO_0000004) needed
+size eleven. A HermiT cross-check of that exclusion on each STAR
+module timed out at 45 s. The evidence here comes from the full
+ontology model checks.

@@ -204,6 +204,7 @@ enum Query {
     Rescue,
     Class,
     ParentWitness,
+    CompactBatch,
     Regroup,
     Frontier {
         short: bool,
@@ -650,6 +651,49 @@ impl Source {
         keep: impl Fn(ClassId) -> bool,
     ) -> Option<HashSet<ClassId>> {
         self.try_witness(id, Some(end), Some(&keep), Query::Regroup)
+    }
+
+    pub(super) fn inherited_batch(
+        &self,
+        id: ClassId,
+        end: Instant,
+        targets: &HashSet<ClassId>,
+    ) -> Option<HashSet<ClassId>> {
+        // With inherited obligations the joint exclusions may conflict.
+        // Require only the root and inspect the checked row for omissions.
+        let mut best = None;
+        for size in [8, 10, 6] {
+            if Instant::now() >= end {
+                break;
+            }
+            if let Some(row) = self.try_witness(id, Some(end), Some(&|_| true), Query::Focus(size))
+            {
+                // Publication intersects checked evidence. Keep the best
+                // result even when the evidence cache reached capacity.
+                let left = targets.intersection(&row).count();
+                if left < 8 {
+                    return Some(row);
+                }
+                if best.as_ref().is_none_or(|(n, _)| left < *n) {
+                    best = Some((left, row));
+                }
+            }
+        }
+        best.map(|(_, row)| row)
+    }
+
+    pub(super) fn compact_batch(
+        &self,
+        id: ClassId,
+        end: Instant,
+        targets: &HashSet<ClassId>,
+    ) -> Option<HashSet<ClassId>> {
+        self.try_witness(
+            id,
+            Some(end),
+            Some(&|d| !targets.contains(&d)),
+            Query::CompactBatch,
+        )
     }
 
     // Each search uses a fresh encoding. Request exactly the unresolved
@@ -1208,6 +1252,36 @@ mod tests {
     }
 
     #[test]
+    fn adaptive_batches_preserve_required_labels_and_check_partial_rows() {
+        let s = fixture(
+            "SubClassOf(:A :B) SubClassOf(:B ObjectMinCardinality(6 :r :C)) SubClassOf(:D :E)",
+        )
+        .unwrap();
+        let [a, b, _c, d, e] = ["A", "B", "C", "D", "E"].map(|v| s.ids[&key(&s, v)]);
+        let end = Instant::now() + Duration::from_secs(3);
+        assert!(
+            s.inherited_batch(a, Instant::now(), &HashSet::from([d]))
+                .is_none()
+        );
+        assert!(s.compact_batch(a, end, &HashSet::from([b, d])).is_none());
+        assert!(
+            s.check_frontier(a, end, &HashSet::from([b, e]), false)
+                .is_none()
+        );
+        assert!(s.cached(a).is_none());
+        for row in [
+            s.compact_batch(a, end, &HashSet::from([d, e])),
+            s.inherited_batch(a, end, &HashSet::from([e])),
+        ] {
+            let row = row.unwrap();
+            assert!(row.contains(&a) && row.contains(&b) && !row.contains(&e));
+        }
+        for size in [4, 6, 8, 10, 14] {
+            assert!(s.solvers[size].lock().unwrap().is_none());
+        }
+    }
+
+    #[test]
     fn frontier_requires_verified_exclusions_and_drops_private_solvers() {
         let s = fixture("SubClassOf(:A :B) SubClassOf(:A ObjectUnionOf(:C :D))").unwrap();
         let [a, b, c, d] = ["A", "B", "C", "D"].map(|v| s.ids[&key(&s, v)]);
@@ -1426,6 +1500,85 @@ mod tests {
                     start.elapsed().as_millis()
                 );
             }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires ORE 11196 and release-mode SAT budgets"]
+    fn replay_inherited_frontiers() {
+        let path = std::path::PathBuf::from(std::env::var_os("RUSTDL_ORE_DIR").unwrap())
+            .join("ore_ont_11196.owl");
+        let mut s = source(&std::fs::read_to_string(path).unwrap()).unwrap();
+        s.compact = true;
+        s.verification = None;
+        let groups = residual_groups(&s, "11196", "inherited");
+        assert_eq!(groups.len(), 2);
+        for (root, targets) in groups {
+            *s.evidence.lock().unwrap() = Evidence::default();
+            let id = s.ids[&s.names.m[&format!("<{root}>")]];
+            assert_eq!(targets.len(), 226);
+            assert!(s.no_explicit_demands(id));
+            let end = Instant::now() + Duration::from_millis(3500);
+            let row = s
+                .inherited_batch(id, end, &targets)
+                .expect("checked inherited row");
+            assert!(row.contains(&id));
+            let left = targets.intersection(&row).count();
+            eprintln!("{root} excluded {}/226", 226 - left);
+            assert!(left <= 30);
+        }
+    }
+
+    // Independent diagnostic only. Probe the survivors one at a time,
+    // reusing omissions but never assuming that a miss proves a link.
+    #[test]
+    #[ignore = "requires ORE 11196 and several minutes of SAT search"]
+    fn profile_inherited_survivors() {
+        let path = std::path::PathBuf::from(std::env::var_os("RUSTDL_ORE_DIR").unwrap())
+            .join("ore_ont_11196.owl");
+        let mut s = source(&std::fs::read_to_string(path).unwrap()).unwrap();
+        s.compact = true;
+        s.verification = None;
+        for (root, mut pending) in residual_groups(&s, "11196", "inherited") {
+            *s.evidence.lock().unwrap() = Evidence::default();
+            let name = s.names.m[&format!("<{root}>")];
+            let id = s.ids[&name];
+            let end = Instant::now() + Duration::from_millis(3500);
+            let row = s.inherited_batch(id, end, &pending).unwrap();
+            pending.retain(|d| row.contains(d));
+            let mut order: Vec<_> = pending.iter().copied().collect();
+            let iri = |d: ClassId| &s.names.v[s.roots[d.index() as usize].unwrap()];
+            order.sort_by_key(|&d| iri(d));
+            eprintln!("{root} initial survivors {}", pending.len());
+            for size in [6, 8, 10, 11] {
+                if pending.is_empty() {
+                    break;
+                }
+                for &d in &order {
+                    if !pending.contains(&d) {
+                        continue;
+                    }
+                    s.solvers[size].lock().unwrap().take();
+                    let end = Instant::now() + Duration::from_secs(4);
+                    if let Some(labels) = search::find_with_limit(
+                        &s,
+                        name,
+                        end,
+                        Some(&|x| x != d),
+                        Query::Module(size),
+                    ) {
+                        assert!(labels.contains(&id) && !labels.contains(&d));
+                        pending.retain(|x| labels.contains(x));
+                    }
+                }
+                eprintln!("{root} size={size} survivors={}", pending.len());
+            }
+            for d in order {
+                if pending.contains(&d) {
+                    eprintln!("OPEN\t{root}\t{}", iri(d));
+                }
+            }
+            assert!(pending.is_empty(), "unresolved targets for {root}");
         }
     }
 

@@ -3,20 +3,22 @@ import argparse
 from pathlib import Path
 
 
-def manifest(ontology, residual=False, gaps=False, frontier=False):
+def manifest(ontology, residual=False, gaps=False, frontier=False, inherited=False):
     def iri(name):
         return name.replace("obo:", "http://purl.obolibrary.org/obo/", 1)
 
     pairs = set()
     suffix = ".tsv"
-    if frontier:
+    if inherited:
+        suffix = ".inherited.tsv"
+    elif frontier:
         suffix = ".frontier.tsv"
     elif gaps:
         suffix = ".gaps.tsv"
     elif residual:
         suffix = ".residual.tsv"
     for line in Path(__file__).with_name(ontology + suffix).read_text().splitlines():
-        root, *targets = line.split("\t")[0 if residual or gaps or frontier else 2:]
+        root, *targets = line.split("\t")[0 if residual or gaps or frontier or inherited else 2:]
         pairs.update((iri(root), iri(target)) for target in targets)
     return pairs
 
@@ -64,8 +66,11 @@ if __name__ == "__main__":
     group.add_argument("--gaps", action="store_true", help="use the fixed 154-pair subset")
     group.add_argument("--residual", action="store_true", help="use the fixed 622-pair subset")
     group.add_argument("--frontier", action="store_true", help="check the saved frontier groups")
+    group.add_argument("--inherited", action="store_true", help="check the two inherited 11196 groups")
     args = parser.parse_args()
-    pairs = manifest(args.ontology, args.residual, args.gaps, args.frontier)
+    if args.inherited and args.ontology != "11196":
+        parser.error("--inherited requires ontology 11196")
+    pairs = manifest(args.ontology, args.residual, args.gaps, args.frontier, args.inherited)
     old = checked(args.before, pairs, args.evidence)
     new = checked(args.after, pairs, args.evidence)
     print(f"{args.ontology} pairs={len(pairs)} before={len(old)} after={len(new)} "

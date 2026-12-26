@@ -725,6 +725,10 @@ pub(super) fn find_with_limit(
     let mut ordered_frontier = false;
     let schedule: &[(usize, u64)] = if query == Query::Local {
         &[(4, 50), (6, 100)]
+    } else if query == Query::CompactBatch {
+        // After a complete label pass, even a failed pooled query can
+        // leave a small group that a fresh compact encoding settles.
+        &[(4, 25), (6, 50), (8, 240)]
     } else if query == Query::Large {
         // The last slot is only used for dense rows.
         &[(8, 145), (12, 255), (12, 400)]
@@ -753,8 +757,15 @@ pub(super) fn find_with_limit(
             &[(13, 1100), (11, 800)]
         } else if demands > 1 {
             &[(13, 650), (11, 800), (14, 500)]
-        } else {
+        } else if relevant.iter().any(|&i| {
+            let ax = &axs[i];
+            n.v[ax.t] == "EquivalentClasses" && ax.a.iter().any(|x| x.t == root)
+        }) {
             &[(14, 1100), (10, 800)]
+        } else {
+            // With inherited constraints and no direct definition,
+            // prefer a medium domain before the wider fallback.
+            &[(10, 1300), (14, 600)]
         }
     } else if query == Query::Regroup {
         &[(11, 330)]
@@ -809,7 +820,11 @@ pub(super) fn find_with_limit(
         let private = portfolio
             || matches!(
                 query,
-                Query::Focus(_) | Query::Rescue | Query::Regroup | Query::Frontier { .. }
+                Query::CompactBatch
+                    | Query::Focus(_)
+                    | Query::Rescue
+                    | Query::Regroup
+                    | Query::Frontier { .. }
             );
         let ordered = (ordered_frontier && attempt == 0)
             || (portfolio && !implicit_targets && (order_first == (attempt == 1)));

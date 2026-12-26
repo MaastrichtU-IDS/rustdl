@@ -351,3 +351,29 @@ closure. It tries domains 4, 6 and 10 for 20, 40 and 100 ms respectively,
 stopping at the first checked row. The probe does not reconstruct the
 hierarchy or use its exact placement filters. A miss is inconclusive.
 The summary script also accepts a trace alone.
+
+## Inherited constraints on 11196
+
+The two rows of `11196.inherited.tsv` record the 226 surviving candidates
+per root after an unsuccessful joint search. To capture these groups, set
+both tracing variables above and `RUSTDL_TIMING=1`. PENDING records show
+the survivors of each batch of at least 64 candidates before individual
+checks. Presence in the file makes no claim about entailment.
+
+With `RUSTDL_ORE_DIR` set as above, replay the root witnesses with the
+full model checker and a fresh evidence cache per group. Measure actual
+walk coverage separately. Collect both logs with `RUSTDL_TRACE_EVIDENCE=1`
+and `RUSTDL_TRACE_PAIRS=1`.
+
+```sh
+RUSTDL_FINITE_INDEX=1 RUSTDL_COMPACT_SAT=1 RUST_MIN_STACK=33554432 \
+  cargo test --release --locked -p owl-dl-reasoner --lib --features mimalloc-tests \
+  replay_inherited_frontiers -- --ignored --nocapture
+python3 scripts/ore-modules/coverage.py --inherited --evidence 11196 before.log after.log
+```
+
+For a slower diagnostic substitute `profile_inherited_survivors` in the
+test command. This spends up to 4 seconds per remaining name per
+domain (6, 8, 10 and 11). It skips targets already excluded by
+a checked model. It prints any unresolved pairs as OPEN and fails
+if any survive. This extra search is outside classification.

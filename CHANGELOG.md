@@ -9,10 +9,18 @@ All notable changes to rustdl are documented here. Format is based on
 ### Fixed
 - Preserve local witnesses when a joint rule follows one extra edge on the
   trigger or the return path to prove a class empty (#876).
+- Before retrying with weaker blocking guards at the parent scan limit, check
+  whether a maximum already has too many provably distinct successors. This
+  prevents classification from silently missing empty classes (#880).
 - Check joint rules that constrain another node before blocking and prioritize
   generators that can impose a maximum on a predecessor path (#876, #880).
 - Before accepting a completed branch, recheck skipped generators that can deliver
-  a parent class or maximum. Report a recheck cut if a retry returns Sat (#877).
+  a parent class or maximum. If rechecking wakes work and stalls the search,
+  retry the original blocking guards without late rechecks to recover missed
+  subsumptions. If a parent check times out during shallow search, let the
+  full search run. Report incomplete when Sat follows a parent timeout or
+  an exhausted recheck allowance, or when only one of fallback and required
+  replay returns Sat (#877).
 
 ### Performance
 - After a parent-driven scan stall, give each remaining disjunct up to 1,024 steps

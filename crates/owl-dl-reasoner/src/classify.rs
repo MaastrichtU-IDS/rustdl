@@ -1111,8 +1111,10 @@ pub struct ClassificationStats {
     /// wedge only, not the consistency wedge (whose `Stalled` sets
     /// `consistency_undetermined`).
     pub wedge_merge_churn_stops: u64,
-    /// A wedge Sat followed a parent recheck limit. This is a work
-    /// cut, independent of the pair deadline and its list of pair IDs.
+    /// A wedge Sat followed an exhausted parent recheck allowance, a
+    /// parent-guard timeout (even if replay completed), or a required
+    /// replay where only one of fallback and replay reached Sat.
+    /// This cut need not appear in the list of timed-out pair IDs.
     pub wedge_refire_cut: bool,
     /// #571: classify's consistency wedge (the pre-check's `ABox`-seeded wedge)
     /// returned `Stalled`. Diagnostic.

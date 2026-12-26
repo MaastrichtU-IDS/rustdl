@@ -6227,59 +6227,54 @@ impl DPrimeSrc {
         cs: &[owl_dl_core::ir::ClassId],
         hard: Option<std::time::Instant>,
     ) -> Option<DPrimeAnswer> {
+        self.probe_with_steps(cs, hard, env_u64("RUSTDL_DPRIME_PROBE_STEPS", 2_000))
+    }
+
+    fn probe_with_steps(
+        &self,
+        cs: &[owl_dl_core::ir::ClassId],
+        hard: Option<std::time::Instant>,
+        steps: u64,
+    ) -> Option<DPrimeAnswer> {
         use owl_dl_tableau::hyper::HyperResult;
-        let steps = env_u64("RUSTDL_DPRIME_PROBE_STEPS", 2_000);
         DPRIME_ENGINES.with(|cell| {
             let mut v = cell.borrow_mut();
             let worker = self.worker(&mut v);
             let mut at = worker.usable_base(owl_dl_tableau::hyper::BlockGuards::All, hard)?;
+            let strongest = at;
             let mut refire_cut = false;
-            let ((r, labels), refusals) = loop {
+            let mut woke_stall = false;
+            let mut answer = loop {
                 let base = &mut worker.bases[at];
-                let engine = base.engine.as_mut()?;
-                dprime_bump(4);
-                let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    engine.probe_root(cs, HYPER_WEDGE_DEPTH, steps, hard)
-                }));
-                let out = match out {
-                    Ok(x) => x,
-                    Err(e) => {
-                        base.engine = None;
-                        base.refusals = owl_dl_tableau::hyper::GuardRefusals::default();
-                        std::panic::resume_unwind(e);
-                    }
-                };
+                let out = base.probe(cs, steps, hard, false)?;
+                let engine = base.engine.as_ref()?;
                 refire_cut |= engine.refire_cut();
-                dprime_bump(match out.0 {
-                    HyperResult::Sat => 8,
-                    HyperResult::Unsat => 9,
-                    HyperResult::Stalled => 10,
-                });
-                // Undo a refusal in this probe or in the base under it,
-                // keeping the joint reader until the last attempt.
-                let refusals = engine.guard_refusals().on(base.refusals);
-                match base.guards.weaker(refusals) {
-                    Some(guards) if out.0 == HyperResult::Stalled => {
-                        let Some(next) = worker.usable_base(guards, hard) else {
-                            break (out, refusals);
-                        };
+                if out.result == HyperResult::Stalled {
+                    woke_stall |= engine.woke_parent_skip();
+                    // Undo a refusal in this probe or in the base under it.
+                    let refusals = engine.guard_refusals().on(base.refusals);
+                    if let Some(guards) = base.guards.weaker(refusals)
+                        && let Some(next) = worker.usable_base(guards, hard)
+                    {
                         at = next;
+                        continue;
                     }
-                    _ => break (out, refusals),
                 }
+                break out;
             };
-            if r == HyperResult::Sat && refire_cut {
+            if woke_stall && answer.result != HyperResult::Unsat {
+                answer = answer.replay_after_wake(hard, &mut refire_cut, || {
+                    worker.bases[strongest].probe(cs, steps, hard, true)
+                })?;
+            }
+            if answer.result == HyperResult::Sat && refire_cut {
                 self.cache
                     .refire_cut
                     .store(true, std::sync::atomic::Ordering::Relaxed);
             }
             let limit = self.cache.num_classes + self.cache.num_individuals;
-            let labels = labels.into_iter().filter(|l| l.index() < limit).collect();
-            Some(DPrimeAnswer {
-                result: r,
-                labels,
-                guard_refused: refusals.path_or_parent(),
-            })
+            answer.labels.retain(|l| l.index() < limit);
+            Some(answer)
         })
     }
 
@@ -6361,6 +6356,67 @@ impl DPrimeSrc {
 
     fn evict_here(id: u64) {
         DPRIME_ENGINES.with(|cell| cell.borrow_mut().retain(|worker| worker.id != id));
+    }
+}
+
+impl DPrimeBase {
+    fn probe(
+        &mut self,
+        cs: &[owl_dl_core::ir::ClassId],
+        steps: u64,
+        hard: Option<std::time::Instant>,
+        replay: bool,
+    ) -> Option<DPrimeAnswer> {
+        use owl_dl_tableau::hyper::{GuardRefusals, HyperResult};
+        let engine = self.engine.as_mut()?;
+        dprime_bump(4);
+        let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if replay {
+                engine.replay_root(cs, HYPER_WEDGE_DEPTH, steps, hard)
+            } else {
+                engine.probe_root(cs, HYPER_WEDGE_DEPTH, steps, hard)
+            }
+        }));
+        let (result, labels) = match out {
+            Ok(x) => x,
+            Err(e) => {
+                self.engine = None;
+                self.refusals = GuardRefusals::default();
+                std::panic::resume_unwind(e);
+            }
+        };
+        dprime_bump(match result {
+            HyperResult::Sat => 8,
+            HyperResult::Unsat => 9,
+            HyperResult::Stalled => 10,
+        });
+        Some(DPrimeAnswer {
+            result,
+            labels,
+            guard_refused: engine.guard_refusals().on(self.refusals).path_or_parent(),
+        })
+    }
+}
+
+impl DPrimeAnswer {
+    /// Keep a weaker Sat if replay cannot finish, and signal the missing
+    /// result in either direction. Only a final Sat publishes the cut.
+    fn replay_after_wake(
+        self,
+        hard: Option<std::time::Instant>,
+        cut: &mut bool,
+        run: impl FnOnce() -> Option<Self>,
+    ) -> Option<Self> {
+        use owl_dl_tableau::hyper::{HyperResult, past};
+        if !past(hard) {
+            let replay = run()?;
+            if replay.result != HyperResult::Stalled {
+                *cut |= self.result == HyperResult::Stalled;
+                return Some(replay);
+            }
+        }
+        *cut = true;
+        Some(self)
     }
 }
 
@@ -7606,8 +7662,9 @@ impl HyperCache {
         // the deeper levels (#836). A level drops at most two attempts, each
         // within its slice, so this stays bounded, and it never passes `hard`.
         let mut credit = std::time::Duration::ZERO;
-        let (result, stats, dropped) =
-            self.decide_level(sub, sup, schedule[start], level_deadline(start, credit));
+        let run_level =
+            |i, credit| self.decide_level(sub, sup, &schedule[i..], level_deadline(i, credit));
+        let (result, stats, dropped) = run_level(start, credit);
         let mut level = (result, stats);
         credit += dropped;
         let mut trace = DeepeningTrace {
@@ -7644,8 +7701,7 @@ impl HyperCache {
             // first deadline check anyway, after paying a full per-pair engine
             // build for nothing.
             i = if shallow_spent { last } else { i + 1 };
-            let (result, stats, dropped) =
-                self.decide_level(sub, sup, schedule[i], level_deadline(i, credit));
+            let (result, stats, dropped) = run_level(i, credit);
             level = (result, stats);
             credit += dropped;
             trace.levels_run += 1;
@@ -7700,8 +7756,12 @@ impl HyperCache {
         owl_dl_tableau::hyper::HyperResult,
         owl_dl_tableau::hyper::SearchStats,
     ) {
-        let (result, stats, _) = self.decide_level(sub, sup, depth, deadline);
+        let (result, stats, _) = self.decide_level(sub, sup, &[depth], deadline);
         (result, stats)
+    }
+
+    fn current_level(remaining: &[usize]) -> (usize, bool) {
+        (remaining[0], remaining.len() > 1)
     }
 
     /// [`Self::decide_with_stats`], plus the time spent on attempts dropped because
@@ -7710,7 +7770,7 @@ impl HyperCache {
         &self,
         sub: owl_dl_core::ir::ClassId,
         sup: owl_dl_core::ir::ClassId,
-        depth: usize,
+        remaining: &[usize],
         deadline: Option<std::time::Instant>,
     ) -> (
         owl_dl_tableau::hyper::HyperResult,
@@ -7789,7 +7849,8 @@ impl HyperCache {
             owned.extend(extras.iter().cloned());
             owned
         });
-        let (result, engine) = owl_dl_tableau::hyper::HyperEngine::probe_with_fallback(
+        let (depth, has_deeper_level) = Self::current_level(remaining);
+        let (result, engine) = owl_dl_tableau::hyper::HyperEngine::probe_level_with_fallback(
             || {
                 let mut engine = if self.amortize_idx {
                     // Amortized path (default): share the base clause slice + the
@@ -7875,6 +7936,7 @@ impl HyperCache {
             depth,
             deadline,
             self.hard_deadline,
+            has_deeper_level,
         );
         self.note_probe(&engine, result);
         let mut stats = engine.stats();
@@ -18372,6 +18434,88 @@ mod tests {
         }
     }
 
+    #[test]
+    fn dprime_expired_replay_keeps_sat_with_a_cut() {
+        use owl_dl_tableau::hyper::HyperResult;
+        let fallback = DPrimeAnswer {
+            result: HyperResult::Sat,
+            labels: vec![],
+            guard_refused: false,
+        };
+        let mut cut = false;
+        let kept = fallback
+            .replay_after_wake(Some(std::time::Instant::now()), &mut cut, || {
+                panic!("expired replay must not start")
+            })
+            .expect("fallback");
+        assert_eq!(kept.result, HyperResult::Sat);
+        assert!(cut);
+    }
+
+    #[test]
+    fn dprime_stalled_replay_keeps_sat_with_a_cut() {
+        use owl_dl_tableau::hyper::HyperResult;
+        let fallback = DPrimeAnswer {
+            result: HyperResult::Sat,
+            labels: vec![],
+            guard_refused: false,
+        };
+        let mut cut = false;
+        let kept = fallback
+            .replay_after_wake(None, &mut cut, || {
+                Some(DPrimeAnswer {
+                    result: HyperResult::Stalled,
+                    labels: vec![],
+                    guard_refused: false,
+                })
+            })
+            .expect("fallback");
+        assert_eq!(kept.result, HyperResult::Sat);
+        assert!(cut);
+    }
+
+    #[test]
+    fn dprime_reports_a_sat_replay_after_a_stalled_fallback() {
+        use owl_dl_tableau::hyper::HyperResult;
+        let internal = parse_internal_lib(include_str!(
+            "../../owl-dl-cli/tests/fixtures/wedge_block_validation/877_label_ctl.ofn"
+        ));
+        let c = internal.vocabulary.class_id("http://ex/#C").expect("C");
+        let src = DPrimeSrc::build(&owl_dl_core::nonsimple::Encoded::disabled(&internal))
+            .expect("small base");
+        let answer = src
+            .probe_with_steps(&[c], None, 110)
+            .expect("a usable base");
+        assert_eq!(answer.result, HyperResult::Sat);
+        assert!(
+            src.cache
+                .refire_cut
+                .load(std::sync::atomic::Ordering::Relaxed)
+        );
+    }
+
+    #[test]
+    fn dprime_preserves_the_ring_subsumption_after_a_wake() {
+        use owl_dl_tableau::hyper::HyperResult;
+        let internal = parse_internal_lib(include_str!(
+            "../../owl-dl-cli/tests/fixtures/wedge_block_validation/881_ring_sub.ofn"
+        ));
+        let c = internal.vocabulary.class_id("http://ex/#C").expect("C");
+        let d = internal.vocabulary.class_id("http://ex/#D").expect("D");
+        let src = DPrimeSrc::build(&owl_dl_core::nonsimple::Encoded::disabled(&internal))
+            .expect("small base");
+        for _ in 0..2 {
+            let answer = src.probe(&[c], None).expect("a usable base");
+            assert_eq!(answer.result, HyperResult::Sat);
+            assert!(answer.labels.contains(&d));
+            assert!(
+                !src.cache
+                    .refire_cut
+                    .load(std::sync::atomic::Ordering::Relaxed)
+            );
+        }
+    }
+
     /// #839: the parent check refused a block in the `ABox` base, and in X's probe
     /// the path check refuses until the steps run out. Only the parent check finds X
     /// empty, so it must get an attempt without the path check. Chosen from the base
@@ -23368,6 +23512,15 @@ Prefix(owl:=<http://www.w3.org/2002/07/owl#>)\n";
             cache.id_shallow_waste_us_for_test() > 0,
             "a shallow MISS must be charged, or the shutoff can never fire"
         );
+    }
+
+    #[test]
+    fn only_nonfinal_levels_can_defer_a_parent_timeout() {
+        let schedule = [4, 8, 256];
+        assert_eq!(HyperCache::current_level(&schedule), (4, true));
+        assert_eq!(HyperCache::current_level(&schedule[1..]), (8, true));
+        assert_eq!(HyperCache::current_level(&schedule[2..]), (256, false));
+        assert_eq!(HyperCache::current_level(&[4]), (4, false));
     }
 
     /// A latched accumulator skips the shallow phase entirely: ONE level runs,

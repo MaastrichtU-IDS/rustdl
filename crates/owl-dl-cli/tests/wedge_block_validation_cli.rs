@@ -58,6 +58,10 @@ fn json_args(cmd: &str, extra: &[&str], name: &str) -> serde_json::Value {
 }
 
 fn json_path(cmd: &str, extra: &[&str], name: &str) -> serde_json::Value {
+    json_with_env(cmd, extra, name, &[])
+}
+
+fn json_with_env(cmd: &str, extra: &[&str], name: &str, env: &[(&str, &str)]) -> serde_json::Value {
     let mut c = Command::new(env!("CARGO_BIN_EXE_rustdl"));
     for (k, _) in std::env::vars() {
         if k.starts_with("RUSTDL_") {
@@ -67,7 +71,7 @@ fn json_path(cmd: &str, extra: &[&str], name: &str) -> serde_json::Value {
     let mut args = vec![cmd, "--json"];
     args.extend_from_slice(extra);
     args.push(name);
-    let out = c.args(&args).output().unwrap();
+    let out = c.envs(env.iter().copied()).args(&args).output().unwrap();
     serde_json::from_slice(&out.stdout).unwrap_or_else(|e| {
         panic!(
             "{cmd} {name}: {e}: {}",
@@ -880,6 +884,25 @@ fn sibling_reseed_leaves_room_for_the_independent_clash() {
     assert!(unsat(&v).contains("T"), "{v}");
 }
 
+// These assertions distinguish a recheck cut from an uncut verdict.
+// Disable the independent shallow slices as well as the pair deadline.
+fn classify_without_clock(name: &str, limit: Option<&str>) -> serde_json::Value {
+    let mut env = vec![
+        ("RUSTDL_ID_SHALLOW_MS", "0"),
+        ("RUSTDL_TABLEAU_ID_SHALLOW_MS", "0"),
+        ("RUSTDL_LABEL_CACHE_TIMEOUT_MS", "0"),
+    ];
+    if let Some(limit) = limit {
+        env.push(("RUSTDL_REFIRE_CHECK_LIMIT", limit));
+    }
+    json_with_env(
+        "classify",
+        &["--pair-timeout-ms", "0", "--global-timeout-ms", "0"],
+        &fixture(name),
+        &env,
+    )
+}
+
 /// #876: a temporary blocker expands after the last child skipped its
 /// existential. Without disjointness the forced identification is legal.
 #[test]
@@ -888,7 +911,7 @@ fn late_maximum_invalidates_the_replacement_blocker() {
         ("876_late_maximum", set(&["C"])),
         ("876_late_maximum_ctl", set(&[])),
     ] {
-        let v = json_args("classify", &["--pair-timeout-ms", SENTINEL_PAIR_MS], name);
+        let v = classify_without_clock(name, None);
         assert_eq!(v["consistent"], true, "{name}");
         assert_eq!(v["incomplete"], false, "{name}");
         assert_eq!(unsat(&v), expected, "{name}");
@@ -963,4 +986,51 @@ fn joint_return_with_a_nested_trigger_needs_the_local_witness() {
 #[test]
 fn joint_return_can_continue_past_the_predecessor() {
     check_sq_return("880_miss_a_hop");
+}
+
+/// The U witness must deliver ≤2 R to the Sq successor even when
+/// earlier P siblings have already expanded. C, D and D2 are disjoint.
+#[test]
+fn return_order_preserves_the_predecessor_clash() {
+    let v = json_args("classify", PAIR_MS, "881_order");
+    assert_eq!(v["consistent"], true, "{v}");
+    assert_eq!(v["incomplete"], false, "{v}");
+    assert_eq!(unsat(&v), set(&["C"]), "{v}");
+}
+
+/// The Sq witness in P has the original C instance as an R-successor
+/// and another R-successor in D. Its late maximum identifies the two
+/// (in the qualified case both successors belong to Z).
+#[test]
+fn stalled_parent_recheck_preserves_the_ring_subsumption() {
+    for name in ["881_ring_sub", "ring0006", "late0076"] {
+        let v = classify_without_clock(name, None);
+        assert_eq!(v["incomplete"], false, "{name}: {v}");
+        assert_ring_subsumption(&v);
+    }
+}
+
+fn assert_ring_subsumption(v: &serde_json::Value) {
+    assert!(unsat(v).is_empty(), "{v}");
+    assert!(
+        v["direct_subsumptions"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!(["http://ex/#C", "http://ex/#D"])),
+        "{v}"
+    );
+}
+
+/// Both fixtures finish uncut at the default allowance. With one check
+/// the control falls back to weaker guards. With eight the ring recovers
+/// C ⊑ D, but cuts elsewhere must still be reported.
+#[test]
+fn discarded_parent_recheck_cut_marks_classification_incomplete() {
+    let classify = |name, limit| {
+        let v = classify_without_clock(name, Some(limit));
+        assert_eq!(v["incomplete"], true, "{name}: {v}");
+        v
+    };
+    classify("876_late_maximum_ctl", "1");
+    assert_ring_subsumption(&classify("881_ring_sub", "8"));
 }

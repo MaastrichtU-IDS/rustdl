@@ -241,9 +241,11 @@ fn query_names_must_be_classes() {
             let result = invoke(src, &args, &[]);
             assert_eq!(result.status.code(), Some(1), "{result:?}");
             assert!(result.stdout.is_empty());
+            // A backtrace may follow when RUST_BACKTRACE is set, as in CI.
+            let stderr = String::from_utf8(result.stderr).unwrap();
             assert_eq!(
-                String::from_utf8(result.stderr).unwrap().trim(),
-                format!("Error: class IRI not in ontology: {missing}")
+                stderr.lines().next(),
+                Some(format!("Error: class IRI not in ontology: {missing}").as_str())
             );
         }
     }

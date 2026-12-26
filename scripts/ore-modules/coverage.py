@@ -63,10 +63,8 @@ if __name__ == "__main__":
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--gaps", action="store_true", help="use the fixed 154-pair subset")
     group.add_argument("--residual", action="store_true", help="use the fixed 622-pair subset")
-    group.add_argument("--frontier", action="store_true", help="check the two 11196 frontier groups")
+    group.add_argument("--frontier", action="store_true", help="check the saved frontier groups")
     args = parser.parse_args()
-    if args.frontier and args.ontology != "11196":
-        parser.error("--frontier requires ontology 11196")
     pairs = manifest(args.ontology, args.residual, args.gaps, args.frontier)
     old = checked(args.before, pairs, args.evidence)
     new = checked(args.after, pairs, args.evidence)

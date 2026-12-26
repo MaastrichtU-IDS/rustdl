@@ -579,6 +579,18 @@ impl Source {
         }
     }
 
+    pub(super) fn mixed_demands(&self, id: ClassId) -> bool {
+        self.roots
+            .get(id.index() as usize)
+            .copied()
+            .flatten()
+            .is_some_and(|root| {
+                self.selection
+                    .as_ref()
+                    .is_some_and(|index| index.mixed_demands(self, root))
+            })
+    }
+
     pub(super) fn large_row(
         &self,
         id: ClassId,
@@ -671,8 +683,8 @@ impl Source {
         // under load instead of retrying identical small encodings.
         let (size, ms) = match (extended, attempt) {
             (true, 0) => (11, 550),
-            (true, 1) => (12, 420),
-            (true, 2) => (10, 290),
+            (true, 1) => (10, 320),
+            (true, 2) => (12, 420),
             (true, 3) => (13, 240),
             (false, 0) => (11, 260),
             (false, 1) => (12, 200),
@@ -1190,30 +1202,76 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires ORE 11196 and release-mode SAT budgets"]
+    fn extended_ordered_budget_needs_mixed_roles_and_repeated_demands() {
+        let mut s = fixture(
+            "SubClassOf(:A ObjectSomeValuesFrom(:r :X))
+             SubClassOf(:A ObjectSomeValuesFrom(:r :Y))
+             SubClassOf(:A ObjectSomeValuesFrom(:s :Z))
+             SubClassOf(:P ObjectSomeValuesFrom(:r :X))
+             SubClassOf(:P ObjectSomeValuesFrom(:s :Y))
+             SubClassOf(:Q ObjectSomeValuesFrom(:r :X))
+             SubClassOf(:Q ObjectSomeValuesFrom(:r :Y))",
+        )
+        .unwrap();
+        let [a, p, q] = ["A", "P", "Q"].map(|v| s.ids[&key(&s, v)]);
+        s.selection = Some(search::Index::build(&s.names, &s.axioms, None).unwrap());
+        assert!(s.mixed_demands(a));
+        assert!(!s.mixed_demands(p));
+        assert!(!s.mixed_demands(q));
+        s.selection = None;
+        assert!(!s.mixed_demands(a));
+    }
+
+    #[test]
+    fn mixed_role_frontier_retries_without_ordering_when_an_individual_is_pinned() {
+        let s = fixture(
+            "SubClassOf(:A ObjectMinCardinality(9 :r :A))
+             SubClassOf(:A ObjectSomeValuesFrom(:r :B))
+             SubClassOf(:A ObjectSomeValuesFrom(:s :C))
+             SubClassOf(:A :D)
+             ClassAssertion(ObjectComplementOf(:A) :fixed)",
+        )
+        .unwrap();
+        let [a, b, d] = ["A", "B", "D"].map(|v| s.ids[&key(&s, v)]);
+        let end = Instant::now() + Duration::from_secs(3);
+        // The ordering puts A first, but element one is fixed outside A.
+        // The unrestricted retry can satisfy the nine required A successors.
+        assert!(s.check_frontier(a, end, &HashSet::from([d])).is_none());
+        assert!(s.cached(a).is_none());
+        let row = s.check_frontier(a, end, &HashSet::from([b])).unwrap();
+        assert!(row.contains(&a) && row.contains(&d) && !row.contains(&b));
+        for size in [11, 13] {
+            assert!(s.solvers[size].lock().unwrap().is_none());
+        }
+    }
+
+    #[test]
+    #[ignore = "requires ORE 11196, 11553 and release-mode SAT budgets"]
     fn replay_frontier_groups() {
-        let path = std::path::PathBuf::from(std::env::var_os("RUSTDL_ORE_DIR").unwrap())
-            .join("ore_ont_11196.owl");
-        let mut s = source(&std::fs::read_to_string(path).unwrap()).unwrap();
-        s.compact = true;
-        let groups = residual_groups(&s, "11196", "frontier");
-        assert_eq!(
-            groups.values().map(HashSet::len).collect::<Vec<_>>(),
-            [22, 31]
-        );
-        for (root, targets) in groups {
-            *s.evidence.lock().unwrap() = Evidence::default();
-            let class = s.ids[&s.names.m[&format!("<{root}>")]];
-            let start = Instant::now();
-            let row = s
-                .check_frontier(class, start + Duration::from_secs(2), &targets)
-                .unwrap();
-            assert!(row.contains(&class) && row.is_disjoint(&targets));
-            println!(
-                "FRONTIER {root} verified={} ms={}",
-                targets.len(),
-                start.elapsed().as_millis()
+        let dir = std::path::PathBuf::from(std::env::var_os("RUSTDL_ORE_DIR").unwrap());
+        for (id, counts) in [("11196", &[22, 27, 31][..]), ("11553", &[18][..])] {
+            let path = dir.join(format!("ore_ont_{id}.owl"));
+            let mut s = source(&std::fs::read_to_string(path).unwrap()).unwrap();
+            s.compact = true;
+            let groups = residual_groups(&s, id, "frontier");
+            assert_eq!(
+                groups.values().map(HashSet::len).collect::<Vec<_>>(),
+                counts
             );
+            for (root, targets) in groups {
+                *s.evidence.lock().unwrap() = Evidence::default();
+                let class = s.ids[&s.names.m[&format!("<{root}>")]];
+                let start = Instant::now();
+                let row = s
+                    .check_frontier(class, start + Duration::from_secs(2), &targets)
+                    .unwrap();
+                assert!(row.contains(&class) && row.is_disjoint(&targets));
+                println!(
+                    "FRONTIER {root} verified={} ms={}",
+                    targets.len(),
+                    start.elapsed().as_millis()
+                );
+            }
         }
     }
 
@@ -1715,7 +1773,7 @@ mod tests {
     // Timings are observations. Require a checked countermodel for each
     // target at least once, without making every short trial a CI gate.
     #[test]
-    #[ignore = "requires ORE 11196 and release-mode SAT budgets"]
+    #[ignore = "requires ORE 11196, 11553 and release-mode SAT budgets"]
     fn replay_dense_roots() {
         let path = std::path::PathBuf::from(std::env::var_os("RUSTDL_ORE_DIR").unwrap())
             .join("ore_ont_11196.owl");

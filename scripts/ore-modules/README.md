@@ -295,9 +295,11 @@ nonzero for any candidate failure, including a missing test.
 
 The 11196.frontier.tsv file records the 31 pairs at UBERON_2001950
 and 22 at UBERON_2001749 that timed out together in two separate
-walks at e2ed0f2. Both groups are separate from the 154 priority pairs.
+walks at e2ed0f2. Two more traces from 7988878 add 27 pairs at
+UBERON_2001843 on 11196 and 18 at UBERON_0003210 on 11553.
+All four groups are separate from the 154 priority pairs.
 The original UBERON_2001950 exclusion against Status remains in the
-priority manifest. Run both checks on traces produced with
+priority manifest. Run both checks for each ontology using traces produced with
 `RUSTDL_TRACE_PAIRS=1` and `RUSTDL_TRACE_EVIDENCE=1`.
 
 ```sh
@@ -308,7 +310,7 @@ python3 scripts/ore-modules/coverage.py --gaps --evidence --require-all \
 ```
 
 To test each group independently of the hierarchy walk, set
-`RUSTDL_ORE_DIR` to the directory containing ore_ont_11196.owl and run
+`RUSTDL_ORE_DIR` to the directory containing ore_ont_11196.owl and ore_ont_11553.owl and run
 
 ```sh
 RUSTDL_FINITE_INDEX=1 RUSTDL_VERIFY_INDEX=1 RUSTDL_COMPACT_SAT=1 \

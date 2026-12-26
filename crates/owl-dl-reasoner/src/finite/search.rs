@@ -607,6 +607,13 @@ impl Index {
         }
         Some(Self { base, watchers })
     }
+    pub(super) fn mixed_demands(&self, source: &Source, root: usize) -> bool {
+        // Only a scheduling hint. Restrictions in the unconditional
+        // base need no watcher and may be absent from this estimate.
+        let (count, distinct) = role_demands(source, &self.watchers[root], root);
+        distinct > 1 && distinct * 4 <= count * 3
+    }
+
     fn query(&self, n: &Names, axs: &[Expr], root: usize, end: Instant) -> Option<Selection> {
         if Instant::now() >= end {
             return None;
@@ -628,9 +635,9 @@ impl Index {
         Some(state)
     }
 }
-// Multiple demands on the same role leave many interchangeable
-// successor assignments. Try the ordered search first in this case.
-fn repeated_role(source: &Source, relevant: &[usize], root: usize) -> bool {
+// Count direct existential restrictions and the distinct roles they use.
+// This only guides domain size and ordering, never a logical conclusion.
+fn role_demands(source: &Source, relevant: &[usize], root: usize) -> (usize, usize) {
     let mut roles = HashSet::new();
     let mut count = 0;
     for &i in relevant {
@@ -643,9 +650,7 @@ fn repeated_role(source: &Source, relevant: &[usize], root: usize) -> bool {
             roles.insert(ax.a[1].a[0].t);
         }
     }
-    // A single repeated role in a broad mix of unrelated restrictions
-    // is a poor predictor of interchangeable successors.
-    count > 0 && roles.len() * 4 <= count * 3
+    (count, roles.len())
 }
 
 // Pick a deterministic vocabulary for the ordering, starting with the
@@ -718,6 +723,7 @@ pub(super) fn find_with_limit(
     let on = selected.on;
     source.select.record(start);
     // Keep distinct domain sizes in distinct solver slots.
+    let mut diverse = false;
     let schedule: &[(usize, u64)] = if query == Query::Local {
         &[(4, 50), (6, 100)]
     } else if query == Query::Large {
@@ -726,9 +732,17 @@ pub(super) fn find_with_limit(
     } else if let Query::Focus(size) = query {
         &[(size, 550)]
     } else if query == Query::Frontier {
-        // A fresh domain changes the search order. Use the second
-        // even after a bounded conflict on the first.
-        &[(13, 400), (15, 1100)]
+        // Several fillers on one role can require a different domain
+        // than a mix of roles with interchangeable successors.
+        let (demands, distinct) = role_demands(source, &relevant, root);
+        diverse = distinct > 1;
+        if diverse {
+            &[(13, 1100), (11, 800)]
+        } else if demands > 1 {
+            &[(13, 650), (11, 800), (14, 500)]
+        } else {
+            &[(13, 400), (15, 1500)]
+        }
     } else if query == Query::Regroup {
         &[(11, 330)]
     } else if query == Query::ParentWitness {
@@ -779,12 +793,15 @@ pub(super) fn find_with_limit(
                 query,
                 Query::Focus(_) | Query::Rescue | Query::Regroup | Query::Frontier
             );
-        let ordered = portfolio && (order_first == (attempt == 1));
+        let ordered = (diverse && attempt == 0) || (portfolio && (order_first == (attempt == 1)));
         // Keep the shorter portfolio unchanged when the caller supplied
         // only the standard row budget. An extended row can spend its
         // extra allowance on the first independent search.
         let ms = if portfolio && attempt == 1 {
-            if end.saturating_duration_since(start) > Duration::from_millis(400) {
+            let allowance = end.saturating_duration_since(start);
+            if ordered && allowance > Duration::from_millis(600) {
+                950
+            } else if allowance > Duration::from_millis(400) {
                 550
             } else {
                 350
@@ -875,7 +892,9 @@ pub(super) fn find_with_limit(
         // for two independent attempts on the larger domain.
         let until = if query == Query::Large && d == 8 && s.cnf >= 150_000 {
             dense = true;
-            order_first = repeated_role(source, &relevant, root);
+            let (count, distinct) = role_demands(source, &relevant, root);
+            // A single repeated role in a broad mix is a poor predictor.
+            order_first = count > 0 && distinct * 4 <= count * 3;
             s.end = until.min(phase_start + Duration::from_millis(40));
             s.b.cb_mut().0 = s.end;
             s.end
@@ -1240,7 +1259,7 @@ mod tests {
         .expect("supported fixture");
         let root = source.names.m["<http://ex/A>"];
         let relevant: Vec<_> = (0..source.axioms.len()).collect();
-        assert!(repeated_role(&source, &relevant, root));
+        assert_eq!(role_demands(&source, &relevant, root), (2, 1));
         // Simulate a large leased solver without generating padding axioms.
         source.adaptive = false;
         let end = Instant::now() + Duration::from_secs(3);

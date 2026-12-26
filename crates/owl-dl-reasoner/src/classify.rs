@@ -5477,10 +5477,10 @@ fn classify_top_down_internal_impl(
     // Disabled via `RUSTDL_LABEL_HEURISTIC=0`: every slot becomes
     // `NoVerdict`, so the walk falls through to the wedge/tableau
     // path uniformly (used by tests that exercise the wedge directly).
-    // Reserve 45% for labels. When the walk can use large local
-    // models, give class probes another 6% and the walk 49%.
-    // Otherwise keep the 15% / 40% split. Unused time
-    // flows forward. Do not truncate unbounded classifications.
+    // Reserve 45% for labels. With large local models, end class
+    // probes by 51% and also bound their duration after labelling.
+    // Otherwise keep the 15% / 40% split. Unused time flows forward.
+    // Do not truncate unbounded classifications.
     let now = Instant::now();
     let cutoff = |percent| {
         global_deadline.map(|d| {
@@ -5723,7 +5723,7 @@ fn classify_top_down_internal_impl(
                             // On large walks leave room for group searches.
                             // The class probe can revisit an undecided label.
                             let limit = if large_walk {
-                                limit.min(Instant::now() + std::time::Duration::from_millis(1))
+                                limit.min(Instant::now() + std::time::Duration::from_micros(450))
                             } else {
                                 limit
                             };
@@ -5789,7 +5789,7 @@ fn classify_top_down_internal_impl(
     // instead of spending all the saved time on individual class probes.
     let probes_end = probes_end.map(|limit| {
         if large_walk {
-            limit.min(t_unsat_probe + limit.saturating_duration_since(now) / 5)
+            limit.min(t_unsat_probe + limit.saturating_duration_since(now) / 10)
         } else {
             limit
         }
@@ -6224,9 +6224,9 @@ fn classify_top_down_internal_impl(
         let grouped = if large_walk && witnessed * 4 > label_cache.len() * 3 {
             remaining * 72 / 100
         } else if constrained {
-            // Reserve two fifths of the short walk (up to 12 seconds)
+            // Reserve half the short walk (up to 16 seconds)
             // for individual probes and larger-domain rescues.
-            let reserve = (remaining * 2 / 5).min(std::time::Duration::from_secs(12));
+            let reserve = (remaining / 2).min(std::time::Duration::from_secs(16));
             (remaining * 3 / 4).min(remaining.saturating_sub(reserve))
         } else {
             remaining * 40 / 100
@@ -7411,7 +7411,7 @@ fn find_direct_parents_top_down(
     let focus = [const { std::cell::OnceCell::new() }; 5];
     let rescue = std::cell::OnceCell::new();
     let regroup = std::cell::OnceCell::new();
-    let locally_refuted = |d: owl_dl_core::ClassId| {
+    let locally_refuted = |d: owl_dl_core::ClassId, collecting: bool| {
         let (Some(source), Some(end)) = (local_source, global_deadline) else {
             return false;
         };
@@ -7428,15 +7428,20 @@ fn find_direct_parents_top_down(
                     && prior.as_ref().is_none_or(|old| old.contains(&id))
                     && initial.is_none_or(|old| old.contains(&id))
             };
-            // Cap preparation at 30 pair allowances and 150 ms. Without
-            // a known row the frontier may include an entire subtree.
+            // Charge at most 30 pair allowances. Without a cached row,
+            // keep this search short during collection so the larger
+            // domain and the frontier batch still get a chance.
             let count = initial.or(prior.as_ref()).map_or(30, |row| {
                 row.iter().filter(|&&id| remaining(id)).take(30).count()
             });
             if count == 0 {
                 return prior;
             }
-            let cap = std::time::Duration::from_millis(150);
+            let cap = std::time::Duration::from_millis(if collecting && prior.is_none() {
+                18
+            } else {
+                150
+            });
             let budget = per_pair_timeout.map_or(cap, |t| {
                 t.saturating_mul(u32::try_from(count).unwrap_or(30))
                     .min(cap)
@@ -7476,7 +7481,14 @@ fn find_direct_parents_top_down(
             // With no witness, a whole frontier can depend on one dense
             // search. Reserve extra time only for a full-budget row.
             let budget = if row.is_none() && budget == cap {
-                budget + std::time::Duration::from_millis(200)
+                // Mixed roles with repeated successors can benefit from
+                // finishing the ordered search before changing targets.
+                let extra_ms = if collecting && source.mixed_demands(c_id) {
+                    600
+                } else {
+                    200
+                };
+                budget + std::time::Duration::from_millis(extra_ms)
             } else {
                 budget
             };
@@ -7500,6 +7512,11 @@ fn find_direct_parents_top_down(
                     return true;
                 }
                 known = true;
+            }
+            // Defer additional focused attempts until a batch has had
+            // a chance to eliminate the remaining frontier.
+            if collecting && known && (attempt >= 2 || rescue.get().is_some()) {
+                return false;
             }
             let (target, labels) =
                 slot.get_or_init(|| (d, source.focus_row(c_id, d, attempt, extended, end)));
@@ -7620,7 +7637,7 @@ fn find_direct_parents_top_down(
                     false
                 }
                 Some(crate::LabelOracle::Finite(_) | crate::LabelOracle::NoVerdict)
-                    if locally_refuted(d_id) =>
+                    if locally_refuted(d_id, defer) =>
                 {
                     if walk_budget.trace {
                         eprintln!("LOCAL\t{}\t{}", reported.iris[c], reported.iris[d]);

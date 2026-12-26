@@ -1,0 +1,20 @@
+# Known oracle defect, not a rustdl finding (PR #841 review, file g1659, shrunk).
+# C2 has an r0-successor y in C1, and y has an r0-successor z in C0. r0 o r0 -> r1 gives
+# r1(x,z), and r1 = r3 gives r3(x,z), so C2 is in (some r3.C0), a subclass of C1.
+# HermiT 1.4.5.456 does not report C2 SubClassOf C1. Konclude, KM v170 and rustdl do.
+Prefix(:=<http://e/o#>)
+Ontology(<http://e/o>
+Declaration(Class(:C0))
+Declaration(Class(:C1))
+Declaration(Class(:C2))
+Declaration(ObjectProperty(:r0))
+Declaration(ObjectProperty(:r1))
+Declaration(ObjectProperty(:r2))
+Declaration(ObjectProperty(:r3))
+SubObjectPropertyOf(ObjectPropertyChain(:r0 :r0) :r1)
+SubObjectPropertyOf(ObjectPropertyChain(:r2 :r2 :r0) :r3)
+EquivalentObjectProperties(:r3 :r1)
+SubClassOf(:C2 ObjectSomeValuesFrom(:r0 :C1))
+SubClassOf(:C1 ObjectSomeValuesFrom(:r0 :C0))
+SubClassOf(ObjectSomeValuesFrom(:r3 :C0) :C1)
+)

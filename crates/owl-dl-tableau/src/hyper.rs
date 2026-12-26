@@ -19402,6 +19402,30 @@ mod block_cache_parity_tests {
     }
 
     #[test]
+    fn nested_joint_reader_only_reads_back_from_x() {
+        let [seed, common, premise, conclusion] = [0, 1, 2, 3].map(ClassId::new);
+        let [trigger, back, onward, unrelated] = [0, 1, 2, 3].map(|i| Role::Named(RoleId::new(i)));
+        let clauses = [DlClause {
+            body: vec![
+                Atom::Role(trigger, X, 1),
+                Atom::Class(premise, 1),
+                Atom::Role(back, X, 2),
+                Atom::Role(onward, 2, 3),
+            ],
+            head: vec![Atom::Class(conclusion, 3)],
+        }];
+        // Only back(X, 2) can read the incoming edge at X. A match for
+        // onward(2, 3) there says nothing about the path starting at X.
+        for (incoming, blocked) in [(onward.flip(), true), (back.flip(), false)] {
+            let mut engine = HyperEngine::new(&clauses, seed).with_double_blocking();
+            engine.equal_parent_labels = true;
+            chain(&mut engine, HNode(0), &[unrelated, trigger], common);
+            let child = chain(&mut engine, HNode(0), &[incoming, trigger], common);
+            assert_eq!(engine.is_blocked(child), blocked, "{incoming:?}");
+        }
+    }
+
+    #[test]
     fn joint_reader_rechecks_cached_pairs_on_signed_subroles() {
         let [seed, common, guard, qualifier] = [0, 1, 2, 3].map(ClassId::new);
         let edge = Role::Inverse(RoleId::new(0));

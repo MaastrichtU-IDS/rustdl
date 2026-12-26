@@ -249,7 +249,7 @@ between the parents' maxima (W7). Removing S1 removes the temporary
 replacement.
 
 The default incremental re-seed now records skipped generations on
-edges that can deliver a parent maximum while that guard is active.
+edges that can deliver a class or maximum to the parent while that guard is active.
 It rechecks them after the drain. Expanding 9 forces the same maximum
 on 3. Since Sq is a subproperty of inverse R, both the root and a D
 witness are R successors of 3. Identifying them contradicts C disjoint
@@ -257,6 +257,14 @@ from D. Without disjointness the merge is legal. The test
 `late_maximum_invalidates_the_replacement_blocker` checks both outcomes.
 This does not establish W4 for arbitrary generators or strengthen the
 read-only validator.
+
+In `877_label.ofn` the late consequence is a class L forbidden at the
+Sq successor. On the original #877 branch the read-only validator also
+failed to flag this case. The new index checks every head of one-edge
+rules in both orientations, including signed subroles. Rechecking a skip
+does not consume another #808 scan. The attempt has a separate limit of
+16,384 rechecks across passes and backtracking. Exhaustion stalls the
+attempt. Ordinary generation still pays the original scan cost.
 
 ## Reproduction and review
 

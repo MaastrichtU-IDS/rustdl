@@ -6,14 +6,24 @@ All notable changes to rustdl are documented here. Format is based on
 
 ## [Unreleased]
 
+### Fixed
+- Recheck skipped generators after late parent maxima or class deliveries without
+  spending the ordinary blocking scan allowance (#876, #877).
+
+## [0.8.3] — 2026-12-25
+
+Finds more: missing subsumptions, unsatisfiable classes and inconsistencies, many of them from
+a comparison over the ontoexplorer catalogue (#775). Files that repeat a class in a disjointness
+axiom, or declare a property as both annotation and data property, now lose the completeness
+guarantee. For Rust callers: `ClassificationStats` and `CollapsedOperands` have new public
+fields, so code that builds them field by field needs a small change.
+
 ### Added
 - Rust, `classify --json` and Python report `recovered_wedge_timeouts`, the number of pairs
   the main tableau decided after the wedge ran out of time. On such inputs the result can
   vary with timing. This diagnostic leaves completeness flags unchanged (#872).
 
 ### Fixed
-- `classify` now revisits a blocked witness when a late maximum on the blocker’s
-  parent invalidates the block. This recovers a missed empty class (#876).
 - Recover named domains and ranges from required property paths when the signed
   role hierarchy exceeds the classification limit (#775).
 - RDF/XML input that declares a property as both an annotation and a data property is now

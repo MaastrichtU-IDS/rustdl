@@ -884,3 +884,20 @@ fn late_maximum_invalidates_the_replacement_blocker() {
         assert_eq!(unsat(&v), expected, "{name}");
     }
 }
+
+#[test]
+fn late_parent_class_releases_a_skipped_generator() {
+    assert_876_empty("877_label");
+}
+
+#[test]
+fn rechecks_preserve_the_original_scan_allowance() {
+    for name in ["877_lost_1", "877_lost_2"] {
+        assert_876_empty(name);
+    }
+}
+
+fn assert_876_empty(name: &str) {
+    let v = json_args("classify", &["--pair-timeout-ms", SENTINEL_PAIR_MS], name);
+    assert!(unsat(&v).contains("C"), "{name}: {v}");
+}

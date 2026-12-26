@@ -168,6 +168,8 @@ const MERGE_CHURN_STRIDE: usize = 256;
 /// `run_reseed_net` may run in a decide with no deadline before it stops with
 /// `Stalled`. See [`HyperEngine::refire_bound_hit`].
 const REFIRE_PASS_CAP: usize = 1024;
+/// #877: independent of the graph-size gate and the #808 scan allowance.
+const REFIRE_CHECK_LIMIT: usize = 16_384;
 
 /// Upper bound on the back-off interval for intermediate-frame #137 re-seeds
 /// under `RUSTDL_RESEED_AT_LEAF` (see `HyperEngine::solve_inner`).
@@ -1112,7 +1114,7 @@ pub struct SearchStats {
     pub merge_churn_stops: u64,
     /// #620: a #376 re-fire loop of a deadline-free decide ran [`REFIRE_PASS_CAP`]
     /// passes without churning (`HyperEngine::refire_bound_hit`). The verdict was
-    /// `Stalled`.
+    /// `Stalled`. Also counts exhaustion of the independent #877 recheck allowance.
     pub refire_cap_stops: u64,
     /// `solve_at_most` partition-exhaustion probe (`RUSTDL_AT_MOST_EXHAUST_PROBE`,
     /// read-only / verdict-preserving): count of exhaustion clashes where the real
@@ -1296,6 +1298,8 @@ pub struct HyperEngine<'c> {
     saw_backwards_obligation: bool,
     /// Failed scans with a parent mismatch or joint reader refusal this decision.
     refused_parent_scans: usize,
+    /// Rechecks have their own per-attempt limit. Never refund on restore.
+    refire_checks: usize,
     // Opt-in only on the fresh, deadline-bounded consistency retry.
     branch_scan_retry: bool,
     branch_scan_cut: bool,
@@ -2139,8 +2143,8 @@ impl RefusalHistory {
 #[derive(Debug, Default, Clone)]
 struct ParentObligations {
     // #876: generation on these edges can become necessary after a
-    // different child delivers a maximum to the blocker's parent.
-    maximum_edges: hashbrown::HashSet<Role>,
+    // different child delivers a class or maximum to the blocker's parent.
+    delivery_edges: hashbrown::HashSet<Role>,
     maxima: hashbrown::HashMap<(Role, Maximum), Premises>,
     witnesses: hashbrown::HashMap<Role, WitnessRoles>,
 }
@@ -2189,7 +2193,6 @@ impl ParentObligations {
     fn insert(&mut self, edge: Role, ci: usize, cl: &DlClause) {
         match cl.head[0] {
             Atom::AtMost(role, qualifier, n, target) => {
-                self.maximum_edges.insert(edge);
                 let key = (edge, (role, qualifier, n));
                 self.maxima.entry(key).or_default().insert(ci, cl, target);
             }
@@ -2338,6 +2341,7 @@ trait ClauseIndexSink {
     fn push_nonhorn(&mut self, ci: usize, anchor: Option<ClassId>);
     fn push_return_choice(&mut self, c: ClassId, ci: usize);
     fn push_parent_obligation(&mut self, edge: Role, ci: usize, cl: &DlClause);
+    fn push_delivery_edge(&mut self, edge: Role);
     fn push_empty_body(&mut self, ci: usize);
     fn push_x_trigger(&mut self, key: usize, ci: usize);
     fn push_succ_trigger(&mut self, key: usize, ci: usize);
@@ -2401,6 +2405,9 @@ impl ClauseIndexSink for ClauseIndexes {
     fn push_return_choice(&mut self, c: ClassId, ci: usize) {
         self.return_choices.entry(c).or_default().push(ci);
     }
+    fn push_delivery_edge(&mut self, edge: Role) {
+        self.parent_obligations.delivery_edges.insert(edge);
+    }
     fn push_empty_body(&mut self, ci: usize) {
         self.empty_body.push(ci);
     }
@@ -2447,6 +2454,9 @@ impl ClauseIndexSink for ClauseIndexDelta {
     }
     fn push_return_choice(&mut self, c: ClassId, ci: usize) {
         self.return_choices.entry(c).or_default().push(ci);
+    }
+    fn push_delivery_edge(&mut self, edge: Role) {
+        self.parent_obligations.delivery_edges.insert(edge);
     }
     fn push_empty_body(&mut self, ci: usize) {
         self.empty_body.push(ci);
@@ -2510,6 +2520,30 @@ fn index_one_clause<S: ClauseIndexSink>(
         if let Some(h) = sym {
             for sub in h.signed_sub_roles(edge).filter(|&r| r != edge) {
                 sink.push_parent_obligation(sub, ci, cl);
+            }
+        }
+    }
+    if let Some(p) = &plan
+        && let &[(role, from, to)] = p.role_atoms.as_slice()
+        && from != to
+    {
+        for h in &cl.head {
+            let (Atom::Class(_, target) | Atom::AtMost(_, _, _, target)) = *h else {
+                continue;
+            };
+            if (target == from || target == to)
+                && cl
+                    .body
+                    .iter()
+                    .any(|a| matches!(a, Atom::Class(_, v) if *v != target))
+            {
+                let edge = if from == target { role } else { role.flip() };
+                sink.push_delivery_edge(edge);
+                if let Some(h) = sym {
+                    for sub in h.signed_sub_roles(edge).filter(|&r| r != edge) {
+                        sink.push_delivery_edge(sub);
+                    }
+                }
             }
         }
     }
@@ -3056,6 +3090,7 @@ impl<'c> HyperEngine<'c> {
             folded_sibling_guard: crate::wedge_folded_sibling_enabled(),
             saw_backwards_obligation: false,
             refused_parent_scans: 0,
+            refire_checks: 0,
             branch_scan_retry: false,
             branch_scan_cut: false,
             joint_refused: Some(std::cell::Cell::new(false)),
@@ -3202,6 +3237,7 @@ impl<'c> HyperEngine<'c> {
             folded_sibling_guard: crate::wedge_folded_sibling_enabled(),
             saw_backwards_obligation: false,
             refused_parent_scans: 0,
+            refire_checks: 0,
             branch_scan_retry: false,
             branch_scan_cut: false,
             joint_refused: Some(std::cell::Cell::new(false)),
@@ -5909,7 +5945,17 @@ impl<'c> HyperEngine<'c> {
                     // #754 (cheaper re-fire): a node still blocked (or pruned) would only
                     // skip its generation again, so wake it only once it has unblocked.
                     // It stays recorded: a later pass, or a later net, re-checks it.
-                    if self.is_blocked(n) {
+                    // #877: checking whether to wake a generator is not
+                    // another expansion. Keep the other guard counters live.
+                    if self.refire_checks >= REFIRE_CHECK_LIMIT {
+                        self.stats.refire_cap_stops += 1;
+                        return HyperResult::Stalled;
+                    }
+                    self.refire_checks += 1;
+                    let charged = self.refused_parent_scans;
+                    let still = self.is_blocked(n);
+                    self.refused_parent_scans = charged;
+                    if still {
                         self.stats.refire_skipped += 1;
                         kept.push(n);
                         continue;
@@ -5965,13 +6011,13 @@ impl<'c> HyperEngine<'c> {
         }
     }
 
-    fn may_deliver_maximum(&self, n: HNode) -> bool {
+    fn may_deliver_to_parent(&self, n: HNode) -> bool {
         self.equal_parent_labels
             && self.parent_refused.is_some()
             && self.nodes[n.index()].parent_role.is_some_and(|edge| {
                 let base = &self.indexes.parent_obligations;
                 let extra = &self.extra_indexes.parent_obligations;
-                base.maximum_edges.contains(&edge) || extra.maximum_edges.contains(&edge)
+                base.delivery_edges.contains(&edge) || extra.delivery_edges.contains(&edge)
             })
     }
 
@@ -5979,8 +6025,8 @@ impl<'c> HyperEngine<'c> {
     fn note_blocked_gen(&mut self, n: HNode) {
         // #876: a replacement blocker can itself expand later in the
         // same drain. Keep its dependents for the existing re-fire loop
-        // only on edges that can deliver a maximum to the parent.
-        if !(self.nn_guard || self.refire_all || self.may_deliver_maximum(n)) {
+        // only on edges that can deliver a class or maximum to the parent.
+        if !(self.nn_guard || self.refire_all || self.may_deliver_to_parent(n)) {
             return;
         }
         let i = n.index();
@@ -6475,6 +6521,7 @@ impl<'c> HyperEngine<'c> {
         self.saw_backwards_obligation = false;
         self.reset_guard_refusals();
         self.refused_parent_scans = 0;
+        self.refire_checks = 0;
         self.branch_scan_cut = false;
         self.init_depth = max_depth;
         self.deadline = deadline;
@@ -6568,6 +6615,7 @@ impl<'c> HyperEngine<'c> {
         self.saw_backwards_obligation = false;
         self.reset_guard_refusals();
         self.refused_parent_scans = 0;
+        self.refire_checks = 0;
         self.branch_scan_cut = false;
         self.init_depth = max_depth;
         self.deadline = deadline;
@@ -7074,6 +7122,7 @@ impl<'c> HyperEngine<'c> {
             folded_sibling_guard: crate::wedge_folded_sibling_enabled(),
             saw_backwards_obligation: false,
             refused_parent_scans: 0,
+            refire_checks: 0,
             branch_scan_retry: false,
             branch_scan_cut: false,
             joint_refused: Some(std::cell::Cell::new(false)),
@@ -17938,6 +17987,35 @@ mod block_cache_parity_tests {
             assert_eq!(next(guards, 0, 0, false), None, "nothing to drop");
             assert!(guards < next(guards, 1, 1, true).expect("weaker"));
         }
+    }
+
+    #[test]
+    fn class_delivery_in_a_later_head_is_indexed_both_ways() {
+        let r = Role::Named(RoleId::new(0));
+        let rules = [DlClause {
+            body: vec![Atom::Role(r, X, 1), Atom::Class(ClassId::new(1), X)],
+            head: vec![
+                Atom::Class(ClassId::new(2), X),
+                Atom::Class(ClassId::new(3), 1),
+            ],
+        }];
+        let base = build_clause_indexes(&rules, None);
+        let delta = build_clause_index_delta(0, &rules, None);
+        for ix in [&base.parent_obligations, &delta.parent_obligations] {
+            assert!(ix.delivery_edges.contains(&r.flip()));
+            assert!(!ix.delivery_edges.contains(&r));
+        }
+    }
+
+    #[test]
+    fn rechecks_stop_at_their_own_limit() {
+        let mut e = HyperEngine::new(&[], ClassId::new(0));
+        e.refire_all = true;
+        e.note_blocked_gen(HNode(0));
+        e.refire_checks = REFIRE_CHECK_LIMIT;
+        assert_eq!(e.reseed_pass(FIXPOINT_ITERS), HyperResult::Stalled);
+        assert_eq!(e.refused_parent_scans, 0);
+        assert_eq!(e.stats.refire_cap_stops, 1);
     }
 
     #[test]

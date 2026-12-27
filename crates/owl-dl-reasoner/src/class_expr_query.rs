@@ -675,7 +675,7 @@ mod tests {
             &mut std::io::Cursor::new(text),
             horned_owl::io::ParserConfiguration::default(),
         )
-        .unwrap();
+        .expect("parse");
         assert!(super::class_signature(&o).contains("http://t/B"));
     }
 

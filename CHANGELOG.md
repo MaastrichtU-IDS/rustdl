@@ -17,6 +17,10 @@ All notable changes to rustdl are documented here. Format is based on
   and now takes about 5%. Verdicts, limits and the certificate format are unchanged.
 
 ### Fixed
+- `classify` no longer lists every pair of classes that force different individuals on a
+  functional role. The pairs were quadratic in those classes: 141.6 million on
+  `ore_ont_10621` and `ore_ont_11270`, which ran out of memory at 8 GB. The hypertableau
+  now looks a pair up by role and value, with the same meaning.
 - `classify --pair-timeout-ms 0` now removes the time limit from every probe. The
   defined-superclass sweep and the same-tier pass kept a 200 ms limit, so a busy
   machine could report `incomplete: true` with "hit the 0 ms per-pair timeout".

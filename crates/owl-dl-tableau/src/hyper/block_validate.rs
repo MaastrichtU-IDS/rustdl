@@ -878,6 +878,13 @@ impl HyperEngine<'_> {
                     stack.push(next);
                 }
             }
+            // Value disjointness has no clause id; read it as the clauses it stands for.
+            if d.labels.iter().any(|&c| {
+                self.values_for(c.index())
+                    .is_some_and(|v| v.first_partner(c, &d.labels).is_some())
+            }) {
+                return Ok(false);
+            }
             cand.clear();
             // The step budget observes this order. Concatenate each bucket
             // separately, exactly as if all clause ids were indexed together.

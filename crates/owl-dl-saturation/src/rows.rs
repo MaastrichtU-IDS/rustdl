@@ -32,9 +32,14 @@ impl Row {
     /// Insert `j`; return `true` iff it was new.
     ///
     /// A long row becomes a bitset once that takes at most 4 bytes per id, less than a hash
-    /// set does, or at once when `n <= bits_below`.  The universe can grow afterwards: a
-    /// bitset that would then exceed 8 bytes per id goes back to a hash set.  The gap between
-    /// the two limits means the universe has to double before a row changes back.
+    /// set does, or at once when `n <= bits_below`.  The universe can grow afterwards: the
+    /// bitset then at least doubles, or goes back to a hash set if that would exceed 8 bytes
+    /// per id.
+    ///
+    /// Counting the ids and changing form cost no more than a constant per insert.  Each
+    /// count is followed by a doubling or by a change to a hash set.  A new bitset may double
+    /// once, so the universe has doubled when it changes back, and the hash set needs twice
+    /// the ids to become a bitset again.
     pub(crate) fn insert(&mut self, j: u32, n: usize, bits_below: usize) -> bool {
         let bits_fit = |len: usize| n <= bits_below || n <= Self::ENTER_BITS * len;
         match self {
@@ -67,8 +72,8 @@ impl Row {
                     if width <= bits_below {
                         bits.grow(width);
                     } else {
-                        let most = Self::MOST_BITS * (bits.count_ones(..) + 1);
-                        if width > most {
+                        let wider = width.max(2 * bits.len());
+                        if wider > Self::MOST_BITS * (bits.count_ones(..) + 1) {
                             let mut ids: hashbrown::HashSet<u32> = bits
                                 .ones()
                                 .map(|x| u32::try_from(x).expect("id fits in u32"))
@@ -77,8 +82,7 @@ impl Row {
                             *self = Row::Hash(ids);
                             return true;
                         }
-                        // Doubling keeps the counting above rare.
-                        bits.grow(width.max(most.min(2 * bits.len())));
+                        bits.grow(wider);
                     }
                 }
                 return !bits.put(j as usize);
@@ -293,5 +297,65 @@ mod tests {
                 .into_iter()
                 .eq((0..4_000).chain([100_000]))
         );
+    }
+
+    /// Counting ids and changing form stay linear in the inserts, however the universe grows.
+    /// The work is read off the row: a bitset is only scanned when its width or form changes.
+    /// Sabotage: growing to `width` alone, or capping the growth at `ENTER_BITS`, fails.
+    #[test]
+    fn growing_rows_cost_a_constant_per_insert() {
+        fn form(row: &Row) -> (u8, usize) {
+            match row {
+                Row::Short(_) => (0, 0),
+                Row::Hash(_) => (1, 0),
+                Row::Bits(b) => (2, b.len()),
+            }
+        }
+        // Words scanned plus ids moved for `count` inserts, each chosen by `next` from the
+        // row and the number of ids so far, as (id, universe).
+        fn work(count: usize, mut next: impl FnMut(&Row, usize) -> (usize, usize)) -> usize {
+            let (mut row, mut work) = (Row::default(), 0);
+            for k in 0..count {
+                let (id, universe) = next(&row, k);
+                let before = form(&row);
+                assert!(row.insert(u32::try_from(id).expect("fits"), universe, 0));
+                let after = form(&row);
+                if before != after {
+                    work += before.1.div_ceil(64);
+                    if before.0 != after.0 {
+                        work += k;
+                    }
+                }
+            }
+            work
+        }
+        for count in [4_096, 65_536] {
+            for per_id in [16, 31, 32, 33, 48, 63, 64, 65, 100] {
+                let last = |_: &Row, k: usize| {
+                    let n = if k < 65 { k + 1 } else { per_id * (k + 1) };
+                    (n - 1, n)
+                };
+                let work = work(count, last);
+                assert!(
+                    work <= 8 * count,
+                    "{per_id} bits per id: {work} for {count}"
+                );
+            }
+            // The worst order: step just past every bitset, then fill up the hash set.
+            let (mut low, mut universe) = (0, 1);
+            let work = work(count, |row, _| {
+                if let Row::Bits(b) = row {
+                    universe = universe.max(b.len() + 1);
+                    (b.len(), universe)
+                } else {
+                    while row.contains(low) {
+                        low += 1;
+                    }
+                    universe = universe.max(low as usize + 1);
+                    (low as usize, universe)
+                }
+            });
+            assert!(work <= 8 * count, "worst order: {work} for {count}");
+        }
     }
 }

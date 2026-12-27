@@ -57,6 +57,7 @@ mod property_classify;
 mod property_closure;
 mod property_gaps;
 mod property_values;
+mod proven_rows;
 mod realize;
 pub mod repair;
 mod rss_probe;
@@ -107,6 +108,8 @@ pub use property_values::{
     DataPropertyValues, ObjectPropertyValues, inferred_data_property_values,
     inferred_object_property_values,
 };
+#[doc(hidden)]
+pub use proven_rows::skip_proven_searches_enabled;
 pub use realize::{
     InstanceDepthFallback, InstanceFlags, Realization, WitnessPruneReasons, instances_of,
     instances_of_internal, instances_of_reporting, instances_of_reporting_internal,
@@ -116,7 +119,6 @@ pub use realize::{
     realize_internal, realize_saturation_only, realize_saturation_only_internal,
 };
 pub use repair::{Repair, Repairs, find_repairs, find_repairs_prepared};
-#[doc(hidden)]
 pub use unlowered_guard::{CertifiedUnlowered, UnloweredReport, certified_unlowered};
 
 /// Run the standalone `ABox` consequence-based saturator on `ontology` and return

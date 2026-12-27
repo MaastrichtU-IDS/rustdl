@@ -1175,6 +1175,10 @@ pub struct ClassificationStats {
     /// of trusted. Non-vacuity signal — if this is 0 with the flag on, the gate
     /// never fired and any "no change" result proves nothing.
     pub label_cache_prunes_verified: usize,
+    /// `RUSTDL_SKIP_PROVEN_SEARCHES`: classes whose wedge search was skipped because their
+    /// saturation row is proved complete. Always 0 with the flag off. Diagnostic only: it
+    /// raises no completeness guarantee.
+    pub proven_rows: usize,
     /// Phase 1b snapshot cache: pairs where the snapshot-replay path
     /// was consulted (some verdict returned by `try_replay`, not `None`).
     /// Sum of `*_subsumed + *_not_subsumed + *_aborts + (replay stalls)`.
@@ -3433,7 +3437,7 @@ fn is_pure_el_impl(internal: &InternalOntology, skip_abox: bool) -> bool {
 /// of `r⁻` is symmetry of `r`, and treating `r⁻`'s occurrences as `r`'s can
 /// only over-approximate observability, i.e. admit fewer declarations.
 #[derive(Debug, Default)]
-struct BareRoleDecls {
+pub(crate) struct BareRoleDecls {
     /// `false` ⟹ every query answers "not inert", i.e. the exact pre-flag
     /// behaviour (the declarations keep kicking the ontology off the fast path).
     enabled: bool,
@@ -3442,7 +3446,7 @@ struct BareRoleDecls {
 }
 
 impl BareRoleDecls {
-    fn analyze(internal: &InternalOntology) -> Self {
+    pub(crate) fn analyze(internal: &InternalOntology) -> Self {
         if !crate::fragment_bare_decl_enabled() {
             return Self::default();
         }
@@ -4001,7 +4005,7 @@ fn is_derived_inverse_functional_max(
     )
 }
 
-fn is_saturator_axiom(
+pub(crate) fn is_saturator_axiom(
     ax: &Axiom,
     pool: &ConceptPool,
     functional_roles: &HashSet<Role>,
@@ -5552,6 +5556,33 @@ fn classify_top_down_internal_impl(
         } else {
             Vec::new()
         };
+    // `RUSTDL_SKIP_PROVEN_SEARCHES` (default OFF): classes whose saturation row is proved
+    // complete get it as their label oracle and skip the wedge search. See `proven_rows`.
+    let proven = if crate::label_heuristic_enabled() && crate::skip_proven_searches_enabled() {
+        let proven = crate::proven_rows::proven_rows(internal, &closure, global_deadline);
+        if std::env::var_os("RUSTDL_TRACE").is_some() {
+            eprintln!(
+                "classify: proven rows: {}/{n} classes certified in {} ms ({} had a \
+                 module inside the fragment{}){}",
+                proven.certified,
+                elapsed_ms(label_cache_start),
+                proven.candidates,
+                if proven.budget_spent {
+                    ", walk budget spent"
+                } else {
+                    ""
+                },
+                proven
+                    .refusal
+                    .map(|why| format!(" (refused: {why})"))
+                    .unwrap_or_default()
+            );
+        }
+        stats.proven_rows = proven.certified;
+        proven
+    } else {
+        crate::proven_rows::ProvenRows::default()
+    };
     let label_cache: Vec<crate::LabelOracle> = if crate::label_heuristic_enabled() {
         // Phase 8: cache-build deadline is independent of per_pair_timeout.
         // The per-pair budget (typically 200 ms) is too tight for the ~5%
@@ -5717,6 +5748,9 @@ fn classify_top_down_internal_impl(
             v
         };
         crate::par_map_collect(0..n, |i| {
+            if let Some(o) = proven.oracle(reported.class_id(i)) {
+                return o.clone();
+            }
             // Already decided by the escalation probe, at a budget whose VERDICT is
             // valid here — skip the rebuild. See the probe block for why a verdict
             // carries over and a timed-out `NoVerdict` does not (a #533 demotion is

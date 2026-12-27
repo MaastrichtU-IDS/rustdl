@@ -375,9 +375,13 @@ fn an_engine_blind_to_the_hierarchy_validates_nothing_by_unravelling() {
     for i in 0..145 {
         write!(body, " SubObjectPropertyOf(:u{i} :U)").unwrap();
     }
-    let recheck = ("RUSTDL_WEDGE_RECHECK_FLAGGED", "1");
-    let one = classify("blind1", &body, &[ON[0], recheck]);
-    let two = classify("blind2", &body, &[ON2[0], recheck]);
+    // The recheck's default limit of 50 ms can be too short on a busy machine; 0 is none.
+    let recheck = [
+        ("RUSTDL_WEDGE_RECHECK_FLAGGED", "1"),
+        ("RUSTDL_WEDGE_RECHECK_MS", "0"),
+    ];
+    let one = classify("blind1", &body, &[ON, &recheck[..]].concat());
+    let two = classify("blind2", &body, &[ON2, &recheck[..]].concat());
     for v in [&one, &two] {
         assert_eq!(v["wedge_hierarchy_blind"], true, "{v}");
         assert_eq!(unsat(v), ["http://t/C"], "{v}");

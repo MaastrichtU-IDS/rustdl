@@ -5801,8 +5801,10 @@ pub(crate) struct InvalidLabels {
     pub(crate) labels: std::collections::HashSet<owl_dl_core::ir::ClassId>,
     /// As [`LabelOracle::Sat`]'s: proved, so not affected.
     pub(crate) derived_sups: Vec<owl_dl_core::ir::ClassId>,
-    /// Pair tests spent on classes outside `labels`.
-    pub(crate) tests: std::sync::atomic::AtomicUsize,
+    /// The classes outside `labels` it was given a pair test for.
+    charged: std::sync::Mutex<std::collections::HashSet<owl_dl_core::ir::ClassId>>,
+    /// Whether the end of its allowance was recorded.
+    over: std::sync::atomic::AtomicBool,
 }
 
 /// #896: the work classify may put into wedge models found invalid, shared by the run.
@@ -5825,7 +5827,8 @@ pub(crate) struct InvalidModelRepair {
 impl InvalidModelRepair {
     /// The time retries may spend without a verdict before the run stops retrying. A
     /// retry that decides costs nothing here, so only a run whose retries keep failing is
-    /// stopped, and the cost of that is bounded whatever the number of pairs.
+    /// stopped. A soft limit: a retry is charged when it ends, so those already running
+    /// (one per thread) still add their own budgets.
     const MAX_WASTED: std::time::Duration = std::time::Duration::from_secs(20);
     /// Pair tests one class without a usable model may cause. The main tableau's own
     /// model normally replaces the invalid one, and then no class needs these.
@@ -5835,6 +5838,23 @@ impl InvalidModelRepair {
     /// failed this often on them the rest would most likely spend their budgets too
     /// (`ore_ont_9662`: 72 pairs of one class, none decided).
     const MAX_CLASS_CUTS: u32 = 4;
+
+    /// The budget for `class`'s own main-tableau probe, `None` to leave it undecided.
+    /// `budget` is the probe's usual limit; where there is one it is raised to `recheck`,
+    /// since this probe settles the class and gives the labels for all its pairs.
+    /// `global`: the run has a deadline. With no limit at all, nothing is refused.
+    pub(crate) fn class_budget(
+        &self,
+        class: owl_dl_core::ir::ClassId,
+        budget: Option<std::time::Duration>,
+        recheck: Option<std::time::Duration>,
+        global: bool,
+    ) -> Option<Option<std::time::Duration>> {
+        if (budget.is_some() || global) && !self.may_retry(class) {
+            return None;
+        }
+        Some(budget.map(|b| recheck.map_or(b, |r| b.max(r))))
+    }
 
     /// Whether to put another retry into `class`.
     pub(crate) fn may_retry(&self, class: owl_dl_core::ir::ClassId) -> bool {
@@ -5884,21 +5904,43 @@ pub(crate) enum InvalidPair {
 }
 
 impl InvalidLabels {
-    /// A class in the graph's labels is always tested, as with a trusted model.
-    /// `unlimited`: the caller set no time limit at all, so nothing is cut here either.
+    /// A class in the graph's labels is always tested, as with a trusted model. Any other
+    /// is charged once, whichever pass asks and however often. `unlimited`: the caller set
+    /// no time limit at all, so nothing is cut here either.
     pub(crate) fn next_pair(&self, sup: owl_dl_core::ir::ClassId, unlimited: bool) -> InvalidPair {
         if unlimited || self.labels.contains(&sup) {
             return InvalidPair::Test;
         }
-        let used = self
-            .tests
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        match used.cmp(&InvalidModelRepair::MAX_CLASS_TESTS) {
-            std::cmp::Ordering::Less => InvalidPair::Test,
-            std::cmp::Ordering::Equal => InvalidPair::RecordCut,
-            std::cmp::Ordering::Greater => InvalidPair::Skip,
+        let mut charged = self
+            .charged
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if charged.contains(&sup) {
+            return InvalidPair::Test;
+        }
+        if charged.len() < InvalidModelRepair::MAX_CLASS_TESTS {
+            charged.insert(sup);
+            return InvalidPair::Test;
+        }
+        if self.over.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            InvalidPair::Skip
+        } else {
+            InvalidPair::RecordCut
         }
     }
+}
+
+/// Where the labels of a [`LabelOracle::Sat`] come from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LabelOrigin {
+    /// A wedge `Sat`, trusted: a prune on it counts in `trusted_sat_refutations`.
+    Wedge,
+    /// A row certified by [`mod@crate::proven_rows`]: exact, so nothing decided from it is
+    /// trusted or verified.
+    ProvenRow,
+    /// #896: the main tableau's own model, in place of an invalid wedge one. No wedge
+    /// `Sat`, so not counted as one, but not exempt from verification either.
+    MainTableau,
 }
 
 /// Per-class label heuristic oracle. Built by `HyperCache::classify_labels`
@@ -5933,9 +5975,7 @@ pub(crate) enum LabelOracle {
         /// only: classify lists the classes it answers satisfiable from such an oracle in
         /// `wedge_block_validation.flagged_sat_classes`. Always `false` with the flag off.
         block_flagged: bool,
-        /// The labels are a row certified by [`mod@crate::proven_rows`], not a wedge model:
-        /// exact, so nothing decided from them is a trusted wedge `Sat`.
-        proven: bool,
+        origin: LabelOrigin,
     },
     /// C is unsatisfiable (every model omits C). Orchestrator returns
     /// `true` for every (C, D) — unsat classes vacuously subsume all.
@@ -6582,9 +6622,7 @@ impl DPrimeWorker {
         // SAFETY: the Arc allocation is stable and immutable. The engine is
         // stored only in this worker, which owns the Arc and drops `bases`
         // before it.
-        let mut e = unsafe { &*std::sync::Arc::as_ptr(&self.cache) }
-            .build_seeded_engine()
-            .with_untrusted_sat();
+        let mut e = unsafe { &*std::sync::Arc::as_ptr(&self.cache) }.build_seeded_engine();
         // #675: the base runs without the nominal-parent guard and its merge rule. Its
         // `Sat` certifies nothing, an `Unsat` is sound either way, and the merge rule
         // keeps individuals live, which made the open-disjunction gate below drop the
@@ -6801,6 +6839,9 @@ impl Drop for HyperCache {
 pub(crate) struct HyperCache {
     /// #896 [`wedge_distrust_invalid_enabled`], read once.
     distrust_invalid: bool,
+    /// #896 [`owl_dl_tableau::wedge_check_unravelling_enabled`], read once. Off where the
+    /// engines are blind to the role hierarchy.
+    check_unravelling: bool,
     /// Validate classify label probes even when process-wide diagnostics are off.
     recheck_flagged: bool,
     /// The caller's overall limit (classify's global deadline, a query's own
@@ -7104,6 +7145,12 @@ fn build_value_disjoint(
     values
 }
 
+/// Whether a classify wedge without Layer A misses something of the role hierarchy: it
+/// relates at least one role to another (its signed closure exceeds the reflexive one).
+fn blind_to_hierarchy(layer_a: bool, sub_roles: &RoleHierarchy) -> bool {
+    !layer_a && sub_roles.signed_max_closure() > 1
+}
+
 impl HyperCache {
     /// Give `engine`, built over [`Self::clauses`] and any clauses after them, the
     /// value-derived disjointness those clauses leave out.
@@ -7120,7 +7167,16 @@ impl HyperCache {
     /// Layer A is off and the role hierarchy relates at least one role to
     /// another (the signed closure is larger than the reflexive one).
     pub(crate) fn hierarchy_blind(&self) -> bool {
-        !self.layer_a && self.sub_roles.signed_max_closure() > 1
+        blind_to_hierarchy(self.layer_a, &self.sub_roles)
+    }
+
+    /// #896: have an engine whose `Sat` will be trusted check its graph.
+    fn check_model(&self, engine: &mut owl_dl_tableau::hyper::HyperEngine<'_>) {
+        if self.check_unravelling {
+            engine.enable_unravelling_check();
+        } else if self.distrust_invalid {
+            engine.enable_block_validation();
+        }
     }
 
     /// #353: clauses the wedge's matcher refuses, which therefore never fire.
@@ -7534,6 +7590,8 @@ impl HyperCache {
             sup_neg,
             fresh_q,
             distrust_invalid: wedge_distrust_invalid_enabled(),
+            check_unravelling: owl_dl_tableau::wedge_check_unravelling_enabled()
+                && !blind_to_hierarchy(layer_a, &sub_roles),
             recheck_flagged: wedge_recheck_flagged_enabled(),
             hard_deadline: None,
             base_indexes,
@@ -8021,6 +8079,7 @@ impl HyperCache {
                 if crate::hyper_shadow_dep_probe_enabled() {
                     engine = engine.with_shadow_dep_probe(true);
                 }
+                self.check_model(&mut engine);
                 engine
             },
             depth,
@@ -8281,6 +8340,7 @@ impl HyperCache {
                 if self.recheck_flagged {
                     engine.enable_block_validation();
                 }
+                self.check_model(&mut engine);
                 engine
             },
             HYPER_WEDGE_DEPTH,
@@ -8353,7 +8413,7 @@ impl HyperCache {
                                         derived_sups,
                                         abox_blind: true,
                                         block_flagged,
-                                        proven: false,
+                                        origin: LabelOrigin::Wedge,
                                     });
                                 }
                                 _ => {}
@@ -8364,7 +8424,7 @@ impl HyperCache {
                             derived_sups,
                             abox_blind,
                             block_flagged,
-                            proven: false,
+                            origin: LabelOrigin::Wedge,
                         })
                     })
             }
@@ -9419,6 +9479,9 @@ pub(crate) struct ConsistencyCache {
     blocks_rejected: std::sync::atomic::AtomicU64,
     /// #896: this cache reached a `Sat` whose graph is not a model.
     invalid_model: std::sync::atomic::AtomicBool,
+    /// #896, as [`HyperCache`]'s. These engines always have the role hierarchy.
+    distrust_invalid: bool,
+    check_unravelling: bool,
     /// The deeper guarded pass found a candidate requiring #661 verification.
     /// Never a consistency verdict, and only valid for this exact input.
     retry_candidate: std::sync::OnceLock<()>,
@@ -9533,6 +9596,8 @@ impl ConsistencyCache {
             refire_cut: std::sync::atomic::AtomicBool::new(false),
             blocks_rejected: std::sync::atomic::AtomicU64::new(0),
             invalid_model: std::sync::atomic::AtomicBool::new(false),
+            distrust_invalid: wedge_distrust_invalid_enabled(),
+            check_unravelling: owl_dl_tableau::wedge_check_unravelling_enabled(),
             retry_candidate: std::sync::OnceLock::new(),
             hard_deadline: None,
             #[cfg(test)]
@@ -9654,6 +9719,7 @@ impl ConsistencyCache {
         let (verdict, mut engine) = owl_dl_tableau::hyper::HyperEngine::probe_with_fallback(
             || {
                 let mut engine = self.build_seeded_engine();
+                self.check_model(&mut engine);
                 if owl_dl_tableau::seeded_fixpoint_uncapped_enabled() {
                     engine = engine.with_deadline_bounded_fixpoint();
                 }
@@ -9715,19 +9781,38 @@ impl ConsistencyCache {
         )
     }
 
+    /// #896: have an engine whose `Sat` will be trusted check its graph. D′'s does not:
+    /// only its `Unsat` is taken, and its labels only widen the candidates.
+    fn check_model(&self, engine: &mut owl_dl_tableau::hyper::HyperEngine<'_>) {
+        if self.check_unravelling {
+            engine.enable_unravelling_check();
+        } else if self.distrust_invalid {
+            engine.enable_block_validation();
+        }
+    }
+
     /// #896: whether `verdict` is a `Sat` whose graph is not a model
-    /// ([`wedge_distrust_invalid_enabled`]), remembered on the cache.
-    fn note_invalid_model(
+    /// ([`wedge_distrust_invalid_enabled`]).
+    fn is_invalid_model(
         &self,
         engine: &owl_dl_tableau::hyper::HyperEngine<'_>,
         verdict: owl_dl_tableau::hyper::HyperResult,
     ) -> bool {
         use owl_dl_tableau::hyper::{BlockExitVerdict, HyperResult};
-        let invalid = wedge_distrust_invalid_enabled()
-            && engine.last_block_verdict() == Some(BlockExitVerdict::Invalid);
+        let invalid =
+            self.distrust_invalid && engine.last_block_verdict() == Some(BlockExitVerdict::Invalid);
         #[cfg(test)]
         let invalid = invalid || invalid_model_tests::FORCE_INVALID.get();
-        let invalid = invalid && verdict == HyperResult::Sat;
+        invalid && verdict == HyperResult::Sat
+    }
+
+    /// [`Self::is_invalid_model`], remembered on the cache.
+    fn note_invalid_model(
+        &self,
+        engine: &owl_dl_tableau::hyper::HyperEngine<'_>,
+        verdict: owl_dl_tableau::hyper::HyperResult,
+    ) -> bool {
+        let invalid = self.is_invalid_model(engine, verdict);
         if invalid {
             self.invalid_model
                 .store(true, std::sync::atomic::Ordering::Relaxed);
@@ -9863,7 +9948,8 @@ impl ConsistencyCache {
     /// entailed. Adds `{a}(X) ∧ {b}(X) → ⊥`, the encoding
     /// [`push_different_individuals_disjoint`] uses for `DifferentIndividuals`, to the
     /// clause set and runs the same engine as [`Self::decide`]. Only a witnessed
-    /// `Unsat` means `a = b`; `Sat`, `Stalled` and a deadline mean "not shown".
+    /// `Unsat` means `a = b`; `Sat`, `Stalled` and a deadline mean "not shown". A `Sat`
+    /// whose graph is not a model (#896) comes back as `Stalled`.
     pub(crate) fn distinct_clashes(
         &self,
         a: owl_dl_core::ir::IndividualId,
@@ -9882,18 +9968,24 @@ impl ConsistencyCache {
         });
         let build = || {
             let mut engine = self.build_seeded_engine_over(&clauses);
+            self.check_model(&mut engine);
             if owl_dl_tableau::seeded_fixpoint_uncapped_enabled() {
                 engine = engine.with_deadline_bounded_fixpoint();
             }
             engine
         };
-        owl_dl_tableau::hyper::HyperEngine::probe_with_fallback(
+        let (verdict, engine) = owl_dl_tableau::hyper::HyperEngine::probe_with_fallback(
             build,
             HYPER_WEDGE_DEPTH,
             deadline,
             self.hard_deadline,
-        )
-        .0
+        );
+        // #896: no model shows `a ≠ b` possible, so the pair stays undecided. Not
+        // remembered on the cache: this is not the KB's own model.
+        if self.is_invalid_model(&engine, verdict) {
+            return owl_dl_tableau::hyper::HyperResult::Stalled;
+        }
+        verdict
     }
 
     /// One `ABox` witness model → each individual's COMPLETE atomic-class type
@@ -9923,7 +10015,11 @@ impl ConsistencyCache {
     ) -> Option<WedgeWitness> {
         use owl_dl_tableau::hyper::HyperResult;
         let (verdict, mut engine) = owl_dl_tableau::hyper::HyperEngine::probe_with_fallback(
-            || self.build_seeded_engine(),
+            || {
+                let mut engine = self.build_seeded_engine();
+                self.check_model(&mut engine);
+                engine
+            },
             HYPER_WEDGE_DEPTH,
             deadline,
             self.hard_deadline,
@@ -12228,6 +12324,9 @@ mod invalid_model_tests {
         /// The main-tableau check that follows has no budget.
         pub(super) static NO_RECHECK: std::cell::Cell<bool> =
             const { std::cell::Cell::new(false) };
+        /// `main_tableau_sat_is_model` was asked on this thread.
+        pub(super) static SAT_IS_MODEL_ASKED: std::cell::Cell<bool> =
+            const { std::cell::Cell::new(false) };
     }
 
     /// Consistent, outside the EL fragment, with an `ABox`.
@@ -12364,13 +12463,71 @@ mod invalid_model_tests {
             ..InvalidLabels::default()
         };
         let max = InvalidModelRepair::MAX_CLASS_TESTS;
-        for _ in 0..max {
-            assert_eq!(labels.next_pair(id(1), false), InvalidPair::Test);
+        let last = u32::try_from(max).expect("small") + 99;
+        for i in 100..=last {
+            // Charged once, however often it is asked.
+            assert_eq!(labels.next_pair(id(i), false), InvalidPair::Test);
+            assert_eq!(labels.next_pair(id(i), false), InvalidPair::Test);
         }
         assert_eq!(labels.next_pair(id(1), false), InvalidPair::RecordCut);
         assert_eq!(labels.next_pair(id(1), false), InvalidPair::Skip);
+        assert_eq!(labels.next_pair(id(2), false), InvalidPair::Skip);
         assert_eq!(labels.next_pair(id(7), false), InvalidPair::Test);
+        assert_eq!(labels.next_pair(id(100), false), InvalidPair::Test);
         assert_eq!(labels.next_pair(id(1), true), InvalidPair::Test);
+    }
+
+    #[test]
+    fn a_class_probe_keeps_its_budget_and_every_deadline_bounds_the_retries() {
+        let id = owl_dl_core::ir::ClassId::new;
+        let ms = std::time::Duration::from_millis;
+        let repair = InvalidModelRepair::default();
+        let budget = |b, r, global| repair.class_budget(id(1), b, r, global);
+        assert_eq!(budget(Some(ms(5)), Some(ms(9)), false), Some(Some(ms(9))));
+        assert_eq!(budget(Some(ms(9)), Some(ms(5)), false), Some(Some(ms(9))));
+        // `RUSTDL_WEDGE_RECHECK_MS=0`: no raise, but still a limit.
+        assert_eq!(budget(Some(ms(5)), None, false), Some(Some(ms(5))));
+        assert_eq!(budget(None, Some(ms(9)), true), Some(None));
+        let start = std::time::Instant::now().checked_sub(InvalidModelRepair::MAX_WASTED);
+        repair.note_cut(id(3), start.expect("up longer than that"));
+        assert_eq!(budget(Some(ms(5)), None, false), None);
+        assert_eq!(budget(None, None, true), None, "a global limit alone");
+        assert_eq!(budget(None, None, false), Some(None), "no limit at all");
+    }
+
+    #[test]
+    fn an_invalid_model_does_not_show_two_individuals_can_differ() {
+        use owl_dl_tableau::hyper::HyperResult;
+        let i = internal();
+        let ind = |n: &str| {
+            let iri = format!("http://ex/#{n}");
+            i.vocabulary.individual_id(&iri).expect("individual")
+        };
+        let cache = ConsistencyCache::build(&wedge_input(&i));
+        let run = || cache.distinct_clashes(ind("i"), ind("j"), None);
+        assert_eq!(run(), HyperResult::Sat);
+        assert_eq!(forced(false, run), HyperResult::Stalled);
+        assert!(!cache.invalid_model(), "not a model of the KB itself");
+    }
+
+    #[test]
+    fn a_run_without_invalid_models_does_not_ask_about_the_main_tableau() {
+        let src = SRC.replace(
+            "ClassAssertion(:C :i) ObjectPropertyAssertion(:r :i :j)",
+            "",
+        );
+        let (onto, _): (SetOntology<RcStr>, _) = horned_owl::io::ofn::reader::read(
+            &mut std::io::Cursor::new(src),
+            ParserConfiguration::default(),
+        )
+        .expect("parse");
+        let internal = convert_ontology(&onto).expect("convert");
+        let c = classify::classify_top_down_internal(&internal, None, None).expect("classify");
+        assert!(
+            c.stats().wedge_sat_probe_hits > 0,
+            "the wedge must have run"
+        );
+        assert!(!SAT_IS_MODEL_ASKED.get());
     }
 }
 
@@ -15959,6 +16116,8 @@ impl PreparedOntology {
     /// usual sound one. Read off the prepared ontology's blocking profile, as
     /// `RUSTDL_BLOCKING_REGIME_REPORT` prints it.
     pub(crate) fn main_tableau_sat_is_model(&self) -> bool {
+        #[cfg(test)]
+        invalid_model_tests::SAT_IS_MODEL_ASKED.set(true);
         let (chains, inverse_reading) = self.built_blocking_profile().summary();
         let lifted = self
             .blocking_profile

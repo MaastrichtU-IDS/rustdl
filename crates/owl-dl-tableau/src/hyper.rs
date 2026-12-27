@@ -1338,8 +1338,9 @@ pub struct HyperEngine<'c> {
     /// every top-level `Sat` and count the verdict ([`crate::wedge_block_validation`]).
     /// Diagnostic only: it decides nothing (its cost can move a deadline cut).
     block_validate: bool,
-    /// #896 `RUSTDL_WEDGE_DISTRUST_INVALID=2` (default OFF), cached: where the block check
-    /// has no answer, walk the unravelling ([`unravel`]). The caller acts on the verdict.
+    /// #896 `RUSTDL_WEDGE_DISTRUST_INVALID=2` (default OFF): where the block check has no
+    /// answer, walk the unravelling ([`unravel`]). Set by the caller, which acts on the
+    /// verdict ([`Self::enable_unravelling_check`]).
     check_unravelling: bool,
     /// The clause-set facts `block_validate` reads, built at the first check and again
     /// when clauses were appended.
@@ -3309,9 +3310,8 @@ impl<'c> HyperEngine<'c> {
             shadow_scan: false,
             dropped_time: std::time::Duration::ZERO,
             equal_parent_labels: crate::wedge_equal_parent_labels_enabled(),
-            block_validate: crate::wedge_block_validate_enabled()
-                || crate::wedge_distrust_invalid_enabled(),
-            check_unravelling: crate::wedge_check_unravelling_enabled(),
+            block_validate: crate::wedge_block_validate_enabled(),
+            check_unravelling: false,
             block_validate_index: None,
             last_block_verdict: None,
             nn_guard: crate::wedge_nn_guard_enabled(),
@@ -3464,9 +3464,8 @@ impl<'c> HyperEngine<'c> {
             shadow_scan: false,
             dropped_time: std::time::Duration::ZERO,
             equal_parent_labels: crate::wedge_equal_parent_labels_enabled(),
-            block_validate: crate::wedge_block_validate_enabled()
-                || crate::wedge_distrust_invalid_enabled(),
-            check_unravelling: crate::wedge_check_unravelling_enabled(),
+            block_validate: crate::wedge_block_validate_enabled(),
+            check_unravelling: false,
             block_validate_index: None,
             last_block_verdict: None,
             nn_guard: crate::wedge_nn_guard_enabled(),
@@ -7500,9 +7499,8 @@ impl<'c> HyperEngine<'c> {
             shadow_scan: false,
             dropped_time: std::time::Duration::ZERO,
             equal_parent_labels: crate::wedge_equal_parent_labels_enabled(),
-            block_validate: crate::wedge_block_validate_enabled()
-                || crate::wedge_distrust_invalid_enabled(),
-            check_unravelling: crate::wedge_check_unravelling_enabled(),
+            block_validate: crate::wedge_block_validate_enabled(),
+            check_unravelling: false,
             block_validate_index: None,
             last_block_verdict: None,
             nn_guard: crate::wedge_nn_guard_enabled(),
@@ -7804,13 +7802,12 @@ impl<'c> HyperEngine<'c> {
         self.block_validate = true;
     }
 
-    /// #896: this engine's `Sat` is no evidence (D′ only takes its `Unsat`, and widens
-    /// candidates with its labels), so `RUSTDL_WEDGE_DISTRUST_INVALID` does not check it.
-    #[must_use]
-    pub fn with_untrusted_sat(mut self) -> Self {
-        self.block_validate = crate::wedge_block_validate_enabled();
-        self.check_unravelling = false;
-        self
+    /// #896: also walk the unravelling where the block check has no answer. Only for an
+    /// engine that has the whole role hierarchy: the walk matches role atoms with it, so a
+    /// blind engine misses violations and would call its graph a model.
+    pub fn enable_unravelling_check(&mut self) {
+        self.block_validate = true;
+        self.check_unravelling = true;
     }
 
     /// #661: the verdict of `RUSTDL_WEDGE_BLOCK_VALIDATE` at the last top-level `Sat` of

@@ -487,8 +487,8 @@ pub(crate) struct DistrustedModelsJson {
     pub(crate) classes: usize,
     /// Pairs whose countermodel was dropped.
     pub(crate) pairs: usize,
-    /// Of both, how many the main tableau left undecided. Non-zero implies `incomplete`,
-    /// except where `RUSTDL_UNSAT_PROBE_CUT_INCOMPLETE=0` drops a class's cut.
+    /// Of both, how many the main tableau left undecided, tried or not. Non-zero implies
+    /// `incomplete`.
     pub(crate) undecided: usize,
 }
 

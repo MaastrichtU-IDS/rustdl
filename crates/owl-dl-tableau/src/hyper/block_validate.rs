@@ -128,8 +128,9 @@ pub(super) struct ValidateIndex {
     /// Clauses with no match plan: the completeness check cannot read them.
     unplanned: bool,
     /// #896: per clause from `first` on, how many occurrences on the path from its centre
-    /// towards the root (the centre included) it can read ([`Self::need_of`]).
-    needs: Vec<u8>,
+    /// towards the root (the centre included) it can read ([`Self::need_of`]). Only the
+    /// unravelling check asks, so it is built then.
+    needs: std::sync::OnceLock<Vec<u8>>,
     first: usize,
 }
 
@@ -213,10 +214,21 @@ impl ValidateIndex {
     }
 
     /// See [`Self::needs`].
-    pub(super) fn need(&self, ci: usize) -> usize {
+    pub(super) fn need(&self, engine: &HyperEngine<'_>, ci: usize) -> usize {
         match &self.prefix {
-            Some(p) if ci < self.first => p.need(ci),
-            _ => usize::from(self.needs[ci - self.first]),
+            Some(p) if ci < self.first => p.need(engine, ci),
+            _ => {
+                let needs = self.needs.get_or_init(|| {
+                    (self.first..self.nclauses)
+                        .map(|ci| {
+                            engine
+                                .match_plan(ci)
+                                .map_or(0, |plan| Self::need_of(plan, &engine.clause(ci).head))
+                        })
+                        .collect()
+                });
+                usize::from(needs[ci - self.first])
+            }
         }
     }
 
@@ -274,16 +286,11 @@ impl ValidateIndex {
             by_anchor: HashMap::new(),
             unanchored: Vec::new(),
             unplanned: false,
-            needs: Vec::with_capacity(ids.len()),
+            needs: std::sync::OnceLock::new(),
             first: ids.start,
         };
         for ci in ids {
             let cl = engine.clause(ci);
-            ix.needs.push(
-                engine
-                    .match_plan(ci)
-                    .map_or(0, |plan| Self::need_of(plan, &cl.head)),
-            );
             match engine.match_plan(ci) {
                 None => {
                     ix.not_star = true;

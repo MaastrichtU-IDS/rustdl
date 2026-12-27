@@ -2185,6 +2185,13 @@ fn write_classification<W: Write>(out: &mut W, h: &Classification) -> std::io::R
         stats.label_cache_misses,
         stats.label_cache_prunes_verified,
     )?;
+    if stats.tableau_model_pruned > 0 {
+        writeln!(
+            out,
+            "# main-tableau models in place of invalid ones: pruned={}",
+            stats.tableau_model_pruned
+        )?;
+    }
     if !stats.proven_rows.is_empty() {
         writeln!(
             out,

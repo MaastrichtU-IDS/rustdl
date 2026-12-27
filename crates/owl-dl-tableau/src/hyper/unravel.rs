@@ -256,7 +256,7 @@ impl Walk<'_, '_> {
             }
             self.step()?;
             let todo = self.candidates(ix, n, roots.contains(&n))?;
-            let need = todo.iter().map(|&ci| ix.need(ci)).max();
+            let need = todo.iter().map(|&ci| ix.need(self.e, ci)).max();
             self.needs[n.index()] = need.unwrap_or(1).max(1);
             self.todo[n.index()] = todo;
             let kids = &self.links(self.read_as[n.index()])?.kids;
@@ -340,7 +340,7 @@ impl Walk<'_, '_> {
         }
         for k in 0..self.todo[ctx[0].index()].len() {
             let ci = self.todo[ctx[0].index()][k];
-            if !fresh[ix.need(ci).max(1) - 1] {
+            if !fresh[ix.need(self.e, ci).max(1) - 1] {
                 continue;
             }
             self.step()?;

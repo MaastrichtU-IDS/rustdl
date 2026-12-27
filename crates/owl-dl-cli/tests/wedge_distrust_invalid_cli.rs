@@ -351,3 +351,93 @@ fn a_cut_is_reported_as_incomplete() {
         assert!(unsat(&v).is_empty(), "{name}: {v}");
     }
 }
+
+/// The review's frame: two `S0` successors in `P` and an `Sq` one below `R⁻`. The
+/// violation shows only on the unravelled model, and `C` is empty.
+const WIDE: &str = "SubClassOf(:C ObjectMinCardinality(2 :S0 :P))
+    SubClassOf(:C ObjectSomeValuesFrom(:Sq :P))
+    SubObjectPropertyOf(:Sq ObjectInverseOf(:R))
+    DisjointClasses(:C :Z)
+    SubClassOf(:P ObjectSomeValuesFrom(:U :A0))
+    SubClassOf(:A0 ObjectSomeValuesFrom(:W0 :DA0))
+    SubClassOf(ObjectSomeValuesFrom(:U ObjectSomeValuesFrom(:W0 owl:Thing))
+        ObjectAllValuesFrom(:R :Z))
+    SubClassOf(:C ObjectAllValuesFrom(:t ObjectComplementOf(:P)))
+    SymmetricObjectProperty(:U)";
+
+/// With enough subproperties of `U` the engine is not given the role hierarchy. A walk
+/// that cannot match by it must not call the graph a model, which would also take away the
+/// recheck.
+#[test]
+fn an_engine_blind_to_the_hierarchy_validates_nothing_by_unravelling() {
+    use std::fmt::Write;
+    let mut body = WIDE.to_owned();
+    for i in 0..145 {
+        write!(body, " SubObjectPropertyOf(:u{i} :U)").unwrap();
+    }
+    let recheck = ("RUSTDL_WEDGE_RECHECK_FLAGGED", "1");
+    let one = classify("blind1", &body, &[ON[0], recheck]);
+    let two = classify("blind2", &body, &[ON2[0], recheck]);
+    for v in [&one, &two] {
+        assert_eq!(v["wedge_hierarchy_blind"], true, "{v}");
+        assert_eq!(unsat(v), ["http://t/C"], "{v}");
+    }
+    let validated = |v: &serde_json::Value| v["wedge_block_validation"]["validated"].as_u64();
+    assert_eq!(validated(&one), validated(&two));
+    // Not blind: the walk finds the violation by itself.
+    let v = classify("seeing", WIDE, ON2);
+    assert_eq!(unsat(&v), ["http://t/C"], "{v}");
+}
+
+/// `WIDE` with three more names for each of `A0`, `DA0`, `P` and `Z`. The declarations
+/// matter: they fix the order in which the wedge finds its (invalid) model.
+const NODE_CAP: &str = include_str!("fixtures/wedge_distrust_invalid/node_cap.txt");
+
+/// A class repair cut by the node cap, with no deadline and the older marker switched off.
+#[test]
+fn a_class_repair_cut_without_a_deadline_is_reported() {
+    let env = [
+        ON2[0],
+        ("RUSTDL_MAX_NODES", "1"),
+        ("RUSTDL_UNSAT_PROBE_CUT_INCOMPLETE", "0"),
+    ];
+    for args in [UNLIMITED, &["--pair-timeout-ms", "1000"]] {
+        let v = run("classify", "node_cap", NODE_CAP, args, &env);
+        assert!(unsat(&v).is_empty(), "the cap must cut: {v}");
+        assert_eq!(distrusted(&v, "classes"), 1, "{v}");
+        assert_eq!(distrusted(&v, "undecided"), 1, "{v}");
+        assert_eq!(v["incomplete"], true, "{v}");
+    }
+}
+
+/// Every wedge `Sat` is dropped here, so nothing rests on one: prunes on the main
+/// tableau's models are not trusted wedge refutations.
+#[test]
+fn prunes_on_the_main_tableaus_models_are_not_trusted_refutations() {
+    let body = format!(
+        "{MERGED_BLOCKER} SubClassOf(:C0 ObjectMinCardinality(2 ObjectInverseOf(:r0) :Z))
+         SubClassOf(:C0 ObjectUnionOf(:Y :Z)) DisjointClasses(:Y :Z)"
+    );
+    let env = [ON2[0], ("RUSTDL_SKIP_PROVEN_SEARCHES", "1")];
+    let v = classify("replaced", &body, &env);
+    let exits = &v["wedge_block_validation"];
+    assert_eq!(exits["sat_exits"], exits["invalid"], "{v}");
+    assert!(distrusted(&v, "classes") > 0, "{v}");
+    assert_eq!(v["trusted_sat_refutations"], 0, "{v}");
+}
+
+/// Snapshot replay takes both answers from a graph nobody checked. Its false `A ⊑ B` is a
+/// known defect of that opt-in; it must not be reached here.
+#[test]
+fn snapshot_replay_is_not_used() {
+    let body = "SubClassOf(:A ObjectUnionOf(:B :C)) SubClassOf(:D :B)";
+    let snap = [
+        ("RUSTDL_SNAPSHOT_CAPTURE", "1"),
+        ("RUSTDL_LABEL_HEURISTIC", "0"),
+        ("RUSTDL_UNSAT_VIA_LABELS", "0"),
+    ];
+    for on in [ON[0], ON2[0]] {
+        let v = classify("snapshot", body, &[&snap[..], &[on]].concat());
+        assert!(!has(&v, "A", "B") && has(&v, "D", "B"), "{v}");
+    }
+}

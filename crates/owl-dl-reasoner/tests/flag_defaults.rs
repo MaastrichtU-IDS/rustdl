@@ -389,8 +389,9 @@ fn expected() -> Vec<FlagRow> {
             owl_dl_tableau::wedge_distrust_invalid_enabled,
             false,
         ),
+        // Its level 2.
         (
-            "RUSTDL_WEDGE_DISTRUST_INVALID=2",
+            "RUSTDL_WEDGE_DISTRUST_INVALID",
             owl_dl_tableau::wedge_check_unravelling_enabled,
             false,
         ),

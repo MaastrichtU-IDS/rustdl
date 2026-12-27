@@ -20,6 +20,10 @@ use std::{
 mod certificate;
 #[cfg(test)]
 mod certificate_tests;
+#[cfg(test)]
+mod direct;
+#[cfg(test)]
+mod direct_tests;
 mod search;
 #[cfg(test)]
 mod tests;

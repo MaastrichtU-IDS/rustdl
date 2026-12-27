@@ -3042,7 +3042,9 @@ impl WorklistEngine {
             if role_in_r2 {
                 // This fact is the tail; pair with heads whose
                 // target has fact.sub as a subsumer.
-                let pair = self.facts.pair_id(sup, fact.target);
+                // Looked up at the first head: without one there is no such fact, and its
+                // pair would only take space (chains × tails of them).
+                let mut pair: Option<PairId> = None;
                 for &cand in candidates.iter().chain(std::iter::once(&fact.sub)) {
                     // Facts added below can have `cand` as target; they get their own turn.
                     for i in 0..self.facts.with_target(cand).len() {
@@ -3050,6 +3052,8 @@ impl WorklistEngine {
                         if !self.is_sub_role(head_role, r1) {
                             continue;
                         }
+                        let pair =
+                            *pair.get_or_insert_with(|| self.facts.pair_id(sup, fact.target));
                         if self.facts.has(head_sub, pair) {
                             self.work += 1;
                             continue;
@@ -8851,6 +8855,42 @@ mod tests {
             local_runs += usize::from(local && at_once.2.len() > 15);
         }
         assert!(local_runs > 60, "only {local_runs} runs used local chains");
+    }
+
+    /// Every pair id belongs to a fact.  Tails of a chain without a head used to get one per
+    /// chain: `k` chains and `k` tails took `k²`.
+    /// Sabotage: looking the pair up before the heads in `process_fact` fails.
+    #[test]
+    fn chains_without_heads_take_no_pair_ids() {
+        use std::fmt::Write as _;
+        let k = 24;
+        for heads in ["", "SubClassOf(:B ObjectSomeValuesFrom(:p :A))"] {
+            let mut src = format!("{HEADER}Ontology({heads}\n");
+            for i in 0..k {
+                let _ = writeln!(
+                    src,
+                    "SubObjectPropertyOf(ObjectPropertyChain(:p :q) :s{i}) \
+                     SubClassOf(:A ObjectSomeValuesFrom(:q :T{i}))"
+                );
+            }
+            src.push(')');
+            let internal = parse_internal(&src);
+            for local in [true, false] {
+                let mut engine = prepared_engine(&internal);
+                engine.chains_local = local;
+                engine.seed(&internal);
+                engine.run();
+                let used: HashSet<(RoleId, ClassId)> =
+                    engine.facts.iter().map(|f| (f.role, f.target)).collect();
+                assert_eq!(
+                    engine.facts.pair_count(),
+                    used.len(),
+                    "{heads} local={local}"
+                );
+                let derived = if heads.is_empty() { 0 } else { 1 + k * k };
+                assert_eq!(used.len(), k + derived);
+            }
+        }
     }
 
     /// Long lists take the partner lookup: same conjunctions, same order as testing each.

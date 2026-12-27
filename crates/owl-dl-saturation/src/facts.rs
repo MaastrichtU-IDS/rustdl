@@ -49,6 +49,11 @@ impl FactStore {
         self.all.len()
     }
 
+    #[cfg(test)]
+    pub(crate) fn pair_count(&self) -> usize {
+        self.pairs.len()
+    }
+
     /// The id of `(role, target)`, assigned on first use.
     pub(crate) fn pair_id(&mut self, role: RoleId, target: ClassId) -> PairId {
         *self.pair_ids.entry((role, target)).or_insert_with(|| {

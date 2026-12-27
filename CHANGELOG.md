@@ -14,6 +14,14 @@ All notable changes to rustdl are documented here. Format is based on
   query without a search.
 
 ### Fixed
+- Mark the classes that require an empty filler as empty whichever engine proved
+  the filler empty, also when the two complex-disjointness runs are merged. This
+  finds classes that classification missed before, on a busy machine with
+  `incomplete: false` (#836).
+- Find empty classes when an inverse rule starts at a blocked witness or
+  returns to two differently labelled targets through the same role (#876).
+- Find empty classes when blocking hides a nested witness needed by an
+  inverse rule, a disjunction, a parent label or a longer return path (#876).
 - Preserve local witnesses when a joint rule follows one extra edge on the
   trigger or the return path to prove a class empty (#876).
 - Before retrying with weaker blocking guards at the parent scan limit, check

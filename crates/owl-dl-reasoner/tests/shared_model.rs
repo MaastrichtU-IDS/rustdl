@@ -146,10 +146,11 @@ fn open_pairs_are_tested() {
 
 #[test]
 fn an_open_pair_is_no_subsumption() {
-    // Neither order of choices takes the middle alternative, the one without `:Up`.
+    // The two orders of choices take `:B`, `:D` and `:C`, `:E`; no model has a mixed pair.
     let on = both(
-        "SubClassOf(:A ObjectUnionOf(:B :C :D)) SubClassOf(:A :G)
-         SubClassOf(ObjectIntersectionOf(:B :G) :Up) SubClassOf(ObjectIntersectionOf(:D :G) :Up)",
+        "SubClassOf(:A ObjectUnionOf(:B :C)) SubClassOf(:A ObjectUnionOf(:D :E))
+         SubClassOf(ObjectIntersectionOf(:B :D) :Up)
+         SubClassOf(ObjectIntersectionOf(:C :E) :Up)",
         &[],
     );
     assert_eq!(model(&on).open_pairs, 1);

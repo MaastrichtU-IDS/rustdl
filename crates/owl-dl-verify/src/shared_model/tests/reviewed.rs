@@ -1,0 +1,331 @@
+//! The cases of the independent review of the prototype (2026-12-27), by its file names,
+//! with `HermiT`'s verdict. The prototype certified the wrong thing in each.
+
+use std::collections::BTreeSet;
+use std::fmt::Write;
+
+use super::{
+    Candidate, CheckFailure, Checker, Edge, Limits, Nothing, Refusal, parse, parse_document,
+    report, run,
+};
+
+/// `n` disjoint roles, listed from `first` on.
+fn disjoint(n: usize, first: usize) -> String {
+    let mut out = String::from("DisjointObjectProperties(");
+    for i in 0..n {
+        let _ = write!(out, " :r{}", (first + i) % n);
+    }
+    out + ")\n"
+}
+
+/// `HermiT`: `A ⊑ D` (`wideD.ofn`), `A ⊑ ⊥` (`wide.ofn`). A 32-bit mask took the operands 0
+/// and 32 for one.
+#[test]
+fn wide_disjoint_roles_are_all_told_apart() {
+    for n in [2, 31, 32, 33, 64, 65] {
+        for first in [0, 1, n / 2] {
+            for (i, j) in [(0, n - 1), (0, n / 2), (n / 2, n - 1)] {
+                if i == j {
+                    continue;
+                }
+                let both =
+                    format!("ObjectIntersectionOf(ObjectHasSelf(:r{i}) ObjectHasSelf(:r{j}))");
+                let roles = disjoint(n, first);
+                let r = report(&format!("{roles} SubClassOf(:A ObjectUnionOf({both} :D))"));
+                // Open, or certified with the superclass.
+                assert!(r.supers("A").is_none_or(|v| v.contains("D")), "{n} {i} {j}");
+                assert!(r.certifies("D"));
+                let r = report(&format!(
+                    "{roles} SubClassOf(:A {both}) Declaration(Class(:D))"
+                ));
+                assert!(!r.certifies("A") && r.certifies("D"), "{n} {i} {j}");
+                // One role below both, and a proof by an inverse.
+                let r = report(&format!(
+                    "{roles} SubObjectPropertyOf(:p :r{i}) SubObjectPropertyOf(:p :r{j})
+                     SubClassOf(:A ObjectSomeValuesFrom(:p :D))"
+                ));
+                assert!(!r.certifies("A") && r.certifies("D"), "{n} {i} {j}");
+                let r = report(&format!(
+                    "{roles} SubObjectPropertyOf(:p :r{i})
+                     SubObjectPropertyOf(ObjectInverseOf(:q) :r{j}) InverseObjectProperties(:p :q)
+                     SubClassOf(:A ObjectSomeValuesFrom(:p :D))"
+                ));
+                assert!(!r.certifies("A") && r.certifies("D"), "{n} {i} {j}");
+                // Two proofs of one operand are no overlap.
+                let r = report(&format!(
+                    "{roles} SubObjectPropertyOf(:p :r{i}) SubObjectPropertyOf(:q :r{i})
+                     SubClassOf(:A ObjectIntersectionOf(ObjectHasSelf(:p) ObjectHasSelf(:q)))"
+                ));
+                assert!(r.certifies("A"), "{n} {i} {j}");
+            }
+        }
+    }
+}
+
+/// Equivalent roles are one letter but two operands: disjoint, they are empty.
+#[test]
+fn disjoint_equivalent_roles_are_empty() {
+    let r = report(
+        "DisjointObjectProperties(:p :q) EquivalentObjectProperties(:p :q)
+         SubClassOf(:A ObjectSomeValuesFrom(:p :B))",
+    );
+    assert!(!r.certifies("A") && r.certifies("B"));
+}
+
+/// `HermiT`: `A ⊑ ⊥` (`space.ofn`), `A ⊑ D` (`missing.ofn`). Valid white space.
+#[test]
+fn white_space_before_a_parenthesis_changes_nothing() {
+    let r = report("Declaration(Class(:G)) SubClassOf(:A ObjectComplementOf (:A))");
+    assert!(!r.certifies("A") && r.certifies("G"));
+    let r = report("SubClassOf(:A ObjectIntersectionOf (:A :D))");
+    assert_eq!(r.supers("A"), Some(BTreeSet::from(["A", "D"])));
+    assert_eq!(r.classes.len(), 2, "no class named after a keyword");
+}
+
+/// `HermiT`: `A ⊑ ⊥` in all three (`implicit.ofn`, `top.ofn`, `builtrole.ofn`): the prefix
+/// `owl:` needs no declaration.
+#[test]
+fn an_undeclared_owl_prefix_still_means_owl() {
+    let document = |axiom: &str| {
+        parse_document(&format!(
+            "Prefix(:=<urn:t#>)\nOntology(<urn:t>\nDeclaration(Class(:A))\n\
+             Declaration(Class(:G))\n{axiom}\n)"
+        ))
+    };
+    for axiom in [
+        "SubClassOf(:A owl:Nothing)",
+        "SubClassOf(owl:Thing ObjectComplementOf(:A))",
+    ] {
+        let r = run(&document(axiom), &Limits::default()).unwrap();
+        assert_eq!(r.classes, ["urn:t#A", "urn:t#G"], "no class owl:Nothing");
+        assert!(!r.certifies("A") && r.certifies("G"), "{axiom}");
+    }
+    let onto = document("SubClassOf(:A ObjectSomeValuesFrom(owl:bottomObjectProperty :A))");
+    assert_eq!(Checker::new(&onto).unwrap_err(), Refusal::BottomRole);
+}
+
+/// `HermiT`: `A ⊑ urn:myowl#Thing` (`alias.ofn`), an ordinary class.
+#[test]
+fn a_name_that_ends_like_a_built_in_is_ordinary() {
+    let r = report("Declaration(Class(<urn:myowl#Thing>)) SubClassOf(:A <urn:myowl#Thing>)");
+    assert_eq!(
+        r.supers("A"),
+        Some(BTreeSet::from(["A", "urn:myowl#Thing"]))
+    );
+    // `badrole.ofn`, `HermiT`: `A ⊑ ⊥`.
+    let r = report(
+        "IrreflexiveObjectProperty(<urn:myowl#topObjectProperty>) Declaration(Class(:G))
+         SubClassOf(:A ObjectSomeValuesFrom(<urn:myowl#topObjectProperty> :A))
+         SubClassOf(:A ObjectAllValuesFrom(<urn:myowl#topObjectProperty> ObjectComplementOf(:A)))",
+    );
+    assert!(!r.certifies("A") && r.certifies("G"));
+}
+
+/// `HermiT`: `A ⊑ ⊥` in `skip.ofn` and `role.ofn`. Nothing is skipped: the first is
+/// evaluated, the second refused.
+#[test]
+fn no_axiom_is_skipped() {
+    let r = report(
+        "ReflexiveObjectProperty(:r) SubClassOf(:A ObjectComplementOf(ObjectHasSelf(:r)))
+         Declaration(Class(:G))",
+    );
+    assert!(!r.certifies("A") && r.certifies("G"));
+    let onto = parse("SubClassOf(:A ObjectSomeValuesFrom(owl:bottomObjectProperty :A))");
+    assert_eq!(Checker::new(&onto).unwrap_err(), Refusal::BottomRole);
+}
+
+/// `HermiT`: `A` is satisfiable in `dup.ofn`, `A ⊑ U` in the union: operands are a set.
+#[test]
+fn repeated_operands_count_once() {
+    let r = report("DisjointClasses(:A :A :B)");
+    assert!(r.certifies("A") && r.certifies("B") && r.clashing.is_empty());
+    let r = report("DisjointUnion(:U :A :A :B)");
+    assert_eq!(r.supers("A"), Some(BTreeSet::from(["A", "U"])));
+    let r = report("DisjointObjectProperties(:p :p :q) SubClassOf(:A ObjectHasSelf(:p))");
+    assert!(r.certifies("A"));
+    // Different expressions stay different operands, whatever they denote.
+    let r = report("DisjointClasses(:A ObjectIntersectionOf(:A owl:Thing)) Declaration(Class(:G))");
+    assert!(!r.certifies("A") && r.certifies("G"));
+}
+
+/// `irr.ofn`: outside OWL 2 DL; `A` is empty in every interpretation.
+#[test]
+fn a_recursive_chain_is_refused() {
+    let onto = parse(
+        "SubObjectPropertyOf(ObjectPropertyChain(:p :r :q) :r) SubClassOf(:A ObjectHasSelf(:p))
+         SubClassOf(:A ObjectSomeValuesFrom(:r ObjectSomeValuesFrom(:q :A)))
+         SubClassOf(:A ObjectAllValuesFrom(:r ObjectComplementOf(:A)))",
+    );
+    let got = run(&onto, &Limits::default()).unwrap_err();
+    assert_eq!(got, Nothing::Refused(Refusal::IrregularRoles));
+}
+
+/// `empty.ofn`, inconsistent: no element, no claim. Neither from an empty candidate.
+#[test]
+fn an_empty_domain_certifies_nothing() {
+    let onto = parse("Declaration(Class(:A)) SubClassOf(owl:Thing owl:Nothing)");
+    match run(&onto, &Limits::default()) {
+        Ok(r) => assert_eq!(r.certificate.certified(), 0),
+        Err(e) => assert_eq!(e, Nothing::Inconsistent),
+    }
+    let checker = Checker::new(&onto).unwrap();
+    let mut one = Candidate::default();
+    for _ in 0..2 {
+        let c = checker.certify(&one, u64::MAX, 9).unwrap();
+        assert_eq!((c.certified(), c.elements), (0, 0));
+        one.labels.push(Vec::new());
+    }
+}
+
+/// `count.ofn` and `max.ofn` made the prototype panic.
+#[test]
+fn unsupported_counting_does_not_panic() {
+    let onto = parse("TransitiveObjectProperty(:r) FunctionalObjectProperty(:r)");
+    assert!(matches!(
+        Checker::new(&onto),
+        Err(Refusal::CompositeRole(_))
+    ));
+    let r = report("SubClassOf(:A ObjectMaxCardinality(2 :r ObjectComplementOf(:A)))");
+    assert!(r.certifies("A"));
+}
+
+// ---- removal and rechecking ----
+
+fn graph(classes: &[&str], labels: &[&[u32]], edges: &[(u32, u32, u32)]) -> Candidate {
+    Candidate {
+        classes: classes.iter().map(|c| format!("urn:t#{c}")).collect(),
+        roles: ["r", "p"].map(|r| format!("urn:t#{r}")).to_vec(),
+        labels: labels.iter().map(|l| l.to_vec()).collect(),
+        edges: edges
+            .iter()
+            .map(|&(from, role, to)| Edge {
+                from,
+                role,
+                inverse: false,
+                to,
+            })
+            .collect(),
+        individuals: Vec::new(),
+    }
+}
+
+/// Element 1 goes for its loop; element 0 loses its only predecessor with it.
+#[test]
+fn a_lost_predecessor_is_noticed_in_the_next_round() {
+    let onto = parse(
+        "IrreflexiveObjectProperty(:p) Declaration(Class(:S))
+         SubClassOf(:B ObjectSomeValuesFrom(ObjectInverseOf(:r) owl:Thing))",
+    );
+    let checker = Checker::new(&onto).unwrap();
+    let c = graph(
+        &["B", "S"],
+        &[&[0], &[], &[], &[1]],
+        &[(1, 1, 1), (1, 0, 0)],
+    );
+    let certificate = checker.certify(&c, u64::MAX, 9).unwrap();
+    assert_eq!(
+        (
+            certificate.rounds,
+            certificate.elements,
+            certificate.certified()
+        ),
+        (3, 2, 1)
+    );
+    // The bound falls after the first removal: nothing is published.
+    for rounds in 0..3 {
+        let failure = checker.certify(&c, u64::MAX, rounds).unwrap_err();
+        assert_eq!(failure, CheckFailure::RoundBound);
+    }
+    // With a second predecessor, two are needed: element 2 reaches 0 and goes as well.
+    let onto = parse(
+        "IrreflexiveObjectProperty(:p) Declaration(Class(:S))
+         SubClassOf(:B ObjectMinCardinality(2 ObjectInverseOf(:r) owl:Thing))",
+    );
+    let checker = Checker::new(&onto).unwrap();
+    let edges = [(1, 1, 1), (1, 0, 0), (2, 0, 0)];
+    let c = graph(&["B", "S"], &[&[0], &[], &[], &[1]], &edges);
+    let certificate = checker.certify(&c, u64::MAX, 9).unwrap();
+    assert_eq!(
+        (
+            certificate.rounds,
+            certificate.elements,
+            certificate.certified()
+        ),
+        (3, 1, 1)
+    );
+}
+
+/// 0 → 1 → 2 by a transitive role; 1 also needs 3, which fails: 0 and 1 go. Element 4 has
+/// another witness and stays.
+#[test]
+fn a_broken_path_removes_what_needs_it() {
+    let onto = parse(
+        "TransitiveObjectProperty(:r) IrreflexiveObjectProperty(:p)
+         SubClassOf(:A ObjectSomeValuesFrom(:r :B))",
+    );
+    let checker = Checker::new(&onto).unwrap();
+    let edges = [(0, 0, 1), (1, 0, 2), (1, 0, 3), (3, 1, 3), (4, 0, 2)];
+    let c = graph(&["A", "B"], &[&[0], &[], &[1], &[], &[0]], &edges);
+    let certificate = checker.certify(&c, u64::MAX, 9).unwrap();
+    assert_eq!((certificate.elements, certificate.certified()), (2, 2));
+}
+
+/// Removing 1 makes `∀r⁻.⊥` true at 0, which then violates the axiom.
+#[test]
+fn a_universal_that_becomes_true_is_noticed() {
+    let onto = parse(
+        "IrreflexiveObjectProperty(:p) Declaration(Class(:S))
+         SubClassOf(ObjectIntersectionOf(:B ObjectAllValuesFrom(ObjectInverseOf(:r) owl:Nothing)) :C)",
+    );
+    let checker = Checker::new(&onto).unwrap();
+    let c = graph(&["B", "S"], &[&[0], &[], &[1]], &[(1, 1, 1), (1, 0, 0)]);
+    let certificate = checker.certify(&c, u64::MAX, 9).unwrap();
+    assert_eq!(
+        (
+            certificate.rounds,
+            certificate.elements,
+            certificate.certified()
+        ),
+        (3, 1, 1)
+    );
+}
+
+/// An element that satisfies a definition without its label is a violation.
+#[test]
+fn a_missing_label_violates_the_equivalence() {
+    let onto = parse("EquivalentClasses(:A ObjectSomeValuesFrom(:r :B))");
+    let checker = Checker::new(&onto).unwrap();
+    let c = graph(
+        &["A", "B"],
+        &[&[], &[1], &[0], &[1]],
+        &[(0, 0, 1), (2, 0, 3)],
+    );
+    let certificate = checker.certify(&c, u64::MAX, 9).unwrap();
+    assert_eq!((certificate.removed, certificate.certified()), (1, 2));
+}
+
+/// Two certificates: a class in one of them only is certified, not treated as having an
+/// empty label; a class in both keeps the common superclasses.
+#[test]
+fn certificates_merge_per_class() {
+    let onto = parse("SubClassOf(:A ObjectUnionOf(:B :C)) SubClassOf(:D :B)");
+    let checker = Checker::new(&onto).unwrap();
+    let names = ["A", "B", "C", "D"];
+    let certify = |labels: &[&[u32]]| {
+        let c = graph(&names, labels, &[]);
+        checker.certify(&c, u64::MAX, 9).unwrap()
+    };
+    let mut both = certify(&[&[0, 1]]);
+    both.merge(certify(&[&[0, 2], &[3, 1]]));
+    let supers = |c: &str| {
+        let v = both.supers(checker.class(&format!("urn:t#{c}")).unwrap());
+        v.map(|v| {
+            v.iter()
+                .map(|&d| checker.classes()[d as usize].as_str())
+                .collect::<BTreeSet<_>>()
+        })
+    };
+    assert_eq!(supers("A"), Some(BTreeSet::from(["urn:t#A"])));
+    assert_eq!(supers("D"), Some(BTreeSet::from(["urn:t#B", "urn:t#D"])));
+    assert_eq!(supers("C"), Some(BTreeSet::from(["urn:t#A", "urn:t#C"])));
+}

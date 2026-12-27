@@ -1,0 +1,692 @@
+//! The construction's rules, compiled from the converted ontology.
+//!
+//! Labels of the construction are *props*: a class, `⊤` ([`Rules::top`]), a name for a
+//! subexpression, or a *marker* `(q, f)`: from automaton state `q`, some walk reaches an
+//! element with prop `f`. So `∃r.f` is the marker of `r`'s initial state, and markers travel
+//! one edge at a time. `C ⊑ ∀r.D` is read as `∃r⁻.C ⊑ D`, ranges and domains likewise.
+//!
+//! Heuristic: a wrong or missing rule costs certified classes, nothing else.
+
+use std::collections::BTreeMap;
+
+use hashbrown::HashMap;
+use owl_dl_core::ir::{ConceptExpr, ConceptId, ConceptPool, Role, RoleId};
+use owl_dl_core::nonsimple::AUX_ROLE_PREFIX;
+use owl_dl_core::ontology::{Axiom, InternalOntology, SubRolePath};
+use owl_dl_core::top_bottom_roles::OWL_TOP_OBJECT_PROPERTY;
+use owl_dl_saturation::Subsumers;
+
+use super::GaveUp;
+use super::automata::{BuildError, Inclusion, RoleAutomata, Signed, at};
+
+pub(super) const NONE: u32 = u32::MAX;
+/// Props stay below this, so that they fit the packed keys of the construction.
+pub(super) const MAX_PROPS: u32 = 1 << 25;
+const MAX_RULES: usize = 4_000_000;
+/// Longest chain unfolded from conversion's auxiliary roles.
+const MAX_CHAIN: usize = 1_000;
+
+/// A class expression in negation normal form, `¬` only before names and `Self`.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum Nnf {
+    Top,
+    Bot,
+    Name(u32),
+    And(Vec<Nnf>),
+    Or(Vec<Nnf>),
+    Not(Box<Nnf>),
+    Some(Signed, Box<Nnf>),
+    All(Signed, Box<Nnf>),
+    Min(u32, Signed, Box<Nnf>),
+    Max(u32, Signed, Box<Nnf>),
+    HasSelf(Signed),
+}
+
+impl Nnf {
+    /// The normal form of this expression's complement.
+    fn not(&self) -> Self {
+        let each = |v: &[Self]| v.iter().map(Self::not).collect();
+        match self {
+            Self::Top => Self::Bot,
+            Self::Bot => Self::Top,
+            Self::Name(_) | Self::HasSelf(_) => Self::Not(Box::new(self.clone())),
+            Self::Not(x) => (**x).clone(),
+            Self::And(v) => Self::Or(each(v)),
+            Self::Or(v) => Self::And(each(v)),
+            Self::Some(r, x) => Self::All(*r, Box::new(x.not())),
+            Self::All(r, x) => Self::Some(*r, Box::new(x.not())),
+            Self::Min(n, r, x) => Self::max(n - 1, *r, (**x).clone()),
+            Self::Max(n, r, x) => Self::min(n.saturating_add(1), *r, (**x).clone()),
+        }
+    }
+
+    fn min(n: u32, r: Signed, x: Self) -> Self {
+        match n {
+            0 => Self::Top,
+            1 => Self::Some(r, Box::new(x)),
+            _ => Self::Min(n, r, Box::new(x)),
+        }
+    }
+
+    fn max(n: u32, r: Signed, x: Self) -> Self {
+        match n {
+            0 => Self::All(r, Box::new(x.not())),
+            _ => Self::Max(n, r, Box::new(x)),
+        }
+    }
+
+    /// Whether the expression can be read off the labels as a rule body.
+    fn readable(&self) -> bool {
+        match self {
+            Self::Top | Self::Bot | Self::Name(_) | Self::HasSelf(_) => true,
+            Self::And(v) | Self::Or(v) => v.iter().all(Self::readable),
+            Self::Some(_, x) => x.readable(),
+            Self::Not(_) | Self::All(..) | Self::Min(..) | Self::Max(..) => false,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(super) enum Head {
+    Prop(u32),
+    /// `(role, filler, n)`: `n` distinct successors.
+    Edge(Signed, u32, u32),
+    Loop(Signed),
+    Clash,
+    /// Alternatives `(prop that shows it holds or NONE, prop that makes it hold)`.
+    Choice(Vec<(u32, u32)>),
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct Rule {
+    pub(super) body: Vec<u32>,
+    pub(super) head: Head,
+}
+
+/// The compiled ontology.
+#[derive(Debug, Default)]
+pub(super) struct Rules {
+    pub(super) automata: RoleAutomata,
+    /// The prop `⊤`; smaller props are classes.
+    pub(super) top: u32,
+    pub(super) props: u32,
+    pub(super) list: Vec<Rule>,
+    /// Rules by body prop.
+    pub(super) with_body: Vec<Vec<u32>>,
+    /// Markers in an accepting state, by filler prop: they hold wherever the filler does.
+    pub(super) starts: Vec<Vec<u32>>,
+    /// By marker `(p, f)`: `(letter, marker (q, f))` for the moves `q -letter-> p`; sorted.
+    pub(super) back: Vec<Vec<(u32, u32)>>,
+    /// The `(state, filler)` of a marker, or `(NONE, 0)`.
+    pub(super) marker_of: Vec<(u32, u32)>,
+    pub(super) markers: HashMap<(u32, u32), u32>,
+    /// `(letter, prop)` for `∃r.Self` in a rule body.
+    pub(super) loops: Vec<(u32, u32)>,
+    /// Letters of functional roles.
+    pub(super) functional: Vec<u32>,
+    /// The closure: sorted superclasses of each class; empty if it is unsatisfiable.
+    pub(super) rows: Vec<Vec<u32>>,
+    /// The prop of each individual that occurs in an assertion, by individual index.
+    pub(super) individuals: BTreeMap<u32, u32>,
+    pub(super) assertions: Vec<(u32, Signed, u32)>,
+    known: HashMap<Nnf, u32>,
+    wanted: HashMap<Nnf, u32>,
+    joins: HashMap<Vec<u32>, u32>,
+}
+
+fn signed(r: Role) -> Signed {
+    match r {
+        Role::Named(id) => 2 * id.index(),
+        Role::Inverse(id) => 2 * id.index() + 1,
+    }
+}
+
+fn read(pool: &ConceptPool, c: ConceptId) -> Result<Nnf, GaveUp> {
+    let each = |v: &[ConceptId]| -> Result<Vec<Nnf>, GaveUp> {
+        v.iter().map(|&x| read(pool, x)).collect()
+    };
+    Ok(match pool.get(c) {
+        ConceptExpr::Top => Nnf::Top,
+        ConceptExpr::Bot => Nnf::Bot,
+        ConceptExpr::Atomic(a) => Nnf::Name(a.index()),
+        ConceptExpr::Nominal(_) => return Err(GaveUp::Nominal),
+        ConceptExpr::SelfRestriction(r) => Nnf::HasSelf(signed(*r)),
+        ConceptExpr::Not(x) => read(pool, *x)?.not(),
+        ConceptExpr::And(v) => Nnf::And(each(v)?),
+        ConceptExpr::Or(v) => Nnf::Or(each(v)?),
+        ConceptExpr::Some(r, x) => Nnf::Some(signed(*r), Box::new(read(pool, *x)?)),
+        ConceptExpr::All(r, x) => Nnf::All(signed(*r), Box::new(read(pool, *x)?)),
+        ConceptExpr::Min(n, r, x) => Nnf::min(*n, signed(*r), read(pool, *x)?),
+        ConceptExpr::Max(n, r, x) => Nnf::max(*n, signed(*r), read(pool, *x)?),
+    })
+}
+
+/// The source's role inclusions: chains through conversion's auxiliary roles are unfolded,
+/// and `r ⊑ owl:topObjectProperty` is left out.
+fn inclusions(o: &InternalOntology) -> Vec<Inclusion> {
+    let aux = |r: RoleId| o.vocabulary.role_iri(r).starts_with(AUX_ROLE_PREFIX);
+    let universal = o.vocabulary.role_id(OWL_TOP_OBJECT_PROPERTY);
+    let mut unfold: HashMap<RoleId, &[Role]> = HashMap::new();
+    for axiom in &o.axioms {
+        if let Axiom::SubObjectPropertyOf {
+            sub: SubRolePath::Chain(word),
+            sup: Role::Named(sup),
+        } = axiom
+            && aux(*sup)
+        {
+            unfold.insert(*sup, word);
+        }
+    }
+    let mut out: Vec<Inclusion> = Vec::new();
+    for axiom in &o.axioms {
+        match axiom {
+            Axiom::SubObjectPropertyOf { sub, sup } => {
+                if aux(sup.role_id()) || Some(sup.role_id()) == universal {
+                    continue;
+                }
+                let mut stack: Vec<Role> = match sub {
+                    SubRolePath::Role(r) => vec![*r],
+                    SubRolePath::Chain(v) => v.iter().rev().copied().collect(),
+                };
+                let mut word = Vec::new();
+                while let Some(r) = stack.pop() {
+                    match unfold.get(&r.role_id()) {
+                        Some(v) if word.len() + stack.len() < MAX_CHAIN => {
+                            stack.extend(v.iter().rev());
+                        }
+                        _ => word.push(signed(r)),
+                    }
+                }
+                out.push((word, signed(*sup)));
+            }
+            Axiom::EquivalentObjectProperties(v) => {
+                for w in v.windows(2) {
+                    out.push((vec![signed(w[0])], signed(w[1])));
+                    out.push((vec![signed(w[1])], signed(w[0])));
+                }
+            }
+            Axiom::InverseObjectProperties(r, s) => {
+                out.push((vec![signed(*r)], signed(*s) ^ 1));
+                out.push((vec![signed(*s) ^ 1], signed(*r)));
+            }
+            Axiom::SymmetricRole(r) => out.push((vec![signed(*r)], signed(*r) ^ 1)),
+            Axiom::TransitiveRole(r) => out.push((vec![signed(*r); 2], signed(*r))),
+            Axiom::ReflexiveRole(r) => out.push((vec![], signed(*r))),
+            // The first three constrain edges: only the checker looks at them, the
+            // construction hopes for the best. The rest say nothing about roles alone.
+            Axiom::DisjointObjectProperties(_)
+            | Axiom::AsymmetricRole(_)
+            | Axiom::IrreflexiveRole(_)
+            | Axiom::SubClassOf { .. }
+            | Axiom::EquivalentClasses(_)
+            | Axiom::DisjointClasses(_)
+            | Axiom::DisjointUnion { .. }
+            | Axiom::ObjectPropertyDomain { .. }
+            | Axiom::ObjectPropertyRange { .. }
+            | Axiom::FunctionalRole(_)
+            | Axiom::InverseFunctionalRole(_)
+            | Axiom::ClassAssertion { .. }
+            | Axiom::ObjectPropertyAssertion { .. }
+            | Axiom::NegativeObjectPropertyAssertion { .. }
+            | Axiom::SameIndividual(_)
+            | Axiom::DifferentIndividuals(_)
+            | Axiom::DeclareClass(_)
+            | Axiom::DeclareObjectProperty(_)
+            | Axiom::DeclareNamedIndividual(_) => {}
+        }
+    }
+    out
+}
+
+impl Rules {
+    pub(super) fn new(o: &InternalOntology, closure: &Subsumers) -> Result<Self, GaveUp> {
+        let automata =
+            RoleAutomata::build(o.vocabulary.num_roles(), &inclusions(o)).map_err(|e| match e {
+                BuildError::Irregular => GaveUp::IrregularRoles,
+                BuildError::TooLarge => GaveUp::RolesTooLarge,
+            })?;
+        let top = u32::try_from(o.vocabulary.num_classes()).map_err(|_| GaveUp::Rules)?;
+        let rows = o
+            .vocabulary
+            .classes()
+            .map(|(id, _)| {
+                if closure.is_unsatisfiable(id) {
+                    return Vec::new();
+                }
+                // The saturator also returns names of its own, past the vocabulary.
+                let mut row: Vec<u32> = closure
+                    .subsumers_of(id)
+                    .iter()
+                    .map(|d| d.index())
+                    .filter(|&d| d < top)
+                    .collect();
+                row.push(id.index());
+                row.sort_unstable();
+                row.dedup();
+                row
+            })
+            .collect();
+        let mut out = Self {
+            automata,
+            top,
+            props: top + 1,
+            rows,
+            ..Self::default()
+        };
+        for axiom in &o.axioms {
+            out.axiom(&o.concepts, axiom)?;
+            if out.list.len() > MAX_RULES || out.props > MAX_PROPS {
+                return Err(GaveUp::Rules);
+            }
+        }
+        out.functional.sort_unstable();
+        out.functional.dedup();
+        out.finish()?;
+        Ok(out)
+    }
+
+    fn axiom(&mut self, pool: &ConceptPool, axiom: &Axiom) -> Result<(), GaveUp> {
+        let each = |v: &[ConceptId]| -> Result<Vec<Nnf>, GaveUp> {
+            v.iter().map(|&c| read(pool, c)).collect()
+        };
+        match axiom {
+            Axiom::SubClassOf { sub, sup } => {
+                self.include(&read(pool, *sub)?, &read(pool, *sup)?);
+            }
+            Axiom::EquivalentClasses(v) => self.equal(&each(v)?),
+            Axiom::DisjointClasses(v) => self.disjoint(&each(v)?)?,
+            Axiom::DisjointUnion { class, members } => {
+                let members = each(members)?;
+                self.disjoint(&members)?;
+                self.equal(&[Nnf::Name(class.index()), Nnf::Or(members)]);
+            }
+            Axiom::ObjectPropertyDomain { role, domain } => {
+                let some = Nnf::Some(signed(*role), Box::new(Nnf::Top));
+                self.include(&some, &read(pool, *domain)?);
+            }
+            Axiom::ObjectPropertyRange { role, range } => {
+                let only = Nnf::All(signed(*role), Box::new(read(pool, *range)?));
+                self.include(&Nnf::Top, &only);
+            }
+            Axiom::FunctionalRole(r) => self.functional.push(self.automata.of(signed(*r))),
+            Axiom::InverseFunctionalRole(r) => {
+                self.functional.push(self.automata.of(signed(*r) ^ 1));
+            }
+            Axiom::ClassAssertion { class, individual } => {
+                let i = self.individual(individual.index());
+                self.imply(vec![i], &read(pool, *class)?);
+            }
+            Axiom::ObjectPropertyAssertion {
+                role,
+                subject,
+                object,
+            } => {
+                let (x, y) = (subject.index(), object.index());
+                self.individual(x);
+                self.individual(y);
+                self.assertions.push((x, signed(*role), y));
+            }
+            Axiom::NegativeObjectPropertyAssertion {
+                subject, object, ..
+            } => {
+                self.individual(subject.index());
+                self.individual(object.index());
+            }
+            Axiom::DifferentIndividuals(v) => {
+                for i in v {
+                    self.individual(i.index());
+                }
+            }
+            Axiom::SameIndividual(_) => return Err(GaveUp::SameIndividual),
+            // In the automata, or left to the checker (see `inclusions`).
+            Axiom::SubObjectPropertyOf { .. }
+            | Axiom::EquivalentObjectProperties(_)
+            | Axiom::InverseObjectProperties(..)
+            | Axiom::TransitiveRole(_)
+            | Axiom::SymmetricRole(_)
+            | Axiom::ReflexiveRole(_)
+            | Axiom::DisjointObjectProperties(_)
+            | Axiom::AsymmetricRole(_)
+            | Axiom::IrreflexiveRole(_)
+            | Axiom::DeclareClass(_)
+            | Axiom::DeclareObjectProperty(_)
+            | Axiom::DeclareNamedIndividual(_) => {}
+        }
+        Ok(())
+    }
+
+    fn equal(&mut self, v: &[Nnf]) {
+        for (i, c) in v.iter().enumerate() {
+            self.include(c, &v[(i + 1) % v.len()]);
+        }
+    }
+
+    fn disjoint(&mut self, v: &[Nnf]) -> Result<(), GaveUp> {
+        for (i, c) in v.iter().enumerate() {
+            for d in &v[..i] {
+                self.include(&Nnf::And(vec![c.clone(), d.clone()]), &Nnf::Bot);
+            }
+            if self.list.len() > MAX_RULES {
+                return Err(GaveUp::Rules);
+            }
+        }
+        Ok(())
+    }
+
+    fn individual(&mut self, i: u32) -> u32 {
+        if let Some(&p) = self.individuals.get(&i) {
+            return p;
+        }
+        let p = self.fresh();
+        self.individuals.insert(i, p);
+        p
+    }
+
+    fn fresh(&mut self) -> u32 {
+        self.props += 1;
+        self.props - 1
+    }
+
+    fn tidy(&self, body: &mut Vec<u32>) {
+        body.sort_unstable();
+        body.dedup();
+        if body.len() > 1 {
+            body.retain(|&p| p != self.top);
+        }
+    }
+
+    fn rule(&mut self, mut body: Vec<u32>, head: Head) {
+        self.tidy(&mut body);
+        self.list.push(Rule { body, head });
+    }
+
+    fn marker(&mut self, state: u32, filler: u32) -> u32 {
+        if let Some(&m) = self.markers.get(&(state, filler)) {
+            return m;
+        }
+        let m = self.fresh();
+        self.markers.insert((state, filler), m);
+        m
+    }
+
+    fn some(&mut self, r: Signed, filler: u32) -> u32 {
+        self.marker(self.automata.start[self.automata.of(r) as usize], filler)
+    }
+
+    /// The prop that holds exactly where the readable expression `c` does.
+    fn known(&mut self, c: &Nnf) -> u32 {
+        match c {
+            Nnf::Name(a) => return *a,
+            Nnf::Top => return self.top,
+            _ => {}
+        }
+        if let Some(&p) = self.known.get(c) {
+            return p;
+        }
+        let p = match c {
+            Nnf::And(v) => {
+                let body = v.iter().map(|x| self.known(x)).collect();
+                self.join(body)
+            }
+            Nnf::Or(v) => {
+                let p = self.fresh();
+                for x in v {
+                    let b = self.known(x);
+                    self.rule(vec![b], Head::Prop(p));
+                }
+                p
+            }
+            Nnf::Some(r, x) => {
+                let filler = self.known(x);
+                self.some(*r, filler)
+            }
+            Nnf::HasSelf(r) => {
+                let p = self.fresh();
+                self.loops.push((self.automata.of(*r), p));
+                p
+            }
+            // `⊥`, and what `readable` excludes: a prop that never holds.
+            Nnf::Bot
+            | Nnf::Top
+            | Nnf::Name(_)
+            | Nnf::Not(_)
+            | Nnf::All(..)
+            | Nnf::Min(..)
+            | Nnf::Max(..) => self.fresh(),
+        };
+        self.known.insert(c.clone(), p);
+        p
+    }
+
+    fn join(&mut self, mut body: Vec<u32>) -> u32 {
+        self.tidy(&mut body);
+        match body[..] {
+            [] => return self.top,
+            [p] => return p,
+            _ => {}
+        }
+        if let Some(&p) = self.joins.get(&body) {
+            return p;
+        }
+        let p = self.fresh();
+        self.joins.insert(body.clone(), p);
+        self.rule(body, Head::Prop(p));
+        p
+    }
+
+    /// A prop that makes `c` hold.
+    fn wanted(&mut self, c: &Nnf) -> u32 {
+        match c {
+            Nnf::Name(a) => return *a,
+            Nnf::Top => return self.top,
+            _ => {}
+        }
+        if let Some(&p) = self.wanted.get(c) {
+            return p;
+        }
+        let p = self.fresh();
+        self.wanted.insert(c.clone(), p);
+        self.imply(vec![p], c);
+        p
+    }
+
+    fn clash_with(&mut self, mut body: Vec<u32>, not: &Nnf) {
+        body.push(self.known(not));
+        self.rule(body, Head::Clash);
+    }
+
+    /// `body ⊑ c`.
+    fn imply(&mut self, mut body: Vec<u32>, c: &Nnf) {
+        match c {
+            Nnf::Top => {}
+            Nnf::Bot => self.rule(body, Head::Clash),
+            Nnf::Name(a) => self.rule(body, Head::Prop(*a)),
+            Nnf::And(v) => {
+                for x in v {
+                    self.imply(body.clone(), x);
+                }
+            }
+            Nnf::Some(r, x) => {
+                let filler = self.wanted(x);
+                self.rule(body, Head::Edge(*r, filler, 1));
+            }
+            Nnf::Min(n, r, x) => {
+                let filler = self.wanted(x);
+                self.rule(body, Head::Edge(*r, filler, *n));
+            }
+            Nnf::HasSelf(r) => self.rule(body, Head::Loop(*r)),
+            Nnf::Not(x) => self.clash_with(body, x),
+            Nnf::All(r, x) => {
+                let not = c.not();
+                if not.readable() {
+                    return self.clash_with(body, &not);
+                }
+                let here = self.join(body);
+                let there = self.some(r ^ 1, here);
+                self.imply(vec![there], x);
+            }
+            Nnf::Max(n, r, x) => {
+                // Only functionality steers the construction; other bounds are for the checker.
+                if *n == 1 && **x == Nnf::Top && body == [self.top] {
+                    self.functional.push(self.automata.of(*r));
+                }
+            }
+            Nnf::Or(v) => {
+                let mut open: Vec<&Nnf> = Vec::new();
+                let mut stack: Vec<&Nnf> = v.iter().rev().collect();
+                while let Some(x) = stack.pop() {
+                    if let Nnf::Or(w) = x {
+                        stack.extend(w.iter().rev());
+                        continue;
+                    }
+                    let not = x.not();
+                    if not.readable() {
+                        body.push(self.known(&not));
+                    } else {
+                        open.push(x);
+                    }
+                }
+                match open[..] {
+                    [] => self.rule(body, Head::Clash),
+                    [x] => self.imply(body, x),
+                    _ => {
+                        let choice = open
+                            .iter()
+                            .map(|x| {
+                                let shown = if x.readable() { self.known(x) } else { NONE };
+                                (shown, self.wanted(x))
+                            })
+                            .collect();
+                        self.rule(body, Head::Choice(choice));
+                    }
+                }
+            }
+        }
+    }
+
+    /// `c ⊑ d`: what can be read of `c` is the body, the rest moves to the right.
+    fn include(&mut self, c: &Nnf, d: &Nnf) {
+        if let Nnf::Or(v) = c {
+            for x in v {
+                self.include(x, d);
+            }
+            return;
+        }
+        let mut body = Vec::new();
+        let mut right = vec![d.clone()];
+        let mut stack = vec![c];
+        while let Some(x) = stack.pop() {
+            match x {
+                Nnf::And(v) => stack.extend(v),
+                Nnf::Bot => return,
+                x if x.readable() => body.push(self.known(x)),
+                x => right.push(x.not()),
+            }
+        }
+        if body.is_empty() {
+            body.push(self.top);
+        }
+        if right.len() == 1 {
+            self.imply(body, d);
+        } else {
+            self.imply(body, &Nnf::Or(right));
+        }
+    }
+
+    /// Complete the markers and build the indexes.
+    fn finish(&mut self) -> Result<(), GaveUp> {
+        let mut asked: Vec<(u32, u32)> = self.markers.keys().copied().collect();
+        asked.sort_unstable();
+        let mut letter_of = vec![0; self.automata.accepts.len()];
+        for a in 0..self.automata.letters() {
+            let a = u32::try_from(a).expect("few letters");
+            for q in self.automata.states(a) {
+                letter_of[q as usize] = a;
+            }
+        }
+        for (q, filler) in asked {
+            for p in self.automata.states(letter_of[q as usize]) {
+                self.marker(p, filler);
+            }
+            if self.props > MAX_PROPS {
+                return Err(GaveUp::Rules);
+            }
+        }
+        let n = self.props as usize;
+        self.marker_of = vec![(NONE, 0); n];
+        self.starts = vec![Vec::new(); n];
+        self.back = vec![Vec::new(); n];
+        self.with_body = vec![Vec::new(); n];
+        for (&(q, filler), &m) in &self.markers {
+            self.marker_of[m as usize] = (q, filler);
+            if self.automata.accepts[q as usize] {
+                self.starts[filler as usize].push(m);
+            }
+            self.back[m as usize] = self.automata.prev[q as usize]
+                .iter()
+                .map(|&(l, p)| (l, self.markers[&(p, filler)]))
+                .collect();
+        }
+        for list in &mut self.starts {
+            list.sort_unstable();
+        }
+        for list in &mut self.back {
+            list.sort_unstable();
+        }
+        for (i, rule) in (0u32..).zip(&self.list) {
+            for &p in &rule.body {
+                self.with_body[p as usize].push(i);
+            }
+        }
+        self.known = HashMap::new();
+        self.wanted = HashMap::new();
+        self.joins = HashMap::new();
+        Ok(())
+    }
+
+    /// Whether every edge of letter `a` is one of letter `b`.
+    pub(super) fn role_below(&self, a: u32, b: u32) -> bool {
+        a == b
+            || at(
+                &self.automata.next[self.automata.start[b as usize] as usize],
+                a,
+            )
+            .first()
+            .is_some_and(|&(_, q)| self.automata.accepts[q as usize])
+    }
+
+    /// Whether prop `a` is known to imply prop `b`.
+    pub(super) fn below(&self, a: u32, b: u32) -> bool {
+        a == b
+            || b == self.top
+            || (a < self.top && b < self.top && self.rows[a as usize].binary_search(&b).is_ok())
+    }
+
+    /// One step of lookahead: whether adding `p` where `has` holds completes a clash.
+    pub(super) fn would_clash(&self, p: u32, has: impl Fn(u32) -> bool) -> bool {
+        let single = [p];
+        let added: &[u32] = if p < self.top && !self.rows[p as usize].is_empty() {
+            &self.rows[p as usize]
+        } else {
+            &single
+        };
+        added.iter().any(|&s| {
+            self.with_body[s as usize].iter().any(|&r| {
+                let rule = &self.list[r as usize];
+                matches!(rule.head, Head::Clash)
+                    && rule.body.iter().all(|&b| added.contains(&b) || has(b))
+            })
+        })
+    }
+
+    /// The markers that `props` send over an edge read as letter `a`, sorted, distinct.
+    pub(super) fn sent(&self, props: &[u32], a: u32) -> Vec<u32> {
+        let mut out: Vec<u32> = props
+            .iter()
+            .flat_map(|&p| at(&self.back[p as usize], a).iter().map(|z| z.1))
+            .collect();
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+}

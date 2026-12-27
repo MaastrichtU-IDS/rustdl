@@ -21,9 +21,10 @@ not a proof of unsoundness."""
 owl-dl-core = { workspace = true }
 owl-dl-saturation = { workspace = true }
 hashbrown = { workspace = true }
+# `shared_model::checker` reads the source axioms, not the converted ones.
+horned-owl = { workspace = true }
 
 [dev-dependencies]
-horned-owl = { workspace = true }
 # Only for tests (comparing rustdl's own classification against the committed
 # oracles in `tests/acceptance.rs`) — NOT a `[dependencies]` entry, so this
 # creates no cycle: `owl-dl-reasoner` does not depend on `owl-dl-verify`, and

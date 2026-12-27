@@ -587,10 +587,7 @@ fn bot_module_drops_irrelevant_axioms() {
 #[test]
 fn bot_module_beside_a_rule() {
     let module = |body: &str, seed: &str| {
-        let o = onto(&format!(
-            "Prefix(:=<http://t/>)\nPrefix(owl:=<http://www.w3.org/2002/07/owl#>)\n\
-             Ontology(<http://t/o>\n{body})"
-        ));
+        let o = onto(body);
         let (_fixed, candidates) = logical_axioms(&o);
         let seed = HashSet::from([format!("http://t/{seed}")]);
         owl_dl_reasoner::justify::extract_bot_module(&candidates, &seed).len()
@@ -600,7 +597,13 @@ fn bot_module_beside_a_rule() {
     let names_b = "SubClassOf(:Z ObjectHasValue(:r :b))";
     assert_eq!(module(names_b, "C"), 0);
     assert_eq!(
-        module(&format!("{names_b} {}", rule("", "owl:Nothing")), "C"),
+        module(
+            &format!(
+                "{names_b} {}",
+                rule("", "<http://www.w3.org/2002/07/owl#Nothing>")
+            ),
+            "C"
+        ),
         2
     );
     // `A(a)`, `A → B`, `B ⊑ C`: `B` comes in by the rule.

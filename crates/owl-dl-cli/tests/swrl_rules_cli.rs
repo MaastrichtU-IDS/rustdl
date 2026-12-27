@@ -112,7 +112,7 @@ fn a_rule_does_not_fire_on_an_unnamed_successor() {
         "SubClassOf(:B owl:Nothing) ObjectPropertyAssertion(:r :a _:n) ClassAssertion(:A _:n) {A_TO_B}"
     )));
     // Nor is it when the rule itself mentions it.
-    let is_n = "ClassAssertion(:C _:n) DisjointClasses(:A :C) \
+    let is_n = "ClassAssertion(:D :a) ClassAssertion(:C _:n) DisjointClasses(:A :C) \
                 DLSafeRule(Body(SameIndividualAtom(?x _:n)) Head(ClassAtom(:A ?x)))";
     assert!(consistent(is_n));
     assert!(!consistent(&format!(

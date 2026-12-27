@@ -21,6 +21,11 @@ All notable changes to rustdl are documented here. Format is based on
 - Checking a finite model reads each class and property of the model once instead of once
   per use. On ORE certificates of size 16 the check took up to 36% of the command before
   and now takes about 5%. Verdicts, limits and the certificate format are unchanged.
+- `rustdl finite-model` encodes only the axioms that can matter for the query, in a smaller
+  form, and no longer waits to refute one size before it tries the next. With a 60 s
+  budget, 210 instead of 197 of 215 queries over 43 ORE files gave a checked model.
+  The model found is not always the smallest one. The checker, options, output wording and
+  certificate format are unchanged.
 
 ### Fixed
 - `classify` no longer lists every pair of classes that force different individuals on a

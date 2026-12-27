@@ -6012,7 +6012,7 @@ fn classify_top_down_internal_impl(
             let started = invalid.then(Instant::now);
             let mut budget = unsat_probe_budget(per_pair_timeout);
             if invalid {
-                let Some(b) = prepared.invalid_models.class_budget(
+                let Ok(b) = prepared.invalid_models.class_budget(
                     class_id,
                     budget,
                     wedge_recheck_budget(),
@@ -9091,7 +9091,7 @@ Ontology(<http://rustdl.test/test>\n\
                         derived_sups: Vec::new(),
                         abox_blind: false,
                         block_flagged: false,
-                        origin: ORIGINS[usize::try_from(next(3)).expect("small")],
+                        origin: ORIGINS[next(3)],
                     }
                 })
                 .collect();

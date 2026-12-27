@@ -5824,6 +5824,10 @@ pub(crate) struct InvalidModelRepair {
     pub(crate) undecided: std::sync::atomic::AtomicUsize,
 }
 
+/// [`InvalidModelRepair::class_budget`]'s refusal.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct NoMoreRetries;
+
 impl InvalidModelRepair {
     /// The time retries may spend without a verdict before the run stops retrying. A
     /// retry that decides costs nothing here, so only a run whose retries keep failing is
@@ -5839,7 +5843,8 @@ impl InvalidModelRepair {
     /// (`ore_ont_9662`: 72 pairs of one class, none decided).
     const MAX_CLASS_CUTS: u32 = 4;
 
-    /// The budget for `class`'s own main-tableau probe, `None` to leave it undecided.
+    /// The budget for `class`'s own main-tableau probe (`None`: no limit of its own), or an
+    /// error to leave it undecided.
     /// `budget` is the probe's usual limit; where there is one it is raised to `recheck`,
     /// since this probe settles the class and gives the labels for all its pairs.
     /// `global`: the run has a deadline. With no limit at all, nothing is refused.
@@ -5849,11 +5854,11 @@ impl InvalidModelRepair {
         budget: Option<std::time::Duration>,
         recheck: Option<std::time::Duration>,
         global: bool,
-    ) -> Option<Option<std::time::Duration>> {
+    ) -> Result<Option<std::time::Duration>, NoMoreRetries> {
         if (budget.is_some() || global) && !self.may_retry(class) {
-            return None;
+            return Err(NoMoreRetries);
         }
-        Some(budget.map(|b| recheck.map_or(b, |r| b.max(r))))
+        Ok(budget.map(|b| recheck.map_or(b, |r| b.max(r))))
     }
 
     /// Whether to put another retry into `class`.
@@ -12483,16 +12488,20 @@ mod invalid_model_tests {
         let ms = std::time::Duration::from_millis;
         let repair = InvalidModelRepair::default();
         let budget = |b, r, global| repair.class_budget(id(1), b, r, global);
-        assert_eq!(budget(Some(ms(5)), Some(ms(9)), false), Some(Some(ms(9))));
-        assert_eq!(budget(Some(ms(9)), Some(ms(5)), false), Some(Some(ms(9))));
+        assert_eq!(budget(Some(ms(5)), Some(ms(9)), false), Ok(Some(ms(9))));
+        assert_eq!(budget(Some(ms(9)), Some(ms(5)), false), Ok(Some(ms(9))));
         // `RUSTDL_WEDGE_RECHECK_MS=0`: no raise, but still a limit.
-        assert_eq!(budget(Some(ms(5)), None, false), Some(Some(ms(5))));
-        assert_eq!(budget(None, Some(ms(9)), true), Some(None));
+        assert_eq!(budget(Some(ms(5)), None, false), Ok(Some(ms(5))));
+        assert_eq!(budget(None, Some(ms(9)), true), Ok(None));
         let start = std::time::Instant::now().checked_sub(InvalidModelRepair::MAX_WASTED);
         repair.note_cut(id(3), start.expect("up longer than that"));
-        assert_eq!(budget(Some(ms(5)), None, false), None);
-        assert_eq!(budget(None, None, true), None, "a global limit alone");
-        assert_eq!(budget(None, None, false), Some(None), "no limit at all");
+        assert_eq!(budget(Some(ms(5)), None, false), Err(NoMoreRetries));
+        assert_eq!(
+            budget(None, None, true),
+            Err(NoMoreRetries),
+            "a global limit alone"
+        );
+        assert_eq!(budget(None, None, false), Ok(None), "no limit at all");
     }
 
     #[test]

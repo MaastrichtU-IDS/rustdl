@@ -7,9 +7,9 @@ use super::{
     tests::{key, parse},
 };
 
-struct Rng(u64);
+pub(super) struct Rng(pub(super) u64);
 impl Rng {
-    fn below(&mut self, n: usize) -> usize {
+    pub(super) fn below(&mut self, n: usize) -> usize {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
         self.0 ^= self.0 << 17;
@@ -38,11 +38,11 @@ impl Rng {
             name.into()
         }
     }
-    fn person(&mut self) -> &'static str {
+    pub(super) fn person(&mut self) -> &'static str {
         self.pick(&[":a", ":b", ":c", ":d"])
     }
     /// Expression number `form`. Fillers nest up to `depth`.
-    fn expr(&mut self, form: usize, depth: usize, size: usize) -> String {
+    pub(super) fn expr(&mut self, form: usize, depth: usize, size: usize) -> String {
         if FORMS[form] == "Class" {
             const NAMES: [&str; 7] = [
                 ":A",
@@ -77,7 +77,7 @@ impl Rng {
             _ => format!("{name}({n} {r} {x})"),
         }
     }
-    fn axiom(&mut self, name: &str, size: usize) -> String {
+    pub(super) fn axiom(&mut self, name: &str, size: usize) -> String {
         let mut any = || {
             let form = self.below(FORMS.len());
             self.expr(form, 1, size)
@@ -165,7 +165,7 @@ impl Rng {
     }
 }
 
-const FORMS: [&str; 12] = [
+pub(super) const FORMS: [&str; 12] = [
     "Class",
     "ObjectIntersectionOf",
     "ObjectUnionOf",
@@ -179,7 +179,7 @@ const FORMS: [&str; 12] = [
     "ObjectMaxCardinality",
     "ObjectExactCardinality",
 ];
-const AXIOMS: [&str; 18] = [
+pub(super) const AXIOMS: [&str; 18] = [
     "SubClassOf",
     "EquivalentClasses",
     "DisjointClasses",

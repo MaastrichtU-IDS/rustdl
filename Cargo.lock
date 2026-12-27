@@ -969,6 +969,7 @@ dependencies = [
  "owl-dl-datatypes",
  "owl-dl-saturation",
  "owl-dl-tableau",
+ "owl-dl-verify",
  "proptest",
  "rayon",
  "serde_json",

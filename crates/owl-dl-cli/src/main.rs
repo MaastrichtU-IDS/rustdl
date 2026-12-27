@@ -2206,6 +2206,24 @@ fn write_classification<W: Write>(out: &mut W, h: &Classification) -> std::io::R
             stats.proven_row_pruned,
         )?;
     }
+    if let Some(model) = &stats.shared_model {
+        writeln!(
+            out,
+            "# shared model: classes={} class_sat={} pruned={} open_pairs={} clash_candidates={} \
+             wall_ms={}{}",
+            model.certified,
+            stats.shared_model_sat_hits,
+            stats.shared_model_pruned,
+            model.open_pairs,
+            model.clash_candidates,
+            model.wall_ms,
+            model
+                .not_used
+                .as_ref()
+                .map(|why| format!(" (not used: {why})"))
+                .unwrap_or_default()
+        )?;
+    }
     // Phase line items, in execution order, each MEASURED DIRECTLY. These eight
     // plus `unattributed` sum to the classify wall — no residual absorbs the
     // difference. Before 2026-08-01 `tier_walk` was that residual and every

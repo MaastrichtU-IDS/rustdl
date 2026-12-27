@@ -1,0 +1,268 @@
+//! `RUSTDL_SHARED_MODEL=1` (experimental, **default OFF**): `classify` asks
+//! [`owl_dl_verify::shared_model`] for checked finite models of the ontology and refutes
+//! class pairs with them, instead of building a wedge model per class.
+//!
+//! # Why a refuted pair is a non-subsumption
+//!
+//! Let `O` be the input ontology, `ABox` and rules included, and `O'` its conversion, on
+//! which `classify` works. The checker reads the axioms of `O`, not of `O'`. A certificate
+//! rests on interpretations with a non-empty domain that satisfy every axiom of `O`
+//! (`owl_dl_verify::shared_model::checker` states and proves this). For a certified class
+//! `C` and every class `D` outside its label set, one of them, `M`, has an `x ∈ C \ D`.
+//!
+//! 1. *`C ⊑ D` does not follow from `O`, and `C` is satisfiable in `O`*: `M` is a model of
+//!    `O` with `x ∈ C`, `x ∉ D`.
+//! 2. *Nor from `O'`.* Conversion drops or weakens an axiom, adds what follows, or defines a
+//!    fresh name. So `M`, extended to the fresh names, satisfies `O'`. The same holds for
+//!    what `classify` makes of `O'` on the way: the tiers of `complex_disjoint`, equalities
+//!    added by `derive_nominal_same`, a conversion cut at the deadline (a subset of the
+//!    axioms).
+//! 3. *Hence it contradicts nothing `classify` may report.* A reported subsumption, empty
+//!    class or inconsistency is a consequence of `O'`. By 2 none of them is about a refuted
+//!    pair or empties a certified class. This is where a certificate is stronger than a wedge
+//!    `Sat`, which is trusted: a refuted pair needs no verification.
+//!
+//! *Individuals.* `M` interprets every individual of `O` and satisfies all assertions, so 1
+//! covers subsumptions that hold only because of the `ABox`. *Inconsistent ontologies* have
+//! no model, so nothing is certified for them; `classify` goes on as without the flag.
+//! *Operand lists* are sets on both sides (#538). *Rules* are read as DL-safe by the checker;
+//! `classify` drops them, which 2 allows.
+//!
+//! The converse is not claimed. A pair that is not refuted is *open* and goes to the same
+//! per-pair test as a wedge label; a class that is not certified gets its wedge search. The
+//! construction's clash candidates are searched first, so that a deadline does not cut them,
+//! and are otherwise treated like any class.
+//!
+//! `completeness_guaranteed` is not raised, also when no pair is open.
+//!
+//! # Safeguards against a defect
+//!
+//! A certified fact that contradicts the saturation closure refuses the whole certificate
+//! ([`SharedModel::read`]), and so does a reported class that the checker does not know.
+
+use std::cell::OnceCell;
+use std::collections::{BTreeMap, HashSet};
+use std::time::Instant;
+
+use horned_owl::model::ForIRI;
+use horned_owl::ontology::set::SetOntology;
+use owl_dl_core::ClassId;
+use owl_dl_core::ontology::InternalOntology;
+use owl_dl_saturation::Subsumers;
+use owl_dl_verify::shared_model::checker::{Checker, Refusal};
+use owl_dl_verify::shared_model::{Limits, Report, run_on};
+
+use crate::{LabelOracle, LabelOrigin};
+
+/// `RUSTDL_SHARED_MODEL=1`: refute class pairs with a checked model shared by all classes.
+/// Experimental, **default OFF**. It does not affect `completeness_guaranteed`.
+#[must_use]
+pub fn shared_model_enabled() -> bool {
+    std::env::var_os("RUSTDL_SHARED_MODEL").is_some_and(|v| v == "1")
+}
+
+/// The model pays only when it replaces enough searches: at most this many axioms per class
+/// that would need one.
+const MAX_AXIOMS_PER_SEARCH: usize = 1_000;
+
+/// What `RUSTDL_SHARED_MODEL=1` did in one classification.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SharedModelStats {
+    /// Classes with an element in a checked model: satisfiable, and most of their pairs
+    /// refuted.
+    pub certified: usize,
+    /// Pairs of a certified class and a possible superclass that the models do not refute
+    /// and the saturation closure does not prove.
+    pub open_pairs: usize,
+    /// Classes searched first because the construction met a clash for them.
+    pub clash_candidates: usize,
+    /// Why nothing was certified: what the checker does not support, which bound or deadline
+    /// stopped the construction, or why it was not tried.
+    pub not_used: Option<String>,
+    /// Wall time of the construction and the checks.
+    pub wall_ms: u64,
+}
+
+/// The source ontology, and the certificate once it is made. `classify` can run twice on one
+/// source (`complex_disjoint`); the certificate serves both.
+pub(crate) struct Source<'a> {
+    read: Box<dyn Fn() -> Result<Checker, Refusal> + 'a>,
+    made: OnceCell<SharedModel>,
+}
+
+impl<'a> Source<'a> {
+    /// `None` with the flag off.
+    pub(crate) fn new<A: ForIRI>(source: &'a SetOntology<A>) -> Option<Self> {
+        shared_model_enabled().then(|| Self {
+            read: Box::new(|| Checker::new(source)),
+            made: OnceCell::new(),
+        })
+    }
+
+    /// The certificate for a run in which `searches` classes would need a search of their
+    /// own. The first call makes it, within half of the time left until `deadline`.
+    pub(crate) fn model(
+        &self,
+        internal: &InternalOntology,
+        closure: &Subsumers,
+        searches: usize,
+        deadline: Option<Instant>,
+    ) -> &SharedModel {
+        self.made.get_or_init(|| {
+            if internal.axioms.len() > searches.saturating_mul(MAX_AXIOMS_PER_SEARCH) {
+                return SharedModel::unused("too few classes need a search");
+            }
+            let started = Instant::now();
+            let limits = Limits {
+                deadline: deadline.map(|d| started + d.saturating_duration_since(started) / 2),
+                ..Limits::default()
+            };
+            let made = (self.read)()
+                .map_err(|refusal| format!("refused: {refusal}"))
+                .and_then(|checker| {
+                    run_on(checker, internal, closure, &limits).map_err(|e| e.to_string())
+                });
+            let mut out = match made {
+                Ok(report) => SharedModel::read(&report, internal),
+                Err(why) => SharedModel::unused(&why),
+            };
+            out.stats.wall_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+            out
+        })
+    }
+
+    /// What to report: the certificate's numbers, or that `classify` never asked for one.
+    pub(crate) fn stats(&self) -> SharedModelStats {
+        self.made.get().map_or_else(
+            || SharedModel::unused("no class needed a search").stats,
+            |made| made.stats.clone(),
+        )
+    }
+}
+
+/// What the certificate says, by class id.
+#[derive(Default)]
+pub(crate) struct SharedModel {
+    /// Per certified class, the superclasses that are not refuted, itself included.
+    labels: BTreeMap<ClassId, HashSet<ClassId>>,
+    /// Classes to search first.
+    pub(crate) clashing: Vec<ClassId>,
+    pub(crate) stats: SharedModelStats,
+}
+
+impl SharedModel {
+    fn unused(why: &str) -> Self {
+        Self {
+            stats: SharedModelStats {
+                not_used: Some(why.to_owned()),
+                ..SharedModelStats::default()
+            },
+            ..Self::default()
+        }
+    }
+
+    fn read(report: &Report, internal: &InternalOntology) -> Self {
+        if !report.contradictions.is_empty() {
+            return Self::unused("the certificate contradicts the saturation closure");
+        }
+        // An absent label is read as refuted, so every class that `classify` reports has to
+        // be one the checker knows.
+        let known: HashSet<&str> = report.classes.iter().map(String::as_str).collect();
+        let unknown =
+            |iri: &str| !iri.starts_with(owl_dl_core::DKEY_IRI_PREFIX) && !known.contains(iri);
+        if internal.vocabulary.classes().any(|(_, iri)| unknown(iri)) {
+            return Self::unused("a class the checker does not know");
+        }
+        let id = |i: u32| internal.vocabulary.class_id(&report.classes[i as usize]);
+        let mut out = Self::default();
+        for i in 0..u32::try_from(report.classes.len()).expect("class count fits in u32") {
+            if let (Some(c), Some(supers)) = (id(i), report.certificate.supers(i)) {
+                let labels = supers.iter().filter_map(|&d| id(d)).collect();
+                out.labels.insert(c, labels);
+                out.stats.open_pairs += report.open.get(&i).map_or(0, Vec::len);
+            }
+        }
+        out.clashing = report.clashing.iter().filter_map(|&i| id(i)).collect();
+        out.stats.certified = out.labels.len();
+        out.stats.clash_candidates = out.clashing.len();
+        if out.labels.is_empty() {
+            out.stats.not_used = Some("no class has an element in a checked model".to_owned());
+        }
+        out
+    }
+
+    /// The label set of a certified class: an absent class is refuted, a present one is open
+    /// or in the closure.
+    pub(crate) fn oracle(&self, c: ClassId) -> Option<LabelOracle> {
+        Some(LabelOracle::Sat {
+            labels: self.labels.get(&c)?.clone(),
+            derived_sups: Vec::new(),
+            abox_blind: false,
+            block_flagged: false,
+            origin: LabelOrigin::SharedModel,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use horned_owl::io::ParserConfiguration;
+    use horned_owl::model::RcStr;
+    use owl_dl_core::convert::convert_ontology;
+
+    fn report(body: &str) -> (Report, InternalOntology) {
+        let text = format!(
+            "Prefix(:=<urn:t#>)\nPrefix(owl:=<http://www.w3.org/2002/07/owl#>)\n\
+             Ontology(<urn:t>\n{body}\n)"
+        );
+        let mut reader = std::io::Cursor::new(text);
+        let (onto, _): (SetOntology<RcStr>, _) =
+            horned_owl::io::ofn::reader::read(&mut reader, ParserConfiguration::default())
+                .expect("the fixture parses");
+        let internal = convert_ontology(&onto).expect("converts");
+        let closure = owl_dl_saturation::saturate(&internal);
+        let checker = Checker::new(&onto).expect("supported");
+        let made = run_on(checker, &internal, &closure, &Limits::default());
+        (made.expect("a model"), internal)
+    }
+
+    const BODY: &str = "SubClassOf(:A :B) SubClassOf(:B ObjectUnionOf(:C :D)) SubClassOf(:B :G)
+                        SubClassOf(ObjectIntersectionOf(:C :G) :E)
+                        SubClassOf(ObjectIntersectionOf(:D :G) :E)";
+
+    #[test]
+    fn labels_are_the_superclasses_left() {
+        let (report, internal) = report(BODY);
+        let model = SharedModel::read(&report, &internal);
+        assert_eq!(model.stats.not_used, None);
+        assert_eq!(model.stats.certified, 6);
+        // `A ⊑ E` and `B ⊑ E`: no saturation rule, no countermodel.
+        assert_eq!(model.stats.open_pairs, 2);
+        let id = |c: &str| internal.vocabulary.class_id(&format!("urn:t#{c}")).unwrap();
+        let Some(LabelOracle::Sat { labels, origin, .. }) = model.oracle(id("A")) else {
+            panic!("A is certified");
+        };
+        assert_eq!(labels, HashSet::from(["A", "B", "E", "G"].map(id)));
+        assert!(origin.is_proved() && origin == LabelOrigin::SharedModel);
+    }
+
+    #[test]
+    fn a_certificate_against_the_closure_is_not_used() {
+        let (mut report, internal) = report(BODY);
+        report.contradictions.push((0, 1));
+        let model = SharedModel::read(&report, &internal);
+        assert_eq!(model.stats.certified, 0);
+        assert!(model.labels.is_empty() && model.stats.not_used.is_some());
+    }
+
+    #[test]
+    fn a_class_the_checker_does_not_know_refuses_the_certificate() {
+        // An absent label would be read as a refuted pair.
+        let (report, _) = report(BODY);
+        let (_, larger) = self::report(&format!("{BODY} SubClassOf(:A :New)"));
+        let model = SharedModel::read(&report, &larger);
+        assert_eq!(model.stats.certified, 0);
+        assert!(model.labels.is_empty() && model.stats.not_used.is_some());
+    }
+}

@@ -18,6 +18,8 @@ owl-dl-core.workspace = true
 owl-dl-saturation.workspace = true
 owl-dl-tableau.workspace = true
 owl-dl-datatypes.workspace = true
+# `shared_model` (`RUSTDL_SHARED_MODEL`).
+owl-dl-verify.workspace = true
 horned-owl.workspace = true
 rayon.workspace = true
 dashmap.workspace = true

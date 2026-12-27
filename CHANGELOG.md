@@ -44,6 +44,9 @@ All notable changes to rustdl are documented here. Format is based on
   or a functional role follows through multiple inverse property declarations (#883).
 
 ### Performance
+- Saturation is faster on ontologies with many role-chain, transitive-role or
+  conjunction consequences or tens of thousands of classes, and uses less memory
+  for its facts and class rows. The set of derived facts is unchanged.
 - After a parent-driven scan stall, give each remaining disjunct up to 1,024 steps
   to find an independent contradiction before the wedge retries (#868).
 - `classify` is much faster on ontologies with many thousands of classes outside the EL

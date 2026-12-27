@@ -17,7 +17,7 @@ use owl_dl_core::convert::convert_ontology;
 use owl_dl_saturation::saturate;
 
 use super::automata::{BuildError, Inclusion, RoleAutomata};
-use super::checker::{Candidate, CheckFailure, Checker, Edge, Refusal};
+use super::checker::{Candidate, CheckFailure, Checker, Edge, Refusal, verify_automata};
 use super::construct::Constructor;
 use super::rules::Rules;
 use super::{Attempt, Cost, GaveUp, Limits, Nothing, Report, run};
@@ -464,11 +464,11 @@ fn damaged_automata_are_never_accepted_with_a_wrong_closure() {
             let (l, p) = m.next[q].remove(i);
             m.prev[p as usize].retain(|z| *z != (l, q as u32));
         }
-        let accepted = (0..m.letters() as u32).all(|a| m.mirrored(a))
-            && inclusions.iter().all(|(word, sup)| {
-                let word: Vec<u32> = word.iter().map(|&r| m.of(r)).collect();
-                m.contains(&word, m.of(*sup))
-            });
+        let named: Vec<_> = inclusions
+            .iter()
+            .map(|z| (z.clone(), "inclusion"))
+            .collect();
+        let accepted = verify_automata(&m, &named).is_ok();
         if !accepted {
             rejected += 1;
             continue;
@@ -498,6 +498,16 @@ fn damaged_automata_are_never_accepted_with_a_wrong_closure() {
         }
     }
     assert!(rejected > 1_000 && harmless > 100, "{rejected} {harmless}");
+}
+
+#[test]
+fn a_wrong_inverse_letter_is_refused() {
+    let mut m = RoleAutomata::build(1, &[]).expect("a regular hierarchy");
+    assert_eq!(verify_automata(&m, &[]), Ok(()));
+    let r = m.of(0);
+    m.inverse[r as usize] = r;
+    let refusal = Refusal::AutomataDisagree("letters");
+    assert_eq!(verify_automata(&m, &[]), Err(refusal));
 }
 
 #[test]

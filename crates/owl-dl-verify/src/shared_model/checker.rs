@@ -312,6 +312,31 @@ fn intern(names: &mut Vec<String>, index: &mut HashMap<String, u32>, name: &str)
 
 const NO_OPERANDS: Refusal = Refusal::Unsupported("a list without operands");
 
+/// Every role axiom, and the inverse of every letter, on the languages. This is what makes
+/// the automata trustworthy (see the module documentation).
+pub(super) fn verify_automata(
+    m: &RoleAutomata,
+    inclusions: &[(Inclusion, &'static str)],
+) -> Result<(), Refusal> {
+    for (r, &a) in (0u32..).zip(&m.letter) {
+        if m.inverse[a as usize] != m.of(r ^ 1) {
+            return Err(Refusal::AutomataDisagree("letters"));
+        }
+    }
+    for a in 0..small(m.letters()) {
+        if !m.mirrored(a) {
+            return Err(Refusal::AutomataDisagree("inverse"));
+        }
+    }
+    for ((word, sup), kind) in inclusions {
+        let word: Vec<u32> = word.iter().map(|&r| m.of(r)).collect();
+        if !m.contains(&word, m.of(*sup)) {
+            return Err(Refusal::AutomataDisagree(kind));
+        }
+    }
+    Ok(())
+}
+
 fn small(n: usize) -> u32 {
     u32::try_from(n).expect("fewer than 2³² items")
 }
@@ -356,7 +381,7 @@ impl Checker {
             BuildError::Irregular => Refusal::IrregularRoles,
             BuildError::TooLarge => Refusal::RolesTooLarge,
         })?;
-        out.check_automata()?;
+        verify_automata(&out.automata, &out.inclusions)?;
         out.check_simple_roles()?;
         Ok(out)
     }
@@ -674,29 +699,6 @@ impl Checker {
         let top = self.concept(Concept::Top);
         let one = self.at_most(1, r, top);
         self.sub(top, one, kind);
-    }
-
-    /// Every role axiom, and the inverse of every letter, on the languages. This is what
-    /// makes the automata trustworthy (see the module documentation).
-    fn check_automata(&self) -> Result<(), Refusal> {
-        let m = &self.automata;
-        for (r, &a) in (0u32..).zip(&m.letter) {
-            if m.inverse[a as usize] != m.of(r ^ 1) {
-                return Err(Refusal::AutomataDisagree("letters"));
-            }
-        }
-        for a in 0..small(m.letters()) {
-            if !m.mirrored(a) {
-                return Err(Refusal::AutomataDisagree("inverse"));
-            }
-        }
-        for ((word, sup), kind) in &self.inclusions {
-            let word: Vec<u32> = word.iter().map(|&r| m.of(r)).collect();
-            if !m.contains(&word, m.of(*sup)) {
-                return Err(Refusal::AutomataDisagree(kind));
-            }
-        }
-        Ok(())
     }
 
     fn check_simple_roles(&self) -> Result<(), Refusal> {

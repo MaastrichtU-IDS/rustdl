@@ -168,3 +168,34 @@ fn deep_nesting_is_refused() {
     let r = run(&deep(150), &Limits::default()).unwrap();
     assert!(r.certifies("A"));
 }
+
+#[test]
+fn lists_without_operands_are_refused() {
+    use horned_owl::model::{
+        Build, ClassExpression, Component, DisjointClasses, MutableOntology, RcStr, SubClassOf,
+        SubObjectPropertyExpression, SubObjectPropertyOf,
+    };
+    let b = Build::<RcStr>::new();
+    let below = |sup| {
+        Component::SubClassOf(SubClassOf {
+            sub: b.class("urn:t#A").into(),
+            sup,
+        })
+    };
+    let cases: [Component<RcStr>; 4] = [
+        below(ClassExpression::ObjectUnionOf(Vec::new())),
+        below(ClassExpression::ObjectIntersectionOf(Vec::new())),
+        Component::DisjointClasses(DisjointClasses(Vec::new())),
+        Component::SubObjectPropertyOf(SubObjectPropertyOf {
+            sup: b.object_property("urn:t#r").into(),
+            sub: SubObjectPropertyExpression::ObjectPropertyChain(Vec::new()),
+        }),
+    ];
+    for case in cases {
+        let mut onto = parse("Declaration(Class(:Good))");
+        onto.insert(case.clone());
+        let refusal = Checker::new(&onto).expect_err("a list without operands");
+        let named = refusal.to_string() == "unsupported: a list without operands";
+        assert!(named, "{case:?}: {refusal}");
+    }
+}

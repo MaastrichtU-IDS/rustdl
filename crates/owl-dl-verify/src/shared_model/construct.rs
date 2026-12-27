@@ -301,7 +301,11 @@ impl Merged<'_> {
             self.groups[e as usize] = groups;
             for &i in &rules.with_body[p as usize] {
                 let rule = &rules.list[i as usize];
-                if !rule.body.iter().all(|&b| self.facts.has(fact(e, b))) {
+                if !rule
+                    .body
+                    .iter()
+                    .all(|&b| b == p || self.facts.has(fact(e, b)))
+                {
                     continue;
                 }
                 match &rule.head {
@@ -352,18 +356,19 @@ impl Merged<'_> {
                 queue.push((e, p));
             }
         };
-        let fires = |e: u32, i: u32| {
-            rules.list[i as usize]
-                .body
-                .iter()
-                .all(|&b| self.facts.has(fact(e, b)))
+        // Whether rule `i` fires at `e`, where `p` is known to hold.
+        let fires = |e: u32, i: u32, p: u32| {
+            let body = &rules.list[i as usize].body;
+            body.iter().all(|&b| b == p || self.facts.has(fact(e, b)))
         };
         for (e, props) in (0u32..).zip(&self.props) {
             let filler = self.fillers[e as usize];
             for &p in props {
                 let useful = |&&i: &&u32| match rules.list[i as usize].head {
-                    Head::Prop(h) => h < rules.top && !rules.below(filler, h) && fires(e, i),
-                    Head::Edge(..) | Head::Loop(_) | Head::Clash | Head::Choice(_) => fires(e, i),
+                    Head::Prop(h) => h < rules.top && !rules.below(filler, h) && fires(e, i, p),
+                    Head::Edge(..) | Head::Loop(_) | Head::Clash | Head::Choice(_) => {
+                        fires(e, i, p)
+                    }
                 };
                 if rules.with_body[p as usize].iter().any(|i| useful(&i)) {
                     mark(e, p, &mut queue);
@@ -372,7 +377,7 @@ impl Merged<'_> {
         }
         while let Some((e, h)) = queue.pop() {
             for &i in makes.get(&h).into_iter().flatten() {
-                if fires(e, i) {
+                if fires(e, i, NONE) {
                     for &b in &rules.list[i as usize].body {
                         mark(e, b, &mut queue);
                     }

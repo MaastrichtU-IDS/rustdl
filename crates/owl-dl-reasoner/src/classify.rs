@@ -97,7 +97,7 @@ impl ReportedClasses {
         for i in 0..num_class_ids {
             let id = owl_dl_core::ClassId::new(u32::try_from(i).expect("class count fits in u32"));
             let iri = internal.vocabulary.class_iri(id);
-            if iri.starts_with(owl_dl_core::DKEY_IRI_PREFIX) {
+            if owl_dl_core::is_hidden_class_iri(iri) {
                 pos_of_id.push(None);
                 continue;
             }
@@ -5299,6 +5299,50 @@ pub(crate) fn classify_top_down_internal_capturing(
     })
 }
 
+/// Classify `internal`, whose rules cannot add a class subsumption unless they make it
+/// inconsistent, through `plain`, the classification without the rules. The caller has run the
+/// inconsistency pre-check on `internal`; what it left open stays reported.
+fn classify_beside_rules(
+    internal: &InternalOntology,
+    closure: &owl_dl_saturation::Subsumers,
+    global_deadline: Option<Instant>,
+    plain: impl FnOnce() -> Result<Classification, ReasonError>,
+) -> Result<Classification, ReasonError> {
+    let mut inconsistent = crate::abox_check_enabled()
+        && matches!(
+            crate::abox_check::check(&crate::build_abox_check_inputs(internal).as_inputs(closure)),
+            crate::abox_check::AboxVerdict::Inconsistent { .. }
+        );
+    let data = if inconsistent {
+        crate::FastPathDataVerify::NotRun
+    } else {
+        crate::fast_path_data_count_verify(internal, closure, global_deadline)
+    };
+    inconsistent |= data == crate::FastPathDataVerify::Inconsistent;
+    if inconsistent {
+        let classes = ReportedClasses::collect(internal).iris().to_vec();
+        let index = classes.iter().cloned().zip(0..).collect();
+        return Ok(classify_inconsistent(
+            classes,
+            index,
+            analyze_fragment(internal),
+        ));
+    }
+    if data == crate::FastPathDataVerify::Consistent {
+        crate::clear_consistency_trusted_wedge();
+    }
+    // The run without the rules reports on its own consistency through the same thread-local
+    // signals. Consistency WITH the rules rests on the pre-check, so its signals are kept.
+    let undetermined = crate::take_consistency_undetermined();
+    let trusted = crate::take_consistency_trusted_wedge();
+    let mut c = plain()?;
+    if trusted {
+        crate::mark_consistency_trusted_wedge();
+    }
+    c.stats.consistency_probe_gave_up |= undetermined || data == crate::FastPathDataVerify::GaveUp;
+    Ok(c)
+}
+
 /// The body of [`classify_top_down_internal`]. Separated for the same reason as
 /// [`classify_internal_with_timeout_impl`]: several return paths, one place to
 /// stamp `stats.dropped`.
@@ -5440,6 +5484,14 @@ fn classify_top_down_internal_impl(
             index,
             analyze_fragment(internal),
         ));
+    }
+
+    // SWRL rules that say nothing about classes in a consistent ontology: classify it
+    // without them (`InternalOntology::beside_rules`).
+    if let Some(plain) = &internal.beside_rules {
+        return classify_beside_rules(internal, &closure, global_deadline, || {
+            classify_top_down_internal_impl(plain, per_pair_timeout, global_deadline, None)
+        });
     }
 
     // Pure-EL path: the closure is complete; reuse the naive

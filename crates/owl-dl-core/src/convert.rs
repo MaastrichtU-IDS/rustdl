@@ -3160,17 +3160,9 @@ pub fn convert_component<A: ForIRI>(
         // Ontology-level string keys are handled in keys::lower. Report other keys.
         C::HasKey(_) => Err(ConversionError::UnsupportedAxiom { kind: "HasKey" }),
 
-        // ── SWRL rules: not supported, and RECORDED as dropped (#557) ──
-        // DL-safe `Rule` axioms are FOL-style rules over named individuals. We do
-        // not reason with them, so skipping one is a sound under-approximation,
-        // but NOT a benign one: a rule such as `A(?x) -> B(?x)` entails
-        // `ClassAssertion(B, a)` from `ClassAssertion(A, a)`, and with a nominal or
-        // an ABox it can change classification too. Until #557 this arm returned
-        // `Ok(None)`, so a rule vanished without a trace and every completeness
-        // claim that reads `dropped` (`classify --json`'s `completeness_guaranteed`,
-        // the expression queries' since #540) stayed `true`. Returning `Err` counts
-        // it as `"Rule: unsupported axiom (SWRL)"`, which turns those claims false
-        // and makes the CLI warn, as the README already promised.
+        // `convert_ontology` rewrites rules into axioms first (`crate::rules`), as a rule
+        // means nothing without the ontology's individuals. A rule converted on its own is
+        // refused, never skipped (#557).
         C::Rule(_) => Err(ConversionError::UnsupportedAxiom { kind: "SWRL" }),
 
         // ── Imports: not resolved, and RECORDED as dropped (#579) ──
@@ -3563,8 +3555,43 @@ pub fn convert_ontology<A: ForIRI>(
     crate::nesting::with_stack_for_depth(depth, || convert_ontology_inner(src))
 }
 
+/// Convert `src` with its SWRL rules rewritten into axioms (see [`crate::rules`]).
 fn convert_ontology_inner<A: ForIRI>(
     src: &SetOntology<A>,
+) -> Result<InternalOntology, ConversionError> {
+    let Some(lowered) = crate::rules::lower(src) else {
+        return convert_rule_free(src, Vocabulary::new());
+    };
+    // First, so that whatever a conversion leaves in thread-locals is the full ontology's.
+    let mut beside = lowered
+        .beside
+        .as_ref()
+        .map(|plain| convert_rule_free(plain, Vocabulary::new()))
+        .transpose()?;
+    // Seeded with its vocabulary, so that an id means the same in both: `realize` reads the
+    // classification of the one with the ids of the other.
+    let vocabulary = beside
+        .as_ref()
+        .map_or_else(Vocabulary::new, |plain| plain.vocabulary.clone());
+    let mut out = convert_rule_free(&lowered.ontology, vocabulary)?;
+    out.rules = lowered.summary;
+    // A cut conversion need not hold every axiom of the ontology.
+    if let Some(mut plain) = beside.take_if(|_| !conversion_cut()) {
+        plain.rules = lowered.summary;
+        for reason in &lowered.dropped {
+            plain.dropped.record(reason.clone());
+        }
+        out.beside_rules = Some(std::sync::Arc::new(plain));
+    }
+    for reason in lowered.dropped {
+        out.dropped.record(reason);
+    }
+    Ok(out)
+}
+
+fn convert_rule_free<A: ForIRI>(
+    src: &SetOntology<A>,
+    vocabulary: Vocabulary,
 ) -> Result<InternalOntology, ConversionError> {
     // #722 PR2a: relations between string-language keys charge one budget per
     // conversion, on the thread that runs it (conversion is sequential).
@@ -3574,7 +3601,7 @@ fn convert_ontology_inner<A: ForIRI>(
     let (cardinality, partial) = datatype_prescan(src);
     DTS_SHADOW.set(cardinality);
     PARTIAL_DATATYPE_SEEN.set(partial);
-    let body = convert_ontology_body(src);
+    let body = convert_ontology_body(src, vocabulary);
     DTS_SHADOW.set(false);
     PARTIAL_DATATYPE_SEEN.set(false);
     PARTIAL_ALIASES.set(PartialAliases::new());
@@ -3588,6 +3615,7 @@ fn convert_ontology_inner<A: ForIRI>(
 
 fn convert_ontology_body<A: ForIRI>(
     src: &SetOntology<A>,
+    vocabulary: Vocabulary,
 ) -> Result<InternalOntology, ConversionError> {
     // #162: a deadline that has already passed converts nothing. Checked before
     // the sort, which on large ontologies is itself seconds of comparisons.
@@ -3670,6 +3698,7 @@ fn convert_ontology_body<A: ForIRI>(
     // next to `DisjointClasses(C C D)`); equal elements are adjacent under either order.
     components.dedup();
     let mut out = InternalOntology::new();
+    out.vocabulary = vocabulary;
     out.collapsed_operands = collapsed;
     let salvage = salvage_dropped_conjuncts_enabled();
     // #722: datatype definitions to substitute, and string facets to weaken, in a
@@ -10401,21 +10430,23 @@ mod tests {
     }
 
     #[test]
-    fn convert_records_each_swrl_rule_as_dropped() {
+    fn convert_records_each_swrl_rule_it_cannot_apply_as_dropped() {
         // #557: a SWRL rule was `Ok(None)`, i.e. skipped without a trace, so every
-        // completeness claim that reads `dropped` stayed true on a ruled ontology.
+        // completeness claim that reads `dropped` stayed true on a ruled ontology. Rules are
+        // applied now (`crate::rules`); one that cannot be is still counted.
         let src = r"Prefix(:=<http://ex/#>)
           Ontology(<http://ex/>
             Declaration(Class(:A)) Declaration(Class(:B)) Declaration(Class(:C))
-            Declaration(ObjectProperty(:r))
-            SubClassOf(:A :C)
+            SubClassOf(:A :C) ClassAssertion(:A :a)
             DLSafeRule(Body(ClassAtom(:A Variable(<urn:swrl:var#x>)))
                        Head(ClassAtom(:B Variable(<urn:swrl:var#x>))))
-            DLSafeRule(Body(ObjectPropertyAtom(:r Variable(<urn:swrl:var#x>)
-                                                  Variable(<urn:swrl:var#y>)))
-                       Head(ClassAtom(:B Variable(<urn:swrl:var#y>)))))";
-        let onto = read_ofn_str(src);
-        let internal = convert_ontology(&onto).expect("must not abort");
+            DLSafeRule(Body(BuiltInAtom(<http://www.w3.org/2003/11/swrlb#add>
+                                        Variable(<urn:swrl:var#v>)))
+                       Head(ClassAtom(:B :a)))
+            DLSafeRule(Body(BuiltInAtom(<http://www.w3.org/2003/11/swrlb#add>
+                                        Variable(<urn:swrl:var#v>)))
+                       Head(ClassAtom(:C :a))))";
+        let internal = convert_ontology(&read_ofn_str(src)).expect("must not abort");
         assert!(
             internal
                 .axioms
@@ -10424,20 +10455,13 @@ mod tests {
             "supported axiom survives"
         );
         assert_eq!(
-            internal
-                .dropped
-                .by_kind()
-                .get("Rule: unsupported axiom (SWRL)"),
+            internal.dropped.by_kind().get("Rule: SWRL built-in atom"),
             Some(&2),
             "each rule is counted: {:?}",
             internal.dropped.by_kind()
         );
-        assert_eq!(
-            internal.dropped.total(),
-            2,
-            "{:?}",
-            internal.dropped.by_kind()
-        );
+        assert_eq!(internal.dropped.total(), 2);
+        assert_eq!(internal.rules.applied, 1);
     }
 
     #[test]

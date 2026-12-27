@@ -400,6 +400,7 @@ fn class_signature<A: ForIRI>(onto: &SetOntology<A>) -> HashSet<String> {
             Component::DataPropertyDomain(a) => collect_ce_classes(&a.ce, &mut out),
             Component::HasKey(a) => collect_ce_classes(&a.ce, &mut out),
             Component::ClassAssertion(a) => collect_ce_classes(&a.ce, &mut out),
+            Component::Rule(r) => out.extend(owl_dl_core::rules::rule_entities(r)),
             _ => {}
         }
     }

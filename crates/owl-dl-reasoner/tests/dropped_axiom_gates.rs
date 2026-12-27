@@ -1,7 +1,7 @@
 //! #579, at the API level, one surface at a time: the CLI's `property-values
 //! --json` ORs the object and data halves, so a CLI test cannot tell which one reads
 //! `dropped`. Each gate is shown to read `dropped` itself, not one drop kind: a
-//! SWRL rule, an unresolved `Import`, `HasKey`, and a salvaged axiom (kept in part,
+//! SWRL rule with a built-in, an unresolved `Import`, `HasKey`, and a salvaged axiom (kept in part,
 //! still counted).
 #![allow(clippy::unwrap_used)]
 #![allow(clippy::doc_markdown)]
@@ -37,7 +37,8 @@ fn dropping() -> Vec<(&'static str, &'static str, &'static str)> {
         (
             "rule",
             "",
-            "DLSafeRule(Body(ClassAtom(:A Variable(<urn:x>)) ClassAtom(:B Variable(<urn:y>))) \
+            "DLSafeRule(Body(ClassAtom(:A Variable(<urn:x>)) ClassAtom(:B Variable(<urn:y>)) \
+             BuiltInAtom(<http://www.w3.org/2003/11/swrlb#add> Variable(<urn:v>))) \
              Head(ObjectPropertyAtom(:r Variable(<urn:x>) Variable(<urn:y>))))",
         ),
         ("import", "Import(<http://example.org/not-loaded>)", ""),

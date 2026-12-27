@@ -288,6 +288,7 @@ fn object_property_assertions_of(
         .filter(|(s, p, o)| {
             p != TOP
                 && p != BOT
+                && !owl_dl_core::is_rule_iri(p)
                 && !s.starts_with(owl_dl_core::convert::ANON_IRI_PREFIX)
                 && !o.starts_with(owl_dl_core::convert::ANON_IRI_PREFIX)
         })
@@ -5527,6 +5528,9 @@ fn sub_ontology(internal: &InternalOntology, idx: &[usize]) -> InternalOntology 
         collapsed_operands: internal.collapsed_operands,
         capacity_folds: internal.capacity_folds.clone(),
         complex_disjoint: internal.complex_disjoint,
+        rules: internal.rules,
+        // Only a batch's verdict is read, never its classes.
+        beside_rules: None,
     }
 }
 
@@ -18453,6 +18457,33 @@ fn prove_tautology(internal: &InternalOntology) -> ProveEntailmentResult {
     })
 }
 
+/// Whether a step of the proof is about a class of the SWRL rule lowering.
+fn proof_shows_rule_class(
+    node: &owl_dl_saturation::proof::ProofNode,
+    internal: &InternalOntology,
+) -> bool {
+    use owl_dl_saturation::proof::DerivedFact;
+    let hidden = |c: owl_dl_core::ClassId| {
+        (c.index() as usize) < internal.vocabulary.num_classes()
+            && owl_dl_core::is_rule_iri(internal.vocabulary.class_iri(c))
+    };
+    if internal.rules.applied == 0 {
+        return false;
+    }
+    let mut todo = vec![node];
+    while let Some(n) = todo.pop() {
+        let shown = match n.conclusion {
+            DerivedFact::Sub(c, d) | DerivedFact::Exist(c, _, d) => hidden(c) || hidden(d),
+            DerivedFact::Unsat(c) => hidden(c),
+        };
+        if shown {
+            return true;
+        }
+        todo.extend(&n.premises);
+    }
+    false
+}
+
 /// The saturator's step proof for `sub ⊑ sup`, when it has one: a named pair the
 /// closure contains, or (#427) `C ⊑ ⊥` for a `C` the closure proves unsatisfiable.
 fn prove_step(
@@ -18479,6 +18510,11 @@ fn prove_step(
         (QueryClass::Named(c), _) => prove_unsatisfiability(&trace, c, &mut memo),
         _ => None,
     }?;
+    // Steps about the classes of the rule lowering explain nothing: the justification names
+    // the rule instead.
+    if proof_shows_rule_class(&root, internal) {
+        return None;
+    }
     Some(ProveEntailmentResult::SaturatorProof(Box::new(
         SaturatorProofData {
             root,

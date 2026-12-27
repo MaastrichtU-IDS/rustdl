@@ -734,6 +734,19 @@ pub(crate) fn gaps_with<A: ForIRI>(
         dv.insert("data-dropped-axioms");
     }
 
+    // These closures read the property axioms, not the rules. Rules that cannot add a class
+    // subsumption cannot add an inclusion or disjointness of properties either (the same
+    // argument), but they can always add a value.
+    if internal.rules.applied > 0 {
+        if internal.beside_rules.is_none() {
+            oh.insert("object-rules");
+            dh.insert("data-rules");
+            od.insert("object-rules");
+            dd.insert("data-rules");
+        }
+        dv.insert("data-rules");
+    }
+
     let to_vec = |s: BTreeSet<&str>| s.into_iter().map(str::to_string).collect::<Vec<_>>();
     PropertyStructuralGaps {
         object_hierarchy: to_vec(oh),

@@ -1434,6 +1434,7 @@ fn collect_component_entities<A: ForIRI>(c: &Component<A>, out: &mut HashSet<Str
                 }
             }
         }
+        C::Rule(r) => out.extend(owl_dl_core::rules::rule_entities(r)),
         _ => {}
     }
 }
@@ -1508,12 +1509,17 @@ pub fn extract_bot_module<A: ForIRI>(
     seed: &HashSet<String>,
 ) -> Vec<Component<A>> {
     let mut sig = seed.clone();
+    // The variables of a SWRL rule range over every individual the ontology names, so an axiom
+    // that names one is never local beside a rule.
+    let rules = candidates.iter().any(|c| matches!(c, Component::Rule(_)));
     let mut in_module = vec![false; candidates.len()];
     let mut changed = true;
     while changed {
         changed = false;
         for (i, ax) in candidates.iter().enumerate() {
-            if in_module[i] || is_bot_local(ax, &sig) {
+            if in_module[i]
+                || (is_bot_local(ax, &sig) && !(rules && owl_dl_core::rules::names_individual(ax)))
+            {
                 continue;
             }
             in_module[i] = true;

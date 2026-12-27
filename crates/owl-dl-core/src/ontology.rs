@@ -169,6 +169,14 @@ pub struct InternalOntology {
     /// two-tier run (#613) clausifies one copy without the #600 fallback (`Some(false)`,
     /// main's weaker clause set) and one with it (`Some(true)`); `None` reads the flag.
     pub complex_disjoint: Option<bool>,
+    /// What conversion did with the SWRL rules. The axioms of the applied ones are in
+    /// `axioms`, over names under [`crate::rules::RULE_IRI_PREFIX`].
+    pub rules: crate::rules::RuleSummary,
+    /// The ontology converted without its rules, when rules were applied and cannot change a
+    /// class subsumption unless they make the ontology inconsistent (no nominal in the `TBox`,
+    /// no universal role; see [`crate::rules`]). `classify` answers from it once the
+    /// ontology with the rules has passed the consistency check.
+    pub beside_rules: Option<std::sync::Arc<InternalOntology>>,
 }
 
 /// #645: one axiom the data-capacity fold rewrote.

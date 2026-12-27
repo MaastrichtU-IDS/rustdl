@@ -1,0 +1,60 @@
+Prefix: owl: <http://www.w3.org/2002/07/owl#>
+Prefix: rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#>
+Prefix: rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+Prefix: xml: <http://www.w3.org/XML/1998/namespace>
+Prefix: xsd: <http://www.w3.org/2001/XMLSchema#>
+Prefix: : <http://e/o>
+
+
+
+Ontology: <http://e/o>
+
+
+ObjectProperty: <http://e/r>
+
+    
+ObjectProperty: <http://e/s>
+
+    
+Class: <http://e/A>
+
+    
+Class: <http://e/B>
+
+    
+Class: <http://e/C>
+
+    
+Individual: <http://e/a>
+
+    Types: 
+        <http://e/A>
+    
+    Facts:  
+     <http://e/r>  <http://e/b>
+    
+    DifferentFrom: 
+        <http://e/b>
+    
+    
+Individual: <http://e/b>
+
+    Facts:  
+     <http://e/r>  <http://e/c>
+    
+    DifferentFrom: 
+        <http://e/a>
+    
+    
+Individual: <http://e/c>
+
+    Types: 
+        <http://e/C>
+    
+    
+Rule: 
+    <http://e/A>(?x), <http://e/r>(?x, ?y),  DifferentFrom (?x, ?y) -> <http://e/s>(?y, <http://e/c>), <http://e/B>(?y)
+
+Rule: 
+    <http://e/s>(?x, ?y) ->  SameAs (?y, <http://e/c>), (<http://e/r> some <http://e/A>)(?y)
+

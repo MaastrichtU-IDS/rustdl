@@ -1,5 +1,5 @@
-//! #557: a SWRL rule must be counted in `dropped`, so no completeness claim
-//! survives it. Before the fix conversion skipped each `DLSafeRule` as benign
+//! #557: a SWRL rule that conversion cannot apply (here for its built-in atom) must be
+//! counted in `dropped`, so no completeness claim survives it. Before the fix conversion skipped each `DLSafeRule` as benign
 //! (`Ok(None)`): `classify --json` reported `completeness_guaranteed: true` and an
 //! empty `dropped`, and `instances-expr` claimed a complete answer while missing
 //! the instance the rule entails.
@@ -11,7 +11,7 @@
 use std::path::PathBuf;
 use std::process::Command;
 
-const RULE_KIND: &str = "Rule: unsupported axiom (SWRL)";
+const RULE_KIND: &str = "Rule: SWRL built-in atom";
 
 /// `A ⊑ C`, plus `RULE`. Pure EL and ABox-free once the rule is gone.
 const TBOX: &str = "Prefix(:=<http://e#>)
@@ -20,8 +20,8 @@ Declaration(Class(:A)) Declaration(Class(:B)) Declaration(Class(:C))
 SubClassOf(:A :C)
 RULE)";
 
-/// As `TBOX` plus `A(a)`. The rule `A(?x) -> B(?x)` entails `B(a)`, which nothing
-/// else does (`A ⊑ C` only).
+/// As `TBOX` plus `A(a)`. The rule `A(?x), swrlb:add(?v) -> B(?x)` may entail `B(a)`,
+/// which nothing else does (`A ⊑ C` only).
 const ABOX: &str = "Prefix(:=<http://e#>)
 Ontology(
 Declaration(Class(:A)) Declaration(Class(:B)) Declaration(Class(:C))
@@ -33,7 +33,8 @@ RULE)";
 /// An unsupported axiom of another kind, for the `--saturation-only` case.
 const HASKEY: &str = "Declaration(ObjectProperty(:r)) HasKey(:A (:r) ())";
 
-const RULE: &str = "DLSafeRule(Body(ClassAtom(:A Variable(<urn:swrl:var#x>))) \
+const RULE: &str = "DLSafeRule(Body(ClassAtom(:A Variable(<urn:swrl:var#x>)) \
+                    BuiltInAtom(<http://www.w3.org/2003/11/swrlb#add> Variable(<urn:v>))) \
                     Head(ClassAtom(:B Variable(<urn:swrl:var#x>))))";
 
 struct Fixture(PathBuf);
@@ -112,7 +113,7 @@ fn classify_with_a_swrl_rule_counts_it_and_is_not_guaranteed() {
 fn instances_expr_with_a_swrl_rule_is_not_guaranteed() {
     let f = Fixture::new(ABOX, true, "inst-rule");
     let (v, stderr) = json(&["instances-expr", "--json", f.path(), ":B"]);
-    // The rule entails `B(a)`; rustdl does not reason with rules, so it misses it.
+    // The rule may entail `B(a)`; without its built-in rustdl cannot tell.
     assert_eq!(v["instances"], serde_json::json!([]), "precondition: {v}");
     assert_eq!(v["completeness_guaranteed"], false, "{v}");
     assert!(

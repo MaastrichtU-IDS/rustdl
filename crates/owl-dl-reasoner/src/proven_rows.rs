@@ -126,6 +126,8 @@ pub(crate) struct ProvenRows {
     pub(crate) certified: usize,
     /// Classes with a module inside the fragment, before the rows were compared.
     pub(crate) candidates: usize,
+    /// Classes whose module was found by growing a shared set.
+    pub(crate) shared: usize,
     /// Whether the walk budget ran out, so that some classes were never tried.
     pub(crate) budget_spent: bool,
     /// Why nothing was certified, when something other than the modules decided it.
@@ -195,6 +197,7 @@ pub(crate) fn proven_rows(
     }
     ProvenRows {
         candidates,
+        shared: modules.shared,
         budget_spent: modules.budget_spent,
         ..compare_rows(&modules.classes, closure, &exact)
     }
@@ -233,6 +236,7 @@ fn compare_rows(candidates: &[bool], closure: &Subsumers, exact: &Subsumers) -> 
                     derived_sups: Vec::new(),
                     abox_blind: false,
                     block_flagged: false,
+                    proven: true,
                 }
             }
         };
@@ -807,6 +811,8 @@ struct Modules {
     classes: Vec<bool>,
     /// Indices into `InternalOntology::axioms`, ascending.
     axioms: Vec<usize>,
+    /// Classes placed in a shared set.
+    shared: usize,
     budget_spent: bool,
 }
 
@@ -857,6 +863,7 @@ impl Modules {
         }
         let base = alone.mark();
         let mut shared: Vec<(Live, usize)> = Vec::new();
+        let mut placed_shared = 0;
         // Classes whose own module blocks: so does every live set that reaches one.
         let mut refused = b.dkey;
         // Members of a certified module.
@@ -890,6 +897,7 @@ impl Modules {
                     false
                 });
                 if placed {
+                    placed_shared += 1;
                     alone.undo(&g, base);
                     continue;
                 }
@@ -921,6 +929,7 @@ impl Modules {
                 .filter(|(node, _)| member[*node as usize])
                 .map(|&(_, i)| i)
                 .collect(),
+            shared: placed_shared,
             budget_spent: budget == 0,
         })
     }
@@ -944,5 +953,124 @@ fn trivially_active(ax: &Axiom, internal: &InternalOntology) -> bool {
         | Axiom::SameIndividual(_)
         | Axiom::DifferentIndividuals(_) => true,
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+    use std::fmt::Write as _;
+    use std::io::Cursor;
+
+    use horned_owl::io::ParserConfiguration;
+    use horned_owl::io::ofn::reader::read;
+    use horned_owl::model::RcStr;
+    use horned_owl::ontology::set::SetOntology;
+
+    use super::*;
+
+    /// Modules too large for [`SMALL_WALK`], tried in the order of the class ids:
+    ///
+    /// - `A` starts the first shared set.
+    /// - `B` blocks there, only because `A1` is live, and starts the second one.
+    /// - `D` needs `A1`, so it fits the first set and not the second. It shares `G`, `G1`
+    ///   and `M` with `B`: it is placed, and placed right, only if `B` was undone.
+    /// - `E` activates a blocking axiom by itself, and `F` the same one again after `E`
+    ///   was undone.
+    ///
+    /// Breaking the rollback of a shared set must fail this test.
+    #[test]
+    fn a_class_that_does_not_fit_a_shared_set_leaves_no_trace_in_it() {
+        let mut body = String::new();
+        for c in ["A", "B", "D", "E", "F"] {
+            writeln!(body, "Declaration(Class(:{c}))").expect("write");
+            for i in 0..SMALL_WALK {
+                writeln!(body, "SubClassOf(:{c} :P{i})").expect("write");
+            }
+        }
+        body += "SubClassOf(:A :A1)
+            SubClassOf(:B :G) SubClassOf(:B :G1) SubClassOf(:B :B1)
+            SubClassOf(ObjectIntersectionOf(:G :G1) :M)
+            SubClassOf(ObjectIntersectionOf(:A1 :B1) :T)
+            SubClassOf(:T ObjectUnionOf(:Y :Z))
+            SubClassOf(:D :A1) SubClassOf(:D :G) SubClassOf(:D :G1)
+            SubClassOf(:F :H) SubClassOf(:F :K)
+            SubClassOf(:E :H) SubClassOf(:E :K)
+            SubClassOf(ObjectIntersectionOf(:H :K) ObjectUnionOf(:Y :Z))";
+        let src = format!("Prefix(:=<http://t/>)\nOntology(<http://t/x>\n{body}\n)\n");
+        let (onto, _): (SetOntology<RcStr>, _) =
+            read(&mut Cursor::new(src), ParserConfiguration::default()).expect("parse");
+        let internal = owl_dl_core::convert::convert_ontology(&onto).expect("convert");
+        let id = |c: &str| {
+            internal
+                .vocabulary
+                .class_id(&format!("http://t/{c}"))
+                .expect("a class of the ontology")
+        };
+        let order = ["A", "B", "D", "E", "F"].map(|c| id(c).index());
+        assert!(order.is_sorted(), "tried in another order: {order:?}");
+
+        let modules = Modules::extract(&internal).expect("no global refusal");
+        assert_eq!(modules.shared, 1, "D and only D fits a shared set");
+        let refused: BTreeSet<usize> = (0..modules.classes.len())
+            .filter(|&c| !modules.classes[c])
+            .collect();
+        let expected = ["T", "E", "F"].map(|c| id(c).index() as usize);
+        assert_eq!(refused, BTreeSet::from(expected));
+
+        let closure = owl_dl_saturation::saturate(&internal);
+        let rows = proven_rows(&internal, &closure, None);
+        let Some(LabelOracle::Sat { labels, proven, .. }) = rows.oracle(id("D")) else {
+            panic!("D is not certified");
+        };
+        assert!(proven);
+        for c in ["A1", "G", "G1", "M", "P0"] {
+            assert!(labels.contains(&id(c)), "D has lost {c}");
+        }
+        assert!(!labels.contains(&id("B1")));
+    }
+
+    /// [`Live::undo`] restores every part of the state, after each way a walk can end.
+    #[test]
+    fn undo_restores_a_shared_set() {
+        // 0 → 1; 2 → 3; 1 ∧ 3 → 4 (blocking); 5 → 1, 5 → 6; 6 ∧ 3 → 7, which starts to
+        // wait for 3 after the mark.
+        let edges = [(0, 1), (2, 3), (5, 1), (5, 6)];
+        let g = Circuit {
+            threshold: vec![1; 8],
+            out: Rows::new(8, &edges),
+            inputs: Rows::new(8, &[(4, 1), (4, 3), (7, 6), (7, 3)]),
+            watch: Rows::new(8, &[(1, 4), (6, 7)]),
+            blocking: (0..8).map(|n| n == 4).collect(),
+        };
+        let show = |l: &Live| {
+            let links: Vec<_> = l
+                .links
+                .iter()
+                .map(|x| (x.owner, x.conjunction, x.next))
+                .collect();
+            (
+                l.on.clone(),
+                l.count.clone(),
+                l.order.clone(),
+                (l.walked, l.waiting.clone(), links),
+            )
+        };
+        let mut live = Live::new(8);
+        live.set(0);
+        let mut budget = usize::MAX;
+        assert!(live.extend(&g, &[], usize::MAX, &mut budget) == Walk::Closed);
+        let (mark, before) = (live.mark(), show(&live));
+        for (node, limit, end) in [
+            (2, usize::MAX, Walk::Blocked),
+            (2, 1, Walk::Cut),
+            (5, usize::MAX, Walk::Closed),
+        ] {
+            live.set(node);
+            assert!(live.extend(&g, &[], limit, &mut budget) == end, "{node}");
+            assert!(show(&live) != before);
+            live.undo(&g, mark);
+            assert!(show(&live) == before, "after {node}");
+        }
     }
 }

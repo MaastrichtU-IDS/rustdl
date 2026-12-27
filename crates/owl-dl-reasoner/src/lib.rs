@@ -5813,6 +5813,9 @@ pub(crate) enum LabelOracle {
         /// only: classify lists the classes it answers satisfiable from such an oracle in
         /// `wedge_block_validation.flagged_sat_classes`. Always `false` with the flag off.
         block_flagged: bool,
+        /// The labels are a row certified by [`mod@crate::proven_rows`], not a wedge model:
+        /// exact, so nothing decided from them is a trusted wedge `Sat`.
+        proven: bool,
     },
     /// C is unsatisfiable (every model omits C). Orchestrator returns
     /// `true` for every (C, D) — unsat classes vacuously subsume all.
@@ -8192,6 +8195,7 @@ impl HyperCache {
                                         derived_sups,
                                         abox_blind: true,
                                         block_flagged,
+                                        proven: false,
                                     };
                                 }
                                 _ => {}
@@ -8202,6 +8206,7 @@ impl HyperCache {
                             derived_sups,
                             abox_blind,
                             block_flagged,
+                            proven: false,
                         }
                     })
             }

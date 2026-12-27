@@ -758,6 +758,8 @@ enum ProbeBy {
     WedgeUnsat,
     /// The label cache's wedge `Sat`: trusted, not verified.
     WedgeSat,
+    /// A row `RUSTDL_SKIP_PROVEN_SEARCHES` certified: satisfiable, and no wedge ran.
+    ProvenRow,
     /// The main tableau (including a cut probe).
     Tableau,
 }
@@ -1044,7 +1046,7 @@ pub struct ClassificationStats {
     /// where the wedge is complete, so it can hide an unsatisfiable class (the #564
     /// shape with `RUSTDL_CLASSIFY_WEDGE_IF_BOUND=0`). Part of the CLI's
     /// `trusted_sat_refutations`. With `saturation_unsat_hits`,
-    /// `wedge_unsat_probe_hits` and `tableau_unsat_calls` it sums to the class count
+    /// `wedge_unsat_probe_hits`, `proven_row_sat_hits` and `tableau_unsat_calls` it sums to the class count
     /// on that driver.
     pub wedge_sat_probe_hits: usize,
     /// #661: with `RUSTDL_WEDGE_BLOCK_VALIDATE=1`, the classes (IRIs) whose
@@ -1175,10 +1177,17 @@ pub struct ClassificationStats {
     /// of trusted. Non-vacuity signal — if this is 0 with the flag on, the gate
     /// never fired and any "no change" result proves nothing.
     pub label_cache_prunes_verified: usize,
-    /// `RUSTDL_SKIP_PROVEN_SEARCHES`: classes whose wedge search was skipped because their
-    /// saturation row is proved complete. Always 0 with the flag off. Diagnostic only: it
+    /// `RUSTDL_SKIP_PROVEN_SEARCHES`: the classes (IRIs) whose wedge search was skipped
+    /// because their saturation row is proved complete. Always empty with the flag off. Diagnostic only: it
     /// raises no completeness guarantee.
-    pub proven_rows: usize,
+    pub proven_rows: Vec<String>,
+    /// Classes of [`Self::proven_rows`] that the unsat probe took as satisfiable from
+    /// their row. Counted apart from [`Self::wedge_sat_probe_hits`]: no wedge ran, so it
+    /// is not a trusted `Sat`.
+    pub proven_row_sat_hits: usize,
+    /// Pairs refuted because the super is absent from the sub's proven row. Counted apart
+    /// from [`Self::label_cache_pruned`], for the same reason.
+    pub proven_row_pruned: usize,
     /// Phase 1b snapshot cache: pairs where the snapshot-replay path
     /// was consulted (some verdict returned by `try_replay`, not `None`).
     /// Sum of `*_subsumed + *_not_subsumed + *_aborts + (replay stalls)`.
@@ -1333,13 +1342,23 @@ impl ClassificationStats {
     /// field of `classify --json`. An exposure count, not a miss count: the wedge's `Sat`
     /// is not validated as a model (#661), so a class counted here may be unsatisfiable
     /// and a pair counted here may be subsumed; only `completeness_guaranteed()` covers
-    /// them.
+    /// them. Verdicts from [`Self::proven_rows`] are not counted: no wedge ran for them.
     #[must_use]
     pub fn trusted_sat_refutations(&self) -> usize {
         self.hyper_refuted_pairs
             + self.label_cache_pruned
             + self.snapshot_replay_not_subsumed
             + self.wedge_sat_probe_hits
+    }
+
+    /// The counter for prunes from a label set: a proven row is no wedge `Sat`, so its
+    /// prunes are not part of [`Self::trusted_sat_refutations`].
+    fn prunes_of(&mut self, proven: bool) -> &mut usize {
+        if proven {
+            &mut self.proven_row_pruned
+        } else {
+            &mut self.label_cache_pruned
+        }
     }
 
     /// #558: store the trusted consistency wedge's gaps, masked to 0 when
@@ -2374,6 +2393,7 @@ fn fold_probe_stats(stats: &mut ClassificationStats, sd: ClassificationStats) {
     stats.snapshot_replay_aborts += sd.snapshot_replay_aborts;
     stats.snapshot_cache_falls_through += sd.snapshot_cache_falls_through;
     stats.label_cache_pruned += sd.label_cache_pruned;
+    stats.proven_row_pruned += sd.proven_row_pruned;
     stats.label_cache_prunes_verified += sd.label_cache_prunes_verified;
     stats.label_cache_pass_through += sd.label_cache_pass_through;
     stats.label_cache_misses += sd.label_cache_misses;
@@ -5563,10 +5583,11 @@ fn classify_top_down_internal_impl(
         if std::env::var_os("RUSTDL_TRACE").is_some() {
             eprintln!(
                 "classify: proven rows: {}/{n} classes certified in {} ms ({} had a \
-                 module inside the fragment{}){}",
+                 module inside the fragment, {} of them placed in a shared set{}){}",
                 proven.certified,
                 elapsed_ms(label_cache_start),
                 proven.candidates,
+                proven.shared,
                 if proven.budget_spent {
                     ", walk budget spent"
                 } else {
@@ -5578,7 +5599,10 @@ fn classify_top_down_internal_impl(
                     .unwrap_or_default()
             );
         }
-        stats.proven_rows = proven.certified;
+        stats.proven_rows = (0..n)
+            .filter(|&i| proven.oracle(reported.class_id(i)).is_some())
+            .map(|i| reported.iris()[i].clone())
+            .collect();
         proven
     } else {
         crate::proven_rows::ProvenRows::default()
@@ -5872,7 +5896,7 @@ fn classify_top_down_internal_impl(
                     Some(crate::LabelOracle::Unsat { .. }) => {
                         return Ok((i, false, ProbeBy::WedgeUnsat));
                     }
-                    Some(crate::LabelOracle::Sat { .. }) => {
+                    Some(crate::LabelOracle::Sat { proven, .. }) => {
                         // Concrete-domain verify: the wedge has no `card_sat`
                         // and does not materialise DKey cardinality, so it
                         // reports a counting-clash class `Sat`. For a class
@@ -5924,7 +5948,12 @@ fn classify_top_down_internal_impl(
                                         prepared.complex_qualifier_counting_classes.contains(s)
                                     })));
                         if !needs_verify {
-                            return Ok((i, true, ProbeBy::WedgeSat));
+                            let by = if *proven {
+                                ProbeBy::ProvenRow
+                            } else {
+                                ProbeBy::WedgeSat
+                            };
+                            return Ok((i, true, by));
                         }
                         // else: fall through to the main-tableau probe below.
                     }
@@ -6015,6 +6044,7 @@ fn classify_top_down_internal_impl(
                         .push(reported.iris()[i].clone());
                 }
             }
+            ProbeBy::ProvenRow => stats.proven_row_sat_hits += 1,
             ProbeBy::Tableau => stats.tableau_unsat_calls += 1,
         }
         if !is_sat {
@@ -6226,6 +6256,7 @@ fn classify_top_down_internal_impl(
             stats.hyper_refuted_fast_flipped_pairs += sd.hyper_refuted_fast_flipped_pairs;
             stats.counting_verified_pairs += sd.counting_verified_pairs;
             stats.label_cache_pruned += sd.label_cache_pruned;
+            stats.proven_row_pruned += sd.proven_row_pruned;
             stats.label_cache_prunes_verified += sd.label_cache_prunes_verified;
             stats.label_cache_pass_through += sd.label_cache_pass_through;
             stats.label_cache_misses += sd.label_cache_misses;
@@ -6378,7 +6409,8 @@ fn classify_top_down_internal_impl(
         }
         let candidates: Vec<usize> = if let Some(index) = &sweep_index {
             let (candidates, pruned) = index.candidates(sup, &mut known, stamp);
-            stats.label_cache_pruned += pruned;
+            stats.label_cache_pruned += pruned.wedge;
+            stats.proven_row_pruned += pruned.proven;
             candidates
         } else {
             (0..n)
@@ -6428,7 +6460,7 @@ fn classify_top_down_internal_impl(
                     .unwrap_or(false)
                 } else {
                     match label_cache.get(cand) {
-                        Some(crate::LabelOracle::Sat { labels, .. }) => {
+                        Some(crate::LabelOracle::Sat { labels, proven, .. }) => {
                             if labels.contains(&sup_id) {
                                 // sup_id ∈ labels: might be coincidence of
                                 // model; verify via subsumes_via_tableau.
@@ -6447,7 +6479,7 @@ fn classify_top_down_internal_impl(
                                 .ok()
                                 .flatten()
                                 .unwrap_or(false)
-                            } else if verify_prunes && prepared.prune_gauge.pay() {
+                            } else if verify_prunes && !proven && prepared.prune_gauge.pay() {
                                 // #160 — see the tier-walk site (adaptive since
                                 // 2026-09-26, same gauge).
                                 local_stats.label_cache_prunes_verified += 1;
@@ -6483,7 +6515,7 @@ fn classify_top_down_internal_impl(
                             } else {
                                 // sup_id ∉ labels: sound non-subsumption
                                 // WHEN THE COMPLETION IS COMPLETE (in fragment).
-                                local_stats.label_cache_pruned += 1;
+                                *local_stats.prunes_of(*proven) += 1;
                                 false
                             }
                         }
@@ -7026,9 +7058,16 @@ fn find_direct_parents_top_down(
         return Ok(Vec::new());
     }
     let trusted_labels = match label_cache.get(c) {
-        Some(crate::LabelOracle::Sat { labels, .. }) if !verify_prunes => Some(labels),
+        // A proven row needs no verification, and must not take a share of its budget.
+        Some(crate::LabelOracle::Sat { labels, proven, .. }) if *proven || !verify_prunes => {
+            Some(labels)
+        }
         _ => None,
     };
+    let proven_row = matches!(
+        label_cache.get(c),
+        Some(crate::LabelOracle::Sat { proven: true, .. })
+    );
     // Classes that can still be accepted; all of them where nothing is pruned on trust.
     let mut possible: Vec<bool> = vec![trusted_labels.is_none(); n];
     let mut frontier: Vec<usize> = if let Some(labels) = trusted_labels {
@@ -7048,7 +7087,7 @@ fn find_direct_parents_top_down(
         // The order of `top_level`, as in the unfiltered walk.
         tops.sort_unstable();
         // `c` is not placed yet, so it is not in `top_level`.
-        stats.label_cache_pruned += top_level.len() - tops.len();
+        *stats.prunes_of(proven_row) += top_level.len() - tops.len();
         tops.into_iter().map(|p| top_level[p as usize]).collect()
     } else {
         top_level.to_vec()
@@ -7093,7 +7132,7 @@ fn find_direct_parents_top_down(
             // Phase 7: per-class label heuristic — check the cache
             // before paying for `subsumes_via_tableau`.
             match label_cache.get(c) {
-                Some(crate::LabelOracle::Sat { labels, .. }) => {
+                Some(crate::LabelOracle::Sat { labels, proven, .. }) => {
                     if labels.contains(&d_id) {
                         // D ∈ C's labels: might be coincidence-of-model;
                         // verify via the existing per-pair path.
@@ -7110,7 +7149,7 @@ fn find_direct_parents_top_down(
                             stats,
                         )?
                         .unwrap_or_default()
-                    } else if verify_prunes && prepared.prune_gauge.pay() {
+                    } else if verify_prunes && !proven && prepared.prune_gauge.pay() {
                         // #160: D ∉ C's labels is a sound non-subsumption ONLY if
                         // the completion is COMPLETE. Out of fragment it is not, so
                         // "absent from the model" can mean "never derived" rather
@@ -7152,7 +7191,7 @@ fn find_direct_parents_top_down(
                         // D ∉ C's labels: this completion graph is a
                         // counterexample model. Sound non-subsumption
                         // WHEN THE COMPLETION IS COMPLETE (in fragment).
-                        stats.label_cache_pruned += 1;
+                        *stats.prunes_of(*proven) += 1;
                         false
                     }
                 }
@@ -7189,7 +7228,7 @@ fn find_direct_parents_top_down(
                 frontier.push(k);
             } else {
                 visited[k] = true;
-                stats.label_cache_pruned += 1;
+                *stats.prunes_of(proven_row) += 1;
             }
         }
         accepted.push(d);
@@ -7225,8 +7264,9 @@ struct SweepIndex {
     /// Per slot, the classes the closure already puts below the sup.
     closure_subs: Vec<Vec<u32>>,
     /// Satisfiable classes with a wedge label set.
-    labelled: Vec<bool>,
-    num_labelled: usize,
+    labelled: Holders,
+    /// Satisfiable classes with a proven row.
+    proven: Holders,
     /// Satisfiable classes without one: probed against every sup. Ascending.
     unlabelled: Vec<u32>,
 }
@@ -7248,8 +7288,8 @@ impl SweepIndex {
             slot,
             label_holders: vec![Vec::new(); sups.len()],
             closure_subs: vec![Vec::new(); sups.len()],
-            labelled: vec![false; n],
-            num_labelled: 0,
+            labelled: Holders::new(n),
+            proven: Holders::new(n),
             unlabelled: Vec::new(),
         };
         let slot_of = |slot: &[u32], id| {
@@ -7263,9 +7303,12 @@ impl SweepIndex {
                     index.closure_subs[s].push(cand_u32);
                 }
             }
-            if let Some(crate::LabelOracle::Sat { labels, .. }) = label_cache.get(cand) {
-                index.labelled[cand] = true;
-                index.num_labelled += 1;
+            if let Some(crate::LabelOracle::Sat { labels, proven, .. }) = label_cache.get(cand) {
+                if *proven {
+                    index.proven.insert(cand);
+                } else {
+                    index.labelled.insert(cand);
+                }
                 for &id in labels {
                     if let Some(s) = slot_of(&index.slot, id) {
                         index.label_holders[s].push(cand_u32);
@@ -7278,9 +7321,9 @@ impl SweepIndex {
         index
     }
 
-    /// The candidates to probe against `sup`, ascending, and how many others the label
-    /// set prunes. `known[i] == stamp` marks the classes already below `sup` (and `sup`).
-    fn candidates(&self, sup: usize, known: &mut [u32], stamp: u32) -> (Vec<usize>, usize) {
+    /// The candidates to probe against `sup`, ascending, and how many others their
+    /// label sets prune. `known[i] == stamp` marks the classes already below `sup` (and `sup`).
+    fn candidates(&self, sup: usize, known: &mut [u32], stamp: u32) -> (Vec<usize>, Pruned) {
         let s = self.slot[sup] as usize;
         for &sub in &self.closure_subs[s] {
             known[sub as usize] = stamp;
@@ -7292,13 +7335,50 @@ impl SweepIndex {
             .filter(|&cand| known[cand] != stamp)
             .collect();
         candidates.sort_unstable();
-        let probed = candidates.iter().filter(|&&c| self.labelled[c]).count();
-        let known_labelled = known
+        let pruned = Pruned {
+            wedge: self.labelled.left(&candidates, known, stamp),
+            proven: self.proven.left(&candidates, known, stamp),
+        };
+        (candidates, pruned)
+    }
+}
+
+/// How many classes a label set pruned, by where the set came from.
+struct Pruned {
+    wedge: usize,
+    proven: usize,
+}
+
+/// A set of classes with its size.
+struct Holders {
+    has: Vec<bool>,
+    len: usize,
+}
+
+impl Holders {
+    fn new(n: usize) -> Self {
+        Self {
+            has: vec![false; n],
+            len: 0,
+        }
+    }
+
+    fn insert(&mut self, class: usize) {
+        self.len += usize::from(!std::mem::replace(&mut self.has[class], true));
+    }
+
+    /// How many are neither probed nor known. No probed class is known.
+    fn left(&self, probed: &[usize], known: &[u32], stamp: u32) -> usize {
+        if self.len == 0 {
+            return 0;
+        }
+        let probed = probed.iter().filter(|&&c| self.has[c]).count();
+        let known = known
             .iter()
-            .zip(&self.labelled)
-            .filter(|&(&k, &labelled)| labelled && k == stamp)
+            .zip(&self.has)
+            .filter(|&(&k, &has)| has && k == stamp)
             .count();
-        (candidates, self.num_labelled - known_labelled - probed)
+        self.len - known - probed
     }
 }
 
@@ -8728,9 +8808,12 @@ Ontology(<http://rustdl.test/test>\n\
                         derived_sups: Vec::new(),
                         abox_blind: false,
                         block_flagged: false,
+                        proven: next(3) == 0,
                     }
                 })
                 .collect();
+            let proven =
+                |i: usize| matches!(label_cache[i], crate::LabelOracle::Sat { proven: true, .. });
             let in_closure =
                 |i: usize, j: usize| closure.contains(reported.class_id(i), reported.class_id(j));
             let labels_lack = |i: usize, j: usize| {
@@ -8782,7 +8865,12 @@ Ontology(<http://rustdl.test/test>\n\
                 )
                 .expect("walk");
                 assert_eq!(parents.iter().copied().collect::<HashSet<_>>(), want);
-                assert_eq!(stats.label_cache_pruned, want_pruned);
+                let (counted, other) = if proven(c) {
+                    (stats.proven_row_pruned, stats.label_cache_pruned)
+                } else {
+                    (stats.label_cache_pruned, stats.proven_row_pruned)
+                };
+                assert_eq!((counted, other), (want_pruned, 0));
                 pruned_total += want_pruned;
                 probed += stats.label_cache_pass_through + stats.label_cache_misses;
                 for &p in &parents {
@@ -8810,7 +8898,13 @@ Ontology(<http://rustdl.test/test>\n\
                     .collect();
                 let (pruned, want): (Vec<usize>, Vec<usize>) =
                     open.into_iter().partition(|&i| labels_lack(i, sup));
-                assert_eq!(index.candidates(sup, &mut known, 7), (want, pruned.len()));
+                let (candidates, counted) = index.candidates(sup, &mut known, 7);
+                assert_eq!(candidates, want);
+                let from_rows = pruned.iter().filter(|&&i| proven(i)).count();
+                assert_eq!(
+                    (counted.proven, counted.wedge),
+                    (from_rows, pruned.len() - from_rows)
+                );
             }
         }
         assert!(probed > 0 && pruned_total > 0, "both outcomes must occur");
@@ -8863,6 +8957,7 @@ Ontology(<http://rustdl.test/test>\n\
             derived_sups: vec![c],
             abox_blind: false,
             block_flagged: false,
+            proven: false,
         };
         let mut stats = ClassificationStats::default();
         inject_backfold_derived_sups(
@@ -8933,6 +9028,7 @@ Ontology(<http://rustdl.test/test>\n\
             derived_sups: vec![c],
             abox_blind: false,
             block_flagged: false,
+            proven: false,
         };
         let mut stats = ClassificationStats::default();
         inject_backfold_derived_sups(
@@ -8987,6 +9083,7 @@ Ontology(<http://rustdl.test/test>\n\
             derived_sups: vec![c],
             abox_blind: false,
             block_flagged: false,
+            proven: false,
         };
         let mut stats = ClassificationStats::default();
         inject_backfold_derived_sups(

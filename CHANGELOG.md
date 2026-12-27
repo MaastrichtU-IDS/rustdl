@@ -17,6 +17,7 @@ All notable changes to rustdl are documented here. Format is based on
   axiom that can say something about them is in the fragment saturation decides. It helps
   large ontologies with few axioms outside that fragment, and does not change
   `completeness_guaranteed`. `RUSTDL_TRACE=1` prints how many classes were certified.
+  Verdicts from certified classes are not counted in `trusted_sat_refutations`.
 - Checking a finite model reads each class and property of the model once instead of once
   per use. On ORE certificates of size 16 the check took up to 36% of the command before
   and now takes about 5%. Verdicts, limits and the certificate format are unchanged.

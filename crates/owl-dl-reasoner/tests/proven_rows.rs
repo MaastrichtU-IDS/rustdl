@@ -58,6 +58,24 @@ fn classify(body: &str, flag: Option<&str>) -> Classification {
     c
 }
 
+fn name(iri: &str) -> String {
+    iri.trim_start_matches("http://t/").to_owned()
+}
+
+/// The classes certified.
+fn certified(c: &Classification) -> BTreeSet<String> {
+    c.stats().proven_rows.iter().map(|x| name(x)).collect()
+}
+
+/// All classes but `refused` and `:N`.
+fn all_but(c: &Classification, refused: &[&str]) -> BTreeSet<String> {
+    let all: BTreeSet<String> = c.classes().iter().map(|x| name(x)).collect();
+    assert!(refused.iter().all(|r| all.contains(*r)), "{refused:?}");
+    all.into_iter()
+        .filter(|x| x != "N" && !refused.contains(&x.as_str()))
+        .collect()
+}
+
 /// Everything the hierarchy says, as text.
 fn content(c: &Classification) -> BTreeSet<String> {
     let mut out: BTreeSet<String> = c
@@ -581,17 +599,16 @@ fn activated_consequences_survive_and_their_classes_are_refused() {
         if content(&on) != content(&off) {
             failures.push(format!("{}: the flag changes the hierarchy", case.name));
         }
+        let certified = certified(&on);
+        let expected = case.refused.map_or_else(BTreeSet::new, |r| all_but(&on, r));
         let (on, off) = (on.stats(), off.stats());
-        let expected = case.refused.map_or(0, |r| {
-            classify(case.body, None).classes().len() - 1 - r.len()
-        });
-        if on.proven_rows != expected {
+        if certified != expected {
             failures.push(format!(
-                "{}: {} classes certified, expected {expected}",
-                case.name, on.proven_rows
+                "{}: certified {certified:?}, expected {expected:?}",
+                case.name
             ));
         }
-        if off.proven_rows != 0 {
+        if !off.proven_rows.is_empty() || off.proven_row_sat_hits + off.proven_row_pruned > 0 {
             failures.push(format!("{}: certified with the flag off", case.name));
         }
         if on.completeness_guaranteed() || (on.timed_out_pairs > 0) != (off.timed_out_pairs > 0) {
@@ -618,17 +635,20 @@ fn modules_that_block_only_together_are_certified_apart() {
     let c = classify(body, Some("1"));
     assert!(c.is_subclass("http://t/C2", "http://t/X"));
     assert!(!c.is_subclass("http://t/B2", "http://t/X"));
-    // Refused: N, C, C2, T.
-    assert_eq!(c.stats().proven_rows, c.classes().len() - 4);
+    assert_eq!(certified(&c), all_but(&c, &["C", "C2", "T"]));
 }
 
 /// Only `=1` turns the flag on.
 #[test]
 fn other_values_leave_it_off() {
     for v in ["0", "", "true"] {
-        assert_eq!(classify("", Some(v)).stats().proven_rows, 0, "{v:?}");
+        assert!(certified(&classify("", Some(v))).is_empty(), "{v:?}");
     }
-    assert_eq!(classify("", Some("1")).stats().proven_rows, 4);
+    let on = certified(&classify("", Some("1")));
+    assert_eq!(
+        on,
+        BTreeSet::from(["Free", "Free2", "N1", "N2"].map(String::from))
+    );
 }
 
 /// Every class is refused, whatever its module, when an axiom is always active and outside
@@ -649,7 +669,7 @@ fn some_axioms_refuse_every_class() {
     ] {
         let body = format!("SubClassOf(:C :A) {body}");
         let c = classify(&body, Some("1"));
-        assert_eq!(c.stats().proven_rows, 0, "{body}");
+        assert!(certified(&c).is_empty(), "{body}");
     }
 }
 
@@ -660,5 +680,5 @@ fn a_dropped_axiom_refuses_every_class() {
         SubClassOf(:B DataAllValuesFrom(:d xsd:hexBinary))";
     let c = classify(body, Some("1"));
     assert!(!c.stats().dropped.is_empty(), "the case no longer drops");
-    assert_eq!(c.stats().proven_rows, 0);
+    assert!(certified(&c).is_empty());
 }

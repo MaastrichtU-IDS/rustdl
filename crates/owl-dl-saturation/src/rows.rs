@@ -25,13 +25,18 @@ impl Default for Row {
 impl Row {
     /// An insert into a `Short` row moves at most 256 bytes.
     pub(crate) const SHORT_MAX: usize = 64;
+    /// Bits per id at which a hash set becomes a bitset, and the most a bitset keeps.
+    const ENTER_BITS: usize = 32;
+    const MOST_BITS: usize = 64;
 
     /// Insert `j`; return `true` iff it was new.
     ///
-    /// A long row becomes a bitset when that takes no more memory than a hash set
-    /// (about 8 bytes per id), or at once when `n <= bits_below`.
+    /// A long row becomes a bitset once that takes at most 4 bytes per id, less than a hash
+    /// set does, or at once when `n <= bits_below`.  The universe can grow afterwards: a
+    /// bitset that would then exceed 8 bytes per id goes back to a hash set.  The gap between
+    /// the two limits means the universe has to double before a row changes back.
     pub(crate) fn insert(&mut self, j: u32, n: usize, bits_below: usize) -> bool {
-        let bits_fit = |len: usize| n <= bits_below || n <= 64 * len;
+        let bits_fit = |len: usize| n <= bits_below || n <= Self::ENTER_BITS * len;
         match self {
             Row::Short(ids) => {
                 let Err(pos) = ids.binary_search(&j) else {
@@ -57,8 +62,24 @@ impl Row {
                 }
             }
             Row::Bits(bits) => {
+                let width = n.max(j as usize + 1);
                 if j as usize >= bits.len() {
-                    bits.grow(n.max(j as usize + 1));
+                    if width <= bits_below {
+                        bits.grow(width);
+                    } else {
+                        let most = Self::MOST_BITS * (bits.count_ones(..) + 1);
+                        if width > most {
+                            let mut ids: hashbrown::HashSet<u32> = bits
+                                .ones()
+                                .map(|x| u32::try_from(x).expect("id fits in u32"))
+                                .collect();
+                            ids.insert(j);
+                            *self = Row::Hash(ids);
+                            return true;
+                        }
+                        // Doubling keeps the counting above rare.
+                        bits.grow(width.max(most.min(2 * bits.len())));
+                    }
                 }
                 return !bits.put(j as usize);
             }
@@ -236,5 +257,41 @@ mod tests {
                 assert_eq!(a.as_ref().minus(&[part.as_ref()]), want);
             }
         }
+    }
+
+    /// A universe that keeps growing must not widen every bitset with it.  Each row gets 65
+    /// shared ids and one of its own, so ids grow with the rows and facts stay linear.
+    /// Sabotage: growing a bitset without the `MOST_BITS` test fails (`n²` bits in all).
+    #[test]
+    fn sparse_bitsets_do_not_widen_with_the_universe() {
+        for n in [1024u32, 8192] {
+            for i in 0..n {
+                let mut row = Row::default();
+                for j in 0..65 {
+                    assert!(row.insert(j, j as usize + 1, 0));
+                }
+                assert!(matches!(row, Row::Bits(_)));
+                let own = 65 + i;
+                assert!(row.insert(own, own as usize + 1, 0));
+                assert!(!row.insert(own, own as usize + 1, 0));
+                assert_eq!(row.len(), 66);
+                assert!(row.as_ref().minus(&[]).into_iter().eq((0..65).chain([own])));
+                if let Row::Bits(b) = &row {
+                    assert!(b.len() <= 64 * 66, "row {i} holds {} bits", b.len());
+                }
+            }
+        }
+        // Denser again: back to a bitset, with the same members.
+        let mut row = Row::default();
+        for j in (0..65).chain([100_000]).chain(65..4_000) {
+            assert!(row.insert(j, 100_001, 0));
+        }
+        assert!(matches!(row, Row::Bits(_)));
+        assert!(
+            row.as_ref()
+                .minus(&[])
+                .into_iter()
+                .eq((0..4_000).chain([100_000]))
+        );
     }
 }

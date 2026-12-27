@@ -119,6 +119,7 @@ pub use realize::{
     realize_internal, realize_saturation_only, realize_saturation_only_internal,
 };
 pub use repair::{Repair, Repairs, find_repairs, find_repairs_prepared};
+#[doc(hidden)]
 pub use unlowered_guard::{CertifiedUnlowered, UnloweredReport, certified_unlowered};
 
 /// Run the standalone `ABox` consequence-based saturator on `ontology` and return

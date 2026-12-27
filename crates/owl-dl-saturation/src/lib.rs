@@ -846,9 +846,7 @@ struct WorklistEngine {
     /// `c ⊑ d` or when a fact of `d` is added, so every such tail is a tail of `c` too, and
     /// the later of the two facts to be processed sees the other.
     ///
-    /// The order of derivation changes.  So it is off where order can decide what is
-    /// derived: the functional merge (which also adds its fact without the inheritance)
-    /// and the greedy `≥n` count, and while recording proofs.
+    /// The order of derivation changes, so it is on only if [`order_is_free`].
     chains_local: bool,
     /// Per role: its super-roles (in `role_super` order) that have a domain or are
     /// poisoned, the only ones a fact on the role has to visit.
@@ -965,6 +963,37 @@ struct WorklistEngine {
     record_proofs: bool,
     /// The proof trace, populated only when `record_proofs` is `true`.
     proof_trace: Option<ProofTrace>,
+}
+
+/// Whether the closure is the same whatever order the facts arrive in.
+///
+/// It is if every rule only waits for its premises: it fires once all of them are there,
+/// whichever came last, and nothing derived later stops or replaces it.  Then the closure is
+/// the least fixpoint.  The rules that do more than that, each with the test that says it is
+/// absent:
+/// - the functional merge mints a synthetic per growth step of its atom set, and adds the
+///   merged fact without passing it on to subclasses (`functional_supers_of`, reflexive, so
+///   also the functional roles themselves);
+/// - [`WorklistEngine::fire_distinct_min`] picks fillers greedily (`min_keys_by_role`);
+/// - a poisoned super-role ends `process_fact`'s loop over the domains, while
+///   `process_subsumer` applies all of them, so it matters whether a class got the fact
+///   before or after its superclass did (`poisoned_roles`);
+/// - an atomic disjunction forces the disjunct that is left when all others are excluded,
+///   which is a different one, or none, if the exclusions come in another order; that goes
+///   for both the disjointness form and the `Sᵢ` form with its `fired` flag
+///   (`disjunctions_by_class`, the source of both).
+///
+/// The list is complete for `process_subsumer`, `process_fact`, `process_unsat` and what
+/// they call: the other rules (transitivity, conjunctions, disjointness, unsatisfiability,
+/// existential triggers, domains, chains, inheritance, nominal reach, `∀` / `≤1` / inverse
+/// keys, inverse-functional merge) test derived facts only positively, and are tried from
+/// each premise as it is processed.  Their early exits skip repeats of the same conclusion.
+/// Extend it with any new rule that reads the absence, the number or the order of facts.
+fn order_is_free(rules: &ElRules) -> bool {
+    rules.functional_supers_of.iter().all(Vec::is_empty)
+        && rules.min_keys_by_role.is_empty()
+        && rules.poisoned_roles.is_empty()
+        && rules.disjunctions_by_class.is_empty()
 }
 
 /// Conjunctions by body class: `(b₁ ⊓ … ⊓ bₙ)` number `i` is listed under each `bₖ`.
@@ -1192,9 +1221,7 @@ impl WorklistEngine {
                     .collect()
             })
             .collect();
-        let chains_local = !record_proofs
-            && rules.min_keys_by_role.is_empty()
-            && rules.functional_supers_of.iter().all(Vec::is_empty);
+        let chains_local = !record_proofs && order_is_free(&rules);
         Self {
             subsumers: Subsumers::with_capacity(num_total_classes),
             subsumed_by,
@@ -8586,7 +8613,7 @@ mod tests {
 
     /// [`WorklistEngine::chains_local`] changes the order of derivation, not the closure.
     /// Random hierarchies with late subsumptions (defined classes), sub-roles, a transitive
-    /// role and a chain; also the gate itself.
+    /// role and a chain.
     /// Sabotage: skipping the head side or the tail side of the chain rule in
     /// `process_fact`, or the inheritance in `process_subsumer`, fails here.
     #[test]
@@ -8657,18 +8684,173 @@ mod tests {
             chained += usize::from(all.2.len() > 40);
         }
         assert!(chained > 20, "only {chained} ontologies derived many facts");
-        for gated in [
-            "FunctionalObjectProperty(:p) SubClassOf(:A ObjectSomeValuesFrom(:p :B))",
-            "SubClassOf(ObjectMinCardinality(2 :p) :A)",
-        ] {
-            let internal = parse_internal(&format!("{HEADER}Ontology({gated})"));
-            let role_super_map = build_role_super(&internal);
-            let (rules, tseitin, total) = collect_el_rules(&internal, &role_super_map);
-            let role_super = freeze_role_super(&role_super_map);
-            let n = internal.vocabulary.num_classes();
-            let engine = WorklistEngine::new(n, total, rules, tseitin, role_super, false, None);
-            assert!(!engine.chains_local, "{gated}");
+    }
+
+    fn prepared_engine(internal: &InternalOntology) -> WorklistEngine {
+        let role_super_map = build_role_super(internal);
+        let (rules, tseitin, total) = collect_el_rules(internal, &role_super_map);
+        let role_super = freeze_role_super(&role_super_map);
+        let n = internal.vocabulary.num_classes();
+        WorklistEngine::new(n, total, rules, tseitin, role_super, false, None)
+    }
+
+    /// Closure rows, unsatisfiable classes and existential facts, all sorted.
+    type Derived = (Vec<(usize, u32)>, Vec<usize>, Vec<(u32, u32, u32)>);
+
+    /// What the engine derives as configured, and with every chain joined at once.  Both run
+    /// on copies of one engine, so rule order and synthetic ids are equal.
+    fn as_configured_and_joined_at_once(internal: &InternalOntology) -> (bool, Derived, Derived) {
+        let mut configured = prepared_engine(internal);
+        let local = configured.chains_local;
+        configured.seed(internal);
+        let mut at_once = configured.clone();
+        at_once.chains_local = false;
+        let run = |mut engine: WorklistEngine| {
+            engine.run();
+            let mut facts: Vec<(u32, u32, u32)> = engine
+                .facts
+                .iter()
+                .map(|f| (f.sub.index(), f.role.index(), f.target.index()))
+                .collect();
+            facts.sort_unstable();
+            let unsat = engine.subsumers.unsatisfiable.ones().collect();
+            let rows = closure_rows(&engine.subsumers, engine.num_total_classes);
+            (rows, unsat, facts)
+        };
+        (local, run(configured), run(at_once))
+    }
+
+    fn shuffled(axioms: &[String], next: &mut impl FnMut(u64) -> u64) -> String {
+        let mut axioms = axioms.to_vec();
+        for i in (1..axioms.len()).rev() {
+            axioms.swap(i, usize::try_from(next(i as u64 + 1)).expect("fits"));
         }
+        format!("{HEADER}Ontology({})", axioms.join("\n"))
+    }
+
+    fn xorshift(mut seed: u64) -> impl FnMut(u64) -> u64 {
+        move |below| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % below
+        }
+    }
+
+    /// The rules that read arrival order ([`order_is_free`]) keep the old order.
+    /// Sabotage: dropping `poisoned_roles` or `disjunctions_by_class` from the gate fails.
+    #[test]
+    fn order_dependent_rules_keep_the_chain_order() {
+        let poisoned = "ObjectPropertyDomain(:s owl:Nothing)
+            SubObjectPropertyOf(ObjectPropertyChain(:p :q) :s)
+            SubClassOf(:M ObjectSomeValuesFrom(:q :T))
+            SubClassOf(:A ObjectSomeValuesFrom(:p :M))
+            ObjectPropertyDomain(:z :H)
+            SubObjectPropertyOf(:s :z)
+            SubClassOf(:X :A)";
+        let union = "SubClassOf(ObjectSomeValuesFrom(:s :C) :E)
+            SubClassOf(:B ObjectUnionOf(:G :H))
+            SubClassOf(:D ObjectSomeValuesFrom(:q :C))
+            SubObjectPropertyOf(ObjectPropertyChain(:p :q) :s)
+            SubClassOf(:G ObjectSomeValuesFrom(:p :D))
+            DisjointClasses(:B :E)
+            SubClassOf(:H ObjectSomeValuesFrom(:p :A))
+            SubClassOf(ObjectSomeValuesFrom(:s :F) :E)
+            SubClassOf(:A ObjectSomeValuesFrom(:q :F))";
+        let functional = "FunctionalObjectProperty(:p)
+            SubClassOf(:A ObjectSomeValuesFrom(:p :B))";
+        let at_least = "SubClassOf(ObjectMinCardinality(2 :p) :A)";
+        let mut next = xorshift(0x0bad_cafe_1234_5678);
+        for src in [poisoned, union, functional, at_least] {
+            let axioms: Vec<String> = src.lines().map(str::to_owned).collect();
+            for _ in 0..60 {
+                let src = shuffled(&axioms, &mut next);
+                let internal = parse_internal(&src);
+                let (local, configured, at_once) = as_configured_and_joined_at_once(&internal);
+                assert_eq!(configured, at_once, "{src}");
+                assert!(!local, "{src}");
+            }
+        }
+        // The subclass gets the domain of a poisoned role's super-role.
+        for _ in 0..60 {
+            let axioms: Vec<String> = poisoned.lines().map(str::to_owned).collect();
+            let internal = parse_internal(&shuffled(&axioms, &mut next));
+            let closure = saturate(&internal);
+            assert!(closure.contains(class(&internal, "X"), class(&internal, "H")));
+        }
+    }
+
+    /// [`order_is_free`] lists every rule that reads arrival order: over a mix of all the
+    /// constructs the saturator lowers, the engine as configured derives what it derives
+    /// with every chain joined at once.
+    #[test]
+    fn chain_order_does_not_matter_where_the_gate_allows_it() {
+        let mut next = xorshift(0x5a7u64 << 32 | 0x1f2e_3d4c);
+        let mut local_runs = 0;
+        for round in 0..240 {
+            let n = 6 + next(8);
+            let mut axioms: Vec<String> = [
+                "SubObjectPropertyOf(ObjectPropertyChain(:p :q) :s)",
+                "SubObjectPropertyOf(:r :p)",
+                "SubClassOf(:C0 ObjectSomeValuesFrom(:r :C1))",
+                "SubClassOf(:C1 ObjectSomeValuesFrom(:q :C2))",
+            ]
+            .map(str::to_owned)
+            .to_vec();
+            for _ in 0..(16 + next(16)) {
+                let (a, b, c) = (next(n), next(n), next(n));
+                let role = ["p", "q", "r", "s", "z"][usize::try_from(next(5)).expect("fits")];
+                let some = format!("ObjectSomeValuesFrom(:{role} :C{b})");
+                axioms.push(match next(26) {
+                    0..=3 => format!("SubClassOf(:C{a} :C{b})"),
+                    4..=8 => format!("SubClassOf(:C{a} {some})"),
+                    9..=10 => format!("SubClassOf({some} :C{c})"),
+                    11 => format!("EquivalentClasses(:C{a} ObjectIntersectionOf(:C{c} {some}))"),
+                    12 => format!("SubClassOf(ObjectIntersectionOf(:C{a} :C{b}) :C{c})"),
+                    13 => format!("DisjointClasses(:C{a} :C{b})"),
+                    14 => format!("SubObjectPropertyOf(:{role} :z)"),
+                    15 => format!("ObjectPropertyDomain(:{role} :C{a})"),
+                    16 => format!("ObjectPropertyRange(:{role} :C{a})"),
+                    17 => format!("InverseObjectProperties(:{role} :i)"),
+                    18 => format!("InverseFunctionalObjectProperty(:{role})"),
+                    19 => format!("SubClassOf(:C{a} ObjectHasValue(:{role} :a{}))", next(3)),
+                    20 => format!("SubClassOf(ObjectHasValue(:{role} :a{}) :C{a})", next(3)),
+                    21 => format!("SubClassOf(:C{a} ObjectMaxCardinality(1 :{role}))"),
+                    22 => format!(
+                        "ObjectPropertyAssertion(:{role} :a{} :a{}) ClassAssertion(:C{a} :a0)",
+                        next(3),
+                        next(3)
+                    ),
+                    23 => format!("SubClassOf(:C{a} ObjectAllValuesFrom(:{role} :C{b}))"),
+                    24 => format!("SubClassOf(ObjectAllValuesFrom(:{role} :C{b}) :C{a})"),
+                    _ => format!("SubClassOf(:C{a} ObjectAllValuesFrom(:{role} ObjectOneOf(:a0)))"),
+                });
+            }
+            // One in four each, so that most ontologies stay on the free side.
+            for (k, special) in [
+                "TransitiveObjectProperty(:p)".to_owned(),
+                "ObjectPropertyDomain(:s owl:Nothing)".to_owned(),
+                format!(
+                    "SubClassOf(:C{} ObjectUnionOf(:C{} :C{}))",
+                    next(n),
+                    next(n),
+                    next(n)
+                ),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                if next(4) == 0 || (k == 0 && round % 2 == 0) {
+                    axioms.push(special);
+                }
+            }
+            let src = shuffled(&axioms, &mut next);
+            let internal = parse_internal(&src);
+            let (local, configured, at_once) = as_configured_and_joined_at_once(&internal);
+            assert_eq!(configured, at_once, "local={local} {src}");
+            local_runs += usize::from(local && at_once.2.len() > 15);
+        }
+        assert!(local_runs > 60, "only {local_runs} runs used local chains");
     }
 
     /// Long lists take the partner lookup: same conjunctions, same order as testing each.

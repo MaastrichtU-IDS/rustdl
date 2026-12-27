@@ -12,6 +12,9 @@ All notable changes to rustdl are documented here. Format is based on
 - `rustdl finite-model --write-certificate` saves a checked model as a versioned JSON
   certificate. `--check-certificate` validates one against the original ontology and
   query without a search.
+- Checking a finite model reads each class and property of the model once instead of once
+  per use. On ORE certificates of size 16 the check took up to 36% of the command before
+  and now takes about 5%. Verdicts, limits and the certificate format are unchanged.
 
 ### Fixed
 - `classify --pair-timeout-ms 0` now removes the time limit from every probe. The

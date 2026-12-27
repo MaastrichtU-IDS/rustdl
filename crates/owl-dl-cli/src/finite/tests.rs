@@ -7,7 +7,7 @@ pub(super) fn document(body: &str) -> String {
         "Prefix(:=<urn:t:>) Prefix(owl:=<http://www.w3.org/2002/07/owl#>) Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>) Ontology({body})"
     )
 }
-fn parse(body: &str) -> Ontology {
+pub(super) fn parse(body: &str) -> Ontology {
     read_in_memory(
         &mut document(body).as_bytes(),
         crate::ParserConfiguration::default(),
@@ -125,7 +125,7 @@ fn single_axiom_mutations() {
         );
     }
 }
-fn key(x: &str) -> String {
+pub(super) fn key(x: &str) -> String {
     format!("urn:t:{x}")
 }
 impl Model {

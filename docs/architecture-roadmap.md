@@ -1,6 +1,6 @@
 # Architecture roadmap
 
-Updated 2026-12-26, after 0.8.3. The previous version, written in May 2026, is archived in
+Updated 2026-12-27, after 0.8.3. The previous version, written in May 2026, is archived in
 [`architecture-roadmap-2026-05.md`](architecture-roadmap-2026-05.md).
 
 This page says what to work on next and how to tell when it is done. The order is a proposal by
@@ -9,7 +9,8 @@ the project manager. A change of a default or a release still needs the maintain
 ## Where rustdl stands
 
 The latest full run classified all 1,920 files of the ORE sample with the build that became 0.8.3
-(`3451e2cc`), one thread per file, at the default budgets.
+(`3451e2cc`), one thread per file, at the default budgets. The table predates the changes listed
+under priorities 0 and 1. A new full run comes with the next release.
 
 | Outcome | Files |
 |---|---:|
@@ -29,12 +30,13 @@ Three gaps follow from this table:
    is missing. The hypertableau (the "wedge") reports "satisfiable" and rustdl trusts that without
    checking the model. See
    [wedge-trusted-sat-not-validated](known-limitations/wedge-trusted-sat-not-validated.md).
-2. **142 files get no answer.** Nobody has sorted the current set by cause.
-3. **The wedge can still miss things without knowing it.** Open cases are
-   [#876](https://github.com/MaastrichtU-IDS/rustdl/issues/876) (a constraint that arrives late),
-   [#883](https://github.com/MaastrichtU-IDS/rustdl/issues/883) (reflexive roles) and part of
-   [#674](https://github.com/MaastrichtU-IDS/rustdl/issues/674) (role chains). The shapes reported
-   in [#661](https://github.com/MaastrichtU-IDS/rustdl/issues/661) are fixed, but its cause remains:
+2. **142 files got no answer in that run.** They are now sorted by where they spend their time
+   (priority 1). Most are in the wedge's main search.
+3. **The wedge can still miss things without knowing it.**
+   [#876](https://github.com/MaastrichtU-IDS/rustdl/issues/876) (a constraint that arrives late) and [#883](https://github.com/MaastrichtU-IDS/rustdl/issues/883)
+   (reflexive roles) are closed. [#892](https://github.com/MaastrichtU-IDS/rustdl/issues/892) (rules hidden behind a blocked node)
+   and part of [#674](https://github.com/MaastrichtU-IDS/rustdl/issues/674) (role chains) are open. The shapes reported
+   in [#661](https://github.com/MaastrichtU-IDS/rustdl/issues/661) are fixed and it is closed, but its cause remains:
    the wedge's model is still not checked. Fixing one shape at a time works, but does not show that
    no other shape is left.
 
@@ -53,41 +55,86 @@ Three gaps follow from this table:
 
 ### 0. Finish the open correctness work
 
-- **Pull requests:** [#877](https://github.com/MaastrichtU-IDS/rustdl/pull/877), then
-  [#880](https://github.com/MaastrichtU-IDS/rustdl/pull/880), then
-  [#881](https://github.com/MaastrichtU-IDS/rustdl/pull/881). They fix
-  most of the misses in #876. #877 first needs a fix for a subsumption it loses, and #880 for an
-  empty class it loses. Four related shapes are still missed afterwards, also on `main`.
-- **Known cost:** the three together make GALEN about 12% slower (median 8.7 s to 9.8 s). No
-  single hot spot was found. Winning this back is follow-up work.
-- **Also open:** [#883](https://github.com/MaastrichtU-IDS/rustdl/issues/883), empty classes missed
-  when a role is reflexive through two inverse declarations.
-- **Done when:** all three are reviewed and merged, every reproduction in #876 is a test, no
-  answer is lost against `main`, and #883 is fixed.
+**Done**, except for what moved to [#892](https://github.com/MaastrichtU-IDS/rustdl/issues/892).
+
+- **Merged:** [#877](https://github.com/MaastrichtU-IDS/rustdl/pull/877), [#880](https://github.com/MaastrichtU-IDS/rustdl/pull/880), [#881](https://github.com/MaastrichtU-IDS/rustdl/pull/881) and [#886](https://github.com/MaastrichtU-IDS/rustdl/pull/886).
+  Every file reported in [#876](https://github.com/MaastrichtU-IDS/rustdl/issues/876) is now found, and
+  [#883](https://github.com/MaastrichtU-IDS/rustdl/issues/883) is fixed. Both are closed.
+  [#891](https://github.com/MaastrichtU-IDS/rustdl/pull/891) makes `--pair-timeout-ms 0` really unlimited.
+- **Still missed silently** ([#892](https://github.com/MaastrichtU-IDS/rustdl/issues/892)): rules with a class premise three or more steps
+  deep, rules whose premise names only a role, and some rarer shapes. The list is in
+  [blocking-obligations](assurance/blocking-obligations.md).
+- **Next:** first a signal for these cases, measured on real ontologies. A fix only if real
+  ontologies are affected: on 706 ORE files none of these fixes changed an answer.
+- **GALEN cost:** the median was 9.6 s before [#886](https://github.com/MaastrichtU-IDS/rustdl/pull/886) and [#889](https://github.com/MaastrichtU-IDS/rustdl/pull/889). On `main` with [#886](https://github.com/MaastrichtU-IDS/rustdl/pull/886),
+  [#889](https://github.com/MaastrichtU-IDS/rustdl/pull/889) and [#891](https://github.com/MaastrichtU-IDS/rustdl/pull/891) it was 7.9 s, and with [#890](https://github.com/MaastrichtU-IDS/rustdl/pull/890) 7.6 s. These were measured at different
+  times, so they are only indicative.
 
 ### 1. Sort the 142 timeouts by cause
 
-- **Why first:** it is cheap and it decides which speed work is worth doing. Earlier lists of slow
-  files are out of date.
-- **Work:** record the phase in which each file runs out of time (parsing, preparation,
-  consistency, saturation, class tests, pair tests), its peak memory, and which other reasoners
-  finish it.
-- **Done when:** every file has one recorded cause, and the causes are ranked by number of files.
+**Done for the cause.** A CPU profile covered the last 40% of a 60 s run of each file, on `main`
+at `375fe5e3`. Which other reasoners finish each file is not yet recorded.
+
+| Where the time goes | Files |
+|---|---:|
+| Main search (the wedge) | 96 |
+| Saturation | about 28 |
+| Classification bookkeeping | 7 |
+| Reading files over 470 MB | 5 |
+| Copying the concept pool | 4 |
+| Unclear | 2 |
+
+Speed work since the profile:
+
+- [#889](https://github.com/MaastrichtU-IDS/rustdl/pull/889) skips class pairs that are already ruled out, and reuses the concept pool. 7 more
+  files finish within 60 s.
+- [#890](https://github.com/MaastrichtU-IDS/rustdl/pull/890) makes saturation faster on large files, up to 8 times. Only 1 more file finishes,
+  because the search after saturation is now the limit.
+- [#893](https://github.com/MaastrichtU-IDS/rustdl/pull/893) is **still open**. It looks up, instead of listing, 141 million pairs of classes that
+  force different individuals on a functional role. With it, `ore_ont_10621` and `ore_ont_11270`
+  no longer run out of memory at 8 GB, but they still run out of time.
+
+The 96 wedge files were investigated further. Only 16 were examined closely, with single runs, so
+confidence is low to medium.
+
+| Pattern in the wedge | Files (about) |
+|---|---:|
+| 30,000 or more classes, and too many cheap class tests | 32 |
+| The same witness expansion, repeated | 31 |
+| Heavy branching | 15 |
+| Dominated by joins | 8 |
+| Unresolved | 10 |
+
+Three experiments did not pay off:
+
+- Switching off back-folding saved 25 s and 17 s on equal prefixes of the work for `ore_ont_10140`
+  and `ore_ont_4208`, but recovered no file.
+- Remembering the filler closure made `ore_ont_6134` and `ore_ont_13276` faster but `ore_ont_9944`
+  slower. It recovered none of 4 files.
+- Dropping the reseed verification recovered none of 6 files, and would lose clash checks.
+
+One idea remains: index the conjunction matching in rule firing and back-folding. It is a large
+change, it risks missed matches, and there is no reliable estimate of the files it would recover.
+**Decision: not now.**
+
+**What comes next:** for the files with very many classes, the open question is how to run fewer
+class tests, not faster ones. No method is proposed yet.
 
 ### 2. Prove "satisfiable" answers instead of trusting them
 
-This addresses the 1,135 files without a guarantee. The starting point is the research branch
+This addresses the 1,135 files without a guarantee. The starting point was the research branch
 `codex/verified-finite-fallback`, which searches for small finite models and checks each one
-against the original axioms. It is experimental, switched off and based on an older `main`. An
-independent review found the checker sound, with two reporting defects to fix first; see the
+against the original axioms. It is experimental, switched off and based on an older `main`. See the
 [hand-off audit](https://github.com/MaastrichtU-IDS/rustdl/blob/docs/handoff-audit-2026-12-26/docs/handoff-audit-2026-12-26/README.md).
 The four main test ontologies are still incomplete with it.
 
-It should land as small pull requests, extracted from current `main`:
+It lands as small pull requests, extracted from current `main`. The merged part is the
+`rustdl finite-model` command, described in [finite-model.md](finite-model.md).
 
-1. Bounded model search and the independent checker.
-2. Regression fixtures and certificate validation.
-3. Indexed checking.
+1. Bounded model search and the independent checker. **Merged** ([#885](https://github.com/MaastrichtU-IDS/rustdl/pull/885)).
+2. Regression fixtures and certificate validation. **Merged** ([#888](https://github.com/MaastrichtU-IDS/rustdl/pull/888)).
+3. Indexed checking. **In progress**, starting with a measurement of whether checking is slow at
+   all.
 4. Incremental and compact SAT encoding.
 5. Reuse of checked models across classes and elements.
 6. Witness-aware rules for inverse roles and inverse chains.
@@ -96,15 +143,13 @@ It should land as small pull requests, extracted from current `main`:
 Items 1 to 5 follow each other. Item 6 does not need them and can go in parallel, but it adds new
 positive conclusions, so it needs its own soundness review. Item 7 is still research: the search
 now relies on many short time limits, and these should become fixed amounts of work. The branch
-also changes how saturation stores its results, even when switched off. That is a separate pull
-request with its own full ORE run.
+also changed how saturation stores its results, even when switched off. That part was a separate
+pull request, [#890](https://github.com/MaastrichtU-IDS/rustdl/pull/890), now merged.
 
 - **Limits:** some satisfiable classes have only infinite models, and some finite models are too
   large to find. This will reduce the 1,135, not remove it. The general argument for when a
   blocked graph gives a model is a separate task, in
   [blocking-obligations](assurance/blocking-obligations.md).
-- **First pull request is done when:** the checker rejects deliberately broken models for every
-  supported axiom type, refuses unsupported axioms, and changes nothing while switched off.
 - **The programme is done when:** the guarantee covers measurably more ORE files, with no
   invented subsumption and no loss of answers at the default budgets.
 
@@ -135,15 +180,16 @@ request with its own full ORE run.
 - [#561](https://github.com/MaastrichtU-IDS/rustdl/issues/561): the cardinality rule on
   `ore_ont_9012`. Three attempts showed
   [no gain](known-limitations/max-qualifier-cover-cost-ore-9012.md).
-- Other speed work waits for the result of priority 1.
+- Other speed work follows the causes recorded under priority 1.
 
 ## What can run in parallel
 
 | Work | Can start | Conflicts with |
 |---|---|---|
-| 0. Open pull requests | now | other changes to `hyper.rs` |
-| 1. Timeout causes | now | other timing runs on the same machine |
-| 2. Search and checker (items 1 and 2) | now | nothing: the code is new and separate |
+| 0. Signal for [#892](https://github.com/MaastrichtU-IDS/rustdl/issues/892) | now | other changes to `hyper.rs` |
+| 1. Fewer class tests | now | other changes to `classify.rs`; other timing runs on the same machine |
+| 2. Indexed checking (item 3) | in progress | other changes to the finite-model code |
+| 2. Items 4 and 5 | after item 3 | other changes to the finite-model code |
 | 2. Inverse-role rules (item 6) | now | other changes to saturation |
 | 2. Scheduling (item 7) | after items 1 to 5 | other changes to `classify.rs` |
 | 3. Assurance | now | nothing |
@@ -162,6 +208,8 @@ Many ideas have been measured and rejected. Check these first:
   unfolding and the hypertableau shipped. Ordering disjuncts by frequency (MOMS) was reverted.
   Its diagnosis that blocking never fires no longer holds.
 - Closed attempts at chain blocking: #822, #833 and #834.
+- The three wedge speed experiments under priority 1: back-folding off, a remembered filler
+  closure, and no reseed verification.
 
 ## Keeping this page current
 

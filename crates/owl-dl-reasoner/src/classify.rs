@@ -9150,10 +9150,14 @@ Ontology(<http://rustdl.test/test>\n\
                 let counts = ORIGINS.map(|o| *stats.prunes_of(o));
                 let want_counts = ORIGINS.map(|o| if is_from(c, o) { want_pruned } else { 0 });
                 assert_eq!(counts, want_counts);
+                let trusted = if is_from(c, crate::LabelOrigin::Wedge) {
+                    want_pruned
+                } else {
+                    0
+                };
                 assert_eq!(
-                    stats.trusted_sat_refutations(),
-                    stats.label_cache_pruned,
-                    "only the wedge's prunes are trusted"
+                    stats.trusted_sat_refutations() - stats.hyper_refuted_pairs,
+                    trusted
                 );
                 pruned_total += want_pruned;
                 probed += stats.label_cache_pass_through + stats.label_cache_misses;

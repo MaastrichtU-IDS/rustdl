@@ -282,6 +282,13 @@ const CASES: &[Case] = &[
         refused: Some(&["C"]),
     },
     Case {
+        name: "self on the left",
+        body: "SubClassOf(:C ObjectSomeValuesFrom(:r :A))
+             SubClassOf(ObjectHasSelf(:r) :X)",
+        gets: Nothing,
+        refused: Some(&["C"]),
+    },
+    Case {
         name: "disjointness with a complex member",
         body: "SubClassOf(:C :A)
              SubClassOf(:C :B)
@@ -353,6 +360,14 @@ const CASES: &[Case] = &[
              SubClassOf(ObjectMinCardinality(1 :r) :X)",
         gets: Super("X"),
         refused: None,
+    },
+    Case {
+        name: "maximum in a conjunction on the left",
+        body: "SubClassOf(:C :A)
+             SubClassOf(ObjectIntersectionOf(:A ObjectMaxCardinality(0 :r)) :X)
+             SubClassOf(ObjectIntersectionOf(:A ObjectSomeValuesFrom(:r owl:Thing)) :X)",
+        gets: Super("X"),
+        refused: Some(&["A", "C"]),
     },
     Case {
         name: "maximum",
@@ -459,6 +474,13 @@ const CASES: &[Case] = &[
         body: "SubClassOf(:C ObjectHasValue(:r :a))
              SubClassOf(ObjectSomeValuesFrom(:r ObjectOneOf(:a :b)) :X)",
         gets: Super("X"),
+        refused: Some(&["C"]),
+    },
+    Case {
+        name: "nominal in a filler on the left",
+        body: "SubClassOf(:C ObjectSomeValuesFrom(:r :A))
+             SubClassOf(ObjectSomeValuesFrom(:r ObjectOneOf(:a)) :X)",
+        gets: Nothing,
         refused: Some(&["C"]),
     },
     Case {

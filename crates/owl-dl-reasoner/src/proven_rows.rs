@@ -666,7 +666,7 @@ const NO_LINK: u32 = u32::MAX;
 /// One live set, grown by [`Live::extend`] and shrunk back by [`Live::undo`].
 #[derive(Clone)]
 struct Live {
-    live: Vec<bool>,
+    on: Vec<bool>,
     count: Vec<u32>,
     /// Live nodes in the order they turned live.
     order: Vec<u32>,
@@ -698,7 +698,7 @@ struct Mark {
 impl Live {
     fn new(n: usize) -> Self {
         Self {
-            live: vec![false; n],
+            on: vec![false; n],
             count: vec![0; n],
             order: Vec::new(),
             walked: 0,
@@ -715,7 +715,7 @@ impl Live {
     }
 
     fn set(&mut self, node: u32) {
-        if !std::mem::replace(&mut self.live[node as usize], true) {
+        if !std::mem::replace(&mut self.on[node as usize], true) {
             self.order.push(node);
         }
     }
@@ -766,7 +766,7 @@ impl Live {
     /// Turn a conjunction live, or let it wait for an input that is not.
     fn look_at(&mut self, g: &Circuit, conjunction: u32, budget: &mut usize) {
         let inputs = g.inputs.row(conjunction);
-        let missing = inputs.iter().position(|&x| !self.live[x as usize]);
+        let missing = inputs.iter().position(|&x| !self.on[x as usize]);
         *budget = budget.saturating_sub(missing.unwrap_or(inputs.len()) + 1);
         let Some(i) = missing else {
             self.set(conjunction);
@@ -791,7 +791,7 @@ impl Live {
             }
         }
         for &node in &self.order[mark.order..] {
-            self.live[node as usize] = false;
+            self.on[node as usize] = false;
         }
         self.order.truncate(mark.order);
         self.walked = mark.order;

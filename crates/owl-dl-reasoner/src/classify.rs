@@ -4971,7 +4971,12 @@ pub(crate) fn classify_top_down_internal(
     if let Ok(f) =
         classify_top_down_internal_capturing(&full, per_pair_timeout, Some(f_deadline), None)
     {
-        return Ok(merge_complex_disjoint_tiers(w, f));
+        let requirements = if w.unsatisfiable_idxs.is_empty() && f.unsatisfiable_idxs.is_empty() {
+            HashMap::new()
+        } else {
+            required_by(internal, &ReportedClasses::collect(internal))
+        };
+        return Ok(merge_complex_disjoint_tiers(w, f, requirements));
     }
     let mut w = w;
     w.stats.complex_disjoint_unverified = w.stats.complex_disjoint_unverified.max(1);
@@ -5039,6 +5044,30 @@ fn required_by(
     users
 }
 
+/// Spread the empty classes to those that require one as a filler
+/// ([`required_by`]) and down the entailment rows. A proof that a filler is empty
+/// holds whichever engine found it. `rows_reach_empty` asks for the row scan
+/// even when no requirement is left to apply.
+fn close_empty_classes(
+    internal: &InternalOntology,
+    reported: &ReportedClasses,
+    entailed: &mut EntailmentMatrix,
+    unsat: &mut HashSet<usize>,
+    n: usize,
+    rows_reach_empty: bool,
+) {
+    if unsat.is_empty() {
+        return;
+    }
+    let requirements = required_by(internal, reported);
+    let unapplied = requirements.iter().any(|(filler, sources)| {
+        unsat.contains(filler) && sources.iter().any(|i| !unsat.contains(i))
+    });
+    if unapplied || rows_reach_empty {
+        close_unsatisfiable(entailed, unsat, n, requirements);
+    }
+}
+
 fn close_unsatisfiable(
     entailed: &mut EntailmentMatrix,
     unsat: &mut HashSet<usize>,
@@ -5096,7 +5125,11 @@ fn close_unsatisfiable(
 /// stats (its completeness signals) are kept and the cut is counted in
 /// `complex_disjoint_unverified`. Labels are never mixed: the union is over decided
 /// pairs, not over model labels.
-fn merge_complex_disjoint_tiers(w: Classification, f: Classification) -> Classification {
+fn merge_complex_disjoint_tiers(
+    w: Classification,
+    f: Classification,
+    requirements: HashMap<usize, Vec<usize>>,
+) -> Classification {
     if f.stats.inconsistent {
         return f;
     }
@@ -5125,11 +5158,13 @@ fn merge_complex_disjoint_tiers(w: Classification, f: Classification) -> Classif
             }
         }
     }
+    // The union of the rows can empty a class that neither run marked, and the
+    // classes requiring it with it.
     close_unsatisfiable(
         &mut base.entailed,
         &mut base.unsatisfiable_idxs,
         n,
-        HashMap::new(),
+        requirements,
     );
     base.stats.complex_disjoint_unverified = unverified;
     base.direct_index = std::sync::OnceLock::new();
@@ -6732,9 +6767,8 @@ fn classify_top_down_internal_impl(
     // A bounded probe can prove P empty but stall on C even when the
     // saturation seed already proves C ⊑ P. Reduction drops empty columns,
     // so propagate that proof before the edge disappears (#842).
-    // A newly proven empty filler can disappear from the pair walk
-    // (m1233). Reuse the recheck closure only when the path or parent check
-    // contributed to a proof, without changing unrelated classifications.
+    // A newly proven empty filler can disappear from the pair walk (m1233),
+    // whichever engine proved it, so the requirements are closed too.
     let guard_proof = unsatisfiable_idxs.iter().any(|&i| {
         matches!(
             label_cache.get(i),
@@ -6743,14 +6777,14 @@ fn classify_top_down_internal_impl(
             })
         )
     });
-    if stats.wedge_changed > 0 || empty_super || guard_proof {
-        let requirements = if stats.wedge_changed > 0 || guard_proof {
-            required_by(internal, &reported)
-        } else {
-            HashMap::new()
-        };
-        close_unsatisfiable(&mut entailed, &mut unsatisfiable_idxs, n, requirements);
-    }
+    close_empty_classes(
+        internal,
+        &reported,
+        &mut entailed,
+        &mut unsatisfiable_idxs,
+        n,
+        stats.wedge_changed > 0 || empty_super || guard_proof,
+    );
 
     stats.matrix_wall_ms = elapsed_ms(t_matrix);
 
@@ -10568,13 +10602,60 @@ mod complex_disjoint_merge_tests {
             .collect()
     }
 
+    fn requiring_chain(axioms: &str) -> (InternalOntology, ReportedClasses) {
+        let src = format!("Prefix(:=<http://ex/>) Ontology({axioms})");
+        let (onto, _): (
+            horned_owl::ontology::set::SetOntology<horned_owl::model::RcStr>,
+            _,
+        ) = horned_owl::io::ofn::reader::read(
+            &mut std::io::Cursor::new(src),
+            horned_owl::io::ParserConfiguration::default(),
+        )
+        .expect("parse");
+        let internal = owl_dl_core::convert::convert_ontology(&onto).expect("convert");
+        let reported = ReportedClasses::collect(&internal);
+        (internal, reported)
+    }
+
+    /// m1233: the label of one class proves it empty without a guard refusal, and
+    /// the classes that require it were answered by a trusted `Sat`. Nothing else
+    /// asks for the closure, and it must still run.
+    #[test]
+    fn a_proven_empty_filler_empties_the_classes_that_require_it() {
+        let (internal, reported) = requiring_chain(
+            "SubClassOf(:C0 ObjectSomeValuesFrom(:r ObjectIntersectionOf(:C2 :G)))
+             SubClassOf(:C2 ObjectSomeValuesFrom(:r :C1))
+             SubClassOf(:C1 ObjectSomeValuesFrom(:r :C3))
+             SubClassOf(:C3 ObjectSomeValuesFrom(:r :C0))",
+        );
+        let pos = |name: &str| {
+            let iri = format!("http://ex/{name}");
+            reported.iris.iter().position(|i| *i == iri).expect(name)
+        };
+        let n = reported.iris.len();
+        let mut unsat: HashSet<usize> = [pos("C1"), pos("C2")].into();
+        let mut entailed = EntailmentMatrix::new(n);
+        close_empty_classes(&internal, &reported, &mut entailed, &mut unsat, n, false);
+        assert_eq!(unsat, ["C0", "C1", "C2", "C3"].map(pos).into());
+    }
+
+    /// A class that only the union of the two tiers empties takes the classes
+    /// that require it along.
+    #[test]
+    fn the_merge_applies_requirements_to_a_class_the_union_empties() {
+        let w = cls(3, &[(0, 1)], &[], 0);
+        let f = cls(3, &[], &[1], 0);
+        let m = merge_complex_disjoint_tiers(w, f, [(0, vec![2])].into());
+        assert_eq!(m.unsatisfiable_idxs, [0, 1, 2].into());
+    }
+
     /// The full tier was cut: the weaker tier's stats stand, the cut is counted, and
     /// the full tier's positives (a subsumption, an unsatisfiable class) are kept.
     #[test]
     fn a_cut_full_tier_keeps_its_positives_and_is_counted() {
         let w = cls(3, &[], &[], 0);
         let f = cls(3, &[(0, 1)], &[2], 5);
-        let m = merge_complex_disjoint_tiers(w, f);
+        let m = merge_complex_disjoint_tiers(w, f, HashMap::new());
         assert!(m.entails(0, 1), "the full tier's subsumption");
         assert!(
             m.unsatisfiable_idxs.contains(&2),
@@ -10590,7 +10671,7 @@ mod complex_disjoint_merge_tests {
     fn a_finished_full_tier_unites_the_weaker_positives() {
         let w = cls(3, &[(0, 1)], &[], 0);
         let f = cls(3, &[(1, 2)], &[], 0);
-        let m = merge_complex_disjoint_tiers(w, f);
+        let m = merge_complex_disjoint_tiers(w, f, HashMap::new());
         assert!(m.entails(0, 1), "the weaker tier's subsumption");
         assert!(
             m.entails(1, 2) && m.entails(0, 2),
@@ -10606,7 +10687,7 @@ mod complex_disjoint_merge_tests {
     fn a_subsumption_into_an_unsat_class_propagates() {
         let w = cls(2, &[(0, 1)], &[], 0);
         let f = cls(2, &[], &[1], 0);
-        let m = merge_complex_disjoint_tiers(w, f);
+        let m = merge_complex_disjoint_tiers(w, f, HashMap::new());
         assert!(
             m.unsatisfiable_idxs.contains(&0),
             "{:?}",
@@ -10623,7 +10704,7 @@ mod complex_disjoint_merge_tests {
     fn mismatched_class_lists_keep_the_weaker_tier() {
         let w = cls(2, &[(0, 1)], &[], 0);
         let f = cls(3, &[(1, 2)], &[], 0);
-        let m = merge_complex_disjoint_tiers(w, f);
+        let m = merge_complex_disjoint_tiers(w, f, HashMap::new());
         assert_eq!(m.classes.len(), 2);
         assert!(m.entails(0, 1));
         assert_eq!(m.stats.complex_disjoint_unverified, 1);
@@ -10635,7 +10716,7 @@ mod complex_disjoint_merge_tests {
         let w = cls(2, &[], &[], 0);
         let mut f = cls(2, &[], &[0, 1], 3);
         f.stats.inconsistent = true;
-        let m = merge_complex_disjoint_tiers(w, f);
+        let m = merge_complex_disjoint_tiers(w, f, HashMap::new());
         assert!(m.stats.inconsistent);
     }
 }

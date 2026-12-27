@@ -1774,8 +1774,8 @@ pub struct ClauseIndexes {
     // returns with class alternatives can participate in the scoped guard.
     return_choices: hashbrown::HashMap<ClassId, SmallVec<[usize; 1]>>,
     parent_obligations: ParentObligations,
-    /// #661: signed generating role -> (clause, neighbour variable).
-    joint_readers: hashbrown::HashMap<Role, SmallVec<[(usize, Var); 1]>>,
+    /// #661: signed generating role -> oriented trigger edges.
+    joint_readers: hashbrown::HashMap<Role, SmallVec<[JointReader; 1]>>,
     /// What [`HyperEngine::compute_visible_nominals`] reads from these base
     /// clauses, computed once and shared by every engine built on this index.
     /// Classify builds an engine per class and per pair, so scanning every
@@ -1991,35 +1991,64 @@ struct ClauseMatchPlan {
     filters: SmallVec<[usize; 2]>,
 }
 
+/// A trigger oriented from the compared parent to its child, independently
+/// of the variable chosen as the clause root.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct JointReader {
+    ci: usize,
+    centre: Var,
+    arm: Var,
+}
+
 impl ClauseMatchPlan {
-    /// #876: two arms from X, with one extra edge on either side.
-    /// Index only the arm opposite the positive class conclusion.
-    /// Called only for filter-free trees, so every target has one source.
-    fn nested_joint_arm(&self, head: &[Atom]) -> Option<Var> {
-        let [Atom::Class(_, target)] = head else {
-            return None;
-        };
-        if self.role_atoms.len() != 3 {
-            return None;
+    /// Removing a tree edge partitions the variables into its target's
+    /// subtree and the complement (including X). Either side can supply
+    /// the missing premise, as in A(y), U⁻(y,p), R(p,z) → Z(z).
+    fn joint_trigger(&self, target: Var, reversed: bool, head: &[Atom]) -> bool {
+        let mut subtree: SmallVec<[Var; 8]> = smallvec![target];
+        for &idx in &self.order {
+            let (_, from, to) = self.role_atoms[idx];
+            if subtree.contains(&from) {
+                subtree.push(to);
+            }
         }
-        let mut roots = self.role_atoms.iter().filter(|&&(_, from, _)| from == X);
-        let (_, _, a) = *roots.next()?;
-        let (_, _, b) = *roots.next()?;
-        let &(_, branch, leaf) = self.role_atoms.iter().find(|&&(_, from, _)| from != X)?;
-        let other = if branch == a { b } else { a };
-        let (trigger, premise) = if *target == other {
-            // U(x,y), W(y,w), D(w), R(x,z) -> Z(z)
-            (branch, leaf)
-        } else if *target == leaf {
-            // U(x,y), A(y), R(x,z), H(z,w) -> Z(w)
-            (other, other)
+        let on_trigger = |v| subtree.contains(&v) != reversed;
+        let premise = (reversed && !self.x_classes.is_empty())
+            || self.other_classes.iter().any(|&(_, v)| on_trigger(v));
+        premise
+            && (head.is_empty()
+                || head.iter().any(|atom| {
+                    !matches!(
+                        atom,
+                        Atom::Class(_, v) | Atom::Exists(_, _, v)
+                            | Atom::AtLeast(_, _, _, v) | Atom::AtMost(_, _, _, v)
+                            if on_trigger(*v)
+                    )
+                }))
+    }
+
+    /// Other edges incident to a variable, oriented outwards. Filter-free
+    /// plans have a single edge between adjacent variables.
+    fn other_edges(&self, at: Var, except: Var) -> impl Iterator<Item = (Role, Var)> {
+        self.role_atoms.iter().filter_map(move |&(role, from, to)| {
+            if from == at && to != except {
+                Some((role, to))
+            } else if to == at && from != except {
+                Some((role.flip(), from))
+            } else {
+                None
+            }
+        })
+    }
+
+    fn classes_hold(&self, var: Var, node: &HyperNode) -> bool {
+        if var == X {
+            self.x_classes.iter().all(|&a| node.has(a))
         } else {
-            return None;
-        };
-        self.other_classes
-            .iter()
-            .any(|&(_, v)| v == premise)
-            .then_some(trigger)
+            self.other_classes
+                .iter()
+                .all(|&(a, v)| v != var || node.has(a))
+        }
     }
 }
 
@@ -2357,8 +2386,8 @@ pub struct ClauseIndexDelta {
     // returns with class alternatives can participate in the scoped guard.
     return_choices: hashbrown::HashMap<ClassId, SmallVec<[usize; 1]>>,
     parent_obligations: ParentObligations,
-    /// #661: signed generating role -> (clause, neighbour variable).
-    joint_readers: hashbrown::HashMap<Role, SmallVec<[(usize, Var); 1]>>,
+    /// #661: signed generating role -> oriented trigger edges.
+    joint_readers: hashbrown::HashMap<Role, SmallVec<[JointReader; 1]>>,
     /// Pairwise disjointness contributed by the extra clauses (the per-pair
     /// `¬sup` clash pair; advisor B4 — consulted alongside the shared base
     /// set, never cloned into it).
@@ -2395,7 +2424,7 @@ impl ClauseIndexDelta {
 trait ClauseIndexSink {
     fn push_match_plan(&mut self, ci: usize, plan: Option<ClauseMatchPlan>);
     fn push_guarded_path(&mut self, ci: usize, plan: &ClauseMatchPlan);
-    fn push_joint_reader(&mut self, role: Role, ci: usize, var: Var);
+    fn push_joint_reader(&mut self, role: Role, reader: JointReader);
     fn push_nonhorn(&mut self, ci: usize, anchor: Option<ClassId>);
     fn push_return_choice(&mut self, c: ClassId, ci: usize);
     fn push_parent_obligation(&mut self, edge: Role, ci: usize, cl: &DlClause);
@@ -2443,8 +2472,8 @@ impl ClauseIndexSink for ClauseIndexes {
     fn push_guarded_path(&mut self, ci: usize, plan: &ClauseMatchPlan) {
         self.guarded_paths.insert(ci, plan);
     }
-    fn push_joint_reader(&mut self, role: Role, ci: usize, var: Var) {
-        self.joint_readers.entry(role).or_default().push((ci, var));
+    fn push_joint_reader(&mut self, role: Role, reader: JointReader) {
+        self.joint_readers.entry(role).or_default().push(reader);
     }
     fn push_match_plan(&mut self, ci: usize, plan: Option<ClauseMatchPlan>) {
         debug_assert_eq!(
@@ -2493,8 +2522,8 @@ impl ClauseIndexSink for ClauseIndexDelta {
     fn push_guarded_path(&mut self, ci: usize, plan: &ClauseMatchPlan) {
         self.guarded_paths.insert(ci, plan);
     }
-    fn push_joint_reader(&mut self, role: Role, ci: usize, var: Var) {
-        self.joint_readers.entry(role).or_default().push((ci, var));
+    fn push_joint_reader(&mut self, role: Role, reader: JointReader) {
+        self.joint_readers.entry(role).or_default().push(reader);
     }
     fn push_match_plan(&mut self, ci: usize, plan: Option<ClauseMatchPlan>) {
         debug_assert_eq!(
@@ -2611,21 +2640,27 @@ fn index_one_clause<S: ClauseIndexSink>(
         && p.order.len() >= 2
         && p.filters.is_empty()
     {
-        let star = p.role_atoms.iter().all(|&(_, from, _)| from == X);
-        let nested = p.nested_joint_arm(&cl.head);
-        for &(role, _, var) in &p.role_atoms {
-            let reads_other = cl.head.is_empty()
-                || cl.head.iter().any(|head| {
-                    !matches!(head, Atom::Class(_, v) | Atom::Exists(_, _, v)
-                    | Atom::AtLeast(_, _, _, v) | Atom::AtMost(_, _, _, v) if *v == var)
-                });
-            if nested == Some(var)
-                || (star && reads_other && p.other_classes.iter().any(|&(_, v)| v == var))
+        for &(role, from, to) in &p.role_atoms {
+            for (edge, centre, arm, reversed) in
+                [(role, from, to, false), (role.flip(), to, from, true)]
             {
-                sink.push_joint_reader(role, ci, var);
+                // Leave linear denials on the guard-class path index (#836).
+                let context = if cl.head.is_empty() {
+                    p.role_atoms
+                        .iter()
+                        .any(|&(_, u, v)| u == centre && v != arm)
+                        && !reversed
+                } else {
+                    p.other_edges(centre, arm).next().is_some()
+                };
+                if !context || !p.joint_trigger(to, reversed, &cl.head) {
+                    continue;
+                }
+                let reader = JointReader { ci, centre, arm };
+                sink.push_joint_reader(edge, reader);
                 if let Some(h) = sym {
-                    for sub in h.signed_sub_roles(role).filter(|&r| r != role) {
-                        sink.push_joint_reader(sub, ci, var);
+                    for sub in h.signed_sub_roles(edge).filter(|&r| r != edge) {
+                        sink.push_joint_reader(sub, reader);
                     }
                 }
             }
@@ -4039,33 +4074,39 @@ impl<'c> HyperEngine<'c> {
             .into_iter()
             .chain(extra.get(&edge))
             .flatten()
-            .any(|&(ci, arm)| {
+            .any(|&JointReader { ci, centre, arm }| {
                 let plan = self.match_plan(ci).expect("indexed joint reader");
-                // A label on the child alone cannot discharge a premise
-                // about its successor. Blocking can suppress that very edge.
-                if !plan.x_classes.iter().all(|&a| home.has(a))
-                    || !(plan
-                        .other_classes
-                        .iter()
-                        .any(|&(a, v)| v == arm && !child.has(a))
-                        || plan.role_atoms.iter().any(|&(_, from, _)| from == arm))
+                // Even a fully labelled child can lack an entire continuation.
+                // `find_open_disjunction` skips blocked nodes, so a rule with
+                // several heads can stay open at the child.
+                if !plan.classes_hold(centre, home)
+                    || (self.clause(ci).is_horn()
+                        && plan.classes_hold(arm, child)
+                        && plan.other_edges(arm, centre).next().is_none())
                 {
                     return false;
                 }
-                // One of the other arms reads back along the generating edge.
-                // A missing arm at the peer can hide a clash at home.
-                plan.role_atoms.iter().any(|&(role, from, var)| {
-                    let reads = |node: &HyperNode| {
-                        node.parent
-                            .zip(node.parent_role)
-                            .is_some_and(|(source, incoming)| {
-                                role_matches(incoming.flip(), role, self.sub_roles.as_ref())
-                                    && plan.other_classes.iter().all(|&(a, v)| {
-                                        v != var || self.nodes[source.index()].has(a)
-                                    })
-                            })
+                plan.other_edges(centre, arm).any(|(back, source_var)| {
+                    let source = |node: &HyperNode| {
+                        let (id, incoming) = node.parent.zip(node.parent_role)?;
+                        let predecessor = &self.nodes[id.index()];
+                        (role_matches(incoming.flip(), back, self.sub_roles.as_ref())
+                            && plan.classes_hold(source_var, predecessor))
+                        .then_some(predecessor)
                     };
-                    from == X && var != arm && reads(home) && !reads(peer)
+                    let Some(actual) = source(home) else {
+                        return false;
+                    };
+                    let Some(template) = source(peer) else {
+                        return true;
+                    };
+                    // Both return edges can match while only the actual
+                    // target has a label incompatible with the conclusion.
+                    home.parent != peer.parent
+                        && self.clause(ci).head.iter().any(|atom| {
+                            matches!(*atom, Atom::Class(c, v) if v == source_var && !actual.has(c))
+                        })
+                        && !subset_sorted(&actual.labels, &template.labels)
                 })
             })
     }
@@ -17468,20 +17509,22 @@ mod tests {
             ],
             head: vec![Atom::Class(cls(1), 2)],
         };
-        let trigger = |rule: &DlClause| {
+        let trigger = |rule: &DlClause, arm| {
             build_clause_match_plan(rule)
                 .expect("connected two-arm rule")
-                .nested_joint_arm(&rule.head)
+                .joint_trigger(arm, false, &rule.head)
         };
-        assert_eq!(trigger(&rule), None);
+        assert!(!trigger(&rule, 1));
         rule.body.push(Atom::Class(cls(2), 3));
-        assert_eq!(trigger(&rule), Some(1));
+        assert!(trigger(&rule, 1));
         rule.head[0] = Atom::Class(cls(1), 3);
-        assert_eq!(trigger(&rule), None);
+        assert!(!trigger(&rule, 1));
+        assert!(!trigger(&rule, 2));
         rule.body.push(Atom::Class(cls(2), 2));
-        assert_eq!(trigger(&rule), Some(2));
+        assert!(trigger(&rule, 2));
         rule.head.clear();
-        assert_eq!(trigger(&rule), None);
+        assert!(trigger(&rule, 1));
+        assert!(trigger(&rule, 2));
     }
 
     #[test]
@@ -17723,54 +17766,38 @@ mod tests {
         );
     }
 
-    /// #569 end to end: `X ⊑ ∃t.X`, `X ⊑ ∃s.{a}`, `{a} ⊑ ≤100 s⁻`. Every `X` node
-    /// is one of `a`'s witnesses, so the #376 NN guard refuses each as a blocker
-    /// and the `t`-chain grows until `a` has 101 witnesses. The `≤100` partition
-    /// search over them outlives the deadline and must stop there with
-    /// `Stalled`; before the fix it ran on for minutes after a 5 s deadline.
-    /// The KB is consistent, so the verdict may never be `Unsat`. Timing-based
-    /// (it needs the chain built before the deadline), hence ignored;
-    /// [`partition_search_stops_at_an_expired_deadline`] is the deterministic guard.
+    /// #569 end to end: `decide_with_deadline` returns `Stalled` once a deadline
+    /// expires INSIDE nested `≤n` partition searches that `decide` itself opened
+    /// ([`partition_search_stops_at_an_expired_deadline`] enters one
+    /// `solve_at_most` directly, already expired). The graph is
+    /// [`nominal_witness_chain_clauses`] without #570 and #754: either one now
+    /// ends it `Sat` with a single leaf. `a`'s 13 witnesses under `≤12` have
+    /// about 27.6 million partitions per level, so without the deadline probe the
+    /// search does not return within the slack. The budget only has to outlast
+    /// building the chain (milliseconds), and the slack only has to be shorter
+    /// than that enumeration, so both are generous and load does not matter.
     #[test]
-    #[ignore = "timing-based #569 repro; run in release"]
     fn nominal_witness_chain_respects_the_deadline() {
-        let (role_t, role_s) = (Role::Named(RoleId::new(0)), Role::Named(RoleId::new(1)));
-        let (class_x, nom) = (cls(0), cls(10));
-        let clauses = vec![
-            DlClause {
-                body: vec![Atom::Class(class_x, X)],
-                head: vec![Atom::Exists(role_t, class_x, X)],
-            },
-            DlClause {
-                body: vec![Atom::Class(class_x, X)],
-                head: vec![Atom::Exists(role_s, nom, X)],
-            },
-            DlClause {
-                body: vec![Atom::Class(nom, X)],
-                head: vec![Atom::AtMost(role_s.flip(), None, 100, X)],
-            },
-        ];
-        // Long enough to build the chain and reach the `≤100` partition search
-        // (about 0.5 s in release, under 3 s in a debug build).
-        let budget = std::time::Duration::from_secs(if cfg!(debug_assertions) { 30 } else { 5 });
-        let slack = std::time::Duration::from_secs(4);
+        let budget = std::time::Duration::from_secs(2);
+        let slack = std::time::Duration::from_secs(30);
         // The search runs on its own thread so an overrun fails the test at
         // `budget + slack` instead of hanging it.
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let mut eng = HyperEngine::new(&clauses, class_x)
-                .with_incremental_fixpoint()
-                .with_double_blocking()
-                .with_nominals(10, 1);
-            let started = Instant::now();
-            let r = eng.decide_with_deadline(64, Some(started + budget));
-            let _ = tx.send((r, started.elapsed(), eng.stats().partition_deadline_cuts));
+            let clauses = nominal_witness_chain_clauses(12);
+            let mut eng = witness_chain_engine(&clauses, true);
+            let r = eng.decide_with_deadline(64, Some(Instant::now() + budget));
+            let _ = tx.send((r, eng.stats()));
         });
-        let (r, elapsed, cuts) = rx
+        let (r, st) = rx
             .recv_timeout(budget + slack)
             .expect("decide_with_deadline ran past its deadline (#569)");
-        assert_eq!(r, HyperResult::Stalled, "after {elapsed:?}");
-        assert_eq!(cuts, 1, "the deadline did not cut the partition search");
+        assert_eq!(r, HyperResult::Stalled, "{st:?}");
+        assert_eq!(
+            st.partition_deadline_cuts, 1,
+            "the deadline did not cut the partition search: {st:?}"
+        );
+        assert!(st.max_branch_depth > 1, "nested enumerations: {st:?}");
     }
 }
 
@@ -19396,8 +19423,215 @@ mod block_cache_parity_tests {
         let base = build_clause_indexes(&clauses, None);
         let delta = build_clause_index_delta(0, &clauses, None);
         for readers in [&base.joint_readers, &delta.joint_readers] {
-            assert_eq!(readers[&source].as_slice(), &[(0, 1)]);
+            assert_eq!(
+                readers[&source].as_slice(),
+                &[JointReader {
+                    ci: 0,
+                    centre: X,
+                    arm: 1
+                }]
+            );
             assert!(!readers.contains_key(&target));
+        }
+    }
+
+    // R⁻(x,p), G(p), U(p,y), A(y) → Z(x). Only the second parent
+    // has an incoming R⁻. Vary one local test at a time.
+    fn return_is_blocked(centre_matches: bool, child_matches: bool) -> bool {
+        let [seed, common, guard, premise, conclusion] = [0, 1, 2, 3, 4].map(ClassId::new);
+        let [back, trigger, unrelated] = [0, 1, 2].map(|i| Role::Named(RoleId::new(i)));
+        let clauses = [DlClause {
+            body: vec![
+                Atom::Role(back.flip(), X, 1),
+                Atom::Class(guard, 1),
+                Atom::Role(trigger, 1, 2),
+                Atom::Class(premise, 2),
+            ],
+            head: vec![Atom::Class(conclusion, X)],
+        }];
+        let mut engine = HyperEngine::new(&clauses, seed).with_double_blocking();
+        engine.equal_parent_labels = true;
+        let mut path = |incoming, labelled| {
+            let parent = chain(&mut engine, HNode(0), &[incoming], common);
+            if centre_matches {
+                engine.add_label(parent, guard, DepSet::EMPTY);
+            }
+            let child = chain(&mut engine, parent, &[trigger], common);
+            if labelled {
+                engine.add_label(child, premise, DepSet::EMPTY);
+            }
+            child
+        };
+        path(unrelated, true);
+        let child = path(back.flip(), child_matches);
+        engine.is_blocked(child)
+    }
+
+    #[test]
+    fn joint_return_requires_the_centre_class() {
+        assert!(return_is_blocked(false, false));
+        assert!(!return_is_blocked(true, false));
+    }
+
+    #[test]
+    fn joint_return_allows_a_child_already_satisfying_the_leaf_test() {
+        assert!(return_is_blocked(true, true));
+        assert!(!return_is_blocked(true, false));
+    }
+
+    /// The child holds the arm's classes: A(y), U⁻(y,p), R(p,z) → Z(z).
+    /// The cut edge U⁻ leaves the arm but is no continuation. An edge from
+    /// the root into the arm is one. A choice stays open at a blocked root.
+    #[test]
+    fn a_labelled_child_can_owe_a_continuation_or_a_choice() {
+        let [seed, common, premise, conclusion, other] = [0, 1, 2, 3, 4].map(ClassId::new);
+        let [back, trigger, below, unrelated] = [0, 1, 2, 3].map(|i| Role::Named(RoleId::new(i)));
+        for (continued, choice, blocked) in [
+            (false, false, true),
+            (true, false, false),
+            (false, true, false),
+        ] {
+            // With a continuation the root is one edge below the arm.
+            let arm = Var::from(continued);
+            let (centre, target) = (arm + 1, arm + 2);
+            let mut body = vec![
+                Atom::Class(premise, arm),
+                Atom::Role(trigger.flip(), arm, centre),
+                Atom::Role(back, centre, target),
+            ];
+            if continued {
+                body.push(Atom::Role(below.flip(), X, arm));
+            }
+            let mut head = vec![Atom::Class(conclusion, target)];
+            if choice {
+                head.push(Atom::Class(other, target));
+            }
+            let clauses = [DlClause { body, head }];
+            let mut engine = HyperEngine::new(&clauses, seed).with_double_blocking();
+            engine.equal_parent_labels = true;
+            for (incoming, expected) in [(unrelated, None), (back.flip(), Some(blocked))] {
+                let child = chain(&mut engine, HNode(0), &[incoming, trigger], common);
+                engine.add_label(child, premise, DepSet::EMPTY);
+                if let Some(blocked) = expected {
+                    assert_eq!(engine.is_blocked(child), blocked, "{continued} {choice}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn witness_rooted_return_indexes_the_reversed_signed_trigger() {
+        let [trigger, sub, back] = [0, 1, 2].map(|i| Role::Named(RoleId::new(i)));
+        let mut roles = owl_dl_core::role_hierarchy::RoleHierarchyBuilder::with_roles(3);
+        roles.add_signed_sub_role(sub.flip(), trigger);
+        let hierarchy = roles.build();
+        let clauses = [DlClause {
+            body: vec![
+                Atom::Class(ClassId::new(1), X),
+                Atom::Role(trigger.flip(), X, 1),
+                Atom::Role(back, 1, 2),
+            ],
+            head: vec![Atom::Class(ClassId::new(2), 2)],
+        }];
+        let base = build_clause_indexes(&clauses, Some(&hierarchy));
+        let delta = build_clause_index_delta(0, &clauses, Some(&hierarchy));
+        for readers in [&base.joint_readers, &delta.joint_readers] {
+            assert_eq!(
+                readers[&sub.flip()].as_slice(),
+                &[JointReader {
+                    ci: 0,
+                    centre: 1,
+                    arm: X
+                }]
+            );
+            assert!(!readers.contains_key(&sub));
+        }
+    }
+
+    #[test]
+    fn joint_return_compares_the_targets_even_when_both_edges_match() {
+        let [seed, common, premise, conclusion, extra] = [0, 1, 2, 3, 4].map(ClassId::new);
+        let [back, trigger] = [0, 1].map(|i| Role::Named(RoleId::new(i)));
+        let clauses = [DlClause {
+            body: vec![
+                Atom::Role(trigger, X, 1),
+                Atom::Class(premise, 1),
+                Atom::Role(back, X, 2),
+            ],
+            head: vec![Atom::Class(conclusion, 2)],
+        }];
+        let mut engine = HyperEngine::new(&clauses, seed).with_double_blocking();
+        engine.equal_parent_labels = true;
+        let source = engine.new_node();
+        let path = [back.flip(), trigger];
+        chain(&mut engine, HNode(0), &path, common);
+        let child = chain(&mut engine, source, &path, common);
+        assert!(engine.is_blocked(child));
+        let saved = engine.save();
+        engine.add_label(source, extra, DepSet::EMPTY);
+        assert!(!engine.is_blocked(child));
+        engine.add_label(source, conclusion, DepSet::EMPTY);
+        assert!(engine.is_blocked(child));
+        engine.restore(saved);
+        assert!(engine.is_blocked(child));
+    }
+
+    #[test]
+    fn nested_return_from_target_checks_the_actual_predecessor() {
+        let [seed, common, premise, conclusion] = [0, 1, 2, 3].map(ClassId::new);
+        let [back, trigger, onward, unrelated] = [0, 1, 2, 3].map(|i| Role::Named(RoleId::new(i)));
+        let clauses = [DlClause {
+            body: vec![
+                Atom::Class(seed, X),
+                Atom::Role(back.flip(), X, 1),
+                Atom::Class(common, 1),
+                Atom::Role(trigger, 1, 2),
+                Atom::Role(onward, 2, 3),
+                Atom::Class(premise, 3),
+            ],
+            head: vec![Atom::Class(conclusion, X)],
+        }];
+        for (incoming, blocked) in [(back, true), (back.flip(), false)] {
+            let mut engine = HyperEngine::new(&clauses, seed).with_double_blocking();
+            engine.equal_parent_labels = true;
+            chain(&mut engine, HNode(0), &[unrelated, trigger], common);
+            let source = engine.new_node();
+            let child = chain(&mut engine, source, &[incoming, trigger], common);
+            assert!(engine.is_blocked(child), "X lacks the premise");
+            let saved = engine.save();
+            engine.add_label(source, seed, DepSet::EMPTY);
+            assert_eq!(engine.is_blocked(child), blocked, "{incoming:?}");
+            engine.restore(saved);
+            assert!(engine.is_blocked(child), "restore removes the premise");
+        }
+    }
+
+    #[test]
+    fn nested_return_indexes_effects_outside_the_trigger_subtree() {
+        let [u, w, r, h] = [0, 1, 2, 3].map(|i| Role::Named(RoleId::new(i)));
+        let label = ClassId::new(1);
+        for head in [
+            vec![Atom::Class(label, X)],
+            vec![Atom::Class(label, 2), Atom::Class(label, 4)],
+            vec![Atom::AtMost(r, None, 2, 4)],
+            vec![],
+        ] {
+            let clauses = [DlClause {
+                body: vec![
+                    Atom::Role(w, 1, 2),
+                    Atom::Class(label, 2),
+                    Atom::Role(u, X, 1),
+                    Atom::Role(r, X, 3),
+                    Atom::Role(h, 3, 4),
+                ],
+                head,
+            }];
+            let base = build_clause_indexes(&clauses, None);
+            let delta = build_clause_index_delta(0, &clauses, None);
+            for readers in [&base.joint_readers, &delta.joint_readers] {
+                assert!(readers.contains_key(&u), "{clauses:?}");
+                assert!(!readers.contains_key(&r));
+            }
         }
     }
 

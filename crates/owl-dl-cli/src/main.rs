@@ -178,7 +178,8 @@ enum Command {
         /// real subsumptions may be missed). When any pair times out,
         /// the run prints a prominent INCOMPLETE warning to stderr.
         /// Default **5 ms** (was 1000 until v0.4.19); pass
-        /// `--pair-timeout-ms 0` for the complete (unbounded) result and
+        /// `--pair-timeout-ms 0` for no time limit per pair (node caps and
+        /// trusted wedge `Sat` answers can still leave the result incomplete) and
         /// `--pair-timeout-ms 1000` to restore the pre-v0.4.19 behaviour
         /// exactly.
         ///
@@ -872,6 +873,14 @@ struct ClassifyArgs {
     json: bool,
 }
 
+/// The per-pair limit of the top-down classifier for `--pair-timeout-ms`.
+fn top_down_pair_limit(pair_timeout_ms: u64) -> Option<std::time::Duration> {
+    Some(match pair_timeout_ms {
+        0 => owl_dl_reasoner::UNBOUNDED_PAIR_TIMEOUT,
+        ms => std::time::Duration::from_millis(ms),
+    })
+}
+
 /// `rustdl classify`. `after_parse` runs once the file is parsed; `false` means
 /// the caller has given up on this run (see [`classify_with_parse_deadline`]),
 /// so nothing is classified or printed.
@@ -910,8 +919,10 @@ fn run_classify(args: &ClassifyArgs, after_parse: impl FnOnce() -> bool) -> Resu
             None => classify_n2(&onto).context("classify_n2")?,
         }
     } else {
-        // Default top-down path: both bounds (either/both may be None).
-        classify_with_budget(&onto, timeout, global_budget).context("classify_with_budget")?
+        // Default top-down path. An explicit `--pair-timeout-ms 0` is handed down
+        // as such: `None` would keep the sweep's 200 ms per-probe limit.
+        classify_with_budget(&onto, top_down_pair_limit(pair_timeout_ms), global_budget)
+            .context("classify_with_budget")?
     };
     let classify_ms = t_classify.elapsed().as_secs_f64() * 1000.0;
     if timing {
@@ -1328,6 +1339,7 @@ fn warn_if_incomplete(
         .saturating_sub(tail_bound_skips)
         .saturating_sub(depth_capped);
     let bound = match (pair_timeout_ms, global_timeout_ms) {
+        (0, 0) => "node cap or another internal limit".to_string(),
         (p, 0) => format!("{p} ms per-pair timeout"),
         (0, g) => format!("{g} ms global timeout"),
         (p, g) => format!("{p} ms per-pair / {g} ms global timeout"),
@@ -1362,7 +1374,13 @@ fn warn_if_incomplete(
             owl_dl_reasoner::MAX_SEARCH_DEPTH
         );
     }
-    if tail_bound_skips == 0 && timed_out == 0 {
+    if tail_bound_skips == 0 && pair_timeout_ms == 0 && global_timeout_ms == 0 {
+        eprintln!(
+            "   The classification is SOUND (no false subsumptions) but may be missing real \
+             ones. No pair or global timeout was set, so removing timeouts will not recover \
+             them."
+        );
+    } else if tail_bound_skips == 0 && timed_out == 0 {
         // Every cut is a depth-limit cut (#288): the unbounded run is not promised
         // to complete, as the line above says.
         eprintln!(
@@ -1373,13 +1391,13 @@ fn warn_if_incomplete(
     } else if tail_bound_skips == 0 {
         eprintln!(
             "   The classification is SOUND (no false subsumptions) but may be missing real \
-             ones. Re-run with `--pair-timeout-ms 0 --global-timeout-ms 0` for the complete \
-             (unbounded) result."
+             ones. Re-run with `--pair-timeout-ms 0 --global-timeout-ms 0` to remove both time \
+             limits."
         );
     } else {
         eprintln!(
             "   The classification is SOUND (no false subsumptions) but may be missing real \
-             ones. For the complete (unbounded) result re-run with `--pair-timeout-ms 0 \
+             ones. To remove the limits, re-run with `--pair-timeout-ms 0 \
              --global-timeout-ms 0` AND the tail bounds disabled \
              (RUSTDL_BOUND_STALL_TAIL=0 RUSTDL_BOUND_DIVERGED_TAIL=0) — an unbounded run \
              with a tail bound still set skips the same pairs."
@@ -5120,6 +5138,23 @@ mod materialized_properties_tests {
         assert_eq!(
             String::from_utf8(out).unwrap(),
             "# inferred object property assertions\n"
+        );
+    }
+}
+
+#[cfg(test)]
+mod top_down_pair_limit_tests {
+    use super::top_down_pair_limit;
+
+    #[test]
+    fn zero_is_explicitly_unbounded() {
+        assert_eq!(
+            top_down_pair_limit(0),
+            Some(owl_dl_reasoner::UNBOUNDED_PAIR_TIMEOUT)
+        );
+        assert_eq!(
+            top_down_pair_limit(5),
+            Some(std::time::Duration::from_millis(5))
         );
     }
 }

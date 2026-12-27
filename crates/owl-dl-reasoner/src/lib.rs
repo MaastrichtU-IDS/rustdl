@@ -68,11 +68,12 @@ pub use class_expr_query::{
     class_expression_satisfiable,
 };
 pub use classify::{
-    Classification, ClassificationStats, FragmentClassification, analyze_fragment, cb_eli_blocker,
-    cb_eli_eligible, cb_eli_eligible_tbox_only, cb_fragment_features, classify, classify_internal,
-    classify_n2, classify_n2_with_timeout, classify_saturation_only, classify_top_down,
-    classify_top_down_with_timeout, classify_with_budget, classify_with_global_deadline,
-    classify_with_timeout, closure_yields_something_for_test,
+    Classification, ClassificationStats, FragmentClassification, UNBOUNDED_PAIR_TIMEOUT,
+    analyze_fragment, cb_eli_blocker, cb_eli_eligible, cb_eli_eligible_tbox_only,
+    cb_fragment_features, classify, classify_internal, classify_n2, classify_n2_with_timeout,
+    classify_saturation_only, classify_top_down, classify_top_down_with_timeout,
+    classify_with_budget, classify_with_global_deadline, classify_with_timeout,
+    closure_yields_something_for_test,
 };
 pub use complex_disjoint::complex_disjoint_verify_ms;
 pub use diagnose::{DerivedClass, Diagnosis, diagnose};

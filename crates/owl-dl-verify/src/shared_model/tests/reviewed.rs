@@ -6,7 +6,7 @@ use std::fmt::Write;
 
 use super::{
     BuildError, Candidate, CheckFailure, Checker, Edge, Inclusion, Limits, Nothing, Refusal,
-    RoleAutomata, parse, parse_document, report, run,
+    RoleAutomata, Work, parse, parse_document, report, run,
 };
 
 /// `n` disjoint roles, listed from `first` on.
@@ -425,4 +425,112 @@ fn deep_role_hierarchies_do_not_overflow_the_stack() {
     });
     let built = built.unwrap().join().expect("no overflow");
     assert!(matches!(built, None | Some(BuildError::TooLarge)));
+}
+
+/// Many chains into one role: the subsets of the determinisation have many targets with
+/// long closures each. The builder stops instead of taking cubic time.
+#[test]
+fn chains_into_one_role_are_bounded() {
+    let fan = |n: u32| -> Vec<Inclusion> { (1..=n).map(|k| (vec![0, 2 * k], 0)).collect() };
+    assert!(RoleAutomata::build(51, &fan(50)).is_ok());
+    let start = std::time::Instant::now();
+    let refused = RoleAutomata::build(2_001, &fan(2_000)).unwrap_err();
+    assert_eq!(refused, BuildError::TooLarge);
+    // Unbounded, this takes tens of minutes.
+    assert!(start.elapsed().as_secs() < 60);
+    // So does the verification.
+    let m = RoleAutomata::build(51, &fan(50)).unwrap();
+    assert_eq!(m.contains(&[0], 0, &mut Work(3)), Err(BuildError::TooLarge));
+    assert_eq!(m.mirrored(0, &mut Work(3)), Err(BuildError::TooLarge));
+}
+
+/// What the RDF/XML reader leaves out is an axiom the checker has not seen.
+#[test]
+fn parser_gaps_are_refused_by_the_checker_itself() {
+    let read = |filler: &str| {
+        let owl = "http://www.w3.org/2002/07/owl#";
+        let text = format!(
+            r#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+                xmlns:owl="{owl}" xmlns:rdfs="http://www.w3.org/2000/01/rdf-schema#">
+            <owl:Ontology rdf:about="urn:t"/><owl:ObjectProperty rdf:about="urn:t#r"/>
+            <owl:Class rdf:about="urn:t#B"/>
+            <owl:Class rdf:about="urn:t#A"><rdfs:subClassOf><owl:Restriction>
+            <owl:onProperty rdf:resource="urn:t#r"/>{filler}
+            </owl:Restriction></rdfs:subClassOf></owl:Class></rdf:RDF>"#
+        );
+        Checker::new(&owl_dl_core::rdf::read_rdf_xml(text.as_bytes()).unwrap())
+    };
+    let some = r#"<owl:someValuesFrom rdf:resource="urn:t#B"/>"#;
+    assert_eq!(read(some).unwrap().axioms(), 1);
+    let gap = read(r#"<owl:unknownValuesFrom rdf:resource="urn:t#B"/>"#).unwrap_err();
+    assert!(matches!(gap, Refusal::ParserGap(_)), "{gap:?}");
+}
+
+/// The second review planted a checker that reads the chain `r ∘ s` as `r ∘ r ∘ s`. The
+/// construction proposes models, so its candidates did not show it; these do: `:A` reaches
+/// `:C` over the chain alone, and is not in `:B`.
+#[test]
+fn a_chain_is_read_as_written() {
+    for chain in [
+        "ObjectPropertyChain(:r :s) :s",
+        "ObjectPropertyChain(:s :r) :s",
+        "ObjectPropertyChain(:r :s) :t",
+        "ObjectPropertyChain(ObjectInverseOf(:s) ObjectInverseOf(:r)) ObjectInverseOf(:s)",
+        "ObjectPropertyChain(ObjectInverseOf(:s) ObjectInverseOf(:r)) ObjectInverseOf(:t)",
+    ] {
+        let left = chain.starts_with("ObjectPropertyChain(:s");
+        let sup = if chain.contains(":t") { ":t" } else { ":s" };
+        let onto = parse(&format!(
+            "Declaration(Class(:A)) SubObjectPropertyOf({chain})
+             SubClassOf(ObjectSomeValuesFrom({sup} :C) :B)"
+        ));
+        let checker = Checker::new(&onto).unwrap();
+        let edge = |from, role, to| Edge {
+            from,
+            role,
+            inverse: false,
+            to,
+        };
+        let (first, second) = if left { (1, 0) } else { (0, 1) };
+        let candidate = |label: Vec<u32>| Candidate {
+            classes: ["A", "B", "C"].map(|c| format!("urn:t#{c}")).to_vec(),
+            roles: ["r", "s"].map(|r| format!("urn:t#{r}")).to_vec(),
+            // The middle element satisfies the axiom, whatever it needs.
+            labels: vec![label, vec![1], vec![2]],
+            edges: vec![edge(0, first, 1), edge(1, second, 2)],
+            individuals: Vec::new(),
+        };
+        let a = checker.class("urn:t#A").unwrap();
+        let b = checker.class("urn:t#B").unwrap();
+        let certify = |label| checker.certify(&candidate(label), u64::MAX, 9).unwrap();
+        assert!(certify(vec![0, 1]).supers(a).unwrap().contains(&b));
+        assert_eq!(certify(vec![0]).supers(a), None, "{chain}");
+    }
+}
+
+/// The construction numbers roles its own way, and may know roles the checker does not.
+#[test]
+fn automata_follow_the_order_of_the_roles() {
+    let onto = parse(
+        "SubObjectPropertyOf(:r :s) SubObjectPropertyOf(ObjectPropertyChain(:s :t) :s)
+         InverseObjectProperties(:t :u)",
+    );
+    let checker = Checker::new(&onto).unwrap();
+    let names = ["u", "new", "s", "t", "r"].map(|r| format!("urn:t#{r}"));
+    let m = checker.automata(names.iter().map(String::as_str));
+    let [u, new, s, t, r] = [0, 2, 4, 6, 8];
+    let mut work = Work::full();
+    let mut contains = |word: &[u32], sup| {
+        let word: Vec<u32> = word.iter().map(|&r| m.of(r)).collect();
+        m.contains(&word, m.of(sup), &mut work).unwrap()
+    };
+    assert!(contains(&[r], s) && contains(&[r, t], s) && contains(&[r, u ^ 1], s));
+    assert!(contains(&[u, r ^ 1], s ^ 1) && contains(&[new], new) && contains(&[new ^ 1], new ^ 1));
+    assert!(!contains(&[s], r) && !contains(&[r, u], s) && !contains(&[new], new ^ 1));
+    assert!(!contains(&[new], s) && !contains(&[s], new));
+    for a in 0..m.letters() as u32 {
+        assert!(m.mirrored(a, &mut Work::full()).unwrap());
+        assert_eq!(m.inverse[m.inverse[a as usize] as usize], a);
+        assert_eq!(m.states(a).start, m.start[a as usize]);
+    }
 }

@@ -10,8 +10,8 @@
 //!   certifies is proved, and it certifies nothing for an ontology with anything it does not
 //!   evaluate exactly. Its module documentation states the claim and the proof.
 //!
-//! The only thing both use is the builder of role automata, whose result the checker verifies
-//! axiom by axiom before trusting it.
+//! The only thing both use is the role automata, which the checker verifies axiom by axiom
+//! before trusting them.
 //!
 //! [`run`] puts them together: several candidates (alternatives of a disjunction taken in
 //! either order, choices revised after clashes), each checked by itself. A class certified by
@@ -79,8 +79,6 @@ pub enum GaveUp {
     Bytes,
     /// Too many rules or internal labels.
     Rules,
-    IrregularRoles,
-    RolesTooLarge,
     /// A number restriction asks for too many successors.
     Cardinality,
     Nominal,
@@ -96,8 +94,6 @@ impl fmt::Display for GaveUp {
             Self::Facts => "the bound on facts was reached",
             Self::Bytes => "the bound on estimated memory was reached",
             Self::Rules => "too many rules",
-            Self::IrregularRoles => "the role hierarchy is not regular",
-            Self::RolesTooLarge => "too many roles or automaton states",
             Self::Cardinality => "a number restriction asks for too many successors",
             Self::Nominal => "nominals",
             Self::SameIndividual => "SameIndividual",
@@ -209,7 +205,8 @@ pub fn run<A: ForIRI>(source: &SetOntology<A>, limits: &Limits) -> Result<Report
     }
     let mut cost = Cost::default();
     let gave_up = |reason| Nothing::NoModel(vec![Attempt::GaveUp(reason)]);
-    let rules = Rules::new(&internal, &closure).map_err(gave_up)?;
+    let roles = internal.vocabulary.roles().map(|(_, iri)| iri);
+    let rules = Rules::new(&internal, &closure, checker.automata(roles)).map_err(gave_up)?;
     // The classes to build for: those of the source that the closure leaves satisfiable.
     let mut ids: Vec<Option<ClassId>> = Vec::new();
     let mut roots = Vec::new();

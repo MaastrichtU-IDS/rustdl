@@ -10,14 +10,12 @@
 use std::collections::BTreeMap;
 
 use hashbrown::HashMap;
-use owl_dl_core::ir::{ConceptExpr, ConceptId, ConceptPool, Role, RoleId};
-use owl_dl_core::nonsimple::AUX_ROLE_PREFIX;
-use owl_dl_core::ontology::{Axiom, InternalOntology, SubRolePath};
-use owl_dl_core::top_bottom_roles::OWL_TOP_OBJECT_PROPERTY;
+use owl_dl_core::ir::{ConceptExpr, ConceptId, ConceptPool, Role};
+use owl_dl_core::ontology::{Axiom, InternalOntology};
 use owl_dl_saturation::Subsumers;
 
 use super::GaveUp;
-use super::automata::{BuildError, Inclusion, RoleAutomata, Signed, at};
+use super::automata::{RoleAutomata, Signed, at};
 
 pub(super) const NONE: u32 = u32::MAX;
 /// Props stay below this, so that they fit the packed keys of the construction.
@@ -25,8 +23,6 @@ pub(super) const MAX_PROPS: u32 = 1 << 25;
 const MAX_RULES: usize = 4_000_000;
 /// Bound of [`Growth`] over all axioms.
 const MAX_GROWTH: u64 = 20_000_000;
-/// Longest chain unfolded from conversion's auxiliary roles.
-const MAX_CHAIN: usize = 1_000;
 
 /// A class expression in negation normal form, `¬` only before names and `Self`.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -209,90 +205,13 @@ fn read(pool: &ConceptPool, c: ConceptId) -> Result<Nnf, GaveUp> {
     })
 }
 
-/// The source's role inclusions: chains through conversion's auxiliary roles are unfolded,
-/// and `r ⊑ owl:topObjectProperty` is left out.
-fn inclusions(o: &InternalOntology) -> Vec<Inclusion> {
-    let aux = |r: RoleId| o.vocabulary.role_iri(r).starts_with(AUX_ROLE_PREFIX);
-    let universal = o.vocabulary.role_id(OWL_TOP_OBJECT_PROPERTY);
-    let mut unfold: HashMap<RoleId, &[Role]> = HashMap::new();
-    for axiom in &o.axioms {
-        if let Axiom::SubObjectPropertyOf {
-            sub: SubRolePath::Chain(word),
-            sup: Role::Named(sup),
-        } = axiom
-            && aux(*sup)
-        {
-            unfold.insert(*sup, word);
-        }
-    }
-    let mut out: Vec<Inclusion> = Vec::new();
-    for axiom in &o.axioms {
-        match axiom {
-            Axiom::SubObjectPropertyOf { sub, sup } => {
-                if aux(sup.role_id()) || Some(sup.role_id()) == universal {
-                    continue;
-                }
-                let mut stack: Vec<Role> = match sub {
-                    SubRolePath::Role(r) => vec![*r],
-                    SubRolePath::Chain(v) => v.iter().rev().copied().collect(),
-                };
-                let mut word = Vec::new();
-                while let Some(r) = stack.pop() {
-                    match unfold.get(&r.role_id()) {
-                        Some(v) if word.len() + stack.len() < MAX_CHAIN => {
-                            stack.extend(v.iter().rev());
-                        }
-                        _ => word.push(signed(r)),
-                    }
-                }
-                out.push((word, signed(*sup)));
-            }
-            Axiom::EquivalentObjectProperties(v) => {
-                for w in v.windows(2) {
-                    out.push((vec![signed(w[0])], signed(w[1])));
-                    out.push((vec![signed(w[1])], signed(w[0])));
-                }
-            }
-            Axiom::InverseObjectProperties(r, s) => {
-                out.push((vec![signed(*r)], signed(*s) ^ 1));
-                out.push((vec![signed(*s) ^ 1], signed(*r)));
-            }
-            Axiom::SymmetricRole(r) => out.push((vec![signed(*r)], signed(*r) ^ 1)),
-            Axiom::TransitiveRole(r) => out.push((vec![signed(*r); 2], signed(*r))),
-            Axiom::ReflexiveRole(r) => out.push((vec![], signed(*r))),
-            // The first three constrain edges: only the checker looks at them, the
-            // construction hopes for the best. The rest say nothing about roles alone.
-            Axiom::DisjointObjectProperties(_)
-            | Axiom::AsymmetricRole(_)
-            | Axiom::IrreflexiveRole(_)
-            | Axiom::SubClassOf { .. }
-            | Axiom::EquivalentClasses(_)
-            | Axiom::DisjointClasses(_)
-            | Axiom::DisjointUnion { .. }
-            | Axiom::ObjectPropertyDomain { .. }
-            | Axiom::ObjectPropertyRange { .. }
-            | Axiom::FunctionalRole(_)
-            | Axiom::InverseFunctionalRole(_)
-            | Axiom::ClassAssertion { .. }
-            | Axiom::ObjectPropertyAssertion { .. }
-            | Axiom::NegativeObjectPropertyAssertion { .. }
-            | Axiom::SameIndividual(_)
-            | Axiom::DifferentIndividuals(_)
-            | Axiom::DeclareClass(_)
-            | Axiom::DeclareObjectProperty(_)
-            | Axiom::DeclareNamedIndividual(_) => {}
-        }
-    }
-    out
-}
-
 impl Rules {
-    pub(super) fn new(o: &InternalOntology, closure: &Subsumers) -> Result<Self, GaveUp> {
-        let automata =
-            RoleAutomata::build(o.vocabulary.num_roles(), &inclusions(o)).map_err(|e| match e {
-                BuildError::Irregular => GaveUp::IrregularRoles,
-                BuildError::TooLarge => GaveUp::RolesTooLarge,
-            })?;
+    /// `automata`: those of the roles of `o`, in the order of its vocabulary.
+    pub(super) fn new(
+        o: &InternalOntology,
+        closure: &Subsumers,
+        automata: RoleAutomata,
+    ) -> Result<Self, GaveUp> {
         let top = u32::try_from(o.vocabulary.num_classes()).map_err(|_| GaveUp::Rules)?;
         let rows = o
             .vocabulary

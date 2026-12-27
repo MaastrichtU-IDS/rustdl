@@ -16,7 +16,7 @@ use horned_owl::ontology::set::SetOntology;
 use owl_dl_core::convert::convert_ontology;
 use owl_dl_saturation::saturate;
 
-use super::automata::{BuildError, Inclusion, RoleAutomata};
+use super::automata::{BuildError, Inclusion, RoleAutomata, Work};
 use super::checker::{Candidate, CheckFailure, Checker, Edge, Refusal, verify_automata};
 use super::construct::Constructor;
 use super::rules::Rules;
@@ -419,9 +419,12 @@ fn role_automata_agree_with_materialised_roles() {
         built += 1;
         for (word, sup) in &inclusions {
             let word: Vec<u32> = word.iter().map(|&r| m.of(r)).collect();
-            assert!(m.contains(&word, m.of(*sup)), "{inclusions:?}");
+            assert!(
+                m.contains(&word, m.of(*sup), &mut Work::full()).unwrap(),
+                "{inclusions:?}"
+            );
         }
-        assert!((0..m.letters() as u32).all(|a| m.mirrored(a)));
+        assert!((0..m.letters() as u32).all(|a| m.mirrored(a, &mut Work::full()).unwrap()));
         for _ in 0..3 {
             let n = 1 + rng.below(5);
             let edges: Vec<(usize, u32, usize)> = (0..rng.below(8))
@@ -539,7 +542,11 @@ fn candidates(onto: &SetOntology<RcStr>, limits: &Limits) -> Vec<Candidate> {
     let internal = convert_ontology(onto).unwrap();
     let closure = saturate(&internal);
     let mut cost = Cost::default();
-    let Ok(rules) = Rules::new(&internal, &closure) else {
+    let Ok(checker) = Checker::new(onto) else {
+        return Vec::new();
+    };
+    let roles = internal.vocabulary.roles().map(|(_, iri)| iri);
+    let Ok(rules) = Rules::new(&internal, &closure, checker.automata(roles)) else {
         return Vec::new();
     };
     let classes: Vec<u32> = internal

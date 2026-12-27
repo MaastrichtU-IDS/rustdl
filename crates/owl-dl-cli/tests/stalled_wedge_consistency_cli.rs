@@ -65,6 +65,11 @@ fn classify_json(path: &str, env: &[(&str, &str)]) -> serde_json::Value {
     cmd.env("RUSTDL_WEDGE_NOMINAL_GEN_FIRST", "0");
     // #675's merge rule also ends the churn, so it is off to keep the stall.
     cmd.env("RUSTDL_WEDGE_NOMINAL_PARENT_GUARD", "0");
+    // The fallback runs in what is left of the pre-check's time, and the later
+    // consistency probe has its own limit. Give both plenty, so a busy machine
+    // cannot turn "decided" into "undetermined".
+    cmd.env("RUSTDL_CLASSIFY_INCONSISTENCY_MS", "60000");
+    cmd.env("RUSTDL_CLASSIFY_CONSISTENCY_PROBE_MS", "60000");
     let out = cmd
         .args(["classify", "--json", path])
         .envs(env.iter().copied())

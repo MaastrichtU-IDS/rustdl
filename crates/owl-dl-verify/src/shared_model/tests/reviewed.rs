@@ -509,9 +509,8 @@ fn a_deadline_stops_the_run_with_a_reason() {
     assert!(!attempts.is_empty());
     let checked = |a: &Attempt| *a == Attempt::Failed(CheckFailure::Deadline);
     assert!(attempts.iter().all(checked), "{attempts:?}");
-    let large: String = (0..2_000)
-        .map(|i| format!("SubClassOf(:A{i} :A{})", i + 1))
-        .collect();
+    let chain = (0..2_000).map(|i| format!("SubClassOf(:A{i} :A{})", i + 1));
+    let large = chain.collect::<Vec<_>>().join("\n");
     let stopped = Nothing::NoModel(vec![Attempt::GaveUp(GaveUp::Deadline)]);
     assert_eq!(run(&parse(&large), &limits).unwrap_err(), stopped);
     let mut checker = Checker::new(&onto).unwrap();

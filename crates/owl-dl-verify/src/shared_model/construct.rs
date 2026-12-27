@@ -174,10 +174,10 @@ fn listeners(groups: &mut Vec<Listeners>, letter: u32) -> (&mut Listeners, bool)
 const ELEMENT_BYTES: usize = 320;
 const LINK_BYTES: usize = 40;
 
-/// What limits both phases.
 /// Facts derived before the first look at the clock.
 const FACTS_WITHOUT_CLOCK: usize = 1_000;
 
+/// What limits both phases.
 fn within(limits: &Limits, elements: usize, facts: usize, bytes: usize) -> Result<(), GaveUp> {
     // Below that a construction takes no time, and the checker looks at the clock itself.
     if facts >= FACTS_WITHOUT_CLOCK && limits.expired() {

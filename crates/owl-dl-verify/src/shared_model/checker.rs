@@ -31,7 +31,8 @@
 //!
 //! > `(x, y) ∈ rᴵ` iff some walk from `x` to `y` over base edges spells a word of `L(r)`.
 //!
-//! An individual that occurs in an assertion denotes its candidate element; every other
+//! An individual that occurs in an assertion (or, when there are rules, is declared or occurs
+//! in one) denotes its candidate element; every other
 //! declared individual may denote any element.
 //!
 //! **Role inclusions** (automata lemma). Suppose `L(r₁)·…·L(rₙ) ⊆ L(s)`. If
@@ -64,6 +65,15 @@
 //! Class, property and negative property assertions are tested at the elements of their
 //! individuals; different individuals must have different elements.
 //!
+//! **Rules** (SWRL) are read as DL-safe: a variable stands for a named individual of the
+//! ontology, one that an axiom, a declaration or a rule names. Anonymous individuals are no
+//! values of variables. A rule holds iff every assignment that makes all body atoms true
+//! makes all head atoms true; an empty body is true and an empty head is false (SWRL,
+//! section 3). Class, object property, same and different individual atoms are evaluated at
+//! the elements of the individuals as above, so all of them
+//! exactly; a rule with any other atom is refused. The whole space of assignments is
+//! searched, skipping only those that a false body atom excludes.
+//!
 //! **Removing and rechecking.** If elements violate an axiom, they are removed together with
 //! every element that reaches them by base edges in the candidate's direction. This is a
 //! guess at what can be saved, not an argument: the smaller structure is a new
@@ -76,16 +86,17 @@
 //! Every `match` over the kinds of source axioms and class expressions is exhaustive, without
 //! a wildcard. A kind that is not evaluated exactly makes [`Checker::new`] return a
 //! [`Refusal`], and no class is certified. That covers everything about data, nominals,
-//! `SameIndividual`, keys, rules, unresolved imports, the bottom role, and the universal role
+//! `SameIndividual`, keys, rules with data atoms, unresolved imports, the bottom role, and the universal role
 //! except as the right side of an inclusion, where it is true in every interpretation.
 
 use std::collections::BTreeMap;
 use std::fmt;
 use std::rc::Rc;
+use std::time::Instant;
 
 use hashbrown::{HashMap, HashSet};
 use horned_owl::model::{
-    ClassExpression, Component, ForIRI, Individual, ObjectPropertyExpression,
+    Atom, ClassExpression, Component, ForIRI, IArgument, Individual, ObjectPropertyExpression,
     SubObjectPropertyExpression,
 };
 use horned_owl::ontology::set::SetOntology;
@@ -156,6 +167,8 @@ pub enum CheckFailure {
     MissingIndividual,
     /// The element of an asserted individual violates an axiom, or needs one that does.
     IndividualRemoved,
+    /// The deadline passed.
+    Deadline,
     /// The work bound was reached.
     WorkBound,
     /// The bound on remove-and-recheck rounds was reached.
@@ -167,6 +180,7 @@ impl fmt::Display for CheckFailure {
         f.write_str(match self {
             Self::MissingIndividual => "an individual has no element",
             Self::IndividualRemoved => "an individual's element violates an axiom",
+            Self::Deadline => "the deadline passed",
             Self::WorkBound => "the checker's work bound was reached",
             Self::RoundBound => "the bound on recheck rounds was reached",
         })
@@ -282,6 +296,30 @@ enum Check {
     Related(Signed, u32, u32),
     Unrelated(Signed, u32, u32),
     Different(Vec<u32>),
+    Rule(Rule),
+}
+
+/// An argument of a rule atom.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Term {
+    Variable(usize),
+    Individual(u32),
+}
+
+#[derive(Clone, Debug)]
+enum RuleAtom {
+    In(u32, Term),
+    Related(Signed, Term, Term),
+    Same(Term, Term),
+    Different(Term, Term),
+}
+
+/// Body implies head, for every assignment of named individuals to the variables.
+#[derive(Clone, Debug)]
+struct Rule {
+    variables: usize,
+    body: Vec<RuleAtom>,
+    head: Vec<RuleAtom>,
 }
 
 /// The axioms of one ontology, ready to be tested on candidates.
@@ -293,11 +331,14 @@ pub struct Checker {
     role_index: HashMap<String, u32>,
     individuals: Vec<String>,
     individual_index: HashMap<String, u32>,
+    /// The number of rules read.
+    rules: usize,
     concepts: Vec<Concept>,
     concept_index: HashMap<Concept, u32>,
     checks: Vec<(Check, &'static str)>,
     inclusions: Vec<(Inclusion, &'static str)>,
     automata: RoleAutomata,
+    deadline: Option<Instant>,
 }
 
 fn intern(names: &mut Vec<String>, index: &mut HashMap<String, u32>, name: &str) -> u32 {
@@ -359,16 +400,23 @@ impl Checker {
             role_index: HashMap::new(),
             individuals: Vec::new(),
             individual_index: HashMap::new(),
+            rules: 0,
             concepts: Vec::new(),
             concept_index: HashMap::new(),
             checks: Vec::new(),
             inclusions: Vec::new(),
             automata: RoleAutomata::default(),
+            deadline: None,
         };
         // The source is a hash set: order it, so that every run numbers names alike.
         let mut components: Vec<&Component<A>> = source.iter().map(|c| &c.component).collect();
         components.sort_unstable();
+        // Only rules quantify over the declared individuals.
+        let rules = components.iter().any(|c| matches!(c, Component::Rule(_)));
         for component in components {
+            if let (true, Component::DeclareNamedIndividual(d)) = (rules, component) {
+                out.individual(&Individual::Named(d.0.clone()));
+            }
             // Operands of n-ary axioms are a set (#538): structural repeats are dropped, and
             // different expressions that denote the same set are kept.
             match canonical(component) {
@@ -397,6 +445,17 @@ impl Checker {
     #[must_use]
     pub fn class(&self, iri: &str) -> Option<u32> {
         self.class_index.get(iri).copied()
+    }
+
+    /// Give up on a candidate once `deadline` has passed.
+    pub fn set_deadline(&mut self, deadline: Option<Instant>) {
+        self.deadline = deadline;
+    }
+
+    /// The number of rules, all of them among the tested axioms.
+    #[must_use]
+    pub fn rules(&self) -> usize {
+        self.rules
     }
 
     /// The number of axioms tested per candidate, role inclusions not included.
@@ -671,7 +730,19 @@ impl Checker {
             C::Import(_) => return Err(Refusal::Unsupported("Import")),
             C::SameIndividual(_) => return Err(Refusal::Unsupported("SameIndividual")),
             C::HasKey(_) => return Err(Refusal::Unsupported("HasKey")),
-            C::Rule(_) => return Err(Refusal::Unsupported("DLSafeRule")),
+            C::Rule(ax) => {
+                let mut variables = Vec::new();
+                let body = self.atoms(&ax.body, &mut variables)?;
+                let head = self.atoms(&ax.head, &mut variables)?;
+                let variables = variables.len();
+                let rule = Rule {
+                    variables,
+                    body,
+                    head,
+                };
+                self.rules += 1;
+                self.checks.push((Check::Rule(rule), "DLSafeRule"));
+            }
             C::SubDataPropertyOf(_) => return Err(Refusal::Unsupported("SubDataPropertyOf")),
             C::EquivalentDataProperties(_) => {
                 return Err(Refusal::Unsupported("EquivalentDataProperties"));
@@ -693,6 +764,47 @@ impl Checker {
             }
         }
         Ok(())
+    }
+
+    /// Rule atoms. Exhaustive on purpose, like [`Self::read`]. `variables`: those of the
+    /// rule so far.
+    fn atoms<A: ForIRI>(
+        &mut self,
+        atoms: &[Atom<A>],
+        variables: &mut Vec<String>,
+    ) -> Result<Vec<RuleAtom>, Refusal> {
+        let mut term = |out: &mut Self, arg: &IArgument<A>| match arg {
+            IArgument::Individual(i) => Term::Individual(out.individual(i)),
+            IArgument::Variable(v) => {
+                let name: &str = &v.0;
+                Term::Variable(variables.iter().position(|w| w == name).unwrap_or_else(|| {
+                    variables.push(name.to_owned());
+                    variables.len() - 1
+                }))
+            }
+        };
+        let mut out = Vec::new();
+        for atom in atoms {
+            out.push(match atom {
+                Atom::ClassAtom { pred, arg } => {
+                    RuleAtom::In(self.expression(pred)?, term(self, arg))
+                }
+                Atom::ObjectPropertyAtom { pred, args } => {
+                    let r = self.role(pred)?;
+                    RuleAtom::Related(r, term(self, &args.0), term(self, &args.1))
+                }
+                Atom::SameIndividualAtom(x, y) => RuleAtom::Same(term(self, x), term(self, y)),
+                Atom::DifferentIndividualsAtom(x, y) => {
+                    RuleAtom::Different(term(self, x), term(self, y))
+                }
+                Atom::BuiltInAtom { .. } => return Err(Refusal::Unsupported("BuiltInAtom")),
+                Atom::DataPropertyAtom { .. } => {
+                    return Err(Refusal::Unsupported("DataPropertyAtom"));
+                }
+                Atom::DataRangeAtom { .. } => return Err(Refusal::Unsupported("DataRangeAtom")),
+            });
+        }
+        Ok(out)
     }
 
     fn functional(&mut self, r: Signed, kind: &'static str) {
@@ -733,7 +845,8 @@ impl Checker {
                 | Check::Instance(..)
                 | Check::Related(..)
                 | Check::Unrelated(..)
-                | Check::Different(_) => {}
+                | Check::Different(_)
+                | Check::Rule(_) => {}
             }
         }
         Ok(())
@@ -1063,6 +1176,9 @@ impl<'a> Model<'a> {
             seen: Vec::new(),
         };
         for (i, (check, _)) in (0u32..).zip(&self.checker.checks) {
+            if self.checker.deadline.is_some_and(|d| Instant::now() >= d) {
+                return Err(CheckFailure::Deadline);
+            }
             let bad = self.failures(&mut ev, check, work)?;
             if !bad.is_empty() {
                 out.axioms.push((i, bad.len()));
@@ -1144,6 +1260,65 @@ impl<'a> Model<'a> {
                     }
                 }
             }
+            Check::Rule(rule) => bad = self.broken_rule(ev, rule, work)?,
+        }
+        Ok(bad)
+    }
+
+    /// The elements of an assignment that breaks the rule; none iff the rule holds.
+    fn broken_rule(
+        &self,
+        ev: &mut Evaluation,
+        rule: &Rule,
+        work: &mut u64,
+    ) -> Result<Vec<u32>, CheckFailure> {
+        let mut all: Vec<u32> = self.individuals.clone();
+        all.sort_unstable();
+        all.dedup();
+        let named = self.checker.individuals.iter().zip(&self.individuals);
+        let named = named.filter(|(name, _)| !name.starts_with("_:"));
+        let mut named: Vec<u32> = named.map(|z| *z.1).collect();
+        named.sort_unstable();
+        named.dedup();
+        // Each atom's extension over the elements of individuals.
+        let mut extend = |atoms: &[RuleAtom]| -> Result<Vec<Extension>, CheckFailure> {
+            let extension = |atom: &RuleAtom| {
+                Ok(match *atom {
+                    RuleAtom::In(c, _) => Extension::Set(self.evaluate(ev, c, work)?),
+                    RuleAtom::Related(r, ..) => {
+                        let (mut from, mut to) = (HashMap::new(), HashMap::new());
+                        for &y in &all {
+                            let sources = self.some(ev, r, &Set::of(vec![y]), work)?;
+                            for &x in all.iter().filter(|&&x| sources.has(x)) {
+                                from.entry(x).or_insert_with(Vec::new).push(y);
+                                to.entry(y).or_insert_with(Vec::new).push(x);
+                            }
+                            spend(work, all.len())?;
+                        }
+                        Extension::Pairs { from, to }
+                    }
+                    RuleAtom::Same(..) => Extension::Identity(true),
+                    RuleAtom::Different(..) => Extension::Identity(false),
+                })
+            };
+            atoms.iter().map(extension).collect()
+        };
+        let search = RuleSearch {
+            rule,
+            individuals: &self.individuals,
+            body: extend(&rule.body)?,
+            head: extend(&rule.head)?,
+            named,
+        };
+        let mut values = vec![None; rule.variables];
+        if !search.breaks(&mut values, work)? {
+            return Ok(Vec::new());
+        }
+        let terms = rule.body.iter().chain(&rule.head).flat_map(RuleAtom::terms);
+        let mut bad: Vec<u32> = terms.filter_map(|t| search.value(t, &values)).collect();
+        if bad.is_empty() {
+            // A rule without arguments fails everywhere.
+            bad = Set::all().members(self.size);
         }
         Ok(bad)
     }
@@ -1304,6 +1479,109 @@ impl<'a> Model<'a> {
             }
         }
         out
+    }
+}
+
+impl RuleAtom {
+    fn terms(&self) -> Vec<Term> {
+        match *self {
+            Self::In(_, x) => vec![x],
+            Self::Related(_, x, y) | Self::Same(x, y) | Self::Different(x, y) => vec![x, y],
+        }
+    }
+}
+
+/// What a rule atom's predicate holds of, over the elements of individuals. `from[x]` lists
+/// the `y` of the pairs `(x, y)`, `to[y]` the `x`; sorted.
+enum Extension {
+    Set(Set),
+    Pairs {
+        from: HashMap<u32, Vec<u32>>,
+        to: HashMap<u32, Vec<u32>>,
+    },
+    Identity(bool),
+}
+
+/// The search for an assignment that makes the body true and the head false.
+struct RuleSearch<'a> {
+    rule: &'a Rule,
+    individuals: &'a [u32],
+    body: Vec<Extension>,
+    head: Vec<Extension>,
+    /// The elements a variable can stand for.
+    named: Vec<u32>,
+}
+
+impl RuleSearch<'_> {
+    fn value(&self, t: Term, values: &[Option<u32>]) -> Option<u32> {
+        match t {
+            Term::Variable(v) => values[v],
+            Term::Individual(i) => Some(self.individuals[i as usize]),
+        }
+    }
+
+    /// `None` while an argument has no value.
+    fn holds(&self, atom: &RuleAtom, ext: &Extension, values: &[Option<u32>]) -> Option<bool> {
+        let mut args = atom.terms().into_iter().map(|t| self.value(t, values));
+        let x = args.next()??;
+        Some(match ext {
+            Extension::Set(set) => set.has(x),
+            Extension::Pairs { from, .. } => {
+                let y = args.next()??;
+                from.get(&x).is_some_and(|v| v.binary_search(&y).is_ok())
+            }
+            Extension::Identity(same) => (args.next()?? == x) == *same,
+        })
+    }
+
+    fn breaks(&self, values: &mut Vec<Option<u32>>, work: &mut u64) -> Result<bool, CheckFailure> {
+        let body = self.rule.body.iter().zip(&self.body);
+        spend(work, 1 + self.rule.body.len())?;
+        if body
+            .clone()
+            .any(|(atom, ext)| self.holds(atom, ext, values) == Some(false))
+        {
+            return Ok(false);
+        }
+        let Some(first) = values.iter().position(Option::is_none) else {
+            let head = self.rule.head.iter().zip(&self.head);
+            let mut head = head.map(|(atom, ext)| self.holds(atom, ext, values));
+            return Ok(self.rule.head.is_empty() || head.any(|h| h != Some(true)));
+        };
+        // A variable next to a value, if there is one: its atom leaves few choices.
+        let mut next = (first, &self.named[..]);
+        for (atom, ext) in body {
+            let (RuleAtom::Related(_, x, y), Extension::Pairs { from, to }) = (atom, ext) else {
+                continue;
+            };
+            let choices = |t: Term, other: Term, list: &'_ HashMap<u32, Vec<u32>>| match t {
+                Term::Variable(v) if values[v].is_none() => {
+                    let other = self.value(other, values)?;
+                    Some((v, list.get(&other).map_or(0, Vec::len)))
+                }
+                _ => None,
+            };
+            for (t, other, list) in [(*y, *x, from), (*x, *y, to)] {
+                if let Some((v, n)) = choices(t, other, list)
+                    && n < next.1.len()
+                {
+                    let other = self.value(other, values).expect("it has a value");
+                    next = (v, list.get(&other).map_or(&[], Vec::as_slice));
+                }
+            }
+        }
+        let (v, choices) = next;
+        for &e in choices {
+            if self.named.binary_search(&e).is_err() {
+                continue;
+            }
+            values[v] = Some(e);
+            if self.breaks(values, work)? {
+                return Ok(true);
+            }
+        }
+        values[v] = None;
+        Ok(false)
     }
 }
 

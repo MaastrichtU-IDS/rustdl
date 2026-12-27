@@ -47,8 +47,9 @@ fn unsupported_axioms_are_refused_by_name() {
             "NegativeDataPropertyAssertion(:d :i \"1\"^^xsd:integer)",
         ),
         (
-            "DLSafeRule",
-            "DLSafeRule(Body(ClassAtom(:A Variable(:x))) Head(ClassAtom(:B Variable(:x))))",
+            "DataPropertyAtom",
+            "DLSafeRule(Body(DataPropertyAtom(:d Variable(:x) Variable(:y))) \
+             Head(ClassAtom(:B Variable(:x))))",
         ),
     ]
     .map(|(kind, body)| (kind, body.to_owned()));

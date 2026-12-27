@@ -176,7 +176,9 @@ const LINK_BYTES: usize = 40;
 
 /// What limits both phases.
 fn within(limits: &Limits, elements: usize, facts: usize, bytes: usize) -> Result<(), GaveUp> {
-    if elements > limits.max_contexts.min(MAX_ELEMENTS) {
+    if limits.expired() {
+        Err(GaveUp::Deadline)
+    } else if elements > limits.max_contexts.min(MAX_ELEMENTS) {
         Err(GaveUp::Contexts)
     } else if facts > limits.max_facts {
         Err(GaveUp::Facts)
@@ -343,6 +345,15 @@ impl Merged<'_> {
                 makes.entry(h).or_default().push(i);
             }
         }
+        // The same by head and first body prop, for heads that many rules make.
+        let mut makes_from: HashMap<(u32, u32), Vec<u32>> = HashMap::new();
+        for (&h, list) in &makes {
+            for &i in list {
+                if let Some(&first) = rules.list[i as usize].body.first() {
+                    makes_from.entry((h, first)).or_default().push(i);
+                }
+            }
+        }
         let mut started_by: HashMap<u32, Vec<u32>> = HashMap::new();
         for (p, markers) in (0u32..).zip(&rules.starts) {
             for &m in markers {
@@ -376,12 +387,23 @@ impl Merged<'_> {
             }
         }
         while let Some((e, h)) = queue.pop() {
-            for &i in makes.get(&h).into_iter().flatten() {
-                if fires(e, i, NONE) {
+            let mut made_by = |i: u32, p: u32| {
+                if fires(e, i, p) {
                     for &b in &rules.list[i as usize].body {
                         mark(e, b, &mut queue);
                     }
                 }
+            };
+            let list = makes.get(&h).map_or(&[][..], Vec::as_slice);
+            let props = &self.props[e as usize];
+            if list.len() > props.len() {
+                for &p in props {
+                    for &i in makes_from.get(&(h, p)).into_iter().flatten() {
+                        made_by(i, p);
+                    }
+                }
+            } else {
+                list.iter().for_each(|&i| made_by(i, NONE));
             }
             for &p in started_by.get(&h).into_iter().flatten() {
                 if self.facts.has(fact(e, p)) {

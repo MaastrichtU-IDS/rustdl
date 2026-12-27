@@ -126,7 +126,8 @@ pub(super) struct Rules {
     pub(super) functional: Vec<u32>,
     /// The closure: sorted superclasses of each class; empty if it is unsatisfiable.
     pub(super) rows: Vec<Vec<u32>>,
-    /// The prop of each individual that occurs in an assertion, by individual index.
+    /// The prop of each individual that needs an element, by individual index: those of the
+    /// assertions, and all declared ones if there are rules.
     pub(super) individuals: BTreeMap<u32, u32>,
     pub(super) assertions: Vec<(u32, Signed, u32)>,
     known: HashMap<Nnf, u32>,
@@ -277,6 +278,14 @@ impl Rules {
             out.axiom(&o.concepts, axiom)?;
             if out.list.len() > MAX_RULES || out.props > MAX_PROPS {
                 return Err(GaveUp::Rules);
+            }
+        }
+        // The variables of rules, which conversion drops, range over the declared ones too.
+        if o.dropped.by_kind().contains_key(super::DROPPED_RULE) {
+            for axiom in &o.axioms {
+                if let Axiom::DeclareNamedIndividual(i) = axiom {
+                    out.individual(i.index());
+                }
             }
         }
         out.functional.sort_unstable();

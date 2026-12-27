@@ -174,10 +174,58 @@ argument relying on it must exclude that configuration.
   (`unvalidatable`) or exhausted budget (`truncated`) leaves the question open.
   A validated exit addresses the local checks that ran. For the separate
   class recheck see [wedge trust](../known-limitations/wedge-trusted-sat-not-validated.md).
+- `RUSTDL_WEDGE_DISTRUST_INVALID=1` (#896, default off) acts on the *invalid* verdict.
+  See [below](#not-using-an-invalid-model).
 - A consistency recheck targeting non-equality blocks can miss equality
   blocks. Inspect `relies_on_trusted_consistency` on `consistent`.
   On `classify`, `incomplete: false` alone does not establish
   `completeness_guaranteed: true`. The latter concerns the hierarchy.
+
+### Not using an invalid model
+
+By default a wedge `Sat` counts as evidence even when its graph is not a model. In #896
+this lost `C10 ⊑ C0` with `incomplete: false`. With `RUSTDL_WEDGE_DISTRUST_INVALID=1` an
+*invalid* `Sat` is dropped wherever it would be used. Nothing is concluded from the
+failed check itself, so no subsumption or empty class can come from it.
+
+| Evidence | With an invalid model | If that is cut |
+|---|---|---|
+| Labels of a class (prune its pairs) and its satisfiability | The main tableau decides the class. Its own model then replaces the labels where `main_tableau_sat_is_model` holds. Otherwise each pair is tested, at most 256 outside the old labels | `incomplete` |
+| Countermodel of a pair | The main tableau decides the pair | `incomplete` |
+| Snapshot replay's countermodel | Never checked, so never used | normal pair test |
+| Consistency (`consistent`, `classify`, the queries) | The main tableau decides, as in #661 | `incomplete`, `consistency_undetermined`, or undetermined |
+| `realize`'s witness model | No pruning, each type is tested | as for any type test |
+
+The base model that class probes reuse on an ABox (D′) needs no check: only an `Unsat`
+reached from it is used.
+
+Retries that end without a verdict are limited to four per class and to 20 s in total
+over a run. After that the remaining ones are recorded as cut without being tried. With
+no time limit (`--pair-timeout-ms 0` and no global one) none of these limits applies.
+
+An *unvalidatable* `Sat` stays trusted. It does not set `incomplete`, because most such
+exits are right. `wedge_block_validation.unvalidatable` counts them and
+`wedge_block_validation.distrusted` says how many classes and pairs were dropped and
+how many of these stayed undecided.
+
+**`=2`: the unravelled model too.** #892's two inputs lose an empty class behind an
+unvalidatable exit. With `RUSTDL_WEDGE_DISTRUST_INVALID=2`, where the block check has no
+answer, [`unravel.rs`](../../crates/owl-dl-tableau/src/hyper/unravel.rs) matches every
+clause on the unravelled tree to the depth the clause reads. It needs no star shape, so
+it covers W7's branching bodies for pools without nominals on tree-shaped graphs, and it
+finds both. A graph with an edge outside the tree, a pool with nominals, a clause without
+a match plan and an exhausted budget remain open. So in practice the consistency wedge's
+exits with a block are still unvalidatable.
+
+This level is expensive on some inputs. A subset block hides witnesses nested under the
+blocked node, so an ordinary $A \sqcap \exists r.(B \sqcap \exists s.C) \sqsubseteq D$ is broken
+in the unravelling even where no answer is lost. On `galen` nearly every exit fails this
+way, and asking the main tableau instead took over 190 CPU-s against 8. A cheap version
+would have to repair the graph: refuse the blocks used by the broken clause and resume
+the search.
+
+The main tableau is the fallback, so its own open obligations (M1 to M5) apply to the
+answers it gives here.
 
 ## Worked examples and controls
 

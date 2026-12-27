@@ -127,18 +127,30 @@ pub(super) struct ValidateIndex {
     unanchored: Vec<usize>,
     /// Clauses with no match plan: the completeness check cannot read them.
     unplanned: bool,
+    /// #896: per clause from `first` on, how many occurrences on the path from its centre
+    /// towards the root (the centre included) it can read ([`Self::need_of`]).
+    needs: Vec<u8>,
+    first: usize,
 }
 
 /// A per-exit step budget.
-struct Budget {
+pub(super) struct Budget {
     steps: u64,
     limit: u64,
-    hit: bool,
+    pub(super) hit: bool,
 }
 
 impl Budget {
+    pub(super) fn new(limit: u64) -> Self {
+        Budget {
+            steps: 0,
+            limit,
+            hit: false,
+        }
+    }
+
     /// One step; `false` once the budget is spent.
-    fn step(&mut self) -> bool {
+    pub(super) fn step(&mut self) -> bool {
         self.steps += 1;
         if self.steps > self.limit {
             self.hit = true;
@@ -183,7 +195,61 @@ impl ValidateIndex {
         Arc::new(tail)
     }
 
-    fn parts(&self) -> impl Iterator<Item = &Self> {
+    pub(super) fn has_unplanned(&self) -> bool {
+        self.unplanned
+    }
+
+    /// Planned clauses with a class atom on `X` whose anchor is in `labels`.
+    pub(super) fn anchored(&self, labels: &[ClassId]) -> impl Iterator<Item = &usize> {
+        labels
+            .iter()
+            .filter_map(|c| self.by_anchor.get(c))
+            .flatten()
+    }
+
+    /// Planned clauses with no class atom on `X`.
+    pub(super) fn unanchored(&self) -> &[usize] {
+        &self.unanchored
+    }
+
+    /// See [`Self::needs`].
+    pub(super) fn need(&self, ci: usize) -> usize {
+        match &self.prefix {
+            Some(p) if ci < self.first => p.need(ci),
+            _ => usize::from(self.needs[ci - self.first]),
+        }
+    }
+
+    /// The centre, one more per step of the body's longest branch, and one for a head that
+    /// or a filter that reads the neighbourhood of a variable.
+    fn need_of(plan: &ClauseMatchPlan, head: &[Atom]) -> u8 {
+        let mut depth: SmallVec<[(Var, u8); 8]> = smallvec::smallvec![(X, 0)];
+        let of = |depth: &[(Var, u8)], v: Var| {
+            depth.iter().find(|(u, _)| *u == v).map_or(0, |&(_, d)| d)
+        };
+        for &i in &plan.order {
+            let (_, u, v) = plan.role_atoms[i];
+            let d = of(&depth, u).saturating_add(1);
+            depth.push((v, d));
+        }
+        let body = depth.iter().map(|&(_, d)| d).max().unwrap_or(0);
+        let reads = head.iter().map(|a| match *a {
+            Atom::Exists(_, _, v) | Atom::AtLeast(_, _, _, v) | Atom::AtMost(_, _, _, v) => {
+                of(&depth, v).saturating_add(1)
+            }
+            Atom::Role(_, u, _) => of(&depth, u).saturating_add(1),
+            Atom::Class(..) | Atom::Equal(..) => 0,
+        });
+        // A filter atom is looked up among its first variable's neighbours, too.
+        let filters = plan
+            .filters
+            .iter()
+            .map(|&f| of(&depth, plan.role_atoms[f].1).saturating_add(1));
+        body.max(reads.chain(filters).max().unwrap_or(0))
+            .saturating_add(1)
+    }
+
+    pub(super) fn parts(&self) -> impl Iterator<Item = &Self> {
         self.prefix
             .as_deref()
             .into_iter()
@@ -208,9 +274,16 @@ impl ValidateIndex {
             by_anchor: HashMap::new(),
             unanchored: Vec::new(),
             unplanned: false,
+            needs: Vec::with_capacity(ids.len()),
+            first: ids.start,
         };
         for ci in ids {
             let cl = engine.clause(ci);
+            ix.needs.push(
+                engine
+                    .match_plan(ci)
+                    .map_or(0, |plan| Self::need_of(plan, &cl.head)),
+            );
             match engine.match_plan(ci) {
                 None => {
                     ix.not_star = true;
@@ -478,7 +551,7 @@ impl HyperEngine<'_> {
     /// label-pure, else the first candidate of the pair scan (the same predicate as
     /// `blocked_scan_with` in a pool with no nominal class, where its nominal refusals are
     /// inert). `Err(())` when the budget runs out.
-    fn blocker_ro(&self, n: HNode, budget: &mut Budget) -> Result<Option<HNode>, ()> {
+    pub(super) fn blocker_ro(&self, n: HNode, budget: &mut Budget) -> Result<Option<HNode>, ()> {
         let ln = &self.nodes[n.index()];
         let (Some(np), Some(nr)) = (ln.parent, ln.parent_role) else {
             return Ok(None);
@@ -579,11 +652,7 @@ impl HyperEngine<'_> {
         limit: u64,
         hop_limit: usize,
     ) -> BlockExitVerdict {
-        let mut budget = Budget {
-            steps: 0,
-            limit,
-            hit: false,
-        };
+        let mut budget = Budget::new(limit);
         let static_unvalidatable =
             ix.not_star || !self.double_blocking || self.nominals.is_some_and(|(_, c)| c > 0);
         let mut unvalidatable = false;

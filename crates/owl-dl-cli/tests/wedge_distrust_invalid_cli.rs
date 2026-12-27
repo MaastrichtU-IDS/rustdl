@@ -1,0 +1,334 @@
+//! #896 `RUSTDL_WEDGE_DISTRUST_INVALID=1`: a wedge `Sat` whose graph is not a model is no
+//! evidence. Every expected answer is `HermiT`'s.
+//!
+//! The frame: `C10` has an endless chain of `r1⁻`-successors of its own kind, each passes
+//! `C8 ⊑ ≤1 r0` back over `r1 ⊑ r0`, and `C7` asks for a `C0` some `r0`-steps away, so the
+//! chain itself must carry `C0`. The wedge closes the chain by a block whose copy breaks
+//! the maximum.
+
+#![allow(clippy::unwrap_used)]
+
+use std::process::Command;
+
+fn run(
+    cmd: &str,
+    name: &str,
+    body: &str,
+    args: &[&str],
+    env: &[(&str, &str)],
+) -> serde_json::Value {
+    let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("distrust_{}_{name}.ofn", std::process::id()));
+    std::fs::write(
+        &path,
+        format!("Prefix(:=<http://t/>)\nPrefix(owl:=<http://www.w3.org/2002/07/owl#>)\nOntology(<http://t/x>\n{body}\n)\n"),
+    )
+    .unwrap();
+    let mut c = Command::new(env!("CARGO_BIN_EXE_rustdl"));
+    for (k, _) in std::env::vars() {
+        if k.starts_with("RUSTDL_") {
+            c.env_remove(k);
+        }
+    }
+    let out = c
+        .args([cmd, "--json"])
+        .args(args)
+        .arg(&path)
+        .envs(env.iter().copied())
+        .output()
+        .unwrap();
+    std::fs::remove_file(&path).unwrap();
+    serde_json::from_slice(&out.stdout)
+        .unwrap_or_else(|e| panic!("{name}: {e}: {}", String::from_utf8_lossy(&out.stderr)))
+}
+
+/// No limit: a debug build on a busy machine can need over a second for depth 4.
+const UNLIMITED: &[&str] = &["--pair-timeout-ms", "0", "--global-timeout-ms", "0"];
+const ON: &[(&str, &str)] = &[("RUSTDL_WEDGE_DISTRUST_INVALID", "1")];
+/// With the check on the unravelled model.
+const ON2: &[(&str, &str)] = &[("RUSTDL_WEDGE_DISTRUST_INVALID", "2")];
+
+fn classify(name: &str, body: &str, env: &[(&str, &str)]) -> serde_json::Value {
+    run("classify", name, body, UNLIMITED, env)
+}
+
+fn has(v: &serde_json::Value, sub: &str, sup: &str) -> bool {
+    let pair = serde_json::json!([format!("http://t/{sub}"), format!("http://t/{sup}")]);
+    v["direct_subsumptions"].as_array().unwrap().contains(&pair)
+}
+
+fn unsat(v: &serde_json::Value) -> Vec<&str> {
+    let list = v["unsatisfiable"].as_array().unwrap();
+    list.iter().map(|c| c.as_str().unwrap()).collect()
+}
+
+fn distrusted(v: &serde_json::Value, key: &str) -> u64 {
+    v["wedge_block_validation"]["distrusted"][key]
+        .as_u64()
+        .unwrap()
+}
+
+/// How the maximum reaches the chain.
+#[derive(Clone, Copy, Debug)]
+enum Form {
+    /// `r1 ⊑ r0`, `≤1 r0`.
+    Subrole,
+    /// One role, with its inverse.
+    Plain,
+    /// `r1 ⊑ r0`, `r0` functional.
+    Functional,
+}
+
+const FORMS: [Form; 3] = [Form::Subrole, Form::Plain, Form::Functional];
+
+/// The frame with `C0` `depth` `r0`-steps from `C7`.
+fn frame(form: Form, depth: usize) -> String {
+    let mut goal = ":C0".to_owned();
+    for _ in 0..depth {
+        goal = format!("ObjectSomeValuesFrom(:r0 {goal})");
+    }
+    let step = if matches!(form, Form::Plain) {
+        "r0"
+    } else {
+        "r1"
+    };
+    let hierarchy = if matches!(form, Form::Plain) {
+        ""
+    } else {
+        "SubObjectPropertyOf(:r1 :r0)"
+    };
+    let max = if matches!(form, Form::Functional) {
+        "FunctionalObjectProperty(:r0)"
+    } else {
+        "SubClassOf(:C8 ObjectMaxCardinality(1 :r0))"
+    };
+    format!(
+        "SubClassOf(:C10 ObjectSomeValuesFrom(ObjectInverseOf(:{step}) :C10))
+         SubClassOf(:C10 ObjectAllValuesFrom(:r0 :C8))
+         SubClassOf(:C8 :C7) SubClassOf(:C7 {goal}) {hierarchy} {max}"
+    )
+}
+
+/// The second form of the issue.
+const MIN_C2: &str = include_str!("fixtures/wedge_distrust_invalid/min_c2.txt");
+/// #892: the violation shows only on the unravelled model.
+const DEEP3: &str = include_str!("fixtures/wedge_distrust_invalid/deep3.txt");
+const MERGED_BLOCKER: &str = include_str!("fixtures/wedge_distrust_invalid/merged_blocker.txt");
+const ROLE2: &str = include_str!("fixtures/wedge_distrust_invalid/role2.txt");
+
+const CUT_PAIR: &str = include_str!("fixtures/wedge_distrust_invalid/cut_pair.txt");
+const SAME_TIER: &str = include_str!("fixtures/wedge_distrust_invalid/same_tier.txt");
+
+#[test]
+fn the_lost_subsumption_is_found_at_every_depth() {
+    for form in FORMS {
+        for depth in 1..=4 {
+            let name = format!("{form:?}{depth}");
+            let v = classify(&name, &frame(form, depth), ON);
+            assert!(has(&v, "C10", "C0"), "{name}: {v}");
+            assert!(unsat(&v).is_empty(), "{name}: {v}");
+            assert_eq!(v["incomplete"], false, "{name}: {v}");
+            assert_eq!(distrusted(&v, "undecided"), 0, "{name}: {v}");
+        }
+    }
+    let v = classify("min_c2", MIN_C2, ON);
+    assert!(has(&v, "C10", "C2"), "{v}");
+}
+
+/// The default today: the miss and no sign of it. Flip this with the default.
+#[test]
+fn off_by_default_and_nothing_changes() {
+    for (name, body, sup) in [
+        ("off_c0", frame(Form::Subrole, 2), "C0"),
+        ("off_c2", MIN_C2.to_owned(), "C2"),
+    ] {
+        let v = classify(name, &body, &[]);
+        assert!(!has(&v, "C10", sup), "{name}: {v}");
+        assert_eq!(v["incomplete"], false, "{name}: {v}");
+        assert!(v.get("wedge_block_validation").is_none(), "{name}: {v}");
+    }
+    for (name, body) in [("off_deep3", DEEP3), ("off_role2", ROLE2)] {
+        assert!(unsat(&classify(name, body, &[])).is_empty(), "{name}");
+    }
+}
+
+/// The same frame as an empty class.
+#[test]
+fn the_lost_empty_class_is_found_at_every_depth() {
+    for form in FORMS {
+        for depth in 1..=4 {
+            let name = format!("empty_{form:?}{depth}");
+            let body = format!("{} DisjointClasses(:C10 :C0)", frame(form, depth));
+            let v = classify(&name, &body, ON);
+            assert_eq!(unsat(&v), ["http://t/C10"], "{name}: {v}");
+            assert_eq!(v["incomplete"], false, "{name}: {v}");
+        }
+    }
+}
+
+/// #892. Without the check on the unravelled model these exits are `unvalidatable`: they
+/// stay trusted, are counted, and do not make the result `incomplete`.
+#[test]
+fn a_violation_beyond_one_block_is_found() {
+    for (name, body) in [("deep3", DEEP3), ("role2", ROLE2)] {
+        let v = classify(name, body, ON);
+        assert!(unsat(&v).is_empty(), "{name}: {v}");
+        assert_eq!(v["wedge_block_validation"]["unvalidatable"], 1, "{name}");
+        assert_eq!(v["incomplete"], false, "{name}: {v}");
+        let v = classify(name, body, ON2);
+        assert_eq!(unsat(&v), ["http://t/C"], "{name}: {v}");
+        assert_eq!(v["incomplete"], false, "{name}: {v}");
+        assert_eq!(v["wedge_block_validation"]["unvalidatable"], 0, "{name}");
+    }
+}
+
+/// The blocker was merged into another node, which `block_validate` does not judge: the
+/// check on the unravelled model reads the survivor.
+#[test]
+fn a_blocker_merged_away_is_checked() {
+    let v = classify("merged_blocker", MERGED_BLOCKER, ON2);
+    let group = &v["equivalent_groups"][0];
+    assert_eq!(group.as_array().map(Vec::len), Some(3), "{v}");
+    assert_eq!(v["wedge_block_validation"]["unvalidatable"], 0, "{v}");
+    let v = classify("merged_blocker_off", MERGED_BLOCKER, &[]);
+    assert_eq!(v["equivalent_groups"], serde_json::json!([]), "{v}");
+}
+
+/// The same graphs with the violated clause made harmless: a model, and not dropped.
+#[test]
+fn a_model_beyond_one_block_is_kept() {
+    for (name, body, from, to) in [
+        (
+            "deep3_ctl",
+            DEEP3,
+            "ObjectSomeValuesFrom(:W1 :DB0)))",
+            "ObjectSomeValuesFrom(:W1 :NO)))",
+        ),
+        ("role2_ctl", ROLE2, "(:W0 owl:Thing)", "(:W1 owl:Thing)"),
+    ] {
+        let changed = body.replace(from, to);
+        assert_ne!(changed, body, "{name}");
+        let v = classify(name, &changed, ON2);
+        assert!(unsat(&v).is_empty(), "{name}: {v}");
+        assert_eq!(v["wedge_block_validation"]["invalid"], 0, "{name}: {v}");
+        assert_eq!(
+            v["wedge_block_validation"]["unvalidatable"], 0,
+            "{name}: {v}"
+        );
+        assert_eq!(v["incomplete"], false, "{name}: {v}");
+    }
+}
+
+/// No entailment, so none may appear, and nothing is cut.
+#[test]
+fn the_controls_stay_clean() {
+    for form in FORMS {
+        for depth in 1..=4 {
+            // `C10` may avoid `C0` once the maximum is gone or is two, or, with a
+            // hierarchy, once the inclusion is gone.
+            let full = frame(form, depth);
+            let mut controls = Vec::new();
+            match form {
+                Form::Functional => {
+                    controls.push(full.replace("FunctionalObjectProperty(:r0)", ""));
+                }
+                _ => controls.push(full.replace("MaxCardinality(1", "MaxCardinality(2")),
+            }
+            if !matches!(form, Form::Plain) {
+                controls.push(full.replace("SubObjectPropertyOf(:r1 :r0)", ""));
+            }
+            for (i, body) in controls.iter().enumerate() {
+                assert_ne!(*body, full);
+                let name = format!("ctl_{form:?}{depth}_{i}");
+                let v = classify(&name, &format!("{body} DisjointClasses(:C10 :C0)"), ON);
+                assert!(unsat(&v).is_empty(), "{name}: {v}");
+                let v = classify(&name, body, ON);
+                assert!(!has(&v, "C10", "C0"), "{name}: {v}");
+                assert_eq!(v["incomplete"], false, "{name}: {v}");
+            }
+        }
+    }
+}
+
+/// The endless chain replaced by one of `n` steps: the wedge needs no block.
+#[test]
+fn a_finite_chain_has_a_model_and_nothing_is_dropped() {
+    use std::fmt::Write as _;
+    for n in 1..=4 {
+        let mut chain =
+            String::from("SubClassOf(:C10 ObjectSomeValuesFrom(ObjectInverseOf(:r1) :E1))");
+        for i in 1..=n {
+            let _ = write!(chain, " SubClassOf(:E{i} :C8)");
+            if i < n {
+                let next = i + 1;
+                let _ = write!(
+                    chain,
+                    " SubClassOf(:E{i} ObjectSomeValuesFrom(ObjectInverseOf(:r1) :E{next}))"
+                );
+            }
+        }
+        let full = frame(Form::Subrole, n);
+        let body = full.replace(
+            "SubClassOf(:C10 ObjectSomeValuesFrom(ObjectInverseOf(:r1) :C10))",
+            &chain,
+        );
+        assert_ne!(body, full);
+        let name = format!("finite{n}");
+        let v = classify(&name, &body, ON);
+        // The last of the chain asks for the `C0`, `n` steps on: that is `C10`.
+        assert!(has(&v, "C10", "C0"), "{name}: {v}");
+        for i in 1..=n {
+            assert!(!has(&v, &format!("E{i}"), "C0"), "{name}: {v}");
+        }
+        assert_eq!(distrusted(&v, "classes"), 0, "{name}: {v}");
+        assert_eq!(v["incomplete"], false, "{name}: {v}");
+    }
+}
+
+/// `C0` defined: only the defined-superclass sweep asks this pair, and it reads the
+/// labels that replaced the invalid ones.
+#[test]
+fn the_main_tableaus_labels_replace_the_invalid_ones() {
+    let body = format!(
+        "{} EquivalentClasses(:C0 ObjectIntersectionOf(:K :M))",
+        frame(Form::Subrole, 2)
+    );
+    let v = classify("defined", &body, ON);
+    assert!(has(&v, "C10", "C0"), "{v}");
+}
+
+/// Both the class's label model and the pair's countermodel are invalid here.
+#[test]
+fn a_pair_refuted_by_an_invalid_model_is_decided_again() {
+    let v = classify("pair", &frame(Form::Subrole, 2), ON);
+    assert_eq!(distrusted(&v, "classes"), 1, "{v}");
+    assert_eq!(distrusted(&v, "pairs"), 1, "{v}");
+}
+
+/// The class probe is cut and the pair is one the tier walk never asks (`C0`, `C1` and `C2`
+/// are in one tier): the invalid labels must still bring it up, as with the flag off.
+#[test]
+fn a_dropped_model_still_says_which_pairs_to_ask() {
+    let limit = &["--pair-timeout-ms", "1000"];
+    let v = run("classify", "same_tier", SAME_TIER, limit, ON);
+    for (sub, sup) in [("C0", "C1"), ("C1", "C2")] {
+        assert!(has(&v, sub, sup), "{sub} {sup}: {v}");
+    }
+}
+
+/// The main tableau needs over 2 s and over 8 s for these (release build): the classes and
+/// pairs stay open, and the result says so. With the flag off both read `incomplete: false`.
+#[test]
+fn a_cut_is_reported_as_incomplete() {
+    for (name, body, pairs) in [
+        ("cut_class", SAME_TIER, false),
+        ("cut_pair", CUT_PAIR, true),
+    ] {
+        let v = run("classify", name, body, &["--pair-timeout-ms", "200"], ON);
+        assert!(distrusted(&v, "undecided") > 0, "{name}: {v}");
+        assert_eq!(distrusted(&v, "pairs") > 0, pairs, "{name}: {v}");
+        assert_eq!(v["incomplete"], true, "{name}: {v}");
+        // `HermiT` has no empty class: a failed check proves none.
+        assert!(unsat(&v).is_empty(), "{name}: {v}");
+    }
+}

@@ -15,6 +15,11 @@ All notable changes to rustdl are documented here. Format is based on
 - Checking a finite model reads each class and property of the model once instead of once
   per use. On ORE certificates of size 16 the check took up to 36% of the command before
   and now takes about 5%. Verdicts, limits and the certificate format are unchanged.
+- `RUSTDL_WEDGE_DISTRUST_INVALID=1` (off by default) stops `classify`, `consistent`,
+  `realize` and the queries from trusting a hypertableau model that fails the block check.
+  The main tableau decides instead, and a cut is reported as `incomplete`. This finds
+  subsumptions and empty classes that are otherwise missed without a sign (#896). `=2`
+  also checks models the block check cannot judge (#892), which can be slow.
 
 ### Fixed
 - `classify` no longer lists every pair of classes that force different individuals on a

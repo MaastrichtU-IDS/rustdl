@@ -33,6 +33,7 @@ use std::collections::HashMap;
 use std::time::Instant;
 
 mod block_validate;
+mod unravel;
 mod value_disjoint;
 pub use block_validate::BlockExitVerdict;
 pub use value_disjoint::ValueDisjoint;
@@ -998,6 +999,9 @@ pub struct SearchStats {
     /// engine ([`HyperEngine::live_node_labelled_in`]), so the model may not be a
     /// model of the full `KB`.
     pub abox_blind: bool,
+    /// #896: the `Sat` graph was found not to be a model, under
+    /// `RUSTDL_WEDGE_DISTRUST_INVALID` (set by the reasoner; `false` with the flag off).
+    pub invalid_model: bool,
     /// #667 D': the blind model touches an individual with `ABox` facts (set by the
     /// reasoner alongside `abox_blind`). Only such a model can change on the full `ABox`.
     pub dprime_relevant: bool,
@@ -1334,6 +1338,9 @@ pub struct HyperEngine<'c> {
     /// every top-level `Sat` and count the verdict ([`crate::wedge_block_validation`]).
     /// Diagnostic only: it decides nothing (its cost can move a deadline cut).
     block_validate: bool,
+    /// #896 `RUSTDL_WEDGE_DISTRUST_INVALID=2` (default OFF), cached: where the block check
+    /// has no answer, walk the unravelling ([`unravel`]). The caller acts on the verdict.
+    check_unravelling: bool,
     /// The clause-set facts `block_validate` reads, built at the first check and again
     /// when clauses were appended.
     block_validate_index: Option<std::sync::Arc<block_validate::ValidateIndex>>,
@@ -3302,7 +3309,9 @@ impl<'c> HyperEngine<'c> {
             shadow_scan: false,
             dropped_time: std::time::Duration::ZERO,
             equal_parent_labels: crate::wedge_equal_parent_labels_enabled(),
-            block_validate: crate::wedge_block_validate_enabled(),
+            block_validate: crate::wedge_block_validate_enabled()
+                || crate::wedge_distrust_invalid_enabled(),
+            check_unravelling: crate::wedge_check_unravelling_enabled(),
             block_validate_index: None,
             last_block_verdict: None,
             nn_guard: crate::wedge_nn_guard_enabled(),
@@ -3455,7 +3464,9 @@ impl<'c> HyperEngine<'c> {
             shadow_scan: false,
             dropped_time: std::time::Duration::ZERO,
             equal_parent_labels: crate::wedge_equal_parent_labels_enabled(),
-            block_validate: crate::wedge_block_validate_enabled(),
+            block_validate: crate::wedge_block_validate_enabled()
+                || crate::wedge_distrust_invalid_enabled(),
+            check_unravelling: crate::wedge_check_unravelling_enabled(),
             block_validate_index: None,
             last_block_verdict: None,
             nn_guard: crate::wedge_nn_guard_enabled(),
@@ -7489,7 +7500,9 @@ impl<'c> HyperEngine<'c> {
             shadow_scan: false,
             dropped_time: std::time::Duration::ZERO,
             equal_parent_labels: crate::wedge_equal_parent_labels_enabled(),
-            block_validate: crate::wedge_block_validate_enabled(),
+            block_validate: crate::wedge_block_validate_enabled()
+                || crate::wedge_distrust_invalid_enabled(),
+            check_unravelling: crate::wedge_check_unravelling_enabled(),
             block_validate_index: None,
             last_block_verdict: None,
             nn_guard: crate::wedge_nn_guard_enabled(),
@@ -7770,7 +7783,18 @@ impl<'c> HyperEngine<'c> {
                 ix
             }
         };
-        let verdict = self.validate_blocks(&ix);
+        let mut verdict = self.validate_blocks(&ix);
+        if self.check_unravelling
+            && verdict == (BlockExitVerdict::Unvalidatable { truncated: false })
+        {
+            verdict = match self.check_unravelling(&ix, unravel::UNRAVEL_STEP_BUDGET) {
+                unravel::Unravelled::Holds => BlockExitVerdict::Validated,
+                unravel::Unravelled::Fails => BlockExitVerdict::Invalid,
+                unravel::Unravelled::Unknown { truncated } => {
+                    BlockExitVerdict::Unvalidatable { truncated }
+                }
+            };
+        }
         self.last_block_verdict = Some(verdict);
         crate::note_wedge_block_verdict(verdict, ix.not_star, ix.back_readable);
     }
@@ -7778,6 +7802,15 @@ impl<'c> HyperEngine<'c> {
     /// Validate this engine's top-level Sat exits for a classify label probe.
     pub fn enable_block_validation(&mut self) {
         self.block_validate = true;
+    }
+
+    /// #896: this engine's `Sat` is no evidence (D′ only takes its `Unsat`, and widens
+    /// candidates with its labels), so `RUSTDL_WEDGE_DISTRUST_INVALID` does not check it.
+    #[must_use]
+    pub fn with_untrusted_sat(mut self) -> Self {
+        self.block_validate = crate::wedge_block_validate_enabled();
+        self.check_unravelling = false;
+        self
     }
 
     /// #661: the verdict of `RUSTDL_WEDGE_BLOCK_VALIDATE` at the last top-level `Sat` of

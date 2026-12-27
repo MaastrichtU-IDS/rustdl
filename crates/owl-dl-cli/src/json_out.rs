@@ -467,6 +467,24 @@ pub(crate) struct WedgeBlockValidationJson {
     pub(crate) changed: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) undecided: Option<usize>,
+    /// #896, `classify` with `RUSTDL_WEDGE_DISTRUST_INVALID` (`1` or `2`). It also turns
+    /// this whole object on, for `classify` and `consistent`. An `invalid` exit is then not
+    /// used as evidence. An `unvalidatable` one still is: that count is what remains
+    /// trusted without a check, and it does not set `incomplete`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) distrusted: Option<DistrustedModelsJson>,
+}
+
+/// #896: what `classify` did about wedge models that are not models.
+#[derive(Serialize, Clone)]
+pub(crate) struct DistrustedModelsJson {
+    /// Classes whose label model was dropped.
+    pub(crate) classes: usize,
+    /// Pairs whose countermodel was dropped.
+    pub(crate) pairs: usize,
+    /// Of both, how many the main tableau left undecided. Non-zero implies `incomplete`,
+    /// except where `RUSTDL_UNSAT_PROBE_CUT_INCOMPLETE=0` drops a class's cut.
+    pub(crate) undecided: usize,
 }
 
 /// [`WedgeBlockValidationJson`] for this process, `None` with the flag off.
@@ -474,7 +492,9 @@ pub(crate) fn wedge_block_validation_json(
     stats: Option<&owl_dl_reasoner::ClassificationStats>,
 ) -> Option<WedgeBlockValidationJson> {
     let recheck = stats.filter(|_| owl_dl_reasoner::wedge_recheck_flagged_enabled());
-    (recheck.is_some() || owl_dl_reasoner::wedge_block_validate_enabled()).then(|| {
+    let distrust = owl_dl_reasoner::wedge_distrust_invalid_enabled();
+    let on = recheck.is_some() || distrust || owl_dl_reasoner::wedge_block_validate_enabled();
+    on.then(|| {
         let v = owl_dl_reasoner::wedge_block_validation();
         WedgeBlockValidationJson {
             sat_exits: v.sat_exits,
@@ -488,6 +508,11 @@ pub(crate) fn wedge_block_validation_json(
             rechecked: recheck.map(|s| s.wedge_rechecked),
             changed: recheck.map(|s| s.wedge_changed),
             undecided: recheck.map(|s| s.wedge_undecided),
+            distrusted: stats.filter(|_| distrust).map(|s| DistrustedModelsJson {
+                classes: s.wedge_invalid_classes,
+                pairs: s.wedge_invalid_pairs,
+                undecided: s.wedge_invalid_undecided,
+            }),
         }
     })
 }

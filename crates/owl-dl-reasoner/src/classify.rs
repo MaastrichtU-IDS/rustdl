@@ -4942,6 +4942,31 @@ fn effective_deadline(
     }
 }
 
+/// A `per_pair_timeout` meaning "no time limit on any probe". `None` also sets no
+/// limit on the tier walk, but keeps a 200 ms limit on each probe of the
+/// defined-superclass sweep and the label-driven same-tier pass. This value
+/// removes that limit too (the CLI passes it for `--pair-timeout-ms 0`). Global
+/// deadlines, node caps and depth caps still apply. Only the top-down entry points
+/// ([`classify_with_budget`], [`classify_top_down_with_timeout`],
+/// [`classify_with_timeout`]) accept it.
+pub const UNBOUNDED_PAIR_TIMEOUT: std::time::Duration = std::time::Duration::MAX;
+
+/// The sweep's per-probe limit when the caller passes no per-pair limit.
+const DEFAULT_SWEEP_BUDGET: std::time::Duration = std::time::Duration::from_millis(200);
+
+/// Split a requested per-pair limit into (tier-walk limit, sweep limit).
+/// [`UNBOUNDED_PAIR_TIMEOUT`] becomes `None` for both, so it never reaches an
+/// `Instant + Duration` (which would overflow).
+fn pair_budgets(
+    requested: Option<std::time::Duration>,
+) -> (Option<std::time::Duration>, Option<std::time::Duration>) {
+    match requested {
+        Some(UNBOUNDED_PAIR_TIMEOUT) => (None, None),
+        Some(t) => (Some(t), Some(t)),
+        None => (None, Some(DEFAULT_SWEEP_BUDGET)),
+    }
+}
+
 pub(crate) fn classify_top_down_internal(
     internal: &InternalOntology,
     per_pair_timeout: Option<std::time::Duration>,
@@ -5219,6 +5244,7 @@ fn classify_top_down_internal_impl(
     global_deadline: Option<Instant>,
     capture: Option<&mut Option<crate::WedgeWitness>>,
 ) -> Result<Classification, ReasonError> {
+    let (per_pair_timeout, sweep_budget) = pair_budgets(per_pair_timeout);
     // Phase 2a recon: top-level classify wall, used to derive
     // tier_walk_wall_ms = total - (label_cache + snapshot_build + replay).
     let classify_start = std::time::Instant::now();
@@ -6251,7 +6277,7 @@ fn classify_top_down_internal_impl(
     // whose sup is in `labels(cand)` — the pairs this sweep would have
     // pass-through-probed — and never enumerates the rest.
     let sweep_sups: Vec<usize> = defined_sups.clone();
-    // Sweep budget: honour the caller's per_pair_timeout so that
+    // Sweep budget (`pair_budgets`, above): honour the caller's per_pair_timeout so that
     // pairs requiring more than the default 200 ms (e.g. ones that
     // need the hyper wedge but converge in 1–5 s) aren't silently
     // dropped to "not subsumed". Before this fix, the sweep
@@ -6260,7 +6286,6 @@ fn classify_top_down_internal_impl(
     // pattern and SIO/notgalen residuals that the wedge proves
     // sub-second via direct probe but exceed 200 ms under the
     // top-down classifier's tier-parallel load.
-    let sweep_budget = per_pair_timeout.unwrap_or(std::time::Duration::from_millis(200));
     // Opt-in defined-sup VERIFY mode (RUSTDL_CLASSIFY_DEFINED_SWEEP): for a class
     // defined via a non-EL body, the wedge's label countermodel is an unreliable
     // counterexample, so the label prune drops true `cand ⊑ D`. When on, bypass the
@@ -6358,7 +6383,7 @@ fn classify_top_down_internal_impl(
                         &reported,
                         cand_id,
                         sup_id,
-                        Some(sweep_budget),
+                        sweep_budget,
                         global_deadline,
                         false,
                         &counting_relevant,
@@ -6379,7 +6404,7 @@ fn classify_top_down_internal_impl(
                                     &reported,
                                     cand_id,
                                     sup_id,
-                                    Some(sweep_budget),
+                                    sweep_budget,
                                     global_deadline,
                                     true,
                                     &counting_relevant,
@@ -6402,7 +6427,7 @@ fn classify_top_down_internal_impl(
                                     &reported,
                                     cand_id,
                                     sup_id,
-                                    Some(sweep_budget),
+                                    sweep_budget,
                                     global_deadline,
                                     false,
                                     &counting_relevant,
@@ -6440,7 +6465,7 @@ fn classify_top_down_internal_impl(
                                 &reported,
                                 cand_id,
                                 sup_id,
-                                Some(sweep_budget),
+                                sweep_budget,
                                 global_deadline,
                                 true,
                                 &counting_relevant,
@@ -6559,7 +6584,7 @@ fn classify_top_down_internal_impl(
                     &reported,
                     cand_id,
                     sup_id,
-                    Some(sweep_budget),
+                    sweep_budget,
                     global_deadline,
                     true,
                     &counting_relevant,
@@ -10718,5 +10743,20 @@ mod complex_disjoint_merge_tests {
         f.stats.inconsistent = true;
         let m = merge_complex_disjoint_tiers(w, f, HashMap::new());
         assert!(m.stats.inconsistent);
+    }
+}
+
+#[cfg(test)]
+mod pair_budget_tests {
+    use super::{DEFAULT_SWEEP_BUDGET, UNBOUNDED_PAIR_TIMEOUT, pair_budgets};
+    use std::time::Duration;
+
+    #[test]
+    fn explicit_unbounded_lifts_the_sweep_limit_and_none_keeps_it() {
+        assert_eq!(pair_budgets(Some(UNBOUNDED_PAIR_TIMEOUT)), (None, None));
+        assert_eq!(pair_budgets(None), (None, Some(DEFAULT_SWEEP_BUDGET)));
+        assert_eq!(DEFAULT_SWEEP_BUDGET, Duration::from_millis(200));
+        let t = Duration::from_millis(5);
+        assert_eq!(pair_budgets(Some(t)), (Some(t), Some(t)));
     }
 }

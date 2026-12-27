@@ -2185,6 +2185,15 @@ fn write_classification<W: Write>(out: &mut W, h: &Classification) -> std::io::R
         stats.label_cache_misses,
         stats.label_cache_prunes_verified,
     )?;
+    if !stats.proven_rows.is_empty() {
+        writeln!(
+            out,
+            "# proven rows: classes={} class_sat={} pruned={}",
+            stats.proven_rows.len(),
+            stats.proven_row_sat_hits,
+            stats.proven_row_pruned,
+        )?;
+    }
     // Phase line items, in execution order, each MEASURED DIRECTLY. These eight
     // plus `unattributed` sum to the classify wall — no residual absorbs the
     // difference. Before 2026-08-01 `tier_walk` was that residual and every

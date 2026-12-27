@@ -57,6 +57,7 @@ mod property_classify;
 mod property_closure;
 mod property_gaps;
 mod property_values;
+mod proven_rows;
 mod realize;
 pub mod repair;
 mod rss_probe;
@@ -107,6 +108,8 @@ pub use property_values::{
     DataPropertyValues, ObjectPropertyValues, inferred_data_property_values,
     inferred_object_property_values,
 };
+#[doc(hidden)]
+pub use proven_rows::skip_proven_searches_enabled;
 pub use realize::{
     InstanceDepthFallback, InstanceFlags, Realization, WitnessPruneReasons, instances_of,
     instances_of_internal, instances_of_reporting, instances_of_reporting_internal,
@@ -5810,6 +5813,9 @@ pub(crate) enum LabelOracle {
         /// only: classify lists the classes it answers satisfiable from such an oracle in
         /// `wedge_block_validation.flagged_sat_classes`. Always `false` with the flag off.
         block_flagged: bool,
+        /// The labels are a row certified by [`mod@crate::proven_rows`], not a wedge model:
+        /// exact, so nothing decided from them is a trusted wedge `Sat`.
+        proven: bool,
     },
     /// C is unsatisfiable (every model omits C). Orchestrator returns
     /// `true` for every (C, D) — unsat classes vacuously subsume all.
@@ -8189,6 +8195,7 @@ impl HyperCache {
                                         derived_sups,
                                         abox_blind: true,
                                         block_flagged,
+                                        proven: false,
                                     };
                                 }
                                 _ => {}
@@ -8199,6 +8206,7 @@ impl HyperCache {
                             derived_sups,
                             abox_blind,
                             block_flagged,
+                            proven: false,
                         }
                     })
             }

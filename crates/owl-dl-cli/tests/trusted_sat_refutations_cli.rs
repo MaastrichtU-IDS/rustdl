@@ -154,3 +154,59 @@ fn the_per_pair_and_snapshot_channels_are_counted() {
         "snapshot replay: {v}"
     );
 }
+
+/// A row certified by `RUSTDL_SKIP_PROVEN_SEARCHES=1` is not a wedge `Sat`, so what is
+/// decided from it is no trusted refutation. With the wedge off nothing else is counted
+/// either, and the flag used to turn 0 into 7 here. The guarantee does not move.
+#[test]
+fn certified_rows_are_not_trusted_wedge_verdicts() {
+    let f = Fixture::new(
+        "SubClassOf(:A :B) SubClassOf(:X ObjectUnionOf(:Y :Z))",
+        "certified",
+    );
+    let run = |flag, wedge| {
+        classify(
+            f.path(),
+            &[
+                ("RUSTDL_SKIP_PROVEN_SEARCHES", flag),
+                ("RUSTDL_HYPERTABLEAU", wedge),
+            ],
+        )
+    };
+    let count = |v: &serde_json::Value| v["trusted_sat_refutations"].as_u64().unwrap();
+    for flag in ["0", "1"] {
+        let v = run(flag, "0");
+        assert_eq!(count(&v), 0, "flag {flag}: {v}");
+        assert_eq!(v["completeness_guaranteed"], false, "flag {flag}: {v}");
+    }
+    // With the wedge, `X` is still decided on its trusted label; the others are not.
+    let (off, on) = (run("0", "1"), run("1", "1"));
+    assert!(0 < count(&on) && count(&on) < count(&off), "{on}\n{off}");
+    assert_eq!(
+        on["completeness_guaranteed"],
+        off["completeness_guaranteed"]
+    );
+    assert_eq!(on["direct_subsumptions"], off["direct_subsumptions"]);
+}
+
+/// The same where every class is certified (none is below both `A` and `Q`) and nothing
+/// trusted is left, in the sweep over the defined class `D` either. The guarantee
+/// is about the whole ontology's fragment, so it stays `false`.
+#[test]
+fn certifying_every_class_does_not_raise_the_guarantee() {
+    let f = Fixture::new(
+        "SubClassOf(:A :B)
+         SubClassOf(ObjectIntersectionOf(:A :Q) ObjectUnionOf(:Y :Z))
+         EquivalentClasses(:D ObjectIntersectionOf(:B ObjectSomeValuesFrom(:r :Q)))",
+        "all-certified",
+    );
+    let v = classify(f.path(), &[("RUSTDL_SKIP_PROVEN_SEARCHES", "1")]);
+    assert_eq!(v["trusted_sat_refutations"], 0, "{v}");
+    assert_eq!(v["completeness_guaranteed"], false, "{v}");
+    let off = classify(f.path(), &[]);
+    assert!(
+        off["trusted_sat_refutations"].as_u64().unwrap() > 0,
+        "{off}"
+    );
+    assert_eq!(off["completeness_guaranteed"], false, "{off}");
+}

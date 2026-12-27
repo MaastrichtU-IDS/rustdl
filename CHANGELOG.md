@@ -12,6 +12,12 @@ All notable changes to rustdl are documented here. Format is based on
 - `rustdl finite-model --write-certificate` saves a checked model as a versioned JSON
   certificate. `--check-certificate` validates one against the original ontology and
   query without a search.
+- Experimental, off by default: `RUSTDL_SKIP_PROVEN_SEARCHES=1` makes `classify` skip the
+  per-class search for classes whose saturation result is proved complete, because every
+  axiom that can say something about them is in the fragment saturation decides. It helps
+  large ontologies with few axioms outside that fragment, and does not change
+  `completeness_guaranteed`. `RUSTDL_TRACE=1` prints how many classes were certified.
+  Verdicts from certified classes are not counted in `trusted_sat_refutations`.
 - Checking a finite model reads each class and property of the model once instead of once
   per use. On ORE certificates of size 16 the check took up to 36% of the command before
   and now takes about 5%. Verdicts, limits and the certificate format are unchanged.

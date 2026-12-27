@@ -94,6 +94,11 @@ pub(crate) fn conversion_block_for_roles(
 /// - `wedge_sat_probe_hits`: a class taken as satisfiable (`C ⋢ ⊥`) from its
 ///   wedge `Sat` label.
 ///
+/// Not counted: decisions read off a row that `RUSTDL_SKIP_PROVEN_SEARCHES=1` certified
+/// (`proven_row_sat_hits`, `proven_row_pruned`). No wedge ran for those classes. That
+/// does not raise `completeness_guaranteed`, which stays `false` even when this reads 0
+/// because every class was certified.
+///
 /// A count of DECISIONS, not of distinct pairs (a pair can be pruned in both the
 /// walk and the sweep). Undecided pairs below a pruned super are not included: a
 /// refutation of `C ⊑ D` also stops the walk below `D`, and those pairs are never

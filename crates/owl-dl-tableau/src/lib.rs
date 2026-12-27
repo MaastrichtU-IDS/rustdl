@@ -9512,6 +9512,28 @@ pub fn wedge_block_validate_enabled() -> bool {
     std::env::var_os("RUSTDL_WEDGE_BLOCK_VALIDATE").is_some_and(|v| v == "1")
 }
 
+/// #896 `RUSTDL_WEDGE_DISTRUST_INVALID` (default OFF, `=1` or `=2` turns it on): do not use
+/// a wedge `Sat` whose graph is found not to be a model as evidence. Every engine whose
+/// `Sat` would be trusted runs the check of [`wedge_block_validate_enabled`]. An *invalid*
+/// `Sat` then prunes nothing and refutes nothing: the main tableau decides within its
+/// budgets, and a cut is reported (`incomplete`, or `consistency_undetermined` for
+/// classify's consistency). Nothing is ever concluded from the failed check itself. An
+/// *unvalidatable* exit stays trusted and is counted.
+#[must_use]
+pub fn wedge_distrust_invalid_enabled() -> bool {
+    std::env::var_os("RUSTDL_WEDGE_DISTRUST_INVALID").is_some_and(|v| v == "1" || v == "2")
+}
+
+/// #896 `RUSTDL_WEDGE_DISTRUST_INVALID=2`: as `=1`, and where the block check has no answer,
+/// match the clauses on the unravelled graph (`hyper/unravel.rs`). It finds the #892 misses,
+/// at a price: a block can hide a nested witness from an ordinary `A ⊓ ∃r.(B ⊓ ∃s.C) ⊑ D`
+/// without costing an answer, and on `galen` that makes nearly every wedge graph invalid,
+/// so the main tableau is asked thousands of times.
+#[must_use]
+pub fn wedge_check_unravelling_enabled() -> bool {
+    std::env::var_os("RUSTDL_WEDGE_DISTRUST_INVALID").is_some_and(|v| v == "2")
+}
+
 /// #661: process-wide counts of [`wedge_block_validate_enabled`]'s verdicts. The CLI runs
 /// one command per process and reports them.
 static WEDGE_BLOCK_COUNTS: [std::sync::atomic::AtomicU64; 7] =

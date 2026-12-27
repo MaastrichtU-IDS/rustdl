@@ -1,0 +1,6 @@
+SubClassOf(:C10 ObjectSomeValuesFrom(ObjectInverseOf(:r1) :C10))
+SubClassOf(:C10 ObjectAllValuesFrom(:r0 :C8))
+SubClassOf(:C10 ObjectIntersectionOf(:C3 ObjectSomeValuesFrom(:r0 :C6)))
+SubClassOf(:C3 ObjectSomeValuesFrom(:r0 ObjectSomeValuesFrom(:r0 :C2)))
+SubObjectPropertyOf(:r1 :r0)
+SubClassOf(:C8 ObjectMaxCardinality(1 :r0))

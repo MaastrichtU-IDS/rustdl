@@ -30,6 +30,12 @@ All notable changes to rustdl are documented here. Format is based on
   model for all classes of an ontology and checks it against the source axioms. It prints
   the classes that the model proves satisfiable and the superclasses left undecided, and
   certifies nothing when the ontology has anything the checker does not evaluate exactly.
+- `RUSTDL_WEDGE_DISTRUST_INVALID=1` (off by default) stops `classify`, `consistent`,
+  `realize` and the queries from trusting a hypertableau model that fails the block check.
+  The main tableau decides instead, and a cut is reported as `incomplete`. This finds
+  subsumptions and empty classes that are otherwise missed without a sign (#896). `=2`
+  also checks models the block check cannot judge (#892), which can be slow. Ontologies
+  with nominals can still lose answers at either level.
 
 ### Fixed
 - `classify` no longer lists every pair of classes that force different individuals on a

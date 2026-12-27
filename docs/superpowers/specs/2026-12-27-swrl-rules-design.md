@@ -1,0 +1,115 @@
+# SWRL (DL-safe) rules: design (2026-12-27)
+
+Until now conversion dropped every `DLSafeRule`. This adds parsing and full application of
+rules with class, object property, `sameAs` and `differentFrom` atoms, and of the data atoms
+the datatype layer expresses exactly.
+
+## Semantics
+
+A rule `B1, …, Bn → H1, …, Hm` holds in an interpretation when every assignment of its
+individual variables to NAMED individuals that satisfies all `Bi` satisfies all `Hj`.
+
+* **Named** = an `IRI`-named individual in the signature: assertions, nominals (`ObjectOneOf`,
+  `ObjectHasValue`), rule constants, or a bare `Declaration(NamedIndividual(..))`. HermiT and KM
+  agree on all four. Ontologies with no named individual satisfy every rule that has a variable.
+* **Anonymous individuals** are not in the range of variables (HermiT, KM). A variable still
+  matches an anonymous individual that is *equal* to a named one, as equality is semantic.
+  An anonymous individual written as a rule constant denotes itself.
+* **Undeclared individuals** count as soon as an axiom mentions them.
+* **Head-only variables** are universally quantified like the others (HermiT and KM do this).
+* **Empty head** = contradiction; **empty body** = the head always holds. (HermiT silently
+  ignores a rule with an empty head; KM drops it. Tests against them use `owl:Nothing(a)`.)
+* **Non-simple roles** in the body match every edge the role axioms entail. (HermiT matches
+  told and derived edges only and misses, e.g., `r(a,c)` from a transitive `r`; KM is right.)
+* **Data variables** range over all data values (HermiT, KM).
+
+## Where: a source-to-source lowering before conversion
+
+`owl_dl_core::rules::lower` rewrites an ontology that has rules into one that has ordinary
+axioms instead, and `convert_ontology` converts that. Every engine, gate and query then sees
+nothing but SROIQ axioms it already handles or already refuses; no engine learns about rules, so
+no gate can admit one it ignores (the D10 shape). An ontology without a rule takes the old path
+untouched.
+
+Alternatives:
+
+| | size | verdict |
+|---|---|---|
+| full grounding: one ground disjunction per assignment | `n^v` per rule | rejected: ORE rules have 9 to 13 variables |
+| lazy instantiation in each engine (HermiT's `Named(x)` DL-clauses) | none | needs joins, dependency sets and blocking rules in the saturator, the ABox saturator, the wedge and the tableau, and in every gate; rejected for now |
+| **rolling up with a marker class, grounding only what a tree cannot express** | `n^g`, `g` usually 0 or 1 | chosen |
+
+### The rolled-up form
+
+A fresh class `N` is asserted of every named individual. A model of the original extends to one
+of the lowering by reading `N` as exactly the named individuals; conversely `N` contains them in
+every model of the lowering. So replacing "x is named" by `N(x)` is a conservative extension.
+
+For each rule and each head atom (a rule with several head atoms is several rules):
+
+1. `sameAs` in the body, and `differentFrom` in the head (`→ t≠u` is `t=u → ⊥`), are removed
+   by substituting one term for the other. `differentFrom(t,u)` in the body is the class atom
+   `¬{u}(t)`.
+2. Choose the smallest set `G` of variables to ground so that the rest is a tree: the body's role
+   atoms form a forest over the free variables (occurrences of ground terms are leaves), every
+   `differentFrom` and every binary head atom has a ground side, and no free variable has
+   an atom `r(x,x)`. `r(x,y), s(y,z) → t(x,z)` grounds `z` only.
+3. For each assignment of `G`, fold the body bottom-up from the head's subject into
+   elementary axioms with fresh classes: `C1 ⊓ … ⊓ Ck ⊑ M`, `∃r.M ⊑ M'`, finally
+   `N ⊓ … ⊑ H` with `H` one of `C`, `∃r.{b}`, `{b}`, `⊥`. The fresh classes are least
+   fixpoints of their definitions in the intended extension, so this is conservative too, and it
+   keeps the axioms in the lazily fired shapes the engines absorb.
+4. A body part not connected to the head's subject is reached through a fresh role `L` and a hub
+   `h` (some individual): `L(t,h)` for every individual `t`, and the conjunct
+   `∃L.({h} ⊓ ∃L⁻.K)`. `L` := everything × everything is the conservative extension.
+
+Every negative occurrence of a role is `∃r.M ⊑ M'`, so non-simple roles, inverse roles,
+equality merging, dependency sets and blocking are the engines' ordinary business.
+
+Fresh names live under `urn:rustdl-rule:` (reserved, like `urn:rustdl-dkey:`) and are left out of
+every answer.
+
+### Exact shortcuts
+
+**Rules that cannot fire.** Suppose no axiom has a nominal, a positive property assertion between
+individuals, a key or the universal role, and every rule is connected (role and `sameAs` atoms
+connect all its variables and it has no constant). Take a model `I` of the ontology without rules
+and build `I'`: one copy of `I` per class of equal named individuals, each named individual
+interpreted in its own copy. SROIQ without nominals and the universal role is closed under
+disjoint union, so `I'` is a model, with the same types and (in)equalities of individuals. In
+`I'` two named individuals are joined by a role only if they are equal, so every rule instance is
+equivalent to the one mapping all its variables to a single individual. Hence each rule may be
+replaced by its *collapse* (all variables identified). A collapsed rule whose head atom is
+also a body atom says nothing. This removes Uberon's three rules
+(`part_of(x,y), in_left_side_of(y,z) → in_left_side_of(x,z)`) exactly, although Uberon has 49
+class assertions. Queries that add class assertions, negative property assertions or
+(in)equalities stay within the argument; a query with a nominal is converted with the ontology
+and so fails the test.
+
+**Classification.** Let `O` have no nominal outside its class assertions and no universal role,
+and let `O` plus its rules be consistent. Then the rules add no class subsumption: join a model
+of both (which interprets the individuals) with a counter-model of `C ⊑ D` for `O`. So conversion
+also provides the ontology without its rules (`InternalOntology::beside_rules`), and `classify`,
+once the consistency check with the rules has passed, classifies that. An ontology with rules over
+a nominal-free TBox therefore costs one more consistency check, and keeps its fragment.
+
+## What stays dropped (the whole rule, with the reason)
+
+* a built-in atom: `Rule: SWRL built-in atom`;
+* a data variable used in the head, shared by two property atoms, or not bound by a property atom:
+  `Rule: SWRL data variable outside one data property atom`;
+* a class atom, data range or literal that conversion does not represent exactly:
+  `Rule: unsupported concept/data range in a SWRL atom`;
+* a data range atom over a literal: `Rule: SWRL data range atom on a literal`;
+* past the grounding budget (`RUSTDL_RULE_GROUNDING_MAX` axioms per ontology, cheapest rules
+  first): `Rule: SWRL grounding budget`.
+
+`d(x, "v")` is the class atom `DataHasValue(d "v")(x)`; `d(x, ?v), D1(?v), …` with `?v` used
+nowhere else is `DataSomeValuesFrom(d D1 ⊓ …)(x)`. Both are exact.
+
+## Surfaces that read the source instead of the converted ontology
+
+`justify`, `laconic`, `repair` and `diagnose` search over source axioms and re-convert, so a rule is
+an axiom like any other; module extraction must add a rule's names to the signature. `prove`
+maps an axiom of the lowering back to its rule. `property_gaps` reports that rules can entail
+relations its structural closures do not see. `finite-model` refuses rules.

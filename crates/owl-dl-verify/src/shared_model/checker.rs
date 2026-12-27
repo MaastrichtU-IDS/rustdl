@@ -86,7 +86,8 @@
 //! Every `match` over the kinds of source axioms and class expressions is exhaustive, without
 //! a wildcard. A kind that is not evaluated exactly makes [`Checker::new`] return a
 //! [`Refusal`], and no class is certified. That covers everything about data, nominals,
-//! `SameIndividual`, keys, rules with data atoms, unresolved imports, the bottom role, and the universal role
+//! `SameIndividual`, keys, rules with data atoms, unresolved imports, what the RDF/XML reader
+//! could not map, the bottom role, and the universal role
 //! except as the right side of an inclusion, where it is true in every interpretation.
 
 use std::collections::BTreeMap;
@@ -103,7 +104,7 @@ use horned_owl::ontology::set::SetOntology;
 use owl_dl_core::set_operands::canonical;
 use owl_dl_core::top_bottom_roles::{OWL_BOTTOM_OBJECT_PROPERTY, OWL_TOP_OBJECT_PROPERTY};
 
-use super::automata::{BuildError, Inclusion, RoleAutomata, Signed, at};
+use super::automata::{BuildError, Inclusion, RoleAutomata, Signed, Work, at};
 
 const THING: &str = "http://www.w3.org/2002/07/owl#Thing";
 const NOTHING: &str = "http://www.w3.org/2002/07/owl#Nothing";
@@ -128,6 +129,8 @@ pub enum Refusal {
     Unsupported(&'static str),
     /// `owl:topObjectProperty` other than as the right side of an inclusion.
     UniversalRole,
+    /// The parser left something out, of this kind.
+    ParserGap(&'static str),
     /// `owl:bottomObjectProperty`.
     BottomRole,
     /// Another term of the OWL, RDF, RDFS or XSD vocabulary used as a class or role.
@@ -144,11 +147,21 @@ pub enum Refusal {
     CompositeRole(&'static str),
 }
 
+impl From<BuildError> for Refusal {
+    fn from(e: BuildError) -> Self {
+        match e {
+            BuildError::Irregular => Self::IrregularRoles,
+            BuildError::TooLarge => Self::RolesTooLarge,
+        }
+    }
+}
+
 impl fmt::Display for Refusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Unsupported(kind) => write!(f, "unsupported: {kind}"),
             Self::UniversalRole => write!(f, "owl:topObjectProperty is used"),
+            Self::ParserGap(kind) => write!(f, "the parser left something out: {kind}"),
             Self::BottomRole => write!(f, "owl:bottomObjectProperty is used"),
             Self::ReservedName(iri) => write!(f, "reserved name used as a class or role: {iri}"),
             Self::TooDeep(n) => write!(f, "class expressions nested {n} deep"),
@@ -372,14 +385,15 @@ pub(super) fn verify_automata(
             return Err(Refusal::AutomataDisagree("letters"));
         }
     }
+    let mut work = Work::full();
     for a in 0..small(m.letters()) {
-        if !m.mirrored(a) {
+        if !m.mirrored(a, &mut work)? {
             return Err(Refusal::AutomataDisagree("inverse"));
         }
     }
     for ((word, sup), kind) in inclusions {
         let word: Vec<u32> = word.iter().map(|&r| m.of(r)).collect();
-        if !m.contains(&word, m.of(*sup)) {
+        if !m.contains(&word, m.of(*sup), &mut work)? {
             return Err(Refusal::AutomataDisagree(kind));
         }
     }
@@ -422,6 +436,9 @@ impl Checker {
         // Only rules quantify over the declared individuals.
         let rules = components.iter().any(|c| matches!(c, Component::Rule(_)));
         for component in components {
+            if let Some((kind, _)) = owl_dl_core::rdf::diagnostic(component) {
+                return Err(Refusal::ParserGap(kind));
+            }
             if let (true, Component::DeclareNamedIndividual(d)) = (rules, component) {
                 out.individual(&Individual::Named(d.0.clone()));
             }
@@ -433,10 +450,7 @@ impl Checker {
             }
         }
         let inclusions: Vec<Inclusion> = out.inclusions.iter().map(|z| z.0.clone()).collect();
-        out.automata = RoleAutomata::build(out.roles.len(), &inclusions).map_err(|e| match e {
-            BuildError::Irregular => Refusal::IrregularRoles,
-            BuildError::TooLarge => Refusal::RolesTooLarge,
-        })?;
+        out.automata = RoleAutomata::build(out.roles.len(), &inclusions)?;
         verify_automata(&out.automata, &out.inclusions)?;
         out.check_simple_roles()?;
         Ok(out)
@@ -447,6 +461,12 @@ impl Checker {
     #[must_use]
     pub fn classes(&self) -> &[String] {
         &self.classes
+    }
+
+    /// The verified role automata, for the roles with these IRIs in this order.
+    pub(super) fn automata<'a>(&self, roles: impl Iterator<Item = &'a str>) -> RoleAutomata {
+        self.automata
+            .renumbered(roles.map(|iri| self.role_index.get(iri).copied()))
     }
 
     /// The position of a class name.

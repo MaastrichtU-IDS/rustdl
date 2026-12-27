@@ -3,7 +3,7 @@
 //! Nothing here is trusted. [`super::checker`] tests every role axiom on the finished
 //! automata ([`RoleAutomata::contains`], [`RoleAutomata::mirrored`]) before it uses them, so
 //! a mistake in [`RoleAutomata::build`] can only make the checker refuse. The construction
-//! uses the same builder on the converted ontology.
+//! uses the checker's automata, renumbered.
 //!
 //! A *signed role* is `2·i` for the named role `i` and `2·i + 1` for its inverse. Signed
 //! roles that include each other form one *letter*. The automaton of a letter is a
@@ -31,12 +31,27 @@ pub(crate) enum BuildError {
     TooLarge,
 }
 
-/// More signed roles than this are refused (the closure below is quadratic).
-const MAX_SIGNED: usize = 8_192;
+/// Steps to build and verify the automata of one ontology, a second or two.
+const MAX_WORK: usize = 20_000_000;
 /// The largest single automaton, before minimisation.
 const MAX_ROLE_STATES: usize = 4_096;
 /// All minimised automata together.
 const MAX_TOTAL_STATES: usize = 40_000;
+
+/// Steps left.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Work(pub(crate) usize);
+
+impl Work {
+    pub(crate) fn full() -> Self {
+        Self(MAX_WORK)
+    }
+
+    fn spend(&mut self, n: usize) -> Result<(), BuildError> {
+        self.0 = self.0.checked_sub(n).ok_or(BuildError::TooLarge)?;
+        Ok(())
+    }
+}
 
 /// One deterministic automaton per letter, over one numbering of states.
 #[derive(Clone, Debug, Default)]
@@ -81,9 +96,8 @@ impl RoleAutomata {
     /// Build the automata of `named` roles from their inclusions.
     pub(crate) fn build(named: usize, inclusions: &[Inclusion]) -> Result<Self, BuildError> {
         let n = 2 * named;
-        if n > MAX_SIGNED {
-            return Err(BuildError::TooLarge);
-        }
+        let mut work = Work(MAX_WORK);
+        work.spend(n)?;
         // Every axiom also holds read backwards with all signs flipped.
         let mut all: Vec<Inclusion> = Vec::with_capacity(2 * inclusions.len());
         for (word, sup) in inclusions {
@@ -96,35 +110,7 @@ impl RoleAutomata {
                 above[r as usize].push(*sup);
             }
         }
-        let below_or_equal: Vec<HashSet<u32>> = (0..small(n))
-            .map(|r| {
-                let mut seen = HashSet::from([r]);
-                let mut stack = vec![r];
-                while let Some(x) = stack.pop() {
-                    stack.extend(
-                        above[x as usize]
-                            .iter()
-                            .copied()
-                            .filter(|&y| seen.insert(y)),
-                    );
-                }
-                seen
-            })
-            .collect();
-        let mut letter = vec![u32::MAX; n];
-        let mut first_role: Vec<u32> = Vec::new();
-        for r in 0..small(n) {
-            if letter[r as usize] != u32::MAX {
-                continue;
-            }
-            let a = small(first_role.len());
-            for &s in &below_or_equal[r as usize] {
-                if below_or_equal[s as usize].contains(&r) {
-                    letter[s as usize] = a;
-                }
-            }
-            first_role.push(r);
-        }
+        let (letter, first_role) = classes(&above);
         let letters = first_role.len();
         let inverse = first_role
             .iter()
@@ -142,6 +128,7 @@ impl RoleAutomata {
             words,
             done: vec![None; letters],
             open: vec![false; letters],
+            work,
         };
         let mut out = Self {
             letter,
@@ -152,6 +139,9 @@ impl RoleAutomata {
         for a in 0..letters {
             builder.letter(a)?;
             let m = builder.done[a].as_ref().expect("just built");
+            builder
+                .work
+                .spend(m.states as usize * m.accepting.len() + m.moves.len())?;
             let base = small(out.next.len());
             out.start.push(base + m.start);
             for q in 0..m.states {
@@ -177,6 +167,31 @@ impl RoleAutomata {
             list.sort_unstable();
         }
         Ok(out)
+    }
+
+    /// The same automata for another list of roles, given by their numbers here. `None`: a
+    /// role without axioms, which gets letters of its own.
+    pub(crate) fn renumbered(&self, roles: impl Iterator<Item = Option<u32>>) -> Self {
+        let mut out = self.clone();
+        out.letter.clear();
+        for role in roles {
+            if let Some(r) = role {
+                out.letter.extend([self.of(2 * r), self.of(2 * r + 1)]);
+                continue;
+            }
+            let a = small(out.start.len());
+            for (l, back) in [(a, a + 1), (a + 1, a)] {
+                let q = small(out.next.len());
+                out.letter.push(l);
+                out.inverse.push(back);
+                out.start.push(q);
+                out.accepts.extend([false, true]);
+                out.next.extend([vec![(l, q + 1)], Vec::new()]);
+                out.prev.extend([Vec::new(), vec![(l, q)]]);
+                out.first.push(q + 2);
+            }
+        }
+        out
     }
 
     pub(crate) fn letters(&self) -> usize {
@@ -214,11 +229,16 @@ impl RoleAutomata {
     /// Whether every concatenation of words of `word`'s letters is a word of `sup`: a search
     /// of the pairs (position in the concatenated automata, state of `sup`), for one that
     /// accepts on the left and not on the right.
-    pub(crate) fn contains(&self, word: &[u32], sup: u32) -> bool {
+    pub(crate) fn contains(
+        &self,
+        word: &[u32],
+        sup: u32,
+        work: &mut Work,
+    ) -> Result<bool, BuildError> {
         let good = |p: Option<u32>| p.is_some_and(|p| self.accepts[p as usize]);
         let sup_start = Some(self.start[sup as usize]);
         if word.is_empty() {
-            return good(sup_start);
+            return Ok(good(sup_start));
         }
         let mut seen: HashSet<(usize, u32, Option<u32>)> = HashSet::new();
         let mut stack = vec![(0, self.start[word[0] as usize], sup_start)];
@@ -229,20 +249,21 @@ impl RoleAutomata {
             if self.accepts[q as usize] {
                 match word.get(i + 1) {
                     Some(&b) => stack.push((i + 1, self.start[b as usize], p)),
-                    None if !good(p) => return false,
+                    None if !good(p) => return Ok(false),
                     None => {}
                 }
             }
+            work.spend(1 + self.next[q as usize].len())?;
             for &(l, q2) in &self.next[q as usize] {
                 stack.push((i, q2, self.step(p, l)));
             }
         }
-        true
+        Ok(true)
     }
 
     /// Whether every word of `a`, read backwards with inverted letters, is a word of the
     /// inverse of `a`.
-    pub(crate) fn mirrored(&self, a: u32) -> bool {
+    pub(crate) fn mirrored(&self, a: u32, work: &mut Work) -> Result<bool, BuildError> {
         let target = Some(self.start[self.inverse[a as usize] as usize]);
         let mut seen: HashSet<(u32, Option<u32>)> = HashSet::new();
         let mut stack: Vec<(u32, Option<u32>)> = self
@@ -255,14 +276,81 @@ impl RoleAutomata {
                 continue;
             }
             if q == self.start[a as usize] && !p.is_some_and(|p| self.accepts[p as usize]) {
-                return false;
+                return Ok(false);
             }
+            work.spend(1 + self.prev[q as usize].len())?;
             for &(l, q2) in &self.prev[q as usize] {
                 stack.push((q2, self.step(p, self.inverse[l as usize])));
             }
         }
-        true
+        Ok(true)
     }
+}
+
+/// The strongly connected components of a graph: the component of each node, numbered by
+/// their least nodes, and those nodes (Kosaraju's algorithm with explicit stacks).
+fn classes(next: &[Vec<u32>]) -> (Vec<u32>, Vec<u32>) {
+    let n = next.len();
+    let mut prev: Vec<Vec<u32>> = vec![Vec::new(); n];
+    for (x, list) in (0u32..).zip(next) {
+        for &y in list {
+            prev[y as usize].push(x);
+        }
+    }
+    let mut order = Vec::with_capacity(n);
+    let mut seen = vec![false; n];
+    for root in 0..small(n) {
+        if std::mem::replace(&mut seen[root as usize], true) {
+            continue;
+        }
+        let mut stack = vec![(root, 0)];
+        while let Some((x, i)) = stack.last_mut() {
+            let Some(&y) = next[*x as usize].get(*i) else {
+                order.push(*x);
+                stack.pop();
+                continue;
+            };
+            *i += 1;
+            if !std::mem::replace(&mut seen[y as usize], true) {
+                stack.push((y, 0));
+            }
+        }
+    }
+    // The least node of each component, then numbers.
+    let mut least = vec![u32::MAX; n];
+    for &root in order.iter().rev() {
+        if least[root as usize] != u32::MAX {
+            continue;
+        }
+        let mut members = vec![root];
+        least[root as usize] = root;
+        let mut i = 0;
+        while let Some(&x) = members.get(i) {
+            i += 1;
+            for &y in &prev[x as usize] {
+                if least[y as usize] == u32::MAX {
+                    least[y as usize] = root;
+                    members.push(y);
+                }
+            }
+        }
+        let min = members.iter().copied().min().expect("the root");
+        for x in members {
+            least[x as usize] = min;
+        }
+    }
+    let mut class = vec![0; n];
+    let mut firsts = Vec::new();
+    for x in 0..small(n) {
+        let min = least[x as usize];
+        if min == x {
+            class[x as usize] = small(firsts.len());
+            firsts.push(x);
+        } else {
+            class[x as usize] = class[min as usize];
+        }
+    }
+    (class, firsts)
 }
 
 struct Builder {
@@ -271,6 +359,7 @@ struct Builder {
     done: Vec<Option<Nfa>>,
     /// Letters whose automaton is under construction: meeting one again is a cycle.
     open: Vec<bool>,
+    work: Work,
 }
 
 /// How a word below letter `own` joins the two states of `own`'s automaton: from, to, and
@@ -323,7 +412,7 @@ impl Builder {
         Ok(())
     }
 
-    fn assemble(&self, a: usize) -> Result<Nfa, BuildError> {
+    fn assemble(&mut self, a: usize) -> Result<Nfa, BuildError> {
         let own = small(a);
         let mut m = Nfa {
             states: 2,
@@ -342,6 +431,7 @@ impl Builder {
                 let sub = self.done[b as usize]
                     .as_ref()
                     .expect("a part is built first");
+                self.work.spend(sub.moves.len() + sub.accepting.len() + 1)?;
                 let base = m.states;
                 m.states += sub.states;
                 if m.states as usize > 64 * MAX_ROLE_STATES {
@@ -361,12 +451,12 @@ impl Builder {
                 from = end;
             }
         }
-        minimise(&m)
+        minimise(&m, &mut self.work)
     }
 }
 
 /// The minimal deterministic automaton of `m` (subset construction, then refinement).
-fn minimise(m: &Nfa) -> Result<Nfa, BuildError> {
+fn minimise(m: &Nfa, work: &mut Work) -> Result<Nfa, BuildError> {
     let n = m.states as usize;
     let mut silent = vec![Vec::new(); n];
     for &(p, q) in &m.silent {
@@ -376,10 +466,11 @@ fn minimise(m: &Nfa) -> Result<Nfa, BuildError> {
     for &(p, l, q) in &m.moves {
         moves[p as usize].push((l, q));
     }
-    let close = |set: Vec<u32>| -> Vec<u32> {
+    let close = |set: Vec<u32>, work: &mut Work| -> Result<Vec<u32>, BuildError> {
         let mut seen: BTreeSet<u32> = set.iter().copied().collect();
         let mut stack = set;
         while let Some(p) = stack.pop() {
+            work.spend(1 + silent[p as usize].len())?;
             stack.extend(
                 silent[p as usize]
                     .iter()
@@ -387,22 +478,23 @@ fn minimise(m: &Nfa) -> Result<Nfa, BuildError> {
                     .filter(|&q| seen.insert(q)),
             );
         }
-        seen.into_iter().collect()
+        Ok(seen.into_iter().collect())
     };
-    let start = close(vec![m.start]);
+    let start = close(vec![m.start], work)?;
     let mut index: HashMap<Vec<u32>, u32> = HashMap::from([(start.clone(), 0)]);
     let mut sets = vec![start];
     let mut rows: Vec<Vec<(u32, u32)>> = Vec::new();
     while rows.len() < sets.len() {
         let mut targets: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
         for &p in &sets[rows.len()] {
+            work.spend(moves[p as usize].len())?;
             for &(l, q) in &moves[p as usize] {
                 targets.entry(l).or_default().push(q);
             }
         }
         let mut row = Vec::with_capacity(targets.len());
         for (l, set) in targets {
-            let set = close(set);
+            let set = close(set, work)?;
             let fresh = small(sets.len());
             let id = *index.entry(set.clone()).or_insert(fresh);
             if id == fresh {
@@ -422,7 +514,9 @@ fn minimise(m: &Nfa) -> Result<Nfa, BuildError> {
         .collect();
     let accepts = class.clone();
     let mut count = 0;
+    let size = rows.iter().map(|row| 1 + row.len()).sum();
     loop {
+        work.spend(size)?;
         let mut ids: HashMap<(u32, Vec<(u32, u32)>), u32> = HashMap::new();
         let next: Vec<u32> = (0..sets.len())
             .map(|q| {

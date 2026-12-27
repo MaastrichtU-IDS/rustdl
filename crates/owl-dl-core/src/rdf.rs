@@ -103,7 +103,8 @@ const HEADER: &str = "urn:rustdl:parse:logical-header";
 const TRIPLES: &str = "urn:rustdl:parse:unmapped-triples";
 const STRUCTURES: &str = "urn:rustdl:parse:unmapped-structures";
 
-pub(crate) fn diagnostic<A: ForIRI>(component: &Component<A>) -> Option<(&'static str, u32)> {
+/// What the reader left out, if `component` is the note it leaves about that: kind, number.
+pub fn diagnostic<A: ForIRI>(component: &Component<A>) -> Option<(&'static str, u32)> {
     let Component::OntologyAnnotation(a) = component else {
         return None;
     };

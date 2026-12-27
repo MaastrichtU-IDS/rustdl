@@ -14,6 +14,10 @@ All notable changes to rustdl are documented here. Format is based on
   query without a search.
 
 ### Fixed
+- `classify` no longer lists every pair of classes that force different individuals on a
+  functional role. The pairs were quadratic in those classes: 141.6 million on
+  `ore_ont_10621` and `ore_ont_11270`, which ran out of memory at 8 GB. The hypertableau
+  now looks a pair up by role and value, with the same meaning.
 - Preserve local witnesses when a joint rule follows one extra edge on the
   trigger or the return path to prove a class empty (#876).
 - Before retrying with weaker blocking guards at the parent scan limit, check

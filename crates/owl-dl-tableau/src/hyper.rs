@@ -33,7 +33,9 @@ use std::collections::HashMap;
 use std::time::Instant;
 
 mod block_validate;
+mod value_disjoint;
 pub use block_validate::BlockExitVerdict;
+pub use value_disjoint::ValueDisjoint;
 
 /// A match binding: the body's non-`X` successor variables mapped to
 /// graph nodes, sorted by variable. `X` is implicit (always the match
@@ -1209,6 +1211,9 @@ pub struct HyperEngine<'c> {
     /// `HyperCache::classify_labels` probes can share the pre-built
     /// set via an O(1) reference-count bump instead of an O(N) clone.
     disjoint_pairs: std::sync::Arc<DisjointPairs>,
+    /// More pairwise disjointness, from values on functional roles, and the clause id
+    /// before which it fires ([`Self::with_value_disjoint`]).
+    value_disjoint: Option<(std::sync::Arc<ValueDisjoint>, usize)>,
     nodes: Nodes,
     stats: SearchStats,
     init_depth: usize,
@@ -3221,6 +3226,7 @@ impl<'c> HyperEngine<'c> {
             extra_clauses: &[],
             nn_scratch: std::cell::RefCell::default(),
             disjoint_pairs: std::sync::Arc::new(build_disjoint_pairs(clauses)),
+            value_disjoint: None,
             nodes: Nodes::from(vec![root_node]),
             stats: SearchStats::default(),
             init_depth: 0,
@@ -3373,6 +3379,7 @@ impl<'c> HyperEngine<'c> {
             extra_clauses: &[],
             nn_scratch: std::cell::RefCell::default(),
             disjoint_pairs,
+            value_disjoint: None,
             nodes: Nodes::from(vec![root_node]),
             stats: SearchStats::default(),
             init_depth: 0,
@@ -3536,6 +3543,45 @@ impl<'c> HyperEngine<'c> {
         engine
     }
 
+    /// Add the disjointness `values` holds. It means exactly the clauses
+    /// `a(X) ∧ b(X) → ⊥` for its pairs, inserted after the first `at` clauses.
+    #[must_use]
+    pub fn with_value_disjoint(mut self, values: std::sync::Arc<ValueDisjoint>, at: usize) -> Self {
+        self.value_disjoint = Some((values, at));
+        self
+    }
+
+    /// The values table, if class `c` is in any of its pairs.
+    #[inline]
+    fn values_for(&self, c: u32) -> Option<&ValueDisjoint> {
+        let (values, _) = self.value_disjoint.as_ref()?;
+        values.forces_value(c).then_some(&**values)
+    }
+
+    /// Clash if `n` carries `c` and a class whose value on some functional role differs.
+    fn fire_value_disjoint(&mut self, n: HNode, c: ClassId) -> FireOutcome {
+        let node = &self.nodes[n.index()];
+        let partner = self
+            .values_for(c.index())
+            .filter(|_| node.has(c))
+            .and_then(|values| values.first_partner(c, &node.labels));
+        let Some(d) = partner else {
+            return FireOutcome::NoChange;
+        };
+        let deps = node
+            .birth_deps
+            .union(node.deps_of(c))
+            .union(node.deps_of(d));
+        self.body_clash(n, deps)
+    }
+
+    /// The clause count the search limits scale with: a pair of [`Self::value_disjoint`]
+    /// counts as the clause it stands for.
+    fn logical_clause_count(&self) -> usize {
+        let values = self.value_disjoint.as_ref();
+        self.num_clauses() + values.map_or(0, |(v, _)| v.pair_count())
+    }
+
     /// Total logical clause count: shared base + per-pair extras.
     #[inline]
     fn num_clauses(&self) -> usize {
@@ -3578,12 +3624,18 @@ impl<'c> HyperEngine<'c> {
     fn pair_disjoint(&self, lo: u32, hi: u32) -> bool {
         self.disjoint_pairs.contains(&(lo, hi))
             || self.extra_indexes.disjoint_pairs.contains(&(lo, hi))
+            || self.values_for(lo).is_some_and(|v| v.disjoint(lo, hi))
     }
 
     /// Whether NO disjointness pair exists (base and delta both empty).
     #[inline]
     fn no_disjoint_pairs(&self) -> bool {
-        self.disjoint_pairs.is_empty() && self.extra_indexes.disjoint_pairs.is_empty()
+        self.disjoint_pairs.is_empty()
+            && self.extra_indexes.disjoint_pairs.is_empty()
+            && self
+                .value_disjoint
+                .as_ref()
+                .is_none_or(|(v, _)| v.is_empty())
     }
 
     /// Opt into HF2 pair blocking. The production HF5 wedge enables
@@ -5855,7 +5907,7 @@ impl<'c> HyperEngine<'c> {
     }
 
     fn parent_scan_limit(&self) -> usize {
-        let allowance = self.num_clauses().max(128);
+        let allowance = self.logical_clause_count().max(128);
         if self.branch_scan_retry && self.deadline.is_some() {
             // At most eight drains' worth across the whole search, including
             // failed branches. Never reset on restore or admit a runaway
@@ -5924,7 +5976,7 @@ impl<'c> HyperEngine<'c> {
             // per logical clause, with a floor for small recursive pools.
             if self.equal_parent_labels
                 && self.refused_parent_scans >= scan_limit
-                && self.nodes.len() > self.num_clauses()
+                && self.nodes.len() > self.logical_clause_count()
             {
                 // #880: a weaker retry may block the child that delivered
                 // a maximum. Check for an already proved clash before
@@ -6461,11 +6513,25 @@ impl<'c> HyperEngine<'c> {
                 let key = c.index() as usize;
                 // Clauses with `c` as an `X`-class fire at `n`.
                 let n_x = self.indexes.x_trigger.get(key).map_or(0, Vec::len);
+                // The clause id the value disjointness of `c` fires before, until it has.
+                let mut values_at = self
+                    .values_for(c.index())
+                    .and(self.value_disjoint.as_ref().map(|&(_, at)| at));
                 for i in 0..n_x {
                     let ci = self.indexes.x_trigger[key][i];
+                    if values_at.take_if(|at| ci >= *at).is_some()
+                        && matches!(self.fire_value_disjoint(n, c), FireOutcome::Clash)
+                    {
+                        return FireOutcome::Clash;
+                    }
                     if matches!(self.fire_clause(ci, n), FireOutcome::Clash) {
                         return FireOutcome::Clash;
                     }
+                }
+                if values_at.is_some()
+                    && matches!(self.fire_value_disjoint(n, c), FireOutcome::Clash)
+                {
+                    return FireOutcome::Clash;
                 }
                 // Per-pair extras (amortized classify decide) with `c` as an
                 // `X`-class. Delta clause ids are all ≥ base_len and ascending,
@@ -7341,6 +7407,7 @@ impl<'c> HyperEngine<'c> {
             extra_clauses: &[],
             nn_scratch: std::cell::RefCell::default(),
             disjoint_pairs: std::sync::Arc::new(build_disjoint_pairs(clauses)),
+            value_disjoint: None,
             nodes: Nodes::from(nodes),
             stats: SearchStats::default(),
             init_depth: 0,
@@ -8570,6 +8637,9 @@ impl<'c> HyperEngine<'c> {
                             (lo == ci && n.has(ClassId::new(hi)))
                                 || (hi == ci && n.has(ClassId::new(lo)))
                         })
+                        || self
+                            .values_for(ci)
+                            .is_some_and(|v| v.first_partner(c, &n.labels).is_some())
                 }
                 Atom::AtLeast(r, q, need, _) => n
                     .at_most
@@ -10150,6 +10220,32 @@ impl<'c> HyperEngine<'c> {
                 .any(|(er, sp)| role_matches(er.flip(), role, hier) && read(*sp) == tgt)
     }
 
+    /// The clash of a matched `body → ⊥`, with the body's dep-set.
+    fn body_clash(&mut self, xnode: HNode, body_deps: DepSet) -> FireOutcome {
+        // body → ⊥ : the body matched, so this is a clash. Record
+        // the dep-set so `solve` can backjump. If the clashing node
+        // inherited labels via an NN-merge (`nn_tainted`), the
+        // merge-causation dep is untracked, so report `DepSet::ALL`
+        // (chronological backtracking — sound) to avoid an unsound
+        // backjump past the disjunct that forced the merge.
+        let xn = self.resolve(xnode);
+        self.clash_deps = if self.nodes[xn.index()].nn_tainted && !self.nn_taint_disabled {
+            DepSet::ALL
+        } else {
+            body_deps
+        };
+        // Shadow: record (real, shadow) dep-set pair at this label/disjoint clash.
+        // The shadow dep-set is body_deps ∪ the clashing node's shadow merge cause
+        // (the precise dep the nn_tainted path discards). Guard: flag-off does zero work.
+        if self.shadow_dep_probe {
+            let real = self.clash_deps;
+            // Shadow: precise body_deps ∪ shadow_merge_cause (never ALL due to taint).
+            let shadow = body_deps.union(self.nodes[xn.index()].shadow_merge_cause);
+            self.record_clash(real, shadow, xn);
+        }
+        FireOutcome::Clash
+    }
+
     /// Assert the (single, Horn) head atom. `binding` maps the body's
     /// non-`X` variables to nodes; `body_deps` is the clause body's
     /// backjumping dep-set (the head inherits it; a `body → ⊥` clash
@@ -10163,28 +10259,7 @@ impl<'c> HyperEngine<'c> {
     ) -> FireOutcome {
         let clause = &self.clause(ci);
         if clause.head.is_empty() {
-            // body → ⊥ : the body matched, so this is a clash. Record
-            // the dep-set so `solve` can backjump. If the clashing node
-            // inherited labels via an NN-merge (`nn_tainted`), the
-            // merge-causation dep is untracked, so report `DepSet::ALL`
-            // (chronological backtracking — sound) to avoid an unsound
-            // backjump past the disjunct that forced the merge.
-            let xn = self.resolve(xnode);
-            self.clash_deps = if self.nodes[xn.index()].nn_tainted && !self.nn_taint_disabled {
-                DepSet::ALL
-            } else {
-                body_deps
-            };
-            // Shadow: record (real, shadow) dep-set pair at this label/disjoint clash.
-            // The shadow dep-set is body_deps ∪ the clashing node's shadow merge cause
-            // (the precise dep the nn_tainted path discards). Guard: flag-off does zero work.
-            if self.shadow_dep_probe {
-                let real = self.clash_deps;
-                // Shadow: precise body_deps ∪ shadow_merge_cause (never ALL due to taint).
-                let shadow = body_deps.union(self.nodes[xn.index()].shadow_merge_cause);
-                self.record_clash(real, shadow, xn);
-            }
-            return FireOutcome::Clash;
+            return self.body_clash(xnode, body_deps);
         }
         // Horn: exactly one head atom (caller gated on is_horn).
         let head = clause.head[0];
@@ -10385,10 +10460,8 @@ impl<'c> HyperEngine<'c> {
         while pos < labels.len() && *fuel > 0 {
             let label = labels[pos];
             pos += 1;
-            let Some(ids) = self.indexes.x_trigger.get(label.index() as usize) else {
-                continue;
-            };
-            for &ci in ids {
+            let ids = self.indexes.x_trigger.get(label.index() as usize);
+            for &ci in ids.into_iter().flatten() {
                 if *fuel == 0 {
                     return labels;
                 }
@@ -10408,7 +10481,11 @@ impl<'c> HyperEngine<'c> {
                     [Atom::Exists(role, class_id, X)] if depth > 0 => {
                         for child in self.filler_consequences(*class_id, depth - 1, fuel) {
                             let key = child.index() as usize;
-                            for index in [&self.indexes.x_trigger, &self.indexes.succ_trigger] {
+                            for (index, values) in [
+                                (&self.indexes.x_trigger, 0),
+                                (&self.indexes.succ_trigger, self.value_degree(child)),
+                            ] {
+                                *fuel = fuel.saturating_sub(values);
                                 for &j in index.get(key).into_iter().flatten() {
                                     if *fuel == 0 {
                                         return labels;
@@ -10453,8 +10530,17 @@ impl<'c> HyperEngine<'c> {
                     _ => {}
                 }
             }
+            *fuel = fuel.saturating_sub(self.value_degree(label));
         }
         labels
+    }
+
+    /// The fuel [`Self::filler_consequences`] charges for `c`'s value disjointness: one
+    /// per pair, as for the clause it stands for.
+    fn value_degree(&self, c: ClassId) -> usize {
+        self.value_disjoint
+            .as_ref()
+            .map_or(0, |(v, _)| v.degree(c.index()))
     }
 
     /// `∃role.cls` at `src`: reuse an existing role-successor that

@@ -517,20 +517,20 @@ fn automata_follow_the_order_of_the_roles() {
     );
     let checker = Checker::new(&onto).unwrap();
     let names = ["u", "new", "s", "t", "r"].map(|r| format!("urn:t#{r}"));
-    let m = checker.automata(names.iter().map(String::as_str));
+    let built = checker.automata(names.iter().map(String::as_str));
     let [u, new, s, t, r] = [0, 2, 4, 6, 8];
     let mut work = Work::full();
     let mut contains = |word: &[u32], sup| {
-        let word: Vec<u32> = word.iter().map(|&r| m.of(r)).collect();
-        m.contains(&word, m.of(sup), &mut work).unwrap()
+        let word: Vec<u32> = word.iter().map(|&r| built.of(r)).collect();
+        built.contains(&word, built.of(sup), &mut work).unwrap()
     };
     assert!(contains(&[r], s) && contains(&[r, t], s) && contains(&[r, u ^ 1], s));
     assert!(contains(&[u, r ^ 1], s ^ 1) && contains(&[new], new) && contains(&[new ^ 1], new ^ 1));
     assert!(!contains(&[s], r) && !contains(&[r, u], s) && !contains(&[new], new ^ 1));
     assert!(!contains(&[new], s) && !contains(&[s], new));
-    for a in 0..m.letters() as u32 {
-        assert!(m.mirrored(a, &mut Work::full()).unwrap());
-        assert_eq!(m.inverse[m.inverse[a as usize] as usize], a);
-        assert_eq!(m.states(a).start, m.start[a as usize]);
+    for a in 0..built.letters() as u32 {
+        assert!(built.mirrored(a, &mut Work::full()).unwrap());
+        assert_eq!(built.inverse[built.inverse[a as usize] as usize], a);
+        assert_eq!(built.states(a).start, built.start[a as usize]);
     }
 }

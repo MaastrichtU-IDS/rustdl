@@ -6,8 +6,9 @@ use std::fmt::Write;
 
 use super::{
     BuildError, Candidate, CheckFailure, Checker, Edge, Inclusion, Limits, Nothing, Refusal,
-    RoleAutomata, parse, parse_document, report, run,
+    RoleAutomata, convert_ontology, parse, parse_document, report, run, saturate,
 };
+use crate::shared_model::{run_on, unaccounted};
 
 /// `n` disjoint roles, listed from `first` on.
 fn disjoint(n: usize, first: usize) -> String {
@@ -425,4 +426,79 @@ fn deep_role_hierarchies_do_not_overflow_the_stack() {
     });
     let built = built.unwrap().join().expect("no overflow");
     assert!(matches!(built, None | Some(BuildError::TooLarge)));
+}
+
+// ---- rules ----
+
+const CHAIN_RULE: &str = "DLSafeRule(
+    Body(ObjectPropertyAtom(:part Variable(<urn:swrl:var#x>) Variable(<urn:swrl:var#y>))
+         ObjectPropertyAtom(:near Variable(<urn:swrl:var#y>) Variable(<urn:swrl:var#z>)))
+    Head(ObjectPropertyAtom(:near Variable(<urn:swrl:var#x>) Variable(<urn:swrl:var#z>))))\n";
+
+fn nothing(body: &str) -> Nothing {
+    run(&parse(body), &Limits::default()).unwrap_err()
+}
+
+#[test]
+fn a_rule_binds_named_individuals_only() {
+    // Elements of classes, and the anonymous individual, break the rule; named ones do not.
+    let anonymous = format!(
+        "{CHAIN_RULE}SubClassOf(:A ObjectSomeValuesFrom(:part ObjectSomeValuesFrom(:near :B)))
+         ClassAssertion(:A :i) ObjectPropertyAssertion(:part _:x :i)
+         ObjectPropertyAssertion(:near :i :j)"
+    );
+    let r = report(&anonymous);
+    assert!(r.certifies("A") && r.certifies("B"));
+    // A named one does. The construction does not apply rules, so nothing repairs it.
+    let named = anonymous.replace("_:x", ":x");
+    assert!(matches!(nothing(&named), Nothing::NoModel(_)));
+    // With the head asserted the rule holds again.
+    let r = report(&(named + "\nObjectPropertyAssertion(:near :x :j)"));
+    assert!(r.certifies("A"));
+}
+
+#[test]
+fn a_rule_ranges_over_individuals_that_are_only_declared() {
+    let rule = "DLSafeRule(Body(ClassAtom(owl:Thing Variable(<urn:swrl:var#x>))) Head())";
+    // No individual, no assignment.
+    assert!(report(&format!("SubClassOf(:A :B) {rule}")).certifies("A"));
+    let declared = format!("Declaration(NamedIndividual(:i)) SubClassOf(:A :B) {rule}");
+    assert!(matches!(nothing(&declared), Nothing::NoModel(_)));
+}
+
+/// Conversion drops rules. That is excused exactly as far as the checker tests them.
+#[test]
+fn only_a_tested_rule_excuses_a_dropped_axiom() {
+    let onto = parse(&format!("{CHAIN_RULE}SubClassOf(:A :B)"));
+    let checker = Checker::new(&onto).unwrap();
+    let mut internal = convert_ontology(&onto).unwrap();
+    assert_eq!(internal.dropped.total(), 1);
+    assert_eq!(unaccounted(&checker, &internal), []);
+    // A rule the checker has not seen.
+    let none = Checker::new(&parse("SubClassOf(:A :B)")).unwrap();
+    let rule = ("Rule: unsupported axiom (SWRL)".to_owned(), 1);
+    assert_eq!(unaccounted(&none, &internal), [rule]);
+    // A converter that applies the rule leaves nothing to excuse.
+    let applied = convert_ontology(&parse("SubClassOf(:A :B)")).unwrap();
+    assert_eq!(unaccounted(&checker, &applied), []);
+    // Something else besides the rule.
+    internal.dropped.record("AnotherKind".into());
+    let closure = saturate(&internal);
+    let stopped = run_on(checker, &internal, &closure, &Limits::default()).unwrap_err();
+    assert_eq!(stopped, Nothing::Dropped(vec![("AnotherKind".into(), 1)]));
+}
+
+#[test]
+fn a_deadline_stops_the_run_with_a_reason() {
+    let limits = Limits {
+        deadline: Some(std::time::Instant::now()),
+        ..Limits::default()
+    };
+    let onto = parse("SubClassOf(:A ObjectSomeValuesFrom(:r :B))");
+    let stopped = run(&onto, &limits).unwrap_err().to_string();
+    assert!(stopped.contains("the deadline passed"), "{stopped}");
+    let mut checker = Checker::new(&onto).unwrap();
+    checker.set_deadline(limits.deadline);
+    let stopped = checker.certify(&candidate(&[&[0]], 0), u64::MAX, 1);
+    assert_eq!(stopped.unwrap_err(), CheckFailure::Deadline);
 }

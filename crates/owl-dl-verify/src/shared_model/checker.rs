@@ -1621,7 +1621,7 @@ impl RuleSearch<'_> {
                     let other = self.value(other, values)?;
                     Some((v, list.get(&other).map_or(0, Vec::len)))
                 }
-                _ => None,
+                Term::Variable(_) | Term::Individual(_) => None,
             };
             for (t, other, list) in [(*y, *x, from), (*x, *y, to)] {
                 if let Some((v, n)) = choices(t, other, list)
@@ -1633,6 +1633,7 @@ impl RuleSearch<'_> {
             }
         }
         let (v, choices) = next;
+        spend(work, choices.len())?;
         for &e in choices {
             if self.named.binary_search(&e).is_err() {
                 continue;

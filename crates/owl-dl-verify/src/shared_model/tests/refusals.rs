@@ -51,6 +51,15 @@ fn unsupported_axioms_are_refused_by_name() {
             "DLSafeRule(Body(DataPropertyAtom(:d Variable(:x) Variable(:y))) \
              Head(ClassAtom(:B Variable(:x))))",
         ),
+        (
+            "DataRangeAtom",
+            "DLSafeRule(Body(DataRangeAtom(xsd:integer Variable(:x))) Head())",
+        ),
+        (
+            "BuiltInAtom",
+            "DLSafeRule(Body(BuiltInAtom(<http://www.w3.org/2003/11/swrlb#lessThan> \
+             Variable(:x) Variable(:y))) Head())",
+        ),
     ]
     .map(|(kind, body)| (kind, body.to_owned()));
     assert_eq!(accepted(&cases), [""; 0]);

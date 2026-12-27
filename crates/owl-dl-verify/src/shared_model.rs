@@ -1,4 +1,5 @@
-//! One finite model for all classes of an ontology (diagnostic; no command uses it yet).
+//! One finite model for all classes of an ontology (`rustdl shared-model`, and `classify` with
+//! `RUSTDL_SHARED_MODEL=1`).
 //!
 //! A classifier has to refute `C ⊑ D` for every pair that does not hold. One finite model in
 //! which every satisfiable class has an element refutes most of them at once. This module
@@ -39,7 +40,7 @@ use checker::{Certificate, CheckFailure, Checker, Refusal};
 use construct::Constructor;
 use rules::Rules;
 
-/// How conversion records a rule, which it never translates.
+/// How conversion records a rule that it does not translate.
 const DROPPED_RULE: &str = "Rule: unsupported axiom (SWRL)";
 
 /// Bounds of a run. All but the deadline are counted, so without one equal input gives
@@ -218,12 +219,13 @@ pub fn run<A: ForIRI>(source: &SetOntology<A>, limits: &Limits) -> Result<Report
     run_on(checker, &internal, &closure, limits)
 }
 
-/// The axioms that conversion dropped or approximated and that `checker` did not read in
-/// their original form, by kind. Rules are the one exception: conversion drops every rule,
-/// and the checker tests each on the source. It is made only if both counted the same
-/// number of them; anything else that conversion dropped is unaccounted for.
+/// The axioms that conversion dropped or approximated, by kind, less the rules that `checker`
+/// has compiled into tests on the source. Only rules are excused, and only as many as the
+/// checker tests: it refuses an ontology with a rule it cannot test, so its count covers
+/// every rule of the source, whether conversion drops all, some or none of them. Anything
+/// else that conversion dropped is unaccounted for.
 fn unaccounted(checker: &Checker, internal: &InternalOntology) -> Vec<(String, u64)> {
-    let tested = |kind: &str, n: u64| kind == DROPPED_RULE && n == checker.rules() as u64;
+    let tested = |kind: &str, n: u64| kind == DROPPED_RULE && n <= checker.rules() as u64;
     let kinds = internal.dropped.by_kind().iter();
     let left = kinds.filter(|&(kind, &n)| !tested(kind, n));
     left.map(|(kind, &n)| (kind.clone(), n)).collect()
@@ -251,7 +253,7 @@ pub fn run_on(
     }
     let mut cost = Cost::default();
     let gave_up = |reason| Nothing::NoModel(vec![Attempt::GaveUp(reason)]);
-    let rules = Rules::new(internal, closure).map_err(gave_up)?;
+    let rules = Rules::new(internal, closure, checker.rules() > 0).map_err(gave_up)?;
     // The classes to build for: those of the source that the closure leaves satisfiable.
     let mut ids: Vec<Option<ClassId>> = Vec::new();
     let mut roots = Vec::new();

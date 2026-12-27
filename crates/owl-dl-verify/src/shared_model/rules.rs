@@ -129,7 +129,7 @@ pub(super) struct Rules {
     /// The closure: sorted superclasses of each class; empty if it is unsatisfiable.
     pub(super) rows: Vec<Vec<u32>>,
     /// The prop of each individual that needs an element, by individual index: those of the
-    /// assertions, and all declared ones if there are rules.
+    /// assertions, and all declared ones on request.
     pub(super) individuals: BTreeMap<u32, u32>,
     pub(super) assertions: Vec<(u32, Signed, u32)>,
     known: HashMap<Nnf, u32>,
@@ -288,7 +288,13 @@ fn inclusions(o: &InternalOntology) -> Vec<Inclusion> {
 }
 
 impl Rules {
-    pub(super) fn new(o: &InternalOntology, closure: &Subsumers) -> Result<Self, GaveUp> {
+    /// With `every_individual`, those that are only declared get an element too: the
+    /// variables of the source's rules range over them.
+    pub(super) fn new(
+        o: &InternalOntology,
+        closure: &Subsumers,
+        every_individual: bool,
+    ) -> Result<Self, GaveUp> {
         let automata =
             RoleAutomata::build(o.vocabulary.num_roles(), &inclusions(o)).map_err(|e| match e {
                 BuildError::Irregular => GaveUp::IrregularRoles,
@@ -332,8 +338,7 @@ impl Rules {
                 return Err(GaveUp::Rules);
             }
         }
-        // The variables of rules, which conversion drops, range over the declared ones too.
-        if o.dropped.by_kind().contains_key(super::DROPPED_RULE) {
+        if every_individual {
             for axiom in &o.axioms {
                 if let Axiom::DeclareNamedIndividual(i) = axiom {
                     out.individual(i.index());

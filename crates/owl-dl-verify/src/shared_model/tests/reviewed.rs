@@ -5,8 +5,9 @@ use std::collections::BTreeSet;
 use std::fmt::Write;
 
 use super::{
-    BuildError, Candidate, CheckFailure, Checker, Edge, Inclusion, Limits, Nothing, Refusal,
-    RoleAutomata, Work, convert_ontology, parse, parse_document, report, run, saturate,
+    Attempt, BuildError, Candidate, CheckFailure, Checker, Edge, GaveUp, Inclusion, Limits,
+    Nothing, Refusal, RoleAutomata, Work, convert_ontology, parse, parse_document, report, run,
+    saturate,
 };
 use crate::shared_model::{run_on, unaccounted};
 
@@ -500,9 +501,19 @@ fn a_deadline_stops_the_run_with_a_reason() {
         deadline: Some(std::time::Instant::now()),
         ..Limits::default()
     };
+    // A small ontology gets to the checker, a larger one does not.
     let onto = parse("SubClassOf(:A ObjectSomeValuesFrom(:r :B))");
-    let stopped = run(&onto, &limits).unwrap_err().to_string();
-    assert!(stopped.contains("the deadline passed"), "{stopped}");
+    let Err(Nothing::NoModel(attempts)) = run(&onto, &limits) else {
+        panic!("the deadline has passed");
+    };
+    assert!(!attempts.is_empty());
+    let checked = |a: &Attempt| *a == Attempt::Failed(CheckFailure::Deadline);
+    assert!(attempts.iter().all(checked), "{attempts:?}");
+    let large: String = (0..2_000)
+        .map(|i| format!("SubClassOf(:A{i} :A{})", i + 1))
+        .collect();
+    let stopped = Nothing::NoModel(vec![Attempt::GaveUp(GaveUp::Deadline)]);
+    assert_eq!(run(&parse(&large), &limits).unwrap_err(), stopped);
     let mut checker = Checker::new(&onto).unwrap();
     checker.set_deadline(limits.deadline);
     let stopped = checker.certify(&candidate(&[&[0]], 0), u64::MAX, 1);

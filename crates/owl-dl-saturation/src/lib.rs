@@ -60,7 +60,9 @@
 //! fast path (when *every* axiom is in scope) or fall through to
 //! tableau on the misses.
 
+mod facts;
 pub mod proof;
+mod rows;
 pub mod seed_sat;
 pub mod unlowered;
 pub use unlowered::Unlowered;
@@ -73,7 +75,10 @@ use owl_dl_core::{
     RoleHierarchy, RoleHierarchyBuilder, RoleId, SubRolePath,
 };
 
+use facts::{FactStore, PairId};
 use proof::{AxiomRef, DerivedFact, ElRule, Inference, ProofTrace};
+use rows::{Row, RowRef};
+use smallvec::SmallVec;
 
 /// Read `RUSTDL_PROOF` once and cache it.  Default OFF.
 fn proof_enabled() -> bool {
@@ -106,10 +111,8 @@ fn proof_enabled() -> bool {
 /// growth step of a subject's merged atom set.  On small random functional-role
 /// ontologies that grew the class universe by up to 58% and cost up to 10× the
 /// CPU (139 → 220 classes, 7.3 → 78 s).  The price of this form is TWO more
-/// `n × n` bit matrices, the queued pairs and their transpose (dense up to
-/// [`IdMatrix::DENSE_MAX`] classes), allocated on the first push: up to
-/// `2·n²/8` bytes, e.g. `ore_ont_5612` (45k classes) peaks at 1,143 MB against
-/// 717 MB without the flag (+59%).
+/// matrices, the queued pairs and their transpose, allocated on the first push
+/// and stored like the closure itself (see [`IdMatrix`]).
 #[must_use]
 pub fn enqueue_dedup_enabled() -> bool {
     std::env::var_os("RUSTDL_SAT_ENQUEUE_DEDUP").is_none_or(|v| v != "0")
@@ -140,8 +143,7 @@ pub fn enqueue_dedup_enabled() -> bool {
 /// change.  The one visible difference is
 /// the [`sat_work_clock_enabled`] stride: candidates already known no longer
 /// pass through `push_subsumer`, so they no longer count as work (pops still
-/// do).  The sparse representation (more than [`IdMatrix::DENSE_MAX`] classes)
-/// falls back to a filtered scan and gains nothing.
+/// do).
 #[must_use]
 pub fn trans_diff_enabled() -> bool {
     std::env::var_os("RUSTDL_SAT_TRANS_DIFF").is_none_or(|v| v != "0")
@@ -160,7 +162,7 @@ pub fn trans_diff_enabled() -> bool {
 /// **Why the fixpoint is unchanged: transitivity, not Phase 2d.**  With the flag
 /// on, ET-fact (when a fact `(S, r, T)` is processed, every `B ∈ supers(T)`)
 /// and ET-target (when `(T, B)` is processed, every fact in
-/// `facts_by_target[T]`) still enqueue `(S, head)` for every (fact, body)
+/// `facts.with_target(T)`) still enqueue `(S, head)` for every (fact, body)
 /// combination: whichever of "fact created" and "`(T, B)` recorded" happens
 /// second sees the other.  Every removed derivation `(Y, head)` with `Y ⊑ S`
 /// then follows from `(Y, S)` and `(S, head)` by the forward / backward
@@ -495,7 +497,11 @@ pub fn saturate_with_exists_facts(
     );
     engine.seed(internal);
     engine.run();
-    let mut facts: Vec<(ClassId, RoleId, ClassId)> = engine.seen_facts.iter().copied().collect();
+    let mut facts: Vec<(ClassId, RoleId, ClassId)> = engine
+        .facts
+        .iter()
+        .map(|f| (f.sub, f.role, f.target))
+        .collect();
     facts.sort_unstable_by_key(|&(s, r, t)| (s.index(), r.index(), t.index()));
     let nom = engine.rules.nominal_to_ind.clone();
     (engine.subsumers, facts, nom)
@@ -802,7 +808,7 @@ pub(crate) fn build_run_engine_with_reserved(
 /// Indices the engine maintains for O(1) rule lookup:
 /// - `subsumed_by[D] = {C : C ⊑ D}` — reverse of `subsumers`.
 ///   Used by unsat propagation and trigger firing.
-/// - `facts_by_sub[A]` / `facts_by_target[T]` — per-side fact
+/// - `facts.of_sub(A)` / `facts.with_target(T)` — per-side fact
 ///   indices, so chain-rule and trigger lookups walk only relevant
 ///   facts.
 /// - `conjunctive_by_body[B]` / `existential_triggers_by_body[B]`
@@ -823,22 +829,28 @@ struct WorklistEngine {
     subsumed_by: IdMatrix,
     /// `RUSTDL_SAT_ENQUEUE_DEDUP`: every `(C, D)` ever pushed onto
     /// `todo_subsumer`, and its transpose. Allocated on the first push with the
-    /// flag on; never cleared (a popped pair is in `subsumers`, so a re-push
-    /// would be a no-op).
+    /// flag on; never cleared, so it is a superset of `subsumers`: pairs are
+    /// recorded only when they pop.
     queued: Option<QueuedPairs>,
 
-    facts: Vec<ExistentialFact>,
-    seen_facts: HashSet<(ClassId, RoleId, ClassId)>,
-    /// `facts_by_sub[class_idx]` → indices into `facts`. Dense
-    /// `Vec<Vec<_>>` keyed by class id, replacing the previous
-    /// `HashMap<ClassId, Vec<usize>>` for cache- and dispatch-
-    /// friendliness on the hot lookups.
-    facts_by_sub: Vec<Vec<usize>>,
-    facts_by_target: Vec<Vec<usize>>,
+    /// The derived existential facts and the queue of those not yet processed.
+    facts: FactStore,
 
     todo_subsumer: VecDeque<(ClassId, ClassId)>,
-    todo_fact: VecDeque<usize>,
     todo_unsat: VecDeque<ClassId>,
+    chain_lift: ChainLift,
+    /// Join role chains at one class only: `(A, r1, c)` with `(c, r2, T)`, not also with
+    /// the tails of every subsumer of `c`.
+    ///
+    /// Same fixpoint: `c` inherits the facts of its subsumers (Phase 2d), at the pop of
+    /// `c ⊑ d` or when a fact of `d` is added, so every such tail is a tail of `c` too, and
+    /// the later of the two facts to be processed sees the other.
+    ///
+    /// The order of derivation changes, so it is on only if [`order_is_free`].
+    chains_local: bool,
+    /// Per role: its super-roles (in `role_super` order) that have a domain or are
+    /// poisoned, the only ones a fact on the role has to visit.
+    role_effects: Vec<Box<[RoleId]>>,
     /// `RUSTDL_SAT_ENQUEUE_DEDUP` — push each subsumer pair at most once (the
     /// `queued` bits), which bounds `todo_subsumer` by the number of
     /// *distinct* pairs; pairs are still recorded at pop.  Read once at construction so the hot loop
@@ -878,10 +890,10 @@ struct WorklistEngine {
     /// Built once alongside `role_super`; eliminates the O(k) `slice::contains`
     /// call that dominated the profile post-fix1 at ~21% for galen.
     role_super_bitset: Vec<FixedBitSet>,
-    /// Dense per-class indices into `rules.conjunctive_triggers`.
-    conjunctive_by_body: Vec<Vec<usize>>,
-    /// Dense per-class indices into `rules.conjunctive_unsat`.
-    conjunctive_unsat_by_body: Vec<Vec<usize>>,
+    /// Indices into `rules.conjunctive_triggers`, by body.
+    conjunctive_by_body: ConjunctionIndex,
+    /// Indices into `rules.conjunctive_unsat`, by body.
+    conjunctive_unsat_by_body: ConjunctionIndex,
     /// Dense per-class indices into `rules.existential_triggers`.
     existential_triggers_by_body: Vec<Vec<usize>>,
     /// Dense per-class list of classes disjoint from each class.
@@ -923,7 +935,7 @@ struct WorklistEngine {
     /// Phase 2d: count of facts materialized via subsumer inheritance.
     /// Bumped each time `push_fact` (or its inherit-from-subsumer call
     /// in `process_subsumer`) creates a fact whose `(sub, role, target)`
-    /// triple wasn't in `seen_facts` AND whose `sub` differs from the
+    /// triple wasn't in `facts` AND whose `sub` differs from the
     /// originating fact's `sub`. Diagnostic only; not gated by a feature.
     /// See `docs/phase2d-design.md`.
     phase2d_facts_inherited: u64,
@@ -953,6 +965,163 @@ struct WorklistEngine {
     proof_trace: Option<ProofTrace>,
 }
 
+/// Whether the closure is the same whatever order the facts arrive in.
+///
+/// It is if every rule only waits for its premises: it fires once all of them are there,
+/// whichever came last, and nothing derived later stops or replaces it.  Then the closure is
+/// the least fixpoint.  The rules that do more than that, each with the test that says it is
+/// absent:
+/// - the functional merge mints a synthetic per growth step of its atom set, and adds the
+///   merged fact without passing it on to subclasses (`functional_supers_of`, reflexive, so
+///   also the functional roles themselves);
+/// - [`WorklistEngine::fire_distinct_min`] picks fillers greedily (`min_keys_by_role`);
+/// - a poisoned super-role ends `process_fact`'s loop over the domains, while
+///   `process_subsumer` applies all of them, so it matters whether a class got the fact
+///   before or after its superclass did (`poisoned_roles`);
+/// - an atomic disjunction forces the disjunct that is left when all others are excluded,
+///   which is a different one, or none, if the exclusions come in another order; that goes
+///   for both the disjointness form and the `Sᵢ` form with its `fired` flag
+///   (`disjunctions_by_class`, the source of both).
+///
+/// The list is complete for `process_subsumer`, `process_fact`, `process_unsat` and what
+/// they call: the other rules (transitivity, conjunctions, disjointness, unsatisfiability,
+/// existential triggers, domains, chains, inheritance, nominal reach, `∀` / `≤1` / inverse
+/// keys, inverse-functional merge) test derived facts only positively, and are tried from
+/// each premise as it is processed.  Their early exits skip repeats of the same conclusion.
+/// Extend it with any new rule that reads the absence, the number or the order of facts.
+fn order_is_free(rules: &ElRules) -> bool {
+    rules.functional_supers_of.iter().all(Vec::is_empty)
+        && rules.min_keys_by_role.is_empty()
+        && rules.poisoned_roles.is_empty()
+        && rules.disjunctions_by_class.is_empty()
+}
+
+/// Conjunctions by body class: `(b₁ ⊓ … ⊓ bₙ)` number `i` is listed under each `bₖ`.
+///
+/// A class can be a body of thousands of conjunctions, and each new `C ⊑ D` asks which of
+/// those with body `D` are complete for `C`.  So a long list is also indexed by a second
+/// body: `C` then looks up its own subsumers instead of testing every conjunction.
+#[derive(Clone)]
+struct ConjunctionIndex {
+    by_body: Vec<Vec<usize>>,
+    /// `(body, partner)` for the bodies with more than [`Self::SCAN_MAX`] conjunctions.
+    /// The partner is one other body, or the body itself if there is no other.
+    by_partner: hashbrown::HashMap<(ClassId, ClassId), Vec<usize>>,
+}
+
+impl ConjunctionIndex {
+    const SCAN_MAX: usize = 32;
+
+    fn new<'a>(
+        num_classes: usize,
+        count: usize,
+        bodies_of: impl Fn(usize) -> &'a [ClassId],
+    ) -> Self {
+        let mut index = Self {
+            by_body: vec![Vec::new(); num_classes],
+            by_partner: hashbrown::HashMap::new(),
+        };
+        for i in 0..count {
+            index.add(i, &bodies_of);
+        }
+        index
+    }
+
+    fn grow_to(&mut self, num_classes: usize) {
+        if self.by_body.len() < num_classes {
+            self.by_body.resize_with(num_classes, Vec::new);
+        }
+    }
+
+    /// List conjunction `i`, which must be higher than the ones listed so far.
+    fn add<'a>(&mut self, i: usize, bodies_of: impl Fn(usize) -> &'a [ClassId]) {
+        for &body in bodies_of(i) {
+            let list = &mut self.by_body[body.index() as usize];
+            list.push(i);
+            let unindexed = match list.len() {
+                ..=Self::SCAN_MAX => continue,
+                len if len == Self::SCAN_MAX + 1 => &list[..],
+                len => &list[len - 1..],
+            };
+            for &j in unindexed {
+                let partner = bodies_of(j).iter().copied().find(|&b| b != body);
+                self.by_partner
+                    .entry((body, partner.unwrap_or(body)))
+                    .or_default()
+                    .push(j);
+            }
+        }
+    }
+
+    /// Conjunctions with body `d` whose bodies are all subsumers of `c`, ascending.
+    /// `d` itself must already be one.
+    fn complete<'a>(
+        &self,
+        d: ClassId,
+        c: ClassId,
+        subsumers: &IdMatrix,
+        bodies_of: impl Fn(usize) -> &'a [ClassId],
+    ) -> Vec<usize> {
+        let ci = c.index() as usize;
+        let holds = |i: &usize| {
+            bodies_of(*i)
+                .iter()
+                .all(|b| subsumers.contains(ci, b.index()))
+        };
+        let list = &self.by_body[d.index() as usize];
+        if list.len() <= Self::SCAN_MAX || list.len() <= subsumers.row_len(ci) {
+            return list.iter().copied().filter(holds).collect();
+        }
+        let mut out: Vec<usize> = subsumers
+            .row_ascending(ci)
+            .into_iter()
+            .filter_map(|e| self.by_partner.get(&(d, ClassId::new(e))))
+            .flatten()
+            .copied()
+            .filter(holds)
+            .collect();
+        out.sort_unstable();
+        out
+    }
+}
+
+/// The chain rule's step from a tail's pair `(r2', T)` to the derived pair `(sup, T)`,
+/// remembered per super-role: chains take it tens of millions of times.
+#[derive(Clone, Default)]
+struct ChainLift {
+    /// `by_sup[sup][tail pair]`, [`ChainLift::UNSET`] where not asked yet.
+    by_sup: Vec<Vec<PairId>>,
+    entries: usize,
+}
+
+impl ChainLift {
+    const UNSET: PairId = PairId::MAX;
+
+    fn get(&mut self, facts: &mut FactStore, sup: RoleId, tail: PairId) -> PairId {
+        let (si, ti) = (sup.index() as usize, tail as usize);
+        if let Some(&pair) = self.by_sup.get(si).and_then(|row| row.get(ti))
+            && pair != Self::UNSET
+        {
+            return pair;
+        }
+        let pair = facts.pair_id(sup, facts.pair(tail).1);
+        if self.by_sup.len() <= si {
+            self.by_sup.resize_with(si + 1, Vec::new);
+        }
+        let row = &mut self.by_sup[si];
+        // At most 4 bytes per fact in all, however many roles and pairs there are.
+        let more = (ti + 1).saturating_sub(row.len());
+        if self.entries + more <= facts.len() + (1 << 20) {
+            self.entries += more;
+            if more > 0 {
+                row.resize(ti + 1, Self::UNSET);
+            }
+            row[ti] = pair;
+        }
+        pair
+    }
+}
+
 /// SP-B2a per-disjunction state (see `WorklistEngine::b2_disjunctions`).
 #[derive(Clone)]
 struct B2Disjunction {
@@ -973,18 +1142,14 @@ impl WorklistEngine {
         record_proofs: bool,
         proof_trace: Option<ProofTrace>,
     ) -> Self {
-        let mut conjunctive_by_body: Vec<Vec<usize>> = vec![Vec::new(); num_total_classes];
-        for (idx, trigger) in rules.conjunctive_triggers.iter().enumerate() {
-            for &body in &trigger.bodies {
-                conjunctive_by_body[body.index() as usize].push(idx);
-            }
-        }
-        let mut conjunctive_unsat_by_body: Vec<Vec<usize>> = vec![Vec::new(); num_total_classes];
-        for (idx, rule) in rules.conjunctive_unsat.iter().enumerate() {
-            for &body in &rule.bodies {
-                conjunctive_unsat_by_body[body.index() as usize].push(idx);
-            }
-        }
+        let conjunctive_by_body =
+            ConjunctionIndex::new(num_total_classes, rules.conjunctive_triggers.len(), |t| {
+                &rules.conjunctive_triggers[t].bodies
+            });
+        let conjunctive_unsat_by_body =
+            ConjunctionIndex::new(num_total_classes, rules.conjunctive_unsat.len(), |u| {
+                &rules.conjunctive_unsat[u].bodies
+            });
         let mut existential_triggers_by_body: Vec<Vec<usize>> = vec![Vec::new(); num_total_classes];
         for (idx, trigger) in rules.existential_triggers.iter().enumerate() {
             existential_triggers_by_body[trigger.body.index() as usize].push(idx);
@@ -1044,16 +1209,28 @@ impl WorklistEngine {
                 }
             }
         }
+        let role_effects = role_super
+            .iter()
+            .map(|supers| {
+                supers
+                    .iter()
+                    .copied()
+                    .filter(|r| {
+                        rules.role_domains.contains_key(r) || rules.poisoned_roles.contains(r)
+                    })
+                    .collect()
+            })
+            .collect();
+        let chains_local = !record_proofs && order_is_free(&rules);
         Self {
             subsumers: Subsumers::with_capacity(num_total_classes),
             subsumed_by,
             queued: None,
-            facts: Vec::new(),
-            seen_facts: HashSet::new(),
-            facts_by_sub: vec![Vec::new(); num_total_classes],
-            facts_by_target: vec![Vec::new(); num_total_classes],
+            facts: FactStore::new(num_total_classes),
             todo_subsumer: VecDeque::new(),
-            todo_fact: VecDeque::new(),
+            chain_lift: ChainLift::default(),
+            chains_local,
+            role_effects,
             todo_unsat: VecDeque::new(),
             enqueue_dedup: enqueue_dedup_enabled(),
             trans_diff: trans_diff_enabled(),
@@ -1194,18 +1371,9 @@ impl WorklistEngine {
                 q.fwd.grow_to(needed);
                 q.bwd.grow_to(needed);
             }
-            while self.facts_by_sub.len() < needed {
-                self.facts_by_sub.push(Vec::new());
-            }
-            while self.facts_by_target.len() < needed {
-                self.facts_by_target.push(Vec::new());
-            }
-            while self.conjunctive_by_body.len() < needed {
-                self.conjunctive_by_body.push(Vec::new());
-            }
-            while self.conjunctive_unsat_by_body.len() < needed {
-                self.conjunctive_unsat_by_body.push(Vec::new());
-            }
+            self.facts.grow_to(needed);
+            self.conjunctive_by_body.grow_to(needed);
+            self.conjunctive_unsat_by_body.grow_to(needed);
             while self.existential_triggers_by_body.len() < needed {
                 self.existential_triggers_by_body.push(Vec::new());
             }
@@ -1216,10 +1384,8 @@ impl WorklistEngine {
         }
         // Index any new conjunctive triggers into conjunctive_by_body.
         for added_idx in before_conjunctive..self.rules.conjunctive_triggers.len() {
-            let bodies = self.rules.conjunctive_triggers[added_idx].bodies.clone();
-            for b in bodies {
-                self.conjunctive_by_body[b.index() as usize].push(added_idx);
-            }
+            self.conjunctive_by_body
+                .add(added_idx, |t| &self.rules.conjunctive_triggers[t].bodies);
         }
         // Tripwire: `introduce` must never append a ConjunctiveUnsat rule at runtime.
         // If it ever does, the rule would be silently un-indexed and silently dropped —
@@ -1487,8 +1653,8 @@ impl WorklistEngine {
         loop {
             if let Some((c, d)) = self.todo_subsumer.pop_front() {
                 self.process_subsumer(c, d);
-            } else if let Some(idx) = self.todo_fact.pop_front() {
-                self.process_fact(idx);
+            } else if let Some(fact) = self.facts.pop() {
+                self.process_fact(fact);
             } else if let Some(c) = self.todo_unsat.pop_front() {
                 self.process_unsat(c);
             } else {
@@ -1538,8 +1704,8 @@ impl WorklistEngine {
             }
             if let Some((c, d)) = self.todo_subsumer.pop_front() {
                 self.process_subsumer(c, d);
-            } else if let Some(idx) = self.todo_fact.pop_front() {
-                self.process_fact(idx);
+            } else if let Some(fact) = self.facts.pop() {
+                self.process_fact(fact);
             } else if let Some(c) = self.todo_unsat.pop_front() {
                 self.process_unsat(c);
             } else {
@@ -1684,10 +1850,9 @@ impl WorklistEngine {
 
     /// Push `(c, d)` onto the subsumer worklist if not yet asserted.
     fn enqueue_subsumer(&mut self, c: ClassId, d: ClassId) {
-        // `contains` filters pairs already popped; a pair queued but not yet
-        // popped is not in `subsumers`, so only the dedup flag's queued-bit in
-        // `push_subsumer` stops it re-entering.
-        if self.subsumers.contains(c, d) {
+        // With the dedup flag the queued-bit in `push_subsumer` already covers the
+        // pairs popped so far; without it, `contains` filters them here.
+        if !self.enqueue_dedup && self.subsumers.contains(c, d) {
             return;
         }
         self.push_subsumer(c, d);
@@ -1726,17 +1891,18 @@ impl WorklistEngine {
     /// `fact.sub`-instance with the same role witness, so
     /// `(subclass, role, target)` holds.
     ///
-    /// Termination: bounded by `seen_facts` dedup over the finite
+    /// Termination: bounded by the `facts` dedup over the finite
     /// `(sub, role, target)` triple space. The recursion at each
     /// subclass either short-circuits (triple already seen) or inserts
     /// a fresh triple; total fresh insertions ≤ number of distinct
     /// triples in the closure.
     ///
     /// See `docs/phase2d-design.md`.
-    fn push_fact(&mut self, fact: ExistentialFact) -> Option<usize> {
+    fn push_fact(&mut self, fact: ExistentialFact) -> bool {
         // `parent_fact` carries the fact we are inheriting FROM when this is a
         // Phase-2d recursive inheritance call.  `None` for top-level inserts.
-        self.push_fact_impl(fact, None)
+        let pair = self.facts.pair_id(fact.role, fact.target);
+        self.push_fact_impl(fact.sub, pair, None)
     }
 
     /// Internal implementation for `push_fact` that accepts an optional
@@ -1746,22 +1912,24 @@ impl WorklistEngine {
     /// `None` (the top-level insert).
     fn push_fact_impl(
         &mut self,
-        fact: ExistentialFact,
+        sub: ClassId,
+        pair: PairId,
         parent_fact: Option<&DerivedFact>,
-    ) -> Option<usize> {
+    ) -> bool {
         self.work += 1;
-        if !self.seen_facts.insert((fact.sub, fact.role, fact.target)) {
-            return None;
+        if !self.facts.insert(sub, pair) {
+            return false;
         }
+        let (role, target) = self.facts.pair(pair);
         // Record the Phase-2d FactInheritance step when we have a parent fact.
         if self.record_proofs
             && let Some(pf) = parent_fact
         {
             // Sub(fact.sub, parent.sub) + Exist(parent) ⟹ Exist(fact.sub, role, target)
-            let df = DerivedFact::Exist(fact.sub, fact.role, fact.target);
+            let df = DerivedFact::Exist(sub, role, target);
             let sub_edge = match pf {
-                DerivedFact::Exist(parent_sub, _, _) => DerivedFact::Sub(fact.sub, *parent_sub),
-                _ => DerivedFact::Sub(fact.sub, fact.sub), // fallback (should not occur)
+                DerivedFact::Exist(parent_sub, _, _) => DerivedFact::Sub(sub, *parent_sub),
+                _ => DerivedFact::Sub(sub, sub), // fallback (should not occur)
             };
             let inf = Inference {
                 rule: ElRule::FactInheritance,
@@ -1772,11 +1940,6 @@ impl WorklistEngine {
                 t.record(df, inf);
             }
         }
-        let idx = self.facts.len();
-        self.facts.push(fact);
-        self.facts_by_sub[fact.sub.index() as usize].push(idx);
-        self.facts_by_target[fact.target.index() as usize].push(idx);
-        self.todo_fact.push_back(idx);
         // Phase 2d: propagate the fact to every subclass of fact.sub. subs_of_class
         // returns an owned Vec, so no borrow conflict with the recursive
         // push_fact_impl mutable borrow.
@@ -1787,23 +1950,33 @@ impl WorklistEngine {
         // it drops real EL subsumptions on non-functional TBoxes (e.g. ORE
         // ore_ont_11522: 522 vs whelk's 1490). go-basic's byte-identical result was a
         // false reassurance (its structure happens not to need the copies). Do not gate.
-        let subs = self.subs_of_class(fact.sub);
-        let parent_df = DerivedFact::Exist(fact.sub, fact.role, fact.target);
+        let subs = self.subs_of_class(sub);
+        let parent_df = DerivedFact::Exist(sub, role, target);
         for c in subs {
-            if c == fact.sub {
+            if c == sub {
                 continue;
             }
-            let inherited = ExistentialFact {
-                sub: c,
-                role: fact.role,
-                target: fact.target,
-            };
             // Pass parent_df so the recursive call records FactInheritance.
-            if self.push_fact_impl(inherited, Some(&parent_df)).is_some() {
+            if self.push_fact_impl(c, pair, Some(&parent_df)) {
                 self.phase2d_facts_inherited += 1;
             }
         }
-        Some(idx)
+        true
+    }
+
+    /// The pairs of `pairs` that `sub` has no fact for, in order.  Counts the others as
+    /// attempts for the work clock; the caller pushes the returned ones.
+    ///
+    /// Pushing `(sub, p)` adds facts for the same pair `p` only, so a list of distinct
+    /// pairs stays right while it is being pushed.
+    fn missing_pairs(&mut self, sub: ClassId, pairs: &[PairId]) -> Vec<PairId> {
+        let missing: Vec<PairId> = pairs
+            .iter()
+            .copied()
+            .filter(|&p| !self.facts.has(sub, p))
+            .collect();
+        self.work += (pairs.len() - missing.len()) as u64;
+        missing
     }
 
     /// Fire all rules triggered by a freshly-derived `(C, D)` edge.
@@ -1820,9 +1993,8 @@ impl WorklistEngine {
         // `C ⊑ ForallKey(R,S)` for targets with `a ∈ S`. The fact-first order
         // is handled in `process_fact`; this covers subsumer-first.
         if let Some(&role) = self.rules.max1_role_by_key.get(&d) {
-            let fact_idxs = self.facts_by_sub[c.index() as usize].clone();
-            for fi in fact_idxs {
-                let f = self.facts[fi];
+            let facts: Vec<ExistentialFact> = self.facts.of_sub(c).collect();
+            for f in facts {
                 if f.role == role
                     && let Some(&ind) = self.rules.nominal_to_ind.get(&f.target)
                 {
@@ -1849,19 +2021,17 @@ impl WorklistEngine {
         if !self.rules.min_keys_by_role.is_empty()
             && (self.rules.min_keys_by_body.contains_key(&d) || self.distinct_of.contains_key(&d))
         {
-            let fact_idxs = self.facts_by_target[c.index() as usize].clone();
-            for fi in fact_idxs {
-                let f = self.facts[fi];
-                self.fire_distinct_min(f.sub, f.role);
+            for (sub, role) in self.facts.with_target(c).to_vec() {
+                self.fire_distinct_min(sub, role);
             }
         }
         // #296: a nominal `c` newly in `E` sends `∃S⁻.E` along its nominal edges.
         if self.rules.inv_exists_by_body.contains_key(&d)
             && self.rules.nominal_to_ind.contains_key(&c)
         {
-            let fact_idxs = self.facts_by_sub[c.index() as usize].clone();
-            for fi in fact_idxs {
-                self.fire_nominal_inverse_exists(self.facts[fi]);
+            let facts: Vec<ExistentialFact> = self.facts.of_sub(c).collect();
+            for fact in facts {
+                self.fire_nominal_inverse_exists(fact);
             }
         }
         // `MinKey` monotonicity: `C ⊑ D` and `n ≥ m` give `≥n R.C ⊑ ≥m R.D`. Skipped while
@@ -1895,11 +2065,8 @@ impl WorklistEngine {
             // from a seed that records no step must still get its transitivity
             // step here, as in the flag-off run.
             let rows = match self.queued.as_ref().filter(|_| !self.record_proofs) {
-                Some(q) => row_minus_all(
-                    &self.subsumers.subsumers,
-                    di,
-                    &[(&self.subsumers.subsumers, ci), (&q.fwd, ci)],
-                ),
+                // The queued pairs include the recorded ones.
+                Some(q) => row_minus_all(&self.subsumers.subsumers, di, &[(&q.fwd, ci)]),
                 None => self.subsumers.subsumers.row_minus(di, ci),
             };
             rows.into_iter().map(ClassId::new).collect()
@@ -1930,11 +2097,7 @@ impl WorklistEngine {
             // from a seed that records no step must still get its transitivity
             // step here, as in the flag-off run.
             let rows = match self.queued.as_ref().filter(|_| !self.record_proofs) {
-                Some(q) => row_minus_all(
-                    &self.subsumed_by,
-                    ci,
-                    &[(&self.subsumed_by, di), (&q.bwd, di)],
-                ),
+                Some(q) => row_minus_all(&self.subsumed_by, ci, &[(&q.bwd, di)]),
                 None => self.subsumed_by.row_minus(ci, di),
             };
             rows.into_iter().map(ClassId::new).collect()
@@ -1976,13 +2139,14 @@ impl WorklistEngine {
         }
         // Conjunctive triggers: every trigger with D in its body
         // list may now fire on C if C has all the other bodies too.
-        if let Some(trigger_idxs) = Some(self.conjunctive_by_body[d.index() as usize].clone()) {
-            for tidx in trigger_idxs {
+        {
+            let complete =
+                self.conjunctive_by_body
+                    .complete(d, c, &self.subsumers.subsumers, |t| {
+                        &self.rules.conjunctive_triggers[t].bodies
+                    });
+            for tidx in complete {
                 let trigger = &self.rules.conjunctive_triggers[tidx];
-                if trigger
-                    .bodies
-                    .iter()
-                    .all(|b| self.subsumers.contains(c, *b))
                 {
                     let head = trigger.head;
                     // Proof: Sub(C,Bi) for each body ⟹ Sub(C,head)
@@ -2012,12 +2176,14 @@ impl WorklistEngine {
         }
         // Conjunctive unsat (`And(b₁…bₙ) ⊑ ⊥`): every rule with D in its body
         // list may now fire on C if C has all the other bodies too.
-        for ridx in self.conjunctive_unsat_by_body[d.index() as usize].clone() {
-            if self.rules.conjunctive_unsat[ridx]
-                .bodies
-                .iter()
-                .all(|b| self.subsumers.contains(c, *b))
-            {
+        {
+            let complete =
+                self.conjunctive_unsat_by_body
+                    .complete(d, c, &self.subsumers.subsumers, |u| {
+                        &self.rules.conjunctive_unsat[u].bodies
+                    });
+            // `enqueue_unsat` is idempotent: the first rule is enough.
+            if let Some(&ridx) = complete.first() {
                 if self.record_proofs && !self.subsumers.unsatisfiable.contains(c.index() as usize)
                 {
                     let premises: Vec<DerivedFact> = self.rules.conjunctive_unsat[ridx]
@@ -2040,7 +2206,6 @@ impl WorklistEngine {
                     }
                 }
                 self.enqueue_unsat(c);
-                break; // enqueue_unsat is idempotent; remaining rules for c are pointless
             }
         }
         // Disjointness: if any class disjoint from D is already a
@@ -2119,12 +2284,14 @@ impl WorklistEngine {
         }
         // Existential trigger firing — target side: for facts whose
         // target is C, a new subsumer D may match a trigger body.
-        if let Some(fact_idxs) = Some(self.facts_by_target[c.index() as usize].clone())
-            && let Some(trigger_idxs) =
-                Some(self.existential_triggers_by_body[d.index() as usize].clone())
-        {
-            for fidx in fact_idxs {
-                let fact = self.facts[fidx];
+        if !self.existential_triggers_by_body[d.index() as usize].is_empty() {
+            let trigger_idxs = self.existential_triggers_by_body[d.index() as usize].clone();
+            for (sub, role) in self.facts.with_target(c).to_vec() {
+                let fact = ExistentialFact {
+                    sub,
+                    role,
+                    target: c,
+                };
                 for tidx in &trigger_idxs {
                     let trigger = self.rules.existential_triggers[*tidx];
                     if !self.is_sub_role(fact.role, trigger.role) {
@@ -2189,9 +2356,20 @@ impl WorklistEngine {
         // subsumer D, and D itself has an existential fact, then
         // C inherits that fact's trigger effect for every trigger
         // whose body is already in subsumers(fact.target).
-        if let Some(fact_idxs) = Some(self.facts_by_sub[d.index() as usize].clone()) {
-            for fidx in fact_idxs {
-                let fact = self.facts[fidx];
+        //
+        // What is left without the fan-out (the domain rule) depends on the fact's
+        // role only, so one fact per role is enough.
+        let facts_of_d: Vec<ExistentialFact> = if self.et_subclass_fan_out() {
+            self.facts.of_sub(d).collect()
+        } else {
+            self.facts
+                .first_per_role(d)
+                .into_iter()
+                .filter(|f| !effects_of(&self.role_effects, f.role).is_empty())
+                .collect()
+        };
+        {
+            for fact in facts_of_d {
                 // #688 `RUSTDL_SAT_ET_LOCAL`: ET-sub is the fan-out onto `c ⊑ d`;
                 // `d`'s own facts fire ET-fact / ET-target for `d`, and `c` gets
                 // the head by transitivity (see `et_local_enabled`).  The domain
@@ -2239,7 +2417,7 @@ impl WorklistEngine {
                 // Snapshot the super-role slice to release the immutable borrow
                 // on `self.role_super` before the `enqueue_subsumer` mutable call.
                 let fact_role_supers_snap: Vec<RoleId> =
-                    supers_of(&self.role_super, fact.role).to_vec();
+                    effects_of(&self.role_effects, fact.role).to_vec();
                 for super_role in &fact_role_supers_snap {
                     let doms: Vec<ClassId> = self
                         .rules
@@ -2273,7 +2451,7 @@ impl WorklistEngine {
             }
         }
         // Phase 2d: materialize D's existential facts on C in
-        // facts_by_sub[c]. When C newly has D as subsumer, every
+        // facts.of_sub(c). When C newly has D as subsumer, every
         // existential fact on D represents a witness that C-instances
         // also have (model-theoretically: C ⊑ D ⇒ every C-instance is a
         // D-instance with the same role witness). Sound by the standard
@@ -2281,35 +2459,27 @@ impl WorklistEngine {
         // trigger-firing above (lines 525-557) already exploits this
         // semantically — Phase 2d materializes the fact explicitly so
         // fact-time rules (Phase 2a witness-merge, future Phase 2c-redux,
-        // chain rule) can see it on `facts_by_sub[c]`.
+        // chain rule) can see it on `facts.of_sub(c)`.
         //
         // See docs/phase2d-design.md for soundness + termination.
-        let inherit_fact_idxs = self.facts_by_sub[d.index() as usize].clone();
-        for fidx in inherit_fact_idxs {
-            let fact = self.facts[fidx];
-            let inherited = ExistentialFact {
-                sub: c,
-                role: fact.role,
-                target: fact.target,
-            };
+        let of_d = self.facts.pairs_of(d).to_vec();
+        for pair in self.missing_pairs(c, &of_d) {
             // Proof for fact inheritance: Sub(C,D) + Exist(D,r,T) ⟹ Exist(C,r,T)
             if self.record_proofs {
-                let df = DerivedFact::Exist(c, fact.role, fact.target);
-                if !self.seen_facts.contains(&(c, fact.role, fact.target)) {
-                    let inf = Inference {
-                        rule: ElRule::FactInheritance,
-                        premise_facts: vec![
-                            DerivedFact::Sub(c, d),
-                            DerivedFact::Exist(d, fact.role, fact.target),
-                        ],
-                        axiom_refs: vec![],
-                    };
-                    if let Some(t) = self.proof_trace.as_mut() {
-                        t.record(df, inf);
-                    }
+                let (role, target) = self.facts.pair(pair);
+                let inf = Inference {
+                    rule: ElRule::FactInheritance,
+                    premise_facts: vec![
+                        DerivedFact::Sub(c, d),
+                        DerivedFact::Exist(d, role, target),
+                    ],
+                    axiom_refs: vec![],
+                };
+                if let Some(t) = self.proof_trace.as_mut() {
+                    t.record(DerivedFact::Exist(c, role, target), inf);
                 }
             }
-            if self.push_fact(inherited).is_some() {
+            if self.push_fact_impl(c, pair, None) {
                 self.phase2d_facts_inherited += 1;
             }
         }
@@ -2318,53 +2488,97 @@ impl WorklistEngine {
         // chain's r1 in r1's super-roles, and every fact2 = (d, r2',
         // T) whose sub is the new subsumer `d`, derive (A, sup, T)
         // when the chain matches.
-        if !self.rules.chain_axioms.is_empty() {
-            let head_facts: Vec<ExistentialFact> = self.facts_by_target[c.index() as usize]
-                .iter()
-                .map(|&i| self.facts[i])
-                .collect();
-            let tail_facts: Vec<ExistentialFact> = self.facts_by_sub[d.index() as usize]
-                .iter()
-                .map(|&i| self.facts[i])
-                .collect();
-            for chain_idx in 0..self.rules.chain_axioms.len() {
-                let (r1, r2, sup) = self.rules.chain_axioms[chain_idx];
-                for head in &head_facts {
-                    if !self.is_sub_role(head.role, r1) {
-                        continue;
-                    }
-                    for tail in &tail_facts {
-                        if !self.is_sub_role(tail.role, r2) {
-                            continue;
+        if !self.chains_local
+            && !self.rules.chain_axioms.is_empty()
+            && !self.facts.with_target(c).is_empty()
+            && !self.facts.pairs_of(d).is_empty()
+        {
+            self.fire_chains_across(c, d);
+        }
+    }
+
+    /// The chain rule for a new `c ⊑ d`: heads `(A, r1', c)` with tails `(d, r2', T)`.
+    ///
+    /// Every matching head meets every matching tail, and nearly all of the products are
+    /// known facts.  So the tails are turned into pairs once per chain, each head's `sub`
+    /// tests them against its own set, and a `sub` that comes back under another role is
+    /// skipped: its first turn left nothing to add.
+    fn fire_chains_across(&mut self, c: ClassId, d: ClassId) {
+        let heads = self.facts.with_target(c).to_vec();
+        let tails = self.facts.pairs_of(d).to_vec();
+        let mut head_roles: Vec<RoleId> = heads.iter().map(|&(_, r)| r).collect();
+        head_roles.sort_unstable_by_key(|r| r.index());
+        head_roles.dedup();
+        let tail_roles: Vec<RoleId> = self
+            .facts
+            .first_per_role(d)
+            .into_iter()
+            .map(|f| f.role)
+            .collect();
+        // Distinct derived pairs, and for each the tail it came from first (for proofs).
+        let mut derived: Vec<PairId> = Vec::new();
+        let mut from_tail: Vec<PairId> = Vec::new();
+        for chain_idx in 0..self.rules.chain_axioms.len() {
+            let (r1, r2, sup) = self.rules.chain_axioms[chain_idx];
+            if !tail_roles.iter().any(|&r| self.is_sub_role(r, r2))
+                || !head_roles.iter().any(|&r| self.is_sub_role(r, r1))
+            {
+                continue;
+            }
+            derived.clear();
+            from_tail.clear();
+            let mut matching_tails = 0u64;
+            let mut seen_pairs: hashbrown::HashSet<PairId> = hashbrown::HashSet::new();
+            // Two tails can only give the same pair if they differ in the role alone.
+            let several_roles = tail_roles.len() > 1;
+            for &tail in &tails {
+                if !self.is_sub_role(self.facts.pair(tail).0, r2) {
+                    continue;
+                }
+                matching_tails += 1;
+                let pair = self.chain_lift.get(&mut self.facts, sup, tail);
+                if !several_roles || seen_pairs.insert(pair) {
+                    derived.push(pair);
+                    from_tail.push(tail);
+                }
+            }
+            let mut seen_subs: hashbrown::HashSet<ClassId> = hashbrown::HashSet::new();
+            for &(sub, role) in &heads {
+                if !self.is_sub_role(role, r1) {
+                    continue;
+                }
+                // The work clock counts every product; a push counts itself.
+                self.work += matching_tails;
+                if head_roles.len() > 1 && !seen_subs.insert(sub) {
+                    continue;
+                }
+                let missing: Vec<usize> = (0..derived.len())
+                    .filter(|&i| !self.facts.has(sub, derived[i]))
+                    .collect();
+                self.work -= missing.len() as u64;
+                for i in missing {
+                    // Proof: Exist(A,r1,C) + Sub(C,D) + Exist(D,r2,T) ⟹ Exist(A,sup,T)
+                    if self.record_proofs {
+                        let (tail_role, target) = self.facts.pair(from_tail[i]);
+                        let ax_ref = self
+                            .proof_trace
+                            .as_ref()
+                            .and_then(|t| t.chain_axiom_axiom.get(chain_idx).copied().flatten())
+                            .map(AxiomRef);
+                        let inf = Inference {
+                            rule: ElRule::RoleChainSubsumer,
+                            premise_facts: vec![
+                                DerivedFact::Exist(sub, role, c),
+                                DerivedFact::Sub(c, d),
+                                DerivedFact::Exist(d, tail_role, target),
+                            ],
+                            axiom_refs: ax_ref.into_iter().collect(),
+                        };
+                        if let Some(t) = self.proof_trace.as_mut() {
+                            t.record(DerivedFact::Exist(sub, sup, target), inf);
                         }
-                        // Proof: Exist(A,r1,C) + Sub(C,D) + Exist(D,r2,T) ⟹ Exist(A,sup,T)
-                        if self.record_proofs
-                            && !self.seen_facts.contains(&(head.sub, sup, tail.target))
-                        {
-                            let ax_ref = self
-                                .proof_trace
-                                .as_ref()
-                                .and_then(|t| t.chain_axiom_axiom.get(chain_idx).copied().flatten())
-                                .map(AxiomRef);
-                            let inf = Inference {
-                                rule: ElRule::RoleChainSubsumer,
-                                premise_facts: vec![
-                                    DerivedFact::Exist(head.sub, head.role, head.target),
-                                    DerivedFact::Sub(c, d),
-                                    DerivedFact::Exist(d, tail.role, tail.target),
-                                ],
-                                axiom_refs: ax_ref.into_iter().collect(),
-                            };
-                            if let Some(t) = self.proof_trace.as_mut() {
-                                t.record(DerivedFact::Exist(head.sub, sup, tail.target), inf);
-                            }
-                        }
-                        self.push_fact(ExistentialFact {
-                            sub: head.sub,
-                            role: sup,
-                            target: tail.target,
-                        });
                     }
+                    self.push_fact_impl(sub, derived[i], None);
                 }
             }
         }
@@ -2382,8 +2596,7 @@ impl WorklistEngine {
     fn fire_inverse_func_merge(&mut self, fact: ExistentialFact) {
         let mut out: Vec<(ExistentialFact, ExistentialFact)> = Vec::new();
         if let Some(partners) = self.rules.inverse_func_partners.get(&fact.role) {
-            for &gidx in &self.facts_by_sub[fact.target.index() as usize] {
-                let g = self.facts[gidx];
+            for g in self.facts.of_sub(fact.target) {
                 if partners
                     .binary_search_by_key(&g.role.index(), |r| r.index())
                     .is_ok()
@@ -2393,8 +2606,12 @@ impl WorklistEngine {
             }
         }
         if let Some(partners) = self.rules.inverse_func_partners_rev.get(&fact.role) {
-            for &hidx in &self.facts_by_target[fact.sub.index() as usize] {
-                let h = self.facts[hidx];
+            for &(sub, role) in self.facts.with_target(fact.sub) {
+                let h = ExistentialFact {
+                    sub,
+                    role,
+                    target: fact.sub,
+                };
                 if partners
                     .binary_search_by_key(&h.role.index(), |r| r.index())
                     .is_ok()
@@ -2443,8 +2660,7 @@ impl WorklistEngine {
                     continue;
                 }
                 let mut picked: Vec<ClassId> = Vec::new();
-                for &fi in &self.facts_by_sub[x.index() as usize] {
-                    let f = self.facts[fi];
+                for f in self.facts.of_sub(x) {
                     let t = f.target;
                     if !self.role_super_bitset[f.role.index() as usize].contains(s.index() as usize)
                         || body.is_some_and(|b| t != b && !self.subsumers.contains(t, b))
@@ -2504,8 +2720,7 @@ impl WorklistEngine {
         }
     }
 
-    fn process_fact(&mut self, idx: usize) {
-        let fact = self.facts[idx];
+    fn process_fact(&mut self, fact: ExistentialFact) {
         if !self.rules.inv_exists_by_role.is_empty() {
             self.fire_nominal_inverse_exists(fact);
         }
@@ -2526,7 +2741,7 @@ impl WorklistEngine {
             for b_key in derived {
                 // Proof (R15, coarse): premise is the triggering Exist;
                 // ABox path axioms are included when abox_path is available.
-                if self.record_proofs && !self.seen_facts.contains(&(fact.sub, fact.role, b_key)) {
+                if self.record_proofs && !self.facts.contains(fact.sub, fact.role, b_key) {
                     let ax_refs: Vec<AxiomRef> = self
                         .proof_trace
                         .as_ref()
@@ -2597,7 +2812,7 @@ impl WorklistEngine {
         // clausifier).
         // Snapshot the super-role slice to release the immutable borrow on
         // `self.role_super` before the `enqueue_subsumer` mutable calls inside.
-        let role_supers_snap: Vec<RoleId> = supers_of(&self.role_super, fact.role).to_vec();
+        let role_supers_snap: Vec<RoleId> = effects_of(&self.role_effects, fact.role).to_vec();
         for super_role in &role_supers_snap {
             // Domain axiom: every class with fact.sub as a subsumer
             // (including fact.sub itself) gains the domain.
@@ -2772,89 +2987,96 @@ impl WorklistEngine {
             if role_in_r1 {
                 // This fact is the head; pair with tails whose sub
                 // is a subsumer of fact.target.
-                let target_subs = target_subsumers.clone();
-                for sub in &target_subs {
-                    let tail_idxs = self.facts_by_sub[sub.index() as usize].clone();
-                    for tidx in tail_idxs {
-                        let tail = self.facts[tidx];
-                        if self.is_sub_role(tail.role, r2) {
-                            if self.record_proofs
-                                && !self.seen_facts.contains(&(fact.sub, sup, tail.target))
-                            {
-                                let ax_ref = self
-                                    .proof_trace
-                                    .as_ref()
-                                    .and_then(|t| {
-                                        t.chain_axiom_axiom.get(chain_idx).copied().flatten()
-                                    })
-                                    .map(AxiomRef);
-                                let inf = Inference {
-                                    rule: ElRule::RoleChainFact,
-                                    premise_facts: vec![
-                                        DerivedFact::Exist(fact.sub, fact.role, fact.target),
-                                        DerivedFact::Exist(tail.sub, tail.role, tail.target),
-                                    ],
-                                    axiom_refs: ax_ref.into_iter().collect(),
-                                };
-                                if let Some(t) = self.proof_trace.as_mut() {
-                                    t.record(DerivedFact::Exist(fact.sub, sup, tail.target), inf);
-                                }
-                            }
-                            self.push_fact(ExistentialFact {
-                                sub: fact.sub,
-                                role: sup,
-                                target: tail.target,
-                            });
+                let mut derived: Vec<PairId> = Vec::new();
+                let mut from_tail: Vec<(ClassId, PairId)> = Vec::new();
+                let tail_classes = if self.chains_local {
+                    std::slice::from_ref(&fact.target)
+                } else {
+                    &target_subsumers[..]
+                };
+                for &sub in tail_classes {
+                    derived.clear();
+                    from_tail.clear();
+                    for i in 0..self.facts.pairs_of(sub).len() {
+                        let tail = self.facts.pairs_of(sub)[i];
+                        if !self.is_sub_role(self.facts.pair(tail).0, r2) {
+                            continue;
                         }
+                        let pair = self.chain_lift.get(&mut self.facts, sup, tail);
+                        if self.facts.has(fact.sub, pair) {
+                            self.work += 1;
+                        } else {
+                            derived.push(pair);
+                            from_tail.push((sub, tail));
+                        }
+                    }
+                    for (&pair, &(tail_sub, tail)) in derived.iter().zip(&from_tail) {
+                        // Two tails that differ in the role only give the same pair.
+                        if self.facts.has(fact.sub, pair) {
+                            self.work += 1;
+                            continue;
+                        }
+                        if self.record_proofs {
+                            let (tail_role, target) = self.facts.pair(tail);
+                            let ax_ref = self
+                                .proof_trace
+                                .as_ref()
+                                .and_then(|t| t.chain_axiom_axiom.get(chain_idx).copied().flatten())
+                                .map(AxiomRef);
+                            let inf = Inference {
+                                rule: ElRule::RoleChainFact,
+                                premise_facts: vec![
+                                    DerivedFact::Exist(fact.sub, fact.role, fact.target),
+                                    DerivedFact::Exist(tail_sub, tail_role, target),
+                                ],
+                                axiom_refs: ax_ref.into_iter().collect(),
+                            };
+                            if let Some(t) = self.proof_trace.as_mut() {
+                                t.record(DerivedFact::Exist(fact.sub, sup, target), inf);
+                            }
+                        }
+                        self.push_fact_impl(fact.sub, pair, None);
                     }
                 }
             }
             if role_in_r2 {
                 // This fact is the tail; pair with heads whose
                 // target has fact.sub as a subsumer.
-                let candidates = candidates.clone();
-                let mut head_targets: Vec<ClassId> = candidates;
-                head_targets.push(fact.sub);
-                for cand in head_targets {
-                    let head_idxs = self.facts_by_target[cand.index() as usize].clone();
-                    for hidx in head_idxs {
-                        let head_fact = self.facts[hidx];
-                        if self.is_sub_role(head_fact.role, r1) {
-                            if self.record_proofs
-                                && !self.seen_facts.contains(&(head_fact.sub, sup, fact.target))
-                            {
-                                let ax_ref = self
-                                    .proof_trace
-                                    .as_ref()
-                                    .and_then(|t| {
-                                        t.chain_axiom_axiom.get(chain_idx).copied().flatten()
-                                    })
-                                    .map(AxiomRef);
-                                let inf = Inference {
-                                    rule: ElRule::RoleChainFact,
-                                    premise_facts: vec![
-                                        DerivedFact::Exist(
-                                            head_fact.sub,
-                                            head_fact.role,
-                                            head_fact.target,
-                                        ),
-                                        DerivedFact::Exist(fact.sub, fact.role, fact.target),
-                                    ],
-                                    axiom_refs: ax_ref.into_iter().collect(),
-                                };
-                                if let Some(t) = self.proof_trace.as_mut() {
-                                    t.record(
-                                        DerivedFact::Exist(head_fact.sub, sup, fact.target),
-                                        inf,
-                                    );
-                                }
-                            }
-                            self.push_fact(ExistentialFact {
-                                sub: head_fact.sub,
-                                role: sup,
-                                target: fact.target,
-                            });
+                // Looked up at the first head: without one there is no such fact, and its
+                // pair would only take space (chains × tails of them).
+                let mut pair: Option<PairId> = None;
+                for &cand in candidates.iter().chain(std::iter::once(&fact.sub)) {
+                    // Facts added below can have `cand` as target; they get their own turn.
+                    for i in 0..self.facts.with_target(cand).len() {
+                        let (head_sub, head_role) = self.facts.with_target(cand)[i];
+                        if !self.is_sub_role(head_role, r1) {
+                            continue;
                         }
+                        let pair =
+                            *pair.get_or_insert_with(|| self.facts.pair_id(sup, fact.target));
+                        if self.facts.has(head_sub, pair) {
+                            self.work += 1;
+                            continue;
+                        }
+                        if self.record_proofs {
+                            let ax_ref = self
+                                .proof_trace
+                                .as_ref()
+                                .and_then(|t| t.chain_axiom_axiom.get(chain_idx).copied().flatten())
+                                .map(AxiomRef);
+                            let inf = Inference {
+                                rule: ElRule::RoleChainFact,
+                                premise_facts: vec![
+                                    DerivedFact::Exist(head_sub, head_role, cand),
+                                    DerivedFact::Exist(fact.sub, fact.role, fact.target),
+                                ],
+                                axiom_refs: ax_ref.into_iter().collect(),
+                            };
+                            if let Some(t) = self.proof_trace.as_mut() {
+                                t.record(DerivedFact::Exist(head_sub, sup, fact.target), inf);
+                            }
+                        }
+                        self.push_fact_impl(head_sub, pair, None);
                     }
                 }
             }
@@ -2901,9 +3123,7 @@ impl WorklistEngine {
                     // implies the merged synthetic (#700 review).
                     let body: Vec<ClassId> = prev_set.iter().copied().collect();
                     let synthetic = self.introduce_runtime_synthetic(body);
-                    if self.record_proofs
-                        && !self.seen_facts.contains(&(fact.sub, fact.role, synthetic))
-                    {
+                    if self.record_proofs && !self.facts.contains(fact.sub, fact.role, synthetic) {
                         let premises: Vec<DerivedFact> = self
                             .proof_trace
                             .as_ref()
@@ -2923,14 +3143,11 @@ impl WorklistEngine {
                             t.record(DerivedFact::Exist(fact.sub, fact.role, synthetic), inf);
                         }
                     }
-                    if self
-                        .push_fact(ExistentialFact {
-                            sub: fact.sub,
-                            role: fact.role,
-                            target: synthetic,
-                        })
-                        .is_some()
-                    {
+                    if self.push_fact(ExistentialFact {
+                        sub: fact.sub,
+                        role: fact.role,
+                        target: synthetic,
+                    }) {
                         self.phase2c_sub_role_propagations += 1;
                     }
                     continue;
@@ -2955,13 +3172,9 @@ impl WorklistEngine {
                 // we already have it sorted via BTreeSet).
                 let body: Vec<ClassId> = prev_set.iter().copied().collect();
                 let synthetic = self.introduce_runtime_synthetic(body);
-                let new_fact = ExistentialFact {
-                    sub: fact.sub,
-                    role: rf,
-                    target: synthetic,
-                };
-                let dedup_key = (new_fact.sub, new_fact.role, new_fact.target);
-                if self.seen_facts.insert(dedup_key) {
+                let merged = self.facts.pair_id(rf, synthetic);
+                // Inserted without the Phase 2d fan-out.
+                if self.facts.insert(fact.sub, merged) {
                     // R21 proof: all contributing facts + functional role axiom.
                     if self.record_proofs {
                         let premises: Vec<DerivedFact> = self
@@ -2983,15 +3196,10 @@ impl WorklistEngine {
                             t.record(DerivedFact::Exist(fact.sub, rf, synthetic), inf);
                         }
                     }
-                    let new_idx = self.facts.len();
-                    self.facts.push(new_fact);
-                    self.facts_by_sub[new_fact.sub.index() as usize].push(new_idx);
-                    self.facts_by_target[new_fact.target.index() as usize].push(new_idx);
-                    self.todo_fact.push_back(new_idx);
                 }
                 // Phase 2c-redux (restored on top of Phase 2d): propagate
                 // the merged synthetic back to sub-roles X has facts on.
-                // With Phase 2d, `facts_by_sub[X]` now includes inherited
+                // With Phase 2d, `facts.of_sub(X)` now includes inherited
                 // facts from X's super-classes, so this loop has the
                 // preconditions to fire even when X doesn't directly
                 // assert the existential.
@@ -3029,18 +3237,15 @@ impl WorklistEngine {
                 // pattern Phase 2c originally used) means each emitted
                 // `(X, R_k, synthetic)` also recursively inherits to X's
                 // subclasses via Phase 2d — sound by the same witness-
-                // inheritance argument. We snapshot `facts_by_sub[fact.sub]`
+                // inheritance argument. We snapshot `facts.of_sub(fact.sub)`
                 // before iterating because `push_fact` writes into it.
-                let facts_snapshot = self.facts_by_sub[fact.sub.index() as usize].clone();
-                for other_idx in facts_snapshot {
-                    let other = self.facts[other_idx];
+                let facts_snapshot: Vec<ExistentialFact> = self.facts.of_sub(fact.sub).collect();
+                for other in facts_snapshot {
                     if !self.is_sub_role(other.role, rf) || !self.rules.is_functional(rf) {
                         continue;
                     }
                     // R22: back-prop
-                    if self.record_proofs
-                        && !self.seen_facts.contains(&(fact.sub, other.role, synthetic))
-                    {
+                    if self.record_proofs && !self.facts.contains(fact.sub, other.role, synthetic) {
                         let ax_ref = self
                             .proof_trace
                             .as_ref()
@@ -3063,7 +3268,7 @@ impl WorklistEngine {
                         role: other.role,
                         target: synthetic,
                     };
-                    if self.push_fact(prop_fact).is_some() {
+                    if self.push_fact(prop_fact) {
                         self.phase2c_sub_role_propagations += 1;
                     }
                 }
@@ -3098,9 +3303,13 @@ impl WorklistEngine {
             self.enqueue_unsat(d);
         }
         // Every fact with c as its target makes its source unsat.
-        if let Some(fact_idxs) = Some(self.facts_by_target[c.index() as usize].clone()) {
-            for fidx in fact_idxs {
-                let fact = self.facts[fidx];
+        {
+            for (sub, role) in self.facts.with_target(c).to_vec() {
+                let fact = ExistentialFact {
+                    sub,
+                    role,
+                    target: c,
+                };
                 // Proof (R24): (D,r,C), C ⊑ ⊥ ⟹ D ⊑ ⊥
                 if self.record_proofs {
                     let di = fact.sub.index() as usize;
@@ -3165,6 +3374,11 @@ fn supers_of(role_super: &[Box<[RoleId]>], r: RoleId) -> &[RoleId] {
         .map_or(&[], |b| b.as_ref())
 }
 
+/// The entry of `r` in [`WorklistEngine::role_effects`].
+fn effects_of(role_effects: &[Box<[RoleId]>], r: RoleId) -> &[RoleId] {
+    supers_of(role_effects, r)
+}
+
 /// Subsumer closure: for each class `C`, the set of named classes
 /// `D` such that `C ⊑ D` is entailed by the EL-fragment subset of
 /// the input ontology.
@@ -3177,127 +3391,100 @@ fn supers_of(role_super: &[Box<[RoleId]>], r: RoleId) -> &[RoleId] {
 #[derive(Debug, Clone)]
 /// Row-major square boolean matrix over class ids, with a **size-adaptive
 /// representation**: a dense `Vec<FixedBitSet>` (each row `n` bits) when the
-/// class universe is small — O(1) `contains`, the fast path the EL niche relies
-/// on — and a sparse `Vec<HashSet<u32>>` (per-row set) when `n` is large, where
-/// a dense `n × n`-bit matrix would cost tens–hundreds of GB (e.g. ORE giants
-/// with 148k–981k classes). Semantically identical either way; row iteration is
-/// **ascending** in both (matching `FixedBitSet::ones()`) so callers/output are
-/// byte-identical across representations.
+/// class universe is small, and one [`Row`] per class above
+/// [`IdMatrix::DENSE_MAX`], where most rows hold a handful of ids and a full
+/// `n × n`-bit matrix costs both memory and the time to scan it.  Semantically
+/// identical either way; row iteration is **ascending** in both (matching
+/// `FixedBitSet::ones()`) so callers/output are byte-identical across
+/// representations.
 enum IdMatrix {
     Dense(Vec<FixedBitSet>),
-    Sparse(Vec<hashbrown::HashSet<u32>>),
+    Rows(Vec<Row>),
 }
 
 impl IdMatrix {
-    /// Dense whenever the full `n × n`-bit matrix stays modest; sparse above.
-    /// The threshold keeps every EL/Horn corpus ontology (thousands of classes)
-    /// dense — a dense row is a single cache-friendly bit-test — and only the
-    /// giant SROIQ `TBox`es cross into the sparse (memory-bounded) rep.
-    const DENSE_MAX: usize = 50_000;
+    /// Up to here a dense row is at most 1 KB (16 cache lines) and the whole
+    /// matrix 8 MB, so the branch-free bit test wins.
+    const DENSE_MAX: usize = 8192;
+    /// Up to here a long row becomes a bitset at once (at most 6 KB); above, only
+    /// when the bitset is no larger than the hash set it replaces.
+    const LONG_ROWS_ARE_BITS_MAX: usize = 50_000;
 
     fn with_capacity(n: usize) -> Self {
         if n <= Self::DENSE_MAX {
-            let mut rows = Vec::with_capacity(n);
-            for _ in 0..n {
-                rows.push(FixedBitSet::with_capacity(n));
-            }
-            IdMatrix::Dense(rows)
+            IdMatrix::Dense(vec![FixedBitSet::with_capacity(n); n])
         } else {
-            IdMatrix::Sparse(vec![hashbrown::HashSet::default(); n])
+            IdMatrix::Rows(vec![Row::default(); n])
         }
     }
 
     /// Insert `j` into row `i`; return `true` iff it was newly added.
     fn insert(&mut self, i: usize, j: u32) -> bool {
         match self {
-            IdMatrix::Dense(rows) => !rows[i].put(j as usize),
-            IdMatrix::Sparse(rows) => rows[i].insert(j),
+            IdMatrix::Dense(rows) => {
+                let n = rows.len();
+                let bits = &mut rows[i];
+                if j as usize >= bits.len() {
+                    bits.grow(n.max(j as usize + 1));
+                }
+                !bits.put(j as usize)
+            }
+            IdMatrix::Rows(rows) => {
+                let n = rows.len();
+                rows[i].insert(j, n, Self::LONG_ROWS_ARE_BITS_MAX)
+            }
         }
     }
 
     fn contains(&self, i: usize, j: u32) -> bool {
         match self {
-            IdMatrix::Dense(rows) => rows
-                .get(i)
-                .is_some_and(|bs| (j as usize) < bs.len() && bs.contains(j as usize)),
-            IdMatrix::Sparse(rows) => rows.get(i).is_some_and(|s| s.contains(&j)),
+            // `FixedBitSet::contains` is false past the end of the row.
+            IdMatrix::Dense(rows) => rows.get(i).is_some_and(|bs| bs.contains(j as usize)),
+            IdMatrix::Rows(rows) => rows.get(i).is_some_and(|r| r.contains(j)),
         }
     }
 
     fn row_len(&self, i: usize) -> usize {
         match self {
             IdMatrix::Dense(rows) => rows.get(i).map_or(0, |bs| bs.count_ones(..)),
-            IdMatrix::Sparse(rows) => rows.get(i).map_or(0, hashbrown::HashSet::len),
+            IdMatrix::Rows(rows) => rows.get(i).map_or(0, Row::len),
         }
     }
 
     /// Row `i`'s members in **ascending** id order (matches `FixedBitSet::ones()`
     /// for both reps, so output stays deterministic / byte-identical).
     fn row_ascending(&self, i: usize) -> Vec<u32> {
-        match self {
-            IdMatrix::Dense(rows) => rows.get(i).map_or_else(Vec::new, |bs| {
-                bs.ones()
-                    .map(|x| u32::try_from(x).expect("class id fits in u32"))
-                    .collect()
-            }),
-            IdMatrix::Sparse(rows) => rows.get(i).map_or_else(Vec::new, |s| {
-                let mut v: Vec<u32> = s.iter().copied().collect();
-                v.sort_unstable();
-                v
-            }),
-        }
+        row_minus_all(self, i, &[])
     }
 
     /// #688: the members of row `a` that are NOT in row `b`, **ascending** (the
-    /// order of [`Self::row_ascending`]).  Dense rows are compared a word at a
-    /// time; sparse rows fall back to a filtered scan.  A missing row `a` is
-    /// empty; a missing row `b` subtracts nothing.
+    /// order of [`Self::row_ascending`]).  A missing row `a` is empty; a missing
+    /// row `b` subtracts nothing.
     fn row_minus(&self, a: usize, b: usize) -> Vec<u32> {
+        row_minus_all(self, a, &[(self, b)])
+    }
+
+    fn row_ref(&self, i: usize) -> RowRef<'_> {
         match self {
-            IdMatrix::Dense(rows) => {
-                let Some(ra) = rows.get(a) else {
-                    return Vec::new();
-                };
-                let wb: &[usize] = rows.get(b).map_or(&[], FixedBitSet::as_slice);
-                let mut out = Vec::new();
-                for (wi, &w) in ra.as_slice().iter().enumerate() {
-                    // `grow_to` widens every dense row together, so the rows have
-                    // the same word count; the `0` arm is defensive.
-                    let mut m = w & !wb.get(wi).copied().unwrap_or(0);
-                    while m != 0 {
-                        let bit = m.trailing_zeros() as usize;
-                        out.push(
-                            u32::try_from(wi * usize::BITS as usize + bit)
-                                .expect("class id fits in u32"),
-                        );
-                        m &= m - 1;
-                    }
-                }
-                out
-            }
-            IdMatrix::Sparse(_) => {
-                let mut v = self.row_ascending(a);
-                v.retain(|&j| !self.contains(b, j));
-                v
-            }
+            IdMatrix::Dense(rows) => rows
+                .get(i)
+                .map_or(RowRef::Short(&[]), |b| RowRef::Bits(b.as_slice())),
+            IdMatrix::Rows(rows) => rows.get(i).map_or(RowRef::Short(&[]), Row::as_ref),
         }
     }
 
-    /// Grow to at least `needed` rows. Dense rows also widen to `needed` bits;
-    /// sparse rows carry no width, so this only appends empty rows.
+    /// Grow to at least `needed` rows.  A runtime synthetic calls this once each,
+    /// so existing rows are not widened here: an insert widens its own row.
     fn grow_to(&mut self, needed: usize) {
         match self {
             IdMatrix::Dense(rows) => {
-                for bs in rows.iter_mut() {
-                    bs.grow(needed);
-                }
                 while rows.len() < needed {
                     rows.push(FixedBitSet::with_capacity(needed));
                 }
             }
-            IdMatrix::Sparse(rows) => {
-                while rows.len() < needed {
-                    rows.push(hashbrown::HashSet::default());
+            IdMatrix::Rows(rows) => {
+                if rows.len() < needed {
+                    rows.resize_with(needed, Row::default);
                 }
             }
         }
@@ -3314,51 +3501,16 @@ struct QueuedPairs {
 }
 
 /// #688: the members of `base`'s row `a` that are in none of the `minus`
-/// rows, ascending.  Word-parallel when every matrix is dense; otherwise a
-/// filtered scan.  [`IdMatrix::row_minus`] is the one-matrix case.
+/// rows, ascending.  [`IdMatrix::row_minus`] is the one-matrix case.
 fn row_minus_all(base: &IdMatrix, a: usize, minus: &[(&IdMatrix, usize)]) -> Vec<u32> {
-    let dense_rows: Option<Vec<&[usize]>> = minus
-        .iter()
-        .map(|(m, r)| match m {
-            IdMatrix::Dense(rows) => Some(rows.get(*r).map_or(&[][..], FixedBitSet::as_slice)),
-            IdMatrix::Sparse(_) => None,
-        })
-        .collect();
-    if let (IdMatrix::Dense(rows), Some(sub)) = (base, dense_rows) {
-        {
-            let Some(ra) = rows.get(a) else {
-                return Vec::new();
-            };
-            let mut out = Vec::new();
-            for (wi, &w) in ra.as_slice().iter().enumerate() {
-                let mut m = w;
-                for r in &sub {
-                    m &= !r.get(wi).copied().unwrap_or(0);
-                }
-                while m != 0 {
-                    let bit = m.trailing_zeros() as usize;
-                    out.push(
-                        u32::try_from(wi * usize::BITS as usize + bit)
-                            .expect("class id fits in u32"),
-                    );
-                    m &= m - 1;
-                }
-            }
-            out
-        }
-    } else {
-        let mut v = base.row_ascending(a);
-        v.retain(|&j| !minus.iter().any(|(m, r)| m.contains(*r, j)));
-        v
-    }
+    let minus: SmallVec<[RowRef<'_>; 2]> = minus.iter().map(|&(m, r)| m.row_ref(r)).collect();
+    base.row_ref(a).minus(&minus)
 }
 
 #[derive(Debug, Clone)]
 #[allow(clippy::struct_field_names)] // `subsumers: IdMatrix` inside `Subsumers` is the clearest name
 pub struct Subsumers {
-    /// Size-adaptive `subsumers[i] ∋ j` iff `class_i ⊑ class_j`. Dense for the
-    /// small (EL/Horn) common case; sparse for giant SROIQ `TBox`es where a dense
-    /// `n × n`-bit matrix would be tens–hundreds of GB. See [`IdMatrix`].
+    /// `subsumers[i] ∋ j` iff `class_i ⊑ class_j`. See [`IdMatrix`] for the storage.
     subsumers: IdMatrix,
     /// Bit i set iff `class_i ⊑ ⊥`.
     unsatisfiable: FixedBitSet,
@@ -8357,10 +8509,10 @@ mod tests {
     #[test]
     fn id_matrix_dense_and_sparse_are_semantically_identical() {
         // The corpus FP=0/MISSED=0 gate only exercises the DENSE path (every
-        // fixture is < DENSE_MAX classes), so pin the SPARSE path's semantics
+        // fixture is < DENSE_MAX classes), so pin the per-row path's semantics
         // directly against dense: same insert-return, contains, row_ascending.
         let mut dense = IdMatrix::Dense(vec![FixedBitSet::with_capacity(10); 10]);
-        let mut sparse = IdMatrix::Sparse(vec![hashbrown::HashSet::default(); 10]);
+        let mut sparse = IdMatrix::Rows(vec![Row::default(); 10]);
         // Insert the same edges (out of order, with duplicates) into both.
         let edges = [(1u32, 7u32), (1, 3), (1, 7), (4, 0), (1, 3), (9, 2)];
         for &(i, j) in &edges {
@@ -8463,6 +8615,327 @@ mod tests {
         assert!(!concept_is_provably_bot(min0_bot, &pool), "≥0 r.⊥ is ⊤");
     }
 
+    /// [`WorklistEngine::chains_local`] changes the order of derivation, not the closure.
+    /// Random hierarchies with late subsumptions (defined classes), sub-roles, a transitive
+    /// role and a chain.
+    /// Sabotage: skipping the head side or the tail side of the chain rule in
+    /// `process_fact`, or the inheritance in `process_subsumer`, fails here.
+    #[test]
+    fn local_chains_compute_the_same_closure() {
+        use std::fmt::Write as _;
+        let mut seed: u64 = 0x1234_5678_9abc_def1;
+        let mut next = move |below: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % below
+        };
+        let run = |internal: &InternalOntology, local: bool| {
+            let role_super_map = build_role_super(internal);
+            let (rules, tseitin, total) = collect_el_rules(internal, &role_super_map);
+            let mut engine = WorklistEngine::new(
+                internal.vocabulary.num_classes(),
+                total,
+                rules,
+                tseitin,
+                freeze_role_super(&role_super_map),
+                false,
+                None,
+            );
+            assert!(engine.chains_local);
+            engine.chains_local = local;
+            engine.seed(internal);
+            engine.run();
+            let mut facts: Vec<(u32, u32, u32)> = engine
+                .facts
+                .iter()
+                .map(|f| (f.sub.index(), f.role.index(), f.target.index()))
+                .collect();
+            facts.sort_unstable();
+            let unsat: Vec<usize> = engine.subsumers.unsatisfiable.ones().collect();
+            (closure_rows(&engine.subsumers, total), unsat, facts)
+        };
+        let roles = ["p", "q", "r", "s"];
+        let mut chained = 0;
+        for _ in 0..60 {
+            let mut src = format!(
+                "{HEADER}Ontology(TransitiveObjectProperty(:p) SubObjectPropertyOf(:q :p) \
+                 SubObjectPropertyOf(ObjectPropertyChain(:r :p) :s) \
+                 SubObjectPropertyOf(ObjectPropertyChain(:p :s) :q)\n"
+            );
+            for _ in 0..34 {
+                let (a, b, c) = (next(14), next(14), next(14));
+                let role = roles[usize::try_from(next(4)).expect("fits")];
+                let some = format!("ObjectSomeValuesFrom(:{role} :C{b})");
+                let _ = match next(9) {
+                    0..=2 => writeln!(src, "SubClassOf(:C{a} :C{b})"),
+                    3..=5 => writeln!(src, "SubClassOf(:C{a} {some})"),
+                    6 => writeln!(src, "SubClassOf({some} :C{c})"),
+                    7 => writeln!(
+                        src,
+                        "EquivalentClasses(:C{a} ObjectIntersectionOf(:C{c} {some}))"
+                    ),
+                    _ => writeln!(
+                        src,
+                        "DisjointClasses(:C{a} ObjectIntersectionOf(:C{b} :C{c}))"
+                    ),
+                };
+            }
+            src.push(')');
+            let internal = parse_internal(&src);
+            let (local, all) = (run(&internal, true), run(&internal, false));
+            assert_eq!(local, all, "{src}");
+            chained += usize::from(all.2.len() > 40);
+        }
+        assert!(chained > 20, "only {chained} ontologies derived many facts");
+    }
+
+    fn prepared_engine(internal: &InternalOntology) -> WorklistEngine {
+        let role_super_map = build_role_super(internal);
+        let (rules, tseitin, total) = collect_el_rules(internal, &role_super_map);
+        let role_super = freeze_role_super(&role_super_map);
+        let n = internal.vocabulary.num_classes();
+        WorklistEngine::new(n, total, rules, tseitin, role_super, false, None)
+    }
+
+    /// Closure rows, unsatisfiable classes and existential facts, all sorted.
+    type Derived = (Vec<(usize, u32)>, Vec<usize>, Vec<(u32, u32, u32)>);
+
+    /// What the engine derives as configured, and with every chain joined at once.  Both run
+    /// on copies of one engine, so rule order and synthetic ids are equal.
+    fn as_configured_and_joined_at_once(internal: &InternalOntology) -> (bool, Derived, Derived) {
+        let mut configured = prepared_engine(internal);
+        let local = configured.chains_local;
+        configured.seed(internal);
+        let mut at_once = configured.clone();
+        at_once.chains_local = false;
+        let run = |mut engine: WorklistEngine| {
+            engine.run();
+            let mut facts: Vec<(u32, u32, u32)> = engine
+                .facts
+                .iter()
+                .map(|f| (f.sub.index(), f.role.index(), f.target.index()))
+                .collect();
+            facts.sort_unstable();
+            let unsat = engine.subsumers.unsatisfiable.ones().collect();
+            let rows = closure_rows(&engine.subsumers, engine.num_total_classes);
+            (rows, unsat, facts)
+        };
+        (local, run(configured), run(at_once))
+    }
+
+    fn shuffled(axioms: &[String], next: &mut impl FnMut(u64) -> u64) -> String {
+        let mut axioms = axioms.to_vec();
+        for i in (1..axioms.len()).rev() {
+            axioms.swap(i, usize::try_from(next(i as u64 + 1)).expect("fits"));
+        }
+        format!("{HEADER}Ontology({})", axioms.join("\n"))
+    }
+
+    fn xorshift(mut seed: u64) -> impl FnMut(u64) -> u64 {
+        move |below| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % below
+        }
+    }
+
+    /// The rules that read arrival order ([`order_is_free`]) keep the old order.
+    /// Sabotage: dropping `poisoned_roles` or `disjunctions_by_class` from the gate fails.
+    #[test]
+    fn order_dependent_rules_keep_the_chain_order() {
+        let poisoned = "ObjectPropertyDomain(:s owl:Nothing)
+            SubObjectPropertyOf(ObjectPropertyChain(:p :q) :s)
+            SubClassOf(:M ObjectSomeValuesFrom(:q :T))
+            SubClassOf(:A ObjectSomeValuesFrom(:p :M))
+            ObjectPropertyDomain(:z :H)
+            SubObjectPropertyOf(:s :z)
+            SubClassOf(:X :A)";
+        let union = "SubClassOf(ObjectSomeValuesFrom(:s :C) :E)
+            SubClassOf(:B ObjectUnionOf(:G :H))
+            SubClassOf(:D ObjectSomeValuesFrom(:q :C))
+            SubObjectPropertyOf(ObjectPropertyChain(:p :q) :s)
+            SubClassOf(:G ObjectSomeValuesFrom(:p :D))
+            DisjointClasses(:B :E)
+            SubClassOf(:H ObjectSomeValuesFrom(:p :A))
+            SubClassOf(ObjectSomeValuesFrom(:s :F) :E)
+            SubClassOf(:A ObjectSomeValuesFrom(:q :F))";
+        let functional = "FunctionalObjectProperty(:p)
+            SubClassOf(:A ObjectSomeValuesFrom(:p :B))";
+        let at_least = "SubClassOf(ObjectMinCardinality(2 :p) :A)";
+        let mut next = xorshift(0x0bad_cafe_1234_5678);
+        for src in [poisoned, union, functional, at_least] {
+            let axioms: Vec<String> = src.lines().map(str::to_owned).collect();
+            for _ in 0..60 {
+                let src = shuffled(&axioms, &mut next);
+                let internal = parse_internal(&src);
+                let (local, configured, at_once) = as_configured_and_joined_at_once(&internal);
+                assert_eq!(configured, at_once, "{src}");
+                assert!(!local, "{src}");
+            }
+        }
+        // The subclass gets the domain of a poisoned role's super-role.
+        for _ in 0..60 {
+            let axioms: Vec<String> = poisoned.lines().map(str::to_owned).collect();
+            let internal = parse_internal(&shuffled(&axioms, &mut next));
+            let closure = saturate(&internal);
+            assert!(closure.contains(class(&internal, "X"), class(&internal, "H")));
+        }
+    }
+
+    /// [`order_is_free`] lists every rule that reads arrival order: over a mix of all the
+    /// constructs the saturator lowers, the engine as configured derives what it derives
+    /// with every chain joined at once.
+    #[test]
+    fn chain_order_does_not_matter_where_the_gate_allows_it() {
+        let mut next = xorshift(0x5a7u64 << 32 | 0x1f2e_3d4c);
+        let mut local_runs = 0;
+        for round in 0..240 {
+            let n = 6 + next(8);
+            let mut axioms: Vec<String> = [
+                "SubObjectPropertyOf(ObjectPropertyChain(:p :q) :s)",
+                "SubObjectPropertyOf(:r :p)",
+                "SubClassOf(:C0 ObjectSomeValuesFrom(:r :C1))",
+                "SubClassOf(:C1 ObjectSomeValuesFrom(:q :C2))",
+            ]
+            .map(str::to_owned)
+            .to_vec();
+            for _ in 0..(16 + next(16)) {
+                let (a, b, c) = (next(n), next(n), next(n));
+                let role = ["p", "q", "r", "s", "z"][usize::try_from(next(5)).expect("fits")];
+                let some = format!("ObjectSomeValuesFrom(:{role} :C{b})");
+                axioms.push(match next(26) {
+                    0..=3 => format!("SubClassOf(:C{a} :C{b})"),
+                    4..=8 => format!("SubClassOf(:C{a} {some})"),
+                    9..=10 => format!("SubClassOf({some} :C{c})"),
+                    11 => format!("EquivalentClasses(:C{a} ObjectIntersectionOf(:C{c} {some}))"),
+                    12 => format!("SubClassOf(ObjectIntersectionOf(:C{a} :C{b}) :C{c})"),
+                    13 => format!("DisjointClasses(:C{a} :C{b})"),
+                    14 => format!("SubObjectPropertyOf(:{role} :z)"),
+                    15 => format!("ObjectPropertyDomain(:{role} :C{a})"),
+                    16 => format!("ObjectPropertyRange(:{role} :C{a})"),
+                    17 => format!("InverseObjectProperties(:{role} :i)"),
+                    18 => format!("InverseFunctionalObjectProperty(:{role})"),
+                    19 => format!("SubClassOf(:C{a} ObjectHasValue(:{role} :a{}))", next(3)),
+                    20 => format!("SubClassOf(ObjectHasValue(:{role} :a{}) :C{a})", next(3)),
+                    21 => format!("SubClassOf(:C{a} ObjectMaxCardinality(1 :{role}))"),
+                    22 => format!(
+                        "ObjectPropertyAssertion(:{role} :a{} :a{}) ClassAssertion(:C{a} :a0)",
+                        next(3),
+                        next(3)
+                    ),
+                    23 => format!("SubClassOf(:C{a} ObjectAllValuesFrom(:{role} :C{b}))"),
+                    24 => format!("SubClassOf(ObjectAllValuesFrom(:{role} :C{b}) :C{a})"),
+                    _ => format!("SubClassOf(:C{a} ObjectAllValuesFrom(:{role} ObjectOneOf(:a0)))"),
+                });
+            }
+            // One in four each, so that most ontologies stay on the free side.
+            for (k, special) in [
+                "TransitiveObjectProperty(:p)".to_owned(),
+                "ObjectPropertyDomain(:s owl:Nothing)".to_owned(),
+                format!(
+                    "SubClassOf(:C{} ObjectUnionOf(:C{} :C{}))",
+                    next(n),
+                    next(n),
+                    next(n)
+                ),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                if next(4) == 0 || (k == 0 && round % 2 == 0) {
+                    axioms.push(special);
+                }
+            }
+            let src = shuffled(&axioms, &mut next);
+            let internal = parse_internal(&src);
+            let (local, configured, at_once) = as_configured_and_joined_at_once(&internal);
+            assert_eq!(configured, at_once, "local={local} {src}");
+            local_runs += usize::from(local && at_once.2.len() > 15);
+        }
+        assert!(local_runs > 60, "only {local_runs} runs used local chains");
+    }
+
+    /// Every pair id belongs to a fact.  Tails of a chain without a head used to get one per
+    /// chain: `k` chains and `k` tails took `k²`.
+    /// Sabotage: looking the pair up before the heads in `process_fact` fails.
+    #[test]
+    fn chains_without_heads_take_no_pair_ids() {
+        use std::fmt::Write as _;
+        let k = 24;
+        for heads in ["", "SubClassOf(:B ObjectSomeValuesFrom(:p :A))"] {
+            let mut src = format!("{HEADER}Ontology({heads}\n");
+            for i in 0..k {
+                let _ = writeln!(
+                    src,
+                    "SubObjectPropertyOf(ObjectPropertyChain(:p :q) :s{i}) \
+                     SubClassOf(:A ObjectSomeValuesFrom(:q :T{i}))"
+                );
+            }
+            src.push(')');
+            let internal = parse_internal(&src);
+            for local in [true, false] {
+                let mut engine = prepared_engine(&internal);
+                engine.chains_local = local;
+                engine.seed(&internal);
+                engine.run();
+                let used: HashSet<(RoleId, ClassId)> =
+                    engine.facts.iter().map(|f| (f.role, f.target)).collect();
+                assert_eq!(
+                    engine.facts.pair_count(),
+                    used.len(),
+                    "{heads} local={local}"
+                );
+                let derived = if heads.is_empty() { 0 } else { 1 + k * k };
+                assert_eq!(used.len(), k + derived);
+            }
+        }
+    }
+
+    /// Long lists take the partner lookup: same conjunctions, same order as testing each.
+    /// Sabotage: dropping the sort, or indexing only new entries past `SCAN_MAX`, fails.
+    #[test]
+    fn conjunction_index_finds_what_a_scan_finds() {
+        let id = ClassId::new;
+        let hub = id(0);
+        // Two and three bodies in either position, the hub alone, and the hub twice.
+        let mut bodies: Vec<Vec<ClassId>> = vec![vec![hub], vec![hub, hub]];
+        for k in 0..60u32 {
+            bodies.push(match k % 3 {
+                0 => vec![hub, id(1 + (k * 7) % 20)],
+                1 => vec![id(1 + (k * 5) % 20), hub],
+                _ => vec![id(1 + k % 20), hub, id(1 + (k * 3) % 20)],
+            });
+        }
+        bodies.push(vec![id(1), id(2)]);
+        let bodies_of = |i: usize| &bodies[i][..];
+        let index = ConjunctionIndex::new(30, bodies.len(), bodies_of);
+        assert!(!index.by_partner.is_empty());
+        for c in 0..30u32 {
+            let mut subsumers = IdMatrix::with_capacity(30);
+            subsumers.insert(c as usize, 0);
+            for e in 1..=20 {
+                if (e * 11 + c) % 4 == 0 {
+                    subsumers.insert(c as usize, e);
+                }
+            }
+            for d in subsumers.row_ascending(c as usize) {
+                let want: Vec<usize> = (0..bodies.len())
+                    .filter(|&i| bodies[i].contains(&id(d)))
+                    .filter(|&i| {
+                        bodies[i]
+                            .iter()
+                            .all(|b| subsumers.contains(c as usize, b.index()))
+                    })
+                    .collect();
+                let mut got = index.complete(id(d), id(c), &subsumers, bodies_of);
+                got.dedup();
+                assert_eq!(got, want, "c={c} d={d}");
+            }
+        }
+    }
+
     #[test]
     fn id_matrix_with_capacity_picks_rep_by_size() {
         assert!(matches!(
@@ -8471,7 +8944,7 @@ mod tests {
         ));
         assert!(matches!(
             IdMatrix::with_capacity(IdMatrix::DENSE_MAX + 1),
-            IdMatrix::Sparse(_)
+            IdMatrix::Rows(_)
         ));
     }
 
@@ -8918,9 +9391,9 @@ Ontology(<http://rustdl.test/seedroute>\n\
         engine.run();
         let universe = engine.num_total_classes;
         let mut facts: Vec<(u32, u32, u32)> = engine
-            .seen_facts
+            .facts
             .iter()
-            .map(|&(s, r, t)| (s.index(), r.index(), t.index()))
+            .map(|f| (f.sub.index(), f.role.index(), f.target.index()))
             .collect();
         facts.sort_unstable();
         let fact_seq = engine
@@ -9130,7 +9603,7 @@ Ontology(<http://rustdl.test/seedroute>\n\
         };
         for &(n, grown) in &[(1usize, 3usize), (7, 70), (64, 64), (65, 130), (150, 200)] {
             let mut dense = IdMatrix::with_capacity(n);
-            let mut sparse = IdMatrix::Sparse(vec![hashbrown::HashSet::default(); n]);
+            let mut sparse = IdMatrix::Rows(vec![Row::default(); n]);
             for phase in 0..2 {
                 let width = if phase == 0 { n } else { grown };
                 for _ in 0..(width * 4) {
@@ -9174,7 +9647,7 @@ Ontology(<http://rustdl.test/seedroute>\n\
                 if dense {
                     IdMatrix::with_capacity(n)
                 } else {
-                    IdMatrix::Sparse(vec![hashbrown::HashSet::default(); n])
+                    IdMatrix::Rows(vec![Row::default(); n])
                 }
             };
             let mut ms = [mk(true), mk(true), mk(true), mk(false), mk(false)];
@@ -11333,7 +11806,7 @@ Ontology(<http://rustdl.test/p2ac/test>
     }
 
     /// Phase 2d canary: fact-on-subclass inheritance materializes
-    /// `(A, R, T)` on `facts_by_sub[A]` when `A ⊑ B` and B has a
+    /// `(A, R, T)` on `facts.of_sub(A)` when `A ⊑ B` and B has a
     /// `(B, R, T)` existential fact. Asserts both the materialized
     /// fact and the `phase2d_facts_inherited` counter.
     ///
@@ -11367,7 +11840,7 @@ Ontology(<http://rustdl.test/p2d/test>
         let internal = convert_ontology(&set_onto).expect("canary lowers");
 
         // Mirror saturate() inline so we retain ownership of the engine
-        // and can inspect its internal facts_by_sub + counter.
+        // and can inspect its internal facts + counter.
         let n = internal.vocabulary.num_classes();
         let role_super_map = build_role_super(&internal);
         let (rules, tseitin, num_total_classes) = collect_el_rules(&internal, &role_super_map);
@@ -11393,14 +11866,8 @@ Ontology(<http://rustdl.test/p2d/test>
             .class_id("http://rustdl.test/p2d/B")
             .expect("B declared");
 
-        let a_facts: Vec<ExistentialFact> = engine.facts_by_sub[a.index() as usize]
-            .iter()
-            .map(|&idx| engine.facts[idx])
-            .collect();
-        let b_facts: Vec<ExistentialFact> = engine.facts_by_sub[b.index() as usize]
-            .iter()
-            .map(|&idx| engine.facts[idx])
-            .collect();
+        let a_facts: Vec<ExistentialFact> = engine.facts.of_sub(a).collect();
+        let b_facts: Vec<ExistentialFact> = engine.facts.of_sub(b).collect();
 
         assert!(
             !b_facts.is_empty(),
@@ -11413,7 +11880,7 @@ Ontology(<http://rustdl.test/p2d/test>
                 .iter()
                 .any(|f| f.role == b_fact.role && f.target == b_fact.target),
             "Phase 2d should have inherited B's existential fact onto A's \
-             facts_by_sub. a_facts={a_facts:?} b_facts={b_facts:?}"
+             facts. a_facts={a_facts:?} b_facts={b_facts:?}"
         );
         assert!(
             engine.phase2d_facts_inherited > 0,
@@ -11431,7 +11898,7 @@ Ontology(<http://rustdl.test/p2d/test>
     /// `r_k`, `r_l` all sharing functional super `r_func`. The Phase 2c
     /// inner loop fires after Phase 2a's emission on the 2nd, 3rd, 4th
     /// fact arrivals (each grows the `merged_atom_set`, emits the
-    /// merged synthetic on `r_func`, then iterates `facts_by_sub[Subject]`
+    /// merged synthetic on `r_func`, then iterates `facts.of_sub(Subject)`
     /// to propagate the synthetic onto sibling sub-roles).
     ///
     /// We assert `phase2c_sub_role_propagations > 0` after `engine.run()`.

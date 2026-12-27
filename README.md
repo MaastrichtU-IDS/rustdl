@@ -61,11 +61,17 @@ individuals**, **disjointness**, and complex (anonymous **Manchester**)
 **class-expression** satisfiability / entailment / instances — all sound, each
 reporting an `incomplete` flag.
 
+**SWRL rules** are applied by every command as DL-safe rules: their variables range over
+the named individuals. Class, object property, `sameAs`, `differentFrom` and most data
+property atoms are supported; see
+[the design](docs/superpowers/specs/2026-12-27-swrl-rules-design.md).
+
 **Sound under-approximation (dropped *and reported*, never an error):** any axiom
 the conversion can't represent — the narrow datatype tail (nested composite
 ranges like `DataComplementOf(DataUnionOf(…))`, `∀` / range / cardinality *over* a
 union or complement, unparseable / cross-datatype literals), plus `HasKey`, SWRL
-rules, unresolved `Import`s (rustdl never loads an imported ontology: merge the
+rules with a built-in atom or a data variable that more than one atom uses,
+unresolved `Import`s (rustdl never loads an imported ontology: merge the
 import closure first, e.g. `robot merge`, and remove the `Import` declarations),
 and other unsupported constructs. Reasoning proceeds over the supported
 fragment; the dropped axioms are surfaced as a count-by-kind diagnostic

@@ -254,12 +254,20 @@ Two non-structural surfaces claim completeness with `incomplete: false`:
 `inferred_object_property_values` (every axiom inside the ABox saturator's
 edge-complete whitelist and no extension probe ran) and `same_individuals` (the
 told + functional-merge seed returned alone). Both now also require that nothing
-was dropped: the whitelist and the seed only see the converted axioms, and a SWRL
-rule or an unresolved `Import` can entail an edge or an equality. Pinned by
+was dropped: the whitelist and the seed only see the converted axioms, and a dropped
+SWRL rule or an unresolved `Import` can entail an edge or an equality. Pinned by
 `crates/owl-dl-reasoner/tests/dropped_axiom_gates.rs` (one drop of each of four
 kinds) and `crates/owl-dl-cli/tests/dropped_axiom_signals_cli.rs`.
 `different_individuals`' `incomplete` means only a cut and makes no completeness
 claim; `individuals --json` carries `dropped` beside it.
+
+## SWRL rules
+
+Applied rules are ordinary axioms of the converted ontology, so every gate reads them like
+any other axiom and no condition was added. Where `classify` answers from the ontology
+without its rules (`InternalOntology::beside_rules`), its consistency signals are those of the
+check with the rules. A rule that is dropped is in `dropped`. Pinned by
+`crates/owl-dl-cli/tests/swrl_rules_cli.rs` and `crates/owl-dl-cli/tests/swrl_rule_dropped_cli.rs`.
 
 ## Structural property surfaces (#389, #390)
 

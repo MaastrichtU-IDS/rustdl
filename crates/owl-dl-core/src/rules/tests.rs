@@ -175,6 +175,7 @@ fn rules_over_unconnected_individuals_are_inert_when_they_collapse_to_tautologie
         ("SubClassOf(:A ObjectOneOf(:b))", 1),
         ("HasKey(:A (:p) ())", 1),
         ("SubObjectPropertyOf(owl:topObjectProperty :p)", 1),
+        ("SubObjectPropertyOf(:p owl:topObjectProperty)", 0),
     ] {
         let l = lowered(&format!("{typed}{uberon} {extra}"));
         assert_eq!(l.summary.applied, applied, "{extra}");

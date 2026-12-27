@@ -7,6 +7,14 @@ All notable changes to rustdl are documented here. Format is based on
 ## [Unreleased]
 
 ### Added
+- SWRL rules are applied, by every command and in every input syntax, as DL-safe rules: their
+  variables range over the named individuals. Class, object property, `sameAs`,
+  `differentFrom` and data property atoms are supported. A rule with a built-in atom, or
+  with a data variable that more than one atom uses, is still dropped as a whole and
+  counted in `dropped` with its reason, as is a rule that would become more than
+  `RUSTDL_RULE_GROUNDING_MAX` axioms (default 100,000; `0` drops every rule that says
+  something). On an ontology with many individuals or nominals, applying rules can take much longer
+  than skipping them did.
 - [`rustdl finite-model`](docs/finite-model.md) searches bounded domains and independently
   checks witnesses for consistency, class satisfiability and failed subsumption.
 - `rustdl finite-model --write-certificate` saves a checked model as a versioned JSON

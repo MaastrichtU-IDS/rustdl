@@ -183,13 +183,20 @@ fn is_annotation<A: ForIRI>(c: &C<A>) -> bool {
     )
 }
 
+fn is_universal<A: ForIRI>(ope: &OPE<A>) -> bool {
+    let (OPE::ObjectProperty(p) | OPE::InverseObjectProperty(p)) = ope;
+    p.0.as_ref() == OWL_TOP_OBJECT_PROPERTY
+}
+
 fn scan<A: ForIRI>(src: &SetOntology<A>) -> Facts<A> {
     let mut walk = Walk::new(Scan::default());
     let mut declared = HashSet::new();
     let (mut nominal, mut nominal_in_tbox, mut connected) = (false, false, false);
     for ac in src {
-        // An annotation names no individual of the domain.
-        if is_annotation(&ac.component) {
+        // An annotation names no individual of the domain, and `p ⊑ ⊤` says nothing.
+        if is_annotation(&ac.component)
+            || matches!(&ac.component, C::SubObjectPropertyOf(a) if is_universal(&a.sup))
+        {
             continue;
         }
         walk.component(&ac.component);

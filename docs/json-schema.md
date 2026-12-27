@@ -478,8 +478,10 @@ it. `unencoded_chain_block_sats` is the #712 count, as in `consistent --json`.
 decision (the guard alone, as before #732); `=report` runs it and prints its verdict on stderr without acting on it. The three
 fields were added without a `schema_version` bump. The routes the structural closure ignores are listed in
 `structural_gaps` (#389/#390), with `object-dropped-axioms` / `data-dropped-axioms`
-whenever conversion dropped anything (#579: e.g. a SWRL rule `r(?x,?y) -> s(?x,?y)`
-entails `r ⊑ s`, which the closure misses). `dropped` (#579, no `schema_version`
+whenever conversion dropped anything (#579), and with `object-rules` / `data-rules` where a
+SWRL rule was applied and the ontology has a nominal or the universal role outside its
+assertions (then a rule `r(?x,?y) -> s(?x,?y)` can entail `r ⊑ s`, which the closure misses).
+`property-values` lists `data-rules` whenever a rule was applied, as a rule can add a data value. `dropped` (#579, no `schema_version`
 bump) lists the drops by kind.
 
 ## `individuals --json`
@@ -550,7 +552,7 @@ the datatype is `rdf:langString`, #72); no entailment probe.
 (the latter is always `false`: the passthrough runs no probe to cut; what it
 ignores is in `structural_gaps`). Object values' `incomplete` is `true` iff:
 conversion dropped an axiom (#579: `dropped` non-empty; the whitelist sees only
-converted axioms, and a dropped SWRL rule or unresolved `Import` can entail an
+converted axioms, and a dropped rule or unresolved `Import` can entail an
 edge); OR the ontology contains an axiom outside `object_property_edge_complete`'s
 whitelist — the sound over-approximation of the ABox saturator's OWN
 genuinely edge-complete fragment (NOT `analyze_fragment`'s `PureEl`/`Horn`,

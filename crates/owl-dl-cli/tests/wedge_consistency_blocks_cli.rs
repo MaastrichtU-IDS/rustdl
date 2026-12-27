@@ -303,7 +303,12 @@ fn scoped_pair2_keeps_transient_verification_trigger() {
                 ("RUSTDL_WEDGE_BLOCK_MEMO", cache),
             ];
             for cmd in ["consistent", "classify", "realize"] {
-                let v = json_env(&[cmd, "--json", &path], &flags);
+                let mut args = vec![cmd, "--json", &path];
+                if cmd == "classify" {
+                    // A pair cut by the clock on a busy machine changes the count.
+                    args.extend(["--pair-timeout-ms", "0"]);
+                }
+                let v = json_env(&args, &flags);
                 if cmd != "realize" {
                     assert_eq!(v["consistent"], true, "{cmd}: {v}");
                 }

@@ -18,6 +18,18 @@ All notable changes to rustdl are documented here. Format is based on
   functional role. The pairs were quadratic in those classes: 141.6 million on
   `ore_ont_10621` and `ore_ont_11270`, which ran out of memory at 8 GB. The hypertableau
   now looks a pair up by role and value, with the same meaning.
+- `classify --pair-timeout-ms 0` now removes the time limit from every probe. The
+  defined-superclass sweep and the same-tier pass kept a 200 ms limit, so a busy
+  machine could report `incomplete: true` with "hit the 0 ms per-pair timeout".
+  The library (`None`) and Python defaults are unchanged.
+- Mark the classes that require an empty filler as empty whichever engine proved
+  the filler empty, also when the two complex-disjointness runs are merged. This
+  finds classes that classification missed before, on a busy machine with
+  `incomplete: false` (#836).
+- Find empty classes when an inverse rule starts at a blocked witness or
+  returns to two differently labelled targets through the same role (#876).
+- Find empty classes when blocking hides a nested witness needed by an
+  inverse rule, a disjunction, a parent label or a longer return path (#876).
 - Preserve local witnesses when a joint rule follows one extra edge on the
   trigger or the return path to prove a class empty (#876).
 - Before retrying with weaker blocking guards at the parent scan limit, check

@@ -106,7 +106,7 @@ result.direct_subsumers("http://ex.org/Sub")                   # -> list[str]
 
 # Tune the budgets (ms) — each cut pair defaults to "not subsumed" (sound); 0 disables a bound:
 rustdl.classify("ontology.ofn", per_pair_timeout_ms=25, global_timeout_ms=30000)
-rustdl.classify("ontology.ofn", per_pair_timeout_ms=0, global_timeout_ms=0)   # unbounded = complete
+rustdl.classify("ontology.ofn", per_pair_timeout_ms=0, global_timeout_ms=0)   # no time limit (in Python the sweep keeps 200 ms per probe)
 
 rustdl.is_consistent("ontology.ofn")   # -> bool
 rustdl.debug("ontology.ofn")           # consistency + root/derived unsat + justifications + repairs
@@ -438,7 +438,8 @@ still holds; pairs not decided in time default to "not subsumed", never a false
 one):
 
 - `--pair-timeout-ms N` — cap each pairwise tableau probe (default 5; `0` =
-  unbounded). Good for pathological SROIQ where a few pairs never terminate.
+  no time limit per pair; node caps and trusted wedge `Sat` answers can still leave the result
+  incomplete). Good for pathological SROIQ where a few pairs never terminate.
 - `--global-timeout-ms N` — a budget for the whole classify (`0` = unbounded),
   counted from the start of parsing: each probe is cut at the smaller of the
   per-pair and global budgets, so total probing can't grow with the pair count.

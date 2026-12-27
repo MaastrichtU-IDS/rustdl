@@ -14,6 +14,10 @@ All notable changes to rustdl are documented here. Format is based on
   query without a search.
 
 ### Fixed
+- `classify --pair-timeout-ms 0` now removes the time limit from every probe. The
+  defined-superclass sweep and the same-tier pass kept a 200 ms limit, so a busy
+  machine could report `incomplete: true` with "hit the 0 ms per-pair timeout".
+  The library (`None`) and Python defaults are unchanged.
 - Mark the classes that require an empty filler as empty whichever engine proved
   the filler empty, also when the two complex-disjointness runs are merged. This
   finds classes that classification missed before, on a busy machine with

@@ -185,6 +185,9 @@ pub enum ConceptExpr {
 /// `ConceptId` regardless of operand order or repetition.
 #[derive(Default, Debug)]
 pub struct ConceptPool {
+    /// A class that every named individual has (the marker of the SWRL rule lowering).
+    /// Absorption triggers on it last.
+    pub common_class: Option<ClassId>,
     by_id: Vec<ConceptExpr>,
     by_expr: HashMap<ConceptExpr, ConceptId>,
     /// Phase 3c: cached `ConceptId` of `ConceptExpr::Bot`. Populated at most
@@ -213,6 +216,7 @@ pub struct ConceptPool {
 impl Clone for ConceptPool {
     fn clone(&self) -> Self {
         Self {
+            common_class: self.common_class,
             by_id: self.by_id.clone(),
             by_expr: self.by_expr.clone(),
             bot_id_cache: self.bot_id_cache.clone(),

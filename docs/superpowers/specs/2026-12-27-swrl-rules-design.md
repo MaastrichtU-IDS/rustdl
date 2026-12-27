@@ -90,7 +90,7 @@ and so fails the test.
 **Instances no model needs** (`rules/reach.rs`). Grounding `z` in
 `r(x,y), s(y,z) → t(x,z)` writes axioms for every named individual, though most have no incoming
 `s`. Suppose the ontology and the rules have no nominal, key, `Self`, reflexive role, universal
-role or `differentFrom` in a body. Let `E` be the edges between names that an assertion or a rule
+role or `differentFrom` in a body, and count over no composed role. Let `E` be the edges between names that an assertion or a rule
 head accounts for, closed under the role hierarchy, and let `Q` be an equivalence on names with
 the asserted equalities, those of rule heads, and, for a role `s` that is counted or below a
 counted one, all `s`-neighbours of one name. Take a model `I` and unravel it: one root for each
@@ -115,6 +115,30 @@ of both (which interprets the individuals) with a counter-model of `C ⊑ D` for
 also provides the ontology without its rules (`InternalOntology::beside_rules`), and `classify`,
 once the consistency check with the rules has passed, classifies that. An ontology with rules over
 a nominal-free TBox therefore costs one more consistency check, and keeps its fragment.
+`sat` and `subclass` on named classes do the same; there the consistency check with the rules is
+the lazy one (#369), and it runs after a negative answer too, because a counter-model without
+the rules does not show the whole consistent.
+
+**Listings.** An axiom `C ≡ {a, …}` is no nominal for these shortcuts if `C` occurs nowhere else
+but in a declaration, in `C(a)` for a listed `a`, and as the whole left side of a `SubClassOf`.
+Take a model in which the axiom is replaced by the assertions `C(a), …` and make `C` the set of
+the listed individuals: the other axioms with `C` hold of a smaller `C` too, so this is a model
+of the axiom. Only `C ⊑ D` can then depend on the rules, through the types of `a, …`. So
+`subclass` and `sat` leave the rules out for every other class, and the ontology is classified without its rules only if no role edge, possible equality or rule
+instance meets a listed individual (`Reach::apart`): their parts of a model can then be taken
+from a model without the rules. RO has one such axiom and 25 rules; its `Self` leaves the second
+part open, so only the queries gain.
+
+**Rules cut at a grounded variable.** The fold of a body normally goes on from a grounded
+variable to all its neighbours. In a cycle through that variable this needs a second grounded
+variable. The planner also tries the fold that stops there, where each neighbour states its
+own atom with the individual (`∃r.{a}`). For `ore_ont_8250` (one such rule, 62 individuals) this
+writes 1,054 axioms instead of 65,348.
+
+**What makes the engines split.** Two shapes made the tableau branch on every individual: a filler
+with a negation (`differentFrom`), now first restricted to the successors of its role
+(`∃r⁻.⊤`, implied); and a rule axiom absorbed on the class of all named individuals although it
+had a more specific trigger (`ConceptPool::common_class` is now the last choice).
 
 ## What stays dropped (the whole rule, with the reason)
 

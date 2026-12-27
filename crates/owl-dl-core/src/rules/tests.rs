@@ -313,10 +313,7 @@ fn conversion_reports_what_the_lowering_did() {
         }
     );
     assert_eq!(o.dropped.total(), 1);
-    let plain = o
-        .beside_rules
-        .as_ref()
-        .expect("no nominal, no universal role");
+    let plain = o.beside_rules().expect("no nominal, no universal role");
     assert_eq!(plain.dropped, o.dropped);
     assert!(plain.vocabulary.classes().all(|(_, c)| !is_rule_iri(c)));
     // An id means the same in both.
@@ -335,7 +332,7 @@ fn conversion_reports_what_the_lowering_did() {
              DLSafeRule(Body(ClassAtom(:A ?x)) Head(ClassAtom(:B ?x)))"
         )));
         let o = convert_ontology(&src).unwrap();
-        assert!(o.beside_rules.is_none(), "{link}");
+        assert!(o.beside_rules().is_none(), "{link}");
     }
 }
 
@@ -450,5 +447,88 @@ fn the_instances_written_are_those_some_model_needs() {
         "DLSafeRule(Body(SameIndividualAtom(:a :b)) Head(ClassAtom(:A :c)))",
     ] {
         assert_eq!(with(extra), ["a", "b", "c", "d"], "{extra}");
+    }
+}
+
+/// A cycle through the head's object is cut by grounding that one variable: the rule is linear
+/// in the individuals (`ore_ont_8250` wrote 65,348 axioms for one such rule, quadratic).
+#[test]
+fn a_cycle_through_a_grounded_variable_is_cut_there() {
+    let count = |n: usize| {
+        let names: String = (0..n)
+            .map(|i| format!("ClassAssertion(ObjectOneOf(:i{i}) :i{i}) "))
+            .collect();
+        let l = lowered(&format!(
+            "{names} DLSafeRule(Body(ObjectPropertyAtom(:p ?x ?y) ObjectPropertyAtom(:q ?y ?z) \
+             ObjectPropertyAtom(:r ?x ?w) ObjectPropertyAtom(:s ?w ?z)) \
+             Head(ObjectPropertyAtom(:t ?x ?z)))"
+        ));
+        assert_eq!(l.summary.applied, 1);
+        l.origins.len()
+    };
+    let step = count(5) - count(4);
+    assert!(step <= 10, "{step} axioms for one more individual");
+    assert_eq!(count(9) - count(5), 4 * step);
+}
+
+/// `differentFrom` in a filler is asked of role successors only, and no rule of the lowering is
+/// triggered by the class that every individual has if it has another trigger.
+#[test]
+fn a_rule_does_not_split_on_every_individual() {
+    let src = parse(&rule(
+        "ClassAssertion(ObjectOneOf(:a) :a) ClassAssertion(:A :b) \
+         DLSafeRule(Body(ObjectPropertyAtom(:r ?x ?y) ObjectPropertyAtom(:s ?x ?z) \
+         DifferentIndividualsAtom(?y ?z)) Head(ClassAtom(:B ?x)))",
+    ));
+    let mut o = convert_ontology(&src).unwrap();
+    let named = o.concepts.common_class.expect("the marker class");
+    let axioms = crate::nnf_axioms(&mut o);
+    let tbox = crate::absorb(&axioms, &mut o.concepts);
+    assert!(tbox.concept_rules.iter().all(|r| r.trigger != named));
+    assert!(!tbox.concept_rules.is_empty());
+}
+
+/// `C ≡ {a, b}` with `C` used nowhere else says `C(a), C(b)`: the shortcuts stay on (`ro`). Any
+/// use of `C` that a smaller `C` could break turns them off; a rule that may meet `a` leaves
+/// open only what is above `C`.
+#[test]
+fn a_listing_of_individuals_is_no_nominal() {
+    let convert = |more: &str| {
+        let src = parse(&rule(&format!(
+            "EquivalentClasses(:C ObjectOneOf(:a :b)) ClassAssertion(:C :a) SubClassOf(:C :D) \
+             ObjectPropertyAssertion(:r :x :y) {more} \
+             DLSafeRule(Body(ObjectPropertyAtom(:r ?u ?v)) Head(ClassAtom(:B ?v)))"
+        )));
+        convert_ontology(&src).unwrap()
+    };
+    assert!(convert("").beside_rules().is_some());
+    for more in [
+        "SubClassOf(:E :C)",
+        "SubClassOf(:E ObjectSomeValuesFrom(:r :C))",
+        "SubClassOf(ObjectComplementOf(:C) :E)",
+        "ClassAssertion(:C :x)",
+        "ClassAssertion(ObjectComplementOf(:C) :x)",
+        "ObjectPropertyRange(:r :C)",
+        "EquivalentClasses(:C ObjectOneOf(:x))",
+        "SubClassOf(:E ObjectOneOf(:a))",
+        "DLSafeRule(Body(ObjectPropertyAtom(:r ?u ?v)) Head(ClassAtom(:C ?v)))",
+    ] {
+        assert!(convert(more).beside.is_none(), "{more}");
+    }
+    for more in [
+        "ObjectPropertyAssertion(:r :x :a)",
+        "ObjectPropertyAssertion(:s :a :x)",
+        "SameIndividual(:a :x)",
+        "DLSafeRule(Body(ClassAtom(:B ?v)) Head(ClassAtom(:E ?v)))",
+        "DLSafeRule(Body(ObjectPropertyAtom(:r ?u ?v)) Head(ObjectPropertyAtom(:s ?u :a)))",
+        "SubClassOf(:E ObjectHasSelf(:s))",
+        "DLSafeRule(Body(ObjectPropertyAtom(:r ?u ?v)) Head(SameIndividualAtom(?u :a)))",
+    ] {
+        let o = convert(more);
+        assert!(o.beside_rules().is_none(), "{more}");
+        let id = |c: &str| o.vocabulary.class_id(&format!("http://e/{c}"));
+        assert!(o.beside_rules_for(id("C")).is_none(), "{more}");
+        assert!(o.beside_rules_for(id("B")).is_some(), "{more}");
+        assert!(o.beside_rules_for(None).is_some(), "{more}");
     }
 }

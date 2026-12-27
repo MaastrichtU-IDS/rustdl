@@ -5487,8 +5487,8 @@ fn classify_top_down_internal_impl(
     }
 
     // SWRL rules that say nothing about classes in a consistent ontology: classify it
-    // without them (`InternalOntology::beside_rules`).
-    if let Some(plain) = &internal.beside_rules {
+    // without them (`InternalOntology::beside_rules()`).
+    if let Some(plain) = internal.beside_rules() {
         return classify_beside_rules(internal, &closure, global_deadline, || {
             classify_top_down_internal_impl(plain, per_pair_timeout, global_deadline, None)
         });

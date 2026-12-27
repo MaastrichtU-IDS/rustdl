@@ -3575,13 +3575,16 @@ fn convert_ontology_inner<A: ForIRI>(
         .map_or_else(Vocabulary::new, |plain| plain.vocabulary.clone());
     let mut out = convert_rule_free(&lowered.ontology, vocabulary)?;
     out.rules = lowered.summary;
+    out.concepts.common_class = out.vocabulary.class_id(&crate::rules::named_class_iri());
     // A cut conversion need not hold every axiom of the ontology.
     if let Some(mut plain) = beside.take_if(|_| !conversion_cut()) {
         plain.rules = lowered.summary;
         for reason in &lowered.dropped {
             plain.dropped.record(reason.clone());
         }
-        out.beside_rules = Some(std::sync::Arc::new(plain));
+        out.beside = Some(std::sync::Arc::new(plain));
+        let ids = lowered.beside_except.iter();
+        out.beside_except = ids.filter_map(|c| out.vocabulary.class_id(&c.0)).collect();
     }
     for reason in lowered.dropped {
         out.dropped.record(reason);

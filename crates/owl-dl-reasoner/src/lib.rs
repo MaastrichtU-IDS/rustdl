@@ -5530,7 +5530,8 @@ fn sub_ontology(internal: &InternalOntology, idx: &[usize]) -> InternalOntology 
         complex_disjoint: internal.complex_disjoint,
         rules: internal.rules,
         // Only a batch's verdict is read, never its classes.
-        beside_rules: None,
+        beside: None,
+        beside_except: Vec::new(),
     }
 }
 
@@ -11691,6 +11692,7 @@ fn is_class_satisfiable_internal_full(
             .map(|(sat, stats, _)| (sat, stats));
     }
     let closure = class_query_guard(&internal)?;
+    let (internal, closure, ruled) = beside_rules(internal, closure, class);
     let (sat, mut stats, left) = is_class_satisfiable_keeping(internal, class_iri, closure)?;
     // #428: "unsatisfiable" may be the vacuous answer of an inconsistent KB;
     // `owl:Nothing` is unsatisfiable in every KB. Neither check sets
@@ -11698,13 +11700,41 @@ fn is_class_satisfiable_internal_full(
     // derive a clash, and the lazy check runs after a POSITIVE answer, which is
     // entailed whether or not the KB is consistent. Its wedge `Sat` only rules out
     // that the answer is vacuous; no answer rests on it.
-    let lazy = LazyCheck::run_if(!sat && class != QueryClass::Bottom, || {
-        class_query_lazy_check(&left, "is_class_satisfiable")
+    let asked = class != QueryClass::Bottom && (!sat || ruled.is_some());
+    let lazy = LazyCheck::run_if(asked, || {
+        class_query_lazy_check(ruled.as_ref().unwrap_or(&left), "is_class_satisfiable")
     })?;
     stats.consistency_undetermined = lazy.undetermined;
     // #493: the lazy check's own probe stalled, a likely bug; the answer stands.
     stats.no_verdict = lazy.no_verdict;
     Ok((sat, stats))
+}
+
+/// The ontology a named class query is asked of. When the SWRL rules can change its answer only
+/// by an inconsistency ([`InternalOntology::beside_rules_for`]), that is the ontology without
+/// them, and the one with them is returned too: whatever the answer, the lazy consistency
+/// check must run on it, since a counter-model without the rules does not show it consistent.
+fn beside_rules(
+    internal: InternalOntology,
+    closure: Option<owl_dl_saturation::Subsumers>,
+    sub: QueryClass,
+) -> (
+    InternalOntology,
+    Option<owl_dl_saturation::Subsumers>,
+    Option<QueryOntology>,
+) {
+    let id = match sub {
+        QueryClass::Named(id) => Some(id),
+        QueryClass::Top | QueryClass::Bottom => None,
+    };
+    match internal.beside_rules_for(id) {
+        Some(plain) => (
+            (**plain).clone(),
+            None,
+            Some(QueryOntology::Unprepared(Box::new(internal))),
+        ),
+        None => (internal, closure, None),
+    }
 }
 
 /// #428: the #313 inconsistency guard of the named class queries
@@ -13623,12 +13653,14 @@ fn is_subclass_of_after_guard(
 ) -> Result<(bool, QueryStats), ReasonError> {
     let sub = resolve_query_class(&internal.vocabulary, sub_iri)?;
     let sup = resolve_query_class(&internal.vocabulary, super_iri)?;
+    let (internal, closure, ruled) = beside_rules(internal, closure, sub);
     let (holds, mut stats, left) = is_subclass_of_keeping(internal, sub_iri, super_iri, closure)?;
     // #428: as in `is_class_satisfiable_internal_full`. `C ⊑ C`, `C ⊑ ⊤` and
     // `⊥ ⊑ C` hold in every KB, so they are never the vacuous answer.
     let tautology = sub == sup || subsumption_is_tautology(sub, sup);
-    let lazy = LazyCheck::run_if(holds && !tautology, || {
-        class_query_lazy_check(&left, "is_subclass_of")
+    let asked = !tautology && (holds || ruled.is_some());
+    let lazy = LazyCheck::run_if(asked, || {
+        class_query_lazy_check(ruled.as_ref().unwrap_or(&left), "is_subclass_of")
     })?;
     stats.consistency_undetermined = lazy.undetermined;
     // #493: as in `is_class_satisfiable_internal_full`.

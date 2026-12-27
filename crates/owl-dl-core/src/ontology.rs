@@ -173,10 +173,14 @@ pub struct InternalOntology {
     /// `axioms`, over names under [`crate::rules::RULE_IRI_PREFIX`].
     pub rules: crate::rules::RuleSummary,
     /// The ontology converted without its rules, when rules were applied and cannot change a
-    /// class subsumption unless they make the ontology inconsistent (no nominal in the `TBox`,
-    /// no universal role; see [`crate::rules`]). `classify` answers from it once the
-    /// ontology with the rules has passed the consistency check.
-    pub beside_rules: Option<std::sync::Arc<InternalOntology>>,
+    /// class subsumption unless they make the ontology inconsistent (no nominal in the `TBox`
+    /// but in a harmless listing, no universal role; see [`crate::rules`]). `classify` and the
+    /// named class queries answer from it once the ontology with the rules has passed the
+    /// consistency check. Read it through [`Self::beside_rules`] or
+    /// [`Self::beside_rules_for`].
+    pub beside: Option<std::sync::Arc<InternalOntology>>,
+    /// Classes whose own superclasses `beside` may miss.
+    pub beside_except: Vec<ClassId>,
 }
 
 /// #645: one axiom the data-capacity fold rewrote.
@@ -196,6 +200,24 @@ impl InternalOntology {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The ontology without its rules, if that has the same class subsumptions, provided this
+    /// one is consistent.
+    #[must_use]
+    pub fn beside_rules(&self) -> Option<&std::sync::Arc<Self>> {
+        self.beside
+            .as_ref()
+            .filter(|_| self.beside_except.is_empty())
+    }
+
+    /// As [`Self::beside_rules`], for the superclasses (and satisfiability) of `sub` alone.
+    /// `None` stands for `⊤` or `⊥`.
+    #[must_use]
+    pub fn beside_rules_for(&self, sub: Option<ClassId>) -> Option<&std::sync::Arc<Self>> {
+        self.beside
+            .as_ref()
+            .filter(|_| sub.is_none_or(|c| !self.beside_except.contains(&c)))
     }
 
     #[must_use]

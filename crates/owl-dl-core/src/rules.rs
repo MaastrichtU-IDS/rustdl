@@ -40,6 +40,11 @@ pub fn is_rule_iri(iri: &str) -> bool {
     iri.starts_with(RULE_IRI_PREFIX)
 }
 
+/// The marker class that every named individual has.
+pub(crate) fn named_class_iri() -> String {
+    format!("{RULE_IRI_PREFIX}named")
+}
+
 /// Whether `iri` names a class conversion made up (a data key, or a class of the rule
 /// lowering), which no answer may show.
 #[must_use]
@@ -82,6 +87,8 @@ pub struct Lowered<A: ForIRI> {
     /// The source without its rules, when it has the same class subsumptions as the source
     /// provided the source is consistent, and some rule was applied.
     pub beside: Option<SetOntology<A>>,
+    /// Classes whose own superclasses may differ in `beside`.
+    pub beside_except: Vec<Class<A>>,
     /// Each axiom that stands for (a step of) one rule, with that rule. The assertions shared by
     /// all rules (`N(a)`, `L(a, h)`) have no entry.
     pub origins: Vec<(C<A>, AnnotatedComponent<A>)>,
@@ -127,8 +134,13 @@ struct Facts<A: ForIRI> {
     named: usize,
     index: HashMap<Individual<A>, usize>,
     declared: HashSet<IRI<A>>,
-    /// A nominal outside class assertions and rules.
+    /// A nominal outside class assertions, rules and `listings`.
     nominal_in_tbox: bool,
+    /// The axioms `C ≡ {a, …}` that say no more than `C(a), …` (see [`listings`]).
+    listings: HashSet<C<A>>,
+    listed_classes: Vec<Class<A>>,
+    /// The individuals they list.
+    listed: BTreeSet<usize>,
     nominal: bool,
     universal_role: bool,
     /// A positive object property assertion, or a key.
@@ -189,7 +201,69 @@ fn is_universal<A: ForIRI>(ope: &OPE<A>) -> bool {
     p.0.as_ref() == OWL_TOP_OBJECT_PROPERTY
 }
 
+/// `C ≡ {a, …}` as `(C, {a, …})`.
+fn as_listing<A: ForIRI>(c: &C<A>) -> Option<(&Class<A>, &Vec<Individual<A>>)> {
+    match c {
+        C::EquivalentClasses(e) => match e.0.as_slice() {
+            [CE::Class(c), CE::ObjectOneOf(is)] | [CE::ObjectOneOf(is), CE::Class(c)] => {
+                Some((c, is))
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The axioms `C ≡ {a, …}` whose class occurs nowhere else but in a declaration, in an
+/// assertion `C(a)` of a listed individual, and as the whole left side of a `SubClassOf`.
+///
+/// Such an axiom can be read as the assertions `C(a), …`: in a model of those, make `C` the
+/// set of the listed individuals. Every other axiom with `C` holds of a smaller `C` too.
+fn listings<A: ForIRI>(src: &SetOntology<A>) -> HashMap<Class<A>, HashSet<Individual<A>>> {
+    struct Uses<'a, A: ForIRI>(&'a mut HashMap<Class<A>, HashSet<Individual<A>>>);
+    impl<A: ForIRI> Visit<A> for Uses<'_, A> {
+        fn visit_class(&mut self, c: &Class<A>) {
+            self.0.remove(c);
+        }
+    }
+    let mut found: HashMap<Class<A>, HashSet<Individual<A>>> = HashMap::new();
+    let mut twice = HashSet::new();
+    for (c, is) in src.iter().filter_map(|ac| as_listing(&ac.component)) {
+        if found
+            .insert(c.clone(), is.iter().cloned().collect())
+            .is_some()
+        {
+            twice.insert(c.clone());
+        }
+    }
+    found.retain(|c, _| !twice.contains(c));
+    if found.is_empty() {
+        return found;
+    }
+    for ac in src {
+        let harmless = match &ac.component {
+            C::DeclareClass(_) => true,
+            C::ClassAssertion(a) => match &a.ce {
+                CE::Class(c) => found.get(c).is_none_or(|is| is.contains(&a.i)),
+                _ => false,
+            },
+            c => as_listing(c).is_some(),
+        };
+        if harmless {
+            continue;
+        }
+        let mut uses = Walk::new(Uses(&mut found));
+        match &ac.component {
+            C::SubClassOf(a) if matches!(a.sub, CE::Class(_)) => uses.class_expression(&a.sup),
+            c => uses.component(c),
+        }
+    }
+    found
+}
+
 fn scan<A: ForIRI>(src: &SetOntology<A>) -> Facts<A> {
+    let classes = listings(src);
+    let mut listings = HashSet::new();
     let mut walk = Walk::new(Scan::default());
     let mut declared = HashSet::new();
     let (mut nominal, mut nominal_in_tbox, mut connected) = (false, false, false);
@@ -212,22 +286,30 @@ fn scan<A: ForIRI>(src: &SetOntology<A>) -> Facts<A> {
         let seen = walk.as_mut_visit();
         if std::mem::take(&mut seen.nominal) {
             nominal = true;
-            nominal_in_tbox |= !matches!(ac.component, C::ClassAssertion(_) | C::Rule(_));
+            if as_listing(&ac.component).is_some_and(|(c, _)| classes.contains_key(c)) {
+                listings.insert(ac.component.clone());
+            } else {
+                nominal_in_tbox |= !matches!(ac.component, C::ClassAssertion(_) | C::Rule(_));
+            }
         }
     }
     let seen = walk.into_visit();
     let named = seen.named.len();
     let individuals: Vec<_> = seen.named.into_iter().chain(seen.anonymous).collect();
-    let index = individuals
+    let index: HashMap<_, _> = individuals
         .iter()
         .enumerate()
         .map(|(i, x)| (x.clone(), i))
         .collect();
+    let listed = classes.values().flatten().map(|i| index[i]).collect();
     Facts {
         individuals,
         named,
         index,
         declared,
+        listings,
+        listed_classes: classes.into_keys().collect(),
+        listed,
         nominal_in_tbox,
         nominal,
         universal_role: seen.universal_role,
@@ -362,6 +444,15 @@ pub fn lower<A: ForIRI>(src: &SetOntology<A>) -> Option<Lowered<A>> {
     }
     let beside =
         (!applied.is_empty() && !facts.nominal_in_tbox && !facts.universal_role).then_some(plain);
+    // `C ⊑ D` with `C ≡ {a, …}` depends on the types of `a, …`, which a rule that meets them
+    // can change.
+    let apart = facts.listed.is_empty()
+        || reach.is_some_and(|r| r.apart(&facts.listed, plans.iter().map(|(_, c, _)| c)));
+    let beside_except = if apart {
+        Vec::new()
+    } else {
+        facts.listed_classes.clone()
+    };
     let summary = RuleSummary {
         total: rules.len(),
         applied: applied.len(),
@@ -375,6 +466,7 @@ pub fn lower<A: ForIRI>(src: &SetOntology<A>) -> Option<Lowered<A>> {
     Some(Lowered {
         ontology,
         beside,
+        beside_except,
         origins,
         dropped,
         summary,
@@ -463,7 +555,7 @@ impl<A: ForIRI> Names<A> {
     fn new() -> Self {
         let build = Build::new();
         Self {
-            named: build.class(format!("{RULE_IRI_PREFIX}named")),
+            named: build.class(named_class_iri()),
             link: build.object_property(format!("{RULE_IRI_PREFIX}link")),
             build,
         }
@@ -879,6 +971,10 @@ struct Plan {
     /// The term the head is stated of, and whether that is the second one of a binary head.
     root: Option<Term>,
     turned: bool,
+    /// Whether the fold goes on from an individual to its other neighbours. If not, each
+    /// neighbour states its own atom with the individual, and a cycle through a grounded
+    /// variable is cut there.
+    through: bool,
     /// Axioms for one grounding, and over all of them.
     per_instance: usize,
     axioms: usize,
@@ -914,11 +1010,12 @@ fn plan<A: ForIRI>(c: &Clause<A>, facts: &Facts<A>, names: &Names<A>) -> Option<
                 return None;
             }
             let ground: Vec<usize> = pick.iter().map(|&i| vars[i]).collect();
-            for &(root, turned) in &roots {
+            for (&(root, turned), through) in roots.iter().flat_map(|r| [(r, true), (r, false)]) {
                 let mut plan = Plan {
                     ground: ground.clone(),
                     root,
                     turned,
+                    through,
                     per_instance: 0,
                     axioms: 0,
                     bindings: None,
@@ -982,6 +1079,8 @@ struct Fold<'c, A: ForIRI> {
     differ: Vec<bool>,
     /// Free variables with a place in the tree, and individuals already written out.
     placed: BTreeSet<Term>,
+    /// See [`Plan::through`].
+    through: bool,
 }
 
 impl<'a, A: ForIRI> Emit<'a, A> {
@@ -1087,12 +1186,13 @@ impl<'a, A: ForIRI> Emit<'a, A> {
             classes: vec![false; c.classes.len()],
             differ: vec![false; c.differ.len()],
             placed: BTreeSet::from([root]),
+            through: plan.through,
         };
-        let mut conjuncts = self.visit(&mut fold, root)?;
+        let mut conjuncts = self.visit(&mut fold, root, true)?;
         // Body parts the head's subject does not reach.
         while let Some(t) = fold.unplaced() {
             fold.placed.insert(t);
-            let part = self.visit(&mut fold, t)?;
+            let part = self.visit(&mut fold, t, true)?;
             let link = self.link(c.rule, part);
             conjuncts.push(link);
         }
@@ -1165,6 +1265,25 @@ impl<'a, A: ForIRI> Emit<'a, A> {
 
     /// A class that contains `∃ope.(conjuncts)`. A nominal alone stays in place.
     fn exists(&mut self, rule: usize, ope: OPE<A>, mut conjuncts: Vec<CE<A>>) -> CE<A> {
+        if conjuncts
+            .iter()
+            .any(|ce| matches!(ce, CE::ObjectComplementOf(_)))
+        {
+            // A negation makes the filler's axiom a disjunction. Only an `ope`-successor needs
+            // it, so ask for that first: else it splits on every individual.
+            let back = match &ope {
+                OPE::ObjectProperty(p) => OPE::InverseObjectProperty(p.clone()),
+                OPE::InverseObjectProperty(p) => OPE::ObjectProperty(p.clone()),
+            };
+            let thing = self.names.thing();
+            conjuncts.push(self.define(
+                rule,
+                CE::ObjectSomeValuesFrom {
+                    ope: back,
+                    bce: Box::new(thing),
+                },
+            ));
+        }
         let filler = if conjuncts.len() == 1 && matches!(conjuncts[0], CE::ObjectOneOf(_)) {
             conjuncts.remove(0)
         } else {
@@ -1193,8 +1312,9 @@ impl<'a, A: ForIRI> Emit<'a, A> {
         )
     }
 
-    /// What the body says of `t` and the part of the tree below it, as a conjunction.
-    fn visit(&mut self, fold: &mut Fold<'_, A>, t: Term) -> Option<Vec<CE<A>>> {
+    /// What the body says of `t` and the part of the tree below it, as a conjunction. `top`:
+    /// `t` is where this part of the fold starts.
+    fn visit(&mut self, fold: &mut Fold<'_, A>, t: Term, top: bool) -> Option<Vec<CE<A>>> {
         let clause = fold.clause;
         let mut out = vec![match t {
             Term::Var(_) => {
@@ -1227,6 +1347,10 @@ impl<'a, A: ForIRI> Emit<'a, A> {
             }
             let inverse = *s != t;
             let other = if inverse { *s } else { *o };
+            if !fold.through && !top && matches!((t, other), (Term::Ind(_), Term::Var(_))) {
+                // Left to the variable.
+                continue;
+            }
             // `t` has its place already. An individual is a leaf wherever it occurs again.
             let open = fold.placed.insert(other);
             if matches!(other, Term::Var(_)) && !open {
@@ -1242,7 +1366,7 @@ impl<'a, A: ForIRI> Emit<'a, A> {
         for (i, inverse, other, open) in below {
             let part = match (open, other) {
                 (false, Term::Ind(j)) => vec![self.nominal(j)],
-                _ => self.visit(fold, other)?,
+                _ => self.visit(fold, other, false)?,
             };
             let ope = self.direction(&clause.roles[i].0, inverse);
             let class = self.exists(clause.rule, ope, part);

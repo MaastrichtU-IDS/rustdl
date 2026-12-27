@@ -8,6 +8,9 @@
 //! force two names to denote one individual, or an edge to carry a second role), is in
 //! `docs/superpowers/specs/2026-12-27-swrl-rules-design.md`, "Instances no model needs".
 //!
+//! A nominal in an axiom `C ≡ {a, …}` that says no more than `C(a), …` is no obstacle
+//! ([`super::listings`]).
+//!
 //! The argument covers every question that adds no equality between individuals. For one that
 //! does (`different_individuals`), see [`keep_all_instances`].
 
@@ -159,6 +162,9 @@ pub(super) fn reach<A: ForIRI>(
     let mut edges: BTreeSet<(usize, usize, usize)> = BTreeSet::new();
     let mut same = Union((0..facts.individuals.len()).collect());
     for ac in src {
+        if facts.listings.contains(&ac.component) {
+            continue;
+        }
         walk.component(&ac.component);
         match &ac.component {
             C::HasKey(_) | C::ReflexiveObjectProperty(_) => return None,
@@ -424,6 +430,42 @@ impl Reach {
             out.extend(partial);
         }
         Some(out)
+    }
+
+    /// Whether no role joins an individual of `set` to anything, none is possibly equal to
+    /// another, and none takes part in an instance of one of `clauses`.
+    pub(super) fn apart<'c, A: ForIRI + 'c>(
+        &self,
+        set: &BTreeSet<usize>,
+        mut clauses: impl Iterator<Item = &'c Clause<A>>,
+    ) -> bool {
+        let reps: BTreeSet<usize> = set.iter().map(|&i| self.rep[i]).collect();
+        let alone = self.rep.iter().filter(|r| reps.contains(r)).count() == set.len()
+            && reps.len() == set.len()
+            && reps.iter().all(|r| self.parts[&self.part[r]].len() == 1)
+            && self
+                .out
+                .iter()
+                .all(|by| by.keys().all(|x| !reps.contains(x)));
+        alone
+            && clauses.all(|c| {
+                let terms = c
+                    .classes
+                    .iter()
+                    .map(|(_, t)| *t)
+                    .chain(c.roles.iter().flat_map(|(_, s, o)| [*s, *o]))
+                    .chain(match &c.head {
+                        Head::Class(_, t) => vec![*t],
+                        Head::Role(_, s, o) | Head::Same(s, o) => vec![*s, *o],
+                        Head::Never => Vec::new(),
+                    });
+                let terms: BTreeSet<Term> = terms.collect();
+                terms.into_iter().all(|t| {
+                    let mut work = WORK;
+                    self.project(c, &[t], &mut work)
+                        .is_some_and(|found| found.iter().all(|v| !reps.contains(&v[0])))
+                })
+            })
     }
 }
 

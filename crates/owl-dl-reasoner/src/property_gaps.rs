@@ -738,7 +738,7 @@ pub(crate) fn gaps_with<A: ForIRI>(
     // subsumption cannot add an inclusion or disjointness of properties either (the same
     // argument), but they can always add a value.
     if internal.rules.applied > 0 {
-        if internal.beside_rules.is_none() {
+        if internal.beside_rules().is_none() {
             oh.insert("object-rules");
             dh.insert("data-rules");
             od.insert("object-rules");

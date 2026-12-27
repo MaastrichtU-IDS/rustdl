@@ -527,3 +527,39 @@ fn every_syntax_gives_the_same_answer() {
         assert_eq!(a, &answers[0].1, "{name}");
     }
 }
+
+/// The named class queries are asked without the rules where these cannot matter, but an
+/// ontology that the rules make inconsistent is not answered from the counter-model that the
+/// other axioms have.
+#[test]
+fn a_class_query_beside_the_rules_still_sees_their_inconsistency() {
+    let body = |disjoint: &str| {
+        format!(
+            "{disjoint} SubClassOf(:B ObjectSomeValuesFrom(:s ObjectUnionOf(:C :D)))
+             ClassAssertion(:A :a) ObjectPropertyAssertion(:r :a :b)
+             DLSafeRule(Body(ObjectPropertyAtom(:r ?x ?y) ClassAtom(:A ?x)) Head(ClassAtom(:B ?x)))"
+        )
+    };
+    let (sub, sup) = ("http://e/C", "http://e/D");
+    let good = onto(&body(""));
+    let path = good.0.to_str().unwrap();
+    let (code, out, _) = run(&["subclass", path, sub, sup]);
+    assert_eq!((code, out.trim()), (0, "no"));
+    let (code, out, _) = run(&["sat", path, sub]);
+    assert_eq!(code, 0);
+    assert!(
+        out.contains("satisfiable") && !out.contains("unsat"),
+        "{out}"
+    );
+    // `¬B` through a role and a union, so that the first, cheap checks do not see it.
+    let bad = onto(&body(
+        "SubClassOf(:A ObjectUnionOf(:C :D)) SubClassOf(:C ObjectComplementOf(:B))
+         SubClassOf(:D ObjectComplementOf(:B))",
+    ));
+    let path = bad.0.to_str().unwrap();
+    for args in [vec!["subclass", path, sub, sup], vec!["sat", path, sub]] {
+        let (code, out, err) = run(&args);
+        assert_ne!(code, 0, "{args:?}: {out}");
+        assert!(err.contains("inconsistent"), "{args:?}: {out} {err}");
+    }
+}

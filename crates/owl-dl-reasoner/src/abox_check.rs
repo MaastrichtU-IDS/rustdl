@@ -716,7 +716,8 @@ mod tests {
             capacity_folds: Vec::new(),
             complex_disjoint: None,
             rules: owl_dl_core::rules::RuleSummary::default(),
-            beside_rules: None,
+            beside: None,
+            beside_except: Vec::new(),
         };
         let prepared =
             crate::PreparedOntology::from_internal(internal).expect("empty ontology prepares");

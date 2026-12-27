@@ -610,12 +610,18 @@ fn absorb_gci(phi: ConceptId, pool: &mut ConceptPool, tbox: &mut AbsorbedTBox) {
         _ => vec![phi],
     };
 
-    // Find first disjunct of the form Not(Atomic) or Not(Nominal).
+    // Find first disjunct of the form Not(Atomic) or Not(Nominal). A class that every
+    // individual has is the last choice: its rule would branch on all of them.
     let mut chosen: Option<(usize, Trigger)> = None;
     for (i, &d) in disjuncts.iter().enumerate() {
         if let Some(t) = as_trigger(d, pool) {
-            chosen = Some((i, t));
-            break;
+            let common = matches!(t, Trigger::Class(c) if Some(c) == pool.common_class);
+            if !common || chosen.is_none() {
+                chosen = Some((i, t));
+            }
+            if !common {
+                break;
+            }
         }
     }
 

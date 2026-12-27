@@ -102,10 +102,12 @@ impl ValueDisjoint {
                     *in_axiom.entry(ax).or_default() += classes.len() as u64;
                 }
             }
+            let all: u64 = by_value.values().map(|classes| classes.len() as u64).sum();
             for (&v, classes) in by_value {
                 let own = classes.len() as u64;
                 let n = self.axioms[v as usize].iter().map(|ax| in_axiom[ax] - own);
-                reach.insert((r, v), n.sum());
+                // Axioms that share more than `v` count a partner once each.
+                reach.insert((r, v), n.sum::<u64>().min(all - own));
             }
         }
         let work: u64 = rows
@@ -355,6 +357,16 @@ mod tests {
 
     /// An engine holding the table runs the same search as one whose clause set lists the
     /// pairs: same verdict, same counters, same root labels.
+    #[test]
+    fn overlapping_axioms_do_not_multiply_the_partners() {
+        // 1,500 classes force individual 0 and 1,500 force 1, asserted distinct 17 times.
+        let facts = (0..3_000).map(|c| fact(c, 0, c % 2));
+        let different: Vec<Vec<u32>> = (2..19).map(|other| vec![0, 1, other]).collect();
+        let values = ValueDisjoint::build(facts, &different);
+        assert_eq!(values.degree(0), 1_500);
+        assert_eq!(values.pair_count(), 1_500 * 1_500);
+    }
+
     #[test]
     fn the_engine_searches_as_with_listed_clauses() {
         use crate::hyper::{HyperEngine, HyperResult};

@@ -34,7 +34,7 @@ impl SameIndividuals {
     }
 
     /// `true` iff conversion dropped an axiom (#579: `dropped` is non-empty, e.g. an
-    /// unresolved `Import` or a SWRL rule), or a probe timed out, or ANY extension
+    /// unresolved `Import` or a rule), or a probe timed out, or ANY extension
     /// probe beyond the asserted-`SameIndividual` + derived-functional-merge seed
     /// was consulted. That seed alone is sound-complete for the converted axioms; any further pairwise
     /// `consistent_with_extra` probe relies on a "consistent" (satisfiable)

@@ -433,6 +433,7 @@ fn the_instances_written_are_those_some_model_needs() {
         "SubClassOf(:A ObjectHasValue(:r :c))",
         "ClassAssertion(ObjectOneOf(:a) :b)",
         "HasKey(:A (:r) ())",
+        "TransitiveObjectProperty(:r) FunctionalObjectProperty(:r)",
         "DLSafeRule(Body(DifferentIndividualsAtom(:a ?x)) Head(ClassAtom(:A ?x)))",
     ] {
         assert_eq!(with(extra), ["a", "b", "c", "d"], "{extra}");

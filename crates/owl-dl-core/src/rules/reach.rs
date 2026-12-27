@@ -226,6 +226,10 @@ pub(super) fn reach<A: ForIRI>(
     }
     let counted: Vec<Dir> = seen.counted.iter().map(|p| roles.dir(p)).collect();
     roles.close(&below, &composed, &counted);
+    // OWL 2 DL does not count over a composed role.
+    if (0..roles.index.len()).any(|r| roles.composed[r] && roles.counted[r]) {
+        return None;
+    }
 
     let mut this = Reach {
         rep: Vec::new(),

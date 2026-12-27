@@ -2747,7 +2747,7 @@ macro_rules! ce_or_skip {
 ///   bearing content: assertions, ranges, domains, …) but unsupported in this
 ///   phase — unsupported data ranges via the `ce_or_skip!` macro, unrecognized
 ///   data-property literals/ranges, the `RUSTDL_DATA_PROPERTIES=0` gate-off
-///   fall-through, anonymous individuals, `HasKey`, SWRL rules (#557), an
+///   fall-through, anonymous individuals, `HasKey`, an
 ///   `Import`, which is never resolved (#579), etc. Issue #43:
 ///   `convert_ontology` no longer aborts on this — it records the drop in
 ///   `InternalOntology::dropped` (via [`drop_label`]) and continues with the

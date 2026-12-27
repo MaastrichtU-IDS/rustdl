@@ -110,6 +110,13 @@ fn a_rule_does_not_fire_on_an_unnamed_successor() {
     assert!(consistent(&format!(
         "SubClassOf(:B owl:Nothing) ObjectPropertyAssertion(:r :a _:n) ClassAssertion(:A _:n) {A_TO_B}"
     )));
+    // Nor is it when the rule itself mentions it.
+    let is_n = "ClassAssertion(:C _:n) DisjointClasses(:A :C) \
+                DLSafeRule(Body(SameIndividualAtom(?x _:n)) Head(ClassAtom(:A ?x)))";
+    assert!(consistent(is_n));
+    assert!(!consistent(&format!(
+        "{is_n} ClassAssertion(ObjectOneOf(:a) _:n)"
+    )));
 }
 
 #[test]
@@ -318,6 +325,20 @@ fn role_and_equality_heads_reach_the_property_and_individual_commands() {
     assert_eq!(
         v["same_groups"],
         json!([["http://e/b", "http://e/c"]]),
+        "{v}"
+    );
+}
+
+#[test]
+fn a_different_from_head_separates_and_nothing_more() {
+    let f = "ObjectPropertyAssertion(:r :a :b) DLSafeRule(Body(ObjectPropertyAtom(:r ?x ?y)) \
+             Head(DifferentIndividualsAtom(?x ?y)))";
+    assert!(consistent(f));
+    assert!(!consistent(&format!("{f} SameIndividual(:a :b)")));
+    let v = ask("individuals", &onto(f), &[]);
+    assert_eq!(
+        v["different_pairs"],
+        json!([["http://e/a", "http://e/b"]]),
         "{v}"
     );
 }

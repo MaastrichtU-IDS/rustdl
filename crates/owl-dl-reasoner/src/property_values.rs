@@ -46,7 +46,7 @@ impl ObjectPropertyValues {
     }
 
     /// `true` iff: conversion dropped an axiom (#579: `dropped` is non-empty, e.g.
-    /// an unresolved `Import` or a SWRL rule); OR the ontology contains an axiom
+    /// an unresolved `Import` or a rule); OR the ontology contains an axiom
     /// outside [`object_property_edge_complete`]'s whitelist — the sound
     /// over-approximation of the `ABox` saturator's (`abox_saturation::
     /// saturate_abox_consistency`, which this query's seed actually runs)
@@ -428,7 +428,7 @@ fn is_edge_complete_axiom(ax: &Axiom, pool: &ConceptPool) -> bool {
 /// proven (never the reverse).
 ///
 /// #579: also `false` whenever conversion dropped anything (`internal.dropped`:
-/// an unresolved `Import`, a SWRL rule, `HasKey`, …). The whitelist only sees
+/// an unresolved `Import`, a rule, `HasKey`, …). The whitelist only sees
 /// the axioms that survived conversion, and a dropped one can entail an edge
 /// (`r(?x,?y) -> s(?x,?y)`), so certifying the converted KB would be the D10
 /// shape: a gate certifying a theory the converter truncated.

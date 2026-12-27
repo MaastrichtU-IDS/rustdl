@@ -16,6 +16,9 @@ pub(crate) struct Args {
     /// `open`), and for a certified class the superclasses that remain undecided.
     #[arg(long)]
     list: bool,
+    /// With `--list`: every superclass that is not refuted, those of the closure included.
+    #[arg(long, requires = "list")]
+    supers: bool,
     /// Stop the construction at this estimate of its heap, in MB.
     #[arg(long)]
     max_mb: Option<usize>,
@@ -42,7 +45,7 @@ pub(crate) fn execute(args: &Args, ontology: &SetOntology<RcStr>) -> Result<bool
     let mut out = std::io::stdout().lock();
     match run(ontology, &limits) {
         Ok(report) => {
-            print(&mut out, &report, args.list)?;
+            print(&mut out, &report, args)?;
             Ok(true)
         }
         Err(nothing) => {
@@ -52,7 +55,7 @@ pub(crate) fn execute(args: &Args, ontology: &SetOntology<RcStr>) -> Result<bool
     }
 }
 
-fn print(out: &mut impl Write, r: &Report, list: bool) -> Result<()> {
+fn print(out: &mut impl Write, r: &Report, args: &Args) -> Result<()> {
     let certified = r.certificate.certified();
     let pairs: usize = r.open.values().map(Vec::len).sum();
     let decided = r.open.values().filter(|v| v.is_empty()).count();
@@ -95,13 +98,17 @@ fn print(out: &mut impl Write, r: &Report, list: bool) -> Result<()> {
         r.cost.choice_rounds,
         r.cost.peak_bytes / 1_000_000
     )?;
-    if !list {
+    if !args.list {
         return Ok(());
     }
     for (i, iri) in (0u32..).zip(&r.classes) {
         if let Some(open) = r.open.get(&i) {
             write!(out, "{iri} certified")?;
-            for &d in open {
+            let shown = match r.certificate.supers(i) {
+                Some(supers) if args.supers => supers,
+                _ => open,
+            };
+            for &d in shown {
                 write!(out, " {}", r.classes[d as usize])?;
             }
             writeln!(out)?;

@@ -118,6 +118,8 @@ const RESERVED: [&str; 4] = [
 const MAX_NESTING: usize = 200;
 /// Evaluated sets are forgotten and recomputed past this many list entries.
 const MAX_CACHED: usize = 60_000_000;
+/// Entries of one intermediate list, and of the superclass lists of one certificate.
+const MAX_ENTRIES: usize = 60_000_000;
 
 /// Why an ontology is not checked at all. No class is certified.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -163,6 +165,10 @@ impl fmt::Display for Refusal {
 /// Why a candidate certified nothing although the ontology is supported.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CheckFailure {
+    /// The candidate refers to a class, role or element it does not have.
+    Malformed(&'static str),
+    /// Too much memory for intermediate results or for the certificate.
+    TooLarge,
     /// The element of an asserted individual is missing from the candidate.
     MissingIndividual,
     /// The element of an asserted individual violates an axiom, or needs one that does.
@@ -178,6 +184,8 @@ pub enum CheckFailure {
 impl fmt::Display for CheckFailure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
+            Self::Malformed(what) => return write!(f, "malformed candidate: {what}"),
+            Self::TooLarge => "the checker's memory bound was reached",
             Self::MissingIndividual => "an individual has no element",
             Self::IndividualRemoved => "an individual's element violates an axiom",
             Self::Deadline => "the deadline passed",
@@ -188,7 +196,7 @@ impl fmt::Display for CheckFailure {
 }
 
 /// An interpretation to be checked. Names are IRIs; a name the ontology does not have is
-/// ignored.
+/// ignored. Nothing about it is trusted: indices out of range make the check fail.
 #[derive(Clone, Debug, Default)]
 pub struct Candidate {
     pub classes: Vec<String>,
@@ -905,7 +913,7 @@ impl Checker {
         }
         out.elements = model.size;
         out.edges = model.edges.len();
-        out.supers = model.supers();
+        out.supers = model.supers(&mut work)?;
         Ok((model, out))
     }
 }
@@ -1030,6 +1038,36 @@ struct Model<'a> {
     into: Vec<Vec<(u32, u32)>>,
 }
 
+/// Every index of the candidate is in range. Everything after this relies on it: an
+/// individual outside the domain would satisfy each complement.
+fn well_formed(candidate: &Candidate) -> Result<(), CheckFailure> {
+    let below = |i: u32, n: usize| (i as usize) < n;
+    let size = candidate.labels.len();
+    let mut labels = candidate.labels.iter().flatten();
+    let mut individuals = candidate.individuals.iter();
+    if u32::try_from(size).is_err() {
+        Err(CheckFailure::TooLarge)
+    } else if !labels.all(|&c| below(c, candidate.classes.len())) {
+        Err(CheckFailure::Malformed("a label outside the class list"))
+    } else if !candidate
+        .edges
+        .iter()
+        .all(|e| below(e.role, candidate.roles.len()))
+    {
+        Err(CheckFailure::Malformed("an edge outside the role list"))
+    } else if !candidate
+        .edges
+        .iter()
+        .all(|e| below(e.from, size) && below(e.to, size))
+    {
+        Err(CheckFailure::Malformed("an edge outside the domain"))
+    } else if !individuals.all(|z| below(z.1, size)) {
+        Err(CheckFailure::Malformed("an individual outside the domain"))
+    } else {
+        Ok(())
+    }
+}
+
 /// Where axioms fail. Per element, not per pair, so its size is bounded.
 struct Violations {
     /// Each violated axiom with the number of failures found, in order.
@@ -1046,6 +1084,7 @@ struct Evaluation {
 
 impl<'a> Model<'a> {
     fn new(checker: &'a Checker, candidate: &Candidate) -> Result<Self, CheckFailure> {
+        well_formed(candidate)?;
         let classes: Vec<Option<u32>> = candidate
             .classes
             .iter()
@@ -1202,12 +1241,14 @@ impl<'a> Model<'a> {
             Check::Sub(c, d) => {
                 let sub = self.evaluate(ev, *c, work)?;
                 let sup = self.evaluate(ev, *d, work)?;
+                spend(work, sub.list.len() + sup.list.len())?;
                 bad = sub.and(&sup.not()).members(self.size);
             }
             Check::Equal(v) => {
                 for w in v.windows(2) {
                     let a = self.evaluate(ev, w[0], work)?;
                     let b = self.evaluate(ev, w[1], work)?;
+                    spend(work, a.list.len() + b.list.len())?;
                     bad.extend(a.and(&b.not()).members(self.size));
                     bad.extend(b.and(&a.not()).members(self.size));
                 }
@@ -1216,6 +1257,7 @@ impl<'a> Model<'a> {
                 let mut earlier = Set::of(Vec::new());
                 for &c in v {
                     let set = self.evaluate(ev, c, work)?;
+                    spend(work, earlier.list.len() + set.list.len())?;
                     bad.extend(earlier.and(&set).members(self.size));
                     earlier = earlier.or(&set);
                 }
@@ -1236,6 +1278,7 @@ impl<'a> Model<'a> {
                     let pairs = self.pairs(r, &Set::all(), work)?;
                     bad.extend(pairs.iter().filter(|p| earlier.contains(*p)).map(|p| p.0));
                     earlier.extend(pairs);
+                    bounded(earlier.len())?;
                 }
             }
             Check::Instance(x, c) => {
@@ -1390,13 +1433,19 @@ impl<'a> Model<'a> {
         let a = m.of(r);
         let states = m.states(a);
         let width = states.len();
+        // Before anything is allocated: a bit per element and state.
+        bounded(self.size.saturating_mul(width) / 32)?;
         let slot = |e: u32, q: u32| e as usize * width + (q - states.start) as usize;
         ev.seen
             .resize(ev.seen.len().max((self.size * width).div_ceil(64)), 0);
         let accepting: Vec<u32> = states.clone().filter(|&q| m.accepts[q as usize]).collect();
         // `visited` doubles as the queue and as the list of bits to clear.
         let mut visited: Vec<(u32, u32)> = Vec::new();
-        for e in x.members(self.size) {
+        let targets = x.members(self.size);
+        let products = targets.len().saturating_mul(accepting.len());
+        spend(work, targets.len().max(products))?;
+        bounded(products)?;
+        for e in targets {
             for &q in &accepting {
                 mark(&mut ev.seen, slot(e, q));
                 visited.push((e, q));
@@ -1410,6 +1459,7 @@ impl<'a> Model<'a> {
             let prev = &m.prev[q as usize];
             // Both lists are sorted by letter: look the longer one up from the shorter one.
             spent = spend(work, 1 + prev.len().min(into.len()));
+            spent = spent.and_then(|()| bounded(visited.len()));
             if spent.is_err() {
                 break;
             }
@@ -1461,6 +1511,7 @@ impl<'a> Model<'a> {
                 out.extend(at(&self.into[y as usize], l).iter().map(|&(_, x)| (x, y)));
             }
             spend(work, 1 + letters.len())?;
+            bounded(out.len())?;
         }
         out.sort_unstable();
         out.dedup();
@@ -1468,17 +1519,28 @@ impl<'a> Model<'a> {
     }
 
     /// Per class: the classes that all its elements share.
-    fn supers(&self) -> Vec<Option<Vec<u32>>> {
+    fn supers(&self, work: &mut u64) -> Result<Vec<Option<Vec<u32>>>, CheckFailure> {
         let mut out: Vec<Option<Vec<u32>>> = vec![None; self.checker.classes.len()];
+        let mut entries = 0;
         for label in &self.labels {
             for &c in label {
                 match &mut out[c as usize] {
-                    Some(v) => v.retain(|d| label.binary_search(d).is_ok()),
-                    none => *none = Some(label.clone()),
+                    Some(v) => {
+                        spend(work, v.len())?;
+                        entries -= v.len();
+                        v.retain(|d| label.binary_search(d).is_ok());
+                        entries += v.len();
+                    }
+                    none => {
+                        spend(work, label.len())?;
+                        entries += label.len();
+                        bounded(entries)?;
+                        *none = Some(label.clone());
+                    }
                 }
             }
         }
-        out
+        Ok(out)
     }
 }
 
@@ -1590,6 +1652,12 @@ fn mark(bits: &mut [u64], i: usize) -> bool {
     let new = *word & bit == 0;
     *word |= bit;
     new
+}
+
+fn bounded(entries: usize) -> Result<(), CheckFailure> {
+    (entries <= MAX_ENTRIES)
+        .then_some(())
+        .ok_or(CheckFailure::TooLarge)
 }
 
 fn spend(work: &mut u64, steps: usize) -> Result<(), CheckFailure> {

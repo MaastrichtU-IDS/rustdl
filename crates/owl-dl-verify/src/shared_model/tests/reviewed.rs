@@ -5,8 +5,8 @@ use std::collections::BTreeSet;
 use std::fmt::Write;
 
 use super::{
-    Candidate, CheckFailure, Checker, Edge, Limits, Nothing, Refusal, parse, parse_document,
-    report, run,
+    BuildError, Candidate, CheckFailure, Checker, Edge, Inclusion, Limits, Nothing, Refusal,
+    RoleAutomata, parse, parse_document, report, run,
 };
 
 /// `n` disjoint roles, listed from `first` on.
@@ -328,4 +328,101 @@ fn certificates_merge_per_class() {
     assert_eq!(supers("A"), Some(BTreeSet::from(["urn:t#A"])));
     assert_eq!(supers("D"), Some(BTreeSet::from(["urn:t#B", "urn:t#D"])));
     assert_eq!(supers("C"), Some(BTreeSet::from(["urn:t#A", "urn:t#C"])));
+}
+
+// ---- the code review of 2026-12-27 ----
+
+fn candidate(labels: &[&[u32]], individual: u32) -> Candidate {
+    Candidate {
+        classes: vec!["urn:t#A".into()],
+        labels: labels.iter().map(|l| l.to_vec()).collect(),
+        individuals: vec![("urn:t#a".into(), individual)],
+        ..Candidate::default()
+    }
+}
+
+/// An individual outside the domain is in every complement: the ontology is inconsistent.
+#[test]
+fn an_individual_outside_the_domain_is_no_model() {
+    let onto = parse(
+        "SubClassOf(owl:Thing :A) ClassAssertion(ObjectComplementOf(:A) :a)
+         ObjectPropertyAssertion(:r :a :a)",
+    );
+    let checker = Checker::new(&onto).unwrap();
+    let edge = |from, role, to| Edge {
+        from,
+        role,
+        inverse: false,
+        to,
+    };
+    let with = |e: Edge| Candidate {
+        roles: vec!["urn:t#r".into()],
+        edges: vec![e],
+        ..candidate(&[&[0]], 0)
+    };
+    for (malformed, what) in [
+        (candidate(&[&[0]], 1), "an individual outside the domain"),
+        (candidate(&[], 0), "an individual outside the domain"),
+        (candidate(&[&[1]], 0), "a label outside the class list"),
+        (with(edge(0, 1, 0)), "an edge outside the role list"),
+        (with(edge(1, 0, 0)), "an edge outside the domain"),
+        (with(edge(0, 0, 1)), "an edge outside the domain"),
+    ] {
+        let failure = checker.certify(&malformed, u64::MAX, usize::MAX);
+        let want = CheckFailure::Malformed(what);
+        assert_eq!(failure.unwrap_err(), want, "{malformed:?}");
+    }
+    let failure = checker.certify(&candidate(&[&[0]], 0), u64::MAX, usize::MAX);
+    assert_eq!(failure.unwrap_err(), CheckFailure::IndividualRemoved);
+}
+
+/// Conversion shares the filler of an exact cardinality between its two bounds: written out,
+/// 30 levels are 2^30 leaves.
+#[test]
+fn nested_exact_cardinalities_are_not_written_out() {
+    let nested = |depth: usize| {
+        let filler = (0..depth).fold(":B".to_owned(), |x, _| {
+            format!("ObjectExactCardinality(2 :r {x})")
+        });
+        parse(&format!("SubClassOf(:A {filler})"))
+    };
+    assert!(run(&nested(3), &Limits::default()).is_ok());
+    for depth in [30, 60] {
+        let stopped = run(&nested(depth), &Limits::default()).unwrap_err();
+        assert!(stopped.to_string().contains("too many rules"), "{stopped}");
+    }
+}
+
+/// The superclass lists are paid for before they are made, and bounded together.
+#[test]
+fn the_certificate_is_charged() {
+    let n = 50_000u32;
+    let classes: String = (0..n).fold(String::new(), |mut out, c| {
+        let _ = writeln!(out, "Declaration(Class(:C{c}))");
+        out
+    });
+    let checker = Checker::new(&parse(&classes)).unwrap();
+    let all = Candidate {
+        classes: (0..n).map(|c| format!("urn:t#C{c}")).collect(),
+        labels: vec![(0..n).collect()],
+        ..Candidate::default()
+    };
+    let certify = |work| checker.certify(&all, work, 1).unwrap_err();
+    assert_eq!(certify(0), CheckFailure::WorkBound);
+    assert_eq!(certify(u64::MAX), CheckFailure::TooLarge);
+}
+
+/// A deep role hierarchy needs no deep stack: a refusal or an answer, no overflow.
+#[test]
+fn deep_role_hierarchies_do_not_overflow_the_stack() {
+    // Low letters on top, so that the first one asks for all others.
+    let chain = |n: u32| -> Vec<Inclusion> { (1..n).map(|i| (vec![2 * i], 2 * (i - 1))).collect() };
+    let small = std::thread::Builder::new().stack_size(128 << 10);
+    let built = small.spawn(move || {
+        let deep = RoleAutomata::build(50_000, &chain(50_000));
+        assert_eq!(deep.unwrap_err(), BuildError::TooLarge);
+        RoleAutomata::build(1_500, &chain(1_500)).err()
+    });
+    let built = built.unwrap().join().expect("no overflow");
+    assert!(matches!(built, None | Some(BuildError::TooLarge)));
 }

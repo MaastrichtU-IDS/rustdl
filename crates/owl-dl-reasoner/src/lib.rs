@@ -14484,6 +14484,11 @@ pub(crate) struct BlockingProfileCell {
     /// (`InternalOntology::nonsimple_out_of_profile > 0`), so a merge can give an edge a
     /// chain-`sup` role: no strict-first rerun and no chain-`sup` edge filter.
     out_of_profile: bool,
+    /// Copies of the prepared pool that finished queries gave back, each cut to the
+    /// prepared pool's length: a query needs its own copy to intern its test concept, and
+    /// copying the whole pool cost more than many of the queries. At most one per query
+    /// running at the same time.
+    spare_pools: std::sync::Mutex<Vec<ConceptPool>>,
 }
 
 /// #671 PR 4: the tableau reads the encoding.
@@ -14507,7 +14512,30 @@ impl BlockingProfileCell {
             nonsimple,
             irregular_chains,
             out_of_profile,
+            spare_pools: std::sync::Mutex::default(),
         }
+    }
+
+    /// A pool equal to `base`, the prepared pool, for one query to intern into.
+    fn take_pool(&self, base: &ConceptPool) -> ConceptPool {
+        let spare = self
+            .spare_pools
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .pop();
+        // An equal length means an equal pool: the cell belongs to one prepared ontology.
+        spare
+            .filter(|pool| pool.len() == base.len())
+            .unwrap_or_else(|| base.clone())
+    }
+
+    /// Give back a pool from [`Self::take_pool`].
+    fn return_pool(&self, mut pool: ConceptPool, base_len: usize) {
+        pool.truncate(base_len);
+        self.spare_pools
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(pool);
     }
 
     pub(crate) fn get_or_init(
@@ -17535,7 +17563,7 @@ where
     }
     // #664 v5: the prepared pool's length; the shared blocking profile covers it.
     let base_len = pool.len();
-    let mut pool = pool.clone();
+    let mut pool = blocking_profile.take_pool(pool);
     let test_concept: ConceptId = build_test_concept(&mut pool);
     // Pre-build the `∀role.¬{obj}` concepts for `extra_neg_prop` NOW, while
     // `pool` is still mutably available — mirrors the `NegativeObjectPropertyAssertion`
@@ -17584,7 +17612,7 @@ where
     let strict_ms = unencoded_chain_strict_ms();
     let mut root_labels = root_labels;
     let mut filtered = false;
-    loop {
+    let verdict = loop {
         PROBE_DEPTH_CAPPED.with(|c| c.set(false));
         PROBE_STALLED.with(|c| c.set(false));
         PROBE_DEPTH_CAP_HIT.with(|c| c.set(false));
@@ -17855,7 +17883,7 @@ where
         // #288/#475: the DepthLimit arm below sets PROBE_DEPTH_CAPPED and
         // PROBE_STALLED through `map_depth_limit`; the other verdicts leave the reset
         // values (false) in place.
-        return match outcome {
+        break match outcome {
             owl_dl_tableau::SearchVerdict::Sat => Ok(Some(true)),
             owl_dl_tableau::SearchVerdict::Unsat(_) => Ok(Some(false)),
             // Live-node cap hit: sound under-approximation, never an error (#35 v4
@@ -17883,7 +17911,9 @@ where
                 r
             }
         };
-    }
+    };
+    blocking_profile.return_pool(pool, base_len);
+    verdict
 }
 
 // ---------------------------------------------------------------------------

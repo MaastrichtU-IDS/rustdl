@@ -2,7 +2,7 @@
 
 use super::*;
 
-fn document(body: &str) -> String {
+pub(super) fn document(body: &str) -> String {
     format!(
         "Prefix(:=<urn:t:>) Prefix(owl:=<http://www.w3.org/2002/07/owl#>) Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>) Ontology({body})"
     )
@@ -15,16 +15,20 @@ fn parse(body: &str) -> Ontology {
     .unwrap()
     .0
 }
-fn answer(body: &str, query: &[&str], max_size: u8) -> Outcome {
-    let args = Args {
+pub(super) fn args(query: &[&str], max_size: u8) -> Args {
+    Args {
         file: PathBuf::new(),
         query: query.iter().map(|x| (*x).into()).collect(),
-        max_size,
-        timeout_ms: 10000,
+        max_size: Some(max_size),
+        timeout_ms: Some(10000),
+        write_certificate: None,
+        check_certificate: None,
         json: false,
         model: true,
-    };
-    diagnose(&args, document(body).as_bytes()).unwrap()
+    }
+}
+fn answer(body: &str, query: &[&str], max_size: u8) -> Outcome {
+    diagnose(&args(query, max_size), document(body).as_bytes(), None).unwrap()
 }
 
 // One logical axiom per document. Every starting interpretation is hand
@@ -105,12 +109,19 @@ fn single_axiom_mutations() {
     for &(body, mutate) in cases {
         let onto = parse(body);
         let mut m = example();
-        assert!(m.check(&onto, &[]), "initial {body}");
+        assert!(m.check(&onto, &[]).is_ok(), "initial {body}");
         mutate(&mut m);
-        assert!(!m.check(&onto, &[]), "mutation {body}");
+        assert!(m.check(&onto, &[]).is_err(), "mutation {body}");
+        let Outcome::Checked { model: Some(m), .. } = answer(body, &[], 3) else {
+            panic!("search {body}")
+        };
+        // Covers each constructor: search and screen must agree on the names.
+        let bytes = document(body);
+        let saved = certificate::encode(&m, bytes.as_bytes(), &[]).unwrap();
+        let checked = diagnose(&args(&[], 3), bytes.as_bytes(), Some(saved.as_bytes()));
         assert!(
-            matches!(answer(body, &[], 3), Outcome::Checked { .. }),
-            "search {body}"
+            matches!(checked, Ok(Outcome::Checked { .. })),
+            "certificate {body} {checked:?}"
         );
     }
 }
@@ -165,15 +176,15 @@ fn example() -> Model {
 fn checker_requires_valid_domain_names_and_query() {
     let onto = parse("ClassAssertion(:A :a)");
     let mut m = example();
-    assert!(m.check(&onto, &[key("A"), key("D")]));
-    assert!(!m.check(&onto, &[key("A"), key("B")]));
-    assert!(!m.check(&onto, &[key("F")]));
+    assert!(m.check(&onto, &[key("A"), key("D")]).is_ok());
+    assert!(m.check(&onto, &[key("A"), key("B")]).is_err());
+    assert!(m.check(&onto, &[key("F")]).is_err());
     m.individuals.clear();
-    assert!(!m.check(&onto, &[]));
+    assert!(m.check(&onto, &[]).is_err());
     m.move_to("a", 3);
-    assert!(!m.check(&onto, &[]));
+    assert!(m.check(&onto, &[]).is_err());
     m.size = 0;
-    assert!(!m.check(&parse(""), &[]));
+    assert!(m.check(&parse(""), &[]).is_err());
 }
 #[test]
 fn names_are_neither_forced_together_nor_forced_apart() {
@@ -257,7 +268,7 @@ fn conversion_losses_are_rejected_even_when_screened_first() {
         let Outcome::Unsupported { reasons } = answer(&body, &[], 1) else {
             panic!("{body}")
         };
-        let syntax = screen(&parse(&body), &[]);
+        let syntax = screen(&parse(&body));
         if syntax.reasons.is_empty() {
             assert!(
                 dropped.keys().all(|k| reasons.contains(k)),

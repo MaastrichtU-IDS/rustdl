@@ -6016,6 +6016,8 @@ fn classify_top_down_internal_impl(
     let mut direct_supers: Vec<Vec<usize>> = vec![Vec::new(); n];
     let mut direct_children: Vec<Vec<usize>> = vec![Vec::new(); n];
     let mut top_level: Vec<usize> = Vec::new();
+    // `top_pos[i]` = position of `i` in `top_level`, or `NOT_TOP_LEVEL`.
+    let mut top_pos: Vec<u32> = vec![NOT_TOP_LEVEL; n];
 
     // Group `order` into tiers of equal closure-subsumer count.
     // Reuse the pre-computed `subsumer_counts` — no additional subsumers_of calls.
@@ -6092,6 +6094,7 @@ fn classify_top_down_internal_impl(
                     &direct_supers,
                     &direct_children,
                     &top_level,
+                    &top_pos,
                     per_pair_timeout,
                     global_deadline,
                     &label_cache,
@@ -6146,6 +6149,7 @@ fn classify_top_down_internal_impl(
                 direct_children[p].push(c);
             }
             if parents.is_empty() {
+                top_pos[c] = u32::try_from(top_level.len()).expect("class index fits in u32");
                 top_level.push(c);
             }
             direct_supers[c] = parents;
@@ -6229,6 +6233,20 @@ fn classify_top_down_internal_impl(
     // Sound (FP=0): only tableau-confirmed edges added. See classify_defined_sweep_enabled.
     let defined_verify_mode = crate::classify_defined_sweep_enabled();
     let defined_set: std::collections::HashSet<usize> = defined_sups.iter().copied().collect();
+    // Without verification a class whose trusted label set lacks the sup is pruned
+    // untested, so list the others from an index instead of testing every class.
+    let sweep_index = (!defined_verify_mode && !verify_prunes).then(|| {
+        SweepIndex::build(
+            &sweep_sups,
+            &reported,
+            &closure,
+            &label_cache,
+            &unsatisfiable_idxs,
+        )
+    });
+    // `known[i] == stamp`: `i` is `sup` or already known below it.
+    let mut known: Vec<u32> = vec![0; n];
+    let mut stamp: u32 = 0;
     for &sup in &sweep_sups {
         // Global-deadline bail (BEFORE the O(n) candidate enumeration below):
         // once the aggregate deadline passes, abandon the rest of the sweep.
@@ -6253,26 +6271,27 @@ fn classify_top_down_internal_impl(
         let sup_verify = defined_verify_mode && defined_set.contains(&sup);
         let sup_id = reported.class_id(sup);
         // Parallel test of candidate subs. Skip pairs already known via
-        // closure or the existing direct-supers transitive closure.
-        let already_known: std::collections::HashSet<usize> = {
-            let mut s: std::collections::HashSet<usize> = std::collections::HashSet::new();
-            // BFS down from `sup` to collect already-known subs.
-            let mut frontier = direct_children[sup].clone();
-            while let Some(c) = frontier.pop() {
-                if s.insert(c) {
-                    frontier.extend(direct_children[c].iter().copied());
-                }
+        // closure or the existing direct-supers transitive closure: walk down
+        // from `sup` to mark the latter.
+        stamp += 1;
+        known[sup] = stamp;
+        let mut frontier = direct_children[sup].clone();
+        while let Some(c) = frontier.pop() {
+            if known[c] != stamp {
+                known[c] = stamp;
+                frontier.extend(direct_children[c].iter().copied());
             }
-            s
+        }
+        let candidates: Vec<usize> = if let Some(index) = &sweep_index {
+            let (candidates, pruned) = index.candidates(sup, &mut known, stamp);
+            stats.label_cache_pruned += pruned;
+            candidates
+        } else {
+            (0..n)
+                .filter(|&cand| known[cand] != stamp && !unsatisfiable_idxs.contains(&cand))
+                .filter(|&cand| !closure.contains(reported.class_id(cand), sup_id))
+                .collect()
         };
-        let candidates: Vec<usize> = (0..n)
-            .filter(|&cand| cand != sup && !unsatisfiable_idxs.contains(&cand))
-            .filter(|&cand| !already_known.contains(&cand))
-            .filter(|&cand| {
-                let cand_id = reported.class_id(cand);
-                !closure.contains(cand_id, sup_id)
-            })
-            .collect();
         let probe_results: Vec<(usize, bool, ClassificationStats)> =
             crate::par_map_collect(&candidates, |&cand| {
                 let cand_id = reported.class_id(cand);
@@ -6874,6 +6893,10 @@ fn inject_backfold_derived_sups(
 /// Returns the set of most-specific placed classes that subsume `c`.
 /// Mutates `stats` in place (the caller treats it as a delta and
 /// merges into a global accumulator).
+///
+/// Where a prune rests on the trusted wedge label alone (no verification), only a
+/// class in `c`'s closure row or label set can be accepted, so the walk marks those
+/// and never queues any other: the rest are counted as pruned, not tested one by one.
 #[allow(clippy::too_many_arguments)]
 fn find_direct_parents_top_down(
     c: usize,
@@ -6883,6 +6906,7 @@ fn find_direct_parents_top_down(
     direct_supers: &[Vec<usize>],
     direct_children: &[Vec<usize>],
     top_level: &[usize],
+    top_pos: &[u32],
     per_pair_timeout: Option<std::time::Duration>,
     global_deadline: Option<Instant>,
     label_cache: &[crate::LabelOracle],
@@ -6908,7 +6932,34 @@ fn find_direct_parents_top_down(
         stats.timed_out_pair_ids.push((cu, cu));
         return Ok(Vec::new());
     }
-    let mut frontier: Vec<usize> = top_level.to_vec();
+    let trusted_labels = match label_cache.get(c) {
+        Some(crate::LabelOracle::Sat { labels, .. }) if !verify_prunes => Some(labels),
+        _ => None,
+    };
+    // Classes that can still be accepted; all of them where nothing is pruned on trust.
+    let mut possible: Vec<bool> = vec![trusted_labels.is_none(); n];
+    let mut frontier: Vec<usize> = if let Some(labels) = trusted_labels {
+        let mut tops: Vec<u32> = Vec::new();
+        for id in closure
+            .subsumers_of(c_id)
+            .into_iter()
+            .chain(labels.iter().copied())
+        {
+            if let Some(d) = reported.report_pos(id)
+                && !std::mem::replace(&mut possible[d], true)
+                && top_pos[d] != NOT_TOP_LEVEL
+            {
+                tops.push(top_pos[d]);
+            }
+        }
+        // The order of `top_level`, as in the unfiltered walk.
+        tops.sort_unstable();
+        // `c` is not placed yet, so it is not in `top_level`.
+        stats.label_cache_pruned += top_level.len() - tops.len();
+        tops.into_iter().map(|p| top_level[p as usize]).collect()
+    } else {
+        top_level.to_vec()
+    };
     // Phase 6: dedupe the walk. Dense subsumer lattices (e.g. GALEN's
     // 2748-class hierarchy) reach the same candidate via many parent
     // paths; without `visited`, each duplicate redoes closure.contains
@@ -7038,8 +7089,14 @@ fn find_direct_parents_top_down(
             continue;
         }
         for &k in &direct_children[d] {
-            if !visited[k] {
+            if visited[k] {
+                continue;
+            }
+            if possible[k] {
                 frontier.push(k);
+            } else {
+                visited[k] = true;
+                stats.label_cache_pruned += 1;
             }
         }
         accepted.push(d);
@@ -7060,6 +7117,96 @@ fn find_direct_parents_top_down(
         })
         .collect();
     Ok(direct_parents)
+}
+
+/// The `top_pos` entry of a class that is not in `top_level`.
+const NOT_TOP_LEVEL: u32 = u32::MAX;
+
+/// What the defined-sup sweep needs to list a sup's candidate subs without testing every
+/// class against it, where a prune rests on the trusted wedge label alone.
+struct SweepIndex {
+    /// Sweep slot of a report position (`u32::MAX`: not a swept sup).
+    slot: Vec<u32>,
+    /// Per slot, the classes whose trusted label set holds the sup, ascending.
+    label_holders: Vec<Vec<u32>>,
+    /// Per slot, the classes the closure already puts below the sup.
+    closure_subs: Vec<Vec<u32>>,
+    /// Satisfiable classes with a wedge label set.
+    labelled: Vec<bool>,
+    num_labelled: usize,
+    /// Satisfiable classes without one: probed against every sup. Ascending.
+    unlabelled: Vec<u32>,
+}
+
+impl SweepIndex {
+    fn build(
+        sups: &[usize],
+        reported: &ReportedClasses,
+        closure: &owl_dl_saturation::Subsumers,
+        label_cache: &[crate::LabelOracle],
+        unsat: &HashSet<usize>,
+    ) -> Self {
+        let n = reported.len();
+        let mut slot = vec![u32::MAX; n];
+        for (s, &sup) in sups.iter().enumerate() {
+            slot[sup] = u32::try_from(s).expect("class index fits in u32");
+        }
+        let mut index = Self {
+            slot,
+            label_holders: vec![Vec::new(); sups.len()],
+            closure_subs: vec![Vec::new(); sups.len()],
+            labelled: vec![false; n],
+            num_labelled: 0,
+            unlabelled: Vec::new(),
+        };
+        let slot_of = |slot: &[u32], id| {
+            let s = slot[reported.report_pos(id)?];
+            (s != u32::MAX).then_some(s as usize)
+        };
+        for cand in (0..n).filter(|cand| !unsat.contains(cand)) {
+            let cand_u32 = u32::try_from(cand).expect("class index fits in u32");
+            for id in closure.subsumers_of(reported.class_id(cand)) {
+                if let Some(s) = slot_of(&index.slot, id) {
+                    index.closure_subs[s].push(cand_u32);
+                }
+            }
+            if let Some(crate::LabelOracle::Sat { labels, .. }) = label_cache.get(cand) {
+                index.labelled[cand] = true;
+                index.num_labelled += 1;
+                for &id in labels {
+                    if let Some(s) = slot_of(&index.slot, id) {
+                        index.label_holders[s].push(cand_u32);
+                    }
+                }
+            } else {
+                index.unlabelled.push(cand_u32);
+            }
+        }
+        index
+    }
+
+    /// The candidates to probe against `sup`, ascending, and how many others the label
+    /// set prunes. `known[i] == stamp` marks the classes already below `sup` (and `sup`).
+    fn candidates(&self, sup: usize, known: &mut [u32], stamp: u32) -> (Vec<usize>, usize) {
+        let s = self.slot[sup] as usize;
+        for &sub in &self.closure_subs[s] {
+            known[sub as usize] = stamp;
+        }
+        let mut candidates: Vec<usize> = self.label_holders[s]
+            .iter()
+            .chain(&self.unlabelled)
+            .map(|&cand| cand as usize)
+            .filter(|&cand| known[cand] != stamp)
+            .collect();
+        candidates.sort_unstable();
+        let probed = candidates.iter().filter(|&&c| self.labelled[c]).count();
+        let known_labelled = known
+            .iter()
+            .zip(&self.labelled)
+            .filter(|&(&k, &labelled)| labelled && k == stamp)
+            .count();
+        (candidates, self.num_labelled - known_labelled - probed)
+    }
 }
 
 /// Phase 0 bound-the-tail exploration (diagnostic): record the main-tableau
@@ -7483,6 +7630,7 @@ mod tests {
     use horned_owl::model::RcStr;
     use horned_owl::ontology::set::SetOntology;
     use std::collections::BTreeSet;
+    use std::fmt::Write as _;
     use std::io::Cursor;
 
     fn parse(src: &str) -> SetOntology<RcStr> {
@@ -8435,6 +8583,144 @@ Ontology(<http://rustdl.test/test>\n\
         assert!(!h.is_subclass(&iri("C"), &iri("A")));
         let direct = h.direct_subsumers(&iri("A"));
         assert_eq!(direct, vec![iri("B")]);
+    }
+
+    /// The sweep index and the marked tier walk must select and count exactly what testing
+    /// every class one by one would, on random hierarchies and label sets.
+    #[test]
+    fn filtered_candidate_lists_match_testing_every_class() {
+        const N: usize = 14;
+        let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+        let mut next = move |m: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            usize::try_from(state % m as u64).expect("small")
+        };
+        let (mut probed, mut pruned_total) = (0, 0);
+        for _ in 0..30 {
+            // Told edges only run from a higher to a lower number, so 0..N is a valid
+            // placement order.
+            let mut body = String::new();
+            for i in 0..N {
+                writeln!(body, "Declaration(Class(:C{i}))").expect("write");
+                for j in (0..i).filter(|_| next(6) == 0).collect::<Vec<_>>() {
+                    writeln!(body, "SubClassOf(:C{i} :C{j})").expect("write");
+                }
+            }
+            let onto = parse(&format!(
+                "{HEADER}Ontology(<http://rustdl.test/test>\n{body})\n"
+            ));
+            let internal = owl_dl_core::convert::convert_ontology(&onto).expect("convert");
+            let closure = owl_dl_saturation::saturate(&internal);
+            let reported = ReportedClasses::collect(&internal);
+            let at: Vec<usize> = (0..N)
+                .map(|i| {
+                    let iri = format!("http://rustdl.test/C{i}");
+                    let id = internal.vocabulary.class_id(&iri).expect("declared");
+                    reported.report_pos(id).expect("reported")
+                })
+                .collect();
+            let prepared = PreparedOntology::from_internal(internal).expect("prepare");
+            let label_cache: Vec<crate::LabelOracle> = (0..N)
+                .map(|_| {
+                    if next(5) == 0 {
+                        return crate::LabelOracle::NoVerdict;
+                    }
+                    crate::LabelOracle::Sat {
+                        labels: (0..N)
+                            .filter(|_| next(4) == 0)
+                            .map(|j| reported.class_id(j))
+                            .collect(),
+                        derived_sups: Vec::new(),
+                        abox_blind: false,
+                        block_flagged: false,
+                    }
+                })
+                .collect();
+            let in_closure =
+                |i: usize, j: usize| closure.contains(reported.class_id(i), reported.class_id(j));
+            let labels_lack = |i: usize, j: usize| {
+                matches!(&label_cache[i], crate::LabelOracle::Sat { labels, .. }
+                    if !labels.contains(&reported.class_id(j)))
+            };
+
+            // The tier walk, one class at a time.
+            let mut supers = vec![Vec::new(); N];
+            let mut children = vec![Vec::new(); N];
+            let (mut top_level, mut top_pos) = (Vec::new(), vec![NOT_TOP_LEVEL; N]);
+            for &c in &at {
+                let (mut want, mut want_pruned) = (HashSet::new(), 0);
+                let mut seen: HashSet<usize> = HashSet::new();
+                let mut frontier: Vec<usize> = top_level.clone();
+                while let Some(d) = frontier.pop() {
+                    if !seen.insert(d) {
+                        continue;
+                    }
+                    // No probe can hold here: every entailment is in the closure.
+                    if in_closure(c, d) {
+                        want.insert(d);
+                        frontier.extend(&children[d]);
+                    } else if labels_lack(c, d) {
+                        want_pruned += 1;
+                    }
+                }
+                want = want
+                    .iter()
+                    .copied()
+                    .filter(|&d| !want.iter().any(|&e| e != d && in_closure(e, d)))
+                    .collect();
+                let mut stats = ClassificationStats::default();
+                let parents = find_direct_parents_top_down(
+                    c,
+                    &reported,
+                    &closure,
+                    &prepared,
+                    &supers,
+                    &children,
+                    &top_level,
+                    &top_pos,
+                    None,
+                    None,
+                    &label_cache,
+                    &HashSet::new(),
+                    false,
+                    &mut stats,
+                )
+                .expect("walk");
+                assert_eq!(parents.iter().copied().collect::<HashSet<_>>(), want);
+                assert_eq!(stats.label_cache_pruned, want_pruned);
+                pruned_total += want_pruned;
+                probed += stats.label_cache_pass_through + stats.label_cache_misses;
+                for &p in &parents {
+                    children[p].push(c);
+                }
+                if parents.is_empty() {
+                    top_pos[c] = u32::try_from(top_level.len()).expect("small");
+                    top_level.push(c);
+                }
+                supers[c] = parents;
+            }
+
+            // The sweep, with some classes empty and some already known below the sup.
+            let unsat: HashSet<usize> = (0..N).filter(|_| next(8) == 0).collect();
+            let sups: Vec<usize> = (0..N)
+                .rev()
+                .filter(|i| !unsat.contains(i) && next(2) == 0)
+                .collect();
+            let index = SweepIndex::build(&sups, &reported, &closure, &label_cache, &unsat);
+            for &sup in &sups {
+                let mut known: Vec<u32> = (0..N).map(|_| u32::from(next(6) == 0) * 7).collect();
+                known[sup] = 7;
+                let open: Vec<usize> = (0..N)
+                    .filter(|&i| known[i] != 7 && !unsat.contains(&i) && !in_closure(i, sup))
+                    .collect();
+                let (pruned, want): (Vec<usize>, Vec<usize>) =
+                    open.into_iter().partition(|&i| labels_lack(i, sup));
+                assert_eq!(index.candidates(sup, &mut known, 7), (want, pruned.len()));
+            }
+        }
+        assert!(probed > 0 && pruned_total > 0, "both outcomes must occur");
     }
 
     /// Task 3 (label-cache back-fold): `inject_backfold_derived_sups` unit

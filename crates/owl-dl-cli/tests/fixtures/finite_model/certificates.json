@@ -1,0 +1,104 @@
+[
+  {
+    "axiom": "SubClassOf",
+    "ontology": "Prefix(:=<urn:t:>) Ontology(SubClassOf(:A :B))",
+    "valid": {"format": "rustdl-finite-model", "version": 1, "ontology_sha256": "a7100ddd90ab65306d2dd7eb8529562dec59177d286d6931b1343dab8f929869", "query": ["urn:t:B", "urn:t:A"], "model": {"size": 2, "classes": {"urn:t:A": [0], "urn:t:B": [0, 1]}, "properties": {}, "individuals": {}}},
+    "broken": {"format": "rustdl-finite-model", "version": 1, "ontology_sha256": "a7100ddd90ab65306d2dd7eb8529562dec59177d286d6931b1343dab8f929869", "query": ["urn:t:B", "urn:t:A"], "model": {"size": 2, "classes": {"urn:t:A": [0], "urn:t:B": [1]}, "properties": {}, "individuals": {}}}
+  },
+  {
+    "axiom": "EquivalentClasses",
+    "ontology": "Prefix(:=<urn:t:>) Ontology(EquivalentClasses(:A :B :C))",
+    "valid": {"format": "rustdl-finite-model", "version": 1, "ontology_sha256": "aa98465630b93ba2839cfaf9cb2f42ba9001106fd5117e094afa3ceab795b886", "query": ["urn:t:A"], "model": {"size": 2, "classes": {"urn:t:A": [1], "urn:t:B": [1], "urn:t:C": [1]}, "properties": {}, "individuals": {}}},
+    "broken": {"format": "rustdl-finite-model", "version": 1, "ontology_sha256": "aa98465630b93ba2839cfaf9cb2f42ba9001106fd5117e094afa3ceab795b886", "query": ["urn:t:A"], "model": {"size": 2, "classes": {"urn:t:A": [1], "urn:t:B": [1], "urn:t:C": [0, 1]}, "properties": {}, "individuals": {}}}
+  },
+  {
+    "axiom": "DisjointClasses",
+    "ontology": "Prefix(:=<urn:t:>) Ontology(DisjointClasses(:A :B :C))",
+    "valid": {"format": "rustdl-finite-model", "version": 1, "ontology_sha256": "ab453998c8f10862947044fcf7e7056dbadd52dea9564c0e4cd106c2317ade1e", "query": ["urn:t:A", "urn:t:B"], "model": {"size": 3, "classes": {"urn:t:A": [0], "urn:t:B": [1], "urn:t:C": [2]}, "properties": {}, "individuals": {}}},
+    "broken": {"format": "rustdl-finite-model", "version": 1, "ontology_sha256": "ab453998c8f10862947044fcf7e7056dbadd52dea9564c0e4cd106c2317ade1e", "query": ["urn:t:A", "urn:t:B"], "model": {"size": 3, "classes": {"urn:t:A": [0], "urn:t:B": [1], "urn:t:C": [1, 2]}, "properties": {}, "individuals": {}}}
+  },
+  {
+    "axiom": "ClassAssertion",
+    "ontology": "Prefix(:=<urn:t:>) Ontology(ClassAssertion(:A :a))",
+    "valid": {"format": "rustdl-finite-model", "version": 1, "ontology_sha256": "2a079b1d6805137c2b23f45556bd39e05cdca087cad9250acca7cdd9e3400ac0", "query": [], "model": {"size": 2, "classes": {"urn:t:A": [0]}, "properties": {}, "individuals": {"urn:t:a": 0}}},
+    "broken": {"format": "rustdl-finite-model", "version": 1, "ontology_sha256": "2a079b1d6805137c2b23f45556bd39e05cdca087cad9250acca7cdd9e3400ac0", "query": [], "model": {"size": 2, "classes": {"urn:t:A": [0]}, "properties": {}, "individuals": {"urn:t:a": 1}}}
+  },
+  {
+    "axiom": "SameIndividual",
+    "ontology": "Prefix(:=<urn:t:>) Ontology(SameIndividual(:a :b :c))",
+    "valid": {"format": "rustdl-finite-model", "version": 1, "ontology_sha256": "fe0630158473f7e5e2c122e9c77908b5a2bda696f2282d2a6ee49a5728fb7b42", "query": [], "model": {"size": 2, "classes": {}, "properties": {}, "individuals": {"urn:t:a": 1, "urn:t:b": 1, "urn:t:c": 1}}},
+    "broken": {"format": "rustdl-finite-model", "version": 1, "ontology_sha256": "fe0630158473f7e5e2c122e9c77908b5a2bda696f2282d2a6ee49a5728fb7b42", "query": [], "model": {"size": 2, "classes": {}, "properties": {}, "individuals": {"urn:t:a": 1, "urn:t:b": 1, "urn:t:c": 0}}}
+  },
+  {
+    "axiom": "DifferentIndividuals",
+    "ontology": "Prefix(:=<urn:t:>) Ontology(DifferentIndividuals(:a :b :c))",
+    "valid": {"format": "rustdl-finite-model", "version": 1, "ontology_sha256": "abbd3c4eebf74d4d8a2c8898022b7ee2ce4dd30da076f27247409b36c47c094f", "query": [], "model": {"size": 3, "classes": {}, "properties": {}, "individuals": {"urn:t:a": 0, "urn:t:b": 1, "urn:t:c": 2}}},
+    "broken": {"format": "rustdl-finite-model", "version": 1, "ontology_sha256": "abbd3c4eebf74d4d8a2c8898022b7ee2ce4dd30da076f27247409b36c47c094f", "query": [], "model": {"size": 3, "classes": {}, "properties": {}, "individuals": {"urn:t:a": 0, "urn:t:b": 1, "urn:t:c": 0}}}
+  },
+  {
+    "axiom": "ObjectPropertyAssertion",
+    "ontology": "Prefix(:=<urn:t:>) Ontology(ObjectPropertyAssertion(:r :a :b))",
+    "valid": {"format": "rustdl-finite-model", "version": 1, "ontology_sha256": "33a7d1d23601f2ab0902a32258d4e1d65a300c2d59f1d8627b835ece2c8160d3", "query": [], "model": {"size": 2, "classes": {}, "properties": {"urn:t:r": [[0, 1]]}, "individuals": {"urn:t:a": 0, "urn:t:b": 1}}},
+    "broken": {"format": "rustdl-finite-model", "version": 1, "ontology_sha256": "33a7d1d23601f2ab0902a32258d4e1d65a300c2d59f1d8627b835ece2c8160d3", "query": [], "model": {"size": 2, "classes": {}, "properties": {"urn:t:r": [[1, 0]]}, "individuals": {"urn:t:a": 0, "urn:t:b": 1}}}
+  },
+  {
+    "axiom": "NegativeObjectPropertyAssertion",
+    "ontology": "Prefix(:=<urn:t:>) Ontology(NegativeObjectPropertyAssertion(:r :a :b))",
+    "valid": {"format": "rustdl-finite-model", "version": 1, "ontology_sha256": "053ea4a39868eb332083fe18ecb8b0bf22add85824b43ce25214e8e0b2c86a02", "query": [], "model": {"size": 2, "classes": {}, "properties": {"urn:t:r": [[1, 0]]}, "individuals": {"urn:t:a": 0, "urn:t:b": 1}}},
+    "broken": {"format": "rustdl-finite-model", "version": 1, "ontology_sha256": "053ea4a39868eb332083fe18ecb8b0bf22add85824b43ce25214e8e0b2c86a02", "query": [], "model": {"size": 2, "classes": {}, "properties": {"urn:t:r": [[0, 1]]}, "individuals": {"urn:t:a": 0, "urn:t:b": 1}}}
+  },
+  {
+    "axiom": "ObjectPropertyDomain",
+    "ontology": "Prefix(:=<urn:t:>) Ontology(ObjectPropertyDomain(:r :A))",
+    "valid": {"format": "rustdl-finite-model", "version": 1, "ontology_sha256": "f2bae740571772702983ee532e4fc99546ab220f4920bc6add11f8b7ab4eab9c", "query": ["urn:t:A"], "model": {"size": 2, "classes": {"urn:t:A": [0]}, "properties": {"urn:t:r": [[0, 1]]}, "individuals": {}}},
+    "broken": {"format": "rustdl-finite-model", "version": 1, "ontology_sha256": "f2bae740571772702983ee532e4fc99546ab220f4920bc6add11f8b7ab4eab9c", "query": ["urn:t:A"], "model": {"size": 2, "classes": {"urn:t:A": [1]}, "properties": {"urn:t:r": [[0, 1]]}, "individuals": {}}}
+  },
+  {
+    "axiom": "ObjectPropertyRange",
+    "ontology": "Prefix(:=<urn:t:>) Ontology(ObjectPropertyRange(:r :A))",
+    "valid": {"format": "rustdl-finite-model", "version": 1, "ontology_sha256": "5dd6174f93262743710789438ac354172a5a55738b14da1178485e806b15e403", "query": ["urn:t:A"], "model": {"size": 2, "classes": {"urn:t:A": [1]}, "properties": {"urn:t:r": [[0, 1]]}, "individuals": {}}},
+    "broken": {"format": "rustdl-finite-model", "version": 1, "ontology_sha256": "5dd6174f93262743710789438ac354172a5a55738b14da1178485e806b15e403", "query": ["urn:t:A"], "model": {"size": 2, "classes": {"urn:t:A": [0]}, "properties": {"urn:t:r": [[0, 1]]}, "individuals": {}}}
+  },
+  {
+    "axiom": "SubObjectPropertyOf",
+    "ontology": "Prefix(:=<urn:t:>) Ontology(SubObjectPropertyOf(:r :s))",
+    "valid": {"format": "rustdl-finite-model", "version": 1, "ontology_sha256": "7ec7e7a31d62189a1024deaa73ffb6b3066104d4434520fddd1a8a9c7487b307", "query": [], "model": {"size": 2, "classes": {}, "properties": {"urn:t:r": [[0, 1]], "urn:t:s": [[0, 1], [1, 1]]}, "individuals": {}}},
+    "broken": {"format": "rustdl-finite-model", "version": 1, "ontology_sha256": "7ec7e7a31d62189a1024deaa73ffb6b3066104d4434520fddd1a8a9c7487b307", "query": [], "model": {"size": 2, "classes": {}, "properties": {"urn:t:r": [[0, 1]], "urn:t:s": [[1, 1]]}, "individuals": {}}}
+  },
+  {
+    "axiom": "SubObjectPropertyOf",
+    "ontology": "Prefix(:=<urn:t:>) Ontology(SubObjectPropertyOf(ObjectPropertyChain(:r :s) :t))",
+    "valid": {"format": "rustdl-finite-model", "version": 1, "ontology_sha256": "e57cb040e75b153cd253973a1ae22b8e79d048c9eb8fd97f041716093fe89824", "query": [], "model": {"size": 3, "classes": {}, "properties": {"urn:t:r": [[0, 1]], "urn:t:s": [[1, 2]], "urn:t:t": [[0, 2]]}, "individuals": {}}},
+    "broken": {"format": "rustdl-finite-model", "version": 1, "ontology_sha256": "e57cb040e75b153cd253973a1ae22b8e79d048c9eb8fd97f041716093fe89824", "query": [], "model": {"size": 3, "classes": {}, "properties": {"urn:t:r": [[0, 1]], "urn:t:s": [[1, 2]], "urn:t:t": [[2, 0]]}, "individuals": {}}}
+  },
+  {
+    "axiom": "EquivalentObjectProperties",
+    "ontology": "Prefix(:=<urn:t:>) Ontology(EquivalentObjectProperties(:r :s))",
+    "valid": {"format": "rustdl-finite-model", "version": 1, "ontology_sha256": "157c147852ffe6ad5ff4fd962fd20fbafa1a4b7329a8783834afb2469f91429d", "query": [], "model": {"size": 2, "classes": {}, "properties": {"urn:t:r": [[0, 1]], "urn:t:s": [[0, 1]]}, "individuals": {}}},
+    "broken": {"format": "rustdl-finite-model", "version": 1, "ontology_sha256": "157c147852ffe6ad5ff4fd962fd20fbafa1a4b7329a8783834afb2469f91429d", "query": [], "model": {"size": 2, "classes": {}, "properties": {"urn:t:r": [[0, 1]], "urn:t:s": [[0, 1], [1, 0]]}, "individuals": {}}}
+  },
+  {
+    "axiom": "InverseObjectProperties",
+    "ontology": "Prefix(:=<urn:t:>) Ontology(InverseObjectProperties(:r :s))",
+    "valid": {"format": "rustdl-finite-model", "version": 1, "ontology_sha256": "1cb5306d441b97c5dce1b20490ba0d59b88a956b453a1b1d892b3195820c8018", "query": [], "model": {"size": 2, "classes": {}, "properties": {"urn:t:r": [[0, 1]], "urn:t:s": [[1, 0]]}, "individuals": {}}},
+    "broken": {"format": "rustdl-finite-model", "version": 1, "ontology_sha256": "1cb5306d441b97c5dce1b20490ba0d59b88a956b453a1b1d892b3195820c8018", "query": [], "model": {"size": 2, "classes": {}, "properties": {"urn:t:r": [[0, 1]], "urn:t:s": [[0, 1]]}, "individuals": {}}}
+  },
+  {
+    "axiom": "SymmetricObjectProperty",
+    "ontology": "Prefix(:=<urn:t:>) Ontology(SymmetricObjectProperty(:r))",
+    "valid": {"format": "rustdl-finite-model", "version": 1, "ontology_sha256": "5a6d0ac54d52684c18651e5ca7a6e082c9aaa90d53f799e2abb322d8ce474ba3", "query": [], "model": {"size": 2, "classes": {}, "properties": {"urn:t:r": [[0, 1], [1, 0]]}, "individuals": {}}},
+    "broken": {"format": "rustdl-finite-model", "version": 1, "ontology_sha256": "5a6d0ac54d52684c18651e5ca7a6e082c9aaa90d53f799e2abb322d8ce474ba3", "query": [], "model": {"size": 2, "classes": {}, "properties": {"urn:t:r": [[0, 1]]}, "individuals": {}}}
+  },
+  {
+    "axiom": "IrreflexiveObjectProperty",
+    "ontology": "Prefix(:=<urn:t:>) Ontology(IrreflexiveObjectProperty(:r))",
+    "valid": {"format": "rustdl-finite-model", "version": 1, "ontology_sha256": "ac33ade4d89da0582ad55aaf1f73a50eb5c1a049684be96db842cf2a7a5771c3", "query": [], "model": {"size": 2, "classes": {}, "properties": {"urn:t:r": [[0, 1]]}, "individuals": {}}},
+    "broken": {"format": "rustdl-finite-model", "version": 1, "ontology_sha256": "ac33ade4d89da0582ad55aaf1f73a50eb5c1a049684be96db842cf2a7a5771c3", "query": [], "model": {"size": 2, "classes": {}, "properties": {"urn:t:r": [[0, 1], [1, 1]]}, "individuals": {}}}
+  },
+  {
+    "axiom": "TransitiveObjectProperty",
+    "ontology": "Prefix(:=<urn:t:>) Ontology(TransitiveObjectProperty(:r))",
+    "valid": {"format": "rustdl-finite-model", "version": 1, "ontology_sha256": "82845121ddd18c4f39fc19ea034879f555bf480f175049b060c364b13fd35db1", "query": [], "model": {"size": 3, "classes": {}, "properties": {"urn:t:r": [[0, 1], [0, 2], [1, 2]]}, "individuals": {}}},
+    "broken": {"format": "rustdl-finite-model", "version": 1, "ontology_sha256": "82845121ddd18c4f39fc19ea034879f555bf480f175049b060c364b13fd35db1", "query": [], "model": {"size": 3, "classes": {}, "properties": {"urn:t:r": [[0, 1], [1, 2]]}, "individuals": {}}}
+  }
+]

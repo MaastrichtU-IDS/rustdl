@@ -9,6 +9,9 @@ All notable changes to rustdl are documented here. Format is based on
 ### Added
 - [`rustdl finite-model`](docs/finite-model.md) searches bounded domains and independently
   checks witnesses for consistency, class satisfiability and failed subsumption.
+- `rustdl finite-model --write-certificate` saves a checked model as a versioned JSON
+  certificate. `--check-certificate` validates one against the original ontology and
+  query without a search.
 
 ### Fixed
 - Preserve local witnesses when a joint rule follows one extra edge on the
@@ -34,6 +37,11 @@ All notable changes to rustdl are documented here. Format is based on
   for its facts and class rows. The set of derived facts is unchanged.
 - After a parent-driven scan stall, give each remaining disjunct up to 1,024 steps
   to find an independent contradiction before the wedge retries (#868).
+- `classify` is much faster on ontologies with many thousands of classes outside the EL
+  fragment: it no longer tests class by class the pairs that a class's model already rules
+  out. Seven ORE files that took 78 to 180 CPU-seconds now take 6 to 41.
+- Main-tableau probes reuse a copy of the concept table instead of copying it for every
+  probe, which saves about 30% CPU on ontologies with many small probes.
 
 ## [0.8.3] — 2026-12-25
 

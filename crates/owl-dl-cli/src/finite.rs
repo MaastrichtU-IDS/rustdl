@@ -1,20 +1,25 @@
 //! Standalone bounded search. Only the original parsed components cross into
 //! both implementations. Core conversion is used solely as a veto.
+use anyhow::Context;
 use horned_owl::{
     io::ofn::reader::read_in_memory,
     model::{
-        AnnotationProperty, Class, ClassExpression, Component, Individual, Kinded, NamedIndividual,
-        ObjectProperty, ObjectPropertyExpression, RcStr, SubObjectPropertyExpression as SP,
+        AnnotationProperty, Class, ClassExpression, Component, IRI, Individual, Kinded,
+        NamedIndividual, ObjectProperty, ObjectPropertyExpression, RcStr,
+        SubObjectPropertyExpression as SP,
     },
     ontology::set::SetOntology,
     visitor::immutable::{Visit, Walk},
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::PathBuf,
     time::{Duration, Instant},
 };
+mod certificate;
+#[cfg(test)]
+mod certificate_tests;
 mod search;
 #[cfg(test)]
 mod tests;
@@ -25,6 +30,7 @@ type C = Component<RcStr>;
 type CE = ClassExpression<RcStr>;
 type OP = ObjectPropertyExpression<RcStr>;
 type Person = Individual<RcStr>;
+type Iri = IRI<RcStr>;
 const TOP: &str = "http://www.w3.org/2002/07/owl#Thing";
 const BOTTOM: &str = "http://www.w3.org/2002/07/owl#Nothing";
 const ALL: &str = "http://www.w3.org/2002/07/owl#topObjectProperty";
@@ -37,11 +43,17 @@ pub(super) struct Args {
     #[arg(value_name = "IRI", num_args = 0..=2, value_parser = iri)]
     query: Vec<String>,
     /// Largest domain to try (1 through 16).
-    #[arg(long, value_parser = clap::value_parser!(u8).range(1..=16))]
-    max_size: u8,
+    #[arg(long, value_parser = clap::value_parser!(u8).range(1..=16), required_unless_present = "check_certificate")]
+    max_size: Option<u8>,
     /// Search budget across sizes, after input validation.
-    #[arg(long)]
-    timeout_ms: u32,
+    #[arg(long, required_unless_present = "check_certificate")]
+    timeout_ms: Option<u32>,
+    /// Save a checked model as a certificate, replacing any existing file.
+    #[arg(long, value_name = "OUT")]
+    write_certificate: Option<PathBuf>,
+    /// Check a saved certificate against this ontology and query. Does not search.
+    #[arg(long, value_name = "IN", conflicts_with_all = ["max_size", "timeout_ms", "write_certificate"])]
+    check_certificate: Option<PathBuf>,
     #[arg(long)]
     json: bool,
     /// Include the checked interpretation in the output.
@@ -52,11 +64,15 @@ fn iri(s: &str) -> Result<String, oxiri::IriParseError> {
     oxiri::Iri::parse(s).map(|iri| iri.into_inner().to_owned())
 }
 
-#[derive(Default, Serialize, Debug)]
+#[derive(Default, Serialize, Deserialize, Debug)]
+#[serde(deny_unknown_fields)]
 struct Model {
     size: usize,
+    #[serde(deserialize_with = "certificate::unique")]
     classes: BTreeMap<String, BTreeSet<usize>>,
+    #[serde(deserialize_with = "certificate::unique")]
     properties: BTreeMap<String, BTreeSet<(usize, usize)>>,
+    #[serde(deserialize_with = "certificate::unique")]
     individuals: BTreeMap<String, usize>,
 }
 
@@ -76,17 +92,24 @@ enum Outcome {
     Unsupported {
         reasons: Vec<String>,
     },
+    InvalidCertificate {
+        reason: String,
+    },
 }
 
 // Report all unsupported syntax before the search clock starts, even at
 // zero budget. The encoder and evaluator also reject unknown variants.
-struct Screen<'a> {
+// Also collect the names a model must interpret, without the built-ins.
+#[derive(Default)]
+struct Screen {
     reasons: BTreeSet<String>,
-    missing: Vec<&'a str>,
+    classes: BTreeSet<Iri>,
+    properties: BTreeSet<Iri>,
+    individuals: BTreeSet<Iri>,
     minimum: usize,
 }
 
-impl Screen<'_> {
+impl Screen {
     fn entity(&mut self, iri: &str, kind: &str, builtin: bool) {
         const RESERVED: [&str; 4] = [
             "http://www.w3.org/2002/07/owl#",
@@ -101,18 +124,26 @@ impl Screen<'_> {
     }
 }
 
-impl Visit<RcStr> for Screen<'_> {
+impl Visit<RcStr> for Screen {
     fn visit_class(&mut self, class: &Class<RcStr>) {
         let iri = class.0.as_ref();
-        self.missing.retain(|name| *name != iri);
-        self.entity(iri, "class", matches!(iri, TOP | BOTTOM));
+        let builtin = matches!(iri, TOP | BOTTOM);
+        self.entity(iri, "class", builtin);
+        if !builtin {
+            self.classes.insert(class.0.clone());
+        }
     }
     fn visit_object_property(&mut self, property: &ObjectProperty<RcStr>) {
         let iri = property.0.as_ref();
-        self.entity(iri, "object property", matches!(iri, ALL | EMPTY));
+        let builtin = matches!(iri, ALL | EMPTY);
+        self.entity(iri, "object property", builtin);
+        if !builtin {
+            self.properties.insert(property.0.clone());
+        }
     }
     fn visit_named_individual(&mut self, individual: &NamedIndividual<RcStr>) {
         self.entity(individual.0.as_ref(), "individual", false);
+        self.individuals.insert(individual.0.clone());
     }
     fn visit_annotation_property(&mut self, property: &AnnotationProperty<RcStr>) {
         let iri = property.0.as_ref();
@@ -159,11 +190,7 @@ impl Visit<RcStr> for Screen<'_> {
             C::SubObjectPropertyOf(x) if !matches!(&x.sub, SP::ObjectPropertyChain(v) if v.len() != 2) =>
                 {}
             _ => {
-                self.reasons.insert(
-                    format!("{:?}", c.kind())
-                        .trim_start_matches("ComponentKind::")
-                        .to_owned(),
-                );
+                self.reasons.insert(kind(c));
             }
         }
     }
@@ -186,15 +213,15 @@ impl Visit<RcStr> for Screen<'_> {
         }
     }
 }
-fn screen<'a>(onto: &Ontology, query: &'a [String]) -> Screen<'a> {
+fn kind(c: &C) -> String {
+    format!("{:?}", c.kind())
+        .trim_start_matches("ComponentKind::")
+        .to_owned()
+}
+fn screen(onto: &Ontology) -> Screen {
     let mut walk = Walk::new(Screen {
-        reasons: BTreeSet::new(),
-        missing: query
-            .iter()
-            .map(String::as_str)
-            .filter(|iri| !matches!(*iri, TOP | BOTTOM))
-            .collect(),
         minimum: 1,
+        ..Screen::default()
     });
     for ac in onto {
         walk.annotated_component(ac);
@@ -202,7 +229,21 @@ fn screen<'a>(onto: &Ontology, query: &'a [String]) -> Screen<'a> {
     walk.into_visit()
 }
 
-fn diagnose(args: &Args, bytes: &[u8]) -> anyhow::Result<Outcome> {
+impl Model {
+    /// List every name, so an empty extension is stated and not implied.
+    fn complete(&mut self, screen: &Screen) {
+        for name in &screen.classes {
+            self.classes.entry(name.to_string()).or_default();
+        }
+        for name in &screen.properties {
+            self.properties.entry(name.to_string()).or_default();
+        }
+    }
+}
+
+/// Search for a model, or check `certificate` when there is one. A partial or
+/// unsupported read of `bytes` returns before either.
+fn diagnose(args: &Args, bytes: &[u8], certificate: Option<&[u8]>) -> anyhow::Result<Outcome> {
     let unsupported = |reason: String| {
         Ok(Outcome::Unsupported {
             reasons: vec![reason],
@@ -219,9 +260,13 @@ fn diagnose(args: &Args, bytes: &[u8]) -> anyhow::Result<Outcome> {
     if owl_dl_core::nesting::nesting_depth(&onto) > 64 {
         return unsupported("nesting exceeds 64".into());
     }
-    let screen = screen(&onto, &args.query);
-    if let Some(iri) = screen.missing.first() {
-        return Err(owl_dl_reasoner::ReasonError::UnknownClass((*iri).to_owned()).into());
+    let screen = screen(&onto);
+    if let Some(iri) = args
+        .query
+        .iter()
+        .find(|iri| !matches!(iri.as_str(), TOP | BOTTOM) && !screen.classes.contains(iri.as_str()))
+    {
+        return Err(owl_dl_reasoner::ReasonError::UnknownClass(iri.clone()).into());
     }
     if !screen.reasons.is_empty() {
         return Ok(Outcome::Unsupported {
@@ -240,39 +285,61 @@ fn diagnose(args: &Args, bytes: &[u8]) -> anyhow::Result<Outcome> {
         }
         Ok(_) => {}
     }
-    let end = Instant::now() + Duration::from_millis(args.timeout_ms.into());
+    let checked = |model: Model| Outcome::Checked {
+        proof: match args.query.len() {
+            0 => "consistent",
+            1 => "satisfiable",
+            _ => "not_subsumed",
+        },
+        size: model.size,
+        model: Some(model),
+    };
+    if let Some(certificate) = certificate {
+        let result = certificate::check(certificate, bytes, &onto, &screen, &args.query);
+        return Ok(result.map_or_else(|reason| Outcome::InvalidCertificate { reason }, checked));
+    }
+    let max_size = args.max_size.context("--max-size is required")?;
+    let timeout_ms = args.timeout_ms.context("--timeout-ms is required")?;
+    let end = Instant::now() + Duration::from_millis(timeout_ms.into());
     // Every member of a duplicate-free DifferentIndividuals list needs a
     // distinct element. Separate lists can overlap, so use only the longest.
-    for size in screen.minimum..=usize::from(args.max_size) {
+    for size in screen.minimum..=usize::from(max_size) {
         match search::find(&onto, &args.query, size, end) {
             Err(search::Stop::Limit) => return Ok(Outcome::Limit),
             Err(search::Stop::Unsupported(reason)) => return unsupported(reason),
             Ok(None) => (),
-            Ok(Some(model)) => {
-                anyhow::ensure!(
-                    model.check(&onto, &args.query),
-                    "internal error: finite model rejected by independent checker"
-                );
-                let proof = match args.query.len() {
-                    0 => "consistent",
-                    1 => "satisfiable",
-                    _ => "not_subsumed",
-                };
-                return Ok(Outcome::Checked {
-                    proof,
-                    size: model.size,
-                    model: args.model.then_some(model),
-                });
+            Ok(Some(mut model)) => {
+                model.complete(&screen);
+                if let Err(reason) = model.check(&onto, &args.query) {
+                    anyhow::bail!(
+                        "internal error: finite model rejected by independent checker: {reason}"
+                    );
+                }
+                return Ok(checked(model));
             }
         }
     }
-    Ok(Outcome::NoModelUpTo {
-        max_size: args.max_size,
-    })
+    Ok(Outcome::NoModelUpTo { max_size })
 }
 
 pub(super) fn run(args: &Args) -> anyhow::Result<()> {
-    let result = diagnose(args, &std::fs::read(&args.file)?)?;
+    let bytes = std::fs::read(&args.file)?;
+    let certificate = match &args.check_certificate {
+        Some(path) => {
+            Some(std::fs::read(path).with_context(|| format!("reading {}", path.display()))?)
+        }
+        None => None,
+    };
+    let mut result = diagnose(args, &bytes, certificate.as_deref())?;
+    if let Outcome::Checked { model, .. } = &mut result {
+        if let (Some(path), Some(model)) = (&args.write_certificate, &model) {
+            std::fs::write(path, certificate::encode(model, &bytes, &args.query)?)
+                .with_context(|| format!("writing {}", path.display()))?;
+        }
+        if !args.model {
+            *model = None;
+        }
+    }
     if args.json {
         println!("{}", serde_json::to_string(&result)?);
     } else {
@@ -293,6 +360,9 @@ pub(super) fn run(args: &Args) -> anyhow::Result<()> {
                 println!("stopped at search limit. This proves nothing about the query.");
             }
             Outcome::Unsupported { reasons } => println!("unsupported: {}", reasons.join(", ")),
+            Outcome::InvalidCertificate { reason } => {
+                println!("invalid certificate: {reason}. This proves nothing about the query.");
+            }
         }
     }
     if !matches!(result, Outcome::Checked { .. }) {

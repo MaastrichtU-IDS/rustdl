@@ -406,7 +406,8 @@ rustdl prove     ontology.ofn <sub> <sup>   # step-level DL proof tree
 rustdl diagnose  ontology.ofn               # root vs derived unsatisfiable classes (where to start fixing)
 rustdl report    ontology.ofn -o report.html # self-contained HTML debugging report
 rustdl explain   ontology.ofn <sub> <sup>   # which engine answered (saturation vs tableau)
-rustdl finite-model ontology.ofn [C [D]] --max-size N --timeout-ms MS [--json] [--model]
+rustdl finite-model ontology.ofn [C [D]] --max-size N --timeout-ms MS [--json] [--model] [--write-certificate OUT]
+rustdl finite-model ontology.ofn [C [D]] --check-certificate IN [--json] [--model]
 rustdl verify-el ontology.ofn [--json]      # diagnostic: build a finite model from the EL closure and
                                              # check the axioms it handles against it, via code
                                              # independent of the saturator

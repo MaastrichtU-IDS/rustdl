@@ -237,6 +237,10 @@ fn refuted_pairs_are_not_verified() {
     assert_eq!(model(&on).certified, on.classes().len());
     assert_eq!(on.stats().label_cache_prunes_verified, 0);
     assert_eq!(on.stats().tableau_unsat_calls, 0);
+    // The sweep without its index counts pair by pair, with the same result.
+    let indexed = classify(BY_CASES, &[ON]);
+    let pruned = |c: &Classification| c.stats().shared_model_pruned;
+    assert_eq!(pruned(&on), pruned(&indexed));
 }
 
 /// Classes that count carry a verification of a wedge `Sat`; the checker counts itself.
@@ -284,6 +288,12 @@ fn the_model_is_not_built_for_few_searches() {
     let on = both(&body, &[]);
     let why = model(&on).not_used;
     assert_eq!(why.as_deref(), Some("too few classes need a search"));
+    // Classes that saturation finds empty need none.
+    let mut body = String::new();
+    for i in 0..200 {
+        let _ = writeln!(body, "SubClassOf(:X{i} owl:Nothing) SubClassOf(:X{i} :A)");
+    }
+    assert_eq!(model(&both(&body, &[])).not_used, why);
     // Nor on the saturation fast path.
     let onto = parse("SubClassOf(:A :B)");
     let on = with_env(&[ON], || {
@@ -294,4 +304,16 @@ fn the_model_is_not_built_for_few_searches() {
         Some("no class needed a search")
     );
     assert!(on.stats().completeness_guaranteed());
+}
+
+/// Not a result: the class is searched like any other, only earlier.
+#[test]
+fn clash_candidates_are_searched() {
+    let on = both(
+        "SubClassOf(:A ObjectSomeValuesFrom(:r :B)) DisjointClasses(:A :C)
+         SubClassOf(:B ObjectAllValuesFrom(ObjectInverseOf(:r) :C))",
+        &["A is empty"],
+    );
+    assert_eq!(model(&on).clash_candidates, 1);
+    assert_eq!(on.unsatisfiable_classes().len(), 1);
 }

@@ -62,8 +62,11 @@ pub fn shared_model_enabled() -> bool {
 }
 
 /// The model pays only when it replaces enough searches: at most this many axioms per class
-/// that would need one.
-const MAX_AXIOMS_PER_SEARCH: usize = 1_000;
+/// that would need one. It costs 15 to 45 µs per axiom, so at most about 2 ms per search at
+/// this bound, where an easy search takes about 0.2 ms and a hard one up to seconds. Of 83
+/// ORE ontologies that the checker supports, all that gained had at most 15 axioms per
+/// search, and those above 50 lost up to 2.9 CPU-s.
+const MAX_AXIOMS_PER_SEARCH: usize = 50;
 
 /// What `RUSTDL_SHARED_MODEL=1` did in one classification.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -168,9 +171,11 @@ impl SharedModel {
         // An absent label is read as refuted, so every class that `classify` reports has to
         // be one the checker knows.
         let known: HashSet<&str> = report.classes.iter().map(String::as_str).collect();
-        let unknown =
-            |iri: &str| !iri.starts_with(owl_dl_core::DKEY_IRI_PREFIX) && !known.contains(iri);
-        if internal.vocabulary.classes().any(|(_, iri)| unknown(iri)) {
+        if internal
+            .vocabulary
+            .classes()
+            .any(|(_, iri)| !known.contains(iri))
+        {
             return Self::unused("a class the checker does not know");
         }
         let id = |i: u32| internal.vocabulary.class_id(&report.classes[i as usize]);

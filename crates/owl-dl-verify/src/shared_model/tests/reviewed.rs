@@ -481,6 +481,12 @@ fn only_a_tested_rule_excuses_a_dropped_axiom() {
     // A converter that applies the rule leaves nothing to excuse.
     let applied = convert_ontology(&parse("SubClassOf(:A :B)")).unwrap();
     assert_eq!(unaccounted(&checker, &applied), []);
+    // More dropped rules than tested ones.
+    let mut two = internal.dropped.clone();
+    two.record("Rule: unsupported axiom (SWRL)".into());
+    let one = std::mem::replace(&mut internal.dropped, two);
+    assert_eq!(unaccounted(&checker, &internal).len(), 1);
+    internal.dropped = one;
     // Something else besides the rule.
     internal.dropped.record("AnotherKind".into());
     let closure = saturate(&internal);

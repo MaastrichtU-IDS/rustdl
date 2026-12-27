@@ -15,10 +15,10 @@
 //! refuses the blocks behind the misses. The tests of re-firing below turn that guard off.
 //!
 //! `RUSTDL_WEDGE_REFIRE_ALL=1` (default off) records and re-fires skipped generators.
-//! With the guard off, the five single-delivery fixtures match `HermiT` with it on and report only `G2`
-//! with it off. A labels-only wake-up also passes those five, including `advR` (#757).
-//! On `stacked`, re-firing alone still misses P, PM, Q and X. The diagnostic test
-//! enables block validation to check the per-class flags while the miss persists.
+//! With the guard off, the five single-delivery fixtures match `HermiT` with re-firing on or
+//! off: the closure over required fillers gets P, PM, Q and X from `G2`, so their classify
+//! answers no longer tell the two apart. The `stacked` diagnostic test checks the per-class
+//! flags only for a class still missed.
 //! The helper removes every inherited `RUSTDL_*` variable.
 #![allow(clippy::unwrap_used)]
 
@@ -108,13 +108,14 @@ fn the_default_matches_hermit() {
     assert_eq!(unsat(&v), BTreeSet::new(), "{v}");
 }
 
-/// The opt-out restores the old answer: the miss, signalled only by the generic
-/// trusted-`Sat` signals.
+/// With the guard off the wedge misses P, PM, Q and X again, but each requires an
+/// instance of G2, so the closure over required fillers supplies them. The trusted
+/// `Sat` signals stay.
 #[test]
-fn the_guard_opt_out_restores_the_miss_and_signals_it() {
+fn with_the_guard_off_the_closure_still_finds_every_class() {
     for &(dir, name) in FIXTURES {
         let v = classify(dir, name, &[("RUSTDL_WEDGE_EQUAL_PARENT_LABELS", "0")]);
-        assert_eq!(unsat(&v), set(&["G2"]), "{name}: {v}");
+        assert_eq!(unsat(&v), set(&["G2", "P", "PM", "Q", "X"]), "{name}: {v}");
         assert_eq!(v["completeness_guaranteed"], false, "{name}: {v}");
         assert!(
             v["trusted_sat_refutations"].as_u64().unwrap() > 0,

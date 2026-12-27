@@ -1,0 +1,9 @@
+Prefix(:=<http://ex/#>)
+Ontology(
+SubClassOf(:C ObjectSomeValuesFrom(:S0 :P))
+SubClassOf(:C ObjectSomeValuesFrom(:Sq :P))
+DisjointClasses(:C :Z)
+SubClassOf(:P ObjectSomeValuesFrom(:U :A0))
+SubClassOf(:A0 ObjectSomeValuesFrom(:W0 :DA0))
+SubClassOf(:DA0 ObjectAllValuesFrom(ObjectInverseOf(:W0) ObjectAllValuesFrom(ObjectInverseOf(:U) ObjectAllValuesFrom(:R :Z))))
+)

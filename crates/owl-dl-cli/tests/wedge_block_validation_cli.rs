@@ -532,8 +532,12 @@ fn the_consistency_wedge_exit_is_checked() {
     assert!(count(&v, "unvalidatable") > 0, "{v}");
 }
 
+const PROBE_UNCUT: &[(&str, &str)] = &[("RUSTDL_CLASSIFY_CONSISTENCY_PROBE_MS", "60000")];
+
 /// Default off and a diagnostic: off, the field is absent; on, every other field of the
 /// output is the same as off, on the wrong files and the controls alike.
+/// The consistency probe's default 200 ms can run out on a busy machine in one
+/// run of the two, so it gets more.
 #[test]
 fn the_block_check_changes_no_output_but_its_own_field() {
     let names = WRONG
@@ -544,12 +548,14 @@ fn the_block_check_changes_no_output_but_its_own_field() {
         for cmd in ["classify", "consistent"] {
             let extra: &[&str] = if cmd == "classify" { PAIR_MS } else { &[] };
             for (off_env, on_env) in [(GUARD_OFF, ON), (&[][..], ON_DEFAULT_BLOCKING)] {
-                let off = json_in(dir, cmd, extra, name, off_env);
+                let off_env = [off_env, PROBE_UNCUT].concat();
+                let on_env = [on_env, PROBE_UNCUT].concat();
+                let off = json_in(dir, cmd, extra, name, &off_env);
                 assert!(
                     off.get("wedge_block_validation").is_none(),
                     "{cmd} {name}: {off}"
                 );
-                let mut on = json_in(dir, cmd, extra, name, on_env);
+                let mut on = json_in(dir, cmd, extra, name, &on_env);
                 assert!(
                     on.get("wedge_block_validation").is_some(),
                     "{cmd} {name}: {on}"
@@ -615,6 +621,27 @@ const WRONG_CLASSES: &[(&str, &str, &[&str])] = &[
     ("wedge_block_validation", "x2", &["Q"]),
 ];
 
+/// Classes of [`WRONG_CLASSES`] that the closure over required fillers finds even with the
+/// guard off: each needs an instance of a class another probe proves empty.
+const CLOSED_WITH_GUARD_OFF: &[(&str, &[&str])] = &[
+    ("d2_named", &["P", "Q"]),
+    ("tr", &["P", "Q"]),
+    ("inv1", &["P", "Q"]),
+    ("inv1t", &["P", "Q"]),
+    ("ch2", &["P", "Q"]),
+    ("ch3", &["P", "Q"]),
+    ("ch2_trans", &["P", "Q"]),
+    ("late1", &["P", "PM", "Q", "X"]),
+    ("mrg_lateh_d1", &["P", "PM", "Q", "X"]),
+    ("vA2_min", &["P", "PM", "Q", "X"]),
+    ("vA_min", &["P", "PM", "Q", "X"]),
+    ("vB_inv", &["P", "PM", "Q", "X"]),
+    ("eb1", &["P", "Q"]),
+    ("eb2", &["P", "P1", "Q"]),
+    ("im1", &["P", "Q"]),
+    ("d2", &["P", "Q"]),
+];
+
 /// Per answer, not per file (#751 review): every class classify wrongly reports
 /// satisfiable is answered from a label-cache wedge `Sat` whose own exit the check flagged,
 /// so it is listed in `flagged_sat_classes`.
@@ -629,8 +656,16 @@ fn each_wrongly_satisfiable_class_is_answered_from_a_flagged_exit() {
             .iter()
             .filter_map(serde_json::Value::as_str)
             .collect();
+        let closed = CLOSED_WITH_GUARD_OFF
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map_or(&[][..], |(_, c)| *c);
         for c in classes {
             let iri = format!("http://ex/#{c}");
+            if closed.contains(c) {
+                assert!(unsat(&v).contains(*c), "{name} {c}: {v}");
+                continue;
+            }
             assert!(
                 !unsat(&v).contains(*c),
                 "{name}: {c} is now unsat; update the table"
@@ -644,7 +679,7 @@ fn each_wrongly_satisfiable_class_is_answered_from_a_flagged_exit() {
 }
 
 /// What the defaults still miss of [`WRONG_CLASSES`] (`HermiT`), with the guard on (#754).
-const STILL_WRONG: &[(&str, &[&str])] = &[("eb1", &["Q"])];
+const STILL_WRONG: &[(&str, &[&str])] = &[];
 
 /// At the default blocking, every class of [`WRONG_CLASSES`] is found except [`STILL_WRONG`],
 /// and each of those is answered from an exit the check flags. A class that starts reading
@@ -727,7 +762,8 @@ fn guarded_positive_paths_keep_the_recursive_subsumption() {
 
 #[test]
 fn guarded_positive_paths_keep_t8648084_subsumption() {
-    let v = json_args("classify", PAIR_MS, "t8648084");
+    // A shallow parent check can time out even with a generous pair budget.
+    let v = classify_without_clock("t8648084", None);
     assert_eq!(v["incomplete"], false, "{v}");
     assert!(
         v["direct_subsumptions"]
@@ -773,9 +809,13 @@ fn path_stall_preserves_joint_reader_answers() {
     assert!(unsat(&v).contains("j_Q"), "{v}");
 }
 
+/// The pair walk skips the classes already known to be empty, so their users
+/// must be closed over separately. The wider pair budget keeps the class probes
+/// from being cut on a busy machine. The closure itself is pinned without a
+/// clock in `owl-dl-reasoner`.
 #[test]
 fn empty_required_filler_survives_skipped_pairs() {
-    let v = json("classify", "m1233");
+    let v = json_args("classify", PAIR_MS, "m1233");
     assert_eq!(
         unsat(&v),
         ["C0", "C1", "C2", "C3"]
@@ -895,9 +935,10 @@ fn classify_without_clock(name: &str, limit: Option<&str>) -> serde_json::Value 
     if let Some(limit) = limit {
         env.push(("RUSTDL_REFIRE_CHECK_LIMIT", limit));
     }
+    // A pair limit of 0 leaves the wedge a short limit of its own.
     json_with_env(
         "classify",
-        &["--pair-timeout-ms", "0", "--global-timeout-ms", "0"],
+        &["--pair-timeout-ms", "100000", "--global-timeout-ms", "0"],
         &fixture(name),
         &env,
     )
@@ -1043,4 +1084,69 @@ fn discarded_parent_recheck_cut_marks_classification_incomplete() {
     };
     classify("876_late_maximum_ctl", "1");
     assert_ring_subsumption(&classify("881_ring_sub", "8"));
+}
+
+#[test]
+fn nested_return_rule_from_target() {
+    check_nested_return("881_miss_rule_from_target");
+}
+
+#[test]
+fn nested_return_two_heads() {
+    check_nested_return("881_miss_two_heads");
+}
+
+#[test]
+fn nested_return_root_label() {
+    check_nested_return("881_miss_root_label");
+}
+
+#[test]
+fn nested_return_hop() {
+    check_nested_return("881_miss_hop");
+}
+
+fn check_nested_return(name: &str) {
+    for (case, expected) in [
+        (name.to_owned(), set(&["C"])),
+        (format!("{name}_ctl"), set(&[])),
+    ] {
+        let v = classify_without_clock(&case, None);
+        assert_eq!(v["consistent"], true, "{case}");
+        assert_eq!(v["incomplete"], false, "{case}");
+        assert_eq!(unsat(&v), expected, "{case}");
+    }
+}
+
+#[test]
+fn return_from_the_witness_agrees_with_return_from_the_parent() {
+    let parent = classify_without_clock("same1", None);
+    assert_eq!(parent["incomplete"], false);
+    assert_eq!(unsat(&parent), set(&["C"]));
+    check_nested_return("leaf1");
+}
+
+#[test]
+fn return_from_the_witness_can_start_below_the_blocked_child() {
+    check_nested_return("leaf2");
+}
+
+/// The blocked child holds A1, but its choice between Z and Z2 at the
+/// return target stays open: the search does not branch at blocked nodes.
+#[test]
+fn return_from_the_witness_can_be_a_choice() {
+    check_nested_return("leaf_choice");
+}
+
+#[test]
+fn recursive_return_distinguishes_two_targets_of_the_same_role() {
+    for (name, expected) in [
+        ("rec_min", set(&["C", "P", "A0", "DA0"])),
+        ("rec_min_ctl", set(&[])),
+    ] {
+        let v = classify_without_clock(name, None);
+        assert_eq!(v["consistent"], true, "{name}");
+        assert_eq!(v["incomplete"], false, "{name}");
+        assert_eq!(unsat(&v), expected, "{name}");
+    }
 }

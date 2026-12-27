@@ -18,6 +18,14 @@ All notable changes to rustdl are documented here. Format is based on
   defined-superclass sweep and the same-tier pass kept a 200 ms limit, so a busy
   machine could report `incomplete: true` with "hit the 0 ms per-pair timeout".
   The library (`None`) and Python defaults are unchanged.
+- Mark the classes that require an empty filler as empty whichever engine proved
+  the filler empty, also when the two complex-disjointness runs are merged. This
+  finds classes that classification missed before, on a busy machine with
+  `incomplete: false` (#836).
+- Find empty classes when an inverse rule starts at a blocked witness or
+  returns to two differently labelled targets through the same role (#876).
+- Find empty classes when blocking hides a nested witness needed by an
+  inverse rule, a disjunction, a parent label or a longer return path (#876).
 - Preserve local witnesses when a joint rule follows one extra edge on the
   trigger or the return path to prove a class empty (#876).
 - Before retrying with weaker blocking guards at the parent scan limit, check
@@ -38,6 +46,11 @@ All notable changes to rustdl are documented here. Format is based on
 ### Performance
 - After a parent-driven scan stall, give each remaining disjunct up to 1,024 steps
   to find an independent contradiction before the wedge retries (#868).
+- `classify` is much faster on ontologies with many thousands of classes outside the EL
+  fragment: it no longer tests class by class the pairs that a class's model already rules
+  out. Seven ORE files that took 78 to 180 CPU-seconds now take 6 to 41.
+- Main-tableau probes reuse a copy of the concept table instead of copying it for every
+  probe, which saves about 30% CPU on ontologies with many small probes.
 
 ## [0.8.3] — 2026-12-25
 

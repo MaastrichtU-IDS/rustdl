@@ -326,6 +326,22 @@ impl ConceptPool {
         id
     }
 
+    /// Forget every expression interned after the pool had `len` entries, so that a
+    /// query's additions can be undone instead of copying the pool for each query. The
+    /// ids handed out afterwards are those a copy taken at that length would give.
+    pub fn truncate(&mut self, len: usize) {
+        while self.by_id.len() > len {
+            let Some(expr) = self.by_id.pop() else { break };
+            match expr {
+                ConceptExpr::Bot => self.bot_id_cache = std::sync::OnceLock::new(),
+                ConceptExpr::Nominal(_) => self.nominal_ids_cache = std::sync::OnceLock::new(),
+                ConceptExpr::Max(..) => self.max_filler_ids_cache = std::sync::OnceLock::new(),
+                _ => {}
+            }
+            self.by_expr.remove(&expr);
+        }
+    }
+
     /// The ids of every interned `ConceptExpr::Nominal`, in ascending order.
     ///
     /// Cached: the first call scans the pool, and interning a new nominal
@@ -491,6 +507,41 @@ mod tests {
         let _b = pool.atomic(ClassId::new(1));
         assert_eq!(pool.nominal_ids(), &[n0, n1]);
         assert_eq!(pool.clone().nominal_ids(), &[n0, n1]);
+    }
+
+    #[test]
+    fn truncate_restores_the_shorter_pool() {
+        let r = Role::named(RoleId::new(0));
+        let mut pool = ConceptPool::new();
+        let a = pool.atomic(ClassId::new(0));
+        let n0 = pool.nominal(IndividualId::new(0));
+        let m0 = pool.max(1, r, a);
+        let len = pool.len();
+        let fresh = pool.clone();
+
+        let n1 = pool.nominal(IndividualId::new(1));
+        let bot = pool.bot();
+        let m1 = pool.max(2, r, n1);
+        // Fill the caches while the additions are present.
+        assert_eq!(pool.bot_id(), Some(bot));
+        assert_eq!(pool.nominal_ids(), &[n0, n1]);
+        assert_eq!(pool.max_filler_ids(), &[a, n1]);
+        assert_ne!(m0, m1);
+
+        pool.truncate(len);
+        assert_eq!(pool.len(), len);
+        assert_eq!(pool.bot_id(), None);
+        assert_eq!(pool.nominal_ids(), &[n0]);
+        assert_eq!(pool.max_filler_ids(), &[a]);
+        // Kept entries keep their ids, and new ones get the ids a copy would give.
+        assert_eq!(pool.max(1, r, a), m0);
+        let mut copy = fresh;
+        for p in [&mut pool, &mut copy] {
+            let b = p.atomic(ClassId::new(1));
+            assert_eq!(b.index() as usize, len);
+            assert_eq!(p.bot().index() as usize, len + 1);
+        }
+        assert_eq!(pool.bot_id(), copy.bot_id());
     }
 
     #[test]

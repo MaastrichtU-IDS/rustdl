@@ -610,6 +610,9 @@ fn automata_follow_the_order_of_the_roles() {
     assert!(contains(&[u, r ^ 1], s ^ 1) && contains(&[new], new) && contains(&[new ^ 1], new ^ 1));
     assert!(!contains(&[s], r) && !contains(&[r, u], s) && !contains(&[new], new ^ 1));
     assert!(!contains(&[new], s) && !contains(&[s], new));
+    for r in 0..10 {
+        assert_eq!(m.inverse[m.of(r) as usize], m.of(r ^ 1));
+    }
     for a in 0..m.letters() as u32 {
         assert!(m.mirrored(a, &mut Work::full()).unwrap());
         assert_eq!(m.inverse[m.inverse[a as usize] as usize], a);

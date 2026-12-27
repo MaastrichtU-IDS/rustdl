@@ -252,6 +252,19 @@ mod tests {
         assert!(origin.is_proved() && origin == LabelOrigin::SharedModel);
     }
 
+    /// A clash in the construction decides nothing.
+    #[test]
+    fn a_clash_candidate_has_no_labels_and_no_verdict() {
+        let (report, internal) = report(
+            "SubClassOf(:A ObjectSomeValuesFrom(:r :B)) DisjointClasses(:A :C)
+             SubClassOf(:B ObjectAllValuesFrom(ObjectInverseOf(:r) :C))",
+        );
+        let model = SharedModel::read(&report, &internal);
+        let a = internal.vocabulary.class_id("urn:t#A").unwrap();
+        assert_eq!(model.clashing, [a]);
+        assert!(model.oracle(a).is_none());
+    }
+
     #[test]
     fn a_certificate_against_the_closure_is_not_used() {
         let (mut report, internal) = report(BODY);

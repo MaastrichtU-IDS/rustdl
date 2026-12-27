@@ -11,9 +11,18 @@ fn refusal(body: &str) -> Refusal {
     refusal
 }
 
+/// The kinds among `cases` that are not refused under their name.
+fn accepted<'a>(cases: &[(&'a str, String)]) -> Vec<&'a str> {
+    let refused = |(kind, body): &&(&'a str, String)| {
+        let got = Checker::new(&parse(&format!("Declaration(Class(:Good)) {body}")));
+        !got.is_err_and(|r| r.to_string() == format!("unsupported: {kind}"))
+    };
+    cases.iter().filter(refused).map(|z| z.0).collect()
+}
+
 #[test]
 fn unsupported_axioms_are_refused_by_name() {
-    for (kind, body) in [
+    let cases = [
         ("SameIndividual", "SameIndividual(:i :j)"),
         ("HasKey", "HasKey(:A (:r) ())"),
         ("SubDataPropertyOf", "SubDataPropertyOf(:d :e)"),
@@ -41,9 +50,9 @@ fn unsupported_axioms_are_refused_by_name() {
             "DLSafeRule",
             "DLSafeRule(Body(ClassAtom(:A Variable(:x))) Head(ClassAtom(:B Variable(:x))))",
         ),
-    ] {
-        assert_eq!(refusal(body), Refusal::Unsupported(kind), "{body}");
-    }
+    ]
+    .map(|(kind, body)| (kind, body.to_owned()));
+    assert_eq!(accepted(&cases), [""; 0]);
     let import = "Ontology(<urn:t>\nImport(<urn:other>)\nDeclaration(Class(<urn:t#A>))\n)";
     let refusal = Checker::new(&parse_document(import)).unwrap_err();
     assert_eq!(refusal, Refusal::Unsupported("Import"));
@@ -51,6 +60,7 @@ fn unsupported_axioms_are_refused_by_name() {
 
 #[test]
 fn unsupported_expressions_are_refused_by_name() {
+    let mut cases = Vec::new();
     for (kind, c) in [
         ("ObjectOneOf", "ObjectOneOf(:i)"),
         ("ObjectHasValue", "ObjectHasValue(:r :i)"),
@@ -70,9 +80,10 @@ fn unsupported_expressions_are_refused_by_name() {
             format!("SubClassOf(:A ObjectUnionOf(owl:Thing ObjectAllValuesFrom(:r {c})))"),
             format!("ClassAssertion({c} :i)"),
         ] {
-            assert_eq!(refusal(&body), Refusal::Unsupported(kind), "{body}");
+            cases.push((kind, body));
         }
     }
+    assert_eq!(accepted(&cases), [""; 0]);
 }
 
 #[test]

@@ -69,12 +69,14 @@ struct Table {
 }
 
 impl Table {
-    /// The slot that holds `key`, or the free one where it belongs. The high bits of the
-    /// product are the mixed ones: keys differ mostly in theirs.
+    /// The slot that holds `key`, or the free one where it belongs. Keys are packed pairs
+    /// from small ranges: one multiplication would lay them out in long runs.
     fn slot(&self, key: u64) -> usize {
+        const MIX: u64 = 0xd6e8_feb8_6659_fd93;
+        let mixed = (key ^ (key >> 32)).wrapping_mul(MIX);
+        let mixed = (mixed ^ (mixed >> 32)).wrapping_mul(MIX);
         let shift = 64 - self.slots.len().trailing_zeros();
-        let mut i = usize::try_from(key.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> shift)
-            .expect("a table index");
+        let mut i = usize::try_from(mixed >> shift).expect("a table index");
         while self.slots[i] != key && self.slots[i] != EMPTY {
             i = (i + 1) & (self.slots.len() - 1);
         }
@@ -1085,13 +1087,19 @@ impl<'a> Build<'a> {
         out
     }
 
-    /// The part that live roots use, as an interpretation.
-    fn candidate(&self, o: &InternalOntology, individuals: &[(String, u32)]) -> Candidate {
+    /// The part that live roots use, as an interpretation, and which element became which.
+    fn candidate(
+        &self,
+        o: &InternalOntology,
+        individuals: &[(String, u32)],
+    ) -> (Candidate, Vec<u32>) {
         let live = self.live();
         let mut number = vec![NONE; live.len()];
         let mut labels = Vec::new();
+        let mut elements = Vec::new();
         for (e, _) in live.iter().enumerate().filter(|z| *z.1) {
             number[e] = small(labels.len());
+            elements.push(small(e));
             let mut label: Vec<u32> = self.props[e]
                 .iter()
                 .copied()
@@ -1129,7 +1137,7 @@ impl<'a> Build<'a> {
         edges.sort_unstable();
         edges.dedup();
         let role = |i| o.vocabulary.role_iri(RoleId::new(small(i))).to_owned();
-        Candidate {
+        let candidate = Candidate {
             classes: o.vocabulary.classes().map(|c| c.1.to_owned()).collect(),
             roles: (0..o.vocabulary.num_roles()).map(role).collect(),
             labels,
@@ -1138,7 +1146,8 @@ impl<'a> Build<'a> {
                 .iter()
                 .map(|(name, e)| (name.clone(), number[*e as usize]))
                 .collect(),
-        }
+        };
+        (candidate, elements)
     }
 }
 
@@ -1213,12 +1222,13 @@ impl<'a> Constructor<'a> {
 
     /// Make the choices, in one of two orders, and hand over the structure of every round:
     /// avoiding a choice that failed at one element can cost another element its witness, so
-    /// a later round is not always better.
+    /// a later round is not always better. `take` returns the elements of the candidate that
+    /// failed its check, whose own choices are then avoided too, or `None` to stop.
     pub(super) fn build(
         &self,
         reverse: bool,
         cost: &mut Cost,
-        mut take: impl FnMut(Candidate),
+        mut take: impl FnMut(Candidate) -> Option<Vec<u32>>,
     ) -> Result<(), GaveUp> {
         let mut avoid: HashSet<Choice> = HashSet::new();
         for _ in 0..self.start.limits.max_choice_rounds {
@@ -1236,13 +1246,20 @@ impl<'a> Constructor<'a> {
                     rule.body.iter().map(move |&p| fact(e, p))
                 })
                 .collect();
-            let blamed = b.blame(seeds);
-            let candidate = b.candidate(self.ontology, &self.individuals);
-            avoid = b.avoid.iter().copied().collect();
+            avoid = b.blame(seeds);
+            avoid.extend(b.avoid.iter().copied());
+            let before = b.avoid.len();
+            let (candidate, elements) = b.candidate(self.ontology, &self.individuals);
+            let picked = std::mem::take(&mut b.picked);
             drop(b);
-            let before = avoid.len();
-            avoid.extend(blamed);
-            take(candidate);
+            let Some(failing) = take(candidate) else {
+                break;
+            };
+            let failing: HashSet<u32> = failing.iter().map(|&e| elements[e as usize]).collect();
+            let picked = picked
+                .iter()
+                .filter(|p| failing.contains(&element_of(*p.0)));
+            avoid.extend(picked.map(|p| *p.1));
             if avoid.len() == before {
                 break;
             }

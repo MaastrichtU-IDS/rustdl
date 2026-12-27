@@ -221,6 +221,8 @@ pub struct Certificate {
     pub removed: usize,
     /// Violations of the first round: axiom kind, number of (axiom, element) pairs.
     pub first_violations: BTreeMap<&'static str, usize>,
+    /// The candidate's elements that failed in the first round: a hint for the construction.
+    pub first_failing: Vec<u32>,
 }
 
 impl Certificate {
@@ -235,6 +237,12 @@ impl Certificate {
     #[must_use]
     pub fn certified(&self) -> usize {
         self.supers.iter().flatten().count()
+    }
+
+    /// The number of superclasses that are not refuted, over all certified classes.
+    #[must_use]
+    pub fn unrefuted(&self) -> usize {
+        self.supers.iter().flatten().map(Vec::len).sum()
     }
 
     /// Add what a certificate for the same checker shows.
@@ -756,6 +764,7 @@ impl Checker {
             rounds: 0,
             removed: 0,
             first_violations: BTreeMap::new(),
+            first_failing: Vec::new(),
         };
         loop {
             if out.rounds == max_rounds {
@@ -767,6 +776,8 @@ impl Checker {
                 break;
             }
             if out.rounds == 1 {
+                let failing = (0u32..).zip(&found.elements).filter(|z| *z.1);
+                out.first_failing = failing.map(|z| z.0).collect();
                 for &(check, n) in &found.axioms {
                     *out.first_violations
                         .entry(self.checks[check as usize].1)
@@ -1232,11 +1243,15 @@ impl<'a> Model<'a> {
             };
             if into.len() < prev.len() {
                 for &(l, z) in into {
-                    at(prev, l).iter().for_each(|&(_, p)| visit(z, p));
+                    for &(_, p) in at(prev, l) {
+                        visit(z, p);
+                    }
                 }
             } else {
                 for &(l, p) in prev {
-                    at(into, l).iter().for_each(|&(_, z)| visit(z, p));
+                    for &(_, z) in at(into, l) {
+                        visit(z, p);
+                    }
                 }
             }
         }

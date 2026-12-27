@@ -228,17 +228,27 @@ pub fn run<A: ForIRI>(source: &SetOntology<A>, limits: &Limits) -> Result<Report
     let mut certificate: Option<Certificate> = None;
     let mut attempts = Vec::new();
     for reverse in [false, true] {
+        let mut first = true;
         let built = constructor.build(reverse, &mut cost, |candidate| {
             let (work, rounds) = (limits.max_check_work, limits.max_check_rounds);
             match checker.certify(&candidate, work, rounds) {
                 Ok(new) => {
                     attempts.push(Attempt::Checked);
-                    match &mut certificate {
-                        Some(c) => c.merge(new),
-                        none => *none = Some(new),
-                    }
+                    let failing = new.first_failing.clone();
+                    let Some(c) = &mut certificate else {
+                        certificate = Some(new);
+                        return Some(failing);
+                    };
+                    let before = (c.certified(), c.unrefuted());
+                    c.merge(new);
+                    // Another round only while they help; the first of an order always counts.
+                    let first = std::mem::take(&mut first);
+                    (first || before != (c.certified(), c.unrefuted())).then_some(failing)
                 }
-                Err(reason) => attempts.push(Attempt::Failed(reason)),
+                Err(reason) => {
+                    attempts.push(Attempt::Failed(reason));
+                    Some(Vec::new())
+                }
             }
         });
         if let Err(reason) = built {

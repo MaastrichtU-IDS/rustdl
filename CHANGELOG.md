@@ -26,6 +26,10 @@ All notable changes to rustdl are documented here. Format is based on
   budget, 210 instead of 197 of 215 queries over 43 ORE files gave a checked model.
   The model found is not always the smallest one. The checker, options, output wording and
   certificate format are unchanged.
+- Diagnostic, hidden, used by no other command: `rustdl shared-model` builds one finite
+  model for all classes of an ontology and checks it against the source axioms. It prints
+  the classes that the model proves satisfiable and the superclasses left undecided, and
+  certifies nothing when the ontology has anything the checker does not evaluate exactly.
 
 ### Fixed
 - `classify` no longer lists every pair of classes that force different individuals on a

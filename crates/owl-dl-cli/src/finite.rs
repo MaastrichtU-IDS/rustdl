@@ -4,7 +4,7 @@ use anyhow::Context;
 use horned_owl::{
     io::ofn::reader::read_in_memory,
     model::{
-        AnnotationProperty, Class, ClassExpression, Component, IRI, Individual, Kinded,
+        AnnotationProperty, Build, Class, ClassExpression, Component, IRI, Individual, Kinded,
         NamedIndividual, ObjectProperty, ObjectPropertyExpression, RcStr,
         SubObjectPropertyExpression as SP,
     },
@@ -24,7 +24,12 @@ mod certificate_tests;
 mod direct;
 #[cfg(test)]
 mod direct_tests;
+mod plan;
 mod search;
+#[cfg(test)]
+mod search_direct;
+#[cfg(test)]
+mod search_tests;
 #[cfg(test)]
 mod tests;
 mod verify;
@@ -242,6 +247,10 @@ impl Model {
         for name in &screen.properties {
             self.properties.entry(name.to_string()).or_default();
         }
+        // The search leaves out an individual only if its place is irrelevant.
+        for name in &screen.individuals {
+            self.individuals.entry(name.to_string()).or_default();
+        }
     }
 }
 
@@ -307,23 +316,26 @@ fn diagnose(args: &Args, bytes: &[u8], certificate: Option<&[u8]>) -> anyhow::Re
     let end = Instant::now() + Duration::from_millis(timeout_ms.into());
     // Every member of a duplicate-free DifferentIndividuals list needs a
     // distinct element. Separate lists can overlap, so use only the longest.
-    for size in screen.minimum..=usize::from(max_size) {
-        match search::find(&onto, &args.query, size, end) {
-            Err(search::Stop::Limit) => return Ok(Outcome::Limit),
-            Err(search::Stop::Unsupported(reason)) => return unsupported(reason),
-            Ok(None) => (),
-            Ok(Some(mut model)) => {
-                model.complete(&screen);
-                if let Err(reason) = model.check(&onto, &args.query) {
-                    anyhow::bail!(
-                        "internal error: finite model rejected by independent checker: {reason}"
-                    );
-                }
-                return Ok(checked(model));
-            }
-        }
+    let sizes = screen.minimum..=usize::from(max_size);
+    if sizes.is_empty() {
+        return Ok(Outcome::NoModelUpTo { max_size });
     }
-    Ok(Outcome::NoModelUpTo { max_size })
+    let found = plan::plan(&onto, &args.query, end)
+        .and_then(|plan| search::run(&plan, sizes, search::CONFLICTS, end));
+    match found {
+        Ok(None) => Ok(Outcome::NoModelUpTo { max_size }),
+        Ok(Some(mut model)) => {
+            model.complete(&screen);
+            if let Err(reason) = model.check(&onto, &args.query) {
+                anyhow::bail!(
+                    "internal error: finite model rejected by independent checker: {reason}"
+                );
+            }
+            Ok(checked(model))
+        }
+        Err(search::Stop::Limit | search::Stop::Open) => Ok(Outcome::Limit),
+        Err(search::Stop::Unsupported(reason)) => unsupported(reason),
+    }
 }
 
 pub(super) fn run(args: &Args) -> anyhow::Result<()> {

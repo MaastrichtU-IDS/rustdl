@@ -766,6 +766,12 @@ fn expected() -> Vec<FlagRow> {
         // -2.3% (~50ms total), 0 at >=1.25x slower. Safe and net-positive, but it
         // changes the budget on every small-`n` ontology, and this repo's record has a
         // 12-ontology benchmark hiding four ok->DNF regressions.
+        // Experimental: skip the wedge search of classes with a proven row.
+        (
+            "RUSTDL_SKIP_PROVEN_SEARCHES",
+            owl_dl_reasoner::skip_proven_searches_enabled as fn() -> bool,
+            false,
+        ),
         (
             "RUSTDL_LABEL_CACHE_PROBE",
             owl_dl_reasoner::label_cache_probe_enabled,

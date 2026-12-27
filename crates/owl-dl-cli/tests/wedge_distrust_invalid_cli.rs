@@ -297,6 +297,25 @@ fn the_main_tableaus_labels_replace_the_invalid_ones() {
     assert!(has(&v, "C10", "C0"), "{v}");
 }
 
+/// `RUSTDL_SKIP_PROVEN_SEARCHES` (#898): a proven row is no wedge model, so it is never
+/// dropped, and the frame beside it is still repaired.
+#[test]
+fn proven_rows_are_left_alone() {
+    let body = format!(
+        "{} SubClassOf(:A :B) SubClassOf(:B ObjectSomeValuesFrom(:s :D))
+         SubClassOf(ObjectSomeValuesFrom(:s :D) :F)",
+        frame(Form::Subrole, 2)
+    );
+    let alone = classify("rows_off", &body, ON);
+    let both = [ON[0], ("RUSTDL_SKIP_PROVEN_SEARCHES", "1")];
+    let v = classify("rows_on", &body, &both);
+    assert!(has(&v, "C10", "C0") && has(&v, "B", "F"), "{v}");
+    assert_eq!(v["direct_subsumptions"], alone["direct_subsumptions"]);
+    assert_eq!(distrusted(&v, "classes"), 1, "{v}");
+    let exits = |v: &serde_json::Value| v["wedge_block_validation"]["sat_exits"].as_u64();
+    assert!(exits(&v) < exits(&alone), "no row was proven: {v}");
+}
+
 /// Both the class's label model and the pair's countermodel are invalid here.
 #[test]
 fn a_pair_refuted_by_an_invalid_model_is_decided_again() {

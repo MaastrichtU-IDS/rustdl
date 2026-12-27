@@ -21,17 +21,28 @@ rustdl finite-model example.ofn urn:A urn:B --max-size 4 --timeout-ms 1000 --wri
 rustdl finite-model example.ofn urn:A urn:B --check-certificate cert.json
 ```
 
-The search tries sizes in increasing order through `--max-size` (1–16).
-It starts at 1 or the length of the longest `DifferentIndividuals` list,
+The search tries sizes in increasing order through `--max-size` (1–16), each
+with a small allowance of solver conflicts. Sizes still open after a round are
+tried again with four times the allowance. So the reported model is not always
+the smallest one. `no_model_up_to` means that every size was refuted. A size
+that is still open when the budget ends gives `limit`.
+
+The range starts at 1 or the length of the longest `DifferentIndividuals` list,
 whichever is larger. Each member of that list needs a distinct element.
 If the upper bound is smaller, the command returns `no_model_up_to` without
 calling the solver, even with a zero budget.
 
-The millisecond budget covers encoding and solving across sizes. Checks are
-cooperative. Reading, parsing, syntax screening, conversion and independent
-model checking are outside the budget. Zero milliseconds stops before any
-required search. **Memory use is unbounded by this command.** A 40,000-axiom
-file used about 1.5 GB during review.
+Only axioms that can matter for the query are encoded. An axiom is left out if
+it holds whenever every name not needed so far is empty. This cannot hide a
+model: any model of the encoded axioms extends to the whole ontology by leaving
+the other names empty. If no size has a model of the encoded axioms, none has a
+model of the ontology. The checker always reads every original axiom.
+
+The millisecond budget covers this selection, encoding and solving across sizes.
+Checks are cooperative. Reading, parsing, syntax screening, conversion and
+independent model checking are outside the budget. Zero milliseconds stops
+before any required search. **Memory use is unbounded by this command.** A
+167 MB ORE file used about 1.9 GB.
 
 | JSON `outcome` | Exit | Meaning |
 | --- | --- | --- |

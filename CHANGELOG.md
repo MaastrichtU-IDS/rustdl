@@ -12,9 +12,20 @@ All notable changes to rustdl are documented here. Format is based on
 - `rustdl finite-model --write-certificate` saves a checked model as a versioned JSON
   certificate. `--check-certificate` validates one against the original ontology and
   query without a search.
+- Experimental, off by default: `RUSTDL_SKIP_PROVEN_SEARCHES=1` makes `classify` skip the
+  per-class search for classes whose saturation result is proved complete, because every
+  axiom that can say something about them is in the fragment saturation decides. It helps
+  large ontologies with few axioms outside that fragment, and does not change
+  `completeness_guaranteed`. `RUSTDL_TRACE=1` prints how many classes were certified.
+  Verdicts from certified classes are not counted in `trusted_sat_refutations`.
 - Checking a finite model reads each class and property of the model once instead of once
   per use. On ORE certificates of size 16 the check took up to 36% of the command before
   and now takes about 5%. Verdicts, limits and the certificate format are unchanged.
+- `rustdl finite-model` encodes only the axioms that can matter for the query, in a smaller
+  form, and no longer waits to refute one size before it tries the next. With a 60 s
+  budget, 210 instead of 197 of 215 queries over 43 ORE files gave a checked model.
+  The model found is not always the smallest one. The checker, options, output wording and
+  certificate format are unchanged.
 - `RUSTDL_WEDGE_DISTRUST_INVALID=1` (off by default) stops `classify`, `consistent`,
   `realize` and the queries from trusting a hypertableau model that fails the block check.
   The main tableau decides instead, and a cut is reported as `incomplete`. This finds

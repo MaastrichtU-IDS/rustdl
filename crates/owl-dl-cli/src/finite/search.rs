@@ -1,322 +1,262 @@
-//! Ground the original components over one domain. Each class expression
-//! yields one literal per element. No solver state survives a size change.
-use super::{ALL, BOTTOM, C, CE, EMPTY, Instant, Model, OP, Ontology, Person, SP, TOP};
-use batsat::{Callbacks, Lit, Solver, SolverInterface, lbool};
-use horned_owl::model::Kinded;
-use std::collections::HashMap;
+//! Ground a plan over one domain and solve it. Each condition yields one
+//! literal per element. No solver state survives a size change.
+use super::plan::{F, Key, Kind, Plan, Rule};
+use super::{ALL, EMPTY, Instant, Iri, Model, OP};
+use batsat::{Callbacks, ClauseKind, Lit, Solver, SolverInterface, lbool};
+use std::{collections::HashMap, ops::RangeInclusive, rc::Rc};
 
-struct Deadline(Instant);
-impl Callbacks for Deadline {
+struct Budget {
+    end: Instant,
+    conflicts: usize,
+}
+impl Callbacks for Budget {
+    fn on_new_clause(&mut self, _: &[Lit], kind: ClauseKind) {
+        if kind == ClauseKind::Learnt {
+            self.conflicts = self.conflicts.saturating_sub(1);
+        }
+    }
     fn stop(&self) -> bool {
-        Instant::now() >= self.0
+        self.conflicts == 0 || Instant::now() >= self.end
     }
 }
 pub(super) enum Stop {
     Limit,
+    /// This size used up its allowance. It may or may not have a model.
+    Open,
     Unsupported(String),
 }
 type Result<T> = std::result::Result<T, Stop>;
+type Row = Rc<[Lit]>;
 
-#[derive(Hash, Eq, PartialEq)]
-enum Atom {
-    Class(String, usize),
-    Edge(String, usize, usize),
-    Name(String, usize),
-}
-struct Search {
-    b: Solver<Deadline>,
+struct Search<'a> {
+    b: Solver<Budget>,
     yes: Lit,
     n: usize,
     end: Instant,
-    vars: HashMap<Atom, Lit>,
+    buffer: Vec<Lit>,
+    /// One literal per element or, for a role, per pair.
+    vars: HashMap<Key, Row>,
+    /// Individuals in order of first use, for `name`.
+    names: Vec<Row>,
+    /// The lowest interchangeable element: one if zero answers a query.
+    first: usize,
+    /// Conditions encoded so far.
+    rows: HashMap<&'a F, Row>,
 }
-impl Search {
-    fn atom(&mut self, a: Atom) -> Lit {
-        *self
-            .vars
-            .entry(a)
-            .or_insert_with(|| Lit::new(self.b.new_var_default(), true))
+impl<'a> Search<'a> {
+    fn var(&mut self) -> Lit {
+        Lit::new(self.b.new_var_default(), true)
     }
-    fn emit(&mut self, mut clause: Vec<Lit>) {
-        self.b.add_clause_reuse(&mut clause);
+    fn emit(&mut self, clause: &[Lit], more: &[Lit]) {
+        self.buffer.clear();
+        self.buffer.extend(clause);
+        self.buffer.extend(more);
+        self.b.add_clause_reuse(&mut self.buffer);
     }
-    fn and(&mut self, mut a: Vec<Lit>) -> Lit {
-        if a.contains(&!self.yes) {
-            return !self.yes;
+    fn vars(&mut self, kind: Kind, iri: &Iri) -> Row {
+        let key = (kind, iri.clone());
+        if let Some(row) = self.vars.get(&key) {
+            return row.clone();
         }
-        a.retain(|v| *v != self.yes);
-        match a.len() {
-            0 => return self.yes,
-            1 => return a[0],
-            _ => (),
-        }
-        let x = Lit::new(self.b.new_var_default(), true);
-        for l in &mut a {
-            self.emit(vec![!x, *l]);
-            *l = !*l;
-        }
-        a.push(x);
-        self.emit(a);
-        x
-    }
-    fn or(&mut self, a: Vec<Lit>) -> Lit {
-        !self.and(a.into_iter().map(|x| !x).collect())
-    }
-    fn class(&mut self, s: &str, i: usize) -> Lit {
-        match s {
-            TOP => self.yes,
-            BOTTOM => !self.yes,
-            _ => self.atom(Atom::Class(s.into(), i)),
-        }
-    }
-    fn edge(&mut self, property: &OP, i: usize, j: usize) -> Lit {
-        let (role, from, to) = match property {
-            OP::ObjectProperty(role) => (role, i, j),
-            OP::InverseObjectProperty(role) => (role, j, i),
+        let n = self.n;
+        let row: Row = match kind {
+            Kind::Class | Kind::Name => (0..n).map(|_| self.var()).collect(),
+            Kind::Role => (0..n * n).map(|_| self.var()).collect(),
+            Kind::Inverse => {
+                let row = self.vars(Kind::Role, iri);
+                (0..n * n).map(|k| row[k % n * n + k / n]).collect()
+            }
         };
-        match role.0.as_ref() {
-            ALL => self.yes,
-            EMPTY => !self.yes,
-            s => self.atom(Atom::Edge(s.into(), from, to)),
+        if kind == Kind::Name {
+            self.name(&row);
         }
+        self.vars.insert(key, row.clone());
+        row
     }
-    fn name(&mut self, a: &Person) -> Result<Vec<Lit>> {
-        let Person::Named(x) = a else {
-            return Err(Stop::Unsupported("anonymous individual".into()));
-        };
-        let row: Vec<_> = (0..self.n)
-            .map(|i| self.atom(Atom::Name(x.0.to_string(), i)))
-            .collect();
-        self.emit(row.clone());
+    /// Exactly one element. Elements are interchangeable apart from zero in a
+    /// query, so number them in the order in which the individuals first use
+    /// them: a new element must directly follow the ones in use.
+    fn name(&mut self, row: &Row) {
+        self.emit(row, &[]);
         for (i, &v) in row.iter().enumerate() {
             for &w in &row[..i] {
-                self.emit(vec![!v, !w]);
+                self.emit(&[!v, !w], &[]);
             }
         }
-        Ok(row)
+        // Later individuals add many clauses and rarely a new element.
+        if self.names.len() < self.n {
+            for i in self.first + 1..self.n {
+                let before: Vec<_> = self.names.iter().map(|x| x[i - 1]).collect();
+                self.emit(&before, &[!row[i]]);
+            }
+            self.names.push(row.clone());
+        }
     }
-    fn ext(&mut self, expr: &CE) -> Result<Vec<Lit>> {
-        if Instant::now() >= self.end {
-            return Err(Stop::Limit);
+    /// All pairs, row by row.
+    fn edges(&mut self, role: &OP) -> Row {
+        let (kind, r) = match role {
+            OP::ObjectProperty(r) => (Kind::Role, r),
+            OP::InverseObjectProperty(r) => (Kind::Inverse, r),
+        };
+        match r.0.as_ref() {
+            ALL => vec![self.yes; self.n * self.n].into(),
+            EMPTY => vec![!self.yes; self.n * self.n].into(),
+            _ => self.vars(kind, &r.0),
         }
-        let domain = 0..self.n;
-        Ok(match expr {
-            CE::Class(x) => domain.map(|i| self.class(x.0.as_ref(), i)).collect(),
-            CE::ObjectComplementOf(x) => self.ext(x)?.into_iter().map(|l| !l).collect(),
-            CE::ObjectHasSelf(role) => domain.map(|i| self.edge(role, i, i)).collect(),
-            CE::ObjectIntersectionOf(xs) | CE::ObjectUnionOf(xs) => {
-                let rows = xs.iter().map(|x| self.ext(x)).collect::<Result<Vec<_>>>()?;
-                domain
-                    .map(|i| {
-                        let v = rows.iter().map(|r| r[i]).collect();
-                        if matches!(expr, CE::ObjectIntersectionOf(_)) {
-                            self.and(v)
-                        } else {
-                            self.or(v)
-                        }
-                    })
-                    .collect()
-            }
-            CE::ObjectOneOf(xs) => {
-                let rows = xs
-                    .iter()
-                    .map(|x| self.name(x))
-                    .collect::<Result<Vec<_>>>()?;
-                domain
-                    .map(|i| self.or(rows.iter().map(|r| r[i]).collect()))
-                    .collect()
+    }
+    /// Literals that each imply the condition at their element. The converse
+    /// is not encoded: conditions occur only where they are required.
+    fn row(&mut self, f: &'a F) -> Result<Row> {
+        let sign = |row: &Row, yes: bool| row.iter().map(|&l| if yes { l } else { !l }).collect();
+        Ok(match f {
+            F::Const(yes) => sign(&vec![self.yes; self.n].into(), *yes),
+            F::Is((kind, iri), yes) => sign(&self.vars(*kind, iri), *yes),
+            F::Loop(role, yes) => {
+                let edges = self.edges(role);
+                sign(&edges.iter().copied().step_by(self.n + 1).collect(), *yes)
             }
             _ => {
-                // Universals exclude counterexamples. Exact counts require
-                // both adjacent thresholds, including for cardinality zero.
-                let (role, fill, k) = match expr {
-                    CE::ObjectHasValue { ope, i } => (ope, self.name(i)?, 1),
-                    CE::ObjectSomeValuesFrom { ope, bce } => (ope, self.ext(bce)?, 1),
-                    CE::ObjectAllValuesFrom { ope, bce } => {
-                        (ope, self.ext(bce)?.into_iter().map(|l| !l).collect(), 0)
-                    }
-                    CE::ObjectMinCardinality { n, ope, bce }
-                    | CE::ObjectMaxCardinality { n, ope, bce }
-                    | CE::ObjectExactCardinality { n, ope, bce } => {
-                        (ope, self.ext(bce)?, *n as usize)
-                    }
-                    _ => return Err(Stop::Unsupported(format!("class expression {expr:?}"))),
-                };
-                let k = k.min(self.n + 1);
-                let threshold = k + usize::from(matches!(
-                    expr,
-                    CE::ObjectMaxCardinality { .. }
-                        | CE::ObjectExactCardinality { .. }
-                        | CE::ObjectAllValuesFrom { .. }
-                ));
-                domain
-                    .map(|i| {
-                        // dp[t] iff at least t distinct targets seen so far qualify.
-                        let mut dp = vec![!self.yes; self.n + 2];
-                        dp[0] = self.yes;
-                        for (j, &member) in fill.iter().enumerate() {
-                            let edge = self.edge(role, i, j);
-                            let witness = self.and(vec![edge, member]);
-                            for t in (1..=(j + 1).min(threshold)).rev() {
-                                let hit = self.and(vec![witness, dp[t - 1]]);
-                                dp[t] = self.or(vec![dp[t], hit]);
-                            }
-                        }
-                        let upper = !dp.get(k + 1).copied().unwrap_or(!self.yes);
-                        match expr {
-                            CE::ObjectAllValuesFrom { .. } | CE::ObjectMaxCardinality { .. } => {
-                                upper
-                            }
-                            CE::ObjectExactCardinality { .. } => self.and(vec![dp[k], upper]),
-                            _ => dp[k],
-                        }
-                    })
-                    .collect()
+                if let Some(row) = self.rows.get(f) {
+                    return Ok(row.clone());
+                }
+                let row: Row = (0..self.n).map(|_| self.var()).collect();
+                self.require(row.iter().map(|&l| vec![!l]).collect(), f)?;
+                self.rows.insert(f, row.clone());
+                row
             }
         })
     }
-    fn relate(&mut self, rows: &[Vec<Lit>], disjoint: bool) -> Result<()> {
-        for (k, row) in rows.iter().enumerate() {
-            if Instant::now() >= self.end {
-                return Err(Stop::Limit);
+    /// At each element the clause or the condition holds.
+    fn require(&mut self, mut clauses: Vec<Vec<Lit>>, f: &'a F) -> Result<()> {
+        if Instant::now() >= self.end {
+            return Err(Stop::Limit);
+        }
+        let n = self.n;
+        match f {
+            F::And(parts) => {
+                for part in parts {
+                    self.require(clauses.clone(), part)?;
+                }
             }
-            for prev in &rows[..k] {
-                for (&a, &b) in row.iter().zip(prev) {
-                    if disjoint {
-                        self.emit(vec![!a, !b]);
-                    } else {
-                        self.equal(a, b);
+            F::Or(parts) => {
+                // One conjunctive part can take the others as its premise.
+                let conjunctive = |f: &F| matches!(f, F::And(_) | F::AllBut(..) | F::Value(..));
+                let last = parts.iter().rposition(conjunctive);
+                for (_, part) in parts.iter().enumerate().filter(|(k, _)| Some(*k) != last) {
+                    let row = self.row(part)?;
+                    clauses.iter_mut().zip(&*row).for_each(|(c, &l)| c.push(l));
+                }
+                match last {
+                    Some(k) => self.require(clauses, &parts[k])?,
+                    None => clauses.iter().for_each(|c| self.emit(c, &[])),
+                }
+            }
+            F::Value(role, a) => {
+                let (edges, a) = (self.edges(role), self.vars(Kind::Name, a));
+                for (i, clause) in clauses.iter().enumerate() {
+                    for j in 0..n {
+                        self.emit(clause, &[!a[j], edges[i * n + j]]);
                     }
+                }
+            }
+            F::AllBut(k, role, fill) => {
+                let (edges, fill) = (self.edges(role), self.row(fill)?);
+                for (clause, edges) in clauses.iter().zip(edges.chunks(n)) {
+                    if *k == 0 {
+                        for (&edge, &fill) in edges.iter().zip(&*fill) {
+                            self.emit(clause, &[!edge, fill]);
+                        }
+                        continue;
+                    }
+                    let mut failing = vec![];
+                    for (&edge, &fill) in edges.iter().zip(&*fill) {
+                        let fails = self.var();
+                        self.emit(&[!edge, fill, fails], &[]);
+                        failing.push(fails);
+                    }
+                    let above = self.count(&failing, k + 1, false);
+                    self.emit(clause, &[!above]);
+                }
+            }
+            F::AtLeast(k, role, fill) => {
+                let (edges, fill) = (self.edges(role), self.row(fill)?);
+                for (clause, edges) in clauses.iter().zip(edges.chunks(n)) {
+                    let mut witnesses = vec![];
+                    for (&edge, &fill) in edges.iter().zip(&*fill) {
+                        let witness = self.var();
+                        self.emit(&[!witness, edge], &[]);
+                        self.emit(&[!witness, fill], &[]);
+                        witnesses.push(witness);
+                    }
+                    if *k > 1 {
+                        witnesses = vec![self.count(&witnesses, *k, true)];
+                    }
+                    self.emit(clause, &witnesses);
+                }
+            }
+            _ => {
+                let row = self.row(f)?;
+                for (clause, &l) in clauses.iter().zip(&*row) {
+                    self.emit(clause, &[l]);
                 }
             }
         }
         Ok(())
     }
-    fn equal(&mut self, a: Lit, b: Lit) {
-        self.emit(vec![!a, b]);
-        self.emit(vec![a, !b]);
+    /// A literal for "at least `k` of these". With `needs` it implies the
+    /// count, otherwise the count implies it.
+    fn count(&mut self, of: &[Lit], k: usize, needs: bool) -> Lit {
+        if k > of.len() {
+            return !self.yes;
+        }
+        // seen[t] stands for at least t among the literals so far.
+        let mut seen = vec![!self.yes; k + 1];
+        seen[0] = self.yes;
+        for (j, &l) in of.iter().enumerate() {
+            for t in (1..=k.min(j + 1)).rev() {
+                let next = self.var();
+                if needs {
+                    self.emit(&[!next, seen[t], l], &[]);
+                    self.emit(&[!next, seen[t], seen[t - 1]], &[]);
+                } else {
+                    self.emit(&[!seen[t], next], &[]);
+                    self.emit(&[!l, !seen[t - 1], next], &[]);
+                }
+                seen[t] = next;
+            }
+        }
+        seen[k]
     }
-    fn axiom(&mut self, component: &C) -> Result<()> {
-        let domain = 0..self.n;
-        match component {
-            C::OntologyID(_)
-            | C::DocIRI(_)
-            | C::OntologyAnnotation(_)
-            | C::DeclareAnnotationProperty(_)
-            | C::AnnotationAssertion(_)
-            | C::SubAnnotationPropertyOf(_)
-            | C::AnnotationPropertyDomain(_)
-            | C::AnnotationPropertyRange(_)
-            | C::DeclareClass(_)
-            | C::DeclareObjectProperty(_) => (),
-            C::DeclareNamedIndividual(x) => {
-                self.name(&Person::Named(x.0.clone()))?;
-            }
-            C::SubClassOf(x) => {
-                for (left, right) in self.ext(&x.sub)?.into_iter().zip(self.ext(&x.sup)?) {
-                    self.emit(vec![!left, right]);
+    fn rule(&mut self, rule: &'a Rule) -> Result<()> {
+        let n = self.n;
+        match rule {
+            Rule::Every(f) => self.require(vec![vec![]; n], f)?,
+            Rule::AllButOne(parts) => {
+                let mut rows = vec![];
+                for part in parts {
+                    rows.push(self.row(part)?);
+                }
+                for i in 0..n {
+                    let failing: Vec<_> = rows.iter().map(|row| !row[i]).collect();
+                    let two = self.count(&failing, 2, false);
+                    self.emit(&[!two], &[]);
                 }
             }
-            C::EquivalentClasses(x) => {
-                let rows =
-                    x.0.iter()
-                        .map(|expr| self.ext(expr))
-                        .collect::<Result<Vec<_>>>()?;
-                self.relate(&rows, false)?;
-            }
-            C::DisjointClasses(x) => {
-                let rows =
-                    x.0.iter()
-                        .map(|expr| self.ext(expr))
-                        .collect::<Result<Vec<_>>>()?;
-                self.relate(&rows, true)?;
-            }
-            C::SameIndividual(x) => {
-                let rows =
-                    x.0.iter()
-                        .map(|person| self.name(person))
-                        .collect::<Result<Vec<_>>>()?;
-                self.relate(&rows, false)?;
-            }
-            C::DifferentIndividuals(x) => {
-                let rows =
-                    x.0.iter()
-                        .map(|person| self.name(person))
-                        .collect::<Result<Vec<_>>>()?;
-                self.relate(&rows, true)?;
-            }
-            C::ClassAssertion(x) => {
-                for (left, right) in self.name(&x.i)?.into_iter().zip(self.ext(&x.ce)?) {
-                    self.emit(vec![!left, right]);
-                }
-            }
-            C::ObjectPropertyAssertion(_) | C::NegativeObjectPropertyAssertion(_) => {
-                let (property, left, right, positive) = match component {
-                    C::ObjectPropertyAssertion(x) => (&x.ope, &x.from, &x.to, true),
-                    C::NegativeObjectPropertyAssertion(x) => (&x.ope, &x.from, &x.to, false),
-                    _ => unreachable!(),
-                };
-                let (from, to) = (self.name(left)?, self.name(right)?);
-                for i in domain.clone() {
-                    for j in domain.clone() {
-                        let edge = self.edge(property, i, j);
-                        self.emit(vec![!from[i], !to[j], if positive { edge } else { !edge }]);
+            Rule::Role(from, to) => {
+                let to = self.edges(to);
+                let first = self.edges(&from[0]);
+                if from.len() == 1 {
+                    for (&a, &b) in first.iter().zip(&*to) {
+                        self.emit(&[!a, b], &[]);
                     }
+                    return Ok(());
                 }
-            }
-            C::ObjectPropertyDomain(_) | C::ObjectPropertyRange(_) => {
-                let (property, parts, is_domain) = match component {
-                    C::ObjectPropertyDomain(x) => (&x.ope, self.ext(&x.ce)?, true),
-                    C::ObjectPropertyRange(x) => (&x.ope, self.ext(&x.ce)?, false),
-                    _ => unreachable!(),
-                };
-                for i in domain.clone() {
-                    for j in domain.clone() {
-                        let edge = self.edge(property, i, j);
-                        self.emit(vec![!edge, parts[if is_domain { i } else { j }]]);
-                    }
-                }
-            }
-            _ => {
-                for i in domain.clone() {
-                    for j in domain.clone() {
-                        match component {
-                            C::IrreflexiveObjectProperty(x) => {
-                                let edge = self.edge(&x.0, i, i);
-                                self.emit(vec![!edge]);
-                            }
-                            C::SymmetricObjectProperty(x) => {
-                                let left = self.edge(&x.0, i, j);
-                                let right = self.edge(&x.0, j, i);
-                                self.equal(left, right);
-                            }
-                            C::InverseObjectProperties(x) => {
-                                let left = self.edge(&OP::ObjectProperty(x.0.clone()), i, j);
-                                let right = self.edge(&OP::ObjectProperty(x.1.clone()), j, i);
-                                self.equal(left, right);
-                            }
-                            C::EquivalentObjectProperties(x) if x.0.len() == 2 => {
-                                let left = self.edge(&x.0[0], i, j);
-                                let right = self.edge(&x.0[1], i, j);
-                                self.equal(left, right);
-                            }
-                            C::TransitiveObjectProperty(x) => self.chain(&x.0, &x.0, &x.0, i, j),
-                            C::SubObjectPropertyOf(x) => match &x.sub {
-                                SP::ObjectPropertyExpression(property) => {
-                                    let left = self.edge(property, i, j);
-                                    let right = self.edge(&x.sup, i, j);
-                                    self.emit(vec![!left, right]);
-                                }
-                                SP::ObjectPropertyChain(parts) if parts.len() == 2 => {
-                                    self.chain(&parts[0], &parts[1], &x.sup, i, j);
-                                }
-                                SP::ObjectPropertyChain(_) => {
-                                    return Err(Stop::Unsupported(
-                                        "expected two properties in chain".into(),
-                                    ));
-                                }
-                            },
-                            _ => return Err(Stop::Unsupported(format!("{:?}", component.kind()))),
+                let second = self.edges(&from[1]);
+                for i in 0..n {
+                    for k in 0..n {
+                        for j in 0..n {
+                            let (a, b) = (first[i * n + k], second[k * n + j]);
+                            self.emit(&[!a, !b, to[i * n + j]], &[]);
                         }
                     }
                 }
@@ -324,45 +264,67 @@ impl Search {
         }
         Ok(())
     }
-    fn chain(&mut self, first: &OP, second: &OP, sup: &OP, i: usize, j: usize) {
-        let conclusion = self.edge(sup, i, j);
-        for k in 0..self.n {
-            let left = self.edge(first, i, k);
-            let right = self.edge(second, k, j);
-            self.emit(vec![!left, !right, conclusion]);
-        }
-    }
 }
-pub(super) fn find(
-    onto: &Ontology,
-    query: &[String],
-    n: usize,
+/// Conflicts allowed per size in the first round.
+pub(super) const CONFLICTS: usize = 1000;
+/// Try all sizes with a small allowance, then those still open with a larger
+/// one. Refuting a size that is slightly too small can take exponentially long
+/// while a larger one has a model that is easy to find. `None` means that every
+/// size was refuted.
+pub(super) fn run(
+    plan: &Plan,
+    sizes: RangeInclusive<usize>,
+    mut conflicts: usize,
     end: Instant,
 ) -> Result<Option<Model>> {
-    let mut solver = Solver::new(batsat::SolverOpts::default(), Deadline(end));
+    let mut open: Vec<_> = sizes.collect();
+    while !open.is_empty() {
+        let mut left = vec![];
+        for n in open {
+            match find(plan, n, conflicts, end) {
+                Err(Stop::Open) => left.push(n),
+                Ok(None) => (),
+                done => return done,
+            }
+        }
+        open = left;
+        conflicts = conflicts.saturating_mul(4);
+    }
+    Ok(None)
+}
+fn find(plan: &Plan, n: usize, conflicts: usize, end: Instant) -> Result<Option<Model>> {
+    let budget = Budget { end, conflicts };
+    let mut solver = Solver::new(batsat::SolverOpts::default(), budget);
     let yes = Lit::new(solver.new_var_default(), true);
     let mut search = Search {
         b: solver,
         yes,
         n,
         end,
+        buffer: vec![],
         vars: HashMap::new(),
+        names: vec![],
+        first: usize::from(!plan.query.is_empty()),
+        rows: HashMap::new(),
     };
-    search.emit(vec![yes]);
-    for ac in onto {
+    search.emit(&[yes], &[]);
+    // Any witness can be renamed to domain element zero.
+    for f in &plan.query {
+        let row = search.row(f)?;
+        search.emit(&[row[0]], &[]);
+    }
+    for rule in &plan.rules {
         if Instant::now() >= end {
             return Err(Stop::Limit);
         }
-        search.axiom(&ac.component)?;
-    }
-    // Any witness can be renamed to domain element zero.
-    for (i, name) in query.iter().enumerate() {
-        let lit = search.class(name, 0);
-        search.emit(vec![if i == 0 { lit } else { !lit }]);
+        search.rule(rule)?;
     }
     let solved = search.b.solve_limited(&[]);
-    if Instant::now() >= end || solved == lbool::UNDEF {
+    if Instant::now() >= end {
         return Err(Stop::Limit);
+    }
+    if solved == lbool::UNDEF {
+        return Err(Stop::Open);
     }
     if solved == lbool::FALSE {
         return Ok(None);
@@ -371,19 +333,21 @@ pub(super) fn find(
         size: n,
         ..Model::default()
     };
-    for (atom, lit) in search.vars {
-        if search.b.value_lit(lit) == lbool::TRUE {
-            match atom {
-                Atom::Class(x, i) => {
-                    model.classes.entry(x).or_default().insert(i);
-                }
-                Atom::Edge(x, i, j) => {
-                    model.properties.entry(x).or_default().insert((i, j));
-                }
-                Atom::Name(x, i) => {
-                    model.individuals.insert(x, i);
-                }
+    for ((kind, iri), row) in &search.vars {
+        let iri = iri.to_string();
+        let mut on = (0..row.len()).filter(|&i| search.b.value_lit(row[i]) == lbool::TRUE);
+        match kind {
+            Kind::Class => {
+                model.classes.insert(iri, on.collect());
             }
+            Kind::Role => {
+                let pairs = on.map(|k| (k / n, k % n)).collect();
+                model.properties.insert(iri, pairs);
+            }
+            Kind::Name => {
+                model.individuals.extend(on.next().map(|i| (iri, i)));
+            }
+            Kind::Inverse => (),
         }
     }
     Ok(Some(model))

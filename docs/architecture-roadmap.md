@@ -90,8 +90,8 @@ Speed work since the profile:
   files finish within 60 s.
 - [#890](https://github.com/MaastrichtU-IDS/rustdl/pull/890) makes saturation faster on large files, up to 8 times. Only 1 more file finishes,
   because the search after saturation is now the limit.
-- [#893](https://github.com/MaastrichtU-IDS/rustdl/pull/893) is **still open**. It looks up, instead of listing, 141 million pairs of classes that
-  force different individuals on a functional role. With it, `ore_ont_10621` and `ore_ont_11270`
+- [#893](https://github.com/MaastrichtU-IDS/rustdl/pull/893) looks up, instead of listing, 141 million pairs of classes that force
+  different individuals on a functional role. `ore_ont_10621` and `ore_ont_11270`
   no longer run out of memory at 8 GB, but they still run out of time.
 
 The 96 wedge files were investigated further. Only 16 were examined closely, with single runs, so
@@ -118,7 +118,8 @@ change, it risks missed matches, and there is no reliable estimate of the files 
 **Decision: not now.**
 
 **What comes next:** for the files with very many classes, the open question is how to run fewer
-class tests, not faster ones. No method is proposed yet.
+class tests, not faster ones. An investigation is counting for how many classes the saturation
+result is already complete, and under which condition a test can be skipped safely.
 
 ### 2. Prove "satisfiable" answers instead of trusting them
 

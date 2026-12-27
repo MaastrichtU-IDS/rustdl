@@ -1672,7 +1672,7 @@ pub fn seed_probe<A: horned_owl::model::ForIRI>(
         }
     }
     let build = || {
-        let mut engine = HyperEngine::new(&clauses, cache.fresh_q);
+        let mut engine = cache.with_values(HyperEngine::new(&clauses, cache.fresh_q));
         if let Some((st, ct)) = cache.nominal_range {
             engine = engine.with_nominals(st, ct);
         }
@@ -1840,7 +1840,7 @@ pub fn precompletion_probe<A: horned_owl::model::ForIRI>(
 
     // Build engine with full index rebuild (seed clauses must be indexed).
     let build = || {
-        let mut engine = HyperEngine::new(&clauses, cache.fresh_q);
+        let mut engine = cache.with_values(HyperEngine::new(&clauses, cache.fresh_q));
         if let Some((st, ct)) = cache.nominal_range {
             engine = engine.with_nominals(st, ct);
         }
@@ -3162,12 +3162,9 @@ pub(crate) fn incremental_fixpoint_enabled() -> bool {
 /// (built once in `HyperCache::build`) plus a small per-pair index delta for
 /// the appended clauses, instead of cloning the full base clause `Vec` and
 /// rebuilding the whole index per decided pair (13,772 rebuilds × ~34k
-/// clauses on one `ore_ont_1508` classify — 11-15% self-time). The
-/// pair-invariant `value_disjoint` clash clauses are folded into the base
-/// clause set/index once at `build` time under the flag. `=0` reverts to the
-/// old clone + full-rebuild path (kept intact for A/B). Read once in
-/// `HyperCache::build` and stored, so build-time folding and decide-time
-/// routing can never disagree. See
+/// clauses on one `ore_ont_1508` classify — 11-15% self-time). `=0` reverts to
+/// the old clone + full-rebuild path (kept intact for A/B). Read once in
+/// `HyperCache::build` and stored. See
 /// `docs/superpowers/plans/2026-07-23-classify-clauseindex-amortization-plan.md`.
 #[must_use]
 pub(crate) fn classify_amortize_idx_enabled() -> bool {
@@ -6699,10 +6696,8 @@ pub(crate) struct HyperCache {
     /// decided, and pairs it did not. Never read by the shutoff.
     id_shallow_decided: std::sync::atomic::AtomicU64,
     id_shallow_missed: std::sync::atomic::AtomicU64,
-    /// Base clauses + complement clash clauses (+ the pair-invariant
-    /// `value_disjoint` clash clauses when `amortize_idx` is on — folded
-    /// in once at build so the shared index covers them). The per-pair
-    /// Q/seed/`¬sup` clauses live in a small per-pair extras `Vec` on the
+    /// Base clauses + complement clash clauses. `value_disjoint` holds further
+    /// disjointness that is not listed here. The per-pair Q/seed/`¬sup` clauses live in a small per-pair extras `Vec` on the
     /// amortized path, or are appended to a clone on the old path.
     clauses: Vec<owl_dl_core::clause::DlClause>,
     /// Per-defined-`sup` `NNF(¬def)` disjunct atoms (Q-gated).
@@ -6780,10 +6775,7 @@ pub(crate) struct HyperCache {
     /// Snapshot of [`classify_amortize_idx_enabled`] at `build` time
     /// (`RUSTDL_CLASSIFY_AMORTIZE_IDX`, default ON). When `true`,
     /// `decide_with_stats` takes the amortized base-index + per-pair-delta
-    /// path (and `value_disjoint` was folded into `clauses`/`base_indexes`
-    /// at build); when `false`, it takes the old clone + full-rebuild path.
-    /// Stored (not re-read per call) so build-time folding and decide-time
-    /// routing can never disagree.
+    /// path; when `false`, it takes the old clone + full-rebuild path.
     amortize_idx: bool,
     /// Role hierarchy for inverse + symmetric domain/range firing.
     /// Built once in `HyperCache::build` and passed into every engine so
@@ -6820,7 +6812,10 @@ pub(crate) struct HyperCache {
     /// (e.g. RedWine⊓WhiteWine) SHALLOWLY at the ⊔ frontier instead of deep.
     /// Sound by construction (functionality + asserted distinctness). `None`
     /// when the flag is off. See docs/stage4-foodpairing-probe-refuted-2026-06-26.md.
-    value_disjoint: Option<Vec<(owl_dl_core::ir::ClassId, owl_dl_core::ir::ClassId)>>,
+    /// Kept by value, not as clauses: the pairs are quadratic in the classes that force
+    /// one (141.6M on `ore_ont_10621`). Every engine over `clauses` gets it through
+    /// [`Self::with_values`].
+    value_disjoint: Option<std::sync::Arc<owl_dl_tableau::hyper::ValueDisjoint>>,
     /// TAUTOLOGY-SKIP ([`tautology_skip_enabled`], **default OFF** since #666): unordered
     /// index pairs `(a,b)` of a complement pair `b ≡ ¬a` (from `EquivalentClasses(B, ¬A)`),
     /// so the wedge skips the binary disjunction `a ⊔ b`. Threaded into each engine via
@@ -6931,7 +6926,63 @@ fn build_defined_exists_bodies(
     (bodies, by_genus)
 }
 
+/// Which named classes force which `DifferentIndividuals` nominals on a functional role,
+/// read off the `∃`-seed table (see [`HyperCache`]'s `value_disjoint`). Data values never
+/// get here: a `DKey` filler is a named class, not a nominal.
+fn build_value_disjoint(
+    internal: &InternalOntology,
+    exists: &[Vec<(owl_dl_core::ir::Role, owl_dl_core::ir::ClassId)>],
+) -> owl_dl_tableau::hyper::ValueDisjoint {
+    use owl_dl_core::ir::ClassId;
+    use owl_dl_core::ontology::Axiom;
+    let n_named = u32::try_from(internal.vocabulary.num_classes()).unwrap_or(u32::MAX);
+    let mut functional = std::collections::HashSet::new();
+    let mut different: Vec<Vec<u32>> = Vec::new();
+    for ax in &internal.axioms {
+        match ax {
+            Axiom::FunctionalRole(role) if !role.is_inverse() => {
+                functional.insert(role.role_id());
+            }
+            Axiom::DifferentIndividuals(inds) => {
+                different.push(inds.iter().map(|i| i.index()).collect());
+            }
+            _ => {}
+        }
+    }
+    let facts = exists.iter().enumerate().flat_map(|(ci, facts)| {
+        let c = ClassId::new(u32::try_from(ci).unwrap_or(u32::MAX));
+        facts
+            .iter()
+            .filter(|(role, _)| !role.is_inverse() && functional.contains(&role.role_id()))
+            .filter_map(move |&(role, target)| {
+                let individual = target.index().checked_sub(n_named)?;
+                Some((c, role.role_id(), individual))
+            })
+    });
+    let values = owl_dl_tableau::hyper::ValueDisjoint::build(facts, &different);
+    if std::env::var_os("RUSTDL_TRACE").is_some() {
+        eprintln!(
+            "VALUE_TYPE_DISJOINT: about {} pairs in {} entries",
+            values.pair_count(),
+            values.stored_entries()
+        );
+    }
+    values
+}
+
 impl HyperCache {
+    /// Give `engine`, built over [`Self::clauses`] and any clauses after them, the
+    /// value-derived disjointness those clauses leave out.
+    fn with_values<'c>(
+        &self,
+        engine: owl_dl_tableau::hyper::HyperEngine<'c>,
+    ) -> owl_dl_tableau::hyper::HyperEngine<'c> {
+        match &self.value_disjoint {
+            Some(v) => engine.with_value_disjoint(std::sync::Arc::clone(v), self.clauses.len()),
+            None => engine,
+        }
+    }
+
     /// Layer A is off and the role hierarchy relates at least one role to
     /// another (the signed closure is larger than the reflexive one).
     pub(crate) fn hierarchy_blind(&self) -> bool {
@@ -7169,90 +7220,11 @@ impl HyperCache {
         // VALUE-DERIVED TYPE DISJOINTNESS (experiment): from the ∃-seed table,
         // pair up named classes that force different DifferentIndividuals-distinct
         // nominal values on the same functional role. See struct-field docs.
-        let value_disjoint: Option<Vec<(ClassId, ClassId)>> =
-            if std::env::var_os("RUSTDL_VALUE_TYPE_DISJOINT")
-                .is_none_or(|v| v != "0" && !v.is_empty())
-                && let Some(exists) = exists_seed.as_ref()
-            {
-                use owl_dl_core::ir::RoleId;
-                use owl_dl_core::ontology::Axiom;
-                let n_named_u32 =
-                    u32::try_from(internal.vocabulary.num_classes()).unwrap_or(u32::MAX);
-                let mut functional: std::collections::HashSet<RoleId> =
-                    std::collections::HashSet::new();
-                let mut distinct: std::collections::HashSet<(u32, u32)> =
-                    std::collections::HashSet::new();
-                for ax in &internal.axioms {
-                    match ax {
-                        Axiom::FunctionalRole(role) if !role.is_inverse() => {
-                            functional.insert(role.role_id());
-                        }
-                        Axiom::DifferentIndividuals(inds) => {
-                            for i in 0..inds.len() {
-                                for j in (i + 1)..inds.len() {
-                                    let (a, b) = (inds[i].index(), inds[j].index());
-                                    distinct.insert((a, b));
-                                    distinct.insert((b, a));
-                                }
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-                // functional role → (value-individual index → classes forcing it)
-                let mut by_role: std::collections::HashMap<
-                    RoleId,
-                    std::collections::HashMap<u32, Vec<ClassId>>,
-                > = std::collections::HashMap::new();
-                for (ci, facts) in exists.iter().enumerate() {
-                    let c = ClassId::new(u32::try_from(ci).unwrap_or(u32::MAX));
-                    for &(role, target) in facts {
-                        if role.is_inverse() || !functional.contains(&role.role_id()) {
-                            continue;
-                        }
-                        if target.index() < n_named_u32 {
-                            continue; // named filler, not a nominal value
-                        }
-                        let ind_idx = target.index() - n_named_u32;
-                        by_role
-                            .entry(role.role_id())
-                            .or_default()
-                            .entry(ind_idx)
-                            .or_default()
-                            .push(c);
-                    }
-                }
-                let mut pairs: Vec<(ClassId, ClassId)> = Vec::new();
-                for by_ind in by_role.values() {
-                    let entries: Vec<(&u32, &Vec<ClassId>)> = by_ind.iter().collect();
-                    for a in 0..entries.len() {
-                        for b in (a + 1)..entries.len() {
-                            if !distinct.contains(&(*entries[a].0, *entries[b].0)) {
-                                continue;
-                            }
-                            for &c1 in entries[a].1 {
-                                for &c2 in entries[b].1 {
-                                    if c1 != c2 {
-                                        pairs.push((c1.min(c2), c1.max(c2)));
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                pairs.sort_unstable_by_key(|&(a, b)| (a.index(), b.index()));
-                pairs.dedup();
-                if std::env::var_os("RUSTDL_TRACE").is_some() {
-                    eprintln!(
-                        "VALUE_TYPE_DISJOINT: {} pairs from {} functional roles",
-                        pairs.len(),
-                        by_role.len()
-                    );
-                }
-                Some(pairs)
-            } else {
-                None
-            };
+        let value_disjoint = (std::env::var_os("RUSTDL_VALUE_TYPE_DISJOINT")
+            .is_none_or(|v| v != "0" && !v.is_empty()))
+        .then_some(exists_seed.as_ref())
+        .flatten()
+        .map(|exists| std::sync::Arc::new(build_value_disjoint(&internal, exists)));
         // TAUTOLOGY-SKIP: complement pairs `b ≡ ¬a` from EquivalentClasses(B, ¬A),
         // so the wedge skips the binary disjunction `a ⊔ b` (opt-in since #666: it loses
         // answers, see `tautology_skip_enabled`).
@@ -7327,29 +7299,7 @@ impl HyperCache {
         // shared index, matching what each engine gets via `with_sub_roles_keep_index`.
         // When SP1.1 is OFF the hierarchy is not threaded into the classify oracle,
         // so build without it (matches pre-SP1.1 behavior and avoids the ~2× wall).
-        // Clause-index amortization (advisor B2): the `value_disjoint` clash
-        // clauses are pair-INVARIANT, so under the amortized decide path fold
-        // them into the BASE clause vector once — the shared `base_indexes` /
-        // `base_disjoint_pairs` built below then index them for free, instead
-        // of every pair appending + re-indexing them. `value_disjoint`
-        // becomes `None` so no per-pair site appends them again (the clause
-        // SET every engine sees is unchanged). Flag OFF (`=0`): keep the
-        // pairs and the old per-pair append — byte-identical to pre-amortize.
         let amortize_idx = classify_amortize_idx_enabled();
-        let value_disjoint = if amortize_idx {
-            if let Some(pairs) = value_disjoint {
-                use owl_dl_core::clause::{Atom, DlClause, X};
-                for &(a, b) in &pairs {
-                    clauses.push(DlClause {
-                        body: vec![Atom::Class(a, X), Atom::Class(b, X)],
-                        head: vec![],
-                    });
-                }
-            }
-            None
-        } else {
-            value_disjoint
-        };
         // #128: the base index and the per-probe engines MUST use the same gate, or
         // the index is hierarchy-aware while matching is not (or vice versa).
         let layer_a = classify_role_hierarchy_enabled() && layer_a_affordable(&sub_roles);
@@ -7820,18 +7770,6 @@ impl HyperCache {
                 });
             }
         }
-        // VALUE-DERIVED TYPE DISJOINTNESS (experiment): empty-head clashes for
-        // value-incompatible type pairs (shallow pruning of e.g. RedWine⊓WhiteWine).
-        // Pair-INVARIANT, so under `amortize_idx` these were folded into the
-        // base clause vector once in `build` (`value_disjoint` is `None` here).
-        if let Some(pairs) = &self.value_disjoint {
-            for &(a, b) in pairs {
-                extras.push(DlClause {
-                    body: vec![Atom::Class(a, X), Atom::Class(b, X)],
-                    head: vec![],
-                });
-            }
-        }
         if let Some(atoms) = self.sup_neg.get(&sup) {
             extras.push(DlClause {
                 body: vec![Atom::Class(self.fresh_q, X)],
@@ -7886,6 +7824,7 @@ impl HyperCache {
                     // whole index in `HyperEngine::new` — kept intact for A/B.
                     HyperEngine::new(&full_clauses, self.fresh_q)
                 };
+                engine = self.with_values(engine);
                 if crate::incremental_fixpoint_enabled() {
                     engine = engine.with_incremental_fixpoint();
                 }
@@ -7968,19 +7907,9 @@ impl HyperCache {
             body: vec![Atom::Class(self.fresh_q, X)],
             head: vec![Atom::Class(c, X)],
         });
-        // VALUE-DERIVED TYPE DISJOINTNESS (experiment): seed empty-head clashes
-        // for value-incompatible type pairs so the wedge prunes them shallowly.
-        if let Some(pairs) = &self.value_disjoint {
-            for &(a, b) in pairs {
-                clauses.push(DlClause {
-                    body: vec![Atom::Class(a, X), Atom::Class(b, X)],
-                    head: vec![],
-                });
-            }
-        }
         let (result, engine) = owl_dl_tableau::hyper::HyperEngine::probe_with_fallback(
             || {
-                let mut engine = HyperEngine::new(&clauses, self.fresh_q);
+                let mut engine = self.with_values(HyperEngine::new(&clauses, self.fresh_q));
                 if crate::incremental_fixpoint_enabled() {
                     engine = engine.with_incremental_fixpoint();
                 }
@@ -8046,7 +7975,7 @@ impl HyperCache {
         //
         // The per-class clauses appended after the shared base slice, in the
         // SAME order the pre-`RUSTDL_CLASSIFY_LABELS_AMORTIZE` code pushed them
-        // onto the clone (Q-clause, SP2.1 sat-seed, SP3 ∃-seed, value-disjoint),
+        // onto the clone (Q-clause, SP2.1 sat-seed, SP3 ∃-seed),
         // so the flag-OFF path below produces a byte-identical clause vector —
         // identical logical clause ids ⇒ identical search.
         let mut extras: Vec<DlClause> = vec![DlClause {
@@ -8082,15 +8011,6 @@ impl HyperCache {
                 });
             }
         }
-        // VALUE-DERIVED TYPE DISJOINTNESS (experiment): empty-head clashes.
-        if let Some(pairs) = &self.value_disjoint {
-            for &(a, b) in pairs {
-                extras.push(DlClause {
-                    body: vec![Atom::Class(a, X), Atom::Class(b, X)],
-                    head: vec![],
-                });
-            }
-        }
         // Use `with_sub_roles_keep_index` (NOT `with_sub_roles`) because the
         // amortized `base_indexes` was already built hierarchy-aware in
         // `HyperCache::build` (`build_clause_indexes(.., Some(&sub_roles))`).
@@ -8108,10 +8028,6 @@ impl HyperCache {
         // trigger). Rebuild the full index with `new` so the seed fires. When
         // unseeded (both `sat_seed` and `exists_seed` are None) keep the amortized
         // path — byte-identical to pre-SP2.1.
-        // Note: under `amortize_idx` the `value_disjoint` clauses were folded
-        // into the base clause vector + `base_indexes` at build time
-        // (`value_disjoint` is `None` here), so they are correctly indexed on
-        // BOTH branches below.
         //
         // `RUSTDL_CLASSIFY_LABELS_AMORTIZE` (default OFF) removes exactly the
         // rebuild the two paragraphs above describe: instead of rebuilding the
@@ -8135,8 +8051,7 @@ impl HyperCache {
             || {
                 let mut engine = if crate::classify_labels_amortize_enabled() {
                     mark_label_engine_path(true);
-                    // The extras all have class-only bodies (Q → D, Q → ∃R.D, and the
-                    // ⊥-headed value-disjoint clashes), so the hierarchy argument is
+                    // The extras all have class-only bodies (Q → D, Q → ∃R.D), so the hierarchy argument is
                     // irrelevant to them; pass the same gate as the base build for
                     // consistency with `decide_with_stats`.
                     let idx_hier = if self.layer_a {
@@ -8163,10 +8078,7 @@ impl HyperCache {
                     e
                 } else {
                     mark_label_engine_path(false);
-                    if self.sat_seed.is_some()
-                        || self.exists_seed.is_some()
-                        || self.value_disjoint.is_some()
-                    {
+                    if self.sat_seed.is_some() || self.exists_seed.is_some() {
                         let mut e = HyperEngine::new(&full_clauses, self.fresh_q);
                         if self.layer_a {
                             e = e.with_sub_roles(self.sub_roles.clone());
@@ -8185,6 +8097,7 @@ impl HyperCache {
                         e
                     }
                 };
+                engine = self.with_values(engine);
                 if crate::incremental_fixpoint_enabled() {
                     engine = engine.with_incremental_fixpoint();
                 }
@@ -20351,7 +20264,7 @@ Prefix(owl:=<http://www.w3.org/2002/07/owl#>)\n";
             let clone_ms = t_clone.elapsed().as_secs_f64() * 1000.0;
             // Timer 2: HyperEngine::new (build_disjoint_pairs + build_clause_indexes).
             let t_new = Instant::now();
-            let mut engine = HyperEngine::new(&clauses, cache.fresh_q);
+            let mut engine = cache.with_values(HyperEngine::new(&clauses, cache.fresh_q));
             if hyper_double_block_enabled() {
                 engine = engine.with_double_blocking();
             }
@@ -22020,6 +21933,217 @@ Prefix(owl:=<http://www.w3.org/2002/07/owl#>)\n";
             !seeded.contains(&a),
             "A's table must NOT contain A itself (d != c filter)"
         );
+    }
+}
+
+/// `HyperCache::value_disjoint` against the pair list it replaced, on whole ontologies.
+#[cfg(test)]
+mod value_disjoint_tests {
+    use super::*;
+    use owl_dl_core::ir::ClassId;
+    use std::collections::{HashMap, HashSet};
+    use std::fmt::Write as _;
+
+    fn build(body: &str) -> (InternalOntology, HyperCache) {
+        let src = format!(
+            "Prefix(:=<http://t/>)\nPrefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)\n\
+             Ontology(<http://t/o>\n{body})\n"
+        );
+        let (onto, _): (
+            horned_owl::ontology::set::SetOntology<horned_owl::model::RcStr>,
+            _,
+        ) = horned_owl::io::ofn::reader::read(
+            &mut std::io::Cursor::new(src),
+            horned_owl::io::ParserConfiguration::default(),
+        )
+        .expect("parse");
+        let internal = owl_dl_core::convert::convert_ontology(&onto).expect("convert");
+        let _lock = test_env_lock();
+        let cache = HyperCache::build(&wedge_input(&internal));
+        (internal, cache)
+    }
+
+    /// The former pair list of `HyperCache::build`, from the same `∃`-seed table.
+    fn listed_pairs(internal: &InternalOntology, cache: &HyperCache) -> HashSet<(u32, u32)> {
+        use owl_dl_core::ontology::Axiom;
+        let n_named =
+            u32::try_from(internal.vocabulary.num_classes()).expect("in range and declared");
+        let (mut functional, mut distinct) = (HashSet::new(), HashSet::new());
+        for ax in &internal.axioms {
+            match ax {
+                Axiom::FunctionalRole(role) if !role.is_inverse() => {
+                    functional.insert(role.role_id());
+                }
+                Axiom::DifferentIndividuals(inds) => {
+                    for a in inds {
+                        for b in inds {
+                            distinct.insert((a.index(), b.index()));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut forced: HashMap<_, Vec<(u32, u32)>> = HashMap::new();
+        let exists = cache.exists_seed.as_ref().expect("RUSTDL_SAT_SEED is on");
+        for (c, facts) in exists.iter().enumerate() {
+            for &(role, target) in facts {
+                if !role.is_inverse()
+                    && functional.contains(&role.role_id())
+                    && target.index() >= n_named
+                {
+                    let c = u32::try_from(c).expect("in range and declared");
+                    let by_role = forced.entry(role.role_id()).or_default();
+                    by_role.push((c, target.index() - n_named));
+                }
+            }
+        }
+        let mut pairs = HashSet::new();
+        for by_role in forced.values() {
+            for &(c, a) in by_role {
+                for &(d, b) in by_role {
+                    if c < d && a != b && distinct.contains(&(a, b)) {
+                        pairs.insert((c, d));
+                    }
+                }
+            }
+        }
+        pairs
+    }
+
+    /// Random ontologies over object values and data values of every supported datatype:
+    /// the table holds the listed pairs and no other, and no data value enters it.
+    #[test]
+    fn value_disjoint_table_matches_the_listed_pairs_on_ontologies() {
+        const DATA: &[&str] = &[
+            "DataHasValue(:d \"1\"^^xsd:integer)",
+            "DataHasValue(:d \"2\"^^xsd:integer)",
+            "DataHasValue(:d \"1.0\"^^xsd:decimal)",
+            "DataHasValue(:d \"1\"^^xsd:float)",
+            "DataHasValue(:d \"1\"^^xsd:double)",
+            "DataHasValue(:d \"1\"^^xsd:string)",
+            "DataHasValue(:d \"2020-01-01\"^^xsd:date)",
+            "DataHasValue(:d \"true\"^^xsd:boolean)",
+            "DataSomeValuesFrom(:d DataOneOf(\"1\"^^xsd:integer \"3\"^^xsd:integer))",
+            "DataSomeValuesFrom(:d DatatypeRestriction(xsd:integer \
+             xsd:minInclusive \"2\"^^xsd:integer xsd:maxInclusive \"5\"^^xsd:integer))",
+        ];
+        let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut below = |n: usize| {
+            state ^= state >> 12;
+            state ^= state << 25;
+            state ^= state >> 27;
+            usize::try_from(state.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 33)
+                .expect("in range and declared")
+                % n
+        };
+        let (mut total, mut empty) = (0usize, 0usize);
+        for round in 0..120 {
+            let mut body = String::from(
+                "Declaration(DataProperty(:d))\nFunctionalDataProperty(:d)\n\
+                 FunctionalObjectProperty(:r0)\nFunctionalObjectProperty(:r1)\n\
+                 Declaration(ObjectProperty(:free))\nSubObjectPropertyOf(:r1 :r0)\n",
+            );
+            for i in 0..6 {
+                let _ = writeln!(body, "Declaration(NamedIndividual(:i{i}))");
+            }
+            for _ in 0..below(3) {
+                let (a, len) = (below(3), 2 + below(3));
+                let members: Vec<String> = (a..a + len).map(|i| format!(":i{i}")).collect();
+                let _ = writeln!(body, "DifferentIndividuals({})", members.join(" "));
+            }
+            for c in 0..14 {
+                let _ = writeln!(body, "Declaration(Class(:C{c}))");
+                let _ = match below(8) {
+                    0..=4 => {
+                        let r = ["r0", "r1", "free"][below(3)];
+                        writeln!(
+                            body,
+                            "SubClassOf(:C{c} ObjectHasValue(:{r} :i{}))",
+                            below(6)
+                        )
+                    }
+                    5 | 6 => writeln!(body, "SubClassOf(:C{c} {})", DATA[below(DATA.len())]),
+                    _ => writeln!(body, "SubClassOf(:C{c} :C{})", below(14)),
+                };
+            }
+            let (internal, cache) = build(&body);
+            let want = listed_pairs(&internal, &cache);
+            let got = cache.value_disjoint.as_ref().expect("on by default");
+            let n =
+                u32::try_from(internal.vocabulary.num_classes()).expect("in range and declared");
+            for a in 0..n {
+                let iri = internal.vocabulary.class_iri(ClassId::new(a));
+                assert!(
+                    !owl_dl_core::is_dkey_iri(iri) || !got.forces_value(a),
+                    "round {round}: data value {iri} in the table"
+                );
+                for b in 0..n {
+                    let listed = want.contains(&(a.min(b), a.max(b)));
+                    assert_eq!(got.disjoint(a, b), listed, "round {round}: {a}/{b}\n{body}");
+                }
+            }
+            total += want.len();
+            empty += usize::from(want.is_empty());
+        }
+        assert!(total > 100 && empty > 5, "{total} pairs, {empty} empty");
+    }
+
+    /// Every engine the cache builds reads the table. The pair put there contradicts a
+    /// satisfiable class and follows from nothing else, so each path must change its answer.
+    #[test]
+    fn value_disjoint_reaches_every_engine_of_the_cache() {
+        use owl_dl_tableau::hyper::{HyperResult, ValueDisjoint};
+        let (internal, mut cache) = build(
+            "Declaration(Class(:D))\nDeclaration(ObjectProperty(:r))\n\
+             SubClassOf(:C :A)\nSubClassOf(:C :B)\nSubClassOf(:A ObjectSomeValuesFrom(:r :E))\n",
+        );
+        let class = |n: &str| {
+            internal
+                .vocabulary
+                .class_id(&format!("http://t/{n}"))
+                .expect("in range and declared")
+        };
+        let role = internal
+            .vocabulary
+            .role_id("http://t/r")
+            .expect("in range and declared");
+        let answers = |cache: &HyperCache| {
+            [
+                cache.decide_with_stats(class("C"), class("D"), 64, None).0 == HyperResult::Unsat,
+                cache.sat_only_with_stats(class("C"), 64, None).0 == HyperResult::Unsat,
+                matches!(
+                    cache.classify_labels(class("C"), None),
+                    LabelOracle::Unsat { .. }
+                ),
+            ]
+        };
+        cache.value_disjoint = None;
+        assert_eq!(answers(&cache), [false; 3], "C is satisfiable");
+        let facts = [(class("A"), role, 0), (class("B"), role, 1)];
+        let values = ValueDisjoint::build(facts, &[vec![0, 1]]);
+        cache.value_disjoint = Some(std::sync::Arc::new(values));
+        assert_eq!(
+            answers(&cache),
+            [true; 3],
+            "decide, sat_only, classify_labels"
+        );
+    }
+
+    /// `ore_ont_10621`'s shape: 2,000 classes over 4 values are 1.5M pairs. Everything the
+    /// cache keeps for them must stay linear. Counts entries, not time.
+    #[test]
+    fn value_disjoint_cache_size_is_linear_in_the_classes() {
+        let mut body =
+            String::from("FunctionalObjectProperty(:r)\nDifferentIndividuals(:i0 :i1 :i2 :i3)\n");
+        for c in 0..2000 {
+            let _ = writeln!(body, "SubClassOf(:C{c} ObjectHasValue(:r :i{}))", c % 4);
+        }
+        let (_, cache) = build(&body);
+        let values = cache.value_disjoint.as_ref().expect("on by default");
+        assert_eq!(values.pair_count(), 6 * 500 * 500, "the shape is quadratic");
+        let kept = cache.clauses.len() + cache.base_disjoint_pairs.len() + values.stored_entries();
+        assert!(kept < 20_000, "{kept} entries for 2,000 classes");
     }
 }
 

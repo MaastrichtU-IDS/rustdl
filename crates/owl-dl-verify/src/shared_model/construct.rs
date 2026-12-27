@@ -324,8 +324,11 @@ impl Merged<'_> {
 
     /// Backwards from the facts that take part in a clash, a successor, a choice, or a class
     /// the filler does not have by itself.
-    fn relevant(self, limits: &Limits) -> Result<Relevance, GaveUp> {
+    fn relevant(mut self, limits: &Limits) -> Result<Relevance, GaveUp> {
         let rules = self.rules;
+        for steps in &mut self.steps {
+            steps.sort_unstable();
+        }
         let mut makes: HashMap<u32, Vec<u32>> = HashMap::new();
         for (i, rule) in (0u32..).zip(&rules.list) {
             if let Head::Prop(h) = rule.head
@@ -384,8 +387,8 @@ impl Merged<'_> {
             }
             for &(l, q) in &rules.automata.next[state as usize] {
                 let m = rules.markers[&(q, filler)];
-                for &(a, y) in &self.steps[e as usize] {
-                    if a == l && self.facts.has(fact(y, m)) {
+                for &(_, y) in at(&self.steps[e as usize], l) {
+                    if self.facts.has(fact(y, m)) {
                         mark(y, m, &mut queue);
                     }
                 }
@@ -1139,13 +1142,6 @@ impl<'a> Build<'a> {
     }
 }
 
-/// The result of one construction.
-pub(super) struct Built {
-    pub(super) candidate: Candidate,
-    /// Classes whose element clashed before any choice (converted class ids). Leads only.
-    pub(super) clashing: Vec<u32>,
-}
-
 /// The part of the construction that both orders of choice share.
 pub(super) struct Constructor<'a> {
     ontology: &'a InternalOntology,
@@ -1215,16 +1211,22 @@ impl<'a> Constructor<'a> {
         })
     }
 
-    /// Make the choices, in one of two orders, and return the structure.
-    pub(super) fn build(&self, reverse: bool, cost: &mut Cost) -> Result<Built, GaveUp> {
+    /// Make the choices, in one of two orders, and hand over the structure of every round:
+    /// avoiding a choice that failed at one element can cost another element its witness, so
+    /// a later round is not always better.
+    pub(super) fn build(
+        &self,
+        reverse: bool,
+        cost: &mut Cost,
+        mut take: impl FnMut(Candidate),
+    ) -> Result<(), GaveUp> {
         let mut avoid: HashSet<Choice> = HashSet::new();
-        let mut round = 0;
-        loop {
+        for _ in 0..self.start.limits.max_choice_rounds {
             let mut b = self.start.clone();
             b.reverse = reverse;
             b.avoid = Rc::new(avoid);
             b.run(cost)?;
-            round += 1;
+            cost.choice_rounds += 1;
             cost.contexts = cost.contexts.max(b.props.len());
             cost.facts = cost.facts.max(b.facts.len());
             let clashes = b.clashes.iter().filter(|c| !b.dead.contains(&c.1));
@@ -1235,19 +1237,22 @@ impl<'a> Constructor<'a> {
                 })
                 .collect();
             let blamed = b.blame(seeds);
-            let known = blamed.len();
-            let fresh = blamed.iter().filter(|c| !b.avoid.contains(*c)).count();
-            debug_assert!(fresh <= known);
-            if fresh == 0 || round >= self.start.limits.max_choice_rounds {
-                cost.choice_rounds += round;
-                return Ok(Built {
-                    candidate: b.candidate(self.ontology, &self.individuals),
-                    clashing: self.clashing.clone(),
-                });
+            let candidate = b.candidate(self.ontology, &self.individuals);
+            avoid = b.avoid.iter().copied().collect();
+            drop(b);
+            let before = avoid.len();
+            avoid.extend(blamed);
+            take(candidate);
+            if avoid.len() == before {
+                break;
             }
-            avoid = blamed;
-            avoid.extend(b.avoid.iter().copied());
         }
+        Ok(())
+    }
+
+    /// Classes whose element clashed before any choice (converted class ids). Leads only.
+    pub(super) fn clashing(&self) -> &[u32] {
+        &self.clashing
     }
 }
 

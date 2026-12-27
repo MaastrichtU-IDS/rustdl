@@ -22,7 +22,7 @@ pub(crate) struct Args {
     /// Stop the construction at this number of contexts.
     #[arg(long)]
     max_contexts: Option<usize>,
-    /// Rounds of revising choices, per candidate.
+    /// Rounds of revising choices, per order of alternatives.
     #[arg(long)]
     choice_rounds: Option<usize>,
 }

@@ -1219,15 +1219,24 @@ impl<'a> Model<'a> {
         while let Some(&(y, q)) = visited.get(next) {
             next += 1;
             let into = &self.into[y as usize];
-            spent = spend(work, 1 + m.prev[q as usize].len());
+            let prev = &m.prev[q as usize];
+            // Both lists are sorted by letter: look the longer one up from the shorter one.
+            spent = spend(work, 1 + prev.len().min(into.len()));
             if spent.is_err() {
                 break;
             }
-            for &(l, p) in &m.prev[q as usize] {
-                for &(_, z) in at(into, l) {
-                    if mark(&mut ev.seen, slot(z, p)) {
-                        visited.push((z, p));
-                    }
+            let mut visit = |z: u32, p: u32| {
+                if mark(&mut ev.seen, slot(z, p)) {
+                    visited.push((z, p));
+                }
+            };
+            if into.len() < prev.len() {
+                for &(l, z) in into {
+                    at(prev, l).iter().for_each(|&(_, p)| visit(z, p));
+                }
+            } else {
+                for &(l, p) in prev {
+                    at(into, l).iter().for_each(|&(_, z)| visit(z, p));
                 }
             }
         }

@@ -540,10 +540,11 @@ fn candidates(onto: &SetOntology<RcStr>, limits: &Limits) -> Vec<Candidate> {
     let Ok(constructor) = Constructor::new(&internal, &rules, &classes, limits, &mut cost) else {
         return Vec::new();
     };
-    [false, true]
-        .into_iter()
-        .filter_map(|reverse| Some(constructor.build(reverse, &mut cost).ok()?.candidate))
-        .collect()
+    let mut out = Vec::new();
+    for reverse in [false, true] {
+        let _ = constructor.build(reverse, &mut cost, |c| out.push(c));
+    }
+    out
 }
 
 fn random_ontology(rng: &mut Rng) -> String {
@@ -658,7 +659,7 @@ fn certificates_agree_with_the_classifier() {
         };
         assert_eq!(report.contradictions, [], "{body}");
         // A short budget: what the classifier does claim is claimed as proved.
-        let budget = Some(std::time::Duration::from_millis(20));
+        let budget = std::time::Duration::from_millis(20);
         let known = owl_dl_reasoner::classify_with_timeout(&onto, budget).unwrap();
         for (i, c) in (0u32..).zip(&report.classes) {
             let unsatisfiable = known.is_subclass(c, "http://www.w3.org/2002/07/owl#Nothing");

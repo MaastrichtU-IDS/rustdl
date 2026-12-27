@@ -100,8 +100,7 @@ impl Direct {
         let mut changed = false;
         for x in 0..n {
             for y in 0..n {
-                changed |=
-                    by[x][y] && !std::mem::replace(&mut table[x][y], true);
+                changed |= by[x][y] && !std::mem::replace(&mut table[x][y], true);
             }
         }
         changed

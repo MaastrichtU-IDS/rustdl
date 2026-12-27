@@ -13,9 +13,9 @@
 //! The only thing both use is the builder of role automata, whose result the checker verifies
 //! axiom by axiom before trusting it.
 //!
-//! [`run`] puts them together: two candidates (alternatives of a disjunction taken in either
-//! order), each checked by itself. A class certified by one of them is certified; a possible
-//! superclass remains only if no candidate refutes it.
+//! [`run`] puts them together: several candidates (alternatives of a disjunction taken in
+//! either order, choices revised after clashes), each checked by itself. A class certified by
+//! one of them is certified; a possible superclass remains only if no candidate refutes it.
 
 pub(crate) mod automata;
 pub mod checker;
@@ -47,7 +47,7 @@ pub struct Limits {
     /// Estimated heap bytes of the construction. The ontology and its closure, and the
     /// checker, come on top.
     pub max_bytes: usize,
-    /// Rounds of revising choices, per candidate.
+    /// Rounds of revising choices, per order of choices.
     pub max_choice_rounds: usize,
     /// Steps of the checker, per candidate.
     pub max_check_work: u64,
@@ -151,7 +151,7 @@ impl fmt::Display for Nothing {
     }
 }
 
-/// How one candidate ended.
+/// How one candidate, or one order of choices, ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Attempt {
     Checked,
@@ -227,29 +227,22 @@ pub fn run<A: ForIRI>(source: &SetOntology<A>, limits: &Limits) -> Result<Report
         Constructor::new(&internal, &rules, &roots, limits, &mut cost).map_err(gave_up)?;
     let mut certificate: Option<Certificate> = None;
     let mut attempts = Vec::new();
-    let mut clashing = Vec::new();
     for reverse in [false, true] {
-        let built = match constructor.build(reverse, &mut cost) {
-            Ok(built) => built,
-            Err(reason) => {
-                attempts.push(Attempt::GaveUp(reason));
-                continue;
-            }
-        };
-        clashing = built.clashing;
-        match checker.certify(
-            &built.candidate,
-            limits.max_check_work,
-            limits.max_check_rounds,
-        ) {
-            Ok(new) => {
-                attempts.push(Attempt::Checked);
-                match &mut certificate {
-                    Some(c) => c.merge(new),
-                    none => *none = Some(new),
+        let built = constructor.build(reverse, &mut cost, |candidate| {
+            let (work, rounds) = (limits.max_check_work, limits.max_check_rounds);
+            match checker.certify(&candidate, work, rounds) {
+                Ok(new) => {
+                    attempts.push(Attempt::Checked);
+                    match &mut certificate {
+                        Some(c) => c.merge(new),
+                        none => *none = Some(new),
+                    }
                 }
+                Err(reason) => attempts.push(Attempt::Failed(reason)),
             }
-            Err(reason) => attempts.push(Attempt::Failed(reason)),
+        });
+        if let Err(reason) = built {
+            attempts.push(Attempt::GaveUp(reason));
         }
     }
     let Some(certificate) = certificate else {
@@ -285,7 +278,8 @@ pub fn run<A: ForIRI>(source: &SetOntology<A>, limits: &Limits) -> Result<Report
         let rest = supers.iter().copied();
         open.insert(i, rest.filter(|d| row.binary_search(d).is_err()).collect());
     }
-    let mut clashing: Vec<u32> = clashing.into_iter().filter_map(position).collect();
+    let clashing = constructor.clashing().iter();
+    let mut clashing: Vec<u32> = clashing.filter_map(|&c| position(c)).collect();
     clashing.retain(|&c| certificate.supers(c).is_none());
     clashing.sort_unstable();
     Ok(Report {

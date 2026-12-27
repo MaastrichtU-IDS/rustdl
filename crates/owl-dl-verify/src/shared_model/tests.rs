@@ -451,24 +451,24 @@ fn damaged_automata_are_never_accepted_with_a_wrong_closure() {
     let (mut rejected, mut harmless) = (0, 0);
     for _ in 0..6_000 {
         let inclusions = random_inclusions(&mut rng, ROLES);
-        let Ok(mut m) = RoleAutomata::build(ROLES, &inclusions) else {
+        let Ok(mut automata) = RoleAutomata::build(ROLES, &inclusions) else {
             continue;
         };
-        let q = rng.below(m.next.len());
+        let q = rng.below(automata.next.len());
         if rng.chance(50) {
-            m.accepts[q] = !m.accepts[q];
-        } else if m.next[q].is_empty() {
+            automata.accepts[q] = !automata.accepts[q];
+        } else if automata.next[q].is_empty() {
             continue;
         } else {
-            let i = rng.below(m.next[q].len());
-            let (l, p) = m.next[q].remove(i);
-            m.prev[p as usize].retain(|z| *z != (l, q as u32));
+            let i = rng.below(automata.next[q].len());
+            let (l, p) = automata.next[q].remove(i);
+            automata.prev[p as usize].retain(|z| *z != (l, q as u32));
         }
         let named: Vec<_> = inclusions
             .iter()
             .map(|z| (z.clone(), "inclusion"))
             .collect();
-        let accepted = verify_automata(&m, &named).is_ok();
+        let accepted = verify_automata(&automata, &named).is_ok();
         if !accepted {
             rejected += 1;
             continue;
@@ -479,21 +479,22 @@ fn damaged_automata_are_never_accepted_with_a_wrong_closure() {
         let edges: Vec<(usize, u32, usize)> = (0..6)
             .map(|_| (rng.below(n), rng.below(2 * ROLES) as u32, rng.below(n)))
             .collect();
-        let rel =
-            |r: u32| -> Vec<Vec<bool>> { (0..n).map(|x| walk(&m, &edges, n, r, x)).collect() };
+        let rel = |r: u32| -> Vec<Vec<bool>> {
+            (0..n).map(|x| walk(&automata, &edges, n, r, x)).collect()
+        };
         for r in 0..ROLES as u32 {
             let (r, inverse) = (rel(2 * r), rel(2 * r + 1));
             assert!((0..n).all(|x| (0..n).all(|y| r[x][y] == inverse[y][x])));
         }
         for (word, sup) in &inclusions {
             let sup = rel(*sup);
-            for x in 0..n {
+            for (x, sup) in sup.iter().enumerate() {
                 let mut ends: Vec<bool> = (0..n).map(|y| x == y).collect();
                 for &r in word {
                     let r = rel(r);
                     ends = (0..n).map(|z| (0..n).any(|y| ends[y] && r[y][z])).collect();
                 }
-                assert!((0..n).all(|y| !ends[y] || sup[x][y]), "{inclusions:?}");
+                assert!((0..n).all(|y| !ends[y] || sup[y]), "{inclusions:?}");
             }
         }
     }

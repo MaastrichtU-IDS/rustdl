@@ -48,6 +48,7 @@ mod finite;
 mod incremental;
 mod json_out;
 mod report;
+mod shared_model;
 
 #[derive(Parser, Debug)]
 #[command(name = "rustdl", version, about = "OWL DL reasoner (rustdl)")]
@@ -608,6 +609,10 @@ enum Command {
         #[arg(long)]
         max_rounds: Option<usize>,
     },
+    /// Diagnostic: build one finite model for all classes and print what it certifies, what
+    /// stays open, and the cost. No other command uses it. Exit code 3: nothing certified.
+    #[command(hide = true)]
+    SharedModel(shared_model::Args),
 }
 
 /// The ontology serializations the CLI can read.
@@ -4723,6 +4728,12 @@ fn run() -> Result<()> {
                 stats.largest_component as f64 / stats.num_classes as f64
             };
             println!("# dominance:  {:.1}%", dominance * 100.0);
+        }
+        Command::SharedModel(args) => {
+            let onto = parse_ofn(&args.file)?;
+            if !shared_model::execute(&args, &onto)? {
+                std::process::exit(3);
+            }
         }
         Command::VerifyEl {
             file,

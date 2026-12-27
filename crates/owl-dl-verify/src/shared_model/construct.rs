@@ -1,0 +1,1313 @@
+//! The construction: one finite candidate interpretation for all classes at once.
+//!
+//! An element stands for a *context*: a filler prop, plus the facts its creator tells it
+//! through the connecting edge (what inverses, transitivity and chains carry). Creators that
+//! would tell a filler the same facts share the element; this is what keeps the structure
+//! small. If a creator learns more, it moves on to another child. What a child tells its
+//! creator stays true, so without choices and counting the labels are exactly the entailed
+//! ones.
+//!
+//! - Told facts that the filler has anyway, or that no rule can turn into anything in an
+//!   over-approximation of all contexts ([`relevance`]), are left out of the key.
+//! - Alternatives (`⊔`) are chosen where needed, avoiding immediate clashes. Clashes are
+//!   traced to the choices behind them, which are then avoided in another round.
+//! - Successors that a functional role forces together are merged; `≥n` makes `n` copies.
+//!
+//! None of this is proved, and a clash found here is not a proof of unsatisfiability: the
+//! result is a [`Candidate`] for the checker, and classes that clash are only leads.
+//!
+//! Hash maps are used for lookup only, never iterated where the order could show, so equal
+//! input gives equal output.
+
+use std::collections::VecDeque;
+use std::rc::Rc;
+
+use hashbrown::{HashMap, HashSet};
+use owl_dl_core::convert::ANON_IRI_PREFIX;
+use owl_dl_core::ir::RoleId;
+use owl_dl_core::ontology::InternalOntology;
+
+use super::automata::{Signed, at};
+use super::checker::{Candidate, Edge};
+use super::rules::{Head, MAX_PROPS, NONE, Rules};
+use super::{Cost, GaveUp, Limits};
+
+/// Tags in the high bits of fillers and key entries; props stay below `MAX_PROPS`.
+const JOINT: u32 = 1 << 30;
+const PARENT: u32 = 1 << 30;
+const LETTER: u32 = 1 << 31;
+/// Packed keys: 26 bits of element, 13 of letter, 25 of prop.
+const MAX_ELEMENTS: usize = (1 << 26) - 1;
+/// Private copies below an inverse-functional role: how deep, and copies of `≥n`.
+const MAX_PRIVATE: u8 = 3;
+const MAX_COPIES: u32 = 1_000;
+
+fn fact(e: u32, p: u32) -> u64 {
+    u64::from(e) << 32 | u64::from(p)
+}
+
+fn element_of(fact: u64) -> u32 {
+    u32::try_from(fact >> 32).expect("the high half")
+}
+
+fn sending(e: u32, letter: u32, marker: u32) -> u64 {
+    debug_assert!(letter < 1 << 13 && marker < MAX_PROPS);
+    u64::from(e) << 38 | u64::from(letter) << 25 | u64::from(marker)
+}
+
+fn small(n: usize) -> u32 {
+    u32::try_from(n).expect("bounded far below u32::MAX")
+}
+
+const EMPTY: u64 = u64::MAX;
+
+/// An open-addressing set of keys (never `u64::MAX`).
+#[derive(Clone, Default)]
+struct Table {
+    slots: Vec<u64>,
+    len: usize,
+}
+
+impl Table {
+    /// The slot that holds `key`, or the free one where it belongs. Keys are packed pairs
+    /// from small ranges: one multiplication would lay them out in long runs.
+    fn slot(&self, key: u64) -> usize {
+        const MIX: u64 = 0xd6e8_feb8_6659_fd93;
+        let mixed = (key ^ (key >> 32)).wrapping_mul(MIX);
+        let mixed = (mixed ^ (mixed >> 32)).wrapping_mul(MIX);
+        let shift = 64 - self.slots.len().trailing_zeros();
+        let mut i = usize::try_from(mixed >> shift).expect("a table index");
+        while self.slots[i] != key && self.slots[i] != EMPTY {
+            i = (i + 1) & (self.slots.len() - 1);
+        }
+        i
+    }
+
+    fn has(&self, key: u64) -> bool {
+        self.len > 0 && self.slots[self.slot(key)] == key
+    }
+
+    fn add(&mut self, key: u64) -> bool {
+        if self.len * 5 >= self.slots.len() * 3 {
+            let wider = vec![EMPTY; (self.slots.len() * 2).max(1 << 10)];
+            for k in std::mem::replace(&mut self.slots, wider) {
+                if k != EMPTY {
+                    let i = self.slot(k);
+                    self.slots[i] = k;
+                }
+            }
+        }
+        let i = self.slot(key);
+        let new = self.slots[i] == EMPTY;
+        if new {
+            self.slots[i] = key;
+            self.len += 1;
+        }
+        new
+    }
+
+    /// Bytes in use while it grows the next time (old and new slots together).
+    fn bytes(&self) -> usize {
+        self.slots.len() * 8 * 3
+    }
+}
+
+/// A set with a frozen part that clones share.
+#[derive(Clone, Default)]
+struct Layered {
+    frozen: Rc<Table>,
+    own: Table,
+}
+
+impl Layered {
+    fn has(&self, key: u64) -> bool {
+        self.own.has(key) || self.frozen.has(key)
+    }
+
+    fn add(&mut self, key: u64) -> bool {
+        !self.frozen.has(key) && self.own.add(key)
+    }
+
+    fn freeze(&mut self) {
+        debug_assert_eq!(self.frozen.len, 0);
+        self.frozen = Rc::new(std::mem::take(&mut self.own));
+    }
+
+    fn len(&self) -> usize {
+        self.frozen.len + self.own.len
+    }
+
+    fn bytes(&self) -> usize {
+        // A frozen table does not grow any more.
+        self.frozen.slots.len() * 8 + self.own.bytes()
+    }
+}
+
+/// The neighbours of an element that hear its markers over one letter.
+#[derive(Clone)]
+struct Listeners {
+    letter: u32,
+    elements: Vec<u32>,
+    /// The distinct markers sent so far.
+    sent: Vec<u32>,
+}
+
+fn listeners(groups: &mut Vec<Listeners>, letter: u32) -> (&mut Listeners, bool) {
+    let (i, new) = match groups.binary_search_by_key(&letter, |g| g.letter) {
+        Ok(i) => (i, false),
+        Err(i) => {
+            groups.insert(
+                i,
+                Listeners {
+                    letter,
+                    elements: Vec::new(),
+                    sent: Vec::new(),
+                },
+            );
+            (i, true)
+        }
+    };
+    (&mut groups[i], new)
+}
+
+/// Rough heap bytes of an element beyond its facts and links, and of a link.
+const ELEMENT_BYTES: usize = 320;
+const LINK_BYTES: usize = 40;
+
+/// What limits both phases.
+fn within(limits: &Limits, elements: usize, facts: usize, bytes: usize) -> Result<(), GaveUp> {
+    if elements > limits.max_contexts.min(MAX_ELEMENTS) {
+        Err(GaveUp::Contexts)
+    } else if facts > limits.max_facts {
+        Err(GaveUp::Facts)
+    } else if bytes > limits.max_bytes {
+        Err(GaveUp::Bytes)
+    } else {
+        Ok(())
+    }
+}
+
+/// The told facts worth telling, per (filler, letter).
+struct Relevance {
+    facts: Table,
+    contexts: HashMap<(u32, u32), u32>,
+}
+
+/// The over-approximation behind [`Relevance`]: one element per (filler, letter of the
+/// incoming edge), every alternative taken. Its labels contain those of every context.
+struct Merged<'a> {
+    rules: &'a Rules,
+    facts: Table,
+    sent: Table,
+    props: Vec<Vec<u32>>,
+    fillers: Vec<u32>,
+    contexts: HashMap<(u32, u32), u32>,
+    groups: Vec<Vec<Listeners>>,
+    edges: HashSet<(u32, u32, u32)>,
+    /// Steps out of an element: `(letter, target)`.
+    steps: Vec<Vec<(u32, u32)>>,
+    queue: Vec<(u32, u32)>,
+}
+
+impl Merged<'_> {
+    fn element(&mut self, filler: u32, letter: u32) -> u32 {
+        if let Some(&e) = self.contexts.get(&(filler, letter)) {
+            return e;
+        }
+        let e = small(self.props.len());
+        self.contexts.insert((filler, letter), e);
+        self.props.push(Vec::new());
+        self.fillers.push(filler);
+        self.groups.push(Vec::new());
+        self.steps.push(Vec::new());
+        self.add(e, self.rules.top);
+        self.add(e, filler);
+        e
+    }
+
+    fn add(&mut self, e: u32, p: u32) {
+        if self.facts.add(fact(e, p)) {
+            self.props[e as usize].push(p);
+            self.queue.push((e, p));
+        }
+    }
+
+    fn edge(&mut self, letter: u32, x: u32, y: u32) {
+        let inverse = self.rules.automata.inverse[letter as usize];
+        for (a, x, y) in [(letter, x, y), (inverse, y, x)] {
+            if !self.edges.insert((a, x, y)) {
+                continue;
+            }
+            self.steps[x as usize].push((a, y));
+            let (group, new) = listeners(&mut self.groups[y as usize], a);
+            group.elements.push(x);
+            if new {
+                for m in self.rules.sent(&self.props[y as usize], a) {
+                    if self.sent.add(sending(y, a, m)) {
+                        group.sent.push(m);
+                    }
+                }
+            }
+            for m in group.sent.clone() {
+                self.add(x, m);
+            }
+        }
+        if x == y {
+            self.add_loops(letter, x);
+        }
+    }
+
+    fn add_loops(&mut self, letter: u32, x: u32) {
+        let rules = self.rules;
+        let inverse = rules.automata.inverse[letter as usize];
+        for &(c, p) in &rules.loops {
+            if rules.role_below(letter, c) || rules.role_below(inverse, c) {
+                self.add(x, p);
+            }
+        }
+    }
+
+    fn bytes(&self) -> usize {
+        self.facts.bytes()
+            + self.sent.bytes()
+            + 6 * (self.facts.len + self.sent.len)
+            + ELEMENT_BYTES * self.props.len()
+            + 2 * LINK_BYTES * self.edges.len()
+    }
+
+    fn run(&mut self, limits: &Limits, cost: &mut Cost) -> Result<(), GaveUp> {
+        let rules = self.rules;
+        let mut steps = 0u64;
+        while let Some((e, p)) = self.queue.pop() {
+            steps += 1;
+            if steps.is_multiple_of(1024) {
+                cost.peak_bytes = cost.peak_bytes.max(self.bytes());
+                within(limits, self.props.len(), self.facts.len, self.bytes())?;
+            }
+            for &m in &rules.starts[p as usize] {
+                self.add(e, m);
+            }
+            let mut groups = std::mem::take(&mut self.groups[e as usize]);
+            for group in &mut groups {
+                for &(_, m) in at(&rules.back[p as usize], group.letter) {
+                    if self.sent.add(sending(e, group.letter, m)) {
+                        group.sent.push(m);
+                        for &x in &group.elements {
+                            self.add(x, m);
+                        }
+                    }
+                }
+            }
+            self.groups[e as usize] = groups;
+            for &i in &rules.with_body[p as usize] {
+                let rule = &rules.list[i as usize];
+                if !rule
+                    .body
+                    .iter()
+                    .all(|&b| b == p || self.facts.has(fact(e, b)))
+                {
+                    continue;
+                }
+                match &rule.head {
+                    Head::Prop(h) => self.add(e, *h),
+                    Head::Clash => {}
+                    Head::Edge(r, f, _) => {
+                        let a = rules.automata.of(*r);
+                        let y = self.element(*f, a);
+                        self.edge(a, e, y);
+                    }
+                    Head::Loop(r) => self.edge(rules.automata.of(*r), e, e),
+                    Head::Choice(v) => {
+                        for &(_, wanted) in v {
+                            self.add(e, wanted);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Backwards from the facts that take part in a clash, a successor, a choice, or a class
+    /// the filler does not have by itself.
+    fn relevant(mut self, limits: &Limits) -> Result<Relevance, GaveUp> {
+        let rules = self.rules;
+        for steps in &mut self.steps {
+            steps.sort_unstable();
+        }
+        let mut makes: HashMap<u32, Vec<u32>> = HashMap::new();
+        for (i, rule) in (0u32..).zip(&rules.list) {
+            if let Head::Prop(h) = rule.head
+                && h != rules.top
+            {
+                makes.entry(h).or_default().push(i);
+            }
+        }
+        let mut started_by: HashMap<u32, Vec<u32>> = HashMap::new();
+        for (p, markers) in (0u32..).zip(&rules.starts) {
+            for &m in markers {
+                started_by.entry(m).or_default().push(p);
+            }
+        }
+        let mut relevant = Table::default();
+        let mut queue: Vec<(u32, u32)> = Vec::new();
+        let mut mark = |e: u32, p: u32, queue: &mut Vec<(u32, u32)>| {
+            if relevant.add(fact(e, p)) {
+                queue.push((e, p));
+            }
+        };
+        // Whether rule `i` fires at `e`, where `p` is known to hold.
+        let fires = |e: u32, i: u32, p: u32| {
+            let body = &rules.list[i as usize].body;
+            body.iter().all(|&b| b == p || self.facts.has(fact(e, b)))
+        };
+        for (e, props) in (0u32..).zip(&self.props) {
+            let filler = self.fillers[e as usize];
+            for &p in props {
+                let useful = |&&i: &&u32| match rules.list[i as usize].head {
+                    Head::Prop(h) => h < rules.top && !rules.below(filler, h) && fires(e, i, p),
+                    Head::Edge(..) | Head::Loop(_) | Head::Clash | Head::Choice(_) => {
+                        fires(e, i, p)
+                    }
+                };
+                if rules.with_body[p as usize].iter().any(|i| useful(&i)) {
+                    mark(e, p, &mut queue);
+                }
+            }
+        }
+        while let Some((e, h)) = queue.pop() {
+            for &i in makes.get(&h).into_iter().flatten() {
+                if fires(e, i, NONE) {
+                    for &b in &rules.list[i as usize].body {
+                        mark(e, b, &mut queue);
+                    }
+                }
+            }
+            for &p in started_by.get(&h).into_iter().flatten() {
+                if self.facts.has(fact(e, p)) {
+                    mark(e, p, &mut queue);
+                }
+            }
+            let (state, filler) = rules.marker_of[h as usize];
+            if state == NONE {
+                continue;
+            }
+            for &(l, q) in &rules.automata.next[state as usize] {
+                let m = rules.markers[&(q, filler)];
+                for &(_, y) in at(&self.steps[e as usize], l) {
+                    if self.facts.has(fact(y, m)) {
+                        mark(y, m, &mut queue);
+                    }
+                }
+            }
+        }
+        let bytes = self.bytes() + relevant.bytes();
+        within(limits, 0, 0, bytes)?;
+        Ok(Relevance {
+            facts: relevant,
+            contexts: self.contexts,
+        })
+    }
+}
+
+#[derive(Clone)]
+struct Request {
+    role: Signed,
+    filler: u32,
+    count: u32,
+    /// The rule that asked first.
+    rule: u32,
+    children: Vec<u32>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct Choice {
+    rule: u32,
+    /// A root or early element itself, or the filler of a later one.
+    place: u32,
+    picked: u32,
+}
+
+/// The structure under construction. Cloned once the rules without choices are exhausted, so
+/// that every round of choices starts from there.
+#[derive(Clone)]
+struct Build<'a> {
+    rules: &'a Rules,
+    limits: &'a Limits,
+    relevance: Option<Rc<Relevance>>,
+    /// Take the alternatives of `⊔` in reverse order.
+    reverse: bool,
+    facts: Layered,
+    sent: Layered,
+    props: Vec<Vec<u32>>,
+    /// Steps into an element: `(letter, source)`.
+    creators: Vec<Vec<(u32, u32)>>,
+    groups: Vec<Vec<Listeners>>,
+    requests: Vec<Vec<Request>>,
+    fillers: Vec<u32>,
+    private: Vec<u8>,
+    contexts: HashMap<(u32, u32, u32), u32>,
+    /// Interned sets of told facts.
+    keys: HashMap<Rc<[u32]>, u32>,
+    key_items: usize,
+    /// Merged fillers.
+    joints: Vec<Rc<[u32]>>,
+    joint_index: HashMap<Rc<[u32]>, u32>,
+    links: usize,
+    fixed: Vec<(u32, Signed, u32)>,
+    loops: Vec<(Signed, u32)>,
+    queue: Vec<(u32, u32)>,
+    dirty: Vec<bool>,
+    dirty_queue: VecDeque<u32>,
+    clashes: Vec<(u32, u32)>,
+    choices: Vec<(u32, u32)>,
+    roots: u32,
+    /// Whether the rules without choices are exhausted; causes are kept from then on.
+    choosing: bool,
+    /// Elements made before.
+    early: u32,
+    /// Roots, and what they need, that clash without any choice.
+    dead: Rc<HashSet<u32>>,
+    avoid: Rc<HashSet<Choice>>,
+    picked: HashMap<u64, Choice>,
+    cause: Vec<u64>,
+    /// Per fact, where its causes start in `causes` (the first entry is their number).
+    why: HashMap<u64, usize>,
+    causes: Vec<u64>,
+}
+
+impl<'a> Build<'a> {
+    fn new(rules: &'a Rules, limits: &'a Limits, relevance: Option<Rc<Relevance>>) -> Self {
+        Self {
+            rules,
+            limits,
+            relevance,
+            reverse: false,
+            facts: Layered::default(),
+            sent: Layered::default(),
+            props: Vec::new(),
+            creators: Vec::new(),
+            groups: Vec::new(),
+            requests: Vec::new(),
+            fillers: Vec::new(),
+            private: Vec::new(),
+            contexts: HashMap::new(),
+            keys: HashMap::new(),
+            key_items: 0,
+            joints: Vec::new(),
+            joint_index: HashMap::new(),
+            links: 0,
+            fixed: Vec::new(),
+            loops: Vec::new(),
+            queue: Vec::new(),
+            dirty: Vec::new(),
+            dirty_queue: VecDeque::new(),
+            clashes: Vec::new(),
+            choices: Vec::new(),
+            roots: 0,
+            choosing: false,
+            early: 0,
+            dead: Rc::default(),
+            avoid: Rc::default(),
+            picked: HashMap::new(),
+            cause: Vec::new(),
+            why: HashMap::new(),
+            causes: Vec::new(),
+        }
+    }
+
+    fn has(&self, e: u32, p: u32) -> bool {
+        self.facts.has(fact(e, p))
+    }
+
+    fn add(&mut self, e: u32, p: u32) {
+        if self.facts.add(fact(e, p)) {
+            if self.choosing {
+                self.why.insert(fact(e, p), self.causes.len());
+                self.causes.push(self.cause.len() as u64);
+                self.causes.extend(&self.cause);
+            }
+            self.props[e as usize].push(p);
+            self.queue.push((e, p));
+        }
+    }
+
+    fn because(&mut self, facts: impl Iterator<Item = u64>) {
+        self.cause.clear();
+        if self.choosing {
+            self.cause.extend(facts);
+        }
+    }
+
+    /// Estimated heap bytes, with the copy kept for the next round of choices.
+    fn bytes(&self) -> usize {
+        let shared = self.facts.bytes() + self.sent.bytes();
+        let cloned = 6 * (self.facts.len() + self.sent.len())
+            + ELEMENT_BYTES * self.props.len()
+            + LINK_BYTES * self.links
+            + 8 * self.key_items;
+        let causes = 40 * self.why.len() + 12 * self.causes.len();
+        let relevance = self
+            .relevance
+            .as_ref()
+            .map_or(0, |r| r.facts.slots.len() * 8);
+        shared + 2 * cloned + causes + relevance
+    }
+
+    fn within_limits(&self) -> Result<(), GaveUp> {
+        within(
+            self.limits,
+            self.props.len(),
+            self.facts.len(),
+            self.bytes(),
+        )
+    }
+
+    fn element(&mut self, filler: u32, copy: u32, key: &[u32]) -> u32 {
+        let id = if let Some(&id) = self.keys.get(key) {
+            id
+        } else {
+            let id = small(self.keys.len());
+            self.keys.insert(Rc::from(key), id);
+            self.key_items += key.len();
+            id
+        };
+        if let Some(&e) = self.contexts.get(&(filler, copy, id)) {
+            return e;
+        }
+        let e = small(self.props.len());
+        self.contexts.insert((filler, copy, id), e);
+        let private = key
+            .iter()
+            .find(|&&k| k & (LETTER | PARENT) == PARENT)
+            .map_or(0, |&k| self.private[(k ^ PARENT) as usize] + 1);
+        self.private.push(private);
+        self.props.push(Vec::new());
+        self.creators.push(Vec::new());
+        self.groups.push(Vec::new());
+        self.requests.push(Vec::new());
+        self.dirty.push(false);
+        self.fillers.push(filler);
+        self.add(e, self.rules.top);
+        if filler & JOINT == 0 {
+            self.add(e, filler);
+        } else {
+            for &p in self.joints[(filler ^ JOINT) as usize].clone().iter() {
+                self.add(e, p);
+            }
+        }
+        for &k in key {
+            if k & (LETTER | PARENT) == 0 {
+                self.add(e, k);
+            }
+        }
+        e
+    }
+
+    /// `x -letter-> y`: what `y` knows goes back to `x`.
+    fn link(&mut self, letter: u32, x: u32, y: u32) {
+        let rules = self.rules;
+        self.links += 1;
+        self.creators[y as usize].push((letter, x));
+        let (group, new) = listeners(&mut self.groups[y as usize], letter);
+        group.elements.push(x);
+        if new {
+            for m in rules.sent(&self.props[y as usize], letter) {
+                if self.sent.add(sending(y, letter, m)) {
+                    group.sent.push(m);
+                }
+            }
+        }
+        if !self.choosing {
+            for m in group.sent.clone() {
+                self.add(x, m);
+            }
+            return;
+        }
+        for p in self.props[y as usize].clone() {
+            self.because(std::iter::once(fact(y, p)));
+            for &(_, m) in at(&rules.back[p as usize], letter) {
+                self.add(x, m);
+            }
+        }
+    }
+
+    fn touch(&mut self, e: u32) {
+        if !std::mem::replace(&mut self.dirty[e as usize], true) {
+            self.dirty_queue.push_back(e);
+        }
+    }
+
+    /// Apply the rules until nothing is left to do, or, the first time, until only choices
+    /// are.
+    fn run(&mut self, cost: &mut Cost) -> Result<(), GaveUp> {
+        let mut steps = 0u64;
+        loop {
+            steps += 1;
+            if steps.is_multiple_of(1024) {
+                cost.peak_bytes = cost.peak_bytes.max(self.bytes());
+                self.within_limits()?;
+            }
+            if let Some((e, p)) = self.queue.pop() {
+                self.consequences(e, p);
+            } else if let Some(e) = self.dirty_queue.pop_front() {
+                self.dirty[e as usize] = false;
+                self.serve(e)?;
+            } else if !self.choosing || !self.choose() {
+                cost.peak_bytes = cost.peak_bytes.max(self.bytes());
+                return self.within_limits();
+            }
+        }
+    }
+
+    fn consequences(&mut self, e: u32, p: u32) {
+        let rules = self.rules;
+        self.because(std::iter::once(fact(e, p)));
+        for &m in &rules.starts[p as usize] {
+            self.add(e, m);
+        }
+        let back = &rules.back[p as usize];
+        if !back.is_empty() {
+            if !self.requests[e as usize].is_empty() {
+                self.touch(e);
+            }
+            let mut groups = std::mem::take(&mut self.groups[e as usize]);
+            for group in &mut groups {
+                for &(_, m) in at(back, group.letter) {
+                    if self.sent.add(sending(e, group.letter, m)) {
+                        group.sent.push(m);
+                        for &x in &group.elements {
+                            self.add(x, m);
+                        }
+                    }
+                }
+            }
+            self.groups[e as usize] = groups;
+        }
+        for &i in &rules.with_body[p as usize] {
+            let rule = &rules.list[i as usize];
+            if !rule.body.iter().all(|&b| b == p || self.has(e, b)) {
+                continue;
+            }
+            match &rule.head {
+                Head::Prop(h) => {
+                    self.because(rule.body.iter().map(|&b| fact(e, b)));
+                    self.add(e, *h);
+                }
+                Head::Clash => self.clashes.push((i, e)),
+                Head::Edge(role, filler, count) => {
+                    let known =
+                        |r: &Request| (r.role, r.filler, r.count) == (*role, *filler, *count);
+                    if !self.requests[e as usize].iter().any(known) {
+                        self.requests[e as usize].push(Request {
+                            role: *role,
+                            filler: *filler,
+                            count: *count,
+                            rule: i,
+                            children: Vec::new(),
+                        });
+                        self.touch(e);
+                    }
+                }
+                Head::Loop(role) => {
+                    if !self.loops.contains(&(*role, e)) {
+                        self.loops.push((*role, e));
+                        let a = rules.automata.of(*role);
+                        let inverse = rules.automata.inverse[a as usize];
+                        self.link(a, e, e);
+                        self.link(inverse, e, e);
+                        self.because(rule.body.iter().map(|&b| fact(e, b)));
+                        for &(c, p) in &rules.loops {
+                            if rules.role_below(a, c) || rules.role_below(inverse, c) {
+                                self.add(e, p);
+                            }
+                        }
+                    }
+                }
+                Head::Choice(_) => self.choices.push((i, e)),
+            }
+        }
+    }
+
+    /// Make the open choices of the elements that the roots use at the moment. Returns
+    /// whether there was one.
+    fn choose(&mut self) -> bool {
+        let rules = self.rules;
+        let live = self.live();
+        let mut later = Vec::new();
+        let mut chosen = false;
+        for (i, e) in std::mem::take(&mut self.choices) {
+            let Head::Choice(options) = &rules.list[i as usize].head else {
+                unreachable!("only choices are queued");
+            };
+            if options.iter().any(|&(shown, wanted)| {
+                (shown != NONE && self.has(e, shown)) || self.has(e, wanted)
+            }) {
+                continue;
+            }
+            if !live[e as usize] {
+                later.push((i, e));
+                continue;
+            }
+            let place = if e < self.early {
+                e
+            } else {
+                self.fillers[e as usize] | LETTER
+            };
+            let mut wanted: Vec<u32> = options.iter().map(|o| o.1).collect();
+            if self.reverse {
+                wanted.reverse();
+            }
+            // Plain classes last: a new subexpression commits to less.
+            wanted.sort_by_key(|&p| p < rules.top);
+            let choice = |picked| Choice {
+                rule: i,
+                place,
+                picked,
+            };
+            let allowed = |p: &&u32| !self.avoid.contains(&choice(**p));
+            let picked = *wanted
+                .iter()
+                .filter(allowed)
+                .find(|&&p| !rules.would_clash(p, |b| self.has(e, b)))
+                .or_else(|| wanted.iter().find(allowed))
+                .unwrap_or(&wanted[0]);
+            self.cause.clear();
+            self.picked.insert(fact(e, picked), choice(picked));
+            self.add(e, picked);
+            chosen = true;
+        }
+        self.choices = later;
+        chosen
+    }
+
+    /// The elements reachable from live roots through current children.
+    fn live(&self) -> Vec<bool> {
+        let mut live = vec![false; self.props.len()];
+        let mut stack: Vec<u32> = (0..self.roots).collect();
+        while let Some(e) = stack.pop() {
+            if self.dead.contains(&e) || std::mem::replace(&mut live[e as usize], true) {
+                continue;
+            }
+            stack.extend(self.requests[e as usize].iter().flat_map(|r| &r.children));
+        }
+        live
+    }
+
+    /// The choices behind the given facts.
+    fn blame(&self, mut stack: Vec<u64>) -> HashSet<Choice> {
+        let mut seen = HashSet::new();
+        let mut out = HashSet::new();
+        while let Some(k) = stack.pop() {
+            if !seen.insert(k) {
+                continue;
+            }
+            if let Some(c) = self.picked.get(&k) {
+                out.insert(*c);
+            } else if let Some(&i) = self.why.get(&k) {
+                let n = usize::try_from(self.causes[i]).expect("a length");
+                let causes = &self.causes[i + 1..=i + n];
+                stack.extend(causes);
+                // A fact that came from a child also needs the child to be asked for.
+                let x = element_of(k);
+                for y in causes.iter().map(|&c| element_of(c)).filter(|&y| y != x) {
+                    for r in &self.requests[x as usize] {
+                        if r.children.contains(&y) {
+                            let body = &self.rules.list[r.rule as usize].body;
+                            stack.extend(body.iter().map(|&b| fact(x, b)));
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Whether the creator end of a new `letter` edge from `x` may have only one successor
+    /// over the inverse, so that the child must not be shared.
+    fn needs_private(&self, x: u32, letter: u32) -> bool {
+        let inverse = self.rules.automata.inverse[letter as usize];
+        self.private[x as usize] < MAX_PRIVATE
+            && self
+                .rules
+                .functional
+                .iter()
+                .any(|&f| self.rules.role_below(inverse, f))
+    }
+
+    /// What `x` tells a child over `letter`.
+    fn told(&self, x: u32, letter: u32) -> Vec<u32> {
+        let inverse = self.rules.automata.inverse[letter as usize];
+        self.rules.sent(&self.props[x as usize], inverse)
+    }
+
+    /// Which requests of `x` a functional role merges: group numbers, and the requests that
+    /// the creator of `x` already serves.
+    fn merges(&mut self, x: u32, requests: &[Request]) -> (Vec<usize>, Vec<bool>) {
+        let rules = self.rules;
+        let letter = |i: usize| rules.automata.of(requests[i].role);
+        let inverse = |a: u32| rules.automata.inverse[a as usize];
+        let mut group: Vec<usize> = (0..requests.len()).collect();
+        let mut served = vec![false; requests.len()];
+        for &f in &rules.functional {
+            let merged: Vec<usize> = (0..requests.len())
+                .filter(|&i| rules.role_below(letter(i), f))
+                .collect();
+            if merged.is_empty() {
+                continue;
+            }
+            let creators = &self.creators[x as usize];
+            let already: Vec<u32> = creators
+                .iter()
+                .filter(|c| rules.role_below(inverse(c.0), f))
+                .map(|c| c.1)
+                .collect();
+            if already.is_empty() || self.loops.iter().any(|l| l.1 == x) {
+                let first = group[merged[0]];
+                for &i in &merged {
+                    let old = group[i];
+                    for g in &mut group {
+                        if *g == old {
+                            *g = first;
+                        }
+                    }
+                }
+                continue;
+            }
+            for &i in &merged {
+                if creators
+                    .iter()
+                    .all(|c| rules.role_below(inverse(c.0), letter(i)))
+                {
+                    served[i] = true;
+                }
+            }
+            for &i in merged.iter().filter(|&&i| served[i]) {
+                self.cause.clear();
+                for &p in &already {
+                    self.add(p, requests[i].filler);
+                }
+            }
+        }
+        (group, served)
+    }
+
+    /// The filler for several fillers at one element.
+    fn joint(&mut self, mut fillers: Vec<u32>) -> u32 {
+        let rules = self.rules;
+        fillers.sort_unstable();
+        fillers.dedup();
+        fillers.retain(|&f| f != rules.top);
+        let all = fillers.clone();
+        fillers.retain(|&f| {
+            !all.iter()
+                .any(|&g| g != f && rules.below(g, f) && !(rules.below(f, g) && f < g))
+        });
+        match fillers[..] {
+            [] => rules.top,
+            [f] => f,
+            _ => {
+                let fillers: Rc<[u32]> = fillers.into();
+                let fresh = small(self.joints.len());
+                let id = *self.joint_index.entry(Rc::clone(&fillers)).or_insert(fresh);
+                if id == fresh {
+                    self.joints.push(fillers);
+                }
+                JOINT | id
+            }
+        }
+    }
+
+    /// Give every request of `x` the children its current label calls for.
+    fn serve(&mut self, x: u32) -> Result<(), GaveUp> {
+        let rules = self.rules;
+        let mut requests = std::mem::take(&mut self.requests[x as usize]);
+        let (group, served) = self.merges(x, &requests);
+        let letters: Vec<u32> = requests.iter().map(|r| rules.automata.of(r.role)).collect();
+        let mut joined: HashMap<usize, u32> = HashMap::new();
+        let mut all_children = Vec::with_capacity(requests.len());
+        for i in 0..requests.len() {
+            if served[i] {
+                all_children.push(Vec::new());
+                continue;
+            }
+            let members: Vec<usize> = (0..requests.len())
+                .filter(|&j| group[j] == group[i] && !served[j])
+                .collect();
+            if members.len() > 1 {
+                let child = if let Some(&y) = joined.get(&group[i]) {
+                    y
+                } else {
+                    let y = self.joint_child(x, &requests, &letters, &members);
+                    joined.insert(group[i], y);
+                    y
+                };
+                if requests[i].children.first() != Some(&child) {
+                    self.tell_causes(x, letters[i]);
+                    self.link(letters[i], x, child);
+                }
+                all_children.push(vec![child]);
+                continue;
+            }
+            all_children.push(self.own_children(x, i, &requests, &letters)?);
+        }
+        for (request, children) in requests.iter_mut().zip(all_children) {
+            request.children = children;
+        }
+        // Requests are only added by `consequences`, never while serving.
+        debug_assert!(self.requests[x as usize].is_empty());
+        self.requests[x as usize] = requests;
+        Ok(())
+    }
+
+    /// Facts told to a child are caused by the facts of `x` that send them.
+    fn tell_causes(&mut self, x: u32, letter: u32) {
+        self.cause.clear();
+        if !self.choosing {
+            return;
+        }
+        let rules = self.rules;
+        let inverse = rules.automata.inverse[letter as usize];
+        for &p in &self.props[x as usize] {
+            if !at(&rules.back[p as usize], inverse).is_empty() {
+                self.cause.push(fact(x, p));
+            }
+        }
+    }
+
+    fn joint_child(
+        &mut self,
+        x: u32,
+        requests: &[Request],
+        letters: &[u32],
+        members: &[usize],
+    ) -> u32 {
+        let filler = self.joint(members.iter().map(|&j| requests[j].filler).collect());
+        let mut key = Vec::new();
+        for &j in members {
+            key.extend(self.told(x, letters[j]));
+            key.push(LETTER | letters[j]);
+            if self.needs_private(x, letters[j]) {
+                key.push(PARENT | x);
+            }
+        }
+        key.sort_unstable();
+        key.dedup();
+        self.tell_causes(x, letters[members[0]]);
+        self.element(filler, 0, &key)
+    }
+
+    fn own_children(
+        &mut self,
+        x: u32,
+        i: usize,
+        requests: &[Request],
+        letters: &[u32],
+    ) -> Result<Vec<u32>, GaveUp> {
+        let rules = self.rules;
+        let (filler, letter) = (requests[i].filler, letters[i]);
+        // Another request may ask for more: a filler below this one over a role below.
+        let covers = |j: usize| {
+            j != i
+                && rules.role_below(letters[j], letter)
+                && rules.below(requests[j].filler, filler)
+        };
+        let mut count = requests[i].count;
+        if count == 1 {
+            let dominated = (0..requests.len()).any(|j| {
+                let equal =
+                    rules.role_below(letter, letters[j]) && rules.below(filler, requests[j].filler);
+                covers(j) && (j < i || requests[j].count > 1 || !equal)
+            });
+            if dominated {
+                return Ok(Vec::new());
+            }
+        } else {
+            // More specific requests already give distinct successors.
+            let below = |j: usize, i: usize| {
+                requests[j].filler != requests[i].filler
+                    && rules.role_below(letters[j], letters[i])
+                    && rules.below(requests[j].filler, requests[i].filler)
+            };
+            let mut given: Vec<(u32, u32)> = (0..requests.len())
+                .filter(|&j| below(j, i) && !(0..requests.len()).any(|k| below(k, j)))
+                .map(|j| (requests[j].filler, requests[j].count))
+                .collect();
+            given.sort_unstable();
+            given.dedup_by_key(|g| g.0);
+            let given = given.iter().fold(0u32, |n, g| n.saturating_add(g.1));
+            count = count.saturating_sub(given);
+        }
+        if count > MAX_COPIES {
+            return Err(GaveUp::Cardinality);
+        }
+        let mut key = self.told(x, letter);
+        // What the filler implies on its own needs no context of its own.
+        let alone = self
+            .keys
+            .get(&[][..])
+            .and_then(|&k| self.contexts.get(&(filler, 0, k)));
+        if let Some(&alone) = alone {
+            key.retain(|&m| !self.has(alone, m));
+        }
+        if let Some(relevance) = &self.relevance {
+            if let Some(&e) = relevance.contexts.get(&(filler, letter)) {
+                key.retain(|&m| relevance.facts.has(fact(e, m)));
+            }
+            key.push(LETTER | letter);
+        }
+        if self.needs_private(x, letter) {
+            key.push(PARENT | x);
+            key.push(LETTER | letter);
+        }
+        key.sort_unstable();
+        key.dedup();
+        let mut children = Vec::new();
+        for copy in 0..count {
+            self.tell_causes(x, letter);
+            let y = self.element(filler, copy, &key);
+            if requests[i].children.get(copy as usize) != Some(&y) {
+                self.link(letter, x, y);
+            }
+            children.push(y);
+        }
+        Ok(children)
+    }
+
+    /// The elements that clash or need one that does.
+    fn doomed(&self) -> HashSet<u32> {
+        let mut out = HashSet::new();
+        let mut stack: Vec<u32> = self.clashes.iter().map(|c| c.1).collect();
+        while let Some(y) = stack.pop() {
+            if !out.insert(y) {
+                continue;
+            }
+            for &(_, x) in &self.creators[y as usize] {
+                let mut children = self.requests[x as usize].iter().flat_map(|r| &r.children);
+                if children.any(|&c| c == y) {
+                    stack.push(x);
+                }
+            }
+        }
+        out
+    }
+
+    /// The part that live roots use, as an interpretation, and which element became which.
+    fn candidate(
+        &self,
+        o: &InternalOntology,
+        individuals: &[(String, u32)],
+    ) -> (Candidate, Vec<u32>) {
+        let live = self.live();
+        let mut number = vec![NONE; live.len()];
+        let mut labels = Vec::new();
+        let mut elements = Vec::new();
+        for (e, _) in live.iter().enumerate().filter(|z| *z.1) {
+            number[e] = small(labels.len());
+            elements.push(small(e));
+            let mut label: Vec<u32> = self.props[e]
+                .iter()
+                .copied()
+                .filter(|&p| p < self.rules.top)
+                .collect();
+            label.sort_unstable();
+            labels.push(label);
+        }
+        let mut edges = Vec::new();
+        let mut push = |x: u32, role: Signed, y: u32| {
+            let (from, to) = (number[x as usize], number[y as usize]);
+            if from != NONE && to != NONE {
+                edges.push(Edge {
+                    from,
+                    role: role / 2,
+                    inverse: role % 2 == 1,
+                    to,
+                });
+            }
+        };
+        for (x, requests) in (0u32..).zip(&self.requests) {
+            for r in requests {
+                for &y in &r.children {
+                    push(x, r.role, y);
+                }
+            }
+        }
+        for &(role, x) in &self.loops {
+            push(x, role, x);
+        }
+        for &(x, role, y) in &self.fixed {
+            push(x, role, y);
+            push(y, role ^ 1, x);
+        }
+        edges.sort_unstable();
+        edges.dedup();
+        let role = |i| o.vocabulary.role_iri(RoleId::new(small(i))).to_owned();
+        let candidate = Candidate {
+            classes: o.vocabulary.classes().map(|c| c.1.to_owned()).collect(),
+            roles: (0..o.vocabulary.num_roles()).map(role).collect(),
+            labels,
+            edges,
+            individuals: individuals
+                .iter()
+                .map(|(name, e)| (name.clone(), number[*e as usize]))
+                .collect(),
+        };
+        (candidate, elements)
+    }
+}
+
+/// The part of the construction that both orders of choice share.
+pub(super) struct Constructor<'a> {
+    ontology: &'a InternalOntology,
+    start: Build<'a>,
+    individuals: Vec<(String, u32)>,
+    clashing: Vec<u32>,
+}
+
+impl<'a> Constructor<'a> {
+    /// Build everything that needs no choice, for `classes` (converted class ids).
+    pub(super) fn new(
+        ontology: &'a InternalOntology,
+        rules: &'a Rules,
+        classes: &[u32],
+        limits: &'a Limits,
+        cost: &mut Cost,
+    ) -> Result<Self, GaveUp> {
+        let relevance = if limits.relevance {
+            Some(Rc::new(relevance(rules, classes, limits, cost)?))
+        } else {
+            None
+        };
+        let mut b = Build::new(rules, limits, relevance);
+        for &c in classes {
+            b.element(c, 0, &[]);
+        }
+        let mut element_of: HashMap<u32, u32> = HashMap::new();
+        let mut individuals = Vec::new();
+        for (&i, &p) in &rules.individuals {
+            let e = b.element(p, 0, &[]);
+            element_of.insert(i, e);
+            let id = owl_dl_core::ir::IndividualId::new(i);
+            let iri = ontology.vocabulary.individual_iri(id);
+            // The checker's name for an anonymous individual is `_:` and its label.
+            let name = iri.strip_prefix(ANON_IRI_PREFIX);
+            let name = name.map_or_else(|| iri.to_owned(), |label| format!("_:{label}"));
+            individuals.push((name, e));
+        }
+        b.roots = small(b.props.len());
+        for &(x, role, y) in &rules.assertions {
+            let (x, y) = (element_of[&x], element_of[&y]);
+            let a = rules.automata.of(role);
+            b.fixed.push((x, role, y));
+            b.link(a, x, y);
+            b.link(rules.automata.inverse[a as usize], y, x);
+        }
+        b.run(cost)?;
+        let dead = b.doomed();
+        if individuals.iter().any(|(_, e)| dead.contains(e)) {
+            return Err(GaveUp::IndividualClash);
+        }
+        let clashing = (0u32..)
+            .zip(classes)
+            .filter(|(e, _)| dead.contains(e))
+            .map(|(_, &c)| c)
+            .collect();
+        b.facts.freeze();
+        b.sent.freeze();
+        b.dead = Rc::new(dead);
+        b.early = small(b.props.len());
+        b.choosing = true;
+        Ok(Self {
+            ontology,
+            start: b,
+            individuals,
+            clashing,
+        })
+    }
+
+    /// Make the choices, in one of two orders, and hand over the structure of every round:
+    /// avoiding a choice that failed at one element can cost another element its witness, so
+    /// a later round is not always better. `take` returns the elements of the candidate that
+    /// failed its check, whose own choices are then avoided too, or `None` to stop.
+    pub(super) fn build(
+        &self,
+        reverse: bool,
+        cost: &mut Cost,
+        mut take: impl FnMut(Candidate) -> Option<Vec<u32>>,
+    ) -> Result<(), GaveUp> {
+        let mut avoid: HashSet<Choice> = HashSet::new();
+        for _ in 0..self.start.limits.max_choice_rounds {
+            let mut b = self.start.clone();
+            b.reverse = reverse;
+            b.avoid = Rc::new(avoid);
+            b.run(cost)?;
+            cost.choice_rounds += 1;
+            cost.contexts = cost.contexts.max(b.props.len());
+            cost.facts = cost.facts.max(b.facts.len());
+            let clashes = b.clashes.iter().filter(|c| !b.dead.contains(&c.1));
+            let seeds = clashes
+                .flat_map(|&(i, e)| {
+                    let rule = &b.rules.list[i as usize];
+                    rule.body.iter().map(move |&p| fact(e, p))
+                })
+                .collect();
+            avoid = b.blame(seeds);
+            avoid.extend(b.avoid.iter().copied());
+            let before = b.avoid.len();
+            let (candidate, elements) = b.candidate(self.ontology, &self.individuals);
+            let picked = std::mem::take(&mut b.picked);
+            drop(b);
+            let Some(failing) = take(candidate) else {
+                break;
+            };
+            let failing: HashSet<u32> = failing.iter().map(|&e| elements[e as usize]).collect();
+            let picked = picked
+                .iter()
+                .filter(|p| failing.contains(&element_of(*p.0)));
+            avoid.extend(picked.map(|p| *p.1));
+            if avoid.len() == before {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    /// Classes whose element clashed before any choice (converted class ids). Leads only.
+    pub(super) fn clashing(&self) -> &[u32] {
+        &self.clashing
+    }
+}
+
+fn relevance(
+    rules: &Rules,
+    classes: &[u32],
+    limits: &Limits,
+    cost: &mut Cost,
+) -> Result<Relevance, GaveUp> {
+    let mut m = Merged {
+        rules,
+        facts: Table::default(),
+        sent: Table::default(),
+        props: Vec::new(),
+        fillers: Vec::new(),
+        contexts: HashMap::new(),
+        groups: Vec::new(),
+        edges: HashSet::new(),
+        steps: Vec::new(),
+        queue: Vec::new(),
+    };
+    // Roots have no incoming edge: `NONE` stands for its letter.
+    for &c in classes {
+        m.element(c, NONE);
+    }
+    let of: HashMap<u32, u32> = rules
+        .individuals
+        .iter()
+        .map(|(&i, &p)| (i, m.element(p, NONE)))
+        .collect();
+    for &(x, role, y) in &rules.assertions {
+        m.edge(rules.automata.of(role), of[&x], of[&y]);
+    }
+    m.run(limits, cost)?;
+    m.relevant(limits)
+}

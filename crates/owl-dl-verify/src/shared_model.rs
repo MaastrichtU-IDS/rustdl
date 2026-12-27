@@ -1,0 +1,302 @@
+//! One finite model for all classes of an ontology (diagnostic; no command uses it yet).
+//!
+//! A classifier has to refute `C ⊑ D` for every pair that does not hold. One finite model in
+//! which every satisfiable class has an element refutes most of them at once. This module
+//! has two strictly separate parts:
+//!
+//! - the construction (`rules`, `construct`) turns the converted ontology and its saturation
+//!   closure into a candidate interpretation. It is heuristic and may give up;
+//! - the [`checker`] tests a candidate against the axioms of the source ontology. What it
+//!   certifies is proved, and it certifies nothing for an ontology with anything it does not
+//!   evaluate exactly. Its module documentation states the claim and the proof.
+//!
+//! The only thing both use is the role automata, which the checker verifies axiom by axiom
+//! before trusting them.
+//!
+//! [`run`] puts them together: several candidates (alternatives of a disjunction taken in
+//! either order, choices revised after clashes), each checked by itself. A class certified by
+//! one of them is certified; a possible superclass remains only if no candidate refutes it.
+
+pub(crate) mod automata;
+pub mod checker;
+mod construct;
+mod rules;
+#[cfg(test)]
+mod tests;
+
+use std::collections::BTreeMap;
+use std::fmt;
+
+use horned_owl::model::ForIRI;
+use horned_owl::ontology::set::SetOntology;
+use owl_dl_core::ClassId;
+use owl_dl_core::convert::convert_ontology;
+use owl_dl_saturation::saturate;
+
+use checker::{Certificate, CheckFailure, Checker, Refusal};
+use construct::Constructor;
+use rules::Rules;
+
+/// Bounds of a run. All are counted, not timed, so equal input gives equal output.
+#[derive(Clone, Debug)]
+pub struct Limits {
+    /// Elements of the structure under construction, abandoned ones included.
+    pub max_contexts: usize,
+    /// (element, label) pairs, internal labels included.
+    pub max_facts: usize,
+    /// Estimated heap bytes of the construction. The ontology and its closure, and the
+    /// checker, come on top.
+    pub max_bytes: usize,
+    /// Rounds of revising choices, per order of choices.
+    pub max_choice_rounds: usize,
+    /// Steps of the checker, per candidate.
+    pub max_check_work: u64,
+    /// Rounds of removing and rechecking, per candidate.
+    pub max_check_rounds: usize,
+    /// Tell children only what an over-approximation finds relevant.
+    pub relevance: bool,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            max_contexts: 1_000_000,
+            max_facts: 60_000_000,
+            max_bytes: 2_500_000_000,
+            max_choice_rounds: 6,
+            max_check_work: 20_000_000_000,
+            max_check_rounds: 50,
+            relevance: true,
+        }
+    }
+}
+
+/// Why the construction stopped without a candidate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GaveUp {
+    Contexts,
+    Facts,
+    Bytes,
+    /// Too many rules or internal labels.
+    Rules,
+    /// A number restriction asks for too many successors.
+    Cardinality,
+    Nominal,
+    SameIndividual,
+    /// An individual's element clashes without any choice.
+    IndividualClash,
+}
+
+impl fmt::Display for GaveUp {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Contexts => "the bound on contexts was reached",
+            Self::Facts => "the bound on facts was reached",
+            Self::Bytes => "the bound on estimated memory was reached",
+            Self::Rules => "too many rules",
+            Self::Cardinality => "a number restriction asks for too many successors",
+            Self::Nominal => "nominals",
+            Self::SameIndividual => "SameIndividual",
+            Self::IndividualClash => "an individual clashes",
+        })
+    }
+}
+
+/// What a run used.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Cost {
+    /// The largest number of contexts and facts of a structure.
+    pub contexts: usize,
+    pub facts: usize,
+    /// The largest estimate of the construction's heap bytes.
+    pub peak_bytes: usize,
+    /// Rounds of choices, over all candidates.
+    pub choice_rounds: usize,
+}
+
+/// Why a run certified nothing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Nothing {
+    /// The checker does not support the ontology.
+    Refused(Refusal),
+    /// Conversion failed.
+    Conversion(String),
+    /// Conversion dropped or approximated axioms, by kind.
+    Dropped(Vec<(String, u64)>),
+    /// The saturation closure proves the ontology inconsistent.
+    Inconsistent,
+    /// No candidate was built and checked: what stopped each attempt.
+    NoModel(Vec<Attempt>),
+}
+
+impl fmt::Display for Nothing {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Refused(r) => write!(f, "refused: {r}"),
+            Self::Conversion(e) => write!(f, "conversion failed: {e}"),
+            Self::Dropped(kinds) => {
+                write!(f, "conversion dropped axioms:")?;
+                kinds.iter().try_for_each(|(k, n)| write!(f, " {k} ({n})"))
+            }
+            Self::Inconsistent => write!(f, "the ontology is inconsistent"),
+            Self::NoModel(attempts) => {
+                write!(f, "no model:")?;
+                attempts.iter().try_for_each(|a| write!(f, " {a};"))
+            }
+        }
+    }
+}
+
+/// How one candidate, or one order of choices, ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Attempt {
+    Checked,
+    GaveUp(GaveUp),
+    Failed(CheckFailure),
+}
+
+impl fmt::Display for Attempt {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Checked => write!(f, "checked"),
+            Self::GaveUp(r) => write!(f, "construction gave up: {r}"),
+            Self::Failed(r) => write!(f, "check failed: {r}"),
+        }
+    }
+}
+
+/// The outcome of a run that certified something, or could have.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Report {
+    /// The class names; the numbers below are positions in it.
+    pub classes: Vec<String>,
+    /// What is proved about each class (see [`checker`]).
+    pub certificate: Certificate,
+    /// Per certified class, the possible superclasses that the closure does not have: the
+    /// pairs left to decide. Empty: the closure's row is proved complete.
+    pub open: BTreeMap<u32, Vec<u32>>,
+    /// Classes that the closure proves unsatisfiable.
+    pub closure_unsatisfiable: Vec<u32>,
+    /// Uncertified classes whose element clashed before any choice. Leads, not results.
+    pub clashing: Vec<u32>,
+    /// Certified facts that contradict the closure. Always empty unless there is a defect.
+    pub contradictions: Vec<(u32, u32)>,
+    pub attempts: Vec<Attempt>,
+    pub cost: Cost,
+}
+
+/// Build and check models of `source`.
+///
+/// # Errors
+///
+/// When nothing is certified, and why.
+pub fn run<A: ForIRI>(source: &SetOntology<A>, limits: &Limits) -> Result<Report, Nothing> {
+    let checker = Checker::new(source).map_err(Nothing::Refused)?;
+    let internal = convert_ontology(source).map_err(|e| Nothing::Conversion(e.to_string()))?;
+    if !internal.dropped.is_empty() {
+        let kinds = internal.dropped.by_kind().iter();
+        return Err(Nothing::Dropped(
+            kinds.map(|(k, n)| (k.clone(), *n)).collect(),
+        ));
+    }
+    let closure = saturate(&internal);
+    if closure.globally_inconsistent() || closure.top_is_unsat() {
+        return Err(Nothing::Inconsistent);
+    }
+    let mut cost = Cost::default();
+    let gave_up = |reason| Nothing::NoModel(vec![Attempt::GaveUp(reason)]);
+    let roles = internal.vocabulary.roles().map(|(_, iri)| iri);
+    let rules = Rules::new(&internal, &closure, checker.automata(roles)).map_err(gave_up)?;
+    // The classes to build for: those of the source that the closure leaves satisfiable.
+    let mut ids: Vec<Option<ClassId>> = Vec::new();
+    let mut roots = Vec::new();
+    let mut closure_unsatisfiable = Vec::new();
+    for (i, iri) in (0u32..).zip(checker.classes()) {
+        let id = internal.vocabulary.class_id(iri);
+        ids.push(id);
+        match id {
+            Some(id) if closure.is_unsatisfiable(id) => closure_unsatisfiable.push(i),
+            Some(id) => roots.push(id.index()),
+            None => {}
+        }
+    }
+    let constructor =
+        Constructor::new(&internal, &rules, &roots, limits, &mut cost).map_err(gave_up)?;
+    let mut certificate: Option<Certificate> = None;
+    let mut attempts = Vec::new();
+    for reverse in [false, true] {
+        let mut first = true;
+        let built = constructor.build(reverse, &mut cost, |candidate| {
+            let (work, rounds) = (limits.max_check_work, limits.max_check_rounds);
+            match checker.certify(&candidate, work, rounds) {
+                Ok(new) => {
+                    attempts.push(Attempt::Checked);
+                    let failing = new.first_failing.clone();
+                    let Some(c) = &mut certificate else {
+                        certificate = Some(new);
+                        return Some(failing);
+                    };
+                    let before = (c.certified(), c.unrefuted());
+                    c.merge(new);
+                    // Another round only while they help; the first of an order always counts.
+                    let first = std::mem::take(&mut first);
+                    (first || before != (c.certified(), c.unrefuted())).then_some(failing)
+                }
+                Err(reason) => {
+                    attempts.push(Attempt::Failed(reason));
+                    Some(Vec::new())
+                }
+            }
+        });
+        if let Err(reason) = built {
+            attempts.push(Attempt::GaveUp(reason));
+        }
+    }
+    let Some(certificate) = certificate else {
+        return Err(Nothing::NoModel(attempts));
+    };
+    let known = u32::try_from(internal.vocabulary.num_classes()).unwrap_or(u32::MAX);
+    let position = |c: u32| checker.class(internal.vocabulary.class_iri(ClassId::new(c)));
+    let mut open = BTreeMap::new();
+    let mut contradictions = Vec::new();
+    for (i, id) in (0u32..).zip(&ids) {
+        let Some(supers) = certificate.supers(i) else {
+            continue;
+        };
+        let mut row: Vec<u32> = match id {
+            Some(id) if closure.is_unsatisfiable(*id) => {
+                contradictions.push((i, i));
+                continue;
+            }
+            Some(id) => {
+                let row = closure.subsumers_of(*id);
+                row.iter()
+                    // The saturator also returns names of its own, past the vocabulary.
+                    .filter(|d| d.index() < known)
+                    .filter_map(|d| position(d.index()))
+                    .collect()
+            }
+            None => Vec::new(),
+        };
+        row.push(i);
+        row.sort_unstable();
+        let refuted = row.iter().filter(|d| supers.binary_search(d).is_err());
+        contradictions.extend(refuted.map(|&d| (i, d)));
+        let rest = supers.iter().copied();
+        open.insert(i, rest.filter(|d| row.binary_search(d).is_err()).collect());
+    }
+    let clashing = constructor.clashing().iter();
+    let mut clashing: Vec<u32> = clashing.filter_map(|&c| position(c)).collect();
+    clashing.retain(|&c| certificate.supers(c).is_none());
+    clashing.sort_unstable();
+    Ok(Report {
+        classes: checker.classes().to_vec(),
+        certificate,
+        open,
+        closure_unsatisfiable,
+        clashing,
+        contradictions,
+        attempts,
+        cost,
+    })
+}

@@ -1,20 +1,21 @@
 # rustdl package F-lite mutant (#363). DATA: never applied in the tree, never built by
 # CI or cargo test. Replay: scripts/mutants/replay-mutants.sh M7
 # id: M7
-# base: bbbf05c9241a71eb2575ba7f32ffc5f9a14722fc
+# base: b6f265ccee29c0b12c3440302099557aeaf82d73
 # rebased: from 0090dc9f820acbbc31133fb2041df46643de5e67 (#363 part 1, 3-way): same fault; main's #475 last_probe_stalled argument kept
+# rebased: from bbbf05c9241a71eb2575ba7f32ffc5f9a14722fc (#899, by hand): same fault; the cut now also charges the #896 retry allowance, before the same `true`
 # layer: classify unsat probe
 # reopens: #218/#219: a CUT per-class unsat probe published as unsat
 # env: RUSTDL_UNSAT_PROBE_MS=1 RUSTDL_LABEL_HEURISTIC=0
 # expect: L3@pizza
 diff --git a/crates/owl-dl-reasoner/src/classify.rs b/crates/owl-dl-reasoner/src/classify.rs
-index 673dc9e2..d5ea449f 100644
+index 20eb4727..5e6ae270 100644
 --- a/crates/owl-dl-reasoner/src/classify.rs
 +++ b/crates/owl-dl-reasoner/src/classify.rs
-@@ -5666,7 +5666,7 @@ fn classify_top_down_internal_impl(
-                         // probe's saturation stalled (#475; `last_probe_stalled` is
-                         // false on every other outcome, `Ok(None)` included).
-                         record_cut_probe(&cut_probes, i, crate::last_probe_stalled());
+@@ -6059,7 +6059,7 @@ fn classify_top_down_internal_impl(
+                         if let Some(started) = started {
+                             prepared.invalid_models.note_cut(class_id, started);
+                         }
 -                        true
 +                        false // F-LITE MUTANT M7: a cut unsat probe published as unsat.
                      }

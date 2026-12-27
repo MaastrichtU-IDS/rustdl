@@ -1,6 +1,7 @@
 #![allow(clippy::unwrap_used)]
 
 use std::collections::BTreeSet;
+use std::fmt::Write as _;
 use std::io::Cursor;
 
 use horned_owl::io::ParserConfiguration;
@@ -29,7 +30,7 @@ fn rule(text: &str) -> String {
     while let Some(i) = rest.find('?') {
         out.push_str(&rest[..i]);
         let name = &rest[i + 1..=i + 1];
-        out.push_str(&format!("Variable(<urn:swrl:var#{name}>)"));
+        let _ = write!(out, "Variable(<urn:swrl:var#{name}>)");
         rest = &rest[i + 2..];
     }
     out + rest
@@ -298,7 +299,8 @@ fn a_data_variable_of_one_atom_is_an_existential() {
 #[test]
 fn conversion_reports_what_the_lowering_did() {
     let src = parse(&rule(
-        "ClassAssertion(:A :a) DLSafeRule(Body(ClassAtom(:A ?x)) Head(ClassAtom(:B ?x))) \
+        "ClassAssertion(:A :a) ClassAssertion(:Z :a) \
+         DLSafeRule(Body(ClassAtom(:A ?x)) Head(ClassAtom(:B ?x))) \
          DLSafeRule(Body(BuiltInAtom(swrlb:add ?v)) Head(ClassAtom(:B :a)))",
     ));
     let o = convert_ontology(&src).unwrap();
@@ -323,12 +325,18 @@ fn conversion_reports_what_the_lowering_did() {
     }
     // A rule's class is a class of the ontology whichever conversion is asked.
     assert!(plain.vocabulary.class_id("http://e/B").is_some());
-    // A nominal in the TBox lets a rule reach the classes.
-    let src = parse(&rule(
-        "ClassAssertion(:A :a) SubClassOf(:C ObjectOneOf(:a)) \
-         DLSafeRule(Body(ClassAtom(:A ?x)) Head(ClassAtom(:B ?x)))",
-    ));
-    assert!(convert_ontology(&src).unwrap().beside_rules.is_none());
+    // A nominal or the universal role in the TBox lets a rule reach the classes.
+    for link in [
+        "ObjectOneOf(:a)",
+        "ObjectAllValuesFrom(owl:topObjectProperty ObjectComplementOf(:B))",
+    ] {
+        let src = parse(&rule(&format!(
+            "ClassAssertion(:A :a) SubClassOf(:C {link}) \
+             DLSafeRule(Body(ClassAtom(:A ?x)) Head(ClassAtom(:B ?x)))"
+        )));
+        let o = convert_ontology(&src).unwrap();
+        assert!(o.beside_rules.is_none(), "{link}");
+    }
 }
 
 #[test]
@@ -421,6 +429,10 @@ fn the_instances_written_are_those_some_model_needs() {
         )),
         ["b", "c"]
     );
+    // No variable takes an anonymous individual, unless it is equal to a named one.
+    let n = "ObjectPropertyAssertion(:r :a _:n)";
+    assert_eq!(with(n), [""; 0]);
+    assert_eq!(with(&format!("{n} SameIndividual(:c _:n)")), ["c"]);
     // The head of another rule, or of the same.
     assert_eq!(
         with("DLSafeRule(Body(ObjectPropertyAtom(:q ?x ?y)) Head(ObjectPropertyAtom(:r ?y ?x)))"),
@@ -433,8 +445,9 @@ fn the_instances_written_are_those_some_model_needs() {
         "SubClassOf(:A ObjectHasValue(:r :c))",
         "ClassAssertion(ObjectOneOf(:a) :b)",
         "HasKey(:A (:r) ())",
-        "TransitiveObjectProperty(:r) FunctionalObjectProperty(:r)",
+        "TransitiveObjectProperty(:f) FunctionalObjectProperty(:f) SubObjectPropertyOf(:r :f)",
         "DLSafeRule(Body(DifferentIndividualsAtom(:a ?x)) Head(ClassAtom(:A ?x)))",
+        "DLSafeRule(Body(SameIndividualAtom(:a :b)) Head(ClassAtom(:A :c)))",
     ] {
         assert_eq!(with(extra), ["a", "b", "c", "d"], "{extra}");
     }

@@ -120,6 +120,7 @@ struct Clause<A: ForIRI> {
 }
 
 /// What is known about the ontology around the rules.
+#[allow(clippy::struct_excessive_bools)] // independent facts
 struct Facts<A: ForIRI> {
     /// Every individual, the named ones first.
     individuals: Vec<Individual<A>>,
@@ -532,6 +533,8 @@ fn clauses<A: ForIRI>(
             Atom::BuiltInAtom { .. } => return Err("Rule: SWRL built-in atom".to_owned()),
         }
     }
+    // Each head, with an equality it adds to the body.
+    #[allow(clippy::type_complexity)]
     let mut heads: Vec<(Head<A>, Option<(Term, Term)>)> = Vec::new();
     for atom in &rule.head {
         heads.push(match atom {
@@ -1047,6 +1050,7 @@ impl<'a, A: ForIRI> Emit<'a, A> {
     }
 
     /// The axioms of `c` under `f`. `None` when the free variables do not form a tree.
+    #[allow(clippy::many_single_char_names)] // a clause, a role and its ends
     fn fold(&mut self, c: &Clause<A>, plan: &Plan, f: impl Fn(Term) -> Term) -> Option<()> {
         let mut c = c.clone();
         substitute(&mut c, &f);
@@ -1223,7 +1227,8 @@ impl<'a, A: ForIRI> Emit<'a, A> {
             }
             let inverse = *s != t;
             let other = if inverse { *s } else { *o };
-            let mut open = fold.placed.insert(other);
+            // `t` has its place already. An individual is a leaf wherever it occurs again.
+            let open = fold.placed.insert(other);
             if matches!(other, Term::Var(_)) && !open {
                 if matches!(t, Term::Var(_)) {
                     return None;
@@ -1231,8 +1236,6 @@ impl<'a, A: ForIRI> Emit<'a, A> {
                 // The variable states this atom itself, with `t` as a leaf.
                 continue;
             }
-            // An individual is a leaf wherever it occurs again.
-            open &= other != t;
             fold.roles[i] = true;
             below.push((i, inverse, other, open));
         }

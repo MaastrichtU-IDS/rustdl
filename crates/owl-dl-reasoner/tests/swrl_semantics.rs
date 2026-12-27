@@ -198,9 +198,9 @@ fn a_rule_is_its_ground_instances() {
         for _ in 0..7 + g.below(5) {
             let _ = writeln!(base, "{}", pool[g.below(pool.len())]);
         }
-        let rules: Vec<Rule> = (0..2 + g.below(2))
+        let rules: Vec<Rule> = (0..=(1 + g.below(2)))
             .map(|_| Rule {
-                body: (0..1 + g.below(5) / 2)
+                body: (0..=(g.below(5) / 2))
                     .map(|_| atom(&mut g, false))
                     .collect(),
                 head: (0..g.below(8).min(1) + g.below(5) / 4)

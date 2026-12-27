@@ -458,6 +458,19 @@ fn collapsed_delta_invalidates_reuse() {
     assert!(s.index.is_none());
 }
 
+/// A rule that says nothing yet can speak up about any later individual.
+#[test]
+fn a_rule_prevents_reuse() {
+    let mut s = base();
+    let rule = "DLSafeRule(Body(ClassAtom(:A Variable(<urn:x>))) \
+                Head(ClassAtom(:Leaf Variable(<urn:x>))))";
+    assert_eq!(
+        s.add(&ontology(rule)).expect("session test"),
+        Update::Fresh(Rebuild::Conversion)
+    );
+    assert!(s.index.is_none());
+}
+
 #[test]
 fn existing_binary_chain_reads_new_edge() {
     let mut source = base().source;

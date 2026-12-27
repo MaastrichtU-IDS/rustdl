@@ -582,6 +582,35 @@ fn bot_module_drops_irrelevant_axioms() {
     }
 }
 
+/// An axiom that names an individual gives a rule something to range over, so it stays beside
+/// one; and what a rule names is in the signature.
+#[test]
+fn bot_module_beside_a_rule() {
+    let module = |body: &str, seed: &str| {
+        let o = onto(&format!(
+            "Prefix(:=<http://t/>)\nPrefix(owl:=<http://www.w3.org/2002/07/owl#>)\n\
+             Ontology(<http://t/o>\n{body})"
+        ));
+        let (_fixed, candidates) = logical_axioms(&o);
+        let seed = HashSet::from([format!("http://t/{seed}")]);
+        owl_dl_reasoner::justify::extract_bot_module(&candidates, &seed).len()
+    };
+    let rule =
+        |b: &str, h: &str| format!("DLSafeRule(Body({b}) Head(ClassAtom({h} Variable(<urn:x>))))");
+    let names_b = "SubClassOf(:Z ObjectHasValue(:r :b))";
+    assert_eq!(module(names_b, "C"), 0);
+    assert_eq!(
+        module(&format!("{names_b} {}", rule("", "owl:Nothing")), "C"),
+        2
+    );
+    // `A(a)`, `A → B`, `B ⊑ C`: `B` comes in by the rule.
+    let body = format!(
+        "ClassAssertion(:A :a) SubClassOf(:B :C) {}",
+        rule("ClassAtom(:A Variable(<urn:x>))", ":B")
+    );
+    assert_eq!(module(&body, "C"), 3);
+}
+
 #[test]
 fn module_preserves_all_justifications() {
     let _lock = JUSTIFY_ENV_MUTEX

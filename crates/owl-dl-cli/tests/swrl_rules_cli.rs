@@ -3,6 +3,7 @@
 //! individuals only, and its body has to hold in every model, not in some.
 #![allow(clippy::unwrap_used)]
 
+use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::process::Command;
 
@@ -327,6 +328,12 @@ fn role_and_equality_heads_reach_the_property_and_individual_commands() {
         json!([["http://e/b", "http://e/c"]]),
         "{v}"
     );
+    // Individuals that nothing connects are joined by a fresh role, which `ask` looks for.
+    let apart = "ClassAssertion(:A :a) ClassAssertion(:C :c) \
+                 DLSafeRule(Body(ClassAtom(:A ?x) ClassAtom(:C ?y)) Head(ClassAtom(:B ?x)))";
+    assert!(is_a(apart, "a", "B"));
+    let v = ask("property-values", &onto(apart), &[]);
+    assert_eq!(v["object_property_values"], json!([]), "{v}");
 }
 
 #[test]
@@ -357,6 +364,48 @@ fn an_equality_that_would_fire_a_rule_is_refuted() {
     );
     let v = ask("individuals", &onto(abox), &[]);
     assert_eq!(v["different_pairs"], json!([]), "{v}");
+}
+
+/// The classes are classified without the rules, but what the consistency check with them
+/// left open is still said.
+#[test]
+fn classify_reports_what_the_consistency_check_left_open() {
+    let classify = |f: &Fixture, env: &[(&str, &str)]| -> Value {
+        let out = Command::new(env!("CARGO_BIN_EXE_rustdl"))
+            .envs(env.iter().copied())
+            .args(["classify", "--json", f.0.to_str().unwrap()])
+            .output()
+            .unwrap();
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+    let without = onto("Declaration(NamedIndividual(:a))");
+    let v = classify(&without, &[]);
+    assert_eq!(v["relies_on_trusted_consistency"], false, "{v}");
+    let with = onto(
+        "Declaration(NamedIndividual(:a)) \
+         DLSafeRule(Body() Head(ClassAtom(ObjectUnionOf(:B :C) ?x)))",
+    );
+    let v = classify(&with, &[]);
+    assert_eq!(v["relies_on_trusted_consistency"], true, "{v}");
+    // Nine different individuals in eight classes of one: too hard for the time given.
+    let mut body = String::from("DifferentIndividuals(");
+    for i in 0..9 {
+        let _ = write!(body, ":i{i} ");
+    }
+    body += ") DLSafeRule(Body() Head(ClassAtom(ObjectUnionOf(";
+    for i in 0..8 {
+        let _ = write!(body, ":H{i} ");
+    }
+    body += ") ?x)))";
+    for i in 0..8 {
+        let _ = write!(
+            body,
+            " DLSafeRule(Body(ClassAtom(:H{i} ?x) ClassAtom(:H{i} ?y)) \
+             Head(SameIndividualAtom(?x ?y)))"
+        );
+    }
+    let v = classify(&onto(&body), &[("RUSTDL_CLASSIFY_INCONSISTENCY_MS", "50")]);
+    assert_eq!(v["consistency_undetermined"], true, "{v}");
 }
 
 /// The property hierarchies read the property axioms. A rule cannot add an inclusion unless

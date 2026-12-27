@@ -145,11 +145,7 @@ pub(super) fn reach<A: ForIRI>(
     clauses: &[Clause<A>],
     facts: &Facts<A>,
 ) -> Option<Reach> {
-    if KEEP_ALL.get()
-        || facts.nominal
-        || facts.universal_role
-        || clauses.iter().any(|c| !c.differ.is_empty())
-    {
+    if KEEP_ALL.get() || facts.universal_role || clauses.iter().any(|c| !c.differ.is_empty()) {
         return None;
     }
     let mut roles = Roles::default();
@@ -308,6 +304,7 @@ impl Roles {
 
 impl Reach {
     /// The edges a model may be asked for, given those it must have.
+    #[allow(clippy::many_single_char_names)] // an edge and its ends
     fn build<A: ForIRI>(
         &mut self,
         edges: &BTreeSet<(usize, usize, usize)>,

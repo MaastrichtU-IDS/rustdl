@@ -664,6 +664,21 @@ mod tests {
     use crate::QueryStats;
     use crate::realize::InstanceFlags;
 
+    #[test]
+    fn a_class_only_a_rule_names_is_in_the_signature() {
+        let text = "Ontology(<http://t/o> DLSafeRule(Body() \
+                    Head(ClassAtom(<http://t/B> <http://t/a>))))";
+        let (o, _): (
+            horned_owl::ontology::set::SetOntology<horned_owl::model::RcStr>,
+            _,
+        ) = horned_owl::io::ofn::reader::read(
+            &mut std::io::Cursor::new(text),
+            horned_owl::io::ParserConfiguration::default(),
+        )
+        .unwrap();
+        assert!(super::class_signature(&o).contains("http://t/B"));
+    }
+
     /// The one state that guarantees a sat/subclass verdict.
     fn base() -> QueryStats {
         QueryStats {

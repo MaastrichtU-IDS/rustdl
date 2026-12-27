@@ -34,6 +34,11 @@ All notable changes to rustdl are documented here. Format is based on
 ### Performance
 - After a parent-driven scan stall, give each remaining disjunct up to 1,024 steps
   to find an independent contradiction before the wedge retries (#868).
+- `classify` is much faster on ontologies with many thousands of classes outside the EL
+  fragment: it no longer tests class by class the pairs that a class's model already rules
+  out. Seven ORE files that took 78 to 180 CPU-seconds now take 6 to 41.
+- Main-tableau probes reuse a copy of the concept table instead of copying it for every
+  probe, which saves about 30% CPU on ontologies with many small probes.
 
 ## [0.8.3] — 2026-12-25
 

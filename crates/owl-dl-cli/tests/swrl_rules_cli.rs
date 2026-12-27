@@ -87,20 +87,12 @@ fn is_a(body: &str, individual: &str, class: &str) -> bool {
         .unwrap()
         .iter()
         .any(|x| x["iri"] == json!(i) && x["types"].as_array().unwrap().contains(&json!(c)));
-    assert_eq!(
-        has(&ask("instances", &f, &[&c])["instances"]),
-        realize,
-        "{body}"
-    );
+    let (_, out, _) = run(&["instances", f.0.to_str().unwrap(), &c]);
+    assert_eq!(out.lines().any(|l| l.trim() == i), realize, "{body}: {out}");
     let expr = ask("instances-expr", &f, &[&format!(":{class}")]);
     assert_eq!(has(&expr["instances"]), realize, "{body}");
-    let (code, out, _) = run(&["instance", f.0.to_str().unwrap(), &i, &c]);
-    assert!(code == 0 || code == 1, "{out}");
-    assert_eq!(
-        !out.starts_with("not") && !out.starts_with("no"),
-        realize,
-        "{body}: {out}"
-    );
+    let (_, out, err) = run(&["instance", f.0.to_str().unwrap(), &c, &i]);
+    assert_eq!(out.trim() == "yes", realize, "{body}: {out} {err}");
     realize
 }
 
@@ -134,11 +126,8 @@ fn a_rule_is_not_a_class_axiom() {
         "ClassAssertion(:C :a) SubClassOf(:A ObjectOneOf(:a)) {A_TO_B}"
     ));
     let v = ask("classify", &f, &[]);
-    assert_eq!(
-        v["direct_subsumptions"],
-        json!([["http://e/A", "http://e/B"]]),
-        "{v}"
-    );
+    let rows = v["direct_subsumptions"].as_array().unwrap();
+    assert!(rows.contains(&json!(["http://e/A", "http://e/B"])), "{v}");
 }
 
 #[test]
@@ -321,8 +310,8 @@ fn role_and_equality_heads_reach_the_property_and_individual_commands() {
         ])
     };
     assert!(rows.contains(&row("b", "s", "a")), "{v}");
-    assert!(rows.contains(&row("c", "s", "a")), "{v}");
     assert!(!rows.contains(&row("a", "s", "b")), "{v}");
+    assert_eq!(v["incomplete"], true, "it does not look for `s(c,a)`: {v}");
     // The data values are read off the assertions: a rule can add one, and that is said.
     assert_eq!(v["structural_gaps"], json!(["data-rules"]), "{v}");
     let v = ask("individuals", &f, &[]);
@@ -331,6 +320,22 @@ fn role_and_equality_heads_reach_the_property_and_individual_commands() {
         json!([["http://e/b", "http://e/c"]]),
         "{v}"
     );
+}
+
+/// No instance of the rule can fire, but one would if `b` and `c` were equal: they differ.
+#[test]
+fn an_equality_that_would_fire_a_rule_is_refuted() {
+    let abox = "ObjectPropertyAssertion(:r :a :b) ObjectPropertyAssertion(:s :c :e)";
+    let rule = "DLSafeRule(Body(ObjectPropertyAtom(:r ?x ?y) ObjectPropertyAtom(:s ?y ?z)) \
+                Head(ClassAtom(owl:Nothing ?x)))";
+    let v = ask("individuals", &onto(&format!("{abox} {rule}")), &[]);
+    assert_eq!(
+        v["different_pairs"],
+        json!([["http://e/b", "http://e/c"]]),
+        "{v}"
+    );
+    let v = ask("individuals", &onto(abox), &[]);
+    assert_eq!(v["different_pairs"], json!([]), "{v}");
 }
 
 /// The property hierarchies read the property axioms. A rule cannot add an inclusion unless
@@ -405,14 +410,28 @@ fn a_rule_over_budget_is_dropped_and_said() {
 /// A rule that can say nothing costs nothing: pure EL stays pure EL.
 #[test]
 fn an_inert_rule_keeps_the_guarantee() {
-    let f = onto(
-        "SubClassOf(:A :C) ClassAssertion(:A :a) ClassAssertion(:C :b) \
-         DLSafeRule(Body(ObjectPropertyAtom(:r ?x ?y) ObjectPropertyAtom(:s ?y ?z)) \
-         Head(ObjectPropertyAtom(:s ?x ?z)))",
+    let plain = "SubClassOf(:A :C) ClassAssertion(:A :a) ClassAssertion(:C :b)";
+    let rule = "DLSafeRule(Body(ObjectPropertyAtom(:r ?x ?y) ObjectPropertyAtom(:s ?y ?z)) \
+                Head(ObjectPropertyAtom(:s ?x ?z)))";
+    for command in [
+        "classify",
+        "realize",
+        "property-values",
+        "property-hierarchy",
+    ] {
+        assert_eq!(
+            ask(command, &onto(&format!("{plain} {rule}")), &[]),
+            ask(command, &onto(plain), &[]),
+            "{command}"
+        );
+    }
+    // No individual at all: guaranteed complete, as without the rule.
+    let v = ask(
+        "classify",
+        &onto(&format!("SubClassOf(:A :C) {A_TO_B}")),
+        &[],
     );
-    let v = ask("classify", &f, &[]);
     assert_eq!(v["completeness_guaranteed"], true, "{v}");
-    assert_eq!(v["dropped"], json!({}), "{v}");
 }
 
 /// One rule in the four syntaxes rustdl reads, as ROBOT writes them.

@@ -117,18 +117,28 @@ fn a_role_head_grounds_one_side_only() {
         &(TWO.to_owned()
             + "DLSafeRule(Body(ObjectPropertyAtom(:r ?x ?y)) Head(ObjectPropertyAtom(:s ?x ?y)))"),
     );
-    // Two individuals for `?y`, one axiom each, `?y` inside the nominal.
+    // `?y` is grounded, inside a nominal; only `b` has an incoming `r`.
+    let nominals = |l: &Lowered<RcStr>| {
+        axioms(l)
+            .iter()
+            .filter(|a| a.contains("ObjectSomeValuesFrom(s "))
+            .count()
+    };
     let got = axioms(&l);
-    assert!(
-        got.iter()
-            .any(|a| a.contains("ObjectSomeValuesFrom(s ObjectOneOf(a))")),
-        "{got:?}"
-    );
     assert!(
         got.iter()
             .any(|a| a.contains("ObjectSomeValuesFrom(s ObjectOneOf(b))")),
         "{got:?}"
     );
+    assert_eq!(nominals(&l), 1, "{got:?}");
+    // For a caller that will equate individuals, all of them.
+    let all = keep_all_instances();
+    let l = lowered(
+        &(TWO.to_owned()
+            + "DLSafeRule(Body(ObjectPropertyAtom(:r ?x ?y)) Head(ObjectPropertyAtom(:s ?x ?y)))"),
+    );
+    drop(all);
+    assert_eq!(nominals(&l), 2);
     assert_eq!(l.summary.applied, 1);
 }
 
@@ -150,24 +160,52 @@ fn rules_over_unconnected_individuals_are_inert_when_they_collapse_to_tautologie
     );
     assert!(l.origins.is_empty() && l.dropped.is_empty() && l.beside.is_none());
     // Each thing that can connect two individuals, or tell one, switches the argument off.
-    for extra in [
-        "ObjectPropertyAssertion(:q :a :b)",
-        "SubClassOf(:A ObjectHasValue(:p :b))",
-        "SubClassOf(:A ObjectOneOf(:b))",
-        "HasKey(:A (:p) ())",
-        "SubObjectPropertyOf(owl:topObjectProperty :p)",
-        "DLSafeRule(Body() Head(SameIndividualAtom(?x ?y)))",
-        "DLSafeRule(Body(ClassAtom(:A ?x) ClassAtom(:B ?y)) Head(ObjectPropertyAtom(:p ?x ?y)))",
-        "DLSafeRule(Body(ClassAtom(:A ?x)) Head(ObjectPropertyAtom(:p ?x :b)))",
+    let rule = |body: &str, head: &str| format!("DLSafeRule(Body({body}) Head({head}))");
+    for (extra, applied) in [
+        (
+            "ObjectPropertyAssertion(:p :a :b) ObjectPropertyAssertion(:r :b :a)",
+            1,
+        ),
+        // Connected, but not by what the rule asks for.
+        (
+            "ObjectPropertyAssertion(:p :a :b) ObjectPropertyAssertion(:r :a :b)",
+            0,
+        ),
+        ("SubClassOf(:A ObjectHasValue(:p :b))", 1),
+        ("SubClassOf(:A ObjectOneOf(:b))", 1),
+        ("HasKey(:A (:p) ())", 1),
+        ("SubObjectPropertyOf(owl:topObjectProperty :p)", 1),
     ] {
         let l = lowered(&format!("{typed}{uberon} {extra}"));
-        assert_eq!(l.summary.applied, l.summary.total, "{extra}");
+        assert_eq!(l.summary.applied, applied, "{extra}");
+    }
+    for (first, second) in [
+        (
+            rule(
+                "ClassAtom(:A ?x) ClassAtom(:B ?y)",
+                "ObjectPropertyAtom(:p ?x ?y)",
+            ),
+            rule(
+                "ClassAtom(:A ?x) ClassAtom(:B ?y)",
+                "ObjectPropertyAtom(:r ?y ?x)",
+            ),
+        ),
+        (
+            rule("ClassAtom(:A ?x)", "ObjectPropertyAtom(:p ?x :b)"),
+            rule("ClassAtom(:A ?x)", "ObjectPropertyAtom(:r :b ?x)"),
+        ),
+    ] {
+        let l = lowered(&format!("{typed}{uberon} {first} {second}"));
+        assert_eq!(l.summary.applied, 3, "{first} {second}");
     }
     // Collapsing is not dropping: what is left when `x = y` stays.
-    let l = lowered(
-        &(typed.to_owned()
-            + "DLSafeRule(Body(ObjectPropertyAtom(:p ?x ?y)) Head(ObjectPropertyAtom(:q ?y ?x)))"),
-    );
+    let l = lowered(&format!(
+        "{typed} ReflexiveObjectProperty(:p) {}",
+        rule(
+            "ObjectPropertyAtom(:p ?x ?y)",
+            "ObjectPropertyAtom(:q ?y ?x)"
+        )
+    ));
     assert_eq!(l.summary.applied, 1);
 }
 
@@ -305,4 +343,97 @@ fn an_axiom_of_a_rule_cites_the_rule() {
             .filter_map(|ax| cited.get(ax))
             .any(|ac| matches!(ac.component, C::Rule(_)))
     );
+}
+
+/// Which individuals `?y` is grounded with in `r(?x,?y) → s(?x,?y)`.
+fn grounded(extra: &str) -> Vec<&'static str> {
+    let l = lowered(&format!(
+        "{extra} DLSafeRule(Body(ObjectPropertyAtom(:r ?x ?y)) Head(ObjectPropertyAtom(:s ?x ?y)))"
+    ));
+    let got = axioms(&l);
+    ["a", "b", "c", "d"]
+        .into_iter()
+        .filter(|i| {
+            got.iter()
+                .any(|a| a.contains(&format!("ObjectSomeValuesFrom(s ObjectOneOf({i}))")))
+        })
+        .collect()
+}
+
+/// Every way an edge between two individuals can come about, each with a control.
+#[test]
+fn the_instances_written_are_those_some_model_needs() {
+    let edge = "Declaration(NamedIndividual(:c)) Declaration(NamedIndividual(:d)) \
+                ObjectPropertyAssertion(:q :a :b)";
+    let with = |extra: &str| grounded(&format!("{edge} {extra}"));
+    assert_eq!(with(""), [""; 0]);
+    assert_eq!(with("SubObjectPropertyOf(:q :r)"), ["b"]);
+    assert_eq!(with("SubObjectPropertyOf(:r :q)"), [""; 0]);
+    assert_eq!(with("EquivalentObjectProperties(:q :r)"), ["b"]);
+    assert_eq!(with("InverseObjectProperties(:q :r)"), ["a"]);
+    assert_eq!(with("SubObjectPropertyOf(ObjectInverseOf(:q) :r)"), ["a"]);
+    assert_eq!(
+        with("SubObjectPropertyOf(:q :r) SymmetricObjectProperty(:r)"),
+        ["a", "b"]
+    );
+    // A chain or a transitive role: whatever is connected. That includes an individual with
+    // itself (`d`), by way of an unnamed neighbour and back.
+    let two = "ObjectPropertyAssertion(:q :b :c)";
+    assert_eq!(
+        with(&format!(
+            "{two} SubObjectPropertyOf(ObjectPropertyChain(:q :q) :r)"
+        )),
+        ["a", "b", "c", "d"]
+    );
+    assert_eq!(
+        with(&format!(
+            "{two} SubObjectPropertyOf(:t :r) TransitiveObjectProperty(:t)"
+        )),
+        ["a", "b", "c", "d"]
+    );
+    // A counted role can take over an edge between two individuals.
+    assert_eq!(
+        with("SubObjectPropertyOf(:q :f) SubObjectPropertyOf(:r :f) FunctionalObjectProperty(:f)"),
+        ["a", "b"]
+    );
+    assert_eq!(
+        with(
+            "SubObjectPropertyOf(:q :f) SubObjectPropertyOf(:r :f) \
+             SubClassOf(:A ObjectMaxCardinality(1 :f))"
+        ),
+        ["a", "b"]
+    );
+    // An equality carries an edge over, asserted or by a rule or by counting.
+    let r = "ObjectPropertyAssertion(:r :a :b)";
+    assert_eq!(with(r), ["b"]);
+    assert_eq!(with(&format!("{r} SameIndividual(:b :c)")), ["b", "c"]);
+    assert_eq!(
+        with(&format!(
+            "{r} DLSafeRule(Body() Head(SameIndividualAtom(:b :c)))"
+        )),
+        ["b", "c"]
+    );
+    assert_eq!(
+        with(&format!(
+            "{r} ObjectPropertyAssertion(:g :d :b) ObjectPropertyAssertion(:g :d :c) \
+             FunctionalObjectProperty(:g)"
+        )),
+        ["b", "c"]
+    );
+    // The head of another rule, or of the same.
+    assert_eq!(
+        with("DLSafeRule(Body(ObjectPropertyAtom(:q ?x ?y)) Head(ObjectPropertyAtom(:r ?y ?x)))"),
+        ["a"]
+    );
+    // Outside the argument: everything.
+    for extra in [
+        "ReflexiveObjectProperty(:r)",
+        "SubClassOf(:A ObjectHasSelf(:r))",
+        "SubClassOf(:A ObjectHasValue(:r :c))",
+        "ClassAssertion(ObjectOneOf(:a) :b)",
+        "HasKey(:A (:r) ())",
+        "DLSafeRule(Body(DifferentIndividualsAtom(:a ?x)) Head(ClassAtom(:A ?x)))",
+    ] {
+        assert_eq!(with(extra), ["a", "b", "c", "d"], "{extra}");
+    }
 }

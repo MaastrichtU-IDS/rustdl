@@ -24,6 +24,9 @@ use horned_owl::model::{
 use horned_owl::ontology::set::SetOntology;
 use horned_owl::visitor::immutable::{Visit, Walk};
 
+mod reach;
+pub use reach::{KeepAllInstances, keep_all_instances};
+
 use crate::top_bottom_roles::{OWL_BOTTOM_OBJECT_PROPERTY, OWL_TOP_OBJECT_PROPERTY};
 use crate::{ConceptPool, ConversionError, OWL_NOTHING_IRI, OWL_THING_IRI, Vocabulary};
 
@@ -281,11 +284,23 @@ pub fn lower<A: ForIRI>(src: &SetOntology<A>) -> Option<Lowered<A>> {
         clauses.retain(|c| !is_vacuous(c));
     }
 
+    // Only the instances that some individuals can meet, where that is known.
+    let reach = reach::reach(&plain, &clauses, &facts);
+    if let Some(reach) = &reach {
+        clauses.retain(|c| reach.bindings(c, &[]).is_none_or(|b| !b.is_empty()));
+    }
+
     let mut plans: Vec<(usize, Clause<A>, Plan)> = Vec::new();
     let mut lost: BTreeMap<usize, &str> = BTreeMap::new();
     for c in clauses {
         match plan(&c, &facts, &names) {
-            Some(p) => plans.push((p.axioms, c, p)),
+            Some(mut p) => {
+                p.bindings = reach.as_ref().and_then(|r| r.bindings(&c, &p.ground));
+                if let Some(b) = &p.bindings {
+                    p.axioms = p.per_instance.saturating_mul(b.len());
+                }
+                plans.push((p.axioms, c, p));
+            }
             None => drop(lost.insert(c.rule, "SWRL rule with too many variables")),
         }
     }
@@ -854,8 +869,11 @@ struct Plan {
     /// The term the head is stated of, and whether that is the second one of a binary head.
     root: Option<Term>,
     turned: bool,
-    /// Axioms over all groundings.
+    /// Axioms for one grounding, and over all of them.
+    per_instance: usize,
     axioms: usize,
+    /// The groundings to write; all of them if `None`.
+    bindings: Option<BTreeSet<Vec<usize>>>,
 }
 
 /// The cheapest [`Plan`] for `c`: fewest grounded variables, then fewest links, then fewest
@@ -891,7 +909,9 @@ fn plan<A: ForIRI>(c: &Clause<A>, facts: &Facts<A>, names: &Names<A>) -> Option<
                     ground: ground.clone(),
                     root,
                     turned,
+                    per_instance: 0,
                     axioms: 0,
+                    bindings: None,
                 };
                 // Distinct stand-ins for the grounded variables, past every individual.
                 let base = facts.individuals.len();
@@ -907,7 +927,8 @@ fn plan<A: ForIRI>(c: &Clause<A>, facts: &Facts<A>, names: &Names<A>) -> Option<
                     continue;
                 }
                 let copies = (0..size).fold(1usize, |n, _| n.saturating_mul(facts.named));
-                plan.axioms = trial.axioms.len().max(1).saturating_mul(copies);
+                plan.per_instance = trial.axioms.len().max(1);
+                plan.axioms = plan.per_instance.saturating_mul(copies);
                 let key = (trial.links, trial.inverses, trial.axioms.len());
                 if best.as_ref().is_none_or(|(k, _)| key < *k) {
                     best = Some((key, plan));
@@ -983,20 +1004,30 @@ impl<'a, A: ForIRI> Emit<'a, A> {
         CE::ObjectOneOf(vec![self.individual(i)])
     }
 
-    /// The axioms of `c` for every assignment of its grounded variables.
+    /// The axioms of `c` for one assignment of its grounded variables.
+    fn instance(&mut self, c: &Clause<A>, plan: &Plan, value: &[usize]) {
+        let done = self.fold(c, plan, |t| match t {
+            Term::Var(v) => plan
+                .ground
+                .iter()
+                .position(|&g| g == v)
+                .map_or(t, |i| Term::Ind(value[i])),
+            Term::Ind(_) => t,
+        });
+        debug_assert!(done.is_some(), "a planned fold fits every grounding");
+    }
+
+    /// The axioms of `c` for the assignments of its grounded variables.
     fn ground(&mut self, c: &Clause<A>, plan: &Plan) {
+        if let Some(bindings) = &plan.bindings {
+            for value in bindings {
+                self.instance(c, plan, value);
+            }
+            return;
+        }
         let mut value = vec![0usize; plan.ground.len()];
         loop {
-            let f = |t: Term| match t {
-                Term::Var(v) => plan
-                    .ground
-                    .iter()
-                    .position(|&g| g == v)
-                    .map_or(t, |i| Term::Ind(value[i])),
-                Term::Ind(_) => t,
-            };
-            let done = self.fold(c, plan, f);
-            debug_assert!(done.is_some(), "a planned fold fits every grounding");
+            self.instance(c, plan, &value);
             let Some(i) = (0..value.len())
                 .rev()
                 .find(|&i| value[i] + 1 < self.facts.named)

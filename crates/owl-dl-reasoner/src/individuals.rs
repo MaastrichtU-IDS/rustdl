@@ -256,6 +256,8 @@ pub fn different_individuals<A: ForIRI>(
     onto: &SetOntology<A>,
     pair_deadline: Option<Duration>,
 ) -> Result<DifferentIndividuals, ReasonError> {
+    // The probes add an equality.
+    let _all = owl_dl_core::rules::keep_all_instances();
     let internal = convert_ontology(onto)?;
     if crate::query_kb_inconsistent(&internal) {
         return Err(ReasonError::Inconsistent);

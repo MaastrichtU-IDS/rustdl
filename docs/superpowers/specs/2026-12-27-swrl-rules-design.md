@@ -16,7 +16,8 @@ individual variables to NAMED individuals that satisfies all `Bi` satisfies all 
   matches an anonymous individual that is *equal* to a named one, as equality is semantic.
   An anonymous individual written as a rule constant denotes itself.
 * **Undeclared individuals** count as soon as an axiom mentions them.
-* **Head-only variables** are universally quantified like the others (HermiT and KM do this).
+* **Head-only variables** are universally quantified like the others (KM does this; HermiT refuses such a
+  rule).
 * **Empty head** = contradiction; **empty body** = the head always holds. (HermiT silently
   ignores a rule with an empty head; KM drops it. Tests against them use `owl:Nothing(a)`.)
 * **Non-simple roles** in the body match every edge the role axioms entail. (HermiT matches
@@ -85,6 +86,28 @@ also a body atom says nothing. This removes Uberon's three rules
 class assertions. Queries that add class assertions, negative property assertions or
 (in)equalities stay within the argument; a query with a nominal is converted with the ontology
 and so fails the test.
+
+**Instances no model needs** (`rules/reach.rs`). Grounding `z` in
+`r(x,y), s(y,z) → t(x,z)` writes axioms for every named individual, though most have no incoming
+`s`. Suppose the ontology and the rules have no nominal, key, `Self`, reflexive role, universal
+role or `differentFrom` in a body. Let `E` be the edges between names that an assertion or a rule
+head accounts for, closed under the role hierarchy, and let `Q` be an equivalence on names with
+the asserted equalities, those of rule heads, and, for a role `s` that is counted or below a
+counted one, all `s`-neighbours of one name. Take a model `I` and unravel it: one root for each
+`Q`-class of names that `I` identifies, and below each root a tree of copies. For a node `x` over
+`d` and a neighbour `e` of `d`, exactly one neighbour of `x` over `e` carries the counted roles:
+the root of `b` if `b` denotes `e` and `(a,b)` is a counted edge of `E`, else a copy. The other
+roles are carried by a copy, and also by the root of `b` where `E` accounts for that very role.
+This is a counting bisimulation, so the axioms, types, negative assertions and inequalities stay
+true; chains and transitivity are closed afterwards and still project into `I`. In the result
+an edge of a simple role `r` between names is in `E` under `r`, or is a counted edge of `E` and `r` is
+above a counted role; an edge of a role above a chain stays within a connected part of `E`. A rule
+instance that needs any other edge holds in this model, so it need not be written. `E` and `Q` grow
+with the heads of the instances that are written, up to a fixpoint. A clause without any instance
+left says nothing. The argument allows a question to add types, negative property assertions,
+inequalities and unnamed elements, but not equalities: `different_individuals`, which does,
+converts with every instance (`keep_all_instances`). Search beyond a fixed number of steps
+falls back to every instance.
 
 **Classification.** Let `O` have no nominal outside its class assertions and no universal role,
 and let `O` plus its rules be consistent. Then the rules add no class subsumption: join a model

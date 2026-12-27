@@ -26,6 +26,12 @@ All notable changes to rustdl are documented here. Format is based on
   budget, 210 instead of 197 of 215 queries over 43 ORE files gave a checked model.
   The model found is not always the smallest one. The checker, options, output wording and
   certificate format are unchanged.
+- `RUSTDL_WEDGE_DISTRUST_INVALID=1` (off by default) stops `classify`, `consistent`,
+  `realize` and the queries from trusting a hypertableau model that fails the block check.
+  The main tableau decides instead, and a cut is reported as `incomplete`. This finds
+  subsumptions and empty classes that are otherwise missed without a sign (#896). `=2`
+  also checks models the block check cannot judge (#892), which can be slow. Ontologies
+  with nominals can still lose answers at either level.
 
 ### Fixed
 - `classify` no longer lists every pair of classes that force different individuals on a

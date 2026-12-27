@@ -383,6 +383,18 @@ fn expected() -> Vec<FlagRow> {
             owl_dl_tableau::wedge_block_validate_enabled,
             false,
         ),
+        // OFF: #896, not using a wedge model found invalid; the default is a later decision.
+        (
+            "RUSTDL_WEDGE_DISTRUST_INVALID",
+            owl_dl_tableau::wedge_distrust_invalid_enabled,
+            false,
+        ),
+        // Its level 2.
+        (
+            "RUSTDL_WEDGE_DISTRUST_INVALID",
+            owl_dl_tableau::wedge_check_unravelling_enabled,
+            false,
+        ),
         (
             "RUSTDL_WEDGE_RECHECK_FLAGGED",
             owl_dl_reasoner::wedge_recheck_flagged_enabled,

@@ -236,7 +236,7 @@ fn compare_rows(candidates: &[bool], closure: &Subsumers, exact: &Subsumers) -> 
                     derived_sups: Vec::new(),
                     abox_blind: false,
                     block_flagged: false,
-                    proven: true,
+                    origin: crate::LabelOrigin::ProvenRow,
                 }
             }
         };
@@ -1020,10 +1020,10 @@ mod tests {
 
         let closure = owl_dl_saturation::saturate(&internal);
         let rows = proven_rows(&internal, &closure, None);
-        let Some(LabelOracle::Sat { labels, proven, .. }) = rows.oracle(id("D")) else {
+        let Some(LabelOracle::Sat { labels, origin, .. }) = rows.oracle(id("D")) else {
             panic!("D is not certified");
         };
-        assert!(proven);
+        assert_eq!(*origin, crate::LabelOrigin::ProvenRow);
         for c in ["A1", "G", "G1", "M", "P0"] {
             assert!(labels.contains(&id(c)), "D has lost {c}");
         }

@@ -267,6 +267,14 @@ The cases and HermiT's answers are on branch `fixtures/codex-754`, in
 `recheck-754-765/`. The recheck stays off by default. On the 34 ORE files measured in
 #827 it changed no answer, and most files with flagged classes became `incomplete`.
 
+## Not using an invalid model: `RUSTDL_WEDGE_DISTRUST_INVALID=1` (#896, default off)
+
+The diagnostic below only counts. This flag also acts: a wedge `Sat` found *invalid* is
+not used as evidence, and the main tableau decides instead. *Unvalidatable* exits stay
+trusted; `=2` judges most of them on the unravelled model, at a high cost on some inputs.
+[Blocking obligations](../assurance/blocking-obligations.md#not-using-an-invalid-model)
+lists the places and what a cut reports.
+
 ## Diagnostic: `RUSTDL_WEDGE_BLOCK_VALIDATE=1` (default off)
 
 At every top-level wedge `Sat` (classify's wedge and the consistency wedge) the flag checks the

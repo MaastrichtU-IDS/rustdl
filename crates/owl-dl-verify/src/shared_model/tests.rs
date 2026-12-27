@@ -631,6 +631,115 @@ fn final_models_satisfy_the_source_by_the_direct_semantics() {
     assert!(models > 1_000 && shrunk > 100, "{models} {shrunk}");
 }
 
+/// The checker trusts nothing about a candidate: lists of random length with repeated,
+/// unknown and missing names and indices out of range. It never panics, and what it accepts
+/// is a model by the direct semantics that shows what the certificate says.
+#[test]
+fn random_garbage_is_refused_or_a_model() {
+    let mut rng = Rng(0x5eed_0007);
+    let (mut malformed, mut models) = (0, 0);
+    for _ in 0..6_000 {
+        let body = match rng.below(3) {
+            0 => random_ontology(&mut rng),
+            _ => rng.role_axioms(4, 2) + &rng.axioms(6),
+        };
+        let onto = parse(&body);
+        let Ok(checker) = Checker::new(&onto) else {
+            continue;
+        };
+        for _ in 0..4 {
+            let candidate = garbage(&mut rng);
+            let model = match checker.final_model(&candidate) {
+                Ok(model) => model,
+                Err(e) => {
+                    malformed += usize::from(matches!(e, CheckFailure::Malformed(_)));
+                    assert_eq!(checker.certify(&candidate, u64::MAX, usize::MAX), Err(e));
+                    continue;
+                }
+            };
+            let certificate = checker.certify(&candidate, u64::MAX, usize::MAX).unwrap();
+            if model.labels.is_empty() {
+                assert_eq!(certificate.certified(), 0);
+                continue;
+            }
+            models += 1;
+            let direct = Direct::new(&onto, &model);
+            for c in &onto {
+                let holds = direct.holds(&c.component);
+                assert!(holds, "{:?}\n{body}\n{candidate:?}", c.component);
+            }
+            for c in 0..checker.classes().len() as u32 {
+                for d in 0..checker.classes().len() as u32 {
+                    let mut labels = model.labels.iter();
+                    let witness = labels.any(|l| l.contains(&c) && !l.contains(&d));
+                    let refuted = certificate.supers(c).is_some_and(|v| !v.contains(&d));
+                    assert_eq!(refuted, witness, "{body}\n{candidate:?}");
+                }
+            }
+        }
+    }
+    assert!(malformed > 5_000 && models > 2_000, "{malformed} {models}");
+}
+
+fn garbage(rng: &mut Rng) -> Candidate {
+    let n = rng.below(5);
+    // Mostly in range, else just outside or anything.
+    let index = |rng: &mut Rng, n: usize| match rng.below(60) {
+        0 => n as u32 + rng.below(3) as u32,
+        1 => rng.0 as u32,
+        _ => rng.below(n.max(1)) as u32,
+    };
+    let names = |rng: &mut Rng, all: &[&str]| -> Vec<String> {
+        (0..rng.below(9))
+            .map(|_| rng.pick(all).to_owned())
+            .collect()
+    };
+    let classes = [
+        "urn:t#C0",
+        "urn:t#C1",
+        "urn:t#C2",
+        "urn:t#C3",
+        "urn:t#C4",
+        "urn:t#C5",
+        "urn:t#X",
+        "",
+        "http://www.w3.org/2002/07/owl#Thing",
+        "http://www.w3.org/2002/07/owl#Nothing",
+    ];
+    let classes = names(rng, &classes);
+    let roles = names(
+        rng,
+        &["urn:t#r0", "urn:t#r1", "urn:t#r2", "urn:t#r3", "urn:t#C0"],
+    );
+    let labels = (0..n)
+        .map(|_| {
+            (0..rng.below(2 * classes.len() + 1))
+                .map(|_| index(rng, classes.len()))
+                .collect()
+        })
+        .collect();
+    let edges = (0..rng.below(2 * n + 1))
+        .map(|_| Edge {
+            from: index(rng, n),
+            role: index(rng, roles.len()),
+            inverse: rng.chance(30),
+            to: index(rng, n),
+        })
+        .collect();
+    let mut individuals = Vec::new();
+    for _ in 0..rng.below(7) {
+        let name = rng.pick(&["urn:t#i0", "urn:t#i1", "_:i2", "urn:t#other"]);
+        individuals.push((name.to_owned(), index(rng, n)));
+    }
+    Candidate {
+        classes,
+        roles,
+        labels,
+        edges,
+        individuals,
+    }
+}
+
 /// Change one label or edge.
 fn damage(rng: &mut Rng, c: &mut Candidate) {
     let n = c.labels.len();

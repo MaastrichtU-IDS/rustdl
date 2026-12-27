@@ -23,6 +23,8 @@ pub(super) const NONE: u32 = u32::MAX;
 /// Props stay below this, so that they fit the packed keys of the construction.
 pub(super) const MAX_PROPS: u32 = 1 << 25;
 const MAX_RULES: usize = 4_000_000;
+/// Bound of [`Growth`] over all axioms.
+const MAX_GROWTH: u64 = 20_000_000;
 /// Longest chain unfolded from conversion's auxiliary roles.
 const MAX_CHAIN: usize = 1_000;
 
@@ -138,6 +140,52 @@ fn signed(r: Role) -> Signed {
     match r {
         Role::Named(id) => 2 * id.index(),
         Role::Inverse(id) => 2 * id.index() + 1,
+    }
+}
+
+/// How much an axiom of the converted ontology grows when shared subexpressions are written
+/// out: for each expression, the nodes of its tree, and the sum of that over all its nodes
+/// (a bound on the keys and complements made of them).
+struct Growth {
+    known: HashMap<ConceptId, (u64, u64)>,
+    /// What [`MAX_GROWTH`] leaves.
+    room: u64,
+}
+
+impl Growth {
+    /// Charge for writing out `c`, before anything is allocated.
+    fn charge(&mut self, pool: &ConceptPool, c: ConceptId) -> Result<(), GaveUp> {
+        let sum = self.of(pool, c).1;
+        self.room = self.room.checked_sub(sum).ok_or(GaveUp::Rules)?;
+        Ok(())
+    }
+
+    fn of(&mut self, pool: &ConceptPool, c: ConceptId) -> (u64, u64) {
+        if let Some(&n) = self.known.get(&c) {
+            return n;
+        }
+        let parts: &[ConceptId] = match pool.get(c) {
+            ConceptExpr::Top
+            | ConceptExpr::Bot
+            | ConceptExpr::Atomic(_)
+            | ConceptExpr::Nominal(_)
+            | ConceptExpr::SelfRestriction(_) => &[],
+            ConceptExpr::And(v) | ConceptExpr::Or(v) => v,
+            ConceptExpr::Not(x)
+            | ConceptExpr::Some(_, x)
+            | ConceptExpr::All(_, x)
+            | ConceptExpr::Min(_, _, x)
+            | ConceptExpr::Max(_, _, x) => std::slice::from_ref(x),
+        };
+        let (mut size, mut sum) = (1u64, 0u64);
+        for &x in parts {
+            let (a, b) = self.of(pool, x);
+            size = size.saturating_add(a);
+            sum = sum.saturating_add(b);
+        }
+        let n = (size, sum.saturating_add(size));
+        self.known.insert(c, n);
+        n
     }
 }
 
@@ -273,8 +321,12 @@ impl Rules {
             rows,
             ..Self::default()
         };
+        let mut growth = Growth {
+            known: HashMap::new(),
+            room: MAX_GROWTH,
+        };
         for axiom in &o.axioms {
-            out.axiom(&o.concepts, axiom)?;
+            out.axiom(&o.concepts, axiom, &mut growth)?;
             if out.list.len() > MAX_RULES || out.props > MAX_PROPS {
                 return Err(GaveUp::Rules);
             }
@@ -285,13 +337,21 @@ impl Rules {
         Ok(out)
     }
 
-    fn axiom(&mut self, pool: &ConceptPool, axiom: &Axiom) -> Result<(), GaveUp> {
-        let each = |v: &[ConceptId]| -> Result<Vec<Nnf>, GaveUp> {
-            v.iter().map(|&c| read(pool, c)).collect()
+    fn axiom(
+        &mut self,
+        pool: &ConceptPool,
+        axiom: &Axiom,
+        growth: &mut Growth,
+    ) -> Result<(), GaveUp> {
+        let mut read = |c: ConceptId| {
+            growth.charge(pool, c)?;
+            read(pool, c)
         };
+        let mut each =
+            |v: &[ConceptId]| -> Result<Vec<Nnf>, GaveUp> { v.iter().map(|&c| read(c)).collect() };
         match axiom {
             Axiom::SubClassOf { sub, sup } => {
-                self.include(&read(pool, *sub)?, &read(pool, *sup)?);
+                self.include(&read(*sub)?, &read(*sup)?);
             }
             Axiom::EquivalentClasses(v) => self.equal(&each(v)?),
             Axiom::DisjointClasses(v) => self.disjoint(&each(v)?)?,
@@ -302,10 +362,10 @@ impl Rules {
             }
             Axiom::ObjectPropertyDomain { role, domain } => {
                 let some = Nnf::Some(signed(*role), Box::new(Nnf::Top));
-                self.include(&some, &read(pool, *domain)?);
+                self.include(&some, &read(*domain)?);
             }
             Axiom::ObjectPropertyRange { role, range } => {
-                let only = Nnf::All(signed(*role), Box::new(read(pool, *range)?));
+                let only = Nnf::All(signed(*role), Box::new(read(*range)?));
                 self.include(&Nnf::Top, &only);
             }
             Axiom::FunctionalRole(r) => self.functional.push(self.automata.of(signed(*r))),
@@ -314,7 +374,7 @@ impl Rules {
             }
             Axiom::ClassAssertion { class, individual } => {
                 let i = self.individual(individual.index());
-                self.imply(vec![i], &read(pool, *class)?);
+                self.imply(vec![i], &read(*class)?);
             }
             Axiom::ObjectPropertyAssertion {
                 role,

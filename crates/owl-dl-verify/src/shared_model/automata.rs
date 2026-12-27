@@ -273,12 +273,57 @@ struct Builder {
     open: Vec<bool>,
 }
 
+/// How a word below letter `own` joins the two states of `own`'s automaton: from, to, and
+/// the letters in between. `None`: by a silent step.
+fn joining(word: &[u32], own: u32) -> Option<(u32, u32, &[u32])> {
+    match word {
+        [] => None,
+        [a, b] if *a == own && *b == own => None,
+        [a, rest @ ..] if *a == own => Some((1, 1, rest)),
+        [rest @ .., a] if *a == own => Some((0, 0, rest)),
+        word => Some((0, 1, word)),
+    }
+}
+
 impl Builder {
+    /// The letters whose automata `a`'s contains.
+    fn parts(&self, a: usize) -> Vec<u32> {
+        let own = small(a);
+        let inner = self.words[a].iter().filter_map(|word| joining(word, own));
+        let mut parts: Vec<u32> = inner.flat_map(|z| z.2.iter().copied()).collect();
+        parts.sort_unstable();
+        parts.dedup();
+        parts
+    }
+
+    /// Build the automaton of `a` after those it contains. A stack of its own, because the
+    /// role hierarchy can be deep.
     fn letter(&mut self, a: usize) -> Result<(), BuildError> {
         if self.done[a].is_some() {
             return Ok(());
         }
         self.open[a] = true;
+        let mut stack = vec![(a, self.parts(a))];
+        while let Some((a, parts)) = stack.last_mut() {
+            let a = *a;
+            match parts.pop().map(|b| b as usize) {
+                Some(b) if self.open[b] => return Err(BuildError::Irregular),
+                Some(b) if self.done[b].is_some() => {}
+                Some(b) => {
+                    self.open[b] = true;
+                    stack.push((b, self.parts(b)));
+                }
+                None => {
+                    self.done[a] = Some(self.assemble(a)?);
+                    self.open[a] = false;
+                    stack.pop();
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn assemble(&self, a: usize) -> Result<Nfa, BuildError> {
         let own = small(a);
         let mut m = Nfa {
             states: 2,
@@ -287,26 +332,16 @@ impl Builder {
             start: 0,
             accepting: vec![1],
         };
-        for word in self.words[a].clone() {
-            let (mut from, to, inner): (u32, u32, &[u32]) = if word.is_empty() {
-                m.silent.push((0, 1));
+        for word in &self.words[a] {
+            let Some((mut from, to, inner)) = joining(word, own) else {
+                // The empty word, or transitivity.
+                m.silent.push(if word.is_empty() { (0, 1) } else { (1, 0) });
                 continue;
-            } else if word == [own, own] {
-                m.silent.push((1, 0));
-                continue;
-            } else if word[0] == own {
-                (1, 1, &word[1..])
-            } else if word[word.len() - 1] == own {
-                (0, 0, &word[..word.len() - 1])
-            } else {
-                (0, 1, &word[..])
             };
             for (i, &b) in inner.iter().enumerate() {
-                if self.open[b as usize] {
-                    return Err(BuildError::Irregular);
-                }
-                self.letter(b as usize)?;
-                let sub = self.done[b as usize].as_ref().expect("just built");
+                let sub = self.done[b as usize]
+                    .as_ref()
+                    .expect("a part is built first");
                 let base = m.states;
                 m.states += sub.states;
                 if m.states as usize > 64 * MAX_ROLE_STATES {
@@ -326,9 +361,7 @@ impl Builder {
                 from = end;
             }
         }
-        self.open[a] = false;
-        self.done[a] = Some(minimise(&m)?);
-        Ok(())
+        minimise(&m)
     }
 }
 

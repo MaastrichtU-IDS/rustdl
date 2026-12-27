@@ -244,7 +244,12 @@ mod tests {
         assert_eq!(model.stats.certified, 6);
         // `A ⊑ E` and `B ⊑ E`: no saturation rule, no countermodel.
         assert_eq!(model.stats.open_pairs, 2);
-        let id = |c: &str| internal.vocabulary.class_id(&format!("urn:t#{c}")).unwrap();
+        let id = |c: &str| {
+            internal
+                .vocabulary
+                .class_id(&format!("urn:t#{c}"))
+                .expect("known")
+        };
         let Some(LabelOracle::Sat { labels, origin, .. }) = model.oracle(id("A")) else {
             panic!("A is certified");
         };
@@ -260,7 +265,7 @@ mod tests {
              SubClassOf(:B ObjectAllValuesFrom(ObjectInverseOf(:r) :C))",
         );
         let model = SharedModel::read(&report, &internal);
-        let a = internal.vocabulary.class_id("urn:t#A").unwrap();
+        let a = internal.vocabulary.class_id("urn:t#A").expect("known");
         assert_eq!(model.clashing, [a]);
         assert!(model.oracle(a).is_none());
     }

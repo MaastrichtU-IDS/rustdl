@@ -403,7 +403,9 @@ impl Merged<'_> {
                     }
                 }
             } else {
-                list.iter().for_each(|&i| made_by(i, NONE));
+                for &i in list {
+                    made_by(i, NONE);
+                }
             }
             for &p in started_by.get(&h).into_iter().flatten() {
                 if self.facts.has(fact(e, p)) {

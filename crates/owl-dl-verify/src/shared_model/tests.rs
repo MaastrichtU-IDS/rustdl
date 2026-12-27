@@ -206,11 +206,11 @@ impl Rng {
                 };
                 let (x, y) = (term(rng), term(rng));
                 let (c, r) = (rng.expression(1), rng.role(4));
-                out += &match rng.below(8) {
-                    0..=2 => format!("ClassAtom({c} {x}) "),
-                    3 => format!("SameIndividualAtom({x} {y}) "),
-                    4 => format!("DifferentIndividualsAtom({x} {y}) "),
-                    _ => format!("ObjectPropertyAtom({r} {x} {y}) "),
+                let _ = match rng.below(8) {
+                    0..=2 => write!(out, "ClassAtom({c} {x}) "),
+                    3 => write!(out, "SameIndividualAtom({x} {y}) "),
+                    4 => write!(out, "DifferentIndividualsAtom({x} {y}) "),
+                    _ => write!(out, "ObjectPropertyAtom({r} {x} {y}) "),
                 };
             }
             out

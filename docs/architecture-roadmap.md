@@ -54,6 +54,7 @@ Three gaps follow from this table:
 | [#901](https://github.com/MaastrichtU-IDS/rustdl/pull/901) | One finite model for all classes, checked against the source axioms (`rustdl shared-model`). | hidden diagnostic |
 | [#903](https://github.com/MaastrichtU-IDS/rustdl/pull/903) | `classify` takes non-subsumptions from that model. | off: `RUSTDL_SHARED_MODEL=1` |
 | [#904](https://github.com/MaastrichtU-IDS/rustdl/pull/904) | Fixes [#902](https://github.com/MaastrichtU-IDS/rustdl/issues/902): an inconsistency through an inverse role over two or more edges was missed. GALEN CPU 8.3 to 6.5 s. | on |
+| [#907](https://github.com/MaastrichtU-IDS/rustdl/pull/907) | The shared model works in batches and proves classes empty. Full Uberon without its three `ObjectOneOf` axioms, in the `shared-model` command: 7,356 CPU-s, 2.1 GB, 25,916 of 26,739 classes certified, 352 of the 495 empty classes proved, no conflict with KM. | off: `RUSTDL_SHARED_MODEL=1` |
 
 Shared model, CPU seconds with the flag off and on, as measured in [#903](https://github.com/MaastrichtU-IDS/rustdl/pull/903) on a busy host:
 
@@ -92,31 +93,30 @@ rustdl is not measured. Whether anything is entailed that KM also misses was not
 
 ### Comparison with KM
 
-These runs used KM v1.7.0. KM v2.1.3 was released on 2026-12-27, and the comparison has to be
-repeated with it.
+KM v2.1.3 (released 2026-12-27), one run at a time, 3 cores, 900 s limit. Where both reasoners
+finish, the answers are the same. KM v1.7.0 gave the same answers on these files. The times are CPU
+seconds on a busy machine; rustdl's come from other runs, so read them as rough.
 
-One run at a time, 900 s limit. Where both finish and were compared, the answers are
-the same. KM times are user CPU on 3 cores; rustdl times are CPU seconds from other runs, so read
-them as rough.
+| File | Subsumption pairs | KM v2.1.3 | rustdl | rustdl, `RUSTDL_SHARED_MODEL=1` |
+|---|---:|---:|---:|---:|
+| GALEN | 28,007 | 1.6 | 7.7 | 4.3 |
+| wine | 653 | 1.0 | 2.2 | 2.1 |
+| `ore_ont_16444` | 1,189,232 | 11 | 529, `incomplete` | 24 |
+| `ore_ont_4208` | 372,314 | 23 | 401, `incomplete` | 188 |
+| `ore_ont_1066` | 141,380 | 120 | not done | not done in 97 s |
 
-| File | Compared | KM | rustdl |
-|---|---|---:|---:|
-| GALEN | 28,007 subsumption pairs | 2.5 s | about 8 s |
-| wine | 653 pairs | 0.7 s | 2.2 s |
-| `ore_ont_16444` | 1,189,232 pairs | 11.5 s | 529 s, `incomplete` |
-
-KM v1.7.0 did not finish the Uberon human view, `ore_ont_1066`, `11553`, `11196` or `15695` in
-900 s (on the human view one run stopped early as unsupported). KM's author ran full Uberon with an
-unreleased build: 8,988 s and about 180 GB. That run was not repeated here.
+Neither KM version finished the Uberon human view, `ore_ont_11553`, `11196` or `15695` in 900 s.
+rustdl classifies the human view with the shared model in 226 CPU seconds, with 99 pairs left open.
+KM v2.1.3 did not finish full Uberon in 900 s; its author's run with an unreleased build took
+8,988 s and about 180 GB. That run was not repeated here.
 
 ### In progress (not merged)
 
 - **Inverse roles in saturation** (branch `feature/saturation-inverse`, `RUSTDL_SAT_INVERSE=1`, off
   by default): on full Uberon it finds 48 of the 169 and 352 of the 495, for 12 to 15 CPU-minutes
-  instead of one, and 7.5 GB.
+  instead of one, and 7.5 GB. These are the same 352 classes that the shared model proves.
 - **Union elimination** in saturation: the next step after it. Not started on that branch.
 - **SWRL rules** (pull request [#905](https://github.com/MaastrichtU-IDS/rustdl/pull/905), open).
-- **Shared model on full Uberon** (branch `feature/shared-model-uberon`). No result is claimed here.
 
 ## Rules for all work below
 

@@ -697,8 +697,7 @@ fn instances_with_coinciding_individuals_are_applied() {
     ));
 }
 
-/// `L ≡ {k}`: what is above `L` is what every model says of `k`, rules included, also when
-/// `classify` leaves out the instances away from `k`.
+/// `L ≡ {k}`: what is above `L` is what every model says of `k`, rules included.
 #[test]
 fn a_listed_individual_keeps_its_rules_in_the_class_hierarchy() {
     let f = onto(

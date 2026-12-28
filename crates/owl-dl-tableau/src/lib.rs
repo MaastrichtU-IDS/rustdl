@@ -9535,10 +9535,20 @@ pub fn wedge_check_unravelling_enabled() -> bool {
     std::env::var_os("RUSTDL_WEDGE_DISTRUST_INVALID").is_some_and(|v| v == "2")
 }
 
+/// #896 `RUSTDL_WEDGE_INVALID_REPAIR` (default ON, `=0` reverts). It does nothing without
+/// [`wedge_distrust_invalid_enabled`]. Before an *invalid* `Sat` is dropped, the wedge
+/// searches once more and refuses the blocks that broke the model. Only an `Unsat` or a
+/// graph that passes the whole check is taken from that; otherwise the main tableau is
+/// asked as before. A class with a node in a graph found that way takes it from there.
+#[must_use]
+pub fn wedge_invalid_repair_enabled() -> bool {
+    std::env::var_os("RUSTDL_WEDGE_INVALID_REPAIR").is_none_or(|v| v != "0")
+}
+
 /// #661: process-wide counts of [`wedge_block_validate_enabled`]'s verdicts. The CLI runs
 /// one command per process and reports them.
-static WEDGE_BLOCK_COUNTS: [std::sync::atomic::AtomicU64; 7] =
-    [const { std::sync::atomic::AtomicU64::new(0) }; 7];
+static WEDGE_BLOCK_COUNTS: [std::sync::atomic::AtomicU64; 8] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 8];
 
 /// #661: the verdicts of `RUSTDL_WEDGE_BLOCK_VALIDATE` over this process, cumulative.
 /// All zero with the flag off.
@@ -9564,6 +9574,10 @@ pub struct WedgeBlockValidation {
     /// counts neighbours (Fable's static bit: without one, and with star bodies, no subset
     /// block can be invalid).
     pub back_readable_exits: u64,
+    /// #896: invalid exits whose search, repeated without the blocks at fault, gave an
+    /// answer that needs no trust ([`wedge_invalid_repair_enabled`]), and those of a class
+    /// that a model found that way already has at some node. Counted in `invalid` too.
+    pub repaired: u64,
 }
 
 /// #661: [`WedgeBlockValidation`] so far.
@@ -9579,7 +9593,12 @@ pub fn wedge_block_validation() -> WedgeBlockValidation {
         truncated: c(4),
         not_star_exits: c(5),
         back_readable_exits: c(6),
+        repaired: c(7),
     }
+}
+
+pub(crate) fn note_wedge_model_repaired() {
+    WEDGE_BLOCK_COUNTS[7].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }
 
 pub(crate) fn note_wedge_block_verdict(

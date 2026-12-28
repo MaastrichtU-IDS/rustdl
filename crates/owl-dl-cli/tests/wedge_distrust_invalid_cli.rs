@@ -45,6 +45,8 @@ fn run(
 /// No limit: a debug build on a busy machine can need over a second for depth 4.
 const UNLIMITED: &[&str] = &["--pair-timeout-ms", "0", "--global-timeout-ms", "0"];
 const ON: &[(&str, &str)] = &[("RUSTDL_WEDGE_DISTRUST_INVALID", "1")];
+/// Without the wedge's second search: every invalid model goes to the main tableau.
+const NO_REPAIR: (&str, &str) = ("RUSTDL_WEDGE_INVALID_REPAIR", "0");
 /// With the check on the unravelled model.
 const ON2: &[(&str, &str)] = &[("RUSTDL_WEDGE_DISTRUST_INVALID", "2")];
 
@@ -319,9 +321,56 @@ fn proven_rows_are_left_alone() {
 /// Both the class's label model and the pair's countermodel are invalid here.
 #[test]
 fn a_pair_refuted_by_an_invalid_model_is_decided_again() {
-    let v = classify("pair", &frame(Form::Subrole, 2), ON);
+    let v = classify("pair", &frame(Form::Subrole, 2), &[ON[0], NO_REPAIR]);
     assert_eq!(distrusted(&v, "classes"), 1, "{v}");
     assert_eq!(distrusted(&v, "pairs"), 1, "{v}");
+    assert_eq!(repaired(&v), 0, "{v}");
+}
+
+fn repaired(v: &serde_json::Value) -> u64 {
+    v["wedge_block_validation"]["repaired"].as_u64().unwrap()
+}
+
+/// The wedge's second search settles some of these by itself, and says so. The answers are
+/// those of the main tableau, for the entailed pair and for the control without it.
+#[test]
+fn the_second_search_changes_no_answer() {
+    let mut settled = 0;
+    for form in FORMS {
+        for depth in 1..=4 {
+            let full = frame(form, depth);
+            let loose = full
+                .replace("MaxCardinality(1", "MaxCardinality(2")
+                .replace("FunctionalObjectProperty(:r0)", "");
+            for (kind, body) in [("full", &full), ("loose", &loose)] {
+                for (end, extra) in [("", ""), ("_empty", " DisjointClasses(:C10 :C0)")] {
+                    let name = format!("second_{kind}_{form:?}{depth}{end}");
+                    let body = format!("{body}{extra}");
+                    let with = classify(&name, &body, ON);
+                    let without = classify(&name, &body, &[ON[0], NO_REPAIR]);
+                    for key in [
+                        "direct_subsumptions",
+                        "unsatisfiable",
+                        "equivalent_groups",
+                        "incomplete",
+                    ] {
+                        assert_eq!(with[key], without[key], "{name} {key}: {with}");
+                    }
+                    settled += repaired(&with);
+                }
+            }
+        }
+    }
+    assert!(settled > 0, "the second search was never used");
+}
+
+/// Alone it does nothing: the check it needs is off.
+#[test]
+fn the_second_search_needs_the_flag() {
+    let on = [("RUSTDL_WEDGE_INVALID_REPAIR", "1")];
+    let v = classify("repair_alone", &frame(Form::Subrole, 2), &on);
+    assert!(!has(&v, "C10", "C0"), "{v}");
+    assert!(v.get("wedge_block_validation").is_none(), "{v}");
 }
 
 /// The class probe is cut and the pair is one the tier walk never asks (`C0`, `C1` and `C2`

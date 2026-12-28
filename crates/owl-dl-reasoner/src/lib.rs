@@ -6910,6 +6910,10 @@ impl Drop for HyperCache {
 pub(crate) struct HyperCache {
     /// #896 [`wedge_distrust_invalid_enabled`], read once.
     distrust_invalid: bool,
+    /// #896: that, and [`owl_dl_tableau::wedge_invalid_repair_enabled`].
+    repair_invalid: bool,
+    /// #896: the nodes of the class models the repair found, `None` without it.
+    verified_nodes: Option<std::sync::Arc<owl_dl_tableau::hyper::VerifiedNodes>>,
     /// #896 [`owl_dl_tableau::wedge_check_unravelling_enabled`], read once. Off where the
     /// engines are blind to the role hierarchy.
     check_unravelling: bool,
@@ -7247,6 +7251,9 @@ impl HyperCache {
             engine.enable_unravelling_check();
         } else if self.distrust_invalid {
             engine.enable_block_validation();
+        }
+        if self.repair_invalid {
+            engine.enable_invalid_repair();
         }
     }
 
@@ -7661,6 +7668,11 @@ impl HyperCache {
             sup_neg,
             fresh_q,
             distrust_invalid: wedge_distrust_invalid_enabled(),
+            repair_invalid: wedge_distrust_invalid_enabled()
+                && owl_dl_tableau::wedge_invalid_repair_enabled(),
+            verified_nodes: (wedge_distrust_invalid_enabled()
+                && owl_dl_tableau::wedge_invalid_repair_enabled())
+            .then(|| std::sync::Arc::new(owl_dl_tableau::hyper::VerifiedNodes::new(fresh_q))),
             check_unravelling: owl_dl_tableau::wedge_check_unravelling_enabled()
                 && !blind_to_hierarchy(layer_a, &sub_roles),
             recheck_flagged: wedge_recheck_flagged_enabled(),
@@ -8412,6 +8424,9 @@ impl HyperCache {
                     engine.enable_block_validation();
                 }
                 self.check_model(&mut engine);
+                if let Some(nodes) = &self.verified_nodes {
+                    engine.share_verified_nodes(std::sync::Arc::clone(nodes), c);
+                }
                 engine
             },
             HYPER_WEDGE_DEPTH,
@@ -9885,6 +9900,9 @@ impl ConsistencyCache {
             engine.enable_unravelling_check();
         } else if self.distrust_invalid {
             engine.enable_block_validation();
+        }
+        if self.distrust_invalid && owl_dl_tableau::wedge_invalid_repair_enabled() {
+            engine.enable_invalid_repair();
         }
     }
 

@@ -188,6 +188,17 @@ this lost `C10 ⊑ C0` with `incomplete: false`. With `RUSTDL_WEDGE_DISTRUST_INV
 *invalid* `Sat` is dropped wherever it would be used. Nothing is concluded from the
 failed check itself, so no subsumption or empty class can come from it.
 
+First the wedge searches once more (`RUSTDL_WEDGE_INVALID_REPAIR=0` skips this). At each
+finished branch it runs the same check, lets only an equal pair block the nodes at fault
+(equal labels, equal parents, equal roles between them), and goes on with the work those
+blocks held back. Refusing a block removes no model, so an `Unsat` from there is as sound
+as any other. A `Sat` is used only if its graph passes the whole check. Every other
+outcome (a cut, a graph still invalid or not judged) is thrown away, and the first,
+invalid one goes to the table below. The repair is given up at 16 rounds and nodes, and
+not begun where more than 16 nodes are at fault. A class whose own model is invalid but
+that labels a node of a model repaired earlier in the run takes that node's labels: every
+clause was matched there. `wedge_block_validation.repaired` counts both.
+
 | Evidence | With an invalid model | If that is cut |
 |---|---|---|
 | Labels of a class (prune its pairs) and its satisfiability | The main tableau decides the class. Its own model then replaces the labels where `main_tableau_sat_is_model` holds. Otherwise each pair is tested, at most 256 different ones outside the old labels | `incomplete` |

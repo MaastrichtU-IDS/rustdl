@@ -520,6 +520,11 @@ pub(crate) struct WedgeBlockValidationJson {
     /// trusted without a check, and it does not set `incomplete`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) distrusted: Option<DistrustedModelsJson>,
+    /// #896, with `RUSTDL_WEDGE_DISTRUST_INVALID`: of `invalid`, the searches that found an
+    /// answer once the blocks at fault were refused. Those were used and are not in
+    /// `distrusted`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) repaired: Option<u64>,
 }
 
 /// #896: what `classify` did about wedge models that are not models.
@@ -560,6 +565,7 @@ pub(crate) fn wedge_block_validation_json(
                 pairs: s.wedge_invalid_pairs,
                 undecided: s.wedge_invalid_undecided,
             }),
+            repaired: distrust.then_some(v.repaired),
         }
     })
 }

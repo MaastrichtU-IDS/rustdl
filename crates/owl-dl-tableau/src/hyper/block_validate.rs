@@ -52,9 +52,11 @@
 //!   parent that constrains the child's own neighbourhood, which neither rule reads. Here
 //!   (A) and (B) still run first, and a block they find invalid makes the exit invalid.
 //!
-//! And per block: different parent-edge role sets (`eb2`), a merged-away or pruned blocker or
-//! parent, a node or blocker with an edge outside its parent and children, a blocker chain
-//! that does not end, and the step budget running out (counted as truncated too).
+//! And per block: different parent-edge role sets (`eb2`), a merged-away or pruned blocker, a
+//! pruned parent or one merged into its own child (another merged parent is read as the
+//! node it was merged into), a node or blocker with an edge outside its parent and children,
+//! a blocker chain that does not end, and the step budget running out (counted as truncated
+//! too).
 //!
 //! Everything here takes `&self` and writes nothing, not even the union-find's path halving
 //! (`resolve_ro`), the matcher's step counters or the search statistics: the engine is equal
@@ -64,8 +66,9 @@ use super::{
     Atom, Binding, ClassId, ClauseMatchPlan, HNode, HyperEngine, Role, Var, X, resolve_var,
     role_matches, subset_sorted,
 };
+use hashbrown::HashMap;
+use owl_dl_core::RoleHierarchy;
 use smallvec::SmallVec;
-use std::collections::HashMap;
 use std::sync::Arc;
 
 /// Steps (candidate blockers compared plus candidate bindings enumerated) one exit's check
@@ -123,8 +126,12 @@ pub(super) struct ValidateIndex {
     /// The completeness check's candidates: clauses with a match plan, by the first class
     /// atom on `X` of the plan (`late1`).
     by_anchor: HashMap<ClassId, Vec<usize>>,
-    /// Clauses with a match plan and no class atom on `X`: matched at every node.
-    unanchored: Vec<usize>,
+    /// Clauses with a match plan and no class atom on `X` (domains and ranges, mostly), by
+    /// the role of the first atom matched: an ontology can have one per role, and only the
+    /// roles of a node's own edges matter there.
+    by_first_role: HashMap<Role, Vec<usize>>,
+    /// Those with no role atom to go by: matched at every node.
+    everywhere: Vec<usize>,
     /// Clauses with no match plan: the completeness check cannot read them.
     unplanned: bool,
     /// #896: per clause from `first` on, how many occurrences on the path from its centre
@@ -162,6 +169,22 @@ impl Budget {
 
 /// Nodes read with other labels during one check (a handful, so a linear list).
 type Overlay<'a> = SmallVec<[(HNode, &'a [ClassId]); 4]>;
+
+/// What a check notes on the way.
+#[derive(Default)]
+pub(super) struct Findings {
+    /// Go on after a violation and collect the two lists; otherwise stop at the first.
+    collect: bool,
+    /// A failure left unread because it reads a copy's neighbourhood.
+    unread: bool,
+    /// Blocked nodes whose block has a part in a failure (or cannot be checked), with the
+    /// blocked nodes of their blocker chains.
+    pub(super) blocked: Vec<HNode>,
+    /// Unblocked nodes at which a clause fails.
+    pub(super) open: Vec<HNode>,
+    /// The nodes of the unravelling, those every clause was matched at.
+    reached: Vec<HNode>,
+}
 
 /// One pair block, after chasing the blocker chain.
 struct Block {
@@ -208,9 +231,31 @@ impl ValidateIndex {
             .flatten()
     }
 
-    /// Planned clauses with no class atom on `X`.
-    pub(super) fn unanchored(&self) -> &[usize] {
-        &self.unanchored
+    /// Add the planned clauses with no class atom on `X` that can match at a node whose
+    /// edges, seen from it, have the roles `edges`: every other one has no neighbour for
+    /// its first role atom there. A clause can be added twice.
+    pub(super) fn unanchored(
+        &self,
+        edges: &[Role],
+        hier: Option<&RoleHierarchy>,
+        out: &mut Vec<usize>,
+    ) {
+        out.extend_from_slice(&self.everywhere);
+        if self.by_first_role.is_empty() {
+            return;
+        }
+        let mut add = |r: Role| {
+            if let Some(ids) = self.by_first_role.get(&r) {
+                out.extend_from_slice(ids);
+            }
+        };
+        for &edge in edges {
+            // As `role_matches`.
+            match hier {
+                Some(h) => h.signed_super_roles(edge).for_each(&mut add),
+                None => add(edge),
+            }
+        }
     }
 
     /// See [`Self::needs`].
@@ -284,7 +329,8 @@ impl ValidateIndex {
             head_par: HashMap::new(),
             back_readable: false,
             by_anchor: HashMap::new(),
-            unanchored: Vec::new(),
+            by_first_role: HashMap::new(),
+            everywhere: Vec::new(),
             unplanned: false,
             needs: std::sync::OnceLock::new(),
             first: ids.start,
@@ -298,7 +344,10 @@ impl ValidateIndex {
                 }
                 Some(plan) => match plan.x_classes.first() {
                     Some(&c) => ix.by_anchor.entry(c).or_default().push(ci),
-                    None => ix.unanchored.push(ci),
+                    None => match plan.order.first().map(|&i| plan.role_atoms[i]) {
+                        Some((role, X, _)) => ix.by_first_role.entry(role).or_default().push(ci),
+                        _ => ix.everywhere.push(ci),
+                    },
                 },
             }
             for a in &cl.body {
@@ -591,6 +640,7 @@ impl HyperEngine<'_> {
                             &mut false,
                             &mut false,
                         )
+                        && self.may_block_unequally(n, m)
                 })
         };
         if self.block_witness_on
@@ -629,11 +679,45 @@ impl HyperEngine<'_> {
         Ok(None)
     }
 
+    /// #896: whether `n` and `m` agree on everything the block check compares: their labels,
+    /// their parents' labels and maxima, and the roles between child and parent. Such a
+    /// block passes both of its rules.
+    pub(super) fn blocks_equally(&self, n: HNode, m: HNode) -> bool {
+        let (ln, lm) = (&self.nodes[n.index()], &self.nodes[m.index()]);
+        let (Some(np), Some(mp)) = (ln.parent, lm.parent) else {
+            return false;
+        };
+        let (np, mp) = (self.resolve_ro(np), self.resolve_ro(mp));
+        if ln.labels != lm.labels || self.cannot_judge(n, np, m, mp) {
+            return false;
+        }
+        let (lnp, lmp) = (&self.nodes[np.index()], &self.nodes[mp.index()]);
+        (np == mp
+            || (lnp.labels == lmp.labels
+                && lnp.at_most.iter().all(|a| lmp.at_most.contains(a))
+                && lmp.at_most.iter().all(|a| lnp.at_most.contains(a))))
+            && self.parent_edge_roles_ro(np, n) == self.parent_edge_roles_ro(mp, m)
+    }
+
+    /// Whether the pair check has no answer for `n` blocked by `m`, whatever the labels: a
+    /// blocker merged away, a pruned node, or a parent merged into its own child. Another
+    /// parent merged away is no obstacle: the parents are the survivors, which took over its
+    /// labels, maxima and edges.
+    fn cannot_judge(&self, n: HNode, np: HNode, m: HNode, mp: HNode) -> bool {
+        let pruned = |x: HNode| self.nodes[x.index()].pruned;
+        self.resolve_ro(m) != m || pruned(m) || pruned(np) || pruned(mp) || np == n || mp == m
+    }
+
     /// Whether `x`'s edges all lead to `parent` or to one of `x`'s own children.
     fn tree_edges_only(&self, x: HNode, parent: HNode) -> bool {
         let d = &self.nodes[x.index()];
         let rp = self.resolve_ro(parent);
-        let kid = |t: HNode| d.kids.iter().any(|&k| self.resolve_ro(k) == t);
+        // A merge leaves the absorbed nodes' children on them.
+        let holders = || std::iter::once(x).chain(d.absorbed.iter().copied());
+        let kid = |t: HNode| {
+            let mut kids = holders().flat_map(|a| self.nodes[a.index()].kids.iter());
+            kids.any(|&k| self.resolve_ro(k) == t)
+        };
         d.edges
             .iter()
             .chain(d.preds.iter())
@@ -648,7 +732,40 @@ impl HyperEngine<'_> {
 
     /// [`Self::validate_blocks`] with a step budget of `limit`.
     fn validate_blocks_with(&self, ix: &ValidateIndex, limit: u64) -> BlockExitVerdict {
-        self.validate_blocks_hops(ix, limit, BLOCKER_HOP_LIMIT)
+        self.validate_blocks_hops(ix, limit, BLOCKER_HOP_LIMIT, &mut Findings::default())
+    }
+
+    /// #896: the nodes of the model this graph stands for, `None` if it is not shown to be
+    /// one.
+    pub(super) fn nodes_of_the_model(&self, ix: &ValidateIndex) -> Option<Vec<HNode>> {
+        let mut found = Findings::default();
+        let verdict =
+            self.validate_blocks_hops(ix, VALIDATE_STEP_BUDGET, BLOCKER_HOP_LIMIT, &mut found);
+        (verdict == BlockExitVerdict::Validated).then_some(found.reached)
+    }
+
+    /// #896: every node to blame when the graph is not shown to be a model.
+    pub(super) fn block_faults(&self, ix: &ValidateIndex) -> Findings {
+        let mut found = Findings {
+            collect: true,
+            ..Findings::default()
+        };
+        self.validate_blocks_hops(ix, VALIDATE_STEP_BUDGET, BLOCKER_HOP_LIMIT, &mut found);
+        // A blocker that is itself blocked passes on what its own blocker has.
+        let mut budget = Budget::new(VALIDATE_STEP_BUDGET);
+        let mut next = 0;
+        while next < found.blocked.len() {
+            if let Ok(Some(m)) = self.blocker_ro(found.blocked[next], &mut budget)
+                && matches!(self.blocker_ro(m, &mut budget), Ok(Some(_)))
+                && !found.blocked.contains(&m)
+            {
+                found.blocked.push(m);
+            }
+            next += 1;
+        }
+        found.blocked.sort_unstable();
+        found.blocked.dedup();
+        found
     }
 
     /// [`Self::validate_blocks_with`] with a blocker chain cut after `hop_limit` blockers
@@ -658,6 +775,7 @@ impl HyperEngine<'_> {
         ix: &ValidateIndex,
         limit: u64,
         hop_limit: usize,
+        found: &mut Findings,
     ) -> BlockExitVerdict {
         let mut budget = Budget::new(limit);
         let static_unvalidatable =
@@ -682,10 +800,10 @@ impl HyperEngine<'_> {
                 // Single blocking compares node labels alone; any node may be blocked.
                 return BlockExitVerdict::Unvalidatable { truncated: false };
             }
-            let Ok(found) = self.blocker_ro(n, &mut budget) else {
+            let Ok(first) = self.blocker_ro(n, &mut budget) else {
                 return BlockExitVerdict::Unvalidatable { truncated: true };
             };
-            let Some(mut m) = found else {
+            let Some(mut m) = first else {
                 continue;
             };
             any_block = true;
@@ -715,9 +833,10 @@ impl HyperEngine<'_> {
                 unvalidatable = true;
                 continue;
             };
-            let dead = |x: HNode| self.resolve_ro(x) != x || self.nodes[x.index()].pruned;
-            if dead(m) || dead(np) || dead(mp) {
+            let (np, mp) = (self.resolve_ro(np), self.resolve_ro(mp));
+            if self.cannot_judge(n, np, m, mp) {
                 unvalidatable = true;
+                found.blocked.push(n);
                 continue;
             }
             blocks.push(Block { n, np, m, mp });
@@ -751,6 +870,7 @@ impl HyperEngine<'_> {
                 }
                 if !edges_eq || !self.tree_edges_only(n, np) || !self.tree_edges_only(m, mp) {
                     unvalidatable = true;
+                    found.blocked.push(n);
                     continue;
                 }
                 surplus.extend(lm.iter().filter(|c| !ln.contains(c)));
@@ -764,6 +884,7 @@ impl HyperEngine<'_> {
             surplus.sort_unstable();
             surplus.dedup();
             // (A) at `np`, every copy read at once.
+            let before = std::mem::take(&mut invalid);
             if !surplus.is_empty() {
                 let mut cand: Vec<usize> = surplus
                     .iter()
@@ -782,7 +903,7 @@ impl HyperEngine<'_> {
                 cand.dedup();
                 for ci in cand {
                     let Some(bs) = self.match_ov(&ov, ci, np, &mut budget) else {
-                        return self.exit_after_cut(invalid, budget.hit);
+                        return self.exit_after_cut(invalid || before, budget.hit);
                     };
                     let head = &self.clause(ci).head;
                     let counting = head.iter().any(|a| matches!(a, Atom::AtMost(..)));
@@ -806,16 +927,18 @@ impl HyperEngine<'_> {
                 }
             }
             // `≤` on the parent that the copies may push onto `np` (`im1`).
-            if !invalid
+            let pushed = !invalid
                 && am_extra
                     .iter()
-                    .any(|&(r, q, k)| self.neighbours_ov(&ov, np, r, q).len() > k as usize)
-            {
-                unvalidatable = true;
+                    .any(|&(r, q, k)| self.neighbours_ov(&ov, np, r, q).len() > k as usize);
+            unvalidatable |= pushed;
+            if invalid || pushed {
+                found.blocked.extend(ks.iter().map(|&k| blocks[k].n));
             }
+            invalid |= before;
             // (B) at each blocker, its parent read with `np`'s labels.
             for &k in ks {
-                if invalid {
+                if invalid && !found.collect {
                     break;
                 }
                 let Block { m, mp, .. } = blocks[k];
@@ -853,25 +976,25 @@ impl HyperEngine<'_> {
                         .any(|b| !head.iter().any(|a| self.head_holds_ov(&ovb, a, m, b)))
                     {
                         invalid = true;
+                        found.blocked.push(blocks[k].n);
                         break;
                     }
                 }
             }
-            if invalid {
+            if invalid && !found.collect {
                 break;
             }
         }
-        if !invalid && !chain_cut {
+        if (!invalid || found.collect) && !chain_cut {
             // The node each blocked node is read as, or `u32::MAX`.
             let mut blocked_by: Vec<u32> = vec![u32::MAX; self.nodes.len()];
             for &(i, m) in &blocked_pairs {
                 blocked_by[i] = m;
             }
-            let mut unread = false;
-            match self.check_unblocked_complete(ix, &blocked_by, &mut budget, &mut unread) {
-                Ok(true) => unvalidatable |= unread,
+            match self.check_unblocked_complete(ix, &blocked_by, &mut budget, found) {
+                Ok(true) => unvalidatable |= found.unread,
                 Ok(false) => invalid = true,
-                Err(()) => return self.exit_after_cut(false, budget.hit),
+                Err(()) => return self.exit_after_cut(invalid, budget.hit),
             }
         }
         if invalid {
@@ -890,17 +1013,17 @@ impl HyperEngine<'_> {
     /// blocker, so an unblocked node can end without its successors, in a graph that may
     /// hold no block at all. `Ok(false)`: a binding whose head atoms all fail (not a
     /// model). `Err`: a clause without a plan or the budget ran out (unvalidatable).
-    /// `unread`: a failure left unread because it reads a copy's neighbourhood.
     fn check_unblocked_complete(
         &self,
         ix: &ValidateIndex,
         blocked_by: &[u32],
         budget: &mut Budget,
-        unread: &mut bool,
+        found: &mut Findings,
     ) -> Result<bool, ()> {
         if ix.unplanned {
             return Err(());
         }
+        let mut complete = true;
         let n_nodes = self.nodes.len();
         let live = |i: usize| {
             let n = HNode(u32::try_from(i).expect("node count fits u32"));
@@ -928,8 +1051,9 @@ impl HyperEngine<'_> {
             seen[i] = true;
         }
         let mut cand: Vec<usize> = Vec::new();
-        while let Some(i) = stack.pop() {
+        'node: while let Some(i) = stack.pop() {
             let n = HNode(u32::try_from(i).expect("node count fits u32"));
+            found.reached.push(n);
             let d = &self.nodes[i];
             let mut ov: Overlay<'_> = SmallVec::new();
             // A merge leaves the absorbed nodes' children on them (`prune_from` walks both
@@ -962,21 +1086,27 @@ impl HyperEngine<'_> {
                 return Ok(false);
             }
             cand.clear();
-            // The step budget observes this order. Concatenate each bucket
-            // separately, exactly as if all clause ids were indexed together.
+            // The roles matching reads here (`enumerate_ov`).
+            let mut roles: SmallVec<[Role; 8]> = d.edges.iter().map(|&(r, _)| r).collect();
+            roles.extend(d.preds.iter().map(|&(r, _)| r.flip()));
+            roles.sort_unstable();
+            roles.dedup();
             for part in ix.parts() {
-                cand.extend(part.unanchored.iter().copied());
+                part.unanchored(&roles, self.sub_roles.as_ref(), &mut cand);
+                cand.extend(part.anchored(&d.labels));
             }
-            for c in &d.labels {
-                for part in ix.parts() {
-                    if let Some(v) = part.by_anchor.get(c) {
-                        cand.extend(v.iter().copied());
-                    }
-                }
-            }
+            // The step budget observes this order. It must not depend on how the clauses
+            // are split over the parts.
+            cand.sort_unstable();
+            cand.dedup();
             for &ci in &cand {
                 if !budget.step() {
                     return Err(());
+                }
+                // A head class that holds at the centre satisfies every binding.
+                let holds = |a: &Atom| matches!(*a, Atom::Class(c, X) if d.has(c));
+                if self.clause(ci).head.iter().any(holds) {
+                    continue;
                 }
                 let Some(bs) = self.match_ov(&ov, ci, n, budget) else {
                     return Err(());
@@ -1005,10 +1135,19 @@ impl HyperEngine<'_> {
                         Atom::Role(_, u, v) | Atom::Equal(u, v) => copy(u) || copy(v),
                         Atom::Class(..) => false,
                     });
+                    if found.collect {
+                        // Any copy here can have a part in it, or `n` was never expanded.
+                        found.blocked.extend(ov.iter().map(|&(k, _)| k));
+                        if !unreadable {
+                            found.open.push(n);
+                            complete = false;
+                        }
+                        continue 'node;
+                    }
                     if !unreadable {
                         return Ok(false);
                     }
-                    *unread = true;
+                    found.unread = true;
                 }
             }
         }
@@ -1033,11 +1172,11 @@ impl HyperEngine<'_> {
                 }
             }
             if !covered {
-                *unread = true;
+                found.unread = true;
                 break;
             }
         }
-        Ok(true)
+        Ok(complete)
     }
 
     /// The verdict when a match gave up: a clause without a plan or the budget.
@@ -1054,7 +1193,7 @@ impl HyperEngine<'_> {
 #[cfg(test)]
 mod tests {
     use super::super::{Atom, BlockExitVerdict, DlClause, HNode, HyperEngine, HyperResult, X};
-    use super::{BLOCKER_HOP_LIMIT, Budget, VALIDATE_STEP_BUDGET, ValidateIndex};
+    use super::{BLOCKER_HOP_LIMIT, Budget, Findings, VALIDATE_STEP_BUDGET, ValidateIndex};
     use owl_dl_core::clause::Var;
     use owl_dl_core::ir::{ClassId, Role, RoleId};
 
@@ -1254,6 +1393,292 @@ mod tests {
         assert_eq!(e.validate_blocks_now(), BlockExitVerdict::Invalid);
     }
 
+    /// Decide `clauses` as a caller that drops an invalid `Sat` does, with and without the
+    /// second search.
+    fn probe(clauses: &[DlClause], repair: bool) -> (HyperResult, HyperEngine<'_>) {
+        let build = || {
+            let mut e = engine(clauses);
+            e.enable_block_validation();
+            if repair {
+                e.enable_invalid_repair();
+            }
+            e
+        };
+        HyperEngine::probe_with_fallback(build, 64, None, None)
+    }
+
+    /// #896: refusing the one block at fault gives a model, and the rest of the graph
+    /// keeps its blocks.
+    #[test]
+    fn an_invalid_model_is_repaired() {
+        let clauses = pair2(true);
+        let (r, e) = probe(&clauses, false);
+        assert_eq!(r, HyperResult::Sat);
+        assert_eq!(e.last_block_verdict(), Some(BlockExitVerdict::Invalid));
+        let (r, e) = probe(&clauses, true);
+        assert_eq!(r, HyperResult::Sat);
+        assert_eq!(e.last_block_verdict(), Some(BlockExitVerdict::Validated));
+        assert!(e.repair_work > 0);
+        let refused = e.equal_only.as_ref().expect("the second search");
+        assert!(refused.iter().filter(|&&r| r).count() < e.nodes.len());
+    }
+
+    /// The same frame with the lost consequence made a clash at the root, whichever of
+    /// `D1`, `D2` is chosen: the second search proves the class empty.
+    #[test]
+    fn a_repair_can_prove_the_class_empty() {
+        let mut clauses = pair2(true);
+        // `Q ⊓ X ⊑ ⊥`.
+        clauses.push(DlClause {
+            body: vec![Atom::Class(cls(0), X), Atom::Class(cls(6), X)],
+            head: vec![],
+        });
+        let (r, e) = probe(&clauses, false);
+        assert_eq!(r, HyperResult::Sat, "the wrong answer");
+        assert_eq!(e.last_block_verdict(), Some(BlockExitVerdict::Invalid));
+        assert_eq!(probe(&clauses, true).0, HyperResult::Unsat);
+    }
+
+    /// Negative: what the second search cannot validate does not replace the first answer.
+    /// The `∃` on a neighbour makes every graph with a block unvalidatable, and the endless
+    /// `T`-chain always has one.
+    #[test]
+    fn an_unvalidated_second_answer_is_not_taken() {
+        let mut clauses = pair2(true);
+        clauses.push(DlClause {
+            body: vec![Atom::Class(cls(2), X), Atom::Role(role(2), X, Y)],
+            head: vec![Atom::Exists(role(2), cls(7), Y)],
+        });
+        clauses.push(DlClause {
+            body: vec![Atom::Class(cls(7), X)],
+            head: vec![Atom::Exists(role(2), cls(7), X)],
+        });
+        let (r, e) = probe(&clauses, false);
+        assert_eq!(r, HyperResult::Sat);
+        assert_eq!(e.last_block_verdict(), Some(BlockExitVerdict::Invalid));
+        let (r, e) = probe(&clauses, true);
+        assert_eq!(r, HyperResult::Sat);
+        assert_eq!(e.last_block_verdict(), Some(BlockExitVerdict::Invalid));
+        assert!(e.equal_only.is_none(), "the first engine");
+    }
+
+    /// `n` independent copies of the frame of [`pair2`], each with its own names, all
+    /// started from the root.
+    fn copies(n: u32) -> Vec<DlClause> {
+        let mut out = Vec::new();
+        for i in 0..n {
+            let start = cls(1000 + i * 100);
+            out.push(DlClause {
+                body: vec![Atom::Class(cls(0), X)],
+                head: vec![Atom::Exists(role(100 + i * 10), start, X)],
+            });
+            let shift = |a: &Atom| match *a {
+                Atom::Class(c, v) => Atom::Class(cls(1000 + i * 100 + c.index()), v),
+                Atom::Role(r, u, v) => Atom::Role(shift_role(r, i), u, v),
+                Atom::Exists(r, c, v) => {
+                    Atom::Exists(shift_role(r, i), cls(1000 + i * 100 + c.index()), v)
+                }
+                other => other,
+            };
+            for c in pair2(true) {
+                out.push(DlClause {
+                    body: c.body.iter().map(shift).collect(),
+                    head: c.head.iter().map(shift).collect(),
+                });
+            }
+        }
+        out
+    }
+
+    fn shift_role(r: Role, i: u32) -> Role {
+        let moved = role(100 + i * 10 + 1 + r.role_id().index());
+        if r.is_inverse() { moved.flip() } else { moved }
+    }
+
+    /// A cut on the way to the first answer stays reported when the second replaces it, and
+    /// such a model leaves nothing for other classes.
+    #[test]
+    fn a_repair_keeps_the_mark_of_a_cut() {
+        let clauses = pair2(true);
+        for cut in [false, true] {
+            let known = std::sync::Arc::new(super::super::VerifiedNodes::new(cls(0)));
+            let build = || {
+                let mut e = engine(&clauses);
+                e.enable_block_validation();
+                e.enable_invalid_repair();
+                e.share_verified_nodes(std::sync::Arc::clone(&known), cls(500));
+                e
+            };
+            let decide = |e: &mut HyperEngine<'_>, end| {
+                let r = e.decide_with_deadline(64, end);
+                e.refire_cut |= cut && e.equal_only.is_none();
+                r
+            };
+            let (r, e) = HyperEngine::probe_attempts(build, None, None, false, decide);
+            assert_eq!(r, HyperResult::Sat);
+            assert!(e.equal_only.is_some(), "the second search");
+            assert_eq!(e.refire_cut(), cut);
+            assert_eq!(known.get(cls(1)).is_none(), cut);
+        }
+    }
+
+    /// The repair is for a few blocks: with many at fault the first answer stands.
+    #[test]
+    fn a_repair_of_many_blocks_is_not_tried() {
+        for (n, repaired) in [(1, true), (2, true), (20, false)] {
+            let clauses = copies(n);
+            let (r, e) = probe(&clauses, true);
+            assert_eq!(r, HyperResult::Sat);
+            let expected = if repaired {
+                BlockExitVerdict::Validated
+            } else {
+                BlockExitVerdict::Invalid
+            };
+            assert_eq!(e.last_block_verdict(), Some(expected), "{n}");
+            assert_eq!(e.equal_only.is_some(), repaired, "{n}");
+        }
+    }
+
+    /// A class with a node in an earlier repaired model needs no repair of its own, and its
+    /// labels are that node's. A class that is in none gets one.
+    #[test]
+    fn a_class_seen_in_a_repaired_model_borrows_its_node() {
+        let known = std::sync::Arc::new(super::super::VerifiedNodes::new(cls(0)));
+        let clauses = pair2(true);
+        let ask = |class| {
+            let build = || {
+                let mut e = engine(&clauses);
+                e.enable_block_validation();
+                e.enable_invalid_repair();
+                e.share_verified_nodes(std::sync::Arc::clone(&known), class);
+                e
+            };
+            HyperEngine::probe_with_fallback(build, 64, None, None).1
+        };
+        let first = ask(cls(500));
+        assert!(first.equal_only.is_some() && first.borrowed_labels.is_none());
+        assert_eq!(
+            first.last_block_verdict(),
+            Some(BlockExitVerdict::Validated)
+        );
+        let seen = *first.nodes[0]
+            .labels
+            .iter()
+            .chain(&first.nodes[1].labels)
+            .find(|&&c| c != cls(0))
+            .expect("a class");
+        let second = ask(seen);
+        assert!(second.equal_only.is_none(), "searched again");
+        assert_eq!(
+            second.last_block_verdict(),
+            Some(BlockExitVerdict::Validated)
+        );
+        let labels = second.satisfiability_labels(cls(0)).expect("a model");
+        assert!(labels.contains(&seen) && !labels.contains(&cls(0)));
+        assert!(
+            first.nodes.iter().any(|n| {
+                labels.iter().all(|c| n.labels.contains(c))
+                    && n.labels.iter().all(|c| *c == cls(0) || labels.contains(c))
+            }),
+            "not a node of the model"
+        );
+        assert!(ask(cls(501)).borrowed_labels.is_none());
+    }
+
+    /// Negative: nothing is left behind by a graph that is not a model, wherever it fails.
+    #[test]
+    fn an_invalid_model_shares_no_node() {
+        // One with a wrong block, and one with a clause that fails at the second node read.
+        let open = vec![
+            DlClause {
+                body: vec![Atom::Class(cls(0), X)],
+                head: vec![Atom::Exists(role(0), cls(1), X)],
+            },
+            DlClause {
+                body: vec![],
+                head: vec![Atom::Class(cls(2), X)],
+            },
+        ];
+        for (clauses, breaks) in [(pair2(true), false), (open, true)] {
+            let known = std::sync::Arc::new(super::super::VerifiedNodes::new(cls(0)));
+            let mut e = engine(&clauses);
+            e.share_verified_nodes(std::sync::Arc::clone(&known), cls(0));
+            assert_eq!(e.decide(64), HyperResult::Sat);
+            if breaks {
+                assert_eq!(e.validate_blocks_now(), BlockExitVerdict::Validated);
+                e.nodes[1].labels.retain(|c| *c != cls(2));
+            }
+            assert_eq!(e.validate_blocks_now(), BlockExitVerdict::Invalid);
+            e.leave_verified_nodes();
+            for c in 0..20 {
+                assert!(known.get(cls(c)).is_none(), "{breaks} {c}");
+            }
+        }
+    }
+
+    /// The query class is no class of the ontology, and the smallest node is kept.
+    #[test]
+    fn shared_nodes_leave_out_the_query_and_prefer_few_labels() {
+        let known = super::super::VerifiedNodes::new(cls(0));
+        known.add(&[cls(0), cls(1), cls(2)]);
+        assert!(known.get(cls(0)).is_none());
+        assert_eq!(known.get(cls(1)).as_deref(), Some(&[cls(1), cls(2)][..]));
+        known.add(&[cls(1)]);
+        known.add(&[cls(1), cls(3)]);
+        assert_eq!(known.get(cls(1)).as_deref(), Some(&[cls(1)][..]));
+        assert_eq!(known.get(cls(2)).as_deref(), Some(&[cls(1), cls(2)][..]));
+    }
+
+    /// Clauses with no class at the centre are looked up by the roles of a node's edges:
+    /// up the hierarchy, and from both ends of an edge.
+    #[test]
+    fn a_broken_domain_or_range_is_found_through_the_hierarchy() {
+        use owl_dl_core::RoleHierarchyBuilder;
+        let (sub, sup) = (role(0), role(1));
+        for (centre, seen_as) in [(0, sup), (1, sup.flip())] {
+            // `Q ⊑ ∃R.A`, `R ⊑ S`, and the domain or the range of `S` is `D`.
+            let clauses = vec![
+                DlClause {
+                    body: vec![Atom::Class(cls(0), X)],
+                    head: vec![Atom::Exists(sub, cls(1), X)],
+                },
+                DlClause {
+                    body: vec![Atom::Role(seen_as, X, Y)],
+                    head: vec![Atom::Class(cls(2), X)],
+                },
+            ];
+            let mut roles = RoleHierarchyBuilder::with_roles(2);
+            roles.add_sub_role(sub.role_id(), sup.role_id());
+            let mut e = HyperEngine::new(&clauses, cls(0))
+                .with_sub_roles(roles.build())
+                .with_double_blocking();
+            assert_eq!(e.decide(64), HyperResult::Sat);
+            assert_eq!(e.validate_blocks_now(), BlockExitVerdict::Validated);
+            let labels = &mut e.nodes[centre].labels;
+            assert!(labels.contains(&cls(2)), "{centre}");
+            labels.retain(|c| *c != cls(2));
+            assert_eq!(
+                e.validate_blocks_now(),
+                BlockExitVerdict::Invalid,
+                "{centre}"
+            );
+        }
+    }
+
+    /// A clause with neither a class nor a role at the centre is checked at every node.
+    #[test]
+    fn a_broken_empty_body_is_found() {
+        let clauses = vec![DlClause {
+            body: vec![],
+            head: vec![Atom::Class(cls(2), X)],
+        }];
+        let mut e = engine(&clauses);
+        assert_eq!(e.decide(64), HyperResult::Sat);
+        assert_eq!(e.validate_blocks_now(), BlockExitVerdict::Validated);
+        e.nodes[0].labels.retain(|c| *c != cls(2));
+        assert_eq!(e.validate_blocks_now(), BlockExitVerdict::Invalid);
+    }
+
     /// F2: the check writes nothing, so the engine is equal before and after it.
     #[test]
     fn a_validation_leaves_the_engine_unchanged() {
@@ -1362,6 +1787,46 @@ mod tests {
         let (.., mp) = first_block(&e);
         e.nodes[mp.index()].pruned = true;
         assert_eq!(e.validate_blocks_now(), UNVALIDATABLE);
+    }
+
+    /// A blocked node whose parent was merged into another node is judged with the survivor.
+    #[test]
+    fn a_block_under_a_merged_parent_is_judged_with_the_survivor() {
+        let c = |body: Vec<Atom>, head: Vec<Atom>| DlClause { body, head };
+        let mut clauses = pair2(true);
+        // A second S-child of the root in `P`, and `≤1 S` only once a first one has got
+        // `X` from its own child: both have children when they are merged.
+        clauses.push(c(
+            vec![Atom::Class(cls(0), X)],
+            vec![Atom::Exists(role(1), cls(8), X)],
+        ));
+        clauses.push(c(
+            vec![Atom::Class(cls(8), X)],
+            vec![Atom::Class(cls(1), X)],
+        ));
+        clauses.push(c(
+            vec![Atom::Role(role(1), X, Y), Atom::Class(cls(6), Y)],
+            vec![Atom::AtMost(role(1), None, 1, X)],
+        ));
+        let mut e = engine(&clauses);
+        e.equal_parent_labels = true;
+        assert_eq!(e.decide(64), HyperResult::Sat);
+        let mut budget = Budget::new(VALIDATE_STEP_BUDGET);
+        let survivor = (0..e.nodes.len())
+            .map(|i| HNode(u32::try_from(i).expect("node index fits u32")))
+            .filter(|&n| e.resolve_ro(n) == n && !e.nodes[n.index()].pruned)
+            .filter(|&n| matches!(e.blocker_ro(n, &mut budget), Ok(Some(_))))
+            .filter_map(|n| e.nodes[n.index()].parent)
+            .find(|&p| e.resolve_ro(p) != p)
+            .map(|p| e.resolve_ro(p))
+            .expect("precondition: a block under a merged parent");
+        // The children it took over are its own: the graph is still a tree there.
+        assert!(e.tree_edges_only(survivor, HNode(0)));
+        assert_eq!(e.validate_blocks_now(), BlockExitVerdict::Validated);
+        let labels = &mut e.nodes[survivor.index()].labels;
+        assert!(labels.contains(&cls(6)));
+        labels.retain(|c| *c != cls(6));
+        assert_eq!(e.validate_blocks_now(), BlockExitVerdict::Invalid);
     }
 
     /// A budget hit counts as unvalidatable and truncated, never as a verdict: with no
@@ -1622,9 +2087,9 @@ mod tests {
                 limit: 10_000,
                 hit: false,
             };
-            let mut unread = false;
-            let r = e.check_unblocked_complete(&ix, blocked_by, &mut budget, &mut unread);
-            (r, unread)
+            let mut found = Findings::default();
+            let r = e.check_unblocked_complete(&ix, blocked_by, &mut budget, &mut found);
+            (r, found.unread)
         };
         assert_eq!(
             run(&e, &blocked_by),
@@ -1679,9 +2144,9 @@ mod tests {
             limit: 10_000,
             hit: false,
         };
-        let mut unread = false;
-        let r = e.check_unblocked_complete(&ix, &blocked_by, &mut budget, &mut unread);
-        assert_eq!((r, unread), (Ok(true), true));
+        let mut found = Findings::default();
+        let r = e.check_unblocked_complete(&ix, &blocked_by, &mut budget, &mut found);
+        assert_eq!((r, found.unread), (Ok(true), true));
     }
 
     /// #753 re-review N6: a blocker chain past the hop limit is not read, and the
@@ -1703,11 +2168,16 @@ mod tests {
         labels.sort_unstable();
         let ix = ValidateIndex::build(&e);
         assert_eq!(
-            e.validate_blocks_hops(&ix, VALIDATE_STEP_BUDGET, BLOCKER_HOP_LIMIT),
+            e.validate_blocks_hops(
+                &ix,
+                VALIDATE_STEP_BUDGET,
+                BLOCKER_HOP_LIMIT,
+                &mut Findings::default()
+            ),
             BlockExitVerdict::Invalid
         );
         assert_eq!(
-            e.validate_blocks_hops(&ix, VALIDATE_STEP_BUDGET, 0),
+            e.validate_blocks_hops(&ix, VALIDATE_STEP_BUDGET, 0, &mut Findings::default()),
             UNVALIDATABLE
         );
     }
@@ -1720,11 +2190,11 @@ mod tests {
         let e = validated_engine(&clauses);
         let ix = ValidateIndex::build(&e);
         assert_eq!(
-            e.validate_blocks_hops(&ix, VALIDATE_STEP_BUDGET, 1),
+            e.validate_blocks_hops(&ix, VALIDATE_STEP_BUDGET, 1, &mut Findings::default()),
             BlockExitVerdict::Validated
         );
         assert_eq!(
-            e.validate_blocks_hops(&ix, VALIDATE_STEP_BUDGET, 0),
+            e.validate_blocks_hops(&ix, VALIDATE_STEP_BUDGET, 0, &mut Findings::default()),
             UNVALIDATABLE
         );
     }
